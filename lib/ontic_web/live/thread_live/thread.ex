@@ -1481,6 +1481,34 @@ defmodule OnticWeb.ThreadLive.Thread do
   end
 
   @doc """
+  The turns that failed in the transcript of `session`, its own and those of the sessions
+  it resumed by id, oldest first, each with its harness and the words it ended with.
+  """
+  @spec failed_turns(Session.t() | nil) :: [map()]
+  def failed_turns(nil), do: []
+
+  def failed_turns(%Session{} = session) do
+    ids = [session.id | resumed(session, [])]
+
+    Repo.all(
+      from t in Turn,
+        join: s in Session,
+        on: s.id == t.session_id,
+        where: t.session_id in ^ids and not is_nil(t.ended_at),
+        where: t.stop_reason == "turn_error" or not is_nil(t.stop_detail),
+        order_by: [asc: t.ended_at],
+        select: %{
+          session_id: t.session_id,
+          seq: t.seq,
+          started_at: t.started_at,
+          ended_at: t.ended_at,
+          stop_detail: t.stop_detail,
+          harness: s.harness
+        }
+    )
+  end
+
+  @doc """
   Deploy receipt lines for `session_id` (both live and ended sessions),
   keyed by deploy id so ThreadLive renders one deploy outcome instead of a
   generic restart line for the same turn.

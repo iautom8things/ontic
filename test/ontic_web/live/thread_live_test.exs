@@ -2007,6 +2007,28 @@ defmodule OnticWeb.ThreadLiveTest do
     refute has_element?(again, "#entry-sys-silent-2")
   end
 
+  @tag spec: "ontic.web.threads.req.turn_end_lines"
+  @tag spec: "ontic.runtime.session.req.failed_turn_words"
+  test "a turn that failed says why in the same words after a reload, once", %{conn: conn, s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    view = page(conn, ~p"/chat/triage-pm")
+    words = "Claude ended the turn with an error: the model is not there."
+
+    say(view, "!replay #{replay!([%{event: "notice", text: words}])}", "m-2")
+    line = "#entry-sys-failed-#{id}-1"
+    wait_for(view, line, words)
+    await_status(id, :idle)
+
+    again = page(conn, ~p"/chat/triage-pm")
+    wait_for(again, line, words)
+    assert length(String.split(render(again), words)) == 2
+
+    :ok = Runtime.end_session(id)
+    await_status(id, :ended)
+    wait_for(page(conn, ~p"/chat/triage-pm"), line, words)
+  end
+
   @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
   @tag spec: "ontic.runtime.session.req.recovery_report"
   test "an agent a restart stopped says why, and one tap starts it again on its login", %{

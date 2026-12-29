@@ -10,6 +10,7 @@ defmodule Ontic.Agents.SessionRecordsTest do
   import Ontic.Repo.Dialect, only: [query_error: 0, stored_id: 1]
 
   alias Ontic.{Agents, Ontology}
+  alias Ontic.Runtime.Records
   alias Ontic.Sessions.{McpToken, Session, Turn}
 
   setup do
@@ -79,7 +80,7 @@ defmodule Ontic.Agents.SessionRecordsTest do
       })
 
     :ok =
-      Ontic.Runtime.Records.apply!(
+      Records.apply!(
         session,
         {:turn_ended,
          %{
@@ -108,5 +109,33 @@ defmodule Ontic.Agents.SessionRecordsTest do
     assert_raise Ecto.ConstraintError, ~r/mcp_tokens_sha256/, fn ->
       Repo.insert!(%McpToken{session_id: session.id, token_hash: bearer})
     end
+  end
+
+  @tag spec: "ontic.runtime.session.req.failed_turn_words"
+  test "the words of a failed turn are screened, then cut, and no secret reaches the row" do
+    Ontic.TestEnv.put(Ontic.Secrets, impl: Ontic.Secrets.Builtin)
+    session = session!()
+    secret = String.duplicate("x", 20)
+
+    kept = fn seq, words ->
+      now = DateTime.utc_now()
+      Repo.insert!(%Turn{session_id: session.id, seq: seq, by: :owner, started_at: now})
+      ended = %{seq: seq, ended_at: now, usage: %{}, stop_reason: "turn_error"}
+      :ok = Records.apply!(session, {:turn_ended, Map.put(ended, :stop_detail, words)})
+      Repo.get_by!(Turn, session_id: session.id, seq: seq).stop_detail
+    end
+
+    said = "Codex ended the turn with an error: "
+    assert kept.(1, said <> "no such model.") == said <> "no such model."
+    assert kept.(2, nil) == nil
+
+    row = kept.(3, said <> "token=" <> secret <> " was refused.")
+    assert row =~ "was refused."
+    refute row =~ "xxxx"
+
+    # The cut falls inside the secret, where what is left of it alone looks like none.
+    row = kept.(4, String.duplicate("a ", 245) <> "token=" <> secret)
+    assert String.length(row) <= 500
+    refute row =~ "xxxx"
   end
 end

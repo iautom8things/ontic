@@ -2014,7 +2014,8 @@ defmodule OnticWeb.ThreadLive do
     has_newer? = Map.get(page, :has_newer?, false)
     working = live? and info.status in [:running, :waiting]
 
-    {before, history, running, holds, ship_receipts, raw_restarts, queued, switches, helpers} =
+    {before, history, running, holds, ship_receipts, raw_restarts, failed, queued, switches,
+     helpers} =
       Repo.read_many([
         fn -> window_offset(session, page, chain) end,
         fn ->
@@ -2029,6 +2030,7 @@ defmodule OnticWeb.ThreadLive do
         end,
         fn -> Thread.ship_receipts(chain_ids) end,
         fn -> if live?, do: Thread.marked_turns(id), else: [] end,
+        fn -> Thread.failed_turns(session) end,
         fn ->
           waiting =
             if live? and not has_newer? do
@@ -2111,6 +2113,8 @@ defmodule OnticWeb.ThreadLive do
       |> Enum.reject(&MapSet.member?(receipt_turns, &1.seq))
       |> Enum.map(&marked_line(&1, Thread.harness(thread)))
       |> Kernel.++(ship_receipts)
+
+    entries = Entries.place_failed(entries, failed, top?, not has_newer?)
 
     since =
       if entries == [] and queued == [] and restarts == [] do
@@ -2476,7 +2480,8 @@ defmodule OnticWeb.ThreadLive do
     entries =
       Enum.reject(load.entries, fn entry ->
         MapSet.member?(deferred, entry.id) or
-          (is_map_key(entry, :deploy_id) and !entry[:verifying?] and entry.id != verifying and
+          ((is_map_key(entry, :deploy_id) or is_map_key(entry, :failed?)) and
+             !entry[:verifying?] and entry.id != verifying and
              last != nil and DateTime.before?(entry.at, last))
       end)
 
@@ -7079,11 +7084,12 @@ defmodule OnticWeb.ThreadLive do
        deploys = if cursor == :end, do: known_deploys(deploys, chain), else: deploys
        top? = page.cursor == nil
 
-       {history, holds, switches} =
+       {history, holds, switches, failed} =
          Repo.read_many([
            fn -> prompt_senders(page.messages, chain) end,
            fn -> Thread.holds(chain, page.messages, [], pending: false) end,
-           fn -> Threads.dividers(session, chain, top?) end
+           fn -> Threads.dividers(session, chain, top?) end,
+           fn -> Thread.failed_turns(session) end
          ])
 
        {entries, state} = Entries.reattach(history, [], nil, holds, before)
@@ -7112,6 +7118,7 @@ defmodule OnticWeb.ThreadLive do
          |> prepare_content(thread, nil, hold_entries)
          |> precompute_agent_parts(resolved_links)
 
+       entries = Entries.place_failed(entries, failed, top?, cursor == :end)
        {entries, earlier, []} = Entries.place_deploys(entries, deploys, top?, receipt_ids)
 
        entries =
@@ -7164,11 +7171,12 @@ defmodule OnticWeb.ThreadLive do
          before = window_offset(prev_session, page, chain)
          top? = page.cursor == nil
 
-         {history, holds, switches} =
+         {history, holds, switches, failed} =
            Repo.read_many([
              fn -> prompt_senders(page.messages, chain) end,
              fn -> Thread.holds(chain, page.messages, [], pending: false) end,
-             fn -> Threads.dividers(prev_session, chain, top?) end
+             fn -> Threads.dividers(prev_session, chain, top?) end,
+             fn -> Thread.failed_turns(prev_session) end
            ])
 
          {entries, state} = Entries.reattach(history, [], nil, holds, before)
@@ -7196,6 +7204,7 @@ defmodule OnticWeb.ThreadLive do
            entries
            |> prepare_content(thread, nil, hold_entries)
            |> precompute_agent_parts(resolved_links)
+           |> Entries.place_failed(failed, top?, true)
            |> marked(thread, nil, page.cursor)
            |> Entries.place_switches(switches, top?)
 
@@ -7252,10 +7261,11 @@ defmodule OnticWeb.ThreadLive do
        page = Thread.window_after(session, newer_cursor, count: 10)
        before = Map.get(page, :before, 0)
 
-       {history, holds} =
+       {history, holds, failed} =
          Repo.read_many([
            fn -> prompt_senders(page.messages, chain) end,
-           fn -> Thread.holds(chain, page.messages, [], pending: false) end
+           fn -> Thread.holds(chain, page.messages, [], pending: false) end,
+           fn -> Thread.failed_turns(session) end
          ])
 
        {entries, state} = Entries.reattach(history, [], nil, holds, before)
@@ -7283,6 +7293,7 @@ defmodule OnticWeb.ThreadLive do
          entries
          |> prepare_content(thread, nil, hold_entries)
          |> precompute_agent_parts(resolved_links)
+         |> Entries.place_failed(failed, false, not page.has_newer?)
 
        {Map.merge(page, %{request: request, request_cursor: newer_cursor}), entries, links,
         hold_entries, %{focus: domain_focus, links: resolved_links, receipts: turn_receipts}}

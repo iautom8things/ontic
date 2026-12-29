@@ -146,6 +146,8 @@ defmodule Ontic.Runtime.Session.Core do
   alias Ontic.Runtime.Session.{Pace, Schedule}
 
   # Wakes an agent may read and leave without a word.
+  # What every harness's words for a turn that failed hold.
+  @failed_words "ended the turn with an error"
   @silent_wakes ["watches", "pr.watch", "command.routine", "workers.notify", "swarm"]
 
   @defaults %{
@@ -702,7 +704,7 @@ defmodule Ontic.Runtime.Session.Core do
     do: {s, {:turn_done, Map.put(info, :turn, s.turn_seq)}}
 
   defp derive(s, {:notice, info}, _now) when is_map(info),
-    do: {s, {:notice, normalize_notice(info)}}
+    do: {s, {:notice, info |> normalize_notice() |> put_failed(s)}}
 
   defp derive(s, event, _now), do: {s, event}
 
@@ -710,7 +712,7 @@ defmodule Ontic.Runtime.Session.Core do
 
   defp normalize_notice(%{text: text} = info) when is_binary(text) do
     severity =
-      if String.contains?(text, "ended the turn with an error") or
+      if String.contains?(text, @failed_words) or
            String.contains?(text, "could not connect to Ontic's MCP server"),
          do: :error,
          else: :info
@@ -719,6 +721,17 @@ defmodule Ontic.Runtime.Session.Core do
   end
 
   defp normalize_notice(info), do: Map.put(info, :severity, :info)
+
+  # The words a turn fails with name it, so the line on an open page and the one a
+  # reload draws from the record are one.
+  defp put_failed(%{text: text, severity: :error} = info, %{turn: %{seq: seq}} = s)
+       when is_binary(text) do
+    if String.contains?(text, @failed_words),
+      do: Map.put(info, :failed, "#{s.id}-#{seq}"),
+      else: info
+  end
+
+  defp put_failed(info, _s), do: info
 
   defp count_cron(crons, "CronCreate", %{"recurring" => false}),
     do: %{crons | once: crons.once + 1}
@@ -1336,6 +1349,16 @@ defmodule Ontic.Runtime.Session.Core do
 
   defp recorded_stop(_s, %{stop: stop}), do: stop
 
+  # The words a failed turn ended with: its last error notice, newest first in the ring.
+  defp stop_detail(%{ring: ring}, stop) when stop in [:turn_error, :context_exhausted] do
+    Enum.find_value(ring, fn
+      %{event: {:notice, %{severity: :error, text: text}}} -> text
+      _event -> nil
+    end)
+  end
+
+  defp stop_detail(_s, _stop), do: nil
+
   defp helper_text?(%{event: {:text_delta, %{text: text}}}) when is_binary(text),
     do: String.trim(text) != ""
 
@@ -1370,6 +1393,7 @@ defmodule Ontic.Runtime.Session.Core do
        %{
          seq: turn.seq,
          stop_reason: to_string(stop),
+         stop_detail: stop_detail(s, stop),
          ended_at: now,
          usage: turn.usage
        }}
