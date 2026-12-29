@@ -3083,7 +3083,7 @@ defmodule OnticWeb.ThreadLive.Home do
           >
             <span
               :if={item.row_index == 0}
-              class="pb-1 text-caption font-semibold tracking-snug text-graphite desk:hidden"
+              class="pb-1 text-caption font-semibold tracking-snug wrap-anywhere text-graphite desk:hidden"
             >
               {item.group_label}
             </span>
@@ -3098,13 +3098,12 @@ defmodule OnticWeb.ThreadLive.Home do
                 )
               ]}
             >
-              <span class={[
-                "w-24 shrink-0 truncate text-meta font-semibold text-graphite max-desk:hidden",
-                item.row_index > 0 && "invisible",
-                in_place?(item.row, @open, details_of(item, @details)) && "pt-3"
-              ]}>
-                {item.group_label}
-              </span>
+              <.group_label
+                label={item.group_label}
+                group_by={@group_by}
+                first={item.row_index == 0}
+                open={in_place?(item.row, @open, details_of(item, @details))}
+              />
               <%= if in_place?(item.row, @open, details_of(item, @details)) do %>
                 <div class="min-w-0 flex-1">
                   <.home_object
@@ -3169,7 +3168,7 @@ defmodule OnticWeb.ThreadLive.Home do
             </li>
             <li
               role="presentation"
-              class="px-2 pt-1 text-caption font-semibold tracking-snug text-graphite desk:hidden"
+              class="px-2 pt-1 text-caption font-semibold tracking-snug wrap-anywhere text-graphite desk:hidden"
             >
               {group_label}
             </li>
@@ -3188,13 +3187,12 @@ defmodule OnticWeb.ThreadLive.Home do
                 )
               ]}
             >
-              <span class={[
-                "w-24 shrink-0 truncate text-meta font-semibold text-graphite max-desk:hidden",
-                i > 0 && "invisible",
-                in_place?(row, @open, @details) && "pt-3"
-              ]}>
-                {group_label}
-              </span>
+              <.group_label
+                label={group_label}
+                group_by={@group_by}
+                first={i == 0}
+                open={in_place?(row, @open, @details)}
+              />
               <%= if in_place?(row, @open, @details) do %>
                 <div class="min-w-0 flex-1">
                   <.home_object
@@ -3232,6 +3230,30 @@ defmodule OnticWeb.ThreadLive.Home do
       </.row_menus>
       <.page_more list="waiting" noun="item" remaining={@remaining} />
     </section>
+    """
+  end
+
+  attr :label, :string, required: true
+  attr :group_by, :atom, required: true
+  attr :first, :boolean, required: true
+  attr :open, :boolean, required: true
+
+  defp group_label(assigns) do
+    ~H"""
+    <span
+      title={@first && @label}
+      class={[
+        "shrink-0 text-meta font-semibold text-graphite max-desk:hidden",
+        if(@group_by == :project, do: "w-28 wrap-anywhere panel:w-44", else: "w-24 truncate"),
+        @open && "pt-3"
+      ]}
+    >
+      <%= if @first do %>
+        <%= for part <- String.split(@label, ~r{(?<=/)}) do %>
+          {part}<wbr />
+        <% end %>
+      <% end %>
+    </span>
     """
   end
 

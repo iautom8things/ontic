@@ -129,44 +129,103 @@ defmodule OnticWeb.HomeGreetingAndStillLayoutTest do
   end
 
   describe "the operations strip" do
-    defp strip(running) do
-      ops = %{
-        active_flows: %{count: 0, running: 0, queued: 0, local: 0, remote: 0},
-        running_workers: %{count: running, local: running, remote: 0},
-        watched_prs: %{count: 2, local: 2, remote: 0, failing: 0},
-        active_watches: %{count: 0, paused: 0, next_wake_at: nil},
-        hosts: [host("atelier", :online), host("cedar", :offline)],
-        quiet?: false,
-        at: DateTime.utc_now()
+    defp strip(snapshot, working \\ 0) do
+      here = %{
+        name: "atelier",
+        enabled: true,
+        status: :online,
+        allowed_domains: [:work],
+        snapshot: snapshot
       }
 
+      away = %{here | name: "cedar", status: :offline}
+      ops = Attention.live_operations(peers: [here, away])
+
       (&HomeOpsComponents.live_ops_strip/1)
-      |> render_component(ops: ops, working: 0, now: ops.at)
+      |> render_component(ops: ops, working: working, now: ops.at)
       |> LazyHTML.from_fragment()
     end
 
-    defp host(name, status),
-      do: %{name: name, status: status, workers: 0, flows: 0, path: "/instances?tab=machines"}
-
     defp count(html, selector), do: html |> LazyHTML.query(selector) |> Enum.count()
 
-    @tag spec: "ontic.attention.live_operations_strip"
-    test "pulses while a worker runs, and not for watched pull requests alone" do
-      assert count(strip(1), ".o-live-dot") == 1
+    defp assert_still(html, counter) do
+      assert count(html, ".o-live-dot") == 0
+      assert html |> LazyHTML.query("#live-ops-idle") |> LazyHTML.text() =~ "No agent runs"
 
-      watched = strip(0)
-      assert count(watched, ".o-live-dot") == 0
-      assert watched |> LazyHTML.query("#live-ops-idle") |> LazyHTML.text() =~ "No agent runs"
+      assert html
+             |> LazyHTML.query("#live-ops-#{counter} [data-tone]")
+             |> LazyHTML.text()
+             |> String.trim() == "1"
+    end
+
+    @tag spec: "ontic.attention.live_operations_strip"
+    test "a watched pull request keeps the links but only a working agent lights the dot" do
+      pr = %{"id" => "watch", "repo_slug" => "garden/beds", "pr_number" => 7}
+      watched = strip(%{"pr_watches" => [pr]})
+      assert_still(watched, "prs")
 
       for id <- ~w(agents flows workers prs watches),
           do: assert(count(watched, "#live-ops-" <> id) == 1)
+
+      assert count(strip(%{}, 1), ".o-live-dot") == 1
+    end
+
+    @tag spec: "ontic.attention.live_operations_strip"
+    test "a peer's queued flows and waiting or queued workers still count without pulsing" do
+      worker = fn state -> strip(%{"workers" => [%{"ref" => "beds", "state" => state}]}) end
+      flow = fn status -> strip(%{"flows" => [%{"id" => "water", "status" => status}]}) end
+      assert_still(worker.("waiting"), "workers")
+      assert_still(worker.("queued"), "workers")
+      assert_still(flow.("queued"), "flows")
+      assert count(worker.("running"), ".o-live-dot") == 1
+      assert count(flow.("running"), ".o-live-dot") == 1
+      assert count(strip(%{}), "#live-ops-quiet") == 1
+    end
+
+    @tag spec: "ontic.attention.live_operations_strip"
+    test "a local flow lights the dot only once it runs" do
+      run =
+        Repo.insert!(%Ontic.Flows.Run{
+          title: "Water",
+          domain: :work,
+          mode: :parallel,
+          status: :queued
+        })
+
+      assert_still(strip(%{}), "flows")
+      Repo.update!(Ecto.Changeset.change(run, status: :running))
+      assert count(strip(%{}), ".o-live-dot") == 1
+    end
+
+    @tag spec: "ontic.attention.live_operations_strip"
+    test "a local worker keeps its count while waiting but only pulses when running" do
+      Ontic.WorkersHelpers.insert_worker!(%{ticket_ref: "beds", repo: "garden", status: :started})
+      session = Ontic.WorkersHelpers.worker_session!("beds", %{status: :waiting})
+      assert_still(strip(%{}), "workers")
+
+      {:ok, _} =
+        Ledger.transact(:owner, "Resume worker", fn _ ->
+          {:ok, Repo.update!(Ecto.Changeset.change(session, status: :running))}
+        end)
+
+      assert count(strip(%{}), ".o-live-dot") == 1
+    end
+
+    @tag spec: "ontic.attention.live_operations_strip"
+    test "a worker blocked on approval stays quiet even before its session changes status" do
+      Ontic.WorkersHelpers.insert_worker!(%{ticket_ref: "beds", repo: "garden", status: :started})
+      session = Ontic.WorkersHelpers.worker_session!("beds", %{status: :running, turn: 1})
+      row = %{agent_id: session.agent_id, session_id: session.id, project_id: session.project_id}
+      call = %Ontic.Runtime.Gate.Call{tool: "Bash", command: "git push"}
+      {:ok, _} = Holds.open_tool(row, call, :remote_delete, "delete")
+      assert_still(strip(%{}), "workers")
     end
 
     @tag spec: "ontic.attention.live_operations_strip"
     test "names each machine on a quiet pill, not on a plate of ink" do
       for name <- ~w(atelier cedar) do
         [class] =
-          strip(1)
+          strip(%{})
           |> LazyHTML.query("#live-ops-host-#{name} [data-instance=#{name}]")
           |> LazyHTML.attribute("class")
 
