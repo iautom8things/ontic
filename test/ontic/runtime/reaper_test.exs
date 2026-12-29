@@ -321,6 +321,49 @@ defmodule Ontic.Runtime.ReaperTest do
   end
 
   @tag spec: "ontic.runtime.session.req.end_cleanup"
+  test "a harness that runs from an app has its children found, and no other app below it or program of the owner" do
+    state = Ontic.Paths.workdir("harness-in-app")
+    File.mkdir_p!(state)
+    tool = "/Applications/Tool.app/Contents/MacOS/tool"
+
+    # {pid, parent, group, command}
+    procs =
+      Map.new(
+        [
+          {600, 1, 600, tool},
+          {601, 600, 601, "/bin/zsh"},
+          {602, 601, 601, "/bin/sleep"},
+          # A desktop app the session opened.
+          {610, 600, 610, "/Applications/Docker.app/Contents/MacOS/Docker"},
+          {611, 610, 611, "/usr/local/bin/vpnkit-bridge"},
+          # What the owner started: a program detached in the session's folder, and the same app.
+          {620, 1, 620, "/usr/bin/python3"},
+          {630, 1, 630, tool},
+          {631, 630, 631, "/bin/sleep"}
+        ],
+        fn {pid, ppid, pgid, command} ->
+          {pid, %{ppid: ppid, pgid: pgid, uid: 501, command: command}}
+        end
+      )
+
+    envs = Map.new([600, 610, 611], &{&1, "s"})
+    scan = &pids(Reaper.scan_snapshot({&1, envs, [{620, state}]}, "s", state, &2, :claude))
+    assert scan.(procs, 600) == [601, 602]
+
+    # The harness ended, and its children have no parent. 601 was noted before.
+    ended =
+      procs |> Map.delete(600) |> put_in([601, :ppid], 1) |> put_in([610, :ppid], 1)
+
+    assert Reaper.select(ended, %{
+             session_id: "s",
+             envs: Map.delete(envs, 600),
+             by_cwd: MapSet.new([601]),
+             group: nil,
+             self_pid: 10
+           }) == [601, 602]
+  end
+
+  @tag spec: "ontic.runtime.session.req.end_cleanup"
   test "in a checkout only the session's own programs match, and on Linux its orphans in Ontic's folders too" do
     checkout = Ontic.TestTmp.dir!("checkout-cwd")
     state = Ontic.Paths.workdir("managed-mac")
