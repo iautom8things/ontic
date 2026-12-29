@@ -149,6 +149,8 @@ defmodule OnticWeb.Markdown do
   @span_slot ~r/<span class="ontic-(?:chip-(\d+)|entity-(\d+)|uuid-(\d+)|ticket(-code)?" data-ticket="([a-z0-9.\-]+))"><\/span>/
   @link_slot ~r/<a href="#{Regex.source(@issue_url)}(?:[?#][^"<>\s]*+)?"(?![^>]*class="md-url")[^>]*>(.*?)<\/a>/s
   @slot ~r/#{Regex.source(@span_slot)}|#{Regex.source(@link_slot)}/s
+  # A paragraph or list item that holds one slot and nothing else.
+  @alone ~r/<(p|li)>(?=\s*(?:#{Regex.source(@span_slot)}|<a href="#{Regex.source(@issue_url)}[^>]*>[^<]*+(?:<(?!\/a>)[^<]*+)*+<\/a>)\s*<\/\g{1}>)/
 
   @doc false
   def issue_key(url) do
@@ -494,6 +496,7 @@ defmodule OnticWeb.Markdown do
       html
       |> literal(markers)
       |> Kernel.<>(fold)
+      |> alone()
       |> split(refs, entities, uuids)
 
     {parts, seen}
@@ -1550,6 +1553,10 @@ defmodule OnticWeb.Markdown do
       do: ~s(<code class="md-wrap">) <> wbr(escape(code)) <> "</code>",
       else: "<code>" <> escape(code) <> "</code>"
   end
+
+  # A chip that shares its line with no words may take a taller tap on the
+  # phone than one inside a sentence (.md-alone in app.css).
+  defp alone(html), do: Regex.replace(@alone, html, ~S(<\1 class="md-alone">))
 
   defp split(html, refs, entities, uuids) do
     entities = List.to_tuple(entities)

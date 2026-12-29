@@ -516,6 +516,26 @@ defmodule OnticWeb.MarkdownTest do
     """
 
     @tag spec: "ontic.web.threads.req.ticket_chips"
+    test "a chip alone in its paragraph or list item is marked, one beside words or another chip is not" do
+      pieces = &for({:html, html} <- Markdown.parts(&1), into: "", do: html)
+      link = "[Fix it](https://github.com/acme/app/blob/beadwork/issues/app-q2.json)"
+
+      for text <- ["app-q1", "- app-q1", "- `app-q1`\n- words", "[[f-1a2b3c4d]]", link],
+          do: assert(pieces.(text) =~ ~s(class="md-alone">), text)
+
+      for text <- [
+            "See app-q1.",
+            "- app-q1: words",
+            "app-q1 app-q2",
+            "- app-q1\n  - words",
+            "words"
+          ],
+          do: refute(pieces.(text) =~ "md-alone", text)
+
+      assert pieces.("- app-q1\n- See app-q2") =~ ~r/<li class="md-alone">.*<li>See/s
+    end
+
+    @tag spec: "ontic.web.threads.req.ticket_chips"
     test "an id in prose or alone in inline code is a ticket part; words, files, links and fences stay as written" do
       parts = Markdown.parts(@text)
 

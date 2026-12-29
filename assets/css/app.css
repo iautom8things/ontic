@@ -1373,7 +1373,7 @@ a:has(> .md-url-icon):focus-visible::before {
 /* A fact an agent cites reads as words behind its kind glyph, dashed under
    while unreviewed (FactComponents.chip/1 draws it; here it drops its box
    inside prose). Its words wrap like the sentence around them, and the
-   glyph stays with the first. On the phone its ring takes a 44 px tap. */
+   glyph stays with the first. */
 .md-prose .o-chip {
   display: inline;
   height: auto;
@@ -1493,11 +1493,19 @@ a:has(> .md-url-icon):focus-visible::before {
 }
 
 @media (width < 47.5625rem) {
+  /* Inside a sentence the tap field is one line high, so a link in the line
+     above or below keeps its own tap. A chip alone in its paragraph or list
+     item (Markdown's md-alone) takes 44 px. */
   .md-prose .o-chip::after,
   .md-prose a.md-entity::after {
+    --tap: 1lh;
     content: "";
     position: absolute;
-    inset: calc(var(--o-sp-3) * -1) calc(var(--o-sp-0_5) * -1);
+    inset: min(0px, calc((100% - var(--tap)) / 2)) calc(var(--o-sp-0_5) * -1);
+  }
+
+  .md-prose .md-alone > :is(.o-chip, a.md-entity)::after {
+    --tap: var(--o-hit);
   }
 }
 
