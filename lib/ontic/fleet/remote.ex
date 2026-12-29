@@ -862,6 +862,7 @@ defmodule Ontic.Fleet.Remote do
       owner_last_wrote_at: time(agent["owner_last_wrote_at"]),
       unread_reply?: if(tree?, do: agent["unread_reply"] == true),
       no_answer?: agent["no_answer"] == true,
+      failed?: agent["failed"] == true,
       finished_at: time(agent["finished_at"]),
       active_descendants: count.("active_descendants"),
       completed_24h: count.("completed_24h"),

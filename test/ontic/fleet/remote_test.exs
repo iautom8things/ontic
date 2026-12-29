@@ -140,6 +140,7 @@ defmodule Ontic.Fleet.RemoteTest do
       "owner_last_wrote_at" => "2026-12-09T09:00:00.000000Z",
       "unread_reply" => true,
       "no_answer" => true,
+      "failed" => true,
       "active_descendants" => 2
     }
 
@@ -151,7 +152,8 @@ defmodule Ontic.Fleet.RemoteTest do
                started_by: nil,
                parent_slug: nil,
                unread_reply?: nil,
-               no_answer?: false
+               no_answer?: false,
+               failed?: false
              } = old
            ] =
              Remote.agents()
@@ -168,7 +170,7 @@ defmodule Ontic.Fleet.RemoteTest do
              Remote.agents()
 
     assert new.owner_last_wrote_at == ~U[2026-12-09 09:00:00.000000Z] and new.unread_reply?
-    assert new.no_answer?
+    assert new.no_answer? and new.failed?
     assert {new.active_descendants, new.completed_24h, new.completed_7d} == {2, 0, 0}
   end
 

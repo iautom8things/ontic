@@ -1165,6 +1165,12 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
       {:ok, _} = Ontic.Runtime.Inbox.put(session.id, %{message_id: "o", by: :owner, text: "Hi"})
       assert row(theirs, :all)["unread_reply"]
+
+      for {stop, field} <- [{"turn_error", "failed"}, {"no_text", "no_answer"}, {"end_turn", nil}] do
+        Repo.update_all(Ontic.Sessions.Turn, set: [stop_reason: stop])
+        said = Map.take(row(mine, :all), ["failed", "no_answer"])
+        assert said == if(field, do: %{field => true}, else: %{})
+      end
     end
 
     @tag spec: ["ontic.access.req.peer_read_api", "ontic.web.shell.req.unread_dot"]

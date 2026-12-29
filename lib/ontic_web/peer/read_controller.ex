@@ -492,7 +492,8 @@ defmodule OnticWeb.Peer.ReadController do
       "started_by" => info.thread.started_by,
       "owner_last_wrote_at" => info.thread.owner_last_wrote_at,
       "unread_reply" => agent.unread? and theirs?,
-      "no_answer" => agent.unread? and theirs? and agent[:no_answer?] == true,
+      "no_answer" => agent.unread? and theirs? and agent.no_answer?,
+      "failed" => agent.unread? and theirs? and agent.failed?,
       "finished_at" => if(theirs?, do: agent[:finished_at])
     })
     |> Map.reject(fn {_field, value} -> value in [nil, false] end)
@@ -750,7 +751,8 @@ defmodule OnticWeb.Peer.ReadController do
       "moved_to" => Tree.moved_to(thread.away),
       "owner_last_wrote_at" => thread.owner_last_wrote_at,
       "unread_reply" => agent.unread? and Tree.theirs?(info),
-      "no_answer" => agent.unread? and Tree.theirs?(info) and agent[:no_answer?] == true,
+      "no_answer" => agent.unread? and Tree.theirs?(info) and agent.no_answer?,
+      "failed" => agent.unread? and Tree.theirs?(info) and agent.failed?,
       # When its last turn ended, only where Mark unread there would show.
       "finished_at" => if(Tree.theirs?(info), do: agent[:finished_at]),
       "active_descendants" => counts.active,

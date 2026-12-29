@@ -3900,7 +3900,7 @@ defmodule OnticWeb.ThreadLive.Home do
               </span>
             </span>
             <span class="truncate text-meta text-graphite" data-word>
-              {Presence.word(agent.presence)}{agent_extra(agent)}
+              {agent_word(agent)}{agent_extra(agent)}
             </span>
           </span>
           <.button
@@ -3972,6 +3972,11 @@ defmodule OnticWeb.ThreadLive.Home do
     </.toast>
     """
   end
+
+  defp agent_word(%{presence: presence, unread?: true} = agent) when presence in [:idle, :off],
+    do: Presence.no_reply(agent) || Presence.word(presence)
+
+  defp agent_word(agent), do: Presence.word(agent.presence)
 
   defp agent_extra(agent) do
     workers = agent[:delegated_count] || 0

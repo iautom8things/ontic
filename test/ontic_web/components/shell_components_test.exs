@@ -246,15 +246,35 @@ defmodule OnticWeb.ShellComponentsTest do
       quiet: live_row(:idle, project: "Garden"),
       replied: live_row(:idle, unread?: true, finished_at: ended, project: "Garden"),
       silent: live_row(:idle, unread?: true, finished_at: ended, no_answer?: true),
+      failed: live_row(:idle, unread?: true, finished_at: ended, failed?: true),
       read: live_row(:idle, unread?: false, finished_at: ended, no_answer?: true),
       marked: live_row(:idle, unread?: true, finished_at: nil)
     }
+
+    # Under Needs you, on a phone with a time on 12 hours.
+    needs = fn attrs ->
+      row = live_row(:idle, [unread?: true, finished_at: ended, needs?: true] ++ attrs)
+      assigns = Map.put(assigns, :row, row)
+      word = ~H|<ShellComponents.thread_row
+  id="needs"
+  row={@row}
+  link={[navigate: "/chat/g"]}
+  size={40}
+  instance="buildbox"
+/>|
+      classes(doc(word), "#needs [data-word]")
+    end
+
+    assert "max-desk:sr-only" in needs.([])
+    refute "max-desk:sr-only" in needs.(failed?: true)
+    refute "max-desk:sr-only" in needs.(no_answer?: true)
 
     html =
       doc(~H"""
       <ShellComponents.thread_row id="quiet" row={@quiet} link={[navigate: "/chat/a"]} size={32} />
       <ShellComponents.thread_row id="replied" row={@replied} link={[navigate: "/chat/b"]} size={32} />
       <ShellComponents.thread_row id="silent" row={@silent} link={[navigate: "/chat/d"]} size={32} />
+      <ShellComponents.thread_row id="failed" row={@failed} link={[navigate: "/chat/f"]} size={32} />
       <ShellComponents.thread_row id="read" row={@read} link={[navigate: "/chat/e"]} size={32} />
       <ShellComponents.thread_row id="marked" row={@marked} link={[navigate: "/chat/c"]} size={32} />
       """)
@@ -274,6 +294,8 @@ defmodule OnticWeb.ShellComponentsTest do
     # Its last turn gave no answer.
     assert text.("#silent [data-word]") == "No answer"
     assert text.("#silent [data-stamp]") == Ontic.Stamp.stamp(ended)
+    assert text.("#failed [data-word]") == "Failed"
+    assert text.("#failed [data-stamp]") == Ontic.Stamp.stamp(ended)
     assert text.("#read [data-word]") == "Idle"
 
     # Marked unread with no turn ended: tall, and it keeps its own word.

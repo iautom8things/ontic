@@ -86,6 +86,7 @@ defmodule Ontic.Agents.Presence do
           last_active_at: DateTime.t(),
           finished_at: DateTime.t() | nil,
           no_answer?: boolean(),
+          failed?: boolean(),
           unread?: boolean(),
           created_at: DateTime.t(),
           repo_project?: boolean(),
@@ -142,6 +143,15 @@ defmodule Ontic.Agents.Presence do
       do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:thread_changed, key(session)})
 
   def announce(_session), do: :ok
+
+  @doc """
+  What stands in place of Replied and the presence word on a thread at rest whose last
+  turn gave the owner no reply they have seen: Failed, No answer, or nil for any other.
+  """
+  @spec no_reply(map()) :: String.t() | nil
+  def no_reply(%{failed?: true}), do: "Failed"
+  def no_reply(%{no_answer?: true}), do: "No answer"
+  def no_reply(_row), do: nil
 
   @doc "The presence values, in the order the words list them."
   @spec values() :: [t()]
@@ -261,7 +271,7 @@ defmodule Ontic.Agents.Presence do
   own. One query on turns, grouped by session, reads it for every newest
   session at once. `finished_at` is when that session's last turn ended
   (nil with none), `no_answer?` that its newest turn ended with nothing said or
-  because the program stopped answering, and `unread?` says a chat thread holds a reply the owner
+  because the program stopped answering, `failed?` that it ended with an error, and `unread?` says a chat thread holds a reply the owner
   has not seen: the last turn that answered them ended strictly after their last visit to
   that thread (a turn that read a message of theirs or of their routine, or in which they
   answered a question, never one that only an agent asked for; the newest `last_visit_at` on any of its sessions, nil when they
@@ -549,7 +559,13 @@ defmodule Ontic.Agents.Presence do
   # `owner` (the thread, the agent or the worker's session) stands in for
   # a thread with no session yet.
   defp active(nil, owner, _activity),
-    do: %{last_active_at: owner.inserted_at, finished_at: nil, no_answer?: false, unread?: false}
+    do: %{
+      last_active_at: owner.inserted_at,
+      finished_at: nil,
+      no_answer?: false,
+      failed?: false,
+      unread?: false
+    }
 
   defp active(%Session{} = session, _owner, activity) do
     {last, finished, stop, reply} = Map.get(activity, session.id, {nil, nil, nil, nil})
@@ -558,6 +574,7 @@ defmodule Ontic.Agents.Presence do
       last_active_at: last || session.inserted_at,
       finished_at: finished,
       no_answer?: stop in ["no_text", "hung"],
+      failed?: stop in ["turn_error", "context_exhausted"],
       unread?: session.unread_mark_at != nil or after?(reply, session.last_visit_at)
     }
   end
