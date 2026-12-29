@@ -1226,6 +1226,12 @@ defmodule Ontic.PhoneProbes do
   end
 
   # A linked thread that gains messages each time it opens, 50 to a page.
+  # The first of a turn's messages carries the name of who speaks.
+  defp replies do
+    [first | rest] = linked_log(1, 3)
+    [Map.put(first, "head", true) | rest]
+  end
+
   defp linked_log(first, last) do
     for n <- max(first, 1)..last//1 do
       at = DateTime.add(~U[2026-12-09 07:00:00Z], n, :minute) |> DateTime.to_iso8601()
@@ -1526,7 +1532,7 @@ defmodule Ontic.PhoneProbes do
         page = %{
           "thread" => local |> ThreadLive.Thread.load() |> ThreadLive.Remote.thread_json(nil),
           "status" => "idle",
-          "entries" => if(slug == local, do: [], else: linked_log(1, 8))
+          "entries" => if(slug == local, do: replies(), else: linked_log(1, 8))
         }
 
         json = Jason.encode!(page)

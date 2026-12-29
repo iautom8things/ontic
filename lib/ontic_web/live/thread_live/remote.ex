@@ -431,6 +431,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       "slug" => thread.slug,
       "kind" => to_string(thread.kind),
       "name" => name(thread, only),
+      # Who speaks there, and what the composer says, or nil for an agent the link may not name.
+      "speaker" => if(not unnamed?(thread, only), do: thread.name),
+      "placeholder" => if(not unnamed?(thread, only), do: ThreadLive.placeholder(thread)),
       "helper_label" => if(thread.kind == :helper, do: thread.name),
       "ref" => thread.ref,
       "mark" => mark_json(thread.mark),
@@ -472,16 +475,16 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # With no title a thread goes by its agent, whose own project the link may not see.
-  defp name(
-         %Thread{agent: %{id: id}, project: %{name: project}, record: %{} = record} = thread,
-         only
-       ) do
-    if id in Shared.unnamed(only, [id]),
+  defp name(%Thread{project: %{name: project}, record: %{} = record} = thread, only) do
+    if unnamed?(thread, only),
       do: Ontic.Threads.label(record, project),
       else: Thread.title(thread)
   end
 
   defp name(thread, _only), do: Thread.title(thread)
+
+  defp unnamed?(%Thread{agent: %{id: id}}, only), do: id in Shared.unnamed(only, [id])
+  defp unnamed?(_thread, _only), do: false
 
   # An artifact is an agent's, and a diff needs a folder with a git repository.
   defp files(thread, session) do
@@ -2054,6 +2057,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       name:
         if(json["name"], do: Nav.remote_name(json["name"], json["slug"] || ""), else: was.name),
       helper_label: json["helper_label"],
+      speaker: word(json["speaker"]),
+      placeholder: word(json["placeholder"]),
       kind: atom(json["kind"], [:chat, :worker, :helper]) || was.kind,
       ref: json["ref"],
       mark: Fleet.mark_of(json["mark"]) || was.mark,
@@ -2074,7 +2079,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       takes: List.wrap(json["takes"]),
       watch: watch_target(json["watch"]),
       # nil from a machine whose Ontic cannot edit it from here yet.
-      agent_name: with("" <> _ = name <- json["agent"], do: name, else: (_none -> nil)),
+      agent_name: word(json["agent"]),
       new: json["new"] == true,
       may_lead: json["may_lead"] == true,
       new_thread: atom(json["new_thread"], [:folder, :worktree]),
@@ -2089,6 +2094,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp thread(_json, was), do: was
+
+  defp word("" <> _ = word), do: word
+  defp word(_none), do: nil
 
   defp watch_target(target) when is_binary(target) do
     case String.split(target, ":", parts: 2) do
@@ -3003,7 +3011,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     reference =
       Fleet.thread_path(remote.instance, remote.slug) <> "?" <> URI.encode_query(message: id)
 
-    ctx = ContextMenu.linked(params, text, at, remote.thread, reference)
+    ctx = ContextMenu.linked(params, text, at, voice(remote.thread), reference)
     {:noreply, assign(socket, msg_ctx: ctx)}
   end
 
@@ -3702,6 +3710,21 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp asks?(_row), do: true
 
+  # The thread as what it says is signed (req.linked_speaker): by its agent, where `name` is the
+  # thread's title. One that leads its project speaks by its title, and so does one whose
+  # machine names no agent.
+  defp voice(%{leads?: true} = thread), do: thread
+
+  defp voice(thread) do
+    case thread[:speaker] || thread[:agent_name] do
+      nil -> thread
+      speaker -> %{thread | name: speaker}
+    end
+  end
+
+  defp placeholder(%{leads?: true} = thread), do: "Message #{thread.name}"
+  defp placeholder(thread), do: thread[:placeholder] || "Message #{voice(thread).name}"
+
   # A thread that leads its project goes by its title, so its header names no agent beside it.
   defp same_name?(thread), do: thread[:leads?] == true or thread.agent_name == thread.name
 
@@ -3720,6 +3743,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     assigns =
       assign(assigns,
         holds: holds,
+        voice: voice(remote.thread),
         # Not `presence`: the page holds that for a thread of this machine, and a value
         # equal to it would count as unchanged and never draw.
         linked_presence: if(Enum.any?(holds, &asks?/1), do: :waiting, else: remote.presence),
@@ -3969,21 +3993,21 @@ defmodule OnticWeb.ThreadLive.Remote do
                   <.run_line
                     :if={entry.type == :remote_run}
                     entry={entry}
-                    thread={@remote.thread}
+                    thread={@voice}
                     href={activity?(@remote) && activity_path(@remote, entry.id)}
                   />
                   <.not_shown
                     :if={entry.type == :not_shown}
                     entry={entry}
-                    thread={@remote.thread}
+                    thread={@voice}
                   />
-                  <.waiting :if={waits?(entry)} entry={entry} thread={@remote.thread} />
+                  <.waiting :if={waits?(entry)} entry={entry} thread={@voice} />
                   <.entry
                     :if={entry.type not in [:remote_run, :not_shown] and not waits?(entry)}
                     entry={entry}
                     facts={entry[:facts] || %{}}
                     links={OnticWeb.Entities.linked(@remote.instance)}
-                    thread={@remote.thread}
+                    thread={@voice}
                     next_step={@remote.thread[:next_step] == true}
                   />
                 </div>
@@ -4003,7 +4027,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               <ContextMenu.menu
                 :if={@msg_ctx}
                 ctx={@msg_ctx}
-                thread={@remote.thread}
+                thread={@voice}
                 diagnose?
               />
               <div :if={@holds != []} id="remote-holds" class="grid gap-3 pt-(--o-gap-block)">
@@ -4049,7 +4073,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               :if={(@remote.loaded or @remote.offline) and !@remote.closed}
               slug={"peer:" <> @remote.key}
               running={@running}
-              placeholder={"Message #{@remote.thread.name}"}
+              placeholder={placeholder(@remote.thread)}
               error={@remote.error}
               waiting={@waiting}
               images={if @files?, do: Map.get(@image_drafts, "peer:" <> @remote.key, []), else: []}
@@ -4059,7 +4083,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               chips={Map.get(assigns[:chips] || %{}, "peer:" <> @remote.key, [])}
               file_upload={@files? && @uploads[:files]}
               harness={@remote.thread.runs[:harness]}
-              quote_author={@remote.thread.name}
+              quote_author={@voice.name}
               quote_mark={@remote.thread.mark}
               quota={@remote.quota && @remote.quota.warning}
               slash={!@remote.thread[:shared?]}
@@ -4497,7 +4521,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         <.remote_harness_picker
           :if={@remote.thread[:switch]}
           runs={@remote.thread.runs}
-          name={@remote.thread.name}
+          name={voice(@remote.thread).name}
           switch={@remote.thread.switch}
         />
         <.button
@@ -4608,7 +4632,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       run={@remote.activity.run}
       links={@links}
       remote={Map.put(@remote, :tabs, tabs(@remote))}
-      thread={@remote.thread}
+      thread={voice(@remote.thread)}
       detail={@remote.activity.detail}
       subagent={work_view(@remote)}
       subagent_href={work?(@remote) && (&work_path(@remote, @remote.activity.run.id, &1))}
@@ -4738,7 +4762,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp work_view(%{activity: %{work: %{} = work}, thread: thread} = remote),
-    do: Map.merge(work, %{meta: work_meta(remote), parent: thread})
+    do: Map.merge(work, %{meta: work_meta(remote), parent: voice(thread)})
 
   defp work_view(_remote), do: nil
 
