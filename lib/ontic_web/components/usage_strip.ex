@@ -126,7 +126,8 @@ defmodule OnticWeb.UsageStrip do
   attr :count, :integer, required: true
   attr :away, :string, default: nil
 
-  # The exact name, on as many lines as it needs, and how many rings are drawn.
+  # The exact name, on as many lines as it needs, and how many rings are drawn. A phone on its
+  # side gives that room to the places, and each ring still names its machine to a reader.
   defp cap(assigns) do
     logins =
       case assigns.count do
@@ -155,7 +156,7 @@ defmodule OnticWeb.UsageStrip do
       title={@title}
       aria-label={@title}
       data-machine-cap={@name}
-      class="w-full shrink-0 border-t border-line px-px pt-1.5 text-center text-caption text-ink-2"
+      class="w-full shrink-0 border-t border-line px-px pt-1.5 text-center text-caption text-ink-2 phone-side:hidden"
     >
       <span class={["block text-code leading-tight wrap-anywhere", @font]}>{@name}</span>
       <span

@@ -1487,7 +1487,8 @@ defmodule OnticWeb.ShellComponents do
             on_alerts={close_sheet("more-sheet")}
           />
         </div>
-        <div class="mx-1 mt-2 grid grid-cols-2 gap-2">
+        <%!-- As wide as their words, and one below the other where both do not fit. --%>
+        <div class="mx-1 mt-2 flex flex-wrap gap-2 *:grow *:px-2!">
           <.button
             id="more-snap"
             type="button"
