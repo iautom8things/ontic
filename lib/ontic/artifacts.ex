@@ -964,13 +964,16 @@ defmodule Ontic.Artifacts do
     sessions =
       Repo.all(
         from s in sessions(scope),
+          left_join: p in Project,
+          on: p.id == s.project_id,
           where: not is_nil(s.pointer) and s.kind != :eval,
           order_by: [desc: s.inserted_at],
-          limit: @past_sessions
+          limit: @past_sessions,
+          select: {s, p.domain}
       )
 
     sessions
-    |> Task.async_stream(&session_parts/1,
+    |> Task.async_stream(&past_session_parts/1,
       max_concurrency: 3,
       timeout: @past_timeout,
       on_timeout: :kill_task
@@ -992,6 +995,16 @@ defmodule Ontic.Artifacts do
         where: not is_nil(json_text(n.props, "part_ref")),
         select: json_text(n.props, "part_ref")
     )
+  end
+
+  # As `made_in/2` tells a node's: what a personal project's session showed is personal.
+  defp past_session_parts({session, project_domain}) do
+    domain = if project_domain == :personal, do: :personal, else: session.domain
+
+    with {:ok, parts} <- session_parts(session),
+         do:
+           {:ok,
+            Enum.map(parts, &Map.merge(&1, %{domain: domain, project_id: session.project_id}))}
   end
 
   defp session_parts(session) do
@@ -1037,7 +1050,6 @@ defmodule Ontic.Artifacts do
 
       Map.merge(part, %{
         key: "p-" <> part.call_id,
-        domain: session.domain,
         name: part[:title] || label(part.provider),
         session_id: session.id,
         at: at,
