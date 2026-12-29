@@ -10000,10 +10000,19 @@ defmodule OnticWeb.ThreadComponents do
             try { saved = JSON.parse(localStorage.getItem(this.key()) || "null") } catch (_e) {}
             this.draft = saved && saved.id ? saved : {text: "", id: newId()}
             this.bring()
-            this.input.value = this.draft.text || ""
+            // What they typed before the page was connected (assets/js/lost_tap.js) goes on
+            // under a draft that waited here.
+            const early = this.input.typedEarly && this.input.value.trim() ? this.input.value : ""
+            delete this.input.typedEarly
+            if (early) {
+              const waited = this.draft.submitted ? "" : this.draft.text
+              this.draft = {id: newId(), text: waited ? waited + "\n" + early : early}
+            }
+            if (!early || this.input.value !== this.draft.text) this.input.value = this.draft.text || ""
+            if (early) this.save()
             this.reconcileDraft()
             this.grow()
-            this.placeCaret()
+            if (!early) this.placeCaret()
             this.syncButtons()
             this.restoreChips()
             this.syncStashNote()
