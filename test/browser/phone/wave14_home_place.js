@@ -194,6 +194,11 @@ async page => {
         check(opened <= 2, {opened})
         await wheel(-700)
         await tab.waitForTimeout(100)
+        // WebKit ends a wheel's scroll when the ask pill comes, close to the card that sends it away.
+        while (await gap() < 690) {
+          await wheel(-300)
+          await tab.waitForTimeout(400)
+        }
         const reading = await first("#entries > [id^=entry-]:not([id^=entry-day-])")
         const before = await at(reading)
         await go("/")

@@ -7,7 +7,8 @@ async page => {
     const tab = await page.context().browser().newPage({
       viewport: {width, height}, colorScheme, hasTouch: phone, storageState: await page.context().storageState()
     })
-    tab.on("pageerror", error => misses.push(width + " page error: " + error.message.slice(0, 200)))
+    // WebKit calls a size that is told one frame later an error.
+    tab.on("pageerror", error => error.message.startsWith("ResizeObserver loop") || misses.push(width + " page error: " + error.message.slice(0, 200)))
     const shot = name => tab.screenshot({path: proof + "/wave26-" + name + "-" + width + "-" + colorScheme + ".png"})
     const step = async (name, run) => {
       try {
