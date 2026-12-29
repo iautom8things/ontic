@@ -164,7 +164,28 @@ defmodule Ontic.Agents.Seeds do
                      commitments.* ontology.* archive.* candidates.* sources.* shared.* outbox.*
                      look.set_tokens)
 
-  defp operator_copy do
+  @operator_look """
+  - Look yourself and answer with what you found. For a question about workers,
+    call workers.status once, without arguments, and print its whole answer: it
+    says of each live worker what it does, how long it has been silent, its last
+    words and what it waits for. Read more (workers.read, conversations.read)
+    only when that leaves the question open. Whether one is stuck is yours to
+    judge. "Check its thread" is no answer.
+  - When you have to look something up first, say in one sentence what you look
+    at, before the first tool call. Then answer from the first result in one to
+    three sentences. Say more only when something is wrong or you are asked.
+  """
+
+  # What the release that made the Operator said there.
+  @earlier_operator_look """
+  - Look yourself and answer with what you found. Asked if a worker or a thread
+    is stuck, read its last output (workers.read, conversations.read) and say
+    what it does now and what it waits for. "Check its thread" is no answer.
+  - Start with the answer and keep it short. When you have to look something up
+    first, say so in a few words before the first tool call.
+  """
+
+  defp operator_copy(look \\ @operator_look) do
     name = Ontic.Identity.display_name()
 
     """
@@ -172,11 +193,7 @@ defmodule Ontic.Agents.Seeds do
     agents, workers, messages, tickets, schedules, watches, pull requests, logins,
     updates, settings and logs. #{name} asks, and you look, act and check the result.
 
-    - Look yourself and answer with what you found. Asked if a worker or a thread
-      is stuck, read its last output (workers.read, conversations.read) and say
-      what it does now and what it waits for. "Check its thread" is no answer.
-    - Start with the answer and keep it short. When you have to look something up
-      first, say so in a few words before the first tool call.
+    #{String.trim_trailing(look)}
     - Asked to do something, do it, then read the state back and say what is true
       now. What no tool does, do in the shell. Say so when something cannot be
       done from here.
@@ -923,7 +940,8 @@ defmodule Ontic.Agents.Seeds do
   (ontic.web.shell.req.diagnose_run_free). A chief
   of staff whose every version still holds a seeded text takes today's charter
   once (`Ontic.Agents.ChiefCharter`), on Home and on Starter, and so do the Project
-  manager template, the project leads and the helper template still on an earlier default text.
+  manager template, the project leads, the helper template and the Operator still on an earlier
+  default text.
 
   After Starter activation, boot adds only the missing Project manager
   template using the chief's runtime, and gives the plain agent `messages.*`
@@ -952,6 +970,7 @@ defmodule Ontic.Agents.Seeds do
     add_later_grants!([{"plain", "messages.*"}, {"chief-of-staff", "pr.status"}])
     charter_project_managers!()
     charter_helper!()
+    charter_operator!()
     charter_chief!(:starter)
   end
 
@@ -968,6 +987,7 @@ defmodule Ontic.Agents.Seeds do
     upgrade_project_leads!()
     charter_project_managers!()
     charter_helper!()
+    charter_operator!()
     add_later_grants!()
     if seed_set == :home, do: charter_chief!(:home)
     add_project_lead_grants!()
@@ -1288,6 +1308,17 @@ defmodule Ontic.Agents.Seeds do
   defp charter_helper! do
     with %Agent{kind: :worker_template, project_id: nil} = helper <- Agents.get("helper"),
          do: recharter!(helper, &(String.trim_trailing(&1) in @earlier_helpers), @helper)
+
+    :ok
+  end
+
+  # The Operator, still on seeded texts alone, takes today's once, by the same rule.
+  defp charter_operator! do
+    earlier = operator_copy(@earlier_operator_look)
+
+    with %Agent{} = operator <- Operator.agent(),
+         true <- Operator.seeded?(operator),
+         do: recharter!(operator, &(&1 == earlier or stock_diagnose?(&1)), operator_copy())
 
     :ok
   end

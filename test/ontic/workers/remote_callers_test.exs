@@ -332,10 +332,17 @@ defmodule Ontic.Workers.RemoteCallersTest do
     worker_on!("adhoc-work-0001", :work)
     worker_on!("adhoc-home-0002", :personal)
 
-    work = call("work-key", :get, "/peer/v1/agent/workers/status") |> json_response(200)
+    status = "/peer/v1/agent/workers/status"
+    work = call("work-key", :get, status, %{"limit" => 50}) |> json_response(200)
     assert Enum.map(work["workers"], & &1["ticket"]) == ["adhoc-work-0001"]
 
-    all = call("personal-key", :get, "/peer/v1/agent/workers/status") |> json_response(200)
+    # Without a limit the ended ones are lines, and those of the other domain are not counted.
+    assert %{"workers" => [], "ended" => %{"count" => 1, "newest" => [line]}} =
+             call("work-key", :get, status) |> json_response(200)
+
+    assert line =~ "adhoc-work-0001"
+
+    all = call("personal-key", :get, status, %{"limit" => 50}) |> json_response(200)
     assert length(all["workers"]) == 2
 
     # The action reads the domain PeerAuth bound, whatever the request says.
@@ -343,7 +350,7 @@ defmodule Ontic.Workers.RemoteCallersTest do
       build_conn()
       |> Plug.Conn.assign(:peer_name, "annex")
       |> Plug.Conn.assign(:peer_scope, :agent_work)
-      |> AgentController.status(%{"domain" => "personal"})
+      |> AgentController.status(%{"domain" => "personal", "limit" => "50"})
       |> json_response(200)
 
     assert Enum.map(direct["workers"], & &1["ticket"]) == ["adhoc-work-0001"]

@@ -2527,7 +2527,7 @@ defmodule Ontic.Runtime.Session do
 
   defp record_recent_event(
          [%{event: {:text_delta, %{text: prev} = pmeta}} = head | rest],
-         %{seq: seq, event: {:text_delta, %{text: chunk}}}
+         %{seq: seq, at: at, event: {:text_delta, %{text: chunk}}}
        )
        when is_binary(prev) and is_binary(chunk) do
     combined = prev <> chunk
@@ -2537,7 +2537,7 @@ defmodule Ontic.Runtime.Session do
         do: utf8_tail(combined, @recent_text_cap),
         else: combined
 
-    [%{head | seq: seq, event: {:text_delta, %{pmeta | text: clipped}}} | rest]
+    [%{head | seq: seq, at: at, event: {:text_delta, %{pmeta | text: clipped}}} | rest]
   end
 
   defp record_recent_event(events, stamped) do

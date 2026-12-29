@@ -47,7 +47,7 @@ defmodule Ontic.Workers do
   import Ontic.Repo.Dialect, only: [overlaps: 2]
 
   import Ecto.Query,
-    only: [from: 2, dynamic: 2, with_cte: 3, union_all: 2, subquery: 1]
+    only: [from: 2, dynamic: 1, dynamic: 2, with_cte: 3, union_all: 2, subquery: 1]
 
   alias Ontic.{
     Agents,
@@ -77,7 +77,7 @@ defmodule Ontic.Workers do
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
   alias Ontic.Tools.{Render, Tokens}
-  alias Ontic.Workers.{Admission, Commitment, Mail, Server, Team, Tickets, Worker}
+  alias Ontic.Workers.{Admission, Commitment, Mail, Server, Signs, Team, Tickets, Worker}
 
   require Logger
 
@@ -3402,12 +3402,58 @@ defmodule Ontic.Workers do
           from(w in Worker, order_by: [desc: w.inserted_at, desc: w.ticket_ref], limit: ^limit)
 
     query
-    |> work_only(opts[:work_only], List.wrap(opts[:shared_project_id]))
-    |> personal_only(opts[:personal_only])
+    |> seen_by(opts)
     |> Repo.all()
     |> views(now)
-    |> Enum.map(&answer/1)
+    |> Enum.map(&if(opts[:git] == false, do: answer(&1), else: answer(&1, opts)))
     |> with_work(opts[:git] != false && ticket_ref)
+  end
+
+  @newest_ended 10
+
+  @doc """
+  What `workers.status` answers when nobody names a worker or a number of them: every worker
+  that has not ended in full, newest first, and of the others their number and one line for
+  each of the newest ten. `opts` choose what the caller sees, as in `status/3`.
+  """
+  @spec overview(DateTime.t(), keyword()) :: map()
+  def overview(now, opts \\ []) do
+    sessions =
+      from s in Session,
+        where: s.kind == :worker and s.status != :ended and not is_nil(s.ticket_ref),
+        select: s.ticket_ref
+
+    live = dynamic([w], w.status in [:queued, :starting] or w.ticket_ref in subquery(sessions))
+    newest = from w in Worker, order_by: [desc: w.inserted_at, desc: w.ticket_ref]
+    workers = from(w in newest, where: ^live) |> seen_by(opts) |> Repo.all() |> views(now)
+
+    ended = from(w in newest, where: ^dynamic(not (^live))) |> seen_by(opts)
+
+    lines =
+      from(w in ended, limit: @newest_ended)
+      |> Repo.all()
+      |> views(now)
+      |> Enum.map(&line(answer(&1)))
+
+    %{
+      workers: Enum.map(workers, &answer(&1, opts)),
+      ended: %{count: Repo.aggregate(ended, :count), newest: lines},
+      more:
+        "workers holds every worker that has not ended. Pass ticket_ref for all about one that ended, or limit for the newest ones in full."
+    }
+  end
+
+  defp line(answer) do
+    ended = answer[:end_reason]
+    state = if ended, do: "#{answer.state}, #{ended}", else: answer.state
+    pr = if answer[:pr], do: ", PR #{answer.pr}"
+    "#{answer.ticket}: #{answer[:title] || "no title"} (#{state}#{pr})"
+  end
+
+  defp seen_by(query, opts) do
+    query
+    |> work_only(opts[:work_only], List.wrap(opts[:shared_project_id]))
+    |> personal_only(opts[:personal_only])
   end
 
   @doc """
@@ -4424,6 +4470,16 @@ defmodule Ontic.Workers do
 
   defp state_word(%Session{status: :starting}), do: "starting"
   defp state_word(_session), do: "running"
+
+  # A live worker also says what it shows of itself.
+  defp answer(view, opts) do
+    turn = view.turn_start && minutes(view.turn_start, view.now)
+
+    view
+    |> answer()
+    |> Map.merge(Signs.of(view.session, view.now, opts[:work_only] == true))
+    |> Map.merge(if turn, do: %{turn_minutes: turn}, else: %{})
+  end
 
   # What workers.status says of one worker.
   defp answer(view) do

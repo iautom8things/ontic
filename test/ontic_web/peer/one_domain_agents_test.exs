@@ -83,7 +83,7 @@ defmodule OnticWeb.Peer.OneDomainAgentsTest do
     {for(row <- json_response(answer, 200)["threads"], do: row["to"]), answer.resp_body}
   end
 
-  defp workers(domain, params \\ %{}) do
+  defp workers(domain, params \\ %{"limit" => 50}) do
     answer = call(domain, :get, "/workers/status", params) |> json_response(200)
     for worker <- answer["workers"], do: worker["ticket"]
   end

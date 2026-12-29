@@ -98,14 +98,20 @@ defmodule Ontic.Workers.SteerTest do
     {:ok, first} = Tools.call(ctx, "workers.status", %{})
     {:ok, second} = Tools.call(ctx, "workers.status", %{})
     assert first == second
+    assert Enum.sort(Enum.map(first.workers, & &1.ticket)) == ~w(bw-5t1 bw-7q2 bw-9k1)
+    assert %{count: 1, newest: [line]} = first.ended
+    assert line =~ "bw-3m8: "
+    assert line =~ "(ended, finished, PR 2141)"
+
+    all = Ontic.Workers.status(nil, now)
     assert {:ok, %{workers: limited}} = Tools.call(ctx, "workers.status", %{"limit" => 2})
-    assert limited == Enum.take(first.workers, 2)
+    assert limited == Enum.take(all, 2)
 
     for invalid <- [nil, "bad", 2.5] do
-      assert Ontic.Workers.status(nil, now, limit: invalid) == first.workers
+      assert Ontic.Workers.status(nil, now, limit: invalid) == all
     end
 
-    by = Map.new(first.workers, &{&1.ticket, &1})
+    by = Map.new(all, &{&1.ticket, &1})
     assert %{state: "running", harness: "Codex", stage: :checks} = by["bw-9k1"]
     assert %{state: "waiting on you", holds: [%{ref: "h-31", minutes: 20}]} = by["bw-7q2"]
 
@@ -223,6 +229,40 @@ defmodule Ontic.Workers.SteerTest do
                "\n\nSkip the flaky test."
              )
            end)
+  end
+
+  @tag spec: "ontic.workers.status_from_records"
+  test "status says how long a live worker is silent, the call it is in and its last words",
+       %{bearer: bearer, pm: pm} do
+    Ontic.ToolsHelpers.use_secrets(impl: Ontic.FoundSecrets)
+    id = started!(bearer, "bw-9k1")
+    long = String.duplicate("word ", 60)
+    :ok = Runtime.send_system(id, "!reply #{long}token ghp_ and the end.", "test")
+    await_status(id, :idle)
+
+    at = fn minutes ->
+      Ontic.ToolsHelpers.ctx(pm, DateTime.add(DateTime.utc_now(), minutes, :minute))
+    end
+
+    assert {:ok, %{workers: [idle]}} = Tools.call(at.(7), "workers.status", %{})
+    assert %{state: "idle", started_at: %DateTime{}, silent_minutes: 7} = idle
+    assert idle.last_words =~ ~r/\A….*token \[redacted\] and the end\.\z/
+    assert String.length(idle.last_words) == 201
+    refute Map.has_key?(idle, :in_call)
+
+    :ok = Runtime.send_system(id, "!tool Bash sleep 900\n!hang", "test")
+
+    assert eventually(fn ->
+             match?(
+               {:ok, %{workers: [%{in_call: %{name: "Bash", minutes: 3}, turn_minutes: 3}]}},
+               Tools.call(at.(3), "workers.status", %{})
+             )
+           end)
+
+    # A work session reads no output of a personal one.
+    session = Repo.get!(Session, id)
+    hidden = Ontic.Workers.Signs.of(%{session | domain: :personal}, DateTime.utc_now(), true)
+    assert Enum.sort(Map.keys(hidden)) == [:silent_minutes, :started_at]
   end
 
   @tag spec: "ontic.workers.reliability_and_read"
