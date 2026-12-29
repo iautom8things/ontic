@@ -2637,8 +2637,7 @@ defmodule OnticWeb.ThreadLive.Home do
   # Objects with a one-tap action on their index row start folded; the
   # rest start open, so their own primary button is one tap away.
   defp open?(%Row{} = row, toggled) do
-    folded? = row.action != nil or row.kind == :slack
-    folded? == MapSet.member?(toggled, row.id)
+    row.action != nil == MapSet.member?(toggled, row.id)
   end
 
   # An open row draws its object in its own place in the index. A row whose

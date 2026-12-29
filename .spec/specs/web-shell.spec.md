@@ -1077,11 +1077,11 @@ decisions:
   covers:
     - ontic.web.shell.req.current_state
   given:
-    - "the seeded triage project with a fact, the Triage PM's thread with a finished turn that read a Jira issue, and Home with Slack not answering"
+    - "the seeded triage project with a fact, the Triage PM's thread with a finished turn that read a Jira issue, and Home with bw not answering"
   when:
-    - "/projects/triage renders, then /projects/triage?fact=<the fact's ref>, then /chat/triage-pm opens the Jira call's detail, then Home opens the Slack lamp's sheet"
+    - "/projects/triage renders, then /projects/triage?fact=<the fact's ref>, then /chat/triage-pm opens the Jira call's detail, then Home opens the bw lamp's sheet"
   then:
-    - "on /projects/triage only #nav-projects-triage carries aria-current='page' and data-state current with the ink bar, and #nav-projects reads data-state parent with no aria-current; the open fact's row and the open call's line carry aria-current and the bar, and no bg-canvas, bg-well or ring-line; the Slack lamp carries aria-expanded true and fills ink; no rail entry draws bg-canvas or ring-line"
+    - "on /projects/triage only #nav-projects-triage carries aria-current='page' and data-state current with the ink bar, and #nav-projects reads data-state parent with no aria-current; the open fact's row and the open call's line carry aria-current and the bar, and no bg-canvas, bg-well or ring-line; the bw lamp carries aria-expanded true and fills ink; no rail entry draws bg-canvas or ring-line"
 - id: ontic.web.shell.scn.filter_and_time_fields
   covers:
     - ontic.web.shell.req.filter_bar

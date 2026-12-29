@@ -33,7 +33,6 @@ defmodule OnticWeb.RemoteObjectTest do
     card: "sign_off",
     report: "thumbs_up",
     digest: "thumbs_up",
-    slack: "slack",
     quota: "retry",
     update_approval: "allow",
     update_failed: "retry"
@@ -98,9 +97,6 @@ defmodule OnticWeb.RemoteObjectTest do
       "project_slug" => "annex"
     }
 
-  defp detail(:slack),
-    do: %{"link" => "https://slack.com/app_redirect?channel=D0ZURI", "kind" => "dm"}
-
   defp detail(kind) when kind in [:question, :quota], do: %{"chat_slug" => "triage-pm"}
 
   defp detail(:agent_changed) do
@@ -156,7 +152,7 @@ defmodule OnticWeb.RemoteObjectTest do
       "kind" => to_string(kind),
       "group" => Map.get(@groups, kind, "decide"),
       "title" => "A #{kind} from annex",
-      "source" => Map.get(%{bw: "bw", slack: "slack", card: "mcpd"}, kind, "ontic"),
+      "source" => Map.get(%{bw: "bw", card: "mcpd"}, kind, "ontic"),
       "at" => "2026-12-11T09:00:00Z"
     }
 
@@ -450,7 +446,6 @@ defmodule OnticWeb.RemoteObjectTest do
 
   defp least(:card), do: {%{card: %{"id" => "c1", "digest" => "d1"}}, %{}}
   defp least(:bw), do: {%{ticket: %{id: "a-1", board: "a", link: nil}}, %{}}
-  defp least(:slack), do: {%{conversation: %{id: "D1", kind: :dm, preview: "", unread: 1}}, %{}}
 
   defp least(:quota) do
     session = %Session{

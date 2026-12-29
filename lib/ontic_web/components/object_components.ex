@@ -8,8 +8,8 @@ defmodule OnticWeb.ObjectComponents do
 
   Home's objects (ontic.attention) live here too, one per kind of row in
   the Waiting on you index: mcpd cards, reports and the backfill digest,
-  conflicts, proposals, agent changes, notes, bw tickets, Slack
-  conversations, quota-ended turns, and command routines that fail or have
+  conflicts, proposals, agent changes, notes, bw tickets,
+  quota-ended turns, and command routines that fail or have
   something to say. Their buttons follow the button
   table: filled orange only for Approve, "Approve and confirm N facts" and
   Thumbs up; Deny, Retry and every other control are bordered. On a delete
@@ -3640,71 +3640,6 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
-  def home_object(%{row: %Row{kind: :slack}} = assigns) do
-    c = assigns.row.data.conversation
-
-    assigns =
-      assign(assigns,
-        id: "object-" <> assigns.row.id,
-        c: c,
-        # "Unread DM" already says one unread message.
-        count?: not (c.kind == :dm and c.preview == "" and c.unread == 1),
-        link: Attention.slack_link(c),
-        age: ago(assigns.checked, assigns.now)
-      )
-
-    ~H"""
-    <.object_card id={@id} data-kind={@row.kind}>
-      <:mark><.row_who who={@row.who} /></:mark>
-      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
-      <:lamp :if={@age}><.checked_age id={@id} age={@age} /></:lamp>
-      <:body>
-        <p :if={@count?} class="text-meta text-graphite">
-          {unread(@c.unread)}{if(@c.kind == :dm, do: "", else: " in this channel")}.
-        </p>
-        <p :if={@age} class="text-caption text-graphite sm:hidden">{String.capitalize(@age)}.</p>
-      </:body>
-      <:actions
-        :if={@link}
-        id={@id <> "-open"}
-        href={@link}
-        target="_blank"
-        rel="noopener"
-        phx-click="att_ack"
-        phx-value-row={@row.id}
-        phx-value-how="open"
-        class={@down && "pointer-events-none opacity-50"}
-        aria-disabled={@down && "true"}
-      >
-        Open in Slack <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" />
-      </:actions>
-      <:actions
-        :if={Map.get(@row.data, :hand_to_pm?, true)}
-        id={@id <> "-hand"}
-        type="button"
-        intent={:tertiary}
-        phx-click="att_ack"
-        phx-value-row={@row.id}
-        phx-value-how="hand"
-        disabled={@down}
-      >
-        Hand to PM
-      </:actions>
-      <:actions
-        id={@id <> "-mark"}
-        type="button"
-        intent={:tertiary}
-        phx-click="att_ack"
-        phx-value-row={@row.id}
-        phx-value-how="mark"
-        disabled={@down}
-      >
-        Mark handled
-      </:actions>
-    </.object_card>
-    """
-  end
-
   def home_object(%{row: %Row{kind: :quota}} = assigns) do
     session = assigns.row.data.session
 
@@ -4432,9 +4367,6 @@ defmodule OnticWeb.ObjectComponents do
   defp proposal_button(%{"kind_key" => _}), do: "Add this kind"
   defp proposal_button(_refs), do: "Approve"
 
-  defp unread(1), do: "1 unread message"
-  defp unread(n), do: "#{n} unread messages"
-
   defp ago(nil, _now), do: nil
   defp ago(at, now), do: Attention.checked_ago(at, now)
 
@@ -4774,7 +4706,7 @@ defmodule OnticWeb.ObjectComponents do
 
   A row Home settles (ontic.attention.remote_home_actions) shows a
   ticket's ref after its title and opens only a page that shows it: Open
-  ticket on its link, Open in Slack, or Open on <machine> at its thread
+  ticket on its link, or Open on <machine> at its thread
   there, or for a card about the machine itself at the machine on
   /instances. What it asks about stands on the card: the sources Approve
   approves, a conflict's two sides with the choices this machine's own card
@@ -5243,7 +5175,7 @@ defmodule OnticWeb.ObjectComponents do
   defp or_nothing(text), do: text
 
   # Where a peer's row opens: a page that shows it, or none. A ticket opens
-  # on its link, a Slack conversation in Slack, a question or a quota-ended
+  # on its link, a question or a quota-ended
   # turn in its thread, a change or a note in its agent's thread, and only a
   # card about the machine itself on /instances. The project page of another
   # machine shows none of these, so no row opens it. A row whose decisions it
@@ -5255,9 +5187,6 @@ defmodule OnticWeb.ObjectComponents do
     cond do
       kind == :bw and meta[:link] ->
         %{label: "Open ticket", to: meta.link, external?: true}
-
-      kind == :slack and meta[:link] ->
-        %{label: "Open in Slack", to: meta.link, external?: true}
 
       kind in [:question, :quota] and meta[:chat_slug] ->
         %{label: on, to: Remote.thread_path(instance, meta.chat_slug), external?: false}
@@ -5522,8 +5451,6 @@ defmodule OnticWeb.ObjectComponents do
           <Glyphs.kind_glyph kind={:ticket} class="size-3" />
         <% :person -> %>
           <Glyphs.kind_glyph kind={:person} class="size-3" />
-        <% :slack -> %>
-          <.icon name="hero-chat-bubble-left-right-micro" class="size-3" />
         <% :mcpd -> %>
           <.icon name="hero-shield-check-micro" class="size-3" />
         <% :command -> %>

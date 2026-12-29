@@ -28,7 +28,7 @@ defmodule Ontic.Attention do
   (ontic.attention.refresh_writes_no_facts). Pages also rebuild the state
   when the ledger or the poller announces a change on `attention`.
 
-  The actions here are the owner's taps on home: settling a bw or Slack row
+  The actions here are the owner's taps on home: settling a bw row
   through the ledger, Thumbs up and its Undo, the decisions on cards,
   drafts, proposals, conflicts and agent changes, and Hand to PM. None
   posts, reacts or marks anything read in Slack, and none makes a gated
@@ -254,13 +254,12 @@ defmodule Ontic.Attention do
   end
 
   # The Update button on every page says all of it, so an older Ontic alone gets a row. A shared
-  # ticket draws once, whichever machines see it. An older release still sends its Slack rows,
-  # which Home leaves to Slack.
+  # ticket draws once, whichever machines see it.
   defp fleet_rows(sources, acks) do
     FleetStore.list()
     |> Remote.rows()
-    |> Enum.reject(&(&1.kind in [:update_approval, :update_failed, :slack]))
-    |> Shared.once(sources.bw.items, [], acks)
+    |> Enum.reject(&(&1.kind in [:update_approval, :update_failed]))
+    |> Shared.once(sources.bw.items, acks)
   end
 
   @doc "How many rows of the Waiting on you index wait on the owner now."
@@ -1330,7 +1329,7 @@ defmodule Ontic.Attention do
 
   defp time(_text), do: nil
 
-  ## bw and Slack
+  ## bw
 
   defp bw_rows(tickets, acks, agents, preloaded_projects) do
     waiting = Enum.reject(tickets, &Ack.settles?(acks, :bw, &1.key, &1.marker))
@@ -1495,11 +1494,6 @@ defmodule Ontic.Attention do
       _ -> exact[board] || by_board[board]
     end
   end
-
-  @doc "Where a Slack conversation opens: Slack's redirect to its channel or DM."
-  @spec slack_link(%{id: String.t()}) :: String.t()
-  def slack_link(%{id: id}),
-    do: "https://slack.com/app_redirect?channel=" <> URI.encode_www_form(id)
 
   ## Quota-ended turns
 
@@ -2111,13 +2105,13 @@ defmodule Ontic.Attention do
     end
   end
 
-  ## Settling bw and Slack rows
+  ## Settling bw rows
 
   @doc """
-  Open, Hand to PM or Mark handled on a bw or Slack row: one
+  Open, Hand to PM or Mark handled on a bw row: one
   `attention_acks` row, written through the ledger as the owner, holding the
-  kind, the key and the marker the row showed, and no ticket or message
-  text (ontic.attention.acks_through_ledger). Mark handled on a quota row,
+  kind, the key and the marker the row showed, and no ticket text
+  (ontic.attention.acks_through_ledger). Mark handled on a quota row,
   sent from another of their machines (ontic.attention.remote_home_actions),
   writes one `quota_acks` row keyed by its session instead, so the row
   leaves until a later session in its thread ends on a quota again.
@@ -2127,9 +2121,6 @@ defmodule Ontic.Attention do
 
   def ack(%Row{kind: :bw, data: %{ticket: ticket}}, opts),
     do: ack(:bw, ticket.key, ticket.marker, opts)
-
-  def ack(%Row{kind: :slack, data: %{conversation: c}}, opts),
-    do: ack(:slack, c.id, c.marker, opts)
 
   # A quota-ended or stuck chat turn they handled elsewhere: one `quota_acks` row keyed by
   # the session (`QuotaAck.turn_key/1`), which no thread's quota line uses.
@@ -2164,9 +2155,9 @@ defmodule Ontic.Attention do
   takes `actor:`, the owner by default; a decision sent from another of their
   machines records `{:owner, "peer:<name>"}`.
   """
-  @spec ack(:bw | :slack, String.t(), String.t(), keyword()) ::
+  @spec ack(:bw, String.t(), String.t(), keyword()) ::
           {:ok, Ack.t()} | {:error, term()}
-  def ack(kind, key, marker, opts \\ []) when kind in [:bw, :slack] do
+  def ack(:bw = kind, key, marker, opts \\ []) do
     now = DateTime.utc_now()
 
     opts
@@ -2207,11 +2198,10 @@ defmodule Ontic.Attention do
 
   @doc """
   Hand to PM: sends the item's project manager, in its thread, a message
-  that points at the item (a bw ticket by board and id, a Slack
-  conversation by its id and newest ts), never a copy of its text. A bw
+  that points at the item (a bw ticket by board and id), never a copy of its text. A bw
   ticket goes to the lead of its board's project, made on this tap when
-  the project, or the repo the board sits in, has none; a Slack item, and
-  a work ticket no project takes, go to the Triage PM. Any reply the PM
+  the project, or the repo the board sits in, has none; a
+  work ticket no project takes goes to the Triage PM. Any reply the PM
   drafts waits as a draft hold for sign-off. Answers the session and the
   agent it went to.
   """
@@ -2239,13 +2229,6 @@ defmodule Ontic.Attention do
     end
   end
 
-  defp hand_to_pm_target(%Row{kind: :slack}) do
-    case Agents.get("triage-pm") do
-      %Agents.Agent{} = pm -> {:ok, pm}
-      nil -> {:error, :no_pm}
-    end
-  end
-
   defp hand_to_pm_target(_row), do: {:error, :not_settleable}
 
   defp lead_for_repo(key, opts) do
@@ -2265,16 +2248,6 @@ defmodule Ontic.Attention do
     outbox = " Anything that goes out to a person waits for their sign-off through outbox.draft."
 
     {:ok, if(Ontic.Tools.grants?(tools, "outbox.draft"), do: text <> outbox, else: text)}
-  end
-
-  defp handoff_text(%Row{kind: :slack, data: %{conversation: c}}, _tools) do
-    what = if c.kind == :dm, do: "a Slack DM", else: "a Slack mention"
-
-    # copy: agent. The Triage PM reads the hand-off, which may name tools.
-    text =
-      "#{Ontic.Identity.display_name()} handed you #{what}: conversation #{c.id}, newest message ts #{c.marker}. Read it through mcpd's Slack read tools. If it needs a reply, draft it with outbox.draft so it waits for their sign-off. Never post it yourself."
-
-    {:ok, text}
   end
 
   ## Thumbs up and Undo
@@ -2329,7 +2302,7 @@ defmodule Ontic.Attention do
   batch triage buckets:
 
     * `:thumbs_up` - local `:report` and `:digest` rows;
-    * `:ack` - local ackable rows (`:bw`, `:slack`, `:quota`, `:stuck_session`)
+    * `:ack` - local ackable rows (`:bw`, `:quota`, `:stuck_session`)
       not on a failing source, plus local safe `:note` items (never `:thread_move`);
     * `:stale` - local safe pending items older than 3 days (reports, digests,
       and safe notice items; never holds, conflicts, proposals, agent changes,
@@ -2373,14 +2346,6 @@ defmodule Ontic.Attention do
 
   defp safe_ack_row?(%Row{source: :bw, kind: :bw, data: %{ticket: %{key: k, marker: m}}})
        when is_binary(k) and is_binary(m),
-       do: true
-
-  defp safe_ack_row?(%Row{
-         source: :slack,
-         kind: :slack,
-         data: %{conversation: %{id: id, marker: m}}
-       })
-       when is_binary(id) and is_binary(m),
        do: true
 
   defp safe_ack_row?(%Row{source: :sessions, kind: kind, data: %{session: %{id: id}}})
@@ -2509,7 +2474,7 @@ defmodule Ontic.Attention do
   end
 
   @doc """
-  Batch marks safe, non-irreversible ackable rows handled (`:bw`, `:slack`,
+  Batch marks safe, non-irreversible ackable rows handled (`:bw`,
   `:quota`, `:stuck_session`, and safe local `:note` items) in a single
   ledger transaction.
 
@@ -2602,10 +2567,6 @@ defmodule Ontic.Attention do
         %Row{source: :bw, kind: :bw, data: %{ticket: %{key: key, marker: marker}}}
         when is_binary(key) and is_binary(marker) ->
           {:cont, {:ok, %{acc | acks: [{:bw, key, marker} | acc.acks]}}}
-
-        %Row{source: :slack, kind: :slack, data: %{conversation: %{id: id, marker: marker}}}
-        when is_binary(id) and is_binary(marker) ->
-          {:cont, {:ok, %{acc | acks: [{:slack, id, marker} | acc.acks]}}}
 
         %Row{source: :sessions, kind: kind, data: %{session: %{id: sid}}}
         when kind in [:quota, :stuck_session] and is_binary(sid) ->

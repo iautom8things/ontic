@@ -7,8 +7,8 @@ defmodule Ontic.Attention.Row do
     * `id` - its DOM-safe id: `#waiting-row-<id>` in the index and
       `#object-<id>` for its object.
     * `group` - the verb it waits under: `:sign_off`, `:allow`,
-      `:thumbs_up`, `:decide`, `:write`, `:import`, `:grade`,
-      `:slack` or `:retry`.
+      `:thumbs_up`, `:decide`, `:write`, `:import`, `:grade`
+      or `:retry`.
     * `kind` - what it is: `:draft`, `:tool_hold`, `:ask`,
       `:field_change`, `:cross_domain`, `:question`, `:decision_ask`,
       `:routine_proposal`, `:pm_proposal`, `:failed_commitment`,
@@ -16,9 +16,9 @@ defmodule Ontic.Attention.Row do
       `:command_result`, `:errored_pr_watch`,
       `:stuck_session`, `:card`, `:report`, `:digest`, `:conflict`,
       `:proposal`, `:agent_changed`, `:eval_change`, `:note`, `:handover`, `:bw`,
-      `:slack`, `:quota`, `:update_approval` or `:update_failed`.
+      `:quota`, `:update_approval` or `:update_failed`.
     * `source` - where it comes from: `:ontic` (pending items and holds),
-      `:mcpd`, `:bw`, `:slack` or `:sessions`. A failing source disables
+      `:mcpd`, `:bw` or `:sessions`. A failing source disables
       its rows' buttons (ontic.attention.failing_source_lamp).
     * `action` - the one-tap action its index row carries, or nil
       (ontic.attention.index_primary_actions): `:approve`, `:thumbs_up`,
@@ -30,7 +30,7 @@ defmodule Ontic.Attention.Row do
       groups (ontic.attention.held_up_first), else nil. Home sets `:new` on a row that
       came while the owner uses the list, which waits at its end.
     * `data` - what its object needs: the hold and card, the item, the
-      ticket, the conversation or the ended session.
+      ticket or the ended session.
   """
   @enforce_keys [:id, :group, :kind, :source, :title]
   defstruct [:id, :group, :kind, :source, :title, :action, :at, :shelf, who: %{}, data: %{}]
@@ -39,7 +39,7 @@ defmodule Ontic.Attention.Row do
           id: String.t(),
           group: atom(),
           kind: atom(),
-          source: :ontic | :mcpd | :bw | :slack | :sessions,
+          source: :ontic | :mcpd | :bw | :sessions,
           title: String.t(),
           action: :approve | :thumbs_up | :retry | :mark_handled | :skip | :dismiss | nil,
           at: DateTime.t() | nil,
@@ -56,7 +56,6 @@ defmodule Ontic.Attention.Row do
     write: "Write",
     import: "Import",
     grade: "Grade",
-    slack: "Slack",
     retry: "Retry"
   ]
 

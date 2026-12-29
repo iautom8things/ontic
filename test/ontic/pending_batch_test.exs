@@ -312,7 +312,7 @@ defmodule Ontic.PendingBatchTest do
       assert Holds.get(hold.ref).status == :pending
     end
 
-    test "batch_ack marks bw, slack, quota, and safe notice rows handled in one change", %{
+    test "batch_ack marks bw, quota, and safe notice rows handled in one change", %{
       project: project,
       agent: agent,
       u: u
@@ -328,14 +328,6 @@ defmodule Ontic.PendingBatchTest do
           source: :bw,
           title: "Ticket",
           data: %{ticket: %{key: "/tmp/board-#{u}::bw-1", marker: "m1"}}
-        },
-        %Row{
-          id: "slack-test-#{u}",
-          group: :slack,
-          kind: :slack,
-          source: :slack,
-          title: "DM",
-          data: %{conversation: %{id: "D#{u}", marker: "1765184400.000100"}}
         },
         %Row{
           id: "quota-#{ended.id}",
@@ -355,13 +347,12 @@ defmodule Ontic.PendingBatchTest do
         }
       ]
 
-      assert {:ok, %{change_id: change_id, count: 4, acked: 3, settled: 1, undoable?: false}} =
+      assert {:ok, %{change_id: change_id, count: 3, acked: 2, settled: 1, undoable?: false}} =
                Attention.batch_ack(rows)
 
       assert is_binary(change_id)
       acks = Ack.by_key()
       assert Ack.settles?(acks, :bw, "/tmp/board-#{u}::bw-1", "m1")
-      assert Ack.settles?(acks, :slack, "D#{u}", "1765184400.000100")
       assert Repo.get_by(QuotaAck, key: QuotaAck.turn_key(ended.id))
       assert Pending.get(note.id).status == :settled
     end
