@@ -75,7 +75,8 @@ defmodule OnticWeb.ProjectLive.Machines do
       leading: leading,
       there: there,
       lead: lead,
-      gone: assigns.lead_gone
+      gone: assigns.lead_gone,
+      shut: assigns.lead_shut
     }
 
     machines =
@@ -228,13 +229,10 @@ defmodule OnticWeb.ProjectLive.Machines do
       host && !host.here? && is_map_key(known.gone, host.name) ->
         since = if at = known.gone[host.name], do: " since #{Stamp.stamp(at)}"
 
-        %{
-          kind: :gone,
-          text:
-            "#{host.name} has been out of reach#{since}." <>
-              if(here.make?, do: " This machine can take over.", else: ""),
-          hosts: if(here.make?, do: [here], else: [])
-        }
+        gone("#{host.name} has been out of reach#{since}.", here)
+
+      host && host.name in known.shut ->
+        gone("This machine cannot open #{host.name}, but #{host.name} still reaches it.", here)
 
       lead != nil and chat == nil and there == nil ->
         %{
@@ -248,6 +246,11 @@ defmodule OnticWeb.ProjectLive.Machines do
         nil
     end
   end
+
+  defp gone(text, %{make?: true} = here),
+    do: %{kind: :gone, text: text <> " This machine can take over.", hosts: [here]}
+
+  defp gone(text, _here), do: %{kind: :gone, text: text, hosts: []}
 
   ## New thread
 

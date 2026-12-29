@@ -33,10 +33,16 @@ defmodule OnticWeb.ProjectLive.Leading do
       for peer <- peers, Remote.down?(peer), into: %{}, do: {peer.name, Remote.heard_at(peer)}
 
     # A machine that this one cannot open may still hold the link open from its side.
+    {held, gone} = Map.split_with(away, fn {machine, _at} -> Line.open?(machine) end)
+
+    # Where only the other side opens the link (`Instances.connects?/1`), nothing is broken.
+    shut = for %{name: name, enabled: true} <- peers, is_map_key(held, name), do: name
+
     assign(socket,
       lead_pins: Remote.lead_pins(project, peers),
       lead_away: away,
-      lead_gone: Map.reject(away, fn {machine, _at} -> Line.open?(machine) end)
+      lead_gone: gone,
+      lead_shut: shut
     )
   end
 

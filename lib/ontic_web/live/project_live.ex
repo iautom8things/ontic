@@ -103,6 +103,7 @@ defmodule OnticWeb.ProjectLive do
         lead_pins: [],
         lead_away: %{},
         lead_gone: %{},
+        lead_shut: [],
         lead_busy: false,
         pm_machines: [],
         pm_on: nil,
