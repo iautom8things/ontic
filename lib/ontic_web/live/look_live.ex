@@ -204,16 +204,21 @@ defmodule OnticWeb.LookLive do
           </:actions>
         </.page_head>
 
+        <p :if={!@loaded?} role="status" class="flex items-center gap-2 text-meta text-graphite">
+          <.spinner size="md" /> Loading themes
+        </p>
         <div :if={@loaded?} class="flex flex-col gap-6">
           <div class="min-w-0 flex-1">
             <section
               id="look-day-colors"
-              class="mb-4 grid gap-3 rounded-xl border border-line bg-raised p-5 shadow-hairline"
+              class="mb-4 grid gap-3 border-line max-desk:border-b max-desk:pb-6 desk:rounded-xl desk:border desk:bg-raised desk:p-5 desk:shadow-hairline"
             >
-              <h2 class="text-body font-semibold tracking-snug">Day look</h2>
-              <p class="text-meta text-graphite">
-                Choose a preset or mix backgrounds and text. Night colors stay the same.
-              </p>
+              <div class="grid gap-1">
+                <h2 class="text-lead font-semibold text-ink">Day look</h2>
+                <p class="text-meta text-graphite">
+                  Choose a preset or mix backgrounds and text. Night colors stay the same.
+                </p>
+              </div>
               <div :for={{group, choices} <- @day} class="grid gap-1.5">
                 <% label =
                   %{"day" => "Preset", "paper" => "Backgrounds", "text" => "Text and edges"}[group] %>
@@ -235,10 +240,10 @@ defmodule OnticWeb.LookLive do
             <section
               id="look-night"
               aria-labelledby="look-night-head"
-              class="mb-4 grid gap-3 rounded-xl border border-line bg-raised p-5 shadow-hairline"
+              class="mb-4 grid gap-3 border-line max-desk:border-b max-desk:pb-6 desk:rounded-xl desk:border desk:bg-raised desk:p-5 desk:shadow-hairline"
             >
-              <div class="grid gap-0.5">
-                <h2 id="look-night-head" class="text-body font-semibold tracking-snug">Night look</h2>
+              <div class="grid gap-1">
+                <h2 id="look-night-head" class="text-lead font-semibold text-ink">Night look</h2>
                 <p class="text-meta text-graphite">
                   Sets the dark theme's colors. Day colors stay the same.
                 </p>
@@ -303,8 +308,8 @@ defmodule OnticWeb.LookLive do
             aria-label="History"
             class="scroll-mt-16"
           >
-            <section class="rounded-xl border border-line bg-raised px-5 pt-4.5 pb-3 shadow-hairline">
-              <h2 class="mb-2 text-body font-semibold tracking-snug">History</h2>
+            <section class="border-line pb-3 max-desk:border-t max-desk:pt-4 desk:rounded-xl desk:border desk:bg-raised desk:px-5 desk:pt-4.5 desk:shadow-hairline">
+              <h2 class="mb-2 text-lead font-semibold text-ink">History</h2>
               <ol>
                 <.version
                   :for={version <- @history}
