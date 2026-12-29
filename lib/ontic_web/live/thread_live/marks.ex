@@ -20,7 +20,7 @@ defmodule OnticWeb.ThreadLive.Marks do
 
   @typedoc """
   One turn of the owner. `n` is its number from 0. `place` is where its prompt stands in what
-  its conversation stores, as `Thread.window_around/3` takes it, and `current?` whether that is
+  its `conversation` stores, as `Thread.window_around/3` takes it, and `current?` whether that is
   the conversation the thread goes on in, so not one from before a switch. `switch` is what the
   thread switched to before this turn, and `asked` whether an agent put a question to the owner
   after it.
@@ -28,6 +28,7 @@ defmodule OnticWeb.ThreadLive.Marks do
   @type mark :: %{
           n: non_neg_integer(),
           session_id: String.t(),
+          conversation: String.t(),
           seq: pos_integer() | nil,
           place: pos_integer(),
           current?: boolean(),
@@ -65,7 +66,7 @@ defmodule OnticWeb.ThreadLive.Marks do
         {words, at} = Map.get(prompts, {turn.conversation, turn.place}, {"", nil})
 
         turn
-        |> Map.take([:n, :session_id, :seq, :place, :current?])
+        |> Map.take([:n, :session_id, :conversation, :seq, :place, :current?])
         |> Map.merge(%{words: words, at: turn.at || at})
         |> Map.put(:artifacts, Map.get(artifacts, turn.n, []))
         |> Map.put(:switch, switches[turn.n])

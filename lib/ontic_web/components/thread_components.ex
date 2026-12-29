@@ -3334,7 +3334,7 @@ defmodule OnticWeb.ThreadComponents do
     ~H"""
     <div
       :if={@session && @session.handoff_from_id}
-      id="continuity-divider"
+      id={"continuity-divider-" <> @session.id}
       data-continuity-from={@session.handoff_from_id}
       role="region"
       aria-label="Session continuity"
@@ -3342,9 +3342,11 @@ defmodule OnticWeb.ThreadComponents do
     >
       <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-line"></span>
       <span class="flex min-w-0 flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-meta text-ink-2">
-        <span id="continuity-summary" class="min-w-0 truncate tabular-nums">{@summary}</span>
+        <span id={"continuity-summary-" <> @session.id} class="min-w-0 truncate tabular-nums">
+          {@summary}
+        </span>
         <.button
-          id="continuity-view-memory"
+          id={"continuity-view-memory-" <> @session.id}
           type="button"
           intent={:tertiary}
           size="xs"

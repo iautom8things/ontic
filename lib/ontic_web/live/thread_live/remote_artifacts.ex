@@ -18,7 +18,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Activity, Artifacts, Repo}
+  alias Ontic.{Activity, Artifacts, Repo, Runtime}
   alias Ontic.Agents.Icon
   alias Ontic.Fleet.Contents
   alias Ontic.Fleet.Remote, as: Fleet
@@ -79,7 +79,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   def shown_json(thread, id, session_id, domains) do
     with [kind, call_id] when kind in ["part", "files"] <- String.split(id, "-", parts: 2) do
       thread
-      |> showing(session_id)
+      |> showing(session_id, domains)
       |> seen(thread, domains)
       |> Enum.find_value(fn row ->
         with {:ok, json} <- shown_by(kind, id, row.session, call_id) do
@@ -142,11 +142,10 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
 
   # The sessions the thread goes on from, the newest first, each with its domain as
   # `Ontic.Artifacts` tells it: what a personal project's session showed is personal.
-  defp showing(thread, session_id) do
-    ids =
-      thread
-      |> Remote.session(Ontic.Runtime.lookup(thread.key))
-      |> Thread.resume_chain()
+  # Of them only those whose conversations a link for one domain reads.
+  defp showing(thread, session_id, domains) do
+    only = with [one] <- Enum.uniq(domains), do: one, else: (_both_or_none -> nil)
+    ids = Remote.reached(thread, Remote.session(thread, Runtime.lookup(thread.key)), only)
 
     ids = if session_id, do: Enum.filter(ids, &(&1 == session_id)), else: ids
 

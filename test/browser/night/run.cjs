@@ -1536,6 +1536,107 @@ const checks = [
     await until(() => first.evaluate(el =>
       Math.abs(el.getBoundingClientRect().top - document.querySelector("#thread-top").getBoundingClientRect().bottom) < 60), "Question 1 is not under the header")
   }},
+  {name: "one click opens an old conversation, and the way up and down moves no text", async run({page, open, composer, key}) {
+    await open("Move the old archive")
+    const asked = () => page.locator("#entries [data-entry=you]").evaluateAll(all =>
+      all.map(el => +el.innerText.match(/Question (\d+)/)?.[1]).filter(Boolean))
+    const row = turn => page.locator("#entries > *", {hasText: "Question " + turn + " about"})
+    const marks = page.locator("#thread-rail [data-marks] > i[data-kind]")
+    await until(async () => (await asked()).join(" ") === "56 57 58", "It opens with " + await asked())
+    await until(async () => await page.locator("#thread-body").getAttribute("data-earlier-turns") === "55", "It does not count 55 earlier turns")
+
+    // One click on the strip, and the page around that turn is here.
+    const track = await page.locator("#thread-rail [data-track]").boundingBox()
+    const card = page.locator("#thread-rail [data-roll] [data-middle] [data-slot=title]")
+    await page.mouse.move(track.x + 15, track.y + track.height / 2)
+    await card.waitFor()
+    await until(async () => {
+      await page.mouse.wheel(0, -60)
+      await wait(80)
+      return /Question \d+/.test(await card.innerText()) && +(await card.innerText()).match(/Question (\d+)/)[1] <= 15
+    }, "The strip does not reach turn 15", 40000)
+    const turn = +(await card.innerText()).match(/Question (\d+)/)[1]
+    await page.mouse.down()
+    await page.mouse.up()
+    await page.mouse.move(900, 450)
+    await row(turn).waitFor({timeout: 5000})
+    await until(() => row(turn).evaluate(el =>
+      Math.abs(el.getBoundingClientRect().top - document.querySelector("#thread-top").getBoundingClientRect().bottom) < 60), "Question " + turn + " is not under the header")
+    must((await asked()).length < 30, "It read " + (await asked()).length + " turns to get there")
+    must(!(await asked()).includes(58), "The newest turn is still on the page")
+
+    // Where the text they read stands, frame by frame, while a page comes in above or below it.
+    const still = async (way, press, read) => {
+      await page.evaluate(() => {
+        const main = document.querySelector("#main").getBoundingClientRect()
+        const at = [...document.querySelectorAll("#entries > [data-row]")].find(el =>
+          el.querySelector("[data-entry=you], [data-entry=agent]") && el.getBoundingClientRect().top > main.top + 120)
+        const tops = window.stoodAt = []
+        const look = () => { tops.push(Math.round(at.isConnected ? at.getBoundingClientRect().top : -9999)); if (window.stoodAt === tops) requestAnimationFrame(look) }
+        look()
+      })
+      await press()
+      await until(read, "Nothing came in")
+      await wait(700)
+      const tops = await page.evaluate(() => { const tops = window.stoodAt; window.stoodAt = null; return tops })
+      const moved = Math.max(...tops) - Math.min(...tops)
+      must(moved <= 2, "The text moved " + moved + " px on the way " + way + ": " + tops.filter((top, i) => top !== tops[i - 1]).slice(0, 12))
+    }
+    const main = page.locator("#main")
+    const first = (await asked())[0]
+    if (first > 1) {
+      await main.evaluate(el => { el.scrollTop = 0 })
+      await wait(300)
+      if ((await asked())[0] === first) await still("up", () => page.locator("#show-earlier").evaluate(el => el.click()), async () => (await asked())[0] < first)
+      await until(async () => (await asked())[0] === 1, "Up ends at question " + (await asked())[0])
+    }
+    for (let k = 0; k < 9 && await page.locator("#show-newer").count(); k++) {
+      await main.evaluate(el => { el.scrollTop = el.scrollHeight })
+      await wait(300)
+      const last = (await asked()).at(-1)
+      await still("down", () => page.locator("#show-newer").evaluate(el => el.click()), async () => (await asked()).at(-1) > last)
+    }
+    const all = await asked()
+    must(all.length === 58 && all.every((n, i) => n === i + 1), "On the way down it shows " + all)
+    must(await page.locator("#thread-body").getAttribute("data-earlier-turns") === "0", "The page lacks turns it does not name")
+    must(await marks.count() > 9, "The strip has " + await marks.count() + " marks")
+
+    // Far up again by the strip.
+    const above = async () => {
+      await page.locator("#thread-rail [data-track]").hover()
+      await card.waitFor()
+      await until(async () => {
+        await page.mouse.wheel(0, -60)
+        await wait(80)
+        return +((await card.innerText()).match(/Question (\d+)/)?.[1] || 99) <= 12
+      }, "The strip does not reach turn 12", 40000)
+      await page.mouse.down()
+      await page.mouse.up()
+      await page.mouse.move(900, 450)
+      await until(async () => (await asked()).length && !(await asked()).includes(58), "The click opens no older part")
+    }
+    // A reload in the middle opens the thread's end.
+    await page.reload()
+    await wait(1500)
+    await above()
+    await page.reload()
+    await page.locator(".phx-connected #entries [data-entry=you]").first().waitFor()
+    await until(async () => (await asked()).at(-1) === 58 && !await page.locator("#show-newer").count(), "After a reload it shows " + await asked())
+
+    // A message from far up goes there too, and the page with it.
+    await wait(1000)
+    await above()
+    await composer.click()
+    await page.keyboard.type("Where are the last boxes?")
+    await key("Enter")
+    const mine = page.locator("#entries [data-entry=you]", {hasText: "Where are the last boxes?"})
+    await mine.waitFor()
+    await until(async () => !(await asked()).length && !await page.locator("#show-newer").count(), "The older part is still there")
+    await until(() => mine.evaluate(el => {
+      const box = el.getBoundingClientRect(), dock = document.querySelector("#composer-dock").getBoundingClientRect()
+      return box.top > 0 && box.bottom <= dock.top + 1
+    }), "Their message is not in view")
+  }},
   {name: "a click far up goes to that turn, however long the thread", async run({page, open}) {
     await open("Read the harbour logs")
     const box = await page.locator("#thread-rail [data-track]").boundingBox()

@@ -73,14 +73,15 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   @doc """
   The newest helpers and council members the sessions of `thread` asked, as JSON,
   newest first. Only those `seen` keeps cross the link, by what they run and their
-  title, never their brief, answer or login.
+  title, never their brief, answer or login. A link that serves `only` one domain hears of
+  none that a session asked whose conversation stays here.
   """
-  @spec helpers(Thread.t(), ([Session.t()] -> [Session.t()])) :: [map()]
-  def helpers(%Thread{} = thread, seen) do
+  @spec helpers(Thread.t(), ([Session.t()] -> [Session.t()]), atom()) :: [map()]
+  def helpers(%Thread{} = thread, seen, only) do
     session = Remote.session(thread, Runtime.lookup(thread.key))
 
     session
-    |> Thread.helpers(Thread.resume_chain(session))
+    |> Thread.helpers(Remote.reached(thread, session, only))
     |> seen.()
     |> Enum.take(-@helpers)
     |> Enum.reverse()

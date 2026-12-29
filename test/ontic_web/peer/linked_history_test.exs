@@ -9,6 +9,7 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
   import Ontic.ClaudeTranscript
 
   alias Ontic.{Agents, FleetStub, Projects, Repo, Threads, ToolsHelpers}
+  alias Ontic.Holds.Hold
   alias Ontic.Sessions.{Session, Turn}
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
@@ -201,6 +202,83 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
 
     assert words([page, before]) == ["Two", "Three"]
     assert %{"cursor" => nil, "earlier_turns" => nil} = before
+  end
+
+  # Before the newest one came a handoff from a session of the other domain, or one that names
+  # none before it. What waits in the ones that stay here stays here, and so does who they asked.
+  test "what a session of the other domain asks or starts stays here", c do
+    link!(["work"])
+
+    for {there, n} <-
+          Enum.with_index([%{project_id: c.home.id}, %{project_id: nil, domain: :personal}]) do
+      hour = n * 10
+      {:ok, thread} = Threads.create(c.work, %{title: "Berths #{n}"}, by: :owner)
+      c = %{c | thread: thread}
+      oldest = session!(c, hour, ["Oldest"], there)
+      empty = session!(c, hour + 1, [], there)
+      before = session!(c, hour + 2, ["Before"], there)
+      newest = session!(c, hour + 3, ["Newest"], %{handoff_from_id: before.id})
+      assert Thread.resume_chain(newest) == [newest.id, before.id, empty.id, oldest.id]
+
+      routes = [
+        "",
+        "/marks",
+        "/activity",
+        "/artifacts",
+        "/artifacts?older=1",
+        "/activity?run=run-a-c-#{hour}-0"
+      ]
+
+      told = fn -> for rest <- routes, do: raw(c, rest).resp_body end
+      quiet = told.()
+
+      for {session, k} <- [{oldest, 1}, {before, 2}] do
+        for kind <- [:question, :ask], do: waits!(session, kind, "Quillfeather #{k}")
+
+        ToolsHelpers.session!(c.agent, %{
+          kind: :helper,
+          parent_session_id: session.id,
+          title: "Quillfeather helper #{k}",
+          domain: :personal,
+          status: :ended,
+          started_at: session.started_at
+        })
+      end
+
+      # Nothing in any answer changes, so no text, no id and no count goes out.
+      assert told.() == quiet
+      all = Enum.join(told.()) <> Jason.encode!(pages(c, 1))
+      assert all =~ "Newest"
+      refute all =~ "Quillfeather"
+      refute all =~ "Before"
+      for %{id: id} <- [oldest, empty, before], do: refute(all =~ id)
+
+      # The link for both domains names who they asked.
+      link!(["work", "personal"])
+      assert raw(c, "/activity").resp_body =~ "Quillfeather helper 1"
+      link!(["work"])
+    end
+  end
+
+  defp waits!(session, kind, words) do
+    n = System.unique_integer([:positive])
+
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Asked", fn _change ->
+        {:ok,
+         Repo.insert!(%Hold{
+           n: n,
+           ref: Hold.ref(n),
+           kind: kind,
+           status: :pending,
+           agent_id: session.agent_id,
+           session_id: session.id,
+           project_id: session.project_id,
+           tool: words,
+           target: words,
+           payload: %{"question" => words, "tool_use_id" => "call-#{n}"}
+         })}
+      end)
   end
 
   defp raw(c, rest) do

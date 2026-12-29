@@ -408,14 +408,14 @@ defmodule OnticWeb.ThreadContinuityTest do
 
     assert has_element?(
              view,
-             "#continuity-divider #continuity-summary",
+             "[id^=continuity-divider] [id^=continuity-summary]",
              "Carried 5 facts · 2 commitments · 3 watches"
            )
 
-    assert has_element?(view, "#continuity-view-memory", "View memory")
+    assert has_element?(view, "[id^=continuity-view-memory]", "View memory")
 
     # Tapping View memory opens Inspector Context tab directly.
-    view |> element("#continuity-view-memory") |> render_click()
+    view |> element("[id^=continuity-view-memory]") |> render_click()
     assert has_element?(view, "#thread-inspector #inspector-context")
     assert has_element?(view, "#inspector-tabs-context[aria-checked=true]")
 
@@ -752,7 +752,7 @@ defmodule OnticWeb.ThreadContinuityTest do
 
     html = render(view)
     {before_pos, _} = :binary.match(html, "Before handoff reply")
-    {divider_pos, _} = :binary.match(html, ~s(id="continuity-divider"))
+    {divider_pos, _} = :binary.match(html, ~s(id="continuity-divider-))
     {reply_pos, _} = :binary.match(html, "Watch wake live reply")
     assert before_pos < divider_pos
     assert divider_pos < reply_pos
@@ -837,7 +837,7 @@ defmodule OnticWeb.ThreadContinuityTest do
 
     html = render(view)
     {before_pos, _} = :binary.match(html, "Prior project reply")
-    {divider_pos, _} = :binary.match(html, ~s(id="continuity-divider"))
+    {divider_pos, _} = :binary.match(html, ~s(id="continuity-divider-))
     {reply_pos, _} = :binary.match(html, "Reattached over presence")
     assert before_pos < divider_pos
     assert divider_pos < reply_pos
