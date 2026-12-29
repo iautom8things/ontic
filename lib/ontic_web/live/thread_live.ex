@@ -12745,9 +12745,9 @@ defmodule OnticWeb.ThreadLive do
                 this.colGuardUntil = Date.now() + COL_GUARD_MS
               }
               if (this.follows()) {
-                if (widthChanged || this.gap() > 1) {
-                  this.toEnd(false)
-                }
+                if (widthChanged) this.toEnd(false)
+                // A reply that grew glides, as it does for the observer.
+                else if (this.gap() > 1) this.queueFollow()
               } else if (!landed) {
                 const held = this.restore(prev.anchor)
                 if (held && widthChanged) this.colAnchor = held

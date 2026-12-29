@@ -80,6 +80,69 @@ defmodule Ontic.MarkdownBlocksTest do
            |> MarkdownBlocks.fence_start() == 7
   end
 
+  # The text up to its last whole sentence, the same read whole and byte by byte.
+  defp sentence(text) do
+    cut = fn scan -> MarkdownBlocks.sentence(scan) || 0 end
+    whole = MarkdownBlocks.new() |> MarkdownBlocks.advance(text) |> cut.()
+
+    bytes =
+      Enum.reduce(1..byte_size(text), MarkdownBlocks.new(), fn n, scan ->
+        MarkdownBlocks.advance(scan, binary_part(text, 0, n))
+      end)
+
+    assert cut.(bytes) == whole, "read byte by byte it ends elsewhere: #{inspect(text)}"
+    binary_part(text, 0, whole)
+  end
+
+  @tag spec: "ontic.runtime.session.req.paced_text"
+  @tag spec: "ontic.runtime.session.scenario.sentence_ends"
+  test "a sentence ends at its mark once the next word begins, and nowhere else" do
+    assert sentence("It ran late. Nothing was lost") == "It ran late. "
+    assert sentence("Did it? Yes! It took 3.5 min") == "Did it? Yes! "
+    assert sentence("The bank said \"no.\" Then it closed") == "The bank said \"no.\" "
+    assert sentence("**It failed.** We go on") == "**It failed.** "
+
+    assert sentence("Read [the plan](https://a.example/b.c?d=1). Then go") ==
+             "Read [the plan](https://a.example/b.c?d=1). "
+
+    assert sentence("行は入りました。明日は") == "行は入りました。"
+
+    for open <- [
+          "It ran late.",
+          "It ran late. ",
+          "It took 3.5 minutes and",
+          "Three things, e.g. the lock",
+          "Dr. Berg wrote",
+          "Am 3. Mai kam",
+          "z. B. Zucker",
+          "Look at lib/a.ex for",
+          "See `a. B` and",
+          "See `a. B",
+          "**Not yet. It goes on",
+          "Read [the plan. It",
+          "It ended. mix test runs",
+          "- An item. It goes on",
+          "| a. B | c. D",
+          "# A title. Its end"
+        ],
+        do: assert(sentence(open) == "", open)
+
+    # A code block or a table ends the text before it.
+    assert sentence("The rule\n```ex\na. B\n") == "The rule\n"
+    assert sentence("The days:\n| a | b |\n") == "The days:\n"
+  end
+
+  @tag spec: "ontic.runtime.session.req.paced_text"
+  @tag spec: "ontic.runtime.session.scenario.paced_hold_ceiling"
+  test "long held prose is cut at a sentence of its item, then a clause, then a word" do
+    late = &(MarkdownBlocks.new() |> MarkdownBlocks.advance(&1) |> MarkdownBlocks.late(0))
+    assert late.("- An item. It goes on, and on") == byte_size("- An item. ")
+    assert late.("It goes on, and on and") == byte_size("It goes on, ")
+    assert late.("It goes on and on") == byte_size("It goes on and ")
+    assert late.("See `mix test --only this") == byte_size("See ")
+    assert late.("## Results") == nil
+  end
+
   @tag spec: "ontic.runtime.session.req.paced_text"
   @tag spec: "ontic.runtime.session.scenario.release_points"
   test "the scan reads each byte once: 100k characters cost under 20 times 10k" do
@@ -103,6 +166,7 @@ defmodule Ontic.MarkdownBlocksTest do
       seen = seen <> delta
       scan = MarkdownBlocks.advance(scan, seen)
       _ = MarkdownBlocks.ready(scan, seen)
+      _ = MarkdownBlocks.sentence(scan)
       {scan, seen}
     end)
 

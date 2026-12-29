@@ -107,14 +107,15 @@ defmodule Ontic.Runtime.Session.Core do
       (`Ontic.Runtime.Session.Schedule`).
     * the pace of the turn's text (ontic.runtime.session.req.paced_text).
       While a turn runs, `Ontic.Runtime.Session.Pace` holds each message's
-      deltas and stamps one finished Markdown block at a time, so the ring,
+      deltas and stamps finished blocks and sentences, so the ring,
       every broadcast and every page carry the same chunks: the first as
-      soon as the message has one, the next no sooner than `pace_ms` (60)
-      after it. Text held `pace_hold_ms` (250) while the agent keeps
-      writing goes out to its last line, and a long code block, once cut
-      into, grows a line at a time. A message that gets no new text for
-      `pace_idle_ms` (120) lets out all it holds, on its
-      `{:pace, message_id}` timer, re-armed by each delta it holds. An event
+      soon as the message has one, the next no sooner than `pace_ms` (700)
+      after it. Text held `pace_hold_ms` (2,000) with no such end goes out to
+      its last line, clause or word. Code and table rows grow by lines,
+      `pace_line_ms` (60) apart, once a fence held text for
+      `pace_line_hold_ms` (250). A message that gets no new text for
+      `pace_idle_ms` (1,500) lets out all it holds. Its
+      `{:pace, message_id}` timer looks at the clock when no delta does. An event
       that adds a row lets out every message's held text first,
       `message_done` its own, and every end of a turn or the session does
       too before the turn checks read the ring. With no turn running, or
@@ -138,7 +139,7 @@ defmodule Ontic.Runtime.Session.Core do
   Runtime passes the workspace idle and hang times at launch. Overrides
   come from `config :ontic, Ontic.Runtime.Session` (`:idle_ms`,
   `:idle_recheck_ms`, `:hang_ms`, `:tool_hang_ms`, `:work_look_ms`, `:work_hang_ms`, `:cancel_wait_ms`, `:pace`,
-  `:pace_ms`, `:pace_idle_ms`, `:pace_hold_ms`), with the defaults above, and can
+  `:pace_ms`, `:pace_idle_ms`, `:pace_hold_ms`, `:pace_line_ms`, `:pace_line_hold_ms`), with the defaults above, and can
   be set per session.
   """
 
@@ -163,9 +164,13 @@ defmodule Ontic.Runtime.Session.Core do
     cancel_wait_ms: 30_000,
     steer_wait_ms: 10_000,
     pace: true,
-    pace_ms: 60,
-    pace_idle_ms: 120,
-    pace_hold_ms: 250
+    # Prose goes by sentences. Lower ones brought it a few words at a time, which is
+    # hard to read (ontic.runtime.session.req.paced_text).
+    pace_ms: 700,
+    pace_idle_ms: 1_500,
+    pace_hold_ms: 2_000,
+    pace_line_ms: 60,
+    pace_line_hold_ms: 250
   }
 
   # Events that add a row on the page: held text goes out before them.
@@ -542,7 +547,7 @@ defmodule Ontic.Runtime.Session.Core do
     acc |> rearm_hang() |> done()
   end
 
-  # A delta of the running turn waits in the pace until its block is done.
+  # A delta of the running turn waits in the pace until its sentence or block is done.
   def handle(
         %__MODULE__{turn: turn, limits: %{pace: true}} = s,
         {:event, {:text_delta, info}, now}
@@ -553,7 +558,7 @@ defmodule Ontic.Runtime.Session.Core do
     {%{s | pace: pace}, []}
     |> let_out(release, now)
     |> rearm_hang()
-    |> pace_timer(info.message_id)
+    |> pace_timer(info.message_id, now)
     |> done()
   end
 
@@ -1147,8 +1152,11 @@ defmodule Ontic.Runtime.Session.Core do
   defp fire({%{turn: nil}, _} = acc, :cancel_wait, _now), do: acc
   defp fire(acc, :cancel_wait, now), do: end_session(acc, :hung, now)
 
-  # The message got no new text for the idle wait: all it holds goes out.
-  defp fire(acc, {:pace, id}, now), do: flush(acc, id, now)
+  # No delta came since: what waited for its time goes out, or after a long silence all of it.
+  defp fire({s, effects}, {:pace, id}, now) do
+    {pace, release} = Pace.due(s.pace, id, now, s.limits)
+    {%{s | pace: pace}, effects} |> let_out(release, now) |> pace_timer(id, now)
+  end
 
   ## Turns
 
@@ -2065,11 +2073,12 @@ defmodule Ontic.Runtime.Session.Core do
   defp let_out(acc, nil, _now), do: acc
   defp let_out(acc, {_id, info}, now), do: put_stamp(acc, {:text_delta, info}, now)
 
-  # A message that still holds text gets out within the idle wait.
-  defp pace_timer({s, _} = acc, id) do
-    if Pace.held(s.pace, id) > 0,
-      do: arm(acc, {:pace, id}, s.limits.pace_idle_ms),
-      else: disarm(acc, {:pace, id})
+  # A message that still holds text is looked at again when it may let out more.
+  defp pace_timer({s, _} = acc, id, now) do
+    case Pace.wait(s.pace, id, now, s.limits) do
+      nil -> disarm(acc, {:pace, id})
+      ms -> arm(acc, {:pace, id}, ms)
+    end
   end
 
   defp flush({s, effects}, id, now) do

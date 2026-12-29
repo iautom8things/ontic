@@ -18,10 +18,17 @@ defmodule Ontic.MarkdownBlocks do
   ends with the item, a backtick run with a backtick later on its line is
   inline code, and a lone CR ends a line as LF and CRLF do.
 
-  Text the pace has held too long is cut by line instead (`line_cut/3`):
-  at the end of its last finished line, inside a fence too, or outside a
-  fence at the last space of the line still being written. A title still
-  waiting for its first line is never cut from it.
+  Prose may also be cut after a finished sentence (`sentence/1`), found by
+  `Ontic.MarkdownBlocks.Prose`, and a list item only at its end. A table grows by
+  finished rows once its first one stands (`rows/1`), so its head never
+  shows as plain text.
+
+  Text the pace has held too long is cut at a lesser place (`late/2`): a
+  sentence inside a list item, else a finished line or a clause, else the
+  last space outside inline code, a link and bold text. `line_cut/3` is the
+  last resort: the end of the last finished line, inside a fence too, or
+  outside a fence any last space. A title still waiting for its first line
+  is never cut from it.
 
   The scan is incremental: `advance/2` reads only what arrived since the
   last call, plus the line still being written, so a message costs time
@@ -39,14 +46,26 @@ defmodule Ontic.MarkdownBlocks do
   @title ~r/\A {0,3}(?:\#{1,6}(?:[ \t]|\z)|\*\*(?:[^*]|\*(?!\*))+\*\*:?\z)/
   # An unindented heading ends the paragraph or list before it; a bold line does not.
   @heading ~r/\A\#{1,6}(?:[ \t]|\z)/
+  @table ~r/\A[ \t]*\|/
+  # A line of prose never starts so, also while it is still being written.
+  @no_prose ~r/\A(?:[ \t]*\|| {0,3}\#{1,6}[ \t])/
 
-  defstruct size: 0, line_start: 0, fence: nil, point: nil, title?: false
+  alias Ontic.MarkdownBlocks.Prose
+
+  defstruct size: 0,
+            line_start: 0,
+            fence: nil,
+            point: nil,
+            title?: false,
+            table: 0,
+            prose: %Prose{}
 
   @typedoc """
   A scan of a growing text: the bytes read (`size`), where the line still
   being written starts, the open fence and where its opening line starts,
-  the last release point among the finished lines and whether a title
-  waits for its content.
+  the last release point among the finished lines, whether a title
+  waits for its content, the finished lines of the table it stands in and
+  what the prose holds.
   """
   @type t :: %__MODULE__{
           size: non_neg_integer(),
@@ -57,10 +76,13 @@ defmodule Ontic.MarkdownBlocks do
                 marker: String.t(),
                 indent: non_neg_integer(),
                 min_indent: non_neg_integer(),
-                start: non_neg_integer()
+                start: non_neg_integer(),
+                body: non_neg_integer()
               },
           point: nil | non_neg_integer(),
-          title?: boolean()
+          title?: boolean(),
+          table: non_neg_integer(),
+          prose: Prose.t()
         }
 
   @doc "A scan of no text."
@@ -102,6 +124,30 @@ defmodule Ontic.MarkdownBlocks do
 
   def ready(%__MODULE__{point: point}, _text), do: point
 
+  @doc "The end of the last finished sentence of prose, or nil. A list item's do not count."
+  @spec sentence(t()) :: non_neg_integer() | nil
+  def sentence(%__MODULE__{prose: prose}), do: prose.sentence
+
+  @doc "Whether the text ends as a sentence does, with nothing after it that would prove it."
+  @spec ends?(t(), binary()) :: boolean()
+  def ends?(%__MODULE__{fence: nil, prose: prose}, text), do: Prose.ends?(prose, text)
+  def ends?(_scan, _text), do: false
+
+  @doc "The end of the last finished row of a table that has its head and one row, or nil."
+  @spec rows(t()) :: non_neg_integer() | nil
+  def rows(%__MODULE__{table: lines, line_start: start}) when lines > 2, do: start
+  def rows(_scan), do: nil
+
+  @doc "Where prose held too long is cut best, past byte `from`, or nil."
+  @spec late(t(), non_neg_integer()) :: non_neg_integer() | nil
+  def late(%__MODULE__{fence: nil, prose: prose} = scan, from) do
+    line = if scan.title? or scan.table in 1..2, do: 0, else: scan.line_start
+
+    Enum.find([prose.item_sentence, max(line, prose.clause), prose.space], &(&1 > from))
+  end
+
+  def late(_scan, _from), do: nil
+
   @doc """
   Where text held too long may be cut, past byte `from`: the end of the
   last finished line, or with none, outside a fence, just past the last
@@ -109,6 +155,11 @@ defmodule Ontic.MarkdownBlocks do
   first line or nothing past `from` qualifies.
   """
   @spec line_cut(t(), binary(), non_neg_integer()) :: non_neg_integer() | nil
+  # A fence that just opened waits for its first line, or an empty box would show.
+  def line_cut(%__MODULE__{fence: %{start: open, body: start}, line_start: start}, _text, from)
+      when from <= open,
+      do: nil
+
   def line_cut(%__MODULE__{line_start: start} = scan, _text, from) when start > from,
     do: if(scan.title?, do: nil, else: start)
 
@@ -141,7 +192,7 @@ defmodule Ontic.MarkdownBlocks do
   defp lines(scan, text, from) do
     case :binary.match(text, ["\n", "\r"], scope: {from, byte_size(text) - from}) do
       :nomatch ->
-        %{scan | size: byte_size(text)}
+        written(%{scan | size: byte_size(text)}, text)
 
       {at, 1} ->
         line = trim_end(text, scan.line_start, at)
@@ -152,10 +203,49 @@ defmodule Ontic.MarkdownBlocks do
              do: at + 1,
              else: at
 
-        scan = scan |> line(line, at + 1) |> Map.put(:line_start, at + 1)
-        lines(scan, text, at + 1)
+        scan = scan |> line(line, at + 1) |> prose(scan, line, text, at + 1)
+        lines(%{scan | line_start: at + 1}, text, at + 1)
     end
   end
+
+  # The line still being written.
+  defp written(%{fence: nil, line_start: start} = scan, text) do
+    line = binary_part(text, start, min(byte_size(text) - start, 16))
+
+    if Regex.match?(@no_prose, line),
+      do: scan,
+      else: %{scan | prose: scan.prose |> item(line) |> Prose.read(text, byte_size(text))}
+  end
+
+  defp written(scan, _text), do: scan
+
+  # What a finished line means for the prose around it; `before` is the scan without it.
+  defp prose(scan, before, line, text, next) do
+    start = before.line_start
+    table? = scan.fence == nil and Regex.match?(@table, line)
+
+    cond do
+      before.fence != nil ->
+        %{scan | prose: Prose.skip(scan.prose, next), table: 0}
+
+      # The text before a fence or a table ends there, unless that is its title.
+      (scan.fence != nil or (table? and before.table == 0)) and not before.title? ->
+        prose = scan.prose |> Prose.finish(start) |> Prose.skip(next)
+        %{scan | prose: prose, table: if(table?, do: 1, else: 0)}
+
+      table? ->
+        %{scan | prose: Prose.skip(scan.prose, next), table: before.table + 1}
+
+      scan.fence != nil or line == "" or scan.title? ->
+        %{scan | prose: Prose.skip(scan.prose, next), table: 0}
+
+      true ->
+        %{scan | prose: scan.prose |> item(line) |> Prose.read(text, next), table: 0}
+    end
+  end
+
+  defp item(prose, line),
+    do: if(Regex.match?(@item, line), do: %{prose | item?: true}, else: prose)
 
   # One finished line; `next` is where the line after it starts.
   defp line(scan, line, next) do
@@ -177,7 +267,7 @@ defmodule Ontic.MarkdownBlocks do
 
         cond do
           scan.fence == nil ->
-            fence = %{marker: marker, indent: indent, min_indent: 0, start: start}
+            fence = %{marker: marker, indent: indent, min_indent: 0, start: start, body: next}
             %{scan | fence: fence, title?: false}
 
           closes?(scan.fence, marker, indent, line, prefix) ->
@@ -189,7 +279,7 @@ defmodule Ontic.MarkdownBlocks do
 
       list_fence != nil ->
         {marker, indent} = list_fence
-        fence = %{marker: marker, indent: indent, min_indent: indent, start: start}
+        fence = %{marker: marker, indent: indent, min_indent: indent, start: start, body: next}
         %{scan | fence: fence, title?: false}
 
       scan.fence == nil and line == "" and start > 0 ->
