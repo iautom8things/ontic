@@ -91,8 +91,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.{Reach, Store}
+  alias Ontic.Harness.Models
   alias Ontic.Projects.Shared
-  alias Ontic.Runtime.Inbox
+  alias Ontic.Runtime.{Inbox, Profiles}
   alias Ontic.Search.Words
   alias Ontic.Sessions.Turn
 
@@ -416,14 +417,14 @@ defmodule OnticWeb.ThreadLive.Remote do
       "agent" => with(%{name: name} <- RemoteAgent.agent(thread, only), do: name),
       # What this machine takes and answers, for one that asks (req.remote_activity).
       "takes" =>
-        ["files", "activity", "work", "place", "switches" | RemoteTabs.names()] ++
-          files(thread, session),
+        ["files", "activity", "work", "place" | RemoteTabs.names()] ++ files(thread, session),
       "own_servers" => OnticWeb.OwnServersSwitch.json(thread),
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.
       "watch" => watch_json(ThreadGuard.watch_target(thread)),
       "next_step" => session != nil and Ontic.Harness.steers(session.harness) != nil,
       "switch" => switch_json(thread, only),
       "switching" => if(named?, do: switching(thread, session)),
+      "next_switch" => next_switch(thread, session, only),
       "new" => session == nil and match?(%Thread{record: %{title: nil}}, thread),
       "may_lead" => OnticWeb.ThreadComponents.may_lead?(thread),
       "project" =>
@@ -611,6 +612,26 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp switching(_thread, _session), do: nil
+
+  # The saved pick, where the thread's last session ran on another. What a start fills in or
+  # drops by itself (a model, an effort, an old name of the login) is no switch.
+  defp next_switch(%Thread{kind: :chat, version: %{}} = thread, %{harness: harness} = last, only) do
+    picked = ThreadComponents.current_runs(thread)
+
+    picked =
+      if picked.harness == harness do
+        login? = Profiles.same_login?(harness, picked.profile, last.profile)
+        profile = if login?, do: last.profile, else: picked.profile
+        effort = Models.keep_effort(harness, picked.effort)
+        %{picked | model: picked.model || last.model, profile: profile, effort: effort}
+      else
+        picked
+      end
+
+    if Threads.switched?(last, picked), do: login_for(picked, only)
+  end
+
+  defp next_switch(_thread, _last, _only), do: nil
 
   defp permission(%Thread{version: %{permission: _} = version}),
     do: to_string(version.permission)
@@ -936,8 +957,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       turn_at: nil,
       # The object of a turn that ended early, with its Retry list.
       ended: nil,
-      # A pick no session runs on yet: what ran before it and since when its divider stands.
+      # The divider this page drew for a pick no session runs on yet.
       pending_switch: nil,
+      # What was sent from here, by its message id, until that machine says it back.
+      sending: %{},
       # The drawer of a `/btw` side chat there, the last saved decision and sentence.
       side: nil,
       decision: nil,
@@ -1483,7 +1506,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp on_event({"page", page}, socket) do
-    %{instance: instance, slug: slug, session_id: session_id} = socket.assigns.remote
+    %{instance: instance, slug: slug} = socket.assigns.remote
     # Only that machine's own answer says whether a turn still waits for Retry.
     {ended, page} = Map.pop(page, "ended")
     {side, page} = Map.pop(page, "side")
@@ -1502,7 +1525,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       landed: true,
       offline: false,
       attempt: 0,
-      error: nil
+      error: nil,
+      sending: %{}
     )
     |> put(side: side && SideChatLive.from_json(side))
     |> put_slash()
@@ -1514,7 +1538,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> drew(entries)
     |> stream(:entries, lined, reset: true)
     |> put_ended(ended)
-    |> keep_switch(session_id)
+    |> put_switch()
     |> put_kept()
     |> look(entries)
     |> land_item()
@@ -1529,24 +1553,28 @@ defmodule OnticWeb.ThreadLive.Remote do
       do: Store.add_entries(socket.assigns.remote.instance, socket.assigns.remote.slug, said)
 
     {socket, entries} = take_over(socket, decode_entries(entries, socket))
+    said = for %{type: :you, message_id: mid} <- entries, do: mid
+    socket = put(socket, sending: Map.drop(socket.assigns.remote.sending, said))
     entries |> Enum.reduce(drew(socket, entries), &add(&2, &1)) |> follow_turn()
   end
 
-  defp on_event({"status", data}, socket),
-    do:
-      socket
-      |> status(data, begun(socket))
-      |> keep_switch(socket.assigns.remote.session_id)
-      |> follow_turn()
-      |> read_tab_later()
-      |> count_made(socket)
+  defp on_event({"status", data}, socket) do
+    was = socket.assigns.remote.session_id
+    now = status(socket, data, begun(socket))
+
+    if(now.assigns.remote.session_id == was, do: now, else: ran(now))
+    |> put_switch()
+    |> follow_turn()
+    |> read_tab_later()
+    |> count_made(socket)
+  end
 
   defp on_event({"unsaid", %{"message_id" => mid}}, socket), do: unsay(socket, mid)
 
   defp on_event({"thread", data}, socket) do
     socket
     |> put(thread: thread(data, socket.assigns.remote.thread))
-    |> put_switch(socket.assigns.remote.thread)
+    |> put_switch()
     |> put_slash()
     |> put_title()
     |> put_limits()
@@ -1569,72 +1597,61 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp on_event(_event, socket), do: socket
 
-  # That machine saved another pick (ontic.web.threads.req.switch_dividers). One divider stands
-  # for it until a session runs on it, and a pick of what ran before takes it away. An older
-  # Ontic sends no divider of its own later, so there none stands.
-  defp put_switch(%{assigns: %{remote: %{thread: thread, pending_switch: pending}}} = socket, was) do
-    {before, picked} = {pick(was), pick(thread)}
-    from = if pending, do: pending.from, else: before
+  # The saved pick no session runs on yet stands as one divider at the end, once nothing runs
+  # and the thread holds a message (ontic.web.threads.req.switch_dividers). That machine says
+  # which pick it is, or none, and an older one says nothing.
+  defp put_switch(%{assigns: %{remote: %{pending_switch: was} = remote}} = socket) do
+    json =
+      if remote.status in [nil, :ended] and remote.said != %{}, do: remote.thread[:next_switch]
+
+    key = if was, do: was.key, else: "live-#{System.unique_integer([:positive])}"
+    at = if was && was.json == json, do: was.at, else: DateTime.utc_now()
+    divider = json && switch(json, at, key)
 
     cond do
-      not takes?(socket, "switches") or before == nil or picked in [nil, before] ->
-        socket
+      divider != nil ->
+        socket = socket |> put(pending_switch: %{key: key, at: at, json: json}) |> add(divider)
+        # A message sent before that machine named the pick goes under it.
+        if was,
+          do: socket,
+          else:
+            remote.sending |> unsaid() |> Enum.reduce(socket, &add(unsay(&2, &1.message_id), &1))
 
-      Threads.switched?(from, picked) ->
-        key = if pending, do: pending.key, else: "live-#{System.unique_integer([:positive])}"
-        socket |> put(pending_switch: %{key: key, from: from, at: nil}) |> draw_switch()
+      was != nil ->
+        socket
+        |> put(pending_switch: nil)
+        |> Phoenix.LiveView.stream_delete_by_dom_id(:entries, "entry-switch-" <> was.key)
 
       true ->
         socket
-        |> put(pending_switch: nil)
-        |> Phoenix.LiveView.stream_delete_by_dom_id(:entries, "entry-switch-" <> pending.key)
     end
   end
 
-  # Under a running turn it waits for the turn's end, and a thread with no message has none.
-  defp draw_switch(%{assigns: %{remote: %{pending_switch: pending} = remote}} = socket) do
-    if remote.status in [:running, :waiting] or remote.said == %{} do
-      socket
-    else
-      at = pending.at || DateTime.utc_now()
-      switch = remote.thread |> pick() |> Map.put(:at, at) |> Entries.switch(pending.key)
-      socket |> put(pending_switch: %{pending | at: at}) |> add(switch)
+  # The next session's own divider takes the place of the one this page drew. The messages for
+  # that session go under it, also one that machine has not said back yet.
+  defp take_over(%{assigns: %{remote: %{pending_switch: pending} = remote}} = socket, entries) do
+    case Enum.split_while(entries, &(&1.type != :switch)) do
+      {_all, []} ->
+        {socket, entries}
+
+      {above, [switch | below]} ->
+        said = for %{type: :you, message_id: mid} <- below, do: mid
+        below = (remote.sending |> Map.drop(said) |> unsaid()) ++ below
+
+        socket =
+          for(%{type: :you, message_id: mid} <- below, do: mid)
+          |> Enum.reduce(socket, &unsay(&2, &1))
+
+        switch = if pending, do: %{switch | id: "switch-" <> pending.key}, else: switch
+        {socket |> put(pending_switch: nil) |> ran(), above ++ [switch | below]}
     end
   end
 
-  # After a new page or status: it stands on while `session_id` is still the thread's last one.
-  defp keep_switch(%{assigns: %{remote: %{pending_switch: nil}}} = socket, _session_id),
-    do: socket
+  defp unsaid(sending), do: sending |> Map.values() |> Enum.sort_by(& &1.at, DateTime)
 
-  defp keep_switch(%{assigns: %{remote: remote}} = socket, session_id) do
-    picked = pick(remote.thread)
-
-    if remote.session_id == session_id and picked != nil and
-         Threads.switched?(remote.pending_switch.from, picked),
-       do: draw_switch(socket),
-       else: put(socket, pending_switch: nil)
-  end
-
-  # The next session's own divider takes the place of the one this page drew, and the messages
-  # that waited for that session go under it.
-  defp take_over(%{assigns: %{remote: %{pending_switch: pending}}} = socket, entries) do
-    if Enum.any?(entries, &(&1.type == :switch)) do
-      waited = for %{type: :you, message_id: mid} <- entries, do: mid
-      socket = waited |> Enum.reduce(socket, &unsay(&2, &1)) |> put(pending_switch: nil)
-      {socket, Enum.map(entries, &in_place(&1, pending))}
-    else
-      {socket, entries}
-    end
-  end
-
-  defp in_place(%{type: :switch} = switch, %{at: %{}, key: key}), do: Entries.switch(switch, key)
-  defp in_place(entry, _pending), do: entry
-
-  # What the thread runs on next, or nil where its machine does not say.
-  defp pick(%{runs: %{} = runs, switch: %{effort: effort, tier: tier}}),
-    do: Map.merge(runs, %{effort: Ontic.Helpers.effort(effort), service_tier: tier})
-
-  defp pick(_thread), do: nil
+  # A session that started runs on the pick.
+  defp ran(%{assigns: %{remote: remote}} = socket),
+    do: put(socket, thread: Map.put(remote.thread, :next_switch, nil))
 
   # Ontic's own commands. That machine's agent has more, which it takes as typed. A shared
   # thread takes none of Ontic's.
@@ -1831,6 +1848,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       next_step: json["next_step"] == true,
       switch: choices(json["switch"]),
       switching: json["switching"],
+      # The saved pick its last session did not run on, or nil.
+      next_switch: with(%{} = pick <- json["next_switch"], do: pick, else: (_none -> nil)),
       takes: List.wrap(json["takes"]),
       watch: watch_target(json["watch"]),
       # nil from a machine whose Ontic cannot edit it from here yet.
@@ -1981,25 +2000,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp decode("system", json, _instance),
     do: %{id: json["id"], type: :system, text: json["text"] || "", at: time(json["at"])}
 
-  # Another harness than this Ontic knows draws nothing.
-  defp decode("switch", %{"id" => "switch-" <> key} = json, _instance) do
-    harness = atom(json["harness"], [:claude, :codex, :antigravity, :grok])
-    at = time(json["at"])
-
-    if harness && at do
-      Entries.switch(
-        %{
-          harness: harness,
-          profile: json["profile"],
-          model: json["model"],
-          effort: Ontic.Helpers.effort(json["effort"]),
-          service_tier: json["service_tier"],
-          at: at
-        },
-        key
-      )
-    end
-  end
+  defp decode("switch", %{"id" => "switch-" <> key} = json, _instance),
+    do: switch(json, time(json["at"]), key)
 
   defp decode("run", json, _instance),
     do: %{
@@ -2011,6 +2013,26 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
 
   defp decode(_type, _json, _instance), do: nil
+
+  # Another harness than this Ontic knows draws nothing, and a field that is no text is left out.
+  defp switch(json, at, key) do
+    harness = atom(json["harness"], [:claude, :codex, :antigravity, :grok])
+    text = &if(is_binary(json[&1]), do: json[&1])
+
+    if harness && at do
+      Entries.switch(
+        %{
+          harness: harness,
+          profile: text.("profile"),
+          model: text.("model"),
+          effort: Ontic.Helpers.effort(text.("effort")),
+          service_tier: text.("service_tier"),
+          at: at
+        },
+        key
+      )
+    end
+  end
 
   # A picture draws by its size, so one that came without it reads as a file.
   defp attachments(refs, instance) do
@@ -2130,7 +2152,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         {instance, slug} = {remote.instance, remote.slug}
 
         socket
-        |> put(error: nil)
+        |> put(error: nil, sending: Map.put(remote.sending, mid, entry))
         |> add(entry)
         |> start_async({:remote, :send, mid}, fn ->
           body = %{"text" => text, "message_id" => mid}
@@ -2916,6 +2938,17 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  # One it had already is not said again.
+  def handle_async(
+        {:remote, :send, mid},
+        {:ok, {text, {:ok, %{"outcome" => "duplicate"}}}},
+        %{assigns: %{remote: %{sending: sending}}} = socket
+      )
+      when is_map_key(sending, mid) do
+    socket = put(socket, sending: Map.delete(sending, mid))
+    handle_async({:remote, :send, mid}, {:ok, {text, {:ok, %{}}}}, socket)
+  end
+
   def handle_async({:remote, :send, mid}, {:ok, {_text, {:ok, _answer}}}, socket),
     do: {:noreply, push_event(socket, "composer:sent", %{message_id: mid})}
 
@@ -2931,7 +2964,10 @@ defmodule OnticWeb.ThreadLive.Remote do
      socket
      |> unsay(mid)
      |> push_event("composer:refused", %{message_id: mid})
-     |> put(error: refused(result, socket.assigns.remote.instance))}
+     |> put(
+       error: refused(result, socket.assigns.remote.instance),
+       sending: Map.delete(socket.assigns.remote.sending, mid)
+     )}
   end
 
   def handle_async(
@@ -3218,7 +3254,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp keep(%{assigns: %{remote: %{instance: instance, slug: slug}}} = socket, mid, text, refs) do
     socket
-    |> put(error: nil)
+    |> put(error: nil, sending: Map.delete(socket.assigns.remote.sending, mid))
     |> add(Kept.keep({instance, slug}, mid, text, refs))
     |> push_event("composer:sent", %{message_id: mid})
   end

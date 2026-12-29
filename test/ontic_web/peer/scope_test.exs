@@ -625,6 +625,19 @@ defmodule OnticWeb.Peer.ScopeTest do
 
     assert %{"model" => "sonnet", "profile" => "hobbyhorse"} =
              List.last(switches.(["work", "personal"]))
+
+    # So does a pick that waits for the next session.
+    c.work.thread
+    |> Ecto.Changeset.change(profile: "hobbyhorse", model: "opus")
+    |> Repo.update!()
+
+    for {domains, profile} <- [{["work"], nil}, {["work", "personal"], "hobbyhorse"}] do
+      allow!(domains)
+      answer = call(:get, "/peer/v1/operator/threads/#{c.work.thread.id}")
+      assert hidden?(answer.resp_body) == (profile == nil)
+      assert %{"thread" => %{"next_switch" => next}} = json_response(answer, 200)
+      assert %{"model" => "opus", "profile" => ^profile} = next
+    end
   end
 
   test "an agent there hears no login of the other domain from a worker's status", c do
