@@ -197,7 +197,7 @@ defmodule OnticWeb.ThreadComponents do
              Measure it against the thread column, which narrows beside Inspector. --%>
         <div
           :if={@thread}
-          class="flex min-w-0 items-center gap-x-1.5 overflow-x-clip text-meta text-graphite desk:order-last desk:basis-full @2xl:desk:pl-10 @max-2xl:desk:gap-x-1 @max-2xl:desk:text-caption max-desk:overflow-hidden max-desk:text-caption"
+          class="flex min-w-0 items-center gap-x-1.5 overflow-x-clip text-meta text-graphite desk:order-last desk:basis-full @3xl:desk:pl-10 @max-3xl:desk:gap-x-1 @max-3xl:desk:text-caption max-desk:overflow-hidden max-desk:text-caption"
         >
           <span
             :if={@state?}
@@ -219,7 +219,7 @@ defmodule OnticWeb.ThreadComponents do
           </span>
           <span
             :if={@thread && @thread.record}
-            class="flex min-w-0 items-center gap-0.5 desk:max-w-1/4 desk:shrink-0"
+            class="flex min-w-0 items-center gap-0.5 desk:max-w-1/4 desk:shrink-0 panel:@max-3xl:max-w-1/5"
           >
             <span
               :if={!same_name?(@thread)}
@@ -261,7 +261,7 @@ defmodule OnticWeb.ThreadComponents do
             id="thread-project"
             title={@thread.project.name}
             navigate={"/projects/" <> @thread.project.slug}
-            class="flex min-w-0 max-w-1/4 shrink-0 items-center gap-1 text-graphite hover:text-ink hover:underline max-desk:hidden"
+            class="flex min-w-0 max-w-1/4 shrink-0 items-center gap-1 text-graphite panel:@max-3xl:max-w-1/5 hover:text-ink hover:underline max-desk:hidden"
           >
             <Glyphs.kind_glyph kind={:project} class="size-3.5 shrink-0" />
             <span class="truncate">{@thread.project.name}</span>
@@ -288,7 +288,11 @@ defmodule OnticWeb.ThreadComponents do
           >
             {tuck}
           </ShellComponents.lamp>
-          <span :if={@guard_words && @guard_words != ""} aria-hidden="true" class="max-desk:hidden">
+          <span
+            :if={@guard_words && @guard_words != ""}
+            aria-hidden="true"
+            class="max-desk:hidden panel:@max-3xl:hidden"
+          >
             ·
           </span>
           <button
@@ -305,19 +309,20 @@ defmodule OnticWeb.ThreadComponents do
             class="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-sm whitespace-nowrap text-ink-2 hover:text-ink hover:underline max-desk:hidden"
           >
             <.icon name="hero-clock-micro" class="size-3.5 shrink-0 text-icon" />
-            <span class="@max-2xl:sr-only">Guarded ·</span>
-            <span class="truncate @max-lg:sr-only">{@guard_words}</span>
+            <span class="min-w-0 truncate @max-lg:sr-only">
+              <span class="@max-5xl:sr-only">Guarded · </span>{@guard_words}<span
+                :if={@guard.next_run_at}
+                class="@max-2xl:sr-only panel:@max-3xl:sr-only"
+              > · <span class="sr-only">next </span>{Stamp.stamp(@guard.next_run_at)}</span>
+            </span>
             <span :if={@guard.next_run_at} class="sr-only">
-              · next {Stamp.stamp(@guard.next_run_at)} (<.clock
-                id="thread-guard-countdown"
-                until={@guard.next_run_at}
-              />)
+              (<.clock id="thread-guard-countdown" until={@guard.next_run_at} />)
             </span>
           </button>
           <span
             :if={@autonomy_pill && @thread && @thread.kind in [:chat, :helper]}
             aria-hidden="true"
-            class="max-desk:hidden"
+            class="max-desk:hidden panel:@max-3xl:hidden"
           >
             ·
           </span>
@@ -344,7 +349,9 @@ defmodule OnticWeb.ThreadComponents do
           </button>
           <%!-- The folder yields first when the column narrows. Session info
                carries the machine and the whole path at every width. --%>
-          <span :if={@thread && @instance} aria-hidden="true" class="max-panel:hidden">·</span>
+          <span :if={@thread && @instance} aria-hidden="true" class="max-panel:hidden @max-3xl:hidden">
+            ·
+          </span>
           <.instance_tag
             :if={@thread && @instance}
             id="thread-machine"

@@ -19,16 +19,16 @@ defmodule OnticWeb.ThreadHeaderAndBandTest do
     value
   end
 
-  @tag spec: "ontic.web.threads.req.thread_place"
-  test "a guarded project thread keeps its identity, Ledger schedule and copyable folder" do
+  @tag spec: ["ontic.web.threads.req.thread_place", "ontic.web.threads.req.harness_select"]
+  test "a guard beside long names truncates its count and wide schedule as one label" do
     at = DateTime.add(DateTime.utc_now(), 1, :day)
 
     thread = %Thread{
       kind: :chat,
-      name: "Harbor PM",
+      name: "Harbor Operations Manager",
       mark: %{shape: 2, hue: 3, dup: false},
       agent: %{slug: "harbor-pm"},
-      project: %{name: "Harbor", slug: "harbor"},
+      project: %{name: "Harbor Passenger Services", slug: "harbor"},
       record: %Ontic.Threads.Thread{title: "Check arrivals"}
     }
 
@@ -43,11 +43,19 @@ defmodule OnticWeb.ThreadHeaderAndBandTest do
       )
       |> LazyHTML.from_fragment()
 
-    assert text(doc, "#thread-agent") == "Harbor PM"
-    assert text(doc, "#thread-guard .truncate") == "1 watch"
+    assert text(doc, "#thread-agent") == thread.name
+    assert text(doc, "#thread-project .truncate") == thread.project.name
     assert attr(doc, "#thread-project", "href") == "/projects/harbor"
     assert attr(doc, "#thread-guard", "phx-value-tab") == "ledger"
-    assert attr(doc, "#thread-guard", "title") =~ Ontic.Stamp.stamp(at)
+    stamp = Ontic.Stamp.stamp(at)
+    assert attr(doc, "#thread-guard", "title") == "Guarded · 1 watch · next #{stamp}"
+
+    [label] = doc |> LazyHTML.query("#thread-guard > .truncate") |> Enum.to_list()
+
+    assert label |> LazyHTML.text() |> String.split() ==
+             String.split("Guarded · 1 watch · next #{stamp}")
+
+    assert attr(doc, "#thread-guard > .truncate > span:last-child", "class") =~ "@max-2xl:sr-only"
 
     assert attr(doc, "#thread-guard .sr-only #thread-guard-countdown", "data-until") ==
              DateTime.to_iso8601(at)
