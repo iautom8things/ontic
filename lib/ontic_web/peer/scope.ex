@@ -390,33 +390,108 @@ defmodule OnticWeb.Peer.Scope do
   @doc "The domain of a session, a helper's from the one that asked for it."
   @spec session_domain(Session.t() | nil) :: domain() | nil
   def session_domain(nil), do: nil
+  def session_domain(%Session{} = session), do: session_domains([session])[session.id]
 
-  def session_domain(%Session{thread_id: "" <> _ = id} = session) do
-    case Threads.get(id) do
-      nil -> own_domain(session)
-      thread -> Threads.domain(thread)
+  # The domain of each session by its id: its thread's or its worker's, else its project's, its
+  # parent's, its agent's or its own. What they get it from is read together, however many.
+  defp session_domains(sessions) do
+    sessions = with_parents(sessions)
+    threads = by_id(Threads.Thread, for(%{thread_id: "" <> _ = id} <- sessions, do: id))
+    refs = for %{kind: :worker, ticket_ref: "" <> _ = ref} <- sessions, uniq: true, do: ref
+
+    workers =
+      if refs == [], do: [], else: Repo.all(from w in Worker, where: w.ticket_ref in ^refs)
+
+    agents = by_id(Agents.Agent, for(%{agent_id: "" <> _ = id} <- sessions, do: id))
+
+    owned = sessions ++ Map.values(threads) ++ workers ++ Map.values(agents)
+    projects = project_domains(for %{project_id: "" <> _ = id} <- owned, do: id)
+
+    logins =
+      for %{project_id: nil} = thread <- Map.values(threads),
+          login = {thread.harness, thread.profile},
+          uniq: true,
+          into: %{},
+          do: {login, Domains.domain_of(login)}
+
+    read = %{
+      sessions: Map.new(sessions, &{&1.id, &1}),
+      threads: threads,
+      workers: Map.new(workers, &{&1.ticket_ref, &1}),
+      agents: agents,
+      projects: projects,
+      logins: logins
+    }
+
+    Map.new(sessions, &{&1.id, session_domain(&1, read)})
+  end
+
+  defp session_domain(nil, _read), do: nil
+
+  defp session_domain(%Session{thread_id: "" <> _ = id} = session, read) do
+    case read.threads[id] do
+      nil ->
+        own_domain(session, read)
+
+      %{project_id: nil} = thread ->
+        Threads.domain(thread, nil, read.logins[{thread.harness, thread.profile}])
+
+      thread ->
+        read.projects[thread.project_id]
     end
   end
 
-  def session_domain(%Session{kind: :worker, ticket_ref: "" <> _ = ref} = session),
-    do: worker_domain(Workers.get(ref)) || own_domain(session)
+  defp session_domain(%Session{kind: :worker, ticket_ref: "" <> _ = ref} = session, read) do
+    case read.workers[ref] do
+      nil -> nil
+      %{project_id: nil, domain: domain} -> domain
+      %{project_id: id} -> read.projects[id]
+    end || own_domain(session, read)
+  end
 
-  def session_domain(%Session{} = session), do: own_domain(session)
+  defp session_domain(%Session{} = session, read), do: own_domain(session, read)
 
-  defp own_domain(%Session{project_id: "" <> _ = id}), do: project_domain(id)
+  defp own_domain(%Session{project_id: "" <> _ = id}, read), do: read.projects[id]
 
-  defp own_domain(%Session{kind: :helper, parent_session_id: "" <> _ = id}),
-    do: id |> session() |> session_domain()
+  defp own_domain(%Session{kind: :helper, parent_session_id: "" <> _ = id}, read),
+    do: session_domain(read.sessions[id], read)
 
-  defp own_domain(%Session{agent_id: "" <> _ = id, domain: domain}) do
-    case Agents.get(id) do
+  defp own_domain(%Session{agent_id: "" <> _ = id, domain: domain}, read) do
+    case read.agents[id] do
       %{slug: slug, project_id: nil} -> if slug not in DomainFocus.own_agents(), do: domain
-      %{project_id: project} -> project_domain(project)
+      %{project_id: project} -> read.projects[project]
       nil -> domain
     end
   end
 
-  defp own_domain(%Session{domain: domain}), do: domain
+  defp own_domain(%Session{domain: domain}, _read), do: domain
+
+  # Helpers get theirs from the session that asked for them, which may be a helper's too.
+  defp with_parents(sessions, known \\ MapSet.new()) do
+    known = Enum.into(sessions, known, & &1.id)
+
+    asked =
+      for %{kind: :helper, parent_session_id: "" <> _ = id} <- sessions, id not in known, do: id
+
+    case Session |> by_id(asked) |> Map.values() do
+      [] -> sessions
+      parents -> sessions ++ with_parents(parents, known)
+    end
+  end
+
+  defp by_id(_schema, []), do: %{}
+
+  defp by_id(schema, ids) do
+    ids = Enum.uniq(ids)
+    Map.new(Repo.all(from r in schema, where: r.id in ^ids), &{&1.id, &1})
+  end
+
+  defp project_domains([]), do: %{}
+
+  defp project_domains(ids) do
+    ids = Enum.uniq(ids)
+    Map.new(Repo.all(from p in Project, where: p.id in ^ids, select: {p.id, p.domain}))
+  end
 
   @doc "Whether the link of `conn`, or one that serves `only`, may know of the session `id`."
   @spec session?(Plug.Conn.t() | domain() | nil, String.t()) :: boolean()
@@ -424,8 +499,8 @@ defmodule OnticWeb.Peer.Scope do
   def session?(only, id), do: only in [nil, id |> session() |> session_domain()]
 
   @doc """
-  Those of `sessions` that the link of `conn` may know of, as `session?/2` says of one. Sessions
-  that get their domain from the same place are asked for once, however many they are.
+  Those of `sessions` that the link of `conn` may know of, as `session?/2` says of one, read
+  together however many they are.
   """
   @spec sessions(Plug.Conn.t(), [Session.t()]) :: [Session.t()]
   def sessions(conn, sessions) do
@@ -434,21 +509,8 @@ defmodule OnticWeb.Peer.Scope do
         sessions
 
       only ->
-        from =
-          &Map.take(&1, [
-            :kind,
-            :thread_id,
-            :ticket_ref,
-            :project_id,
-            :parent_session_id,
-            :agent_id,
-            :domain
-          ])
-
-        domains =
-          for s <- Enum.uniq_by(sessions, from), into: %{}, do: {from.(s), session_domain(s)}
-
-        Enum.filter(sessions, &(domains[from.(&1)] == only))
+        domains = session_domains(sessions)
+        Enum.filter(sessions, &(domains[&1.id] == only))
     end
   end
 
@@ -474,10 +536,7 @@ defmodule OnticWeb.Peer.Scope do
         {node.id, Enum.uniq(own ++ named ++ Map.get(by_node, node.id, []))}
       end)
 
-    domains =
-      for maker <- makers |> Map.values() |> List.flatten() |> Enum.uniq(),
-          into: %{},
-          do: {maker, maker_domain(maker)}
+    domains = makers |> Map.values() |> List.flatten() |> Enum.uniq() |> maker_domains()
 
     Enum.filter(nodes, fn node ->
       made = makers[node.id]
@@ -490,9 +549,19 @@ defmodule OnticWeb.Peer.Scope do
   defp maker(%Membership{project_id: "" <> _ = id}), do: {:project, id}
   defp maker(%Membership{agent_id: id}), do: {:agent, id}
 
-  defp maker_domain({:session, id}), do: id |> session() |> session_domain()
-  defp maker_domain({:project, id}), do: project_domain(id)
-  defp maker_domain({:agent, id}), do: id && id |> Agents.get() |> agent_domain()
+  defp maker_domains(makers) do
+    sessions =
+      by_id(Session, for({:session, id} <- makers, {:ok, id} <- [Ecto.UUID.cast(id)], do: id))
+
+    sessions = sessions |> Map.values() |> session_domains()
+    projects = project_domains(for {:project, id} <- makers, do: id)
+
+    Map.new(makers, fn
+      {:session, id} = maker -> {maker, sessions[id]}
+      {:project, id} = maker -> {maker, projects[id]}
+      {:agent, id} = maker -> {maker, id && id |> Agents.get() |> agent_domain()}
+    end)
+  end
 
   @doc "The domain of a chat agent: its project's or the one it leads, else its login's."
   @spec agent_domain(Agents.Agent.t() | nil) :: domain() | nil

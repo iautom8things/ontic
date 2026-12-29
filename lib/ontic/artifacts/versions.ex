@@ -10,15 +10,15 @@ defmodule Ontic.Artifacts.Versions do
 
   Versions are always of one conversation. A later artifact is the next version of an
   earlier one when its name says so: `Plan (corrected)` after `Plan`, or `plan-v2.html`
-  beside `plan.html`. Two artifacts with the same title and nothing more stay apart. One
+  beside `plan.html`. Two artifacts with the same title and nothing more stay apart. A page
   shown twice with the same bytes, and the file a published page came from, are copies: they
-  fold away and count as no version.
+  fold away and count as no version. Two charts of one data file are two charts.
   """
 
   @hosted Ontic.Artifacts.Capture.hosted()
   @temporary ["/tmp/", "/private/tmp/", "/var/tmp/", "/var/folders/", "/private/var/folders/"]
-  @scratch_folder ~r/^(?:.*[-_.])?(?:tmp|temp|scratch|scratchpad)(?:[-_.].*)?$/i
-  @built ~w(fixtures __snapshots__ node_modules _build playwright-report)
+  @scratch_folder ~r{(?:^|/)(?:(?:[^/]*[-_.])?(?:tmp|temp|scratch|scratchpad)(?:[-_.][^/]*)?|fixtures|__snapshots__|node_modules|_build|playwright-report)/}i
+  @file_name ~r{^(.*/)([^/]*?)(\.[^./]*)?$}s
   @revision "corrected|updated|revised|fixed|final|v\\d+|version \\d+|rev(?:ision)? ?\\d+"
   @revised_title Regex.compile!("^(.+?)\\s*\\((?:[^()]*\\s)?(?:#{@revision})\\)$", "iu")
   @revised_file Regex.compile!("^(.+?)[-_. ](?:#{@revision})$", "iu")
@@ -46,47 +46,67 @@ defmodule Ontic.Artifacts.Versions do
 
   @doc "Whether a file lies in a temporary, scratch or test fixture folder."
   @spec scratch_path?(String.t()) :: boolean()
-  def scratch_path?(path) do
-    String.starts_with?(path, @temporary) or
-      path
-      |> Path.dirname()
-      |> Path.split()
-      |> Enum.any?(&(&1 in @built or &1 =~ @scratch_folder))
+  def scratch_path?(path),
+    do: String.starts_with?(path, @temporary) or path =~ @scratch_folder
+
+  @doc """
+  Those of `items` that share something another one of their conversation could be told by.
+  No other item can fold, whichever of them are left out, so a reader's rule about what they
+  may see is asked of these alone, and before `fold/1`. They need no `:at` yet.
+  """
+  @spec candidates([map()]) :: [map()]
+  def candidates(items) do
+    marked =
+      for %{conversation: conversation} = item when conversation != nil <- items do
+        {item, for(mark <- shared_marks(item), do: {item.domain, conversation, mark})}
+      end
+
+    shared = marked |> Enum.flat_map(&elem(&1, 1)) |> Enum.frequencies()
+    for {item, marks} <- marked, Enum.any?(marks, &(shared[&1] > 1)), do: item
+  end
+
+  defp shared_marks(item) do
+    {_again, own} = marks(item)
+
+    name =
+      cond do
+        command_line?(item) -> [{:name, page_name(item)}]
+        on_disk?(item) -> [{:name, Path.basename(item.path)}]
+        true -> []
+      end
+
+    own ++ name
   end
 
   @doc """
   Folds `items` to one for each artifact. `hidden` holds the ids that stand behind another,
-  `versions` gives each id of an artifact with more than one version all of their ids, the
-  one that stands for it first and then the newest first, and `joined` holds every id that
-  was folded with another.
+  and `versions` gives each id of an artifact with more than one version all of their ids, the
+  one that stands for it first and then the newest first.
   """
   @spec fold([item()]) :: %{
           hidden: MapSet.t(String.t()),
-          joined: MapSet.t(String.t()),
           versions: %{String.t() => [String.t()]}
         }
   def fold(items) do
     items
     |> Enum.reject(&is_nil(&1.conversation))
     |> Enum.group_by(&{&1.domain, &1.conversation})
-    |> Enum.reduce(%{hidden: MapSet.new(), joined: MapSet.new(), versions: %{}}, fn
+    |> Enum.reduce(%{hidden: MapSet.new(), versions: %{}}, fn
       {_conversation, items}, folded ->
-        pairs = published_files(items)
-        files = Enum.map(pairs, &elem(&1, 1))
-        pages = Enum.map(pairs, &elem(&1, 0))
+        files = published_files(items)
 
         (items -- files)
         |> Enum.sort_by(&{DateTime.to_unix(&1.born, :microsecond), &1.id})
         |> series()
-        |> Enum.reduce(fold_away(folded, pages, files), &put/2)
+        |> Enum.reduce(fold_away(folded, files), &put/2)
     end)
   end
 
   defp put([_alone], folded), do: folded
 
   defp put(items, folded) do
-    [shown | older] = ranked = rank(items)
-    folded = fold_away(folded, [shown], older)
+    [_shown | older] = ranked = rank(items)
+    folded = fold_away(folded, older)
 
     # Shown again with the same bytes, it is no other version.
     case Enum.uniq_by(ranked, &(sha(&1) || &1.id)) do
@@ -99,13 +119,8 @@ defmodule Ontic.Artifacts.Versions do
     end
   end
 
-  defp fold_away(folded, shown, behind) do
-    %{
-      folded
-      | hidden: Enum.into(behind, folded.hidden, & &1.id),
-        joined: Enum.into(shown ++ behind, folded.joined, & &1.id)
-    }
-  end
+  defp fold_away(folded, behind),
+    do: %{folded | hidden: Enum.into(behind, folded.hidden, & &1.id)}
 
   # The newest first. A plain file never stands for a page that is published.
   defp rank(items) do
@@ -139,46 +154,65 @@ defmodule Ontic.Artifacts.Versions do
   end
 
   defp title_marks(%{title: "" <> title}) do
-    title = title |> String.split() |> Enum.join(" ") |> String.downcase()
+    title = String.downcase(title)
 
-    case Regex.run(@revised_title, title) do
+    case String.ends_with?(title, ")") && Regex.run(@revised_title, title) do
       [_, base] -> {[{:title, base}], [{:title, base}]}
-      nil -> {[], [{:title, title}]}
+      _unmarked -> {[], [{:title, title}]}
     end
   end
 
   defp title_marks(_untitled), do: {[], []}
 
   defp file_marks(%{path: "/" <> _ = path}) do
-    ext = Path.extname(path)
-    file = &{:file, Path.dirname(path), &1, ext}
-    name = Path.basename(path, ext)
+    [_, folder, name | ext] = Regex.run(@file_name, path)
 
     case Regex.run(@revised_file, name) do
-      [_, base] -> {[file.(base)], [file.(base)]}
-      nil -> {[], [file.(name)]}
+      [_, base] -> {[{:file, folder, base, ext}], [{:file, folder, base, ext}]}
+      nil -> {[], [{:file, folder, name, ext}]}
     end
   end
 
   defp file_marks(_nowhere), do: {[], []}
 
-  defp sha(%{source: %{"sha256" => "" <> sha}}), do: sha
+  # A chart's file is its data, which other charts draw too.
+  defp sha(%{provider: "chart"}), do: nil
+  defp sha(%{sha256: sha}), do: sha
   defp sha(_item), do: nil
 
-  # A page the CLI published from a relative path was stored with the file's name alone. When
-  # one file and one page of the conversation have that name, they are one: `{page, file}`.
+  # The files whose page is published. A page names its file by its path. One the command
+  # line published from a relative path was stored with the file's name for a title and
+  # nothing else, so it is that of the one file with the name written before it.
   defp published_files(items) do
-    files =
-      for(%{provider: "file", path: "/" <> _} = item <- items, do: item)
-      |> Enum.group_by(&Path.basename(&1.path))
+    paths =
+      for %{provider: p, path: "/" <> _ = path} when p in @hosted <- items,
+          into: MapSet.new(),
+          do: path
 
-    pages =
-      for(
-        %{provider: p} = item when p in @hosted and not is_map_key(item, :path) <- items,
-        do: item
-      )
-      |> Enum.group_by(&(&1[:title] || &1.name))
+    {own, others} = items |> Enum.filter(&on_disk?/1) |> Enum.split_with(&(&1.path in paths))
+    named = Enum.group_by(others, &Path.basename(&1.path))
+    pages = items |> Enum.filter(&command_line?/1) |> Enum.group_by(&page_name/1)
 
-    for {name, [page]} <- pages, [file] <- [files[name]], do: {page, file}
+    guessed =
+      for {name, [page]} <- pages,
+          [file] <- [
+            Enum.reject(named[name] || [], &(DateTime.compare(&1.born, page.born) == :gt))
+          ],
+          do: file
+
+    own ++ guessed
   end
+
+  defp on_disk?(%{provider: p, path: "/" <> _}), do: p in ["file", "field_note"]
+  defp on_disk?(_item), do: false
+
+  # Exoterm's server answers a publish with a version. Its command line prints a link alone.
+  defp command_line?(%{provider: "exoterm"} = page),
+    do:
+      page[:path] == nil and page[:version] == nil and
+        Path.extname(page_name(page)) in [".html", ".htm", ".md", ".markdown"]
+
+  defp command_line?(_item), do: false
+
+  defp page_name(page), do: page[:title] || page.name
 end

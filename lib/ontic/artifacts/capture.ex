@@ -157,7 +157,7 @@ defmodule Ontic.Artifacts.Capture do
 
   # The CLI prints each page's URL, or the artifact as JSON.
   defp made(%{command: command, output: output} = call, :shell) do
-    case Regex.scan(@exoterm_cli, command, capture: :all_but_first) do
+    case runs(command, call.folder) do
       [] ->
         nil
 
@@ -172,10 +172,9 @@ defmodule Ontic.Artifacts.Capture do
 
         # One page per run, in order; a run that printed none made none.
         runs = if length(runs) == length(pages), do: runs, else: []
-        folder = shell_folder(command, call.folder)
 
         for {[url, id], i} <- Enum.with_index(pages) do
-          args = runs |> Enum.at(i, [nil, ""]) |> List.last()
+          {args, folder} = Enum.at(runs, i, {"", nil})
 
           file =
             Regex.run(~r/[^\s"']+\.(?:html?|md|markdown)\b/i, args) |> List.wrap() |> List.first()
@@ -308,11 +307,12 @@ defmodule Ontic.Artifacts.Capture do
 
   @doc """
   The pages on disk an answer links to in Markdown. A path that only stands in the
-  text is no link: agents name the files they tested with.
+  text is no link: agents name the files they tested with. A place in a page
+  (`#results`) links to the page.
   """
   @spec linked(String.t()) :: [String.t()]
   def linked(answer) do
-    ~r{\]\(<?(?:file://)?(/[^)>\n]+?\.html?)>?\)}i
+    ~r{\]\(<?(?:file://)?(/[^)>\n?#]+\.html?)(?:[?#][^)>\n]*)?>?(?:\s+"[^"\n]*")?\)}i
     |> Regex.scan(answer, capture: :all_but_first)
     |> List.flatten()
     |> Enum.map(&URI.decode/1)
@@ -383,10 +383,14 @@ defmodule Ontic.Artifacts.Capture do
 
   defp from_folder(_typed, _folder), do: nil
 
-  # Where a command stands once its own `cd`s before the publish have run.
-  defp shell_folder(command, folder) do
-    [before | _] = String.split(command, ~r/\bexoterm\b/, parts: 2)
+  # Each publish of a command: its arguments, and the folder it stands in by then.
+  defp runs(command, folder) do
+    for [{at, _}, _kind, {from, size}] <- Regex.scan(@exoterm_cli, command, return: :index),
+        do: {binary_part(command, from, size), shell_folder(binary_part(command, 0, at), folder)}
+  end
 
+  # Where a shell stands once the `cd`s of `before` have run.
+  defp shell_folder(before, folder) do
     ~r/(?:^|[;&(\n])\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)]+))/
     |> Regex.scan(before, capture: :all_but_first)
     |> Enum.reduce(folder, fn to, folder -> to |> List.last() |> from_folder(folder) end)

@@ -182,7 +182,7 @@ defmodule Ontic.Turns.TurnsTest do
     end
 
     @tag spec: "ontic.ontology.req.artifacts_linked_at_turn_end"
-    test "a work login in a personal project keeps what it made, once", %{seeded: s, dir: dir} do
+    test "a work login in a personal project keeps what it made, once", %{seeded: s} do
       {:ok, project} =
         Ontic.Projects.create(:owner, %{
           name: "Quillfeather",
@@ -192,7 +192,7 @@ defmodule Ontic.Turns.TurnsTest do
 
       session = Repo.get!(Session, start!(s.pm))
       session = %{session | project_id: project.id, domain: :work}
-      path = Path.join(dir, "garden-plan.html")
+      path = "/srv/garden/garden-plan.html"
 
       events = [
         {:tool_started, %{call_id: "c-1", name: "Write", kind: :edit, title: path, input: %{}}},
@@ -418,6 +418,38 @@ defmodule Ontic.Turns.TurnsTest do
 
       assert [%{id: ^id}] = write.(5, copy, "Fixed.")
       assert %{"linked" => true, "turn_seq" => 5} = Repo.get!(Node, id).props
+    end
+
+    @tag spec: "ontic.artifacts.linked_facts"
+    @tag spec: "ontic.artifacts.scratch"
+    test "a work login in a personal project finds the pages it made there before", %{
+      seeded: s,
+      dir: dir
+    } do
+      {:ok, project} =
+        Ontic.Projects.create(:owner, %{
+          name: "Garden",
+          slug: "garden-#{System.unique_integer([:positive])}",
+          domain: :personal
+        })
+
+      session = Repo.get!(Session, start!(s.pm))
+      session = %{session | project_id: project.id, domain: :work}
+      uuid = Ecto.UUID.generate()
+      write = &call!(session, &1, "Write", %{"file_path" => &2}, "", &3)
+
+      # A relative publish joins the file, from a folder the shell moved to.
+      [%{id: id}] = write.(1, "/srv/#{uuid}/plans/beds.html", "")
+      publish = %{"command" => "exoterm artifacts publish beds.html"}
+      url = "https://exoterm.dev/artifacts/#{uuid}"
+      assert [%{id: ^id, url: ^url}] = call!(session, 2, "Bash", publish, url)
+
+      # And a scratch page it linked before stays one.
+      page = Path.join(dir, "beds.html")
+      File.write!(page, "<p>Beds</p>")
+      assert [%{id: linked}] = write.(3, page, "[Beds](#{page})")
+      assert [%{id: ^linked}] = write.(4, page, "Done.")
+      assert %Node{domain: :personal} = Repo.get!(Node, linked)
     end
 
     @tag spec: "ontic.artifacts.linked_facts"

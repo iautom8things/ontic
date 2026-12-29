@@ -186,6 +186,23 @@ defmodule Ontic.Artifacts.LibraryTest do
       assert alone.key == "n-" <> one.id
     end
 
+    @tag spec: "ontic.artifacts.versions"
+    test "an artifact asked by its id is told apart in its own conversation, or not at all", %{
+      seeded: s
+    } do
+      session = session!(s.chief)
+      [one, _two, three] = stored!(session, session)
+      other = session!(s.pm)
+      props = %{"title" => "The review (final)", "session_id" => other.id}
+      Membership.record(node!("Elsewhere", props), other, 1)
+
+      assert [%{versions: [%{key: key}, _, _]}] = Artifacts.library(id: one.id).rows
+      assert key == "n-" <> three.id
+      assert [row] = Artifacts.library(id: one.id, versions: false).rows
+      refute is_map_key(row, :versions)
+      assert Artifacts.library(id: "nope").rows == []
+    end
+
     @tag spec: "ontic.artifacts.scratch"
     test "a scratch page linked by hand or by an agent stays", %{seeded: s} do
       session = session!(s.pm)

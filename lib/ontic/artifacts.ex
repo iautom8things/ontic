@@ -246,15 +246,19 @@ defmodule Ontic.Artifacts do
   # The rows of `nodes`, each with its versions, all read together.
   defp rows(nodes, focus, folded) do
     versions = Map.take(folded.versions, Enum.map(nodes, & &1.id))
-    others = versions |> Map.values() |> List.flatten() |> Enum.map(&folded.nodes[&1])
-    rows = Enum.uniq_by(nodes ++ others, & &1.id) |> rows(focus) |> Map.new(&{&1.key, &1})
+
+    others =
+      (versions |> Map.values() |> List.flatten() |> Enum.uniq()) -- Enum.map(nodes, & &1.id)
+
+    others = if others == [], do: [], else: Repo.all(from n in active(), where: n.id in ^others)
+    rows = (nodes ++ others) |> rows(focus) |> Map.new(&{&1.key, &1})
 
     for node <- nodes do
       row = rows["n-" <> node.id]
-
-      case versions[node.id] do
-        nil -> row
-        ids -> Map.put(row, :versions, Enum.map(ids, &rows["n-" <> &1]))
+      # One put away since they were told apart is gone.
+      case for id <- versions[node.id] || [], version = rows["n-" <> id], do: version do
+        [_, _ | _] = versions -> Map.put(row, :versions, versions)
+        _one_or_none -> row
       end
     end
   end
@@ -290,26 +294,95 @@ defmodule Ontic.Artifacts do
 
   ## One tile for each artifact
 
-  # What the artifacts of `query` fold to. Versions are told among these alone, so what a
-  # reader may not see never stands for what they may. `keep` is `library/1`'s.
+  # What the artifacts of `query` fold to. Versions are told among these alone, and only once
+  # `keep`, which is `library/1`'s, has left out what the reader may not see, so nothing
+  # hidden stands for what shows or joins two artifacts.
   defp folded(query, keep \\ nil) do
-    nodes = Repo.all(from [node: n] in query, where: json_text(n.props, "provider") != "link")
-    scratch = nodes |> Enum.filter(&scratch?/1) |> unlinked()
-    items = nodes |> Enum.reject(&(&1.id in scratch)) |> items()
-    fold = Versions.fold(items)
-    joined = Enum.filter(nodes, &(&1.id in fold.joined))
-    seen = if keep && joined != [], do: MapSet.new(keep.(joined), & &1.id), else: fold.joined
+    {scratch, items} = scratch(query)
 
     fold =
-      if MapSet.equal?(seen, fold.joined),
-        do: fold,
-        else: Versions.fold(Enum.reject(items, &(&1.id in fold.joined and &1.id not in seen)))
+      items
+      |> conversed()
+      |> Versions.candidates()
+      |> kept(keep)
+      |> Enum.map(&Map.put(&1, :at, time(&1.last_published_at) || &1.born))
+      |> Versions.fold()
 
-    %{
-      hidden: Enum.into(fold.hidden, scratch),
-      versions: fold.versions,
-      nodes: Map.new(joined, &{&1.id, &1})
-    }
+    %{hidden: Enum.into(scratch, fold.hidden, & &1.id), versions: fold.versions}
+  end
+
+  # What `query` holds, the scratch pages first and then the rest.
+  defp scratch(query) do
+    {scratch, items} = query |> brief() |> Enum.split_with(&scratch?/1)
+    linked = linked(scratch)
+    {linked, scratch} = Enum.split_with(scratch, &(&1.id in linked))
+    {scratch, linked ++ items}
+  end
+
+  defp kept(items, nil), do: items
+  defp kept([], _keep), do: []
+
+  defp kept(items, keep) do
+    nodes =
+      for item <- items do
+        made = %{
+          "session_id" => item.session_id,
+          "created_session_id" => item.created_session_id
+        }
+
+        %Node{id: item.id, domain: item.domain, project_id: item.project_id, props: made}
+      end
+
+    seen = MapSet.new(keep.(nodes), & &1.id)
+    Enum.filter(items, &(&1.id in seen))
+  end
+
+  # What the artifact `id` folds with: those its own conversation made.
+  defp beside(query, id, keep \\ nil) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         [_] = item <- brief(where(query, [node: n], n.id == ^id)),
+         [%{conversation: conversation}] when conversation != nil <- conversed(item) do
+      made =
+        from s in sessions({:thread, conversation}),
+          join: m in Membership,
+          on: m.session_id == s.id,
+          select: m.artifact_id
+
+      folded(where(query, [node: n], n.id == ^id or n.id in subquery(made)), keep)
+    else
+      _alone -> alone()
+    end
+  end
+
+  defp alone, do: %{hidden: MapSet.new(), versions: %{}}
+
+  defmacrop prop(props, key),
+    do: quote(do: fragment(unquote("(?->>'#{key}')"), unquote(props)))
+
+  # What tells versions and scratch apart of each node, and nothing else: a page folds the
+  # whole library.
+  defp brief(query) do
+    Repo.all(
+      from [node: n] in query,
+        where: prop(n.props, "provider") != "link",
+        select: %{
+          id: n.id,
+          name: n.name,
+          domain: n.domain,
+          project_id: n.project_id,
+          born: n.inserted_at,
+          provider: prop(n.props, "provider"),
+          content_type: prop(n.props, "content_type"),
+          path: prop(n.props, "path"),
+          title: prop(n.props, "title"),
+          version: prop(n.props, "version"),
+          linked: prop(n.props, "linked"),
+          sha256: fragment("(?->'source'->>'sha256')", n.props),
+          session_id: prop(n.props, "session_id"),
+          created_session_id: prop(n.props, "created_session_id"),
+          last_published_at: prop(n.props, "last_published_at")
+        }
+    )
   end
 
   defp unfolded(query, folded) do
@@ -318,28 +391,27 @@ defmodule Ontic.Artifacts do
   end
 
   # Only a turn writes for itself. A node an agent or a person linked by hand names none.
-  defp scratch?(node),
-    do: is_map_key(node.props, "session_id") and Versions.scratch?(facts(node.props))
+  defp scratch?(item),
+    do: item.session_id != nil and item.linked == nil and Versions.scratch?(item)
 
-  # The ids of those `nodes` that ontology.link_artifact never related to anything.
-  defp unlinked([]), do: MapSet.new()
+  # The ids of those `items` that ontology.link_artifact related to something.
+  defp linked([]), do: MapSet.new()
 
-  defp unlinked(nodes) do
-    ids = MapSet.new(nodes, & &1.id)
+  defp linked(items) do
+    ids = Enum.map(items, & &1.id)
 
-    linked =
-      Repo.all(
-        from f in Fact,
-          where: f.object_node_id in ^MapSet.to_list(ids) and f.predicate == "relates_to",
-          distinct: true,
-          select: f.object_node_id
-      )
-
-    MapSet.difference(ids, MapSet.new(linked))
+    from(f in Fact,
+      where: f.object_node_id in ^ids and f.predicate == "relates_to",
+      distinct: true,
+      select: f.object_node_id
+    )
+    |> Repo.all()
+    |> MapSet.new()
   end
 
-  defp items(nodes) do
-    ids = for node <- nodes, id = maker(node), uniq: true, do: id
+  # Each item with the conversation that first made it, or nil.
+  defp conversed(items) do
+    ids = for item <- items, id = maker(item), uniq: true, do: id
 
     conversations =
       Repo.all(
@@ -349,21 +421,10 @@ defmodule Ontic.Artifacts do
       )
       |> Map.new(fn {id, session} -> {id, conversation(id, session)} end)
 
-    for node <- nodes do
-      facts = facts(node.props)
-
-      Map.merge(facts, %{
-        id: node.id,
-        domain: node.domain,
-        name: node.name,
-        conversation: conversations[maker(node)],
-        born: node.inserted_at,
-        at: made_at(node, facts)
-      })
-    end
+    for item <- items, do: Map.put(item, :conversation, conversations[maker(item)])
   end
 
-  defp maker(node), do: node.props["created_session_id"] || node.props["session_id"]
+  defp maker(item), do: item.created_session_id || item.session_id
 
   # The thread a session is of, as `sessions/1` tells them.
   defp conversation(_id, %{thread_id: "" <> id}), do: {:thread, id}
@@ -415,7 +476,9 @@ defmodule Ontic.Artifacts do
       name of a thread that made it
     * `:kind`, `:source` - a value of `kinds/0` or `sources/0`
     * `:project`, `:agent` - a slug or id, as the `{:project, _}` and `{:agent, _}` scopes
-    * `:id` - the one node of that id
+    * `:id` - the one node of that id, an older version and a scratch page too
+    * `:versions` - false reads every node as an artifact of its own, for one asked by its
+      `:id` whose versions nobody will see
     * `:keep` - a function that gets nodes and answers those to show, for a rule the
       database cannot ask. A page is filled up from the nodes after those it left out,
       the cursor names a node it kept, and `total` stays nil, so nothing tells of the rest.
@@ -433,9 +496,15 @@ defmodule Ontic.Artifacts do
     focus = Keyword.get(opts, :focus, :all)
 
     shown = visible(focus)
-    folded = folded(shown, keep)
 
     # An address or a linked machine may still open an older version by its id.
+    folded =
+      cond do
+        opts[:versions] == false -> alone()
+        opts[:id] -> beside(shown, opts[:id], keep)
+        true -> folded(shown, keep)
+      end
+
     query =
       if(opts[:id], do: shown, else: unfolded(shown, folded))
       |> searched(opts[:q], focus)
@@ -496,7 +565,7 @@ defmodule Ontic.Artifacts do
          %Node{} = node <- Repo.one(from n in active(), where: n.id == ^uuid) do
       shown? = Repo.exists?(from [node: n] in visible(focus), where: n.id == ^uuid)
       focus = if shown?, do: focus, else: :all
-      hd(rows([node], focus, focus |> visible() |> folded()))
+      hd(rows([node], focus, focus |> visible() |> beside(node.id)))
     else
       _none -> nil
     end
@@ -508,7 +577,9 @@ defmodule Ontic.Artifacts do
   @spec library_makers(focus()) :: %{projects: [map()], agents: [map()]}
   def library_makers(focus) do
     shown = visible(focus)
-    shown = unfolded(shown, folded(shown))
+    # An older version has the makers of the newest, so only scratch has to go.
+    {scratch, _kept} = shown |> where([node: n], prop(n.props, "provider") == "file") |> scratch()
+    shown = unfolded(shown, %{hidden: MapSet.new(scratch, & &1.id)})
 
     made =
       from [node: n] in shown,

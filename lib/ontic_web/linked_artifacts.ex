@@ -60,7 +60,7 @@ defmodule OnticWeb.LinkedArtifacts do
   @doc "The image the artifact `key` is, for a link that may see it."
   @spec image(String.t(), [domain()]) :: {:ok, map()} | {:error, :not_found}
   def image(key, domains) do
-    with "n-" <> id <- key, %{} <- item(key, domains) do
+    with "n-" <> id <- key, %{} <- item(key, domains, versions: false) do
       Artifacts.read_image(id)
     else
       _none -> {:error, :not_found}
@@ -74,7 +74,7 @@ defmodule OnticWeb.LinkedArtifacts do
   @spec thumb(String.t(), Thumbs.theme(), [domain()]) ::
           {:ok, Path.t() | map()} | {:error, :not_found}
   def thumb(key, theme, domains) do
-    with "n-" <> id <- key, %{} = row <- item(key, domains) do
+    with "n-" <> id <- key, %{} = row <- item(key, domains, versions: false) do
       case Thumbs.find([row], theme, &Thread.stored_call/2)[Thumbs.stamp(row)] do
         nil -> {:error, :not_found}
         :original -> Artifacts.read_image(id)
@@ -86,17 +86,18 @@ defmodule OnticWeb.LinkedArtifacts do
   end
 
   # `Ontic.Artifacts.get/2` reads whatever the focus hides, so it is never asked here.
-  defp item("n-" <> id, domains) do
+  defp item(key, domains, opts \\ [])
+
+  defp item("n-" <> id, domains, opts) do
     if seen = seen(domains) do
-      [id: id, limit: 1]
-      |> Kernel.++(seen)
+      ([id: id, limit: 1] ++ opts ++ seen)
       |> Artifacts.library()
       |> Map.fetch!(:rows)
       |> List.first()
     end
   end
 
-  defp item(_key, _domains), do: nil
+  defp item(_key, _domains, _opts), do: nil
 
   # What `Ontic.Artifacts.library/1` may answer for the domains a link serves. One domain asks
   # `Scope` for each artifact. A machine with none known sees nothing.

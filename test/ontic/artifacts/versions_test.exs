@@ -55,7 +55,7 @@ defmodule Ontic.Artifacts.VersionsTest do
              {"one", %{title: "The review"}},
              {"other", %{title: "The plan"}},
              {"two", %{title: "The review (corrected)"}},
-             {"three", %{title: "The  Review (totals corrected)"}}
+             {"three", %{title: "The Review (totals corrected)"}}
            ]) == {["one", "two"], [["three", "two", "one"]]}
   end
 
@@ -94,8 +94,17 @@ defmodule Ontic.Artifacts.VersionsTest do
 
   @tag spec: "ontic.artifacts.versions"
   test "the same bytes and a published page's own file fold away and count as no version" do
-    bytes = %{source: %{"path" => "/x/a.html", "sha256" => "aa"}}
+    bytes = %{sha256: "aa"}
     assert fold([{"a", bytes}, {"b", Map.put(bytes, :title, "Again")}]) == {["a"], []}
+
+    # Costs and Sales, drawn from one data file, and one of them corrected.
+    chart = &Map.merge(bytes, %{provider: "chart", title: &1})
+
+    assert fold([
+             {"costs", chart.("Costs")},
+             {"sales", chart.("Sales")},
+             {"again", chart.("Sales (corrected)")}
+           ]) == {["sales"], [["again", "sales"]]}
 
     file = &%{provider: "file", path: &1}
 
@@ -107,12 +116,45 @@ defmodule Ontic.Artifacts.VersionsTest do
 
     assert fold([{"file", file.("/srv/a/report.html")}, {"page", published}]) == {["file"], []}
 
+    # Once an update names its file, they are still one.
+    named = Map.merge(published, %{title: "Week two", version: 2, path: "/srv/a/report.html"})
+    assert fold([{"file", file.("/srv/a/report.html")}, {"page", named}]) == {["file"], []}
+
+    # Only the command line leaves a page with the file's name and nothing else, and a file
+    # written after it is another one.
+    for page <- [
+          %{provider: "codex_site", url: "https://x.example", title: "report.html"},
+          Map.put(published, :version, 1),
+          %{published | title: "Report"}
+        ] do
+      assert fold([{"file", file.("/srv/a/report.html")}, {"page", page}]) == {[], []}
+    end
+
+    assert fold([{"page", published}, {"file", file.("/srv/b/report.html")}]) == {[], []}
+
     # Which of two files it came from is unknown.
     assert fold([
              {"file", file.("/srv/a/report.html")},
              {"twin", file.("/srv/b/report.html")},
              {"page", published}
            ]) == {[], []}
+  end
+
+  @tag spec: "ontic.artifacts.versions"
+  test "the candidates hold everything that can fold, whichever a reader may not see" do
+    item = &%{id: &1, name: &1, domain: :work, conversation: :a, provider: "widget", title: &2}
+
+    items = [
+      item.("a", "Plan"),
+      item.("b", "Plan"),
+      item.("c", "Plan (corrected)"),
+      item.("d", "Map")
+    ]
+
+    assert items |> Versions.candidates() |> Enum.map(& &1.id) == ~w(a b c)
+
+    assert Versions.candidates([item.("a", "Plan"), %{item.("b", "Plan") | conversation: :b}]) ==
+             []
   end
 
   @tag spec: "ontic.artifacts.versions"
