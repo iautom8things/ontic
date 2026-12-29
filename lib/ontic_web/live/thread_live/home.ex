@@ -885,7 +885,13 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp focus_view(%Attention{agents: agents}, focus) do
     lookup = DomainFocus.lookup(sessions: Enum.map(agents, & &1.session_id), focus: focus)
-    hidden? = &(not DomainFocus.matches?(DomainFocus.domain_of(&1, lookup), focus))
+    workers = worker_sessions(agents)
+
+    hidden? = fn agent ->
+      session = workers[agent.session_id]
+      row = if session, do: %{kind: :worker, session: session}, else: agent
+      not DomainFocus.matches?(DomainFocus.domain_of(row, lookup), focus)
+    end
 
     %{
       focus: focus,
@@ -897,6 +903,21 @@ defmodule OnticWeb.ThreadLive.Home do
           do: a.slug
         )
     }
+  end
+
+  # The project and domain of each worker row's session. The sidebar places a
+  # worker by its project first, and the row itself names only its session.
+  defp worker_sessions(agents) do
+    case for %{ref: ref, session_id: id} when is_binary(ref) and is_binary(id) <- agents, do: id do
+      [] ->
+        %{}
+
+      ids ->
+        Repo.all(
+          from s in Session, where: s.id in ^ids, select: map(s, [:id, :project_id, :domain])
+        )
+        |> Map.new(&{&1.id, &1})
+    end
   end
 
   # A sheet stays open only while its source fails, so a source that
@@ -2779,10 +2800,12 @@ defmodule OnticWeb.ThreadLive.Home do
       >
         <div class="grid min-w-0 flex-1 grid-cols-1 gap-3">
           <%!-- The one bold line in Ontic: the greeting and what waits on
-               them, the count in turn ink, right above the one box. --%>
+               them, the count in turn ink, right above the one box. The space
+               before the words stands in their span, since LiveViewTest's
+               render/1 leaves out a space that stands alone between tags. --%>
           <p :if={@waits > 0} id="home-lead" class="text-large font-bold tracking-tight text-ink">
             {@lead.greeting}. <span id="home-count" class="text-turn-ink">{@waits}</span>
-            <span class="text-ink-2">{things(@waits)}.</span>
+            <span class="text-ink-2">{" " <> things(@waits)}.</span>
           </p>
           <.index
             :if={@rows != [] or @lead[:kept?]}
