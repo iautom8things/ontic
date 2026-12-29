@@ -260,14 +260,22 @@ defmodule OnticWeb.ThreadLive.Remote do
   @spec earlier(Thread.t(), [map()], Session.t() | nil, atom(), boolean()) ::
           {[[String.t()]], boolean()}
   def earlier(thread, sessions, session, only, opened? \\ false) do
-    all =
-      for id <- Thread.earlier_handoff_sessions(sessions, session),
-          one = Enum.find(sessions, &(&1.id == id)),
-          do: Thread.store_chain([one | sessions])
+    all = sessions |> Thread.conversations(session) |> Enum.drop(1)
 
     crossing = if only, do: crossing(thread, List.flatten(all), only, opened?)
     told = Enum.take_while(all, fn ids -> only == nil or Enum.all?(ids, &(&1 in crossing)) end)
     {told, length(told) == length(all)}
+  end
+
+  @doc """
+  The sessions of the thread whose conversations `page/2` reads for a link that serves `only`
+  one domain, `session` being its newest. What the others asked, started or showed stays here.
+  """
+  @spec reached(Thread.t(), Session.t() | nil, atom()) :: [String.t()]
+  def reached(thread, session, only) do
+    sessions = Thread.resume_sessions(session)
+    {earlier, _all?} = earlier(thread, sessions, session, only)
+    Thread.store_chain(sessions) ++ List.flatten(earlier)
   end
 
   @doc """
@@ -393,8 +401,9 @@ defmodule OnticWeb.ThreadLive.Remote do
         _cursor -> Thread.window(session, at, nil)
       end
 
-    chain = Enum.map(sessions, & &1.id)
+    # What a session that stays here holds or was sent takes no part in what goes out.
     store = Thread.store_chain(sessions)
+    chain = store ++ List.flatten(earlier)
     before = ThreadLive.window_offset(session, page, store)
 
     history =

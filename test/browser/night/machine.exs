@@ -512,6 +512,23 @@ if name == "laptop" do
   {:ok, _} = Ontic.Threads.pin(invoices)
   Seed.past!(payments, "Refund report off by one cent", 1, talk.(3), root)
   Seed.past!(payments, "Read the old books", 3, wordy, root)
+
+  # Three conversations with a store each, and a session between that stored nothing.
+  move =
+    for n <- 1..58,
+        do:
+          {"Question #{n} about the move?",
+           for(k <- 1..3, do: "Box #{k} of room #{n} is packed.")}
+
+  {ground, upper} = Enum.split(move, 30)
+  {upper, attic} = Enum.split(upper, 25)
+
+  {:ok, moved} =
+    Ontic.Threads.create(payments, %{title: "Move the old archive", harness: "codex"}, [])
+
+  for {days, turns} <- [{8, ground}, {7, []}, {6, upper}, {4, attic}],
+      do: Seed.past!(payments, "Move the old archive", days, turns, root, into: moved)
+
   for n <- 1..22, do: Seed.past!(nil, "Question #{n}", 1, talk.(2), root)
 
   tree = Path.join(root, "tree")

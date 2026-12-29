@@ -1135,7 +1135,8 @@ defmodule OnticWeb.Peer.OperatorController do
          do:
            json(conn, %{
              "turn" => RemoteActivity.turn(thread, text(params["run"]), Scope.one(conn)),
-             "helpers" => RemoteActivity.helpers(thread, &Scope.sessions(conn, &1))
+             "helpers" =>
+               RemoteActivity.helpers(thread, &Scope.sessions(conn, &1), Scope.one(conn))
            })
   end
 

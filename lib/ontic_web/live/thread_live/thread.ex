@@ -1987,8 +1987,8 @@ defmodule OnticWeb.ThreadLive.Thread do
   end
 
   defp before_gap(
-         %Session{thread_id: thread, agent_id: agent, domain: domain} = session,
-         %{parent_session_id: nil, handoff_from_id: nil, started_at: %DateTime{} = at}
+         %Session{thread_id: thread} = session,
+         %{parent_session_id: nil, handoff_from_id: nil, started_at: %DateTime{} = at} = oldest
        )
        when is_binary(thread) do
     previous =
@@ -1998,6 +1998,8 @@ defmodule OnticWeb.ThreadLive.Thread do
           order_by: [desc: s.started_at],
           limit: 1
       )
+
+    %{agent_id: agent, domain: domain} = oldest
 
     case previous do
       %Session{end_reason: ended} when ended in [:ended_by_owner, :finished] -> nil
@@ -2009,7 +2011,16 @@ defmodule OnticWeb.ThreadLive.Thread do
   defp before_gap(_session, _oldest), do: nil
 
   defp linked_sessions(%Session{parent_session_id: nil, handoff_from_id: nil} = session),
-    do: [Map.take(session, [:id, :domain, :started_at, :handoff_from_id, :parent_session_id])]
+    do: [
+      Map.take(session, [
+        :id,
+        :agent_id,
+        :domain,
+        :started_at,
+        :handoff_from_id,
+        :parent_session_id
+      ])
+    ]
 
   defp linked_sessions(%Session{id: id}) do
     seed = from s in Session, where: s.id == ^id, select: s
@@ -2029,7 +2040,8 @@ defmodule OnticWeb.ThreadLive.Thread do
     {current, ancestors} =
       from(c in {"resume_chain", Session},
         order_by: [desc_nulls_first: c.started_at],
-        select: map(c, [:id, :domain, :started_at, :handoff_from_id, :parent_session_id])
+        select:
+          map(c, [:id, :agent_id, :domain, :started_at, :handoff_from_id, :parent_session_id])
       )
       |> recursive_ctes(true)
       |> with_cte("resume_chain", as: ^chain)
@@ -2051,6 +2063,19 @@ defmodule OnticWeb.ThreadLive.Thread do
   def earlier_handoff_sessions(sessions, %Session{id: current_id}) when is_list(sessions) do
     by_id = Map.new(sessions, &{&1.id, &1})
     walk_handoffs(by_id, current_id, MapSet.new([current_id]), [])
+  end
+
+  @doc """
+  The conversations of a thread, the newest first, each as the sessions that write into its
+  store (`store_chain/1`). `sessions` is `resume_sessions/1` of `session`.
+  """
+  @spec conversations([map()], Session.t() | nil) :: [[String.t()]]
+  def conversations(_sessions, nil), do: []
+
+  def conversations(sessions, %Session{id: current}) do
+    for id <- [current | earlier_handoff_sessions(sessions, %Session{id: current})],
+        one = Enum.find(sessions, &(&1.id == id)),
+        do: store_chain([one | sessions])
   end
 
   defp walk_handoffs(by_id, id, visited, acc) do

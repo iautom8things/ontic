@@ -274,6 +274,7 @@ defmodule OnticWeb.ThreadLive do
       turn_target: nil,
       item_target: nil,
       item_landing?: false,
+      catching_up?: false,
       history_buffer: [],
       rejoin_entries: [],
       history_page: nil,
@@ -565,6 +566,8 @@ defmodule OnticWeb.ThreadLive do
     chain = socket.assigns.resume_chain
     session_id = target.session || List.first(chain)
     row = session_id && Repo.get_by(Turn, session_id: session_id, seq: target.seq)
+    # A click on the strip names a conversation, also one before a switch.
+    store = target[:store] || socket.assigns.store_chain
 
     cond do
       row == nil ->
@@ -572,18 +575,20 @@ defmodule OnticWeb.ThreadLive do
         |> assign(turn_target: nil)
         |> put_flash(:error, "That turn is not in this thread's history.")
 
-      row.session_id not in socket.assigns.store_chain ->
+      row.session_id not in store ->
         socket
         |> assign(turn_target: nil)
         |> push_navigate(to: "/sessions/#{row.session_id}#t-#{row.seq}")
 
       true ->
-        place = target[:place] || prompt_place(row, socket.assigns.store_chain)
-        id = turn_entry(socket, place)
+        place = target[:place] || prompt_place(row, store)
+        id = turn_entry(socket, place, store)
         gone? = id != nil and dropped?(socket, id)
 
         case if(gone?, do: nil, else: id) do
-          nil when not target.reloaded? and (gone? or page.cursor != nil) ->
+          nil
+          when not target.reloaded? and
+                 (gone? or page.cursor != nil or page.has_newer? or is_map_key(target, :store)) ->
             socket
             |> reset_entries()
             |> assign(
@@ -592,7 +597,10 @@ defmodule OnticWeb.ThreadLive do
               rejoin_entries: [],
               turn_target: %{target | reloaded?: true}
             )
-            |> load_history(socket.assigns.session_id, false, to_turn: place)
+            |> load_history(socket.assigns.session_id, false,
+              to_turn: place,
+              conversation: hd(store)
+            )
 
           nil ->
             socket
@@ -629,14 +637,15 @@ defmodule OnticWeb.ThreadLive do
     if row.by == :agent, do: max(before, 1), else: before + 1
   end
 
-  # The entry that opens a turn: their prompt, else its run.
-  defp turn_entry(socket, place) do
+  # The entry that opens a turn: their prompt, else its run. A place counts in one store, and
+  # the page can hold turns of several.
+  defp turn_entry(socket, place, store) do
     Enum.find_value(socket.assigns.msg_refs, fn
-      {id, {_session, ^place, _at}} -> id
+      {id, {session, ^place, _at}} -> if session in store, do: id
       _other -> nil
     end) ||
       Enum.find_value(socket.assigns.runs, fn
-        {id, %{turn: ^place}} -> id
+        {id, %{turn: ^place} = run} -> if run[:session] in store, do: id
         _other -> nil
       end)
   end
@@ -1812,7 +1821,8 @@ defmodule OnticWeb.ThreadLive do
   defp load_history(socket, id, show_since?, opts \\ []) do
     {landing?, opts} = Keyword.pop(opts, :landing?, false)
     # An item link lands once. Any later load opens the thread as always.
-    socket = assign(socket, item_landing?: landing?)
+    {catching_up?, opts} = Keyword.pop(opts, :catching_up?, false)
+    socket = assign(socket, item_landing?: landing?, catching_up?: catching_up?)
     thread = socket.assigns.thread
     previous_since = socket.assigns.since
     entity_links = socket.assigns.links
@@ -2022,6 +2032,9 @@ defmodule OnticWeb.ThreadLive do
       end
 
     chain = Enum.map(sessions, & &1.id)
+    {read, later} = conversation(session, sessions, opts[:conversation])
+    read_sessions = Enum.drop_while(sessions, &(read != nil and &1.id != read.id))
+    read_chain = Enum.map(read_sessions, & &1.id)
 
     page =
       case {opts[:to_match], Keyword.fetch(opts, :to), opts[:to_turn]} do
@@ -2032,7 +2045,7 @@ defmodule OnticWeb.ThreadLive do
           Thread.window_around(session, {:cursor, cursor}, @fill)
 
         {nil, :error, place} when is_integer(place) ->
-          Thread.window_around(session, {:turn, place}, @fill)
+          Thread.window_around(read, {:turn, place}, @fill)
 
         {nil, :error, nil} ->
           case prefetched do
@@ -2049,28 +2062,28 @@ defmodule OnticWeb.ThreadLive do
       |> Enum.filter(&is_binary/1)
       |> Enum.uniq()
 
-    store = Thread.store_chain(sessions)
+    store = Thread.store_chain(read_sessions)
     top? = page.cursor == nil
-    has_newer? = Map.get(page, :has_newer?, false)
+    has_newer? = later != [] or Map.get(page, :has_newer?, false)
     working = live? and info.status in [:running, :waiting]
 
     {before, history, running, holds, ship_receipts, raw_restarts, failed, queued, switches,
      helpers} =
       Repo.read_many([
-        fn -> window_offset(session, page, store) end,
+        fn -> window_offset(read, page, store) end,
         fn ->
-          history = prompt_senders(page.messages, chain)
+          history = prompt_senders(page.messages, read_chain)
           if has_newer?, do: history, else: history ++ unstored_prompt(session, info)
         end,
         fn -> if has_newer?, do: nil, else: running_prompt(session, info, store) end,
         fn ->
           # An ask another of the thread's sessions holds stays in the thread
           # while the rail counts it (STYLE.md, State).
-          if session, do: Thread.holds(chain, page.messages, ring, thread: thread), else: []
+          if read, do: Thread.holds(read_chain, page.messages, ring, thread: thread), else: []
         end,
         fn -> Thread.ship_receipts(chain_ids) end,
         fn -> if live?, do: Thread.marked_turns(id), else: [] end,
-        fn -> Thread.failed_turns(session) end,
+        fn -> Thread.failed_turns(read) end,
         fn ->
           waiting =
             if live? and not has_newer? do
@@ -2091,7 +2104,7 @@ defmodule OnticWeb.ThreadLive do
 
           if has_newer?, do: waiting, else: waiting ++ Kept.entries(thread.slug)
         end,
-        fn -> if fresh?, do: Threads.dividers(session, chain, top?), else: [] end,
+        fn -> if fresh?, do: Threads.dividers(read, read_chain, top?), else: [] end,
         fn -> if live?, do: live_helpers(id), else: [] end
       ])
 
@@ -2117,11 +2130,11 @@ defmodule OnticWeb.ThreadLive do
         entries,
         history,
         if(has_newer?, do: [], else: ring),
-        if(live? or asked_helpers?(entries), do: Thread.helpers(session, chain), else: []),
+        if(live? or asked_helpers?(entries), do: Thread.helpers(read, read_chain), else: []),
         state
       )
 
-    entries = message_entries(entries, chain, receipts? or length(chain) > 1)
+    entries = message_entries(entries, read_chain, receipts? or length(chain) > 1)
     {late_receipts, receipt_keys} = receipt_keys(entries)
 
     {hold_entries, resolved_links, turn_receipts} =
@@ -2153,6 +2166,7 @@ defmodule OnticWeb.ThreadLive do
       |> Enum.reject(&MapSet.member?(receipt_turns, &1.seq))
       |> Enum.map(&marked_line(&1, Thread.harness(thread)))
       |> Kernel.++(ship_receipts)
+      |> then(&if(has_newer?, do: until_last(&1, entries), else: &1))
 
     entries = Entries.place_failed(entries, failed, top?, not has_newer?)
 
@@ -2184,9 +2198,16 @@ defmodule OnticWeb.ThreadLive do
       cursor: page.cursor,
       newer_cursor: Map.get(page, :newer_cursor),
       has_newer?: has_newer?,
+      read: read,
+      read_sessions: read_sessions,
+      later: later,
       before: before,
       earlier_turns:
-        Thread.earlier_turns(store, before, Thread.earlier_handoff_sessions(sessions, session)),
+        Thread.earlier_turns(
+          store,
+          before,
+          Thread.earlier_handoff_sessions(read_sessions, read)
+        ),
       prompts: Map.get(page, :prompts, 0),
       state: state,
       links: links,
@@ -2204,6 +2225,25 @@ defmodule OnticWeb.ThreadLive do
       turn_at: working && turn_start(ring),
       queued: for(%{queued: true} = entry <- queued, into: %{}, do: {entry.message_id, entry})
     }
+  end
+
+  # The session whose store holds the conversation `id`, one of the thread's own, and those that
+  # came after it, the next one first. For nil, or one that is gone, the newest.
+  defp conversation(session, _sessions, nil), do: {session, []}
+
+  defp conversation(session, sessions, id) do
+    heads = for [head | _] <- Thread.conversations(sessions, session), do: head
+
+    case Enum.split_while(heads, &(&1 != id)) do
+      {[_ | _] = later, [^id | _]} -> {Thread.session(id), Enum.reverse(later)}
+      _newest_or_gone -> {session, []}
+    end
+  end
+
+  # An older part has the lines from its own time. The later ones come with the thread's end.
+  defp until_last(lines, entries) do
+    last = entries |> Enum.reverse() |> Enum.find_value(& &1[:at])
+    Enum.reject(lines, &(last == nil or DateTime.after?(&1.at, last)))
   end
 
   ## Find in this thread
@@ -2236,8 +2276,8 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  defp find_session(%{assigns: %{history_page: %{session: %Session{} = session}}}), do: session
   defp find_session(%{assigns: %{session: %Session{} = session}}), do: session
+  defp find_session(%{assigns: %{history_page: %{session: %Session{} = session}}}), do: session
   defp find_session(_socket), do: nil
 
   @doc """
@@ -2309,6 +2349,16 @@ defmodule OnticWeb.ThreadLive do
 
   defp found(id, find), do: %{id: id, query: find.query, words: find.words?}
 
+  # It searches the newest conversation, and the page can hold an older one, or begin in one.
+  defp find_loaded?(%{later: [_ | _]}, _match), do: false
+
+  defp find_loaded?(
+         %{cursor: cursor, session: %{id: top}, tail: %{session: %{id: id}}} = page,
+         at
+       )
+       when cursor != nil and top != id,
+       do: find_loaded?(%{page | cursor: nil}, at)
+
   defp find_loaded?(%{cursor: nil, has_newer?: true, newer_cursor: newer}, %{cursor: at})
        when is_integer(newer) and is_integer(at),
        do: at < newer
@@ -2352,26 +2402,36 @@ defmodule OnticWeb.ThreadLive do
     page = socket.assigns.history_page
 
     {page, entries} =
-      if page && (load.cursor == nil or same_conversation?(page.session, session)) do
-        resume_history(socket, page, load)
-      else
-        page = %{
-          session: session,
-          ancestors: Enum.drop(load.sessions, 1),
-          earlier_sessions: Thread.earlier_handoff_sessions(load.sessions, session),
-          cursor: load.cursor,
-          newer_cursor: Map.get(load, :newer_cursor),
-          has_newer?: Map.get(load, :has_newer?, false),
-          before: load.before,
-          earlier_turns: load.earlier_turns,
-          cut: MapSet.new(),
-          prompts: Map.get(load, :prompts, 0),
-          first_at: Enum.find_value(load.entries, & &1[:at]),
-          earlier_deploys: load.earlier_deploys,
-          receipt_ids: load.receipt_ids
-        }
+      cond do
+        # They read an older part, and the thread went on. That comes when they are down there.
+        apart?(socket) ->
+          {%{page | later: later(page.tail.session, load)}, []}
 
-        {page, load.entries}
+        page && (load.cursor == nil or same_conversation?(page.tail.session, session)) ->
+          resume_history(socket, page, load)
+
+        true ->
+          page = %{
+            session: load.read,
+            ancestors: Enum.drop(load.read_sessions, 1),
+            earlier_sessions: Thread.earlier_handoff_sessions(load.read_sessions, load.read),
+            # Where Show newer goes on: the session whose store the page ends in, and the
+            # conversations after it, the next one first.
+            tail: %{session: load.read, ancestors: Enum.drop(load.read_sessions, 1)},
+            later: load.later,
+            cursor: load.cursor,
+            newer_cursor: Map.get(load, :newer_cursor),
+            has_newer?: Map.get(load, :has_newer?, false),
+            before: load.before,
+            earlier_turns: load.earlier_turns,
+            cut: MapSet.new(),
+            prompts: Map.get(load, :prompts, 0),
+            first_at: Enum.find_value(load.entries, & &1[:at]),
+            earlier_deploys: load.earlier_deploys,
+            receipt_ids: load.receipt_ids
+          }
+
+          {page, load.entries}
       end
 
     rejoin_entries = Enum.reverse(socket.assigns.rejoin_entries)
@@ -2400,7 +2460,9 @@ defmodule OnticWeb.ThreadLive do
         history_buffer: [],
         rejoin_entries: [],
         history_page: page,
-        history_seq: socket.assigns.history_seq + 1,
+        # A new number has the browser land again. One that catches up adds rows and no more.
+        history_seq: socket.assigns.history_seq + if(socket.assigns.catching_up?, do: 0, else: 1),
+        catching_up?: false,
         last_visit: load.from,
         resume_chain: load.chain,
         store_chain: Thread.store_chain(load.sessions),
@@ -2420,7 +2482,7 @@ defmodule OnticWeb.ThreadLive do
       |> load_continuity_stats()
       |> then(fn s ->
         placed =
-          if session && session.handoff_from_id &&
+          if session && session.handoff_from_id && not apart?(s) &&
                not MapSet.member?(s.assigns.seen, "continuity-" <> session.id) do
             Entries.place_continuity(entries, session, s.assigns.continuity_stats)
           else
@@ -2430,7 +2492,12 @@ defmodule OnticWeb.ThreadLive do
         s
         |> scope_live_writes()
         |> put_private(:stream_limit, stream_limit(load, s.private.stream_limit))
-        |> put_entries(placed, Keyword.put(opts, :sessions, load.sessions))
+        |> put_entries(
+          placed,
+          opts
+          |> Keyword.put(:sessions, load.read_sessions)
+          |> Keyword.put(:session, load.read && load.read.id)
+        )
       end)
       |> open_file(socket.assigns.evidence_selection)
       |> place_holds(load.hold_entries, MapSet.new(load.entries, & &1.id))
@@ -2537,6 +2604,19 @@ defmodule OnticWeb.ThreadLive do
     }
 
     {page, entries}
+  end
+
+  # Whether the page ends in an older part of the thread.
+  defp apart?(%{assigns: %{history_page: %{has_newer?: true}}}), do: true
+  defp apart?(_socket), do: false
+
+  # The conversations after the one that `tail` writes in, once the thread was read again.
+  defp later(tail, load) do
+    load.sessions
+    |> Thread.conversations(load.session)
+    |> Enum.take_while(&(tail.id not in &1))
+    |> Enum.map(&hd/1)
+    |> Enum.reverse()
   end
 
   defp same_conversation?(%{pointer: %{} = pointer}, %{pointer: pointer}), do: true
@@ -4489,7 +4569,7 @@ defmodule OnticWeb.ThreadLive do
       here? and (step == :end or owner_run(socket, hold) != nil or newest_turn?(turn)) ->
         reveal_item(socket, id)
 
-      turn != nil and (page.cursor != nil or dropped?(socket, id)) ->
+      turn != nil and (page.cursor != nil or page.later != [] or dropped?(socket, id)) ->
         place = prompt_place(turn, socket.assigns.store_chain)
         reload_for_item(socket, :around, to_turn: place)
 
@@ -4679,13 +4759,25 @@ defmodule OnticWeb.ThreadLive do
   # A failed read leaves the strip with what the page holds.
   def handle_async({:turn_marks, _slug, _from, _path}, _result, socket), do: {:noreply, socket}
 
-  def handle_async({:go_to_turn, slug, n}, result, %{assigns: %{slug: slug}} = socket) do
+  # Of two quick clicks the later one counts, whichever is answered first.
+  def handle_async(
+        {:go_to_turn, slug, n},
+        result,
+        %{assigns: %{slug: slug}, private: %{asked_turn: n}} = socket
+      ) do
     case result do
-      {:ok, %{marks: [%{current?: true, seq: seq} = mark]}} when is_integer(seq) ->
-        target = %{seq: seq, session: mark.session_id, place: mark.place, reloaded?: false}
+      {:ok, %{marks: [%{seq: seq} = mark]}} when is_integer(seq) ->
+        target = %{
+          seq: seq,
+          session: mark.session_id,
+          place: mark.place,
+          store: mark.conversation |> Thread.session() |> Thread.store_chain(),
+          reloaded?: false
+        }
+
         {:noreply, socket |> assign(turn_target: target) |> turn_landed()}
 
-      _another_store ->
+      _no_record ->
         {:noreply, push_event(socket, "turn-elsewhere", %{n: n})}
     end
   end
@@ -4860,15 +4952,24 @@ defmodule OnticWeb.ThreadLive do
        history_page: %{
          current
          | newer_cursor: page.newer_cursor,
-           has_newer?: page.has_newer?
+           has_newer?: page.has_newer?,
+           tail: page.tail,
+           later: page.later
        },
        newer_loading: false
      )
      |> update(:newer_revision, &(&1 + 1))
      |> update(:helper_links, &Map.merge(&1, links))
      |> put_hold_index(hold_entries)
-     |> put_entries(entries, Keyword.put(opts, :sessions, [current.session | current.ancestors]))
-     |> coming_switch()}
+     |> put_entries(
+       entries,
+       Keyword.merge(opts,
+         sessions: [page.tail.session | page.tail.ancestors],
+         session: page.tail.session.id
+       )
+     )
+     |> waiting_last()
+     |> then(&if(page.has_newer?, do: &1, else: catch_up(&1)))}
   end
 
   def handle_async(
@@ -7421,18 +7522,7 @@ defmodule OnticWeb.ThreadLive do
            |> marked(thread, nil, page.cursor)
            |> Entries.place_switches(switches, top?)
 
-         divider =
-           if current_session && current_session.handoff_from_id == prev_session.id do
-             stats =
-               case Checkpoint.latest_for_session(prev_session.id) do
-                 %Checkpoint{carried_stats: carried} when is_map(carried) -> carried
-                 _ -> %{}
-               end
-
-             [Entries.continuity(current_session, stats)]
-           else
-             []
-           end
+         divider = continuity(current_session, prev_session)
 
          page =
            Map.merge(page, %{
@@ -7456,10 +7546,13 @@ defmodule OnticWeb.ThreadLive do
     {:noreply, start_async(socket, asked, marks(socket, from, @marks))}
   end
 
-  # A click there on a turn the page lacks loads the page around it. One from before a switch
-  # is in another store, so the strip reads back to it page by page.
+  # A click there on a turn the page lacks loads the page around it, also in a conversation from
+  # before a switch. Where no turns are on record the strip reads back to it page by page.
   def handle_event("go_to_turn", %{"n" => n}, socket) when is_integer(n) and n >= 0 do
-    {:noreply, start_async(socket, {:go_to_turn, socket.assigns.slug, n}, marks(socket, n, 1))}
+    {:noreply,
+     socket
+     |> put_private(:asked_turn, n)
+     |> start_async({:go_to_turn, socket.assigns.slug, n}, marks(socket, n, 1))}
   end
 
   def handle_event("last_sent_missing", %{"why" => why}, socket),
@@ -7472,16 +7565,16 @@ defmodule OnticWeb.ThreadLive do
           assigns: %{
             thread: thread,
             history_page: %{
-              session: session,
+              tail: tail,
+              later: later,
               newer_cursor: newer_cursor,
-              has_newer?: true,
-              ancestors: ancestors
+              has_newer?: true
             },
             newer_loading: false
           }
         } = socket
       )
-      when not is_nil(newer_cursor) do
+      when newer_cursor != nil or later != [] do
     request = make_ref()
     entity_links = socket.assigns.links
     domain_focus = socket.assigns.domain_focus
@@ -7490,15 +7583,25 @@ defmodule OnticWeb.ThreadLive do
      socket
      |> assign(newer_loading: request, newer_failure: nil)
      |> start_async({:newer, request}, fn ->
+       from = tail.session
+
+       {%{session: session, ancestors: ancestors} = tail, later, page} =
+         newer_page(tail, newer_cursor, later)
+
+       next? = tail.session.id != from.id
        chain = [session.id | Enum.map(ancestors, & &1.id)]
-       page = Thread.window_after(session, newer_cursor, count: 10)
        before = Map.get(page, :before, 0)
 
-       {history, holds, failed} =
+       {history, holds, failed, switches} =
          Repo.read_many([
            fn -> prompt_senders(page.messages, chain) end,
            fn -> Thread.holds(chain, page.messages, [], pending: false) end,
-           fn -> Thread.failed_turns(session) end
+           fn -> Thread.failed_turns(session) end,
+           fn ->
+             if next?,
+               do: Threads.dividers(session, Thread.store_chain([session | ancestors]), true),
+               else: []
+           end
          ])
 
        {entries, state} = Entries.reattach(history, [], nil, holds, before)
@@ -7526,10 +7629,22 @@ defmodule OnticWeb.ThreadLive do
          entries
          |> prepare_content(thread, nil, hold_entries)
          |> precompute_agent_parts(resolved_links)
-         |> Entries.place_failed(failed, false, not page.has_newer?)
+         |> Entries.place_failed(failed, next?, not page.has_newer?)
+         |> Entries.place_switches(switches, next?)
 
-       {Map.merge(page, %{request: request, request_cursor: newer_cursor}), entries, links,
-        hold_entries, %{focus: domain_focus, links: resolved_links, receipts: turn_receipts}}
+       entries = if(next?, do: continuity(session, from), else: []) ++ entries
+
+       page =
+         Map.merge(page, %{
+           request: request,
+           request_cursor: newer_cursor,
+           tail: tail,
+           later: later,
+           has_newer?: page.has_newer? or later != []
+         })
+
+       {page, entries, links, hold_entries,
+        %{focus: domain_focus, links: resolved_links, receipts: turn_receipts}}
      end)}
   end
 
@@ -8403,6 +8518,7 @@ defmodule OnticWeb.ThreadLive do
   # The message waits for the update to end, and the composer lets it go.
   defp keep(socket, mid, text, images) do
     socket
+    |> to_the_end()
     |> put_you(Kept.keep(socket.assigns.slug, mid, text, images))
     |> assign(starting: false)
     |> sent(mid, images)
@@ -8531,7 +8647,7 @@ defmodule OnticWeb.ThreadLive do
       entry = you(mid, text, DateTime.utc_now(), running?, images)
 
       broadcast(socket, {:said, entry})
-      socket = put_you(socket, entry)
+      socket = socket |> to_the_end() |> put_you(entry)
 
       case Runtime.send_message(id, mid, text, images) do
         reply when reply in [:ok, :duplicate] ->
@@ -8673,6 +8789,18 @@ defmodule OnticWeb.ThreadLive do
       end)
     end)
     |> delete_row("you-" <> mid)
+  end
+
+  # Their message goes to the thread's end, so a page that shows an older part goes there too.
+  defp to_the_end(socket) do
+    if apart?(socket) do
+      socket
+      |> reset_entries()
+      |> assign(history_page: nil, rejoining?: true, rejoin_entries: [])
+      |> load_history(socket.assigns.session_id, false)
+    else
+      socket
+    end
   end
 
   defp put_you(%{assigns: %{loading_history: visit}} = socket, entry) when is_reference(visit) do
@@ -10231,6 +10359,20 @@ defmodule OnticWeb.ThreadLive do
   defp put_entries(socket, [], _opts), do: socket
 
   defp put_entries(socket, entries, opts) do
+    # What happens now stands at the thread's end. A page that shows an older part takes only
+    # its stored pages, what changed on it, and what waits for the owner.
+    if apart?(socket) and not is_map_key(Map.new(opts), :sessions) do
+      here = Enum.filter(entries, &(waits?(&1) or shown?(socket, &1.id)))
+      if here == [], do: socket, else: insert_entries(socket, here, opts)
+    else
+      insert_entries(socket, entries, opts)
+    end
+  end
+
+  defp waits?(%{hold: %Hold{status: :pending}}), do: true
+  defp waits?(_entry), do: false
+
+  defp insert_entries(socket, entries, opts) do
     socket =
       if socket.assigns.rejoining?,
         do: update(socket, :rejoin_entries, &:lists.reverse(entries, &1)),
@@ -10571,6 +10713,53 @@ defmodule OnticWeb.ThreadLive do
       (entry.at && Enum.find(sessions, &(DateTime.compare(&1.started_at, entry.at) != :gt))) ||
       List.first(sessions)
   end
+
+  # The page after `cursor`, or from the start of the next conversation once this one ends. One
+  # that stored nothing is passed over.
+  defp newer_page(tail, nil, [id | later]) do
+    session = Thread.session(id)
+    ancestors = session |> Thread.resume_sessions() |> Enum.drop(1)
+    page = Thread.window_around(session, {:turn, 1}, @fill)
+
+    if page.messages == [] and later != [],
+      do: newer_page(tail, nil, later),
+      else: {%{session: session, ancestors: ancestors}, later, page}
+  end
+
+  defp newer_page(tail, cursor, later),
+    do: {tail, later, Thread.window_after(tail.session, cursor, count: 10)}
+
+  # What waits for the owner stays below the messages that came in.
+  defp waiting_last(socket) do
+    waiting =
+      for {_id, entry} <- socket.assigns.asks, waits?(entry), shown?(socket, entry.id), do: entry
+
+    waiting
+    |> Enum.sort_by(& &1.hold.n)
+    |> Enum.reduce(socket, fn entry, socket ->
+      socket |> delete_row(entry.id) |> put_entries([entry])
+    end)
+  end
+
+  # The page reached the thread's end. What happened there while it showed an older part comes
+  # from one more read, which adds what is not here yet.
+  defp catch_up(socket) do
+    Thread.invalidate_prefetch(socket.assigns.slug)
+    load_history(socket, socket.assigns.session_id, false, catching_up?: true)
+  end
+
+  # The line between two conversations, where `next` took over from `previous`.
+  defp continuity(%{handoff_from_id: id} = next, %{id: id}) when id != nil do
+    stats =
+      case Checkpoint.latest_for_session(id) do
+        %Checkpoint{carried_stats: carried} when is_map(carried) -> carried
+        _ -> %{}
+      end
+
+    [Entries.continuity(next, stats)]
+  end
+
+  defp continuity(_next, _previous), do: []
 
   # The page dropped its first rows: Show earlier goes back from the end of what is stored
   # now, and `missing/3` leaves out what the page still holds.
@@ -11959,7 +12148,7 @@ defmodule OnticWeb.ThreadLive do
               data-earlier={@earlier_revision}
               data-history-seq={@history_seq}
               data-last-visit={@last_visit && DateTime.to_iso8601(@last_visit)}
-              data-loading={to_string(@loading_history != nil && !@rejoining?)}
+              data-loading={to_string(@loading_history != nil && !@rejoining? && !@catching_up?)}
               data-centered={
                 to_string(
                   !!(@history_page && @history_page[:has_newer?]) or @turn_target != nil or
@@ -12019,7 +12208,7 @@ defmodule OnticWeb.ThreadLive do
                 No thread is called {@slug}.
               </p>
               <p
-                :if={@loading_history && !@rejoining?}
+                :if={@loading_history && !@rejoining? && !@catching_up?}
                 id="loading-history"
                 role="status"
                 class="o-loading-delayed flex items-center gap-2 text-meta text-graphite"
@@ -12056,7 +12245,7 @@ defmodule OnticWeb.ThreadLive do
                   <.earlier_button busy={@earlier_loading != false} />
                 </div>
                 <.thread_start :if={
-                  @slug != nil and !@loading_history and !@earlier_failure and
+                  @slug != nil and (!@loading_history or @catching_up?) and !@earlier_failure and
                     match?(
                       %{cursor: nil, earlier_sessions: [], first_at: %DateTime{}},
                       @history_page
@@ -12074,7 +12263,9 @@ defmodule OnticWeb.ThreadLive do
                 id="entries"
                 phx-update="stream"
                 data-no-menu
-                data-thread-ready={if(@loading_history && !@rejoining?, do: "false", else: "true")}
+                data-thread-ready={
+                  if(@loading_history && !@rejoining? && !@catching_up?, do: "false", else: "true")
+                }
                 class="grid grid-cols-1"
               >
                 <div
@@ -12152,7 +12343,10 @@ defmodule OnticWeb.ThreadLive do
               </div>
               <%!-- In a thread an item with no place among the messages stands after
                    the newest one (ontic.web.threads.req.deep_links). --%>
-              <div :if={@item && @thread && !@loading_history} class="pt-(--o-gap-block)">
+              <div
+                :if={@item && @thread && (!@loading_history or @catching_up?)}
+                class="pt-(--o-gap-block)"
+              >
                 <.pinned_item item={@item} thread={@thread} />
               </div>
               <div id="thread-pending" phx-update="ignore"></div>
@@ -13558,7 +13752,8 @@ defmodule OnticWeb.ThreadLive do
             if (this.mode !== "end" && this.gap() <= NEAR) this.follow()
           },
           follow() {
-            if (this.held > Date.now()) return
+            // The end of an older part is not the thread's end, so what comes in goes below.
+            if (this.held > Date.now() || this.older()) return
             this.mode = "end"
             this.userScrolledUp = false
             this.toEnd(false)

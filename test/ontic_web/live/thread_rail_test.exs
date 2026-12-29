@@ -291,13 +291,21 @@ defmodule OnticWeb.ThreadRailTest do
     render_hook(view, "go_to_turn", %{"n" => 3})
 
     assert eventually(
-             fn -> has_element?(view, "#entries [data-entry=you]", "Ask 16-1") end,
+             fn -> has_element?(view, "#entries [data-entry=you]", "Ask 16-2") end,
              5_000
            )
 
+    # One of the conversation before opens at its own place there, not at the same one here.
+    # Of two quick clicks the later one counts.
+    render_hook(view, "go_to_turn", %{"n" => 12})
     render_hook(view, "go_to_turn", %{"n" => 1})
-    render_async(view)
-    assert_push_event(view, "turn-elsewhere", %{n: 1})
+
+    assert eventually(
+             fn -> has_element?(view, "#entries [data-entry=you]", "Ask 15-2") end,
+             5_000
+           )
+
+    refute has_element?(view, "#entries [data-entry=you]", "Ask 16-2")
   end
 
   @tag spec: "ontic.web.threads.req.turn_spine"
