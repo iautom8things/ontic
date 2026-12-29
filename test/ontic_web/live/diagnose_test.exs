@@ -166,9 +166,10 @@ defmodule OnticWeb.DiagnoseTest do
     assert brief =~ "backfill run #{run.id}"
     assert brief =~ "Page: /projects/#{triage.slug}"
     assert brief =~ "Start from: Ontic.Backfill, Ontic.Jobs.Backfill.Start"
-    assert has_element?(thread, "[id^=entry-you-diagnose-]")
-    assert has_element?(thread, "details[id^=you-diagnose-][data-brief]")
-    assert has_element?(thread, "[id^=you-diagnose-][id$=-brief-error]", @reason)
+    # A history read after the send draws the same row as you-s-diagnose-….
+    assert has_element?(thread, "[id^=entry-you-][id*=diagnose-]")
+    assert has_element?(thread, "details[id^=you-][id*=diagnose-][data-brief]")
+    assert has_element?(thread, "[id^=you-][id*=diagnose-][id$=-brief-error]", @reason)
 
     assert [{session_id, mid}] = briefs(agent)
     assert Runtime.lookup({:chat, agent.id}) == session_id
