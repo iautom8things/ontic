@@ -59,7 +59,7 @@ defmodule OnticWeb.RailSelect do
   def why_not(%{presence: :working}), do: "It is still working."
 
   def why_not(row),
-    do: if(RailTree.active_count(row) > 0, do: "What it started is still working.")
+    do: if(RailTree.works_below?(row), do: "What it started is still working.")
 
   @doc "The rows of `list` (`OnticWeb.Rail.list/2`) that are picked and can be put away."
   @spec chosen(map(), selecting()) :: [map()]

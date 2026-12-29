@@ -183,10 +183,10 @@ defmodule OnticWeb.RailInboxTest do
       sections = Enum.group_by(rows, &if(&1.slug == "asks", do: "needs-you", else: "quiet"))
       list = list(sections)
 
-      # The question stands in Needs you, says whose it is and still counts.
+      # The question stands in Needs you and says whose it is, so it does not count below.
       assert [{:row, %{slug: "asks", from: "lead"}}] = list.needs.entries
       assert [%{entries: [{:row, lead}]}] = list.days
-      assert lead.active == %{threads: 4, workers: 0, helpers: 1}
+      assert lead.active == %{threads: 3, workers: 0, helpers: 1}
 
       folded = block(lead)
       assert ids(folded, "a[data-thread-row]") == ["thread-row-lead"]
@@ -195,7 +195,7 @@ defmodule OnticWeb.RailInboxTest do
                LazyHTML.query(folded, "#tree-count-thread-row-lead")
                |> LazyHTML.attribute("aria-label")
 
-      assert button == "Show 5 running under lead: 4 threads, 1 helper"
+      assert button == "Show 4 running under lead: 3 threads, 1 helper"
 
       [classes] =
         folded |> LazyHTML.query("#tree-count-thread-row-lead") |> LazyHTML.attribute("class")
@@ -324,8 +324,8 @@ defmodule OnticWeb.RailInboxTest do
       assert by.path == "/chat/juniper"
 
       assert [{:row, juniper}] = Enum.flat_map(list.days, & &1.entries)
-      # The parent counts it once, and keeps its fold.
-      assert juniper.active.threads == 1
+      # It is seen among the pins, so the parent does not count it, and keeps its fold.
+      assert juniper.active.threads == 0
       doc = block(juniper, unfolded: MapSet.new(["thread:juniper"]))
       assert ids(doc, "[data-pin-of='thread-row-checks']") == ["pin-of-thread-row-checks"]
       assert doc |> LazyHTML.query("[data-pin-of]") |> LazyHTML.text() =~ "@dex "

@@ -3184,7 +3184,7 @@ defmodule OnticWeb.Rail do
   defp live?(row, open) do
     RailTree.mark?(row) or row.presence in [:working, :waiting, :stuck] or
       RailTree.holds?(row, open) or
-      row[:unread?] == true or (row[:guard_count] || 0) > 0 or RailTree.active_count(row) > 0 or
+      row[:unread?] == true or (row[:guard_count] || 0) > 0 or RailTree.works_below?(row) or
       Enum.any?(row.branch.shown, &(not RailTree.mark?(&1)))
   end
 
