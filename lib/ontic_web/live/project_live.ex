@@ -3208,6 +3208,7 @@ defmodule OnticWeb.ProjectLive do
       {^token, timer, tables} ->
         Process.cancel_timer(timer)
         socket = put_private(socket, :project_refresh, nil)
+        if "nodes" in tables, do: OnticWeb.ArtifactsDrawer.refresh()
         socket = if "projects" in tables, do: reload_project(socket), else: socket
         socket = load_show(socket, :keep_review)
 

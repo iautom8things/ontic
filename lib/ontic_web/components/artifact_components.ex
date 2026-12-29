@@ -15,11 +15,15 @@ defmodule OnticWeb.ArtifactComponents do
   alias OnticWeb.{AskArtifact, PartComponents}
   alias Phoenix.LiveView.AsyncResult
 
-  @doc "What a row's preview draws, from the answer of the reader. An HTML page is registered with its frame."
-  @spec drawn(Artifacts.row(), {:ok, map()} | {:error, String.t()}) ::
+  @doc """
+  What a row's preview draws, from the answer of the reader. An HTML page is registered with its
+  frame. `again` is for a new version in the place of an open one, which needs a frame of its own.
+  """
+  @spec drawn(Artifacts.row(), {:ok, map()} | {:error, String.t()}, again: boolean()) ::
           {:ok, map()} | {:error, String.t()}
-  def drawn(row, read) do
+  def drawn(row, read, opts \\ []) do
     id = "artifact-" <> row.key
+    id = if opts[:again], do: "#{id}-#{DateTime.to_unix(row.at, :microsecond)}", else: id
 
     with {:ok, preview} <- read do
       drawn =
@@ -75,6 +79,7 @@ defmodule OnticWeb.ArtifactComponents do
   attr :close, JS, default: nil, doc: "what a click on its turn closes first"
   attr :go_to_turn, :boolean, default: false, doc: "leads with a Go to turn button"
   attr :to_version, :any, required: true, doc: "the JS that shows the version of a key here"
+  attr :newer, :boolean, default: false, doc: "a new version waits, since a frame shows this one"
 
   @doc """
   An artifact's name, actions and facts over its preview. Outside a thread, where no composer
@@ -87,7 +92,17 @@ defmodule OnticWeb.ArtifactComponents do
 
     ~H"""
     <div data-ink-field class="relative grid min-w-0 gap-4 px-4 pt-4 pb-6 desk:px-6">
-      <div id="artifact-ink" class="ink" phx-update="ignore" data-snap-ui></div>
+      <%!-- A new version takes the marks of the old one away with their sheet. It has a place of
+           its own: a sibling that comes or goes moves what follows, and a moved frame loads again. --%>
+      <div class="contents">
+        <div
+          id={"artifact-ink-#{DateTime.to_unix(@row.at, :microsecond)}"}
+          class="ink"
+          phx-update="ignore"
+          data-snap-ui
+        >
+        </div>
+      </div>
       <div class="grid min-w-0 gap-1">
         <div id="artifact-head" class="flex min-w-0 items-start gap-2">
           <h3
@@ -194,6 +209,25 @@ defmodule OnticWeb.ArtifactComponents do
           {if i == 0, do: "Newest", else: Stamp.stamp(version.at)}
         </.button>
       </div>
+      <div
+        id="artifact-newer"
+        phx-hook=".NewVersion"
+        phx-target={@target}
+        data-newer={@newer}
+        hidden
+        class="sticky top-2 layer-sticky justify-self-center"
+      >
+        <.button
+          :if={@newer}
+          id="artifact-new-version"
+          type="button"
+          size="sm"
+          phx-click="new_version"
+          phx-target={@target}
+        >
+          New version
+        </.button>
+      </div>
       <.async_result :let={preview} assign={@preview}>
         <:loading>
           <p
@@ -283,6 +317,22 @@ defmodule OnticWeb.ArtifactComponents do
           </div>
         </div>
       </.async_result>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".NewVersion">
+        // The new version comes by itself. Only a frame that somebody typed in keeps the old one
+        // until they ask, since what they typed is in the frame alone (.WidgetFrame).
+        export default {
+          mounted() { this.updated() },
+          updated() {
+            const newer = "newer" in this.el.dataset
+            if (newer === this.newer) return
+            this.newer = newer
+            if (!newer) return this.js().setAttribute(this.el, "hidden", "")
+            const typed = this.el.closest("[data-ink-field]").querySelector("iframe[data-typed]")
+            if (typed) this.js().removeAttribute(this.el, "hidden")
+            else this.pushEventTo(this.el, "new_version", {})
+          }
+        }
+      </script>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".ArtifactImage">
         export default {
           mounted() {
@@ -307,6 +357,13 @@ defmodule OnticWeb.ArtifactComponents do
     </div>
     """
   end
+
+  @doc "Whether a preview is a page or widget in a frame, which can hold what somebody typed."
+  @spec framed?(AsyncResult.t() | nil) :: boolean()
+  def framed?(%AsyncResult{ok?: true, result: %{entry: entry}}),
+    do: not match?(%{input: %{"kind" => "chart"}}, entry)
+
+  def framed?(_preview), do: false
 
   # What the page draws itself. A frame and a picture have no text that it can name.
   defp shows(%{prose: _prose}), do: :text

@@ -8,7 +8,7 @@
 // --o-safe-* tokens the document always carries: a dark ring between two
 // light halos in light, the reverse in dark, so it reads on any colors.
 const root = document.documentElement
-let port = null, nonce = null, last = 0, queued = false, stop = null
+let port = null, nonce = null, last = 0, queued = false, stop = null, typed = false
 const send = m => port?.postMessage({...m, nonce})
 const theme = t => { if (t === "light" || t === "dark") { root.dataset.theme = t; root.style.colorScheme = t } }
 const box = document.createElement("div")
@@ -46,9 +46,16 @@ addEventListener("message", e => {
   port.onmessage = ({data}) => commands[data?.type]?.(data)
   theme(e.data.theme)
   send({type: "ready"})
+  if (typed) send({type: "typed"})
   last = 0
   measure()
 })
+// What somebody typed or chose is only here, so the page asks before it shows a newer version.
+addEventListener("input", e => {
+  if (typed || !e.isTrusted) return
+  typed = true
+  send({type: "typed"})
+}, true)
 // Keys pressed in a frame never reach the page, so Cmd K and Annotate page's
 // Cmd Shift S go on by hand.
 const mac = /mac|iphone|ipad/i.test(navigator.platform || "")

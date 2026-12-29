@@ -83,6 +83,30 @@ defmodule OnticWeb.ArtifactsLiveTest do
     view
   end
 
+  defp opened!(conn, key) do
+    view = open!(conn, "/artifacts?item=#{key}")
+    assert shows?(view, "#artifact-at", "")
+    render_async(view)
+    view
+  end
+
+  # A later turn made the artifact of `key` once more.
+  defp again!("n-" <> id, at) do
+    node = Repo.get!(Ontology.Node, id)
+    changed = Ecto.Changeset.change(node, props: Map.put(node.props, "last_published_at", at))
+
+    {:ok, _} =
+      Ledger.transact({:system, :test}, "Made again", fn _ -> {:ok, Repo.update!(changed)} end)
+  end
+
+  defp shows?(view, selector, text) do
+    Ontic.RuntimeCase.eventually(fn ->
+      send(view.pid, {:ledger_changed, %{tables: ["nodes"]}})
+      render_async(view)
+      has_element?(view, selector, text)
+    end)
+  end
+
   defp row?(view, key), do: has_element?(view, "#library-row-" <> key)
 
   describe "the gallery" do
@@ -473,6 +497,84 @@ defmodule OnticWeb.ArtifactsLiveTest do
       assert has_element?(view, "#artifact-version-#{old}[aria-pressed=true]")
       assert has_element?(view, "#artifact-name", ~r/^\s*The review\s*$/)
       assert has_element?(view, "#artifact-version-#{new}", "Newest")
+    end
+
+    @tag spec: "ontic.artifacts.library_page"
+    test "an open note made again takes the place of the old one", ctx do
+      path = Path.join(Ontic.TestTmp.dir!("again"), "note.md")
+      File.write!(path, "Six long rows")
+
+      note =
+        node!("Berths", %{"path" => path, "last_published_at" => "2026-12-02T10:00:00.000000Z"})
+
+      view = opened!(ctx.conn, note)
+      assert has_element?(view, "#artifact-inside", "Six long rows")
+
+      File.write!(path, "Two rows")
+      again!(note, "2026-12-02T11:00:00.000000Z")
+
+      assert shows?(view, "#artifact-inside", "Two rows")
+      refute has_element?(view, "#artifact-new-version")
+    end
+
+    @tag spec: "ontic.artifacts.library_page"
+    test "a page in a frame waits for its New version button, and then goes on", ctx do
+      path = Path.join(Ontic.TestTmp.dir!("again"), "page.html")
+      File.write!(path, "<input>")
+
+      page =
+        node!("Form", %{"path" => path, "last_published_at" => "2026-12-02T10:00:00.000000Z"})
+
+      view = opened!(ctx.conn, page)
+      frame = "#artifact-#{page}-iframe"
+      assert has_element?(view, frame)
+
+      again!(page, "2026-12-02T11:00:00.000000Z")
+      # Hidden until the browser knows that somebody typed in the frame.
+      assert shows?(view, "#artifact-newer[hidden] #artifact-new-version", "New version")
+      assert has_element?(view, frame)
+
+      view |> element("#artifact-new-version") |> render_click()
+      assert shows?(view, "iframe[id^='artifact-#{page}-']:not(#{frame})", "")
+      refute has_element?(view, "#artifact-new-version")
+      refute has_element?(view, frame)
+    end
+
+    @tag spec: "ontic.artifacts.library_page"
+    test "the newest version goes on to the one made since, and an older one stays", ctx do
+      session = session!(ctx.pm, ctx.thread)
+      dir = Ontic.TestTmp.dir!("again")
+
+      made = fn hour, title ->
+        path = Path.join(dir, "#{hour}.md")
+        File.write!(path, "Hour #{hour}")
+
+        node!(title, %{
+          "provider" => "claude_artifact",
+          "content_type" => "markdown",
+          "title" => title,
+          "path" => path,
+          "session_id" => session.id,
+          "last_published_at" => "2026-12-02T1#{hour}:00:00.000000Z"
+        })
+      end
+
+      first = made.(1, "The review")
+      second = made.(2, "The review (corrected)")
+      newest = opened!(ctx.conn, second)
+      older = open!(ctx.conn)
+      older |> element("#library-open-#{second}") |> render_click()
+      render_async(older)
+      older |> element("#artifact-version-#{first}") |> render_click()
+      render_async(older)
+
+      third = made.(3, "The review (final)")
+      for view <- [newest, older], do: send(view.pid, {:ledger_changed, %{tables: ["nodes"]}})
+
+      assert shows?(newest, "#artifact-version-#{third}[aria-pressed=true]", "Newest")
+      assert_patch(newest, "/artifacts?item=#{third}")
+      assert shows?(older, "#library-row-#{third}", "3 versions")
+      assert has_element?(older, "#artifact-version-#{first}[aria-pressed=true]")
     end
 
     @tag spec: "ontic.artifacts.library_page"
