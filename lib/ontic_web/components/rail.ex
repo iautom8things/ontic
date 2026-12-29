@@ -1855,7 +1855,7 @@ defmodule OnticWeb.Rail do
       here={@here}
       size={@size}
       unfolded={entry.unfolded}
-      selecting={@selecting}
+      selecting={entry.selecting}
     />
     """
   end
@@ -1881,9 +1881,9 @@ defmodule OnticWeb.Rail do
   defp entry_key({:group, group}), do: "group:#{group.id}"
   defp entry_key({:failures, failures}), do: "failures:" <> failures.why
 
-  # Of what the whole list knows, only what this entry draws: the open thread and the
-  # unfolded branches when they are in it, and the new name when it is this group's.
-  defp own(entry, %{open: open, unfolded: unfolded, rename: rename}) do
+  # Of what the whole list knows, only what this entry draws: the open thread, the unfolded
+  # branches and the picked rows when they are in it, and the new name when it is this group's.
+  defp own(entry, %{open: open, unfolded: unfolded, rename: rename, selecting: selecting}) do
     rows = entry_rows(entry)
     keys = MapSet.new([entry_key(entry) | Enum.flat_map(rows, &keys_down/1)])
 
@@ -1891,8 +1891,15 @@ defmodule OnticWeb.Rail do
       entry: entry,
       open: if(Enum.any?(rows, &RailTree.holds?(&1, open)), do: open),
       rename: if(rename && entry_key(entry) == "group:#{rename.id}", do: rename),
-      unfolded: unfolded && MapSet.intersection(unfolded, keys)
+      unfolded: unfolded && MapSet.intersection(unfolded, keys),
+      selecting: selecting && picked(rows, selecting)
     }
+  end
+
+  # The note stands in the bar, so no entry gets it.
+  defp picked(rows, %{slugs: slugs}) do
+    slugs = for %{slug: slug} <- RailTree.rows(rows), slug in slugs, into: MapSet.new(), do: slug
+    %{slugs: slugs, note: nil}
   end
 
   defp entry_rows({:row, row}), do: [row]
