@@ -197,8 +197,8 @@ defmodule Ontic.Workers.RemoteCallersTest do
 
     worker = fn state -> %{"state" => state, "started_by_remote" => by.(:work)} end
 
-    # One that needs the owner moves up and still counts there.
-    assert %{"lead" => {[], %{workers: 1}}, ^ref => {[], _}} = sees.(worker.("waiting"), lead_row)
+    # One that needs the owner moves up and is seen there alone.
+    assert %{"lead" => {[], ^none}, ^ref => {[], _}} = sees.(worker.("waiting"), lead_row)
 
     # Without the conversation, or with an older Ontic there, it stands alone.
     assert %{^ref => {[], ^none}, "other" => {[], _}} =

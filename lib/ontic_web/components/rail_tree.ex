@@ -9,7 +9,7 @@ defmodule OnticWeb.RailTree do
   agent started and finds none stands under its project's lead, without a lead's row under one
   row for the project, and without a project on its own. A lead is always on top. A row that
   `lifted` names, since it needs the owner or is pinned, is on top too, and what is under it
-  goes with it. It still counts for the rows above it, and `above` names the nearest one.
+  goes with it. `above` names the nearest one it would stand under, whose count leaves it out.
 
   A row has a `key`: `chat:<agent id>`, `thread:<thread id>` or `worker:<ticket ref>`, with
   `<machine>:` before it for another machine's. These say where it stands, each optional:
@@ -23,8 +23,8 @@ defmodule OnticWeb.RailTree do
     * `domain` - rows of two domains never nest; nil nests under any
     * `helpers` - its live helpers, another machine's too, each drawn as a row under it
 
-  What works below a row is counted from these rows and helpers alone, so nothing counts that
-  the view does not have.
+  `active` counts the rows and helpers that stand under a row, so it is what unfolding shows.
+  `works_below?` also knows of the lifted ones: what they came from is not done yet.
   """
 
   @typedoc "A row as it is drawn: the ones under it, and what works at any depth below it."
@@ -33,6 +33,7 @@ defmodule OnticWeb.RailTree do
           required(:above) => map() | nil,
           required(:under) => [tree()],
           required(:active) => active(),
+          required(:works_below?) => boolean(),
           optional(atom()) => term()
         }
 
@@ -76,9 +77,9 @@ defmodule OnticWeb.RailTree do
     above = Map.new(above, fn {key, up} -> {key, key_of(up)} end)
 
     all = Map.merge(Map.new(homes), here)
-    active = active(rows, above)
-
     {top, _under} = Enum.split_with(rows, &(above[&1.key] == nil or lifted.(&1)))
+    active = active(rows, Map.drop(above, Enum.map(top, & &1.key)))
+    works_below = active(rows, above)
 
     under =
       for row <- rows, up = above[row.key], reduce: %{} do
@@ -104,7 +105,8 @@ defmodule OnticWeb.RailTree do
       Map.merge(row, %{
         above: all[above[row.key]],
         under: for(child <- Map.get(under, row.key, []), do: draw.(child, draw)),
-        active: Map.get(active, row.key, @none)
+        active: Map.get(active, row.key, @none),
+        works_below?: is_map_key(works_below, row.key)
       })
     end
 
@@ -137,7 +139,11 @@ defmodule OnticWeb.RailTree do
   @spec none() :: active()
   def none, do: @none
 
-  @doc "How many work or wait below a row, of any kind."
+  @doc "Whether something below a row works or waits, one that stands on top too."
+  @spec works_below?(map()) :: boolean()
+  def works_below?(row), do: row[:works_below?] == true
+
+  @doc "How many work or wait among what stands under a row, of any kind."
   @spec active_count(map()) :: non_neg_integer()
   def active_count(%{active: active}), do: active.threads + active.workers + active.helpers
   def active_count(_row_of_no_tree), do: 0

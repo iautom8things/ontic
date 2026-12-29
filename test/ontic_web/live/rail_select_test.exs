@@ -267,13 +267,12 @@ defmodule OnticWeb.RailSelectTest do
   @tag spec: "ontic.web.shell.req.row_select"
   test "each row that cannot be put away has a reason" do
     row = &Map.merge(%{slug: "a", ref: nil, presence: :idle}, Map.new(&1))
-    busy = %{threads: 0, workers: 1, helpers: 0}
 
     for {attrs, words} <- [
           {[presence: :working], "still working"},
           {[presence: :waiting], "waits for you"},
           {[presence: :stuck], "Dismiss or retry"},
-          {[active: busy], "What it started"},
+          {[works_below?: true], "What it started"},
           {[ref: "w", presence: :off], "worker"},
           {[tuck: :settled], "settled already"},
           {[tuck: :snoozed], "snoozed already"},

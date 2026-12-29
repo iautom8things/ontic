@@ -110,7 +110,7 @@ defmodule OnticWeb.RailTreeTest do
     assert build(rows) == [{"a", ["c", "asks"]}, "b"]
   end
 
-  test "a lifted row stands on top with what is under it, and still counts above" do
+  test "a lifted row stands on top with what is under it, and counts there alone" do
     rows = [
       row("a"),
       child("b", "a", presence: :waiting),
@@ -122,10 +122,13 @@ defmodule OnticWeb.RailTreeTest do
 
     rows = by_label(trees)
     assert rows["b"].above.label == "a"
-    assert rows["a"].active == %{threads: 1, workers: 1, helpers: 1}
+    assert rows["a"].active == RailTree.none()
     assert rows["b"].active == %{threads: 0, workers: 1, helpers: 1}
     assert rows["c"].active == %{threads: 0, workers: 0, helpers: 1}
-    assert RailTree.active_count(rows["a"]) == 3
+    assert RailTree.active_count(rows["b"]) == 2
+
+    # What it came from is not done yet, so it neither ages nor can be put away.
+    assert Enum.map(~w(a b c), &RailTree.works_below?(rows[&1])) == [true, true, true]
   end
 
   # The rule above all others. Settled, snoozed, archived and filtered parents are the ones
@@ -142,9 +145,11 @@ defmodule OnticWeb.RailTreeTest do
       assert homes == Enum.uniq_by(homes, & &1.key), "seed #{seed}"
       assert Enum.all?(homes, &(&1.under != [])), "seed #{seed}"
 
-      # What a row counts is what works below it, each once.
-      busy = Enum.count(rows, &(&1.presence in [:working, :waiting]))
-      assert Enum.all?(drawn, &(RailTree.active_count(&1) <= busy)), "seed #{seed}"
+      # What a row counts is what works among the rows it unfolds to.
+      for row <- drawn do
+        busy = row.under |> RailTree.rows() |> Enum.count(&(&1.presence in [:working, :waiting]))
+        assert RailTree.active_count(row) == busy, "seed #{seed}"
+      end
     end
   end
 

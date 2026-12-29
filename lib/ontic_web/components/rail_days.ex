@@ -168,7 +168,7 @@ defmodule OnticWeb.RailDays do
     end)
   end
 
-  defp busy_project?({:row, %{project_row?: true} = row}), do: RailTree.active_count(row) > 0
+  defp busy_project?({:row, %{project_row?: true} = row}), do: RailTree.works_below?(row)
   defp busy_project?(_entry), do: false
 
   defp older?({:row, row}, older), do: MapSet.member?(older, row.slug)
@@ -206,7 +206,7 @@ defmodule OnticWeb.RailDays do
   defp urgent_row?(row) do
     (row[:count] || 0) > 0 or
       row[:presence] in [:waiting, :stuck, :working] or
-      (row[:helpers] || []) != [] or RailTree.active_count(row) > 0
+      (row[:helpers] || []) != [] or RailTree.works_below?(row)
   end
 
   defp unread_entry?({:group, %{members: members}}),
