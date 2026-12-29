@@ -602,9 +602,11 @@ else
 
   {before, later} = Enum.split(stock, 4)
 
-  counts = Seed.past!(payments, "Count the winter stock", 5, before, root)
-  Seed.past!(payments, "Count the winter stock", 4, [], root, into: counts)
-  Seed.past!(payments, "Count the winter stock", 3, later, root, into: counts)
+  for title <- ["Count the winter stock", "Count the summer stock"] do
+    counts = Seed.past!(payments, title, 5, before, root)
+    Seed.past!(payments, title, 4, [], root, into: counts)
+    Seed.past!(payments, title, 3, later, root, into: counts)
+  end
 
   # So long that one click on a mark does not read back to its first turns.
   logs =
