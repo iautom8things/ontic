@@ -154,6 +154,7 @@ defmodule OnticWeb.Live.Shell do
   @rail_preload :ontic_rail_preload
   @actor :ontic_actor
   @rail_project :ontic_rail_project
+  @open_trees :ontic_open_trees
   @thread_waiting :ontic_thread_waiting
   @thread_entities :ontic_thread_entities
   @shell_agents :ontic_shell_agents
@@ -163,6 +164,7 @@ defmodule OnticWeb.Live.Shell do
       sent = Phoenix.LiveView.get_connect_params(socket) || %{}
       Ontic.Stamp.configure(sent)
       Process.put(@rail_project, sent["rail_project"])
+      Process.put(@open_trees, sent["open_trees"])
     end
 
     Process.put(@rail_mode, RailModeCookie.mode(session["rail_mode"]))
@@ -1780,6 +1782,15 @@ defmodule OnticWeb.Live.Shell do
   @spec rail_project() :: String.t() | nil
   def rail_project do
     with value when not is_binary(value) <- Process.get(@rail_project), do: nil
+  end
+
+  @doc """
+  The keys of the rows whose branch this browser keeps unfolded. They come with the connect,
+  so a page that opens by navigating draws those branches at once.
+  """
+  @spec open_trees() :: [term()]
+  def open_trees do
+    with value when not is_list(value) <- Process.get(@open_trees), do: []
   end
 
   @doc """
