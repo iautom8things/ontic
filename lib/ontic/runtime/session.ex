@@ -1835,6 +1835,7 @@ defmodule Ontic.Runtime.Session do
   # one's harness, bearer or escaped children are still live.
   defp finish(s) do
     s = s |> cancel_idle_check() |> cancel_resume_timer() |> cancel_skills_timer()
+    below = below(s)
     stop_process(s)
     kill_group(s)
     Tokens.revoke(s.session.id)
@@ -1843,7 +1844,7 @@ defmodule Ontic.Runtime.Session do
     Asks.withdraw_messages(s.session.id)
     delete_mcp_config(s.launch.mcp_config)
     if s.launch.hook, do: Hook.delete(s.session.id)
-    Reaper.reap(s.session.id, s.launch.cwd)
+    Reaper.reap(s.session.id, s.launch.cwd, below)
     Enum.each(Map.values(s.timers), &Process.cancel_timer/1)
 
     if match?({:worker, _}, s.key),
@@ -1877,6 +1878,12 @@ defmodule Ontic.Runtime.Session do
       _failure -> Poller.mark_sessions_dirty()
     end
   end
+
+  # Read while the harness lives: its children lose their parent with it.
+  defp below(%{exited?: false, os_pid: os_pid} = s) when is_integer(os_pid),
+    do: Reaper.below(s.session.id, os_pid)
+
+  defp below(_s), do: %{}
 
   # erlexec sends the group SIGTERM, then SIGKILL after three seconds, so a
   # harness can save its conversation.

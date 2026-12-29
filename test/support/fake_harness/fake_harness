@@ -28,6 +28,8 @@ sets one, else replies "ok", and ends:
   !job_started ID KIND   starts a background job
   !job_done ID       ends a background job
   !setsid_child      starts /bin/sleep 600 in a new session (leaves the group)
+  !hidden_child child|loose DIR     the same with an empty environment, in DIR; a
+                     loose one has let go of its parent too
   !replay PATH       prints each line of a JSONL fixture; a {"sleep": MS} line
                      waits MS ms instead, so a fixture can stream at a pace
 
@@ -317,6 +319,22 @@ class Fake:
                                  stderr=subprocess.DEVNULL)
         threading.Thread(target=child.wait, daemon=True).start()
         log({"child": {"pid": child.pid, "setsid": True}})
+
+    def d_hidden_child(self, arg):
+        # An empty environment names no session. "loose" also lets go of its parent.
+        arg, _, folder = arg.partition(" ")
+        argv = ["/bin/sleep", "600"]
+        if arg == "loose":
+            argv = ["/bin/sh", "-c", "/bin/sleep 600 >/dev/null 2>&1 & echo $!"]
+        child = subprocess.Popen(argv, start_new_session=True, env={}, stdin=subprocess.DEVNULL,
+                                 cwd=folder or None,
+                                 stdout=subprocess.PIPE if arg == "loose" else subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        pid = child.pid
+        if arg == "loose":
+            pid = int(child.stdout.readline())
+        threading.Thread(target=child.wait, daemon=True).start()
+        log({"child": {"pid": pid, "hidden": arg}})
 
     def d_replay(self, arg):
         with open(arg) as f:

@@ -303,4 +303,63 @@ defmodule Ontic.Runtime.ReaperTest do
     assert pids.(checkout) == [502]
     assert pids.(state) == [501, 502]
   end
+
+  @tag spec: "ontic.runtime.session.req.end_cleanup"
+  test "a hidden child noted under the harness ends in a checkout, and a stranger there lives" do
+    checkout = Ontic.TestTmp.dir!("hidden-child")
+    [harness, child, stranger] = hidden_child!(checkout)
+
+    below = Reaper.below("s", harness)
+    assert Map.keys(below) == [child]
+    kill!([harness])
+
+    # Its parent is gone, so without the note nothing finds it.
+    assert Reaper.reap("s", checkout) == []
+
+    # The same pid of another process.
+    reused =
+      Map.new(below, fn {pid, p} -> {pid, %{p | command: "x"} |> Map.replace(:start, 0)} end)
+
+    assert Reaper.reap("s", checkout, reused) == []
+    assert alive?(child)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert [%{pid: ^child}] = Reaper.reap("s", checkout, below)
+    end)
+
+    assert gone?(child)
+    assert alive?(stranger)
+  end
+
+  # A harness, a child in a session of its own that names no session, and a program
+  # that somebody else runs in the same folder.
+  defp hidden_child!(dir) do
+    start = """
+    import subprocess, sys, time
+    child = subprocess.Popen(["/bin/sleep", "300"], env={}, start_new_session=True)
+    print(child.pid, flush=True)
+    time.sleep(300)
+    """
+
+    python = System.find_executable("python3")
+    options = [:binary, line: 100, args: ["-c", start], cd: dir]
+    port = Port.open({:spawn_executable, python}, options)
+    {:os_pid, harness} = Port.info(port, :os_pid)
+    assert_receive {^port, {:data, {:eol, child}}}, 10_000
+
+    other = Port.open({:spawn_executable, "/bin/sleep"}, [:binary, args: ["300"], cd: dir])
+    {:os_pid, stranger} = Port.info(other, :os_pid)
+
+    pids = [harness, String.to_integer(child), stranger]
+    on_exit(fn -> kill!(pids) end)
+    pids
+  end
+
+  defp kill!(pids),
+    do: System.cmd("kill", ["-9" | Enum.map(pids, &to_string/1)], stderr_to_stdout: true)
+
+  defp alive?(pid),
+    do: match?({_, 0}, System.cmd("kill", ["-0", to_string(pid)], stderr_to_stdout: true))
+
+  defp gone?(pid), do: Ontic.RuntimeCase.eventually(fn -> not alive?(pid) end)
 end
