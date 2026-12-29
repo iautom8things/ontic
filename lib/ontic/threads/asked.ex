@@ -14,12 +14,13 @@ defmodule Ontic.Threads.Asked do
   @type t :: %__MODULE__{
           question: String.t(),
           about: String.t(),
-          shows: :row | :page | nil,
+          shows: :row | :inside | :page | nil,
           rest: String.t()
         }
 
   @subject ~r/\A(?<about>About (?:the [^\n]+ page|(?:pull request|worker|artifact|routine|watch|ticket) [^\n]+?))(?:, titled "[^"\n]*")?(?:\n|\z)/u
   @row "\nWhat its row on the page shows, listed by Ontic."
+  @inside "\nWhat the artifact shows in view, listed by Ontic."
   @page "\nWhat the page shows now, "
 
   # A message whose row was gone, or from before rows went along, has only a link or a state.
@@ -50,6 +51,7 @@ defmodule Ontic.Threads.Asked do
   defp shows(rest) do
     cond do
       String.contains?(rest, @row) -> :row
+      String.contains?(rest, @inside) -> :inside
       String.contains?(rest, @page) -> :page
       true -> nil
     end

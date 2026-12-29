@@ -416,7 +416,7 @@ defmodule OnticWeb.ArtifactsDrawer do
         role="dialog"
         aria-labelledby={if thread?(@of), do: "inspector-title", else: "artifacts-title"}
         data-keys-dialog
-        keep="#inspector-toggle, #usage-rings"
+        keep="#inspector-toggle, #usage-rings, #shell-ask-sheet, #shell-ask-sheet-scrim, .ink-more"
         class={if thread?(@of), do: "o-inspector", else: "o-wide-drawer"}
       >
         <OnticWeb.Inspector.tabs

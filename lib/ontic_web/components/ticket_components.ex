@@ -200,7 +200,7 @@ defmodule OnticWeb.TicketComponents do
       resizable
       detents={[:medium, :large]}
       key={@drawer.id}
-      keep="#shell-ask-sheet, #shell-ask-sheet-scrim"
+      keep="#shell-ask-sheet, #shell-ask-sheet-scrim, .ink-more"
       pad={false}
       role="dialog"
       aria-labelledby="ticket-drawer-title"
