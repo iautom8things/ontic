@@ -100,6 +100,8 @@ defmodule OnticWeb.Rail do
   """
   use OnticWeb, :live_component
 
+  require Logger
+
   import OnticWeb.ShellComponents,
     only: [
       badge: 1,
@@ -2538,7 +2540,7 @@ defmodule OnticWeb.Rail do
     assigns =
       assign(assigns,
         entries:
-          for entry <- Enum.uniq_by(assigns.entries, &entry_key/1) do
+          for entry <- once(assigns.entries) do
             own(entry, assigns) |> Map.put(:id, "#{assigns.id}-#{day}-#{entry_key(entry)}")
           end
       )
@@ -2559,6 +2561,23 @@ defmodule OnticWeb.Rail do
       selecting={@selecting}
     />
     """
+  end
+
+  # Two components with one id would end the page, so a second entry with the same key is
+  # left out. No list should hold one, so the log names each such key once.
+  defp once(entries) do
+    kept = Enum.uniq_by(entries, &entry_key/1)
+    twice = if length(kept) < length(entries), do: entries -- kept, else: []
+
+    for entry <- twice,
+        key = entry_key(entry),
+        seen = {__MODULE__, :twice, key},
+        :persistent_term.get(seen, nil) == nil do
+      :persistent_term.put(seen, true)
+      Logger.warning("The sidebar left out a second entry with the key #{key}.")
+    end
+
+    kept
   end
 
   defp entry_key({:row, row}), do: row[:key] || row.slug

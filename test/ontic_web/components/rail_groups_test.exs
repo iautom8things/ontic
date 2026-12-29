@@ -7,6 +7,47 @@ defmodule OnticWeb.RailGroupsTest do
 
   alias OnticWeb.Rail
 
+  @tag spec: "ontic.web.shell.req.live_rail"
+  test "a second entry with the same key is left out, and the log names the key once" do
+    import ExUnit.CaptureLog
+    import Phoenix.LiveViewTest, only: [render_component: 2]
+
+    slug = "twice-#{System.unique_integer([:positive])}"
+
+    row = %{
+      slug: slug,
+      key: "chat:" <> slug,
+      label: "Quarry PM",
+      ref: nil,
+      path: "/chat/" <> slug,
+      mark: :template,
+      presence: :idle,
+      sub: "Idle",
+      count: 0,
+      harness: :claude,
+      last_active_at: ~U[2026-12-19 12:00:00Z]
+    }
+
+    draw = fn ->
+      render_component(&Rail.entries/1,
+        id: "rail-recent",
+        entries: [{:row, row}, {:row, %{row | label: "The other"}}],
+        link: fn path -> [navigate: path] end
+      )
+    end
+
+    log =
+      capture_log(fn ->
+        for _ <- 1..2 do
+          html = draw.()
+          assert html =~ "Quarry PM"
+          refute html =~ "The other"
+        end
+      end)
+
+    assert log |> String.split("chat:" <> slug) |> length() == 2
+  end
+
   @tag spec: "ontic.web.shell.req.thread_groups"
   test "a group folds its working and idle workers into one line, and waiting, stuck and open ones keep their rows" do
     import Phoenix.LiveViewTest, only: [render_component: 2]
