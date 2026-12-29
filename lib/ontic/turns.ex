@@ -175,6 +175,7 @@ defmodule Ontic.Turns do
         agent = Agents.get(session.agent_id)
         actor = {:agent, session.agent_id, session.id, seq}
         project = session.project_id && Repo.get(Project, session.project_id)
+        session = %{session | domain: domain(session, project)}
         {:ok, agent_node} = node(actor, "agent", agent.name, %{}, session)
 
         {:ok, conversation} =
@@ -223,6 +224,10 @@ defmodule Ontic.Turns do
         end
     end
   end
+
+  # A session has its login's domain, and a node of a personal project is personal on any login.
+  defp domain(_session, %Project{domain: :personal}), do: :personal
+  defp domain(session, _project), do: session.domain
 
   defp conversation(agent, session) do
     started = Calendar.strftime(session.started_at || session.inserted_at, "%Y-%m-%d %H:%M")
