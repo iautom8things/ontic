@@ -116,6 +116,15 @@ defmodule Ontic.Agents.SettleSnoozeTest do
     {:ok, back} = Agents.unsettle(settled)
     assert %{pinned?: true} = row.()
 
+    # Nor does a snooze take it, whether they wake the chat or its time comes.
+    {:ok, snoozed} = Agents.snooze(back, soon())
+    assert %{tuck: :snoozed, pinned?: true} = tucked(key)
+    {:ok, back} = Agents.unsnooze(snoozed)
+    assert %{pinned?: true, pinned_at: ^at} = row.()
+    {:ok, _snoozed} = Agents.snooze(back, soon())
+    assert :ok = Agents.wake_due(pm.id, DateTime.add(soon(), 60))
+    assert %{pinned?: true, pinned_at: ^at} = row.()
+
     {:ok, %{pinned_at: nil}} = Agents.unpin(back)
     assert %{pinned?: false} = row.()
   end

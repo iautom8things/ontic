@@ -3505,6 +3505,7 @@ defmodule OnticWeb.Rail do
       <.tree_buttons row={@row} dom={@dom} unfolded={@unfolded} target={@target} />
       <QuickAct.row_count row={@row} dom={@dom} />
       <RailTriage.actions row={@row} dom={@dom} target={@target} />
+      <RailTriage.quick :if={@target && @selecting == nil} row={@row} dom={@dom} target={@target} />
       <.link
         :if={@row[:by] && @row.by.path && @selecting == nil}
         {@link.(@row.by.path) |> Keyword.delete(:"data-thread-row")}
@@ -3982,6 +3983,7 @@ defmodule OnticWeb.Rail do
     label = agent[:label] || agent.name
     presence = agent[:own_presence] || agent.presence
     dismiss? = LinkedRows.dismiss?(agent)
+    menu = LinkedRows.menu(agent, false)
 
     %{
       key: agent.key,
@@ -4009,7 +4011,9 @@ defmodule OnticWeb.Rail do
       pinned?: agent[:pinned] == true,
       pinned_at: agent[:pinned_at],
       starter_name: agent[:starter_name],
-      acts?: LinkedRows.menu(agent, false)[:tuck] != nil,
+      acts?: menu[:tuck] != nil,
+      pins?: menu[:pin] != nil,
+      thread?: menu[:record] != nil,
       last_active_at: agent[:last_active_at],
       created_at: agent[:created_at],
       heard_at: agent[:heard_at],
@@ -4410,6 +4414,7 @@ defmodule OnticWeb.Rail do
         dom={@dom}
         target={@target}
       />
+      <RailTriage.quick :if={@target && @selecting == nil} row={@row} dom={@dom} target={@target} />
       <.menu_dots :if={@target == nil and @selecting == nil} row={@row} dom={@dom} />
     </div>
     <.branch

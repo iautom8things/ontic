@@ -3147,6 +3147,40 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   .o-triage-row > a > [data-delegated] { margin-inline-start: var(--row-acts); }
 }
 
+/* Pin, Snooze and Archive over the end of a sidebar row (RailTriage.quick/1), while
+   the pointer is on it or the keyboard in it. They lie on the row, left of its
+   counts, so nothing in it moves. A finger has the row's menu instead. */
+.o-row-quick { display: none; }
+
+@media (hover: hover) and (width >= 47.5625rem) {
+  .o-row-quick {
+    --quick-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-1));
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: var(--quick-end);
+    margin-block: auto;
+    height: fit-content;
+    display: flex;
+    border: 1px solid var(--o-line);
+    border-radius: var(--o-radius-md);
+    background: var(--o-raised);
+    opacity: 0;
+  }
+
+  .o-triage-row:has(> a > [data-delegated]) > .o-row-quick {
+    --quick-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-1_5) + var(--o-sp-9) + var(--o-sp-1));
+  }
+
+  .o-row-quick[data-waits] { inset-inline-end: calc(var(--quick-end) + var(--o-sp-9)); }
+
+  html:not([data-cmd-held="true"]) .o-triage-row:is(:hover, :has(:focus-visible), :has([aria-expanded="true"][data-row-menu])):has(> .o-row-quick) {
+    & > .o-row-quick { opacity: 1; }
+    /* Unpin says it, and the mark would stick out behind the buttons. */
+    & > a [data-pinned] { opacity: 0; }
+  }
+  .o-triage-row:has(> .o-row-quick):hover > a:not([aria-current="page"]) { background-color: var(--o-hover); }
+}
+
 /* Select threads: the check in a square, like the boxes it brings. */
 .o-select-icon {
   position: relative;

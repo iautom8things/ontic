@@ -5,6 +5,10 @@ defmodule OnticWeb.RailTriage do
   Bring back or Wake on a row that was put away. Any other row has none. Its
   menu holds Settle and Snooze, and only an opened thread or worker stops.
 
+  `quick/1` draws Pin, Snooze and Archive over the end of a sidebar row while the pointer
+  is on it or the keyboard is in it (ontic.web.shell.req.row_quick). They do what the row's
+  menu does, through `OnticWeb.RailMenu`.
+
   `actions/1` draws the buttons beside a row's link, always, in room the link
   keeps for them (`.o-triage-row` in app.css), so a row never moves under the
   pointer. Each sends `triage` with `do`, `slug` and, for a row on another
@@ -22,7 +26,7 @@ defmodule OnticWeb.RailTriage do
   alias Ontic.Workers.Worker
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.Act
-  alias OnticWeb.{LinkedRows, WorkerCards}
+  alias OnticWeb.{LinkedRows, RailSelect, WorkerCards}
 
   @type action :: :settle | :dismiss | :retry | :unsettle | :wake
   @typedoc "The action, the row's slug, its machine when not this one, and the session a Retry was drawn for."
@@ -74,6 +78,79 @@ defmodule OnticWeb.RailTriage do
     </div>
     """
   end
+
+  @doc """
+  What a row offers under the pointer. One with buttons of its own offers nothing more, and
+  Snooze and Archive only stand where Select mode could put the row away.
+  """
+  @spec quick_for(map()) :: [:pin | :unpin | :snooze | :archive]
+  def quick_for(%{offline: true}), do: []
+
+  def quick_for(row) do
+    if for_row(row) == [] and pins?(row) do
+      rests? = RailSelect.why_not(row) == nil
+
+      [if(row[:pinned?], do: :unpin, else: :pin)] ++
+        if(rests?, do: [:snooze], else: []) ++
+        if(rests? and thread?(row), do: [:archive], else: [])
+    else
+      []
+    end
+  end
+
+  # Plain has no chat of its own to pin, only threads.
+  defp pins?(%{instance: name} = row) when is_binary(name), do: row[:pins?] == true
+  defp pins?(row), do: row.slug != "plain"
+
+  # An agent's own chat has no archive here.
+  defp thread?(%{instance: name} = row) when is_binary(name), do: row[:thread?] == true
+  defp thread?(row), do: match?("thread:" <> _id, row[:key])
+
+  attr :row, :map, required: true
+  attr :dom, :string, required: true, doc: "the id of the row's link"
+  attr :target, :any, required: true
+
+  def quick(assigns) do
+    assigns = assign(assigns, actions: quick_for(assigns.row))
+
+    ~H"""
+    <div
+      :if={@actions != []}
+      class="o-row-quick"
+      data-waits={(@row[:count] || 0) > 0}
+    >
+      <.icon_button
+        :for={action <- @actions}
+        id={"#{@dom}-quick-#{action}"}
+        icon={quick_icon(action)}
+        label={"#{quick_word(action)}: #{@row.label}"}
+        title={quick_word(action)}
+        size="xs"
+        aria-haspopup={quick_opens(action)}
+        data-row-menu={action == :snooze && @dom}
+        data-menu-page={action == :snooze && "snooze"}
+        phx-click={
+          action != :snooze &&
+            JS.push("ctx_row", value: %{row: @dom, do: action}, target: @target)
+        }
+      />
+    </div>
+    """
+  end
+
+  defp quick_icon(:pin), do: "hero-pin-micro"
+  defp quick_icon(:unpin), do: "hero-bookmark-slash-micro"
+  defp quick_icon(:snooze), do: "hero-clock-micro"
+  defp quick_icon(:archive), do: "hero-archive-box-micro"
+
+  defp quick_word(:pin), do: "Pin to top"
+  defp quick_word(:unpin), do: "Unpin"
+  defp quick_word(:snooze), do: "Snooze"
+  defp quick_word(:archive), do: "Archive"
+
+  defp quick_opens(:snooze), do: "menu"
+  defp quick_opens(:archive), do: "dialog"
+  defp quick_opens(_pin), do: nil
 
   defp send_to(action, row, target) do
     value = %{

@@ -328,15 +328,36 @@ window.addEventListener("phx:rail-project", ({detail: {project}}) => {
   else tabStorage.removeItem(railProjectKey)
 })
 
+const lessMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches
+
+// Shows which row it is, for a moment. With less motion the color stands and goes, with no fade.
+const lightRow = row => {
+  const lit = {backgroundColor: "color-mix(in oklab, var(--o-ink) 14%, transparent)"}
+  row.animate(lessMotion() ? [lit, lit] : [lit, {...lit, offset: 0.5}, {}], 1600)
+}
+
 // From the mark a pinned row left in its tree to the row on top.
 window.addEventListener("phx:rail-pin", ({detail: {id}}) => {
   const row = document.getElementById(id)
   if (!row) return
-  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  row.scrollIntoView({block: "center", behavior: still ? "auto" : "smooth"})
+  row.scrollIntoView({block: "center", behavior: lessMotion() ? "auto" : "smooth"})
   row.focus({preventScroll: true})
-  const lit = "color-mix(in oklab, var(--o-ink) 14%, transparent)"
-  row.animate([{backgroundColor: lit}, {backgroundColor: lit, offset: 0.5}, {}], 1600)
+  lightRow(row)
+})
+
+// A row they just pinned lights once it stands among the pins, which takes the server a moment.
+// The move takes focus from a button in the row, so the keyboard goes on from the row.
+window.addEventListener("phx:rail-pinned", ({detail: {id}}) => {
+  const within = document.activeElement?.closest(".o-triage-row")?.contains(document.getElementById(id))
+  const until = performance.now() + 3000
+  const look = () => {
+    const row = document.getElementById(id)
+    if (row?.closest("#rail-pins, #threads-pins")) {
+      if (within && document.activeElement === document.body) row.focus({preventScroll: true})
+      lightRow(row)
+    } else if (performance.now() < until) requestAnimationFrame(look)
+  }
+  look()
 })
 
 const historyKey = "ontic:history"
