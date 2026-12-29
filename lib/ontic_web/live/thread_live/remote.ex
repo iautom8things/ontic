@@ -34,6 +34,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   require Logger
 
+  import Ecto.Query, only: [from: 2]
+
   import Phoenix.LiveView,
     only: [
       connected?: 1,
@@ -380,10 +382,15 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp login_for(move, _only), do: move
 
-  @doc "The divider of a session `id` that took the thread over from one that ran otherwise, as JSON."
-  @spec took_over(String.t(), atom()) :: [map()]
-  def took_over(id, only) do
-    for switch <- Ontic.Threads.switches(Thread.session(id), [id], true),
+  @doc """
+  The divider of a session `id` that took the thread over from one that ran otherwise, as JSON.
+  None for one that had a turn before `since`: it took over then, and goes on now.
+  """
+  @spec took_over(String.t(), atom(), DateTime.t()) :: [map()]
+  def took_over(id, only, since) do
+    ran? = Repo.exists?(from t in Turn, where: t.session_id == ^id and t.started_at < ^since)
+
+    for switch <- if(ran?, do: [], else: Ontic.Threads.switches(Thread.session(id), [id], true)),
         switch = login_for(switch, only),
         json <- entry_json(Entries.switch(switch, switch.id)),
         do: json
@@ -937,6 +944,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       # Find in this thread while it is open, and what each entry this page drew says.
       search: nil,
       said: %{},
+      # When the agent said the newest message this page drew.
+      newest: nil,
       # Whether the place menu is open.
       place: false,
       ref: nil,
@@ -1143,8 +1152,14 @@ defmodule OnticWeb.ThreadLive.Remote do
       else: look_back(socket, id, search.query)
   end
 
-  defp drew(%{assigns: %{remote: %{said: said}}} = socket, entries),
-    do: put(socket, said: Enum.into(entries, said, &{"entry-" <> &1.id, {&1[:text], &1[:at]}}))
+  defp drew(%{assigns: %{remote: %{said: said, newest: newest}}} = socket, entries) do
+    times = for %{type: :agent, at: %DateTime{} = at} <- entries, do: at
+
+    put(socket,
+      said: Enum.into(entries, said, &{"entry-" <> &1.id, {&1[:text], &1[:at]}}),
+      newest: Enum.max(List.wrap(newest) ++ times, DateTime, fn -> nil end)
+    )
+  end
 
   # What the thread said when it was last read, until its stream answers.
   defp draw_kept(socket, nil), do: socket
@@ -1549,7 +1564,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_limits()
     |> refresh_worker()
     |> status(page, time(page["turn_at"]))
-    |> put(said: %{})
+    |> put(said: %{}, newest: nil)
     |> drew(entries)
     |> stream(:entries, lined, reset: true)
     |> put_ended(ended)
@@ -1562,6 +1577,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp on_event({"entries", %{"entries" => entries} = data}, socket) do
     socket = if data["live"], do: socket |> put(live: data["live"]) |> beside(data), else: socket
+    entries = Enum.reject(entries, &old_switch?(&1, socket.assigns.remote.newest))
     said = Enum.reject(entries, &(&1["done"] == false))
 
     if said != [],
@@ -1577,7 +1593,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     was = socket.assigns.remote.session_id
     now = status(socket, data, begun(socket))
 
-    if(now.assigns.remote.session_id == was, do: now, else: ran(now))
+    if(now.assigns.remote.session_id == was, do: woke(now), else: ran(now))
     |> put_switch()
     |> follow_turn()
     |> read_tab_later()
@@ -1611,6 +1627,17 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp on_event({"usage", limits}, socket), do: socket |> put(limits: limits) |> put_limits()
 
   defp on_event(_event, socket), do: socket
+
+  # An older Ontic sends a session's divider again each time the session wakes. Its place is
+  # above the replies since, where the page read from that machine has it, and never the end.
+  defp old_switch?(%{"type" => "switch"} = json, %DateTime{} = newest) do
+    case time(json["at"]) do
+      nil -> false
+      at -> DateTime.before?(at, newest)
+    end
+  end
+
+  defp old_switch?(_entry, _newest), do: false
 
   # The saved pick no session runs on yet stands as one divider at the end, once nothing runs
   # and the thread holds a message (ontic.web.threads.req.switch_dividers). That machine says
@@ -1667,6 +1694,13 @@ defmodule OnticWeb.ThreadLive.Remote do
   # A session that started runs on the pick.
   defp ran(%{assigns: %{remote: remote}} = socket),
     do: put(socket, thread: Map.put(remote.thread, :next_switch, nil))
+
+  # A session that slept wakes on the pick, and the line this page drew for it stays.
+  defp woke(%{assigns: %{remote: %{pending_switch: %{}, status: status}}} = socket)
+       when status not in [nil, :ended],
+       do: socket |> put(pending_switch: nil) |> ran()
+
+  defp woke(socket), do: socket
 
   # Ontic's own commands. That machine's agent has more, which it takes as typed. A shared
   # thread takes none of Ontic's.

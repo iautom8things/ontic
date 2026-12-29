@@ -1508,6 +1508,44 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "a switch from before the last reply never comes in at the end", %{conn: conn} do
+    # An older Ontic sends it again when its session wakes. The reply is from 09:00:05.
+    old = switch_json("s-2", %{"at" => "2026-12-08T19:30:00Z"})
+    said = %{"id" => "you-m-1", "type" => "you", "text" => "Go on", "message_id" => "m-1"}
+    ended = page(%{"session_id" => "s-2", "status" => "ended"})
+
+    # It is on an earlier page.
+    annex!(ended)
+    {view, stream} = open!(conn)
+    before = drawn(view)
+    emit(stream, "entries", %{"entries" => [old, said]})
+    assert drawn(view) == before ++ ["entry-you-m-1"]
+
+    # Coming back draws the thread from what this machine kept.
+    ids = for %{"id" => id} <- Ontic.Fleet.Store.page("annex", "triage-pm")["entries"], do: id
+    assert "you-m-1" in ids
+    refute "switch-s-2" in ids
+
+    # It is drawn already, and stays in its place.
+    emit(stream, "page", %{ended | "entries" => [old | ended["entries"]]})
+    before = drawn(view)
+    assert "entry-switch-s-2" in before
+    emit(stream, "entries", %{"entries" => [old, said]})
+    assert drawn(view) == before ++ ["entry-you-m-1"]
+
+    # A pick that waits keeps its own.
+    picked = picked_thread(next_switch(%{"harness" => "codex"}))
+    emit(stream, "page", %{ended | "thread" => picked})
+    assert ["entry-switch-s-2" = drawn, pending] = dividers(view)
+    emit(stream, "entries", %{"entries" => [old, said]})
+    assert dividers(view) == [drawn, pending]
+
+    # The session that slept wakes on the pick, so the line stays above the message.
+    emit(stream, "status", %{"session_id" => "s-2", "status" => "running"})
+    assert [^pending, "entry-you-m-1"] = Enum.take(drawn(view), -2)
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
   test "an annex on an older Ontic, which names no switch, draws none", %{conn: conn} do
     annex!(page(%{"session_id" => "s-1", "status" => "ended"}))
     {view, stream} = open!(conn)

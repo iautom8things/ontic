@@ -13,7 +13,13 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   import Ecto.Query, only: [from: 2]
 
   import Ontic.RuntimeCase,
-    only: [await_event: 2, await_status: 2, env_pm!: 0, env_slug: 0, eventually: 1]
+    only: [
+      await_event: 2,
+      await_status: 2,
+      env_pm!: 0,
+      env_slug: 0,
+      eventually: 1
+    ]
 
   import Ontic.ToolsHelpers, only: [session!: 2]
 
@@ -79,6 +85,16 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     after
       5_000 -> flunk("no #{name} event with #{text}")
     end
+  end
+
+  # Every entry the stream sends up to one that holds `text`.
+  defp entries_until(text, seen \\ []) do
+    %{"entries" => entries} = await_sse("entries", "")
+    seen = seen ++ entries
+
+    if Enum.any?(entries, &String.contains?(&1["text"] || "", text)),
+      do: seen,
+      else: entries_until(text, seen)
   end
 
   defp ids(page), do: Enum.map(page["entries"], & &1["id"])
@@ -961,6 +977,60 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert await_sse("entries", "msg-")
     assert Runtime.lookup({:chat, agent.id}) != id
 
+    FleetStreamAdapter.stop(stream)
+  end
+
+  @tag spec: ["ontic.web.threads.req.switch_dividers", "ontic.runtime.session.req.recovery"]
+  test "a session that wakes after a restart brings no divider, and a new switch still does" do
+    %{agent: agent} = env_pm!()
+    url = "/peer/v1/operator/threads/#{env_slug()}"
+    say = &call("operator-key", :post, url <> "/send", %{"text" => &1, "message_id" => &2})
+    first = start!(agent)
+    :ok = Runtime.send_message(first, "first", "!reply Done")
+    await_status(first, :idle)
+
+    %{"thread" => %{"switch" => switch}} = call("operator-key", :get, url) |> json_response(200)
+    %{"value" => value} = Enum.find(switch["models"], &(not &1["current"]))
+    %{"value" => back} = Enum.find(switch["models"], & &1["current"])
+    call("operator-key", :post, url <> "/switch", %{"pick" => value})
+    assert eventually(fn -> Runtime.lookup({:chat, agent.id}) == nil end)
+    say.("!reply On the pick", "second")
+    assert eventually(fn -> Runtime.lookup({:chat, agent.id}) end)
+    id = Runtime.lookup({:chat, agent.id})
+    assert eventually(fn -> match?(%{status: :idle, turn_seq: 1}, Runtime.info(id)) end)
+
+    # A restart leaves an idle session in the record and starts nothing.
+    restart = fn ->
+      pid = Runtime.whereis(id)
+      :ok = DynamicSupervisor.terminate_child(Ontic.Runtime.SessionSupervisor, pid)
+      row = Repo.get!(Ontic.Sessions.Session, id)
+
+      stay = fn _row -> flunk("an idle session was started") end
+      assert [{^id, :live}] = Ontic.Runtime.Recovery.run([row], stay)
+      assert Runtime.lookup({:chat, agent.id}) == nil
+    end
+
+    restart.()
+    stream = open_stream(env_slug())
+    assert %{"session_id" => ^id} = await_sse("page", env_slug())
+
+    # Once after the page was read, and once more on the same stream.
+    for {text, mid} <- [{"Awake", "third"}, {"Awake again", "fourth"}] do
+      say.("!reply #{text}", mid)
+      entries = entries_until(text)
+      assert Enum.any?(entries, &(&1["id"] == "you-" <> mid))
+      refute Enum.any?(entries, &(&1["type"] == "switch"))
+
+      assert Runtime.lookup({:chat, agent.id}) == id
+      assert eventually(fn -> match?(%{status: :idle}, Runtime.info(id)) end)
+      if mid == "third", do: restart.()
+    end
+
+    call("operator-key", :post, url <> "/switch", %{"pick" => back})
+    assert eventually(fn -> Runtime.lookup({:chat, agent.id}) == nil end)
+    say.("!reply Back", "fifth")
+    assert %{"entries" => [%{"id" => "switch-" <> next} | _]} = await_sse("entries", "switch-")
+    assert next not in [first, id]
     FleetStreamAdapter.stop(stream)
   end
 
