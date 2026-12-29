@@ -398,7 +398,7 @@ defmodule OnticWeb.ThreadComponents do
         label="Diff"
         title="Diff (⌘⇧D)"
         phx-click="toggle_diff"
-        class="max-desk:hidden"
+        class="max-desk:hidden @max-sm:hidden"
       />
       <.icon_button
         :if={@thread && @preview}
@@ -419,9 +419,10 @@ defmodule OnticWeb.ThreadComponents do
         aria-label={"Activity, #{@activity_count} active"}
         aria-expanded={to_string(@inspecting)}
         phx-click={JS.push("toggle_inspector", loading: "#thread-inspector-opening")}
+        class="desk:@max-lg:-mx-1"
       >
         <.icon name="hero-view-columns" class="size-5" />
-        <span class="max-desk:sr-only">Activity</span>
+        <span class="max-desk:sr-only @max-2xl:sr-only">Activity</span>
         <span :if={@activity_count > 0} class="shrink-0 text-graphite tabular-nums">
           {@activity_count}
         </span>
@@ -718,7 +719,7 @@ defmodule OnticWeb.ThreadComponents do
   """
   def last_sent(assigns) do
     ~H"""
-    <div id="last-sent" phx-update="ignore" class="grid shrink-0">
+    <div id="last-sent" phx-update="ignore" class="grid shrink-0 desk:@max-lg:-mx-1">
       <.button
         id="jump-last-sent"
         type="button"
@@ -729,7 +730,7 @@ defmodule OnticWeb.ThreadComponents do
         class="min-w-(--o-hit) aria-busy:opacity-50"
       >
         <.icon name="hero-arrow-up-mini" class="size-5" />
-        <span class="max-desk:hidden @max-lg:hidden">Last turn</span>
+        <span class="max-desk:hidden @max-2xl:hidden">Last turn</span>
       </.button>
     </div>
     """

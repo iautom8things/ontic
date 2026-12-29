@@ -4499,7 +4499,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         id="permission-switch"
         thread={%{version: %{permission: @remote.thread.permission}}}
         mode={@remote.mode}
-        class="max-desk:hidden"
+        class="max-desk:hidden desk:@max-lg:-mx-1"
         tight
       />
       <.icon_button
@@ -4509,7 +4509,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         label="Diff"
         title="Diff (⌘⇧D)"
         phx-click="toggle_diff"
-        class="max-desk:hidden"
+        class="max-desk:hidden @max-sm:hidden"
       />
       <.last_sent />
       <.button
@@ -4524,6 +4524,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             do: Fleet.thread_path(@remote.instance, @remote.slug),
             else: activity_path(@remote, "latest")
         }
+        class="desk:@max-lg:-mx-1"
       >
         <.icon name="hero-view-columns" class="size-5" />
         <span class="max-desk:sr-only @max-2xl:sr-only">Activity</span>
@@ -4535,7 +4536,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         phx-click="info"
         aria-controls="session-info"
         expanded={@remote.info}
-        class="max-desk:hidden"
+        class="max-desk:hidden @max-xl:hidden"
       />
       <.icon_button
         id="thread-more-toggle"
@@ -4544,6 +4545,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         expanded={false}
         aria-controls="thread-more"
         phx-click={open_sheet("thread-more")}
+        class="desk:@max-lg:-ml-1"
       />
     </header>
     """
@@ -4563,7 +4565,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       id="session-info"
       close="close_info"
       keep="#thread-info, #edge-info"
-      anchor="#thread-info"
+      anchor="#thread-info, #thread-more-toggle"
       follow
       class="max-desk:max-h-11/12 max-desk:overflow-y-auto"
       width={:panel}

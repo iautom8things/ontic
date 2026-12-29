@@ -1168,7 +1168,9 @@ const checks = [
     await go("/")
     await page.evaluate(() => localStorage.setItem("ontic:rail-width", "480"))
     const high = () => page.locator("#thread-header").evaluate(el => el.offsetHeight)
-    for (const title of ["Store money as cents", "Restore test of the backup"]) {
+    const diff = page.locator("#header-diff-toggle")
+    // The last one is linked and has the most buttons.
+    for (const title of ["Store money as cents", "Restore test of the backup", "Pump installed"]) {
       await page.setViewportSize({width: 1440, height: 900})
       await open(title, {bare: true})
       await page.locator("#thread-state").waitFor()
@@ -1178,7 +1180,16 @@ const checks = [
       const wide = await page.locator("#main").evaluate(el => el.offsetWidth)
       must(wide > 390, "The thread has " + wide + " of 780 px")
       must(await high() <= flat, "The header of " + title + " grew from " + flat + " to " + await high() + " px")
+      const words = (await page.locator("#thread-title").boundingBox())?.width || 0
+      must(words >= 90, "The title of " + title + " has " + words + " px")
     }
+    // Diff gave its room to the title. More has it, and it comes back with the room.
+    must(!await diff.isVisible(), "Diff takes the room of the title")
+    await page.locator("#thread-more-toggle").click()
+    await page.locator("#thread-more").getByRole("button", {name: /Diff/}).waitFor()
+    await page.keyboard.press("Escape")
+    await page.setViewportSize({width: 1440, height: 900})
+    await diff.waitFor()
   }},
   {name: "a row says its whole name, no run time and no last message", async run({page, go, threads}) {
     await go("/")
