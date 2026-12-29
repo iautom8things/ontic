@@ -62,19 +62,30 @@ defmodule Ontic.CommandWorld do
   @doc "The Keeper of run `id`, or nil."
   @spec keeper(String.t()) :: pid() | nil
   def keeper(id) do
-    with [{pid, _value}] <- Registry.lookup(@registry, id), do: pid, else: (_ -> nil)
+    # The registry forgets one that ended a moment later.
+    with [{pid, _value}] <- Registry.lookup(@registry, id), true <- Process.alive?(pid) do
+      pid
+    else
+      _ -> nil
+    end
   end
 
-  @doc "Ends the Keeper of run `id` as a restart of Ontic does."
+  @doc """
+  Ends the Keeper of run `id` as a restart of Ontic does. It finishes the message it is on
+  first: a process that dies in a query takes the test's connection along.
+  """
   @spec stop(String.t()) :: :ok
   def stop(id) do
     if pid = keeper(id) do
       ref = Process.monitor(pid)
+      :ok = :sys.suspend(pid)
       Process.exit(pid, :kill)
       receive(do: ({:DOWN, ^ref, :process, _pid, _reason} -> :ok))
     end
 
     :ok
+  catch
+    :exit, _ended -> :ok
   end
 
   @doc "Moves the clock `ms` on."
