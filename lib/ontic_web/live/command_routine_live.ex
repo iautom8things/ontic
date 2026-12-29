@@ -437,7 +437,7 @@ defmodule OnticWeb.CommandRoutineLive do
         <span id="command-author" class="block text-meta text-graphite">{author(@page, @now)}</span>
       </:description>
       <:actions :if={!@r.deleted_at}>
-        <.button id="command-edit" type="button" phx-click="edit">
+        <.button intent={:tertiary} id="command-edit" type="button" phx-click="edit">
           <.icon name="hero-pencil-mini" class="size-4" /> Edit
         </.button>
         <.button

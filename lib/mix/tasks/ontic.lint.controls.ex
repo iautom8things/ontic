@@ -313,7 +313,7 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
       id: :alpha_fill_floating,
       on: true,
       pattern:
-        ~r/(?=.*(?<![\w:-])(?:fixed|sticky|absolute)\b)(?=.*\bbg-(?:hover|track|glass|turn-wash|turn-flash|live-wash|stuck-wash|safe-wash)\b)/,
+        ~r/(?=.*(?<![\w:-])(?:fixed|sticky|absolute)\b)(?=.*\bbg-(?:hover|control-on|track|glass|turn-wash|turn-flash|live-wash|stuck-wash|safe-wash)\b)/,
       unless: ~r/\bbackdrop-blur/,
       allowed: [],
       use:

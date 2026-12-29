@@ -78,7 +78,8 @@ defmodule Ontic.Look.Pairs do
       {"color-mix(in srgb, var(--o-canvas) var(--o-mix-glass), transparent)", "the sticky bars"},
     "person" =>
       {"color-mix(in srgb, var(--o-kind-person) var(--o-mix-person-fill), var(--o-canvas))",
-       "a person's initials circle"}
+       "a person's initials circle"},
+    "control-on" => {"color-mix(in srgb, var(--o-ink) 20%, transparent)", "a pressed button"}
   }
 
   @pairs List.flatten([
@@ -99,7 +100,6 @@ defmodule Ontic.Look.Pairs do
              do: {:text, fg, {:over, wash, bg}}
            ),
            {:text, "ink", {:over, "turn-flash", "canvas"}},
-           {:text, "ink", {:over, "hover", "canvas"}},
            # A file or an id an agent names in its reply.
            {:text, "ink", {:over, "ref-fill", "canvas"}},
            {:text, "on-turn", "turn"},
@@ -123,6 +123,14 @@ defmodule Ontic.Look.Pairs do
            {:text, "ink", {:css, "person"}},
            {:text, "on-turn", {:css, "turn-press"}},
            {:text, "canvas", {:css, "ink-press"}},
+           # A quiet button's outline sits under 3:1, so its words carry it: ink-2
+           # at rest, in the surface pairs above, and ink on hover and pressed, on
+           # every surface (docs/design/STYLE.md, Color).
+           for(
+             fill <- ["hover", {:css, "control-on"}],
+             bg <- @surfaces,
+             do: {:text, "ink", {:over, fill, bg}}
+           ),
            {:text, "ink-2", {:over, {:css, "glass"}, "canvas"}},
            {:text, "safe-canvas", "safe-ink"},
            {:text, "safe-canvas", {:over, "safe-wash", "safe-ink"}},

@@ -3885,7 +3885,7 @@ defmodule OnticWeb.ProjectLive do
       <.page>
         <.page_head crumbs={@crumbs} title="Projects">
           <:actions>
-            <.button id="refresh-repos" phx-click="refresh-repos">
+            <.button id="refresh-repos" intent={:tertiary} phx-click="refresh-repos">
               <%= if @catalog_status && @catalog_status.refreshing? do %>
                 <.spinner size="md" /> Refreshing
               <% else %>

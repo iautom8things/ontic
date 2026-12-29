@@ -11490,6 +11490,7 @@ defmodule OnticWeb.ThreadLive do
         size="sm"
         aria-label="Jump to latest message"
         title="Jump to latest message"
+        floating
         class="pointer-events-auto min-w-(--o-hit)"
       >
         <span

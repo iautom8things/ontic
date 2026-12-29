@@ -591,6 +591,7 @@ defmodule OnticWeb.TicketComponents do
           <.button
             :if={!@closed? && @lifecycle != "close"}
             id="show-close-ticket"
+            intent={:tertiary}
             type="button"
             size="sm"
             phx-click="show-ticket-lifecycle"
@@ -602,6 +603,7 @@ defmodule OnticWeb.TicketComponents do
           <.button
             :if={@closed?}
             id="reopen-ticket"
+            intent={:tertiary}
             type="button"
             size="sm"
             phx-click="reopen-ticket"
@@ -612,6 +614,7 @@ defmodule OnticWeb.TicketComponents do
           <.button
             :if={!@closed? && !@deferred? && @lifecycle != "defer"}
             id="show-defer-ticket"
+            intent={:tertiary}
             type="button"
             size="sm"
             phx-click="show-ticket-lifecycle"
@@ -623,6 +626,7 @@ defmodule OnticWeb.TicketComponents do
           <.button
             :if={!@closed? && @deferred?}
             id="undefer-ticket"
+            intent={:tertiary}
             type="button"
             size="sm"
             phx-click="undefer-ticket"
@@ -632,6 +636,7 @@ defmodule OnticWeb.TicketComponents do
           </.button>
           <.button
             id="edit-ticket-links"
+            intent={:tertiary}
             type="button"
             size="sm"
             phx-click="toggle-ticket-links"
@@ -1462,6 +1467,7 @@ defmodule OnticWeb.TicketComponents do
         <.button
           :if={@panel}
           id="ticket-panel-full-page"
+          intent={:tertiary}
           navigate={~p"/tickets/#{@board.slug}/#{@ticket["id"]}"}
           size="sm"
         >
@@ -1470,6 +1476,7 @@ defmodule OnticWeb.TicketComponents do
         <.button
           :if={github_url(@github)}
           id="ticket-open-github"
+          intent={:tertiary}
           href={github_url(@github)}
           target="_blank"
           rel="noopener noreferrer"

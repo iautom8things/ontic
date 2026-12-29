@@ -44,7 +44,8 @@ defmodule Ontic.Look.ScaleTest do
       html = render_component(&CoreComponents.button/1, size: size, inner_block: slot)
       [class] = html |> LazyHTML.from_fragment() |> LazyHTML.attribute("class")
       assert "text-meta" in String.split(class)
-      assert "font-semibold" in String.split(class)
+      assert "font-medium" in String.split(class)
+      assert "border-control-edge" in String.split(class)
     end
   end
 

@@ -467,6 +467,7 @@ defmodule OnticWeb.WorkerComponents do
           <.button
             :if={@view.ticket}
             id={@id <> "-ticket"}
+            intent={:tertiary}
             navigate={unless @in_thread, do: ~p"/tickets/#{@view.ticket.slug}/#{@view.ticket.id}"}
             phx-click={@in_thread && "worker_ticket"}
             phx-value-ticket={@in_thread && @ref}
@@ -488,6 +489,7 @@ defmodule OnticWeb.WorkerComponents do
           <.button
             :if={@live? or @view.state == :queued}
             id={@id <> "-stop"}
+            intent={:tertiary}
             size="sm"
             phx-click={if @in_thread, do: "worker_stop", else: "stop"}
             phx-value-ticket={@ref}
@@ -498,6 +500,7 @@ defmodule OnticWeb.WorkerComponents do
           <.button
             :if={dismissable?(@view)}
             id={@id <> "-dismiss"}
+            intent={:tertiary}
             size="sm"
             phx-click={if @in_thread, do: "worker_dismiss", else: "dismiss"}
             phx-value-ticket={@ref}
@@ -507,7 +510,7 @@ defmodule OnticWeb.WorkerComponents do
           </.button>
           <span
             aria-hidden="true"
-            class="invisible hidden min-h-(--o-control-sm) items-center gap-1 text-meta font-semibold desk:ml-auto desk:flex"
+            class="invisible hidden min-h-(--o-control-sm) items-center gap-1 text-meta font-medium desk:ml-auto desk:flex"
           >
             More details <span class="size-3.5"></span>
           </span>
@@ -516,7 +519,7 @@ defmodule OnticWeb.WorkerComponents do
             phx-mounted={JS.ignore_attributes("open")}
             class={["group/more w-full desk:-mt-2", @row? && "max-desk:hidden"]}
           >
-            <summary class="flex min-h-(--o-control-sm) max-desk:min-h-(--o-hit) cursor-pointer list-none items-center justify-end gap-1 text-meta font-semibold text-ink-2 hover:text-ink desk:absolute desk:top-0 desk:right-0 [&::-webkit-details-marker]:hidden">
+            <summary class="flex min-h-(--o-control-sm) max-desk:min-h-(--o-hit) cursor-pointer list-none items-center justify-end gap-1 text-meta font-medium text-ink-2 hover:text-ink desk:absolute desk:top-0 desk:right-0 [&::-webkit-details-marker]:hidden">
               More details
               <.icon
                 name="hero-chevron-down-micro"
@@ -783,7 +786,12 @@ defmodule OnticWeb.WorkerComponents do
                 >
                   Dismiss
                 </.button>
-                <.button navigate={"/chat/" <> @ref} id={@id <> "-open"} size="sm">
+                <.button
+                  navigate={"/chat/" <> @ref}
+                  id={@id <> "-open"}
+                  size="sm"
+                  intent={:tertiary}
+                >
                   Open thread
                 </.button>
                 <.button
@@ -799,6 +807,7 @@ defmodule OnticWeb.WorkerComponents do
                 <.diagnose
                   id={@id <> "-diagnose"}
                   failure={ended_failure(@view, harness_text(@session.harness))}
+                  intent={if(@picked, do: :tertiary, else: :secondary)}
                 />
               </div>
             </div>
@@ -1382,6 +1391,7 @@ defmodule OnticWeb.WorkerComponents do
           <.button
             :if={@worker.session_id && !@in_thread}
             id={"peer-session-row-" <> Ontic.Fleet.Remote.key(@worker.instance, @worker.session_id)}
+            intent={:tertiary}
             navigate={Ontic.Fleet.Remote.session_path(@worker.instance, @worker.session_id)}
             size="sm"
             class="max-desk:hidden"
@@ -1419,6 +1429,7 @@ defmodule OnticWeb.WorkerComponents do
             :if={@acts? and @state in [:failed, :ended_early]}
             id={@id <> "-diagnose"}
             failure={remote_failure(@worker, @state)}
+            intent={:tertiary}
             class={!@row? && "max-desk:flex-1"}
           />
           <.button
@@ -1426,6 +1437,7 @@ defmodule OnticWeb.WorkerComponents do
               @acts? and (@state == :ended_early or (@worker[:failure] && @worker.failure.dismiss?))
             }
             id={@id <> "-dismiss"}
+            intent={:tertiary}
             size="sm"
             phx-click="remote_dismiss"
             phx-value-instance={@worker.instance}
@@ -1439,6 +1451,7 @@ defmodule OnticWeb.WorkerComponents do
           <.button
             :if={@acts? and @state in @remote_live}
             id={@id <> "-stop"}
+            intent={:tertiary}
             size="sm"
             phx-click="remote_stop"
             phx-value-instance={@worker.instance}

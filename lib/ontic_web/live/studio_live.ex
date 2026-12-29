@@ -633,7 +633,14 @@ defmodule OnticWeb.StudioLive do
           <span class="wrap-anywhere">{@folder.refusal}</span>
         </.refusal>
         <div class="flex justify-end gap-2">
-          <.button id="studio-folder-close" type="button" phx-click="close_folder">Cancel</.button>
+          <.button
+            id="studio-folder-close"
+            type="button"
+            intent={:tertiary}
+            phx-click="close_folder"
+          >
+            Cancel
+          </.button>
           <.button id="studio-folder-add" type="submit" intent={:primary}>Add</.button>
         </div>
       </form>

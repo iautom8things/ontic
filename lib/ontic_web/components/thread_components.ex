@@ -1936,13 +1936,12 @@ defmodule OnticWeb.ThreadComponents do
   defp profile_shown?(%{harness: :antigravity}), do: false
   defp profile_shown?(%{profile: profile}), do: is_binary(profile)
 
-  # Open, the trigger takes the ink fill, and its mark, icon and chevron
-  # go canvas with the text. A button sizes to its content, so w-full lets
+  # Open, the trigger takes the soft fill of an open button. A button sizes to its content, so w-full lets
   # the model's label truncate when its menu shrinks on a narrow card.
   @doc "The look of a switch in the composer: harness and model, effort, speed and place."
   def switch_trigger,
     do:
-      "group flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md pr-1.5 pl-2 max-desk:gap-1 max-desk:px-1.5 text-meta font-semibold text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink aria-expanded:bg-ink aria-expanded:text-canvas aria-expanded:hover:bg-ink-press aria-expanded:*:text-canvas max-desk:h-(--o-hit)"
+      "group flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md pr-1.5 pl-2 max-desk:gap-1 max-desk:px-1.5 text-meta font-medium text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink aria-expanded:bg-hover aria-expanded:text-ink max-desk:h-(--o-hit)"
 
   # The current and older models of the thread's harness and profile, its
   # own model kept with the current ones, even when it is older.
@@ -9425,7 +9424,7 @@ defmodule OnticWeb.ThreadComponents do
                 aria-controls="slash-menu-list"
                 expanded={false}
                 phx-click={JS.dispatch("combobox:open", to: "#slash-menu")}
-                class="desk:hidden aria-expanded:border-ink aria-expanded:bg-ink aria-expanded:text-canvas"
+                class="desk:hidden aria-expanded:bg-hover"
               />
               <.icon_button
                 :if={@image_upload}
@@ -9535,6 +9534,7 @@ defmodule OnticWeb.ThreadComponents do
         id="composer-reopen"
         type="button"
         aria-controls="composer-card"
+        floating
         class="hidden rounded-full shadow-xs"
       >
         <.icon name="hero-pencil-square" class="size-4 text-icon" /> Message
@@ -10758,6 +10758,7 @@ defmodule OnticWeb.ThreadComponents do
         size="sm"
         aria-label="Last turn"
         title="Last turn"
+        floating
         class="min-w-(--o-hit) aria-busy:opacity-50"
       >
         <span class="max-desk:group-has-[[data-question]:not([hidden])]/band:hidden">Last turn</span>

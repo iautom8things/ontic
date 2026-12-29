@@ -1277,6 +1277,7 @@ defmodule OnticWeb.ProjectLive.Handover do
         <% else %>
           <.button
             id="ask-pm-propose"
+            intent={:tertiary}
             phx-click="hs-ask-pm"
             class="ml-auto max-w-full text-left"
           >
