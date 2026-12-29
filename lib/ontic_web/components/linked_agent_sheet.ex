@@ -435,7 +435,7 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
             phx-click="reload"
             phx-target={@myself}
           >
-            Try again
+            Retry
           </.button>
         </div>
       </.sheet>

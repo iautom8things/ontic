@@ -462,7 +462,7 @@ defmodule OnticWeb.ExternalSessionSheet do
         >
           {reason}
           <:retry>
-            <.button size="sm" phx-click="refresh" phx-target={@myself}>Try again</.button>
+            <.button size="sm" phx-click="refresh" phx-target={@myself}>Retry</.button>
           </:retry>
         </.failure>
       </:failed>

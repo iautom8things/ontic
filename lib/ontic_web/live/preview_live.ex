@@ -129,7 +129,7 @@ defmodule OnticWeb.PreviewLive do
         >
           {@error}
           <:retry>
-            <.button id="preview-retry" type="button" size="sm" phx-click="retry">Try again</.button>
+            <.button id="preview-retry" type="button" size="sm" phx-click="retry">Retry</.button>
           </:retry>
         </.failure>
         <pre

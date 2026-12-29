@@ -586,7 +586,7 @@ defmodule OnticWeb.ArtifactsLive do
             <.failure id="library-failed" failure={failure([], inspect(reason))}>
               The artifacts could not be read.
               <:retry>
-                <.button id="library-retry" size="sm" phx-click="reload">Try again</.button>
+                <.button id="library-retry" size="sm" phx-click="reload">Retry</.button>
               </:retry>
             </.failure>
           </:failed>

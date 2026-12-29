@@ -3803,6 +3803,7 @@ defmodule OnticWeb.Rail do
       presence: :off,
       sub: Presence.word(:off),
       count: 0,
+      ask: nil,
       descendants: nil,
       unread?: false,
       offline: true
@@ -3942,6 +3943,7 @@ defmodule OnticWeb.Rail do
       dismiss?: dismiss?,
       harness: agent.harness,
       count: agent[:waiting] || 0,
+      ask: if(presence == :waiting, do: agent[:ask]),
       domain: agent.domain,
       project: if(agent[:project] != label, do: agent[:project]),
       project_slug: agent[:project_slug],

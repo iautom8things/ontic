@@ -610,7 +610,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
     ~H"""
     <p id="linked-handover-failed" class="mb-3 flex flex-wrap items-center gap-2 text-body-sm">
       {@why}
-      <.button id="linked-handover-retry" size="sm" phx-click="refresh-downloads">Try again</.button>
+      <.button id="linked-handover-retry" size="sm" phx-click="refresh-downloads">Retry</.button>
     </p>
     """
   end

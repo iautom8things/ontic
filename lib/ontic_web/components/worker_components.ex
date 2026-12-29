@@ -412,7 +412,7 @@ defmodule OnticWeb.WorkerComponents do
                 phx-click="start_now"
                 phx-value-ticket={@ref}
               >
-                <.icon name="hero-play-mini" class="size-4" /> Try again
+                <.icon name="hero-play-mini" class="size-4" /> Retry
               </.button>
             </:retry>
           </.failure>
@@ -1186,11 +1186,11 @@ defmodule OnticWeb.WorkerComponents do
   machine out of reach dims the card and says so.
 
   Its actions go to that machine (ontic.workers.remote_operator): Stop on
-  a live or queued worker, Start now anyway on a queued one, Try again on
+  a live or queued worker, Start now anyway on a queued one, Retry on
   one that did not start, and Retry and Dismiss on a turn that ended early,
   which says why and the last error when that machine sends them. Each is
   off, with the card's out-of-reach line as its reason, while the machine
-  is down. Try again and Retry sit beside Diagnose, which stays on.
+  is down. Retry sits beside Diagnose, which stays on.
   """
   attr :worker, :map, required: true
   attr :in_thread, :boolean, default: false
@@ -1377,7 +1377,7 @@ defmodule OnticWeb.WorkerComponents do
             class={!@row? && "max-desk:flex-1"}
           >
             <.icon name="hero-play-mini" class="size-4" />
-            {if @state == :queued, do: "Start now anyway", else: "Try again"}
+            {if @state == :queued, do: "Start now anyway", else: "Retry"}
           </.button>
           <.button
             :if={@acts? and @state == :ended_early}

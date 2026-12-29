@@ -1041,7 +1041,7 @@ defmodule OnticWeb.WorkersLiveTest do
              "Ontic could not make the worktree. It failed with “fatal: No space left on device”."
            )
 
-    assert has_element?(view, "#worker-bw-c1-start-now", "Try again")
+    assert has_element?(view, "#worker-bw-c1-start-now", "Retry")
     refute has_element?(view, "#worker-bw-c1-setup-problem")
   end
 

@@ -744,7 +744,7 @@ defmodule Ontic.Fleet.Remote do
       name = agent["name"] || slug
       worker = workers[slug]
       held = Map.get(waiting, slug, [])
-      waiting_ids = for {id, true} <- held, do: id
+      waiting_ids = for {id, true, _item} <- held, do: id
       presence = presence(held, worker, agent["presence"])
       failure = worker && failure(worker)
 
@@ -784,12 +784,29 @@ defmodule Ontic.Fleet.Remote do
         started_by_remote: worker && started_by_remote(worker["started_by_remote"]),
         waiting: length(waiting_ids),
         waiting_ids: waiting_ids,
+        ask: ask(held),
         down: down?(peer),
         heard_at: heard_at(peer),
         domain: domain(peer, agent),
         path: thread_path(peer.name, slug)
       }
       |> Map.merge(tree(agent, get_in(snapshot, ["capabilities", "thread_tree"]) == true))
+    end
+  end
+
+  # What the newest item that can be answered here asks, in the words a row of this machine has.
+  defp ask(held) do
+    newest =
+      for({_id, true, item} <- held, do: item)
+      |> Enum.max_by(&string(&1["at"]), fn -> nil end)
+
+    if newest do
+      # A draft names who it goes to, the others what they ask.
+      case newest["kind"] do
+        "draft" -> Presence.ask_words("draft", nil, present(newest["detail"]["hold"]["target"]))
+        "tool_hold" -> Presence.ask_words("tool", nil, present(newest["title"]))
+        kind -> Presence.ask_words(kind, nil, present(newest["title"]))
+      end
     end
   end
 
@@ -993,7 +1010,7 @@ defmodule Ontic.Fleet.Remote do
         reduce: %{} do
       acc ->
         answerable? = kind != :other and detail(kind, item["detail"]) != %{}
-        Map.update(acc, slug, [{id, answerable?}], &(&1 ++ [{id, answerable?}]))
+        Map.update(acc, slug, [{id, answerable?, item}], &(&1 ++ [{id, answerable?, item}]))
     end
   end
 
