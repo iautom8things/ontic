@@ -181,7 +181,9 @@ defmodule OnticWeb.ProjectFactsLineTest do
 
     render_patch(view, ~p"/projects/#{project.slug}?fact=#{open.ref}")
     render_async(view)
-    view |> element("#fact-conflict-keep-b") |> render_click()
+    # Both facts were added at the same time, so either can be the first side.
+    side = if conflict.fact_a_id == done, do: "a", else: "b"
+    view |> element("#fact-conflict-keep-#{side}") |> render_click()
     assert %{status: :resolved} = Repo.get!(Conflict, conflict.id)
     assert Repo.get!(Ontology.Fact, open.id).replaced_by_id == done
     refute has_element?(view, "#facts-conflicts")
