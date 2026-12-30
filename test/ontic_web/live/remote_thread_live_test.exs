@@ -1957,14 +1957,15 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     render_async(view)
     refute_received {:posted, _, _}
 
-    view |> element("#object-peer-annex--ask-h-7-allow-once") |> render_click()
+    card = open_item(view, "#object-peer-annex--ask-h-7")
+    view |> element(card <> "-allow-once") |> render_click()
 
     assert_receive {:posted, "/peer/v1/operator/approvals/ask/ask-h-7",
                     %{"decision" => "allow_once"}}
 
     render_async(view)
-    assert has_element?(view, "#object-peer-annex--ask-h-7-allow-once[disabled]")
-    assert has_element?(view, "#object-peer-annex--ask-h-7 [role=status]", "Settled on annex.")
+    assert has_element?(view, card <> "-allow-once[disabled]")
+    assert has_element?(view, card <> " [role=status]", "Settled on annex.")
   end
 
   @tag spec: "ontic.web.threads.req.deep_links"

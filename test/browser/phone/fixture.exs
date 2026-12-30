@@ -82,6 +82,8 @@ defmodule Ontic.PhoneProbes do
       "seed-charts" => &seed_wave34/0,
       "seed-draft" => &seed_wave36/0,
       "drop-drafts" => &drop_wave36/0,
+      "seed-workbench" => fn -> seed_wave21("paint-shop", %{pace: true}) end,
+      "ask-workbench" => &ask_wave35/0,
       "seed-flows" => &seed_wave22/0,
       "tick-flows" => &tick_wave22/0,
       "drop-flows" => fn -> Ontic.Repo.delete_all(Ontic.Flows.Run) end
@@ -1093,6 +1095,41 @@ defmodule Ontic.PhoneProbes do
     asked = %{message_id: "asked", role: :user, at: at, text: "Show the rain.", tools: []}
     config = Ontic.Env.get(Ontic.FakeHarness, [])
     TestEnv.put(Ontic.FakeHarness, Keyword.put(config, :history, [asked | said]))
+  end
+
+  # Three decisions, a held call and a draft wait in the thread that is at work.
+  defp ask_wave35 do
+    id = :persistent_term.get(:live_replies)
+    session = Ontic.Repo.get!(Ontic.Sessions.Session, id)
+    row = %{agent_id: session.agent_id, session_id: id, project_id: nil, turn: 1}
+
+    for {topic, question} <- [
+          {"Color of the harbor sign", "Blue as before, or **green** like the boats?"},
+          {"When the shop opens", "Open at 8 on weekdays?"},
+          {"Which brushes to order", "The flat ones, or both kinds?"}
+        ] do
+      {:ok, _hold} =
+        Ontic.Holds.open_decision_ask(row, %{
+          topic: topic,
+          question: question,
+          impact:
+            Enum.map_join(1..14, "\n", &"- Shelf #{&1} is full of the paint that is left over."),
+          recommendation: "The first one",
+          options: [
+            %{"label" => "The first one", "summary" => "What we did last year"},
+            %{"label" => "The other one", "summary" => "Costs 40 more"},
+            %{"label" => "Wait a week"}
+          ]
+        })
+    end
+
+    call = %Ontic.Runtime.Gate.Call{
+      tool: "Bash",
+      command: "rm -rf /srv/paint/old-labels",
+      cwd: "/srv/paint"
+    }
+
+    {:ok, _hold} = Ontic.Holds.open_tool(row, call, :delete, "wave35-#{System.unique_integer()}")
   end
 
   # A question of another thread, which stands above the message field of every one, comes

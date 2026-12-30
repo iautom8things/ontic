@@ -393,6 +393,10 @@ defmodule OnticWeb.Components.Surfaces do
     default: nil,
     doc: "the event or JS that closes a sheet the server opened; nil for one the browser opens"
 
+  attr :open, :boolean,
+    default: true,
+    doc: "with `close`, false keeps a sheet the server opens in the page, closed"
+
   attr :trigger, :string, default: nil, doc: "a selector for the control that opens it"
   attr :keep, :string, default: nil, doc: "a selector a pointer down on closes nothing"
 
@@ -484,7 +488,7 @@ defmodule OnticWeb.Components.Surfaces do
     <section
       id={@id}
       phx-hook=".Overlay"
-      data-state={if(@close, do: "open", else: "closed")}
+      data-state={if(@close && @open, do: "open", else: "closed")}
       data-preopen={@preopen}
       data-stand-in={@stand_in}
       data-stacked={@stacked}
@@ -612,6 +616,8 @@ defmodule OnticWeb.Components.Surfaces do
       // hears no blur or focus while the dialog takes focus and gives it back.
       const mac = /mac|iphone|ipad|ios/i.test(navigator.userAgentData?.platform || navigator.platform || "")
       const TEXT = "input, textarea, select, [contenteditable]"
+      // The line of a waiting thing in its thread, when it has the keyboard.
+      const marker = () => document.activeElement?.closest?.("[data-marker]")
       let palette = null, quiet = null
       // A layer its close has hidden stays on the page until the server answers, and the
       // link that opened it still leads to its close. A tap on that link opens it again
@@ -799,11 +805,26 @@ defmodule OnticWeb.Components.Surfaces do
         // The Inspector waits under the panel on the right, which closes first (.Side's escape).
         const above = open.filter(layer => !(document.documentElement.dataset.side && layer.el.matches(".o-inspector")))
         const top = above.findLast(layer => shown(layer.el) && !layer.inline()) ||
-          above.findLast(layer => !layer.focusOutside(document.activeElement))
+          above.findLast(layer => !layer.focusOutside(document.activeElement)) ||
+          (marker() && above.findLast(layer => layer.el.matches(".o-workbench")))
+        // A closed workbench gave focus back to its marker. Escape there only leaves the marker,
+        // so one Escape too many never stops the agent.
+        if (!top && marker()) {
+          e.preventDefault()
+          e.stopPropagation()
+          document.activeElement.blur()
+        }
         if (!top) return
         e.preventDefault()
         e.stopPropagation()
-        if (!e.repeat) top.close()
+        if (e.repeat) return
+        // The workbench goes one step at a time: out of the field, whose words stay, back to
+        // an earlier view, and then it closes.
+        const steps = "steps" in top.el.dataset
+        if (steps && document.activeElement?.matches(TEXT) && top.el.contains(document.activeElement))
+          return top.el.focus({preventScroll: true})
+        const back = steps && top.el.querySelector("[data-escape]")
+        back ? back.click() : top.close()
       }, true)
       export default {
         mounted() {

@@ -126,11 +126,10 @@ defmodule OnticWeb.OwnServersSwitchTest do
     %{conn: conn, agent: agent} = ctx
     id = live!(agent)
     assert call(id, "mail", "user") == :hold
-    card = "#hold-" <> held(id).ref
-
     {:ok, view, _html} = live(conn, ~p"/chat/#{agent.slug}")
+    card = open_item(view, "#hold-" <> held(id).ref)
     allow = card <> "-allow-session"
-    assert eventually(fn -> has_element?(view, allow, "Allow in this thread") end, 5_000)
+    assert has_element?(view, allow, "Allow in this thread")
     assert has_element?(view, card <> "-approve", "Allow once")
     assert has_element?(view, card <> "-deny", "Deny")
 
@@ -183,9 +182,9 @@ defmodule OnticWeb.OwnServersSwitchTest do
   test "a connector's card offers Approve and Deny alone", %{conn: conn, agent: agent} do
     id = live!(agent)
     assert call(id, "calendar", "claudeai") == :hold
-    card = "#hold-" <> held(id).ref
     {:ok, view, _html} = live(conn, ~p"/chat/#{agent.slug}")
-    assert eventually(fn -> has_element?(view, card <> "-approve", "Approve") end, 5_000)
+    card = open_item(view, "#hold-" <> held(id).ref)
+    assert has_element?(view, card <> "-approve", "Approve")
     refute has_element?(view, card <> "-allow-session")
     refute has_element?(view, card <> "-thread")
   end

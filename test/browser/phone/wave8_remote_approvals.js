@@ -47,14 +47,15 @@ async (page, {requests}) => {
       await shot("refused")
 
       await tab.goto(new URL("/instances/sparebox/chat/triage-pm", page.url()).href)
-      const inline = tab.locator("#remote-holds " + second)
+      await tab.locator("#remote-holds " + second + "-marker").click()
+      const inline = tab.locator(second.replace("#", "#thread-workbench #wb-"))
       await inline.locator("button[id$='-deny']:enabled").click()
       await inline.getByText(refusal, {exact: true}).waitFor()
-      check(await tab.isEnabled(second + "-deny"), "Thread retry disabled")
+      check(await inline.locator("button[id$='-deny']").isEnabled(), "Thread retry disabled")
       check(requests().slice(before + 2).join() === "hold-h-8 deny", "Missing thread decision")
-      check(await tab.locator("#thread-instance .truncate").evaluate(label =>
-        label.scrollWidth <= label.clientWidth), "Clipped machine name")
       await tab.screenshot({path: proof + "/wave8-thread-" + width + "-" + colorScheme + ".png"})
+      const name = await tab.locator("#thread-instance .truncate").evaluate(label => [label.scrollWidth, label.clientWidth])
+      check(name[0] <= name[1], "Clipped machine name at " + width + ": " + name)
     } finally {
       await tab.close()
     }

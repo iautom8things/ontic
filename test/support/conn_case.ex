@@ -17,6 +17,8 @@ defmodule OnticWeb.ConnCase do
 
   use ExUnit.CaseTemplate
 
+  import Phoenix.LiveViewTest, only: [element: 2, has_element?: 2, render_click: 1]
+
   using do
     quote do
       # The default endpoint for testing
@@ -30,6 +32,21 @@ defmodule OnticWeb.ConnCase do
       import Ontic.DataCase, only: [committed: 1, only: 1, table_texts: 0]
       import OnticWeb.ConnCase
     end
+  end
+
+  @doc """
+  Taps the marker of a waiting or answered item in a thread, by the item's selector, and returns
+  the selector of its card in the workbench.
+  """
+  def open_item(view, "#" <> id) do
+    marker = "##{id}-marker"
+
+    ExUnit.Assertions.assert(
+      Ontic.RuntimeCase.eventually(fn -> has_element?(view, marker) end, 5_000)
+    )
+
+    view |> element(marker) |> render_click()
+    "#wb-" <> id
   end
 
   @doc "Report one Personal and one Work profile through the fixture executable."

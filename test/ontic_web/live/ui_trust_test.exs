@@ -370,10 +370,12 @@ defmodule OnticWeb.UITrustTest do
 
     {:ok, view, _html} = live(conn, "/chat/" <> agent.slug)
 
-    assert has_element?(view, "#ledger-attention[aria-label*='3 waiting']")
+    # What waits in the thread itself is counted once, by the workbench.
+    assert view |> element("#workbench-toggle") |> render() =~ "Workbench, 3 waiting"
+    refute has_element?(view, "#ledger-attention")
     assert has_element?(view, "#thread-guard")
 
-    view |> element("#ledger-attention") |> render_click()
+    render_click(view, "inspect_tab", %{"tab" => "ledger"})
     render_async(view)
     assert has_element?(view, "#inspector-ledger")
 
@@ -410,7 +412,6 @@ defmodule OnticWeb.UITrustTest do
 
     # Local draft remains pending with Review on Home.
     assert has_element?(view, "#ledger-hold-#{local_draft.id}")
-    assert has_element?(view, "#ledger-attention[aria-label*='1 waiting']")
   end
 
   test "Project Work tab renders active workers, recent workers, and watched PRs without crashing on missing :mark/:harness",
@@ -766,7 +767,10 @@ defmodule OnticWeb.UITrustTest do
              5_000
            )
 
-    card_html = view |> element("#decision-ask-#{hold.ref}") |> render()
+    marker = "#decision-ask-#{hold.ref}"
+    assert has_element?(view, marker, "Your call")
+    card = open_item(view, marker)
+    card_html = view |> element(card) |> render()
     refute card_html =~ "tried to run it"
     refute card_html =~ ~r/>\s*Approve\s*</
     assert card_html =~ "Release window"
@@ -775,27 +779,30 @@ defmodule OnticWeb.UITrustTest do
     assert card_html =~ "Recommended choice"
     assert card_html =~ "Ship once CI passes"
 
-    assert has_element?(view, "#decision-ask-#{hold.ref}-opt-0", "Wait for worker")
-    assert has_element?(view, "#decision-ask-#{hold.ref}-opt-1", "Ship now")
-    assert has_element?(view, "#decision-ask-#{hold.ref}-dismiss", "Dismiss")
+    assert has_element?(view, card <> "-opt-0", "Wait for worker")
+    assert has_element?(view, card <> "-opt-1", "Ship now")
+    assert has_element?(view, card <> "-dismiss", "Dismiss")
 
     # The option the agent recommends stands out.
-    assert has_element?(view, "#decision-ask-#{hold.ref}-opt-0[data-intent=secondary]")
-    assert has_element?(view, "#decision-ask-#{hold.ref}-opt-1[data-intent=tertiary]")
+    assert has_element?(view, card <> "-opt-0[data-intent=secondary]")
+    assert has_element?(view, card <> "-opt-1[data-intent=tertiary]")
 
     # Another open page follows without a reload.
     {:ok, other, _html} = live(conn, "/chat/" <> agent.slug)
-    answered = "#decision-ask-#{hold.ref}-answered"
+    open_item(other, marker)
+    answered = card <> "-answered"
 
     changed = fn page ->
       send(page.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: ["holds"]}})
     end
 
-    view |> element("#decision-ask-#{hold.ref}-opt-1") |> render_click()
-    assert has_element?(view, "#decision-ask-#{hold.ref}[data-status=answered]")
+    view |> element(card <> "-opt-1") |> render_click()
+    assert has_element?(view, marker <> "[data-status=answered]")
+    assert has_element?(view, marker, "Answered")
+    assert has_element?(view, marker, "You chose Ship now.")
     assert has_element?(view, answered, "You chose Ship now.")
-    refute has_element?(view, "#decision-ask-#{hold.ref}-dismiss")
-    refute has_element?(view, "#decision-ask-#{hold.ref}-lamp")
+    refute has_element?(view, card <> "-dismiss")
+    refute has_element?(view, card <> "-lamp")
     changed.(other)
     assert eventually(fn -> has_element?(other, answered, "You chose Ship now.") end, 5_000)
 
@@ -803,18 +810,18 @@ defmodule OnticWeb.UITrustTest do
 
     for page <- [view, other] do
       changed.(page)
-      assert eventually(fn -> has_element?(page, "#decision-ask-#{hold.ref}-opt-0") end, 5_000)
+      assert eventually(fn -> has_element?(page, card <> "-opt-0") end, 5_000)
       refute has_element?(page, answered)
     end
 
-    view |> element("#decision-ask-#{hold.ref}-opt-0") |> render_click()
+    view |> element(card <> "-opt-0") |> render_click()
     assert Repo.get!(Hold, hold.id).status == :pending
     later = DateTime.add(DateTime.utc_now(), 7)
     assert {:ok, _sent} = Ontic.Holds.send_answer(hold.id, later)
     changed.(view)
 
     assert eventually(
-             fn -> has_element?(view, "#decision-ask-#{hold.ref}[data-status=approved]") end,
+             fn -> has_element?(view, marker <> "[data-status=approved]") end,
              5_000
            )
 
@@ -825,8 +832,8 @@ defmodule OnticWeb.UITrustTest do
     render_hook(other, "shell_undo_decision", %{"id" => hold.id})
     assert has_element?(other, "#toast-error-text", "The answer went out already.")
 
-    assert has_element?(view, "#decision-ask-#{hold.ref}-receipt", "Decided: Wait for worker")
-    refute has_element?(view, "#decision-ask-#{hold.ref}-opt-0")
+    assert has_element?(view, card <> "-receipt", "Decided: Wait for worker")
+    refute has_element?(view, card <> "-opt-0")
 
     # Answering an already decided hold reports calmly instead of crashing.
     render_hook(view, "answer_decision_ask", %{"id" => hold.id, "choice" => "Ship now"})

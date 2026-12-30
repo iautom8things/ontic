@@ -169,11 +169,11 @@ defmodule OnticWeb.QuickActTest do
     assert has_element?(view, "#shell-quick-act-choices textarea##{id}-own.autosize")
     assert has_element?(view, "##{id}-impact-more[aria-expanded=false]", "More")
 
-    # The thread draws the same decision whole, with its choices in the card.
+    # The workbench of the thread draws the same decision whole, with its choices in the card.
     {:ok, thread, _html} = live(conn, "/chat/" <> at.slug)
-    choice = "#decision-ask-#{hold.ref} #decision-ask-#{hold.ref}-opt-0"
-    assert eventually(fn -> has_element?(thread, choice) end, 5_000)
-    refute has_element?(thread, "#decision-ask-#{hold.ref}-impact-more")
+    card = open_item(thread, "#decision-ask-#{hold.ref}")
+    assert has_element?(thread, "#{card} #{card}-opt-0")
+    refute has_element?(thread, card <> "-impact-more")
   end
 
   test "a held call takes Approve and Deny, and each answer brings the next", %{conn: conn} do

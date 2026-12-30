@@ -99,9 +99,9 @@ defmodule OnticWeb.HomeTest do
 
     view = home(conn) |> open_row("ask-" <> ref)
     {:ok, thread, _} = live(conn, ~p"/chat/triage-pm")
-    assert eventually(fn -> has_element?(thread, "#ask-#{ref}-deny") end, 5000)
+    open_item(thread, "#ask-#{ref}")
 
-    for {page, prefix} <- [{view, "object-"}, {thread, ""}] do
+    for {page, prefix} <- [{view, "object-"}, {thread, "wb-"}] do
       object = "##{prefix}ask-#{ref}"
       assert has_element?(page, object <> "-deny", "Deny")
       assert has_element?(page, object <> "-allow-once", "Allow once")
@@ -2364,19 +2364,20 @@ defmodule OnticWeb.HomeTest do
     render_async(chat)
     refute has_element?(chat, "#pinned-item")
     assert has_element?(chat, "#thread-mark[data-mark=pick] svg[data-shape=#{shape}]")
-    assert has_element?(chat, "#entry-ask-#{ask.ref} [data-mark=pick] svg[data-shape=#{shape}]")
-    refute has_element?(chat, "#entry-ask-#{ask.ref} [data-mark=template]")
+    assert has_element?(chat, "#wb-ask-#{ask.ref} [data-mark=pick] svg[data-shape=#{shape}]")
+    refute has_element?(chat, "#wb-ask-#{ask.ref} [data-mark=template]")
     refute has_element?(chat, "#entry-ask-#{ask.ref}", title)
+    refute has_element?(chat, "#wb-ask-#{ask.ref}", title)
 
     assert has_element?(
              chat,
-             "#ask-#{ask.ref}-asked",
+             "#wb-ask-#{ask.ref}-asked",
              ~r/^\s*The bw-ev4 worker asked/
            )
 
     assert has_element?(
              chat,
-             "#entry-ask-#{ask.ref}",
+             "#wb-ask-#{ask.ref}",
              "Nothing runs. The bw-ev4 worker reads that you said no."
            )
 

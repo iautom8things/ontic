@@ -97,6 +97,12 @@ defmodule OnticWeb.ThreadComponents do
   attr :activity_count, :integer, default: 0
   attr :activity_waiting, :integer, default: 0
   attr :activity_failed, :integer, default: 0
+
+  attr :asks_open, :integer,
+    default: 0,
+    doc: "how many holds wait here, for the workbench's button"
+
+  attr :workbench, :boolean, default: false, doc: "whether the workbench is open"
   attr :inspecting, :boolean, default: false
   attr :inspector_tab, :string, default: nil
   attr :guard, :map, default: nil
@@ -112,13 +118,15 @@ defmodule OnticWeb.ThreadComponents do
     assigns =
       assign(assigns,
         state?: assigns.thread != nil and not quiet_start?(assigns),
-        guard_words: guard_words(assigns.guard)
+        guard_words: guard_words(assigns.guard),
+        # What waits in the thread itself is the workbench's count, and no second one here.
+        activity_waiting: max(assigns.activity_waiting - assigns.asks_open, 0)
       )
 
     ~H"""
     <%!-- On the phone one opaque 52 px row that never changes height: Back,
-         the mark, the name over its presence word, then Activity, Ledger and
-         More, and on Home Search at the end, as every page's bar has it. The
+         the mark, the name over its presence word, then Workbench while something
+         waits, else Ledger, and Activity and More, and on Home Search at the end, as every page's bar has it. The
          guard line and the autonomy pill live in Inspector Context there
          (docs/design/STYLE.md, Phone shell). --%>
     <header
@@ -417,6 +425,7 @@ defmodule OnticWeb.ThreadComponents do
         class="max-desk:hidden @max-sm:hidden"
       />
       <.last_sent :if={@thread} />
+      <OnticWeb.ThreadPanel.toggle :if={@thread} count={@asks_open} open={@workbench} />
       <.button
         :if={@thread}
         id="inspector-toggle"
@@ -443,7 +452,10 @@ defmodule OnticWeb.ThreadComponents do
         phx-click={
           JS.push("inspect_tab", value: %{tab: "ledger"}, loading: "#thread-inspector-opening")
         }
-        class="desk:@max-lg:-mx-1"
+        class={[
+          "desk:@max-lg:-mx-1",
+          @asks_open > 0 && @activity_failed == 0 && "max-desk:hidden"
+        ]}
       >
         <.icon
           name={
@@ -4045,7 +4057,15 @@ defmodule OnticWeb.ThreadComponents do
   def entry(%{entry: %{type: type}} = assigns) when type in [:ask, :question, :hold, :ended] do
     ~H"""
     <div data-entry="object">
-      <OnticWeb.ObjectComponents.object entry={@entry} thread={@thread} />
+      <OnticWeb.ObjectComponents.object
+        :if={@entry.type == :ended}
+        entry={@entry}
+        thread={@thread}
+      />
+      <OnticWeb.ObjectComponents.object_marker
+        :if={@entry.type != :ended}
+        brief={OnticWeb.ObjectComponents.brief(@entry)}
+      />
     </div>
     """
   end
@@ -4657,7 +4677,8 @@ defmodule OnticWeb.ThreadComponents do
       <span class="absolute top-1/2 right-full mr-3 hidden -translate-y-1/2 hang:block">
         <.agent_mark :if={@thread} mark={@thread.mark} size={24} harness={mark_harness(@thread)} />
       </span>
-      <span class="shrink-0 hang:hidden">
+      <%!-- No taller than the name, so nothing moves as a panel beside the thread takes the lane. --%>
+      <span class="h-5 shrink-0 leading-none hang:hidden">
         <.agent_mark :if={@thread} mark={@thread.mark} size={20} harness={mark_harness(@thread)} />
       </span>
       <b class="min-w-0 truncate text-body-sm font-semibold">{@thread && @thread.name}</b>
@@ -9419,11 +9440,12 @@ defmodule OnticWeb.ThreadComponents do
         // in the thread by its action (data-pill, "Allow git push") and
         // points toward it; two or more read "n waiting on you". In view means inside the band they read,
         // between the sticky top ([data-band=top]) and the dock
-        // ([data-band=bottom]), not behind either. While any waiting object
+        // ([data-band=bottom]), not behind either. A tap opens it in the workbench
+        // beside the thread, and while that is open there is no pill. While any waiting object
         // shows in that band (in the thread, pinned or on Home) the pill
         // stays away, so it never sits on that object's title or its
         // actions. The pill is Surfaces.ask_pill/1, cloned from the
-        // template. A tap hands the object to the one Reveal hook
+        // template. A tap on one the workbench has no place for hands it to the one Reveal hook
         // (#ask-reveal below), which sends ontic:reveal before it scrolls,
         // so .ThreadScroll lets go and a stream never pulls it back, lands
         // it in the band, focuses it and flashes it once the scroll arrives.
@@ -9450,7 +9472,7 @@ defmodule OnticWeb.ThreadComponents do
             this.queue = () => { this.frame ||= requestAnimationFrame(() => { this.frame = null; this.draw() }) }
             this.mo = new MutationObserver(this.queue)
             const thread = document.getElementById("thread")
-            if (thread) this.mo.observe(thread, {childList: true, subtree: true, attributes: true, attributeFilter: ["data-status"]})
+            if (thread) this.mo.observe(thread, {childList: true, subtree: true, attributes: true, attributeFilter: ["data-status", "data-inspector-open"]})
             this.scroller.addEventListener("scroll", this.queue, {passive: true})
             window.addEventListener("resize", this.queue)
             // A dock that grows can hide the object they had in view.
@@ -9487,7 +9509,7 @@ defmodule OnticWeb.ThreadComponents do
           },
           draw() {
             const missing = this.missing(document.querySelectorAll(ROWS).length)
-            if (!missing && !document.querySelector(PENDING)) {
+            if ((!missing && !document.querySelector(PENDING)) || document.querySelector("#thread-workbench[data-state=open]")) {
               this.target = null
               this.el.querySelector("#ask-pill-button")?.remove()
               return
@@ -9515,8 +9537,13 @@ defmodule OnticWeb.ThreadComponents do
             this.el.append(button)
           },
           reveal() {
-            if (this.over) this.js().exec(this.el.dataset.open)
-            else if (this.target) window.dispatchEvent(new CustomEvent("phx:ask:reveal", {detail: {id: this.target.id}}))
+            const marker = this.target?.dataset.marker
+            if (marker || this.over) {
+              window.dispatchEvent(new CustomEvent("ontic:interaction", {detail: {reason: "workbench", on: true}}))
+              this.pushEvent("open_workbench", {id: marker || "oldest"}, ({open}) => {
+                if (!open && this.over) this.js().exec(this.el.dataset.open)
+              })
+            } else if (this.target) window.dispatchEvent(new CustomEvent("phx:ask:reveal", {detail: {id: this.target.id}}))
           },
         }
       </script>
@@ -12064,7 +12091,8 @@ defmodule OnticWeb.ThreadComponents do
                 if (top(mid) <= line) low = mid + 1
                 else high = mid
               }
-              i = low - 1
+              // Above the first one there is none before it.
+              i = Math.max(low - 1, 0)
             }
           }
           this.light(i)

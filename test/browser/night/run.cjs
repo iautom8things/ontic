@@ -1522,14 +1522,14 @@ const checks = [
   {name: "answering a decision moves nothing they look at", async run({page, go, open, ask, other, composer, fromEnd}) {
     // Where the watched part stands at each paint. An IntersectionObserver measures after the
     // observers that correct the place.
-    const watch = locator => locator.evaluate(el => {
+    const watch = part => part.evaluate(el => {
       window.stood_ = []
       const turn = window.turn_ = {}
       const look = () => {
         if (window.turn_ !== turn) return
         const observer = new IntersectionObserver(([seen]) => {
           observer.disconnect()
-          if (window.turn_ === turn) stood_.push(seen.boundingClientRect.top)
+          if (window.turn_ === turn && el.isConnected) stood_.push(seen.boundingClientRect.top)
         })
         observer.observe(el)
         requestAnimationFrame(look)
@@ -1569,8 +1569,17 @@ const checks = [
         await card(2).waitFor({timeout: 20000})
         await page.locator("#return-live").evaluate(el => el.click())
         await wait(900)
+        // A question is one line here, and its card stands in the workbench. The line they press
+        // stays, as the workbench opens, as they answer and as it closes.
+        const linked = machine === other
+        const workbench = page.locator("#thread-workbench[data-state=open]")
+        const shut = async () => {
+          await page.locator("#workbench-close").click()
+          await page.locator("#thread-workbench[data-state=closed]").waitFor({state: "attached"})
+          await wait(700)
+        }
         const answer = async n => {
-          const choice = card(n).getByRole("button", {name: "One day", exact: true})
+          const choice = card(n).locator("button")
           // Where the header or the composer covers it they scroll to it first.
           await page.mouse.move(width / 2, height / 2)
           for (let k = 0; k < 40 && !await choice.evaluate(el => {
@@ -1582,16 +1591,34 @@ const checks = [
             await wait(60)
           }
           await wait(500)
-          // Where the next question is out of view, the words over this one stay.
-          const next = n < 2 && await card(n + 1).evaluate(el => el.getBoundingClientRect().top < document.querySelector("#composer-dock").getBoundingClientRect().top)
-          const rows = page.locator("#entries > *")
-          const over = await rows.evaluateAll((rows, y) => rows.findLastIndex(row => row.getBoundingClientRect().top < y), (await card(n).boundingBox()).y - 1)
-          await watch(next ? card(n + 1) : over < 0 ? card(n) : rows.nth(over))
+          // A linked thread drops the line once it is answered, so there the next one is watched.
+          await watch(linked && n < 2 ? card(n + 1) : card(n))
           await wait(200)
           const box = await choice.boundingBox()
           await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
-          await until(async () => !await choice.count(), at + "the tap on " + topics[n] + " answered nothing")
+          await workbench.waitFor()
+          await wait(700)
+          await still(at + "as the workbench opened on " + topics[n] + " the text moved")
+          await workbench.locator(".o-workbench-item:not([hidden])", {hasText: topics[n]}).getByRole("button", {name: "One day", exact: true}).click()
+          await until(async () => await card(n).and(page.locator("[data-status=pending]")).count() === 0, at + "the tap on " + topics[n] + " answered nothing")
+          // The last line goes too, and from then on the text over it stays.
+          if (linked && n === 2) {
+            await until(async () => !await card(n).count(), at + "the answered line stays", 15000)
+            await still(at + "with the last answer the text moved")
+            await watch(await under())
+          }
+          if (width < 600) await shut()
         }
+        // The paragraph they read first under the header.
+        const under = () => page.evaluateHandle(() => {
+          const edge = document.querySelector("#thread-top").getBoundingClientRect().bottom
+          const box = document.querySelector("#thread-col").getBoundingClientRect(), x = box.left + box.width / 2
+          for (let y = edge + 8; y < innerHeight; y += 8) {
+            const seen = document.elementsFromPoint(x, y).find(el => el.closest("#entries > *"))
+            const part = seen?.closest("#entries p, #entries li, #entries pre") || seen?.closest("#entries > *")
+            if (part) return part
+          }
+        })
         await answer(0)
         // Undo goes after two seconds here, and the receipt takes its place.
         await wait(3500)
@@ -1613,6 +1640,10 @@ const checks = [
         await answer(2)
         await wait(3500)
         await still(at + "after the last answer the text moved")
+        if (width >= 600) {
+          await shut()
+          await still(at + "as the workbench closed the text moved")
+        }
         await page.locator("#return-live").evaluate(el => el.click())
         await until(async () => await fromEnd() <= 1, at + "Jump to latest does not reach the end")
         await machine({say: title, text: "And the lighthouse? " + "Say what you do at each step. ".repeat(20)})

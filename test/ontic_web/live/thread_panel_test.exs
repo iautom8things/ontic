@@ -1,0 +1,217 @@
+defmodule OnticWeb.ThreadPanelTest do
+  # What waits in a thread is one line there, and its card opens beside it.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+  @moduletag spec: "ontic.web.threads.req.workbench"
+
+  import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [eventually: 2]
+
+  alias Ontic.{Agents, FleetStub, Holds, ToolsHelpers}
+  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Runtime.Gate.Call
+
+  @open "#thread-workbench[data-state=open]"
+  @shown ".o-workbench-item:not([hidden])"
+
+  setup :register_and_log_in_owner
+
+  setup do
+    ToolsHelpers.clean_secrets(%{})
+    ToolsHelpers.seed!()
+    agent = Agents.get("triage-pm")
+    %{at: %{agent: agent, session: ToolsHelpers.session!(agent)}}
+  end
+
+  defp owner(at),
+    do: %{agent_id: at.agent.id, session_id: at.session.id, project_id: nil, turn: 1}
+
+  defp decision!(at, topic) do
+    {:ok, hold} =
+      Holds.open_decision_ask(owner(at), %{
+        topic: topic,
+        question: "- **Ship** #{topic} now?",
+        options: [%{"label" => "Wait"}, %{"label" => "Ship now"}]
+      })
+
+    hold
+  end
+
+  defp tool!(at, command) do
+    call = %Call{tool: "Bash", command: command, cwd: "/tmp"}
+    {:ok, hold} = Holds.open_tool(owner(at), call, :delete, "digest-" <> command)
+    hold
+  end
+
+  defp thread!(conn, path \\ ~p"/chat/triage-pm") do
+    {:ok, view, _html} = live(conn, path)
+    wait_for(view, "#entries[data-thread-ready=true]")
+    view
+  end
+
+  defp wait_for(view, selector, text \\ nil),
+    do: assert(eventually(fn -> has_element?(view, selector, text) end, 5_000), selector)
+
+  defp press(view, id), do: view |> element(id) |> render_click()
+
+  test "a waiting thing is one line, and its card opens beside the thread", %{conn: conn, at: at} do
+    hold = decision!(at, "The bridge")
+    view = thread!(conn)
+    marker = "#entries #decision-ask-#{hold.ref}"
+
+    wait_for(view, marker <> "[data-status=pending][data-pill='Decide The bridge']", "Your call")
+    assert has_element?(view, marker, "Ship The bridge now?")
+    refute has_element?(view, marker, "**")
+    refute has_element?(view, marker <> "-opt-0")
+    assert has_element?(view, "#workbench-toggle[aria-expanded=false]", "1")
+    assert has_element?(view, "#thread[data-workbench]:not([data-inspector-open])")
+    assert has_element?(view, "#thread-workbench[data-state=closed][inert]")
+
+    card = open_item(view, "#decision-ask-#{hold.ref}")
+    assert has_element?(view, "#{@open}:not([inert]) #{@shown} #{card}-opt-1", "Ship now")
+    assert has_element?(view, "#{card}-chat", "Ask about this")
+    assert has_element?(view, "#thread[data-inspector-open]")
+    # With one item there is nothing to go back to.
+    refute has_element?(view, "#workbench-back")
+
+    press(view, card <> "-opt-1")
+    wait_for(view, marker <> "[data-status=answered]", "You chose Ship now.")
+    assert has_element?(view, "#{@shown} #{card}-answered-undo", "Undo")
+
+    press(view, card <> "-answered-undo")
+    send(view.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: ["holds"]}})
+    wait_for(view, marker <> "[data-status=pending]", "Your call")
+  end
+
+  test "an answered row stays in its place, and the next one is a tap away", %{conn: conn, at: at} do
+    [one, two, three] = for topic <- ~w(One Two Three), do: decision!(at, topic)
+    view = thread!(conn)
+    wait_for(view, "#decision-ask-#{three.ref}")
+
+    press(view, "#workbench-toggle")
+    order = "#workbench-rows > li"
+    assert has_element?(view, "#{order}:nth-child(1)", "One")
+    assert has_element?(view, "#{order}:nth-child(3)", "Three")
+
+    press(view, "#workbench-row-#{two.id}")
+    assert has_element?(view, "#workbench-place", ~r"2 / 3")
+    refute has_element?(view, "#workbench-next")
+    press(view, "#wb-decision-ask-#{two.ref}-opt-0")
+
+    # It does not go on by itself.
+    assert has_element?(view, "#{@shown} #wb-decision-ask-#{two.ref}[data-status=answered]")
+    press(view, "#workbench-next")
+    assert has_element?(view, "#{@shown} #wb-decision-ask-#{three.ref}")
+    # The card left behind is still there, with what was typed in it.
+    assert has_element?(view, ".o-workbench-item[hidden] #wb-decision-ask-#{two.ref}")
+
+    press(view, "#workbench-back")
+    assert has_element?(view, "#{order}:nth-child(2)", "Answered")
+    press(view, "#workbench-reset")
+    assert has_element?(view, "#{order}:nth-child(2)", "Three")
+    refute has_element?(view, "#workbench-earlier-rows")
+    press(view, "#workbench-earlier")
+    assert has_element?(view, "#workbench-earlier-rows", "Two")
+
+    # Closed it keeps the card, and opened again it shows what waits.
+    press(view, "#workbench-row-#{one.id}")
+    render_hook(view, "close_workbench", %{})
+    assert has_element?(view, "#thread-workbench[data-state=closed] #wb-decision-ask-#{one.ref}")
+    press(view, "#workbench-toggle")
+    assert has_element?(view, "#{order}:nth-child(1)", "One")
+    refute has_element?(view, "#{order}:nth-child(3)")
+  end
+
+  test "the pill opens what waits longest, and says when that is nothing", %{conn: conn, at: at} do
+    view = thread!(conn)
+    pill = element(view, "#composer-dock #ask-pill")
+    render_hook(pill, "open_workbench", %{"id" => "oldest"})
+    assert_reply(view, %{open: false})
+    refute has_element?(view, @open)
+
+    first = tool!(at, "rm -rf /a")
+    decision!(at, "Later")
+    render_hook(pill, "open_workbench", %{"id" => "oldest"})
+    assert_reply(view, %{open: true})
+    assert has_element?(view, "#{@open} #{@shown} #wb-hold-#{first.ref}-approve")
+  end
+
+  test "one thing stands beside the thread at a time", %{conn: conn, at: at} do
+    hold = decision!(at, "The bridge")
+    view = thread!(conn)
+    open_item(view, "#decision-ask-#{hold.ref}")
+
+    press(view, "#inspector-toggle")
+    refute has_element?(view, @open)
+    assert has_element?(view, "#thread-inspector")
+
+    press(view, "#workbench-toggle")
+    refute has_element?(view, "#thread-inspector")
+    assert has_element?(view, "#{@open} #{@shown} #wb-decision-ask-#{hold.ref}")
+  end
+
+  test "a link to what waits opens it", %{conn: conn, at: at} do
+    decision!(at, "Another")
+    hold = decision!(at, "The bridge")
+    view = thread!(conn, ~p"/chat/triage-pm?item=#{hold.ref}")
+    wait_for(view, "#{@open} #{@shown} #wb-decision-ask-#{hold.ref}-opt-0")
+  end
+
+  test "an answer from elsewhere shows in the open card", %{conn: conn, at: at} do
+    hold = tool!(at, "rm -rf /a")
+    view = thread!(conn)
+    card = open_item(view, "#hold-#{hold.ref}")
+    {:ok, denied} = Holds.deny(:owner, hold.id, nil)
+    OnticWeb.ThreadLive.Thread.tell_hold({:chat, at.agent.id}, denied)
+    wait_for(view, "#{@shown} #{card}-receipt", "Denied at")
+    assert has_element?(view, "#hold-" <> hold.ref, "Denied")
+  end
+
+  test "a linked thread keeps the row of what was answered on its machine", %{conn: conn} do
+    slug = "0193a0a0-0000-7000-8000-0000000000c3"
+    FleetStub.use_stub!(thread_backoff: [20])
+
+    items =
+      for {n, topic} <- [{31, "Old backups"}, {32, "The bridge"}] do
+        detail = %{
+          "hold" => %{
+            "ref" => "h-#{n}",
+            "kind" => "decision_ask",
+            "payload" => %{"topic" => topic, "question" => "Now?", "options" => ["Yes", "No"]}
+          }
+        }
+
+        %{
+          "id" => "decision-h-#{n}",
+          "kind" => "decision_ask",
+          "group" => "decide",
+          "title" => "Waits",
+          "who" => "Chat",
+          "session_id" => "an-ended-session",
+          "thread" => slug,
+          "detail" => detail,
+          "digest" => Remote.digest(detail)
+        }
+      end
+
+    agent = %{"slug" => slug, "name" => "Restore test", "presence" => "idle", "open" => true}
+    snapshot = Map.merge(FleetStub.snapshot(), %{"waiting" => items, "agents" => [agent]})
+    FleetStub.online!("annex", snapshot, &Plug.Conn.send_resp(&1, 503, ""))
+
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/" <> slug)
+    marker = "#object-peer-annex--decision-ask-h-31"
+    assert has_element?(view, "#remote-holds #{marker}[data-status=pending]", "Old backups")
+    assert has_element?(view, "#thread[data-workbench]")
+    assert has_element?(view, "#workbench-toggle", "2")
+    card = open_item(view, marker)
+    assert has_element?(view, "#{@open} #{@shown} #{card}-opt-0", "Yes")
+
+    Store.update("annex", &put_in(&1.snapshot["waiting"], tl(items)))
+    :ok = Ontic.Attention.broadcast()
+    wait_for(view, "#{@shown} #item-missing", "answered already")
+    press(view, "#workbench-back")
+    assert has_element?(view, "#workbench-rows > li:nth-child(1)", "Settled")
+    assert has_element?(view, "#workbench-rows > li:nth-child(2)", "Your call")
+  end
+end

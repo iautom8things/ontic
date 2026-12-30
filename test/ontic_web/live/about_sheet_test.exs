@@ -44,7 +44,8 @@ defmodule OnticWeb.AboutSheetTest do
   test "a tile opens what the question is about, with its answers under it",
        %{conn: conn, ref: ref, card: card} do
     {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
-    assert eventually(fn -> has_element?(view, card <> "-about-0", "home.png") end, 5_000)
+    card = open_item(view, card)
+    assert has_element?(view, card <> "-about-0", "home.png")
 
     assert has_element?(view, card <> "-question", "Should home.png go in?")
 
