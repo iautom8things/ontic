@@ -4425,7 +4425,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               data-has-newer={is_binary(@remote.newer) && "true"}
               data-rejoining="false"
               data-earlier-turns={@remote.earlier_turns}
-              class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-2 desk:px-6"
+              class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-8 desk:px-6"
             >
               <p
                 :if={!@remote.loaded && !@remote.offline}

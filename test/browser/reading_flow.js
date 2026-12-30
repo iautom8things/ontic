@@ -20,7 +20,7 @@ async page => {
   }
   const atDock = () => page.evaluate(() => {
     const y = document.querySelector("#composer-dock").getBoundingClientRect().top
-    const row = document.elementFromPoint(innerWidth / 2, y - 2)?.closest("[data-line]")
+    const row = [...document.querySelectorAll("[data-line]")].findLast(row => row.getBoundingClientRect().top < y - 2)
     return row && [row.dataset.line, row.getBoundingClientRect().bottom - y]
   })
   const results = []
@@ -48,7 +48,8 @@ async page => {
       await resize(width, 460)
       const end = await page.evaluate(() => document.querySelector("#composer-dock").getBoundingClientRect().top -
         document.querySelector("[data-line='200']").getBoundingClientRect().bottom)
-      check(end >= -1 && end <= 8, "follow gap " + end)
+      // As much room as the fade above the dock is high.
+      check(Math.abs(end - 32) <= 1, "follow gap " + end)
       await shot("follow-390")
       await resize(width, 844)
       await read(600)

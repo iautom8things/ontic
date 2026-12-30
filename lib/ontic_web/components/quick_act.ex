@@ -122,7 +122,9 @@ defmodule OnticWeb.QuickAct do
   The question another agent asked, above the open thread's message field
   (ontic.web.shell.req.question_line): the newest first, one at a time, with
   Answer, which opens the dialog on it, and Later, which puts away every
-  question that waits now on this device.
+  question that waits now on this device. It is a little higher than the row the composer
+  keeps for it and takes the rest from the gaps around it, so the thread stands still as a
+  question comes or goes.
   """
   attr :questions, :list, required: true, doc: "questions/3's"
 
@@ -133,7 +135,7 @@ defmodule OnticWeb.QuickAct do
       id="question-line"
       phx-hook=".QuestionLine"
       role="status"
-      class="pointer-events-auto min-w-0 flex-1 not-has-[[data-question]:not([hidden])]:hidden offline:hidden"
+      class="pointer-events-auto -mt-2 -mb-0.5 min-w-0 flex-1 desk:-mt-0.5 desk:mb-0 not-has-[[data-question]:not([hidden])]:hidden offline:hidden"
     >
       <div
         :for={question <- @questions}

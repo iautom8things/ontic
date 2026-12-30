@@ -13,6 +13,15 @@ async (page, {act}) => {
       tabs.push({width, at, tab})
     }
     for (let n = 0; n < 3; n++) await act("live-reply")
+    // A linked thread that another check has read opens where that one stopped.
+    for (const {tab} of tabs) {
+      const button = tab.locator("#return-live")
+      if (await button.isVisible()) await button.click()
+      await tab.waitForFunction(() => { const main = document.getElementById("main"); return main.scrollHeight - main.clientHeight - main.scrollTop <= 1 })
+      // No row stands under the pointer, and the icons that fade have gone.
+      await tab.mouse.move(0, 0)
+      await tab.waitForTimeout(500)
+    }
     const watch = () => {
       const entries = document.getElementById("entries"), main = document.getElementById("main")
       const old = new Set(entries.children), since = new Map()

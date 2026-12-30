@@ -12319,8 +12319,8 @@ defmodule OnticWeb.ThreadLive do
 
         <div id="thread-cols" class="grid flex-1 grid-cols-1">
           <div id="thread-col" class="flex min-w-0 flex-col">
-            <%!-- The bottom padding sets the newest entry off the dock, whose
-                 own flow holds the ask pill. --%>
+            <%!-- The bottom padding is as high as the fade above the dock, so the last line
+                 of a thread stands clear of it. Home has no fade. --%>
             <div
               id="thread-body"
               phx-hook=".ThreadScroll"
@@ -12341,7 +12341,10 @@ defmodule OnticWeb.ThreadLive do
               }
               data-rejoining={to_string(@rejoining?)}
               data-top={@live_action == :home && "true"}
-              class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-2 desk:px-6"
+              class={[
+                "mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 desk:px-6",
+                if(@live_action == :home, do: "pb-2", else: "pb-8")
+              ]}
             >
               <Home.home
                 :if={@live_action == :home}

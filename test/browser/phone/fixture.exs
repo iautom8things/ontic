@@ -64,6 +64,9 @@ defmodule Ontic.PhoneProbes do
       # At the pace a person sees, where the tests take each piece as it comes.
       "seed-live-code" => fn -> seed_wave21("live-code", %{pace: true}) end,
       "live-reply" => fn -> live_reply!("Check it.") end,
+      "seed-room" => &seed_wave31/0,
+      "ask" => &ask_wave31/0,
+      "answer" => &answer_wave31/0,
       "long-code" => &long_reply!/0,
       "linked-code" => &linked_reply/0,
       "pr-reply" => fn -> live_reply!("PR watch: acme/shop#7 checks passed") end,
@@ -897,6 +900,44 @@ defmodule Ontic.PhoneProbes do
     {:ok, id} = Ontic.Runtime.start_session(Agents.get(agent.id), kind: :chat, limits: limits)
     :persistent_term.put(:live_replies, id)
   end
+
+  # A question of another thread, which stands above the message field of every one, comes
+  # and goes.
+  defp seed_wave31 do
+    seed_wave21("room-at-the-end")
+
+    {:ok, %{agent: desk}} =
+      Agents.create(:owner, %{
+        slug: "stock-desk",
+        name: "Stock desk",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :ask
+      })
+
+    :persistent_term.put(:stock_desk, ToolsHelpers.session!(desk, %{status: :idle}))
+  end
+
+  defp ask_wave31 do
+    session = :persistent_term.get(:stock_desk)
+
+    {:ok, hold} =
+      Ontic.Holds.open_decision_ask(
+        %{agent_id: session.agent_id, session_id: session.id, project_id: nil, turn: 1},
+        %{
+          topic: "Stock count",
+          question: "Count the shelves on Sunday, or leave it for the week after?",
+          options: [%{"label" => "Sunday"}, %{"label" => "Later"}]
+        }
+      )
+
+    :persistent_term.put(:wave31, hold.id)
+  end
+
+  defp answer_wave31,
+    do: {:ok, _} = Ontic.Holds.answer_decision(:persistent_term.get(:wave31), "Sunday")
 
   # A turn that Ontic starts with `text`: a call, then a reply that comes in pieces.
   defp live_reply!(text) do

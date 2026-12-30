@@ -47,6 +47,7 @@ async function run(browser) {
       if (name === "wave18_item_link.js") await act("seed-item-links")
       if (name === "wave21_live_replies.js") await act("seed-live-replies")
       if (name === "wave30_live_reply.js") await act("seed-live-code")
+      if (name === "wave31_room_at_the_end.js") await act("seed-room")
       if (name === "wave23_artifact_versions.js") await act("seed-artifact-versions")
       if (name === last) await act("seed-projects")
       if (name === "wave26_turn_index.js") await act("seed-turns")
