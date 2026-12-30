@@ -37,6 +37,20 @@ defmodule Ontic.Runtime.SessionTest do
     assert eventually(fn -> :sys.get_state(pid).core.turn_seq == 1 end)
   end
 
+  @tag spec: "ontic.platform.host_telemetry"
+  test "a live session's harness is known by its process, and gone with it", %{seeded: _s} do
+    id = launch!("bw-harness1")
+    pid = Runtime.whereis(id)
+    assert {id, Runtime.info(id).os_pid} in Runtime.harness_processes()
+    assert Ontic.Runtime.Session.running_step(id, 1_000) == nil
+
+    mon = Process.monitor(pid)
+    :ok = Runtime.send_system(id, "!exit 1", "test")
+    assert_receive {:DOWN, ^mon, :process, ^pid, _}, 5_000
+    assert eventually(fn -> not List.keymember?(Runtime.harness_processes(), id, 0) end)
+    assert Ontic.Runtime.Session.running_step(id, 1_000) == nil
+  end
+
   @tag spec: "ontic.runtime.session.req.session_records"
   @tag :capture_log
   test "crash stderr tail is persisted secret-screened on sessions.stderr_tail and exposed in Runtime.info",

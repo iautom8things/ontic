@@ -551,6 +551,14 @@ defmodule Ontic.Runtime do
     |> Enum.find(&Process.alive?/1)
   end
 
+  @doc "The harness of each live session: its session's id and its process id in the system."
+  @spec harness_processes() :: [{String.t(), pos_integer()}]
+  def harness_processes do
+    Registry.select(@registry, [
+      {{{:harness_process, :"$1"}, :_, :"$2"}, [{:is_integer, :"$2"}], [{{:"$1", :"$2"}}]}
+    ])
+  end
+
   @doc "The session ids and mcpd launch nonces for live, signed launches."
   @spec active_mcpd_sessions() :: [{String.t(), String.t()}]
   def active_mcpd_sessions do

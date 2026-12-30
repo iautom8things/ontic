@@ -51,7 +51,6 @@ defmodule OnticWeb.InstancesLive do
   alias Ontic.Instances.Harnesses
   alias Ontic.Mcp.Servers
   alias Ontic.Mcpd.Poller
-  alias Ontic.Ops.Capacity
   alias Ontic.Ops.Capacity.Weight
   alias Ontic.Tools.Status
   alias OnticWeb.UpdateComponents
@@ -96,7 +95,6 @@ defmodule OnticWeb.InstancesLive do
         local_workers: 0,
         local_flows: 0,
         peers: [],
-        capacity: %{},
         weight: nil,
         outbox: [],
         remote_watches: [],
@@ -195,7 +193,6 @@ defmodule OnticWeb.InstancesLive do
       local_workers: local_workers,
       local_flows: local_flows,
       peers: peers(),
-      capacity: Capacity.current(),
       weight: Weight.saved(),
       host: HostCatalog.snapshot(),
       mcpd: Poller.status()
@@ -820,7 +817,7 @@ defmodule OnticWeb.InstancesLive do
     do: {:noreply, assign(socket, :peers, peers())}
 
   def handle_info({:fleet_changed, _name, _kind}, socket) do
-    socket = assign(socket, peers: peers(), capacity: Capacity.current())
+    socket = assign(socket, :peers, peers())
 
     {:noreply,
      if(socket.assigns.tab == "machines", do: reload_fleet_queues(socket), else: socket)}
@@ -1027,7 +1024,6 @@ defmodule OnticWeb.InstancesLive do
           host={@host}
           mcpd={@mcpd}
           peers={@peers}
-          capacity={@capacity}
           weight={@weight}
           outbox={@outbox}
           remote_watches={@remote_watches}

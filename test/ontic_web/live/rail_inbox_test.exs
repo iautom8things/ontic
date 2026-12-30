@@ -1120,7 +1120,8 @@ defmodule OnticWeb.RailInboxTest do
           do: assert(text =~ words)
 
       refute text =~ "15 minutes"
-      refute text =~ "CPU"
+      # The load is no share of the CPU, which has a meter of its own.
+      refute text =~ "%"
       assert text =~ "1 working · 0 waiting · 0 stuck"
 
       annex = doc |> LazyHTML.query("#m-sheet-annex") |> LazyHTML.text()

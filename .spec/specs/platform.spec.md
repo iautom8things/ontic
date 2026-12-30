@@ -117,6 +117,9 @@ surface:
   - lib/ontic/ops/capacity/readings.ex
   - lib/ontic/ops/capacity/speed.ex
   - lib/ontic/ops/capacity/weight.ex
+  - lib/ontic/ops/host_telemetry.ex
+  - lib/ontic/ops/host_telemetry/readings.ex
+  - lib/ontic/ops/host_telemetry/working.ex
   - lib/ontic/host_catalog.ex
   - lib/ontic/host_catalog/skills.ex
   - lib/ontic/host_catalog/mcp.ex
@@ -1360,14 +1363,34 @@ decisions:
     unknown, and so does a value that makes no sense or a speed from another
     version of the test. Ontic.Fleet.Scheduler ranks machines by these values
     (ontic.workers.scheduler), and ontic.platform.host_load stays as it is.
+- id: ontic.platform.host_telemetry
+  priority: must
+  stability: evolving
+  statement: >-
+    Ontic.Ops.HostTelemetry reads how full this machine is for the owner to
+    look at: the busy share of all cores, memory with its parts, swap, the disk
+    worktrees land on, and which agents work here with the CPU and memory of
+    their processes. It reads on demand: every 5 seconds while a page shows it,
+    every 15 seconds without the processes while a machine is linked and nobody
+    looks, else nothing, and never by itself in the test environment. A viewer
+    counts until it says it is gone, its page ends or it is silent for 75
+    seconds. A linked machine that asks counts for 12 seconds, and a page that
+    shows a linked machine has that one asked every 5 seconds.
+    host_telemetry_changed goes out on its own topic only when a figure on the
+    page would change, so the load's topic and the scheduler's readings
+    (ontic.platform.machine_capacity) stay as they are. Linux answers from
+    /proc and /sys with no command but df, macOS from sysctl, vm_stat and ps
+    under a one second deadline. Unknown is nil and stands alone. An agent's
+    processes are its harness (Ontic.Runtime.harness_processes/0), all below it
+    and its process group, and only one in a turn or with work of its own
+    running counts as working. A snapshot carries the figures under telemetry,
+    never an agent, and capabilities.telemetry says that the machine reads them.
 - id: ontic.platform.machine_weight
   priority: must
   stability: evolving
   statement: >-
     While a machine is linked, this machine's card on /instances has a Weight
-    row with Automatic, Light, Standard and Beefy, and under it what
-    Ontic.Ops.Capacity measured here: cores, fast and slow ones where they
-    differ, memory and the free disk, or Not measured yet. With no linked
+    row with Automatic, Light, Standard and Beefy. With no linked
     machine the row is not there. A tap saves at once.
     Ontic.Ops.Capacity.Weight keeps the word in machine_weight in the config
     directory, and Automatic takes the file away. A weight takes the place of
@@ -2071,6 +2094,7 @@ decisions:
     - ontic.platform.file_server_watchdog
     - ontic.platform.host_load
     - ontic.platform.machine_capacity
+    - ontic.platform.host_telemetry
     - ontic.platform.machine_weight
     - ontic.platform.compatibility_fixtures
     - ontic.platform.versioned_settings

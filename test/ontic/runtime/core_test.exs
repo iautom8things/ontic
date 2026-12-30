@@ -1163,6 +1163,8 @@ defmodule Ontic.Runtime.Session.CoreTest do
                  do: info.call
                )
 
+      assert Core.running_step(s) == nil
+
       detail = Core.call_detail(s, "c-1")
       assert detail.input["command"] == "kubectl -n ns logs deploy/poller"
       assert byte_size(detail.output) == 64 * 1024
@@ -1192,6 +1194,7 @@ defmodule Ontic.Runtime.Session.CoreTest do
       assert Core.call_detail(s, "c-1") == nil
       assert Core.call_detail(s, "c-2").input == %{"file_path" => "/a/2.ex"}
       assert Core.call_detail(s, "c-51").status == :running
+      assert %{name: "Read", input: %{"file_path" => _}} = Core.running_step(s)
       assert Core.running_call(s, "Read", &(&1["file_path"] == "/a/7.ex")) == "c-7"
       assert Core.running_call(s, "outbox.draft", fn _ -> true end) == nil
     end

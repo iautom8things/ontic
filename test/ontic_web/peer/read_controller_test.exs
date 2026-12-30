@@ -693,7 +693,9 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     same = read("/peer/v1/snapshot", etag)
     assert {same.status, same.resp_body} == {304, ""}
     [now] = get_resp_header(same, "x-ontic-now")
-    assert %{"at" => _, "host_load" => %{"cores" => _}, "capacity" => _} = Jason.decode!(now)
+
+    assert %{"at" => _, "host_load" => %{"cores" => _}, "capacity" => _, "telemetry" => _} =
+             Jason.decode!(now)
 
     {:ok, _} =
       Ontic.Projects.create(:owner, %{
@@ -775,6 +777,15 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     send(pid, {:host_load_changed, HostLoad.snapshot({12.5, 1.0, 1.0}, 10)})
     send(pid, :peer_load)
     assert_receive {:fleet_stream, 1, "event: load\ndata: " <> _}
+
+    # How full this machine is goes along with the load, and a linked one's stays here.
+    send(pid, {:host_telemetry_changed, "attic", Ontic.Ops.HostTelemetry.unknown()})
+    send(pid, :peer_load)
+    send(pid, {:host_telemetry_changed, :here, Ontic.Ops.HostTelemetry.unknown()})
+    send(pid, :peer_load)
+    assert_receive {:fleet_stream, 1, "event: load\ndata: " <> data}
+    assert %{"telemetry" => nil} = Jason.decode!(data)
+    refute_received {:fleet_stream, 1, "event: load" <> _}
 
     # A worker's step and a checked pull request ask for one read, and later.
     send(pid, {:pr_watch_polled, "me", DateTime.utc_now()})

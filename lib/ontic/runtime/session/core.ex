@@ -431,6 +431,22 @@ defmodule Ontic.Runtime.Session.Core do
   @spec call_detail(t(), String.t()) :: map() | nil
   def call_detail(%__MODULE__{calls: calls}, call_id), do: Map.get(calls, call_id)
 
+  @doc "The oldest call that still runs, `%{name, input}`, or nil."
+  @spec running_step(t()) :: %{name: String.t(), input: term()} | nil
+  def running_step(%__MODULE__{} = s) do
+    s.call_order
+    |> Enum.reverse()
+    |> Enum.find_value(fn id ->
+      case s.calls[id] do
+        %{status: :running, name: name} = call when is_binary(name) ->
+          %{name: name, input: call[:input]}
+
+        _over ->
+          nil
+      end
+    end)
+  end
+
   @doc "The running turn's stamped events, in seq order."
   @spec ring(t()) :: [Event.stamped()]
   def ring(%__MODULE__{ring: ring}), do: Enum.reverse(ring)
