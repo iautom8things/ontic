@@ -967,6 +967,24 @@ const checks = [
     const words = (await chip.innerText()).trim()
     must(words === "Import plan: daily before the bank opens", "The chip reads " + words)
   }},
+  {name: "a linked thread in a hidden window keeps its reply unread", async run({page, other, open}) {
+    const unread = async () => (await other({unread: "Garden lead"})).unread
+    const window = hidden => page.evaluate(hidden => {
+      Object.defineProperty(document, "hidden", {configurable: true, get: () => hidden})
+      document.dispatchEvent(new Event("visibilitychange"))
+    }, hidden)
+    await open("Garden lead", {bare: true})
+    await until(async () => !await unread(), "The open thread stays unread")
+    await window(true)
+    const had = await page.getByText("Done. The lock wait").count()
+    await other({say: "Garden lead", text: "Are the beds ready?"})
+    await until(async () => await page.getByText("Done. The lock wait").count() > had, "No reply came", 20000)
+    await until(unread, "The hidden window read the reply")
+    await wait(1500)
+    must(await unread(), "The hidden window read the reply after a while")
+    await window(false)
+    await until(async () => !await unread(), "The window in view does not read the reply")
+  }},
   {name: "a linked thread's tabs answer here, and its words go to a linked lead", async run({page, open}) {
     await open("Pump installed")
     const pane = page.locator("#thread-inspector")

@@ -2358,9 +2358,6 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp unsay(socket, mid),
     do: Phoenix.LiveView.stream_delete_by_dom_id(socket, :entries, "entry-you-" <> mid)
 
-  # Since when a turn runs that a status names: the one this page follows, or one that
-  # begins now. Only the page says when a turn began that ran before it was opened, and an
-  # older release does not say it, so its clock stays away.
   # The page or a turn's end is on the page. The owner saw it if the window is in view, else
   # once it is (ontic.web.threads.req.seen_while_visible). An older Ontic sends no time and
   # counts the open stream as their visit.
@@ -2375,6 +2372,9 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp seen(socket), do: socket
 
+  # Since when a turn runs that a status names: the one this page follows, or one that
+  # begins now. Only the page says when a turn began that ran before it was opened, and an
+  # older release does not say it, so its clock stays away.
   defp begun(%{assigns: %{remote: %{status: status, turn_at: at}}})
        when status in [:running, :waiting],
        do: at

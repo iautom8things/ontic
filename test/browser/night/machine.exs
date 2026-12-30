@@ -456,6 +456,14 @@ defmodule Ontic.Night.Seed do
     %{}
   end
 
+  # Whether the last turn ended after the owner last saw the thread.
+  def run(%{"unread" => title}) do
+    id = asker(title).session_id
+    ended = Repo.one(from t in Turn, where: t.session_id == ^id, select: max(t.ended_at))
+    seen = Repo.get!(Session, id).last_visit_at
+    %{unread: ended != nil and (seen == nil or DateTime.before?(seen, ended))}
+  end
+
   def run(%{"sessions" => true}), do: %{sessions: Repo.aggregate(Session, :count)}
 
   defp asker(title) do
