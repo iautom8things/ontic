@@ -23,7 +23,7 @@ defmodule OnticWeb.ObjectComponents do
   """
   use OnticWeb, :html
 
-  import OnticWeb.Components.CardChat, only: [card_chat: 1]
+  import OnticWeb.Components.CardChat, only: [ask_buttons: 1, card_chat: 1]
   import OnticWeb.Components.HoldWords, only: [agent_words: 1, exact_words: 1]
   import OnticWeb.Components.OwnWords, only: [own_words: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
@@ -2926,7 +2926,15 @@ defmodule OnticWeb.ObjectComponents do
           class="o-signoff-rest grid min-w-0 gap-3"
         >
           <.remote_note id={@id <> "-note"} note={@note} />
-          <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
+          <.own_words
+            id={@id}
+            hold={@hold}
+            remote={@remote}
+            thread={@thread}
+            note_only?
+            placeholder={ask_words(@chat)}
+          />
+          <.ask_buttons :if={@chat} id={@id} chat={@chat} />
           <div
             id={@id <> "-left-words"}
             data-with-words
@@ -3010,6 +3018,10 @@ defmodule OnticWeb.ObjectComponents do
     </section>
     """
   end
+
+  defp ask_words(%{draft: %{changes?: true}}), do: "Ask about this, or say what to change"
+  defp ask_words(%{}), do: "Ask about this, or add a note"
+  defp ask_words(nil), do: nil
 
   # Where Approve goes. A draft whose text changed waits for its card in mcpd, off the page's
   # process, on the machine that has it.

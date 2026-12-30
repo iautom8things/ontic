@@ -319,6 +319,8 @@ defmodule OnticWeb.Peer.ReadController do
         "approval_notes" => true,
         # The owner can ask about a card that waits here (ontic.attention.card_asks).
         "card_asks" => true,
+        # An answer there can change the text of a draft (ontic.attention.draft_asks).
+        "draft_asks" => true,
         # Whether a chief of staff works here, so the owner can use it in place of the one there.
         "chief_here" => Ontic.Agents.Rest.here?(),
         "thread_tree" => true,

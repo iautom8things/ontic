@@ -38,6 +38,14 @@ defmodule OnticWeb.Components.DraftText do
   @spec shows?(Hold.t(), boolean() | nil) :: boolean()
   def shows?(%Hold{} = hold, edits?), do: hold.revision > 0 or edits?(hold, edits?)
 
+  @doc "What a field of a draft is called on its card."
+  @spec label(String.t()) :: String.t()
+  def label(field), do: @labels[field] || field
+
+  @doc "Said when the draft changed since they read it."
+  @spec changed() :: String.t()
+  def changed, do: "The draft changed meanwhile. Read it above before you go on."
+
   defp edits?(hold, nil), do: Draft.edits?(hold)
   defp edits?(hold, there?), do: there? and Draft.texts(hold) != %{}
 
@@ -122,9 +130,10 @@ defmodule OnticWeb.Components.DraftText do
     end)
   end
 
-  defp change(nil, ref, actor, base, texts), do: Draft.revise(ref, actor, base, texts)
+  @doc "Saves new text over version `base`, here or on the linked machine and row `there`."
+  def change(nil, ref, actor, base, texts), do: Draft.revise(ref, actor, base, texts)
 
-  defp change({instance, row}, _ref, _actor, base, texts),
+  def change({instance, row}, _ref, _actor, base, texts),
     do: Remote.revise_draft(instance, row, base, texts)
 
   @impl Phoenix.LiveComponent
@@ -144,7 +153,7 @@ defmodule OnticWeb.Components.DraftText do
     {:noreply,
      socket
      |> assign(busy: nil, editing: socket.assigns.editing && hold.revision)
-     |> assign(problem: "The draft changed meanwhile. Read it above before you go on.")
+     |> assign(problem: changed())
      |> put_hold(hold, versions)}
   end
 
@@ -160,12 +169,13 @@ defmodule OnticWeb.Components.DraftText do
 
   def handle_async(:versions, _failed, socket), do: {:noreply, socket}
 
-  defp why(reason, nil), do: Home.message(reason)
+  @doc "Why `change/5` saved nothing, in words."
+  def why(reason, nil), do: Home.message(reason)
 
-  defp why(reason, _there) when reason in [:gone, :not_found],
+  def why(reason, _there) when reason in [:gone, :not_found],
     do: "This draft no longer waits there. Your edit was not saved."
 
-  defp why(reason, {instance, _row}), do: Home.remote_refusal(reason, "revise", instance)
+  def why(reason, {instance, _row}), do: Home.remote_refusal(reason, "revise", instance)
 
   @impl Phoenix.LiveComponent
   def render(assigns) do

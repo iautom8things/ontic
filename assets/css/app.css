@@ -2967,6 +2967,16 @@ a:has(> .md-url-icon):focus-visible::before {
   display: none;
 }
 
+/* The words of a draft's one field are on the way as a question, or an answer is awaited
+   (ontic.attention.draft_asks). The hook of the questions takes no tap meanwhile. */
+[data-card-chat][data-busy] ~ [data-card-foot] button {
+  opacity: 0.5;
+  pointer-events: none;
+}
+[data-card-chat][data-thinking] ~ [data-card-foot] [data-ask] {
+  display: none;
+}
+
 /* While they edit a draft its text is not on the card, so nothing there sends or denies it. */
 .o-signoff:has(.o-draft-editing) .o-signoff-rest {
   display: none;

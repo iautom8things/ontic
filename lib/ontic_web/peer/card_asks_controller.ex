@@ -93,7 +93,7 @@ defmodule OnticWeb.Peer.CardAsksController do
 
   defp json_of(ask) do
     ask
-    |> Map.take(~w(id n question reply reads status error harness model revision)a)
+    |> Map.take(~w(id n question reply reads status error harness model changes revision)a)
     |> Map.put(:at, DateTime.to_iso8601(ask.inserted_at))
   end
 
