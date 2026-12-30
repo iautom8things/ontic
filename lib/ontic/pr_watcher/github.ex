@@ -84,7 +84,10 @@ defmodule Ontic.PrWatcher.GitHub do
                   totalCount
                   pageInfo { hasNextPage }
                   nodes {
-                    ... on CheckRun { name status conclusion detailsUrl isRequired(pullRequestNumber: $n) }
+                    ... on CheckRun {
+                      name status conclusion detailsUrl isRequired(pullRequestNumber: $n)
+                      checkSuite { workflowRun { databaseId event workflow { databaseId } } }
+                    }
                     ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $n) }
                   }
                 }
@@ -327,6 +330,7 @@ defmodule Ontic.PrWatcher.GitHub do
                 state: st,
                 required: required?,
                 advisory: advisory?,
+                optional: not required? and not advisory?(node),
                 url: safe_url(node["detailsUrl"] || node["targetUrl"])
               }
             ]
@@ -383,6 +387,9 @@ defmodule Ontic.PrWatcher.GitHub do
       "required_pending" => Enum.count(primary_list, &(&1.state == :pending)),
       "advisory_total" => length(advisory_list),
       "advisory_failed" => Enum.count(advisory_list, &(&1.state == :failure)),
+      # What a pass waits for and tells. A check of `@advisory_check` never counts.
+      "optional_running" => Enum.count(classified, &(&1.optional and &1.state == :pending)),
+      "optional_failed" => Enum.count(classified, &(&1.optional and &1.state == :failure)),
       "checks_total" => checks_total,
       "checks_shown" => length(sorted_checks),
       "checks_truncated" => upstream_truncated?,
@@ -420,10 +427,48 @@ defmodule Ontic.PrWatcher.GitHub do
       get_in(ctx, ["pageInfo", "hasNextPage"]) == true or
         (is_integer(total_count) and total_count > length(raw_nodes))
 
-    {raw_nodes, truncated?, total_count}
+    nodes = newest_runs(raw_nodes)
+    superseded = length(raw_nodes) - length(nodes)
+    {nodes, truncated?, is_integer(total_count) && total_count - superseded}
   end
 
   defp rollup_context_info(_other), do: {[], false, nil}
+
+  # A commit keeps the checks of each run of a workflow. Of one workflow, event and check name
+  # only the newest run counts. A cancelled check counts for nothing once that workflow and event
+  # has a newer run, whose own check of that name may not exist yet. A check without a workflow
+  # run, such as a status or another app's, stands for itself.
+  defp newest_runs(nodes) do
+    keyed = Enum.map(nodes, &{&1, workflow_run(&1)})
+
+    newest =
+      for {node, {workflow, run}} <- keyed,
+          key <- [workflow, {workflow, node["name"]}],
+          reduce: %{} do
+        newest -> Map.update(newest, key, run, &max(&1, run))
+      end
+
+    for {node, run} <- keyed, newest_run?(node, run, newest), do: node
+  end
+
+  defp newest_run?(_node, nil, _newest), do: true
+
+  defp newest_run?(%{"conclusion" => "CANCELLED"}, {workflow, run}, newest),
+    do: run == newest[workflow]
+
+  defp newest_run?(node, {workflow, run}, newest), do: run == newest[{workflow, node["name"]}]
+
+  # GitHub's run ids grow.
+  defp workflow_run(node) do
+    case get_in(node, ["checkSuite", "workflowRun"]) do
+      %{"databaseId" => run, "workflow" => %{"databaseId" => workflow}} = found
+      when is_integer(run) and is_integer(workflow) ->
+        {{workflow, found["event"]}, run}
+
+      _none ->
+        nil
+    end
+  end
 
   defp review_thread_info(%{} = rt) do
     nodes =
