@@ -1519,6 +1519,133 @@ const checks = [
     const left = await page.evaluate(() => way_.reduce((all, one) => all + one, 0))
     must(Math.abs(left) <= 2, "After the dock came and went the text stands " + left + " px off")
   }},
+  {name: "answering a decision moves nothing they look at", async run({page, go, open, ask, other, composer, fromEnd}) {
+    // Where the watched part stands at each paint. An IntersectionObserver measures after the
+    // observers that correct the place.
+    const watch = locator => locator.evaluate(el => {
+      window.stood_ = []
+      const turn = window.turn_ = {}
+      const look = () => {
+        if (window.turn_ !== turn) return
+        const observer = new IntersectionObserver(([seen]) => {
+          observer.disconnect()
+          if (window.turn_ === turn) stood_.push(seen.boundingClientRect.top)
+        })
+        observer.observe(el)
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    const still = async what => {
+      const {most, frames} = await page.evaluate(() => ({
+        frames: stood_.length,
+        most: stood_.reduce((most, top) => Math.abs(top - stood_[0]) > Math.abs(most) ? top - stood_[0] : most, 0)
+      }))
+      must(frames > 10, what + ": only " + frames + " paints seen")
+      moves.push(Math.round(most * 10) / 10)
+      if (Math.abs(most) > 1) wrong.push(what + " by " + Math.round(most) + " px")
+    }
+    const moves = [], wrong = []
+    const pill = page.locator("#thread-return")
+    for (const [title, machine, sizes] of [
+      ["Checkout on narrow screens", ask, [[1728, 1000], [1440, 900], [1248, 800], [390, 844]]],
+      ["Restore test of the backup", other, [[1440, 900], [390, 844]]]
+    ]) {
+      let place
+      for (const [width, height] of sizes) {
+        const at = title + " at " + width + ": "
+        await page.setViewportSize({width, height})
+        await machine({say: title, text: "Which boxes are left at " + width + "? " + "Look on every shelf of the store. ".repeat(12)})
+        await wait(1500)
+        const topics = ["Crane", "Harbour", "Lighthouse"].map(name => name + " " + width)
+        for (const topic of topics) {
+          await machine({ask: title, topic, question: "Who looks after it from May? The old plan ends then.",
+            impact: "Without an answer it stands still for a week, and the ships wait outside."})
+        }
+        if (place) await go(place)
+        else await open(title, {bare: true})
+        place = new URL(page.url()).pathname
+        const card = n => page.locator("#thread-body [data-pill='Decide " + topics[n] + "']")
+        await card(2).waitFor({timeout: 20000})
+        await page.locator("#return-live").evaluate(el => el.click())
+        await wait(900)
+        const answer = async n => {
+          const choice = card(n).getByRole("button", {name: "One day", exact: true})
+          // Where the header or the composer covers it they scroll to it first.
+          await page.mouse.move(width / 2, height / 2)
+          for (let k = 0; k < 40 && !await choice.evaluate(el => {
+            const {x, y, width, height} = el.getBoundingClientRect()
+            return el.contains(document.elementFromPoint(x + width / 2, y + 2)) && el.contains(document.elementFromPoint(x + width / 2, y + height - 2))
+          }); k++) {
+            const low = await choice.evaluate(el => el.getBoundingClientRect().bottom > document.querySelector("#composer-dock").getBoundingClientRect().top)
+            await page.mouse.wheel(0, low ? 40 : -40)
+            await wait(60)
+          }
+          await wait(500)
+          // Where the next question is out of view, the words over this one stay.
+          const next = n < 2 && await card(n + 1).evaluate(el => el.getBoundingClientRect().top < document.querySelector("#composer-dock").getBoundingClientRect().top)
+          const rows = page.locator("#entries > *")
+          const over = await rows.evaluateAll((rows, y) => rows.findLastIndex(row => row.getBoundingClientRect().top < y), (await card(n).boundingBox()).y - 1)
+          await watch(next ? card(n + 1) : over < 0 ? card(n) : rows.nth(over))
+          await wait(200)
+          const box = await choice.boundingBox()
+          await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+          await until(async () => !await choice.count(), at + "the tap on " + topics[n] + " answered nothing")
+        }
+        await answer(0)
+        // Undo goes after two seconds here, and the receipt takes its place.
+        await wait(3500)
+        await still(at + "after the first answer the text moved")
+        await machine({say: title, text: "Go on with the crane. " + "Say what you do at each step. ".repeat(20)})
+        // A linked thread keeps its questions under the messages, so there the text comes in view.
+        await until(() => pill.evaluate(el => !el.inert || document.querySelector("#thread-end").getBoundingClientRect().top <=
+          document.querySelector("#composer-dock").getBoundingClientRect().top + 8), at + "nothing says that something new came", 5000).catch(e => wrong.push(e.message))
+        await wait(2500)
+        await still(at + "as the agent wrote the text moved")
+        await composer.fill("One\nTwo\nThree\nFour\nFive")
+        await wait(500)
+        await composer.fill("")
+        await wait(500)
+        await still(at + "as the composer grew the text moved")
+        await answer(1)
+        await wait(3500)
+        await still(at + "after the second answer the text moved")
+        await answer(2)
+        await wait(3500)
+        await still(at + "after the last answer the text moved")
+        await page.locator("#return-live").evaluate(el => el.click())
+        await until(async () => await fromEnd() <= 1, at + "Jump to latest does not reach the end")
+        await machine({say: title, text: "And the lighthouse? " + "Say what you do at each step. ".repeat(20)})
+        await wait(2500)
+        // It may still glide there.
+        await until(async () => await fromEnd() <= 1, at + "it does not follow after Jump to latest", 5000).catch(e => wrong.push(e.message))
+      }
+    }
+    must(!wrong.length, wrong.join("; "))
+    return "at most " + Math.max(...moves.map(Math.abs)) + " px"
+  }},
+  {name: "a panel beside the thread leaves the paragraph they read", async run({page, open}) {
+    await open("Read the harbour logs")
+    await wait(1200)
+    await page.mouse.move(900, 450)
+    for (let n = 0; n < 5; n++) { await page.mouse.wheel(0, -300); await wait(80) }
+    await wait(600)
+    const off = await page.evaluate(async () => {
+      const edge = document.querySelector("#thread-top").getBoundingClientRect().bottom, thread = document.querySelector("#thread")
+      const part = [8, 24, 40].map(y => document.elementFromPoint(900, edge + y).closest("p, li, pre")).find(Boolean)
+      const top = () => part.getBoundingClientRect().top, start = top(), off = []
+      const say = on => window.dispatchEvent(new CustomEvent("ontic:interaction", {detail: {reason: "workbench", on}}))
+      for (const width of ["420px", "0px"]) {
+        say(true)
+        thread.style.marginInlineEnd = width
+        await new Promise(done => setTimeout(done, 700))
+        say(false)
+        off.push(Math.round(top() - start))
+      }
+      return off
+    })
+    must(off.every(px => Math.abs(px) <= 1), "The paragraph moved by " + off.join(" and ") + " px")
+  }},
   {name: "going up reads on to the start of the thread", async run({page, open}) {
     // So high that the first page of the linked thread does not fill it, and nothing scrolls.
     await page.setViewportSize({width: 1440, height: 3000})
