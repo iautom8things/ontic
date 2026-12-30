@@ -116,8 +116,8 @@ defmodule OnticWeb.ThreadLive.LinkedPartTest do
     render_async(view)
   end
 
-  defp newer!(view) do
-    view |> element("#show-newer") |> render_click()
+  defp newer!(view, button \\ "#show-newer") do
+    view |> element(button) |> render_click()
     assert_receive {:read, %{"after" => _}}
     render_async(view)
   end
@@ -336,11 +336,11 @@ defmodule OnticWeb.ThreadLive.LinkedPartTest do
 
     far!(view)
     newer!(view)
-    assert has_element?(view, "#toast-error")
+    assert has_element?(view, "#newer-failure", "Could not load newer messages")
     assert turns(view) == Enum.to_list(7..12)
 
     Agent.update(down?, fn _ -> false end)
-    newer!(view)
+    newer!(view, "#retry-newer")
     assert turns(view) == Enum.to_list(7..30)
   end
 end

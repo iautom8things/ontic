@@ -806,7 +806,7 @@ else
 
   {before, later} = Enum.split(stock, 4)
 
-  for title <- ["Count the winter stock", "Count the summer stock"] do
+  for title <- ["Count the winter stock", "Count the summer stock", "Count the spring stock"] do
     counts = Seed.past!(payments, title, 5, before, root)
     Seed.past!(payments, title, 4, [], root, into: counts)
     Seed.past!(payments, title, 3, later, root, into: counts)
