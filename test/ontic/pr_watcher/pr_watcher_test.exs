@@ -239,6 +239,26 @@ defmodule Ontic.PrWatcherTest do
   end
 
   @tag spec: "ontic.workers.pr_watch"
+  @tag spec: "ontic.workers.scenario.merged_on_github"
+  test "a merge by somebody else reaches the worker's row in a repo with many branches" do
+    session = worker!("bw-busy-repo")
+    config = Path.join(Workers.get("bw-busy-repo").repo, ".git/config")
+
+    branches =
+      for n <- 1..1_000,
+          do: ~s([branch "fix/a-branch-#{n}"]\n\tremote = origin\n\tmerge = refs/heads/main\n)
+
+    File.write!(config, branches, [:append])
+    opened!("bw-busy-repo")
+
+    github!(pr("SUCCESS", state: "MERGED"))
+    assert PrWatchPoll.run(@account, DateTime.utc_now()) == %{checked: 1, woke: 0}
+
+    assert %{stage: :merged, merged_at: %DateTime{}} = Workers.get("bw-busy-repo")
+    assert Inbox.waiting(session.id) == []
+  end
+
+  @tag spec: "ontic.workers.pr_watch"
   test "GitHub's not found pauses a watch, an SSO refusal errors it, and a 500 leaves it active" do
     worker!("bw-9k1")
     watch = opened!("bw-9k1")
