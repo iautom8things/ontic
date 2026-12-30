@@ -27,6 +27,44 @@ defmodule Ontic.PrWatcher.OpenedTest do
 
   defp watches, do: Repo.all(from w in Watch, order_by: w.inserted_at)
 
+  # Notes `call` and gives the log, once the tasks beside the session ended.
+  defp noted(session, call) do
+    capture_log(fn ->
+      before = Task.Supervisor.children(Ontic.Ops.Health.Tasks)
+      assert :ok = Opened.note(session, call)
+
+      for task <- Task.Supervisor.children(Ontic.Ops.Health.Tasks) -- before do
+        ref = Process.monitor(task)
+        assert_receive {:DOWN, ^ref, :process, ^task, _reason}, 5_000
+      end
+    end)
+  end
+
+  # GitHub answers with these open pull requests, or not at all.
+  defp github!(answer) do
+    test = self()
+
+    Req.Test.stub(Ontic.Req, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:graphql, Jason.decode!(body)["variables"]})
+
+      if answer == :down do
+        Plug.Conn.send_resp(conn, 502, "")
+      else
+        nodes = for number <- answer, do: %{number: number}
+        Req.Test.json(conn, %{data: %{repository: %{pullRequests: %{nodes: nodes}}}})
+      end
+    end)
+  end
+
+  defp checkout!(branch) do
+    dir = Ontic.TestTmp.dir!("opened")
+    {_, 0} = System.cmd("git", ["init", "-q", "-b", branch, dir])
+    origin = "git@github.com:Northwind/work.git"
+    {_, 0} = System.cmd("git", ["-C", dir, "remote", "add", "origin", origin])
+    dir
+  end
+
   # The one watch, once the task beside the session has made it.
   defp watched! do
     assert eventually(fn -> watches() != [] end)
@@ -174,18 +212,90 @@ defmodule Ontic.PrWatcher.OpenedTest do
     session = session!(s.pm, %{thread_id: thread!(s.triage).id})
 
     log =
-      capture_log(fn ->
-        before = Task.Supervisor.children(Ontic.Ops.Health.Tasks)
-        assert :ok = Opened.note(session, call())
+      noted(session, call())
 
-        for task <- Task.Supervisor.children(Ontic.Ops.Health.Tasks) -- before do
-          ref = Process.monitor(task)
-          assert_receive {:DOWN, ^ref, :process, ^task, _reason}, 5_000
-        end
-      end)
-
-    assert log =~ "no PR watch for #{@slug}#43: No GitHub account is set"
+    assert log =~ "#{@slug}#43: No GitHub account is set"
     assert watches() == []
+  end
+
+  @hint "  - See `gh event listen --help` for other event types."
+
+  @tag spec: "ontic.workers.pr_watch_opened"
+  test "an output that lost the address: GitHub names the branch's open pull request, once", %{
+    seeded: s
+  } do
+    github!([43])
+    session = session!(s.pm, %{thread_id: thread!(s.triage).id})
+    folder = checkout!("feat/shelves")
+
+    noted(session, call(@hint, "cd #{folder} && gh pr create --fill 2>&1 | tail -1"))
+    assert [%{repo_slug: @slug, pr_number: 43, target_kind: :thread} = watch] = watches()
+    assert watch.target_ref == session.thread_id
+    assert_received {:graphql, %{"owner" => "northwind", "name" => "work"} = asked}
+    assert asked["branch"] == "feat/shelves"
+
+    # The same branch again: no second watch, and one the agent stopped stays so.
+    assert {:ok, _} = Tools.call(ctx(session), "pr.unwatch", %{"number" => 43})
+    noted(session, call(@hint, "gh pr create -R Northwind/work --head feat/shelves | tail -1"))
+    assert_received {:graphql, %{"branch" => "feat/shelves"}}
+    assert [%{status: :stopped}] = watches()
+    refute_received {:graphql, _}
+  end
+
+  @tag spec: "ontic.workers.pr_watch_opened"
+  test "no sure answer makes no watch, and one line that says why without the output", %{
+    seeded: s
+  } do
+    session = session!(s.pm, %{thread_id: thread!(s.triage).id})
+    named = "gh pr create -R #{@slug} -H feat/shelves | tail -1"
+
+    for {answer, asked, command, why} <- [
+          {[], 1, named, "no open pull request"},
+          {[43, 44], 1, named, "several open"},
+          {:down, 1, named, "GitHub did not say"},
+          {[43], 0, "gh pr create -H feat/shelves | tail -1", "its repo is not sure"},
+          {[43], 0, "gh pr create -R #{@slug} | tail -1", "its branch is not sure"},
+          {[43], 0, "cd /gone && gh pr create | tail -1", "its repo is not sure"}
+        ] do
+      github!(answer)
+      log = noted(session, call("private words", command))
+
+      assert log =~ why
+      assert length(String.split(log, "no PR watch")) == 2
+      refute log =~ "private words"
+      for _ <- List.duplicate(1, asked), do: assert_received({:graphql, _})
+      refute_received {:graphql, _}
+    end
+
+    assert watches() == []
+  end
+
+  @tag spec: "ontic.workers.pr_watch_opened"
+  test "a create says its repo, its branch and its folder, or that they are not sure" do
+    look = fn repo, branch, folder ->
+      {:look, [%{repo: repo, branch: branch, folder: folder}]}
+    end
+
+    for {command, answer} <- [
+          {"cd /w && gh pr create --fill", look.(nil, nil, "/w")},
+          {"cd /w; cd 'a b'; gh pr create --title \"-H x -w\"", look.(nil, nil, "/w/a b")},
+          {"cd /w && bash -lc 'cd sub; gh pr create'", look.(nil, nil, "/w/sub")},
+          {"cd /w; bash -c 'mix test'; gh pr create", look.(nil, nil, "/w")},
+          {"gh pr create --head='b/1' --repo=https://github.com/Northwind/work",
+           look.(@slug, "b/1", :unsure)},
+          {"cd $DIR && gh pr create -H $(git branch --show-current)",
+           look.(nil, :unsure, :unsure)},
+          {"cd /w; gh pr create -H someone:b", look.(nil, :unsure, "/w")},
+          {"cd /w; (cd sub && make); gh pr create", look.(nil, nil, :unsure)},
+          {"cd /w; gh pr create; git switch main", look.(nil, :unsure, "/w")},
+          {"cd /w; gh pr create --web", nil},
+          {"gh pr list", nil}
+        ] do
+      assert {command, Track.unnamed(command, "")} == {command, answer}
+    end
+
+    assert {:none, _} = Track.unnamed("gh pr create", "pull request create failed: no")
+    assert Track.unnamed("gh pr create", @url) == nil
   end
 
   @tag spec: "ontic.workers.pr_watch_opened"

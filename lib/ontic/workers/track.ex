@@ -179,13 +179,135 @@ defmodule Ontic.Workers.Track do
   def opened(_command, _output), do: []
 
   defp creates(command) do
-    scripts =
-      for [script] <- Regex.scan(@script, command, capture: :all_but_first),
-          do: String.replace(script, "'\\''", "'")
+    [command | scripts(command)] |> Enum.flat_map(&steps/1) |> Enum.count(&create?/1)
+  end
 
-    [command | scripts]
-    |> Enum.flat_map(&(&1 |> strip_heredocs() |> segments()))
-    |> Enum.count(&(&1 =~ @created))
+  # These ask gh for something else than a new pull request.
+  defp create?(step) do
+    step =~ @created and
+      not (String.replace(step, @quoted, "_") =~ ~r/\s(?:--help|--dry-run|--web|-w)(?:\s|$)/)
+  end
+
+  defp steps(command), do: command |> strip_heredocs() |> segments()
+
+  defp scripts(command) do
+    for [script] <- Regex.scan(@script, command, capture: :all_but_first),
+        do: String.replace(script, "'\\''", "'")
+  end
+
+  @shell_script ~r/\b(?:ba|z)?sh\s+(?:-l\s+)?-l?c\s/
+  @cd ~r/^cd\s+(?:--\s+)?("[^"]*"|'[^']*'|\S+)/
+  # A folder change in a subshell, a branch or the folder stack: where it ends is not sure.
+  @other_cd ~r/^(?:(?:[({!]|then|do|else)\s*(?:cd|pushd|popd)|pushd|popd|cd)\b/
+  @switched ~r/^git\s+(?:-C\s+\S+\s+)?(?:switch|checkout)\b/
+
+  @typedoc """
+  What a `gh pr create` names itself: its repo and its branch, each nil when it comes from
+  `folder`, where it ran. `:unsure` stands for one the command does not say for sure.
+  """
+  @type create :: %{
+          repo: String.t() | :unsure | nil,
+          branch: String.t() | :unsure | nil,
+          folder: Path.t() | :unsure
+        }
+
+  @doc """
+  The creates of a completed shell call whose `output` names no pull request, such as one
+  cut by `tail`. `{:none, why}` when it says they made none or names too many, and nil when
+  `command` ran no create or `opened/2` has its answer. A shell can keep the folder of an
+  earlier call, so only a `cd` in `command` itself says where a create ran.
+  """
+  @spec unnamed(String.t(), String.t()) ::
+          {:look, [create()]} | {:none, String.t()} | nil
+  def unnamed(command, output) when is_binary(command) and is_binary(output) do
+    ran = if command =~ "gh pr create", do: creates(command), else: 0
+    found = named(output)
+
+    cond do
+      ran == 0 -> nil
+      output =~ @not_created -> {:none, "GitHub made none"}
+      length(found) > ran -> {:none, "the output names more pull requests than it made"}
+      found != [] -> nil
+      true -> look(command, Enum.filter(scripts(command), &makes?/1))
+    end
+  end
+
+  def unnamed(_command, _output), do: nil
+
+  defp look(command, []), do: {:look, command |> steps() |> walk(:unsure)}
+
+  defp look(command, [script]) do
+    if makes?(command) do
+      {:none, "some ran in a script and some beside it"}
+    else
+      before = command |> steps() |> Enum.take_while(&(not (&1 =~ @shell_script)))
+      {:look, walk(before ++ steps(script), :unsure)}
+    end
+  end
+
+  defp look(_command, _scripts), do: {:none, "it ran in one of several scripts"}
+
+  defp makes?(command), do: command |> steps() |> Enum.any?(&create?/1)
+
+  defp walk([], _folder), do: []
+
+  defp walk([step | rest], folder) do
+    cond do
+      create?(step) -> [create(step, rest, folder) | walk(rest, folder)]
+      match = Regex.run(@cd, step) -> walk(rest, enter(List.last(match), folder))
+      step =~ @other_cd -> walk(rest, :unsure)
+      true -> walk(rest, folder)
+    end
+  end
+
+  defp enter(path, folder) do
+    path = unquote_word(path)
+
+    cond do
+      path =~ ~r/[$`*?\\]|^-/ -> :unsure
+      String.starts_with?(path, "~") -> Ontic.Paths.expand_home(path, Ontic.Paths.home())
+      Path.type(path) == :absolute -> path
+      is_binary(folder) -> Path.expand(path, folder)
+      true -> :unsure
+    end
+  end
+
+  defp create(step, rest, folder) do
+    [_, args] = Regex.run(~r/\bgh\s+pr\s+create\b(.*)$/s, step)
+    # A quoted text with spaces is one value, whatever it says.
+    args = args |> String.replace(@quoted, &if(&1 =~ ~r/\s/, do: "_", else: &1)) |> words()
+
+    branch =
+      with nil <- option(args, ~w(-H --head), ~r/^[\w.\/#+@-]+$/),
+           true <- Enum.any?(rest, &(&1 =~ @switched)) do
+        :unsure
+      else
+        false -> nil
+        named -> named
+      end
+
+    repo =
+      if step =~ "GH_REPO=",
+        do: :unsure,
+        else: option(args, ~w(-R --repo), ~r{^(?:https://)?(?:github\.com/)?[\w.-]+/[\w.-]+$})
+
+    %{repo: if(is_binary(repo), do: slug(repo), else: repo), branch: branch, folder: folder}
+  end
+
+  # The value of one of `flags`, nil without it. One the shell still had to work out, or
+  # that is no such name, is not sure.
+  defp option(args, flags, shape) do
+    value =
+      case Enum.drop_while(args, &(hd(String.split(&1, "=", parts: 2)) not in flags)) do
+        [] -> nil
+        [flag | rest] -> flag |> String.split("=", parts: 2) |> Enum.at(1) || List.first(rest, "")
+      end
+
+    cond do
+      is_nil(value) -> nil
+      unquote_word(value) =~ shape -> unquote_word(value)
+      true -> :unsure
+    end
   end
 
   # gh prints the address of the pull request it made on a line of its own.

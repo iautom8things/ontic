@@ -38,7 +38,7 @@ defmodule Ontic.PrWatcher do
   alias Ontic.{Agents, Domains, Repo, Spaces, Threads, Watches, Workers}
   alias Ontic.Agents.Agent
   alias Ontic.Jobs.PrWatchPoll
-  alias Ontic.PrWatcher.Watch
+  alias Ontic.PrWatcher.{GitHub, Token, Watch}
   alias Ontic.Projects.Project
   alias Ontic.Repos.GitMeta
   alias Ontic.Sessions.Session
@@ -267,6 +267,31 @@ defmodule Ontic.PrWatcher do
         nil,
         once: true
       )
+    end
+  end
+
+  @doc """
+  Watches the one open PR of `branch` in `slug`, for a session of `target` whose
+  `gh pr create` ran but whose output does not name it (`watch_opened/4`). It asks GitHub
+  once and never again, with the account that reads the repo's domain.
+  """
+  @spec watch_branch(target(), String.t(), String.t(), DateTime.t()) ::
+          {:ok, Watch.t()} | {:error, String.t()}
+  def watch_branch(target, slug, branch, now \\ DateTime.utc_now()) do
+    domain = repo_domain(slug)
+
+    with {:ok, _target, target_domain, _worker} <- resolve_ui_target(target),
+         :ok <- ui_target_domain_ok(target_domain, slug),
+         {:account, account} when is_binary(account) <- {:account, account(domain)},
+         {:ok, token} <- Token.fetch(account),
+         {:ok, [number]} <- GitHub.open_on(slug, branch, token) do
+      watch_opened(target, slug, number, now)
+    else
+      {:account, nil} -> {:error, "no GitHub account is set for #{domain} repos"}
+      {:ok, []} -> {:error, "GitHub has no open pull request of its branch in #{slug}"}
+      {:ok, _several} -> {:error, "its branch has several open pull requests in #{slug}"}
+      {:error, why} when is_binary(why) -> {:error, why}
+      {:error, _reason} -> {:error, "GitHub did not say which pull request it is in #{slug}"}
     end
   end
 

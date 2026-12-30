@@ -126,6 +126,28 @@ defmodule Ontic.PrWatcher.GitHub do
     end
   end
 
+  @doc "The numbers of the open PRs of `branch` in `slug`, at most two, read with `token`."
+  @spec open_on(String.t(), String.t(), String.t()) ::
+          {:ok, [pos_integer()]} | {:error, :sso | :unauthorized | {:transient, term()}}
+  def open_on(slug, branch, token) do
+    [owner, name] = String.split(slug, "/", parts: 2)
+
+    query = """
+    query PrOnBranch($owner: String!, $name: String!, $branch: String!) {
+      repository(owner: $owner, name: $name) {
+        pullRequests(headRefName: $branch, states: OPEN, first: 2) { nodes { number } }
+      }
+    }
+    """
+
+    with {:ok, body} <- post(query, %{owner: owner, name: name, branch: branch}, token) do
+      case get_in(body, ["data", "repository", "pullRequests", "nodes"]) do
+        nodes when is_list(nodes) -> {:ok, for(%{"number" => n} <- nodes, do: n)}
+        _none -> {:error, {:transient, {:graphql, error_types(body["errors"] || [])}}}
+      end
+    end
+  end
+
   @doc "The query for `aliased` PRs, each `{alias, {id, repo_slug, number}}`."
   @spec query([{String.t(), {term(), String.t(), pos_integer()}}]) :: String.t()
   def query(aliased) do
