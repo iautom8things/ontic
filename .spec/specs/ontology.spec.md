@@ -13,6 +13,7 @@ status: draft
 summary: The ontology holds the 14 core kinds plus Slack channel and note, with predicates that must name an approved link kind; agents propose new kinds and link kinds and the owner approves them. assert/2 takes an advisory lock on (subject, predicate), adds sources to an equal current fact, and opens one conflict for a different single-valued value without replaces:; replacements land in world-time order, and each fact that stops standing records why (end_reason). correct/3 writes a confirmed row citing their correction, linked by corrected_from_id, and retires the old row with their name in history; retract/3 takes a value back and remembers it; merge_nodes/3 folds one node into another without rewriting a fact, and unmerge/2 reverses it. A source reads gone only after two definite not-founds a day apart. Refs are "f-" plus 6 characters plus a check character; nodes are unique per kind, domain and normalized name, resolve through their aliases, and close names of one domain join the near-match list until the owner merges them or says Keep separate. Agent reads never return retired rows, and a work-domain session never reads personal rows. Every artifact an Ontic-run agent makes becomes a node linked to its project, agent and conversation. neighbors/2 caps at 12 with the overflow folded, and reaches two hops only when asked. A fact derived from others reads needs_review once one of them stops standing, until the owner confirms it, and reads take as_of to answer as Ontic held the facts at a past time.
 surface:
   - lib/ontic/repos/starter.ex
+  - lib/ontic/ontology/merging.ex
   - lib/ontic/scribe.ex
   - lib/ontic/scribe/reader.ex
   - lib/ontic/scribe/event.ex
@@ -485,6 +486,15 @@ decisions:
     reads each pair once as least and greatest id, so a rejection recorded
     for either order leaves the pair out, and returns at most 200 pairs
     unless its limit option names another number.
+- id: ontic.ontology.req.merge_by_hand
+  priority: must
+  statement: >-
+    Ontic.Ontology.Merging tells the owner before a merge what it does and writes nothing.
+    candidates/2 gives things of the same kind and domain, by the words of a name or another name, or else the
+    ones whose names look alike, and never a second project's own thing. order/3 lets a
+    project's own thing stay, else the older one. preview/2 counts the facts that move, those
+    the other one has too and the links between the two, and names the relations with one value
+    where both have their own. merged_into/1 lists what was merged into a thing before.
 - id: ontic.ontology.req.merge_facts
   priority: must
   statement: >-
@@ -1600,6 +1610,7 @@ decisions:
     - ontic.ontology.req.nodes_unique_by_normalized_name
     - ontic.ontology.req.merge_nodes
     - ontic.ontology.req.merge_review_list
+    - ontic.ontology.req.merge_by_hand
     - ontic.ontology.req.merge_facts
     - ontic.ontology.req.retract
     - ontic.ontology.req.retraction_memory

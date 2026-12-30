@@ -60,7 +60,7 @@ defmodule OnticWeb.ProjectLive.Handover do
   alias Ontic.Backfill.Chunk
   alias Ontic.Bw.Boards
   alias Ontic.Ontology
-  alias Ontic.Ontology.{Fact, MergeRejection, Node}
+  alias Ontic.Ontology.{Fact, Merging, MergeRejection, Node}
   alias Ontic.Evals.Question
   alias Ontic.Pending.Item
   alias Ontic.Projects.{Lead, LeadPin}
@@ -214,16 +214,18 @@ defmodule OnticWeb.ProjectLive.Handover do
 
   # The digest's proposed merges that are still open: both sides stand,
   # and the owner has not said the two nodes differ. Merge keeps the side
-  # listed first (`a`) and folds the other into it.
+  # listed first (`a`) and folds the other into it. A project's own thing comes first.
   defp merges(refs) do
     node_pairs = refs["node_merges"] || []
     fact_pairs = refs["near_duplicates"] || []
     nodes = live_nodes(pair_ids(node_pairs))
     facts = live_facts(pair_ids(fact_pairs))
     rejected = rejected(node_pairs)
+    own = Merging.own(Map.keys(nodes))
 
     node_merges =
-      for [a, b, similarity] <- node_pairs,
+      for [one, two, similarity] <- node_pairs,
+          {a, b} = if(two in own, do: {two, one}, else: {one, two}),
           name = nodes[a],
           other = nodes[b],
           not MapSet.member?(rejected, MergeRejection.ordered(a, b)),
