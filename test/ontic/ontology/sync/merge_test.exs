@@ -37,7 +37,8 @@ defmodule Ontic.Ontology.Sync.MergeTest do
       sources: some.(~w(a b c), fn -> %{"excerpt" => pick.([nil, "x", "y"])} end),
       premises: some.(@ids, fn -> %{settled_at: pick.(@times), retired_at: pick.(@times)} end),
       beside: some.(@ids, fn -> true end),
-      corrected_from: pick.([nil | @ids])
+      corrected_from: pick.([nil | @ids]),
+      twin_corrected: pick.([true, false])
     }
   end
 
@@ -105,7 +106,8 @@ defmodule Ontic.Ontology.Sync.MergeTest do
         sources: %{"manual  a" => %{"locator" => %{"correction_of" => "f-abc1234"}}},
         premises: %{},
         beside: %{},
-        corrected_from: hd(@ids)
+        corrected_from: hd(@ids),
+        twin_corrected: false
     }
 
     # The one that the first releases with the sync give it. Linked machines run different
@@ -116,6 +118,7 @@ defmodule Ontic.Ontology.Sync.MergeTest do
     assert Merge.mark(lost) != Merge.mark(corrected)
     assert Merge.join(lost, corrected) == corrected
     assert Merge.join(corrected, lost) == corrected
+    assert Merge.mark(%{lost | twin_corrected: true}) == Merge.mark(corrected)
     assert Merge.mark(%{lost | sources: %{}}) == Merge.mark(%{corrected | sources: %{}})
   end
 
