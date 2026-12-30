@@ -569,7 +569,13 @@ decisions:
     its review, whoever writes. The higher count wins, each for itself, and at a
     tie ended wins over standing and confirmed over unreviewed, so the result is
     the same in any order and when a row comes twice. One statement under two ids
-    keeps the older one, and the newer ends as merged into it. Two values that
+    keeps the older one, and the newer ends as merged into it. When facts have each
+    ended as merged into another of them, the newest stands again on every machine, so
+    that a merge never takes a statement away everywhere. A thing that comes is one here
+    when a thing of its kind and domain has its exact name, when somebody here merged one
+    of that name into another, or when one here has another name of it that nothing else
+    goes by on the machine it comes from. A project's own thing is never found by such
+    another name, and an older release names none. Two values that
     disagree open a conflict without an item, and an answer from another machine
     closes it. The fact a correction came from travels too, and one that lost it on the way
     gets it back in the next run.

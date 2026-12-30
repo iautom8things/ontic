@@ -82,6 +82,32 @@ defmodule Ontic.Ontology.Sync.Merge do
      }, %{newer | life: ended}}
   end
 
+  @doc """
+  The fact of `ring` that stands again, when each of them ended as merged into the next and so
+  the statement stands nowhere. `same_statement/2` only ends a newer fact in favour of an older
+  one, so somebody ended an older one in favour of a newer one on purpose: the newest stands.
+  """
+  @spec stands_again([state()]) :: state()
+  def stands_again(ring) do
+    newest = Enum.max_by(ring, &{&1.at, &1.id})
+
+    life =
+      Map.merge(newest.life, %{
+        rev: newest.life.rev + 1,
+        ended: false,
+        retired_at: nil,
+        end_reason: nil,
+        replaced_by: nil
+      })
+
+    %{newest | life: life}
+  end
+
+  @doc "The fact that this one was merged into, or nil."
+  @spec merged_into(state()) :: String.t() | nil
+  def merged_into(%{life: %{end_reason: "merged", replaced_by: id}}), do: id
+  def merged_into(_state), do: nil
+
   @doc "Whether the fact stands."
   @spec standing?(state()) :: boolean()
   def standing?(%{life: life}), do: not ended?(life)

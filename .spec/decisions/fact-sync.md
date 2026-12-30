@@ -30,6 +30,10 @@ This replaces the point of linked_recall that says nothing is copied. The rest o
 
 **One statement written on two machines becomes one.** The older id stays. The newer one ends as merged into it and is kept, so a citation of it still opens.
 
+**A thing is found by its name.** Two things of one machine never become one because one of them also goes by the other's name. Another name leads to a thing only when nothing else has it on the machine it comes from, or when somebody merged the two here.
+
+**A merge never takes a statement away.** The sync ends the newer of two equal facts. When a person ended the older one instead, both would have ended, each as merged into the other. Then the newer one stands again.
+
 **Machines compare before they send.** A project has 256 digests over the marks of its facts. Only where they differ are ids compared, and only what differs is sent. There is no cursor that could miss a row, and the first run is the same as every later one.
 
 **An import is quiet.** It opens no card, asks nothing and wakes nobody. Two values that disagree are recorded as a conflict, and an answer on one machine closes it on the others.
