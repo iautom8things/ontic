@@ -222,6 +222,7 @@ const connected = (page, is) =>
   page.waitForFunction(is => window.liveSocket.isConnected() === is, is, {timeout: 20000})
 
 // How far the text under the eye goes at each paint, and a page of 900 px that lands above.
+// One look at a time: on a busy machine two would overlap, and the older one could come last.
 async function ride(page, x) {
   await page.evaluate(x => {
     let row = null, at = 0
@@ -234,9 +235,9 @@ async function ride(page, x) {
         if (row?.isConnected && top(row) !== undefined) way_.push(top(row) - at)
         row = next
         at = top(next)
+        requestAnimationFrame(look)
       })
       for (const el of new Set([next, row])) if (el?.isConnected) observer.observe(el)
-      requestAnimationFrame(look)
     }
     look()
   }, x)
@@ -1949,6 +1950,9 @@ const checks = [
     await wait(1200)
     const {land, moved, settled} = await ride(page, 900)
     await page.mouse.move(900, 400)
+    // Off the thread's first rows, where a push would end at the top before the older page is in.
+    await page.mouse.wheel(0, -300)
+    await wait(1500)
     await moved()
     // A push, a long tail, and at its end single pixels far apart. The page lands early, or in the tail.
     const ways = []
@@ -1975,14 +1979,15 @@ const checks = [
     await wait(1200)
     const {land, moved, settled} = await ride(page, 190)
     const finger = await page.context().newCDPSession(page)
-    // The times make the speed, so nothing waits for the browser's answer in between.
+    // The times make the speed. So they are even, whatever the machine does, and nothing waits
+    // for the browser's answer in between.
     const flick = async () => {
-      const sent = []
-      const touch = (type, y) => sent.push(finger.send("Input.dispatchTouchEvent",
-        {type, touchPoints: y ? [{x: 190, y}] : [], timestamp: Date.now() / 1000}))
-      touch("touchStart", 200)
-      for (let n = 1; n <= 8; n++) { await wait(8); touch("touchMove", 200 + n * 30) }
-      touch("touchEnd")
+      const sent = [], start = Date.now()
+      const touch = (type, n, y) => sent.push(finger.send("Input.dispatchTouchEvent",
+        {type, touchPoints: y ? [{x: 190, y}] : [], timestamp: (start + n * 10) / 1000}))
+      touch("touchStart", 0, 200)
+      for (let n = 1; n <= 8; n++) { await wait(8); touch("touchMove", n, 200 + n * 30) }
+      touch("touchEnd", 8)
       await Promise.all(sent)
     }
     await moved()
