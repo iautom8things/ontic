@@ -52,21 +52,19 @@ defmodule Ontic.Events.Slack do
   def kind_words(_kind), do: nil
 
   @impl true
-  def resources(account) do
-    case Mcpd.read(
-           @service,
-           account,
-           "conversations_list",
-           list(~w(public_channel private_channel))
-         ) do
-      {:ok, %{"items" => channels}} ->
-        {:ok, Enum.sort(for %{"is_member" => true, "name" => name} <- channels, do: name)}
+  def resources(account), do: member_of(account, [], nil)
 
-      {:wait, _seconds, words} ->
-        {:error, words}
+  # A page can be shorter than the limit and still not be the last one.
+  defp member_of(account, found, next) do
+    params = with_cursor(list(~w(public_channel private_channel)), next)
 
-      {:error, words} ->
-        {:error, words}
+    with {:ok, %{"items" => channels} = page} <-
+           waited(Mcpd.read(@service, account, "conversations_list", params)) do
+      found = for(%{"is_member" => true, "name" => name} <- channels, do: name) ++ found
+
+      if page["next_cursor"],
+        do: member_of(account, found, page["next_cursor"]),
+        else: {:ok, Enum.sort(found)}
     end
   end
 
@@ -243,7 +241,7 @@ defmodule Ontic.Events.Slack do
     cursor = newest(cursor, now, messages)
     floor = floor(cursor, now)
     new = Enum.filter(messages, &(us(&1["ts"]) > floor))
-    told = Enum.filter(new, &(&1["subtype"] in @told and &1["user"] != cursor["me"]))
+    told = Enum.filter(new, &(&1["subtype"] in @told and not own_post?(&1, cursor["me"])))
     authors = for %{"user" => user} when is_binary(user) <- told, uniq: true, do: user
 
     case authors -- Map.keys(cursor["people"]) do
@@ -258,6 +256,13 @@ defmodule Ontic.Events.Slack do
         learn(account, cursor, strangers)
     end
   end
+
+  # Agents post with the owner's login, and must not wake themselves. Slack's apps mark what a
+  # person typed there. Without that mark, or from an older mcpd, it counts as an agent's.
+  defp own_post?(%{"user" => me} = message, me) when is_binary(me),
+    do: message["has_client_msg_id"] != true or message["bot_id"] != nil
+
+  defp own_post?(_message, _me), do: false
 
   # The first page of a channel says what its newest message or reply is.
   defp newest(cursor, %{"in" => id}, messages) do

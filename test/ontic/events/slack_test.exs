@@ -207,7 +207,8 @@ defmodule Ontic.Events.SlackTest do
   end
 
   @tag spec: "ontic.events.slack"
-  test "only a member's words are told, and what this login wrote is left out", ctx do
+  test "only a member's words are told, and what an agent posted with this login is left out",
+       ctx do
     subscription = active!(ctx.session)
 
     messages = [
@@ -217,8 +218,10 @@ defmodule Ontic.Events.SlackTest do
       message(at(4), %{"user" => "U0BOT", "bot_id" => "B1"}),
       message(at(5), %{"user" => nil, "bot_id" => "B2", "subtype" => "bot_message"}),
       message(at(6), %{"user" => "U0GONE"}),
-      message(at(7), %{"user" => "U0ROBIN"}),
-      message(at(8), %{"subtype" => "channel_join"})
+      message(at(7), %{"user" => "U0ROBIN", "has_client_msg_id" => false}),
+      message(at(8), %{"user" => "U0ROBIN"}),
+      message(at(9), %{"user" => "U0ROBIN", "has_client_msg_id" => true, "bot_id" => "B3"}),
+      message(at(10), %{"subtype" => "channel_join"})
     ]
 
     assert length(heard(subscription, messages)) == 6
@@ -229,6 +232,16 @@ defmodule Ontic.Events.SlackTest do
     text = Message.text("sub-1", :wake, records)
     assert text =~ "hello @sam & #lobby"
     refute text =~ "checkout-api is slow"
+  end
+
+  @tag spec: "ontic.events.slack"
+  test "what the owner types with this login wakes, also in a thread an agent began", ctx do
+    asked = message(at(0), %{"user" => "U0ROBIN", "has_client_msg_id" => false})
+    put!(messages: %{@release => [asked]})
+    subscription = active!(ctx.session)
+    answer = reply(at(300), at(0), %{"user" => "U0ROBIN", "has_client_msg_id" => true})
+    assert heard(subscription, [answer, asked]) == [{"reply.created", 300}]
+    assert %{actor: "robin", outside: false} = Repo.get_by!(Record, kind: "reply.created")
   end
 
   @tag spec: "ontic.events.slack"
@@ -249,6 +262,12 @@ defmodule Ontic.Events.SlackTest do
     {:ok, again} = ask.(%{"resources" => ["billing", "release-ops"], "actors" => ["sam"]})
     assert again.id == subscription.id
     assert Slack.resources(ctx.account) == {:ok, ["billing", "release-ops"]}
+
+    # Slack's pages can be shorter than what was asked for.
+    put!(messages: %{}, page: 1)
+    assert Slack.resources(ctx.account) == {:ok, ["billing", "release-ops"]}
+    assert ask.(%{"resources" => ["mpdm-robin--sam-1"]}) |> elem(1) =~ "direct messages"
+    assert {:error, "Slack shows no channel" <> _} = ask.(%{"resources" => ["nowhere"]})
     for kind <- Slack.kinds(), do: assert(Slack.kind_words(kind))
 
     asked("conversations_list")
