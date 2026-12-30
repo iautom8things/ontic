@@ -28,9 +28,10 @@ const here = () => {
 }
 // The decision in view: the dialog's, else the last one on the page.
 const decision = () => {
-  const asks = [...document.querySelectorAll("[phx-click=answer_decision_ask]")].filter(seen)
+  const asks = [...document.querySelectorAll("[phx-click=answer_decision_ask], [phx-click=att_decide]")].filter(seen)
   const ask = asks.find(el => el.closest("#shell-quick-act-sheet")) || asks.at(-1)
-  return ask?.getAttribute("phx-value-id") || null
+  // One of a linked machine goes by its row here.
+  return ask?.getAttribute("phx-value-row") || ask?.getAttribute("phx-value-id") || null
 }
 const seen = el => el.checkVisibility ? el.checkVisibility({checkVisibilityCSS: true, checkOpacity: true}) : el.getClientRects().length > 0
 

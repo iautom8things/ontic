@@ -76,6 +76,45 @@ defmodule OnticWeb.PageSnapTest do
     hold
   end
 
+  # The same decision on the linked machine annex, by the id of its row here.
+  defp linked_decision!(can \\ %{"own_words" => true}) do
+    test = self()
+    Ontic.TestEnv.put(Ontic.Fleet, transport: FleetStub)
+    options = [%{"label" => "Ship now"}, %{"label" => "Wait"}]
+    payload = %{"topic" => "The import", "question" => "Ship it now?", "options" => options}
+    detail = %{"hold" => %{"ref" => "h-31", "kind" => "decision_ask", "payload" => payload}}
+
+    item = %{
+      "id" => "decision-h-31",
+      "kind" => "decision_ask",
+      "group" => "decide",
+      "title" => "Waits",
+      "thread" => "triage-pm",
+      "detail" => detail,
+      "digest" => Ontic.Fleet.Remote.digest(detail)
+    }
+
+    FleetStub.online!("annex", %{"capabilities" => can, "waiting" => [item]}, fn conn ->
+      case conn.request_path do
+        "/peer/v1/operator/threads/triage-pm/files" ->
+          name = Plug.Conn.fetch_query_params(conn).query_params["name"]
+          send(test, {:file, name, Req.Test.raw_body(conn)})
+          id = "work-#{Ecto.UUID.generate()}-#{String.duplicate("a", 64)}.png"
+          Req.Test.json(conn, %{"id" => id, "name" => name})
+
+        "/peer/v1/operator/approvals/decision_ask/decision-h-31" ->
+          send(test, {:decided, Jason.decode!(Req.Test.raw_body(conn))})
+          Req.Test.json(conn, %{"outcome" => "decided"})
+
+        _other ->
+          Plug.Conn.send_resp(conn, 404, "")
+      end
+    end)
+
+    [%{id: id}] = Ontic.Fleet.Remote.rows()
+    id
+  end
+
   defp prompt!(log, text) do
     assert Ontic.RuntimeCase.eventually(fn ->
              Enum.any?(FakeHarness.prompts(log), &(&1["text"] =~ text))
@@ -405,6 +444,49 @@ defmodule OnticWeb.PageSnapTest do
 
       assert %{"error" => "Already decided elsewhere." <> _} =
                send_to(conn, target, %{"send" => "true", "choice" => "Wait"}, 422)
+    end
+
+    test "a decision of a linked machine takes the answer, the words and the picture", %{
+      conn: conn
+    } do
+      row = linked_decision!()
+      target = "decision:" <> row
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+      hook(view, "open", Map.merge(@open, %{"decision" => row, "deciding" => true}))
+      assert goes_to(view) == target
+      assert has_element?(view, "#annotator-choice-form", "Wait")
+
+      assert %{"error" => "Pick an answer or write one."} =
+               send_to(conn, target, %{"send" => "true", "comment" => ""}, 422)
+
+      refute_received {:file, _name, _bytes}
+
+      assert %{"sent" => "The import"} =
+               send_to(conn, target, %{"send" => "true", "choice" => "Wait"})
+
+      assert_receive {:file, "Schedules snapshot.png", png}
+      assert png == SnapStub.png()
+      assert_receive {:decided, %{"decision" => "decide", "choice" => "Wait", "note" => note}}
+      assert note =~ "Set all three up at once."
+      assert note =~ ~s(The "Schedules" page at `/schedules` in Ontic)
+      assert note =~ ~r/^Attached: Schedules snapshot.png \(work-/m
+
+      # With no option picked their words are the answer.
+      assert %{"sent" => "The import"} = send_to(conn, target, %{"send" => "true"})
+      assert_receive {:decided, %{"note" => "Set all three up at once." <> _} = body}
+      assert body["choice"] in [nil, ""]
+
+      Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["waiting"], []))
+
+      assert %{"error" => "Already decided elsewhere." <> _} =
+               send_to(conn, target, %{"send" => "true", "choice" => "Wait"}, 422)
+    end
+
+    test "a decision of a linked machine on an older Ontic takes no drawing", %{conn: conn} do
+      row = linked_decision!(%{})
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+      hook(view, "open", Map.merge(@open, %{"decision" => row, "deciding" => true}))
+      assert goes_to(view) == Ontic.Operator.slug()
     end
 
     test "a linked machine's thread gets the words and the picture", %{conn: conn} do

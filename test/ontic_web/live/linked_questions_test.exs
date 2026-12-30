@@ -131,6 +131,8 @@ defmodule OnticWeb.LinkedQuestionsTest do
 
       assert has_element?(view, card <> " [data-instance=annex]")
       assert has_element?(view, "*", "Restore test")
+      # A picture or a file for the words goes to the thread of the card.
+      assert has_element?(view, card <> "-words[data-files='#{@path}/files']")
       view |> element(card <> "-opt-1", "Delete them") |> render_click()
       render_async(view)
 

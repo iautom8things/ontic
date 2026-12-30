@@ -6,7 +6,7 @@
 # disk, read by the real reader. Live threads run test/browser/night/agent. It prints READY,
 # then takes one JSON command per line: {"hold": TITLE, "command": TEXT},
 # {"ask": TITLE, "question": TEXT} (and "topic", "impact" and "options" when it has them),
-# {"withdraw": TITLE, "hold": REF}, {"holds": true}, {"lead": PROJECT_SLUG} (and "thread") or
+# {"withdraw": TITLE, "hold": REF}, {"answer": REF}, {"holds": true}, {"lead": PROJECT_SLUG} (and "thread") or
 # {"say": TITLE, "text": TEXT}, {"hang_up": true} or {"stuck": TITLE}, a new thread whose session crashed, or
 # {"end": TITLE}, whose session ends, and answers each with a JSON line. {"link": DOMAINS} makes the link
 # serve these alone, and with "host" this machine too. {"private": true} adds the personal projects
@@ -401,6 +401,14 @@ defmodule Ontic.Night.Seed do
 
   def run(%{"holds" => true}),
     do: %{holds: Map.new(Repo.all(from h in Holds.Hold, select: {h.ref, h.status}))}
+
+  # What the owner answered, and as the agent reads it, how many files on this disk go with it.
+  def run(%{"answer" => ref}) do
+    answer = Holds.get(ref).answer || %{}
+    read = Holds.Words.for_agent(answer["note"]) || ""
+    paths = Regex.scan(~r/, at `([^`]+)`/, read, capture: :all_but_first)
+    Map.put(answer, "files", Enum.count(paths, fn [path] -> File.regular?(path) end))
+  end
 
   # Where a message to the lead of a project goes, as another machine names it. A
   # thread it names leads the project from then on.
