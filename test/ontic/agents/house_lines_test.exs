@@ -89,7 +89,18 @@ defmodule Ontic.Agents.HouseLinesTest do
         autonomy: %{"slack_reply" => true, "slack_channels" => ["C1"]}
       )
 
-    assert with_caps =~ "`decisions_ask`"
+    for wait <- [
+          "a decision",
+          "a sign-in",
+          "a Touch ID",
+          "a prototype",
+          "a go-ahead",
+          "a yes or no"
+        ],
+        do: assert(with_caps =~ ~r/`decisions_ask`[^\n]*#{wait}/)
+
+    assert with_caps =~ "Write the card so that it can be understood without the thread"
+    assert with_caps =~ "What you can settle yourself, settle without asking."
     assert with_caps =~ "`commitments_track`"
     assert with_caps =~ "`routines_propose`"
     assert with_caps =~ "If a script can do the checking, call `routines_propose_command`"

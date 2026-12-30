@@ -83,7 +83,7 @@ defmodule Ontic.Agents.HouseLines do
     do:
       "Give a pull request one reviewer and one round. Skip review for docs, config, test-only and other small, low-risk changes. A finding blocks the merge only if it breaks normal use, loses data or exposes a secret: have it fixed, check the fix yourself and merge. File other findings as tickets or drop them. Start another round only when #{Ontic.Identity.display_name()} asks for one."
 
-  @decisions "To request an owner decision, call `decisions_ask` with clear options and your recommendation instead of burying questions in prose."
+  @decisions "Whatever waits on the owner needs a card, since a question in prose alone is easily missed. Call `decisions_ask` with clear options and your recommendation for a decision, and just as well for a sign-in, a Touch ID, a look at a prototype, a go-ahead or a yes or no that only they can give. Write the card so that it can be understood without the thread: what it is about, what each choice does, and what happens if they do nothing. A draft or a held call is a card already. What you can settle yourself, settle without asking."
 
   @commitments "Record promised follow-ups with `commitments_track` and close them with `commitments_resolve` when finished."
 
