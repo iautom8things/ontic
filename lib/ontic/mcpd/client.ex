@@ -134,7 +134,7 @@ defmodule Ontic.Mcpd.Client do
   @spec reconcile_sessions(map(), keyword()) :: {:ok, map()} | {:error, api_error()}
   def reconcile_sessions(body, opts \\ []), do: impl().reconcile_sessions(body, opts)
 
-  @doc "The state of every mount with event reads."
+  @doc "The state of every mount with event reads, or of `mount` alone."
   @spec events_probe(keyword()) :: {:ok, map()} | {:error, api_error()}
   def events_probe(opts \\ []), do: impl().events_probe(opts)
 

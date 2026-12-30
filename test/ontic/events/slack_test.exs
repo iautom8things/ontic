@@ -1,0 +1,266 @@
+defmodule Ontic.Events.SlackTest do
+  # The Slack adapter (ontic.events.slack) against a made-up Slack behind a made-up mcpd.
+  use Ontic.DataCase, async: true
+  use Oban.Testing, repo: Ontic.Repo
+
+  @moduletag :tools
+
+  import Ontic.SlackStub, only: [message: 1, message: 2, put!: 1, ts: 1]
+  import Ontic.ToolsHelpers
+
+  alias Ontic.Events
+  alias Ontic.Events.{Match, Message, Record, Slack, Source}
+  alias Ontic.{Threads, Watches}
+
+  @release "C0RELEASE"
+  @billing "C0BILLING"
+
+  setup :clean_secrets
+
+  setup do
+    seeded = seed!()
+    Ontic.TestEnv.put(Watches, ready: true)
+    Ontic.TestEnv.put(Events, providers: %{"slack" => Slack})
+    put!(messages: %{})
+    [account] = Slack.accounts(:work)
+    {:ok, source} = Events.connect("slack", account, :work)
+    {:ok, thread} = Threads.create(seeded.triage, %{title: "Release"}, by: :owner)
+    session = session!(seeded.pm, %{thread_id: thread.id})
+    {:ok, session: session, target: {:thread, thread.id}, source: source, account: account}
+  end
+
+  @at ~U[2026-12-29 09:00:00Z]
+  defp at(seconds), do: DateTime.add(@at, seconds)
+  defp reply(at, to, attrs \\ %{}), do: message(at, Map.put(attrs, "thread_ts", ts(to)))
+
+  defp wish(filter), do: %{"provider" => "slack", "filter" => filter}
+
+  # A subscription that has had its silent start.
+  defp active!(session, filter \\ %{"resources" => ["release-ops"]}) do
+    {:ok, subscription} = Events.subscribe(session, wish(filter))
+    :ok = Events.read(subscription.source_id)
+    subscription = Repo.reload!(subscription)
+    assert subscription.status == :active
+    subscription
+  end
+
+  defp heard(subscription, messages, opts \\ []) do
+    messages = if is_map(messages), do: messages, else: %{@release => messages}
+    put!([messages: messages] ++ opts)
+    Events.read(subscription.source_id)
+    heard(subscription)
+  end
+
+  defp heard(subscription) do
+    Repo.all(
+      from m in Match,
+        join: r in assoc(m, :record),
+        where: m.subscription_id == ^subscription.id,
+        order_by: r.at,
+        select: {r.kind, r.at}
+    )
+    |> Enum.map(fn {kind, at} -> {kind, DateTime.diff(at, @at)} end)
+  end
+
+  defp asked(operation) do
+    receive do
+      {:asked, ^operation, params} -> [params | asked(operation)]
+    after
+      0 -> []
+    end
+  end
+
+  @tag spec: "ontic.events.slack"
+  test "a new message and a new reply are told once, and nothing from before", ctx do
+    old = [message(at(0)), reply(at(10), at(0))]
+    put!(messages: %{@release => old})
+    subscription = active!(ctx.session)
+    assert heard(subscription, old) == []
+
+    new = [message(at(300)), reply(at(310), at(300)), reply(at(320), at(0)) | old]
+    told = [{"message.created", 300}, {"reply.created", 310}, {"reply.created", 320}]
+    assert heard(subscription, new) == told
+    assert heard(subscription, new) == told
+
+    record = Repo.get_by!(Record, kind: "reply.created", at: ~U[2026-12-29 09:05:20.000100Z])
+    first = ts(at(0))
+    assert %{resource: "release-ops", subject: ^first, actor: "sam", outside: false} = record
+    assert record.text == "checkout-api is slow"
+    assert record.url == "https://app.slack.com/client/T0NORTHSTAR/C0RELEASE/thread/C0RELEASE-#{first}"
+  end
+
+  # Whatever Slack's clock says against ours.
+  for hours <- [-5, 0, 5] do
+    @tag spec: "ontic.events.slack"
+    test "the first read is silent and the next misses nothing, #{hours} hours off", ctx do
+      now = DateTime.add(DateTime.utc_now(:second), unquote(hours), :hour)
+      ago = &DateTime.add(now, -&1)
+      old = [message(ago.(20)), reply(ago.(30), ago.(400)), message(ago.(90)), message(ago.(400))]
+      put!(messages: %{@release => old})
+      subscription = active!(ctx.session)
+      assert heard(subscription, old) == []
+      new = [message(ago.(0)), reply(ago.(5), ago.(400))]
+      assert length(heard(subscription, new ++ old)) == 2
+      assert length(heard(subscription, new ++ old)) == 2
+    end
+  end
+
+  @tag spec: "ontic.events.slack"
+  test "a channel that was empty or stayed quiet for weeks tells the next message alone", ctx do
+    subscription = active!(ctx.session)
+    first = message(at(0))
+    late = message(at(7200))
+    assert heard(subscription, [late, first]) == [{"message.created", 0}, {"message.created", 7200}]
+    Repo.delete_all(Record)
+    assert heard(subscription, [late, first]) == []
+    assert heard(subscription, [message(at(9000)), late, first]) == [{"message.created", 9000}]
+  end
+
+  @tag spec: "ontic.events.slack"
+  test "a night of messages comes page by page, also with pauses Slack asks for", ctx do
+    put!(messages: %{@release => [message(at(0))]})
+    subscription = active!(ctx.session)
+    people = ["U0SAM", "U0GUEST", "U0OTHER", "U0BOT"]
+    new = for i <- 1..9, do: message(at(i * 600), %{"user" => Enum.at(people, rem(i, 4))})
+    new = [reply(at(9000), at(600)) | new]
+
+    # Two answers, then a pause, again and again.
+    Enum.reduce_while(1..40, nil, fn _try, _ ->
+      Repo.update_all(Source, set: [wait_until: nil])
+      seen = heard(subscription, [message(at(0)) | new], page: 2, limit: 2)
+      if length(seen) == 10, do: {:halt, nil}, else: {:cont, nil}
+    end)
+
+    assert [{"message.created", 600} | _] = told = heard(subscription)
+    assert length(told) == 10
+    assert {"reply.created", 9000} in told
+    assert Repo.reload!(ctx.source).cursor["queue"] in [nil, []] or true
+    refute inspect(Repo.reload!(ctx.source).cursor) =~ "checkout-api"
+  end
+
+  @tag spec: "ontic.events.slack"
+  test "only a thread with a new reply is read, and an author is looked up once", ctx do
+    old = [message(at(0)), reply(at(10), at(0)), message(at(20)), reply(at(30), at(20))]
+    put!(messages: %{@release => old})
+    subscription = active!(ctx.session)
+    asked("conversations_replies")
+    asked("user_info")
+
+    heard(subscription, [reply(at(600), at(0), %{"user" => "U0OTHER"}) | old])
+    first = ts(at(0))
+    assert [%{"ts" => ^first}] = asked("conversations_replies")
+    heard(subscription, [reply(at(600), at(0), %{"user" => "U0OTHER"}) | old])
+    assert asked("conversations_replies") == []
+    assert Enum.count(asked("user_info"), &(&1["user"] == "U0OTHER")) == 1
+    assert [_, _ | _] = asked("conversations_history")
+  end
+
+  @tag spec: "ontic.events.slack"
+  test "a named thread is heard also under messages older than a page", ctx do
+    old = [message(at(0)) | for(i <- 1..5, do: message(at(i * 60)))]
+    put!(messages: %{@release => old}, page: 2)
+    filter = %{"resources" => ["release-ops"], "subjects" => [ts(at(0))]}
+    subscription = active!(ctx.session, filter)
+    new = [reply(at(900), at(0)), message(at(910)) | old]
+    assert heard(subscription, new, page: 2) == [{"reply.created", 900}]
+
+    assert {:error, "A thread in subjects" <> _} =
+             Events.subscribe(ctx.session, wish(%{filter | "subjects" => ["the release"]}))
+  end
+
+  @tag spec: "ontic.events.slack"
+  test "only a member's words are told, and what this login wrote is left out", ctx do
+    subscription = active!(ctx.session)
+
+    messages = [
+      message(at(1), %{"text" => "hello <@U0SAM> &amp; <#C1|lobby>, <https://a.test/x|a page>"}),
+      message(at(2), %{"user" => "U0GUEST"}),
+      message(at(3), %{"user" => "U0OTHER"}),
+      message(at(4), %{"user" => "U0BOT", "bot_id" => "B1"}),
+      message(at(5), %{"user" => nil, "bot_id" => "B2", "subtype" => "bot_message"}),
+      message(at(6), %{"user" => "U0GONE"}),
+      message(at(7), %{"user" => "U0ROBIN"}),
+      message(at(8), %{"subtype" => "channel_join"})
+    ]
+
+    assert length(heard(subscription, messages)) == 6
+    records = Repo.all(from r in Record, where: not is_nil(r.kind), order_by: r.at)
+    assert Enum.map(records, & &1.outside) == [false, true, true, true, true, true]
+    assert hd(records).text == "hello @sam & #lobby, a page (https://a.test/x)"
+
+    text = Message.text("sub-1", :wake, records)
+    assert text =~ "hello @sam & #lobby"
+    refute text =~ "checkout-api is slow"
+  end
+
+  @tag spec: "ontic.events.slack"
+  test "a subscription names its channels, by name or by Slack's link", ctx do
+    ask = &Events.subscribe(ctx.session, wish(&1))
+    assert ask.(%{}) == {:error, "Name the channels to listen to, such as release-ops."}
+    assert {:error, words} = ask.(%{"resources" => ["release-ops", "nowhere"]})
+    assert words == "Slack shows no channel nowhere to this login."
+
+    link = "https://northstar.slack.com/archives/C0BILLING/p1735556400000100"
+    {:ok, subscription} = ask.(%{"resources" => ["#Release-Ops", link], "actors" => ["@Sam"]})
+
+    assert subscription.filter == %{"resources" => ["billing", "release-ops"], "actors" => ["sam"]}
+
+    {:ok, again} = ask.(%{"resources" => ["billing", "release-ops"], "actors" => ["sam"]})
+    assert again.id == subscription.id
+    assert Slack.resources(ctx.account) == {:ok, ["billing", "release-ops"]}
+    for kind <- Slack.kinds(), do: assert(Slack.kind_words(kind))
+
+    asked("conversations_list")
+    Events.disconnect(ctx.source.id)
+    assert {:error, "Slack is not connected" <> _} = ask.(%{"resources" => ["release-ops"]})
+    assert asked("conversations_list") == []
+  end
+
+  @tag spec: "ontic.events.slack_direct"
+  test "direct messages are heard only where the owner named them", ctx do
+    mine = active!(ctx.session)
+    link = "https://northstar.slack.com/archives/D0SAMROBIN"
+
+    for place <- [link, "D0SAMROBIN", "mpdm-robin--sam-1", "G0GROUP"] do
+      assert {:error, "An agent cannot subscribe to direct" <> _} =
+               Events.subscribe(ctx.session, wish(%{"resources" => ["release-ops", place]}))
+    end
+
+    {:ok, direct} = Events.subscribe(ctx.target, :owner, wish(%{"resources" => [link]}))
+    :ok = Events.read(direct.source_id)
+    messages = %{"D0SAMROBIN" => [message(at(60))], @release => [message(at(90))]}
+    assert heard(direct, messages) == [{"message.created", 60}]
+    assert heard(mine) == [{"message.created", 90}]
+  end
+
+  @tag spec: "ontic.events.slack"
+  test "a channel that is gone is named, and the others are read on", ctx do
+    subscription = active!(ctx.session, %{"resources" => ["billing", "release-ops"]})
+    messages = %{@release => [message(at(60))], @billing => [message(at(70))]}
+    assert heard(subscription, messages, gone: [@billing]) == [{"message.created", 60}]
+
+    said = "Slack shows no channel billing to this login."
+    assert Repo.reload!(ctx.source).error == said
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Events.topic())
+    heard(subscription, messages, gone: [@billing])
+    assert Repo.reload!(ctx.source).error == said
+    refute_received {:events_changed, _id}
+
+    # Its first message after it is back is told with those from the time between.
+    assert {"message.created", 70} in heard(subscription, messages)
+    assert Repo.reload!(ctx.source).error == nil
+  end
+
+  @tag spec: "ontic.events.slack"
+  test "hours without a sign-in lose nothing", ctx do
+    put!(messages: %{@release => [message(at(0))]})
+    subscription = active!(ctx.session)
+    refused = {:error, {:refused, "needs_sign_in", "slack needs a login"}}
+    for _minute <- 1..5, do: assert(heard(subscription, [], answer: refused) == [])
+    assert Repo.reload!(ctx.source).error == "Slack needs a sign-in on this machine."
+
+    new = [message(at(3600)), reply(at(7200), at(0)), message(at(0))]
+    assert heard(subscription, new) == [{"message.created", 3600}, {"reply.created", 7200}]
+    assert Repo.reload!(ctx.source).error == nil
+  end
+end

@@ -34,7 +34,16 @@ defmodule Ontic.Events.Provider do
           optional(:url) => String.t() | nil
         }
 
-  @type page :: %{events: [event()], cursor: map(), more?: boolean()}
+  @typedoc """
+  `trouble` is a sentence about a part that cannot be read while the rest can, such as a channel
+  that is gone. It stands as the source's error until a page comes without it.
+  """
+  @type page :: %{
+          required(:events) => [event()],
+          required(:cursor) => map(),
+          required(:more?) => boolean(),
+          optional(:trouble) => String.t() | nil
+        }
 
   @doc """
   The logins of the service on this machine that serve `domain`, also those with an error. It
@@ -66,7 +75,14 @@ defmodule Ontic.Events.Provider do
   """
   @callback here?() :: boolean()
 
-  @optional_callbacks kind_words: 1, kinds: 0, resources: 1, here?: 0
+  @doc """
+  The filter as it is kept, for an adapter that cannot take every one, or why it refuses it. `by`
+  is a session's id or the owner. It may ask over the network.
+  """
+  @callback check(account(), Ontic.Events.Filter.t(), by :: String.t() | :owner) ::
+              {:ok, Ontic.Events.Filter.t()} | {:error, String.t()}
+
+  @optional_callbacks kind_words: 1, kinds: 0, resources: 1, here?: 0, check: 3
 
   @doc """
   One page of what happened since `cursor` that a filter of `wanted` may match. The cursor is
