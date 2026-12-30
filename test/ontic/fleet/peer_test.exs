@@ -79,6 +79,55 @@ defmodule Ontic.Fleet.PeerTest do
     assert_receive {:asked, "/peer/v1/snapshot", 10_000}
   end
 
+  @tag spec: "ontic.access.req.peer_snapshot_reads"
+  test "an unchanged snapshot comes with no body, undoes a tap's own edit, and the load comes alone",
+       %{name: name} do
+    FleetStub.peer!(name)
+    test = self()
+
+    FleetStub.serve(fn conn ->
+      asked = Plug.Conn.get_req_header(conn, "if-none-match")
+      send(test, {:asked, asked})
+      conn = Plug.Conn.put_resp_header(conn, "etag", ~s("one"))
+
+      if asked == [~s("one")] do
+        conn
+        |> Plug.Conn.put_resp_header("x-ontic-now", ~s({"at":"2026-12-09T12:00:09Z"}))
+        |> Plug.Conn.send_resp(304, "")
+      else
+        FleetStub.snapshot_json(conn, %{
+          "at" => "2026-12-09T12:00:00Z",
+          "waiting" => [%{"id" => "w1"}]
+        })
+      end
+    end)
+
+    pid = start!(name)
+    assert_receive {:events_opened, gen}
+    assert_receive {:asked, []}
+    assert_receive {:fleet_changed, ^name, :snapshot}
+
+    event = &send(pid, {:fleet_stream, gen, "event: #{&1}\n\n"})
+    event.("invalidate\ndata: {}")
+    assert_receive {:asked, [~s("one")]}
+    # Nothing new, so no page reads it again.
+    refute_receive {:fleet_changed, ^name, _kind}, 100
+
+    assert %{status: :online, snapshot: %{"waiting" => [_], "at" => "2026-12-09T12:00:09Z"}} =
+             Store.get(name)
+
+    # A tap here took the card away, and there it still waits.
+    Store.update(name, &put_in(&1.snapshot["waiting"], []))
+    event.("invalidate\ndata: {}")
+    assert_receive {:fleet_changed, ^name, :snapshot}
+    assert [%{"id" => "w1"}] = Store.get(name).snapshot["waiting"]
+
+    event.(~s(load\ndata: {"host_load":{"load1":2.0,"cores":8},"waiting":[]}))
+    assert_receive {:fleet_changed, ^name, :load}
+    assert %{load1: 2.0, cores: 8} = Ontic.Fleet.Remote.host_load(Store.get(name))
+    assert [_] = Store.get(name).snapshot["waiting"]
+  end
+
   @tag spec: "ontic.platform.fleet_peer"
   test "it tells the pages when artifacts there changed, and after each time its stream opens", %{
     name: name

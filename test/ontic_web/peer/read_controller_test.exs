@@ -57,8 +57,10 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     :ok
   end
 
-  defp read(path) do
-    build_conn()
+  defp read(path, etag \\ nil) do
+    conn = build_conn()
+
+    if(etag, do: put_req_header(conn, "if-none-match", etag), else: conn)
     |> put_req_header("x-ontic-peer", "annex")
     |> put_req_header("authorization", "Bearer operator-key-for-tests")
     |> dispatch(OnticWeb.AgentEndpoint, :get, path, nil)
@@ -669,6 +671,125 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     # A server that stops ends the stream in full, so the peer reads a restart.
     send(pid, {:EXIT, self(), :shutdown})
     assert %Plug.Conn{status: 200, state: :chunked} = Task.await(stream)
+  end
+
+  @tag spec: "ontic.access.req.peer_snapshot_reads"
+  test "a reader that has the snapshot gets 304 with what moves, until something changes" do
+    allow!(["work"])
+    first = read("/peer/v1/snapshot")
+    assert %{"at" => _, "waiting" => _} = json_response(first, 200)
+    [etag] = get_resp_header(first, "etag")
+
+    same = read("/peer/v1/snapshot", etag)
+    assert {same.status, same.resp_body} == {304, ""}
+    [now] = get_resp_header(same, "x-ontic-now")
+    assert %{"at" => _, "host_load" => %{"cores" => _}, "capacity" => _} = Jason.decode!(now)
+
+    {:ok, _} =
+      Ontic.Projects.create(:owner, %{
+        slug: "kiln-#{System.unique_integer([:positive])}",
+        name: "Kiln",
+        domain: :work
+      })
+
+    changed = read("/peer/v1/snapshot", etag)
+    assert json_response(changed, 200)
+    assert get_resp_header(changed, "etag") != [etag]
+  end
+
+  @tag spec: "ontic.access.req.peer_snapshot_reads"
+  test "a shared build crosses no domain, and a closed project is gone with no event" do
+    name = :"snapshots-#{System.unique_integer([:positive])}"
+    put_env(OnticWeb.Peer.SnapshotCache, name: name)
+    # It hears nothing here, as when an event comes late.
+    start_supervised!({OnticWeb.Peer.SnapshotCache, name: name})
+    u = System.unique_integer([:positive])
+
+    [garden, _plan] =
+      for {slug, domain} <- [garden: :personal, plan: :work] do
+        {:ok, project} =
+          Ontic.Projects.create(:owner, %{slug: "#{slug}-#{u}", name: "#{slug}", domain: domain})
+
+        project
+      end
+
+    leads = fn ->
+      for %{"slug" => slug} <- json_response(read("/peer/v1/snapshot?shared=1"), 200)["leads"],
+          slug =~ "-#{u}",
+          do: slug
+    end
+
+    allow!(["work", "personal"])
+    assert leads.() == ["garden-#{u}", "plan-#{u}"]
+    allow!(["work"])
+    assert leads.() == ["plan-#{u}"]
+
+    {:ok, garden} = Ontic.Projects.update_autonomy(:owner, garden, %{"linked_messages" => true})
+    assert Enum.sort(leads.()) == ["garden-#{u}", "plan-#{u}"]
+    {:ok, garden} = Ontic.Projects.update_autonomy(:owner, garden, %{"linked_messages" => false})
+    assert leads.() == ["plan-#{u}"]
+
+    allow!(["personal"])
+    assert leads.() == ["garden-#{u}"]
+    {:ok, _} = Ontic.Projects.archive(:owner, garden)
+    assert leads.() == []
+  end
+
+  @tag spec: "ontic.access.req.peer_snapshot_reads"
+  test "a reader that knows the load reads no snapshot for it, and steps of work wait" do
+    test = self()
+
+    schedule = fn pid, message, ms ->
+      send(test, {:flush_timer, pid, message, ms})
+      make_ref()
+    end
+
+    put_env(Ontic.Fleet, Keyword.put(Ontic.Env.fetch!(Ontic.Fleet), :schedule_flush, schedule))
+
+    stream =
+      Task.async(fn ->
+        build_conn(:get, "/peer/v1/events?load=1")
+        |> put_req_header("x-ontic-peer", "annex")
+        |> put_req_header("authorization", "Bearer operator-key-for-tests")
+        |> FleetStreamAdapter.wrap(test, 1)
+        |> OnticWeb.AgentEndpoint.call(OnticWeb.AgentEndpoint.init([]))
+      end)
+
+    assert_receive {:fleet_stream, 1, "event: ready\ndata: {}\n\n"}
+    pid = stream.pid
+
+    send(pid, {:host_load_changed, HostLoad.snapshot({12.0, 1.0, 1.0}, 10)})
+    assert_receive {:fleet_stream, 1, "event: load\ndata: " <> data}
+    assert %{"host_load" => %{"band" => _}, "capacity" => _} = Jason.decode!(data)
+
+    send(pid, {:host_load_changed, HostLoad.snapshot({12.5, 1.0, 1.0}, 10)})
+    send(pid, :peer_load)
+    assert_receive {:fleet_stream, 1, "event: load\ndata: " <> _}
+
+    # A worker's step and a checked pull request ask for one read, and later.
+    send(pid, {:pr_watch_polled, "me", DateTime.utc_now()})
+    send(pid, {:workers, :activity, "bw-1"})
+    send(pid, {:workers, :activity, "bw-1"})
+    send(pid, {:outbox_queued, "annex"})
+    assert_receive {:fleet_stream, 1, "event: outbox\ndata: {}\n\n"}
+    refute_received {:flush_timer, _, _, _}
+    assert_receive {:flush_timer, ^pid, :peer_flush, 200}, 3_000
+
+    # What else changes meanwhile goes out in the same event.
+    send(pid, :peer_flush)
+    assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
+    send(pid, {:workers, :activity, "bw-1"})
+    send(pid, {:attention, :changed})
+    assert_receive {:flush_timer, ^pid, :peer_flush, 200}
+    send(pid, :peer_flush)
+    assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
+    send(pid, :peer_later)
+    send(pid, {:outbox_queued, "annex"})
+    assert_receive {:fleet_stream, 1, "event: outbox\ndata: {}\n\n"}
+    refute_received {:flush_timer, _, _, _}
+
+    send(pid, {:EXIT, self(), :shutdown})
+    Task.await(stream)
   end
 
   @tag spec: "ontic.access.req.peer_read_api"

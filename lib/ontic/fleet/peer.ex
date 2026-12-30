@@ -86,6 +86,13 @@ defmodule Ontic.Fleet.Peer do
   def snapshot_max, do: @snapshot_max
 
   @doc """
+  The parts of a snapshot that move by the second. Its ETag leaves them out, so a 304 says
+  them in the header `x-ontic-now`, and the event `load` says the last two.
+  """
+  @spec moving() :: [String.t()]
+  def moving, do: ~w(at host_load capacity)
+
+  @doc """
   Where the key for `peer` lives: `peers/<peer>.key` in the config
   directory for the operator key, `peers/<peer>.<scope>.key` for an
   agent key. The same file on both machines holds the same key.
@@ -229,6 +236,9 @@ defmodule Ontic.Fleet.Peer do
       listener: nil,
       buffer: "",
       fetch: nil,
+      # The last snapshot as it came, with its tag. What the store has can carry the owner's
+      # taps already.
+      last: nil,
       again?: false,
       artifacts?: false,
       online?: false,
@@ -303,6 +313,7 @@ defmodule Ontic.Fleet.Peer do
       if Enum.any?(events, &(&1 in ["ready", "outbox"])), do: drain(state, :pull), else: state
 
     if "artifacts" in events, do: artifacts_changed(state)
+    state = for {"load", load} <- read, reduce: state, do: (state -> load(state, load))
     if "facts" in events, do: FactSync.told(state.name)
     if "ready" in events, do: FactSync.opened(state.name)
     # Whatever changed before the stream opened went unheard. The snapshot comes first.
@@ -535,7 +546,7 @@ defmodule Ontic.Fleet.Peer do
 
     opts = [
       url: "/peer/v1/events",
-      params: [asks: Enum.join(Line.kinds(), ",")],
+      params: [asks: Enum.join(Line.kinds(), ","), load: 1],
       into: into,
       receive_timeout: silent_ms
     ]
@@ -582,14 +593,18 @@ defmodule Ontic.Fleet.Peer do
 
   defp fetch(%{fetch: nil} = state) do
     req = request(state, :rpc)
-    %{state | fetch: Task.async(fn -> get_snapshot(req) end), again?: false}
+    etag = with {etag, _snapshot} <- state.last, do: etag
+    %{state | fetch: Task.async(fn -> get_snapshot(req, etag) end), again?: false}
   end
 
   defp fetch(state), do: %{state | again?: true}
 
   @doc false
-  # One snapshot read: the decoded map, or why it failed.
-  def get_snapshot(req) do
+  # One snapshot read: the decoded map with its tag, that it is still the one with `etag`,
+  # or why it failed.
+  def get_snapshot(req, etag \\ nil) do
+    req = if etag, do: Req.Request.put_header(req, "if-none-match", etag), else: req
+
     # This Ontic knows a row of a project shared with it (ontic.access.req.shared_project).
     case Req.get(req,
            url: "/peer/v1/snapshot",
@@ -600,10 +615,16 @@ defmodule Ontic.Fleet.Peer do
         {:error, :degraded,
          "Its snapshot is #{div(byte_size(body), 1024)} KiB, over the #{div(@snapshot_max, 1024)} KiB Ontic reads."}
 
-      {:ok, %Req.Response{status: 200, body: body}} ->
+      {:ok, %Req.Response{status: 200, body: body} = response} ->
         case Jason.decode(body) do
-          {:ok, %{} = snapshot} -> {:ok, snapshot}
+          {:ok, %{} = snapshot} -> {:ok, snapshot, header(response, "etag")}
           _other -> {:error, :degraded, "It sent a snapshot Ontic could not read."}
+        end
+
+      {:ok, %Req.Response{status: 304} = response} when etag != nil ->
+        case Jason.decode(header(response, "x-ontic-now") || "{}") do
+          {:ok, %{} = now} -> {:same, Map.take(now, moving())}
+          _other -> {:same, %{}}
         end
 
       {:ok, %Req.Response{status: status}} when status in [401, 403] ->
@@ -623,38 +644,15 @@ defmodule Ontic.Fleet.Peer do
     end
   end
 
+  # An older Ontic sends no tag.
+  defp header(response, name), do: response |> Req.Response.get_header(name) |> List.first()
+
   defp down(why), do: "Its Ontic could not be read: #{Ontic.Reason.connection(why)}."
 
-  defp fetched(state, {:ok, snapshot}) do
-    was_online? = state.online?
+  defp fetched(state, {:ok, snapshot, etag}), do: fetched(state, snapshot, etag, false)
 
-    state =
-      %{state | online?: true, attempt: 0, failure: nil, database_gone: nil}
-      |> cancel(:grace)
-      |> cancel(:timer)
-
-    now = DateTime.utc_now()
-    state = %{state | heard_at: now}
-
-    Store.update(state.name, fn peer ->
-      Map.merge(peer, %{
-        status: :online,
-        snapshot: snapshot,
-        error: nil,
-        database_gone: nil,
-        failed_at: nil,
-        last_seen_at: now
-      })
-    end)
-
-    Ontic.Fleet.RemoteNotify.on_snapshot(state.name, snapshot)
-    state = agree(state, snapshot)
-
-    state = state |> seen(now) |> announce(:snapshot) |> back_online(was_online?)
-    if state.artifacts?, do: artifacts_changed(state)
-    state = %{state | artifacts?: false}
-    if state.again?, do: {:noreply, fetch(state)}, else: {:noreply, state}
-  end
+  defp fetched(%{last: {etag, snapshot}} = state, {:same, now}),
+    do: fetched(state, Map.merge(snapshot, now), etag, true)
 
   # Only this read failed. The open stream shows that the machine is there, and says when it
   # is not (`listen/3`), so its rows and its calls stay and the read runs again.
@@ -685,6 +683,56 @@ defmodule Ontic.Fleet.Peer do
 
   defp fetched(state, {:error, :down, why}),
     do: {:noreply, dropped(%{state | stderr: keep_tail(state.stderr <> "\n" <> why)})}
+
+  defp fetched(state, snapshot, etag, same?) do
+    was_online? = state.online?
+    # Nothing new for a page, unless a tap here changed what the store has.
+    told? = same? and was_online? and still?(Store.get(state.name), snapshot)
+    state = %{state | last: etag && {etag, snapshot}}
+
+    state =
+      %{state | online?: true, attempt: 0, failure: nil, database_gone: nil}
+      |> cancel(:grace)
+      |> cancel(:timer)
+
+    now = DateTime.utc_now()
+    state = %{state | heard_at: now}
+
+    Store.update(state.name, fn peer ->
+      Map.merge(peer, %{
+        status: :online,
+        snapshot: snapshot,
+        error: nil,
+        database_gone: nil,
+        failed_at: nil,
+        last_seen_at: now
+      })
+    end)
+
+    Ontic.Fleet.RemoteNotify.on_snapshot(state.name, snapshot)
+    state = state |> agree(snapshot) |> seen(now)
+    state = if told?, do: state, else: announce(state, :snapshot)
+    state = back_online(state, was_online?)
+    if state.artifacts?, do: artifacts_changed(state)
+    state = %{state | artifacts?: false}
+    if state.again?, do: {:noreply, fetch(state)}, else: {:noreply, state}
+  end
+
+  defp still?(%{status: :online, snapshot: %{} = kept}, snapshot),
+    do: Map.drop(kept, moving()) == Map.drop(snapshot, moving())
+
+  defp still?(_peer, _snapshot), do: false
+
+  # Its load alone. Before the first snapshot there is nothing to put it in.
+  defp load(state, %{} = load) do
+    load = Map.take(load, ~w(host_load capacity))
+    put = &(&1 && Map.merge(&1, load))
+    Store.update(state.name, fn peer -> Map.update(peer, :snapshot, nil, put) end)
+    last = with {etag, snapshot} <- state.last, do: {etag, put.(snapshot)}
+    announce(%{state | last: last}, :load)
+  end
+
+  defp load(state, _unreadable), do: state
 
   defp schedule_fetch(state) do
     backoff = cfg(:backoff, @backoff)
