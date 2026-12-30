@@ -11,7 +11,7 @@ defmodule Ontic.Ontology.Sync.Intake do
 
   alias Ontic.{Instances, Ledger, Ontology, Pending, Repo}
   alias Ontic.Ontology.{Conflict, Derivation, Fact, FactSource, Kind, LinkKind, Node, Source}
-  alias Ontic.Ontology.Sync.{Merge, Receipt, Refused, Rows, Waiting}
+  alias Ontic.Ontology.Sync.{Merge, Receipt, Refused, Rows, Vocabulary, Waiting}
   alias Ontic.Projects.Project
   alias Ontic.Repo.Dialect
 
@@ -29,7 +29,7 @@ defmodule Ontic.Ontology.Sync.Intake do
   @doc "See `Ontic.Ontology.Sync.import/3`."
   def run(%Project{} = project, machine, rows) do
     marks = for %{"id" => id, "mark" => mark} <- rows, is_binary(mark), into: %{}, do: {id, mark}
-    {parsed, refused} = parse(project, rows)
+    {parsed, refused} = parse(project, machine, rows)
 
     result =
       parsed
@@ -61,13 +61,16 @@ defmodule Ontic.Ontology.Sync.Intake do
 
   ## Checking
 
-  defp parse(project, rows) do
+  defp parse(project, machine, rows) do
+    parsed = Enum.map(rows, &{&1, Rows.parse(&1, project)})
+    Vocabulary.add_missing(for({row, {:ok, _parsed}} <- parsed, do: row), machine)
+
     links = Map.new(Repo.all(from l in LinkKind, where: l.status == :approved), &{&1.key, &1})
     kinds = MapSet.new(Repo.all(from k in Kind, where: k.status == :approved, select: k.key))
 
     results =
-      for row <- rows do
-        with {:ok, parsed} <- Rows.parse(row, project),
+      for {row, parsed} <- parsed do
+        with {:ok, parsed} <- parsed,
              {:ok, parsed} <- known(parsed, links, kinds) do
           {:ok, parsed}
         else

@@ -7,7 +7,19 @@ defmodule Ontic.Ontology.SyncTest do
   @moduletag spec: "ontic.ontology.req.fact_sync"
 
   alias Ontic.{Instances, Ledger, Ontology, Projects, TestEnv}
-  alias Ontic.Ontology.{Conflict, Derivation, Fact, FactSource, Node, Source, Sync}
+
+  alias Ontic.Ontology.{
+    Conflict,
+    Derivation,
+    Fact,
+    FactSource,
+    Kind,
+    LinkKind,
+    Node,
+    Source,
+    Sync
+  }
+
   alias Ontic.Ontology.Sync.{Receipt, Refused, Waiting}
   alias Ontic.Pending.Item
 
@@ -670,5 +682,102 @@ defmodule Ontic.Ontology.SyncTest do
     assert elem(towards.("north"), 1)[other["id"]] == other["mark"]
     Repo.update_all(Refused, set: [at: DateTime.add(DateTime.utc_now(), -25, :hour)])
     refute Map.has_key?(elem(towards.("north"), 1), other["id"])
+  end
+
+  describe "a kind that only one machine knows" do
+    # A fact of a new link kind about a node of a new kind.
+    defp flown(project) do
+      {:ok, _} =
+        Ontology.propose_kind(:owner, %{
+          key: "kite",
+          label: "Kite",
+          family: :work,
+          glyph: "square"
+        })
+
+      {:ok, _} =
+        Ontology.propose_link_kind(:owner, %{
+          key: "flown_at",
+          label: "flown at",
+          from_kinds: ["kite"],
+          object: :value,
+          cardinality: :one
+        })
+
+      fact(project, node(project, "kite", "Red one"), "flown_at", "the beach")
+    end
+
+    test "comes with the fact, approved and without a card" do
+      {id, rows} = elsewhere(&{flown(&1).id, all(&1)})
+      plain = elsewhere(&(stock(&1) && all(&1)))
+      assert Enum.all?(plain, &(&1["kinds"] == []))
+
+      project = project()
+      cards = count(Item)
+      assert %{new: 1} = take!(project, rows)
+      assert Repo.get!(Fact, id).predicate == "flown_at"
+      assert count(Item) == cards
+
+      assert %{label: "Kite", family: :work, glyph: "square", status: :approved} =
+               Repo.get_by!(Kind, key: "kite")
+
+      assert %{
+               cardinality: :one,
+               object: :value,
+               from_kinds: ["kite"],
+               value_type: :text,
+               status: :approved
+             } =
+               Repo.get_by!(LinkKind, key: "flown_at")
+
+      # History says where they came from, and a second time adds nothing.
+      changes = count(Ledger.Change)
+
+      assert Repo.exists?(
+               from c in Ledger.Change,
+                 where: c.reason == "Took over the kinds flown at, Kite from north"
+             )
+
+      take!(project, rows)
+      assert count(Ledger.Change) == changes
+
+      # And it goes on from here.
+      assert [%{"kinds" => [_, _]}] = all(project)
+    end
+
+    test "leaves the definition that is here, and a proposed one refuses the fact" do
+      rows = elsewhere(&(flown(&1) && all(&1)))
+      project = project()
+      agent = {:agent, Ecto.UUID.generate(), Ecto.UUID.generate(), 1}
+
+      {:ok, _} =
+        Ontology.propose_kind(agent, %{key: "kite", label: "Paper kite", family: :artifacts})
+
+      assert {:ok, %{new: 0, refused: %{"unknown_kind" => 1}}} =
+               Sync.import(project, "north", rows)
+
+      assert %{label: "Paper kite", family: :artifacts, status: :proposed} =
+               Repo.get_by!(Kind, key: "kite")
+
+      {:ok, _} = Ontology.approve_kind(:owner, "kite")
+      assert %{new: 1} = take!(project, rows)
+      assert %{label: "Paper kite", family: :artifacts} = Repo.get_by!(Kind, key: "kite")
+    end
+
+    test "does not come with a fact that is refused, nor when it makes no sense" do
+      [row] = elsewhere(&(flown(&1) && all(&1)))
+      project = project()
+      away = put_in(row["subject"]["domain"], "personal")
+
+      odd =
+        Map.put(row, "kinds", [
+          %{"of" => "node", "key" => "kite", "label" => "Kite", "family" => "toys"},
+          "odd"
+        ])
+
+      for row <- [away, odd], do: assert({:ok, %{new: 0}} = Sync.import(project, "north", [row]))
+      refute Repo.get_by(Kind, key: "kite")
+      refute Repo.get_by(LinkKind, key: "flown_at")
+    end
   end
 end
