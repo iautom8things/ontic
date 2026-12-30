@@ -256,6 +256,7 @@ defmodule OnticWeb.ThreadShowPartTest do
     view = page(conn)
     # In the thread it is a card, and nothing of it is registered before it is opened.
     assert has_element?(view, "section#part-c-widget[data-marker]", "Pricing")
+    assert has_element?(view, "#thread[data-workbench]")
     refute has_element?(view, "#entries iframe")
     assert has_element?(view, "#workbench-frames[phx-update=ignore]:not([data-src])")
     src = open_widget(view, "part-c-widget")

@@ -96,12 +96,14 @@ async (page, {act}) => {
       await same("opened again from the list")
       if (!phone) {
         await tab.locator("#inspector-toggle").click()
-        await tab.waitForSelector("#thread-workbench[data-state=closed]", {state: "attached"})
+        // In a wide window it stands beside the Inspector, else it waits under it.
+        await tab.waitForSelector(width === 1728 ? "#thread[data-inspector-open]" : open + "[data-under]", {state: "attached"})
         await tab.waitForTimeout(400)
-        await same("under the Inspector")
+        await same(width === 1728 ? "beside the Inspector" : "under the Inspector")
         await tab.keyboard.press("Escape")
+        await tab.waitForSelector(open + ':not([data-under]) [data-frame="part-station-1"]:not([data-parked])')
         await tab.waitForTimeout(400)
-        await show("station-1")
+        await same("back from the Inspector")
       }
       await act("live-reply")
       await tab.waitForTimeout(400)

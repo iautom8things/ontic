@@ -227,6 +227,7 @@ defmodule OnticWeb.LinkedShownTest do
     assert has_element?(view, "#wait-part-c-chart", "Loading Runs by day")
     # A widget has its card at once and is read when it is opened.
     assert has_element?(view, "section#part-c-widget[data-marker]", "Queue layout")
+    assert has_element?(view, "#thread[data-workbench]")
     assert has_element?(view, "#wait-files-c-file", "Loading plan.md")
     assert has_element?(view, "#wait-images-c-image", "Loading a picture")
     refute has_element?(view, "#entries iframe, #entries img")

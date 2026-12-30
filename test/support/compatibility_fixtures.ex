@@ -42,7 +42,7 @@ defmodule Ontic.CompatibilityFixtures do
   # Pinned baseline constants. Update only when the corresponding production
   # contract intentionally changes.
   @expected_look_version 1
-  @expected_look_token_count 210
+  @expected_look_token_count 211
   @writing_rule_sha256 "7c7f50beca629e9e0e3ff7942160f7bb236256ba9f1a5dd2b5f751f2deb4213f"
   @house_lines_helpers_sha256 "5771413980cd4c78f7a851f288ea99548aff5a1e0430e2a1ee9a03fe37c636af"
 

@@ -144,6 +144,8 @@ defmodule OnticWeb.ThreadLive do
 
   # The tables a chip reads: a fact, its subject and object, its sources.
   @fact_tables ~w(facts nodes fact_sources sources)
+  # What ?workbench= may name. All of them open its one list.
+  @workbench_views ~w(all decisions artifacts)
 
   # Tables whose changes can affect the Inspector Context snapshot or autonomy strip.
   @context_tables @fact_tables ++
@@ -223,6 +225,7 @@ defmodule OnticWeb.ThreadLive do
        switching: false,
        composer_picker: nil,
        diff_beside?: false,
+       both?: false,
        composer_headroom: %{},
        call_query: %{},
        path: "/",
@@ -421,6 +424,7 @@ defmodule OnticWeb.ThreadLive do
      |> Remote.find_turn(params["turn"], params["session"])
      |> Remote.find_item(params["item"])
      |> Remote.activity(params)
+     |> Remote.find_waiting(params["workbench"])
      |> assign(linked_snap: params["snap"])
      |> take_linked_snap()}
   end
@@ -459,7 +463,8 @@ defmodule OnticWeb.ThreadLive do
         "diff",
         "artifacts",
         "turn",
-        "session"
+        "session",
+        "workbench"
       ])
 
     path = URI.parse(uri).path
@@ -484,6 +489,7 @@ defmodule OnticWeb.ThreadLive do
      |> take_snap(params["snap"])
      |> open_find(params["find"])
      |> open_diff(params["diff"])
+     |> open_waiting(params["workbench"])
      |> open_artifacts(params["artifacts"])
      |> open_turn(params["turn"], params["session"])
      |> assign_presence()}
@@ -681,13 +687,25 @@ defmodule OnticWeb.ThreadLive do
     inspect_tab(socket, nil)
   end
 
+  # ?workbench= opens the workbench on its list, and ?item= beside it names the item.
+  defp open_waiting(%{assigns: %{thread: %{}, workbench: nil}} = socket, view)
+       when view in @workbench_views do
+    with true <- connected?(socket), {:ok, socket} <- open_workbench(socket, nil) do
+      socket
+    else
+      _not_yet -> socket
+    end
+  end
+
+  defp open_waiting(socket, _view), do: socket
+
   # Cmd K's Open Artifacts lands with ?artifacts=1, which opens the
   # thread's Artifacts pane and leaves the URL.
   defp open_artifacts(%{assigns: %{thread: %{}}} = socket, "1") do
     if connected?(socket),
       do:
         socket
-        |> assign(inspector: "artifacts", info_open: false, workbench: nil)
+        |> assign(inspector: "artifacts", info_open: false)
         |> push_patch(to: socket.assigns.path, replace: true),
       else: socket
   end
@@ -877,6 +895,8 @@ defmodule OnticWeb.ThreadLive do
         context_autonomy:
           if(thread, do: Autonomy.effective(thread.project, thread.version), else: %{}),
         diff_available: OnticWeb.DiffDrawer.available?(thread),
+        # The first paint too, so the thread has its place beside the workbench from there.
+        held_here: held_here(thread),
         info_open: false,
         stop_offer: nil,
         switching: false,
@@ -909,7 +929,7 @@ defmodule OnticWeb.ThreadLive do
       socket =
         socket
         |> Shell.visit_pm(thread)
-        |> assign(held: held, held_here: held_here(thread))
+        |> assign(held: held)
         |> assign_picker(thread)
         |> load_thread_trust_light()
 
@@ -1128,7 +1148,6 @@ defmodule OnticWeb.ThreadLive do
     socket =
       assign(socket,
         selected_worker: nil,
-        workbench: nil,
         inspector: tab,
         inspector_pr_id: pr_id,
         info_open: false,
@@ -3345,7 +3364,7 @@ defmodule OnticWeb.ThreadLive do
       |> Enum.reject(&is_nil/1)
 
     socket =
-      if id, do: assign(socket, inspector: nil, info_open: false, workbench: nil), else: socket
+      if id, do: assign(socket, inspector: nil, info_open: false), else: socket
 
     socket |> assign(evidence: id) |> put_entries(runs)
   end
@@ -5650,6 +5669,10 @@ defmodule OnticWeb.ThreadLive do
              pick in ["forward", "diagnose"],
       do: pick_message(pick, socket)
 
+  # Whether the thread has room for the workbench and the Inspector beside each other.
+  def handle_event("workbench_room", %{"both" => both?}, socket) when is_boolean(both?),
+    do: {:noreply, assign(socket, both?: both?)}
+
   def handle_event(event, params, %{assigns: %{remote: %{}}} = socket)
       when event not in @composer_events and event not in @message_events and
              event not in @ticket_events,
@@ -5905,8 +5928,7 @@ defmodule OnticWeb.ThreadLive do
       !a.diff_available ->
         {:noreply, socket}
 
-      a.workbench != nil or
-          inspecting?(a[:inspector], a.info_open, evidence_run(a.evidence, a.runs, a.progress)) ->
+      inspecting?(a[:inspector], a.info_open, evidence_run(a.evidence, a.runs, a.progress)) ->
         {:noreply, diff_in_place(socket, [])}
 
       true ->
@@ -6218,10 +6240,15 @@ defmodule OnticWeb.ThreadLive do
     do: {:noreply, socket}
 
   # The pill above the composer asks for the answer: with no hold that waits, it shows the rest.
-  def handle_event("open_workbench", params, socket) do
-    case open_workbench(socket, params["id"]) do
-      {:ok, socket} -> {:reply, %{open: true}, socket}
-      :none -> {:reply, %{open: false}, socket}
+  # One that waits under the Inspector comes back as they left it.
+  def handle_event("open_workbench", params, %{assigns: a} = socket) do
+    if params["id"] == nil and ThreadPanel.under?(a.workbench, a.both?, beside?(a)) do
+      {:reply, %{open: true}, clear_side(socket)}
+    else
+      case open_workbench(socket, params["id"]) do
+        {:ok, socket} -> {:reply, %{open: true}, socket}
+        :none -> {:reply, %{open: false}, socket}
+      end
     end
   end
 
@@ -10455,9 +10482,21 @@ defmodule OnticWeb.ThreadLive do
       do: :none,
       else:
         {:ok,
-         socket
-         |> inspect_tab(nil)
+         if(socket.assigns.both?, do: socket, else: clear_side(socket))
          |> assign(workbench: %{at: at, turn: System.unique_integer()})}
+  end
+
+  # Whether the Inspector or the diff stands beside the thread.
+  defp beside?(a) do
+    inspecting?(a[:inspector], a.info_open, evidence_run(a.evidence, a.runs, a.progress)) or
+      (a.diff_available and a.diff_beside?)
+  end
+
+  defp clear_side(socket) do
+    if socket.assigns.diff_beside?,
+      do: send_update(OnticWeb.DiffDrawer, id: "diff-drawer", toggle: true)
+
+    inspect_tab(socket, nil)
   end
 
   # What waits here, also from an earlier session or with no row on the page.
@@ -10484,15 +10523,17 @@ defmodule OnticWeb.ThreadLive do
 
   # What an agent showed on this page and can stand beside it.
   defp shown_briefs(%{parts: parts, files: files, domain_focus: focus}) do
+    widget_briefs(parts, focus) ++
+      Enum.flat_map(files, fn {_id, entry} -> ThreadComponents.file_briefs(entry) end)
+  end
+
+  defp widget_briefs(parts, focus) do
     wall = OnticWeb.DomainFocus.wall(focus)
 
-    widgets =
-      for {_id, entry} <- parts,
-          brief = PartComponents.brief(entry),
-          wall == :all or entry.widget_context.domain in [nil, wall],
-          do: brief
-
-    widgets ++ Enum.flat_map(files, fn {_id, entry} -> ThreadComponents.file_briefs(entry) end)
+    for {_id, entry} <- parts,
+        brief = PartComponents.brief(entry),
+        wall == :all or entry.widget_context.domain in [nil, wall],
+        do: brief
   end
 
   defp briefs(%{asks: asks, waits: waits, item: item, thread: thread}) do
@@ -12158,6 +12199,14 @@ defmodule OnticWeb.ThreadLive do
           id={"workbench-" <> @thread.slug}
           owner={@thread.slug}
           open={@workbench != nil}
+          under={
+            ThreadPanel.under?(
+              @workbench,
+              @both?,
+              inspecting?(@inspector, @info_open, evidence_run(@evidence, @runs, @progress)) or
+                (@diff_available and @diff_beside?)
+            )
+          }
           at={@workbench[:at]}
           turn={@workbench[:turn]}
           briefs={
@@ -12371,10 +12420,12 @@ defmodule OnticWeb.ThreadLive do
       <div
         id="thread"
         data-inspector-open={
-          @workbench != nil or
-            inspecting?(@inspector, @info_open, evidence_run(@evidence, @runs, @progress))
+          inspecting?(@inspector, @info_open, evidence_run(@evidence, @runs, @progress))
         }
-        data-workbench={@held_here > 0 or map_size(@asks) > 0}
+        data-workbench={
+          @held_here > 0 or map_size(@asks) > 0 or widget_briefs(@parts, @domain_focus) != []
+        }
+        data-workbench-open={@workbench != nil}
         data-diff-beside={@diff_available and @diff_beside?}
         class="flex min-h-full flex-col"
       >

@@ -126,6 +126,9 @@ defmodule OnticWeb.ThreadShowFileTest do
     refute has_element?(view, short_block <> " [data-show-all]")
     assert text_at(d, short_block) =~ "def hi, do: :hi"
 
+    # A file alone keeps no room beside the text (ontic.web.threads.req.workbench_place).
+    refute has_element?(view, "#thread[data-workbench]")
+
     # Beside the thread it reads whole.
     render_hook(view, "open_workbench", %{"id" => "files-c-show-0"})
     render_async(view)

@@ -1338,6 +1338,15 @@ defmodule OnticWeb.ThreadLive.Remote do
     put_flash(socket, :error, "#{instance} could not say where that turn is.")
   end
 
+  @doc "Opens the workbench on its list for ?workbench=, as on a thread of this machine."
+  @spec find_waiting(Phoenix.LiveView.Socket.t(), String.t() | nil) ::
+          Phoenix.LiveView.Socket.t()
+  def find_waiting(%{assigns: %{remote: %{workbench: nil}}} = socket, view)
+      when view in ~w(all decisions artifacts),
+      do: if(connected?(socket), do: open_workbench(socket, nil), else: socket)
+
+  def find_waiting(socket, _view), do: socket
+
   @doc """
   Lands on the waiting item `id` (h-42), which stands after the newest message here, as
   `?item=` does on a thread of this machine (ontic.web.threads.req.deep_links).
@@ -1826,13 +1835,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  # Whatever else opens beside the thread takes the workbench's place.
-  defp put(socket, fields) do
-    fields = Map.new(fields)
-    beside? = Enum.any?([:usage, :activity, :tab, :info], &fields[&1])
-    fields = if beside?, do: Map.put(fields, :workbench, nil), else: fields
-    assign(socket, remote: Map.merge(socket.assigns.remote, fields))
-  end
+  defp put(socket, fields),
+    do: assign(socket, remote: Map.merge(socket.assigns.remote, Map.new(fields)))
 
   ## Messages
 
@@ -3200,9 +3204,9 @@ defmodule OnticWeb.ThreadLive.Remote do
         {:noreply, socket}
 
       # The Inspector stands over the Diff in the same column, so it makes room.
-      remote.usage || remote.activity || remote.tab || remote.workbench ->
+      remote.usage || remote.activity || remote.tab ->
         send_update(DiffDrawer, id: "diff-drawer", open: true)
-        socket = put(socket, usage: false, tab: nil, workbench: nil)
+        socket = put(socket, usage: false, tab: nil)
         to = Fleet.thread_path(remote.instance, remote.slug)
         {:noreply, if(remote.activity, do: push_patch(socket, to: to), else: socket)}
 
@@ -3298,12 +3302,19 @@ defmodule OnticWeb.ThreadLive.Remote do
     id = params["id"]
     at = if id == "oldest", do: ThreadPanel.oldest(briefs), else: id
 
-    if id == "oldest" and at == nil do
-      {:reply, %{open: false}, socket}
-    else
-      socket = open_workbench(socket, at)
-      to = Fleet.thread_path(remote.instance, remote.slug)
-      {:reply, %{open: true}, if(remote.activity, do: push_patch(socket, to: to), else: socket)}
+    cond do
+      # One that waits under the Inspector comes back as they left it.
+      id == nil and ThreadPanel.under?(remote.workbench, socket.assigns.both?, beside?(socket)) ->
+        {:reply, %{open: true}, leave_activity(clear_side(socket), remote)}
+
+      id == "oldest" and at == nil ->
+        {:reply, %{open: false}, socket}
+
+      socket.assigns.both? ->
+        {:reply, %{open: true}, open_workbench(socket, at)}
+
+      true ->
+        {:reply, %{open: true}, socket |> open_workbench(at) |> leave_activity(remote)}
     end
   end
 
@@ -4299,30 +4310,42 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp shown_briefs(%{workbench: nil}, _focus), do: []
 
   defp shown_briefs(%{shown: shown}, focus) do
-    wall = DomainFocus.wall(focus)
+    files =
+      for {_id, {:ready, %{type: :files} = entry}} <- shown,
+          brief <- ThreadComponents.file_briefs(entry),
+          do: brief
 
-    Enum.flat_map(shown, fn
-      {_id, {_state, %{type: :part} = entry}} ->
-        here? = wall == :all or get_in(entry, [:widget_context, :domain]) in [nil, wall]
-        if here?, do: entry |> PartComponents.brief() |> List.wrap(), else: []
-
-      {_id, {:ready, %{type: :files} = entry}} ->
-        ThreadComponents.file_briefs(entry)
-
-      _other ->
-        []
-    end)
+    widget_briefs(shown, focus) ++ files
   end
 
-  defp open_workbench(socket, at),
-    do:
-      put(socket,
-        workbench: %{at: at, turn: System.unique_integer()},
-        usage: false,
-        info: false,
-        activity: nil,
-        tab: nil
-      )
+  defp widget_briefs(shown, focus) do
+    wall = DomainFocus.wall(focus)
+
+    for {_id, {_state, %{type: :part} = entry}} <- shown,
+        wall == :all or get_in(entry, [:widget_context, :domain]) in [nil, wall],
+        brief = PartComponents.brief(entry),
+        do: brief
+  end
+
+  defp open_workbench(socket, at) do
+    socket = if socket.assigns.both?, do: socket, else: clear_side(socket)
+    put(socket, workbench: %{at: at, turn: System.unique_integer()})
+  end
+
+  # Whether the Inspector or the diff stands beside the thread.
+  defp beside?(%{assigns: %{remote: remote, diff_beside?: diff?}}),
+    do: !!(remote.usage || remote.activity || remote.tab || remote.info || diff?)
+
+  defp clear_side(socket) do
+    if socket.assigns.diff_beside?, do: send_update(DiffDrawer, id: "diff-drawer", toggle: true)
+    put(socket, usage: false, info: false, activity: nil, tab: nil)
+  end
+
+  # The address holds the activity that was open.
+  defp leave_activity(socket, %{activity: nil}), do: socket
+
+  defp leave_activity(socket, remote),
+    do: push_patch(socket, to: Fleet.thread_path(remote.instance, remote.slug))
 
   defp asks?(%Row{data: %{hold: %Ontic.Holds.Hold{} = hold}}),
     do: Ontic.Holds.Hold.asking?(hold)
@@ -4360,6 +4383,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       holds: holds,
       briefs: briefs(holds),
       shows: shown_briefs(remote, assigns.domain_focus),
+      widgets?: widget_briefs(remote.shown, assigns.domain_focus) != [],
       asked_elsewhere: QuickAct.questions(assigns.attention, nil, Enum.map(holds, & &1.id)),
       down: for(row <- holds, Attention.down?(assigns.attention, row), do: row.id),
       voice: voice(remote.thread),
@@ -4398,6 +4422,14 @@ defmodule OnticWeb.ThreadLive.Remote do
           id="workbench-linked"
           owner={@remote.instance <> "/" <> @remote.slug}
           open={@remote.workbench != nil}
+          under={
+            ThreadPanel.under?(
+              @remote.workbench,
+              @both?,
+              !!(@remote.usage || @remote.activity || @remote.tab || @remote.info ||
+                   (@diff? && @diff_beside?))
+            )
+          }
           at={@remote.workbench[:at]}
           turn={@remote.workbench[:turn]}
           briefs={@briefs ++ @shows}
@@ -4517,11 +4549,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       <div
         id="thread"
         data-instance={@remote.instance}
-        data-inspector-open={
-          @remote.usage or @remote.activity != nil or @remote.tab != nil or
-            @remote.workbench != nil
-        }
-        data-workbench={@briefs != []}
+        data-inspector-open={@remote.usage or @remote.activity != nil or @remote.tab != nil}
+        data-workbench={@briefs != [] or @widgets?}
+        data-workbench-open={@remote.workbench != nil}
         data-diff-beside={@diff? and @diff_beside?}
         class="flex min-h-full flex-col"
       >

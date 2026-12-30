@@ -802,8 +802,10 @@ defmodule OnticWeb.Components.Surfaces do
           return
         }
         if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || "picking" in document.documentElement.dataset) return
-        // The Inspector waits under the panel on the right, which closes first (.Side's escape).
-        const above = open.filter(layer => !(document.documentElement.dataset.side && layer.el.matches(".o-inspector")))
+        // The Inspector waits under the panel on the right, which closes first (.Side's escape),
+        // and the workbench under the Inspector.
+        const above = open.filter(layer => !layer.el.hasAttribute("data-under") &&
+          !(document.documentElement.dataset.side && layer.el.matches(".o-inspector, .o-workbench")))
         const top = above.findLast(layer => shown(layer.el) && !layer.inline()) ||
           above.findLast(layer => !layer.focusOutside(document.activeElement)) ||
           (marker() && above.findLast(layer => layer.el.matches(".o-workbench")))
@@ -847,6 +849,11 @@ defmodule OnticWeb.Components.Surfaces do
             if (this.isOpen) this.focusIn()
           })
           this.el.addEventListener("overlay:layout", () => { if (this.isOpen) this.layout() })
+          // What the sheet shows now needs another height on the phone.
+          this.el.addEventListener("overlay:detent", e => {
+            this.detent = e.detail === "large" ? this.tall() : 0.64
+            if (this.isOpen) this.layout()
+          })
           this.onDown = e => this.pointerdown(e)
           this.onResize = () => {
             this.responsiveTrigger()
@@ -1204,7 +1211,7 @@ defmodule OnticWeb.Components.Surfaces do
         inline() {
           return this.el.parentElement?.hasAttribute("data-inline") ||
             getComputedStyle(this.el).position === "sticky" ||
-            (this.el.classList.contains("o-inspector") && getComputedStyle(this.el.previousElementSibling).display === "none")
+            (this.el.matches(".o-inspector, .o-workbench") && getComputedStyle(this.el.previousElementSibling).display === "none")
         },
         keydown(e) {
           if (e.isComposing || e.defaultPrevented) return
@@ -2580,7 +2587,9 @@ defmodule OnticWeb.Components.Surfaces do
   the handle moves right, and its right edge never passes 45 percent of the
   window, so what stands beside it keeps the larger part. With `var` the size
   goes to that custom property on the document root instead of the box's own
-  style, so everything that reads the token follows it.
+  style, so everything that reads the token follows it. With `grows={:left}` it
+  stands on the left edge of a box at the window's right side, which grows as the
+  handle moves left, up to `max`.
 
   With `axis={:y}` the handle stands on the box's top edge, and the box grows as it
   moves up. The size is a share of the positioned box around it, in percent, so
@@ -2595,6 +2604,7 @@ defmodule OnticWeb.Components.Surfaces do
   attr :min, :integer, default: nil
   attr :max, :integer, default: nil
   attr :var, :string, default: nil, doc: "a root custom property that takes the size"
+  attr :grows, :atom, default: :right, values: [:right, :left]
   attr :class, :any, default: nil
   slot :inner_block
 
@@ -2616,6 +2626,7 @@ defmodule OnticWeb.Components.Surfaces do
       data-min={@min}
       data-max={@max}
       data-var={@var}
+      data-grows={@grows}
       class={[
         "touch-none select-none",
         if(@axis == :y, do: "cursor-row-resize", else: "cursor-col-resize"),
@@ -2631,8 +2642,9 @@ defmodule OnticWeb.Components.Surfaces do
           const el = this.el
           // A height is kept as a share of the box around it, a width in px.
           this.tall = el.getAttribute("aria-orientation") === "horizontal"
+          this.back = el.dataset.grows === "left"
           this.apply(this.saved())
-          const at = e => this.tall ? -e.clientY : e.clientX
+          const at = e => this.tall ? -e.clientY : this.back ? -e.clientX : e.clientX
           el.addEventListener("pointerdown", e => {
             if (e.button !== 0 || !e.isPrimary || !this.box()) return
             try { el.setPointerCapture(e.pointerId) } catch (_) { return }
@@ -2663,7 +2675,7 @@ defmodule OnticWeb.Components.Surfaces do
             const size = this.size()
             const to = this.tall
               ? {ArrowUp: size + STEP, ArrowDown: size - STEP, Home: 0, End: this.frame()}[e.key]
-              : {ArrowLeft: size - STEP, ArrowRight: size + STEP}[e.key]
+              : {[this.back ? "ArrowRight" : "ArrowLeft"]: size - STEP, [this.back ? "ArrowLeft" : "ArrowRight"]: size + STEP}[e.key]
             if (e.key !== "Enter" && to === undefined) return
             e.preventDefault()
             if (e.key === "Enter") return this.save(null)
@@ -2691,6 +2703,7 @@ defmodule OnticWeb.Components.Surfaces do
         },
         most() {
           const {min, max} = this.el.dataset
+          if (this.back) return Number(max)
           const start = this.box().getBoundingClientRect().left
           return Math.max(Number(min), Math.min(Number(max) || Infinity, window.innerWidth * 0.45 - start))
         },
