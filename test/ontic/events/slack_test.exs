@@ -263,6 +263,9 @@ defmodule Ontic.Events.SlackTest do
     assert again.id == subscription.id
     assert Slack.resources(ctx.account) == {:ok, ["billing", "release-ops"]}
 
+    assert %{places_help: "Name at least one channel. A message you send with a file" <> _} =
+             Events.choices(ctx.source)
+
     # Slack's pages can be shorter than what was asked for.
     put!(messages: %{}, page: 1)
     assert Slack.resources(ctx.account) == {:ok, ["billing", "release-ops"]}

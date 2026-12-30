@@ -52,6 +52,10 @@ defmodule Ontic.Events.Slack do
   def kind_words(_kind), do: nil
 
   @impl true
+  def places_help,
+    do: "Name at least one channel. A message you send with a file may not wake the agent."
+
+  @impl true
   def resources(account), do: member_of(account, [], nil)
 
   # A page can be shorter than the limit and still not be the last one.

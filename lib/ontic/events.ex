@@ -232,7 +232,8 @@ defmodule Ontic.Events do
   @spec choices(Source.t()) :: %{
           fields: [String.t()],
           kinds: [String.t()],
-          resources: [String.t()]
+          resources: [String.t()],
+          places_help: String.t()
         }
   def choices(%Source{} = source) do
     provider = Map.fetch!(providers(), source.provider)
@@ -249,7 +250,12 @@ defmodule Ontic.Events do
     %{
       fields: provider.fields(),
       kinds: if(has?.(:kinds, 0), do: provider.kinds(), else: []),
-      resources: resources
+      resources: resources,
+      places_help:
+        if(has?.(:places_help, 0),
+          do: provider.places_help(),
+          else: "With none, every place counts."
+        )
     }
   end
 

@@ -82,7 +82,13 @@ defmodule Ontic.Events.Provider do
   @callback check(account(), Ontic.Events.Filter.t(), by :: String.t() | :owner) ::
               {:ok, Ontic.Events.Filter.t()} | {:error, String.t()}
 
-  @optional_callbacks kind_words: 1, kinds: 0, resources: 1, here?: 0, check: 3
+  @doc """
+  What a person reads below the places when they subscribe an agent, for an adapter where a wish
+  without a place does not mean every place.
+  """
+  @callback places_help() :: String.t()
+
+  @optional_callbacks kind_words: 1, kinds: 0, resources: 1, here?: 0, check: 3, places_help: 0
 
   @doc """
   One page of what happened since `cursor` that a filter of `wanted` may match. The cursor is

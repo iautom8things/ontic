@@ -349,7 +349,7 @@ defmodule OnticWeb.SubscribeSheet do
         phx-debounce="300"
       />
       <p class="text-meta text-graphite">
-        Put a comma between several. With none, every place counts.
+        Put a comma between several. {@choices.places_help}
       </p>
     </fieldset>
     <.typed
