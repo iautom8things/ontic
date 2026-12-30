@@ -265,7 +265,7 @@ defmodule Ontic.Activity do
             sources.search sources.refresh sources.propose_list projects.create projects.update agents.create
             agents.update agents.restore_version look.set_tokens look.tokens candidates.propose
             candidates.standing thread.show_file watches.create watches.list watches.cancel
-            events.subscribe events.list events.unsubscribe
+            events.subscribe events.list events.recent events.update events.unsubscribe
             pr.watch pr.unwatch pr.status helpers.council
             decisions.ask decisions.withdraw commitments.track commitments.resolve routines.propose
             routines.propose_command routines.list routines.read routines.control)
@@ -677,6 +677,25 @@ defmodule Ontic.Activity do
       target: text(input["provider"]),
       clause: "set a subscription",
       many: "set %n subscriptions"
+    )
+  end
+
+  defp describe({:ontic, "events.recent"}, _input, _raw) do
+    base(:status, :status, "Checked subscriptions", "Checking subscriptions", "hero-bell-micro",
+      noun: "subscriptions",
+      clause: "checked status",
+      many: "checked status %n times"
+    )
+  end
+
+  defp describe({:ontic, "events.update"}, _input, _raw) do
+    ontic_write(
+      "events.update",
+      "Changed a subscription",
+      "Changing a subscription",
+      "hero-bell-micro",
+      clause: "changed a subscription",
+      many: "changed %n subscriptions"
     )
   end
 

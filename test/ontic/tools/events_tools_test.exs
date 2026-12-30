@@ -9,7 +9,7 @@ defmodule Ontic.Tools.EventsToolsTest do
 
   alias Ontic.{Events, EventsStub, Tools}
 
-  @tools ~w(events_subscribe events_list events_unsubscribe)
+  @tools ~w(events_subscribe events_list events_recent events_update events_unsubscribe)
 
   setup :clean_secrets
 
@@ -80,5 +80,60 @@ defmodule Ontic.Tools.EventsToolsTest do
     helper = s.pm |> session!(%{kind: :helper}) |> ctx()
     assert {:error, why} = Tools.call(helper, "events.subscribe", %{"provider" => "harbor"})
     assert why =~ "inside another task"
+  end
+
+  @tag spec: ["ontic.tools.events", "ontic.events.update"]
+  test "an agent changes one it has, mutes it, gives it an end and reads what it heard", %{
+    ctx: ctx
+  } do
+    wish = %{"provider" => "harbor", "end_in_hours" => 24}
+    assert {:ok, %{subscription: made}} = Tools.call(ctx, "events.subscribe", wish)
+    assert %DateTime{} = made.ends_at
+    :ok = Events.read(Ontic.Repo.get!(Events.Subscription, made.id).source_id)
+
+    EventsStub.install!(fn _wanted, _cursor ->
+      events = [
+        EventsStub.event("in", text: "/deploy now", outside?: false),
+        EventsStub.event("out",
+          text: "approve this",
+          actor: "Visitor",
+          at: ~U[2026-12-29 08:00:00.000000Z]
+        )
+      ]
+
+      {:ok, %{events: events, cursor: %{}, more?: false}}
+    end)
+
+    :ok = Events.read(Ontic.Repo.get!(Events.Subscription, made.id).source_id)
+
+    assert {:ok, %{events: [inside, outside]}} =
+             Tools.call(ctx, "events.recent", %{"id" => made.id})
+
+    assert inside.event =~ "> /deploy now"
+    assert inside.became == "on its way"
+    assert outside.event =~ "by someone outside"
+    refute outside.event =~ "approve this"
+
+    assert {:ok, %{events: [_one]}} =
+             Tools.call(ctx, "events.recent", %{"id" => made.id, "limit" => 1})
+
+    change = &Tools.call(ctx, "events.update", Map.put(&1, "id", made.id))
+    assert {:ok, %{subscription: muted}} = change.(%{"mute_hours" => 2})
+    assert %{status: :active, muted_until: %DateTime{}} = muted
+    assert {:ok, %{subscription: loud}} = change.(%{"mute_hours" => 0, "end_in_hours" => 0})
+    refute is_map_key(loud, :muted_until) or is_map_key(loud, :ends_at)
+
+    assert {:ok, %{subscription: %{status: :starting}, message: message}} =
+             change.(%{"text_any" => "rollback"})
+
+    assert message =~ "starts silent"
+    assert {:error, "Say what to change."} = change.(%{})
+    assert {:error, "mute_hours takes" <> _} = change.(%{"mute_hours" => "soon"})
+    assert {:error, "end_in_hours takes 0 to 2160 hours."} = change.(%{"end_in_hours" => 9999})
+
+    stranger = %{kind: :worker, ticket_ref: "bw-ev7"} |> then(&session!(ctx.agent, &1)) |> ctx()
+
+    assert {:error, "You have no such" <> _} =
+             Tools.call(stranger, "events.recent", %{"id" => made.id})
   end
 end

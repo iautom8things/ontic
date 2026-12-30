@@ -450,6 +450,96 @@ defmodule Ontic.EventsTest do
     assert Events.pause(place, paused.id) == {:error, "This subscription has ended."}
   end
 
+  @tag spec: "ontic.events.update"
+  test "a filter changed in place starts silent, and what waited under the old one is dropped",
+       ctx do
+    place = {:thread, ctx.thread.id}
+    subscription = active!(ctx.session, %{"kinds" => ["message.created"], "actors" => ["Sam"]})
+    says([event("old")])
+    :ok = Events.read(subscription.source_id)
+    assert [%{status: :waiting} = waited] = Repo.all(Events.Delivery)
+
+    change = %{filter: %{"actors" => [], "resources" => ["incidents"]}}
+    assert {:ok, changed} = Events.update(place, :owner, subscription.id, change)
+    assert %{status: :starting, filter: filter, id: id} = changed
+    assert filter == %{"kinds" => ["message.created"], "resources" => ["incidents"]}
+    assert id == subscription.id and changed.wish_id != subscription.wish_id
+    assert %{status: :dropped, reason: "its filter was changed"} = Repo.reload!(waited)
+
+    says([event("before", resource: "incidents")])
+    :ok = Events.read(subscription.source_id)
+    says([event("after", resource: "incidents"), event("other")])
+    :ok = Events.read(subscription.source_id)
+    # What it heard before stays with it.
+    assert heard(subscription) == ["after", "old"]
+  end
+
+  @tag spec: "ontic.events.update"
+  test "a change that cannot be is refused, and one that changes nothing starts nothing", ctx do
+    place = {:thread, ctx.thread.id}
+    one = active!(ctx.session, %{"actors" => ["Sam"]})
+    two = active!(ctx.session, %{"actors" => ["Kim"]})
+    update = &Events.update(place, :owner, &1, &2)
+
+    assert {:error, "This source has no filter" <> _} =
+             update.(one.id, %{filter: %{"x" => ["y"]}})
+
+    assert {:error, why} = update.(two.id, %{filter: %{"actors" => ["Sam"]}})
+    assert why == "Your subscription #{one.id} has this filter already."
+
+    assert {:error, "You have no such" <> _} =
+             Events.update({:agent, ctx.pm.agent_id}, :owner, one.id, %{muted_until: nil})
+
+    assert {:ok, %{status: :active}} = update.(one.id, %{filter: %{"actors" => ["Sam"]}})
+    {:ok, _paused} = Events.pause(place, two.id)
+    assert {:ok, %{status: :paused}} = update.(two.id, %{filter: %{"actors" => ["Ana"]}})
+    {:ok, _ended} = Events.unsubscribe(place, one.id)
+    assert {:error, "This subscription has ended."} = update.(one.id, %{muted_until: nil})
+  end
+
+  @tag spec: "ontic.events.update"
+  test "a muted subscription tells nothing, also not later, and goes on without a new start",
+       ctx do
+    place = {:thread, ctx.thread.id}
+    subscription = active!(ctx.session)
+    says([event("a")])
+    :ok = Events.read(subscription.source_id)
+
+    later = DateTime.add(DateTime.utc_now(), 1, :hour)
+    assert {:ok, muted} = Events.update(place, :owner, subscription.id, %{muted_until: later})
+    assert Events.muted?(muted) and muted.status == :active
+    assert [%{status: :dropped, reason: "muted"}] = Repo.all(Events.Delivery)
+
+    says([event("a"), event("b")])
+    :ok = Events.read(subscription.source_id)
+    assert {:ok, _loud} = Events.update(place, :owner, subscription.id, %{muted_until: nil})
+    says([event("a"), event("b"), event("c")])
+    :ok = Events.read(subscription.source_id)
+    assert heard(subscription) == ["a", "c"]
+  end
+
+  @tag spec: "ontic.events.update"
+  test "a subscription ends at its time, once what it heard before is told", ctx do
+    place = {:thread, ctx.thread.id}
+    subscription = active!(ctx.session)
+    later = DateTime.add(DateTime.utc_now(), 1, :hour)
+    assert {:ok, _} = Events.update(place, :owner, subscription.id, %{expires_at: later})
+    says([event("a")])
+    :ok = Events.read(subscription.source_id)
+    assert [%{status: :waiting} = waiting] = Repo.all(Events.Delivery)
+
+    Repo.update_all(Subscription, set: [expires_at: DateTime.add(DateTime.utc_now(), -1)])
+    says([event("a"), event("b")])
+    :ok = Events.read(subscription.source_id)
+    assert heard(subscription) == ["a"]
+    assert Repo.reload!(subscription).status == :active
+
+    waiting |> Ecto.Changeset.change(status: :woken) |> Repo.update!()
+    :ok = Events.read(subscription.source_id)
+    assert %{status: :ended, end_reason: "expired"} = Repo.reload!(subscription)
+    assert jobs() == []
+  end
+
   @tag spec: "ontic.events.pause"
   test "one whose thread moved to the other domain in the pause ends when it is resumed", ctx do
     paused = active!(ctx.session)

@@ -111,6 +111,7 @@ defmodule Ontic.Events.Deliveries do
 
     cond do
       subscription.status != :active -> {:error, {:over, to_string(subscription.status)}}
+      Events.muted?(subscription) -> {:error, {:over, "muted"}}
       reason = Events.unfit(subscription) -> {:error, {:over, to_string(reason)}}
       true -> :ok
     end
@@ -193,6 +194,19 @@ defmodule Ontic.Events.Deliveries do
     end
 
     :ok
+  end
+
+  @doc "Those of `subscription_ids` that something still waits for."
+  @spec waiting([String.t()]) :: [String.t()]
+  def waiting([]), do: []
+
+  def waiting(subscription_ids) do
+    Repo.all(
+      from d in Delivery,
+        where: d.subscription_id in ^subscription_ids and d.status in ^@open,
+        distinct: true,
+        select: d.subscription_id
+    )
   end
 
   @doc "Drops what still waits for these subscriptions."

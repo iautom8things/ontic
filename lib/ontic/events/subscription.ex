@@ -4,7 +4,8 @@ defmodule Ontic.Events.Subscription do
   `starting` until a whole read has passed, so nothing from before it counts, then `active`.
   `paused` hears nothing and begins again as `starting`. `ended` keeps its reason and stays.
   Without `created_by_session_id` the owner made it. `wish_id` is all that a linked machine that
-  reads for it knows of it, and a new one each time it starts.
+  reads for it knows of it, and a new one each time it starts. Until `muted_until` it stays and
+  tells nothing. At `expires_at` it ends, once what it heard before is told.
   """
   use Ontic, :schema
 
@@ -20,6 +21,8 @@ defmodule Ontic.Events.Subscription do
     field :status, Ecto.Enum, values: [:starting, :active, :paused, :ended], default: :starting
     field :end_reason, :string
     field :ended_at, :utc_datetime_usec
+    field :muted_until, :utc_datetime_usec
+    field :expires_at, :utc_datetime_usec
     timestamps()
   end
 end

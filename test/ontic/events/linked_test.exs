@@ -468,4 +468,27 @@ defmodule Ontic.Events.LinkedTest do
     assert why =~ "Name one login of annex: harbor / northstar / robin."
     assert Events.of({:agent, agent.id}) == []
   end
+
+  @tag spec: ["ontic.events.linked", "ontic.events.update"]
+  test "a changed filter is a new wish there, and what waited for the old one is not sent", ctx do
+    connect!()
+    subscription = active!(ctx.session)
+    says([event("old")])
+    Events.read(here().id)
+    target = {:agent, ctx.session.agent_id}
+    change = %{filter: %{"kinds" => ["message.edited"], "text_any" => ["rollback"]}}
+
+    assert {:ok, %{status: :starting} = changed} =
+             Events.update(target, :owner, subscription.id, change)
+
+    Events.read(there().id)
+    assert waiting() == []
+    assert [%{wish: wish, filter: %{"kinds" => ["message.edited"]}, text: true}] = Repo.all(Wish)
+    assert wish == changed.wish_id
+    Events.read(here().id)
+    says([event("new", kind: "message.edited", text: "rollback"), event("other")])
+    Events.read(here().id)
+    Events.read(there().id)
+    assert heard(subscription) == ["new"]
+  end
 end
