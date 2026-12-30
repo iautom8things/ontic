@@ -121,6 +121,8 @@ defmodule Ontic.Harness.Event do
           # Only for the session: a call to one of the program's own servers ran and never asked.
           | {:unasked_call, %{call_id: String.t(), name: String.t()}}
           | {:commands, %{entries: [map()]}}
+          # The whole step list of the running turn, from a program that sends it beside its calls.
+          | {:plan, %{steps: [Ontic.Activity.plan_step()]}}
           | {:mcp_status, %{required(:servers) => [server()], optional(:error) => String.t()}}
           | {:work_started,
              %{

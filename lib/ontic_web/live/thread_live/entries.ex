@@ -130,7 +130,8 @@ defmodule OnticWeb.ThreadLive.Entries do
             work_runs: %{},
             last_run_id: nil,
             settled: [],
-            images: %{}
+            images: %{},
+            plan: []
 
   @type t :: %__MODULE__{}
 
@@ -868,7 +869,8 @@ defmodule OnticWeb.ThreadLive.Entries do
         reply: open.reply,
         texts: open.texts,
         turn_work: Map.get(open, :subagents, []) ++ Map.get(open, :jobs, []),
-        images: Map.get(open, :images, %{})
+        images: Map.get(open, :images, %{}),
+        plan: Enum.reduce((run && run.calls) || [], [], &(&1[:plan_steps] || &2))
     }
   end
 
@@ -1759,7 +1761,8 @@ defmodule OnticWeb.ThreadLive.Entries do
          last: nil,
          reply: nil,
          texts: [],
-         images: %{}
+         images: %{},
+         plan: []
      }, []}
   end
 
@@ -1869,9 +1872,14 @@ defmodule OnticWeb.ThreadLive.Entries do
          runs: Map.put(state.runs, run.id, run),
          calls: Map.put(state.calls, id, run.id),
          n: state.n + 1,
-         last: {:call, id}
+         last: {:call, id},
+         plan: call[:plan_steps] || state.plan
      }, []}
   end
+
+  # One that comes after its turn ended has no bar to change.
+  defp on(%{open?: true} = state, {:plan, %{steps: steps}}, _at),
+    do: {%{state | plan: steps}, []}
 
   defp on(state, {:tool_updated, %{call_id: id} = info}, at) do
     before = find_call(state, id)
@@ -1970,7 +1978,8 @@ defmodule OnticWeb.ThreadLive.Entries do
          reply: nil,
          texts: [],
          command: nil,
-         images: %{}
+         images: %{},
+         plan: []
      }, thoughts ++ put_reply_actions(completed, run) ++ made_up ++ List.wrap(run)}
   end
 

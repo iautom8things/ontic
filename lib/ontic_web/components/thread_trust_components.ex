@@ -910,39 +910,25 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   ## 4. Collapsible Live Plan / Steps Bar (above work_row/1)
 
   @doc """
-  Quiet collapsible checklist showing the active turn's structured plan steps.
-  Collapsed shows "Step K of N · <active step>"; expanding reveals the full list
-  without shifting prior conversation above.
+  The running turn's plan (ontic.web.threads.req.plan_bar): folded, one line
+  with the step the agent is on; open, every step, with the current one in view.
   """
   attr :steps, :list, default: []
   attr :id, :string, default: "plan-bar"
 
   def plan_bar(assigns) do
-    steps = assigns.steps || []
-    total = length(steps)
-    done_count = Enum.count(steps, &(&1.status == :done))
-    active_index = Enum.find_index(steps, &(&1.status == :in_progress))
-    active = if active_index, do: Enum.at(steps, active_index)
-    step_num = if active_index, do: active_index + 1, else: min(done_count + 1, total)
-
-    headline =
-      cond do
-        active -> "Step #{step_num} of #{total} · #{active.content}"
-        done_count == total and total > 0 -> "Plan complete · #{done_count} of #{total}"
-        total > 0 -> "#{done_count} of #{total} steps done"
-        true -> ""
-      end
+    counts = Enum.frequencies_by(assigns.steps, & &1.status)
 
     assigns =
       assign(assigns,
-        total: total,
-        done_count: done_count,
-        headline: headline
+        total: length(assigns.steps),
+        done: Map.get(counts, :done, 0),
+        headline: plan_headline(assigns.steps, counts)
       )
 
     ~H"""
     <div
-      :if={@total > 0}
+      :if={@steps != []}
       id={@id}
       class="my-1 rounded-lg border border-line bg-raised px-3 py-1.5 text-body-sm offline:hidden"
     >
@@ -950,47 +936,105 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         <.disclosure_button
           id={@id <> "-toggle"}
           controls={@id <> "-list"}
+          display="grid"
           class="group -ml-1.5 min-w-0 flex-1 justify-start gap-1.5 text-ink"
         >
           <.icon
             name="hero-chevron-right-micro"
             class="size-4 shrink-0 text-icon transition-transform duration-(--o-dur-fast) group-aria-expanded:rotate-90"
           />
-          <span class="min-w-0 flex-1 truncate font-medium">{@headline}</span>
+          <span class="min-w-0 flex-1 truncate text-left font-medium">{@headline}</span>
           <span class="shrink-0 text-caption text-graphite tabular-nums">
-            {@done_count}/{@total}
+            {@done}/{@total}
           </span>
         </.disclosure_button>
       </div>
-      <ol id={@id <> "-list"} class="mt-1.5 hidden grid gap-1 border-t border-line pt-2 pb-1">
+      <ol
+        id={@id <> "-list"}
+        phx-hook=".PlanSteps"
+        class="relative mt-1.5 hidden max-h-72 gap-1 overflow-y-auto overscroll-contain border-t border-line pt-2 pb-1"
+      >
         <li
           :for={{step, idx} <- Enum.with_index(@steps)}
           id={"#{@id}-step-#{idx}"}
+          data-status={step.status}
           class="flex min-w-0 items-start gap-2 text-meta"
         >
-          <%= case step.status do %>
-            <% :done -> %>
-              <.icon name="hero-check-circle-mini" class="mt-0.5 size-4 shrink-0 text-live-ink" />
-              <span class="min-w-0 flex-1 text-graphite line-through wrap-anywhere">
-                {step.content}
-              </span>
-            <% :in_progress -> %>
-              <span class="mt-0.5 shrink-0"><.spinner size="sm" /></span>
-              <span class="min-w-0 flex-1 font-semibold text-ink wrap-anywhere">
-                {step.content}
-              </span>
-            <% _ -> %>
-              <.icon
-                name="hero-ellipsis-horizontal-circle-mini"
-                class="mt-0.5 size-4 shrink-0 text-icon"
-              />
-              <span class="min-w-0 flex-1 text-ink-2 wrap-anywhere">{step.content}</span>
-          <% end %>
+          <span
+            :if={step.status == :in_progress}
+            class="mt-0.5 grid size-4 shrink-0 place-items-center"
+          >
+            <.spinner size="sm" />
+          </span>
+          <.icon
+            :if={step.status != :in_progress}
+            name={step_icon(step.status)}
+            class={["mt-0.5 size-4 shrink-0", step_icon_tone(step.status)]}
+          />
+          <span class={["min-w-0 flex-1 wrap-anywhere", step_text(step.status)]}>{step.content}</span>
+          <span :if={step.status in [:failed, :skipped]} class="shrink-0 text-ink-2">
+            {if step.status == :failed, do: "Failed", else: "Skipped"}
+          </span>
         </li>
       </ol>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".PlanSteps">
+        // The step the agent is on comes into view when the list opens and when the agent
+        // moves on, and stays where the reader scrolled otherwise.
+        export default {
+          mounted() {
+            this.el.addEventListener("phx:show-start", () => requestAnimationFrame(() => this.show()))
+          },
+          updated() {
+            if (this.at !== this.active()?.id) this.show()
+          },
+          active() { return this.el.querySelector("[data-status=in_progress]") },
+          show() {
+            const step = this.active()
+            this.at = step?.id
+            if (step) this.el.scrollTop = step.offsetTop - (this.el.clientHeight - step.offsetHeight) / 2
+          }
+        }
+      </script>
     </div>
     """
   end
+
+  defp plan_headline(steps, counts) do
+    total = length(steps)
+    done = Map.get(counts, :done, 0)
+    active = Enum.find_index(steps, &(&1.status == :in_progress))
+
+    cond do
+      active ->
+        "Step #{active + 1} of #{total} · #{Enum.at(steps, active).content}"
+
+      done == total ->
+        "Plan complete · #{done} of #{total}"
+
+      counts[:pending] ->
+        "#{done} of #{total} steps done"
+
+      true ->
+        "#{done} of #{total} done" <> unfinished(counts, :failed) <> unfinished(counts, :skipped)
+    end
+  end
+
+  defp unfinished(counts, status),
+    do: if(n = counts[status], do: ", #{n} #{status}", else: "")
+
+  defp step_icon(:done), do: "hero-check-circle-mini"
+  defp step_icon(:failed), do: "hero-x-circle-mini"
+  defp step_icon(:skipped), do: "hero-minus-circle-mini"
+  defp step_icon(:pending), do: "hero-ellipsis-horizontal-circle-mini"
+
+  defp step_icon_tone(:done), do: "text-live-ink"
+  defp step_icon_tone(:failed), do: "text-ink"
+  defp step_icon_tone(_quiet), do: "text-icon"
+
+  defp step_text(:done), do: "text-graphite line-through"
+  defp step_text(:in_progress), do: "font-semibold text-ink"
+  defp step_text(:failed), do: "text-ink"
+  defp step_text(_quiet), do: "text-ink-2"
 
   ## 5. Proactive Thread Health Banners (MCP failures + stale agent version)
 

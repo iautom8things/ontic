@@ -82,6 +82,8 @@ defmodule Ontic.PhoneProbes do
       "seed-turns" => &seed_wave26/0,
       "seed-words" => &seed_wave33/0,
       "seed-charts" => &seed_wave34/0,
+      "seed-plan" => fn -> seed_wave21("tide-table") end,
+      "plan-turn" => &plan_turn/0,
       "seed-draft" => &seed_wave36/0,
       "drop-drafts" => &drop_wave36/0,
       "seed-workbench" => fn -> seed_wave21("paint-shop", %{pace: true}) end,
@@ -1052,6 +1054,44 @@ defmodule Ontic.PhoneProbes do
 
     {:ok, id} = Ontic.Runtime.start_session(Agents.get(agent.id), kind: :chat, limits: limits)
     :persistent_term.put(:live_replies, id)
+  end
+
+  # A turn that keeps a plan of many steps, then settles it with one that failed.
+  defp plan_turn do
+    plan = fn status ->
+      todos =
+        for n <- 1..14,
+            do: %{"content" => "Read the gauge at pier #{n} and note it", "status" => status.(n)}
+
+      id = "plan-#{System.unique_integer([:positive])}"
+
+      [
+        %{
+          "event" => "tool_started",
+          "name" => "TodoWrite",
+          "input" => %{"todos" => todos},
+          "call_id" => id
+        },
+        %{"event" => "tool_updated", "status" => "completed", "output" => "ok", "call_id" => id},
+        %{"sleep" => 7000}
+      ]
+    end
+
+    at_ten =
+      &cond do
+        &1 < 10 -> "completed"
+        &1 == 10 -> "in_progress"
+        true -> "pending"
+      end
+
+    settled = &(%{11 => "failed", 12 => "skipped"}[&1] || "completed")
+
+    said = [
+      %{"event" => "text_delta", "message_id" => "tides", "text" => "The table is ready."},
+      %{"event" => "message_done", "message_id" => "tides"}
+    ]
+
+    play!("Make the table.", next_reply(), plan.(at_ten) ++ plan.(settled) ++ said)
   end
 
   # A thread that opens with charts between its messages, one of them in a file.

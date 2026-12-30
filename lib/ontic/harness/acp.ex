@@ -81,6 +81,7 @@ defmodule Ontic.Harness.ACP do
 
   require Logger
 
+  alias Ontic.Activity
   alias Ontic.Harness.ACP.MadeUp
   alias Ontic.Harness.{Command, Event, Subagent}
   alias Ontic.Runtime.Gate
@@ -984,6 +985,13 @@ defmodule Ontic.Harness.ACP do
   defp update("available_commands_update", %{"availableCommands" => commands}, state)
        when is_list(commands),
        do: {[{:commands, %{entries: commands}}], [], state}
+
+  defp update("plan", update, state) do
+    case Activity.plan_steps(update) do
+      nil -> {[], [], state}
+      steps -> {[{:plan, %{steps: steps}}], [], state}
+    end
+  end
 
   defp update(variant, update, state), do: hook(variant, update, state)
 

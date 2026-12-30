@@ -12,7 +12,6 @@ defmodule OnticWeb.ThreadGuard do
   import Ontic.Repo.Dialect, only: [boolean: 1, overlaps: 2, query_error: 0]
 
   alias Ontic.{
-    Activity,
     Agents,
     Autonomy,
     Domains,
@@ -42,7 +41,6 @@ defmodule OnticWeb.ThreadGuard do
   # but no active count includes it.
   @active_worker_states ~w(queued starting running waiting)a
   @listed_worker_states [:idle | @active_worker_states]
-  @plan_tools ~w(TodoWrite todo_write update_plan update_steps manage_task)
   @worker_summary_fields Worker.__schema__(:fields) -- [:setup_log]
   @default_project_work_limit 25
   @default_recent_workers_limit 10
@@ -1716,100 +1714,6 @@ defmodule OnticWeb.ThreadGuard do
       end
     end
   end
-
-  ## Live Plan / Steps extraction (TodoWrite / update_plan / update_steps)
-
-  @doc """
-  Extracts the latest structured plan checklist (`[%{content:, status:}]`) from the
-  current turn's calls, delegating to `Ontic.Activity.latest_plan/1` when available.
-  """
-  def latest_plan(state, progress \\ nil) do
-    calls =
-      cond do
-        is_map(progress) and is_map(Map.get(progress, :run)) and
-            is_list(Map.get(Map.get(progress, :run), :calls)) ->
-          Map.get(progress, :run) |> Map.get(:calls)
-
-        is_map(state) and is_binary(Map.get(state, :run)) and is_map(Map.get(state, :runs)) ->
-          case Map.get(Map.get(state, :runs), Map.get(state, :run)) do
-            %{calls: list} when is_list(list) -> list
-            _ -> []
-          end
-
-        true ->
-          []
-      end
-
-    cond do
-      calls == [] ->
-        []
-
-      Code.ensure_loaded?(Activity) and function_exported?(Activity, :latest_plan, 1) ->
-        normalize_plan(apply(Activity, :latest_plan, [calls]))
-
-      true ->
-        extract_plan_fallback(calls)
-    end
-  end
-
-  defp extract_plan_fallback(calls) do
-    calls
-    |> Enum.reverse()
-    |> Enum.find_value([], fn call ->
-      plan_steps = if is_map(call), do: Map.get(call, :plan_steps)
-      tool = if is_map(call), do: Map.get(call, :tool) || Map.get(call, :name)
-
-      cond do
-        is_list(plan_steps) and plan_steps != [] ->
-          normalize_plan(plan_steps)
-
-        tool in @plan_tools ->
-          input = Map.get(call, :input) || Map.get(call, :args) || %{}
-          steps = plan_steps_from_input(input)
-          if steps != [], do: steps
-
-        true ->
-          nil
-      end
-    end)
-  end
-
-  defp plan_steps_from_input(input) when is_map(input) do
-    raw =
-      input["todos"] || input[:todos] ||
-        input["steps"] || input[:steps] ||
-        input["plan"] || input[:plan] || []
-
-    if is_list(raw), do: normalize_plan(raw), else: []
-  end
-
-  defp plan_steps_from_input(_), do: []
-
-  defp normalize_plan(steps) when is_list(steps) do
-    steps
-    |> Enum.map(fn
-      %{} = s ->
-        content =
-          s[:content] || s["content"] || s[:title] || s["title"] ||
-            s[:step] || s["step"] || ""
-
-        status = normalize_step_status(s[:status] || s["status"])
-        %{content: String.trim(to_string(content)), status: status}
-
-      _ ->
-        nil
-    end)
-    |> Enum.reject(&(is_nil(&1) or &1.content == ""))
-  end
-
-  defp normalize_plan(_), do: []
-
-  defp normalize_step_status(s) when s in [:done, :completed, "done", "completed"], do: :done
-
-  defp normalize_step_status(s) when s in [:in_progress, :running, "in_progress", "running"],
-    do: :in_progress
-
-  defp normalize_step_status(_), do: :pending
 
   ## Project Work tab loader
 
