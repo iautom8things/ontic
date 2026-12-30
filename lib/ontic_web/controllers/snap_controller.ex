@@ -16,12 +16,13 @@ defmodule OnticWeb.SnapController do
 
   alias Ontic.{Attachments, Composer, Holds, Repo, Runtime, Snaps, Threads}
   alias Ontic.Agents.Presence
+  alias Ontic.Attention.Row
   alias Ontic.Fleet.{Remote, Store}
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{Hold, Words}
   alias Ontic.Sessions.Session
   alias OnticWeb.{PageSnap, UserAuth}
   alias OnticWeb.Plugs.{LoopbackOnly, ThemeCookie}
-  alias OnticWeb.ThreadLive.{Delivery, Kept, Thread}
+  alias OnticWeb.ThreadLive.{Delivery, Home, Kept, Thread}
   alias OnticWeb.ThreadLive.Remote, as: LinkedThread
 
   # A copy arrives gzipped and holds at most this much once open.
@@ -131,7 +132,8 @@ defmodule OnticWeb.SnapController do
   end
 
   # Where it goes: a thread here, a new one, one on a linked machine by
-  # peer:<machine>/<slug>, or the decision an agent asked for.
+  # peer:<machine>/<slug>, or the decision an agent asked for, one on a linked machine by its
+  # row here.
   defp place("new"), do: {:ok, :new}
 
   defp place("peer:" <> address) do
@@ -140,6 +142,15 @@ defmodule OnticWeb.SnapController do
       {:ok, {instance, slug}}
     else
       _ -> {:error, "This machine is no longer linked."}
+    end
+  end
+
+  defp place("decision:peer-" <> _ = target) do
+    "decision:" <> id = target
+
+    case Remote.open_decision(id) do
+      %Row{} = row -> {:ok, row}
+      nil -> {:error, "Already decided elsewhere. Nothing was sent."}
     end
   end
 
@@ -241,6 +252,39 @@ defmodule OnticWeb.SnapController do
     end
   end
 
+  # Its machine keeps the picture and answers the line that stands for it in the words, as for
+  # one put into the card's field (ontic.attention.own_words).
+  defp send_to(
+         %Row{data: %{instance: instance} = data} = row,
+         _mid,
+         chip,
+         comment,
+         picture,
+         choice
+       ) do
+    choice = if is_binary(choice), do: String.trim(choice), else: ""
+
+    with true <- (choice != "" or comment != "") || {:error, "Pick an answer or write one."},
+         {:ok, files} <- put_picture(instance, data.thread.slug, picture) do
+      words = [comment, Composer.compose([chip], "")]
+      lines = for %{"id" => id, "name" => name} <- files, do: Words.attached_line(name, id)
+      note = Enum.join(Enum.reject(words, &(&1 == "")) ++ lines, "\n\n")
+      answer = [decision: "decide", choice: choice, note: note, digest: data.digest]
+
+      case Remote.decide_approval(instance, {row.kind, data.remote_id}, answer) do
+        {:ok, "already"} -> {:error, "Already decided elsewhere. Nothing was sent."}
+        {:ok, _decided} -> {:ok, data.hold.payload["topic"] || "the decision"}
+        {:error, why} -> {:error, Home.remote_refusal(why, "decide", instance)}
+      end
+    else
+      {:error, words} when is_binary(words) -> {:error, words}
+      {:error, why} -> {:error, Home.remote_refusal(why, "decide", instance)}
+    end
+  end
+
+  defp put_picture(_instance, _slug, nil), do: {:ok, []}
+  defp put_picture(instance, slug, picture), do: Remote.put_files(instance, slug, [picture])
+
   defp store(_scope, nil), do: {:ok, []}
   defp store(nil, _picture), do: {:ok, []}
 
@@ -254,7 +298,7 @@ defmodule OnticWeb.SnapController do
   defp picture(%{"png" => %Plug.Upload{path: path, filename: name}} = params) do
     with {:ok, bytes} <- File.read(path),
          {:ok, "png", _width, _height} <- Attachments.inspect_image(bytes),
-         do: {:ok, %{bytes: bytes, name: name, thumb: thumb(params["thumb"])}}
+         do: {:ok, %{path: path, bytes: bytes, name: name, thumb: thumb(params["thumb"])}}
   end
 
   defp picture(_none), do: {:ok, nil}

@@ -276,6 +276,6 @@ defmodule OnticWeb.Components.OwnWords do
   defp kept(%Hold{answer: answer}, true), do: answer && answer["note"]
 
   defp files(nil, %Hold{session_id: "" <> _, id: id}, _thread), do: "/holds/#{id}/files"
-  defp files("" <> _, _hold, %{path: "/instances/" <> _ = path}), do: path <> "/files"
+  defp files("" <> _, _hold, %{files: url}), do: url
   defp files(_remote, _hold, _thread), do: nil
 end

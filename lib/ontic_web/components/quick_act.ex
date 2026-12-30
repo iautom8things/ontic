@@ -922,7 +922,7 @@ defmodule OnticWeb.QuickAct do
     name = row.data.thread[:name] || row.who[:name] || row.data.instance
     # Its questions keep the thread, which their Send writes to.
     chat = CardChat.for_row(row)
-    row = put_in(row.data.thread, nil)
+    row = Remote.in_place(row)
     %{id: row.id, row: row, chat: chat, name: name, mark: row.who[:pick], path: path}
   end
 

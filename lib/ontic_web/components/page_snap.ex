@@ -268,24 +268,28 @@ defmodule OnticWeb.PageSnap do
   defp linked_composer?(_no_thread), do: false
 
   # The decision in view, while it still waits.
+  defp decision("peer-" <> _ = id) do
+    with %{data: %{hold: hold}} <- Remote.open_decision(id), do: decision(id, hold)
+  end
+
   defp decision(id) when is_binary(id) do
     case Ontic.Holds.get(id) do
-      %{kind: :decision_ask, status: :pending, payload: payload} = hold ->
-        options =
-          ThreadTrustComponents.normalize_decision_options(payload["options"] || [])
-
-        %{
-          id: hold.id,
-          topic: payload["topic"] || hold.target || hold.ref,
-          options: Enum.map(options, & &1.label)
-        }
-
-      _ ->
-        nil
+      %{kind: :decision_ask, status: :pending} = hold -> decision(id, hold)
+      _ -> nil
     end
   end
 
   defp decision(_none), do: nil
+
+  defp decision(id, %{payload: payload} = hold) do
+    options = ThreadTrustComponents.normalize_decision_options(payload["options"] || [])
+
+    %{
+      id: id,
+      topic: payload["topic"] || hold.target || hold.ref,
+      options: Enum.map(options, & &1.label)
+    }
+  end
 
   # Where they came from leads. On the Operator's own page this thread is the Operator.
   defp destinations(%{decision: decision, thread: thread} = snap) do

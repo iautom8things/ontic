@@ -450,6 +450,35 @@ defmodule Ontic.Fleet.Remote do
   def snoozed(peers \\ Store.list()), do: listed(peers, "snoozed")
 
   @doc """
+  A peer's row as its card stands where the owner is in its thread already: with no name of the
+  thread and no way there, only where the card's files go.
+  """
+  @spec in_place(Row.t()) :: Row.t()
+  def in_place(%Row{data: data} = row) do
+    thread = data[:thread] && Map.take(data.thread, [:slug, :files])
+    %{row | data: Map.put(data, :thread, thread)}
+  end
+
+  @doc """
+  The peer's decision `id` (a row's id) that a drawing can answer
+  (ontic.web.shell.req.annotation_send), or nil: it waits, its machine takes the owner's own
+  words and a thread there keeps the picture.
+  """
+  @spec open_decision(String.t()) :: Row.t() | nil
+  def open_decision(id) do
+    Enum.find(rows(), fn row ->
+      match?(
+        %Row{
+          id: ^id,
+          kind: :decision_ask,
+          data: %{hold: %Hold{}, own_words?: true, thread: %{slug: _}}
+        },
+        row
+      )
+    end)
+  end
+
+  @doc """
   The peers' decisions whose answer can still be taken back, each with it on the row's hold.
   A peer on an older release sends none, since there an answer goes out at once.
   """
@@ -564,7 +593,8 @@ defmodule Ontic.Fleet.Remote do
       present(item["thread"]) || threads.sessions[item["session_id"]] ||
         present(chat_slug(item["detail"]))
 
-    if slug, do: %{slug: slug, name: threads.names[slug], path: thread_path(peer.name, slug)}
+    path = slug && thread_path(peer.name, slug)
+    if slug, do: %{slug: slug, name: threads.names[slug], path: path, files: path <> "/files"}
   end
 
   defp chat_slug(%{"chat_slug" => slug}), do: slug

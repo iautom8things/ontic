@@ -5894,7 +5894,7 @@ defmodule OnticWeb.ObjectComponents do
 
   # Its buttons in the order its machine has them: a decision, or a link with where it goes.
   defp stopped_buttons(%Row{kind: kind, data: data}) do
-    thread = data[:thread] && data.thread.path
+    thread = data[:thread][:path]
     schedules = {"schedules", "Open schedules", :tertiary, "/schedules"}
 
     case kind do
@@ -6208,7 +6208,7 @@ defmodule OnticWeb.ObjectComponents do
       kind in [:update_approval, :update_failed] ->
         %{label: on, to: Remote.thread_path(instance), external?: false}
 
-      not acts? and is_map(thread) ->
+      not acts? and thread[:path] != nil ->
         %{label: on, to: thread.path, external?: false}
 
       true ->

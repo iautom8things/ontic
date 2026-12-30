@@ -483,7 +483,7 @@ defmodule OnticWeb.ThreadPanel do
             />
             <.remote_object
               :if={!@known[key][:gone?] && @known[key][:row]}
-              row={here(@known[key].row)}
+              row={Ontic.Fleet.Remote.in_place(@known[key].row)}
               chat={CardChat.for_row(@known[key].row)}
               within="wb-"
               name={@names[key]}
@@ -751,9 +751,6 @@ defmodule OnticWeb.ThreadPanel do
     </ul>
     """
   end
-
-  # In its own thread a card has no link to it.
-  defp here(%{data: data} = row), do: %{row | data: Map.delete(data, :thread)}
 
   # The next one down the list, else from its top.
   defp next_wait([], _rows, _place), do: nil
