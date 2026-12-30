@@ -29,7 +29,7 @@ defmodule Ontic.Jobs.HoldDeliveryReconcileTest do
       end)
   end
 
-  test "the pauses grow from a minute to an hour, a new message starts them again, and they never end",
+  test "the pauses grow from a minute to ten, a new message starts them again, and they never end",
        %{ctx: ctx} do
     at = ~U[2026-12-01 09:00:00.000000Z]
     after_ = &HoldDeliveryReconcile.pause(DateTime.add(at, &1))
@@ -38,7 +38,7 @@ defmodule Ontic.Jobs.HoldDeliveryReconcileTest do
     approved!(ctx, at)
 
     assert for(s <- [0, 60, 120, 1800, 7200, 30 * 86_400], do: after_.(s)) ==
-             [60, 60, 120, 1800, 3600, 3600]
+             [60, 60, 120, 600, 600, 600]
 
     approved!(ctx, DateTime.add(at, 7000))
     assert after_.(7200) == 200
@@ -54,13 +54,16 @@ defmodule Ontic.Jobs.HoldDeliveryReconcileTest do
     assert waits.() > 3000
     {:ok, _} = HoldDeliveryReconcile.schedule(15)
     assert waits.() <= 15
+    {:ok, _} = HoldDeliveryReconcile.schedule(3000)
+    {:ok, _} = HoldDeliveryReconcile.schedule()
+    assert waits.() <= 0
   end
 
   test "a pass plans the next one, and leaves one that comes sooner", %{ctx: ctx} do
     approved!(ctx, DateTime.add(DateTime.utc_now(), -2, :day))
     assert :ok = perform_job(HoldDeliveryReconcile, %{})
     assert [%{scheduled_at: at}] = all_enqueued(worker: HoldDeliveryReconcile)
-    assert DateTime.diff(at, DateTime.utc_now()) in 3500..3600
+    assert DateTime.diff(at, DateTime.utc_now()) in 590..600
 
     {:ok, _} = HoldDeliveryReconcile.schedule(15)
     assert :ok = perform_job(HoldDeliveryReconcile, %{})

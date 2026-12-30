@@ -6,7 +6,7 @@ defmodule Ontic.Jobs.HoldDeliveryReconcile do
 
   It asks as long as one waits, since an approved message must still go out, but
   less and less often: a pause is as long as the newest one waited so far, from a
-  minute to an hour.
+  minute to ten. A start asks at once, whatever waits (`Ontic.Holds.Delivery`).
   """
   use Oban.Worker,
     queue: :delivery,
@@ -23,7 +23,7 @@ defmodule Ontic.Jobs.HoldDeliveryReconcile do
 
   @incomplete ~w(available scheduled executing retryable)
   @shortest 60
-  @longest 3600
+  @longest 600
 
   @doc """
   Enqueues a hold delivery receipt reconciliation pass in `seconds` (default immediate). A
@@ -31,10 +31,11 @@ defmodule Ontic.Jobs.HoldDeliveryReconcile do
   """
   @spec schedule(non_neg_integer()) :: {:ok, Oban.Job.t()} | {:error, term()}
   def schedule(seconds \\ 0) do
-    opts = if seconds > 0, do: [schedule_in: seconds], else: []
+    # Oban replaces only what the new job sets, so an immediate one names its time too.
+    at = DateTime.add(DateTime.utc_now(), seconds)
 
     %{}
-    |> new([replace: [scheduled: [:scheduled_at]]] ++ opts)
+    |> new(scheduled_at: at, replace: [scheduled: [:scheduled_at]])
     |> Oban.insert()
   end
 

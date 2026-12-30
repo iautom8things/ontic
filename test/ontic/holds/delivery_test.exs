@@ -147,6 +147,8 @@ defmodule Ontic.Holds.DeliveryTest do
       OnticWeb.Endpoint.url()
     end
 
+    # A start asks now, also when the next question waits for later.
+    {:ok, _} = Ontic.Jobs.HoldDeliveryReconcile.schedule(3000)
     pid = start_supervised!({Delivery, enabled: true, callers: Ontic.Env.test_callers()})
     assert_receive {:lookup, ^id}, 5_000
     _ = :sys.get_state(pid)
