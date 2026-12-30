@@ -11,7 +11,7 @@ defmodule OnticWeb.ThreadLive.Marks do
   alias Ontic.Holds.Hold
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads
-  alias Ontic.Threads.Said
+  alias Ontic.Threads.{Provenance, Said}
   alias OnticWeb.ThreadComponents
   alias OnticWeb.ThreadLive.{Remote, RemoteArtifacts, Thread}
 
@@ -23,7 +23,8 @@ defmodule OnticWeb.ThreadLive.Marks do
   its `conversation` stores, as `Thread.window_around/3` takes it, and `current?` whether that is
   the conversation the thread goes on in, so not one from before a switch. `switch` is what the
   thread switched to before this turn, and `asked` whether an agent put a question to the owner
-  after it.
+  after it. `answer` is what answered it, `earlier` when the thread runs on another model now
+  (ontic.web.threads.req.turn_provenance).
   """
   @type mark :: %{
           n: non_neg_integer(),
@@ -36,18 +37,35 @@ defmodule OnticWeb.ThreadLive.Marks do
           words: String.t(),
           artifacts: [%{key: String.t(), name: String.t()}],
           switch: %{harness: String.t(), label: String.t()} | nil,
-          asked: boolean()
+          asked: boolean(),
+          answer: answer() | nil
+        }
+
+  @type answer :: %{
+          harness: String.t(),
+          model: String.t() | nil,
+          words: String.t(),
+          confirmed: boolean(),
+          earlier: boolean()
+        }
+
+  @typedoc "A switch before turn `n` of the owner."
+  @type switch :: %{
+          n: non_neg_integer(),
+          harness: String.t(),
+          label: String.t(),
+          at: DateTime.t() | nil
         }
 
   @doc """
-  Up to `count` marks from number `from` on, and how many there are. With `from` nil, the
-  newest. `session` is the thread's newest one.
+  Up to `count` marks from number `from` on, how many there are, and every switch of the
+  thread. With `from` nil, the newest. `session` is the thread's newest one.
 
   For another machine, `domains` are those its link serves. It hears of no artifact of another
   domain, and of the turns alone that its pages reach (`Remote.earlier/5`).
   """
   @spec page(Thread.t(), Session.t() | nil, integer() | nil, pos_integer(), :all | [atom()]) ::
-          %{total: non_neg_integer(), marks: [mark()]}
+          %{total: non_neg_integer(), marks: [mark()], switches: [switch()]}
   def page(%Thread{} = thread, session, from \\ nil, count \\ @page, domains \\ :all) do
     every = turns(session)
     turns = reached(every, thread, session, domains)
@@ -58,7 +76,11 @@ defmodule OnticWeb.ThreadLive.Marks do
 
     prompts = prompts(shown)
     artifacts = if shown == [], do: %{}, else: artifacts(rows(thread, domains), turns)
-    switches = switches(shown, theirs, every)
+    sessions = sessions(every)
+    answers = Provenance.for_thread(every, sessions)
+    switches = switches(theirs, turns, sessions, answers)
+    last = Map.new(switches, &{&1.n, Map.take(&1, [:harness, :label])})
+    answers = answers(shown, answers, thread.runs)
     asked = asked(shown, theirs)
 
     marks =
@@ -69,11 +91,12 @@ defmodule OnticWeb.ThreadLive.Marks do
         |> Map.take([:n, :session_id, :conversation, :seq, :place, :current?])
         |> Map.merge(%{words: words, at: turn.at || at})
         |> Map.put(:artifacts, Map.get(artifacts, turn.n, []))
-        |> Map.put(:switch, switches[turn.n])
+        |> Map.put(:switch, last[turn.n])
         |> Map.put(:asked, turn.n in asked)
+        |> Map.put(:answer, answers[turn.n])
       end
 
-    %{total: total, marks: marks}
+    %{total: total, marks: marks, switches: switches}
   end
 
   defp reached([_ | _] = every, thread, session, [_ | _] = domains) do
@@ -88,10 +111,11 @@ defmodule OnticWeb.ThreadLive.Marks do
   @doc """
   A page as the strip takes it, with its times in the reader's words. `path` is the address
   the strip asked from, so an answer that comes after they left is told apart. A page of
-  another machine has string keys, and an older one says nothing of switches and questions.
+  another machine has string keys, and an older one says nothing of switches, questions and
+  models.
   """
   @spec told(map(), String.t() | nil) :: map()
-  def told(%{"total" => total, "marks" => marks}, path) do
+  def told(%{"total" => total, "marks" => marks} = page, path) do
     marks =
       for %{"n" => n, "words" => words, "at" => at, "artifacts" => artifacts} = mark <- marks,
           do: %{
@@ -100,13 +124,20 @@ defmodule OnticWeb.ThreadLive.Marks do
             at: time(at),
             artifacts: for(%{"name" => name} <- artifacts, do: %{name: name}),
             switch: switch(mark["switch"]),
-            asked: mark["asked"] == true
+            asked: mark["asked"] == true,
+            answer: answer(mark["answer"])
           }
 
-    told(%{total: total, marks: marks}, path)
+    switches =
+      with [_ | _] = switches <- page["switches"] do
+        for %{"n" => n, "harness" => harness, "label" => label, "at" => at} <- switches,
+            do: %{n: n, harness: harness, label: label, at: time(at)}
+      end
+
+    told(%{total: total, marks: marks, switches: switches}, path)
   end
 
-  def told(%{total: total, marks: marks}, path) do
+  def told(%{total: total, marks: marks, switches: switches}, path) do
     marks =
       for mark <- marks do
         %{
@@ -116,29 +147,81 @@ defmodule OnticWeb.ThreadLive.Marks do
           stamp: Stamp.stamp(mark.at),
           artifacts: Enum.map(mark.artifacts, & &1.name),
           switch: mark.switch,
-          asked: mark.asked
+          asked: mark.asked,
+          answer: mark.answer
         }
       end
 
-    %{path: path, total: total, marks: marks}
+    switches =
+      for %{at: at} = switch <- switches || [],
+          do: switch |> Map.delete(:at) |> Map.put(:stamp, Stamp.stamp(at))
+
+    %{path: path, total: total, marks: marks, switches: switches}
   end
+
+  defp answer(%{"harness" => harness, "words" => words} = answer),
+    do: %{
+      harness: harness,
+      model: answer["model"],
+      words: words,
+      confirmed: answer["confirmed"] == true,
+      earlier: answer["earlier"] == true
+    }
+
+  defp answer(_none), do: nil
 
   defp switch(%{"harness" => harness, "label" => label}), do: %{harness: harness, label: label}
   defp switch(_none), do: nil
 
-  # The first turn of the owner in each session that runs otherwise than the one before it.
-  defp switches([], _theirs, _every), do: %{}
+  defp sessions([]), do: []
 
-  defp switches(_shown, theirs, every) do
+  defp sessions(every) do
     ids = every |> Enum.map(& &1.session_id) |> Enum.uniq()
     fields = [:id, :harness, :profile, :model, :effort, :service_tier, :started_at]
 
-    sessions =
+    Repo.all(
       from s in Session, where: s.id in ^ids, order_by: s.started_at, select: map(s, ^fields)
+    )
+  end
 
-    for run <- sessions |> Repo.all() |> Threads.changes(), into: %{} do
-      {Enum.find_index(theirs, &(&1.session_id == run.id)),
-       %{harness: to_string(run.harness), label: ThreadComponents.switch_label(run)}}
+  # Each switch stands at the first turn of the owner after it: in the session that runs
+  # otherwise than the one before it, or from the turn on that another model answered.
+  defp switches(theirs, turns, sessions, answers) do
+    here = MapSet.new(turns, & &1.session_id)
+
+    by_session =
+      for run <- Threads.changes(sessions),
+          do: {Enum.find_index(theirs, &(&1.session_id == run.id)), run}
+
+    inside =
+      for run <- answers |> Enum.filter(&(&1.session_id in here)) |> Provenance.reroutes(),
+          do: {Enum.find_index(theirs, &(&1.at && DateTime.compare(&1.at, run.at) != :lt)), run}
+
+    # A switch inside a session comes after the one that began it.
+    for {n, run} <- Enum.sort_by(by_session ++ inside, &elem(&1, 0)), n != nil do
+      %{
+        n: n,
+        harness: to_string(run.harness),
+        label: ThreadComponents.switch_label(run),
+        at: run.at
+      }
+    end
+  end
+
+  # What answered the turns shown, by their numbers.
+  defp answers(shown, answers, runs) do
+    now = Provenance.current(answers, runs)
+    by_turn = Map.new(answers, &{{&1.session_id, &1.seq}, &1})
+
+    for turn <- shown, answer = by_turn[{turn.session_id, turn.seq}], into: %{} do
+      {turn.n,
+       %{
+         harness: to_string(answer.harness),
+         model: answer.model && ThreadComponents.model_alone(answer),
+         words: ThreadComponents.answer_words(answer),
+         confirmed: answer.confirmed?,
+         earlier: Provenance.earlier?(answer, now)
+       }}
     end
   end
 
@@ -172,7 +255,13 @@ defmodule OnticWeb.ThreadLive.Marks do
         from t in Turn,
           where: t.session_id in ^Map.keys(conversations),
           order_by: [asc: t.started_at, asc: t.seq],
-          select: %{session_id: t.session_id, seq: t.seq, at: t.started_at, by: t.by}
+          select: %{
+            session_id: t.session_id,
+            seq: t.seq,
+            at: t.started_at,
+            by: t.by,
+            usage: t.usage
+          }
       )
 
     {turns, _places} =

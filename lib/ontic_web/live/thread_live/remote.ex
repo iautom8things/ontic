@@ -100,7 +100,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
   alias Ontic.Sessions.{Session, Turn}
-  alias Ontic.Threads.{Asked, Place}
+  alias Ontic.Threads.{Asked, Place, Provenance}
 
   alias OnticWeb.{
     ArtifactsDrawer,
@@ -481,10 +481,17 @@ defmodule OnticWeb.ThreadLive.Remote do
           not opened? and (only == nil or divider[:domain] in [nil, only]),
           do: login_for(divider, only)
 
+    # The newest session says what the thread runs on, also for a page of an older one.
+    answers = Provenance.read(Enum.uniq(chain ++ if(newest, do: [newest.id], else: [])))
+    now = Provenance.current(answers, thread.runs)
+    here = for %{session_id: id} = answer <- answers, id in store, do: login_for(answer, only)
+
     entries =
       entries
       |> Entries.place_failed(Thread.failed_turns(session), top?, end?)
+      |> Entries.answered(answers, now, thread.mark)
       |> Entries.place_switches(dividers, top?)
+      |> then(&if(opened?, do: &1, else: Entries.place_reroutes(&1, here, top?)))
 
     working = live? and info.status in [:running, :waiting]
 
@@ -688,10 +695,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   @opened_ended ~w(id at session_id reason title detail next)
   @opened_entry %{
     "you" => ~w(id type at text queued read_at kept message_id attachments),
-    "agent" => ~w(id type at text head done reply facts),
+    "agent" => ~w(id type at text head answer done reply facts),
     "sent" => ~w(id type at text sender),
     "system" => ~w(id type at text),
-    "run" => ~w(id type at head label),
+    "run" => ~w(id type at head answer label),
     "shown" => ~w(id type at what)
   }
 
@@ -854,6 +861,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> Map.merge(%{
         "text" => entry.text,
         "head" => Map.get(entry, :head?, false) == true,
+        "answer" => answer_json(entry),
         "done" => Map.get(entry, :done, true) != false,
         # The last message of a finished turn, which has Copy reply and More actions.
         "reply" => entry[:reply_run] != nil
@@ -899,12 +907,22 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     if label || run[:head?],
-      do: [base(run, "run") |> Map.merge(%{"head" => run[:head?] == true, "label" => label})],
+      do: [
+        base(run, "run")
+        |> Map.merge(%{
+          "head" => run[:head?] == true,
+          "answer" => answer_json(run),
+          "label" => label
+        })
+      ],
       else: []
   end
 
   def entry_json(%{type: :switch} = entry) do
-    fields = for key <- ~w(harness profile model effort service_tier)a, do: {"#{key}", entry[key]}
+    fields =
+      for key <- ~w(harness profile model effort service_tier)a, do: {"#{key}", entry[key]}
+
+    fields = [{"reroute", entry[:reroute?] == true} | fields]
     [Map.merge(base(entry, "switch"), Map.new(fields))]
   end
 
@@ -944,10 +962,17 @@ defmodule OnticWeb.ThreadLive.Remote do
       "kind" => kind,
       "what" => what,
       "head" => entry[:head?] == true,
+      "answer" => answer_json(entry),
       "caption" => entry[:caption],
       "session_id" => entry[:session_id]
     })
   end
+
+  # What answered the turn (ontic.web.threads.req.turn_provenance), where its head line says it.
+  defp answer_json(%{answer: %{harness: harness, name: name, note: note}}),
+    do: %{"harness" => to_string(harness), "name" => name, "note" => note}
+
+  defp answer_json(_entry), do: nil
 
   defp ref_json(ref), do: Map.take(ref, [:id, :name, :mime, :width, :height])
 
@@ -2609,6 +2634,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         text: json["text"] || "",
         at: time(json["at"]),
         head?: json["head"] == true,
+        answer: answer(json["answer"]),
         reply_run: if(json["reply"], do: json["id"]),
         done: json["done"] != false,
         streaming: json["done"] == false,
@@ -2649,6 +2675,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       type: :remote_run,
       label: json["label"],
       head?: json["head"] == true,
+      answer: answer(json["answer"]),
       at: time(json["at"])
     }
 
@@ -2718,9 +2745,17 @@ defmodule OnticWeb.ThreadLive.Remote do
       type: type,
       at: time(json["at"]),
       head?: json["head"] == true,
+      answer: answer(json["answer"]),
       caption: if(is_binary(json["caption"]), do: json["caption"]),
       session_id: if(is_binary(json["session_id"]), do: json["session_id"])
     }
+
+  defp answer(%{"harness" => harness} = json) do
+    harness = atom(harness, [:claude, :codex, :antigravity, :grok])
+    if harness, do: %{harness: harness, name: word(json["name"]), note: word(json["note"])}
+  end
+
+  defp answer(_older), do: nil
 
   # Another harness than this Ontic knows draws nothing, and a field that is no text is left out.
   defp switch(json, at, key) do
@@ -2735,6 +2770,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           model: text.("model"),
           effort: Ontic.Helpers.effort(text.("effort")),
           service_tier: text.("service_tier"),
+          reroute?: json["reroute"] == true,
           at: at
         },
         key
@@ -5511,11 +5547,18 @@ defmodule OnticWeb.ThreadLive.Remote do
         :if={@entry.head?}
         class="mb-(--o-gap-head-after) flex min-w-0 items-center gap-2 text-body-sm"
       >
-        <.agent_mark mark={@thread.mark} size={20} />
-        <b class="min-w-0 truncate font-semibold">{@thread.name}</b>
+        <.agent_mark
+          mark={@thread.mark}
+          size={20}
+          harness={@entry[:answer][:harness] || @thread.runs[:harness]}
+        />
+        <b class="min-w-0 truncate font-semibold">{@entry[:answer][:name] || @thread.name}</b>
         <time :if={@entry.at} class="shrink-0 text-caption text-graphite tabular-nums">
           {Stamp.clock(@entry.at)}
         </time>
+        <span :if={@entry[:answer][:note]} class="-ml-1 min-w-0 truncate text-caption text-graphite">
+          · {@entry.answer.note}
+        </span>
       </p>
       <p
         :if={@entry.label}
@@ -5564,6 +5607,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         id={@entry.id <> "-head"}
         thread={@thread}
         at={@entry.at}
+        answer={@entry[:answer]}
       />
       <div class="relative grid min-w-0 grid-cols-1">
         <div class="invisible grid min-w-0 grid-cols-1" inert aria-hidden="true">
@@ -5694,6 +5738,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         id={@entry.id <> "-head"}
         thread={@thread}
         at={@entry.at}
+        answer={@entry[:answer]}
       />
       <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-meta text-graphite">
         <p class="min-w-0 wrap-anywhere">{@entry.text}</p>

@@ -91,7 +91,7 @@ defmodule OnticWeb.ThreadLive do
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Tickets
-  alias Ontic.Threads.{Asked, Child}
+  alias Ontic.Threads.{Asked, Child, Provenance}
   alias Ontic.Threads.Thread, as: ThreadRecord
   alias Ontic.Workers.{Commitment, OwnerInstruction, Proposal}
   alias OnticWeb.AgentLive.Grid
@@ -562,6 +562,28 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp open_turn(socket, _turn, _session), do: socket
+
+  # What the thread runs on now, for the pages of history it reads after its first.
+  defp runs_now(%{assigns: %{thread: thread}} = socket),
+    do: socket.private[:last_answer] |> List.wrap() |> Provenance.current(thread.runs)
+
+  # What comes live is from the session that runs, also after they picked another harness for
+  # the next one. A row drawn again later keeps its mark.
+  defp from_here(%{answer: _} = entry, _socket), do: entry
+
+  defp from_here(%{type: type} = entry, %{assigns: %{thread: %{} = thread} = assigns})
+       when type in [:agent, :run, :part, :images, :files] do
+    harness =
+      case assigns do
+        %{session_id: id, session: %{id: id, harness: harness}} -> harness
+        _another -> thread.runs[:harness]
+      end
+
+    name = if thread.mark == :harness and harness != nil, do: Models.name(harness)
+    Map.put(entry, :answer, %{harness: harness, name: name, note: nil})
+  end
+
+  defp from_here(entry, _socket), do: entry
 
   # Reads the marks of the thread's newest session, whatever page they read. The first read of a
   # long thread takes a moment, so it runs beside the page.
@@ -2100,7 +2122,7 @@ defmodule OnticWeb.ThreadLive do
     working = live? and info.status in [:running, :waiting]
 
     {before, history, running, holds, ship_receipts, raw_restarts, failed, queued, switches,
-     helpers} =
+     helpers, answers} =
       Repo.read_many([
         fn -> window_offset(read, page, store) end,
         fn ->
@@ -2136,9 +2158,13 @@ defmodule OnticWeb.ThreadLive do
 
           if has_newer?, do: waiting, else: waiting ++ Kept.entries(thread.slug)
         end,
-        fn -> if fresh?, do: Threads.dividers(read, read_chain, top?), else: [] end,
-        fn -> if live?, do: live_helpers(id), else: [] end
+        fn -> if fresh?, do: Threads.dividers(read, store, top?), else: [] end,
+        fn -> if live?, do: live_helpers(id), else: [] end,
+        fn -> Provenance.read(chain) end
       ])
+
+    now = Provenance.current(answers, thread && thread.runs)
+    reroutes = if fresh?, do: Enum.filter(answers, &(&1.session_id in store)), else: []
 
     work =
       if live? and not has_newer?,
@@ -2215,10 +2241,13 @@ defmodule OnticWeb.ThreadLive do
     entries =
       entries
       |> marked(thread, from, page.cursor)
+      |> Entries.answered(answers, now, thread && thread.mark)
       |> Entries.place_switches(switches, top?)
+      |> Entries.place_reroutes(reroutes, top?)
 
     %{
       session: session,
+      last_answer: List.last(answers),
       failed_start: failed_start,
       receipts?: receipts?,
       from: from,
@@ -2526,6 +2555,7 @@ defmodule OnticWeb.ThreadLive do
         s
         |> scope_live_writes()
         |> put_private(:stream_limit, stream_limit(load, s.private.stream_limit))
+        |> put_private(:last_answer, load.last_answer)
         |> put_entries(
           placed,
           opts
@@ -7488,6 +7518,7 @@ defmodule OnticWeb.ThreadLive do
     request = make_ref()
     entity_links = socket.assigns.links
     domain_focus = socket.assigns.domain_focus
+    now = runs_now(socket)
 
     {:noreply,
      socket
@@ -7505,12 +7536,13 @@ defmodule OnticWeb.ThreadLive do
        deploys = if cursor == :end, do: known_deploys(deploys, chain), else: deploys
        top? = page.cursor == nil
 
-       {history, holds, switches, failed} =
+       {history, holds, switches, failed, answers} =
          Repo.read_many([
            fn -> prompt_senders(page.messages, chain) end,
            fn -> Thread.holds(chain, page.messages, [], pending: false) end,
-           fn -> Threads.dividers(session, chain, top?) end,
-           fn -> Thread.failed_turns(session) end
+           fn -> Threads.dividers(session, store, top?) end,
+           fn -> Thread.failed_turns(session) end,
+           fn -> Provenance.read(chain) end
          ])
 
        {entries, state} = Entries.reattach(history, [], nil, holds, before)
@@ -7545,7 +7577,9 @@ defmodule OnticWeb.ThreadLive do
        entries =
          entries
          |> marked(thread, nil, page.cursor)
+         |> Entries.answered(answers, now, thread && thread.mark)
          |> Entries.place_switches(switches, top?)
+         |> Entries.place_reroutes(Enum.filter(answers, &(&1.session_id in store)), top?)
 
        {Map.merge(page, %{
           before: before,
@@ -7576,6 +7610,7 @@ defmodule OnticWeb.ThreadLive do
     request = make_ref()
     entity_links = socket.assigns.links
     domain_focus = socket.assigns.domain_focus
+    now = runs_now(socket)
 
     {:noreply,
      socket
@@ -7594,12 +7629,13 @@ defmodule OnticWeb.ThreadLive do
          before = window_offset(prev_session, page, store)
          top? = page.cursor == nil
 
-         {history, holds, switches, failed} =
+         {history, holds, switches, failed, answers} =
            Repo.read_many([
              fn -> prompt_senders(page.messages, chain) end,
              fn -> Thread.holds(chain, page.messages, [], pending: false) end,
-             fn -> Threads.dividers(prev_session, chain, top?) end,
-             fn -> Thread.failed_turns(prev_session) end
+             fn -> Threads.dividers(prev_session, store, top?) end,
+             fn -> Thread.failed_turns(prev_session) end,
+             fn -> Provenance.read(chain) end
            ])
 
          {entries, state} = Entries.reattach(history, [], nil, holds, before)
@@ -7629,7 +7665,9 @@ defmodule OnticWeb.ThreadLive do
            |> precompute_agent_parts(resolved_links)
            |> Entries.place_failed(failed, top?, true)
            |> marked(thread, nil, page.cursor)
+           |> Entries.answered(answers, now, thread && thread.mark)
            |> Entries.place_switches(switches, top?)
+           |> Entries.place_reroutes(Enum.filter(answers, &(&1.session_id in store)), top?)
 
          divider = continuity(current_session, prev_session)
 
@@ -7687,6 +7725,7 @@ defmodule OnticWeb.ThreadLive do
     request = make_ref()
     entity_links = socket.assigns.links
     domain_focus = socket.assigns.domain_focus
+    now = runs_now(socket)
 
     {:noreply,
      socket
@@ -7701,7 +7740,7 @@ defmodule OnticWeb.ThreadLive do
        chain = [session.id | Enum.map(ancestors, & &1.id)]
        before = Map.get(page, :before, 0)
 
-       {history, holds, failed, switches} =
+       {history, holds, failed, switches, answers} =
          Repo.read_many([
            fn -> prompt_senders(page.messages, chain) end,
            fn -> Thread.holds(chain, page.messages, [], pending: false) end,
@@ -7710,7 +7749,8 @@ defmodule OnticWeb.ThreadLive do
              if next?,
                do: Threads.dividers(session, Thread.store_chain([session | ancestors]), true),
                else: []
-           end
+           end,
+           fn -> Provenance.read(Thread.store_chain([session | ancestors])) end
          ])
 
        {entries, state} = Entries.reattach(history, [], nil, holds, before)
@@ -7739,7 +7779,9 @@ defmodule OnticWeb.ThreadLive do
          |> prepare_content(thread, nil, hold_entries)
          |> precompute_agent_parts(resolved_links)
          |> Entries.place_failed(failed, next?, not page.has_newer?)
+         |> Entries.answered(answers, now, thread && thread.mark)
          |> Entries.place_switches(switches, next?)
+         |> Entries.place_reroutes(answers, next?)
 
        entries = if(next?, do: continuity(session, from), else: []) ++ entries
 
@@ -10602,6 +10644,8 @@ defmodule OnticWeb.ThreadLive do
 
     entries =
       Enum.map(entries, fn entry ->
+        entry = from_here(entry, socket)
+
         if draft?(entry) and !is_map_key(entry, :signoff),
           do: prepare_signoff(socket, entry),
           else: entry
