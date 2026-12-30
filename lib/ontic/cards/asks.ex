@@ -4,7 +4,7 @@ defmodule Ontic.Cards.Asks do
   A question and its answer decide nothing: the card waits on, and the agent that raised it hears
   neither.
 
-  `Ontic.House.Runner` runs Claude or Codex once with no tools (`sealed`). The model gets the
+  `Ontic.House.Runner` runs Claude or Codex once with no tools (`restricted`). The model gets the
   card, the questions before, the end of the conversation the card comes from, and the question.
   It answers `{"reply": "...", "read": [...]}`. What it asks to see Ontic reads for it
   (`Ontic.Cards.Reads`), at most three times, and then asks again. `Ontic.Cards.Place` says which
@@ -383,7 +383,7 @@ defmodule Ontic.Cards.Asks do
       harness: place.harness,
       profile: place.profile,
       model: place.model,
-      sealed: true,
+      restricted: true,
       timeout: left
     }
 

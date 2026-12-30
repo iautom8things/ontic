@@ -14,24 +14,36 @@ defmodule Ontic.House.Runner do
   Code's own, which is where most of the input goes otherwise. It opens no
   file that the prompt names after an @. Codex runs
   `exec --ephemeral` read-only with no MCP servers and writes its last
-  message to a file Ontic reads. `restricted` turns its shell off, and `sealed`
-  all it could read, start or reach. `scripts/probes/sealed.py` checks both
-  programs. Antigravity and Grok cannot turn their
+  message to a file Ontic reads. `restricted` turns off
+  its shell and all it could read, start or reach. A Codex that does not know
+  one of those switches runs once more without the newer ones.
+  `scripts/probes/sealed.py` checks both programs. Antigravity and Grok cannot turn their
   tools off, so Ontic does not run them here.
 
   This is Ontic's own process, not an agent's shell, so `Ontic.Runtime.Gate`
   does not apply to it.
   """
+  require Logger
+
   alias Ontic.Runtime.{Launch, Profiles}
 
   @timeout to_timeout(second: 60)
+
+  # Without its shell Codex keeps tools. One opens a picture that the prompt names, and others
+  # start agents or reach what the account is connected to. These switches turn them off.
+  @more_tools_off [
+    "--no-subagents"
+    | Enum.flat_map(
+        ~w(view_image apps multi_agent multi_agent_v2 code_mode_host image_generation goals),
+        &["--disable", &1]
+      )
+  ]
 
   @type pick :: %{
           required(:harness) => atom(),
           required(:model) => String.t(),
           required(:profile) => String.t(),
           optional(:restricted) => boolean(),
-          optional(:sealed) => boolean(),
           optional(:timeout) => timeout()
         }
   @type answer :: %{
@@ -58,26 +70,10 @@ defmodule Ontic.House.Runner do
       ["--settings", ~s({"disableAllHooks":true}), "--system-prompt", system]
   end
 
-  # Codex keeps tools in a restricted run too. One opens a picture that the prompt names, and
-  # others start agents or reach what the account is connected to. A Codex that does not know one
-  # of these switches refuses to start.
-  def argv(%{harness: :codex, sealed: true} = pick, system, out) do
-    ["exec" | args] =
-      argv(pick |> Map.delete(:sealed) |> Map.put(:restricted, true), system, out)
-
-    disabled =
-      Enum.flat_map(
-        ~w(view_image apps multi_agent multi_agent_v2 code_mode_host image_generation goals),
-        &["--disable", &1]
-      )
-
-    ["exec", "--no-subagents" | disabled ++ args]
-  end
-
   def argv(%{harness: :codex, restricted: true} = pick, system, out) do
     ["exec" | args] = argv(Map.delete(pick, :restricted), system, out)
     disabled = Enum.flat_map(~w(shell_tool unified_exec hooks plugins), &["--disable", &1])
-    ["exec" | disabled ++ ["-c", ~s(web_search="disabled") | args]]
+    ["exec" | @more_tools_off ++ disabled ++ ["-c", ~s(web_search="disabled") | args]]
   end
 
   def argv(%{harness: :codex, model: model}, _system, out) do
@@ -106,12 +102,10 @@ defmodule Ontic.House.Runner do
 
       try do
         with {:ok, stdout} <-
-               exec(
-                 [exe | argv(pick, system, out)],
-                 input,
-                 cwd,
-                 env(harness, home),
-                 Map.get(pick, :timeout, @timeout)
+               ask(
+                 exe,
+                 argv(pick, system, out),
+                 &exec(&1, input, cwd, env(harness, home), Map.get(pick, :timeout, @timeout))
                ) do
           answer(harness, stdout, out)
         end
@@ -126,6 +120,28 @@ defmodule Ontic.House.Runner do
 
   def run(%{harness: harness}, _system, _prompt),
     do: {:error, "#{label(harness)} cannot run with its tools off, so Ontic does not use it."}
+
+  # Codex refuses to start on a switch it does not know, and a later version can drop one. The
+  # run goes on without the newer switches then, since a judge must not stop over them.
+  defp ask(exe, ["exec" | args] = argv, start) do
+    answer = start.([exe | argv])
+
+    if List.starts_with?(args, @more_tools_off) and unknown_switch?(answer) do
+      {:error, why} = answer
+      [line | _rest] = String.split(why, "\n")
+      Logger.warning("Codex runs once more without the switches for its other tools: #{line}")
+      start.([exe, "exec" | Enum.drop(args, length(@more_tools_off))])
+    else
+      answer
+    end
+  end
+
+  defp ask(exe, argv, start), do: start.([exe | argv])
+
+  defp unknown_switch?({:error, why}),
+    do: why =~ ~r/unknown feature|unexpected argument|try '--help'/i
+
+  defp unknown_switch?({:ok, _stdout}), do: false
 
   # The shims read a profile's home against HOME, and Claude finds its login
   # in the keychain under HOME, so the run gets this host's home
