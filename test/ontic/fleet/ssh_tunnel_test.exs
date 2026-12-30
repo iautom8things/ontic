@@ -41,6 +41,14 @@ defmodule Ontic.Fleet.SshTunnelTest do
   end
 
   @tag spec: "ontic.platform.fleet_transport"
+  test "the socket of a single call is never one of the peer process's" do
+    sockets = for gen <- [1, :once, :once], do: elem(SshTunnel.socket_path(@peer, gen), 1)
+    assert ["p-" <> _, "c-" <> _, "c-" <> _] = Enum.map(sockets, &Path.basename/1)
+    assert Enum.uniq(sockets) == sockets
+    assert Enum.all?(sockets, &(byte_size(&1) < 80))
+  end
+
+  @tag spec: "ontic.platform.fleet_transport"
   test "a peer with no key, or a key file that is not there, is an auth error and ssh never runs" do
     assert {:error, :auth_error, "No SSH key is set" <> _} = SshTunnel.open(@peer, 1)
 

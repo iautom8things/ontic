@@ -951,7 +951,9 @@ decisions:
     BatchMode=yes and ExitOnForwardFailure=yes; a peer with no key file
     is an auth_error and ssh never runs. The socket is
     /tmp/ontic-<uid>/p-<hash>-<gen>.sock, under 80 bytes, in a folder of
-    mode 0700 that must belong to the user, bound with mask 0177.
+    mode 0700 that must belong to the user, bound with mask 0177. That of
+    a tunnel for a single call (Ontic.Fleet.AgentRpc) starts with c-, so
+    it takes no other one's place and no other call uses it.
     Closing it stops ssh's whole process group and removes the socket.
     Calls go through the Ontic.Fleet.Finch pool (2 s connect, 3 s
     receive, 10 s for the snapshot, no retry, compressed answers) and the event stream through
@@ -1099,7 +1101,8 @@ decisions:
     an id, a kind, a domain and the parameters. The owner's /tickets asks for tickets the
     same way (ontic.web.shell.req.linked_tickets), and no agent's call does. A start, a stop and a message have no
     kind and are never asked. The peer process there reads in a process of its own, at
-    most 8 at a time, and sends the answer to POST /peer/v1/answers/:id, which takes
+    most 8 at a time and 30 s each, refuses in words past either limit,
+    and sends the answer to POST /peer/v1/answers/:id, which takes
     the operator key and hands it to the asking process only when the asked machine
     sends it and that process still waits. Before it reads, the answering machine checks
     that its entry for the asking one is on, that agents there may ask here

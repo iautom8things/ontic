@@ -111,8 +111,12 @@ defmodule Ontic.Fleet.Transport.SshTunnel do
   The socket for `peer`'s generation `gen`, in `/tmp/ontic-<uid>/`,
   which it makes with mode 0700 when missing. A folder there that is not
   this user's, or is a link, is refused.
+
+  One for a single call (`:once`) starts with `c-` and not `p-`. So it never takes the place
+  of the peer process's socket, and no other call finds it and loses it when this one ends.
   """
-  @spec socket_path(map(), pos_integer()) :: {:ok, Path.t()} | {:error, :offline, String.t()}
+  @spec socket_path(map(), pos_integer() | :once) ::
+          {:ok, Path.t()} | {:error, :offline, String.t()}
   def socket_path(peer, gen) do
     dir = socket_dir()
 
@@ -122,7 +126,12 @@ defmodule Ontic.Fleet.Transport.SshTunnel do
         |> Base.encode16(case: :lower)
         |> binary_part(0, 8)
 
-      {:ok, Path.join(dir, "p-#{hash}-#{gen}.sock")}
+      name =
+        if gen == :once,
+          do: "c-#{hash}-#{System.unique_integer([:positive])}",
+          else: "p-#{hash}-#{gen}"
+
+      {:ok, Path.join(dir, name <> ".sock")}
     end
   end
 

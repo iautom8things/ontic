@@ -21,10 +21,11 @@ defmodule Ontic.Fleet.Transport do
   @type failure :: :auth_error | :offline
 
   @doc """
-  Opens a channel to `peer` for generation `gen`, owned by the calling
-  process. Answers the handle, or the failure and a line saying why.
+  Opens a channel to `peer` for generation `gen`, or `:once` for a single call,
+  owned by the calling process. Answers the handle, or the failure and a line
+  saying why.
   """
-  @callback open(peer :: map(), gen :: pos_integer()) ::
+  @callback open(peer :: map(), gen :: pos_integer() | :once) ::
               {:ok, handle()} | {:error, failure(), String.t()}
 
   @doc "Closes the channel. Closing one already gone is fine."

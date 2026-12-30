@@ -6,6 +6,20 @@ defmodule Ontic.Fleet.LineTest do
 
   @moduletag :projects
 
+  # A bw that never answers for the history of a ticket.
+  defmodule HangingBw do
+    @behaviour Ontic.Bw
+
+    @impl Ontic.Bw
+    def run(_args) do
+      send(Ontic.Env.async_owner(), :reading)
+      receive do: (:never -> {:ok, "[]"})
+    end
+
+    @impl Ontic.Bw
+    def url(_board, _id), do: :bare
+  end
+
   import Ecto.Query, only: [from: 2]
   import Ontic.RuntimeCase, only: [eventually: 1]
 
@@ -210,6 +224,75 @@ defmodule Ontic.Fleet.LineTest do
     assert Line.take("cedar", id, 200, %{"threads" => []}) == :gone
     assert Task.await(asker) == {:error, :late}
     assert Line.take("annex", id, 200, %{"threads" => []}) == :gone
+  end
+
+  @tag spec: "ontic.platform.open_line"
+  test "a process that asked hears nothing more of the stream afterwards" do
+    test = self()
+
+    for wait <- [5_000, 0] do
+      stream =
+        spawn_link(fn ->
+          Process.put(:"$callers", [test])
+          Line.open("annex", ["threads"])
+
+          receive do
+            {:line_question, text} ->
+              Line.take("annex", Jason.decode!(text)["id"], 200, %{"threads" => []})
+          end
+
+          receive do: (:close -> :ok)
+        end)
+
+      assert eventually(fn -> Line.open?("annex") end)
+      ask(:get, "/threads", %{}, open_only: true, receive_ms: wait)
+      assert Process.info(self(), :monitors) == {:monitors, []}
+      ref = Process.monitor(stream)
+      send(stream, {:line_question, ~s({"id":"none"})})
+      send(stream, :close)
+      assert_receive {:DOWN, ^ref, :process, ^stream, :normal}
+      refute_received _anything
+    end
+  end
+
+  @tag spec: "ontic.platform.open_line"
+  test "one question too many is refused at once, and a read that hangs gives its place back" do
+    path = Path.join(Ontic.TestTmp.dir!("line-hangs"), "triage")
+    ToolsHelpers.put_env(Ontic.Bw, impl: HangingBw, boards: [{path, :work}])
+    board = %{path: path, slug: "triage", name: "triage", domain: :work}
+    row = %{"id" => "tk-1", "title" => "Case 1", "status" => "open"}
+    Ontic.Bw.Store.put_for_test(board, [row])
+    fleet = Ontic.Env.get(Ontic.Fleet, [])
+    Ontic.TestEnv.put(Ontic.Fleet, Keyword.put(fleet, :answer_ms, 1_500))
+    pid = connect!()
+
+    question = {"ticket_history", %{"board" => "triage", "id" => "tk-1"}}
+    read = fn -> Line.ask("annex", :work, question, 10_000) end
+    hanging = for _ <- 1..8, do: Task.async(read)
+    for _ <- 1..8, do: assert_receive(:reading, 2_000)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:ok, 422, %{"error" => busy}} = read.()
+      assert busy == "homebox answers too many questions at once. Ask again in a moment."
+    end)
+
+    for answer <- Task.await_many(hanging, 10_000) do
+      assert {:ok, 422, %{"error" => "homebox could not read that in time."}} = answer
+    end
+
+    assert eventually(fn -> :sys.get_state(pid).answers == [] end)
+    assert {:ok, %{"threads" => _}} = ask(:get, "/threads", %{"limit" => 1})
+
+    # A connection that ends takes its reads with it.
+    asker = Task.async(read)
+    assert_receive :reading, 2_000
+    assert [reader] = :sys.get_state(pid).answers
+    {:links, links} = Process.info(reader, :links)
+    refs = for one <- links -- [pid], do: Process.monitor(one)
+    assert refs != []
+    Peer.retry("annex")
+    for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _, :killed}, 1_000)
+    Task.shutdown(asker, :brutal_kill)
   end
 
   @tag spec: ["ontic.platform.open_line", "ontic.tools.remote_messages"]
