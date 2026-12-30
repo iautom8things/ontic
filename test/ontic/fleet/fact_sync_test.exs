@@ -1,6 +1,7 @@
 defmodule Ontic.Fleet.FactSyncTest do
   # When a run starts, and with which machine.
-  use Ontic.DataCase, async: true
+  # The sync has one process and one name, so no two of its files run at once.
+  use Ontic.DataCase, async: true, group: :fact_sync
 
   @moduletag :web_platform
   @moduletag spec: "ontic.platform.fact_sync"
