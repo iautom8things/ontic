@@ -1,14 +1,18 @@
+Code.require_file("../workers/helpers.exs", __DIR__)
+
 defmodule Ontic.PrWatcher.OpenedTest do
   # A chat's, a thread's or a helper's own gh pr create makes a PR watch
-  # (ontic.workers.pr_watch_opened).
+  # (ontic.workers.pr_watch_opened), and so does a worker's whose output lost
+  # the address (ontic.workers.pr_watch).
   use Ontic.RuntimeCase, async: true
 
   @moduletag :workers
 
   import ExUnit.CaptureLog
   import Ontic.ToolsHelpers, only: [ctx: 1, put_env: 2, session!: 2]
+  import Ontic.WorkersHelpers, only: [insert_worker!: 1, worker_session!: 1]
 
-  alias Ontic.{Agents, PrWatcher, Repo, Threads, Tools}
+  alias Ontic.{Agents, PrWatcher, Repo, Threads, Tools, Workers}
   alias Ontic.Harness.Claude
   alias Ontic.PrWatcher.{Opened, Watch}
   alias Ontic.Runtime.Launch
@@ -268,6 +272,79 @@ defmodule Ontic.PrWatcher.OpenedTest do
     end
 
     assert watches() == []
+  end
+
+  # A worker on its own branch, with its session.
+  defp worker!(ref, attrs \\ %{}) do
+    session = worker_session!(ref)
+    worktree = checkout!(ref)
+
+    insert_worker!(
+      Map.merge(
+        %{
+          ticket_ref: ref,
+          repo: worktree,
+          worktree: worktree,
+          domain: :work,
+          status: :started,
+          session_id: session.id,
+          stage: :pr_open
+        },
+        attrs
+      )
+    )
+
+    session
+  end
+
+  @tag spec: "ontic.workers.pr_watch"
+  test "a worker whose output lost the address gets its number and its watch, and one more PR after a merge" do
+    github!([43])
+    session = worker!("bw-shelves")
+
+    noted(session, call(@hint, "git push && gh pr create --fill 2>&1 | tail -2"))
+    assert_received {:graphql, %{"branch" => "bw-shelves", "name" => "work"}}
+    refute_received {:graphql, _}
+    assert %{stage: :pr_open, pr_number: 43} = Workers.get("bw-shelves")
+    assert [%{repo_slug: @slug, pr_number: 43, target_kind: :worker} = watch] = watches()
+    assert watch.target_ref == "bw-shelves"
+
+    merged = worker!("bw-second", %{stage: :merged, pr_number: 40, merged_at: DateTime.utc_now()})
+    noted(merged, call(@hint, "gh pr create --fill | tail -2"))
+    assert %{stage: :pr_open, pr_number: 43, merged_at: nil} = Workers.get("bw-second")
+  end
+
+  @tag spec: "ontic.workers.pr_watch"
+  test "a worker's lost address changes nothing on its row without one sure answer of its own repo" do
+    session = worker!("bw-shelves")
+    row = fn -> Map.take(Workers.get("bw-shelves"), [:stage, :pr_number]) end
+    before = row.()
+
+    for {answer, command, why} <- [
+          {[], "gh pr create | tail -2", "no open pull request"},
+          {[43, 44], "gh pr create | tail -2", "several open"},
+          {:down, "gh pr create | tail -2", "GitHub did not say"},
+          {[43], "gh pr create | tail -2; git switch main", "its branch is not sure"},
+          {[43], "cd /gone && gh pr create | tail -2", "its repo is not sure"}
+        ] do
+      github!(answer)
+      log = noted(session, call("private words", command))
+      assert log =~ why
+      refute log =~ "private words"
+      assert row.() == before
+    end
+
+    assert watches() == []
+
+    # One it opened in another repo gets its watch, and the row stays about its own.
+    github!([7])
+    noted(session, call(@hint, "gh pr create -R northwind/tools -H fix/door | tail -2"))
+    assert [%{repo_slug: "northwind/tools", pr_number: 7}] = watches()
+    assert row.() == before
+
+    # An output that names it is for the track alone.
+    noted(session, call())
+    assert length(watches()) == 1
   end
 
   @tag spec: "ontic.workers.pr_watch_opened"

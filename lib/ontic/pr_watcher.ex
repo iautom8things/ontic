@@ -271,13 +271,23 @@ defmodule Ontic.PrWatcher do
   end
 
   @doc """
-  Watches the one open PR of `branch` in `slug`, for a session of `target` whose
-  `gh pr create` ran but whose output does not name it (`watch_opened/4`). It asks GitHub
-  once and never again, with the account that reads the repo's domain.
+  Watches the one open PR of `branch` in `slug` (`open_number/3`), for a session of
+  `target` whose `gh pr create` ran but whose output does not name it (`watch_opened/4`).
   """
   @spec watch_branch(target(), String.t(), String.t(), DateTime.t()) ::
           {:ok, Watch.t()} | {:error, String.t()}
   def watch_branch(target, slug, branch, now \\ DateTime.utc_now()) do
+    with {:ok, number} <- open_number(target, slug, branch),
+         do: watch_opened(target, slug, number, now)
+  end
+
+  @doc """
+  The number of the one open PR of `branch` in `slug`, for `target`. It asks GitHub once
+  and never again, with the account that reads the repo's domain.
+  """
+  @spec open_number(target(), String.t(), String.t()) ::
+          {:ok, pos_integer()} | {:error, String.t()}
+  def open_number(target, slug, branch) do
     domain = repo_domain(slug)
 
     with {:ok, _target, target_domain, _worker} <- resolve_ui_target(target),
@@ -285,7 +295,7 @@ defmodule Ontic.PrWatcher do
          {:account, account} when is_binary(account) <- {:account, account(domain)},
          {:ok, token} <- Token.fetch(account),
          {:ok, [number]} <- GitHub.open_on(slug, branch, token) do
-      watch_opened(target, slug, number, now)
+      {:ok, number}
     else
       {:account, nil} -> {:error, "no GitHub account is set for #{domain} repos"}
       {:ok, []} -> {:error, "GitHub has no open pull request of its branch in #{slug}"}
