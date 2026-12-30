@@ -18,10 +18,11 @@ async page => {
     }, distance)
     await frames()
   }
-  const atDock = () => page.evaluate(() => {
-    const y = document.querySelector("#composer-dock").getBoundingClientRect().top
-    const row = [...document.querySelectorAll("[data-line]")].findLast(row => row.getBoundingClientRect().top < y - 2)
-    return row && [row.dataset.line, row.getBoundingClientRect().bottom - y]
+  // The line they read first, under the header.
+  const underHeader = () => page.evaluate(() => {
+    const y = document.querySelector("#thread-top").getBoundingClientRect().bottom
+    const row = [...document.querySelectorAll("[data-line]")].find(row => row.getBoundingClientRect().bottom > y)
+    return row && [row.dataset.line, row.getBoundingClientRect().top - y]
   })
   const results = []
   for (const width of [390, 1440]) {
@@ -58,10 +59,11 @@ async page => {
       await frames()
       check(Math.abs(before - 600) <= 1 && Math.abs(await gap() - before) <= 1, "late acknowledgment")
       check(await pill.evaluate(el => el.inert), "under one viewport")
-      const anchor = await atDock()
+      // The dock lies over the thread, so the keyboard that lifts it moves no text.
+      const anchor = await underHeader()
       for (const height of [460, 844]) {
         await resize(width, height)
-        const now = await atDock()
+        const now = await underHeader()
         check(anchor && now && anchor[0] === now[0] && Math.abs(anchor[1] - now[1]) <= 2,
           "anchor " + JSON.stringify([anchor, now]))
         if (height === 460) await shot("reading-390")
