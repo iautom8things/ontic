@@ -39,6 +39,9 @@ defmodule Ontic.Holds.Sender do
       rendering they saw; an expired, withdrawn or queued draft gets one fresh
       card, decided at once. The short name of a high-risk rendering goes
       along by itself, so a draft takes one tap.
+    * `take_back/3` withdraws a draft's card so its text can change
+      (`Ontic.Holds.Draft.revise/5`). A draft whose text changed goes out only
+      when mcpd's fresh card shows that text (ontic.outbox.draft_revised).
 
   The profile `ontic-work` rides only on holds of work-domain projects.
   """
@@ -53,6 +56,10 @@ defmodule Ontic.Holds.Sender do
 
   @cap 25
   @calls Ontic.Holds.Sender.Calls
+  # How long a tap waits for mcpd's card of a changed draft, and a change for the end of the
+  # old card's call.
+  @card_wait 10_000
+  @end_wait 5_000
 
   @doc false
   def child_spec(_arg),
@@ -291,7 +298,8 @@ defmodule Ontic.Holds.Sender do
   @dropped [
     "The client went away",
     "The mcpd inbox stopped",
-    "The connection changed"
+    "The connection changed",
+    "Withdrawn"
   ]
 
   @doc false
@@ -330,10 +338,12 @@ defmodule Ontic.Holds.Sender do
     |> List.last() || "the write failed"
   end
 
-  defp settle(hold, answer, opts) do
+  defp settle(%Hold{revision: carried} = hold, answer, opts) do
     hold = Repo.get!(Hold, hold.id)
 
     cond do
+      # The answer to a card with an older text says nothing about this one.
+      hold.revision != carried -> :ok
       hold.status == :pending -> settle_pending(hold, answer, opts)
       denied_draft?(hold) and match?({:approved, _}, answer) -> settle_pending(hold, answer, opts)
       denied_draft?(hold) and answer == :dropped -> :ok
@@ -598,25 +608,178 @@ defmodule Ontic.Holds.Sender do
   under the queue's lock and only while the hold is pending with no live
   card, so a withdraw, a deny or another tap that got there first sends
   nothing. A hold that is not pending sends nothing.
+
+  `:revision` is the version of the text on their screen, 0 when it is left out. Another one
+  answers `{:error, :changed}` and sends nothing. A draft whose text changed is approved only
+  on a card that shows that text byte for byte. Its fresh card gets 10 seconds to appear
+  (`:card_wait`), and then waits for a tap of its own.
   """
   @spec approve(String.t(), String.t(), keyword()) ::
           {:ok, :decided | :submitted} | {:error, term()}
   def approve(ref, actor, opts \\ []) do
-    with {:ok, %{backend: "mcpd"} = hold} <- pending_draft(ref),
-         true <- ready?(opts) || {:error, :not_ready} do
-      card = Keyword.get_lazy(opts, :card, fn -> Poller.card_for(ref) || rendering(hold) end)
+    # Read before the hold, so it is never a card newer than the version checked here.
+    listed = Keyword.get_lazy(opts, :card, fn -> Poller.card_for(ref) end)
 
-      if hold.card_state == :live,
-        do: decided(Cards.decide(card || %{}, :approve, actor, Keyword.put(opts, :hold, ref))),
-        else: resubmit(hold, card, actor, opts)
-    else
-      {:ok, hold} -> Ontic.Holds.Delivery.approve(hold, ledger_actor(actor))
-      error -> error
+    with {:ok, hold} <- pending_draft(ref),
+         true <- hold.revision == (opts[:revision] || 0) || {:error, :changed},
+         true <- (hold.backend != "mcpd" or ready?(opts)) || {:error, :not_ready} do
+      cond do
+        hold.backend != "mcpd" ->
+          Ontic.Holds.Delivery.approve(hold, ledger_actor(actor))
+
+        hold.revision > 0 ->
+          approve_revised(hold, listed, actor, opts)
+
+        hold.card_state == :live ->
+          decide_shown(hold, listed || rendering(hold) || %{}, actor, opts)
+
+        true ->
+          resubmit(hold, listed || rendering(hold), actor, opts)
+      end
     end
   end
 
-  defp ledger_actor("ontic-peer-" <> peer), do: {:owner, "peer:" <> peer}
-  defp ledger_actor(_session), do: :owner
+  @doc false
+  def ledger_actor("ontic-peer-" <> peer), do: {:owner, "peer:" <> peer}
+  def ledger_actor(_session), do: :owner
+
+  defp decide_shown(hold, card, actor, opts),
+    do: decided(Cards.decide(card, :approve, actor, Keyword.put(opts, :hold, hold.ref)))
+
+  # The owner read Ontic's text, not mcpd's rendering of it, so the card is compared with it.
+  defp approve_revised(%Hold{card_state: :live} = hold, seen, actor, opts) do
+    with {:card, card} <- await_card(hold, opts) do
+      if (seen || %{})["digest"] in [nil, card["digest"]],
+        do: approve_same(hold, card, actor, opts),
+        else: {:error, :changed}
+    end
+  end
+
+  defp approve_revised(hold, _ended, actor, opts) do
+    with {:ok, hold} <- take_for_tap(hold) do
+      start(hold, opts)
+      with {:card, card} <- await_card(hold, opts), do: approve_same(hold, card, actor, opts)
+    end
+  end
+
+  # By card id, so the tap never reaches another card of the hold.
+  defp approve_same(hold, card, actor, opts) do
+    if Draft.shown?(hold, card) do
+      decided(Cards.decide(card, :approve, actor, Keyword.put(opts, :card_id, card["id"])))
+    else
+      Cards.decide(card, :withdraw, actor, Keyword.put(opts, :card_id, card["id"]))
+      {:error, :card_differs}
+    end
+  end
+
+  # Read from mcpd itself, since the poll is up to 5 seconds behind. A card that does not appear
+  # in time stays live and waits for their tap on it.
+  defp await_card(hold, opts) do
+    poll_until(Keyword.get(opts, :card_wait, @card_wait), {:ok, :submitted}, fn ->
+      with nil <- fresh_card(hold.ref, opts), do: lost_card(hold)
+    end)
+  end
+
+  defp fresh_card(ref, opts) do
+    with {:ok, %{"cards" => cards}} when is_list(cards) <- Client.list_cards(client(opts)),
+         %{} = card <- Enum.find(cards, &(&1["client"] == "ontic" and &1["hold"] == ref)) do
+      {:card, card}
+    else
+      _not_yet -> nil
+    end
+  end
+
+  # mcpd refused the card, or the owner decided it elsewhere.
+  defp lost_card(hold) do
+    case Repo.get!(Hold, hold.id) do
+      %Hold{status: :pending, card_state: :live} ->
+        nil
+
+      %Hold{status: :pending, payload: payload} ->
+        {:error,
+         {:refused,
+          Draft.refusal_line(payload["refusal"]) || payload["card_error"] ||
+            "mcpd took no card for it. Try again."}}
+
+      %Hold{status: status} ->
+        {:error, {:decided, status}}
+    end
+  end
+
+  # What `fun` answers once it is not nil, or `late` after `left` ms.
+  defp poll_until(left, late, fun) do
+    with nil <- fun.() do
+      if left > 0 do
+        Process.sleep(100)
+        poll_until(left - 100, late, fun)
+      else
+        late
+      end
+    end
+  end
+
+  @doc """
+  Whether mcpd can withdraw a card, so whether a draft with one can change. An older mcpd
+  cannot, and a local draft needs none. Option `:withdraws?` (default: the poller's).
+  """
+  @spec takes_back?(Hold.t(), keyword()) :: boolean()
+  def takes_back?(hold, opts \\ [])
+
+  def takes_back?(%Hold{backend: "mcpd"}, opts),
+    do: Keyword.get_lazy(opts, :withdraws?, &Poller.withdraws?/0)
+
+  def takes_back?(_local, _opts), do: true
+
+  @doc """
+  Withdraws the live card of a draft so its text can change, and waits until the card's call has
+  ended. Answers `:ok` when no card is left, with nothing sent. An approval that got there first
+  wins: `{:error, :already_approved}`. Any other answer leaves the draft and its text as they are.
+  """
+  @spec take_back(Hold.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def take_back(hold, actor, opts \\ []) do
+    cond do
+      not takes_back?(hold, opts) ->
+        {:error, :no_withdraw}
+
+      hold.card_state != :live ->
+        ended(hold)
+
+      true ->
+        card = opts[:card] || Poller.card_for(hold.ref) || rendering(hold) || %{}
+
+        case Cards.decide(card, :withdraw, actor, Keyword.put(opts, :hold, hold.ref)) do
+          {:ok, _withdrawn} -> taken_back(hold, opts)
+          {:error, {:refused, "not_found", _}} -> taken_back(hold, opts)
+          error -> error
+        end
+    end
+  end
+
+  # mcpd's word on the card, since "not found" can also mean that they approved it a moment ago.
+  defp taken_back(hold, opts) do
+    with {:ok, outcome} <- Client.outcome(hold.ref, client(opts)) do
+      settle_outcome(Repo.get!(Hold, hold.id), outcome)
+
+      case {outcome["state"], Repo.get!(Hold, hold.id)} do
+        {"pending", _hold} ->
+          {:error, :in_flight}
+
+        {_closed, %Hold{status: :pending, card_state: state}} when state != :live ->
+          ended(hold)
+
+        {_closed, %Hold{status: status}} when status in [:denied, :withdrawn] ->
+          {:error, {:decided, status}}
+
+        _approved ->
+          {:error, :already_approved}
+      end
+    end
+  end
+
+  # A call that has not ended could still settle the hold with the old text's answer.
+  defp ended(hold) do
+    poll_until(@end_wait, {:error, :in_flight}, fn -> if not in_flight?(hold), do: :ok end)
+  end
 
   @doc """
   mcpd's last rendering of a draft's card, as the poller kept it on the hold, or
@@ -663,6 +826,7 @@ defmodule Ontic.Holds.Sender do
     query =
       from h in Hold,
         where: h.id == ^hold.id and h.status == :pending and h.card_state != :live,
+        where: h.revision == ^hold.revision,
         select: h,
         update: [
           set: [
@@ -686,6 +850,7 @@ defmodule Ontic.Holds.Sender do
 
       {:error, :taken} ->
         case Repo.get!(Hold, hold.id) do
+          %Hold{status: :pending, revision: n} when n != hold.revision -> {:error, :changed}
           %Hold{status: :pending} -> {:error, :live}
           %Hold{status: status} -> {:error, {:decided, status}}
         end
@@ -799,7 +964,8 @@ defmodule Ontic.Holds.Sender do
     end
   end
 
-  defp pending_draft(ref) do
+  @doc false
+  def pending_draft(ref) do
     case Holds.get(ref) do
       %Hold{kind: :draft, status: :pending} = hold -> {:ok, hold}
       %Hold{kind: :draft, status: status} -> {:error, {:decided, status}}

@@ -71,6 +71,8 @@ defmodule Ontic.Holds.Delivery do
       query =
         from h in Hold,
           where: h.id == ^hold.id and h.backend == ^hold.backend,
+          # The arguments were built from this version of the text.
+          where: h.revision == ^hold.revision,
           where: ^Hold.waiting()
 
       case Repo.update_all(query,

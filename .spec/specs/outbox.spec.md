@@ -139,6 +139,9 @@ decisions:
 - id: ontic.outbox.resubmit_only_on_tap
   priority: must
   statement: "Ontic submits at most one card per hold on its own. A pending hold whose card expired, or whose card mcpd withdrew, gets no new card from boot, a poll, the queue or a timer. Only their Approve on that hold in Ontic submits a fresh card, which Ontic then decides at once by hold ref with the digest of the rendering they last saw for the hold, which Ontic keeps on the hold from the last poll that listed its card, so the Slack DM never repeats a card they let expire."
+- id: ontic.outbox.draft_revised
+  priority: must
+  statement: "`Ontic.Holds.Draft.revise/5` changes the text of a draft that waits, and sends nothing. The owner can change the message of a Slack draft or a Jira comment, the title and description of a Jira issue or update, and the comment of a Jira transition, and no other field. A draft approved by autonomy takes no change. Each change names the revision it was read at and adds one to `holds.revision`. A row of draft_revisions keeps each version with who made it and what the screen found, from the agent's own text as version 0, and Undo is a new version with an older text. The new text passes the same screen as the first, and its result replaces the old one. The text never changes while the draft can have a card in mcpd: Ontic withdraws a live card first, waits until its call ended, and keeps the text when mcpd does not confirm that. An mcpd whose card list names no `withdraw` decision refuses the change. An approval that got there first wins. After a change no card goes out by itself. Approve names the revision on the screen, and with another one nothing is sent, on mcpd and on a local mount. A changed draft gets its fresh card on that tap, and Ontic approves the card, by its id, only when its mount, its tool and each text the owner can change are the draft's own byte for byte. A card that differs is withdrawn. One that does not appear within 10 seconds waits for a tap of its own. An answer to a card with an earlier text settles nothing. While the text differs from the agent's, Approve confirms no cited fact and the button offers none. The agent hears of the change once, when the draft was sent: who made it, and the final text of each changed field, without a text that may hold a secret."
 - id: ontic.outbox.relay_timing
   priority: must
   statement: "An ask or tool hold gets a `relay.ask` card once it has waited 2 minutes unanswered while an authenticated page is connected, or at once when it is raised while none is connected. It gets none before then and none after it is decided. Draft and field_change holds never get a relay card. Relay cards go to the oldest waiting holds first, within the 4-card limit, and each names the agent, the tool, an input summary and the hold's link in Ontic."
@@ -576,6 +579,7 @@ decisions:
     - ontic.outbox.high_risk_short_name
     - ontic.outbox.boot_reconcile_first
     - ontic.outbox.resubmit_only_on_tap
+    - ontic.outbox.draft_revised
     - ontic.outbox.relay_timing
     - ontic.outbox.relay_decides_hold
     - ontic.outbox.goldens_pinned

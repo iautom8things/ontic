@@ -2889,7 +2889,8 @@ defmodule OnticWeb.ObjectComponents do
             "phx-click" => "att_signoff",
             "phx-value-row" => @row,
             "phx-value-hold" => @hold.ref,
-            "phx-value-digest" => (@view[:card] || %{})["digest"]
+            "phx-value-digest" => (@view[:card] || %{})["digest"],
+            "phx-value-revision" => @hold.revision
           })}
           disabled={@disabled or @no_approve or @preparing or @preparation_failure != nil}
           class={grow()}

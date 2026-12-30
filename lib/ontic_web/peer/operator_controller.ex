@@ -2001,7 +2001,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
     case decision do
       "deny" -> Attention.deny_draft(hold.ref, mcpd_actor(peer), note)
-      "approve" -> Attention.approve_draft(hold.ref, mcpd_actor(peer), card, note)
+      "approve" -> Attention.approve_draft(hold.ref, mcpd_actor(peer), hold.revision, card, note)
     end
   end
 

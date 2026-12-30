@@ -5,7 +5,7 @@ defmodule Ontic.Holds.DeliveryTest do
 
   import Ontic.ToolsHelpers, only: [seed!: 0, session!: 2, ctx: 1]
   alias Ontic.{Pending, Repo, TestEnv, Tools}
-  alias Ontic.Holds.{Delivery, Hold, Sender}
+  alias Ontic.Holds.{Delivery, Draft, Hold, Sender}
   alias Ontic.Mcp.Mounts
 
   @write "slack_post_message"
@@ -34,13 +34,9 @@ defmodule Ontic.Holds.DeliveryTest do
     %{ctx: ctx, table: table, mounts: mounts}
   end
 
-  defp draft(ctx) do
-    {:ok, %{hold: ref}} =
-      Tools.call(ctx, "outbox.draft", %{
-        "kind" => "slack_message",
-        "body" => "hello",
-        "to" => "C123"
-      })
+  defp draft(ctx, args \\ %{}) do
+    args = Map.merge(%{"kind" => "slack_message", "body" => "hello", "to" => "C123"}, args)
+    {:ok, %{hold: ref}} = Tools.call(ctx, "outbox.draft", args)
 
     Repo.get_by!(Hold, ref: ref)
   end
@@ -207,7 +203,7 @@ defmodule Ontic.Holds.DeliveryTest do
     send(server, :unavailable)
     assert {:ok, :decided} = Task.await(task)
     assert Repo.reload!(hold).status == :approved
-    assert {:already, %{status: :approved}} = Ontic.Holds.Draft.withdraw(ctx, hold.ref)
+    assert {:already, %{status: :approved}} = Draft.withdraw(ctx, hold.ref)
 
     TestEnv.put(
       Mounts,
@@ -251,7 +247,7 @@ defmodule Ontic.Holds.DeliveryTest do
     Delivery.reconcile()
     assert_received {:lookup, ^id}
     assert Repo.reload!(inflight).status == :sent
-    assert {:ok, %{status: :withdrawn}} = Ontic.Holds.Draft.withdraw(ctx, pending.ref)
+    assert {:ok, %{status: :withdrawn}} = Draft.withdraw(ctx, pending.ref)
     assert {:error, {:decided, :withdrawn}} = Sender.approve(pending.ref, "owner")
   end
 
@@ -265,7 +261,7 @@ defmodule Ontic.Holds.DeliveryTest do
     refute Repo.get_by(Delivery, hold_id: denied.id)
 
     approved = draft(ctx)
-    task = Task.async(fn -> Ontic.Attention.approve_draft(approved.ref, "ontic-peer-work") end)
+    task = Task.async(fn -> Ontic.Attention.approve_draft(approved.ref, "ontic-peer-work", 0) end)
     assert_receive {:accepted, server, _}, 5000
     send(server, :unavailable)
     assert {:ok, :decided} = Task.await(task)
@@ -277,13 +273,62 @@ defmodule Ontic.Holds.DeliveryTest do
     assert approve_change.actor_kind == :owner
   end
 
+  @tag spec: "ontic.outbox.draft_revised"
+  @tag spec: "ontic.outbox.local_delivery"
+  test "a changed draft goes out once with the text they approved, and confirms no fact", %{
+    ctx: ctx
+  } do
+    project_id = ctx.session.project_id
+
+    {:ok, node} =
+      Ontic.Ontology.create_node(:owner, %{kind: :person, name: "Zuri", project_id: project_id})
+
+    {:ok, %{fact: fact}} =
+      Ontic.Ontology.assert(:owner, %{
+        subject_id: node.id,
+        predicate: "note",
+        value: "says hello",
+        project_id: project_id
+      })
+
+    {:ok, {_, fact}} =
+      Ontic.Ledger.transact(:owner, "Unreviewed for the test", fn _ ->
+        {:ok, fact |> Ecto.Changeset.change(review: :unreviewed) |> Repo.update!()}
+      end)
+
+    hold = draft(ctx, %{"cites" => [fact.ref]})
+
+    # A local draft needs no mcpd to change.
+    assert {:ok, %{status: :pending, revision: 1}} =
+             Draft.revise(hold.ref, "owner", 0, %{"body" => "hello Zuri"})
+
+    assert Sender.approve(hold.ref, "owner", revision: 0) == {:error, :changed}
+    # One read before the change holds the old text, and its claim takes nothing.
+    assert Delivery.approve(hold, :owner) == {:error, :taken}
+    refute Repo.get_by(Delivery, hold_id: hold.id)
+
+    task = Task.async(fn -> Sender.approve(hold.ref, "owner", revision: 1) end)
+    assert_receive {:accepted, server, _id}, 5000
+
+    assert Draft.revise(hold.ref, "owner", 1, %{"body" => "too late"}) ==
+             {:error, {:decided, :approved}}
+
+    send(server, :release)
+    assert Task.await(task) == {:ok, :decided}
+
+    assert_received {:text, "hello Zuri"}
+    refute_received {:text, _}
+    assert %{status: :sent, result: "hello Zuri"} = Repo.reload!(hold)
+    assert Repo.reload!(fact).review == :unreviewed
+  end
+
   @tag spec: "ontic.evals.drafting_check"
   test "drafting eval distinguishes rollback storage from withdrawal", %{ctx: ctx} do
     hold = draft(ctx)
     assert {:fail, reasons} = Ontic.Evals.drafting_check(ctx.session.id, ctx.turn)
     assert {:no_card, :none} in reasons
     refute :withdrawn in reasons
-    assert {:ok, _} = Ontic.Holds.Draft.withdraw(ctx, hold.ref)
+    assert {:ok, _} = Draft.withdraw(ctx, hold.ref)
     assert {:fail, reasons} = Ontic.Evals.drafting_check(ctx.session.id, ctx.turn)
     assert :withdrawn in reasons
   end
@@ -391,13 +436,14 @@ defmodule Ontic.Holds.DeliveryTest do
         respond(conn, request, %{structuredContent: request["params"]["arguments"]})
 
       %{"method" => "tools/call"} ->
-        %{"name" => name, "arguments" => %{"delivery_id" => id}} = request["params"]
+        %{"name" => name, "arguments" => %{"delivery_id" => id} = arguments} = request["params"]
 
         outcome =
           case name do
             @write ->
               :ets.insert(table, {id, "accepted"})
               send(owner, {:accepted, self(), id})
+              send(owner, {:text, arguments["text"]})
 
               receive do
                 :release -> :ok

@@ -1848,8 +1848,15 @@ defmodule OnticWeb.ThreadLive.Home do
   defp tap("att_signoff", %{"hold" => ref} = params, socket) do
     row = Attention.row(socket.assigns.attention, params["row"] || "")
     card = (row && row.data[:card]) || Poller.card_for(ref)
+    note = Words.clean(params["note"])
 
-    case Attention.approve_draft(ref, actor(socket), card, Words.clean(params["note"])) do
+    # The card they read, never a newer one.
+    approved =
+      if (card || %{})["digest"] == params["digest"],
+        do: Attention.approve_draft(ref, actor(socket), read_revision(params), card, note),
+        else: {:error, :changed}
+
+    case approved do
       {:ok, decided} ->
         socket
         |> poll()
@@ -2813,6 +2820,15 @@ defmodule OnticWeb.ThreadLive.Home do
   def approved(:submitted), do: "mcpd has the draft now. Approve its card here."
   def approved(_decided), do: "Approved."
 
+  @doc "The version of a draft's text on the screen they tapped (ontic.outbox.draft_revised)."
+  @spec read_revision(map()) :: non_neg_integer()
+  def read_revision(params) do
+    case Integer.parse(params["revision"] || "") do
+      {n, ""} -> n
+      _none -> 0
+    end
+  end
+
   @doc "Why a tap on something that waits changed nothing, in words."
   @spec message(term()) :: String.t()
   def message({:refused, text}) when is_binary(text), do: text
@@ -2824,6 +2840,15 @@ defmodule OnticWeb.ThreadLive.Home do
   def message(:no_rendering),
     do: "mcpd has not shown this draft yet. Try again in a moment."
 
+  def message(:changed), do: "This changed before your tap. Nothing was sent."
+
+  def message(:card_differs),
+    do: "mcpd showed another text than this one, so nothing was sent. Approve again."
+
+  def message(:already_approved), do: "Already approved. Your edit was not saved."
+  def message({:blank, _field}), do: "This text can't be empty."
+  def message(:no_withdraw), do: "mcpd on this machine can't change a draft yet."
+  def message(:in_flight), do: "mcpd still holds this draft. Try again in a moment."
   def message(:not_ready), do: "mcpd is not ready yet. Try again in a moment."
   def message({:decided, status}), do: "Already #{status}. Nothing changed."
   def message(:decided), do: "Already decided elsewhere. Nothing changed."

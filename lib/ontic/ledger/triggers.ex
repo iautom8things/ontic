@@ -46,6 +46,7 @@ defmodule Ontic.Ledger.Triggers do
     "conflicts" => [],
     "delivery_intents" => [],
     "domains" => [refuse_updates: true],
+    "draft_revisions" => [exclude: ~w(fields screen), refuse_updates: true],
     "eval_answers" => [],
     "eval_questions" => [exclude: ~w(text)],
     "eval_rehearsal_questions" => [exclude: ~w(text)],
