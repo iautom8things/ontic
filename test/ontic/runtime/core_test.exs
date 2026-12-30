@@ -1435,6 +1435,31 @@ defmodule Ontic.Runtime.Session.CoreTest do
     assert [%{stop_detail: nil}] = for({:record, {:turn_ended, turn}} <- effects, do: turn)
   end
 
+  @tag spec: "ontic.runtime.session.req.kept_plan"
+  test "a turn's end records the last list its agent wrote, also when the session ends" do
+    steps = &[%{content: "Draw the pier", status: &1}]
+    todos = &%{"todos" => [%{"content" => "Draw the pier", "status" => &1}]}
+
+    wrote =
+      &{:event, {:tool_started, %{call_id: "c#{&1}", name: "TodoWrite", input: todos.(&2)}},
+       at(&1)}
+
+    plan = fn events, ending ->
+      {s, _} = run(running(), events)
+      {_s, effects} = Core.handle(s, ending)
+      [turn] = for {:record, {:turn_ended, turn}} <- effects, do: turn
+      turn.plan
+    end
+
+    done = {:event, {:turn_done, %{stop: :cancelled}}, at(4)}
+    listed = {:event, {:plan, %{steps: steps.(:pending)}}, at(1)}
+
+    assert plan.([listed, wrote.(2, "in_progress")], done) == steps.(:in_progress)
+    assert plan.([wrote.(2, "pending"), put_elem(listed, 2, at(3))], done) == steps.(:pending)
+    assert plan.([], done) == nil
+    assert plan.([listed], {:exit, %{status: 1, reason: :crashed}, at(4)}) == steps.(:pending)
+  end
+
   describe "a turn that ends without an answer" do
     defp stop_of(message, events, stop \\ :end_turn) do
       {s, _} = run(started(), [{:message, message, at(0)} | events])

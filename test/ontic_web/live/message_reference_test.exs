@@ -14,7 +14,7 @@ defmodule OnticWeb.MessageReferenceTest do
   alias Ontic.{Agents, FakeHarness, Repo, ToolsHelpers}
   alias Ontic.Holds.Hold
   alias Ontic.Sessions.{Session, Turn}
-  alias OnticWeb.ThreadLive.{ContextMenu, Remote, Thread}
+  alias OnticWeb.ThreadLive.{ContextMenu, Remote, RemoteActivity, Thread}
 
   setup :register_and_log_in_owner
 
@@ -194,6 +194,40 @@ defmodule OnticWeb.MessageReferenceTest do
     all!(view, "#show-newer")
     shown = Enum.filter(rows(view), &(&1 =~ "sys-failed"))
     assert shown == Enum.map(failed, &("entry-" <> line.(&1)))
+  end
+
+  @tag spec: "ontic.web.threads.req.kept_plan"
+  test "a stopped turn shows its last list after a reload, and a linked machine reads it",
+       %{conn: conn, agent: agent} do
+    session = stored!(agent, 3)
+    row = &Repo.get_by!(Turn, session_id: session.id, seq: &1)
+    steps = for s <- ~w(done in_progress pending), do: %{"content" => "It is #{s}", "status" => s}
+
+    for {seq, steps} <- [{1, nil}, {2, steps}, {3, nil}] do
+      ended_at = DateTime.add(row.(seq).started_at, 30)
+      row.(seq) |> Ecto.Changeset.change(ended_at: ended_at, plan: steps) |> Repo.update!()
+    end
+
+    {:ok, view, _html} = live(conn, "/chat/#{env_slug()}")
+    render_async(view)
+    assert [run] = for({_id, %{plan: [_ | _]} = run} <- assigns(view).runs, do: run)
+    assert run.turn == 2
+    line = "#entry-#{run.id} a[aria-controls], ##{run.id}-evidence"
+    assert has_element?(view, line, "Stopped at step 2 of 3")
+
+    {:ok, view, _html} = live(conn, "/chat/#{env_slug()}?evidence=#{run.id}")
+    render_async(view)
+    assert has_element?(view, "#activity-plan h3", "Stopped at step 2 of 3")
+    assert has_element?(view, "#activity-plan li[data-status=in_progress]", "It is in_progress")
+
+    thread = Thread.load(env_slug())
+    {page, _state, _id} = Remote.page(thread, limit: 9)
+
+    assert ["Evidence · Stopped at step 2 of 3"] =
+             for(%{"type" => "run", "label" => label} <- page["entries"], label, do: label)
+
+    json = thread |> RemoteActivity.turn(run.id, nil) |> Jason.encode!() |> Jason.decode!()
+    assert RemoteActivity.run(json).plan == run.plan
   end
 
   defp failed!(session, seq, words) do

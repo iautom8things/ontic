@@ -2122,6 +2122,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
             receive do
               {:answer, done} ->
                 turn = %{"id" => "run-1", "done" => done, "calls" => [call]}
+                turn = Map.put(turn, "plan", if(done, do: plan(~w(done)), else: []))
                 Req.Test.json(conn, %{"turn" => turn})
             end
 
@@ -2165,6 +2166,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
       send(last, {:answer, true})
       refute_receive {:activity, _}, 1_500
       refute has_element?(view, "#activity-plan-bar")
+      assert has_element?(view, "#activity-plan h3", "Plan 1 of 1")
     end
 
     @tag spec: "ontic.web.threads.req.linked_plan"

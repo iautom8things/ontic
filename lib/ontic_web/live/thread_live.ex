@@ -3474,19 +3474,20 @@ defmodule OnticWeb.ThreadLive do
   defp message_entries(entries, session_ids, receipts? \\ true) do
     runs = Enum.filter(entries, &(&1.type == :run))
     messages = Enum.filter(runs, &message_run?/1)
-    unmatched = if receipts?, do: Enum.reject(runs, & &1[:turn_key]), else: []
+    unkeyed = Enum.reject(runs, & &1[:turn_key])
+    unmatched = if receipts?, do: unkeyed, else: []
 
-    if session_ids == [] or (messages == [] and unmatched == []) do
+    if session_ids == [] or (messages == [] and unkeyed == []) do
       entries
     else
       times = for %{at: %DateTime{} = at} <- runs, do: at
       bounds = if length(times) == length(runs), do: Thread.time_bounds(times)
       turns = Thread.message_turns(session_ids, bounds)
-      entries = attach_receipts(entries, unmatched, turns)
+      entries = entries |> attach_receipts(unmatched, turns) |> Thread.put_plans(turns)
 
       Enum.map(entries, fn entry ->
         if message_run?(entry) do
-          turn = recorded_turn(entry, turns)
+          turn = Thread.recorded_turn(entry, turns)
 
           sender =
             case entry[:turn_key] do
@@ -3509,7 +3510,7 @@ defmodule OnticWeb.ThreadLive do
   defp attach_receipts(entries, runs, turns) do
     keys =
       for run <- runs,
-          turn = recorded_turn(run, turns),
+          turn = Thread.recorded_turn(run, turns),
           into: %{},
           do: {run.id, {turn.session_id, turn.seq}}
 
@@ -3575,50 +3576,6 @@ defmodule OnticWeb.ThreadLive do
   defp message_call?(%{tool: tool, status: status}),
     do: tool in ["messages.send", "messages.reply"] and status not in [:failed, :denied]
 
-  defp recorded_turn(%{turn_key: {id, seq}}, turns),
-    do: Enum.find(turns, &(&1.session_id == id and &1.seq == seq))
-
-  defp recorded_turn(%{session_id: id, turn_seq: seq}, turns)
-       when is_binary(id) and is_integer(seq),
-       do: Enum.find(turns, &(&1.session_id == id and &1.seq == seq))
-
-  defp recorded_turn(%{turn_seq: seq} = run, turns) when is_integer(seq) do
-    case Enum.filter(turns, &(&1.seq == seq)) do
-      [turn] -> turn
-      matches -> turn_at(run, matches)
-    end
-  end
-
-  defp recorded_turn(run, turns), do: turn_at(run, turns)
-
-  defp turn_at(run, turns) do
-    case run.at do
-      %DateTime{microsecond: {_, precision}} = at ->
-        # A queued turn starts at the preceding reply's end. The end
-        # stamp belongs to the reply, even if we render it after dequeue.
-        unit = timestamp_unit(precision)
-
-        Enum.find(turns, fn turn ->
-          turn.ended_at && DateTime.compare(DateTime.truncate(turn.ended_at, unit), at) == :eq
-        end) ||
-          Enum.find(Enum.reverse(turns), fn turn ->
-            start = DateTime.truncate(turn.started_at, unit)
-            finish = turn.ended_at && DateTime.truncate(turn.ended_at, unit)
-
-            DateTime.compare(start, at) != :gt and
-              (is_nil(finish) or DateTime.compare(finish, at) != :lt)
-          end)
-
-      nil when is_integer(run.turn) and run.turn > 0 ->
-        turns
-        |> Enum.filter(&(&1.by in [:owner, :system, :peer]))
-        |> Enum.at(run.turn - 1)
-
-      nil ->
-        nil
-    end
-  end
-
   defp message_turn_rows(turn, available) do
     if turn do
       Enum.filter(available, fn row ->
@@ -3630,10 +3587,6 @@ defmodule OnticWeb.ThreadLive do
       []
     end
   end
-
-  defp timestamp_unit(0), do: :second
-  defp timestamp_unit(precision) when precision <= 3, do: :millisecond
-  defp timestamp_unit(_precision), do: :microsecond
 
   defp message_call(call, rows, by_id, sid) do
     call = call[:original_call] || call

@@ -11,6 +11,12 @@ defmodule Ontic.Sessions.Turn do
   It is the thread's to show, under the rule its messages have: no list, count
   or log line reads it.
 
+  `plan` holds the last step list the agent kept in the turn, each step as its `content`
+  and `status`, as `Ontic.Activity.plan_steps/1` reads them. The program's own transcript
+  cannot always give it back. It is under the same rules: screened, cut, and the thread's
+  alone to show. A step that was open when the turn ended stays open. It is nil on a turn
+  that kept no list, on one from before it was kept and on one that a restart cut.
+
   `tools` holds counts per tool, by the tool's name: `calls` that ended, `failed`,
   `denied`, the `ms` they ran, how often one stopped for the owner (`asked`) and how long
   that took (`waited_ms`). It is nil on a turn from before it was kept and on one that a
@@ -48,6 +54,7 @@ defmodule Ontic.Sessions.Turn do
     field :ended_at, :utc_datetime_usec
     field :stop_reason, Ontic.Compat.LegacyOwner, current: "ended_by_owner"
     field :stop_detail, :string
+    field :plan, {:array, :map}
     field :usage, :map, default: %{}
     field :tools, :map
     field :cited_refs, {:array, :string}, default: []

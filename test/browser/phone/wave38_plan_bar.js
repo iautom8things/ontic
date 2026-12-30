@@ -49,6 +49,19 @@ async (page, {act}) => {
       await shot("3-settled")
       await turn
       await bar.waitFor({state: "detached"})
+      if (!linked) {
+        // The turn is over: its line says how far it got and opens the list.
+        const line = tab.locator("[data-entry=run] a[id$=-evidence]").last()
+        await line.waitFor()
+        const words = await line.innerText()
+        say(/Plan 12 of 14/.test(words), "the line says " + words)
+        await shot("4-line")
+        await line.click()
+        await tab.locator("#activity-plan li").first().waitFor()
+        say(await tab.locator("#activity-plan li").count() === 14, "the drawer lacks steps")
+        await tab.waitForTimeout(400)
+        await shot("5-drawer")
+      }
     } catch (error) { say(false, error.message.slice(0, 300)) }
     await tab.close()
   }

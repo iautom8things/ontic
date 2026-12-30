@@ -25,6 +25,8 @@ defmodule Ontic.Runtime.Records do
 
   # As many characters as a turn's error keeps.
   @stop_detail 500
+  @plan_steps 100
+  @plan_step 300
 
   @doc "Locks a live session and its open chat thread until the request or watch commits."
   def lock_live_session(id) do
@@ -103,6 +105,7 @@ defmodule Ontic.Runtime.Records do
           ended_at: turn.ended_at,
           stop_reason: turn.stop_reason,
           stop_detail: stop_detail(turn),
+          plan: plan(turn),
           usage: usage,
           tools: Map.get(turn, :tools),
           updated_at: DateTime.utc_now()
@@ -175,25 +178,47 @@ defmodule Ontic.Runtime.Records do
   def apply!(session, {:foreign_servers, foreign}),
     do: update!(session.id, foreign_servers: foreign)
 
-  # Screened first, then cut, so no cut leaves half a secret the scan cannot see. Words it
-  # could not scan are not kept.
+  # Screened first, then cut, so no cut leaves half a secret the scan cannot see.
   defp stop_detail(%{stop_detail: text}) when is_binary(text) do
+    if text = redacted(text), do: String.slice(text, 0, @stop_detail)
+  end
+
+  defp stop_detail(_turn), do: nil
+
+  # One scan for the whole list, a line for each step, since a scan can start a program and
+  # the session waits for it. When the lines come back as another number than the steps, as
+  # after a secret that ran over two of them, no line is sure to be its step's.
+  defp plan(%{plan: [_ | _] = steps}) do
+    steps = Enum.take(steps, @plan_steps)
+    text = Enum.map_join(steps, "\n", &String.replace(&1.content, ~r/[\r\n]+/, " "))
+
+    with text when is_binary(text) <- redacted(text),
+         lines = String.split(text, "\n"),
+         true <- length(lines) == length(steps) do
+      Enum.zip_with(steps, lines, fn step, line ->
+        %{
+          "content" => String.slice(line, 0, @plan_step),
+          "status" => to_string(step.status)
+        }
+      end)
+    else
+      _not_kept -> nil
+    end
+  end
+
+  defp plan(_turn), do: nil
+
+  # Words it could not scan are not kept.
+  defp redacted(text) do
     # Postgres takes no null byte.
     text = String.replace(text, <<0>>, "")
 
     case Ontic.Secrets.screen(text) do
-      :clean ->
-        String.slice(text, 0, @stop_detail)
-
-      {:found, findings} ->
-        text |> Ontic.Secrets.redact(findings) |> String.slice(0, @stop_detail)
-
-      {:error, _reason} ->
-        nil
+      :clean -> text
+      {:found, findings} -> Ontic.Secrets.redact(text, findings)
+      {:error, _reason} -> nil
     end
   end
-
-  defp stop_detail(_turn), do: nil
 
   @doc "The tools in flight in `session_id`'s last turn, as its last events showed them."
   @spec tools_in_flight(String.t()) :: %{turn_seq: pos_integer(), tools: [String.t()]} | nil

@@ -12,7 +12,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   its own.
   """
 
-  alias Ontic.{Helpers, Runtime}
+  alias Ontic.{Activity, Helpers, Runtime}
   alias Ontic.Runtime.Session, as: Live
   alias Ontic.Sessions.Session
   alias OnticWeb.ThreadLive.{Entries, Remote, Thread}
@@ -200,7 +200,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       "calls" => run |> Entries.visible_calls() |> Enum.map(&call_json/1),
       "subagents" => for(item <- run[:subagents] || [], do: work_json(item)),
       "jobs" => for(item <- run[:jobs] || [], do: work_json(item)),
-      "sources" => for(item <- run[:evidence] || [], do: Map.take(item, [:ref, :what]))
+      "sources" => for(item <- run[:evidence] || [], do: Map.take(item, [:ref, :what])),
+      "plan" => run[:plan] || []
     }
   end
 
@@ -246,6 +247,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       calls: for(%{"call_id" => _} = call <- list(json["calls"]), do: call_words(call)),
       subagents: rows(json["subagents"]),
       jobs: rows(json["jobs"]),
+      plan: Activity.plan_steps(%{"plan" => json["plan"]}) || [],
       evidence:
         for(
           %{"ref" => ref} = item when is_binary(ref) <- list(json["sources"]),

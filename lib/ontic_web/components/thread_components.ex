@@ -5884,6 +5884,11 @@ defmodule OnticWeb.ThreadComponents do
       >
         <.icon name={icon} class="size-4" />{@tally[field]}
       </span>
+      <span :if={@tally[:plan]} aria-hidden="true" class="inline-flex items-center gap-1 text-caption">
+        <.icon name="hero-queue-list-micro" class="size-4" />{OnticWeb.Components.ThreadTrustComponents.plan_end(
+          @tally.plan
+        )}
+      </span>
     </.link>
     """
   end
@@ -5974,6 +5979,13 @@ defmodule OnticWeb.ThreadComponents do
     [{refs, "ref"}, {subagents, "subagent"}, {commands, "command"}, {facts, "fact"}]
     |> Enum.reject(&(elem(&1, 0) == 0))
     |> Enum.map(fn {n, noun} -> "#{n} #{plural(noun, n)}" end)
+    |> then(
+      &(&1 ++
+          if(plan = tally[:plan],
+            do: [OnticWeb.Components.ThreadTrustComponents.plan_end(plan)],
+            else: []
+          ))
+    )
     |> then(&Enum.join(["Evidence" | &1], " · "))
   end
 
@@ -6103,6 +6115,11 @@ defmodule OnticWeb.ThreadComponents do
               :if={@plan != []}
               id="activity-plan-bar"
               steps={@plan}
+            />
+            <OnticWeb.Components.ThreadTrustComponents.plan_kept
+              :if={@plan == [] and @run[:plan] not in [nil, []]}
+              id="activity-plan"
+              steps={@run.plan}
             />
             <%!-- What the link does not carry (ontic.web.threads.req.linked_header). --%>
             <p :if={@remote} id="activity-elsewhere" class="order-last text-caption text-graphite">

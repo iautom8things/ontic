@@ -189,6 +189,41 @@ defmodule OnticWeb.ThreadLive.PlanTest do
     end
   end
 
+  describe "a finished turn" do
+    @describetag spec: "ontic.web.threads.req.kept_plan"
+
+    test "comes out with its last list, also one that did nothing else, and the next has none" do
+      page = fold(running(), {:plan, %{steps: steps([:done, :in_progress])}})
+      page = fold(page, {:text_delta, %{message_id: "m1", text: "Half of it"}})
+
+      {page, entries} =
+        Entries.step(page, %{seq: page.seq + 1, at: @at, event: {:turn_done, %{}}})
+
+      assert [run] = for(%{type: :run} = run <- entries, do: run)
+      assert letters(run.plan) == "di"
+      assert Entries.tally(run).plan == run.plan
+
+      page = fold(page, {:turn_started, %{turn: 2}})
+      page = fold(page, {:text_delta, %{message_id: "m2", text: "Yes"}})
+
+      {_page, entries} =
+        Entries.step(page, %{seq: page.seq + 1, at: @at, event: {:turn_done, %{}}})
+
+      assert [run] = for(%{type: :run} = run <- entries, do: run)
+      assert Entries.tally(run) == nil
+    end
+
+    test "says how far it got" do
+      ended = &(&1 |> steps() |> ThreadTrustComponents.plan_end())
+      assert ended.([:done, :done]) == "Plan 2 of 2"
+      assert ended.([:done, :skipped]) == "Plan 1 of 2"
+      assert ended.([:done, :failed, :done]) == "Plan 2 of 3"
+      assert ended.([:done, :done, :in_progress, :pending]) == "Stopped at step 3 of 4"
+      assert ended.([:done, :pending]) == "Stopped at step 2 of 2"
+      assert ended.([:done, :failed, :pending]) == "Stopped at step 2 of 3"
+    end
+  end
+
   describe "the bar" do
     defp bar(statuses) do
       html =

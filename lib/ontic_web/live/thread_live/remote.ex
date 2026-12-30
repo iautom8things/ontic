@@ -515,6 +515,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     entries =
       entries
+      |> put_plans(store)
       |> Entries.place_failed(Thread.failed_turns(session), top?, end?)
       |> RemoteLines.place_deploys(store, top?, end?)
       |> Entries.answered(answers, now, thread.mark)
@@ -554,6 +555,14 @@ defmodule OnticWeb.ThreadLive.Remote do
       turn_at: if(working, do: ThreadLive.turn_start(ring)),
       mode: live? && Map.get(info, :mode)
     }
+  end
+
+  defp put_plans(entries, store) do
+    times = for %{type: :run, at: %DateTime{} = at} <- entries, do: at
+
+    if times == [],
+      do: entries,
+      else: Thread.put_plans(entries, Thread.message_turns(store, Thread.time_bounds(times)))
   end
 
   # The session whose store `window` reads, its cursor there, and the conversations before it.

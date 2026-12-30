@@ -47,7 +47,8 @@ defmodule Ontic.Agents.SessionRecordsTest do
     # settlement column for council/flow helpers (ontic.helpers / ontic.workers);
     # `sessions.context_primed_at` is a timestamp whose name contains "text" inside
     # "context"; `turns.tools` holds counts by a tool's name, never what a call was given or
-    # answered; `sessions.plan_tool` is a yes or no, whether Claude listed its plan tool;
+    # answered; `turns.plan` is the screened step list the thread shows, an exception as `turns.stop_detail`;
+    # `sessions.plan_tool` is a yes or no, whether Claude listed its plan tool;
     # ordinary chat and worker turns never persist conversation text.
     for table <- ["sessions", "turns"],
         column <- columns(table),
@@ -144,5 +145,58 @@ defmodule Ontic.Agents.SessionRecordsTest do
     row = kept.(4, String.duplicate("a ", 245) <> "token=" <> secret)
     assert String.length(row) <= 500
     refute row =~ "xxxx"
+  end
+
+  @tag spec: "ontic.runtime.session.req.kept_plan"
+  test "the last step list of a turn is kept with its states, screened in one scan and cut" do
+    # It finds the first marker, from its place on for as long as the test says.
+    found = fn length ->
+      Ontic.SecretsProbe.use!(fn text ->
+        case :binary.match(text, "MARK") do
+          {start, _} -> {:found, [%{kind: "test", start: start, length: length}]}
+          :nomatch -> :clean
+        end
+      end)
+    end
+
+    found.(4)
+    session = session!()
+
+    kept = fn seq, steps ->
+      now = DateTime.utc_now()
+      Repo.insert!(%Turn{session_id: session.id, seq: seq, by: :owner, started_at: now})
+      ended = %{seq: seq, ended_at: now, usage: %{}, stop_reason: "cancelled", plan: steps}
+      :ok = Records.apply!(session, {:turn_ended, ended})
+      Repo.get_by!(Turn, session_id: session.id, seq: seq).plan
+    end
+
+    assert kept.(1, nil) == nil
+    assert kept.(2, []) == nil
+
+    draw = %{content: "Draw the pier", status: :done}
+    log_in = %{content: "Log in with\nMARK first", status: :in_progress}
+    write_up = %{content: "Write it up", status: :pending}
+
+    assert kept.(3, [draw, log_in, write_up]) == [
+             %{"content" => "Draw the pier", "status" => "done"},
+             %{"content" => "Log in with [redacted] first", "status" => "in_progress"},
+             %{"content" => "Write it up", "status" => "pending"}
+           ]
+
+    # One scan for the whole list.
+    assert_received {:scanned, "Draw the pier\nLog in with MARK first\nWrite it up", _}
+    refute_received {:scanned, _, _}
+
+    # The cut falls inside the marker, so a cut before the screen would leave its start.
+    long = %{content: String.duplicate("a ", 149) <> "MARK", status: :pending}
+    assert [_draw, %{"content" => content}] = kept.(4, [draw, long])
+    assert String.length(content) == 300
+    refute content =~ "M"
+
+    # A finding that runs into the next step, and a scan with no answer.
+    found.(20)
+    assert kept.(5, [draw, log_in, write_up]) == nil
+    Ontic.TestEnv.put(Ontic.Secrets, impl: Ontic.UnfinishedSecrets)
+    assert kept.(6, [draw]) == nil
   end
 end
