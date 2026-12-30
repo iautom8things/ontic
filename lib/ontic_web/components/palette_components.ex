@@ -294,7 +294,8 @@ defmodule OnticWeb.PaletteComponents do
   defp linked({:space, _slug}), do: []
 
   defp linked(focus) do
-    for %{enabled: true, allowed_domains: [_ | _] = served} = peer <- Store.list(),
+    for %{allowed_domains: [_ | _] = served} = peer <- Store.list(),
+        peer.enabled or Ontic.Instances.connects?(peer),
         focus == :all or focus in served,
         do: peer
   end
@@ -589,6 +590,9 @@ defmodule OnticWeb.PaletteComponents do
         {name, {:error, :timeout}} ->
           ["#{name} did not answer in time, so its messages were not searched."]
 
+        {name, {:error, {:refused, why}}} ->
+          ["Messages on #{name} could not be searched. #{why}"]
+
         {name, {:error, _reason}} ->
           ["Messages on #{name} could not be searched."]
       end)
@@ -647,7 +651,12 @@ defmodule OnticWeb.PaletteComponents do
       asked: hit.asked && plain(hit.asked),
       by: if(hit.by == :person, do: "You", else: agent),
       text: hit.text |> plain() |> Words.snippet(query),
-      open: if(hit.turn, do: "Jump to turn #{hit.turn}", else: "Open")
+      open:
+        cond do
+          hit[:opens?] == false -> nil
+          hit.turn -> "Jump to turn #{hit.turn}"
+          true -> "Open"
+        end
     }
   end
 
@@ -2226,9 +2235,16 @@ defmodule OnticWeb.PaletteComponents do
           class="sticky bottom-0 mt-auto flex items-center justify-between gap-3 bg-raised py-3"
         >
           <span class="min-w-0 truncate text-meta text-graphite">
-            {if @preview.instance, do: "Linked, #{@preview.instance}", else: "On this machine"}
+            <%= cond do %>
+              <% !@preview.open -> %>
+                Opens only on {@preview.instance}
+              <% @preview.instance -> %>
+                Linked, {@preview.instance}
+              <% true -> %>
+                On this machine
+            <% end %>
           </span>
-          <.button navigate={@path} intent={:secondary} class="shrink-0">
+          <.button :if={@preview.open} navigate={@path} intent={:secondary} class="shrink-0">
             {@preview.open}
             <kbd class="hidden text-meta text-graphite pointer-fine:inline">↵</kbd>
           </.button>

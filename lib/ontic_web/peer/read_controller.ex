@@ -60,7 +60,6 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Ops.{Capacity, HostLoad, HostTelemetry}
   alias Ontic.Projects.{Lead, LeadPin, Project, Repository, Shared}
   alias Ontic.Repo.Watch
-  alias Ontic.Search.Transcripts
   alias Ontic.Threads.{Thread, Tree}
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Machines, Worker}
@@ -74,9 +73,6 @@ defmodule OnticWeb.Peer.ReadController do
   # What a worker does now moves with each of its steps.
   @activity_ms 1_500
   @off_threads 200
-  # A conversation may take this long again after it, and the reader waits 6 s.
-  @messages_ms 2_500
-  @nothing_said %{hits: [], left: 0, failed: 0, next: nil}
   @finished ~w(merged stopped ended ended_early failed)
   @ended_watches ~w(merged closed stopped)
   # Without these a reader takes the row for one of an older Ontic.
@@ -1896,72 +1892,8 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   def messages(conn, params) do
-    key_focus = key_focus(conn.assigns[:peer_domains])
-    query = if is_binary(params["q"]), do: params["q"], else: ""
-    opts = [deadline_ms: @messages_ms, from: passed_over(params), reader: reader(conn, params)]
-
-    found =
-      case {key_focus, effective_domain_filter(focus(params["domains"]), key_focus)} do
-        {:none, _} -> @nothing_said
-        {_, :none} -> @nothing_said
-        {_, :all} -> Transcripts.scan(query, nil, opts)
-        {_, domain} -> Transcripts.scan(query, domain, [shared: Scope.one(conn) != nil] ++ opts)
-      end
-
-    one = Scope.one(conn)
-    unnamed = Shared.unnamed(one, for(%{agent: %{id: id}} <- found.hits, do: id))
-
-    json(conn, %{
-      "hits" => Enum.map(found.hits, &hit_json(&1, one, unnamed)),
-      "left" => found.left,
-      "failed" => found.failed,
-      "next" => found.next
-    })
-  end
-
-  # One page over there reads once at a time here. An older release names no page.
-  defp reader(conn, %{"reader" => "" <> page}) when byte_size(page) in 1..100,
-    do: {get_req_header(conn, "x-ontic-peer"), page}
-
-  defp reader(_conn, _params), do: nil
-
-  # The conversations an earlier answer already read.
-  defp passed_over(%{"from" => text}) when is_binary(text) do
-    case Integer.parse(text) do
-      {n, ""} when n > 0 -> n
-      _other -> 0
-    end
-  end
-
-  defp passed_over(_params), do: 0
-
-  defp hit_json(hit, one, unnamed) do
-    named? = hit.agent == nil or hit.agent.id not in unnamed
-    {name, agent} = Transcripts.names(hit, named?)
-
-    # An agent's own chat is found by the agent's short name, so there the session opens.
-    {place, id} =
-      if not named? and hit.place == {:chat, hit.agent.slug},
-        do: {:session, hit.session.id},
-        else: hit.place
-
-    %{
-      "place" => place,
-      "id" => id,
-      "name" => name,
-      "agent" => agent,
-      "domain" => one || hit.session.domain,
-      "mark" => pick_json((hit.worker || hit.agent) && Icon.mark_for(hit.worker || hit.agent)),
-      "snippet" => hit.snippet,
-      "whole" => hit.whole,
-      "at" => hit.at,
-      "text" => hit.text,
-      "by" => hit.by,
-      "asked" => hit.asked,
-      "turn" => hit.turn,
-      "turn_session" => hit.turn_session,
-      "project" => hit.project && hit.project.name
-    }
+    domains = Enum.uniq(conn.assigns[:peer_domains] || [])
+    json(conn, Ontic.Search.Linked.answer(conn.assigns[:peer_name], domains, params))
   end
 
   def ticket(conn, %{"ref" => ref} = params) do
