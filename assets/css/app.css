@@ -4032,8 +4032,18 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 /* In the workbench a card fills the panel, and its buttons, and then Undo, stay in sight at the
    bottom however long it is (ontic.web.threads.req.workbench). The clip keeps its corners without making it a
    scroller, which would hold the sticky row. */
-.o-workbench-item[hidden] {
+.o-workbench-item[hidden],
+.o-workbench-stage[hidden] {
   display: none;
+}
+
+.o-workbench-stage {
+  display: flex;
+  position: relative;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  container: workbench / size;
 }
 
 .o-workbench-item > section {
@@ -4094,7 +4104,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 
   .o-workbench-item {
-    padding-inline: max(0px, calc((100% - var(--spacing) * 180) / 2));
+    padding-inline: max(0px, calc((100% - var(--o-wb-chat, 0px) - var(--spacing) * 180) / 2));
   }
 
   #workbench-list {
@@ -4105,10 +4115,51 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   :is(#workbench-meta[data-card], #workbench-foot) {
     padding-inline: max(var(--o-sp-4), calc((100% - var(--spacing) * 180) / 2));
   }
+
+  /* It stands over the card and its questions then. */
+  &:has(.o-workbench-item:not([hidden]) [data-card-chat][data-open="true"]) #workbench-meta {
+    padding-inline: var(--o-sp-4);
+  }
 }
 
 :root .o-scrim:has(+ .o-workbench[data-fullscreen="true"]) {
   display: block;
+}
+
+/* With room for both, the questions about a card stand beside it, each with its own scroll
+   (ontic.attention.card_chat). It is the same section in the card: nothing up to the stage is
+   positioned, so it stands on the stage and the card scrolls without it. */
+@container workbench (width >= 50rem) {
+  .o-workbench-item:has([data-card-chat][data-open="true"]) {
+    --o-wb-chat: clamp(340px, 36cqi, 440px);
+    margin-inline-end: var(--o-wb-chat);
+  }
+
+  .o-workbench-item [data-card-chat][data-open="true"] {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    margin: 0;
+    border-width: 0 0 0 1px;
+    inline-size: var(--o-wb-chat);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+
+    > [id$="-talk"] {
+      display: flex;
+      flex-direction: column;
+      min-block-size: 100%;
+      padding-block-end: 0;
+    }
+
+    [data-write] {
+      position: sticky;
+      inset-block-end: 0;
+      margin-block-start: auto;
+      padding-block: var(--o-sp-3);
+      background: var(--o-canvas);
+    }
+  }
 }
 
 /* The sheet of a phone has its height in its style. The least height wins over that. */

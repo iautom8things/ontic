@@ -559,36 +559,38 @@ defmodule OnticWeb.ThreadPanel do
               Show in thread
             </.button>
           </div>
-          <div
-            :for={key <- @opened}
-            id={"workbench-item-" <> key}
-            hidden={key != @at}
-            class="o-workbench-item min-h-0 flex-1 overflow-y-auto overscroll-contain"
-          >
-            <.missing_item
-              :if={@known[key][:gone?]}
-              text="This was answered already, or it is gone."
-            />
-            <.object
-              :if={!@known[key][:gone?] && @known[key][:entry]}
-              entry={Map.put(@known[key].entry, :prefix, "wb-")}
-              thread={@thread}
-              chat={
-                CardChat.for_hold(
-                  @known[key].entry.hold,
-                  @known[key].entry[:who] || who_name(@thread)
-                )
-              }
-            />
-            <.remote_object
-              :if={!@known[key][:gone?] && @known[key][:row]}
-              row={Ontic.Fleet.Remote.in_place(@known[key].row)}
-              chat={CardChat.for_row(@known[key].row)}
-              within="wb-"
-              name={@names[key]}
-              decision={decision(@decisions[key])}
-              down={key in @down}
-            />
+          <div id="workbench-stage" class="o-workbench-stage" hidden={@at not in @opened}>
+            <div
+              :for={key <- @opened}
+              id={"workbench-item-" <> key}
+              hidden={key != @at}
+              class="o-workbench-item min-h-0 flex-1 overflow-y-auto overscroll-contain"
+            >
+              <.missing_item
+                :if={@known[key][:gone?]}
+                text="This was answered already, or it is gone."
+              />
+              <.object
+                :if={!@known[key][:gone?] && @known[key][:entry]}
+                entry={Map.put(@known[key].entry, :prefix, "wb-")}
+                thread={@thread}
+                chat={
+                  CardChat.for_hold(
+                    @known[key].entry.hold,
+                    @known[key].entry[:who] || who_name(@thread)
+                  )
+                }
+              />
+              <.remote_object
+                :if={!@known[key][:gone?] && @known[key][:row]}
+                row={Ontic.Fleet.Remote.in_place(@known[key].row)}
+                chat={CardChat.for_row(@known[key].row)}
+                within="wb-"
+                name={@names[key]}
+                decision={decision(@decisions[key])}
+                down={key in @down}
+              />
+            </div>
           </div>
           <PartComponents.workbench_widget :if={@widget} entry={@widget} />
           <div
