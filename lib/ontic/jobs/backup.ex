@@ -37,15 +37,23 @@ defmodule Ontic.Jobs.Backup do
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) do
-    opts = Ontic.Env.get(__MODULE__, [])
-    dir = Keyword.get_lazy(opts, :dir, &Ontic.Paths.backups_dir/0)
-    File.mkdir_p!(dir)
-
-    with {:ok, _path} <- save(Path.join(dir, "nightly-#{date(args)}.#{@extension}"), opts) do
-      rotate(dir, Keyword.get(opts, :keep, 14))
+    with {:ok, path} <- take("nightly-#{date(args)}") do
+      rotate(Path.dirname(path), Keyword.get(Ontic.Env.get(__MODULE__, []), :keep, 14))
       Ontic.CommandRoutines.Runs.tidy()
       Uploads.prune_orphans()
     end
+  end
+
+  @doc """
+  Writes a backup of this database into the backups folder under `name`, in place of an
+  older one of that name. The job deletes only its nightly ones.
+  """
+  @spec take(String.t()) :: {:ok, Path.t()} | {:error, String.t()}
+  def take(name) do
+    opts = Ontic.Env.get(__MODULE__, [])
+    dir = Keyword.get_lazy(opts, :dir, &Ontic.Paths.backups_dir/0)
+    File.mkdir_p!(dir)
+    save(Path.join(dir, "#{name}.#{@extension}"), opts)
   end
 
   @doc "Whether a file name in the backups folder is one this job wrote on this build."

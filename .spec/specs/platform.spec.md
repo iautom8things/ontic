@@ -1108,6 +1108,47 @@ decisions:
     online while its stream is open.
   priority: must
   stability: evolving
+- id: ontic.platform.fact_sync
+  statement: >-
+    Two linked machines shall hold the same facts of a project they share. The machine that
+    opened the link runs (Ontic.Fleet.FactSync, one run at a time) and does both directions,
+    since the other one may not be able to connect. A run starts when a link opens, about 10
+    seconds after the last change of a fact and at least once a minute while facts keep
+    changing, once an hour, and when a page asks. A machine tells the ones that follow its
+    events about a change with the event facts. A run sends one request with each project's
+    identity and one digest over all its facts to POST /peer/v1/operator/facts/compare. Equal
+    digests end it there. Else digests, ids, fetch and push under the same path compare 256
+    digests, then the marks of the facts in the buckets that differ, and move what differs in
+    batches of 300 facts and 4 MB with a pause after each, over the stream channel and never
+    the short one that carries approvals. Then it compares again, at most four times. What
+    still differs stays home on one side. The two digests are remembered, so that difference
+    is not worked through again until one of them changes. Each comparison carries how many
+    facts stay home on both sides, by reason. So both machines can say how a project stands
+    (FactSync.standing/1), which outlives a restart. A machine that only connects here is
+    asked with the event facts to run. No position is kept, so a run that
+    breaks off costs nothing and the next one finds what is missing. Both sides check for each
+    batch that the link serves the project's domain, that the other machine may ask here and
+    that it may call here. A project of another domain reads as one that is not here. When
+    both machines can open the link, the one whose name comes first runs and answers the other
+    409. A machine whose snapshot does not name fact_sync is skipped. A run that fails is one
+    line in the log and starts again after a minute, then after twice as long each time up to
+    an hour, and at once when the link opens again. An import cannot be taken back, so a
+    machine that never took in facts first writes a backup of its database, the way the
+    nightly job does, to before-first-facts in the backups folder. Until it is there the
+    machine takes in nothing and answers push with 409. When the backup fails it logs one
+    line, takes in nothing, and the next run tries again. The sync is off until config turns
+    it on: then no process runs, the routes answer 404 and the snapshot says false.
+  priority: must
+  stability: evolving
+- id: ontic.platform.fact_sync_match
+  statement: >-
+    A project shall go between machines as its domain, its repository in lower case
+    (ontic.agents.project_repository) and its slug, never as an id. Two projects are the same
+    when domain and repository are, or domain and slug when neither has a repository
+    (Ontic.Fleet.FactSync.Match). When two projects fit, when only one side has a repository
+    or when a repository cannot be read, nothing travels and Match.words/2 says why.
+  priority: must
+  stability: evolving
 - id: ontic.platform.seed_sets
   statement: >-
     Ontic.Ontology.Seeds shall seed this host's seed set. The home set
@@ -1963,6 +2004,8 @@ decisions:
     - ontic.platform.low_disk
     - ontic.platform.fleet_reason
     - ontic.platform.open_line
+    - ontic.platform.fact_sync
+    - ontic.platform.fact_sync_match
     - ontic.platform.seed_sets
     - ontic.platform.enabled_harnesses
     - ontic.platform.migration_lint_refuses

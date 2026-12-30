@@ -34,6 +34,18 @@ defmodule Ontic.Ontology.Sync.Refused do
     )
   end
 
+  @doc "How many facts of `machine` this one refused, by reason."
+  @spec counts(String.t(), String.t()) :: %{String.t() => pos_integer()}
+  def counts(project_id, machine) do
+    from(r in __MODULE__,
+      where: r.project_id == ^project_id and r.machine == ^machine and r.at > ^day_ago(),
+      group_by: r.reason,
+      select: {r.reason, count(r.fact_id)}
+    )
+    |> Repo.all()
+    |> Map.new()
+  end
+
   @doc "Keeps the refusals of one call. Each has `fact_id`, `mark`, `here` and `reason`."
   @spec remember(String.t(), String.t(), [map()]) :: :ok
   def remember(_project_id, _machine, []), do: :ok

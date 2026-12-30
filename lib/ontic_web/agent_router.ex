@@ -282,6 +282,18 @@ defmodule OnticWeb.AgentRouter do
     post "/sessions/fetch", BackfillController, :fetch, log: false
   end
 
+  # A linked machine keeps the facts of a shared project the same there and here
+  # (OnticWeb.Peer.FactsController). Facts stay out of the request log.
+  scope "/peer/v1/operator/facts", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    post "/compare", FactsController, :compare, log: false
+    post "/digests", FactsController, :digests, log: false
+    post "/ids", FactsController, :ids, log: false
+    post "/fetch", FactsController, :fetch, log: false
+    post "/push", FactsController, :push, log: false
+  end
+
   @doc """
   The ops bearer check every /ops route passes through. A missing, empty or
   wrong bearer gets 401 and halts, so the route never runs.

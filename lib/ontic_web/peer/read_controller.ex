@@ -52,7 +52,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   alias Ontic.{Attention, HostCatalog, Instances, Projects, PrWatcher, Repo, Workers}
   alias Ontic.Agents.{Agent, Icon, Presence}
-  alias Ontic.Fleet.{Line, Outbox, Peer, Remote, Store}
+  alias Ontic.Fleet.{FactSync, Line, Outbox, Peer, Remote, Store}
   alias Ontic.Flows.{Gist, Run, Step}
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.{Capacity, HostLoad}
@@ -296,6 +296,7 @@ defmodule OnticWeb.Peer.ReadController do
         "owner_edits" => true,
         # A shared project's threads take the owner's files (ontic.access.req.shared_project).
         "shared_files" => true,
+        "fact_sync" => FactSync.on?(),
         # Whether the reading machine may approve and run them.
         "updates" => may_update?
       }
@@ -1407,6 +1408,14 @@ defmodule OnticWeb.Peer.ReadController do
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Outbox.topic())
     Phoenix.PubSub.subscribe(Ontic.PubSub, Watch.topic())
     Phoenix.PubSub.subscribe(Ontic.PubSub, "nodes:global")
+
+    if FactSync.on?(),
+      do:
+        Enum.each(
+          ["facts:global", FactSync.ask_topic()],
+          &Phoenix.PubSub.subscribe(Ontic.PubSub, &1)
+        )
+
     gone = Watch.gone_since()
 
     conn =
@@ -1431,7 +1440,8 @@ defmodule OnticWeb.Peer.ReadController do
             peer: peer,
             band: HostLoad.current().band,
             load: nil,
-            artifacts: nil
+            artifacts: nil,
+            facts: nil
           })
 
         Line.close(peer)
@@ -1510,6 +1520,10 @@ defmodule OnticWeb.Peer.ReadController do
       :peer_artifacts ->
         send_event(conn, "event: artifacts\ndata: {}\n\n", %{timers | artifacts: nil})
 
+      # Facts changed here or a page asked. The reading machine opened the link, so it runs the sync.
+      :peer_facts ->
+        send_event(conn, "event: facts\ndata: {}\n\n", %{timers | facts: nil})
+
       # The reading machine says so on its pages. Back, it reads all there is again.
       {:database, :gone} ->
         send_event(conn, database(Watch.gone_since()), timers)
@@ -1544,6 +1558,8 @@ defmodule OnticWeb.Peer.ReadController do
 
       message ->
         timers = if artifacts?(message), do: queue_artifacts(timers), else: timers
+        timers = if FactSync.changed?(message), do: queue_facts(timers), else: timers
+        if FactSync.asked?(message, timers.peer), do: send(self(), :peer_facts)
 
         if local_change?(message),
           do: stream(conn, queue_flush(timers)),
@@ -1559,6 +1575,11 @@ defmodule OnticWeb.Peer.ReadController do
     do: %{timers | artifacts: Process.send_after(self(), :peer_artifacts, @artifacts_ms)}
 
   defp queue_artifacts(timers), do: timers
+
+  defp queue_facts(%{facts: nil} = timers),
+    do: %{timers | facts: Process.send_after(self(), :peer_facts, FactSync.quiet_ms())}
+
+  defp queue_facts(timers), do: timers
 
   defp database(nil), do: "event: database\ndata: {}\n\n"
 

@@ -44,7 +44,7 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.Workers.{Tickets, Worker}
   alias OnticWeb.{DomainFocus, LinkedSchedules}
   alias OnticWeb.Peer.{AnswerController, ArtifactsController, BackfillController}
-  alias OnticWeb.Peer.{ChildController, EditController, HandoverController}
+  alias OnticWeb.Peer.{ChildController, EditController, FactsController, HandoverController}
   alias OnticWeb.Peer.{MoveController, OperatorController, OutboxController, ReadController}
   alias OnticWeb.Peer.{RowController, SchedulesController, SessionController}
   alias OnticWeb.Peer.{ThreadFilesController, ThreadTabsController, TicketsController}
@@ -132,7 +132,12 @@ defmodule OnticWeb.Peer.Scope do
     {HandoverController, :show} => :narrowed,
     {HandoverController, :create} => :narrowed,
     {BackfillController, :sessions} => :narrowed,
-    {BackfillController, :fetch} => :narrowed
+    {BackfillController, :fetch} => :narrowed,
+    {FactsController, :compare} => :narrowed,
+    {FactsController, :digests} => :narrowed,
+    {FactsController, :ids} => :narrowed,
+    {FactsController, :fetch} => :narrowed,
+    {FactsController, :push} => :narrowed
   }
 
   # What the owner does with a thread of a project they opened to such a link
