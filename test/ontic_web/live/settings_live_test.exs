@@ -92,6 +92,40 @@ defmodule OnticWeb.SettingsLiveTest do
     |> LazyHTML.attribute("id")
   end
 
+  @tag spec: "ontic.platform.kept_on_disk"
+  test "what is kept on the disk stands there with its sizes", %{conn: conn} do
+    json = %{
+      "database" => 2_400_000_000,
+      "transcripts" => 5_100_000_000,
+      "conversations" => 812,
+      "oldest" => "2025-11-28T08:00:00Z",
+      "backups" => 900_000_000,
+      "nights" => 14,
+      "keep" => 14,
+      "free" => 120_000_000_000
+    }
+
+    name = :"kept-#{System.unique_integer()}"
+
+    start_supervised!(
+      {Ontic.Ops.Kept, name: name, read: fn -> Ontic.Ops.Kept.from_json(json) end}
+    )
+
+    Ontic.TestEnv.put(Ontic.Ops.Kept, server: name)
+
+    {:ok, view, _} = live(conn, ~p"/settings")
+    render_async(view)
+    assert has_element?(view, "#kept-database-toggle", "2.4 GB")
+    assert has_element?(view, "#kept-database", "are deleted 30 days after you asked")
+    assert has_element?(view, "#kept-transcripts-toggle", "The oldest is from Nov 28")
+    assert has_element?(view, "#kept-transcripts.hidden", "812 conversations")
+    assert has_element?(view, "#kept-backups-toggle", "No nightly backup yet")
+    assert has_element?(view, "#kept-backups", "Ontic keeps the newest 14. There are 14 now.")
+    assert has_element?(view, "#kept-free", "120.0 GB free")
+
+    assert render(view) =~ "Ontic never shortens, rewrites or deletes what your agents wrote."
+  end
+
   @tag spec: "ontic.web.shell.req.settings_page"
   test "narrow windows lead with the settings pages and end with Log out", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/settings")
@@ -107,7 +141,7 @@ defmodule OnticWeb.SettingsLiveTest do
              view,
              "#settings-list, #settings-page h2, #settings-version, #settings-list-logout"
            ) ==
-             ~w(settings-list preferences-h limits-h servers-h settings-version settings-list-logout)
+             ~w(settings-list preferences-h limits-h servers-h kept-h settings-version settings-list-logout)
 
     assert has_element?(view, ~s(#settings-list[class~="panel:hidden"]))
     assert has_element?(view, ~s(#settings-nav.hidden[class~="panel:grid"]))

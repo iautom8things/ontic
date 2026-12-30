@@ -126,6 +126,19 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert %{"hits" => []} = json_response(read("/peer/v1/messages?q=wombat&domains=work"), 200)
   end
 
+  @tag spec: "ontic.platform.kept_on_disk"
+  test "only a link for both domains gets the sizes on the disk" do
+    name = :"kept-#{System.unique_integer()}"
+    read = fn -> Ontic.Ops.Kept.from_json(%{"database" => 7}) end
+    start_supervised!({Ontic.Ops.Kept, name: name, read: read})
+    Ontic.TestEnv.put(Ontic.Ops.Kept, server: name)
+    Ontic.Ops.Kept.read()
+
+    sent = &ReadController.build_snapshot(DateTime.utc_now(), :all, &1)["kept"]
+    assert sent.(:all) == %{"database" => 7}
+    for key <- [:work, :personal, :none], do: assert(sent.(key) == nil)
+  end
+
   @tag spec: ["ontic.access.req.peer_read_api", "ontic.platform.account_usage"]
   test "the snapshot names the account of each login a machine may see" do
     account =

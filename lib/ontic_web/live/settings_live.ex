@@ -50,9 +50,12 @@ defmodule OnticWeb.SettingsLive do
        zone_form: to_form(%{"zone" => Ontic.Stamp.preferences().choice || ""}),
        form_error: nil,
        services: AsyncResult.loading(),
-       told: []
+       told: [],
+       kept: AsyncResult.loading(),
+       deletes: Ontic.HostCatalog.snapshot().transcripts
      )
-     |> read_services()}
+     |> read_services()
+     |> read_kept()}
   end
 
   # An adapter may ask another program for its logins, so the page does not wait for them.
@@ -62,6 +65,12 @@ defmodule OnticWeb.SettingsLive do
         socket
         |> assign(told: Events.told_here())
         |> assign_async(:services, fn -> {:ok, %{services: Events.services()}} end),
+      else: socket
+  end
+
+  defp read_kept(socket) do
+    if connected?(socket),
+      do: assign_async(socket, :kept, fn -> {:ok, %{kept: Ontic.Ops.Kept.read()}} end),
       else: socket
   end
 
@@ -396,6 +405,27 @@ defmodule OnticWeb.SettingsLive do
             >
               Open {Nav.watches()}
             </.button>
+          </.settings_section>
+          <.settings_section id="kept-h" title="Kept on this disk">
+            <:help>
+              Ontic never shortens, rewrites or deletes what your agents wrote.
+            </:help>
+            <.async_result :let={kept} assign={@kept}>
+              <:loading>
+                <p class="flex items-center gap-2 text-body-sm text-graphite">
+                  <.spinner /> Reading the sizes
+                </p>
+              </:loading>
+              <:failed>
+                <p class="text-body-sm text-graphite">
+                  Could not read the sizes. Open Settings again to retry.
+                </p>
+              </:failed>
+              <OnticWeb.KeptComponents.kept id="kept" kept={kept} findings={@deletes} />
+              <p :if={kept.free} id="kept-free" class="mt-2 text-meta text-graphite">
+                {size_label(kept.free)} free on this disk.
+              </p>
+            </.async_result>
           </.settings_section>
           <.link
             navigate={~p"/updates"}
