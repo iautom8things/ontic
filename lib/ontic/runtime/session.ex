@@ -962,6 +962,7 @@ defmodule Ontic.Runtime.Session do
           else
             event = store_images(event, s)
             s = s |> cross_check(event) |> input({:event, event, DateTime.utc_now()})
+            opened_pr(s, event)
             {:cont, woken(s, event)}
           end
       end)
@@ -983,6 +984,11 @@ defmodule Ontic.Runtime.Session do
   end
 
   defp store_images(event, _s), do: event
+
+  defp opened_pr(s, {:tool_updated, %{call_id: id, status: :completed}}),
+    do: Ontic.PrWatcher.Opened.note(s.session, s.core.calls[id])
+
+  defp opened_pr(_s, _event), do: :ok
 
   # The cross-check (ontic.runtime.floor.unguarded_ends_session): in a
   # run-free session every gated tool (an MCP tool that is not Ontic's)

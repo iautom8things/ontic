@@ -79,6 +79,10 @@ defmodule Ontic.Workers.Track do
 
   def step(calls, _event, _worker), do: {calls, []}
 
+  @doc "Whether `name` is a tool that runs a shell command."
+  @spec shell?(term()) :: boolean()
+  def shell?(name), do: name in @shells
+
   @doc "A shell call's command, or nil for any other tool."
   @spec command(map()) :: String.t() | nil
   def command(%{name: name} = tool) do
@@ -144,6 +148,49 @@ defmodule Ontic.Workers.Track do
       true ->
         []
     end
+  end
+
+  @created ~r/^(?:\w+="?\$\(\s*|\(\s*)?(?:\w+=\S*\s+)*gh\s+pr\s+create\b/
+  @pr_url ~r{https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)}
+  @not_created ~r/a pull request for branch .* already exists|pull request create failed/
+  # The script of a `bash -lc '...'`, but not one that stands in quotes itself.
+  @script ~r/\b(?:ba|z)?sh\s+(?:-l\s+)?-l?c\s+'((?:[^']|'\\'')*)'|(?:#{Regex.source(@quoted)})(*SKIP)(*FAIL)/s
+
+  @doc """
+  The pull requests a completed shell call opened: `command` ran `gh pr create`, and
+  `output` holds their addresses, each on a line of its own or as the only one in it. With
+  more addresses than it ran creates, or GitHub's word that it made none, it is not sure
+  and names none.
+  """
+  @spec opened(String.t(), String.t()) :: [{repo :: String.t(), pos_integer()}]
+  def opened(command, output) when is_binary(command) and is_binary(output) do
+    with true <- command =~ "gh pr create",
+         false <- output =~ @not_created,
+         found = named(output),
+         true <- length(found) <= creates(command) do
+      for [repo, n] <- found, do: {String.downcase(repo), String.to_integer(n)}
+    else
+      _none_or_unsure -> []
+    end
+  end
+
+  def opened(_command, _output), do: []
+
+  defp creates(command) do
+    scripts =
+      for [script] <- Regex.scan(@script, command, capture: :all_but_first),
+          do: String.replace(script, "'\\''", "'")
+
+    [command | scripts]
+    |> Enum.flat_map(&(&1 |> strip_heredocs() |> segments()))
+    |> Enum.count(&(&1 =~ @created))
+  end
+
+  # gh prints the address of the pull request it made on a line of its own.
+  defp named(output) do
+    alone = Regex.scan(~r{^[ \t]*#{@pr_url.source}/?[ \t\r]*$}m, output, capture: :all_but_first)
+    found = if alone == [], do: Regex.scan(@pr_url, output, capture: :all_but_first), else: alone
+    Enum.uniq(found)
   end
 
   # The PR a merge command names by number or URL. One that names a branch or nothing says
