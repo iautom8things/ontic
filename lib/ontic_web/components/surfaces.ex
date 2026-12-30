@@ -1566,8 +1566,12 @@ defmodule OnticWeb.Components.Surfaces do
               sample(e)
               this.el.style.height = height(e) + "px"
             }
+            // Left to itself a mouse press selects the sheet's text, and Safari answers the next
+            // press by dragging that text: the bar then hears no more moves and no release.
+            const press = e => e.preventDefault()
             const end = () => {
               this.sheetDrag = null
+              grab.removeEventListener("mousedown", press)
               grab.removeEventListener("pointermove", move)
               grab.removeEventListener("pointerup", up)
               grab.removeEventListener("pointercancel", cancel)
@@ -1601,6 +1605,7 @@ defmodule OnticWeb.Components.Surfaces do
               if (e.pointerId === pointerId) reset()
             }
             this.sheetDrag = {grab, cancel: reset}
+            grab.addEventListener("mousedown", press)
             grab.addEventListener("pointermove", move)
             grab.addEventListener("pointerup", up)
             grab.addEventListener("pointercancel", cancel)
