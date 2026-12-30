@@ -588,10 +588,22 @@ defmodule Ontic.Harness.HarnessGlobalTest do
     slow = [{"FAKE_CODEX_SCHEMA_HANGS", "1"}]
     opts = codex_canary_opts(fresh_schema!(& &1), log)
 
-    assert %{status: :drift, differences: differences} =
-             CodexCanary.run(Keyword.merge(opts, env: opts[:env] ++ slow, timeout: 1_500))
+    assert %{
+             status: :no_answer,
+             version: "0.173.0",
+             differences: ["it did not finish writing its schema"]
+           } = CodexCanary.run(Keyword.merge(opts, env: opts[:env] ++ slow, timeout: 1_500))
 
-    assert "generate-json-schema did not finish" in differences
+    # A Codex that never answers is asked once, and says nothing of the protocol.
+    File.rm(log)
+    silent = Path.join(Ontic.TestTmp.dir!("canary-silent"), "codex")
+    File.write!(silent, "#!/bin/sh\necho start >> \"#{log}\"\nexec sleep 30\n")
+    File.chmod!(silent, 0o755)
+
+    assert %{status: :no_answer, version: nil, differences: ["no answer within 1 s"]} =
+             CodexCanary.run(Keyword.merge(opts, executable: silent, timeout: 1_000))
+
+    assert File.read!(log) == "start\n"
 
     additive =
       fresh_schema!(fn bundle ->

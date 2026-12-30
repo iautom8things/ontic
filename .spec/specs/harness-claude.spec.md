@@ -109,7 +109,7 @@ decisions:
   statement: "`Ontic.Canary.run(:claude)` launches the agent shim with `--print --no-session-persistence`, stream-json input and output and `--strict-mcp-config`, under a `CLAUDE_CONFIG_DIR` of its own that holds no login, writes a `control_request` of subtype `initialize` and then one of subtype `mcp_status`, and writes no user message, so no model call happens. The process is gone when `run/1` returns, and a Claude that exits before it answers ends the probe at once, with no wait for an exit already seen."
 - id: ontic.harness.claude.req.canary_matches_recording
   priority: must
-  statement: "The canary compares Claude's replies with the recording of S0b's probe (C2 recorded it on 2.1.337 in the canary's own empty home) by shape: the response subtypes and the keys of each response. Values such as the version and server statuses may differ, and keys the recording lacks are allowed, so a newer binary that answers the same shape matches and the result reports its version. A recorded key the reply lacks, a different subtype, a reply or response that is not a JSON object, a nonzero exit or no reply before the canary's timeout is drift, and the result names what differed; no reply shape makes the comparison raise."
+  statement: "The canary compares Claude's replies with the recording of S0b's probe (C2 recorded it on 2.1.337 in the canary's own empty home) by shape: the response subtypes and the keys of each response. Values such as the version and server statuses may differ, and keys the recording lacks are allowed, so a newer binary that answers the same shape matches and the result reports its version. A recorded key the reply lacks, a different subtype, or a reply or response that is not a JSON object is drift, and the result names what differed; no reply shape makes the comparison raise. A Claude that does not start, ends before it answered or gives no reply before the canary's timeout is `:no_answer`, never drift, and the result names the reason."
 - id: ontic.harness.claude.req.canary_hourly
   priority: must
   statement: "`Ontic.Canary.latest(:claude)` returns the cached result with the time it was taken and never starts a process. `Ontic.Canary.refresh/3` probes and caches a result when there is no cached result, when the cached executable identity differs from the current one, or when the cached probe is at least 24 hours old. Between probes it checks the launcher and cached binary path with file stats. It invokes the shim to resolve the binary path on the first check, when the shim stat changes, or at the 24-hour backstop. Otherwise an unchanged executable returns `:fresh` without starting a process. `Ontic.Canary.run/2` records the executable identity with its result, so the nightly job can update the same cache and restart the 24-hour interval. `/healthz` reads the cached result."
@@ -466,7 +466,7 @@ decisions:
   when:
     - "`Ontic.Canary.run(:claude)` runs"
   then:
-    - "it returns drift naming the timeout within the timeout plus a second, and the fake process is gone"
+    - "it returns no_answer naming the seconds it waited, and no drift, within the timeout plus a second, and the fake process is gone"
 - id: ontic.harness.claude.scn.canary_cache_hourly
   covers:
     - ontic.harness.claude.req.canary_hourly

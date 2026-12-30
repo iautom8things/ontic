@@ -16,9 +16,10 @@ defmodule Ontic.Canary do
   shape: each reply's subtype and the keys of each response. Values may
   differ and added keys are fine, so a newer Claude that answers the same
   shape matches and reports its version. A recorded key the reply lacks, a
-  different subtype, an exit before the replies or no reply in time is
-  drift, and the result names what differed. The recording is read when this
-  module compiles and never written.
+  different subtype is drift, and the result names what differed. A Claude that
+  does not start, ends before the replies or gives none in time is
+  `:no_answer`, which says nothing about the protocol, and the result names the
+  reason. The recording is read when this module compiles and never written.
 
   Codex has a canary of its own, `Ontic.Harness.Codex.Canary` (stage G1):
   `run(:codex, opts)` runs it, and `harnesses/0` lists both, so each caller
@@ -70,7 +71,7 @@ defmodule Ontic.Canary do
 
   @type result :: %{
           required(:harness) => :claude | :codex,
-          required(:status) => :match | :drift,
+          required(:status) => :match | :drift | :no_answer,
           required(:version) => String.t() | nil,
           required(:differences) => [String.t()],
           required(:at) => DateTime.t(),
@@ -97,7 +98,7 @@ defmodule Ontic.Canary do
 
   @doc """
   Runs the probe once and returns its result, taken at `now` (default the
-  current time). Never raises: a probe that cannot start is drift too.
+  current time). Never raises: a probe that cannot start is `:no_answer`.
   Codex's probe is `Ontic.Harness.Codex.Canary.run/1`.
   """
   @spec run(:claude | :codex, keyword()) :: result()
@@ -118,7 +119,7 @@ defmodule Ontic.Canary do
         compare(replies) |> Map.put(:at, now)
 
       {:error, why} ->
-        %{harness: :claude, status: :drift, version: nil, differences: [why], at: now}
+        %{harness: :claude, status: :no_answer, version: nil, differences: [why], at: now}
     end
   end
 
@@ -212,7 +213,7 @@ defmodule Ontic.Canary do
           end
 
         {:error, reason} ->
-          {:error, "claude did not start: #{inspect(reason)}"}
+          {:error, "the system did not start it (#{inspect(reason)})"}
       end
     end
   end
@@ -224,7 +225,7 @@ defmodule Ontic.Canary do
 
       :error ->
         with {:error, _} <- Launch.executable(:claude),
-             do: {:error, "no Claude agent shim is configured"}
+             do: {:error, "no Claude program is set up here"}
     end
   end
 
@@ -263,7 +264,7 @@ defmodule Ontic.Canary do
 
       :exec.send(os_pid, request <> "\n")
 
-      case await(os_pid, id, buffer, deadline, timeout, subtype) do
+      case await(os_pid, id, buffer, deadline, timeout) do
         {:ok, reply, buffer} -> {:cont, {:ok, Map.put(replies, subtype, reply), buffer}}
         {:error, why} -> {:halt, {:error, why}}
       end
@@ -274,7 +275,7 @@ defmodule Ontic.Canary do
     end
   end
 
-  defp await(os_pid, id, buffer, deadline, timeout, subtype) do
+  defp await(os_pid, id, buffer, deadline, timeout) do
     case reply_in(buffer, id) do
       {:ok, reply, rest} ->
         {:ok, reply, rest}
@@ -284,18 +285,18 @@ defmodule Ontic.Canary do
 
         receive do
           {:stdout, ^os_pid, chunk} ->
-            await(os_pid, id, buffer <> chunk, deadline, timeout, subtype)
+            await(os_pid, id, buffer <> chunk, deadline, timeout)
 
           {:stderr, ^os_pid, _chunk} ->
-            await(os_pid, id, buffer, deadline, timeout, subtype)
+            await(os_pid, id, buffer, deadline, timeout)
 
           {:DOWN, ^os_pid, :process, _pid, reason} = down ->
             # Put back for stop/2, which then knows Claude is gone and does
             # not wait for it.
             send(self(), down)
-            {:error, "claude exited (#{exit_text(reason)}) before it answered #{subtype}"}
+            {:error, "it ended (#{exit_text(reason)}) before it answered"}
         after
-          left -> {:error, "no reply to #{subtype} within the #{div(timeout, 1000)} s timeout"}
+          left -> {:error, "no answer within #{div(timeout, 1000)} s"}
         end
     end
   end
@@ -483,7 +484,7 @@ defmodule Ontic.Canary do
 
       case Ontic.Runtime.Executables.candidate() do
         {:ok, exe, _} -> run(:codex, executable: exe)
-        _ -> %{status: :drift, differences: ["Native Codex is unavailable"]}
+        _ -> %{status: :no_answer, differences: ["no Codex program is set up here"]}
       end
     else
       run(:codex)
@@ -506,7 +507,7 @@ defmodule Ontic.Canary do
     combined(claude, if(:codex in on, do: result.(:codex)))
   end
 
-  defp combined(claude, %{status: :drift, differences: diffs}) do
+  defp combined(claude, %{status: status, differences: diffs}) when status != :match do
     codex = "Codex: " <> Enum.join(diffs, "; ")
     if claude == "ok", do: "degraded: " <> codex, else: claude <> "; " <> codex
   end
@@ -516,8 +517,8 @@ defmodule Ontic.Canary do
   @doc "How `/healthz` reads a result: ok, or degraded naming what differed."
   @spec field(result() | nil) :: String.t()
   def field(%{status: :match}), do: "ok"
-  def field(%{status: :drift, differences: diffs}), do: "degraded: " <> Enum.join(diffs, "; ")
   def field(nil), do: "degraded: the first probe has not finished"
+  def field(%{differences: diffs}), do: "degraded: " <> Enum.join(diffs, "; ")
 
   ## The refresher
 
@@ -558,7 +559,8 @@ defmodule Ontic.Canary do
   def handle_info(_message, state), do: {:noreply, state}
 
   defp check(harness) do
-    with %{status: :drift, differences: diffs} <- refresh(harness, DateTime.utc_now()) do
+    with %{status: status, differences: diffs} when status != :match <-
+           refresh(harness, DateTime.utc_now()) do
       Logger.warning(
         "#{Ontic.Harness.label(harness)} protocol canary: " <> Enum.join(diffs, "; ")
       )

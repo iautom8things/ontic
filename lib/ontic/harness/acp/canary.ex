@@ -20,7 +20,7 @@ defmodule Ontic.Harness.ACP.Canary do
 
   @type result :: %{
           harness: atom(),
-          status: :match | :drift,
+          status: :match | :drift | :no_answer,
           version: String.t() | nil,
           differences: [String.t()],
           added: [String.t()],
@@ -32,7 +32,8 @@ defmodule Ontic.Harness.ACP.Canary do
   (what to start), `:recording` (the recorded initialize result), `:env`,
   `:cwd` (default `canary` in Ontic's state directory), `:timeout` (ms,
   default 30 seconds) and `:now`. Never raises: a harness that cannot start
-  or does not answer is drift too.
+  or does not answer is `:no_answer`, and one that answers `initialize` with an
+  error is drift.
   """
   @spec run(atom(), keyword()) :: result()
   def run(harness, opts) do
@@ -52,8 +53,9 @@ defmodule Ontic.Harness.ACP.Canary do
           at: now
         }
 
-      {:error, why} ->
-        %{harness: harness, status: :drift, version: nil, differences: [why], added: [], at: now}
+      {tag, why} ->
+        status = if tag == :refused, do: :drift, else: :no_answer
+        %{harness: harness, status: status, version: nil, differences: [why], added: [], at: now}
     end
   end
 
@@ -100,7 +102,7 @@ defmodule Ontic.Harness.ACP.Canary do
   def nightly(harness, canary) do
     result = canary.()
     :persistent_term.put({__MODULE__, harness}, result)
-    if result.status == :drift, do: drift_item(result)
+    if result.status != :match, do: drift_item(result)
     result
   end
 
@@ -178,7 +180,7 @@ defmodule Ontic.Harness.ACP.Canary do
           end
 
         {:error, reason} ->
-          {:error, "the harness did not start: #{inspect(reason)}"}
+          {:error, "the system did not start it (#{inspect(reason)})"}
       end
     end
   end
@@ -186,7 +188,7 @@ defmodule Ontic.Harness.ACP.Canary do
   defp executable(opts) do
     case Keyword.get(opts, :executable) do
       "/" <> _ = path -> {:ok, path}
-      _ -> {:error, "no executable is configured"}
+      _ -> {:error, "no program is set up here"}
     end
   end
 
@@ -213,8 +215,8 @@ defmodule Ontic.Harness.ACP.Canary do
       {:ok, reply} ->
         {:ok, reply}
 
-      {:error, _} = error ->
-        error
+      {:refused, _} = refused ->
+        refused
 
       :none ->
         left = max(deadline - System.monotonic_time(:millisecond), 0)
@@ -228,9 +230,9 @@ defmodule Ontic.Harness.ACP.Canary do
 
           {:DOWN, ^os_pid, :process, _pid, _reason} = down ->
             send(self(), down)
-            {:error, "the harness exited before it answered initialize"}
+            {:error, "it ended before it answered"}
         after
-          left -> {:error, "no reply to initialize within the #{div(timeout, 1000)} s timeout"}
+          left -> {:error, "no answer within #{div(timeout, 1000)} s"}
         end
     end
   end
@@ -244,7 +246,7 @@ defmodule Ontic.Harness.ACP.Canary do
             {:ok, result}
 
           {:ok, %{"id" => ^id, "error" => error}} ->
-            {:error, "initialize failed: #{inspect(error)}"}
+            {:refused, "initialize failed: #{inspect(error)}"}
 
           _other ->
             reply_in(rest, id)

@@ -30,8 +30,8 @@ defmodule Ontic.Jobs.ProtocolCanary do
       Ontic.Canary.store(result)
 
       case result do
-        %{status: :drift} = drift -> open_item(harness, drift)
-        _match -> :ok
+        %{status: :match} -> :ok
+        failed -> open_item(harness, failed)
       end
     end
 
