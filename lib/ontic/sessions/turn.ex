@@ -11,6 +11,11 @@ defmodule Ontic.Sessions.Turn do
   It is the thread's to show, under the rule its messages have: no list, count
   or log line reads it.
 
+  `tools` holds counts per tool, by the tool's name: `calls` that ended, `failed`,
+  `denied`, the `ms` they ran, how often one stopped for the owner (`asked`) and how long
+  that took (`waited_ms`). It is nil on a turn from before it was kept and on one that a
+  restart cut, whose usage is lost too.
+
   Beside its numbers, `usage` names what answered. A session's usage adds up
   the numbers alone, and turns from before these keys have none of them:
 
@@ -44,6 +49,7 @@ defmodule Ontic.Sessions.Turn do
     field :stop_reason, Ontic.Compat.LegacyOwner, current: "ended_by_owner"
     field :stop_detail, :string
     field :usage, :map, default: %{}
+    field :tools, :map
     field :cited_refs, {:array, :string}, default: []
     field :uncited, :boolean, default: false
     timestamps()

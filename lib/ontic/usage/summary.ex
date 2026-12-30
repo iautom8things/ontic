@@ -16,6 +16,7 @@ defmodule Ontic.Usage.Summary do
   import Ecto.Query
   import Ontic.Repo.Dialect, only: [json_number: 2, one_of: 2]
 
+  alias Ontic.Activity
   alias Ontic.Agents.{Agent, Icon}
   alias Ontic.Projects.Project
   alias Ontic.Repo
@@ -27,6 +28,28 @@ defmodule Ontic.Usage.Summary do
 
   @type range :: :day | :week | :month
   @type focus :: :all | :work | :personal
+
+  @typedoc """
+  What the tools did: the `rows` with those that stopped for the owner most first and then
+  the most called, how often and how long they stopped in all, and `from`, the first turn
+  that counts them, when the range starts before it.
+  """
+  @type tools :: %{
+          rows: [
+            %{
+              tool: String.t(),
+              calls: non_neg_integer(),
+              failed: non_neg_integer(),
+              denied: non_neg_integer(),
+              ms: non_neg_integer(),
+              asked: non_neg_integer(),
+              waited_ms: non_neg_integer()
+            }
+          ],
+          asked: non_neg_integer(),
+          waited_ms: non_neg_integer(),
+          from: DateTime.t() | nil
+        }
 
   @type tokens :: %{
           turns: non_neg_integer(),
@@ -45,7 +68,7 @@ defmodule Ontic.Usage.Summary do
 
   @doc """
   The summary for `range` under the domain focus: `%{totals, by_profile,
-  by_project, pauses, since}`. `now:` sets the end of the range and
+  by_project, pauses, tools, since}`. `now:` sets the end of the range and
   `sessions:` counts only the sessions with these ids. A pause carries its
   agent's mark and `cleared?`, true once its reset time has passed.
   """
@@ -55,11 +78,12 @@ defmodule Ontic.Usage.Summary do
     since = since(range, now)
     focus = {focus, opts[:sessions]}
 
-    {by_profile, by_project, pauses} =
+    {by_profile, by_project, pauses, tools} =
       Repo.read_many([
         fn -> by_profile(since, focus) end,
         fn -> by_project(since, focus) end,
-        fn -> pauses(since, now, focus) end
+        fn -> pauses(since, now, focus) end,
+        fn -> tools(since, focus) end
       ])
 
     %{
@@ -67,7 +91,8 @@ defmodule Ontic.Usage.Summary do
       totals: totals(by_profile),
       by_profile: by_profile,
       by_project: by_project,
-      pauses: pauses
+      pauses: pauses,
+      tools: tools
     }
   end
 
@@ -151,6 +176,51 @@ defmodule Ontic.Usage.Summary do
     )
     |> Repo.all()
     |> Enum.map(&numbers/1)
+  end
+
+  # One small map a turn, so a month of them is added up here. Two programs can call one tool
+  # by two names.
+  defp tools(since, focus) do
+    counted =
+      Repo.all(
+        from [t] in turns(since, focus),
+          where: not is_nil(t.tools),
+          order_by: t.started_at,
+          select: {t.started_at, t.tools}
+      )
+
+    rows =
+      counted
+      |> Enum.flat_map(fn {_at, tools} -> Map.to_list(tools) end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.group_by(fn {name, _} -> Activity.call(name, %{}).tool end, &elem(&1, 1))
+      |> Enum.map(fn {tool, counts} -> counts |> List.flatten() |> tool(tool) end)
+      |> Enum.sort_by(&{-&1.asked, -&1.calls, &1.tool})
+
+    %{
+      rows: rows,
+      asked: rows |> Enum.map(& &1.asked) |> Enum.sum(),
+      waited_ms: rows |> Enum.map(& &1.waited_ms) |> Enum.sum(),
+      from:
+        with(
+          [{at, _tools} | _] <- counted,
+          true <- uncounted?(since, at, focus),
+          do: at,
+          else: (_ -> nil)
+        )
+    }
+  end
+
+  defp tool(counts, name) do
+    ~w(calls failed denied ms asked waited_ms)a
+    |> Map.new(fn key ->
+      {key, counts |> Enum.map(&Map.get(&1, Atom.to_string(key), 0)) |> Enum.sum()}
+    end)
+    |> Map.put(:tool, name)
+  end
+
+  defp uncounted?(since, at, focus) do
+    Repo.exists?(from [t] in turns(since, focus), where: is_nil(t.tools) and t.started_at < ^at)
   end
 
   defp pauses(since, now, focus) do

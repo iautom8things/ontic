@@ -388,6 +388,69 @@ defmodule Ontic.Runtime.Session.CoreTest do
 
   defp with_live_token(_s, input), do: input
 
+  describe "turn_tools" do
+    @tag spec: "ontic.runtime.session.req.turn_tools"
+    test "a turn counts what each tool did and how long it waited for the owner, and holds no text" do
+      call = fn id, name ->
+        {:tool_started, %{call_id: id, name: name, kind: :other, summary: ""}}
+      end
+
+      done = fn id, status ->
+        {:tool_updated, %{call_id: id, status: status, summary: "secret"}}
+      end
+
+      ask =
+        {:approval_requested, %{request_id: "r1", call_id: "c1", tool: "Bash", input_summary: ""}}
+
+      inputs = [
+        {:event, call.("c1", "Bash"), at(1)},
+        {:event, ask, at(1)},
+        {:command, {:approval, "r1", :allow}, at(4)},
+        {:event, done.("c1", :completed), at(5)},
+        # Its end arrives twice.
+        {:event, done.("c1", :completed), at(5)},
+        {:event, call.("c2", "Bash"), at(5)},
+        {:event, done.("c2", :failed), at(6)},
+        {:event, call.("c3", "Edit"), at(6)},
+        {:event, {:tool_updated, %{call_id: "c3", status: :failed, summary: "", declined: true}},
+         at(6)},
+        # Still running when the turn ends.
+        {:event, call.("c4", "Read"), at(6)}
+      ]
+
+      minute = 60_000
+
+      expected = %{
+        "Bash" => %{
+          "calls" => 2,
+          "failed" => 1,
+          "ms" => 2 * minute,
+          "asked" => 1,
+          "waited_ms" => 3 * minute
+        },
+        "Edit" => %{"calls" => 1, "denied" => 1, "ms" => 0}
+      }
+
+      {s, _} = run(running(), inputs)
+      tools = &for({:record, {:turn_ended, turn}} <- &1, do: turn.tools)
+
+      {next, effects} = Core.handle(s, {:event, {:turn_done, %{stop: :end_turn}}, at(7)})
+      assert tools.(effects) == [expected]
+
+      {_s, effects} =
+        run(next, [
+          {:message, msg("m-2"), at(8)},
+          {:event, {:turn_done, %{stop: :end_turn}}, at(9)}
+        ])
+
+      assert tools.(effects) == [%{}]
+
+      failed = {:turn_failed, %{reason: :crashed, reset_at: nil, detail: ""}}
+      {_s, effects} = Core.handle(s, {:event, failed, at(7)})
+      assert tools.(effects) == [expected]
+    end
+  end
+
   describe "turn_model" do
     @tag spec: "ontic.runtime.session.req.turn_model"
     test "a confirmed name replaces the one asked for, and a turn that names none has no such key" do
