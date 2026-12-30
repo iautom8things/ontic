@@ -56,6 +56,7 @@ defmodule Ontic.Watches.Reconcile do
     drop_usage_jobs()
     _ = ReliabilitySweep.schedule(120)
     _ = Ontic.House.reconcile_interrupted(before: before, now: now)
+    _ = Ontic.Cards.Asks.reconcile_interrupted(before)
     if Keyword.get(opts, :ready, true), do: mark_ready()
     result
   end

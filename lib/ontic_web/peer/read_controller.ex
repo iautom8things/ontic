@@ -314,6 +314,8 @@ defmodule OnticWeb.Peer.ReadController do
         # A card here takes the owner's own words as the answer, and a note after it.
         "own_words" => true,
         "approval_notes" => true,
+        # The owner can ask about a card that waits here (ontic.attention.card_asks).
+        "card_asks" => true,
         # Whether a chief of staff works here, so the owner can use it in place of the one there.
         "chief_here" => Ontic.Agents.Rest.here?(),
         "thread_tree" => true,

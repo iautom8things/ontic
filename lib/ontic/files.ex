@@ -94,9 +94,11 @@ defmodule Ontic.Files do
         do: real
   end
 
-  defp repos(nil), do: []
+  @doc "The folders of a project alone: its working folder and its repos, as they are written down."
+  @spec repos(Project.t() | nil) :: [Path.t()]
+  def repos(nil), do: []
 
-  defp repos(%Project{id: id, workdir: workdir}) do
+  def repos(%Project{id: id, workdir: workdir}) do
     node_paths =
       Repo.all(
         from n in Node,

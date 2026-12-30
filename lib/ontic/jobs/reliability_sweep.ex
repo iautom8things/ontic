@@ -106,6 +106,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     snoozes = SnoozeWake.reconcile_boot(now: now).inserted
     DecisionAnswer.reconcile_boot(now: now)
     house = House.reconcile_interrupted(now: now, stale_seconds: 300)
+    _ = Ontic.Cards.Asks.reconcile_interrupted(DateTime.add(now, -300, :second))
     ship_holds = Enum.map(Asks.withdraw_superseded_ship_holds(), & &1.ref)
     pm_handoffs = PmHandoffSweep.reconcile_if_pending(now)
     promises = PromiseWake.reconcile(now)

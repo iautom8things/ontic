@@ -13,6 +13,7 @@ defmodule OnticWeb.Peer.Scope do
 
     * `:thread`, `:worker`, `:session`, `:file`, `:approval`, `:start` and `:watch` name a
       thing, which this module looks up.
+    * `:card_asks` names a card, and takes only one of the link's own domain.
     * `:narrowed` answers by `peer_domains` in its own controller, as a list does.
     * `:open` carries nothing of a domain, or only what is meant for that machine.
     * `:update` restarts the whole machine, so it is for a link that serves all this one holds
@@ -44,7 +45,15 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.Workers.{Tickets, Worker}
   alias OnticWeb.{DomainFocus, LinkedSchedules}
   alias OnticWeb.Peer.{AnswerController, ArtifactsController, BackfillController}
-  alias OnticWeb.Peer.{ChildController, EditController, FactsController, HandoverController}
+
+  alias OnticWeb.Peer.{
+    CardAsksController,
+    ChildController,
+    EditController,
+    FactsController,
+    HandoverController
+  }
+
   alias OnticWeb.Peer.{MoveController, OperatorController, OutboxController, ReadController}
   alias OnticWeb.Peer.{RowController, SchedulesController, SessionController}
   alias OnticWeb.Peer.{ThreadFilesController, ThreadTabsController, TicketsController}
@@ -63,6 +72,9 @@ defmodule OnticWeb.Peer.Scope do
     {ReadController, :ticket} => :narrowed,
     {ReadController, :messages} => :narrowed,
     {OperatorController, :approve} => :approval,
+    {CardAsksController, :index} => :card_asks,
+    {CardAsksController, :create} => :card_asks,
+    {CardAsksController, :stop} => :card_asks,
     {OperatorController, :start_worker} => :start,
     {OperatorController, :stop_worker} => :worker,
     {OperatorController, :dismiss_worker} => :worker,
@@ -315,6 +327,13 @@ defmodule OnticWeb.Peer.Scope do
       whole_server?(row, params) -> {403, "Do that on #{Instances.name()}."}
       true -> :opened
     end
+  end
+
+  # An answer can tell what the whole conversation holds and what is in the project's files, so an
+  # opened thread is not enough.
+  defp check(:card_asks, params, domain, conn) do
+    with :opened <- check(:approval, params, domain, conn),
+         do: {403, "Do that on #{Instances.name()}."}
   end
 
   defp check(:watch, %{"target_kind" => kind, "target_ref" => ref}, domain, _conn),

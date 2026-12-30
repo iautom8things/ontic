@@ -11,9 +11,12 @@ defmodule Ontic.House.Runner do
 
   Claude runs `--print` with its tools, MCP servers, setting files, hooks
   and session file all off, and `--system-prompt` in place of Claude
-  Code's own, which is where most of the input goes otherwise. Codex runs
+  Code's own, which is where most of the input goes otherwise. It opens no
+  file that the prompt names after an @. Codex runs
   `exec --ephemeral` read-only with no MCP servers and writes its last
-  message to a file Ontic reads. Antigravity and Grok cannot turn their
+  message to a file Ontic reads. `restricted` turns its shell off, and `sealed`
+  all it could read, start or reach. `scripts/probes/sealed.py` checks both
+  programs. Antigravity and Grok cannot turn their
   tools off, so Ontic does not run them here.
 
   This is Ontic's own process, not an agent's shell, so `Ontic.Runtime.Gate`
@@ -28,6 +31,7 @@ defmodule Ontic.House.Runner do
           required(:model) => String.t(),
           required(:profile) => String.t(),
           optional(:restricted) => boolean(),
+          optional(:sealed) => boolean(),
           optional(:timeout) => timeout()
         }
   @type answer :: %{
@@ -52,6 +56,22 @@ defmodule Ontic.House.Runner do
       ["--model", model, "--tools", "", "--strict-mcp-config"] ++
       ["--mcp-config", ~s({"mcpServers":{}}), "--setting-sources", ""] ++
       ["--settings", ~s({"disableAllHooks":true}), "--system-prompt", system]
+  end
+
+  # Codex keeps tools in a restricted run too. One opens a picture that the prompt names, and
+  # others start agents or reach what the account is connected to. A Codex that does not know one
+  # of these switches refuses to start.
+  def argv(%{harness: :codex, sealed: true} = pick, system, out) do
+    ["exec" | args] =
+      argv(pick |> Map.delete(:sealed) |> Map.put(:restricted, true), system, out)
+
+    disabled =
+      Enum.flat_map(
+        ~w(view_image apps multi_agent multi_agent_v2 code_mode_host image_generation goals),
+        &["--disable", &1]
+      )
+
+    ["exec", "--no-subagents" | disabled ++ args]
   end
 
   def argv(%{harness: :codex, restricted: true} = pick, system, out) do
@@ -110,9 +130,12 @@ defmodule Ontic.House.Runner do
   # The shims read a profile's home against HOME, and Claude finds its login
   # in the keychain under HOME, so the run gets this host's home
   # (`config :ontic, Ontic.House.Runner, home: path` names another).
+  # Claude opens a file, a folder or a picture that the prompt names after an @, also with its
+  # tools off. The variable stops that.
   defp env(harness, home) do
     user_home = Ontic.Env.get(__MODULE__, [])[:home] || Ontic.Paths.home()
-    [{"HOME", user_home} | Profiles.process_env(harness, home)]
+    own = if harness == :claude, do: [{"CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"}], else: []
+    [{"HOME", user_home} | own] ++ Profiles.process_env(harness, home)
   end
 
   @doc """
