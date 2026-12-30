@@ -64,12 +64,34 @@ defmodule OnticWeb.Peer.FactsControllerTest do
     assert %{"projects" => [%{"reason" => "none"}]} =
              json_response(ask("compare", %{projects: [fern]}), 200)
 
-    for act <- ~w(digests ids fetch push) do
-      body = %{project: fern, buckets: [0], ids: [], rows: []}
+    for act <- ~w(digests ids fetch push things) do
+      body = %{project: fern, buckets: [0], ids: [], rows: [], things: []}
 
       assert json_response(ask(act, body), 404)["error"] ==
                "That project is not shared with your machine."
     end
+  end
+
+  test "a link with one domain exchanges the merges of a project it serves", ctx do
+    Ontic.TestEnv.put(Ontic.Secrets, impl: Ontic.Secrets.Clean)
+
+    # It took in facts before, so it writes no first backup now.
+    {:ok, _} =
+      Ontic.Ledger.transact(:owner, "Took in facts", fn change ->
+        Ontic.Repo.insert(%Ontic.Ontology.Sync.Receipt{
+          project_id: ctx.birch.id,
+          machine: "attic",
+          change_id: change.id,
+          fact_ids: [],
+          changed: 0
+        })
+      end)
+
+    merge = %{kind: "person", goes: "robin", stays: "Robin Vale", elsewhere: false, rev: 1}
+    body = %{project: identity(ctx.birch, "work"), things: [merge]}
+
+    assert %{"things" => [%{"goes" => "robin", "stays" => "Robin Vale", "rev" => 1}]} =
+             json_response(ask("things", body), 200)
   end
 
   test "compare names the domains shared here, also with no project" do

@@ -406,7 +406,7 @@ defmodule Ontic.Ontology do
       from n in Node,
         where: n.kind_key == ^kind and n.name_key == ^name_key and n.domain == ^domain,
         where: not is_nil(n.merged_into_id),
-        order_by: [desc: n.retired_at, desc: n.id],
+        order_by: [desc: n.retired_at, desc: n.inserted_at],
         limit: 1
     )
     |> survivor(20)

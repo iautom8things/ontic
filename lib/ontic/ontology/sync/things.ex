@@ -547,7 +547,7 @@ defmodule Ontic.Ontology.Sync.Things do
       from n in Node,
         where: n.domain == ^domain and n.kind_key == ^kind and n.name_key == ^key,
         where: not is_nil(n.merged_into_id),
-        order_by: [desc: n.retired_at, desc: n.id],
+        order_by: [desc: n.retired_at, desc: n.inserted_at],
         limit: 1
     )
   end
@@ -607,7 +607,7 @@ defmodule Ontic.Ontology.Sync.Things do
         on: p.id == f.project_id,
         where: l.kind_key == ^thing.kind_key and l.name_key == ^thing.name_key,
         where: p.domain == ^thing.domain,
-        order_by: f.id,
+        order_by: f.inserted_at,
         select: {l, f}
     )
   end

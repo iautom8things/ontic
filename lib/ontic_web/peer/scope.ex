@@ -155,7 +155,8 @@ defmodule OnticWeb.Peer.Scope do
     {FactsController, :digests} => :narrowed,
     {FactsController, :ids} => :narrowed,
     {FactsController, :fetch} => :narrowed,
-    {FactsController, :push} => :narrowed
+    {FactsController, :push} => :narrowed,
+    {FactsController, :things} => :narrowed
   }
 
   # What the owner does with a thread of a project they opened to such a link
