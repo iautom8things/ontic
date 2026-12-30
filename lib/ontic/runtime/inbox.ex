@@ -852,7 +852,7 @@ defmodule Ontic.Runtime.Inbox do
         where: is_nil(t.next_at) or r.delivered_at < t.next_at,
         where: is_nil(r.attachments["skipped"]),
         where: r.by in [:peer, :system] or r.attachments != ^%{} or r.via == "pm.workspace",
-        order_by: [desc: t.started_at, asc: r.delivered_at, asc: r.inserted_at, asc: r.id],
+        order_by: [desc: t.started_at, asc: r.delivered_at, asc: r.inserted_at],
         select: %{
           message_id: r.message_id,
           started_at: t.started_at,
