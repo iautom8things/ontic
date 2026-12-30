@@ -11,11 +11,11 @@ defmodule Ontic.PrWatcher.News do
       failure was told or it can merge.
     * A failure is news on a new commit, after passing checks were told, or when
       another check or another run of the same check fails.
-    * Requested changes are news once per review, a conflict once per commit.
-      An approval is news once, also when a push or a dismissal hides it and it
-      comes back. One that stood before the watch kept approvals is no news.
-      GitHub forgets `mergeable` for a moment each time the base moves, and that
-      is no news.
+    * Requested changes and approvals are news once per review of somebody who
+      can write to the repo, also when a push or a dismissal hides it and it
+      comes back. One that stood before the watch kept their times is no news.
+    * A conflict is news once per commit. GitHub forgets `mergeable` for a moment
+      each time the base moves, and that is no news.
 
   `told` moves on also for news the watch does not wake on, so a later change
   of `wake_on` brings up nothing old.
@@ -95,34 +95,29 @@ defmodule Ontic.PrWatcher.News do
      })}
   end
 
-  defp changes_requested(told, _watch, %{review: :changes_requested} = snap, _now) do
-    at = snap |> details() |> Map.get("changes_requested_at")
-    before = told["changes_at"]
-    told_now = Map.merge(told, %{"changes" => true, "changes_at" => at || before})
+  defp changes_requested(told, watch, snap, _now),
+    do: review(told, watch, snap, :changes_requested)
 
-    # ISO 8601 times in UTC, as GitHub writes them, sort as text.
-    if told["changes"] != true or (is_binary(at) and is_binary(before) and at > before),
-      do: {:news, "changes_requested", told_now},
-      else: told_now
-  end
+  defp approved(told, watch, snap, _now), do: review(told, watch, snap, :approved)
 
-  defp changes_requested(told, _watch, _snap, _now), do: Map.delete(told, "changes")
-
-  defp approved(told, watch, snap, _now) do
-    at = Map.get(details(snap), "approved_at") || ""
-    before = told["approved_at"]
-    told_now = Map.put(told, "approved_at", max(at, before || ""))
-    decided? = snap.review == :approved and watch.review_state != :approved
+  # The newest review of a kind says what is new. GitHub's decision stands in where no time
+  # came. ISO 8601 times in UTC, as GitHub writes them, sort as text.
+  defp review(told, watch, snap, kind) do
+    key = "#{kind}_at"
+    at = Map.get(details(snap), key) || ""
+    before = told[key]
+    told_now = Map.put(told, key, max(at, before || ""))
+    decided? = snap.review == kind and watch.review_state != kind
 
     news? =
       cond do
-        # A watch that looked before approvals were kept can't tell an old one from a new one.
+        # A watch that looked before these times were kept can't tell an old review from a new one.
         is_nil(before) and is_binary(watch.last_event_key) -> decided?
         at == "" -> decided?
         true -> at > (before || "")
       end
 
-    if news?, do: {:news, "approved", told_now}, else: told_now
+    if news?, do: {:news, to_string(kind), told_now}, else: told_now
   end
 
   defp conflict(%{"conflict_head" => head} = told, _watch, snap, _now)
@@ -154,15 +149,9 @@ defmodule Ontic.PrWatcher.News do
           %{}
       end
 
-    checks
-    |> then(
-      &if watch.review_state == :changes_requested, do: Map.put(&1, "changes", true), else: &1
-    )
-    |> then(
-      &if watch.mergeable == :conflicting,
-        do: Map.put(&1, "conflict_head", watch.head_sha),
-        else: &1
-    )
+    if watch.mergeable == :conflicting,
+      do: Map.put(checks, "conflict_head", watch.head_sha),
+      else: checks
   end
 
   # A new run of a check has a new address, so a rerun that fails again is another failure.

@@ -29,4 +29,4 @@ This supersedes the "no Oban job polls GitHub" half of ontic.workers.no_github_p
 
 ## Consequences
 
-Agents stop spending turns and API calls on polling, and a failing PR still reaches its worker within about a minute. Ontic now holds a GitHub token for the length of one request per account per minute, and depends on gh being signed in to each configured account; a missing or refused token errors the watch and says so on the card rather than failing silently. A work repo needs a work account in `github_accounts` before it gets watched. Watches last 7 days, so a PR left open longer needs a new watch.
+Agents stop spending turns and API calls on polling, and a failing PR still reaches its worker within about a minute. Ontic now holds a GitHub token for the length of one request per account per minute, and depends on gh being signed in to each configured account; a missing or refused token errors the watch and says so on the card rather than failing silently. A work repo needs a work account in `github_accounts` before it gets watched. Watches last 30 days, so a PR left open longer needs a new watch.

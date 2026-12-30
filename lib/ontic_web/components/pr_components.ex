@@ -2128,7 +2128,7 @@ defmodule OnticWeb.Components.PrComponents do
             />
           </div>
 
-          <p class="text-caption text-graphite">Watching lasts 7 days.</p>
+          <p class="text-caption text-graphite">Watching lasts 30 days.</p>
 
           <.refusal :if={@sheet.error} id="watch-pr-refusal">
             {@sheet.error}

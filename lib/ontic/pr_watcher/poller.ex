@@ -435,7 +435,7 @@ defmodule Ontic.PrWatcher.Poller do
                 status: :stopped,
                 next_check_at: nil,
                 pending_delivery: nil,
-                last_event_summary: "Stopped watching after 7 days.",
+                last_event_summary: "Stopped watching after 30 days.",
                 last_checked_at: now,
                 state_changed_at: now
               )

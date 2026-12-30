@@ -643,6 +643,8 @@ defmodule OnticWeb.PrsLiveTest do
     assert has_element?(view, "#watch-pr-form[phx-hook=LeaveGuard]")
     assert has_element?(view, "#watch-pr-mode-link[aria-checked=true]")
 
+    assert has_element?(view, "#watch-pr-form", "Watching lasts 30 days.")
+
     # Switch to Repository and number mode, pick work repo + work PM.
     view |> element("#watch-pr-mode-repo") |> render_click()
     assert has_element?(view, "#watch-pr-mode-repo[aria-checked=true]")
