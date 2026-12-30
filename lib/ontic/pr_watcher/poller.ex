@@ -1289,7 +1289,7 @@ defmodule Ontic.PrWatcher.Poller do
 
         _unknown ->
           "."
-      end
+      end <> optional_note(details)
   end
 
   defp wake_line("changes_requested", n, repo, true, details) do
@@ -1319,6 +1319,18 @@ defmodule Ontic.PrWatcher.Poller do
 
   defp wake_line("closed", _n, _repo, _worker?, _details),
     do: "The pull request was closed without merging."
+
+  # Counts alone, never a name.
+  defp optional_note(details) do
+    for {key, one, many} <- [
+          {"optional_failed", "1 optional check failed.", "optional checks failed."},
+          {"optional_running", "1 optional check still runs.", "optional checks still run."}
+        ],
+        n = details[key],
+        is_integer(n) and n > 0,
+        into: "",
+        do: " " <> if(n == 1, do: one, else: "#{n} #{many}")
+  end
 
   defp failing_checks_note(details) do
     case PrWatcher.failing_checks(details) do

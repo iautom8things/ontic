@@ -4,11 +4,12 @@ defmodule Ontic.PrWatcher.News do
   compares one GitHub answer with what the watch told before, kept in
   `Watch.told`, and answers the news with the new `told`.
 
-    * Passing checks on a pull request that can merge are news once per commit.
-    * Passing checks on one that can't merge yet are news once they held for
-      ten minutes without a break: a suite that starts later makes them pending
-      again. They are told once per pull request, not once per push, until a
-      failure was told or it can merge.
+    * Passing checks are news once per commit, when no check on it runs any more,
+      required or not. One that is not required and still runs thirty minutes
+      after the required ones passed holds the news back no longer.
+    * On a pull request that can't merge yet the next look has to find the same,
+      since the next suite can start seconds after the last one ended. When it
+      can merge, that is news once more.
     * A failure is news on a new commit, after passing checks were told, or when
       another check or another run of the same check fails.
     * Requested changes and approvals are news once per review of somebody who
@@ -22,10 +23,14 @@ defmodule Ontic.PrWatcher.News do
   """
   alias Ontic.PrWatcher.Watch
 
-  # Seconds passing checks must hold on a pull request that can't merge yet.
-  @settle 600
+  # Seconds nothing may run on a pull request that can't merge yet: one more look.
+  @settle 45
+  # Seconds a check that is not required may hold the news back.
+  @grace 1800
   @mergeable ~w(clean unstable has_hooks)
   @not_yet ~w(blocked behind dirty draft)
+
+  @held ~w(held_head held_since quiet_since)
 
   @type told :: %{String.t() => term()}
 
@@ -59,35 +64,65 @@ defmodule Ontic.PrWatcher.News do
 
   defp failed(told, _watch, _snap, _now), do: told
 
-  defp passed(told, _watch, %{checks: :success, head_sha: head} = snap, now) do
-    merge = merge_state(snap)
+  defp passed(told, watch, %{checks: :success, head_sha: head} = snap, now) do
+    told = stood(told, watch, head)
+    can_merge? = merge_state(snap) in @mergeable
     told_here? = told["passed_head"] == head and told["failing"] != true
 
     cond do
-      merge in @mergeable ->
-        if told_here? and told["passed_mergeable"], do: told, else: passed_news(told, head, true)
+      told_here? and can_merge? and told["passed_mergeable"] != true ->
+        passed_news(told, head, true)
 
       told_here? ->
         told
 
-      merge in @not_yet and is_binary(told["passed_head"]) and told["failing"] != true ->
-        told
-
       true ->
-        since = if told["held_head"] == head, do: told["held_since"], else: DateTime.to_unix(now)
+        told = held(told, head, details(snap)["optional_running"] || 0, DateTime.to_unix(now))
 
-        if DateTime.to_unix(now) - since >= @settle,
-          do: passed_news(told, head, false),
-          else: Map.merge(told, %{"held_head" => head, "held_since" => since})
+        if done?(told, can_merge?, DateTime.to_unix(now)),
+          do: passed_news(told, head, can_merge?),
+          else: told
     end
   end
 
-  defp passed(told, _watch, _snap, _now), do: Map.drop(told, ["held_head", "held_since"])
+  defp passed(told, _watch, _snap, _now), do: Map.drop(told, @held)
+
+  # An older release told a blocked pull request's passes once for all its pushes. A commit that
+  # passed under it and was left untold stays so: this one marks each green commit it looks at.
+  defp stood(told, %{checks_state: :success, head_sha: head}, head) do
+    if told["held_head"] == head or told["passed_head"] == head or told["failing"] == true,
+      do: told,
+      else: Map.merge(told, %{"passed_head" => head, "passed_mergeable" => false})
+  end
+
+  defp stood(told, _watch, _head), do: told
+
+  # Since when the required checks passed on `head`, and since when nothing runs there.
+  defp held(told, head, running, now) do
+    since = if told["held_head"] == head, do: told["held_since"], else: now
+    quiet = told["quiet_since"]
+
+    quiet =
+      cond do
+        running > 0 -> nil
+        # An older release leaves this key as it was.
+        told["held_head"] == head and is_integer(quiet) and quiet >= since -> quiet
+        true -> now
+      end
+
+    Map.merge(told, %{"held_head" => head, "held_since" => since, "quiet_since" => quiet})
+  end
+
+  defp done?(%{"quiet_since" => nil, "held_since" => since}, _can_merge?, now),
+    do: now - since >= @grace
+
+  defp done?(_told, true, _now), do: true
+  defp done?(%{"quiet_since" => quiet}, false, now), do: now - quiet >= @settle
 
   defp passed_news(told, head, mergeable?) do
     {:news, "checks_passed",
      told
-     |> Map.drop(["held_head", "held_since"])
+     |> Map.drop(@held)
      |> Map.merge(%{
        "passed_head" => head,
        "passed_mergeable" => mergeable?,

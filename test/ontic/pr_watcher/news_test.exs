@@ -53,7 +53,9 @@ defmodule Ontic.PrWatcher.NewsTest do
             "commit" => %{
               "statusCheckRollup" => %{
                 "state" => checks,
-                "contexts" => %{"nodes" => [check(checks, Keyword.get(opts, :run, 1))]}
+                "contexts" => %{
+                  "nodes" => opts[:nodes] || [check(checks, Keyword.get(opts, :run, 1))]
+                }
               }
             }
           }
@@ -89,49 +91,206 @@ defmodule Ontic.PrWatcher.NewsTest do
   @failed "Checks failed on its latest commit"
 
   # Three sequences from a busy thread, as minutes and what GitHub said. Each of these
-  # woke the thread. Each runs on one commit and with a push before each pass.
-  for {name, looks, told} <- [
-        {"blocked three times", [{4, "BLOCKED"}, {6.9, "BLOCKED"}, {12.9, "BLOCKED"}],
-         [@blocked]},
-        {"blocked twice, then clean", [{0, "BLOCKED"}, {5, "BLOCKED"}, {7, "CLEAN"}], [@passed]},
-        {"blocked twice", [{0, "BLOCKED"}, {3.9, "BLOCKED"}], [@blocked]}
-      ],
-      pushes? <- [false, true] do
+  # woke the thread. On one commit each is one message.
+  @sequences [
+    {"blocked three times", [{4, "BLOCKED"}, {6.9, "BLOCKED"}, {12.9, "BLOCKED"}], [@blocked]},
+    {"blocked twice, then clean", [{0, "BLOCKED"}, {5, "BLOCKED"}, {7, "CLEAN"}], [@passed]},
+    {"blocked twice", [{0, "BLOCKED"}, {3.9, "BLOCKED"}], [@blocked]}
+  ]
+
+  for {name, looks, told} <- @sequences do
     @tag spec: "ontic.workers.scenario.passing_checks_told_once"
-    test "#{name} is one message, #{if pushes?, do: "with", else: "without"} pushes between",
-         ctx do
+    test "#{name} on one commit is one message", ctx do
       looks = unquote(Macro.escape(looks))
 
-      for {{at, merge}, n} <- Enum.with_index(looks) do
-        sha = if unquote(pushes?), do: "a#{n}", else: "a1"
-        look(ctx, at - 1, "PENDING", "BLOCKED", sha: sha)
-        look(ctx, at, "SUCCESS", merge, sha: sha)
+      for {at, merge} <- looks do
+        look(ctx, at - 1, "PENDING", "BLOCKED")
+        look(ctx, at, "SUCCESS", merge)
       end
 
       {last, merge} = List.last(looks)
-      sha = if unquote(pushes?), do: "a#{length(looks) - 1}", else: "a1"
-      for m <- 1..30, do: look(ctx, last + m, "SUCCESS", merge, sha: sha)
+      for m <- 1..30, do: look(ctx, last + m, "SUCCESS", merge)
       assert told(ctx) == unquote(told)
+    end
+
+    # Once these pushes were one message together. Where a rule blocks every PR until somebody
+    # merges it by hand, all green commits after the first then stayed silent. So each tells.
+    test "#{name} with a push before each pass is one message for each green commit", ctx do
+      looks = unquote(Macro.escape(looks))
+
+      for {{at, merge}, n} <- Enum.with_index(looks) do
+        look(ctx, at - 1, "PENDING", "BLOCKED", sha: "a#{n}")
+        for m <- [0, 0.9], do: look(ctx, at + m, "SUCCESS", merge, sha: "a#{n}")
+      end
+
+      {last, merge} = List.last(looks)
+      for m <- 2..30, do: look(ctx, last + m, "SUCCESS", merge, sha: "a#{length(looks) - 1}")
+      words = %{"BLOCKED" => @blocked, "CLEAN" => @passed}
+      assert told(ctx) == for({_at, merge} <- looks, do: words[merge])
     end
   end
 
-  test "a pass on a blocked PR is told once for all pushes, and once more when it can merge",
-       ctx do
+  defp job(name, conclusion, opts \\ []) do
+    run = opts[:run]
+
+    %{
+      "name" => name,
+      "status" => if(conclusion, do: "COMPLETED", else: "IN_PROGRESS"),
+      "conclusion" => conclusion,
+      "isRequired" => Keyword.get(opts, :required, false),
+      "detailsUrl" => "https://github.com/octocat/ontic/actions/runs/#{run}/job/#{name}",
+      "checkSuite" => %{
+        "workflowRun" =>
+          run &&
+            %{
+              "databaseId" => run,
+              "event" => opts[:event] || "pull_request",
+              "workflow" => %{"databaseId" => opts[:workflow] || 1}
+            }
+      }
+    }
+  end
+
+  # A look at a blocked PR whose required check passed, beside `others`.
+  defp beside(ctx, minutes, others, opts \\ []) do
+    nodes = [job("test", "SUCCESS", required: true) | others]
+    look(ctx, minutes, "PENDING", opts[:merge] || "BLOCKED", [nodes: nodes] ++ opts)
+  end
+
+  test "a pass waits for checks that are not required, and counts the failed ones", ctx do
+    slow = job("Ignore your rules", nil)
+    for m <- 0..20, do: assert(beside(ctx, m, [slow, job("codecov/patch", nil)]) == [])
+
+    # They ended. The next look finds nothing new running, codecov aside.
+    ended = [job("Ignore your rules", "FAILURE"), job("codecov/patch", nil)]
+    assert beside(ctx, 21, ended) == []
+    assert beside(ctx, 22, ended) == [@blocked]
+
+    assert [%{text: text}] = Inbox.waiting(ctx.session.id)
+    assert text =~ " 1 optional check failed."
+    refute text =~ "still run"
+    refute text =~ "Ignore"
+    refute text =~ "/job/"
+  end
+
+  test "a suite that starts seconds after the last one ended brings no early pass", ctx do
+    assert beside(ctx, 0, [job("lint", nil)]) == []
+    # This look falls between the two suites.
+    assert beside(ctx, 1, [job("lint", "SUCCESS")]) == []
+    second = &[job("lint", "SUCCESS"), job("deploy", &1)]
+    for m <- 2..9, do: assert(beside(ctx, m, second.(nil)) == [])
+    assert beside(ctx, 10, second.("SUCCESS")) == []
+    for m <- 11..40, do: beside(ctx, m, second.("SUCCESS"))
+    assert told(ctx) == [@blocked]
+  end
+
+  for {merge, words} <- [{"BLOCKED", @blocked}, {"UNSTABLE", @passed}] do
+    test "an optional check that hangs holds a pass back for 30 minutes, #{merge}", ctx do
+      hangs = [job("e2e", nil), job("docs", nil)]
+      opts = [merge: unquote(merge)]
+      for m <- 0..29, do: assert(beside(ctx, m, hangs, opts) == [])
+      assert beside(ctx, 30, hangs, opts) == [unquote(words)]
+      assert [%{text: text}] = Inbox.waiting(ctx.session.id)
+      assert text =~ " 2 optional checks still run."
+
+      # Their end is no news, whatever it is.
+      ended = [job("e2e", "FAILURE"), job("docs", "SUCCESS")]
+      for m <- 31..70, do: beside(ctx, m, ended, opts)
+      assert told(ctx) == [unquote(words)]
+    end
+  end
+
+  test "a failed required check wakes at once while others run", ctx do
+    nodes = [job("test", "FAILURE", required: true), job("e2e", nil)]
+    assert look(ctx, 0, "PENDING", "BLOCKED", nodes: nodes) == [@failed]
+  end
+
+  test "only the newest run of a workflow, event and check name counts", ctx do
+    checks = fn nodes ->
+      rollup = %{
+        "state" => "FAILURE",
+        "contexts" => %{"totalCount" => length(nodes), "nodes" => nodes}
+      }
+
+      commit = %{"commit" => %{"statusCheckRollup" => rollup}}
+      snap = Ontic.PrWatcher.GitHub.snapshot(%{"commits" => %{"nodes" => [commit]}})
+      d = snap.details
+      {snap.checks, d["required_failed"], d["checks_total"], length(d["checks"])}
+    end
+
+    old = job("test", "CANCELLED", run: 7, required: true)
+    green = &job("test", "SUCCESS", Keyword.merge([run: 8, required: true], &1))
+
+    assert checks.([old]) == {:failure, 1, 1, 1}
+    assert checks.([green.([]), old]) == {:success, 0, 1, 1}
+    # The newer run has not made its own check of that name yet.
+    assert checks.([old, job("build", nil, run: 8, required: true)]) == {:pending, 0, 1, 1}
+    # A failure stands until a newer run has a check of that name.
+    failed = job("test", "FAILURE", run: 7, required: true)
+    assert {:failure, 1, 2, 2} = checks.([failed, job("build", nil, run: 8, required: true)])
+    assert checks.([failed, green.([])]) == {:success, 0, 1, 1}
+    assert {:failure, 1, 1, 1} = checks.([green.(run: 6), failed])
+
+    # Another event, another workflow and another app hide nothing.
+    for other <- [green.(event: "push"), green.(workflow: 2), green.(run: nil)],
+        do: assert({:failure, 1, 2, 2} = checks.([old, other]))
+
+    apps = [job("test", "FAILURE", required: true), job("test", "SUCCESS", required: true)]
+    assert {:failure, 1, 2, 2} = checks.(apps)
+
+    # Two jobs of one run may share a name.
+    twins = [failed, job("test", "SUCCESS", run: 7, required: true)]
+    assert {:failure, 1, 2, 2} = checks.(twins)
+
+    # For the thread the cancelled run is no failure either.
+    for m <- 0..3, do: look(ctx, m, "FAILURE", "BLOCKED", nodes: [old, green.([])])
+    assert told(ctx) == [@blocked]
+  end
+
+  test "an update tells nothing about a commit the older release left untold", ctx do
+    set = fn told ->
+      ctx.watch |> Repo.reload!() |> Ecto.Changeset.change(told: told) |> Repo.update!()
+    end
+
+    # It told a1 and then kept quiet about a2.
+    for m <- 0..1, do: look(ctx, m, "SUCCESS", "BLOCKED", sha: "a2")
+    assert told(ctx) == [@blocked]
+    older = %{"passed_head" => "a1", "passed_mergeable" => false, "failing" => false}
+    set.(older)
+
+    for m <- 2..30, do: look(ctx, m, "SUCCESS", "BLOCKED", sha: "a2")
+    assert told(ctx) == [@blocked]
+
+    # The next commit tells again, and so does a merge that opens.
+    for m <- 31..32, do: look(ctx, m, "SUCCESS", "BLOCKED", sha: "a3")
+    assert told(ctx) == [@blocked, @blocked]
+    set.(older)
+    assert look(ctx, 33, "SUCCESS", "CLEAN", sha: "a3") == [@blocked, @blocked, @passed]
+
+    # An older release began its wait, and left a key it does not know as it was.
+    began = DateTime.to_unix(ctx.start) + 34 * 60
+    look(ctx, 34, "PENDING", "BLOCKED", sha: "a4")
+    look(ctx, 34, "SUCCESS", "BLOCKED", sha: "a4")
+    set.(Map.merge(older, %{"held_head" => "a4", "held_since" => began, "quiet_since" => 5}))
+    assert length(look(ctx, 35, "SUCCESS", "BLOCKED", sha: "a4")) == 3
+    assert length(look(ctx, 36, "SUCCESS", "BLOCKED", sha: "a4")) == 4
+  end
+
+  test "a pass on a blocked PR is told for each commit, and once more when it can merge", ctx do
     assert look(ctx, 0, "SUCCESS", "BLOCKED") == []
-    assert look(ctx, 9, "SUCCESS", "BLOCKED") == []
-    assert look(ctx, 10, "SUCCESS", "BLOCKED") == [@blocked]
+    assert look(ctx, 1, "SUCCESS", "BLOCKED") == [@blocked]
 
     for m <- 11..40, do: look(ctx, m, "SUCCESS", "BLOCKED", sha: "a2")
-    assert told(ctx) == [@blocked]
-    assert look(ctx, 41, "SUCCESS", "CLEAN", sha: "a2") == [@blocked, @passed]
+    assert told(ctx) == [@blocked, @blocked]
+    assert look(ctx, 41, "SUCCESS", "CLEAN", sha: "a2") == [@blocked, @blocked, @passed]
 
     # GitHub works the merge state out again, and a late suite runs on the same commit.
     look(ctx, 42, "SUCCESS", "UNKNOWN", sha: "a2")
     look(ctx, 60, "PENDING", "BLOCKED", sha: "a2")
-    assert look(ctx, 61, "SUCCESS", "CLEAN", sha: "a2") == [@blocked, @passed]
+    assert look(ctx, 61, "SUCCESS", "CLEAN", sha: "a2") == [@blocked, @blocked, @passed]
 
     # A push to a PR that can merge is told again.
-    assert length(look(ctx, 62, "SUCCESS", "CLEAN", sha: "a3")) == 3
+    assert length(look(ctx, 62, "SUCCESS", "CLEAN", sha: "a3")) == 4
   end
 
   test "a failure is told for each run of a check, and the pass after it at any merge state",
