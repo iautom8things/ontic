@@ -83,6 +83,30 @@ defmodule Ontic.Repos.GitMeta do
     end
   end
 
+  @doc """
+  Every repo the remotes of a common directory fetch from or push to, as `remote_key/1`
+  names one, with nil for an address that names none.
+  """
+  @spec remote_keys(Path.t()) :: {:ok, [String.t() | nil]} | {:error, term()}
+  def remote_keys(common) do
+    opts = [timeout: 1_000]
+
+    with {:ok, dir} <- directory_path(common, opts),
+         {:ok, sections} <- config(dir, true, opts) do
+      urls =
+        for {{"remote", name}, settings} <- sections,
+            is_binary(name),
+            {key, url} <- settings,
+            key in ["url", "pushurl"],
+            do: peer_origin(url)
+
+      {:ok, Enum.uniq(urls)}
+    else
+      :ignored -> {:error, :unsafe_git_path}
+      {:error, _} = error -> error
+    end
+  end
+
   defp remote_key(common, primary?, opts) do
     case config(common, primary?, opts) do
       {:ok, sections} ->

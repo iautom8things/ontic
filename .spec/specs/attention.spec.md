@@ -54,6 +54,9 @@ surface:
   - lib/ontic/attention/row.ex
   - lib/ontic/attention/commands.ex
   - lib/ontic/attention/shared.ex
+  - lib/ontic/bw/audience.ex
+  - lib/ontic/holds/tickets.ex
+  - lib/ontic/jobs/ticket_answer.ex
   - lib/ontic/attention/store.ex
   - lib/ontic/jobs/attention_refresh.ex
   - lib/ontic/canary.ex
@@ -171,6 +174,9 @@ decisions:
 - id: ontic.attention.flagged_list
   priority: must
   statement: "The Waiting on you index and every count of what needs the owner hold only what they can answer or clear there. A ticket with the owner's label and nothing to answer in place is in `Ontic.Attention.state/1`'s `flagged`, never in `rows` or `count`, and in no batch. Home shows these on one quiet line under the index, 'N tickets flagged for you', also while nothing else waits, on the desk and on the phone. It opens to one row for each ticket: its title and ref, the question an agent wrote in a comment when it set the label ('Decision request: ...'), Open, which opens the ticket's page and settles nothing, Ask for the question and Remove flag. Ask for the question (`Ontic.Attention.ask_question/2`) tells the PM of the ticket's board, in its thread, to open a decision card or take the label off. It names the ticket and board, never the ticket's text. It goes once for each time the ticket is flagged: the message id is made of the ticket and its marker, one `quota_acks` row keyed question/<board>#<id> keeps the marker, and the row then says when they asked in place of the button. The PM is the lead of the board's project (a `config :ontic, Ontic.Workers, boards:` `:project` override when one is configured, else the project whose working folder is the board) when the lead's profile is on and it holds bw.show. When that project, or the repo the catalog knows at the board, has no lead, the tap tracks the repo as a project if needed and makes its lead (`Ontic.Projects.Lead.ensure/3`). The catalog starts empty after a restart, so when it does not know the board the tap reads that one checkout from disk; it is offered only when `Ontic.Domains.default_runtime/1` can run one on this host. A work board none of these covers goes to the Triage PM. Where no PM is found, or another machine leads the project (ontic.agents.lead_pin), the button is not drawn. Remove flag (`Ontic.Attention.remove_flag/2`) takes the owner's labels off the ticket on its board, then writes the ack. A refusal by the board writes nothing, says why and leaves the ticket in the list. Undo puts the label back. Home reads labeled tickets only on boards that show on Home: a board added with `watch_on_home: false` stays readable to agents and off Home. A linked machine's flagged ticket stands in the same list (ontic.attention.shared_once). Its snapshot sends the ticket among what waits, so an older release still shows it, and says capabilities.flags when it takes remove_flag and ask_question; an older one takes Mark handled."
+- id: ontic.attention.card_with_ticket
+  priority: must
+  statement: "A decision about a bw ticket and the ticket are one item, drawn as the card. decisions.ask takes the ticket and its board, reads the ticket first, and opens no card for one it cannot read. The hold keeps the id, the board and the link, and the card shows the link among what it is about. While such a card waits, here or on a linked machine, its ticket is not in `flagged`, and neither is one the owner answered or dismissed after the ticket got its label (`Ontic.Attention.Shared.without_cards/3`). A card its agent took back leaves the ticket where it was. An answer that went out, or a dismissal, inserts one `Ontic.Jobs.TicketAnswer` in its own transaction. The job writes one comment on the ticket and takes the owner's labels off, and tries again after a failure, up to 20 times. A failure never brings the card or the ticket back. The label stays while another open card names the ticket, and when it was set again after the answer, which is a new request. Who can read the board decides what the comment holds (`Ontic.Bw.Audience.of/1`). When it has no remote, or only private GitHub repos of the owner's own account (the login Ontic reads that domain with), the option and the owner's own words, without what is attached. When each remote is private and one belongs to somebody else, such as a company, the option alone, because colleagues read it and the words were for the agent. Else, for an answer or a dismissal in the owner's own words there, and when the secret screen finds something, it says only that the question with the card's ref was answered or dismissed in Ontic. It writes to bw boards alone. A marked question in a comment never becomes a card: that ticket stays in `flagged` until an agent asks. The texts of bw.label, the Worker and the Project manager say to call decisions.ask with the ticket and not only label it."
 - id: ontic.attention.signoff_lists_facts
   priority: must
   statement: "A sign-off object for a draft hold lists every fact the draft cites with its review state, an \"If you approve\" line and an \"If you deny\" line. Its approve button reads \"Approve and confirm N facts\" (\"Approve and confirm 1 fact\" for one), where N counts the cited facts still unreviewed, and reads \"Approve\" when N is 0. Approving from the object confirms exactly those N facts once mcpd reports the draft sent or the local recipient returns a matching receipt. Approval alone does not promise delivery. A draft card in the PM thread renders the same object, and so does the dialog behind a thread row's orange count (ontic.web.shell.req.quick_act). Thread and pinned draft cards stay mounted while review details refresh. They update when cited facts are reviewed or mcpd card details change. A failed refresh offers Ask Operator and disables Approve until the details are available. On the phone every object's controls put the secondary actions in one row of equal columns with the primary full width under them; on the desk they sit in one row, right-aligned, the primary last. Its If lines stack under 761 px and wrap anywhere, and the facts and notices it lists wrap rather than widen it. A draft whose mcpd card did not open, or whose approved write failed, offers Ask Operator under its notices (ontic.web.shell.req.failure_states)."
@@ -535,6 +541,17 @@ decisions:
     - "Home says All clear and '1 ticket flagged for you', and no page counts it"
     - "the Triage PM got one message that names bw-2x8 and its board and not its title"
     - "the row says when they asked, and offers it again only after the ticket is flagged anew"
+- id: ontic.attention.scn.card_with_ticket
+  covers:
+    - ontic.attention.card_with_ticket
+  given:
+    - "gd-1 on a private board, labeled bug and needs-owner"
+  when:
+    - "an agent asks with decisions.ask and the ticket gd-1, the owner answers Morning with a note, and the board refuses the first try of the job"
+  then:
+    - "gd-1 leaves the flagged list when the card opens and does not come back, not after the refusal either"
+    - "after the next try gd-1 has one comment with Morning and the note, and only the label bug"
+    - "gd-1 stands in the flagged list again only once it is labeled anew"
 - id: ontic.attention.scn.unread_slack_stays_in_slack
   covers:
     - ontic.attention.six_sources

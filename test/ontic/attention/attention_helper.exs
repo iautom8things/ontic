@@ -22,13 +22,42 @@ defmodule Ontic.AttentionFakes do
         ["export", "--status", status] -> export(board, status)
         ["list" | _] -> {:ok, Jason.encode!(Map.get(get(:boards), board, []))}
         ["history", id | _] -> {:ok, Jason.encode!(get(:history) |> Map.get({board, id}, []))}
+        ["show", id, "--json"] -> show(board, id)
         ["label", id | changes] -> label(board, id, changes -- ["--json"])
+        ["comment", id, text, "-a", author, "--json"] -> comment(board, id, text, author)
         _ -> {:error, "the fake bw does not know #{inspect(args)}"}
       end
     end
 
     @impl Ontic.Bw
     def url(_board, id), do: {:ok, "https://bw.test/" <> id}
+
+    defp show(board, id) do
+      case Enum.find(get(:boards)[board] || [], &(&1["id"] == id)) do
+        nil -> {:error, "no ticket #{id}"}
+        ticket -> {:ok, Jason.encode!(ticket)}
+      end
+    end
+
+    defp comment(board, id, text, author) do
+      Agent.update(__MODULE__, fn state ->
+        update_in(state, [:boards, board], fn tickets ->
+          for ticket <- tickets do
+            if ticket["id"] == id,
+              do:
+                Map.update(
+                  ticket,
+                  "comments",
+                  [%{"text" => text, "author" => author}],
+                  &(&1 ++ [%{"text" => text, "author" => author}])
+                ),
+              else: ticket
+          end
+        end)
+      end)
+
+      show(board, id)
+    end
 
     # Labels a ticket as bw does, with its history entry, unless `:refuse_label` says why not.
     defp label(board, id, changes) do

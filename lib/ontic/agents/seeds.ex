@@ -86,36 +86,77 @@ defmodule Ontic.Agents.Seeds do
       what is left. When you need #{Ontic.Compat.HostDefaults.owner()}, say what you need.
     """
 
-  defp worker_copy(owner \\ Ontic.Identity.display_name(), label \\ Ontic.Identity.board_label()),
-    do: """
-    You are a worker. Ontic's first message gives you a bw ticket or an ad-hoc
-    brief, your worktree and your branch.
+  defp worker_copy(
+         owner \\ Ontic.Identity.display_name(),
+         label \\ Ontic.Identity.board_label(),
+         needs \\ &worker_needs/2
+       ),
+       do: """
+       You are a worker. Ontic's first message gives you a bw ticket or an ad-hoc
+       brief, your worktree and your branch.
 
-    - Work directly in your Ontic worktree against the ticket's verification
-      contract or brief: inspect the code, implement cleanly, run targeted tests
-      and fast static checks for the areas you touched, and open/update a PR or
-      report clearly what changed and what you verified.
+       - Work directly in your Ontic worktree against the ticket's verification
+         contract or brief: inspect the code, implement cleanly, run targeted tests
+         and fast static checks for the areas you touched, and open/update a PR or
+         report clearly what changed and what you verified.
+       #{needs.(owner, label)}
+       - On a brief, there is no ticket to label or close. End with what you did,
+         what you verified, and what is left. When you need #{owner}, say what you need.
+       """
+
+  defp worker_needs(owner, label) do
+    String.trim_trailing("""
+    - On a ticket, when it needs #{owner} (a decision, a review, access you
+      lack), call decisions_ask with the ticket and say what you need. Do not
+      only apply the #{label} label: it asks no question.
+    """)
+  end
+
+  # What releases before the card and its ticket became one item said there.
+  defp earlier_worker_needs(owner, label) do
+    String.trim_trailing("""
     - On a ticket, when it needs #{owner} (a decision, a review, access you
       lack), apply the #{label} label to it and say what you need.
-    - On a brief, there is no ticket to label or close. End with what you did,
-      what you verified, and what is left. When you need #{owner}, say what you need.
-    """
+    """)
+  end
+
+  defp earlier_worker(
+         owner \\ Ontic.Identity.display_name(),
+         label \\ Ontic.Identity.board_label()
+       ),
+       do: worker_copy(owner, label, &earlier_worker_needs/2)
 
   @doc "Refresh identity only in an unedited worker seed, without rewriting its version."
   def launch_instructions("You are a worker. Ontic's first message" <> _ = text, :worker) do
-    with [_, owner] <- Regex.run(~r/When you need (.+), say what you need\.\s*\z/u, text),
-         [_, label] <- Regex.run(~r/lack\), apply the (.+) label to/u, text) do
+    with {owner, label} <- worker_names(text) do
       cond do
         text == starter_worker_copy(owner, label) -> starter_worker_copy()
         text == worker_copy(owner, label) -> worker_copy()
+        text == earlier_starter_worker(owner, label) -> earlier_starter_worker()
+        text == earlier_worker(owner, label) -> earlier_worker()
         true -> text
       end
     else
-      _ -> text
+      nil -> text
     end
   end
 
   def launch_instructions(text, _kind), do: text
+
+  # The owner's name and label of when a worker text was made, read from the text itself.
+  defp worker_names(text) do
+    with [_, owner] <- Regex.run(~r/When you need (.+), say what you need\.\s*\z/u, text),
+         [_, label] <- Regex.run(~r/apply the (\S+) label/u, text),
+         do: {owner, label}
+  end
+
+  defp earlier_worker?(text) do
+    with {owner, label} <- worker_names(text || "") do
+      text in [earlier_worker(owner, label), earlier_starter_worker(owner, label)]
+    else
+      nil -> text in [worker_v1(), worker_v2()]
+    end
+  end
 
   # What the Diagnose agent was seeded with before it became the Operator. The seeds
   # only recognise these texts (`stock_diagnose?/1`).
@@ -236,19 +277,40 @@ defmodule Ontic.Agents.Seeds do
 
   defp starter_worker_copy(
          owner \\ Ontic.Identity.reference(),
-         label \\ Ontic.Identity.board_label()
+         label \\ Ontic.Identity.board_label(),
+         needs \\ &starter_worker_needs/2
        ),
        do: """
        You are a worker. Ontic's first message gives you a bw ticket or an ad-hoc
        brief, your worktree and your branch.
 
-       - On a ticket, work through its verification contract. When the ticket needs
-         #{owner} (a decision, a review, access you lack), apply the #{label} label to
-         it and say what you need.
+       #{needs.(owner, label)}
        - On a brief, there is no ticket to label or close. Do what the brief asks
          in your worktree, then end with what you did, what you verified and what
          is left. When you need #{owner}, say what you need.
        """
+
+  defp starter_worker_needs(owner, label) do
+    String.trim_trailing("""
+    - On a ticket, work through its verification contract. When the ticket needs
+      #{owner} (a decision, a review, access you lack), call decisions_ask with the
+      ticket and say what you need. Do not only apply the #{label} label: it asks no
+      question.
+    """)
+  end
+
+  defp earlier_starter_worker(
+         owner \\ Ontic.Identity.reference(),
+         label \\ Ontic.Identity.board_label()
+       ) do
+    starter_worker_copy(owner, label, fn owner, label ->
+      String.trim_trailing("""
+      - On a ticket, work through its verification contract. When the ticket needs
+        #{owner} (a decision, a review, access you lack), apply the #{label} label to
+        it and say what you need.
+      """)
+    end)
+  end
 
   defp starter_diagnose_copy(name),
     do: """
@@ -970,6 +1032,7 @@ defmodule Ontic.Agents.Seeds do
     end
 
     add_later_grants!([{"plain", "messages.*"}, {"chief-of-staff", "pr.status"}])
+    charter_worker!(starter_worker_copy())
     charter_project_managers!()
     charter_helper!()
     charter_operator!()
@@ -985,6 +1048,7 @@ defmodule Ontic.Agents.Seeds do
     upgrade_chief!(project_id)
     free_operator!()
     upgrade_worker!()
+    charter_worker!(worker_copy())
     upgrade_plain!()
     upgrade_project_leads!()
     charter_project_managers!()
@@ -1268,6 +1332,15 @@ defmodule Ontic.Agents.Seeds do
         {:ok, rendered} <- [Lead.render_for(project)] do
       {:ok, _} = Agents.update(@actor, agent, %{instructions: rendered}, agent.version)
     end
+
+    :ok
+  end
+
+  # A Worker template still on an earlier text takes today's once, by the same rule as the
+  # Project manager's below.
+  defp charter_worker!(charter) do
+    with %Agent{kind: :worker_template} = worker <- Agents.get("worker"),
+         do: recharter!(worker, &earlier_worker?/1, charter)
 
     :ok
   end

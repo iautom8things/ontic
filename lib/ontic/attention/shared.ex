@@ -12,7 +12,7 @@ defmodule Ontic.Attention.Shared do
   its title when an older release sends no board.
   """
   alias Ontic.Attention
-  alias Ontic.Attention.{Ack, Row}
+  alias Ontic.Attention.{Ack, Bw, Row}
 
   @doc """
   The linked machines' rows that stand beside this machine's `tickets`,
@@ -38,6 +38,40 @@ defmodule Ontic.Attention.Shared do
       end)
 
     Enum.reject(linked, &(&1.id in gone))
+  end
+
+  @doc """
+  The flagged `rows` without the tickets a decision card speaks for
+  (ontic.attention.card_with_ticket): one that waits, here or on a linked machine, or one
+  the owner decided after the ticket got its label. `cards` are this machine's
+  (`Ontic.Holds.Tickets.cards/0`), and `linked` the linked machines' rows.
+  """
+  @spec without_cards([Row.t()], [map()], [Row.t()]) :: [Row.t()]
+  def without_cards(rows, cards, linked) do
+    here = for %{ticket: t, decided_at: at} <- cards, do: {named(t), at}
+
+    there =
+      for %Row{data: %{hold: %{payload: %{"ticket" => %{} = t}}}} <- linked, do: {named(t), nil}
+
+    Enum.reject(rows, fn row ->
+      thing = if row.source == :peer, do: thing(row), else: ticket(row.data.ticket)
+
+      Enum.any?(here ++ there, fn {named, decided_at} ->
+        same?(named, thing) and not flagged_since?(thing.marker, decided_at)
+      end)
+    end)
+  end
+
+  defp named(t) do
+    board = if is_binary(t["board"]), do: Path.basename(t["board"])
+    %{kind: :bw, id: t["id"], row_id: nil, board: board, link: t["link"], title: nil}
+  end
+
+  defp flagged_since?(_marker, nil), do: false
+
+  defp flagged_since?(marker, decided_at) do
+    at = Bw.marker_time(marker)
+    at != nil and DateTime.after?(at, decided_at)
   end
 
   @doc """
@@ -85,7 +119,7 @@ defmodule Ontic.Attention.Shared do
       kind: :bw,
       key: t.key,
       id: t.id,
-      row_id: Ontic.Attention.Bw.row_id(t.board, t.id),
+      row_id: Bw.row_id(t.board, t.id),
       board: Path.basename(t.board),
       link: t.link,
       title: t.title,
@@ -114,23 +148,10 @@ defmodule Ontic.Attention.Shared do
   # Whether ticket marker `a` names a later label than `b`. One without a time
   # is no reason to bring back what was settled.
   defp later?(a, b) do
-    with %DateTime{} = a <- time(a), %DateTime{} = b <- time(b) do
+    with %DateTime{} = a <- Bw.marker_time(a), %DateTime{} = b <- Bw.marker_time(b) do
       DateTime.after?(a, b)
     else
       _none -> false
-    end
-  end
-
-  # "2026-12-11T09:00:00Z 0a1b2c3d4e", or "created " and the time.
-  defp time(marker) do
-    marker
-    |> String.replace_prefix("created ", "")
-    |> String.split(" ", parts: 2)
-    |> hd()
-    |> DateTime.from_iso8601()
-    |> case do
-      {:ok, at, _offset} -> at
-      _none -> nil
     end
   end
 end

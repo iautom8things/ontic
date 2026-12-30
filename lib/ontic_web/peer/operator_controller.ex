@@ -149,7 +149,8 @@ defmodule OnticWeb.Peer.OperatorController do
   @payload_keys ~w(offers own_server soft_limit crosses_project command input cwd sender target owner_target sender_domain target_domain text
                    field to table body kind questions about summary description comment)
 
-  @decision_keys ~w(topic question options recommendation impact about project_slug)
+  @decision_keys ~w(topic question options recommendation impact about project_slug
+                    ticket)
   @routine_keys ~w(runs name reason prompt cron cadence delivery agent_id agent_name script folder
                    environment instruction time_limit_minutes retries retry_minutes)
 
@@ -1924,11 +1925,17 @@ defmodule OnticWeb.Peer.OperatorController do
       "tool" => hold.tool,
       "target" => hold.target,
       "class" => hold.class && to_string(hold.class),
-      "payload" => Map.take(hold.payload || %{}, payload_keys(hold.kind)),
+      "payload" => (hold.payload || %{}) |> Map.take(payload_keys(hold.kind)) |> named_board(),
       "inserted_at" => hold.inserted_at && DateTime.to_iso8601(hold.inserted_at)
     }
     |> then(&if hold.kind == :draft, do: Map.put(&1, "revision", hold.revision), else: &1)
   end
+
+  # The board of a decision's ticket by its folder's name, as a flagged ticket names it.
+  defp named_board(%{"ticket" => %{"board" => board}} = payload),
+    do: put_in(payload, ["ticket", "board"], Path.basename(board))
+
+  defp named_board(payload), do: payload
 
   defp payload_keys(:decision_ask), do: @decision_keys
   defp payload_keys(:routine_proposal), do: @routine_keys
