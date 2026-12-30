@@ -5,7 +5,8 @@ defmodule Ontic.Repos.GitMeta do
   alias Ontic.Ops.Disk
   alias Ontic.Paths
 
-  @config_limit 65_536
+  # Git adds a few lines to the config for each branch, so a busy repo's has hundreds of sections.
+  @config_limit 1_048_576
   @section ~r/^\[\s*([\w.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]\s*(?:[#;].*)?$/
   @setting ~r/^([\w-]+)(?:\s*=\s*(.*))?$/
   @value ~r/^(?:"((?:[^"\\]|\\.)*)"|([^#;]*))\s*(?:[#;].*)?$/

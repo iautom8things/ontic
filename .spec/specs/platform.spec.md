@@ -1320,7 +1320,7 @@ decisions:
     registered board also supports linked worktrees. It reads the worktree's
     HEAD and follows gitdir and commondir to the shared config and refs.
     Each directory component must be a directory without following symlinks. Git config is
-    bounded to 64 KiB and packed branch refs to 1 MiB. When discovery reads packed refs,
+    and packed branch refs are each bounded to 1 MiB. When discovery reads packed refs,
     every object ID, including a peeled tag, must have the same width of 40 or 64 hex digits.
     A malformed record anywhere in the file makes the read fail. Ontic reports
     malformed Git packed references and leaves branch presence unknown.

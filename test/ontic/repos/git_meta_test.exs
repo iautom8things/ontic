@@ -57,6 +57,20 @@ defmodule Ontic.Repos.GitMetaTest do
   end
 
   @tag spec: "ontic.platform.repo_catalog"
+  test "a config with a section for each of a thousand branches still names the repo", %{
+    root: root
+  } do
+    branches =
+      for n <- 1..1_000,
+          do: ~s([branch "fix/a-branch-#{n}"]\n\tremote = origin\n\tmerge = refs/heads/main\n)
+
+    config = [~s([remote "origin"]\n\turl = git@github.com:Northwind/Cedar.git\n) | branches]
+    assert IO.iodata_length(config) > 65_536
+
+    assert {:ok, %{repo_key: "northwind/cedar"}} = GitMeta.read(init(root, "busy", config))
+  end
+
+  @tag spec: "ontic.platform.repo_catalog"
   test "linked worktrees read shared config and refs but keep their own HEAD", %{root: root} do
     primary = init(root, "primary", ~s([remote "origin"]\nurl = git@github.com:Owner/Repo.git\n))
     git = Path.join(primary, ".git")
