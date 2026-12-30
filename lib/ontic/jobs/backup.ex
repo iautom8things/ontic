@@ -7,11 +7,16 @@ defmodule Ontic.Jobs.Backup do
   A successful run also prunes orphan project uploads and command run folders.
 
   A SQLite build writes a checked copy of its own database file there instead,
-  to nightly-<local date>.db (`Ontic.Repo.Snapshot`), and keeps the newest 14 of
+  to nightly-<local date>.db (`Ontic.Repo.Snapshot`), and keeps the newest 7 of
   those. It first renews the counts SQLite plans its queries by. It reads no Postgres option below and leaves the .dump files alone.
 
-  A failed dump deletes nothing and fails the job. The job never touches the
-  pre-<sha>.dump files bin/ontic-ship writes.
+  An update can leave a copy of a SQLite database as pre-<sha>.db or
+  pre-<sha>-<id>.db, to go back to when a migration fails. The job keeps the newest
+  5 of those and all that are younger than a day.
+
+  A failed dump deletes nothing and fails the job. The job never touches a link, a
+  folder or a file of any other name, such as before-first-facts.db and the
+  pre-<sha>.dump files.
 
   pg_dump connects as ontic_owner. Its password goes through a PGPASSFILE
   that lives only for the dump, never through argv or PGPASSWORD.
@@ -33,12 +38,16 @@ defmodule Ontic.Jobs.Backup do
 
   @extension if Application.compile_env(:ontic, :db, :postgres) == :sqlite, do: "db", else: "dump"
   @nightly ~r/\Anightly-\d{4}-\d{2}-\d{2}\.#{@extension}\z/
+  @keep if @extension == "db", do: 7, else: 14
+  @before_update ~r/\Apre-[0-9a-f]{7,40}(-[A-Za-z0-9]+)?\.db\z/
+  @keep_before_update 5
+  @day 86_400
   @dump_timeout to_timeout(minute: 20)
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) do
     with {:ok, path} <- take("nightly-#{date(args)}") do
-      rotate(Path.dirname(path), Keyword.get(Ontic.Env.get(__MODULE__, []), :keep, 14))
+      rotate(Path.dirname(path), Keyword.get(Ontic.Env.get(__MODULE__, []), :keep, @keep))
       Ontic.CommandRoutines.Runs.tidy()
       Uploads.prune_orphans()
     end
@@ -180,7 +189,29 @@ defmodule Ontic.Jobs.Backup do
   end
 
   defp rotate(dir, keep) do
-    old = dir |> File.ls!() |> Enum.filter(&nightly?/1) |> Enum.sort(:desc) |> Enum.drop(keep)
-    Enum.each(old, &File.rm!(Path.join(dir, &1)))
+    files =
+      for name <- File.ls!(dir),
+          {:ok, %{type: :regular} = stat} <- [File.lstat(Path.join(dir, name), time: :posix)],
+          do: {name, stat}
+
+    nightly =
+      files
+      |> Enum.filter(fn {name, _stat} -> nightly?(name) end)
+      |> Enum.sort_by(fn {name, _stat} -> name end, :desc)
+      |> Enum.drop(keep)
+
+    a_day_ago = System.os_time(:second) - @day
+
+    before_update =
+      files
+      |> Enum.filter(fn {name, _stat} -> name =~ @before_update end)
+      |> Enum.sort_by(fn {_name, stat} -> stat.mtime end, :desc)
+      |> Enum.drop(@keep_before_update)
+      |> Enum.filter(fn {_name, stat} -> stat.mtime < a_day_ago end)
+
+    for {name, stat} <- nightly ++ before_update do
+      File.rm!(Path.join(dir, name))
+      Logger.info("Deleted the old backup #{name}, #{stat.size} bytes")
+    end
   end
 end

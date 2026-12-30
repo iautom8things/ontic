@@ -169,7 +169,7 @@ defmodule Ontic.Ops.BackupJobTest do
 
   @tag skip: only(:sqlite)
   @tag spec: "ontic.platform.sqlite_snapshot"
-  test "a SQLite build saves its own file, keeps 14 of those and touches no other", %{
+  test "a SQLite build saves its own file, keeps 7 of those and touches no other", %{
     backups: backups
   } do
     for day <- 1..14 do
@@ -187,7 +187,7 @@ defmodule Ontic.Ops.BackupJobTest do
     assert :ok = perform_job(Backup, %{"date" => "2026-12-15"})
     names = File.ls!(backups)
     saved = Enum.filter(names, &String.ends_with?(&1, ".db"))
-    assert Enum.sort(saved) == for(day <- 2..15, do: "nightly-2026-12-#{pad(day)}.db")
+    assert Enum.sort(saved) == for(day <- 9..15, do: "nightly-2026-12-#{pad(day)}.db")
     assert Enum.sort(names -- saved) == Enum.sort(others)
     assert Ontic.Repo.Snapshot.check(Path.join(backups, "nightly-2026-12-15.db")) == :ok
 
@@ -197,6 +197,62 @@ defmodule Ontic.Ops.BackupJobTest do
     assert {:error, reason} = perform_job(Backup, %{"date" => "2026-12-16"})
     assert reason =~ "Could not copy"
     assert Enum.sort(File.ls!(backups) -- ["nightly-2026-12-16.db"]) == Enum.sort(before)
+  end
+
+  @tag skip: only(:sqlite)
+  @tag spec: "ontic.platform.sqlite_snapshot"
+  test "of the copies updates made, the newest 5 and the last day's stay, and nothing else goes",
+       %{backups: backups} do
+    Ontic.TestEnv.put(Backup, dir: backups)
+    sha = &String.pad_leading(Integer.to_string(&1, 16) |> String.downcase(), 7, "a")
+
+    put = fn name, hours ->
+      path = Path.join(backups, name)
+      File.write!(path, "old")
+      File.touch!(path, System.os_time(:second) - hours * 3600)
+      name
+    end
+
+    # The newest two are over a day old, so both rules are seen to count.
+    old = for n <- 1..8, do: put.("pre-#{sha.(n)}.db", 24 + n)
+    long = put.("pre-#{String.duplicate("b", 40)}-Deploy42.db", 100)
+
+    others =
+      for name <- [
+            "before-first-facts.db",
+            "first-#{sha.(1)}-sqlite.db",
+            "pre-#{sha.(1)}.dump",
+            "pre-#{sha.(1)}-drill.dump",
+            "pre-#{sha.(1)}.db-wal",
+            "pre-#{sha.(1)}.db.txt",
+            "pre-abc.db",
+            "pre-release.db",
+            "pre-#{sha.(1)}-a-b.db",
+            "my-pre-#{sha.(1)}.db"
+          ],
+          do: put.(name, 1000)
+
+    folder = "pre-#{sha.(200)}.db"
+    File.mkdir!(Path.join(backups, folder))
+    File.touch!(Path.join(backups, folder), 1_000_000)
+    link = "pre-#{sha.(201)}.db"
+    File.ln_s!(Path.join(backups, "before-first-facts.db"), Path.join(backups, link))
+    nightly_link = "nightly-2025-01-01.db"
+    File.ln_s!(Path.join(backups, "before-first-facts.db"), Path.join(backups, nightly_link))
+
+    before = File.ls!(backups)
+    File.mkdir!(Path.join(backups, "nightly-2026-12-14.db"))
+    assert {:error, _reason} = perform_job(Backup, %{"date" => "2026-12-14"})
+    assert Enum.sort(File.ls!(backups) -- ["nightly-2026-12-14.db"]) == Enum.sort(before)
+
+    assert :ok = perform_job(Backup, %{"date" => "2026-12-15"})
+    assert Enum.sort(before -- File.ls!(backups)) == Enum.sort([long | Enum.drop(old, 5)])
+    assert Enum.all?(others ++ [folder, link, nightly_link], &(&1 in File.ls!(backups)))
+
+    young = for n <- 20..27, do: put.("pre-#{sha.(n)}.db", 1)
+    assert :ok = perform_job(Backup, %{"date" => "2026-12-15"})
+    assert young -- File.ls!(backups) == []
+    assert Enum.take(old, 5) -- File.ls!(backups) == Enum.take(old, 5)
   end
 
   @tag spec: "ontic.deploy.req.nightly_backup"
