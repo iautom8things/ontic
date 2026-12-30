@@ -225,6 +225,27 @@ defmodule Ontic.Events.LinkedTest do
   end
 
   @tag spec: "ontic.events.linked"
+  test "the switch for outside text counts over the link, also for a wish that is known", ctx do
+    connect!()
+    subscription = active!(ctx.session)
+    assert [%{text: false}] = Repo.all(Wish)
+
+    :ok = Events.tell_outside_text(there().id, true)
+    says([event("out", text: "from a visitor")])
+    Events.read(here().id)
+    Events.read(there().id)
+    assert [%{text: true}] = Repo.all(Wish)
+    assert heard(subscription) == ["out"]
+
+    assert Repo.get_by!(Ontic.Events.Record, source_id: there().id, key: "out").text ==
+             "from a visitor"
+
+    :ok = Events.tell_outside_text(there().id, false)
+    Events.read(there().id)
+    assert [%{text: false}] = Repo.all(Wish)
+  end
+
+  @tag spec: "ontic.events.linked"
   test "a subscription that was paused or ended gets nothing that waited", ctx do
     connect!()
     subscription = active!(ctx.session)

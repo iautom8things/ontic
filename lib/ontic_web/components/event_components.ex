@@ -373,6 +373,12 @@ defmodule OnticWeb.Components.EventComponents do
             </span>
             <.domain_tag domain={@s.source.domain} />
           </dd>
+          <dt class="text-graphite">Outside text</dt>
+          <dd id="subscription-outside-text" class="text-ink">
+            {if @s.source.outside_text,
+              do: "The agent gets what authors from outside write, marked as data",
+              else: "The agent gets facts and the link alone when an author is from outside"}
+          </dd>
           <dt class="text-graphite">Since</dt>
           <dd class="text-ink">{Stamp.stamp(@s.inserted_at, @now)}</dd>
         </dl>
@@ -483,7 +489,7 @@ defmodule OnticWeb.Components.EventComponents do
       <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <span class="flex flex-wrap items-center gap-2">
           <span :if={@record.outside} class="rounded-sm bg-well px-1.5 text-caption text-ink-2">
-            From outside, sent without its text
+            From outside
           </span>
           <.link
             :if={match?("https://" <> _, @record.url || "")}

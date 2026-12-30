@@ -2,8 +2,8 @@ defmodule Ontic.Events.Wish do
   @moduledoc """
   What a place on another machine wants to hear of a source here (ontic.events.linked). This
   machine knows the `machine` and an id that says nothing, never the place. `filter` holds kinds
-  and resources alone. `text` says that the place looks for words, so an outside author's text
-  goes along. It is `starting` until a whole read has passed, as a subscription is.
+  and resources alone. `text` says that the place looks for words or tells its agents what
+  outside authors wrote, so such a text goes along. It is `starting` until a whole read has passed, as a subscription is.
   """
   use Ontic, :schema
 

@@ -5,7 +5,8 @@ defmodule Ontic.Events.Source do
   started from. The service wants no request before `wait_until`. Nothing is read while it is not
   `connected`, which only the owner sets. `machine` is the linked machine that has the login and
   reads it (`Ontic.Events.Linked`), "" for this one. Its `cursor` then names the events that
-  came last, and its `login` ends in that machine's name.
+  came last, and its `login` ends in that machine's name. With `outside_text` the agents here also
+  get what authors from outside wrote, which only the owner turns on.
   """
   use Ontic, :schema
 
@@ -23,6 +24,7 @@ defmodule Ontic.Events.Source do
     field :error, :string
     field :wait_until, :utc_datetime_usec
     field :connected, :boolean, default: false
+    field :outside_text, :boolean, default: false
     timestamps()
   end
 end

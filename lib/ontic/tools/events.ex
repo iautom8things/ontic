@@ -104,7 +104,8 @@ defmodule Ontic.Tools.Events do
          {:ok, target} <- Watches.target(ctx.session),
          limit = (integer(args, "limit") || 10) |> max(1) |> min(@most_recent),
          {:ok, matches} <- Events.recent(target, id, limit) do
-      {:ok, %{events: Enum.map(matches, &heard/1)}}
+      outside_text? = Events.outside_text?(id)
+      {:ok, %{events: Enum.map(matches, &heard(&1, outside_text?))}}
     end
   end
 
@@ -156,10 +157,10 @@ defmodule Ontic.Tools.Events do
   end
 
   # An outside author's text is left out here as it is in a wake.
-  defp heard(%{match: %{record: record, delivery: delivery}, turn: turn}) do
+  defp heard(%{match: %{record: record, delivery: delivery}, turn: turn}, outside_text?) do
     %{
       at: record.at,
-      event: Message.quoted_event(record),
+      event: Message.quoted_event(record, outside_text?),
       became: became(delivery, turn),
       read_in_session: turn && turn.session_id
     }

@@ -318,6 +318,47 @@ defmodule Ontic.Events do
     :ok
   end
 
+  @doc """
+  The sources whose agents may get text from outside authors: the connected logins of this
+  machine, and those of linked ones that a place here listens to.
+  """
+  @spec told_here() :: [Source.t()]
+  def told_here do
+    listens = from s in Subscription, where: s.status in ^@open, select: s.source_id
+
+    there =
+      Repo.all(
+        from s in Source,
+          where: s.machine != "" and s.id in subquery(listens),
+          order_by: [s.provider, s.workspace, s.login, s.domain]
+      )
+
+    connected() ++ there
+  end
+
+  @doc """
+  Lets the agents that listen to source `id` get what authors from outside wrote, or the facts and
+  the link alone. It counts from the next message on, also for what waits.
+  """
+  @spec tell_outside_text(String.t(), boolean()) :: :ok
+  def tell_outside_text(id, tell?) do
+    Repo.update_all(from(s in Source, where: s.id == ^id),
+      set: [outside_text: tell?, updated_at: DateTime.utc_now()]
+    )
+
+    changed(id)
+  end
+
+  @doc "Whether subscription `id` gets the text of authors from outside."
+  @spec outside_text?(String.t()) :: boolean()
+  def outside_text?(id) do
+    Repo.exists?(
+      from s in Subscription,
+        join: source in assoc(s, :source),
+        where: s.id == ^id and source.outside_text
+    )
+  end
+
   ## Subscribe
 
   @doc "Subscribes `session`'s own chat, thread or worker (`subscribe/3`)."
