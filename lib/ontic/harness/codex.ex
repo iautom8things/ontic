@@ -127,6 +127,7 @@ defmodule Ontic.Harness.Codex do
 
   require Logger
 
+  alias Ontic.Activity
   alias Ontic.Mcpd.Keys
   alias Ontic.Harness.Command
   alias Ontic.Harness.History.Codex, as: History
@@ -1107,6 +1108,20 @@ defmodule Ontic.Harness.Codex do
   defp notification("thread/settings/updated", %{"threadSettings" => %{"model" => model}}, state)
        when is_binary(model),
        do: {[], [], %{state | answers: model}}
+
+  # The plan tool runs inside Codex's code mode, so this is its only trace. One of a turn
+  # that is over changes nothing.
+  defp notification(
+         "turn/plan/updated",
+         %{"threadId" => thread, "turnId" => id} = params,
+         %{thread: thread, turn: %{id: id}} = state
+       )
+       when is_binary(id) do
+    case Activity.plan_steps(params) do
+      nil -> {[], [], state}
+      steps -> {[{:plan, %{steps: steps}}], [], state}
+    end
+  end
 
   # Codex hands one turn to another model.
   defp notification("model/rerouted", %{"turnId" => id, "toModel" => model}, state),

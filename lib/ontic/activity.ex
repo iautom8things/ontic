@@ -140,7 +140,9 @@ defmodule Ontic.Activity do
   @aggregators ~w(mcpd)
 
   # Code Mode's Poll only waits on a script that is still running.
-  @plumbing ~w(ToolSearch ListMcpResourcesTool ReadMcpResourceTool Skill look.tokens think Poll)
+  # Grok's todo_write sends some steps by id alone. Its plan comes as an event of its own.
+  @plumbing ~w(ToolSearch ListMcpResourcesTool ReadMcpResourceTool Skill look.tokens think Poll
+               todo_write)
 
   # Other harnesses' names for the tools Claude names.
   @fact_writes ~w(ontology.assert ontology.replace ontology.link_artifact)
@@ -161,7 +163,6 @@ defmodule Ontic.Activity do
     "read_url_content" => "WebFetch",
     "update_plan" => "TodoWrite",
     "update_steps" => "TodoWrite",
-    "manage_task" => "TodoWrite",
     "invoke_subagent" => "Task",
     "spawn_agent" => "Task"
   }
@@ -170,6 +171,11 @@ defmodule Ontic.Activity do
   @value_flags ~w(-n --namespace --context --kubeconfig -C -c --repo -R -f --file -o --output -l
                   --selector --label -p --profile --region -u --user -m --message -b --branch
                   --cluster --limit -L --seed --since --until --project -t --target)
+
+  @type plan_step :: %{
+          content: String.t(),
+          status: :pending | :in_progress | :done | :skipped | :failed
+        }
 
   @type call :: %{
           required(:family) => atom(),
@@ -418,12 +424,12 @@ defmodule Ontic.Activity do
   end
 
   defp describe({:builtin, "TodoWrite"}, input, _raw) do
-    steps = extract_plan_steps(input)
-    done = Enum.count(steps, &(&1.status == :done))
+    steps = plan_steps(input)
+    done = Enum.count(steps || [], &(&1.status == :done))
 
     base(:plan, :plan, "Updated the plan", "Updating the plan", "hero-queue-list-micro",
-      plan: if(steps != [], do: "#{done} of #{length(steps)} done"),
-      plan_steps: if(steps != [], do: steps),
+      plan: if(steps not in [nil, []], do: "#{done} of #{length(steps)} done"),
+      plan_steps: steps,
       clause: "updated the plan",
       many: "updated the plan"
     )
@@ -2681,122 +2687,40 @@ defmodule Ontic.Activity do
   defp plural(_n, word), do: word <> "s"
 
   @doc """
-  Extracts the latest structured plan/checklist from a chronological list of
-  session events, derived calls, or raw tool calls (`TodoWrite`, `update_plan`,
-  `update_steps`, `manage_task`).
-
-  Returns `[%{content: String.t(), status: :done | :in_progress | :pending}]`,
-  or `[]` when no plan checklist is present.
+  The steps of a whole plan list a program sent, however its wire names them: a
+  tool call's input or the params of a plan notification. An empty list is an
+  empty plan, and nil means there is no list to read, so the last one stands.
   """
-  @spec latest_plan(term()) :: [%{content: String.t(), status: :done | :in_progress | :pending}]
-  def latest_plan(events_or_calls) when is_list(events_or_calls) do
-    events_or_calls
-    |> Enum.reduce([], fn item, acc ->
-      case plan_from_item(item) do
-        [_ | _] = steps -> steps
-        _ -> acc
-      end
-    end)
-  end
+  @spec plan_steps(term()) :: [plan_step()] | nil
+  def plan_steps(%{} = params) do
+    case Enum.find_value(~w(todos plan steps entries), &params[&1]) do
+      [] ->
+        []
 
-  def latest_plan(_), do: []
+      [_ | _] = items ->
+        steps = for %{} = item <- items, step = plan_step(item), do: step
+        if steps != [], do: steps
 
-  @plan_tools ~w(TodoWrite update_plan update_steps manage_task)
-
-  defp plan_from_item(%{event: {:tool_started, info}}), do: plan_from_info(info)
-  defp plan_from_item({:tool_started, info}), do: plan_from_info(info)
-  defp plan_from_item(%{call: %{} = call}), do: plan_from_call(call)
-  defp plan_from_item(%{plan_steps: [_ | _] = steps}), do: normalize_steps(steps)
-
-  defp plan_from_item(%{name: name, input: input}) when name in @plan_tools and is_map(input),
-    do: extract_plan_steps(input)
-
-  defp plan_from_item(%{"name" => name, "input" => input})
-       when name in @plan_tools and is_map(input),
-       do: extract_plan_steps(input)
-
-  defp plan_from_item(%{tool: tool, input: input}) when tool in @plan_tools and is_map(input),
-    do: extract_plan_steps(input)
-
-  defp plan_from_item(%{"todos" => _} = input), do: extract_plan_steps(input)
-  defp plan_from_item(%{"plan" => _} = input), do: extract_plan_steps(input)
-  defp plan_from_item(%{"steps" => _} = input), do: extract_plan_steps(input)
-  defp plan_from_item(%{todos: _} = input), do: extract_plan_steps(input)
-  defp plan_from_item(%{plan: _} = input), do: extract_plan_steps(input)
-  defp plan_from_item(%{steps: _} = input), do: extract_plan_steps(input)
-  defp plan_from_item(_), do: []
-
-  defp plan_from_info(%{call: %{} = call}), do: plan_from_call(call)
-
-  defp plan_from_info(%{name: name, input: input}) when name in @plan_tools and is_map(input),
-    do: extract_plan_steps(input)
-
-  defp plan_from_info(_), do: []
-
-  defp plan_from_call(%{plan_steps: [_ | _] = steps}), do: normalize_steps(steps)
-  defp plan_from_call(_), do: []
-
-  defp extract_plan_steps(input) when is_map(input) do
-    raw =
-      input["todos"] || input[:todos] ||
-        input["plan"] || input[:plan] ||
-        input["steps"] || input[:steps]
-
-    normalize_steps(List.wrap(raw))
-  end
-
-  defp extract_plan_steps(_), do: []
-
-  defp normalize_steps(items) when is_list(items) do
-    for item <- items, step = normalize_step(item), step != nil, do: step
-  end
-
-  defp normalize_step(%{} = item) do
-    raw_content =
-      item["content"] || item[:content] ||
-        item["title"] || item[:title] ||
-        item["step"] || item[:step] ||
-        item["text"] || item[:text] ||
-        item["subject"] || item[:subject]
-
-    case text(raw_content) do
-      nil ->
+      _none ->
         nil
-
-      content ->
-        raw_status = item["status"] || item[:status]
-        %{content: one_line(content), status: normalize_step_status(raw_status)}
     end
   end
 
-  defp normalize_step(content) when is_binary(content) do
-    case text(content) do
-      nil -> nil
-      trimmed -> %{content: one_line(trimmed), status: :pending}
-    end
+  def plan_steps(_params), do: nil
+
+  defp plan_step(item) do
+    if content = Enum.find_value(~w(content title step), &text(item[&1])),
+      do: %{content: one_line(content), status: step_status(item["status"])}
   end
 
-  defp normalize_step(_), do: nil
+  defp step_status(status) when status in ~w(completed complete done finished), do: :done
 
-  defp normalize_step_status(status) when status in [:done, :completed, :skipped], do: :done
-
-  defp normalize_step_status(status) when status in [:in_progress, :running, :active],
+  defp step_status(status) when status in ~w(in_progress inProgress running active),
     do: :in_progress
 
-  defp normalize_step_status(status) when is_binary(status) do
-    case String.downcase(String.trim(status)) do
-      s when s in ["done", "completed", "complete", "finished", "skipped"] ->
-        :done
-
-      s when s in ["in_progress", "in-progress", "in progress", "running", "active"] ->
-        :in_progress
-
-      _ ->
-        :pending
-    end
-  end
-
-  defp normalize_step_status(_), do: :pending
+  defp step_status(status) when status in ~w(skipped cancelled), do: :skipped
+  defp step_status("failed"), do: :failed
+  defp step_status(_unknown), do: :pending
 
   # Drops nil values and any text that would show JSON, and cuts long
   # words, so an event that carries them stays small.

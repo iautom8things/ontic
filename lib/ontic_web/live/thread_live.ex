@@ -12084,12 +12084,12 @@ defmodule OnticWeb.ThreadLive do
       |> derive([:attention, :live_action], &%{home_attention: home_attention(&1)})
       # The state changes with each piece of a reply, and what the page says of it seldom does.
       |> derive(
-        [:state, :progress],
-        &%{turn_plan: ThreadGuard.latest_plan(&1.state, &1.progress)}
-      )
-      |> derive(
         [:state],
-        &%{turn_now: Entries.live(&1.state), working_agents: Entries.live_work(&1.state)}
+        &%{
+          turn_now: Entries.live(&1.state),
+          turn_plan: &1.state.plan,
+          working_agents: Entries.live_work(&1.state)
+        }
       )
       |> derive(
         [:evidence, :runs, :progress, :state],
