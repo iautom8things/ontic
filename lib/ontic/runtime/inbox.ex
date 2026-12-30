@@ -954,6 +954,12 @@ defmodule Ontic.Runtime.Inbox do
     |> break_inserted_at_ties()
   end
 
+  @doc "Whether one of `session_ids` has a row it has not sent yet."
+  @spec waiting?([String.t()]) :: boolean()
+  def waiting?(session_ids) do
+    Repo.exists?(from r in Row, where: r.session_id in ^session_ids and is_nil(r.delivered_at))
+  end
+
   @doc false
   # The query supplies insert order. UUID v7 breaks ties within a timestamp.
   def break_inserted_at_ties(rows) do

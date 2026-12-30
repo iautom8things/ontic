@@ -987,7 +987,11 @@ defmodule OnticWeb.Peer.ReadController do
     keys = Ontic.Bw.TicketKey.peer_keys(ids)
     ended = for %{session: %{id: id}, state: s} <- views, to_string(s) in @finished, do: id
     crashes = Workers.crashes(ended)
-    Enum.map(views, &(&1 |> worker_json(keys, crashes) |> unnamed(&1.session || &1.worker, one)))
+    working = Workers.still_working(for %{state: :idle, worker: worker} <- views, do: worker)
+
+    for view <- views do
+      view |> worker_json(keys, crashes, working) |> unnamed(view.session || view.worker, one)
+    end
   end
 
   # Who started a worker from a linked machine, so a third machine can put its row under that
@@ -1013,7 +1017,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp starter_visible?(_by, key_focus), do: key_focus == :all
 
-  defp worker_json(view, keys, crashes) do
+  defp worker_json(view, keys, crashes, working) do
     worker = view.worker
     session_id = view.session && view.session.id
 
@@ -1024,7 +1028,7 @@ defmodule OnticWeb.Peer.ReadController do
       "ticket_id" => worker.ticket_id || view.id,
       "board_key" => keys[worker.ticket_key_id],
       "title" => worker.title,
-      "state" => worker_state(view),
+      "state" => worker_state(view, working),
       "stage" => worker.stage && to_string(worker.stage),
       "last_action" => last_action(view.last),
       "project" => view.project && view.project.slug,
@@ -1069,10 +1073,10 @@ defmodule OnticWeb.Peer.ReadController do
   defp broke(_view), do: %{}
 
   # The reader takes idle as the end, so a worker that waits for what it started runs.
-  defp worker_state(%{state: :idle, worker: worker}),
-    do: if(Workers.still_working?(worker), do: "running", else: "idle")
+  defp worker_state(%{state: :idle, worker: %{ticket_ref: ref}}, working),
+    do: if(ref in working, do: "running", else: "idle")
 
-  defp worker_state(view), do: to_string(view.state)
+  defp worker_state(view, _working), do: to_string(view.state)
 
   defp last_action({verb, object}), do: String.trim("#{verb} #{object}")
   defp last_action(_none), do: nil
@@ -1102,7 +1106,9 @@ defmodule OnticWeb.Peer.ReadController do
           true
         end
       end)
-      |> Enum.filter(&(one in [nil, one && Scope.watch_domain(&1)]))
+
+    domains = if one, do: Scope.watch_domains(watches)
+    watches = if one, do: Enum.filter(watches, &(domains[&1.id] == one)), else: watches
 
     if watches == [] do
       []

@@ -841,4 +841,104 @@ defmodule OnticWeb.Peer.ScopeTest do
       assert call(:get, "/peer/v1/snapshot").status in [401, 503]
     end
   end
+
+  @tag spec: ["ontic.access.req.shared_project", "ontic.access.req.peer_read_api"]
+  test "many watches and workers read at once are what each one is by itself", w do
+    %{work: work, personal: personal} = w
+
+    {:ok, _opened} =
+      Projects.update_autonomy(:owner, personal.project, %{"linked_messages" => true})
+
+    {:ok, alone} = Threads.create_standalone(%{title: "Of no project"})
+    chief = Agents.get("chief-of-staff")
+    gone = Ecto.UUID.generate()
+
+    woken =
+      for world <- [work, personal],
+          target <- [
+            thread: world.thread.id,
+            worker: world.worker.ticket_ref,
+            agent: world.agent.id,
+            thread: world.helper.id
+          ],
+          do: target
+
+    # A repository of one domain can wake something of the other.
+    for {kind, ref} <-
+          woken ++ [thread: alone.id, agent: chief.id, thread: gone, worker: "gone-1"],
+        domain <- [:work, :personal] do
+      Repo.insert!(%Watch{
+        repo_slug: "owner/" <> to_string(domain),
+        pr_number: System.unique_integer([:positive]),
+        domain: domain,
+        target_kind: kind,
+        target_ref: ref,
+        status: :active,
+        wake_on: Watch.default_wake_on(),
+        expires_at: DateTime.add(DateTime.utc_now(), 3600, :second)
+      })
+    end
+
+    # Of these idle workers the first has a message to answer.
+    idle =
+      for world <- [work, personal], n <- 1..3 do
+        ref = "#{world.project.slug}-idle-#{n}"
+
+        session =
+          session!(world.agent, %{
+            kind: :worker,
+            ticket_ref: ref,
+            project_id: world.project.id,
+            status: :idle
+          })
+
+        insert!(%Worker{
+          ticket_ref: ref,
+          ticket_id: ref,
+          project_id: world.project.id,
+          domain: world.project.domain,
+          repo: "/tmp/" <> ref,
+          queued_at: DateTime.utc_now(),
+          status: :started,
+          session_id: session.id
+        })
+      end
+
+    Repo.insert!(%Ontic.Runtime.Inbox.Row{
+      session_id: hd(idle).session_id,
+      message_id: "m-1",
+      text: "One more thing",
+      by: :owner
+    })
+
+    watches = Ontic.PrWatcher.list()
+    each = Map.new(watches, &{&1.id, Scope.watch_domain(&1)})
+    assert Scope.watch_domains(watches) == each
+    assert each |> Map.values() |> Enum.uniq() |> Enum.sort() == [nil, :personal, :work]
+
+    runs = for worker <- idle, Ontic.Workers.still_working?(worker), do: worker.ticket_ref
+    assert runs == [hd(idle).ticket_ref]
+    assert Ontic.Workers.still_working(idle) == MapSet.new(runs)
+
+    for {key, one} <- [work: :work, personal: :personal, all: nil] do
+      snapshot = OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, key, true)
+      sent = for watch <- snapshot["pr_watches"], do: watch["id"]
+
+      # Over a link for one domain the repository has to be of that domain as well.
+      listed =
+        for %{id: id, domain: own} <- watches,
+            one == nil or (each[id] == one and own == one),
+            do: id
+
+      assert Enum.sort(sent) == Enum.sort(listed)
+      refs = for worker <- idle, do: worker.ticket_ref
+
+      for %{"ref" => ref, "state" => state} <- snapshot["workers"], ref in refs do
+        assert state == if(ref in runs, do: "running", else: "idle")
+      end
+
+      # The opened project shows over the link for work alone.
+      assert Enum.any?(snapshot["agents"], &(&1["shared"] == true)) == (key == :work)
+    end
+  end
 end

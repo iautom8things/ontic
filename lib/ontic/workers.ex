@@ -2338,6 +2338,30 @@ defmodule Ontic.Workers do
   def still_working?(ref) when is_binary(ref), do: ref |> get() |> still_working?()
   def still_working?(_worker), do: false
 
+  @doc """
+  The tickets of those of `workers` that are `still_working?/1`. It asks for all of them at
+  once and halves the list only where something is open, so idle workers cost one look.
+  """
+  @spec still_working([Worker.t()]) :: MapSet.t(String.t())
+  def still_working(workers) do
+    workers |> Enum.filter(&is_binary(&1.session_id)) |> working() |> MapSet.new(& &1.ticket_ref)
+  end
+
+  defp working([]), do: []
+  defp working([worker]), do: if(still_working?(worker), do: [worker], else: [])
+
+  defp working(workers) do
+    ids = Enum.map(workers, & &1.session_id)
+    line = Enum.uniq(ids ++ Enum.flat_map(workers, & &1.session_ids))
+
+    if Inbox.waiting?(ids) or Ontic.Helpers.Open.list(line) != [] do
+      {left, right} = Enum.split(workers, div(length(workers), 2))
+      working(left) ++ working(right)
+    else
+      []
+    end
+  end
+
   defp still_open(worker, id), do: Ontic.Helpers.Open.list(Enum.uniq([id | worker.session_ids]))
 
   # Drop stale idle notices when the worker has already stopped, been replaced,
