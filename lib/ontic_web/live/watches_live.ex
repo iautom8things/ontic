@@ -2,8 +2,9 @@ defmodule OnticWeb.WatchesLive do
   @moduledoc """
   /watches (ontic.web.shell.req.watches_page): what agents subscribed to in other services
   (`Ontic.Events`), under the domain focus. It is a tab beside Schedules
-  (`OnticWeb.SchedulesLive`), and until the first subscription nothing leads here. A strip shows the logins that Ontic reads, then
-  each subscription has a row, and a drawer shows what it heard and the turn that read it.
+  (`OnticWeb.SchedulesLive`), and until a service can be connected nothing leads here. A strip
+  shows the logins that Ontic reads, then each subscription has a row, and a drawer shows what
+  it heard and the turn that read it.
 
   The first paint runs no query. The connected mount reads the page in one task, and again when
   `Ontic.Events` says that something changed or half a minute went by, since a read that found
@@ -292,9 +293,9 @@ defmodule OnticWeb.WatchesLive do
           </:bar>
         </.page_head>
         <.watches_tabs
-          :if={Events.used?()}
+          :if={Events.shown?()}
           tab={:subscriptions}
-          count={@page.ok? && @page.result.count}
+          count={Events.used?() && @page.ok? && @page.result.count}
         />
         <.async_result :let={page} assign={@page}>
           <:loading>
@@ -310,16 +311,7 @@ defmodule OnticWeb.WatchesLive do
               </:retry>
             </.failure>
           </:failed>
-          <.empty_state :if={page.rows == []} id="watches-empty" icon="hero-signal">
-            {if Events.offered?(),
-              do:
-                "No agent waits for an event yet. Ask one to subscribe, such as to new messages in a channel.",
-              else:
-                "Ontic is not connected to another service yet, so there is nothing to subscribe to."}
-            <:action>
-              <.button intent={:secondary} size="sm" navigate="/schedules">Open schedules</.button>
-            </:action>
-          </.empty_state>
+          <.nothing :if={page.rows == []} />
           <div :if={page.rows != []}>
             <.source_strip
               :if={page.sources != []}
@@ -388,6 +380,45 @@ defmodule OnticWeb.WatchesLive do
         </.toast>
       </:toast>
     </Layouts.app>
+    """
+  end
+
+  # What to do next: connect a service, then ask an agent.
+  defp nothing(assigns) do
+    assigns = assign(assigns, offered?: Events.offered?(), used?: Events.used?())
+
+    ~H"""
+    <.empty_state id="watches-empty" icon="hero-signal">
+      {cond do
+        @offered? and not @used? ->
+          "Connect a service, and what happens there can wake an agent."
+
+        @offered? ->
+          "No agent waits for an event yet. Ask one to subscribe, such as to new messages in a channel."
+
+        true ->
+          "Ontic is not connected to another service yet, so there is nothing to subscribe to."
+      end}
+      <:action>
+        <.button
+          :if={@offered? and not @used?}
+          id="watches-connect"
+          intent={:primary}
+          size="sm"
+          navigate={~p"/settings#services-h"}
+        >
+          Connect a service
+        </.button>
+        <.button
+          :if={@used? or not @offered?}
+          intent={:secondary}
+          size="sm"
+          navigate="/schedules"
+        >
+          Open schedules
+        </.button>
+      </:action>
+    </.empty_state>
     """
   end
 

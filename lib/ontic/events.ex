@@ -48,6 +48,10 @@ defmodule Ontic.Events do
   @spec used?() :: boolean()
   def used?, do: :persistent_term.get(used_key(), false)
 
+  @doc "Whether the pages show subscriptions: a service can be connected, or one was."
+  @spec shown?() :: boolean()
+  def shown?, do: offered?() or used?()
+
   @doc "Reads what `used?/0` answers."
   @spec warm() :: :ok
   def warm, do: if(Repo.exists?(Source), do: used!(), else: :ok)
@@ -156,6 +160,40 @@ defmodule Ontic.Events do
     |> Enum.map(fn {match, session_id, seq} ->
       %{match: match, turn: session_id && %{session_id: session_id, seq: seq}}
     end)
+  end
+
+  @doc """
+  Every service of this Ontic by name, with the logins it has on this machine. One that cannot
+  be read now has an `error` for a person. An adapter may ask another program, so this can take
+  seconds.
+  """
+  @spec services() :: [
+          %{
+            provider: String.t(),
+            logins: [
+              %{
+                workspace: String.t() | nil,
+                login: String.t(),
+                domain: :work | :personal,
+                error: String.t() | nil
+              }
+            ]
+          }
+        ]
+  def services do
+    for {name, provider} <- Enum.sort(providers()) do
+      logins =
+        for domain <- [:work, :personal], account <- provider.accounts(domain) do
+          %{
+            workspace: account.workspace,
+            login: account.login,
+            domain: domain,
+            error: account[:error]
+          }
+        end
+
+      %{provider: name, logins: logins}
+    end
   end
 
   ## Subscribe
