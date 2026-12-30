@@ -116,7 +116,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.CommandRoutines.Run
   alias Ontic.Evals.Sweeps
   alias Ontic.Fleet.{Remote, Store}
-  alias Ontic.Holds.{About, Hold}
+  alias Ontic.Holds.{About, Draft, Hold}
   alias Ontic.Jobs.WatchReaper
   alias Ontic.Mcpd.{Cards, Poller}
   alias Ontic.Projects.{Lead, LeadPin, Project, Setup}
@@ -147,7 +147,7 @@ defmodule OnticWeb.Peer.OperatorController do
   # offers, a held command and where it runs, a cross-domain message, a
   # field change, a question's prompts, and a draft's text.
   @payload_keys ~w(offers own_server soft_limit crosses_project command input cwd sender target owner_target sender_domain target_domain text
-                   field to table body kind questions about)
+                   field to table body kind questions about summary description comment)
 
   @decision_keys ~w(topic question options recommendation impact about project_slug)
   @routine_keys ~w(runs name reason prompt cron cadence delivery agent_id agent_name script folder
@@ -1668,6 +1668,8 @@ defmodule OnticWeb.Peer.OperatorController do
         "facts" => Enum.map(view.facts, &fact_json/1),
         "approve" => view.approve,
         "if_approve" => view.if_approve,
+        # Whether its text can change from there too (ontic.attention.linked_draft_edit).
+        "edits" => Draft.edits?(hold),
         "if_deny" => view.if_deny,
         "notices" => view.notices,
         "line" => view.line
@@ -1835,6 +1837,10 @@ defmodule OnticWeb.Peer.OperatorController do
       %{"hold" => %{"payload" => %{"own_server" => _}}} = detail ->
         update_in(detail, ["hold", "payload"], &Map.delete(&1, "own_server"))
 
+      # Its text changes on this machine alone.
+      %{"signoff" => %{"edits" => true}} = detail ->
+        put_in(detail, ["signoff", "edits"], false)
+
       %{"hold" => %{"payload" => %{"about" => [_ | _]}}} = detail ->
         update_in(detail, ["hold", "payload", "about"], &About.names/1)
 
@@ -1910,7 +1916,8 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp compact(map), do: Map.reject(map, fn {_key, value} -> value in [nil, false] end)
 
-  defp hold_json(hold) do
+  @doc false
+  def hold_json(hold) do
     %{
       "ref" => hold.ref,
       "kind" => to_string(hold.kind),

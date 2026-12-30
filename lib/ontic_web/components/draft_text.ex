@@ -5,7 +5,9 @@ defmodule OnticWeb.Components.DraftText do
 
   It takes its own taps, so the card works the same in a thread, on Home, in the dialog and in
   the workbench. A save goes to `Ontic.Holds.Draft.revise/5` off the page's process, since mcpd
-  has to give back the draft's card first. Nothing is sent by it.
+  has to give back the draft's card first. Nothing is sent by it. The draft of a linked machine
+  is changed on that machine, and its old versions are read from there once the card is drawn
+  (ontic.attention.linked_draft_edit).
 
   While they write, the card's buttons and its note give way (app.css, `o-draft-editing`). The
   text they typed lives in the browser until it is saved or they cancel, one copy for each
@@ -16,7 +18,8 @@ defmodule OnticWeb.Components.DraftText do
   import OnticWeb.Components.Controls, only: [disclosure_button: 1]
 
   alias Ontic.{Attention, Repo}
-  alias Ontic.Holds.{Draft, Hold, Sender}
+  alias Ontic.Fleet.Remote
+  alias Ontic.Holds.{Draft, Hold}
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.Home
 
@@ -28,46 +31,64 @@ defmodule OnticWeb.Components.DraftText do
   }
   @order ~w(summary description body comment)
 
-  @doc "Whether the card draws this in place of the plain text: there is a button or a version."
-  @spec shows?(Hold.t()) :: boolean()
-  def shows?(%Hold{} = hold), do: hold.revision > 0 or edits?(hold)
+  @doc """
+  Whether the card draws this in place of the plain text: there is a button or a version.
+  `edits?` is what a linked machine says of its draft, nil for one of this machine.
+  """
+  @spec shows?(Hold.t(), boolean() | nil) :: boolean()
+  def shows?(%Hold{} = hold, edits?), do: hold.revision > 0 or edits?(hold, edits?)
 
-  defp edits?(hold), do: Draft.texts(hold) != %{} and Sender.takes_back?(hold)
+  defp edits?(hold, nil), do: Draft.edits?(hold)
+  defp edits?(hold, there?), do: there? and Draft.texts(hold) != %{}
 
   @impl Phoenix.LiveComponent
   def mount(socket),
     do: {:ok, assign(socket, editing: nil, busy: nil, problem: nil, versions: [], hold: nil)}
 
+  # `there` names a linked machine and its row, and `edits` is what `shows?/2` takes.
   @impl Phoenix.LiveComponent
   def update(%{hold: hold} = assigns, socket) do
     # A page can draw an older copy of the hold for a moment after a save.
     hold = if newer?(socket.assigns.hold, hold), do: socket.assigns.hold, else: hold
-    {:ok, socket |> assign(id: assigns.id, card: assigns.card) |> put_hold(hold)}
+    socket = assign(socket, Map.take(assigns, [:id, :card, :there, :edits]))
+    {:ok, put_hold(socket, hold)}
   end
 
-  defp newer?(%Hold{id: id, revision: had}, %Hold{id: id, revision: now}), do: had > now
+  defp newer?(%Hold{ref: ref, revision: had}, %Hold{ref: ref, revision: now}), do: had > now
   defp newer?(_none, _hold), do: false
 
-  defp put_hold(socket, hold) do
-    versions =
-      cond do
-        hold.revision == 0 ->
-          []
+  defp put_hold(%{assigns: %{hold: had, there: there}} = socket, hold) do
+    cond do
+      hold.revision == 0 ->
+        put_hold(socket, hold, [])
 
-        socket.assigns.hold && socket.assigns.hold.revision == hold.revision ->
-          socket.assigns.versions
+      had && had.revision == hold.revision ->
+        put_hold(socket, hold, socket.assigns.versions)
 
-        true ->
-          Draft.versions(hold)
-      end
+      there == nil ->
+        put_hold(socket, hold, Draft.versions(hold))
 
+      true ->
+        socket |> put_hold(hold, []) |> start_async(:versions, fn -> latest(there, hold) end)
+    end
+  end
+
+  defp put_hold(socket, hold, versions) do
     assign(socket,
       hold: hold,
       versions: versions,
-      edits?: edits?(hold),
+      edits?: edits?(hold, socket.assigns.edits),
       undo: Draft.before(versions)
     )
   end
+
+  # The draft as it is now, with its versions.
+  defp latest(nil, %Hold{id: id}) do
+    hold = Hold |> Repo.get!(id) |> Hold.current()
+    {:ok, {hold, Draft.versions(hold)}}
+  end
+
+  defp latest({instance, row}, _hold), do: Remote.draft_versions(instance, row)
 
   @impl Phoenix.LiveComponent
   def handle_event("edit", _params, socket),
@@ -89,13 +110,22 @@ defmodule OnticWeb.Components.DraftText do
   def handle_event(_late, _params, socket), do: {:noreply, socket}
 
   defp revise(socket, what, base, texts) do
-    %{hold: %{ref: ref}} = socket.assigns
+    %{hold: hold, there: there} = socket.assigns
     actor = Shell.actor()
 
     socket
     |> assign(busy: what, problem: nil)
-    |> start_async(:revise, fn -> Draft.revise(ref, actor, base, texts) end)
+    |> start_async(:revise, fn ->
+      with {:error, :changed} <- change(there, hold.ref, actor, base, texts),
+           {:ok, latest} <- latest(there, hold),
+           do: {:changed, latest}
+    end)
   end
+
+  defp change(nil, ref, actor, base, texts), do: Draft.revise(ref, actor, base, texts)
+
+  defp change({instance, row}, _ref, _actor, base, texts),
+    do: Remote.revise_draft(instance, row, base, texts)
 
   @impl Phoenix.LiveComponent
   def handle_async(:revise, {:ok, {:ok, hold}}, socket) do
@@ -110,21 +140,32 @@ defmodule OnticWeb.Components.DraftText do
 
   # Another change came first. Their text stays in the field, and a second Save replaces that
   # change, which the card shows by then.
-  def handle_async(:revise, {:ok, {:error, :changed}}, socket) do
-    hold = Repo.get!(Hold, socket.assigns.hold.id) |> Hold.current()
-
+  def handle_async(:revise, {:ok, {:changed, {hold, versions}}}, socket) do
     {:noreply,
      socket
      |> assign(busy: nil, editing: socket.assigns.editing && hold.revision)
      |> assign(problem: "The draft changed meanwhile. Read it above before you go on.")
-     |> put_hold(hold)}
+     |> put_hold(hold, versions)}
   end
 
   def handle_async(:revise, {:ok, {:error, reason}}, socket),
-    do: {:noreply, assign(socket, busy: nil, problem: Home.message(reason))}
+    do: {:noreply, assign(socket, busy: nil, problem: why(reason, socket.assigns.there))}
 
   def handle_async(:revise, {:exit, _reason}, socket),
     do: {:noreply, assign(socket, busy: nil, problem: "That did not finish. Try again.")}
+
+  # Without them the card says which version it shows, and no more.
+  def handle_async(:versions, {:ok, {:ok, {hold, versions}}}, socket),
+    do: {:noreply, put_hold(socket, hold, versions)}
+
+  def handle_async(:versions, _failed, socket), do: {:noreply, socket}
+
+  defp why(reason, nil), do: Home.message(reason)
+
+  defp why(reason, _there) when reason in [:gone, :not_found],
+    do: "This draft no longer waits there. Your edit was not saved."
+
+  defp why(reason, {instance, _row}), do: Home.remote_refusal(reason, "revise", instance)
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
@@ -144,8 +185,8 @@ defmodule OnticWeb.Components.DraftText do
         phx-no-format
       >{@hold.payload["body"]}</p>
       <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <p :if={@last} id={@id <> "-version"} class="text-meta text-graphite">
-          Version {@last.n + 1} of {length(@versions)}, {by(@last)}
+        <p :if={@hold.revision > 0} id={@id <> "-version"} class="text-meta text-graphite">
+          Version {@hold.revision + 1} of {@hold.revision + 1}{@last && ", " <> by(@last)}
         </p>
         <.disclosure_button
           :if={@changes != []}
@@ -204,7 +245,7 @@ defmodule OnticWeb.Components.DraftText do
         phx-submit="save"
         phx-target={@myself}
         data-card={@id}
-        data-draft={"ontic:draft:edit:#{@hold.id}:#{@editing}"}
+        data-draft={"ontic:draft:edit:#{draft_key(@there, @hold)}:#{@editing}"}
         class="grid min-w-0 gap-2"
       >
         <div id={@id <> "-fields"} phx-update="ignore" class="grid min-w-0 gap-2">
@@ -274,6 +315,9 @@ defmodule OnticWeb.Components.DraftText do
     </div>
     """
   end
+
+  defp draft_key(nil, hold), do: hold.id
+  defp draft_key({instance, row}, _hold), do: "#{instance}:#{row}"
 
   attr :kind, :atom, required: true
   attr :text, :string, required: true

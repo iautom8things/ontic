@@ -486,6 +486,10 @@ defmodule Ontic.Holds.Draft do
     do:
       for({field, _} <- @editable[payload["kind"]] || [], into: %{}, do: {field, payload[field]})
 
+  @doc "Whether the owner can change this draft's text now, on this machine."
+  @spec edits?(Hold.t()) :: boolean()
+  def edits?(hold), do: texts(hold) != %{} and Sender.takes_back?(hold)
+
   @doc """
   Replaces text of a draft that waits (ontic.outbox.draft_revised). `base` is the revision the
   owner read, and `changes` maps field names from `texts/1` to their new text. A nil takes the
