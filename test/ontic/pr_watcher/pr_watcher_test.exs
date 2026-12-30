@@ -119,6 +119,7 @@ defmodule Ontic.PrWatcherTest do
              "checks_failed",
              "checks_passed",
              "changes_requested",
+             "approved",
              "merge_conflict"
            ]
 
@@ -342,10 +343,13 @@ defmodule Ontic.PrWatcherTest do
     assert wakes.(watch, snap.(:failure, nil, :conflicting, "a")) ==
              ["checks_failed", "merge_conflict"]
 
-    assert wakes.(watch, snap.(:success, :approved, :mergeable, "a")) == ["checks_passed"]
+    assert wakes.(
+             %{watch | wake_on: ["checks_passed"]},
+             snap.(:success, :approved, :mergeable, "a")
+           ) == ["checks_passed"]
 
     assert wakes.(
-             %{watch | wake_on: Watch.wakes()},
+             watch,
              snap.(:success, :approved, :mergeable, "a")
            ) ==
              ["checks_passed", "approved"]

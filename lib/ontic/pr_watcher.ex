@@ -17,8 +17,8 @@ defmodule Ontic.PrWatcher do
     * `Ontic.Jobs.PrWatchPoll` polls each account's active watches with one
       deduplicated GraphQL request per tick (`Ontic.PrWatcher.Poller`). A
       watch wakes its target only on news (`Ontic.PrWatcher.News`) its
-      `wake_on` names (failing checks, passing checks, changes requested, a merge
-      conflict by default), through `Ontic.Watches.Deliver.to_session/4` with a message
+      `wake_on` names (failing checks, passing checks, changes requested, an
+      approval, a merge conflict by default), through `Ontic.Watches.Deliver.to_session/4` with a message
       id from the transition's hash, so a retried poll starts no second turn.
     * A merged PR moves its worker's track to Merged when its repo matches
       the worker's own repo, and ends the watch, waking nobody. A closed PR

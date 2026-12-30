@@ -73,7 +73,7 @@ defmodule Ontic.Agents.HouseLines do
 
   @watches "To check back on something later, call `watches_create`: a timer runs once, an interval repeats, and each run wakes you even after your session went idle. Never wait in a shell loop."
 
-  @pr "Ontic watches a PR you open with `gh pr create`, and `pr_watch` adds one, and wakes you when its checks fail, a reviewer requests changes or it conflicts with its base. Never poll a PR's checks or reviews with gh in a loop or a watch; `pr_status` reads what Ontic last saw."
+  @pr "Ontic watches a PR you open with `gh pr create`, and `pr_watch` adds one, and wakes you when its checks fail or pass, a reviewer requests changes or approves it, or it conflicts with its base. Never poll a PR's checks or reviews with gh in a loop or a watch; `pr_status` reads what Ontic last saw."
 
   @notify "For worker updates, `workers_start` notifies you by default (or pass `notify: true` to `workers_start`). You hear when a turn leaves it idle, its session ends or a start fails; never poll `workers_status` for updates. Call `workers_read` to inspect live worker output, recent tool calls, stderr or setup logs."
 

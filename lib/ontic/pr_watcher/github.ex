@@ -64,6 +64,12 @@ defmodule Ontic.PrWatcher.GitHub do
             author { login }
           }
         }
+        latestOpinionatedReviews(last: 10, writersOnly: true) {
+          nodes {
+            state
+            submittedAt
+          }
+        }
         autoMergeRequest { enabledAt }
         reviewThreads(first: 100) {
           totalCount
@@ -367,7 +373,10 @@ defmodule Ontic.PrWatcher.GitHub do
       "auto_merge" => is_map(pr["autoMergeRequest"]),
       "reviewers_changes_requested" => reviewers_changes_requested,
       "reviewers_approved" => reviewers_approved,
-      "changes_requested_at" => changes_requested_at(pr["latestReviews"]),
+      "changes_requested_at" => newest_review(pr["latestReviews"], "CHANGES_REQUESTED"),
+      # Only of people who can write to the repo. `reviewDecision` is null where no rule
+      # asks for a review, and stays the same when one of two needed approvals comes.
+      "approved_at" => newest_review(pr["latestOpinionatedReviews"], "APPROVED"),
       "title" => non_empty_string(pr["title"]),
       "head_ref" => non_empty_string(pr["headRefName"]),
       "checks" => sorted_checks
@@ -432,15 +441,13 @@ defmodule Ontic.PrWatcher.GitHub do
 
   defp reviewers_by_state(_other), do: {[], []}
 
-  defp changes_requested_at(%{"nodes" => nodes}) when is_list(nodes) do
-    times =
-      for %{"state" => "CHANGES_REQUESTED", "submittedAt" => at} when is_binary(at) <- nodes,
-          do: at
+  defp newest_review(%{"nodes" => nodes}, state) when is_list(nodes) do
+    times = for %{"state" => ^state, "submittedAt" => at} when is_binary(at) <- nodes, do: at
 
     Enum.max(times, fn -> nil end)
   end
 
-  defp changes_requested_at(_other), do: nil
+  defp newest_review(_other, _state), do: nil
 
   defp state_rank(:failure), do: 0
   defp state_rank(:pending), do: 1

@@ -40,7 +40,7 @@ defmodule Ontic.PrWatcher.Watch do
 
   @statuses [:active, :merged, :closed, :paused, :errored, :stopped]
   @wakes ~w(checks_failed changes_requested merge_conflict checks_passed approved)
-  @default_wake_on ~w(checks_failed checks_passed changes_requested merge_conflict)
+  @default_wake_on ~w(checks_failed checks_passed changes_requested approved merge_conflict)
 
   schema "pr_watches" do
     field :repo_slug, :string
@@ -78,7 +78,7 @@ defmodule Ontic.PrWatcher.Watch do
   @spec wakes() :: [String.t()]
   def wakes, do: @wakes
 
-  @doc "The transitions a new watch wakes on: failing checks, passing checks, changes requested and a merge conflict."
+  @doc "The transitions a new watch wakes on: failing checks, passing checks, changes requested, an approval and a merge conflict."
   @spec default_wake_on() :: [String.t()]
   def default_wake_on, do: @default_wake_on
 end

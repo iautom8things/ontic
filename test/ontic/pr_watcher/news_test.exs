@@ -39,7 +39,10 @@ defmodule Ontic.PrWatcher.NewsTest do
       "mergeable" => Keyword.get(opts, :mergeable, "MERGEABLE"),
       "mergeStateStatus" => merge,
       "isDraft" => Keyword.get(opts, :draft, false),
-      "reviewDecision" => opts[:review] && "CHANGES_REQUESTED",
+      "reviewDecision" => opts[:decision] || (opts[:review] && "CHANGES_REQUESTED"),
+      "latestOpinionatedReviews" => %{
+        "nodes" => [%{"state" => "APPROVED", "submittedAt" => opts[:approved]}]
+      },
       "latestReviews" => %{
         "nodes" => [%{"state" => "CHANGES_REQUESTED", "submittedAt" => opts[:review]}]
       },
@@ -166,6 +169,72 @@ defmodule Ontic.PrWatcher.NewsTest do
     assert look(ctx, 5, "PENDING", "DIRTY", dirty) == [changes, changes, conflict]
     look(ctx, 6, "PENDING", "BLOCKED", second)
     assert length(look(ctx, 7, "PENDING", "DIRTY", dirty)) == 4
+  end
+
+  @approved "A reviewer approved it"
+  @first "2026-12-30T01:00:00Z"
+  @second "2026-12-30T02:00:00Z"
+
+  for decision <- [nil, "REVIEW_REQUIRED", "APPROVED"] do
+    test "a new watch tells each approval once when GitHub decides #{inspect(decision)}", ctx do
+      decided = [decision: unquote(decision)]
+      assert look(ctx, 0, "PENDING", "BLOCKED") == []
+      assert look(ctx, 1, "PENDING", "BLOCKED", [approved: @first] ++ decided) == [@approved]
+      assert look(ctx, 2, "PENDING", "BLOCKED", [approved: @first] ++ decided) == [@approved]
+
+      # A push hides the approval, and the same one comes back.
+      look(ctx, 3, "PENDING", "BLOCKED", sha: "a2", decision: "REVIEW_REQUIRED")
+      again = [approved: @first, sha: "a2"] ++ decided
+      assert look(ctx, 4, "PENDING", "BLOCKED", again) == [@approved]
+
+      assert look(ctx, 5, "PENDING", "BLOCKED", [approved: @second, sha: "a2"] ++ decided) ==
+               [@approved, @approved]
+    end
+  end
+
+  test "an approval that lets a PR merge is one message with the passing checks", ctx do
+    look(ctx, 0, "SUCCESS", "BLOCKED")
+    look(ctx, 1, "SUCCESS", "CLEAN", approved: @first, decision: "APPROVED")
+    look(ctx, 2, "SUCCESS", "CLEAN", approved: @first, decision: "APPROVED")
+
+    assert [%{text: text}] = Inbox.waiting(ctx.session.id)
+    assert text =~ @passed
+    assert text =~ @approved
+  end
+
+  test "an approval that stood before the watch kept approvals wakes nobody", ctx do
+    look(ctx, 0, "PENDING", "BLOCKED")
+    watch = Repo.reload!(ctx.watch)
+
+    watch
+    |> Ecto.Changeset.change(told: Map.delete(watch.told, "approved_at"))
+    |> Repo.update!()
+
+    assert look(ctx, 1, "PENDING", "BLOCKED", approved: @first) == []
+    assert look(ctx, 2, "PENDING", "BLOCKED", approved: @first) == []
+    assert look(ctx, 3, "PENDING", "BLOCKED", approved: @second) == [@approved]
+  end
+
+  test "an active watch with the old default list wakes on approvals, any other keeps its list",
+       ctx do
+    old = ~w(checks_failed checks_passed changes_requested merge_conflict)
+    set = &(&1 |> Ecto.Changeset.change(&2) |> Repo.update!())
+    copy = &Repo.insert!(struct(ctx.watch, [id: nil, pr_number: &1] ++ &2))
+
+    active = set.(ctx.watch, wake_on: old)
+    ended = copy.(1, wake_on: old, status: :merged)
+
+    chosen =
+      for {list, n} <- [{["checks_failed"], 2}, {[], 3}, {Enum.reverse(old), 4}],
+          do: copy.(n, wake_on: list)
+
+    dir = if inspect(Repo.__adapter__()) =~ "Postgres", do: "repo", else: "sqlite"
+    [path] = Path.wildcard("priv/#{dir}/migrations/*_wake_pr_watches_on_approval.exs")
+    [_, sql] = Regex.run(~r/execute\("""\n(.*?)"""\)/s, File.read!(path))
+    Repo.query!(sql, [], write: true)
+
+    assert Repo.reload!(active).wake_on == Watch.default_wake_on()
+    for watch <- [ended | chosen], do: assert(Repo.reload!(watch).wake_on == watch.wake_on)
   end
 
   test "a draft that passes is told at once, and the end of a PR is the last message", ctx do

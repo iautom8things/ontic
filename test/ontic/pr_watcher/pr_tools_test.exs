@@ -46,7 +46,7 @@ defmodule Ontic.PrToolsTest do
     assert %{pr: "octocat/ontic#2141", target: "worker:bw-9k1", mine: true} = watch
 
     assert message =~
-             "wakes you on checks_failed, checks_passed, changes_requested, merge_conflict"
+             "wakes you on checks_failed, checks_passed, changes_requested, approved, merge_conflict"
 
     assert {:ok, %{watch: %{wake_on: ["checks_failed"]}}} =
              Tools.call(ctx(session), "pr.watch", %{
