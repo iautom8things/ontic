@@ -139,6 +139,9 @@ config :ontic, Ontic.HostCatalog.Transcripts, home: Path.join(test_root, "home")
 # The profiles watcher, the mcpd poller and Recovery stay off.
 config :ontic, :start_background, false
 
+# The fact sync's own tests turn it on.
+config :ontic, Ontic.Fleet.FactSync, on: false
+
 # The PR watcher reads a stub token and runs no gh command; both domains
 # have an account, and a test drops one with Ontic.TestEnv.put/2.
 config :ontic, Ontic.PrWatcher, token: Ontic.PrTokenStub

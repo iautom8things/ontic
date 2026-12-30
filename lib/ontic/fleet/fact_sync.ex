@@ -63,7 +63,7 @@ defmodule Ontic.Fleet.FactSync do
     if on?(), do: [{Task.Supervisor, name: Ontic.Fleet.FactSync.Tasks}, __MODULE__], else: []
   end
 
-  @doc "Whether this machine takes part. Off until its speed is known."
+  @doc "Whether this machine takes part, by config."
   @spec on?() :: boolean()
   def on?, do: cfg(:on, false)
 
