@@ -185,8 +185,12 @@ defmodule Ontic.Ops.HostTelemetry.Working do
   defp titles(_query, []), do: %{}
   defp titles(query, ids), do: Map.new(Repo.all(from r in query, where: r.id in ^Enum.uniq(ids)))
 
-  # A session that is too busy to say so in time says nothing.
-  defp doing(sessions) do
+  @doc """
+  What each of the live `sessions` does now by its id, as `step/2` has it. One that is too busy
+  to say so in time says nothing.
+  """
+  @spec doing([Session.t()]) :: %{String.t() => {String.t() | nil, boolean()}}
+  def doing(sessions) do
     sessions
     |> Task.async_stream(&{&1.id, step(Live.running_step(&1.id, @doing_ms), &1.status)},
       max_concurrency: 8,

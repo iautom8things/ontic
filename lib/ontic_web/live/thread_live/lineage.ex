@@ -2,7 +2,8 @@ defmodule OnticWeb.ThreadLive.Lineage do
   @moduledoc """
   Reads the lineage of the open thread for the workbench (ontic.web.threads.req.lineage), on
   this machine or a linked one. `now/1` reads what the sidebar draws and asks nobody.
-  `record/2` reads what is over, which a linked thread's machine has to say.
+  `record/2` reads what is over, which a linked thread's machine has to say. `doing/1` asks
+  every machine for the tool that each running one is in.
   """
   alias Ontic.Fleet.{Remote, Starters, Store}
   alias Ontic.Threads.Lineage
@@ -15,7 +16,10 @@ defmodule OnticWeb.ThreadLive.Lineage do
   @kinds ~w(chat thread worker helper flow)a
   @harnesses ~w(claude codex antigravity grok)a
   @waits ~w(queued snoozed working)a
+  @modes ~w(sequential parallel fan_out_join)a
+  @phases ~w(pending running completed failed cancelled)a
   @linked_max 100
+  @doing_max 50
 
   @typedoc "The open thread: its key here, or its machine and slug there."
   @type place :: String.t() | {String.t(), String.t()}
@@ -123,6 +127,48 @@ defmodule OnticWeb.ThreadLive.Lineage do
   end
 
   @doc """
+  What the working ones of `members` do now, by `id/1`. A worker's row says it already. A
+  machine on an older Ontic or out of reach says nothing.
+  """
+  @spec doing([map()]) :: %{{String.t() | nil, String.t()} => String.t()}
+  def doing(members) do
+    ids =
+      for %{presence: :working, kind: kind} = m <- members,
+          kind not in [:worker, :flow],
+          do: id(m)
+
+    ids
+    |> Enum.uniq()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Task.async_stream(fn {host, keys} -> {host, doing(host, Enum.take(keys, @doing_max))} end,
+      timeout: :infinity
+    )
+    |> Enum.flat_map(fn {:ok, {host, doing}} ->
+      for {key, words} <- doing, do: {{host, key}, words}
+    end)
+    |> Map.new()
+  end
+
+  defp doing(nil, keys), do: Lineage.doing(keys)
+
+  defp doing(machine, keys) do
+    case Remote.get_doing(machine, keys) do
+      {:ok, %{"doing" => %{} = doing}} -> for {key, words} <- doing, text(words), do: {key, words}
+      _older_or_away -> []
+    end
+  end
+
+  @doc "A member's machine and its key there, however the row that names it writes the key."
+  @spec id(map()) :: {String.t() | nil, String.t()}
+  def id(%{host: nil, key: key}), do: {nil, key}
+  def id(%{host: host, key: key}), do: {host, String.replace_prefix(key, host <> ":", "")}
+
+  @doc "What `doing/1` answers a link that serves `only` one domain, or all with nil."
+  @spec doing_json([String.t()], atom() | nil) :: map()
+  def doing_json(keys, only),
+    do: %{"doing" => keys |> Enum.take(@doing_max) |> Lineage.doing(only)}
+
+  @doc """
   What is over, of `place` with `key` (`now/1`): the newest `limit` of `total`, with who started
   it when no row says so. A linked thread's machine adds what it has, and one on an older Ontic
   or out of reach adds nothing.
@@ -169,9 +215,24 @@ defmodule OnticWeb.ThreadLive.Lineage do
 
   defp member_json(member) do
     member
-    |> Map.take(~w(key kind name harness model presence since outcome at)a)
+    |> Map.take(~w(key kind name harness model presence since outcome at mode)a)
     |> Map.put(:slug, member.path && String.replace_prefix(member.path, "/chat/", ""))
     |> Map.reject(fn {_field, value} -> is_nil(value) end)
+    |> put_phases(member[:phases])
+  end
+
+  defp put_phases(json, nil), do: json
+
+  defp put_phases(json, phases) do
+    phases =
+      for phase <- phases,
+          do: %{
+            name: phase.name,
+            state: phase.state,
+            members: Enum.map(phase.members, &member_json/1)
+          }
+
+    Map.put(json, :phases, phases)
   end
 
   defp from_json(json, machine) do
@@ -204,10 +265,26 @@ defmodule OnticWeb.ThreadLive.Lineage do
         at: time(row["at"]),
         path: slug && Remote.thread_path(machine, slug)
       }
+      |> from_phases(row, machine)
     end
   end
 
   defp members(_none, _machine), do: []
+
+  defp from_phases(member, %{"phases" => [_ | _] = phases} = row, machine) do
+    phases =
+      for %{"name" => "" <> _ = name} = phase <- phases do
+        %{
+          name: name,
+          state: atom(phase["state"], @phases) || :pending,
+          members: members(phase["members"], machine)
+        }
+      end
+
+    Map.merge(member, %{mode: atom(row["mode"], @modes), phases: phases})
+  end
+
+  defp from_phases(member, _row, _machine), do: member
 
   defp atom(value, allowed), do: Enum.find(allowed, &(Atom.to_string(&1) == value))
 

@@ -5,6 +5,7 @@ defmodule Ontic.Threads.LineageTest do
   @moduletag :runtime
   @moduletag spec: "ontic.web.threads.req.lineage"
 
+  alias Ontic.Flows.{Run, Step}
   alias Ontic.{Ledger, Projects, Threads, ToolsHelpers}
   alias Ontic.Threads.{Lineage, Starter}
   alias Ontic.Workers.Worker
@@ -78,6 +79,66 @@ defmodule Ontic.Threads.LineageTest do
     assert %{name: "app-1", path: "/chat/app-1"} = parent.("worker:app-2")
     assert %{path: nil} = parent.("worker:app-3")
     assert parent.(c.key) == nil
+  end
+
+  test "a flow has its stages with the threads of their steps", c do
+    drafts = for _n <- 1..2, do: ToolsHelpers.session!(c.pm, %{kind: :helper, status: :running})
+    [one, two] = drafts
+
+    run =
+      Repo.insert!(%Run{
+        title: "Weigh it",
+        mode: :fan_out_join,
+        domain: :work,
+        status: :running,
+        parent_session_id: c.asker.id
+      })
+
+    step = &Repo.insert!(struct!(Step, Map.put(Map.new(&1), :flow_run_id, run.id)))
+
+    step.(
+      prompt: "Do it.",
+      name: "Reads A",
+      stage_index: 0,
+      status: :completed,
+      session_id: one.id
+    )
+
+    step.(prompt: "Do it.", name: "Reads B", stage_index: 0, status: :running, session_id: two.id)
+    step.(prompt: "Do it.", name: "Joins", stage_index: 1)
+
+    assert [%{kind: :flow, name: "Weigh it", mode: :fan_out_join, phases: [first, last]}] =
+             Lineage.record(c.key).waiting
+
+    assert %{name: "Stage 1", state: :running, members: [a, b]} = first
+    assert %{name: "Reads A", outcome: "Completed", path: "/chat/" <> path} = a
+    assert path == one.id
+    assert %{name: "Reads B", presence: :working, outcome: nil} = b
+    assert %{state: :pending, members: [%{name: "Joins", presence: :queued, path: nil}]} = last
+    assert Lineage.record(c.key, only: :personal, linked: true).waiting == []
+  end
+
+  test "what the running ones do, over a link only those of its domain", c do
+    busy = &ToolsHelpers.session!(c.pm, Map.merge(%{status: :running, domain: :work}, &1))
+    beds = thread!(c.home, "Beds")
+    crane = thread!(c.work, "Crane")
+    idle = thread!(c.work, "Idle")
+    busy.(%{thread_id: beds.id, domain: :personal})
+    busy.(%{thread_id: crane.id})
+    busy.(%{thread_id: idle.id, status: :idle})
+    helper = busy.(%{kind: :helper, thread_id: nil})
+
+    keys = for t <- [beds, crane, idle], do: "thread:" <> t.id
+    keys = ["helper:" <> helper.id, "worker:app-1", "thread:no-id" | keys]
+
+    all = Lineage.doing(keys)
+
+    assert Enum.sort(Map.keys(all)) ==
+             Enum.sort(["helper:" <> helper.id, "thread:" <> beds.id, "thread:" <> crane.id])
+
+    assert all["thread:" <> crane.id] == "Thinking"
+    refute Map.has_key?(Lineage.doing(keys, :work), "thread:" <> beds.id)
+    assert Map.has_key?(Lineage.doing(keys, :work), "thread:" <> crane.id)
   end
 
   test "a link for one domain hears of nothing of the other, not even a count", c do

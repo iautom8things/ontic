@@ -17,6 +17,7 @@ defmodule Ontic.Threads.Lineage do
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Harness.Models
   alias Ontic.{Helpers, Repo}
+  alias Ontic.Ops.HostTelemetry.Working
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias Ontic.Threads.{Starter, Thread}
@@ -27,8 +28,12 @@ defmodule Ontic.Threads.Lineage do
   One of them. `host` is the machine it is on, nil for this one, `model` the model and effort in
   words and `since` when it began what it does now. One that is over has its `outcome` in a word
   and `at`, when it ended. One that is known by its name alone has no `path`.
+
+  A flow has its `mode` and its `phases`, the steps that run together, each with its members.
   """
   @type member :: %{
+          optional(:mode) => :sequential | :parallel | :fan_out_join,
+          optional(:phases) => [%{name: String.t(), state: atom(), members: [member()]}],
           key: String.t(),
           kind: :chat | :thread | :worker | :helper | :flow,
           name: String.t(),
@@ -157,7 +162,12 @@ defmodule Ontic.Threads.Lineage do
         fn -> page(workers(key, wall), limit, &worker/1) end,
         fn -> page(threads(key, wall), limit, &thread/1) end,
         fn -> page(helpers(key, wall), limit, &helper/1) end,
-        fn -> page(flows(key, wall), limit, &flow/1) end
+        fn ->
+          with(
+            {rows, total} <- page(flows(key, wall), limit, & &1),
+            do: {with_phases(rows), total}
+          )
+        end
       ])
 
     done = [workers, threads, helpers, flows]
@@ -183,6 +193,41 @@ defmodule Ontic.Threads.Lineage do
     rows = query |> limit(^limit) |> Repo.all()
     {Enum.map(rows, &fun.(&1.row)), if(rows == [], do: 0, else: hd(rows).total)}
   end
+
+  @doc """
+  What the conversations of `keys` on this machine do now, in the words of
+  `Ontic.Ops.HostTelemetry.Working.step/2`. Only those whose turn runs answer, and with `only`
+  only those of that domain.
+  """
+  @spec doing([String.t()], atom() | nil) :: %{String.t() => String.t()}
+  def doing(keys, only \\ nil) do
+    ids = &for key <- keys, [&1, id] <- [String.split(key, ":", parts: 2)], uuid?(id), do: id
+    {chats, threads, helpers} = {ids.("chat"), ids.("thread"), ids.("helper")}
+
+    sessions =
+      Repo.all(
+        from s in Session,
+          where: s.status == :running,
+          where:
+            (s.kind == :chat and one_of(s.thread_id, ^threads)) or
+              (s.kind == :chat and is_nil(s.thread_id) and one_of(s.agent_id, ^chats)) or
+              (s.kind == :helper and one_of(s.id, ^helpers))
+      )
+
+    sessions = if only, do: Scope.of_domain(sessions, only), else: sessions
+    doing = Working.doing(sessions)
+
+    for s <- sessions,
+        {"" <> _ = words, _command?} <- [doing[s.id]],
+        into: %{},
+        do: {key(s), words}
+  end
+
+  defp uuid?(id), do: match?({:ok, _id}, Ecto.UUID.cast(id))
+
+  defp key(%Session{kind: :helper, id: id}), do: "helper:" <> id
+  defp key(%Session{thread_id: "" <> _ = id}), do: "thread:" <> id
+  defp key(%Session{agent_id: id}), do: "chat:" <> id
 
   # The sessions that carried the conversation `key`.
   defp sessions("thread:" <> id), do: from(s in Session, where: s.thread_id == ^id)
@@ -430,8 +475,69 @@ defmodule Ontic.Threads.Lineage do
       order_by: [asc: r.inserted_at]
     )
     |> Repo.all()
-    |> Enum.map(&flow/1)
+    |> with_phases()
   end
+
+  # A flow with the steps of each stage, which run together.
+  defp with_phases([]), do: []
+
+  defp with_phases(runs) do
+    runs = Repo.preload(runs, :steps)
+    ids = for run <- runs, %{session_id: "" <> _ = id} <- run.steps, do: id
+
+    sessions =
+      from(s in Session, where: one_of(s.id, ^ids), select: {s.id, s}) |> Repo.all() |> Map.new()
+
+    for run <- runs do
+      phases =
+        run.steps
+        |> Enum.group_by(& &1.stage_index)
+        |> Enum.sort()
+        |> Enum.map(fn {index, steps} ->
+          members =
+            steps
+            |> Enum.sort_by(&{unix(&1.inserted_at), &1.name})
+            |> Enum.map(&step(&1, sessions))
+
+          %{name: "Stage #{index + 1}", state: phase_state(steps), members: members}
+        end)
+
+      Map.merge(flow(run), %{mode: run.mode, phases: phases})
+    end
+  end
+
+  defp phase_state(steps) do
+    states = for step <- steps, do: step.status
+
+    Enum.find([:running, :failed, :cancelled], &(&1 in states)) ||
+      cond do
+        Enum.all?(states, &(&1 == :completed)) -> :completed
+        :completed in states -> :running
+        true -> :pending
+      end
+  end
+
+  defp step(%Step{} = st, sessions) do
+    session = sessions[st.session_id]
+    over? = st.status in [:completed, :failed, :cancelled]
+    key = if session, do: "helper:" <> session.id, else: "step:" <> st.id
+
+    %{
+      blank(key, :helper, st.name)
+      | harness: session && session.harness,
+        model: session && Models.with_effort(session.model, session.effort),
+        presence: step_presence(st.status, session),
+        since: if(st.status == :running, do: st.started_at),
+        outcome: if(over?, do: st.status |> to_string() |> String.capitalize()),
+        at: if(over?, do: st.finished_at || st.updated_at),
+        path: session && Helpers.thread_path(session.id)
+    }
+  end
+
+  defp step_presence(:pending, _session), do: :queued
+  defp step_presence(:running, %Session{} = session), do: Presence.of(session)
+  defp step_presence(:running, _none), do: :working
+  defp step_presence(_over, _session), do: nil
 
   defp started_flows(key, wall) do
     from(r in Run, as: :domain, where: r.parent_session_id in subquery(askers(key, wall)))

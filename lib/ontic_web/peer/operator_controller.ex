@@ -1327,6 +1327,12 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
+  # The tool each of some running conversations is in, only of those the link may know.
+  def doing(conn, params) do
+    keys = String.split(text(params["keys"]) || "", ",", trim: true)
+    json(conn, Lineage.doing_json(keys, Scope.one(conn)))
+  end
+
   defp lineage_key(%Thread{key: {:session, id}}), do: "helper:" <> id
   defp lineage_key(%Thread{key: key}), do: Tree.key(key)
 
