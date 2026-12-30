@@ -204,6 +204,13 @@ defmodule Ontic.Ops.HostTelemetry do
 
   def tone(_unknown, _part, _band), do: :quiet
 
+  @doc "The loudest of its tones, for the machine as a whole."
+  @spec pressure(t(), atom()) :: tone()
+  def pressure(reading, band) do
+    tones = for part <- [:cpu, :memory, :swap, :disk], do: tone(reading, part, band)
+    Enum.find([:stuck, :ink], :quiet, &(&1 in tones))
+  end
+
   ## Between machines
 
   @doc """
