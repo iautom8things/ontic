@@ -9,11 +9,14 @@ defmodule OnticWeb.SettingsLive do
   use OnticWeb, :live_view
 
   import OnticWeb.ShellComponents,
-    only: [page_head: 1, settings_list: 1, settings_logout: 1, settings_page: 1]
+    only: [lamp: 1, page_head: 1, settings_list: 1, settings_logout: 1, settings_page: 1]
 
-  alias Ontic.Settings
+  alias Ontic.{Events, Settings}
   alias Ontic.Settings.Schema
   alias Ontic.Watches.Governance
+  alias OnticWeb.Components.EventComponents
+  alias OnticWeb.Nav
+  alias Phoenix.LiveView.AsyncResult
 
   @groups [
     {"concurrency", "Concurrency",
@@ -45,8 +48,17 @@ defmodule OnticWeb.SettingsLive do
      |> limits_form()
      |> assign(
        zone_form: to_form(%{"zone" => Ontic.Stamp.preferences().choice || ""}),
-       form_error: nil
-     )}
+       form_error: nil,
+       services: AsyncResult.loading()
+     )
+     |> read_services()}
+  end
+
+  # An adapter may ask another program for its logins, so the page does not wait for them.
+  defp read_services(socket) do
+    if connected?(socket) and Events.offered?(),
+      do: assign_async(socket, :services, fn -> {:ok, %{services: Events.services()}} end),
+      else: socket
   end
 
   @impl Phoenix.LiveView
@@ -256,6 +268,59 @@ defmodule OnticWeb.SettingsLive do
                 Edit agents
               </.button>
             </div>
+          </.settings_section>
+          <.settings_section :if={Events.offered?()} id="services-h" title="Services">
+            <:help>What happens in a service can wake an agent, such as a new issue.</:help>
+            <.async_result :let={services} assign={@services}>
+              <:loading>
+                <p class="flex items-center gap-2 text-body-sm text-graphite">
+                  <.spinner /> Looking for logins
+                </p>
+              </:loading>
+              <:failed>
+                <p id="services-failed" class="text-body-sm text-graphite">
+                  Could not read the logins on this machine. Open Settings again to retry.
+                </p>
+              </:failed>
+              <ul id="services" class="grid gap-3">
+                <li
+                  :for={service <- services}
+                  id={"service-" <> service.provider}
+                  class="grid min-w-0 gap-1"
+                >
+                  <span class="font-semibold text-ink">{EventComponents.service(service)}</span>
+                  <span
+                    :for={login <- service.logins}
+                    class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm text-ink-2"
+                  >
+                    <span :if={login.workspace} class="min-w-0 wrap-anywhere">
+                      {login.workspace}, as {login.login}
+                    </span>
+                    <.domain_tag domain={login.domain} />
+                    <.lamp
+                      :if={login.error}
+                      kind="stuck"
+                      variant={:text}
+                      class="min-w-0 shrink! whitespace-normal!"
+                    >
+                      {login.error}
+                    </.lamp>
+                  </span>
+                  <span :if={service.logins == []} class="text-body-sm text-graphite">
+                    No login on this machine yet.
+                  </span>
+                </li>
+              </ul>
+            </.async_result>
+            <.button
+              id="settings-watches"
+              navigate={~p"/watches"}
+              intent={:secondary}
+              size="sm"
+              class="justify-self-start"
+            >
+              Open {Nav.watches()}
+            </.button>
           </.settings_section>
           <.link
             navigate={~p"/updates"}

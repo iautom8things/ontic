@@ -47,29 +47,58 @@ defmodule OnticWeb.WatchesLiveTest do
     view
   end
 
-  test "before the first subscription Schedules is as it was, and nothing leads to Watches",
+  test "with no service to connect Schedules is as it was, and nothing leads to Watches",
        %{conn: conn} do
+    Ontic.TestEnv.put(Events, [])
     view = schedules(conn)
     assert has_element?(view, "h1", "Schedules")
     assert has_element?(view, "a#nav-schedules[href='/schedules']")
     refute has_element?(view, "#watches-tabs, a[href='/watches']")
 
     view = open(conn)
-    assert has_element?(view, "#watches-empty", "Ask one to subscribe")
-    refute has_element?(view, "#watches-tabs, #event-sources, #watches-filters, #subscriptions")
+    assert has_element?(view, "#watches-empty", "not connected to another service")
+    refute has_element?(view, "#watches-tabs, #watches-connect")
 
-    Ontic.TestEnv.put(Events, [])
-    assert has_element?(open(conn), "#watches-empty", "not connected to another service")
+    {:ok, view, _html} = live(conn, ~p"/settings")
+    refute has_element?(view, "#services-h, a[href='/watches']")
   end
 
-  test "the first subscription brings the name, the tabs and the count", %{conn: conn, pm: pm} do
-    subscribe!(pm, %{})
+  test "a service that can be connected brings the name and the tabs, and one button leads to it",
+       %{conn: conn} do
+    view = schedules(conn)
+    assert has_element?(view, "h1", "Watches")
+    assert has_element?(view, "a#nav-schedules[href='/watches']")
+    assert has_element?(view, "#watches-tab-subscriptions[href='/watches']")
+    refute has_element?(view, "#watches-tab-subscriptions", "0")
+
+    view = open(conn)
+    assert has_element?(view, "#watches-tab-subscriptions[aria-current=page]")
+    refute has_element?(view, "#event-sources, #watches-filters, #subscriptions")
+
+    {:ok, view, _html} =
+      view |> element("#watches-connect") |> render_click() |> follow_redirect(conn)
+
+    render_async(view)
+    assert has_element?(view, "#services-h", "Services")
+    assert has_element?(view, "#service-harbor", "northstar, as robin")
+    assert has_element?(view, "#service-harbor", "home, as robin")
+    assert has_element?(view, "#settings-watches[href='/watches']", "Open Watches")
+  end
+
+  test "both tabs count the subscriptions, and with none open the page says to ask an agent",
+       %{conn: conn, pm: pm} do
+    s = subscribe!(pm, %{})
     view = schedules(conn)
     assert has_element?(view, "h1", "Watches")
     assert has_element?(view, "a#nav-schedules[href='/watches']")
     assert has_element?(view, "#watches-tab-schedules[aria-current=page]", "Schedules")
     assert has_element?(view, "#watches-tab-subscriptions[href='/watches']", "1")
     assert has_element?(open(conn), "#watches-tab-subscriptions[aria-current=page]", "1")
+
+    Repo.delete!(s)
+    view = open(conn)
+    assert has_element?(view, "#watches-empty", "Ask one to subscribe")
+    refute has_element?(view, "#watches-connect")
   end
 
   test "a row says what it hears, the drawer shows each match, and an open page follows",

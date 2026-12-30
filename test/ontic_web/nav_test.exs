@@ -202,9 +202,14 @@ defmodule OnticWeb.NavTest do
   end
 
   @tag spec: ["ontic.web.shell.req.nav_registry", "ontic.web.shell.req.watches_page"]
-  test "Schedules becomes Watches with the first source, and not before" do
+  test "Schedules becomes Watches once a service can be connected or was, and not before" do
     assert %{label: "Schedules", path: "/schedules", icon: "hero-calendar-days"} =
              Nav.place(:schedules)
+
+    Ontic.EventsStub.install!(fn _wanted, _cursor -> {:error, "not read here"} end)
+    assert %{label: "Watches", path: "/watches"} = Nav.place(:schedules)
+    Ontic.TestEnv.put(Ontic.Events, [])
+    assert %{label: "Schedules"} = Nav.place(:schedules)
 
     Ontic.Repo.insert!(%Ontic.Events.Source{
       provider: "harbor",

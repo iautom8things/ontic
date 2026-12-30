@@ -1576,7 +1576,7 @@ defmodule OnticWeb.SchedulesLive do
           </:actions>
         </.page_head>
         <.watches_tabs
-          :if={Events.used?()}
+          :if={Events.shown?()}
           tab={:schedules}
           count={@page.ok? && @page.result.subscriptions}
         />

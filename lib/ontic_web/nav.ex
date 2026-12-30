@@ -78,7 +78,7 @@ defmodule OnticWeb.Nav do
   # Where the threads chord goes before any PM thread has a visit.
   @no_pm_thread "/threads"
 
-  # What the place Schedules becomes once an agent subscribed to something (Ontic.Events).
+  # What the place Schedules becomes once a service can be connected (Ontic.Events.shown?/0).
   # The one place that names it.
   @watches %{label: "Watches", icon: "hero-eye", path: "/watches"}
 
@@ -455,7 +455,7 @@ defmodule OnticWeb.Nav do
   @doc "Every place, in rail order."
   @spec places() :: [place()]
   def places do
-    if Ontic.Events.used?(),
+    if Ontic.Events.shown?(),
       do: Enum.map(@places, &if(&1.key == :schedules, do: Map.merge(&1, @watches), else: &1)),
       else: @places
   end
