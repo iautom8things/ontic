@@ -220,6 +220,17 @@ defmodule Ontic.Threads.OnwardTest do
     Outbox.expire!(later)
     assert [%{status: :queued}, %{status: :expired}] = outbox()
 
+    # A week is the most, and what is dropped leaves a line.
+    week = fn days -> DateTime.add(DateTime.utc_now(), days * 24 + 1, :hour) end
+    Outbox.expire!(week.(6))
+    assert [%{status: :queued} = wake, _] = outbox()
+
+    log = ExUnit.CaptureLog.capture_log(fn -> Outbox.expire_and_notify!(week.(8)) end)
+    assert [%{status: :expired, body: nil}, _] = outbox()
+    assert log =~ "A watches wake for #{wake.target_ref} on annex expired: it waited since"
+    row = from o in Outbox, where: o.id == ^wake.id
+    Repo.update_all(row, set: [status: :queued, expires_at: later])
+
     link!([])
     File.rm(Ontic.Fleet.Peer.key_path("annex"))
     Outbox.expire!(DateTime.add(later, 25, :hour))

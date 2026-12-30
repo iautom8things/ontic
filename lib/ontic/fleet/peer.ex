@@ -57,6 +57,9 @@ defmodule Ontic.Fleet.Peer do
   @seen_every_ms to_timeout(minute: 5)
   @pull_again_ms to_timeout(minute: 1)
   @max_answers 8
+  # A pause between two tries to connect, and the time a slow snapshot may take.
+  @away_s 180
+  @busy_ms 2_000
   @snapshot_max 256 * 1024
   # A busy machine needs longer for its snapshot than for any other call.
   @snapshot_ms to_timeout(second: 10)
@@ -125,6 +128,22 @@ defmodule Ontic.Fleet.Peer do
     case whereis(name) do
       nil -> :not_running
       pid -> GenServer.cast(pid, :retry)
+    end
+  end
+
+  @doc """
+  Whether the peer `name` is out of reach for more than a moment. Its process goes on trying
+  and sends what waits as soon as it is back, so nobody else has to. A machine that answers
+  and only takes too long over its snapshot was heard of just now.
+  """
+  @spec away?(String.t()) :: boolean()
+  def away?(name) do
+    with true <- is_pid(whereis(name)),
+         %{status: :offline} = peer <- Store.get(name) do
+      heard = peer[:last_seen_at]
+      heard == nil or DateTime.diff(DateTime.utc_now(), heard) > @away_s
+    else
+      _here_or_unknown -> false
     end
   end
 
@@ -719,7 +738,9 @@ defmodule Ontic.Fleet.Peer do
 
   defp drain(state, kind), do: %{state | drain_more: Enum.uniq(state.drain_more ++ [kind])}
 
-  defp drain_outbox(name, :push, _req), do: Outbox.push(name)
+  defp drain_outbox(name, :push, _req) do
+    with :busy <- Outbox.push(name), do: DateTime.add(DateTime.utc_now(), @busy_ms, :millisecond)
+  end
 
   defp drain_outbox(name, :pull, req) do
     case Outbox.pull(name, req) do

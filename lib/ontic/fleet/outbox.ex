@@ -39,6 +39,7 @@ defmodule Ontic.Fleet.Outbox do
   @type t :: %__MODULE__{}
 
   @ttl_hours 24
+  @own_days 7
   @max_body 64 * 1024
   @batch 20
   @topic "peer_outbox"
@@ -312,11 +313,14 @@ defmodule Ontic.Fleet.Outbox do
     count
   end
 
-  # A wake of Ontic's own waits until it is delivered or the link is gone.
+  # A wake of Ontic's own waits a week, unless the link is gone. What it says is old by then.
   defp keep_own_wakes(now) do
+    oldest = DateTime.add(now, -@own_days, :day)
+
     due =
       from o in __MODULE__,
-        where: o.status == :queued and o.expires_at <= ^now and o.via not in @agent_vias
+        where: o.status == :queued and o.expires_at <= ^now and o.via not in @agent_vias,
+        where: o.inserted_at > ^oldest
 
     for instance <- Repo.all(from o in due, distinct: true, select: o.target_instance),
         Messages.linked?(instance) do
@@ -393,8 +397,10 @@ defmodule Ontic.Fleet.Outbox do
   # Nobody asked for it, and the notice would follow the thread to the same machine.
   defp notify_sender_failure(%__MODULE__{via: via} = row, kind, why)
        when via not in @agent_vias do
+    why = if kind == :expired, do: "it waited since #{row.inserted_at}", else: inspect(why)
+
     Logger.warning(
-      "A #{via} wake for #{row.target_ref} on #{row.target_instance} #{kind}: #{inspect(why)}"
+      "A #{via} wake for #{row.target_ref} on #{row.target_instance} #{kind}: #{why}"
     )
   end
 
@@ -656,12 +662,22 @@ defmodule Ontic.Fleet.Outbox do
 
   @doc """
   Pushes the rows due for the peer `name` with the agent key of each
-  row's domain (`AgentRpc.deliver_message/4`). Only that peer's
-  `Ontic.Fleet.Peer` calls it. Answers when the next row is due, or nil. Nil
-  also when this machine cannot push to `name`, which then pulls its rows.
+  row's domain (`AgentRpc.deliver_message/4`). That peer's `Ontic.Fleet.Peer` calls it, and
+  `Ontic.Jobs.PeerOutboxDrain` for a peer that is not online. Answers when the next row is due,
+  or nil. Nil also when this machine cannot push to `name`, which then pulls its rows.
+
+  One push to a peer runs at a time, so no row goes out twice. A second one answers `:busy`
+  and has to come again, since the first may have read its rows before the newest one came.
   """
-  @spec push(String.t()) :: DateTime.t() | nil
+  @spec push(String.t()) :: DateTime.t() | :busy | nil
   def push(name) do
+    # In a test the name counts for that test alone.
+    lock = {{__MODULE__, :push, Ontic.Env.test_topic(name)}, self()}
+
+    with :aborted <- :global.trans(lock, fn -> push_due(name) end, [node()], 0), do: :busy
+  end
+
+  defp push_due(name) do
     expire_and_notify!()
 
     case AgentRpc.peer(name) do
