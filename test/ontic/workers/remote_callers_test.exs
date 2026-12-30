@@ -452,6 +452,7 @@ defmodule Ontic.Workers.RemoteCallersTest do
       "may_write_here" => [
         {:post, "/messages/deliver"},
         {:post, "/messages/from-chief"},
+        {:post, "/messages/to-operator"},
         {:post, "/workers/message"}
       ],
       "may_start_here" => [

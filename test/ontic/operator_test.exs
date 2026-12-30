@@ -161,14 +161,23 @@ defmodule Ontic.OperatorTest do
     refute "watches.*" in current(operator).tools
   end
 
-  # Today's text of the Operator, and what the first two releases with one said.
+  # Today's text of the Operator, and what the first three releases with one said.
   defp operator_texts do
     today =
       nil |> Ontic.Agents.Seeds.definitions(:home) |> Enum.find(&(&1.slug == "operator"))
 
+    third =
+      Regex.replace(~r/- Asked how this machine is.*\z/s, today.instructions, fn _ ->
+        """
+        - Another machine has an Operator of its own: messages.send to
+          <machine>/operator, and say which machine you speak of. A project's
+          planning belongs to its PM.
+        """
+      end)
+
     second =
       String.replace_prefix(
-        today.instructions,
+        third,
         "You are Ontic Operator on this machine.",
         "You operate Ontic on this machine."
       )
@@ -188,7 +197,7 @@ defmodule Ontic.OperatorTest do
         end
       )
 
-    {today.instructions, first, second}
+    {today.instructions, first, second, third}
   end
 
   defp operator!(text),
@@ -196,14 +205,14 @@ defmodule Ontic.OperatorTest do
 
   @tag spec: "ontic.agents.seed_diagnose"
   test "an Operator still on an earlier release's text takes today's once, which says its name" do
-    {today, first, second} = operator_texts()
+    {today, first, second, third} = operator_texts()
     assert today =~ ~r/\AYou are Ontic Operator on this machine\. /
     refute today =~ "Diagnose"
 
     # What it was told as Diagnose does not count, also when the owner wrote that.
     operator = operator!("Answer in Dutch.")
 
-    for {text, n} <- Enum.with_index([first, second], 1),
+    for {text, n} <- Enum.with_index([first, second, third], 1),
         do: {:ok, _} = Agents.update({:system, :seeds}, operator, %{instructions: text}, n)
 
     seed!()
@@ -213,14 +222,14 @@ defmodule Ontic.OperatorTest do
     assert Agents.get("operator").version == operator.version
 
     # The owner goes back to the earlier text, and the next boot leaves it.
-    {:ok, _} = Agents.update(:owner, operator, %{instructions: second}, operator.version)
+    {:ok, _} = Agents.update(:owner, operator, %{instructions: third}, operator.version)
     seed!()
-    assert current(operator).instructions == second
+    assert current(operator).instructions == third
   end
 
   @tag spec: "ontic.agents.seed_diagnose"
   test "an Operator whose text the owner changed keeps it" do
-    {_today, _first, second} = operator_texts()
+    {_today, _first, second, _third} = operator_texts()
     operator = operator!(second <> "Answer in Dutch.")
     seed!()
     assert current(operator).instructions == second <> "Answer in Dutch."

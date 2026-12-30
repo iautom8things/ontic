@@ -22,6 +22,7 @@ defmodule Ontic.Fleet.AgentRpc do
   """
 
   alias Ontic.Fleet.{Answer, Line, SshWords}
+  alias Ontic.Messages.{Chief, ToOperator}
 
   @scopes %{work: :agent_work, personal: :agent_personal}
   @receive_ms to_timeout(minute: 2)
@@ -152,20 +153,28 @@ defmodule Ontic.Fleet.AgentRpc do
           | {:refused, String.t()}
           | {:error, String.t()}
   def deliver_message(peer, domain, message, from) do
-    chief? = message["from_chief"] == true
-    path = if chief?, do: "/messages/from-chief", else: "/messages/deliver"
+    # The two that an older Ontic may not know, with what the sender reads then.
+    {path, outdated} =
+      case message do
+        %{"from_chief" => true} -> {"/messages/from-chief", Chief.outdated(peer.name)}
+        %{"to_operator" => true} -> {"/messages/to-operator", ToOperator.outdated(peer.name)}
+        _plain -> {"/messages/deliver", nil}
+      end
 
     with {:ok, response} <- call(peer, domain, :post, path, message, from) do
       case response do
-        {:ok, %Req.Response{status: 404}} when chief? ->
-          {:refused, Ontic.Messages.Chief.outdated(peer.name)}
+        {:ok, %Req.Response{status: 404}} when outdated != nil ->
+          {:refused, outdated}
 
         {:ok, %Req.Response{status: 409, body: %{"domain" => d} = body}}
         when d in ["work", "personal"] ->
           {:cross_domain, String.to_existing_atom(d), body["target_name"]}
 
+        # It takes a call that it does not know for a start, which its owner can have forbidden.
         {:ok, %Req.Response{status: 422, body: %{"error" => why}}} when is_binary(why) ->
-          {:refused, Answer.named(why, peer.name)}
+          if outdated && why =~ " start work there.",
+            do: {:refused, outdated},
+            else: {:refused, Answer.named(why, peer.name)}
 
         other ->
           answer(other, peer.name, domain, :post)

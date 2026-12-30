@@ -65,7 +65,10 @@ defmodule OnticWeb.Peer.AgentMay do
   # It says what a place there wants to hear, and starts nothing here.
   defp act(_post, ["events", act]) when act in ~w(check read), do: :ask
   defp act(_post, ["workers", "message"]), do: :write
-  defp act(_post, ["messages", act]) when act in ~w(deliver from-chief file), do: :write
+
+  defp act(_post, ["messages", act]) when act in ~w(deliver from-chief to-operator file),
+    do: :write
+
   defp act(_post, ["workers", "stop"]), do: :stop
   defp act(_post, _path), do: :start
 

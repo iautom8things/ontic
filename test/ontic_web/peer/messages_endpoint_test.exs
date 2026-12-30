@@ -143,6 +143,56 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
     assert [_only_one] = inbox(pm.id)
   end
 
+  @tag spec: "ontic.domains.req.operator_messages"
+  test "a personal agent there writes to the Operator with the work key, pushed or fetched" do
+    entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: ["work"]}
+    File.write!(Ontic.Instances.peers_path(), Jason.encode!([entry]))
+    File.chmod!(Ontic.Instances.peers_path(), 0o600)
+    route = "/peer/v1/agent/messages/to-operator"
+    to_operator = message(%{"to" => "operator"})
+
+    # The Operator of a machine for both domains is personal, so nobody is there.
+    assert %{"error" => "No agent or session goes by operator."} =
+             call(:post, route, "work-key", to_operator) |> json_response(422)
+
+    Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:work], seed_set: :work)
+    agent = Ontic.Agents.get("operator")
+    {:ok, _} = Ontic.Agents.update(:owner, agent, %{profile: "work"}, agent.version)
+    operator = ToolsHelpers.session!(agent, %{profile: "work", domain: :work})
+
+    assert %{"session_id" => id} =
+             call(:post, route, "work-key", to_operator) |> json_response(200)
+
+    assert id == operator.id
+    assert %{"error" => _} = call(:post, route, "personal-key", to_operator) |> json_response(422)
+
+    held =
+      for to <- ["operator", "triage-pm"],
+          do: message(%{"to" => to, "to_operator" => true, "sender_domain" => "personal"})
+
+    test = self()
+
+    Req.Test.stub(Ontic.Req, fn
+      %{method: "GET"} = conn ->
+        Req.Test.json(conn, %{"messages" => held})
+
+      conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test, {:results, Jason.decode!(body)["results"]})
+        Req.Test.json(conn, %{})
+    end)
+
+    assert :ok = Ontic.Fleet.Outbox.pull("annex", Req.new(plug: {Req.Test, Ontic.Req}))
+
+    assert_received {:results,
+                     [
+                       %{"status" => "delivered"},
+                       %{"status" => "failed", "error" => "No agent or session" <> _}
+                     ]}
+
+    assert [_pushed, _fetched] = inbox(operator.id)
+  end
+
   @tag spec: "ontic.tools.remote_messages"
   test "a fetch gets a row that waits for its next push, not a parked, expired or untakable one",
        %{s: s} do

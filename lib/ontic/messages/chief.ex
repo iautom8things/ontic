@@ -67,8 +67,8 @@ defmodule Ontic.Messages.Chief do
   was found in it. A scan that fails or takes too long holds nothing up.
   """
   # copy: agent
-  @spec leave(map()) :: {:ok, :work} | {:error, String.t()}
-  def leave(%{body: body, target_instance: machine} = message) do
+  @spec leave(map(), String.t()) :: {:ok, :work} | {:error, String.t()}
+  def leave(%{body: body, target_instance: machine} = message, who \\ "the chief of staff") do
     with [] <- List.wrap(Map.get(message, :files)),
          {:found, found} <- Secrets.screen(body, timeout: @scan_ms) do
       kinds = found |> Enum.map(& &1.kind) |> Enum.uniq() |> Enum.join(", ")
@@ -78,7 +78,7 @@ defmodule Ontic.Messages.Chief do
     else
       [_ | _] ->
         {:error,
-         "The link to #{machine} is for work only and takes no files from the chief of staff. Send text only."}
+         "The link to #{machine} is for work only and takes no files from #{who}. Send text only."}
 
       _clean_or_not_scanned ->
         {:ok, :work}
@@ -87,8 +87,8 @@ defmodule Ontic.Messages.Chief do
 
   @doc "Why a message of the chief of staff on `machine` is refused here, or :ok."
   # copy: agent
-  @spec takes(String.t(), term()) :: :ok | {:error, String.t()}
-  def takes(machine, files) do
+  @spec takes(String.t(), term(), String.t()) :: :ok | {:error, String.t()}
+  def takes(machine, files, who \\ "the chief of staff") do
     {_mode, allowed} = Outbox.pull_policy(machine)
 
     cond do
@@ -96,7 +96,7 @@ defmodule Ontic.Messages.Chief do
         {:error, "This machine takes no work messages from #{machine}."}
 
       files not in [nil, []] ->
-        {:error, "This link takes no files from the chief of staff. Send text only."}
+        {:error, "This link takes no files from #{who}. Send text only."}
 
       true ->
         :ok

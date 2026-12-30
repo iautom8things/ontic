@@ -328,7 +328,7 @@ defmodule Ontic.Tools.Status do
   end
 
   defp operator_there(peer, ctx) do
-    if Messages.may_leave?(ctx.session, peer.allowed_domains), do: Operator.handle(peer.name)
+    if Messages.to_operator?(ctx.session, peer.allowed_domains), do: Operator.handle(peer.name)
   end
 
   defp put_operator(row, nil), do: row
