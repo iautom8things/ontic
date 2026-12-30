@@ -7,8 +7,9 @@ defmodule OnticWeb.Peer.ReadController do
     * `GET /peer/v1/snapshot` - what waits on the owner here, the agents'
       states, the workers and what this machine can do, from local rows
       only, at most 256 KiB. Waiting items are never cut; when the rest
-      runs over, the oldest finished workers go first, and `truncated`
-      counts what was cut. Each agent and worker carries a stable `key`
+      runs over, the pull request watches that ended go first, then the
+      finished workers (`fit/2`), and `truncated` counts what was cut.
+      Each agent and worker carries a stable `key`
       (`chat:<agent id>`, `thread:<thread id>` or `worker:<ticket ref>`)
       and each row its `domain` (`work`, `personal` or null when it has
       none), and each agent whether it is `open`, so the reading machine
@@ -74,6 +75,9 @@ defmodule OnticWeb.Peer.ReadController do
   @messages_ms 2_500
   @nothing_said %{hits: [], left: 0, failed: 0, next: nil}
   @finished ~w(merged stopped ended ended_early failed)
+  @ended_watches ~w(merged closed stopped)
+  # Room for the counts under `truncated`, which grow while rows go.
+  @count_room 100
   @ended_pr_window_seconds 7 * 86_400
   @safe_merge_states ~w(clean dirty blocked behind unstable has_hooks unknown draft)
 
@@ -541,68 +545,114 @@ defmodule OnticWeb.Peer.ReadController do
 
   @doc """
   Fits `snapshot` under `max` bytes of JSON. Waiting items always stay.
-  The steps of flows go first, then finished workers, oldest first, then the other workers, then
-  agents, each counted under `truncated`. If that is not enough, the largest
-  details of waiting items go, and those items are decided here.
+  The steps of flows go first, then the ended pull request watches, the finished
+  workers, the other workers, the other watches, flows and agents, in each part
+  the oldest first and each counted under `truncated`. If that is not enough,
+  the largest details of waiting items go, and those items are decided here.
+
+  The whole snapshot is encoded once and each row at most twice, so the time
+  grows with its size and not with the number of rows it cuts.
   """
   @spec fit(map(), pos_integer()) :: map()
   def fit(snapshot, max) do
-    {finished, active} = Enum.split_with(snapshot["workers"], &(&1["state"] in @finished))
+    {finished, active} = Enum.split_with(snapshot["workers"], &finished?/1)
+    snapshot = Map.put(snapshot, "workers", active ++ finished)
+    size = json_size(snapshot)
+
+    if size <= max, do: snapshot, else: cut(snapshot, size + @count_room - max)
+  end
+
+  # `over` is how many bytes still have to go.
+  defp cut(snapshot, over) do
+    {snapshot, _over} =
+      {snapshot, over}
+      |> bare_flows()
+      |> cut_rows("pr_watches", &oldest_watches(&1, fn watch -> ended_watch?(watch) end))
+      |> cut_rows("workers", &last_first(&1, fn worker -> finished?(worker) end))
+      |> cut_rows("workers", &last_first/1)
+      |> cut_rows("pr_watches", &oldest_watches/1)
+      |> cut_rows("flows", &last_first/1)
+      |> cut_rows("agents", &last_first/1)
+      |> drop_details()
 
     snapshot
-    |> Map.put("workers", active ++ finished)
-    |> bare_flows(max)
-    |> shrink("workers", max)
-    |> shrink("pr_watches", max)
-    |> shrink("flows", max)
-    |> shrink("agents", max)
-    |> drop_details(max)
   end
+
+  defp finished?(worker), do: worker["state"] in @finished
+  defp ended_watch?(watch), do: watch["status"] in @ended_watches
 
   # The steps of a flow go before any row does. Its card then shows the counts.
-  defp bare_flows(%{"flows" => [_ | _]} = snapshot, max) do
-    if byte_size(Jason.encode!(snapshot)) <= max,
-      do: snapshot,
-      else:
-        Map.update!(snapshot, "flows", fn flows -> Enum.map(flows, &Map.delete(&1, "steps")) end)
+  defp bare_flows({%{"flows" => [_ | _] = flows} = snapshot, over}) do
+    bare = Enum.map(flows, &Map.delete(&1, "steps"))
+    {%{snapshot | "flows" => bare}, over - (json_size(flows) - json_size(bare))}
   end
 
-  defp bare_flows(snapshot, _max), do: snapshot
+  defp bare_flows(fit), do: fit
 
-  defp drop_details(snapshot, max) do
-    largest = Enum.max_by(snapshot["waiting"], &detail_size/1, fn -> nil end)
+  # `order` takes the rows with their positions and answers those that may go,
+  # the first to go first. The rows that stay keep their order.
+  defp cut_rows({snapshot, over}, field, order) when over > 0 do
+    rows = Enum.with_index(snapshot[field] || [])
+    # Each row takes a comma with it.
+    {gone, over} = take_until_fits(order.(rows), over, &(json_size(&1) + 1))
 
-    if largest == nil or detail_size(largest) == 0 or
-         byte_size(Jason.encode!(snapshot)) <= max do
-      snapshot
+    if gone == %{} do
+      {snapshot, over}
     else
-      bare = %{largest | "detail" => nil, "digest" => nil}
+      kept = for {row, at} <- rows, not is_map_key(gone, at), do: row
 
-      snapshot
-      |> Map.update!("waiting", fn items ->
-        Enum.map(items, &if(&1["id"] == largest["id"], do: bare, else: &1))
-      end)
-      |> drop_details(max)
+      {snapshot
+       |> Map.put(field, kept)
+       |> update_in(["truncated", Access.key(field, 0)], &(&1 + map_size(gone))), over}
     end
   end
 
-  defp detail_size(%{"detail" => %{} = detail}), do: detail |> Jason.encode!() |> byte_size()
-  defp detail_size(_item), do: 0
+  defp cut_rows(fit, _field, _order), do: fit
 
-  defp shrink(snapshot, field, max) do
-    list = Map.get(snapshot, field)
+  # Workers, flows and agents come newest first, so the last one goes first.
+  defp last_first(rows, part \\ fn _row -> true end),
+    do: rows |> Enum.filter(fn {row, _at} -> part.(row) end) |> Enum.reverse()
 
-    if not is_list(list) or list == [] or byte_size(Jason.encode!(snapshot)) <= max do
-      snapshot
-    else
-      # The list is newest first within each part, so the last entry is the
-      # one to cut.
-      snapshot
-      |> Map.update!(field, &Enum.drop(&1, -1))
-      |> update_in(["truncated", Access.key(field, 0)], &(&1 + 1))
-      |> shrink(field, max)
-    end
+  # Watches come by repository and number, so their times say which is oldest.
+  defp oldest_watches(rows, part \\ fn _row -> true end) do
+    rows
+    |> Enum.filter(fn {watch, _at} -> part.(watch) end)
+    |> Enum.sort_by(fn {watch, _at} ->
+      to_string(watch["state_changed_at"] || watch["updated_at"] || watch["inserted_at"])
+    end)
   end
+
+  defp drop_details({%{"waiting" => waiting} = snapshot, over}) when over > 0 do
+    items = Enum.with_index(waiting)
+
+    {bare, over} =
+      items
+      |> Enum.filter(&match?({%{"detail" => %{}}, _at}, &1))
+      |> Enum.sort_by(fn {item, _at} -> json_size(item["detail"]) end, :desc)
+      |> take_until_fits(over, &(json_size(&1) - json_size(without_detail(&1))))
+
+    waiting =
+      for {item, at} <- items, do: if(is_map_key(bare, at), do: without_detail(item), else: item)
+
+    {%{snapshot | "waiting" => waiting}, over}
+  end
+
+  defp drop_details(fit), do: fit
+
+  defp without_detail(item), do: %{item | "detail" => nil, "digest" => nil}
+
+  # Takes rows in this order until nothing is over, and answers their positions.
+  defp take_until_fits(rows, over, saves) do
+    Enum.reduce_while(rows, {%{}, over}, fn
+      {row, at}, {taken, over} when over > 0 ->
+        {:cont, {Map.put(taken, at, true), over - saves.(row)}}
+
+      _row, done ->
+        {:halt, done}
+    end)
+  end
+
+  defp json_size(term), do: term |> Jason.encode_to_iodata!() |> IO.iodata_length()
 
   # FC2b merges peers' rows into the attention state; a snapshot carries
   # only what started here.

@@ -954,7 +954,7 @@ decisions:
     mode 0700 that must belong to the user, bound with mask 0177.
     Closing it stops ssh's whole process group and removes the socket.
     Calls go through the Ontic.Fleet.Finch pool (2 s connect, 3 s
-    receive, no retry) and the event stream through
+    receive, 10 s for the snapshot, no retry) and the event stream through
     Ontic.Fleet.StreamFinch (45 s receive). ssh's stderr sorts a
     failure into auth_error (a refused key or forward, a changed host
     key) or offline. Ontic.Tools.Thread.secret?/1 refuses any path under

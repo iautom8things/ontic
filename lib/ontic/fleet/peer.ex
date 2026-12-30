@@ -5,8 +5,8 @@ defmodule Ontic.Fleet.Peer do
   `GET /peer/v1/events` and reads `GET /peer/v1/snapshot` when the stream
   opens and after each invalidation tick, one read at a time: a tick that
   lands while a read runs asks for one more read after it, never a second
-  read beside it. A snapshot over 256 KiB is refused and the peer reads
-  Degraded.
+  read beside it. A read may take 10 s, most other calls 3 s. A snapshot over
+  256 KiB is refused and the peer reads Degraded.
 
   What it learns goes into `Ontic.Fleet.Store` and out on the `fleet`
   topic as `{:fleet_changed, name, kind}`, and nowhere else: it never
@@ -58,6 +58,8 @@ defmodule Ontic.Fleet.Peer do
   @pull_again_ms to_timeout(minute: 1)
   @max_answers 8
   @snapshot_max 256 * 1024
+  # A busy machine needs longer for its snapshot than for any other call.
+  @snapshot_ms to_timeout(second: 10)
   @stderr_max 4_096
 
   @doc "The topic peers announce changes on: `{:fleet_changed, name, kind}`."
@@ -562,7 +564,11 @@ defmodule Ontic.Fleet.Peer do
   # One snapshot read: the decoded map, or why it failed.
   def get_snapshot(req) do
     # This Ontic knows a row of a project shared with it (ontic.access.req.shared_project).
-    case Req.get(req, url: "/peer/v1/snapshot", params: [shared: 1]) do
+    case Req.get(req,
+           url: "/peer/v1/snapshot",
+           params: [shared: 1],
+           receive_timeout: @snapshot_ms
+         ) do
       {:ok, %Req.Response{status: 200, body: body}} when byte_size(body) > @snapshot_max ->
         {:error, :degraded,
          "Its snapshot is #{div(byte_size(body), 1024)} KiB, over the #{div(@snapshot_max, 1024)} KiB Ontic reads."}
