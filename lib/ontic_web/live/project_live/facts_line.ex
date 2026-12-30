@@ -69,8 +69,15 @@ defmodule OnticWeb.ProjectLive.FactsLine do
     if FactSync.on?() do
       now = if awaited in FactSync.running(), do: awaited
 
+      closed = for machine <- FactSync.closed(project), do: closed(machine)
+      shut = Enum.map(closed, & &1.machine)
+
       standing =
-        for one <- FactSync.standing(project.id), do: %{one | running?: one.machine == now}
+        for one <- FactSync.standing(project.id),
+            one.machine not in shut,
+            do: %{one | running?: one.machine == now}
+
+      standing = Enum.sort_by(standing ++ closed, & &1.machine)
 
       if now && not Enum.any?(standing, & &1.running?),
         do: standing ++ [first(now)],
@@ -81,6 +88,16 @@ defmodule OnticWeb.ProjectLive.FactsLine do
   end
 
   defp standing(_archived, _awaited), do: []
+
+  defp closed(machine),
+    do: %{
+      machine: machine,
+      at: nil,
+      state: :apart,
+      reason: :closed_here,
+      held: %{},
+      running?: false
+    }
 
   # Nothing is known of a machine before its first run ends.
   defp first(machine),

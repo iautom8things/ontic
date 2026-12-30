@@ -108,6 +108,7 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
       "/peer/v1/operator/facts/" <> act = conn.request_path
       send(test, {:asked, act})
       {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:sent, body})
       params = Jason.decode!(body)
 
       {status, text} =
@@ -135,6 +136,14 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
       {:asked, act} -> asked([act | acts])
     after
       0 -> Enum.reverse(acts)
+    end
+  end
+
+  defp sent(bodies \\ []) do
+    receive do
+      {:sent, body} -> sent([body | bodies])
+    after
+      0 -> Enum.reverse(bodies)
     end
   end
 
@@ -169,7 +178,7 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
 
   defp marks(project), do: Sync.ids(project, Enum.to_list(0..255))
 
-  test "facts go both ways, and a run with nothing new is one request", ctx do
+  test "facts go both ways, and a run with nothing new only compares", ctx do
     keep!(ctx.here, "Tarballs go to the north bucket.")
     on(ctx.annex, fn -> keep!(ctx.there, "The crane is checked on Mondays.") end)
     online!(ctx.annex)
@@ -186,7 +195,7 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
     asked()
     assert {:ok, outcomes, _settled} = Exchange.run("annex", settled)
     assert %{state: :same, taken: 0, sent: 0} = outcomes[ctx.here.id]
-    assert asked() == ["compare"]
+    assert asked() == ["compare", "compare"]
   end
 
   test "what both sides changed ends the same on both", ctx do
@@ -238,7 +247,7 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
     asked()
     assert {:ok, outcomes, ^settled} = Exchange.run("annex", settled)
     assert %{state: :held, held: %{"unknown_kind" => 1}} = outcomes[ctx.here.id]
-    assert asked() == ["compare"]
+    assert asked() == ["compare", "compare"]
 
     keep!(ctx.here, "The crane is checked on Mondays.")
     {:ok, _, _} = Exchange.run("annex", settled)
@@ -255,6 +264,49 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
     assert %{state: :apart, reason: :none} = outcomes[fern.id]
     refute is_map_key(outcomes, home.id)
     refute "push" in asked()
+  end
+
+  test "a machine that may not call here still gets a run", ctx do
+    link!(%{may_call_here: false, may_ask_here: true})
+    on(ctx.annex, fn -> keep!(ctx.there, "The crane is checked on Mondays.") end)
+    keep!(ctx.here, "Tarballs go to the north bucket.")
+    online!(ctx.annex)
+
+    assert {:ok, outcomes, _} = Exchange.run("annex")
+    assert %{state: :same, taken: 1, sent: 1} = outcomes[ctx.here.id]
+  end
+
+  test "a project of a domain that only this side shares is never named there", ctx do
+    link!(%{allowed_domains: [:work, :personal]})
+    {:ok, home} = Projects.create(:owner, %{name: "Home", slug: "quiet-home", domain: :personal})
+    keep!(home, "Water it on Sundays.")
+    keep!(ctx.here, "Tarballs go to the north bucket.")
+    online!(ctx.annex)
+
+    assert {:ok, outcomes, _} = Exchange.run("annex")
+    assert %{state: :same, sent: 1} = outcomes[ctx.here.id]
+    refute is_map_key(outcomes, home.id)
+
+    bodies = sent()
+    assert length(bodies) > 2
+    refute Enum.any?(bodies, &(&1 =~ "quiet-home" or &1 =~ "personal"))
+  end
+
+  test "a machine that says no domains is older and hears of no project", ctx do
+    keep!(ctx.here, "Tarballs go to the north bucket.")
+    online!(ctx.annex, fn "compare", _run -> {200, Jason.encode!(%{projects: []})} end)
+
+    assert Exchange.run("annex") == {:error, :skipped}
+    assert sent() == [~s({"projects":[]})]
+  end
+
+  test "a machine that lets nothing be read there says so on the project", ctx do
+    keep!(ctx.here, "Tarballs go to the north bucket.")
+    online!(ctx.annex, fn _act, _run -> {403, "{}"} end)
+
+    assert {:ok, outcomes, _} = Exchange.run("annex")
+    assert %{state: :apart, reason: :closed_there} = outcomes[ctx.here.id]
+    assert asked() == ["compare"]
   end
 
   test "a link that closes for the domain in the middle stops the run", ctx do

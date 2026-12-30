@@ -3,14 +3,16 @@ defmodule Ontic.Fleet.FactSync.Exchange do
   One run of the fact sync with one linked machine (ontic.platform.fact_sync). The machine
   that opened the link does both directions, since the other one may not be able to connect.
 
-    1. It sends the identity and one digest of each project here. A project whose digests are
-       equal is done, so a run with nothing new costs one request.
-    2. For the others both sides compare 256 digests, then the marks of the facts in the
+    1. It asks which domains the other side shares and goes on with those that both do. So no
+       project of a domain that one link leaves out is named there.
+    2. It sends the identity and one digest of each project here. A project whose digests are
+       equal is done, so a run with nothing new costs two small requests.
+    3. For the others both sides compare 256 digests, then the marks of the facts in the
        buckets that differ (`Ontic.Ontology.Sync`).
-    3. It fetches each fact whose mark differs or that is missing here and merges it. Then it
+    4. It fetches each fact whose mark differs or that is missing here and merges it. Then it
        pushes each one that still differs or is missing there. Both go in small batches with a
        pause after each.
-    4. It compares again, as a link can point at a fact that came later. It stops when both
+    5. It compares again, as a link can point at a fact that came later. It stops when both
        sides are equal, or when a pass changed nothing.
 
   What still differs then stays home on one side. `settled` keeps the two digests, so
@@ -57,7 +59,7 @@ defmodule Ontic.Fleet.FactSync.Exchange do
     with %{status: :online} = peer <- Store.get(name),
          true <- FactSync.takes?(peer),
          [_ | _] = domains <- FactSync.domains(name) do
-      here = Match.here(domains)
+      here = domains |> both(name) |> Match.here()
 
       {ready, apart} =
         here
@@ -70,7 +72,27 @@ defmodule Ontic.Fleet.FactSync.Exchange do
       _off_older_or_not_shared -> {:error, :skipped}
     end
   catch
+    {:stop, :closed} -> {:ok, closed(name), settled}
     {:stop, why} -> {:error, why}
+  end
+
+  # Asked in each run, as the owner can change the link there at any time. A machine that does
+  # not say it is on an older Ontic, and gets no project named.
+  defp both(domains, name) do
+    case ask(name, "compare", %{projects: []}) do
+      %{"domains" => theirs} when is_list(theirs) ->
+        Enum.filter(domains, &(to_string(&1) in theirs))
+
+      _older ->
+        throw({:stop, :skipped})
+    end
+  end
+
+  # The other machine does not let this one read there.
+  defp closed(name) do
+    for %{project: project} <- Match.here(FactSync.domains(name)),
+        into: %{},
+        do: {project.id, apart(:closed_there)}
   end
 
   defp compared(_name, [], outcomes, settled), do: {:ok, outcomes, settled}
@@ -291,6 +313,9 @@ defmodule Ontic.Fleet.FactSync.Exchange do
 
       {:ok, %Req.Response{status: 409}} ->
         throw({:stop, :busy})
+
+      {:ok, %Req.Response{status: 403}} ->
+        throw({:stop, :closed})
 
       {:ok, %Req.Response{} = response} ->
         throw({:stop, refusal(response, name)})

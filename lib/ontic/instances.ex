@@ -327,8 +327,10 @@ defmodule Ontic.Instances do
   @doc """
   Whether the machine `name` may call this one. False when its peers.json
   entry says `"may_call_here": false`: this machine calls it and shows what
-  runs there, but refuses its calls and takes no messages, facts or sessions
-  from it. Reads the file each time, so an edit holds from the next request.
+  runs there, but refuses its calls and fetches no signed facts and no sessions
+  from it. What its agents may write and read here has flags of its own, and the facts
+  of shared projects go by the one for reading (`Ontic.Fleet.FactSync.domains/1`), as
+  this machine opens the link for them. Reads the file each time, so an edit holds from the next request.
   A machine the file does not list may call with its key. A file Ontic cannot
   read, or an entry it refused, lets nobody through, since the setting may be
   in the part it could not read.

@@ -22,16 +22,23 @@ defmodule Ontic.Fleet.FactSyncTest do
     File.chmod!(path, 0o600)
   end
 
-  test "facts cross only a link with their domain, with a machine that may ask and call here" do
+  test "facts cross only a link with their domain, with a machine that may read here" do
     assert FactSync.domains("annex") == []
 
     link!()
     assert FactSync.allowed?("annex", :work)
     refute FactSync.allowed?("annex", :personal)
 
-    link!(%{enabled: false, they_connect: true})
-    assert FactSync.domains("annex") == [:work]
+    # This machine opens the link then, so the other one needs no call.
+    for entry <- [
+          %{enabled: false, they_connect: true},
+          %{may_call_here: false, may_ask_here: true}
+        ] do
+      link!(entry)
+      assert FactSync.domains("annex") == [:work]
+    end
 
+    # Without a word on reading it is what calling is.
     for entry <- [%{enabled: false}, %{may_ask_here: false}, %{may_call_here: false}] do
       link!(entry)
       assert FactSync.domains("annex") == []
