@@ -43,7 +43,7 @@ defmodule Ontic.PrWatcher.Poller do
   require Logger
 
   alias Ontic.{PrWatcher, Repo, Runtime, Watches, Workers}
-  alias Ontic.PrWatcher.{GitHub, RateLimit, Token, Watch}
+  alias Ontic.PrWatcher.{GitHub, News, RateLimit, Token, Watch}
   alias Ontic.Runtime.Inbox.Row, as: InboxRow
   alias Ontic.Sessions.Session
   alias Ontic.Watches.Deliver
@@ -540,8 +540,11 @@ defmodule Ontic.PrWatcher.Poller do
 
   defp claim_clean(current, snap, details, d_hash, now, restored_target?) do
     key = event_key(snap)
+    {wakes, told} = wakes(current, snap, now)
 
-    if key == current.last_event_key do
+    # Passing checks can become news with time, or when the PR can merge, so an
+    # unchanged key alone does not end the look.
+    if key == current.last_event_key and wakes == [] do
       had_error? = is_binary(current.error) and current.error != ""
       details_changed? = d_hash != current.details_hash
 
@@ -553,17 +556,17 @@ defmodule Ontic.PrWatcher.Poller do
           last_checked_at: now,
           last_succeeded_at: now,
           error: nil,
+          told: told,
           pending_delivery: nil
         )
         |> Repo.update!()
 
       {:unchanged, updated, details_changed? or had_error? or restored_target?, restored_target?}
     else
-      wakes = wakes(current, snap)
       n = current.events + 1
 
       if wakes == [] do
-        updated = commit_state!(current, snap, key, details, d_hash, n, nil, now)
+        updated = commit_state!(current, snap, key, details, d_hash, n, nil, told, now)
         {:committed, updated, snap.state, false, restored_target?}
       else
         token = Ecto.UUID.generate(version: 7)
@@ -575,6 +578,7 @@ defmodule Ontic.PrWatcher.Poller do
           "message_id" => message_id,
           "event_key" => key,
           "wakes" => wakes,
+          "told" => told,
           "snap" => serialize_snap(snap),
           "reserved_at" => DateTime.to_iso8601(now),
           "boot" => Ontic.Application.boot_id(),
@@ -732,9 +736,9 @@ defmodule Ontic.PrWatcher.Poller do
   defp finalize_locked(current, snap, key, details, d_hash, _wakes, n, :triggers_changed, now) do
     cleared = current |> Ecto.Changeset.change(pending_delivery: nil) |> Repo.update!()
 
-    case wakes(cleared, snap) do
-      [] ->
-        updated = commit_state!(cleared, snap, key, details, d_hash, n, nil, now)
+    case wakes(cleared, snap, now) do
+      {[], told} ->
+        updated = commit_state!(cleared, snap, key, details, d_hash, n, nil, told, now)
         {:committed, updated, snap.state, false}
 
       _remaining ->
@@ -809,11 +813,12 @@ defmodule Ontic.PrWatcher.Poller do
         {:error, :permanent, msg} -> msg
       end
 
-    updated = commit_state!(current, snap, key, details, d_hash, n, error_msg, now)
+    told = current.pending_delivery["told"]
+    updated = commit_state!(current, snap, key, details, d_hash, n, error_msg, told, now)
     {:committed, updated, snap.state, other == :ok}
   end
 
-  defp commit_state!(current, snap, key, details, d_hash, n, error_msg, now) do
+  defp commit_state!(current, snap, key, details, d_hash, n, error_msg, told, now) do
     fresh_details = preserve_newer_details(current, details, d_hash, now)
 
     base =
@@ -827,6 +832,7 @@ defmodule Ontic.PrWatcher.Poller do
         last_event_summary: PrWatcher.summary(snap),
         state_changed_at: now,
         error: error_msg,
+        told: told,
         pending_delivery: nil
       })
 
@@ -877,6 +883,7 @@ defmodule Ontic.PrWatcher.Poller do
       last_event_summary: snap_data["summary"],
       state_changed_at: now,
       error: nil,
+      told: pending["told"],
       pending_delivery: nil
     }
 
@@ -1054,44 +1061,30 @@ defmodule Ontic.PrWatcher.Poller do
   def details_hash(_other), do: details_hash(%{})
 
   @doc """
-  The transitions from `watch`'s stored state to `snap` that its `wake_on`
-  names. A merged or closed PR always notifies, even when `wake_on` is empty, save a
+  The news in `snap` that `watch`'s `wake_on` names (`Ontic.PrWatcher.News`),
+  and what is told after it. A merged or closed PR always notifies, even when `wake_on` is empty, save a
   worker whose own PR it is (`Ontic.PrWatcher.own_pr?/2`).
   """
-  @spec wakes(Watch.t(), GitHub.snapshot()) :: [String.t()]
-  def wakes(%Watch{target_kind: kind}, %{state: :merged}) when kind in [:agent, :thread],
-    do: ["merged"]
+  @spec wakes(Watch.t(), GitHub.snapshot(), DateTime.t()) :: {[String.t()], News.told() | nil}
+  def wakes(watch, %{state: state} = snap, _now) when state in [:merged, :closed],
+    do: {end_wakes(watch, snap), watch.told}
 
-  def wakes(%Watch{target_kind: kind}, %{state: :closed}) when kind in [:agent, :thread],
-    do: ["closed"]
+  def wakes(watch, snap, now) do
+    {news, told} = News.look(watch, snap, now)
+    {Enum.filter(news, &(&1 in watch.wake_on)), told}
+  end
+
+  defp end_wakes(%Watch{target_kind: kind}, %{state: state}) when kind in [:agent, :thread],
+    do: [to_string(state)]
 
   # The end of its own PR wakes no worker, so one that is done stays asleep.
-  def wakes(%Watch{target_ref: ref} = watch, %{state: state} = snap)
-      when state in [:merged, :closed] do
+  defp end_wakes(%Watch{target_ref: ref} = watch, %{state: state} = snap) do
     watch = %{watch | details: Map.get(snap, :details) || watch.details}
 
     case ref && Workers.get(ref) do
       nil -> []
       worker -> if PrWatcher.own_pr?(worker, watch), do: [], else: [to_string(state)]
     end
-  end
-
-  def wakes(watch, snap) do
-    new_head? = snap.head_sha != watch.head_sha
-
-    [
-      (snap.checks == :failure and (watch.checks_state != :failure or new_head?)) &&
-        "checks_failed",
-      (snap.checks == :success and (watch.checks_state != :success or new_head?)) &&
-        "checks_passed",
-      (snap.review == :changes_requested and
-         (watch.review_state != :changes_requested or new_head?)) &&
-        "changes_requested",
-      (snap.review == :approved and watch.review_state != :approved) && "approved",
-      (snap.mergeable == :conflicting and (watch.mergeable != :conflicting or new_head?)) &&
-        "merge_conflict"
-    ]
-    |> Enum.filter(&(is_binary(&1) and &1 in watch.wake_on))
   end
 
   defp deliver_reserved(
@@ -1229,11 +1222,25 @@ defmodule Ontic.PrWatcher.Poller do
     "Checks failed on its latest commit#{failing_checks_note(details)}. Check `gh pr checks #{n} -R #{repo}` or delegate flake/regression investigation and fixes to a worker."
   end
 
-  defp wake_line("checks_passed", _n, _repo, true, _details),
-    do: "Checks passed on its latest commit."
+  defp wake_line("checks_passed", _n, _repo, _worker?, details) do
+    "Checks passed on its latest commit" <>
+      case details do
+        %{"is_draft" => true} ->
+          "."
 
-  defp wake_line("checks_passed", _n, _repo, false, _details),
-    do: "Checks passed on its latest commit. Ready for review or merge if approved."
+        %{"merge_state" => state} when state in ~w(clean unstable has_hooks) ->
+          ", and it can merge."
+
+        %{"merge_state" => "blocked"} ->
+          ", but GitHub does not let it merge yet. A review may be missing. Ontic wakes you when it can merge."
+
+        %{"merge_state" => state} when state in ~w(behind dirty) ->
+          ", but it can't merge until its branch has the changes of its base."
+
+        _unknown ->
+          "."
+      end
+  end
 
   defp wake_line("changes_requested", n, repo, true, details) do
     "#{changes_requested_lead(details)} Read the review with `gh pr view #{n} -R #{repo} --comments` and address it."

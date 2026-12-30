@@ -60,6 +60,7 @@ defmodule Ontic.PrWatcher.GitHub do
         latestReviews(last: 10) {
           nodes {
             state
+            submittedAt
             author { login }
           }
         }
@@ -366,6 +367,7 @@ defmodule Ontic.PrWatcher.GitHub do
       "auto_merge" => is_map(pr["autoMergeRequest"]),
       "reviewers_changes_requested" => reviewers_changes_requested,
       "reviewers_approved" => reviewers_approved,
+      "changes_requested_at" => changes_requested_at(pr["latestReviews"]),
       "title" => non_empty_string(pr["title"]),
       "head_ref" => non_empty_string(pr["headRefName"]),
       "checks" => sorted_checks
@@ -429,6 +431,16 @@ defmodule Ontic.PrWatcher.GitHub do
   end
 
   defp reviewers_by_state(_other), do: {[], []}
+
+  defp changes_requested_at(%{"nodes" => nodes}) when is_list(nodes) do
+    times =
+      for %{"state" => "CHANGES_REQUESTED", "submittedAt" => at} when is_binary(at) <- nodes,
+          do: at
+
+    Enum.max(times, fn -> nil end)
+  end
+
+  defp changes_requested_at(_other), do: nil
 
   defp state_rank(:failure), do: 0
   defp state_rank(:pending), do: 1
