@@ -165,38 +165,49 @@ defmodule Ontic.Agents.SeedsTest do
     assert %{n: 4, instructions: "Mine now."} = elem(current("worker"), 1)
   end
 
-  @tag spec: "ontic.agents.seed_worker_template"
-  test "a worker template on the last release's text learns to ask with the ticket, and an edited one keeps its own" do
-    {_agent, %{instructions: today}} = current("worker")
-    assert today =~ "call decisions_ask with the ticket"
-    assert today =~ "Do not\n  only apply the needs-owner label"
+  for text <- [:last, :before_last] do
+    @tag spec: "ontic.agents.seed_worker_template", text: text
+    test "a worker template on an earlier release's text (#{text}) learns to ask with a card, and an edited one keeps its own",
+         ctx do
+      {_agent, %{instructions: today}} = current("worker")
+      assert today =~ "call decisions_ask with the ticket"
 
-    earlier =
-      String.replace(
-        today,
-        ~r/call decisions_ask with the ticket and .* asks no question\./s,
-        "apply the needs-owner label to it and say what you need."
-      )
+      assert today =~
+               ~r/On a brief.*When you need .+, call decisions_ask and say what you need\./s
 
-    # As the last release left it, its slug free again.
-    {worker, _version} = current("worker")
+      assert today =~ "Do not\n  only apply the needs-owner label"
 
-    {:ok, _} =
-      Ledger.transact({:system, :test}, "Make room", fn _change ->
-        {:ok, worker |> Ecto.Changeset.change(slug: worker.id) |> Repo.update!()}
-      end)
+      last = String.replace(today, "call decisions_ask and say what", "say what")
 
-    seeded = Enum.find(Agents.Seeds.definitions(nil), &(&1.slug == "worker"))
-    {:ok, _} = Agents.create({:system, :seeds}, %{seeded | instructions: earlier})
+      before_last =
+        String.replace(
+          last,
+          ~r/call decisions_ask with the ticket and .* asks no question\./s,
+          "apply the needs-owner label to it and say what you need."
+        )
 
-    assert Agents.Seeds.launch_instructions(earlier, :worker) == earlier
-    Ontology.Seeds.run!()
-    assert %{n: 2, instructions: ^today} = elem(current("worker"), 1)
+      earlier = Map.fetch!(%{last: last, before_last: before_last}, ctx.text)
 
-    # One the owner put back stays.
-    {:ok, _} = Agents.update(:owner, "worker", %{instructions: earlier}, 2)
-    Ontology.Seeds.run!()
-    assert %{n: 3, instructions: ^earlier} = elem(current("worker"), 1)
+      # As the last release left it, its slug free again.
+      {worker, _version} = current("worker")
+
+      {:ok, _} =
+        Ledger.transact({:system, :test}, "Make room", fn _change ->
+          {:ok, worker |> Ecto.Changeset.change(slug: worker.id) |> Repo.update!()}
+        end)
+
+      seeded = Enum.find(Agents.Seeds.definitions(nil), &(&1.slug == "worker"))
+      {:ok, _} = Agents.create({:system, :seeds}, %{seeded | instructions: earlier})
+
+      assert Agents.Seeds.launch_instructions(earlier, :worker) == earlier
+      Ontology.Seeds.run!()
+      assert %{n: 2, instructions: ^today} = elem(current("worker"), 1)
+
+      # One the owner put back stays.
+      {:ok, _} = Agents.update(:owner, "worker", %{instructions: earlier}, 2)
+      Ontology.Seeds.run!()
+      assert %{n: 3, instructions: ^earlier} = elem(current("worker"), 1)
+    end
   end
 
   @tag spec: "ontic.web.shell.req.pick_stored"
