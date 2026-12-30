@@ -36,6 +36,8 @@ defmodule Ontic.PrWatcher.Watch do
   """
   use Ontic, :schema
 
+  import Ecto.Query, only: [from: 2]
+
   @type t :: %__MODULE__{}
 
   @statuses [:active, :merged, :closed, :paused, :errored, :stopped]
@@ -72,6 +74,17 @@ defmodule Ontic.PrWatcher.Watch do
     field :expires_at, :utc_datetime_usec
     field :error, :string
     timestamps()
+  end
+
+  @doc """
+  The watches that ended and did not change since `before`. A paused or refused one is a card
+  on Home, and one with work left to do is not over.
+  """
+  @spec ended_before(DateTime.t()) :: Ecto.Query.t()
+  def ended_before(before) do
+    from w in __MODULE__,
+      where: w.status in [:merged, :closed, :stopped] and w.updated_at < ^before,
+      where: not w.merge_reconcile_pending and is_nil(w.pending_delivery)
   end
 
   @doc "The transitions a watch can wake its target on."

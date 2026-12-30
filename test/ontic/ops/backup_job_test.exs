@@ -3,11 +3,12 @@ defmodule Ontic.Ops.BackupJobTest do
   # config/runtime.exs gives it. The job reads its options from the app env, so
   # the module runs alone.
   # async: false -- mutates OS HOME and traces global Cmd.run_leaf calls
-  use ExUnit.Case, async: false
+  use Ontic.DataCase, async: false
 
   @moduletag :ops
   use Oban.Testing, repo: Ontic.Repo
 
+  import ExUnit.CaptureLog
   import Ontic.DataCase, only: [only: 1]
   import Ontic.RuntimeCase, only: [eventually: 2]
 
@@ -191,12 +192,41 @@ defmodule Ontic.Ops.BackupJobTest do
     assert Enum.sort(names -- saved) == Enum.sort(others)
     assert Ontic.Repo.Snapshot.check(Path.join(backups, "nightly-2026-12-15.db")) == :ok
 
-    # One that fails deletes nothing.
+    # One that fails deletes nothing, no row either.
     before = File.ls!(backups)
+    over = ended_watch!()
     File.mkdir!(Path.join(backups, "nightly-2026-12-16.db"))
     assert {:error, reason} = perform_job(Backup, %{"date" => "2026-12-16"})
     assert reason =~ "Could not copy"
     assert Enum.sort(File.ls!(backups) -- ["nightly-2026-12-16.db"]) == Enum.sort(before)
+    assert Ontic.Repo.reload(over)
+
+    assert :ok = perform_job(Backup, %{"date" => "2026-12-17"})
+    refute Ontic.Repo.reload(over)
+
+    # When the rows cannot go, the backup counts all the same.
+    Ontic.Repo.query!("ALTER TABLE fact_sync_refused RENAME TO away", [], write: true)
+
+    log =
+      capture_log(fn -> assert :ok = perform_job(Backup, %{"date" => "2026-12-18"}) end)
+
+    assert log =~ "Rows that are over stay until the next night"
+  end
+
+  defp ended_watch! do
+    long_ago = DateTime.add(DateTime.utc_now(), -61, :day)
+
+    Ontic.Repo.insert!(%Ontic.PrWatcher.Watch{
+      repo_slug: "acme/shop",
+      pr_number: 7,
+      domain: :work,
+      target_kind: :worker,
+      target_ref: "shop-1",
+      status: :merged,
+      expires_at: long_ago,
+      inserted_at: long_ago,
+      updated_at: long_ago
+    })
   end
 
   @tag skip: only(:sqlite)

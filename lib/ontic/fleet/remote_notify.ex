@@ -302,6 +302,26 @@ defmodule Ontic.Fleet.RemoteNotify do
     )
   end
 
+  @doc """
+  The rows that wait for nothing and did not change since `before`. The last one of a
+  conversation for a worker stays: it says on which machine that worker is.
+  """
+  @spec over_before(DateTime.t()) :: Ecto.Query.t()
+  def over_before(before) do
+    later =
+      from l in __MODULE__,
+        where: l.peer == parent_as(:watch).peer and l.ticket_ref == parent_as(:watch).ticket_ref,
+        where:
+          l.starter_session_id == parent_as(:watch).starter_session_id or
+            l.starter_thread_id == parent_as(:watch).starter_thread_id,
+        where: l.inserted_at > parent_as(:watch).inserted_at
+
+    from w in __MODULE__,
+      as: :watch,
+      where: w.updated_at < ^before and w.id not in subquery(from o in open_rows(), select: o.id),
+      where: exists(later)
+  end
+
   defp update_open(watch, set) do
     Repo.update_all(from(w in open_rows(), where: w.id == ^watch.id),
       set: [{:updated_at, DateTime.utc_now()} | set]

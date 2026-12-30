@@ -4,7 +4,8 @@ defmodule Ontic.Jobs.Backup do
   03:30 the host local time (config/runtime.exs). It writes
   `pg_dump -Fc ontic_prod` to nightly-<local date>.dump in
   `Ontic.Paths.backups_dir/0`, then deletes nightly dumps beyond the newest 14.
-  A successful run also prunes orphan project uploads and command run folders.
+  A successful run also prunes orphan project uploads, command run folders and
+  rows that are over (`Ontic.Retention`).
 
   A SQLite build writes a checked copy of its own database file there instead,
   to nightly-<local date>.db (`Ontic.Repo.Snapshot`), and keeps the newest 7 of
@@ -50,7 +51,17 @@ defmodule Ontic.Jobs.Backup do
       rotate(Path.dirname(path), Keyword.get(Ontic.Env.get(__MODULE__, []), :keep, @keep))
       Ontic.CommandRoutines.Runs.tidy()
       Uploads.prune_orphans()
+      clean_rows()
     end
+  end
+
+  # A failed job would take the whole backup again.
+  defp clean_rows do
+    Ontic.Retention.clean()
+  rescue
+    error ->
+      Logger.warning("Rows that are over stay until the next night: #{Exception.message(error)}")
+      :ok
   end
 
   @doc """

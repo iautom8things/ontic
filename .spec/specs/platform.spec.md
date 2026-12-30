@@ -525,6 +525,17 @@ decisions:
     copy deletes nothing, and no other file, link or folder is deleted. Ontic.Release.snapshot/1 writes one to a given path.
   priority: must
   stability: evolving
+- id: ontic.platform.finished_rows
+  statement: >-
+    After a nightly backup that worked, Ontic.Retention.clean/1 shall delete a watch of a
+    pull request that merged, closed or was stopped 60 days ago, a watch of a worker on a
+    linked machine that waits for nothing for 30 days, a wake of Ontic's own for another
+    machine that ended 30 days ago, and a refusal of a synced fact after a day. What is
+    open, paused or refused stays, and so do an agent's messages, a swarm's messages and
+    the last row that says on which machine a worker is. After a failed backup it deletes
+    nothing.
+  priority: must
+  stability: evolving
 - id: ontic.platform.sqlite_restore
   statement: >-
     Ontic.Release.restore/1 shall put a copy of a snapshot in place of a SQLite
@@ -1999,6 +2010,7 @@ decisions:
     - ontic.platform.sqlite_import
     - ontic.platform.sqlite_unique_jobs
     - ontic.platform.sqlite_snapshot
+    - ontic.platform.finished_rows
     - ontic.platform.sqlite_restore
     - ontic.platform.starter_sqlite
     - ontic.platform.sqlite_writer_health

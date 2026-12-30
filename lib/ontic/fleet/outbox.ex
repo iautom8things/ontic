@@ -4,8 +4,8 @@ defmodule Ontic.Fleet.Outbox do
   waiting until that machine takes them (ontic.tools.remote_messages). A
   row is `queued` until the other machine answers, then `delivered`,
   `failed` with the reason, or `expired` 24 hours after it was sent. Its
-  body is cleared on delivery, failure and expiry, so the table never keeps
-  a copy of a message the other machine has.
+  body and its list of files are cleared on delivery, failure and expiry, so the
+  table never keeps a copy of a message the other machine has.
 
   By default, at most 100 messages wait for one machine, and a body holds at most
   64 KiB. A queued row with no `next_attempt_at` is parked: it waits for
@@ -171,6 +171,7 @@ defmodule Ontic.Fleet.Outbox do
       set: [
         status: :failed,
         body: nil,
+        files: nil,
         last_error: "A later run took its place.",
         updated_at: DateTime.utc_now()
       ]
@@ -303,7 +304,7 @@ defmodule Ontic.Fleet.Outbox do
     {count, expired_rows} =
       Repo.update_all(
         from(o in __MODULE__, where: o.status == :queued and o.expires_at <= ^now, select: o),
-        set: [status: :expired, body: nil, updated_at: now]
+        set: [status: :expired, body: nil, files: nil, updated_at: now]
       )
 
     if Keyword.get(opts, :notify, false) do
@@ -339,6 +340,17 @@ defmodule Ontic.Fleet.Outbox do
   @spec expire_and_notify!(DateTime.t()) :: non_neg_integer()
   def expire_and_notify!(now \\ DateTime.utc_now()), do: expire!(now, notify: true)
 
+  @doc """
+  The wakes of Ontic's own for a thread that moved (`Ontic.Threads.Onward`) that ended before
+  `before`. A swarm's messages are not among them: they say how its members there started.
+  """
+  @spec own_wakes_before(DateTime.t()) :: Ecto.Query.t()
+  def own_wakes_before(before) do
+    from o in __MODULE__,
+      where: o.status != :queued and o.updated_at < ^before,
+      where: contains(o.message_id, "msg-wake-") and o.via not in @agent_vias
+  end
+
   @doc "The row `instance` knows as `message_id`, or nil."
   @spec get(String.t(), String.t()) :: t() | nil
   def get(instance, message_id),
@@ -353,7 +365,8 @@ defmodule Ontic.Fleet.Outbox do
     now = DateTime.utc_now()
 
     set =
-      [status: :delivered, body: nil, delivered_at: now, last_error: nil, updated_at: now] ++
+      [status: :delivered, body: nil, files: nil, delivered_at: now] ++
+        [last_error: nil, updated_at: now] ++
         if(uuid(session_id), do: [target_session_id: uuid(session_id)], else: []) ++
         if(is_binary(target_name), do: [target_name: String.slice(target_name, 0, 200)], else: [])
 
@@ -374,7 +387,7 @@ defmodule Ontic.Fleet.Outbox do
 
     case Repo.update_all(
            from(o in __MODULE__, where: o.id == ^id and o.status == :queued, select: o),
-           set: [status: :failed, body: nil, last_error: why, updated_at: now]
+           set: [status: :failed, body: nil, files: nil, last_error: why, updated_at: now]
          ) do
       {1, [failed_row]} ->
         case Keyword.get(opts, :notify, false) do
