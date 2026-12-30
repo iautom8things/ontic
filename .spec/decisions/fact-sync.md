@@ -38,7 +38,9 @@ This replaces the point of linked_recall that says nothing is copied. The rest o
 
 **An import is quiet.** It opens no card, asks nothing and wakes nobody. Two values that disagree are recorded as a conflict, and an answer on one machine closes it on the others.
 
-**What must stay home stays.** A project travels only over a link with its domain. Facts without a project, facts about a node of another domain and facts the secret scan stops do not leave.
+**Reading is the permission.** Facts cross a link when each machine lets the other one read threads and memory. Whether the other machine may call here does not count: the machine that opened the link moves the facts both ways, and the other one calls nobody. At first both were asked for, and a machine that may read everything but call nothing got no facts, with no word about it. Now the page of a project says when a link lets no facts through.
+
+**What must stay home stays.** A project travels only over a link with its domain, and only a domain that both machines have in their link. A run asks for those first, so the other machine never hears the name of a project it may not have. Facts without a project, facts about a node of another domain and facts the secret scan stops do not leave.
 
 **recall leaves out what is held here.** A linked machine names the fact behind each sentence. A sentence whose fact this machine holds in the project is not told a second time, also when it ended here or was merged into another. What the other machine learned a moment ago, or keeps home, still comes as its block.
 
@@ -60,7 +62,7 @@ This replaces the point of linked_recall that says nothing is copied. The rest o
 
 ## Consequences
 
-These hold once linked machines exchange facts by themselves. On the date of this record one machine can hand out and take in facts, and nothing calls that yet.
+Linked machines exchange facts by themselves (ontic.platform.fact_sync).
 
 An agent starts with the same facts on each machine, and with those of a machine that is asleep. The start list keeps its order and its limit of 2,000 tokens, so more facts do not make it longer.
 

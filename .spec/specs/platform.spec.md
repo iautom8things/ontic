@@ -1136,8 +1136,11 @@ decisions:
     since the other one may not be able to connect. A run starts when a link opens, about 10
     seconds after the last change of a fact and at least once a minute while facts keep
     changing, once an hour, and when a page asks. A machine tells the ones that follow its
-    events about a change with the event facts. A run sends one request with each project's
-    identity and one digest over all its facts to POST /peer/v1/operator/facts/compare. Equal
+    events about a change with the event facts. A run asks
+    POST /peer/v1/operator/facts/compare with no project which domains the other side shares,
+    and names only projects of domains that both do. A machine that does not say it is on an
+    older Ontic and is skipped. Then the run sends each project's
+    identity and one digest over all its facts to the same path. Equal
     digests end it there. Else digests, ids, fetch and push under the same path compare 256
     digests, then the marks of the facts in the buckets that differ, and move what differs in
     batches of 300 facts and 4 MB with a pause after each, over the stream channel and never
@@ -1148,8 +1151,10 @@ decisions:
     (FactSync.standing/1), which outlives a restart. A machine that only connects here is
     asked with the event facts to run. No position is kept, so a run that
     breaks off costs nothing and the next one finds what is missing. Both sides check for each
-    batch that the link serves the project's domain, that the other machine may ask here and
-    that it may call here. A project of another domain reads as one that is not here. When
+    batch that the link serves the project's domain and that the other machine may read
+    threads and memory here (may_ask_here). Whether it may call here does not count, since
+    the machine that opened the link does both directions. A machine that answers 403 lets
+    no facts through, which the project's page says. A project of another domain reads as one that is not here. When
     both machines can open the link, the one whose name comes first runs and answers the other
     409. A machine whose snapshot does not name fact_sync is skipped. A run that fails is one
     line in the log and starts again after a minute, then after twice as long each time up to

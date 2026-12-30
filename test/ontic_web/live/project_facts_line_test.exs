@@ -87,6 +87,44 @@ defmodule OnticWeb.ProjectFactsLineTest do
     refute has_element?(open(conn, project), "#project-facts")
   end
 
+  test "it says when the link lets no facts through, on either side", %{
+    conn: conn,
+    project: project
+  } do
+    sync!()
+    FactSync.heard("annex", %{project.id => :closed_there})
+    FactSync.standing(project.id)
+    view = open(conn, project)
+    assert has_element?(view, "#facts-line summary", "Facts do not travel to annex")
+    assert has_element?(view, "#facts-on-annex", "On annex, look at the link to this machine")
+
+    FactSync.heard("annex", %{project.id => {:same, %{}}})
+    link!("annex", true)
+    FactSync.standing(project.id)
+    assert has_element?(open(conn, project), "#facts-line summary", "Facts up to date with annex")
+
+    link!("annex", false)
+    view = open(conn, project)
+    assert has_element?(view, "#facts-line summary", "Facts do not travel to annex")
+    assert has_element?(view, "#facts-on-annex", "for annex on this machine")
+  end
+
+  defp link!(name, reads?) do
+    path = Ontic.Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+
+    entry = %{
+      name: name,
+      enabled: false,
+      they_connect: true,
+      may_ask_here: reads?,
+      allowed_domains: [:work]
+    }
+
+    File.write!(path, Jason.encode!([entry]))
+    File.chmod!(path, 0o600)
+  end
+
   test "it counts what stayed home, and names each reason and machine" do
     assert FactsLine.read([], 0) == nil
     assert FactsLine.read([one("annex", %{state: :apart, reason: :none, at: nil})], 3) == nil

@@ -9,7 +9,8 @@ defmodule OnticWeb.Peer.FactsController do
     * `compare` takes `projects`, each with the digest over all its facts there, and answers in
       the same order the digest here, or the reason why nothing travels. Both add how many
       facts stay home there and here (`held`). `settled` is the last pair of digests that a
-      run could not bring together.
+      run could not bring together. The answer also names the `domains` shared here, which a
+      run asks for first, with no project.
     * `digests` answers the 256 digests of a project.
     * `ids` answers the mark of each fact in `buckets`, by its id.
     * `fetch` answers the facts of `ids`, up to 4 MB. `later` holds the ids that did not fit,
@@ -45,8 +46,8 @@ defmodule OnticWeb.Peer.FactsController do
       found =
         for {%{id: id}, said, _answer} <- answers, said != :differs, into: %{}, do: {id, said}
 
-      FactSync.heard(conn.assigns.peer_name, found)
-      json(conn, %{projects: Enum.map(answers, &elem(&1, 2))})
+      if found != %{}, do: FactSync.heard(conn.assigns.peer_name, found)
+      json(conn, %{domains: conn.assigns.fact_domains, projects: Enum.map(answers, &elem(&1, 2))})
     end
   end
 

@@ -75,17 +75,18 @@ defmodule Ontic.Fleet.FactSync do
   def topic, do: Ontic.Env.test_topic("fact_sync")
 
   @doc "Whether a linked machine knows the sync, by its last snapshot."
-  @spec takes?(map()) :: boolean()
+  @spec takes?(map() | nil) :: boolean()
   def takes?(%{snapshot: %{"capabilities" => %{"fact_sync" => true}}}), do: true
   def takes?(_older), do: false
 
   @doc """
   The domains whose facts may go to and come from the machine `name`: what its link serves, as
-  long as that machine may ask here and may call here.
+  long as that machine may read threads and memory here. Whether it may call here does not
+  count, since the machine that opened the link does both directions.
   """
   @spec domains(String.t()) :: [:work | :personal]
   def domains(name) do
-    with true <- Instances.may_ask_here?(name) and Instances.may_call_here?(name),
+    with true <- Instances.may_ask_here?(name),
          {:ok, %{peers: peers}} <- Instances.read_peers(),
          %{allowed_domains: domains} = peer <- Enum.find(peers, &(&1.name == name)),
          true <- peer.enabled or Instances.connects?(peer) do
@@ -98,6 +99,29 @@ defmodule Ontic.Fleet.FactSync do
   @doc "Whether facts of `domain` may cross the link to `name` now."
   @spec allowed?(String.t(), :work | :personal) :: boolean()
   def allowed?(name, domain), do: domain in domains(name)
+
+  @doc """
+  The machines whose link has the domain of `project`, but which may not read threads and
+  memory here, so no facts travel. Only those that know the sync: a machine that only connects
+  to this one has no snapshot here and counts once a run with it was seen.
+  """
+  @spec closed(Ontic.Projects.Project.t()) :: [String.t()]
+  def closed(project) do
+    case Instances.read_peers() do
+      {:ok, %{peers: peers}} ->
+        seen = for one <- standing(project.id), do: one.machine
+
+        for %{name: name} = peer <- peers,
+            peer.enabled or Instances.connects?(peer),
+            project.domain in peer.allowed_domains,
+            not Instances.may_ask_here?(name),
+            takes?(Store.get(name)) or name in seen,
+            do: name
+
+      {:error, _why} ->
+        []
+    end
+  end
 
   @doc "Whether `message` says that facts changed."
   @spec changed?(term()) :: boolean()

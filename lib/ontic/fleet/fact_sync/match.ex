@@ -17,11 +17,26 @@ defmodule Ontic.Fleet.FactSync.Match do
   @type identity :: %{String.t() => String.t() | nil}
 
   @typedoc "Why nothing travels for a project."
-  @type reason :: :none | :two | :repository_here | :repository_there | :unknown_repository
+  @type reason ::
+          :none
+          | :two
+          | :repository_here
+          | :repository_there
+          | :unknown_repository
+          | :closed_here
+          | :closed_there
 
   @type here :: %{project: Project.t(), identity: identity(), repository: Repository.t()}
 
-  @reasons [:none, :two, :repository_here, :repository_there, :unknown_repository]
+  @reasons [
+    :none,
+    :two,
+    :repository_here,
+    :repository_there,
+    :unknown_repository,
+    :closed_here,
+    :closed_there
+  ]
 
   @doc "The open projects of `domains` here with their identities."
   @spec here([:work | :personal]) :: [here()]
@@ -105,4 +120,12 @@ defmodule Ontic.Fleet.FactSync.Match do
 
   def words(:unknown_repository, machine),
     do: "Ontic cannot tell this project's repository here or on #{machine}."
+
+  def words(:closed_here, machine),
+    do:
+      "The link lets no facts through. Allow \"Read threads and memory\" for #{machine} on this machine."
+
+  def words(:closed_there, machine),
+    do:
+      "The link lets no facts through. On #{machine}, look at the link to this machine: it has to be on, share this domain and allow \"Read threads and memory\"."
 end

@@ -72,6 +72,16 @@ defmodule OnticWeb.Peer.FactsControllerTest do
     end
   end
 
+  test "compare names the domains shared here, also with no project" do
+    assert json_response(ask("compare", %{projects: []}), 200) ==
+             %{"domains" => ["work"], "projects" => []}
+
+    link!(%{allowed_domains: [:work, :personal]})
+
+    assert %{"domains" => ["work", "personal"]} =
+             json_response(ask("compare", %{projects: []}), 200)
+  end
+
   test "nothing is answered to a machine that may not ask or call here, or to an agent's key",
        ctx do
     body = %{project: identity(ctx.birch, "work")}
@@ -82,7 +92,9 @@ defmodule OnticWeb.Peer.FactsControllerTest do
     assert json_response(ask("digests", body), 403)["error"] ==
              "This machine shares no facts with yours."
 
-    link!(%{may_call_here: false})
+    # The sync asks for less than a call does, and a call stays refused.
+    link!(%{may_call_here: false, may_ask_here: true})
+    assert FactSync.domains("annex") == [:work]
     assert ask("digests", body).status == 401
   end
 
