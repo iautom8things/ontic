@@ -1,0 +1,22 @@
+{
+  "request": {
+    "body": {
+      "actor": "ontic-session-1",
+      "decision": "withdraw",
+      "digest": "sha256:aca4f9c429708b49fd5112f074a03b9a5eb0228fa15044798487d54fc7dbfe89",
+      "hold": "h-3"
+    },
+    "method": "POST",
+    "path": "/ontic/cards/decide"
+  },
+  "response": {
+    "body": {
+      "card": "ap_dddddddddddddddddddddddddd",
+      "decision": "withdraw",
+      "hold": "h-3",
+      "ok": true
+    },
+    "content_type": "application/json; charset=utf-8",
+    "status": 200
+  }
+}

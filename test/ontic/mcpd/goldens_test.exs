@@ -6,6 +6,7 @@ defmodule Ontic.Mcpd.GoldensTest do
 
   @moduletag :mcpd
 
+  alias Ontic.Holds.Sender
   alias Ontic.Mcpd.Client
   alias Ontic.ScratchMcpd
 
@@ -61,6 +62,26 @@ defmodule Ontic.Mcpd.GoldensTest do
 
     assert_received {:mcpd, :ontic, %{method: "GET", path: "/ontic/cards", headers: headers}}
     assert headers["authorization"] == "Bearer " <> golden!("bearer")["bearer"]
+  end
+
+  @tag spec: "ontic.outbox.goldens_pinned"
+  test "a withdrawn card reads as no decision of the owner, from the call and from the outcome" do
+    opts =
+      ScratchMcpd.stub!(%{outcome: fn "h-3" -> golden!("hold_withdrawn")["response"]["body"] end})
+
+    assert {:ok, %{"decisions" => decisions}} = Client.list_cards(opts)
+    assert "withdraw" in decisions
+
+    withdraw = golden!("decide_withdraw_by_hold")
+    assert {:ok, answer} = Client.decide(withdraw["request"]["body"], opts)
+    assert answer == withdraw["response"]["body"]
+
+    assert {:ok, %{"decision" => "withdrawn", "outcome" => "not_run"}} =
+             Client.outcome("h-3", opts)
+
+    # mcpd's words to the call that waited on the card. A rejection would deny the draft.
+    words = "Withdrawn in Ontic before approval. Nothing was run."
+    assert Sender.classify({:ok, ScratchMcpd.result(words, true)}) == :dropped
   end
 
   defp golden!(name), do: ScratchMcpd.golden!(name)

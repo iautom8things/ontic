@@ -242,7 +242,8 @@ defmodule Ontic.ScratchMcpd do
   end
 
   @decides ~w(decide_approve_by_hold decide_bad_request decide_digest_mismatch decide_not_found
-              decide_reject_by_card decide_reject_by_hold decide_short_name_missing decide_short_name_wrong)
+              decide_reject_by_card decide_reject_by_hold decide_short_name_missing decide_short_name_wrong
+              decide_withdraw_by_hold)
 
   @doc "The golden answer to a decide body, or an approve naming its hold."
   @spec decide_golden(map()) :: {pos_integer(), map()}

@@ -1,0 +1,21 @@
+{
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/ontic/holds/h-3"
+  },
+  "response": {
+    "body": {
+      "at": "2026-12-04T09:01:00.000000Z",
+      "card": "ap_dddddddddddddddddddddddddd",
+      "decision": "withdrawn",
+      "hold": "h-3",
+      "modified": false,
+      "outcome": "not_run",
+      "state": "closed",
+      "via": "ontic"
+    },
+    "content_type": "application/json; charset=utf-8",
+    "status": 200
+  }
+}
