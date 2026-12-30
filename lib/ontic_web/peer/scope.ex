@@ -443,20 +443,13 @@ defmodule OnticWeb.Peer.Scope do
     owned = sessions ++ Map.values(threads) ++ workers ++ Map.values(agents)
     projects = project_domains(for %{project_id: "" <> _ = id} <- owned, do: id)
 
-    logins =
-      for %{project_id: nil} = thread <- Map.values(threads),
-          login = {thread.harness, thread.profile},
-          uniq: true,
-          into: %{},
-          do: {login, Domains.domain_of(login)}
-
     read = %{
       sessions: Map.new(sessions, &{&1.id, &1}),
       threads: threads,
       workers: Map.new(workers, &{&1.ticket_ref, &1}),
       agents: agents,
       projects: projects,
-      logins: logins
+      logins: threads |> Map.values() |> logins()
     }
 
     Map.new(sessions, &{&1.id, session_domain(&1, read)})
@@ -513,6 +506,15 @@ defmodule OnticWeb.Peer.Scope do
       [] -> sessions
       parents -> sessions ++ with_parents(parents, known)
     end
+  end
+
+  # The domain of each login that a thread without a project runs on.
+  defp logins(threads) do
+    for %{project_id: nil} = thread <- threads,
+        login = {thread.harness, thread.profile},
+        uniq: true,
+        into: %{},
+        do: {login, Domains.domain_of(login)}
   end
 
   defp by_id(_schema, []), do: %{}
@@ -683,6 +685,76 @@ defmodule OnticWeb.Peer.Scope do
 
   def watch_domain(%{target_ref: ref, domain: domain}),
     do: if(thread = Thread.load(ref), do: thread_domain(thread), else: domain)
+
+  @doc "`watch_domain/1` of many watches, by their id, with one read for what most of them wake."
+  @spec watch_domains([Watch.t()]) :: %{String.t() => domain() | nil}
+  def watch_domains(watches) do
+    refs = for %{target_kind: :worker, target_ref: ref} <- watches, uniq: true, do: ref
+
+    workers =
+      if refs == [],
+        do: %{},
+        else:
+          Map.new(Repo.all(from w in Worker, where: w.ticket_ref in ^refs), &{&1.ticket_ref, &1})
+
+    threads =
+      woken_threads(
+        for %{target_kind: :thread, target_ref: ref} <- watches,
+            {:ok, ^ref} <- [Ecto.UUID.cast(ref)],
+            uniq: true,
+            do: ref
+      )
+
+    owned = Map.values(workers) ++ Map.values(threads)
+
+    read = %{
+      projects: project_domains(for %{project_id: "" <> _ = id} <- owned, do: id),
+      logins: threads |> Map.values() |> logins()
+    }
+
+    {known, others} =
+      Enum.split_with(watches, &(&1.target_kind == :worker or is_map_key(threads, &1.target_ref)))
+
+    # An agent, or what is gone.
+    others =
+      for {_same, [watch | _] = same} <- Enum.group_by(others, &{&1.target_ref, &1.domain}),
+          domain <- [watch_domain(watch)],
+          %{id: id} <- same,
+          do: {id, domain}
+
+    for watch <- known, into: Map.new(others) do
+      case watch do
+        %{target_kind: :worker, target_ref: ref} when not is_map_key(workers, ref) ->
+          {watch.id, watch.domain}
+
+        %{target_kind: :worker, target_ref: ref} ->
+          {watch.id, own_or_projects(workers[ref], read)}
+
+        %{target_ref: ref} ->
+          {watch.id, own_or_projects(threads[ref], read)}
+      end
+    end
+  end
+
+  defp own_or_projects(%Worker{project_id: nil, domain: domain}, _read), do: domain
+
+  defp own_or_projects(%Threads.Thread{project_id: nil} = thread, read),
+    do: Threads.domain(thread, nil, read.logins[{thread.harness, thread.profile}])
+
+  defp own_or_projects(%{project_id: id}, read), do: read.projects[id]
+
+  # A thread without its agent does not load.
+  defp woken_threads([]), do: %{}
+
+  defp woken_threads(ids) do
+    Repo.all(
+      from t in Threads.Thread,
+        join: a in Agents.Agent,
+        on: a.id == t.agent_id,
+        where: t.id in ^ids
+    )
+    |> Map.new(&{&1.id, &1})
+  end
 
   @doc "Whether the link of `conn` may know of a pull request watch."
   @spec watch?(Plug.Conn.t(), Watch.t()) :: boolean()
