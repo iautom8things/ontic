@@ -64,8 +64,9 @@ config :ontic, :hidden_skills, []
 # Recovery) start only when this is true. config/test.exs turns it off.
 config :ontic, :start_background, true
 
-# Linked machines keep the facts of a shared project the same.
-config :ontic, Ontic.Fleet.FactSync, on: true
+# Linked machines keep the facts of a shared project the same. Off until the sync's
+# test with three machines is stable.
+config :ontic, Ontic.Fleet.FactSync, on: false
 
 # Claude sessions run in Code Mode: the model batches tool calls into one
 # script, so a chat takes fewer round trips and keeps outputs out of its

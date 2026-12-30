@@ -1142,8 +1142,8 @@ decisions:
     machine that never took in facts first writes a backup of its database, the way the
     nightly job does, to before-first-facts in the backups folder. Until it is there the
     machine takes in nothing and answers push with 409. When the backup fails it logs one
-    line, takes in nothing, and the next run tries again. The sync is on. Config can turn
-    it off: then no process runs, the routes answer 404 and the snapshot says false.
+    line, takes in nothing, and the next run tries again. The sync is off until config
+    turns it on: then no process runs, the routes answer 404 and the snapshot says false.
   priority: must
   stability: evolving
 - id: ontic.platform.fact_sync_match
