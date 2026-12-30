@@ -444,7 +444,7 @@ defmodule Ontic.Fleet.AgentRpc do
   end
 
   defp open(transport, peer) do
-    case transport.open(peer, System.unique_integer([:positive])) do
+    case transport.open(peer, :once) do
       {:ok, handle} ->
         {:ok, handle}
 

@@ -72,7 +72,8 @@ defmodule Ontic.Fleet.Links do
            HostFiles.update_json(Instances.peers_path(), [], fn entries ->
              {:ok, Enum.reject(entries, &named?(&1, name))}
            end),
-         do: Manager.check_now()
+         # Its own process alone stops. The other machines keep their connections.
+         do: Manager.check_now(name)
   end
 
   @doc "Takes back `remove/1`, from the copies it kept."

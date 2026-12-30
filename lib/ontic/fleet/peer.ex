@@ -62,6 +62,7 @@ defmodule Ontic.Fleet.Peer do
   @seen_every_ms to_timeout(minute: 5)
   @pull_again_ms to_timeout(minute: 1)
   @max_answers 8
+  @answer_ms to_timeout(second: 30)
   # A pause between two tries to connect, and the time a slow snapshot may take.
   @away_s 180
   @busy_ms 2_000
@@ -506,6 +507,8 @@ defmodule Ontic.Fleet.Peer do
     state = cancel(state, :pull_timer)
     if state.listener, do: Process.unlink(state.listener) && Process.exit(state.listener, :kill)
     if state.fetch, do: Task.shutdown(state.fetch, :brutal_kill)
+    # Their answers have no way back.
+    for pid <- state.answers, do: Process.exit(pid, :kill)
     if state.handle, do: state.transport.close(state.handle)
     # Wait briefly for an in-flight outbox drain to finish its DB queries cleanly
     # instead of killing it mid-checkout (which also kills the test sandbox owner).
@@ -565,32 +568,47 @@ defmodule Ontic.Fleet.Peer do
   ## Its questions
 
   # A process of its own reads and answers, so this one goes on. Past the limit the asking
-  # machine hears nothing, and tells its agent that no answer came in time.
-  defp answer(%{answers: answers} = state, _question) when length(answers) >= @max_answers do
-    Logger.warning("#{state.name} asks too much at once. One question was left out.")
+  # machine hears so at once.
+  defp answer(%{answers: answers} = state, %{"id" => id}) when length(answers) >= @max_answers do
+    Logger.warning("#{state.name} asks too much at once. One question was refused.")
+    busy = "#{Ontic.Instances.name()} answers too many questions at once. Ask again in a moment."
+    _pid = send_answer(state, id, fn -> Line.refuse(busy) end)
     state
   end
 
   defp answer(state, %{"id" => id} = question) when is_binary(id) do
     name = state.name
-    req = request(state, :rpc)
-    callers = [self() | Process.get(:"$callers", [])]
-
-    pid =
-      spawn_link(fn ->
-        Process.put(:"$callers", callers)
-        {status, body} = Line.answer(name, question)
-
-        Req.post(req,
-          url: "/peer/v1/answers/" <> URI.encode(id, &URI.char_unreserved?/1),
-          json: %{status: status, body: Jason.Fragment.new(body)}
-        )
-      end)
-
+    pid = send_answer(state, id, fn -> in_time(fn -> Line.answer(name, question) end) end)
     %{state | answers: [pid | state.answers]}
   end
 
   defp answer(state, _unreadable), do: state
+
+  defp send_answer(state, id, read) do
+    req = request(state, :rpc)
+    callers = [self() | Process.get(:"$callers", [])]
+
+    spawn_link(fn ->
+      Process.put(:"$callers", callers)
+      {status, body} = read.()
+
+      Req.post(req,
+        url: "/peer/v1/answers/" <> URI.encode(id, &URI.char_unreserved?/1),
+        json: %{status: status, body: Jason.Fragment.new(body)}
+      )
+    end)
+  end
+
+  # A read that hangs or crashes ends here, in words, and gives its place to the next question.
+  defp in_time(read) do
+    Process.flag(:trap_exit, true)
+    task = Task.async(read)
+
+    case Task.yield(task, cfg(:answer_ms, @answer_ms)) || Task.shutdown(task, :brutal_kill) do
+      {:ok, answer} -> answer
+      _late_or_crashed -> Line.refuse("#{Ontic.Instances.name()} could not read that in time.")
+    end
+  end
 
   ## The snapshot
 

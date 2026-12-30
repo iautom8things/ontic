@@ -106,20 +106,30 @@ defmodule Ontic.Fleet.Line do
     end
   end
 
-  # The alias ends with the monitor, so an answer that comes too late reaches nobody.
+  # The alias ends with the monitor, so an answer that comes too late reaches nobody. The
+  # process that asked can live long, and hears no more of this stream either.
   defp put(peer, stream, id, text, wait_ms) do
     ref = Process.monitor(stream, alias: :demonitor)
     {:ok, _} = Registry.register(@registry, question_key(id), {peer, ref})
     send(stream, {:line_question, text})
 
-    receive do
-      {:line_answer, ^ref, status, body} -> {:ok, status, body}
-      {:DOWN, ^ref, :process, _pid, _why} -> {:error, :offline}
+    try do
+      receive do
+        {:line_answer, ^ref, status, body} -> {:ok, status, body}
+        {:DOWN, ^ref, :process, _pid, _why} -> {:error, :offline}
+      after
+        wait_ms -> {:error, :late}
+      end
     after
-      wait_ms -> {:error, :late}
+      Registry.unregister(@registry, question_key(id))
+      Process.demonitor(ref, [:flush])
+
+      receive do
+        {:line_answer, ^ref, _status, _body} -> :ok
+      after
+        0 -> :ok
+      end
     end
-  after
-    Registry.unregister(@registry, question_key(id))
   end
 
   @doc "Hands the answer of `peer` to the process that asked, or says that nobody waits for it."
@@ -158,19 +168,21 @@ defmodule Ontic.Fleet.Line do
       case checked(peer, question) do
         {:ok, answer} -> {200, Jason.encode!(answer)}
         {:cross_domain, domain} -> {409, Jason.encode!(%{domain: domain})}
-        {:error, why} -> refused(why)
+        {:error, why} -> refuse(why)
       end
 
     if byte_size(body) > @max_answer,
-      do: refused("That answer is over 512 KiB. Read it on #{Instances.name()}."),
+      do: refuse("That answer is over 512 KiB. Read it on #{Instances.name()}."),
       else: {status, body}
   rescue
     error ->
       Logger.warning("Could not answer a question of #{peer}: #{Exception.message(error)}")
-      refused("#{Instances.name()} could not read that.")
+      refuse("#{Instances.name()} could not read that.")
   end
 
-  defp refused(why), do: {422, Jason.encode!(%{error: why})}
+  @doc "The answer that says in words why there is none."
+  @spec refuse(String.t()) :: {422, String.t()}
+  def refuse(why), do: {422, Jason.encode!(%{error: why})}
 
   defp checked(peer, %{"kind" => kind, "domain" => domain, "params" => %{} = params})
        when kind in @kinds and domain in ["work", "personal"] do

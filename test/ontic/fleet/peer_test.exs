@@ -418,6 +418,29 @@ defmodule Ontic.Fleet.PeerTest do
     assert error =~ "administratively prohibited"
   end
 
+  @tag spec: "ontic.platform.peer_links"
+  test "unlinking one machine leaves the connection to another one open", %{name: name} do
+    File.mkdir_p!(Ontic.Paths.config_dir())
+
+    entry =
+      &%{name: &1, ssh_target: "me@" <> &1, ssh_key_path: "/keys/x", allowed_domains: ["work"]}
+
+    gone = name <> "-gone"
+    File.write!(Ontic.Instances.peers_path(), Jason.encode!([entry.(name), entry.(gone)]))
+    File.chmod!(Ontic.Instances.peers_path(), 0o600)
+    {:ok, _fleet} = Ontic.Instances.load_peers()
+    for one <- [name, gone], do: FleetStub.write_key!(one, "a-key")
+    FleetStub.serve(&FleetStub.snapshot_json/1)
+    start!(name)
+    assert_receive {:events_opened, _gen}
+    assert_receive {:fleet_changed, ^name, :snapshot}
+
+    assert :ok = Ontic.Fleet.Links.remove(gone)
+    assert Store.get(gone) == nil
+    refute_receive {:events_opened, _gen}, 100
+    assert status(name) == :online
+  end
+
   @tag spec: "ontic.platform.fleet_peer"
   test "Check now reads peers.json and the rotated key again, and last_seen_at is written once per 5 minutes",
        %{name: name} do
