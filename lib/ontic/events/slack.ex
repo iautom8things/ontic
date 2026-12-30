@@ -4,7 +4,9 @@ defmodule Ontic.Events.Slack do
 
   Slack has no list of all news, so a subscription names its channels and each one is asked for
   its newest messages. Every message says when its last reply came, so only a thread with a new
-  reply is read. A thread under a message older than those is read when a subscription names it.
+  reply is read. A thread whose first message is older than those is still followed for 7 days
+  after its last reply, 25 in each channel and five in a read, so its news can take five
+  minutes. One that a subscription names is asked for in each read.
 
   The cursor holds one time for each channel, the one of its newest message or reply, and
   Slack's own. A read looks two minutes further back, and Ontic knows by the key what it has. Once that
@@ -25,6 +27,9 @@ defmodule Ontic.Events.Slack do
   @overlap 120_000_000
   @settled 3_600_000_000
   @lookups 20
+  @followed 25
+  @asked 5
+  @followed_for 7 * 86_400_000_000
   @told [nil, "bot_message", "file_share", "me_message", "thread_broadcast"]
 
   # Slack counts as work, as Jira does (ontic.domains.req.jira_work_only).
@@ -182,6 +187,7 @@ defmodule Ontic.Events.Slack do
         "day" => cursor["day"],
         "since" => cursor["since"] || %{},
         "newest" => %{},
+        "threads" => cursor["threads"] || %{},
         "queue" => for({name, %{"id" => id}} <- places, do: channel(id, name, wanted)),
         "said" => cursor["said"],
         "gone" => missing
@@ -209,6 +215,7 @@ defmodule Ontic.Events.Slack do
       # A thread can go with its first message. A channel that is gone must not stop the others.
       {:refused, code, _words} when code in ~w(not_found forbidden bad_request) ->
         gone = if now["thread"], do: [], else: [now["name"]]
+        cursor = forget(cursor, now["in"], [now["thread"]])
         {:ok, page([], %{cursor | "queue" => rest, "gone" => cursor["gone"] ++ gone})}
 
       {:refused, _code, words} ->
@@ -242,7 +249,9 @@ defmodule Ontic.Events.Slack do
     case authors -- Map.keys(cursor["people"]) do
       [] ->
         events = Enum.map(told, &event(&1, account, now, cursor["people"]))
-        more = threads(now, messages, floor) ++ next(now, page, length(new) == length(messages))
+        {older, cursor} = follow(cursor, now, messages)
+        next = next(now, page, length(new) == length(messages))
+        more = threads(now, messages, floor) ++ older ++ next
         {:ok, page(events, %{cursor | "queue" => more ++ tl(cursor["queue"])})}
 
       strangers ->
@@ -262,14 +271,16 @@ defmodule Ontic.Events.Slack do
 
   # What came after this is new. The first read of a channel tells what it finds to nobody, but
   # Ontic keeps its keys, so the next read knows it again.
+  defp floor(_cursor, %{"after" => last}), do: overlap(us(last))
+
   defp floor(%{"since" => since, "newest" => newest}, %{"in" => id}) do
-    case us(since[id]) do
-      0 when not is_map_key(since, id) -> max(us(newest[id]) - @overlap, 0)
-      time -> if settled?(time), do: time, else: time - @overlap
-    end
+    if is_map_key(since, id),
+      do: overlap(us(since[id])),
+      else: max(us(newest[id]) - @overlap, 0)
   end
 
-  defp settled?(time), do: System.os_time(:microsecond) - time > @settled
+  defp overlap(time),
+    do: if(System.os_time(:microsecond) - time > @settled, do: time, else: time - @overlap)
 
   defp threads(%{"thread" => _thread}, _messages, _floor), do: []
 
@@ -277,6 +288,40 @@ defmodule Ontic.Events.Slack do
     news = for message <- messages, us(message["latest_reply"]) > floor, do: message["ts"]
     named = (now["threads"] || []) -- Enum.map(messages, & &1["ts"])
     for ts <- news ++ named, do: now |> Map.take(~w(in name)) |> Map.put("thread", ts)
+  end
+
+  # The threads of a channel that had a reply lately, each with the time of its last one, those
+  # first that were not asked for the longest. Slack says the news of those on the page itself.
+  defp follow(cursor, %{"thread" => thread, "in" => id}, messages) do
+    last = messages |> Enum.map(&us(&1["ts"])) |> Enum.max(fn -> 0 end)
+    known = Enum.find_value(followed(cursor, id), 0, fn [ts, last] -> if ts == thread, do: us(last) end)
+    {[], remember(cursor, id, [[thread, ts(max(last, known))]])}
+  end
+
+  defp follow(cursor, %{"next" => _older_page}, _messages), do: {[], cursor}
+
+  defp follow(cursor, %{"in" => id} = now, messages) do
+    cursor = forget(cursor, id, Enum.map(messages, & &1["ts"]) ++ (now["threads"] || []))
+    asked = cursor |> followed(id) |> Enum.take(@asked)
+    here = for %{"ts" => ts, "latest_reply" => <<_, _::binary>> = last} <- messages, do: [ts, last]
+
+    {for([ts, last] <- asked, do: %{"in" => id, "name" => now["name"], "thread" => ts, "after" => last}),
+     remember(cursor, id, asked ++ here)}
+  end
+
+  defp followed(cursor, id), do: cursor["threads"][id] || []
+
+  defp forget(cursor, id, threads) do
+    left = Enum.reject(followed(cursor, id), fn [ts, _last] -> ts in threads end)
+    put_in(cursor, ["threads", id], left)
+  end
+
+  defp remember(cursor, id, threads) do
+    cursor = forget(cursor, id, Enum.map(threads, &hd/1))
+    from = us(cursor["newest"][id]) - @followed_for
+    all = for [_ts, last] = thread <- followed(cursor, id) ++ threads, us(last) > from, do: thread
+    keep = all |> Enum.sort_by(fn [_ts, last] -> us(last) end, :desc) |> Enum.take(@followed)
+    put_in(cursor, ["threads", id], Enum.filter(all, &(&1 in keep)))
   end
 
   # A thread is asked for what is new alone. A channel goes back until it meets what is known.
@@ -350,6 +395,7 @@ defmodule Ontic.Events.Slack do
         "people" => if(cursor["day"] == today, do: cursor["people"], else: %{}),
         "day" => today,
         "since" => Map.take(since, ids),
+        "threads" => Map.take(cursor["threads"], ids),
         "said" => said
       }
     }

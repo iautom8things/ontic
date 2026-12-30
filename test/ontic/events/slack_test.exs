@@ -176,6 +176,37 @@ defmodule Ontic.Events.SlackTest do
   end
 
   @tag spec: "ontic.events.slack"
+  test "a thread is followed for a week after its last reply, 25 at most, five in a read", ctx do
+    day = 86_400
+    # 27 threads, the last reply of each a minute after that of the one before.
+    old = for i <- 1..27, do: message(at(i))
+    replies = for i <- 1..27, do: reply(at(100 + i * 60), at(i))
+    put!(messages: %{@release => old ++ replies})
+    subscription = active!(ctx.session)
+    cursor = fn -> Repo.reload!(ctx.source).cursor["threads"][@release] end
+    assert length(cursor.()) == 25
+
+    # Now they are older than a page.
+    new = for i <- 1..4, do: message(at(day + i))
+    news = [reply(at(day + 50), at(1)), reply(at(day + 60), at(20))]
+    all = new ++ news ++ old ++ replies
+    heard(subscription, all, page: 2)
+    asked("conversations_replies")
+
+    for _read <- 1..5 do
+      heard(subscription, all, page: 2)
+      assert length(Enum.uniq_by(asked("conversations_replies"), & &1["ts"])) == 5
+    end
+
+    # The first thread was the 26th by its last reply, so it is not followed.
+    told = for {"reply.created", at} <- heard(subscription), do: at
+    assert told == [day + 60]
+
+    heard(subscription, [message(at(9 * day)) | all], page: 2)
+    assert cursor.() == []
+  end
+
+  @tag spec: "ontic.events.slack"
   test "only a member's words are told, and what this login wrote is left out", ctx do
     subscription = active!(ctx.session)
 
