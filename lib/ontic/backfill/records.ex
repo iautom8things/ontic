@@ -31,7 +31,8 @@ defmodule Ontic.Backfill.Records do
       nothing counts twice.
     * Antigravity (`agy:<session>:<step>:L<line>`): only `USER_INPUT`,
       `PLANNER_RESPONSE` (its text and tool calls) and `GENERIC` (a tool
-      result) steps that are not the SDK's own; thinking is left out.
+      result) steps that are not the SDK's own; thinking, tries agy stopped and
+      messages the model made up (`AgyStore.jsonl_reply/1`) are left out.
     * Grok (`grok:<session>:m<n>`): `updates.jsonl` lines are decoded in
       parallel and folded in order into messages as the Grok store reads
       them (`Ontic.Harness.Grok.Store.fold/2`), thoughts left out.
@@ -46,6 +47,7 @@ defmodule Ontic.Backfill.Records do
   uuids.
   """
 
+  alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.Grok.Store
 
   @type record :: %{
@@ -209,7 +211,7 @@ defmodule Ontic.Backfill.Records do
   end
 
   defp agy_step("PLANNER_RESPONSE", map, n, sid, _bound) do
-    text = plain(map["content"])
+    {text, _made_up} = AgyStore.jsonl_reply(map)
 
     calls =
       for %{} = call <- List.wrap(map["tool_calls"]),

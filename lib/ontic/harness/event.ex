@@ -60,6 +60,8 @@ defmodule Ontic.Harness.Event do
           | {:message_done, %{message_id: String.t(), role: :assistant | :user}}
           # In place of message_done: the harness stopped this reply and tries again.
           | {:message_dropped, %{message_id: String.t()}}
+          # Messages the model made up after its reply's text: never a word of the reply.
+          | {:made_up_delta, %{message_id: String.t(), text: String.t()}}
           | {:thinking_delta, %{message_id: String.t() | nil, text: String.t()}}
           | {:thinking, %{message_id: String.t(), on: boolean()}}
           | {:tool_started,

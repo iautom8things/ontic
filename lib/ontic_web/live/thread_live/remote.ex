@@ -869,6 +869,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   def entry_json(%{type: :system, text: text} = entry) when is_binary(text),
     do: [Map.put(base(entry, "system"), "text", text)]
 
+  # The words nobody said stay on this machine.
+  def entry_json(%{type: :made_up} = entry),
+    do: [Map.put(base(entry, "system"), "text", "Messages the model made up")]
+
   def entry_json(%{type: :run} = run) do
     label =
       case Entries.tally(run) do

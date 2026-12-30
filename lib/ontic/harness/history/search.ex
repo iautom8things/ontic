@@ -665,7 +665,7 @@ defmodule Ontic.Harness.History.Search do
 
         {:ok, %{"type" => "PLANNER_RESPONSE"} = map} ->
           if map["source"] != "SYSTEM_SDK" do
-            text = plain_text(map["content"])
+            {text, _made_up} = AgyStore.jsonl_reply(map)
 
             if String.trim(text) != "" do
               %{

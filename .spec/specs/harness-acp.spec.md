@@ -109,6 +109,9 @@ decisions:
 - id: ontic.harness.acp.req.reattach_once
   priority: must
   statement: "Reopening an agy or Grok thread while a turn runs shows each finished message once and then the running turn's events once, deduped by the harness message id where the updates carry one and by turn boundary where they do not. Grok's updates name no message but name their model stream (`_meta` promptId and streamStartMs, live and in `updates.jsonl`), so the live client and the store both name a Grok message `<promptId>:<streamStartMs>` of the update it opens on (`Ontic.Harness.Grok.Store.message_id/1`). Locking the phone mid-turn and reopening loses no event and repeats none. The prompt response clears the live turn's permission and tool deduplication state on success, cancellation or error."
+- id: ontic.harness.acp.req.made_up_messages
+  priority: must
+  statement: "Role marks an agy model writes itself (a line that says only `user`, then `<USER_REQUEST>` or `The following is a <SYSTEM_MESSAGE>` at the start of the next) end its reply (`Ontic.Harness.ACP.MadeUp`), live, also when a mark is split over chunks, and from the store and the transcript. A mark in the middle of a line or in a fenced code block is a quote and stays, unless 20 line breaks come right before it. What follows the mark is `made_up` beside a stored message and `made_up_delta` live, never `text`, so history search, handoffs, helper answers and what other agents read leave it out. The thread shows it behind one line that opens, as plain text. A turn that made up messages, or in which agy stopped two or more replies, ends with a notice that offers a hand-off to a fresh session. Nothing is stopped or held."
 - id: ontic.harness.acp.req.canary_model_free
   priority: must
   statement: "The ACP protocol canary for agy and Grok writes exactly one request, `initialize`, then stops the process, so `ontic-ship`, `/healthz` and the nightly `ProtocolCanary` job make no model call on either harness. A reply whose protocolVersion differs from the recorded one, or that lacks a capability the recording advertises, raises one `protocol_drift` pending item naming the harness; a capability the reply adds is listed and is not drift, so an agy update that only adds a feature raises nothing. Grok's canary (`Ontic.Harness.Grok.canary/1`) runs under a GROK_HOME of its own that holds no login. agy's model-calling tests run only under `make e2e-agy`."
@@ -511,6 +514,7 @@ decisions:
     - ontic.harness.acp.req.grok_hooks_floor
     - ontic.harness.acp.req.grok_ask_him
     - ontic.harness.acp.req.history_from_store
+    - ontic.harness.acp.req.made_up_messages
     - ontic.harness.acp.req.reattach_once
     - ontic.harness.acp.req.canary_model_free
     - ontic.harness.acp.req.subagent_projection

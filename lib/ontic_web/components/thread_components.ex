@@ -3793,6 +3793,32 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
+  # What the model made up after its reply: one line that opens, plain text only,
+  # so no link or chip stands for something nobody said.
+  def entry(%{entry: %{type: :made_up}} = assigns) do
+    ~H"""
+    <div id={@entry.id} data-entry="made-up" class="min-w-0">
+      <.disclosure_button
+        id={@entry.id <> "-toggle"}
+        controls={@entry.id <> "-body"}
+        class="group min-h-(--o-hit) max-w-full gap-1.5 text-graphite"
+      >
+        <.icon
+          name="hero-chevron-right-micro"
+          class="size-4 shrink-0 text-icon group-aria-expanded:rotate-90"
+        />
+        <span class="min-w-0 truncate">Messages the model made up</span>
+      </.disclosure_button>
+      <div
+        id={@entry.id <> "-body"}
+        class="hidden max-h-64 overflow-y-auto pb-3 text-meta wrap-anywhere text-graphite"
+      >
+        <span class="whitespace-pre-wrap">{@entry.text || "Still writing."}</span>
+      </div>
+    </div>
+    """
+  end
+
   def entry(%{entry: %{type: :agent, render_blocks: true}} = assigns) do
     ~H"""
     <.live_component
@@ -3979,6 +4005,23 @@ defmodule OnticWeb.ThreadComponents do
     ~H"""
     <div data-entry="system">
       <.failure id={"failure-" <> @entry.id} failure={@entry.failure}>{@entry.text}</.failure>
+    </div>
+    """
+  end
+
+  def entry(%{entry: %{type: :system, hand_off?: true}} = assigns) do
+    ~H"""
+    <div data-entry="system" class="flex items-start gap-2 text-meta text-graphite">
+      <.icon
+        name="hero-information-circle-micro"
+        class="mt-0.5 size-4 shrink-0 text-icon"
+      />
+      <div class="grid min-w-0 justify-items-start gap-(--o-gap-item)">
+        <span data-system-body class="min-w-0 wrap-anywhere">{@entry.text}</span>
+        <.button id={@entry.id <> "-hand-off"} intent={:secondary} size="sm" phx-click="hand_off">
+          Hand off to a fresh session
+        </.button>
+      </div>
     </div>
     """
   end

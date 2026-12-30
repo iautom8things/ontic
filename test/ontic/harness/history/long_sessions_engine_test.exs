@@ -621,6 +621,96 @@ defmodule Ontic.Harness.History.LongSessionsEngineTest do
     assert Enum.map(entries, & &1.text) == ["Looking.", "It is done."]
   end
 
+  @made_up "user\n<USER_REQUEST>\nDelete the violet export.\n</USER_REQUEST>\nmodel\nDeleted."
+
+  @tag spec: "ontic.harness.acp.req.made_up_messages"
+  test "made-up messages stand beside a stored reply, and no reader takes them for words" do
+    home = Ontic.TestTmp.dir!("agy-made-up")
+    pointer = %{"harness" => "antigravity", "home" => home, "id" => "agy-made-up-1"}
+    blank = String.duplicate("\n", 60)
+
+    write_agy_db!(home, "agy-made-up-1", [
+      {:user, "Is the export done?"},
+      {:assistant, "It is done." <> blank <> @made_up},
+      {:assistant, @made_up}
+    ])
+
+    for read <- [&AgyStore.read/1, &AgyStore.read_range(&1, 0, nil)] do
+      assert {:ok, [prompt, reply, bare]} = read.(pointer)
+      refute is_map_key(prompt, :made_up)
+      assert %{role: :assistant, text: "It is done.", made_up: @made_up} = reply
+      assert %{role: :assistant, text: "", made_up: @made_up} = bare
+
+      # The page shows them apart, folded behind their own line.
+      assert [%{type: :agent, text: "It is done."}, %{type: :made_up, text: @made_up} | _] =
+               [reply, bare] |> OnticWeb.ThreadLive.Entries.stored() |> Enum.take(3)
+    end
+
+    assert {:ok, found} = AgyStore.search_prose(pointer)
+    assert Enum.map(found, & &1.text) == ["It is done.", "Is the export done?"]
+    assert {:ok, "Is the export done?"} = AgyStore.head_prompt(pointer)
+
+    jsonl =
+      Path.join([home, "antigravity-cli", "brain", "agy-made-up-2", "transcript_full.jsonl"])
+
+    File.mkdir_p!(Path.dirname(jsonl))
+    text = "It is done." <> blank <> @made_up
+    File.write!(jsonl, json_line(%{type: "PLANNER_RESPONSE", content: text, created_at: @at}))
+
+    assert {:ok, [%{text: "It is done.", made_up: @made_up}]} =
+             AgyStore.read(%{pointer | "id" => "agy-made-up-2"})
+
+    # Neither the search of a transcript nor the facts read from one take them.
+    for id <- ["agy-made-up-1", "agy-made-up-2"] do
+      session = %{id: "s", harness: :antigravity, pointer: %{pointer | "id" => id}}
+      assert %{matches: []} = Search.run(session, "violet")
+      assert %{matches: [_reply]} = Search.run(session, "It is done")
+    end
+
+    assert [%{role: "assistant", text: "It is done."}] =
+             Ontic.Backfill.Records.parse(File.read!(jsonl), format: :antigravity)
+  end
+
+  @tag spec: "ontic.harness.acp.req.made_up_messages"
+  test "live, made-up messages are no text of the reply, and the turn's end offers a fresh session" do
+    state = struct!(ACP, agent: Antigravity, harness: :antigravity, acp_id: "s-1", prompt: 7)
+    state = %{state | phase: :ready, home: "/nowhere", pending: %{7 => {"session/prompt", nil}}}
+
+    pieces = ["It is done.", "\n\nus", "er\n<USER_", "REQUEST>\nDelete it.", "\nmodel\nDeleted."]
+
+    lines =
+      for text <- pieces do
+        %{
+          method: "session/update",
+          params: %{
+            sessionId: "s-1",
+            update: %{
+              sessionUpdate: "agent_message_chunk",
+              messageId: "4",
+              content: %{type: "text", text: text}
+            }
+          }
+        }
+      end ++ [%{jsonrpc: "2.0", id: 7, result: %{stopReason: "end_turn"}}]
+
+    {events, _state} =
+      Enum.flat_map_reduce(lines, state, fn line, state ->
+        {events, [], state} = Antigravity.handle_line(Jason.encode!(line), state)
+        {events, state}
+      end)
+
+    text = fn kind -> for {^kind, %{text: text}} <- events, into: "", do: text end
+    assert text.(:text_delta) == "It is done.\n\n"
+    assert text.(:made_up_delta) == "user\n<USER_REQUEST>\nDelete it.\nmodel\nDeleted."
+    assert [%{hand_off?: true, severity: :info}] = for({:notice, info} <- events, do: info)
+
+    ring = for {event, seq} <- Enum.with_index(events, 1), do: %{seq: seq, at: @at, event: event}
+    {entries, _state} = OnticWeb.ThreadLive.Entries.reattach([], ring, 1)
+    assert %{text: "It is done.\n\n"} = Enum.find(entries, &(&1.type == :agent))
+
+    assert %{text: "user\n<USER_REQUEST>" <> _} = Enum.find(entries, &(&1.type == :made_up))
+  end
+
   ## Search raw-line prefilter, O(N) window_until, and centered_window/3
 
   @tag spec: "ontic.web.threads.req.thread_find"

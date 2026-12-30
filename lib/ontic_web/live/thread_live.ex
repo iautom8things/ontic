@@ -6556,6 +6556,22 @@ defmodule OnticWeb.ThreadLive do
     {:noreply, socket |> load_thread_trust() |> put_flash(:info, "Marked done.")}
   end
 
+  # The offer under a turn that went bad: the same as the sidebar menu's item.
+  def handle_event("hand_off", _params, %{assigns: %{session_id: id}} = socket) do
+    case id && Runtime.rotate_session(id, trigger: :rotate) do
+      {:ok, _result} ->
+        {:noreply, put_flash(socket, :info, "Fresh session ready. Memory and watches preserved.")}
+
+      _gone ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "That session already ended. Your next message starts a new one."
+         )}
+    end
+  end
+
   def handle_event("compact_now", _params, socket) do
     mid = "compact-" <> Integer.to_string(System.unique_integer([:positive]))
     send_draft(socket, "/compact", mid, [])
@@ -9625,7 +9641,7 @@ defmodule OnticWeb.ThreadLive do
     changed =
       changed
       |> message_entries(active_chain(socket))
-      |> Enum.map(&fresh/1)
+      |> Enum.map(&(&1 |> fresh() |> hand_off(stamped)))
 
     socket
     |> helper_link(stamped)
@@ -9766,6 +9782,12 @@ defmodule OnticWeb.ThreadLive do
   # reply; one read from storage or a reattach shows at once.
   defp fresh(%{type: :run} = run), do: Map.put(run, :fresh, true)
   defp fresh(entry), do: entry
+
+  # Only the page of the session itself offers to hand it off.
+  defp hand_off(entry, %{event: {:notice, %{hand_off?: true}}}),
+    do: Map.put(entry, :hand_off?, true)
+
+  defp hand_off(entry, _stamped), do: entry
 
   # A session that goes idle or ends with a turn still open on the page
   # ends it there too, so its run comes out under its last message.
