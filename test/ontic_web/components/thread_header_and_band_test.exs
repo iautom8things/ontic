@@ -100,13 +100,13 @@ defmodule OnticWeb.ThreadHeaderAndBandTest do
       data: %{path: "/chat/desk", hold: %{id: "ask"}, asked_in: %{name: "Port desk"}}
     }
 
-    assigns = %{attention: %{rows: [row]}}
+    assigns = %{questions: QuickAct.questions(%{rows: [row]}, "/chat/harbor")}
 
     doc =
       ~H"""
       <ThreadComponents.composer slug="harbor" placeholder="Message" asks_open={1}>
         <:question>
-          <QuickAct.question_line attention={@attention} path="/chat/harbor" />
+          <QuickAct.question_line questions={@questions} />
         </:question>
       </ThreadComponents.composer>
       """

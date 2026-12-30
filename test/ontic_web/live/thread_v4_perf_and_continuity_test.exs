@@ -237,6 +237,9 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
       {:ok, view, _html} = live(conn, path)
       render_async(view)
       assert OnticWeb.QuietView.answers(view) == []
+
+      if path != ~p"/",
+        do: assert(OnticWeb.QuietView.answers(view, &OnticWeb.QuietView.new_snapshot/1) == [])
     end
   end
 
