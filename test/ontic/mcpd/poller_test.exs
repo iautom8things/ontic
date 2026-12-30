@@ -105,6 +105,19 @@ defmodule Ontic.Mcpd.PollerTest do
     end
   end
 
+  @tag spec: "ontic.outbox.draft_revised"
+  test "a draft with a card can change only while mcpd lists withdraw" do
+    listed = %{"cards" => [], "draining" => false}
+    newer = Map.put(listed, "decisions", ["approve", "reject", "withdraw"])
+    start_poller!(ScratchMcpd.stub!(%{cards: sequence([newer, listed])}))
+
+    :ok = Poller.poll()
+    assert Poller.withdraws?()
+    # The next mcpd is an older one.
+    :ok = Poller.poll()
+    refute Poller.withdraws?()
+  end
+
   describe "full resync" do
     @tag spec: "ontic.outbox.poller_full_resync"
     @tag spec: "ontic.outbox.scn.poll_resync_after_restart"

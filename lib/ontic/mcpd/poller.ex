@@ -107,6 +107,10 @@ defmodule Ontic.Mcpd.Poller do
   @spec draining?() :: boolean()
   def draining?, do: read(:draining, false)
 
+  @doc "Whether mcpd says it can withdraw a card. An older one lists no decisions."
+  @spec withdraws?() :: boolean()
+  def withdraws?, do: "withdraw" in read(:decisions, [])
+
   defp read(key, default) do
     case :ets.whereis(@table) do
       :undefined ->
@@ -361,6 +365,7 @@ defmodule Ontic.Mcpd.Poller do
 
     case Client.list_cards(state.client) do
       {:ok, %{"cards" => cards} = listed} when is_list(cards) ->
+        :ets.insert(@table, {:decisions, List.wrap(listed["decisions"])})
         boot_id = Map.get(listed, "mcpd_boot_id", state.mcpd_boot_id)
         {{:ok, cards, listed["draining"] == true}, reconcile_sessions(state, boot_id)}
 

@@ -60,10 +60,10 @@ defmodule Ontic.Mcpd.Cards do
   @doc """
   Decides `card`, a rendering from `Ontic.Mcpd.Poller.cards/0`, as `actor`
   (their user session). Options: `:confirm` (the typed short name), `:hold`
-  (decide by this hold ref), `:client` (passed to `Ontic.Mcpd.Client`;
+  (decide by this hold ref), `:card_id` (decide this card and no other of its hold), `:client` (passed to `Ontic.Mcpd.Client`;
   default the poller's) and `:ready?` (default: the poller's).
   """
-  @spec decide(map(), :approve | :reject, String.t(), keyword()) ::
+  @spec decide(map(), :approve | :reject | :withdraw, String.t(), keyword()) ::
           {:ok, map()}
           | {:error,
              :short_name
@@ -71,7 +71,8 @@ defmodule Ontic.Mcpd.Cards do
              | :not_ready
              | {:refused, String.t(), String.t()}
              | {:failing, String.t()}}
-  def decide(card, decision, actor, opts \\ []) when decision in [:approve, :reject] do
+  def decide(card, decision, actor, opts \\ [])
+      when decision in [:approve, :reject, :withdraw] do
     cond do
       not is_binary(card["digest"]) ->
         {:error, :no_rendering}
@@ -84,24 +85,25 @@ defmodule Ontic.Mcpd.Cards do
 
       true ->
         card
-        |> body(decision, actor, opts)
+        |> body(decision, actor, Map.new(opts))
         |> Client.decide(Keyword.get_lazy(opts, :client, &Poller.client/0))
     end
   end
 
   defp body(card, decision, actor, opts) do
     ref =
-      case {opts[:hold], card} do
-        {ref, _card} when is_binary(ref) -> %{"hold" => ref}
-        {nil, %{"client" => "ontic", "hold" => ref}} when is_binary(ref) -> %{"hold" => ref}
-        {nil, card} -> %{"card" => card["id"]}
+      case {opts, card} do
+        {%{card_id: id}, _card} -> %{"card" => id}
+        {%{hold: ref}, _card} when is_binary(ref) -> %{"hold" => ref}
+        {_opts, %{"client" => "ontic", "hold" => ref}} when is_binary(ref) -> %{"hold" => ref}
+        {_opts, card} -> %{"card" => card["id"]}
       end
 
     name = if decision == :approve, do: confirm(card, opts[:confirm])
 
     ref
     |> Map.merge(%{
-      "decision" => if(decision == :approve, do: "approve", else: "reject"),
+      "decision" => to_string(decision),
       "digest" => card["digest"],
       "actor" => actor
     })

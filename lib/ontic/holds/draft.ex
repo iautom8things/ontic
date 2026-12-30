@@ -55,13 +55,20 @@ defmodule Ontic.Holds.Draft do
   session or resumes one, as a tool hold's decision does. A chat session
   of a project thread goes back to that thread, never to its PM's
   canonical chat.
+
+  ## Versions
+
+  The owner can change a draft's text while it waits (`revise/5`). `payload` always holds the
+  text that goes out, `revision` counts the changes, and `Ontic.Holds.DraftRevision` keeps each
+  version. `payload["edited"]` is true while the text differs from the agent's. An edited draft
+  confirms no cited fact.
   """
   import Ecto.Query, only: [from: 2, dynamic: 2]
   import Ontic.Repo.Dialect, only: [json_merge: 2]
 
   alias Ontic.{Autonomy, Ledger, Pending, Repo, Secrets}
   alias Ontic.Agents.Agent
-  alias Ontic.Holds.{Hold, Words}
+  alias Ontic.Holds.{DraftRevision, Hold, Sender, Words}
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.Project
   alias Ontic.Tools.{Context, Visible}
@@ -80,6 +87,15 @@ defmodule Ontic.Holds.Draft do
   # The text fields a draft stores, in the order the screen reads them.
   @fields ~w(body to thread_ts to_label)
   @screen_fields ~w(body to thread_ts to_label summary description comment issue_type transition parent_key assignee reason labels components fields)
+  # The fields the owner can change, by draft kind, and whether one needs a text.
+  @editable %{
+    "slack_reply" => [{"body", :required}],
+    "slack_message" => [{"body", :required}],
+    "jira_comment" => [{"body", :required}],
+    "jira_create" => [{"summary", :required}, {"description", :optional}],
+    "jira_update" => [{"summary", :kept}, {"description", :kept}],
+    "jira_transition" => [{"comment", :optional}]
+  }
   @edited "These approved values were passed to the action:\n"
 
   @refusals %{
@@ -457,6 +473,188 @@ defmodule Ontic.Holds.Draft do
   defp flagged?(screen, fields),
     do: Enum.any?(screen["flagged"] || [], &(&1["field"] in fields))
 
+  ## Changing the text
+
+  @doc """
+  The text of every field the owner can change, with nil for one the draft lacks. Empty for a
+  draft that takes no change.
+  """
+  @spec texts(Hold.t()) :: %{String.t() => String.t() | nil}
+  def texts(%Hold{payload: %{"auto_approved" => true}}), do: %{}
+
+  def texts(%Hold{payload: payload}),
+    do:
+      for({field, _} <- @editable[payload["kind"]] || [], into: %{}, do: {field, payload[field]})
+
+  @doc """
+  Replaces text of a draft that waits (ontic.outbox.draft_revised). `base` is the revision the
+  owner read, and `changes` maps field names from `texts/1` to their new text. A nil takes the
+  field out, which is how Undo returns to a version without it.
+
+  Nothing is sent. The new text passes the same screen as the first, and its result replaces the
+  old one. A live card is withdrawn from mcpd first (`Ontic.Holds.Sender.take_back/3`), and
+  the text stays as it was unless mcpd confirms that. So no card can show or send another
+  text than the draft holds, and only the owner's next Approve makes a new one.
+
+  `actor` is the user session, as for `Ontic.Holds.Sender.approve/3`. Options: `:by`
+  (`:owner`, or `:card` for an agent they asked on the card) and those of `take_back/3`.
+  """
+  @spec revise(String.t(), String.t(), non_neg_integer(), map(), keyword()) ::
+          {:ok, Hold.t()} | {:error, term()}
+  def revise(ref, actor, base, changes, opts \\ []) do
+    with {:ok, hold} <- Sender.pending_draft(ref),
+         true <- hold.revision == base || {:error, :changed},
+         :ok <- changeable(hold, changes),
+         {:ok, fields} <- changed_fields(hold, changes) do
+      new = Map.merge(hold.payload, Map.new(@screen_fields, &{&1, fields[&1]}))
+
+      if texts(%{hold | payload: new}) == texts(hold) do
+        {:ok, hold}
+      else
+        new = Map.put(new, "screen", screen(fields))
+
+        with :ok <- Sender.take_back(hold, actor, opts),
+             do: write_revision(hold, new, actor, opts[:by] || :owner)
+      end
+    end
+  end
+
+  defp changeable(hold, changes) do
+    texts = texts(hold)
+
+    Enum.find_value(changes, :ok, fn {field, text} ->
+      rule = Map.new(@editable[hold.payload["kind"]])[field]
+
+      cond do
+        not is_map_key(texts, field) -> {:error, {:not_editable, field}}
+        text(text) != nil -> nil
+        rule == :required -> {:error, {:blank, field}}
+        # A Jira update without a field leaves that field as it is in Jira, so an emptied one
+        # would not do what it shows. Undo takes the field out.
+        rule == :kept and text != nil and texts[field] != nil -> {:error, {:blank, field}}
+        true -> nil
+      end
+    end)
+  end
+
+  # The same builder as `open/2`. A Jira issue's `body` is a preview of its other fields, and
+  # the builder would take an old one for a description or a comment.
+  defp changed_fields(hold, changes) do
+    kept = Map.take(hold.payload, @screen_fields)
+    kept = if is_map_key(texts(hold), "body"), do: kept, else: Map.delete(kept, "body")
+
+    with {:error, text} <- fields(hold.payload["kind"], Map.merge(kept, changes)),
+         do: {:error, {:refused, text}}
+  end
+
+  # Under the lock a claim for a card takes, and only while the draft waits at the revision they
+  # read with no live card.
+  defp write_revision(hold, new, actor, by) do
+    texts = texts(%{hold | payload: new})
+    version = %DraftRevision{hold_id: hold.id, n: hold.revision + 1, by: by, actor: actor}
+
+    actor
+    |> Sender.ledger_actor()
+    |> Ledger.transact(
+      "Changed the text of #{hold.ref}",
+      fn _change ->
+        Repo.advisory_lock!("outbox_sender")
+        first = first_version(hold)
+
+        marks =
+          new
+          |> Map.take(["screen" | @screen_fields])
+          |> Map.merge(%{"refusal" => nil, "card_error" => nil})
+          |> Map.put("edited", if(texts != first.fields, do: true))
+
+        with {:ok, revised} <- put_revision(hold, marks) do
+          if hold.revision == 0, do: Repo.insert!(first)
+          Repo.insert!(%{version | fields: texts, screen: new["screen"]})
+          {:ok, Hold.current(revised)}
+        end
+      end,
+      screen_reason: false
+    )
+    |> case do
+      {:ok, {_change, revised}} ->
+        {:ok, revised}
+
+      {:error, :changed} ->
+        with {:ok, _} <- Sender.pending_draft(hold.ref), do: {:error, :changed}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # The marks merge in the update itself, so a key the poll set meanwhile stays.
+  defp put_revision(hold, marks) do
+    card_state = if hold.backend == "mcpd", do: :withdrawn, else: hold.card_state
+
+    query =
+      from h in Hold,
+        where: h.id == ^hold.id and h.revision == ^hold.revision and h.card_state != :live,
+        where: ^Hold.waiting(),
+        select: h,
+        update: [
+          set: [
+            digest: nil,
+            card_state: ^card_state,
+            updated_at: ^DateTime.utc_now(),
+            payload: json_merge(h.payload, type(^marks, :map))
+          ],
+          inc: [revision: 1]
+        ]
+
+    case Repo.update_all(query, []) do
+      {1, [revised]} -> {:ok, revised}
+      {0, []} -> {:error, :changed}
+    end
+  end
+
+  defp first_version(%Hold{revision: 0} = hold) do
+    %DraftRevision{
+      hold_id: hold.id,
+      n: 0,
+      by: :agent,
+      actor: hold.agent_id,
+      fields: texts(hold),
+      screen: hold.payload["screen"] || %{}
+    }
+  end
+
+  defp first_version(hold), do: Repo.get_by!(DraftRevision, hold_id: hold.id, n: 0)
+
+  @doc "A draft's versions, oldest first. Empty while nobody changed it."
+  @spec versions(Hold.t()) :: [DraftRevision.t()]
+  def versions(%Hold{id: id}),
+    do: Repo.all(from r in DraftRevision, where: r.hold_id == ^id, order_by: r.n)
+
+  @doc """
+  Whether mcpd's `card` shows this draft: its mount and tool, and byte for byte every text the
+  owner can change.
+  """
+  @spec shown?(Hold.t(), map()) :: boolean()
+  def shown?(%Hold{} = hold, card) do
+    {mount, tool, _arguments} = mcpd_call(hold)
+
+    values =
+      for %{"name" => name, "value" => value} <- card["editor"] || [],
+          into: %{},
+          do: {name, value}
+
+    {card["mount"], card["tool"]} == {mount, tool} and
+      Enum.all?(texts(hold), fn {field, text} ->
+        (values[card_field(hold.payload["kind"], field)] || "") == (text || "")
+      end)
+  end
+
+  # mcpd's name for a field in its editor. Its Jira comment reads the argument `body` and
+  # shows it as `comment`.
+  defp card_field("slack_" <> _, "body"), do: "text"
+  defp card_field("jira_comment", "body"), do: "comment"
+  defp card_field(_kind, field), do: field
+
   ## Withdrawing
 
   @doc """
@@ -512,7 +710,7 @@ defmodule Ontic.Holds.Draft do
   outcome, in one change: the final text in `result`, `decided_via` as mcpd
   reports it, the card ended, the Sign-off item settled with a receipt, and
   the cited unreviewed facts confirmed when they approved in Ontic or mcpd's
-  inbox and the final text equals the draft's. `sent` takes `:final` (nil
+  inbox and the final text is the agent's own, changed neither here nor in mcpd. `sent` takes `:final` (nil
   when mcpd's outcome lacks it), `:via`, `:at` and `:modified?`.
   """
   @spec sent!(Hold.t(), map(), keyword()) :: {:ok, Hold.t()} | :decided
@@ -521,7 +719,7 @@ defmodule Ontic.Holds.Draft do
     modified? = sent[:modified?] == true
     autonomy? = sent[:autonomy?] == true or hold.payload["auto_approved"] == true
     final = sent[:final] || if(modified?, do: nil, else: body)
-    unchanged? = not modified? and final == body
+    unchanged? = not modified? and final == body and hold.payload["edited"] != true
 
     confirm? =
       unchanged? and not autonomy? and hold.status == :pending and
@@ -572,10 +770,40 @@ defmodule Ontic.Holds.Draft do
       cond do
         sent[:denied?] -> "#{hold.ref} was sent after all, approved in mcpd before the No."
         sent[:modified?] == true -> "#{hold.ref} sent with edits."
+        hold.payload["edited"] == true -> sent_edited(hold)
         true -> "#{hold.ref} sent."
       end
 
     deliver(hold, text, "draft-sent:" <> hold.id)
+  end
+
+  # Only what went out: the agent never hears of a version nobody sent. A field with a possible
+  # secret is named and not repeated, as in the answer to `outbox.draft`.
+  defp sent_edited(hold) do
+    [first, last] = [first_version(hold).fields, texts(hold)]
+    flagged = for %{"field" => field} <- hold.payload["screen"]["flagged"] || [], do: field
+
+    changed =
+      for {field, _rule} <- @editable[hold.payload["kind"]], first[field] != last[field] do
+        cond do
+          last[field] == nil ->
+            "They took out #{field_words(field)}."
+
+          field in flagged ->
+            "They changed #{field_words(field)}. It may hold a secret, so it is not repeated here."
+
+          true ->
+            "They changed #{field_words(field)}. It went out as:\n\n#{last[field]}"
+        end
+      end
+
+    Enum.join(
+      [
+        "#{hold.ref} sent. #{Ontic.Identity.display_name()} edited your draft before it went out."
+        | changed
+      ],
+      "\n\n"
+    )
   end
 
   @doc """
@@ -656,6 +884,12 @@ defmodule Ontic.Holds.Draft do
         set[:status] == :sent and hold.status == :denied -> dynamic([h], h.status == :denied)
         true -> Hold.waiting()
       end
+
+    # What mcpd ran or failed to run was this version of the text.
+    expected =
+      if set[:status] in [:sent, :failed],
+        do: dynamic([h], ^expected and h.revision == ^hold.revision),
+        else: expected
 
     case Repo.update_all(
            from(h in Hold, where: h.id == ^hold.id, where: ^expected, select: h),

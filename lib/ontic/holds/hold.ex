@@ -92,6 +92,8 @@ defmodule Ontic.Holds.Hold do
     field :snoozed_until, :utc_datetime_usec
     field :answer, :map
     field :answer_at, :utc_datetime_usec
+    # The version of a draft's text that `payload` holds, 0 as the agent wrote it.
+    field :revision, :integer, default: 0
     # Its chief of staff rests and reads the answer later (`Ontic.Agents.Rest.mark/1`).
     field :resting, :boolean, virtual: true, default: false
     timestamps()

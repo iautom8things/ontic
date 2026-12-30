@@ -1062,6 +1062,33 @@ defmodule OnticWeb.HomeTest do
     assert_receive {:decide, %{"hold" => ^ref, "decision" => "approve", "digest" => "sha256:two"}}
   end
 
+  @tag spec: "ontic.outbox.decide_with_mcpd_digest"
+  @tag spec: "ontic.outbox.draft_revised"
+  test "Home approves a draft only with the card and the text it drew", %{conn: conn, s: s} do
+    hold = s.pm |> session!(%{turn: 2}) |> draft!([]) |> set!(card_state: :live)
+    ref = hold.ref
+    cards!([card("ap_draft", client: "ontic", hold: ref, digest: "sha256:two")])
+    view = home(conn)
+    approve = "#object-hold-#{ref}-approve"
+
+    assert has_element?(
+             view,
+             approve <> "[phx-value-digest='sha256:two'][phx-value-revision='0']"
+           )
+
+    # A tap on an older card, then one on another text.
+    tap = %{"hold" => ref, "digest" => "sha256:two", "revision" => "0"}
+    render_click(view, "att_signoff", %{tap | "digest" => "sha256:one"})
+    render_click(view, "att_signoff", %{tap | "revision" => "1"})
+    refute_received {:mcpd, :ontic, %{path: "/ontic/cards/decide"}}
+    assert Repo.get!(Hold, hold.id).status == :pending
+
+    view |> element(approve) |> render_click()
+
+    assert_receive {:mcpd, :ontic,
+                    %{path: "/ontic/cards/decide", body: %{"digest" => "sha256:two"}}}
+  end
+
   @tag spec: "ontic.web.threads.req.deep_links"
   test "a link to an item Home draws opens its row and shows it once", %{conn: conn, s: s} do
     hold = s.pm |> session!(%{turn: 2}) |> draft!([]) |> set!(card_state: :expired)

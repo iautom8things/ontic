@@ -2881,12 +2881,14 @@ defmodule Ontic.Attention do
   rendering they saw. It takes one tap, whatever its risk. Sending it
   confirms the cited facts that were unreviewed
   (ontic.attention.signoff_lists_facts). A `note` goes to the agent that wrote it.
+  `revision` is the version of the text they read, and another one sends nothing.
   """
-  @spec approve_draft(String.t(), String.t(), map() | nil, String.t() | nil) ::
+  @spec approve_draft(String.t(), String.t(), non_neg_integer(), map() | nil, String.t() | nil) ::
           {:ok, :decided | :submitted} | {:error, term()}
-  def approve_draft(ref, actor, card \\ nil, note \\ nil) do
-    with {:ok, _} = approved <-
-           Sender.approve(ref, actor, if(card, do: [card: card], else: [])) do
+  def approve_draft(ref, actor, revision, card \\ nil, note \\ nil) do
+    opts = if card, do: [card: card], else: []
+
+    with {:ok, _} = approved <- Sender.approve(ref, actor, [{:revision, revision} | opts]) do
       if note, do: Holds.tell_note(Holds.get(ref), note)
       approved
     end
@@ -3235,6 +3237,8 @@ defmodule Ontic.Attention do
     hold = Hold.current(hold)
     facts = facts(hold.cites)
     n = Enum.count(facts, &unreviewed?/1)
+    # Changed text confirms no fact: it is not what the agent cited them for.
+    confirms = if hold.payload["edited"], do: 0, else: n
     agent = agent || Draft.agent_name(hold)
     label = Map.get(@draft_labels, hold.payload["kind"], "message")
 
@@ -3245,8 +3249,8 @@ defmodule Ontic.Attention do
       unreviewed: n,
       pending?: hold.status == :pending,
       notices: Draft.notices(hold),
-      approve: approve_label(n),
-      if_approve: if_approve(label, hold.target, n),
+      approve: approve_label(confirms),
+      if_approve: if_approve(label, hold.target, confirms),
       if_deny: "Nothing is sent. #{agent} reads that you said no.",
       line: hold_line(hold)
     }
