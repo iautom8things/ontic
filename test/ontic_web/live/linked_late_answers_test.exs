@@ -1,0 +1,192 @@
+defmodule OnticWeb.LinkedLateAnswersTest do
+  # A linked machine answers after the page moved on to another thread. Its answer belongs to
+  # the thread that asked. Each test's fleet, topic and stub are its own.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{FleetStub, ToolsHelpers}
+  alias OnticWeb.ThreadLive.Kept
+
+  setup :register_and_log_in_owner
+
+  @asked "/instances/annex/chat/triage-pm"
+  @elsewhere ["/instances/annex/chat/bw-ev4", "/chat/triage-pm"]
+
+  setup do
+    FleetStub.use_stub!(thread_backoff: [20])
+    ToolsHelpers.seed!()
+    :ok
+  end
+
+  # annex holds each call until the test says what it answers.
+  defp annex!(entries \\ []) do
+    test = self()
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn
+      %{method: "POST"} = conn ->
+        send(test, {:held, List.last(conn.path_info), self()})
+
+        receive do
+          {:answer, :timeout} -> Req.Test.transport_error(conn, :timeout)
+          {:answer, status, body} -> conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
+        end
+
+      conn ->
+        case conn.path_info do
+          [_, _, _, "threads", slug, "stream"] ->
+            {owner, ref} = conn.private.req_private.ontic_thread
+            data = "event: page\ndata: #{Jason.encode!(page(slug, entries))}\n\n"
+            send(owner, {:remote_thread, ref, {:data, data}})
+            send(test, {:streams, slug})
+
+            receive do
+              :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+            end
+
+          _other ->
+            Plug.Conn.send_resp(conn, 404, "")
+        end
+    end)
+  end
+
+  defp page(slug, entries) do
+    %{
+      "thread" => %{
+        "slug" => slug,
+        "kind" => "chat",
+        "name" => "Thread #{slug}",
+        "harness" => "claude",
+        "model" => "opus",
+        "profile" => "work",
+        "domain" => "work",
+        "permission" => "ask",
+        "takes" => ["take_back"]
+      },
+      "entries" => if(slug == "triage-pm", do: entries, else: []),
+      "cursor" => nil,
+      "status" => "idle",
+      "mode" => nil
+    }
+  end
+
+  defp open!(conn) do
+    {:ok, view, _html} = live(conn, @asked)
+    assert_receive {:streams, "triage-pm"}
+    render(view)
+    view
+  end
+
+  defp say(view, text, mid) do
+    view |> element("#composer") |> render_hook("send", %{"text" => text, "message_id" => mid})
+    assert_receive {:held, "send", call}
+    call
+  end
+
+  # The call's task and the page both have the answer once this returns.
+  defp answer(view, call, answer) do
+    ref = Process.monitor(call)
+    send(call, answer)
+    assert_receive {:DOWN, ^ref, :process, ^call, _reason}
+    render_async(view)
+  end
+
+  defp kept(slug), do: for(entry <- Kept.entries({"annex", slug}), do: entry.text)
+
+  @tag spec: "ontic.web.threads.req.linked_late_answers"
+  test "a message that annex did not take in time waits for the thread it was written in", %{
+    conn: conn
+  } do
+    annex!()
+
+    for {elsewhere, n} <- Enum.with_index(@elsewhere) do
+      view = open!(conn)
+      {text, mid} = {"Only for triage #{n}", "m-late-#{n}"}
+      call = say(view, text, mid)
+      render_patch(view, elsewhere)
+      answer(view, call, {:answer, :timeout})
+
+      assert text in kept("triage-pm")
+      assert kept("bw-ev4") == []
+      refute has_element?(view, "#entry-you-#{mid}")
+      assert_push_event(view, "draft:sent", %{thread: "peer:annex--triage-pm", message_id: ^mid})
+      for job <- Ontic.Repo.all(Oban.Job), do: Ontic.Repo.delete!(job)
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_late_answers"
+  test "a late yes or no to a message says nothing on the open thread's composer", %{conn: conn} do
+    annex!()
+    [linked, _here] = @elsewhere
+
+    view = open!(conn)
+    taken = say(view, "Ship it?", "m-taken")
+    render_patch(view, linked)
+    saved = %{"value" => "We're going with passkeys.", "change" => "c-1"}
+    answer(view, taken, {:answer, 200, %{"outcome" => "ok", "saved" => saved}})
+    refute has_element?(view, "#decision-receipt")
+
+    assert_push_event(view, "draft:sent", %{
+      thread: "peer:annex--triage-pm",
+      message_id: "m-taken"
+    })
+
+    for {elsewhere, n} <- Enum.with_index(@elsewhere) do
+      view = open!(conn)
+      refused = say(view, "Ship it?", "m-refused-#{n}")
+      render_patch(view, elsewhere)
+      answer(view, refused, {:answer, 409, %{}})
+
+      refute has_element?(view, "#composer-error")
+
+      assert render(view) =~
+               "annex did not take your message for Thread triage-pm. It waits there."
+
+      assert kept("triage-pm") == []
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_late_answers"
+  test "words taken back late go to the draft of their own thread", %{conn: conn} do
+    entry = %{
+      "id" => "you-pending",
+      "message_id" => "pending",
+      "type" => "you",
+      "text" => "Edit me",
+      "queued" => true
+    }
+
+    annex!([entry])
+
+    for elsewhere <- @elsewhere do
+      view = open!(conn)
+      view |> element("#cancel-queued-pending") |> render_click()
+      assert_receive {:held, "cancel", call}
+      render_patch(view, elsewhere)
+      answer(view, call, {:answer, 200, %{"outcome" => "cancelled", "text" => "Edit me"}})
+
+      assert_push_event(view, "composer:restore", %{
+        thread: "peer:annex--triage-pm",
+        text: "Edit me"
+      })
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_late_answers"
+  test "a late answer to Run free leaves the switch of the open thread alone", %{conn: conn} do
+    annex!()
+
+    for elsewhere <- @elsewhere do
+      view = open!(conn)
+      render_hook(view, "pick_permission", %{"permission" => "run_free"})
+      assert_receive {:held, "permission", call}
+      render_patch(view, elsewhere)
+      before = view |> element("#composer") |> render()
+      answer(view, call, {:answer, 200, %{"permission" => "run_free", "mode" => "run_free"}})
+      assert view |> element("#composer") |> render() == before
+      refute render(view) =~ "did not take that"
+    end
+  end
+end

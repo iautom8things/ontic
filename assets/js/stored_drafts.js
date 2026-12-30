@@ -226,6 +226,14 @@ export const dropSent = ({thread, message_id}) => {
   } catch (_e) {}
 }
 
+// Words that come for a thread this page does not show wait in its draft, after what is there.
+export const addToDraft = ({thread, text}) => {
+  const key = "ontic:draft:" + thread
+  const waited = readDraft(key)?.text
+  const id = crypto.randomUUID ? crypto.randomUUID() : "m-" + Date.now() + "-" + Math.random().toString(16).slice(2)
+  keepDraft(key, {id, text: waited ? waited + "\n\n" + text : text})
+}
+
 export const keepChips = ({thread, chips}) => {
   const key = "ontic:chips:" + thread
   if (chips.length) keepDraft(key, chips)

@@ -2828,27 +2828,24 @@ defmodule OnticWeb.ThreadLive.Remote do
           queued: remote.status in [:running, :waiting]
         }
 
-        {instance, slug, key} = {remote.instance, remote.slug, remote.key}
+        asked = Map.take(remote, [:instance, :slug]) |> Map.put(:name, remote.thread.name || "that thread")
 
         socket
         |> to_the_end()
         |> put(error: nil, sending: Map.put(remote.sending, mid, entry))
         |> add(entry)
-        |> start_async({:remote, :send, mid}, fn ->
+        |> start_async({:remote, :send, {remote.key, mid}}, fn ->
           body = %{"text" => text, "message_id" => mid}
-          answer = Fleet.thread_action(instance, slug, :send, body)
-          {text, with({:ok, said} <- answer, do: {:ok, Map.put(said, :key, key)})}
+          {asked, text, Fleet.thread_action(asked.instance, asked.slug, :send, body)}
         end)
     end
   end
 
   # What the owner's words did there besides the message (ontic.web.threads.req.linked_owner_words).
-  # Only the thread they were said in shows the decision they saved.
   defp recorded(socket, %{"receipt" => receipt}) when is_binary(receipt),
     do: put_flash(socket, :info, receipt)
 
-  defp recorded(%{assigns: %{remote: %{key: key}}} = socket, %{"saved" => %{} = saved, key: key}),
-    do: put(socket, decision: saved)
+  defp recorded(socket, %{"saved" => %{} = saved}), do: put(socket, decision: saved)
 
   defp recorded(socket, _answer), do: socket
 
@@ -3243,11 +3240,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("show_newer", _params, %{assigns: %{remote: remote}} = socket) do
     case remote do
-      %{newer: "" <> _ = newer, newer_loading: false, instance: instance, slug: slug} ->
+      %{newer: "" <> _ = newer, newer_loading: false, instance: instance, slug: slug, key: key} ->
         {:noreply,
          socket
          |> put(newer_loading: true)
-         |> start_async({:remote, :newer, newer}, fn ->
+         |> start_async({:remote, :newer, {key, newer}}, fn ->
            Fleet.get_thread(instance, slug, after: newer)
          end)}
 
@@ -3596,11 +3593,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp earlier(%{assigns: %{remote: remote}} = socket, limit) do
-    %{instance: instance, slug: slug, cursor: cursor} = remote
+    %{instance: instance, slug: slug, cursor: cursor, key: key} = remote
 
     socket
     |> put(earlier: true)
-    |> start_async({:remote, :earlier, cursor}, fn ->
+    |> start_async({:remote, :earlier, {key, cursor}}, fn ->
       Fleet.get_thread(instance, slug, before: cursor, limit: limit)
     end)
   end
@@ -3614,11 +3611,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: put_flash(socket, :error, offline_line(remote.instance))
 
   defp action(socket, action, body) do
-    %{instance: instance, slug: slug} = socket.assigns.remote
+    %{instance: instance, slug: slug, key: key} = socket.assigns.remote
 
-    key = if action == :cancel, do: {socket.assigns.remote.key, body["message_id"]}
-
-    start_async(socket, {:remote, action, key}, fn ->
+    start_async(socket, {:remote, action, {key, body["message_id"]}}, fn ->
       Fleet.thread_action(instance, slug, action, body)
     end)
   end
@@ -3645,9 +3640,25 @@ defmodule OnticWeb.ThreadLive.Remote do
     end)
   end
 
-  @doc "Handles the answer of a call the remote thread's page made."
+  @doc """
+  Handles the answer of a call the remote thread's page made. Its name holds the key of the
+  thread that asked, so an answer that comes once the page shows another one changes nothing
+  there (ontic.web.threads.req.linked_late_answers).
+  """
   @spec handle_async(term(), term(), Phoenix.LiveView.Socket.t()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
+  def handle_async({:remote, action, {key, tag}}, result, %{assigns: %{remote: remote}} = socket)
+      when action != :pin and (remote == nil or remote.key != key),
+      do: {:noreply, left(action, "peer:" <> key, tag, result, socket)}
+
+  def handle_async(
+        {:remote, :act, {key, name, tag}},
+        result,
+        %{assigns: %{remote: remote}} = socket
+      )
+      when remote == nil or remote.key != key,
+      do: {:noreply, left(name, "peer:" <> key, tag, result, socket)}
+
   def handle_async(
         {:remote, :shown, {key, id}},
         result,
@@ -3784,26 +3795,26 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # One it had already is not said again.
   def handle_async(
-        {:remote, :send, mid},
-        {:ok, {text, {:ok, %{"outcome" => "duplicate"} = answer}}},
+        {:remote, :send, {_key, mid}} = name,
+        {:ok, {asked, text, {:ok, %{"outcome" => "duplicate"} = answer}}},
         %{assigns: %{remote: %{sending: sending}}} = socket
       )
       when is_map_key(sending, mid) do
     socket = put(socket, sending: Map.delete(sending, mid))
     answer = Map.delete(answer, "outcome")
-    handle_async({:remote, :send, mid}, {:ok, {text, {:ok, answer}}}, socket)
+    handle_async(name, {:ok, {asked, text, {:ok, answer}}}, socket)
   end
 
-  def handle_async({:remote, :send, mid}, {:ok, {_text, {:ok, answer}}}, socket),
+  def handle_async({:remote, :send, {_key, mid}}, {:ok, {_asked, _text, {:ok, answer}}}, socket),
     do: {:noreply, socket |> recorded(answer) |> push_event("composer:sent", %{message_id: mid})}
 
   # The machine is out of reach or restarting, so the message waits for it.
-  def handle_async({:remote, :send, mid}, {:ok, {text, {:error, reason}}}, socket)
+  def handle_async({:remote, :send, {_key, mid}}, {:ok, {_asked, text, {:error, reason}}}, socket)
       when reason in [:offline, :timeout, :updating],
       do: {:noreply, keep(socket, mid, text, [])}
 
-  def handle_async({:remote, :send, mid}, result, socket) do
-    result = with {:ok, {_text, answer}} <- result, do: {:ok, answer}
+  def handle_async({:remote, :send, {_key, mid}}, result, socket) do
+    result = with {:ok, {_asked, _text, answer}} <- result, do: {:ok, answer}
 
     {:noreply,
      socket
@@ -3816,7 +3827,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_async(
-        {:remote, :earlier, cursor},
+        {:remote, :earlier, {_key, cursor}},
         {:ok, {:ok, page}},
         %{assigns: %{remote: %{cursor: cursor} = remote}} = socket
       ) do
@@ -3869,7 +3880,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, :around, _left}, _result, socket), do: {:noreply, socket}
 
   def handle_async(
-        {:remote, :newer, newer},
+        {:remote, :newer, {_key, newer}},
         {:ok, {:ok, page}},
         %{assigns: %{remote: %{newer: newer}}} = socket
       ) do
@@ -3883,7 +3894,7 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> catch_up()}
   end
 
-  def handle_async({:remote, :newer, newer}, result, socket) do
+  def handle_async({:remote, :newer, {_key, newer}}, result, socket) do
     case socket.assigns.remote do
       %{newer: ^newer, instance: instance} ->
         {:noreply,
@@ -3893,10 +3904,6 @@ defmodule OnticWeb.ThreadLive.Remote do
         {:noreply, socket}
     end
   end
-
-  def handle_async({:remote, :cancel, {key, _}}, _, socket)
-      when socket.assigns.remote == nil or socket.assigns.remote.key != key,
-      do: {:noreply, socket}
 
   def handle_async(
         {:remote, :cancel, {key, mid}},
@@ -3938,10 +3945,6 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_async({:remote, :pin, _asked}, {:exit, _reason}, socket),
     do: {:noreply, put_flash(socket, :error, "That did not finish. Try again.")}
-
-  def handle_async({:remote, :act, {key, _name, _tag}}, _result, socket)
-      when socket.assigns.remote == nil or socket.assigns.remote.key != key,
-      do: {:noreply, socket}
 
   def handle_async({:remote, :act, {key, "take_back", _}}, {:ok, {:ok, answer}}, socket) do
     %{"message_id" => mid, "text" => text} = answer
@@ -4102,6 +4105,44 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_async({:remote, _action, _}, result, socket),
     do: {:noreply, put_flash(socket, :error, refused(result, socket.assigns.remote.instance))}
+
+  # The words of the owner that an answer holds belong to `thread`, which the page left.
+  # A receipt says itself what it is about. A saved decision shows in its own thread only.
+  defp left(:send, thread, mid, {:ok, {_asked, _text, {:ok, answer}}}, socket) do
+    socket
+    |> recorded(Map.take(answer, ["receipt"]))
+    |> push_event("draft:sent", %{thread: thread, message_id: mid})
+  end
+
+  defp left(:send, thread, mid, {:ok, {asked, text, {:error, reason}}}, socket)
+       when reason in [:offline, :timeout, :updating] do
+    Kept.keep({asked.instance, asked.slug}, mid, text, [])
+    push_event(socket, "draft:sent", %{thread: thread, message_id: mid})
+  end
+
+  # The browser keeps the words of a message that no answer took, for when the thread opens.
+  defp left(:send, _thread, _mid, {:ok, {asked, _text, _refused}}, socket) do
+    words = "#{asked.instance} did not take your message for #{asked.name}. It waits there."
+    put_flash(socket, :error, words)
+  end
+
+  defp left(
+         :cancel,
+         thread,
+         _mid,
+         {:ok, {:ok, %{"outcome" => "cancelled", "text" => text}}},
+         socket
+       ),
+       do: push_event(socket, "composer:restore", %{thread: thread, text: Asked.words(text)})
+
+  defp left("take_back", thread, _tag, {:ok, {:ok, %{"text" => text}}}, socket),
+    do: push_event(socket, "composer:restore", %{thread: thread, text: text})
+
+  defp left(name, thread, "" <> mid, {:ok, {:ok, _saved}}, socket)
+       when name in ["decide", "remember", "side_ask"],
+       do: push_event(socket, "draft:sent", %{thread: thread, message_id: mid})
+
+  defp left(_action, _thread, _tag, _result, socket), do: socket
 
   # What the page's own menu offers next.
   defp pinned(socket, act) do
