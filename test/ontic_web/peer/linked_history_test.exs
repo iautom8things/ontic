@@ -341,6 +341,7 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
         "",
         "/marks",
         "/activity",
+        "/lineage",
         "/artifacts",
         "/artifacts?older=1",
         "/activity?run=run-a-c-#{hour}-0"
@@ -381,6 +382,7 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
       link!(["work", "personal"])
       assert chart.(oldest, hour) == 200
       assert raw(c, "/activity").resp_body =~ "Quillfeather helper 1"
+      assert raw(c, "/lineage").resp_body =~ "Quillfeather helper 1"
       link!(["work"])
     end
   end

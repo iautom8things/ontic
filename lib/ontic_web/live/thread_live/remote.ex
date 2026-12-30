@@ -4483,6 +4483,14 @@ defmodule OnticWeb.ThreadLive.Remote do
           turn={@remote.workbench[:turn]}
           briefs={@briefs ++ @shows}
           thread={nil}
+          thread_key={{@remote.instance, @remote.slug}}
+          threads={@threads}
+          focus={@domain_focus}
+          native={
+            if @remote.workbench,
+              do: Enum.filter(@remote.work, &(&1.kind in [:subagent, :workflow])),
+              else: []
+          }
           names={@home_names}
           decisions={@remote.decisions}
           down={if @remote.offline, do: Enum.map(@briefs, & &1.key), else: @down}

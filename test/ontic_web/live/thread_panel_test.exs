@@ -72,8 +72,8 @@ defmodule OnticWeb.ThreadPanelTest do
     assert has_element?(view, "#{@open}:not([inert]) #{@shown} #{card}-opt-1", "Ship now")
     assert has_element?(view, "#{card}-chat", "Ask about this")
     assert has_element?(view, "#thread[data-workbench-open]:not([data-inspector-open])")
-    # With one item there is nothing to go back to.
-    refute has_element?(view, "#workbench-back")
+    # The list has more than what waits, so there is a way back to it from the only item too.
+    assert has_element?(view, "#workbench-back")
 
     press(view, card <> "-opt-1")
     wait_for(view, marker <> "[data-status=answered]", "You chose Ship now.")

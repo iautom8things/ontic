@@ -557,6 +557,18 @@ defmodule OnticWeb.ThreadLive.Entries do
   def live_work(%__MODULE__{} = state), do: state |> live_items() |> Enum.filter(&agents?/1)
 
   @doc """
+  The program's own agents for the workbench (ontic.web.threads.req.lineage): the running ones,
+  then those the open turn or else the last one finished. `runs` are the page's.
+  """
+  @spec own_agents(t(), %{String.t() => map()}) :: [subagent()]
+  def own_agents(%__MODULE__{} = state, runs) do
+    last = if state.open?, do: state.turn_work, else: (runs[state.last_run_id] || %{})[:subagents]
+
+    (live_work(state) ++ Enum.filter(last || [], &agents?/1))
+    |> Enum.uniq_by(& &1.work_id)
+  end
+
+  @doc """
   What else the program runs by itself now: its background commands,
   monitors, timers and loops, in the order they started.
   """

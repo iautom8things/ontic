@@ -55,6 +55,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Agents.{Agent, Icon, Presence}
   alias Ontic.Fleet.{FactSync, Line, Outbox, Peer, Remote, Store}
   alias Ontic.Flows.{Gist, Run, Step}
+  alias Ontic.Harness.Models
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.{Capacity, HostLoad, HostTelemetry}
   alias Ontic.Projects.{Lead, LeadPin, Project, Repository, Shared}
@@ -957,6 +958,12 @@ defmodule OnticWeb.Peer.ReadController do
       # Only when it differs: working for what it waits on, and doing nothing itself.
       "own_presence" => if(agent[:own_presence] != agent.presence, do: agent[:own_presence]),
       "harness" => agent.harness,
+      # Its model and effort in words, as a row of its own machine says them.
+      "runs" =>
+        with(
+          %{model: model, effort: effort} <- agent[:session],
+          do: Models.with_effort(model, effort)
+        ),
       "last_active_at" => agent.last_active_at,
       # Why it is stuck, so a reader can group and dismiss it. Older releases read past it.
       "end_reason" => if(agent.presence == :stuck, do: agent[:end_reason]),

@@ -210,9 +210,12 @@ defmodule OnticWeb.RailList do
     for row <- RailTree.rows(trees), into: %{}, do: {row.slug, row.active}
   end
 
-  # Every row with its key in the tree, the section its presence gives it and, under no
-  # focus, no domain: then rows of two domains may nest.
-  defp placed(sections, peers, focus) do
+  @doc """
+  Every row of `sections` and `peers` with its key in the tree, what it was `opened_by`, the
+  section its presence gives it and, under no focus, no domain: then rows of two domains may nest.
+  """
+  @spec placed([{String.t(), [map()]}], [map()], DomainFocus.focus()) :: [map()]
+  def placed(sections, peers, focus) do
     here = for {key, rows} <- sections, row <- rows, do: Map.put(row, :section, key)
     there = Enum.map(peers, &Map.put_new(&1, :section, peer_section(&1)))
 

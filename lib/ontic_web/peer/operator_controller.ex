@@ -128,12 +128,13 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Agents.Presence
   alias Ontic.Runtime
   alias Ontic.Runtime.Inbox
+  alias Ontic.Threads.Tree
   alias Ontic.Updates.{Everywhere, Machine, Updater, Wish}
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
   alias OnticWeb.Peer.{Piece, ReadController, Scope, ScribeNote}
-  alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, TurnEnd}
+  alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, Lineage, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteUsage}
@@ -1249,6 +1250,30 @@ defmodule OnticWeb.Peer.OperatorController do
              "helpers" =>
                RemoteActivity.helpers(thread, &Scope.sessions(conn, &1), Scope.one(conn))
            })
+  end
+
+  # Who started the thread and what it started that is over. The rows of the snapshot say the rest.
+  def thread_lineage(conn, %{"slug" => slug} = params) do
+    with %Thread{} = thread <- allowed_thread(conn, slug) do
+      only = Scope.one(conn)
+      turn = RemoteActivity.turn(thread, nil, only)
+
+      native =
+        for %{status: status} = item when status != :running <- (turn && turn["subagents"]) || [],
+            do: item
+
+      json(conn, Lineage.to_json(lineage_key(thread), page_size(params["limit"]), only, native))
+    end
+  end
+
+  defp lineage_key(%Thread{key: {:session, id}}), do: "helper:" <> id
+  defp lineage_key(%Thread{key: key}), do: Tree.key(key)
+
+  defp page_size(text) do
+    case Integer.parse(text(text) || "") do
+      {n, ""} when n > 0 -> n
+      _none -> Ontic.Threads.Lineage.page()
+    end
   end
 
   def thread_work(conn, %{"slug" => slug, "id" => id} = params) do

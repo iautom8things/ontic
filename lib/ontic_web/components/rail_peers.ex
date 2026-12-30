@@ -214,6 +214,8 @@ defmodule OnticWeb.RailPeers do
          lead?: leads[{agent.instance, slug}] == peer_key(agent),
          by_agent?: agents?,
          opened_by: from_here(away(agent[:opener])) || agent[:starter] || named(by_name, agent),
+         # One the owner opened stands under what they opened it from, never under a lead.
+         source: if(!agents?, do: by_slug[{agent.instance, agent[:parent_slug]}]),
          leads: List.wrap(leads[{agent.instance, slug}]),
          home:
            if(agents? and slug != nil,
@@ -264,6 +266,7 @@ defmodule OnticWeb.RailPeers do
       why: if(dismiss?, do: agent[:why]),
       dismiss?: dismiss?,
       harness: agent.harness,
+      runs: agent[:runs],
       count: agent[:waiting] || 0,
       ask: if(presence == :waiting, do: agent[:ask]),
       domain: agent.domain,

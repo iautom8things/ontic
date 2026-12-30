@@ -1,0 +1,83 @@
+// The workbench's Lineage: up to who started the thread, down to what it started, on this machine
+// and a linked one, and in the same place after each tap (ontic.web.threads.req.lineage).
+async (page, {act}) => {
+  const proof = await page.evaluate(() => window.__onticProofDir || ".")
+  const misses = [], storageState = await page.context().storageState()
+  await act("seed-lineage")
+  const chat = new URL("/chat/harbor-crew", page.url()).href
+  const list = "#thread-workbench[data-state=open] #workbench-lineage"
+
+  for (const colorScheme of ["dark", "light"]) for (const [width, height] of [[1440, 900], [1248, 800], [390, 844]]) {
+    const phone = width === 390, at = width + "-" + colorScheme
+    const want = (ok, what) => { if (!ok) misses.push(at + " " + what) }
+    const tab = await page.context().browser().newPage({storageState, viewport: {width, height}, colorScheme, hasTouch: phone})
+    tab.setDefaultTimeout(10000)
+    tab.on("pageerror", e => e.message.startsWith("ResizeObserver loop") || misses.push("page error: " + e.message.slice(0, 200)))
+    const shot = async name => {
+      await tab.waitForTimeout(400)
+      await tab.addStyleTag({content: "#thread-cwd { visibility: hidden }"})
+      await tab.screenshot({path: proof + "/lineage-" + name + "-" + at + ".png"})
+    }
+    const open = async () => {
+      if (phone) {
+        want(!await tab.locator("#workbench-toggle").isVisible(), "a button in the header with nothing waiting")
+        await tab.locator("#thread-more-toggle").tap()
+        await tab.locator("#thread-more-workbench").tap()
+      } else await tab.locator("#workbench-toggle").click()
+      await tab.locator(list).waitFor()
+    }
+    const width_of = what => tab.locator(what).evaluate(el => el.getBoundingClientRect().width)
+    try {
+      await tab.goto(chat)
+      await tab.waitForSelector(".phx-connected #entries[data-thread-ready=true]", {state: "attached"})
+      await tab.waitForTimeout(500)
+      await act("lineage-turn")
+      await tab.locator("#entries article").first().waitFor({state: "attached"})
+      const alone = await tab.locator("#thread").evaluate(el => parseFloat(getComputedStyle(el).marginInlineEnd))
+      want(alone === 0, "Lineage alone took " + alone + " px of the text")
+      await open()
+      const row = tab.locator("#lineage-native button", {hasText: "Compare both rotas"})
+      await row.waitFor()
+      await tab.waitForTimeout(500)
+      const top = (await row.boundingBox()).y
+      await row.click()
+      await tab.getByText("Only the third week differs.").waitFor()
+      want((await row.boundingBox()).y === top, "the row moved as it opened")
+      want(new URL(tab.url()).pathname === "/chat/harbor-crew", "a native subagent led away")
+      await shot("1-chat")
+
+      await tab.evaluate(() => { window.same = true })
+      await tab.locator("#lineage-running a").first().click()
+      await tab.waitForFunction(() => document.querySelector("#thread-title, h1")?.innerText.includes("crane slots"))
+      if (phone) {
+        await tab.waitForTimeout(500)
+        want(!await tab.locator("#thread-workbench[data-state=open]").count(), "the sheet covers the thread they went to")
+        await open()
+      }
+      await tab.locator(list + " #lineage-parent a").waitFor()
+      await tab.locator("#lineage-running [data-instance=annex]").waitFor()
+      await tab.locator("#lineage-completed-toggle").click()
+      await tab.locator("#lineage-completed > a").first().waitFor()
+      want(await tab.locator("#lineage-completed > a").count() === 3, "not three completed")
+      for (const id of ["#lineage-parent a", "#lineage-running a >> nth=0"])
+        want((await tab.locator(id).boundingBox()).height >= 44, id + " is too low for a finger")
+      want(await tab.locator("#workbench-list").evaluate(el => el.scrollWidth <= el.clientWidth), "the list scrolls sideways")
+      await shot("2-thread")
+
+      const text = await width_of("#thread-col")
+      await tab.waitForTimeout(6000)
+      want(await width_of("#thread-col") === text, "a new look changed the text")
+      want(await tab.locator("#lineage-completed > a").count() === 3, "a new look folded the list")
+
+      await tab.locator("#lineage-parent a").click()
+      await tab.waitForURL(url => url.pathname === "/chat/harbor-crew")
+      if (!phone) await tab.locator("#lineage-native").waitFor()
+      want(await tab.evaluate(() => window.same === true), "a tap loaded the page again")
+    } catch (error) {
+      misses.push(at + " " + error.message.split("\n").slice(0, 3).join(" "))
+      await shot("miss").catch(() => {})
+    }
+    await tab.close()
+  }
+  if (misses.length) throw new Error(misses.join("; "))
+}

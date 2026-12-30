@@ -98,6 +98,9 @@ defmodule OnticWeb.LinkedTabsTest do
         {"GET", "/activity"} ->
           Req.Test.json(conn, %{"turn" => nil})
 
+        {"GET", "/lineage"} ->
+          Req.Test.json(conn, %{})
+
         {"GET", "/artifacts"} ->
           Req.Test.json(conn, %{"rows" => []})
 

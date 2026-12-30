@@ -938,6 +938,7 @@ defmodule Ontic.Fleet.Remote do
           ),
         own_presence: own_presence(presence, agent["own_presence"]),
         harness: atom(agent["harness"], @harnesses),
+        runs: present(agent["runs"]),
         mark: mark(agent["mark"]) || harness_mark(agent),
         session_id: agent["session_id"],
         last_active_at: time(agent["last_active_at"]),
@@ -3599,6 +3600,18 @@ defmodule Ontic.Fleet.Remote do
     do:
       get(instance, thread_url(slug) <> "/work/" <> URI.encode(id, &URI.char_unreserved?/1),
         params: [kind: kind],
+        receive_timeout: @update_ms
+      )
+
+  @doc """
+  Reads who started a peer's thread and the newest `limit` of what it started that is over.
+  An older Ontic has no such page.
+  """
+  @spec get_lineage(String.t(), String.t(), pos_integer()) :: {:ok, map()} | {:error, term()}
+  def get_lineage(instance, slug, limit),
+    do:
+      get(instance, thread_url(slug) <> "/lineage",
+        params: [limit: limit],
         receive_timeout: @update_ms
       )
 

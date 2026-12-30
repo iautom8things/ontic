@@ -89,6 +89,8 @@ defmodule Ontic.PhoneProbes do
       "drop-drafts" => &drop_wave36/0,
       "seed-workbench" => fn -> seed_wave21("paint-shop", %{pace: true}) end,
       "seed-workbench-place" => fn -> seed_wave21("sail-loft", %{pace: true}) end,
+      "seed-lineage" => &seed_wave39/0,
+      "lineage-turn" => &turn_wave39/0,
       "ask-workbench" => &ask_wave35/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
@@ -1442,6 +1444,110 @@ defmodule Ontic.PhoneProbes do
       :ok = ThreadLive.Kept.perform(job)
       Ontic.Repo.delete!(job)
     end
+  end
+
+  # A chat that a night desk's thread leads to: what it started here and on annex, its
+  # program's own agents, and what is over.
+  defp seed_wave39 do
+    seed_wave21("harbor-crew")
+    crew = Agents.get("harbor-crew")
+    now = DateTime.utc_now()
+    ago = &DateTime.add(now, -&1, :second)
+
+    own = fn attrs ->
+      base = %{harness: :claude, model: "claude-opus-5-5", profile: "personal"}
+      ToolsHelpers.session!(crew, Map.merge(base, Map.new(attrs)))
+    end
+
+    opened = fn title, from ->
+      bind = Ontic.Threads.Starter.agent("Harbor crew", from)
+      {:ok, thread} = Ontic.Threads.create_standalone(%{title: title}, by: :owner, bind: bind)
+      thread
+    end
+
+    chat = "chat:" <> crew.id
+    plan = opened.("Plan the crane slots for January", chat)
+    asker = own.(thread_id: plan.id, started_at: ago.(862))
+
+    own.(
+      thread_id: opened.("Check the tide table", "thread:" <> plan.id).id,
+      started_at: ago.(188)
+    )
+
+    own.(
+      thread_id: opened.("Quay lights", "thread:" <> plan.id).id,
+      status: :idle,
+      started_at: ago.(4000)
+    )
+
+    for {title, minutes} <- [{"Old quay map", 50}, {"Berth names", 90}, {"Winter rota", 200}] do
+      opened.(title, "thread:" <> plan.id)
+      |> Ecto.Changeset.change(settled_at: ago.(60 * minutes))
+      |> Ontic.Repo.update!()
+    end
+
+    Ontic.Repo.insert!(%Ontic.Fleet.RemoteNotify{
+      peer: "annex",
+      ticket_ref: "crane-7",
+      starter_session_id: asker.id,
+      starter_agent_id: crew.id,
+      starter_thread_id: plan.id
+    })
+
+    worker = %{
+      "ref" => "crane-7",
+      "ticket_id" => "crane-7",
+      "title" => "Count the crane hours per berth",
+      "state" => "running",
+      "harness" => "codex",
+      "last_action" => "Bash mix test",
+      "session_id" => Ecto.UUID.generate(),
+      "at" => DateTime.to_iso8601(ago.(862))
+    }
+
+    agent = %{
+      "key" => "worker:crane-7",
+      "slug" => "crane-7",
+      "name" => "Count the crane hours per berth",
+      "presence" => "working",
+      "open" => true,
+      "harness" => "codex",
+      "runs" => "GPT-6.2 Sol · High",
+      "last_active_at" => DateTime.to_iso8601(ago.(862))
+    }
+
+    FleetStub.peer!("annex", %{
+      status: :online,
+      last_seen_at: now,
+      snapshot: Map.merge(FleetStub.snapshot(), %{"workers" => [worker], "agents" => [agent]})
+    })
+
+    play!("Plan January.", next_reply(), [
+      %{"event" => "work_started", "work_id" => "w1", "name" => "Read the harbor rules"},
+      %{"event" => "text_delta", "message_id" => "crew", "text" => "One agent reads the rules."},
+      %{"event" => "message_done", "message_id" => "crew"}
+    ])
+  end
+
+  # A turn whose own agent is done when the turn ends.
+  defp turn_wave39 do
+    n = next_reply()
+
+    done = %{
+      "event" => "work_done",
+      "status" => "completed",
+      "tool_uses" => 9,
+      "tokens" => 19_100
+    }
+
+    summary = "Both rotas name the same crew. Only the third week differs."
+
+    play!("Compare the rotas.", n, [
+      %{"event" => "work_started", "work_id" => "rota-#{n}", "name" => "Compare both rotas"},
+      Map.merge(done, %{"work_id" => "rota-#{n}", "summary" => summary}),
+      %{"event" => "text_delta", "message_id" => "rota-#{n}", "text" => "The rotas agree."},
+      %{"event" => "message_done", "message_id" => "rota-#{n}"}
+    ])
   end
 
   # Other probes read the lists after it.

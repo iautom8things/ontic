@@ -96,6 +96,7 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :thread} => :thread,
     {OperatorController, :thread_stream} => :thread,
     {OperatorController, :thread_activity} => :thread,
+    {OperatorController, :thread_lineage} => :thread,
     {OperatorController, :thread_call} => :thread,
     {OperatorController, :thread_work} => :thread,
     {OperatorController, :thread_turn} => :thread,
