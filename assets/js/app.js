@@ -143,6 +143,7 @@ if (viewport) {
     }
     const keyboard = Math.max(innerHeight - height, restingHeight - innerHeight)
     const open = touch.matches && !!editing && scale <= 1.05 && keyboard > 120
+    root.toggleAttribute("data-composer-focus", open && active.id === "composer-input")
     if (open && (applied?.height !== height || applied.offsetTop !== offsetTop || applied.keyboard !== keyboard)) {
       applied = {height, offsetTop, keyboard}
       root.style.setProperty("--o-vv-h", height + "px")
