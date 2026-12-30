@@ -1567,6 +1567,10 @@ defmodule Ontic.Harness.History.Search do
   defp count_prompts(messages),
     do: Enum.count(messages, &(&1.role == :user and not is_map_key(&1, :mid_turn)))
 
+  @doc "The file that holds the transcript of a session, or of a map with its `harness`, `pointer` and `external_path`."
+  @spec locate(Session.t() | map()) :: {:ok, Path.t()} | {:error, term()}
+  def locate(%{harness: harness} = source), do: locate_store(harness, effective_pointer(source))
+
   defp locate_store(:claude, pointer), do: Claude.locate(pointer)
   defp locate_store(:codex, pointer), do: Codex.locate(pointer)
   defp locate_store(:grok, pointer), do: GrokStore.locate(pointer)

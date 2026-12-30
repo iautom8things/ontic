@@ -428,6 +428,22 @@ defmodule Ontic.Repo.Dialect do
     repo.query!("PRAGMA query_only = OFF")
   end
 
+  @doc "How many bytes the database of `repo` takes, with its indexes."
+  @spec database_size(module(), :postgres | :sqlite) :: non_neg_integer()
+  def database_size(repo, db \\ @db)
+
+  def database_size(repo, :postgres) do
+    %{rows: [[bytes]]} = repo.query!("SELECT pg_database_size(current_database())")
+    bytes
+  end
+
+  def database_size(repo, :sqlite) do
+    %{rows: [[bytes]]} =
+      repo.query!("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()")
+
+    bytes
+  end
+
   @doc """
   Says how the ledger's triggers treat facts for the rest of the transaction: `new` for
   rows an import adds, `change` for ones it changes, empty as always

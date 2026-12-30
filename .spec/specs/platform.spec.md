@@ -1484,6 +1484,24 @@ decisions:
     settings.json. Ontic writes no setting, and a finding never raises a card, an
     alert or a wake and never changes /healthz, a session or a worker. A check
     that fails logs one line and finds nothing.
+- id: ontic.platform.kept_on_disk
+  priority: must
+  stability: evolving
+  statement: >-
+    Settings shows what Ontic keeps on this machine's disk (Ontic.Ops.Kept): the
+    size of the database, of the transcripts of its sessions with the date of
+    the oldest, and of the backups folder with the time of the newest nightly
+    one, and the free space. A row opens how many conversations and nights there
+    are. A transcript shared by several sessions counts once and one that is gone
+    not at all. A size that cannot be read is not known, never zero. A reading
+    starts when somebody asks, runs in the background and holds for an hour, and
+    a snapshot never waits for one. A linked machine shows its own in its sheet
+    on Machines. Only a link for both domains gets them, since the sizes cover
+    both, and a machine on an older Ontic shows none. Under Transcripts stands
+    each program here that is set to delete them (ontic.platform.transcripts_kept).
+    Ontic itself never shortens, rewrites or deletes a transcript, and Settings
+    says so. Under Database it says what does go: the questions asked on a card
+    and their answers, 30 days after they were asked, once it no longer waits.
 - id: ontic.platform.profile_accounts
   priority: must
   stability: evolving
@@ -2015,6 +2033,7 @@ decisions:
     - ontic.platform.repo_catalog
     - ontic.platform.host_catalog
     - ontic.platform.transcripts_kept
+    - ontic.platform.kept_on_disk
     - ontic.platform.profile_accounts
     - ontic.platform.account_usage
     - ontic.platform.repo_board_project

@@ -157,6 +157,7 @@ defmodule Ontic.Application do
         # This machine's CPU load, read every 10 s where background work runs.
         {Ontic.Ops.HostLoad, poll: background?},
         {Ontic.Ops.Capacity, poll: background?},
+        {Ontic.Ops.Kept, if(background?, do: [], else: [read: false])},
         # Memory, swap, disk and who works here, read only while a page shows them or a
         # machine is linked.
         {Ontic.Ops.HostTelemetry, poll: background?},

@@ -16,6 +16,7 @@ defmodule OnticWeb.InstancesComponents do
   alias Ontic.Fleet.{Line, Reach, Remote}
   alias Ontic.HostCatalog.Transcripts
   alias Ontic.Ops.Capacity.Weight
+  alias Ontic.Ops.Kept
   alias Phoenix.LiveView.AsyncResult
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.{HostMeters, ThreadComponents}
@@ -874,6 +875,7 @@ defmodule OnticWeb.InstancesComponents do
       assign(assigns,
         peer_build: Remote.peer_build(assigns.peer),
         transcripts: Transcripts.from_snapshot(assigns.peer[:snapshot]),
+        kept: Kept.from_json(assigns.peer[:snapshot]["kept"]),
         target: if(unreachable_a_day?(assigns.peer, assigns.now), do: assigns.peer.ssh_target)
       )
 
@@ -948,6 +950,10 @@ defmodule OnticWeb.InstancesComponents do
           >
             {outbox_summary_line(@peer[:snapshot]["outbox_summary"])}
           </p>
+        </section>
+        <section :if={@kept} class="grid grid-cols-1 gap-1.5">
+          <h3 class="text-meta font-semibold text-graphite">Kept on its disk</h3>
+          <OnticWeb.KeptComponents.kept id="peer-sheet-kept" kept={@kept} />
         </section>
         <section :if={@transcripts != []} class="grid grid-cols-1 gap-1.5">
           <h3 class="text-meta font-semibold text-graphite">Transcripts</h3>
@@ -1117,8 +1123,8 @@ defmodule OnticWeb.InstancesComponents do
   attr :findings, :list, required: true
   attr :id, :string, required: true
 
-  # The programs of a machine that delete their own transcripts (ontic.platform.transcripts_kept).
-  defp transcripts(assigns) do
+  @doc "The programs of a machine that delete their own transcripts (ontic.platform.transcripts_kept)."
+  def transcripts(assigns) do
     ~H"""
     <ul id={@id <> "-list"} class="grid grid-cols-1 gap-2">
       <li :for={finding <- @findings} class="grid min-w-0 grid-cols-1 gap-0.5 text-body-sm">

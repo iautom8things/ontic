@@ -430,6 +430,24 @@ defmodule OnticWeb.InstancesLiveTest do
       assert has_element?(view, "#peer-sheet-transcripts-list", "after 120 days")
     end
 
+    @tag spec: "ontic.platform.kept_on_disk"
+    test "a linked machine's sheet shows what it keeps, and an older build nothing", %{
+      conn: conn,
+      name: name
+    } do
+      live_peer!(name, %{status: :online, snapshot: @snapshot})
+      {:ok, view, _html} = live(conn, ~p"/instances?item=#{name}")
+      render_async(view)
+      refute has_element?(view, "#peer-sheet-kept")
+
+      snapshot = Map.put(@snapshot, "kept", %{"database" => 7_000_000, "backups" => "many"})
+      live_peer!(name, %{status: :online, snapshot: snapshot})
+      {:ok, view, _html} = live(conn, ~p"/instances?item=#{name}")
+      render_async(view)
+      assert has_element?(view, "#peer-sheet-kept-database-toggle", "7.0 MB")
+      assert has_element?(view, "#peer-sheet-kept-backups-toggle", "Not known")
+    end
+
     @tag spec: "ontic.web.shell.req.instances_page"
     test "a machine that may not call here says so on its row and in its drawer", %{
       conn: conn,

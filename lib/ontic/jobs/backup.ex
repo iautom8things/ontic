@@ -80,6 +80,27 @@ defmodule Ontic.Jobs.Backup do
   @spec nightly?(String.t()) :: boolean()
   def nightly?(name), do: Regex.match?(@nightly, name)
 
+  @doc "The size of the backups folder, its newest nightly backup and how many `keep` leaves of those."
+  @spec kept() :: %{
+          backups: non_neg_integer(),
+          newest_backup: DateTime.t() | nil,
+          nights: non_neg_integer(),
+          keep: pos_integer()
+        }
+  def kept do
+    opts = Ontic.Env.get(__MODULE__, [])
+    dir = Keyword.get_lazy(opts, :dir, &Ontic.Paths.backups_dir/0)
+    files = with {:ok, files} <- Ontic.Ops.Disk.files(dir), do: files, else: (_none -> [])
+    nights = for {path, stat} <- files, nightly?(Path.basename(path)), do: stat.mtime
+
+    %{
+      backups: files |> Enum.map(fn {_path, stat} -> stat.size end) |> Enum.sum(),
+      newest_backup: if(nights != [], do: nights |> Enum.max() |> DateTime.from_unix!()),
+      nights: length(nights),
+      keep: Keyword.get(opts, :keep, @keep)
+    }
+  end
+
   defp save(path, opts) do
     case Application.fetch_env!(:ontic, :db) do
       :postgres -> dump(path, opts)
