@@ -32,6 +32,8 @@ defmodule Ontic.Events.SentryTest do
 
   # A subscription that has had its silent start.
   defp active!(session, filter \\ %{}) do
+    [account] = Sentry.accounts(:work)
+    {:ok, _source} = Events.connect("sentry", account, :work)
     {:ok, subscription} = Events.subscribe(session, %{"provider" => "sentry", "filter" => filter})
     :ok = Events.read(subscription.source_id)
     subscription = Repo.reload!(subscription)
