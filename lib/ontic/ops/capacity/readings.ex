@@ -259,12 +259,36 @@ defmodule Ontic.Ops.Capacity.Readings do
         nil
 
       roots ->
-        # A folder that is gone fails the command and still prints the others.
-        with {:ok, {text, _status}} <- Cmd.run_leaf("df", ["-Pk" | roots], timeout: @timeout),
-             do: parse_df(text),
-             else: (_error -> nil)
+        roots |> df(@timeout) |> parse_df()
     end
   end
+
+  @doc """
+  What `df -Pk` prints for the disks of `paths`. For one that is gone, such as a
+  deleted worktree, it asks for the nearest folder above it, which was on the same disk.
+  Only `df` looks at the paths, so a volume that hangs holds no thread of the VM.
+  """
+  @spec df([Path.t()], pos_integer()) :: String.t()
+  def df(paths, timeout) do
+    case Cmd.run_leaf("df", ["-Pk" | paths], timeout: timeout, stderr_to_stdout: true) do
+      {:ok, {text, 0}} ->
+        text
+
+      {:ok, {text, _some_failed}} ->
+        above =
+          for path <- paths, failed?(text, path), Path.dirname(path) != path, uniq: true do
+            Path.dirname(path)
+          end
+
+        if above == [], do: text, else: text <> "\n" <> df(above, timeout)
+
+      _error ->
+        ""
+    end
+  end
+
+  # Linux puts quotes around a name with a space.
+  defp failed?(text, path), do: String.contains?(text, ["df: #{path}: ", "df: '#{path}': "])
 
   @doc "The least space `df -Pk` says is free, in bytes, or nil."
   @spec parse_df(String.t()) :: non_neg_integer() | nil

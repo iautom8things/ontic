@@ -1067,7 +1067,8 @@ decisions:
     5 GB, the owner gets one report that names where the disk is mounted, the
     free space and the size. It stays one report, also across a restart, until
     the disk has one and a half times that limit free again. Then a new fall
-    raises a new one. Volumes of one macOS container are one disk. A reading
+    raises a new one. Volumes of one macOS container are one disk. For a
+    worktree that is gone it reads the nearest folder above it. A reading
     that fails or gives no answer in 5 seconds says nothing, stops nothing and
     is tried again a minute later.
   priority: must

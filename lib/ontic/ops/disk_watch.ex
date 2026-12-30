@@ -21,7 +21,6 @@ defmodule Ontic.Ops.DiskWatch do
 
   alias Ontic.{Ledger, Paths, Pending, Repo}
   alias Ontic.Ops.Capacity.Readings
-  alias Ontic.Ops.Cmd
   alias Ontic.Pending.Item
 
   require Logger
@@ -118,14 +117,7 @@ defmodule Ontic.Ops.DiskWatch do
   end
 
   defp df([]), do: []
-
-  # A folder that is gone fails the command and still prints the others.
-  defp df(paths) do
-    case Cmd.run_leaf("df", ["-Pk" | paths], timeout: @timeout) do
-      {:ok, {text, _status}} -> parse(text)
-      _error -> []
-    end
-  end
+  defp df(paths), do: paths |> Readings.df(@timeout) |> parse()
 
   if Application.compile_env(:ontic, :db, :postgres) == :sqlite do
     defp database, do: [Path.dirname(Repo.config()[:database])]
