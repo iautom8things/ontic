@@ -429,6 +429,64 @@ const checks = [
     await until(whole, "The card is not in view from another page", 5000)
     must((await other({holds: true})).holds[hold] === "pending", "The search decided the request")
   }},
+  {name: "palette opens a row that is drawn anew under the pointer", async run({page, go, palette, rows}) {
+    await go("/")
+    // The server's rows wait, so those of the browser stand, and each letter draws them anew.
+    await page.evaluate(() => window.liveSocket.enableLatencySim(1000))
+    await palette("Restore test of the back")
+    const row = rows.filter({hasText: "Restore test of the backup"}).first()
+    await row.waitFor()
+    const box = await row.boundingBox(), x = box.x + 60, y = box.y + box.height / 2
+    const anew = when => page.evaluate(when => {
+      const draw = () => document.querySelector("#palette-query").dispatchEvent(new Event("input", {bubbles: true}))
+      when ? window.addEventListener(when, draw, {once: true}) : draw()
+    }, when)
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await anew("pointerup")
+    await page.mouse.up()
+    await wait(200)
+    // The tap closes Search at once. The thread itself comes as late as all the server sends here.
+    await until(() => page.evaluate(() => document.querySelector("#palette").dataset.state !== "open"), "The press on the row did nothing", 2000)
+    await page.waitForURL(/\/instances\/buildbox\/chat\//, {timeout: 40000})
+  }},
+  {name: "palette opens a row that is drawn anew under the finger", size: "phone", async run({page, go, palette, rows}) {
+    if (webkit) return "only Chromium can hold a finger here"
+    await go("/")
+    // The server's rows wait, so those of the browser stand, and each letter draws them anew.
+    await page.evaluate(() => window.liveSocket.enableLatencySim(1000))
+    await palette("Restore test of the back")
+    const row = rows.filter({hasText: "Restore test of the backup"}).first()
+    await row.waitFor()
+    const box = await row.boundingBox(), x = box.x + 60, y = box.y + box.height / 2
+    const anew = when => page.evaluate(when => {
+      const draw = () => document.querySelector("#palette-query").dispatchEvent(new Event("input", {bubbles: true}))
+      when ? window.addEventListener(when, draw, {once: true}) : draw()
+    }, when)
+    // An iPhone sends no click for a finger whose row was drawn anew. Chromium does, so it is dropped.
+    await page.evaluate(() => window.addEventListener("click", event => {
+      event.stopImmediatePropagation()
+      event.preventDefault()
+    }, {capture: true, once: true}))
+    await page.evaluate(() => {
+      window.clicks_ = {opened: 0, real: 0}
+      window.addEventListener("click", event => { if (!event.isTrusted && event.target.closest("[data-rail-target]")) clicks_.opened++ }, true)
+      document.addEventListener("click", event => { if (event.isTrusted) clicks_.real++ }, true)
+    })
+    const finger = await page.context().newCDPSession(page)
+    await finger.send("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [{x, y}]})
+    await anew()
+    await wait(80)
+    await finger.send("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []})
+    // The browser's own click, late as on a busy page. Search is gone by then.
+    await wait(150)
+    await page.mouse.click(x, y)
+    const clicks = await page.evaluate(() => clicks_)
+    must(clicks.opened === 1 && clicks.real === 0, "The row opened " + clicks.opened + " times, and " + clicks.real + " late clicks reached the page")
+    // The tap closes Search at once. The thread itself comes as late as all the server sends here.
+    await until(() => page.evaluate(() => document.querySelector("#palette").dataset.state !== "open"), "The press on the row did nothing", 2000)
+    await page.waitForURL(/\/instances\/buildbox\/chat\//, {timeout: 40000})
+  }},
   {name: "palette lists a waiting decision before an exact name", async run({page, ask, other, go, palette, rows}) {
     const {hold} = await ask({ask: "Checkout on narrow screens", question: "Store money as cents from May?"})
     const {hold: there} = await other({ask: "Restore test of the backup", question: "Store money as cents there too?"})
