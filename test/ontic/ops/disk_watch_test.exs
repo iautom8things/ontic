@@ -4,6 +4,7 @@ defmodule Ontic.Ops.DiskWatchTest do
 
   @moduletag :ops
 
+  alias Ontic.Ops.Capacity.Readings
   alias Ontic.Ops.DiskWatch
   alias Ontic.Pending
   alias Ontic.Pending.Item
@@ -61,6 +62,22 @@ defmodule Ontic.Ops.DiskWatchTest do
              DiskWatch.handle_info(:read, %{seen: %{}, broken?: false})
 
     assert Enum.all?(seen, fn {"/" <> _, said} -> said in [:low, :well] end)
+  end
+
+  @tag spec: "ontic.platform.low_disk"
+  test "a worktree that is gone still shows the disk it was on, beside the others" do
+    dir = Ontic.TestTmp.dir!("disks")
+    [disk] = [dir] |> Readings.df(5_000) |> DiskWatch.parse()
+
+    for gone <- ["gone", "gone/deeper/still", "with a space/gone"] do
+      text = Readings.df([Path.join(dir, gone)], 5_000)
+      assert [%{mount: mount, device: device}] = DiskWatch.parse(text)
+      assert {mount, device} == {disk.mount, disk.device}
+      assert Readings.parse_df(text) > 0
+    end
+
+    both = [Path.join(dir, "gone"), dir] |> Readings.df(5_000) |> DiskWatch.parse()
+    assert Enum.map(both, & &1.mount) == [disk.mount]
   end
 
   @tag spec: "ontic.platform.low_disk"
