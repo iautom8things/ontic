@@ -240,9 +240,6 @@ defmodule Ontic.Parts.Chart do
 
   def error(code, path, message), do: {:error, %{code: code, path: path, message: message}}
 
-  def height(%{mark: "bar", points: points}), do: 112 + 30 * min(length(points), @bar_rows)
-  def height(%{mark: "line"}), do: 340
-
   def table_rows(chart, all? \\ false),
     do: if(all?, do: chart.points, else: Enum.take(chart.points, @table_rows))
 

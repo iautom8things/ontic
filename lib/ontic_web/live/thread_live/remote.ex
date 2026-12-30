@@ -5400,20 +5400,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp blank(%{entry: %{wait: %{part: "chart"} = wait} = entry} = assigns) do
-    chart = %{
-      kind: :chart,
-      mark: if(wait.mark == "line", do: "line", else: "bar"),
-      title: wait.title || "Chart",
-      encoding: %{x: "x", y: "y", color: nil},
-      points:
-        for(
-          n <- 1..(wait.rows |> Kernel.||(6) |> max(2) |> min(200)),
-          do: %{x: n, y: n, series: nil}
-        ),
-      series: [nil],
-      source: nil
-    }
-
+    chart = OnticWeb.PartComponents.waiting_chart(wait.mark, wait.title, wait.rows)
     assigns = assign(assigns, entry: blank_part(entry, chart))
 
     ~H"""

@@ -8,7 +8,7 @@ defmodule OnticWeb.ThreadShowPartTest do
 
   alias Ontic.{FakeHarness, Repo, Runtime, Tools, ToolsHelpers}
   alias Ontic.Sessions.Session
-  alias OnticWeb.ThreadCost
+  alias OnticWeb.{PartComponents, ThreadCost}
 
   setup :register_and_log_in_owner
 
@@ -69,6 +69,21 @@ defmodule OnticWeb.ThreadShowPartTest do
     assert has_element?(view, "#part-c-chart-table tbody tr:nth-child(25)")
     view |> element("#part-c-chart-expand-rows") |> render_click()
     refute has_element?(view, "#part-c-chart-table tbody tr:nth-child(21)")
+  end
+
+  @tag spec: "ontic.web.threads.req.shown_charts"
+  test "a chart with its rows is drawn at once, and one in a file holds its place" do
+    entry = %{id: "part-c", type: :part, ref: %{id: "p-1", source: nil}, mode: "chart"}
+    inline = Map.put(entry, :input, ThreadCost.chart("line", ThreadCost.points(4)))
+    filed = put_in(inline, [:input, "spec", "data"], %{"path" => "/tmp/points.json"})
+
+    assert %{validation: {:ok, %{points: [_, _, _, _]}}} = PartComponents.check_inline(inline)
+    assert PartComponents.check_inline(filed) == filed
+
+    waiting = render_component(&PartComponents.part/1, entry: filed)
+    assert waiting =~ ~s(aria-busy="true")
+    assert waiting =~ "<svg"
+    refute waiting =~ ~s(id="part-c")
   end
 
   defp widget(spec \\ %{}, top \\ %{}) do

@@ -39,8 +39,24 @@ defmodule OnticWeb.PartComponents do
   def part(%{entry: entry} = assigns) do
     result = entry[:validation] || if(assigns.reader, do: validate(entry))
     html? = match?(%{"kind" => "html"}, entry.input)
+    chart = match?(%{"kind" => "chart"}, entry.input) && entry.input["spec"]
 
     case result do
+      nil when is_map(chart) ->
+        assigns =
+          assign(assigns,
+            entry: Map.merge(entry, %{id: "wait-" <> entry.id, mode: "chart"}),
+            chart: waiting_chart(chart["mark"], chart["title"]),
+            changed?: false,
+            reader: true
+          )
+
+        ~H"""
+        <div aria-busy="true" class="rounded-lg bg-raised">
+          <div class="invisible" inert aria-hidden="true"><.chart_figure {assigns} /></div>
+        </div>
+        """
+
       nil ->
         ~H"""
         <div aria-busy="true"></div>
@@ -96,7 +112,7 @@ defmodule OnticWeb.PartComponents do
 
         rendered =
           assigns
-          |> assign(chart: chart, changed?: changed?, height: Parts.height(chart))
+          |> assign(chart: chart, changed?: changed?)
           |> chart()
           |> Phoenix.HTML.Safe.to_iodata()
 
@@ -152,6 +168,33 @@ defmodule OnticWeb.PartComponents do
     Parts.validate(entry.input, path: source && source.path, sha256: source && source.sha256)
   end
 
+  @doc """
+  Checks a chart that carries its own rows, so its first draw has its full
+  height. A chart in a file and a widget wait for a read and come back as they are.
+  """
+  def check_inline(%{type: :part, input: %{"kind" => "chart", "spec" => spec}} = entry)
+      when not is_map_key(entry, :validation) do
+    case spec do
+      %{"data" => %{"values" => _rows}} -> Map.put(entry, :validation, validate(entry))
+      _in_a_file -> entry
+    end
+  end
+
+  def check_inline(entry), do: entry
+
+  @doc "A chart with nothing in it, as tall as one of `rows` rows, to hold the place of one that loads."
+  def waiting_chart(mark, title, rows \\ nil) do
+    %{
+      kind: :chart,
+      mark: if(mark == "line", do: "line", else: "bar"),
+      title: if(is_binary(title), do: title, else: "Chart"),
+      encoding: %{x: "x", y: "y", color: nil},
+      points: for(n <- 1..((rows || 6) |> max(2) |> min(200)), do: %{x: n, y: n, series: nil}),
+      series: [nil],
+      source: nil
+    }
+  end
+
   defp chart(%{reader: false} = assigns) do
     ~H"""
     <.side_panel id={@entry.id} title={@chart.title}>
@@ -169,7 +212,6 @@ defmodule OnticWeb.PartComponents do
       phx-mounted={!@reader && JS.ignore_attributes(["popover"])}
       data-part-ref={@entry[:part_ref] || @entry.ref.id}
       class="o-chart"
-      style={"contain-intrinsic-size: auto #{@height}px"}
     >
       <.side_grip :if={!@reader} for={@entry.id} />
       <div data-side-head={!@reader} class={["o-chart-head", !@reader && "cursor-pointer"]}>

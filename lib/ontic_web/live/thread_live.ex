@@ -10445,6 +10445,7 @@ defmodule OnticWeb.ThreadLive do
           else: entry
       end)
 
+    entries = Enum.map(entries, &PartComponents.check_inline/1)
     socket = queue_content(socket, entries)
     {entries, socket} = prepare_entries(socket, entries, opts)
 
