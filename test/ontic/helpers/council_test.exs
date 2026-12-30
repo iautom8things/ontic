@@ -509,6 +509,12 @@ defmodule Ontic.Helpers.CouncilTest do
     assert summary =~ "Recovered answer."
     refute summary =~ "Interrupted progress."
 
+    halfway = for message <- stored("Halfway words."), do: Map.put(message, :stopped, true)
+    put_env(FakeHarness, history: history ++ halfway)
+    summary = Helpers.council_words(legacy_seats.())
+    assert summary =~ "Recovered answer."
+    refute summary =~ "Halfway words."
+
     now = DateTime.utc_now()
 
     core = Core.new(id: seat.id, kind: :helper, last_turn: 2)

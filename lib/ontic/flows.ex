@@ -766,6 +766,9 @@ defmodule Ontic.Flows do
         messages
         |> Enum.reverse()
         |> Enum.find_value(fn
+          %{role: :assistant, stopped: true} ->
+            nil
+
           %{role: :assistant, text: text} when is_binary(text) ->
             trimmed = String.trim(text)
             if trimmed != "", do: trimmed

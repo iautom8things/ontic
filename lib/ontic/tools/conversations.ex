@@ -288,8 +288,9 @@ defmodule Ontic.Tools.Conversations do
   defp keep_normalized(_message, {kept, used, omitted}, _doubt) when omitted > 0,
     do: {kept, used, omitted + 1}
 
-  defp keep_normalized(%{role: role, text: text, tools: tools}, acc, doubt) do
+  defp keep_normalized(%{role: role, text: text, tools: tools} = message, acc, doubt) do
     lines = if text == "", do: [], else: [text]
+    lines = if message[:stopped], do: lines ++ ["[stopped halfway]"], else: lines
     text = Enum.join(lines ++ Enum.map(tools, &"[called #{&1.name}]"), "\n")
     keep(from(%{role: Atom.to_string(role), text: text}, doubt), acc)
   end

@@ -1675,6 +1675,9 @@ defmodule Ontic.Helpers do
         %{role: :user} = message, groups ->
           [{Map.get(message, :text), nil} | groups]
 
+        %{role: :assistant, stopped: true}, groups ->
+          groups
+
         %{role: :assistant, text: text}, [{prompt, _} | rest] = groups when is_binary(text) ->
           case String.trim(text) do
             "" -> groups
