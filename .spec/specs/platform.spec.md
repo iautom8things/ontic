@@ -1390,7 +1390,8 @@ decisions:
     folder the Claude profile registry links to, with that folder's path
     (skills_root, kept when it can't be read), and the mcpd mounts in its
     released mounts.json with the disabled switch and the per-mount
-    profile fences in its config.json. On starter hosts with an explicit
+    profile fences in its config.json, and the settings that delete
+    transcripts (ontic.platform.transcripts_kept). On starter hosts with an explicit
     registry it checks enabled harness executables and profile resolution
     for doctor, lists no profile of a CLI that is not installed, and counts a
     harness whose profiles all have no login as not ready. It reads nothing else: no
@@ -1412,6 +1413,25 @@ decisions:
     starts until the stuck read returns, while Ontic.Ops.Disk reads such as
     the gate's symlink lookups keep answering. In tests each async test
     owner reads its own snapshot.
+- id: ontic.platform.transcripts_kept
+  priority: must
+  stability: evolving
+  statement: >-
+    A catalog scan tells which programs here are set to delete their own
+    transcripts (Ontic.HostCatalog.Transcripts). For Claude Code it reads
+    settings.json in .claude, in each .claude-* folder of the home that holds
+    .claude.json, projects, sessions or settings.json, and in the home of each
+    profile Ontic knows, each folder once and none of an archived profile. A
+    file that is missing or cannot be read, and a cleanupPeriodDays that is not
+    set or below 3650, is a finding. For Gemini CLI it is
+    general.sessionRetention.enabled set to true. The findings stand on
+    /instances with what is set and what to set (99999 days), and in the
+    snapshot for linked machines. A link for one domain gets no profile of the
+    other domain, and a folder that no profile names goes without its name. A
+    machine on an older Ontic shows nothing. Only the values named here leave a
+    settings.json. Ontic writes no setting, and a finding never raises a card, an
+    alert or a wake and never changes /healthz, a session or a worker. A check
+    that fails logs one line and finds nothing.
 - id: ontic.platform.profile_accounts
   priority: must
   stability: evolving
@@ -1942,6 +1962,7 @@ decisions:
     - ontic.platform.watches_queue
     - ontic.platform.repo_catalog
     - ontic.platform.host_catalog
+    - ontic.platform.transcripts_kept
     - ontic.platform.profile_accounts
     - ontic.platform.account_usage
     - ontic.platform.repo_board_project

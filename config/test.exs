@@ -133,6 +133,9 @@ config :ontic, Ontic.Runtime.Profiles, check_installed: false
 # A test never asks this machine's own CLIs who is signed in.
 config :ontic, Ontic.HostCatalog.Accounts, ask: false
 
+# Nor does a scan read this machine's own settings.
+config :ontic, Ontic.HostCatalog.Transcripts, home: Path.join(test_root, "home")
+
 # The profiles watcher, the mcpd poller and Recovery stay off.
 config :ontic, :start_background, false
 

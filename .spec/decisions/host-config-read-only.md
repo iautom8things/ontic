@@ -17,7 +17,7 @@ The agent pages need to know what this machine has: which harness profiles are a
 ## Decision
 
 - Ontic.HostCatalog reads the host's agent setup and nothing in Ontic writes it. A change to a profile, a skill or a mount happens in dotfiles or mcpd, and Ontic shows the command that makes it.
-- The catalog reads only the active profiles through Ontic.Runtime.Profiles, each shared skill's SKILL.md head, and mcpd's mounts manifest, disabled switch and per-mount profile fences. It never reads a harness's .claude.json or mcpd's token, and it keeps no credential it passes over in config.json.
+- The catalog reads only the active profiles through Ontic.Runtime.Profiles, each shared skill's SKILL.md head, and mcpd's mounts manifest, disabled switch and per-mount profile fences, and from the settings.json of Claude Code and Gemini CLI only whether they delete transcripts. It never reads a harness's .claude.json or mcpd's token, and it keeps no credential it passes over in config.json.
 - Reads are lazy: a snapshot older than 5 minutes asks for a scan, Check now asks for one with a 5 s cooldown, and the app scans once at boot when background work runs. Nothing polls.
 - One task reads at a time, raw and under a 2,000 ms deadline per file, on its own supervisor, so a stuck host read never takes a turn from Ontic.Ops.Disk or holds a page.
 - Fences and compatibility show as quiet hints. mcpd enforces the fences, and the domain rule and the launch path stay the only gates.

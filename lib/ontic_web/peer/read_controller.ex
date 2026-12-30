@@ -249,6 +249,7 @@ defmodule OnticWeb.Peer.ReadController do
       "flows" => flows,
       "pr_watches" => pr_watches,
       "outbox_summary" => outbox_summary,
+      "transcripts" => HostCatalog.Transcripts.to_json(host.transcripts, key_focus, domains),
       "logins" => Ontic.Logins.to_json(domains, &login_visible?(&1, key_focus)),
       "truncated" => %{"workers" => 0, "agents" => 0, "pr_watches" => 0, "flows" => 0},
       "follower" => follower(),
