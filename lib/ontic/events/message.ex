@@ -14,11 +14,14 @@ defmodule Ontic.Events.Message do
   @spec service(Source.t()) :: String.t()
   def service(source), do: String.capitalize(source.provider)
 
-  @doc "The body of the message, at most #{@most_bytes} bytes of it from the service."
+  @doc """
+  The body of the message, at most #{@most_bytes} bytes of it from the service. Of an author who
+  may be from outside it holds the facts and the link alone, unless `outside_text?`.
+  """
   # copy: agent
-  @spec text(String.t(), :wake | :digest, [Record.t()]) :: String.t()
-  def text(subscription_id, kind, records) do
-    blocks = blocks(kind, records)
+  @spec text(String.t(), :wake | :digest, [Record.t()], boolean()) :: String.t()
+  def text(subscription_id, kind, records, outside_text? \\ false) do
+    blocks = blocks(kind, Enum.map(records, &allowed(&1, outside_text?)))
     left = length(records) - length(blocks)
 
     [first(kind, length(records), subscription_id) | blocks]
@@ -27,8 +30,12 @@ defmodule Ontic.Events.Message do
   end
 
   @doc "One event as a wake quotes it, each line marked as the service's."
-  @spec quoted_event(Record.t()) :: String.t()
-  def quoted_event(record), do: block(record, @text_bytes)
+  @spec quoted_event(Record.t(), boolean()) :: String.t()
+  def quoted_event(record, outside_text? \\ false),
+    do: record |> allowed(outside_text?) |> block(@text_bytes)
+
+  defp allowed(%Record{outside: true} = record, false), do: %{record | text: nil}
+  defp allowed(record, _outside_text?), do: record
 
   # copy: agent
   defp first(:wake, 1, id), do: "1 new event for your subscription #{id}:"
@@ -61,8 +68,7 @@ defmodule Ontic.Events.Message do
 
   defp bytes(blocks), do: blocks |> Enum.map(&byte_size/1) |> Enum.sum()
 
-  # Of an author who may be from outside the agent gets the facts and the link alone.
-  defp told?(record), do: not record.outside and quoted(record.text) != ""
+  defp told?(record), do: quoted(record.text) != ""
 
   defp block(%Record{} = record, text_bytes) do
     at = Calendar.strftime(record.at, "%Y-%m-%d %H:%M UTC")

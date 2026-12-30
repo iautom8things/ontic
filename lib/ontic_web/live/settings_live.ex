@@ -49,15 +49,19 @@ defmodule OnticWeb.SettingsLive do
      |> assign(
        zone_form: to_form(%{"zone" => Ontic.Stamp.preferences().choice || ""}),
        form_error: nil,
-       services: AsyncResult.loading()
+       services: AsyncResult.loading(),
+       told: []
      )
      |> read_services()}
   end
 
   # An adapter may ask another program for its logins, so the page does not wait for them.
   defp read_services(socket) do
-    if connected?(socket) and Events.offered_here?(),
-      do: assign_async(socket, :services, fn -> {:ok, %{services: Events.services()}} end),
+    if connected?(socket) and Events.shown?(),
+      do:
+        socket
+        |> assign(told: Events.told_here())
+        |> assign_async(:services, fn -> {:ok, %{services: Events.services()}} end),
       else: socket
   end
 
@@ -87,10 +91,17 @@ defmodule OnticWeb.SettingsLive do
             else: service
         end
 
-      {:noreply, assign(socket, services: AsyncResult.ok(services))}
+      {:noreply, assign(socket, services: AsyncResult.ok(services), told: Events.told_here())}
     else
       _none -> {:noreply, socket}
     end
+  end
+
+  def handle_event("toggle_outside_text", %{"id" => id}, socket) do
+    if source = Enum.find(socket.assigns.told, &(&1.id == id)),
+      do: :ok = Events.tell_outside_text(id, not source.outside_text)
+
+    {:noreply, assign(socket, told: Events.told_here())}
   end
 
   def handle_event("set_limits", %{"limits" => inputs}, socket) when is_map(inputs) do
@@ -300,7 +311,7 @@ defmodule OnticWeb.SettingsLive do
               </.button>
             </div>
           </.settings_section>
-          <.settings_section :if={Events.offered_here?()} id="services-h" title="Services">
+          <.settings_section :if={Events.shown?()} id="services-h" title="Services">
             <:help>
               What happens in a connected service can wake an agent, such as a new issue. Off, Ontic
               reads nothing there and its subscriptions wait.
@@ -357,6 +368,25 @@ defmodule OnticWeb.SettingsLive do
                 </li>
               </ul>
             </.async_result>
+            <div :if={@told != []} id="outside-text" class="grid gap-2 border-t border-line pt-4">
+              <h3 class="text-body-sm font-semibold text-ink">Text from outside authors</h3>
+              <p class="text-meta text-graphite">
+                Off, an agent gets the facts and the link of what somebody outside your organization
+                wrote. On, it also gets the text, marked as data. Sentry titles count as such text.
+              </p>
+              <span :for={source <- @told} class="flex min-w-0 items-center gap-3">
+                <span class="min-w-0 flex-1 text-body-sm text-ink-2 wrap-anywhere">
+                  {EventComponents.service(source)}, {source.workspace}, as {source.login}
+                </span>
+                <.switch
+                  id={"outside-text-" <> source.id}
+                  on={source.outside_text}
+                  label={"Text from outside authors of #{EventComponents.service(source)}, #{source.workspace}, as #{source.login}"}
+                  phx-click="toggle_outside_text"
+                  phx-value-id={source.id}
+                />
+              </span>
+            </div>
             <.button
               id="settings-watches"
               navigate={~p"/watches"}

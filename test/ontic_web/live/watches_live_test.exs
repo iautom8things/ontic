@@ -114,6 +114,27 @@ defmodule OnticWeb.WatchesLiveTest do
     refute has_element?(view, "#watches-subscribe, #event-sources")
   end
 
+  test "a switch in Settings lets the text of outside authors through, for one login",
+       %{conn: conn, pm: pm} do
+    s = subscribe!(pm, %{})
+    {:ok, settings, _html} = live(conn, ~p"/settings")
+    render_async(settings)
+    switch = "#outside-text-" <> s.source_id
+    assert has_element?(settings, switch <> "[aria-checked=false]")
+
+    settings |> element(switch) |> render_click()
+    assert has_element?(settings, switch <> "[aria-checked=true]")
+    assert has_element?(settings, "#outside-text [aria-checked=false]")
+    assert Events.outside_text?(s.id)
+
+    view = open(conn)
+    view |> element("#subscription-open-" <> s.id) |> render_click()
+    assert has_element?(view, "#subscription-outside-text", "marked as data")
+
+    settings |> element(switch) |> render_click()
+    refute Events.outside_text?(s.id)
+  end
+
   @tag spec: "ontic.web.shell.req.subscribe_sheet"
   test "the drawer subscribes an agent with what they picked and typed", %{conn: conn, pm: pm} do
     view = open(conn)
@@ -248,7 +269,8 @@ defmodule OnticWeb.WatchesLiveTest do
     assert eventually(fn -> has_element?(view, row, "2 today") end)
     assert has_element?(view, "#subscription-sheet li", "Says slow")
     assert has_element?(view, "#subscription-matches li", "new message")
-    assert has_element?(view, "#subscription-matches li", "From outside, sent without its text")
+    assert has_element?(view, "#subscription-matches li", "From outside")
+    assert has_element?(view, "#subscription-outside-text", "facts and the link alone")
     assert has_element?(view, "#subscription-matches a[href='https://harbor.test/a']")
     refute render(view) =~ "javascript:alert"
 

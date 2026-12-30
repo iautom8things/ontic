@@ -36,11 +36,11 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 
 **One message waits for each subscription.** Whatever comes joins it until it goes out. A morning after a night of sleep is one turn, not one for each thread. A loud source is told once an hour, and nobody has to hold it.
 
-**What others wrote is data.** It arrives under Ontic's header, on marked lines, and is never the owner's word. An author who may be from outside brings facts and a link, so nobody can write to an agent through a public channel.
+**What others wrote is data.** It arrives under Ontic's header, on marked lines, and is never the owner's word. An author who may be from outside brings facts and a link, so nobody can write to an agent through a public channel. The owner can let the text through for one login. The switch is off at first and stands on the machine of the agents, since that one writes their messages.
 
 **mcpd holds the logins.** An adapter asks mcpd for one listed read at a time, so Ontic sees no token of a service and starts no sign-in. A login that needs one says so where the subscription stands.
 
-**A Sentry issue comes without its title.** A title can hold what a visitor typed. The kind, project, short id, time and link are enough to look.
+**A Sentry issue comes without its title.** A title can hold what a visitor typed. The kind, project, short id, time and link are enough to look. The switch for outside text brings it, as a marked line.
 
 **Slack is read channel by channel.** It has no list of all news. A subscription names its channels, and a message says when its last reply came, so no thread needs a cursor of its own. Direct messages are heard only where the owner named one.
 

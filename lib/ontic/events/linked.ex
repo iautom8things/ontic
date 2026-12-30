@@ -115,7 +115,7 @@ defmodule Ontic.Events.Linked do
       source
       |> named()
       |> Map.merge(%{
-        "wishes" => for(s <- subscriptions, do: wish(s)),
+        "wishes" => for(s <- subscriptions, do: wish(s, source.outside_text)),
         "have" => source.cursor["have"] || []
       })
 
@@ -143,11 +143,11 @@ defmodule Ontic.Events.Linked do
     with {:ok, _page} <- page(source, []), do: :ok
   end
 
-  defp wish(subscription) do
+  defp wish(subscription, outside_text?) do
     %{
       "id" => subscription.wish_id,
       "filter" => Map.take(subscription.filter, @spoken),
-      "text" => Map.has_key?(subscription.filter, "text_any")
+      "text" => outside_text? or Map.has_key?(subscription.filter, "text_any")
     }
   end
 
@@ -354,6 +354,14 @@ defmodule Ontic.Events.Linked do
     {gone, _} = Repo.delete_all(from w in of(source.id, name), where: w.wish not in ^wanted)
     Repo.update_all(of(source.id, name), set: [asked_at: now])
 
+    # The owner of the place can turn its text on and off while a wish stays.
+    for {text?, wishes} <- Enum.group_by(wishes, & &1.text, & &1.wish) do
+      Repo.update_all(
+        from(w in of(source.id, name), where: w.wish in ^wishes and w.text != ^text?),
+        set: [text: text?]
+      )
+    end
+
     for wish <- new do
       Repo.insert!(
         struct!(Wish, Map.merge(wish, %{source_id: source.id, machine: name, asked_at: now})),
@@ -388,7 +396,7 @@ defmodule Ontic.Events.Linked do
     }
   end
 
-  # Of an author from outside the text goes only to a place that looks for words in it.
+  # Of an author from outside the text goes only to a place that looks for words in it or tells it.
   defp row(%Outgoing{id: id, event: event}, texts) do
     event = Map.put(event, "id", id)
 

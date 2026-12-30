@@ -141,13 +141,17 @@ defmodule Ontic.Events.Deliveries do
       :ok
     else
       case records(delivery.id) do
-        [] -> {:error, {:over, "its events are gone"}}
-        records -> Deliver.to_target(target, text(delivery, records), from, message_id, again)
+        [] ->
+          {:error, {:over, "its events are gone"}}
+
+        records ->
+          Deliver.to_target(target, text(delivery, records, source), from, message_id, again)
       end
     end
   end
 
-  defp text(delivery, records), do: Message.text(delivery.subscription_id, delivery.kind, records)
+  defp text(delivery, records, source),
+    do: Message.text(delivery.subscription_id, delivery.kind, records, source.outside_text)
 
   defp records(delivery_id) do
     Repo.all(
