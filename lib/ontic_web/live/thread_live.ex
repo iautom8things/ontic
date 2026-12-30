@@ -12348,6 +12348,8 @@ defmodule OnticWeb.ThreadLive do
                 if(@live_action == :home, do: "pb-2", else: "pb-8")
               ]}
             >
+              <%!-- Blank space the .ThreadScroll hook sets, as #thread-end below the last row. --%>
+              <div id="thread-space" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
               <Home.home
                 :if={@live_action == :home}
                 attention={@home_attention}
@@ -12881,12 +12883,14 @@ defmodule OnticWeb.ThreadLive do
         const DOWN = ["ArrowDown", "PageDown", "End", " "]
         const FIELD = "input, textarea, select, [contenteditable]"
         const WIDGET = "button, a[href], summary, [role=button], [role^=menuitem], [role=switch], [role=tab], [role=option]"
+        const BLOCK = "p, li, pre, blockquote, table, h1, h2, h3, h4, h5, h6"
         const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches
         export default {
           mounted() {
             const s = this.scroller = document.getElementById("main") || document.scrollingElement
             this.col = document.getElementById("thread-col")
             this.spacer = document.getElementById("thread-end")
+            this.lead = document.getElementById("thread-space")
             this.thread = this.el.dataset.thread
             this.place = this.placeKey()
             this.top = this.el.dataset.top === "true"
@@ -12931,6 +12935,11 @@ defmodule OnticWeb.ThreadLive do
                 })
               : null
             this.observedEarlier = null
+            // Why nothing may follow now, the card that stays in place, and how high the dock was
+            // when a press on a card stopped following.
+            this.locks = new Set()
+            this.card = null
+            this.paused = null
             this.sends = new Set()
             this.mo = new MutationObserver(records => {
               const ids = []
@@ -12981,6 +12990,7 @@ defmodule OnticWeb.ThreadLive do
                 this.release()
               }
               this.size = size
+              if (up && !pulled && this.blank()) this.room()
               const readerDown = down && !this.gliding && (this.dragging || this.down > Date.now())
               s.dispatchEvent(new CustomEvent("thread:scroll", {detail: {readerDown}}))
               if (this.gliding) {
@@ -12996,6 +13006,7 @@ defmodule OnticWeb.ThreadLive do
             }
             const upward = () => {
               this.userScrolledUp = true
+              this.paused = null
               this.release()
               this.upwardAt = Date.now()
               this.readEarlier()
@@ -13051,9 +13062,18 @@ defmodule OnticWeb.ThreadLive do
                   : this.visibleAnchor()
                 this.markEarlierBusy(earlierBtn)
               }
+              const card = e.target.closest("[data-pill]"), pressed = card && e.target.closest(WIDGET)
+              if (pressed) this.hold(pressed.matches("[aria-expanded]") ? card : this.cardAfter(card))
               if (e.target.closest("summary, [data-show-all], #show-earlier, #retry-earlier, [phx-click=part_view], .o-council-row")) this.release()
             }
-            const reveal = () => { this.release(); this.held = Date.now() + 1500 }
+            const reveal = () => { this.card = null; this.release(); this.held = Date.now() + 1500 }
+            // What changes the width of the thread says so before and after, with its reason. A reason
+            // that is never taken back keeps following off until they open another thread.
+            const interaction = ({detail: {reason, on}}) => {
+              if (!on) return this.locks.delete(reason)
+              this.locks.add(reason)
+              this.release()
+            }
             // Home resets its waiting stream on every refresh, so by
             // beforeUpdate the list is empty and the page measures short.
             const patch = e => {
@@ -13075,7 +13095,12 @@ defmodule OnticWeb.ThreadLive do
               }, true],
               [s, "scroll", scroll, true], [s, "scrollend", () => this.settle(), true], [s, "wheel", wheel, true],
               // What they write on a card stays in sight while messages arrive below it.
-              [this.el, "focusin", e => { if (e.target.closest(".o-own-words")) this.release() }, true],
+              [this.el, "focusin", e => {
+                if (!e.target.closest(".o-own-words")) return
+                const card = e.target.closest("[data-pill]")
+                card ? this.hold(card) : this.release()
+              }, true],
+              [window, "ontic:interaction", interaction, true],
               [s, "touchstart", touchStart, true], [s, "touchmove", touchMove, true], [s, "pointerdown", press, true],
               [window, "pointerup", lift, true], [window, "pointercancel", lift, true], [window, "keydown", key, true],
               [window, "ontic:reveal", reveal, true], [window, "ontic:last-sent", () => this.jumpSent(), true], [document, "selectionchange", select, true], [this.el, "click", click, true],
@@ -13127,7 +13152,30 @@ defmodule OnticWeb.ThreadLive do
           // At the end of a thread a patch keeps the end in view. On Home
           // nothing follows, so its end is a place to hold.
           follows() {
-            return this.mode === "end" && this.el.dataset.top !== "true"
+            return this.mode === "end" && this.el.dataset.top !== "true" && this.locks.size === 0
+          },
+          // A press on a card that waits for them stops following until they go to the end
+          // themselves. With no card to hold, the row they read first stays.
+          hold(card) {
+            if (this.place === "/") return
+            if (this.follows()) this.paused = this.dock?.offsetHeight || 0
+            this.card = card && {id: card.id, seen: false}
+            this.release()
+          },
+          // The next card that waits. The one they answer gets lower or goes, and this one must not
+          // move.
+          cardAfter(card) {
+            const cards = [...this.el.querySelectorAll("[data-pill]")]
+            return cards.slice(cards.indexOf(card) + 1).find(({dataset}) => (dataset.status || "pending") === "pending")
+          },
+          // The card that stays, from when it comes in view until it leaves it.
+          heldCard() {
+            const card = this.card && document.getElementById(this.card.id), box = card?.getBoundingClientRect()
+            const line = this.scroller.getBoundingClientRect().bottom - (this.dock?.offsetHeight || 0)
+            const seen = !!box && box.bottom > this.edge() && box.top < line
+            if (this.card?.seen && !seen) this.card = null
+            else if (seen) this.card.seen = true
+            return seen ? card : null
           },
           measure() {
             return {
@@ -13146,6 +13194,7 @@ defmodule OnticWeb.ThreadLive do
             if (centered && (this.mode !== "end" || this.older())) return
             if (!this.place || this.seeking || this.el.dataset.loading === "true") return
             if (this.gapped && this.placed) return
+            anchor = anchor?.under || anchor
             const state = this.mode === "end"
               ? {mode: "end", anchorId: null, offsetTop: 0, scrollTop: 0, seen: this.tail}
               : {mode: "free", anchorId: anchor?.id || null, offsetTop: anchor ? anchor.top - edge : 0, scrollTop, pages: this.pages, seen: this.tail}
@@ -13204,7 +13253,9 @@ defmodule OnticWeb.ThreadLive do
           visibleAnchor() {
             const edge = this.edge()
             const home = document.getElementById("home")
-            return home ? this.homeAnchor(home, edge) : this.entryAnchor(edge)
+            if (home) return this.homeAnchor(home, edge)
+            const under = this.entryAnchor(edge), row = this.heldCard()
+            return row ? {row, id: row.id, top: row.getBoundingClientRect().top, under} : under
           },
           // At the top this is #home itself, so nothing inside it moves the page.
           homeAnchor(home, edge) {
@@ -13233,8 +13284,14 @@ defmodule OnticWeb.ThreadLive do
             }
             let row = entries.children[low] || entries.firstElementChild
             if (row?.id.startsWith("entry-day-") && row.nextElementSibling) row = row.nextElementSibling
-            if (row) return {row, id: row.id, top: row.getBoundingClientRect().top}
-            return null
+            if (!row) return null
+            const box = row.getBoundingClientRect()
+            // A long message can wrap anew above the paragraph they read, so that one stays.
+            // The header can end between two of them.
+            const at = y => document.elementFromPoint(box.left + box.width / 2, edge + y)?.closest(BLOCK)
+            const block = box.top < edge && (at(8) || at(24) || at(40))
+            const part = block && row.contains(block) ? block : null
+            return {row, id: row.id, top: box.top, part, partTop: part?.getBoundingClientRect().top}
           },
           // Puts an anchor's row back where it was and returns what it held. A
           // Home row they settled is gone, so the next one takes its place, under
@@ -13249,13 +13306,37 @@ defmodule OnticWeb.ThreadLive do
               row = document.getElementById(anchor.next) || rows[anchor.index] || rows[rows.length - 1]
               top = Math.max(top, this.edge())
             }
-            if (!row) return null
-            const delta = row.getBoundingClientRect().top - top
+            if (!row) return this.restore(anchor.under)
+            const delta = anchor.part?.isConnected
+              ? anchor.part.getBoundingClientRect().top - anchor.partTop
+              : row.getBoundingClientRect().top - top
             if (Math.abs(delta) > 0.5) {
-              this.scroller.scrollTop += delta
-              this.last = this.scroller.scrollTop
+              this.move(delta)
             }
-            return {row, id: row.id, top}
+            return {...anchor, row, id: row.id, top}
+          },
+          blank(space = this.spacer) { return parseFloat(space?.style.height) || 0 },
+          // Moves the page so that what they read stays, also where the thread is too short for it:
+          // then blank space over the first row or under the last one makes up the rest.
+          move(delta) {
+            const s = this.scroller, blank = this.blank(this.lead)
+            const to = s.scrollTop - blank + delta, lead = this.place === "/" ? 0 : Math.max(0, -to)
+            if (this.lead && lead !== blank) this.lead.style.height = lead + "px"
+            this.room(to + lead)
+            if (Math.abs(to + lead - s.scrollTop) > 0.5) s.scrollTop = to + lead
+            this.last = s.scrollTop
+          },
+          // Their own way to the end needs no blank space.
+          close() {
+            for (const space of [this.spacer, this.lead]) if (space) space.style.height = "0px"
+          },
+          // A page that got shorter keeps blank space under its last row, so the browser does not
+          // pull the text down. What comes in uses it up.
+          room(top = this.scroller.scrollTop) {
+            if (!this.spacer || this.place === "/") return
+            const s = this.scroller, blank = this.blank()
+            const need = Math.max(0, Math.ceil(top + s.clientHeight - (s.scrollHeight - blank)))
+            if (need !== blank) this.spacer.style.height = need + "px"
           },
           markEarlierBusy(btn) {
             if (!btn || btn.dataset.optimisticBusy === "true") return
@@ -13316,7 +13397,7 @@ defmodule OnticWeb.ThreadLive do
             this.watch()
             this.watchEarlier()
             if (this.el.dataset.rejoining !== "true" && this.mode === "end") {
-              if (this.spacer) this.spacer.style.height = "0px"
+              this.close()
               this.toEnd(false)
             }
           },
@@ -13353,7 +13434,7 @@ defmodule OnticWeb.ThreadLive do
             const stay = (nowRejoining || finishedRejoin) && this.follows()
             if (!nowRejoining && (this.rejoinAnchor || finishedRejoin)) {
               this.watch()
-              if (this.spacer) this.spacer.style.height = "0px"
+              this.close()
               if (this.follows() || (!this.restore(this.rejoinAnchor) && finishedRejoin)) {
                 this.toEnd(false)
               }
@@ -13377,6 +13458,7 @@ defmodule OnticWeb.ThreadLive do
               this.returning = false
               this.newest = this.marked = null
               this.tail = []
+              this.locks.clear()
               this.stopHunt()
               this.dropSeek()
               if (nextTop) {
@@ -13497,13 +13579,14 @@ defmodule OnticWeb.ThreadLive do
             this.frame = null
             this.held = 0
             this.down = 0
+            this.card = this.paused = null
             this.readingEarlier = false
             this.earlierAnchor = null
             this.rejoinAnchor = null
             this.userScrolledUp = false
             this.stopGlide()
             this.jump = false
-            if (this.spacer) this.spacer.style.height = "0px"
+            this.close()
             this.sends.clear()
             this.sent = undefined
             this.watch()
@@ -13707,7 +13790,7 @@ defmodule OnticWeb.ThreadLive do
             const col = this.col = document.getElementById("thread-col")
             const pinned = document.querySelectorAll("#pending-approvals, #pinned-item, [data-waiting-actions]")
             for (const el of [...this.el.children, this.scroller, col, dock, pill, worker, ...pinned]) {
-              if (!el || el === this.spacer || this.seen.has(el)) continue
+              if (!el || el === this.spacer || el === this.lead || this.seen.has(el)) continue
               this.seen.add(el)
               this.ro.observe(el, {box: "border-box"})
             }
@@ -13730,16 +13813,19 @@ defmodule OnticWeb.ThreadLive do
           holdAbove() {
             const up = Date.now() - (this.upwardAt || 0) < UPWARD_MS
             const edge = up ? this.edge() + this.readingHeight() / 2 : this.edge()
+            const card = this.heldCard()
+            const above = card
+              ? row => row.compareDocumentPosition(card) === Node.DOCUMENT_POSITION_FOLLOWING
+              : (row, bottom) => bottom <= edge
             let moved = 0
             for (const [row, was] of this.tall) {
               if (!row.isConnected) continue
               const {top, height} = row.getBoundingClientRect()
-              if (top - moved + was <= edge) moved += height - was
+              if (above(row, top - moved + was)) moved += height - was
               this.tall.set(row, height)
             }
             if (Math.abs(moved) < 0.5 || this.mode !== "free" || this.restoring || this.seeking) return
-            this.scroller.scrollTop += moved
-            this.last = this.scroller.scrollTop
+            this.move(moved)
           },
           // While they scroll down, a position set here takes back the way the browser went
           // meanwhile, and in WebKit the rest of it too.
@@ -13783,14 +13869,13 @@ defmodule OnticWeb.ThreadLive do
                 const outside = entries.some(e => e.target !== this.col && !this.el.contains(e.target))
                 this.queueFollow(lost !== 0 || outside)
               }
-            // The ask pill joins the dock after a place is restored, and that is no growth under them.
-            // A dock that shrinks while they scroll down only shows more, so nothing moves back.
-            } else if (lost && !(lost < 0 && this.movingDown()) && !this.placed && this.held <= Date.now() && !(this.el.dataset.top === "true" && this.last === 0)) {
-              const s = this.scroller
-              const from = this.gap() < 1 ? Math.max(this.last, s.scrollTop) : s.scrollTop
-              s.scrollTop = from + lost
-              this.last = s.scrollTop
+            // The dock lies over the thread, so a taller one moves no text. At the end the browser
+            // pulls the page down as the dock gets lower, and that is taken back.
+            } else if (this.last - this.scroller.scrollTop > 0.5 && this.gap() < 1 && !this.movingDown()) {
+              this.room(this.last)
+              this.scroller.scrollTop = this.last
             }
+            if (this.blank()) this.later(() => this.room())
             this.drawPill()
           },
           queueFollow(jump = false) {
@@ -13856,9 +13941,15 @@ defmodule OnticWeb.ThreadLive do
             const home = document.getElementById("home")
             return !!home && home.getBoundingClientRect().bottom > this.scroller.getBoundingClientRect().top
           },
+          // After a press on a card what comes in below shows at once that it is there.
+          missed() {
+            if (this.paused === null || !this.spacer) return false
+            const line = this.scroller.getBoundingClientRect().bottom - this.paused
+            return this.spacer.getBoundingClientRect().top - line > NEAR
+          },
           pillHidden(pill) {
             return this.viewingHome() ||
-              (!this.unread && this.gap() <= this.scroller.clientHeight + (pill.inert ? 12 : -12))
+              (!this.unread && !this.missed() && this.gap() - this.blank() <= this.scroller.clientHeight + (pill.inert ? 12 : -12))
           },
           // It stands in the composer, which can come after the rows.
           returnButton() {
@@ -13945,7 +14036,7 @@ defmodule OnticWeb.ThreadLive do
             const pill = this.pill
             if (!pill) return
             const hidden = this.pillHidden(pill)
-            if (hidden || immediate) {
+            if (hidden || immediate || this.paused !== null) {
               clearTimeout(this.pillShowTimer)
               this.pillShowTimer = null
               if (pill.inert !== hidden) this.showReturn(!hidden)
@@ -13975,6 +14066,9 @@ defmodule OnticWeb.ThreadLive do
             this.mode = "free"
             if (this.gliding) this.scroller.scrollTop = this.scroller.scrollTop
             this.stopGlide()
+            cancelAnimationFrame(this.frame)
+            this.frame = null
+            this.jump = false
             this.down = 0
             this.colAnchor = this.visibleAnchor()
           },
@@ -13984,9 +14078,11 @@ defmodule OnticWeb.ThreadLive do
           },
           follow() {
             // The end of an older part is not the thread's end, so what comes in goes below.
-            if (this.held > Date.now() || this.older()) return
+            if (this.held > Date.now() || this.older() || this.locks.size) return
             this.mode = "end"
+            this.card = this.paused = null
             this.userScrolledUp = false
+            this.move(0)
             this.toEnd(false)
             this.saveScroll()
           },
@@ -14011,7 +14107,8 @@ defmodule OnticWeb.ThreadLive do
             this.userScrolledUp = false
             this.held = 0
             this.down = 0
-            if (this.spacer) this.spacer.style.height = "0px"
+            this.card = this.paused = null
+            this.close()
             this.toEnd(glide, true)
             this.saveScroll()
             this.drawPill(true)

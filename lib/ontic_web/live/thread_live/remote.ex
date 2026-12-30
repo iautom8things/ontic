@@ -4427,6 +4427,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               data-earlier-turns={@remote.earlier_turns}
               class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-8 desk:px-6"
             >
+              <div id="thread-space" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
               <p
                 :if={!@remote.loaded && !@remote.offline}
                 id="loading-history"
