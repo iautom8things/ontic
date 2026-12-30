@@ -1435,6 +1435,10 @@ defmodule OnticWeb.PaletteComponents do
         const LOCAL = "#palette-waiting, #palette-here, #palette-places, #palette-local-threads, #palette-actions"
         // They stand below the messages, so none is marked before those of this machine have landed.
         const LATE = "#palette-group-sessions, #palette-group-finished-workers"
+        // A tap is shorter than this, and its click follows the finger within CLICK_MS.
+        const TAP_MS = 400
+        const CLICK_MS = 60
+        const LATE_MS = 500
         const keyOf = row => row && (row.dataset.key || row.id)
         const words = el => (el.dataset.label || "").toLowerCase()
 
@@ -1460,25 +1464,47 @@ defmodule OnticWeb.PaletteComponents do
               if (action) this.mark(action)
             }
             this.el.addEventListener("click", this.activate, true)
-            // Results that land move the rows, and the browser drops the click of a press on a row
-            // that moved. The press counts when it ends on the row it began on.
+            // Results that land move the rows or draw them anew, and the browser drops the click of a
+            // press on such a row. The press counts when it ends on the row it began on, whichever
+            // element that is by then. A finger that scrolls or stays long is no press.
             this.press = event => {
               const held = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey
-              this.pressed = event.button === 0 && event.pointerType === "mouse" && !held &&
+              this.pressed = event.button === 0 && event.isPrimary && !held &&
                 keyOf(event.target.closest("[data-palette-row]"))
+              this.pressedAt = event.timeStamp
+              // A finger's events can stay with the element it came down on, also once that is gone.
+              if (this.pressed && event.pointerType === "touch") event.target.addEventListener("pointerup", this.release, {once: true})
             }
             this.release = event => {
-              const button = event.target.closest("button, a")
-              if (!this.pressed || !button || keyOf(button.closest("[data-palette-row]")) !== this.pressed) return
+              const key = this.pressed, finger = event.pointerType === "touch"
+              const button = document.elementFromPoint(event.clientX, event.clientY)?.closest("button, a")
+              if (!key || !button || keyOf(button.closest("[data-palette-row]")) !== key) return
+              if (finger && event.timeStamp - this.pressedAt > TAP_MS) return
               // The browser's own click comes first, and clears it.
               setTimeout(() => {
-                if (!this.pressed) return
+                if (this.pressed !== key) return
                 this.pressed = null
-                button.click()
-              })
+                const row = [...this.el.querySelectorAll("[data-palette-row]")].find(row => shown(row) && keyOf(row) === key)
+                row?.querySelector("button, a")?.click()
+                if (finger) this.dropLate(event)
+              }, finger ? CLICK_MS : 0)
             }
+            // On a busy page the browser's click of a finger can come after that, when Search is gone,
+            // and must not press what lies below.
+            this.dropLate = ({clientX, clientY}) => {
+              const drop = click => {
+                if (!click.isTrusted || Math.hypot(click.clientX - clientX, click.clientY - clientY) > 10) return
+                click.preventDefault()
+                click.stopImmediatePropagation()
+                window.removeEventListener("click", drop, true)
+              }
+              window.addEventListener("click", drop, true)
+              setTimeout(() => window.removeEventListener("click", drop, true), LATE_MS)
+            }
+            this.cancel = () => { this.pressed = null }
             this.el.onpointerdown = this.press
             this.el.onpointerup = this.release
+            this.el.onpointercancel = this.cancel
             // Search all lasts for one opening. The next one starts with the sidebar's focus.
             const sheet = document.getElementById("palette")
             this.closing = new MutationObserver(() => {
@@ -1505,7 +1531,7 @@ defmodule OnticWeb.PaletteComponents do
           destroyed() {
             this.closing.disconnect()
             this.el.removeEventListener("click", this.activate, true)
-            this.el.onpointerdown = this.el.onpointerup = null
+            this.el.onpointerdown = this.el.onpointerup = this.el.onpointercancel = null
             this.query.removeEventListener("input", this.typed)
             this.query.removeEventListener("focus", this.focused)
           },
