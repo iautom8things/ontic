@@ -256,6 +256,58 @@ defmodule OnticWeb.WatchesLiveTest do
     assert Events.list() == []
   end
 
+  test "a watch is changed in the drawer: its filter, silence and an end", %{conn: conn, pm: pm} do
+    s = subscribe!(pm, %{"resources" => ["release-ops", "elsewhere"], "text_any" => ["slow"]})
+    view = open(conn)
+    view |> element("#subscription-open-" <> s.id) |> render_click()
+    assert has_element?(view, "#subscription-json-" <> s.id <> " pre", ~s("elsewhere"))
+    view |> element("#subscription-change") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#subscription-sheet")
+    assert has_element?(view, "#subscribe-title", "Change subscription")
+    assert has_element?(view, "#subscribe-form", "Wakes " <> pm.name)
+    refute has_element?(view, "#subscribe-agent, #subscribe-source[name]")
+    # The place the service names is picked in its list, the other one stands in the field.
+    assert has_element?(view, "#subscribe-resources input[value='release-ops'][checked]")
+    assert has_element?(view, "#subscribe-more-resources[value='elsewhere']")
+    assert has_element?(view, "#subscribe-text-any[value='slow']")
+
+    params = %{resources: ["release-ops"], more_resources: "", text_any: "", actors: "Sam"}
+    params = Map.merge(params, %{mute: "8", ends: "24"})
+    view |> element("#subscribe-form") |> render_submit(%{subscribe: params})
+    render_async(view)
+    now = Repo.reload!(s)
+    assert now.filter == %{"resources" => ["release-ops"], "actors" => ["Sam"]}
+    assert Events.muted?(now)
+    assert DateTime.diff(now.expires_at, DateTime.utc_now(), :hour) in 23..24
+    assert has_element?(view, "#watches-toast", "Only what happens from now on counts")
+    assert eventually(fn -> has_element?(view, "#subscription-" <> s.id, "Muted until") end)
+
+    # Both times go again, and the filter stays as it is.
+    view |> element("#subscription-open-" <> s.id) |> render_click()
+    assert has_element?(view, "#subscription-ends")
+    view |> element("#subscription-change") |> render_click()
+    render_async(view)
+    params = %{resources: ["release-ops"], actors: "Sam", mute: "0", ends: "0"}
+    view |> element("#subscribe-form") |> render_submit(%{subscribe: params})
+    render_async(view)
+    assert %{muted_until: nil, expires_at: nil, wish_id: wish} = Repo.reload!(s)
+    assert wish == now.wish_id
+  end
+
+  test "a pause can be undone, and Undo never pauses", %{conn: conn, pm: pm} do
+    s = subscribe!(pm, %{})
+    view = open(conn)
+    view |> element("#subscription-switch-" <> s.id) |> render_click()
+    assert Repo.reload!(s).status == :paused
+    assert has_element?(view, "#watches-toast", "Paused Everything.")
+
+    {:ok, _on} = Events.resume({:agent, pm.id}, s.id)
+    view |> element("#watches-toast-undo") |> render_click()
+    assert Repo.reload!(s).status == :starting
+    refute has_element?(view, "#watches-toast")
+  end
+
   test "both tabs count the subscriptions, and with none the page offers to subscribe one",
        %{conn: conn, pm: pm} do
     s = subscribe!(pm, %{})

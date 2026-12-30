@@ -35,6 +35,8 @@ defmodule OnticWeb.WatchesLive do
         page: AsyncResult.loading(),
         open: nil,
         subscribing?: false,
+        changing: nil,
+        linked: %{sources: [], away: []},
         ctx: nil,
         toast: nil,
         refresh: nil
@@ -43,7 +45,9 @@ defmodule OnticWeb.WatchesLive do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Events.topic())
       Process.send_after(self(), :read_again, @again_ms)
-      {:ok, load(socket)}
+
+      # The machines are asked once, beside the page.
+      {:ok, socket |> load() |> start_async(:linked, &Events.linked_sources/0)}
     else
       {:ok, socket}
     end
@@ -96,6 +100,9 @@ defmodule OnticWeb.WatchesLive do
   def handle_async(:read, {:exit, reason}, socket),
     do: {:noreply, assign(socket, page: AsyncResult.failed(socket.assigns.page, reason))}
 
+  def handle_async(:linked, {:ok, linked}, socket), do: {:noreply, assign(socket, linked: linked)}
+  def handle_async(:linked, {:exit, _why}, socket), do: {:noreply, socket}
+
   # What the drawer shows is as new as the page, unless they opened another one meanwhile.
   defp reopen(%{assigns: %{open: nil}} = socket), do: socket
 
@@ -124,14 +131,31 @@ defmodule OnticWeb.WatchesLive do
   def handle_event("close", _params, socket), do: {:noreply, assign(socket, open: nil)}
 
   def handle_event("subscribe", _params, socket),
-    do: {:noreply, assign(socket, subscribing?: true, open: nil, ctx: nil, toast: nil)}
+    do:
+      {:noreply,
+       assign(socket, subscribing?: true, changing: nil, open: nil, ctx: nil, toast: nil)}
 
   def handle_event("toggle", %{"id" => id}, socket) do
     act(socket, id, fn target, row ->
       if row.subscription.status == :paused,
         do: Events.resume(target, id),
-        else: Events.pause(target, id)
+        else: pause(target, row)
     end)
+  end
+
+  # Undo of a pause. Meanwhile it can listen again, so this never pauses.
+  def handle_event("resume", %{"id" => id}, socket),
+    do: act(socket, id, fn target, _row -> Events.resume(target, id) end)
+
+  def handle_event("change", %{"id" => id}, socket) do
+    case row(socket, id) do
+      %{subscription: %{status: status}} = row when status != :ended ->
+        {:noreply,
+         assign(socket, changing: row, subscribing?: false, open: nil, ctx: nil, toast: nil)}
+
+      _gone ->
+        {:noreply, socket}
+    end
   end
 
   def handle_event("unsubscribe", %{"id" => id}, socket) do
@@ -176,11 +200,17 @@ defmodule OnticWeb.WatchesLive do
     {:noreply, socket}
   end
 
+  defp pause(target, %{subscription: %{id: id}} = row) do
+    with {:ok, _paused} <- Events.pause(target, id),
+         do: {:undo, "Paused #{EventComponents.headline(row)}.", id}
+  end
+
   defp act(socket, id, act) do
     toast =
       with %{subscription: s} = row <- row(socket, id) do
         case act.(place(s), row) do
           {:said, text} -> %{kind: :info, text: text}
+          {:undo, text, id} -> %{kind: :info, text: text, undo: "resume", undo_value: %{id: id}}
           {:ok, _changed} -> nil
           {:error, why} -> %{kind: :error, text: why}
         end
@@ -206,6 +236,7 @@ defmodule OnticWeb.WatchesLive do
             "toggle",
             :act
           ),
+          pick.("Change", "hero-pencil-square-mini", "change", :act),
           pick.("Unsubscribe", "hero-x-mark-mini", "unsubscribe", :danger)
         ]
 
@@ -221,10 +252,13 @@ defmodule OnticWeb.WatchesLive do
 
   @impl Phoenix.LiveView
   def handle_info({:subscribe_sheet, :closed}, socket),
-    do: {:noreply, assign(socket, subscribing?: false)}
+    do: {:noreply, assign(socket, subscribing?: false, changing: nil)}
 
   def handle_info({:subscribe_sheet, {:subscribed, text}}, socket) do
-    {:noreply, socket |> assign(subscribing?: false, toast: %{kind: :info, text: text}) |> load()}
+    {:noreply,
+     socket
+     |> assign(subscribing?: false, changing: nil, toast: %{kind: :info, text: text})
+     |> load()}
   end
 
   def handle_info({:events_changed, _source_id}, %{assigns: %{refresh: nil}} = socket),
@@ -240,7 +274,13 @@ defmodule OnticWeb.WatchesLive do
   def handle_info({:domain_focus_changed, _focus}, socket) do
     {:noreply,
      socket
-     |> assign(open: nil, subscribing?: false, ctx: nil, page: AsyncResult.loading())
+     |> assign(
+       open: nil,
+       subscribing?: false,
+       changing: nil,
+       ctx: nil,
+       page: AsyncResult.loading()
+     )
      |> update(:filters, &%{&1 | "domain" => ""})
      |> load()}
   end
@@ -282,7 +322,12 @@ defmodule OnticWeb.WatchesLive do
     assigns =
       assign(assigns,
         now: DateTime.utc_now(),
-        connected: if(assigns.page.ok?, do: assigns.page.result.connected, else: []),
+        connected:
+          if(assigns.page.ok?, do: assigns.page.result.connected, else: []) ++
+            Enum.filter(
+              assigns.linked.sources,
+              &DomainFocus.matches?(&1.domain, assigns.domain_focus)
+            ),
         rows: shown(assigns.page, assigns.filters),
         providers:
           choices(rows, "Every service", fn %{subscription: %{source: s}} ->
@@ -341,7 +386,7 @@ defmodule OnticWeb.WatchesLive do
             focus={@domain_focus}
             now={@now}
           />
-          <.nothing :if={page.rows == []} connected?={page.connected != []} />
+          <.nothing :if={page.rows == []} connected?={@connected != []} />
           <div :if={page.rows != []}>
             <.filter_bar
               id="watches-filters"
@@ -402,10 +447,24 @@ defmodule OnticWeb.WatchesLive do
         module={SubscribeSheet}
         id={SubscribeSheet.id()}
         sources={@connected}
+        away={@linked.away}
+      />
+      <.live_component
+        :if={@changing}
+        module={SubscribeSheet}
+        id={SubscribeSheet.id()}
+        changing={@changing}
       />
 
       <:toast>
-        <.toast :if={@toast} id="watches-toast" kind={@toast.kind} dismiss="dismiss_toast">
+        <.toast
+          :if={@toast}
+          id="watches-toast"
+          kind={@toast.kind}
+          undo={@toast[:undo]}
+          undo_value={@toast[:undo_value] || %{}}
+          dismiss="dismiss_toast"
+        >
           {@toast.text}
         </.toast>
       </:toast>

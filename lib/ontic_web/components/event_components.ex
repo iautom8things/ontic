@@ -386,6 +386,10 @@ defmodule OnticWeb.Components.EventComponents do
               do: "The agent gets what authors from outside write, marked as data",
               else: "The agent gets facts and the link alone when an author is from outside"}
           </dd>
+          <dt :if={@s.expires_at && @s.status != :ended} class="text-graphite">Ends</dt>
+          <dd :if={@s.expires_at && @s.status != :ended} id="subscription-ends" class="text-ink">
+            {Stamp.stamp(@s.expires_at, @now)}
+          </dd>
           <dt class="text-graphite">Since</dt>
           <dd class="text-ink">{Stamp.stamp(@s.inserted_at, @now)}</dd>
         </dl>
@@ -399,6 +403,16 @@ defmodule OnticWeb.Components.EventComponents do
               {chip}
             </li>
           </ul>
+          <details
+            id={"subscription-json-" <> @s.id}
+            phx-mounted={JS.ignore_attributes("open")}
+            class="min-w-0"
+          >
+            <summary class="flex min-h-(--o-hit) w-fit cursor-pointer items-center text-meta font-semibold text-ink-2">
+              View JSON
+            </summary>
+            <pre class="overflow-x-auto rounded-sm bg-well p-3 text-meta text-ink">{Jason.encode!(@s.filter, pretty: true)}</pre>
+          </details>
         </section>
         <section aria-labelledby="subscription-matches-title" class="grid grid-cols-1 gap-2">
           <h3 id="subscription-matches-title" class="text-meta font-semibold text-ink">
@@ -427,15 +441,24 @@ defmodule OnticWeb.Components.EventComponents do
           id="subscription-sheet-ask"
           subject={ask}
         />
-        <.button
-          :if={@s.status != :ended}
-          id="subscription-unsubscribe"
-          intent={:tertiary}
-          phx-click="unsubscribe"
-          phx-value-id={@s.id}
-        >
-          Unsubscribe
-        </.button>
+        <span :if={@s.status != :ended} class="flex items-center gap-2">
+          <.button
+            id="subscription-unsubscribe"
+            intent={:tertiary}
+            phx-click="unsubscribe"
+            phx-value-id={@s.id}
+          >
+            Unsubscribe
+          </.button>
+          <.button
+            id="subscription-change"
+            intent={:secondary}
+            phx-click="change"
+            phx-value-id={@s.id}
+          >
+            Change
+          </.button>
+        </span>
       </footer>
     </.sheet>
     """

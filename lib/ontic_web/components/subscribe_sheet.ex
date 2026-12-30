@@ -7,13 +7,16 @@ defmodule OnticWeb.SubscribeSheet do
   answers with `{:subscribe_sheet, :closed | {:subscribed, text}}`. What there is to choose from
   comes from the service, so it loads after the drawer is open, and a list that is empty or
   misses a name leaves a field to type one. The agent can be one of a linked machine, which then
-  keeps the subscription (ontic.events.linked).
+  keeps the subscription (ontic.events.linked). A login of a linked machine wakes an agent here.
+
+  With `changing`, a row of the page, it changes that subscription instead: its filter, a time
+  without messages and a time at which it ends. The login and the agent stay.
   """
   use OnticWeb, :live_component
 
   import OnticWeb.Components.ScheduleComponents, only: [agent_pick: 1]
 
-  alias Ontic.{Events, Schedules, ThreadGroups}
+  alias Ontic.{Events, Schedules, Stamp, ThreadGroups}
   alias Ontic.Agents.Icon
   alias Ontic.Events.Filter
   alias Ontic.Fleet.Remote
@@ -28,22 +31,38 @@ defmodule OnticWeb.SubscribeSheet do
     "more_resources" => "",
     "text_any" => "",
     "subjects" => "",
-    "actors" => ""
+    "actors" => "",
+    "mute" => "",
+    "ends" => ""
   }
+  @hour 3600
 
   @doc "The component's id. A page shows one at a time."
   @spec id() :: String.t()
   def id, do: @id
 
   @impl Phoenix.LiveComponent
-  def update(%{sources: sources}, %{assigns: %{source: _open}} = socket),
-    do: {:ok, assign(socket, sources: sources)}
+  def update(%{changing: _row}, %{assigns: %{source: _open}} = socket), do: {:ok, socket}
 
-  def update(%{sources: [first | _] = sources, id: id}, socket) do
+  def update(%{changing: %{subscription: %{source: source} = s} = row, id: id}, socket) do
+    {:ok,
+     socket
+     |> assign(id: id, changing: row, sources: [source], away: [], all: [])
+     |> assign(refusal: nil, saving?: false)
+     |> pick(source)
+     |> assign(params: spoken(s.filter))}
+  end
+
+  def update(%{sources: sources, away: away}, %{assigns: %{source: _open}} = socket),
+    do: {:ok, assign(socket, sources: sources, away: away)}
+
+  def update(%{sources: [first | _] = sources, id: id} = assigns, socket) do
     {:ok,
      socket
      |> assign(
        id: id,
+       changing: nil,
+       away: assigns[:away] || [],
        sources: sources,
        all: agents() ++ linked_agents(),
        refusal: nil,
@@ -52,9 +71,34 @@ defmodule OnticWeb.SubscribeSheet do
      |> pick(first)}
   end
 
-  # The agents of the login's domain, since no event crosses to the other one.
+  # A filter as the fields hold it. The places move to the list once it is read.
+  defp spoken(filter) do
+    {direct, places} = Enum.split_with(filter["resources"] || [], &(&1 == Filter.direct()))
+
+    @nothing
+    |> Map.merge(Map.new(@typed, &{&1, Enum.join(filter[&1] || [], ", ")}))
+    |> Map.merge(%{
+      "kinds" => filter["kinds"] || [],
+      "resources" => direct,
+      "more_resources" => Enum.join(places, ", ")
+    })
+  end
+
+  defp listed(params, names) do
+    {known, others} = params["more_resources"] |> texts() |> Enum.split_with(&(&1 in names))
+    more = Enum.join(others, ", ")
+    %{params | "resources" => Enum.uniq(params["resources"] ++ known), "more_resources" => more}
+  end
+
+  # The agents of the login's domain, since no event crosses to the other one. An agent of a
+  # linked machine hears a login of this one alone.
   defp pick(socket, source) do
-    agents = for agent <- socket.assigns.all, agent.serves == source.domain, do: agent
+    agents =
+      for agent <- socket.assigns.all,
+          agent.serves == source.domain,
+          source.machine == "" or not is_map_key(agent, :there),
+          do: agent
+
     default = Enum.find(agents, & &1.default?) || List.first(agents)
 
     socket
@@ -111,11 +155,29 @@ defmodule OnticWeb.SubscribeSheet do
         {:exit, why} -> AsyncResult.failed(socket.assigns.choices, why)
       end
 
-    {:noreply, assign(socket, choices: choices)}
+    params =
+      if socket.assigns.changing && choices.ok?,
+        do: listed(socket.assigns.params, choices.result.resources),
+        else: socket.assigns.params
+
+    {:noreply, assign(socket, choices: choices, params: params)}
   end
 
   # Of the login they picked before.
   def handle_async({:choices, _id}, _answer, socket), do: {:noreply, socket}
+
+  def handle_async(:subscribe, {:ok, {:ok, now}}, %{assigns: %{changing: %{} = row}} = socket) do
+    was = row.subscription
+    words = EventComponents.headline(%{subscription: %{now | source: was.source}})
+
+    text =
+      if now.filter == was.filter,
+        do: "Changed #{words}.",
+        else: "Changed to #{words}. Only what happens from now on counts."
+
+    send(self(), {:subscribe_sheet, {:subscribed, text}})
+    {:noreply, socket}
+  end
 
   def handle_async(:subscribe, {:ok, {:ok, subscription}}, socket) do
     row = %{subscription: %{subscription | source: socket.assigns.source}}
@@ -168,6 +230,23 @@ defmodule OnticWeb.SubscribeSheet do
 
   def handle_event("save", _params, %{assigns: %{saving?: true}} = socket), do: {:noreply, socket}
 
+  def handle_event("save", params, %{assigns: %{changing: %{} = row}} = socket) do
+    socket = assign(socket, params: read(params["subscribe"] || %{}))
+    %{target_type: type, target_id: target_id, id: id, source: source} = row.subscription
+    wanted = filter(socket.assigns)
+
+    # A field with nothing in it goes, which `Ontic.Events.update/4` reads from an empty list.
+    changes =
+      %{filter: Map.new(Events.fields(source), &{&1, wanted[&1] || []})}
+      |> Map.merge(in_hours(socket.assigns.params["mute"], :muted_until))
+      |> Map.merge(in_hours(socket.assigns.params["ends"], :expires_at))
+
+    {:noreply,
+     socket
+     |> assign(saving?: true, refusal: nil)
+     |> start_async(:subscribe, fn -> Events.update({type, target_id}, :owner, id, changes) end)}
+  end
+
   def handle_event("save", params, socket) do
     socket = assign(socket, params: read(params["subscribe"] || %{}))
     %{source: source, agent_id: agent_id} = socket.assigns
@@ -176,7 +255,8 @@ defmodule OnticWeb.SubscribeSheet do
       wish = %{
         "provider" => source.provider,
         "workspace" => source.workspace,
-        "login" => source.login,
+        "login" => Events.Linked.login(source),
+        "machine" => source.machine,
         "filter" => filter(socket.assigns)
       }
 
@@ -191,6 +271,14 @@ defmodule OnticWeb.SubscribeSheet do
        end)}
     else
       {:noreply, assign(socket, refusal: "Pick the agent that these events wake.")}
+    end
+  end
+
+  defp in_hours(typed, field) do
+    case Integer.parse(typed) do
+      {0, ""} -> %{field => nil}
+      {hours, ""} -> %{field => DateTime.add(DateTime.utc_now(), hours * @hour)}
+      _as_it_is -> %{}
     end
   end
 
@@ -258,7 +346,7 @@ defmodule OnticWeb.SubscribeSheet do
         >
           <header class="flex shrink-0 items-center gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
             <h2 id="subscribe-title" class="min-w-0 flex-1 text-body font-semibold text-ink">
-              New subscription
+              {if @changing, do: "Change subscription", else: "New subscription"}
             </h2>
             <.icon_button
               id="subscribe-close"
@@ -291,7 +379,12 @@ defmodule OnticWeb.SubscribeSheet do
               </p>
             </div>
 
-            <div class="grid min-w-0 gap-1.5">
+            <p :for={why <- @away} class="text-meta text-graphite wrap-anywhere">{why}</p>
+
+            <p :if={@changing} class="text-body-sm text-ink wrap-anywhere">
+              Wakes {@changing.title}
+            </p>
+            <div :if={!@changing} class="grid min-w-0 gap-1.5">
               <span class="text-meta font-semibold text-ink-2">Agent to wake</span>
               <.agent_pick
                 :if={@agents != []}
@@ -322,9 +415,11 @@ defmodule OnticWeb.SubscribeSheet do
               </:failed>
               <.filters choices={choices} params={@params} source={@source} />
             </.async_result>
+            <.times :if={@changing} s={@changing.subscription} params={@params} />
 
             <p id="subscribe-headline" class="text-body-sm text-ink-2 wrap-anywhere">
-              Listens for: <span class="font-semibold text-ink">{@headline}</span>
+              Listens for:
+              <span class="font-semibold text-ink">{@headline}</span><span :if={@agent}>, and wakes {@agent.name}, {if @source.domain == :work, do: "Work", else: "Personal"}</span>
             </p>
             <.refusal :if={@refusal} id="subscribe-refusal">{@refusal}</.refusal>
           </div>
@@ -339,13 +434,18 @@ defmodule OnticWeb.SubscribeSheet do
               Cancel
             </.button>
             <.button
-              :if={@agents != []}
+              :if={@agents != [] or @changing}
               id="subscribe-save"
               type="submit"
               intent={:primary}
               disabled={@saving?}
             >
-              {if @saving?, do: "Subscribing", else: "Subscribe"}
+              {cond do
+                @changing && @saving? -> "Saving"
+                @changing -> "Save"
+                @saving? -> "Subscribing"
+                true -> "Subscribe"
+              end}
             </.button>
           </footer>
         </.form>
@@ -353,6 +453,53 @@ defmodule OnticWeb.SubscribeSheet do
     </div>
     """
   end
+
+  attr :s, :any, required: true
+  attr :params, :map, required: true
+
+  defp times(assigns) do
+    now = DateTime.utc_now()
+    muted = if Events.muted?(assigns.s), do: Stamp.at(assigns.s.muted_until, now)
+    ends = if assigns.s.expires_at, do: Stamp.stamp(assigns.s.expires_at, now)
+
+    assigns =
+      assign(assigns,
+        mute:
+          kept("Until #{muted}", "Not muted", muted) ++
+            [
+              {"For 1 hour", "1"},
+              {"For 8 hours", "8"},
+              {"For a day", "24"},
+              {"For a week", "168"}
+            ],
+        ends:
+          kept(ends, "Never", ends) ++
+            [{"In a day", "24"}, {"In a week", "168"}, {"In 30 days", "720"}]
+      )
+
+    ~H"""
+    <.picker
+      id="subscribe-mute"
+      name="subscribe[mute]"
+      value={@params["mute"]}
+      label="Mute"
+      options={@mute}
+      class={nil}
+    />
+    <.picker
+      id="subscribe-ends"
+      name="subscribe[ends]"
+      value={@params["ends"]}
+      label="Ends"
+      options={@ends}
+      class={nil}
+    />
+    """
+  end
+
+  # What it is now comes first and changes nothing.
+  defp kept(_now, none, nil), do: [{none, ""}]
+  defp kept(now, none, _set), do: [{now, ""}, {none, "0"}]
 
   attr :choices, :map, required: true
   attr :params, :map, required: true
@@ -378,7 +525,11 @@ defmodule OnticWeb.SubscribeSheet do
     </fieldset>
     <fieldset :if={"resources" in @choices.fields} class="grid min-w-0 gap-1.5">
       <legend class="mb-1.5 text-meta font-semibold text-ink-2">Where</legend>
-      <.choice_list :if={@choices.direct?} id="subscribe-direct" multiple>
+      <.choice_list
+        :if={@choices.direct? or Filter.direct() in @params["resources"]}
+        id="subscribe-direct"
+        multiple
+      >
         <.radio_card
           id="subscribe-all-direct"
           name="subscribe[resources][]"
@@ -417,6 +568,9 @@ defmodule OnticWeb.SubscribeSheet do
       />
       <p class="text-meta text-graphite">
         Put a comma between several. {@choices.places_help}
+        <span :if={@source.machine != ""}>
+          The names are not listed here, since {@source.machine} reads them.
+        </span>
       </p>
     </fieldset>
     <.typed
