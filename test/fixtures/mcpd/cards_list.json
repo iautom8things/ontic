@@ -113,6 +113,11 @@
           "tool": "eval"
         }
       ],
+      "decisions": [
+        "approve",
+        "reject",
+        "withdraw"
+      ],
       "draining": false,
       "mcpd_boot_id": "aaaaaaaaaaaa"
     },
