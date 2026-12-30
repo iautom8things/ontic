@@ -15,6 +15,10 @@ defmodule Ontic.Workers.Machines do
   # These take a place there. An idle worker and one that waits for the owner take none.
   @busy ~w(queued starting running)
 
+  @doc "The states of a worker in a snapshot that take a place on its machine."
+  @spec busy() :: [String.t()]
+  def busy, do: @busy
+
   @doc "This machine."
   @spec here() :: Scheduler.machine()
   def here do
@@ -107,10 +111,16 @@ defmodule Ontic.Workers.Machines do
   defp base_unknown?(repo, begins), do: not Worktrees.remote_branch?(repo, begins)
 
   defp places(%{"capabilities" => %{"worker_cap" => cap}} = snapshot) when is_integer(cap) do
-    cap - Enum.count(List.wrap(snapshot["workers"]), &match?(%{"state" => s} when s in @busy, &1))
+    cap - active(snapshot)
   end
 
   defp places(_snapshot), do: nil
+
+  # A full snapshot lists only some of its workers. An older Ontic sends no count.
+  defp active(%{"active_workers_count" => count}) when is_integer(count) and count >= 0, do: count
+
+  defp active(snapshot),
+    do: Enum.count(List.wrap(snapshot["workers"]), &match?(%{"state" => s} when s in @busy, &1))
 
   defp read_at(at) do
     with true <- is_binary(at), {:ok, at, _offset} <- DateTime.from_iso8601(at) do

@@ -62,7 +62,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Search.Transcripts
   alias Ontic.Threads.{Thread, Tree}
   alias Ontic.Sessions.Session
-  alias Ontic.Workers.Worker
+  alias Ontic.Workers.{Machines, Worker}
   alias OnticWeb.{DomainFocus, FlowView}
   alias OnticWeb.Peer.{OperatorController, PutAway, Scope, ScribeNote, SnapshotCache}
 
@@ -78,6 +78,8 @@ defmodule OnticWeb.Peer.ReadController do
   @nothing_said %{hits: [], left: 0, failed: 0, next: nil}
   @finished ~w(merged stopped ended ended_early failed)
   @ended_watches ~w(merged closed stopped)
+  # Without these a reader takes the row for one of an older Ontic.
+  @always_said ~w(open lead)
   # Room for the counts under `truncated`, which grow while rows go.
   @count_room 100
   @ended_pr_window_seconds 7 * 86_400
@@ -261,6 +263,7 @@ defmodule OnticWeb.Peer.ReadController do
 
     flows = one |> flows_json() |> Enum.filter(pr_keep)
     outbox_summary = outbox_summary_json(pr_filter)
+    workers = newest_first(Enum.filter(workers, keep) ++ opened_workers(opened, workers))
 
     %{
       "instance" => Instances.name(),
@@ -269,16 +272,18 @@ defmodule OnticWeb.Peer.ReadController do
       "waiting" => listed.(rows),
       "snoozed" => listed.(away),
       "answered" => listed.(answered),
-      "agents" => Enum.filter(agents, &(&1["shared"] == true or keep.(&1))),
+      "agents" => for(a <- agents, a["shared"] == true or keep.(a), do: bare(a)),
       # A machine Ontic cannot place learns of none, whatever it asks for.
       "put_away" =>
         PutAway.counts(
           if(key_focus == :none, do: :none, else: effective_domain_filter(focus, key_focus))
         ),
       "leads" => (key_focus |> leads_json() |> Enum.filter(keep)) ++ opened_leads(opened),
-      "workers" => newest_first(Enum.filter(workers, keep) ++ opened_workers(opened, workers)),
+      "workers" => Enum.map(workers, &bare/1),
+      # The list can be cut, and a start must not go to a machine that only looks free.
+      "active_workers_count" => Enum.count(workers, &(&1["state"] in Machines.busy())),
       "flows" => flows,
-      "pr_watches" => pr_watches,
+      "pr_watches" => Enum.map(pr_watches, &bare/1),
       "outbox_summary" => outbox_summary,
       "transcripts" => HostCatalog.Transcripts.to_json(host.transcripts, key_focus, domains),
       "logins" => Ontic.Logins.to_json(domains, &login_visible?(&1, key_focus)),
@@ -334,6 +339,13 @@ defmodule OnticWeb.Peer.ReadController do
       }
     }
     |> Map.merge(load_json())
+  end
+
+  # A row without what is empty, off or 0. Every reader takes a field that is not there as that.
+  defp bare(row) do
+    Map.reject(row, fn {field, value} ->
+      value in [nil, false, 0, []] and field not in @always_said
+    end)
   end
 
   # Stricter than a row: a login with no domain goes only to a machine that
@@ -576,7 +588,8 @@ defmodule OnticWeb.Peer.ReadController do
   The steps of flows go first, then the ended pull request watches, the finished
   workers, the other workers, the other watches, flows and agents, in each part
   the oldest first and each counted under `truncated`. If that is not enough,
-  the largest details of waiting items go, and those items are decided here.
+  the largest details go, of snoozed items first, then of answered and waiting ones,
+  and those items are decided here.
 
   The whole snapshot is encoded once and each row at most twice, so the time
   grows with its size and not with the number of rows it cuts.
@@ -601,7 +614,9 @@ defmodule OnticWeb.Peer.ReadController do
       |> cut_rows("pr_watches", &oldest_watches/1)
       |> cut_rows("flows", &last_first/1)
       |> cut_rows("agents", &last_first/1)
-      |> drop_details()
+      |> drop_details("snoozed")
+      |> drop_details("answered")
+      |> drop_details("waiting")
 
     snapshot
   end
@@ -650,8 +665,8 @@ defmodule OnticWeb.Peer.ReadController do
     end)
   end
 
-  defp drop_details({%{"waiting" => waiting} = snapshot, over}) when over > 0 do
-    items = Enum.with_index(waiting)
+  defp drop_details({snapshot, over}, field) when over > 0 and is_map_key(snapshot, field) do
+    items = Enum.with_index(snapshot[field])
 
     {bare, over} =
       items
@@ -659,13 +674,13 @@ defmodule OnticWeb.Peer.ReadController do
       |> Enum.sort_by(fn {item, _at} -> json_size(item["detail"]) end, :desc)
       |> take_until_fits(over, &(json_size(&1) - json_size(without_detail(&1))))
 
-    waiting =
+    items =
       for {item, at} <- items, do: if(is_map_key(bare, at), do: without_detail(item), else: item)
 
-    {%{snapshot | "waiting" => waiting}, over}
+    {%{snapshot | field => items}, over}
   end
 
-  defp drop_details(fit), do: fit
+  defp drop_details(fit, _field), do: fit
 
   defp without_detail(item), do: %{item | "detail" => nil, "digest" => nil}
 

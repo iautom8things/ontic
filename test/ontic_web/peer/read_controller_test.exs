@@ -170,6 +170,15 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
     assert [%{"id" => "a", "detail" => nil, "digest" => nil}, %{"id" => "b", "digest" => "d"}] =
              fitted["waiting"]
+
+    # Those of a snoozed item go before any of a waiting one.
+    full = %{snapshot | "waiting" => tl(items), "workers" => []}
+
+    fitted =
+      ReadController.fit(Map.put(full, "snoozed", [large.("c", 200_000)]), Peer.snapshot_max())
+
+    assert [%{"id" => "c", "detail" => nil}] = fitted["snoozed"]
+    assert fitted["waiting"] == tl(items)
   end
 
   @tag spec: "ontic.access.req.peer_read_api"
@@ -285,7 +294,8 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     [stuck, clean] = Enum.map([:quota, :idle], ended)
     rows = Map.new(ReadController.build_snapshot()["agents"], &{&1["slug"], &1})
     assert %{"presence" => :stuck, "end_reason" => :quota} = rows[stuck]
-    assert %{"presence" => :off, "end_reason" => nil} = rows[clean]
+    assert %{"presence" => :off, "lead" => false, "open" => true} = rows[clean]
+    for field <- ~w(end_reason pinned), do: refute(is_map_key(rows[clean], field))
   end
 
   @tag spec: ["ontic.web.project.req.threads", "ontic.access.req.peer_read_api"]
@@ -982,15 +992,16 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     watches = json_response(read("/peer/v1/snapshot"), 200)["pr_watches"]
     owner = fn ref -> Enum.find(watches, &(&1["target_ref"] == ref)) end
 
-    assert %{"target_slug" => "triage-pm", "target_gone" => false, "target_mark" => mark} =
-             owner.(pm.id)
+    assert %{"target_slug" => "triage-pm", "target_mark" => mark} = owner.(pm.id)
+    refute owner.(pm.id)["target_gone"]
 
     assert mark == %{"shape" => pick.shape, "hue" => pick.hue}
 
     assert %{"target_slug" => "bw-owner", "target_mark" => %{"shape" => _, "hue" => _}} =
              owner.("bw-owner")
 
-    assert %{"target_slug" => nil, "target_gone" => true} = owner.(gone)
+    assert %{"target_gone" => true} = owner.(gone)
+    refute owner.(gone)["target_slug"]
 
     # Whose it is, for the Agent filter of the Schedules page there.
     named = %{"slug" => pm.slug, "name" => pm.name}
@@ -1000,6 +1011,17 @@ defmodule OnticWeb.Peer.ReadControllerTest do
              named,
              nil
            ]
+
+    # What is empty, off or 0 is left out, and a reader makes the same of the row.
+    empty = %{"is_draft" => false, "checks_total" => 0, "mergeable" => nil, "has_error" => false}
+    for watch <- watches, {field, _} <- empty, do: refute(is_map_key(watch, field))
+
+    peer =
+      Ontic.FleetStub.peer!("annex", %{status: :online, snapshot: %{"pr_watches" => watches}})
+
+    full = put_in(peer.snapshot["pr_watches"], Enum.map(watches, &Map.merge(empty, &1)))
+    assert [_ | _] = read = Ontic.Fleet.Remote.pr_watches([peer])
+    assert read == Ontic.Fleet.Remote.pr_watches([full])
   end
 
   @tag spec: ["ontic.access.req.peer_read_api", "ontic.access.req.peer_build_and_flows"]

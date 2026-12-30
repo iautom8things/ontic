@@ -59,7 +59,7 @@ defmodule OnticWeb.RemoteDomainsTest do
     assert key == "chat:" <> s.pm.id
     assert %{"key" => "chat:" <> _, "domain" => :personal} = agents[env_slug()]
     assert agents[env_slug()]["key"] == "chat:" <> home.id
-    assert %{"domain" => nil} = agents["chief-of-staff"]
+    refute agents["chief-of-staff"]["domain"]
 
     workers = Map.new(all["workers"], &{&1["ref"], &1})
     assert %{"key" => "worker:bw-home-1", "domain" => :personal} = workers["bw-home-1"]

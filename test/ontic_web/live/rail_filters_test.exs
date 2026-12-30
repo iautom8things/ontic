@@ -527,7 +527,8 @@ defmodule OnticWeb.RailFiltersTest do
 
       sent = OnticWeb.Peer.ReadController.build_snapshot()["agents"]
       sent = Map.new(sent, &{&1["slug"], &1})
-      assert %{"of_project" => slug, "project_slug" => nil} = sent[saws.slug]
+      assert %{"of_project" => slug} = sent[saws.slug]
+      refute sent[saws.slug]["project_slug"]
       assert slug == cedar.slug
 
       # The other side reads it: a stuck one stands in Needs you under the filter.
