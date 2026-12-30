@@ -6,7 +6,12 @@ defmodule Ontic.Fleet.Peer do
   opens and after each invalidation tick, one read at a time: a tick that
   lands while a read runs asks for one more read after it, never a second
   read beside it. A read may take 10 s, most other calls 3 s. A snapshot over
-  256 KiB is refused and the peer reads Degraded.
+  256 KiB, unpacked, is refused and the peer reads Degraded.
+
+  A read that takes too long drops nothing: the open stream shows that the machine
+  is there, so an online peer stays Online with its last snapshot, and the read
+  runs again after the backoff, not on each tick. A stream that goes silent ends
+  the channel.
 
   What it learns goes into `Ontic.Fleet.Store` and out on the `fleet`
   topic as `{:fleet_changed, name, kind}`, and nowhere else: it never
@@ -303,9 +308,12 @@ defmodule Ontic.Fleet.Peer do
     # Whatever changed before the stream opened went unheard. The snapshot comes first.
     state = %{state | artifacts?: state.artifacts? or "ready" in events}
 
-    if Enum.any?(events, &(&1 in ["ready", "invalidate"])),
-      do: {:noreply, fetch(state)},
-      else: {:noreply, state}
+    cond do
+      "ready" in events -> {:noreply, state |> cancel(:timer) |> fetch()}
+      # After a read that failed the next one waits its turn, whatever changes there.
+      "invalidate" in events and state.timer == nil -> {:noreply, fetch(state)}
+      true -> {:noreply, state}
+    end
   end
 
   def handle_info({:fleet_stream, _old_gen, _data}, state), do: {:noreply, state}
@@ -316,7 +324,7 @@ defmodule Ontic.Fleet.Peer do
   end
 
   def handle_info({:DOWN, ref, :process, _pid, why}, %{fetch: %Task{ref: ref}} = state),
-    do: fetched(%{state | fetch: nil}, {:error, :down, down(why)})
+    do: fetched(%{state | fetch: nil}, {:error, :slow, down(why)})
 
   def handle_info({ref, result}, %{drain: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
@@ -448,7 +456,7 @@ defmodule Ontic.Fleet.Peer do
 
       was_online? and state.grace == nil ->
         grace = Process.send_after(self(), :grace_over, cfg(:grace_ms, @grace_ms))
-        schedule(%{state | grace: grace, failure: {kind, why}})
+        schedule(%{state | grace: grace, failure: {kind, why}, attempt: 0})
 
       true ->
         failed(state, kind, why)
@@ -604,6 +612,12 @@ defmodule Ontic.Fleet.Peer do
       {:ok, response} ->
         {:error, :degraded, Answer.words(response)}
 
+      {:error, %Req.TransportError{reason: :timeout} = exception} ->
+        {:error, :slow, down(exception)}
+
+      {:error, %Req.DecompressError{}} ->
+        {:error, :degraded, "It sent a snapshot Ontic could not read."}
+
       {:error, exception} ->
         {:error, :down, down(exception)}
     end
@@ -642,13 +656,26 @@ defmodule Ontic.Fleet.Peer do
     if state.again?, do: {:noreply, fetch(state)}, else: {:noreply, state}
   end
 
+  # Only this read failed. The open stream shows that the machine is there, and says when it
+  # is not (`listen/3`), so its rows and its calls stay and the read runs again.
+  defp fetched(%{online?: true} = state, {:error, :slow, why}) do
+    Logger.warning("Kept the last snapshot of #{state.name}. #{why}")
+    {:noreply, schedule_fetch(state)}
+  end
+
+  defp fetched(%{grace: grace, database_gone: nil} = state, {:error, :slow, why})
+       when grace != nil,
+       do: {:noreply, schedule_fetch(%{state | failure: {:degraded, why}})}
+
+  defp fetched(state, {:error, :slow, why}), do: fetched(state, {:error, :degraded, why})
+
   defp fetched(state, {:error, :degraded, why}) do
     why = if state.database_gone, do: elem(state.failure, 1), else: why
 
     state =
       %{state | online?: false, failure: {:degraded, why}}
       |> publish(:degraded, why)
-      |> schedule_degraded()
+      |> schedule_fetch()
 
     {:noreply, state}
   end
@@ -659,7 +686,7 @@ defmodule Ontic.Fleet.Peer do
   defp fetched(state, {:error, :down, why}),
     do: {:noreply, dropped(%{state | stderr: keep_tail(state.stderr <> "\n" <> why)})}
 
-  defp schedule_degraded(state) do
+  defp schedule_fetch(state) do
     backoff = cfg(:backoff, @backoff)
     delay = Enum.at(backoff, min(state.attempt, length(backoff) - 1))
     state = cancel(state, :timer)
@@ -818,6 +845,7 @@ defmodule Ontic.Fleet.Peer do
       base_url: "http://127.0.0.1",
       retry: false,
       decode_body: false,
+      compressed: true,
       headers: [
         {"authorization", "Bearer " <> state.key},
         {"x-ontic-peer", Ontic.Instances.name()}

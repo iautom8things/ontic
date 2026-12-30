@@ -457,6 +457,7 @@ defmodule Ontic.Fleet.AgentRpc do
     [
       base_url: "http://127.0.0.1",
       retry: false,
+      compressed: true,
       headers: [
         {"authorization", "Bearer " <> key},
         {"x-ontic-peer", Ontic.Instances.name()},
