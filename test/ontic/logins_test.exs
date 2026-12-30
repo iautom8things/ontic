@@ -336,6 +336,31 @@ defmodule Ontic.LoginsTest do
   end
 
   @tag spec: @spec_id
+  test "a used-up window crosses with the share of it that has gone" do
+    window = %{
+      "window" => "7d",
+      "state" => "blocked",
+      "used" => 100.0,
+      "elapsed" => 59.5,
+      "ends_at" => DateTime.add(DateTime.utc_now(), 3, :day)
+    }
+
+    login = %{"harness" => "antigravity", "profile" => "default", "windows" => [window]}
+
+    crossed =
+      login
+      |> Jason.encode!()
+      |> Jason.decode!()
+      |> Logins.from_json("home")
+      |> Logins.login_json()
+      |> Jason.encode!()
+      |> Jason.decode!()
+      |> Logins.from_json("away")
+
+    assert %{usage: %{windows: [%{state: :blocked, elapsed: 59.5}]}} = crossed
+  end
+
+  @tag spec: @spec_id
   test "a login crosses as its account and numbers, with no words of a failed window" do
     window = %{
       window: "7d",
