@@ -294,7 +294,8 @@ defmodule OnticWeb.PaletteComponents do
   defp linked({:space, _slug}), do: []
 
   defp linked(focus) do
-    for %{enabled: true, allowed_domains: [_ | _] = served} = peer <- Store.list(),
+    for %{allowed_domains: [_ | _] = served} = peer <- Store.list(),
+        peer.enabled or Ontic.Instances.connects?(peer),
         focus == :all or focus in served,
         do: peer
   end
@@ -589,6 +590,9 @@ defmodule OnticWeb.PaletteComponents do
         {name, {:error, :timeout}} ->
           ["#{name} did not answer in time, so its messages were not searched."]
 
+        {name, {:error, {:refused, why}}} ->
+          ["Messages on #{name} could not be searched. #{why}"]
+
         {name, {:error, _reason}} ->
           ["Messages on #{name} could not be searched."]
       end)
@@ -647,7 +651,12 @@ defmodule OnticWeb.PaletteComponents do
       asked: hit.asked && plain(hit.asked),
       by: if(hit.by == :person, do: "You", else: agent),
       text: hit.text |> plain() |> Words.snippet(query),
-      open: if(hit.turn, do: "Jump to turn #{hit.turn}", else: "Open")
+      open:
+        cond do
+          hit[:opens?] == false -> nil
+          hit.turn -> "Jump to turn #{hit.turn}"
+          true -> "Open"
+        end
     }
   end
 
@@ -2090,7 +2099,15 @@ defmodule OnticWeb.PaletteComponents do
   attr :target, :any, default: nil, doc: "the palette, which a Show all row opens its group in"
 
   defp palette_row(assigns) do
-    assigns = assign(assigns, :command, palette_command(assigns.row, assigns.target))
+    # A row whose thread this machine cannot read opens nothing.
+    opens? = not match?(%{preview: %{open: nil}}, assigns.row)
+
+    assigns =
+      assign(assigns,
+        opens?: opens?,
+        path: if(opens?, do: assigns.row[:path]),
+        command: if(opens?, do: palette_command(assigns.row, assigns.target))
+      )
 
     ~H"""
     <div
@@ -2120,7 +2137,7 @@ defmodule OnticWeb.PaletteComponents do
       }
     >
       <.button
-        navigate={@row[:path]}
+        navigate={@path}
         phx-click={@command}
         intent={:tertiary}
         tabindex="-1"
@@ -2179,6 +2196,7 @@ defmodule OnticWeb.PaletteComponents do
         <.instance_tag :if={@row[:instance]} name={@row.instance} class="shrink-0" />
         <span :if={@row[:tag]} class="shrink-0 text-meta text-graphite">{@row.tag}</span>
         <kbd
+          :if={@opens?}
           data-palette-key
           class="hidden rounded bg-well px-1.5 text-meta text-ink-2 pointer-fine:group-current:inline"
         >
@@ -2226,9 +2244,16 @@ defmodule OnticWeb.PaletteComponents do
           class="sticky bottom-0 mt-auto flex items-center justify-between gap-3 bg-raised py-3"
         >
           <span class="min-w-0 truncate text-meta text-graphite">
-            {if @preview.instance, do: "Linked, #{@preview.instance}", else: "On this machine"}
+            <%= cond do %>
+              <% !@preview.open -> %>
+                Opens only on {@preview.instance}
+              <% @preview.instance -> %>
+                Linked, {@preview.instance}
+              <% true -> %>
+                On this machine
+            <% end %>
           </span>
-          <.button navigate={@path} intent={:secondary} class="shrink-0">
+          <.button :if={@preview.open} navigate={@path} intent={:secondary} class="shrink-0">
             {@preview.open}
             <kbd class="hidden text-meta text-graphite pointer-fine:inline">↵</kbd>
           </.button>

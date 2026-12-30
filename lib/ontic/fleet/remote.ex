@@ -36,7 +36,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
   alias Ontic.CommandRoutines.{Routine, Run}
-  alias Ontic.Fleet.{Answer, Contents, FactSync, Peer, Starters, Store}
+  alias Ontic.Fleet.{Answer, Contents, FactSync, Line, Peer, Starters, Store}
   alias Ontic.Holds.{DraftRevision, Hold}
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
@@ -1994,11 +1994,12 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   What was said on `peer` in the last 30 days that holds `text`, under
-  `focus`, past the newest `:from` conversations: `GET /peer/v1/messages`. `:reader` names
-  the page that asks, whose next search ends this one over there. Each hit carries the thread's `name`,
+  `focus`, past the newest `:from` conversations: `GET /peer/v1/messages`, or the
+  same question on the stream that a machine this one cannot reach holds open here
+  (`Ontic.Fleet.Line`). `:reader` names the page that asks, whose next search ends this one over there. Each hit carries the thread's `name`,
   its `agent`, `mark`, `snippet`, `at`, the machine as `instance` and the
-  `path` that opens it here at the match, and `whole`, that it holds the words
-  whole. `left` counts the conversations the peer has not read yet, `failed` those
+  `path` that opens it here at the match, `opens?`, whether this machine can reach that
+  thread, and `whole`, that it holds the words whole. `left` counts the conversations the peer has not read yet, `failed` those
   it cannot read, and `next` is the `from` that reads on, nil at the end. A peer
   on an older release answers `:updating`, has no `next`, or finds parts of words,
   which are left out here.
@@ -2016,14 +2017,9 @@ defmodule Ontic.Fleet.Remote do
     params =
       [q: text, domains: Peer.snapshot_domains(asked)] ++ Keyword.take(opts, [:from, :reader])
 
-    query = params |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> URI.encode_query()
+    params = Map.reject(Map.new(params), fn {_key, value} -> is_nil(value) end)
 
-    with false <- down?(peer) && {:error, :offline},
-         {:ok, %{"hits" => hits} = found} <-
-           get(peer.name, "/peer/v1/messages?" <> query,
-             receive_timeout: @messages_ms,
-             retry: false
-           ) do
+    with {:ok, %{"hits" => hits} = found} <- ask_messages(peer, params) do
       hits =
         for %{"id" => id, "snippet" => snippet} = hit <- hits,
             in_focus?(domain(peer, hit), focus),
@@ -2041,7 +2037,8 @@ defmodule Ontic.Fleet.Remote do
             by: if(hit["by"] == "person", do: :person, else: :agent),
             asked: short(hit["asked"], 500),
             turn: if(is_integer(hit["turn"]), do: hit["turn"]),
-            project: short(hit["project"], 200)
+            project: short(hit["project"], 200),
+            opens?: peer.enabled
           }
         end
 
@@ -2062,6 +2059,30 @@ defmodule Ontic.Fleet.Remote do
   end
 
   defp at(_older), do: []
+
+  # A machine that only connects here is asked over the stream it holds open.
+  defp ask_messages(%{enabled: false, name: name} = peer, params) do
+    domain = if params[:domains] == "personal", do: :personal, else: hd(peer.allowed_domains)
+
+    case Line.ask(name, domain, {"messages", params}, @messages_ms) do
+      {:ok, 200, found} -> {:ok, found}
+      {:ok, _status, %{"error" => "" <> _ = why}} -> {:error, {:refused, Answer.named(why, name)}}
+      {:ok, _status, _unreadable} -> {:error, :failed}
+      {:error, :outdated} -> {:error, :updating}
+      {:error, :late} -> {:error, :timeout}
+      {:error, :offline} -> {:error, :offline}
+    end
+  end
+
+  defp ask_messages(peer, params) do
+    if down?(peer),
+      do: {:error, :offline},
+      else:
+        get(peer.name, "/peer/v1/messages?" <> URI.encode_query(params),
+          receive_timeout: @messages_ms,
+          retry: false
+        )
+  end
 
   # An older release sends none of these.
   defp short("" <> text, most), do: String.slice(text, 0, most)

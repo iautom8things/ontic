@@ -454,6 +454,61 @@ defmodule OnticWeb.PaletteStreamingTest do
   end
 
   @tag spec: "ontic.web.shell.req.palette_linked_messages"
+  test "a machine that only connects here is asked too, and named when it is not", %{conn: conn} do
+    seed!()
+    Ontic.FleetStub.use_stub!()
+    Ontic.FleetStub.peer!("annex", %{enabled: false, they_connect: true})
+
+    search = fn ->
+      {:ok, view, _html} = live(conn, ~p"/instances")
+      view |> element("#palette-form") |> render_change(%{"q" => "wombat"})
+      render_async(view, 5_000)
+      view
+    end
+
+    away = "annex is out of reach, so its messages were not searched."
+    assert has_element?(search.(), "#palette-searched", away)
+    test = self()
+
+    hit = %{
+      "place" => "chat",
+      "id" => "triage-pm",
+      "name" => "Keeper rota",
+      "snippet" => "The wombat keeper is on duty.",
+      "whole" => true
+    }
+
+    start_supervised!(
+      {Task,
+       fn ->
+         Process.put(:"$callers", [test])
+         Ontic.Fleet.Line.open("annex", ["messages"])
+         send(test, :open)
+
+         receive do
+           {:line_question, text} ->
+             body = %{"hits" => [hit], "left" => 0, "failed" => 0, "next" => nil}
+             Ontic.Fleet.Line.take("annex", Jason.decode!(text)["id"], 200, body)
+         end
+
+         receive do: (:close -> :ok)
+       end}
+    )
+
+    assert_receive :open
+    view = search.()
+    row = "#palette-messages-on-other-machines-0"
+    assert has_element?(view, row, "Keeper rota")
+    refute has_element?(view, "#palette-searched", "annex")
+
+    # Its thread cannot be read from here, so neither the preview nor the row opens it.
+    preview = row <> " [data-preview-foot]"
+    assert has_element?(view, preview, "Opens only on annex")
+    refute has_element?(view, row <> " a")
+    refute has_element?(view, row <> " [data-palette-key]")
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_linked_messages"
   test "a search that ran out of time never says that nothing matches", %{conn: conn} do
     seed!()
     Ontic.FleetStub.use_stub!()

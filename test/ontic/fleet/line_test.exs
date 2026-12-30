@@ -23,8 +23,17 @@ defmodule Ontic.Fleet.LineTest do
   import Ecto.Query, only: [from: 2]
   import Ontic.RuntimeCase, only: [eventually: 1]
 
-  alias Ontic.{FleetStreamAdapter, FleetStub, Instances, Messages, Repo, ToolsHelpers}
-  alias Ontic.Fleet.{AgentRpc, Line, Outbox, Peer, Tickets}
+  alias Ontic.{
+    ClaudeTranscript,
+    FleetStreamAdapter,
+    FleetStub,
+    Instances,
+    Messages,
+    Repo,
+    ToolsHelpers
+  }
+
+  alias Ontic.Fleet.{AgentRpc, Line, Outbox, Peer, Remote, Tickets}
   alias Ontic.Tools.Context
   alias Ontic.Tools.Workers, as: WorkerTools
 
@@ -137,6 +146,50 @@ defmodule Ontic.Fleet.LineTest do
     entry!(%{"may_ask_here" => false})
     assert Tickets.list(annex, :work, %{}) == {:error, Instances.refusal("annex", :ask)}
     assert Line.question(:get, "/tickets", %{}) == nil
+  end
+
+  @tag spec: ["ontic.platform.open_line", "ontic.web.shell.req.palette_linked_messages"]
+  test "the owner searches what was said on a machine that only connects here", %{s: s} do
+    stamp = DateTime.to_iso8601(DateTime.utc_now())
+
+    for {agent, domain, text} <- [
+          {s.pm, :work, "The wombat poller backs off."},
+          {s.chief, :personal, "The wombat sleeps at home."}
+        ] do
+      said = ClaudeTranscript.said("m-1", text, stamp)
+      asked = ClaudeTranscript.prompt("Why so slow?", stamp)
+      {id, pointer} = ClaudeTranscript.write!([asked, said])
+      fields = %{harness: :claude, harness_session_id: id, pointer: pointer, domain: domain}
+      ToolsHelpers.session!(agent, fields)
+    end
+
+    connect!()
+    peer = Map.put(@asking, :allowed_domains, [:work])
+    search = &Remote.search_messages(peer, "wombat", &1, reader: "page-1")
+
+    # The link serves work, so nothing said at home comes along, whatever is asked for.
+    assert {:ok, %{hits: [hit], left: 0, failed: 0, next: nil}} = search.(:all)
+    assert %{instance: "annex", snippet: "The wombat poller" <> _, whole: true} = hit
+    assert %{text: "The wombat poller backs off.", asked: "Why so slow?", opens?: false} = hit
+    assert {:ok, %{hits: [%{path: path}]}} = search.(:work)
+    assert path == hit.path
+    refute_received {:called, "GET", "/peer/v1/messages"}
+
+    both = %{peer | allowed_domains: [:personal, :work]}
+    assert {:error, {:refused, why}} = Remote.search_messages(both, "wombat", :personal)
+    assert why =~ "anything personal"
+
+    entry!(%{"may_ask_here" => false})
+    assert search.(:all) == {:error, {:refused, Instances.refusal("annex", :ask)}}
+    assert Line.question(:get, "/messages", %{}) == nil
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_linked_messages"
+  test "a search waits for no machine that is away or too old for it" do
+    peer = Map.put(@asking, :allowed_domains, [:work])
+    assert Remote.search_messages(peer, "wombat", :all) == {:error, :offline}
+    stream!(["threads"])
+    assert Remote.search_messages(peer, "wombat", :all) == {:error, :updating}
   end
 
   @tag spec: "ontic.platform.open_line"

@@ -9,7 +9,8 @@ defmodule Ontic.Fleet.Line do
   It carries reads and nothing else: `kinds/0` names them all. One that asks for events says
   with it what it wants to hear (`Ontic.Events.Linked`). An agent's call becomes one
   through `question/3`. The owner's /tickets asks for the tickets itself
-  (`Ontic.Fleet.Tickets`), and no agent's call does. The machine that answers
+  (`Ontic.Fleet.Tickets`), Cmd+K for what was said (`Ontic.Fleet.Remote.search_messages/4`),
+  and no agent's call does. The machine that answers
   checks the question as its own agent routes would, since none of its keys was shown: the
   link is on, agents of the asking machine may ask here, and the link serves the domain.
 
@@ -34,7 +35,7 @@ defmodule Ontic.Fleet.Line do
     "sessions" => :sessions,
     "usage" => :usage
   }
-  @kinds ~w(threads session recall swarm events events-check events-read) ++
+  @kinds ~w(threads session recall swarm events events-check events-read messages) ++
            Map.keys(@status) ++ @tickets
   @max_question 16 * 1024
   @max_answer 512 * 1024
@@ -243,6 +244,10 @@ defmodule Ontic.Fleet.Line do
   defp read("events-check", _peer, domain, params), do: Events.tell_check(domain, params)
   defp read("events-read", peer, domain, params), do: Events.tell(peer, domain, params)
   defp read("swarm", peer, domain, params), do: Ontic.Swarms.Linked.board(peer, domain, params)
+
+  # A search names its domain in `params`, or means all that the link serves.
+  defp read("messages", peer, _domain, params),
+    do: {:ok, Ontic.Search.Linked.answer(peer, domains(peer), params)}
 
   defp read(kind, _peer, domain, params) when kind in @tickets,
     do: Bw.Linked.answer(kind, domain, params)
