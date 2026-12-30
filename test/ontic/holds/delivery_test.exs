@@ -261,7 +261,7 @@ defmodule Ontic.Holds.DeliveryTest do
     refute Repo.get_by(Delivery, hold_id: denied.id)
 
     approved = draft(ctx)
-    task = Task.async(fn -> Ontic.Attention.approve_draft(approved.ref, "ontic-peer-work", 0) end)
+    task = Task.async(fn -> Ontic.Attention.approve_draft(approved.ref, "ontic-peer-work") end)
     assert_receive {:accepted, server, _}, 5000
     send(server, :unavailable)
     assert {:ok, :decided} = Task.await(task)

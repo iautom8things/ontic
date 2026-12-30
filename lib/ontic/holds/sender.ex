@@ -618,7 +618,7 @@ defmodule Ontic.Holds.Sender do
           {:ok, :decided | :submitted} | {:error, term()}
   def approve(ref, actor, opts \\ []) do
     # Read before the hold, so it is never a card newer than the version checked here.
-    listed = Keyword.get_lazy(opts, :card, fn -> Poller.card_for(ref) end)
+    listed = opts[:card] || Poller.card_for(ref)
 
     with {:ok, hold} <- pending_draft(ref),
          true <- hold.revision == (opts[:revision] || 0) || {:error, :changed},

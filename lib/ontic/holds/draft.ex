@@ -631,6 +631,20 @@ defmodule Ontic.Holds.Draft do
     do: Repo.all(from r in DraftRevision, where: r.hold_id == ^id, order_by: r.n)
 
   @doc """
+  The version Undo goes back to, or nil when the text is the agent's own. An Undo is a version
+  too, so a text that was there right before counts as one step back.
+  """
+  @spec before([DraftRevision.t()]) :: DraftRevision.t() | nil
+  def before(versions) do
+    versions
+    |> Enum.reduce([], fn
+      %{fields: fields}, [_undone, %{fields: fields} | _] = [_ | rest] -> rest
+      version, steps -> [version | steps]
+    end)
+    |> Enum.at(1)
+  end
+
+  @doc """
   Whether mcpd's `card` shows this draft: its mount and tool, and byte for byte every text the
   owner can change.
   """

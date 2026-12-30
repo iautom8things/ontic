@@ -36,7 +36,8 @@ defmodule OnticWeb.ObjectComponents do
   alias Ontic.Holds.{About, Hold, Words}
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
-  alias OnticWeb.Components.{CommandComponents, ThreadTrustComponents}
+  alias OnticWeb.Components.{CommandComponents, DraftSend, DraftText, ThreadTrustComponents}
+  alias OnticWeb.ThreadLive.Home
 
   alias OnticWeb.{
     FactComponents,
@@ -205,8 +206,11 @@ defmodule OnticWeb.ObjectComponents do
     view = Attention.signoff(%{hold | cites: []}, card, who)
     n = Enum.count(cited, &Attention.unreviewed?/1)
 
+    confirms = Attention.confirms(hold, n)
+
     consequence =
-      case n do
+      case confirms do
+        0 when n > 0 -> " The text changed, so the facts it cites stay unreviewed."
         0 -> ""
         1 -> " You also confirm the 1 unreviewed fact it cites."
         n -> " You also confirm the #{n} unreviewed facts it cites."
@@ -217,7 +221,7 @@ defmodule OnticWeb.ObjectComponents do
       | hold: hold,
         facts: cited,
         unreviewed: n,
-        approve: Attention.approve_label(n),
+        approve: Attention.approve_label(confirms),
         if_approve: view.if_approve <> consequence
     }
   end
@@ -1139,6 +1143,7 @@ defmodule OnticWeb.ObjectComponents do
 
   defp sent_as(%Hold{result: result, payload: payload}) do
     cond do
+      payload["edited"] == true and result in [nil, payload["body"]] -> :edited
       result in [nil, payload["body"]] -> :drafted
       result in @unknown_edits -> :unknown
       true -> :edited
@@ -2174,8 +2179,14 @@ defmodule OnticWeb.ObjectComponents do
       {nil, _kind} -> []
       {note, :question} -> [note: note, own_answers: question_answers(data.hold, %{}, note)]
       {note, _kind} -> [note: note, slug: get_in(data, [:thread, :slug])]
-    end
+    end ++ shown_draft(kind, params)
   end
+
+  # The version of the text on this screen, which that machine compares with its own.
+  defp shown_draft(:draft, %{"revision" => _} = params),
+    do: params |> Home.approval() |> Keyword.take([:revision, :as_is])
+
+  defp shown_draft(_kind, _params), do: []
 
   @doc "What the owner chose, in words."
   @spec chose(map()) :: String.t()
@@ -2776,6 +2787,7 @@ defmodule OnticWeb.ObjectComponents do
         row: assigns.remote || Row.dom_id(["hold", view.hold.ref])
       )
       |> assign_failure()
+      |> assign_send()
 
     ~H"""
     <section
@@ -2788,6 +2800,7 @@ defmodule OnticWeb.ObjectComponents do
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Review the " <> draft_pill(@hold, :lower)}
       class={[
+        "o-signoff",
         frame_class(),
         if(Hold.asking?(@hold), do: "border-line-strong shadow-raise", else: "border-line")
       ]}
@@ -2813,7 +2826,12 @@ defmodule OnticWeb.ObjectComponents do
         <p class="text-body font-semibold text-ink wrap-anywhere">
           {@who} wrote this draft.
         </p>
+        <p :if={@hold.target} id={@id <> "-to"} class="text-meta text-graphite wrap-anywhere">
+          Goes to <span class="font-medium text-ink">{@hold.target}</span>
+        </p>
+        <.live_component :if={@text?} module={DraftText} id={@id <> "-text"} card={@id} hold={@hold} />
         <p
+          :if={!@text?}
           id={@id <> "-body"}
           class="rounded-md bg-well px-3 py-2.5 text-body-sm whitespace-pre-wrap text-ink wrap-anywhere"
           phx-no-format
@@ -2851,19 +2869,34 @@ defmodule OnticWeb.ObjectComponents do
           <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" /> {@view.line}
         </p>
         <.remote_note id={@id <> "-note"} note={@note} />
-        <.own_words
+        <div :if={@view.pending?} class="o-signoff-rest min-w-0">
+          <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
+        </div>
+        <div
           :if={@view.pending?}
-          id={@id}
-          hold={@hold}
-          remote={@remote}
-          thread={@thread}
-          note_only?
-        />
+          id={@id <> "-left-words"}
+          data-with-words
+          class="o-signoff-rest flex flex-wrap items-center justify-between gap-2 rounded-md bg-turn-wash px-3 py-2 text-meta text-turn-ink"
+        >
+          <p class="min-w-0 wrap-anywhere">Your words are not in the draft.</p>
+          <.button
+            id={@id <> "-as-is"}
+            type="button"
+            intent={:tertiary}
+            size="xs"
+            phx-target={@approve_to}
+            {@tap}
+            phx-value-as_is="true"
+            disabled={@no_send?}
+          >
+            Send unchanged and pass this on
+          </.button>
+        </div>
       </div>
       <div
         :if={@view.pending?}
         id={@id <> "-controls"}
-        class={[controls_class(1), "border-t border-line px-4 py-3"]}
+        class={["o-signoff-rest", controls_class(1), "border-t border-line px-4 py-3"]}
       >
         <.button
           id={@id <> "-deny"}
@@ -2878,21 +2911,38 @@ defmodule OnticWeb.ObjectComponents do
           disabled={@disabled}
           class={grow()}
         >
-          Deny
+          <span data-no-words>Deny</span><span data-with-words>Deny with these words</span>
         </.button>
         <.button
+          id={@id <> "-approve-off"}
+          type="button"
+          intent={:irreversible}
+          disabled
+          data-with-words
+          class={grow()}
+        >
+          {@view.approve}
+        </.button>
+        <.live_component
+          :if={@sends?}
+          module={DraftSend}
+          id={@id <> "-send"}
+          button={@id <> "-approve"}
+          hold={@hold}
+          digest={(@view[:card] || %{})["digest"]}
+          label={@view.approve}
+          disabled={@no_send?}
+          class={grow()}
+        />
+        <.button
+          :if={!@sends?}
           id={@id <> "-approve"}
           type="button"
           intent={:irreversible}
           phx-target={@events_to}
-          {click(@remote, "approve", %{
-            "phx-click" => "att_signoff",
-            "phx-value-row" => @row,
-            "phx-value-hold" => @hold.ref,
-            "phx-value-digest" => (@view[:card] || %{})["digest"],
-            "phx-value-revision" => @hold.revision
-          })}
-          disabled={@disabled or @no_approve or @preparing or @preparation_failure != nil}
+          {@tap}
+          disabled={@no_send?}
+          data-no-words
           class={grow()}
         >
           {@view.approve}
@@ -2905,6 +2955,31 @@ defmodule OnticWeb.ObjectComponents do
       />
     </section>
     """
+  end
+
+  # Where Approve goes. A draft whose text changed waits for its card in mcpd, off the page's
+  # process, on the machine that has it.
+  defp assign_send(%{hold: hold, remote: remote} = assigns) do
+    pending? = assigns.view.pending?
+    sends? = remote == nil and pending? and hold.revision > 0
+
+    tap =
+      click(remote, "approve", %{
+        "phx-click" => "att_signoff",
+        "phx-value-row" => assigns.row,
+        "phx-value-hold" => hold.ref,
+        "phx-value-digest" => (assigns.view[:card] || %{})["digest"]
+      })
+
+    assign(assigns,
+      text?: remote == nil and pending? and DraftText.shows?(hold),
+      sends?: sends?,
+      approve_to: if(sends?, do: "#" <> assigns.id <> "-send", else: assigns.events_to),
+      tap: Map.put(tap, "phx-value-revision", hold.revision),
+      no_send?:
+        assigns.disabled or assigns.no_approve or assigns.preparing or
+          assigns.preparation_failure != nil
+    )
   end
 
   # A sign-off that failed draws its message through failure/1, with its

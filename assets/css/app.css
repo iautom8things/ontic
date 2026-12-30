@@ -2960,6 +2960,18 @@ a:has(> .md-url-icon):focus-visible::before {
   display: none;
 }
 
+/* On a draft their words would change nothing in what goes out, so Approve gives its place to
+   one that is off, with what they can do instead (ontic.attention.draft_edit). */
+[data-own-words]:not(:has(.o-own-words :is(textarea:not(:placeholder-shown), li))) [data-with-words],
+[data-own-words]:has(.o-own-words :is(textarea:not(:placeholder-shown), li)) [data-no-words] {
+  display: none;
+}
+
+/* While they edit a draft its text is not on the card, so nothing there sends or denies it. */
+.o-signoff:has(.o-draft-editing) .o-signoff-rest {
+  display: none;
+}
+
 /* While offline nothing on the page is live and no tap reaches the server:
    live dots stop breathing and lose their glow, and a shared control that
    sends an event dims and takes no tap. <.button> carries data-intent; the

@@ -750,6 +750,7 @@ defmodule Ontic.Fleet.Remote do
         payload: payload,
         status: :pending,
         cites: [],
+        revision: if(is_integer(hold["revision"]), do: hold["revision"], else: 0),
         inserted_at: time(hold["inserted_at"])
       }
     end
@@ -2198,7 +2199,8 @@ defmodule Ontic.Fleet.Remote do
   `:note`, `:confirm` (`confirm/2`'s short name),
   `:digest` (of the detail the owner saw, which the peer checks),
   `:domain` (a board proposal's), `:answers` (a question's), `:choice` (a
-  decision ask's), `:run_now` (a proposed command's) and `:until` (a snooze's).
+  decision ask's), `:run_now` (a proposed command's), `:until` (a snooze's), and a draft's
+  `:revision` on the screen and `:as_is` (`Ontic.Attention.approve_draft/3`).
 
   A decision answered in the owner's own words has a blank `:choice`, and a dismissed question
   may carry a `:note`. A peer on an older release knows neither, so it gets the words in the
@@ -2295,7 +2297,9 @@ defmodule Ontic.Fleet.Remote do
         "choice" => opts[:choice],
         "run_now" => opts[:run_now],
         "until" => opts[:until],
-        "change" => opts[:change]
+        "change" => opts[:change],
+        "revision" => opts[:revision],
+        "as_is" => opts[:as_is]
       }
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
 

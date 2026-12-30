@@ -2881,14 +2881,19 @@ defmodule Ontic.Attention do
   rendering they saw. It takes one tap, whatever its risk. Sending it
   confirms the cited facts that were unreviewed
   (ontic.attention.signoff_lists_facts). A `note` goes to the agent that wrote it.
-  `revision` is the version of the text they read, and another one sends nothing.
-  """
-  @spec approve_draft(String.t(), String.t(), non_neg_integer(), map() | nil, String.t() | nil) ::
-          {:ok, :decided | :submitted} | {:error, term()}
-  def approve_draft(ref, actor, revision, card \\ nil, note \\ nil) do
-    opts = if card, do: [card: card], else: []
 
-    with {:ok, _} = approved <- Sender.approve(ref, actor, [{:revision, revision} | opts]) do
+  Options: `:revision`, the version of the text they read, where another one sends nothing;
+  `:card`, the rendering they saw; `:note`; `:as_is`, that they send the draft unchanged and
+  pass the note on. Without it a note refuses the tap, since words such as "make it shorter"
+  would change nothing in what goes out (ontic.attention.draft_edit).
+  """
+  @spec approve_draft(String.t(), String.t(), keyword()) ::
+          {:ok, :decided | :submitted} | {:error, term()}
+  def approve_draft(ref, actor, opts \\ []) do
+    note = opts[:note]
+
+    with true <- note == nil or opts[:as_is] == true or {:error, :words_left},
+         {:ok, _} = approved <- Sender.approve(ref, actor, Keyword.drop(opts, [:note, :as_is])) do
       if note, do: Holds.tell_note(Holds.get(ref), note)
       approved
     end
@@ -3237,8 +3242,7 @@ defmodule Ontic.Attention do
     hold = Hold.current(hold)
     facts = facts(hold.cites)
     n = Enum.count(facts, &unreviewed?/1)
-    # Changed text confirms no fact: it is not what the agent cited them for.
-    confirms = if hold.payload["edited"], do: 0, else: n
+    confirms = confirms(hold, n)
     agent = agent || Draft.agent_name(hold)
     label = Map.get(@draft_labels, hold.payload["kind"], "message")
 
@@ -3255,6 +3259,11 @@ defmodule Ontic.Attention do
       line: hold_line(hold)
     }
   end
+
+  @doc "How many of a draft's `n` unreviewed facts Approve confirms: none once its text changed."
+  @spec confirms(Hold.t(), non_neg_integer()) :: non_neg_integer()
+  def confirms(%Hold{payload: %{"edited" => true}}, _n), do: 0
+  def confirms(_hold, n), do: n
 
   @doc "The facts with `ids`, in that order, with their subject and object nodes."
   @spec facts([String.t()]) :: [Fact.t()]
