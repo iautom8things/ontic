@@ -232,6 +232,12 @@ defmodule OnticWeb.Components.EventComponents do
 
   def state_words(%{subscription: %{status: :paused}}, _now), do: {"quiet", "Paused"}
 
+  def state_words(%{subscription: %{muted_until: %DateTime{} = until} = s} = row, now) do
+    if DateTime.after?(until, now),
+      do: {"quiet", "Muted until #{Stamp.at(until, now)}"},
+      else: state_words(%{row | subscription: %{s | muted_until: nil}}, now)
+  end
+
   def state_words(%{subscription: %{source: %{connected: false} = source}}, _now),
     do: {"quiet", "#{service(source)} is not connected"}
 
@@ -249,6 +255,7 @@ defmodule OnticWeb.Components.EventComponents do
 
   defp end_words("unsubscribed"), do: "Unsubscribed"
   defp end_words("domain_changed"), do: "Ended, its place moved to the other domain"
+  defp end_words("expired"), do: "Ended at its time"
   defp end_words("moved_away"), do: "Ended, its thread moved to another machine"
   defp end_words(reason), do: "Ended, " <> String.replace(reason || "no reason kept", "_", " ")
 

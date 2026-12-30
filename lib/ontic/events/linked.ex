@@ -84,7 +84,10 @@ defmodule Ontic.Events.Linked do
     end
   end
 
-  @doc "Asks the machine of `login` whether it takes the kinds and resources of `filter`."
+  @doc """
+  Asks the machine of `login`, one of `logins/2` or a source, whether it takes the kinds and
+  resources of `filter`.
+  """
   @spec check(map(), domain(), Filter.t()) :: {:ok, Filter.t()} | {:error, String.t()}
   def check(login, domain, filter) do
     {spoken, own} = Map.split(filter, @spoken)

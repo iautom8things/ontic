@@ -572,6 +572,94 @@ defmodule Ontic.Events do
     subscription
   end
 
+  ## Change
+
+  @doc """
+  Changes the open subscription `id` of `target`, which keeps its id and what it heard. `changes`
+  holds what is to change:
+
+    * `filter`, a map of field to its new values. A field with none goes, and one that is not
+      named stays. With another filter it starts silent, as a new one does, and what waited
+      under the old one is dropped. A paused one stays paused.
+    * `muted_until`, a time until which it tells nothing, or nil. What waited is dropped.
+    * `expires_at`, a time at which it ends, or nil.
+  """
+  @spec update(Watches.target(), String.t() | :owner, String.t(), map()) ::
+          {:ok, Subscription.t()} | {:error, String.t()}
+  def update(target, by, id, changes) do
+    with {:ok, subscription} <- own(target, id),
+         true <- subscription.status != :ended || {:error, "This subscription has ended."},
+         source = Repo.get!(Source, subscription.source_id),
+         true <- !misfit(target, source) || {:error, "Its place cannot hear this service now."},
+         {:ok, filter} <- changed_filter(subscription, source, changes[:filter] || %{}, by) do
+      times = Map.take(changes, [:muted_until, :expires_at])
+
+      Repo.transaction(fn ->
+        Repo.advisory_lock!(@lock)
+        now = Repo.reload!(subscription)
+        if now.status == :ended, do: Repo.rollback("This subscription has ended.")
+        other = same(source, target, filter)
+
+        if other && other.id != now.id,
+          do: Repo.rollback("Your subscription #{other.id} has this filter already.")
+
+        set = if filter == now.filter, do: times, else: Map.merge(times, anew(now, filter))
+        saved = now |> Ecto.Changeset.change(set) |> Repo.update!()
+        if filter != now.filter, do: Deliveries.drop([now.id], "its filter was changed")
+        if muted?(saved), do: Deliveries.drop([now.id], "muted")
+        if saved.status == :starting, do: EventPoll.now(source.id)
+        changed(source.id)
+        saved
+      end)
+    end
+  end
+
+  defp anew(subscription, filter) do
+    status = if subscription.status == :paused, do: :paused, else: :starting
+    %{filter: filter, status: status, wish_id: Ecto.UUID.generate()}
+  end
+
+  defp changed_filter(%{filter: filter}, _source, changes, _by) when changes == %{},
+    do: {:ok, filter}
+
+  defp changed_filter(%{filter: filter}, source, changes, by) do
+    {gone, set} = Map.split_with(changes, fn {_field, values} -> values in [[], [""]] end)
+    wanted = filter |> Map.merge(set) |> Map.drop(Map.keys(gone))
+    provider = Map.fetch!(providers(), source.provider)
+
+    cond do
+      wanted == filter ->
+        {:ok, filter}
+
+      source.machine == "" ->
+        with {:ok, wanted} <- Filter.new(wanted, provider.fields()),
+             do: check(provider, Map.take(source, [:workspace, :login]), wanted, by)
+
+      true ->
+        with {:ok, wanted} <- Filter.new(wanted, provider.fields()),
+             {:ok, wanted} <- tidy(source.provider, wanted),
+             do: Linked.check(source, source.domain, wanted)
+    end
+  end
+
+  @doc "Whether `subscription` tells nothing now although it is not paused."
+  @spec muted?(Subscription.t()) :: boolean()
+  def muted?(%Subscription{muted_until: nil}), do: false
+  def muted?(%Subscription{muted_until: at}), do: DateTime.after?(at, DateTime.utc_now())
+
+  @doc "Whether the end that `subscription` was given is over."
+  @spec expired?(Subscription.t()) :: boolean()
+  def expired?(%Subscription{expires_at: nil}), do: false
+  def expired?(%Subscription{expires_at: at}), do: not DateTime.after?(at, DateTime.utc_now())
+
+  @doc "The newest `limit` events that subscription `id` of `target` matched, as `matches/1`."
+  @spec recent(Watches.target(), String.t(), pos_integer()) ::
+          {:ok, [map()]} | {:error, String.t()}
+  def recent(target, id, limit) do
+    with {:ok, subscription} <- own(target, id),
+         do: {:ok, subscription.id |> matches() |> Enum.take(limit)}
+  end
+
   ## Pause
 
   @doc "Stops subscription `id` of `target` until `resume/2`. One that has ended is refused."
@@ -822,8 +910,12 @@ defmodule Ontic.Events do
 
   # The subscriptions that still may hear this source. A thread can move to a project of the
   # other domain, and a target can be gone: both end here, with the reason.
+  # One whose time is over hears nothing more, and ends once nothing of it waits to be told.
   defp fit(source) do
-    Enum.reject(Repo.all(heard(source.id)), &unfit(%{&1 | source: source}))
+    {over, open} = source.id |> heard() |> Repo.all() |> Enum.split_with(&expired?/1)
+    waiting = Deliveries.waiting(Enum.map(over, & &1.id))
+    finish(Enum.reject(over, &(&1.id in waiting)), :expired)
+    Enum.reject(open, &unfit(%{&1 | source: source}))
   end
 
   @doc "Why the place of `subscription` may not hear its source any more, which ends it, or nil."
@@ -843,7 +935,12 @@ defmodule Ontic.Events do
 
   # The screening runs a program, so it comes before the transaction.
   defp save(%{error: error} = source, page, started, lapsed \\ []) do
-    active = for s <- fit(source), s.status == :active or s.id in started.subscriptions, do: s
+    active =
+      for s <- fit(source),
+          s.status == :active or s.id in started.subscriptions,
+          not muted?(s),
+          do: s
+
     wishes = Linked.wished(source.id)
     trouble = page[:trouble]
     trouble = if trouble == error, do: error, else: screened(trouble, 500)

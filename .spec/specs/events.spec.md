@@ -48,6 +48,9 @@ decisions:
 - id: ontic.events.pause
   priority: must
   statement: "A paused subscription matches nothing and stays until it is resumed or ends. A source whose subscriptions are all paused is not read and keeps no events. Resuming looks again whether the place is there and in the same domain, and starts silent: nothing from before it counts, also not from a read that ran meanwhile. One that has ended is not resumed."
+- id: ontic.events.update
+  priority: must
+  statement: "`update/4` changes an open subscription of a place, which keeps its id and what it heard. A named filter field replaces that field, an empty list takes it away and the others stay. With another filter it has a new revision: a new `wish_id`, what waited under the old filter is dropped, and it starts silent. A paused one stays paused. The same filter changes nothing, and one that another subscription of the place has is refused. Until `muted_until` it matches nothing, also not later, what waited is dropped, and it goes on without a new start. At `expires_at` it hears nothing more and ends with that reason at the next read, once nothing it heard waits to be told. `recent/3` answers its newest matches of a week."
 - id: ontic.events.filter
   priority: must
   statement: "A filter is a map of field to a list of texts: kinds, resources, subjects, actors and text_any. An event matches when every field that is set holds one of its values, and an empty filter matches all. text_any looks for its texts anywhere in the event's text, in any letter case, with no patterns. A field the source does not know, a value that is no list of texts and an empty one are refused with a sentence."
@@ -62,7 +65,7 @@ decisions:
   statement: "Two reads of one source never run at once. The lock belongs to the process that reads, so one that dies or a restart leaves none behind. A page is saved in one transaction with its events, matches and the cursor, only while the cursor is still the one the read started from, else nothing of it is saved. The next read goes on from the last page that was saved."
 - id: ontic.events.ends
   priority: must
-  statement: "A subscription has no end date. It ends when its place unsubscribes, when that place is gone (`Ontic.Watches.gone/1`, `Ontic.Watches.cancel_for_target/3`), or when it moved to the other domain, which is looked up before each read and again before its events are matched. It stays with its reason and never vanishes silently."
+  statement: "A subscription has no end date unless it was given one (req update). It ends when its place unsubscribes, when that place is gone (`Ontic.Watches.gone/1`, `Ontic.Watches.cancel_for_target/3`), or when it moved to the other domain, which is looked up before each read and again before its events are matched. It stays with its reason and never vanishes silently."
 - id: ontic.events.off
   priority: must
   statement: "One `Ontic.Jobs.EventPoll` follows a source while it has a subscription, every 60 seconds, and waits until Recovery is done. The end of the last subscription takes the waiting job away, and a job that runs then puts none after it. With no subscription there is no process, timer, query or job. A job that a stop of Ontic cut goes on at the next start (`Ontic.Watches.Reconcile`)."
@@ -106,6 +109,7 @@ decisions:
     - ontic.events.subscribe
     - ontic.events.silent_start
     - ontic.events.pause
+    - ontic.events.update
     - ontic.events.filter
     - ontic.events.records
     - ontic.events.once

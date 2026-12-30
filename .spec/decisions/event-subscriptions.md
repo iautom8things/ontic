@@ -28,7 +28,9 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 
 **Ontic is no copy of the service.** An event that nobody wanted leaves its key and its time. One that matched keeps a short text with its secrets taken out, for a week.
 
-**A subscription runs until somebody ends it.** It also ends when its place is gone or moved to the other domain. Then the reason stays, so that the end can be explained.
+**A subscription runs until somebody ends it,** or until a time it was given on purpose, as for a day after a deploy. It also ends when its place is gone or moved to the other domain. Then the reason stays, so that the end can be explained.
+
+**A change keeps the subscription and starts it silent.** Its id, its history and its place stay. A new filter is a new wish, so nothing that waited under the old one is told.
 
 **A pause forgets.** A paused subscription begins again as a new one does, silently. What happened meanwhile wakes nobody.
 
@@ -52,11 +54,10 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 
 ## Decided against
 
-- **An end date.** A subscription that ends by itself is a surprise.
+- **An end date by default.** A subscription that ends by itself is a surprise.
 - **Patterns in filters.** A word is found or it is not, and nobody has to test an expression.
 - **A table of cursors for each channel or thread.** Only the adapter knows what its places are.
 - **A message for each thread or issue.** A read finds them together, so they would start several turns at the same moment.
-- **Changing a filter in place.** Ending one and starting another has the same effect and one rule less.
 
 ## Consequences
 

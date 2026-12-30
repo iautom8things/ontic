@@ -120,6 +120,8 @@ defmodule Ontic.Tools do
     "swarm.read" => "messages.send",
     "events.subscribe" => "watches.create",
     "events.list" => "watches.list",
+    "events.recent" => "watches.list",
+    "events.update" => "watches.create",
     "events.unsubscribe" => "watches.cancel"
   }
 

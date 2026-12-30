@@ -26,6 +26,10 @@ defmodule Ontic.Events.Message do
     |> Enum.join("\n\n")
   end
 
+  @doc "One event as a wake quotes it, each line marked as the service's."
+  @spec quoted_event(Record.t()) :: String.t()
+  def quoted_event(record), do: block(record, @text_bytes)
+
   # copy: agent
   defp first(:wake, 1, id), do: "1 new event for your subscription #{id}:"
   defp first(:wake, count, id), do: "#{count} new events for your subscription #{id}:"
