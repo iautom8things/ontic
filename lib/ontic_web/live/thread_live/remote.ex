@@ -2828,7 +2828,9 @@ defmodule OnticWeb.ThreadLive.Remote do
           queued: remote.status in [:running, :waiting]
         }
 
-        asked = Map.take(remote, [:instance, :slug]) |> Map.put(:name, remote.thread.name || "that thread")
+        asked =
+          Map.take(remote, [:instance, :slug])
+          |> Map.put(:name, remote.thread.name || "that thread")
 
         socket
         |> to_the_end()
