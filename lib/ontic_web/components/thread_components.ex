@@ -5983,6 +5983,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :remote, :any, default: nil
   attr :preview, :map, default: nil
   attr :run, :map, required: true
+  attr :plan, :list, default: [], doc: "the step list of a turn that still runs"
   attr :thread, :map, default: nil
   attr :facts, :map, default: %{}
   attr :detail, :map, default: nil
@@ -6084,6 +6085,11 @@ defmodule OnticWeb.ThreadComponents do
             id="evidence-drawer-body"
             class="grid min-h-0 min-w-0 flex-1 content-start gap-5 overflow-y-auto overscroll-contain px-4 pt-3 pb-safe-sheet"
           >
+            <OnticWeb.Components.ThreadTrustComponents.plan_bar
+              :if={@plan != []}
+              id="activity-plan-bar"
+              steps={@plan}
+            />
             <%!-- What the link does not carry (ontic.web.threads.req.linked_header). --%>
             <p :if={@remote} id="activity-elsewhere" class="order-last text-caption text-graphite">
               {elsewhere(@subagent_href, @asked)} show on {@remote.instance}.

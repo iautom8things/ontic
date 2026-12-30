@@ -2009,6 +2009,145 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute render(view) =~ "Running mix test"
   end
 
+  describe "the plan of a turn on annex" do
+    @plan_bar "#thread-plan-bar"
+
+    defp plan(statuses),
+      do:
+        for(
+          {s, n} <- Enum.with_index(statuses, 1),
+          do: %{"content" => "Pier #{n}", "status" => s}
+        )
+
+    defp running(fields),
+      do: Map.merge(%{"status" => "running", "live" => %{"text" => "On it"}}, fields)
+
+    @tag spec: "ontic.web.threads.req.linked_plan"
+    test "shows over the work row, follows each list and goes when the list is empty or the turn over",
+         %{conn: conn} do
+      annex!(page(running(%{"plan" => plan(~w(in_progress pending))})))
+      {view, stream} = open!(conn)
+      assert has_element?(view, @plan_bar, "Step 1 of 2 · Pier 1")
+
+      emit(stream, "plan", %{"plan" => plan(~w(done failed))})
+      assert has_element?(view, @plan_bar, "1 of 2 done, 1 failed")
+      emit(stream, "plan", %{"plan" => "no list"})
+      assert has_element?(view, @plan_bar, "1 of 2 done, 1 failed")
+      emit(stream, "plan", %{"plan" => []})
+      refute has_element?(view, @plan_bar)
+
+      emit(stream, "plan", %{"plan" => plan(~w(pending))})
+      assert has_element?(view, @plan_bar)
+      emit(stream, "status", %{"status" => "idle"})
+      refute has_element?(view, @plan_bar)
+    end
+
+    @tag spec: "ontic.web.threads.req.linked_plan"
+    test "a machine on an older Ontic sends none, and the page draws none", %{conn: conn} do
+      annex!(page(running(%{})))
+      {view, _stream} = open!(conn)
+      assert has_element?(view, "#work-row", "On it")
+      refute has_element?(view, @plan_bar)
+    end
+
+    @tag spec: "ontic.web.threads.req.linked_plan"
+    test "out of reach, the bar and the clock go and nothing says Working in green", %{conn: conn} do
+      began = "2026-12-01T10:00:00.000000Z"
+      annex!(page(running(%{"turn_at" => began, "plan" => plan(~w(in_progress))})))
+      {view, _stream} = open!(conn)
+      assert has_element?(view, "#work-row-clock[data-since='#{began}']")
+
+      Store.update("annex", &Map.put(&1, :status, :offline))
+      send(view.pid, :fleet_refreshed)
+      assert has_element?(view, "#remote-offline")
+      refute has_element?(view, @plan_bar)
+      refute has_element?(view, "#work-row-clock[data-since]")
+      refute has_element?(view, "#thread-state.text-live-ink")
+    end
+
+    # An open Activity whose reads the test answers: {:activity, reader} for each.
+    defp follow!(conn) do
+      test = self()
+      page = page(running(%{"plan" => plan(~w(in_progress))}))
+      page = put_in(page, ["thread", "takes"], ["files", "activity"])
+
+      call = %{
+        "call_id" => "c1",
+        "verb" => "Ran",
+        "running" => "Running",
+        "status" => "completed"
+      }
+
+      FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+        case conn.request_path do
+          "/peer/v1/operator/threads/triage-pm/activity" ->
+            send(test, {:activity, self()})
+
+            receive do
+              {:answer, done} ->
+                turn = %{"id" => "run-1", "done" => done, "calls" => [call]}
+                Req.Test.json(conn, %{"turn" => turn})
+            end
+
+          "/peer/v1/operator/threads/triage-pm/stream" ->
+            {owner, ref} = conn.private.req_private.ontic_thread
+            send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+            send(test, {:stream, owner, ref})
+            receive do: (:close_stream -> Plug.Conn.send_resp(conn, 200, ""))
+        end
+      end)
+
+      {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm?evidence=latest")
+      assert_receive {:stream, owner, ref}
+      {view, %{owner: owner, ref: ref}}
+    end
+
+    @tag spec: "ontic.web.threads.req.linked_plan"
+    test "an open Activity reads the turn when that machine says a change, and once at its end",
+         %{conn: conn} do
+      {view, stream} = follow!(conn)
+      assert_receive {:activity, first}
+
+      # What comes during a read starts no second one beside it.
+      emit(stream, "status", running(%{"live" => %{"text" => "Next"}}))
+      refute_receive {:activity, _}, 1_200
+      send(first, {:answer, false})
+      assert_receive {:activity, second}, 3_000
+      assert has_element?(view, "#activity-plan-bar", "Step 1 of 1 · Pier 1")
+
+      # A quiet turn is not read every second. A change does not wait for the quiet read.
+      send(second, {:answer, false})
+      refute_receive {:activity, _}, 1_500
+      emit(stream, "plan", %{"plan" => plan(~w(done))})
+      assert_receive {:activity, third}, 3_000
+
+      # The turn ends during the third, so one more reads the end, and then none.
+      emit(stream, "status", %{"status" => "idle"})
+      refute has_element?(view, "#work-row")
+      send(third, {:answer, false})
+      assert_receive {:activity, last}, 3_000
+      send(last, {:answer, true})
+      refute_receive {:activity, _}, 1_500
+      refute has_element?(view, "#activity-plan-bar")
+    end
+
+    @tag spec: "ontic.web.threads.req.linked_plan"
+    test "an open Activity of a quiet turn reads now and then until it is over", %{conn: conn} do
+      FleetStub.use_stub!(thread_backoff: [20], quiet_read_ms: 50)
+      {_view, stream} = follow!(conn)
+
+      for _quiet <- 1..3 do
+        assert_receive {:activity, reader}
+        send(reader, {:answer, false})
+      end
+
+      assert_receive {:activity, reader}
+      emit(stream, "status", %{"status" => "idle"})
+      send(reader, {:answer, true})
+      refute_receive {:activity, _}, 1_500
+    end
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread"
   test "a turn's clock counts from when it began on annex, not from when the page opened", %{
     conn: conn

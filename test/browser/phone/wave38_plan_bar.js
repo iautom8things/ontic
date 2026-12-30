@@ -1,13 +1,15 @@
 // The running turn's plan is one line over the work row, opens on the step the agent is on, says
-// in words what failed, and goes with its turn (ontic.web.threads.req.plan_bar).
+// in words what failed, and goes with its turn (ontic.web.threads.req.plan_bar), also in a
+// thread of a linked machine (ontic.web.threads.req.linked_plan).
 async (page, {act}) => {
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
   const misses = [], storageState = await page.context().storageState()
   await act("seed-plan")
-  const chat = new URL("/chat/tide-table", page.url()).href
-  for (const [width, height, colorScheme] of [[1440, 900, "dark"], [390, 844, "light"]]) {
+  const views = [[1440, 900, "dark"], [390, 844, "light"]]
+  for (const linked of [false, true]) for (const [width, height, colorScheme] of views) {
+    const chat = new URL(linked ? "/instances/sparebox/chat/import-log-" + width : "/chat/tide-table", page.url()).href
     const phone = width === 390
-    const say = (ok, what) => { if (!ok) misses.push(width + " " + what) }
+    const say = (ok, what) => { if (!ok) misses.push((linked ? "linked " : "") + width + " " + what) }
     const tab = await page.context().browser().newPage({
       viewport: {width, height}, storageState, colorScheme, hasTouch: phone, reducedMotion: "reduce"
     })
@@ -16,12 +18,12 @@ async (page, {act}) => {
     const shot = async name => {
       await tab.addStyleTag({content: "#thread-cwd { visibility: hidden }"})
       await tab.waitForTimeout(300)
-      await tab.screenshot({path: proof + "/plan-" + name + "-" + width + ".png"})
+      await tab.screenshot({path: proof + "/plan-" + (linked ? "linked-" : "") + name + "-" + width + ".png"})
     }
     try {
       await tab.goto(chat)
       await tab.waitForSelector(".phx-connected #entries[data-thread-ready=true]", {state: "attached"})
-      const turn = act("plan-turn")
+      const turn = act(linked ? "linked-plan" : "plan-turn")
       const bar = tab.locator("#thread-plan-bar"), toggle = tab.locator("#thread-plan-bar-toggle")
       const list = tab.locator("#thread-plan-bar-list")
       await bar.waitFor()
