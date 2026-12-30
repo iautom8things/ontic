@@ -88,7 +88,7 @@ defmodule Ontic.Ontology.Sync.Things do
   end
 
   defp said(rows, project) do
-    row = Enum.find(rows, &(&1.project_id == project.id)) || seen_from(project, List.first(rows))
+    row = Enum.find(rows, &(&1.project_id == project.id)) || seen_from(project, rows)
     Map.take(row || %{}, [:stays_key, :stays_name, :elsewhere])
   end
 
@@ -229,7 +229,7 @@ defmodule Ontic.Ontology.Sync.Things do
         from m in ThingMerge, where: m.project_id == ^project.id and m.domain == ^project.domain
       )
 
-    for row <- rows, screened(row) == false, do: row
+    for row <- rows, not one?(row), screened(row) == false, do: row
   end
 
   defp screened(%{secret: secret}) when is_boolean(secret), do: secret
@@ -314,14 +314,15 @@ defmodule Ontic.Ontology.Sync.Things do
   defp join!(project, came) do
     rows = rows(project.domain, came.kind_key, came.goes_key)
     mine = Enum.find(rows, &(&1.project_id == project.id))
-    here = mine || seen_from(project, List.first(rows))
+    here = mine || seen_from(project, rows)
     best = if here, do: better(here, came), else: came
-    changed? = is_nil(here) or {best.rev, best.stays_key} != {here.rev, here.stays_key}
+    changed? = is_nil(here) or says(best) != says(here)
 
     if is_nil(mine) or changed? do
       base = Map.take(here || %{}, [:acted, :goes_id, :stays_id, :added])
       # Another one stays at the same count, so what was done here is done anew.
-      again = if here && changed? && best.rev == here.rev, do: %{acted: best.rev - 1}, else: %{}
+      again? = here && not one?(here) && best.rev == here.rev && best.stays_key != here.stays_key
+      again = if again?, do: %{acted: best.rev - 1}, else: %{}
       put!(row(project, came, best) |> Map.merge(base) |> Map.merge(again))
     end
 
@@ -331,7 +332,8 @@ defmodule Ontic.Ontology.Sync.Things do
       for other <- rows, other.project_id != project.id do
         owner = Repo.get!(Project, other.project_id)
         kept = other |> Map.from_struct() |> Map.drop([:__meta__, :secret])
-        put!(Map.merge(kept, seen(to, best, owner)))
+        named = better(other, Map.put(seen(to, best, owner), :goes_key, other.goes_key))
+        put!(Map.merge(kept, Map.take(named, [:stays_key, :stays_name, :elsewhere, :rev])))
       end
     end
   end
@@ -344,32 +346,44 @@ defmodule Ontic.Ontology.Sync.Things do
   end
 
   # Two merges with one count are both merges, as merges are odd. Two that stay apart differ in
-  # nothing that counts. So "apart" never has to win over "merged" at one count.
+  # nothing that counts. So "apart" never has to win over "merged" at one count. A project's own
+  # thing wins over one that can end.
   defp better(a, b) do
     cond do
+      one?(a) and not one?(b) -> named_as(a, b)
+      one?(b) and not one?(a) -> named_as(b, a)
       a.rev != b.rev -> Enum.max_by([a, b], & &1.rev)
-      a.stays_key == b.stays_key -> a
-      is_nil(a.stays_key) -> a
-      is_nil(b.stays_key) -> b
-      true -> Enum.min_by([a, b], & &1.stays_key)
+      true -> Enum.min_by([a, b], &{&1.stays_key != nil, not &1.elsewhere, &1.stays_key})
     end
   end
 
-  # What another project's row says, as this project names it.
-  defp seen_from(_project, nil), do: nil
+  # A project's own thing can have another name on each machine. Where it has the name of the one
+  # that goes, both are one thing already. There is nothing to do, and only the count matters.
+  defp one?(row), do: row.stays_key == row.goes_key
 
-  defp seen_from(project, row) do
-    owner = Repo.get!(Project, row.project_id)
-    Map.merge(Map.from_struct(row), seen(node_of(owner, row), row, project))
+  # What the other one says, at the higher count of the two.
+  defp named_as(one, other), do: %{other | rev: max(one.rev, other.rev)}
+
+  defp says(row), do: Map.take(row, [:rev, :stays_key, :elsewhere])
+
+  # What the rows of other projects say, as this project names it.
+  defp seen_from(_project, []), do: nil
+
+  defp seen_from(project, rows) do
+    seen =
+      for row <- rows do
+        owner = Repo.get!(Project, row.project_id)
+        Map.merge(Map.from_struct(row), seen(node_of(owner, row), row, project))
+      end
+
+    Enum.find(seen, hd(seen), &(not one?(&1)))
   end
 
-  defp seen(node, best, project),
-    do:
-      Map.put(
-        stays(node || Map.take(best, [:stays_key, :stays_name, :elsewhere]), project),
-        :rev,
-        best.rev
-      )
+  defp seen(node, best, project) do
+    named = stays(node || Map.take(best, [:stays_key, :stays_name, :elsewhere]), project)
+    elsewhere = named.stays_key != nil and (named.elsewhere or best.elsewhere)
+    Map.merge(named, %{elsewhere: elsewhere, rev: best.rev})
+  end
 
   # The thing that stays, for a project whose own one it is.
   defp node_of(project, %{stays_key: nil}), do: Repo.get!(Node, project.node_id)
@@ -377,12 +391,14 @@ defmodule Ontic.Ontology.Sync.Things do
   defp node_of(project, %{stays_key: key, kind_key: kind}),
     do: standing(project.domain, kind, key)
 
-  # In each circle the thing whose name comes first stays, so its own merge counts as undone.
+  # In each circle the thing whose name comes first stays, so its own merge counts as undone. A
+  # project's own thing never ends, so what leads to one is in no circle, also when each machine
+  # calls it by another name.
   defp circles!(project) do
     into =
       for %{stays_key: "" <> _} = row <-
             Repo.all(from m in ThingMerge, where: m.project_id == ^project.id),
-          rem(row.rev, 2) == 1,
+          rem(row.rev, 2) == 1 and not row.elsewhere and not one?(row),
           into: %{},
           do: {{row.kind_key, row.goes_key}, {row.kind_key, row.stays_key}}
 
@@ -450,7 +466,8 @@ defmodule Ontic.Ontology.Sync.Things do
   end
 
   defp part(project, row) do
-    said = Ontology.take_apart(row)
+    # Without a thing here that went or that stayed, nothing was done.
+    said = if row.goes_id || row.stays_id, do: Ontology.take_apart(row), else: :ok
     if said != :ok, do: log(project, row, "could not be taken apart: #{inspect(said)}")
     act!(row, row.rev, %{goes_id: nil, stays_id: nil, added: nil})
   end

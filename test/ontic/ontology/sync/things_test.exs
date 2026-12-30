@@ -65,7 +65,8 @@ defmodule Ontic.Ontology.Sync.ThingsTest do
     end
   end
 
-  defp project(name \\ "Kite shop"), do: Repo.get_by!(Project, name: name)
+  defp project(name \\ "Kite shop"),
+    do: Repo.get_by(Project, slug: name) || Repo.get_by!(Project, name: name)
 
   # One run as `Ontic.Fleet.FactSync.Exchange` does it, for each project both have.
   defp meet(a, b, names \\ ["Kite shop"]) do
@@ -449,6 +450,224 @@ defmodule Ontic.Ontology.Sync.ThingsTest do
     Repo.one!(
       from n in Node, where: n.name_key == ^Node.normalize(name) and not is_nil(n.merged_into_id)
     )
+  end
+
+  # Each machine has a thing of its own for a project, and can call it by another name.
+  describe "a project's own thing with two names" do
+    @describetag skip: only(:sqlite)
+    @slugs ~w(builder helpdesk)
+    @links [
+      [{0, 1}, {1, 2}, {0, 2}],
+      [{0, 1}, {0, 2}, {1, 2}],
+      [{1, 2}, {0, 1}, {0, 2}],
+      [{1, 2}, {0, 2}, {0, 1}],
+      [{0, 2}, {0, 1}, {1, 2}],
+      [{0, 2}, {1, 2}, {0, 1}]
+    ]
+
+    # On the first one the short name went into the project's own thing. On the others the own
+    # thing has the short name.
+    defp named_twice do
+      machines = [first | _] = for _ <- 1..3, do: machine!([])
+
+      for {machine, name} <- Enum.zip(machines, ["northwind/builder", "Builder", "Builder"]) do
+        on(machine, fn ->
+          {:ok, _} = Projects.create(:owner, %{name: name, slug: "builder", domain: :work})
+          {:ok, _} = Projects.create(:owner, %{name: "Helpdesk", slug: "helpdesk", domain: :work})
+        end)
+      end
+
+      on(first, fn ->
+        say("Builder", "is quick", kind: "project", project: "builder")
+        say("Builder", "asks often", kind: "project", project: "helpdesk")
+        into_own!("Builder")
+      end)
+
+      machines
+    end
+
+    defp into_own!(name) do
+      own = project("builder").node_id
+      {:ok, _} = Ontology.merge_nodes(:owner, own, thing(name, "project").id)
+    end
+
+    defp go_round(machines, links, slugs, times) do
+      for _ <- 1..times,
+          {x, y} <- links,
+          do: meet(Enum.at(machines, x), Enum.at(machines, y), slugs)
+    end
+
+    defp counts(machine) do
+      on(machine, fn ->
+        Repo.all(
+          from m in ThingMerge,
+            join: p in Project,
+            on: p.id == m.project_id,
+            order_by: [p.slug, m.goes_key],
+            select: {p.slug, m.goes_key, m.rev}
+        )
+      end)
+    end
+
+    defp at(rev), do: [{"builder", "builder", rev}, {"helpdesk", "builder", rev}]
+
+    defp one?(machine, name \\ "Builder"),
+      do: on(machine, fn -> retired(name).merged_into_id == project("builder").node_id end)
+
+    defp unmerged(machine) do
+      on(machine, fn ->
+        Repo.aggregate(from(c in Ontic.Ledger.Change, where: like(c.reason, "Unmerged%")), :count)
+      end)
+    end
+
+    for {links, n} <- Enum.with_index(@links) do
+      test "is no circle, and the merge stays, whoever meets first (#{n + 1})" do
+        machines = [first | _] = named_twice()
+        before = stands(first)
+        slugs = if rem(unquote(n), 2) == 0, do: @slugs, else: Enum.reverse(@slugs)
+        go_round(machines, unquote(Macro.escape(links)), slugs, 3)
+
+        for machine <- machines, do: assert({counts(machine), unmerged(machine)} == {at(1), 0})
+        assert stands(first) == before
+        assert one?(first)
+
+        # Each says the same of it, so a run only compares.
+        for slug <- @slugs do
+          said = &on(&1, fn -> {Things.states(project(slug)), Things.digest(project(slug))} end)
+          assert machines |> Enum.map(said) |> Enum.uniq() |> length() == 1
+        end
+      end
+
+      test "a merge done again after all took it apart stays (#{n + 1})" do
+        machines = [first | _] = named_twice()
+        slugs = if rem(unquote(n), 2) == 0, do: @slugs, else: Enum.reverse(@slugs)
+        links = unquote(Macro.escape(links))
+        on(first, fn -> {:ok, _} = Ontology.unmerge(:owner, retired("Builder").id) end)
+        go_round(machines, links, slugs, 2)
+        for machine <- machines, do: assert(counts(machine) == at(2))
+
+        on(first, fn -> into_own!("Builder") end)
+        go_round(machines, links, slugs, 4)
+        for machine <- machines, do: assert(counts(machine) == at(3))
+        assert one?(first)
+        assert unmerged(first) == 1
+      end
+    end
+
+    test "is no circle either when each machine merged the other one's name" do
+      machines = [a, b, _c] = named_twice()
+
+      on(b, fn ->
+        say("northwind/builder", "is slow", kind: "project", project: "helpdesk")
+        into_own!("northwind/builder")
+      end)
+
+      go_round(machines, hd(@links), @slugs, 3)
+      for m <- machines, {_, _, rev} <- counts(m), do: assert(rev == 1)
+      for m <- machines, do: assert(about_ended(m) == [])
+      assert one?(a)
+      assert one?(b, "northwind/builder")
+    end
+
+    test "the conflict of the two on a machine where they are one closes with the merge" do
+      machines = [a, b, _c] = named_twice()
+
+      state = fn machine, name, value ->
+        on(machine, fn ->
+          {:ok, %{fact: fact}} =
+            Ontology.assert(:owner, %{
+              subject_id:
+                if(name, do: thing(name, "project").id, else: project("builder").node_id),
+              predicate: "status",
+              value: value,
+              project_id: project("builder").id
+            })
+
+          fact
+        end)
+      end
+
+      open = fn machine ->
+        on(machine, fn ->
+          Repo.aggregate(from(c in Conflict, where: c.status == :open), :count)
+        end)
+      end
+
+      on(a, fn -> {:ok, _} = Ontology.unmerge(:owner, retired("Builder").id) end)
+      state.(a, "Builder", "paused")
+      state.(a, nil, "active")
+      go_round(machines, hd(@links), @slugs, 2)
+      assert {open.(a), open.(b)} == {0, 1}
+
+      on(a, fn -> into_own!("Builder") end)
+      go_round(machines, hd(@links), @slugs, 3)
+      assert {open.(a), open.(b)} == {0, 0}
+    end
+
+    # Two projects whose own things go by either name, and a loose thing that has the other one.
+    for trial <- 1..@trials do
+      test "machines at random come to the same, trial #{trial}" do
+        :rand.seed(:exsss, 1000 + unquote(trial))
+
+        machines =
+          for names <- [
+                ["northwind/kites", "Boats"],
+                ["Kites", "northwind/boats"],
+                ["Kites", "Boats"]
+              ] do
+            machine = machine!([])
+
+            on(machine, fn ->
+              for {name, slug} <- Enum.zip(names, ~w(kites boats)),
+                  do: {:ok, _} = Projects.create(:owner, %{name: name, slug: slug, domain: :work})
+            end)
+
+            machine
+          end
+
+        said =
+          for n <- 1..20, reduce: [] do
+            said ->
+              machine = Enum.random(machines)
+              slug = Enum.random(~w(kites boats))
+              name = Enum.random([slug, "northwind/" <> slug])
+
+              case :rand.uniform(10) do
+                n when n <= 3 ->
+                  [a, b] = Enum.take_random(machines, 2)
+                  meet(a, b, Enum.shuffle(~w(kites boats)))
+                  said
+
+                n when n <= 5 ->
+                  on(machine, fn ->
+                    own = project(slug).node_id
+                    loose = thing(name, "project").id
+                    if loose != own, do: {:ok, _} = Ontology.merge_nodes(:owner, own, loose)
+                  end)
+
+                  said
+
+                _ ->
+                  project = Enum.random(~w(kites boats))
+                  on(machine, fn -> say(name, "said #{n}", kind: "project", project: project) end)
+                  ["said #{n}" | said]
+              end
+          end
+
+        for _ <- 1..4, [a, b] <- [[0, 1], [1, 2], [0, 2]] do
+          meet(Enum.at(machines, a), Enum.at(machines, b), ~w(kites boats))
+        end
+
+        # Nobody took a merge back, so all of them stand, and all machines say the same.
+        assert machines |> Enum.map(&counts/1) |> Enum.uniq() |> length() == 1
+        for {_, _, rev} <- counts(hd(machines)), do: assert(rev == 1)
+
+        for machine <- machines do
+          assert about_ended(machine) == []
+          assert Enum.sort(said) == machine |> stands() |> Enum.map(&elem(&1, 0)) |> Enum.sort()
+        end
+      end
+    end
   end
 
   describe "joining" do
