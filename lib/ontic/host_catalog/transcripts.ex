@@ -5,8 +5,8 @@ defmodule Ontic.HostCatalog.Transcripts do
 
   Claude Code deletes them after `cleanupPeriodDays`, 30 days when it is not set. Each
   folder in the home that looks like a profile is read, and the home of each profile Ontic
-  knows, but no archived one. Gemini CLI deletes them when `general.sessionRetention.enabled`
-  is true.
+  knows, but no archived one. Gemini CLI deletes them unless
+  `general.sessionRetention.enabled` is false.
 
   It only tells. Ontic writes no setting. A settings.json can hold keys, so only the
   values named here leave the file, and no log line quotes it.
@@ -93,18 +93,57 @@ defmodule Ontic.HostCatalog.Transcripts do
   defp gemini(home, io) do
     dir = Path.join(home, ".gemini")
 
-    case dir |> Path.join("settings.json") |> json(io) do
-      {:ok, %{"general" => %{"sessionRetention" => %{"enabled" => true} = retention}}} ->
-        [finding(:gemini, Paths.condense(dir, home), nil, :on, max_days(retention["maxAge"]))]
-
-      _kept ->
+    case dir |> Path.join("settings.json") |> json(io, &without_comments/1) |> gemini_state() do
+      {:kept, nil} ->
         []
+
+      {:missing, nil} ->
+        if gemini_used?(dir, io),
+          do: [finding(:gemini, Paths.condense(dir, home), nil, :missing, nil)],
+          else: []
+
+      {state, days} ->
+        [finding(:gemini, Paths.condense(dir, home), nil, state, days)]
     end
   end
 
+  defp gemini_state({:error, :enoent}), do: {:missing, nil}
+  defp gemini_state({:error, _reason}), do: {:unreadable, nil}
+
+  # On by default, so only an explicit false keeps them.
+  defp gemini_state({:ok, settings}) do
+    general = with %{"general" => %{} = general} <- settings, do: general
+
+    case general["sessionRetention"] do
+      %{"enabled" => false} -> {:kept, nil}
+      %{"enabled" => true} = retention -> {:on, max_days(retention["maxAge"])}
+      %{} = retention -> {:unset, max_days(retention["maxAge"])}
+      _none -> {:unset, nil}
+    end
+  end
+
+  # Antigravity keeps its data in the same folder. Only Gemini CLI keeps chats in tmp.
+  defp gemini_used?(dir, io) do
+    tmp = Path.join(dir, "tmp")
+
+    case io.(tmp, fn -> :prim_file.list_dir(tmp) end) do
+      {:ok, names} -> Enum.any?(names, &folder(Path.join([tmp, to_string(&1), "chats"]), io))
+      {:error, _reason} -> false
+    end
+  end
+
+  # Gemini CLI takes comments in its settings. A string is matched first, so a // in one stays.
+  defp without_comments(text) do
+    Regex.replace(~r{"(?:\\.|[^"\\])*+"|//[^\n]*|/\*.*?\*/}s, text, fn
+      "\"" <> _ = string -> string
+      _comment -> " "
+    end)
+  end
+
   defp max_days(age) when is_binary(age) do
-    case Regex.run(~r/\A(\d{1,6})d\z/, age) do
-      [_, days] -> String.to_integer(days)
+    case Regex.run(~r/\A(\d{1,6})([dw])\z/, age) do
+      [_, days, "d"] -> String.to_integer(days)
+      [_, weeks, "w"] -> String.to_integer(weeks) * 7
       nil -> nil
     end
   end
@@ -141,10 +180,10 @@ defmodule Ontic.HostCatalog.Transcripts do
     end
   end
 
-  defp json(path, io) do
+  defp json(path, io, clean \\ & &1) do
     case HostCatalog.read_head(path, @limit, io) do
       {:ok, bytes} ->
-        case Jason.decode(bytes) do
+        case bytes |> clean.() |> Jason.decode() do
           {:ok, %{} = map} -> {:ok, map}
           _error -> {:error, :unreadable}
         end

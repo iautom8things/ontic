@@ -1148,6 +1148,15 @@ defmodule OnticWeb.InstancesComponents do
     """
   end
 
+  defp transcripts_state(%{program: :gemini, state: :missing}),
+    do: "Has no settings file, so it may delete transcripts after 30 days."
+
+  defp transcripts_state(%{program: :gemini, state: :unset, days: days}),
+    do: "Sets no choice, so it may delete transcripts after #{days || 30} days."
+
+  defp transcripts_state(%{program: :gemini, state: :unreadable}),
+    do: "Its settings file can't be read here, so look yourself."
+
   defp transcripts_state(%{state: :missing}),
     do: "Has no settings file, so it deletes transcripts after 30 days."
 

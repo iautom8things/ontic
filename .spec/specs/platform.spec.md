@@ -1423,8 +1423,11 @@ decisions:
     .claude.json, projects, sessions or settings.json, and in the home of each
     profile Ontic knows, each folder once and none of an archived profile. A
     file that is missing or cannot be read, and a cleanupPeriodDays that is not
-    set or below 3650, is a finding. For Gemini CLI it is
-    general.sessionRetention.enabled set to true. The findings stand on
+    set or below 3650, is a finding. For Gemini CLI,
+    which deletes by default, it is a settings.json in .gemini that cannot be
+    read, comments aside, or does not set general.sessionRetention.enabled to
+    false, and no settings.json once its tmp folder holds chats. Antigravity's
+    data in .gemini alone is none. The findings stand on
     /instances with what is set and what to set (99999 days), and in the
     snapshot for linked machines. A link for one domain gets no profile of the
     other domain, and a folder that no profile names goes without its name. A

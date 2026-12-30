@@ -84,21 +84,37 @@ defmodule Ontic.HostCatalog.TranscriptsTest do
   end
 
   @tag spec: "ontic.platform.transcripts_kept"
-  test "Gemini is found only while its retention is on", %{home: home} do
+  test "Gemini is found unless its retention is off", %{home: home} do
+    state = fn settings ->
+      settings!(home, ".gemini", settings)
+      for f <- scan(), do: {f.program, f.state, f.days}
+    end
+
+    retention = &%{"general" => %{"sessionRetention" => &1}}
+
+    assert state.(retention.(%{"enabled" => false, "maxAge" => "30d"})) == []
+    assert state.(retention.(%{"enabled" => true, "maxAge" => "120d"})) == [{:gemini, :on, 120}]
+    assert state.(retention.(%{"enabled" => true, "maxAge" => "4w"})) == [{:gemini, :on, 28}]
+    assert state.(retention.(%{"enabled" => true, "maxAge" => @secret})) == [{:gemini, :on, nil}]
+    assert state.(retention.(%{"maxAge" => "7d"})) == [{:gemini, :unset, 7}]
+    assert state.(%{"general" => @secret}) == [{:gemini, :unset, nil}]
+    assert state.(%{}) == [{:gemini, :unset, nil}]
+    assert state.(~s({"key": "#{@secret})) == [{:gemini, :unreadable, nil}]
+
+    # Comments are fine, and what looks like one in a string is none.
+    kept = ~s("sessionRetention": {"enabled": false})
+    assert state.(~s({// one\n"a": "http://x \\"/*", /* two\n */ "general": {#{kept}}})) == []
+  end
+
+  @tag spec: "ontic.platform.transcripts_kept"
+  test "without a settings file Gemini is found once it has chats", %{home: home} do
     assert scan() == []
-
-    settings!(home, ".gemini", %{"general" => %{"sessionRetention" => %{"enabled" => false}}})
+    # Antigravity's data in the same folder is no sign of Gemini CLI.
+    File.mkdir_p!(Path.join(home, ".gemini/antigravity-cli"))
+    File.mkdir_p!(Path.join(home, ".gemini/tmp/one"))
     assert scan() == []
-
-    on = %{"enabled" => true, "maxAge" => "120d"}
-    settings!(home, ".gemini", %{"general" => %{"sessionRetention" => on}})
-    assert [%{program: :gemini, state: :on, days: 120}] = scan()
-
-    settings!(home, ".gemini", %{
-      "general" => %{"sessionRetention" => %{on | "maxAge" => @secret}}
-    })
-
-    assert [%{program: :gemini, state: :on, days: nil}] = scan()
+    File.mkdir_p!(Path.join(home, ".gemini/tmp/two/chats"))
+    assert [%{program: :gemini, state: :missing}] = scan()
   end
 
   @tag spec: "ontic.platform.transcripts_kept"
