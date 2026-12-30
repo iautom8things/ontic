@@ -327,6 +327,8 @@ defmodule OnticWeb.Peer.ReadController do
         "draft_asks" => true,
         # Whether a chief of staff works here, so the owner can use it in place of the one there.
         "chief_here" => Ontic.Agents.Rest.here?(),
+        # The Operator's slug, when an agent's message over this link gets to it.
+        "operator" => if(key_focus != :none, do: Ontic.Messages.operator_for(one)),
         "thread_tree" => true,
         "start_ids" => true,
         "swarms" => true,

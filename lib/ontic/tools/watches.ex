@@ -10,8 +10,9 @@ defmodule Ontic.Tools.Watches do
 
   import Ontic.Tools.Schema
 
+  alias Ontic.{Agents, Messages, Operator, Watches}
   alias Ontic.Tools.Context
-  alias Ontic.Watches
+  alias Ontic.Watches.Watch
 
   @impl Ontic.Tools
   def tools do
@@ -70,7 +71,7 @@ defmodule Ontic.Tools.Watches do
       ),
       tool(
         "watches.cancel",
-        "Cancel one of your active watches by its id. It runs no more.",
+        "Cancel one of your active watches by its id. It runs no more. Ontic Operator can cancel any watch it lists, and the agent that set it hears so.",
         %{"id" => str("The watch's id, from watches.create or watches.list.")},
         ["id"]
       )
@@ -99,8 +100,7 @@ defmodule Ontic.Tools.Watches do
   # A work session reads no personal watch (ontic.domains.req.scoped_reads).
   def call("watches.list", _args, %Context{} = ctx) do
     mine = mine(ctx)
-    watches = Watches.list(work_only: Context.work?(ctx), mine: mine, include_paused: true)
-    {:ok, %{watches: Enum.map(watches, &Watches.describe(&1, mine))}}
+    {:ok, %{watches: Enum.map(listed(ctx), &Watches.describe(&1, mine))}}
   end
 
   def call("watches.check_in", args, %Context{} = ctx) do
@@ -109,10 +109,59 @@ defmodule Ontic.Tools.Watches do
 
   def call("watches.cancel", args, %Context{} = ctx) do
     with {:ok, id} <- required(args, "id"),
-         {:ok, watch} <- Watches.cancel(ctx.session, id, ctx.now) do
-      {:ok, %{id: watch.id, status: "cancelled", message: "Cancelled the watch #{watch.label}."}}
+         {:ok, watch, told} <- cancel(id, ctx) do
+      {:ok,
+       %{
+         id: watch.id,
+         status: "cancelled",
+         message: "Cancelled the watch #{watch.label}.#{told}"
+       }}
     end
   end
+
+  # The Operator ends the watch of another agent too, when it may read it.
+  defp cancel(id, ctx) do
+    with {:error, _not_mine} = none <- Watches.cancel(ctx.session, id, ctx.now) do
+      with true <- ctx.session.kind == :chat and Operator.operator?(ctx.agent),
+           %Watch{} = watch <- Enum.find(listed(ctx), &(&1.id == id)),
+           {:ok, _ended} <- Watches.cancel_by_owner(id, ctx.now) do
+        {:ok, watch, tell(watch, ctx)}
+      else
+        _none -> none
+      end
+    else
+      {:ok, watch} -> {:ok, watch, ""}
+    end
+  end
+
+  # copy: agent
+  defp tell(watch, ctx) do
+    # The owner can have set it, and then it is not the agent's own.
+    {whose, who} =
+      if watch.created_by_agent_id,
+        do: {"your watch", "The agent that set it"},
+        else: {"the watch", "The agent it wakes"}
+
+    text =
+      "I cancelled #{whose} \"#{watch.label}\" (#{watch.id}). It runs no more, so nothing " <>
+        "wakes you for it. If you still need it, set it again with watches.create."
+
+    with "" <> _ = to <- reader(watch),
+         {:ok, _sent} <- Messages.send(ctx, to, text, "messages.send") do
+      " #{who} was told."
+    else
+      nil -> " Nobody was there to tell."
+      {:error, why} -> " #{who} was not told: #{why}"
+    end
+  end
+
+  defp reader(%Watch{target_type: :agent, target_id: id}),
+    do: with(%{slug: slug} <- Agents.get(id), do: slug)
+
+  defp reader(%Watch{target_id: id}), do: id
+
+  defp listed(ctx),
+    do: Watches.list(work_only: Context.work?(ctx), mine: mine(ctx), include_paused: true)
 
   defp mine(ctx) do
     case Watches.target(ctx.session) do

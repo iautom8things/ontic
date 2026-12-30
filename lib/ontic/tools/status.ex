@@ -30,6 +30,8 @@ defmodule Ontic.Tools.Status do
 
   With `instance`, waiting, workers, sessions and usage answer from another of the owner's
   machines (`Ontic.Tools.Status.Elsewhere`), which reads them through `for_link/4`.
+
+  `status.machine` reads this machine and not the database (`Ontic.Tools.Status.Machine`).
   """
   @behaviour Ontic.Tools
 
@@ -37,7 +39,8 @@ defmodule Ontic.Tools.Status do
   import Ontic.Repo.Dialect, only: [json_each: 1, json_items: 1, uuid?: 1]
   import Ontic.Tools.Schema
 
-  alias Ontic.{Agents, Domains, Holds, Instances, Projects, Repo, ThreadGroups, Threads}
+  alias Ontic.{Agents, Domains, Holds, Instances, Messages, Operator, Projects, Repo}
+  alias Ontic.{ThreadGroups, Threads}
   alias Ontic.Agents.{Agent, Presence, Version}
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Holds.Hold
@@ -48,7 +51,7 @@ defmodule Ontic.Tools.Status do
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
   alias Ontic.Tools.{Context, Render, Visible}
-  alias Ontic.Tools.Status.{Elsewhere, GoOn, Limits}
+  alias Ontic.Tools.Status.{Elsewhere, GoOn, Limits, Machine}
   alias Ontic.Workers.Worker
 
   @list_cap 50
@@ -133,7 +136,12 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.instances",
-        "This Ontic machine and every reachable Fleet peer instance allowed for your session's domain: name, self, online status, allowed domains, and last seen time. Use this instead of reading host peer config files directly.",
+        "This Ontic machine and every reachable Fleet peer instance allowed for your session's domain: name, self, online status, allowed domains, and last seen time. operator is the to of its Ontic Operator, the agent that sees and does all on that machine, for messages.send. It is missing where your message would not arrive. Use this instead of reading host peer config files directly.",
+        %{}
+      ),
+      tool(
+        "status.machine",
+        "This machine: the build that runs, the update that waits and why (approval: for the owner's yes, quiet: until no agent works), each health field with what is wrong, and mcpd with its mounts and the logins each one serves (null: all). A work session hears of no personal mount. Another machine's Operator reads its own.",
         %{}
       )
     ]
@@ -288,6 +296,8 @@ defmodule Ontic.Tools.Status do
     end
   end
 
+  def call("status.machine", _args, ctx), do: {:ok, Machine.read(Context.work?(ctx))}
+
   def call("status.instances", _args, ctx) do
     work? = Context.work?(ctx)
     local_name = Instances.name()
@@ -304,14 +314,25 @@ defmodule Ontic.Tools.Status do
       allowed_domains: local_domains
     }
 
+    self_entry = put_operator(self_entry, Operator.handle())
+
     peers =
       Instances.peer_statuses()
       |> Enum.filter(&peer_visible?(&1, work?))
       |> Enum.sort_by(& &1.name)
-      |> Enum.map(&instance_row(&1, work?))
+      |> Enum.map(fn peer ->
+        peer |> instance_row(work?) |> put_operator(operator_there(peer, ctx))
+      end)
 
     {:ok, %{self: local_name, instances: [self_entry | peers]}}
   end
+
+  defp operator_there(peer, ctx) do
+    if Messages.may_leave?(ctx.session, peer.allowed_domains), do: Operator.handle(peer.name)
+  end
+
+  defp put_operator(row, nil), do: row
+  defp put_operator(row, handle), do: Map.put(row, :operator, handle)
 
   # Nothing while this machine leads it, or no machine was made its lead.
   defp led_by(project) do
