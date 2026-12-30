@@ -306,17 +306,19 @@ defmodule Ontic.Workers.Server do
     summary = Map.get(info, :summary, "") || ""
     needs_output? = not Regex.match?(~r{https://github\.com/[\w.-]+/[\w.-]+/pull/\d+}, summary)
 
-    if missing? or needs_output? do
+    # The summary a call starts with is cut, so the whole command is read here too.
+    if missing? or needs_output? or Track.cut?(session_calls[call_id]) do
       case Runtime.Session.call_detail(id, call_id) do
         %{name: name} = detail ->
+          cmd = extract_command(detail[:input])
+
           session_calls =
             if missing? and is_binary(name) do
-              cmd = extract_command(detail[:input])
               started = {:tool_started, %{call_id: call_id, name: name, summary: cmd}}
               {seeded, _moves} = Track.step(session_calls, started, worker)
               seeded
             else
-              session_calls
+              Track.whole(session_calls, call_id, cmd)
             end
 
           event =

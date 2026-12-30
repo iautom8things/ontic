@@ -4,7 +4,8 @@ defmodule Ontic.Jobs.PrWatchPoll do
   on the `pr_watcher` queue. One job waits per account (unique on it), and
   each run first puts the next one on the queue 60 seconds out while any
   watch of that account stays active, so the chain needs no cron and stops
-  by itself when the last watch ends. `Ontic.PrWatcher.watch/5` and
+  by itself when the last watch ends. The job then waiting takes the last look for a worker
+  that was stopped (`Ontic.PrWatcher.Poller.last_looks/2`). `Ontic.PrWatcher.watch/5` and
   `Ontic.PrWatcher.resume/1` start a chain.
 
   Until Recovery has reconciled watches since this VM started
@@ -59,11 +60,14 @@ defmodule Ontic.Jobs.PrWatchPoll do
   end
 
   defp run_checked(account, now) do
-    case Poller.active(account) do
-      [] ->
+    case {Poller.active(account), Poller.last_looks(account, now)} do
+      {[], []} ->
         {:ok, %{checked: 0, woke: 0}}
 
-      watches ->
+      {[], _last_looks} ->
+        {:ok, Poller.run(account, now)}
+
+      {watches, _last_looks} ->
         next = DateTime.add(now, @every, :second)
 
         actual_next =

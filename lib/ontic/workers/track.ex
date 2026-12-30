@@ -13,7 +13,7 @@ defmodule Ontic.Workers.Track do
       `make gates` or `mix test`.
     * PR open when a `gh pr create` call completes; the PR number and its
       repo come from the URL in its result, and `Ontic.Workers.apply_moves/3` registers a PR watch
-      on them (ontic.workers.pr_watch).
+      on them (ontic.workers.pr_watch). One in another repo gets its watch and moves nothing here.
     * Merged when a `gh pr merge` call without `--auto` completes on the worker's
       own PR. The move names the PR the command named, and
       `Ontic.Workers.apply_moves/3` drops it when that is another one. The PR
@@ -83,6 +83,27 @@ defmodule Ontic.Workers.Track do
   @spec shell?(term()) :: boolean()
   def shell?(name), do: name in @shells
 
+  @doc """
+  `calls` with the whole `command` of call `id` when the harness cut the one it began with,
+  so a `gh pr create` late in it counts too.
+  """
+  @spec whole(calls(), String.t(), String.t() | nil) :: calls()
+  def whole(calls, id, command) when is_binary(command) and command != "" do
+    case calls do
+      %{^id => cut} ->
+        if cut?(cut), do: Map.put(calls, id, strip_heredocs(command)), else: calls
+
+      _none ->
+        calls
+    end
+  end
+
+  def whole(calls, _id, _command), do: calls
+
+  @doc "Whether the harness cut `command`. A heredoc cut before its end leaves its operator last."
+  @spec cut?(String.t()) :: boolean()
+  def cut?(command), do: String.ends_with?(command, ["…", "<<"])
+
   @doc "A shell call's command, or nil for any other tool."
   @spec command(map()) :: String.t() | nil
   def command(%{name: name} = tool) do
@@ -92,8 +113,8 @@ defmodule Ontic.Workers.Track do
   def command(_tool), do: nil
 
   defp completed(command, result, worker) do
-    command
-    |> segments()
+    [command | scripts(command)]
+    |> Enum.flat_map(&steps/1)
     |> Enum.flat_map(&moves(&1, result, worker))
     |> Enum.uniq()
   end
