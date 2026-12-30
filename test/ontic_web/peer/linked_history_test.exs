@@ -1,3 +1,5 @@
+Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
+
 defmodule OnticWeb.Peer.LinkedHistoryTest do
   # How far back another machine reads a thread, over the requests its page makes. They are the
   # same since the first Ontic that read a linked thread, so an older one reads as far.
@@ -7,10 +9,13 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
   @moduletag spec: "ontic.web.threads.req.linked_history"
 
   import Ontic.ClaudeTranscript
+  import Ontic.WorkersHelpers, only: [insert_worker!: 1]
 
   alias Ontic.{Agents, FleetStub, Projects, Repo, Threads, ToolsHelpers}
+  alias Ontic.Context.Checkpoint
   alias Ontic.Holds.Hold
   alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Swarms.{Member, Swarm}
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
   @key "over-there"
@@ -405,6 +410,127 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
       assert raw(c, "/lineage").resp_body =~ "Quillfeather helper 1"
       link!(["work"])
     end
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_lines"
+  test "a page says which worker failed, what a swarm is on, who answered and where it began",
+       c do
+    # The conversation before told how much it hands on.
+    before = session!(c, 0, ["Before"])
+
+    {:ok, _} =
+      Checkpoint.record(%{session_id: before.id, carried_stats: %{"facts" => 3}},
+        trigger: :rotate
+      )
+
+    swarm = Repo.insert!(%Swarm{goal: "prices in francs", domain: :work})
+    own = Repo.insert!(%Swarm{goal: "seeds for spring", domain: :personal})
+
+    for {handle, role} <- [{"lead", :coordinator}, {"rates", :author}, {"docs", :author}] do
+      Repo.insert!(%Member{
+        swarm_id: swarm.id,
+        handle: handle,
+        role: role,
+        target_type: :worker,
+        target_id: "ref-" <> handle
+      })
+    end
+
+    # The third one had a session, which hit its quota.
+    spent =
+      ToolsHelpers.session!(c.agent, %{
+        kind: :worker,
+        ticket_ref: "crane-3",
+        project_id: c.work.id,
+        status: :ended,
+        end_reason: :quota
+      })
+
+    for {ref, title, project, status} <- [
+          {"crane-1", "Read the slots", c.work, :failed},
+          {"crane-2", "Write the slots", c.work, :queued},
+          {"crane-3", "Count the slots", c.work, :started},
+          {"bed-1", "Water the beds", c.home, :failed}
+        ] do
+      insert_worker!(%{
+        ticket_ref: ref,
+        ticket_id: ref,
+        title: title,
+        project_id: project.id,
+        board: "/srv/board",
+        repo: "/srv/repo",
+        queued_at: @start,
+        status: status,
+        session_id: if(ref == "crane-3", do: spent.id),
+        error: if(status == :failed, do: "The folder is gone.\nInspect the host.")
+      })
+    end
+
+    helper = Ecto.UUID.generate()
+    at = &DateTime.to_iso8601(DateTime.add(@start, 60 + &1, :minute))
+
+    answer = """
+    [Ontic: Claude Opus, session #{helper}, sent this with helpers.answer. Not from Owner.]
+
+    Claude Opus answered:
+
+    The slots hold.
+
+    Its thread: http://ontic.test/sessions/#{helper}
+    """
+
+    calls = [
+      {"w-1", "workers_start", %{ticket_ref: "crane-1"}},
+      {"w-2", "workers_start", %{ticket_ref: "crane-2"}},
+      {"w-3", "workers_start", %{ticket_ref: "bed-1"}},
+      {"w-4", "workers_start", %{ticket_ref: "crane-3"}},
+      {"s-1", "swarm_start", %{swarm: swarm.id, members: []}},
+      {"s-2", "swarm_start", %{swarm: own.id, members: []}}
+    ]
+
+    records =
+      for {{call, tool, output}, n} <- Enum.with_index(calls) do
+        [
+          thinks_and_calls("t-" <> call, "Go.", call, "mcp__ontic__" <> tool, %{}, at.(n + 1)),
+          result(call, Jason.encode!(output), at.(n + 1))
+        ]
+      end
+
+    {harness_id, pointer} =
+      [prompt("Start", at.(0)), records, prompt(answer, at.(9)), said("a-1", "Done.", at.(10))]
+      |> List.flatten()
+      |> write!()
+
+    session!(c, 1, ["Start"], %{handoff_from_id: before.id})
+    |> Ecto.Changeset.change(harness_session_id: harness_id, pointer: pointer)
+    |> Repo.update!()
+
+    lines = fn -> for %{"type" => "system"} = line <- ask(c, "")["entries"], do: line end
+
+    assert [
+             %{"text" => "Fresh session. Carried 3 facts."},
+             %{"text" => "The worker Read the slots did not start. The folder is gone."} = none,
+             %{"text" => "The worker Count the slots stopped early.", "open" => "crane-3"},
+             %{"text" => "Started a swarm of 2 agents on prices in francs"},
+             %{"text" => "Claude Opus answered.", "open" => ^helper}
+           ] = lines.()
+
+    refute is_map_key(none, "open")
+
+    # The link for both domains hears of the worker and the swarm of the other.
+    link!(["work", "personal"])
+    words = Enum.map(lines.(), & &1["text"])
+    assert "The worker Water the beds did not start. The folder is gone." in words
+    assert "Started a swarm of 0 agents on seeds for spring" in words
+
+    # A link that sees an opened project alone hears only who answered.
+    {page, _state, _id} =
+      c.thread.id |> Thread.load() |> Remote.page(only: :personal, opened: true)
+
+    page = Remote.opened_json("page", page)
+
+    assert [%{"text" => "Claude Opus answered."}] =
+             for(%{"type" => "system"} = l <- page["entries"], do: l)
   end
 
   defp waits!(session, kind, words) do

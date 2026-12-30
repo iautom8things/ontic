@@ -139,7 +139,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, Lineage, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
-  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteUsage}
+  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteLines, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.{UpdateComponents, WorkerCards}
 
@@ -671,7 +671,8 @@ defmodule OnticWeb.Peer.OperatorController do
             facts: facts,
             ended: page["ended"],
             place: page["thread"]["place"],
-            usage: read_usage(conn, thread)
+            usage: read_usage(conn, thread),
+            starts: []
           }
 
           # A write that fails says that the reading machine hung up. The plug still owes a conn.
@@ -723,9 +724,12 @@ defmodule OnticWeb.Peer.OperatorController do
 
       {:session, ^id, {:event, stamped}} when is_binary(id) ->
         {state, changed} = RemoteThread.step(s.state, stamped, id)
-        s = %{s | state: state}
+        started = RemoteLines.start(state, stamped, id)
+        {lines, starts} = started |> List.wrap() |> RemoteLines.settle(Scope.one(conn))
+        s = %{s | state: state, starts: starts ++ s.starts}
 
-        with {:ok, conn, s} <- maybe_entries(conn, s, changed),
+        with {:ok, conn} <- maybe_dropped(conn, Entries.dropped(stamped)),
+             {:ok, conn, s} <- maybe_entries(conn, s, changed ++ lines),
              {:ok, conn, s} <- maybe_live(conn, s),
              {:ok, conn, s} <- maybe_plan(conn, s),
              do: follow(conn, s)
@@ -738,7 +742,14 @@ defmodule OnticWeb.Peer.OperatorController do
             _other -> {s.state, []}
           end
 
-        s = %{s | state: state, status: status}
+        # A worker the turn started can have failed since.
+        {lines, starts} =
+          if status in [:idle, :ended],
+            do: RemoteLines.settle(s.starts, Scope.one(conn)),
+            else: {[], s.starts}
+
+        changed = changed ++ lines
+        s = %{s | state: state, status: status, starts: starts}
         if status in [:idle, :ended] and s.visits == :stream, do: visited(s.thread)
 
         with {:ok, conn, s} <- maybe_entries(conn, s, changed),
@@ -768,7 +779,6 @@ defmodule OnticWeb.Peer.OperatorController do
         sender = Inbox.remote_sender(row) || Inbox.command_sender(row.message_id)
 
         case Entries.sent_prompt(row.message_id, row.text, DateTime.utc_now(), sender) do
-          %{sender: %{via: "helpers.answer"}} -> follow(conn, s)
           nil -> follow(conn, s)
           entry -> emit_entries(conn, s, RemoteThread.entry_json(entry))
         end
@@ -1024,6 +1034,13 @@ defmodule OnticWeb.Peer.OperatorController do
       {:ok, conn} -> {:ok, conn, %{s | facts: facts, live: live}}
       {:error, _closed} -> conn
     end
+  end
+
+  # The entries of a reply the program took back.
+  defp maybe_dropped(conn, []), do: {:ok, conn}
+
+  defp maybe_dropped(conn, ids) do
+    with {:error, _closed} <- event(conn, "dropped", %{"ids" => ids}), do: conn
   end
 
   # What the agent does now, and the program's own work beside the turn or after it, change

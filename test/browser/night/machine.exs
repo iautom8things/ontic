@@ -233,7 +233,10 @@ defmodule Ontic.Night.Seed do
   import Ecto.Query
   import Ontic.ClaudeTranscript, only: [prompt: 2, result: 3, said: 3, thinks_and_calls: 6]
   alias Ontic.{Agents, Holds, Projects, Repo, Runtime, Threads}
+  alias Ontic.Context.Checkpoint
   alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Swarms.{Member, Swarm}
+  alias Ontic.Workers.Worker
 
   def project!(name, slug) do
     {:ok, project} =
@@ -342,23 +345,87 @@ defmodule Ontic.Night.Seed do
   end
 
   # A worker that ended `days` ago.
-  def old_worker!(title, ref, days) do
+  def old_worker!(title, ref, days, attrs \\ %{}) do
     at = DateTime.add(DateTime.utc_now(), -days, :day)
 
     {:ok, _} =
       Ontic.Ledger.transact(:owner, "Add a worker for the night checks", fn _change ->
         {:ok,
-         Repo.insert!(%Ontic.Workers.Worker{
-           ticket_ref: ref,
-           title: title,
-           board: "payments",
-           repo: "acme/payments-api",
-           status: :started,
-           stage: :merged,
-           started_at: at,
-           merged_at: at
-         })}
+         Repo.insert!(
+           struct!(
+             %Worker{
+               ticket_ref: ref,
+               title: title,
+               board: "payments",
+               repo: "acme/payments-api",
+               status: :started,
+               stage: :merged,
+               started_at: at,
+               merged_at: at
+             },
+             attrs
+           )
+         )}
       end)
+  end
+
+  # A thread that a fresh session went on with: a helper answered it, it started two workers
+  # that failed, and it began a swarm.
+  def lines!(project, title, root) do
+    thread = past!(project, title, 1, [{"Compare the price lists.", "Two lists differ."}], root)
+    [before] = Repo.all(from s in Session, where: s.thread_id == ^thread.id)
+    stats = %{"facts" => 3, "watches" => 1}
+    {:ok, _} = Checkpoint.record(%{session_id: before.id, carried_stats: stats}, trigger: :rotate)
+
+    spent =
+      Ontic.ToolsHelpers.session!(Agents.get("worker"), %{
+        kind: :worker,
+        ticket_ref: "lists-2",
+        project_id: project.id,
+        status: :ended,
+        end_reason: :quota
+      })
+
+    own = %{project_id: project.id, domain: :work, stage: nil, merged_at: nil}
+    failed = %{ticket_id: "lists-1", status: :failed, error: "The folder is gone."}
+    old_worker!("Read the paper lists", "lists-1", 0, Map.merge(own, failed))
+    ended = %{ticket_id: "lists-2", session_id: spent.id}
+    old_worker!("Count the paper lists", "lists-2", 0, Map.merge(own, ended))
+    swarm = Repo.insert!(%Swarm{goal: "one price list for all shops", domain: :work})
+
+    for {handle, role} <- [{"lead", :coordinator}, {"rates", :author}, {"shops", :author}] do
+      Repo.insert!(%Member{
+        swarm_id: swarm.id,
+        handle: handle,
+        role: role,
+        target_type: :worker,
+        target_id: "lists-" <> handle
+      })
+    end
+
+    helper = before.id
+
+    answer =
+      "[Ontic: Claude Opus, session #{helper}, sent this with helpers.answer. Not from Owner.]\n\n" <>
+        "Claude Opus answered:\n\nThe lists hold.\n\nIts thread: http://buildbox/sessions/#{helper}"
+
+    calls = [
+      {"mcp__ontic__workers_start", %{}, ~s({"ticket_ref":"lists-1"})},
+      {"mcp__ontic__workers_start", %{}, ~s({"ticket_ref":"lists-2"})},
+      {"mcp__ontic__swarm_start", %{}, Jason.encode!(%{swarm: swarm.id, members: []})}
+    ]
+
+    talk = [
+      {"Ask for a second look.", "I asked a helper."},
+      {answer, "Now I share the work out."}
+    ]
+
+    past!(project, title, 0, talk, root, into: thread, calls: calls)
+
+    Repo.update_all(
+      from(s in Session, where: s.thread_id == ^thread.id and s.id != ^before.id),
+      set: [handoff_from_id: before.id]
+    )
   end
 
   # A decision of the project that says `value`.
@@ -697,6 +764,7 @@ else
 
   cites = {"When does the import run?", "The import follows [[#{fact.ref}]] on this machine."}
   Seed.past!(payments, "Payments lead", 1, talk.(4) ++ [cites], root)
+  Seed.lines!(payments, "Compare the price lists", root)
 
   Seed.past!(payments, "Disk space of the copies", 1, talk.(2), root,
     calls: [
