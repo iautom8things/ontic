@@ -1955,8 +1955,11 @@ defmodule Ontic.Fleet.Remote do
           keyword()
         ) :: {:ok, Ontic.Search.Transcripts.found()} | {:error, term()}
   def search_messages(peer, text, focus, opts \\ []) do
+    # A link for one domain is asked for that one, under every focus.
+    asked = if match?([_only], peer.allowed_domains), do: hd(peer.allowed_domains), else: focus
+
     params =
-      [q: text, domains: Peer.snapshot_domains(focus)] ++ Keyword.take(opts, [:from, :reader])
+      [q: text, domains: Peer.snapshot_domains(asked)] ++ Keyword.take(opts, [:from, :reader])
 
     query = params |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> URI.encode_query()
 

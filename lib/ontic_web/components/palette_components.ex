@@ -289,9 +289,15 @@ defmodule OnticWeb.PaletteComponents do
     end
   end
 
-  # A space is this machine's own, so it shows no other machine's rows.
+  # A space is this machine's own, so it shows no other machine's rows. A machine whose link
+  # does not serve the focus never gets the words.
   defp linked({:space, _slug}), do: []
-  defp linked(_focus), do: Enum.filter(Store.list(), & &1.enabled)
+
+  defp linked(focus) do
+    for %{enabled: true, allowed_domains: [_ | _] = served} = peer <- Store.list(),
+        focus == :all or focus in served,
+        do: peer
+  end
 
   # One task's groups as `{[{key, rows}], ticket errors}`, or :error.
   defp run(:transcripts, _search, query, focus, {tell, _reader}) do
@@ -567,10 +573,9 @@ defmodule OnticWeb.PaletteComponents do
     {Enum.join([text | unread(left, failed, "")], " "), left + failed == 0}
   end
 
+  # A machine that answered in full goes without saying.
   defp searched_linked(answers) do
-    done = for {name, {:ok, _found}} <- answers, do: name
-
-    rest =
+    lines =
       Enum.flat_map(answers, fn
         {name, {:ok, %{left: left, failed: failed}}} ->
           unread(left, failed, " on #{name}")
@@ -581,13 +586,15 @@ defmodule OnticWeb.PaletteComponents do
         {name, {:error, :offline}} ->
           ["#{name} is out of reach, so its messages were not searched."]
 
+        {name, {:error, :timeout}} ->
+          ["#{name} did not answer in time, so its messages were not searched."]
+
         {name, {:error, _reason}} ->
           ["Messages on #{name} could not be searched."]
       end)
 
-    also = if done != [], do: ["Also on #{Enum.join(done, ", ")}."], else: []
     all? = Enum.all?(answers, &(not match?({_, {:ok, %{left: l, failed: f}}} when l + f > 0, &1)))
-    {Enum.join(also ++ rest, " "), all?}
+    {Enum.join(lines, " "), all?}
   end
 
   defp unread(left, failed, where) do
@@ -1176,7 +1183,7 @@ defmodule OnticWeb.PaletteComponents do
     said? = :transcripts in assigns.pending or is_map_key(results, :transcripts)
 
     lines =
-      Enum.map(notes, &elem(&1, 0)) ++
+      for({text, _all?} <- notes, text != "", do: text) ++
         if(narrow? and said? and elsewhere?(assigns.scope),
           do: ["Messages #{elsewhere(assigns.scope)} were not searched."],
           else: []
