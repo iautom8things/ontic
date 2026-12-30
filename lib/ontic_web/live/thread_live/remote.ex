@@ -142,6 +142,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias OnticWeb.ThreadLive.ContextMenu
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
 
+  # Out of reach for now, so a message waits here for the machine.
+  @away [:offline, :timeout, :updating]
+
   # How much of what an agent showed a page asks for at once.
   @shown_reads 2
 
@@ -3854,7 +3857,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # The machine is out of reach or restarting, so the message waits for it.
   def handle_async({:remote, :send, {_key, mid}}, {:ok, {_asked, text, {:error, reason}}}, socket)
-      when reason in [:offline, :timeout, :updating],
+      when reason in @away,
       do: {:noreply, keep(socket, mid, text, [])}
 
   def handle_async({:remote, :send, {_key, mid}}, result, socket) do
@@ -4159,7 +4162,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp left(:send, thread, mid, {:ok, {asked, text, {:error, reason}}}, socket)
-       when reason in [:offline, :timeout, :updating] do
+       when reason in @away do
     Kept.keep({asked.instance, asked.slug}, mid, text, [])
     push_event(socket, "draft:sent", %{thread: thread, message_id: mid})
   end
@@ -4236,6 +4239,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> add(Kept.keep({instance, slug}, mid, text, refs))
     |> push_event("composer:sent", %{message_id: mid})
   end
+
+  @doc "Whether the answer to a send says that its machine did not take it and it waits nowhere."
+  @spec refused?(term()) :: boolean()
+  def refused?({:ok, {_asked, _text, {:ok, _answer}}}), do: false
+  def refused?({:ok, {_asked, _text, {:error, reason}}}), do: reason not in @away
+  def refused?({:exit, _reason}), do: true
 
   defp refused({:ok, {:error, reason}}, instance), do: refused_text(reason, instance)
   defp refused(_exit, instance), do: refused_text(:timeout, instance)

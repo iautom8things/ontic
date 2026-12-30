@@ -169,12 +169,20 @@ defmodule OnticWeb.ThreadLive.Kept do
 
   defp files(_instance, _slug, []), do: {:ok, %{}}
 
-  # A machine on an older Ontic takes one picture and no files.
+  # A machine on an older Ontic takes one picture with the message and no files. A message
+  # with more than that waits until all of it can go.
   defp files(instance, slug, refs) do
     case Remote.put_files(instance, slug, refs) do
-      {:ok, files} -> {:ok, %{"attachments" => files}}
-      {:error, :updating} -> {:ok, picture(refs)}
-      error -> error
+      {:ok, files} ->
+        {:ok, %{"attachments" => files}}
+
+      {:error, :updating} ->
+        if match?([%{mime: "image/" <> _}], refs),
+          do: {:ok, picture(refs)},
+          else: {:error, {:refused, "#{instance} needs an update to take what is attached."}}
+
+      error ->
+        error
     end
   end
 
