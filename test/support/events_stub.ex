@@ -58,6 +58,9 @@ defmodule Ontic.EventsStub do
   def resources(_account), do: {:ok, ~w(release-ops deploy-log)}
 
   @impl true
+  def direct?(filter), do: Ontic.Events.Filter.all_direct?(filter)
+
+  @impl true
   def fields, do: ~w(kinds resources subjects actors text_any)
 
   @impl true

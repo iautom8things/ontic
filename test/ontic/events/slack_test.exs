@@ -296,6 +296,100 @@ defmodule Ontic.Events.SlackTest do
     assert heard(mine) == [{"message.created", 90}]
   end
 
+  @direct %{"resources" => ["@direct"]}
+
+  # Seconds from now, since the first read of all direct messages notes the time.
+  defp from_now(seconds), do: DateTime.add(DateTime.utc_now(:second), seconds)
+
+  @tag spec: "ontic.events.slack_direct"
+  test "all direct messages need the owner and their switch, and stand alone", ctx do
+    assert {:error, "Include DMs is off for Slack." <> _} =
+             Events.subscribe(ctx.target, :owner, wish(@direct))
+
+    :ok = Events.include_direct(ctx.source.id, true)
+    assert {:error, "An agent cannot" <> _} = Events.subscribe(ctx.session, wish(@direct))
+    both = wish(%{"resources" => ["@direct", "release-ops"]})
+
+    assert {:error, "All direct messages are a watch" <> _} =
+             Events.subscribe(ctx.target, :owner, both)
+
+    assert {:ok, %{filter: @direct}} = Events.subscribe(ctx.target, :owner, wish(@direct))
+    assert Events.choices(Repo.reload!(ctx.source)).direct?
+  end
+
+  @tag spec: "ontic.events.slack_direct"
+  test "of 200 conversations a quiet one is heard within 20 reads, a lively one in the next",
+       ctx do
+    ids = for n <- 1..199, do: "D0" <> String.pad_leading(to_string(n), 6, "0")
+    old = Map.new(ids, &{&1, [message(from_now(-90_000))]})
+    slack = &put!(messages: &1, direct: ids)
+    slack.(old)
+    :ok = Events.include_direct(ctx.source.id, true)
+    {:ok, all} = Events.subscribe(ctx.target, :owner, wish(@direct))
+    :ok = Events.read(all.source_id)
+    assert Repo.reload!(all).status == :active
+    asked("conversations_history")
+    asked("conversations_list")
+
+    # One in each conversation that no read has reached yet, the group too.
+    slack.(
+      old
+      |> Map.new(fn {id, was} -> {id, [message(from_now(2)) | was]} end)
+      |> Map.put("G0GROUP", [message(from_now(2))])
+    )
+
+    counts =
+      for _minute <- 1..20 do
+        :ok = Events.read(all.source_id)
+        length(asked("conversations_history"))
+      end
+
+    assert Enum.max(counts) <= 20
+    assert length(asked("conversations_list")) <= 1
+    assert length(heard(all)) == 200
+    assert Repo.get_by!(Record, resource: "mpdm-robin--sam-1").subject
+
+    # One that spoke last is asked in each read from then on.
+    slack.(%{"D0000007" => [message(from_now(60))]})
+    for _minute <- 1..20, do: Events.read(all.source_id)
+    assert length(heard(all)) == 201
+
+    for n <- 1..3 do
+      slack.(%{"D0000007" => [message(from_now(60 + n * 10))]})
+      :ok = Events.read(all.source_id)
+      assert length(heard(all)) == 201 + n
+    end
+  end
+
+  @tag spec: "ontic.events.slack_direct"
+  test "turned off nothing more comes and what waits goes, and on again it starts silent", ctx do
+    slack = &put!(messages: %{"D0SAMROBIN" => &1}, direct: ["D0SAMROBIN"])
+    slack.([])
+    :ok = Events.include_direct(ctx.source.id, true)
+    {:ok, all} = Events.subscribe(ctx.target, :owner, wish(@direct))
+    :ok = Events.read(all.source_id)
+    slack.([message(from_now(2))])
+    :ok = Events.read(all.source_id)
+    assert [_one] = heard(all)
+    assert [%{status: :waiting}] = Repo.all(Ontic.Events.Delivery)
+
+    :ok = Events.include_direct(ctx.source.id, false)
+    assert [%{status: :dropped}] = Repo.all(Ontic.Events.Delivery)
+    asked("conversations_history")
+    slack.([message(from_now(1)), message(from_now(2))])
+    :ok = Events.read(all.source_id)
+    assert asked("conversations_history") == []
+    assert Repo.reload!(all).status == :starting
+
+    :ok = Events.include_direct(ctx.source.id, true)
+    :ok = Events.read(all.source_id)
+    assert Repo.reload!(all).status == :active
+    assert [_one] = heard(all)
+    slack.([message(from_now(120)), message(from_now(1)), message(from_now(2))])
+    :ok = Events.read(all.source_id)
+    assert [_one, _new] = heard(all)
+  end
+
   @tag spec: "ontic.events.slack"
   test "a channel that is gone is named, and the others are read on", ctx do
     subscription = active!(ctx.session, %{"resources" => ["billing", "release-ops"]})

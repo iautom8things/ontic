@@ -24,7 +24,7 @@ defmodule Ontic.SlackStub do
 
   @doc """
   Puts it in place of mcpd. `messages` holds a list for each channel id, `gone` the ids Slack
-  refuses, and `limit` how many reads it answers before it asks for a pause.
+  refuses, `direct` the ids of conversations with a person, and `limit` how many reads it answers before it asks for a pause.
   """
   def put!(state) do
     Ontic.TestEnv.put(Ontic.Mcpd.Client, impl: __MODULE__)
@@ -78,8 +78,11 @@ defmodule Ontic.SlackStub do
   end
 
   defp answer("conversations_list", %{"types" => types} = params, state) do
-    channels = Enum.filter(@channels, &("mpim" in types or &1["is_mpim"] != true))
-    page(channels, params, state)
+    direct = for id <- state[:direct] || [], do: %{"id" => id, "is_im" => true}
+
+    (@channels ++ direct)
+    |> Enum.filter(&(type(&1) in types))
+    |> page(params, state)
   end
 
   defp answer("user_info", %{"user" => user}, state) do
@@ -112,6 +115,10 @@ defmodule Ontic.SlackStub do
     with {:ok, page} <- replies |> Enum.sort_by(& &1["ts"]) |> page(params, state),
          do: {:ok, Map.update!(page, "items", &(first ++ &1))}
   end
+
+  defp type(%{"is_im" => true}), do: "im"
+  defp type(%{"is_mpim" => true}), do: "mpim"
+  defp type(_channel), do: "public_channel"
 
   defp messages(state, %{"channel" => id}), do: state[:messages][id] || []
 

@@ -86,12 +86,13 @@ defmodule Ontic.Events.Linked do
 
   @doc """
   Asks the machine of `login`, one of `logins/2` or a source, whether it takes the kinds and
-  resources of `filter`.
+  resources of `filter`, for the owner or a session.
   """
-  @spec check(map(), domain(), Filter.t()) :: {:ok, Filter.t()} | {:error, String.t()}
-  def check(login, domain, filter) do
+  @spec check(map(), domain(), Filter.t(), String.t() | :owner) ::
+          {:ok, Filter.t()} | {:error, String.t()}
+  def check(login, domain, filter, by) do
     {spoken, own} = Map.split(filter, @spoken)
-    params = login |> named() |> Map.put("filter", spoken)
+    params = login |> named() |> Map.merge(%{"filter" => spoken, "owner" => by == :owner})
 
     with {:ok, peer} <- peer(login.machine, domain),
          {:ok, %{"filter" => %{} = taken}} <-
@@ -147,6 +148,7 @@ defmodule Ontic.Events.Linked do
     %{
       "id" => subscription.wish_id,
       "filter" => Map.take(subscription.filter, @spoken),
+      "owner" => subscription.created_by_session_id == nil,
       "text" => outside_text? or Map.has_key?(subscription.filter, "text_any")
     }
   end
@@ -165,6 +167,7 @@ defmodule Ontic.Events.Linked do
             at: %{at | microsecond: {elem(at.microsecond, 0), 6}},
             wishes: wishes,
             outside?: row["outside"] != false,
+            direct?: row["direct"] == true,
             text: row["text"]
           },
           Map.new(names)
@@ -280,7 +283,8 @@ defmodule Ontic.Events.Linked do
   @spec tell_check(domain(), map()) :: {:ok, map()} | {:error, String.t()}
   def tell_check(domain, params) do
     with {:ok, source} <- source(domain, params),
-         {:ok, filter} <- Events.check_wish(source, params["filter"], @spoken),
+         {:ok, filter} <-
+           Events.check_wish(source, params["filter"], @spoken, params["owner"] == true),
          do: {:ok, %{"filter" => filter}}
   end
 
@@ -325,7 +329,12 @@ defmodule Ontic.Events.Linked do
     wishes =
       for %{"id" => id, "filter" => %{} = filter} = wish <- list,
           {:ok, id} <- [Ecto.UUID.cast(id)],
-          do: %{wish: id, filter: filter, text: wish["text"] == true}
+          do: %{
+            wish: id,
+            filter: filter,
+            text: wish["text"] == true,
+            owner?: wish["owner"] == true
+          }
 
     if length(wishes) == length(list),
       do: {:ok, Enum.uniq_by(wishes, & &1.wish)},
@@ -341,7 +350,7 @@ defmodule Ontic.Events.Linked do
     wishes
     |> Enum.reject(&(&1.wish in known))
     |> Enum.reduce({[], nil}, fn wish, {new, refused} ->
-      case Events.check_wish(source, wish.filter, @spoken) do
+      case Events.check_wish(source, wish.filter, @spoken, wish.owner?) do
         {:ok, filter} -> {[%{wish | filter: filter} | new], refused}
         {:error, why} -> {new, why}
       end
@@ -362,7 +371,7 @@ defmodule Ontic.Events.Linked do
       )
     end
 
-    for wish <- new do
+    for wish <- new, wish = Map.delete(wish, :owner?) do
       Repo.insert!(
         struct!(Wish, Map.merge(wish, %{source_id: source.id, machine: name, asked_at: now})),
         on_conflict: :nothing
@@ -450,6 +459,7 @@ defmodule Ontic.Events.Linked do
           |> Map.merge(%{
             "key" => event.key,
             "at" => DateTime.to_iso8601(event.at),
+            "direct" => event[:direct?] == true,
             "wishes" => Enum.map(wishes, & &1.wish)
           })
       }
@@ -482,6 +492,17 @@ defmodule Ontic.Events.Linked do
       )
 
     count > 0
+  end
+
+  @doc "Forgets the wishes for source `id` whose filter `gone?` names, and what waits for them alone."
+  @spec forget(String.t(), (Filter.t() -> boolean())) :: :ok
+  def forget(id, gone?) do
+    ids = for wish <- wished(id), gone?.(wish.filter), do: wish.wish
+    waiting = Repo.all(from o in Outgoing, where: o.source_id == ^id)
+    dead = for o <- waiting, o.event["wishes"] -- ids == [], do: o.id
+    Repo.delete_all(from w in Wish, where: w.source_id == ^id and w.wish in ^ids)
+    Repo.delete_all(from o in Outgoing, where: o.id in ^dead)
+    :ok
   end
 
   @doc "Source `id` is not read any more, so no machine hears of it."

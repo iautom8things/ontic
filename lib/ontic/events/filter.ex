@@ -2,7 +2,8 @@ defmodule Ontic.Events.Filter do
   @moduledoc """
   What a subscription wants (ontic.events.filter): a map of field to a list of values. An event
   matches when every field that is set holds one of its values. `text_any` looks for its words
-  anywhere in the text, in any letter case. There are no patterns.
+  anywhere in the text, in any letter case. There are no patterns. The resource `@direct` stands
+  for all direct messages, whatever their conversation.
   """
 
   alias Ontic.Events.Provider
@@ -11,10 +12,19 @@ defmodule Ontic.Events.Filter do
 
   @exact %{"kinds" => :kind, "resources" => :resource, "subjects" => :subject, "actors" => :actor}
   @fields Map.keys(@exact) ++ ["text_any"]
+  @direct "@direct"
 
   @doc "Every field a filter can have."
   @spec fields() :: [String.t()]
   def fields, do: @fields
+
+  @doc "The resource that stands for all direct messages."
+  @spec direct() :: String.t()
+  def direct, do: @direct
+
+  @doc "Whether `filter` asks for all direct messages."
+  @spec all_direct?(t()) :: boolean()
+  def all_direct?(filter), do: @direct in (filter["resources"] || [])
 
   @doc "The filter of `given`, or why a provider that answers `known` cannot take it."
   @spec new(term(), [String.t()]) :: {:ok, t()} | {:error, String.t()}
@@ -50,6 +60,9 @@ defmodule Ontic.Events.Filter do
     text = fold(event[:text] || "")
     Enum.any?(words, &String.contains?(text, fold(&1)))
   end
+
+  defp holds?({"resources", values}, event),
+    do: event[:resource] in values or (event[:direct?] == true and @direct in values)
 
   defp holds?({field, values}, event), do: event[Map.fetch!(@exact, field)] in values
 
