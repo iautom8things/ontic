@@ -11,7 +11,7 @@ defmodule Ontic.Ontology.Sync.Intake do
 
   alias Ontic.{Instances, Ledger, Ontology, Pending, Repo}
   alias Ontic.Ontology.{Conflict, Derivation, Fact, FactSource, Kind, LinkKind, Node, Source}
-  alias Ontic.Ontology.Sync.{Merge, Receipt, Refused, Rows, Vocabulary, Waiting}
+  alias Ontic.Ontology.Sync.{Landed, Merge, Receipt, Refused, Rows, Things, Vocabulary, Waiting}
   alias Ontic.Projects.Project
   alias Ontic.Repo.Dialect
 
@@ -22,6 +22,7 @@ defmodule Ontic.Ontology.Sync.Intake do
 
   # What makes a statement: one stands only once.
   @slot [:subject_id, :predicate, :object_key]
+  @ends [{"subject", :subject_id}, {"object", :object_node_id}]
 
   # `refused` holds `{id, reason, mark here}` of each fact until the end.
   @nothing %{new: 0, changed: 0, same: 0, refused: []}
@@ -171,6 +172,7 @@ defmodule Ontic.Ontology.Sync.Intake do
   defp same?(state, here), do: Merge.mark(Merge.join(here, state)) == Merge.mark(here)
 
   defp write(project, machine, rows) do
+    rows = first_names(rows, project)
     found = found(rows, project)
 
     Ledger.transact(@actor, "Took in facts of #{project.name} from #{machine}", fn change ->
@@ -180,6 +182,13 @@ defmodule Ontic.Ontology.Sync.Intake do
         silent(fn -> resolve(rows, project, found) end) |> plan(project) |> put!(project, change)
 
       with {:ok, ids, wrote} <- result do
+        for %{was: _} = row <- rows,
+            node <- [row.subject, row.object],
+            is_map(node) do
+          {kind, key} = key(node)
+          if kind != "decision", do: Things.note!(project, kind, key)
+        end
+
         Repo.insert!(%Receipt{
           project_id: project.id,
           machine: machine,
@@ -209,6 +218,39 @@ defmodule Ontic.Ontology.Sync.Intake do
 
   ## Nodes
 
+  # A fact goes to the thing it was written about, when a merge here names that one: it stands by
+  # itself, or it is a part of another one, or it comes to be and the merge follows. And another
+  # name that only a merge gave leads to nothing here, since the two can still be two.
+  defp first_names(rows, project) do
+    nodes = for row <- rows, %{} = node <- [row.subject, row.object], do: node
+    was = for %{was: was} <- rows, {_side, node} <- was, do: key(node)
+    free = for node <- nodes, name <- node.free, do: {node.kind, Node.normalize(name)}
+    {kinds, names} = (was ++ free) |> Enum.uniq() |> Enum.unzip()
+    known = if names == [], do: %{}, else: Things.known(kinds, names, project.domain)
+
+    for %{was: was} = row <- rows do
+      first = fn
+        side, node ->
+          cond do
+            is_map_key(was, side) and is_map_key(known, key(was[side])) ->
+              was[side]
+
+            is_map(node) ->
+              %{
+                node
+                | free:
+                    Enum.reject(node.free, &is_map_key(known, {node.kind, Node.normalize(&1)}))
+              }
+
+            true ->
+              node
+          end
+      end
+
+      %{row | subject: first.("subject", row.subject), object: first.("object", row.object)}
+    end
+  end
+
   # Each node of the rows with its id here, or nil for one to make. It reads before the
   # transaction opens, since a name that nobody has here is looked for in every alias.
   defp found(rows, project) do
@@ -217,10 +259,12 @@ defmodule Ontic.Ontology.Sync.Intake do
     merged = merged(nodes, project)
 
     Map.new(nodes, fn node ->
-      key = {node.kind, Node.normalize(node.name)}
+      key = key(node)
       {node, exact[key] || merged[key] || find(node, project)}
     end)
   end
+
+  defp key(node), do: {node.kind, Node.normalize(node.name)}
 
   # A decision belongs to its project, so its name alone does not find it.
   defp exact(nodes, project) do
@@ -259,6 +303,9 @@ defmodule Ontic.Ontology.Sync.Intake do
           else: {node, create!(node, project)}
       end)
 
+    parts = rows |> Enum.flat_map(&[&1.subject, &1.object]) |> Enum.filter(&is_map/1)
+    parts = parts |> Enum.uniq() |> merged(project)
+
     for row <- rows do
       object_id = node_id(row.object, project, ids)
       object = if object_id, do: {:node, %{id: object_id}}, else: {:value, row.value}
@@ -266,9 +313,19 @@ defmodule Ontic.Ontology.Sync.Intake do
       Map.merge(row, %{
         subject_id: node_id(row.subject, project, ids),
         object_node_id: object_id,
-        object_key: Ontology.object_key(object)
+        object_key: Ontology.object_key(object),
+        landed: landed(row, parts, ids)
       })
     end
+  end
+
+  # The names of things that are part of the ones the fact stands about here.
+  defp landed(row, parts, ids) do
+    for {side, %{} = node} <- [{"subject", row.subject}, {"object", row.object}],
+        {kind, name} = key(node),
+        part = parts[{kind, name}],
+        part == ids[node],
+        do: {side, kind, name, node.name}
   end
 
   defp node_id(nil, _project, _ids), do: nil
@@ -316,6 +373,7 @@ defmodule Ontic.Ontology.Sync.Intake do
       end
     end)
     |> Map.new()
+    |> then(&Map.merge(Things.parts(kinds, names, project.domain), &1))
   end
 
   defp survivor(id, left) do
@@ -380,16 +438,21 @@ defmodule Ontic.Ontology.Sync.Intake do
 
     was = Rows.states(Enum.map(rows, & &1.state.id))
     kept = slots(Map.keys(was))
+    astray = astray(rows, kept, project)
 
     rows =
       for %{state: %{id: id}} = row <- rows do
-        # A fact that is here keeps its nodes.
-        if state = was[id],
-          do: row |> Map.merge(kept[id]) |> Map.put(:state, Merge.join(state, row.state)),
-          else: row
+        # A fact that is here keeps its nodes, but for one that came under a wrong name.
+        cond do
+          is_nil(was[id]) -> row
+          id in astray -> Map.put(row, :moved, true)
+          true -> row |> Map.merge(kept[id]) |> Map.put(:landed, [])
+        end
+        |> Map.update!(:state, &if(was[id], do: Merge.join(was[id], &1), else: &1))
       end
 
     {rows, was} = one_stands(rows, was)
+    rows = on_standing(rows)
     {twins, away} = rows |> twins() |> Enum.split_with(&(&1.project_id == project.id))
     taken = MapSet.new(away, &Map.take(&1, @slot))
 
@@ -402,6 +465,80 @@ defmodule Ontic.Ontology.Sync.Intake do
     more = for twin <- twins, do: here(twin, states[twin.id])
 
     {one_each(rows ++ more), Map.merge(was, states), MapSet.new(rows, & &1.state.id), refused}
+  end
+
+  # The facts that stand here about what their thing was merged into, since an earlier release sent
+  # them under that name, and that come now about the thing itself.
+  defp astray(rows, kept, project) do
+    apart =
+      for %{state: %{id: id} = state} = row <- rows,
+          Merge.standing?(state),
+          {side, column} <- @ends,
+          here = kept[id][column],
+          here != nil and here != row[column],
+          %{} = node <- [if(side == "subject", do: row.subject, else: row.object)],
+          do: {id, side, here, key(node)}
+
+    if apart == [] do
+      MapSet.new()
+    else
+      ids = for {id, _side, _here, _key} <- apart, do: id
+      nodes = for {_id, _side, here, _key} <- apart, do: here
+      {kinds, names} = Enum.unzip(for {_id, _side, _here, key} <- apart, do: key)
+      known = Things.known(kinds, names, project.domain)
+      names = Map.new(Repo.all(from n in Node, where: n.id in ^nodes, select: {n.id, n.name_key}))
+      noted = from l in Landed, where: l.fact_id in ^ids, select: {l.fact_id, l.side}
+      noted = MapSet.new(Repo.all(noted))
+
+      for {id, side, here, key} <- apart,
+          {id, side} not in noted,
+          name = if(here != project.node_id, do: names[here]),
+          name in Map.get(known, key, []),
+          into: MapSet.new(),
+          do: id
+    end
+  end
+
+  # A fact that stands again stands about what its thing is part of by now.
+  defp on_standing(rows) do
+    ids =
+      for row <- rows,
+          Merge.standing?(row.state),
+          {_side, column} <- @ends,
+          id = row[column],
+          uniq: true,
+          do: id
+
+    gone = from n in Node, where: n.id in ^ids and not is_nil(n.merged_into_id)
+
+    into =
+      for node <- Repo.all(gone),
+          %Node{retired_at: nil} = into <- [survivor(node.id, 20)],
+          into: %{},
+          do: {node.id, {node, into}}
+
+    for row <- rows do
+      if Merge.standing?(row.state),
+        do: Enum.reduce(@ends, row, &on_standing(&2, &1, into)),
+        else: row
+    end
+  end
+
+  defp on_standing(row, {side, column}, into) do
+    case into[row[column]] do
+      nil ->
+        row
+
+      {node, into} ->
+        note = {side, node.kind_key, node.name_key, node.name}
+        notes = if node.kind_key == "decision", do: [], else: [note]
+        row = Map.merge(row, %{column => into.id, moved: true})
+        row = Map.update(row, :landed, notes, &(&1 ++ notes))
+
+        if side == "object",
+          do: Map.put(row, :object_key, Ontology.object_key({:node, into})),
+          else: row
+    end
   end
 
   # Where one machine merged a into b and another one b into a, both have ended, and one of
@@ -442,7 +579,9 @@ defmodule Ontic.Ontology.Sync.Intake do
 
         found =
           Repo.all(
-            from f in Fact, where: f.id in ^ids, select: map(f, ^[:id, :updated_at | @slot])
+            from f in Fact,
+              where: f.id in ^ids,
+              select: map(f, ^[:id, :updated_at, :object_node_id | @slot])
           )
 
         more = Map.new(found, &{&1.id, here(&1, states[&1.id])})
@@ -469,7 +608,12 @@ defmodule Ontic.Ontology.Sync.Intake do
   end
 
   defp slots(ids),
-    do: Map.new(Repo.all(from f in Fact, where: f.id in ^ids, select: {f.id, map(f, ^@slot)}))
+    do:
+      Map.new(
+        Repo.all(
+          from f in Fact, where: f.id in ^ids, select: {f.id, map(f, ^[:object_node_id | @slot])}
+        )
+      )
 
   # The facts that stand here and say what one of the rows says.
   defp twins(rows) do
@@ -482,7 +626,7 @@ defmodule Ontic.Ontology.Sync.Intake do
         f.subject_id in ^Enum.uniq(Enum.map(standing, & &1.subject_id)) and
           f.object_key in ^Enum.uniq(Enum.map(standing, & &1.object_key)) and
           is_nil(f.retired_at) and f.status != :replaced and f.id not in ^ids,
-      select: map(f, ^[:id, :project_id, :updated_at | @slot])
+      select: map(f, ^[:id, :project_id, :updated_at, :object_node_id | @slot])
     )
     |> Repo.all()
     |> Enum.filter(&(Map.take(&1, @slot) in slots))
@@ -529,6 +673,7 @@ defmodule Ontic.Ontology.Sync.Intake do
       silent(fn -> link!(new, was, project, change) end)
       counted(fn -> link!(old, was, project, change) end)
       silent(fn -> arrived!(ids, change) end)
+      silent(fn -> old |> Enum.filter(& &1[:moved]) |> landed!() end)
       counted(fn -> settle!(new ++ old, change) end)
 
       {:ok, ids, wrote}
@@ -571,6 +716,17 @@ defmodule Ontic.Ontology.Sync.Intake do
       end
 
     Repo.insert_all(Fact, entries)
+    landed!(rows)
+  end
+
+  # What a fact was noted with first is what it was written with.
+  defp landed!(rows) do
+    landed =
+      for row <- rows, {side, kind, key, name} <- Map.get(row, :landed, []) do
+        %{fact_id: row.state.id, side: side, kind_key: kind, name_key: key, name: name}
+      end
+
+    Repo.insert_all(Landed, landed, on_conflict: :nothing)
   end
 
   defp update!(%{state: %{id: id, life: life, review: review}} = row) do
@@ -587,6 +743,11 @@ defmodule Ontic.Ontology.Sync.Intake do
     by = life.replaced_by
     by = if by && Repo.exists?(from f in Fact, where: f.id == ^by), do: by
     columns = Map.put(columns, :replaced_by_id, by)
+
+    columns =
+      if row[:moved],
+        do: Map.merge(columns, Map.take(row, [:subject_id, :object_node_id, :object_key])),
+        else: columns
 
     updated_at = Enum.max([fact.updated_at, Rows.at(row.updated_at)], DateTime)
     fact |> Ecto.Changeset.change(Map.put(columns, :updated_at, updated_at)) |> Repo.update!()

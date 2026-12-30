@@ -318,6 +318,7 @@ defmodule OnticWeb.AgentRouter do
     post "/ids", FactsController, :ids, log: false
     post "/fetch", FactsController, :fetch, log: false
     post "/push", FactsController, :push, log: false
+    post "/things", FactsController, :things, log: false
   end
 
   @doc """

@@ -16,6 +16,9 @@ defmodule OnticWeb.Peer.FactsController do
     * `fetch` answers the facts of `ids`, up to 4 MB. `later` holds the ids that did not fit,
       `held` counts what stays here.
     * `push` takes facts and says how many were new or changed.
+    * `things` takes all merges of two things of a project there, and answers those here after it
+      joined the two. `compare` names the digest over them as `things`, when the asking machine
+      does, and does here what they say once the facts of both are the same.
 
   Each request checks again that the link has the project's domain and that the machine may ask
   here. A project of a domain it does not have reads as one that is not here. `compare` answers
@@ -27,6 +30,7 @@ defmodule OnticWeb.Peer.FactsController do
   alias Ontic.Fleet.FactSync
   alias Ontic.Fleet.FactSync.{Exchange, Match}
   alias Ontic.Ontology.Sync
+  alias Ontic.Ontology.Sync.Things
 
   @most_ids 500
   @most_projects 1_000
@@ -111,6 +115,26 @@ defmodule OnticWeb.Peer.FactsController do
 
   def push(conn, _params), do: refuse(conn, 422, "Send at most #{@most_ids} facts.")
 
+  def things(conn, %{"things" => things} = params) when is_list(things) do
+    with_project(conn, params, fn project ->
+      with :ready <- FactSync.backup(),
+           :ok <- Things.take(project, things) do
+        json(conn, %{things: Things.states(project)})
+      else
+        :busy ->
+          refuse(conn, 409, "This machine writes a backup before it takes in its first facts.")
+
+        :failed ->
+          refuse(conn, 503, "This machine could not write a backup, so it takes in no facts yet.")
+
+        {:error, why} ->
+          refuse(conn, 422, why)
+      end
+    end)
+  end
+
+  def things(conn, _params), do: refuse(conn, 422, "Send merges.")
+
   defp shared(conn, _opts) do
     name = conn.assigns.peer_name
     domains = Enum.filter(FactSync.domains(name), &(&1 in conn.assigns.peer_domains))
@@ -142,7 +166,9 @@ defmodule OnticWeb.Peer.FactsController do
               true -> :differs
             end
 
-          {project, said, %{digest: digest, held: held}}
+          things = Things.digest(project)
+          if said != :differs and sent["things"] == things, do: Things.settle(project)
+          {project, said, %{digest: digest, held: held, things: things}}
         else
           {:error, why} -> {project, why, %{reason: why}}
         end

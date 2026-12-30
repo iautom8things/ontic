@@ -15,7 +15,8 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
   alias Ontic.{FleetStub, Instances, Ledger, Memory, Projects, TestEnv}
   alias Ontic.Fleet.FactSync
   alias Ontic.Fleet.FactSync.Exchange
-  alias Ontic.Ontology.{Fact, Sync}
+  alias Ontic.Ontology
+  alias Ontic.Ontology.{Fact, Node, Sync}
   alias OnticWeb.Peer.FactsController
 
   @capable %{"capabilities" => %{"fact_sync" => true}}
@@ -211,6 +212,83 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
     assert {:ok, %{} = outcomes, _} = Exchange.run("annex")
     assert outcomes[ctx.here.id].state == :same
     assert marks(ctx.here) == on(ctx.annex, fn -> marks(ctx.there) end)
+  end
+
+  defp about!(project, name, text) do
+    {:ok, node} = Ontology.create_node(:owner, %{kind: "person", name: name, domain: :work})
+
+    {:ok, _} =
+      Ontology.assert(:owner, %{
+        subject_id: node.id,
+        predicate: "note",
+        value: text,
+        project_id: project.id
+      })
+
+    Sync.Digests.changed(project.id)
+    node
+  end
+
+  defp merged(name) do
+    Repo.one(
+      from n in Node,
+        join: s in Node,
+        on: s.id == n.merged_into_id,
+        where: n.name == ^name,
+        select: s.name
+    )
+  end
+
+  test "a merge of two things travels, and its take back, and then a run only compares", ctx do
+    stays = about!(ctx.here, "Robin Vale", "likes wind")
+    goes = about!(ctx.here, "robin", "sells boats")
+    online!(ctx.annex)
+    {:ok, _, settled} = Exchange.run("annex")
+    refute "things" in asked()
+
+    {:ok, _} = Ontology.merge_nodes(:owner, stays.id, goes.id)
+    Sync.Digests.changed(ctx.here.id)
+    {:ok, outcomes, settled} = Exchange.run("annex", settled)
+    assert outcomes[ctx.here.id].state == :same
+    assert Enum.count(asked(), &(&1 == "things")) == 1
+    # The answering side does its part when it hears that both hold the same facts.
+    {:ok, _, settled} = Exchange.run("annex", settled)
+    assert on(ctx.annex, fn -> merged("robin") end) == "Robin Vale"
+    assert asked() == ["compare", "compare"]
+
+    {:ok, _} = Ontology.unmerge(:owner, goes.id)
+    Sync.Digests.changed(ctx.here.id)
+    {:ok, _, settled} = Exchange.run("annex", settled)
+    assert on(ctx.annex, fn -> merged("robin") end) == nil
+    assert marks(ctx.here) == on(ctx.annex, fn -> marks(ctx.there) end)
+
+    {:ok, _, _} = Exchange.run("annex", settled)
+    asked()
+    {:ok, _, _} = Exchange.run("annex", settled)
+    assert asked() == ["compare", "compare"]
+  end
+
+  test "a machine on an older Ontic hears of no merge, and the facts go on", ctx do
+    stays = about!(ctx.here, "Robin Vale", "likes wind")
+    goes = about!(ctx.here, "robin", "sells boats")
+    {:ok, _} = Ontology.merge_nodes(:owner, stays.id, goes.id)
+    Sync.Digests.changed(ctx.here.id)
+
+    online!(ctx.annex, fn
+      "compare", run ->
+        {status, body} = run.()
+        body = Jason.decode!(body)
+        older = fn projects -> Enum.map(projects, &Map.delete(&1, "things")) end
+        {status, Jason.encode!(Map.update(body, "projects", [], older))}
+
+      act, run when act != "things" ->
+        run.()
+    end)
+
+    {:ok, outcomes, _} = Exchange.run("annex")
+    assert outcomes[ctx.here.id].state == :same
+    refute "things" in asked()
+    assert on(ctx.annex, fn -> texts(ctx.there) end) == texts(ctx.here)
   end
 
   test "a run that breaks off keeps what came, and the next one brings the rest", ctx do

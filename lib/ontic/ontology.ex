@@ -117,6 +117,7 @@ defmodule Ontic.Ontology do
     Source
   }
 
+  alias Ontic.Ontology.Sync.Things
   alias Ontic.PrWatcher.Watch
   alias Ontic.Projects.Project
 
@@ -385,11 +386,37 @@ defmodule Ontic.Ontology do
   end
 
   defp by_alias(query, name_key) do
-    case Repo.all(from n in query, where: ^name_key in n.alias_keys, limit: 2) do
-      [node] -> node
-      _none_or_ambiguous -> nil
+    case Repo.all(from n in query, where: ^name_key in n.alias_keys) do
+      [] ->
+        nil
+
+      [node] ->
+        node
+
+      # Several go by it. The one that a thing of this very name was merged into has it.
+      [%{kind_key: kind, domain: domain} | _] = nodes ->
+        into = merged_name(kind, name_key, domain)
+        into && Enum.find(nodes, &(&1.id == into.id))
     end
   end
+
+  # The standing thing that the last one of this name was merged into, or nil.
+  defp merged_name(kind, name_key, domain) do
+    Repo.one(
+      from n in Node,
+        where: n.kind_key == ^kind and n.name_key == ^name_key and n.domain == ^domain,
+        where: not is_nil(n.merged_into_id),
+        order_by: [desc: n.retired_at, desc: n.id],
+        limit: 1
+    )
+    |> survivor(20)
+  end
+
+  defp survivor(%Node{merged_into_id: "" <> _ = into}, left) when left > 0,
+    do: survivor(Repo.get(Node, into), left - 1)
+
+  defp survivor(%Node{retired_at: nil} = node, _left), do: node
+  defp survivor(_none, _left), do: nil
 
   @doc false
   # Inserts a node, or returns the standing node of that kind and normalized
@@ -424,8 +451,23 @@ defmodule Ontic.Ontology do
            aliases: attrs.kind_key == "decision"
          ) do
       %Node{} = node -> node
-      nil -> insert_new_node!(attrs, name_key)
+      nil -> merged_away(attrs, name_key) || insert_new_node!(attrs, name_key)
     end
+  end
+
+  # What was merged into one is one, so its old name makes no second thing. A project has a node
+  # of its own, though, and takes no other one's.
+  defp merged_away(%{kind_key: "decision"}, _name_key), do: nil
+
+  defp merged_away(%{kind_key: kind, domain: "" <> _ = domain}, name_key),
+    do: merged_away(%{kind_key: kind, domain: String.to_existing_atom(domain)}, name_key)
+
+  defp merged_away(attrs, name_key) do
+    with domain when not is_nil(domain) <- attrs[:domain],
+         %Node{} = into <- merged_name(attrs.kind_key, name_key, domain),
+         false <- Repo.exists?(from p in Project, where: p.node_id == ^into.id),
+         do: into,
+         else: (_ -> nil)
   end
 
   defp insert_new_node!(attrs, name_key) do
@@ -2933,10 +2975,12 @@ defmodule Ontic.Ontology do
   takes the loser's name and aliases as aliases. The
   loser is retired with `merged_into_id` set; projects and accounts that
   pointed at the loser point at the survivor. Undo refuses the change;
-  `unmerge/2` reverses it.
+  `unmerge/2` reverses it. The merge travels to linked machines
+  (`Ontic.Ontology.Sync.Things`). One that came from there gives its count as `rev:`
+  and `cards: false`, so that it opens no item.
   """
-  @spec merge_nodes(actor(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
-  def merge_nodes(actor, survivor_id, loser_id) do
+  @spec merge_nodes(actor(), String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def merge_nodes(actor, survivor_id, loser_id, opts \\ []) do
     with {:ok, survivor} <- standing_node(survivor_id),
          {:ok, loser} <- standing_node(loser_id),
          :ok <- mergeable(survivor, loser) do
@@ -2950,7 +2994,7 @@ defmodule Ontic.Ontology do
                {:ok, loser} <- locked_node(loser.id),
                :ok <- mergeable(survivor, loser),
                :ok <- merge_agreements(survivor, loser) do
-            merge_locked(actor, change, survivor, loser)
+            merge_locked(actor, change, survivor, loser, opts)
           end
         end,
         screen_reason: false
@@ -3019,7 +3063,8 @@ defmodule Ontic.Ontology do
   defp moved_id(id, %Node{id: id}, %Node{id: survivor_id}), do: survivor_id
   defp moved_id(id, _loser, _survivor), do: id
 
-  defp merge_locked(actor, change, survivor, loser) do
+  defp merge_locked(actor, change, survivor, loser, opts) do
+    cards = Keyword.take(opts, [:cards])
     facts = naming_facts(loser)
     moved = Enum.map(facts, &move_fact!(&1, loser, survivor))
 
@@ -3033,7 +3078,7 @@ defmodule Ontic.Ontology do
           do: slot
 
     Enum.each(slots, fn {subject_id, predicate} ->
-      settle_conflicts!(actor, change, subject_id, predicate)
+      settle_conflicts!(actor, change, subject_id, predicate, cards)
     end)
 
     # Ordering never demotes a value the owner reviewed, so two values can
@@ -3042,8 +3087,8 @@ defmodule Ontic.Ontology do
         subject_id != loser.id,
         predicate != "agreement",
         Repo.get_by!(LinkKind, key: predicate).cardinality == :one do
-      order!(actor, change, subject_id, predicate)
-      same_time_conflicts!(actor, change, standing_facts(subject_id, predicate))
+      order!(actor, change, subject_id, predicate, cards)
+      same_time_conflicts!(actor, change, standing_facts(subject_id, predicate), cards)
     end
 
     aliases = Enum.uniq(survivor.aliases ++ [loser.name | loser.aliases]) -- [survivor.name]
@@ -3058,8 +3103,9 @@ defmodule Ontic.Ontology do
       |> Ecto.Changeset.change(retired_at: now(), merged_into_id: survivor.id)
       |> Repo.update!()
 
+    Things.merged!(survivor, loser, opts[:rev])
     repoint!(loser.id, survivor.id)
-    report_loops!(actor, survivor, loser, moved)
+    if Keyword.get(opts, :cards, true), do: report_loops!(actor, survivor, loser, moved)
 
     {:ok,
      %{
@@ -3248,15 +3294,27 @@ defmodule Ontic.Ontology do
     with :ok <- owner_only(actor),
          %Ledger.Change{} = merge <- merge_change(id) || {:error, :not_found},
          rows = undo_rows(merge.id, @unmerge_restorable),
-         :ok <- unchanged_since(merge.id, rows) do
+         :ok <- unchanged_since(merge.id, rows),
+         :ok <- names_free(rows) do
       transact(
         actor,
         "Unmerged: #{merge.reason}",
         fn change ->
+          parts =
+            for %{table: "nodes", row_id: id} <- rows,
+                Repo.get!(Node, id).merged_into_id,
+                uniq: true,
+                do: id
+
           revert_rows!(change, rows, @unmerge_restorable)
 
           for {subject_id, predicate} <- slots(rows),
               do: settle_conflicts!(actor, change, subject_id, predicate)
+
+          for id <- parts do
+            Things.apart!(id)
+            find_back!(actor, change, Repo.get!(Node, id))
+          end
 
           {:ok, merge}
         end,
@@ -3264,6 +3322,213 @@ defmodule Ontic.Ontology do
         screen_reason: false
       )
     end
+  end
+
+  # A new thing can have the old name by now.
+  defp names_free(rows) do
+    taken? =
+      Enum.any?(for(%{table: "nodes", row_id: id} <- rows, uniq: true, do: id), fn id ->
+        node = Repo.get!(Node, id)
+
+        opts = [
+          domain: node.domain,
+          project_id: node.project_id,
+          domain_only: true,
+          aliases: false
+        ]
+
+        node.merged_into_id != nil and node_named(node.kind_key, node.name, opts) != nil
+      end)
+
+    if taken?, do: {:error, :changed_since}, else: :ok
+  end
+
+  @doc false
+  # Takes apart what another machine took apart (`Ontic.Ontology.Sync.Things`). Facts changed
+  # since the merge, as facts travel, so this goes fact by fact where `unmerge/2` takes all or
+  # nothing: what this machine's merge moved and nobody changed since goes back. The facts that
+  # another machine's merge moved come back from there.
+  def take_apart(row) do
+    system = {:system, :fact_sync}
+    goes = row.goes_id && Repo.get(Node, row.goes_id)
+    merge = goes && goes.merged_into_id && merge_change(goes.id)
+
+    result =
+      transact(
+        system,
+        "Unmerged: #{row.goes_name}",
+        fn change ->
+          thing =
+            cond do
+              merge -> part!(system, change, merge, goes)
+              row.stays_id -> unname!(row)
+              true -> nil
+            end
+
+          if thing, do: find_back!(system, change, thing)
+          {:ok, thing}
+        end,
+        [screen_reason: false] ++ if(merge, do: [undoes_change_id: merge.id], else: [])
+      )
+
+    with {:ok, _thing} <- result, do: :ok
+  end
+
+  defp part!(actor, change, merge, goes) do
+    rows = undo_rows(merge.id, @unmerge_restorable)
+    free = Enum.filter(rows, &(unchanged_since(merge.id, [&1]) == :ok))
+    kept = MapSet.new(rows -- free, &{&1.table, &1.row_id})
+    came = for %{table: "facts", op: "INSERT", row_id: id} <- rows, into: MapSet.new(), do: id
+
+    # A fact that moved and the one that holds its statement since go back together. When the
+    # first one leads somewhere else by now, the second one stays, or nothing would say it.
+    pairs =
+      for %{table: "facts", op: "UPDATE", row_id: id} <- rows,
+          id not in came,
+          %Fact{replaced_by_id: "" <> _ = into} <- [Repo.get!(Fact, id)],
+          into in came,
+          do: {id, into}
+
+    alone = for id <- came, not List.keymember?(pairs, id, 1), into: MapSet.new(), do: id
+
+    stay =
+      for {id, into} <- pairs,
+          {"facts", id} in kept or {"facts", into} in kept,
+          reduce: alone do
+        stay -> stay |> MapSet.put(into) |> MapSet.put(id)
+      end
+
+    stay = for {id, into} <- pairs, into in stay, into: stay, do: id
+
+    back =
+      Enum.reject(free, &(&1.table == "nodes" or (&1.table == "facts" and &1.row_id in stay)))
+
+    revert_rows!(change, back, @unmerge_restorable)
+
+    for {subject_id, predicate} <- slots(rows),
+        do: settle_synced!(actor, change, subject_id, predicate)
+
+    stand_again!(rows, goes)
+  end
+
+  # The thing stands by itself, and the other one loses the names the merge gave it.
+  defp stand_again!(rows, goes) do
+    if node_named(goes.kind_key, goes.name,
+         domain: goes.domain,
+         domain_only: true,
+         aliases: false
+       ) == nil do
+      for %{table: "nodes", row_id: id, old: %{} = old} <- rows, id != goes.id do
+        stays = Repo.get!(Node, id)
+        had = old["aliases"] || []
+        given = [goes.name | goes.aliases] -- had
+        name!(stays, stays.aliases -- given)
+      end
+
+      goes |> Ecto.Changeset.change(retired_at: nil, merged_into_id: nil) |> Repo.update!()
+    end
+  end
+
+  # The thing was never here. It comes to be only when a fact came about it.
+  defp unname!(row) do
+    if row.added do
+      stays = Repo.get!(Node, row.stays_id)
+      name!(stays, stays.aliases -- [row.added])
+    end
+
+    thing = %Node{kind_key: row.kind_key, name_key: row.goes_key, domain: row.domain}
+
+    if Things.landed(thing) != [] do
+      own = [domain: row.domain, domain_only: true, aliases: false]
+      attrs = %{kind_key: row.kind_key, name: row.goes_name, domain: row.domain}
+      node_named(row.kind_key, row.goes_name, own) || insert_new_node!(attrs, row.goes_key)
+    end
+  end
+
+  defp name!(node, aliases) do
+    node
+    |> Ecto.Changeset.change(aliases: aliases, alias_keys: Node.alias_keys(aliases))
+    |> Repo.update!()
+  end
+
+  @doc false
+  # Gives `node` another name in a change of its own. Answers the name, or nil when it had it.
+  def name_too(%Node{} = node, name) do
+    key = Node.normalize(name)
+
+    if key != node.name_key and key not in node.alias_keys do
+      {:ok, _node} =
+        transact(
+          {:system, :fact_sync},
+          "Named #{node.name} #{name} too",
+          fn _change -> {:ok, name!(node, node.aliases ++ [name])} end,
+          screen_reason: false
+        )
+
+      name
+    end
+  end
+
+  @doc false
+  # The facts that came about a thing that is a part of `stays` here stand about `stays`, also
+  # when it was a part of another one before.
+  def bring_along(kind, name_key, %Node{} = stays) do
+    thing = %Node{kind_key: kind, name_key: name_key, domain: stays.domain}
+
+    astray =
+      for {landed, fact} <- Things.landed(thing), end_of(fact, landed) != stays.id, do: landed
+
+    if astray != [] do
+      system = {:system, :fact_sync}
+
+      {:ok, _} =
+        transact(
+          system,
+          "Moved facts to #{stays.name}",
+          fn change -> {:ok, stand_about!(system, change, astray, stays)} end,
+          screen_reason: false
+        )
+    end
+
+    :ok
+  end
+
+  defp end_of(fact, %{side: "subject"}), do: fact.subject_id
+  defp end_of(fact, _landed), do: fact.object_node_id
+
+  # The facts that came about `thing` while it was a part of another one stand about it again.
+  defp find_back!(actor, change, thing) do
+    landed = for {landed, _fact} <- Things.landed(thing), do: landed
+    stand_about!(actor, change, landed, thing)
+    Enum.each(landed, &Repo.delete!/1)
+  end
+
+  defp stand_about!(actor, change, landed, thing) do
+    slots =
+      for %{fact_id: id} = landed <- landed do
+        # The same fact can have landed on both sides.
+        fact = Repo.get!(Fact, id)
+
+        new =
+          if landed.side == "subject",
+            do: %{subject_id: thing.id},
+            else: %{object_node_id: thing.id, object_key: object_key({:node, thing})}
+
+        at = Map.merge(Map.take(fact, [:subject_id, :predicate, :object_key]), new)
+
+        taken? =
+          Fact.standing?(fact) and
+            Enum.any?(
+              standing_facts(at.subject_id, at.predicate),
+              &(&1.object_key == at.object_key and &1.id != fact.id)
+            )
+
+        if not taken?, do: fact |> Ecto.Changeset.change(new) |> Repo.update!()
+        [{fact.subject_id, fact.predicate}, {at.subject_id, at.predicate}]
+      end
+
+    for {subject_id, predicate} <- slots |> List.flatten() |> Enum.uniq(),
+        do: settle_synced!(actor, change, subject_id, predicate)
   end
 
   defp merge_change(id) do
@@ -3396,9 +3661,10 @@ defmodule Ontic.Ontology do
   Answers how many rows it wrote and conflicts it opened.
   """
   @spec order!(actor(), Ledger.Change.t(), String.t(), String.t()) :: non_neg_integer()
-  def order!(_actor, _change, _subject_id, "agreement"), do: 0
+  def order!(actor, change, subject_id, predicate, opts \\ [])
+  def order!(_actor, _change, _subject_id, "agreement", _opts), do: 0
 
-  def order!(actor, change, subject_id, predicate) do
+  def order!(actor, change, subject_id, predicate, opts) do
     if predicate == "note", do: lock_notes!(subject_id)
     {changes, latest} = reordered(subject_id, predicate)
 
@@ -3409,7 +3675,7 @@ defmodule Ontic.Ontology do
     |> Enum.each(fn {fact, attrs} -> fact |> Ecto.Changeset.change(attrs) |> Repo.update!() end)
 
     demoted!(change, changes)
-    length(changes) + same_time_conflicts!(actor, change, latest)
+    length(changes) + same_time_conflicts!(actor, change, latest, opts)
   end
 
   @doc false

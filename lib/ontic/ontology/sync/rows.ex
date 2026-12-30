@@ -13,7 +13,7 @@ defmodule Ontic.Ontology.Sync.Rows do
 
   alias Ontic.{Instances, Repo}
   alias Ontic.Ontology.{Conflict, Derivation, Fact, FactSource, Node, Qualifiers, Ref, Source}
-  alias Ontic.Ontology.Sync.{Held, Merge, Vocabulary, Waiting}
+  alias Ontic.Ontology.Sync.{Held, Landed, Merge, Vocabulary, Waiting}
   alias Ontic.Projects.Project
 
   # SQLite takes 32,766 bind parameters a statement.
@@ -58,8 +58,9 @@ defmodule Ontic.Ontology.Sync.Rows do
     {going, staying} = Enum.split_with(facts, &(&1.id in leave))
 
     states = states(going, :ids, Enum.map(going, & &1.id))
-    nodes = nodes(going)
-    free = free_names(Map.values(nodes))
+    {named, nodes} = nodes(going)
+    landed = landed(going)
+    names = other_names(Map.values(nodes))
     authors = Ontic.Memory.authors(Enum.map(going, & &1.id))
 
     kinds =
@@ -80,8 +81,9 @@ defmodule Ontic.Ontology.Sync.Rows do
            "updated_at" => time(fact.updated_at),
            "by" => fact.written_by || authors[fact.id],
            "predicate" => fact.predicate,
-           "subject" => node(nodes[fact.subject_id], project, free),
-           "object" => fact.object_node_id && node(nodes[fact.object_node_id], project, free),
+           "subject" => node(nodes[fact.subject_id], project, names),
+           "object" => fact.object_node_id && node(nodes[fact.object_node_id], project, names),
+           "was" => was(fact, landed, named, nodes),
            "value" => fact.value,
            "kinds" => kinds(fact, nodes, kinds),
            "corrected_from" => state.corrected_from,
@@ -280,14 +282,35 @@ defmodule Ontic.Ontology.Sync.Rows do
 
   defp grouped(pairs), do: Enum.group_by(pairs, &elem(&1, 0), &elem(&1, 1))
 
-  # Each node by the id a fact names, as the one it was merged into.
+  # The names a fact was written with, where it goes under the name of another thing. Only so
+  # does it find its own thing again on each machine when the two are taken apart. An earlier
+  # release does not read it.
+  defp was(fact, landed, named, nodes) do
+    for {side, id} <- [{"subject", fact.subject_id}, {"object", fact.object_node_id}],
+        %Node{kind_key: kind} = node when kind != "decision" <- [named[id]],
+        name =
+          landed[{fact.id, side}] ||
+            (nodes[id].id != id && %{"kind" => kind, "name" => node.name}),
+        into: %{},
+        do: {side, name}
+  end
+
+  defp landed(facts) do
+    ids = Enum.map(facts, & &1.id)
+
+    for l <- Repo.all(from l in Landed, where: l.fact_id in ^ids),
+        into: %{},
+        do: {{l.fact_id, l.side}, %{"kind" => l.kind_key, "name" => l.name}}
+  end
+
+  # Each node by the id a fact names, as it is and as the one it was merged into.
   defp nodes(facts) do
     ids = facts |> Enum.flat_map(&[&1.subject_id, &1.object_node_id]) |> Enum.uniq()
 
     found =
       Map.new(Repo.all(from n in Node, where: n.id in ^Enum.reject(ids, &is_nil/1)), &{&1.id, &1})
 
-    survivors(found, Map.new(found, fn {id, node} -> {id, node} end), 20)
+    {found, survivors(found, found, 20)}
   end
 
   defp survivors(named, _all, 0), do: named
@@ -317,9 +340,10 @@ defmodule Ontic.Ontology.Sync.Rows do
         do: definition
   end
 
-  # The other names of each node that nothing else of its kind goes by here, by its id. Only
-  # those may lead another machine to a node of its own.
-  defp free_names(nodes) do
+  # The other names of each node that are its own, by its id, and those of them that nothing else
+  # of its kind goes by here. Only the free ones may lead another machine to a node of its own. A
+  # name that came with a merge travels with that merge, as it goes again with a take back.
+  defp other_names(nodes) do
     case Enum.filter(nodes, &(&1.aliases != [])) do
       [] ->
         %{}
@@ -338,25 +362,34 @@ defmodule Ontic.Ontology.Sync.Rows do
           end)
           |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
-        Map.new(named, fn node ->
-          free? = fn name ->
-            key = {node.kind_key, node.domain, Node.normalize(name)}
-            Map.get(taken, key, []) -- [node.id] == []
-          end
+        merged =
+          MapSet.new(
+            Repo.all(
+              from n in Node,
+                where: n.kind_key in ^kinds and not is_nil(n.merged_into_id),
+                select: {n.kind_key, n.domain, n.name_key}
+            )
+          )
 
-          {node.id, Enum.filter(node.aliases, free?)}
+        Map.new(named, fn node ->
+          key = &{node.kind_key, node.domain, Node.normalize(&1)}
+          own = Enum.reject(node.aliases, &(key.(&1) in merged))
+          free = Enum.filter(own, &(Map.get(taken, key.(&1), []) -- [node.id] == []))
+          {node.id, %{aliases: own, free: free}}
         end)
     end
   end
 
-  defp node(%Node{id: id}, %Project{node_id: id}, _free), do: "project"
+  defp node(%Node{id: id}, %Project{node_id: id}, _names), do: "project"
 
-  defp node(%Node{} = node, project, free) do
+  defp node(%Node{} = node, project, names) do
+    names = Map.get(names, node.id, %{aliases: [], free: []})
+
     %{
       "kind" => node.kind_key,
       "name" => node.name,
-      "aliases" => node.aliases,
-      "free" => Map.get(free, node.id, []),
+      "aliases" => names.aliases,
+      "free" => names.free,
       "domain" => to_string(node.domain),
       "own" => node.project_id == project.id,
       "retired" => node.retired_at != nil
@@ -380,6 +413,7 @@ defmodule Ontic.Ontology.Sync.Rows do
          {:ok, corrected_from} <- id_or_nil(row["corrected_from"]),
          {:ok, subject} when subject != nil <- parse_node(row["subject"], project),
          {:ok, object} <- parse_node(row["object"], project),
+         {:ok, was} <- parse_was(row["was"] || %{}),
          true <- is_nil(object) != is_nil(row["value"]),
          {:ok, life} <- parse_life(row["life"]),
          {:ok, review} <- parse_review(row["review"]),
@@ -392,6 +426,7 @@ defmodule Ontic.Ontology.Sync.Rows do
          predicate: row["predicate"],
          subject: subject,
          object: object,
+         was: was,
          value: row["value"],
          by: if(is_binary(row["by"]), do: String.slice(row["by"], 0, 200)),
          updated_at: updated_at,
@@ -455,6 +490,25 @@ defmodule Ontic.Ontology.Sync.Rows do
   end
 
   defp parse_node(_node, _project), do: :error
+
+  defp parse_was(%{} = was) do
+    names =
+      for side <- ~w(subject object), name = was[side], do: {side, name}
+
+    if Enum.all?(names, fn {_side, name} ->
+         match?(%{"kind" => <<_, _::binary>>, "name" => <<_, _::binary>>}, name) and
+           name["kind"] != "decision" and Node.normalize(name["name"]) != ""
+       end) do
+      {:ok,
+       Map.new(names, fn {side, %{"kind" => kind, "name" => name}} ->
+         {side, %{kind: kind, name: name, aliases: [], free: [], own: false, retired: false}}
+       end)}
+    else
+      :error
+    end
+  end
+
+  defp parse_was(_was), do: :error
 
   defp parse_life(%{"rev" => rev, "ended" => ended} = life)
        when is_integer(rev) and rev in 1..@max_rev and is_boolean(ended) do

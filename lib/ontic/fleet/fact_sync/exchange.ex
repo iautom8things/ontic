@@ -12,7 +12,11 @@ defmodule Ontic.Fleet.FactSync.Exchange do
     4. It fetches each fact whose mark differs or that is missing here and merges it. Then it
        pushes each one that still differs or is missing there. Both go in small batches with a
        pause after each.
-    5. It compares again, as a link can point at a fact that came later. It stops when both
+    5. The merges of two things go beside the facts, all of a project in one request, when
+       their digests differ (`Ontic.Ontology.Sync.Things`). A machine that does not name such a
+       digest is on an older Ontic and gets none. What is not one any more is taken apart
+       before the facts, and what became one is merged after them, on each side by itself.
+    6. It compares again, as a link can point at a fact that came later. It stops when both
        sides are equal, or when a pass changed nothing.
 
   What still differs then stays home on one side. `settled` keeps the two digests, so
@@ -30,6 +34,7 @@ defmodule Ontic.Fleet.FactSync.Exchange do
   alias Ontic.Fleet.FactSync.Match
   alias Ontic.Instances
   alias Ontic.Ontology.Sync
+  alias Ontic.Ontology.Sync.Things
 
   @batch 300
   @passes 4
@@ -49,7 +54,10 @@ defmodule Ontic.Fleet.FactSync.Exchange do
   The two digests that a run could not bring together, by project, and what stayed home then
   for a reason that no database keeps.
   """
-  @type settled :: %{String.t() => {String.t(), String.t(), FactSync.held()}}
+  @type settled :: %{
+          String.t() => {String.t(), String.t(), FactSync.held()},
+          {:things, String.t()} => {String.t(), String.t()}
+        }
 
   @doc "Runs with the machine `name`. Answers what became of each project, by its id."
   @spec run(String.t(), settled()) ::
@@ -102,18 +110,48 @@ defmodule Ontic.Fleet.FactSync.Exchange do
       for {entry, answer} <- compare(name, entries, settled), reduce: {outcomes, settled} do
         {outcomes, settled} ->
           id = entry.project.id
+          {entry, answer, settled} = things(name, entry, answer, settled)
           {outcome, pair} = project(name, entry, answer, settled[id])
           settled = if pair, do: Map.put(settled, id, pair), else: Map.delete(settled, id)
+          if outcome.state != :apart, do: Things.settle(entry.project)
           {Map.put(outcomes, id, outcome), settled}
       end
 
     {:ok, outcomes, settled}
   end
 
+  # Both sides hold the same merges after this, but for one with a secret in a name.
+  defp things(name, %{things: ours} = entry, %{"things" => theirs} = answer, settled)
+       when ours != theirs do
+    %{project: %{id: id} = project, identity: identity} = entry
+
+    if settled[{:things, id}] == {ours, theirs} do
+      {entry, answer, settled}
+    else
+      backed_up!()
+      sent = ask(name, "things", %{project: identity, things: Things.states(project)})
+
+      with {:error, why} <- Things.take(project, sent["things"]), do: throw({:stop, why})
+      pause()
+
+      # What was taken apart changed the facts.
+      case compare(name, [entry], %{}) do
+        [{%{things: ours} = entry, %{"things" => theirs} = answer}] when ours != theirs ->
+          {entry, answer, Map.put(settled, {:things, id}, {ours, theirs})}
+
+        [{entry, answer}] ->
+          {entry, answer, Map.delete(settled, {:things, id})}
+      end
+    end
+  end
+
+  defp things(_name, entry, answer, settled), do: {entry, answer, settled}
+
   defp compare(name, entries, settled) do
     entries =
       for %{project: project} = entry <- entries do
         Map.merge(entry, %{
+          things: Things.digest(project),
           digest: FactSync.digest(project, name),
           held: FactSync.at_home(project, name)
         })
@@ -125,6 +163,7 @@ defmodule Ontic.Fleet.FactSync.Exchange do
 
         Map.merge(entry.identity, %{
           "digest" => entry.digest,
+          "things" => entry.things,
           "settled" => [ours, theirs],
           "held" => FactSync.held(entry.held, rest)
         })

@@ -176,7 +176,7 @@ defmodule Ontic.Ontology.Sync do
   # Every text of a row that a person or an agent wrote.
   defp words(row) do
     row
-    |> Map.take(~w(subject object value by sources kinds))
+    |> Map.take(~w(subject object was value by sources kinds))
     |> Map.put("qualifiers", row["life"]["qualifiers"])
     |> leaves()
   end
