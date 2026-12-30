@@ -9,6 +9,7 @@ defmodule Ontic.Retention do
   """
   import Ecto.Query, only: [from: 2]
 
+  alias Ontic.Cards.Ask
   alias Ontic.Fleet.{Outbox, RemoteNotify}
   alias Ontic.Ontology.Sync.Refused
   alias Ontic.PrWatcher.Watch
@@ -23,6 +24,7 @@ defmodule Ontic.Retention do
     delete(Watch, Watch.ended_before(DateTime.add(now, -60, :day)))
     delete(RemoteNotify, RemoteNotify.over_before(DateTime.add(now, -30, :day)))
     delete(Outbox, Outbox.own_wakes_before(DateTime.add(now, -30, :day)))
+    delete(Ask, Ask.over_before(DateTime.add(now, -30, :day)))
     Refused.forget_old(now)
   end
 
