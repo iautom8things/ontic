@@ -64,7 +64,7 @@ defmodule Ontic.Holds do
     Schedules
   }
 
-  alias Ontic.Holds.{About, Hold, Words}
+  alias Ontic.Holds.{About, Hold, Tickets, Words}
   alias Ontic.Ontology.{DecisionAsk, Impact}
   alias Ontic.OwnServers.Allowances
   alias Ontic.Projects.Project
@@ -461,6 +461,7 @@ defmodule Ontic.Holds do
         "recommendation" => recommendation,
         "impact" => impact,
         "about" => if(attrs[:about] not in [nil, []], do: attrs.about),
+        "ticket" => attrs[:ticket],
         "project_id" => project_id,
         "project_slug" => project_slug,
         "turn" => turn
@@ -1242,6 +1243,7 @@ defmodule Ontic.Holds do
       for item <- Pending.open_for(:hold, "hold_id", hold.id),
           do: Pending.settle!(change, item, summary)
 
+      Tickets.decided!(decided)
       tell_asker(decided, answer, fact.ref)
       {:ok, %{hold: decided, fact: fact, node: node}}
     end
@@ -1722,6 +1724,7 @@ defmodule Ontic.Holds do
           for item <- Pending.open_for(:hold, "hold_id", hold.id),
               do: Pending.settle!(change, item, summary)
 
+          Tickets.decided!(decided, note)
           {:ok, decided}
 
         {0, []} when hold.tool == "patch.apply" and status == :approved ->

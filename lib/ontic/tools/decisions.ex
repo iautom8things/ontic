@@ -15,7 +15,7 @@ defmodule Ontic.Tools.Decisions do
 
   import Ontic.Tools.Schema
 
-  alias Ontic.{Holds, Projects}
+  alias Ontic.{Bw, Holds, Projects, Tools}
   alias Ontic.Holds.About
   alias Ontic.Ontology.DecisionAsk
   alias Ontic.Tools.Context
@@ -25,7 +25,7 @@ defmodule Ontic.Tools.Decisions do
     [
       tool(
         "decisions.ask",
-        "Ask #{Ontic.Identity.display_name()} for a structured decision without blocking your turn. Opens a durable decision card on Home and in thread chrome, and returns immediately so you can keep independent work moving. When #{Ontic.Identity.display_name()} answers, Ontic records a confirmed decision agreement in the ontology and wakes you with its [[f-...]] ref. Attach in `about` every picture, page, widget, chart or pull request the question speaks of: they may answer on Home, on the phone or on another machine, where your thread is not in sight, so never write \"the pictures above\". They can always answer in their own words or add a note to a choice, so offer no \"Something else\" option. Never bury owner decisions in chat prose.",
+        "Ask #{Ontic.Identity.display_name()} for a structured decision without blocking your turn. Opens a durable decision card on Home and in thread chrome, and returns immediately so you can keep independent work moving. When #{Ontic.Identity.display_name()} answers, Ontic records a confirmed decision agreement in the ontology and wakes you with its [[f-...]] ref. Attach in `about` every picture, page, widget, chart or pull request the question speaks of: they may answer on Home, on the phone or on another machine, where your thread is not in sight, so never write \"the pictures above\". They can always answer in their own words or add a note to a choice, so offer no \"Something else\" option. When it is about a bw ticket, pass `ticket` and `board`: the card and the ticket are then one item on Home, and the answer is noted on the ticket and takes its #{Ontic.Identity.board_label()} label off. Never bury owner decisions in chat prose.",
         %{
           "topic" =>
             str(
@@ -46,6 +46,11 @@ defmodule Ontic.Tools.Decisions do
           "about" =>
             strs(
               "What the question is about, shown on its card, up to #{About.max()}: the path of a picture or an HTML file, the part_ref of a widget or chart you showed, the id of an image you showed, or a link such as a pull request. A copy is kept with the question."
+            ),
+          "ticket" => str("Optional: the id of the bw ticket this is about, such as app-3k2."),
+          "board" =>
+            str(
+              "The ticket's board: the absolute path of a configured board's repo. Default: your project's board."
             ),
           "project_slug" =>
             str(
@@ -71,6 +76,7 @@ defmodule Ontic.Tools.Decisions do
          {:ok, question} <- required(args, "question"),
          {:ok, options} <- DecisionAsk.normalize_options(args["options"]),
          {:ok, project} <- resolve_project(args, ctx),
+         {:ok, ticket} <- ticket(args, ctx),
          {about, missing} = About.attach(ctx.session, args["about"]),
          {:ok, hold} <-
            Holds.open_decision_ask(ctx, %{
@@ -79,7 +85,8 @@ defmodule Ontic.Tools.Decisions do
              options: options,
              recommendation: optional(args, "recommendation"),
              impact: optional(args, "impact"),
-             about: about,
+             about: with_link(about, ticket),
+             ticket: ticket,
              project: project
            }) do
       {:ok,
@@ -132,6 +139,37 @@ defmodule Ontic.Tools.Decisions do
       end
     end
   end
+
+  # Read first, so a wrong id is refused here and never leaves a card without its ticket.
+  defp ticket(args, ctx) do
+    with id when is_binary(id) <- optional(args, "ticket"),
+         board = Tools.Bw.board(%{"id" => id, "board" => args["board"]}, ctx),
+         {:ok, %{"id" => id} = found} <-
+           Bw.show(ctx.actor, board, id, scope: Context.read_scope(ctx)) do
+      ticket = %{"id" => id, "board" => Path.expand(board), "link" => found["link"]}
+      {:ok, Map.reject(ticket, fn {_key, value} -> is_nil(value) end)}
+    else
+      nil ->
+        {:ok, nil}
+
+      {:error, why} ->
+        {:error,
+         "Opened no card, because the ticket #{args["ticket"]} could not be read. #{unread(why)} Give its board, or ask without `ticket`."}
+    end
+  end
+
+  defp unread(why) when is_binary(why), do: why
+  defp unread({:unlisted_board, board}), do: "#{board} is not on Ontic's board list."
+  defp unread(why), do: Tools.Render.error(why)
+
+  # The card leads to its ticket like to anything else it is about.
+  defp with_link(about, %{"id" => id, "link" => url}) do
+    if length(about) >= About.max() or Enum.any?(about, &(&1["url"] == url)),
+      do: about,
+      else: about ++ [%{"kind" => "link", "url" => url, "name" => "Ticket #{id}"}]
+  end
+
+  defp with_link(about, _ticket), do: about
 
   defp resolve_project(args, ctx) do
     case optional(args, "project_slug") do

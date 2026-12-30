@@ -217,6 +217,13 @@ defmodule Ontic.Attention do
         do: sources |> fleet_rows(acks) |> Enum.split_with(&(&1.kind == :bw)),
         else: {[], Updates.rows(Ontic.Updates.Machine.status())}
 
+    {linked_away, linked_answered} =
+      if fleet?,
+        do: {Remote.snoozed(FleetStore.list()), Remote.answered(FleetStore.list())},
+        else: {[], []}
+
+    flagged = bw_rows(sources.bw.items, acks, names, bw_projects) ++ linked_flags
+
     rows =
       Enum.concat([
         hold_built,
@@ -237,10 +244,10 @@ defmodule Ontic.Attention do
 
     base = %__MODULE__{
       rows: rows,
-      flagged: sort(bw_rows(sources.bw.items, acks, names, bw_projects) ++ linked_flags),
-      snoozed: sort(away ++ if(fleet?, do: Remote.snoozed(FleetStore.list()), else: [])),
+      flagged: flagged |> without_cards(linked ++ linked_away ++ linked_answered) |> sort(),
+      snoozed: sort(away ++ linked_away),
       # Decisions they answered seconds ago and can still take back. They count nowhere.
-      answered: answered ++ if(fleet?, do: Remote.answered(FleetStore.list()), else: []),
+      answered: answered ++ linked_answered,
       agents:
         if(Keyword.get(opts, :agents, true),
           do: agents |> Presence.threads() |> presence_rows(opts),
@@ -266,6 +273,12 @@ defmodule Ontic.Attention do
       base
     end
   end
+
+  # A ticket with a decision card is one item, drawn as the card.
+  defp without_cards([], _linked), do: []
+
+  defp without_cards(flagged, linked),
+    do: Shared.without_cards(flagged, Ontic.Holds.Tickets.cards(), linked)
 
   # The Update button on every page says all of it, so an older Ontic alone gets a row. A shared
   # ticket draws once, whichever machines see it.
@@ -2203,7 +2216,7 @@ defmodule Ontic.Attention do
 
     # copy: agent. The PM reads it, so it may name tools.
     ask =
-      "Read it with bw.show. If it needs #{name}, open a card with decisions.ask: the exact question, the options and the ticket's id. Then take the label off with bw.label, because the card carries the question. If nothing is needed any more, only take the label off."
+      "Read it with bw.show. If it needs #{name}, open a card with decisions.ask: the exact question, the options, and this ticket and board in `ticket` and `board`. The answer takes the label off. If nothing is needed any more, take the label off with bw.label."
 
     "Ticket #{ticket.id} on the board #{ticket.board} is flagged for #{name} (#{labels}), but #{name} sees no question to answer. #{ask}"
   end

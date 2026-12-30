@@ -134,6 +134,32 @@ defmodule Ontic.Attention.Bw do
   @spec marker(Path.t(), map()) :: String.t()
   def marker(board, raw), do: elem(read_marker(board, raw), 0)
 
+  @doc """
+  When a ticket got the owner's label, or nil when its history does not say. An error
+  when the history cannot be read.
+  """
+  @spec labeled_at(Path.t(), map()) :: {:ok, DateTime.t() | nil} | {:error, String.t()}
+  def labeled_at(board, raw) do
+    case read_marker(board, raw) do
+      {marker, true} -> {:ok, marker_time(marker)}
+      {_marker, false} -> {:error, "Could not read the history of #{raw["id"]}."}
+    end
+  end
+
+  @doc "The time in a marker: \"2026-12-11T09:00:00Z 0a1b2c3d4e\", or \"created \" and the time."
+  @spec marker_time(String.t()) :: DateTime.t() | nil
+  def marker_time(marker) do
+    marker
+    |> String.replace_prefix("created ", "")
+    |> String.split(" ", parts: 2)
+    |> hd()
+    |> DateTime.from_iso8601()
+    |> case do
+      {:ok, at, _offset} -> at
+      _none -> nil
+    end
+  end
+
   defp read_marker(board, %{"id" => id} = raw) do
     choices = Enum.map_join(labels(), "|", &Regex.escape/1)
     labeled = ~r/\Alabel #{Regex.escape(id)} .*\+(?:#{choices})(?:\s|\z)/

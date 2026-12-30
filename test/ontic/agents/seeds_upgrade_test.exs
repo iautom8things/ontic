@@ -342,7 +342,7 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
       text = Agents.current_version(updated).instructions
       assert text =~ "You are the project manager for #{name}."
       assert text =~ "Do not ask Rae:"
-      assert text =~ "apply the review-rae label when the decision blocks a bw ticket"
+      assert text =~ "Do not only apply the review-rae label"
       refute text =~ "{{"
     end
 
@@ -358,7 +358,14 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
 
   # Today's charter without what this one added, as the last release seeded it.
   defp earlier_charter do
-    text = Lead.default_charter()
+    text =
+      String.replace(
+        Lead.default_charter(),
+        ~r/ When it is about a bw ticket, pass .* asks no question\./,
+        " Also apply the {{review_label}} label when the decision blocks a bw ticket."
+      )
+
+    assert Lead.earlier_charter?(text)
 
     for line <- [
           ~r/^- A request from another agent that falls inside this list\..*\n/m,

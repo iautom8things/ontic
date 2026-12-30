@@ -79,7 +79,7 @@ defmodule Ontic.Tools.Bw do
       ),
       tool(
         "bw.label",
-        "Add or remove labels on a ticket. Apply #{Ontic.Identity.board_label()} when a ticket needs #{Ontic.Identity.display_name()}'s decision, review or access.",
+        "Add or remove labels on a ticket. When you need an answer from #{Ontic.Identity.display_name()}, call decisions.ask with the ticket. Do not only label: #{Ontic.Identity.board_label()} asks no question, and the answer to the card takes it off.",
         %{
           "board" => @board,
           "id" => @id,
@@ -87,7 +87,7 @@ defmodule Ontic.Tools.Bw do
           "remove" => strs("Labels to remove."),
           "reason" =>
             str(
-              "When adding #{Ontic.Identity.board_label()}, give the exact question for Home in one line. This posts a ticket comment."
+              "When adding #{Ontic.Identity.board_label()}, say in one line what #{Ontic.Identity.display_name()} should look at. This posts a ticket comment."
             )
         },
         ["id"]
@@ -267,7 +267,9 @@ defmodule Ontic.Tools.Bw do
   end
 
   # Without a board, the one of the session's project that has the ticket, else its first.
-  defp board(args, ctx) do
+  @doc "The board a call names, or the one of its project that holds the ticket."
+  @spec board(map(), Context.t()) :: Path.t() | nil
+  def board(args, ctx) do
     case optional(args, "board") do
       nil -> own_board(optional(args, "id") || optional(args, "blocked"), ctx)
       board -> board

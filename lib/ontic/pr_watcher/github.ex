@@ -151,6 +151,26 @@ defmodule Ontic.PrWatcher.GitHub do
     end
   end
 
+  @doc "Whether GitHub calls the repo `slug` private, read with `token`."
+  @spec private?(String.t(), String.t()) ::
+          {:ok, boolean()} | {:error, :sso | :unauthorized | {:transient, term()}}
+  def private?(slug, token) do
+    [owner, name] = String.split(slug, "/", parts: 2)
+
+    query = """
+    query RepoPrivate($owner: String!, $name: String!) {
+      repository(owner: $owner, name: $name) { isPrivate }
+    }
+    """
+
+    with {:ok, body} <- post(query, %{owner: owner, name: name}, token) do
+      case get_in(body, ["data", "repository", "isPrivate"]) do
+        private? when is_boolean(private?) -> {:ok, private?}
+        _none -> {:error, {:transient, {:graphql, error_types(body["errors"] || [])}}}
+      end
+    end
+  end
+
   @doc "The query for `aliased` PRs, each `{alias, {id, repo_slug, number}}`."
   @spec query([{String.t(), {term(), String.t(), pos_integer()}}]) :: String.t()
   def query(aliased) do
