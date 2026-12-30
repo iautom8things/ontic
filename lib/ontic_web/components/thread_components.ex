@@ -567,7 +567,8 @@ defmodule OnticWeb.ThreadComponents do
               this.over = this.cover()
               if (this.out && !this.el.contains(e.target)) this.closeSoon()
             })
-            on(root, "pointerleave", () => { this.calm(); this.closeSoon() })
+            // Not pointerleave: Safari styles the whole page again when one comes or goes on the root.
+            on(root, "mouseleave", () => { this.calm(); this.closeSoon() })
             on(this.el, "focusin", () => { if (this.keyed()) this.show(true) })
             on(this.el, "focusout", () => this.closeSoon())
             on(this.grip, "click", () => { this.show(true); this.strip.querySelector("button").focus() })
@@ -4878,52 +4879,6 @@ defmodule OnticWeb.ThreadComponents do
         },
       }
     </script>
-    """
-  end
-
-  @doc false
-  def reply_block_styles(assigns) do
-    ~H"""
-    <style phx-no-curly-interpolation>
-      .md-prose > .reply-block > :not(.md-table, .md-code) {
-        max-width: var(--o-measure);
-      }
-      .reply-block > * + *, .reply-block + .reply-block > :first-child {
-        margin-top: var(--o-gap-para);
-      }
-      .reply-block > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table),
-      .reply-block > :is(.md-code, .md-table) + *,
-      .reply-block + .reply-block > :first-child:is(.md-code, .md-table),
-      .reply-block:has(> :last-child:is(.md-code, .md-table)) + .reply-block > :first-child {
-        margin-top: var(--o-gap-block);
-      }
-      @media (width < 47.5625rem) {
-        .reply-block > * + *, .reply-block + .reply-block > :first-child {
-          margin-top: var(--o-gap-para-phone);
-        }
-        .reply-block > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table),
-        .reply-block > :is(.md-code, .md-table) + *,
-        .reply-block + .reply-block > :first-child:is(.md-code, .md-table),
-        .reply-block:has(> :last-child:is(.md-code, .md-table)) + .reply-block > :first-child {
-          margin-top: var(--o-gap-block-phone);
-        }
-      }
-      .reply-block > :is(h1, h2, h3, h4, h5, h6):not(:first-child),
-      .reply-block + .reply-block > :first-child:is(h1, h2, h3, h4, h5, h6) {
-        margin-top: var(--o-gap-head);
-      }
-      .reply-block > :is(h1, h2, h3, h4, h5, h6) + * {
-        margin-top: var(--o-gap-head-after);
-      }
-      .md-prose > .reply-block { margin-top: 0; }
-      @media (prefers-reduced-motion: no-preference) {
-        .md-prose[data-streaming] > .reply-block > *,
-        .md-prose[data-streaming] > .reply-block > :is(ul, ol) > li {
-          transition: opacity var(--o-dur-block-in) var(--o-ease-out);
-          @starting-style { opacity: 0; }
-        }
-      }
-    </style>
     """
   end
 

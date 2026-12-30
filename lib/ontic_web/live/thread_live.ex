@@ -12328,7 +12328,6 @@ defmodule OnticWeb.ThreadLive do
                 since={@since}
                 thread={@thread}
               />
-              <.reply_block_styles />
               <%!-- Messages use the thread’s message menu. --%>
               <div
                 id="entries"
