@@ -565,6 +565,9 @@ decisions:
 - id: ontic.web.threads.req.wake_quiet
   priority: must
   statement: "A turn that background work woke opens with the agent's head line and no bubble, live and after a reload: a stored wake (`%{wake: summary}`) starts its turn in `Entries.stored/2` without a `:you` entry, so stored prompts line up with the session's turn numbers, and no page shows `<task-notification>` XML."
+- id: ontic.web.threads.req.notices_together
+  priority: must
+  statement: "Notices that ran as one turn (ontic.runtime.session.req.notices_together) draw as a quiet line, \"3 notices in one turn\", and below it one sent message for each notice with its own sender, live and after a reload under the same ids. Find lands on the notice that holds the words."
 - id: ontic.web.threads.req.subagent_model
   priority: must
   statement: "A subagent's model and effort read as the harness's picker words them (`Marks.model_words/3`: \"Haiku 5.5\", \"GPT-6.2 Sol, High\"; `Models.label/1` reads a full Claude id such as claude-haiku-5-5 as \"Claude Haiku 5.5\"): after its type in the live strip and in its Evidence row, on the desk only, and second in its drawer's facts on every width. The transcript drawer uses the parent's mark and puts the model and effort in a quiet badge."
@@ -1632,6 +1635,7 @@ decisions:
     - ontic.web.threads.req.composer_refusal
     - ontic.web.threads.req.move_card
     - ontic.web.threads.req.wake_quiet
+    - ontic.web.threads.req.notices_together
     - ontic.web.threads.req.subagent_model
     - ontic.web.threads.req.compact_divider
     - ontic.web.threads.req.question_card

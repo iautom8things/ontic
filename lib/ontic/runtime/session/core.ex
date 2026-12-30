@@ -147,6 +147,7 @@ defmodule Ontic.Runtime.Session.Core do
 
   alias Ontic.Activity
   alias Ontic.Harness.{Event, Workflow}
+  alias Ontic.Runtime.Notices
   alias Ontic.Runtime.Session.{Pace, Schedule}
 
   # Wakes an agent may read and leave without a word.
@@ -254,6 +255,8 @@ defmodule Ontic.Runtime.Session.Core do
           optional(:watch_domain) => :personal | :work | nil,
           optional(:via) => String.t() | nil,
           optional(:attachments) => [map()],
+          optional(:pr_events) => [String.t()] | nil,
+          optional(:together) => [message()],
           id: String.t(),
           message_id: String.t(),
           by: :owner | :agent | :system | :peer,
@@ -283,6 +286,7 @@ defmodule Ontic.Runtime.Session.Core do
           {:started, DateTime.t()}
           | {:patch_access, message(), boolean(), DateTime.t()}
           | {:inbox_access, message(), boolean(), DateTime.t()}
+          | {:notices_access, [message()], [message()], DateTime.t()}
           | {:message, message(), DateTime.t()}
           | {:event, Event.t(), DateTime.t()}
           | {:steer_result, String.t(), boolean(), DateTime.t()}
@@ -310,6 +314,7 @@ defmodule Ontic.Runtime.Session.Core do
           | {:steer, message(), pos_integer()}
           | {:authorize_patch, message(), String.t(), DateTime.t()}
           | {:authorize_inbox, message(), DateTime.t()}
+          | {:authorize_notices, [message()], DateTime.t()}
           | {:deliver, String.t()}
           | {:refuse_side_chat, String.t()}
           | {:broadcast, term()}
@@ -465,6 +470,18 @@ defmodule Ontic.Runtime.Session.Core do
     {remember_finished(s, msg.message_id), []}
     |> next_turn(now)
     |> ensure_idle()
+    |> done()
+  end
+
+  # Of the notices it asked for together, the ones it may read and the ones it may not.
+  def handle(s, {:notices_access, read, refused, now}) do
+    acc = {Enum.reduce(refused, s, &remember_finished(&2, &1.message_id)), []}
+
+    case read do
+      [] -> acc |> next_turn(now) |> ensure_idle()
+      [msg] -> dispatch(acc, msg, now)
+      msgs -> start_turn(acc, :peer, now, Notices.join(msgs))
+    end
     |> done()
   end
 
@@ -1203,16 +1220,12 @@ defmodule Ontic.Runtime.Session.Core do
 
     case ready do
       [msg | rest] ->
-        acc = {%{s | queue: held ++ rest}, effects}
+        case Notices.take(ready) do
+          {[_, _ | _] = notices, rest} ->
+            effect({%{s | queue: held ++ rest}, effects}, {:authorize_notices, notices, now})
 
-        case msg do
-          %{by: :system, message_id: "patch-approval:" <> hold_id} ->
-            effect(acc, {:authorize_patch, msg, hold_id, now})
-
-          _ ->
-            if needs_claim?(msg),
-              do: effect(acc, {:authorize_inbox, msg, now}),
-              else: dispatch(acc, msg, now)
+          _one ->
+            next_message({%{s | queue: held ++ rest}, effects}, msg, now)
         end
 
       [] ->
@@ -1221,6 +1234,15 @@ defmodule Ontic.Runtime.Session.Core do
   end
 
   defp next_turn(acc, _now), do: acc
+
+  defp next_message(acc, %{by: :system, message_id: "patch-approval:" <> hold_id} = msg, now),
+    do: effect(acc, {:authorize_patch, msg, hold_id, now})
+
+  defp next_message(acc, msg, now) do
+    if needs_claim?(msg),
+      do: effect(acc, {:authorize_inbox, msg, now}),
+      else: dispatch(acc, msg, now)
+  end
 
   defp needs_claim?(%{by: :system, via: "Project policy"}), do: true
   defp needs_claim?(%{via: via}) when scheduled_wake?(via), do: true
@@ -1272,10 +1294,11 @@ defmodule Ontic.Runtime.Session.Core do
         usage: %{},
         cancel: nil,
         message_id: msg && msg.message_id,
+        message_ids: for(%{message_id: id} <- together(msg), do: id),
         # In memory only: a page opened before the harness has a store draws it from here.
         said: if(by == :owner, do: msg),
         answer?: owes_answer?(msg),
-        senders: sender(msg)
+        senders: Enum.flat_map(together(msg), &sender/1)
       })
 
     {%{s | turn: turn, turn_seq: seq, ring: []}, effects}
@@ -1286,6 +1309,10 @@ defmodule Ontic.Runtime.Session.Core do
     |> command_sent(seq, command_name)
     |> rearm_hang()
   end
+
+  defp together(nil), do: []
+  defp together(%{together: msgs}), do: msgs
+  defp together(msg), do: [msg]
 
   # A prompt asks for an answer. A turn the agent began itself, a command of
   # its program and a wake that may find nothing to do can end in silence.
@@ -1446,7 +1473,7 @@ defmodule Ontic.Runtime.Session.Core do
        }}
     )
     |> then(fn {s, effects} ->
-      s = remember_finished(s, turn.message_id)
+      s = Enum.reduce(turn.message_ids, s, &remember_finished(&2, &1))
 
       {%{
          s

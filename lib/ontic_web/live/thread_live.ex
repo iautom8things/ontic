@@ -85,7 +85,7 @@ defmodule OnticWeb.ThreadLive do
   alias Ontic.Harness.Models
   alias Ontic.Bw.{Normalize, Store}
   alias Ontic.Holds.{Hold, Words}
-  alias Ontic.Runtime.Inbox
+  alias Ontic.Runtime.{Inbox, Notices}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Session, as: LiveSession
   alias Ontic.Sessions.{Session, Turn}
@@ -2309,7 +2309,9 @@ defmodule OnticWeb.ThreadLive do
       prompts
       |> resolve.()
       |> Enum.zip(prompts)
-      |> Map.new(fn {sent, m} -> {m.message_id, "entry-" <> Entries.prompt_entry_id(sent)} end)
+      |> Map.new(fn {sent, m} ->
+        {m.message_id, "entry-" <> Entries.prompt_entry_id(sent, query)}
+      end)
 
     matches =
       for match <- result.matches do
@@ -2791,11 +2793,25 @@ defmodule OnticWeb.ThreadLive do
             |> Map.put(:via, delivery.via)
             |> Map.put(:attachments, Inbox.Row.images(attachments))
             |> Map.put(:sender, Inbox.remote_sender(delivery) || senders[id])
+            |> with_notices(deliveries, delivery)
         end
 
       message ->
         message
     end)
+  end
+
+  # Notices that ran as one turn: the prompt is one, their deliveries are many.
+  defp with_notices(prompt, deliveries, delivery) do
+    case Notices.read(Entries.prompt_text(prompt.text, delivery.via)) do
+      nil ->
+        prompt
+
+      texts ->
+        notices = Entries.notice_deliveries(deliveries, delivery, length(texts))
+        id = if first = List.first(notices), do: first.message_id, else: delivery.message_id
+        Map.merge(prompt, %{notices: notices, inbox_message_id: id})
+    end
   end
 
   # The "New since" marker goes before the first entry newer than the
@@ -9742,6 +9758,9 @@ defmodule OnticWeb.ThreadLive do
   defp on_session(socket, :message_read) do
     put_entries(socket, for({_, run} <- socket.assigns.runs, message_run?(run), do: run))
   end
+
+  defp on_session(socket, {:notices_together, id, n}),
+    do: put_entries(socket, [Entries.notices_line(id, n, DateTime.utc_now())])
 
   defp on_session(socket, {:inbox_delivered, row}) do
     sender = Inbox.remote_sender(row) || Inbox.command_sender(row.message_id)

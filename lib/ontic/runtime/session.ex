@@ -65,7 +65,7 @@ defmodule Ontic.Runtime.Session do
   alias Ontic.Ontology.Impact
   alias Ontic.OwnServers
   alias Ontic.OwnServers.Allowances
-  alias Ontic.Runtime.{Asks, Gate, Inbox, Launch, Places, Reaper, Records}
+  alias Ontic.Runtime.{Asks, Gate, Inbox, Launch, Notices, Places, Reaper, Records}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Recovery.Background
   alias Ontic.Runtime.Session.Core
@@ -1111,6 +1111,9 @@ defmodule Ontic.Runtime.Session do
         {:authorize_inbox, %{by: :peer, via: via}, _} ->
           via in @replies
 
+        {:authorize_notices, msgs, _} ->
+          Notices.lead(msgs).via in @replies
+
         _ ->
           false
       end)
@@ -1163,6 +1166,7 @@ defmodule Ontic.Runtime.Session do
   end
 
   defp next_message({:authorize_inbox, msg, _now}), do: msg
+  defp next_message({:authorize_notices, msgs, _now}), do: Notices.lead(msgs)
   defp next_message({:record, {:turn_started, turn}}), do: turn
   defp next_message(_effect), do: nil
 
@@ -1214,6 +1218,7 @@ defmodule Ontic.Runtime.Session do
   defp dispatch?({:harness, {:prompt, _}}), do: true
   defp dispatch?({:authorize_patch, _, _, _}), do: true
   defp dispatch?({:authorize_inbox, _, _}), do: true
+  defp dispatch?({:authorize_notices, _, _}), do: true
   defp dispatch?(_), do: false
 
   # A single input can finish a turn and start the next queued one. Only
@@ -1298,6 +1303,7 @@ defmodule Ontic.Runtime.Session do
 
   defp turn_effect?({:authorize_patch, _, _, _}), do: true
   defp turn_effect?({:authorize_inbox, _, _}), do: true
+  defp turn_effect?({:authorize_notices, _, _}), do: true
   defp turn_effect?(_), do: false
 
   defp open_chat?(session) do
@@ -1403,8 +1409,10 @@ defmodule Ontic.Runtime.Session do
     {:ok, rest}
   end
 
-  defp prepare_claim(s, access, msg, row, now) do
-    {core, effects} = Core.handle(s.core, {access, msg, true, now})
+  # `row` holds the text to put back when the program does not take the prompt:
+  # one row, or the rows of notices that go together.
+  defp prepare_claim(s, access, row) do
+    {core, effects} = Core.handle(s.core, access)
 
     case Enum.split_while(effects, &match?({:disarm, _}, &1)) do
       {before, [{:harness, {:prompt, original}} | rest]} ->
@@ -1609,6 +1617,8 @@ defmodule Ontic.Runtime.Session do
     %{s | instructed?: true}
   end
 
+  defp restore_inbox_row(rows) when is_list(rows), do: Enum.each(rows, &restore_inbox_row/1)
+
   defp restore_inbox_row(%Inbox.Row{id: id, text: text}) when is_binary(text) do
     Repo.update_all(
       from(r in Inbox.Row, where: r.id == ^id),
@@ -1694,7 +1704,7 @@ defmodule Ontic.Runtime.Session do
   defp effect({:authorize_patch, msg, hold_id, now}, s) do
     case Inbox.claim_patch!(s.session, msg.id, hold_id, fn ->
            row = Repo.get(Inbox.Row, msg.id)
-           prepare_claim(s, :patch_access, msg, row, now)
+           prepare_claim(s, {:patch_access, msg, true, now}, row)
          end) do
       false ->
         input(s, {:patch_access, msg, false, now})
@@ -1720,7 +1730,7 @@ defmodule Ontic.Runtime.Session do
   defp effect({:authorize_inbox, msg, now}, s) do
     case Inbox.claim_for_turn!(s.session, msg, fn current ->
            row = %Inbox.Row{id: msg.id, text: current.text}
-           prepare_claim(s, :inbox_access, current, row, now)
+           prepare_claim(s, {:inbox_access, current, true, now}, row)
          end) do
       false ->
         input(s, {:inbox_access, msg, false, now})
@@ -1734,6 +1744,34 @@ defmodule Ontic.Runtime.Session do
       {:error, {:command_error, reason}} ->
         Logger.error(
           "Harness #{s.session.harness} refused inbox prompt for session #{s.session.id}: #{inspect(reason)}"
+        )
+
+        fail_transport(s, nil)
+
+      {core, effects} ->
+        run_effects(effects, %{s | core: core})
+    end
+  end
+
+  defp effect({:authorize_notices, msgs, now}, s) do
+    case Inbox.claim_notices!(s.session, msgs, fn read ->
+           rows = for msg <- read, do: %Inbox.Row{id: msg.id, text: msg.text}
+           ids = Enum.map(read, & &1.id)
+           refused = Enum.reject(msgs, &(&1.id in ids))
+           prepare_claim(s, {:notices_access, read, refused, now}, rows)
+         end) do
+      false ->
+        input(s, {:notices_access, [], msgs, now})
+
+      :already_ended ->
+        stop_already_ended(s)
+
+      {:error, :already_ended} ->
+        stop_already_ended(s)
+
+      {:error, {:command_error, reason}} ->
+        Logger.error(
+          "Harness #{s.session.harness} refused notices for session #{s.session.id}: #{inspect(reason)}"
         )
 
         fail_transport(s, nil)

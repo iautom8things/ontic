@@ -259,6 +259,47 @@ defmodule Ontic.Runtime.RuntimeTest do
       assert eventually(fn -> length(FakeHarness.prompts(log)) == 2 end)
       assert Enum.map(FakeHarness.prompts(log), & &1["id"]) == ["first", "b"]
     end
+
+    @tag spec: "ontic.runtime.session.req.notices_together"
+    test "notices that wait run as one turn, each with its own delivered mark",
+         %{seeded: s, log: log} do
+      id = start!(s.pm)
+      say!(id, "first", "!hang")
+      await_event(id, {:turn_started, _})
+
+      for n <- 1..4 do
+        from = %{session_id: Ecto.UUID.generate(), via: "workers.notify"}
+        :ok = Runtime.send_peer(id, "Worker notice: #{n} is done.", from, message_id: "n-#{n}")
+      end
+
+      say!(id, "owner", "And now?")
+      # Taken back while it waited: it falls out, and the others go on.
+      Repo.update_all(from(r in Inbox.Row, where: r.message_id == "n-2"),
+        set: [delivered_at: DateTime.utc_now(), text: nil]
+      )
+
+      :ok = Runtime.stop_turn(id)
+      assert_receive {:session, ^id, {:notices_together, "n-1", 3}}, 5000
+
+      for n <- ["n-1", "n-3", "n-4"],
+          do: assert_receive({:session, ^id, {:inbox_delivered, %{message_id: ^n}}}, 5000)
+
+      assert eventually(fn -> length(FakeHarness.prompts(log)) == 3 end)
+      assert [_, %{"id" => "n-1", "text" => text}, %{"id" => "owner"}] = FakeHarness.prompts(log)
+      assert text =~ "3 notices in one turn"
+      refute text =~ "2 is done"
+      assert Inbox.waiting(id) == []
+
+      assert [_, %Turn{via: "workers.notify"} = turn, _] =
+               Repo.all(from t in Turn, where: t.session_id == ^id, order_by: t.seq)
+
+      assert ["n-1", "n-3", "n-4"] ==
+               for(
+                 d <- Inbox.deliveries([id]),
+                 d.started_at == turn.started_at,
+                 do: d.message_id
+               )
+    end
   end
 
   describe "records" do

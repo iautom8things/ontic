@@ -17,7 +17,7 @@ defmodule Ontic.Threads.Said do
 
   alias Ontic.Agents.HouseLines
   alias Ontic.Repo
-  alias Ontic.Runtime.Inbox
+  alias Ontic.Runtime.{Inbox, Notices}
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Asked
 
@@ -48,6 +48,14 @@ defmodule Ontic.Threads.Said do
   def read(prompt, doubt \\ :none) when is_binary(prompt) do
     text = prompt |> without_launch_lines() |> String.replace(@context, "") |> String.trim()
 
+    case Notices.read(text) do
+      nil -> read_one(text, doubt)
+      # Agents and pull requests wrote them, each as in a turn of its own.
+      notices -> {:agent, Enum.map_join(notices, "\n\n", &(&1 |> read_one(doubt) |> elem(1)))}
+    end
+  end
+
+  defp read_one(text, doubt) do
     case Inbox.stamped(text) do
       {%{from_kind: :watch}, body} -> {:system, body}
       {%{by: :peer}, body} -> {:agent, body}

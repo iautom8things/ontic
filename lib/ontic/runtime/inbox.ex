@@ -36,6 +36,7 @@ defmodule Ontic.Runtime.Inbox do
   alias Ontic.Compat.LegacyOwner
   alias Ontic.Ontology.Impact
   alias Ontic.Runtime.Inbox.Row
+  alias Ontic.Runtime.Notices
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
 
@@ -135,6 +136,7 @@ defmodule Ontic.Runtime.Inbox do
     data
     |> maybe_put_watch_domain(from)
     |> maybe_put_watch_ref(from)
+    |> maybe_put_pr_events(from)
   end
 
   defp watch_metadata(data, _), do: data
@@ -150,6 +152,12 @@ defmodule Ontic.Runtime.Inbox do
   end
 
   defp maybe_put_watch_ref(data, _), do: data
+
+  # What a pull request's notice is about, so a newer one can take its place.
+  defp maybe_put_pr_events(data, %{via: "pr.watch", pr_watch_wakes: [_ | _] = events}),
+    do: Map.put(data, "pr_events", events)
+
+  defp maybe_put_pr_events(data, _), do: data
 
   defp peer_metadata(data, %{instance: instance, name: _} = from) when is_binary(instance),
     do: Map.put(data, "work_sender_name", remote_work_name(from))
@@ -223,58 +231,101 @@ defmodule Ontic.Runtime.Inbox do
     end
   end
 
+  @doc """
+  Commit the notices of one turn and the turn together, each checked by itself
+  as `claim_for_turn!/3` does. `start_turn` gets the ones the session may read.
+  """
+  def claim_notices!(session, msgs, start_turn) do
+    claimed =
+      claiming(session, fn ->
+        rows = for %{id: id} <- msgs, row = take_for_turn(session, id), do: row
+        if rows != [], do: started(rows, start_turn.(Enum.map(rows, &current(msgs, &1))))
+      end)
+
+    with {:ok, {rows, value}} <- claimed do
+      announce_notices(rows)
+      value
+    end
+  end
+
+  defp current(msgs, row) do
+    msg = Enum.find(msgs, &(&1.id == row.id))
+    %{msg | text: row.text, sender_name: row.sender_name}
+  end
+
+  # A row the claim left alone is one notice, so its page shows it as such.
+  defp announce_notices([row]), do: broadcast_delivery(row)
+
+  defp announce_notices([first | _] = rows) do
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Runtime.topic(first.session_id),
+      {:session, first.session_id, {:notices_together, first.message_id, length(rows)}}
+    )
+
+    rows
+    |> Enum.map(&Row.message/1)
+    |> Notices.shorten()
+    |> Enum.zip(rows)
+    |> Enum.each(fn {msg, row} -> broadcast_delivery(%{row | text: msg.text}) end)
+  end
+
   defp claim(session, id, on_claim) do
+    claimed =
+      claiming(session, fn ->
+        if row = take_for_turn(session, id), do: started(row, on_claim.(row))
+      end)
+
+    with {:ok, {row, value}} <- claimed do
+      broadcast_delivery(row)
+      value
+    end
+  end
+
+  # Runs `take` under the profile and session locks: `{:ok, taken}`, false when
+  # nothing was left to read, `:already_ended` or `{:error, reason}`.
+  defp claiming(session, take) do
     case Repo.transaction(fn ->
            lock_policy(session)
 
-           pending =
-             from r in Row,
-               where: r.session_id == ^session.id and r.id == ^id and is_nil(r.delivered_at)
-
-           # on_claim writes session status. Lock it before the inbox, as settlement does.
+           # The turn writes session status. Lock it before the inbox, as settlement does.
            case lock_session(session) do
-             :ok ->
-               if row = consume(pending) do
-                 if reason = skip_reason(row, session) do
-                   Repo.update_all(from(r in Row, where: r.id == ^row.id),
-                     set: [attachments: %{"skipped" => reason}]
-                   )
-
-                   not_read(row, reason)
-                 else
-                   row = refresh_sender(row, session, read_domain(session))
-
-                   case on_claim.(row) do
-                     {:rollback, reason} ->
-                       Repo.rollback(reason)
-
-                     result ->
-                       attribute_watch(row)
-                       {row, result}
-                   end
-                 end
-               end
-
-             :already_ended ->
-               :already_ended
-
-             :changed ->
-               nil
+             :ok -> take.()
+             :already_ended -> :already_ended
+             :changed -> nil
            end
          end) do
-      {:ok, {row, value}} ->
-        broadcast_delivery(row)
-        value
-
-      {:ok, :already_ended} ->
-        :already_ended
-
-      {:ok, nil} ->
-        false
-
-      {:error, reason} ->
-        {:error, reason}
+      {:ok, nil} -> false
+      {:ok, :already_ended} -> :already_ended
+      {:ok, taken} -> {:ok, taken}
+      {:error, reason} -> {:error, reason}
     end
+  end
+
+  # The row, taken from the inbox, or nil when it is gone or the session may not read it.
+  defp take_for_turn(session, id) do
+    pending =
+      from r in Row,
+        where: r.session_id == ^session.id and r.id == ^id and is_nil(r.delivered_at)
+
+    if row = consume(pending) do
+      if reason = skip_reason(row, session) do
+        Repo.update_all(from(r in Row, where: r.id == ^row.id),
+          set: [attachments: %{"skipped" => reason}]
+        )
+
+        not_read(row, reason)
+      else
+        refresh_sender(row, session, read_domain(session))
+      end
+    end
+  end
+
+  defp started(_taken, {:rollback, reason}), do: Repo.rollback(reason)
+
+  defp started(taken, result) do
+    taken |> List.wrap() |> Enum.each(&attribute_watch/1)
+    {taken, result}
   end
 
   # What a command had to say waits on Home when its agent may not read it.
@@ -801,7 +852,7 @@ defmodule Ontic.Runtime.Inbox do
         where: is_nil(t.next_at) or r.delivered_at < t.next_at,
         where: is_nil(r.attachments["skipped"]),
         where: r.by in [:peer, :system] or r.attachments != ^%{} or r.via == "pm.workspace",
-        order_by: [desc: t.started_at],
+        order_by: [desc: t.started_at, asc: r.delivered_at, asc: r.inserted_at],
         select: %{
           message_id: r.message_id,
           started_at: t.started_at,

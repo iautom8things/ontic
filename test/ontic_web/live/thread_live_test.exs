@@ -598,6 +598,71 @@ defmodule OnticWeb.ThreadLiveTest do
   defp id_in?(params, id),
     do: id in List.flatten(params) or Ecto.UUID.dump!(id) in List.flatten(params)
 
+  @tag spec: "ontic.web.threads.req.notices_together"
+  test "notices that ran as one turn show one by one, live, after a reload and in Find", %{
+    conn: conn,
+    s: s,
+    log: log
+  } do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    view = page(conn, ~p"/chat/triage-pm")
+    say(view, "!hang", "from-owner")
+    await_event(id, {:turn_started, _})
+
+    for {ref, n} <- [{"kelp", 1}, {"moss", 2}] do
+      from = %{session_id: Ecto.UUID.generate(), via: "workers.notify"}
+      :ok = Runtime.send_peer(id, "Worker notice: #{ref} is done.", from, message_id: "n-#{n}")
+    end
+
+    :ok = Runtime.stop_turn(id)
+    await_event(id, {:turn_done, _})
+    wait_for(view, "#entry-sys-notices-n-1", "2 notices in one turn")
+    wait_for(view, "#entry-sent-n-1", "kelp is done")
+    wait_for(view, "#entry-sent-n-2", "moss is done")
+
+    messages =
+      for {prompt, i} <- Enum.with_index(FakeHarness.prompts(log), 1) do
+        turn = Repo.get_by!(Turn, session_id: id, seq: i)
+
+        %{
+          message_id: "provider-#{i}",
+          role: :user,
+          text: prompt["text"],
+          at: turn.started_at |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601(),
+          tools: []
+        }
+      end
+
+    assert length(messages) == 2
+    FakeHarness.put_env(FakeHarness, history: messages)
+    reloaded = page(conn, ~p"/chat/triage-pm")
+    assert has_element?(reloaded, "#entry-sys-notices-n-1", "2 notices in one turn")
+
+    assert has_element?(
+             reloaded,
+             "#entry-sent-n-1 [data-sent-body]",
+             "Worker notice: kelp is done."
+           )
+
+    assert has_element?(
+             reloaded,
+             "#entry-sent-n-2 [data-sent-body]",
+             "Worker notice: moss is done."
+           )
+
+    refute has_element?(reloaded, "[data-sent-body]", "[Ontic:")
+
+    session = Repo.get!(Ontic.Sessions.Session, id)
+
+    for {word, n} <- [{"kelp", 1}, {"moss", 2}] do
+      entry = "entry-sent-n-#{n}"
+
+      assert %{matches: [%{entry_dom_id: ^entry}]} =
+               OnticWeb.ThreadLive.find_matches(session, [id], word, true)
+    end
+  end
+
   @tag spec: "ontic.web.threads.req.sent_messages"
   @tag spec: "ontic.web.threads.req.session_reader"
   test "sender rows survive reload, including commands with harness ids", %{
