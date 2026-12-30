@@ -13018,8 +13018,14 @@ defmodule OnticWeb.ThreadLive do
         // long after their last move up, so a page they do not scroll reads nothing.
         const EARLIER_PX = 4200
         const UPWARD_MS = 1000
-        // They still scroll this long after the last scroll event, since a busy page sends them late.
-        const MOVING_MS = 300
+        // They still scroll this long after the last scroll event, since a busy page sends them
+        // late. The page stands once it has not moved for STAND_MS, which is longer than the pauses
+        // between the last pixels of a flick. A finger or a click stops the page, so two frames tell.
+        const MOVING_MS = 500
+        const STAND_MS = 400
+        const HALT_MS = 32
+        // A finger that drags sends moves. When its row is gone from the page, its end is not heard.
+        const DRAG_MS = 3000
         const UP = ["ArrowUp", "PageUp", "Home"]
         const DOWN = ["ArrowDown", "PageDown", "End", " "]
         const FIELD = "input, textarea, select, [contenteditable]"
@@ -13069,6 +13075,8 @@ defmodule OnticWeb.ThreadLive do
             this.ro = new ResizeObserver(entries => this.changed(entries))
             this.tall = new Map()
             this.rowSizes = new ResizeObserver(() => this.holdAbove())
+            this.owed = 0
+            this.finger = 0
             this.earlierIO = typeof IntersectionObserver !== "undefined"
               ? new IntersectionObserver(entries => this.onEarlierIntersect(entries), {
                   root: s === document.scrollingElement ? null : s,
@@ -13112,6 +13120,7 @@ defmodule OnticWeb.ThreadLive do
               if (parent) this.mo.observe(parent, {childList: true})
             }
             const scroll = () => {
+              if (this.owed && s.scrollTop <= 0) this.payShift()
               const down = s.scrollTop > this.last
               const up = s.scrollTop < this.last
               const size = s.scrollHeight + " " + s.clientHeight
@@ -13149,7 +13158,7 @@ defmodule OnticWeb.ThreadLive do
               this.userScrolledUp = true
               this.paused = null
               this.release()
-              this.upwardAt = Date.now()
+              this.upwardAt = this.pushedAt = Date.now()
               this.readEarlier()
             }
             const wheel = e => {
@@ -13207,7 +13216,7 @@ defmodule OnticWeb.ThreadLive do
               if (pressed) this.hold(pressed.matches("[aria-expanded]") || card.matches("[data-marker]") ? card : this.cardAfter(card))
               if (e.target.closest("summary, [data-show-all], #show-earlier, #retry-earlier, [phx-click=part_view], .o-council-row")) this.release()
             }
-            const reveal = () => { this.card = null; this.release(); this.held = Date.now() + 1500 }
+            const reveal = () => { this.payShift(); this.card = null; this.release(); this.held = Date.now() + 1500 }
             // What changes the width of the thread says so before and after, with its reason. A reason
             // that is never taken back keeps following off until they open another thread.
             const interaction = ({detail: {reason, on}}) => {
@@ -13220,9 +13229,12 @@ defmodule OnticWeb.ThreadLive do
             const patch = e => {
               if (!e.detail?.contains(this.el)) return
               this.holdAbove()
-              this.preUpdate = {...this.measure(), movingDown: this.movingDown()}
+              this.preUpdate = this.measure()
             }
             const touched = () => { this.placed = false; this.stopHunt(); if (this.seeking) this.stopSeek() }
+            const halt = () => { if (this.owed) this.awaitStand(HALT_MS) }
+            const drag = () => { this.finger = Date.now() + DRAG_MS }
+            const drop = () => { this.finger = 0 }
             const toggleDiff = () => pushAside("toggle_diff", {})
             const toggleInspector = () => pushAside("toggle_inspector", {})
             const openImportCli = e => {
@@ -13247,6 +13259,9 @@ defmodule OnticWeb.ThreadLive do
               [window, "ontic:reveal", reveal, true], [window, "ontic:last-sent", () => this.jumpSent(), true], [document, "selectionchange", select, true], [this.el, "click", click, true],
               [window, "ontic:patch", patch, true],
               [s, "wheel", touched, true], [s, "touchstart", touched, true], [s, "pointerdown", touched, true], [window, "keydown", touched, true],
+              [s, "touchstart", halt, true], [s, "pointerdown", halt, true], [window, "keydown", halt, true],
+              // A place set under a finger that drags would tear the page from it.
+              [s, "touchmove", drag, true], [window, "touchend", drop, true], [window, "touchcancel", drop, true],
               [window, "ontic:toggle-diff", toggleDiff, true],
               [window, "ontic:toggle-inspector", toggleInspector, true],
               [window, "ontic:open-import-cli", openImportCli, false],
@@ -13324,7 +13339,7 @@ defmodule OnticWeb.ThreadLive do
               colWidth: this.col?.offsetWidth || 0,
               anchor: this.follows() && this.place !== "/" ? null : this.visibleAnchor(),
               edge: this.edge(),
-              scrollTop: this.scroller.scrollTop,
+              scrollTop: this.scroller.scrollTop + this.owed,
               centered: this.el.dataset.centered === "true"
             }
           },
@@ -13461,7 +13476,7 @@ defmodule OnticWeb.ThreadLive do
               ? anchor.part.getBoundingClientRect().top - anchor.partTop
               : row.getBoundingClientRect().top - top
             // The browser can have pulled the page to this very place. Then that is no pull to take back.
-            if (Math.abs(delta) > 0.5) this.move(delta)
+            if (Math.abs(delta) > 0.5) this.shift(delta)
             else this.last = this.scroller.scrollTop
             return {...anchor, row, id: row.id, top}
           },
@@ -13495,6 +13510,36 @@ defmodule OnticWeb.ThreadLive do
             }
             const need = Math.max(0, Math.ceil(top + s.clientHeight - rows))
             if (need !== high) this.spacer.style.height = need + "px"
+          },
+          // Moves the page by what came or went above. A position set in a running scroll takes back
+          // the way the browser went meanwhile, and in WebKit it ends a wheel scroll. So the column's
+          // margin takes it, until the page stands.
+          shift(px) {
+            const s = this.scroller
+            if (this.owed || (s.scrollTop > 0 && this.moving())) {
+              this.owed += px
+              this.js().setAttribute(this.col, "style", "margin-top: " + -this.owed + "px")
+              this.awaitStand()
+              this.last = s.scrollTop
+            } else this.move(px)
+          },
+          awaitStand(ms = STAND_MS) {
+            const s = this.scroller, top = s.scrollTop
+            clearTimeout(this.standTimer)
+            // The frame after the timer has the newest place, also when the browser was busy.
+            this.standTimer = setTimeout(() => requestAnimationFrame(() => {
+              if (!this.owed || this.gone) return
+              if (s.scrollTop === top && this.finger < Date.now()) this.payShift()
+              else this.awaitStand()
+            }), ms)
+          },
+          payShift() {
+            clearTimeout(this.standTimer)
+            if (!this.owed) return
+            const px = this.owed
+            this.owed = 0
+            this.js().removeAttribute(this.col, "style")
+            this.move(px)
           },
           markEarlierBusy(btn) {
             if (!btn || btn.dataset.optimisticBusy === "true") return
@@ -13608,6 +13653,7 @@ defmodule OnticWeb.ThreadLive do
             this.top = nextTop
             if (nextThread !== this.thread || nextPlace !== this.place) {
               this.flushScroll()
+              this.payShift()
               this.earlier = revision
               this.historySeq = nextSeq
               this.thread = nextThread
@@ -13689,7 +13735,7 @@ defmodule OnticWeb.ThreadLive do
                 if (widthChanged) this.toEnd(false)
                 // A reply that grew glides, as it does for the observer.
                 else if (this.gap() > 1) this.queueFollow()
-              } else if (!landed && !(prev.movingDown && !widthChanged && this.slight(prev.anchor))) {
+              } else if (!landed) {
                 const held = this.restore(prev.anchor)
                 if (held && widthChanged) this.colAnchor = held
               }
@@ -13708,6 +13754,7 @@ defmodule OnticWeb.ThreadLive do
             for (const pill of [this.pill, this.sentPill]) if (pill) pill.onpointerdown = pill.onclick = null
             this.ro.disconnect()
             this.rowSizes.disconnect()
+            clearTimeout(this.standTimer)
             this.mo.disconnect()
             this.marks.disconnect()
             this.earlierIO?.disconnect()
@@ -13891,6 +13938,7 @@ defmodule OnticWeb.ThreadLive do
             return row && this.el.contains(row) ? row : null
           },
           land(saved) {
+            this.payShift()
             const s = this.scroller, row = this.savedRow(saved)
             if (row) s.scrollTop += (row.getBoundingClientRect().top - this.edge()) - (saved.offsetTop || 0)
             else s.scrollTop = Math.min(saved.scrollTop || 0, Math.max(0, s.scrollHeight - s.clientHeight))
@@ -13925,12 +13973,14 @@ defmodule OnticWeb.ThreadLive do
             this.seeking = this.seekFrom = null
           },
           landEnd() {
+            this.payShift()
             const s = this.scroller
             s.scrollTop = this.end()
             this.last = s.scrollTop
             this.drawPill(true)
           },
           landTop() {
+            this.payShift()
             const s = this.scroller
             s.scrollTop = 0
             this.last = 0
@@ -13983,17 +14033,14 @@ defmodule OnticWeb.ThreadLive do
               this.tall.set(row, height)
             }
             if (Math.abs(moved) < 0.5 || this.mode !== "free" || this.restoring || this.seeking) return
-            this.move(moved)
+            this.shift(moved)
           },
-          // While they scroll down, a position set here takes back the way the browser went
-          // meanwhile, and in WebKit the rest of it too.
+          // An older page can land after the push and before the first scroll event.
+          moving() {
+            return this.finger > Date.now() || Date.now() - Math.max(this.scrolledAt || 0, this.pushedAt || 0) < MOVING_MS
+          },
           movingDown() {
-            return this.down > Date.now() && Date.now() - (this.scrolledAt || 0) < MOVING_MS
-          },
-          // A change above that nobody sees in a page that moves.
-          slight(anchor) {
-            if (!anchor?.row.isConnected) return false
-            return Math.abs(anchor.row.getBoundingClientRect().top - anchor.top) < this.readingHeight() / 4
+            return this.moving() && this.down > Date.now()
           },
           readingHeight() {
             return this.scroller.clientHeight - (this.dock?.offsetHeight || 0)
@@ -14231,6 +14278,7 @@ defmodule OnticWeb.ThreadLive do
             this.colAnchor = this.visibleAnchor()
           },
           downward() {
+            this.pushedAt = Date.now()
             this.down = Date.now() + 2000
             if (this.mode !== "end" && this.gap() <= NEAR) this.follow()
           },
@@ -14246,6 +14294,7 @@ defmodule OnticWeb.ThreadLive do
           },
           toEnd(glide, force = false) {
             if (!force && this.el.dataset.top === "true") return
+            this.payShift()
             const s = this.scroller, end = this.end()
             if (!glide) this.stopGlide()
             if (end - s.scrollTop < 1) return

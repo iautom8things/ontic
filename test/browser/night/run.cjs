@@ -221,6 +221,42 @@ async function stuckRows({page, ask, go}, to, size) {
 const connected = (page, is) =>
   page.waitForFunction(is => window.liveSocket.isConnected() === is, is, {timeout: 20000})
 
+// How far the text under the eye goes at each paint, and a page of 900 px that lands above.
+async function ride(page, x) {
+  await page.evaluate(x => {
+    let row = null, at = 0
+    window.way_ = []
+    const look = () => {
+      const next = document.elementFromPoint(x, 400)?.closest("#entries > *") || row || document.querySelector("#entries").lastElementChild
+      const observer = new IntersectionObserver(seen => {
+        observer.disconnect()
+        const top = el => seen.find(one => one.target === el)?.boundingClientRect.top
+        if (row?.isConnected && top(row) !== undefined) way_.push(top(row) - at)
+        row = next
+        at = top(next)
+      })
+      for (const el of new Set([next, row])) if (el?.isConnected) observer.observe(el)
+      requestAnimationFrame(look)
+    }
+    look()
+  }, x)
+  return {
+    land: () => page.evaluate(() => {
+      const box = document.createElement("div")
+      box.style.height = "900px"
+      document.querySelector("#entries").firstElementChild.append(box)
+    }),
+    moved: () => page.evaluate(() => {
+      const way = way_.splice(0)
+      return {sum: Math.round(way.reduce((all, one) => all + one, 0)), back: Math.round(Math.min(0, ...way))}
+    }),
+    settled: async () => {
+      const margin = await page.evaluate(() => document.querySelector("#thread-col").style.marginTop)
+      must(!margin, "The margin stayed at " + margin)
+    }
+  }
+}
+
 // From here on localStorage drops every write and throws nothing, as WebKit does over a
 // stuck file. What it held before stays.
 const loseWrites = async page => {
@@ -1774,6 +1810,144 @@ const checks = [
       return off
     })
     must(off.every(px => Math.abs(px) <= 1), "The paragraph moved by " + off.join(" and ") + " px")
+  }},
+  {name: "one turn of the wheel goes its whole way while something above changes", async run({page, open, threads, composer}) {
+    const margin = () => page.evaluate(() => document.querySelector("#thread-col").style.marginTop)
+    const gap = () => page.evaluate(() => { const s = document.querySelector("#main"); return Math.round(s.scrollHeight - s.clientHeight - s.scrollTop) })
+    // One turn of the wheel. As it starts to move the page, a row above gets 320 px taller. Resolves
+    // in the middle of it, with the row they read, so what comes next meets a running scroll.
+    const ride = async by => {
+      const changed = page.evaluate(() => new Promise((resolve, reject) => {
+        const main = document.querySelector("#main"), edge = document.querySelector("#thread-top").getBoundingClientRect().bottom
+        const rows = [...document.querySelectorAll("#entries > *")]
+        const at = rows.findIndex(row => row.getBoundingClientRect().top > edge)
+        if (at < 4) return reject(Error("No rows stand above, so this shows nothing"))
+        window.reading_ = {row: rows[at], top: rows[at].getBoundingClientRect().top}
+        main.addEventListener("scroll", () => {
+          const box = document.createElement("div")
+          box.style.height = "320px"
+          rows[0].append(box)
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(document.querySelector("#thread-col").style.marginTop)))
+        }, {once: true})
+      }))
+      await wait(50)
+      await page.mouse.wheel(0, -by)
+      must(await changed, "The column took nothing, so this shows nothing")
+    }
+    const moved = () => page.evaluate(() => Math.round(reading_.row.getBoundingClientRect().top - reading_.top))
+    const up = async () => {
+      for (let n = 0; n < 6; n++) {
+        await page.mouse.wheel(0, -200)
+        await wait(60)
+      }
+      await wait(700)
+    }
+
+    await open("Read the shelf lists")
+    await wait(1200)
+    await page.mouse.move(900, 450)
+    await up()
+    for (let n = 0; n < 4; n++) {
+      await ride(600)
+      await wait(1200)
+      must(Math.abs(await moved() - 600) <= 2, "Of 600 px the text moved " + await moved())
+      must(!await margin(), "The margin stayed at " + await margin())
+    }
+    await ride(600)
+    await page.locator("#thread-return button").click()
+    await wait(1000)
+    must(await gap() <= 2 && !await margin(), "Jump to newest ended " + await gap() + " px above the end, margin " + await margin())
+    await up()
+    await ride(300)
+    for (let n = 0; n < 60 && await page.evaluate(() => document.querySelector("#main").scrollTop > 0 || !!document.querySelector("#show-earlier")); n++) {
+      await page.mouse.wheel(0, -4000)
+      await wait(250)
+    }
+    await wait(600)
+    must(!await margin(), "At the top the margin stayed at " + await margin())
+    must(await page.evaluate(() => document.querySelector("#entries").getBoundingClientRect().top > 0), "The first row is out of reach")
+
+    // While an answer comes in below, and when they leave halfway.
+    await open("Fix duplicate invoice emails")
+    await wait(1200)
+    await page.mouse.move(900, 450)
+    await composer.fill("Go through all of it again.")
+    await page.locator("#composer-send").click()
+    await wait(600)
+    await up()
+    await ride(300)
+    await wait(1200)
+    must(Math.abs(await moved() - 300) <= 2 && !await margin(), "Beside an answer, of 300 px the text moved " + await moved() + ", margin " + await margin())
+    await ride(600)
+    await wait(1200)
+    const before = await gap()
+    await ride(300)
+    await threads.filter({hasText: "Question 1"}).first().click()
+    await wait(1200)
+    must(!await margin(), "In the next thread the margin stayed at " + await margin())
+    await page.goBack()
+    await wait(1500)
+    must(!await margin() && await gap() > before - 400, "Back in the thread it stands " + await gap() + " px from the end, " + before + " before")
+  }},
+  {name: "a trackpad's slow tail goes its whole way", async run({page, open}) {
+    await open("Read the shelf lists")
+    await wait(1200)
+    const {land, moved, settled} = await ride(page, 900)
+    await page.mouse.move(900, 400)
+    await moved()
+    // A push, a long tail, and at its end single pixels far apart. The page lands early, or in the tail.
+    const ways = []
+    for (const when of [null, 12, 45]) {
+      let sum = 0
+      for (let n = 0, by = 60; by >= 1; n++, by *= 0.93) {
+        await page.mouse.wheel(0, -Math.round(by))
+        sum += Math.round(by)
+        if (n === when) await land()
+        await wait(16)
+      }
+      for (let n = 0; n < 8; n++) { await page.mouse.wheel(0, -1); sum++; await wait(230) }
+      await wait(1200)
+      ways.push({...await moved(), of: sum})
+      await settled()
+    }
+    const [alone, early, late] = ways, note = "of " + alone.of + " px the text went " + alone.sum + ", with a page " + early.sum + " and " + late.sum
+    must([early, late].every(way => Math.abs(way.sum - alone.sum) <= 3 && way.back >= -1), "O" + note.slice(1))
+    return note
+  }},
+  {name: "a flick runs on while a page lands, also under a second one", size: "phone", async run({page, open}) {
+    if (webkit) return "only Chromium can flick here"
+    await open("Read the shelf lists")
+    await wait(1200)
+    const {land, moved, settled} = await ride(page, 190)
+    const finger = await page.context().newCDPSession(page)
+    // The times make the speed, so nothing waits for the browser's answer in between.
+    const flick = async () => {
+      const sent = []
+      const touch = (type, y) => sent.push(finger.send("Input.dispatchTouchEvent",
+        {type, touchPoints: y ? [{x: 190, y}] : [], timestamp: Date.now() / 1000}))
+      touch("touchStart", 200)
+      for (let n = 1; n <= 8; n++) { await wait(8); touch("touchMove", 200 + n * 30) }
+      touch("touchEnd")
+      await Promise.all(sent)
+    }
+    await moved()
+    const go = async (landing, again) => {
+      const done = [flick()]
+      await wait(180)
+      if (landing) await land()
+      if (again) { await wait(200); done.push(flick()) }
+      await Promise.all(done)
+      await wait(3000)
+      const way = await moved()
+      await settled()
+      return way
+    }
+    const alone = await go(false), landed = await go(true), twice = await go(false, true), both = await go(true, true)
+    const note = "alone " + alone.sum + ", with a page " + landed.sum + ", two " + twice.sum + ", with a page " + both.sum
+    must(alone.sum > 400, "The page does not run on: " + note)
+    must(landed.sum > alone.sum * 0.7 && both.sum > twice.sum * 0.7, "The page cuts a flick short: " + note)
+    must([landed, twice, both].every(way => way.back >= -1), "The text stepped back by " + [landed, twice, both].map(way => way.back).join(", "))
+    return note
   }},
   {name: "going up reads on to the start of the thread", async run({page, open}) {
     // So high that the first page of the linked thread does not fill it, and nothing scrolls.
