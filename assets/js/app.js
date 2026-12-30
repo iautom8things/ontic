@@ -798,6 +798,10 @@ const liveSocket = new LiveSocket("/live", Socket, {
     },
     onBeforeElUpdated(from, to) {
       if (from.classList?.contains("md-code") && from.hasAttribute("data-all")) to.setAttribute("data-all", "")
+      // What .ThreadScroll says of the thread's rows. Without it for one moment, the Copy of every
+      // older reply shows and fades out again. The hook itself moves both to another row.
+      for (const kept of ["data-last-row", "data-newest-copy"])
+        if (from.hasAttribute(kept)) to.setAttribute(kept, from.getAttribute(kept))
       const animState = from.style?.getPropertyValue("--o-anim-state")
       if (animState) to.style.setProperty("--o-anim-state", animState)
       // A picture that was asked for again (.ArtifactThumb) keeps that address until the
