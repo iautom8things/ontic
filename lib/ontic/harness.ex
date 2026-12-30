@@ -51,13 +51,17 @@ defmodule Ontic.Harness do
           optional(:error) => boolean()
         }
 
-  @typedoc "One stored message, as `history/1` returns it."
+  @typedoc """
+  One stored message, as `history/1` returns it. `stopped` marks a reply that
+  was stopped halfway, so its text is no finished answer.
+  """
   @type message :: %{
-          message_id: String.t(),
-          role: :assistant | :user,
-          text: String.t(),
-          tools: [tool_call()],
-          at: String.t() | nil
+          required(:message_id) => String.t(),
+          required(:role) => :assistant | :user,
+          required(:text) => String.t(),
+          required(:tools) => [tool_call()],
+          required(:at) => String.t() | nil,
+          optional(:stopped) => true
         }
 
   @callback argv(Launch.t()) :: [String.t()]

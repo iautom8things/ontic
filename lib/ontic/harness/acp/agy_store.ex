@@ -24,8 +24,9 @@ defmodule Ontic.Harness.ACP.AgyStore do
 
     * field 1: the step type. 14 is the owner's prompt (text at 19.2), 15 an
       agent reply (text at 20.1, empty when the reply only calls a tool)
-      and 132 a tool call. A reply agy stopped (status 6 canceled, 7 failed)
-      gives no text, and one from before a compaction (status 5) does;
+      and 132 a tool call. A try agy stopped itself (status 7, failed)
+      gives no text. One stopped halfway (6, canceled) gives what it said, as
+      `stopped`, and one from before a compaction (5) is a reply as any other;
     * 5.1: when the step started (seconds at 1, nanoseconds at 2);
     * 5.4: the tool call: its id at 1, name at 2 and arguments as JSON at 3;
     * 140.2.1: the tool's result text, and for a failed step (status 7)
@@ -47,11 +48,12 @@ defmodule Ontic.Harness.ACP.AgyStore do
   @prompt 14
   @reply 15
   @tool 132
+  # A reply stopped halfway, whose text the owner has read.
   @canceled 6
+  # A try agy stopped itself. Its next try is the reply, so this one's text is none.
   @failed 7
-  # agy stopped these tries at a reply. Its next try is the reply, so their text is none.
-  @stopped [@canceled, @failed]
-  @stopped_jsonl ["CANCELED", "ERROR"]
+  @canceled_jsonl "CANCELED"
+  @failed_jsonl "ERROR"
   @max_rows_bytes 256 * 1024 * 1024
   @window_limit 16 * 1024 * 1024
   @head_lines 400
@@ -61,7 +63,7 @@ defmodule Ontic.Harness.ACP.AgyStore do
   @head_prompt_query "SELECT " <>
                        @columns <>
                        " FROM steps WHERE step_type = #{@prompt} ORDER BY idx ASC LIMIT 5"
-  @prose_search_query "SELECT idx, step_type, hex(step_payload) AS payload FROM steps WHERE step_type = #{@prompt} OR (step_type = #{@reply} AND status NOT IN (#{@canceled}, #{@failed})) ORDER BY idx DESC"
+  @prose_search_query "SELECT idx, step_type, hex(step_payload) AS payload FROM steps WHERE step_type = #{@prompt} OR (step_type = #{@reply} AND status != #{@failed}) ORDER BY idx DESC"
 
   @additional_meta ~r/\s*<ADDITIONAL_METADATA>.*?<\/ADDITIONAL_METADATA>\s*\z/s
   @agy_jsonl_steps ~w(USER_INPUT PLANNER_RESPONSE GENERIC TOOL_RESULT)
@@ -518,7 +520,7 @@ defmodule Ontic.Harness.ACP.AgyStore do
     with {:ok, file} <- locate(pointer),
          false <- jsonl?(file),
          {:ok, rows} <- rows(file, query, min(sqlite3_timeout(), @lookup_timeout)) do
-      Enum.any?(rows, &(&1["status"] in @stopped and reply_text(&1) == String.trim(text)))
+      Enum.any?(rows, &(&1["status"] == @failed and reply_text(&1) == String.trim(text)))
     else
       _ -> false
     end
@@ -538,10 +540,10 @@ defmodule Ontic.Harness.ACP.AgyStore do
 
   @doc """
   What a `PLANNER_RESPONSE` line of the transcript says, and the messages the
-  model made up after it, or nil. A try agy stopped says nothing.
+  model made up after it, or nil. A try agy stopped itself says nothing.
   """
   @spec jsonl_reply(map()) :: {String.t(), String.t() | nil}
-  def jsonl_reply(%{"status" => status}) when status in @stopped_jsonl, do: {"", nil}
+  def jsonl_reply(%{"status" => @failed_jsonl}), do: {"", nil}
   def jsonl_reply(map), do: map["content"] |> plain_jsonl() |> MadeUp.split()
 
   defp jsonl?(path) when is_binary(path), do: String.ends_with?(path, ".jsonl")
@@ -729,7 +731,8 @@ defmodule Ontic.Harness.ACP.AgyStore do
             message =
               %{message_id: message_id, role: :assistant, text: text, tools: tools, at: at}
 
-            [made_up(message, made_up) | acc]
+            message = made_up(message, made_up)
+            [stopped(message, map["status"] == @canceled_jsonl) | acc]
           end
 
         _ ->
@@ -849,13 +852,14 @@ defmodule Ontic.Harness.ACP.AgyStore do
   end
 
   # A stopped try keeps its place, so the calls it made do not join another reply.
-  defp step(@reply, %{"status" => status}, fields, message_id, acc) when status in @stopped,
+  defp step(@reply, %{"status" => @failed}, fields, message_id, acc),
     do: [message(message_id, :assistant, "", fields) | acc]
 
-  defp step(@reply, _row, fields, message_id, acc) do
+  defp step(@reply, row, fields, message_id, acc) do
     text = fields |> Protobuf.message(20) |> Protobuf.string(1)
     {text, made_up} = MadeUp.split(text || "")
-    [message_id |> message(:assistant, text, fields) |> made_up(made_up) | acc]
+    message = message_id |> message(:assistant, text, fields) |> made_up(made_up)
+    [stopped(message, row["status"] == @canceled) | acc]
   end
 
   defp step(@tool, row, fields, message_id, acc) do
@@ -875,6 +879,11 @@ defmodule Ontic.Harness.ACP.AgyStore do
 
   defp message(message_id, role, text, fields),
     do: %{message_id: message_id, role: role, text: text, tools: [], at: at(fields)}
+
+  defp stopped(%{text: text} = message, true) when text != "",
+    do: Map.put(message, :stopped, true)
+
+  defp stopped(message, _canceled?), do: message
 
   defp made_up(message, nil), do: message
   defp made_up(message, text), do: Map.put(message, :made_up, text)

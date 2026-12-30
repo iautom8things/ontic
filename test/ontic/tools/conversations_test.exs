@@ -223,6 +223,15 @@ defmodule Ontic.Tools.ConversationsTest do
   end
 
   @tag spec: "ontic.tools.conversations_read"
+  test "a reply stopped halfway says so to the agent that reads it", %{seeded: s} do
+    past = stored_session!(s.pm, :antigravity)
+    write_store!(past, [{:user, "List the rows."}, {:halfway, "The first rows are"}])
+
+    assert {:ok, %{messages: [_prompt, %{text: text}]}} = read(session!(s.pm), past)
+    assert text == "The first rows are\n[stopped halfway]"
+  end
+
+  @tag spec: "ontic.tools.conversations_read"
   @tag spec: "ontic.tools.scn.work_reads_personal_refused"
   test "a work session asking for a personal session is refused with no text across harnesses",
        %{seeded: s, home: home} do
@@ -351,7 +360,9 @@ defmodule Ontic.Tools.ConversationsTest do
     inserts =
       for {entry, index} <- Enum.with_index(entries) do
         {type, payload} = agy_step(entry)
-        "INSERT INTO steps VALUES (#{index}, #{type}, 0, X'#{Base.encode16(payload)}', NULL);\n"
+        status = if match?({:halfway, _}, entry), do: 6, else: 0
+
+        "INSERT INTO steps VALUES (#{index}, #{type}, #{status}, X'#{Base.encode16(payload)}', NULL);\n"
       end
 
     File.write!(file <> ".sql", [schema | inserts])
@@ -359,6 +370,7 @@ defmodule Ontic.Tools.ConversationsTest do
   end
 
   defp agy_step({:user, text}), do: {14, proto_field(19, proto_field(2, text))}
+  defp agy_step({:halfway, text}), do: agy_step({:assistant, text})
   defp agy_step({:assistant, text}), do: {15, proto_field(20, proto_field(1, text))}
 
   defp agy_step({:tool, name}) do

@@ -4462,6 +4462,9 @@ defmodule OnticWeb.ThreadLive do
        messages
        |> Enum.reverse()
        |> Enum.find_value(fn
+         %{role: :assistant, stopped: true} ->
+           nil
+
          %{role: :assistant, text: text} when is_binary(text) ->
            if String.trim(text) != "", do: String.trim(text)
 

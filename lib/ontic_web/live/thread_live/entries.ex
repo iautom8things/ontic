@@ -1351,6 +1351,8 @@ defmodule OnticWeb.ThreadLive.Entries do
         _said -> acc
       end
 
+    acc = if m[:stopped], do: [stopped(m) | acc], else: acc
+
     m
     |> Map.get(:tools, [])
     |> Enum.reject(&MapSet.member?(ring_calls, &1.call_id))
@@ -2073,6 +2075,16 @@ defmodule OnticWeb.ThreadLive.Entries do
 
   defp sent_message_id(call, nil), do: call
   defp sent_message_id(call, id), do: Map.put(call, :sent_message_id, id)
+
+  defp stopped(m) do
+    %{
+      id: "sys-stopped-" <> m.message_id,
+      type: :system,
+      icon: "hero-stop-circle-micro",
+      text: "This reply was stopped halfway.",
+      at: at(m)
+    }
+  end
 
   defp made_up(id, text, at), do: %{id: "made-up-" <> id, type: :made_up, text: text, at: at}
 

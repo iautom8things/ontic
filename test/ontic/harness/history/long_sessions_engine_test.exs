@@ -525,7 +525,7 @@ defmodule Ontic.Harness.History.LongSessionsEngineTest do
       {:user, "Is the export done?"},
       {:reply, 5, "It started at nine."},
       {:reply, 7, "First try"},
-      {:reply, 6, "Second try"},
+      {:reply, 6, ""},
       {:call, "call-1"},
       {:reply, 3, "It is done."}
     ])
@@ -554,12 +554,58 @@ defmodule Ontic.Harness.History.LongSessionsEngineTest do
 
     File.write!(
       jsonl,
-      for {status, text} <- [{"ERROR", "First try"}, {"CANCELED", "Second"}, {"DONE", "Done."}] do
+      for {status, text} <- [{"ERROR", "First try"}, {"CANCELED", ""}, {"DONE", "Done."}] do
         json_line(%{type: "PLANNER_RESPONSE", status: status, content: text, created_at: @at})
       end
     )
 
     assert {:ok, [%{text: "Done."}]} = AgyStore.read(%{pointer | "id" => "agy-stopped-2"})
+  end
+
+  # Made by hand: no real row with status 6 and text has been seen.
+  @tag spec: "ontic.harness.acp.req.history_from_store"
+  test "a reply stopped halfway keeps its text, marked, and is no answer" do
+    home = Ontic.TestTmp.dir!("agy-halfway")
+    pointer = %{"harness" => "antigravity", "home" => home, "id" => "agy-halfway-1"}
+
+    write_agy_db!(home, "agy-halfway-1", [
+      {:user, "Is the export done?"},
+      {:reply, 3, "It is done."},
+      {:user, "List the rows."},
+      {:reply, 6, "The first rows are"}
+    ])
+
+    jsonl =
+      Path.join([home, "antigravity-cli", "brain", "agy-halfway-2", "transcript_full.jsonl"])
+
+    File.mkdir_p!(Path.dirname(jsonl))
+
+    File.write!(jsonl, [
+      json_line(%{type: "USER_INPUT", content: "List the rows.", created_at: @at}),
+      json_line(%{
+        type: "PLANNER_RESPONSE",
+        status: "CANCELED",
+        content: "The first rows are",
+        created_at: @at
+      })
+    ])
+
+    for id <- ["agy-halfway-1", "agy-halfway-2"] do
+      assert {:ok, messages} = AgyStore.read(%{pointer | "id" => id})
+      assert %{text: "The first rows are", stopped: true} = List.last(messages)
+      assert Enum.count(messages, & &1[:stopped]) == 1
+
+      assert [%{type: :agent, text: "The first rows are"}, %{type: :system, text: line}] =
+               messages |> OnticWeb.ThreadLive.Entries.stored() |> Enum.take(-2)
+
+      assert line == "This reply was stopped halfway."
+    end
+
+    assert {:ok, found} = AgyStore.search_prose(pointer)
+    assert hd(found).text == "The first rows are"
+
+    # The live page keeps it too: only a try agy stopped itself leaves.
+    refute AgyStore.stopped_reply?(pointer, "The first rows are")
   end
 
   @tag spec: "ontic.harness.acp.req.history_from_store"
