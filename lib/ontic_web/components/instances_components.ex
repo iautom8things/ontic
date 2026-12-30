@@ -709,7 +709,8 @@ defmodule OnticWeb.InstancesComponents do
         }
   def activity(snapshot) do
     %{
-      waiting: length(snapshot["waiting"] || []),
+      # A flagged ticket travels in the same list and asks nothing.
+      waiting: Enum.count(snapshot["waiting"] || [], &(&1["kind"] != "bw")),
       working: Enum.count(snapshot["agents"] || [], &(&1["presence"] in ["working", "waiting"])),
       workers:
         Enum.count(
@@ -1173,6 +1174,32 @@ defmodule OnticWeb.InstancesComponents do
 
   defp transcripts_setting(%{program: :claude}), do: {"cleanupPeriodDays", "99999"}
   defp transcripts_setting(_gemini), do: {"general.sessionRetention.enabled", "false"}
+
+  attr :harness, :atom, required: true
+  attr :turns, :integer, required: true
+
+  # Answers that named no fact (ontic.attention.uncited_lead_line). Nothing waits on the
+  # owner here, so it stands with the program and not on Home.
+  defp uncited(assigns) do
+    ~H"""
+    <div id={"uncited-#{@harness}"} class="grid basis-full gap-2 text-meta text-graphite">
+      <p class="max-w-(--o-layout-object)">
+        In {if(@turns == 1, do: "1 turn", else: "#{@turns} turns")} of the last {Ontic.Tools.Status.uncited_days()} days it did not say which of Ontic's facts its answer used. You can leave this: a turn drops out of the count after {Ontic.Tools.Status.uncited_days()} days. Re-run acceptance asks your saved test questions again and opens the results. The old replies stay as they are.
+      </p>
+      <div>
+        <.button
+          id={"rerun-#{@harness}"}
+          type="button"
+          size="sm"
+          phx-click="rerun_acceptance"
+          phx-value-harness={@harness}
+        >
+          Re-run acceptance
+        </.button>
+      </div>
+    </div>
+    """
+  end
 
   attr :harness, :atom, required: true
   attr :result, :map, default: nil
@@ -2919,6 +2946,7 @@ defmodule OnticWeb.InstancesComponents do
   attr :host, :map, required: true
   attr :harnesses, :list, default: []
   attr :canaries, :map, default: %{}
+  attr :uncited, :map, default: %{}, doc: "Ontic.Tools.Status.uncited/1, by the program's name"
   attr :mcpd, :any, required: true
   attr :pins, :map, required: true
   attr :domains, :map, required: true
@@ -2965,6 +2993,11 @@ defmodule OnticWeb.InstancesComponents do
             >
               <.canary harness={harness} result={@canaries[harness]} />
             </div>
+            <.uncited
+              :if={n = @uncited[Atom.to_string(harness)]}
+              harness={harness}
+              turns={n}
+            />
           </li>
         </ul>
         <p class="px-1 text-meta text-graphite">

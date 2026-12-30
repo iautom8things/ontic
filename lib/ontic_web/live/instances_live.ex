@@ -53,6 +53,7 @@ defmodule OnticWeb.InstancesLive do
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.Capacity
   alias Ontic.Ops.Capacity.Weight
+  alias Ontic.Tools.Status
   alias OnticWeb.UpdateComponents
   alias Phoenix.LiveView.AsyncResult
 
@@ -106,7 +107,8 @@ defmodule OnticWeb.InstancesLive do
         host: HostCatalog.snapshot(),
         programs: Harnesses.states(),
         mcpd: Poller.status(),
-        canaries: %{}
+        canaries: %{},
+        uncited: %{}
       )
 
     if loaded? do
@@ -251,7 +253,8 @@ defmodule OnticWeb.InstancesLive do
       host: HostCatalog.snapshot(),
       mcpd: Poller.status(),
       servers: Servers.list(),
-      canaries: Map.new(Canary.harnesses(), &{&1, Canary.latest(&1)})
+      canaries: Map.new(Canary.harnesses(), &{&1, Canary.latest(&1)}),
+      uncited: Status.uncited(Status.owner(DateTime.utc_now()))
     }
   end
 
@@ -294,6 +297,31 @@ defmodule OnticWeb.InstancesLive do
       )
       when not is_nil(failure),
       do: {:noreply, load_tab(socket)}
+
+  # "Re-run acceptance on <program>" (ontic.evals.chief_rerun), with the refusals of the Run
+  # button on the Handover tab, where it then opens the program's row.
+  def handle_event("rerun_acceptance", %{"harness" => name}, socket) do
+    with harness when harness != nil <- Enum.find(@harnesses, &(Atom.to_string(&1) == name)),
+         %{project_id: id} when is_binary(id) <- Agents.get("triage-pm"),
+         %{} = project <- Ontic.Projects.get(id, as: @actor) do
+      socket =
+        case Ontic.Evals.run(project, harness) do
+          {:ok, _run} ->
+            put_flash(socket, :info, "Running acceptance on #{Ontic.Harness.label(harness)}.")
+
+          {:error, {:refused, why}} ->
+            put_flash(socket, :error, String.trim_trailing(why, ".") <> ".")
+
+          {:error, reason} ->
+            Logger.warning("instances: acceptance did not start: #{inspect(reason)}")
+            put_flash(socket, :error, "The acceptance run did not start. Try again.")
+        end
+
+      {:noreply, push_navigate(socket, to: ~p"/projects/#{project.slug}?tab=handover#acceptance")}
+    else
+      _none -> {:noreply, put_flash(socket, :error, "There is no project with test questions.")}
+    end
+  end
 
   def handle_event("retry-tab", _params, socket), do: {:noreply, socket}
 
@@ -1056,6 +1084,7 @@ defmodule OnticWeb.InstancesLive do
           host={@host}
           harnesses={for %{on?: true, harness: harness} <- @programs, do: harness}
           canaries={@canaries}
+          uncited={@uncited}
           mcpd={@mcpd}
           pins={@pins.mounts}
           domains={@domains}

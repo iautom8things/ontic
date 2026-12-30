@@ -15,9 +15,12 @@ defmodule Ontic.Attention do
   The first four become rows of the Waiting on you index
   (`Ontic.Attention.Row`), one per waiting thing: a draft hold, its hold
   pending item and the mcpd card raised for it are one row. Unread Slack
-  messages wait in Slack and are never a row. A bw row the owner settled
-  stays out while its source reports the marker they settled it at
-  (`Ontic.Attention.Ack`). The count is the number of rows.
+  messages wait in Slack and are never a row. The count is the number of rows.
+
+  A labeled ticket asks nothing the owner can answer in place, so it is no row
+  of the index and counts nowhere. It stands in `flagged`, a quiet list of its
+  own (ontic.attention.flagged_list). One they settled stays out while its
+  source reports the marker they settled it at (`Ontic.Attention.Ack`).
 
   `refresh_stale/1` reads bw for connected viewers. `refresh/1`
   lets the owner retry a source. Both keep what they returned in
@@ -28,9 +31,9 @@ defmodule Ontic.Attention do
   (ontic.attention.refresh_writes_no_facts). Pages also rebuild the state
   when the ledger or the poller announces a change on `attention`.
 
-  The actions here are the owner's taps on home: settling a bw row
-  through the ledger, Thumbs up and its Undo, the decisions on cards,
-  drafts, proposals, conflicts and agent changes, and Hand to PM. None
+  The actions here are the owner's taps on home: taking a ticket's flag off
+  or asking its PM for the question, Thumbs up and its Undo, the decisions on cards,
+  drafts, proposals, conflicts and agent changes. None
   posts, reacts or marks anything read in Slack, and none makes a gated
   mcpd call except deciding a card they tapped (ontic.attention.slack_never_replies).
   """
@@ -79,12 +82,20 @@ defmodule Ontic.Attention do
   @actor :owner
   @notes ~w(quota undelivered swarm restart_storm low_disk database_started)
 
-  defstruct rows: [], snoozed: [], answered: [], agents: [], sources: %{}, count: 0, at: nil
+  defstruct rows: [],
+            flagged: [],
+            snoozed: [],
+            answered: [],
+            agents: [],
+            sources: %{},
+            count: 0,
+            at: nil
 
   @type source :: Store.source()
 
   @type t :: %__MODULE__{
           rows: [Row.t()],
+          flagged: [Row.t()],
           snoozed: [Row.t()],
           answered: [Row.t()],
           agents: [map()],
@@ -201,6 +212,11 @@ defmodule Ontic.Attention do
 
     bw_projects = if projects == [], do: preloaded_projects, else: projects
 
+    {linked_flags, linked} =
+      if fleet?,
+        do: sources |> fleet_rows(acks) |> Enum.split_with(&(&1.kind == :bw)),
+        else: {[], Updates.rows(Ontic.Updates.Machine.status())}
+
     rows =
       Enum.concat([
         hold_built,
@@ -213,18 +229,15 @@ defmodule Ontic.Attention do
         Commands.rows(commands, names),
         sweep_rows(names, picks),
         card_rows(cards),
-        bw_rows(sources.bw.items, acks, names, bw_projects),
         quota_rows(quota_sessions, who, names, threads, handled),
         stuck_sessions,
-        if(fleet?,
-          do: fleet_rows(sources, acks),
-          else: Updates.rows(Ontic.Updates.Machine.status())
-        )
+        linked
       ])
       |> sort()
 
     base = %__MODULE__{
       rows: rows,
+      flagged: sort(bw_rows(sources.bw.items, acks, names, bw_projects) ++ linked_flags),
       snoozed: sort(away ++ if(fleet?, do: Remote.snoozed(FleetStore.list()), else: [])),
       # Decisions they answered seconds ago and can still take back. They count nowhere.
       answered: answered ++ if(fleet?, do: Remote.answered(FleetStore.list()), else: []),
@@ -637,9 +650,11 @@ defmodule Ontic.Attention do
     end
   end
 
-  @doc "The row with `id`, or nil."
+  @doc "The row with `id`, a flagged ticket's too, or nil."
   @spec row(t() | nil, String.t()) :: Row.t() | nil
-  def row(%__MODULE__{rows: rows}, id), do: Enum.find(rows, &(&1.id == id))
+  def row(%__MODULE__{rows: rows, flagged: flagged}, id),
+    do: Enum.find(rows, &(&1.id == id)) || Enum.find(flagged, &(&1.id == id))
+
   def row(nil, _id), do: nil
 
   # What a row asks for its thread, as the other kinds name a thread or an agent only as
@@ -1337,7 +1352,9 @@ defmodule Ontic.Attention do
   defp bw_rows(tickets, acks, agents, preloaded_projects) do
     waiting = Enum.reject(tickets, &Ack.settles?(acks, :bw, &1.key, &1.marker))
 
-    can_hand =
+    asked = asked(waiting)
+
+    can_ask =
       waiting
       |> Enum.map(& &1.board)
       |> Enum.uniq()
@@ -1350,14 +1367,28 @@ defmodule Ontic.Attention do
         kind: :bw,
         source: :bw,
         title: ticket.title,
-        action: :mark_handled,
         who: %{tile: :ticket},
-        data: %{ticket: ticket, hand_to_pm?: Map.has_key?(can_hand, ticket.board)}
+        data: %{
+          ticket: ticket,
+          ask?: Map.has_key?(can_ask, ticket.board),
+          asked_at: asked[{QuotaAck.question_key(ticket.key), ticket.marker}]
+        }
       }
     end
   end
 
-  # Who takes each board's tickets on Hand to PM, as board => target:
+  # When the owner asked for the question of each of these tickets, at the flag it has now.
+  defp asked([]), do: %{}
+
+  defp asked(tickets) do
+    keys = Enum.map(tickets, &QuotaAck.question_key(&1.key))
+
+    from(a in QuotaAck, where: a.key in ^keys, select: {{a.key, a.marker}, a.updated_at})
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  # Which PM hears "Ask for the question" for each board's tickets, as board => target:
   #
   #   * {:lead, agent}: the lead of the board's project (a `Workers` `:boards`
   #     `:project` override, else the project working in the board), when the
@@ -1500,21 +1531,12 @@ defmodule Ontic.Attention do
 
   ## Quota-ended turns
 
-  @doc "Whether chat outcomes changed since Home last loaded."
-  @spec chat_outcomes_changed?(MapSet.t(), DateTime.t()) :: boolean()
-  def chat_outcomes_changed?(previous_quota_ids, since) do
-    recent_uncited =
-      from t in Turn,
-        where: t.uncited and t.updated_at >= ^since,
-        limit: 1,
-        select: %{id: t.id}
-
-    uncited =
-      from t in subquery(recent_uncited), select: %{quota_id: t.id, uncited: boolean(true)}
-
+  @doc "Whether the turns that ended on a quota or a login changed since Home last loaded."
+  @spec chat_outcomes_changed?(MapSet.t()) :: boolean()
+  def chat_outcomes_changed?(previous_quota_ids) do
     # A turn they marked handled left Home's quota rows, so it leaves this
     # set too, or every tick would read a change (QuotaAck.turn_key/1).
-    changes =
+    ids =
       from s in subquery(quota_query()),
         as: :q,
         join: a in Ontic.Agents.Agent,
@@ -1524,11 +1546,9 @@ defmodule Ontic.Attention do
             from k in QuotaAck,
               where: k.key == fragment("'turn/' || ?", type(parent_as(:q).id, :string))
           ),
-        select: %{quota_id: s.id, uncited: boolean(false)},
-        union_all: ^uncited
+        select: s.id
 
-    rows = Repo.all(changes)
-    Enum.any?(rows, & &1.uncited) or MapSet.new(rows, & &1.quota_id) != previous_quota_ids
+    MapSet.new(Repo.all(ids)) != previous_quota_ids
   end
 
   # The chat sessions that ended on a quota or an expired login with no
@@ -2112,10 +2132,84 @@ defmodule Ontic.Attention do
     end
   end
 
-  ## Settling bw rows
+  ## Flagged tickets
 
   @doc """
-  Open, Hand to PM or Mark handled on a bw row: one
+  Remove flag on a flagged ticket: takes the owner's labels off it on its board,
+  then writes its ack, so a linked machine's copy does not take its place. When
+  the board refuses, nothing is written and the ticket stays in the list.
+  """
+  @spec remove_flag(Row.t(), keyword()) :: {:ok, Ack.t()} | {:error, term()}
+  def remove_flag(%Row{kind: :bw, data: %{ticket: ticket}} = row, opts \\ []) do
+    flags = Enum.filter(ticket.labels, &(&1 in Bw.labels()))
+
+    case Ontic.Bw.label(:owner, ticket.board, ticket.id, [], flags) do
+      {:ok, _ticket} -> ack(row, opts)
+      {:error, why} -> {:error, {:refused, why}}
+    end
+  end
+
+  @doc "Undo of Remove flag: puts the owner's label back on the ticket `key` (`Bw.key/2`) names."
+  @spec put_flag_back(String.t()) :: :ok | {:error, term()}
+  def put_flag_back(key) do
+    {board, id} = Bw.split_key(key)
+
+    case Ontic.Bw.label(:owner, board, id, [Ontic.Identity.board_label()], []) do
+      {:ok, _ticket} -> :ok
+      {:error, why} -> {:error, {:refused, why}}
+    end
+  end
+
+  @doc """
+  Ask for the question on a flagged ticket: tells the PM of the ticket's board,
+  in its thread, to open a decision card or take the label off. It goes once for
+  each time the ticket is flagged. The message id names the ticket and its
+  marker, so two taps at once send one message, and the `quota_acks` row it
+  leaves (`QuotaAck.question_key/1`) says when the owner asked.
+
+  The PM is the lead of its board's project, made on this tap when the project,
+  or the repo the board sits in, has none. A work ticket no project takes goes to
+  the Triage PM.
+  """
+  @spec ask_question(Row.t(), keyword()) ::
+          {:ok, Agents.Agent.t()} | {:error, term()}
+  def ask_question(row, opts \\ [])
+
+  def ask_question(%Row{kind: :bw, data: %{asked_at: %DateTime{}}}, _opts), do: {:error, :asked}
+
+  def ask_question(%Row{kind: :bw, data: %{ticket: ticket}}, opts) do
+    with {:ok, pm} <- pm_of(ticket.board),
+         {:ok, id} <- Runtime.start_session(pm, kind: :chat),
+         reply when reply in [:ok, :duplicate] <-
+           Runtime.send_message(id, question_id(ticket), question_text(ticket)),
+         {:ok, _ack} <-
+           handled(
+             QuotaAck.question_key(ticket.key),
+             "Asked for the question of a flagged ticket",
+             Keyword.put(opts, :marker, ticket.marker)
+           ) do
+      {:ok, pm}
+    end
+  end
+
+  defp question_id(ticket) do
+    hash = :crypto.hash(:sha256, [ticket.key, 0, ticket.marker])
+    "flag-" <> Base.encode16(hash, case: :lower)
+  end
+
+  defp question_text(ticket) do
+    name = Ontic.Identity.display_name()
+    labels = Enum.join(ticket.labels, " and ")
+
+    # copy: agent. The PM reads it, so it may name tools.
+    ask =
+      "Read it with bw.show. If it needs #{name}, open a card with decisions.ask: the exact question, the options and the ticket's id. Then take the label off with bw.label, because the card carries the question. If nothing is needed any more, only take the label off."
+
+    "Ticket #{ticket.id} on the board #{ticket.board} is flagged for #{name} (#{labels}), but #{name} sees no question to answer. #{ask}"
+  end
+
+  @doc """
+  Mark handled on a bw row, which an older release on a linked machine still sends: one
   `attention_acks` row, written through the ledger as the owner, holding the
   kind, the key and the marker the row showed, and no ticket text
   (ontic.attention.acks_through_ledger). Mark handled on a quota row,
@@ -2147,9 +2241,11 @@ defmodule Ontic.Attention do
     opts
     |> actor()
     |> Ledger.transact(what, fn _change ->
+      marker = Keyword.get(opts, :marker, "handled")
+
       {:ok,
-       Repo.insert!(%QuotaAck{key: key, marker: "handled"},
-         on_conflict: [set: [updated_at: DateTime.utc_now()]],
+       Repo.insert!(%QuotaAck{key: key, marker: marker},
+         on_conflict: [set: [marker: marker, updated_at: DateTime.utc_now()]],
          conflict_target: [:key],
          returning: true
        )}
@@ -2203,28 +2299,7 @@ defmodule Ontic.Attention do
     |> unwrap()
   end
 
-  @doc """
-  Hand to PM: sends the item's project manager, in its thread, a message
-  that points at the item (a bw ticket by board and id), never a copy of its text. A bw
-  ticket goes to the lead of its board's project, made on this tap when
-  the project, or the repo the board sits in, has none; a
-  work ticket no project takes goes to the Triage PM. Any reply the PM
-  drafts waits as a draft hold for sign-off. Answers the session and the
-  agent it went to.
-  """
-  @spec hand_to_pm(Row.t()) ::
-          {:ok, %{session_id: String.t(), agent: Agents.Agent.t()}} | {:error, term()}
-  def hand_to_pm(%Row{} = row) do
-    with {:ok, pm} <- hand_to_pm_target(row),
-         {:ok, text} <- handoff_text(row, Agents.current_version(pm).tools || []),
-         {:ok, id} <- Runtime.start_session(pm, kind: :chat),
-         reply when reply in [:ok, :duplicate] <-
-           Runtime.send_message(id, "home-" <> Ecto.UUID.generate(), text) do
-      {:ok, %{session_id: id, agent: pm}}
-    end
-  end
-
-  defp hand_to_pm_target(%Row{kind: :bw, data: %{ticket: %{board: board}}}) do
+  defp pm_of(board) do
     agents = Map.new(Agents.list(), &{&1.id, &1})
 
     case handoff_targets([board], agents, checkout?: true) do
@@ -2236,25 +2311,9 @@ defmodule Ontic.Attention do
     end
   end
 
-  defp hand_to_pm_target(_row), do: {:error, :not_settleable}
-
   defp lead_for_repo(key, opts) do
     with {:ok, project} <- Ontic.Repos.ensure_project(:owner, key, opts),
          do: Projects.Lead.ensure(:owner, project)
-  end
-
-  # The outbox sentence goes only to a PM that holds outbox.draft.
-  defp handoff_text(%Row{kind: :bw, data: %{ticket: t}}, tools) do
-    labels = Enum.join(t.labels, " and ")
-
-    # copy: agent. The PM reads the hand-off, which may name tools.
-    text =
-      "#{Ontic.Identity.display_name()} handed you bw ticket #{t.id} on the board #{t.board}, labeled #{labels}. Read it with bw.show and do what it needs."
-
-    # copy: agent
-    outbox = " Anything that goes out to a person waits for their sign-off through outbox.draft."
-
-    {:ok, if(Ontic.Tools.grants?(tools, "outbox.draft"), do: text <> outbox, else: text)}
   end
 
   ## Thumbs up and Undo
@@ -2309,7 +2368,7 @@ defmodule Ontic.Attention do
   batch triage buckets:
 
     * `:thumbs_up` - local `:report` and `:digest` rows;
-    * `:ack` - local ackable rows (`:bw`, `:quota`, `:stuck_session`)
+    * `:ack` - local ackable rows (`:quota`, `:stuck_session`)
       not on a failing source, plus local safe `:note` items (never `:thread_move`);
     * `:stale` - local safe pending items older than 3 days (reports, digests,
       and safe notice items; never holds, conflicts, proposals, agent changes,
@@ -2350,10 +2409,6 @@ defmodule Ontic.Attention do
   end
 
   defp safe_thumbs_up_row?(_row), do: false
-
-  defp safe_ack_row?(%Row{source: :bw, kind: :bw, data: %{ticket: %{key: k, marker: m}}})
-       when is_binary(k) and is_binary(m),
-       do: true
 
   defp safe_ack_row?(%Row{source: :sessions, kind: kind, data: %{session: %{id: id}}})
        when kind in [:quota, :stuck_session] and is_binary(id),
@@ -2481,8 +2536,8 @@ defmodule Ontic.Attention do
   end
 
   @doc """
-  Batch marks safe, non-irreversible ackable rows handled (`:bw`,
-  `:quota`, `:stuck_session`, and safe local `:note` items) in a single
+  Batch marks safe, non-irreversible ackable rows handled (`:quota`,
+  `:stuck_session`, and safe local `:note` items) in a single
   ledger transaction.
 
   Strictly refuses any irreversible or decision-bearing item (`:draft`,
@@ -2508,7 +2563,7 @@ defmodule Ontic.Attention do
   def batch_ack(rows_or_ids, opts) when is_list(rows_or_ids) do
     with {:ok, plan} <- plan_batch_ack(rows_or_ids) do
       now = DateTime.utc_now()
-      total_planned = length(plan.acks) + length(plan.quota_acks) + length(plan.item_ids)
+      total_planned = length(plan.quota_acks) + length(plan.item_ids)
 
       opts
       |> actor()
@@ -2516,16 +2571,6 @@ defmodule Ontic.Attention do
         "Marked #{plural(total_planned, "item")} handled on home",
         fn change ->
           with {:ok, open_items} <- lock_and_validate_ack_items(plan.item_ids) do
-            ack_count =
-              Enum.reduce(plan.acks, 0, fn {kind, key, marker}, n ->
-                Repo.insert!(%Ack{kind: kind, key: key, marker: marker},
-                  on_conflict: [set: [marker: marker, updated_at: now]],
-                  conflict_target: [:kind, :key]
-                )
-
-                n + 1
-              end)
-
             quota_count =
               Enum.reduce(plan.quota_acks, 0, fn key, n ->
                 Repo.insert!(%QuotaAck{key: key, marker: "handled"},
@@ -2542,7 +2587,7 @@ defmodule Ontic.Attention do
                 n + 1
               end)
 
-            written = ack_count + quota_count + settled_count
+            written = quota_count + settled_count
 
             if written == 0 do
               {:error, :nothing_to_settle}
@@ -2550,9 +2595,9 @@ defmodule Ontic.Attention do
               {:ok,
                %{
                  count: written,
-                 acked: ack_count + quota_count,
+                 acked: quota_count,
                  settled: settled_count,
-                 undoable?: ack_count + quota_count == 0 and settled_count > 0
+                 undoable?: quota_count == 0 and settled_count > 0
                }}
             end
           end
@@ -2567,14 +2612,10 @@ defmodule Ontic.Attention do
   end
 
   defp plan_batch_ack(entries) do
-    init = %{acks: [], quota_acks: [], item_ids: []}
+    init = %{quota_acks: [], item_ids: []}
 
     Enum.reduce_while(entries, {:ok, init}, fn entry, {:ok, acc} ->
       case entry do
-        %Row{source: :bw, kind: :bw, data: %{ticket: %{key: key, marker: marker}}}
-        when is_binary(key) and is_binary(marker) ->
-          {:cont, {:ok, %{acc | acks: [{:bw, key, marker} | acc.acks]}}}
-
         %Row{source: :sessions, kind: kind, data: %{session: %{id: sid}}}
         when kind in [:quota, :stuck_session] and is_binary(sid) ->
           {:cont, {:ok, %{acc | quota_acks: [QuotaAck.turn_key(sid) | acc.quota_acks]}}}
@@ -2597,13 +2638,12 @@ defmodule Ontic.Attention do
       end
     end)
     |> case do
-      {:ok, %{acks: [], quota_acks: [], item_ids: []}} ->
+      {:ok, %{quota_acks: [], item_ids: []}} ->
         {:error, :empty}
 
       {:ok, acc} ->
         {:ok,
          %{
-           acks: acc.acks |> Enum.reverse() |> Enum.uniq_by(fn {k, key, _m} -> {k, key} end),
            quota_acks: acc.quota_acks |> Enum.reverse() |> Enum.uniq(),
            item_ids: acc.item_ids |> Enum.reverse() |> Enum.uniq()
          }}

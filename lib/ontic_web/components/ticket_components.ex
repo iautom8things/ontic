@@ -1601,32 +1601,18 @@ defmodule OnticWeb.TicketComponents do
   attr :board, :map, required: true
   attr :blockers, :list, required: true
   attr :show_ref, :boolean, default: false
-  attr :home, :boolean, default: false
   attr :glyph, :boolean, default: true, doc: "false where a header already wears the ticket mark"
 
   def ticket_metadata(assigns) do
-    decision = if assigns.home, do: decision_preview(assigns.ticket)
-    assigns = assign(assigns, :decision, decision)
-
     ~H"""
-    <div id={if(!@home, do: "ticket-metadata")} class="grid gap-2 text-meta font-medium">
-      <div :if={@decision} data-ticket-decision class="grid min-w-0 gap-1">
-        <p class="wrap-anywhere text-body text-ink">{@decision.text}</p>
-        <div
-          :if={@decision.author || @decision.time != ""}
-          class="flex flex-wrap items-center gap-x-2 text-meta text-graphite"
-        >
-          <OnticWeb.ShellComponents.named_author :if={@decision.author} name={@decision.author} />
-          <span :if={@decision.time != ""}>{@decision.time}</span>
-        </div>
-      </div>
+    <div id="ticket-metadata" class="grid gap-2 text-meta font-medium">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span class="inline-flex flex-wrap items-center gap-2 text-ink-2">
           <Glyphs.kind_glyph :if={@glyph} kind={:ticket} />
           {@board.name}
           <.domain_tag :if={@board[:domain]} domain={@board.domain} />
         </span>
-        <.ticket_lamp ticket={@ticket} blockers={@blockers} status_only={@home} />
+        <.ticket_lamp ticket={@ticket} blockers={@blockers} />
         <span :if={priority(@ticket)} class="text-graphite">Priority P{priority(@ticket)}</span>
         <OnticWeb.ObjectComponents.ref_after :if={@show_ref} ref={@ticket["id"]} />
       </div>
@@ -1637,9 +1623,6 @@ defmodule OnticWeb.TicketComponents do
       >
         <li :for={label <- @ticket["labels"]} class="wrap-anywhere">{label}</li>
       </ul>
-      <p :if={@home && @blockers != []} class="text-meta text-graphite">
-        Blocked by {length(@blockers)}
-      </p>
     </div>
     """
   end
@@ -1666,7 +1649,6 @@ defmodule OnticWeb.TicketComponents do
 
   attr :ticket, :map, required: true
   attr :blockers, :list, required: true
-  attr :status_only, :boolean, default: false
 
   defp ticket_lamp(assigns) do
     status =
@@ -1674,10 +1656,10 @@ defmodule OnticWeb.TicketComponents do
         assigns.ticket["status"] == "closed" ->
           status("closed")
 
-        !assigns.status_only && Ontic.Attention.Bw.waiting?(assigns.ticket) ->
+        Ontic.Attention.Bw.waiting?(assigns.ticket) ->
           {"turn", "Your call"}
 
-        !assigns.status_only && assigns.blockers != [] ->
+        assigns.blockers != [] ->
           {"quiet", "Blocked by #{length(assigns.blockers)}"}
 
         true ->
@@ -1766,54 +1748,29 @@ defmodule OnticWeb.TicketComponents do
 
   defp word(value), do: value |> String.replace("_", " ") |> String.capitalize()
 
-  defp decision_preview(ticket) do
+  @doc """
+  The question an agent wrote in a comment when it flagged the ticket for the owner, or nil:
+  the newest comment line marked as one, such as "Decision request: ...".
+  """
+  @spec asked(map()) :: String.t() | nil
+  def asked(ticket) do
     labels = Enum.map_join(Ontic.Identity.board_labels(), "|", &Regex.escape/1)
 
     marker =
       ~r/^[-#*>\x60 ]*(?:decision request|decision needed|ask|question|#{labels})[*\x60 ]*[:–—-]\s*[* ]*(.+)/imu
 
-    comments =
-      (ticket["comments"] || [])
-      |> Enum.reverse()
-      |> Enum.sort_by(&comment_time/1, :desc)
-
-    Enum.find_value(comments, fn comment ->
-      case Regex.run(marker, comment_text(comment), capture: :all_but_first) do
-        [ask] -> preview(ask, comment)
-        nil -> nil
+    (ticket["comments"] || [])
+    |> Enum.reverse()
+    |> Enum.sort_by(&comment_time/1, :desc)
+    |> Enum.find_value(fn comment ->
+      with [ask] <-
+             Regex.run(marker, comment["text"] || comment["body"] || "", capture: :all_but_first),
+           excerpt when excerpt != "" <- plain_excerpt(ask) do
+        if String.length(excerpt) > 280, do: String.slice(excerpt, 0, 279) <> "…", else: excerpt
+      else
+        _ -> nil
       end
-    end) ||
-      Enum.find_value(comments, fn comment ->
-        unless (comment["author"] || "") =~ ~r/(?:\bbot$|\[bot\]$|^system\b|^ontic$)/i do
-          text = comment_text(comment)
-          question = Enum.find(String.split(text, "\n"), &String.contains?(&1, "?"))
-          preview(question || text, comment)
-        end
-      end) || preview(ticket["snippet"], %{})
-  end
-
-  defp comment_text(comment) do
-    (comment["text"] || comment["body"] || "")
-    |> String.split("\n")
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(
-      &(&1 =~
-          ~r/^(?:Advances:|Verification:|PR opened:|Pull request:|Labels?:|Commit:|Status:|Checks passed\b|https?:\/\/\S+$|(?:Added|Removed) label\b|bw label\b)/i)
-    )
-    |> Enum.join("\n")
-  end
-
-  defp preview(text, comment) do
-    case plain_excerpt(text) do
-      "" ->
-        nil
-
-      excerpt ->
-        short =
-          if String.length(excerpt) > 280, do: String.slice(excerpt, 0, 279) <> "…", else: excerpt
-
-        %{text: short, author: comment["author"], time: display_time(comment["timestamp"])}
-    end
+    end)
   end
 
   defp plain_excerpt(text) when is_binary(text) and text != "" do

@@ -281,7 +281,7 @@ defmodule OnticWeb.FleetViewsTest do
 
   @tag spec: "ontic.attention.shared_once"
   @tag spec: "ontic.attention.scn.unread_slack_stays_in_slack"
-  test "a ticket two peers see counts once, their Slack rows count nowhere, and clearing it brings no copy up",
+  test "a ticket two peers see stands once in the quiet list, their Slack rows count nowhere, and clearing it brings no copy up",
        %{conn: conn} do
     detail = %{
       "ref" => "tri-7",
@@ -321,21 +321,19 @@ defmodule OnticWeb.FleetViewsTest do
     FleetStub.peer!("airbox", %{status: :offline, snapshot: snapshot})
     FleetStub.online!("annex", snapshot, &Req.Test.json(&1, %{"outcome" => "decided"}))
 
-    from_peers = fn -> for r <- Ontic.Attention.state().rows, r.source == :peer, do: r.id end
+    from_peers = fn -> for r <- Ontic.Attention.state().flagged, r.source == :peer, do: r.id end
     row = "peer-annex--" <> id
     assert from_peers.() == [row]
+    refute Enum.any?(Ontic.Attention.state().rows, &(&1.source == :peer))
 
     {:ok, view, _html} = live(conn, "/")
     refute has_element?(view, "[id^='waiting-row-'][id*='slack']")
 
-    unless has_element?(view, "#object-#{row}"),
-      do: view |> element("#waiting-row-#{row}-open") |> render_click()
-
-    view |> element("#object-#{row}-mark_handled") |> render_click()
+    view |> element("#flagged-#{row}-mark_handled") |> render_click()
     render_async(view)
 
     assert from_peers.() == []
-    refute has_element?(view, "#waiting-row-peer-airbox--" <> id)
+    refute has_element?(view, "#flagged-peer-airbox--" <> id)
   end
 
   @tag spec: "ontic.attention.remote_home_actions"

@@ -30,8 +30,15 @@ defmodule Ontic.Attention.Bw do
   """
   @spec row_id(String.t()) :: String.t()
   def row_id(key) do
+    {board, id} = split_key(key)
+    row_id(board, id)
+  end
+
+  @doc "The board and the ticket id of a `key/2`."
+  @spec split_key(String.t()) :: {Path.t(), String.t()}
+  def split_key(key) do
     [id | board] = key |> String.split("#") |> Enum.reverse()
-    row_id(board |> Enum.reverse() |> Enum.join("#"), id)
+    {board |> Enum.reverse() |> Enum.join("#"), id}
   end
 
   @doc "The Home row id of ticket `id` on `board`."

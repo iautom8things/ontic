@@ -166,10 +166,13 @@ defmodule Ontic.AttentionTest do
       assert compact == %{state | agents: []}
       assert %DateTime{} = checked_at = state.sources.mcpd.checked_at
       assert Attention.check_times(DateTime.add(state.at, 30)).mcpd == checked_at
-      assert state.count == 6
+      # A labeled ticket asks nothing they can answer in place, so it counts nowhere.
+      assert state.count == 4
 
       assert Enum.sort(kinds(state)) ==
-               Enum.sort([:card, :draft, :report, :bw, :bw, :quota])
+               Enum.sort([:card, :draft, :report, :quota])
+
+      assert Enum.sort(for r <- state.flagged, do: r.data.ticket.id) == ["bw-2x8", "bw-4c1"]
 
       assert [%Row{data: %{card: %{"id" => "ap_draft"}}}] =
                Enum.filter(state.rows, &(&1.kind == :draft))
@@ -207,9 +210,7 @@ defmodule Ontic.AttentionTest do
       refute gone in list_reads()
       refute Keyword.has_key?(Attention.failing(state), :bw)
 
-      assert Enum.map(Enum.filter(state.rows, &(&1.kind == :bw)), & &1.data.ticket.id) == [
-               "bw-4c1"
-             ]
+      assert Enum.map(state.flagged, & &1.data.ticket.id) == ["bw-4c1"]
 
       assert {:ok, [%{id: "bw-4c1"}]} = Bw.read()
     end
@@ -318,7 +319,7 @@ defmodule Ontic.AttentionTest do
       state = Attention.refresh(now: DateTime.add(@nine, 5, :minute))
 
       assert [{:bw, _message}] = Attention.failing(state)
-      by_kind = Map.new(state.rows, &{&1.kind, &1})
+      by_kind = Map.new(state.rows ++ state.flagged, &{&1.kind, &1})
       assert Attention.down?(state, by_kind.bw)
       refute Attention.down?(state, by_kind.card)
 
@@ -368,7 +369,7 @@ defmodule Ontic.AttentionTest do
       fake_bw!(%{triage => [ticket("bw-2x8", "breaker thresholds", ["needs-owner"])]})
       history!(triage, "bw-2x8", "label bw-2x8 +needs-owner", "2026-12-04 08:00")
 
-      assert [%Row{kind: :bw} = row] = Attention.refresh().rows
+      assert [%Row{kind: :bw} = row] = Attention.refresh().flagged
       assert {:ok, %Ack{} = ack} = Attention.ack(row)
       assert {ack.kind, ack.key, ack.marker} == {:bw, triage <> "#bw-2x8", row.data.ticket.marker}
 
@@ -384,8 +385,8 @@ defmodule Ontic.AttentionTest do
       assert change.actor_kind == :owner
       refute Enum.any?(Map.values(Map.from_struct(ack)), &(is_binary(&1) and &1 =~ "breaker"))
 
-      assert Attention.refresh().rows == []
-      assert Attention.refresh().rows == []
+      assert Attention.refresh().flagged == []
+      assert Attention.refresh().flagged == []
     end
 
     @tag spec: "ontic.attention.ack_until_newer_marker"
@@ -396,19 +397,19 @@ defmodule Ontic.AttentionTest do
       history!(triage, "bw-2x8", "label bw-2x8 +needs-owner", "2026-12-04 08:00")
       history!(triage, "bw-2x80", "label bw-2x80 +needs-owner", "2026-12-04 08:30")
 
-      [row] = Attention.refresh().rows
+      [row] = Attention.refresh().flagged
       {:ok, ack} = Attention.ack(row)
       assert ack.key == Bw.key(triage, "bw-2x8")
 
       history!(triage, "bw-2x8", "comment bw-2x8 \"thresholds look right\"", "2026-12-04 09:00")
-      assert Attention.refresh().rows == []
+      assert Attention.refresh().flagged == []
 
       put_tickets(triage, [ticket("bw-2x8", "breaker thresholds", [])])
       history!(triage, "bw-2x8", "label bw-2x8 -needs-owner", "2026-12-04 09:10")
       put_tickets(triage, [ticket("bw-2x8", "breaker thresholds", ["needs-owner"])])
       history!(triage, "bw-2x8", "label bw-2x8 +needs-owner", "2026-12-04 09:20")
 
-      assert [%Row{kind: :bw}] = Attention.refresh().rows
+      assert [%Row{kind: :bw}] = Attention.refresh().flagged
     end
   end
 

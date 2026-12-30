@@ -139,6 +139,69 @@ defmodule OnticWeb.HomeNoteCardTest do
     assert_receive {:asked, "settle"}, 2_000
   end
 
+  @tag spec: "ontic.attention.flagged_list"
+  @tag spec: "ontic.attention.shared_once"
+  test "flagged tickets of linked machines stand once in the quiet list, and each takes what its release knows",
+       %{conn: conn} do
+    FleetStub.use_stub!()
+    test = self()
+
+    flagged = fn id, board, more ->
+      detail = Map.merge(%{"ref" => id, "board" => board, "marker" => "m1"}, more)
+
+      %{
+        "id" => "bw-#{id}-1",
+        "group" => "decide",
+        "kind" => "bw",
+        "title" => "Pick a name for #{id}",
+        "detail" => detail,
+        "digest" => Ontic.Fleet.Remote.digest(detail)
+      }
+    end
+
+    snapshot = fn waiting, caps ->
+      %{
+        "waiting" => waiting,
+        "workers" => [],
+        "projects" => [],
+        "agents" => [],
+        "capabilities" => Map.put(caps, "home_actions", true)
+      }
+    end
+
+    answer = fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:asked, Jason.decode!(body)["decision"]})
+      Req.Test.json(conn, %{"outcome" => "decided"})
+    end
+
+    shared = flagged.("gd-1", "garden", %{"ask" => true})
+    FleetStub.online!("annex", snapshot.([shared], %{"flags" => true}), answer)
+    old = snapshot.([shared, flagged.("gd-2", "garden", %{})], %{})
+    FleetStub.online!("oldbox", old, answer)
+
+    view = home(conn)
+    assert has_element?(view, "#waiting-flagged summary", ~r/2\s+tickets flagged for you/)
+    refute Enum.any?(Ontic.Attention.state().rows, &(&1.kind == :bw))
+
+    new = "#flagged-peer-annex--bw-gd-1-1"
+    assert has_element?(view, new, "gd-1")
+    refute has_element?(view, "#flagged-peer-oldbox--bw-gd-1-1")
+    refute has_element?(view, new <> "-mark_handled")
+    assert has_element?(view, "#flagged-peer-oldbox--bw-gd-2-1-mark_handled", "Mark handled")
+    refute has_element?(view, "#flagged-peer-oldbox--bw-gd-2-1-remove_flag")
+
+    # Asked, the ticket stays. Its flag taken off, the other machine's copy stays away too.
+    view |> element(new <> "-ask_question") |> render_click()
+    assert_receive {:asked, "ask_question"}, 2_000
+    assert render_async(view) =~ "Asked the PM on annex for the question."
+    view |> element(new <> "-remove_flag:not([disabled])") |> render_click()
+    assert_receive {:asked, "remove_flag"}, 2_000
+    assert render_async(view) =~ "Flag removed on annex."
+
+    assert [%{data: %{remote_id: "bw-gd-2-1"}}] = Ontic.Attention.state().flagged
+  end
+
   @tag spec: "ontic.harness.claude.req.check_again"
   @tag spec: "ontic.harness.claude.scn.check_again_settles"
   test "Check again runs one check, shows it on every page and settles the card when it passes",

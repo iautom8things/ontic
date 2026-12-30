@@ -75,9 +75,9 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.Projects.Project
   alias Ontic.Repo
   alias Ontic.Sessions.Session
-  alias Ontic.Tools.Status
   alias Ontic.Workers.Commitment
   alias OnticWeb.AgentLive.Grid
+  alias OnticWeb.TicketComponents
   alias OnticWeb.Components.HomeOpsComponents
   alias OnticWeb.InstancesComponents
   alias OnticWeb.{DomainFocus, ObjectComponents, SnoozeMenu, ThreadComponents, ThreadLive}
@@ -420,16 +420,8 @@ defmodule OnticWeb.ThreadLive.Home do
   defp handle_async({:home_feed, visit}, {:ok, feed}, socket) do
     socket =
       if socket.assigns.home_on and socket.assigns.home_visit == visit do
-        lead =
-          socket.assigns.home_lead
-          |> Map.merge(%{
-            uncited: feed.uncited,
-            handover: feed.handover
-          })
-
         socket
         |> assign(
-          home_lead: lead,
           home_details: Map.merge(socket.assigns.home_details, feed.details),
           home_feed: AsyncResult.ok(true)
         )
@@ -557,7 +549,9 @@ defmodule OnticWeb.ThreadLive.Home do
         case result do
           {:ok, reply} ->
             # A third machine's copy must not take the place of the one they cleared.
-            if decision == "mark_handled" and match?({:ok, _}, reply), do: Shared.settle(row)
+            if decision in ~w(mark_handled remove_flag) and match?({:ok, _}, reply),
+              do: Shared.settle(row)
+
             decision_reply(socket, row, decision, reply)
 
           {:exit, _} ->
@@ -594,16 +588,40 @@ defmodule OnticWeb.ThreadLive.Home do
     {:halt, socket}
   end
 
+  defp handle_async({:flag, id, what, key}, result, socket) do
+    socket = update(socket, :home_approving, &List.delete(&1, id))
+
+    socket =
+      case result do
+        {:ok, {:ok, _ack}} when what == "remove_flag" ->
+          socket |> settled() |> toast("Flag removed.", "flag:" <> key)
+
+        {:ok, {:ok, pm}} ->
+          socket |> settled() |> put_flash(:info, "Asked #{pm.name} for the question.")
+
+        {:ok, {:error, reason}} ->
+          put_flash(socket, :error, message(reason))
+
+        {:exit, _why} ->
+          put_flash(
+            socket,
+            :error,
+            "That did not finish. The ticket is still flagged. Try again."
+          )
+      end
+
+    {:halt, socket}
+  end
+
   defp handle_async(_name, _result, socket), do: {:cont, socket}
 
   defp refresh_home_clock(socket) do
     now = DateTime.utc_now()
 
-    %{home_now: loaded_at, home_quota_ids: quota_ids, home_backlog_at: backlog_at} =
-      socket.assigns
+    %{home_quota_ids: quota_ids, home_backlog_at: backlog_at} = socket.assigns
 
     cond do
-      Attention.chat_outcomes_changed?(quota_ids, loaded_at) ->
+      Attention.chat_outcomes_changed?(quota_ids) ->
         socket |> Shell.put_attention(Attention.state(now: now)) |> load()
 
       backlog_at && DateTime.after?(now, backlog_at) ->
@@ -670,8 +688,6 @@ defmodule OnticWeb.ThreadLive.Home do
         %{
           greeting: greeting(now),
           backlog: backlog(state.rows, now),
-          uncited: [],
-          handover: nil,
           count: state.count
         }
         |> put_peers(socket.assigns.home_lead, state.rows)
@@ -697,7 +713,6 @@ defmodule OnticWeb.ThreadLive.Home do
       |> put_focus()
       |> sync_waiting_stream()
       |> start_async({:home_feed, visit}, fn ->
-        uncited_map = Status.uncited(Status.owner(now))
         shown = visible_rows(drawn, limit, group_by, row_projects)
         rows = Enum.reject(shown, &(&1.source == :peer))
 
@@ -707,8 +722,6 @@ defmodule OnticWeb.ThreadLive.Home do
         details_map = Map.merge(handover_paths(linked), details(expanded, combine))
 
         %{
-          uncited: Enum.sort_by(uncited_map, &(-elem(&1, 1))),
-          handover: if(map_size(uncited_map) > 0, do: handover_path()),
           details: details_map,
           visible_rows: rows ++ linked_turns(shown)
         }
@@ -1531,13 +1544,9 @@ defmodule OnticWeb.ThreadLive.Home do
   ## The lead line
 
   defp lead(state, now) do
-    uncited = Status.uncited(Status.owner(now))
-
     %{
       greeting: greeting(now),
       backlog: backlog(state.rows, now),
-      uncited: Enum.sort_by(uncited, &(-elem(&1, 1))),
-      handover: if(map_size(uncited) > 0, do: handover_path()),
       count: state.count
     }
   end
@@ -1569,24 +1578,6 @@ defmodule OnticWeb.ThreadLive.Home do
         hour when hour < 18 -> "Afternoon"
         _hour -> "Evening"
       end
-    end
-  end
-
-  # The triage project's Acceptance row, where "Re-run acceptance" lands. The
-  # link stays for a page without its hook; the tap itself is att_rerun.
-  defp handover_path do
-    case triage() do
-      %{slug: slug} -> "/projects/#{slug}?tab=handover#acceptance"
-      nil -> "/projects"
-    end
-  end
-
-  defp triage do
-    with %{project_id: id} when is_binary(id) <- Agents.get("triage-pm"),
-         %{} = project <- Projects.get(id, as: :owner) do
-      project
-    else
-      _ -> nil
     end
   end
 
@@ -1732,15 +1723,6 @@ defmodule OnticWeb.ThreadLive.Home do
         label: "Dismiss",
         icon: "hero-x-mark-mini",
         on_pick: JS.push("att_deny", value: %{row: id})
-      }
-    ]
-
-  defp waiting_actions(%Row{action: :mark_handled, id: id}),
-    do: [
-      %{
-        label: "Mark handled",
-        icon: "hero-check-mini",
-        on_pick: JS.push("att_ack", value: %{row: id, how: "mark"})
       }
     ]
 
@@ -1890,31 +1872,6 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  # "Re-run acceptance on <harness>" (ontic.evals.chief_rerun): a new
-  # acceptance run through Ontic.Evals.run/3, with the Run button's
-  # refusals, then the harness's row on the Handover tab.
-  defp tap("att_rerun", %{"harness" => name}, socket) do
-    with harness when not is_nil(harness) <- Grid.harness(name),
-         %{} = project <- triage() do
-      socket =
-        case Ontic.Evals.run(project, harness) do
-          {:ok, _run} ->
-            put_flash(socket, :info, "Running acceptance on #{harness_text(harness)}.")
-
-          {:error, {:refused, why}} ->
-            put_flash(socket, :error, String.trim_trailing(why, ".") <> ".")
-
-          {:error, reason} ->
-            Logger.warning("home: re-running acceptance did not start: #{inspect(reason)}")
-            put_flash(socket, :error, "The acceptance run did not start. Try again.")
-        end
-
-      push_navigate(socket, to: "/projects/#{project.slug}?tab=handover#acceptance")
-    else
-      _ -> socket
-    end
-  end
-
   defp tap("att_group_by", %{"by" => by}, socket) do
     mode = if by == "project", do: :project, else: :action
 
@@ -1997,7 +1954,7 @@ defmodule OnticWeb.ThreadLive.Home do
         socket
         |> assign(home_toast: nil)
         |> settled()
-        |> put_flash(:info, "Undone. It's back under Waiting on you.")
+        |> put_flash(:info, undone(change_id))
 
       {:error, reason} ->
         socket |> assign(home_toast: nil) |> put_flash(:error, message(reason))
@@ -2006,8 +1963,13 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp tap(_event, _params, socket), do: socket
 
+  defp undone("flag:" <> _key), do: "Undone. The ticket is flagged again."
+  defp undone(_change_id), do: "Undone. It's back under Waiting on you."
+
   # No ledger change records a commitment, so its toast names the commitment.
   defp undo("commitment:" <> id), do: Commitment.undo_dismiss(id)
+
+  defp undo("flag:" <> key), do: Attention.put_flag_back(key)
 
   defp undo("sweep-" <> how) do
     [how, id] = String.split(how, ":", parts: 2)
@@ -2264,18 +2226,26 @@ defmodule OnticWeb.ThreadLive.Home do
     |> start_async({:att_check, harness}, fn -> Ontic.Canary.Card.check_again(harness) end)
   end
 
-  defp act("att_ack", %Row{} = row, %{"how" => how}, socket) when how in ~w(open hand mark) do
-    with {:ok, pm} <- hand(row, how),
-         {:ok, _ack} <- Attention.ack(row) do
-      socket = settled(socket)
-
-      case how do
-        "hand" -> put_flash(socket, :info, "Handed to #{pm.name}.")
-        "mark" -> put_flash(socket, :info, "Marked handled.")
-        "open" -> open_ticket(socket, row)
-      end
-    else
+  defp act("att_ack", %Row{} = row, %{"how" => "mark"}, socket) do
+    case Attention.ack(row) do
+      {:ok, _ack} -> socket |> settled() |> put_flash(:info, "Marked handled.")
       {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
+
+  # The board or the PM's session can take a moment, so no tap holds the page.
+  defp act("att_flag", %Row{kind: :bw, id: id} = row, %{"decision" => what}, socket)
+       when what in ~w(remove_flag ask_question) do
+    if id in socket.assigns.home_approving do
+      socket
+    else
+      socket
+      |> update(:home_approving, &[id | &1])
+      |> start_async({:flag, id, what, row.data.ticket.key}, fn ->
+        if what == "remove_flag",
+          do: Attention.remove_flag(row),
+          else: Attention.ask_question(row)
+      end)
     end
   end
 
@@ -2547,6 +2517,12 @@ defmodule OnticWeb.ThreadLive.Home do
       {:ok, {:kept, answer}} ->
         socket |> decision_state(id, nil) |> put_kept(id, answer)
 
+      # The ticket stays in the list, and its next snapshot says when they asked.
+      {:ok, outcome} when decision == "ask_question" ->
+        socket
+        |> decision_state(id, nil)
+        |> put_flash(:info, remote_text(outcome, decision, kind, instance))
+
       {:ok, {:undoable, change_id}} ->
         text = remote_text("decided", decision, kind, instance)
         there = %{id: id, instance: instance, target: {kind, data.remote_id}, sent?: false}
@@ -2671,6 +2647,8 @@ defmodule OnticWeb.ThreadLive.Home do
   def remote_text("deny", instance), do: "Denied on #{instance}."
   def remote_text("allow_once", instance), do: "Allowed once on #{instance}."
   def remote_text("thumbs_up", instance), do: "Thumbs up on #{instance}."
+  def remote_text("remove_flag", instance), do: "Flag removed on #{instance}."
+  def remote_text("ask_question", instance), do: "Asked the PM on #{instance} for the question."
   def remote_text("mark_handled", instance), do: "Marked handled on #{instance}."
   def remote_text("settle", instance), do: "Settled on #{instance}."
   def remote_text("restore", instance), do: "Restored on #{instance}."
@@ -2705,31 +2683,6 @@ defmodule OnticWeb.ThreadLive.Home do
       %{state | rows: rows}
     end)
   end
-
-  defp open_ticket(socket, %Row{kind: :bw, data: %{ticket: ticket}}) do
-    case Ontic.Bw.Store.board(ticket.board) do
-      %{slug: slug} ->
-        push_navigate(socket, to: ~p"/tickets/#{slug}/#{ticket.id}")
-
-      nil ->
-        put_flash(
-          socket,
-          :info,
-          "This board is unavailable. Browse tickets to choose another board."
-        )
-    end
-  end
-
-  defp open_ticket(socket, _row), do: socket
-
-  defp hand(row, "hand") do
-    case Attention.hand_to_pm(row) do
-      {:ok, %{agent: pm}} -> {:ok, pm}
-      error -> error
-    end
-  end
-
-  defp hand(_row, _how), do: {:ok, nil}
 
   # Retry on a quota-ended turn saves the pair they tapped as the thread's
   # pick and runs the turn again there, as the thread page's Retry does
@@ -2862,10 +2815,11 @@ defmodule OnticWeb.ThreadLive.Home do
   def message(:stale_evidence), do: "The source changed or is unavailable. Nothing was added."
   def message(:already_recorded), do: "This note already exists. You can skip this proposal."
   def message(:nothing_to_undo), do: "Nothing to undo."
-  def message(:no_pm), do: "There is no PM to hand it to."
+  def message(:no_pm), do: "There is no PM to ask."
+  def message(:asked), do: "You asked for the question already."
 
   def message({:no_allowed_profile, _domain}),
-    do: "No profile on this machine can run this project's manager, so nothing was handed off."
+    do: "No profile on this machine can run this project's manager, so nobody was asked."
 
   def message(:live), do: "That agent has a live session already. Send it a message instead."
   def message(:not_a_conflict), do: "That item names no conflict. Nothing changed."
@@ -3111,8 +3065,7 @@ defmodule OnticWeb.ThreadLive.Home do
         :if={
           @lead &&
             (@rows != [] or @lead[:kept?] or @failing != [] or @peers_down != [] or
-               is_map(@lead.backlog) or
-               @lead.uncited != [])
+               is_map(@lead.backlog) or @attention.flagged != [])
         }
         class="relative flex min-w-0 items-start gap-3"
       >
@@ -3152,6 +3105,12 @@ defmodule OnticWeb.ThreadLive.Home do
             check_labels={@check_labels}
             remaining={length(@rows) - @waiting_limit}
           />
+          <.flagged
+            :if={@attention.flagged != []}
+            attention={@attention}
+            decisions={@lead[:decisions] || %{}}
+            busy={@approving}
+          />
           <.snoozed :if={@attention.snoozed != []} rows={@attention.snoozed} />
           <.row_context id="waiting-ctx" ctx={@ctx} close="home_ctx_close" />
           <div :if={@lead.backlog} id="home-backlog-row" class="flex flex-wrap items-center gap-3">
@@ -3170,44 +3129,6 @@ defmodule OnticWeb.ThreadLive.Home do
             >
               Clear {@batch_stale_count} stale
             </.button>
-          </div>
-          <div :for={{harness, n} <- @lead.uncited} id={"home-uncited-" <> harness} class="grid gap-2">
-            <p class="max-w-(--o-layout-object) text-body text-ink">
-              In {turns(n)} of the last {Status.uncited_days()} days,
-              <.harness_name harness={harness_key(harness)} />
-              did not say which of Ontic's facts its answer used.
-            </p>
-            <p
-              id={"home-uncited-" <> harness <> "-help"}
-              class="max-w-(--o-layout-object) text-body-sm text-graphite"
-            >
-              You can leave this: a turn drops out of the count after {Status.uncited_days()} days. Re-run acceptance asks your saved test questions again and opens the results. The old replies stay as they are.
-            </p>
-            <div>
-              <.button
-                id={"rerun-" <> harness}
-                navigate={@lead.handover}
-                phx-hook=".Rerun"
-                data-harness={harness}
-                size="sm"
-              >
-                Re-run acceptance on <.harness_name harness={harness_key(harness)} />
-              </.button>
-              <script :type={Phoenix.LiveView.ColocatedHook} name=".Rerun">
-                // The tap starts the run on the server, which then opens the
-                // harness's row; a click that opens a new tab follows the link.
-                export default {
-                  mounted() {
-                    this.el.addEventListener("click", (e) => {
-                      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
-                      e.preventDefault()
-                      e.stopPropagation()
-                      this.pushEvent("att_rerun", {harness: this.el.dataset.harness})
-                    })
-                  }
-                }
-              </script>
-            </div>
           </div>
           <%!-- A lamp opens its source's sheet: a popover under the lamp on the
                desk, a bottom sheet on the phone, over the page and never in
@@ -3618,6 +3539,139 @@ defmodule OnticWeb.ThreadLive.Home do
     """
   end
 
+  # Labeled tickets with nothing to answer in place, on one quiet line that opens them
+  # (ontic.attention.flagged_list). They wait on nobody's answer, so they count nowhere.
+  attr :attention, Attention, required: true
+  attr :decisions, :map, required: true
+  attr :busy, :list, required: true, doc: "the rows whose tap still runs"
+
+  defp flagged(assigns) do
+    ~H"""
+    <details
+      id="waiting-flagged"
+      phx-mounted={JS.ignore_attributes(["open"])}
+      class="group/flagged max-w-(--o-layout-object) text-meta"
+    >
+      <summary class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 px-4 font-semibold text-graphite hover:text-ink max-desk:px-0 desk:min-h-(--o-control-sm)">
+        <.icon name="hero-flag-micro" class="size-4 shrink-0 text-icon" />
+        <span>
+          <span id="waiting-flagged-count">{length(@attention.flagged)}</span>
+          {if(length(@attention.flagged) == 1, do: "ticket", else: "tickets")} flagged for you
+        </span>
+        <.icon
+          name="hero-chevron-right-micro"
+          class="size-3.5 transition-transform group-open/flagged:rotate-90"
+        />
+      </summary>
+      <ul class="grid grid-cols-1 px-2 max-desk:px-0">
+        <.flagged_row
+          :for={row <- @attention.flagged}
+          row={row}
+          decision={@decisions[row.id]}
+          down={Attention.down?(@attention, row) or row.id in @busy or locked?(@decisions[row.id])}
+        />
+      </ul>
+    </details>
+    """
+  end
+
+  attr :row, Row, required: true
+  attr :decision, :any, required: true, doc: "what became of a tap for a linked machine"
+  attr :down, :boolean, required: true
+
+  defp flagged_row(assigns) do
+    assigns = assign(assigns, flag_of(assigns.row))
+
+    ~H"""
+    <li
+      id={"flagged-" <> @row.id}
+      class="flex min-h-(--o-row) min-w-0 items-start gap-2.5 border-t border-line px-2 py-2 first:border-t-0 max-desk:px-0 desk:items-center"
+    >
+      <.row_who who={@row.who} />
+      <div class="flex min-w-0 flex-1 flex-col gap-2 desk:flex-row desk:items-center">
+        <div class="grid min-w-0 flex-1 gap-0.5">
+          <p class="wrap-anywhere text-body-sm text-ink">
+            {index_title(@row)} <.ref_after :if={@ref} ref={@ref} />
+          </p>
+          <p :if={@asked} class="wrap-anywhere text-meta text-ink-2">{@asked}</p>
+          <p :if={@asked_at} id={"flagged-" <> @row.id <> "-asked"} class="text-graphite">
+            You asked for the question {Stamp.at(@asked_at)}.
+          </p>
+          <p :if={is_binary(@decision)} class="text-meta text-ink">{@decision}</p>
+          <.instance_tag
+            :if={@row.source == :peer}
+            name={@row.data.instance}
+            class="justify-self-start"
+          />
+        </div>
+        <div class="flex shrink-0 flex-wrap items-center gap-x-0.5 gap-y-2 desk:gap-2">
+          <.button
+            :if={@open}
+            id={"flagged-" <> @row.id <> "-open"}
+            size="sm"
+            class="max-desk:px-2"
+            {@open}
+          >
+            Open
+          </.button>
+          <.button
+            :for={{what, label} <- @acts}
+            id={"flagged-" <> @row.id <> "-" <> what}
+            type="button"
+            size="sm"
+            class="max-desk:px-2"
+            intent={:tertiary}
+            phx-click={if(@row.source == :peer, do: "att_remote", else: "att_flag")}
+            phx-value-row={@row.id}
+            phx-value-decision={what}
+            disabled={@down}
+          >
+            {label}
+          </.button>
+        </div>
+      </div>
+    </li>
+    """
+  end
+
+  @flag_acts [
+    {"ask_question", "Ask for the question"},
+    {"remove_flag", "Remove flag"},
+    {"mark_handled", "Mark handled"}
+  ]
+
+  # What a flagged ticket's row reads and offers, for one of this machine and for a linked one.
+  defp flag_of(%Row{source: :peer, data: %{meta: meta}} = row) do
+    offered = Remote.offered(row)
+
+    %{
+      ref: meta[:ref],
+      asked: nil,
+      asked_at: meta[:asked_at],
+      open: if(meta[:link], do: %{href: meta.link, target: "_blank", rel: "noopener noreferrer"}),
+      acts: Enum.filter(@flag_acts, fn {what, _label} -> what in offered end)
+    }
+  end
+
+  defp flag_of(%Row{data: %{ticket: ticket} = data}) do
+    board = Ontic.Bw.Store.board(ticket.board)
+    detail = if board, do: Ontic.Bw.Store.get_detail(ticket.board, ticket.id)
+    ask? = data.ask? and data.asked_at == nil
+
+    %{
+      ref: ticket.id,
+      asked: detail && TicketComponents.asked(detail),
+      asked_at: data.asked_at,
+      open: if(board, do: %{navigate: ~p"/tickets/#{board.slug}/#{ticket.id}"}),
+      acts:
+        for(
+          {what, _} = act <- @flag_acts,
+          what == "remove_flag" or (what == "ask_question" and ask?),
+          do: act
+        )
+    }
+  end
+
   # What the owner put away, on one quiet line that opens it.
   attr :rows, :list, required: true
 
@@ -3850,7 +3904,6 @@ defmodule OnticWeb.ThreadLive.Home do
 
   # Draw a ticket's ref muted after the words that name it. A hold's h- ref
   # stays on its object right below the index, so its row leaves it out.
-  defp row_ref(%Row{kind: :bw, data: %{ticket: %{id: ref}}}), do: ref
   defp row_ref(_row), do: nil
 
   defp row_path(%Row{kind: :handover, id: id}, details),
@@ -4155,25 +4208,6 @@ defmodule OnticWeb.ThreadLive.Home do
     >
       <.icon name="hero-hand-thumb-up-mini" class="size-4" />
       <span class="max-sm:hidden">Thumbs up</span>
-    </.button>
-    """
-  end
-
-  defp row_action(%{row: %Row{action: :mark_handled}} = assigns) do
-    ~H"""
-    <.button
-      id={"waiting-row-" <> @row.id <> "-mark"}
-      type="button"
-      size="sm"
-      phx-click="att_ack"
-      phx-value-row={@row.id}
-      phx-value-how="mark"
-      disabled={@down}
-      class={@class}
-      aria-label="Mark handled"
-    >
-      <.icon name="hero-check-mini" class="size-4" />
-      <span class="max-sm:hidden">Mark handled</span>
     </.button>
     """
   end
@@ -4594,12 +4628,6 @@ defmodule OnticWeb.ThreadLive.Home do
   # The words after the hero's count: "6 things need you".
   defp things(1), do: "thing needs you"
   defp things(_n), do: "things need you"
-
-  defp turns(1), do: "1 turn"
-  defp turns(n), do: "#{n} turns"
-
-  defp harness_key(harness) when is_binary(harness), do: String.to_existing_atom(harness)
-  defp harness_key(harness), do: harness
 
   defp source_key("bw"), do: :bw
   defp source_key("mcpd"), do: :mcpd

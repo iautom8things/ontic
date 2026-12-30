@@ -22,7 +22,7 @@ defmodule Ontic.Attention.Row do
       its rows' buttons (ontic.attention.failing_source_lamp).
     * `action` - the one-tap action its index row carries, or nil
       (ontic.attention.index_primary_actions): `:approve`, `:thumbs_up`,
-      `:retry`, `:mark_handled`, `:skip`, `:dismiss` or `:got_it`. A row with one starts
+      `:retry`, `:skip`, `:dismiss` or `:got_it`. A row with one starts
       folded, except a note with `:got_it`.
     * `who` - the agent it comes from (`%{name:, pick:}`), or a neutral
       tile (`%{tile: :ticket | :person | :mention | :quota | :mcpd | :command | :update}`).
@@ -42,8 +42,7 @@ defmodule Ontic.Attention.Row do
           kind: atom(),
           source: :ontic | :mcpd | :bw | :sessions,
           title: String.t(),
-          action:
-            :approve | :thumbs_up | :retry | :mark_handled | :skip | :dismiss | :got_it | nil,
+          action: :approve | :thumbs_up | :retry | :skip | :dismiss | :got_it | nil,
           at: DateTime.t() | nil,
           shelf: :agents | :new | nil,
           who: map(),

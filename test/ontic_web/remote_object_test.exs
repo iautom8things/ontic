@@ -434,8 +434,9 @@ defmodule OnticWeb.RemoteObjectTest do
   @tag spec: ["ontic.attention.remote_home_actions", "ontic.attention.every_card_clears"]
   test "every kind of card has a control that clears it, from this machine and from a linked one" do
     kinds = drawn_kinds()
-    # Home leaves both to the Update button (ontic.web.shell.req.update_button).
-    assert Remote.kinds() -- kinds == [:update_approval, :update_failed]
+    # Home lists a flagged ticket on a line of its own (ontic.attention.flagged_list) and leaves
+    # both updates to the Update button (ontic.web.shell.req.update_button).
+    assert Remote.kinds() -- kinds == [:bw, :update_approval, :update_failed]
 
     for kind <- kinds do
       {data, detail} = least(kind)
@@ -552,7 +553,6 @@ defmodule OnticWeb.RemoteObjectTest do
     do: {%{waiting: %{part: "- A rule.", tasks: [], changed?: true, version: 1}, path: "/"}, %{}}
 
   defp least(:card), do: {%{card: %{"id" => "c1", "digest" => "d1"}}, %{}}
-  defp least(:bw), do: {%{ticket: %{id: "a-1", board: "a", link: nil}}, %{}}
 
   defp least(:quota) do
     session = %Session{
