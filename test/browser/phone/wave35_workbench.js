@@ -123,8 +123,8 @@ async (page, {act}) => {
 
       // Keys, while the agent works.
       const work = act("long-code")
-      const running = () => tab.locator("#composer-stop").count()
-      await tab.waitForSelector("#composer-stop", {state: "attached"})
+      const running = () => tab.locator("#composer[data-running=true]").count()
+      await tab.waitForSelector("#composer[data-running=true]", {state: "attached"})
       const start = await place()
       const focus = () => tab.evaluate(() => document.activeElement.id)
       const seen = () => tab.locator(shown + " > section").getAttribute("id")

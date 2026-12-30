@@ -3525,10 +3525,11 @@ defmodule OnticWeb.ThreadLive.Remote do
         {:reply, %{open: false}, socket}
 
       socket.assigns.both? ->
-        {:reply, %{open: true}, open_workbench(socket, at)}
+        {:reply, %{open: true}, open_workbench(socket, at, params["full"])}
 
       true ->
-        {:reply, %{open: true}, socket |> open_workbench(at) |> leave_activity(remote)}
+        {:reply, %{open: true},
+         socket |> open_workbench(at, params["full"]) |> leave_activity(remote)}
     end
   end
 
@@ -4562,9 +4563,9 @@ defmodule OnticWeb.ThreadLive.Remote do
         do: brief
   end
 
-  defp open_workbench(socket, at) do
+  defp open_workbench(socket, at, full? \\ nil) do
     socket = if socket.assigns.both?, do: socket, else: clear_side(socket)
-    put(socket, workbench: %{at: at, turn: System.unique_integer()})
+    put(socket, workbench: %{at: at, turn: System.unique_integer(), full?: full?})
   end
 
   # Whether the Inspector or the diff stands beside the thread.
@@ -4667,6 +4668,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           }
           at={@remote.workbench[:at]}
           turn={@remote.workbench[:turn]}
+          full={@remote.workbench[:full?]}
+          agent={@voice.name}
           briefs={@briefs ++ @shows}
           thread={nil}
           thread_key={{@remote.instance, @remote.slug}}

@@ -1273,6 +1273,9 @@ defmodule OnticWeb.Components.Surfaces do
           if (keep && t.closest(keep)) return
           // An inline panel is part of the page: Escape or its close shuts it.
           if (this.inline()) return
+          // A tap beside a panel in full screen makes it small again.
+          const small = "fullscreen" in this.el.dataset && this.el.querySelector("[data-escape]")
+          if (small) return small.click()
           if ("x" in this.el.dataset && e.pointerType === "touch") swallow()
           this.close(t)
           if (document.activeElement?.id === "composer-input" && this.trigger()?.closest("#composer-switch") &&
