@@ -12084,6 +12084,13 @@ defmodule OnticWeb.ThreadLive do
     """
   end
 
+  # A closed workbench shows none of them, and the state changes with each piece of a reply.
+  defp own_agents(%{workbench: nil}), do: []
+  defp own_agents(assigns), do: Entries.own_agents(assigns.state, assigns.runs)
+
+  defp lineage_key(%{key: {:session, id}}), do: "helper:" <> id
+  defp lineage_key(%{key: key}), do: Ontic.Threads.Tree.key(key)
+
   # A swarm's board or a council's room fills the page. Inspector would lie over it, so it
   # waits and is there again when the room closes.
   defp room?(%{swarm_board: %{id: id}, swarms: swarms}) when is_map_key(swarms, id), do: true
@@ -12180,6 +12187,7 @@ defmodule OnticWeb.ThreadLive do
       )
       |> derive([:attention, :slug, :delegated_workers], &%{asked_elsewhere: asked_elsewhere(&1)})
       |> derive([:attention, :live_action], &%{home_attention: home_attention(&1)})
+      |> derive([:workbench, :state, :runs], &%{own_agents: own_agents(&1)})
       # The state changes with each piece of a reply, and what the page says of it seldom does.
       |> derive(
         [:state],
@@ -12272,6 +12280,10 @@ defmodule OnticWeb.ThreadLive do
               else: []
           }
           thread={@thread}
+          thread_key={lineage_key(@thread)}
+          threads={@threads}
+          focus={@domain_focus}
+          native={@own_agents}
         />
         <.live_component
           module={OnticWeb.ExternalSessionSheet}

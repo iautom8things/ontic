@@ -22,7 +22,7 @@ defmodule OnticWeb.ThreadPanel do
 
   alias OnticWeb.Components.CardChat
 
-  alias OnticWeb.{PartComponents, ThreadComponents}
+  alias OnticWeb.{PartComponents, ThreadComponents, ThreadLineage}
 
   @lock "ontic:interaction"
 
@@ -36,7 +36,10 @@ defmodule OnticWeb.ThreadPanel do
   defp hold(js \\ %JS{}),
     do: JS.dispatch(js, @lock, detail: %{reason: "workbench", on: true})
 
-  @doc "The header's way in, with how many wait. It shows while something does."
+  @doc """
+  The header's way in, with how many wait. On the phone and at half a screen, where the title
+  needs the room, it shows only while something does: `from_more/1` is the way in there.
+  """
   attr :count, :integer, required: true
   attr :open, :boolean, required: true
   attr :class, :string, default: nil
@@ -44,21 +47,40 @@ defmodule OnticWeb.ThreadPanel do
   def toggle(assigns) do
     ~H"""
     <.button
-      :if={@count > 0}
       id="workbench-toggle"
       intent={:tertiary}
       size="sm"
-      aria-label={"Workbench, #{@count} waiting"}
-      title={"Workbench, #{@count} waiting"}
+      aria-label={words(@count)}
+      title={words(@count)}
       aria-expanded={to_string(@open)}
       phx-click={if @open, do: close(), else: open(nil)}
-      class={["relative desk:@max-lg:-mx-1", @class]}
+      class={["relative desk:@max-lg:-mx-1", @count == 0 && "max-desk:hidden @max-sm:hidden", @class]}
     >
       <.icon name="hero-inbox-arrow-down" class="size-5 shrink-0" />
       <%!-- At half a screen it stands on the glyph's corner, so the title keeps its room. --%>
-      <span class="inline-flex desk:@max-sm:absolute desk:@max-sm:top-0.5 desk:@max-sm:right-0">
+      <span
+        :if={@count > 0}
+        class="inline-flex desk:@max-sm:absolute desk:@max-sm:top-0.5 desk:@max-sm:right-0"
+      >
         <OnticWeb.ShellComponents.badge>{@count}</OnticWeb.ShellComponents.badge>
       </span>
+    </.button>
+    """
+  end
+
+  defp words(0), do: "Workbench"
+  defp words(count), do: "Workbench, #{count} waiting"
+
+  @doc "The way in from More, for a header with no room for one more button."
+  def from_more(assigns) do
+    ~H"""
+    <.button
+      id="thread-more-workbench"
+      intent={:tertiary}
+      class="w-full justify-start! gap-2"
+      phx-click={"thread-more" |> close_sheet() |> JS.concat(open(nil))}
+    >
+      <.icon name="hero-inbox-arrow-down-mini" class="size-4" /> Workbench
     </.button>
     """
   end
@@ -101,7 +123,11 @@ defmodule OnticWeb.ThreadPanel do
        opened: [],
        down: [],
        decisions: %{},
-       names: %{}
+       names: %{},
+       thread_key: nil,
+       threads: %{},
+       focus: :all,
+       native: []
      )}
   end
 
@@ -254,7 +280,6 @@ defmodule OnticWeb.ThreadPanel do
         previous: place && place > 0 && Enum.at(rows, place - 1),
         next: place && Enum.at(rows, place + 1),
         waits: waits,
-        several?: map_size(known) > 1,
         next_wait: next_wait(waits, rows, place),
         settled?: Enum.any?(order, &(not known[&1].asks?)),
         close: close()
@@ -304,11 +329,11 @@ defmodule OnticWeb.ThreadPanel do
           <PartComponents.workbench_frames entry={@widget} owner={@owner} />
           <header
             :if={@turn}
-            data-sheet-step={@brief && @several?}
+            data-sheet-step={@brief != nil}
             class="flex min-h-(--o-hit) shrink-0 items-center gap-1 border-b border-line px-3 desk:min-h-(--o-sp-12) desk:bg-tray desk:pl-4"
           >
             <.button
-              :if={@brief && @several?}
+              :if={@brief}
               id="workbench-back"
               data-sheet-back
               data-escape
@@ -323,7 +348,7 @@ defmodule OnticWeb.ThreadPanel do
             </.button>
             <h2
               id="workbench-title"
-              class={["text-body font-semibold text-ink", @brief && @several? && "sr-only"]}
+              class={["text-body font-semibold text-ink", @brief && "sr-only"]}
             >
               Workbench
             </h2>
@@ -369,12 +394,13 @@ defmodule OnticWeb.ThreadPanel do
           </header>
 
           <div
-            :if={@turn && !@brief}
+            :if={@turn}
             id="workbench-list"
+            hidden={@brief != nil}
             class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-safe-sheet"
           >
             <div
-              :if={@order != []}
+              :if={@order != [] and !@brief}
               id="workbench-needs"
               class="flex min-h-(--o-hit) items-center justify-between gap-2 desk:min-h-(--o-row)"
             >
@@ -391,22 +417,15 @@ defmodule OnticWeb.ThreadPanel do
                 Reset order
               </.button>
             </div>
-            <.empty_state
-              :if={@order == [] and @shows == []}
-              id="workbench-empty"
-              icon="hero-check-circle"
-            >
-              Nothing waits for you in this thread.
-            </.empty_state>
             <.item_rows
-              :if={@order != []}
+              :if={@order != [] and !@brief}
               id="workbench-rows"
               keys={@order}
               known={@known}
               target={@myself}
             />
             <.button
-              :if={@earlier != []}
+              :if={@earlier != [] and !@brief}
               id="workbench-earlier"
               type="button"
               intent={:tertiary}
@@ -423,13 +442,13 @@ defmodule OnticWeb.ThreadPanel do
               /> Answered earlier ({length(@earlier)})
             </.button>
             <.item_rows
-              :if={@earlier?}
+              :if={@earlier? and !@brief}
               id="workbench-earlier-rows"
               keys={@earlier}
               known={@known}
               target={@myself}
             />
-            <div :if={@shows != []} id="workbench-shows">
+            <div :if={@shows != [] and !@brief} id="workbench-shows">
               <h3 class="flex min-h-(--o-hit) items-center text-meta font-semibold text-ink-2 desk:min-h-(--o-row)">
                 Interactive
               </h3>
@@ -440,6 +459,17 @@ defmodule OnticWeb.ThreadPanel do
                 target={@myself}
               />
             </div>
+            <%!-- It stays while an item is open, so the way back finds it as it was. --%>
+            <.live_component
+              module={ThreadLineage}
+              id={@id <> "-lineage"}
+              open={@open and !@brief}
+              alone={@order == [] and @earlier == [] and @shows == []}
+              place={@thread_key}
+              threads={@threads}
+              focus={@focus}
+              native={@native}
+            />
           </div>
 
           <div
@@ -561,6 +591,11 @@ defmodule OnticWeb.ThreadPanel do
             this.sheet = this.el.closest(".o-sheet")
             this.keys = e => this.key(e)
             this.sheet.addEventListener("keydown", this.keys)
+            // On the phone the sheet would cover the thread they go to, so there it stays shut.
+            this.sheet.addEventListener("click", e => {
+              const link = e.target.closest("a[data-phone-href]")
+              if (link && matchMedia("(max-width: 760px)").matches) link.setAttribute("href", link.dataset.phoneHref)
+            }, true)
             this.light()
             this.stand()
             this.shape("open" in this.el.dataset)

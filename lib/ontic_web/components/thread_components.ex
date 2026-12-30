@@ -841,6 +841,7 @@ defmodule OnticWeb.ThreadComponents do
         >
           <.icon name="hero-magnifying-glass-mini" class="size-4" /> Search
         </.button>
+        <OnticWeb.ThreadPanel.from_more />
         <.thread_section thread={@thread} />
         <.button
           id="thread-more-annotate"
@@ -5793,10 +5794,12 @@ defmodule OnticWeb.ThreadComponents do
 
   defp compact_at(_at), do: nil
 
-  # A subagent's model and effort in words, as the harness's own picker
-  # reads them: "Haiku 5.5", "GPT-6.2 Sol, High" (ontic.web.threads.req.subagent_model).
-  # A Claude model drops the harness's name, which the thread already says.
-  defp subagent_words(%{model: model} = item) when is_binary(model) and model != "" do
+  @doc """
+  A subagent's model and effort in words, as the harness's own picker
+  reads them: "Haiku 5.5", "GPT-6.2 Sol, High" (ontic.web.threads.req.subagent_model).
+  A Claude model drops the harness's name, which the thread already says.
+  """
+  def subagent_words(%{model: model} = item) when is_binary(model) and model != "" do
     harness =
       if String.starts_with?(model, "claude-") or model in ["fable" | Models.models(:claude)],
         do: :claude
@@ -5804,13 +5807,13 @@ defmodule OnticWeb.ThreadComponents do
     model_words(harness, model, item[:effort])
   end
 
-  defp subagent_words(_item), do: nil
+  def subagent_words(_item), do: nil
 
-  # A token count in a glance: "840", "17.2k", "1.4M".
-  defp tokens(n) when n >= 1_000_000, do: "#{Float.round(n / 1_000_000, 1)}M"
-  defp tokens(n) when n >= 10_000, do: "#{round(n / 1_000)}k"
-  defp tokens(n) when n >= 1_000, do: "#{Float.round(n / 1_000, 1)}k"
-  defp tokens(n), do: "#{n}"
+  @doc ~s(A token count in a glance: "840", "17.2k", "1.4M".)
+  def tokens(n) when n >= 1_000_000, do: "#{Float.round(n / 1_000_000, 1)}M"
+  def tokens(n) when n >= 10_000, do: "#{round(n / 1_000)}k"
+  def tokens(n) when n >= 1_000, do: "#{Float.round(n / 1_000, 1)}k"
+  def tokens(n), do: "#{n}"
 
   @doc """
   A finished turn's evidence row (ontic.web.threads.req.evidence_fold): one

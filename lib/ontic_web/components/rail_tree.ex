@@ -18,6 +18,7 @@ defmodule OnticWeb.RailTree do
     * `moved_to` - the key it goes on under on another machine
     * `lead?` - whether it leads its project
     * `by_agent?` - whether an agent started it
+    * `opened_by`, `source` - the key an agent started it from, and the one anybody did
     * `leads` - the keys of its project's lead, the best first
     * `home` - the project's own row, a map with a key, drawn when no lead has one
     * `domain` - rows of two domains never nest; nil nests under any

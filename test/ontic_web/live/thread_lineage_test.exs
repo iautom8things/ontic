@@ -1,0 +1,171 @@
+defmodule OnticWeb.ThreadLineageTest do
+  # The Lineage section of the workbench: up to who started a thread, down to what it started.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+  @moduletag spec: "ontic.web.threads.req.lineage"
+
+  import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [eventually: 2]
+
+  alias Ontic.{Agents, FleetStub, Projects, Repo, Threads, ToolsHelpers}
+  alias Ontic.Threads.Starter
+  alias OnticWeb.DomainFocus
+
+  @section "#thread-workbench[data-state=open] #workbench-lineage"
+
+  setup :register_and_log_in_owner
+
+  setup do
+    ToolsHelpers.clean_secrets(%{})
+    ToolsHelpers.seed!()
+    pm = Agents.get("triage-pm")
+    {:ok, work} = Projects.create(:owner, %{name: "Harbor", domain: :work})
+    {:ok, home} = Projects.create(:owner, %{name: "Garden", domain: :personal})
+    for project <- [work, home], do: {:ok, _} = Projects.Lead.ensure(:owner, project)
+    [work, home] = for project <- [work, home], do: Projects.get(project.id, as: :owner)
+    top = thread!(work, "Quay plan")
+    %{pm: pm, work: work, home: home, top: top}
+  end
+
+  defp thread!(project, title, from \\ nil) do
+    bind = if from, do: Starter.agent("PM", "thread:" <> from.id), else: %{}
+    {:ok, thread} = Threads.create(project, %{title: title}, by: :owner, bind: bind)
+    thread
+  end
+
+  defp open!(conn, path) do
+    {:ok, view, _html} = live(conn, path)
+    view |> element("#workbench-toggle") |> render_click()
+    view
+  end
+
+  defp wait_for(view, selector, text \\ nil),
+    do: assert(eventually(fn -> has_element?(view, selector, text) end, 5_000), selector)
+
+  defp row(thread), do: "[data-lineage='thread:#{thread.id}']"
+
+  test "it leads up and down with one tap each, and reserves no room", %{conn: conn} = c do
+    child = thread!(c.work, "Crane slots", c.top)
+    ToolsHelpers.session!(c.pm, %{thread_id: child.id, domain: :work})
+    idle = thread!(c.work, "Tide table", c.top)
+    ToolsHelpers.session!(c.pm, %{thread_id: idle.id, status: :idle, domain: :work})
+    over = thread!(c.work, "Old map", c.top)
+    over |> Ecto.Changeset.change(settled_at: DateTime.utc_now()) |> Repo.update!()
+
+    {:ok, view, _html} = live(conn, "/chat/" <> c.top.id)
+    assert has_element?(view, "#workbench-toggle[aria-label=Workbench][aria-expanded=false]")
+    refute has_element?(view, "#thread[data-workbench]")
+    view |> element("#workbench-toggle") |> render_click()
+
+    wait_for(view, "#{@section} #lineage-running #{row(child)}", "Crane slots")
+    assert has_element?(view, "#lineage-idle #{row(idle)}", "Tide table")
+    refute has_element?(view, "#lineage-parent")
+    refute has_element?(view, "#workbench-empty")
+    wait_for(view, "#lineage-completed-toggle[aria-expanded=false]", "Show 1 completed")
+    refute has_element?(view, "#lineage-completed")
+    view |> element("#lineage-completed-toggle") |> render_click()
+    assert has_element?(view, "#lineage-completed #{row(over)}", "Settled")
+
+    view |> element("#lineage-running #{row(child)}") |> render_click()
+    assert_patch(view, "/chat/#{child.id}?workbench=all")
+    wait_for(view, "#{@section} #lineage-parent #{row(c.top)}", "Quay plan")
+    refute has_element?(view, "#lineage-running")
+  end
+
+  test "under a focus nothing of the other domain is there", %{conn: conn} = c do
+    ours = thread!(c.work, "Crane slots", c.top)
+    theirs = thread!(c.home, "Rose beds", c.top)
+    for t <- [ours, theirs], do: ToolsHelpers.session!(c.pm, %{thread_id: t.id})
+
+    view = open!(conn, "/chat/" <> c.top.id)
+    wait_for(view, row(theirs))
+    :ok = DomainFocus.set(:work)
+
+    wait_for(view, row(ours))
+    assert eventually(fn -> not has_element?(view, row(theirs)) end, 5_000)
+  end
+
+  test "a thread with none of it says that nothing waits", %{conn: conn} = c do
+    view = open!(conn, "/chat/" <> c.top.id)
+    wait_for(view, "#thread-workbench #workbench-empty", "Nothing waits")
+    refute has_element?(view, "#workbench-lineage")
+  end
+
+  describe "a linked thread" do
+    setup do
+      FleetStub.use_stub!(thread_backoff: [20])
+      on = %{"presence" => "working", "open" => true, "harness" => "claude", "domain" => "work"}
+      id = "0193a0a0-0000-7000-8000-00000000000"
+
+      agents = [
+        Map.merge(on, %{
+          "key" => "thread:#{id}1",
+          "slug" => id <> "1",
+          "name" => "Restore test",
+          "started_by" => "agent",
+          "parent_thread_slug" => id <> "2",
+          "starter_name" => "Night watch"
+        }),
+        Map.merge(on, %{"key" => "thread:#{id}2", "slug" => id <> "2", "name" => "Night watch"}),
+        Map.merge(on, %{
+          "key" => "thread:#{id}3",
+          "slug" => id <> "3",
+          "name" => "Checks the copy",
+          "runs" => "Claude Opus 5.5 · High",
+          "started_by" => "agent",
+          "parent_thread_slug" => id <> "1",
+          "starter_name" => "Restore test"
+        })
+      ]
+
+      caps = Map.merge(FleetStub.snapshot()["capabilities"] || %{}, %{"thread_tree" => true})
+      snapshot = Map.merge(FleetStub.snapshot(), %{"agents" => agents, "capabilities" => caps})
+      %{snapshot: snapshot, id: id}
+    end
+
+    test "has what its machine says", %{conn: conn, id: id} = c do
+      gone = %{
+        "key" => "worker:app-1",
+        "slug" => "app-1",
+        "name" => "Old copy",
+        "kind" => "worker"
+      }
+
+      gone = Map.merge(gone, %{"outcome" => "Merged", "at" => DateTime.utc_now()})
+      native = %{"work_id" => "w1", "name" => "Counts rows", "status" => "completed"}
+
+      native =
+        Map.merge(native, %{"kind" => "subagent", "summary" => "Nine rows.", "tool_uses" => 4})
+
+      json = %{"completed" => [gone], "total" => 1, "waiting" => [], "native" => [native]}
+
+      FleetStub.online!("annex", c.snapshot, fn call ->
+        if call.request_path =~ ~r{/lineage\z},
+          do: Req.Test.json(call, json),
+          else: Plug.Conn.send_resp(call, 503, "")
+      end)
+
+      view = open!(conn, "/instances/annex/chat/#{id}1")
+      wait_for(view, "#{@section} #lineage-parent [data-lineage]", "Night watch")
+      child = "#lineage-running [data-lineage='annex:thread:#{id}3']"
+      wait_for(view, child, "Opus 5.5 · High")
+      assert has_element?(view, "#{child} [data-instance=annex]")
+      wait_for(view, "#lineage-completed-toggle", "Show 1 completed")
+
+      refute has_element?(view, "#lineage-native", "Nine rows.")
+      view |> element("#lineage-native-w1", "4 tools") |> render_click()
+      assert has_element?(view, "#lineage-native-w1-more", "Nine rows.")
+
+      view |> element(child) |> render_click()
+      assert_patch(view, "/instances/annex/chat/#{id}3?workbench=all")
+    end
+
+    test "on an older Ontic still has what runs", %{conn: conn, id: id} = c do
+      FleetStub.online!("annex", c.snapshot, &Plug.Conn.send_resp(&1, 404, ""))
+      view = open!(conn, "/instances/annex/chat/#{id}1")
+      wait_for(view, "#lineage-running [data-lineage='annex:thread:#{id}3']", "Checks the copy")
+      refute has_element?(view, "#lineage-completed-toggle")
+    end
+  end
+end
