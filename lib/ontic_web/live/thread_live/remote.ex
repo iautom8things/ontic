@@ -4944,18 +4944,26 @@ defmodule OnticWeb.ThreadLive.Remote do
       <div class="@container min-w-0 flex-1 max-desk:flex max-desk:flex-wrap max-desk:items-center max-desk:gap-x-1.5 max-desk:pl-2">
         <h1
           id="thread-title-line"
-          class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold max-desk:basis-full"
+          class={
+            [
+              "flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold max-desk:basis-full",
+              # As high as the pencil, so the header stays when that goes.
+              (@remote.thread[:agent_name] || @remote.thread.record) && "desk:min-h-6"
+            ]
+          }
         >
           <span id="thread-title" class="truncate">{@remote.thread.name}</span>
+          <%!-- With no room for both, the pencil goes and the title stays. More has it. --%>
           <.edit_agent
             :if={@remote.thread[:agent_name] && !@remote.thread.record}
             linked
             icon="hero-pencil-mini"
+            class="@max-[7.75rem]:hidden"
           />
           <.icon_button
             :if={@remote.thread.record}
             id="thread-rename"
-            class="max-desk:hidden"
+            class="max-desk:hidden @max-[7.75rem]:hidden"
             icon="hero-pencil-mini"
             label="Rename thread"
             size="xs"

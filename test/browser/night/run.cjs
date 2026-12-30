@@ -1337,9 +1337,11 @@ const checks = [
       must(!lost.length, "Out of reach at " + height + " px: " + lost.join(", "))
     }
   }},
-  {name: "half a screen keeps the thread wide and its header flat", async run({page, ask, open, go}) {
-    // The header is fullest with the count of what waits in the project.
+  {name: "half a screen keeps the thread wide and its header flat", async run({page, ask, other, open, go}) {
+    // The header is fullest with the count of what waits in the project, and in the linked thread.
     const {hold} = await ask({ask: "Checkout on narrow screens", question: "Which screen is the narrowest?"})
+    const {hold: there} = await other({ask: "Restore test of the backup", question: "Which harbour gets the ferry?"})
+    const waits = page.locator("#workbench-toggle", {hasText: /\d/})
     await go("/")
     await page.evaluate(() => localStorage.setItem("ontic:rail-width", "480"))
     const high = () => page.locator("#thread-header").evaluate(el => el.offsetHeight)
@@ -1359,6 +1361,7 @@ const checks = [
       await page.screenshot({path: path.join(proof, "half-screen-" + title.split(" ")[0] + ".png")})
       const words = (await page.locator("#thread-title").boundingBox())?.width || 0
       must(words >= 90, "The title of " + title + " has " + words + " px")
+      if (title === "Restore test of the backup") must(await waits.isVisible(), "The count of what waits is not in the header")
     }
     // Diff gave its room to the title. More has it, and it comes back with the room.
     must(!await diff.isVisible(), "Diff takes the room of the title")
@@ -1382,6 +1385,7 @@ const checks = [
     await page.setViewportSize({width: 1440, height: 900})
     await rename.waitFor()
     await ask({withdraw: "Checkout on narrow screens", hold})
+    await other({withdraw: "Restore test of the backup", hold: there})
   }},
   {name: "a row says its whole name, no run time and no last message", async run({page, go, threads}) {
     await go("/")

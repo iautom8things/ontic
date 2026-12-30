@@ -933,7 +933,7 @@ defmodule OnticWeb.ThreadComponents do
           :if={@linked && @thread[:agent_name]}
           id="thread-definition-phone"
           intent={:tertiary}
-          class="w-full justify-start! gap-2 desk:hidden"
+          class={["w-full justify-start! gap-2", @thread.record && "desk:hidden"]}
           aria-haspopup="dialog"
           phx-click={close_sheet("thread-more") |> JS.push("edit_agent")}
         >
@@ -1454,6 +1454,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :linked, :boolean, default: false
   attr :icon, :string, default: "hero-adjustments-horizontal-mini"
   attr :label, :string, default: "Edit agent"
+  attr :class, :string, default: nil
 
   @doc false
   def edit_agent(%{linked: true} = assigns) do
@@ -1466,7 +1467,7 @@ defmodule OnticWeb.ThreadComponents do
       label={@label}
       title={@label}
       size="xs"
-      class="shrink-0 max-desk:hidden"
+      class={["shrink-0 max-desk:hidden", @class]}
     />
     """
   end

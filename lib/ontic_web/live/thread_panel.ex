@@ -52,10 +52,13 @@ defmodule OnticWeb.ThreadPanel do
       title={"Workbench, #{@count} waiting"}
       aria-expanded={to_string(@open)}
       phx-click={if @open, do: close(), else: open(nil)}
-      class={["desk:@max-lg:-mx-1", @class]}
+      class={["relative desk:@max-lg:-mx-1", @class]}
     >
       <.icon name="hero-inbox-arrow-down" class="size-5 shrink-0" />
-      <OnticWeb.ShellComponents.badge>{@count}</OnticWeb.ShellComponents.badge>
+      <%!-- At half a screen it stands on the glyph's corner, so the title keeps its room. --%>
+      <span class="inline-flex desk:@max-sm:absolute desk:@max-sm:top-0.5 desk:@max-sm:right-0">
+        <OnticWeb.ShellComponents.badge>{@count}</OnticWeb.ShellComponents.badge>
+      </span>
     </.button>
     """
   end
