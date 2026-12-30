@@ -64,17 +64,17 @@ defmodule OnticWeb.FileController do
   end
 
   # An image a linked machine's thread made (ontic.web.threads.req.linked_artifacts).
-  def remote_artifact(conn, %{"instance" => instance, "slug" => slug, "key" => key}) do
+  def remote_artifact(conn, %{"instance" => instance, "slug" => slug, "key" => key} = params) do
     conn
     |> put_resp_header("cache-control", "private, no-cache")
-    |> through(key, nil, &Remote.get_artifact_image(instance, slug, key, &1))
+    |> through(key, nil, &Remote.get_artifact_image(instance, slug, key, params["v"], &1))
   end
 
   # The same of any thread there, for /artifacts (ontic.artifacts.linked_library).
-  def linked_artifact(conn, %{"instance" => instance, "key" => key}) do
+  def linked_artifact(conn, %{"instance" => instance, "key" => key} = params) do
     conn
     |> put_resp_header("cache-control", "private, no-cache")
-    |> through(key, nil, &Remote.get_library_image(instance, key, "image", [], &1))
+    |> through(key, nil, &Remote.get_library_image(instance, key, params["v"], &1))
   end
 
   def linked_thumb(conn, %{"instance" => instance, "key" => key} = params) do
@@ -82,7 +82,7 @@ defmodule OnticWeb.FileController do
 
     conn
     |> put_resp_header("cache-control", "private, no-cache")
-    |> through(key, nil, &Remote.get_library_image(instance, key, "thumb", [theme: theme], &1))
+    |> through(key, nil, &Remote.get_library_thumb(instance, key, theme, &1))
   end
 
   defp through(conn, id, name, read) do

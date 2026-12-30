@@ -6,7 +6,8 @@ defmodule OnticWeb.Peer.ArtifactsController do
     * `GET /peer/v1/artifacts` lists a page (`q`, `kind`, `source`, `project`, `agent`,
       `domain`, `limit`, `cursor`).
     * `GET /peer/v1/artifacts/:key` answers one row and what it shows.
-    * `GET /peer/v1/artifacts/:key/image` answers an image's bytes.
+    * `GET /peer/v1/artifacts/:key/image` (`from`) answers an image's bytes, a piece
+      at a time when asked (`OnticWeb.Peer.Piece`).
     * `GET /peer/v1/artifacts/:key/thumb` (`theme`) answers the small picture of its tile, once
       `Ontic.Artifacts.Thumbs` drew it.
 
@@ -16,6 +17,7 @@ defmodule OnticWeb.Peer.ArtifactsController do
   use OnticWeb, :controller
 
   alias OnticWeb.LinkedArtifacts
+  alias OnticWeb.Peer.Piece
 
   def index(conn, params), do: json(conn, LinkedArtifacts.page_json(params, domains(conn)))
 
@@ -26,10 +28,10 @@ defmodule OnticWeb.Peer.ArtifactsController do
     end
   end
 
-  def image(conn, %{"key" => key}) do
+  def image(conn, %{"key" => key} = params) do
     case LinkedArtifacts.image(key, domains(conn)) do
-      {:ok, %{bytes: bytes, mime: mime}} ->
-        conn |> put_resp_header("content-type", mime) |> send_resp(200, bytes)
+      {:ok, image} ->
+        Piece.send_image(conn, params, image)
 
       {:error, :not_found} ->
         gone(conn)

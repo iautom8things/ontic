@@ -288,6 +288,61 @@ defmodule OnticWeb.LinkedFilesTest do
   end
 
   @tag spec: "ontic.web.threads.req.linked_artifacts"
+  test "an image comes in pieces once, and annex still decides at each look", c do
+    bytes = large_png()
+    assert byte_size(bytes) > 2 * 128 * 1024
+    path = Path.join(Ontic.TestTmp.dir!("linked-large"), "noise.png")
+    File.write!(path, bytes)
+    made = %{path: path, caption: "Noise"}
+    image = artifact!(c.session, 1, "mcp__ontic__media_generate_image", %{"prompt" => "n"}, made)
+    {:ok, closed} = Agent.start_link(fn -> nil end)
+    annex!(c.thread, change: fn _path -> Agent.get(closed, & &1) end)
+    version = :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower) |> binary_part(0, 12)
+    src = "/instances/annex/files/artifacts/#{c.thread.id}/#{image}"
+    asked = "/artifacts/#{image}/image"
+
+    look = fn version ->
+      answer = get(c.conn, "#{src}?v=#{version}")
+      {answer.status, answer.resp_body, Enum.count(flush_reads(), &(&1 == asked))}
+    end
+
+    assert {200, ^bytes, 3} = look.(version)
+    # From the copy, after one question.
+    assert {200, ^bytes, 1} = look.(version)
+
+    # The file changed there since the page was drawn: what it is now, and no copy under the old name.
+    File.write!(path, @png)
+    assert {200, @png, _reads} = look.(version)
+
+    # Not shared any more, or out of reach: the copy is not shown.
+    for status <- [403, 404, 503] do
+      Agent.update(closed, fn _ -> status end)
+      assert {404, "Not found", 1} = look.(version)
+    end
+  end
+
+  defp flush_reads do
+    receive do
+      {:read, path} -> [path | flush_reads()]
+    after
+      0 -> []
+    end
+  end
+
+  # Noise, which no compression makes small.
+  defp large_png do
+    chunk = fn type, data ->
+      <<byte_size(data)::32, type::binary, data::binary, :erlang.crc32(type <> data)::32>>
+    end
+
+    rows = for _ <- 1..300, into: <<>>, do: <<0, :crypto.strong_rand_bytes(900)::binary>>
+
+    <<137, "PNG\r\n", 26, 10>> <>
+      chunk.("IHDR", <<300::32, 300::32, 8, 2, 0, 0, 0>>) <>
+      chunk.("IDAT", :zlib.compress(rows)) <> chunk.("IEND", "")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_artifacts"
   test "another tab takes the place of Artifacts, and a machine that does not answer says so",
        c do
     page = exoterm!(c.session, 1, "ex-1", "Retry report")
