@@ -252,6 +252,12 @@ defmodule OnticWeb.ThreadLive do
   @pass_over 20
   # What a window around a turn may fill of it. The rest is for day lines and what comes next.
   @fill 100
+  # From here on a read is slow: the page says so, and the log does once it is over.
+  @late_ms 2_000
+  @slow_ms 5_000
+  # The pauses between two questions to a session that does not answer.
+  @ask_ms 2_000
+  @ask_max_ms 60_000
   # How many of the owner's turns the history strip gets at once.
   @marks 30
   # What the page keeps once they read back, or more when they loaded more.
@@ -286,6 +292,8 @@ defmodule OnticWeb.ThreadLive do
       item_target: nil,
       item_landing?: false,
       catching_up?: false,
+      reads_late?: false,
+      unanswered: nil,
       history_buffer: [],
       rejoin_entries: [],
       history_page: nil,
@@ -1312,7 +1320,8 @@ defmodule OnticWeb.ThreadLive do
       mcp: nil,
       mcp_refreshing: false,
       stop_offer: nil,
-      switching: false
+      switching: false,
+      unanswered: nil
     )
     |> assign_presence()
     |> push_slash()
@@ -1344,7 +1353,6 @@ defmodule OnticWeb.ThreadLive do
     |> load_history(id, opts[:since] == true, session: session)
     |> load_continuity_stats()
     |> assign_running_version()
-    |> assign_switching()
     |> assign_presence()
     |> push_slash()
     |> maybe_refresh_context_tab()
@@ -1876,7 +1884,12 @@ defmodule OnticWeb.ThreadLive do
     {landing?, opts} = Keyword.pop(opts, :landing?, false)
     # An item link lands once. Any later load opens the thread as always.
     {catching_up?, opts} = Keyword.pop(opts, :catching_up?, false)
-    socket = assign(socket, item_landing?: landing?, catching_up?: catching_up?)
+
+    socket =
+      socket
+      |> put_private(:asked_at, System.monotonic_time(:millisecond))
+      |> assign(item_landing?: landing?, catching_up?: catching_up?)
+
     thread = socket.assigns.thread
     previous_since = socket.assigns.since
     entity_links = socket.assigns.links
@@ -1990,6 +2003,10 @@ defmodule OnticWeb.ThreadLive do
             )
         end
       else
+        # The rows of before stay until then, and they must not read as all there is.
+        if socket.assigns.rejoining?,
+          do: Process.send_after(self(), {:reads_late, visit}, @late_ms)
+
         socket
         |> assign(
           loading_history: visit,
@@ -2463,6 +2480,13 @@ defmodule OnticWeb.ThreadLive do
 
     session_id = socket.assigns.session_id
     page = socket.assigns.history_page
+    unanswered = socket.assigns.unanswered
+
+    # It runs, and gave no answer in time.
+    unanswered? =
+      match?({:error, _}, info) and session_id != nil and Runtime.whereis(session_id) != nil
+
+    log_read(socket, unanswered?)
 
     {page, entries} =
       cond do
@@ -2530,7 +2554,10 @@ defmodule OnticWeb.ThreadLive do
         resume_chain: load.chain,
         store_chain: Thread.store_chain(load.sessions),
         session: session,
-        status: (live? && info.status) || nil,
+        status: if(live?, do: info.status, else: if(unanswered?, do: socket.assigns.status)),
+        switching: socket.assigns.switching or match?(%{switching?: true}, info),
+        reads_late?: false,
+        unanswered: nil,
         mode: (live? && Map.get(info, :mode)) || nil,
         ready: live? and session != nil and session.pointer != nil,
         state: %{load.state | seq: max(load.state.seq, seq)},
@@ -2591,6 +2618,9 @@ defmodule OnticWeb.ThreadLive do
           {:lost, reason} = Enum.find(buffer, &match?({:lost, _}, &1))
           lost(socket, reason)
 
+        unanswered? ->
+          ask_later(socket, if(unanswered, do: unanswered.tries + 1, else: 0))
+
         session_id ->
           ended(socket)
 
@@ -2632,6 +2662,42 @@ defmodule OnticWeb.ThreadLive do
     case socket.assigns.compact do
       %{state: :loading, request: nil} -> load_compact(socket)
       _ -> socket
+    end
+  end
+
+  # A session can be too busy to answer, as after a restart on a loaded machine. Taken for
+  # ended, the page would hear nothing more of it. So it goes on listening and asks again, one
+  # question at a time and with longer and longer pauses, until the session answers or ends.
+  defp ask_later(socket, tries) do
+    ref = make_ref()
+    pause = min(@ask_ms * Integer.pow(2, min(tries, 5)), @ask_max_ms)
+    Process.send_after(self(), {:ask_again, ref}, pause)
+    assign(socket, unanswered: %{ref: ref, tries: tries})
+  end
+
+  # Everything again, in its order, in place of the rows it has. Those stay until then.
+  defp read_again(socket) do
+    socket
+    |> reset_entries()
+    |> assign(history_page: nil, rejoining?: true, rejoin_entries: [])
+    |> load_history(socket.assigns.session_id, false, catching_up?: true)
+  end
+
+  # What a slow or silent session did to a page can be read in the log afterwards.
+  defp log_read(%{private: %{asked_at: at}, assigns: assigns}, unanswered?) do
+    ms = System.monotonic_time(:millisecond) - at
+
+    cond do
+      unanswered? and assigns.unanswered == nil ->
+        Logger.warning(
+          "thread #{assigns.slug}: session #{assigns.session_id} gave no answer for #{ms} ms, so the page asks again"
+        )
+
+      not unanswered? and ms >= @slow_ms ->
+        Logger.warning("thread #{assigns.slug}: its history came after #{ms} ms")
+
+      true ->
+        :ok
     end
   end
 
@@ -4927,6 +4993,7 @@ defmodule OnticWeb.ThreadLive do
     {:noreply,
      assign(socket,
        loading_history: nil,
+       reads_late?: false,
        rejoining?: false,
        history_buffer: [],
        history_failure: failure
@@ -4934,6 +5001,21 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_async({:history, _}, _result, socket), do: {:noreply, socket}
+
+  def handle_async(
+        {:answer, ref},
+        result,
+        %{assigns: %{unanswered: %{ref: ref, tries: tries}, loading_history: nil}} = socket
+      ) do
+    cond do
+      match?({:ok, %{}}, result) -> {:noreply, read_again(socket)}
+      Runtime.whereis(socket.assigns.session_id) -> {:noreply, ask_later(socket, tries + 1)}
+      # It died, and the page may have come before there was a process to watch.
+      true -> {:noreply, lost(socket, :noproc)}
+    end
+  end
+
+  def handle_async({:answer, _ref}, _result, socket), do: {:noreply, socket}
 
   # The entries as they are now, since a turn may have reported its own receipt
   # and another page may have come. A page about to be drawn again reads them again.
@@ -9041,8 +9123,29 @@ defmodule OnticWeb.ThreadLive do
       when is_reference(visit),
       do: {:noreply, update(socket, :history_buffer, &[payload | &1])}
 
+  # It speaks again, so all it has is there to read, this too.
+  def handle_info(
+        {:session, id, payload},
+        %{assigns: %{session_id: id, unanswered: %{}}} = socket
+      )
+      when payload != {:status, :ended},
+      do: {:noreply, read_again(socket)}
+
   def handle_info({:session, id, payload}, %{assigns: %{session_id: id}} = socket),
     do: {:noreply, on_session(socket, payload)}
+
+  def handle_info(
+        {:ask_again, ref},
+        %{assigns: %{unanswered: %{ref: ref}, loading_history: nil, session_id: id}} = socket
+      ),
+      do: {:noreply, start_async(socket, {:answer, ref}, fn -> Runtime.info(id) end)}
+
+  def handle_info({:ask_again, _ref}, socket), do: {:noreply, socket}
+
+  def handle_info({:reads_late, visit}, %{assigns: %{loading_history: visit}} = socket),
+    do: {:noreply, assign(socket, reads_late?: true)}
+
+  def handle_info({:reads_late, _visit}, socket), do: {:noreply, socket}
 
   def handle_info(
         {:session, id, {:event, event}},
@@ -9353,6 +9456,7 @@ defmodule OnticWeb.ThreadLive do
          |> put_private(:history_task, nil)
          |> assign(
            loading_history: nil,
+           reads_late?: false,
            rejoining?: false,
            history_buffer: [],
            history_failure: failure
@@ -12601,6 +12705,7 @@ defmodule OnticWeb.ThreadLive do
                 @history_page && @history_page.earlier_turns + MapSet.size(@history_page.cut)
               }
               data-rejoining={to_string(@rejoining?)}
+              data-reads-again={to_string(@rejoining? and @catching_up?)}
               data-top={@live_action == :home && "true"}
               class={[
                 "mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 desk:px-6",
@@ -12816,6 +12921,13 @@ defmodule OnticWeb.ThreadLive do
                 :if={@thread && @thread.record && @thread.record.archived_at}
                 record={@thread.record}
               />
+              <p
+                :if={@reads_late? or @unanswered != nil}
+                id="reads-late"
+                class="py-2 pl-9 text-meta text-graphite offline:hidden"
+              >
+                What is new here is still loading.
+              </p>
               <p
                 :if={@starting}
                 id="starting"
@@ -13750,6 +13862,8 @@ defmodule OnticWeb.ThreadLive do
             this.wasOlder = older
             const nowRejoining = this.el.dataset.rejoining === "true"
             const finishedRejoin = this.wasRejoining && !nowRejoining
+            // No drop comes before this one, so where they read is kept here.
+            if (this.el.dataset.readsAgain === "true") this.rejoinAnchor ||= this.visibleAnchor()
             this.wasRejoining = nowRejoining
             // A lost connection is no visit: who followed the end goes on following it.
             const stay = (nowRejoining || finishedRejoin) && this.follows()

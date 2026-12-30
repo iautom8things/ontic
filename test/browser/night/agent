@@ -34,7 +34,50 @@ def out(event):
         print_event(event)
 
 
-fake_harness.out = out
+# Run as grok, it keeps its history as a file of Claude's, so a restart finds it.
+STORED = os.path.basename(sys.argv[0]) == "grok"
+store = {"path": None, "texts": {}}
+
+
+def keep(role, content, message=None):
+    if not store["path"]:
+        return
+    now = time.time()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % (now % 1 * 1000)
+    body = {"role": role, "content": content}
+    if message:
+        body["id"] = message
+    with open(store["path"], "a") as f:
+        f.write(json.dumps({"type": role, "uuid": os.urandom(8).hex(), "timestamp": stamp,
+                            "message": body}) + "\n")
+
+
+def kept(event):
+    kind = event["event"]
+    if kind == "session_started":
+        folder = os.path.join(os.environ["GROK_HOME"], "projects", "night")
+        os.makedirs(folder, exist_ok=True)
+        store["path"] = os.path.join(folder, event["harness_session_id"] + ".jsonl")
+    elif kind == "text_delta":
+        store["texts"][event["message_id"]] = store["texts"].get(event["message_id"], "") + event["text"]
+    elif kind == "message_done":
+        text = store["texts"].pop(event["message_id"], "")
+        keep("assistant", [{"type": "text", "text": text}], event["message_id"])
+    elif kind == "tool_started":
+        keep("assistant", [{"type": "tool_use", "id": event["call_id"], "name": event["name"],
+                            "input": {"command": event["summary"]}}], "c-" + event["call_id"])
+    elif kind == "tool_updated":
+        keep("user", [{"type": "tool_result", "tool_use_id": event["call_id"],
+                       "content": event["summary"]}])
+
+
+def out_and_keep(event):
+    if STORED:
+        kept(event)
+    out(event)
+
+
+fake_harness.out = out_and_keep
 
 
 def ontic(name, arguments):
@@ -50,6 +93,12 @@ def ontic(name, arguments):
 
 
 class Agent(fake_harness.Fake):
+    def d_tool(self, arg):
+        name, _, summary = arg.partition(" ")
+        call = "call-%s-%d" % (self.run_id, len(self.tools) + 1 + self.message * 10)
+        self.tools.append(call)
+        fake_harness.out({"event": "tool_started", "call_id": call, "name": name or "Bash", "summary": summary})
+
     stop = threading.Event()
 
     def d_ontic(self, arg):
@@ -60,6 +109,12 @@ class Agent(fake_harness.Fake):
         text = cmd.get("text", "")
         if cmd.get("type") == "cancel":
             self.stop.set()
+        if STORED and cmd.get("type") == "prompt":
+            keep("user", text)
+        if STORED and "Ontic restarted" in text:
+            words = "I go on with the load test after the restart, run %s." % self.run_id
+            return super().handle(dict(cmd, text="!reply " + words + "\n!tool Bash k6 status\n!tool_done ok\n"
+                                       "!reply The first half stands, now the second.\n!tool Bash k6 run load.js\n!hang"))
         if cmd.get("type") != "prompt" or text.lstrip().startswith("!"):
             return super().handle(cmd)
         if "until I say stop" in text:
@@ -67,7 +122,7 @@ class Agent(fake_harness.Fake):
         self.turn += 1
         self.running = True
         self.stop = threading.Event()
-        out({"event": "turn_started", "turn": self.turn})
+        fake_harness.out({"event": "turn_started", "turn": self.turn})
         threading.Thread(target=self.answer, args=(self.stop, text), daemon=True).start()
 
     def answer(self, stop, text):
@@ -79,9 +134,9 @@ class Agent(fake_harness.Fake):
         for word in ANSWER.split(" "):
             if stop.is_set():
                 break
-            out({"event": "text_delta", "message_id": message, "text": word + " "})
+            fake_harness.out({"event": "text_delta", "message_id": message, "text": word + " "})
             time.sleep(0.03)
-        out({"event": "message_done", "message_id": message})
+        fake_harness.out({"event": "message_done", "message_id": message})
         if not stop.is_set():
             self.end("end_turn")
 
