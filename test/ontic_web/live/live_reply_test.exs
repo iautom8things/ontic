@@ -69,6 +69,18 @@ defmodule OnticWeb.LiveReplyTest do
       assert has_element?(view, "#msg-r1-text", ~r/^\s*The shelf holds the parts\.\s*$/)
     end
 
+    @tag spec: "ontic.harness.acp.req.made_up_messages"
+    test "what the model made up stands in its own line below the reply", %{view: view, say: say} do
+      say.([
+        piece("holds the parts."),
+        {:made_up_delta, %{message_id: "r1", text: "Now sweep the floor."}},
+        {:message_done, %{message_id: "r1"}}
+      ]).(view.pid)
+
+      assert has_element?(view, "#msg-r1-text", ~r/^\s*The shelf holds the parts\.\s*$/)
+      assert has_element?(view, "#entry-msg-r1 + #entry-made-up-r1", "Now sweep the floor.")
+    end
+
     test "a reply the program takes back is gone, and one more piece brings its row", %{
       view: view,
       say: say
