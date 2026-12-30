@@ -2828,7 +2828,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           queued: remote.status in [:running, :waiting]
         }
 
-        {instance, slug} = {remote.instance, remote.slug}
+        {instance, slug, key} = {remote.instance, remote.slug, remote.key}
 
         socket
         |> to_the_end()
@@ -2836,10 +2836,21 @@ defmodule OnticWeb.ThreadLive.Remote do
         |> add(entry)
         |> start_async({:remote, :send, mid}, fn ->
           body = %{"text" => text, "message_id" => mid}
-          {text, Fleet.thread_action(instance, slug, :send, body)}
+          answer = Fleet.thread_action(instance, slug, :send, body)
+          {text, with({:ok, said} <- answer, do: {:ok, Map.put(said, :key, key)})}
         end)
     end
   end
+
+  # What the owner's words did there besides the message (ontic.web.threads.req.linked_owner_words).
+  # Only the thread they were said in shows the decision they saved.
+  defp recorded(socket, %{"receipt" => receipt}) when is_binary(receipt),
+    do: put_flash(socket, :info, receipt)
+
+  defp recorded(%{assigns: %{remote: %{key: key}}} = socket, %{"saved" => %{} = saved, key: key}),
+    do: put(socket, decision: saved)
+
+  defp recorded(socket, _answer), do: socket
 
   ## Activity
 
@@ -3774,16 +3785,17 @@ defmodule OnticWeb.ThreadLive.Remote do
   # One it had already is not said again.
   def handle_async(
         {:remote, :send, mid},
-        {:ok, {text, {:ok, %{"outcome" => "duplicate"}}}},
+        {:ok, {text, {:ok, %{"outcome" => "duplicate"} = answer}}},
         %{assigns: %{remote: %{sending: sending}}} = socket
       )
       when is_map_key(sending, mid) do
     socket = put(socket, sending: Map.delete(sending, mid))
-    handle_async({:remote, :send, mid}, {:ok, {text, {:ok, %{}}}}, socket)
+    answer = Map.delete(answer, "outcome")
+    handle_async({:remote, :send, mid}, {:ok, {text, {:ok, answer}}}, socket)
   end
 
-  def handle_async({:remote, :send, mid}, {:ok, {_text, {:ok, _answer}}}, socket),
-    do: {:noreply, push_event(socket, "composer:sent", %{message_id: mid})}
+  def handle_async({:remote, :send, mid}, {:ok, {_text, {:ok, answer}}}, socket),
+    do: {:noreply, socket |> recorded(answer) |> push_event("composer:sent", %{message_id: mid})}
 
   # The machine is out of reach or restarting, so the message waits for it.
   def handle_async({:remote, :send, mid}, {:ok, {text, {:error, reason}}}, socket)

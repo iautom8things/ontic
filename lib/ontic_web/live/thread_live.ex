@@ -8777,7 +8777,9 @@ defmodule OnticWeb.ThreadLive do
       do: typed |> String.replace_prefix(command, "") |> String.trim()
   end
 
-  defp explicit_decision?(text) do
+  @doc "Whether the owner's message is itself a decision, such as \"We're going with passkeys.\""
+  @spec explicit_decision?(String.t()) :: boolean()
+  def explicit_decision?(text) do
     Regex.match?(
       ~r/\A(?:we['’]re going with|we have decided on|we decided on|I['’]ve decided on) [\p{L}\d][\p{L}\d+#_-]*(?: [\p{L}\d+#_-]+){0,5}[.!]?\z/iu,
       text

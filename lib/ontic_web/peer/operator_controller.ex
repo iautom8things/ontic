@@ -123,7 +123,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.PrWatcher
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Sessions.{Session, Turn}
-  alias Ontic.Workers.{Admission, Commitment, Proposal, Tickets}
+  alias Ontic.Workers.{Admission, Commitment, OwnerInstruction, Proposal, Tickets}
   alias Ontic.Agents
   alias Ontic.Agents.Presence
   alias Ontic.Runtime
@@ -1069,13 +1069,19 @@ defmodule OnticWeb.Peer.OperatorController do
           starter = text(params["starter"])
           files = files ++ picture(thread, params["picture"])
 
-          case Delivery.send(thread, mid, text, files, starter: starter) do
-            {:ok, outcome, id} ->
-              if starter == nil, do: visited(thread)
-              json(conn, %{"session_id" => id, "outcome" => to_string(outcome)})
+          owner? = starter == nil and files == [] and not opened?(conn)
+
+          case (owner? && instruct(conn, thread, mid, text)) || :conversation do
+            :conversation ->
+              deliver(conn, thread, {mid, text, files, starter}, owner?)
+
+            {outcome, %Commitment{} = row} ->
+              visited(thread)
+              receipt = Commitment.receipt(row)
+              json(conn, %{"session_id" => nil, "outcome" => outcome, "receipt" => receipt})
 
             {:error, words} ->
-              reply(conn, 422, %{error: RemoteThread.told(words, thread, Scope.one(conn))})
+              reply(conn, 422, %{error: words})
           end
 
         _missing ->
@@ -1083,6 +1089,74 @@ defmodule OnticWeb.Peer.OperatorController do
       end
     end
   end
+
+  defp deliver(conn, thread, {mid, text, files, starter}, owner?) do
+    case Delivery.send(thread, mid, text, files, starter: starter) do
+      {:ok, outcome, id} ->
+        if starter == nil, do: visited(thread)
+        saved = if owner? and outcome == :ok, do: decided(conn, thread, id, mid, text), else: %{}
+        json(conn, Map.merge(saved, %{"session_id" => id, "outcome" => to_string(outcome)}))
+
+      {:error, words} ->
+        reply(conn, 422, %{error: RemoteThread.told(words, thread, Scope.one(conn))})
+    end
+  end
+
+  # "start ced-1" to a project's PM is the owner's instruction, recorded here as on the PM's
+  # own page and never a message to it (ontic.web.threads.req.linked_owner_words).
+  defp instruct(
+         conn,
+         %Thread{kind: :chat, record: nil, agent: %{id: lead, slug: slug}, project: %{id: id}} =
+           thread,
+         mid,
+         text
+       )
+       when slug != "chief-of-staff" do
+    with %Project{lead_agent_id: ^lead} = project <- Commitment.for_project(id),
+         true <- Scope.shared?(conn, project.domain) do
+      case Commitment.recorded(id, mid) do
+        %Commitment{quote: ^text} = row -> {"duplicate", row}
+        _new -> instruct(project, thread, %{by: :owner, id: mid, text: text})
+      end
+    else
+      _none -> :conversation
+    end
+  end
+
+  defp instruct(_conn, _thread, _mid, _text), do: :conversation
+
+  defp instruct(project, thread, %{id: mid, text: text} = message) do
+    source = "/chat/" <> thread.agent.slug
+
+    with {:ok, row} <- OwnerInstruction.apply(project, Map.put(message, :source, source)) do
+      Commitment.broadcast(row.project_id)
+      Workers.Server.reconcile(row.project_id)
+      Delivery.show(thread, mid, text)
+      {"ok", row}
+    end
+  end
+
+  # A plain sentence that decides is saved, as on the thread's own page here.
+  defp decided(conn, %Thread{project: %{domain: domain}} = thread, id, mid, text) do
+    text = String.trim(text)
+
+    evidence = %{
+      "thread" => thread.slug,
+      "message" => mid,
+      "session" => id,
+      "turn" => nil,
+      "via" => "message"
+    }
+
+    with true <- OnticWeb.ThreadLive.explicit_decision?(text) and Scope.shared?(conn, domain),
+         {:ok, receipt} <- Act.decide(thread, text, evidence) do
+      %{"saved" => %{"value" => receipt.fact.value, "change" => receipt.change_id}}
+    else
+      _not_saved -> %{}
+    end
+  end
+
+  defp decided(_conn, _thread, _id, _mid, _text), do: %{}
 
   # The owner opened the project to their own words and files, not to files of agents or to
   # starts of its workers.
@@ -1257,12 +1331,20 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
+  # Its answer can get lost, so the same tap again hears the same.
   defp cancel_message(conn, thread, id, mid) do
+    asked = {:cancelled, conn.assigns.peer_name, thread.key, mid}
+
     with false <- not_theirs?(id, mid),
          {:ok, text} <- Thread.cancel_queued(thread, id, mid) do
+      Store.idem_put(asked, text)
       json(conn, %{outcome: "cancelled", text: text})
     else
-      _ -> json(conn, %{outcome: "gone"})
+      _ ->
+        case Store.idem_get(asked) do
+          nil -> json(conn, %{outcome: "gone"})
+          text -> json(conn, %{outcome: "cancelled", text: text})
+        end
     end
   end
 

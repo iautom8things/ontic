@@ -55,17 +55,8 @@ defmodule OnticWeb.ThreadLive.Delivery do
     if Thread.taken?(id, mid) do
       {:ok, :duplicate, id}
     else
-      entry = %{
-        id: "you-" <> mid,
-        type: :you,
-        message_id: mid,
-        text: text,
-        at: DateTime.utc_now(),
-        queued: match?(%{status: status} when status in [:running, :waiting], Runtime.info(id)),
-        attachments: attachments
-      }
-
-      broadcast(thread, {:said, entry})
+      queued? = match?(%{status: status} when status in [:running, :waiting], Runtime.info(id))
+      show(thread, mid, text, attachments, queued?)
 
       case Runtime.send_message(id, mid, text, attachments, opts) do
         reply when reply in [:ok, :duplicate] ->
@@ -78,6 +69,22 @@ defmodule OnticWeb.ThreadLive.Delivery do
           {:error, "The session did not take the message. Send it again."}
       end
     end
+  end
+
+  @doc "Shows the owner's words on every page open on the thread, without sending them."
+  @spec show(Thread.t(), String.t(), String.t(), [map()], boolean()) :: :ok
+  def show(thread, mid, text, attachments \\ [], queued? \\ false) do
+    entry = %{
+      id: "you-" <> mid,
+      type: :you,
+      message_id: mid,
+      text: text,
+      at: DateTime.utc_now(),
+      queued: queued?,
+      attachments: attachments
+    }
+
+    broadcast(thread, {:said, entry})
   end
 
   defp broadcast(thread, change) do
