@@ -253,6 +253,14 @@ defmodule OnticWeb.AgentRouter do
     get "/", UsageController, :index, log: false
   end
 
+  # How full this machine is and who works on it, while the owner looks at it on another one
+  # (ontic.web.shell.req.host_telemetry). It names threads, so it stays out of the request log.
+  scope "/peer/v1/operator/telemetry", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", TelemetryController, :show, log: false
+  end
+
   # Everything agents made here, for the owner's Artifacts page on another machine
   # (ontic.artifacts.linked_library). What they search for stays out of the request log.
   scope "/peer/v1/artifacts", OnticWeb.Peer do

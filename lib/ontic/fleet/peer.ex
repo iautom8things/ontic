@@ -91,10 +91,10 @@ defmodule Ontic.Fleet.Peer do
 
   @doc """
   The parts of a snapshot that move by the second. Its ETag leaves them out, so a 304 says
-  them in the header `x-ontic-now`, and the event `load` says the last two.
+  them in the header `x-ontic-now`, and the event `load` says all but `at`.
   """
   @spec moving() :: [String.t()]
-  def moving, do: ~w(at host_load capacity)
+  def moving, do: ~w(at host_load capacity telemetry)
 
   @doc """
   Where the key for `peer` lives: `peers/<peer>.key` in the config
@@ -746,7 +746,7 @@ defmodule Ontic.Fleet.Peer do
 
   # Its load alone. Before the first snapshot there is nothing to put it in.
   defp load(state, %{} = load) do
-    load = Map.take(load, ~w(host_load capacity))
+    load = Map.take(load, ~w(host_load capacity telemetry))
     put = &(&1 && Map.merge(&1, load))
     Store.update(state.name, fn peer -> Map.update(peer, :snapshot, nil, put) end)
     last = with {etag, snapshot} <- state.last, do: {etag, put.(snapshot)}

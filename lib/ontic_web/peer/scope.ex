@@ -58,7 +58,7 @@ defmodule OnticWeb.Peer.Scope do
   alias OnticWeb.Peer.{MoveController, OperatorController, OutboxController, ReadController}
   alias OnticWeb.Peer.{RowController, SchedulesController, SessionController}
   alias OnticWeb.Peer.{ThreadFilesController, ThreadTabsController, TicketsController}
-  alias OnticWeb.Peer.UsageController
+  alias OnticWeb.Peer.{TelemetryController, UsageController}
   alias OnticWeb.ThreadLive.Thread
 
   @outside "Nothing by that name is shared with your machine."
@@ -140,6 +140,7 @@ defmodule OnticWeb.Peer.Scope do
     {SchedulesController, :index} => :narrowed,
     {SchedulesController, :act} => :narrowed,
     {UsageController, :index} => :narrowed,
+    {TelemetryController, :show} => :narrowed,
     {TicketsController, :index} => :narrowed,
     {TicketsController, :show} => :narrowed,
     {TicketsController, :history} => :narrowed,
@@ -453,9 +454,12 @@ defmodule OnticWeb.Peer.Scope do
     end)
   end
 
-  # The domain of each session by its id: its thread's or its worker's, else its project's, its
-  # parent's, its agent's or its own. What they get it from is read together, however many.
-  defp session_domains(sessions) do
+  @doc """
+  The domain of each session by its id: its thread's or its worker's, else its project's, its
+  parent's, its agent's or its own. What they get it from is read together, however many.
+  """
+  @spec session_domains([Session.t()]) :: %{String.t() => domain() | nil}
+  def session_domains(sessions) do
     sessions = with_parents(sessions)
     threads = by_id(Threads.Thread, for(%{thread_id: "" <> _ = id} <- sessions, do: id))
     refs = for %{kind: :worker, ticket_ref: "" <> _ = ref} <- sessions, uniq: true, do: ref

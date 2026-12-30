@@ -174,6 +174,20 @@ defmodule Ontic.Runtime.Session do
   end
 
   @doc """
+  The call that live session `session_id` has run the longest, `%{name, input}`, or nil. One
+  too busy to answer within `wait` milliseconds reads as nil too.
+  """
+  @spec running_step(String.t(), pos_integer()) :: %{name: String.t(), input: term()} | nil
+  def running_step(session_id, wait) do
+    case Ontic.Runtime.whereis(session_id) do
+      nil -> nil
+      pid -> GenServer.call(pid, :running_step, wait)
+    end
+  catch
+    :exit, _ -> nil
+  end
+
+  @doc """
   The owner's permission pick for live session `session_id`
   (ontic.runtime.floor.live_permission), with no restart and no turn lost:
   Ask me drops it to ask-first, and Run free takes an ask-first session to
@@ -262,6 +276,9 @@ defmodule Ontic.Runtime.Session do
         os_pid: os_pid,
         line_cap: Map.get(args, :line_cap) || line_cap()
       }
+
+      # For `Ontic.Runtime.harness_processes/0`. It goes with this process.
+      {:ok, _} = Registry.register(@registry, {:harness_process, args.session.id}, os_pid)
 
       state = Enum.reduce(writes, state, &send_stdin(&2, &1))
       state = input(state, {:started, DateTime.utc_now()})
@@ -445,6 +462,8 @@ defmodule Ontic.Runtime.Session do
 
   def handle_call({:running_call, tool, match?}, _from, s),
     do: reply(s, Core.running_call(s.core, tool, match?))
+
+  def handle_call(:running_step, _from, s), do: reply(s, Core.running_step(s.core))
 
   def handle_call(:info, _from, s) do
     reply(s, %{
@@ -2379,6 +2398,10 @@ defmodule Ontic.Runtime.Session do
           case exec(s.launch, s.module) do
             {:ok, exec_pid, os_pid} ->
               writes = Enum.reverse(s.pre_exec_writes)
+
+              Registry.update_value(@registry, {:harness_process, s.session.id}, fn _ ->
+                os_pid
+              end)
 
               retried = %{
                 s

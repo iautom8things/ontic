@@ -9,7 +9,8 @@ defmodule OnticWeb.MachineStrip do
 
   A tap on the name keeps only that machine's rows in the list, and a second
   tap brings the rest back. A lone machine has nothing to filter, so its name is
-  plain text. A tap on the gauge opens `sheets/1`'s sheet with the load averages.
+  plain text. A tap on the gauge opens `sheets/1`'s sheet with the load averages, how full
+  the machine is and who works there (`OnticWeb.HostMeters`).
   Machines out of reach fold into one quiet line that opens /instances. One that runs
   without its database has a line of its own that says so.
 
@@ -31,7 +32,7 @@ defmodule OnticWeb.MachineStrip do
 
   alias Ontic.Fleet.Remote
   alias Ontic.Ops.HostLoad
-  alias OnticWeb.{DomainFocus, MachineGauge}
+  alias OnticWeb.{DomainFocus, HostMeters, MachineGauge}
 
   @type machine :: %{
           name: String.t(),
@@ -431,16 +432,20 @@ defmodule OnticWeb.MachineStrip do
       follow
       align={:start}
       width={:panel}
+      detents={[:medium, :large]}
+      pad={false}
       role="dialog"
       aria-labelledby={dom_id(@id, :title, m.name)}
     >
-      <.live_component
-        module={MachineGauge}
-        id={MachineGauge.id(@id, :sheet, m.name)}
-        part={:sheet}
-        strip={@id}
-        machine={m}
-      />
+      <div class="grid min-h-0 content-start gap-3 overflow-y-auto overscroll-contain px-4 pb-safe-sheet max-desk:flex-1 desk:p-3.5">
+        <.live_component
+          module={MachineGauge}
+          id={MachineGauge.id(@id, :sheet, m.name)}
+          part={:sheet}
+          strip={@id}
+          machine={m}
+        />
+      </div>
     </.sheet>
     """
   end
@@ -483,6 +488,12 @@ defmodule OnticWeb.MachineStrip do
     <p :if={not known?(@machine.load)} class="text-meta text-graphite">
       No load reading from this machine.
     </p>
+    <.live_component
+      module={HostMeters}
+      id={HostMeters.id(@strip, @machine.name)}
+      dom_id={dom_id(@strip, :meters, @machine.name)}
+      machine={@machine.name}
+    />
     <div
       class="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-line pt-3 text-meta text-ink-2 tabular-nums"
       data-agents

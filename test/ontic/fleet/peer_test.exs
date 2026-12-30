@@ -122,7 +122,10 @@ defmodule Ontic.Fleet.PeerTest do
     assert_receive {:fleet_changed, ^name, :snapshot}
     assert [%{"id" => "w1"}] = Store.get(name).snapshot["waiting"]
 
-    event.(~s(load\ndata: {"host_load":{"load1":2.0,"cores":8},"waiting":[]}))
+    event.(
+      ~s(load\ndata: {"host_load":{"load1":2.0,"cores":8},"telemetry":{"cpu":0.5},"waiting":[]})
+    )
+
     assert_receive {:fleet_changed, ^name, :load}
     assert %{load1: 2.0, cores: 8} = Ontic.Fleet.Remote.host_load(Store.get(name))
     assert [_] = Store.get(name).snapshot["waiting"]

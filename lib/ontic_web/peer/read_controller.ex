@@ -56,7 +56,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Fleet.{FactSync, Line, Outbox, Peer, Remote, Store}
   alias Ontic.Flows.{Gist, Run, Step}
   alias Ontic.Mcpd.Poller
-  alias Ontic.Ops.{Capacity, HostLoad}
+  alias Ontic.Ops.{Capacity, HostLoad, HostTelemetry}
   alias Ontic.Projects.{Lead, LeadPin, Project, Repository, Shared}
   alias Ontic.Repo.Watch
   alias Ontic.Search.Transcripts
@@ -294,6 +294,7 @@ defmodule OnticWeb.Peer.ReadController do
       "capabilities" => %{
         "schedules" => true,
         "usage" => true,
+        "telemetry" => true,
         "artifacts" => true,
         "harnesses" => Instances.enabled_harnesses(),
         "profiles" => profiles,
@@ -1515,6 +1516,8 @@ defmodule OnticWeb.Peer.ReadController do
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Outbox.topic())
     Phoenix.PubSub.subscribe(Ontic.PubSub, Watch.topic())
     Phoenix.PubSub.subscribe(Ontic.PubSub, "nodes:global")
+    # No local topic, or every reading would make each shared snapshot build again.
+    if params["load"] == "1", do: Phoenix.PubSub.subscribe(Ontic.PubSub, HostTelemetry.topic())
 
     if FactSync.on?(),
       do:
@@ -1661,6 +1664,15 @@ defmodule OnticWeb.Peer.ReadController do
         load = timers.load || Process.send_after(self(), :peer_load, @load_ms)
         stream(conn, %{timers | load: load})
 
+      # The figures alone, and seldom. Who looks at them there asks for more
+      # (`OnticWeb.Peer.TelemetryController`).
+      {:host_telemetry_changed, :here, _reading} ->
+        load = timers.load || Process.send_after(self(), :peer_load, @load_ms)
+        stream(conn, %{timers | load: load})
+
+      {:host_telemetry_changed, _linked, _reading} ->
+        stream(conn, timers)
+
       :peer_load when timers.load != nil ->
         if timers.load?,
           do: send_load(conn, timers),
@@ -1737,7 +1749,8 @@ defmodule OnticWeb.Peer.ReadController do
   defp load_json do
     %{
       "host_load" => HostLoad.to_json(HostLoad.current()),
-      "capacity" => Capacity.to_json(Capacity.current())
+      "capacity" => Capacity.to_json(Capacity.current()),
+      "telemetry" => HostTelemetry.to_json(HostTelemetry.current())
     }
   end
 

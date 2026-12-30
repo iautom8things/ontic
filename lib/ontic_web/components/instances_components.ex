@@ -18,7 +18,7 @@ defmodule OnticWeb.InstancesComponents do
   alias Ontic.Ops.Capacity.Weight
   alias Phoenix.LiveView.AsyncResult
   alias OnticWeb.AgentLive.Grid
-  alias OnticWeb.ThreadComponents
+  alias OnticWeb.{HostMeters, ThreadComponents}
 
   @harnesses [:claude, :codex, :antigravity, :grok]
   @base "/instances"
@@ -52,7 +52,6 @@ defmodule OnticWeb.InstancesComponents do
   attr :peers, :list, default: []
   attr :outbox, :list, default: []
   attr :remote_watches, :list, default: []
-  attr :capacity, :map, default: %{}, doc: "Ontic.Ops.Capacity.current/0"
   attr :weight, :atom, default: nil, doc: "how strong the owner says this machine is"
   attr :item, :string, default: nil
   attr :github, :list, default: [], doc: "the GitHub account of each domain here"
@@ -183,6 +182,14 @@ defmodule OnticWeb.InstancesComponents do
         <.fact_row :if={@host.transcripts != []} id="instance-transcripts" label="Transcripts">
           <.transcripts findings={@host.transcripts} id="instance-transcripts" />
         </.fact_row>
+        <.fact_row id="instance-telemetry" label="Now">
+          <.live_component
+            module={HostMeters}
+            id={HostMeters.id("instances", @instance.name)}
+            dom_id="instance-meters"
+            machine={@instance.name}
+          />
+        </.fact_row>
         <.fact_row :if={@peers != []} id="instance-weight" label="Weight">
           <div class="grid grid-cols-1 gap-1.5">
             <.segmented
@@ -197,9 +204,6 @@ defmodule OnticWeb.InstancesComponents do
               }
               class="justify-self-start max-desk:grid max-desk:w-full max-desk:grid-cols-2"
             />
-            <p id="machine-weight-measured" class="text-meta text-graphite tabular-nums">
-              {measured_line(@capacity)}
-            </p>
           </div>
         </.fact_row>
         <.fact_row id="instance-activity" label="Activity">
@@ -372,28 +376,6 @@ defmodule OnticWeb.InstancesComponents do
     <.peer_sheet :if={@open && !@linking?} peer={@open} local_build={@local_build} now={@now} />
     """
   end
-
-  @doc ~s(What Ontic measured here: "Measured: 8 cores, 32 GB memory, 210 GB free disk".)
-  @spec measured_line(map()) :: String.t()
-  def measured_line(capacity) do
-    gb = &"#{round(&1 / &2)} GB"
-
-    parts =
-      [
-        capacity[:cores] && cores_words(capacity),
-        capacity[:memory_total] && gb.(capacity.memory_total, 2 ** 30) <> " memory",
-        capacity[:disk_free] && gb.(capacity.disk_free, 1_000_000_000) <> " free disk"
-      ]
-      |> Enum.filter(& &1)
-
-    if parts == [], do: "Not measured yet", else: "Measured: " <> Enum.join(parts, ", ")
-  end
-
-  defp cores_words(%{cores: cores, fast_cores: fast, slow_cores: slow})
-       when is_integer(fast) and is_integer(slow) and slow > 0,
-       do: "#{cores} cores (#{fast} fast, #{slow} slow)"
-
-  defp cores_words(%{cores: cores}), do: "#{cores} #{plural(cores, "core", "cores")}"
 
   attr :outbox, :list, required: true
   attr :remote_watches, :list, required: true
@@ -939,6 +921,12 @@ defmodule OnticWeb.InstancesComponents do
           class="grid grid-cols-1 gap-1.5"
         >
           <h3 class="text-meta font-semibold text-graphite">Now</h3>
+          <.live_component
+            module={HostMeters}
+            id={HostMeters.id("peer-sheet", @peer.name)}
+            dom_id={OnticWeb.MachineStrip.dom_id("peer-sheet", :meters, @peer.name)}
+            machine={@peer.name}
+          />
           <.peer_activity peer={@peer} id="peer-sheet-activity" />
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span id="peer-sheet-counts" class="text-meta text-graphite tabular-nums">

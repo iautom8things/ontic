@@ -86,7 +86,7 @@ defmodule OnticWeb.Live.Shell do
   alias Ontic.{Agents, Attention, Holds}
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.{Peer, Remote, Store}
-  alias Ontic.Ops.HostLoad
+  alias Ontic.Ops.{HostLoad, HostTelemetry}
   alias Ontic.Threads.Tree
   alias OnticWeb.Plugs.RailModeCookie
 
@@ -188,6 +188,7 @@ defmodule OnticWeb.Live.Shell do
         Phoenix.PubSub.subscribe(Ontic.PubSub, "profiles")
         Phoenix.PubSub.subscribe(Ontic.PubSub, Peer.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, HostLoad.topic())
+        Phoenix.PubSub.subscribe(Ontic.PubSub, HostTelemetry.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Repo.Watch.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, OnticWeb.Restarting.topic())
 
@@ -903,6 +904,12 @@ defmodule OnticWeb.Live.Shell do
       OnticWeb.Rail.reload(load)
       {:halt, socket}
     end
+  end
+
+  # How full a machine is, which comes only while some page shows it.
+  defp handle_info({:host_telemetry_changed, machine, reading}, socket) do
+    OnticWeb.HostMeters.reload(self(), machine, reading)
+    {:halt, socket}
   end
 
   # The CPU load of a linked machine moved and nothing else did, so its gauge alone follows.

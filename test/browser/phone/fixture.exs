@@ -11,6 +11,7 @@ defmodule Ontic.PhoneProbes do
   import Ontic.ClaudeTranscript
   alias Ontic.{Agents, FleetStub, TestEnv, TestTmp, ToolsHelpers, UpdaterStub}
   alias Ontic.Fleet.Store
+  alias Ontic.Ops.HostTelemetry
   alias Ontic.Updates.Everywhere
   alias OnticWeb.ThreadLive
 
@@ -89,6 +90,13 @@ defmodule Ontic.PhoneProbes do
       "seed-workbench" => fn -> seed_wave21("paint-shop", %{pace: true}) end,
       "seed-workbench-place" => fn -> seed_wave21("sail-loft", %{pace: true}) end,
       "ask-workbench" => &ask_wave35/0,
+      "look-tokyo-night" => fn ->
+        {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
+      end,
+      "look-back" => fn ->
+        n = Ontic.Look.version()
+        {:ok, _} = Ontic.Look.undo(n, n)
+      end,
       "seed-flows" => &seed_wave22/0,
       "tick-flows" => &tick_wave22/0,
       "drop-flows" => fn -> Ontic.Repo.delete_all(Ontic.Flows.Run) end
@@ -1932,6 +1940,91 @@ defmodule Ontic.PhoneProbes do
     Phoenix.PubSub.broadcast(Ontic.PubSub, Ontic.Flows.live_topic(), {:flow_activity, run.id})
   end
 
+  # This machine is calm and moves a little with each look. Real readings, on demand as ever,
+  # would show the machine the check runs on.
+  defp seed_meters do
+    looks = :counters.new(1, [])
+    gib = 2 ** 30
+
+    read = %{
+      linked?: fn -> true end,
+      kinds: fn -> %{cores: 16, fast_cores: 6, slow_cores: 10} end,
+      cpu: fn ->
+        :counters.add(looks, 1, 1)
+        n = :counters.get(looks, 1)
+        {n * 50 + rem(n, 2) * 4, n * 100}
+      end,
+      memory: fn ->
+        %{
+          memory_total: 32 * gib,
+          memory_free: round(9.2 * gib),
+          memory_app: round(14.2 * gib),
+          memory_wired: round(4.8 * gib),
+          memory_compressed: round(3.8 * gib),
+          memory_level: :normal,
+          swap_total: 4 * gib,
+          swap_used: round(1.4 * gib)
+        }
+      end,
+      disk: fn -> %{disk_total: 256_000_000_000, disk_free: 108_000_000_000} end,
+      trees: fn -> %{} end,
+      name: fn _used ->
+        for agent <- Enum.take(working(), 3),
+            do:
+              Map.new(agent, fn {k, v} -> {String.to_atom(k), v} end)
+              |> Map.merge(%{
+                session_id: agent["slug"],
+                harness: String.to_atom(agent["harness"]),
+                domain: :work
+              })
+      end
+    }
+
+    TestEnv.put(HostTelemetry, name: :fixture_meters)
+    options = [name: :fixture_meters, read: read, topic: HostTelemetry.topic()]
+    start_supervised!({HostTelemetry, options})
+  end
+
+  defp working do
+    gib = 2 ** 30
+
+    for {slug, name, harness, model, doing, command?, cpu, rss} <- [
+          {"w1", "Import the harbour log", "claude", "claude-opus-5-6", "mix test", true, 0.42,
+           1.4 * gib},
+          {"w2", "Paint the pier, plan every coat and count the tins that are left", "codex",
+           "gpt-6.3-astra", "rg harbour/", true, 0.1, 0.6 * gib},
+          {"w3", "Tide table", "claude", "claude-opus-5-6", "Thinking", false, 0.02, 0.4 * gib},
+          {"w4", "Lamp check", "antigravity", "gemini-4-neon", "Reading lamps.ex", false, 0.01,
+           0.3 * gib},
+          {"w5", "Rope stock", "grok", nil, nil, false, 0.0, 0.2 * gib}
+        ] do
+      %{"slug" => slug, "name" => name, "harness" => harness, "model" => model, "doing" => doing}
+      |> Map.merge(%{
+        "command?" => command?,
+        "cpu" => cpu,
+        "rss" => round(rss),
+        "domain" => "work"
+      })
+    end
+  end
+
+  # More wants to run than it has cores, and memory is short.
+  defp busy_machine do
+    gib = 2 ** 30
+
+    Map.merge(HostTelemetry.unknown(), %{
+      cpu: 0.92,
+      cores: 10,
+      memory_total: 32 * gib,
+      memory_free: round(2.2 * gib),
+      memory_stall: 24.0,
+      swap_total: 4 * gib,
+      swap_used: round(3.2 * gib),
+      disk_total: 500_000_000_000,
+      disk_free: 40_000_000_000
+    })
+  end
+
   defp seed_peer(requests) do
     TestEnv.put(Ontic.Fleet, transport: FleetStub)
     Req.Test.set_req_test_to_shared()
@@ -1945,10 +2038,15 @@ defmodule Ontic.PhoneProbes do
           "thread_pictures" => true,
           "mcpd_cards" => true,
           "artifacts" => true,
-          "tickets" => true
+          "tickets" => true,
+          "telemetry" => true
         }
       })
-      |> Map.merge(%{"workers" => [], "host_load" => Ontic.Ops.HostLoad.to_json(load)})
+      |> Map.merge(%{
+        "workers" => [],
+        "host_load" => Ontic.Ops.HostLoad.to_json(load),
+        "telemetry" => HostTelemetry.to_json(busy_machine())
+      })
       |> Map.update!("agents", &Enum.take(&1, 1))
 
     card = Enum.find(snapshot["waiting"], &(&1["kind"] == "card"))
@@ -1970,7 +2068,16 @@ defmodule Ontic.PhoneProbes do
           into: %{},
           do: {gain <> "-" <> w, :counters.new(1, [])}
 
+    seed_meters()
+
     FleetStub.online!("sparebox", %{snapshot | "waiting" => [card, hold]}, fn
+      %{request_path: "/peer/v1/operator/telemetry"} = conn ->
+        Req.Test.json(conn, %{
+          "telemetry" => HostTelemetry.to_json(busy_machine()),
+          "working" => working(),
+          "working_count" => 7
+        })
+
       # The weather station of this machine, as another machine sends it.
       %{path_info: ~w(peer v1 operator threads weather-far) ++ rest} = conn ->
         far_station(conn, rest)
