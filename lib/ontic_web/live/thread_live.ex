@@ -5007,9 +5007,11 @@ defmodule OnticWeb.ThreadLive do
         result,
         %{assigns: %{unanswered: %{ref: ref, tries: tries}, loading_history: nil}} = socket
       ) do
-    case result do
-      {:ok, %{}} -> {:noreply, read_again(socket)}
-      _no_answer -> {:noreply, ask_later(socket, tries + 1)}
+    cond do
+      match?({:ok, %{}}, result) -> {:noreply, read_again(socket)}
+      Runtime.whereis(socket.assigns.session_id) -> {:noreply, ask_later(socket, tries + 1)}
+      # It died, and the page may have come before there was a process to watch.
+      true -> {:noreply, lost(socket, :noproc)}
     end
   end
 

@@ -2082,6 +2082,28 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, "#thread-state", "Working")
   end
 
+  @tag spec: "ontic.web.threads.req.async_history"
+  test "a session that dies before it answers is over on the page too", %{conn: conn, s: s} do
+    id = start!(s.chief)
+    await_event(id, {:session_started, _})
+    pid = Runtime.whereis(id)
+    runtime = Ontic.Env.get(Runtime, [])
+    FakeHarness.put_env(Runtime, Keyword.put(runtime, :call_timeout, 100))
+    :sys.suspend(pid)
+    {:ok, view, _html} = live(conn, ~p"/chat/chief-of-staff")
+    wait_for(view, "#reads-late")
+
+    # As when the page came before there was a process to watch.
+    :sys.replace_state(view.pid, fn state ->
+      Process.demonitor(state.socket.assigns.session_ref, [:flush])
+      state
+    end)
+
+    kill!(pid)
+    wait(fn -> not has_element?(view, "#reads-late") end)
+    assert :sys.get_state(view.pid).socket.assigns.session_id == nil
+  end
+
   ## Turns that end early
 
   @tag spec: "ontic.web.threads.req.turn_end_lines"
