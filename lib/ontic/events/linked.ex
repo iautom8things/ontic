@@ -239,6 +239,10 @@ defmodule Ontic.Events.Linked do
   defp outdated(name),
     do: "#{name} runs an Ontic that cannot tell other machines of events yet. Update it there."
 
+  @doc "Whether there is a linked machine that could have a login. It reads the list of them alone."
+  @spec linked?() :: boolean()
+  def linked?, do: not Profiles.native?() and Enum.any?([:work, :personal], &(peers(&1) != []))
+
   @doc """
   Whether a linked machine has shown a login to subscribe to. It answers from memory and looks
   again in the background, at most every ten minutes.

@@ -596,6 +596,13 @@ defmodule Ontic.Events do
   @spec offered?() :: boolean()
   def offered?, do: providers() != %{} and (offered_here?() or Linked.offered?())
 
+  @doc """
+  Whether an agent gets the tools for events. A session reads its tools once, at its start, so a
+  linked machine is enough: whether it has a login is known only later, and the tools say it.
+  """
+  @spec tools?() :: boolean()
+  def tools?, do: offered?() or (providers() != %{} and Linked.linked?())
+
   @doc "Whether this machine itself has a service to connect."
   @spec offered_here?() :: boolean()
   def offered_here?, do: Enum.any?(providers(), fn {_name, module} -> here?(module) end)

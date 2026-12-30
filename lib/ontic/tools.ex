@@ -314,7 +314,7 @@ defmodule Ontic.Tools do
   defp available?(%{family: Ontic.Tools.Media, name: name}, ctx),
     do: Ontic.Tools.Media.available?(name, ctx)
 
-  defp available?(%{family: Ontic.Tools.Events}, _ctx), do: Ontic.Events.offered?()
+  defp available?(%{family: Ontic.Tools.Events}, _ctx), do: Ontic.Events.tools?()
   defp available?(_spec, _ctx), do: true
 
   defp wire(specs) do
