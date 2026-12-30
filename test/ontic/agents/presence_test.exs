@@ -234,7 +234,7 @@ defmodule Ontic.Agents.PresenceTest do
   end
 
   @tag spec: "ontic.web.shell.req.live_fields"
-  test "a live row carries Run free, why it is stuck, what it asks and its PR, a quiet row none, and each what it runs" do
+  test "a live row carries why it is stuck, what it asks and its PR, a quiet row none, and each what it runs" do
     s = ToolsHelpers.seed!()
 
     asking =
@@ -242,8 +242,7 @@ defmodule Ontic.Agents.PresenceTest do
         kind: :worker,
         ticket_ref: "bw-ask",
         model: "gpt-6.3-astra",
-        effort: :high,
-        mode: :run_free
+        effort: :high
       })
 
     # Two holds wait there: the row says what the newer one asks.
@@ -283,7 +282,6 @@ defmodule Ontic.Agents.PresenceTest do
 
     assert %{
              runs: "GPT-6.3 Astra · High",
-             run_free?: true,
              pr: 361,
              ask: %{kind: "Tool hold", text: "mix test"}
            } = rows["bw-ask"]
@@ -292,7 +290,7 @@ defmodule Ontic.Agents.PresenceTest do
     refute Map.has_key?(rows["bw-gone"], :ask)
 
     assert rows["bw-idle"].runs == "Gemini 4 Neon"
-    for key <- ~w(run_free? why ask pr)a, do: refute(Map.has_key?(rows["bw-idle"], key))
+    for key <- ~w(why ask pr)a, do: refute(Map.has_key?(rows["bw-idle"], key))
   end
 
   defp worker_row!(ref, attrs) do

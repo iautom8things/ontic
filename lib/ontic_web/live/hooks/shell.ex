@@ -2083,7 +2083,6 @@ defmodule OnticWeb.Live.Shell do
           optional(:done) => %{day: non_neg_integer(), week: non_neg_integer()},
           optional(:theirs?) => boolean(),
           optional(:runs) => String.t(),
-          optional(:run_free?) => true,
           optional(:why) => String.t(),
           optional(:ask) => %{kind: String.t(), text: String.t()},
           optional(:checks) => :pending | :success | :failure,
@@ -2288,14 +2287,12 @@ defmodule OnticWeb.Live.Shell do
   end
 
   # What a live row says beyond its presence, each only when set, so a
-  # quiet row grows by nothing: its session's Run free, why a
-  # stuck one ended, what a waiting one asks and a worker's PR checks.
+  # quiet row grows by nothing: why a stuck one ended, what a waiting one asks and a worker's PR checks.
   defp put_live(row, %{presence: presence} = thread)
        when presence in [:working, :waiting, :stuck] do
     session = thread[:session]
 
     [
-      run_free?: session && session.mode == :run_free,
       why: presence == :stuck && session && Presence.why(session.end_reason),
       ended_at: presence == :stuck && session && session.ended_at,
       stuck_session: presence == :stuck && session && session.id,

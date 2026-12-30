@@ -3239,7 +3239,7 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 @container (width < theme(--container-sm)) {
   #rail-scroll { padding-inline-end: var(--o-sp-1); }
 
-  /* Working and waiting rows keep the size with the bolt and watch. */
+  /* Working and waiting rows keep the size with the watch. */
   #rail-scroll :is([data-presence=working], [data-presence=waiting]) [data-tokens] {
     @apply sr-only;
   }
