@@ -166,11 +166,9 @@ defmodule Ontic.Parts.Chart do
     do: error("invalid_rows", "/spec/data", "Give a nonempty array of rows.")
 
   defp point(row, %{x: x, y: y, color: color}, index) when is_map(row) do
-    path = "/spec/data/#{index}"
-
-    with {:ok, label} <- category(row[x], pointer(path, x)),
-         {:ok, value} <- number(row[y], pointer(path, y)),
-         {:ok, series} <- series_name(row, color, path) do
+    with {:ok, label} <- row[x] |> category() |> named(index, x),
+         {:ok, value} <- row[y] |> number() |> named(index, y),
+         {:ok, series} <- row |> series_name(color) |> named(index, color) do
       {:ok, %{x: label, y: value, series: series}}
     end
   end
@@ -178,20 +176,26 @@ defmodule Ontic.Parts.Chart do
   defp point(_row, _encoding, index),
     do: error("wrong_type", "/spec/data/#{index}", "Give a row with named fields.")
 
-  defp series_name(_row, nil, _path), do: {:ok, nil}
-  defp series_name(row, field, path), do: category(row[field], pointer(path, field))
+  # A chart can have thousands of rows, so only a failure gets its field's path.
+  defp named({:error, error}, index, field),
+    do: {:error, %{error | path: pointer("/spec/data/#{index}", field)}}
 
-  defp category(value, _path) when is_number(value) or is_boolean(value), do: {:ok, value}
-  defp category(value, path), do: string(value, path)
+  defp named(ok, _index, _field), do: ok
 
-  defp number(value, path) when is_number(value) do
+  defp series_name(_row, nil), do: {:ok, nil}
+  defp series_name(row, field), do: category(row[field])
+
+  defp category(value) when is_number(value) or is_boolean(value), do: {:ok, value}
+  defp category(value), do: string(value, nil)
+
+  defp number(value) when is_number(value) do
     _ = value / 1
     {:ok, value}
   rescue
-    ArithmeticError -> error("wrong_type", path, "Give a number within range.")
+    ArithmeticError -> error("wrong_type", nil, "Give a number within range.")
   end
 
-  defp number(_value, path), do: error("wrong_type", path, "Give a number.")
+  defp number(_value), do: error("wrong_type", nil, "Give a number.")
 
   defp series(points) do
     names = Enum.uniq_by(points, & &1.series) |> Enum.map(& &1.series)
@@ -239,9 +243,6 @@ defmodule Ontic.Parts.Chart do
   defp byte_limit(_bytes, path), do: error("too_large", path, "Keep the chart within 64 KB.")
 
   def error(code, path, message), do: {:error, %{code: code, path: path, message: message}}
-
-  def height(%{mark: "bar", points: points}), do: 112 + 30 * min(length(points), @bar_rows)
-  def height(%{mark: "line"}), do: 340
 
   def table_rows(chart, all? \\ false),
     do: if(all?, do: chart.points, else: Enum.take(chart.points, @table_rows))

@@ -76,6 +76,7 @@ defmodule Ontic.PhoneProbes do
       "drop-new-threads" => &drop_wave25/0,
       "seed-turns" => &seed_wave26/0,
       "seed-words" => &seed_wave33/0,
+      "seed-charts" => &seed_wave34/0,
       "seed-flows" => &seed_wave22/0,
       "tick-flows" => &tick_wave22/0,
       "drop-flows" => fn -> Ontic.Repo.delete_all(Ontic.Flows.Run) end
@@ -973,6 +974,51 @@ defmodule Ontic.PhoneProbes do
 
     {:ok, id} = Ontic.Runtime.start_session(Agents.get(agent.id), kind: :chat, limits: limits)
     :persistent_term.put(:live_replies, id)
+  end
+
+  # A thread that opens with charts between its messages, one of them in a file.
+  defp seed_wave34 do
+    seed_wave21("rain-gauge")
+
+    rows =
+      &for(n <- 1..&1, do: %{"day" => "Day #{n} at the north wall", "rain" => rem(n * 7, 11)})
+
+    path = Path.join(TestTmp.dir!("rain"), "rain.json")
+    File.write!(path, Jason.encode!(rows.(9)))
+    sha = Base.encode16(:crypto.hash(:sha256, File.read!(path)), case: :lower)
+
+    axes = %{
+      "x" => %{"field" => "day", "type" => "nominal"},
+      "y" => %{"field" => "rain", "type" => "quantitative"}
+    }
+
+    charts = [
+      {"few", "bar", %{"values" => rows.(2)}, nil},
+      {"many", "bar", %{"values" => rows.(25)}, nil},
+      {"line", "line", %{"values" => rows.(12)}, nil},
+      {"filed", "line", %{"path" => path}, %{path: path, sha256: sha}}
+    ]
+
+    at = DateTime.utc_now()
+
+    said =
+      for {{id, mark, data, source}, n} <- Enum.with_index(charts) do
+        spec = %{"mark" => mark, "title" => "Rain by day", "data" => data, "encoding" => axes}
+
+        call = %{
+          call_id: id,
+          name: "mcp__ontic__thread_show_part",
+          input: %{"kind" => "chart", "spec" => spec},
+          output: Jason.encode!(%{part_ref: "p-000000000000000#{n}", source: source})
+        }
+
+        text = String.duplicate("The gauge at the north wall is read each morning. ", 12)
+        %{message_id: "on-#{id}", role: :assistant, at: at, text: text, tools: [call]}
+      end
+
+    asked = %{message_id: "asked", role: :user, at: at, text: "Show the rain.", tools: []}
+    config = Ontic.Env.get(Ontic.FakeHarness, [])
+    TestEnv.put(Ontic.FakeHarness, Keyword.put(config, :history, [asked | said]))
   end
 
   # A question of another thread, which stands above the message field of every one, comes

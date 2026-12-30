@@ -35,7 +35,6 @@ defmodule Ontic.Parts do
   def validate(_input, _opts),
     do: Chart.error("unsupported_kind", "/kind", "Choose chart or html.")
 
-  def height(%{kind: :chart} = part), do: Chart.height(part)
   def height(%{kind: :html} = part), do: Html.height(part)
 
   @doc "The capture width of a viewport: 768 for desktop, 390 for phone."

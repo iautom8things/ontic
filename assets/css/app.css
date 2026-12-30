@@ -3004,7 +3004,6 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 }
 
 .o-chart {
-  content-visibility: auto;
   min-inline-size: 0;
   padding: calc(var(--spacing) * 3);
   border: 1px solid var(--o-line);
@@ -3946,7 +3945,6 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 
   > .o-chart {
-    content-visibility: visible;
     padding: 0;
     border-radius: 0;
   }

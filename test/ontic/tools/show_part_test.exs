@@ -42,11 +42,10 @@ defmodule Ontic.Tools.ShowPartTest do
     File.write!(file, bytes)
     input = ThreadCost.chart("bar", []) |> put_in(["spec", "data"], %{"path" => "points.json"})
 
-    assert {:ok, %{source: %{path: ^file, sha256: sha}, points: [_, _]} = chart} =
+    assert {:ok, %{source: %{path: ^file, sha256: sha}, points: [_, _]}} =
              Ontic.Parts.validate(input, workdir: folder)
 
     assert sha == Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
-    assert Ontic.Parts.height(chart) > 0
   end
 
   @tag spec: "ontic.tools.show_part"
