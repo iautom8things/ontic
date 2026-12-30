@@ -7,6 +7,9 @@ defmodule OnticWeb.HostMeters do
   The browser says when the meters are in sight and the page is in front, and only then is
   the machine read for them (`Ontic.Ops.HostTelemetry.watch/3`). A linked machine with an older
   Ontic draws nothing here.
+
+  With `section` it is the Machine section of a thread's workbench, under a heading of its
+  own. It starts as one line while something waits there (`waits?`), until they pick.
   """
   use OnticWeb, :live_component
 
@@ -15,11 +18,16 @@ defmodule OnticWeb.HostMeters do
   alias OnticWeb.Components.HostTelemetry, as: Meters
   alias OnticWeb.DomainFocus
 
-  @places ~w(rail-machines threads-machines instances peer-sheet)
+  @places ~w(rail-machines threads-machines instances peer-sheet thread)
 
   @doc "The component's id for the machine `name` in `place`, one of its fixed places."
   @spec id(String.t(), String.t()) :: String.t()
   def id(place, name), do: "#{place}-meters-of-#{name}"
+
+  @doc "Whether there is anything to draw for `machine`. An older linked one tells nothing."
+  @spec any?(String.t()) :: boolean()
+  def any?(machine),
+    do: machine == Ontic.Instances.name() or HostTelemetry.linked(machine) != nil
 
   @doc "Hands every place on the page in `pid` a new reading of `machine`, a name or `:here`."
   @spec reload(pid(), :here | String.t(), HostTelemetry.t()) :: :ok
@@ -30,7 +38,17 @@ defmodule OnticWeb.HostMeters do
   end
 
   @impl Phoenix.LiveComponent
-  def mount(socket), do: {:ok, assign(socket, reading: nil, looks?: false)}
+  def mount(socket),
+    do:
+      {:ok,
+       assign(socket,
+         reading: nil,
+         looks?: false,
+         section: false,
+         waits?: false,
+         compact?: nil,
+         class: nil
+       )}
 
   # Out of sight it keeps what it drew, and reads anew when it shows.
   @impl Phoenix.LiveComponent
@@ -57,6 +75,9 @@ defmodule OnticWeb.HostMeters do
     {:noreply, assign(socket, looks?: false)}
   end
 
+  def handle_event("compact", %{"on" => on}, socket),
+    do: {:noreply, assign(socket, compact?: on == "true")}
+
   defp last(true, _machine), do: HostTelemetry.current()
   defp last(false, machine), do: HostTelemetry.linked(machine)
 
@@ -72,10 +93,15 @@ defmodule OnticWeb.HostMeters do
     assign(socket, reading: %{reading | working: working}, load: load)
   end
 
+  # Until they pick, it makes room for what waits.
+  defp compact?(%{section: false}), do: false
+  defp compact?(%{compact?: nil, waits?: waits?}), do: waits?
+  defp compact?(%{compact?: compact?}), do: compact?
+
   @impl Phoenix.LiveComponent
   def render(assigns) do
     ~H"""
-    <div id={@dom_id} class="grid min-w-0 gap-3 empty:hidden">
+    <div id={@dom_id} class={["min-w-0", @class, if(@reading, do: "grid gap-3", else: "hidden")]}>
       <div
         :if={@reading}
         id={@dom_id <> "-look"}
@@ -83,7 +109,17 @@ defmodule OnticWeb.HostMeters do
         phx-target={@myself}
         class="grid min-w-0 gap-3"
       >
+        <Meters.section_head
+          :if={@section}
+          id={@dom_id}
+          machine={@machine}
+          reading={@reading}
+          load={@load}
+          compact?={compact?(assigns)}
+          target={@myself}
+        />
         <Meters.telemetry
+          :if={!compact?(assigns)}
           id={@dom_id}
           machine={@machine}
           here?={@here?}

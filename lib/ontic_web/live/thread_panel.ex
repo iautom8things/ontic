@@ -22,7 +22,7 @@ defmodule OnticWeb.ThreadPanel do
 
   alias OnticWeb.Components.CardChat
 
-  alias OnticWeb.{PartComponents, ThreadComponents, ThreadLineage}
+  alias OnticWeb.{HostMeters, PartComponents, ThreadComponents, ThreadLineage}
 
   @lock "ontic:interaction"
 
@@ -465,10 +465,26 @@ defmodule OnticWeb.ThreadPanel do
               id={@id <> "-lineage"}
               open={@open and !@brief}
               alone={@order == [] and @earlier == [] and @shows == []}
+              below?={HostMeters.any?(machine(@thread_key))}
               place={@thread_key}
               threads={@threads}
               focus={@focus}
               native={@native}
+            />
+            <.live_component
+              module={HostMeters}
+              id={HostMeters.id("thread", machine(@thread_key))}
+              dom_id="thread-meters"
+              machine={machine(@thread_key)}
+              section
+              waits?={@waits != []}
+              class={[
+                "border-line pb-2",
+                if(@order == [] and @earlier == [] and @shows == [],
+                  do: "peer-data-any:mt-2 peer-data-any:border-t peer-data-any:pt-1",
+                  else: "mt-2 border-t pt-1"
+                )
+              ]}
             />
           </div>
 
@@ -786,6 +802,10 @@ defmodule OnticWeb.ThreadPanel do
     </ul>
     """
   end
+
+  # The machine the thread runs on.
+  defp machine({machine, _slug}), do: machine
+  defp machine(_here), do: Ontic.Instances.name()
 
   # The next one down the list, else from its top.
   defp next_wait([], _rows, _place), do: nil

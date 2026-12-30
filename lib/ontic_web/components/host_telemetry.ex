@@ -105,6 +105,64 @@ defmodule OnticWeb.Components.HostTelemetry do
     """
   end
 
+  attr :id, :string, required: true
+  attr :machine, :string, required: true
+  attr :reading, :map, required: true
+  attr :load, :map, default: nil
+  attr :compact?, :boolean, required: true
+  attr :target, :any, required: true
+
+  @doc """
+  The head of a thread's Machine section: the machine, how it is in a word, and Compact, which
+  folds the meters into one line of figures.
+  """
+  def section_head(assigns) do
+    tone = HostTelemetry.pressure(assigns.reading, assigns.load[:band] || :unknown)
+    assigns = assign(assigns, tone: tone, parts: parts(assigns.reading, assigns.load))
+
+    ~H"""
+    <div class="flex min-h-(--o-hit) min-w-0 items-center gap-2 desk:min-h-(--o-row)">
+      <%!-- In a narrow workbench the word goes under the name, so neither is cut. --%>
+      <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+        <h3 class="shrink-0 text-meta font-semibold text-ink-2">Machine</h3>
+        <.instance_tag name={@machine} variant={:pill} />
+        <span class={["shrink-0 text-meta", state_tone(@tone)]} data-pressure={@tone}>
+          {state_word(@tone)}
+        </span>
+      </div>
+      <.button
+        id={@id <> "-compact"}
+        type="button"
+        intent={:tertiary}
+        size="xs"
+        phx-click="compact"
+        phx-value-on={to_string(!@compact?)}
+        phx-target={@target}
+        class="-mr-2 shrink-0"
+      >
+        {if @compact?, do: "Expand", else: "Compact"}
+      </.button>
+    </div>
+    <p
+      :if={@compact?}
+      id={@id <> "-line"}
+      class="flex flex-wrap gap-x-3 gap-y-1 pb-2 text-meta text-ink-2 tabular-nums"
+    >
+      <span :for={part <- @parts} class={part.tone == :stuck && "font-semibold text-stuck-ink"}>
+        {part.label} {part.figure}
+      </span>
+    </p>
+    """
+  end
+
+  defp state_word(:quiet), do: "Calm"
+  defp state_word(:ink), do: "Busy"
+  defp state_word(:stuck), do: "High pressure"
+
+  defp state_tone(:quiet), do: "text-graphite"
+  defp state_tone(:ink), do: "text-ink"
+  defp state_tone(:stuck), do: "font-semibold text-stuck-ink"
+
   attr :agent, :map, required: true
 
   defp agent(assigns) do

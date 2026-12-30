@@ -90,6 +90,7 @@ defmodule Ontic.PhoneProbes do
       "drop-drafts" => &drop_wave36/0,
       "seed-workbench" => fn -> seed_wave21("paint-shop", %{pace: true}) end,
       "seed-workbench-place" => fn -> seed_wave21("sail-loft", %{pace: true}) end,
+      "seed-machine-section" => fn -> seed_wave21("lamp-room") end,
       "seed-lineage" => &seed_wave39/0,
       "lineage-turn" => &turn_wave39/0,
       "ask-workbench" => &ask_wave35/0,

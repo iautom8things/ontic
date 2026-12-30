@@ -34,7 +34,8 @@ defmodule OnticWeb.ThreadLineage do
        limit: Record.page(),
        completed?: false,
        unfolded: MapSet.new(),
-       timer: nil
+       timer: nil,
+       below?: false
      )}
   end
 
@@ -118,7 +119,7 @@ defmodule OnticWeb.ThreadLineage do
     assigns = assign(assigns, shown(assigns))
 
     ~H"""
-    <div id={@id}>
+    <div id={@id} class="peer" data-any={@any?}>
       <section
         :if={@any?}
         id="workbench-lineage"
@@ -184,7 +185,7 @@ defmodule OnticWeb.ThreadLineage do
         </div>
       </section>
       <.empty_state
-        :if={@alone and @record != nil and !@any?}
+        :if={@alone and !@below? and @record != nil and !@any?}
         id="workbench-empty"
         icon="hero-check-circle"
       >

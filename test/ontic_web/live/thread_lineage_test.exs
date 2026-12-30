@@ -86,10 +86,14 @@ defmodule OnticWeb.ThreadLineageTest do
     assert eventually(fn -> not has_element?(view, row(theirs)) end, 5_000)
   end
 
-  test "a thread with none of it says that nothing waits", %{conn: conn} = c do
+  test "a thread with none of it has its machine alone, which reserves no room",
+       %{conn: conn} = c do
     view = open!(conn, "/chat/" <> c.top.id)
-    wait_for(view, "#thread-workbench #workbench-empty", "Nothing waits")
+    wait_for(view, "#workbench-list #thread-meters", Ontic.Instances.name())
+    render_async(view)
     refute has_element?(view, "#workbench-lineage")
+    refute has_element?(view, "#workbench-empty")
+    refute has_element?(view, "#thread[data-workbench]")
   end
 
   describe "a linked thread" do
@@ -166,6 +170,36 @@ defmodule OnticWeb.ThreadLineageTest do
       view = open!(conn, "/instances/annex/chat/#{id}1")
       wait_for(view, "#lineage-running [data-lineage='annex:thread:#{id}3']", "Checks the copy")
       refute has_element?(view, "#lineage-completed-toggle")
+      refute has_element?(view, "#thread-meters-look")
+    end
+
+    test "on an older Ontic says that nothing waits, with no machine",
+         %{conn: conn, id: id} = c do
+      snapshot =
+        Map.put(c.snapshot, "agents", [
+          %{
+            hd(c.snapshot["agents"])
+            | "starter_name" => nil,
+              "parent_thread_slug" => nil,
+              "started_by" => nil
+          }
+        ])
+
+      FleetStub.online!("annex", snapshot, &Plug.Conn.send_resp(&1, 404, ""))
+      view = open!(conn, "/instances/annex/chat/#{id}1")
+      wait_for(view, "#workbench-empty", "Nothing waits")
+      refute has_element?(view, "#thread-meters-look")
+    end
+
+    test "names the machine it runs on, not this one", %{conn: conn, id: id} = c do
+      figures = Ontic.Ops.HostTelemetry.unknown() |> Map.put(:cpu, 0.31)
+      caps = Map.put(c.snapshot["capabilities"], "telemetry", true)
+      told = %{"capabilities" => caps, "telemetry" => Ontic.Ops.HostTelemetry.to_json(figures)}
+      snapshot = Map.merge(c.snapshot, told)
+      FleetStub.online!("annex", snapshot, &Plug.Conn.send_resp(&1, 404, ""))
+      view = open!(conn, "/instances/annex/chat/#{id}1")
+      wait_for(view, "#thread-meters [data-instance=annex]")
+      wait_for(view, "#thread-meters", "31%")
     end
   end
 end

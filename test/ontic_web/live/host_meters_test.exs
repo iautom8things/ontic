@@ -140,6 +140,67 @@ defmodule OnticWeb.HostMetersTest do
     refute render(view) =~ "Gardener"
   end
 
+  describe "a thread's Machine section" do
+    # A page of its own, since the section is a live component.
+    defmodule Page do
+      use OnticWeb, :live_view
+
+      def mount(_params, %{"waits" => waits?}, socket), do: {:ok, assign(socket, waits?: waits?)}
+      def handle_info({:waits, waits?}, socket), do: {:noreply, assign(socket, waits?: waits?)}
+
+      def handle_info({:host_telemetry_changed, machine, reading}, socket) do
+        OnticWeb.HostMeters.reload(self(), machine, reading)
+        {:noreply, socket}
+      end
+
+      def render(assigns) do
+        ~H"""
+        <.live_component
+          module={OnticWeb.HostMeters}
+          id={OnticWeb.HostMeters.id("thread", Ontic.Instances.name())}
+          dom_id="thread-meters"
+          machine={Ontic.Instances.name()}
+          section
+          waits?={@waits?}
+        />
+        """
+      end
+    end
+
+    defp section(conn, waits?) do
+      {:ok, view, _html} = live_isolated(conn, Page, session: %{"waits" => waits?})
+      look(view, "thread-meters")
+      tell(view, :here, reading(%{working: [agent("Planner")]}))
+      view
+    end
+
+    test "is one line while something waits, until they pick", %{conn: conn} do
+      view = section(conn, true)
+      assert has_element?(view, "#thread-meters-line", "Memory 22 / 32 GB")
+      refute has_element?(view, "#thread-meters [data-meters]")
+
+      view |> element("#thread-meters-compact", "Expand") |> render_click()
+      assert has_element?(view, "#thread-meters [data-meters]")
+      assert has_element?(view, "#thread-meters-working", "Planner")
+
+      # What comes to wait later leaves their pick alone.
+      send(view.pid, {:waits, false})
+      send(view.pid, {:waits, true})
+      assert has_element?(view, "#thread-meters-compact", "Compact")
+    end
+
+    test "says how the machine is, and names what is short in one line too", %{conn: conn} do
+      view = section(conn, false)
+      assert has_element?(view, "#thread-meters [data-pressure=quiet]", "Calm")
+      assert has_element?(view, "#thread-meters [data-meters]")
+
+      tell(view, :here, reading(%{memory_free: @gib, memory_stall: 20.0}))
+      assert has_element?(view, "#thread-meters [data-pressure=stuck]", "High pressure")
+      view |> element("#thread-meters-compact", "Compact") |> render_click()
+      assert has_element?(view, "#thread-meters-line .text-stuck-ink", "Memory 31 / 32 GB")
+    end
+  end
+
   describe "telemetry/1" do
     defp meters(reading, load \\ nil) do
       render_component(&Meters.telemetry/1,
