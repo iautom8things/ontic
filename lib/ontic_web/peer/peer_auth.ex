@@ -18,8 +18,8 @@ defmodule OnticWeb.Peer.PeerAuth do
   A machine this one calls but that never calls back
   (`Ontic.Instances.may_call_here?/1`) gets the wrong key's 401 for the operator
   scope, even with the right key, and one whose agents may do nothing here gets it for
-  theirs. What they may do is `OnticWeb.Peer.AgentMay`'s. The personal agent key of a machine that is listed
-  without personal gets 422 in words. Every key file is read on each request, so a
+  theirs. What they may do is `OnticWeb.Peer.AgentMay`'s. The agent key for a domain that a
+  listed machine's link does not have gets 422 in words. Every key file is read on each request, so a
   rotated key works at once.
 
   A quiet boot (`Ontic.Application.quiet?/0`) answers 503 to every request, so
@@ -58,7 +58,7 @@ defmodule OnticWeb.Peer.PeerAuth do
           refuse(conn, 403, "this key may not read #{conn.request_path}")
 
         unticked?(scope, domains) ->
-          refuse(conn, 422, unticked(name))
+          refuse(conn, 422, unticked(name, scope))
 
         # The event stream needs no database, and says when it is back.
         conn.path_info != ["peer", "v1", "events"] and Ontic.Repo.Watch.gone_since() != nil ->
@@ -79,13 +79,17 @@ defmodule OnticWeb.Peer.PeerAuth do
   end
 
   # A machine peers.json does not list has no domains and passes.
-  defp unticked?(:agent_personal, [_ | _] = domains), do: :personal not in domains
-  defp unticked?(_scope, _domains), do: false
+  defp unticked?(:operator, _domains), do: false
+  defp unticked?(_scope, []), do: false
+  defp unticked?(scope, domains), do: domain(scope) not in domains
 
-  defp unticked(name) do
+  defp domain(:agent_work), do: :work
+  defp domain(:agent_personal), do: :personal
+
+  defp unticked(name, scope) do
     here = Ontic.Instances.name()
 
-    "#{here} does not let #{name} see anything personal. The owner can tick it in #{here}'s link to #{name}."
+    "#{here} does not let #{name} see anything #{domain(scope)}. The owner can tick it in #{here}'s link to #{name}."
   end
 
   defp peer_name(conn) do

@@ -252,11 +252,41 @@ defmodule OnticWeb.Peer.OneDomainAgentsTest do
     assert {%{"logins" => [%{"login" => "work"}]}, _} = read.(:work)["usage"]
   end
 
-  test "over a link for personal alone the work key reads nothing", c do
-    link!([:personal])
-    assert {[], _} = listed(:work)
-    assert workers(:work) == []
-    same_as_none!(:work, :post, "/workers/stop", "ticket_ref", c.work.worker)
+  for {only, other} <- [work: :personal, personal: :work] do
+    @tag spec: "ontic.access.req.peer_bearer"
+    test "over a link for #{only} alone the #{other} key opens no route", c do
+      {only, other} = {unquote(only), unquote(other)}
+      link!([only])
+      slug = c[other].slug
+
+      message = %{
+        "message_id" => "msg-" <> Ecto.UUID.generate(),
+        "to" => slug <> "-pm",
+        "text" => "Hi.",
+        "via" => "messages.send",
+        "sender_session_id" => Ecto.UUID.generate(),
+        "sender_name" => "bridge-pm"
+      }
+
+      for {method, path, params} <- [
+            {:get, "/threads", %{}},
+            {:get, "/workers/status", %{"limit" => 50}},
+            {:post, "/workers/stop", %{"ticket_ref" => c[other].worker}},
+            {:post, "/workers/start", %{"prompt" => "Do it.", "project" => slug}},
+            {:post, "/threads", %{"title" => "Plan", "brief" => "Do it.", "project" => slug}},
+            {:post, "/messages/deliver", message}
+          ] do
+        assert %{"error" => why} = call(other, method, path, params) |> json_response(422)
+        assert why =~ "does not let annex see anything #{other}."
+      end
+    end
+  end
+
+  test "a machine that is not listed still reads with its work key", c do
+    File.write!(Instances.peers_path(), "[]")
+    File.chmod!(Instances.peers_path(), 0o600)
+    {rows, _} = listed(:work)
+    assert c.work.thread.id in rows
   end
 
   test "over a link for both a personal key reads both", c do
