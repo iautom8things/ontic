@@ -1636,7 +1636,7 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp handle_event("home_check_agents", _params, socket) do
-    HostCatalog.refresh()
+    HostCatalog.check_now()
     {:halt, socket}
   end
 

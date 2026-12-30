@@ -205,6 +205,7 @@ defmodule OnticWeb.ThreadLive.Act do
   # Reads again which models the thread's login offers.
   def run(%Thread{kind: :chat, version: %{}} = thread, "refresh_models", _params, domains) do
     %{harness: harness, profile: profile} = OnticWeb.ThreadComponents.current_runs(thread)
+    Ontic.Harness.Probe.retry()
     Ontic.Harness.Models.Catalog.refresh(harness, profile)
     shown? = domains == :all or offered?(thread, Domains.domain_of({harness, profile}), domains)
 

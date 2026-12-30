@@ -235,6 +235,8 @@ defmodule Ontic.Harness.Codex.Canary do
 
     options = [
       :monitor,
+      :kill_group,
+      {:group, 0},
       {:stdout, :null},
       {:stderr, :null},
       {:cd, cwd},

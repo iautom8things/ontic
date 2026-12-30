@@ -304,7 +304,7 @@ defmodule OnticWeb.InstancesLive do
 
   def handle_event("check-now", _params, socket) do
     socket =
-      case HostCatalog.refresh() do
+      case HostCatalog.check_now() do
         :cooldown -> put_flash(socket, :info, "Checked a few seconds ago. Nothing new yet.")
         _started_or_running -> socket
       end
@@ -651,7 +651,7 @@ defmodule OnticWeb.InstancesLive do
 
   def handle_event("check-profiles", _params, socket) do
     socket =
-      case HostCatalog.refresh() do
+      case HostCatalog.check_now() do
         :cooldown -> put_flash(socket, :info, "Checked a few seconds ago. Nothing new yet.")
         _started_or_running -> socket
       end
