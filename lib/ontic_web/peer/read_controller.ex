@@ -161,7 +161,7 @@ defmodule OnticWeb.Peer.ReadController do
   domain and the rows with none. Its capabilities name the shared skills
   and the mcpd mounts from the host catalog's last scan, the mounts only
   those that serve `key_focus`, the one domain the reading machine's key
-  serves (`Ontic.Fleet.Remote.serves?/3`). Each list is null until the
+  serves (`Ontic.HostCatalog.Mcp.serves?/3`). Each list is null until the
   catalog has scanned it cleanly, and the mounts are null for a key that
   serves no domain (`:none`), so the reading machine marks nothing missing
   from a list it never got.
@@ -323,6 +323,8 @@ defmodule OnticWeb.Peer.ReadController do
         "draft_asks" => true,
         # Whether a chief of staff works here, so the owner can use it in place of the one there.
         "chief_here" => Ontic.Agents.Rest.here?(),
+        # The Operator's slug, when an agent's message over this link gets to it.
+        "operator" => if(key_focus != :none, do: Ontic.Messages.operator_for(one)),
         "thread_tree" => true,
         "start_ids" => true,
         "swarms" => true,
@@ -587,7 +589,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp mount_names(mounts, domain) do
     domains = Ontic.Domains.snapshot(nil)
-    for mount <- mounts, Remote.serves?(mount.profiles, domain, domains), do: mount.name
+    for mount <- mounts, HostCatalog.Mcp.serves?(mount.profiles, domain, domains), do: mount.name
   end
 
   @doc """

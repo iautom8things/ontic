@@ -875,6 +875,28 @@ defmodule Ontic.Messages do
 
   defp heard(chat, _project, _only), do: chat.name
 
+  @doc "The Operator's slug when a message over a link for `only` gets to it, else nil. A link for both gets to it."
+  @spec operator_for(:work | :personal | nil) :: String.t() | nil
+  def operator_for(only) do
+    with "" <> _ = slug <- Ontic.Operator.handle(),
+         true <- only == nil or reaches?(slug, only),
+         do: slug,
+         else: (_closed -> nil)
+  end
+
+  defp reaches?(slug, only) do
+    with {:ok, target} <- exact(slug), do: reach(at_last(target), only) == :own
+  end
+
+  @doc "Whether a message that `session` writes may leave over a link for `allowed`."
+  @spec may_leave?(Session.t(), [:work | :personal]) :: boolean()
+  def may_leave?(%Session{} = session, [only]) do
+    OneDomain.reach(session, session_domain(session), only) != :closed or
+      Chief.writes?(session, %{via: "messages.send"}, only)
+  end
+
+  def may_leave?(%Session{}, allowed), do: allowed != []
+
   defp at_last(requested), do: requested |> waiting() |> effective_target()
 
   defp takes_files(false, _to), do: :ok

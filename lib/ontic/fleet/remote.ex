@@ -38,6 +38,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.{Answer, Contents, FactSync, Line, Peer, Starters, Store}
   alias Ontic.Holds.{DraftRevision, Hold}
+  alias Ontic.HostCatalog.Mcp
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.{LeadPin, Project, Repository}
@@ -1447,43 +1448,12 @@ defmodule Ontic.Fleet.Remote do
           for(
             {peer, names} <- reporting,
             item.name not in names,
-            kind == :skills or serves?(item.profiles, domain(peer), domains),
+            kind == :skills or Mcp.serves?(item.profiles, domain(peer), domains),
             do: peer.name
           ),
         lacking != [],
         into: %{},
         do: {item.name, lacking}
-  end
-
-  @doc """
-  Whether a mount whose fence is `fence` serves `domain`: a mount with no
-  fence serves every profile, and a fenced one serves the domains of the
-  profiles it names (`<harness>-<profile>`; Ontic's own sessions, and an
-  entry with no harness, take the first harness that maps the profile). A
-  profile with no domain counts as work. Every mount serves nil, which
-  stands for both domains.
-  """
-  @spec serves?([String.t()] | nil, :work | :personal | nil, Ontic.Domains.snapshot()) ::
-          boolean()
-  def serves?(_fence, nil, _domains), do: true
-  def serves?(nil, _domain, _domains), do: true
-
-  def serves?(fence, domain, domains) when is_list(fence),
-    do: Enum.any?(fence, &(fence_domain(&1, domains) == domain))
-
-  defp fence_domain(entry, domains) do
-    {harness, profile} =
-      case String.split(entry, "-", parts: 2) do
-        [harness, profile] -> {atom(harness, @harnesses), profile}
-        [profile] -> {nil, profile}
-      end
-
-    mapped =
-      if harness,
-        do: Ontic.Domains.mapped_domain(domains, {harness, profile}),
-        else: Enum.find_value(@harnesses, &Ontic.Domains.mapped_domain(domains, {&1, profile}))
-
-    mapped || :work
   end
 
   @doc """
