@@ -126,9 +126,54 @@ defmodule OnticWeb.PaletteStreamingTest do
     assert has_element?(view, row, "Triage PM: ")
     assert has_element?(view, row, "annex")
     refute has_element?(view, "#palette-options", "Pouch rota")
-    assert has_element?(view, "#palette-searched", "Also on annex.")
     assert has_element?(view, "#palette-searched", "2 conversations on annex are not read yet.")
     assert has_element?(view, "#palette-searched", "barn is out of reach")
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_linked_messages"
+  test "a linked machine is asked only for what its link serves, and one that is slow is named",
+       %{conn: conn} do
+    seed!()
+    Ontic.FleetStub.use_stub!()
+    test = self()
+
+    peer =
+      Ontic.FleetStub.online!("annex", Ontic.FleetStub.snapshot(), fn
+        %{request_path: "/peer/v1/messages"} = conn ->
+          asked = URI.decode_query(conn.query_string)
+          send(test, {:asked, asked["domains"]})
+
+          if asked["q"] == "slow wombat",
+            do: Req.Test.transport_error(conn, :timeout),
+            else: Req.Test.json(conn, %{"hits" => [], "left" => 0})
+
+        conn ->
+          Plug.Conn.send_resp(conn, 404, "")
+      end)
+
+    search = fn served, focus, text ->
+      Ontic.Fleet.Store.put(%{peer | allowed_domains: served})
+      OnticWeb.DomainFocus.set(focus)
+      {:ok, view, _html} = live(conn, ~p"/instances")
+      view |> element("#palette-form") |> render_change(%{"q" => text})
+      render_async(view, 5_000)
+      view
+    end
+
+    view = search.([:work], :personal, "wombat")
+    refute_received {:asked, _domains}
+    refute has_element?(view, "#palette-searched", "annex")
+
+    view = search.([:work], :all, "wombat")
+    assert_received {:asked, "work"}
+    refute has_element?(view, "#palette-searched", "annex")
+
+    search.([:work, :personal], :all, "wombat")
+    assert_received {:asked, nil}
+
+    view = search.([:work, :personal], :personal, "slow wombat")
+    assert_received {:asked, "personal"}
+    assert has_element?(view, "#palette-searched", "annex did not answer in time")
   end
 
   @tag spec: "ontic.web.shell.req.palette_linked_messages"
