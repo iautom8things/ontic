@@ -126,6 +126,24 @@ defmodule OnticWeb.ThreadShowFileTest do
     refute has_element?(view, short_block <> " [data-show-all]")
     assert text_at(d, short_block) =~ "def hi, do: :hi"
 
+    # Beside the thread it reads whole.
+    render_hook(view, "open_workbench", %{"id" => "files-c-show-0"})
+    render_async(view)
+    whole = "#workbench-file #wb-files-c-show-0"
+
+    assert has_element?(
+             view,
+             "#thread-workbench[data-state=open] #{whole} [data-path]",
+             "long.ex"
+           )
+
+    assert doc(view) |> LazyHTML.query(whole <> " .l:not(.md-x)") |> Enum.count() == 100
+    refute has_element?(view, whole <> " [data-show-all]")
+    render_click(element(view, "#workbench-back"))
+    assert has_element?(view, "#workbench-show-rows", "lib/short.ex")
+    refute has_element?(view, "#workbench-rows")
+    render_hook(view, "close_workbench", %{})
+
     # The run still counts the call in its evidence row.
     assert has_element?(view, "#entry-run-c-show a[id$=-evidence]", "1 command")
 

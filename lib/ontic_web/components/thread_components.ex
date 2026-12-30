@@ -3624,7 +3624,7 @@ defmodule OnticWeb.ThreadComponents do
         ]}
       >{@prose}</p>
       <.asked_about :if={@asked} id={@entry.id <> "-about"} asked={@asked} />
-      <.image_list id={@entry.id <> "-images"} images={@entry[:attachments] || []} align_end side />
+      <.image_list id={@entry.id <> "-images"} images={@entry[:attachments] || []} align_end />
       <.disclosure_button
         :if={@context}
         id={@entry.id <> "-context-toggle"}
@@ -3997,7 +3997,7 @@ defmodule OnticWeb.ThreadComponents do
     ~H"""
     <div data-entry="images" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
       <.agent_head :if={@entry.head?} id={@entry.id <> "-head"} thread={@thread} at={@entry.at} />
-      <.shown_images entry={@entry} side />
+      <.shown_images entry={@entry} />
     </div>
     """
   end
@@ -4006,7 +4006,7 @@ defmodule OnticWeb.ThreadComponents do
     ~H"""
     <div data-entry="files" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
       <.agent_head :if={@entry.head?} id={@entry.id <> "-head"} thread={@thread} at={@entry.at} />
-      <.shown_files entry={@entry} side />
+      <.shown_files entry={@entry} panel />
     </div>
     """
   end
@@ -4134,7 +4134,6 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc "Images below a prompt or at the place where an agent showed them."
   attr :entry, :map, required: true
-  attr :side, :boolean, default: false, doc: "opens in the panel on the right"
 
   def shown_images(assigns) do
     ~H"""
@@ -4142,7 +4141,7 @@ defmodule OnticWeb.ThreadComponents do
       <figcaption :if={@entry[:caption] not in [nil, ""]} class="text-body-sm text-ink wrap-anywhere">
         {@entry.caption}
       </figcaption>
-      <.image_list id={@entry.id <> "-images"} images={@entry.images} side={@side} />
+      <.image_list id={@entry.id <> "-images"} images={@entry.images} />
     </figure>
     """
   end
@@ -4151,7 +4150,6 @@ defmodule OnticWeb.ThreadComponents do
   attr :images, :list, required: true
 
   attr :align_end, :boolean, default: false
-  attr :side, :boolean, default: false, doc: "opens in the panel on the right"
 
   def image_list(assigns) do
     ~H"""
@@ -4164,7 +4162,6 @@ defmodule OnticWeb.ThreadComponents do
         :for={{image, n} <- Enum.with_index(@images)}
         id={"#{@id}-#{n}"}
         image={image}
-        side={@side}
       />
     </div>
     """
@@ -4173,7 +4170,6 @@ defmodule OnticWeb.ThreadComponents do
   attr :id, :string, required: true
   attr :image, :map, required: true
   attr :draft, :boolean, default: false
-  attr :side, :boolean, default: false, doc: "opens in the panel on the right"
 
   defp image_thumbnail(%{image: %{mime: "image/svg+xml"}} = assigns) do
     ~H"""
@@ -4206,45 +4202,7 @@ defmodule OnticWeb.ThreadComponents do
       class={if @draft, do: "size-12 shrink-0", else: "o-picture min-w-0"}
       style={!@draft && "--w: #{@width}px; --ratio: #{@width / @height}"}
     >
-      <.side_panel :if={@side} id={@id} title={@image.name}>
-        <figure id={@id <> "-figure"} class="min-w-0">
-          <.side_grip for={@id <> "-figure"} />
-          <div
-            data-side-head
-            class="hidden items-center gap-1.5 [.o-side[data-side]_&]:flex"
-          >
-            <figcaption class="min-w-0 flex-1 truncate text-body-sm font-semibold text-ink">
-              {@image.name}
-            </figcaption>
-            <.icon_button
-              id={@id <> "-expand"}
-              icon="hero-arrows-pointing-out"
-              label="Expand this picture"
-              size="sm"
-              aria-haspopup="dialog"
-              phx-click={open_image(@id, @url)}
-            />
-            <.icon_button
-              id={@id <> "-side-close"}
-              icon="hero-x-mark"
-              label="Close"
-              size="sm"
-              data-side-act="close"
-            />
-          </div>
-          <.image_button {assigns} />
-          <div class="hidden min-h-0 flex-1 overflow-auto p-4 [.o-side[data-side]_&]:grid">
-            <img
-              id={@id <> "-beside"}
-              phx-mounted={JS.ignore_attributes(["src"])}
-              data-side-src={@url}
-              alt={@image.name}
-              class="m-auto h-auto max-w-full"
-            />
-          </div>
-        </figure>
-      </.side_panel>
-      <.image_button :if={!@side} {assigns} />
+      <.image_button {assigns} />
       <.sheet
         id={@id}
         desk={:drawer}
@@ -4351,13 +4309,12 @@ defmodule OnticWeb.ThreadComponents do
       type="button"
       class={[
         "max-w-full overflow-hidden p-0 px-0!",
-        !@draft && "w-full",
-        @side && "[.o-side[data-side]_&]:hidden"
+        !@draft && "w-full"
       ]}
       aria-label={"Open #{@image.name}"}
       aria-haspopup="dialog"
       phx-click={open_image(@id, @url)}
-      data-side-open={@side}
+      data-picture={!@draft && @url}
     >
       <img
         src={@url <> "?thumb=1"}
@@ -4385,7 +4342,7 @@ defmodule OnticWeb.ThreadComponents do
   each file it could not show.
   """
   attr :entry, :map, required: true, doc: "a `:files` entry of `OnticWeb.ThreadLive.Entries`"
-  attr :side, :boolean, default: false, doc: "opens in the panel on the right"
+  attr :panel, :boolean, default: false, doc: "each file opens in the workbench beside the thread"
 
   def shown_files(assigns) do
     blocks =
@@ -4399,7 +4356,7 @@ defmodule OnticWeb.ThreadComponents do
     ~H"""
     <div id={@entry.id} class="md-prose text-body text-ink">
       <p :if={@entry[:caption]}>{@entry.caption}</p>
-      <.file_block :for={block <- @blocks} block={block} side={@side} />
+      <.file_block :for={block <- @blocks} block={block} panel={@panel} />
       <p :for={line <- @entry.missed} class="text-meta text-graphite">Could not show {line}</p>
     </div>
     """
@@ -4491,7 +4448,7 @@ defmodule OnticWeb.ThreadComponents do
   defp line_indent(_line, n), do: n
 
   attr :block, :map, required: true
-  attr :side, :boolean, default: false, doc: "opens in the panel on the right"
+  attr :panel, :boolean, default: false
 
   # One shown file: the fence's bar with its path, range and language and
   # Copy, over its lines, each hanging inside its own indent.
@@ -4503,31 +4460,18 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  defp file_block(%{side: true} = assigns) do
-    ~H"""
-    <.side_panel id={@block.id} title={@block.name}>
-      <.file_figure {assigns} />
-    </.side_panel>
-    """
-  end
-
   defp file_block(assigns), do: file_figure(assigns)
 
   defp file_figure(assigns) do
     ~H"""
     <figure
       id={@block.id}
-      phx-mounted={@side && JS.ignore_attributes(["popover"])}
       class="md-code"
       data-file
       data-from={@block.from}
       data-long={@block.long?}
     >
-      <.side_grip :if={@side} for={@block.id} />
-      <div
-        data-side-head={@side}
-        class={["md-code-bar layer-sticky", @side && "cursor-pointer"]}
-      >
+      <div data-marker={@panel && @block.id} class="md-code-bar layer-sticky">
         <span class="min-w-0 break-words">
           <span data-path class="font-mono text-ink-2">{@block.name}</span>
           <span data-range>{" · " <> @block.range}</span>
@@ -4545,21 +4489,11 @@ defmodule OnticWeb.ThreadComponents do
         >
           <span data-copy-label>Copy</span>
         </.button>
-        <.icon_button
-          :if={@side}
-          id={@block.id <> "-expand-open"}
-          icon="hero-arrows-pointing-out"
-          label={"Expand " <> @block.name}
-          size="sm"
-          data-side-open="full"
-        />
-        <.icon_button
-          :if={@side}
-          id={@block.id <> "-side-close"}
-          icon="hero-x-mark"
-          label="Close"
-          size="sm"
-          data-side-act="close"
+        <OnticWeb.PartComponents.open_in_panel
+          :if={@panel}
+          key={@block.id}
+          label={@block.name}
+          size="xs"
         />
       </div>
       <p
@@ -4580,6 +4514,50 @@ defmodule OnticWeb.ThreadComponents do
       </button>
     </figure>
     """
+  end
+
+  @doc """
+  What the workbench's list says of the files of one `:files` entry. A block read already goes
+  along, and one of this machine is read again when it is opened (`panel_file/1`).
+  """
+  @spec file_briefs(map()) :: [map()]
+  def file_briefs(entry) do
+    for %{range: range} = block <- entry[:file_blocks] || [] do
+      %{
+        key: block.id,
+        id: block.id,
+        title: block.name,
+        line: Enum.join([range | List.wrap(block.lang)], " · "),
+        icon: "hero-document-text-mini",
+        state: "File",
+        asks?: false,
+        at: entry[:at],
+        part: :file,
+        entry: entry,
+        block: block
+      }
+    end
+  end
+
+  attr :block, :map, required: true
+
+  @doc "A shown file in the workbench, whole."
+  def panel_file(assigns) do
+    assigns =
+      update(assigns, :block, fn
+        %{lines: lines} = block ->
+          %{
+            block
+            | id: "wb-" <> block.id,
+              long?: false,
+              lines: Enum.map(lines, &%{&1 | hidden?: false})
+          }
+
+        block ->
+          block
+      end)
+
+    ~H"<.file_block block={@block} />"
   end
 
   defp writer_mark(%{pick: :template}), do: %{kind: :worker_template}

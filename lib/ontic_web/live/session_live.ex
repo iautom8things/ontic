@@ -864,7 +864,7 @@ defmodule OnticWeb.SessionLive do
   end
 
   defp prepare_entry(%{type: :files} = entry) do
-    html = OnticWeb.ThreadComponents.shown_files(%{__changed__: nil, entry: entry, side: false})
+    html = OnticWeb.ThreadComponents.shown_files(%{__changed__: nil, entry: entry})
     %{type: :prepared, html: Phoenix.HTML.Safe.to_iodata(html)}
   end
 

@@ -387,6 +387,7 @@ defmodule OnticWeb.ThreadLive do
       asks: %{},
       runs: %{},
       parts: %{},
+      files: %{},
       run_of: %{},
       helper_links: %{},
       holds: %{},
@@ -10484,6 +10485,19 @@ defmodule OnticWeb.ThreadLive do
 
   defp refresh_waits(socket), do: socket
 
+  # What an agent showed on this page and can stand beside it.
+  defp shown_briefs(%{parts: parts, files: files, domain_focus: focus}) do
+    wall = OnticWeb.DomainFocus.wall(focus)
+
+    widgets =
+      for {_id, entry} <- parts,
+          brief = PartComponents.brief(entry),
+          wall == :all or entry.widget_context.domain in [nil, wall],
+          do: brief
+
+    widgets ++ Enum.flat_map(files, fn {_id, entry} -> ThreadComponents.file_briefs(entry) end)
+  end
+
   defp briefs(%{asks: asks, waits: waits, item: item, thread: thread}) do
     # What a link points at can be from an earlier session, answered long ago.
     linked = with %{hold: %Hold{id: id}} <- item, do: %{id => item}, else: (_ -> %{})
@@ -10797,6 +10811,11 @@ defmodule OnticWeb.ThreadLive do
           context = %{scope: :thread_parts, owner: thread.key, domain: domain}
           entry = Map.put(entry, :widget_context, context)
           {entry, update(socket, :parts, &Map.put(&1, entry.id, entry))}
+
+        # The workbench lists them, and reads a file again when it opens.
+        %{type: :files, file_blocks: [_ | _] = blocks} = entry, socket ->
+          kept = %{entry | file_blocks: Enum.map(blocks, &Map.delete(&1, :lines))}
+          {entry, update(socket, :files, &Map.put(&1, entry.id, kept))}
 
         %{type: :council} = entry, socket ->
           put_council(socket, entry)
@@ -12132,6 +12151,24 @@ defmodule OnticWeb.ThreadLive do
         }
       </script>
       <:overlays>
+        <%!-- First, so no sheet that comes or goes moves it: a frame that moves loads again. --%>
+        <.live_component
+          :if={@thread && !@room?}
+          module={ThreadPanel}
+          id={"workbench-" <> @thread.slug}
+          owner={@thread.slug}
+          open={@workbench != nil}
+          at={@workbench[:at]}
+          turn={@workbench[:turn]}
+          briefs={
+            if @workbench,
+              do:
+                briefs(%{asks: @asks, waits: @waits, item: @item, thread: @thread}) ++
+                  shown_briefs(%{parts: @parts, files: @files, domain_focus: @domain_focus}),
+              else: []
+          }
+          thread={@thread}
+        />
         <.live_component
           module={OnticWeb.ExternalSessionSheet}
           id="external-session-sheet"
@@ -12274,20 +12311,6 @@ defmodule OnticWeb.ThreadLive do
             now={DateTime.utc_now()}
           />
         </.sheet>
-        <.live_component
-          :if={@thread && !@room?}
-          module={ThreadPanel}
-          id={"workbench-" <> @thread.slug}
-          open={@workbench != nil}
-          at={@workbench[:at]}
-          turn={@workbench[:turn]}
-          briefs={
-            if @workbench,
-              do: briefs(%{asks: @asks, waits: @waits, item: @item, thread: @thread}),
-              else: []
-          }
-          thread={@thread}
-        />
         <WorkerPeekDrawer.drawer
           :if={@worker_peek}
           peek={@worker_peek}

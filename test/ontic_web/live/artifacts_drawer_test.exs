@@ -323,12 +323,12 @@ defmodule OnticWeb.ArtifactsDrawerTest do
     end
   end
 
-  defp frame_src(view, selector \\ "#artifacts-preview iframe") do
+  defp frame_src(view) do
     [src] =
       view
       |> render()
       |> LazyHTML.from_fragment()
-      |> LazyHTML.query(selector)
+      |> LazyHTML.query("#artifacts-preview iframe")
       |> LazyHTML.attribute("src")
 
     src
@@ -354,7 +354,7 @@ defmodule OnticWeb.ArtifactsDrawerTest do
       assert has_element?(view, "#artifact-row-#{html}[aria-current=true]")
 
       # The browser opens it in the panel on the right, and closing goes back to the list.
-      picked = "#artifacts-picked-place[data-side-auto] > figure#artifacts-picked"
+      picked = "#artifacts-picked-place > figure#artifacts-picked"
       assert has_element?(view, picked <> " [data-side-head]", "Retry report")
       assert has_element?(view, picked <> " #artifacts-back[data-side-back]")
       assert has_element?(view, picked <> " iframe")
@@ -409,7 +409,6 @@ defmodule OnticWeb.ArtifactsDrawerTest do
       assert frame_document(ctx.conn, view) =~ "queue"
 
       widget_src = frame_src(view)
-      thread_src = frame_src(view, "#part-c-widget iframe")
       pick!(view, page)
       assert ctx.conn |> get(widget_src) |> response(404) == ""
       assert frame_document(ctx.conn, view) =~ "from disk"
@@ -421,7 +420,14 @@ defmodule OnticWeb.ArtifactsDrawerTest do
       view |> element("#artifacts-close") |> render_click()
       render_async(view)
       assert ctx.conn |> get(page_src) |> response(404) == ""
-      assert ctx.conn |> get(thread_src) |> html_response(200) =~ "queue"
+
+      # The thread's own frame of it is not the preview's.
+      render_hook(view, "open_workbench", %{"id" => "part-c-widget"})
+
+      [_, src] =
+        Regex.run(~r/data-src="([^"]+)"/, view |> element("#workbench-frames") |> render())
+
+      assert ctx.conn |> get(src) |> html_response(200) =~ "queue"
     end
 
     @tag spec: [

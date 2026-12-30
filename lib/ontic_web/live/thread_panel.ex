@@ -1,14 +1,16 @@
 defmodule OnticWeb.ThreadPanel do
   @moduledoc """
-  What waits in a thread and what was answered there, beside the thread
-  (ontic.web.threads.req.workbench). The thread itself keeps one line for each
-  (`OnticWeb.ObjectComponents.object_marker/1`).
+  What waits in a thread, what was answered there, and the widgets and files an agent showed
+  in it, beside the thread (ontic.web.threads.req.workbench). The thread itself keeps one line
+  for each hold (`OnticWeb.ObjectComponents.object_marker/1`), a card for each widget and a
+  button on each file.
 
   It draws no card of its own: a card is `ObjectComponents.object/1`, or
   `ObjectComponents.remote_object/1` for a linked machine's, and its taps go to the page as
   they do from any other place. The workbench stays in the page while it is closed, off screen,
   and so does each card that was opened in it, hidden. What they typed or picked is there when
-  they come back to it.
+  they come back to it. The frames of opened widgets stay too, a few at a time
+  (`OnticWeb.PartComponents.workbench_frames/1`).
 
   The page holds whether it is open (`at`, with a new `turn` for each time something opens
   it) and sends the `briefs`. The order is taken once, so an answered row stays where it was.
@@ -19,6 +21,8 @@ defmodule OnticWeb.ThreadPanel do
     only: [brief_words: 1, missing_item: 1, object: 1, remote_object: 1, who_name: 1]
 
   alias OnticWeb.Components.CardChat
+
+  alias OnticWeb.{PartComponents, ThreadComponents}
 
   @lock "ontic:interaction"
 
@@ -83,6 +87,9 @@ defmodule OnticWeb.ThreadPanel do
        order: [],
        earlier: [],
        earlier?: false,
+       shows: [],
+       wanted: nil,
+       file: nil,
        opened: [],
        down: [],
        decisions: %{},
@@ -93,7 +100,7 @@ defmodule OnticWeb.ThreadPanel do
   @impl Phoenix.LiveComponent
   # Closed, it keeps all it shows.
   def update(%{open: false} = assigns, socket),
-    do: {:ok, assign(socket, Map.take(assigns, [:id, :open, :thread]))}
+    do: {:ok, assign(socket, Map.take(assigns, [:id, :open, :thread, :owner]))}
 
   def update(%{briefs: briefs} = assigns, socket) do
     socket = if socket.assigns.open, do: socket, else: reopen(socket, briefs)
@@ -102,9 +109,10 @@ defmodule OnticWeb.ThreadPanel do
     now = Map.new(briefs, &{&1.key, &1})
 
     # A linked one that is gone was answered on its machine. Its row stays while this is open.
+    # What an agent showed goes, as when the page turns to the other domain.
     gone =
       for {key, brief} <- socket.assigns.known,
-          not is_map_key(now, key),
+          not is_map_key(now, key) and not is_map_key(brief, :part),
           do: {key, if(brief[:row], do: gone(brief), else: brief)}
 
     socket =
@@ -113,7 +121,14 @@ defmodule OnticWeb.ThreadPanel do
       |> assign(known: Map.merge(Map.new(gone), now))
       |> put_order(briefs)
 
-    {:ok, if(turned?, do: show(socket, first(asked, socket)), else: socket)}
+    wanted = socket.assigns.wanted
+
+    {:ok,
+     cond do
+       turned? -> show(socket, first(asked, socket))
+       wanted && is_map_key(socket.assigns.known, wanted) -> show(socket, wanted)
+       true -> socket
+     end}
   end
 
   # A new look at the thread: a new order, and of the cards only those that can hold their words.
@@ -121,7 +136,7 @@ defmodule OnticWeb.ThreadPanel do
     asks = for brief <- briefs, brief.asks?, do: brief.key
 
     socket
-    |> assign(known: %{}, order: [], earlier: [], earlier?: false)
+    |> assign(known: %{}, order: [], earlier: [], earlier?: false, shows: [], file: nil)
     |> update(:opened, fn opened -> Enum.filter(opened, &(&1 in asks)) end)
   end
 
@@ -139,6 +154,7 @@ defmodule OnticWeb.ThreadPanel do
     do: Map.merge(brief, %{asks?: false, gone?: true, state: "Settled", icon: "hero-check-mini"})
 
   defp put_order(%{assigns: %{order: order, earlier: earlier}} = socket, briefs) do
+    {shows, briefs} = Enum.split_with(briefs, &is_map_key(&1, :part))
     new = Enum.reject(briefs, &(&1.key in order or &1.key in earlier))
     waits = waiting(new)
     done = new |> Enum.reject(& &1.asks?) |> Enum.sort_by(&at/1, {:desc, DateTime})
@@ -147,22 +163,63 @@ defmodule OnticWeb.ThreadPanel do
 
     assign(socket,
       order: order ++ Enum.map(waits, & &1.key) ++ again,
-      earlier: Enum.map(done, & &1.key) ++ (earlier -- again)
+      earlier: Enum.map(done, & &1.key) ++ (earlier -- again),
+      shows:
+        shows
+        |> Enum.sort_by(&{DateTime.to_unix(at(&1), :microsecond), &1.key}, :desc)
+        |> Enum.map(& &1.key)
     )
   end
 
   defp show(socket, key) do
-    if is_map_key(socket.assigns.known, key),
-      do: socket |> assign(at: key) |> update(:opened, &Enum.uniq(&1 ++ [key])),
-      else: assign(socket, at: nil)
+    case socket.assigns.known do
+      %{^key => %{part: :file} = brief} ->
+        socket |> assign(at: key, wanted: nil) |> read_file(brief)
+
+      %{^key => %{part: _widget}} ->
+        assign(socket, at: key, wanted: nil)
+
+      %{^key => _hold} ->
+        socket |> assign(at: key, wanted: nil) |> keep_card(key)
+
+      # After a dropped line the thread is read again, and what was open comes a moment later.
+      _none ->
+        assign(socket, at: nil, wanted: key)
+    end
+  end
+
+  defp keep_card(socket, key), do: update(socket, :opened, &Enum.uniq(&1 ++ [key]))
+
+  # A linked machine's file came whole. One of this machine is read where it lies.
+  defp read_file(socket, %{block: %{lines: _} = block}), do: assign(socket, file: block)
+
+  defp read_file(socket, %{key: key, entry: entry}) do
+    socket
+    |> assign(file: nil)
+    |> start_async(:file, fn ->
+      [%{file_blocks: blocks}] = ThreadComponents.prepare_files([entry])
+      {key, Enum.find(blocks, &(&1.id == key))}
+    end)
   end
 
   defp waiting_keys(%{order: order, known: known}),
     do: Enum.filter(order, &known[&1].asks?)
 
   @impl Phoenix.LiveComponent
+  def handle_async(:file, {:ok, {key, block}}, %{assigns: %{at: key}} = socket),
+    do: {:noreply, assign(socket, file: block)}
+
+  def handle_async(:file, {:exit, _reason}, %{assigns: %{known: known, at: at}} = socket)
+      when is_map_key(known, at) do
+    name = known[at].title
+    {:noreply, assign(socket, file: %{id: at, name: name, error: "it could not be read"})}
+  end
+
+  def handle_async(:file, _left, socket), do: {:noreply, socket}
+
+  @impl Phoenix.LiveComponent
   def handle_event("show", %{"key" => key}, socket), do: {:noreply, show(socket, key)}
-  def handle_event("list", _params, socket), do: {:noreply, assign(socket, at: nil)}
+  def handle_event("list", _params, socket), do: {:noreply, assign(socket, at: nil, wanted: nil)}
   def handle_event("earlier", _params, socket), do: {:noreply, update(socket, :earlier?, &(!&1))}
 
   def handle_event("reset", _params, %{assigns: %{known: known}} = socket) do
@@ -174,14 +231,16 @@ defmodule OnticWeb.ThreadPanel do
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    %{at: at, order: order, earlier: earlier, known: known} = assigns
-    rows = if at in earlier, do: earlier, else: order
+    %{at: at, order: order, earlier: earlier, shows: shows, known: known} = assigns
+    rows = Enum.find([earlier, shows], order, &(at in &1))
+    brief = known[at]
     place = Enum.find_index(rows, &(&1 == at))
     waits = waiting_keys(assigns)
 
     assigns =
       assign(assigns,
-        brief: known[at],
+        brief: brief,
+        widget: if(brief[:part] == :widget, do: brief.entry),
         rows: rows,
         place: place,
         previous: place && place > 0 && Enum.at(rows, place - 1),
@@ -216,8 +275,10 @@ defmodule OnticWeb.ThreadPanel do
           data-open={@open}
           data-at={@at}
           data-waits={Jason.encode!(@waits)}
-          class="flex min-h-0 flex-1 flex-col"
+          class="relative flex min-h-0 flex-1 flex-col"
         >
+          <%!-- First, so nothing that comes or goes ever moves it: a frame that moves loads again. --%>
+          <PartComponents.workbench_frames entry={@widget} owner={@owner} />
           <header
             :if={@turn}
             data-sheet-step={@brief && @several?}
@@ -291,6 +352,7 @@ defmodule OnticWeb.ThreadPanel do
           >
             <div
               :if={@order != []}
+              id="workbench-needs"
               class="flex min-h-(--o-hit) items-center justify-between gap-2 desk:min-h-(--o-row)"
             >
               <h3 class="text-meta font-semibold text-ink-2">Needs you</h3>
@@ -306,10 +368,20 @@ defmodule OnticWeb.ThreadPanel do
                 Reset order
               </.button>
             </div>
-            <.empty_state :if={@order == []} id="workbench-empty" icon="hero-check-circle">
+            <.empty_state
+              :if={@order == [] and @shows == []}
+              id="workbench-empty"
+              icon="hero-check-circle"
+            >
               Nothing waits for you in this thread.
             </.empty_state>
-            <.item_rows id="workbench-rows" keys={@order} known={@known} target={@myself} />
+            <.item_rows
+              :if={@order != []}
+              id="workbench-rows"
+              keys={@order}
+              known={@known}
+              target={@myself}
+            />
             <.button
               :if={@earlier != []}
               id="workbench-earlier"
@@ -334,6 +406,17 @@ defmodule OnticWeb.ThreadPanel do
               known={@known}
               target={@myself}
             />
+            <div :if={@shows != []} id="workbench-shows">
+              <h3 class="flex min-h-(--o-hit) items-center text-meta font-semibold text-ink-2 desk:min-h-(--o-row)">
+                Interactive
+              </h3>
+              <.item_rows
+                id="workbench-show-rows"
+                keys={@shows}
+                known={@known}
+                target={@myself}
+              />
+            </div>
           </div>
 
           <div
@@ -341,7 +424,7 @@ defmodule OnticWeb.ThreadPanel do
             id="workbench-meta"
             class="flex shrink-0 items-center justify-between gap-2 px-4 pt-2 text-meta text-graphite"
           >
-            <span>{Ontic.Stamp.stamp(@brief.at, DateTime.utc_now())}</span>
+            <span>{@brief.at && Ontic.Stamp.stamp(@brief.at, DateTime.utc_now())}</span>
             <.button
               id="workbench-turn"
               type="button"
@@ -385,8 +468,23 @@ defmodule OnticWeb.ThreadPanel do
               down={key in @down}
             />
           </div>
+          <PartComponents.workbench_widget :if={@widget} entry={@widget} />
+          <div
+            :if={@brief[:part] == :file}
+            id="workbench-file"
+            class="o-workbench-file md-prose flex min-h-0 flex-1 flex-col text-body text-ink"
+          >
+            <ThreadComponents.panel_file :if={@file} block={@file} />
+            <p
+              :if={!@file}
+              aria-busy="true"
+              class="flex items-center gap-2 p-4 text-meta text-graphite"
+            >
+              <.spinner size="sm" /> Loading {@brief.title}
+            </p>
+          </div>
           <footer
-            :if={@brief && !@brief.asks? && @next_wait}
+            :if={@brief && !@brief.asks? && !@brief[:part] && @next_wait}
             id="workbench-foot"
             class="shrink-0 border-t border-line bg-raised px-4 pt-3 pb-safe-sheet desk:pb-3"
           >
@@ -428,6 +526,14 @@ defmodule OnticWeb.ThreadPanel do
             this.keys = e => this.key(e)
             this.sheet.addEventListener("keydown", this.keys)
             this.light()
+          },
+          // The page that comes back after a dropped line opens again what was open.
+          disconnected() {
+            this.lost = "open" in this.el.dataset ? {id: this.el.dataset.at || null} : null
+          },
+          reconnected() {
+            if (this.lost) this.pushEvent("open_workbench", this.lost)
+            this.lost = null
           },
           beforeUpdate() {
             this.inside = this.sheet.contains(document.activeElement)

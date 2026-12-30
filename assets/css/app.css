@@ -920,21 +920,21 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
 /* Use the block gap around code, tables and folded Evidence. A heading
    keeps its own gaps on both sides.
    A path's sheet markup (.md-sheets) takes no room of its own. */
-.md-prose > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table, .md-evidence, .o-side),
-.md-prose > :is(.md-code, .md-table, .o-side) + :not(.md-sheets, h1, h2, h3, h4, h5, h6),
-.md-prose > :is(.md-code, .md-table, .o-side) + .md-sheets + :not(h1, h2, h3, h4, h5, h6) {
+.md-prose > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table, .md-evidence),
+.md-prose > :is(.md-code, .md-table) + :not(.md-sheets, h1, h2, h3, h4, h5, h6),
+.md-prose > :is(.md-code, .md-table) + .md-sheets + :not(h1, h2, h3, h4, h5, h6) {
   margin-top: var(--o-gap-block);
 }
 
 @media (width < 47.5625rem) {
-  .md-prose > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table, .md-evidence, .o-side),
-  .md-prose > :is(.md-code, .md-table, .o-side) + :not(.md-sheets, h1, h2, h3, h4, h5, h6),
-  .md-prose > :is(.md-code, .md-table, .o-side) + .md-sheets + :not(h1, h2, h3, h4, h5, h6) {
+  .md-prose > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table, .md-evidence),
+  .md-prose > :is(.md-code, .md-table) + :not(.md-sheets, h1, h2, h3, h4, h5, h6),
+  .md-prose > :is(.md-code, .md-table) + .md-sheets + :not(h1, h2, h3, h4, h5, h6) {
     margin-top: var(--o-gap-block-phone);
   }
 }
 
-.md-prose > :not(.md-table, .md-code, .o-side) {
+.md-prose > :not(.md-table, .md-code) {
   max-width: var(--o-measure);
 }
 
@@ -3954,19 +3954,13 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   .o-commands[data-gone] & { visibility: hidden; }
 }
 
-/* What an agent showed, in the panel on the right (Surfaces.side_panel/1): the figure stays
-   where it is in the page, since a frame that moves loads again, and is only fixed beside the
-   chat. A small reference stands at its place. The Inspector waits under it on its tab. */
-.o-side-ref,
+/* A pick of the Artifacts tab, in the panel on the right (Surfaces.side_panel/1). The Inspector
+   waits under it on its tab. */
 .o-side:not([data-side]) [data-side-act="close"] {
   display: none;
 }
 
 .o-side[data-side] {
-  > .o-side-ref {
-    display: flex;
-  }
-
   > figure {
     @apply layer-header;
     position: fixed;
@@ -3995,76 +3989,68 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     inset: var(--o-sp-2) var(--o-sp-2) auto auto;
   }
 
-  > figure > [phx-hook$=".WidgetFrame"] {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-height: 0;
-    border: 0;
-    border-radius: 0;
+}
 
-    > dialog {
-      flex: 1;
-      min-height: 0;
-    }
+/* A file in the workbench reads whole, and its lines scroll under its bar. */
+.o-workbench-file > p {
+  padding: var(--o-sp-3) var(--o-sp-4);
+}
 
-    iframe {
-      flex: 1;
-    }
-  }
+.o-workbench-file > .md-code {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
 
-  > .o-chart {
-    padding: 0;
-    border-radius: 0;
-  }
+  padding: 0;
 
-  > figure > .o-chart-head {
+  > .md-code-bar {
+    position: static;
     margin: 0;
+    padding: var(--o-sp-2) var(--o-sp-4);
   }
 
-  > figure > [data-chart-view] {
+  > pre {
     flex: 1;
     min-height: 0;
-    padding: var(--o-sp-4);
+    padding: var(--o-sp-3) var(--o-sp-4);
     overflow: auto;
-    cursor: auto;
+  }
+}
+
+/* The frames of opened widgets (assets/js/kept_frames.js), laid over the place the workbench
+   leaves for the open one. A parked one keeps its size and stands to the left of the page, where
+   nothing scrolls to and the browser draws nothing. */
+.o-frames {
+  position: absolute;
+  pointer-events: none;
+
+  > [data-frame] {
+    position: absolute;
+    inset: 0;
+    margin-inline: auto;
+    pointer-events: auto;
   }
 
-  :is(.o-chart-y-axis, .o-chart-line-plot svg) {
-    block-size: 50dvh;
+  > [data-width="phone"] {
+    max-width: var(--o-layout-phone);
   }
 
-  /* Narrower than this the labels stand under the chart. */
-  @media (width >= 40rem) {
-    .o-chart-end-labels {
-      block-size: 50dvh;
-    }
+  > [data-gone] {
+    visibility: hidden;
   }
 
-  /* A file reads whole here, and its lines scroll under its bar. */
-  > .md-code {
-    padding: 0;
-    border-radius: 0;
+  &[data-picking] > [data-frame] {
+    outline: 2px solid var(--o-focus);
+    outline-offset: -2px;
+  }
 
-    > .md-code-bar[data-side-head] {
-      position: static;
-    }
-
-    > pre {
-      flex: 1;
-      min-height: 0;
-      padding-inline: var(--o-sp-4);
-      overflow: auto;
-    }
-
-    > pre .md-x {
-      display: block;
-    }
-
-    [data-collapse-code],
-    > .md-code-more {
-      display: none;
-    }
+  > [data-parked] {
+    transform: translateX(-200vw);
+    visibility: hidden;
   }
 }
 

@@ -39,13 +39,11 @@ async (page, {requests}) => {
       ["ticket drawer", "/chat/triage-pm", () => tab.keyboard.press("ControlOrMeta+b"), "#bw-quick-drawer"],
       ["evidence", "/chat/triage-pm", () => el("#entries a[id^=run-][id$=-evidence]").last().click(), "#evidence-drawer"],
       ["diff", review, () => press("#diff-drawer-toggle"), "#diff-sheet"],
-      ["expanded widget", review, async () => {
-        await el("[data-widget-act=expand]").first().waitFor({state: "attached"})
+      ["open widget", review, async () => {
+        await el("#entries section[data-marker^=part-] button").first().waitFor({state: "attached"})
         await tab.waitForTimeout(500)
-        await el("[data-widget-act=expand]").first().click()
-        // On the desk the panel on the right comes first.
-        if (!phone) await el("[data-side] [data-widget-act=expand]").click()
-      }, "dialog[id$=-expand]:modal"],
+        await el("#entries section[data-marker^=part-] button").first().click()
+      }, "#thread-workbench"],
       ["settings menu", "/threads", () => press(phone ? "#tab-more" : "#rail-settings"), phone ? "#more-sheet" : "#rail-settings-sheet"],
       ["machine", "/instances?tab=machines&item=sparebox", null, "#peer-sheet"],
       ["message menu", "/chat/triage-pm", () => el("#entries [data-entry=you] [data-bubble]").last().click({button: "right"}), "#msg-ctx-menu-menu", "goes"],

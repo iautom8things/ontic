@@ -2326,28 +2326,18 @@ defmodule OnticWeb.Components.Surfaces do
   end
 
   @doc """
-  What an agent showed, at its place in a thread, and the same element in the panel on the
-  right (ontic.web.threads.req.side_panel). It never moves in the page, since a frame that
-  does loads again: the panel is the figure itself, fixed beside the chat, and a small
-  reference stands at its place meanwhile. The browser holds all of it.
+  A pick of a thread's Artifacts tab, in the panel on the right
+  (ontic.web.threads.req.side_panel). The panel is the figure itself, fixed beside the chat, and
+  the list waits under it. It opens as it is drawn, when there is room. With no room for both,
+  or on the phone, the figure stands in the list's place. The browser holds all of it.
 
-  The inner block is one `<figure>` with a `side_grip/1`, a head marked `data-side-head`,
-  which opens it, a button marked `data-side-open` and one with `data-side-act="close"`.
-  `data-side-tap` marks what opens it by a click too. With no room for both, or on the phone,
-  the button's own click goes through: it fills the screen, as it does from the panel. A button
-  with `data-side-open="full"` has no click of its own, and the figure fills the screen, for
-  which it ignores patches of its `popover` attribute. An image with `data-side-src` loads that
-  as the panel opens. `ontic:side-close` on an element in it closes the panel.
-
-  A figure with a `data-part-ref` also opens from a control whose `data-side-for` names it, and
-  from a link in a message to that artifact or picture. `auto` is for a figure with no place in
-  the chat: it opens as it is drawn, when there is room, and closing it clicks the
-  `data-side-back` button in it.
+  The inner block is one `<figure>` with a `side_grip/1`, a head marked `data-side-head`, a
+  button marked `data-side-open`, one with `data-side-act="close"`, and one marked
+  `data-side-back`, which closing it clicks. `data-side-open` fills the screen with the figure,
+  for which it ignores patches of its `popover` attribute.
   """
-  attr :id, :string, required: true, doc: "the entry's id"
-  attr :title, :string, required: true
-  attr :auto, :boolean, default: false
-  slot :inner_block, required: true, doc: "the figure, with an Expand and a `data-side-head`"
+  attr :id, :string, required: true
+  slot :inner_block, required: true, doc: "the figure"
 
   def side_panel(assigns) do
     ~H"""
@@ -2355,19 +2345,8 @@ defmodule OnticWeb.Components.Surfaces do
       id={@id <> "-place"}
       phx-hook=".Side"
       phx-mounted={JS.ignore_attributes(["data-side"])}
-      data-side-auto={@auto}
       class="o-side min-w-0"
     >
-      <.button
-        type="button"
-        id={@id <> "-back"}
-        intent={:secondary}
-        data-side-act="close"
-        class="o-side-ref w-full max-w-(--o-layout-object) justify-between!"
-      >
-        <span class="min-w-0 truncate">{@title}</span>
-        <span class="shrink-0 font-normal text-graphite">On the right. Bring back</span>
-      </.button>
       {render_slot(@inner_block)}
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Side">
         // The least the chat and the panel keep. With less room it fills the screen instead.
@@ -2379,7 +2358,6 @@ defmodule OnticWeb.Components.Surfaces do
         const KEY = "ontic:side-width", VAR = "--o-side-width"
         // What opens the Inspector, which shares the right side with the panel.
         const INSPECTOR = "#inspector-toggle, #ledger-attention, #usage-rings, #toolbar-rings, #thread-guard, #thread-autonomy-pill"
-        const ACTS = "button, a, input, textarea, select, [role=radiogroup], [role=separator]"
         const root = document.documentElement
         const saved = () => { try { return Number(localStorage.getItem(KEY)) || 0 } catch (_) { return 0 } }
         export default {
@@ -2387,9 +2365,6 @@ defmodule OnticWeb.Components.Surfaces do
             this.figure = this.el.querySelector("figure")
             this.main = document.getElementById("main")
             this.el.addEventListener("click", e => this.click(e), true)
-            this.el.addEventListener("ontic:side-close", () => this.close(false))
-            this.asked = new AbortController()
-            window.addEventListener("click", e => this.ask(e), {signal: this.asked.signal, capture: true})
             const grip = this.el.querySelector("[data-side-grip]")
             grip.addEventListener("pointerdown", e => {
               if (e.button !== 0 || !e.isPrimary) return
@@ -2414,30 +2389,10 @@ defmodule OnticWeb.Components.Surfaces do
               e.preventDefault()
               this.save(by ? this.figure.offsetWidth + by : 0)
             })
-            this.auto = "sideAuto" in this.el.dataset
-            if (this.auto && this.opens()) this.open()
+            if (this.opens()) this.open()
           },
           destroyed() {
-            this.asked.abort()
             this.leave()
-          },
-          // A row of the Artifacts tab or a link in a message that names what stands here.
-          ask(e) {
-            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
-            const from = e.target.closest?.("[data-side-for], a[data-entity=page]")
-            if (!from || !this.named(from) || (from.dataset.sideFor && !this.opens())) return
-            e.preventDefault()
-            e.stopImmediatePropagation()
-            if (!this.on) this.expander()?.click()
-          },
-          named(from) {
-            const ref = this.figure.dataset.partRef
-            if (from.dataset.sideFor) return from.dataset.sideFor === ref
-            const url = new URL(from.href)
-            const item = url.pathname === "/artifacts" && url.searchParams.get("item")
-            // A linked machine's artifact has its name in front.
-            if (item) return !!ref && (item === ref || item.endsWith("--" + ref))
-            return url.pathname === this.figure.querySelector("img[data-side-src]")?.dataset.sideSrc
           },
           // The thread's commands keep their place at the edge while it is open (.ThreadCommands).
           space() {
@@ -2465,15 +2420,9 @@ defmodule OnticWeb.Components.Surfaces do
           click(e) {
             const t = e.target
             if (t.closest("[data-side-act=close]")) return this.close(true)
-            const expand = t.closest("[data-side-open]")
-            if (expand) {
-              const beside = !this.on && this.opens()
-              if (!beside && expand.dataset.sideOpen !== "full") return
-              e.stopPropagation()
-              return beside ? this.open() : this.fill()
-            }
-            if (this.on || t.closest(ACTS) || !t.closest("[data-side-head], [data-side-tap]")) return
-            if (getSelection()?.isCollapsed !== false) this.expander()?.click()
+            if (!t.closest("[data-side-open]")) return
+            e.stopPropagation()
+            this.fill()
           },
           open() {
             const from = this.figure.getBoundingClientRect()
@@ -2482,7 +2431,6 @@ defmodule OnticWeb.Components.Surfaces do
             this.size(saved())
             this.el.dataset.side = ""
             root.dataset.side = this.el.id
-            for (const image of this.figure.querySelectorAll("img[data-side-src]")) image.src = image.dataset.sideSrc
             this.zoom(from)
             this.focusClose()
           },
@@ -2542,8 +2490,7 @@ defmodule OnticWeb.Components.Surfaces do
             delete root.dataset.side
             root.style.removeProperty(VAR)
           },
-          // From the whole screen to the panel it came from. Else back to its place in the chat,
-          // with a zoom when they asked and the place is in view.
+          // From the whole screen to the panel it came from, else back to the list.
           close(asked) {
             const from = this.figure.getBoundingClientRect()
             if (asked && this.full && this.beside) {
@@ -2552,15 +2499,7 @@ defmodule OnticWeb.Components.Surfaces do
               this.zoom(from)
               return this.expander()?.focus({preventScroll: true})
             }
-            if (!this.leave()) return
-            if (this.auto) return this.figure.querySelector("[data-side-back]")?.click()
-            if (!asked) return
-            requestAnimationFrame(() => {
-              const to = this.figure.getBoundingClientRect(), page = this.main.getBoundingClientRect()
-              if (to.bottom <= page.top || to.top >= page.bottom) return
-              this.zoom(from)
-              this.expander()?.focus({preventScroll: true})
-            })
+            if (this.leave()) this.figure.querySelector("[data-side-back]")?.click()
           },
           zoom(from) {
             // Zero under reduced motion, as every duration is.
@@ -2579,9 +2518,7 @@ defmodule OnticWeb.Components.Surfaces do
             if (!this.on) return
             if (this.fits()) return this.beside && this.size(this.drag ? this.figure.offsetWidth : saved())
             if (this.full) return this.narrow()
-            if (this.auto) return this.leave()
-            this.close(false)
-            this.expander()?.click()
+            this.leave()
           },
           // A widget that fills the screen, a picker and the annotator hold Escape themselves, a
           // sheet over the panel closes first, and in a field the key is the field's.

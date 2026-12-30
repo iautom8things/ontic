@@ -73,122 +73,59 @@ async page => {
       }
       await hit("#diff-close")
       await tab.waitForSelector("#diff-body", {state: "detached"})
-      const widget = tab.locator("#entries [data-widget]")
-      const frame = widget.frameLocator("iframe")
-      const slider = frame.locator('input[type="range"]')
-      const field = frame.locator('input[type="text"]')
-      await widget.scrollIntoViewIfNeeded()
+      // In the thread a widget is a card. It opens in the workbench and runs on while that is closed.
+      const card = tab.locator("#entries section[data-marker^=part-]").first()
+      const frames = "#workbench-frames [data-frame]:not([data-parked]) iframe"
+      const open = "#thread-workbench[data-state=open]"
+      const closed = () => tab.waitForSelector("#thread-workbench[data-state=closed]", {state: "attached"})
+      const field = tab.frameLocator(frames).locator('input[type="text"]')
+      const slider = tab.frameLocator(frames).locator('input[type="range"]')
+      await card.scrollIntoViewIfNeeded()
+      check(!await tab.locator("#entries iframe").count(), "a widget runs in the thread")
+      await shot("widget-card")
+      await card.locator("button").click()
       await field.fill("Weekdays")
       await slider.press("ArrowRight")
       await settle()
-      await widget.evaluate(el => {
-        window.reviewFrame = el.querySelector("iframe")
+      await tab.evaluate(frames => {
         window.reviewLoads = 0
-        window.reviewFrame.addEventListener("load", () => window.reviewLoads++)
-      })
-      // Playwright scrolls to what it clicks, and in WebKit further. That is no scroll of the page's.
-      await tab.locator('[data-widget-act="expand"]').click({trial: true})
-      await settle()
-      const before = await scroll()
-      const intact = async () => {
-        await settle()
-        check(await widget.evaluate(el => window.reviewLoads === 0 &&
-          el.querySelectorAll("iframe").length === 1 && el.querySelector("iframe") === window.reviewFrame),
-          "widget frame changed or reloaded")
-        check(await field.inputValue() === "Weekdays" && await slider.inputValue() === "26", "lost input")
-        check(before > 0 && await scroll() === before, "thread scrolled from " + before + " to " + await scroll())
-      }
-      const checkInline = async () => {
-        check(!await widget.locator('dialog[open], [role="dialog"], [aria-modal]').count(),
-          "inline widget still exposes a dialog")
-        check(await tab.evaluate(() => {
-          const back = document.querySelector('[data-history="back"]')
-          const disabled = back.disabled
-          let clicks = 0
-          const count = e => { e.stopImmediatePropagation(); clicks++ }
-          back.disabled = false
-          back.addEventListener("click", count, true)
-          try {
-            window.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowLeft", altKey: true}))
-            window.dispatchEvent(new CustomEvent("ontic:menu", {detail: "back"}))
-            return clicks === 2
-          } finally {
-            back.removeEventListener("click", count, true)
-            back.disabled = disabled
-          }
-        }), "inline widget blocked Back")
-      }
-      await checkInline()
-      await shot("widget-inline")
-      const expand = '[data-widget-act="expand"]'
+        document.querySelector(frames).addEventListener("load", () => window.reviewLoads++)
+      }, frames)
+      check((await tab.locator(frames).boundingBox()).height > 400, "widget stayed small")
+      await shot("widget-open")
       for (const escape of [true, false]) {
-        await hit(expand)
-        // On the desk it opens beside the chat first, and Expand there fills the screen.
-        if (!phone) {
-          await tab.waitForSelector("html[data-side]")
-          check(await tab.locator("[data-side-grip]:visible").count() === 1, "not only the panel has a handle")
-          check(await field.inputValue() === "Weekdays" && await widget.evaluate(() => window.reviewLoads === 0), "the panel reloaded the widget")
-          await hit(expand)
-        }
-        await widget.locator("dialog:modal").waitFor()
-        check(await field.inputValue() === "Weekdays" && await widget.evaluate(() => window.reviewLoads === 0), "full screen reloaded the widget")
-        check((await widget.locator("iframe").boundingBox()).height > 600, "widget stayed small")
         if (escape) {
-          await shot("widget-expanded")
-          await tab.keyboard.press("Escape")
-        } else await hit('[data-widget-act="collapse"]')
-        await widget.locator("dialog:modal").waitFor({state: "detached"})
-        if (!phone) {
-          await tab.keyboard.press("Escape")
-          await tab.waitForSelector("html:not([data-side])")
-          await tab.waitForTimeout(500)
-        }
-        check(await tab.locator(expand).evaluate(el => el === document.activeElement), "lost Expand focus")
-        await intact()
-        await checkInline()
+          await tab.locator("#thread-workbench").focus()
+          for (let n = 0; n < 3 && await tab.locator(open).count(); n++) {
+            await tab.keyboard.press("Escape")
+            await settle()
+          }
+        } else await tab.locator("#workbench-close").click()
+        await closed()
+        await card.locator("button").click()
+        await tab.locator(open + " #workbench-widget").waitFor()
+        check(await field.inputValue() === "Weekdays" && await slider.inputValue() === "26" &&
+          await tab.evaluate(() => window.reviewLoads === 0), "the widget began again")
       }
+      await tab.locator("#workbench-close").click()
+      await closed()
 
-      // A file opens by its bar, whole: beside the chat on the desk, over the screen on the phone.
-      const shown = tab.locator("figure.md-code[data-file]")
-      await shown.locator("[data-path]").click()
-      if (!phone) {
-        await tab.waitForSelector("html[data-side]")
-        await shown.locator("[data-side-open]").click()
-      }
-      await tab.locator('.o-side[data-side="full"]').waitFor()
-      await tab.waitForTimeout(400)
-      const filled = await shown.boundingBox(), screen = tab.viewportSize()
-      check(filled.width === screen.width && filled.height === screen.height, "a file did not fill the screen", filled)
-      await tab.keyboard.press("Escape")
-      if (!phone) {
-        await tab.locator('.o-side[data-side=""]').waitFor()
-        await tab.keyboard.press("Escape")
-      }
-      await tab.locator(".o-side[data-side]").waitFor({state: "detached"})
+      // A file opens beside the chat, whole.
+      await tab.locator("#entries figure.md-code[data-file] [aria-controls=thread-workbench]").first().click()
+      await tab.locator(open + " #workbench-file code").waitFor()
+      await shot("file-open")
+      await tab.locator("#workbench-close").click()
+      await closed()
 
       await tab.goto(new URL("?artifacts=1", url).href)
       const drawer = tab.locator('#artifacts-sheet[data-state="open"]')
       await drawer.locator('[data-provider="widget"] [id^="artifact-pick-"]').click()
-      if (!phone) {
-        // It stands in the chat, so the same live widget opens on the right and the list waits.
-        const live = tab.locator('.o-side[data-side=""] > [data-widget]')
-        await live.frameLocator("iframe").locator('input[type="text"]').fill("Weekends")
-        check(!await drawer.isVisible(), "the list stands beside the panel")
-        await live.locator('[data-side-act="close"]').click()
-        await tab.waitForSelector("html:not([data-side])")
-        check(await drawer.isVisible() && await live.count() === 0, "the list did not come back")
-        continue
-      }
-      const preview = drawer.locator("#artifacts-preview [data-widget]")
-      const input = preview.frameLocator("iframe").locator('input[type="text"]')
-      await input.fill("Weekends")
-      await preview.locator(expand).click()
-      await preview.locator('dialog:modal[role="dialog"][aria-modal="true"]').waitFor()
-      await tab.keyboard.press("Escape")
-      await preview.locator(expand + ":focus").waitFor()
-      check(await drawer.isVisible() && await input.inputValue() === "Weekends", "Escape lost drawer state")
-      await tab.keyboard.press("Escape")
-      await drawer.waitFor({state: "detached"})
+      // It stands in the chat, so it opens in the workbench.
+      await tab.locator(open + " #workbench-widget").waitFor()
+      await field.fill("Weekends")
+      check(!await drawer.isVisible(), "the list stands beside the workbench")
+      await tab.locator("#workbench-close").click()
+      await closed()
     } finally { await tab.close() }
   }
 }

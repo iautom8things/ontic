@@ -117,7 +117,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     TicketComponents
   }
 
-  alias OnticWeb.{ObjectComponents, ThreadLive}
+  alias OnticWeb.{ObjectComponents, PartComponents, ThreadLive}
   alias OnticWeb.Live.Shell
   alias OnticWeb.LiveReply
   alias OnticWeb.Components.{LinkedAgentSheet, SideChatComponents, WatchPrSheet}
@@ -3471,8 +3471,12 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("shown_retry", %{"id" => id}, socket) do
     case socket.assigns.remote.shown do
-      %{^id => {:failed, entry}} -> {:noreply, socket |> redraw(entry) |> ask_shown(id)}
-      _other -> {:noreply, socket}
+      %{^id => {:failed, entry}} ->
+        entry = Map.delete(entry, :failure)
+        {:noreply, socket |> put_shown(id, :failed, entry) |> redraw(entry) |> ask_shown(id)}
+
+      _other ->
+        {:noreply, socket}
     end
   end
 
@@ -3654,8 +3658,12 @@ defmodule OnticWeb.ThreadLive.Remote do
               _exit -> refused(failed, socket.assigns.remote.instance)
             end
 
-          line = %{entry | type: :not_shown} |> Map.put(:text, "Could not show this. #{words}")
-          socket |> put_shown(id, :failed, entry) |> redraw(line)
+          if match?(%{wait: %{part: "widget"}}, entry) do
+            put_shown(socket, id, :failed, Map.put(entry, :failure, words))
+          else
+            line = %{entry | type: :not_shown} |> Map.put(:text, "Could not show this. #{words}")
+            socket |> put_shown(id, :failed, entry) |> redraw(line)
+          end
       end
 
     {:noreply, read_shown(socket)}
@@ -4201,6 +4209,25 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> Enum.sort_by(&{&1.at && DateTime.to_unix(&1.at, :microsecond), &1.key})
   end
 
+  # What the agent showed on this page and can stand beside it.
+  defp shown_briefs(%{workbench: nil}, _focus), do: []
+
+  defp shown_briefs(%{shown: shown}, focus) do
+    wall = DomainFocus.wall(focus)
+
+    Enum.flat_map(shown, fn
+      {_id, {_state, %{type: :part} = entry}} ->
+        here? = wall == :all or get_in(entry, [:widget_context, :domain]) in [nil, wall]
+        if here?, do: entry |> PartComponents.brief() |> List.wrap(), else: []
+
+      {_id, {:ready, %{type: :files} = entry}} ->
+        ThreadComponents.file_briefs(entry)
+
+      _other ->
+        []
+    end)
+  end
+
   defp open_workbench(socket, at),
     do:
       put(socket,
@@ -4246,6 +4273,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{
       holds: holds,
       briefs: briefs(holds),
+      shows: shown_briefs(remote, assigns.domain_focus),
       asked_elsewhere: QuickAct.questions(assigns.attention, nil, Enum.map(holds, & &1.id)),
       down: for(row <- holds, Attention.down?(assigns.attention, row), do: row.id),
       voice: voice(remote.thread),
@@ -4262,7 +4290,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   @doc "The remote thread's page."
   def render(assigns) do
-    assigns = ThreadLive.derive(assigns, [:attention, :remote], &worked_out/1)
+    assigns = ThreadLive.derive(assigns, [:attention, :remote, :domain_focus], &worked_out/1)
 
     ~H"""
     <Layouts.app
@@ -4278,6 +4306,20 @@ defmodule OnticWeb.ThreadLive.Remote do
     >
       <:toast><ThreadLive.opened_toast toast={@home_toast} /></:toast>
       <:overlays>
+        <%!-- First, so no sheet that comes or goes moves it: a frame that moves loads again. --%>
+        <.live_component
+          module={ThreadPanel}
+          id="workbench-linked"
+          owner={@remote.instance <> "/" <> @remote.slug}
+          open={@remote.workbench != nil}
+          at={@remote.workbench[:at]}
+          turn={@remote.workbench[:turn]}
+          briefs={@briefs ++ @shows}
+          thread={nil}
+          names={@home_names}
+          decisions={@remote.decisions}
+          down={if @remote.offline, do: Enum.map(@briefs, & &1.key), else: @down}
+        />
         <.live_component
           :if={@diff?}
           module={DiffDrawer}
@@ -4321,18 +4363,6 @@ defmodule OnticWeb.ThreadLive.Remote do
           :if={@remote.activity}
           remote={@remote}
           links={OnticWeb.Entities.linked(@remote.instance)}
-        />
-        <.live_component
-          module={ThreadPanel}
-          id="workbench-linked"
-          open={@remote.workbench != nil}
-          at={@remote.workbench[:at]}
-          turn={@remote.workbench[:turn]}
-          briefs={@briefs}
-          thread={nil}
-          names={@home_names}
-          decisions={@remote.decisions}
-          down={if @remote.offline, do: Enum.map(@briefs, & &1.key), else: @down}
         />
         <TicketComponents.ticket_drawer :if={@ticket} drawer={@ticket} focus={@domain_focus} />
         <.remote_tab :if={@remote.tab && @remote.tab.name != "artifacts"} remote={@remote} />
@@ -5357,7 +5387,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     """
   end
 
+  # A widget has its card at once, and is read when it is opened.
   defp waits?(%{type: :not_shown}), do: false
+  defp waits?(%{wait: %{part: "widget"}}), do: false
   defp waits?(%{wait: %{}} = entry), do: not Map.get(entry, :ready?, false)
   defp waits?(_entry), do: false
 
@@ -5451,34 +5483,23 @@ defmodule OnticWeb.ThreadLive.Remote do
       assign(assigns, entry: %{entry | id: "wait-" <> entry.id <> "-files", file_blocks: blocks})
 
     ~H"""
-    <ThreadComponents.shown_files entry={@entry} />
+    <ThreadComponents.shown_files entry={@entry} panel />
     """
   end
 
   defp blank(%{entry: %{wait: %{part: "chart"} = wait} = entry} = assigns) do
-    chart = OnticWeb.PartComponents.waiting_chart(wait.mark, wait.title, wait.rows)
+    chart = PartComponents.waiting_chart(wait.mark, wait.title, wait.rows)
     assigns = assign(assigns, entry: blank_part(entry, chart))
 
     ~H"""
-    <OnticWeb.PartComponents.part entry={@entry} reader />
+    <PartComponents.part entry={@entry} reader />
     """
   end
 
-  defp blank(%{entry: %{wait: wait} = entry} = assigns) do
-    widget = %{
-      kind: :html,
-      title: wait[:title] || "Widget",
-      html: nil,
-      inherit_theme: false,
-      height: wait[:height],
-      viewport: if(wait[:viewport] == "phone", do: "phone", else: "desktop"),
-      source: nil
-    }
-
-    assigns = assign(assigns, entry: blank_part(entry, widget))
-
+  # An older Ontic does not say what it is.
+  defp blank(assigns) do
     ~H"""
-    <OnticWeb.PartComponents.part entry={@entry} />
+    <div class="h-15"></div>
     """
   end
 

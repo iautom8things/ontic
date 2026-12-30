@@ -5,6 +5,7 @@ const path = require("node:path")
 const {Script} = require("node:vm")
 const [, , base, requests, instance] = process.argv
 const proof = process.env.ONTIC_PROOF_DIR
+process.env.ONTIC_TREE = path.join(__dirname, "../../..")
 const legacy = ["keyboard_viewport", "composer_craft", "reading_flow", "overlays_search"]
 // ONTIC_PROBES=wave11_workers_sweep,wave7 runs the probes whose names start with one of these.
 const only = (process.env.ONTIC_PROBES || "").split(",").filter(Boolean)
@@ -49,6 +50,7 @@ async function run(browser) {
       if (name === "wave30_live_reply.js") await act("seed-live-code")
       if (name === "wave31_room_at_the_end.js") await act("seed-room")
       if (name === "wave34_charts_hold_still.js") await act("seed-charts")
+      if (name === "wave36_widget_frames.js") await act("seed-widgets")
       if (name === "wave23_artifact_versions.js") await act("seed-artifact-versions")
       if (name === last) await act("seed-projects")
       if (name === "wave26_turn_index.js") await act("seed-turns")

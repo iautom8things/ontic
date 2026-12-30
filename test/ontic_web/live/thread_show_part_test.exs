@@ -111,13 +111,17 @@ defmodule OnticWeb.ThreadShowPartTest do
     )
   end
 
-  defp frame_src(view, selector) do
+  # Opens the widget beside the thread, as its card's button does, and gives its frame's address.
+  defp open_widget(view, id) do
+    render_hook(view, "open_workbench", %{"id" => id})
+    assert has_element?(view, "#thread-workbench[data-state=open] #workbench-widget")
+
     [src] =
       view
       |> render()
       |> LazyHTML.from_fragment()
-      |> LazyHTML.query(selector)
-      |> LazyHTML.attribute("src")
+      |> LazyHTML.query("#workbench-frames[data-key='#{id}']")
+      |> LazyHTML.attribute("data-src")
 
     src
   end
@@ -185,22 +189,30 @@ defmodule OnticWeb.ThreadShowPartTest do
     OnticWeb.DomainFocus.set(:work)
     {:ok, view, _} = live(conn, ~p"/chat/#{thread.id}")
     render_async(view)
-    refute has_element?(view, "#part-card-1-frame")
-    assert has_element?(view, "#part-card-2-frame[data-domain=personal]")
-    assert has_element?(view, "#part-card-11-frame[data-domain=work]")
-    work_src = frame_src(view, "#part-card-11 iframe")
+    refute has_element?(view, "#part-card-1")
+    # One of the other domain keeps its place in the page, out of sight.
+    assert has_element?(view, "#part-card-2[data-widget-domain=personal][hidden]")
+    assert has_element?(view, "#part-card-11[data-widget-domain=work]:not([hidden])")
+    work_src = open_widget(view, "part-card-11")
+    refute has_element?(view, "#workbench-row-part-card-2")
     assert conn |> get(work_src) |> html_response(200) =~ "Start trial"
 
     view |> element("#show-earlier") |> render_click()
     render_async(view)
-    assert has_element?(view, "#part-card-1-frame[data-domain=personal][data-wall=work]")
-    src = frame_src(view, "#part-card-1 iframe")
-    assert conn |> get(src) |> response(404) == ""
+    assert has_element?(view, "#part-card-1[data-widget-domain=personal][hidden]")
+
+    OnticWeb.DomainFocus.set(:personal)
+    render_async(view)
+    src = open_widget(view, "part-card-1")
+    assert has_element?(view, "#workbench-frames[data-domain=personal]")
 
     for focus <- [:personal, :all] do
       OnticWeb.DomainFocus.set(focus)
       assert conn |> get(src) |> html_response(200) =~ "Start trial"
     end
+
+    OnticWeb.DomainFocus.set(:work)
+    assert conn |> get(src) |> response(404) == ""
   end
 
   defp page(conn) do
@@ -221,12 +233,8 @@ defmodule OnticWeb.ThreadShowPartTest do
     refute page =~ image
     assert byte_size(render(element(view, "#part-large"))) < 32 * 1024
 
-    [src] =
-      page
-      |> LazyHTML.from_fragment()
-      |> LazyHTML.query("#part-large iframe")
-      |> LazyHTML.attribute("src")
-
+    src = open_widget(view, "part-large")
+    refute render(view) =~ image
     document = conn |> get(src) |> html_response(200)
     assert document =~ body
     assert document =~ ~s(id="ontic-look")
@@ -239,22 +247,34 @@ defmodule OnticWeb.ThreadShowPartTest do
     assert conn |> get(src) |> response(404) == ""
   end
 
-  @tag spec: ["ontic.web.threads.req.shown_widgets", "ontic.web.threads.req.side_panel"]
+  @tag spec: ["ontic.web.threads.req.shown_widgets", "ontic.web.threads.req.workbench_frames"]
   test "a widget runs in one frame sandboxed to scripts alone, under its controls", %{
     conn: conn,
     ctx: ctx
   } do
     history!([call!(ctx, "c-widget", widget())])
     view = page(conn)
-    doc = view |> render() |> LazyHTML.from_fragment()
-    [frame] = doc |> LazyHTML.query("#part-c-widget iframe") |> Enum.to_list()
+    # In the thread it is a card, and nothing of it is registered before it is opened.
+    assert has_element?(view, "section#part-c-widget[data-marker]", "Pricing")
+    refute has_element?(view, "#entries iframe")
+    assert has_element?(view, "#workbench-frames[phx-update=ignore]:not([data-src])")
+    src = open_widget(view, "part-c-widget")
+
+    # The hook makes each frame from the one drawn here.
+    [frame] =
+      Regex.run(~r/<template id="workbench-frame-template".*?<\/template>/s, render(view))
+      |> hd()
+      |> then(&Regex.run(~r/<iframe.*<\/iframe>/s, &1))
+      |> hd()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("iframe")
+      |> Enum.to_list()
 
     assert LazyHTML.attribute(frame, "sandbox") == ["allow-scripts"]
     assert LazyHTML.attribute(frame, "referrerpolicy") == ["no-referrer"]
     assert LazyHTML.attribute(frame, "allow") == [""]
     assert LazyHTML.attribute(frame, "srcdoc") == []
-    assert LazyHTML.attribute(frame, "loading") == ["lazy"]
-    [src] = LazyHTML.attribute(frame, "src")
+    assert LazyHTML.attribute(frame, "src") == []
     [policy] = conn |> get(~p"/chat/triage-pm") |> get_resp_header("content-security-policy")
     assert policy =~ "frame-src 'self'"
     assert conn |> put_req_header("sec-fetch-dest", "document") |> get(src) |> response(404) == ""
@@ -273,30 +293,19 @@ defmodule OnticWeb.ThreadShowPartTest do
     assert srcdoc =~ ~s(<button id="buy">Start trial</button>)
     refute render(view) =~ "allow-same-origin"
 
-    assert has_element?(view, "#part-c-widget figcaption", "Pricing")
-    assert has_element?(view, "#part-c-widget-frame[phx-hook$=WidgetFrame][phx-update=ignore]")
-    assert has_element?(view, "#part-c-widget-theme [role=radio][data-value=dark]")
-    assert has_element?(view, "#part-c-widget-width [role=radio][data-value=phone]")
-    assert has_element?(view, "#part-c-widget-comment[aria-pressed=false]")
-
-    assert has_element?(
-             view,
-             "#part-c-widget figcaption #part-c-widget-hint[hidden][role=status]"
-           )
-
-    refute has_element?(view, "#part-c-widget-frame [data-widget-hint]")
-    assert has_element?(view, "#part-c-widget-snap")
-    assert has_element?(view, "#part-c-widget-expand[data-state=closed]")
-
-    # The browser opens it on the right. Here the parts it needs stand around the one figure.
-    place = "#part-c-widget-place[phx-hook$=Side]"
-    assert has_element?(view, place <> " > button[data-side-act=close]", "Pricing")
-    assert has_element?(view, place <> " > figure#part-c-widget [data-side-head]", "Pricing")
-    assert has_element?(view, place <> " [role=separator][data-side-grip]")
-    assert has_element?(view, "#part-c-widget-expand-open[data-side-open]")
-    assert has_element?(view, "#part-c-widget-side-close[data-side-act=close]")
-    assert has_element?(view, "#part-c-widget-pick textarea")
+    assert has_element?(view, "#workbench-widget h3", "Pricing")
+    assert has_element?(view, "#workbench-widget-theme [role=radio][data-value=dark]")
+    assert has_element?(view, "#workbench-widget-width [role=radio][data-value=phone]")
+    assert has_element?(view, "#workbench-widget-comment[aria-pressed=false]")
+    assert has_element?(view, "#workbench-widget h3 #workbench-widget-hint[hidden][role=status]")
+    assert has_element?(view, "#workbench-widget-snap")
+    assert has_element?(view, "#workbench-widget-pick textarea")
     refute has_element?(view, "#annotator")
+
+    # Its row in the list, and closed it is still the open one.
+    view |> element("#workbench-row-part-c-widget") |> has_element?() |> refute()
+    render_hook(view, "close_workbench", %{})
+    assert has_element?(view, "#thread-workbench[data-state=closed] #workbench-frames[data-src]")
   end
 
   @tag spec: "ontic.web.threads.req.widget_comments"
@@ -326,12 +335,12 @@ defmodule OnticWeb.ThreadShowPartTest do
       "comment" => "Make this the loudest thing on the card."
     }
 
-    view |> element("#part-c-pick-frame") |> render_hook("chip-add", pick)
+    view |> element("#workbench-frames") |> render_hook("chip-add", pick)
     assert has_element?(view, "#composer-chips [data-chip=element]", "Pricing")
     assert has_element?(view, "#composer-chips [data-chip=element]", ~s(button "Start trial"))
 
-    view |> element("#part-c-pick-frame") |> render_hook("chip-add", %{pick | "rect" => "big"})
-    view |> element("#part-c-pick-frame") |> render_hook("chip-add", %{pick | "part" => "p-x"})
+    view |> element("#workbench-frames") |> render_hook("chip-add", %{pick | "rect" => "big"})
+    view |> element("#workbench-frames") |> render_hook("chip-add", %{pick | "part" => "p-x"})
 
     assert view
            |> render()
@@ -365,7 +374,7 @@ defmodule OnticWeb.ThreadShowPartTest do
     png = Base.encode64(Ontic.Parts.SnapStub.png())
 
     view
-    |> element("#part-c-snap-frame")
+    |> element("#workbench-frames")
     |> render_hook("part_snap", %{"part" => "part-c-snap", "width" => "phone", "theme" => "dark"})
 
     assert_push_event(view, "part:snapped", %{part: "part-c-snap", png: ^png})
@@ -373,7 +382,7 @@ defmodule OnticWeb.ThreadShowPartTest do
     Ontic.TestEnv.put(:part_snap_result, {:error, :busy})
 
     view
-    |> element("#part-c-snap-frame")
+    |> element("#workbench-frames")
     |> render_hook("part_snap", %{
       "part" => "part-c-snap",
       "width" => "desktop",
@@ -383,7 +392,7 @@ defmodule OnticWeb.ThreadShowPartTest do
     assert_push_event(view, "part:snap_failed", %{part: "part-c-snap"})
 
     view
-    |> element("#part-c-snap-frame")
+    |> element("#workbench-frames")
     |> render_hook("part_snap", %{"part" => "part-nope", "width" => "desktop", "theme" => "light"})
 
     assert_push_event(view, "part:snap_failed", %{part: "part-nope"})
