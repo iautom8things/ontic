@@ -30,6 +30,9 @@ defmodule Ontic.Ontology.Sync do
   long `digests/2` and `ids/3` show the machine it came from its own mark, and neither
   side sends the fact again. After that it is tried once more.
 
+  A fact brings the approved kinds and link kinds it needs
+  (`Ontic.Ontology.Sync.Vocabulary`).
+
   A session's turn, an archive and an upload can only be opened where they lie, so such
   a source names its machine. When a machine gets a new name, its own sources get new
   keys: its facts travel once more, and the others then hold each such source under both
@@ -172,7 +175,7 @@ defmodule Ontic.Ontology.Sync do
   # Every text of a row that a person or an agent wrote.
   defp words(row) do
     row
-    |> Map.take(~w(subject object value by sources))
+    |> Map.take(~w(subject object value by sources kinds))
     |> Map.put("qualifiers", row["life"]["qualifiers"])
     |> leaves()
   end

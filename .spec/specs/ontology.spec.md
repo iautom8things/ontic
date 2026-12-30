@@ -52,6 +52,7 @@ surface:
   - lib/ontic/ontology/sync/receipt.ex
   - lib/ontic/ontology/sync/refused.ex
   - lib/ontic/ontology/sync/rows.ex
+  - lib/ontic/ontology/sync/vocabulary.ex
   - lib/ontic/ontology/sync/waiting.ex
   - lib/ontic/ontology/impact_scan.ex
   - lib/ontic/ontology/truth_revision.ex
@@ -575,7 +576,9 @@ decisions:
     counts. A fact about a node of another domain, and one the secret scan stops,
     stays home and is counted. One whose statement stands there in another project
     is refused and touches nothing. A refused fact is not sent again for a day or
-    until it changes. An import writes at most 100 facts in one
+    until it changes. A fact brings the approved kinds and link kinds it needs.
+    One whose key is unknown there is added as approved, without an item. One that
+    is there stays as it is, and refuses the fact when it is only proposed. An import writes at most 100 facts in one
     transaction and leaves one receipt that names what was new, one history row
     for it, and history for the facts it changed. One that changes nothing leaves
     nothing.

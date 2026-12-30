@@ -13,7 +13,7 @@ defmodule Ontic.Ontology.Sync.Rows do
 
   alias Ontic.{Instances, Repo}
   alias Ontic.Ontology.{Conflict, Derivation, Fact, FactSource, Node, Qualifiers, Ref, Source}
-  alias Ontic.Ontology.Sync.{Held, Merge, Waiting}
+  alias Ontic.Ontology.Sync.{Held, Merge, Vocabulary, Waiting}
   alias Ontic.Projects.Project
 
   # SQLite takes 32,766 bind parameters a statement.
@@ -61,6 +61,12 @@ defmodule Ontic.Ontology.Sync.Rows do
     nodes = nodes(going)
     authors = Ontic.Memory.authors(Enum.map(going, & &1.id))
 
+    kinds =
+      Vocabulary.definitions(
+        for({_id, node} <- nodes, do: node.kind_key),
+        Enum.map(going, & &1.predicate)
+      )
+
     rows =
       for fact <- going do
         state = states[fact.id]
@@ -76,6 +82,7 @@ defmodule Ontic.Ontology.Sync.Rows do
            "subject" => node(nodes[fact.subject_id], project),
            "object" => fact.object_node_id && node(nodes[fact.object_node_id], project),
            "value" => fact.value,
+           "kinds" => kinds(fact, nodes, kinds),
            "corrected_from" => state.corrected_from,
            "life" => state.life,
            "review" => state.review,
@@ -282,6 +289,15 @@ defmodule Ontic.Ontology.Sync.Rows do
         end)
         |> survivors(all, left - 1)
     end
+  end
+
+  # The definitions this fact needs that not every machine has.
+  defp kinds(fact, nodes, kinds) do
+    ends = for id <- [fact.subject_id, fact.object_node_id], id, do: {:node, nodes[id].kind_key}
+
+    for key <- Enum.uniq([{:link, fact.predicate} | ends]),
+        definition = kinds[key],
+        do: definition
   end
 
   defp node(%Node{id: id}, %Project{node_id: id}), do: "project"
