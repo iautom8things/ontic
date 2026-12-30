@@ -171,6 +171,74 @@ defmodule OnticWeb.Peer.ReadControllerTest do
   end
 
   @tag spec: "ontic.access.req.peer_read_api"
+  test "a large snapshot fits fast and loses its ended watches before anything active" do
+    at = &DateTime.add(~U[2026-12-09 12:00:00Z], -&1, :minute)
+
+    # In the order of the list, the oldest ended watch comes first.
+    watches =
+      for n <- 1..450 do
+        status = if n > 430, do: "active", else: Enum.at(~w(merged closed stopped), rem(n, 3))
+
+        %{
+          "id" => "pr-#{n}",
+          "status" => status,
+          "state_changed_at" => at.(1_000 - n),
+          "target_name" => String.duplicate("p", 1_100)
+        }
+      end
+
+    workers = for n <- 1..250, do: worker(n, if(rem(n, 25) == 0, do: "running", else: "ended"), n)
+
+    snapshot = %{
+      "waiting" => [%{"id" => "w1", "detail" => %{"text" => "t"}, "digest" => "d"}],
+      "agents" => [%{"key" => "chat:1"}],
+      "flows" => [%{"id" => "f1", "steps" => [%{"title" => "s"}]}],
+      "workers" => workers,
+      "pr_watches" => watches,
+      "truncated" => %{"workers" => 0, "agents" => 0, "pr_watches" => 0, "flows" => 0}
+    }
+
+    max = Peer.snapshot_max()
+    assert byte_size(Jason.encode!(snapshot)) > 700 * 1024
+
+    # The best of five, so a busy machine does not decide this.
+    runs = for _ <- 1..5, do: :timer.tc(fn -> ReadController.fit(snapshot, max) end)
+    {us, fitted} = Enum.min_by(runs, &elem(&1, 0))
+    assert us < 200_000
+
+    size = byte_size(Jason.encode!(fitted))
+    assert size <= max and size > max - 3_000
+
+    for field <- ~w(waiting agents), do: assert(fitted[field] == snapshot[field])
+    assert fitted["flows"] == [%{"id" => "f1"}]
+    # Every ended watch went before the first active worker or watch.
+    assert fitted["pr_watches"] == Enum.drop(watches, 430)
+    {finished, active} = Enum.split_with(workers, &(&1["state"] == "ended"))
+    kept = length(fitted["workers"])
+    assert fitted["workers"] == active ++ Enum.take(finished, kept - 10)
+
+    assert fitted["truncated"] ==
+             %{"workers" => 250 - kept, "agents" => 0, "pr_watches" => 430, "flows" => 0}
+
+    # A little over cuts the oldest ended watches alone, and the rest keep their order.
+    newer = watches |> Enum.take(-250) |> Enum.reverse()
+    small = %{snapshot | "workers" => active, "pr_watches" => newer}
+    fitted = ReadController.fit(small, max)
+    gone = fitted["truncated"]["pr_watches"]
+    assert gone in 1..229
+    assert fitted["workers"] == active
+    assert fitted["pr_watches"] == Enum.drop(newer, -gone)
+
+    # With next to no room only the waiting item is left.
+    fitted = ReadController.fit(snapshot, 10)
+    assert [%{"id" => "w1", "detail" => nil}] = fitted["waiting"]
+    for field <- ~w(agents flows workers pr_watches), do: assert(fitted[field] == [])
+
+    assert fitted["truncated"] ==
+             %{"workers" => 250, "agents" => 1, "pr_watches" => 450, "flows" => 1}
+  end
+
+  @tag spec: "ontic.access.req.peer_read_api"
   test "the snapshot lists each open thread with its project, and none that was put away" do
     project = Ontic.ToolsHelpers.seed!().triage
 

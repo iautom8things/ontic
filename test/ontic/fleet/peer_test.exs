@@ -62,6 +62,23 @@ defmodule Ontic.Fleet.PeerTest do
     refute_receive {:snapshot_read, _}, 100
   end
 
+  @tag spec: "ontic.platform.fleet_transport"
+  test "a snapshot read waits 10 s for the answer, also when other calls wait 3 s" do
+    test = self()
+
+    answer = fn req ->
+      send(test, {:asked, req.url.path, req.options.receive_timeout})
+      {req, Req.Response.new(status: 503)}
+    end
+
+    [base_url: "http://peer", receive_timeout: 3_000, retry: false]
+    |> Req.new()
+    |> Req.Request.append_request_steps(answer: answer)
+    |> Peer.get_snapshot()
+
+    assert_receive {:asked, "/peer/v1/snapshot", 10_000}
+  end
+
   @tag spec: "ontic.platform.fleet_peer"
   test "it tells the pages when artifacts there changed, and after each time its stream opens", %{
     name: name
