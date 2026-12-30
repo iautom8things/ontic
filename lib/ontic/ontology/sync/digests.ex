@@ -7,7 +7,8 @@ defmodule Ontic.Ontology.Sync.Digests do
   Each committed change to a fact, a source or a derivation bumps the project's number. An
   entry counts only while the number is the one from before it was read. After an hour an
   entry is read again, for what no fact change tells, such as a node that moved to another
-  domain. Without this process every call reads the database.
+  domain, and a sweep forgets what nobody asked for since. Without this process every call
+  reads the database.
   """
   use GenServer
 
@@ -16,6 +17,7 @@ defmodule Ontic.Ontology.Sync.Digests do
 
   @table __MODULE__
   @keep_ms :timer.hours(1)
+  @sweep_ms :timer.minutes(15)
   @topics ~w(facts:global fact_sources:global fact_derivations:global)
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -86,6 +88,11 @@ defmodule Ontic.Ontology.Sync.Digests do
     :ok
   end
 
+  @doc "Forgets the entries that are over at `now`, in monotonic milliseconds. Answers how many."
+  @spec sweep(integer()) :: non_neg_integer()
+  def sweep(now),
+    do: :ets.select_delete(@table, [{{:_, :_, :"$1", :_}, [{:"=<", :"$1", now}], [true]}])
+
   @doc "The marks of one bucket by the fact's id."
   @spec split(binary()) :: %{String.t() => String.t()}
   def split(bucket) do
@@ -124,6 +131,7 @@ defmodule Ontic.Ontology.Sync.Digests do
   def init(_opts) do
     :ets.new(@table, [:named_table, :public, read_concurrency: true])
     Enum.each(@topics, &Phoenix.PubSub.subscribe(Ontic.PubSub, &1))
+    Process.send_after(self(), :sweep, @sweep_ms)
     {:ok, nil}
   end
 
@@ -134,6 +142,12 @@ defmodule Ontic.Ontology.Sync.Digests do
       do: changed(:all),
       else: Enum.each(ids, &changed/1)
 
+    {:noreply, state}
+  end
+
+  def handle_info(:sweep, state) do
+    sweep(System.monotonic_time(:millisecond))
+    Process.send_after(self(), :sweep, @sweep_ms)
     {:noreply, state}
   end
 

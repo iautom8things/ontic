@@ -50,9 +50,13 @@ defmodule Ontic.PrWatcher.Poller do
 
   @batch 50
 
-  @doc "Polls `account`'s active watches at `now`. Returns how many were checked and woken."
-  @spec run(String.t(), DateTime.t()) :: %{checked: non_neg_integer(), woke: non_neg_integer()}
-  def run(account, now) do
+  @doc """
+  Polls `account`'s active watches at `now`, and writes on them that `next` is their next
+  check. Returns how many were checked and woken.
+  """
+  @spec run(String.t(), DateTime.t(), DateTime.t() | nil) ::
+          %{checked: non_neg_integer(), woke: non_neg_integer()}
+  def run(account, now, next \\ nil) do
     live = account |> active() |> Enum.flat_map(&keep_or_finish(&1, now))
 
     case live do
@@ -71,7 +75,7 @@ defmodule Ontic.PrWatcher.Poller do
               |> Enum.reduce(
                 {%{checked: 0, woke: 0}, nil},
                 fn keys, {acc, rl} ->
-                  {chunk_counts, chunk_rl} = batch_unique(keys, grouped, token, now)
+                  {chunk_counts, chunk_rl} = batch_unique(keys, grouped, token, now, next)
                   merged = Map.merge(acc, chunk_counts, fn _k, a, b -> a + b end)
                   {merged, merge_rate_limit(rl, chunk_rl)}
                 end
@@ -99,7 +103,7 @@ defmodule Ontic.PrWatcher.Poller do
 
           {:error, reason} ->
             Logger.warning("pr watcher has no token for #{account}: #{inspect(reason)}")
-            note(watches, "Ontic could not read a GitHub token for #{account}.", now)
+            note(watches, "Ontic could not read a GitHub token for #{account}.", now, next)
             %{checked: 0, woke: 0}
         end
     end
@@ -180,11 +184,15 @@ defmodule Ontic.PrWatcher.Poller do
     end
   end
 
-  defp batch_unique(keys, grouped, token, now) do
+  defp batch_unique(keys, grouped, token, now, next) do
     prs = Enum.map(keys, fn {slug, number} = key -> {key, slug, number} end)
     chunk_watches = Enum.flat_map(keys, &Map.fetch!(grouped, &1))
     ids = Enum.map(chunk_watches, & &1.id)
-    Repo.update_all(from(w in Watch, where: w.id in ^ids), inc: [checks_count: 1])
+
+    Repo.update_all(from(w in Watch, where: w.id in ^ids and w.status == :active),
+      inc: [checks_count: 1],
+      set: next_check(next)
+    )
 
     case GitHub.fetch_with_meta(prs, token) do
       {:ok, results, rate_limit} ->
@@ -253,11 +261,14 @@ defmodule Ontic.PrWatcher.Poller do
     %{checked: length(watches), woke: 0}
   end
 
-  defp note(watches, error, now) do
+  defp next_check(nil), do: []
+  defp next_check(at), do: [next_check_at: at]
+
+  defp note(watches, error, now, next \\ nil) do
     ids = Enum.map(watches, & &1.id)
 
     Repo.update_all(from(w in Watch, where: w.id in ^ids and w.status == :active),
-      set: [error: error, last_checked_at: now, updated_at: now]
+      set: [error: error, last_checked_at: now, updated_at: now] ++ next_check(next)
     )
 
     watches

@@ -20,12 +20,10 @@ defmodule Ontic.Jobs.PrWatchPoll do
       states: [:available, :scheduled, :retryable]
     ]
 
-  import Ecto.Query, only: [from: 2]
-
   require Logger
 
-  alias Ontic.{PrWatcher, Repo, Watches}
-  alias Ontic.PrWatcher.{Poller, Watch}
+  alias Ontic.{PrWatcher, Watches}
+  alias Ontic.PrWatcher.Poller
 
   @every 60
   @backoffs [15, 30, 60]
@@ -67,7 +65,6 @@ defmodule Ontic.Jobs.PrWatchPoll do
 
       watches ->
         next = DateTime.add(now, @every, :second)
-        ids = Enum.map(watches, & &1.id)
 
         actual_next =
           case PrWatcher.schedule_confirmed(account, next) do
@@ -82,13 +79,8 @@ defmodule Ontic.Jobs.PrWatchPoll do
               next
           end
 
-        Repo.update_all(
-          from(w in Watch, where: w.id in ^ids and w.status == :active),
-          set: [next_check_at: actual_next]
-        )
-
         try do
-          {:ok, Poller.run(account, now)}
+          {:ok, Poller.run(account, now, actual_next)}
         rescue
           e ->
             if Atom.to_string(e.__struct__) in [
