@@ -197,6 +197,7 @@ defmodule Ontic.PrWatcher.OpenedTest do
     for {command, output, opened} <- [
           {"gh pr create --fill", @url, made},
           {"cd /w && GH_PAGER= gh pr create -t 'a; b' 2>&1 | tail -3", "#{@url}\n#{hint}", made},
+          {"git push && \\\ngh pr create \\\n  --fill", @url <> "\r\n", made},
           {"url=$(gh pr create --fill); echo $url", @url, made},
           {"gh pr create --fill >/dev/null; gh pr view --json url", ~s({"url":"#{@url}"}), made},
           {"gh pr create -b \"$(cat <<'E'\nSee gh pr list\nE\n)\"", @url, made},

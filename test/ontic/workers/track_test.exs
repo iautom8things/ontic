@@ -233,6 +233,20 @@ defmodule Ontic.Workers.TrackTest do
     end
   end
 
+  @tag spec: "ontic.workers.track_from_own_events"
+  test "a command that goes on over several lines opens the worker's PR" do
+    worker = %{ticket_ref: "bw-3m8", worktree: "/w/triage-bw-3m8"}
+    command = "git push && \\\ngh pr create \\\n  --fill"
+    started = {:tool_started, %{call_id: "c", name: "Bash", summary: command}}
+    {calls, []} = Track.step(%{}, started, worker)
+
+    url = "https://github.com/o/r/pull/12"
+    done = {:tool_updated, %{call_id: "c", status: :completed, summary: url}}
+
+    assert {%{}, [{:stage, :pr_open}, {:pr, 12}, {:pr_repo, "o/r"}]} =
+             Track.step(calls, done, worker)
+  end
+
   @tag spec: "ontic.workers.no_github_poller"
   @tag spec: "ontic.workers.scenario.time_passes_no_poll"
   test "with no PR watch, time passes and nothing asks GitHub", %{t: t, bearer: bearer} do

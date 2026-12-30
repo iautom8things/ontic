@@ -121,6 +121,8 @@ defmodule Ontic.Workers.Track do
   # A harness can clip a quoted search or PR body before its closing quote.
   defp segments(command) do
     command
+    # A backslash at the end of a line goes on with the same command.
+    |> String.replace(~r/\\\r?\n/, " ")
     |> String.replace(@quoted, fn word ->
       String.replace(word, ~r/[;&|\n]/, " ")
     end)
