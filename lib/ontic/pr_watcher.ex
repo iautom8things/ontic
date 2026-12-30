@@ -7,7 +7,8 @@ defmodule Ontic.PrWatcher do
     * A watch names a PR (`repo_slug` and `pr_number`) and a target, a
       worker, project thread or chat agent, the place `Ontic.Watches.target/1`
       gives a session. A worker's `gh pr create` registers one by itself
-      (`watch_worker/4`); `pr.watch` and the Watch PR button on /workers
+      (`watch_worker/4`), and so does one of a chat, a thread or a helper
+      (`Ontic.PrWatcher.Opened`); `pr.watch` and the Watch PR button on /workers
       register one by hand.
     * The repo's domain comes from its owner, as `Ontic.Repos.Domain` reads
       it (`repo_domain/1`), and picks the GitHub account from
@@ -250,6 +251,26 @@ defmodule Ontic.PrWatcher do
   end
 
   @doc """
+  Watches PR `number` of `slug`, which a session of `target` just opened
+  (`Ontic.PrWatcher.Opened`). A PR the target has or had a watch on stays as it is, so
+  a `wake_on` the agent picked is kept and a watch it stopped does not come back.
+  """
+  @spec watch_opened(target(), String.t(), pos_integer(), DateTime.t()) ::
+          {:ok, Watch.t()} | {:error, String.t()}
+  def watch_opened(target, slug, number, now \\ DateTime.utc_now()) do
+    with {:ok, {kind, ref}, domain, _worker} <- resolve_ui_target(target),
+         :ok <- ui_target_domain_ok(domain, slug) do
+      start(
+        %{repo_slug: slug, pr_number: number, target_kind: kind, target_ref: ref},
+        Watch.default_wake_on(),
+        now,
+        nil,
+        once: true
+      )
+    end
+  end
+
+  @doc """
   Updates `wake_on` on active PR watch `watch_id` and broadcasts the change.
   Returns `{:error, :not_active}` when the watch is missing or no longer active.
   """
@@ -411,7 +432,7 @@ defmodule Ontic.PrWatcher do
         result =
           Repo.transaction(fn ->
             if session, do: Watches.lock_target!(session, {attrs.target_kind, attrs.target_ref})
-            upsert(attrs, account, now, opts)
+            (opts[:once] && watched_before(attrs)) || upsert(attrs, account, now, opts)
           end)
 
         case result do
@@ -428,6 +449,20 @@ defmodule Ontic.PrWatcher do
                Ontic.Reason.words(reason, "Planning a PR check")}
         end
     end
+  end
+
+  # The newest watch the target has or had on the PR, whatever became of it.
+  defp watched_before(attrs) do
+    Repo.advisory_lock!(@lock)
+
+    Repo.one(
+      from w in Watch,
+        where:
+          w.repo_slug == ^attrs.repo_slug and w.pr_number == ^attrs.pr_number and
+            w.target_kind == ^attrs.target_kind and w.target_ref == ^attrs.target_ref,
+        order_by: [desc: w.inserted_at],
+        limit: 1
+    )
   end
 
   # The PR's active watch for the target is renewed, else a new one starts.
