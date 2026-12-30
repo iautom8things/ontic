@@ -60,7 +60,6 @@ defmodule Ontic.PrWatcher.GitHub do
         latestReviews(last: 10) {
           nodes {
             state
-            submittedAt
             author { login }
           }
         }
@@ -373,10 +372,11 @@ defmodule Ontic.PrWatcher.GitHub do
       "auto_merge" => is_map(pr["autoMergeRequest"]),
       "reviewers_changes_requested" => reviewers_changes_requested,
       "reviewers_approved" => reviewers_approved,
-      "changes_requested_at" => newest_review(pr["latestReviews"], "CHANGES_REQUESTED"),
       # Only of people who can write to the repo. `reviewDecision` is null where no rule
       # asks for a review, and stays the same when one of two needed approvals comes.
       "approved_at" => newest_review(pr["latestOpinionatedReviews"], "APPROVED"),
+      "changes_requested_at" =>
+        newest_review(pr["latestOpinionatedReviews"], "CHANGES_REQUESTED"),
       "title" => non_empty_string(pr["title"]),
       "head_ref" => non_empty_string(pr["headRefName"]),
       "checks" => sorted_checks

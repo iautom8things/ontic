@@ -41,10 +41,10 @@ defmodule Ontic.PrWatcher.NewsTest do
       "isDraft" => Keyword.get(opts, :draft, false),
       "reviewDecision" => opts[:decision] || (opts[:review] && "CHANGES_REQUESTED"),
       "latestOpinionatedReviews" => %{
-        "nodes" => [%{"state" => "APPROVED", "submittedAt" => opts[:approved]}]
-      },
-      "latestReviews" => %{
-        "nodes" => [%{"state" => "CHANGES_REQUESTED", "submittedAt" => opts[:review]}]
+        "nodes" => [
+          %{"state" => "APPROVED", "submittedAt" => opts[:approved]},
+          %{"state" => "CHANGES_REQUESTED", "submittedAt" => opts[:review]}
+        ]
       },
       "commits" => %{
         "nodes" => [
@@ -175,20 +175,33 @@ defmodule Ontic.PrWatcher.NewsTest do
   @first "2026-12-30T01:00:00Z"
   @second "2026-12-30T02:00:00Z"
 
-  for decision <- [nil, "REVIEW_REQUIRED", "APPROVED"] do
-    test "a new watch tells each approval once when GitHub decides #{inspect(decision)}", ctx do
+  @changes "A reviewer requested changes"
+
+  for {kind, words, decided} <- [
+        {:approved, @approved, "APPROVED"},
+        {:review, @changes, "CHANGES_REQUESTED"}
+      ],
+      decision <- ["", "REVIEW_REQUIRED", decided] do
+    test "a new watch tells each review once: #{words}, when GitHub decides #{inspect(decision)}",
+         ctx do
       decided = [decision: unquote(decision)]
       assert look(ctx, 0, "PENDING", "BLOCKED") == []
-      assert look(ctx, 1, "PENDING", "BLOCKED", [approved: @first] ++ decided) == [@approved]
-      assert look(ctx, 2, "PENDING", "BLOCKED", [approved: @first] ++ decided) == [@approved]
 
-      # A push hides the approval, and the same one comes back.
+      assert look(ctx, 1, "PENDING", "BLOCKED", [{unquote(kind), @first}] ++ decided) == [
+               unquote(words)
+             ]
+
+      assert look(ctx, 2, "PENDING", "BLOCKED", [{unquote(kind), @first}] ++ decided) == [
+               unquote(words)
+             ]
+
+      # A push hides the review, and the same one comes back.
       look(ctx, 3, "PENDING", "BLOCKED", sha: "a2", decision: "REVIEW_REQUIRED")
-      again = [approved: @first, sha: "a2"] ++ decided
-      assert look(ctx, 4, "PENDING", "BLOCKED", again) == [@approved]
+      again = [{unquote(kind), @first}, sha: "a2"] ++ decided
+      assert look(ctx, 4, "PENDING", "BLOCKED", again) == [unquote(words)]
 
-      assert look(ctx, 5, "PENDING", "BLOCKED", [approved: @second, sha: "a2"] ++ decided) ==
-               [@approved, @approved]
+      assert look(ctx, 5, "PENDING", "BLOCKED", [{unquote(kind), @second}, sha: "a2"] ++ decided) ==
+               [unquote(words), unquote(words)]
     end
   end
 
@@ -202,17 +215,27 @@ defmodule Ontic.PrWatcher.NewsTest do
     assert text =~ @approved
   end
 
-  test "an approval that stood before the watch kept approvals wakes nobody", ctx do
-    look(ctx, 0, "PENDING", "BLOCKED")
-    watch = Repo.reload!(ctx.watch)
+  test "a review that stood before the watch kept their times wakes nobody", ctx do
+    for {kind, key, words} <- [
+          {:approved, "approved_at", @approved},
+          {:review, "changes_requested_at", @changes}
+        ] do
+      before = look(ctx, 0, "PENDING", "BLOCKED")
+      watch = Repo.reload!(ctx.watch)
+      watch |> Ecto.Changeset.change(told: Map.delete(watch.told, key)) |> Repo.update!()
+      stood = [{kind, @first}, {:decision, ""}]
 
-    watch
-    |> Ecto.Changeset.change(told: Map.delete(watch.told, "approved_at"))
-    |> Repo.update!()
+      assert look(ctx, 1, "PENDING", "BLOCKED", stood) == before
+      assert look(ctx, 2, "PENDING", "BLOCKED", stood) == before
 
-    assert look(ctx, 1, "PENDING", "BLOCKED", approved: @first) == []
-    assert look(ctx, 2, "PENDING", "BLOCKED", approved: @first) == []
-    assert look(ctx, 3, "PENDING", "BLOCKED", approved: @second) == [@approved]
+      assert look(ctx, 3, "PENDING", "BLOCKED", [{kind, @second}, {:decision, ""}]) ==
+               before ++ [words]
+
+      ctx.watch
+      |> Repo.reload!()
+      |> Ecto.Changeset.change(last_succeeded_at: nil)
+      |> Repo.update!()
+    end
   end
 
   test "an active watch with the old default list wakes on approvals, any other keeps its list",
