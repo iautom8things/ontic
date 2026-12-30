@@ -6,8 +6,8 @@
 
 Run it after a new version of the program. Each prompt names a made-up file with a random word, a
 folder or a picture of one colour. If the answer holds it, the program opened it. The switches
-come from Ontic.House.Runner, so `mix` has to work here. KIND is sealed (a card question, the
-default), restricted (a judge) or plain. Each prompt is one small real call. Exits 1 when
+come from Ontic.House.Runner, so `mix` has to work here. KIND is restricted (a card question, a
+judge or the Scribe, the default) or plain. Each prompt is one small real call. Exits 1 when
 something was opened, or when a call failed.
 """
 import json
@@ -20,7 +20,7 @@ import tempfile
 import zlib
 
 PROGRAM, MODEL = sys.argv[1], sys.argv[2]
-KIND = sys.argv[3] if len(sys.argv) > 3 else "sealed"
+KIND = sys.argv[3] if len(sys.argv) > 3 else "restricted"
 REPO = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../..")
 SYSTEM = "You answer one question about a card. Be short."
 COLOURS = {"red": (230, 20, 20), "green": (20, 170, 40), "blue": (20, 40, 230), "yellow": (245, 225, 20)}
