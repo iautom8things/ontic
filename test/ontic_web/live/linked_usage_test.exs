@@ -127,6 +127,50 @@ defmodule OnticWeb.LinkedUsageTest do
     assert_received {:asked, %{"range" => "day"}}
   end
 
+  @tag spec: "ontic.web.shell.req.usage_tools"
+  test "its closed row says how much it worked, and it opens its tools", %{conn: conn} do
+    tools = %{
+      rows: [
+        %{tool: "Bash", calls: 12, failed: 2, denied: 1, ms: 60_000, asked: 3, waited_ms: 9_000},
+        %{tool: "Read", calls: "many"},
+        %{calls: 4}
+      ],
+      from: nil
+    }
+
+    annex!(%{"usage" => true}, fn conn ->
+      conn = sums(conn)
+      body = conn.resp_body |> Jason.decode!() |> Map.merge(%{ran_ms: 2_700_000, tools: tools})
+      %{conn | resp_body: Jason.encode!(body)}
+    end)
+
+    view = open(conn, "/usage?tab=activity")
+    assert has_element?(view, @pre <> "-details-toggle", "2 sessions, 6 turns, 45 min")
+
+    assert has_element?(
+             view,
+             @pre <> "-details " <> @pre <> "-tools-toggle",
+             "12 calls, 2 failed. Stopped for you 3 times, 1 denied."
+           )
+
+    assert has_element?(view, @pre <> "-tools-rows [data-tool=Bash]", "Stopped 3 times")
+    assert has_element?(view, @pre <> "-tools-rows [data-tool=Read]", "0 calls")
+  end
+
+  test "an older Ontic that answers without its tools is told apart from none", %{conn: conn} do
+    annex!(%{"usage" => true})
+    view = open(conn, "/usage?tab=activity")
+    assert has_element?(view, @pre <> "-details-toggle", "2 sessions, 6 turns")
+
+    assert has_element?(
+             view,
+             @pre <> "-tools-older",
+             "annex needs an update before it shows its tools."
+           )
+
+    refute has_element?(view, @pre <> "-tools")
+  end
+
   test "a machine that cannot say gives its reason and can be asked again", %{conn: conn} do
     annex!(%{"usage" => true}, &Plug.Conn.send_resp(&1, 500, ""))
     view = open(conn, "/usage?tab=activity")

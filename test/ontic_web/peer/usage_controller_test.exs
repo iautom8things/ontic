@@ -34,7 +34,7 @@ defmodule OnticWeb.Peer.UsageControllerTest do
     |> json_response(status)
   end
 
-  defp spent!(agent, project, profile, domain, input, usage \\ %{}) do
+  defp spent!(agent, project, profile, domain, input, usage \\ %{}, tools \\ %{}) do
     session =
       ToolsHelpers.session!(agent, %{
         turn: 0,
@@ -50,7 +50,9 @@ defmodule OnticWeb.Peer.UsageControllerTest do
       by: :owner,
       started_at: DateTime.add(DateTime.utc_now(), -3600),
       project_id: project.id,
-      usage: Map.merge(%{"input" => input, "output" => 0}, usage)
+      usage: Map.merge(%{"input" => input, "output" => 0}, usage),
+      ended_at: DateTime.add(DateTime.utc_now(), -3540),
+      tools: tools
     })
   end
 
@@ -77,6 +79,22 @@ defmodule OnticWeb.Peer.UsageControllerTest do
     assert Enum.sum(inputs(call(%{"range" => "week"}))) == 127
     personal = call(%{"range" => "week", "domain" => "personal"})
     assert [%{"cost_usd" => nil, "input" => 20, "profile" => "home"}] = personal["by_profile"]
+  end
+
+  @tag spec: "ontic.web.shell.req.usage_tools"
+  test "tools count for the same sessions as the tokens", %{pm: pm, triage: triage} do
+    {:ok, home} = Projects.create(:owner, %{slug: "shed", name: "Shed", domain: :personal})
+    spent!(pm, triage, "work", :work, 1, %{}, %{"Bash" => %{"calls" => 5, "asked" => 1}})
+    spent!(pm, home, "home", :personal, 1, %{}, %{"mcp__diary__read" => %{"calls" => 7}})
+
+    link!(["work"])
+    answer = call(%{"range" => "week"})
+    assert %{"rows" => [%{"tool" => "Bash", "calls" => 5, "asked" => 1}]} = answer["tools"]
+    refute inspect(answer) =~ "diary"
+    assert_in_delta answer["ran_ms"], 60_000, 5_000
+
+    link!(["work", "personal"])
+    assert length(call(%{"range" => "week"})["tools"]["rows"]) == 2
   end
 
   test "the domain of more sessions than one statement can bind is read" do

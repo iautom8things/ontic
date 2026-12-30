@@ -5,7 +5,7 @@ defmodule OnticWeb.LinkedUsage do
   `OnticWeb.Peer.UsageController` answers with `answer/2`, in the domains the link serves,
   and `read/3` asks it from the other side, only while the owner has Activity open. What
   comes back has the shape of `Ontic.Usage.Summary.load/3`, so the same components draw both.
-  Only sums cross, with the names of logins, projects and paused agents. A cost or a token
+  Only sums cross, with the names of logins, projects, tools and paused agents. A cost or a token
   count that a program did not report stays unknown, never zero.
   """
   import Ecto.Query, only: [from: 2]
@@ -22,6 +22,8 @@ defmodule OnticWeb.LinkedUsage do
   @domains [:work, :personal]
   @harnesses [:claude, :codex, :antigravity, :grok]
   @counts ~w(turns sessions input cache_read cache_write output)a
+  @tool_counts ~w(calls failed denied ms asked waited_ms)a
+  @most_tools 200
 
   ## The machine that answers
 
@@ -71,6 +73,14 @@ defmodule OnticWeb.LinkedUsage do
   defp to_json(summary) do
     %{
       "since" => summary.since,
+      "ran_ms" => summary.ran_ms,
+      "tools" => %{
+        "rows" =>
+          summary.tools.rows
+          |> Enum.take(@most_tools)
+          |> Enum.map(&Map.take(&1, [:tool | @tool_counts])),
+        "from" => summary.tools.from
+      },
       "by_profile" => Enum.map(summary.by_profile, &row_json(&1, [:harness, :profile, :domain])),
       "by_project" => Enum.map(summary.by_project, &row_json(&1, [:slug, :name, :domain])),
       "pauses" =>
@@ -181,6 +191,9 @@ defmodule OnticWeb.LinkedUsage do
 
     %{
       since: time(body["since"]),
+      ran_ms:
+        with(ms when is_integer(ms) <- body["ran_ms"], do: count(ms), else: (_older -> nil)),
+      tools: tools(body["tools"]),
       totals: Summary.totals(profiles),
       by_profile: profiles,
       by_project: projects,
@@ -193,6 +206,20 @@ defmodule OnticWeb.LinkedUsage do
         )
     }
   end
+
+  # Nil from an older Ontic, which does not count them.
+  defp tools(%{"rows" => rows} = json) when is_list(rows) do
+    rows =
+      for %{} = row <- Enum.take(rows, @most_tools), tool = text(row["tool"]) do
+        @tool_counts
+        |> Map.new(&{&1, count(row[Atom.to_string(&1)])})
+        |> Map.put(:tool, String.slice(tool, 0, 120))
+      end
+
+    rows |> Enum.uniq_by(& &1.tool) |> Summary.tools_of(time(json["from"]))
+  end
+
+  defp tools(_older), do: nil
 
   defp row(json) do
     @counts

@@ -823,15 +823,25 @@ defmodule OnticWeb.UsageLive do
         </div>
       <% end %>
 
-      <.disclosure_button
+      <div
         :if={@machine}
-        id={@pre <> "details-toggle"}
-        controls={@pre <> "details"}
-        show="Show logins, projects and pauses"
-        hide="Hide logins, projects and pauses"
-        display="grid"
-        class="-ml-1.5 justify-self-start"
-      />
+        class="overflow-hidden rounded-xl border border-line bg-raised"
+      >
+        <.disclosure_button
+          id={@pre <> "details-toggle"}
+          controls={@pre <> "details"}
+          display="grid"
+          class={tool_button("py-2.5")}
+        >
+          <span class="grid min-w-0 flex-1 gap-0.5">
+            <span class="text-body-sm font-semibold text-ink tabular-nums">{worked(@summary)}</span>
+            <span class="text-meta font-regular whitespace-normal text-graphite">
+              Logins, projects, tools and pauses
+            </span>
+          </span>
+          <.tool_chevron />
+        </.disclosure_button>
+      </div>
       <div
         id={@pre <> "details"}
         class={["grid-cols-1 gap-3", if(@machine, do: "hidden", else: "grid")]}
@@ -892,7 +902,14 @@ defmodule OnticWeb.UsageLive do
           </ul>
         <% end %>
 
-        <.tools :if={@summary[:tools]} tools={@summary.tools} pre={@pre} />
+        <.tools :if={@summary[:tools]} tools={@summary.tools} pre={@pre} machine={@machine} />
+        <p
+          :if={@machine && !@summary[:tools]}
+          id={@pre <> "tools-older"}
+          class="px-1 text-body-sm text-graphite"
+        >
+          {@machine} needs an update before it shows its tools.
+        </p>
         <.pauses pauses={@summary.pauses} range={@summary.range} pre={@pre} />
       </div>
     </div>
@@ -984,6 +1001,7 @@ defmodule OnticWeb.UsageLive do
 
   attr :tools, :map, required: true
   attr :pre, :string, required: true
+  attr :machine, :string, default: nil
 
   # What the tools did (ontic.web.shell.req.usage_tools), folded to one line that says how
   # often agents stopped for the owner. Each tool opens what else is known of it.
@@ -1002,7 +1020,7 @@ defmodule OnticWeb.UsageLive do
         <span class="grid min-w-0 flex-1 gap-0.5">
           <span class="text-body-sm font-semibold text-ink">Tools</span>
           <span class="text-meta font-regular whitespace-normal text-graphite">
-            {stops_line(@tools)}
+            {if @machine, do: calls_line(@tools), else: stops_line(@tools)}
           </span>
         </span>
         <.tool_chevron />
@@ -1078,6 +1096,21 @@ defmodule OnticWeb.UsageLive do
 
   defp stops_line(%{asked: asked, waited_ms: ms}),
     do: "Agents stopped for you #{times(asked)}, #{Activity.duration(ms)} in all."
+
+  # What a linked machine's tools did in all.
+  defp calls_line(%{rows: rows, asked: asked}) do
+    sum = fn key -> rows |> Enum.map(&Map.fetch!(&1, key)) |> Enum.sum() end
+    stops = if asked == 0, do: "Never stopped for you", else: "Stopped for you #{times(asked)}"
+
+    "#{counted(sum.(:calls), "call")}, #{count(sum.(:failed))} failed. " <>
+      "#{stops}, #{count(sum.(:denied))} denied."
+  end
+
+  # A machine on an older Ontic does not say how long its turns ran.
+  defp worked(%{totals: totals} = summary) do
+    ran = if summary[:ran_ms], do: [Activity.duration(summary.ran_ms)], else: []
+    Enum.join([counted(totals.sessions, "session"), counted(totals.turns, "turn")] ++ ran, ", ")
+  end
 
   defp times(1), do: "once"
   defp times(n), do: "#{count(n)} times"

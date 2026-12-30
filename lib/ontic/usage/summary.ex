@@ -68,7 +68,8 @@ defmodule Ontic.Usage.Summary do
 
   @doc """
   The summary for `range` under the domain focus: `%{totals, by_profile,
-  by_project, pauses, tools, since}`. `now:` sets the end of the range and
+  by_project, pauses, tools, ran_ms, since}`, `ran_ms` being how
+  long the turns that ended ran. `now:` sets the end of the range and
   `sessions:` counts only the sessions with these ids. A pause carries its
   agent's mark and `cleared?`, true once its reset time has passed.
   """
@@ -78,12 +79,13 @@ defmodule Ontic.Usage.Summary do
     since = since(range, now)
     focus = {focus, opts[:sessions]}
 
-    {by_profile, by_project, pauses, tools} =
+    {by_profile, by_project, pauses, tools, ran_ms} =
       Repo.read_many([
         fn -> by_profile(since, focus) end,
         fn -> by_project(since, focus) end,
         fn -> pauses(since, now, focus) end,
-        fn -> tools(since, focus) end
+        fn -> tools(since, focus) end,
+        fn -> ran_ms(since, focus) end
       ])
 
     %{
@@ -92,7 +94,8 @@ defmodule Ontic.Usage.Summary do
       by_profile: by_profile,
       by_project: by_project,
       pauses: pauses,
-      tools: tools
+      tools: tools,
+      ran_ms: ran_ms
     }
   end
 
@@ -178,6 +181,17 @@ defmodule Ontic.Usage.Summary do
     |> Enum.map(&numbers/1)
   end
 
+  # The two databases tell times apart in their own ways, so this adds them up here.
+  defp ran_ms(since, focus) do
+    from([t] in turns(since, focus),
+      where: not is_nil(t.ended_at),
+      select: {t.started_at, t.ended_at}
+    )
+    |> Repo.all()
+    |> Enum.map(fn {from, to} -> max(DateTime.diff(to, from, :millisecond), 0) end)
+    |> Enum.sum()
+  end
+
   # One small map a turn, so a month of them is added up here. Two programs can call one tool
   # by two names.
   defp tools(since, focus) do
@@ -197,18 +211,20 @@ defmodule Ontic.Usage.Summary do
       |> Enum.map(fn {tool, counts} -> counts |> List.flatten() |> tool(tool) end)
       |> Enum.sort_by(&{-&1.asked, -&1.calls, &1.tool})
 
-    %{
-      rows: rows,
-      asked: rows |> Enum.map(& &1.asked) |> Enum.sum(),
-      waited_ms: rows |> Enum.map(& &1.waited_ms) |> Enum.sum(),
-      from:
-        with(
-          [{at, _tools} | _] <- counted,
-          true <- uncounted?(since, at, focus),
-          do: at,
-          else: (_ -> nil)
-        )
-    }
+    from =
+      with [{at, _tools} | _] <- counted,
+           true <- uncounted?(since, at, focus),
+           do: at,
+           else: (_all_counted -> nil)
+
+    tools_of(rows, from)
+  end
+
+  @doc "The `rows` of tools with how often and how long they stopped for the owner in all."
+  @spec tools_of([map()], DateTime.t() | nil) :: tools()
+  def tools_of(rows, from) do
+    sum = fn key -> rows |> Enum.map(&Map.fetch!(&1, key)) |> Enum.sum() end
+    %{rows: rows, asked: sum.(:asked), waited_ms: sum.(:waited_ms), from: from}
   end
 
   defp tool(counts, name) do
