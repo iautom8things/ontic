@@ -122,6 +122,7 @@ defmodule OnticWeb.WorkersLive do
        active_flows: [],
        finished_flows: [],
        expanded_flows: MapSet.new(),
+       cancelling_flows: MapSet.new(),
        hidden: 0,
        clock_targets: [],
        stats: nil,
@@ -973,15 +974,15 @@ defmodule OnticWeb.WorkersLive do
   end
 
   def handle_event("cancel_flow", %{"id" => run_id, "instance" => instance}, socket) do
-    case Remote.cancel_flow(instance, run_id) do
-      {:ok, _flow} ->
-        {:noreply,
-         socket
-         |> cancelled(run_id, instance)
-         |> put_flash(:info, "Flow cancelled on #{instance}.")}
+    flow = {instance, run_id}
 
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, WorkerCards.peer_error(reason, instance))}
+    if flow in socket.assigns.cancelling_flows do
+      {:noreply, socket}
+    else
+      {:noreply,
+       socket
+       |> update(:cancelling_flows, &MapSet.put(&1, flow))
+       |> start_async({:cancel_flow, flow}, fn -> Remote.cancel_flow(instance, run_id) end)}
     end
   end
 
@@ -1474,6 +1475,22 @@ defmodule OnticWeb.WorkersLive do
 
   def handle_async({:remote, _, _, _} = key, result, socket),
     do: OnticWeb.WorkerCards.result(key, result, socket)
+
+  def handle_async({:cancel_flow, {instance, run_id} = flow}, result, socket) do
+    socket = update(socket, :cancelling_flows, &MapSet.delete(&1, flow))
+
+    case result do
+      {:ok, {:ok, _flow}} ->
+        {:noreply,
+         socket
+         |> cancelled(run_id, instance)
+         |> put_flash(:info, "Flow cancelled on #{instance}.")}
+
+      _not_cancelled ->
+        reason = with {:ok, {:error, reason}} <- result, do: reason
+        {:noreply, put_flash(socket, :error, WorkerCards.peer_error(reason, instance))}
+    end
+  end
 
   def handle_async({:retry, ref}, {:ok, retry}, socket) do
     pick = Map.get(socket.assigns.picks, ref) || first_pick(retry)
@@ -2331,6 +2348,7 @@ defmodule OnticWeb.WorkersLive do
           <.flows_section
             flows={@active_flows}
             expanded={@expanded_flows}
+            cancelling={@cancelling_flows}
             show_domain={@domain_focus == :all}
           />
 
@@ -2476,6 +2494,7 @@ defmodule OnticWeb.WorkersLive do
                     :for={flow <- @new_flows}
                     id={"workers-flow-" <> flow.id}
                     flow={flow}
+                    cancelling?={{flow.instance, flow.run_id} in @cancelling_flows}
                     expanded={
                       MapSet.member?(@expanded_flows, flow.run_id) or
                         MapSet.member?(@expanded_flows, flow.id)
