@@ -4745,6 +4745,14 @@ defmodule OnticWeb.ThreadLive do
   def handle_async({:worker_retry, ref}, result, socket),
     do: {:noreply, socket |> WorkerCards.retried(ref, result) |> load_worker()}
 
+  # Its chips leave once that machine takes the message, or it waits here for that machine.
+  def handle_async({:remote, :send, {key, mid}} = name, result, socket) do
+    socket =
+      if Remote.refused?(result), do: socket, else: drop_sent_chips(socket, "peer:" <> key, mid)
+
+    Remote.handle_async(name, result, socket)
+  end
+
   def handle_async({:remote, _action, _key} = name, result, socket),
     do: Remote.handle_async(name, result, socket)
 
@@ -8203,7 +8211,10 @@ defmodule OnticWeb.ThreadLive do
       :none ->
         socket = Remote.send_message(socket, Composer.compose(chips, typed), mid, refs)
         socket = if images == [], do: socket, else: remove_images(socket, slug, images)
-        {:noreply, if(chips == [], do: socket, else: put_chips(socket, []))}
+        socket = track_chips(socket, mid, chips)
+        # One that waits here goes out later. One on its way can still be refused.
+        kept? = not is_map_key(socket.assigns.remote.sending, mid)
+        {:noreply, if(kept?, do: drop_sent_chips(socket, slug, mid), else: socket)}
 
       socket ->
         {:noreply, socket}
