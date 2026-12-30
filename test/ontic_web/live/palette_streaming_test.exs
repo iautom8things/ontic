@@ -197,6 +197,7 @@ defmodule OnticWeb.PaletteStreamingTest do
       "by" => "agent",
       "asked" => "Who is on duty?",
       "turn" => 12,
+      "turn_session" => "0197a000-0000-7000-8000-0000000000aa",
       "project" => "Zoo"
     }
 
@@ -223,7 +224,8 @@ defmodule OnticWeb.PaletteStreamingTest do
 
     assert has_element?(
              view,
-             preview <> " a[href='/instances/annex/chat/rota?find=wombat']",
+             preview <>
+               " a[href='/instances/annex/chat/rota?find=wombat&turn=12&session=0197a000-0000-7000-8000-0000000000aa']",
              "Jump to turn 12"
            )
 

@@ -18,9 +18,9 @@ defmodule Ontic.Search.Transcripts do
   says in `next` where the following one goes on.
 
   Each hit is `%{session:, agent:, worker:, thread:, project:, snippet:, whole:, at:, place:,
-  path:, text:, by:, asked:, turn:}`. `text` holds more of the message than `snippet`, written
+  path:, text:, by:, asked:, turn:, turn_session:}`. `text` holds more of the message than `snippet`, written
   `by` a `:person` or an `:agent`, `asked` is what the owner asked before that reply, and
-  `turn` its number in the session, each nil when it is not known. It is the shape `OnticWeb.DomainFocus.domain_of/2` reads. `place` is `{:chat, slug}`
+  `turn` its number in the session `turn_session`, each nil when it is not known. It is the shape `OnticWeb.DomainFocus.domain_of/2` reads. `place` is `{:chat, slug}`
   or `{:session, id}`, and `path` opens it at the match through `?find=`.
   `OnticWeb.Peer.ReadController` sends the same hits to another of the owner's
   machines.
@@ -339,19 +339,19 @@ defmodule Ontic.Search.Transcripts do
 
     row
     |> Map.merge(Search.passage(match.message, query))
+    |> Map.merge(turn(row.session, at))
     |> Map.merge(%{
       snippet: match.snippet,
       whole: Words.match(match.message.text, query) == :whole,
       at: at,
       asked: if(opts[:session], do: Search.asked(row.session, match, opts)),
-      turn: turn(row.session, at),
       place: place(row),
       path: path(place(row)) <> "?" <> URI.encode_query(find: query)
     })
   end
 
   # A session that goes on from another by id shares its transcript.
-  defp turn(_session, nil), do: nil
+  defp turn(_session, nil), do: %{turn: nil, turn_session: nil}
 
   defp turn(session, at) do
     ids = OnticWeb.ThreadLive.Thread.store_chain(session)
@@ -361,8 +361,8 @@ defmodule Ontic.Search.Transcripts do
         where: t.session_id in ^ids and t.started_at <= ^at,
         order_by: [desc: t.started_at],
         limit: 1,
-        select: t.seq
-    )
+        select: %{turn: t.seq, turn_session: t.session_id}
+    ) || turn(session, nil)
   end
 
   @doc """

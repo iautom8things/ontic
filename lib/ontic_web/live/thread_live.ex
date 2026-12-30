@@ -419,9 +419,9 @@ defmodule OnticWeb.ThreadLive do
 
     {:noreply,
      socket
-     |> Remote.find(params["find"])
+     |> Remote.find(params["find"], params["turn"], params["session"])
      |> Remote.find_message(params["message"])
-     |> Remote.find_turn(params["turn"], params["session"])
+     |> Remote.find_turn(if(params["find"] in [nil, ""], do: params["turn"]), params["session"])
      |> Remote.find_item(params["item"])
      |> Remote.activity(params)
      |> Remote.find_waiting(params["workbench"])
