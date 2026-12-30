@@ -317,6 +317,69 @@ defmodule Ontic.PrWatcherTest do
     assert Repo.reload!(old).status == :stopped
   end
 
+  # Stops the worker as the owner does: its row, then its watches.
+  defp stop!(ref, at) do
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Stopped for the test", fn _change ->
+        {:ok, ref |> Workers.get() |> Ecto.Changeset.change(stopped_at: at) |> Repo.update!()}
+      end)
+
+    Watches.cancel_for_target({:worker, ref}, :worker_stopped, at)
+  end
+
+  @tag spec: "ontic.workers.pr_watch"
+  test "a worker stopped right after its merge still reads merged, after one look that wakes nobody" do
+    now = DateTime.utc_now()
+
+    for {ref, state, stage} <- [{"bw-9k1", "MERGED", :merged}, {"bw-7q2", "OPEN", :pr_open}] do
+      session = worker!(ref)
+      watch = opened!(ref, now)
+      stop!(ref, now)
+      sessions = Repo.aggregate(Session, :count)
+      jobs = length(poll_jobs())
+
+      github!(pr("FAILURE", state: state))
+      soon = DateTime.add(now, 60)
+      assert PrWatchPoll.run(@account, soon) == %{checked: 1, woke: 0}
+      assert_received {:graphql, _, _}
+      assert Workers.get(ref).stage == stage
+      assert Repo.reload!(watch).status == :stopped
+      assert Inbox.waiting(session.id) == []
+      assert Repo.aggregate(Session, :count) == sessions
+
+      # One look, and no next poll for it.
+      assert PrWatchPoll.run(@account, DateTime.add(now, 120)) == %{checked: 0, woke: 0}
+      refute_received {:graphql, _, _}
+      assert length(poll_jobs()) == jobs
+    end
+
+    # One stopped long ago gets none.
+    worker!("bw-3m8")
+    opened!("bw-3m8", now)
+    stop!("bw-3m8", now)
+    assert PrWatchPoll.run(@account, DateTime.add(now, 600)) == %{checked: 0, woke: 0}
+  end
+
+  @tag spec: "ontic.workers.pr_watch"
+  @tag spec: "ontic.workers.track_from_own_events"
+  test "a PR a worker opens in another repo is watched and leaves its row alone" do
+    worker!("bw-9k1")
+    now = DateTime.utc_now()
+    opens = &[{:stage, :pr_open}, {:pr, &2}, {:pr_repo, &1}]
+
+    :ok = Workers.apply_moves("bw-9k1", [{:stage, :merged}, :merged], now)
+    :ok = Workers.apply_moves("bw-9k1", opens.("octocat/other", 933), now)
+
+    assert %{stage: :merged, pr_number: 2141, merged_at: %DateTime{}} = Workers.get("bw-9k1")
+
+    assert %{pr_number: 933, status: :active} =
+             Repo.get_by!(Watch, target_ref: "bw-9k1", repo_slug: "octocat/other")
+
+    # A fork's PR goes to the repo of the same name.
+    :ok = Workers.apply_moves("bw-9k1", opens.("upstream/ontic", 12), now)
+    assert %{stage: :pr_open, pr_number: 12} = Workers.get("bw-9k1")
+  end
+
   @tag spec: "ontic.workers.pr_watch"
   test "wakes come only from transitions wake_on names, and a summary only from enums" do
     watch = %Watch{

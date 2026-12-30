@@ -4589,10 +4589,11 @@ defmodule Ontic.Workers do
 
   def apply_moves(ticket_ref, moves, at) do
     with %Worker{} = worker <- get(ticket_ref) do
-      {before, changes} = next_pr(worker, moves)
+      own = own_moves(worker, moves)
+      {before, changes} = next_pr(worker, own)
 
       changes =
-        Enum.reduce(moves, changes, fn move, acc ->
+        Enum.reduce(own, changes, fn move, acc ->
           Map.merge(acc, change(move, before, acc, at))
         end)
 
@@ -4604,6 +4605,16 @@ defmodule Ontic.Workers do
     end
 
     :ok
+  end
+
+  # A PR it opened in another repo gets its watch, but is not the one its row is about.
+  defp own_moves(worker, moves) do
+    with {:pr_repo, slug} <- List.keyfind(moves, :pr_repo, 0),
+         true <- Ontic.PrWatcher.elsewhere?(worker, slug) do
+      Enum.reject(moves, &(&1 == {:stage, :pr_open} or (is_tuple(&1) and elem(&1, 0) == :pr)))
+    else
+      _own_or_unsure -> moves
+    end
   end
 
   # The next PR of a worker whose last one merged takes the track back to PR open.

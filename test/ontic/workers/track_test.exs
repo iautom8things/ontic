@@ -247,6 +247,26 @@ defmodule Ontic.Workers.TrackTest do
              Track.step(calls, done, worker)
   end
 
+  @tag spec: "ontic.workers.track_from_own_events"
+  test "a gh pr create late in a long command opens the worker's PR", %{t: t, bearer: bearer} do
+    {_answer, id} = launched!(bearer, "bw-7q2")
+    url = "https://github.com/o/r/pull/"
+    long = "git commit -m '#{String.duplicate("why ", 80)}' && gh pr create --fill"
+    heredoc = "cat > b.md <<'E'\n#{String.duplicate("why ", 80)}\nE\ngh pr create -F b.md"
+
+    # The address in the summary, or in the raw output alone.
+    for {command, n, summary} <- [{long, 21, url <> "21"}, {heredoc, 22, "ok"}] do
+      started =
+        "c#{n}"
+        |> bash(String.slice(command, 0, 199) <> "…")
+        |> Map.put(:input, %{command: command})
+
+      ended = Map.put(done("c#{n}", "completed", summary), :output, url <> "#{n}")
+      turn!(id, replay!(t, "late-#{n}", [started, ended]))
+      assert {stage("bw-7q2"), worker!("bw-7q2").pr_number} == {:pr_open, n}
+    end
+  end
+
   @tag spec: "ontic.workers.no_github_poller"
   @tag spec: "ontic.workers.scenario.time_passes_no_poll"
   test "with no PR watch, time passes and nothing asks GitHub", %{t: t, bearer: bearer} do

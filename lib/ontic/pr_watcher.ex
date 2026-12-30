@@ -956,6 +956,17 @@ defmodule Ontic.PrWatcher do
     Enum.uniq(project_repo(worker.project_id) ++ checkout_repo(worker.repo))
   end
 
+  @doc """
+  Whether `slug` is for sure not a repo of `worker`: Ontic knows its repos, and none has this
+  name. The same name under another owner is a fork or a repo that moved, so it counts as its own.
+  """
+  @spec elsewhere?(Worker.t(), String.t()) :: boolean()
+  def elsewhere?(worker, slug) do
+    name = &(&1 |> String.downcase() |> String.split("/") |> List.last())
+    own = worker_own_repos(worker)
+    own != [] and name.(slug) not in Enum.map(own, name)
+  end
+
   defp checkout_repo(path) when is_binary(path) do
     with {:ok, %{repo_key: key}} <- GitMeta.read(path),
          slug = String.downcase(key),

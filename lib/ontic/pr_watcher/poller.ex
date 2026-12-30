@@ -47,8 +47,10 @@ defmodule Ontic.PrWatcher.Poller do
   alias Ontic.Runtime.Inbox.Row, as: InboxRow
   alias Ontic.Sessions.Session
   alias Ontic.Watches.Deliver
+  alias Ontic.Workers.Worker
 
   @batch 50
+  @last_look 300
 
   @doc """
   Polls `account`'s active watches at `now`, and writes on them that `next` is their next
@@ -59,7 +61,7 @@ defmodule Ontic.PrWatcher.Poller do
   def run(account, now, next \\ nil) do
     live = account |> active() |> Enum.flat_map(&keep_or_finish(&1, now))
 
-    case live do
+    case live ++ take_last_looks(account, now) do
       [] ->
         %{checked: 0, woke: 0}
 
@@ -114,6 +116,37 @@ defmodule Ontic.PrWatcher.Poller do
   def active(account) do
     domains = Enum.filter([:work, :personal], &(PrWatcher.account(&1) == account))
     Repo.all(from w in Watch, where: w.status == :active and w.domain in ^domains)
+  end
+
+  @doc """
+  The ended watches `account` reads once more: each on the own open PR of a worker that was
+  stopped in the last five minutes, after the watch's last check. A worker can be stopped
+  within the minute after its merge, before the next check sees it.
+  """
+  @spec last_looks(String.t(), DateTime.t()) :: [Watch.t()]
+  def last_looks(account, now) do
+    domains = Enum.filter([:work, :personal], &(PrWatcher.account(&1) == account))
+
+    Repo.all(
+      from w in Watch,
+        join: k in Worker,
+        on: k.ticket_ref == w.target_ref and k.pr_number == w.pr_number,
+        where: w.status == :stopped and w.target_kind == :worker and w.domain in ^domains,
+        where: not is_nil(k.stopped_at) and k.stage == :pr_open,
+        where: w.state_changed_at > ^DateTime.add(now, -@last_look, :second),
+        where: is_nil(w.last_checked_at) or w.last_checked_at < w.state_changed_at
+    )
+  end
+
+  # Taken before the request, so there is one, whatever GitHub answers.
+  defp take_last_looks(account, now) do
+    looks = last_looks(account, now)
+    ids = Enum.map(looks, & &1.id)
+
+    if ids != [],
+      do: Repo.update_all(from(w in Watch, where: w.id in ^ids), set: [last_checked_at: now])
+
+    looks
   end
 
   # Locks and rechecks expiry / dead-target conditions so a concurrent renewal
@@ -282,6 +315,12 @@ defmodule Ontic.PrWatcher.Poller do
   def record_poll_error(watches, error, now) do
     note(watches, error, now)
     :ok
+  end
+
+  # A last look only moves the worker's row. Nothing wakes on an ended watch.
+  defp apply_result(%Watch{status: :stopped} = watch, result, now) do
+    with {:ok, %{state: :merged}} <- result, do: PrWatcher.merged!(watch, now)
+    0
   end
 
   defp apply_result(watch, {:error, :not_found}, now) do
