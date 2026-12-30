@@ -885,8 +885,7 @@ defmodule Ontic.Attention do
               id: Row.dom_id(["routine-prop", hold.ref]),
               group: :decide,
               kind: :routine_proposal,
-              title: proposal_title(hold),
-              action: if(command?(hold), do: nil, else: :approve)
+              title: proposal_title(hold)
             }
         end
 
@@ -985,8 +984,6 @@ defmodule Ontic.Attention do
   defp goes_on?(%{status: status, open: open, last: last}, hold),
     do: (open > 0 and status != :ended) or DateTime.after?(last, hold.inserted_at)
 
-  # A command is approved on its card, which shows all of its script, so its row has
-  # no one-tap Approve (ontic.command_routines.req.approval).
   defp command?(%Hold{payload: payload}), do: payload["runs"] == "command"
 
   defp proposal_title(hold),

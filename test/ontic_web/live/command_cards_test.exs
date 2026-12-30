@@ -140,7 +140,6 @@ defmodule OnticWeb.CommandCardsTest do
       session: session
     } do
       hold = proposal!(session, command(agent))
-      asked = proposal!(session, prompt(agent, %{}))
       view = home(conn)
 
       row = "routine-prop-" <> hold.ref
@@ -157,7 +156,6 @@ defmodule OnticWeb.CommandCardsTest do
       refute has_element?(view, "#object-#{row}")
       assert has_element?(view, "#waiting-row-#{row}-open", "Nightly tests")
       refute has_element?(view, "#waiting-row-#{row} [phx-click=att_approve]")
-      assert has_element?(view, "#waiting-row-routine-prop-#{asked.ref}-approve", "Approve")
 
       view |> element("#waiting-row-#{row}-open") |> render_click()
       view |> element("#object-#{row}-command-dismiss") |> render_click()
@@ -273,7 +271,7 @@ defmodule OnticWeb.CommandCardsTest do
       why = "Could not approve. That schedule does not read as"
 
       view = home(conn)
-      view |> element("#waiting-row-routine-prop-#{hold.ref}-approve") |> render_click()
+      view |> element("#object-routine-prop-#{hold.ref}-approve") |> render_click()
       assert render(view) =~ why
 
       {:ok, thread, _html} = live(conn, "/chat/" <> agent.slug)

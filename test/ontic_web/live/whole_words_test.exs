@@ -68,8 +68,8 @@ defmodule OnticWeb.WholeWordsTest do
     shows_all(thread, "#decision-ask-" <> decision, "#routine-proposal-" <> routine)
 
     {:ok, home, _html} = live(conn, ~p"/")
-    home |> element("#waiting-row-routine-prop-#{routine}-open") |> render_click()
     shows_all(home, "#object-decision-" <> decision, "#object-routine-prop-" <> routine)
+    folded_takes_no_yes(home, "routine-prop-" <> routine, "#object-routine-prop-" <> routine)
   end
 
   test "beside a worker and in the ledger", %{decision: decision, routine: routine} do
@@ -121,6 +121,17 @@ defmodule OnticWeb.WholeWordsTest do
     refute strip <> ledger =~ "line-clamp-3"
   end
 
+  # The instructions stand on the open card, so its folded row offers no Approve.
+  defp folded_takes_no_yes(view, row, card) do
+    view |> element(card <> "-toggle") |> render_click()
+    refute has_element?(view, card)
+    assert has_element?(view, "#waiting-row-#{row}-open")
+    refute has_element?(view, "#waiting-row-#{row} [phx-click=att_approve]")
+
+    view |> element("#waiting-row-#{row}-open") |> render_click()
+    assert has_element?(view, card <> "-approve", "Approve routine")
+  end
+
   defp text_of(html, selector),
     do: html |> LazyHTML.from_fragment() |> LazyHTML.query(selector) |> LazyHTML.text()
 
@@ -138,6 +149,8 @@ defmodule OnticWeb.WholeWordsTest do
           "kind" => to_string(row.kind),
           "group" => "decide",
           "title" => "Waits",
+          # As an older release sends it for a routine.
+          "action" => "approve",
           "who" => "Chat",
           "detail" => detail,
           "digest" => Remote.digest(detail)
@@ -150,6 +163,12 @@ defmodule OnticWeb.WholeWordsTest do
     shows_all(
       home,
       "#object-peer-annex--decision-ask-" <> decision,
+      "#object-peer-annex--routine-proposal-" <> routine
+    )
+
+    folded_takes_no_yes(
+      home,
+      "peer-annex--routine-prop-" <> routine,
       "#object-peer-annex--routine-proposal-" <> routine
     )
   end
