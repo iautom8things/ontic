@@ -49,10 +49,13 @@ surface:
   - lib/ontic/ontology/sync/digests.ex
   - lib/ontic/ontology/sync/held.ex
   - lib/ontic/ontology/sync/intake.ex
+  - lib/ontic/ontology/sync/landed.ex
   - lib/ontic/ontology/sync/merge.ex
   - lib/ontic/ontology/sync/receipt.ex
   - lib/ontic/ontology/sync/refused.ex
   - lib/ontic/ontology/sync/rows.ex
+  - lib/ontic/ontology/sync/thing_merge.ex
+  - lib/ontic/ontology/sync/things.ex
   - lib/ontic/ontology/sync/vocabulary.ex
   - lib/ontic/ontology/sync/waiting.ex
   - lib/ontic/ontology/impact_scan.ex
@@ -454,7 +457,7 @@ decisions:
 - id: ontic.ontology.req.merge_nodes
   priority: must
   statement: >-
-    Ontic.Ontology.merge_nodes/3 folds a loser node into a survivor in one
+    Ontic.Ontology.merge_nodes/4 folds a loser node into a survivor in one
     change whose reason starts "Merged node". It refuses nodes of different
     kinds ({:error, :cross_kind}), of different domains
     ({:error, :cross_domain}), a node with itself and two nodes that each
@@ -471,7 +474,8 @@ decisions:
     accounts.node_id that named the loser name the survivor.
     Ontic.Ontology.unmerge/2, given the merge's change or the merged node,
     puts every row the merge updated back and retires each fact it inserted,
-    in one change naming the merge, unless a later change built on it.
+    in one change naming the merge, unless a later change built on it or a
+    new thing has the old name.
 - id: ontic.ontology.req.merge_review_list
   priority: must
   statement: >-
@@ -584,7 +588,8 @@ decisions:
     that a merge never takes a statement away everywhere. A thing that comes is one here
     when a thing of its kind and domain has its exact name, when somebody here merged one
     of that name into another, or when one here has another name of it that nothing else
-    goes by on the machine it comes from. A project's own thing is never found by such
+    goes by on the machine it comes from. A name that came with a merge is no such name
+    (ontic.ontology.req.merges_travel). A project's own thing is never found by such
     another name, and an older release names none. Two values that
     disagree open a conflict without an item, and an answer from another machine
     closes it. The fact a correction came from travels too, and one that lost it on the way
@@ -600,6 +605,24 @@ decisions:
     transaction and leaves one receipt that names what was new, one history row
     for it, and history for the facts it changed. One that changes nothing leaves
     nothing.
+- id: ontic.ontology.req.merges_travel
+  priority: must
+  statement: >-
+    Ontic.Ontology.Sync.Things keeps for each project which of its things became part of
+    another one, by kind and name, as a count: odd is merged, even is apart. merge_nodes/4 and
+    unmerge/2 raise it, and merges from before this release count 1. Machines that share the
+    project send each other all of these, and the higher count wins. At one count the project's
+    own thing stays, else the one whose name comes first, and in a circle the first name stays
+    and its own merge counts as undone. A machine takes apart before the facts come and merges
+    after them, by itself, without an item. The thing that goes is found among standing ones by its
+    own name only. A project's own thing never ends by this, which is one line in the log
+    without a name. When the thing that stays is not here, the merge waits for it, but not when it is
+    the own thing of another project, since that can have a new name. A thing that goes and
+    is not here leaves its name as another name on the one that stays, and takes it along again
+    when the two are taken apart. A fact travels with the name it was written with, so it finds its own thing
+    again on every machine. A take back retires no statement whose first fact does not stand
+    again. A name with a secret stays home with its merge. Once two things are one, the
+    old name leads to the one that stays and makes no second thing, but for a new project.
 - id: ontic.ontology.req.recall_beside
   priority: must
   statement: >-
@@ -1618,6 +1641,7 @@ decisions:
     - ontic.ontology.req.recall
     - ontic.ontology.req.linked_recall
     - ontic.ontology.req.fact_sync
+    - ontic.ontology.req.merges_travel
     - ontic.ontology.req.recall_beside
     - ontic.ontology.req.compare
     - ontic.ontology.req.put_away

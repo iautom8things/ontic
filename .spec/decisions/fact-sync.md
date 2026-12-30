@@ -34,6 +34,8 @@ This replaces the point of linked_recall that says nothing is copied. The rest o
 
 **A merge never takes a statement away.** The sync ends the newer of two equal facts. When a person ended the older one instead, both would have ended, each as merged into the other. Then the newer one stands again.
 
+**A merge of two things is a state, not a message.** It has a count like a fact's life, so a merge and its take back end the same on every machine in any order. Machines know a thing by its kind and name, since each has its own id for it. Each machine merges for itself, which moves also the facts that only it holds. A fact travels with the name it was written with. Without that, a fact that a third machine got after the merge would stay with the wrong thing after a take back.
+
 **Machines compare before they send.** A project has 256 digests over the marks of its facts. Only where they differ are ids compared, and only what differs is sent. There is no cursor that could miss a row, and the first run is the same as every later one.
 
 **An import is quiet.** It opens no card, asks nothing and wakes nobody. Two values that disagree are recorded as a conflict, and an answer on one machine closes it on the others.
@@ -68,6 +70,8 @@ An agent starts with the same facts on each machine, and with those of a machine
 
 The state of a fact can differ between machines until they have compared again. For that time recall goes by what this machine holds.
 
-Changes to a node, such as another name or alias, do not travel by themselves.
+Another name that somebody gives a thing does not travel by itself. A merge does.
+
+A merge whose thing that stays is unknown on a machine waits there. Until that thing comes, the facts stand under the old name there.
 
 A machine with an older Ontic takes part in nothing of this. It is still asked, and what it says is told whole.

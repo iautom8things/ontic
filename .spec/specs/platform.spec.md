@@ -1147,7 +1147,9 @@ decisions:
     digests end it there. Else digests, ids, fetch and push under the same path compare 256
     digests, then the marks of the facts in the buckets that differ, and move what differs in
     batches of 300 facts and 4 MB with a pause after each, over the stream channel and never
-    the short one that carries approvals. Then it compares again, at most four times. What
+    the short one that carries approvals. A digest over the merges of two things goes with each
+    comparison. When it differs, both sides exchange them under things before the facts
+    (ontic.ontology.req.merges_travel). A machine that names no such digest gets none. Then it compares again, at most four times. What
     still differs stays home on one side. The two digests are remembered, so that difference
     is not worked through again until one of them changes. Each comparison carries how many
     facts stay home on both sides, by reason. So both machines can say how a project stands
