@@ -904,6 +904,68 @@ defmodule OnticWeb.PrsLiveTest do
     assert row_html =~ "Offline"
   end
 
+  @tag spec: "ontic.web.shell.req.linked_edits"
+  test "a tap for a linked machine shows at once that it waits, and says why it failed",
+       %{conn: conn} do
+    alias Ontic.FleetStub
+
+    FleetStub.use_stub!()
+    test = self()
+    owner = %{"target_kind" => "agent", "target_ref" => "billing-pm", "wake_on" => ["checks"]}
+
+    snapshot = %{
+      "pr_watches" => [peer_watch(1, owner)],
+      "capabilities" => %{"owner_edits" => true}
+    }
+
+    FleetStub.online!("annex", snapshot, fn conn ->
+      send(test, {:asked, self(), Path.basename(conn.request_path)})
+
+      receive do
+        {:answer, answer} -> Req.Test.json(conn, answer)
+        :time_out -> Req.Test.transport_error(conn, :timeout)
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/prs")
+    render_async(view)
+    render_click(view, "open_details", %{"id" => "annex--pw-1"})
+    [check, stop] = ["#pr-detail-check-now-annex--pw-1", "#pr-detail-stop-annex--pw-1"]
+
+    view |> element(check, "Check now") |> render_click()
+    assert_receive {:asked, peer, "check_now"}
+    assert has_element?(view, check <> "[disabled]", "Checking")
+
+    # The page goes on, and a second tap asks nobody again.
+    render_click(view, "check_now_watch", %{"id" => "annex--pw-1"})
+    refute_receive {:asked, _, "check_now"}, 50
+    view |> element(stop, "Stop watching") |> render_click()
+    assert_receive {:asked, stopper, "stop"}
+    assert has_element?(view, stop <> "[disabled]", "Stopping")
+
+    send(peer, {:answer, %{"status" => "queued"}})
+    send(stopper, :time_out)
+    render_async(view)
+    assert has_element?(view, "#toast-info-text", "Check queued on annex.")
+    assert has_element?(view, "#toast-error-text", "annex did not answer in time.")
+    assert has_element?(view, check <> ":not([disabled])", "Check now")
+    assert has_element?(view, stop <> ":not([disabled])", "Stop watching")
+
+    # The sheet stays until the machine saved it, and holds the reason when it did not.
+    render_click(view, "edit_wake_on", %{"id" => "annex--pw-1"})
+    view |> element("#wake-on-form") |> render_submit()
+    assert_receive {:asked, peer, "wake_on"}
+    assert has_element?(view, "#wake-on-save[disabled]", "Saving")
+    send(peer, :time_out)
+    render_async(view)
+    assert has_element?(view, "#wake-on-refusal", "annex did not answer in time.")
+    view |> element("#wake-on-form") |> render_submit()
+    assert_receive {:asked, peer, "wake_on"}
+    send(peer, {:answer, %{"status" => "saved"}})
+    render_async(view)
+    refute has_element?(view, "#wake-on-sheet")
+  end
+
   # One watch of a linked machine: `owner` is what that machine sends about who watches.
   defp peer_watch(number, owner) do
     now = DateTime.to_iso8601(DateTime.utc_now())

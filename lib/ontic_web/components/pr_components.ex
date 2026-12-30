@@ -1418,6 +1418,10 @@ defmodule OnticWeb.Components.PrComponents do
   attr :account_exhausted, :any, default: false
   attr :page, :string, default: "/prs"
 
+  attr :asked, :any,
+    default: [],
+    doc: "`{watch_id, action}` of what another machine was asked and did not answer yet"
+
   def pr_details_drawer(assigns) do
     ~H"""
     <.sheet
@@ -1458,6 +1462,7 @@ defmodule OnticWeb.Components.PrComponents do
           on_stop={@on_stop}
           on_add_watcher={@on_add_watcher}
           account_exhausted={@account_exhausted}
+          asked={@asked}
           page={@page}
         />
       </div>
@@ -1481,6 +1486,10 @@ defmodule OnticWeb.Components.PrComponents do
   attr :page, :string, default: "/prs"
   attr :id_prefix, :string, default: "pr-detail"
 
+  attr :asked, :any,
+    default: [],
+    doc: "`{watch_id, action}` of what another machine was asked and did not answer yet"
+
   def check_details_body(assigns) do
     checks = assigns.group.checks
     active_watch = Enum.find(assigns.group.watchers, &(&1.watch.status == :active))
@@ -1496,6 +1505,7 @@ defmodule OnticWeb.Components.PrComponents do
       assign(assigns,
         checks: checks,
         active_watch: active_watch,
+        checking?: active_watch != nil and {active_watch.watch_id, :check_now} in assigns.asked,
         exhausted_at: exhausted_at
       )
 
@@ -1545,12 +1555,14 @@ defmodule OnticWeb.Components.PrComponents do
           type="button"
           size="sm"
           intent={:tertiary}
-          disabled={not is_nil(@exhausted_at) or @group[:down] == true}
+          disabled={@checking? or not is_nil(@exhausted_at) or @group[:down] == true}
           phx-click={@on_check_now}
           phx-value-id={@active_watch.watch_id}
           phx-disable-with="Checking"
         >
-          <.icon name="hero-arrow-path-mini" class="size-4" /> Check now
+          <.spinner :if={@checking?} />
+          <.icon :if={!@checking?} name="hero-arrow-path-mini" class="size-4" />
+          {if @checking?, do: "Checking", else: "Check now"}
         </.button>
       </div>
 
@@ -1719,6 +1731,7 @@ defmodule OnticWeb.Components.PrComponents do
             watcher={w}
             on_edit_wake={if(!@group[:remote?] || w.can_edit_wake?, do: @on_edit_wake)}
             on_stop={if(@group[:down], do: nil, else: @on_stop)}
+            stopping?={{w.watch_id, :stop} in @asked}
             id_prefix={@id_prefix}
           />
         </ul>
@@ -1754,6 +1767,7 @@ defmodule OnticWeb.Components.PrComponents do
   attr :watcher, :map, required: true
   attr :on_edit_wake, :any, default: nil
   attr :on_stop, :any, default: nil
+  attr :stopping?, :boolean, default: false
   attr :id_prefix, :string, default: "pr-detail"
 
   def watcher_row(assigns) do
@@ -1794,10 +1808,12 @@ defmodule OnticWeb.Components.PrComponents do
           type="button"
           size="xs"
           intent={:tertiary}
+          disabled={@stopping?}
           phx-click={@on_stop}
           phx-value-id={@watcher.watch_id}
         >
-          Stop watching
+          <.spinner :if={@stopping?} />
+          {if @stopping?, do: "Stopping", else: "Stop watching"}
         </.button>
       </div>
     </li>
@@ -2167,6 +2183,7 @@ defmodule OnticWeb.Components.PrComponents do
   """
   attr :sheet, :map, required: true
   attr :close, :string, default: "close_wake_sheet"
+  attr :saving?, :boolean, default: false, doc: "the watch's machine did not answer yet"
 
   def wake_on_sheet(assigns) do
     ~H"""
@@ -2248,9 +2265,11 @@ defmodule OnticWeb.Components.PrComponents do
               id="wake-on-save"
               type="submit"
               intent={:primary}
+              disabled={@saving?}
               phx-disable-with="Saving"
             >
-              Save
+              <.spinner :if={@saving?} />
+              {if @saving?, do: "Saving", else: "Save"}
             </.button>
           </div>
         </footer>

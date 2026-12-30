@@ -49,6 +49,7 @@ defmodule OnticWeb.PrsLive do
         reveal_target: nil,
         reveal_key: 0,
         checking?: false,
+        asked: MapSet.new(),
         ended_open?: false,
         ended_loading?: false,
         ended_has_more?: false,
@@ -372,6 +373,19 @@ defmodule OnticWeb.PrsLive do
 
   def handle_async(:load_board, {:exit, reason}, socket) do
     {:noreply, assign(socket, page: AsyncResult.failed(socket.assigns.page, reason))}
+  end
+
+  def handle_async({:asked, id, instance, action}, result, socket) do
+    socket = update(socket, :asked, &MapSet.delete(&1, {id, action}))
+
+    case result do
+      {:ok, {:ok, _answer}} ->
+        {:noreply, answered(socket, id, instance, action)}
+
+      _not_done ->
+        reason = with {:ok, {:error, reason}} <- result, do: reason
+        {:noreply, not_done(socket, id, action, remote_pr_error(instance, reason))}
+    end
   end
 
   def handle_async(:ask_page, {:ok, rows}, socket) do
@@ -712,19 +726,10 @@ defmodule OnticWeb.PrsLive do
   def handle_event("check_now_watch", %{"id" => id}, socket) do
     case find_watcher(socket, id) do
       {_group, %{remote?: true, instance: instance, remote_id: remote_id}} ->
-        case Remote.operate_pr_watch(instance, :check_now, %{"watch_id" => remote_id}) do
-          {:ok, _} ->
-            {:noreply,
-             socket
-             |> assign(checking?: true, ctx: nil)
-             |> put_flash(:info, "Check queued on #{instance}.")}
-
-          {:error, reason} ->
-            {:noreply,
-             socket
-             |> assign(ctx: nil)
-             |> put_flash(:error, remote_pr_error(instance, reason))}
-        end
+        {:noreply,
+         socket
+         |> assign(ctx: nil)
+         |> ask_there(id, instance, :check_now, %{"watch_id" => remote_id})}
 
       _ ->
         now = DateTime.utc_now()
@@ -777,20 +782,8 @@ defmodule OnticWeb.PrsLive do
   def handle_event("stop_pr_watch", %{"id" => id}, socket) do
     case find_watcher(socket, id) do
       {_group, %{remote?: true, instance: instance, remote_id: remote_id}} ->
-        case Remote.operate_pr_watch(instance, :stop, %{"watch_id" => remote_id}) do
-          {:ok, _} ->
-            {:noreply,
-             socket
-             |> assign(ctx: nil)
-             |> load()
-             |> put_flash(:info, "Stopped watching on #{instance}.")}
-
-          {:error, reason} ->
-            {:noreply,
-             socket
-             |> assign(ctx: nil)
-             |> put_flash(:error, remote_pr_error(instance, reason))}
-        end
+        {:noreply,
+         socket |> assign(ctx: nil) |> ask_there(id, instance, :stop, %{"watch_id" => remote_id})}
 
       _ ->
         case PrWatcher.stop(id) do
@@ -978,22 +971,14 @@ defmodule OnticWeb.PrsLive do
 
   def handle_event("save_wake_on", params, socket) do
     case socket.assigns.wake_sheet do
-      %{on: {instance, remote_id}} = sheet ->
+      %{on: {instance, remote_id}, watch_id: id} = sheet ->
         wake_on = Map.get(params, "wake_on", []) |> List.wrap()
         body = %{"watch_id" => remote_id, "wake_on" => wake_on}
 
-        case Remote.operate_pr_watch(instance, :wake_on, body) do
-          {:ok, _} ->
-            {:noreply,
-             socket
-             |> assign(wake_sheet: nil)
-             |> load()
-             |> put_flash(:info, "Saved wake settings on #{instance}.")}
-
-          {:error, reason} ->
-            error = remote_pr_error(instance, reason)
-            {:noreply, assign(socket, wake_sheet: %{sheet | wake_on: wake_on, error: error})}
-        end
+        {:noreply,
+         socket
+         |> assign(wake_sheet: %{sheet | wake_on: wake_on, error: nil})
+         |> ask_there(id, instance, :wake_on, body)}
 
       %{watch_id: id} = sheet ->
         wake_on =
@@ -1312,6 +1297,41 @@ defmodule OnticWeb.PrsLive do
     }
   end
 
+  # The machine that has the watch does it. The page goes on meanwhile and says that it waits.
+  defp ask_there(socket, id, instance, action, body) do
+    if {id, action} in socket.assigns.asked do
+      socket
+    else
+      socket
+      |> update(:asked, &MapSet.put(&1, {id, action}))
+      |> start_async({:asked, id, instance, action}, fn ->
+        Remote.operate_pr_watch(instance, action, body)
+      end)
+    end
+  end
+
+  defp answered(socket, _id, instance, :check_now),
+    do: put_flash(socket, :info, "Check queued on #{instance}.")
+
+  defp answered(socket, _id, instance, :stop),
+    do: socket |> load() |> put_flash(:info, "Stopped watching on #{instance}.")
+
+  defp answered(socket, id, instance, :wake_on) do
+    socket = if wakes?(socket, id), do: assign(socket, wake_sheet: nil), else: socket
+    socket |> load() |> put_flash(:info, "Saved wake settings on #{instance}.")
+  end
+
+  defp not_done(socket, id, :wake_on, error) do
+    if wakes?(socket, id),
+      do: update(socket, :wake_sheet, &%{&1 | error: error}),
+      else: put_flash(socket, :error, error)
+  end
+
+  defp not_done(socket, _id, _action, error), do: put_flash(socket, :error, error)
+
+  # They can close the sheet, or open another one, before the machine answers.
+  defp wakes?(socket, id), do: match?(%{watch_id: ^id}, socket.assigns.wake_sheet)
+
   defp remote_pr_error(instance, :offline), do: "#{instance} is out of reach right now."
   defp remote_pr_error(instance, :timeout), do: "#{instance} did not answer in time."
 
@@ -1474,6 +1494,7 @@ defmodule OnticWeb.PrsLive do
     assigns =
       assign(assigns,
         now: now,
+        asks?: Enum.any?(assigns.asked, &match?({_id, :check_now}, &1)),
         show_domain?: DomainFocus.wall(Map.get(assigns, :domain_focus, :all)) == :all,
         page_data: page_data,
         drawer_exhausted: drawer_exhausted,
@@ -1498,11 +1519,15 @@ defmodule OnticWeb.PrsLive do
               id="prs-freshness"
               class={[
                 "inline-flex items-center gap-1.5 tabular-nums",
-                (@empty? and !@checking?) && "max-desk:hidden"
+                (@empty? and !@checking? and !@asks?) && "max-desk:hidden"
               ]}
             >
-              <.spinner :if={@checking?} />
-              <span>{freshness_line(@page_data, @checking?, @now)}</span>
+              <.spinner :if={@checking? or @asks?} />
+              <span>
+                {if @asks?,
+                  do: "Asking for a check.",
+                  else: freshness_line(@page_data, @checking?, @now)}
+              </span>
             </span>
           </:description>
           <:actions>
@@ -1796,9 +1821,14 @@ defmodule OnticWeb.PrsLive do
         now={@now}
         on_add_watcher="open_add_watcher"
         account_exhausted={@drawer_exhausted}
+        asked={@asked}
       />
       <.watch_pr_sheet :if={@watch_sheet} sheet={@watch_sheet} anchor={@watch_anchor} />
-      <.wake_on_sheet :if={@wake_sheet} sheet={@wake_sheet} />
+      <.wake_on_sheet
+        :if={@wake_sheet}
+        sheet={@wake_sheet}
+        saving?={{@wake_sheet.watch_id, :wake_on} in @asked}
+      />
     </Layouts.app>
     """
   end

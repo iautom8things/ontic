@@ -301,6 +301,7 @@ defmodule OnticWeb.Components.FlowComponents do
   attr :id, :string, required: true
   attr :flow, :any, required: true
   attr :on_cancel, :string, default: "cancel_flow"
+  attr :cancelling?, :boolean, default: false, doc: "its machine did not answer yet"
   attr :page, :string, default: "/workers"
   attr :compact, :boolean, default: false
   attr :show_header, :boolean, default: true
@@ -355,18 +356,14 @@ defmodule OnticWeb.Components.FlowComponents do
           <span :if={@view.duration_words} aria-hidden="true">·</span>
           <span :if={@view.duration_words}>{@view.duration_words}</span>
         </div>
-        <.button
+        <.cancel_button
           :if={@view.can_cancel? && @on_cancel}
           id={"#{@id}-cancel"}
-          type="button"
+          view={@view}
+          cancelling?={@cancelling?}
+          on_cancel={@on_cancel}
           size="xs"
-          intent={:tertiary}
-          phx-click={@on_cancel}
-          phx-value-id={@view.run_id}
-          phx-value-instance={@view.instance}
-        >
-          Cancel flow
-        </.button>
+        />
       </div>
 
       <p
@@ -843,6 +840,7 @@ defmodule OnticWeb.Components.FlowComponents do
   attr :on_toggle, :string, default: nil
   attr :on_open, :string, default: nil
   attr :on_cancel, :string, default: "cancel_flow"
+  attr :cancelling?, :boolean, default: false, doc: "its machine did not answer yet"
   attr :page, :string, default: "/workers"
   attr :now, :any, default: nil
 
@@ -1018,19 +1016,14 @@ defmodule OnticWeb.Components.FlowComponents do
         >
           Inspect stages
         </.button>
-        <.button
+        <.cancel_button
           :if={(@view.can_cancel? || @view[:drawn][:can_cancel?]) && @on_cancel}
           id={"#{@id}-cancel"}
-          type="button"
+          view={@view}
+          cancelling?={@cancelling?}
+          on_cancel={@on_cancel}
           size="xs"
-          intent={:tertiary}
-          disabled={!@view.can_cancel?}
-          phx-click={@on_cancel}
-          phx-value-id={@view.run_id}
-          phx-value-instance={@view.instance}
-        >
-          Cancel flow
-        </.button>
+        />
       </div>
 
       <%!-- Expandable vertical stage DAG --%>
@@ -1039,6 +1032,7 @@ defmodule OnticWeb.Components.FlowComponents do
           id={"#{@id}-dag"}
           flow={@view}
           on_cancel={@on_cancel}
+          cancelling?={@cancelling?}
           show_header={false}
           page={@page}
         />
@@ -1108,20 +1102,39 @@ defmodule OnticWeb.Components.FlowComponents do
         >
           Open thread
         </.button>
-        <.button
+        <.cancel_button
           :if={@view.can_cancel? && @on_cancel}
           id="flow-drawer-cancel"
-          type="button"
+          view={@view}
+          on_cancel={@on_cancel}
           size="sm"
-          intent={:tertiary}
-          phx-click={@on_cancel}
-          phx-value-id={@view.run_id}
-          phx-value-instance={@view.instance}
-        >
-          Cancel flow
-        </.button>
+        />
       </footer>
     </.sheet>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :view, :map, required: true
+  attr :on_cancel, :string, required: true
+  attr :size, :string, required: true
+  attr :cancelling?, :boolean, default: false
+
+  defp cancel_button(assigns) do
+    ~H"""
+    <.button
+      id={@id}
+      type="button"
+      size={@size}
+      intent={:tertiary}
+      disabled={@cancelling? or !@view.can_cancel?}
+      phx-click={@on_cancel}
+      phx-value-id={@view.run_id}
+      phx-value-instance={@view.instance}
+    >
+      <.spinner :if={@cancelling?} size="sm" />
+      {if @cancelling?, do: "Cancelling", else: "Cancel flow"}
+    </.button>
     """
   end
 end

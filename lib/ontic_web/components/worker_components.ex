@@ -50,6 +50,10 @@ defmodule OnticWeb.WorkerComponents do
   attr :show_domain, :boolean, default: true
   attr :now, :any, default: nil
 
+  attr :cancelling, :any,
+    default: [],
+    doc: "`{instance, run_id}` of flows whose machine did not answer to Cancel yet"
+
   def flows_section(assigns) do
     expanded = assigns.expanded || MapSet.new()
     active_count = Enum.count(assigns.flows, & &1.active?)
@@ -87,6 +91,7 @@ defmodule OnticWeb.WorkerComponents do
           :for={flow <- @flows}
           id={"workers-flow-" <> flow.id}
           flow={flow}
+          cancelling?={{flow.instance, flow.run_id} in @cancelling}
           expanded={MapSet.member?(@expanded, flow.run_id) or MapSet.member?(@expanded, flow.id)}
           show_domain={@show_domain}
           on_toggle="toggle_flow"

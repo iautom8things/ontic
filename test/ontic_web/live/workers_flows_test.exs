@@ -272,4 +272,43 @@ defmodule OnticWeb.Live.WorkersFlowsTest do
     assert html =~ ~s(data-flow-mini-svg)
     refute html =~ "Cancel flow"
   end
+
+  @tag spec: "ontic.web.shell.req.linked_edits"
+  test "Cancel of a linked machine's flow shows at once that it waits, and says why it failed",
+       %{conn: conn} do
+    FleetStub.use_stub!()
+    test = self()
+    flow = %{"id" => "tide", "title" => "Check the tide", "status" => "running"}
+    snapshot = %{"flows" => [flow], "capabilities" => %{"owner_edits" => true}}
+
+    FleetStub.online!("willow", snapshot, fn conn ->
+      send(test, {:asked, self(), conn.request_path})
+
+      receive do
+        :answer -> Req.Test.json(conn, %{"flow" => %{"id" => "tide", "status" => "cancelled"}})
+        :time_out -> Req.Test.transport_error(conn, :timeout)
+      end
+    end)
+
+    {:ok, view, _} = live(conn, ~p"/workers")
+    render_async(view)
+    cancel = "#workers-flow-remote-willow-tide-cancel"
+
+    view |> element(cancel, "Cancel flow") |> render_click()
+    assert_receive {:asked, peer, "/peer/v1/operator/flows/cancel"}
+    assert has_element?(view, cancel <> "[disabled]", "Cancelling")
+
+    # The page goes on, and a second tap asks nobody again.
+    render_click(view, "cancel_flow", %{"id" => "tide", "instance" => "willow"})
+    refute_receive {:asked, _, _}, 50
+    send(peer, :time_out)
+    render_async(view)
+    assert has_element?(view, "#toast-error-text", "willow did not answer within 5 seconds.")
+
+    view |> element(cancel <> ":not([disabled])", "Cancel flow") |> render_click()
+    assert_receive {:asked, peer, _}
+    send(peer, :answer)
+    render_async(view)
+    assert has_element?(view, "#toast-info-text", "Flow cancelled on willow.")
+  end
 end
