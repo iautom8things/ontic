@@ -1170,6 +1170,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       loaded: false,
       # Whether the page came from that machine since this thread opened here.
       fresh: false,
+      # When, by that machine's clock, the newest page or turn's end came, for the visit.
+      shown_at: nil,
       # Whether it ever did. The page then finds the reader's place again, once.
       landed: false,
       earlier: false,
@@ -1259,7 +1261,6 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     # The first paint draws no messages: the page would jump to their end.
     if connected?(socket) do
-      LinkedRows.opened(agent)
       Kept.subscribe({instance, slug})
       socket |> draw_kept(Store.page(instance, slug)) |> connect() |> put_kept()
     else
@@ -2016,6 +2017,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> look(told)
     |> land_item()
     |> read_tab()
+    |> showed(page)
   end
 
   defp on_event({"entries", %{"entries" => entries} = data}, socket) do
@@ -2042,6 +2044,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> follow_turn()
     |> read_tab_later()
     |> count_made(socket)
+    |> then(&if(data["status"] in ~w(idle ended), do: showed(&1, data), else: &1))
   end
 
   defp on_event({"unsaid", %{"message_id" => mid}}, socket), do: unsay(socket, mid)
@@ -2357,6 +2360,20 @@ defmodule OnticWeb.ThreadLive.Remote do
   # Since when a turn runs that a status names: the one this page follows, or one that
   # begins now. Only the page says when a turn began that ran before it was opened, and an
   # older release does not say it, so its clock stays away.
+  # The page or a turn's end is on the page. The owner saw it if the window is in view, else
+  # once it is (ontic.web.threads.req.seen_while_visible). An older Ontic sends no time and
+  # counts the open stream as their visit.
+  defp showed(socket, %{"at" => "" <> _ = at}), do: socket |> put(shown_at: at) |> seen()
+  defp showed(socket, _data), do: socket
+
+  defp seen(%{assigns: %{hidden: false, remote: %{shown_at: "" <> _ = at} = remote}} = socket) do
+    %{instance: instance, slug: slug} = remote
+    {:ok, _task} = Task.start(fn -> LinkedRows.run(instance, slug, "read", %{"at" => at}) end)
+    put(socket, shown_at: nil)
+  end
+
+  defp seen(socket), do: socket
+
   defp begun(%{assigns: %{remote: %{status: status, turn_at: at}}})
        when status in [:running, :waiting],
        do: at
@@ -3545,10 +3562,22 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("open_import_cli", _params, socket),
     do: {:noreply, push_navigate(socket, to: "/sessions?import=1")}
 
-  # The browser sends these with no tap, some for the thread of this machine that the page
-  # showed before: its pull request cards that left, and whether the window is in sight.
-  def handle_event(event, _params, socket) when event in ~w(pr_entries_removed visibility),
-    do: {:noreply, socket}
+  # Whether the window is in sight. The row in the lists reads at once, before the page came.
+  def handle_event("visibility", %{"hidden" => hidden}, socket) when is_boolean(hidden) do
+    %{assigns: %{hidden: was, remote: %{instance: instance, slug: slug}}} = socket
+
+    if hidden == false and was != false do
+      Fleet.agents()
+      |> Enum.find(&(&1.instance == instance and &1.slug == slug))
+      |> LinkedRows.opened()
+    end
+
+    {:noreply, socket |> assign(hidden: hidden) |> seen()}
+  end
+
+  # The browser sends this with no tap, some for the thread of this machine that the page
+  # showed before: its pull request cards that left.
+  def handle_event("pr_entries_removed", _params, socket), do: {:noreply, socket}
 
   # A tap this page has no answer for says so (ontic.web.threads.req.thread_acts).
   def handle_event(event, _params, socket) do

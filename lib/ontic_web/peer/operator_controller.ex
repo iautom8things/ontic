@@ -635,9 +635,12 @@ defmodule OnticWeb.Peer.OperatorController do
         |> put_resp_content_type("text/event-stream")
         |> send_chunked(200)
 
-      visited(thread)
+      # A page that says itself when the owner saw the thread gets the time to say it with. An
+      # older one, and one that may not mark it read, does not: there an open stream counts.
+      visits = if params["visits"] == "page" and not opened?(conn), do: :page, else: :stream
+      if visits == :stream, do: visited(thread)
 
-      case event(conn, "page", page) do
+      case event(conn, "page", put_at(page, visits)) do
         {:ok, conn} ->
           beat = Process.send_after(self(), :thread_heartbeat, ReadController.heartbeat_ms())
           Process.send_after(self(), :thread_usage, @usage_ms)
@@ -651,6 +654,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
           stream = %{
             thread: thread,
+            visits: visits,
             id: id,
             since: since,
             seen: MapSet.new([page["session_id"]]),
@@ -730,7 +734,7 @@ defmodule OnticWeb.Peer.OperatorController do
           end
 
         s = %{s | state: state, status: status}
-        if status in [:idle, :ended], do: visited(s.thread)
+        if status in [:idle, :ended] and s.visits == :stream, do: visited(s.thread)
 
         with {:ok, conn, s} <- maybe_entries(conn, s, changed),
              {:ok, conn} <- event(conn, "status", status_json(s, nil)) do
@@ -1015,12 +1019,17 @@ defmodule OnticWeb.Peer.OperatorController do
   defp key_focus(conn), do: ReadController.key_focus(conn.assigns[:peer_domains])
 
   defp status_json(s, mode),
-    do: %{
-      "status" => s.status && to_string(s.status),
-      "session_id" => s.id,
-      "mode" => mode && to_string(mode),
-      "live" => RemoteThread.live(s.state)
-    }
+    do:
+      %{
+        "status" => s.status && to_string(s.status),
+        "session_id" => s.id,
+        "mode" => mode && to_string(mode),
+        "live" => RemoteThread.live(s.state)
+      }
+      |> put_at(s.visits)
+
+  defp put_at(json, :page), do: Map.put(json, "at", DateTime.to_iso8601(DateTime.utc_now()))
+  defp put_at(json, :stream), do: json
 
   # Every event of a thread's stream goes out here.
   defp event(conn, event, data) do

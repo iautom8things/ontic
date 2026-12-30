@@ -58,11 +58,11 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   end
 
   # The stream's chunks reach the test as {:fleet_stream, 1, chunk}.
-  defp open_stream(slug, hung_up? \\ fn -> false end) do
+  defp open_stream(slug, hung_up? \\ fn -> false end, query \\ "limit=50") do
     test = self()
 
     Task.async(fn ->
-      build_conn(:get, "/peer/v1/operator/threads/#{slug}/stream?limit=50")
+      build_conn(:get, "/peer/v1/operator/threads/#{slug}/stream?#{query}")
       |> put_req_header("x-ontic-peer", "homebox")
       |> put_req_header("authorization", "Bearer operator-key")
       |> FleetStreamAdapter.wrap(test, 1, hung_up?)
@@ -1482,6 +1482,26 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
       FleetStreamAdapter.stop(stream)
       assert c.lead
     end
+  end
+
+  # A window in the background follows the thread too, and an agent's turn ends there.
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "a stream whose page says the visits itself marks nothing read, and gives it the time" do
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    visit = fn -> Repo.get!(Ontic.Sessions.Session, id).last_visit_at end
+    stream = open_stream(env_slug(), fn -> false end, "limit=50&visits=page")
+    assert %{"at" => _} = await_sse("page", env_slug())
+
+    path = "/peer/v1/operator/threads/#{env_slug()}"
+    body = %{"text" => "!reply Yes", "message_id" => "one", "starter" => "Nightly bot"}
+    assert call("operator-key", :post, path <> "/send", body).status == 200
+    assert %{"at" => at} = await_sse("status", "idle")
+    assert visit.() == nil
+
+    assert call("operator-key", :post, path <> "/act/read", %{"at" => at}).status == 200
+    assert DateTime.to_iso8601(visit.()) == at
+    FleetStreamAdapter.stop(stream)
   end
 
   # Pin, unpin and Mark unread from another machine's sidebar.

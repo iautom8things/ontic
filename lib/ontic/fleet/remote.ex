@@ -3573,9 +3573,10 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   Opens the live stream of a peer's thread, `GET
-  /peer/v1/operator/threads/:slug/stream?limit=50`, on the peer's stream
+  /peer/v1/operator/threads/:slug/stream?limit=50&visits=page`, on the peer's stream
   channel (45 s between chunks). Its first event is the newest page of at
-  most 50 entries, so a reconnect catches up on a bounded page. A process linked to `owner` reads it and sends
+  most 50 entries, so a reconnect catches up on a bounded page. With `visits=page` the page here
+  says when the owner saw the thread, since only it knows whether its window is in view. A process linked to `owner` reads it and sends
   `{:remote_thread, ref, {:data, chunk}}` for each chunk, then
   `{:remote_thread, ref, {:closed, why}}` when it ends; it always exits
   normally, so its end never takes the owner down. Answers `{:ok, ref,
@@ -3587,7 +3588,7 @@ defmodule Ontic.Fleet.Remote do
     with {:ok, req} <- Peer.stream(instance) do
       ref = make_ref()
       req = Req.Request.put_private(req, :ontic_thread, {owner, ref})
-      url = thread_url(slug) <> "/stream?limit=50"
+      url = thread_url(slug) <> "/stream?limit=50&visits=page"
       callers = [owner | Process.get(:"$callers", [])]
 
       pid =

@@ -141,7 +141,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
   defp open!(conn, path \\ "/instances/annex/chat/triage-pm") do
     {:ok, view, _html} = live(conn, path)
-    assert_receive {:stream, stub, owner, ref, "limit=50"}
+    assert_receive {:stream, stub, owner, ref, "limit=50&visits=page"}
     {view, %{stub: stub, owner: owner, ref: ref}}
   end
 
@@ -213,6 +213,29 @@ defmodule OnticWeb.RemoteThreadLiveTest do
           end
       end
     end)
+  end
+
+  @tag spec: "ontic.web.threads.req.seen_while_visible"
+  test "a turn that ends while the window is hidden is read once it is in view", %{conn: conn} do
+    annex!(Map.put(page(), "at", "2026-12-30T09:00:00Z"))
+    {view, stream} = open!(conn)
+    read = "/peer/v1/operator/threads/triage-pm/act/read"
+    hidden = &render_hook(view, "visibility", %{"hidden" => &1})
+
+    hidden.(false)
+    assert_receive {:posted, ^read, %{"at" => "2026-12-30T09:00:00Z"}}, 2_000
+
+    hidden.(true)
+    emit(stream, "status", %{"status" => "running", "at" => "2026-12-30T09:01:00Z"})
+    emit(stream, "status", %{"status" => "idle", "at" => "2026-12-30T09:02:00Z"})
+    render(view)
+    refute_receive {:posted, ^read, _}, 50
+
+    hidden.(false)
+    assert_receive {:posted, ^read, %{"at" => "2026-12-30T09:02:00Z"}}, 2_000
+    hidden.(true)
+    hidden.(false)
+    refute_receive {:posted, ^read, %{"at" => "2026-12-30T09:02:00Z"}}, 50
   end
 
   @tag spec: "ontic.web.threads.req.quiet_answers"
@@ -1365,7 +1388,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute has_element?(view, "#thread-instance")
 
     render_patch(view, "/instances/annex/chat/triage-pm")
-    assert_receive {:stream, _stub, owner, _ref, "limit=50"}
+    assert_receive {:stream, _stub, owner, _ref, "limit=50&visits=page"}
     assert owner == view.pid
 
     assert has_element?(view, "#thread-header #thread-instance[data-instance=annex]")
@@ -2215,7 +2238,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#toast-info", "You have not sent a message in this thread.")
 
     send(stream.stub, :close_stream)
-    assert_receive {:stream, _stub, owner, _ref, "limit=50"}, 2_000
+    assert_receive {:stream, _stub, owner, _ref, "limit=50&visits=page"}, 2_000
     assert owner == view.pid
     assert has_element?(view, "#entry-msg-a-0")
 
