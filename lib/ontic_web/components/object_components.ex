@@ -5367,6 +5367,7 @@ defmodule OnticWeb.ObjectComponents do
     {"allow_once", "Allow once", :irreversible},
     {"thumbs_up", "Thumbs up", :irreversible},
     {"approve", "Approve", :irreversible},
+    {"restart", "Restart its sessions", :tertiary},
     {"restore", "Restore", :recovery},
     {"settle", "Got it", :secondary},
     {"mark_handled", "Mark handled", :secondary}
@@ -5397,8 +5398,8 @@ defmodule OnticWeb.ObjectComponents do
   /instances. What it asks about stands on the card: the sources Approve
   approves, a conflict's two sides with the choices this machine's own card
   has, what an agent changed. Beside it sit Mark handled, Got it (Keep the
-  change on a change, Skip on a handover row) or Restore when that machine
-  takes them. An object with no decision says where to take it, so none
+  change on a change, Skip on a handover row), Restore or Restart its sessions
+  when that machine takes them, and Confirm on a digest's routine facts. An object with no decision says where to take it, so none
   reads as a dead card.
   """
   attr :row, Row, required: true
@@ -5841,8 +5842,22 @@ defmodule OnticWeb.ObjectComponents do
         <p :if={@row.data[:note]} id={@id <> "-reason"} class="text-meta text-graphite">
           {@row.data.note}
         </p>
+        <p :if={@meta[:routine]} class="text-meta text-graphite">
+          Thumbs up clears this digest but confirms none of its facts.
+        </p>
         <.remote_note id={@id <> "-note"} note={@note} />
       </:body>
+      <:field :if={@meta[:routine]}>
+        <.routine_confirm
+          id={@id <> "-routine"}
+          row={@row.id}
+          n={@meta.routine.n}
+          held={@meta.routine.held}
+          down={@off?}
+          events_to={@events_to}
+          remote?
+        />
+      </:field>
       <:chat :if={@chat}><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
       <:actions
         :if={@opens && @opens.external?}
@@ -6523,6 +6538,8 @@ defmodule OnticWeb.ObjectComponents do
   attr :held, :map, required: true
   attr :review_path, :string, default: nil
   attr :down, :boolean, default: false
+  attr :remote?, :boolean, default: false, doc: "a digest of a linked machine"
+  attr :events_to, :any, default: nil
 
   defp routine_confirm(assigns) do
     assigns = assign(assigns, noun: if(assigns.n == 1, do: "fact", else: "facts"))
@@ -6546,7 +6563,9 @@ defmodule OnticWeb.ObjectComponents do
           id={@id <> "-confirm"}
           type="button"
           intent={:reversible}
-          phx-click="att_routine"
+          phx-click={if @remote?, do: "att_remote", else: "att_routine"}
+          phx-target={@events_to}
+          phx-value-decision={@remote? && "confirm"}
           phx-value-row={@row}
           disabled={@down}
           class={grow()}

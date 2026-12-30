@@ -25,7 +25,9 @@ defmodule OnticWeb.Peer.OperatorController do
   `Ontic.Attention.ack/2`), `settle` (a note, a conflict or an agent's
   change, through `Ontic.Attention.settle/2`) and `restore` (an agent's
   change, through `Ontic.Attention.agent_change/3`)
-  (ontic.attention.remote_home_actions). Skip, Thumbs up and Keep the change name their
+  (ontic.attention.remote_home_actions). A change takes `restart` while a chat of its agent
+  runs an older version, and a digest `confirm` while it has routine facts; both leave the
+  row waiting. Skip, Thumbs up, Confirm and Keep the change name their
   `change` in the answer, and `undo` with it takes it back (ontic.attention.remote_undo).
 
   A repeated `idempotency_key` answers what the first request answered,
@@ -1607,12 +1609,13 @@ defmodule OnticWeb.Peer.OperatorController do
       else: outcome({:error, :decided})
   end
 
-  # The owner takes back a Skip, a Thumbs up or a kept change that they sent from `peer`.
+  # The owner takes back a Skip, a Thumbs up, a Confirm or a kept change that they sent from
+  # `peer`.
   defp decide(peer, _kind, "item-" <> id, %{"decision" => "undo", "change" => change_id}, _) do
     by = "peer:" <> peer
 
     with {:ok, id} <- Ecto.UUID.cast(id),
-         %Pending.Item{status: :settled, settled_change_id: ^change_id} <- Pending.get(id),
+         true <- done_by?(Pending.get(id), change_id),
          %{actor_kind: :owner, actor_id: ^by} <- Repo.get(Ledger.Change, change_id),
          :ok <- Attention.undo(change_id, actor: {:owner, by}) do
       outcome({:ok, :undone})
@@ -1649,9 +1652,15 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
+  # Confirm leaves its digest open, so only the actor of the change says whose it is.
+  defp done_by?(%Pending.Item{status: :settled, settled_change_id: id}, id), do: true
+  defp done_by?(%Pending.Item{kind: :digest, status: :open}, _id), do: true
+  defp done_by?(_item, _id), do: false
+
   # The change that Undo takes back, for the decisions that show Undo on this machine's own Home.
-  defp with_undo({200, body}, _kind, "thumbs_up", {:ok, %{change_id: id}}),
-    do: {200, Map.put(body, :change, id)}
+  defp with_undo({200, body}, _kind, decision, {:ok, %{change_id: id}})
+       when decision in ~w(thumbs_up confirm),
+       do: {200, Map.put(body, :change, id)}
 
   defp with_undo({200, body}, kind, "settle", {:ok, %{settled_change_id: id}})
        when kind in [:handover, :proposal, :agent_changed],
@@ -1913,12 +1922,20 @@ defmodule OnticWeb.Peer.OperatorController do
       "project_slug" => project && project.slug,
       "path" => if(is_binary(item.refs["path"]), do: item.refs["path"]),
       "restore" => kind == :agent_changed and not is_binary(item.refs["fact_id"]),
+      "restart" => kind == :agent_changed and outdated?(item.refs["agent_id"]),
       "skip" => kind == :handover,
       "sources" => sources_json(item),
       "conflict" => conflict_json(item),
       "changes" => changes_json(item),
       "chat_slug" => if(kind in [:agent_changed, :note], do: item_chat(item))
     })
+  end
+
+  # A digest with no routine facts has nothing to confirm.
+  def detail(%Row{kind: :digest, data: %{item: item}}) do
+    with %{facts: [_ | _] = facts, held: held} <- Attention.routine_facts(item),
+         do: %{"routine" => %{"n" => length(facts), "held" => Map.new(held, &named/1)}},
+         else: (_none -> nil)
   end
 
   def detail(%Row{kind: :proposal, data: %{item: %{refs: %{"scribe_proposal" => _}} = item}}),
@@ -1958,6 +1975,13 @@ defmodule OnticWeb.Peer.OperatorController do
         detail
     end
   end
+
+  defp named({why, count}), do: {to_string(why), count}
+
+  defp outdated?(agent_id) when is_binary(agent_id),
+    do: agent_id in Runtime.outdated_agents([agent_id])
+
+  defp outdated?(_none), do: false
 
   defp sources_json(%{kind: :handover_step, id: id, refs: %{"step" => "sources"}}) do
     with %{^id => list} <- Sources.lists_for_items([id]),
@@ -2148,6 +2172,9 @@ defmodule OnticWeb.Peer.OperatorController do
        when kind in [:report, :digest],
        do: Attention.thumbs_up(item.id, actor: actor)
 
+  defp run(%Row{kind: :digest, data: %{item: item}}, "confirm", actor, _peer, _params),
+    do: Attention.confirm_routine(item.id, actor: actor)
+
   defp run(
          %Row{kind: :proposal, data: %{item: %{refs: %{"scribe_proposal" => _}}}} = row,
          decision,
@@ -2304,6 +2331,13 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp run(%Row{kind: :agent_changed, data: %{item: item}}, "restore", actor, _peer, _params),
     do: Attention.agent_change(item.id, :restore, actor: actor)
+
+  defp run(%Row{kind: :agent_changed, data: %{item: item}}, "restart", _actor, _peer, _params) do
+    case Runtime.restart_outdated(item.refs["agent_id"]) do
+      0 -> {:error, {:refused, "No sessions need a restart."}}
+      n -> {:ok, n}
+    end
+  end
 
   defp mcpd_actor(peer), do: "ontic-peer-" <> peer
 
