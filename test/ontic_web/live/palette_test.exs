@@ -485,7 +485,7 @@ defmodule OnticWeb.PaletteTest do
     refute html =~ "0f3a9c21"
   end
 
-  @tag spec: "ontic.web.shell.req.palette_pull_requests"
+  @tag spec: ["ontic.web.shell.req.palette_pull_requests", "ontic.web.shell.req.palette_preview"]
   test "a pull request is found by its number, title or branch, here and on a linked machine",
        %{conn: conn} do
     on_exit(fn -> OnticWeb.DomainFocus.set(:all) end)
@@ -508,7 +508,14 @@ defmodule OnticWeb.PaletteTest do
       )
     end
 
-    open = watch.(412, details: %{"title" => "Retry the kiln", "head_ref" => "fix/oven-door"})
+    open =
+      watch.(412,
+        checks_state: :failure,
+        review_state: :changes_requested,
+        mergeable: :conflicting,
+        details: %{"title" => "Retry the kiln", "head_ref" => "fix/oven-door"}
+      )
+
     watch.(412, status: :stopped, target_ref: Ecto.UUID.generate())
     merged = watch.(4120, status: :merged, details: %{"title" => "Close step 412"})
     home = watch.(77, domain: :personal, details: %{"title" => "Paint the shed"})
@@ -537,6 +544,20 @@ defmodule OnticWeb.PaletteTest do
 
     assert has_element?(view, ~s(#{group} a[href="/prs?item=#{open.id}"]), "northwind/cedar #412")
     assert has_element?(view, ~s(#{group} a[href="/prs?item=annex--pw-1"]), "annex")
+
+    # Before it is opened it says what its watch knows.
+    preview = fn text -> has_element?(view, "#{group} [data-preview]", text) end
+
+    for text <- ["fix/oven-door", "Checks failed", "Changes requested", "Has conflicts"],
+        do: assert(preview.(text))
+
+    assert has_element?(
+             view,
+             ~s(#{group} [data-preview] a[href="/prs?item=#{open.id}"]),
+             "Open #412"
+           )
+
+    assert preview.("Linked, annex") and preview.("Watched by Somebody on annex")
 
     # /prs lists an ended one for a week, its filter for ended ones as long as it is known.
     ended =

@@ -2011,7 +2011,12 @@ defmodule Ontic.Fleet.Remote do
             mark: mark(hit["mark"]),
             snippet: snippet,
             at: time(hit["at"]),
-            path: hit_path(peer.name, hit) <> "?" <> URI.encode_query(find: text)
+            path: hit_path(peer.name, hit) <> "?" <> URI.encode_query(find: text),
+            text: short(hit["text"], 2_000) || snippet,
+            by: if(hit["by"] == "person", do: :person, else: :agent),
+            asked: short(hit["asked"], 500),
+            turn: if(is_integer(hit["turn"]), do: hit["turn"]),
+            project: short(hit["project"], 200)
           }
         end
 
@@ -2022,6 +2027,10 @@ defmodule Ontic.Fleet.Remote do
       {:error, _reason} = error -> error
     end
   end
+
+  # An older release sends none of these.
+  defp short("" <> text, most), do: String.slice(text, 0, most)
+  defp short(_none, _most), do: nil
 
   defp said(true, _snippet, _text), do: :whole
   defp said(false, _snippet, _text), do: :start

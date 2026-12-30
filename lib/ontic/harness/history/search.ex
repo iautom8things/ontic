@@ -64,6 +64,9 @@ defmodule Ontic.Harness.History.Search do
   @grok_prose_pat [~s("user_message_chunk"), ~s("agent_message_chunk")]
   @agy_prose_pat [~s("USER_INPUT"), ~s("PLANNER_RESPONSE")]
 
+  # What the line of a prompt holds, whichever program wrote it.
+  @prompt_lines [~s("user"), ~s("UserMessage"), ~s("USER_INPUT")]
+
   @codex_injected [
     "# AGENTS.md instructions",
     "<environment_context>",
@@ -145,6 +148,64 @@ defmodule Ontic.Harness.History.Search do
         end
     end
   end
+
+  @passage_before 240
+  @passage_after 640
+  @asked_chars 280
+  @asked_ms 300
+
+  @doc """
+  More of a match than its `snippet`, for a reader who has not opened it: the `text` around the
+  words of `query` in `message`, with its line breaks, and who wrote it as `by`: `:person`,
+  or `:agent`, which a reply always is.
+  """
+  @spec passage(map(), String.t()) :: %{text: String.t(), by: :person | :agent}
+  def passage(%{role: role, text: text} = message, query) do
+    prose = prose(role, text, false) || text
+    {at, length} = Words.find(prose, Words.new(query)) || {0, 0}
+    %{text: around(prose, at, length, @passage_before, @passage_after), by: by(message)}
+  end
+
+  defp by(%{role: :user, text: text}), do: with({writer, _words} <- Said.by(text), do: writer)
+  defp by(_reply), do: :agent
+
+  @doc """
+  The start of what the owner asked before the reply that `match` found in `session`, or nil
+  when an agent asked it, when it is not found within 300 ms, or when `:keep` holds it back.
+  """
+  @spec asked(Session.t(), match(), keyword()) :: String.t() | nil
+  def asked(%Session{} = session, %{message: %{role: :assistant}} = match, opts) do
+    before = [
+      session_id: session.id,
+      prompts: true,
+      keep: &(&1.role == :user and earlier?(&1[:at], match.message[:at])),
+      to: match[:offset],
+      max: 1,
+      positions: false,
+      deliveries: opts[:deliveries],
+      budget_ms: min(@asked_ms, opts[:budget_ms] || @asked_ms)
+    ]
+
+    with %{matches: [%{message: prompt} | _]} <- run(session, "prompt", before),
+         true <- opts[:keep] == nil or opts[:keep].(prompt),
+         {:person, _words} <- Said.by(prompt.text) do
+      words = shown(:user, prose(:user, prompt.text, false))
+      around(words, 0, 0, 0, @asked_chars)
+    else
+      _none -> nil
+    end
+  end
+
+  def asked(_session, _match, _opts), do: nil
+
+  defp earlier?(one, other) when is_binary(one) and is_binary(other) do
+    with {:ok, one, _} <- DateTime.from_iso8601(one),
+         {:ok, other, _} <- DateTime.from_iso8601(other),
+         do: DateTime.compare(one, other) != :gt,
+         else: (_unknown -> true)
+  end
+
+  defp earlier?(_unknown, _other), do: true
 
   defp run_for_session(session, query, opts, fallback_window) do
     case String.trim(query) do
@@ -272,6 +333,7 @@ defmodule Ontic.Harness.History.Search do
       deadline: deadline,
       deliveries: opts[:deliveries],
       keep: opts[:keep],
+      to: opts[:to],
       resolve: nil
     }
 
@@ -300,6 +362,7 @@ defmodule Ontic.Harness.History.Search do
               entry_dom_id: dom_id(msg),
               snippet: snippet,
               message: Map.take(msg, [:message_id, :role, :text, :at]),
+              offset: offset,
               _dedupe:
                 if(harness == :codex,
                   do: {prompt_index, msg.role, String.trim(msg.text)},
@@ -330,7 +393,7 @@ defmodule Ontic.Harness.History.Search do
           more?: false
         }
 
-        final = raw_chunks_backward(file, size, [], raw_match?, decode_prose, state)
+        final = raw_chunks_backward(file, ctx.to || size, [], raw_match?, decode_prose, state)
         {:ok, Enum.reverse(final.hits), final.more?, final.ctx.resolve}
       after
         :file.close(file)
@@ -908,20 +971,31 @@ defmodule Ontic.Harness.History.Search do
   # Where a text holds the needle, as Find in this thread takes it, or with
   # `:words` as search does, each word whole or the start of one.
   defp finder(needle, opts) do
-    if opts[:words] do
-      words = Words.new(needle)
-      &Words.find(&1, words)
-    else
-      regex = Regex.compile!(Regex.escape(needle), "iu")
+    cond do
+      opts[:prompts] ->
+        fn _any -> {0, 0} end
 
-      fn text ->
-        with [at] <- Regex.run(regex, text, return: :index), do: at
-      end
+      opts[:words] ->
+        words = Words.new(needle)
+        &Words.find(&1, words)
+
+      true ->
+        regex = Regex.compile!(Regex.escape(needle), "iu")
+
+        fn text ->
+          with [at] <- Regex.run(regex, text, return: :index), do: at
+        end
     end
   end
 
   # Each part of each word must stand somewhere in the bytes.
   defp raw_matcher(needle, opts) do
+    if opts[:prompts],
+      do: &(:binary.match(&1, @prompt_lines) != :nomatch),
+      else: words_matcher(needle, opts)
+  end
+
+  defp words_matcher(needle, opts) do
     parts = if opts[:words], do: Enum.flat_map(Words.new(needle).words, & &1.runs), else: []
 
     case Enum.uniq(parts) do
@@ -1049,14 +1123,19 @@ defmodule Ontic.Harness.History.Search do
 
   # The words around a match on one line, cut at the edges with an ellipsis.
   defp snippet(text, at, length) do
-    from = max(at - @snippet_before, 0)
-    to = min(at + length + @snippet_after, byte_size(text))
+    text
+    |> around(at, length, @snippet_before, @snippet_after)
+    |> String.replace(~r/\s+/u, " ")
+  end
+
+  defp around(text, at, length, before, rest) do
+    from = max(at - before, 0)
+    to = min(at + length + rest, byte_size(text))
 
     body =
       text
       |> binary_part(from, to - from)
       |> valid()
-      |> String.replace(~r/\s+/u, " ")
       |> String.trim()
       |> hide_secret_paths()
 

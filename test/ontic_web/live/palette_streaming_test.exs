@@ -176,6 +176,69 @@ defmodule OnticWeb.PaletteStreamingTest do
     assert has_element?(view, "#palette-searched", "annex did not answer in time")
   end
 
+  @tag spec: "ontic.web.shell.req.palette_preview"
+  test "a found message shows more of itself, and one of an older build its short text",
+       %{conn: conn} do
+    seed!()
+    Ontic.FleetStub.use_stub!()
+
+    hit = %{
+      "place" => "chat",
+      "id" => "triage-pm",
+      "name" => "Keeper rota",
+      "agent" => "Triage PM",
+      "snippet" => "The wombat keeper is on duty.",
+      "at" => "2026-12-09T09:00:00Z"
+    }
+
+    more = %{
+      "id" => "rota",
+      "text" => "The **wombat** keeper is on duty.\nThe next one comes at noon.",
+      "by" => "agent",
+      "asked" => "Who is on duty?",
+      "turn" => 12,
+      "project" => "Zoo"
+    }
+
+    Ontic.FleetStub.online!("annex", Ontic.FleetStub.snapshot(), fn
+      %{request_path: "/peer/v1/messages"} = conn ->
+        Req.Test.json(conn, %{"left" => 0, "hits" => [Map.merge(hit, more), hit]})
+
+      conn ->
+        Plug.Conn.send_resp(conn, 404, "")
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    view |> element("#palette-form") |> render_change(%{"q" => "wombat"})
+    render_async(view, 5_000)
+
+    preview = "#palette-messages-on-other-machines-0 [data-preview]"
+
+    for text <- ["annex", "Zoo", "Turn 12", "Keeper rota", "Who is on duty?", "Triage PM"],
+        do: assert(has_element?(view, preview, text))
+
+    assert has_element?(view, preview, "The next one comes at noon.")
+    assert has_element?(view, preview <> " mark", "wombat")
+    assert has_element?(view, preview, "Linked, annex")
+
+    assert has_element?(
+             view,
+             preview <> " a[href='/instances/annex/chat/rota?find=wombat']",
+             "Jump to turn 12"
+           )
+
+    older = "#palette-messages-on-other-machines-1 [data-preview]"
+    assert has_element?(view, older, "The wombat keeper is on duty.")
+
+    assert has_element?(
+             view,
+             older <> " a[href='/instances/annex/chat/triage-pm?find=wombat']",
+             "Open"
+           )
+
+    refute has_element?(view, older, "Turn")
+  end
+
   @tag spec: "ontic.web.shell.req.palette_linked_messages"
   test "a linked machine whose search breaks is named, and the page stays", %{conn: conn} do
     seed!()

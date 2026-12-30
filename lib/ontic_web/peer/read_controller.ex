@@ -1945,7 +1945,12 @@ defmodule OnticWeb.Peer.ReadController do
       "mark" => pick_json((hit.worker || hit.agent) && Icon.mark_for(hit.worker || hit.agent)),
       "snippet" => hit.snippet,
       "whole" => hit.whole,
-      "at" => hit.at
+      "at" => hit.at,
+      "text" => hit.text,
+      "by" => hit.by,
+      "asked" => hit.asked,
+      "turn" => hit.turn,
+      "project" => hit.project && hit.project.name
     }
   end
 

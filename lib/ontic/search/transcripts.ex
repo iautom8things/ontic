@@ -17,8 +17,10 @@ defmodule Ontic.Search.Transcripts do
   A search for another machine has to answer in time, so it takes `:deadline_ms` and
   says in `next` where the following one goes on.
 
-  Each hit is `%{session:, agent:, worker:, thread:, snippet:, whole:, at:, place:, path:}`,
-  the shape `OnticWeb.DomainFocus.domain_of/2` reads. `place` is `{:chat, slug}`
+  Each hit is `%{session:, agent:, worker:, thread:, project:, snippet:, whole:, at:, place:,
+  path:, text:, by:, asked:, turn:}`. `text` holds more of the message than `snippet`, written
+  `by` a `:person` or an `:agent`, `asked` is what the owner asked before that reply, and
+  `turn` its number in the session, each nil when it is not known. It is the shape `OnticWeb.DomainFocus.domain_of/2` reads. `place` is `{:chat, slug}`
   or `{:session, id}`, and `path` opens it at the match through `?find=`.
   `OnticWeb.Peer.ReadController` sends the same hits to another of the owner's
   machines.
@@ -32,7 +34,7 @@ defmodule Ontic.Search.Transcripts do
   alias Ontic.Projects.Project
   alias Ontic.Repo
   alias Ontic.Search.Words
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
 
@@ -193,8 +195,12 @@ defmodule Ontic.Search.Transcripts do
         on: t.id == s.thread_id,
         where: s.kind in [:chat, :worker] and not is_nil(s.pointer),
         where: coalesce(s.started_at, s.inserted_at) >= ^since,
+        left_join: p in Project,
+        on:
+          p.id == w.project_id or (is_nil(w.id) and p.id == t.project_id) or
+            (is_nil(w.id) and is_nil(t.id) and p.id == s.project_id),
         order_by: [desc_nulls_last: s.started_at, desc: s.inserted_at, asc: s.harness_session_id],
-        select: %{session: s, agent: a, worker: w, thread: t}
+        select: %{session: s, agent: a, worker: w, thread: t, project: p}
 
     query =
       cond do
@@ -215,16 +221,12 @@ defmodule Ontic.Search.Transcripts do
   defp shared(query, domain) do
     own = OnticWeb.DomainFocus.own_agents()
 
-    from [s, a, w, t] in query,
-      left_join: p in Project,
-      on:
-        p.id == w.project_id or (is_nil(w.id) and p.id == t.project_id) or
-          (is_nil(w.id) and is_nil(t.id) and p.id == s.project_id),
+    from [s, a, w, t, p] in query,
       where: p.domain == ^domain or (is_nil(p.id) and s.domain == ^domain),
       where: not is_nil(p.id) or is_nil(a.slug) or a.slug not in ^own,
       left_join: began in Project,
       on: began.id == s.project_id,
-      select_merge: %{project: p, began: began.domain}
+      select_merge: %{began: began.domain}
   end
 
   defp run(%{session: session, began: began}) do
@@ -327,19 +329,40 @@ defmodule Ontic.Search.Transcripts do
       case Search.run(&source.(session, &1), query, opts) do
         %{failed?: true} -> :failed
         %{matches: [], more?: true} -> :left
-        %{matches: matches} -> {:done, Enum.map(matches, &hit(&1, row, query))}
+        %{matches: matches} -> {:done, Enum.map(matches, &hit(&1, row, query, opts))}
       end
     end
   end
 
-  defp hit(match, row, query) do
-    Map.merge(row, %{
+  defp hit(match, row, query, opts) do
+    at = parse_at(Map.get(match.message, :at))
+
+    row
+    |> Map.merge(Search.passage(match.message, query))
+    |> Map.merge(%{
       snippet: match.snippet,
       whole: Words.match(match.message.text, query) == :whole,
-      at: parse_at(Map.get(match.message, :at)),
+      at: at,
+      asked: if(opts[:session], do: Search.asked(row.session, match, opts)),
+      turn: turn(row.session, at),
       place: place(row),
       path: path(place(row)) <> "?" <> URI.encode_query(find: query)
     })
+  end
+
+  # A session that goes on from another by id shares its transcript.
+  defp turn(_session, nil), do: nil
+
+  defp turn(session, at) do
+    ids = OnticWeb.ThreadLive.Thread.store_chain(session)
+
+    Repo.one(
+      from t in Turn,
+        where: t.session_id in ^ids and t.started_at <= ^at,
+        order_by: [desc: t.started_at],
+        limit: 1,
+        select: t.seq
+    )
   end
 
   @doc """

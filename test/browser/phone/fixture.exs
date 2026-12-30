@@ -1271,6 +1271,33 @@ defmodule Ontic.PhoneProbes do
   defp on(id),
     do: "What #{id} says. " <> String.duplicate("It reads the air once a minute. ", 12)
 
+  # The first with all a preview shows, the second as an older release sends it.
+  defp lanterns do
+    hit = %{
+      "place" => "chat",
+      "id" => "harbor-lights",
+      "name" => "Harbor lights",
+      "agent" => "Harbor PM",
+      "snippet" => "The lantern at the north pier burns again.",
+      "whole" => true,
+      "at" => DateTime.utc_now()
+    }
+
+    text =
+      "The lantern at the north pier burns again.\n\n" <>
+        String.duplicate("The keeper changed the wick and wrote it in the book. ", 14)
+
+    more = %{
+      "text" => text,
+      "by" => "agent",
+      "asked" => "Is the north pier dark tonight?",
+      "turn" => 12,
+      "project" => "Harbor"
+    }
+
+    [Map.merge(hit, more), %{hit | "id" => "old-pier", "name" => "Old pier"}]
+  end
+
   # A question of another thread, which stands above the message field of every one, comes
   # and goes.
   defp seed_wave31 do
@@ -2205,7 +2232,8 @@ defmodule Ontic.PhoneProbes do
         Req.Test.json(conn, Store.get("sparebox").snapshot["updates"])
 
       %{request_path: "/peer/v1/messages"} = conn ->
-        Req.Test.json(conn, %{"hits" => [], "left" => 0})
+        lantern? = URI.decode_query(conn.query_string)["q"] == "lantern"
+        Req.Test.json(conn, %{"hits" => if(lantern?, do: lanterns(), else: []), "left" => 0})
 
       %{request_path: "/peer/v1/artifacts"} = conn ->
         # Only the probe that searches for them sees them.

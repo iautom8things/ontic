@@ -119,6 +119,16 @@ defmodule OnticWeb.Peer.WorkLinkPrivacyTest do
       assert said("roses") == ["The wombat likes roses"]
     end
 
+    test "is not shown as what the owner asked before a reply", c do
+      store = {id, %{"store" => path}} = transcript!(c, [{0, "The wombat likes roses"}])
+      reply = Ontic.ClaudeTranscript.said("m-1", "The wombat books a crane", at(c, 2))
+      File.write!(path, Jason.encode!(reply) <> "\n", [:append])
+      session!(c, 0, store, %{project_id: c.home.id})
+      session!(c, 1, {id, elem(store, 1)})
+
+      assert [%{"text" => "The wombat books a crane", "asked" => nil}] = find("wombat")
+    end
+
     test "is not among the conversations a search counts", c do
       session!(c, 0, transcript!(c, [{0, "The wombat books a crane"}]))
       session!(c, 2, transcript!(c, [{2, "The wombat likes roses"}]), %{project_id: c.home.id})

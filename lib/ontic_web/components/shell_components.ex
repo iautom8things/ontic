@@ -1560,7 +1560,7 @@ defmodule OnticWeb.ShellComponents do
           focus="#palette-query"
           keep="#palette-ctx"
           pad={false}
-          class="h-dvh max-h-dvh rounded-none! max-desk:pb-safe-sheet [&>[data-sheet-grab]]:hidden desk:inset-auto! desk:top-16! desk:left-1/2! desk:h-auto desk:max-h-3/4 desk:w-(--o-layout-dialog)! desk:-translate-x-1/2 desk:rounded-xl! desk:border desk:border-line"
+          class="h-dvh max-h-dvh rounded-none! max-desk:pb-safe-sheet [&>[data-sheet-grab]]:hidden desk:inset-auto! desk:top-16! desk:left-(--o-palette-left)! desk:h-auto desk:max-h-3/4 desk:w-(--o-palette-width,var(--o-layout-dialog))! desk:rounded-xl! desk:border desk:border-line"
         >
           <.live_component
             module={PaletteComponents}
@@ -2108,6 +2108,7 @@ defmodule OnticWeb.ShellComponents do
             rows.forEach((row, index) => row.setAttribute("aria-selected", String(index === next)))
             query.setAttribute("aria-activedescendant", rows[next].id)
             rows[next].scrollIntoView({block: "nearest"})
+            content.palettePreview()
           }
           return true
         },
