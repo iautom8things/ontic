@@ -10,6 +10,10 @@ defmodule Ontic.Cards.Asks do
   (`Ontic.Cards.Reads`), at most three times, and then asks again. `Ontic.Cards.Place` says which
   login may answer.
 
+  On a draft whose text can change, the answer can carry "changes", the new text of a field
+  (ontic.attention.draft_asks). `Ontic.Holds.Draft.revise/5` saves it as a version, and only on
+  the version they asked about. Otherwise the text is kept with the answer, for one tap of theirs.
+
   One question runs per card, and four on this machine. Each ends within two minutes. A failed
   one is not tried again, nor on another program.
   """
@@ -22,9 +26,11 @@ defmodule Ontic.Cards.Asks do
   alias Ontic.Cards.{Ask, Place, Reads}
   alias Ontic.Context.Handoff
   alias Ontic.Fleet.Remote
+  alias Ontic.Holds.Draft
   alias Ontic.House.Runner
   alias Ontic.{Harness, Repo, Secrets}
   alias OnticWeb.Peer.OperatorController
+  alias OnticWeb.ThreadLive.Home
 
   @tasks Ontic.Cards.Tasks
   # The process of each question that runs, by its id, so Stop can end its program.
@@ -69,6 +75,15 @@ defmodule Ontic.Cards.Asks do
   {"list": "lib"} for the names in a folder, {"find": "exact text", "in": "lib"} for the lines that hold a text,
   {"read": "lib/shop.ex", "from": 1} for 200 lines of a file.
   Paths are relative to one of "folders". You see the results in "files". "reads_left" says how often you may still ask.
+  """
+
+  @draft """
+  This card is a draft that has not been sent. "texts" in "card" holds the fields that can change, by name.
+  When they ask for a change, add "changes" to your answer: {"reply": "...", "read": [], "changes": {"body": "the new text"}}
+  with the whole new text of each field that changes, and no other field. Keep the rest of the text, its language
+  and its marks as they are. Ontic shows your text on the card, and they decide whether it is sent.
+  Say in "reply" in one short sentence what is different in your text. Never name
+  a field or this format there. When they only ask something, leave "changes" out.
   """
 
   @doc "The kinds of rows that take a question."
@@ -199,7 +214,9 @@ defmodule Ontic.Cards.Asks do
     result =
       try do
         with {:ok, input} <- input(ask, row, place),
-             do: round(input, Reads.open(place.folders), place, until, @rounds, [])
+             {:ok, answer} <- round(input, Reads.open(place.folders), place, until, @rounds, []),
+             {:ok, changes} <- changes(row, answer.changes),
+             do: {:ok, [reply: answer.reply, reads: answer.reads] ++ change(ask, row, changes)}
       rescue
         error ->
           Logger.error("A question about a card failed: #{inspect(error.__struct__)}")
@@ -209,10 +226,56 @@ defmodule Ontic.Cards.Asks do
       end
 
     case result do
-      {:ok, reply, reads} -> finish(ask, status: :done, reply: reply, reads: reads)
+      {:ok, set} -> finish(ask, [status: :done] ++ set)
       {:error, why} -> finish(ask, status: :failed, error: why)
     end
   end
+
+  # What of the answer can change this draft: text for its fields, screened as the reply is.
+  defp changes(%Row{data: %{hold: hold}} = row, %{} = changes) do
+    texts = if draft?(row), do: Draft.texts(hold), else: %{}
+
+    for {field, text} <- changes,
+        is_map_key(texts, field) and is_binary(text) and text != texts[field],
+        reduce: {:ok, %{}} do
+      {:ok, kept} ->
+        with {:ok, text} <-
+               screened(text, "Ontic could not check the new text for secrets. Ask again."),
+             do: {:ok, Map.put(kept, field, text)}
+
+      error ->
+        error
+    end
+  end
+
+  defp changes(_row, _none), do: {:ok, %{}}
+
+  defp draft?(%Row{kind: :draft, data: %{hold: hold}}), do: Draft.edits?(hold)
+  defp draft?(_row), do: false
+
+  # `row` is the card as it was when they asked, so a later change of theirs is never written over.
+  defp change(_ask, _row, changes) when changes == %{}, do: []
+
+  defp change(ask, %Row{data: %{hold: hold}}, changes) do
+    if Repo.exists?(from a in Ask, where: a.id == ^ask.id and a.status == :thinking) do
+      case Draft.revise(hold.ref, actor(ask.asked_by), hold.revision, changes, by: :card) do
+        {:ok, revised} ->
+          :ok = Attention.broadcast()
+          [changes: changes, revision: revised.revision]
+
+        {:error, :changed} ->
+          [changes: changes]
+
+        {:error, reason} ->
+          [changes: changes, error: Home.message(reason)]
+      end
+    else
+      []
+    end
+  end
+
+  defp actor("peer:" <> peer), do: "ontic-peer-" <> peer
+  defp actor(_owner), do: "ontic-user"
 
   # One that was stopped keeps its state.
   defp finish(ask, set) do
@@ -230,6 +293,7 @@ defmodule Ontic.Cards.Asks do
 
       {:ok,
        %{
+         system: if(draft?(row), do: @system <> @draft, else: @system),
          card: card,
          conversation: conversation(place),
          earlier: earlier,
@@ -247,7 +311,10 @@ defmodule Ontic.Cards.Asks do
     %{kind: row.kind, title: hold.target, detail: detail}
   end
 
-  defp card(row), do: %{kind: row.kind, title: row.title, detail: OperatorController.detail(row)}
+  defp card(row) do
+    card = %{kind: row.kind, title: row.title, detail: OperatorController.detail(row)}
+    if draft?(row), do: Map.put(card, :texts, Draft.texts(row.data.hold)), else: card
+  end
 
   defp conversation(%Place{session: nil}), do: nil
 
@@ -266,6 +333,8 @@ defmodule Ontic.Cards.Asks do
       })
 
     with {:ok, answer} <- run(input, place, until) do
+      changes = answer["changes"]
+
       case answer do
         %{"read" => [_ | _] = wanted} when left > 0 and spaces != [] ->
           results = wanted |> Enum.take(@reads) |> Enum.map(&Reads.run(&1, spaces))
@@ -280,10 +349,11 @@ defmodule Ontic.Cards.Asks do
             said ++ Enum.map(results, & &1.said)
           )
 
-        %{"reply" => reply} when is_binary(reply) and reply != "" ->
+        %{"reply" => reply}
+        when is_binary(reply) and (reply != "" or (is_map(changes) and changes != %{})) ->
           with {:ok, reply} <-
                  screened(reply, "Ontic could not check the answer for secrets. Ask again."),
-               do: {:ok, reply, Enum.uniq(said)}
+               do: {:ok, %{reply: reply, reads: Enum.uniq(said), changes: changes}}
 
         _empty ->
           {:error, "#{Harness.label(place.harness)} gave no answer. Ask again."}
@@ -306,6 +376,7 @@ defmodule Ontic.Cards.Asks do
   end
 
   defp run(input, place, until) do
+    {system, input} = Map.pop!(input, :system)
     left = until - System.monotonic_time(:millisecond)
 
     pick = %{
@@ -318,7 +389,7 @@ defmodule Ontic.Cards.Asks do
 
     result =
       if left > 1_000,
-        do: runner(pick, @system, input |> Jason.encode!() |> String.replace("@", @mark)),
+        do: runner(pick, system, input |> Jason.encode!() |> String.replace("@", @mark)),
         else: {:error, "it gave no answer within #{div(@ms, 1000)} seconds"}
 
     case result do

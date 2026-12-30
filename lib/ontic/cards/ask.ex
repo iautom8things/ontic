@@ -27,7 +27,9 @@ defmodule Ontic.Cards.Ask do
     field :harness, Ecto.Enum, values: [:claude, :codex]
     field :profile, :string
     field :model, :string
-    # The version of a draft that the answer made.
+    # The new text of a draft's fields by name, and the version it made. Without a version it was
+    # not saved, since the draft had changed after the question.
+    field :changes, :map
     field :revision, :integer
     field :asked_by, :string
     timestamps()

@@ -267,6 +267,9 @@ decisions:
 - id: ontic.attention.card_ask_reads
   priority: must
   statement: "The model names what it wants to see, and `Ontic.Cards.Reads` reads it: the names in a folder, the lines that hold a text, or up to 200 lines of a file, five at once, three times and 96 KB in all for a question. It reads only in the folder where the session that raised the card worked and in the repos of the card's project, never in uploads or the vault, nor in a folder that holds the home folder. In a repository that is what git tracks or would, elsewhere what has no leading dot in its path. A path counts by where it really lies. Each result is screened for secrets, and one that cannot be is left out. The card lists what was read."
+- id: ontic.attention.draft_asks
+  priority: must
+  statement: "The owner can change a draft by asking on its card. The answer to a question about a draft whose text can change may carry the new text of its fields. Ontic saves it as a version by the card (ontic.outbox.draft_revised), so it is screened, gets Show changes and Undo, and sends nothing. It is saved only over the version they asked about. When the draft changed after the question, or cannot take the text, the card shows the suggested text with Use this text, which saves it over the version on the screen, and nothing is saved before that tap. A stopped question changes nothing. A draft has one field, in the band with its buttons, reading Ask about this, or say what to change. While there are words in it, Ask and Send to the agent stand under it, beside Deny with these words and Send unchanged and pass this on. No button of the card takes a tap while the words are on their way as a question, and the field lets go of them once they went. With a file attached Ask sends nothing and says that a question takes words alone. The machine that holds the draft does all of it for a linked one, and its capability draft_asks says so."
 - id: ontic.attention.linked_card_asks
   priority: must
   statement: "A linked machine asks through the machine that holds the card: `POST /peer/v1/operator/approvals/:kind/:id/asks` with the question, the digest of the card they saw and an idempotency key, `GET` for the questions, whether the card waits and its detail now, and `POST .../asks/stop`. The holding machine picks the login and reads the files. The capability card_asks says that it can. A link for one domain asks only about cards of that domain, and a project that was opened to it is not enough. The text stays out of the request log."
@@ -951,6 +954,7 @@ decisions:
     - ontic.attention.card_chat
     - ontic.attention.card_ask_domain
     - ontic.attention.card_ask_reads
+    - ontic.attention.draft_asks
     - ontic.attention.linked_card_asks
     - ontic.attention.remote_approvals
     - ontic.attention.remote_home_actions

@@ -513,6 +513,7 @@ defmodule Ontic.Fleet.Remote do
             flags?: match?(%{"capabilities" => %{"flags" => true}}, peer.snapshot),
             own_words?: own_words?(peer),
             asks?: card_asks?(peer),
+            draft_asks?: match?(%{"capabilities" => %{"draft_asks" => true}}, peer.snapshot),
             snoozes?: match?(%{"capabilities" => %{"snooze" => true}}, peer.snapshot),
             meta: meta(kind, item["detail"]),
             high?: kind == :card and action == nil,

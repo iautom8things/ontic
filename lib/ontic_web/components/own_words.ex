@@ -17,7 +17,8 @@ defmodule OnticWeb.Components.OwnWords do
   once, and a tap waits for one that is still on its way.
 
   The element with `data-own-words` around the field and its buttons is the card's last band. A
-  question about the card (`OnticWeb.Components.CardChat`) stands outside of it.
+  question about the card (`OnticWeb.Components.CardChat`) stands outside of it. Only a draft has
+  this one field for both.
   """
   use Phoenix.Component
 
@@ -35,6 +36,10 @@ defmodule OnticWeb.Components.OwnWords do
   attr :note_only?, :boolean,
     default: false,
     doc: "words go with a yes or a no here, and are no answer by themselves"
+
+  attr :placeholder, :string,
+    default: nil,
+    doc: "on a draft, where the same words can be a question (CardChat.ask_buttons/1)"
 
   def own_words(assigns) do
     ~H"""
@@ -59,10 +64,15 @@ defmodule OnticWeb.Components.OwnWords do
           name="words"
           value=""
           placeholder={
-            if @after? or @note_only?, do: "Add a note", else: "Add a note, or your own answer"
+            cond do
+              @placeholder -> @placeholder
+              @after? or @note_only? -> "Add a note"
+              true -> "Add a note, or your own answer"
+            end
           }
           aria-label={
             cond do
+              @placeholder -> @placeholder
               @after? -> "Add a note to your answer"
               @note_only? -> "Add a note, which goes with the button you press"
               true -> "Your own words"

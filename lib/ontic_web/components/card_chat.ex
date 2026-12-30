@@ -7,6 +7,10 @@ defmodule OnticWeb.Components.CardChat do
   `data-own-words`. So what they type here goes with no decision, and has a draft, a paste and a
   Cmd+Enter of its own. It takes no pictures, since the model could not see them.
 
+  A draft has one field, the one with its buttons (`ask_buttons/1`), since what they write there is
+  a question, a change or a note. This component then draws the questions and answers alone, and an
+  answer can change the text (ontic.attention.draft_asks).
+
   It draws the same on Home, in the dialog of a count and beside a thread. A page passes the card
   as `chat`, from `for_row/1` or `for_hold/2`, and handles nothing: the component asks, waits for
   the answer and follows what other pages ask, of a linked machine's card through that machine.
@@ -16,12 +20,15 @@ defmodule OnticWeb.Components.CardChat do
   import OnticWeb.Components.HoldWords, only: [agent_words: 1]
   import OnticWeb.Components.Marks, only: [harness_text: 1]
 
+  alias Ontic.Attention
   alias Ontic.Attention.Row
   alias Ontic.Cards.{Ask, Asks, Place}
   alias Ontic.Fleet.Remote
   alias Ontic.Harness.Models
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{Draft, Hold}
   alias Ontic.Stamp
+  alias OnticWeb.Components.DraftText
+  alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.{Delivery, Thread}
 
   # How often a linked machine is asked for an answer that is on its way.
@@ -36,7 +43,8 @@ defmodule OnticWeb.Components.CardChat do
           remote: Row.t() | nil,
           talks?: boolean(),
           note: String.t() | nil,
-          until: DateTime.t() | nil
+          until: DateTime.t() | nil,
+          draft: %{ref: String.t(), revision: integer(), texts: map(), changes?: boolean()} | nil
         }
 
   @doc "What `card_chat/1` needs to know of a waiting row, or nil for one that takes no question."
@@ -69,9 +77,23 @@ defmodule OnticWeb.Components.CardChat do
       talks?: talks?,
       note: hold && "ontic:draft:answer:#{if remote, do: row.id, else: hold.id}",
       until:
-        if(match?(%Hold{tool: "patch.apply"}, hold), do: DateTime.add(hold.inserted_at, @patch_s))
+        if(match?(%Hold{tool: "patch.apply"}, hold), do: DateTime.add(hold.inserted_at, @patch_s)),
+      draft: draft(hold, remote)
     }
   end
+
+  # The draft as this page draws it, and whether an answer can change its text.
+  defp draft(%Hold{kind: :draft} = hold, remote) do
+    changes? =
+      case remote do
+        nil -> Draft.edits?(hold)
+        %Row{data: data} -> data[:draft_asks?] == true and data[:signoff][:edits?] == true
+      end
+
+    %{ref: hold.ref, revision: hold.revision, texts: Draft.texts(hold), changes?: changes?}
+  end
+
+  defp draft(_hold, _remote), do: nil
 
   attr :id, :string, required: true, doc: "the card's id"
   attr :chat, :map, default: nil, doc: "from for_row/1 or for_hold/2, nil for a card without one"
@@ -86,6 +108,32 @@ defmodule OnticWeb.Components.CardChat do
       chat={@chat}
       class={@class}
     />
+    """
+  end
+
+  attr :id, :string, required: true, doc: "the card's id"
+  attr :chat, :map, required: true
+
+  @doc """
+  Ask and Send to the agent, under the one field of a draft. They show while there are words, and
+  `card_chat/1`, which stands beside this band in the card, takes their taps.
+  """
+  def ask_buttons(assigns) do
+    ~H"""
+    <div data-with-words class="flex flex-wrap items-center justify-end gap-2">
+      <.button
+        :if={@chat.talks?}
+        id={@id <> "-tell"}
+        type="button"
+        size="sm"
+        intent={:tertiary}
+        data-send
+        class="max-w-full"
+      >
+        <span class="truncate">Send to {agent(@chat.name)}</span>
+      </.button>
+      <.button id={@id <> "-ask"} type="button" size="sm" intent={:secondary} data-ask>Ask</.button>
+    </div>
     """
   end
 
@@ -106,20 +154,48 @@ defmodule OnticWeb.Components.CardChat do
   end
 
   @impl Phoenix.LiveComponent
-  def update(%{changed: true}, socket), do: {:ok, read(socket)}
+  def update(%{changed: true}, socket) do
+    %{assigns: %{chat: chat, asks: asks}} = socket = read(socket)
+
+    if chat.draft && !thinking?(asks),
+      do: {:ok, cancel_async(socket, :follow)},
+      else: {:ok, socket}
+  end
 
   def update(assigns, socket) do
+    had = socket.assigns[:chat]
     socket = assign(socket, assigns)
 
     # What was asked here before shows on the closed card. A linked machine is asked on opening.
-    if socket.assigns.loaded? or socket.assigns.chat.remote,
-      do: {:ok, socket},
-      else: {:ok, assign(socket, loaded?: true, asks: Asks.list(socket.assigns.chat.card))}
+    # A draft has no field to open here, so what was asked about it is open from the start.
+    case socket.assigns do
+      # An answer that another page asked for made this version.
+      %{loaded?: true, chat: %{remote: nil, draft: %{revision: now}}}
+      when now != had.draft.revision ->
+        {:ok, read(socket)}
+
+      %{loaded?: true} ->
+        {:ok, socket}
+
+      %{chat: %{remote: nil, draft: nil}} ->
+        {:ok, socket |> assign(loaded?: true) |> read()}
+
+      %{chat: %{remote: nil}} ->
+        {:ok, socket |> assign(loaded?: true) |> read() |> open()}
+
+      %{chat: %{draft: %{}}} ->
+        {:ok, open(socket)}
+
+      _linked ->
+        {:ok, socket}
+    end
   end
+
+  defp open(socket), do: socket |> assign(open?: true) |> follow()
 
   @impl Phoenix.LiveComponent
   def handle_event("open", _params, socket),
-    do: {:noreply, socket |> assign(open?: true, off: off(socket.assigns.chat)) |> follow()}
+    do: {:noreply, socket |> assign(off: off(socket.assigns.chat)) |> open()}
 
   def handle_event("shut", _params, socket),
     do:
@@ -133,12 +209,27 @@ defmodule OnticWeb.Components.CardChat do
 
   def handle_event("stop", _params, socket), do: {:noreply, act(socket, :stop)}
 
+  # The text an answer suggests, saved as an edit by hand is: over the version they see.
+  def handle_event("use", %{"n" => n, "revision" => seen}, socket) do
+    case Enum.find(socket.assigns.asks, &(to_string(&1.n) == n)) do
+      %Ask{changes: %{} = changes} ->
+        {:noreply, act(socket, {:use, changes, String.to_integer(seen)})}
+
+      _gone ->
+        {:noreply, socket}
+    end
+  end
+
   @impl Phoenix.LiveComponent
   def handle_async(:follow, {:ok, {:ok, asks}}, socket),
     do: {:noreply, socket |> assign(asks: asks, problem: nil) |> follow()}
 
-  def handle_async(:follow, {:ok, {:error, words}}, socket),
-    do: {:noreply, assign(socket, problem: words)}
+  # A draft is asked for its questions unbidden, so it says only what they wait for.
+  def handle_async(:follow, {:ok, {:error, words}}, socket) do
+    if socket.assigns.chat.draft && !thinking?(socket.assigns.asks),
+      do: {:noreply, socket},
+      else: {:noreply, assign(socket, problem: words)}
+  end
 
   def handle_async(:follow, {:exit, _reason}, socket), do: {:noreply, socket}
 
@@ -149,7 +240,8 @@ defmodule OnticWeb.Components.CardChat do
   end
 
   def handle_async({:act, act}, {:exit, _reason}, socket) do
-    words = words(:timeout, socket.assigns.chat.remote)
+    remote = socket.assigns.chat.remote
+    words = if remote, do: words(:timeout, remote), else: "That did not finish. Try again."
     {:noreply, socket |> assign(busy: nil) |> done(act, {:error, words})}
   end
 
@@ -157,8 +249,17 @@ defmodule OnticWeb.Components.CardChat do
   # says so meanwhile, and a second tap does nothing.
   defp act(%{assigns: %{busy: busy}} = socket, _act) when busy != nil, do: socket
 
+  # mcpd has to give back the draft's card first, which can take seconds here too.
+  defp act(%{assigns: %{chat: chat}} = socket, {:use, _changes, _seen} = act) do
+    actor = Shell.actor()
+
+    socket
+    |> assign(busy: :use, problem: nil, sent: nil)
+    |> start_async({:act, act}, fn -> {take(chat, act, actor), asks(chat)} end)
+  end
+
   defp act(%{assigns: %{chat: %{remote: nil} = chat}} = socket, act),
-    do: socket |> done(act, run(chat, act)) |> read()
+    do: socket |> done(act, run(chat, act)) |> read() |> follow()
 
   defp act(%{assigns: %{chat: %{remote: row} = chat}} = socket, act) do
     busy = if is_tuple(act), do: elem(act, 0), else: act
@@ -178,12 +279,26 @@ defmodule OnticWeb.Components.CardChat do
   defp done(socket, _act, {:error, words}), do: assign(socket, problem: words, sent: nil)
   defp done(socket, _act, {:pick, domains}), do: assign(socket, pick: domains, problem: nil)
   defp done(socket, :stop, _stopped), do: assign(socket, problem: nil)
+  defp done(socket, {:use, _changes, _seen}, :ok), do: assign(socket, problem: nil)
 
   defp done(socket, {:ask, question, _domain}, :ok),
-    do: socket |> assign(pick: nil, problem: nil, sent: nil) |> went(question)
+    do: socket |> assign(open?: true, pick: nil, problem: nil, sent: nil) |> went(question)
 
   defp done(socket, {:send, text}, :ok),
     do: socket |> assign(problem: nil, sent: sent(socket.assigns.chat)) |> went(text)
+
+  defp take(%{remote: remote, draft: draft}, {:use, changes, seen}, actor) do
+    there = remote && {remote.data.instance, remote.data.remote_id}
+
+    case DraftText.change(there, draft.ref, actor, seen, changes) do
+      {:ok, _hold} -> if remote, do: :ok, else: Attention.broadcast()
+      {:error, :changed} -> {:error, DraftText.changed()}
+      {:error, reason} -> {:error, DraftText.why(reason, there)}
+    end
+  end
+
+  defp asks(%{remote: nil, card: card}), do: Asks.list(card)
+  defp asks(%{remote: row}), do: remote_asks(row)
 
   # The browser lets go of the words once it reads here that they went, and not before.
   defp went(%{assigns: %{went: {n, _before}}} = socket, words),
@@ -241,11 +356,17 @@ defmodule OnticWeb.Components.CardChat do
   # never holds a connection to the database.
   defp follow(%{assigns: %{open?: false}} = socket), do: socket
 
-  defp follow(%{assigns: %{chat: %{remote: nil, card: card}, myself: myself}} = socket) do
+  # A draft's questions are open on every page that draws it, so those listen only while an
+  # answer is on its way.
+  defp follow(%{assigns: %{chat: %{remote: nil} = chat, asks: asks, myself: myself}} = socket) do
     view = self()
+    card = chat.card
 
-    if connected?(socket),
-      do: start_async(socket, :follow, fn -> listen(view, myself, card) end),
+    if connected?(socket) and (chat.draft == nil or thinking?(asks)),
+      do:
+        socket
+        |> cancel_async(:follow)
+        |> start_async(:follow, fn -> listen(view, myself, card) end),
       else: socket
   end
 
@@ -292,12 +413,23 @@ defmodule OnticWeb.Components.CardChat do
       status: Enum.find([:thinking, :done, :failed, :stopped], &(to_string(&1) == ask["status"])),
       error: text(ask["error"]),
       harness: Enum.find([:claude, :codex], &(to_string(&1) == ask["harness"])),
-      model: text(ask["model"])
+      model: text(ask["model"]),
+      changes: texts(ask["changes"]),
+      revision: if(is_integer(ask["revision"]), do: ask["revision"])
     }
   end
 
   defp text(text) when is_binary(text), do: text
   defp text(_none), do: nil
+
+  defp texts(%{} = changes) do
+    case Map.filter(changes, fn {_field, text} -> is_binary(text) end) do
+      texts when texts == %{} -> nil
+      texts -> texts
+    end
+  end
+
+  defp texts(_none), do: nil
 
   defp thinking?(asks), do: Enum.any?(asks, &(&1.status == :thinking))
 
@@ -343,14 +475,18 @@ defmodule OnticWeb.Components.CardChat do
       assign(assigns,
         thinking?: thinking?(assigns.asks),
         answers: Enum.count(assigns.asks, &(&1.status == :done)),
-        last: List.last(assigns.asks)
+        last: List.last(assigns.asks),
+        one?: assigns.chat.draft != nil,
+        shown?: assigns.open? and (assigns.chat.draft == nil or said?(assigns))
       )
 
     ~H"""
     <section
       id={@id}
       data-card-chat
-      data-open={to_string(@open?)}
+      data-open={to_string(@shown?)}
+      data-busy={@busy}
+      data-thinking={@thinking?}
       aria-label="Questions about this card"
       class={[
         "o-card-chat min-w-0 border-line-strong data-[open=true]:border-y data-[open=true]:bg-canvas",
@@ -358,7 +494,7 @@ defmodule OnticWeb.Components.CardChat do
       ]}
     >
       <.button
-        :if={!@open?}
+        :if={!@open? and (!@one? or @asks != [])}
         id={@id <> "-open"}
         type="button"
         intent={:tertiary}
@@ -369,17 +505,18 @@ defmodule OnticWeb.Components.CardChat do
         class="mx-2 my-1"
       >
         <.icon name="hero-chat-bubble-left-ellipsis-mini" class="size-4" />
-        <span>Ask about this</span>
+        <span>{if @one?, do: "Questions", else: "Ask about this"}</span>
         <span :if={state(@asks, @answers)} id={@id <> "-state"} class="font-normal text-graphite">
           {state(@asks, @answers)}
         </span>
       </.button>
       <div
-        :if={@open?}
+        :if={@open? or @one?}
         id={@id <> "-talk"}
         phx-hook=".CardChat"
         phx-target={@myself}
         data-draft={"ontic:draft:ask:" <> @chat.card}
+        data-one={@one?}
         data-busy={@busy}
         data-went-n={elem(@went, 0)}
         data-went={elem(@went, 1)}
@@ -387,10 +524,12 @@ defmodule OnticWeb.Components.CardChat do
         data-failed={@last && @last.status in [:failed, :stopped] && @last.id}
         data-state={@last && "#{@last.n} #{@last.status}"}
         data-again={@last && @last.status in [:failed, :stopped] && @last.question}
-        class="grid min-w-0 grid-cols-1 gap-3 px-4 py-3"
+        class={["min-w-0 grid-cols-1 gap-3 px-4 py-3", if(@shown?, do: "grid", else: "hidden")]}
       >
         <div class="flex items-center justify-between gap-2">
-          <h3 class="text-body-sm font-semibold text-ink">Ask about this</h3>
+          <h3 class="text-body-sm font-semibold text-ink">
+            {if @one?, do: "Questions", else: "Ask about this"}
+          </h3>
           <.icon_button
             id={@id <> "-shut"}
             icon="hero-chevron-up-mini"
@@ -412,12 +551,19 @@ defmodule OnticWeb.Components.CardChat do
               class="max-w-(--o-layout-bubble) justify-self-end rounded-bubble rounded-br-tail bg-bubble px-3 py-2 text-body-sm whitespace-pre-wrap text-on-bubble wrap-anywhere"
               phx-no-format
             >{ask.question}</p>
-            <.answer id={"#{@id}-ask-#{ask.n}"} ask={ask} note={@chat.note} target={@myself} />
+            <.answer
+              id={"#{@id}-ask-#{ask.n}"}
+              ask={ask}
+              note={if !@one?, do: @chat.note}
+              draft={@chat.draft}
+              busy={@busy}
+              target={@myself}
+            />
           </li>
         </ol>
         <p :if={@off} id={@id <> "-off"} class="text-meta text-ink-2">{@off}</p>
         <div :if={!@off} data-write class="grid min-w-0 scroll-my-3 gap-2 max-desk:scroll-mb-20!">
-          <div id={@id <> "-write"} phx-update="ignore" class="grid min-w-0 gap-2">
+          <div :if={!@one?} id={@id <> "-write"} phx-update="ignore" class="grid min-w-0 gap-2">
             <.input
               bare
               type="textarea"
@@ -451,7 +597,10 @@ defmodule OnticWeb.Components.CardChat do
             {@problem}
           </p>
           <p :if={@sent} id={@id <> "-sent"} role="status" class="text-meta text-ink-2">{@sent}</p>
-          <div class="flex flex-wrap items-center justify-end gap-2">
+          <p :if={@one? and @busy in [:ask, :send]} role="status" class="text-meta text-graphite">
+            {if @busy == :ask, do: "Asking…", else: "Sending…"}
+          </p>
+          <div :if={!@one? or @thinking?} class="flex flex-wrap items-center justify-end gap-2">
             <p
               :if={clock(@chat)}
               id={@id <> "-clock"}
@@ -460,7 +609,7 @@ defmodule OnticWeb.Components.CardChat do
               {clock(@chat)}
             </p>
             <.button
-              :if={@chat.talks?}
+              :if={@chat.talks? and !@one?}
               id={@id <> "-send"}
               type="button"
               size="sm"
@@ -475,7 +624,7 @@ defmodule OnticWeb.Components.CardChat do
               </span>
             </.button>
             <.button
-              :if={!@thinking?}
+              :if={!@thinking? and !@one?}
               id={@id <> "-ask"}
               type="button"
               size="sm"
@@ -508,9 +657,16 @@ defmodule OnticWeb.Components.CardChat do
             mounted() {
               this.off = new AbortController()
               this.failed = this.el.dataset.failed
-              const on = (type, run) => this.el.addEventListener(type, run, {signal: this.off.signal})
+              // A draft's one field and its buttons stand in the band beside this component.
+              this.one = "one" in this.el.dataset
+              // A page that draws the card again moves this component into another box, so it listens
+              // on the document and looks for the box each time.
+              const on = (type, run, capture = false) =>
+                (this.one ? document : this.el).addEventListener(type, e => {
+                  if (this.box().contains(e.target)) run(e)
+                }, {capture, signal: this.off.signal})
               const field = this.field()
-              if (field) field.value = readDraft(this.el.dataset.draft)?.text || ""
+              if (field && !this.one) field.value = readDraft(this.el.dataset.draft)?.text || ""
               this.letGo()
               on("input", e => {
                 if (e.target !== this.field()) return
@@ -522,7 +678,7 @@ defmodule OnticWeb.Components.CardChat do
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault()
                   e.stopPropagation()
-                  if (this.el.querySelector("[data-ask='']")) this.push("ask")
+                  if (this.box().querySelector("[data-ask='']") && !this.thinking()) this.push("ask")
                 }
               })
               this.inReach()
@@ -533,6 +689,12 @@ defmodule OnticWeb.Components.CardChat do
                 const note = e.target.closest("[data-note-from]")
                 if (note) this.note(document.getElementById(note.dataset.noteFrom))
               })
+              // While their words are on the way as a question, no button takes them as a note too.
+              if (this.one) return on("click", e => {
+                if (!(this.busy || this.el.dataset.busy) || !e.target.closest("[data-card-foot] button")) return
+                e.preventDefault()
+                e.stopImmediatePropagation()
+              }, true)
               // The model sees no picture, and none of it may land on the card around.
               const files = e => {
                 const moved = e.clipboardData || e.dataTransfer
@@ -549,8 +711,7 @@ defmodule OnticWeb.Components.CardChat do
               if (state !== this.state) this.inReach()
               this.letGo()
               if (failed && failed !== this.failed && this.field() && !this.field().value) {
-                this.field().value = again
-                this.keep()
+                this.fill(again)
               }
               this.failed = failed
             },
@@ -563,26 +724,36 @@ defmodule OnticWeb.Components.CardChat do
               this.wentN = wentN
               if (first && failed && again === went) return
               if (this.field()?.value !== went) return
-              this.field().value = ""
-              this.keep()
+              this.fill("")
             },
             // A new line pushes the field out of a card that scrolls. The newest words come first.
             inReach() {
               this.state = this.el.dataset.state
               this.el.querySelector("[data-write]")?.scrollIntoView({block: "nearest"})
             },
-            field() { return this.el.querySelector("textarea[name=question]") },
+            box() { return this.one ? this.el.parentElement.parentElement : this.el },
+            field() { return this.box().querySelector(this.one ? "[data-card-foot] .o-own-words textarea" : "textarea[name=question]") },
+            thinking() { return "thinking" in this.el.parentElement.dataset },
+            // The field of a draft keeps its words itself.
+            fill(words) {
+              this.field().value = words
+              if (this.one) this.field().dispatchEvent(new Event("input", {bubbles: true}))
+              else this.keep()
+            },
             problem(words) {
-              const line = this.el.querySelector("[data-problem]")
+              const line = this.box().querySelector(this.one ? "[data-card-foot] [data-problem]" : "[data-problem]")
               if (line) line.textContent = words || ""
             },
             keep() {
+              if (this.one) return
               const text = this.field().value
               if (text.trim()) typeDraft(this.el.dataset.draft, {text})
               else dropDraft(this.el.dataset.draft)
             },
             push(event, more = {}) {
               const question = this.field().value
+              if (this.one && event === "ask" && this.box().querySelector("[data-card-foot] [data-files-list] li"))
+                return this.problem("A question takes words alone. Remove the file to ask.")
               if (!question.trim()) return this.field().focus()
               if (this.busy || this.el.dataset.busy) return
               this.busy = true
@@ -606,6 +777,8 @@ defmodule OnticWeb.Components.CardChat do
   attr :id, :string, required: true
   attr :ask, Ask, required: true
   attr :note, :string, required: true
+  attr :draft, :map, required: true
+  attr :busy, :atom, required: true
   attr :target, :any, required: true
 
   defp answer(%{ask: %{status: :thinking}} = assigns) do
@@ -623,9 +796,17 @@ defmodule OnticWeb.Components.CardChat do
 
   defp answer(%{ask: %{status: :done}} = assigns) do
     ~H"""
-    <.agent_words id={@id <> "-reply"} text={@ask.reply || ""} />
+    <.agent_words :if={@ask.reply not in [nil, ""]} id={@id <> "-reply"} text={@ask.reply} />
+    <.suggested
+      :if={@draft && @ask.changes && !@ask.revision}
+      id={@id}
+      ask={@ask}
+      draft={@draft}
+      busy={@busy}
+      target={@target}
+    />
     <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-graphite">
-      <span>{by(@ask)}</span>
+      <span>{by(@ask)}{@ask.revision && " · made version #{@ask.revision + 1}"}</span>
       <.disclosure_button
         :if={@ask.reads != []}
         id={@id <> "-reads-toggle"}
@@ -672,6 +853,43 @@ defmodule OnticWeb.Components.CardChat do
     </div>
     """
   end
+
+  # A new text that was not saved, since the draft had changed after the question.
+  defp suggested(assigns) do
+    ~H"""
+    <div id={@id <> "-suggested"} class="grid min-w-0 gap-2">
+      <p class="text-meta text-ink">
+        {@ask.error || "The draft changed after you asked, so this text is not in it."}
+      </p>
+      <div :for={{field, text} <- @ask.changes} class="grid min-w-0 gap-1">
+        <p :if={map_size(@draft.texts) > 1} class="text-caption font-semibold text-graphite">
+          {DraftText.label(field)}
+        </p>
+        <p
+          class="rounded-md bg-well px-3 py-2.5 text-body-sm whitespace-pre-wrap text-ink wrap-anywhere"
+          phx-no-format
+        >{text}</p>
+      </div>
+      <.button
+        :if={@draft.changes? and Map.take(@draft.texts, Map.keys(@ask.changes)) != @ask.changes}
+        id={@id <> "-use"}
+        type="button"
+        size="sm"
+        class="justify-self-start"
+        phx-click="use"
+        phx-target={@target}
+        phx-value-n={@ask.n}
+        phx-value-revision={@draft.revision}
+        disabled={@busy != nil}
+      >
+        {if @busy == :use, do: "Saving…", else: "Use this text"}
+      </.button>
+    </div>
+    """
+  end
+
+  defp said?(%{asks: asks, pick: pick, problem: problem, sent: sent, busy: busy}),
+    do: asks != [] or Enum.any?([pick, problem, sent, busy])
 
   defp by(%Ask{harness: nil}), do: "Answered"
   defp by(%Ask{harness: harness, model: nil}), do: harness_text(harness)

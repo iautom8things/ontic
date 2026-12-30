@@ -80,6 +80,8 @@ defmodule Ontic.PhoneProbes do
       "seed-turns" => &seed_wave26/0,
       "seed-words" => &seed_wave33/0,
       "seed-charts" => &seed_wave34/0,
+      "seed-draft" => &seed_wave36/0,
+      "drop-drafts" => &drop_wave36/0,
       "seed-flows" => &seed_wave22/0,
       "tick-flows" => &tick_wave22/0,
       "drop-flows" => fn -> Ontic.Repo.delete_all(Ontic.Flows.Run) end
@@ -569,9 +571,18 @@ defmodule Ontic.PhoneProbes do
     question = Jason.decode!(input)["question"]
     if question =~ "slowly", do: Process.sleep(3_000)
 
-    if question =~ "Break",
-      do: {:error, "it stopped with exit status 1: Error: Unknown feature flag: goals"},
-      else:
+    cond do
+      question =~ "Break" ->
+        {:error, "it stopped with exit status 1: Error: Unknown feature flag: goals"}
+
+      question =~ "Friday" ->
+        text =
+          "Hi Zuri, the poller fix ships Friday.\n\nUntil then a restart clears the queue. Please tell the night shift."
+
+        answer = %{reply: "It says Friday now, and is shorter.", changes: %{body: text}}
+        {:ok, %{usage: %{}, text: Jason.encode!(answer)}}
+
+      true ->
         {:ok,
          %{
            usage: %{},
@@ -581,6 +592,48 @@ defmodule Ontic.PhoneProbes do
                  "A batch of 50 halves the runs.\n\n- **Today:** 25 rows, 40 runs a night\n- **Then:** 50 rows, 20 runs a night\n\nThe conversation does not say how much memory a run takes."
              })
          }}
+    end
+  end
+
+  # A Slack draft of a mount that Ontic serves itself, so its text can change without mcpd.
+  defp seed_wave36 do
+    agent = Agents.get("triage-pm")
+    session = ToolsHelpers.session!(agent, %{status: :waiting})
+    n = System.unique_integer([:positive]) + 900_000
+
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "A draft", fn _change ->
+        {:ok,
+         Ontic.Repo.insert!(%Ontic.Holds.Hold{
+           n: n,
+           ref: Ontic.Holds.Hold.ref(n),
+           kind: :draft,
+           backend: "local",
+           status: Ontic.Holds.Hold.initial_status("local"),
+           tool: "slack_post_message",
+           target: "#harbor-support",
+           payload: %{
+             "kind" => "slack_message",
+             "to" => "C0HARBOR",
+             "body" =>
+               "Hi Zuri, the poller fix ships Thursday.\n\nUntil then a restart clears the queue. Please tell the night shift, they saw it twice this week."
+           },
+           agent_id: agent.id,
+           session_id: session.id,
+           project_id: session.project_id
+         })}
+      end)
+
+    Ontic.Attention.broadcast()
+  end
+
+  defp drop_wave36 do
+    import Ecto.Query
+    drafts = from h in Ontic.Holds.Hold, where: h.kind == :draft and h.backend == "local"
+
+    for hold <- Ontic.Repo.all(drafts),
+        %{status: :pending, ref: ref} <- [Ontic.Holds.Hold.current(hold)],
+        do: {:ok, _} = Ontic.Attention.deny_draft(ref, "ontic-user")
   end
 
   # Two decisions and a held call wait on Release desk, for the sidebar's count.
