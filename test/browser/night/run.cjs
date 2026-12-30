@@ -1789,6 +1789,57 @@ const checks = [
     must(!wrong.length, wrong.join("; "))
     return "at most " + Math.max(...moves.map(Math.abs)) + " px"
   }},
+  {name: "no button passes the edge of its card in the workbench", async run({page, open, go, ask, other}) {
+    const long = "Send the crates by the night boat and pay the harbour late fee", wrong = [], seen = new Set()
+    const item = page.locator("#thread-workbench[data-state=open] .o-workbench-item:not([hidden])")
+    // Each button lies in its card, shows all of its label and takes a tap at both ends.
+    const check = async at => {
+      const {place, count, off} = await item.evaluate(async el => {
+        const card = el.getBoundingClientRect(), off = [], buttons = [...el.querySelectorAll("button, a.o-button")].filter(b => b.checkVisibility({visibilityProperty: true}) && b.getClientRects().length)
+        for (const b of buttons) {
+          b.scrollIntoView({block: "nearest", behavior: "instant"})
+          const {left, right, top, height} = b.getBoundingClientRect(), y = top + height / 2, name = b.textContent.trim().replace(/\s+/g, " ") || b.getAttribute("aria-label")
+          if (left < card.left || right > card.right || b.scrollWidth > b.clientWidth + 1) off.push(name + " is cut")
+          else if (b.matches(".o-button") && !b.disabled && ![left + 4, right - 4].every(x => b.contains(document.elementFromPoint(x, y)))) off.push(name + " is covered")
+        }
+        return {place: document.documentElement.dataset.room || "beside", count: buttons.length, off}
+      })
+      seen.add(place)
+      if (count < 2) wrong.push(at + ": only " + count + " buttons")
+      wrong.push(...off.map(one => at + " " + place + ": " + one))
+    }
+    for (const [title, machine] of [["Checkout on narrow screens", ask], ["Restore test of the backup", other]]) {
+      const topic = "Crates " + (machine === other ? "far" : "near")
+      await page.setViewportSize({width: 1966, height: 1100})
+      await machine({say: title, text: "The crates are packed."})
+      await machine({ask: title, topic, question: "Which boat takes the crates?", options: [{label: long}, {label: "Wait for the day boat"}, {label: "Keep them"}]})
+      await machine({hold: title, command: "git push origin crates"})
+      await open(title, {bare: true})
+      const chat = new URL(page.url()).pathname
+      for (const colorScheme of ["light", "dark"]) for (const width of [1966, 1440, 1324, 1100, 390]) {
+        await page.emulateMedia({colorScheme})
+        await page.setViewportSize({width, height: width === 390 ? 844 : 1000})
+        await go(chat)
+        const at = [title, width, colorScheme].join(" ")
+        const cards = page.locator("#thread-body [data-marker][data-status=pending]")
+        await cards.first().waitFor({timeout: 20000})
+        await cards.filter({hasText: topic}).locator("button").first().evaluate(el => el.click())
+        await item.getByRole("button", {name: long}).waitFor()
+        await item.locator("textarea").first().fill("By the night boat, but only the small ones.")
+        await wait(500)
+        await check(at + " decision")
+        await page.screenshot({path: path.join(proof, "answer-buttons-" + (machine === other ? "linked-" : "") + width + "-" + colorScheme + ".png")})
+        await cards.filter({hasNotText: topic}).last().locator("button").first().evaluate(el => el.click())
+        await item.getByRole("button", {name: "Deny"}).first().waitFor()
+        await wait(500)
+        await check(at + " held call")
+      }
+    }
+    await page.emulateMedia({colorScheme: null})
+    await page.setViewportSize({width: 1440, height: 900})
+    must(seen.size > 1, "The workbench stood only " + [...seen])
+    must(!wrong.length, [...new Set(wrong)].slice(0, 12).join("; "))
+  }},
   {name: "a panel beside the thread leaves the paragraph they read", async run({page, open}) {
     await open("Read the harbour logs")
     await wait(1200)
