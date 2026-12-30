@@ -138,6 +138,7 @@ defmodule Ontic.Runtime.Records do
         pointer: pointer
       ] ++
         if(v = Map.get(info, :version), do: [binary_version: v], else: []) ++
+        if(is_boolean(info[:plan_tool]), do: [plan_tool: info.plan_tool], else: []) ++
         case Map.get(info, :mcp) do
           %{foreign: foreign} when is_list(foreign) -> [foreign_servers: foreign]
           _ -> []

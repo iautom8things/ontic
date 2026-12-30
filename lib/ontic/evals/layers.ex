@@ -16,6 +16,7 @@ defmodule Ontic.Evals.Layers do
 
   alias Ontic.Agents.Version
   alias Ontic.Evals.ToolSet
+  alias Ontic.Harness.PlanTool
   alias Ontic.Runtime.Launch
   alias Ontic.Tools
 
@@ -90,7 +91,9 @@ defmodule Ontic.Evals.Layers do
     tools = version |> Tools.list(kind) |> Jason.encode!()
     context = for text <- [opts[:context]], text not in [nil, ""], do: layer(:context, text)
 
-    Launch.layers(version, kind, opts[:project]) ++ [layer(:tools, tools) | context]
+    lines = Launch.layers(version, kind, opts[:project], PlanTool.known?(version))
+
+    lines ++ [layer(:tools, tools) | context]
   end
 
   defp narrow(:eval, version), do: ToolSet.narrow(version)

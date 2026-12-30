@@ -263,6 +263,7 @@ defmodule Ontic.Harness.Claude do
       mounts: Enum.uniq(["ontic" | launch.mcpd_mounts || []]),
       foreign: [],
       own?: match?(%{on?: true}, launch.own_servers),
+      plan_tool?: launch.plan_tool?,
       note: launch.own_servers && launch.own_servers.note,
       gate: gate(),
       claude_id: nil,
@@ -444,6 +445,22 @@ defmodule Ontic.Harness.Claude do
 
   ## system/init
 
+  # Whether the plan tool that the launch asked for is there
+  # (ontic.runtime.session.req.plan_nudge), nil when it asked for none.
+  defp plan_tool(%{"tools" => [_ | _] = tools} = msg, %{plan_tool?: true}) do
+    there? = "TodoWrite" in tools
+
+    if not there?,
+      do:
+        Logger.warning(
+          "Claude Code #{msg["claude_code_version"]} has no TodoWrite on #{msg["model"]}, so its plans do not show"
+        )
+
+    there?
+  end
+
+  defp plan_tool(_msg, _state), do: nil
+
   defp init(msg, state) do
     id = msg["session_id"]
 
@@ -497,6 +514,7 @@ defmodule Ontic.Harness.Claude do
            model: msg["model"],
            version: msg["claude_code_version"],
            store: store(state.home, msg["cwd"], id),
+           plan_tool: plan_tool(msg, state),
            mcp: %{servers: servers, foreign: state.foreign}
          }}
 

@@ -2962,6 +2962,14 @@ defmodule OnticWeb.ThreadComponents do
               No live session. Your next message starts one.
             <% end %>
           </dd>
+          <dt :if={@session && @session.plan_tool == false} class="text-graphite">Plan</dt>
+          <dd
+            :if={@session && @session.plan_tool == false}
+            id="session-info-plan"
+            class="min-w-0 text-ink"
+          >
+            Claude Code {@session.binary_version} has no step list on this model, so no plan shows here.
+          </dd>
           <dt :if={@session} class="text-graphite">Usage</dt>
           <dd
             :if={@session}

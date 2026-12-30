@@ -196,6 +196,9 @@ decisions:
 - id: ontic.runtime.session.req.launch_builtin_tools_off
   priority: must
   statement: "A version whose `builtin_tools` is false runs with no tool of the harness's own, only its MCP servers. `Launch.build/3` gives Claude `--tools \"\"` beside `--strict-mcp-config`, so Claude offers no Bash, Read, Write or other built-in tool, and its system/init lists only Ontic's tools. Such a Claude launch also goes without Code Mode (ontic.harness.claude.req.code_mode), whose scripts run Claude's own tools. Codex, Antigravity and Grok have no switch that turns their own tools off, so `Launch.build/3` refuses such a version on them with {:error, {:builtin_tools_on, harness}} and no session starts. A backfill chunk whose extractor is refused this way fails with a reason that names the harness in plain words. A version with built-in tools on gets no `--tools` flag."
+- id: ontic.runtime.session.req.plan_nudge
+  priority: must
+  statement: "Ontic turns on the tool a program keeps a step list with, and asks for a list only where that tool is known to be there, because an agent without it types the list into the chat. A Claude launch in Code Mode sets CLAUDE_CODE_ENABLE_TODO_TOOLS to 1 and CLAUDE_CODE_ENABLE_TASKS to 0 in the env of its --settings. Codex gets tools.update_plan.enabled in the config of thread/start and thread/resume, never as a -c flag: Codex passes over a setting it does not know there, and does not start at all on one after -c. Grok's tool is on by itself. The one sentence that asks for a list (`Ontic.Agents.HouseLines`) goes to chats, workers and helpers on Claude, Codex and Grok, when `Ontic.Harness.PlanTool.known?/1` says so: for Claude unless the newest session of the model listed no TodoWrite in its system/init, for Codex and Grok when their newest session ran a version the tool was tried on. Antigravity plans without it. Side chats and launches with the built-in tools off never read it, and an eval only when it plays a chat. A Claude session that asked for the tool keeps whether it was listed (`sessions.plan_tool`); one without it is logged and Session info says so."
 - id: ontic.runtime.session.req.token_never_exposed
   priority: must
   statement: "A session's bearer appears in its launch only as `ONTIC_MCP_TOKEN` in the env and, where Claude's MCP config file must hold it, in that file. No argv element contains it, `mcp_tokens` stores only its hash, no `sessions` or `turns` value holds it, and no log line written while the session launches, runs or ends contains it or the profile home from the launch env. Claude's MCP config file is written with mode 0600 under the Paths state root's mcp/ directory, never in the session's cwd, so a worker's git worktree never holds it, before the harness starts, references the bearer as `${ONTIC_MCP_TOKEN}`, which Claude expands (S0b), holds the bearer and mcpd's client and session tokens themselves only when that expansion is turned off, says so in `holds_token?`, and is deleted when the session ends."
@@ -1055,6 +1058,7 @@ decisions:
     - ontic.runtime.session.req.own_places
     - ontic.runtime.session.req.launch_cwd_and_fences
     - ontic.runtime.session.req.launch_builtin_tools_off
+    - ontic.runtime.session.req.plan_nudge
     - ontic.runtime.session.req.token_never_exposed
     - ontic.runtime.session.req.end_cleanup
     - ontic.runtime.session.req.beam_kill_leaves_nothing

@@ -2427,7 +2427,8 @@ defmodule Ontic.Runtime do
         resume_id: plan.resume_id,
         effort: session.effort && Atom.to_string(session.effort),
         service_tier: session.service_tier,
-        mcpd: mcpd_launch(version, session.id, cwd, project)
+        mcpd: mcpd_launch(version, session.id, cwd, project),
+        plan_tool_known?: Ontic.Harness.PlanTool.known?(version)
       }
 
       launching =

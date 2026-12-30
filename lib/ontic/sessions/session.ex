@@ -30,6 +30,8 @@ defmodule Ontic.Sessions.Session do
     field :worktree, :string
     field :cwd, :string
     field :binary_version, :string
+    # Whether Claude listed its plan tool at the start, nil where it was not asked for.
+    field :plan_tool, :boolean
     field :harness_session_id, :string
     field :pointer, :map
     field :status, Ecto.Enum, values: [:starting, :running, :waiting, :idle, :ended]
