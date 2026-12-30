@@ -835,6 +835,21 @@ defmodule Ontic.Ontology.SyncTest do
     end
   end
 
+  test "marks that nobody asked for in an hour are forgotten, and read again when asked for" do
+    project = project()
+    say(project)
+    before = marks(project)
+    Sync.digests(project)
+    key = {project.id, nil}
+    now = System.monotonic_time(:millisecond)
+
+    Sync.Digests.sweep(now + :timer.minutes(59))
+    assert [_kept] = :ets.lookup(Sync.Digests, key)
+    Sync.Digests.sweep(now + :timer.minutes(61))
+    assert [] = :ets.lookup(Sync.Digests, key)
+    assert marks(project) == before
+  end
+
   test "a refused fact is not asked for again until it changes or a day has passed" do
     {rows, marks} = elsewhere(&(stock(&1) && {all(&1), marks(&1)}))
     project = project()
