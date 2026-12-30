@@ -579,7 +579,8 @@ defmodule OnticWeb.ThreadLive do
         _another -> thread.runs[:harness]
       end
 
-    Map.put(entry, :answer, %{harness: harness, note: nil})
+    name = if thread.mark == :harness and harness != nil, do: Models.name(harness)
+    Map.put(entry, :answer, %{harness: harness, name: name, note: nil})
   end
 
   defp from_here(entry, _socket), do: entry
@@ -2240,7 +2241,7 @@ defmodule OnticWeb.ThreadLive do
     entries =
       entries
       |> marked(thread, from, page.cursor)
-      |> Entries.answered(answers, now)
+      |> Entries.answered(answers, now, thread && thread.mark)
       |> Entries.place_switches(switches, top?)
       |> Entries.place_reroutes(reroutes, top?)
 
@@ -7576,7 +7577,7 @@ defmodule OnticWeb.ThreadLive do
        entries =
          entries
          |> marked(thread, nil, page.cursor)
-         |> Entries.answered(answers, now)
+         |> Entries.answered(answers, now, thread && thread.mark)
          |> Entries.place_switches(switches, top?)
          |> Entries.place_reroutes(Enum.filter(answers, &(&1.session_id in store)), top?)
 
@@ -7664,7 +7665,7 @@ defmodule OnticWeb.ThreadLive do
            |> precompute_agent_parts(resolved_links)
            |> Entries.place_failed(failed, top?, true)
            |> marked(thread, nil, page.cursor)
-           |> Entries.answered(answers, now)
+           |> Entries.answered(answers, now, thread && thread.mark)
            |> Entries.place_switches(switches, top?)
            |> Entries.place_reroutes(Enum.filter(answers, &(&1.session_id in store)), top?)
 
@@ -7778,7 +7779,7 @@ defmodule OnticWeb.ThreadLive do
          |> prepare_content(thread, nil, hold_entries)
          |> precompute_agent_parts(resolved_links)
          |> Entries.place_failed(failed, next?, not page.has_newer?)
-         |> Entries.answered(answers, now)
+         |> Entries.answered(answers, now, thread && thread.mark)
          |> Entries.place_switches(switches, next?)
          |> Entries.place_reroutes(answers, next?)
 

@@ -282,17 +282,19 @@ defmodule OnticWeb.ThreadLive.Entries do
   @doc """
   Each entry of an agent with what answered its turn: `answer`, the harness of that turn, and
   as `note` its harness and model where the thread runs on another one `now`
-  (`Ontic.Threads.Provenance.current/2`, ontic.web.threads.req.turn_provenance).
+  (`Ontic.Threads.Provenance.current/2`, ontic.web.threads.req.turn_provenance). A plain
+  thread, whose `mark` is `:harness`, speaks as its harness: there `name` is the one that
+  answered, and `note` the model alone.
   """
-  @spec answered([map()], [map()], map()) :: [map()]
-  def answered(entries, answers, now) do
+  @spec answered([map()], [map()], map(), term()) :: [map()]
+  def answered(entries, answers, now, mark) do
     newest_first = Enum.reverse(answers)
 
     Enum.map(entries, fn
       %{type: type, at: %DateTime{} = at} = entry when type in @answers ->
         case Enum.find(newest_first, &(&1.at && not DateTime.after?(&1.at, at))) do
           nil -> entry
-          answer -> Map.put(entry, :answer, told(answer, now))
+          answer -> Map.put(entry, :answer, told(answer, now, mark))
         end
 
       entry ->
@@ -300,9 +302,15 @@ defmodule OnticWeb.ThreadLive.Entries do
     end)
   end
 
-  defp told(answer, now) do
+  defp told(answer, now, :harness) do
+    earlier? = answer.model != nil and Provenance.earlier?(answer, now)
+    note = if earlier?, do: ThreadComponents.model_alone(answer)
+    %{harness: answer.harness, name: Marks.harness_text(answer.harness), note: note}
+  end
+
+  defp told(answer, now, _own) do
     note = if Provenance.earlier?(answer, now), do: ThreadComponents.answer_words(answer)
-    %{harness: answer.harness, note: note}
+    %{harness: answer.harness, name: nil, note: note}
   end
 
   defp divider(%{came: _} = move), do: move(move)

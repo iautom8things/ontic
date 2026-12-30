@@ -481,18 +481,75 @@ defmodule OnticWeb.ThreadRailTest do
       |> LazyHTML.from_fragment()
     end
 
-    before = head.(%{harness: :codex, note: "Codex GPT-6.3 Astra"})
+    before = head.(%{harness: :codex, name: "Codex", note: "GPT-6.3 Astra"})
     marks = before |> LazyHTML.query("svg[data-harness]") |> LazyHTML.attribute("data-harness")
     assert Enum.uniq(marks) == ["codex"]
 
-    assert before |> LazyHTML.query("[data-slot=model]") |> LazyHTML.text() =~
-             "Codex GPT-6.3 Astra"
+    assert before |> LazyHTML.query("[data-slot=model]") |> LazyHTML.text() =~ "GPT-6.3 Astra"
+    assert before |> LazyHTML.query("b") |> LazyHTML.text() == "Codex"
 
     # What runs now needs no word.
-    now = head.(%{harness: :claude, note: nil})
+    now = head.(%{harness: :claude, name: "Claude", note: nil})
     marks = now |> LazyHTML.query("svg[data-harness]") |> LazyHTML.attribute("data-harness")
     assert Enum.uniq(marks) == ["claude"]
     assert now |> LazyHTML.query("[data-slot=model]") |> Enum.empty?()
+  end
+
+  @tag spec: "ontic.web.threads.req.turn_provenance"
+  test "a plain thread's turn is signed by the harness that answered it, here and linked",
+       %{conn: conn} do
+    FakeHarness.put_env(Ontic.Harness, modules: %{codex: Ontic.Harness.Claude})
+    at = "2026-12-09T17:01:00Z"
+    env_pm!()
+
+    plain = Agents.get("plain")
+
+    {:ok, record} = Ontic.Threads.create_standalone(%{agent: "plain", title: "Tides"}, by: :owner)
+    {hsid, pointer} = jsonl!([prompt("Ask", at), said("m1", "Yes.", at)])
+
+    session =
+      row!(plain, %{
+        thread_id: record.id,
+        harness: :codex,
+        model: "gpt-6.3-astra",
+        harness_session_id: hsid,
+        pointer: pointer,
+        started_at: ~U[2026-12-09 17:00:00.000000Z]
+      })
+
+    turn = %Ontic.Sessions.Turn{session_id: session.id, seq: 1, by: :owner}
+    Repo.insert!(%{turn | started_at: ~U[2026-12-09 17:00:30.000000Z]})
+
+    {page, _state, _id} = Remote.page(Thread.load(record.id), limit: 9)
+    agent = Enum.find(page["entries"], &(&1["type"] == "agent"))
+    assert %{"harness" => "codex", "name" => "Codex", "note" => note} = agent["answer"]
+    assert note == "GPT-6.3 Astra"
+
+    {:ok, view, _html} = live(conn, ~p"/chat/#{record.id}")
+    assert eventually(fn -> has_element?(view, "#entries [data-entry=agent]") end, 5_000)
+    assert has_element?(view, "#entries [data-entry=agent] b", "Codex")
+    assert has_element?(view, "#entries [data-entry=agent] [data-slot=model]", "· " <> note)
+    refute has_element?(view, "#entries [data-entry=agent] [data-slot=model]", "Codex")
+  end
+
+  @tag spec: "ontic.web.threads.req.turn_provenance"
+  test "a live reply of a plain thread is signed by the harness that runs", %{conn: conn} do
+    env_pm!()
+    {:ok, record} = Ontic.Threads.create_standalone(%{agent: "plain", title: "Tides"}, by: :owner)
+    {:ok, id} = Runtime.start_session(Agents.get("plain"), thread_id: record.id)
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
+    await_event(id, {:session_started, _})
+    {:ok, view, _html} = live(conn, ~p"/chat/#{record.id}")
+    render_async(view, 5_000)
+    :ok = Runtime.send_message(id, "m-1", "!reply Low tide at noon")
+
+    assert eventually(
+             fn -> has_element?(view, "#entries [data-entry=agent]", "Low tide at noon") end,
+             5_000
+           )
+
+    assert has_element?(view, "#entries [data-entry=agent] b", "Claude")
+    refute has_element?(view, "#entries [data-entry=agent] [data-slot=model]")
   end
 
   # Each method of the hook object, by name, with its body.

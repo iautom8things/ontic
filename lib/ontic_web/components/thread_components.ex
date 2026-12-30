@@ -4693,7 +4693,7 @@ defmodule OnticWeb.ThreadComponents do
 
   attr :answer, :map,
     default: nil,
-    doc: "what answered the turn (`Entries.answered/3`), nil for what runs now"
+    doc: "what answered the turn (`Entries.answered/4`), nil for what runs now"
 
   attr :reply, :string, default: nil
   attr :run, :string, default: nil
@@ -4708,7 +4708,13 @@ defmodule OnticWeb.ThreadComponents do
   # is today: a search or a link lands far below the day's own line.
   @doc false
   def agent_head(assigns) do
-    assigns = assign(assigns, :harness, head_harness(assigns.thread, assigns.answer))
+    %{thread: thread, answer: answer} = assigns
+
+    assigns =
+      assign(assigns,
+        harness: head_harness(thread, answer),
+        name: answer[:name] || (thread && thread.name)
+      )
 
     ~H"""
     <div
@@ -4722,7 +4728,7 @@ defmodule OnticWeb.ThreadComponents do
       <span class="h-5 shrink-0 leading-none hang:hidden">
         <.agent_mark :if={@thread} mark={@thread.mark} size={20} harness={@harness} />
       </span>
-      <b class="min-w-0 truncate text-body-sm font-semibold">{@thread && @thread.name}</b>
+      <b class="min-w-0 truncate text-body-sm font-semibold">{@name}</b>
       <time :if={@at} class="shrink-0 text-caption text-graphite tabular-nums">
         {Stamp.stamp(@at)}
       </time>

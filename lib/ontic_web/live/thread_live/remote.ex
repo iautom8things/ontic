@@ -489,7 +489,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     entries =
       entries
       |> Entries.place_failed(Thread.failed_turns(session), top?, end?)
-      |> Entries.answered(answers, now)
+      |> Entries.answered(answers, now, thread.mark)
       |> Entries.place_switches(dividers, top?)
       |> then(&if(opened?, do: &1, else: Entries.place_reroutes(&1, here, top?)))
 
@@ -969,8 +969,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # What answered the turn (ontic.web.threads.req.turn_provenance), where its head line says it.
-  defp answer_json(%{answer: %{harness: harness, note: note}}),
-    do: %{"harness" => to_string(harness), "note" => note}
+  defp answer_json(%{answer: %{harness: harness, name: name, note: note}}),
+    do: %{"harness" => to_string(harness), "name" => name, "note" => note}
 
   defp answer_json(_entry), do: nil
 
@@ -2752,7 +2752,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp answer(%{"harness" => harness} = json) do
     harness = atom(harness, [:claude, :codex, :antigravity, :grok])
-    if harness, do: %{harness: harness, note: if(is_binary(json["note"]), do: json["note"])}
+    if harness, do: %{harness: harness, name: word(json["name"]), note: word(json["note"])}
   end
 
   defp answer(_older), do: nil
@@ -5539,8 +5539,12 @@ defmodule OnticWeb.ThreadLive.Remote do
         :if={@entry.head?}
         class="mb-(--o-gap-head-after) flex min-w-0 items-center gap-2 text-body-sm"
       >
-        <.agent_mark mark={@thread.mark} size={20} />
-        <b class="min-w-0 truncate font-semibold">{@thread.name}</b>
+        <.agent_mark
+          mark={@thread.mark}
+          size={20}
+          harness={@entry[:answer][:harness] || @thread.runs[:harness]}
+        />
+        <b class="min-w-0 truncate font-semibold">{@entry[:answer][:name] || @thread.name}</b>
         <time :if={@entry.at} class="shrink-0 text-caption text-graphite tabular-nums">
           {Stamp.clock(@entry.at)}
         </time>
