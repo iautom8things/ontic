@@ -135,6 +135,10 @@ defmodule Ontic.Harness.Codex do
   alias Ontic.Runtime.{Launch, Profiles, HookPlan}
 
   @pinned "0.174.0"
+
+  # Codex offers its plan tool only when asked. Here an unknown setting is passed over, while
+  # Codex does not start at all on one after `-c`.
+  @plan_tool %{"tools.update_plan.enabled" => true}
   @summary_max 200
   @output_cap 64 * 1024
   @handshake_wait 30_000
@@ -373,14 +377,14 @@ defmodule Ontic.Harness.Codex do
   """
   @spec thread_params(map()) :: map()
   def thread_params(%{resume_id: id} = state) when is_binary(id) do
-    %{"threadId" => id, "cwd" => state.cwd}
+    %{"threadId" => id, "cwd" => state.cwd, "config" => @plan_tool}
     |> Map.merge(policy(state))
     |> put_present("model", state.model)
     |> put_present("serviceTier", Map.get(state, :service_tier))
   end
 
   def thread_params(state) do
-    %{"cwd" => state.cwd}
+    %{"cwd" => state.cwd, "config" => @plan_tool}
     |> Map.merge(policy(state))
     |> put_present("model", state.model)
     |> put_present("serviceTier", Map.get(state, :service_tier))

@@ -13,7 +13,11 @@ defmodule Ontic.Harness.ClaudeCodeModeTest do
   alias Ontic.Runtime.{Launch, Profiles}
 
   @fixtures Path.expand("../../fixtures/claude", __DIR__)
-  @code_mode %{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" => "1"}
+  @code_mode %{
+    "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" => "1",
+    "CLAUDE_CODE_ENABLE_TODO_TOOLS" => "1",
+    "CLAUDE_CODE_ENABLE_TASKS" => "0"
+  }
   @batch "Batch independent tool calls into one REPL script rather than one call per step."
 
   setup do
@@ -108,6 +112,7 @@ defmodule Ontic.Harness.ClaudeCodeModeTest do
 
   describe "the launch" do
     @tag spec: "ontic.harness.claude.req.code_mode"
+    @tag spec: "ontic.runtime.session.req.plan_nudge"
     test "chats, workers and helpers carry Code Mode in the one --settings, and the batching line" do
       for kind <- [:chat, :worker, :helper] do
         launch = launch(kind)

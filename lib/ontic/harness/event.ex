@@ -53,6 +53,7 @@ defmodule Ontic.Harness.Event do
              optional(:model) => String.t(),
              optional(:version) => String.t(),
              optional(:store) => String.t(),
+             optional(:plan_tool) => boolean() | nil,
              optional(:mcp) => map()
            }}
           | {:turn_started, %{optional(:turn) => pos_integer(), by: :owner | :agent | :system}}

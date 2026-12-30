@@ -47,13 +47,15 @@ defmodule Ontic.Agents.SessionRecordsTest do
     # settlement column for council/flow helpers (ontic.helpers / ontic.workers);
     # `sessions.context_primed_at` is a timestamp whose name contains "text" inside
     # "context"; `turns.tools` holds counts by a tool's name, never what a call was given or
-    # answered; ordinary chat and worker turns never persist conversation text.
+    # answered; `sessions.plan_tool` is a yes or no, whether Claude listed its plan tool;
+    # ordinary chat and worker turns never persist conversation text.
     for table <- ["sessions", "turns"],
         column <- columns(table),
         {table, column} not in [
           {"sessions", "council_answer_text"},
           {"sessions", "context_primed_at"},
-          {"turns", "tools"}
+          {"turns", "tools"},
+          {"sessions", "plan_tool"}
         ] do
       refute column =~ ~r/prompt|reply|thinking|tool|text|body|message|content/,
              "#{table}.#{column} looks like conversation text"

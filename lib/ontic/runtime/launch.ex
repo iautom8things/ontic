@@ -134,6 +134,7 @@ defmodule Ontic.Runtime.Launch do
     :own_servers,
     layers: [],
     native?: false,
+    plan_tool?: false,
     mcpd_mounts: [],
     skills: [],
     autonomy: %{}
@@ -156,6 +157,7 @@ defmodule Ontic.Runtime.Launch do
           profile_home: Path.t() | nil,
           instructions: String.t(),
           layers: [Layers.layer()],
+          plan_tool?: boolean(),
           resume_id: String.t() | nil,
           mcp_config: mcp_config() | nil,
           hook: Hook.t() | nil,
@@ -214,7 +216,7 @@ defmodule Ontic.Runtime.Launch do
       # A trial reads what the chat it stands for reads.
       lines = Ontic.Evals.StandIns.plays(Map.put(session, :kind, kind))
       autonomy = Ontic.Autonomy.effective(project, version)
-      layers = layers(version, lines, project)
+      layers = layers(version, lines, project, Map.get(session, :plan_tool_known?, false))
       room = room(session)
       home = room_home(room, harness)
 
@@ -243,6 +245,7 @@ defmodule Ontic.Runtime.Launch do
          room: room,
          instructions: Enum.map_join(layers, & &1.text),
          layers: layers,
+         plan_tool?: plan_tool?(version),
          resume_id: Map.get(session, :resume_id),
          mcp_config: mcp_config,
          hook: hook,
@@ -259,9 +262,11 @@ defmodule Ontic.Runtime.Launch do
   @doc """
   The instructions a session of `kind` on `version` launches with, as the
   layers they are made of (`Ontic.Evals.Layers`). Joined, they are the text.
+  `plan?` asks the agent to keep a step list, for a program known to have the
+  tool for it (`Ontic.Harness.PlanTool`).
   """
-  @spec layers(map(), atom(), Ontic.Projects.Project.t() | nil) :: [Layers.layer()]
-  def layers(version, kind, project) do
+  @spec layers(map(), atom(), Ontic.Projects.Project.t() | nil, boolean()) :: [Layers.layer()]
+  def layers(version, kind, project, plan? \\ false) do
     grants = Ontic.Tools.held(version, kind)
     mounts = Ontic.Agents.Version.normalize_mounts(Map.get(version, :mcpd_mounts))
 
@@ -270,6 +275,7 @@ defmodule Ontic.Runtime.Launch do
       harness: if(artifacts?(version, kind), do: version.harness),
       exoterm?: Exoterm.mount() in mounts,
       memory?: kind not in [:eval, :side_chat, :extractor],
+      plan?: plan? and plan_tool?(version) and kind not in [:eval, :side_chat, :extractor],
       runs_workers?: Ontic.Tools.grants?(Map.get(version, :tools) || [], "workers.start"),
       autonomy: Ontic.Autonomy.effective(project, version)
     ]
@@ -517,7 +523,13 @@ defmodule Ontic.Runtime.Launch do
       |> put_unless_empty(
         "env",
         if(builtin_tools? and code_mode?(),
-          do: %{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" => "1"},
+          do: %{
+            "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" => "1",
+            # Newer models get no plan tool unasked, and without the second line one that
+            # sends its steps one by one (ontic.runtime.session.req.plan_nudge).
+            "CLAUDE_CODE_ENABLE_TODO_TOOLS" => "1",
+            "CLAUDE_CODE_ENABLE_TASKS" => "0"
+          },
           else: %{}
         )
       )
@@ -535,6 +547,10 @@ defmodule Ontic.Runtime.Launch do
 
   defp put_unless_empty(map, _key, value) when value == %{}, do: map
   defp put_unless_empty(map, key, value), do: Map.put(map, key, value)
+
+  # The launch turns the program's plan tool on, or it is on by itself.
+  defp plan_tool?(%{harness: :claude} = version), do: builtin_tools?(version) and code_mode?()
+  defp plan_tool?(%{harness: harness}), do: harness in [:codex, :grok]
 
   @doc """
   Whether Claude sessions run in Code Mode, where the model batches tool

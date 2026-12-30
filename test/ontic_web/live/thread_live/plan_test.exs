@@ -2,7 +2,7 @@ defmodule OnticWeb.ThreadLive.PlanTest do
   # The running turn's plan, from what each program printed for a made-up task
   # (test/fixtures/plans, cut to the lines and fields that carry a plan) to the
   # list the page keeps and the bar it draws.
-  use ExUnit.Case, async: true
+  use Ontic.DataCase, async: true
 
   @moduletag :web_threads
   @moduletag spec: "ontic.web.threads.req.plan_bar"
@@ -11,8 +11,10 @@ defmodule OnticWeb.ThreadLive.PlanTest do
 
   alias Ontic.Harness.{ACP, Antigravity, Claude, Codex, Grok}
   alias Ontic.Runtime.Launch
+  alias Ontic.Sessions.Session
   alias OnticWeb.Components.ThreadTrustComponents
-  alias OnticWeb.ThreadLive.Entries
+  alias OnticWeb.ThreadComponents
+  alias OnticWeb.ThreadLive.{Entries, Thread}
 
   @fixtures Path.expand("../../../fixtures/plans", __DIR__)
   @at ~U[2026-12-30 09:00:00Z]
@@ -217,5 +219,42 @@ defmodule OnticWeb.ThreadLive.PlanTest do
 
       assert [] |> bar() |> LazyHTML.query("#bar") |> Enum.empty?()
     end
+  end
+
+  @tag spec: "ontic.runtime.session.req.plan_nudge"
+  test "Session info says so when Claude started without its plan tool" do
+    info = fn plan_tool ->
+      runs = %{harness: :claude, model: "opus", profile: "personal", effort: nil}
+
+      render_component(&ThreadComponents.session_info/1,
+        thread: %Thread{
+          record: nil,
+          version:
+            Map.merge(runs, %{
+              agent_id: Ecto.UUID.generate(),
+              skills: [],
+              permission: :ask,
+              config: %{}
+            }),
+          runs: runs
+        },
+        session: %Session{
+          id: Ecto.UUID.generate(),
+          harness: :claude,
+          model: "opus",
+          binary_version: "2.1.400",
+          plan_tool: plan_tool,
+          started_at: @at,
+          status: :idle
+        },
+        presence: :idle,
+        mode: :ask,
+        pairs: [],
+        watches: []
+      )
+    end
+
+    assert info.(false) =~ "Claude Code 2.1.400 has no step list on this model"
+    for there <- [true, nil], do: refute(info.(there) =~ "session-info-plan")
   end
 end

@@ -85,7 +85,11 @@ defmodule Ontic.Helpers.LaunchTest do
       assert ["--effort", "xhigh"] in pairs(argv)
 
       assert Jason.decode!(after_flag(argv, "--settings")) == %{
-               "env" => %{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" => "1"}
+               "env" => %{
+                 "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" => "1",
+                 "CLAUDE_CODE_ENABLE_TODO_TOOLS" => "1",
+                 "CLAUDE_CODE_ENABLE_TASKS" => "0"
+               }
              }
 
       ontic = Jason.decode!(launch.mcp_config.contents)["mcpServers"]["ontic"]

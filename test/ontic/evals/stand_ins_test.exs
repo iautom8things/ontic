@@ -6,7 +6,7 @@ defmodule Ontic.Evals.StandInsTest do
   @moduletag spec: "ontic.evals.stand_ins"
 
   alias Ontic.{Agents, FakeHarness, Repo, Runtime, Tools, ToolsHelpers}
-  alias Ontic.Evals.StandIns
+  alias Ontic.Evals.{Layers, StandIns}
   alias Ontic.Sessions.Session
   alias Ontic.Tools.Context
 
@@ -225,8 +225,9 @@ defmodule Ontic.Evals.StandInsTest do
     sent = Enum.at(argv, Enum.find_index(argv, &(&1 == "--append-system-prompt")) + 1)
     version = pm |> Agents.current_version() |> StandIns.narrow()
     project = Repo.get!(Ontic.Projects.Project, pm.project_id)
-    layers = Runtime.Launch.layers(version, :chat, project)
-    assert sent == Enum.map_join(layers, & &1.text)
+    layers = Layers.side(version, kind: :chat, project: project)
+    assert sent == layers |> Enum.reject(&(&1.name == :tools)) |> Enum.map_join(& &1.text)
+    assert sent =~ "show the owner a short step list first"
     assert Context.for_session(session).version.mcpd_mounts == []
 
     Runtime.end_session(id, :finished)

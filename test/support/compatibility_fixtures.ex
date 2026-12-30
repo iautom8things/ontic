@@ -566,7 +566,14 @@ defmodule Ontic.CompatibilityFixtures do
   end
 
   defp expected_claude_settings(true),
-    do: Jason.encode!(%{"env" => %{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" => "1"}})
+    do:
+      Jason.encode!(%{
+        "env" => %{
+          "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" => "1",
+          "CLAUDE_CODE_ENABLE_TODO_TOOLS" => "1",
+          "CLAUDE_CODE_ENABLE_TASKS" => "0"
+        }
+      })
 
   defp expected_codex_hidden_argv, do: []
 

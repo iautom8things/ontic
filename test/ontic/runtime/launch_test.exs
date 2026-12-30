@@ -323,7 +323,12 @@ defmodule Ontic.Runtime.LaunchTest do
 
     {:ok, before} = Launch.build(version(:claude), session(), project())
     config = before.mcp_config.path
-    code_mode = ["--settings", ~s({"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}})]
+
+    code_mode = [
+      "--settings",
+      ~s({"env":{"CLAUDE_CODE_ENABLE_TASKS":"0","CLAUDE_CODE_ENABLE_TODO_TOOLS":"1","CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}})
+    ]
+
     head = ["--model", "m-1", "--mcp-config", config]
     assert before.argv == head ++ ["--strict-mcp-config"] ++ code_mode
     assert build.(nil) == before
