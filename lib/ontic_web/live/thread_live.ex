@@ -7025,6 +7025,7 @@ defmodule OnticWeb.ThreadLive do
   # thread's profile again in the background (ontic.helpers.models_refresh).
   def handle_event("refresh_models", _params, socket) do
     %{harness: harness, profile: profile} = current_runs(socket.assigns.thread)
+    Ontic.Harness.Probe.retry()
     Ontic.Harness.Models.Catalog.refresh(harness, profile)
 
     {:noreply,

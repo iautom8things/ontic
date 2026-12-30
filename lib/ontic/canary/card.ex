@@ -123,6 +123,7 @@ defmodule Ontic.Canary.Card do
   defp run(harness) do
     case Registry.register(@running, harness, nil) do
       {:ok, _owner} ->
+        Ontic.Harness.Probe.retry()
         Attention.broadcast()
 
         try do

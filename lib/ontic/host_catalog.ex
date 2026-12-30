@@ -173,6 +173,13 @@ defmodule Ontic.HostCatalog do
     if isolated?(server), do: :running, else: GenServer.call(server, :refresh)
   end
 
+  @doc "As `refresh/1` for the owner's tap, which also ends the wait after failed starts."
+  @spec check_now() :: :started | :running | :cooldown
+  def check_now do
+    Ontic.Harness.Probe.retry()
+    refresh()
+  end
+
   @doc "The topic a finished, failed or stalled scan is broadcast on."
   @spec topic() :: String.t()
   def topic, do: Ontic.Env.test_topic(@topic)

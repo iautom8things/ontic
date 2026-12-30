@@ -21,7 +21,7 @@ defmodule Ontic.Harness.Models.Refresh do
 
   require Logger
 
-  alias Ontic.Harness.{Claude, Codex}
+  alias Ontic.Harness.{Claude, Codex, Probe}
   alias Ontic.Runtime.{Launch, Profiles, HookPlan}
 
   @timeout to_timeout(second: 30)
@@ -57,6 +57,7 @@ defmodule Ontic.Harness.Models.Refresh do
           | :not_started
           | :exited
           | :timed_out
+          | :waiting
           | :raised
           | {:refused, integer() | nil}
 
@@ -70,9 +71,11 @@ defmodule Ontic.Harness.Models.Refresh do
          {:ok, home} <- Profiles.fetch(harness, profile) do
       env = Profiles.process_env(harness, home)
 
-      if harness == :codex and Profiles.native_policy?(harness),
-        do: native_run(harness, exe, env),
-        else: run(harness, [exe | argv(harness)], env)
+      background(exe, fn ->
+        if harness == :codex and Profiles.native_policy?(harness),
+          do: native_run(harness, exe, env),
+          else: run(harness, [exe | argv(harness)], env)
+      end)
     else
       {:error, _reason} -> {:error, :unresolved}
     end
@@ -91,6 +94,7 @@ defmodule Ontic.Harness.Models.Refresh do
   def failure_text(:not_started), do: "did not start"
   def failure_text(:exited), do: "exited before it listed its models"
   def failure_text(:timed_out), do: "did not list its models in time"
+  def failure_text(:waiting), do: "did not start the last times, so Ontic waits before it asks"
   def failure_text(:raised), do: "the probe crashed"
   def failure_text({:refused, nil}), do: "refused to list its models"
   def failure_text({:refused, code}), do: "refused to list its models (error #{code})"
@@ -124,7 +128,13 @@ defmodule Ontic.Harness.Models.Refresh do
 
   @doc "What Codex says about its login: the result of its `account/read`. No thread starts."
   @spec account(Path.t(), list()) :: {:ok, map()} | {:error, failure()}
-  def account(exe, env), do: ask(exe, env, "account/read", %{refreshToken: false})
+  def account(exe, env),
+    do: background(exe, fn -> ask(exe, env, "account/read", %{refreshToken: false}) end)
+
+  defp background(exe, probe) do
+    started? = &(&1 not in [{:error, :timed_out}, {:error, :not_started}])
+    with :waiting <- Probe.background(exe, probe, started?), do: {:error, :waiting}
+  end
 
   defp ask(exe, env, method, params, flags \\ []),
     do: run({:ask, method, params}, [exe | argv(:codex)] ++ flags, env, to_timeout(second: 8))
@@ -133,31 +143,14 @@ defmodule Ontic.Harness.Models.Refresh do
     cwd = Path.join(Ontic.Paths.state_dir(), "models-probe")
     _ = File.mkdir_p(cwd)
 
-    options = [
-      :stdin,
-      :stdout,
-      :stderr,
-      :monitor,
-      :kill_group,
-      {:group, 0},
-      {:kill_timeout, 1},
-      {:cd, cwd},
-      {:env, Ontic.Runtime.ChildEnv.scrub_exec_env(env)}
-    ]
+    options = [cd: cwd, env: Ontic.Runtime.ChildEnv.scrub_exec_env(env)]
 
-    case :exec.run(argv, options) do
-      {:ok, pid, os_pid} ->
-        deadline = System.monotonic_time(:millisecond) + timeout
-
-        try do
-          exchange(harness, os_pid, deadline)
-        after
-          stop(pid, os_pid)
-        end
-
-      {:error, _reason} ->
-        {:error, :not_started}
+    ask = fn os_pid ->
+      exchange(harness, os_pid, System.monotonic_time(:millisecond) + timeout)
     end
+
+    with {:error, {:not_started, _reason}} <- Probe.run(argv, options, ask),
+         do: {:error, :not_started}
   end
 
   defp exchange(:native, pid, deadline) do
@@ -334,36 +327,6 @@ defmodule Ontic.Harness.Models.Refresh do
 
       [_partial] ->
         :none
-    end
-  end
-
-  defp stop(pid, os_pid) do
-    _ = :exec.send(os_pid, :eof)
-
-    receive do
-      {:DOWN, ^os_pid, :process, ^pid, _reason} -> :ok
-    after
-      2_000 ->
-        Ontic.Ops.Cmd.stop(os_pid)
-
-        receive do
-          {:DOWN, ^os_pid, :process, ^pid, _reason} -> :ok
-        after
-          5_000 -> :ok
-        end
-    end
-
-    flush(os_pid)
-  catch
-    _kind, _reason -> :ok
-  end
-
-  defp flush(os_pid) do
-    receive do
-      {:stdout, ^os_pid, _} -> flush(os_pid)
-      {:stderr, ^os_pid, _} -> flush(os_pid)
-    after
-      0 -> :ok
     end
   end
 end

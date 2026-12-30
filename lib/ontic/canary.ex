@@ -383,7 +383,8 @@ defmodule Ontic.Canary do
 
   @doc """
   Probes when the executable changes or the last result reaches 24 hours.
-  Returns the result it ran, or `:fresh`.
+  Returns the result it ran, or `:fresh`, also while a program that did not
+  start the last times is left alone (`Ontic.Harness.Probe.background/4`).
   """
   @spec refresh(:claude | :codex, DateTime.t(), keyword()) :: result() | :fresh
   def refresh(harness, now, opts \\ []) do
@@ -405,13 +406,26 @@ defmodule Ontic.Canary do
   end
 
   defp probe_and_store(harness, now, opts, identity) do
-    result =
-      harness
-      |> probe_harness(Keyword.put(opts, :now, now))
-      |> Map.put(:binary_identity, identity)
+    probe = fn -> probe_harness(harness, Keyword.put(opts, :now, now)) end
 
-    store(result)
-    result
+    with %{} = result <- in_background(harness, opts, probe) do
+      result = Map.put(result, :binary_identity, identity)
+      store(result)
+      result
+    end
+  end
+
+  defp in_background(harness, opts, probe) do
+    opts = if harness == :claude, do: claude_opts(opts), else: opts
+    exe = with :error <- Keyword.fetch(opts, :executable), do: Launch.executable(harness)
+
+    with {:ok, exe} <- exe,
+         :waiting <- Ontic.Harness.Probe.background(exe, probe, &(&1.status != :no_answer)) do
+      :fresh
+    else
+      {:error, _no_program} -> probe.()
+      result -> result
+    end
   end
 
   defp binary_identity(harness, opts, previous) do
@@ -422,6 +436,10 @@ defmodule Ontic.Canary do
       :error -> installed_identity(Launch.executable(harness), previous)
     end
   end
+
+  @doc "What tells the program behind `path` from another one put in its place."
+  @spec identity(Path.t()) :: term()
+  def identity(path), do: installed_identity({:ok, path}, nil)
 
   defp claude_opts(opts), do: Keyword.merge(Ontic.Env.get(__MODULE__, []), opts)
 
