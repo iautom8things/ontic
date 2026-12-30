@@ -634,6 +634,13 @@ defmodule OnticWeb.Components.Surfaces do
         layer.el.classList.remove("o-drawer-closing")
         layer.enter()
       }, true)
+      // A press on a sheet's grab bar starts its drag (grab). One listener for the life of the
+      // page hears it for all sheets: Safari styles the whole page again when a sheet that comes
+      // later puts a listener of its own on its bar.
+      const grabs = new WeakMap()
+      document.addEventListener("pointerdown", e => {
+        grabs.get(e.target.closest?.("[data-sheet-grab]"))?.(e)
+      }, true)
       for (const type of ["blur", "focusout", "focus", "focusin"]) {
         window.addEventListener(type, e => {
           if (quiet && e.target instanceof Node && !quiet.contains(e.target)) e.stopImmediatePropagation()
@@ -1530,7 +1537,7 @@ defmodule OnticWeb.Components.Surfaces do
         grab() {
           const grab = this.el.querySelector(":scope > [data-sheet-grab]")
           if (!grab) return
-          grab.addEventListener("pointerdown", event => {
+          grabs.set(grab, event => {
             if (this.sheetDrag) return this.sheetDrag.cancel()
             if (event.target.closest("button")) return
             if (event.pointerType === "touch" && !event.isPrimary) return
