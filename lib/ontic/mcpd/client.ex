@@ -57,6 +57,13 @@ defmodule Ontic.Mcpd.Client do
   @doc "Reconciles session resources against Ontic's active launches."
   @callback reconcile_sessions(map(), keyword()) :: {:ok, map()} | {:error, api_error()}
 
+  @doc "The state of every mount with event reads: `GET /ontic/events/probe`. It never prompts."
+  @callback events_probe(keyword()) :: {:ok, map()} | {:error, api_error()}
+
+  @doc "One page of a listed event read: `POST /ontic/events/read` with `body`."
+  @callback events_read(body :: map(), keyword()) ::
+              {:ok, map()} | {:error, api_error() | {:wait, pos_integer(), String.t()}}
+
   # Read tools, each with the mount that serves it.
   @reads %{
     "slack_unreads" => "slack",
@@ -126,6 +133,15 @@ defmodule Ontic.Mcpd.Client do
   @doc "Reconciles session resources against Ontic's active launches."
   @spec reconcile_sessions(map(), keyword()) :: {:ok, map()} | {:error, api_error()}
   def reconcile_sessions(body, opts \\ []), do: impl().reconcile_sessions(body, opts)
+
+  @doc "The state of every mount with event reads."
+  @spec events_probe(keyword()) :: {:ok, map()} | {:error, api_error()}
+  def events_probe(opts \\ []), do: impl().events_probe(opts)
+
+  @doc "One page of an event read. `:wait` when the service wants a pause of so many seconds."
+  @spec events_read(map(), keyword()) ::
+          {:ok, map()} | {:error, api_error() | {:wait, pos_integer(), String.t()}}
+  def events_read(body, opts \\ []), do: impl().events_read(body, opts)
 
   defp impl do
     if Ontic.Runtime.Profiles.native?(),

@@ -1,0 +1,104 @@
+defmodule Ontic.Events.Mcpd do
+  @moduledoc """
+  What the adapters that read through mcpd share (ontic.events.mcpd). mcpd holds the logins of
+  this machine, and one mount of it is one login here. Neither call prompts anybody.
+  """
+  alias Ontic.Events.Provider
+  alias Ontic.Mcpd.Client
+  alias Ontic.Runtime.Profiles
+
+  @ask_again_seconds 600
+
+  @doc "The mounts of `service`, each as a login. None when mcpd does not answer."
+  @spec accounts(String.t()) :: [Provider.account()]
+  def accounts(service),
+    do: for(%{"provider" => ^service} = mount <- mounts(), do: account(mount))
+
+  defp account(%{"state" => "ready", "tenant_id" => tenant, "mount" => mount})
+       when is_binary(tenant),
+       do: %{workspace: tenant, login: mount}
+
+  defp account(%{"mount" => mount} = status) do
+    code = if status["state"] == "needs_sign_in", do: "needs_sign_in", else: status["error_code"]
+    words = words(status["provider"], code, "mcpd cannot read it right now.")
+    %{workspace: nil, login: mount, error: words}
+  end
+
+  defp mounts do
+    case Client.events_probe() do
+      {:ok, %{"mounts" => mounts}} ->
+        remember(MapSet.new(mounts, & &1["provider"]))
+        mounts
+
+      _no_answer ->
+        []
+    end
+  end
+
+  @doc """
+  One page of `operation` with `account`'s mount. A mount that belongs to another workspace by
+  now is an error, so nobody hears of a place they did not subscribe to.
+  """
+  @spec read(String.t(), Provider.account(), String.t(), map()) ::
+          {:ok, map()} | {:error, String.t()} | {:wait, pos_integer(), String.t()}
+  def read(service, %{workspace: workspace, login: mount}, operation, params) do
+    case Client.events_read(%{"mount" => mount, "operation" => operation, "params" => params}) do
+      {:ok, %{"tenant_id" => ^workspace, "items" => items} = page} when is_list(items) ->
+        {:ok, page}
+
+      {:ok, %{"tenant_id" => other}} ->
+        {:error,
+         "The login #{mount} belongs to #{other} now. End this subscription and start a new one."}
+
+      {:ok, _page} ->
+        {:error, "mcpd gave an answer Ontic does not understand."}
+
+      {:error, {:wait, seconds, _words}} ->
+        {:wait, seconds, "#{String.capitalize(service)} asked for a pause."}
+
+      {:error, {:refused, code, words}} ->
+        {:error, words(service, code, words)}
+
+      {:error, {_kind, words}} ->
+        {:error, words}
+    end
+  end
+
+  # mcpd's other sentences are its own and hold nothing of the service.
+  defp words(service, code, _words) when code in ["needs_sign_in", "auth_failed"],
+    do: "#{String.capitalize(service)} needs a sign-in on this machine."
+
+  defp words(_service, _code, words), do: words
+
+  @doc """
+  Whether mcpd has shown a mount of `service`. While it has not, asking looks again in the
+  background, at most every ten minutes, and answers false until then.
+  """
+  @spec here?(String.t()) :: boolean()
+  def here?(service) do
+    {services, asked} = :persistent_term.get(key(), {MapSet.new(), nil})
+
+    cond do
+      service in services ->
+        true
+
+      Profiles.native?() or (asked != nil and now() - asked < @ask_again_seconds) ->
+        false
+
+      true ->
+        :persistent_term.put(key(), {services, now()})
+        {:ok, _pid} = Task.start(fn -> mounts() end)
+        false
+    end
+  end
+
+  defp remember(services) do
+    case :persistent_term.get(key(), {MapSet.new(), nil}) do
+      {^services, _asked} -> :ok
+      _other -> :persistent_term.put(key(), {services, now()})
+    end
+  end
+
+  defp now, do: System.monotonic_time(:second)
+  defp key, do: {__MODULE__, Ontic.Env.async_owner()}
+end

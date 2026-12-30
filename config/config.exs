@@ -101,6 +101,9 @@ config :ontic, OnticWeb.Endpoint,
 # at the `config/runtime.exs`.
 config :ontic, Ontic.Mailer, adapter: Swoosh.Adapters.Local
 
+# The services an agent can subscribe to, each with its adapter (ontic.events).
+config :ontic, Ontic.Events, providers: %{"sentry" => Ontic.Events.Sentry}
+
 # Configure esbuild (the version is required)
 config :esbuild,
   version: "0.25.4",

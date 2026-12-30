@@ -18,6 +18,8 @@ surface:
   - lib/ontic/events/delivery.ex
   - lib/ontic/events/deliveries.ex
   - lib/ontic/events/message.ex
+  - lib/ontic/events/mcpd.ex
+  - lib/ontic/events/sentry.ex
   - lib/ontic/jobs/event_poll.ex
   - lib/ontic/jobs/event_wake.ex
 decisions:
@@ -74,6 +76,12 @@ decisions:
 - id: ontic.events.outside_text
   priority: must
   statement: "Words from a service are data. They reach a session as a peer's message without a sender, never as the owner's, so they count for no approval and no agreement. Ontic's header names the service, says that it is data only and stands also over a text that starts with a slash. Every line with a word from the service, names too, starts with `> `, without control characters and those that turn or hide text. An author who may be from outside brings the facts and the link alone. One message holds at most 1,500 bytes from the service. Texts that do not all fit get an equal share and end in three dots. Below 80 bytes each, all go without their text, and it says how many events did not fit. A place on another machine gets none: a thread that moved there ends its subscriptions."
+- id: ontic.events.mcpd
+  priority: must
+  statement: "Adapters read through mcpd, which holds the logins of this machine: `GET /ontic/events/probe` names its mounts and `POST /ontic/events/read` answers a page of one listed read. Neither writes or asks a person. A ready mount is a login, with the workspace mcpd names. One that is not ready is listed with the reason and cannot be subscribed to. Without mcpd there are no logins. A read that needs a sign-in fails with that sentence and keeps its cursor, and a limit waits as long as the service says. A page of another workspace than the subscription's is refused. The events tools are offered once mcpd has shown a mount of a service. Until then asking looks again in the background, at most every 10 minutes."
+- id: ontic.events.sentry
+  priority: must
+  statement: "`Ontic.Events.Sentry` tells of an issue that is new (`issue.created`) and one that came back (`issue.regressed`), with its project, short id, time and link. It serves Work alone. Its title is outside text: text_any can look in it, and no message holds it. It reads the newest issues down to 2 minutes before the newest one of the last read and knows those it has told, also after Ontic forgot them. Then it reads all issues that are regressed. One that was not among them at the last read has come back, once for each time. Only Sentry's own times are compared, so its clock may be off."
 ```
 
 ```spec-verification
@@ -95,4 +103,6 @@ decisions:
     - ontic.events.wake
     - ontic.events.changed
     - ontic.events.outside_text
+    - ontic.events.mcpd
+    - ontic.events.sentry
 ```

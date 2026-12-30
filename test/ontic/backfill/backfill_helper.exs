@@ -409,6 +409,12 @@ defmodule Ontic.BackfillHelper.FakeMcpd do
   def reconcile_sessions(_body, _opts),
     do: {:error, {:failing, "FakeMcpd fakes only read tools."}}
 
+  @impl Ontic.Mcpd.Client
+  def events_probe(_opts), do: {:error, {:failing, "FakeMcpd fakes only read tools."}}
+
+  @impl Ontic.Mcpd.Client
+  def events_read(_body, _opts), do: {:error, {:failing, "FakeMcpd fakes only read tools."}}
+
   @doc "Messages `[{user, ts, text}]` in mcpd's full Slack layout."
   def slack(messages) do
     "conversations.history count=#{length(messages)} has_more=false\n\n" <>

@@ -36,6 +36,10 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 
 **What others wrote is data.** It arrives under Ontic's header, on marked lines, and is never the owner's word. An author who may be from outside brings facts and a link, so nobody can write to an agent through a public channel.
 
+**mcpd holds the logins.** An adapter asks mcpd for one listed read at a time, so Ontic sees no token of a service and starts no sign-in. A login that needs one says so where the subscription stands.
+
+**A Sentry issue comes without its title.** A title can hold what a visitor typed. The kind, project, short id, time and link are enough to look.
+
 **PR watches stay as they are.** They have their own table and their own way to wake.
 
 ## Decided against

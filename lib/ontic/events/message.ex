@@ -62,8 +62,16 @@ defmodule Ontic.Events.Message do
 
   defp block(%Record{} = record, text_bytes) do
     at = Calendar.strftime(record.at, "%Y-%m-%d %H:%M UTC")
-    who = if record.outside, do: "someone outside", else: record.actor
-    facts = [at, record.kind, record.resource && "in #{record.resource}", who && "by #{who}"]
+    who = record.actor && if(record.outside, do: "someone outside", else: record.actor)
+
+    facts = [
+      at,
+      record.kind,
+      record.subject && "about #{record.subject}",
+      record.resource && "in #{record.resource}",
+      who && "by #{who}"
+    ]
+
     facts = facts |> Enum.reject(&is_nil/1) |> Enum.map_join(", ", &one_line/1)
 
     text =

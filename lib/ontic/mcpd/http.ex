@@ -39,6 +39,7 @@ defmodule Ontic.Mcpd.HTTP do
   @protocol "2025-11-25"
   @submit_timeout to_timeout(minute: 35)
   @api_timeout to_timeout(second: 20)
+  @events_timeout to_timeout(second: 30)
 
   @impl Ontic.Mcpd.Client
   def call_tool(mount, tool, arguments, opts) do
@@ -68,6 +69,13 @@ defmodule Ontic.Mcpd.HTTP do
 
   @impl Ontic.Mcpd.Client
   def reconcile_sessions(body, opts), do: api(:post, "/ontic/sessions/reconcile", body, opts)
+
+  # mcpd gives each mount 20 seconds, so Ontic waits a little longer.
+  @impl Ontic.Mcpd.Client
+  def events_probe(opts), do: api(:get, "/ontic/events/probe", nil, opts, @events_timeout)
+
+  @impl Ontic.Mcpd.Client
+  def events_read(body, opts), do: api(:post, "/ontic/events/read", body, opts, @events_timeout)
 
   ## The MCP endpoint
 
@@ -307,15 +315,23 @@ defmodule Ontic.Mcpd.HTTP do
             _ -> {:error, {:failing, "mcpd's answer to #{path} was not a JSON object."}}
           end
 
-        {:ok, %Req.Response{status: status}} when status in [401, 403] ->
-          {:error,
-           {:failing,
-            "mcpd refused Ontic's bearer on #{path}. It derives from #{Keys.key_path(opts)}; check that file matches mcpd's."}}
-
+        # A refused bearer has no code. A 401 or 403 with one is about the service behind mcpd.
         {:ok, %Req.Response{status: status, body: body}} ->
           case Jason.decode(IO.iodata_to_binary(body)) do
-            {:ok, %{"refusal" => code, "error" => error}} -> {:error, {:refused, code, error}}
-            _ -> {:error, {:failing, "mcpd answered #{status} to #{path}."}}
+            {:ok, %{"refusal" => "rate_limited", "retry_after_s" => seconds, "error" => error}}
+            when is_integer(seconds) and seconds > 0 ->
+              {:error, {:wait, seconds, error}}
+
+            {:ok, %{"refusal" => code, "error" => error}} ->
+              {:error, {:refused, code, error}}
+
+            _ when status in [401, 403] ->
+              {:error,
+               {:failing,
+                "mcpd refused Ontic's bearer on #{path}. It derives from #{Keys.key_path(opts)}; check that file matches mcpd's."}}
+
+            _ ->
+              {:error, {:failing, "mcpd answered #{status} to #{path}."}}
           end
 
         {:error, exception} ->

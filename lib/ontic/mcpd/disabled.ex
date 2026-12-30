@@ -23,4 +23,10 @@ defmodule Ontic.Mcpd.Disabled do
 
   @impl Ontic.Mcpd.Client
   def reconcile_sessions(_, _), do: {:error, {:failing, @disabled}}
+
+  @impl Ontic.Mcpd.Client
+  def events_probe(_), do: {:error, {:failing, @disabled}}
+
+  @impl Ontic.Mcpd.Client
+  def events_read(_, _), do: {:error, {:failing, @disabled}}
 end
