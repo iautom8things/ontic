@@ -41,10 +41,11 @@ defmodule Ontic.PrWatcher.NewsTest do
       "isDraft" => Keyword.get(opts, :draft, false),
       "reviewDecision" => opts[:decision] || (opts[:review] && "CHANGES_REQUESTED"),
       "latestOpinionatedReviews" => %{
-        "nodes" => [
-          %{"state" => "APPROVED", "submittedAt" => opts[:approved]},
-          %{"state" => "CHANGES_REQUESTED", "submittedAt" => opts[:review]}
-        ]
+        "nodes" =>
+          for {kind, state} <- [approved: "APPROVED", review: "CHANGES_REQUESTED"],
+              at = opts[kind] do
+            %{"state" => state, "submittedAt" => at}
+          end
       },
       "commits" => %{
         "nodes" => [
@@ -203,6 +204,27 @@ defmodule Ontic.PrWatcher.NewsTest do
       assert look(ctx, 5, "PENDING", "BLOCKED", [{unquote(kind), @second}, sha: "a2"] ++ decided) ==
                [unquote(words), unquote(words)]
     end
+  end
+
+  test "without a decision of GitHub the state is what the writers' newest reviews say", ctx do
+    state = fn minute, opts ->
+      look(ctx, minute, "PENDING", "CLEAN", [decision: ""] ++ opts)
+      watch = Repo.reload!(ctx.watch)
+      assert Ontic.PrWatcher.describe(watch)[:review] == watch.review_state
+      watch.review_state
+    end
+
+    assert state.(0, []) == nil
+    assert state.(1, approved: @first) == :approved
+    assert state.(2, approved: @first, review: @second) == :changes_requested
+    assert state.(3, approved: @first) == :approved
+
+    # A push dismissed the last one.
+    assert state.(4, sha: "a2") == nil
+
+    # GitHub's own word stays where there is one.
+    look(ctx, 5, "PENDING", "BLOCKED", approved: @first, decision: "REVIEW_REQUIRED")
+    assert Repo.reload!(ctx.watch).review_state == :review_required
   end
 
   test "an approval that lets a PR merge is one message with the passing checks", ctx do

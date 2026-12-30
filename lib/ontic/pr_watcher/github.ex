@@ -42,6 +42,7 @@ defmodule Ontic.PrWatcher.GitHub do
           head_sha: String.t() | nil,
           checks: :pending | :success | :failure | nil,
           review: :approved | :changes_requested | :review_required | nil,
+          decision: :approved | :changes_requested | :review_required | nil,
           mergeable: :mergeable | :conflicting | :unknown | nil,
           details: map()
         }
@@ -254,7 +255,8 @@ defmodule Ontic.PrWatcher.GitHub do
       state: state(pr["state"]),
       head_sha: pr["headRefOid"],
       checks: rollup_checks(rollup),
-      review: review(pr["reviewDecision"]),
+      review: review(pr["reviewDecision"]) || reviewed(pr["latestOpinionatedReviews"]),
+      decision: review(pr["reviewDecision"]),
       mergeable: mergeable(pr["mergeable"]),
       details: build_details(pr, rollup)
     }
@@ -591,6 +593,20 @@ defmodule Ontic.PrWatcher.GitHub do
   defp checks(state) when state in ["FAILURE", "ERROR"], do: :failure
   defp checks(state) when state in ["PENDING", "EXPECTED"], do: :pending
   defp checks(_none), do: nil
+
+  # Where no rule asks for a review GitHub decides nothing. Then the newest opinion of each
+  # person who can write to the repo counts, and one that asks for changes wins.
+  defp reviewed(%{"nodes" => nodes}) when is_list(nodes) do
+    states = for %{"state" => state} <- nodes, do: state
+
+    cond do
+      "CHANGES_REQUESTED" in states -> :changes_requested
+      "APPROVED" in states -> :approved
+      true -> nil
+    end
+  end
+
+  defp reviewed(_none), do: nil
 
   defp review("APPROVED"), do: :approved
   defp review("CHANGES_REQUESTED"), do: :changes_requested
