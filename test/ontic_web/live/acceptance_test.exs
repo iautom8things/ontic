@@ -376,7 +376,7 @@ defmodule OnticWeb.AcceptanceTest do
       mcpd!(fn -> [] end)
       ready!(t)
 
-      # Uncited turns on a harness put the offer in the chief's lead line.
+      # Uncited turns on a harness put the offer beside it.
       for harness <- [:codex, :grok] do
         chat =
           session!(s.pm, %{
@@ -397,12 +397,6 @@ defmodule OnticWeb.AcceptanceTest do
       :ok
     end
 
-    defp home(conn) do
-      {:ok, view, _html} = live(conn, ~p"/")
-      render_async(view)
-      view
-    end
-
     @tag spec: [
            "ontic.evals.chief_rerun",
            "ontic.evals.scn.rerun_from_lead_line",
@@ -414,13 +408,11 @@ defmodule OnticWeb.AcceptanceTest do
       {_f, [s1]} = fact!(t, "poller every 30 seconds", ["S1"])
       accept_all!(t, [s1])
 
-      view = home(conn)
-      assert has_element?(view, "#rerun-codex[phx-hook]", "Re-run acceptance on Codex")
+      {:ok, view, _html} = live(conn, ~p"/instances?tab=mcp")
+      render_async(view)
 
       assert {:error, {:live_redirect, %{to: to}}} =
-               view
-               |> element("#rerun-codex")
-               |> render_hook("att_rerun", %{"harness" => "codex"})
+               view |> element("#rerun-codex", "Re-run acceptance") |> render_click()
 
       assert to == "/projects/triage?tab=handover#acceptance"
       assert [%Run{harness: :codex, status: :running}] = Repo.all(Run)

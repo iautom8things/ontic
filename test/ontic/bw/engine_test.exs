@@ -95,7 +95,7 @@ defmodule Ontic.Bw.EngineTest do
     def url(_board, _id), do: :bare
   end
 
-  @tag spec: "ontic.attention.bw_collapsed_actions"
+  @tag spec: "ontic.attention.flagged_list"
   test "Home reads labeled tickets only on boards that show on Home", ctx do
     quiet = Ontic.TestTmp.dir!("bw-quiet")
     put_env(Bw, boards: [{ctx.board, :work}], impl: Quiet)

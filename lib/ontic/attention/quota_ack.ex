@@ -56,6 +56,14 @@ defmodule Ontic.Attention.QuotaAck do
   @spec routine_key(String.t()) :: String.t()
   def routine_key(run_id), do: "routine/" <> run_id
 
+  @doc """
+  The key of a flagged ticket whose question the owner asked its PM for:
+  "question/<board>#<ticket id>". Its marker is the ticket's, so a ticket that is
+  flagged again can be asked about again.
+  """
+  @spec question_key(String.t()) :: String.t()
+  def question_key(ticket_key), do: "question/" <> ticket_key
+
   @doc "Whether they hid the quota line of `key` at `marker`."
   @spec hidden?(String.t(), String.t()) :: boolean()
   def hidden?(key, marker),

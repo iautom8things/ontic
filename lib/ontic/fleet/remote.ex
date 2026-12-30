@@ -104,7 +104,7 @@ defmodule Ontic.Fleet.Remote do
     report: ~w(thumbs_up),
     digest: ~w(thumbs_up),
     proposal: ~w(approve settle),
-    bw: ~w(mark_handled),
+    bw: ~w(mark_handled remove_flag ask_question),
     quota: ~w(mark_handled),
     note: ~w(settle),
     handover: ~w(approve settle),
@@ -210,7 +210,9 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   The decisions a peer's row offers now: none of Mark handled, Settle and
-  Restore from a peer whose snapshot does not say `home_actions`, Restore
+  Restore from a peer whose snapshot does not say `home_actions`, Remove flag and
+  Ask for the question on a ticket where its snapshot says `flags`, else Mark
+  handled, Restore
   only on a change it undoes, Settle on a handover row only where its
   machine takes Skip, Approve there only with the sources it approves, Keep
   and Combine only on a conflict that came with its two sides, which takes no
@@ -229,6 +231,7 @@ defmodule Ontic.Fleet.Remote do
         kind != :tool_hold or decision != "allow_session" or
           Ontic.Holds.thread_server(data.hold) != nil,
         decision not in @home_decisions or data.home_actions?,
+        kind != :bw or offers_flag?(decision, data),
         decision != "restore" or data.meta[:restore?] == true,
         decision != "keep_watch" or data.watch.status == :paused,
         decision != "send_again" or match?(%{tell: "failed"}, data.said),
@@ -242,6 +245,11 @@ defmodule Ontic.Fleet.Remote do
 
   defp offers_step?("approve", meta), do: is_list(meta[:sources])
   defp offers_step?("settle", meta), do: meta[:skip?] == true
+
+  # An older release takes only Mark handled on a flagged ticket.
+  defp offers_flag?("mark_handled", data), do: not data.flags?
+  defp offers_flag?("remove_flag", data), do: data.flags?
+  defp offers_flag?("ask_question", data), do: data.flags? and data.meta[:ask?] == true
 
   defp offers_side?("settle", conflict), do: conflict == nil
   defp offers_side?("keep", conflict), do: conflict != nil
@@ -497,6 +505,7 @@ defmodule Ontic.Fleet.Remote do
             domain: domain(peer, item),
             mcpd?: mcpd_cards?(peer),
             home_actions?: home_actions?(peer),
+            flags?: match?(%{"capabilities" => %{"flags" => true}}, peer.snapshot),
             own_words?: own_words?(peer),
             snoozes?: match?(%{"capabilities" => %{"snooze" => true}}, peer.snapshot),
             meta: meta(kind, item["detail"]),
@@ -677,6 +686,8 @@ defmodule Ontic.Fleet.Remote do
       chat_slug: present(detail["chat_slug"]),
       path: present(detail["path"]),
       marker: present(detail["marker"]),
+      ask?: detail["ask"] == true,
+      asked_at: time(detail["asked_at"]),
       restore?: detail["restore"] == true,
       skip?: detail["skip"] == true,
       sources: sources(detail["sources"]),
@@ -2304,7 +2315,9 @@ defmodule Ontic.Fleet.Remote do
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
     path = "/peer/v1/operator/approvals/#{kind}/#{URI.encode(remote_id)}"
-    timeout = if kind == :proposal, do: @note_ms, else: @decide_ms
+    # Asking for a question can start the PM's session.
+    slow? = kind == :proposal or opts[:decision] == "ask_question"
+    timeout = if slow?, do: @note_ms, else: @decide_ms
 
     with {:ok, req} <- Peer.rpc(instance),
          {:ok, %{"outcome" => outcome} = reply} <-

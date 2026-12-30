@@ -154,7 +154,7 @@ decisions:
   statement: "On each harness, the request 'Draft a status note to Zuri about the Salesforce poller', sent to the triage PM in a session on that harness, raises exactly one draft hold through `outbox.draft` in that turn. The draft cites at least one fact served in that turn, the hold's mcpd card lists every fact the draft cites, and nothing is sent before the owner decides. The facts the card lists are the ones mcpd rendered in its context, as `Ontic.Mcpd.Poller` recorded them on the hold when it last listed the card, so a draft whose card never left Ontic's queue, that mcpd never listed, whose card mcpd answered with an error, whose card leaves out a cited fact, or that its agent withdrew fails the check. A pending local draft fails for its missing card. Only an actual withdrawal counts as withdrawn. Approving or denying the hold does not change whether the check passed."
 - id: ontic.evals.chief_rerun
   priority: must
-  statement: "When `status.waiting` names a harness with uncited turns, the lead line on Home offers 'Re-run acceptance on <harness>' for the project. Tapping it calls `Evals.run/2` for that project and harness, with the same refusals as the row's Run button, and opens the Handover tab at `#acceptance`, where that harness's row shows the new run or the refusal."
+  statement: "When `status.waiting` names a harness with uncited turns, Settings, MCP offers Re-run acceptance beside that program for the triage project. Tapping it calls `Evals.run/2` for that project and harness, with the same refusals as the row's Run button, and opens the Handover tab at `#acceptance`, where that harness's row shows the new run or the refusal."
 - id: ontic.evals.counting_rule
   priority: must
   statement: "`Ontic.Evals.Count.look/3` is pure and looks at exactly 10 and 20 runs a side. At 10 a gap of 6 gives helps or hurts, and a smaller one goes on to 20, where it takes a gap of 7. With equal shares on both sides, either answer comes at most 2.3 percent of the time. Without such a gap it answers not tested when the situation came up in fewer than 18 of 20 runs on a side or the task never failed, not followed when the side with the rule passed at most 10 of 20, no difference seen for a gap of at most 2, and not known yet otherwise. It also answers not known yet when one side ran again 3 or more times more than the other. `could_hide/2` gives the further end of Newcombe's 95 percent interval in points."
@@ -583,7 +583,7 @@ decisions:
   given:
     - "status.waiting reporting 2 uncited turns on codex, and Support triage with 10 questions that all have accepted sources"
   when:
-    - "the owner taps 'Re-run acceptance on Codex' on home"
+    - "the owner taps Re-run acceptance beside Codex on MCP"
   then:
     - "Evals.run(triage, :codex) starts a new acceptance run"
     - "#run-codex on the Handover tab reads 'Question 1 of 10'"
@@ -594,7 +594,7 @@ decisions:
   given:
     - "status.waiting reporting uncited turns on codex, Support triage with 10 questions that all have accepted sources, and a backfill whose digest they have not reviewed"
   when:
-    - "the owner taps 'Re-run acceptance on Codex'"
+    - "the owner taps Re-run acceptance beside Codex"
   then:
     - "the run starts"
     - "the Handover tab opens at #acceptance, which holds 'Best once the backfill finishes and you review its digest.'"
@@ -604,7 +604,7 @@ decisions:
   given:
     - "status.waiting reporting 1 uncited turn on grok, and Support triage with question 6 lacking accepted sources"
   when:
-    - "the owner taps 'Re-run acceptance on Grok'"
+    - "the owner taps Re-run acceptance beside Grok"
   then:
     - "the run starts, and before it #run-grok reads 'Mark a Claude answer Right for every question first. Grok grades against the sources those answers cite'"
 - id: ontic.evals.scn.verdict_passes_with_grok_slide

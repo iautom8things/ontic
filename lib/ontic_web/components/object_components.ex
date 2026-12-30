@@ -29,7 +29,6 @@ defmodule OnticWeb.ObjectComponents do
 
   alias Ontic.{Attachments, Attention, Holds, Stamp}
   alias Ontic.Agents.Presence
-  alias Ontic.Bw.Store
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.Remote
   alias Ontic.Attention.{Commands, Row}
@@ -44,8 +43,7 @@ defmodule OnticWeb.ObjectComponents do
     Glyphs,
     HandoverComponents,
     ProjectComponents,
-    ThreadComponents,
-    TicketComponents
+    ThreadComponents
   }
 
   alias OnticWeb.{SnoozeMenu, UpdateComponents}
@@ -3977,90 +3975,6 @@ defmodule OnticWeb.ObjectComponents do
       >
         <.spinner :if={@row.data.check.running?} size="sm" />
         {if(@row.data.check.running?, do: "Checking", else: "Check again")}
-      </:actions>
-    </.object_card>
-    """
-  end
-
-  # Open, Hand to PM and Mark handled (ontic.attention.bw_collapsed_actions),
-  # each settling the row. Open leads; the others draw tertiary.
-  def home_object(%{row: %Row{kind: :bw}} = assigns) do
-    ticket = assigns.row.data.ticket
-    board = if assigns.open, do: Store.board(ticket.board)
-    cached = if board, do: Store.get_detail(ticket.board, ticket.id)
-
-    assigns =
-      assign(assigns,
-        id: "object-" <> assigns.row.id,
-        ticket: ticket,
-        board: board,
-        cached: cached,
-        age: ago(assigns.checked, assigns.now)
-      )
-
-    ~H"""
-    <.object_card id={@id} data-kind={@row.kind}>
-      <:mark><.row_who who={@row.who} /></:mark>
-      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
-      <:lamp>
-        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
-        <.lamp kind="turn">Your call</.lamp>
-      </:lamp>
-      <:body>
-        <TicketComponents.ticket_metadata
-          :if={@cached}
-          ticket={@cached}
-          board={@board}
-          blockers={TicketComponents.unresolved_blockers(@ticket.board, @cached)}
-          home
-        />
-        <p :if={!@cached || @age} id={@id <> "-board"} class="text-meta wrap-anywhere text-graphite">
-          <span :if={!@cached}>{Path.basename(@ticket.board)}</span>
-          <span :if={@age} id={@id <> "-checked"}>{@age}</span>
-        </p>
-      </:body>
-      <:actions
-        id={@id <> "-open"}
-        type="button"
-        phx-click="att_ack"
-        phx-value-row={@row.id}
-        phx-value-how="open"
-        disabled={@down}
-      >
-        Open ticket
-      </:actions>
-      <:actions
-        :if={@ticket.link}
-        id={@id <> "-github"}
-        intent={:tertiary}
-        href={@ticket.link}
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        Open on GitHub <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" />
-      </:actions>
-      <:actions
-        :if={Map.get(@row.data, :hand_to_pm?, true)}
-        id={@id <> "-hand"}
-        type="button"
-        intent={:tertiary}
-        phx-click="att_ack"
-        phx-value-row={@row.id}
-        phx-value-how="hand"
-        disabled={@down}
-      >
-        Hand to PM
-      </:actions>
-      <:actions
-        id={@id <> "-mark"}
-        type="button"
-        intent={:tertiary}
-        phx-click="att_ack"
-        phx-value-row={@row.id}
-        phx-value-how="mark"
-        disabled={@down}
-      >
-        Mark handled
       </:actions>
     </.object_card>
     """

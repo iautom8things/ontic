@@ -88,6 +88,21 @@ defmodule Ontic.Fleet.RemoteTest do
     assert new.data.home_actions?
     assert Remote.offered(new) == ["mark_handled"]
 
+    # A release that knows flags takes the label off, and asks its PM while it can.
+    caps = %{"home_actions" => true, "flags" => true}
+    can = Map.put(detail, "ask", true)
+    asked = Map.put(detail, "asked_at", "2026-12-30T12:00:00Z")
+
+    for {detail, offered} <- [
+          {can, ["remove_flag", "ask_question"]},
+          {asked, ["remove_flag"]}
+        ] do
+      item = Map.merge(bw, %{"detail" => detail, "digest" => Remote.digest(detail)})
+      put_snapshot!("annex", %{snapshot: snapshot.([item], caps)})
+      assert [row] = for(r <- Remote.rows(), r.data.instance == "annex", do: r)
+      assert Remote.offered(row) == offered
+    end
+
     [old] = for r <- Remote.rows(), r.data.instance == "airbox", do: r
     assert old.data.meta == %{}
     refute old.data.home_actions?

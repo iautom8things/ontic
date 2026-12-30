@@ -19,8 +19,9 @@ defmodule OnticWeb.Peer.OperatorController do
   whose detail changed since answers 409, so nothing runs on a rendering
   they did not see.
 
-  The rows Home settles rather than decides take `mark_handled` (a bw
-  ticket, a Slack conversation or a quota-ended turn, through
+  A flagged ticket takes `remove_flag` and `ask_question`
+  (ontic.attention.flagged_list). The rows Home settles rather than decides take
+  `mark_handled` (a quota-ended turn, and a ticket from an older release, through
   `Ontic.Attention.ack/2`), `settle` (a note, a conflict or an agent's
   change, through `Ontic.Attention.settle/2`) and `restore` (an agent's
   change, through `Ontic.Attention.agent_change/3`)
@@ -1688,7 +1689,7 @@ defmodule OnticWeb.Peer.OperatorController do
   def detail(%Row{kind: :card, data: %{card: %{} = card}}),
     do: %{"card" => Map.take(card, @card_keys)}
 
-  def detail(%Row{kind: :bw, data: %{ticket: ticket}}) do
+  def detail(%Row{kind: :bw, data: %{ticket: ticket} = data}) do
     project = Tickets.board_project(ticket.board)
 
     compact(%{
@@ -1696,7 +1697,9 @@ defmodule OnticWeb.Peer.OperatorController do
       "board" => Path.basename(ticket.board),
       "link" => ticket.link,
       "project_slug" => project && project.slug,
-      "marker" => ticket.marker
+      "marker" => ticket.marker,
+      "ask" => data.ask? and data.asked_at == nil,
+      "asked_at" => data.asked_at && DateTime.to_iso8601(data.asked_at)
     })
   end
 
@@ -2043,6 +2046,13 @@ defmodule OnticWeb.Peer.OperatorController do
        when kind in [:bw, :quota, :update_failed, :stuck_session],
        do: Attention.ack(row, actor: actor)
 
+  defp run(%Row{kind: :bw} = row, "remove_flag", actor, _peer, _params),
+    do: Attention.remove_flag(row, actor: actor)
+
+  defp run(%Row{kind: :bw} = row, "ask_question", actor, _peer, _params) do
+    with {:error, :asked} <- Attention.ask_question(row, actor: actor), do: {:error, :settled}
+  end
+
   defp run(%Row{kind: :failed_routine} = row, "dismiss", actor, _peer, _params),
     do: Attention.ack(row, actor: actor)
 
@@ -2206,6 +2216,8 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp outcome({:error, :wrong_decision}),
     do: {422, %{error: "That decision does not fit this item."}}
+
+  defp outcome({:error, :no_pm}), do: {409, %{error: "There is no PM to ask."}}
 
   defp outcome({:error, :unanswered}),
     do: {422, %{error: "Answer every question before sending."}}

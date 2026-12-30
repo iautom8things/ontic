@@ -178,7 +178,8 @@ defmodule OnticWeb.Peer.ReadController do
         shared? \\ false
       ) do
     attention = Attention.state(now: now, fleet: false, open_threads: true)
-    rows = for row <- attention.rows, local?(row), do: row
+    # A flagged ticket travels with what waits, so an older release still shows it.
+    rows = for row <- attention.rows ++ attention.flagged, local?(row), do: row
     away = attention.snoozed
     answered = attention.answered
     views = Workers.list(nil, now)
@@ -307,6 +308,8 @@ defmodule OnticWeb.Peer.ReadController do
         "backfill_harnesses" => Enum.map(Ontic.Archive.harnesses(), &Atom.to_string/1),
         "backfill_tail" => true,
         "home_actions" => true,
+        # A flagged ticket here takes Remove flag and Ask for the question.
+        "flags" => true,
         "snooze" => true,
         "row_acts" => true,
         "worker_pins" => true,

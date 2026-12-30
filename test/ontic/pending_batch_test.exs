@@ -312,23 +312,25 @@ defmodule Ontic.PendingBatchTest do
       assert Holds.get(hold.ref).status == :pending
     end
 
-    test "batch_ack marks bw, quota, and safe notice rows handled in one change", %{
-      project: project,
-      agent: agent,
-      u: u
-    } do
+    test "batch_ack marks quota and safe notice rows handled in one change, and no flagged ticket",
+         %{
+           project: project,
+           agent: agent,
+           u: u
+         } do
       ended = session!(agent, %{status: :ended, end_reason: :quota, ended_at: DateTime.utc_now()})
       note = item!(:protocol_drift, "Protocol drift notice", %{}, project_id: project.id)
 
+      flagged = %Row{
+        id: "bw-test-#{u}",
+        group: :decide,
+        kind: :bw,
+        source: :bw,
+        title: "Ticket",
+        data: %{ticket: %{key: "/tmp/board-#{u}#bw-1", marker: "m1"}}
+      }
+
       rows = [
-        %Row{
-          id: "bw-test-#{u}",
-          group: :decide,
-          kind: :bw,
-          source: :bw,
-          title: "Ticket",
-          data: %{ticket: %{key: "/tmp/board-#{u}::bw-1", marker: "m1"}}
-        },
         %Row{
           id: "quota-#{ended.id}",
           group: :retry,
@@ -347,12 +349,12 @@ defmodule Ontic.PendingBatchTest do
         }
       ]
 
-      assert {:ok, %{change_id: change_id, count: 3, acked: 2, settled: 1, undoable?: false}} =
+      assert {:ok, %{change_id: change_id, count: 2, acked: 1, settled: 1, undoable?: false}} =
                Attention.batch_ack(rows)
 
       assert is_binary(change_id)
-      acks = Ack.by_key()
-      assert Ack.settles?(acks, :bw, "/tmp/board-#{u}::bw-1", "m1")
+      assert {:error, :unsafe_item} = Attention.batch_ack([flagged])
+      assert Ack.by_key() == %{}
       assert Repo.get_by(QuotaAck, key: QuotaAck.turn_key(ended.id))
       assert Pending.get(note.id).status == :settled
     end

@@ -22,12 +22,39 @@ defmodule Ontic.AttentionFakes do
         ["export", "--status", status] -> export(board, status)
         ["list" | _] -> {:ok, Jason.encode!(Map.get(get(:boards), board, []))}
         ["history", id | _] -> {:ok, Jason.encode!(get(:history) |> Map.get({board, id}, []))}
+        ["label", id | changes] -> label(board, id, changes -- ["--json"])
         _ -> {:error, "the fake bw does not know #{inspect(args)}"}
       end
     end
 
     @impl Ontic.Bw
     def url(_board, id), do: {:ok, "https://bw.test/" <> id}
+
+    # Labels a ticket as bw does, with its history entry, unless `:refuse_label` says why not.
+    defp label(board, id, changes) do
+      if why = Agent.get(__MODULE__, & &1[:refuse_label]) do
+        {:error, why}
+      else
+        Agent.update(__MODULE__, fn state ->
+          update_in(state, [:boards, board], fn tickets ->
+            for ticket <- tickets,
+                do: if(ticket["id"] == id, do: relabel(ticket, changes), else: ticket)
+          end)
+        end)
+
+        at = DateTime.to_iso8601(DateTime.utc_now())
+        Ontic.AttentionFakes.history!(board, id, "label #{id} #{Enum.join(changes, " ")}", at)
+        ticket = Enum.find(get(:boards)[board], &(&1["id"] == id))
+        {:ok, Jason.encode!(ticket)}
+      end
+    end
+
+    defp relabel(ticket, changes) do
+      Enum.reduce(changes, ticket, fn
+        "+" <> label, ticket -> Map.update!(ticket, "labels", &(&1 ++ [label]))
+        "-" <> label, ticket -> Map.update!(ticket, "labels", &(&1 -- [label]))
+      end)
+    end
 
     defp export(board, status) do
       if status == "open" and board in get(:raise),
