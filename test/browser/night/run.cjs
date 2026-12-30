@@ -420,7 +420,11 @@ const checks = [
     await go("/workers")
     await page.locator("[data-request*='example.com/wipe']").waitFor({state: "attached"})
     await palette("curl")
-    await there.click()
+    // The results land while the button is down.
+    await there.hover()
+    await page.mouse.down()
+    await wait(200)
+    await page.mouse.up()
     await page.waitForURL(/#object-peer-buildbox/)
     await until(whole, "The card is not in view from another page", 5000)
     must((await other({holds: true})).holds[hold] === "pending", "The search decided the request")
@@ -2142,7 +2146,13 @@ const checks = [
     await threads.filter({hasText: "Store money as cents"}).first().click()
     await until(async () => await composer.inputValue() === "", "The text followed into another thread")
     must(await says.count() === 1 && await says.isVisible(), "The line left with the page")
-    await threads.filter({hasText: title}).first().locator("[data-draft]").waitFor()
+    // Other threads can push its row under Show more.
+    const row = threads.filter({hasText: title}).first()
+    await until(async () => {
+      if (await row.locator("[data-draft]").isVisible()) return true
+      const more = page.locator("#rail-more[aria-expanded=false]")
+      if (!await row.isVisible() && await more.isVisible()) await more.click()
+    }, "Its row does not say Draft")
     await page.locator("#drafts-failing-toast-dismiss").click()
     await says.waitFor({state: "hidden"})
     await go(at)

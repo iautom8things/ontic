@@ -1447,6 +1447,7 @@ defmodule OnticWeb.PaletteComponents do
             this.query.addEventListener("focus", this.focused)
             this.el.paletteRows = () => this.rows()
             this.activate = event => {
+              if (event.target.closest("[data-palette-row]")) this.pressed = null
               const localBtn = event.target.closest("[data-rail-target]")
               if (localBtn) {
                 event.preventDefault()
@@ -1459,6 +1460,25 @@ defmodule OnticWeb.PaletteComponents do
               if (action) this.mark(action)
             }
             this.el.addEventListener("click", this.activate, true)
+            // Results that land move the rows, and the browser drops the click of a press on a row
+            // that moved. The press counts when it ends on the row it began on.
+            this.press = event => {
+              const held = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey
+              this.pressed = event.button === 0 && event.pointerType === "mouse" && !held &&
+                keyOf(event.target.closest("[data-palette-row]"))
+            }
+            this.release = event => {
+              const button = event.target.closest("button, a")
+              if (!this.pressed || !button || keyOf(button.closest("[data-palette-row]")) !== this.pressed) return
+              // The browser's own click comes first, and clears it.
+              setTimeout(() => {
+                if (!this.pressed) return
+                this.pressed = null
+                button.click()
+              })
+            }
+            this.el.onpointerdown = this.press
+            this.el.onpointerup = this.release
             // Search all lasts for one opening. The next one starts with the sidebar's focus.
             const sheet = document.getElementById("palette")
             this.closing = new MutationObserver(() => {
@@ -1485,6 +1505,7 @@ defmodule OnticWeb.PaletteComponents do
           destroyed() {
             this.closing.disconnect()
             this.el.removeEventListener("click", this.activate, true)
+            this.el.onpointerdown = this.el.onpointerup = null
             this.query.removeEventListener("input", this.typed)
             this.query.removeEventListener("focus", this.focused)
           },
