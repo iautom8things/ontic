@@ -38,6 +38,28 @@ defmodule Ontic.Tools.EventsToolsTest do
     assert names(ctx) == []
   end
 
+  # What a service of a linked machine alone is.
+  defmodule Elsewhere do
+    defdelegate accounts(domain), to: EventsStub
+    defdelegate fields, to: EventsStub
+    def here?, do: false
+  end
+
+  @tag spec: "ontic.tools.events"
+  test "a linked machine is enough for them, before it has said what it has", %{ctx: ctx} do
+    Ontic.FleetStub.use_stub!()
+    Ontic.TestEnv.put(Events, providers: %{"harbor" => Elsewhere})
+    assert names(ctx) == []
+
+    path = Ontic.Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+    peer = %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => ["work"]}
+    File.write!(path, Jason.encode!([peer]))
+    File.chmod!(path, 0o600)
+    refute Events.offered?()
+    assert names(ctx) == @tools
+  end
+
   @tag spec: "ontic.tools.events"
   test "an agent finds a service, subscribes, looks and ends it", %{ctx: ctx} do
     assert {:ok, %{subscriptions: [], available: [login]}} = Tools.call(ctx, "events.list", %{})
