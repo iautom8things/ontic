@@ -111,7 +111,8 @@ defmodule OnticWeb.LinkedQuestionsTest do
 
     places = [
       {"/", "#object-peer-annex--decision-ask-h-31", fn _view -> :ok end},
-      {@path, "#object-peer-annex--decision-ask-h-31", fn _view -> :ok end},
+      {@path, "#wb-object-peer-annex--decision-ask-h-31",
+       &open_item(&1, "#object-peer-annex--decision-ask-h-31")},
       {"/settings", "#act-object-peer-annex--decision-ask-h-31",
        &(&1 |> element(count) |> render_click())}
     ]
@@ -150,8 +151,9 @@ defmodule OnticWeb.LinkedQuestionsTest do
     annex!([item("decision_ask")])
 
     {:ok, view, _html} = live(conn, @path)
-    assert has_element?(view, card <> "-dismiss", "Dismiss")
-    refute has_element?(view, card <> "-open")
+    opened = open_item(view, card)
+    assert has_element?(view, opened <> "-dismiss", "Dismiss")
+    refute has_element?(view, opened <> "-open")
 
     {:ok, view, _html} = live(conn, "/")
     assert has_element?(view, card <> "-dismiss", "Dismiss")
@@ -164,11 +166,13 @@ defmodule OnticWeb.LinkedQuestionsTest do
     card = "#object-peer-annex--decision-ask-h-31"
     annex!([item("decision_ask")], &Req.Test.json(&1, %{"outcome" => "kept"}))
 
-    for {path, answered} <- [
-          {"/", "#waiting-row-peer-annex--decision-h-31-answered"},
-          {@path, card <> "-answered"}
+    for {path, card, answered} <- [
+          {"/", card, "#waiting-row-peer-annex--decision-h-31-answered"},
+          {@path, "#wb-object-peer-annex--decision-ask-h-31",
+           "#wb-object-peer-annex--decision-ask-h-31-answered"}
         ] do
       {:ok, view, _html} = live(conn, path)
+      if path == @path, do: open_item(view, "#object-peer-annex--decision-ask-h-31")
       view |> element(card <> "-opt-1", "Delete them") |> render_click()
       render_async(view)
       assert_receive {:posted, _path, %{"decision" => "decide"}}
@@ -236,7 +240,7 @@ defmodule OnticWeb.LinkedQuestionsTest do
   test "a note with a yes goes along, and to an older machine as a message", %{conn: conn} do
     annex!([item("routine_proposal")])
     {:ok, view, _html} = live(conn, @path)
-    card = "#object-peer-annex--routine-proposal-h-33"
+    card = open_item(view, "#object-peer-annex--routine-proposal-h-33")
     assert has_element?(view, card <> "-own")
 
     view |> element(card <> "-approve") |> render_click(%{"note" => "Only on weekdays."})
@@ -270,7 +274,9 @@ defmodule OnticWeb.LinkedQuestionsTest do
     annex!([item("routine_proposal")])
 
     {:ok, view, _html} = live(conn, @path)
-    refute has_element?(view, card <> "-open")
+    opened = open_item(view, card)
+    assert has_element?(view, opened <> "-approve")
+    refute has_element?(view, opened <> "-open")
 
     {:ok, view, _html} = live(conn, "/")
     assert has_element?(view, card <> "-open[href='#{@path}']", "Open thread")
@@ -295,10 +301,11 @@ defmodule OnticWeb.LinkedQuestionsTest do
     annex!([item("decision_ask")], &Req.Test.transport_error(&1, :timeout))
     {:ok, view, _html} = live(conn, @path)
     card = "#object-peer-annex--decision-ask-h-31"
-    view |> element(card <> "-opt-0") |> render_click()
+    opened = open_item(view, card)
+    view |> element(opened <> "-opt-0") |> render_click()
     render_async(view)
-    assert has_element?(view, card <> "-note", "annex did not answer.")
-    assert has_element?(view, card <> "-opt-0:not([disabled])")
+    assert has_element?(view, opened <> "-note", "annex did not answer.")
+    assert has_element?(view, opened <> "-opt-0:not([disabled])")
 
     Store.update("annex", &%{&1 | status: :offline})
     {:ok, home, _html} = live(conn, "/")
@@ -322,8 +329,10 @@ defmodule OnticWeb.LinkedQuestionsTest do
            ]
 
     {:ok, view, _html} = live(conn, @path)
-    assert has_element?(view, "#object-peer-annex--decision-h-31-note", "Update Ontic there")
-    assert has_element?(view, "#object-peer-annex--vote-h-40-note", "Decide this on annex.")
+    bare = open_item(view, "#object-peer-annex--decision-h-31")
+    assert has_element?(view, bare <> "-note", "Update Ontic there")
+    vote = open_item(view, "#object-peer-annex--vote-h-40")
+    assert has_element?(view, vote <> "-note", "Decide this on annex.")
 
     # Its thread waits, and with nothing to answer here its row has no count to tap.
     assert [%{presence: :waiting, waiting: 0}] = for(%{slug: @slug} = a <- Remote.agents(), do: a)

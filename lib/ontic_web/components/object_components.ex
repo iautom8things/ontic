@@ -1856,6 +1856,230 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  ## The one line of a waiting thing in its thread
+
+  @doc """
+  What a thread's marker and the workbench's list say of a hold's entry, or of a linked
+  machine's row, in a few words (ontic.web.threads.req.workbench). `key` names it to the
+  page, `id` is the DOM id of its marker.
+  """
+  @spec brief(map()) :: map()
+  def brief(%Row{data: data} = row) do
+    hold = data[:hold] || get_in(data, [:signoff, :hold])
+    peer = "object-peer-#{data.instance}--"
+
+    base =
+      if match?(%Hold{}, hold),
+        do: hold_brief(hold, row.who[:name] || "An agent"),
+        else: %{
+          title: row.title,
+          line: row.who[:name] || "An agent",
+          pill: row.title,
+          status: :pending,
+          asks?: true,
+          icon: "hero-minus-mini",
+          state: "Your call",
+          at: row.at
+        }
+
+    id = if row.kind in [:draft, :other], do: "object-" <> row.id, else: card_id(hold, peer)
+
+    Map.merge(base, %{key: row.id, id: id || "object-" <> row.id, at: base.at || row.at, row: row})
+  end
+
+  def brief(%{hold: %Hold{} = hold} = entry) do
+    hold
+    |> hold_brief(entry[:who])
+    |> Map.merge(%{key: hold.id, id: card_id(hold, entry[:prefix] || ""), entry: entry})
+  end
+
+  defp card_id(%Hold{kind: kind, ref: ref}, prefix) do
+    prefix <>
+      case kind do
+        :ask -> "ask-"
+        :question -> "question-"
+        :draft -> "signoff-"
+        :cross_domain -> "cross-"
+        :decision_ask -> "decision-ask-"
+        :routine_proposal -> "routine-proposal-"
+        _held -> "hold-"
+      end <> ref
+  end
+
+  defp card_id(_none, _prefix), do: nil
+
+  defp hold_brief(hold, who) do
+    asks? = Hold.asking?(hold)
+    {title, line, pill} = hold_words(hold)
+    settled = if asks? or Hold.snoozed?(hold), do: nil, else: settled_line(hold)
+
+    %{
+      title: title,
+      line: one_line(settled || line || who),
+      pill: pill,
+      status: hold_status(hold),
+      asks?: asks?,
+      icon: brief_icon(hold),
+      state: brief_state(hold, asks?),
+      at: hold.inserted_at
+    }
+  end
+
+  defp brief_icon(hold) do
+    cond do
+      Hold.snoozed?(hold) -> "hero-bell-snooze-mini"
+      Hold.answered?(hold) or hold.status in [:approved, :sent] -> "hero-check-mini"
+      true -> "hero-minus-mini"
+    end
+  end
+
+  defp brief_state(%Hold{kind: :draft}, true), do: "Sign off"
+  defp brief_state(_hold, true), do: "Your call"
+  defp brief_state(%Hold{kind: :draft} = hold, false), do: draft_word(hold)
+
+  defp brief_state(%Hold{kind: kind} = hold, false) when kind in [:question, :decision_ask] do
+    cond do
+      Hold.snoozed?(hold) -> settled_word(hold)
+      Hold.answered?(hold) or hold.status == :approved -> "Answered"
+      true -> decided_word(hold)
+    end
+  end
+
+  defp brief_state(hold, false), do: settled_word(hold)
+
+  defp settled_line(%Hold{kind: :decision_ask, answer: %{"choice" => _} = answer}),
+    do: chose(answer)
+
+  defp settled_line(%Hold{kind: :question, status: :approved} = hold) do
+    answers = hold.payload["answers"] || %{}
+    Enum.map_join(Holds.questions(hold), ", ", &answered(&1, answers))
+  end
+
+  defp settled_line(%Hold{kind: :question} = hold), do: question_receipt_text(hold)
+  defp settled_line(hold), do: receipt_text(hold)
+
+  # The title, the line under it while it waits, and the words of the pill.
+  defp hold_words(%Hold{kind: :ask} = hold) do
+    words = "Allow " <> Holds.ask_words(hold)
+    {words, receipt_target(hold), words}
+  end
+
+  defp hold_words(%Hold{kind: :question} = hold) do
+    questions = Holds.questions(hold)
+    words = question_words(hold.status, questions)
+    {words, with([%{"question" => text} | _] <- questions, do: plain(text)), words}
+  end
+
+  defp hold_words(%Hold{kind: :draft} = hold),
+    do: {draft_pill(hold), hold.payload["body"], "Review the " <> draft_pill(hold, :lower)}
+
+  defp hold_words(%Hold{kind: :cross_domain, payload: payload}) do
+    words =
+      "Allow message to " <> (payload["owner_target"] || payload["target"] || "another agent")
+
+    {words, payload["text"], words}
+  end
+
+  defp hold_words(%Hold{kind: :decision_ask, payload: payload} = hold) do
+    topic = non_empty_text(payload["topic"]) || non_empty_text(hold.target) || "Decision needed"
+    {topic, plain(About.words(payload["question"] || "", hold)), "Decide " <> topic}
+  end
+
+  defp hold_words(%Hold{kind: :routine_proposal, payload: payload} = hold) do
+    name = non_empty_text(payload["name"]) || non_empty_text(hold.target) || "Proposed routine"
+    {name, plain(payload["reason"]), "Approve " <> name}
+  end
+
+  defp hold_words(hold) do
+    what = held_what(hold)
+    # A class of call is words, and a call is itself.
+    title = if hold.class || hold.kind == :field_change, do: Holds.sentence(what), else: what
+    {title, hold.payload["command"] || receipt_target(hold), hold_pill(hold, what)}
+  end
+
+  # One line has no room for an agent's lists and bold.
+  defp plain("" <> _ = text), do: String.replace(text, ~r/\*\*|`|^\s*(?:[-*>]|#+)\s+/m, "")
+  defp plain(_none), do: nil
+
+  defp one_line(text) when is_binary(text) do
+    case text |> String.slice(0, 200) |> String.split() |> Enum.join(" ") do
+      "" -> nil
+      line -> line
+    end
+  end
+
+  defp one_line(_none), do: nil
+
+  @doc """
+  A hold's place in its thread: one line of a fixed height, waiting or answered, so an answer
+  moves nothing. A tap anywhere on it opens the hold in the workbench beside the thread
+  (`OnticWeb.ThreadPanel`), which also lights the marker of the one it shows.
+  """
+  attr :brief, :map, required: true, doc: "brief/1's"
+
+  def object_marker(assigns) do
+    ~H"""
+    <section
+      id={@brief.id}
+      data-status={@brief.status}
+      data-pill={@brief.pill}
+      data-marker={@brief.key}
+      class={[
+        "h-13 max-w-(--o-layout-object) scroll-mt-4 rounded-obj border bg-raised max-desk:h-(--o-row-lg)",
+        if(@brief.asks?, do: "border-line-strong", else: "border-line")
+      ]}
+    >
+      <button
+        id={@brief.id <> "-marker"}
+        type="button"
+        data-control
+        aria-controls="thread-workbench"
+        phx-click={OnticWeb.ThreadPanel.open(@brief.key)}
+        class={[
+          "flex size-full min-w-0 cursor-pointer items-center gap-3 rounded-obj px-3 text-left hover:bg-hover",
+          current_bar(:row),
+          "current:before:inset-y-3!"
+        ]}
+      >
+        <.brief_words brief={@brief} />
+      </button>
+    </section>
+    """
+  end
+
+  @doc "What a marker and a row of the workbench's list hold: a tile, two lines, the state."
+  attr :brief, :map, required: true
+
+  def brief_words(assigns) do
+    ~H"""
+    <span
+      aria-hidden="true"
+      class={[
+        "grid size-7.5 shrink-0 place-items-center rounded-md",
+        if(@brief.asks?, do: "bg-turn-wash", else: "bg-well")
+      ]}
+    >
+      <i :if={@brief.asks?} class="size-2 rotate-45 rounded-2xs bg-turn-ink"></i>
+      <.icon
+        :if={!@brief.asks?}
+        name={@brief.icon}
+        class="size-4 text-graphite"
+      />
+    </span>
+    <span class="grid min-w-0 flex-1">
+      <span class="truncate text-body-sm leading-body-sm font-semibold text-ink">{@brief.title}</span>
+      <span :if={@brief.line} class="truncate text-meta text-graphite">{@brief.line}</span>
+    </span>
+    <span class={[
+      "max-w-2/5 shrink-0 truncate text-meta font-semibold",
+      if(@brief.asks?, do: "text-turn-ink", else: "text-graphite")
+    ]}>
+      {@brief.state}
+    </span>
+    <.icon name="hero-chevron-right-micro" class="size-4 shrink-0 text-icon max-desk:hidden" />
+    """
+  end
+
   ## Inline decision asks and routine proposals
 
   @doc """
@@ -6197,7 +6421,7 @@ defmodule OnticWeb.ObjectComponents do
   end
 
   # The dialog and the card a link points at stay open.
-  defp folds?(id), do: not String.starts_with?(id, ["act-", "pinned-"])
+  defp folds?(id), do: not String.starts_with?(id, ["act-", "pinned-", "wb-"])
 
   defp tray_stack_class,
     do:

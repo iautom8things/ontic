@@ -3835,6 +3835,53 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* A marker's edge while its card is open. The button in it carries the ink bar. */
+[data-marker]:has(> [aria-current=true]) {
+  border-color: var(--o-edge);
+}
+
+/* The closed workbench stays in the page, so what it holds goes on where it was. It stands off
+   screen, where a browser draws no frame inside it, and visibility keeps the keys out. */
+.o-sheet.o-workbench {
+  animation: none;
+  transition-property: transform, translate, height, visibility;
+}
+
+.o-sheet.o-workbench[data-state=closed] {
+  display: flex;
+  visibility: hidden;
+}
+
+/* In the workbench a card fills the panel, and its buttons, and then Undo, stay in sight at the
+   bottom however long it is (ontic.web.threads.req.workbench). The clip keeps its corners without making it a
+   scroller, which would hold the sticky row. */
+.o-workbench-item[hidden] {
+  display: none;
+}
+
+.o-workbench-item > section {
+  max-width: none;
+  overflow: clip;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.o-workbench-item [data-card-foot],
+.o-workbench-item [id$="-controls"]:not([data-card-foot] *),
+.o-workbench-item [id$="-answered"] {
+  position: sticky;
+  inset-block-end: 0;
+  margin-inline: calc(var(--o-sp-4) * -1);
+  border-block-start: 1px solid var(--o-line);
+  padding: var(--o-sp-3) var(--o-sp-4) max(var(--o-sp-3), env(safe-area-inset-bottom));
+  background: var(--o-raised);
+}
+
+.o-workbench-item > section > [id$="-controls"] {
+  margin-inline: 0;
+}
+
 /* From here the thread's commands stand beside it, and their tips show over it. */
 @media (min-width: 80rem) {
   .o-inspector {

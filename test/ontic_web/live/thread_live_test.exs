@@ -1952,8 +1952,8 @@ defmodule OnticWeb.ThreadLiveTest do
     {:ask, hold} = ask!(id, "git push", "req-1")
     say(view, "!approval Bash", "m-1")
     await_event(id, {:approval_requested, _})
-    button = "#ask-#{hold.ref}-allow-once"
-    wait_for(view, button)
+    button = open_item(view, "#ask-#{hold.ref}") <> "-allow-once"
+    assert has_element?(view, button)
     File.touch!(Ontic.Ops.Quiet.drain_file())
 
     view |> element(button) |> render_click()
@@ -1990,9 +1990,10 @@ defmodule OnticWeb.ThreadLiveTest do
     say(desk, "Read the PR comments\n!approval Bash", "m-1")
     await_event(id, {:approval_requested, _})
 
-    object = "#ask-#{hold.ref}"
+    object = "#wb-ask-#{hold.ref}"
 
     for view <- [desk, phone] do
+      open_item(view, "#ask-#{hold.ref}")
       wait_for(view, "#{object}-tray", "Allow gh pr")
       assert has_element?(view, "#{object}-lamp", "Your call")
       assert has_element?(view, "#{object}-input", "gh pr view 2141 --comments")
@@ -2035,9 +2036,8 @@ defmodule OnticWeb.ThreadLiveTest do
     {:ask, hold} = ask!(id, "mix test", "req-1")
     say(view, "Run the tests\n!approval Bash", "m-1")
     await_event(id, {:approval_requested, _})
-    wait_for(view, "#ask-#{hold.ref}-allow-session")
-
-    view |> element("#ask-#{hold.ref}-allow-session") |> render_click()
+    card = open_item(view, "#ask-#{hold.ref}")
+    view |> element(card <> "-allow-session") |> render_click()
     assert %{status: :approved, result: "Allowed for this session."} = Holds.get(hold.id)
     await_event(id, {:turn_done, _})
 
@@ -2046,13 +2046,14 @@ defmodule OnticWeb.ThreadLiveTest do
     {:ask, rm} = ask!(id, "rm -rf /Users/example/Documents/old-exports", "req-2")
     say(view, "Clean up\n!approval Bash", "m-2")
     await_event(id, {:approval_requested, %{request_id: "req-2"}})
-    wait_for(view, "#ask-#{rm.ref}-allow-once")
+    card = open_item(view, "#ask-#{rm.ref}")
+    assert has_element?(view, card <> "-allow-once")
 
     buttons =
       view
       |> render()
       |> LazyHTML.from_fragment()
-      |> LazyHTML.query("#ask-#{rm.ref} [data-scope=safe] button")
+      |> LazyHTML.query(card <> " [data-scope=safe] button")
       |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
 
     assert buttons == ["Deny", "Allow once"]
@@ -2879,13 +2880,8 @@ defmodule OnticWeb.ThreadLiveTest do
     pill = "#composer-dock #ask-pill"
     assert has_element?(view, pill <> "[data-waiting='1'][data-open*='chat:triage-pm']")
 
-    view
-    |> with_target("#shell-quick-act")
-    |> render_hook("open", %{"rows" => ["chat:triage-pm"], "from" => "composer-input"})
-
-    view
-    |> element("#shell-quick-act-sheet #act-decision-ask-#{hold.ref}-opt-0")
-    |> render_click()
+    view |> element(pill) |> render_hook("open_workbench", %{"id" => "oldest"})
+    view |> element("#wb-decision-ask-#{hold.ref}-opt-0") |> render_click()
 
     assert %{status: :pending, answer: %{"choice" => "Only the total"}} = Repo.reload!(hold)
     notice = Ledger.notice(Repo.get_by!(Ledger.Change, reason: "Answered #{hold.ref}").id)
@@ -3235,17 +3231,19 @@ defmodule OnticWeb.ThreadLiveTest do
     refute has_element?(view, "#entries [id^=entry-run-]")
     # The hold was stored before, so its ask can stand here before the page hears of the wait.
     wait_for(view, "#work-row-text", "Waiting on you")
-    assert has_element?(view, "#ask-#{hold.ref}-tray", "Allow git push")
+    assert has_element?(view, "#ask-#{hold.ref}", "git push origin poller-backoff")
+    card = open_item(view, "#ask-#{hold.ref}")
+    assert has_element?(view, card <> "-tray", "Allow git push")
 
     assert has_element?(
              view,
-             "#ask-#{hold.ref}-title",
+             card <> "-title",
              "Triage PM wants to push the backoff branch"
            )
 
-    assert has_element?(view, "#ask-#{hold.ref}-asked", ~r/^\s*Asked at/)
+    assert has_element?(view, card <> "-asked", ~r/^\s*Asked at/)
 
-    assert has_element?(view, "#ask-#{hold.ref}-input", "git push origin poller-backoff")
+    assert has_element?(view, card <> "-input", "git push origin poller-backoff")
   end
 
   ## Deep links
@@ -3292,11 +3290,15 @@ defmodule OnticWeb.ThreadLiveTest do
 
     assert has_element?(
              view,
-             "#pinned-item #pinned-hold-#{hold.ref}-receipt",
+             "#pinned-item #pinned-hold-#{hold.ref}",
              ObjectComponents.receipt_text(hold)
            )
 
-    refute has_element?(view, "#pinned-item button")
+    # What is answered waits for a tap, and its card has nothing to press.
+    assert has_element?(view, "#thread-workbench[data-state=closed][inert]")
+    view |> element("#pinned-hold-#{hold.ref}-marker") |> render_click()
+    assert has_element?(view, "#wb-hold-#{hold.ref}-receipt", "It ran")
+    refute has_element?(view, "#wb-hold-#{hold.ref} button")
   end
 
   ## Lists and phone nav

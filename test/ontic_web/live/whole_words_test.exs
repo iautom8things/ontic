@@ -65,7 +65,8 @@ defmodule OnticWeb.WholeWordsTest do
     assert %{payload: %{"prompt" => @prompt}} = Holds.get(routine)
 
     {:ok, thread, _html} = live(conn, ~p"/chat/triage-pm")
-    shows_all(thread, "#decision-ask-" <> decision, "#routine-proposal-" <> routine)
+    decided = open_item(thread, "#decision-ask-" <> decision)
+    shows_all(thread, decided, open_item(thread, "#routine-proposal-" <> routine))
 
     {:ok, home, _html} = live(conn, ~p"/")
     shows_all(home, "#object-decision-" <> decision, "#object-routine-prop-" <> routine)

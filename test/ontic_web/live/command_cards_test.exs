@@ -173,7 +173,7 @@ defmodule OnticWeb.CommandCardsTest do
       {:ok, view, _html} = live(conn, "/chat/" <> agent.slug)
       render_async(view)
 
-      view |> element("#ledger-attention") |> render_click()
+      render_click(view, "inspect_tab", %{"tab" => "ledger"})
       render_async(view)
       id = "ledger-command-" <> hold.id
       assert_card(&has_element?(view, &1, &2), id, @thread_events, "phx-value-id='#{hold.id}'")

@@ -81,8 +81,8 @@ defmodule OnticWeb.ThreadQuestionTest do
 
     await_event(id, {:approval_requested, %{request_id: "req-1"}})
     card = "#question-" <> hold.ref
-    wait_for(view, card <> "-form")
-    {view, hold, card}
+    assert has_element?(view, card <> "[data-pill='Answer 2 questions'][data-status=pending]")
+    {view, hold, open_item(view, card)}
   end
 
   @tag spec: "ontic.attention.own_words"
@@ -108,7 +108,6 @@ defmodule OnticWeb.ThreadQuestionTest do
        %{conn: conn, s: s, log: log} do
     {view, hold, card} = asked!(conn, s)
 
-    assert has_element?(view, card <> "[data-pill='Answer 2 questions']")
     assert has_element?(view, card <> "-lamp", "Your call")
     assert has_element?(view, card <> "-q-0", "Color")
     assert has_element?(view, card <> "-q-0-o-0", "Warm and loud.")

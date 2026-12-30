@@ -25,6 +25,11 @@ async page => {
       await tab.goto(new URL(path, page.url()).href)
       await tab.waitForSelector(".phx-connected #entries[data-thread-ready=true] > *", {state: "attached"})
       await tab.waitForTimeout(1500)
+      // What waits opens in the workbench. Its place in the thread is what this looks at.
+      if (await tab.locator("#thread-workbench[data-state=open]").count()) {
+        await tab.locator("#workbench-close").click()
+        await tab.waitForTimeout(700)
+      }
       await tab.mouse.move(width / 2, 420)
     }
     // Where the card is, what stands above and below it, and how far the page is scrolled.

@@ -272,7 +272,8 @@ defmodule OnticWeb.MessageReferenceTest do
       assert has_element?(view, "#entries ~ div > #pinned-item #pinned-reveal")
       assert has_element?(view, "#entry-you-s-u-30")
       refute has_element?(view, "#show-newer")
-      refute has_element?(view, "#pinned-item button")
+      assert has_element?(view, "#pinned-item [data-status=approved][data-marker]")
+      refute has_element?(view, "#pinned-item :not([data-marker]) > button")
 
       waiting = hold!(session, 4, %{n: 43, status: :pending})
       view = opened!(conn, "/chat/#{env_slug()}?item=#{waiting.ref}")

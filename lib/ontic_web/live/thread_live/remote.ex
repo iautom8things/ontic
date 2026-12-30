@@ -86,7 +86,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       remote_harness_picker: 1
     ]
 
-  import OnticWeb.ObjectComponents, only: [home_object: 1, missing_item: 1]
+  import OnticWeb.ObjectComponents, only: [object_marker: 1, missing_item: 1]
   import OnticWeb.ShellComponents, only: [lamp: 1]
   import OnticWeb.Components.ThreadContextComponents, only: [inspector_context: 1]
   import OnticWeb.Components.ThreadTrustComponents, only: [inspector_ledger: 1]
@@ -113,10 +113,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     QuickAct,
     ThreadComponents,
     ThreadGuard,
+    ThreadPanel,
     TicketComponents
   }
 
-  alias OnticWeb.ThreadLive
+  alias OnticWeb.{ObjectComponents, ThreadLive}
   alias OnticWeb.Live.Shell
   alias OnticWeb.LiveReply
   alias OnticWeb.Components.{LinkedAgentSheet, SideChatComponents, WatchPrSheet}
@@ -1218,6 +1219,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       works: false,
       info: false,
       usage: false,
+      workbench: nil,
       activity: nil,
       # Ledger, Context or Artifacts while it is open, and whether Watch PR or Edit agent is.
       tab: nil,
@@ -1356,9 +1358,10 @@ defmodule OnticWeb.ThreadLive.Remote do
         socket |> put(landing: :missing) |> push_event("thread-item:reveal", %{id: "remote-item"})
 
       row ->
-        socket
-        |> put(landing: :landed)
-        |> push_event("thread-item:reveal", %{id: "object-" <> row.id})
+        brief = ObjectComponents.brief(row)
+        socket = put(socket, landing: :landed)
+        socket = if brief.asks?, do: open_workbench(socket, brief.key), else: socket
+        push_event(socket, "thread-item:reveal", %{id: brief.id, ring: "button"})
     end
   end
 
@@ -1821,8 +1824,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  defp put(socket, fields),
-    do: assign(socket, remote: Map.merge(socket.assigns.remote, Map.new(fields)))
+  # Whatever else opens beside the thread takes the workbench's place.
+  defp put(socket, fields) do
+    fields = Map.new(fields)
+    beside? = Enum.any?([:usage, :activity, :tab, :info], &fields[&1])
+    fields = if beside?, do: Map.put(fields, :workbench, nil), else: fields
+    assign(socket, remote: Map.merge(socket.assigns.remote, fields))
+  end
 
   ## Messages
 
@@ -3164,9 +3172,9 @@ defmodule OnticWeb.ThreadLive.Remote do
         {:noreply, socket}
 
       # The Inspector stands over the Diff in the same column, so it makes room.
-      remote.usage || remote.activity || remote.tab ->
+      remote.usage || remote.activity || remote.tab || remote.workbench ->
         send_update(DiffDrawer, id: "diff-drawer", open: true)
-        socket = put(socket, usage: false, tab: nil)
+        socket = put(socket, usage: false, tab: nil, workbench: nil)
         to = Fleet.thread_path(remote.instance, remote.slug)
         {:noreply, if(remote.activity, do: push_patch(socket, to: to), else: socket)}
 
@@ -3256,6 +3264,23 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("close_inspector", _, socket),
     do: {:noreply, put(socket, usage: false, tab: nil)}
+
+  def handle_event("open_workbench", params, %{assigns: %{remote: remote}} = socket) do
+    briefs = briefs(holds(socket.assigns[:attention], remote))
+    id = params["id"]
+    at = if id == "oldest", do: ThreadPanel.oldest(briefs), else: id
+
+    if id == "oldest" and at == nil do
+      {:reply, %{open: false}, socket}
+    else
+      socket = open_workbench(socket, at)
+      to = Fleet.thread_path(remote.instance, remote.slug)
+      {:reply, %{open: true}, if(remote.activity, do: push_patch(socket, to: to), else: socket)}
+    end
+  end
+
+  def handle_event("close_workbench", _params, socket),
+    do: {:noreply, put(socket, workbench: nil)}
 
   def handle_event("place_stay", _params, socket), do: {:noreply, act(socket, "place_stay")}
 
@@ -4169,6 +4194,23 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def holds(_attention, _remote), do: []
 
+  # In the order they were asked, so a line stays where it is as they answer it.
+  defp briefs(rows) do
+    rows
+    |> Enum.map(&ObjectComponents.brief/1)
+    |> Enum.sort_by(&{&1.at && DateTime.to_unix(&1.at, :microsecond), &1.key})
+  end
+
+  defp open_workbench(socket, at),
+    do:
+      put(socket,
+        workbench: %{at: at, turn: System.unique_integer()},
+        usage: false,
+        info: false,
+        activity: nil,
+        tab: nil
+      )
+
   defp asks?(%Row{data: %{hold: %Ontic.Holds.Hold{} = hold}}),
     do: Ontic.Holds.Hold.asking?(hold)
 
@@ -4203,6 +4245,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     %{
       holds: holds,
+      briefs: briefs(holds),
       asked_elsewhere: QuickAct.questions(assigns.attention, nil, Enum.map(holds, & &1.id)),
       down: for(row <- holds, Attention.down?(assigns.attention, row), do: row.id),
       voice: voice(remote.thread),
@@ -4279,6 +4322,18 @@ defmodule OnticWeb.ThreadLive.Remote do
           remote={@remote}
           links={OnticWeb.Entities.linked(@remote.instance)}
         />
+        <.live_component
+          module={ThreadPanel}
+          id="workbench-linked"
+          open={@remote.workbench != nil}
+          at={@remote.workbench[:at]}
+          turn={@remote.workbench[:turn]}
+          briefs={@briefs}
+          thread={nil}
+          names={@home_names}
+          decisions={@remote.decisions}
+          down={if @remote.offline, do: Enum.map(@briefs, & &1.key), else: @down}
+        />
         <TicketComponents.ticket_drawer :if={@ticket} drawer={@ticket} focus={@domain_focus} />
         <.remote_tab :if={@remote.tab && @remote.tab.name != "artifacts"} remote={@remote} />
         <.live_component
@@ -4346,7 +4401,11 @@ defmodule OnticWeb.ThreadLive.Remote do
       <div
         id="thread"
         data-instance={@remote.instance}
-        data-inspector-open={@remote.usage or @remote.activity != nil or @remote.tab != nil}
+        data-inspector-open={
+          @remote.usage or @remote.activity != nil or @remote.tab != nil or
+            @remote.workbench != nil
+        }
+        data-workbench={@briefs != []}
         data-diff-beside={@diff? and @diff_beside?}
         class="flex min-h-full flex-col"
       >
@@ -4356,6 +4415,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             presence={@linked_presence}
             permission?={@permission?}
             diff?={@diff?}
+            asks={Enum.count(@briefs, & &1.asks?)}
           />
           <OnticWeb.WorkerComponents.thread_worker :if={@remote.worker} identity={@remote.worker.key}>
             <OnticWeb.WorkerComponents.remote_worker_object worker={@remote.worker} in_thread />
@@ -4526,19 +4586,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                 diagnose?
               />
               <div :if={@holds != []} id="remote-holds" class="grid gap-3 pt-(--o-gap-block)">
-                <.home_object
-                  :for={row <- @holds}
-                  row={%{row | data: Map.delete(row.data, :thread)}}
-                  open
-                  name={@home_names[row.id]}
-                  decision={
-                    if is_reference(@remote.decisions[row.id]),
-                      do: :sending,
-                      else: @remote.decisions[row.id]
-                  }
-                  down={@remote.offline or row.id in @down}
-                  now={nil}
-                />
+                <.object_marker :for={brief <- @briefs} brief={brief} />
               </div>
               <div :if={@remote.landing == :missing} id="remote-item" class="pt-(--o-gap-block)">
                 <%!-- That machine sends no settled items, so this page cannot tell which it is. --%>
@@ -4686,6 +4734,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   attr :presence, :atom, required: true
   attr :permission?, :boolean, required: true
   attr :diff?, :boolean, required: true
+  attr :asks, :integer, required: true, doc: "how many holds wait here"
 
   defp remote_header(assigns) do
     helper_label = assigns.remote.thread[:helper_label]
@@ -4867,6 +4916,12 @@ defmodule OnticWeb.ThreadLive.Remote do
         class="max-desk:hidden @max-sm:hidden"
       />
       <.last_sent />
+      <%!-- On the phone the machine's name needs the room, and the pill leads there. --%>
+      <ThreadPanel.toggle
+        count={@asks}
+        open={@remote.workbench != nil}
+        class="max-desk:hidden"
+      />
       <.button
         :if={activity?(@remote)}
         id="inspector-toggle"

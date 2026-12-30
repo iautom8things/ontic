@@ -55,9 +55,16 @@ async (page, {act}) => {
 
     await tab.goto(new URL("/chat/backup-desk", page.url()).href)
     await tab.waitForSelector(".phx-connected #composer-input")
-    const cards = [tab.locator("section[data-status][id^=decision-ask-]"), tab.locator("section[data-status][id^=routine-proposal-]")]
-    for (const card of cards) refs.push((await card.getAttribute("id")).match(/h-\d+$/)[0])
-    await checked("thread", ...cards)
+    const markers = [tab.locator("section[data-marker][id^=decision-ask-]"), tab.locator("section[data-marker][id^=routine-proposal-]")]
+    for (const marker of markers) refs.push((await marker.getAttribute("id")).match(/h-\d+$/)[0])
+    // In a thread the cards open in the workbench.
+    const cards = ["decision-ask-", "routine-proposal-"].map(kind => tab.locator("#thread-workbench section[data-status][id^=wb-" + kind + "]"))
+    await checked("thread", ...cards, async id => {
+      if (await tab.locator("#workbench-back:visible").count()) await tab.locator("#workbench-back").click()
+      else await tab.locator("#workbench-toggle").click()
+      await tab.locator("#workbench-rows [data-item]").nth(id.startsWith("decision-") ? 0 : 1).click()
+      await tab.waitForTimeout(500)
+    })
 
     await tab.goto(new URL("/", page.url()).href)
     await tab.waitForSelector(".phx-connected #main")

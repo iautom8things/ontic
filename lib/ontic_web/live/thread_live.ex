@@ -58,7 +58,7 @@ defmodule OnticWeb.ThreadLive do
   import Ecto.Query, only: [from: 2]
   import Ontic.Compat.LegacyOwner, only: [by_owner?: 1]
   import OnticWeb.ThreadComponents, except: [render: 1, update: 2]
-  import OnticWeb.ObjectComponents, only: [object: 1, missing_item: 1]
+  import OnticWeb.ObjectComponents, only: [object: 1, object_marker: 1, missing_item: 1]
 
   alias Ontic.{
     Agents,
@@ -107,6 +107,7 @@ defmodule OnticWeb.ThreadLive do
     SessionLive,
     ShellComponents,
     ThreadComponents,
+    ThreadPanel,
     TicketComponents
   }
 
@@ -242,6 +243,8 @@ defmodule OnticWeb.ThreadLive do
 
   @default_coalesce_ms if Mix.env() == :test, do: 0, else: 150
   @stream_limit 120
+  # The kinds of hold a thread draws a card for.
+  @cards [:cross_domain, :field_change | Presence.hold_kinds()]
   # How many pages with no message one click on Show earlier passes over. Each costs a read.
   @pass_over 20
   # What a window around a turn may fill of it. The rest is for day lines and what comes next.
@@ -311,6 +314,8 @@ defmodule OnticWeb.ThreadLive do
       compact_links: %{},
       pinned_id: nil,
       item: nil,
+      workbench: nil,
+      waits: %{},
       ended: nil,
       failure: nil,
       working: false,
@@ -331,6 +336,7 @@ defmodule OnticWeb.ThreadLive do
       fact_topics: MapSet.new(),
       helpers: [],
       held: 0,
+      held_here: 0,
       followed: false,
       catalog: nil,
       mcp: nil,
@@ -680,7 +686,7 @@ defmodule OnticWeb.ThreadLive do
     if connected?(socket),
       do:
         socket
-        |> assign(inspector: "artifacts", info_open: false)
+        |> assign(inspector: "artifacts", info_open: false, workbench: nil)
         |> push_patch(to: socket.assigns.path, replace: true),
       else: socket
   end
@@ -902,7 +908,7 @@ defmodule OnticWeb.ThreadLive do
       socket =
         socket
         |> Shell.visit_pm(thread)
-        |> assign(held: held)
+        |> assign(held: held, held_here: held_here(thread))
         |> assign_picker(thread)
         |> load_thread_trust_light()
 
@@ -1121,6 +1127,7 @@ defmodule OnticWeb.ThreadLive do
     socket =
       assign(socket,
         selected_worker: nil,
+        workbench: nil,
         inspector: tab,
         inspector_pr_id: pr_id,
         info_open: false,
@@ -3336,7 +3343,9 @@ defmodule OnticWeb.ThreadLive do
       |> Enum.map(&socket.assigns.runs[&1])
       |> Enum.reject(&is_nil/1)
 
-    socket = if id, do: assign(socket, inspector: nil, info_open: false), else: socket
+    socket =
+      if id, do: assign(socket, inspector: nil, info_open: false, workbench: nil), else: socket
+
     socket |> assign(evidence: id) |> put_entries(runs)
   end
 
@@ -4574,6 +4583,15 @@ defmodule OnticWeb.ThreadLive do
         item_landing?: not back?
       )
 
+    # A link to what waits opens it, so its answer is as near as the link.
+    socket =
+      with true <- not back? and connected?(socket) and Hold.current(hold).status == :pending,
+           {:ok, socket} <- open_workbench(socket, hold.id) do
+        socket
+      else
+        _none -> socket
+      end
+
     if connected?(socket) and socket.assigns.loading_history == nil,
       do: item_landed(socket),
       else: socket
@@ -4614,7 +4632,7 @@ defmodule OnticWeb.ThreadLive do
   defp reveal_item(socket, id) do
     socket
     |> assign(item_target: nil)
-    |> push_event("thread-item:reveal", %{id: "entry-" <> id, ring: "section"})
+    |> push_event("thread-item:reveal", %{id: "entry-" <> id, ring: "section > button"})
   end
 
   defp reload_for_item(socket, step, opts) do
@@ -5886,7 +5904,8 @@ defmodule OnticWeb.ThreadLive do
       !a.diff_available ->
         {:noreply, socket}
 
-      inspecting?(a[:inspector], a.info_open, evidence_run(a.evidence, a.runs, a.progress)) ->
+      a.workbench != nil or
+          inspecting?(a[:inspector], a.info_open, evidence_run(a.evidence, a.runs, a.progress)) ->
         {:noreply, diff_in_place(socket, [])}
 
       true ->
@@ -6193,6 +6212,20 @@ defmodule OnticWeb.ThreadLive do
 
     {:noreply, socket}
   end
+
+  def handle_event("open_workbench", _params, %{assigns: %{thread: nil}} = socket),
+    do: {:noreply, socket}
+
+  # The pill above the composer asks for the answer: with no hold that waits, it shows the rest.
+  def handle_event("open_workbench", params, socket) do
+    case open_workbench(socket, params["id"]) do
+      {:ok, socket} -> {:reply, %{open: true}, socket}
+      :none -> {:reply, %{open: false}, socket}
+    end
+  end
+
+  def handle_event("close_workbench", _params, socket),
+    do: {:noreply, assign(socket, workbench: nil)}
 
   def handle_event("close_inspector", _, socket),
     do: {:noreply, socket |> assign(inspector_loading: nil) |> inspect_tab(nil)}
@@ -10220,15 +10253,21 @@ defmodule OnticWeb.ThreadLive do
   @doc false
   def put_hold(socket, nil), do: socket
 
-  def put_hold(socket, %Hold{} = hold) do
+  def put_hold(socket, %Hold{id: id} = hold) do
     socket =
       case socket.assigns.item do
-        %{hold: %Hold{id: id} = previous} = item when id == hold.id and previous != hold ->
+        %{hold: %Hold{id: ^id} = previous} = item when previous != hold ->
           prepare_pin(socket, %{item | hold: hold})
 
         _ ->
           socket
       end
+
+    socket =
+      update(socket, :waits, fn
+        %{^id => entry} = waits -> %{waits | id => %{entry | hold: hold}}
+        waits -> waits
+      end)
 
     shown = socket.assigns.asks[hold.id]
 
@@ -10387,7 +10426,11 @@ defmodule OnticWeb.ThreadLive do
     socket =
       if connected?(socket) and socket.assigns.threads != nil do
         send(self(), {:thread_changed, socket.assigns.slug})
-        assign(socket, held: held(socket.assigns.thread))
+        thread = socket.assigns.thread
+
+        socket
+        |> assign(held: held(thread), held_here: held_here(thread))
+        |> refresh_waits()
       else
         socket
       end
@@ -10397,6 +10440,62 @@ defmodule OnticWeb.ThreadLive do
 
   defp held(nil), do: 0
   defp held(thread), do: Presence.waiting(thread.key)
+
+  # What waits in the workbench. The count of the lists leaves out a message to another domain
+  # and a changed field, and it has moves into a project, which are answered on their own card.
+  defp held_here(nil), do: 0
+  defp held_here(thread), do: length(Presence.pending_holds([thread.key], Hold.asking(), @cards))
+
+  ## The workbench
+
+  # `key` is a hold's id, nil for what waits or "oldest" for what waits longest.
+  defp open_workbench(socket, key) do
+    socket = load_waits(socket)
+    at = if key == "oldest", do: ThreadPanel.oldest(briefs(socket.assigns)), else: key
+
+    if key == "oldest" and at == nil,
+      do: :none,
+      else:
+        {:ok,
+         socket
+         |> inspect_tab(nil)
+         |> assign(workbench: %{at: at, turn: System.unique_integer()})}
+  end
+
+  # What waits here, also from an earlier session or with no row on the page.
+  defp load_waits(%{assigns: %{thread: thread}} = socket) do
+    holds =
+      for {_key, hold} <- Presence.pending_holds([thread.key], Hold.waiting(), @cards), do: hold
+
+    entries = holds |> prepare_hold_entries(thread) |> Map.values()
+    assign(socket, waits: Map.new(entries, &{&1.hold.id, &1}))
+  end
+
+  # One answered meanwhile stays, as the workbench shows it settled.
+  defp refresh_waits(%{assigns: %{workbench: %{}, waits: waits}} = socket) do
+    socket = load_waits(socket)
+    gone = Map.drop(waits, Map.keys(socket.assigns.waits))
+
+    settled =
+      for {id, entry} <- gone, hold = Holds.get(id), into: %{}, do: {id, %{entry | hold: hold}}
+
+    update(socket, :waits, &Map.merge(settled, &1))
+  end
+
+  defp refresh_waits(socket), do: socket
+
+  defp briefs(%{asks: asks, waits: waits, item: item, thread: thread}) do
+    # What a link points at can be from an earlier session, answered long ago.
+    linked = with %{hold: %Hold{id: id}} <- item, do: %{id => item}, else: (_ -> %{})
+
+    linked
+    |> Map.merge(waits)
+    |> Map.merge(asks, fn _id, waiting, shown ->
+      if draft?(shown) and !is_map_key(shown, :signoff), do: waiting, else: shown
+    end)
+    |> Map.values()
+    |> Enum.map(&ObjectComponents.brief(Map.put_new(&1, :who, ObjectComponents.who_name(thread))))
+  end
 
   ## The stream
 
@@ -11759,7 +11858,8 @@ defmodule OnticWeb.ThreadLive do
       <%= if @item == :missing do %>
         <.missing_item />
       <% else %>
-        <.object entry={@item} thread={@thread} />
+        <.object :if={!@thread} entry={@item} thread={@thread} />
+        <.object_marker :if={@thread} brief={ObjectComponents.brief(@item)} />
       <% end %>
     </div>
     """
@@ -12174,6 +12274,20 @@ defmodule OnticWeb.ThreadLive do
             now={DateTime.utc_now()}
           />
         </.sheet>
+        <.live_component
+          :if={@thread && !@room?}
+          module={ThreadPanel}
+          id={"workbench-" <> @thread.slug}
+          open={@workbench != nil}
+          at={@workbench[:at]}
+          turn={@workbench[:turn]}
+          briefs={
+            if @workbench,
+              do: briefs(%{asks: @asks, waits: @waits, item: @item, thread: @thread}),
+              else: []
+          }
+          thread={@thread}
+        />
         <WorkerPeekDrawer.drawer
           :if={@worker_peek}
           peek={@worker_peek}
@@ -12234,8 +12348,10 @@ defmodule OnticWeb.ThreadLive do
       <div
         id="thread"
         data-inspector-open={
-          inspecting?(@inspector, @info_open, evidence_run(@evidence, @runs, @progress))
+          @workbench != nil or
+            inspecting?(@inspector, @info_open, evidence_run(@evidence, @runs, @progress))
         }
+        data-workbench={@held_here > 0 or map_size(@asks) > 0}
         data-diff-beside={@diff_available and @diff_beside?}
         class="flex min-h-full flex-col"
       >
@@ -12285,6 +12401,8 @@ defmodule OnticWeb.ThreadLive do
             profile_domains={@profile_domains}
             info_open={@info_open}
             find_open={@find != nil}
+            asks_open={@held_here}
+            workbench={@workbench != nil}
             waiting={@waiting}
             home={@live_action == :home}
             chief={@home_chief && !@home_chief.archived_at && @home_chief}
@@ -13063,7 +13181,7 @@ defmodule OnticWeb.ThreadLive do
                 this.markEarlierBusy(earlierBtn)
               }
               const card = e.target.closest("[data-pill]"), pressed = card && e.target.closest(WIDGET)
-              if (pressed) this.hold(pressed.matches("[aria-expanded]") ? card : this.cardAfter(card))
+              if (pressed) this.hold(pressed.matches("[aria-expanded]") || card.matches("[data-marker]") ? card : this.cardAfter(card))
               if (e.target.closest("summary, [data-show-all], #show-earlier, #retry-earlier, [phx-click=part_view], .o-council-row")) this.release()
             }
             const reveal = () => { this.card = null; this.release(); this.held = Date.now() + 1500 }
@@ -13255,7 +13373,15 @@ defmodule OnticWeb.ThreadLive do
             const home = document.getElementById("home")
             if (home) return this.homeAnchor(home, edge)
             const under = this.entryAnchor(edge), row = this.heldCard()
-            return row ? {row, id: row.id, top: row.getBoundingClientRect().top, under} : under
+            if (!row) return under
+            // A linked thread drops the line of what is answered. The next line then stays instead.
+            const after = row.matches("[data-marker]") && row.nextElementSibling
+            const line = this.scroller.getBoundingClientRect().bottom - (this.dock?.offsetHeight || 0)
+            const top = after && after.getBoundingClientRect().top
+            return {
+              row, id: row.id, top: row.getBoundingClientRect().top, under,
+              after: after && top < line ? {row: after, id: after.id, top, under} : null
+            }
           },
           // At the top this is #home itself, so nothing inside it moves the page.
           homeAnchor(home, edge) {
@@ -13306,13 +13432,14 @@ defmodule OnticWeb.ThreadLive do
               row = document.getElementById(anchor.next) || rows[anchor.index] || rows[rows.length - 1]
               top = Math.max(top, this.edge())
             }
-            if (!row) return this.restore(anchor.under)
+            if (!row && anchor.after) this.card = {id: anchor.after.id, seen: false}
+            if (!row) return this.restore(anchor.after || anchor.under)
             const delta = anchor.part?.isConnected
               ? anchor.part.getBoundingClientRect().top - anchor.partTop
               : row.getBoundingClientRect().top - top
-            if (Math.abs(delta) > 0.5) {
-              this.move(delta)
-            }
+            // The browser can have pulled the page to this very place. Then that is no pull to take back.
+            if (Math.abs(delta) > 0.5) this.move(delta)
+            else this.last = this.scroller.scrollTop
             return {...anchor, row, id: row.id, top}
           },
           blank(space = this.spacer) { return parseFloat(space?.style.height) || 0 },
@@ -13335,8 +13462,16 @@ defmodule OnticWeb.ThreadLive do
           room(top = this.scroller.scrollTop) {
             if (!this.spacer || this.place === "/") return
             const s = this.scroller, blank = this.blank()
-            const need = Math.max(0, Math.ceil(top + s.clientHeight - (s.scrollHeight - blank)))
-            if (need !== blank) this.spacer.style.height = need + "px"
+            let rows = s.scrollHeight - blank, high = blank
+            // A thread that ends above the bottom of the page is measured as tall as the page. A
+            // full page of blank space shows how tall its rows are.
+            if (top > 0 && s.scrollHeight <= s.clientHeight) {
+              high = blank + s.clientHeight
+              this.spacer.style.height = high + "px"
+              rows = s.scrollHeight - high
+            }
+            const need = Math.max(0, Math.ceil(top + s.clientHeight - rows))
+            if (need !== high) this.spacer.style.height = need + "px"
           },
           markEarlierBusy(btn) {
             if (!btn || btn.dataset.optimisticBusy === "true") return
