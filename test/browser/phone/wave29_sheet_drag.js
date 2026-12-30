@@ -1,7 +1,7 @@
 // A phone sheet follows the finger on its grab bar (docs/design/STYLE.md, Phone sheets): from half
 // to full and back, on a way that leaves the bar, and closed by a drag down, for one sheet after
-// another, also in a window that was wide when the page loaded. A press on Search in the bar
-// drags nothing. The fixture needs Activity in a thread and a picker on /agents/new.
+// another, also over selected text and in a window that was wide when the page loaded. A press on
+// Search in the bar drags nothing. The fixture needs Activity in a thread and a picker on /agents/new.
 async page => {
   const check = (ok, why) => { if (!ok) throw Error(why) }
   const el = selector => page.locator(selector)
@@ -49,6 +49,12 @@ async page => {
   await settled(0.64, "Down from full")
   await drag(sheet, -150, -170)
   await settled(0.92, "Up on a way that leaves the bar")
+  await el(sheet).evaluate(e => getSelection().selectAllChildren(e))
+  await drag(sheet, 190)
+  await settled(0.64, "Down with the text of the sheet selected")
+  await drag(sheet, -150)
+  await settled(0.92, "Up with the text of the sheet selected")
+  await page.evaluate(() => getSelection().removeAllRanges())
 
   const search = await el("#thread-inspector-search").boundingBox()
   await page.mouse.move(search.x + search.width / 2, search.y + search.height / 2)
