@@ -128,6 +128,7 @@ defmodule Ontic.Ontology.Sync.Rows do
     premises = grouped(premises(by, key))
     beside = by |> beside(key) |> Enum.flat_map(fn {a, b} -> [{a, b}, {b, a}] end) |> grouped()
     waiting = grouped(waiting(by, key))
+    twins = MapSet.new(corrected_twins(by, key))
     here = Instances.name()
 
     Map.new(facts, fn fact ->
@@ -144,6 +145,7 @@ defmodule Ontic.Ontology.Sync.Rows do
          at: time(fact.inserted_at),
          corrected_from:
            fact.corrected_from_id || Enum.find_value(due.("corrected_from"), & &1.target_id),
+         twin_corrected: fact.id in twins,
          life: %{
            rev: fact.life_rev,
            ended: fact.status == :replaced,
@@ -243,6 +245,20 @@ defmodule Ontic.Ontology.Sync.Rows do
       :ids ->
         Repo.all(from c in query, where: c.fact_a_id in ^key or c.fact_b_id in ^key)
     end
+  end
+
+  # The facts that another one was merged into which was corrected from a third.
+  defp corrected_twins(by, key) do
+    query =
+      from t in Fact,
+        where: t.end_reason == :merged and not is_nil(t.corrected_from_id),
+        select: t.replaced_by_id
+
+    Repo.all(
+      if by == :project,
+        do: where(query, [t], t.project_id == ^key),
+        else: where(query, [t], t.replaced_by_id in ^key)
+    )
   end
 
   defp waiting(by, key) do
@@ -349,6 +365,7 @@ defmodule Ontic.Ontology.Sync.Rows do
            id: id,
            at: at,
            corrected_from: corrected_from,
+           twin_corrected: false,
            life: life,
            review: review,
            sources: sources,

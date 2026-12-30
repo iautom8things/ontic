@@ -12,6 +12,10 @@ defmodule Ontic.Ontology.Sync.Merge do
     * `review`: `rev`, `state` and `agent_changed`.
     * `sources`, `premises` and `beside` (the facts the owner kept next to this one), each a
       map by a key that is the same on every machine. These only grow.
+    * `corrected_from`: the fact a correction landed here from, or nil. One that is set stays,
+      and of two the smaller id does.
+    * `twin_corrected`: whether that link stands on a fact that was merged into this one, which
+      left its sources here. It does not travel, since each machine has both facts.
 
   For `life` and `review` the higher `rev` wins, each for itself. At a tie, ended wins over
   standing and confirmed over unreviewed, and then the greater canonical text does.
@@ -25,6 +29,8 @@ defmodule Ontic.Ontology.Sync.Merge do
           :sources => %{String.t() => map()},
           :premises => %{String.t() => map()},
           :beside => %{String.t() => true},
+          :corrected_from => String.t() | nil,
+          :twin_corrected => boolean(),
           optional(atom()) => term()
         }
 
@@ -39,7 +45,9 @@ defmodule Ontic.Ontology.Sync.Merge do
         review: Enum.max_by([a.review, b.review], &review_rank/1),
         sources: Map.merge(a.sources, b.sources, fn _key, x, y -> max(x, y) end),
         premises: Map.merge(a.premises, b.premises, fn _key, x, y -> premise(x, y) end),
-        beside: Map.merge(a.beside, b.beside)
+        beside: Map.merge(a.beside, b.beside),
+        corrected_from: earliest(a.corrected_from, b.corrected_from),
+        twin_corrected: a.twin_corrected or b.twin_corrected
     }
   end
 
@@ -65,8 +73,13 @@ defmodule Ontic.Ontology.Sync.Merge do
         do: %{newer.review | rev: max(older.review.rev, newer.review.rev) + 1},
         else: older.review
 
-    {%{older | review: review, sources: Map.merge(newer.sources, older.sources)},
-     %{newer | life: ended}}
+    {%{
+       older
+       | review: review,
+         sources: Map.merge(newer.sources, older.sources),
+         twin_corrected:
+           older.twin_corrected or newer.twin_corrected or newer.corrected_from != nil
+     }, %{newer | life: ended}}
   end
 
   @doc "Whether the fact stands."
@@ -79,16 +92,27 @@ defmodule Ontic.Ontology.Sync.Merge do
     premises = for {id, p} <- state.premises, do: [id, p.settled_at, p.retired_at]
 
     text =
-      Jason.encode!([
-        life(state.life),
-        review(state.review),
-        state.sources |> Map.keys() |> Enum.sort(),
-        Enum.sort(premises),
-        state.beside |> Map.keys() |> Enum.sort()
-      ])
+      Jason.encode!(
+        [
+          life(state.life),
+          review(state.review),
+          state.sources |> Map.keys() |> Enum.sort(),
+          Enum.sort(premises),
+          state.beside |> Map.keys() |> Enum.sort()
+        ] ++ if(link_lost?(state), do: ["corrected_from"], else: [])
+      )
 
     :sha256 |> :crypto.hash(text) |> binary_part(0, 8) |> Base.encode16(case: :lower)
   end
+
+  # A correction leaves a source that names the fact it corrected, so a fact with that source and
+  # no link to it lost the link on the way. Only such a fact gets another mark, and with it is
+  # fetched again. All others keep the mark that a release from before this gives them.
+  defp link_lost?(%{corrected_from: nil, twin_corrected: false, sources: sources}) do
+    Enum.any?(sources, &match?({_key, %{"locator" => %{"correction_of" => _ref}}}, &1))
+  end
+
+  defp link_lost?(_state), do: false
 
   defp life_rank(life),
     do: {life.rev, if(ended?(life), do: 1, else: 0), Jason.encode!(life(life))}

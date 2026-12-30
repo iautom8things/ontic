@@ -571,7 +571,9 @@ decisions:
     the same in any order and when a row comes twice. One statement under two ids
     keeps the older one, and the newer ends as merged into it. Two values that
     disagree open a conflict without an item, and an answer from another machine
-    closes it. digests/2 and ids/3 compare a mark over the whole state and not
+    closes it. The fact a correction came from travels too, and one that lost it on the way
+    gets it back in the next run.
+    digests/2 and ids/3 compare a mark over the whole state and not
     the counts alone, since two machines that each changed a fact once have equal
     counts. A fact about a node of another domain, and one the secret scan stops,
     stays home and is counted. One whose statement stands there in another project

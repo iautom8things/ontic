@@ -829,7 +829,7 @@ defmodule OnticWeb.ProjectComponents do
         patch={"/projects/" <> @slug <> "?review=conflict"}
         class="inline-flex min-h-(--o-hit) items-center font-semibold text-ink-2 underline decoration-line-strong underline-offset-2 hover:text-ink desk:min-h-0"
       >
-        {@facts.conflicts} facts in conflict
+        {@facts.conflicts} {if @facts.conflicts == 1, do: "fact", else: "facts"} in conflict
       </.link>
     </div>
     """
