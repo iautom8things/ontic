@@ -99,6 +99,7 @@ defmodule Ontic.Agents.HouseLinesTest do
         ],
         do: assert(with_caps =~ ~r/`decisions_ask`[^\n]*#{wait}/)
 
+    assert with_caps =~ "Write the card so that it can be understood without the thread"
     assert with_caps =~ "What you can settle yourself, settle without asking."
     assert with_caps =~ "`commitments_track`"
     assert with_caps =~ "`routines_propose`"
