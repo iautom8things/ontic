@@ -151,6 +151,9 @@ defmodule Ontic.Mcpd.ClientTest do
     assert answers.(401, refusal.("auth_failed", nil)) ==
              {:error, {:refused, "auth_failed", "Not now."}}
 
+    assert answers.(503, refusal.("needs_sign_in", nil)) ==
+             {:error, {:refused, "needs_sign_in", "Not now."}}
+
     assert {:error, {:failing, words}} = answers.(403, "forbidden")
     assert words =~ "refused Ontic's bearer"
 

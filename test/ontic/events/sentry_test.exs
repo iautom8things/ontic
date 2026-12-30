@@ -191,6 +191,25 @@ defmodule Ontic.Events.SentryTest do
     assert Repo.get!(Source, subscription.source_id).error == nil
   end
 
+  # mcpd forgets the login when it restarts, and gets it back when a person is there.
+  @tag spec: "ontic.events.mcpd"
+  test "hours without a sign-in lose nothing, and the read after them is not silent", ctx do
+    [one, two] = [issue(1, @at), issue(2, at(1))]
+    put!(issues: [two, one], page: 2)
+    subscription = active!(ctx.session)
+    refused = {:error, {:refused, "needs_sign_in", "sentry needs a login"}}
+    for _minute <- 1..20, do: assert(heard(subscription, [], answer: refused) == [])
+    assert Repo.reload!(subscription).status == :active
+
+    new = for id <- 3..7, do: issue(id, at(id * 3600))
+    returned = back(one, at(4 * 3600))
+    keys = heard(subscription, [returned, two | new], page: 2)
+    assert ["issue:1:regressed:" <> _ | created] = keys
+    assert created == for(id <- 3..7, do: "issue:#{id}:created")
+    assert Repo.get!(Source, subscription.source_id).error == nil
+    assert heard(subscription, [returned, two | new], page: 2) == keys
+  end
+
   @tag spec: "ontic.events.mcpd"
   test "a pause the service asked for is kept", ctx do
     put!(issues: [])
