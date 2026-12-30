@@ -9403,7 +9403,7 @@ defmodule OnticWeb.ThreadComponents do
           data-open={@open_asks}
           class={[
             "hidden min-w-0 flex-1 justify-center has-[button]:flex",
-            "band-question:basis-full",
+            "band-question:basis-full max-desk:band-question:mb-2",
             "@max-2xl:band-return:basis-full",
             !@in_thread && "pb-2"
           ]}
