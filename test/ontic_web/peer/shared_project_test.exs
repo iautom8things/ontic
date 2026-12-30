@@ -393,6 +393,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
     # One that is not stored yet, as while Ontic updates, is only named.
     kept = %{you | "attachments" => [theirs]} |> Map.put("kept", "Sends after the update")
+    assert Page.opened_json("plan", %{"plan" => [%{"content" => "Read"}]}) == nil
     told = Page.opened_json("entries", %{"entries" => [kept], "live" => nil}, [])
     assert [%{"text" => "Look\n\nAttached: b.png", "attachments" => []}] = told["entries"]
   end

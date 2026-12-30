@@ -89,9 +89,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   import OnticWeb.ObjectComponents, only: [object_marker: 1, missing_item: 1]
   import OnticWeb.ShellComponents, only: [lamp: 1]
   import OnticWeb.Components.ThreadContextComponents, only: [inspector_context: 1]
-  import OnticWeb.Components.ThreadTrustComponents, only: [inspector_ledger: 1]
+  import OnticWeb.Components.ThreadTrustComponents, only: [inspector_ledger: 1, plan_bar: 1]
 
-  alias Ontic.{Artifacts, Attention, Domains, Repo, Runtime, Stamp}
+  alias Ontic.{Activity, Artifacts, Attention, Domains, Repo, Runtime, Stamp}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
@@ -232,6 +232,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "mode" => read.mode && to_string(read.mode),
       "turn_at" => if(window == nil, do: read.turn_at),
       "live" => if(window == nil and id != nil, do: live(read.state)),
+      "plan" => if(window == nil and not opened?, do: read.state.plan),
       "ended" => if(window == nil and id == nil, do: ended_json(thread, only)),
       # A restart stopped its turn, which goes on once the session is back.
       "cut" =>
@@ -1247,6 +1248,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       offline_why: Reach.why(Store.get(instance)),
       database_down?: database_down?(Store.get(instance)),
       live: nil,
+      # The running turn's step list, none from an older Ontic.
+      plan: [],
       # What the program there runs by itself: the strip's rows, and whether it works.
       work: [],
       works: false,
@@ -2045,6 +2048,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_limits()
     |> refresh_worker()
     |> status(page, time(page["turn_at"]))
+    |> put(plan: [])
+    |> put_plan(page)
     |> draw_page(page, told)
     |> put_ended(ended)
     |> put_switch()
@@ -2082,6 +2087,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> count_made(socket)
     |> then(&if(data["status"] in ~w(idle ended), do: showed(&1, data), else: &1))
   end
+
+  defp on_event({"plan", data}, socket), do: socket |> put_plan(data) |> follow_turn()
 
   defp on_event({"unsaid", %{"message_id" => mid}}, socket), do: unsay(socket, mid)
 
@@ -2432,6 +2439,20 @@ defmodule OnticWeb.ThreadLive.Remote do
     )
     |> beside(data)
   end
+
+  # A list that cannot be read changes nothing.
+  defp put_plan(socket, data) do
+    case Activity.plan_steps(%{"plan" => data["plan"]}) do
+      nil -> socket
+      steps -> put(socket, plan: steps)
+    end
+  end
+
+  # Nobody knows how far a turn on a machine out of reach is.
+  defp plan(%{offline: false, status: status, plan: plan}) when status in [:running, :waiting],
+    do: plan
+
+  defp plan(_remote), do: []
 
   # A program that goes on after its turn works, as in its own thread there.
   defp beside(socket, %{"live" => %{"work" => work} = live}) do
@@ -2954,7 +2975,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{instance: instance, slug: slug, key: key} = remote
 
     if connected?(socket) do
-      start_async(socket, {:remote, :activity, {key, asked}}, fn ->
+      socket
+      |> put(activity: Map.put(remote.activity, :reading, :now))
+      |> start_async({:remote, :activity, {key, asked}}, fn ->
         Fleet.get_activity(instance, slug, if(asked != "latest", do: asked))
       end)
     else
@@ -3042,20 +3065,38 @@ defmodule OnticWeb.ThreadLive.Remote do
     Entries.find_work(Entries.new(), runs, id)
   end
 
-  # A running turn in the drawer reads again while it works, once a second at most.
-  defp follow_turn(%{assigns: %{remote: %{activity: %{} = activity} = remote}} = socket) do
+  # A running turn in the drawer reads again when that machine says that something changed,
+  # once a second at most and one read at a time. What changes during a read asks for one more.
+  defp follow_turn(%{assigns: %{remote: %{activity: %{reading: _} = activity}}} = socket),
+    do: put(socket, activity: %{activity | reading: :again})
+
+  defp follow_turn(socket), do: read_turn_in(socket, 1_000)
+
+  # A read that comes sooner takes the place of a later one.
+
+  defp read_turn_in(%{assigns: %{remote: %{activity: %{} = activity} = remote}} = socket, ms) do
     waits? =
       activity.state == :none or match?(%{done?: false}, activity.run) or runs_on?(activity.run)
 
-    if waits? and not Map.has_key?(activity, :timer) do
-      timer = Process.send_after(self(), {:remote_activity, remote.key}, 1_000)
-      put(socket, activity: Map.put(activity, :timer, timer))
-    else
-      socket
+    case activity[:timer] do
+      {_timer, sooner} when sooner <= ms ->
+        socket
+
+      later when waits? ->
+        with {timer, _ms} <- later, do: Process.cancel_timer(timer)
+        timer = Process.send_after(self(), {:remote_activity, remote.key}, ms)
+        put(socket, activity: Map.put(activity, :timer, {timer, ms}))
+
+      _none ->
+        socket
     end
   end
 
-  defp follow_turn(socket), do: socket
+  defp read_turn_in(socket, _ms), do: socket
+
+  # What no event tells still shows while the turn runs.
+  defp quiet_read_ms,
+    do: Keyword.get(Ontic.Env.get(Ontic.Fleet, []), :quiet_read_ms, 10_000)
 
   defp runs_on?(%{subagents: agents, jobs: jobs}),
     do: Enum.any?(agents ++ jobs, &(&1.status == :running))
@@ -3783,7 +3824,15 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, :activity, {key, asked}}, result, socket) do
     case socket.assigns.remote do
       %{key: ^key, activity: %{asked: ^asked} = activity} ->
-        {:noreply, put_turn(socket, activity, result)}
+        {reading, activity} = Map.pop(activity, :reading)
+        socket = socket |> put(activity: activity) |> put_turn(activity, result)
+
+        {:noreply,
+         cond do
+           reading == :again -> follow_turn(socket)
+           socket.assigns.remote.status == :running -> read_turn_in(socket, quiet_read_ms())
+           true -> socket
+         end}
 
       _left ->
         {:noreply, socket}
@@ -4811,11 +4860,12 @@ defmodule OnticWeb.ThreadLive.Remote do
                 :if={@remote.thread.record && @remote.thread.record.archived_at}
                 record={@remote.thread.record}
               />
+              <.plan_bar :if={@remote.loaded} id="thread-plan-bar" steps={plan(@remote)} />
               <.work_row
                 :if={@running && @remote.loaded}
                 live={work_line(@remote)}
                 waiting={@remote.status == :waiting and @linked_presence == :waiting}
-                since={@remote.turn_at}
+                since={if !@remote.offline, do: @remote.turn_at}
               />
               <.subagent_strip
                 :if={@remote.loaded and not @remote.offline}
@@ -4978,7 +5028,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         id="thread-mark"
         mark={header_mark(@remote)}
         size={32}
-        presence={@presence}
+        presence={if @remote.offline, do: :off, else: @presence}
         label={@remote.thread.name}
         class="max-desk:-ml-2.5"
       />
@@ -5037,7 +5087,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           <span
             id="thread-state"
             data-presence={@presence}
-            class={["shrink-0 font-semibold", presence_ink(@presence)]}
+            class={["shrink-0 font-semibold", presence_ink(if !@remote.offline, do: @presence)]}
           >
             {Presence.word(@presence)}
           </span>
@@ -5406,6 +5456,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     ~H"""
     <.evidence_drawer
       run={@remote.activity.run}
+      plan={if @remote.activity.run[:done?] == false, do: plan(@remote), else: []}
       links={@links}
       remote={Map.put(@remote, :tabs, tabs(@remote))}
       thread={voice(@remote.thread)}
@@ -5438,6 +5489,9 @@ defmodule OnticWeb.ThreadLive.Remote do
         close_id="evidence-close"
         close={JS.patch(Fleet.thread_path(@remote.instance, @remote.slug))}
       />
+      <div :if={@remote.activity.asked == "latest" and plan(@remote) != []} class="px-4 pt-3">
+        <.plan_bar id="activity-plan-bar" steps={plan(@remote)} />
+      </div>
       <div id="remote-activity-state" role="status" class="px-4 py-3 text-meta text-graphite">
         <%= case @remote.activity.state do %>
           <% :loading -> %>

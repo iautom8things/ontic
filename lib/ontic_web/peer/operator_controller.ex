@@ -663,6 +663,8 @@ defmodule OnticWeb.Peer.OperatorController do
             seen: MapSet.new([page["session_id"]]),
             state: state,
             status: status,
+            live: page["live"],
+            plan: page["plan"],
             beat: beat,
             queued: queued,
             facts: facts,
@@ -720,13 +722,12 @@ defmodule OnticWeb.Peer.OperatorController do
 
       {:session, ^id, {:event, stamped}} when is_binary(id) ->
         {state, changed} = RemoteThread.step(s.state, stamped, id)
-        beside? = changed == [] and state.work != s.state.work
         s = %{s | state: state}
 
-        # The program's own work goes on beside the entries, also after the turn.
-        if beside?,
-          do: emit(conn, s, "status", status_json(s, nil)),
-          else: emit_entries(conn, s, changed)
+        with {:ok, conn, s} <- maybe_entries(conn, s, changed),
+             {:ok, conn, s} <- maybe_live(conn, s),
+             {:ok, conn, s} <- maybe_plan(conn, s),
+             do: follow(conn, s)
 
       {:session, ^id, {:status, status}} when is_binary(id) ->
         {state, changed} =
@@ -740,7 +741,8 @@ defmodule OnticWeb.Peer.OperatorController do
         if status in [:idle, :ended] and s.visits == :stream, do: visited(s.thread)
 
         with {:ok, conn, s} <- maybe_entries(conn, s, changed),
-             {:ok, conn} <- event(conn, "status", status_json(s, nil)) do
+             {:ok, conn, s} <- say_status(conn, s),
+             {:ok, conn, s} <- maybe_plan(conn, s) do
           if status == :ended, do: emit_ended(conn, s), else: follow(conn, s)
         end
 
@@ -937,7 +939,9 @@ defmodule OnticWeb.Peer.OperatorController do
     sent = for {_mid, entry} <- sent, do: %{entry | "queued" => false}
 
     with {:ok, conn, s} <- maybe_entries(conn, s, switch ++ sent ++ changed),
-         {:ok, conn} <- event(conn, "status", status_json(s, nil)),
+         {:ok, conn, s} <- say_status(conn, s),
+         # The new session's own list, also when it looks like the one before it.
+         {:ok, conn, s} <- maybe_plan(conn, %{s | plan: nil}),
          {:ok, conn, s} <- arrived(conn, s),
          do: settle_ended(conn, s, Thread.session(new))
   end
@@ -1013,9 +1017,46 @@ defmodule OnticWeb.Peer.OperatorController do
   defp maybe_entries(conn, s, changed) do
     {changed, facts} = RemoteThread.with_facts(changed, key_focus(conn), s.facts)
 
-    case event(conn, "entries", %{"entries" => changed, "live" => RemoteThread.live(s.state)}) do
-      {:ok, conn} -> {:ok, conn, %{s | facts: facts}}
+    live = RemoteThread.live(s.state)
+
+    case event(conn, "entries", %{"entries" => changed, "live" => live}) do
+      {:ok, conn} -> {:ok, conn, %{s | facts: facts, live: live}}
       {:error, _closed} -> conn
+    end
+  end
+
+  # What the agent does now, and the program's own work beside the turn or after it, change
+  # with no entry too. An opened thread hears of neither, only whether something works.
+  defp maybe_live(conn, s) do
+    live = RemoteThread.live(s.state)
+
+    if told_live(conn, live) == told_live(conn, s.live),
+      do: {:ok, conn, s},
+      else: say_status(conn, s)
+  end
+
+  defp told_live(conn, live),
+    do: if(opened?(conn), do: live && Map.take(live, ["works"]), else: live)
+
+  defp say_status(conn, s) do
+    json = status_json(s, nil)
+
+    case event(conn, "status", json) do
+      {:ok, conn} -> {:ok, conn, %{s | live: json["live"]}}
+      {:error, _closed} -> conn
+    end
+  end
+
+  # The step list of the running turn, whole, each time it changes, and empty once the turn is
+  # over (ontic.web.threads.req.linked_plan). An opened thread sends none.
+  defp maybe_plan(conn, %{state: %{plan: plan}} = s) do
+    if opened?(conn) or plan == s.plan do
+      {:ok, conn, s}
+    else
+      case event(conn, "plan", %{"plan" => plan}) do
+        {:ok, conn} -> {:ok, conn, %{s | plan: plan}}
+        {:error, _closed} -> conn
+      end
     end
   end
 

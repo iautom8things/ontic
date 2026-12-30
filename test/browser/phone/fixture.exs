@@ -85,6 +85,7 @@ defmodule Ontic.PhoneProbes do
       "seed-charts" => &seed_wave34/0,
       "seed-plan" => fn -> seed_wave21("tide-table") end,
       "plan-turn" => &plan_turn/0,
+      "linked-plan" => &linked_plan/0,
       "seed-draft" => &seed_wave36/0,
       "drop-drafts" => &drop_wave36/0,
       "seed-workbench" => fn -> seed_wave21("paint-shop", %{pace: true}) end,
@@ -1070,17 +1071,13 @@ defmodule Ontic.PhoneProbes do
   # A turn that keeps a plan of many steps, then settles it with one that failed.
   defp plan_turn do
     plan = fn status ->
-      todos =
-        for n <- 1..14,
-            do: %{"content" => "Read the gauge at pier #{n} and note it", "status" => status.(n)}
-
       id = "plan-#{System.unique_integer([:positive])}"
 
       [
         %{
           "event" => "tool_started",
           "name" => "TodoWrite",
-          "input" => %{"todos" => todos},
+          "input" => %{"todos" => piers(status)},
           "call_id" => id
         },
         %{"event" => "tool_updated", "status" => "completed", "output" => "ok", "call_id" => id},
@@ -1088,22 +1085,28 @@ defmodule Ontic.PhoneProbes do
       ]
     end
 
-    at_ten =
-      &cond do
-        &1 < 10 -> "completed"
-        &1 == 10 -> "in_progress"
-        true -> "pending"
-      end
-
-    settled = &(%{11 => "failed", 12 => "skipped"}[&1] || "completed")
-
     said = [
       %{"event" => "text_delta", "message_id" => "tides", "text" => "The table is ready."},
       %{"event" => "message_done", "message_id" => "tides"}
     ]
 
-    play!("Make the table.", next_reply(), plan.(at_ten) ++ plan.(settled) ++ said)
+    play!("Make the table.", next_reply(), plan.(at_ten()) ++ plan.(settled()) ++ said)
   end
+
+  defp piers(status) do
+    for n <- 1..14,
+        do: %{"content" => "Read the gauge at pier #{n} and note it", "status" => status.(n)}
+  end
+
+  defp at_ten do
+    &cond do
+      &1 < 10 -> "completed"
+      &1 == 10 -> "in_progress"
+      true -> "pending"
+    end
+  end
+
+  defp settled, do: &(%{11 => "failed", 12 => "skipped"}[&1] || "completed")
 
   # A thread that opens with charts between its messages, one of them in a file.
   defp seed_wave34 do
@@ -1379,13 +1382,27 @@ defmodule Ontic.PhoneProbes do
     tell_linked(Map.merge(entry, %{"text" => text, "done" => true, "reply" => true}))
   end
 
-  defp tell_linked(entry) do
-    data = "event: entries\ndata: #{Jason.encode!(%{"entries" => [entry]})}\n\n"
+  defp tell_linked(entry), do: tell_linked("entries", %{"entries" => [entry]})
 
-    for width <- ~w(1440 390) do
-      {owner, ref} = :persistent_term.get({:linked_page, "log-" <> width})
-      send(owner, {:remote_thread, ref, {:data, data}})
+  defp tell_linked(event, data) do
+    data = "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
+
+    for width <- ~w(1440 390),
+        {owner, ref} <- [:persistent_term.get({:linked_page, "log-" <> width}, nil)],
+        do: send(owner, {:remote_thread, ref, {:data, data}})
+  end
+
+  # The turn of plan_turn/0 on another machine, as its stream tells it.
+  defp linked_plan do
+    tell_linked("status", %{"status" => "running", "live" => %{"text" => "Reading the gauges"}})
+
+    for status <- [at_ten(), settled()] do
+      tell_linked("plan", %{"plan" => piers(status)})
+      Process.sleep(7000)
     end
+
+    tell_linked("plan", %{"plan" => []})
+    tell_linked("status", %{"status" => "idle"})
   end
 
   defp next_reply,

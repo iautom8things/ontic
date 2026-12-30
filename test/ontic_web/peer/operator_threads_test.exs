@@ -324,6 +324,62 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert page.()["turn_at"] == began
   end
 
+  @tag spec: "ontic.web.threads.req.linked_plan"
+  test "the stream says each step list and what the agent does during a run of calls, once",
+       %{s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    open_stream("triage-pm")
+    assert %{"plan" => []} = await_sse("page", "Triage PM")
+
+    todos = fn status -> [%{"content" => "Read the gauge", "status" => status}] end
+
+    call = fn id, name, input ->
+      [
+        %{"event" => "tool_started", "name" => name, "input" => input, "call_id" => id},
+        %{"event" => "tool_updated", "status" => "completed", "output" => "ok", "call_id" => id}
+      ]
+    end
+
+    wait = [%{"sleep" => 50}]
+
+    events =
+      call.("c1", "TodoWrite", %{"todos" => todos.("in_progress")}) ++
+        call.("c2", "Bash", %{"command" => "mix test"}) ++
+        wait ++
+        call.("c3", "TodoWrite", %{"todos" => todos.("in_progress")}) ++
+        call.("c4", "TodoWrite", %{"todos" => todos.("completed")}) ++ wait
+
+    file = Path.join(Ontic.TestTmp.dir!("linked-plan"), "turn.jsonl")
+    File.write!(file, Enum.map_join(events, &(Jason.encode!(&1) <> "\n")))
+
+    send = %{"text" => "!replay #{file}", "message_id" => "m-plan"}
+    call("operator-key", :post, "/peer/v1/operator/threads/triage-pm/send", send)
+
+    told = events_until(fn name, data -> name == "status" and data["status"] == "idle" end)
+    plans = for {"plan", %{"plan" => plan}} <- told, do: Enum.map(plan, & &1["status"])
+    assert plans == [["in_progress"], ["done"], []]
+
+    lives = for {"status", %{"live" => live, "status" => "running"}} <- told, do: live["text"]
+    assert Enum.any?(lives, &(&1 =~ "mix test" or &1 =~ "Running"))
+    assert lives == Enum.dedup(lives)
+  end
+
+  # Every event the stream sends up to the first that last?/2 names, with it.
+  defp events_until(last?, seen \\ []) do
+    receive do
+      {:fleet_stream, 1, chunk} ->
+        {events, _rest} = Ontic.Fleet.Remote.parse_events(chunk)
+        seen = seen ++ events
+
+        if Enum.any?(events, fn {name, data} -> last?.(name, data) end),
+          do: seen,
+          else: events_until(last?, seen)
+    after
+      5_000 -> flunk("the stream stopped at #{inspect(List.last(seen))}")
+    end
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread_api"
   test "the stream sends the newest page, then a send's reply as it streams", %{s: s, log: log} do
     id = start!(s.pm)
