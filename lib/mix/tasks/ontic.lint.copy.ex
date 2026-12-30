@@ -33,7 +33,7 @@ defmodule Mix.Tasks.Ontic.Lint.Copy do
     lib/ontic/backfill.ex lib/ontic/backfill/digest.ex lib/ontic/backfill/work.ex lib/ontic/bw.ex
     lib/ontic/domains.ex lib/ontic/evals.ex lib/ontic/harness/acp/canary.ex lib/ontic/holds.ex
     lib/ontic/holds/draft.ex lib/ontic/holds/sender.ex
-    lib/ontic/jobs/protocol_canary.ex lib/ontic/look.ex lib/ontic/mcpd/poller.ex
+    lib/ontic/canary/card.ex lib/ontic/look.ex lib/ontic/mcpd/poller.ex
     lib/ontic/ontology.ex lib/ontic/pending.ex lib/ontic/projects.ex lib/ontic/repos.ex
     lib/ontic/runtime.ex
     lib/ontic/runtime/session.ex lib/ontic/runtime/session/core.ex lib/ontic/workers.ex

@@ -1129,7 +1129,7 @@ defmodule OnticWeb.InstancesComponents do
     """
   end
 
-  defp canary(%{result: %{status: :drift}} = assigns) do
+  defp canary(%{result: %{status: _drift_or_no_answer}} = assigns) do
     ~H"""
     <.failure
       id={"canary-#{@harness}-drift"}
@@ -1149,6 +1149,9 @@ defmodule OnticWeb.InstancesComponents do
 
   # What changed stays in the failure Diagnose carries. No version means
   # the check never got a working reply.
+  defp canary_words(%{status: :no_answer, version: nil, differences: [why | _]}, harness),
+    do: "#{harness_text(harness)} did not start: #{why}."
+
   defp canary_words(%{version: nil}, harness),
     do: "Could not check #{harness_text(harness)} on this machine."
 

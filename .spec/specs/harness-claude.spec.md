@@ -109,16 +109,19 @@ decisions:
   statement: "`Ontic.Canary.run(:claude)` launches the agent shim with `--print --no-session-persistence`, stream-json input and output and `--strict-mcp-config`, under a `CLAUDE_CONFIG_DIR` of its own that holds no login, writes a `control_request` of subtype `initialize` and then one of subtype `mcp_status`, and writes no user message, so no model call happens. The process is gone when `run/1` returns, and a Claude that exits before it answers ends the probe at once, with no wait for an exit already seen."
 - id: ontic.harness.claude.req.canary_matches_recording
   priority: must
-  statement: "The canary compares Claude's replies with the recording of S0b's probe (C2 recorded it on 2.1.337 in the canary's own empty home) by shape: the response subtypes and the keys of each response. Values such as the version and server statuses may differ, and keys the recording lacks are allowed, so a newer binary that answers the same shape matches and the result reports its version. A recorded key the reply lacks, a different subtype, a reply or response that is not a JSON object, a nonzero exit or no reply before the canary's timeout is drift, and the result names what differed; no reply shape makes the comparison raise."
+  statement: "The canary compares Claude's replies with the recording of S0b's probe (C2 recorded it on 2.1.337 in the canary's own empty home) by shape: the response subtypes and the keys of each response. Values such as the version and server statuses may differ, and keys the recording lacks are allowed, so a newer binary that answers the same shape matches and the result reports its version. A recorded key the reply lacks, a different subtype, or a reply or response that is not a JSON object is drift, and the result names what differed; no reply shape makes the comparison raise. A Claude that does not start, ends before it answered or gives no reply before the canary's timeout is `:no_answer`, never drift, and the result names the reason."
 - id: ontic.harness.claude.req.canary_hourly
   priority: must
   statement: "`Ontic.Canary.latest(:claude)` returns the cached result with the time it was taken and never starts a process. `Ontic.Canary.refresh/3` probes and caches a result when there is no cached result, when the cached executable identity differs from the current one, or when the cached probe is at least 24 hours old. Between probes it checks the launcher and cached binary path with file stats. It invokes the shim to resolve the binary path on the first check, when the shim stat changes, or at the 24-hour backstop. Otherwise an unchanged executable returns `:fresh` without starting a process. `Ontic.Canary.run/2` records the executable identity with its result, so the nightly job can update the same cache and restart the 24-hour interval. `/healthz` reads the cached result."
 - id: ontic.harness.claude.req.nightly_drift_item
   priority: must
-  statement: "`Ontic.Jobs.ProtocolCanary` runs once a night from Oban's cron and calls `Ontic.Canary.run/2` for each harness `Ontic.Canary.harnesses/0` lists: Claude, and Codex since stage G1 (`Ontic.Harness.Codex.Canary`). On drift it opens one pending item of kind `protocol_drift` naming the harness, the installed version and what differed; on a match it opens none. It never rewrites the recording."
+  statement: "`Ontic.Jobs.ProtocolCanary` runs once a night from Oban's cron and calls `Ontic.Canary.run/2` for each harness `Ontic.Canary.harnesses/0` lists: Claude, and Codex since stage G1 (`Ontic.Harness.Codex.Canary`). A harness that fails gets one pending item of kind `protocol_drift`, whose text and refs come from `Ontic.Canary.Card` alone. One that gave no answer reads \"Codex did not start\" with the reason and what the owner can do. Only a real difference reads \"changed how it talks to Ontic\", with the installed version and what differed. A version that is not known is left out. On a match the job opens none and settles the open one, as a probe of the refresher that passes does. It never rewrites the recording."
 - id: ontic.harness.claude.req.drift_item_once
   priority: should
-  statement: "While a `protocol_drift` item for a harness is open, a later drift of that harness opens no second item."
+  statement: "While a `protocol_drift` item for a harness is open, a later failure of that harness opens no second item. One that reads differently settles it and opens its own in its place."
+- id: ontic.harness.claude.req.check_again
+  priority: must
+  statement: "The card of a `protocol_drift` item offers Check again, beside Got it and in its row's menu, unless the owner turned that program off, and says when the last check ended. It runs `Ontic.Jobs.ProtocolCanary.check/1` at once, under a supervisor, so the check outlives the page. While it runs every page shows Checking and a second tap starts no other. A pass settles the card, and a failure keeps it and says so. A linked machine's card has no Check again."
 - id: ontic.harness.claude.req.fixtures_scanned
   priority: must
   statement: "Every file under test/fixtures/claude passes `mix ontic.scan.fixtures` with no finding, and the gates-host tier fails when one does not."
@@ -466,7 +469,7 @@ decisions:
   when:
     - "`Ontic.Canary.run(:claude)` runs"
   then:
-    - "it returns drift naming the timeout within the timeout plus a second, and the fake process is gone"
+    - "it returns no_answer naming the seconds it waited, and no drift, within the timeout plus a second, and the fake process is gone"
 - id: ontic.harness.claude.scn.canary_cache_hourly
   covers:
     - ontic.harness.claude.req.canary_hourly
@@ -487,6 +490,24 @@ decisions:
     - "`Ontic.Jobs.ProtocolCanary` performs"
   then:
     - "one open pending item of kind protocol_drift names claude, 2.1.341, mcp_status and mcpServers, and the recording's checksum is unchanged"
+- id: ontic.harness.claude.scn.card_says_which
+  covers:
+    - ontic.harness.claude.req.nightly_drift_item
+  given:
+    - "a Codex that gave no answer, then one whose reply differs, each with no version"
+  when:
+    - "the card is kept for each result, and then a probe passes"
+  then:
+    - "it reads 'Codex did not start' with the reason, then 'Codex changed how it talks to Ontic', never 'unknown', one card is open at a time, and the pass settles it"
+- id: ontic.harness.claude.scn.check_again_settles
+  covers:
+    - ontic.harness.claude.req.check_again
+  given:
+    - "an open card for Codex on two pages"
+  when:
+    - "the owner taps Check again, the check fails, and a second one passes after the page closed"
+  then:
+    - "both pages show Checking, a second tap starts no check, the failure keeps the card, and the pass settles it"
 - id: ontic.harness.claude.scn.nightly_match_is_quiet
   covers:
     - ontic.harness.claude.req.nightly_drift_item
@@ -603,6 +624,7 @@ decisions:
     - ontic.harness.claude.req.canary_hourly
     - ontic.harness.claude.req.nightly_drift_item
     - ontic.harness.claude.req.drift_item_once
+    - ontic.harness.claude.req.check_again
     - ontic.harness.claude.req.fixtures_scanned
     - ontic.harness.claude.req.ontology_search_e2e
     - ontic.harness.claude.req.work_after_result

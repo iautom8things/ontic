@@ -499,11 +499,15 @@ defmodule Ontic.Schedules do
 
       # The differences name Ontic's insides; the page says what happened
       # and Diagnose gets the details.
-      %{status: :drift, at: at, differences: diffs} ->
+      %{status: status, at: at, differences: diffs} ->
         %{
           status: :stuck,
           at: at,
-          error: "Claude did not answer the way Ontic expects.",
+          error:
+            if(status == :no_answer,
+              do: "Claude did not start.",
+              else: "Claude did not answer the way Ontic expects."
+            ),
           detail: Enum.join(diffs, "; ")
         }
 

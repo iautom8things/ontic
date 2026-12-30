@@ -14,11 +14,13 @@ defmodule Ontic.Harness.Codex.Canary do
   has every method, sent key, read field and matched enum value Ontic
   relies on. New files, methods, optional fields, fields Codex starts to
   send and enum values pass, so an additive codex release is a match.
-  Otherwise it reports `:drift`, naming each method and field that broke,
-  or what went wrong with `initialize`. It runs under a `CODEX_HOME` of
+  When Codex answers otherwise it reports `:drift`, naming each method and
+  field that broke. When Codex does not start, ends early or gives no answer
+  in time it reports `:no_answer` with the reason, and after a silent
+  `initialize` it does not start Codex again for the schema. It runs under a `CODEX_HOME` of
   its own that holds no login, so it needs no profile and runs none of
   the owner's hooks. No codex process outlives `run/1`. It never raises: a
-  probe that cannot start, or a schema it cannot read, is drift too.
+  schema it cannot read is drift too.
 
   `Ontic.Canary.run(:codex, opts)` calls it, so `bin/ontic-ship`,
   `/healthz` and the nightly `Ontic.Jobs.ProtocolCanary` reach it through
@@ -36,7 +38,7 @@ defmodule Ontic.Harness.Codex.Canary do
 
   @type result :: %{
           harness: :codex,
-          status: :match | :drift,
+          status: :match | :drift | :no_answer,
           version: String.t() | nil,
           differences: [String.t()],
           at: DateTime.t()
@@ -53,20 +55,22 @@ defmodule Ontic.Harness.Codex.Canary do
         timeout = Keyword.get(opts, :timeout, to_timeout(second: 30))
         {version, init} = initialize(exe, env, cwd, timeout)
 
-        differences = init ++ fresh_schema(exe, env, cwd, timeout)
-
-        %{
-          harness: :codex,
-          status: if(differences == [], do: :match, else: :drift),
-          version: version,
-          differences: differences,
-          at: now
-        }
+        with {:ok, init} <- init,
+             {:ok, schema} <- fresh_schema(exe, env, cwd, timeout) do
+          differences = init ++ schema
+          status = if differences == [], do: :match, else: :drift
+          result(status, version, differences, now)
+        else
+          {:error, why} -> result(:no_answer, version, [why], now)
+        end
 
       {:error, why} ->
-        %{harness: :codex, status: :drift, version: nil, differences: [why], at: now}
+        result(:no_answer, nil, [why], now)
     end
   end
+
+  defp result(status, version, differences, now),
+    do: %{harness: :codex, status: status, version: version, differences: differences, at: now}
 
   defp setup(opts) do
     exe =
@@ -97,7 +101,7 @@ defmodule Ontic.Harness.Codex.Canary do
         {:ok, exe, env, cwd}
 
       {:error, _reason} ->
-        {:error, "no Codex agent shim is configured"}
+        {:error, "no Codex program is set up here"}
     end
   end
 
@@ -124,29 +128,29 @@ defmodule Ontic.Harness.Codex.Canary do
           request = %{"id" => 1, "method" => "initialize", "params" => Codex.initialize_params()}
           :exec.send(os_pid, Jason.encode!(request) <> "\n")
 
-          case await(os_pid, "", System.monotonic_time(:millisecond) + timeout) do
+          case await(os_pid, "", System.monotonic_time(:millisecond) + timeout, timeout) do
             {:ok, %{"result" => %{"userAgent" => agent}}} ->
-              {version(agent), []}
+              {version(agent), {:ok, []}}
 
             {:ok, %{"error" => error}} ->
-              {nil, ["initialize answered an error: #{inspect(error["message"])}"]}
+              {nil, {:ok, ["initialize answered an error: #{inspect(error["message"])}"]}}
 
             {:ok, _other} ->
-              {nil, ["initialize answered without a userAgent"]}
+              {nil, {:ok, ["initialize answered without a userAgent"]}}
 
-            {:error, why} ->
-              {nil, [why]}
+            {:error, _why} = error ->
+              {nil, error}
           end
         after
           stop(pid, os_pid)
         end
 
       {:error, reason} ->
-        {nil, ["codex app-server did not start: #{inspect(reason)}"]}
+        {nil, {:error, "the system did not start it (#{inspect(reason)})"}}
     end
   end
 
-  defp await(os_pid, buffer, deadline) do
+  defp await(os_pid, buffer, deadline, timeout) do
     case reply_in(buffer) do
       {:ok, reply} ->
         {:ok, reply}
@@ -156,16 +160,16 @@ defmodule Ontic.Harness.Codex.Canary do
 
         receive do
           {:stdout, ^os_pid, chunk} ->
-            await(os_pid, buffer <> chunk, deadline)
+            await(os_pid, buffer <> chunk, deadline, timeout)
 
           {:stderr, ^os_pid, _chunk} ->
-            await(os_pid, buffer, deadline)
+            await(os_pid, buffer, deadline, timeout)
 
           {:DOWN, ^os_pid, :process, _pid, _reason} = down ->
             send(self(), down)
-            {:error, "codex app-server exited before it answered initialize"}
+            {:error, "it ended before it answered"}
         after
-          left -> {:error, "no reply to initialize in time"}
+          left -> {:error, "no answer within #{div(timeout, 1000)} s"}
         end
     end
   end
@@ -241,9 +245,9 @@ defmodule Ontic.Harness.Codex.Canary do
     try do
       with {:ok, pid, os_pid} <- :exec.run(argv, options),
            :normal <- await_end(pid, os_pid, timeout) do
-        check_schema(out)
+        {:ok, check_schema(out)}
       else
-        _unfinished -> ["generate-json-schema did not finish"]
+        _unfinished -> {:error, "it did not finish writing its schema"}
       end
     after
       File.rm_rf(out)

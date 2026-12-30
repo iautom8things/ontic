@@ -1210,7 +1210,7 @@ defmodule Ontic.Harness.ClaudeTest do
 
   @tag spec: "ontic.harness.claude.req.canary_matches_recording"
   @tag spec: "ontic.harness.claude.scn.canary_silent_drifts"
-  test "a Claude that never answers is drift naming the timeout, within the timeout plus a second" do
+  test "a Claude that never answers is no answer and no drift, within the timeout plus a second" do
     log = Path.join(Ontic.TestTmp.dir!("canary-silent"), "claude.log")
     started = System.monotonic_time(:millisecond)
 
@@ -1222,8 +1222,7 @@ defmodule Ontic.Harness.ClaudeTest do
       )
 
     assert System.monotonic_time(:millisecond) - started < 3_000 + 2_000
-    assert %{status: :drift, differences: [why]} = result
-    assert why =~ "timeout"
+    assert %{status: :no_answer, version: nil, differences: ["no answer within 2 s"]} = result
     [%{"pid" => pid}] = starts(log)
     refute os_alive?(pid)
   end

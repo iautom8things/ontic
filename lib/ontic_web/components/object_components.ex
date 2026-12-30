@@ -3837,6 +3837,13 @@ defmodule OnticWeb.ObjectComponents do
             </li>
           </ul>
         </div>
+        <p
+          :if={@row.data[:check][:at]}
+          id={@id <> "-checked"}
+          class="text-meta text-graphite"
+        >
+          Last checked {Ontic.Stamp.at(@row.data.check.at)}.
+        </p>
       </:body>
       <%!-- A move is answered where its card stands, so Home only opens the thread. --%>
       <:actions
@@ -3863,6 +3870,18 @@ defmodule OnticWeb.ObjectComponents do
         disabled={@down}
       >
         Got it
+      </:actions>
+      <:actions
+        :if={@row.data[:check]}
+        id={@id <> "-check"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_check"
+        phx-value-row={@row.id}
+        disabled={@row.data.check.running?}
+      >
+        <.spinner :if={@row.data.check.running?} size="sm" />
+        {if(@row.data.check.running?, do: "Checking", else: "Check again")}
       </:actions>
     </.object_card>
     """
