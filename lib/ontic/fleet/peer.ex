@@ -44,7 +44,7 @@ defmodule Ontic.Fleet.Peer do
 
   require Logger
 
-  alias Ontic.Fleet.{Answer, Line, Outbox, Remote, Store, Transport}
+  alias Ontic.Fleet.{Answer, FactSync, Line, Outbox, Remote, Store, Transport}
   alias Ontic.Projects.{Instance, LeadPin}
   alias Ontic.Repo
 
@@ -277,6 +277,8 @@ defmodule Ontic.Fleet.Peer do
       if Enum.any?(events, &(&1 in ["ready", "outbox"])), do: drain(state, :pull), else: state
 
     if "artifacts" in events, do: artifacts_changed(state)
+    if "facts" in events, do: FactSync.told(state.name)
+    if "ready" in events, do: FactSync.opened(state.name)
     # Whatever changed before the stream opened went unheard. The snapshot comes first.
     state = %{state | artifacts?: state.artifacts? or "ready" in events}
 
