@@ -49,6 +49,18 @@ defmodule OnticWeb.KeptMessagesTest do
   defp bubbles(view, text),
     do: length(String.split(view |> element("#entries") |> render(), text)) - 1
 
+  # A thread's stream stays open and says nothing. One that ends at once makes the page connect
+  # again every 20 ms, and the test's client falls behind the updates of a busy run.
+  defp read(conn) do
+    if List.last(conn.path_info) == "stream" do
+      receive do
+        :close_stream -> :ok
+      end
+    end
+
+    Plug.Conn.send_resp(conn, 200, "")
+  end
+
   # Each job once, newest first, so only the job itself can keep the order.
   defp run_jobs do
     for job <- Enum.sort_by(all_enqueued(worker: Kept), & &1.id, :desc) do
@@ -149,7 +161,7 @@ defmodule OnticWeb.KeptMessagesTest do
     FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
       case conn.method do
         "GET" ->
-          Plug.Conn.send_resp(conn, 200, "")
+          read(conn)
 
         "POST" ->
           {:ok, body, conn} = Plug.Conn.read_body(conn)
@@ -182,7 +194,7 @@ defmodule OnticWeb.KeptMessagesTest do
     FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
       case conn.method do
         "GET" ->
-          Plug.Conn.send_resp(conn, 200, "")
+          read(conn)
 
         "POST" ->
           conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{"error" => "Its folder is gone."})
