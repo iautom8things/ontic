@@ -295,6 +295,37 @@ defmodule OnticWeb.WatchesLiveTest do
     assert wish == now.wish_id
   end
 
+  @tag spec: "ontic.events.crossing"
+  test "a work login wakes a personal agent only after the owner confirmed the warning",
+       %{conn: conn, chief: chief} do
+    assert Events.domain({:agent, chief.id}) == :personal
+    work = Enum.find(Events.connected(), &(&1.domain == :work))
+    view = open(conn)
+    view |> element("#watches-subscribe") |> render_click()
+    view |> element("#subscribe-form") |> render_change(%{subscribe: %{source_id: work.id}})
+    render_async(view)
+    refute has_element?(view, "#subscribe-crossing")
+    view |> element("#subscribe-agent-" <> chief.slug) |> render_click()
+    assert has_element?(view, "#subscribe-crossing", "Work messages will reach a personal agent.")
+
+    view |> element("#subscribe-form") |> render_submit(%{subscribe: %{source_id: work.id}})
+    assert has_element?(view, "#subscribe-refusal", "Confirm that work messages")
+    assert Events.list() == []
+
+    params = %{source_id: work.id, crossing: "true"}
+    view |> element("#subscribe-form") |> render_submit(%{subscribe: params})
+    render_async(view)
+    assert [%{crossing: true, source: %{domain: :work}} = s] = Events.list()
+    assert eventually(fn -> has_element?(view, "#subscription-" <> s.id, "which is personal") end)
+
+    # A machine for work alone does not even offer them.
+    Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:work])
+    view = open(conn)
+    view |> element("#watches-subscribe") |> render_click()
+    view |> element("#subscribe-form") |> render_change(%{subscribe: %{source_id: work.id}})
+    refute has_element?(view, "#subscribe-agent-" <> chief.slug)
+  end
+
   test "a pause can be undone, and Undo never pauses", %{conn: conn, pm: pm} do
     s = subscribe!(pm, %{})
     view = open(conn)

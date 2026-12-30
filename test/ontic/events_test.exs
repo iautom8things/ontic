@@ -540,6 +540,75 @@ defmodule Ontic.EventsTest do
     assert jobs() == []
   end
 
+  # A thread of a personal project, with its session.
+  defp personal!(ctx) do
+    {:ok, thread} = Threads.create(env_project!(), %{title: "Garden"}, by: :owner)
+    assert Events.domain({:thread, thread.id}) == :personal
+    {{:thread, thread.id}, session!(ctx.seeded.pm, %{thread_id: thread.id})}
+  end
+
+  @work %{"provider" => "harbor", "workspace" => "northstar"}
+
+  @tag spec: "ontic.events.crossing"
+  test "work wakes a personal place once the owner, warned, said so, and an agent never does",
+       ctx do
+    {target, session} = personal!(ctx)
+    crossing = Map.put(@work, "crossing", true)
+
+    # The owner without the warning, and an agent with and without it.
+    assert {:error, "Name one workspace" <> _} = Events.subscribe(target, :owner, @work)
+    assert {:error, _none} = Events.subscribe(session, @work)
+    assert {:error, "An agent cannot point" <> _} = Events.subscribe(session, crossing)
+    assert Events.list() == []
+
+    assert {:ok, %{crossing: true} = subscription} = Events.subscribe(target, :owner, crossing)
+    :ok = Events.read(subscription.source_id)
+    says([event("a", text: "from outside"), event("b", text: "from Sam", outside?: false)])
+    :ok = Events.read(subscription.source_id)
+    assert heard(subscription) == ["a", "b"]
+
+    Repo.update_all(Delivery, set: [due_at: DateTime.add(DateTime.utc_now(), -1)])
+    [delivery] = Repo.all(Delivery)
+    :ok = Events.Deliveries.deliver(delivery.id)
+    assert [%{text: text, by: :peer} = row] = Repo.all(Ontic.Runtime.Inbox.Row)
+    assert row.attachments["watch_domain"] == "work"
+    assert text =~ "from Sam"
+    # The switch for text of outside authors holds here too.
+    refute text =~ "from outside"
+
+    # Its agent may silence it, but not widen it.
+    {:ok, _muted} = Events.update(target, session.id, subscription.id, %{muted_until: nil})
+    wider = %{filter: %{"kinds" => ["message.created"]}}
+
+    assert {:error, "It brings work" <> _} =
+             Events.update(target, session.id, subscription.id, wider)
+
+    assert {:ok, _} = Events.update(target, :owner, subscription.id, wider)
+  end
+
+  @tag spec: "ontic.events.crossing"
+  test "personal never crosses to a work place, and a machine for work alone lets nothing cross",
+       ctx do
+    home = %{"provider" => "harbor", "workspace" => "home", "crossing" => true}
+    target = {:thread, ctx.thread.id}
+    assert {:error, "This place is not personal" <> _} = Events.subscribe(target, :owner, home)
+
+    {target, _session} = personal!(ctx)
+    crossing = Map.put(@work, "crossing", true)
+    {:ok, subscription} = Events.subscribe(target, :owner, crossing)
+    :ok = Events.read(subscription.source_id)
+
+    put_env(Ontic.Instances.Config, domains: [:work])
+
+    assert {:error, "work reaches a personal place only" <> _} =
+             Events.subscribe(target, :owner, Map.put(crossing, "filter", %{"actors" => ["Sam"]}))
+
+    says([event("a")])
+    :ok = Events.read(subscription.source_id)
+    assert heard(subscription) == []
+    assert %{status: :ended, end_reason: "crossing_closed"} = Repo.reload!(subscription)
+  end
+
   @tag spec: "ontic.events.pause"
   test "one whose thread moved to the other domain in the pause ends when it is resumed", ctx do
     paused = active!(ctx.session)

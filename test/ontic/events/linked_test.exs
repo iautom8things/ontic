@@ -304,6 +304,40 @@ defmodule Ontic.Events.LinkedTest do
     assert [%{source: %{machine: "annex", login: "robin on annex"}}] = Events.list()
   end
 
+  @tag spec: "ontic.events.crossing"
+  test "work reaches a personal place over a link that serves both domains alone", ctx do
+    connect!()
+    {:ok, thread} = Ontic.Threads.create(env_project!(), %{title: "Garden"}, by: :owner)
+    target = {:thread, thread.id}
+    wish = Map.merge(@wish, %{"workspace" => "northstar", "crossing" => true})
+    session = session!(ctx.pm, %{thread_id: thread.id})
+
+    # This link is for work alone.
+    assert {:error, "work reaches a personal place only" <> _} =
+             Events.subscribe(target, :owner, wish)
+
+    entry!(%{"allowed_domains" => ["work", "personal"]})
+    assert {:error, "An agent cannot point" <> _} = Events.subscribe(session, wish)
+    assert {:ok, subscription} = Events.subscribe(target, :owner, wish)
+    for source <- [there(), here(), there()], do: Events.read(source.id)
+    says([event("a")])
+    Events.read(here().id)
+    Events.read(there().id)
+    assert heard(subscription) == ["a"]
+
+    # The machine with the login looks at its own link too, and at this wish alone.
+    entry!(%{})
+    crossing = put_in(question(subscription), ["wishes", Access.at(0), "crossing"], true)
+    other = %{"id" => Ecto.UUID.generate(), "filter" => %{}}
+    asked = Map.update!(crossing, "wishes", &[other | &1])
+    assert {:ok, %{"error" => "The link from" <> _}} = Linked.tell("annex", :work, asked)
+    assert [%{wish: wish}] = Repo.all(Wish)
+    assert wish == other["id"]
+
+    Events.read(there().id)
+    assert %{status: :ended, end_reason: "crossing_closed"} = Repo.reload!(subscription)
+  end
+
   @tag spec: "ontic.events.linked"
   test "a subscription that was paused or ended gets nothing that waited", ctx do
     connect!()
