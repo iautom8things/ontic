@@ -1400,6 +1400,15 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
+  # Each session of the Operator starts running free, so a pick moves the live one alone and
+  # never its definition, as on its own page here (ontic.web.shell.req.diagnose_run_free).
+  defp save_permission(%Thread{operator?: true} = thread, permission, _actor) do
+    case live_mode(thread, permission) do
+      nil -> {:error, Thread.operator_not_running()}
+      mode -> {:ok, mode}
+    end
+  end
+
   defp save_permission(%Thread{kind: :chat, agent: agent} = thread, permission, actor) do
     case Agents.update(actor, agent, %{permission: permission}, agent.version) do
       {:error, {:stale, _n}} ->
@@ -2164,6 +2173,11 @@ defmodule OnticWeb.Peer.OperatorController do
     if item.kind == :handover_step and item.refs["step"] == "sources",
       do: Attention.approve_sources(item.id, actor: actor),
       else: {:error, :wrong_decision}
+  end
+
+  # The thread's own card answers an ask to move it, so Got it would drop the ask unanswered.
+  defp run(%Row{data: %{item: %{kind: :thread_move}}}, "settle", _actor, _peer, _params) do
+    {:error, {:refused, "Open the thread on #{Ontic.Instances.name()} to answer this."}}
   end
 
   defp run(%Row{kind: :conflict, data: %{item: item}}, "keep", actor, _peer, params) do

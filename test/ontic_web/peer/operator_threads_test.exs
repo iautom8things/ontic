@@ -501,6 +501,31 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
   @tag spec: [
          "ontic.web.threads.req.remote_thread_api",
+         "ontic.web.shell.req.diagnose_run_free"
+       ]
+  test "a pick on the Operator from another machine moves its live session alone" do
+    operator = Ontic.Operator.agent()
+    url = "/peer/v1/operator/threads/#{operator.slug}/permission"
+    before = Agents.current_version(operator)
+
+    # Its next session starts running free, so with none live no pick can hold.
+    for pick <- ~w(ask run_free) do
+      assert %{"error" => "The Operator is not running. Send it a message first" <> _} =
+               call("operator-key", :post, url, %{"permission" => pick}) |> json_response(422)
+    end
+
+    id = start!(operator)
+    await_event(id, {:session_started, _})
+
+    assert %{"permission" => "ask", "mode" => "ask"} =
+             call("operator-key", :post, url, %{"permission" => "ask"}) |> json_response(200)
+
+    assert %{mode: :ask} = Runtime.info(id)
+    assert Agents.current_version(Ontic.Operator.agent()) == before
+  end
+
+  @tag spec: [
+         "ontic.web.threads.req.remote_thread_api",
          "ontic.web.threads.req.permission_toggle"
        ]
   test "peers see and save the permission of an idle registry Codex thread" do
