@@ -32,7 +32,7 @@ defmodule Ontic.Fleet.Outbox do
   alias Ontic.Fleet.{AgentRpc, Answer}
   alias Ontic.Holds.Notify
   alias Ontic.Jobs.PeerOutboxDrain
-  alias Ontic.Messages.{Chief, Files, OneDomain, Relay}
+  alias Ontic.Messages.{Chief, Files, OneDomain, Relay, ToOperator}
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
 
@@ -607,14 +607,16 @@ defmodule Ontic.Fleet.Outbox do
   @doc "What the target machine reads of a row."
   @spec wire(t()) :: map()
   def wire(%__MODULE__{} = row) do
-    if chief?(row),
-      do: Chief.wire(row, agent_name(row.sender_agent_id)),
-      else: row |> plain_wire() |> Chief.mark(row)
+    case way(row) do
+      :chief -> Chief.wire(row, agent_name(row.sender_agent_id))
+      :operator -> ToOperator.wire(row, agent_name(row.sender_agent_id))
+      nil -> row |> plain_wire() |> Chief.mark(row)
+    end
   end
 
-  defp chief?(row) do
+  defp way(row) do
     {_mode, allowed} = pull_policy(row.target_instance)
-    OneDomain.chief?(row, allowed)
+    OneDomain.way(row, allowed)
   end
 
   defp plain_wire(row) do
@@ -762,7 +764,8 @@ defmodule Ontic.Fleet.Outbox do
 
       {:refused, why} ->
         # Its own words for an older Ontic there are no peer's.
-        failed!(row, why, notify: why == Chief.outdated(peer.name) or refusal(peer))
+        outdated? = why in [Chief.outdated(peer.name), ToOperator.outdated(peer.name)]
+        failed!(row, why, notify: outdated? or refusal(peer))
 
       {:error, why} ->
         retry!(row, why)
@@ -915,9 +918,10 @@ defmodule Ontic.Fleet.Outbox do
       end
 
     result =
-      if message["from_chief"] == true or domain in allowed do
+      if message["from_chief"] == true or message["to_operator"] == true or domain in allowed do
         Messages.receive_remote(%{
           from_chief: message["from_chief"] == true,
+          to_operator: message["to_operator"] == true,
           by_chief: message["by_chief"] == true,
           instance: name,
           domain: domain,
@@ -1129,10 +1133,18 @@ defmodule Ontic.Fleet.Outbox do
 
   defp apply_receipt(_row, _result), do: :ok
 
-  # An older Ontic refuses the chief of staff's message as any personal one.
+  # An older Ontic refuses these as any personal message.
   defp refused_there!(%{target_instance: name} = row, why) do
-    old? = why == takes_none(Ontic.Instances.name(), :personal) and chief?(row)
-    why = if old?, do: Chief.outdated(name), else: Answer.named(why, name)
-    failed!(row, String.slice(why, 0, 500), notify: old? or refusal(name))
+    outdated =
+      if why == takes_none(Ontic.Instances.name(), :personal) do
+        case way(row) do
+          :chief -> Chief.outdated(name)
+          :operator -> ToOperator.outdated(name)
+          nil -> nil
+        end
+      end
+
+    why = outdated || Answer.named(why, name)
+    failed!(row, String.slice(why, 0, 500), notify: outdated != nil or refusal(name))
   end
 end

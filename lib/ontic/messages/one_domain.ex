@@ -9,12 +9,13 @@ defmodule Ontic.Messages.OneDomain do
   (`Ontic.Projects.Shared`). That project's agents then write over them and hear the answer.
   The switch is read on the machine that has the project.
 
-  The chief of staff's own chats write over a link for work only (`Ontic.Messages.Chief`).
+  The chief of staff's own chats write over a link for work only (`Ontic.Messages.Chief`), and
+  every personal agent to the Operator there (`Ontic.Messages.ToOperator`).
   """
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Autonomy, Identity, Instances, Messages, Repo, Threads, Workers}
-  alias Ontic.Messages.Chief
+  alias Ontic.Messages.{Chief, ToOperator}
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Sessions.Session
 
@@ -36,9 +37,11 @@ defmodule Ontic.Messages.OneDomain do
   def leave(message, [only]) do
     sender = message.sender_session_id && Repo.get(Session, message.sender_session_id)
 
-    if chief?(sender, message, only),
-      do: Chief.leave(message),
-      else: leave(message, sender, only)
+    case way(sender, message, only) do
+      :chief -> Chief.leave(message)
+      :operator -> ToOperator.leave(message)
+      nil -> leave(message, sender, only)
+    end
   end
 
   def leave(message, _both), do: {:ok, message.sender_domain}
@@ -57,18 +60,27 @@ defmodule Ontic.Messages.OneDomain do
     end
   end
 
-  @doc "Whether `message` goes over a link for `allowed` as the chief of staff's own."
-  @spec chief?(map(), [domain()]) :: boolean()
-  def chief?(%{sender_session_id: "" <> _ = id} = message, [only]),
-    do: Session |> Repo.get(id) |> chief?(message, only)
+  @doc """
+  Why `message` goes over a link for `allowed` that is closed to its sender: as the chief of
+  staff's own, as one to the Operator there, or nil when neither is so.
+  """
+  @spec way(map(), [domain()]) :: :chief | :operator | nil
+  def way(%{sender_session_id: "" <> _ = id} = message, [only]),
+    do: Session |> Repo.get(id) |> way(message, only)
 
-  def chief?(_message, _both), do: false
+  def way(_message, _both), do: nil
 
   # A row that waits stands under the link's domain already, so its login is read from the
   # session. One that may go there anyway goes like any other.
-  defp chief?(sender, message, only) do
-    Chief.writes?(sender, message, only) and
-      match?({:closed, _project?}, standing(sender, Messages.session_domain(sender), only))
+  defp way(sender, message, only) do
+    way =
+      cond do
+        Chief.writes?(sender, message, only) -> :chief
+        ToOperator.writes?(sender, message, only) -> :operator
+        true -> nil
+      end
+
+    if way && reach(sender, Messages.session_domain(sender), only) == :closed, do: way
   end
 
   @doc """

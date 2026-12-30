@@ -46,6 +46,8 @@ defmodule OnticWeb.Peer.AgentController do
     * `POST /peer/v1/agent/messages/from-chief` - the same for one of the chief of staff there
       over a link for work only (ontic.domains.req.chief_messages). It takes the work key and
       text alone.
+    * `POST /peer/v1/agent/messages/to-operator` - the same for one of a personal agent there to
+      the Operator here (ontic.domains.req.operator_messages).
     * `POST /peer/v1/agent/messages/file` - a piece of a file that goes with such a message
       and comes before it (ontic.tools.message_files): `message_id`, `sha256`, `bytes`,
       `offset` and `data` in base64. It answers `have`, the bytes of it that are here.
@@ -254,16 +256,23 @@ defmodule OnticWeb.Peer.AgentController do
   end
 
   def from_chief(%{assigns: %{peer_scope: :agent_work}} = conn, params),
-    do: deliver(conn, params, true)
+    do: deliver(conn, params, :from_chief)
 
   def from_chief(conn, _params),
     do: reply(conn, {:error, "The chief of staff's messages come with the key for work."})
 
-  def deliver(conn, params), do: deliver(conn, params, false)
+  def to_operator(%{assigns: %{peer_scope: :agent_work}} = conn, params),
+    do: deliver(conn, params, :to_operator)
 
-  defp deliver(conn, params, chief?) do
+  def to_operator(conn, _params),
+    do: reply(conn, {:error, "Messages to the Operator come with the key for work."})
+
+  def deliver(conn, params), do: deliver(conn, params, :plain)
+
+  defp deliver(conn, params, way) do
     message = %{
-      from_chief: chief?,
+      from_chief: way == :from_chief,
+      to_operator: way == :to_operator,
       by_chief: params["by_chief"] == true,
       instance: conn.assigns.peer_name,
       domain: domain(conn),

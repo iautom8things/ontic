@@ -52,7 +52,7 @@ defmodule Ontic.Messages do
   alias Ontic.Domains.{Crossing, ProfileDomain}
   alias Ontic.Fleet.Outbox
   alias Ontic.Holds.Hold
-  alias Ontic.Messages.{Chief, Files, OneDomain, Relay}
+  alias Ontic.Messages.{Chief, Files, OneDomain, Relay, ToOperator}
   alias Ontic.Projects.{Lead, Project, Shared}
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
@@ -641,17 +641,20 @@ defmodule Ontic.Messages do
 
   # It comes under the link's domain, with nothing but its text and whose it is.
   def receive_remote(%{from_chief: true, instance: instance} = message) do
-    with :ok <- Chief.takes(instance, message[:files]) do
-      message
-      |> Map.take([:instance, :message_id, :to, :text, :via, :sender_session_id, :sender_name])
-      |> Map.merge(%{domain: :work, by_chief: true, introduce?: true})
-      |> receive_remote()
-    end
+    with :ok <- Chief.takes(instance, message[:files]),
+         do: message |> bare() |> Map.merge(%{by_chief: true, whose: Chief}) |> receive_remote()
+  end
+
+  # A personal agent's goes to the Operator here and to nobody else.
+  def receive_remote(%{to_operator: true, instance: instance, to: to} = message) do
+    with :ok <- ToOperator.takes(instance, message[:files]),
+         {:ok, slug} <- operators(to),
+         do: message |> bare() |> Map.merge(%{to: slug, whose: ToOperator}) |> receive_remote()
   end
 
   def receive_remote(%{instance: instance, domain: domain} = message)
       when domain in [:work, :personal] do
-    introduce? = message[:introduce?] == true
+    whose = message[:whose]
 
     with {:ok, text} <- remote_text(message[:text]),
          {:ok, message_id} <- remote_id(message[:message_id]),
@@ -668,7 +671,7 @@ defmodule Ontic.Messages do
         work_sender_name: if(domain == :work or is_binary(personal), do: message[:sender_name])
       }
 
-      text = if introduce?, do: Chief.introduced(text, instance), else: text
+      text = if whose, do: whose.introduced(text, instance), else: text
 
       sender = %{
         instance: instance,
@@ -694,7 +697,10 @@ defmodule Ontic.Messages do
                     chief? = message[:by_chief] == true
                     receive_for_chief(from, sender, chief?, chat, text, message_id, files?)
 
-                  introduce? ->
+                  writer = closed_writer(instance, domain, to, sid) ->
+                    receive_for_writer(from, writer, text, message_id, files?)
+
+                  whose != nil ->
                     receive_new(from, domain, to, text, message_id, land, files?)
 
                   true ->
@@ -714,6 +720,26 @@ defmodule Ontic.Messages do
       )
     end
   end
+
+  defp bare(message) do
+    message
+    |> Map.take([:instance, :message_id, :to, :text, :via, :sender_session_id, :sender_name])
+    |> Map.put(:domain, :work)
+  end
+
+  # What `to` names, when that is the Operator here: its slug, or the session that got the first
+  # message. An agent of the owner's own can stand under its slug.
+  defp operators("" <> to) do
+    to = if ToOperator.address?(to), do: Ontic.Operator.slug(), else: to
+
+    with {:ok, target} <- exact(to),
+         "" <> _ = id <- target_agent(at_last(target)),
+         true <- Ontic.Operator.operator?(Agents.get(id)),
+         do: {:ok, to},
+         else: (_another -> {:error, nobody(to)})
+  end
+
+  defp operators(to), do: remote_to(to)
 
   # A refused message does not come again under its id, unless it goes to the other domain.
   defp done?({:ok, _taken}), do: true
@@ -755,6 +781,40 @@ defmodule Ontic.Messages do
     else
       {:error, _why} = error -> error
       _closed_or_moved -> {:error, Chief.no_answer()}
+    end
+  end
+
+  # A session here that a link for work alone is closed to, and that wrote to the Operator there:
+  # the one that got it may answer in it.
+  defp closed_writer(instance, :work, to, sid) do
+    with {_mode, [:work]} <- Outbox.pull_policy(instance),
+         true <- ToOperator.wrote?(to, instance, sid),
+         {:ok, %Session{} = writer} <- exact(to),
+         :closed <- reach(at_last(writer), :work) do
+      writer
+    else
+      _other -> nil
+    end
+  end
+
+  defp closed_writer(_instance, _domain, _to, _sid), do: nil
+
+  # The other machine hears the name that crossed with the message, and no reason with a title
+  # or a ticket in it.
+  defp receive_for_writer(from, writer, text, message_id, files?) do
+    name = agent_name(writer.agent_id)
+    caller = remote_caller(from, :personal, name)
+    same = &if(target_agent(&1) == writer.agent_id, do: :ok, else: {:error, nobody(writer.id)})
+
+    with :ok <- takes_files(files?, name),
+         false <- ended_worker?(at_last(writer)),
+         nil <- moved(writer, writer.id),
+         {:ok, answer} <- deliver(from, writer, text, message_id, :work, caller, same) do
+      check_remote_loop(answer.to, from)
+      {:ok, %{session_id: answer.to.session, target_name: name, delivery: answer.delivery}}
+    else
+      {:error, why} when files? -> {:error, why}
+      _closed_or_moved -> {:error, ToOperator.no_answer()}
     end
   end
 
@@ -888,14 +948,16 @@ defmodule Ontic.Messages do
     with {:ok, target} <- exact(slug), do: reach(at_last(target), only) == :own
   end
 
-  @doc "Whether a message that `session` writes may leave over a link for `allowed`."
-  @spec may_leave?(Session.t(), [:work | :personal]) :: boolean()
-  def may_leave?(%Session{} = session, [only]) do
+  @doc "Whether a message of `session` to the Operator there may leave over a link for `allowed`."
+  @spec to_operator?(Session.t(), [:work | :personal]) :: boolean()
+  def to_operator?(%Session{} = session, [only]) do
+    message = %{via: "messages.send", target_ref: Ontic.Operator.slug()}
+
     OneDomain.reach(session, session_domain(session), only) != :closed or
-      Chief.writes?(session, %{via: "messages.send"}, only)
+      Chief.writes?(session, message, only) or ToOperator.writes?(session, message, only)
   end
 
-  def may_leave?(%Session{}, allowed), do: allowed != []
+  def to_operator?(%Session{}, allowed), do: allowed != []
 
   defp at_last(requested), do: requested |> waiting() |> effective_target()
 

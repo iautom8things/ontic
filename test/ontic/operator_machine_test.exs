@@ -155,9 +155,9 @@ defmodule Ontic.OperatorMachineTest do
       }
 
       assert listed.(ToolsHelpers.session!(s.pm)) == all
-      # The chief of staff alone writes there as a personal agent.
       assert listed.(ToolsHelpers.session!(s.chief)) == all
-      assert listed.(operator!()) == %{all | "annex" => nil}
+      # Every personal agent writes to the Operator there.
+      assert listed.(operator!()) == all
     end
 
     test "is told over a link that gets to it, and to no other" do
