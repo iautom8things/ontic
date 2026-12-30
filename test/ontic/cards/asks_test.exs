@@ -1,7 +1,8 @@
 defmodule Ontic.Cards.AsksTest do
   # A question about a waiting card on an invented model: who may answer it, what the model gets,
   # what is kept, and that it decides nothing.
-  use Ontic.DataCase, async: true
+  # async: false -- changes the options of the domains, whose rows deadlock with tests beside it
+  use Ontic.DataCase, async: false
 
   import Ontic.RuntimeCase, only: [eventually: 1]
   import Ontic.ToolsHelpers, only: [seed!: 0, session!: 2, use_secrets: 1, unfinished_secrets: 0]
@@ -274,7 +275,7 @@ defmodule Ontic.Cards.AsksTest do
       assert %Ask{status: :failed, question: "Why?", reply: nil, error: error} = ended(card.id)
 
       assert error =~
-               "This question could not be asked. Claude: it stopped with exit status 1"
+               "This question could not be asked.\nClaude: it stopped with exit status 1"
 
       got()
       refute_received {:asked, _, _, _}

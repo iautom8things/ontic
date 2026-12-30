@@ -853,7 +853,7 @@ defmodule Ontic.Attention do
         case hold.kind do
           :draft ->
             %{
-              id: Row.dom_id(["hold", hold.ref]),
+              id: Row.hold_id(hold),
               group: :sign_off,
               kind: :draft,
               title: draft_title(hold)
@@ -861,7 +861,7 @@ defmodule Ontic.Attention do
 
           :tool ->
             %{
-              id: Row.dom_id(["hold", hold.ref]),
+              id: Row.hold_id(hold),
               group: :sign_off,
               kind: :tool_hold,
               title: hold_words(hold)
@@ -869,7 +869,7 @@ defmodule Ontic.Attention do
 
           :ask ->
             %{
-              id: Row.dom_id(["ask", hold.ref]),
+              id: Row.hold_id(hold),
               group: :allow,
               kind: :ask,
               title: ask_title(hold)
@@ -877,7 +877,7 @@ defmodule Ontic.Attention do
 
           :field_change ->
             %{
-              id: Row.dom_id(["hold", hold.ref]),
+              id: Row.hold_id(hold),
               group: :decide,
               kind: :field_change,
               title: Holds.sentence(Holds.change_words(hold))
@@ -885,7 +885,7 @@ defmodule Ontic.Attention do
 
           :cross_domain ->
             %{
-              id: Row.dom_id(["cross", hold.ref]),
+              id: Row.hold_id(hold),
               group: :allow,
               kind: :cross_domain,
               title: Holds.cross_domain_question(hold)
@@ -893,7 +893,7 @@ defmodule Ontic.Attention do
 
           :question ->
             %{
-              id: Row.dom_id(["question", hold.ref]),
+              id: Row.hold_id(hold),
               group: :decide,
               kind: :question,
               title: Holds.display_target(hold),
@@ -902,7 +902,7 @@ defmodule Ontic.Attention do
 
           :decision_ask ->
             %{
-              id: Row.dom_id(["decision", hold.ref]),
+              id: Row.hold_id(hold),
               group: :decide,
               kind: :decision_ask,
               title: hold.payload["topic"] || Holds.display_target(hold)
@@ -910,7 +910,7 @@ defmodule Ontic.Attention do
 
           :routine_proposal ->
             %{
-              id: Row.dom_id(["routine-prop", hold.ref]),
+              id: Row.hold_id(hold),
               group: :decide,
               kind: :routine_proposal,
               title: proposal_title(hold)

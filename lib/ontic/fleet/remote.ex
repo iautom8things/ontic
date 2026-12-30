@@ -290,6 +290,11 @@ defmodule Ontic.Fleet.Remote do
   def approval_notes?(%{snapshot: %{"capabilities" => %{"approval_notes" => true}}}), do: true
   def approval_notes?(_peer), do: false
 
+  @doc "Whether the owner can ask about a card that waits on that machine."
+  @spec card_asks?(map() | nil) :: boolean()
+  def card_asks?(%{snapshot: %{"capabilities" => %{"card_asks" => true}}}), do: true
+  def card_asks?(_peer), do: false
+
   @doc """
   Whether a thread of the peer takes files into its message field here. No snapshot says it of
   a thread the peer does not share, but each Ontic that sends the thread tree does.
@@ -507,6 +512,7 @@ defmodule Ontic.Fleet.Remote do
             home_actions?: home_actions?(peer),
             flags?: match?(%{"capabilities" => %{"flags" => true}}, peer.snapshot),
             own_words?: own_words?(peer),
+            asks?: card_asks?(peer),
             snoozes?: match?(%{"capabilities" => %{"snooze" => true}}, peer.snapshot),
             meta: meta(kind, item["detail"]),
             high?: kind == :card and action == nil,
@@ -2392,6 +2398,54 @@ defmodule Ontic.Fleet.Remote do
 
   defp read_draft(_other),
     do: {:error, {:refused, "It answered in a way Ontic could not read."}}
+
+  @doc """
+  What was asked about a peer's `row` (ontic.attention.linked_card_asks): `"asks"`, whether it
+  still `"waiting"`, and its `"digest"` now.
+  """
+  @spec card_asks(Row.t()) :: {:ok, map()} | {:error, term()}
+  def card_asks(%Row{data: %{instance: instance}} = row) do
+    with {:ok, req} <- Peer.rpc(instance),
+         do: req |> Req.get(url: asks_path(row), receive_timeout: @decide_ms) |> answer()
+  end
+
+  @doc """
+  Asks `question` about a peer's `row` there, once. `{:pick, domains}` when the owner has to say
+  what the card is, which `domain` then names.
+  """
+  @spec ask_card(Row.t(), String.t(), String.t() | nil) ::
+          {:ok, map()} | {:pick, [String.t()]} | {:error, term()}
+  def ask_card(%Row{data: %{instance: instance} = data} = row, question, domain) do
+    body = %{
+      "idempotency_key" => Ecto.UUID.generate(),
+      "question" => question,
+      "digest" => data.digest,
+      "domain" => domain
+    }
+
+    with {:ok, req} <- Peer.rpc(instance) do
+      case Req.post(req, url: asks_path(row), json: body, receive_timeout: @decide_ms) do
+        {:ok, %Req.Response{status: 409, body: %{"pick" => [_ | _] = domains}}} ->
+          {:pick, domains}
+
+        response ->
+          answer(response)
+      end
+    end
+  end
+
+  @doc "Stops the question about a peer's `row` that runs there."
+  @spec stop_card_ask(Row.t()) :: {:ok, map()} | {:error, term()}
+  def stop_card_ask(%Row{data: %{instance: instance}} = row) do
+    with {:ok, req} <- Peer.rpc(instance),
+         do:
+           req
+           |> Req.post(url: asks_path(row) <> "/stop", json: %{}, receive_timeout: @decide_ms)
+           |> answer()
+  end
+
+  defp asks_path(%Row{kind: kind, data: %{remote_id: id}}),
+    do: "/peer/v1/operator/approvals/#{kind}/#{URI.encode(id)}/asks"
 
   @doc "Answers a remote `:question` hold (`AskUserQuestion`) on `instance`."
   @spec answer_question(String.t(), String.t(), map(), keyword()) ::

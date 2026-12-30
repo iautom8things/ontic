@@ -31,7 +31,7 @@ defmodule OnticWeb.QuickAct do
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote
   alias Ontic.Holds.{About, Hold, Sender, Words}
-  alias OnticWeb.Components.ThreadTrustComponents
+  alias OnticWeb.Components.{CardChat, ThreadTrustComponents}
   alias OnticWeb.{ObjectComponents, SnoozeMenu}
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.{Home, Thread}
@@ -920,8 +920,10 @@ defmodule OnticWeb.QuickAct do
 
   defp peer_item(%Row{} = row, path) do
     name = row.data.thread[:name] || row.who[:name] || row.data.instance
+    # Its questions keep the thread, which their Send writes to.
+    chat = CardChat.for_row(row)
     row = put_in(row.data.thread, nil)
-    %{id: row.id, row: row, name: name, mark: row.who[:pick], path: path}
+    %{id: row.id, row: row, chat: chat, name: name, mark: row.who[:pick], path: path}
   end
 
   # Whether the page under the dialog is the one that shows the item, which needs no way there.
@@ -1026,12 +1028,14 @@ defmodule OnticWeb.QuickAct do
           <.object
             :if={@item[:entry]}
             entry={Map.put(@item.entry, :pinned, @pinned?)}
+            chat={CardChat.for_hold(@item.entry.hold, @item.entry[:who])}
             events_to={@myself}
           />
           <.home_object
             :if={@item[:home]}
             row={@item.home}
             within="act-"
+            chat={CardChat.for_row(@item.home)}
             detail={@details[@item.id] || %{}}
             down={@sent[@item.id] == :sending}
             now={nil}
@@ -1040,6 +1044,7 @@ defmodule OnticWeb.QuickAct do
           <.remote_object
             :if={@item[:row]}
             row={@item.row}
+            chat={@item.chat}
             within="act-"
             pinned={@pinned?}
             name={@names[@item.id]}

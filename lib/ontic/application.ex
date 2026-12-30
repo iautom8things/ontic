@@ -121,6 +121,7 @@ defmodule Ontic.Application do
         {Task.Supervisor, name: Ontic.Holds.AboutTasks},
         # Answers to the owner's questions about a card (Ontic.Cards.Asks).
         {Task.Supervisor, name: Ontic.Cards.Tasks, max_children: 4},
+        {Registry, keys: :unique, name: Ontic.Cards.Running},
         # The gate's in-memory row per live session, which POST /gate answers
         # from; it outlives the agent endpoint and every session.
         Ontic.Runtime.Gate.Rows,

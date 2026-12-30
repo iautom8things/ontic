@@ -15,7 +15,6 @@ defmodule OnticWeb.Peer.CardAsksController do
   """
   use OnticWeb, :controller
 
-  alias Ontic.Attention
   alias Ontic.Attention.Row
   alias Ontic.Cards.Asks
   alias Ontic.Fleet.{Remote, Store}
@@ -81,12 +80,9 @@ defmodule OnticWeb.Peer.CardAsksController do
     %{waiting: true, detail: detail, digest: Remote.digest(detail)}
   end
 
-  # The card while it waits here, snoozed or not.
   defp with_card(conn, %{"kind" => kind, "id" => id}, fun) do
-    state = Attention.state(fleet: false, agents: false)
-
     with nil <- ScribeNote.refusal(id, conn.assigns[:peer_domains] || []),
-         %Row{} = row <- Attention.row(state, id) || Enum.find(state.snoozed, &(&1.id == id)),
+         %Row{} = row <- Asks.waiting(id),
          true <- to_string(row.kind) == kind do
       fun.(row)
     else
