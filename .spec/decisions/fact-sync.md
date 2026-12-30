@@ -56,6 +56,8 @@ This replaces the point of linked_recall that says nothing is copied. The rest o
 
 ## Consequences
 
+These hold once linked machines exchange facts by themselves. On the date of this record one machine can hand out and take in facts, and nothing calls that yet.
+
 An agent starts with the same facts on each machine, and with those of a machine that is asleep. The start list keeps its order and its limit of 2,000 tokens, so more facts do not make it longer.
 
 The state of a fact can differ between machines until they have compared again. For that time recall goes by what this machine holds.
