@@ -11,6 +11,9 @@ defmodule OnticWeb.ThreadLive.Entries do
     * `:thought` - one plain-text preview from the running turn, never stored
     * `:agent` - the agent's message, `msg-<harness message id>`, with
       `text` growing as deltas arrive and `head?`
+    * `:made_up` - the messages the model made up after a reply's text
+      (`Ontic.Harness.ACP.MadeUp`), `made-up-<harness message id>`, right
+      after that text. `text` is nil until the message is done.
     * `:run` - what a finished turn did, one per turn, after its last
       message: `run-<first call id>`, or `run-m-<reply's message id>` for
       a turn that called nothing. It holds every call of the turn, each as
@@ -104,6 +107,7 @@ defmodule OnticWeb.ThreadLive.Entries do
 
   defstruct msgs: %{},
             thought: nil,
+            made_up: nil,
             seq: 0,
             turn: nil,
             n: 0,
@@ -780,7 +784,9 @@ defmodule OnticWeb.ThreadLive.Entries do
 
   @doc "The ids of the entries a stamped event takes off the page."
   @spec dropped(map()) :: [String.t()]
-  def dropped(%{event: {:message_dropped, %{message_id: id}}}), do: ["msg-" <> id]
+  def dropped(%{event: {:message_dropped, %{message_id: id}}}),
+    do: ["msg-" <> id, "made-up-" <> id]
+
   def dropped(_stamped), do: []
 
   # A ring entry under a stored entry's id, such as a stored Read's
@@ -1339,6 +1345,12 @@ defmodule OnticWeb.ThreadLive.Entries do
         {acc, st}
       end
 
+    acc =
+      case m do
+        %{made_up: text} -> [made_up(m.message_id, text, at(m)) | acc]
+        _said -> acc
+      end
+
     m
     |> Map.get(:tools, [])
     |> Enum.reject(&MapSet.member?(ring_calls, &1.call_id))
@@ -1663,7 +1675,10 @@ defmodule OnticWeb.ThreadLive.Entries do
   with no turn event: its open messages finish and its run comes out.
   """
   @spec finish(t(), DateTime.t()) :: {t(), [entry()]}
-  def finish(%__MODULE__{msgs: msgs, run: nil, reply: nil, thought: nil} = state, _at)
+  def finish(
+        %__MODULE__{msgs: msgs, run: nil, reply: nil, thought: nil, made_up: nil} = state,
+        _at
+      )
       when msgs == %{},
       do: {state, []}
 
@@ -1734,6 +1749,24 @@ defmodule OnticWeb.ThreadLive.Entries do
     end
   end
 
+  # The line shows at once, and what it holds once the message is done, so a
+  # long made-up part does not go to the page again with each piece.
+  defp on(state, {:made_up_delta, %{message_id: id, text: text}}, at) do
+    case state.made_up do
+      %{message_id: ^id} = open ->
+        {%{state | made_up: %{open | text: open.text <> text}}, []}
+
+      _none ->
+        open = %{message_id: id, text: text, at: at}
+        {%{state | made_up: open, last: :text}, [made_up(id, nil, at)]}
+    end
+  end
+
+  defp on(%{made_up: %{message_id: id} = open} = state, {:message_done, %{message_id: id}}, at) do
+    {state, changed} = on(%{state | made_up: nil}, {:message_done, %{message_id: id}}, at)
+    {state, changed ++ [made_up(id, open.text, open.at)]}
+  end
+
   defp on(state, {:message_done, %{message_id: id}}, _at) do
     key = id || "t#{state.turn}-#{state.n}"
 
@@ -1757,7 +1790,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   # The next try takes the place of a reply the harness stopped, its name and mark too.
   defp on(state, {:message_dropped, %{message_id: id}}, _at) do
     {msg, msgs} = Map.pop(state.msgs, id)
-    state = %{state | msgs: msgs}
+    state = %{state | msgs: msgs, made_up: nil}
     state = if msg && msg.head?, do: %{state | head?: false, head_at: nil}, else: state
     {state, []}
   end
@@ -1847,6 +1880,10 @@ defmodule OnticWeb.ThreadLive.Entries do
     thoughts =
       if state.thought && state.thought.live?, do: [%{state.thought | live?: false}], else: []
 
+    made_up =
+      for %{message_id: id, text: text, at: at} <- List.wrap(state.made_up),
+          do: made_up(id, text, at)
+
     completed = Enum.map(open, fn {key, msg} -> agent(key, msg, true) end)
     reply = List.last(completed) || state.reply
     completed = if completed == [] and reply, do: [reply], else: completed
@@ -1871,6 +1908,7 @@ defmodule OnticWeb.ThreadLive.Entries do
        state
        | msgs: %{},
          thought: nil,
+         made_up: nil,
          runs: %{},
          calls: %{},
          requests: %{},
@@ -1884,7 +1922,7 @@ defmodule OnticWeb.ThreadLive.Entries do
          texts: [],
          command: nil,
          images: %{}
-     }, thoughts ++ put_reply_actions(completed, run) ++ List.wrap(run)}
+     }, thoughts ++ put_reply_actions(completed, run) ++ made_up ++ List.wrap(run)}
   end
 
   defp on(state, {:compacted, %{message_id: id} = info}, at),
@@ -2035,6 +2073,8 @@ defmodule OnticWeb.ThreadLive.Entries do
 
   defp sent_message_id(call, nil), do: call
   defp sent_message_id(call, id), do: Map.put(call, :sent_message_id, id)
+
+  defp made_up(id, text, at), do: %{id: "made-up-" <> id, type: :made_up, text: text, at: at}
 
   defp agent(key, msg, done),
     do: %{

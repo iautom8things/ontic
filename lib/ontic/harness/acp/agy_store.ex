@@ -31,13 +31,16 @@ defmodule Ontic.Harness.ACP.AgyStore do
     * 140.2.1: the tool's result text, and for a failed step (status 7)
       the `error_details` column's field 2.
 
+  Messages the model made up at the end of a reply (`MadeUp`) are no part of its
+  `text`. They stand beside it as `made_up`, which only the thread's page reads.
+
   Other step types, such as agy's own system notices (101), are left out.
   agy's chunks carry no message id, so each message here is named
   `<session id>:<step index>`, no name the live stream gives, and a page
   that reattaches leaves out the answers stored since the running turn began.
   """
 
-  alias Ontic.Harness.ACP.Protobuf
+  alias Ontic.Harness.ACP.{MadeUp, Protobuf}
   alias Ontic.Harness.History.Backward
   alias Ontic.Ops.Cmd
 
@@ -413,7 +416,8 @@ defmodule Ontic.Harness.ACP.AgyStore do
   end
 
   defp prose_step(@reply, fields, message_id, idx) do
-    text = fields |> Protobuf.message(20) |> Protobuf.string(1) || ""
+    {text, _made_up} =
+      MadeUp.split(fields |> Protobuf.message(20) |> Protobuf.string(1) || "")
 
     if text == "",
       do: nil,
@@ -531,6 +535,14 @@ defmodule Ontic.Harness.ACP.AgyStore do
   end
 
   ## JSONL fallback reader (transcript_full.jsonl)
+
+  @doc """
+  What a `PLANNER_RESPONSE` line of the transcript says, and the messages the
+  model made up after it, or nil. A try agy stopped says nothing.
+  """
+  @spec jsonl_reply(map()) :: {String.t(), String.t() | nil}
+  def jsonl_reply(%{"status" => status}) when status in @stopped_jsonl, do: {"", nil}
+  def jsonl_reply(map), do: map["content"] |> plain_jsonl() |> MadeUp.split()
 
   defp jsonl?(path) when is_binary(path), do: String.ends_with?(path, ".jsonl")
   defp jsonl?(_), do: false
@@ -703,7 +715,7 @@ defmodule Ontic.Harness.ACP.AgyStore do
           end
 
         "PLANNER_RESPONSE" ->
-          text = if map["status"] in @stopped_jsonl, do: "", else: plain_jsonl(map["content"])
+          {text, made_up} = jsonl_reply(map)
 
           tools =
             for %{} = call <- List.wrap(map["tool_calls"]) do
@@ -711,10 +723,13 @@ defmodule Ontic.Harness.ACP.AgyStore do
               Map.merge(tool, Map.get(results, tool.call_id, %{}))
             end
 
-          if String.trim(text) == "" and tools == [] do
+          if String.trim(text) == "" and tools == [] and made_up == nil do
             acc
           else
-            [%{message_id: message_id, role: :assistant, text: text, tools: tools, at: at} | acc]
+            message =
+              %{message_id: message_id, role: :assistant, text: text, tools: tools, at: at}
+
+            [made_up(message, made_up) | acc]
           end
 
         _ ->
@@ -814,7 +829,10 @@ defmodule Ontic.Harness.ACP.AgyStore do
     rows
     |> Enum.reduce([], fn row, acc -> step(row, id, acc) end)
     |> Enum.reverse()
-    |> Enum.reject(&(&1.role == :assistant and &1.text == "" and &1.tools == []))
+    |> Enum.reject(
+      &(&1.role == :assistant and &1.text == "" and &1.tools == [] and
+          not is_map_key(&1, :made_up))
+    )
     |> Enum.map(fn m -> %{m | tools: Enum.reverse(m.tools)} end)
   end
 
@@ -836,7 +854,8 @@ defmodule Ontic.Harness.ACP.AgyStore do
 
   defp step(@reply, _row, fields, message_id, acc) do
     text = fields |> Protobuf.message(20) |> Protobuf.string(1)
-    [message(message_id, :assistant, text || "", fields) | acc]
+    {text, made_up} = MadeUp.split(text || "")
+    [message_id |> message(:assistant, text, fields) |> made_up(made_up) | acc]
   end
 
   defp step(@tool, row, fields, message_id, acc) do
@@ -856,6 +875,9 @@ defmodule Ontic.Harness.ACP.AgyStore do
 
   defp message(message_id, role, text, fields),
     do: %{message_id: message_id, role: role, text: text, tools: [], at: at(fields)}
+
+  defp made_up(message, nil), do: message
+  defp made_up(message, text), do: Map.put(message, :made_up, text)
 
   # agy's own tool names read as the live stream reads them
   # (Antigravity.tool/2): run_command is Bash, mcp_<server>_<tool> and

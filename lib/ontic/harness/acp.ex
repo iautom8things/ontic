@@ -81,6 +81,7 @@ defmodule Ontic.Harness.ACP do
 
   require Logger
 
+  alias Ontic.Harness.ACP.MadeUp
   alias Ontic.Harness.{Command, Event, Subagent}
   alias Ontic.Runtime.Gate
   alias Ontic.Runtime.Gate.{Normalize, Rows}
@@ -186,6 +187,9 @@ defmodule Ontic.Harness.ACP do
     :step,
     :thinking,
     text: "",
+    held: "",
+    made_up?: false,
+    bad: %{made_up?: false, stopped: 0},
     gate: Ontic.Runtime.Gate,
     instructions: "",
     mode: :ask,
@@ -544,18 +548,38 @@ defmodule Ontic.Harness.ACP do
     ending = turn_ending(stop, state)
     {jobs, state} = end_jobs(state, stop)
 
-    {closing ++ usage ++ stop_work(state, stop) ++ jobs ++ ending, [], end_turn(state)}
+    {closing ++ usage ++ stop_work(state, stop) ++ jobs ++ went_bad(state) ++ ending, [],
+     end_turn(state)}
   end
 
   defp on_response("session/prompt", _info, %{"error" => error}, state) do
     {closing, state} = close_message(state)
     {jobs, state} = end_jobs(state, :error)
 
-    {closing ++ stop_work(state, :error) ++ jobs ++ prompt_failure(error, state), [],
+    {closing ++
+       stop_work(state, :error) ++ jobs ++ went_bad(state) ++ prompt_failure(error, state), [],
      end_turn(state)}
   end
 
   defp on_response(_method, _info, _msg, state), do: {[], [], state}
+
+  # The harness keeps made-up messages in its history and answers them on later
+  # turns, and a session whose replies it keeps stopping rarely recovers.
+  defp went_bad(%{bad: %{made_up?: true}} = state) do
+    hand_off(
+      "#{label(state)} made up messages in this turn, and it reads them again on the next ones. A fresh session leaves them out."
+    )
+  end
+
+  defp went_bad(%{bad: %{stopped: count}} = state) when count > 1 do
+    hand_off(
+      "#{label(state)} stopped #{count} replies halfway in this turn. A fresh session may go better."
+    )
+  end
+
+  defp went_bad(_state), do: []
+
+  defp hand_off(text), do: [{:notice, %{text: text, severity: :info, hand_off?: true}}]
 
   # A harness can answer end_turn to a turn that failed and keep the error to
   # itself, so a turn that ends with no text after its last call asks its
@@ -662,14 +686,13 @@ defmodule Ontic.Harness.ACP do
     work = for {key, %{background?: true} = w} <- state.work, into: %{}, do: {key, w}
     live = MapSet.new(work, fn {_key, w} -> w.work_id end)
 
+    state = no_message(state)
+
     %{
       state
       | prompt: nil,
         cancelling: false,
         tokens?: false,
-        message: nil,
-        step: nil,
-        text: "",
         thinking: nil,
         answered: MapSet.new(),
         tools: %{},
@@ -918,10 +941,8 @@ defmodule Ontic.Harness.ACP do
     {thinking, state} = thinking_off(state)
     {left, state} = left_running(state, fn _job -> true end)
     {id, state} = message_id(state)
-    said? = state.said? or String.trim(text) != ""
-
-    state = %{state | said?: said?, step: update["messageId"], text: state.text <> text}
-    {ended ++ thinking ++ left ++ [{:text_delta, %{message_id: id, text: text}}], [], state}
+    {said, state} = said(id, text, %{state | step: update["messageId"]})
+    {ended ++ thinking ++ left ++ said, [], state}
   end
 
   defp update("agent_thought_chunk", update, state) do
@@ -1653,12 +1674,46 @@ defmodule Ontic.Harness.ACP do
          state.agent.stopped_reply?(text, state) do
       {thinking, state} = thinking_off(state)
 
-      {thinking ++ [{:message_dropped, %{message_id: id}}],
-       %{state | message: nil, step: nil, text: ""}}
+      state = update_in(state.bad.stopped, &(&1 + 1))
+      {thinking ++ [{:message_dropped, %{message_id: id}}], no_message(state)}
     else
       close_message(state)
     end
   end
+
+  # agy's text says what the reply says until the model makes up messages of its
+  # own (`MadeUp`). A piece that may start one waits for the next.
+  defp said(id, text, %{made_up?: true} = state),
+    do: {[made_up(id, text)], %{state | text: state.text <> text}}
+
+  defp said(id, text, %{harness: :antigravity} = state) do
+    before = binary_part(state.text, 0, byte_size(state.text) - byte_size(state.held))
+    state = %{state | text: state.text <> text}
+
+    case MadeUp.feed(before, state.held <> text) do
+      {:said, said, held} ->
+        {said_event(id, said), %{state | held: held, said?: state.said? or words?(said <> held)}}
+
+      {:made_up, said, rest} ->
+        state = put_in(state.bad.made_up?, true)
+
+        {said_event(id, said) ++ [made_up(id, rest)],
+         %{state | held: "", made_up?: true, said?: state.said? or words?(said)}}
+    end
+  end
+
+  defp said(id, text, state) do
+    state = %{state | said?: state.said? or words?(text), text: state.text <> text}
+    {[{:text_delta, %{message_id: id, text: text}}], state}
+  end
+
+  defp said_event(_id, ""), do: []
+  defp said_event(id, text), do: [{:text_delta, %{message_id: id, text: text}}]
+  defp made_up(id, text), do: {:made_up_delta, %{message_id: id, text: text}}
+  defp words?(text), do: String.trim(text) != ""
+
+  defp no_message(state),
+    do: %{state | message: nil, step: nil, text: "", held: "", made_up?: false}
 
   defp thinking_off(%{thinking: nil} = state), do: {[], state}
 
@@ -1673,8 +1728,9 @@ defmodule Ontic.Harness.ACP do
         {thinking, state}
 
       id ->
-        {thinking ++ [{:message_done, %{message_id: id, role: :assistant}}],
-         %{state | message: nil, step: nil, text: ""}}
+        {thinking ++
+           said_event(id, state.held) ++ [{:message_done, %{message_id: id, role: :assistant}}],
+         no_message(state)}
     end
   end
 
@@ -1757,6 +1813,7 @@ defmodule Ontic.Harness.ACP do
        | prompt: state.next - 1,
          turn: state.turn + 1,
          count: 0,
+         bad: %{made_up?: false, stopped: 0},
          said?: false,
          prompted_at: System.os_time(:second)
      }}

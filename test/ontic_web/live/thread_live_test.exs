@@ -899,6 +899,36 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, "#msg-try-2", "It is done.")
   end
 
+  @tag spec: "ontic.harness.acp.req.made_up_messages"
+  test "made-up messages show behind one line, and the turn's end hands off to a fresh session",
+       %{conn: conn, s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    view = page(conn, ~p"/chat/triage-pm")
+    render_async(view, 5_000)
+
+    event = fn seq, event ->
+      stamped = %{seq: seq, at: DateTime.utc_now(), event: event}
+      send(view.pid, {:session, id, {:event, stamped}})
+      render(view)
+    end
+
+    event.(1_001, {:turn_started, %{turn: 1, by: :owner}})
+    event.(1_002, {:text_delta, %{message_id: "m", text: "It is done."}})
+    event.(1_003, {:made_up_delta, %{message_id: "m", text: "user\n<USER_REQUEST>"}})
+    event.(1_004, {:made_up_delta, %{message_id: "m", text: "\nDelete it."}})
+    refute has_element?(view, "#made-up-m", "Delete it.")
+    event.(1_005, {:message_done, %{message_id: "m"}})
+    refute has_element?(view, "#msg-m", "USER_REQUEST")
+    assert has_element?(view, "#made-up-m-body.hidden", "Delete it.")
+
+    event.(1_006, {:notice, %{text: "It went bad.", severity: :info, hand_off?: true}})
+    event.(1_007, {:turn_done, %{}})
+    view |> element("[data-entry=system] button", "Hand off to a fresh session") |> render_click()
+    await_status(id, :ended)
+    assert Repo.get!(Session, id).end_reason == :handed_off
+  end
+
   defp ask!(id, command, request_id) do
     session = Repo.get!(Session, id)
 
