@@ -9,7 +9,7 @@ defmodule Ontic.Events do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Repo, Secrets, ThreadGroups, Threads, Watches}
+  alias Ontic.{Identity, Repo, Secrets, ThreadGroups, Threads, Watches}
   alias Ontic.Events.{Deliveries, Delivery, Filter, Match, Record, Source, Subscription}
   alias Ontic.Jobs.EventPoll
   alias Ontic.Sessions.{Session, Turn}
@@ -163,9 +163,10 @@ defmodule Ontic.Events do
   end
 
   @doc """
-  Every service of this Ontic by name, with the logins it has on this machine. One that cannot
-  be read now has an `error` for a person. An adapter may ask another program, so this can take
-  seconds.
+  Every service of this Ontic by name, with the logins it has on this machine and whether each is
+  connected. One that cannot be read now has an `error` for a person. Without a workspace nobody
+  can connect it yet. A connected login stays on the list while its service does not name it. An
+  adapter may ask another program, so this can take seconds.
   """
   @spec services() :: [
           %{
@@ -175,25 +176,133 @@ defmodule Ontic.Events do
                 workspace: String.t() | nil,
                 login: String.t(),
                 domain: :work | :personal,
+                source_id: String.t() | nil,
                 error: String.t() | nil
               }
             ]
           }
         ]
   def services do
-    for {name, provider} <- Enum.sort(providers()) do
-      logins =
-        for domain <- [:work, :personal], account <- provider.accounts(domain) do
-          %{
-            workspace: account.workspace,
-            login: account.login,
-            domain: domain,
-            error: account[:error]
-          }
-        end
+    connected = Enum.group_by(connected(), & &1.provider)
 
-      %{provider: name, logins: logins}
+    for {name, provider} <- Enum.sort(providers()) do
+      named =
+        for domain <- [:work, :personal],
+            account <- provider.accounts(domain),
+            do: Map.merge(%{error: nil, domain: domain}, account)
+
+      %{provider: name, logins: logins(named, connected[name] || [])}
     end
+  end
+
+  # A login that needs a sign-in may come without its workspace. Its error then stands at the
+  # connected one, which is known.
+  defp logins(named, connected) do
+    full = &{&1.workspace, &1.login, &1.domain}
+    short = &{&1.login, &1.domain}
+    {unknown, known} = Enum.split_with(named, &is_nil(&1.workspace))
+    ids = Map.new(connected, &{full.(&1), &1.id})
+    away = Enum.reject(connected, &(full.(&1) in Enum.map(known, full)))
+    errors = Map.new(unknown, &{short.(&1), &1.error})
+    new = Enum.reject(unknown, &(short.(&1) in Enum.map(away, short)))
+
+    Enum.map(known, &login(&1, ids[full.(&1)], &1.error)) ++
+      Enum.map(away, &login(&1, &1.id, errors[short.(&1)] || "This login is not here now.")) ++
+      Enum.map(new, &login(&1, nil, &1.error))
+  end
+
+  defp login(from, source_id, error) do
+    %{
+      workspace: from.workspace,
+      login: from.login,
+      domain: from.domain,
+      source_id: source_id,
+      error: error
+    }
+  end
+
+  @doc """
+  What there is to choose from in `source`: its filter fields, its kinds of events and its
+  places, such as projects. The lists can be incomplete or empty. It may ask the service.
+  """
+  @spec choices(Source.t()) :: %{
+          fields: [String.t()],
+          kinds: [String.t()],
+          resources: [String.t()]
+        }
+  def choices(%Source{} = source) do
+    provider = Map.fetch!(providers(), source.provider)
+    account = Map.take(source, [:workspace, :login])
+    has? = &(Code.ensure_loaded?(provider) and function_exported?(provider, &1, &2))
+
+    resources =
+      with true <- has?.(:resources, 1), {:ok, names} <- provider.resources(account) do
+        names
+      else
+        _none -> []
+      end
+
+    %{
+      fields: provider.fields(),
+      kinds: if(has?.(:kinds, 0), do: provider.kinds(), else: []),
+      resources: resources
+    }
+  end
+
+  ## Connect
+
+  @doc "The logins that are connected, whose events can wake somebody."
+  @spec connected() :: [Source.t()]
+  def connected do
+    known = Map.keys(providers())
+
+    Repo.all(
+      from s in Source,
+        where: s.connected and s.provider in ^known,
+        order_by: [s.provider, s.workspace, s.login, s.domain]
+    )
+  end
+
+  @doc """
+  Connects a login that `services/0` named, so that it can be subscribed to. Subscriptions from
+  before go on, silently: nothing that happened meanwhile counts.
+  """
+  @spec connect(String.t(), map(), :work | :personal) :: {:ok, Source.t()}
+  def connect(name, account, domain) do
+    key = key(name, account, domain)
+
+    Repo.transaction(fn ->
+      Repo.advisory_lock!(@lock)
+
+      with source when source == nil or not source.connected <- Repo.get_by(Source, key) do
+        source =
+          Repo.insert_or_update!(
+            Ecto.Changeset.change(source || struct!(Source, key), connected: true)
+          )
+
+        if wanted?(source.id), do: EventPoll.now(source.id)
+        Repo.after_commit(&used!/0)
+        changed(source.id)
+        source
+      end
+    end)
+  end
+
+  @doc "Reads nothing more of source `id`. Its subscriptions stay, and hear nothing until `connect/3`."
+  @spec disconnect(String.t()) :: :ok
+  def disconnect(id) do
+    {:ok, :ok} =
+      Repo.transaction(fn ->
+        Repo.advisory_lock!(@lock)
+        hearing = from s in Subscription, where: s.source_id == ^id and s.status in ^@heard
+        Deliveries.drop(Repo.all(from s in hearing, select: s.id), "disconnected")
+        Repo.update_all(hearing, set: [status: :starting, updated_at: DateTime.utc_now()])
+        Repo.update_all(from(s in Source, where: s.id == ^id), set: [connected: false])
+        forget(id)
+        changed(id)
+      end)
+
+    :ok
   end
 
   ## Subscribe
@@ -212,7 +321,7 @@ defmodule Ontic.Events do
   end
 
   @doc """
-  Subscribes `target` to a source, for the session `by` or for the owner. `args` holds
+  Subscribes `target` to a connected login, for the session `by` or for the owner. `args` holds
   provider, workspace, login and filter, with string keys. The same wish again answers the
   subscription there is, a paused one too. Nothing that happened before counts.
   """
@@ -226,8 +335,10 @@ defmodule Ontic.Events do
          {:ok, filter} <- Filter.new(args["filter"] || %{}, provider.fields()) do
       Repo.transaction(fn ->
         Repo.advisory_lock!(@lock)
-        source = source!(name, account, domain)
-        same(source, target, filter) || start!(source, target, filter, by)
+
+        if source = Repo.get_by(Source, [connected: true] ++ key(name, account, domain)),
+          do: same(source, target, filter) || start!(source, target, filter, by),
+          else: Repo.rollback(not_connected(name))
       end)
     end
   end
@@ -314,14 +425,13 @@ defmodule Ontic.Events do
     end)
   end
 
-  defp source!(name, account, domain) do
-    key = [provider: name, workspace: account.workspace, login: account.login, domain: domain]
+  defp key(name, account, domain),
+    do: [provider: name, workspace: account.workspace, login: account.login, domain: domain]
 
-    with nil <- Repo.get_by(Source, key) do
-      Repo.after_commit(&used!/0)
-      Repo.insert!(struct!(Source, key))
-    end
-  end
+  # copy: agent
+  defp not_connected(name),
+    do:
+      "#{String.capitalize(name)} is not connected to Ontic. #{Identity.display_name()} can connect it in Settings, under Services."
 
   defp same(source, {type, id}, filter) do
     from(s in Subscription,
@@ -473,7 +583,7 @@ defmodule Ontic.Events do
 
   ## Read
 
-  @doc "Whether somebody listens to source `id` now. A paused subscription does not."
+  @doc "Whether source `id` is connected and somebody listens to it now. A paused one does not."
   @spec wanted?(String.t()) :: boolean()
   def wanted?(id), do: Repo.exists?(heard(id))
 
@@ -698,8 +808,11 @@ defmodule Ontic.Events do
   defp clip(text, bytes) when byte_size(text) <= bytes, do: text
   defp clip(text, bytes), do: String.byte_slice(text, 0, bytes)
 
-  defp heard(source_id),
-    do: from(s in Subscription, where: s.source_id == ^source_id and s.status in ^@heard)
+  defp heard(source_id) do
+    from s in Subscription,
+      join: source in assoc(s, :source),
+      where: source.connected and s.source_id == ^source_id and s.status in ^@heard
+  end
 
   # Text from outside goes to a place on this machine only, which knows how to mark it.
   defp gone({type, id} = target) do

@@ -1,0 +1,392 @@
+defmodule OnticWeb.SubscribeSheet do
+  @moduledoc """
+  The drawer that subscribes an agent to events of a connected login
+  (ontic.web.shell.req.subscribe_sheet). /watches shows it.
+
+  The parent gives `sources`, the connected logins it may offer, at least one. The component
+  answers with `{:subscribe_sheet, :closed | {:subscribed, text}}`. What there is to choose from
+  comes from the service, so it loads after the drawer is open, and a list that is empty or
+  misses a name leaves a field to type one.
+  """
+  use OnticWeb, :live_component
+
+  import OnticWeb.Components.ScheduleComponents, only: [agent_pick: 1]
+
+  alias Ontic.{Events, Schedules, ThreadGroups}
+  alias Ontic.Agents.Icon
+  alias OnticWeb.Components.EventComponents
+  alias Phoenix.LiveView.AsyncResult
+
+  @id "subscribe-sheet"
+  @typed ~w(text_any subjects actors)
+  @nothing %{
+    "kinds" => [],
+    "resources" => [],
+    "more_resources" => "",
+    "text_any" => "",
+    "subjects" => "",
+    "actors" => ""
+  }
+
+  @doc "The component's id. A page shows one at a time."
+  @spec id() :: String.t()
+  def id, do: @id
+
+  @impl Phoenix.LiveComponent
+  def update(%{sources: sources}, %{assigns: %{source: _open}} = socket),
+    do: {:ok, assign(socket, sources: sources)}
+
+  def update(%{sources: [first | _] = sources, id: id}, socket) do
+    {:ok,
+     socket
+     |> assign(id: id, sources: sources, all: agents(), refusal: nil, saving?: false)
+     |> pick(first)}
+  end
+
+  # The agents of the login's domain, since no event crosses to the other one.
+  defp pick(socket, source) do
+    agents = for agent <- socket.assigns.all, agent.serves == source.domain, do: agent
+    default = Enum.find(agents, & &1.default?) || List.first(agents)
+
+    socket
+    |> assign(
+      source: source,
+      agents: agents,
+      agent_id: (default && default.id) || "",
+      params: @nothing,
+      refusal: nil,
+      choices: AsyncResult.loading()
+    )
+    |> start_async({:choices, source.id}, fn -> Events.choices(source) end)
+  end
+
+  defp agents do
+    agents = Enum.filter(Schedules.agents(), &is_nil(&1.archived_at))
+    default = Schedules.default_agent(agents)
+    domains = ThreadGroups.agent_domains(Enum.map(agents, & &1.id))
+
+    for agent <- agents do
+      %{
+        id: agent.id,
+        slug: agent.slug,
+        name: agent.name,
+        mark: Icon.mark_for(agent),
+        domain: nil,
+        serves: domains[agent.id] || :work,
+        default?: default != nil and agent.id == default.id
+      }
+    end
+  end
+
+  @impl Phoenix.LiveComponent
+  def handle_async({:choices, id}, answer, %{assigns: %{source: %{id: id}}} = socket) do
+    choices =
+      case answer do
+        {:ok, choices} -> AsyncResult.ok(choices)
+        {:exit, why} -> AsyncResult.failed(socket.assigns.choices, why)
+      end
+
+    {:noreply, assign(socket, choices: choices)}
+  end
+
+  # Of the login they picked before.
+  def handle_async({:choices, _id}, _answer, socket), do: {:noreply, socket}
+
+  def handle_async(:subscribe, {:ok, {:ok, subscription}}, socket) do
+    row = %{subscription: %{subscription | source: socket.assigns.source}}
+    name = agent(socket.assigns).name
+
+    text =
+      if subscription.status == :paused,
+        do: "#{name} has this subscription already, and it is paused.",
+        else: "Subscribed #{name} to #{EventComponents.headline(row)}."
+
+    send(self(), {:subscribe_sheet, {:subscribed, text}})
+    {:noreply, socket}
+  end
+
+  def handle_async(:subscribe, {:ok, {:error, why}}, socket),
+    do: {:noreply, assign(socket, saving?: false, refusal: why)}
+
+  def handle_async(:subscribe, {:exit, _why}, socket),
+    do: {:noreply, assign(socket, saving?: false, refusal: "This did not work. Try it again.")}
+
+  @impl Phoenix.LiveComponent
+  def handle_event("validate", %{"subscribe" => params}, socket) do
+    case Enum.find(socket.assigns.sources, &(&1.id == params["source_id"])) do
+      %{id: id} = source when id != socket.assigns.source.id -> {:noreply, pick(socket, source)}
+      _same -> {:noreply, assign(socket, params: read(params), refusal: nil)}
+    end
+  end
+
+  def handle_event("pick_agent", %{"agent_id" => id}, socket),
+    do: {:noreply, assign(socket, agent_id: id, refusal: nil)}
+
+  def handle_event("close", _params, socket) do
+    send(self(), {:subscribe_sheet, :closed})
+    {:noreply, socket}
+  end
+
+  def handle_event("save", _params, %{assigns: %{saving?: true}} = socket), do: {:noreply, socket}
+
+  def handle_event("save", params, socket) do
+    socket = assign(socket, params: read(params["subscribe"] || %{}))
+    %{source: source, agent_id: agent_id} = socket.assigns
+
+    if agent(socket.assigns) do
+      wish = %{
+        "provider" => source.provider,
+        "workspace" => source.workspace,
+        "login" => source.login,
+        "filter" => filter(socket.assigns)
+      }
+
+      {:noreply,
+       socket
+       |> assign(saving?: true, refusal: nil)
+       |> start_async(:subscribe, fn -> Events.subscribe({:agent, agent_id}, :owner, wish) end)}
+    else
+      {:noreply, assign(socket, refusal: "Pick the agent that these events wake.")}
+    end
+  end
+
+  defp read(params) do
+    Map.new(@nothing, fn
+      {field, []} -> {field, params[field] |> List.wrap() |> Enum.reject(&(&1 == ""))}
+      {field, ""} -> {field, params[field] || ""}
+    end)
+  end
+
+  defp filter(%{params: params}) do
+    typed = Map.new(@typed, &{&1, texts(params[&1])})
+    resources = Enum.uniq(params["resources"] ++ texts(params["more_resources"]))
+
+    typed
+    |> Map.merge(%{"kinds" => params["kinds"], "resources" => resources})
+    |> Map.reject(fn {_field, values} -> values == [] end)
+  end
+
+  defp texts(typed),
+    do: typed |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+
+  defp agent(%{agents: agents, agent_id: id}), do: Enum.find(agents, &(&1.id == id))
+
+  defp source_words(source),
+    do: "#{EventComponents.service(source)}, #{source.workspace}, as #{source.login}"
+
+  @impl Phoenix.LiveComponent
+  def render(assigns) do
+    assigns =
+      assign(assigns,
+        agent: agent(assigns),
+        headline:
+          EventComponents.headline(%{
+            subscription: %{filter: filter(assigns), source: assigns.source}
+          })
+      )
+
+    ~H"""
+    <div id={@id <> "-box"}>
+      <.sheet
+        id={@id}
+        close={JS.push("close", target: @myself)}
+        desk={:drawer}
+        detents={[:large]}
+        pad={false}
+        role="dialog"
+        aria-labelledby="subscribe-title"
+      >
+        <.form
+          for={to_form(@params, as: :subscribe)}
+          id="subscribe-form"
+          phx-change="validate"
+          phx-submit="save"
+          phx-target={@myself}
+          class="flex min-h-0 flex-1 flex-col"
+        >
+          <header class="flex shrink-0 items-center gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
+            <h2 id="subscribe-title" class="min-w-0 flex-1 text-body font-semibold text-ink">
+              New subscription
+            </h2>
+            <.icon_button
+              id="subscribe-close"
+              icon="hero-x-mark"
+              label="Close"
+              phx-click="close"
+              phx-target={@myself}
+              class="-my-2 -mr-2"
+            />
+          </header>
+          <div class="grid min-h-0 min-w-0 flex-1 grid-cols-1 content-start gap-5 overflow-y-auto overscroll-contain px-4 pt-4 pb-6">
+            <div class="grid min-w-0 gap-1.5">
+              <.picker
+                :if={length(@sources) > 1}
+                id="subscribe-source"
+                name="subscribe[source_id]"
+                value={@source.id}
+                label="Service"
+                options={Enum.map(@sources, &{source_words(&1), &1.id})}
+                class={nil}
+              />
+              <span :if={length(@sources) == 1} class="text-meta font-semibold text-ink-2">
+                Service
+              </span>
+              <p class="flex min-w-0 flex-wrap items-center gap-2 text-body-sm text-ink">
+                <span :if={length(@sources) == 1} id="subscribe-source" class="min-w-0 wrap-anywhere">
+                  {source_words(@source)}
+                </span>
+                <.domain_tag domain={@source.domain} />
+              </p>
+            </div>
+
+            <div class="grid min-w-0 gap-1.5">
+              <span class="text-meta font-semibold text-ink-2">Agent to wake</span>
+              <.agent_pick
+                :if={@agents != []}
+                id="subscribe-agent"
+                label="Wake"
+                agents={@agents}
+                value={@agent_id}
+                target={@myself}
+              />
+              <p :if={@agents == []} id="subscribe-no-agent" class="text-body-sm text-graphite">
+                No agent works in this domain yet.
+              </p>
+            </div>
+
+            <.async_result :let={choices} assign={@choices}>
+              <:loading>
+                <p
+                  id="subscribe-loading"
+                  class="flex items-center gap-2 text-body-sm text-graphite"
+                >
+                  <.spinner /> Asking {EventComponents.service(@source)} what there is
+                </p>
+              </:loading>
+              <:failed>
+                <p id="subscribe-choices-failed" class="text-body-sm text-graphite">
+                  Could not read what there is to choose from. Without a filter the agent hears everything.
+                </p>
+              </:failed>
+              <.filters choices={choices} params={@params} source={@source} />
+            </.async_result>
+
+            <p id="subscribe-headline" class="text-body-sm text-ink-2 wrap-anywhere">
+              Listens for: <span class="font-semibold text-ink">{@headline}</span>
+            </p>
+            <.refusal :if={@refusal} id="subscribe-refusal">{@refusal}</.refusal>
+          </div>
+          <footer class="flex shrink-0 items-center justify-end gap-2 border-t border-line px-4 pt-3 pb-safe-sheet">
+            <.button
+              id="subscribe-cancel"
+              type="button"
+              intent={:tertiary}
+              phx-click="close"
+              phx-target={@myself}
+            >
+              Cancel
+            </.button>
+            <.button
+              :if={@agents != []}
+              id="subscribe-save"
+              type="submit"
+              intent={:primary}
+              disabled={@saving?}
+            >
+              {if @saving?, do: "Subscribing", else: "Subscribe"}
+            </.button>
+          </footer>
+        </.form>
+      </.sheet>
+    </div>
+    """
+  end
+
+  attr :choices, :map, required: true
+  attr :params, :map, required: true
+  attr :source, :any, required: true
+
+  defp filters(assigns) do
+    ~H"""
+    <fieldset :if={@choices.kinds != []} class="grid min-w-0 gap-1.5">
+      <legend class="mb-1.5 text-meta font-semibold text-ink-2">What happened</legend>
+      <.choice_list id="subscribe-kinds" multiple>
+        <.radio_card
+          :for={kind <- @choices.kinds}
+          id={"subscribe-kind-" <> String.replace(kind, ~r/\W/, "-")}
+          name="subscribe[kinds][]"
+          value={kind}
+          label={EventComponents.capitalized(Events.kind_words(@source.provider, kind))}
+          checked={kind in @params["kinds"]}
+          multiple
+          in_list
+        />
+      </.choice_list>
+      <p class="text-meta text-graphite">With none picked, all of them count.</p>
+    </fieldset>
+    <fieldset :if={"resources" in @choices.fields} class="grid min-w-0 gap-1.5">
+      <legend class="mb-1.5 text-meta font-semibold text-ink-2">Where</legend>
+      <div :if={@choices.resources != []} class="max-h-combobox overflow-y-auto">
+        <.choice_list id="subscribe-resources" multiple>
+          <.radio_card
+            :for={{name, i} <- Enum.with_index(@choices.resources)}
+            id={"subscribe-resource-#{i}"}
+            name="subscribe[resources][]"
+            value={name}
+            label={name}
+            checked={name in @params["resources"]}
+            multiple
+            in_list
+          />
+        </.choice_list>
+      </div>
+      <.input
+        id="subscribe-more-resources"
+        name="subscribe[more_resources]"
+        value={@params["more_resources"]}
+        label={if @choices.resources == [], do: "Names", else: "Others, by name"}
+        autocomplete="off"
+        phx-debounce="300"
+      />
+      <p class="text-meta text-graphite">
+        Put a comma between several. With none, every place counts.
+      </p>
+    </fieldset>
+    <.typed
+      :for={
+        {field, label, help} <- [
+          {"text_any", "Says one of", "Words or phrases in the text, with a comma between them."},
+          {"subjects", "About", "Such as one issue, by its short name."},
+          {"actors", "From", "People, by their name there."}
+        ]
+      }
+      :if={field in @choices.fields}
+      field={field}
+      label={label}
+      help={help}
+      value={@params[field]}
+    />
+    """
+  end
+
+  attr :field, :string, required: true
+  attr :label, :string, required: true
+  attr :help, :string, required: true
+  attr :value, :string, required: true
+
+  defp typed(assigns) do
+    ~H"""
+    <div class="grid min-w-0 gap-1">
+      <.input
+        id={"subscribe-" <> String.replace(@field, "_", "-")}
+        name={"subscribe[#{@field}]"}
+        value={@value}
+        label={@label}
+        autocomplete="off"
+        phx-debounce="300"
+      />
+      <p class="text-meta text-graphite">{@help}</p>
+    </div>
+    """
+  end
+end

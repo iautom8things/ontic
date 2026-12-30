@@ -1,7 +1,7 @@
 defmodule Ontic.EventsStub do
   @moduledoc """
-  A made-up service for tests of `Ontic.Events`. `install!/1` puts it in place with `read`, a
-  function of the wanted filters and the cursor that answers as
+  A made-up service for tests of `Ontic.Events`. `install!/1` puts it in place and connects its
+  logins. `read` is a function of the wanted filters and the cursor that answers as
   `c:Ontic.Events.Provider.read/3` does.
   """
   @behaviour Ontic.Events.Provider
@@ -12,6 +12,17 @@ defmodule Ontic.EventsStub do
   }
 
   def install!(read) do
+    offer!(read)
+
+    for {domain, accounts} <- @accounts,
+        account <- accounts,
+        do: {:ok, _source} = Ontic.Events.connect("harbor", account, domain)
+
+    :ok
+  end
+
+  @doc "Puts the service in place, and none of its logins is connected."
+  def offer!(read) do
     Ontic.TestEnv.put(__MODULE__, read)
     Ontic.TestEnv.put(Ontic.Events, providers: %{"harbor" => __MODULE__})
   end
@@ -39,6 +50,12 @@ defmodule Ontic.EventsStub do
   @impl true
   def kind_words("message.created"), do: "new message"
   def kind_words(_kind), do: nil
+
+  @impl true
+  def kinds, do: ~w(message.created message.edited)
+
+  @impl true
+  def resources(_account), do: {:ok, ~w(release-ops deploy-log)}
 
   @impl true
   def fields, do: ~w(kinds resources subjects actors text_any)

@@ -29,9 +29,12 @@ decisions:
 - id: ontic.events.source
   priority: must
   statement: "A source is a provider, a workspace and a login, as the service names both, in one domain, and stands once. Its cursor is the adapter's own map. It keeps when it was last read and the error of its last read, with secrets taken out, which the next read that works takes away. A service that wants no request for some seconds is not asked before they are over, also not for a new subscription."
+- id: ontic.events.connect
+  priority: must
+  statement: "A login starts out not connected. `connect/3` connects one that the owner turned on, and only a connected one can be subscribed to and is read. A wish for another is refused with a sentence that names Settings. `disconnect/1` ends the reads and forgets the events, and what waits to be sent is dropped. The subscriptions stay as they are, hear nothing, and start silent when the login is connected again. One that was paused stays paused. `services/0` lists each service with its logins, also one that cannot be read now, with the reason. A connected login stays on it while its service does not name it, so that it can be turned off."
 - id: ontic.events.subscribe
   priority: must
-  statement: "`subscribe/2` makes a subscription for the session's own chat, thread or worker (`Ontic.Watches.target/1`), on a login of this machine that serves the domain that place is in now. With one login it need not be named, with more the answer names them. `subscribe/3` takes the place and who asks, a session or the owner, under the same rules. The same wish again answers the subscription there is, a paused one too. Nobody ends, pauses or resumes another's subscription."
+  statement: "`subscribe/2` makes a subscription for the session's own chat, thread or worker (`Ontic.Watches.target/1`), on a connected login of this machine that serves the domain that place is in now. With one login it need not be named, with more the answer names them. `subscribe/3` takes the place and who asks, a session or the owner, under the same rules. The same wish again answers the subscription there is, a paused one too. Nobody ends, pauses or resumes another's subscription."
 - id: ontic.events.silent_start
   priority: must
   statement: "Nothing that happened before a subscription counts for it. It is starting until a whole read that began after it was saved to its last page, and matches nothing until then. No clock is compared. Its first read runs at once. The other subscriptions of the source match in that read as always."
@@ -67,7 +70,7 @@ decisions:
   statement: "One event wakes a place once. The message and its `Ontic.Jobs.EventWake` are saved with the page that brought the event. It is closed before it goes out, so nothing joins what is being sent, and goes through `Ontic.Watches.Deliver` under one message id at each try. One that a session of the place has read is not sent again, also after a restart or in a new session. The subscription, the place and its domain are read again right before. A pause and an end drop what waits. An error is tried 10 times, then the message is failed with the reason. So is one whose job is gone, or that waited for 14 days, at the next read of any source."
 - id: ontic.events.changed
   priority: must
-  statement: "`{:events_changed, source_id}` goes out on `Ontic.Events.topic/0` after the commit when a subscription of the source starts, becomes active, pauses, resumes or ends, when a page brought a match, when the source's error comes, changes or goes, and when a message is sent, fails, is dropped or is read by a turn. A read that found nothing says nothing."
+  statement: "`{:events_changed, source_id}` goes out on `Ontic.Events.topic/0` after the commit when the source is connected or disconnected, when a subscription of it starts, becomes active, pauses, resumes or ends, when a page brought a match, when the source's error comes, changes or goes, and when a message is sent, fails, is dropped or is read by a turn. A read that found nothing says nothing."
 - id: ontic.events.outside_text
   priority: must
   statement: "Words from a service are data. They reach a session as a peer's message without a sender, never as the owner's, so they count for no approval and no agreement. Ontic's header names the service, says that it is data only and stands also over a text that starts with a slash. Every line with a word from the service, names too, starts with `> `, without control characters and those that turn or hide text. An author who may be from outside brings the facts and the link alone. One message holds at most 1,500 bytes from the service. Texts that do not all fit get an equal share and end in three dots. Below 80 bytes each, all go without their text, and it says how many events did not fit. A place on another machine gets none: a thread that moved there ends its subscriptions."
@@ -77,6 +80,7 @@ decisions:
 - kind: tagged_tests
   covers:
     - ontic.events.source
+    - ontic.events.connect
     - ontic.events.subscribe
     - ontic.events.silent_start
     - ontic.events.pause

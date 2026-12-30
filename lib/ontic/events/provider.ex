@@ -6,8 +6,15 @@ defmodule Ontic.Events.Provider do
   An adapter never changes anything at the service, and a read never waits for a person.
   """
 
-  @typedoc "A login of the service on this machine, as the service names both."
-  @type account :: %{workspace: String.t(), login: String.t()}
+  @typedoc """
+  A login of the service on this machine. With `error`, a sentence for a person, nothing can be
+  read with it now, as while it needs a sign-in. Its workspace can be unknown then.
+  """
+  @type account :: %{
+          required(:workspace) => String.t() | nil,
+          required(:login) => String.t(),
+          optional(:error) => String.t()
+        }
 
   @typedoc """
   One thing that happened. `key` names the object, the action and the change, so the same
@@ -29,7 +36,10 @@ defmodule Ontic.Events.Provider do
 
   @type page :: %{events: [event()], cursor: map(), more?: boolean()}
 
-  @doc "The logins of the service on this machine that serve `domain`."
+  @doc """
+  The logins of the service on this machine that serve `domain`, also those with an error. It
+  may ask over the network, so no page waits for it while it draws.
+  """
   @callback accounts(domain :: :work | :personal) :: [account()]
 
   @doc "The filter fields it can answer, of `Ontic.Events.Filter.fields/0`."
@@ -40,7 +50,23 @@ defmodule Ontic.Events.Provider do
   it, or for a kind it answers nil, the kind stands as it is.
   """
   @callback kind_words(kind :: String.t()) :: String.t() | nil
-  @optional_callbacks kind_words: 1
+
+  @doc "Every kind of event it can bring, to choose from."
+  @callback kinds() :: [String.t()]
+
+  @doc """
+  The resources of `account` to choose from, such as channels or projects. The list can be
+  incomplete, so whoever shows it takes a typed name too. It may ask over the network.
+  """
+  @callback resources(account()) :: {:ok, [String.t()]} | {:error, String.t()}
+
+  @doc """
+  Whether the service is on this machine at all, signed in or not. It answers from memory, since
+  each session's list of tools asks. Without it the service counts as here.
+  """
+  @callback here?() :: boolean()
+
+  @optional_callbacks kind_words: 1, kinds: 0, resources: 1, here?: 0
 
   @doc """
   One page of what happened since `cursor` that a filter of `wanted` may match. The cursor is

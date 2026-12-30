@@ -17,7 +17,7 @@ defmodule OnticWeb.WatchesLive do
   import OnticWeb.Components.EventComponents
 
   alias Ontic.{Events, Repo, Stamp}
-  alias OnticWeb.{AskPage, DomainFocus, Nav, WakePlaces}
+  alias OnticWeb.{AskPage, DomainFocus, Nav, SubscribeSheet, WakePlaces}
   alias OnticWeb.Components.EventComponents
   alias Phoenix.LiveView.AsyncResult
 
@@ -34,6 +34,7 @@ defmodule OnticWeb.WatchesLive do
         filters: @no_filters,
         page: AsyncResult.loading(),
         open: nil,
+        subscribing?: false,
         ctx: nil,
         toast: nil,
         refresh: nil
@@ -58,6 +59,7 @@ defmodule OnticWeb.WatchesLive do
   # Every row under the focus. The filters narrow them as the page draws.
   defp read(focus, open, today) do
     subscriptions = Enum.filter(Events.list(), &DomainFocus.matches?(&1.source.domain, focus))
+    connected = Enum.filter(Events.connected(), &DomainFocus.matches?(&1.domain, focus))
 
     {heard, places, matches} =
       Repo.read_many([
@@ -70,10 +72,12 @@ defmodule OnticWeb.WatchesLive do
       for s <- subscriptions,
           do: Map.merge(places[place(s)], %{subscription: s, heard: heard[s.id]})
 
-    listening = for s <- subscriptions, s.status in [:starting, :active], do: s.source
+    listening =
+      for s <- subscriptions, s.status in [:starting, :active], s.source.connected, do: s.source
 
     %{
       rows: rows,
+      connected: connected,
       sources: Enum.uniq_by(listening, & &1.id),
       count: Enum.count(subscriptions, &(&1.status != :ended)),
       matches: matches
@@ -116,6 +120,9 @@ defmodule OnticWeb.WatchesLive do
   end
 
   def handle_event("close", _params, socket), do: {:noreply, assign(socket, open: nil)}
+
+  def handle_event("subscribe", _params, socket),
+    do: {:noreply, assign(socket, subscribing?: true, open: nil, ctx: nil, toast: nil)}
 
   def handle_event("toggle", %{"id" => id}, socket) do
     act(socket, id, fn target, row ->
@@ -211,6 +218,13 @@ defmodule OnticWeb.WatchesLive do
   ## Messages
 
   @impl Phoenix.LiveView
+  def handle_info({:subscribe_sheet, :closed}, socket),
+    do: {:noreply, assign(socket, subscribing?: false)}
+
+  def handle_info({:subscribe_sheet, {:subscribed, text}}, socket) do
+    {:noreply, socket |> assign(subscribing?: false, toast: %{kind: :info, text: text}) |> load()}
+  end
+
   def handle_info({:events_changed, _source_id}, %{assigns: %{refresh: nil}} = socket),
     do: {:noreply, assign(socket, refresh: Process.send_after(self(), :refresh, @coalesce_ms))}
 
@@ -224,7 +238,7 @@ defmodule OnticWeb.WatchesLive do
   def handle_info({:domain_focus_changed, _focus}, socket) do
     {:noreply,
      socket
-     |> assign(open: nil, ctx: nil, page: AsyncResult.loading())
+     |> assign(open: nil, subscribing?: false, ctx: nil, page: AsyncResult.loading())
      |> update(:filters, &%{&1 | "domain" => ""})
      |> load()}
   end
@@ -266,6 +280,7 @@ defmodule OnticWeb.WatchesLive do
     assigns =
       assign(assigns,
         now: DateTime.utc_now(),
+        connected: if(assigns.page.ok?, do: assigns.page.result.connected, else: []),
         rows: shown(assigns.page, assigns.filters),
         providers:
           choices(rows, "Every service", fn %{subscription: %{source: s}} ->
@@ -287,6 +302,7 @@ defmodule OnticWeb.WatchesLive do
         <.page_head crumbs={@crumbs} title={Nav.watches()}>
           <:actions>
             <.page_ask_button id="watches-ask" />
+            <.subscribe_button :if={@connected != []} id="watches-subscribe" />
           </:actions>
           <:bar>
             <.page_ask_button id="watches-ask-phone" />
@@ -311,7 +327,12 @@ defmodule OnticWeb.WatchesLive do
               </:retry>
             </.failure>
           </:failed>
-          <.nothing :if={page.rows == []} />
+          <.subscribe_button
+            :if={@connected != [] and page.rows != []}
+            id="watches-subscribe-phone"
+            class="mb-4 desk:hidden"
+          />
+          <.nothing :if={page.rows == []} connected?={page.connected != []} />
           <div :if={page.rows != []}>
             <.source_strip
               :if={page.sources != []}
@@ -373,6 +394,12 @@ defmodule OnticWeb.WatchesLive do
 
       <.row_context id="watches-ctx" ctx={@ctx} />
       <.subscription_sheet :if={@open} open={@open} now={@now} />
+      <.live_component
+        :if={@subscribing? and @connected != []}
+        module={SubscribeSheet}
+        id={SubscribeSheet.id()}
+        sources={@connected}
+      />
 
       <:toast>
         <.toast :if={@toast} id="watches-toast" kind={@toast.kind} dismiss="dismiss_toast">
@@ -383,40 +410,59 @@ defmodule OnticWeb.WatchesLive do
     """
   end
 
-  # What to do next: connect a service, then ask an agent.
+  attr :id, :string, required: true
+  attr :class, :any, default: nil
+
+  defp subscribe_button(assigns) do
+    ~H"""
+    <.button id={@id} intent={:primary} phx-click="subscribe" aria-haspopup="dialog" class={@class}>
+      <.icon name="hero-plus" class="size-4" /> Subscribe
+    </.button>
+    """
+  end
+
+  attr :connected?, :boolean, required: true
+
+  # What to do next: connect a service, then subscribe an agent.
   defp nothing(assigns) do
-    assigns = assign(assigns, offered?: Events.offered?(), used?: Events.used?())
+    assigns = assign(assigns, offered?: Events.offered?())
 
     ~H"""
     <.empty_state id="watches-empty" icon="hero-signal">
       {cond do
-        @offered? and not @used? ->
-          "Connect a service, and what happens there can wake an agent."
+        @connected? ->
+          "No agent waits for an event yet. Subscribe one, or ask it to subscribe itself."
 
         @offered? ->
-          "No agent waits for an event yet. Ask one to subscribe, such as to new messages in a channel."
+          "Connect a service, and what happens there can wake an agent."
 
         true ->
           "Ontic is not connected to another service yet, so there is nothing to subscribe to."
       end}
       <:action>
-        <.button
-          :if={@offered? and not @used?}
-          id="watches-connect"
-          intent={:primary}
-          size="sm"
-          navigate={~p"/settings#services-h"}
-        >
-          Connect a service
-        </.button>
-        <.button
-          :if={@used? or not @offered?}
-          intent={:secondary}
-          size="sm"
-          navigate="/schedules"
-        >
-          Open schedules
-        </.button>
+        <%= cond do %>
+          <% @connected? -> %>
+            <.button
+              id="watches-subscribe-first"
+              intent={:secondary}
+              size="sm"
+              phx-click="subscribe"
+              aria-haspopup="dialog"
+            >
+              Subscribe an agent
+            </.button>
+          <% @offered? -> %>
+            <.button
+              id="watches-connect"
+              intent={:primary}
+              size="sm"
+              navigate={~p"/settings#services-h"}
+            >
+              Connect a service
+            </.button>
+          <% true -> %>
+            <.button intent={:secondary} size="sm" navigate="/schedules">Open schedules</.button>
+        <% end %>
       </:action>
     </.empty_state>
     """

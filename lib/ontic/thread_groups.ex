@@ -194,9 +194,11 @@ defmodule Ontic.ThreadGroups do
 
   # A chat agent's domain: its project's, the project it leads, else its
   # profile's, as the domain focus reads it.
-  defp agent_domains([]), do: %{}
+  @doc "The domain of each agent of `ids` by its id, nil or missing where it has none."
+  @spec agent_domains([String.t()]) :: %{String.t() => :work | :personal | nil}
+  def agent_domains([]), do: %{}
 
-  defp agent_domains(ids) do
+  def agent_domains(ids) do
     Repo.all(
       from a in Agent,
         where: a.id in ^ids,
