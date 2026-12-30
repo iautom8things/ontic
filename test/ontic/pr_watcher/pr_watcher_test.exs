@@ -101,6 +101,7 @@ defmodule Ontic.PrWatcherTest do
       "state" => Keyword.get(opts, :state, "OPEN"),
       "headRefOid" => Keyword.get(opts, :sha, "abc123"),
       "mergeable" => Keyword.get(opts, :mergeable, "MERGEABLE"),
+      "mergeStateStatus" => Keyword.get(opts, :merge_state, "CLEAN"),
       "reviewDecision" => Keyword.get(opts, :review),
       "commits" => %{"nodes" => [%{"commit" => %{"statusCheckRollup" => %{"state" => checks}}}]}
     }
@@ -157,7 +158,7 @@ defmodule Ontic.PrWatcherTest do
     assert wake.message_id == "pr-watch-#{watch.id}-1"
 
     assert wake.text =~
-             "PR watch: #{@slug}#2141 (state: open). Checks failed on its latest commit."
+             "PR watch: #{@slug}#2141 (state: open, merge_state: clean). Checks failed on its latest commit."
 
     assert wake.text =~ "gh pr checks 2141 -R #{@slug}"
 
@@ -306,15 +307,24 @@ defmodule Ontic.PrWatcherTest do
     }
 
     snap = fn checks, review, mergeable, sha ->
-      %{state: :open, head_sha: sha, checks: checks, review: review, mergeable: mergeable}
+      %{
+        state: :open,
+        head_sha: sha,
+        checks: checks,
+        review: review,
+        mergeable: mergeable,
+        details: %{"merge_state" => "clean"}
+      }
     end
 
-    assert Poller.wakes(watch, snap.(:failure, nil, :conflicting, "a")) ==
+    wakes = fn watch, snap -> watch |> Poller.wakes(snap, DateTime.utc_now()) |> elem(0) end
+
+    assert wakes.(watch, snap.(:failure, nil, :conflicting, "a")) ==
              ["checks_failed", "merge_conflict"]
 
-    assert Poller.wakes(watch, snap.(:success, :approved, :mergeable, "a")) == ["checks_passed"]
+    assert wakes.(watch, snap.(:success, :approved, :mergeable, "a")) == ["checks_passed"]
 
-    assert Poller.wakes(
+    assert wakes.(
              %{watch | wake_on: Watch.wakes()},
              snap.(:success, :approved, :mergeable, "a")
            ) ==
@@ -322,9 +332,9 @@ defmodule Ontic.PrWatcherTest do
 
     # The same failure on a new commit wakes again.
     failing = %{watch | checks_state: :failure}
-    assert Poller.wakes(failing, snap.(:failure, nil, :mergeable, "a")) == []
-    assert Poller.wakes(failing, snap.(:failure, nil, :mergeable, "b")) == ["checks_failed"]
-    assert Poller.wakes(watch, %{snap.(:failure, nil, :mergeable, "a") | state: :merged}) == []
+    assert wakes.(failing, snap.(:failure, nil, :mergeable, "a")) == []
+    assert wakes.(failing, snap.(:failure, nil, :mergeable, "b")) == ["checks_failed"]
+    assert wakes.(watch, %{snap.(:failure, nil, :mergeable, "a") | state: :merged}) == []
 
     assert PrWatcher.summary(%{state: :closed, checks: :success, mergeable: :conflicting}) ==
              "Closed without merging. Checks passing. Merge conflict."
@@ -462,7 +472,7 @@ defmodule Ontic.PrWatcherTest do
   end
 
   @tag spec: "ontic.workers.pr_watch"
-  test "merged and closed PRs wake non-worker PM/thread targets and repeat review/conflict transitions wake on new head" do
+  test "merged and closed PRs wake non-worker PM/thread targets" do
     seeded = Ontic.ToolsHelpers.seed!()
     {:ok, thread} = Ontic.Threads.create_standalone(%{title: "PM PR"}, by: :owner)
     pm = Ontic.ToolsHelpers.session!(seeded.chief, thread_id: thread.id, domain: :personal)
@@ -500,24 +510,6 @@ defmodule Ontic.PrWatcherTest do
     assert %{checked: 1, woke: 1} = Poller.run(@account, now)
     assert Repo.reload!(closed_watch).status == :closed
     assert Enum.any?(Inbox.waiting(pm.id), &(&1.text =~ "closed without merging"))
-
-    # Repeat changes_requested and merge_conflict on a new commit (new_head?) re-wake.
-    repeat_watch = %Watch{
-      target_kind: :worker,
-      wake_on: Watch.default_wake_on(),
-      head_sha: "sha1",
-      checks_state: :success,
-      review_state: :changes_requested,
-      mergeable: :conflicting
-    }
-
-    assert Poller.wakes(repeat_watch, %{
-             state: :open,
-             head_sha: "sha2",
-             checks: :success,
-             review: :changes_requested,
-             mergeable: :conflicting
-           }) == ["checks_passed", "changes_requested", "merge_conflict"]
   end
 
   @tag spec: "ontic.workers.pr_watch"
@@ -530,6 +522,7 @@ defmodule Ontic.PrWatcherTest do
       "state" => "OPEN",
       "headRefOid" => "sha-cc-1",
       "mergeable" => "MERGEABLE",
+      "mergeStateStatus" => "CLEAN",
       "reviewDecision" => nil,
       "commits" => %{
         "nodes" => [

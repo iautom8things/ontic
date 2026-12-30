@@ -15,8 +15,7 @@ defmodule Ontic.PrWatcher.Watch do
   `checks_state`, `review_state` and `mergeable` are GitHub's last answer as
   enums, and `last_event_key` hashes them with the head commit. `events`
   counts the changes stored so far: a wake's message id carries the next
-  count, so a retried poll wakes nobody twice and the same state coming back
-  later (a rerun that fails again) wakes again. `last_event_summary` is built
+  count, so a retried poll wakes nobody twice. `last_event_summary` is built
   from those enums alone.
 
   `details` holds structured check/review/merge counts plus human-UI-only
@@ -29,6 +28,8 @@ defmodule Ontic.PrWatcher.Watch do
   `last_succeeded_at` tracks the last successful GitHub read separately from
   `last_checked_at`, and `state_changed_at` updates only on meaningful state
   transitions (not routine polls) so UI ordering stays stable.
+  `told` holds what the watch already told its target, so a state that comes
+  back is no news (`Ontic.PrWatcher.News`).
   `pending_delivery` holds the durable per-watch delivery reservation across
   outside-tx dispatch and timeouts, and `merge_reconcile_pending` guarantees
   merged track/worktree reconciliation completes even after a crash.
@@ -65,6 +66,7 @@ defmodule Ontic.PrWatcher.Watch do
     field :last_succeeded_at, :utc_datetime_usec
     field :state_changed_at, :utc_datetime_usec
     field :pending_delivery, :map
+    field :told, :map
     field :merge_reconcile_pending, :boolean, default: false
     field :next_check_at, :utc_datetime_usec
     field :expires_at, :utc_datetime_usec
