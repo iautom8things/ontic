@@ -794,6 +794,9 @@ defmodule Ontic.Fleet.Remote do
   defp present(_other), do: nil
 
   # A stuck session's action opens its thread, where Mark handled clears it too.
+  # A routine is approved on its card, which shows its instructions. An older release
+  # still sends the shortcut.
+  defp action_decision(:routine_proposal, :approve), do: nil
   defp action_decision(_kind, :approve), do: "approve"
   defp action_decision(_kind, :thumbs_up), do: "thumbs_up"
   defp action_decision(kind, :retry) when kind in [:stuck_session, :quota], do: "mark_handled"
