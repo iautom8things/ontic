@@ -88,7 +88,20 @@ defmodule Ontic.Events.Provider do
   """
   @callback places_help() :: String.t()
 
-  @optional_callbacks kind_words: 1, kinds: 0, resources: 1, here?: 0, check: 3, places_help: 0
+  @doc """
+  The filter with people and threads written as the service writes them, for an adapter that takes
+  them in more than one way, or why it refuses them. It asks nobody, since the login can be on
+  another machine (`Ontic.Events.Linked`).
+  """
+  @callback tidy(Ontic.Events.Filter.t()) :: {:ok, Ontic.Events.Filter.t()} | {:error, String.t()}
+
+  @optional_callbacks kind_words: 1,
+                      kinds: 0,
+                      resources: 1,
+                      here?: 0,
+                      check: 3,
+                      places_help: 0,
+                      tidy: 1
 
   @doc """
   One page of what happened since `cursor` that a filter of `wanted` may match. The cursor is

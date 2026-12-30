@@ -2181,6 +2181,35 @@ defmodule Ontic.Fleet.Remote do
 
   defp there(_instance, _project), do: invalid_thread_reply()
 
+  @doc """
+  Subscribes the agent `slug` on `instance` to events of `source`, a login of this machine
+  (ontic.events.linked). That machine keeps the subscription and asks this one for the events.
+  An older Ontic answers `{:error, :updating}`.
+  """
+  @spec subscribe(String.t(), String.t(), Ontic.Events.Source.t(), map()) ::
+          :ok | {:error, :offline | :timeout | :updating | {:refused, String.t()}}
+  def subscribe(instance, slug, source, filter) do
+    wish = %{
+      "provider" => source.provider,
+      "workspace" => source.workspace,
+      "login" => source.login,
+      "filter" => filter
+    }
+
+    with {:ok, req} <- Peer.rpc(instance),
+         {:ok, _body} <-
+           answer(
+             Req.post(req,
+               url:
+                 "/peer/v1/operator/threads/#{URI.encode(slug, &URI.char_unreserved?/1)}/events",
+               json: wish,
+               redirect: false,
+               receive_timeout: @set_up_ms
+             )
+           ),
+         do: :ok
+  end
+
   @doc "Reads a page of a peer's session: `GET /peer/v1/sessions/:id`, turns after `after`."
   @spec get_session(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_session(instance, id, opts \\ []) do

@@ -79,7 +79,7 @@ defmodule Ontic.Events.Slack do
   def check(account, %{"resources" => [_ | _] = wanted} = filter, by) do
     wanted = wanted |> Enum.map(&place/1) |> Enum.uniq()
 
-    with {:ok, threads} <- threads(filter["subjects"] || []),
+    with {:ok, filter} <- tidy(filter),
          {:ok, places} <- places(account, wanted) do
       missing = Enum.reject(wanted, &places[&1])
 
@@ -92,17 +92,21 @@ defmodule Ontic.Events.Slack do
            "An agent cannot subscribe to direct messages. #{Identity.display_name()} can do it for you on the Watches page."}
 
         true ->
-          names = for {_name, place} <- places, do: place["name"]
-          people = for name <- filter["actors"] || [], do: name |> bare("@") |> String.downcase()
-          filter = Map.put(filter, "resources", names)
-          filter = if threads == [], do: filter, else: Map.put(filter, "subjects", threads)
-          {:ok, if(people == [], do: filter, else: Map.put(filter, "actors", people))}
+          {:ok, Map.put(filter, "resources", for({_name, place} <- places, do: place["name"]))}
       end
     end
   end
 
   def check(_account, _filter, _by),
     do: {:error, "Name the channels to listen to, such as release-ops."}
+
+  @impl true
+  def tidy(filter) do
+    with :ok <- threads(filter["subjects"] || []) do
+      people = for name <- filter["actors"] || [], do: name |> bare("@") |> String.downcase()
+      {:ok, if(people == [], do: filter, else: Map.put(filter, "actors", people))}
+    end
+  end
 
   # A name, or the id of a link that Slack copies. Only a direct message has no name.
   defp place(text) do
@@ -118,7 +122,7 @@ defmodule Ontic.Events.Slack do
   # copy: agent
   defp threads(subjects) do
     if Enum.all?(subjects, &(&1 =~ ~r/\A\d{10}\.\d{6}\z/)),
-      do: {:ok, subjects},
+      do: :ok,
       else:
         {:error,
          "A thread in subjects is named by the ts of its first message, such as 1735556400.000100."}

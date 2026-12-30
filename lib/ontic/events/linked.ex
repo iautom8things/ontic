@@ -1,0 +1,499 @@
+defmodule Ontic.Events.Linked do
+  @moduledoc """
+  Events for a place on another machine than the one with the login (ontic.events.linked). This
+  module holds both ends and all that goes over the link between them.
+
+  The subscription lives on the machine of its place. Every minute that machine asks the one
+  with the login (`page/2`): these are my wishes, these events I have, what else is there? A
+  wish is an id that says nothing, kinds and resources. Words, people and threads of a filter
+  stay with the place and are looked for there.
+
+  The machine with the login keeps the wishes and puts each event that fits one into
+  `peer_event_outbox`, in the transaction that saves the page of the service. An event leaves
+  the outbox when the other machine names it as one it has, and that list is saved there
+  together with the events. So a lost answer or a restart on either side brings the same events
+  once more, and their keys take them out. A machine that did not ask for two weeks loses its
+  wishes and what waited for them.
+
+  The question goes the way an agent's does (`Ontic.Fleet.AgentRpc`), only over a connection
+  that is open already, from either side.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Events, Instances, Repo}
+  alias Ontic.Events.{Filter, Outgoing, Source, Subscription, Wish}
+  alias Ontic.Fleet.AgentRpc
+  alias Ontic.Jobs.EventPoll
+  alias Ontic.Runtime.Profiles
+
+  @batch 20
+  @most_wishes 200
+  @lost_days 14
+  @wait_ms 10_000
+  @look_ms 3_000
+  @look_again_seconds 600
+  @spoken ~w(kinds resources)
+  @names ~w(kind resource subject actor url)
+  # No agent asks these, so the request names none.
+  @from %{agent: "events", session_id: "events"}
+
+  @type domain :: :work | :personal
+
+  ## The machine of the place
+
+  @doc """
+  The logins that linked machines have connected for `domain`, each with its machine and the
+  filters its service knows. A machine that cannot be asked has an `error` for the reader.
+  """
+  @spec available(domain()) :: [map()]
+  def available(domain) do
+    peers = peers(domain)
+
+    peers
+    |> Enum.map(&Task.Supervisor.async_nolink(Ontic.Search.Tasks, fn -> logins(&1, domain) end))
+    |> Task.yield_many(timeout: @look_ms + 500, on_timeout: :kill_task)
+    |> Enum.zip_with(peers, fn {_task, answer}, peer ->
+      case answer do
+        {:ok, {:ok, logins}} -> logins
+        {:ok, {:error, why}} -> [%{machine: peer.name, error: why}]
+        _late -> [%{machine: peer.name, error: "#{peer.name} did not answer in time."}]
+      end
+    end)
+    |> List.flatten()
+  end
+
+  @doc "The logins that the machine `name` has connected for `domain`."
+  @spec logins(String.t() | map(), domain()) :: {:ok, [map()]} | {:error, String.t()}
+  def logins(name_or_peer, domain) do
+    with {:ok, peer} <- peer(name_or_peer, domain),
+         {:ok, %{"logins" => logins}} <- ask(peer, domain, :get, "/events", %{}, @look_ms) do
+      {:ok,
+       for %{"provider" => provider, "workspace" => workspace, "login" => login} = found <- logins,
+           Enum.all?([provider, workspace, login], &is_binary/1) do
+         %{
+           machine: peer.name,
+           provider: provider,
+           workspace: workspace,
+           login: login,
+           filters: for(field <- List.wrap(found["filters"]), field in Filter.fields(), do: field)
+         }
+       end}
+    else
+      {:ok, _other} -> {:error, "The other machine gave an answer Ontic does not understand."}
+      {:error, _why} = error -> error
+    end
+  end
+
+  @doc "Asks the machine of `login` whether it takes the kinds and resources of `filter`."
+  @spec check(map(), domain(), Filter.t()) :: {:ok, Filter.t()} | {:error, String.t()}
+  def check(login, domain, filter) do
+    {spoken, own} = Map.split(filter, @spoken)
+    params = login |> named() |> Map.put("filter", spoken)
+
+    with {:ok, peer} <- peer(login.machine, domain),
+         {:ok, %{"filter" => %{} = taken}} <-
+           ask(peer, domain, :post, "/events/check", params, @wait_ms),
+         {:ok, taken} <- Filter.new(taken, @spoken) do
+      {:ok, Map.merge(own, taken)}
+    else
+      {:ok, _other} -> {:error, "#{login.machine} gave an answer Ontic does not understand."}
+      {:error, _why} = error -> error
+    end
+  end
+
+  @doc """
+  What the machine of `source` has for `subscriptions`, as a page of an adapter
+  (`c:Ontic.Events.Provider.read/3`). Its events name their `wishes`, and `ready` holds those
+  that are past their silent start there.
+  """
+  @spec page(Source.t(), [Subscription.t()]) :: {:ok, map()} | {:error, String.t()}
+  def page(%Source{} = source, subscriptions) do
+    params =
+      source
+      |> named()
+      |> Map.merge(%{
+        "wishes" => for(s <- subscriptions, do: wish(s)),
+        "have" => source.cursor["have"] || []
+      })
+
+    with {:ok, peer} <- peer(source.machine, source.domain),
+         {:ok, %{"events" => rows, "ready" => ready} = answer}
+         when is_list(rows) and is_list(ready) <-
+           ask(peer, source.domain, :post, "/events/read", params, @wait_ms) do
+      {:ok,
+       %{
+         events: Enum.flat_map(rows, &event/1),
+         cursor: %{"have" => for(%{"id" => id} when is_binary(id) <- rows, do: id)},
+         more?: answer["more"] == true and rows != [],
+         trouble: if(is_binary(answer["error"]), do: answer["error"]),
+         ready: ready
+       }}
+    else
+      {:ok, _other} -> {:error, "#{source.machine} gave an answer Ontic does not understand."}
+      {:error, _why} = error -> error
+    end
+  end
+
+  @doc "Tells the machine of `source` that nobody here wants anything of it any more."
+  @spec leave(Source.t()) :: :ok | {:error, String.t()}
+  def leave(%Source{} = source) do
+    with {:ok, _page} <- page(source, []), do: :ok
+  end
+
+  defp wish(subscription) do
+    %{
+      "id" => subscription.wish_id,
+      "filter" => Map.take(subscription.filter, @spoken),
+      "text" => Map.has_key?(subscription.filter, "text_any")
+    }
+  end
+
+  # Another machine wrote it, so a row that is not whole is passed over and still counts as had.
+  defp event(%{"key" => "" <> _ = key, "at" => "" <> _ = at, "wishes" => [_ | _] = wishes} = row) do
+    names = for name <- @names, value = row[name], do: {String.to_existing_atom(name), value}
+
+    with {:ok, at, _offset} <- DateTime.from_iso8601(at),
+         true <- Enum.all?(names, fn {_name, value} -> is_binary(value) end),
+         true <- is_binary(row["kind"]) and (row["text"] == nil or is_binary(row["text"])) do
+      [
+        Map.merge(
+          %{
+            key: key,
+            at: %{at | microsecond: {elem(at.microsecond, 0), 6}},
+            wishes: wishes,
+            outside?: row["outside"] != false,
+            text: row["text"]
+          },
+          Map.new(names)
+        )
+      ]
+    else
+      _not_whole -> []
+    end
+  end
+
+  defp event(_row), do: []
+
+  @doc "The name under which the source of a linked machine's login is kept here."
+  @spec kept_login(String.t(), String.t()) :: String.t()
+  def kept_login(login, machine), do: "#{login} on #{machine}"
+
+  @doc "The login of `source` as its own machine names it."
+  @spec login(Source.t()) :: String.t()
+  def login(%Source{machine: "", login: login}), do: login
+
+  def login(%Source{machine: machine, login: login}),
+    do: String.replace_suffix(login, " on #{machine}", "")
+
+  defp named(%Source{} = source),
+    do: named(%{provider: source.provider, workspace: source.workspace, login: login(source)})
+
+  defp named(%{provider: provider, workspace: workspace, login: login}),
+    do: %{"provider" => provider, "workspace" => workspace, "login" => login}
+
+  defp peers(domain) do
+    case Instances.read_peers() do
+      {:ok, %{peers: peers}} ->
+        for peer <- peers,
+            domain in peer.allowed_domains,
+            peer.enabled or Instances.connects?(peer),
+            do: peer
+
+      {:error, _why} ->
+        []
+    end
+  end
+
+  # The link counts on both sides: here for what may come in, there for what may go out.
+  defp peer(name, domain) when is_binary(name) do
+    with {:ok, peer} <- AgentRpc.peer(name), do: peer(peer, domain)
+  end
+
+  defp peer(%{allowed_domains: domains, name: name} = peer, domain) do
+    if domain in domains,
+      do: {:ok, peer},
+      else: {:error, "The link to #{name} is not for #{domain}."}
+  end
+
+  # copy: agent
+  defp ask(peer, domain, method, path, params, wait_ms) do
+    opts = [open_only: true, receive_ms: wait_ms]
+
+    case AgentRpc.request(peer, domain, method, path, params, @from, opts) do
+      {:ok, answer} -> {:ok, answer}
+      {:error, :offline} -> {:error, "#{peer.name} is away. What happens there waits for it."}
+      {:error, :late} -> {:error, "#{peer.name} did not answer in time."}
+      {:error, :outdated} -> {:error, outdated(peer.name)}
+      {:error, why} -> {:error, why}
+      {:cross_domain, _domain} -> {:error, "The link to #{peer.name} is not for #{domain}."}
+    end
+  end
+
+  defp outdated(name),
+    do: "#{name} runs an Ontic that cannot tell other machines of events yet. Update it there."
+
+  @doc """
+  Whether a linked machine has shown a login to subscribe to. It answers from memory and looks
+  again in the background, at most every ten minutes.
+  """
+  @spec offered?() :: boolean()
+  def offered? do
+    {offered?, asked} = :persistent_term.get(memory(), {false, nil})
+
+    if not Profiles.native?() and (asked == nil or seconds() - asked >= @look_again_seconds) do
+      :persistent_term.put(memory(), {offered?, seconds()})
+      {:ok, _pid} = Task.start(fn -> look() end)
+    end
+
+    offered?
+  end
+
+  defp look do
+    found? =
+      Enum.any?([:work, :personal], fn d ->
+        Enum.any?(available(d), &(not is_map_key(&1, :error)))
+      end)
+
+    if found?, do: :persistent_term.put(memory(), {true, seconds()})
+  end
+
+  defp seconds, do: System.monotonic_time(:second)
+  defp memory, do: {__MODULE__, Ontic.Env.async_owner()}
+
+  ## The machine with the login
+
+  @doc "The logins that are connected here for `domain`, for a linked machine that asks."
+  @spec tell_logins(domain()) :: map()
+  def tell_logins(domain) do
+    logins =
+      for source <- Events.connected(), source.domain == domain do
+        source |> named() |> Map.put("filters", Events.fields(source))
+      end
+
+    %{"logins" => logins}
+  end
+
+  @doc "The kinds and resources of `params` as the service takes them, or why it refuses."
+  @spec tell_check(domain(), map()) :: {:ok, map()} | {:error, String.t()}
+  def tell_check(domain, params) do
+    with {:ok, source} <- source(domain, params),
+         {:ok, filter} <- Events.check_wish(source, params["filter"], @spoken),
+         do: {:ok, %{"filter" => filter}}
+  end
+
+  @doc """
+  Takes the wishes of the machine `name` for one login and what it has, and answers what else
+  waits for it.
+  """
+  @spec tell(String.t(), domain(), map()) :: {:ok, map()} | {:error, String.t()}
+  def tell(name, domain, params) do
+    with {:ok, source} <- source(domain, params),
+         {:ok, wishes} <- wishes(params["wishes"]) do
+      {new, refused} = new(source, name, wishes)
+      have = for id <- List.wrap(params["have"]), {:ok, id} <- [Ecto.UUID.cast(id)], do: id
+
+      {:ok, answer} =
+        Repo.transaction(fn ->
+          Events.lock!()
+          keep!(source, name, wishes, new)
+          Repo.delete_all(from o in waiting(source.id, name), where: o.id in ^have)
+          answer(source, name, refused)
+        end)
+
+      {:ok, answer}
+    end
+  end
+
+  defp source(domain, %{"provider" => provider, "workspace" => workspace, "login" => login}) do
+    wanted = {provider, workspace, login, domain}
+
+    case Enum.find(
+           Events.connected(),
+           &({&1.provider, &1.workspace, &1.login, &1.domain} == wanted)
+         ) do
+      nil -> {:error, "That login is not connected on #{Instances.name()}."}
+      source -> {:ok, source}
+    end
+  end
+
+  defp source(_domain, _params), do: {:error, "Name the provider, workspace and login."}
+
+  defp wishes(list) when is_list(list) and length(list) <= @most_wishes do
+    wishes =
+      for %{"id" => id, "filter" => %{} = filter} = wish <- list,
+          {:ok, id} <- [Ecto.UUID.cast(id)],
+          do: %{wish: id, filter: filter, text: wish["text"] == true}
+
+    if length(wishes) == length(list),
+      do: {:ok, Enum.uniq_by(wishes, & &1.wish)},
+      else: {:error, "A wish needs an id and a filter."}
+  end
+
+  defp wishes(_other), do: {:error, "Send the wishes as a list of at most #{@most_wishes}."}
+
+  # An adapter may ask its service, so this comes before the transaction.
+  defp new(source, name, wishes) do
+    known = Repo.all(from w in of(source.id, name), select: w.wish)
+
+    wishes
+    |> Enum.reject(&(&1.wish in known))
+    |> Enum.reduce({[], nil}, fn wish, {new, refused} ->
+      case Events.check_wish(source, wish.filter, @spoken) do
+        {:ok, filter} -> {[%{wish | filter: filter} | new], refused}
+        {:error, why} -> {new, why}
+      end
+    end)
+  end
+
+  defp keep!(source, name, wishes, new) do
+    now = DateTime.utc_now()
+    wanted = Enum.map(wishes, & &1.wish)
+    {gone, _} = Repo.delete_all(from w in of(source.id, name), where: w.wish not in ^wanted)
+    Repo.update_all(of(source.id, name), set: [asked_at: now])
+
+    for wish <- new do
+      Repo.insert!(
+        struct!(Wish, Map.merge(wish, %{source_id: source.id, machine: name, asked_at: now})),
+        on_conflict: :nothing
+      )
+    end
+
+    if new != [], do: EventPoll.now(source.id)
+    if gone > 0, do: Events.unwanted(source.id)
+    if new != [] or gone > 0, do: Events.changed(source.id)
+  end
+
+  # An event whose wishes are all gone reaches nobody, so it goes too.
+  defp answer(source, name, refused) do
+    wishes = Repo.all(of(source.id, name))
+    ids = Enum.map(wishes, & &1.wish)
+    texts = for wish <- wishes, wish.text, do: wish.wish
+
+    {live, dead} =
+      from(o in waiting(source.id, name), order_by: o.inserted_at, limit: ^(@batch * 5))
+      |> Repo.all()
+      |> Enum.split_with(&Enum.any?(&1.event["wishes"], fn id -> id in ids end))
+
+    Repo.delete_all(from o in Outgoing, where: o.id in ^Enum.map(dead, & &1.id))
+    {now, later} = Enum.split(live, @batch)
+
+    %{
+      "events" => Enum.map(now, &row(&1, texts)),
+      "more" => later != [] or length(live) + length(dead) == @batch * 5,
+      "ready" => for(%{status: :active} = wish <- wishes, do: wish.wish),
+      "error" => refused || Repo.reload!(source).error
+    }
+  end
+
+  # Of an author from outside the text goes only to a place that looks for words in it.
+  defp row(%Outgoing{id: id, event: event}, texts) do
+    event = Map.put(event, "id", id)
+
+    if event["outside"] and not Enum.any?(event["wishes"], &(&1 in texts)),
+      do: Map.delete(event, "text"),
+      else: event
+  end
+
+  defp of(source_id, name),
+    do: from(w in Wish, where: w.source_id == ^source_id and w.machine == ^name)
+
+  defp waiting(source_id, name),
+    do: from(o in Outgoing, where: o.source_id == ^source_id and o.machine == ^name)
+
+  ## What `Ontic.Events` asks as it reads a source here
+
+  @doc "Whether another machine wishes for something of source `id`."
+  @spec wanted?(String.t()) :: boolean()
+  def wanted?(id), do: Repo.exists?(from w in Wish, where: w.source_id == ^id)
+
+  @doc "The wishes of other machines for source `id`."
+  @spec wished(String.t()) :: [Wish.t()]
+  def wished(id), do: Repo.all(from w in Wish, where: w.source_id == ^id)
+
+  @doc "The machines that wish for something of each source of `ids`, with how many wishes."
+  @spec listeners([String.t()]) :: %{String.t() => [{String.t(), pos_integer()}]}
+  def listeners(ids) do
+    from(w in Wish,
+      where: w.source_id in ^ids,
+      group_by: [w.source_id, w.machine],
+      order_by: w.machine,
+      select: {w.source_id, w.machine, count(w.id)}
+    )
+    |> Repo.all()
+    |> Enum.group_by(&elem(&1, 0), fn {_id, machine, count} -> {machine, count} end)
+  end
+
+  @doc "The rows that `event` puts into the outbox for the `wishes` that are past their start."
+  @spec outgoing([Wish.t()], map(), (boolean() -> map())) :: [map()]
+  def outgoing(wishes, event, kept) do
+    fitting = for w <- wishes, w.status == :active, Filter.match?(w.filter, event), do: w
+
+    for {machine, wishes} <- Enum.group_by(fitting, & &1.machine) do
+      kept = kept.(Enum.any?(wishes, & &1.text))
+
+      %{
+        machine: machine,
+        event:
+          kept
+          |> Map.new(fn {field, value} -> {to_string(field), value} end)
+          |> Map.merge(%{
+            "key" => event.key,
+            "at" => DateTime.to_iso8601(event.at),
+            "wishes" => Enum.map(wishes, & &1.wish)
+          })
+      }
+    end
+  end
+
+  @doc "Saves `rows` of `outgoing/3` for source `id`, in the transaction of its page."
+  @spec put!(String.t(), [map()]) :: :ok
+  def put!(_id, []), do: :ok
+
+  def put!(id, rows) do
+    base = %{source_id: id, inserted_at: DateTime.utc_now()}
+
+    Repo.insert_all(
+      Outgoing,
+      Enum.map(rows, &(base |> Map.put(:id, Ecto.UUID.generate(version: 7)) |> Map.merge(&1)))
+    )
+
+    :ok
+  end
+
+  @doc "The `wishes` have heard a whole read now."
+  @spec start!([String.t()]) :: boolean()
+  def start!([]), do: false
+
+  def start!(ids) do
+    {count, _} =
+      Repo.update_all(from(w in Wish, where: w.id in ^ids and w.status == :starting),
+        set: [status: :active]
+      )
+
+    count > 0
+  end
+
+  @doc "Source `id` is not read any more, so no machine hears of it."
+  @spec forget(String.t()) :: :ok
+  def forget(id) do
+    Repo.delete_all(from w in Wish, where: w.source_id == ^id)
+    Repo.delete_all(from o in Outgoing, where: o.source_id == ^id)
+    :ok
+  end
+
+  @doc "Forgets machines that did not ask for two weeks, and what waited for them."
+  @spec prune() :: :ok
+  def prune do
+    old = DateTime.add(DateTime.utc_now(), -@lost_days, :day)
+    Repo.delete_all(from w in Wish, where: w.asked_at < ^old)
+
+    wished =
+      from w in Wish,
+        where:
+          w.source_id == parent_as(:outgoing).source_id and
+            w.machine == parent_as(:outgoing).machine
+
+    Repo.delete_all(from o in Outgoing, as: :outgoing, where: not exists(wished))
+    :ok
+  end
+end

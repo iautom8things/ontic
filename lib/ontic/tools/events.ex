@@ -24,6 +24,10 @@ defmodule Ontic.Tools.Events do
           "provider" => str("The service, as events.list names it."),
           "workspace" => str("The workspace, needed only when there are several logins."),
           "login" => str("The login, needed only when there are several."),
+          "machine" =>
+            str(
+              "The linked machine that has the login, as events.list names it. Default: this one. The events wake you here."
+            ),
           "kinds" => strs("Only these kinds of event."),
           "resources" => strs("Only in these places, such as a channel or a project."),
           "subjects" => strs("Only about these, such as one thread or one issue."),
@@ -37,7 +41,7 @@ defmodule Ontic.Tools.Events do
       ),
       tool(
         "events.list",
-        "Your subscriptions to events, with those that ended in the last week and why, and the services, logins and filters you can subscribe to. A read: it changes nothing.",
+        "Your subscriptions to events, with those that ended in the last week and why, and the services, logins and filters you can subscribe to, also those of linked machines. A read: it changes nothing.",
         %{}
       ),
       tool(
@@ -52,7 +56,7 @@ defmodule Ontic.Tools.Events do
   @impl Ontic.Tools
   def call("events.subscribe", args, %Context{} = ctx) do
     with {:ok, _provider} <- required(args, "provider"),
-         wish = Map.take(args, ~w(provider workspace login)),
+         wish = Map.take(args, ~w(provider workspace login machine)),
          {:ok, subscription} <-
            Events.subscribe(ctx.session, Map.put(wish, "filter", filter(args))) do
       [subscription] = Events.with_source([subscription])
@@ -65,7 +69,7 @@ defmodule Ontic.Tools.Events do
       {:ok,
        %{
          subscriptions: target |> Events.of() |> Enum.map(&describe/1),
-         available: Events.available(target)
+         available: Events.available(target) ++ Events.available_there(target)
        }}
     end
   end
@@ -99,7 +103,8 @@ defmodule Ontic.Tools.Events do
       id: subscription.id,
       provider: source.provider,
       workspace: source.workspace,
-      login: source.login,
+      login: Events.Linked.login(source),
+      machine: if(source.machine != "", do: source.machine),
       filter: subscription.filter,
       status: subscription.status,
       ended_because: subscription.end_reason,

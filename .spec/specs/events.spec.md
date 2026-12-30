@@ -21,6 +21,10 @@ surface:
   - lib/ontic/events/mcpd.ex
   - lib/ontic/events/sentry.ex
   - lib/ontic/events/slack.ex
+  - lib/ontic/events/linked.ex
+  - lib/ontic/events/wish.ex
+  - lib/ontic/events/outgoing.ex
+  - lib/ontic_web/peer/events_controller.ex
   - lib/ontic/jobs/event_poll.ex
   - lib/ontic/jobs/event_wake.ex
 decisions:
@@ -37,7 +41,7 @@ decisions:
   statement: "A login starts out not connected. `connect/3` connects one that the owner turned on, and only a connected one can be subscribed to and is read. A wish for another is refused with a sentence that names Settings. `disconnect/1` ends the reads and forgets the events, and what waits to be sent is dropped. The subscriptions stay as they are, hear nothing, and start silent when the login is connected again. One that was paused stays paused. `services/0` lists each service with its logins, also one that cannot be read now, with the reason. A connected login stays on it while its service does not name it, so that it can be turned off."
 - id: ontic.events.subscribe
   priority: must
-  statement: "`subscribe/2` makes a subscription for the session's own chat, thread or worker (`Ontic.Watches.target/1`), on a connected login of this machine that serves the domain that place is in now. With one login it need not be named, with more the answer names them. `subscribe/3` takes the place and who asks, a session or the owner, under the same rules. The same wish again answers the subscription there is, a paused one too. Nobody ends, pauses or resumes another's subscription."
+  statement: "`subscribe/2` makes a subscription for the session's own chat, thread or worker (`Ontic.Watches.target/1`), on a connected login of this machine, or of a linked one it names (req linked), that serves the domain that place is in now. With one login it need not be named, with more the answer names them. `subscribe/3` takes the place and who asks, a session or the owner, under the same rules. The same wish again answers the subscription there is, a paused one too. Nobody ends, pauses or resumes another's subscription."
 - id: ontic.events.silent_start
   priority: must
   statement: "Nothing that happened before a subscription counts for it. It is starting until a whole read that began after it was saved to its last page, and matches nothing until then. No clock is compared. Its first read runs at once. The other subscriptions of the source match in that read as always."
@@ -76,10 +80,13 @@ decisions:
   statement: "`{:events_changed, source_id}` goes out on `Ontic.Events.topic/0` after the commit when the source is connected or disconnected, when a subscription of it starts, becomes active, pauses, resumes or ends, when a page brought a match, when the source's error comes, changes or goes, and when a message is sent, fails, is dropped or is read by a turn. A read that found nothing says nothing."
 - id: ontic.events.outside_text
   priority: must
-  statement: "Words from a service are data. They reach a session as a peer's message without a sender, never as the owner's, so they count for no approval and no agreement. Ontic's header names the service, says that it is data only and stands also over a text that starts with a slash. Every line with a word from the service, names too, starts with `> `, without control characters and those that turn or hide text. An author who may be from outside brings the facts and the link alone. One message holds at most 1,500 bytes from the service. Texts that do not all fit get an equal share and end in three dots. Below 80 bytes each, all go without their text, and it says how many events did not fit. A place on another machine gets none: a thread that moved there ends its subscriptions."
+  statement: "Words from a service are data. They reach a session as a peer's message without a sender, never as the owner's, so they count for no approval and no agreement. Ontic's header names the service, says that it is data only and stands also over a text that starts with a slash. Every line with a word from the service, names too, starts with `> `, without control characters and those that turn or hide text. An author who may be from outside brings the facts and the link alone. One message holds at most 1,500 bytes from the service. Texts that do not all fit get an equal share and end in three dots. Below 80 bytes each, all go without their text, and it says how many events did not fit. A thread that moved to another machine ends its subscriptions."
 - id: ontic.events.mcpd
   priority: must
   statement: "Adapters read through mcpd, which holds the logins of this machine: `GET /ontic/events/probe` names its mounts and `POST /ontic/events/read` answers a page of one listed read. Neither writes or asks a person. A ready mount is a login, with the workspace mcpd names. One that is not ready is listed with the reason and cannot be subscribed to. Without mcpd there are no logins. A read that needs a sign-in fails with that sentence and keeps its cursor, and a limit waits as long as the service says. A page of another workspace than the subscription's is refused. The events tools are offered once mcpd has shown a mount of a service. Until then asking looks again in the background, at most every 10 minutes."
+- id: ontic.events.linked
+  priority: must
+  statement: "A login of a linked machine can wake a place here (`Ontic.Events.Linked`). The place's machine holds the subscription and decides. The machine with the login knows only the other machine's name and, for each subscription, an id that says nothing with its kinds and resources. Words, people and threads of the filter stay with the place. A subscription has a new id each time it starts. Every 60 seconds the place's machine sends all its wishes for a login with the events it has, and gets those that still wait, 20 at a time. It asks over a connection that is open already, its own or the stream the other one holds here (ontic.platform.open_line). The machine with the login puts an event that fits a wish into `peer_event_outbox` in the transaction of its page, apart from the messages of agents. The event stays there until the other machine names it as one it has, and that one saves this list together with the event and the message to its place. So a lost answer, a restart or a long sleep on either side loses nothing, and the event's key lets nothing in twice. An event goes only for the wishes that were past their silent start when it came, and one whose wishes ended or changed is thrown away. The text goes along at most 4,000 bytes, with its secrets taken out, that of an outside author only when the wish looks for words. The link's domains count on both sides at each question, and a login answers only for its own domain. A wish over a link counts as an agent's, so no direct message is heard. A machine that is away, runs an older Ontic, has the login not connected or no link for the domain is named as the source's error, and the next question asks again. Turned off and on again there, the subscription starts silent. When the last subscription ends, the other machine is told. One that did not ask for 14 days loses its wishes and what waited. The owner can subscribe an agent of a linked machine from the machine with the login: `POST /peer/v1/operator/threads/:slug/events` makes it over there, for an agent of a domain the link serves."
 - id: ontic.events.sentry
   priority: must
   statement: "`Ontic.Events.Sentry` tells of an issue that is new (`issue.created`) and one that came back (`issue.regressed`), with its project, short id, time and link. It serves Work alone. Its title is outside text: text_any can look in it, and no message holds it. It reads the newest issues down to 2 minutes before the newest one of the last read and knows those it has told, also after Ontic forgot them. Then it reads all issues that are regressed. One that was not among them at the last read has come back, once for each time. Only Sentry's own times are compared, so its clock may be off."
@@ -111,6 +118,7 @@ decisions:
     - ontic.events.changed
     - ontic.events.outside_text
     - ontic.events.mcpd
+    - ontic.events.linked
     - ontic.events.sentry
     - ontic.events.slack
     - ontic.events.slack_direct

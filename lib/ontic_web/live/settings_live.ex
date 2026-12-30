@@ -56,7 +56,7 @@ defmodule OnticWeb.SettingsLive do
 
   # An adapter may ask another program for its logins, so the page does not wait for them.
   defp read_services(socket) do
-    if connected?(socket) and Events.offered?(),
+    if connected?(socket) and Events.offered_here?(),
       do: assign_async(socket, :services, fn -> {:ok, %{services: Events.services()}} end),
       else: socket
   end
@@ -300,7 +300,7 @@ defmodule OnticWeb.SettingsLive do
               </.button>
             </div>
           </.settings_section>
-          <.settings_section :if={Events.offered?()} id="services-h" title="Services">
+          <.settings_section :if={Events.offered_here?()} id="services-h" title="Services">
             <:help>
               What happens in a connected service can wake an agent, such as a new issue. Off, Ontic
               reads nothing there and its subscriptions wait.

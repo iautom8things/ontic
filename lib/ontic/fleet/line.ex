@@ -6,7 +6,8 @@ defmodule Ontic.Fleet.Line do
   (`GET /peer/v1/events`), and the other one sends the answer to
   `POST /peer/v1/answers/:id`.
 
-  It carries reads and nothing else: `kinds/0` names them all. An agent's call becomes one
+  It carries reads and nothing else: `kinds/0` names them all. One that asks for events says
+  with it what it wants to hear (`Ontic.Events.Linked`). An agent's call becomes one
   through `question/3`. The owner's /tickets asks for the tickets itself
   (`Ontic.Fleet.Tickets`), and no agent's call does. The machine that answers
   checks the question as its own agent routes would, since none of its keys was shown: the
@@ -21,6 +22,7 @@ defmodule Ontic.Fleet.Line do
   require Logger
 
   alias Ontic.{Bw, Instances}
+  alias Ontic.Events.Linked, as: Events
   alias Ontic.Memory.Linked
   alias Ontic.Tools.{Conversations, Status}
 
@@ -32,7 +34,8 @@ defmodule Ontic.Fleet.Line do
     "sessions" => :sessions,
     "usage" => :usage
   }
-  @kinds ~w(threads session recall swarm) ++ Map.keys(@status) ++ @tickets
+  @kinds ~w(threads session recall swarm events events-check events-read) ++
+           Map.keys(@status) ++ @tickets
   @max_question 16 * 1024
   @max_answer 512 * 1024
 
@@ -50,6 +53,9 @@ defmodule Ontic.Fleet.Line do
   def question(:get, "/" <> kind, params) when is_map_key(@status, kind), do: {kind, params}
   def question(:get, "/recall", params), do: {"recall", params}
   def question(:get, "/swarms/" <> id, params), do: {"swarm", Map.put(params, "id", id)}
+  def question(:get, "/events", params), do: {"events", params}
+  def question(:post, "/events/check", params), do: {"events-check", params}
+  def question(:post, "/events/read", params), do: {"events-read", params}
   def question(_method, _path, _params), do: nil
 
   ## The machine that asks
@@ -233,6 +239,9 @@ defmodule Ontic.Fleet.Line do
   end
 
   defp read("recall", peer, domain, params), do: {:ok, Linked.answer(peer, domain, params)}
+  defp read("events", _peer, domain, _params), do: {:ok, Events.tell_logins(domain)}
+  defp read("events-check", _peer, domain, params), do: Events.tell_check(domain, params)
+  defp read("events-read", peer, domain, params), do: Events.tell(peer, domain, params)
   defp read("swarm", peer, domain, params), do: Ontic.Swarms.Linked.board(peer, domain, params)
 
   defp read(kind, _peer, domain, params) when kind in @tickets,

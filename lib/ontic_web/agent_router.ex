@@ -164,6 +164,8 @@ defmodule OnticWeb.AgentRouter do
     post "/operator/threads/:slug/permission", OperatorController, :thread_permission
     post "/operator/threads/:slug/switch", OperatorController, :thread_switch
     post "/operator/threads/:slug/lead", OperatorController, :thread_lead
+    # Subscribes it to events of a login there (ontic.events.linked).
+    post "/operator/threads/:slug/events", EventsController, :subscribe, log: false
     get "/operator/threads/:slug/agent", EditController, :agent, log: false
     post "/operator/threads/:slug/agent", EditController, :save_agent, log: false
     post "/operator/threads/:slug/end", OperatorController, :thread_end
@@ -206,6 +208,12 @@ defmodule OnticWeb.AgentRouter do
 
     # What this machine remembers about a project (ontic.platform.peer_recall).
     get "/recall", RecallController, :show, log: false
+
+    # What happens at the services this machine is signed in to, for a place there
+    # (ontic.events.linked).
+    get "/events", EventsController, :index, log: false
+    post "/events/check", EventsController, :check, log: false
+    post "/events/read", EventsController, :read, log: false
 
     # The runs of an eval that go to this machine (ontic.evals.runs_elsewhere).
     post "/evals/runs", EvalsController, :start, log: false

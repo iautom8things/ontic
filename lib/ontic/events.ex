@@ -10,7 +10,7 @@ defmodule Ontic.Events do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Identity, Repo, Secrets, ThreadGroups, Threads, Watches}
-  alias Ontic.Events.{Deliveries, Delivery, Filter, Match, Record, Source, Subscription}
+  alias Ontic.Events.{Deliveries, Delivery, Filter, Linked, Match, Record, Source, Subscription}
   alias Ontic.Jobs.EventPoll
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Onward
@@ -20,6 +20,8 @@ defmodule Ontic.Events do
   @lock "ontic_events"
   @keep_days 7
   @text_bytes 1_500
+  # What a linked machine looks for words in. Twenty of them fit into one answer.
+  @linked_text_bytes 4_000
   @name_bytes 200
 
   @topic "events"
@@ -261,14 +263,14 @@ defmodule Ontic.Events do
 
   ## Connect
 
-  @doc "The logins that are connected, whose events can wake somebody."
+  @doc "The logins of this machine that are connected, whose events can wake somebody."
   @spec connected() :: [Source.t()]
   def connected do
     known = Map.keys(providers())
 
     Repo.all(
       from s in Source,
-        where: s.connected and s.provider in ^known,
+        where: s.connected and s.machine == "" and s.provider in ^known,
         order_by: [s.provider, s.workspace, s.login, s.domain]
     )
   end
@@ -307,6 +309,7 @@ defmodule Ontic.Events do
         hearing = from s in Subscription, where: s.source_id == ^id and s.status in ^@heard
         Deliveries.drop(Repo.all(from s in hearing, select: s.id), "disconnected")
         Repo.update_all(hearing, set: [status: :starting, updated_at: DateTime.utc_now()])
+        Linked.forget(id)
         Repo.update_all(from(s in Source, where: s.id == ^id), set: [connected: false])
         forget(id)
         changed(id)
@@ -332,11 +335,18 @@ defmodule Ontic.Events do
 
   @doc """
   Subscribes `target` to a connected login, for the session `by` or for the owner. `args` holds
-  provider, workspace, login and filter, with string keys. The same wish again answers the
+  provider, workspace, login and filter, with string keys, and `machine` for a login of a
+  linked one (`Ontic.Events.Linked`). The same wish again answers the
   subscription there is, a paused one too. Nothing that happened before counts.
   """
   @spec subscribe(Watches.target(), String.t() | :owner, map()) ::
           {:ok, Subscription.t()} | {:error, String.t()}
+  def subscribe(target, by, %{"machine" => "" <> _ = machine} = args) do
+    if machine in ["", Ontic.Instances.name()],
+      do: subscribe(target, by, Map.delete(args, "machine")),
+      else: subscribe_there(target, by, machine, args)
+  end
+
   def subscribe(target, by, args) do
     with :ok <- reachable(target),
          domain = domain(target),
@@ -356,6 +366,70 @@ defmodule Ontic.Events do
     end
   end
 
+  # The login is of another machine, which says what it has and takes the wish.
+  defp subscribe_there(target, by, machine, args) do
+    with :ok <- reachable(target),
+         domain = domain(target),
+         {:ok, logins} <- Linked.logins(machine, domain),
+         {:ok, login} <- one_of(logins, machine, args),
+         {:ok, filter} <- Filter.new(args["filter"] || %{}, login.filters),
+         {:ok, filter} <- tidy(login.provider, filter),
+         {:ok, filter} <- Linked.check(login, domain, filter) do
+      # Under a login's name of its own, since the same login can be here too.
+      kept = %{login | login: Linked.kept_login(login.login, machine)}
+      key = [{:machine, machine} | key(login.provider, kept, domain)]
+
+      Repo.transaction(fn ->
+        Repo.advisory_lock!(@lock)
+        source = Repo.get_by(Source, key) || struct!(Source, key)
+        source = Repo.insert_or_update!(Ecto.Changeset.change(source, connected: true))
+        Repo.after_commit(&used!/0)
+        same(source, target, filter) || start!(source, target, filter, by)
+      end)
+    end
+  end
+
+  defp one_of(logins, machine, args) do
+    named = Map.take(args, ~w(provider workspace login))
+    fits = for l <- logins, Enum.all?(named, fn {k, v} -> v in [nil, field(l, k)] end), do: l
+
+    case {fits, logins} do
+      {[login], _all} -> {:ok, login}
+      {_none, []} -> {:error, "#{machine} has no login connected that can wake this place."}
+      {_none_or_many, all} -> {:error, "Name one login of #{machine}: #{known(all)}."}
+    end
+  end
+
+  defp field(login, "provider"), do: login.provider
+  defp field(login, "workspace"), do: login.workspace
+  defp field(login, "login"), do: login.login
+
+  defp known(logins),
+    do: Enum.map_join(logins, ", ", &"#{&1.provider} / #{&1.workspace} / #{&1.login}")
+
+  # What stays with the place is written as the service writes it, without asking the service.
+  defp tidy(name, filter) do
+    with %{^name => module} <- providers(),
+         true <- Code.ensure_loaded?(module) and function_exported?(module, :tidy, 1),
+         do: module.tidy(filter),
+         else: (_none -> {:ok, filter})
+  end
+
+  @doc "The filter fields that the service of `source` can answer."
+  @spec fields(Source.t()) :: [String.t()]
+  def fields(source), do: Map.fetch!(providers(), source.provider).fields()
+
+  @doc "The filter a linked machine wishes for, of the fields `spoken`, as the service takes it."
+  @spec check_wish(Source.t(), term(), [String.t()]) :: {:ok, Filter.t()} | {:error, String.t()}
+  def check_wish(source, given, spoken) do
+    provider = Map.fetch!(providers(), source.provider)
+    fields = for field <- provider.fields(), field in spoken, do: field
+
+    # Whoever asks over a link counts as an agent.
+    with {:ok, filter} <- Filter.new(given, fields),
+         do: check(provider, Map.take(source, [:workspace, :login]), filter, "linked")
+  end
+
   # An adapter may ask its service, so this comes before the transaction.
   defp check(provider, account, filter, by) do
     if function_exported?(provider, :check, 3) do
@@ -372,9 +446,16 @@ defmodule Ontic.Events do
       else: :ok
   end
 
-  @doc "Whether this machine has a service to subscribe to, signed in or not. It answers at once."
+  @doc """
+  Whether there is a service to subscribe to, signed in or not, here or on a linked machine. It
+  answers at once.
+  """
   @spec offered?() :: boolean()
-  def offered?, do: Enum.any?(providers(), fn {_name, module} -> here?(module) end)
+  def offered?, do: providers() != %{} and (offered_here?() or Linked.offered?())
+
+  @doc "Whether this machine itself has a service to connect."
+  @spec offered_here?() :: boolean()
+  def offered_here?, do: Enum.any?(providers(), fn {_name, module} -> here?(module) end)
 
   defp here?(module) do
     Code.ensure_loaded?(module) and
@@ -393,6 +474,10 @@ defmodule Ontic.Events do
       Map.merge(account, %{provider: name, filters: provider.fields()})
     end
   end
+
+  @doc "The same for the logins of linked machines, each with its `machine`. It asks them."
+  @spec available_there(Watches.target()) :: [map()]
+  def available_there(target), do: target |> domain() |> Linked.available()
 
   @doc "The subscriptions of `target`, newest first, with those that ended in the last week."
   @spec of(Watches.target()) :: [Subscription.t()]
@@ -478,6 +563,7 @@ defmodule Ontic.Events do
         target_type: type,
         target_id: id,
         created_by_session_id: if(by != :owner, do: by),
+        wish_id: Ecto.UUID.generate(),
         filter: filter
       })
 
@@ -523,7 +609,7 @@ defmodule Ontic.Events do
     with {:ok, %{id: id} = subscription} <- own(target, id) do
       Repo.transaction(fn ->
         Repo.advisory_lock!(@lock)
-        set = [status: status, updated_at: DateTime.utc_now()]
+        set = [status: status, wish_id: Ecto.UUID.generate(), updated_at: DateTime.utc_now()]
         change = from s in Subscription, where: s.id == ^id and s.status in ^from
 
         if Repo.update_all(change, set: set) == {1, nil} do
@@ -596,9 +682,32 @@ defmodule Ontic.Events do
     :ok
   end
 
-  # Nobody hears source `id` any more, so nothing of it stays.
+  @doc "Forgets source `id` once nobody wants anything of it, also no linked machine."
+  @spec unwanted(String.t()) :: :ok
+  def unwanted(id) do
+    if not wanted?(id), do: forget(id)
+    :ok
+  end
+
+  @doc """
+  The end of the reads of a source that nobody wants. The linked machine that reads it hears
+  that it can stop. One read here is forgotten, as when a linked machine did not ask for weeks.
+  """
+  @spec leave(String.t()) :: :ok | {:error, String.t()}
+  def leave(id) do
+    case Repo.get(Source, id) do
+      nil -> :ok
+      %Source{machine: ""} -> unwanted(id)
+      source -> Linked.leave(source)
+    end
+  end
+
+  # Nobody hears source `id` any more, so nothing of it stays. Another machine that reads it is
+  # told by the job that runs once more.
   defp forget(id) do
-    :ok = EventPoll.stop(id)
+    there? = Repo.exists?(from s in Source, where: s.id == ^id and s.machine != "")
+    :ok = if there?, do: EventPoll.now(id), else: EventPoll.stop(id)
+    Linked.forget(id)
     turn(id, cursor: %{}, error: nil)
     Repo.delete_all(from r in Record, where: r.source_id == ^id)
   end
@@ -611,9 +720,12 @@ defmodule Ontic.Events do
 
   ## Read
 
-  @doc "Whether source `id` is connected and somebody listens to it now. A paused one does not."
+  @doc """
+  Whether source `id` is connected and somebody listens to it now, here or on a linked machine.
+  A paused one does not.
+  """
   @spec wanted?(String.t()) :: boolean()
-  def wanted?(id), do: Repo.exists?(heard(id))
+  def wanted?(id), do: Repo.exists?(heard(id)) or Linked.wanted?(id)
 
   @doc """
   Reads source `id` to its end and keeps what is new. `:busy` says that another read of it
@@ -637,7 +749,9 @@ defmodule Ontic.Events do
   defp read_locked(source) do
     # Before the new events, so that none of them joins a message that nobody sends.
     :ok = Deliveries.give_up_lost()
-    starting = for s <- fit(source), s.status == :starting, do: s.id
+    subscriptions = for s <- fit(source), s.status == :starting, do: s.id
+    wishes = for w <- Linked.wished(source.id), w.status == :starting, do: w.id
+    starting = %{subscriptions: subscriptions, wishes: wishes}
     answer = if waits?(source), do: :ok, else: pages(source, starting)
     prune()
     answer
@@ -654,16 +768,35 @@ defmodule Ontic.Events do
       from r in Record, where: r.inserted_at < ^old and r.id not in subquery(untold)
     )
 
+    Linked.prune()
     Deliveries.prune(old)
   end
 
-  defp pages(source, starting) do
+  @nobody %{subscriptions: [], wishes: []}
+
+  # Another machine reads this one. It says who is past the silent start.
+  defp pages(%Source{machine: machine} = source, starting) when machine != "" do
     with [_ | _] = subscriptions <- fit(source),
+         {:ok, page} <- Linked.page(source, subscriptions),
+         {ready, not_ready} = Enum.split_with(subscriptions, &(&1.wish_id in page.ready)),
+         started = for(s <- ready, s.status == :starting, do: s.id),
+         lapsed = for(s <- not_ready, s.status == :active, do: s.wish_id),
+         {:ok, source} <- save(source, page, %{@nobody | subscriptions: started}, lapsed) do
+      if page.more?, do: pages(source, starting), else: :ok
+    else
+      [] -> :ok
+      {:error, :moved} -> :busy
+      {:error, reason} -> failed(source, reason, nil)
+    end
+  end
+
+  defp pages(source, starting) do
+    with [_ | _] = wishing <- fit(source) ++ Linked.wished(source.id),
          {:ok, _name, provider} <- provider(source.provider),
-         wanted = subscriptions |> Enum.map(& &1.filter) |> Enum.uniq(),
+         wanted = wishing |> Enum.map(& &1.filter) |> Enum.uniq(),
          account = Map.take(source, [:workspace, :login]),
          {:ok, page} <- provider.read(account, wanted, source.cursor),
-         {:ok, source} <- save(source, page, if(page.more?, do: [], else: starting)) do
+         {:ok, source} <- save(source, page, if(page.more?, do: @nobody, else: starting)) do
       if page.more?, do: pages(source, starting), else: :ok
     else
       [] -> :ok
@@ -709,32 +842,55 @@ defmodule Ontic.Events do
     do: gone(target) || if(domain(target) != source.domain, do: :domain_changed)
 
   # The screening runs a program, so it comes before the transaction.
-  defp save(%{error: error} = source, page, started) do
-    active = for s <- fit(source), s.status == :active, do: s
+  defp save(%{error: error} = source, page, started, lapsed \\ []) do
+    active = for s <- fit(source), s.status == :active or s.id in started.subscriptions, do: s
+    wishes = Linked.wished(source.id)
     trouble = page[:trouble]
     trouble = if trouble == error, do: error, else: screened(trouble, 500)
 
     found =
       for event <- unseen(source, page.events) do
-        readers = for s <- active, Filter.match?(s.filter, event), do: s.id
-        {record(source, event, readers != []), readers}
+        readers =
+          for s <- active, for_it?(event, s, started), Filter.match?(s.filter, event), do: s.id
+
+        outgoing = Linked.outgoing(wishes, event, &linked(event, &1))
+        {record(source, event, readers != []), readers, outgoing}
       end
 
     Repo.transaction(fn ->
       Repo.advisory_lock!(@lock)
       source = move!(source, page.cursor, trouble)
+      # The machine that reads for them forgot them, so they start anew.
+      turned? = turn_to!(lapsed, :active, :starting, :wish_id)
+      # A linked machine sends what is for them together with the word that they started.
+      begun? = turn_to!(started.subscriptions, :starting, :active, :id)
+      Linked.start!(started.wishes)
       insert!(found)
+      Linked.put!(source.id, Enum.flat_map(found, &elem(&1, 2)))
 
-      Repo.update_all(from(s in Subscription, where: s.id in ^started and s.status == :starting),
-        set: [status: :active, updated_at: DateTime.utc_now()]
-      )
-
-      if started != [] or error != trouble or
-           Enum.any?(found, fn {_record, readers} -> readers != [] end),
+      if turned? or begun? or error != trouble or
+           Enum.any?(found, fn {_record, readers, _outgoing} -> readers != [] end),
          do: changed(source.id)
 
       source
     end)
+  end
+
+  # An event from a linked machine names the wishes it is for. One read here is for those that
+  # were active before this page.
+  defp for_it?(%{wishes: wishes}, subscription, _started), do: subscription.wish_id in wishes
+  defp for_it?(_event, subscription, started), do: subscription.id not in started.subscriptions
+
+  defp turn_to!([], _from, _to, _by), do: false
+
+  defp turn_to!(ids, from, to, by) do
+    {count, _} =
+      Repo.update_all(
+        from(s in Subscription, where: field(s, ^by) in ^ids and s.status == ^from),
+        set: [status: to, updated_at: DateTime.utc_now()]
+      )
+
+    count > 0
   end
 
   defp unseen(source, events) do
@@ -777,7 +933,7 @@ defmodule Ontic.Events do
     Repo.insert_all(Record, Enum.map(found, &elem(&1, 0)))
 
     matches =
-      for {record, readers} <- found, reader <- still_active(readers) do
+      for {record, readers, _outgoing} <- found, reader <- still_active(readers) do
         %{
           id: id(),
           subscription_id: reader,
@@ -805,9 +961,13 @@ defmodule Ontic.Events do
     base |> Map.put(:inserted_at, DateTime.utc_now()) |> Map.merge(kept)
   end
 
+  # What goes to a linked machine, cut later since it still looks for words in the text.
+  defp linked(event, words?),
+    do: kept(event, if(words?, do: @linked_text_bytes, else: @text_bytes))
+
   # Words from outside: secrets are taken out before anything is cut, so half of one never
   # stays, and what cannot be screened is left out. A name with a finding goes as a whole.
-  defp kept(event) do
+  defp kept(event, text_bytes \\ @text_bytes) do
     names = Map.new(~w(resource subject actor url)a, &{&1, event[&1]})
     # One screening for all, since it runs a program. Only a finding asks for each name.
     clean? = clean?(names |> Map.values() |> Enum.reject(&is_nil/1) |> Enum.join("\n"))
@@ -819,7 +979,7 @@ defmodule Ontic.Events do
     |> Map.merge(%{
       kind: event.kind,
       outside: event[:outside?] != false,
-      text: screened(event[:text], @text_bytes)
+      text: screened(event[:text], text_bytes)
     })
   end
 
@@ -854,9 +1014,10 @@ defmodule Ontic.Events do
   defp why(:domain_changed), do: "this place moved to the other domain"
   defp why(reason), do: Watches.why(reason)
 
-  # Where the target belongs now: its project's domain, and a thread's without one its login's.
-  defp domain({:thread, id}), do: id |> Threads.get() |> Threads.domain()
-  defp domain(target), do: ThreadGroups.domain(target) || :work
+  @doc "Where `target` belongs now: its project's domain, and a thread's without one its login's."
+  @spec domain(Watches.target()) :: :work | :personal
+  def domain({:thread, id}), do: id |> Threads.get() |> Threads.domain()
+  def domain(target), do: ThreadGroups.domain(target) || :work
 
   defp id, do: Ecto.UUID.generate(version: 7)
 end
