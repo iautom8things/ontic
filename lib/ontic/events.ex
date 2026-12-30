@@ -232,7 +232,8 @@ defmodule Ontic.Events do
   @spec choices(Source.t()) :: %{
           fields: [String.t()],
           kinds: [String.t()],
-          resources: [String.t()]
+          resources: [String.t()],
+          places_help: String.t()
         }
   def choices(%Source{} = source) do
     provider = Map.fetch!(providers(), source.provider)
@@ -249,7 +250,12 @@ defmodule Ontic.Events do
     %{
       fields: provider.fields(),
       kinds: if(has?.(:kinds, 0), do: provider.kinds(), else: []),
-      resources: resources
+      resources: resources,
+      places_help:
+        if(has?.(:places_help, 0),
+          do: provider.places_help(),
+          else: "With none, every place counts."
+        )
     }
   end
 
@@ -336,14 +342,27 @@ defmodule Ontic.Events do
          domain = domain(target),
          {:ok, name, provider} <- provider(args["provider"]),
          {:ok, account} <- account(provider, domain, args),
-         {:ok, filter} <- Filter.new(args["filter"] || %{}, provider.fields()) do
+         {:ok, filter} <- Filter.new(args["filter"] || %{}, provider.fields()),
+         key = [connected: true] ++ key(name, account, domain),
+         true <- Repo.exists?(from Source, where: ^key) || {:error, not_connected(name)},
+         {:ok, filter} <- check(provider, account, filter, by) do
       Repo.transaction(fn ->
         Repo.advisory_lock!(@lock)
 
-        if source = Repo.get_by(Source, [connected: true] ++ key(name, account, domain)),
+        if source = Repo.get_by(Source, key),
           do: same(source, target, filter) || start!(source, target, filter, by),
           else: Repo.rollback(not_connected(name))
       end)
+    end
+  end
+
+  # An adapter may ask its service, so this comes before the transaction.
+  defp check(provider, account, filter, by) do
+    if function_exported?(provider, :check, 3) do
+      with {:ok, filter} <- provider.check(account, filter, by),
+           do: Filter.new(filter, provider.fields())
+    else
+      {:ok, filter}
     end
   end
 
@@ -692,6 +711,8 @@ defmodule Ontic.Events do
   # The screening runs a program, so it comes before the transaction.
   defp save(%{error: error} = source, page, started) do
     active = for s <- fit(source), s.status == :active, do: s
+    trouble = page[:trouble]
+    trouble = if trouble == error, do: error, else: screened(trouble, 500)
 
     found =
       for event <- unseen(source, page.events) do
@@ -701,14 +722,14 @@ defmodule Ontic.Events do
 
     Repo.transaction(fn ->
       Repo.advisory_lock!(@lock)
-      source = move!(source, page.cursor)
+      source = move!(source, page.cursor, trouble)
       insert!(found)
 
       Repo.update_all(from(s in Subscription, where: s.id in ^started and s.status == :starting),
         set: [status: :active, updated_at: DateTime.utc_now()]
       )
 
-      if started != [] or error != nil or
+      if started != [] or error != trouble or
            Enum.any?(found, fn {_record, readers} -> readers != [] end),
          do: changed(source.id)
 
@@ -729,14 +750,14 @@ defmodule Ontic.Events do
   end
 
   # Only the read that started from this cursor moves it.
-  defp move!(%Source{id: id, version: version} = source, cursor) do
+  defp move!(%Source{id: id, version: version} = source, cursor, trouble) do
     now = DateTime.utc_now()
 
     next = [
       cursor: cursor,
       version: version + 1,
       read_at: now,
-      error: nil,
+      error: trouble,
       wait_until: nil,
       updated_at: now
     ]

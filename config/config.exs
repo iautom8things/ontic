@@ -102,7 +102,8 @@ config :ontic, OnticWeb.Endpoint,
 config :ontic, Ontic.Mailer, adapter: Swoosh.Adapters.Local
 
 # The services an agent can subscribe to, each with its adapter (ontic.events).
-config :ontic, Ontic.Events, providers: %{"sentry" => Ontic.Events.Sentry}
+config :ontic, Ontic.Events,
+  providers: %{"sentry" => Ontic.Events.Sentry, "slack" => Ontic.Events.Slack}
 
 # Configure esbuild (the version is required)
 config :esbuild,

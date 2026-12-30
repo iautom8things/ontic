@@ -72,7 +72,11 @@ defmodule Ontic.Mcpd.HTTP do
 
   # mcpd gives each mount 20 seconds, so Ontic waits a little longer.
   @impl Ontic.Mcpd.Client
-  def events_probe(opts), do: api(:get, "/ontic/events/probe", nil, opts, @events_timeout)
+  def events_probe(opts) do
+    {mount, opts} = Keyword.pop(opts, :mount)
+    query = if mount, do: "?" <> URI.encode_query(mount: mount), else: ""
+    api(:get, "/ontic/events/probe" <> query, nil, opts, @events_timeout)
+  end
 
   @impl Ontic.Mcpd.Client
   def events_read(body, opts), do: api(:post, "/ontic/events/read", body, opts, @events_timeout)

@@ -1,0 +1,474 @@
+defmodule Ontic.Events.Slack do
+  @moduledoc """
+  New messages and replies of Slack (ontic.events.slack), read through mcpd.
+
+  Slack has no list of all news, so a subscription names its channels and each one is asked for
+  its newest messages. Every message says when its last reply came, so only a thread with a new
+  reply is read. A thread whose first message is older than those is still followed for 7 days
+  after its last reply, 25 in each channel and five in a read, so its news can take five
+  minutes. One that a subscription names is asked for in each read.
+
+  The cursor holds one time for each channel, the one of its newest message or reply, and
+  Slack's own. A read looks two minutes further back, and Ontic knows by the key what it has. Once that
+  time is an hour old it looks no further back, since Ontic forgets keys after a week.
+
+  A page takes a step of the read: a page of a channel or a thread, or the authors on it that are
+  not known yet. So a limit of Slack costs one step and never the whole read. No text is kept in
+  the cursor.
+  """
+  @behaviour Ontic.Events.Provider
+
+  alias Ontic.Events.Mcpd
+  alias Ontic.Identity
+
+  @service "slack"
+  @messages 200
+  @channels 999
+  @overlap 120_000_000
+  @settled 3_600_000_000
+  @lookups 20
+  @followed 25
+  @asked 5
+  @followed_for 7 * 86_400_000_000
+  @told [nil, "bot_message", "file_share", "me_message", "thread_broadcast"]
+
+  # Slack counts as work, as Jira does (ontic.domains.req.jira_work_only).
+  @impl true
+  def accounts(:work), do: Mcpd.accounts(@service)
+  def accounts(:personal), do: []
+
+  @impl true
+  def here?, do: Mcpd.here?(@service)
+
+  @impl true
+  def fields, do: ~w(kinds resources subjects actors text_any)
+
+  @impl true
+  def kinds, do: ~w(message.created reply.created)
+
+  @impl true
+  def kind_words("message.created"), do: "new message"
+  def kind_words("reply.created"), do: "reply in a thread"
+  def kind_words(_kind), do: nil
+
+  @impl true
+  def places_help,
+    do: "Name at least one channel. A message you send with a file may not wake the agent."
+
+  @impl true
+  def resources(account), do: member_of(account, [], nil)
+
+  # A page can be shorter than the limit and still not be the last one.
+  defp member_of(account, found, next) do
+    params = with_cursor(list(~w(public_channel private_channel)), next)
+
+    with {:ok, %{"items" => channels} = page} <-
+           waited(Mcpd.read(@service, account, "conversations_list", params)) do
+      found = for(%{"is_member" => true, "name" => name} <- channels, do: name) ++ found
+
+      if page["next_cursor"],
+        do: member_of(account, found, page["next_cursor"]),
+        else: {:ok, Enum.sort(found)}
+    end
+  end
+
+  ## What a subscription may name
+
+  # copy: agent
+  @impl true
+  def check(account, %{"resources" => [_ | _] = wanted} = filter, by) do
+    wanted = wanted |> Enum.map(&place/1) |> Enum.uniq()
+
+    with {:ok, threads} <- threads(filter["subjects"] || []),
+         {:ok, places} <- places(account, wanted) do
+      missing = Enum.reject(wanted, &places[&1])
+
+      cond do
+        missing != [] ->
+          {:error, gone(missing)}
+
+        by != :owner and Enum.any?(places, fn {_name, place} -> place["direct"] end) ->
+          {:error,
+           "An agent cannot subscribe to direct messages. #{Identity.display_name()} can do it for you on the Watches page."}
+
+        true ->
+          names = for {_name, place} <- places, do: place["name"]
+          people = for name <- filter["actors"] || [], do: name |> bare("@") |> String.downcase()
+          filter = Map.put(filter, "resources", names)
+          filter = if threads == [], do: filter, else: Map.put(filter, "subjects", threads)
+          {:ok, if(people == [], do: filter, else: Map.put(filter, "actors", people))}
+      end
+    end
+  end
+
+  def check(_account, _filter, _by),
+    do: {:error, "Name the channels to listen to, such as release-ops."}
+
+  # A name, or the id of a link that Slack copies. Only a direct message has no name.
+  defp place(text) do
+    case Regex.run(~r{/archives/([A-Z0-9]+)}, text) do
+      [_link, id] -> id
+      nil -> if id?(text), do: text, else: text |> bare("#") |> String.downcase()
+    end
+  end
+
+  defp id?(text), do: text =~ ~r/\A[CDG][A-Z0-9]{6,}\z/
+  defp bare(text, sign), do: text |> String.trim() |> String.trim_leading(sign)
+
+  # copy: agent
+  defp threads(subjects) do
+    if Enum.all?(subjects, &(&1 =~ ~r/\A\d{10}\.\d{6}\z/)),
+      do: {:ok, subjects},
+      else:
+        {:error,
+         "A thread in subjects is named by the ts of its first message, such as 1735556400.000100."}
+  end
+
+  # copy: agent
+  defp gone(names), do: "Slack shows no channel #{Enum.join(names, ", ")} to this login."
+
+  # Each of `wanted` with its channel, nil for one that Slack does not show.
+  defp places(account, wanted) do
+    {direct, named} = Enum.split_with(wanted, &(id?(&1) and String.starts_with?(&1, "D")))
+    found = Map.new(direct, &{&1, %{"id" => &1, "name" => &1, "direct" => true}})
+    places(account, named, found, nil)
+  end
+
+  defp places(_account, [], found, _next), do: {:ok, found}
+
+  defp places(account, wanted, found, next) do
+    params = with_cursor(list(~w(public_channel private_channel mpim)), next)
+
+    with {:ok, %{"items" => channels} = page} <-
+           waited(Mcpd.read(@service, account, "conversations_list", params)) do
+      here =
+        for channel <- channels,
+            name <- [channel["name"], channel["id"]],
+            name in wanted,
+            into: %{} do
+          {name,
+           %{
+             "id" => channel["id"],
+             "name" => channel["name"],
+             "direct" => channel["is_mpim"] == true
+           }}
+        end
+
+      found = Map.merge(found, here)
+      left = wanted -- Map.keys(here)
+
+      if page["next_cursor"],
+        do: places(account, left, found, page["next_cursor"]),
+        else: {:ok, Map.merge(Map.new(left, &{&1, nil}), found)}
+    end
+  end
+
+  defp waited({:wait, _seconds, words}), do: {:error, words}
+  defp waited(answer), do: answer
+
+  defp list(types), do: %{"types" => types, "exclude_archived" => true, "limit" => @channels}
+
+  ## Read
+
+  @impl true
+  def read(account, _wanted, %{"queue" => [_ | _]} = cursor), do: step(account, cursor)
+
+  def read(account, wanted, cursor) do
+    names = wanted |> Enum.flat_map(&(&1["resources"] || [])) |> Enum.uniq()
+    known = Map.take(cursor["places"] || %{}, names)
+
+    with {:ok, me} <- me(account, cursor),
+         {:ok, new} <- places(account, names -- Map.keys(known)) do
+      places = Map.merge(known, new)
+      missing = for {name, nil} <- places, do: name
+
+      step(account, %{
+        "me" => me,
+        "places" => places,
+        "people" => cursor["people"] || %{},
+        "day" => cursor["day"],
+        "since" => cursor["since"] || %{},
+        "newest" => %{},
+        "threads" => cursor["threads"] || %{},
+        "queue" => for({name, %{"id" => id}} <- places, do: channel(id, name, wanted)),
+        "said" => cursor["said"],
+        "gone" => missing
+      })
+    end
+  end
+
+  defp me(_account, %{"me" => me}), do: {:ok, me}
+  defp me(account, _cursor), do: Mcpd.principal(account)
+
+  defp channel(id, name, wanted) do
+    threads =
+      for %{"resources" => names, "subjects" => threads} <- wanted, name in names, do: threads
+
+    %{"in" => id, "name" => name, "threads" => threads |> Enum.concat() |> Enum.uniq()}
+  end
+
+  defp step(_account, %{"queue" => []} = cursor), do: {:ok, page([], cursor)}
+
+  defp step(account, %{"queue" => [now | rest]} = cursor) do
+    case messages(account, now, floor(cursor, now)) do
+      {:ok, page} ->
+        heard(account, cursor, now, page)
+
+      # A thread can go with its first message. A channel that is gone must not stop the others.
+      {:refused, code, _words} when code in ~w(not_found forbidden bad_request) ->
+        gone = if now["thread"], do: [], else: [now["name"]]
+        cursor = forget(cursor, now["in"], [now["thread"]])
+        {:ok, page([], %{cursor | "queue" => rest, "gone" => cursor["gone"] ++ gone})}
+
+      {:refused, _code, words} ->
+        {:error, words}
+
+      other ->
+        other
+    end
+  end
+
+  defp messages(account, %{"in" => id, "thread" => thread} = now, floor) do
+    params = %{"channel" => id, "ts" => thread, "oldest" => ts(floor), "limit" => @messages}
+    Mcpd.ask(@service, account, "conversations_replies", with_cursor(params, now["next"]))
+  end
+
+  defp messages(account, %{"in" => id} = now, _floor) do
+    params = %{"channel" => id, "limit" => @messages}
+    Mcpd.ask(@service, account, "conversations_history", with_cursor(params, now["next"]))
+  end
+
+  defp with_cursor(params, nil), do: params
+  defp with_cursor(params, next), do: Map.put(params, "cursor", next)
+
+  defp heard(account, cursor, now, %{"items" => messages} = page) do
+    cursor = newest(cursor, now, messages)
+    floor = floor(cursor, now)
+    new = Enum.filter(messages, &(us(&1["ts"]) > floor))
+    told = Enum.filter(new, &(&1["subtype"] in @told and not own_post?(&1, cursor["me"])))
+    authors = for %{"user" => user} when is_binary(user) <- told, uniq: true, do: user
+
+    case authors -- Map.keys(cursor["people"]) do
+      [] ->
+        events = Enum.map(told, &event(&1, account, now, cursor["people"]))
+        {older, cursor} = follow(cursor, now, messages)
+        next = next(now, page, length(new) == length(messages))
+        more = threads(now, messages, floor) ++ older ++ next
+        {:ok, page(events, %{cursor | "queue" => more ++ tl(cursor["queue"])})}
+
+      strangers ->
+        learn(account, cursor, strangers)
+    end
+  end
+
+  # Agents post with the owner's login, and must not wake themselves. Slack's apps mark what a
+  # person typed there. Without that mark, or from an older mcpd, it counts as an agent's.
+  defp own_post?(%{"user" => me} = message, me) when is_binary(me),
+    do: message["has_client_msg_id"] != true or message["bot_id"] != nil
+
+  defp own_post?(_message, _me), do: false
+
+  # The first page of a channel says what its newest message or reply is.
+  defp newest(cursor, %{"in" => id}, messages) do
+    if cursor["newest"][id] do
+      cursor
+    else
+      times = Enum.flat_map(messages, &[us(&1["ts"]), us(&1["latest_reply"])])
+      put_in(cursor, ["newest", id], ts(Enum.max([us(cursor["since"][id]) | times])))
+    end
+  end
+
+  # What came after this is new. The first read of a channel tells what it finds to nobody, but
+  # Ontic keeps its keys, so the next read knows it again.
+  defp floor(_cursor, %{"after" => last}), do: overlap(us(last))
+
+  defp floor(%{"since" => since, "newest" => newest}, %{"in" => id}) do
+    if is_map_key(since, id),
+      do: overlap(us(since[id])),
+      else: max(us(newest[id]) - @overlap, 0)
+  end
+
+  defp overlap(time),
+    do: if(System.os_time(:microsecond) - time > @settled, do: time, else: time - @overlap)
+
+  defp threads(%{"thread" => _thread}, _messages, _floor), do: []
+
+  defp threads(now, messages, floor) do
+    news = for message <- messages, us(message["latest_reply"]) > floor, do: message["ts"]
+    named = (now["threads"] || []) -- Enum.map(messages, & &1["ts"])
+    for ts <- news ++ named, do: now |> Map.take(~w(in name)) |> Map.put("thread", ts)
+  end
+
+  # The threads of a channel that had a reply lately, each with the time of its last one, those
+  # first that were not asked for the longest. Slack says the news of those on the page itself.
+  defp follow(cursor, %{"thread" => thread, "in" => id}, messages) do
+    last = messages |> Enum.map(&us(&1["ts"])) |> Enum.max(fn -> 0 end)
+
+    known =
+      Enum.find_value(followed(cursor, id), 0, fn [ts, last] -> if ts == thread, do: us(last) end)
+
+    {[], remember(cursor, id, [[thread, ts(max(last, known))]])}
+  end
+
+  defp follow(cursor, %{"next" => _older_page}, _messages), do: {[], cursor}
+
+  defp follow(cursor, %{"in" => id} = now, messages) do
+    cursor = forget(cursor, id, Enum.map(messages, & &1["ts"]) ++ (now["threads"] || []))
+    asked = cursor |> followed(id) |> Enum.take(@asked)
+
+    here =
+      for %{"ts" => ts, "latest_reply" => <<_, _::binary>> = last} <- messages, do: [ts, last]
+
+    {for(
+       [ts, last] <- asked,
+       do: %{"in" => id, "name" => now["name"], "thread" => ts, "after" => last}
+     ), remember(cursor, id, asked ++ here)}
+  end
+
+  defp followed(cursor, id), do: cursor["threads"][id] || []
+
+  defp forget(cursor, id, threads) do
+    left = Enum.reject(followed(cursor, id), fn [ts, _last] -> ts in threads end)
+    put_in(cursor, ["threads", id], left)
+  end
+
+  defp remember(cursor, id, threads) do
+    cursor = forget(cursor, id, Enum.map(threads, &hd/1))
+    from = us(cursor["newest"][id]) - @followed_for
+    all = for [_ts, last] = thread <- followed(cursor, id) ++ threads, us(last) > from, do: thread
+    keep = all |> Enum.sort_by(fn [_ts, last] -> us(last) end, :desc) |> Enum.take(@followed)
+    put_in(cursor, ["threads", id], Enum.filter(all, &(&1 in keep)))
+  end
+
+  # A thread is asked for what is new alone. A channel goes back until it meets what is known.
+  defp next(now, %{"next_cursor" => next}, all_new?) when is_binary(next) do
+    if now["thread"] || all_new?,
+      do: [now |> Map.put("next", next) |> Map.delete("threads")],
+      else: []
+  end
+
+  defp next(_now, _page, _all_new?), do: []
+
+  # The page is asked for again with its authors known, so that no text waits in the cursor.
+  defp learn(account, cursor, strangers) do
+    strangers
+    |> Enum.take(@lookups)
+    |> Enum.reduce_while({:ok, %{}}, fn user, {:ok, people} ->
+      case Mcpd.ask(@service, account, "user_info", %{"user" => user}) do
+        {:ok, %{"items" => [person | _]}} ->
+          {:cont, {:ok, Map.put(people, user, person(person, account))}}
+
+        {:refused, code, _words} when code in ~w(not_found forbidden bad_request) ->
+          {:cont, {:ok, Map.put(people, user, %{"name" => nil, "outside" => true})}}
+
+        _not_now when people != %{} ->
+          {:halt, {:ok, people}}
+
+        {:refused, _code, words} ->
+          {:halt, {:error, words}}
+
+        {:ok, _no_person} ->
+          {:cont, {:ok, Map.put(people, user, %{"name" => nil, "outside" => true})}}
+
+        not_now ->
+          {:halt, not_now}
+      end
+    end)
+    |> case do
+      {:ok, people} -> {:ok, page([], Map.update!(cursor, "people", &Map.merge(&1, people)))}
+      not_now -> not_now
+    end
+  end
+
+  # A bot passes on what others wrote, and a guest is of another organization.
+  defp person(person, account) do
+    member? = person["team_id"] == account.workspace
+    marks = ~w(is_bot is_restricted is_ultra_restricted is_stranger)
+
+    %{
+      "name" => person["name"],
+      "outside" => not member? or Enum.any?(marks, &(person[&1] == true))
+    }
+  end
+
+  defp page(events, %{"queue" => [_ | _]} = cursor),
+    do: %{events: events, cursor: cursor, more?: true, trouble: cursor["said"]}
+
+  defp page(events, cursor) do
+    said = if cursor["gone"] != [], do: gone(Enum.sort(cursor["gone"]))
+    ids = for {_name, %{"id" => id}} <- cursor["places"], do: id
+    since = Map.merge(cursor["since"], cursor["newest"])
+    today = Date.to_iso8601(Date.utc_today())
+
+    %{
+      events: events,
+      more?: false,
+      trouble: said,
+      cursor: %{
+        "me" => cursor["me"],
+        "places" => cursor["places"],
+        # A member can become a guest, so each author is looked up again on another day.
+        "people" => if(cursor["day"] == today, do: cursor["people"], else: %{}),
+        "day" => today,
+        "since" => Map.take(since, ids),
+        "threads" => Map.take(cursor["threads"], ids),
+        "said" => said
+      }
+    }
+  end
+
+  ## Events
+
+  defp event(message, account, now, people) do
+    %{"ts" => ts} = message
+    thread = message["thread_ts"] || ts
+    author = people[message["user"]] || %{"name" => nil, "outside" => true}
+
+    %{
+      key: "message:#{now["in"]}:#{ts}",
+      at: DateTime.from_unix!(us(ts), :microsecond),
+      kind: if(thread == ts, do: "message.created", else: "reply.created"),
+      resource: now["name"],
+      subject: thread,
+      actor: author["name"],
+      outside?: author["outside"] or message["bot_id"] != nil,
+      text: words(message["text"] || "", people),
+      url:
+        "https://app.slack.com/client/#{account.workspace}/#{now["in"]}/thread/#{now["in"]}-#{thread}"
+    }
+  end
+
+  # Slack's marks for people, channels and links, as a person reads them.
+  defp words(text, people) do
+    ~r/<([^<>]+)>/
+    |> Regex.replace(text, fn _all, mark ->
+      mark |> String.split("|", parts: 2) |> mark(people)
+    end)
+    |> String.replace("&lt;", "<")
+    |> String.replace("&gt;", ">")
+    |> String.replace("&amp;", "&")
+  end
+
+  defp mark(["@" <> user | _label], people), do: "@" <> (people[user]["name"] || "someone")
+  defp mark(["#" <> _id, label], _people), do: "#" <> label
+  defp mark(["#" <> id], _people), do: "#" <> id
+  defp mark(["!" <> _command, label], _people), do: label
+  defp mark(["!" <> command], _people), do: "@" <> command
+  defp mark([url, label], _people), do: "#{label} (#{url})"
+  defp mark([url], _people), do: url
+
+  ## Slack's times, in microseconds
+
+  defp us(nil), do: 0
+
+  defp us(ts) do
+    [seconds | rest] = String.split(ts, ".", parts: 2)
+    part = rest |> Enum.join() |> String.pad_trailing(6, "0")
+    String.to_integer(seconds) * 1_000_000 + String.to_integer(part)
+  end
+
+  defp ts(us) do
+    part = us |> rem(1_000_000) |> Integer.to_string() |> String.pad_leading(6, "0")
+    "#{div(us, 1_000_000)}.#{part}"
+  end
+end

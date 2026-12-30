@@ -20,6 +20,7 @@ surface:
   - lib/ontic/events/message.ex
   - lib/ontic/events/mcpd.ex
   - lib/ontic/events/sentry.ex
+  - lib/ontic/events/slack.ex
   - lib/ontic/jobs/event_poll.ex
   - lib/ontic/jobs/event_wake.ex
 decisions:
@@ -82,6 +83,12 @@ decisions:
 - id: ontic.events.sentry
   priority: must
   statement: "`Ontic.Events.Sentry` tells of an issue that is new (`issue.created`) and one that came back (`issue.regressed`), with its project, short id, time and link. It serves Work alone. Its title is outside text: text_any can look in it, and no message holds it. It reads the newest issues down to 2 minutes before the newest one of the last read and knows those it has told, also after Ontic forgot them. Then it reads all issues that are regressed. One that was not among them at the last read has come back, once for each time. Only Sentry's own times are compared, so its clock may be off."
+- id: ontic.events.slack
+  priority: must
+  statement: "`Ontic.Events.Slack` tells of a new message (`message.created`) and a new reply (`reply.created`) in the channels a subscription names, by name or by Slack's link, with the author, the time of the thread's first message as subject and a link. It serves Work alone. A wish without a channel, or for one Slack does not show to the login, is refused. One read takes the newest 200 messages of a channel, further back only while all are new, and then the threads with a new reply. A thread whose first message is older is followed for 7 days after its last reply, the 25 latest in each channel, five in a read. One that a subscription names in subjects is asked for in each read. Only Slack's times are compared. A page is one step, so a limit of Slack loses nothing, and no text stays in the cursor. The author is a member unless Slack says guest, bot, app or another workspace, and only a member's text is told. Agents post with the owner's login, so from that login only what a person typed in one of Slack's apps is told: mcpd says of each message whether it has the mark Slack gives those, and without it, or with a bot's id, it counts as an agent's. A message sent with a file can lack the mark, and the drawer that subscribes an agent says so. Joins, topic changes and edits are not told. A channel that is gone is named in the source's error, and the others are read on."
+- id: ontic.events.slack_direct
+  priority: must
+  statement: "A direct or group message is heard only by a subscription that the owner made and that names it. An agent that asks for one is refused with a sentence that says who can turn it on. No wish means all direct messages."
 ```
 
 ```spec-verification
@@ -105,4 +112,6 @@ decisions:
     - ontic.events.outside_text
     - ontic.events.mcpd
     - ontic.events.sentry
+    - ontic.events.slack
+    - ontic.events.slack_direct
 ```

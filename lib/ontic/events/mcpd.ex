@@ -24,6 +24,18 @@ defmodule Ontic.Events.Mcpd do
     %{workspace: nil, login: mount, error: words}
   end
 
+  @doc "Who `account` is at its service, by the id the service gives. nil when it does not say."
+  @spec principal(Provider.account()) :: {:ok, String.t() | nil} | {:error, String.t()}
+  def principal(%{login: mount}) do
+    case Client.events_probe(mount: mount) do
+      {:ok, %{"mounts" => [%{"state" => "ready"} = status]}} -> {:ok, status["principal_id"]}
+      {:ok, %{"mounts" => [status]}} -> {:error, account(status)[:error]}
+      {:error, {:refused, _code, words}} -> {:error, words}
+      {:error, {_kind, words}} -> {:error, words}
+      _other -> {:error, "mcpd gave an answer Ontic does not understand."}
+    end
+  end
+
   defp mounts do
     case Client.events_probe() do
       {:ok, %{"mounts" => mounts}} ->
@@ -41,7 +53,17 @@ defmodule Ontic.Events.Mcpd do
   """
   @spec read(String.t(), Provider.account(), String.t(), map()) ::
           {:ok, map()} | {:error, String.t()} | {:wait, pos_integer(), String.t()}
-  def read(service, %{workspace: workspace, login: mount}, operation, params) do
+  def read(service, account, operation, params) do
+    with {:refused, _code, words} <- ask(service, account, operation, params), do: {:error, words}
+  end
+
+  @doc "As `read/4`, for an adapter that goes on after some refusals. It gets mcpd's code for each."
+  @spec ask(String.t(), Provider.account(), String.t(), map()) ::
+          {:ok, map()}
+          | {:refused, String.t(), String.t()}
+          | {:error, String.t()}
+          | {:wait, pos_integer(), String.t()}
+  def ask(service, %{workspace: workspace, login: mount}, operation, params) do
     case Client.events_read(%{"mount" => mount, "operation" => operation, "params" => params}) do
       {:ok, %{"tenant_id" => ^workspace, "items" => items} = page} when is_list(items) ->
         {:ok, page}
@@ -57,7 +79,7 @@ defmodule Ontic.Events.Mcpd do
         {:wait, seconds, "#{String.capitalize(service)} asked for a pause."}
 
       {:error, {:refused, code, words}} ->
-        {:error, words(service, code, words)}
+        {:refused, code, words(service, code, words)}
 
       {:error, {_kind, words}} ->
         {:error, words}
