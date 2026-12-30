@@ -30,7 +30,7 @@ defmodule OnticWeb.HomeTest do
   }
 
   alias Ontic.Attention.{Ack, Row}
-  alias Ontic.Holds.{Hold, Sender}
+  alias Ontic.Holds.{Draft, Hold, Sender}
   alias Ontic.Ontology.Fact
   alias Ontic.Pending.Item
   alias Ontic.Sessions.{Session, Turn}
@@ -1087,6 +1087,204 @@ defmodule OnticWeb.HomeTest do
 
     assert_receive {:mcpd, :ontic,
                     %{path: "/ontic/cards/decide", body: %{"digest" => "sha256:two"}}}
+  end
+
+  describe "a draft's text on its card" do
+    @describetag spec: "ontic.attention.draft_edit"
+
+    # An mcpd that knows `withdraw` and lists each card that Ontic opens.
+    defp withdrawing!(session, cites \\ []) do
+      hold = session |> draft!(cites) |> set!(card_state: :expired)
+      ref = hold.ref
+      {:ok, cards} = Agent.start_link(fn -> [] end)
+      test = self()
+
+      mcpd!(fn -> [] end, %{
+        cards: fn ->
+          listed = Agent.get(cards, & &1)
+          %{"cards" => listed, "draining" => false, "decisions" => ~w(approve reject withdraw)}
+        end,
+        tools_call: fn call ->
+          text = call.arguments["text"]
+
+          card =
+            card("ap_new",
+              client: "ontic",
+              hold: ref,
+              mount: call.mount,
+              tool: call.name,
+              editor: [%{"name" => "text", "value" => text}]
+            )
+
+          send(test, {:open, self(), text})
+          receive do: (:list -> Agent.update(cards, fn _ -> [card] end))
+          receive do: (:run -> ScratchMcpd.result("(Approved)\n\nposted"))
+        end
+      })
+
+      hold
+    end
+
+    # The dialog of the sidebar, since a component in Home's stream does not follow its own
+    # patches in LiveViewTest.
+    defp dialog(conn, hold) do
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      view |> element("#act-thread-row-triage-pm") |> render_click()
+      {view, "#act-signoff-" <> hold.ref}
+    end
+
+    test "they edit it by hand, see what changed and undo it", %{conn: conn, s: s} do
+      hold = withdrawing!(session!(s.pm, %{turn: 2}))
+      {view, card} = dialog(conn, hold)
+
+      assert has_element?(view, card <> "-to", "Goes to the #support-triage thread")
+      refute has_element?(view, card <> "-text-version")
+
+      view |> element(card <> "-text-edit", "Edit by hand") |> render_click()
+      assert has_element?(view, card <> "-text.o-draft-editing")
+
+      friday = "Zuri, the poller fix ships Friday."
+      view |> element(card <> "-text-form") |> render_submit(%{"text" => %{"body" => friday}})
+      render_async(view)
+
+      refute has_element?(view, card <> "-text-form")
+      assert has_element?(view, card <> "-body", friday)
+      assert has_element?(view, card <> "-text-version", "Version 2 of 2, changed by you")
+      assert has_element?(view, card <> "-text-diff-body del", "Thursday")
+      assert has_element?(view, card <> "-text-diff-body ins", "Friday")
+
+      view |> element(card <> "-text-undo") |> render_click()
+      render_async(view)
+      assert has_element?(view, card <> "-body", "ships Thursday.")
+      assert has_element?(view, card <> "-text-version", "Version 3 of 3")
+      # Back at the agent's text there is nothing to show or undo.
+      refute has_element?(view, card <> "-text-show")
+      refute has_element?(view, card <> "-text-undo")
+      refute_received {:open, _pid, _text}
+    end
+
+    test "text saved over a change they had not read waits for a second Save", %{conn: conn, s: s} do
+      hold = withdrawing!(session!(s.pm, %{turn: 2}))
+      {view, card} = dialog(conn, hold)
+      view |> element(card <> "-text-edit") |> render_click()
+
+      {:ok, _} = Draft.revise(hold.ref, "other-tab", 0, %{"body" => "From another tab."})
+      form = element(view, card <> "-text-form")
+      render_submit(form, %{"text" => %{"body" => "Mine."}})
+      render_async(view)
+
+      assert has_element?(view, card <> "-text-problem", "The draft changed meanwhile.")
+      assert has_element?(view, card <> "-body", "From another tab.")
+      assert Repo.get!(Hold, hold.id).payload["body"] == "From another tab."
+
+      render_submit(form, %{"text" => %{"body" => "Mine."}})
+      render_async(view)
+      assert has_element?(view, card <> "-body", "Mine.")
+    end
+
+    test "Approve on a changed draft says it works while mcpd opens the card, and the page goes on",
+         %{conn: conn, s: s} do
+      hold = withdrawing!(session!(s.pm, %{turn: 2}))
+      {:ok, _} = Draft.revise(hold.ref, "ontic-user", 0, %{"body" => "Changed."})
+      {view, card} = dialog(conn, hold)
+
+      view |> element(card <> "-approve") |> render_click()
+      assert_receive {:open, call, "Changed."}, 5_000
+      assert has_element?(view, card <> "-approve[disabled][aria-busy]", "Sending…")
+      # A second tap meanwhile opens no second card.
+      refute_received {:decide, _body}
+
+      send(call, :list)
+
+      assert_receive {:mcpd, :ontic,
+                      %{
+                        path: "/ontic/cards/decide",
+                        body: %{"card" => "ap_new", "decision" => "approve"}
+                      }},
+                     5_000
+
+      send(call, :run)
+      wait(fn -> Repo.get!(Hold, hold.id).status == :sent end)
+      refute_received {:open, _pid, _text}
+    end
+
+    test "a note never goes out with Approve as if it had changed the draft", %{conn: conn, s: s} do
+      hold = withdrawing!(session!(s.pm, %{turn: 2}))
+      view = home(conn)
+      card = "#object-hold-" <> hold.ref
+
+      assert has_element?(view, card <> "-approve-off[disabled][data-with-words]")
+
+      assert has_element?(
+               view,
+               card <> "-left-words[data-with-words]",
+               "Your words are not in the draft."
+             )
+
+      # The shortcut or an older page could still send both.
+      view |> element(card <> "-approve") |> render_click(%{"note" => "Make it shorter"})
+      refute_received {:open, _pid, _text}
+      assert Repo.get!(Hold, hold.id).status == :pending
+
+      view |> element(card <> "-as-is") |> render_click(%{"note" => "Shorter next time"})
+      assert_receive {:open, _call, "Zuri, the poller fix ships Thursday."}, 5_000
+    end
+
+    defp from_homebox(key, path, body) do
+      build_conn()
+      |> put_req_header("x-ontic-peer", "homebox")
+      |> put_req_header("authorization", "Bearer #{key}")
+      |> put_req_header("content-type", "application/json")
+      |> dispatch(OnticWeb.AgentEndpoint, :post, path, Jason.encode!(body))
+    end
+
+    @tag spec: "ontic.attention.remote_approvals"
+    test "a linked machine approves only the version it drew, and none it cannot name", %{s: s} do
+      Ontic.FleetStub.use_stub!()
+      Ontic.FleetStub.write_key!("homebox", "operator-key")
+      hold = withdrawing!(session!(s.pm, %{turn: 2}))
+      {:ok, _} = Draft.revise(hold.ref, "ontic-user", 0, %{"body" => "Changed."})
+
+      detail =
+        Attention.state(fleet: false)
+        |> Attention.row("hold-" <> hold.ref)
+        |> OnticWeb.Peer.OperatorController.detail()
+
+      assert detail["hold"]["revision"] == 1
+
+      approve = fn more ->
+        body =
+          Map.merge(
+            %{
+              "idempotency_key" => Ecto.UUID.generate(),
+              "decision" => "approve",
+              "digest" => Ontic.Fleet.Remote.digest(detail)
+            },
+            more
+          )
+
+        "operator-key"
+        |> from_homebox("/peer/v1/operator/approvals/draft/hold-#{hold.ref}", body)
+        |> json_response(409)
+      end
+
+      # An older page names no version, and one can be behind.
+      assert %{"error" => "It changed since you saw it." <> _} = approve.(%{})
+      assert %{"error" => "It changed since you saw it." <> _} = approve.(%{"revision" => 2})
+
+      assert %{"error" => "Your words are not in the draft" <> _} =
+               approve.(%{"revision" => 1, "note" => "Make it shorter"})
+
+      refute_received {:open, _pid, _text}
+
+      # Its card takes longer than that page waits, so it stands there for a tap of its own.
+      assert approve.(%{"revision" => 1}) == %{
+               "error" => "mcpd has the draft now. Approve it once more."
+             }
+
+      assert_received {:open, _pid, "Changed."}
+      assert Repo.get!(Hold, hold.id).status == :pending
+    end
   end
 
   @tag spec: "ontic.web.threads.req.deep_links"

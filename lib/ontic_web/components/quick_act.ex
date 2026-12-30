@@ -533,13 +533,7 @@ defmodule OnticWeb.QuickAct do
     kept = if hold.card_state != :live, do: Sender.rendering(hold)
     card = Map.merge(kept || %{}, shown_card(entry))
 
-    case Attention.approve_draft(
-           hold.ref,
-           Shell.actor(),
-           Home.read_revision(params),
-           card,
-           Words.clean(params["note"])
-         ) do
+    case Attention.approve_draft(hold.ref, Shell.actor(), [card: card] ++ Home.approval(params)) do
       {:ok, decided} -> signed_off(socket, {:ok, hold}, Home.approved(decided))
       error -> signed_off(socket, error, nil)
     end

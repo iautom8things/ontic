@@ -1848,12 +1848,11 @@ defmodule OnticWeb.ThreadLive.Home do
   defp tap("att_signoff", %{"hold" => ref} = params, socket) do
     row = Attention.row(socket.assigns.attention, params["row"] || "")
     card = (row && row.data[:card]) || Poller.card_for(ref)
-    note = Words.clean(params["note"])
 
     # The card they read, never a newer one.
     approved =
       if (card || %{})["digest"] == params["digest"],
-        do: Attention.approve_draft(ref, actor(socket), read_revision(params), card, note),
+        do: Attention.approve_draft(ref, actor(socket), [card: card] ++ approval(params)),
         else: {:error, :changed}
 
     case approved do
@@ -2820,13 +2819,23 @@ defmodule OnticWeb.ThreadLive.Home do
   def approved(:submitted), do: "mcpd has the draft now. Approve its card here."
   def approved(_decided), do: "Approved."
 
-  @doc "The version of a draft's text on the screen they tapped (ontic.outbox.draft_revised)."
-  @spec read_revision(map()) :: non_neg_integer()
-  def read_revision(params) do
-    case Integer.parse(params["revision"] || "") do
-      {n, ""} -> n
-      _none -> 0
-    end
+  @doc """
+  What a tap on a draft's Approve says, as `Ontic.Attention.approve_draft/3` takes it: the
+  version of the text on their screen, 0 from a page that names none, and their note.
+  """
+  @spec approval(map()) :: keyword()
+  def approval(params) do
+    revision =
+      case Integer.parse(to_string(params["revision"])) do
+        {n, ""} -> n
+        _none -> 0
+      end
+
+    [
+      revision: revision,
+      note: Words.clean(params["note"]),
+      as_is: params["as_is"] in [true, "true"]
+    ]
   end
 
   @doc "Why a tap on something that waits changed nothing, in words."
@@ -2841,6 +2850,10 @@ defmodule OnticWeb.ThreadLive.Home do
     do: "mcpd has not shown this draft yet. Try again in a moment."
 
   def message(:changed), do: "This changed before your tap. Nothing was sent."
+
+  def message(:words_left),
+    do:
+      "Your words are not in the draft, so nothing was sent. Edit the text, or send it unchanged and pass them on."
 
   def message(:card_differs),
     do: "mcpd showed another text than this one, so nothing was sent. Approve again."

@@ -115,7 +115,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.CommandRoutines.Run
   alias Ontic.Evals.Sweeps
   alias Ontic.Fleet.{Remote, Store}
-  alias Ontic.Holds.{About, Hold, Words}
+  alias Ontic.Holds.{About, Hold}
   alias Ontic.Jobs.WatchReaper
   alias Ontic.Mcpd.{Cards, Poller}
   alias Ontic.Projects.{Lead, LeadPin, Project, Setup}
@@ -1917,6 +1917,7 @@ defmodule OnticWeb.Peer.OperatorController do
       "payload" => Map.take(hold.payload || %{}, payload_keys(hold.kind)),
       "inserted_at" => hold.inserted_at && DateTime.to_iso8601(hold.inserted_at)
     }
+    |> then(&if hold.kind == :draft, do: Map.put(&1, "revision", hold.revision), else: &1)
   end
 
   defp payload_keys(:decision_ask), do: @decision_keys
@@ -1997,11 +1998,16 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp run(%Row{kind: :draft, data: %{hold: hold, card: card}}, decision, _actor, peer, params) do
-    note = Words.clean(params["note"])
+    # The other machine gives up after 5 seconds, so the wait for a changed draft's card is shorter.
+    opts = [card: card, card_wait: 3_000] ++ Home.approval(params)
 
     case decision do
-      "deny" -> Attention.deny_draft(hold.ref, mcpd_actor(peer), note)
-      "approve" -> Attention.approve_draft(hold.ref, mcpd_actor(peer), hold.revision, card, note)
+      "deny" ->
+        Attention.deny_draft(hold.ref, mcpd_actor(peer), opts[:note])
+
+      "approve" ->
+        with {:ok, :submitted} <- Attention.approve_draft(hold.ref, mcpd_actor(peer), opts),
+             do: {:error, {:refused, "mcpd has the draft now. Approve it once more."}}
     end
   end
 
@@ -2185,6 +2191,9 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp outcome({:error, :changed}),
     do: {409, %{error: "It changed since you saw it. Look at it again before you decide."}}
+
+  defp outcome({:error, reason}) when reason in [:words_left, :card_differs, :already_approved],
+    do: {409, %{error: Home.message(reason)}}
 
   defp outcome({:error, :blank}),
     do: {422, %{error: "Write the combined value first, or Cancel."}}

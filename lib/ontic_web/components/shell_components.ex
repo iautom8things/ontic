@@ -1653,10 +1653,10 @@ defmodule OnticWeb.ShellComponents do
       // server marks data-key-approve (a thumbs up that Undo reverses),
       // clicks; a call they can't undo takes focus, so Enter decides.
       const approve = [
-        "[data-key-approve]", "[phx-click=att_signoff]", "[phx-click=att_approve]",
+        "[data-key-approve]", "[phx-click=att_signoff]:not([phx-value-as_is])", "[phx-click=att_approve]",
         "[phx-click=approve]", "[phx-click=allow_once]", "[phx-click=att_proposal]",
         "[phx-click=att_thumbs]", "[phx-click=att_remote][phx-value-decision=allow_once]",
-        "[phx-click=att_remote][phx-value-decision=approve]",
+        "[phx-click=att_remote][phx-value-decision=approve]:not([phx-value-as_is])",
         "[phx-click=att_remote][phx-value-decision=thumbs_up]"
       ].join(", ")
 

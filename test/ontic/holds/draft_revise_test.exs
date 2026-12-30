@@ -569,6 +569,21 @@ defmodule Ontic.Holds.DraftReviseTest do
     refute hd(texts(session)) =~ "edited"
   end
 
+  test "each Undo goes one step further back", %{session: session, mcpd: mcpd} do
+    hold = draft!(session)
+    {:ok, _} = revise(hold, 0, %{"body" => "Second."}, mcpd)
+    {:ok, _} = revise(hold, 1, %{"body" => "Third."}, mcpd)
+
+    undo = fn revision ->
+      if version = Draft.before(Draft.versions(hold)) do
+        {:ok, hold} = revise(hold, revision, version.fields, mcpd)
+        hold.payload["body"]
+      end
+    end
+
+    assert Enum.map(2..4, undo) == ["Second.", @thursday, nil]
+  end
+
   test "a Jira draft takes new text for its own fields and keeps the rest", %{
     session: session,
     mcpd: mcpd
