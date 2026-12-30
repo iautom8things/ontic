@@ -9966,7 +9966,7 @@ defmodule OnticWeb.ThreadComponents do
         <.live_file_input :if={@file_upload} upload={@file_upload} />
       </form>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Composer">
-        import {dropDraft, dropSent, flushDrafts, keepChips, keepDraft, readDraft, thisTab, typeDraft} from "@/js/stored_drafts.js"
+        import {addToDraft, dropDraft, dropSent, flushDrafts, keepChips, keepDraft, readDraft, thisTab, typeDraft} from "@/js/stored_drafts.js"
         // As ThreadComponents.tight/1 draws a prompt.
         const tight = text => text.trim().replace(/\n(?:[ \t\r]*\n){2,}/g, "\n\n")
         // The draft lives here, never on the server: assets/js/stored_drafts.js
@@ -10185,7 +10185,9 @@ defmodule OnticWeb.ThreadComponents do
               this.finish(message_id, true)
             })
             this.handleEvent("composer:restore", ({thread, text}) => {
-              if (thread === this.thread && text) this.recover({text, reason: "Cancelled"})
+              if (!text) return
+              if (thread === this.thread) this.recover({text, reason: "Cancelled"})
+              else addToDraft({thread, text})
             })
             // The chips live on the server; this copy only brings them back
             // after a reload or a reconnect (chip-restore), so they survive
@@ -10201,8 +10203,7 @@ defmodule OnticWeb.ThreadComponents do
             this.input.addEventListener("ontic:prefill", e => this.prefill(e.detail.text, true))
             this.handleEvent("composer:prefill", ({thread, text}) => {
               if (thread === this.thread) return this.prefill(text, false)
-              const waited = readDraft("ontic:draft:" + thread)?.text
-              keepDraft("ontic:draft:" + thread, {id: newId(), text: waited ? waited + "\n\n" + text : text})
+              addToDraft({thread, text})
             })
             // Another tab sent or cleared the draft. When it began with the text that stands here,
             // that text goes here too. What was changed here is newer than what went, so it is

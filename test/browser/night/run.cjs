@@ -997,6 +997,28 @@ const checks = [
     await page.waitForURL(/\/instances\/buildbox\/chat\//)
     await page.locator("#composer").getByText("Batch 1 is done.").waitFor()
   }},
+  {name: "a message a linked machine takes too long for stays with its thread", async run({page, open, threads, composer, key, go, freeze}) {
+    const text = "Only for the restore test", said = page.locator("#entries", {hasText: text})
+    await open("Restore test of the backup", {bare: true})
+    const asked = new URL(page.url()).pathname
+    freeze(true)
+    try {
+      await composer.fill(text)
+      await key("Enter")
+      await said.waitFor()
+      await threads.filter({hasText: "Garden lead"}).first().click()
+      await page.waitForURL(url => /\/instances\/buildbox\/chat\//.test(url) && url.pathname !== asked)
+      for (let n = 0; n < 10; n++) {
+        must(!await said.count(), "The message stands in the thread they went to")
+        await wait(1000)
+      }
+      must(await composer.inputValue() === "", "The words are in the field of the thread they went to")
+      await go(asked)
+      await said.getByText("Sends when buildbox is back").waitFor()
+    } finally { freeze(false) }
+    await until(async () => !await page.getByText("Sends when buildbox is back").count(), "The message still waits", 60000)
+    must(await page.locator("[data-entry=you]", {hasText: text}).count() === 1, "The message is not in its thread once")
+  }},
   {name: "a machine filter shows only that machine", async run({page, go, threads}) {
     await go("/")
     await page.locator("#rail button", {hasText: "buildbox"}).first().click()
@@ -3184,7 +3206,7 @@ async function main() {
       const at = Date.now()
       let error, note
       try {
-        note = await check.run({page, line, there: "http://localhost:" + ports.buildbox.web, ask: laptop.ask, other: buildbox.ask, ...hand(page, check.cuttable ? "http://localhost:" + cut : base)})
+        note = await check.run({page, line, there: "http://localhost:" + ports.buildbox.web, ask: laptop.ask, other: buildbox.ask, freeze: on => buildbox.child.kill(on ? "SIGSTOP" : "SIGCONT"), ...hand(page, check.cuttable ? "http://localhost:" + cut : base)})
       } catch (e) {
         error = e.message.split("\n")[0]
         await page.screenshot({path: path.join(proof, check.name.replace(/\W+/g, "-") + ".png")}).catch(() => {})

@@ -156,6 +156,17 @@ test("a sent message drops its draft only, in both copies", () => {
   assert.equal(page.readDraft(CHIPS), null)
 })
 
+test("words for a thread on no page wait in its draft, after what is there", () => {
+  const {tab} = browser()
+  const page = tab().page()
+  page.addToDraft({thread: "harbor", text: "Pier 5"})
+  const {id, text} = page.readDraft(DRAFT)
+  assert.equal(text, "Pier 5")
+  assert.ok(id)
+  page.addToDraft({thread: "harbor", text: "Pier 6"})
+  assert.equal(page.readDraft(DRAFT).text, "Pier 5\n\nPier 6")
+})
+
 test("lost writes say so once, about 2 seconds later, until it is dismissed", () => {
   const {world, tab, pass} = browser()
   const here = tab(), page = here.page()

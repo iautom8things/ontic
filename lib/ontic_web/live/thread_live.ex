@@ -12134,10 +12134,13 @@ defmodule OnticWeb.ThreadLive do
       <.reveal id="thread-turn-reveal" on="thread-turn:reveal" />
       <.reveal id="thread-item-reveal" on="thread-item:reveal" />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Seen">
-        import {dropSent, keepChips} from "@/js/stored_drafts.js"
+        import {addToDraft, dropSent, keepChips} from "@/js/stored_drafts.js"
         export default {
           mounted() {
             this.handleEvent("draft:sent", dropSent)
+            this.handleEvent("composer:restore", back => {
+              if (back.text && !document.getElementById("composer")) addToDraft(back)
+            })
             this.handleEvent("composer:chips", keepChips)
             this.report = () => this.pushEvent("visibility", {hidden: document.hidden})
             this.report()
