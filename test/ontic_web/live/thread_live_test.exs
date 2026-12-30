@@ -784,6 +784,17 @@ defmodule OnticWeb.ThreadLiveTest do
     id
   end
 
+  # What the traced page sent its browser since the last look.
+  defp sent_diffs(pid) do
+    receive do
+      {:trace, ^pid, :send, %Phoenix.Socket.Message{event: "diff"} = message, _to} ->
+        {:socket_push, :text, wire} = Phoenix.Socket.V2.JSONSerializer.encode!(message)
+        [IO.iodata_to_binary(wire) | sent_diffs(pid)]
+    after
+      0 -> []
+    end
+  end
+
   defp page(conn, path) do
     {:ok, view, _html} = live(conn, path)
     wait(fn -> :sys.get_state(view.pid).socket.assigns[:loading_history] == nil end)
@@ -843,15 +854,13 @@ defmodule OnticWeb.ThreadLiveTest do
     event = fn n, event ->
       send(pid, {:session, session, {:event, %{seq: seq + n, at: at, event: event}}})
       _ = :sys.get_state(pid)
+      # A further piece reaches its component in a message of its own.
+      _ = :sys.get_state(pid)
     end
 
     delta = fn n, id, text -> event.(n, {:text_delta, %{message_id: id, text: text}}) end
 
-    diff = fn ->
-      assert_receive {:trace, ^pid, :send, %Phoenix.Socket.Message{event: "diff"} = message, _}
-      {:socket_push, :text, wire} = Phoenix.Socket.V2.JSONSerializer.encode!(message)
-      IO.iodata_to_binary(wire)
-    end
+    diff = fn -> pid |> sent_diffs() |> Enum.join() end
 
     prefix =
       Enum.map_join(1..12, fn n ->
@@ -885,6 +894,13 @@ defmodule OnticWeb.ThreadLiveTest do
     wire = diff.()
     refute wire =~ "Paragraph 1."
     assert byte_size(wire) < 1_400
+    assert wire =~ "Should I open a PR?"
+    refute wire =~ "Where it changed"
+
+    # The test's page forgets a stream's rows after its next answer, so it shows what the
+    # pieces brought once the end draws the row again. Browsers keep them (wave30_live_reply.js).
+    event.(4, {:message_done, %{message_id: "first"}})
+    refute diff.() =~ "Paragraph 1."
     selector = "#msg-first-b12"
 
     assert has_element?(
@@ -903,18 +919,6 @@ defmodule OnticWeb.ThreadLiveTest do
     refute has_element?(view, "#msg-first-text h2", "Evidence")
     refute has_element?(view, "#msg-first-text li", "Where it changed")
     assert has_element?(view, "#msg-first-text p", "Should I open a PR?")
-
-    prose = fn ->
-      view
-      |> render()
-      |> LazyHTML.from_fragment()
-      |> LazyHTML.query("#msg-first-text > *")
-      |> LazyHTML.to_html()
-    end
-
-    open = prose.()
-    event.(4, {:message_done, %{message_id: "first"}})
-    assert prose.() == open
 
     event.(
       5,

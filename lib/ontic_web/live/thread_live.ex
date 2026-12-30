@@ -127,6 +127,7 @@ defmodule OnticWeb.ThreadLive do
     Thread
   }
 
+  alias OnticWeb.LiveReply
   alias OnticWeb.ThreadLive.{Act, TurnEnd}
 
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
@@ -10722,6 +10723,7 @@ defmodule OnticWeb.ThreadLive do
               render_blocks: render_blocks?
             })
             |> with_ticket_ids(socket.assigns.links)
+            |> LiveReply.stamp()
 
           socket =
             if open?,
@@ -10940,8 +10942,6 @@ defmodule OnticWeb.ThreadLive do
   # (req.thread_cost). Bounds DOM entries at @stream_limit so 500-turn
   # threads stay flat in browser and LiveView memory, until they read back.
   defp insert(socket, entry, opts \\ []) do
-    :telemetry.execute([:ontic, :thread, :insert], %{count: 1}, %{type: entry.type})
-
     opts =
       case socket.private.stream_limit do
         :infinity -> opts
@@ -10953,6 +10953,18 @@ defmodule OnticWeb.ThreadLive do
         do: put_private(socket, :owners, MapSet.put(socket.private.owners, entry.id)),
         else: socket
 
+    socket = if shown?(socket, entry.id), do: socket, else: LiveReply.forget(socket)
+
+    LiveReply.draw(
+      socket,
+      entry,
+      fn -> Entities.focused(socket.assigns.links, socket.assigns.domain_focus) end,
+      &put_row(&1, entry, opts)
+    )
+  end
+
+  defp put_row(socket, entry, opts) do
+    :telemetry.execute([:ontic, :thread, :insert], %{count: 1}, %{type: entry.type})
     socket |> show(entry.id, opts) |> stream_insert(:entries, entry, opts)
   end
 
@@ -11774,9 +11786,10 @@ defmodule OnticWeb.ThreadLive do
   # The run with what goes on in it now. The latest turn's also shows what
   # earlier turns left running.
   defp activity_run(id, runs, progress, state) do
-    run = evidence_run(id, runs, progress)
-    latest = latest_evidence(runs, progress)
-    Entries.with_live(run, state, latest != nil and latest.id == run.id)
+    if run = evidence_run(id, runs, progress) do
+      latest = latest_evidence(runs, progress)
+      Entries.with_live(run, state, latest != nil and latest.id == run.id)
+    end
   end
 
   defp latest_turn_files(runs, progress) do
@@ -11953,6 +11966,23 @@ defmodule OnticWeb.ThreadLive do
       )
       |> derive([:attention, :slug, :delegated_workers], &%{asked_elsewhere: asked_elsewhere(&1)})
       |> derive([:attention, :live_action], &%{home_attention: home_attention(&1)})
+      # The state changes with each piece of a reply, and what the page says of it seldom does.
+      |> derive(
+        [:state, :progress],
+        &%{turn_plan: ThreadGuard.latest_plan(&1.state, &1.progress)}
+      )
+      |> derive(
+        [:state],
+        &%{turn_now: Entries.live(&1.state), working_agents: Entries.live_work(&1.state)}
+      )
+      |> derive(
+        [:evidence, :runs, :progress, :state],
+        &%{shown_run: activity_run(&1.evidence, &1.runs, &1.progress, &1.state)}
+      )
+      |> derive(
+        [:subagent_drawer, :state, :runs, :thread],
+        &%{shown_subagent: subagent_view(&1.subagent_drawer, &1.state, &1.runs, &1.thread)}
+      )
 
     ~H"""
     <Layouts.app
@@ -12111,7 +12141,7 @@ defmodule OnticWeb.ThreadLive do
                     href: council_path(@path, @call_query, cid, nil)
                   }
             }
-            plan={ThreadGuard.latest_plan(@state, @progress)}
+            plan={@turn_plan}
             latest_evidence_path={
               if run = latest_evidence(@runs, @progress),
                 do: evidence_path(@path, @call_query, run.id)
@@ -12529,14 +12559,13 @@ defmodule OnticWeb.ThreadLive do
                 <.harness_name :if={@thread.runs} harness={@thread.runs.harness} />
               </p>
               <%= if @working && !@starting && @status in [:running, :waiting] do %>
-                <% live = Entries.live(@state) %>
                 <% expanded = @progress != nil and @progress.run.id == @evidence %>
                 <ThreadTrustComponents.plan_bar
                   id="thread-plan-bar"
-                  steps={ThreadGuard.latest_plan(@state, @progress)}
+                  steps={@turn_plan}
                 />
                 <.work_row
-                  live={live}
+                  live={@turn_now}
                   progress={@progress}
                   evidence={
                     @progress &&
@@ -12544,12 +12573,12 @@ defmodule OnticWeb.ThreadLive do
                   }
                   reopen={expanded && evidence_path(@path, @call_query, @progress.run.id)}
                   expanded={expanded}
-                  waiting={@presence == :waiting and (@status == :waiting or live.waiting?)}
+                  waiting={@presence == :waiting and (@status == :waiting or @turn_now.waiting?)}
                   since={@turn_at}
                 />
               <% end %>
               <.subagent_strip
-                subagents={Entries.live_work(@state)}
+                subagents={@working_agents}
                 href={&subagent_path(@path, @call_query, &1)}
                 selected={@subagent_drawer && @subagent_drawer.work_id}
               />
@@ -12691,8 +12720,8 @@ defmodule OnticWeb.ThreadLive do
             }
           >
             <.evidence_drawer
-              :if={evidence_run(@evidence, @runs, @progress)}
-              run={activity_run(@evidence, @runs, @progress, @state)}
+              :if={@shown_run}
+              run={@shown_run}
               links={@links}
               tickets={@tickets}
               domain_focus={@domain_focus}
@@ -12702,7 +12731,7 @@ defmodule OnticWeb.ThreadLive do
               facts={@facts}
               detail={@detail}
               href={&call_link(@path, Map.put(@call_query, "evidence", @evidence), @helper_links, &1)}
-              subagent={subagent_view(@subagent_drawer, @state, @runs, @thread)}
+              subagent={@shown_subagent}
               subagent_href={&subagent_path(@path, Map.put(@call_query, "evidence", @evidence), &1)}
               back={call_path(@path, Map.put(@call_query, "evidence", @evidence), nil)}
               close={call_path(@path, @call_query, nil)}
@@ -12777,7 +12806,7 @@ defmodule OnticWeb.ThreadLive do
           />
           <.subagent_drawer
             :if={@subagent_drawer && !@detail && !evidence_run(@evidence, @runs, @progress)}
-            drawer={subagent_view(@subagent_drawer, @state, @runs, @thread)}
+            drawer={@shown_subagent}
             close={subagent_path(@path, @call_query, nil)}
             href={&subagent_path(@path, @call_query, &1)}
           />
