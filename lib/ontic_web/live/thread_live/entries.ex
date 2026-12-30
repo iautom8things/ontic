@@ -94,7 +94,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   alias Ontic.{Activity, Attachments, Messages}
   alias Ontic.Agents.Presence
   alias Ontic.Harness.{Subagent, Workflow}
-  alias Ontic.Runtime.Inbox
+  alias Ontic.Runtime.{Inbox, Notices}
   alias Ontic.Threads.Said
   alias OnticWeb.Components.Marks
   alias OnticWeb.Markdown
@@ -1096,7 +1096,7 @@ defmodule OnticWeb.ThreadLive.Entries do
           acc =
             if Map.has_key?(m, :wake),
               do: acc,
-              else: [Map.put(stored_prompt(m), :turn, st.turn + 1) | acc]
+              else: Enum.reduce(stored_prompts(m), acc, &[Map.put(&1, :turn, st.turn + 1) | &2])
 
           next = turn(st.turn + 1, running? and i == last_prompt, st.shown)
           {acc, Map.merge(next, Map.take(m, [:session_id, :turn_seq]))}
@@ -1154,6 +1154,13 @@ defmodule OnticWeb.ThreadLive.Entries do
     Enum.find(deliveries, &(&1.message_id == id)) || Enum.find(deliveries, &within_turn?(&1, at))
   end
 
+  @doc "The deliveries of the notices that ran as one turn, in their order."
+  def notice_deliveries(deliveries, %{started_at: start}, n) do
+    deliveries
+    |> Enum.filter(&(&1.started_at == start and &1.via in Notices.vias()))
+    |> Enum.take(n)
+  end
+
   defp within_turn?(
          %{started_at: start, next_at: next},
          %DateTime{microsecond: {_, precision}} = at
@@ -1174,8 +1181,48 @@ defmodule OnticWeb.ThreadLive.Entries do
   has matched it to its inbox delivery, so Find lands on the same entry
   the thread drew (ontic.web.threads.req.thread_find).
   """
-  @spec prompt_entry_id(map()) :: String.t()
-  def prompt_entry_id(m), do: stored_prompt(m).id
+  @spec prompt_entry_id(map(), String.t()) :: String.t()
+  def prompt_entry_id(m, query) do
+    case stored_prompts(m) do
+      [entry] ->
+        entry.id
+
+      [_line | notices] ->
+        Enum.find(notices, hd(notices), &Ontic.Search.Words.match(&1.text, query)).id
+    end
+  end
+
+  # A prompt draws as one entry. Notices that ran as one turn draw as a line and
+  # one entry each, under the ids they had when the agent read them.
+  defp stored_prompts(m) do
+    case Notices.read(prompt_text(m.text, m[:via])) do
+      nil ->
+        [stored_prompt(m)]
+
+      texts ->
+        deliveries = m[:notices] || []
+        id = m[:inbox_message_id] || m.message_id
+
+        notices =
+          for {text, i} <- Enum.with_index(texts) do
+            delivery = Enum.at(deliveries, i)
+            id = if delivery, do: delivery.message_id, else: "#{id}-#{i}"
+            sent_prompt(id, text, at(m), Inbox.remote_sender(delivery))
+          end
+
+        [notices_line(id, length(texts), at(m)) | notices]
+    end
+  end
+
+  @doc "The line above the notices that ran as one turn (ontic.web.threads.req.notices_together)."
+  def notices_line(id, n, at),
+    do: %{
+      id: "sys-notices-" <> id,
+      type: :system,
+      tone: "quiet",
+      text: Notices.line(n),
+      at: at
+    }
 
   # Harness history stores every prompt as user-role. The stamp or inbox
   # delivery distinguishes a peer or system turn from the owner's bubble.

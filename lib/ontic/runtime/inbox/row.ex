@@ -68,6 +68,7 @@ defmodule Ontic.Runtime.Inbox.Row do
       sender_instance: row.sender_instance,
       sender_name: row.sender_name,
       watch_domain: watch_domain(row),
+      pr_events: row.attachments["pr_events"],
       via: row.via
     }
   end

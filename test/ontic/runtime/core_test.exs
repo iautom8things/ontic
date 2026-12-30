@@ -75,6 +75,66 @@ defmodule Ontic.Runtime.Session.CoreTest do
     assert {^s, []} = Core.handle(s, {:message, List.last(queued), @t0})
   end
 
+  describe "notices that wait together" do
+    @describetag spec: "ontic.runtime.session.req.notices_together"
+
+    defp notice(id, more \\ %{}) do
+      msg(id, "[Ontic: A worker]\n\nWorker notice: #{id}.", :peer)
+      |> Map.merge(%{via: "workers.notify", sender_session_id: "from-" <> id})
+      |> Map.merge(more)
+    end
+
+    defp asked(effects), do: for({:authorize_notices, msgs, _} <- effects, do: msgs)
+
+    test "they ask for one turn, and the ones it may not read fall out" do
+      notices = for id <- ["a", "b", "c"], do: notice(id)
+      {s, _} = run(running(), for(m <- notices ++ [msg("m-2")], do: {:message, m, at(1)}))
+      {s, effects} = Core.handle(s, {:event, {:turn_done, %{stop: :end_turn}}, at(2)})
+      assert asked(effects) == [notices]
+      assert prompts(effects) == []
+
+      [a, b, c] = notices
+      {s, effects} = Core.handle(s, {:notices_access, [a, c], [b], at(2)})
+      assert [{:harness, {:prompt, prompt}}] = for({:harness, _} = e <- effects, do: e)
+      assert prompt.message_id == "a"
+      assert prompt.text =~ "2 notices in one turn"
+      assert prompt.text =~ "notice: a." and prompt.text =~ "notice: c."
+      refute prompt.text =~ "notice: b."
+      assert Enum.map(s.turn.senders, & &1.session_id) == ["from-a", "from-c"]
+
+      # None of them runs again, and the owner's message is next.
+      assert {^s, []} = Core.handle(s, {:message, c, at(3)})
+      {_s, effects} = Core.handle(s, {:event, {:turn_done, %{stop: :end_turn}}, at(3)})
+      assert prompts(effects) == ["m-2"]
+    end
+
+    test "one that is left goes as it is, and none starts no turn" do
+      notices = [a, b] = [notice("a"), notice("b")]
+      {s, effects} = Core.handle(Core.new(id: "s1", queue: notices), {:started, at(1)})
+      assert {asked(effects), s.turn} == {[notices], nil}
+
+      {_s, effects} = Core.handle(s, {:notices_access, [b], [a], at(1)})
+
+      assert [{:harness, {:prompt, %{message_id: "b", text: text}}}] =
+               for({:harness, _} = e <- effects, do: e)
+
+      assert text == b.text
+
+      {s, effects} = Core.handle(s, {:notices_access, [], notices, at(1)})
+      assert {prompts(effects), s.turn, s.queue} == {[], nil, []}
+    end
+
+    test "a single one asks alone, and one behind an owner's message waits its turn" do
+      a = notice("a")
+      {_s, effects} = Core.handle(started(), {:message, a, at(1)})
+      assert [{:authorize_inbox, ^a, _}] = for({:authorize_inbox, _, _} = e <- effects, do: e)
+
+      {s, _} = run(running(), for(m <- [msg("m-2"), a, notice("b")], do: {:message, m, at(1)}))
+      {_s, effects} = Core.handle(s, {:event, {:turn_done, %{stop: :end_turn}}, at(2)})
+      assert {prompts(effects), asked(effects)} == {["m-2"], []}
+    end
+  end
+
   describe "live permission" do
     @tag spec: "ontic.runtime.floor.live_permission"
     @tag spec: "ontic.runtime.floor.hello_or_ask_him"

@@ -748,6 +748,10 @@ defmodule OnticWeb.Peer.OperatorController do
             emit_entries(conn, %{s | queued: queued}, [read])
         end
 
+      {:session, ^id, {:notices_together, mid, n}} when is_binary(id) ->
+        line = Entries.notices_line(mid, n, DateTime.utc_now())
+        emit_entries(conn, s, RemoteThread.entry_json(line))
+
       {:session, ^id, {:inbox_delivered, row}} when is_binary(id) ->
         sender = Inbox.remote_sender(row) || Inbox.command_sender(row.message_id)
 

@@ -40,6 +40,49 @@ defmodule Ontic.Runtime.InboxTest do
     assert Repo.reload!(sent).attachments == %{}
   end
 
+  @tag spec: "ontic.runtime.session.req.notices_together"
+  test "a pull request's notice keeps what it is about, so a newer one can replace it", %{
+    seeded: s
+  } do
+    session = Ontic.ToolsHelpers.session!(s.pm)
+
+    from = %{
+      session_id: session.id,
+      via: "pr.watch",
+      watch_domain: :work,
+      pr_watch_wakes: ["checks_failed"]
+    }
+
+    msg = %{message_id: "pr-1", by: :peer, from: from, text: "PR watch: northwind/app#1. Failed."}
+    {:ok, row} = Inbox.put(session.id, msg)
+    assert %{pr_events: ["checks_failed"], watch_domain: :work} = Inbox.Row.message(row)
+  end
+
+  @tag spec: "ontic.runtime.session.req.notices_together"
+  test "a turn that does not start gives every notice back, unmarked", %{seeded: s} do
+    session = Ontic.ToolsHelpers.session!(s.pm)
+
+    rows =
+      for n <- 1..3 do
+        from = %{session_id: Ecto.UUID.generate(), via: "workers.notify"}
+        msg = %{message_id: "n-#{n}", by: :peer, from: from, text: "Worker notice: #{n}."}
+        {:ok, row} = Inbox.put(session.id, msg)
+        row
+      end
+
+    msgs = Enum.map(rows, &Inbox.Row.message/1)
+    assert {:error, :no} = Inbox.claim_notices!(session, msgs, fn _ -> {:rollback, :no} end)
+
+    assert Enum.map(Inbox.waiting(session.id), &{&1.id, &1.text}) ==
+             Enum.map(rows, &{&1.id, &1.text})
+
+    assert ["n-1", "n-2", "n-3"] =
+             Inbox.claim_notices!(session, msgs, fn read -> Enum.map(read, & &1.message_id) end)
+
+    assert Inbox.waiting(session.id) == []
+    refute Inbox.claim_notices!(session, msgs, fn _ -> flunk("nothing is left to read") end)
+  end
+
   @tag spec: "ontic.runtime.session.req.inbox_survives_restart"
   @tag spec: "ontic.tools.house_lines"
   test "only inbox headers survive as header lines, and the real adapters carry them",
