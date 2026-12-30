@@ -54,7 +54,7 @@ defmodule OnticWeb.Peer.AgentRecallTest do
     |> json_response(status)
   end
 
-  @none %{"answered" => true, "match" => false, "sentences" => []}
+  @none %{"answered" => true, "match" => false, "sentences" => [], "ids" => []}
   @question "Where do tarballs go?"
 
   @tag spec: ["ontic.platform.peer_recall", "ontic.ontology.req.linked_recall"]
@@ -109,17 +109,23 @@ defmodule OnticWeb.Peer.AgentRecallTest do
   test "at most three sentences come, only when they fit, and say what is not confirmed", s do
     for n <- 1..5, do: keep!(s.birch, "Lamp #{n} is checked in spring.", {:system, :test})
 
-    assert %{"match" => true, "sentences" => lamps} = ask(%{question: "Which lamp?", repo: s.key})
+    assert %{"match" => true, "sentences" => lamps, "ids" => ids} =
+             ask(%{question: "Which lamp?", repo: s.key})
+
     assert length(lamps) == 3
+
+    for {lamp, id} <- Enum.zip_with(lamps, ids, &{&1, &2}),
+        do: assert(lamp =~ Ontic.Repo.get!(Ontic.Ontology.Fact, id).ref)
+
     assert Enum.all?(lamps, &(&1 =~ "Not confirmed."))
 
     assert ask(%{question: "Who repairs roofs, gutters and tarballs?", repo: s.key}) ==
-             %{"answered" => true, "match" => true, "sentences" => []}
+             %{"answered" => true, "match" => true, "sentences" => [], "ids" => []}
   end
 
   @tag spec: "ontic.ontology.req.linked_recall"
   test "a search over its time, or one that fails, ends with no answer", s do
-    late = %{"answered" => false, "match" => false, "sentences" => []}
+    late = %{"answered" => false, "match" => false, "sentences" => [], "ids" => []}
     params = %{"question" => @question, "repo" => s.key}
 
     log =

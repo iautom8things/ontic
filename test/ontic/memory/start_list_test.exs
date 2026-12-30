@@ -5,12 +5,13 @@ defmodule Ontic.Memory.StartListTest do
 
   @moduletag :ontology
 
+  import Ontic.DataCase, only: [isolated: 1]
   import Ontic.ToolsHelpers
   require Ontic.Repo.Dialect
 
-  alias Ontic.{Context, Memory, Ontology, Repo}
+  alias Ontic.{Context, Memory, Ontology, Projects, Repo, TestEnv}
   alias Ontic.Memory.{Compare, StartList}
-  alias Ontic.Ontology.Fact
+  alias Ontic.Ontology.{Fact, Sync}
 
   setup :clean_secrets
 
@@ -91,6 +92,36 @@ defmodule Ontic.Memory.StartListTest do
     {text, _} = list(s.triage)
     assert Context.tokens(text) <= StartList.tokens() + 60
     assert text =~ short.ref
+    assert text =~ ~r/\d+ more did not fit/
+  end
+
+  @tag spec: "ontic.runtime.session.req.start_list"
+  test "facts from a linked machine stand in the same order and within the same length", s do
+    TestEnv.put(Ontic.Secrets, impl: Ontic.Secrets.Clean)
+    long = String.duplicate("The intake rota has many careful and long exceptions, ", 8)
+
+    {owners, rows} =
+      Task.async(fn ->
+        isolated(fn ->
+          {:ok, there} = Projects.create(:owner, %{name: "Kite shop", domain: :work})
+          there = %{triage: there}
+          owners = keep!(:owner, there, "rule", "Kites are tested in the yard.") |> age!(300)
+          agent = {:system, :test}
+          for i <- 1..40, do: keep!(agent, there, "note", "#{long} number #{i}.") |> age!(2)
+          ids = Sync.ids(there.triage, Enum.to_list(0..255))
+          {owners, Sync.export(there.triage, Map.keys(ids)).rows}
+        end)
+      end)
+      |> Task.await(to_timeout(second: 30))
+
+    newest = keep!(s.ctx.actor, s, "note", "Shelf nine is empty.")
+    assert {:ok, %{new: 41, refused: none}} = Sync.import(s.triage, "north", rows)
+    assert none == %{}
+
+    {text, _} = list(s.triage)
+    assert place(text, owners) < place(text, newest)
+    assert text =~ "## What "
+    assert Context.tokens(text) <= StartList.tokens() + 60
     assert text =~ ~r/\d+ more did not fit/
   end
 

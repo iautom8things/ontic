@@ -24,6 +24,7 @@ defmodule Ontic.Memory do
   @hits 60
 
   @type line :: %{
+          id: String.t(),
           ref: String.t(),
           kind: String.t(),
           sentence: String.t(),
@@ -382,6 +383,7 @@ defmodule Ontic.Memory do
       from = Map.get(sources, fact.id, [])
 
       %{
+        id: fact.id,
         ref: fact.ref,
         kind: type(fact),
         sentence: sentence(fact, from, labels) <> superseded(replaced[fact.subject_id]),

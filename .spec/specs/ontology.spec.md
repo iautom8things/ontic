@@ -558,8 +558,8 @@ decisions:
     repository. Only an open project of the asked domain counts, and only when the
     link has that domain. Without a match it says so and searches nothing. It
     answers at most three sentences, only when they fit, each with its ref out of
-    brackets and with the words Not confirmed when nobody confirmed it. It writes
-    nothing, ends after one second and then says that it did not answer.
+    brackets and with the words Not confirmed when nobody confirmed it, and names
+    the id of the fact behind each. It writes nothing, ends after one second and then says that it did not answer.
 - id: ontic.ontology.req.fact_sync
   priority: must
   statement: >-
@@ -591,7 +591,9 @@ decisions:
     the repository key, or the slug of a project without a repository. The search
     here is never cut short, and nobody waits for a machine longer than a second from
     the start. Each machine that has something gets a block of its own, at most three
-    sentences. One sentence names each machine that is offline, late, refused or too
+    sentences. A sentence whose fact this machine holds in the project is left out,
+    also when it ended here or was merged into another, and a machine that has nothing
+    else gets no block. An answer that names no facts, from an older Ontic, is told whole. One sentence names each machine that is offline, late, refused or too
     old. Without a linked machine the answer is the one of this machine alone.
 - id: ontic.ontology.req.compare
   priority: must

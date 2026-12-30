@@ -12,6 +12,8 @@ affects:
 
 # recall asks the linked machines too, and copies nothing
 
+ontic.decision.fact_sync replaces one point of this: facts of a project do travel between linked machines. What stands here about asking still holds.
+
 ## Context
 
 Each machine remembers what was decided and learned on it. The same project can live on two machines, and an agent that starts on one of them knows nothing of what the other holds. It then asks the owner again, or decides something that was decided before, and differently.
