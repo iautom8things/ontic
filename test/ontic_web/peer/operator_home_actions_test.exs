@@ -264,6 +264,17 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
   end
 
   @tag spec: "ontic.attention.remote_home_actions"
+  test "Got it from another machine leaves an ask to move a thread open for the thread's card" do
+    item = item!(:thread_move, "Move this thread", %{"thread_id" => Ecto.UUID.generate()})
+    id = "item-" <> item.id
+
+    assert %{"error" => "Open the thread" <> _} =
+             json_response(send_decision("note", id, body(id, "settle")), 409)
+
+    assert %Item{status: :open} = Pending.get(item.id)
+  end
+
+  @tag spec: "ontic.attention.remote_home_actions"
   test "Skip settles a run to grade and each handover step" do
     project = project!()
     attrs = %{project_id: project.id}

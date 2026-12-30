@@ -7117,12 +7117,7 @@ defmodule OnticWeb.ThreadLive do
       {:noreply, assign(socket, mode: mode)}
     else
       _not_live ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "The Operator is not running. Send it a message first, then change this."
-         )}
+        {:noreply, put_flash(socket, :error, Thread.operator_not_running())}
     end
   end
 

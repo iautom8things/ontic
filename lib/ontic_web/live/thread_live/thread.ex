@@ -340,6 +340,11 @@ defmodule OnticWeb.ThreadLive.Thread do
   def title(%__MODULE__{helper_title: title}) when is_binary(title), do: title
   def title(%__MODULE__{name: name}), do: name
 
+  @doc "Why a permission pick on the Operator does nothing while no session of it is live."
+  @spec operator_not_running() :: String.t()
+  def operator_not_running,
+    do: "The Operator is not running. Send it a message first, then change this."
+
   @doc "A project thread's id, from its key; nil for every other thread."
   @spec thread_id(t()) :: String.t() | nil
   def thread_id(%__MODULE__{key: {:thread, id}}), do: id
