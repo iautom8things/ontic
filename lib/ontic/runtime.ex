@@ -70,7 +70,8 @@ defmodule Ontic.Runtime do
   in place when the harness module's `resumable?/1` says it can, and
   otherwise ends as idle so a fresh session starts; after an idle end, a crash, hang, restart, quota or expired
   login the new row resumes the old harness session by id when the harness
-  module's `resumable?/1` says it can. After End session, a close, a
+  module's `resumable?/1` says it can. A conversation that began before its agent
+  was renamed never resumes (`Ontic.Operator.before_rename?/1`). After End session, a close, a
   harness switch or an error, and when the harness cannot resume, the
   session starts fresh, and its first prompt carries the context block,
   with the handoff after a crash, hang, restart, quota or expired login.
@@ -181,8 +182,22 @@ defmodule Ontic.Runtime do
           {:error, :live}
 
         true ->
-          launch(agent, kind, Keyword.put(opts, :key, key))
+          launch(agent, kind, agent |> leave_renamed(opts) |> Keyword.put(:key, key))
       end
+    end
+  end
+
+  # An idle row starts again on the version it ran, and that one holds the earlier name. So
+  # its session ends here and the new one runs the agent's current version.
+  defp leave_renamed(agent, opts) do
+    row = opts[:resume]
+
+    if opts[:require_same_row] != true and match?(%Session{kind: :chat, status: :idle}, row) and
+         renamed?(agent, row) do
+      Records.end_row!(row, :idle, DateTime.utc_now())
+      opts |> Keyword.delete(:resume) |> Keyword.put(:thread_id, row.thread_id)
+    else
+      opts
     end
   end
 
@@ -1956,6 +1971,7 @@ defmodule Ontic.Runtime do
     carried? = moved? and Place.whole?(previous)
 
     same_scope? = moved? or domain != :work or same_work_scope?(previous, opts[:project])
+    renamed? = kind == :chat and opts[:require_same_row] != true and renamed?(agent, previous)
 
     # Claude's --resume is scoped to its cwd's store, so a thread that moved
     # into a worktree starts fresh there, with the handoff. A thread handed
@@ -1964,7 +1980,7 @@ defmodule Ontic.Runtime do
     # since a resumed Codex thread keeps the tier it ran on. Claude takes the
     # tier with each launch, so an ended conversation goes on at the new one.
     same? =
-      opts[:fresh] != true and same_scope? and previous != nil and
+      opts[:fresh] != true and not renamed? and same_scope? and previous != nil and
         previous.harness == version.harness and
         Ontic.Runtime.Profiles.same_login?(
           version.harness,
@@ -2005,9 +2021,9 @@ defmodule Ontic.Runtime do
         {:error, :not_resumable}
 
       # A row still live in the record whose harness session can no longer
-      # resume (its store is gone) ends as idle, and the session starts fresh
-      # with the context block.
-      previous && previous.status != :ended && same? ->
+      # resume (its store is gone), or began under the agent's earlier name, ends
+      # as idle, and the session starts fresh with the context block.
+      previous && previous.status != :ended && (same? or renamed?) ->
         Records.end_row!(previous, :idle, now)
         route(agent, kind, version, now, Keyword.delete(opts, :resume))
 
@@ -2028,6 +2044,23 @@ defmodule Ontic.Runtime do
         %{row: nil, resume_id: nil, previous: carried, domain: domain}
     end
   end
+
+  # A renamed agent's new conversation names the old one also when nothing of it could be
+  # read, since the chat shows its older messages through that link.
+  defp handoff_from(%{handoff: nil, resume_id: nil, previous: %Session{} = previous}),
+    do: if(Ontic.Operator.before_rename?(previous), do: previous.id)
+
+  defp handoff_from(%{handoff: nil}), do: nil
+  defp handoff_from(plan), do: plan.previous.id
+
+  # A conversation from before Diagnose became the Operator still speaks as Diagnose, so
+  # no message resumes it. A turn that a restart cut goes on in it.
+  defp renamed?(agent, %Session{status: status} = previous) when status in [:idle, :ended] do
+    Ontic.Operator.operator?(agent) and Records.open_turn(previous.id) == nil and
+      Ontic.Operator.before_rename?(previous)
+  end
+
+  defp renamed?(_agent, _previous), do: false
 
   @doc "Whether helper `row` waits in line for its first turn (`Ontic.Runtime.Places`)."
   @spec not_begun?(Session.t()) :: boolean()
@@ -2336,7 +2369,7 @@ defmodule Ontic.Runtime do
                      if(kind in [:helper, :worker],
                        do: Ontic.Helpers.root(opts[:parent_session_id])
                      ),
-                   handoff_from_id: if(plan.handoff, do: plan.previous.id),
+                   handoff_from_id: handoff_from(plan),
                    source: if(external_source?, do: "external", else: "ontic"),
                    context_primed_at:
                      if(external_source?, do: plan.previous.context_primed_at, else: nil),

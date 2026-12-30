@@ -8,20 +8,41 @@ defmodule Ontic.Operator do
   Its slug is `operator`. The old address `diagnose` still finds it. Where the
   owner had made an agent of their own under `operator`, that agent keeps the
   slug and the Operator stays at `diagnose`. So who the Operator is comes from
-  its versions: only the seeds write a text that starts with `opening/0`.
+  its versions: only the seeds write a text that starts with `opening/0` or with
+  what stood there before.
+
+  A conversation that began while the agent was still Diagnose keeps that name and
+  role, whatever its instructions say now. So it is not resumed (`before_rename?/1`):
+  the next message starts a new one with the handoff.
   """
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.Repo
+  alias Ontic.Sessions.Session
 
   @slug "operator"
   @old_slug "diagnose"
-  @opening "You operate Ontic on this machine."
+  @name "Ontic Operator"
+  @opening "You are Ontic Operator on this machine."
+  # What the first releases with an Operator said there.
+  @earlier_opening "You operate Ontic on this machine."
+
+  @doc "The name the seeds give it."
+  @spec name() :: String.t()
+  def name, do: @name
 
   @doc "The words that every seeded Operator text starts with."
   @spec opening() :: String.t()
   def opening, do: @opening
+
+  @doc false
+  # For the seeds, which recognise the texts they wrote.
+  def earlier_opening, do: @earlier_opening
+
+  @doc "Whether the seeds wrote `text` as the Operator's. The owner's own can follow it."
+  @spec seeded_text?(String.t() | nil) :: boolean()
+  def seeded_text?(text), do: String.starts_with?(text || "", [@opening, @earlier_opening])
 
   @doc "The slugs the Operator can have, today's first."
   @spec slugs() :: [String.t()]
@@ -43,8 +64,40 @@ defmodule Ontic.Operator do
   def seeded?(%Agent{id: id}) do
     from(v in Version, where: v.agent_id == ^id, select: v.instructions)
     |> Repo.all()
-    |> Enum.any?(&String.starts_with?(&1 || "", @opening))
+    |> Enum.any?(&seeded_text?/1)
   end
+
+  @doc """
+  Whether the conversation of `session` began before its agent became the Operator: one of
+  the sessions that held it ran on an earlier version.
+  """
+  @spec before_rename?(Session.t() | nil) :: boolean()
+  def before_rename?(
+        %Session{kind: :chat, agent_id: agent_id, harness_session_id: "" <> _ = id} = s
+      ) do
+    {before, seeded} =
+      from(v in Version,
+        where: v.agent_id == ^agent_id,
+        order_by: v.n,
+        select: {v.id, v.instructions}
+      )
+      |> Repo.all()
+      |> Enum.split_while(fn {_id, text} -> not seeded_text?(text) end)
+
+    before != [] and seeded != [] and
+      Repo.exists?(
+        from o in Session,
+          where: o.agent_id == ^agent_id and o.harness == ^s.harness,
+          where: o.harness_session_id == ^id,
+          where: o.agent_version_id in ^Enum.map(before, &elem(&1, 0))
+      )
+  end
+
+  def before_rename?(_session), do: false
+
+  @doc "What the agent said as Diagnose, with the name it has now."
+  @spec in_own_name(String.t()) :: String.t()
+  def in_own_name(text), do: String.replace(text, ~r/\bDiagnose\b/, @name)
 
   @doc "Whether `agent` is the Operator. Any other slug answers without a query."
   @spec operator?(Agent.t() | nil) :: boolean()

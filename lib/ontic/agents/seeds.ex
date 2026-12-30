@@ -156,7 +156,7 @@ defmodule Ontic.Agents.Seeds do
   write facts yourself; the backfill merge does that.
   """
 
-  @operator_name "Ontic Operator"
+  @operator_name Operator.name()
 
   # Every family's tools, so what it is asked to do it can do.
   @operator_tools ~w(status.* conversations.read logs.* projects.* agents.* bw.* thread.*
@@ -185,11 +185,13 @@ defmodule Ontic.Agents.Seeds do
     first, say so in a few words before the first tool call.
   """
 
-  defp operator_copy(look \\ @operator_look) do
-    name = Ontic.Identity.display_name()
-
+  defp operator_copy(
+         look \\ @operator_look,
+         opening \\ Operator.opening(),
+         name \\ Ontic.Identity.display_name()
+       ) do
     """
-    #{Operator.opening()} You see and do everything on it: threads, projects,
+    #{opening} You see and do everything on it: threads, projects,
     agents, workers, messages, tickets, schedules, watches, pull requests, logins,
     updates, settings and logs. #{name} asks, and you look, act and check the result.
 
@@ -1164,7 +1166,7 @@ defmodule Ontic.Agents.Seeds do
       do: operator_copy(),
       else:
         operator_copy() <>
-          "\nYour instructions from when you were called Diagnose:\n\n" <> text
+          "\nYour instructions from before you became the Ontic Operator:\n\n" <> text
   end
 
   # Whether a seed run wrote `text`, under whatever name the owner had then.
@@ -1312,25 +1314,37 @@ defmodule Ontic.Agents.Seeds do
     :ok
   end
 
-  # The Operator, still on seeded texts alone, takes today's once, by the same rule.
+  # The Operator, still on seeded texts alone, takes today's once, by the same rule. What it
+  # was told as Diagnose does not count: that text ended or stands below today's.
   defp charter_operator! do
-    earlier = operator_copy(@earlier_operator_look)
-
     with %Agent{} = operator <- Operator.agent(),
          true <- Operator.seeded?(operator),
-         do: recharter!(operator, &(&1 == earlier or stock_diagnose?(&1)), operator_copy())
+         do: recharter!(operator, &earlier_operator?/1, operator_copy(), &Operator.seeded_text?/1)
 
     :ok
   end
 
-  defp recharter!(agent, seeded?, charter) do
-    if seeded_texts?(agent, seeded?) do
+  # Whether an earlier release wrote `text`, under whatever name the owner had then.
+  defp earlier_operator?(text) do
+    case Regex.run(~r/settings and logs\. (.+) asks, and you look/u, text || "") do
+      [_, name] ->
+        text in for look <- [@operator_look, @earlier_operator_look],
+                    do: operator_copy(look, Operator.earlier_opening(), name)
+
+      nil ->
+        false
+    end
+  end
+
+  # The texts count from the first one that is `counts?` on.
+  defp recharter!(agent, seeded?, charter, counts? \\ fn _text -> true end) do
+    if seeded_texts?(agent, seeded?, counts?) do
       {:ok, _} =
         Repo.transaction(fn ->
           # Read again under a lock, so no save comes in between.
           agent = locked(agent.id)
 
-          if seeded_texts?(agent, seeded?),
+          if seeded_texts?(agent, seeded?, counts?),
             do: {:ok, _} = Agents.update(@actor, agent, %{instructions: charter}, agent.version)
         end)
     end
@@ -1341,8 +1355,15 @@ defmodule Ontic.Agents.Seeds do
   defp locked(id), do: Repo.one!(from a in Agent, where: a.id == ^id, lock: "FOR NO KEY UPDATE")
 
   # Every version holds a text some seed run wrote, and none came back after another.
-  defp seeded_texts?(agent, seeded?) do
-    texts = agent |> Agents.versions() |> Enum.map(& &1.instructions) |> Enum.dedup()
+  defp seeded_texts?(agent, seeded?, counts? \\ fn _text -> true end) do
+    texts =
+      agent
+      |> Agents.versions()
+      |> Enum.map(& &1.instructions)
+      |> Enum.reverse()
+      |> Enum.drop_while(&(not counts?.(&1)))
+      |> Enum.dedup()
+
     texts == Enum.uniq(texts) and Enum.all?(texts, seeded?)
   end
 

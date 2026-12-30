@@ -70,6 +70,7 @@ defmodule Ontic.Context do
     previous = Keyword.get(opts, :previous)
     thread_id = Keyword.get_lazy(opts, :thread_id, fn -> previous && previous.thread_id end)
     grants = Keyword.get_lazy(opts, :tools, fn -> grants(agent) end)
+    renamed? = Ontic.Operator.before_rename?(previous)
 
     handoff =
       previous &&
@@ -95,6 +96,7 @@ defmodule Ontic.Context do
           domain: current,
           now: at
         )
+        |> Map.update!(:checkpoint, &Handoff.own_name(&1, renamed?))
 
       brief =
         render_brief(
