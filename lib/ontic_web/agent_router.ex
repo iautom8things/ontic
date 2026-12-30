@@ -93,6 +93,10 @@ defmodule OnticWeb.AgentRouter do
     post "/operator/approvals/:kind/:id/asks", CardAsksController, :create, log: false
     post "/operator/approvals/:kind/:id/asks/stop", CardAsksController, :stop, log: false
 
+    # The owner changes a draft that waits here (ontic.attention.linked_draft_edit).
+    get "/operator/approvals/draft/:id/versions", DraftController, :versions, log: false
+    post "/operator/approvals/draft/:id/revise", DraftController, :revise, log: false
+
     # The owner's worker actions from another machine (ontic.workers.remote_operator).
     # A brief stays out of the request log.
     post "/operator/workers/start", OperatorController, :start_worker, log: false

@@ -2771,6 +2771,7 @@ defmodule OnticWeb.ObjectComponents do
     doc: "the Waiting on you row id of a peer's draft, whose decisions go to that peer"
 
   attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
+  attr :there, :any, default: nil, doc: "a peer's draft: the machine and its row there"
   attr :thread, :map, default: nil, doc: "the thread it came from, by name and path"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's draft"
@@ -2827,7 +2828,15 @@ defmodule OnticWeb.ObjectComponents do
         <p :if={@hold.target} id={@id <> "-to"} class="text-meta text-graphite wrap-anywhere">
           Goes to <span class="font-medium text-ink">{@hold.target}</span>
         </p>
-        <.live_component :if={@text?} module={DraftText} id={@id <> "-text"} card={@id} hold={@hold} />
+        <.live_component
+          :if={@text?}
+          module={DraftText}
+          id={@id <> "-text"}
+          card={@id}
+          hold={@hold}
+          there={@there}
+          edits={@edits}
+        />
         <p
           :if={!@text?}
           id={@id <> "-body"}
@@ -2960,6 +2969,8 @@ defmodule OnticWeb.ObjectComponents do
   defp assign_send(%{hold: hold, remote: remote} = assigns) do
     pending? = assigns.view.pending?
     sends? = remote == nil and pending? and hold.revision > 0
+    # While its machine is away nothing there can change.
+    edits = if remote, do: assigns.view[:edits?] == true and not assigns.disabled
 
     tap =
       click(remote, "approve", %{
@@ -2970,7 +2981,8 @@ defmodule OnticWeb.ObjectComponents do
       })
 
     assign(assigns,
-      text?: remote == nil and pending? and DraftText.shows?(hold),
+      text?: pending? and DraftText.shows?(hold, edits),
+      edits: edits,
       sends?: sends?,
       approve_to: if(sends?, do: "#" <> assigns.id <> "-send", else: assigns.events_to),
       tap: Map.put(tap, "phx-value-revision", hold.revision),
@@ -5246,6 +5258,7 @@ defmodule OnticWeb.ObjectComponents do
       disabled={@off?}
       no_approve={@no_approve?}
       remote={@row.id}
+      there={{@row.data.instance, @row.data.remote_id}}
       instance={@instance}
       thread={@row.data[:thread]}
       project={@project}

@@ -68,6 +68,7 @@ surface:
   - lib/ontic/fleet/remote.ex
   - lib/ontic_web/peer/operator_controller.ex
   - lib/ontic_web/peer/card_asks_controller.ex
+  - lib/ontic_web/peer/draft_controller.ex
   - lib/ontic/cards/ask.ex
   - lib/ontic/cards/asks.ex
   - lib/ontic/cards/place.ex
@@ -203,6 +204,9 @@ decisions:
 - id: ontic.attention.draft_edit
   priority: must
   statement: "A draft's card says where it goes and lets the owner change its text (ontic.outbox.draft_revised) in the thread, on Home and in the dialog of ontic.web.shell.req.quick_act. Under the text stand Version N of M with who made it, Show changes, Undo and Edit by hand. Show changes marks what was added and taken out against the agent's own text, in the look's colors for a diff. Undo goes one step back each time and is a version of its own. Edit by hand opens the fields with Cancel and Save, and Approve, Deny and the note are away until then. What they typed stays in the browser until it is saved or they cancel. A Save over a change they had not read saves nothing, keeps their text and shows that change first. Edit by hand and Undo show only while the draft waits on this machine and its mcpd can withdraw a card, or on a local mount. Approve names the version on the screen, here and from a linked machine, and one that names none approves only a draft nobody changed. On a changed draft Approve runs off the page's process and reads Sending until mcpd shows the new card. While there are words in the note field, Approve is off in its place and the card says Your words are not in the draft, with Deny with these words and Send unchanged and pass this on. A tap that carries a note and does not say that it sends the draft unchanged sends nothing, whatever page it comes from. A changed draft reads Sent with your edits once it went."
+- id: ontic.attention.linked_draft_edit
+  priority: must
+  statement: "The card of a draft that waits on a linked machine has the same versions, marks, Undo and Edit by hand as ontic.attention.draft_edit. The change runs on the machine that holds the draft, over the link: `POST /peer/v1/operator/approvals/draft/:id/revise` with the revision the page drew and the new text, within 20 seconds, and `GET .../versions` for the old texts, which the snapshot leaves out. A repeat of one request finds another revision and changes nothing. That machine says in the draft's row whether its text can change, so a machine on an older Ontic and one whose mcpd cannot withdraw a card show the draft without the buttons. A link for one domain changes only drafts of that domain, and a project that was opened to it is not enough. The text stays out of the request log. While that machine is away the buttons are gone, and a Save that does not arrive keeps the text in the field."
 - id: ontic.attention.question_shows
   priority: must
   statement: "A question to the owner carries what it is about. decisions.ask takes about, up to six of: the path of a picture or an HTML file, the part_ref of a widget or chart the thread showed, the id of an image it showed, or a link. A question of a harness's own (AskUserQuestion, requestUserInput) carries what its words and options name in the same way, as far as it can be copied within 2 seconds, since the program's session waits meanwhile. Ontic.Holds.About copies each into the asking thread's attachments and the hold's payload names the copies, so they still show when the file changed or the thread moved on. The card shows a tile with a small picture and the name for each, and a link as a button, in the thread, on Home, in the dialog of ontic.web.shell.req.quick_act and on the phone. One tap opens it large in OnticWeb.AboutSheet, over the page they are on, with the choices and Dismiss at its foot, or Back to the question where the card has fields. What cannot be copied never stops the question: it opens, its card says that this one cannot be shown here and, when it is known, why, and the answer to decisions.ask names it and why. A linked machine gets the list with the question. Its card asks for a small picture as it comes near the screen, and for a widget, a chart or a whole picture only when the owner opens it. What came is kept there (Ontic.Fleet.Contents). While the other machine is away, a tile without its picture and the sheet say so, the sheet with Retry, and the words of the question stay. Where they hold the path of a file it shows, the card and the line above the message field read its name alone. Over a link that sees only an opened project (ontic.access.req.shared_project) the files stay behind and the card names them. The tool's description tells agents to attach what they ask about and never to point at pictures above."
@@ -908,6 +912,7 @@ decisions:
     - ontic.attention.answered_stays
     - ontic.attention.own_words
     - ontic.attention.draft_edit
+    - ontic.attention.linked_draft_edit
     - ontic.attention.question_shows
     - ontic.attention.whole_words
     - ontic.attention.held_up_first

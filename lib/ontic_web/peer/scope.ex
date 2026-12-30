@@ -13,7 +13,7 @@ defmodule OnticWeb.Peer.Scope do
 
     * `:thread`, `:worker`, `:session`, `:file`, `:approval`, `:start` and `:watch` name a
       thing, which this module looks up.
-    * `:card_asks` names a card, and takes only one of the link's own domain.
+    * `:card_asks` and `:draft_text` name a card, and take only one of the link's own domain.
     * `:narrowed` answers by `peer_domains` in its own controller, as a list does.
     * `:open` carries nothing of a domain, or only what is meant for that machine.
     * `:update` restarts the whole machine, so it is for a link that serves all this one holds
@@ -49,6 +49,7 @@ defmodule OnticWeb.Peer.Scope do
   alias OnticWeb.Peer.{
     CardAsksController,
     ChildController,
+    DraftController,
     EditController,
     FactsController,
     HandoverController
@@ -75,6 +76,8 @@ defmodule OnticWeb.Peer.Scope do
     {CardAsksController, :index} => :card_asks,
     {CardAsksController, :create} => :card_asks,
     {CardAsksController, :stop} => :card_asks,
+    {DraftController, :versions} => :draft_text,
+    {DraftController, :revise} => :draft_text,
     {OperatorController, :start_worker} => :start,
     {OperatorController, :stop_worker} => :worker,
     {OperatorController, :dismiss_worker} => :worker,
@@ -335,6 +338,9 @@ defmodule OnticWeb.Peer.Scope do
     with :opened <- check(:approval, params, domain, conn),
          do: {403, "Do that on #{Instances.name()}."}
   end
+
+  # A project opened to the link shares its waiting drafts and their decisions, and no pen.
+  defp check(:draft_text, params, domain, conn), do: check(:card_asks, params, domain, conn)
 
   defp check(:watch, %{"target_kind" => kind, "target_ref" => ref}, domain, _conn),
     do: kind |> target_domain(ref) |> only(domain)

@@ -37,7 +37,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Attention.Row
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.{Answer, Contents, FactSync, Peer, Starters, Store}
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{DraftRevision, Hold}
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.{LeadPin, Project, Repository}
@@ -795,7 +795,9 @@ defmodule Ontic.Fleet.Remote do
       approve: string(view["approve"]) || "Approve",
       if_approve: string(view["if_approve"]) || "",
       if_deny: string(view["if_deny"]) || "",
-      line: string(view["line"])
+      line: string(view["line"]),
+      # A machine on an older Ontic says nothing of it, and takes no change from here.
+      edits?: view["edits"] == true
     }
   end
 
@@ -2332,6 +2334,64 @@ defmodule Ontic.Fleet.Remote do
       error -> error
     end
   end
+
+  @doc """
+  Changes the text of the draft `remote_id` on `instance` (ontic.attention.linked_draft_edit), as
+  `Ontic.Holds.Draft.revise/5` does there, and answers with the draft as it is then.
+  `{:error, :changed}` says that its text is no longer the one of revision `base`. mcpd there may
+  take some seconds to give the draft's card back.
+  """
+  @spec revise_draft(String.t(), String.t(), non_neg_integer(), map()) ::
+          {:ok, Hold.t()} | {:error, term()}
+  def revise_draft(instance, remote_id, base, texts) do
+    with {:ok, req} <- Peer.rpc(instance) do
+      body = %{"base" => base, "texts" => texts}
+
+      req
+      |> Req.post(url: draft_url(remote_id, "revise"), json: body, receive_timeout: @note_ms)
+      |> answer()
+      |> case do
+        {:ok, answer} -> read_draft(answer)
+        {:error, {:refused, "changed"}} -> {:error, :changed}
+        error -> error
+      end
+    end
+  end
+
+  @doc "The draft `remote_id` on `instance` as it is now, with its versions, oldest first."
+  @spec draft_versions(String.t(), String.t()) ::
+          {:ok, {Hold.t(), [DraftRevision.t()]}} | {:error, term()}
+  def draft_versions(instance, remote_id) do
+    with {:ok, req} <- Peer.rpc(instance),
+         {:ok, %{"versions" => versions} = answer} when is_list(versions) <-
+           req
+           |> Req.get(url: draft_url(remote_id, "versions"), receive_timeout: @decide_ms)
+           |> answer(),
+         {:ok, hold} <- read_draft(answer) do
+      read =
+        for %{"n" => n, "by" => by, "fields" => %{} = fields} <- versions, is_integer(n) do
+          %DraftRevision{n: n, by: atom(by, [:agent, :owner, :card]) || :owner, fields: fields}
+        end
+
+      {:ok, {hold, read}}
+    else
+      {:ok, _other} -> {:error, {:refused, "It answered in a way Ontic could not read."}}
+      error -> error
+    end
+  end
+
+  defp draft_url(remote_id, what),
+    do: "/peer/v1/operator/approvals/draft/#{URI.encode(remote_id)}/#{what}"
+
+  defp read_draft(%{"hold" => %{} = hold}) do
+    case hold(hold) do
+      %Hold{} = hold -> {:ok, hold}
+      nil -> {:error, {:refused, "It answered in a way Ontic could not read."}}
+    end
+  end
+
+  defp read_draft(_other),
+    do: {:error, {:refused, "It answered in a way Ontic could not read."}}
 
   @doc "Answers a remote `:question` hold (`AskUserQuestion`) on `instance`."
   @spec answer_question(String.t(), String.t(), map(), keyword()) ::

@@ -25,7 +25,18 @@ defmodule OnticWeb.Peer.ScopeTest do
   alias OnticWeb.Peer.ScopeTest.LaterRouter
   alias OnticWeb.ThreadLive.Remote
 
-  @looked_up [:card_asks, :thread, :worker, :session, :file, :approval, :start, :watch, :update]
+  @looked_up [
+    :card_asks,
+    :draft_text,
+    :thread,
+    :worker,
+    :session,
+    :file,
+    :approval,
+    :start,
+    :watch,
+    :update
+  ]
 
   setup do
     FleetStub.use_stub!()
@@ -160,7 +171,7 @@ defmodule OnticWeb.Peer.ScopeTest do
   defp named(:session, w), do: {%{"id" => w.session.id}, %{}}
   defp named(:file, w), do: {%{"id" => "work-#{w.thread.id}-one.png"}, %{}}
 
-  defp named(:card_asks, world), do: named(:approval, world)
+  defp named(rule, world) when rule in [:card_asks, :draft_text], do: named(:approval, world)
 
   defp named(:approval, w),
     do: {%{"kind" => "tool_hold", "id" => "hold-" <> w.hold.ref}, %{"decision" => "deny"}}
