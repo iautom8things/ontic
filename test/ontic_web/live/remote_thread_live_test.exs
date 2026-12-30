@@ -706,6 +706,30 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_push_event(view, "thread-find:reveal", %{id: "entry-msg-a-0"})
   end
 
+  @tag spec: "ontic.web.threads.req.image_copy"
+  test "an image of annex copies whole through this machine, from the thread and the viewer", %{
+    conn: conn
+  } do
+    annex_thread!(fn _act -> {200, "{}"} end)
+    {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+    file = %{"id" => "abc", "name" => "Pier.jpg", "mime" => "image/jpeg"}
+    file = Map.merge(file, %{"width" => 1200, "height" => 800})
+    you = %{"id" => "you-m-9", "type" => "you", "text" => "", "at" => "2026-12-09T09:00:05Z"}
+    emit(stream, "entries", %{"entries" => [Map.put(you, "attachments", [file])]})
+
+    src = "/instances/annex/files/a/abc"
+    assert has_element?(view, "#entries button[data-image='#{src}'] img[src='#{src}?thumb=1']")
+    assert has_element?(view, "#entries [role=dialog] [data-copy-image='#{src}']")
+    assert has_element?(view, "#entries [role=dialog] a[download='Pier.jpg'][href='#{src}']")
+
+    # It has no words, so the menu holds what goes with the image.
+    image = %{"src" => src, "name" => "Pier.jpg", "open" => nil}
+    params = %{"kind" => "you", "id" => "you-m-9", "text" => "", "x" => 1, "y" => 2}
+    render_hook(view, "msg_ctx_open", Map.put(params, "image", image))
+    assert has_element?(view, "#msg-ctx-image-copy[data-copy-image='#{src}']")
+    refute has_element?(view, "#msg-ctx-quote")
+  end
+
   @tag spec: "ontic.web.threads.req.entity_links"
   test "what a message of annex links opens on annex", %{conn: conn} do
     annex_thread!(fn _act -> {404, ""} end)

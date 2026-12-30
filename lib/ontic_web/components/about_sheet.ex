@@ -251,6 +251,9 @@ defmodule OnticWeb.AboutSheet do
      }}
   end
 
+  defp image_href(item, row),
+    do: Attachments.href(%{id: item["id"], mime: "image/", instance: row && row.data.instance})
+
   @impl Phoenix.LiveComponent
   def render(%{hold: nil} = assigns) do
     ~H"""
@@ -283,6 +286,12 @@ defmodule OnticWeb.AboutSheet do
           <.button id="about-sheet-reset" type="button" size="sm" intent={:tertiary} hidden>
             Reset
           </.button>
+          <.image_actions
+            :if={@shown == :image}
+            id="about-sheet"
+            src={image_href(@item, @row)}
+            name={@item["name"]}
+          />
           <div :if={@count > 1} class="flex shrink-0 items-center gap-1">
             <.icon_button
               id="about-before"
@@ -339,17 +348,13 @@ defmodule OnticWeb.AboutSheet do
               <div
                 id={"about-pan-#{@hold.ref}-#{@n}"}
                 phx-hook="OnticWeb.ThreadComponents.ImageZoom"
+                data-image={image_href(@item, @row)}
+                data-image-name={@item["name"]}
                 class="mx-auto w-fit max-w-full touch-manipulation overflow-auto overscroll-contain"
               >
                 <img
                   id={"about-image-#{@hold.ref}-#{@n}"}
-                  src={
-                    Attachments.href(%{
-                      id: @item["id"],
-                      mime: "image/",
-                      instance: @row && @row.data.instance
-                    })
-                  }
+                  src={image_href(@item, @row)}
                   alt={@item["name"]}
                   width={@item["width"]}
                   height={@item["height"]}

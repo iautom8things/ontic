@@ -166,6 +166,26 @@ defmodule OnticWeb.PageSnapTest do
       view |> element("#page-ctx-annotate") |> render_click()
       refute has_element?(view, "#page-ctx-menu")
     end
+
+    @tag spec: "ontic.web.threads.req.image_copy"
+    test "an image that is open leads the menu, and a toast says how a copy went", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+      src = "/instances/annex/files/a/abc"
+      image = %{"src" => src, "name" => "Pier.jpg", "open" => nil}
+      hook(view, "menu", %{"x" => 1, "y" => 2, "href" => nil, "image" => image})
+
+      assert has_element?(
+               view,
+               "#page-ctx-image-copy[data-copy-image='#{src}'] + #page-ctx-image-download[href='#{src}'] + [role=separator] + #page-ctx-annotate"
+             )
+
+      refute has_element?(view, "#page-ctx-image-open")
+
+      render_hook(view, "shell_copied", %{"what" => "image"})
+      assert has_element?(view, "#toasts", "Copied image")
+      render_hook(view, "shell_copied", %{"what" => "image_failed"})
+      assert has_element?(view, "#toasts", "Could not copy the image.")
+    end
   end
 
   describe "the annotator on a page" do

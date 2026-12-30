@@ -249,7 +249,8 @@ defmodule OnticWeb.Components.Controls do
   attr :type, :string, default: "button"
   attr :class, :any, default: nil
 
-  attr :rest, :global, include: ~w(href navigate patch method target rel disabled form name value)
+  attr :rest, :global,
+    include: ~w(href navigate patch method target rel download disabled form name value)
 
   slot :badge
 

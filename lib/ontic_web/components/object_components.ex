@@ -1831,6 +1831,8 @@ defmodule OnticWeb.ObjectComponents do
       aria-haspopup="dialog"
       aria-label={"Open " <> @item["name"]}
       phx-click={OnticWeb.AboutSheet.open(@remote || @hold.id, @n, @id)}
+      data-image={@item["kind"] == "image" && !@away && Attachments.href(@file)}
+      data-image-name={@item["name"]}
       class="h-auto! w-36 flex-col items-stretch gap-0 overflow-hidden p-0 px-0!"
     >
       <img

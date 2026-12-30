@@ -5,6 +5,7 @@
 import {pageCopy} from "./page_copy.js"
 import * as drawings from "./drawings.js"
 import {selectionBar} from "./selection_bar.js"
+import {copyImages, imageAt} from "./images.js"
 import {picker, source, name} from "../../priv/parts/picker.js"
 
 const root = document.documentElement
@@ -112,6 +113,10 @@ export const PageSnap = {
       ...options, title: pageTitle, comment: quote => this.begin({quote}),
       off: () => this.stopPick || document.getElementById("annotator"),
     })
+    copyImages({
+      ...options, toast: what => this.pushEvent("shell_copied", {what}),
+      off: () => this.stopPick || document.getElementById("annotator"),
+    })
     this.reopen()
   },
   // Ontic restarted under an open annotator, so the server forgot it.
@@ -131,7 +136,7 @@ export const PageSnap = {
     e.preventDefault()
     const r = t.getBoundingClientRect()
     const x = pointer ? e.clientX : r.left + 16, y = pointer ? e.clientY : Math.min(r.bottom, innerHeight)
-    this.pushEventTo(this.el, "menu", {x: Math.round(x), y: Math.round(y), href: t.closest("a[href]")?.href || null, thread: !t.closest("#rail")})
+    this.pushEventTo(this.el, "menu", {x: Math.round(x), y: Math.round(y), href: t.closest("a[href]")?.href || null, image: imageAt(t), thread: !t.closest("#rail")})
   },
   // The picker over the page. data-picking tells .Keys that Escape
   // is the picker's, so it neither closes a sheet nor stops a turn.

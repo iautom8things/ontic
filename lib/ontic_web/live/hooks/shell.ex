@@ -143,6 +143,7 @@ defmodule OnticWeb.Live.Shell do
     "link" => "Copied link",
     "path" => "Copied path",
     "message" => "Copied",
+    "image" => "Copied image",
     "slug" => "Copied slug",
     "ref" => "Copied ticket ref",
     "profile" => "Copied profile name",
@@ -1272,6 +1273,9 @@ defmodule OnticWeb.Live.Shell do
   # A menu's Copy wrote the clipboard in the browser; this says so.
   defp handle_event("shell_copied", %{"what" => what}, socket) when is_map_key(@copied, what),
     do: {:halt, put_flash(socket, :info, Map.fetch!(@copied, what))}
+
+  defp handle_event("shell_copied", %{"what" => "image_failed"}, socket),
+    do: {:halt, put_flash(socket, :error, "Could not copy the image.")}
 
   defp handle_event(_event, _params, socket), do: {:cont, socket}
 

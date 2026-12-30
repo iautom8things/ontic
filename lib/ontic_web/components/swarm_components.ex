@@ -694,6 +694,8 @@ defmodule OnticWeb.SwarmComponents do
           <img
             src={image.href}
             alt={image.name}
+            data-image={image.href}
+            data-image-name={image.name}
             loading="lazy"
             class="max-h-60 max-w-full rounded-md border border-line object-contain"
           />

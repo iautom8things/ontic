@@ -1916,7 +1916,8 @@ defmodule OnticWeb.Components.Surfaces do
       :if={!@item[:navigate] && !@item[:patch] && @item[:href]}
       id={@item[:id]}
       href={@item.href}
-      target="_blank"
+      download={@item[:download]}
+      target={!@item[:download] && "_blank"}
       rel="noopener noreferrer"
       role="menuitem"
       phx-click={@pick}
@@ -1947,6 +1948,7 @@ defmodule OnticWeb.Components.Surfaces do
       data-page={@page}
       data-copy-menu={@item[:copy]}
       data-copy-here={@item[:copy_here]}
+      data-copy-image={@item[:copy_image]}
       data-control
       disabled={@item[:disabled]}
       class={[@classes, "disabled:cursor-not-allowed disabled:opacity-50"]}
@@ -2142,6 +2144,94 @@ defmodule OnticWeb.Components.Surfaces do
           {render_slot(note)}
         </div>
       </div>
+    </div>
+    """
+  end
+
+  @doc """
+  The image that a browser named in a right click on it (`assets/js/images.js`): where its whole
+  file is on this Ontic, its name, and the button that opens it, nil in the viewer. Nil for none.
+  """
+  @spec image(term()) :: %{src: String.t(), name: String.t(), open: String.t() | nil} | nil
+  def image(%{"src" => "/" <> rest = src} = params) do
+    if not String.starts_with?(rest, ["/", "\\"]) do
+      open = params["open"]
+
+      %{
+        src: src,
+        name: if(is_binary(params["name"]), do: params["name"], else: "Image"),
+        open: if(is_binary(open) and open =~ ~r/\A[A-Za-z][\w-]*\z/, do: open)
+      }
+    end
+  end
+
+  def image(_none), do: nil
+
+  @doc "What a right click on `image/1` leads the menu `id` with."
+  @spec image_items(String.t(), map() | nil) :: [map()]
+  def image_items(_id, nil), do: []
+
+  def image_items(id, image) do
+    open =
+      image.open &&
+        %{
+          id: id <> "-image-open",
+          group: :open,
+          icon: "hero-arrows-pointing-out-mini",
+          label: "Open",
+          on_pick: JS.dispatch("click", to: "#" <> image.open)
+        }
+
+    download = %{
+      id: id <> "-image-download",
+      group: :open,
+      icon: "hero-arrow-down-tray-mini",
+      label: "Download",
+      href: image.src,
+      download: image.name
+    }
+
+    copy = %{
+      id: id <> "-image-copy",
+      group: :open,
+      icon: "hero-photo-mini",
+      label: "Copy image",
+      copy_image: image.src
+    }
+
+    Enum.filter([copy, open, download], & &1)
+  end
+
+  @doc """
+  Copy image and Download at the top of an open image, whose whole file is at `src`. How the
+  copy went shows under them for a moment.
+  """
+  attr :id, :string, required: true
+  attr :src, :string, required: true
+  attr :name, :string, required: true
+
+  def image_actions(assigns) do
+    ~H"""
+    <div data-image-actions class="relative flex shrink-0 items-center gap-1">
+      <.icon_button
+        id={@id <> "-copy"}
+        icon="hero-document-duplicate-mini"
+        label="Copy image"
+        data-copy-image={@src}
+      />
+      <.icon_button
+        id={@id <> "-download"}
+        icon="hero-arrow-down-tray-mini"
+        label="Download"
+        href={@src}
+        download={@name}
+      />
+      <span
+        data-copy-label
+        aria-live="polite"
+        class="pointer-events-none absolute top-full right-0 mt-1 rounded-sm bg-safe-ink px-2 py-0.5 text-caption font-semibold whitespace-nowrap text-safe-canvas shadow-tip empty:hidden"
+      >
+      </span>
     </div>
     """
   end

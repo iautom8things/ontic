@@ -42,20 +42,21 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   `id` its run), at `x` and `y`. A clipped or folded prompt reads in full
   from `long_prompts`; a reply reads from its run. `entity` is the href of
   a link the reply drew, which leads the menu with its items, alone when
-  the turn still runs. Nil when the message is gone or holds no words and
-  no such link was clicked.
+  the turn still runs. `image` is the image they clicked, which leads it
+  too. Nil when the message is gone or holds no words and neither was clicked.
   """
   @spec open(map(), map()) :: map() | nil
   def open(assigns, %{"kind" => kind, "id" => id} = params) when is_binary(id) or is_nil(id) do
     point = point(params)
     entity = entity(assigns, params["entity"])
+    image = image(params["image"])
 
     case message(assigns, kind, id, params["text"]) do
       %{text: text} = message when text != "" ->
-        message |> Map.merge(point) |> Map.put(:entity, entity)
+        message |> Map.merge(point) |> Map.merge(%{entity: entity, image: image})
 
-      _none when entity != nil ->
-        Map.merge(%{kind: :entity, id: nil, text: "", entity: entity}, point)
+      _none when entity != nil or image != nil ->
+        Map.merge(%{kind: :entity, id: nil, text: "", entity: entity, image: image}, point)
 
       _none ->
         nil
@@ -71,6 +72,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   @spec linked(map(), String.t() | nil, DateTime.t() | nil, map(), String.t()) :: map() | nil
   def linked(params, text, at, thread, reference) do
     text = String.trim(text || "")
+    image = image(params["image"])
 
     author =
       if params["kind"] == "you",
@@ -84,10 +86,18 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
           harness: thread.runs[:harness]
         }
 
-    if text != "" do
-      author
-      |> Map.merge(point(params))
-      |> Map.merge(%{id: params["id"], at: at, session: nil, entity: nil, reference: reference})
+    cond do
+      text != "" ->
+        author
+        |> Map.merge(point(params))
+        |> Map.merge(%{id: params["id"], at: at, session: nil, entity: nil, reference: reference})
+        |> Map.put(:image, image)
+
+      image != nil ->
+        Map.merge(%{kind: :entity, id: nil, text: "", entity: nil, image: image}, point(params))
+
+      true ->
+        nil
     end
   end
 
@@ -494,6 +504,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
       opener={@ctx.opener}
       close="msg_ctx_close"
       layer={:top}
+      items={image_items("msg-ctx", @ctx[:image])}
     >
       <:item
         :if={@entity}
@@ -529,7 +540,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
       <:item
         :if={@message?}
         id="msg-ctx-quote"
-        separated={@entity != nil}
+        separated={@entity != nil or @ctx[:image] != nil}
         icon="hero-chat-bubble-bottom-center-text-mini"
         on_pick={
           JS.push("chip-add", value: Map.put(@quote, "kind", "quote"))
