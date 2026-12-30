@@ -310,7 +310,7 @@ defmodule OnticWeb.ShellComponents do
         heard?: assigns.offline and waited?(row),
         beside?: row[:from] != nil or row[:by] != nil or done_words(row) != nil,
         under?: row[:finished_at] != nil or row[:by] != nil or done_words(row) != nil,
-        # The bolt and watch mark wait for a wider rail.
+        # The watch mark waits for a wider rail.
         tight: if(row[:presence] in [:working, :waiting], do: "@max-sm:hidden")
       )
 
@@ -500,13 +500,9 @@ defmodule OnticWeb.ShellComponents do
         />
       </span>
       <span
-        :if={@tokens || @row[:run_free?] || (@row[:guard_count] || 0) > 0}
+        :if={@tokens || (@row[:guard_count] || 0) > 0}
         class="contents max-desk:-mx-2 max-desk:flex max-desk:shrink-0 max-desk:flex-col max-desk:items-center max-desk:gap-1"
       >
-        <span :if={@row[:run_free?]} class={["flex shrink-0 items-center", @tight]} data-run-free>
-          <.icon name="hero-bolt-micro" class="size-3.5 text-icon" />
-          <span class="sr-only">Run free</span>
-        </span>
         <.token_size :if={@tokens} tokens={@tokens} />
         <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} class={@tight} />
       </span>

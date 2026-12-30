@@ -304,14 +304,12 @@ defmodule OnticWeb.ShellComponentsTest do
   end
 
   @tag spec: ["ontic.web.shell.req.live_fields", "ontic.web.shell.req.rail"]
-  test "a live row says Run free, why it is stuck, what it asks and its PR" do
+  test "a live row says why it is stuck, what it asks and its PR" do
     assigns = %{
-      working: live_row(:working, run_free?: true, say_working?: true),
       stuck: live_row(:stuck, why: "quota ran out"),
       waiting:
         live_row(:waiting,
           count: 1,
-          run_free?: true,
           project: "Cedar",
           ask: %{kind: "Tool hold", text: "git push origin main"}
         ),
@@ -321,7 +319,6 @@ defmodule OnticWeb.ShellComponentsTest do
 
     html =
       doc(~H"""
-      <ShellComponents.thread_row id="working" row={@working} link={[navigate: "/chat/a"]} size={32} />
       <ShellComponents.thread_row id="stuck" row={@stuck} link={[navigate: "/chat/b"]} size={32} />
       <ShellComponents.thread_row id="waiting" row={@waiting} link={[navigate: "/chat/c"]} size={32} />
       <ShellComponents.thread_row id="worker" row={@worker} link={[navigate: "/chat/d"]} size={32} />
@@ -337,8 +334,6 @@ defmodule OnticWeb.ShellComponentsTest do
 
     text = fn selector -> html |> LazyHTML.query(selector) |> LazyHTML.text() |> String.trim() end
 
-    assert has?(html, "#working [data-run-free]", "Run free")
-
     assert text.("#stuck [data-word]") == "Stuck"
     assert text.("#stuck [data-why]") == ", quota ran out"
 
@@ -350,7 +345,6 @@ defmodule OnticWeb.ShellComponentsTest do
     assert text.("#held [data-ask] [aria-hidden]") == "Question"
     assert "sr-only" in classes(html, "#waiting [data-word]")
     refute has?(html, "#waiting [data-stamp]")
-    assert "@max-sm:hidden" in classes(html, "#waiting [data-run-free]")
     refute has?(html, "#waiting [data-project]")
 
     assert text.("#worker [data-pr]") == "PR #361"
