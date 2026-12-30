@@ -11,7 +11,10 @@ defmodule Ontic.HostCatalog.Mcp do
   It never reads mcpd's token.
   """
 
+  alias Ontic.Domains
+
   @limit 262_144
+  @harnesses [:claude, :codex, :antigravity, :grok]
 
   @type mount :: %{name: String.t(), profiles: [String.t()] | nil}
 
@@ -36,6 +39,39 @@ defmodule Ontic.HostCatalog.Mcp do
       _other -> {:error, :unreadable}
     end
   end
+
+  @doc """
+  Whether a mount whose fence is `fence` serves `domain`: a mount with no
+  fence serves every profile, and a fenced one serves the domains of the
+  profiles it names (`<harness>-<profile>`; Ontic's own sessions, and an
+  entry with no harness, take the first harness that maps the profile). A
+  profile with no domain counts as work. Every mount serves nil, which
+  stands for both domains.
+  """
+  @spec serves?([String.t()] | nil, :work | :personal | nil, Domains.snapshot()) ::
+          boolean()
+  def serves?(_fence, nil, _domains), do: true
+  def serves?(nil, _domain, _domains), do: true
+
+  def serves?(fence, domain, domains) when is_list(fence),
+    do: Enum.any?(fence, &(fence_domain(&1, domains) == domain))
+
+  defp fence_domain(entry, domains) do
+    {harness, profile} =
+      case String.split(entry, "-", parts: 2) do
+        [harness, profile] -> {harness(harness), profile}
+        [profile] -> {nil, profile}
+      end
+
+    mapped =
+      if harness,
+        do: Domains.mapped_domain(domains, {harness, profile}),
+        else: Enum.find_value(@harnesses, &Domains.mapped_domain(domains, {&1, profile}))
+
+    mapped || :work
+  end
+
+  defp harness(name), do: Enum.find(@harnesses, &(Atom.to_string(&1) == name))
 
   defp names(mounts) when is_map(mounts), do: mounts |> Map.keys() |> Enum.filter(&is_binary/1)
 

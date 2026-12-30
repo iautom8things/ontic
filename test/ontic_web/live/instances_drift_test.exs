@@ -135,13 +135,13 @@ defmodule OnticWeb.InstancesDriftTest do
     assert Remote.missing(peers, :skills, @skills, domains) == %{"wizard" => [names.annex]}
     assert Remote.missing(peers, :mounts, @mounts, domains) == %{"slack" => [names.annex]}
 
-    assert Remote.serves?(nil, :personal, domains)
-    assert Remote.serves?(["claude-personal"], :personal, domains)
-    refute Remote.serves?(["claude-personal"], :work, domains)
+    assert Ontic.HostCatalog.Mcp.serves?(nil, :personal, domains)
+    assert Ontic.HostCatalog.Mcp.serves?(["claude-personal"], :personal, domains)
+    refute Ontic.HostCatalog.Mcp.serves?(["claude-personal"], :work, domains)
     # Ontic's own sessions read the domain of the profile they share.
-    assert Remote.serves?(["ontic-work"], :work, domains)
+    assert Ontic.HostCatalog.Mcp.serves?(["ontic-work"], :work, domains)
     # An unmapped profile counts as work.
-    assert Remote.serves?(["claude-nobody-#{names.u}"], :work, domains)
-    assert Remote.serves?(["claude-personal"], nil, domains)
+    assert Ontic.HostCatalog.Mcp.serves?(["claude-nobody-#{names.u}"], :work, domains)
+    assert Ontic.HostCatalog.Mcp.serves?(["claude-personal"], nil, domains)
   end
 end

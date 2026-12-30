@@ -4,7 +4,7 @@ defmodule Ontic.Tools.Status.Machine do
   update that waits, the health fields and mcpd with its mounts. It reads and changes nothing.
   """
   alias Ontic.{Domains, HostCatalog, Instances, Updates}
-  alias Ontic.Fleet.Remote
+  alias Ontic.HostCatalog.Mcp
   alias Ontic.Ops.Health
 
   # The harness report of a starter names logins of both domains, and the build stands above.
@@ -64,10 +64,10 @@ defmodule Ontic.Tools.Status.Machine do
       read: host.checked_at != nil and host.mounts_error == nil,
       checked_at: host.checked_at,
       mounts:
-        for %{profiles: fence} = mount <- host.mounts, Remote.serves?(fence, domain, logins) do
+        for %{profiles: fence} = mount <- host.mounts, Mcp.serves?(fence, domain, logins) do
           %{
             name: mount.name,
-            profiles: fence && Enum.filter(fence, &Remote.serves?([&1], domain, logins))
+            profiles: fence && Enum.filter(fence, &Mcp.serves?([&1], domain, logins))
           }
         end
     }
