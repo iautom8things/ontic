@@ -3422,7 +3422,9 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  defp continuity_summary(stats) when is_map(stats) do
+  @doc "What a fresh session took along, in words."
+  @spec continuity_summary(map() | nil) :: String.t()
+  def continuity_summary(stats) when is_map(stats) do
     facts = stat_int(stats, :facts)
     commitments = stat_int(stats, :commitments)
     watches = stat_int(stats, :watches) + stat_int(stats, :pr_watches)
@@ -3442,7 +3444,7 @@ defmodule OnticWeb.ThreadComponents do
     end
   end
 
-  defp continuity_summary(_), do: "Continued with memory"
+  def continuity_summary(_), do: "Continued with memory"
 
   defp stat_int(stats, key) do
     case Map.get(stats, key) || Map.get(stats, Atom.to_string(key)) do
@@ -4114,7 +4116,16 @@ defmodule OnticWeb.ThreadComponents do
         name={@entry[:icon] || "hero-information-circle-micro"}
         class="mt-0.5 size-4 shrink-0 text-icon"
       />
-      <span data-system-body class="min-w-0 wrap-anywhere">{@entry.text}</span>
+      <span data-system-body class="min-w-0 wrap-anywhere">
+        {@entry.text}
+        <.link
+          :if={@entry[:open]}
+          patch={@entry.open}
+          class="font-semibold text-ink underline underline-offset-2"
+        >
+          Open its thread
+        </.link>
+      </span>
     </p>
     """
   end

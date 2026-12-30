@@ -407,6 +407,33 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert %Plug.Conn{status: 200, state: :chunked} = Task.await(stream)
   end
 
+  @tag spec: "ontic.web.threads.req.linked_lines"
+  test "the stream takes a dropped reply back, and says what the harness compacted", %{s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    stream = open_stream("triage-pm")
+    await_sse("page", "Triage PM")
+
+    event = fn seq, event ->
+      stamped = %{seq: seq, at: DateTime.utc_now(), event: event}
+      Phoenix.PubSub.broadcast(Ontic.PubSub, Runtime.topic(id), {:session, id, {:event, stamped}})
+    end
+
+    event.(1_001, {:turn_started, %{turn: 1, by: :owner}})
+    event.(1_002, {:text_delta, %{message_id: "try-1", text: "First try."}})
+    assert %{"entries" => [%{"id" => "msg-try-1"} | _]} = await_sse("entries", "First try.")
+    event.(1_003, {:message_dropped, %{message_id: "try-1"}})
+    assert "msg-try-1" in await_sse("dropped", "try-1")["ids"]
+
+    event.(1_004, {:compacted, %{message_id: "c-1", pre_tokens: 182_000, post_tokens: 24_000}})
+    %{"entries" => entries} = await_sse("entries", "compact")
+
+    assert %{"pre_tokens" => 182_000, "post_tokens" => 24_000} =
+             Enum.find(entries, &(&1["type"] == "compact"))
+
+    FleetStreamAdapter.stop(stream)
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread_api"
   test "a stream whose reader hung up ends like any other", %{s: s} do
     id = start!(s.pm)

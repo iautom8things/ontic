@@ -3790,9 +3790,12 @@ defmodule OnticWeb.ThreadLive do
 
   @helper_said ~r/\A(?<label>[^\n]+?) (?<what>answered:|ended without an answer: [^\n]+)\n.*Its thread: \S*\/(?:sessions|chat)\/(?<id>[0-9a-f-]{36})\s*\z/s
 
-  # The message Ontic.Helpers.finish/2 sent a parent: the helper's id, the
-  # thread's line and whether it answered.
-  defp helper_said(text) do
+  @doc """
+  The message Ontic.Helpers.finish/2 sent a parent: the helper's id, the thread's line and
+  whether it answered.
+  """
+  @spec helper_said(String.t()) :: {String.t(), String.t(), :answered | :ended} | nil
+  def helper_said(text) do
     case Regex.named_captures(@helper_said, text) do
       %{"label" => label, "what" => "answered:", "id" => id} ->
         {id, "#{label} answered.", :answered}

@@ -215,6 +215,42 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     end)
   end
 
+  @tag spec: "ontic.web.threads.req.linked_lines"
+  test "a dropped reply goes, and the lines of annex open their threads there", %{conn: conn} do
+    annex!(page())
+    {view, stream} = open!(conn)
+    at = "2026-12-30T09:00:00Z"
+    system = %{"type" => "system", "at" => at}
+
+    emit(stream, "status", %{"status" => "running"})
+
+    emit(stream, "entries", %{
+      "entries" => [
+        %{"id" => "msg-try-1", "type" => "agent", "text" => "First try.", "at" => at},
+        Map.merge(system, %{"id" => "w-1", "text" => "It stopped early.", "open" => "crane-1"}),
+        Map.merge(system, %{"id" => "s-1", "text" => "A swarm.", "icon" => "x\" onclick"}),
+        %{
+          "id" => "compact-1",
+          "type" => "compact",
+          "pre_tokens" => 182_000,
+          "post_tokens" => 24_000,
+          "at" => at
+        }
+      ]
+    })
+
+    assert has_element?(view, "#entry-msg-try-1", "First try.")
+    emit(stream, "dropped", %{"ids" => ["msg-try-1", "made-up-try-1"]})
+    refute has_element?(view, "#entry-msg-try-1")
+
+    assert has_element?(view, "#entry-w-1 a[href='/instances/annex/chat/crane-1']", "Open its")
+    assert has_element?(view, "#entry-s-1", "A swarm.")
+    refute has_element?(view, "#entry-s-1 a")
+    assert has_element?(view, "#entry-compact-1", "182k → 24k")
+    # Its summary stays there, so nothing opens it.
+    refute has_element?(view, "#entry-compact-1 button")
+  end
+
   @tag spec: "ontic.web.threads.req.seen_while_visible"
   test "a turn that ends while the window is hidden is read once it is in view", %{conn: conn} do
     annex!(Map.put(page(), "at", "2026-12-30T09:00:00Z"))

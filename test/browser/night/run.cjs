@@ -1018,6 +1018,29 @@ const checks = [
     const words = (await chip.innerText()).trim()
     must(words === "Import plan: daily before the bank opens", "The chip reads " + words)
   }},
+  {name: "a linked thread shows the lines between its messages", async run({page, open}) {
+    await open("Compare the price lists")
+    await page.getByText("Now I share the work out.").first().waitFor()
+    for (const [width, height] of [[1280, 900], [390, 844]]) {
+      await page.setViewportSize({width, height})
+      await wait(500)
+      await page.screenshot({path: path.join(proof, "linked-lines-" + width + ".png")})
+    }
+    await page.setViewportSize({width: 1280, height: 900})
+    const lines = page.locator("#entries [data-system-body]")
+    for (const words of [
+      "Fresh session. Carried",
+      "Claude Opus answered.",
+      "The worker Read the paper lists did not start. The folder is gone.",
+      "The worker Count the paper lists stopped early.",
+      "Started a swarm of 2 agents on one price list for all shops"
+    ]) await lines.filter({hasText: words}).first().waitFor({timeout: 10000})
+    must(await lines.filter({hasText: "did not start"}).getByRole("link").count() === 0, "A worker without a thread has a link")
+    await lines.filter({hasText: "Count the paper lists"}).getByText("Open its thread").click()
+    await page.waitForURL(/\/instances\/buildbox\/chat\/lists-2/)
+    await page.locator("#thread").getByText("Count the paper lists").filter({visible: true}).first().waitFor()
+    await page.screenshot({path: path.join(proof, "linked-lines-worker.png")})
+  }},
   {name: "a linked thread in a hidden window keeps its reply unread", async run({page, other, open}) {
     const unread = async () => (await other({unread: "Garden lead"})).unread
     const window = hidden => page.evaluate(hidden => {

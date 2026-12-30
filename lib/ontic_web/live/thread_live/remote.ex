@@ -132,6 +132,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemoteActivity,
     RemoteAgent,
     RemoteArtifacts,
+    RemoteLines,
     RemoteTabs,
     RemoteUsage,
     Thread
@@ -295,7 +296,15 @@ defmodule OnticWeb.ThreadLive.Remote do
   # can end before it stores a turn.
   defp drawn(thread, id, window, only, opened?) do
     read = read(thread, id, window, only, opened?)
-    entries = read.entries |> Enum.map(&asked(&1, id)) |> Enum.flat_map(&entry_json/1)
+
+    entries =
+      read.entries
+      |> Enum.map(&asked(&1, id))
+      |> RemoteLines.with_started(only)
+      |> Enum.flat_map(&entry_json/1)
+
+    # A conversation that a fresh session began opens with the line that says so.
+    entries = if read.top?, do: RemoteLines.fresh(List.last(read.store)) ++ entries, else: entries
     next = if forward?(window), do: read.newer, else: read.cursor
 
     if window != nil and entries == [] and next != nil,
@@ -507,6 +516,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     entries =
       entries
       |> Entries.place_failed(Thread.failed_turns(session), top?, end?)
+      |> RemoteLines.place_deploys(store, top?, end?)
       |> Entries.answered(answers, now, thread.mark)
       |> Entries.place_switches(dividers, top?)
       |> then(&if(opened?, do: &1, else: Entries.place_reroutes(&1, here, top?)))
@@ -533,6 +543,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       entries: entries ++ queued ++ if(window == nil, do: kept(thread, only), else: []),
       session: newest,
       cursor: further(window, page.cursor, earlier),
+      top?: top?,
       newer: newer,
       store: store,
       earlier: earlier,
@@ -593,10 +604,13 @@ defmodule OnticWeb.ThreadLive.Remote do
   def took_over(id, only, since) do
     ran? = Repo.exists?(from t in Turn, where: t.session_id == ^id and t.started_at < ^since)
 
-    for switch <- if(ran?, do: [], else: Ontic.Threads.switches(Thread.session(id), [id], true)),
-        switch = login_for(switch, only),
-        json <- entry_json(Entries.switch(switch, switch.id)),
-        do: json
+    switches =
+      for switch <- if(ran?, do: [], else: Ontic.Threads.switches(Thread.session(id), [id], true)),
+          switch = login_for(switch, only),
+          json <- entry_json(Entries.switch(switch, switch.id)),
+          do: json
+
+    switches ++ if(ran?, do: [], else: RemoteLines.fresh(id))
   end
 
   defp kept(thread, only) do
@@ -759,11 +773,14 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: ended |> Map.take(@opened_ended) |> Map.put("retryable", false)
 
   def opened_json("unsaid", data, _files), do: Map.take(data, ["message_id"])
+  def opened_json("dropped", data, _files), do: Map.take(data, ["ids"])
   def opened_json(_other, _data, _files), do: nil
 
   defp opened_entries(data, files) do
     entries =
-      for %{"type" => type} = entry <- data["entries"], fields = @opened_entry[type] do
+      for %{"type" => type} = entry <- data["entries"],
+          entry["inner"] != true,
+          fields = @opened_entry[type] do
         words = if entry["fresh"] || entry["kept"], do: "Attached", else: only_here()
         entry |> Map.take(fields) |> opened_entry(files, words)
       end
@@ -886,8 +903,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       })
     ]
 
-  def entry_json(%{type: :sent, sender: sender} = entry),
-    do: [
+  def entry_json(%{type: :sent, sender: sender} = entry) do
+    message = fn ->
       base(entry, "sent")
       |> Map.merge(%{
         "text" => entry.text,
@@ -899,10 +916,25 @@ defmodule OnticWeb.ThreadLive.Remote do
           "via" => sender[:via]
         }
       })
+    end
+
+    [RemoteLines.told(entry) || message.()]
+  end
+
+  def entry_json(%{type: :system, text: text} = entry) when is_binary(text) do
+    more = %{"text" => text, "icon" => entry[:icon], "inner" => entry[:inner?]}
+    [Map.merge(base(entry, "system"), Map.reject(more, fn {_key, value} -> value == nil end))]
+  end
+
+  # Its summary stays on this machine.
+  def entry_json(%{type: :compact} = entry),
+    do: [
+      base(entry, "compact")
+      |> Map.merge(%{"pre_tokens" => entry.pre_tokens, "post_tokens" => entry.post_tokens})
     ]
 
-  def entry_json(%{type: :system, text: text} = entry) when is_binary(text),
-    do: [Map.put(base(entry, "system"), "text", text)]
+  def entry_json(%{type: type} = entry) when type in [:worker_start, :swarm],
+    do: RemoteLines.started(entry)
 
   # The words nobody said stay on this machine.
   def entry_json(%{type: :made_up} = entry),
@@ -2154,6 +2186,17 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp on_event({"unsaid", %{"message_id" => mid}}, socket), do: unsay(socket, mid)
 
+  # The program there took a reply back and tries again.
+  defp on_event({"dropped", %{"ids" => ids}}, socket) when is_list(ids) do
+    socket = put(socket, rows: socket.assigns.remote.rows -- ids)
+
+    Enum.reduce(
+      ids,
+      socket,
+      &Phoenix.LiveView.stream_delete_by_dom_id(&2, :entries, "entry-#{&1}")
+    )
+  end
+
   defp on_event({"thread", data}, socket) do
     socket
     |> put(thread: thread(data, socket.assigns.remote.thread))
@@ -2744,8 +2787,33 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
   end
 
-  defp decode("system", json, _instance),
-    do: %{id: json["id"], type: :system, text: json["text"] || "", at: time(json["at"])}
+  defp decode("system", json, instance) do
+    icon = json["icon"]
+    open = json["open"]
+
+    %{
+      id: json["id"],
+      type: :system,
+      text: json["text"] || "",
+      at: time(json["at"]),
+      icon: if(is_binary(icon) and icon =~ ~r/\Ahero-[a-z-]+\z/, do: icon),
+      open: if(is_binary(open), do: Fleet.thread_path(instance, open))
+    }
+  end
+
+  defp decode("compact", json, _instance) do
+    tokens = &if(is_integer(json[&1]), do: json[&1])
+
+    %{
+      id: json["id"],
+      type: :compact,
+      compact_id: json["id"],
+      pre_tokens: tokens.("pre_tokens"),
+      post_tokens: tokens.("post_tokens"),
+      summary?: false,
+      at: time(json["at"])
+    }
+  end
 
   defp decode("switch", %{"id" => "switch-" <> key} = json, _instance) do
     at = time(json["at"])
