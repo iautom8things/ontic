@@ -8,6 +8,7 @@
 # {"ask": TITLE, "question": TEXT} (and "topic", "impact" and "options" when it has them),
 # {"withdraw": TITLE, "hold": REF}, {"answer": REF}, {"holds": true}, {"lead": PROJECT_SLUG} (and "thread") or
 # {"say": TITLE, "text": TEXT}, {"hang_up": true} or {"stuck": TITLE}, a new thread whose session crashed, or
+# {"long": TITLE}, a thread whose agent keeps its history and works on, or
 # {"end": TITLE}, whose session ends, and answers each with a JSON line. {"link": DOMAINS} makes the link
 # serve these alone, and with "host" this machine too. {"private": true} adds the personal projects
 # Larkspur and Quillfeather, and {"share": true} opens the first one to the link.
@@ -56,6 +57,64 @@ defmodule Ontic.Night.Link do
   def handle_message(_message, _handle), do: :unknown
 end
 
+defmodule Ontic.Night.Stored do
+  @moduledoc "The fake harness with a store: what the agent wrote is there after a restart."
+  @behaviour Ontic.Harness
+  alias Ontic.FakeHarness
+
+  @impl true
+  defdelegate argv(launch), to: FakeHarness
+  @impl true
+  defdelegate handshake(launch), to: FakeHarness
+  @impl true
+  defdelegate handle_line(line, state), to: FakeHarness
+
+  @impl true
+  defdelegate classify_exit(status, stderr, state), to: FakeHarness
+
+  # NIGHT_SILENT: how many ms the session answers nobody once it runs. It takes its first
+  # prompt while it starts, so the pause waits in its mailbox and comes before anything else.
+  @impl true
+  def command(command, state) do
+    session = self()
+
+    if match?({:prompt, _}, command) and ms("SILENT") > 0 do
+      spawn(fn ->
+        :sys.suspend(session, :infinity)
+        Process.sleep(ms("SILENT"))
+        :sys.resume(session)
+      end)
+    end
+
+    FakeHarness.command(command, state)
+  end
+
+  # NIGHT_LATE: how many ms Recovery takes to come to this session, on a loaded machine.
+  @impl true
+  def resumable?(pointer) do
+    if self() == :persistent_term.get({Ontic.Runtime.Recovery, :at_work}, nil),
+      do: Process.sleep(ms("LATE"))
+
+    FakeHarness.resumable?(pointer)
+  end
+
+  defp ms(which), do: String.to_integer(System.get_env("NIGHT_" <> which) || "0")
+
+  @impl true
+  def history(%{"id" => id, "home" => home}) when is_binary(id) do
+    path = Path.join([home, "projects", "night", id <> ".jsonl"])
+
+    Ontic.Harness.Claude.history(%{
+      "harness" => "claude",
+      "home" => home,
+      "id" => id,
+      "store" => path
+    })
+  end
+
+  def history(_pointer), do: {:error, :gone}
+end
+
 put = fn key, value -> Application.put_env(:ontic, key, value) end
 
 merge = fn key, values ->
@@ -63,7 +122,12 @@ merge = fn key, values ->
 end
 
 agent = Path.join(__DIR__, "agent")
-for harness <- ~w(claude codex agy grok), do: File.ln_s!(agent, Path.join(dirs.shims, harness))
+# On a restart all this is there already, and Ontic goes on with it.
+again? = File.exists?(Path.join(root, "ontic.db"))
+
+for harness <- ~w(claude codex agy grok),
+    not again?,
+    do: File.ln_s!(agent, Path.join(dirs.shims, harness))
 
 for harness <- ~w(claude codex grok) do
   path = Path.join([dirs.registry, "#{harness}-profiles", "config.json"])
@@ -86,7 +150,7 @@ put.(Ontic.Harness,
     claude: Ontic.Harness.Claude,
     codex: Ontic.FakeHarness,
     antigravity: Ontic.FakeHarness,
-    grok: Ontic.FakeHarness
+    grok: Ontic.Night.Stored
   }
 )
 
@@ -158,8 +222,11 @@ end
 |> Task.await(:infinity)
 
 {:ok, _} = Application.ensure_all_started(:ontic)
-Ontic.ToolsHelpers.seed!()
-Ontic.AccountsFixtures.seed_owner!()
+
+unless again? do
+  Ontic.ToolsHelpers.seed!()
+  Ontic.AccountsFixtures.seed_owner!()
+end
 
 defmodule Ontic.Night.Seed do
   @moduledoc "Threads with content, and what an agent asks during a check."
@@ -420,6 +487,26 @@ defmodule Ontic.Night.Seed do
     %{kind: kind, to: id}
   end
 
+  # A thread whose agent keeps its history, with some turns done and one that goes on.
+  def run(%{"long" => title}) do
+    {:ok, thread} =
+      Threads.create(Projects.get_by_slug("payments-api", as: :owner), %{
+        title: title,
+        harness: "grok"
+      })
+
+    {:ok, id} = Runtime.start_session(Agents.get(thread.agent_id), thread_id: thread.id)
+    Process.sleep(700)
+
+    for n <- 1..12 do
+      :ok = Runtime.send_message(id, Ecto.UUID.generate(), "Question #{n} about the load test?")
+      Process.sleep(1000)
+    end
+
+    :ok = Runtime.send_message(id, Ecto.UUID.generate(), "Run the load test until I say stop.")
+    %{thread: thread.id}
+  end
+
   def run(%{"say" => title, "text" => text}) do
     :ok = Runtime.send_message(asker(title).session_id, Ecto.UUID.generate(), text)
     %{}
@@ -507,6 +594,23 @@ wordy =
       do:
         {"Question #{n} about the books?",
          for(k <- 1..70, do: "Page #{k} of book #{n} is right.")}
+
+serve = fn ->
+  Ontic.Fleet.Manager.check_now()
+  IO.puts("READY")
+
+  for line <- IO.stream(:stdio, :line),
+      do:
+        line
+        |> Jason.decode!()
+        |> Seed.run()
+        |> Jason.encode!()
+        |> then(&IO.puts("ANSWER " <> &1))
+
+  System.halt(0)
+end
+
+if again?, do: serve.()
 
 payments = Seed.project!("Payments API", "payments-api")
 garden = Seed.garden!(name, root)
@@ -678,11 +782,4 @@ File.write!(
   ])
 )
 
-Ontic.Fleet.Manager.check_now()
-IO.puts("READY")
-
-for line <- IO.stream(:stdio, :line),
-    do:
-      line |> Jason.decode!() |> Seed.run() |> Jason.encode!() |> then(&IO.puts("ANSWER " <> &1))
-
-System.halt(0)
+serve.()

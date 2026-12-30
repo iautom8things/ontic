@@ -48,45 +48,59 @@ function machine(dir, name, ports, other) {
   if (fs.existsSync(browsers)) fs.symlinkSync(browsers, path.join(home, ".cache/ms-playwright"))
   const versions = path.join(os.homedir(), ".tool-versions")
   if (fs.existsSync(versions)) fs.copyFileSync(versions, path.join(home, ".tool-versions"))
-  const child = spawn("mix", ["run", "--no-start", "test/browser/night/machine.exs", dir, name,
-    ports[name].web, ports[name].agent, other, ports[other].agent].map(String), {
-    cwd: repo,
-    env: {
-      PATH: process.env.PATH,
-      LANG: "C.UTF-8",
-      USER: os.userInfo().username,
-      SHELL: "/bin/bash",
-      HOME: home,
-      MIX_HOME: process.env.MIX_HOME,
-      HEX_HOME: process.env.HEX_HOME || path.join(os.homedir(), ".hex"),
-      ASDF_DATA_DIR: process.env.ASDF_DATA_DIR || path.join(os.homedir(), ".asdf"),
-      MISE_DATA_DIR: process.env.MISE_DATA_DIR || path.join(os.homedir(), ".local/share/mise"),
-      ONTIC_DB: "sqlite",
-      MIX_ENV: "test"
-    }
-  })
-  const log = fs.createWriteStream(path.join(proof, name + ".log"))
-  child.stderr.pipe(log)
-  const waiting = []
-  let ready
-  const started = new Promise((resolve, reject) => {
-    ready = resolve
-    child.once("exit", code => {
-      const gone = Error(name + " ended with " + code + ", see " + name + ".log")
-      reject(gone)
-      for (const answer of waiting.splice(0)) answer.reject(gone)
+  const boot = more => {
+    const child = spawn("mix", ["run", "--no-start", "test/browser/night/machine.exs", dir, name,
+      ports[name].web, ports[name].agent, other, ports[other].agent].map(String), {
+      cwd: repo,
+      env: {
+        PATH: process.env.PATH,
+        LANG: "C.UTF-8",
+        USER: os.userInfo().username,
+        SHELL: "/bin/bash",
+        HOME: home,
+        MIX_HOME: process.env.MIX_HOME,
+        HEX_HOME: process.env.HEX_HOME || path.join(os.homedir(), ".hex"),
+        ASDF_DATA_DIR: process.env.ASDF_DATA_DIR || path.join(os.homedir(), ".asdf"),
+        MISE_DATA_DIR: process.env.MISE_DATA_DIR || path.join(os.homedir(), ".local/share/mise"),
+        ONTIC_DB: "sqlite",
+        MIX_ENV: "test",
+        ...more
+      }
     })
-  })
-  readline.createInterface({input: child.stdout}).on("line", line => {
-    log.write(line + "\n")
-    if (line === "READY") ready()
-    if (line.startsWith("ANSWER ")) waiting.shift().resolve(JSON.parse(line.slice(7)))
-  })
-  const ask = command => new Promise((resolve, reject) => {
-    waiting.push({resolve, reject})
-    child.stdin.write(JSON.stringify(command) + "\n")
-  })
-  return {child, started, ask}
+    const log = fs.createWriteStream(path.join(proof, name + ".log"), {flags: more ? "a" : "w"})
+    child.stderr.pipe(log)
+    const waiting = []
+    let ready
+    const started = new Promise((resolve, reject) => {
+      ready = resolve
+      child.once("exit", code => {
+        const gone = Error(name + " ended with " + code + ", see " + name + ".log")
+        reject(gone)
+        for (const answer of waiting.splice(0)) answer.reject(gone)
+      })
+    })
+    readline.createInterface({input: child.stdout}).on("line", line => {
+      log.write(line + "\n")
+      if (line === "READY") ready()
+      if (line.startsWith("ANSWER ")) waiting.shift().resolve(JSON.parse(line.slice(7)))
+    })
+    const ask = command => new Promise((resolve, reject) => {
+      waiting.push({resolve, reject})
+      child.stdin.write(JSON.stringify(command) + "\n")
+    })
+    return {child, started, ask}
+  }
+  const now = boot()
+  // Stops this Ontic as a service manager does and starts it on the same data and ports.
+  now.restart = async (more = {}) => {
+    now.child.removeAllListeners("exit")
+    const gone = new Promise(resolve => now.child.once("exit", resolve))
+    now.child.kill("SIGTERM")
+    await gone
+    Object.assign(now, boot(more))
+    await now.started
+  }
+  return now
 }
 
 // A connection to the first machine that a check can cut and bring back.
@@ -3467,6 +3481,29 @@ const checks = [
   }},
   {name: "stuck row shows its name and state whole on the phone", size: "phone", async run(hands) {
     await stuckRows(hands, "/threads", "phone")
+  }},
+  // The last one, since a restart also stops what the other checks left running. After the first
+  // the page is back before its session is, and that one answers nobody for longer than a page waits.
+  {name: "restart twice in a long command and the thread stands at its live end", async run({page, go, laptop, ask, fromEnd, inView}) {
+    const {thread} = await ask({long: "Load test over a restart"})
+    await go("/chat/" + thread)
+    await page.locator("#entries").getByText("The load test runs.").waitFor()
+    const lines = page.locator("#entries").getByText("and resumed this session.")
+    for (const [n, slow] of [[1, {NIGHT_LATE: "5000", NIGHT_SILENT: "18000"}], [2, {}]]) {
+      await laptop.restart(slow)
+      const told = n === 2 || page.locator("#reads-late").waitFor({timeout: 30000}).then(async () => {
+        await page.screenshot({path: path.join(proof, "reads-late.png")})
+        return true
+      }, () => false)
+      await until(async () => await lines.count() === n, "Restart " + n + " has no line", 60000)
+      await until(() => inView("The first half stands, now the second."), "The newest reply is out of sight after restart " + n, 20000)
+      await page.locator("#work-row").waitFor()
+      await until(async () => await fromEnd() < 2, "The thread stands above its end after restart " + n)
+      must(await told, "It did not say that the new rows are still to come")
+      must(await page.locator("#reads-late").count() === 0, "It still says that they are to come")
+      must(/Working/.test(await page.locator("#thread-header").innerText()), "The header does not say Working")
+      await page.screenshot({path: path.join(proof, "restart-" + n + ".png")})
+    }
   }}
 ]
 
@@ -3514,7 +3551,7 @@ async function main() {
       const at = Date.now()
       let error, note
       try {
-        note = await check.run({page, line, there: "http://localhost:" + ports.buildbox.web, ask: laptop.ask, other: buildbox.ask, freeze: on => buildbox.child.kill(on ? "SIGSTOP" : "SIGCONT"), ...hand(page, check.cuttable ? "http://localhost:" + cut : base)})
+        note = await check.run({page, line, there: "http://localhost:" + ports.buildbox.web, laptop, ask: command => laptop.ask(command), other: buildbox.ask, freeze: on => buildbox.child.kill(on ? "SIGSTOP" : "SIGCONT"), ...hand(page, check.cuttable ? "http://localhost:" + cut : base)})
       } catch (e) {
         error = e.message.split("\n")[0]
         await page.screenshot({path: path.join(proof, check.name.replace(/\W+/g, "-") + ".png")}).catch(() => {})

@@ -2059,6 +2059,29 @@ defmodule OnticWeb.ThreadLiveTest do
     assert buttons == ["Deny", "Allow once"]
   end
 
+  # As after a restart on a busy machine, when a command runs for minutes and says nothing.
+  @tag spec: "ontic.web.threads.req.async_history"
+  test "a session that answers late is not taken for ended", %{conn: conn, s: s} do
+    id = start!(s.chief)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "m-late", "!reply It runs.\n!tool Bash k6 run load.js\n!hang")
+    await_event(id, {:tool_started, _})
+
+    runtime = Ontic.Env.get(Runtime, [])
+    FakeHarness.put_env(Runtime, Keyword.put(runtime, :call_timeout, 100))
+    :sys.suspend(Runtime.whereis(id))
+    {:ok, view, _html} = live(conn, ~p"/chat/chief-of-staff")
+    wait_for(view, "#reads-late")
+    assert has_element?(view, "#thread-state", "Working")
+    FakeHarness.put_env(Runtime, runtime)
+    :sys.resume(Runtime.whereis(id))
+
+    wait_for(view, "#entries", "It runs.")
+    wait_for(view, "#work-row .o-live-dot")
+    refute has_element?(view, "#reads-late")
+    assert has_element?(view, "#thread-state", "Working")
+  end
+
   ## Turns that end early
 
   @tag spec: "ontic.web.threads.req.turn_end_lines"

@@ -1271,8 +1271,10 @@ defmodule Ontic.Runtime do
     session_call(pid, message, timeout, {:timeout, pid})
   end
 
-  defp session_call(pid, message),
-    do: session_call(pid, message, to_timeout(second: 15), :not_live)
+  defp session_call(pid, message) do
+    timeout = Ontic.Env.get(__MODULE__, [])[:call_timeout] || to_timeout(second: 15)
+    session_call(pid, message, timeout, :not_live)
+  end
 
   defp session_call(pid, message, timeout, on_timeout) do
     GenServer.call(pid, message, timeout)
