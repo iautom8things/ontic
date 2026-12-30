@@ -330,8 +330,13 @@ defmodule OnticWeb.LinkedRowsTest do
   @tag spec: "ontic.web.shell.req.linked_rows"
   test "opening a thread clears the mark they left on it", %{conn: conn} do
     annex!(@done, agent: %{"unread_reply" => true})
-    {:ok, _view, _html} = live(conn, "/instances/annex/chat/" <> @id)
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/" <> @id)
     path = "/peer/v1/operator/threads/#{@id}/act/read"
+
+    # A window in the background reads nothing, as when it connects again by itself.
+    render_hook(view, "visibility", %{"hidden" => true})
+    refute_receive {:asked, ^path, _}, 50
+    render_hook(view, "visibility", %{"hidden" => false})
     assert_receive {:asked, ^path, _}, 2_000
   end
 
