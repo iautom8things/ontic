@@ -31,7 +31,7 @@ defmodule Ontic.Jobs.EventPoll do
         if Events.read(id) == :busy, do: {:snooze, 5}, else: :ok
 
       true ->
-        :ok
+        Events.leave(id)
     end
   end
 

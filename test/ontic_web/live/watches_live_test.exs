@@ -153,6 +153,62 @@ defmodule OnticWeb.WatchesLiveTest do
            }
   end
 
+  @tag spec: "ontic.web.shell.req.subscribe_sheet"
+  test "the drawer subscribes an agent of a linked machine, and the strip names who listens there",
+       %{conn: conn} do
+    Ontic.FleetStub.use_stub!()
+    test = self()
+
+    agent = fn slug, domain ->
+      %{"slug" => slug, "name" => slug, "key" => "chat:" <> slug, "presence" => "idle"}
+      |> Map.merge(%{"harness" => "claude", "domain" => domain, "open" => true})
+    end
+
+    snapshot = %{
+      "instance" => "annex",
+      "waiting" => [],
+      "workers" => [],
+      "agents" => [agent.("release-pm", "work"), agent.("garden-pm", "personal")]
+    }
+
+    Ontic.FleetStub.online!("annex", snapshot, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:sent, conn.request_path, Jason.decode!(body)})
+      Req.Test.json(conn, %{"status" => "starting"})
+    end)
+
+    work = Enum.find(Events.connected(), &(&1.domain == :work))
+
+    Repo.insert!(%Events.Wish{
+      source_id: work.id,
+      machine: "annex",
+      wish: Ecto.UUID.generate(),
+      filter: %{},
+      asked_at: DateTime.utc_now()
+    })
+
+    view = open(conn)
+    # Nobody here listens, and still the page says for whom it reads.
+    assert has_element?(view, "#event-source-" <> work.id, "1 private listener on annex")
+    view |> element("#watches-subscribe-first") |> render_click()
+    view |> element("#subscribe-form") |> render_change(%{subscribe: %{source_id: work.id}})
+    render_async(view)
+    refute has_element?(view, "#subscribe-agent-annex-garden-pm")
+    view |> element("#subscribe-agent-annex-release-pm") |> render_click()
+
+    view
+    |> element("#subscribe-form")
+    |> render_submit(%{subscribe: %{source_id: work.id, text_any: "rollback"}})
+
+    render_async(view)
+
+    assert_receive {:sent, "/peer/v1/operator/threads/release-pm/events", wish}
+    assert %{"provider" => "harbor", "filter" => filter} = wish
+    assert filter == %{"text_any" => ["rollback"]}
+    assert has_element?(view, "#watches-toast", "Subscribed release-pm, on annex.")
+    assert Events.list() == []
+  end
+
   test "both tabs count the subscriptions, and with none the page offers to subscribe one",
        %{conn: conn, pm: pm} do
     s = subscribe!(pm, %{})

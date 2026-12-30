@@ -3,7 +3,9 @@ defmodule Ontic.Events.Source do
   One login of one service that Ontic reads (ontic.events.source). `cursor` is the adapter's own
   map. `version` counts its moves: a page is saved only while the count is still the one the read
   started from. The service wants no request before `wait_until`. Nothing is read while it is not
-  `connected`, which only the owner sets.
+  `connected`, which only the owner sets. `machine` is the linked machine that has the login and
+  reads it (`Ontic.Events.Linked`), "" for this one. Its `cursor` then names the events that
+  came last, and its `login` ends in that machine's name.
   """
   use Ontic, :schema
 
@@ -13,6 +15,7 @@ defmodule Ontic.Events.Source do
     field :provider, :string
     field :workspace, :string
     field :login, :string
+    field :machine, :string, default: ""
     field :domain, Ecto.Enum, values: [:work, :personal]
     field :cursor, :map, default: %{}
     field :version, :integer, default: 0

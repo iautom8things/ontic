@@ -51,6 +51,7 @@ defmodule OnticWeb.Peer.Scope do
     ChildController,
     DraftController,
     EditController,
+    EventsController,
     FactsController,
     HandoverController
   }
@@ -131,6 +132,7 @@ defmodule OnticWeb.Peer.Scope do
     {MoveController, :arrive} => :narrowed,
     {EditController, :wake_on} => :narrowed,
     {EditController, :cancel_flow} => :narrowed,
+    {EventsController, :subscribe} => :thread,
     {EditController, :agent} => :thread,
     {EditController, :save_agent} => :thread,
     {OutboxController, :pending} => :open,

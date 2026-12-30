@@ -62,6 +62,8 @@ defmodule OnticWeb.Peer.AgentMay do
     do: conn |> put_status(status) |> Phoenix.Controller.json(%{error: why}) |> halt()
 
   defp act("GET", _path), do: :ask
+  # It says what a place there wants to hear, and starts nothing here.
+  defp act(_post, ["events", act]) when act in ~w(check read), do: :ask
   defp act(_post, ["workers", "message"]), do: :write
   defp act(_post, ["messages", act]) when act in ~w(deliver from-chief file), do: :write
   defp act(_post, ["workers", "stop"]), do: :stop

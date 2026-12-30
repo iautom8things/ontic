@@ -3,7 +3,8 @@ defmodule Ontic.Events.Subscription do
   What one chat, thread or worker wants to hear of a source (ontic.events.subscribe). It is
   `starting` until a whole read has passed, so nothing from before it counts, then `active`.
   `paused` hears nothing and begins again as `starting`. `ended` keeps its reason and stays.
-  Without `created_by_session_id` the owner made it.
+  Without `created_by_session_id` the owner made it. `wish_id` is all that a linked machine that
+  reads for it knows of it, and a new one each time it starts.
   """
   use Ontic, :schema
 
@@ -15,6 +16,7 @@ defmodule Ontic.Events.Subscription do
     field :target_id, :string
     field :created_by_session_id, Ecto.UUID
     field :filter, :map
+    field :wish_id, Ecto.UUID
     field :status, Ecto.Enum, values: [:starting, :active, :paused, :ended], default: :starting
     field :end_reason, :string
     field :ended_at, :utc_datetime_usec

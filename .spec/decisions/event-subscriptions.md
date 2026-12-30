@@ -44,6 +44,10 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 
 **An agent does not hear its own posts.** Agents write to Slack with the owner's login, so their posts would wake them in a circle. Slack's apps mark what a person types there, and a post through mcpd has no such mark. So what the owner types wakes an agent. When the mark is missing nobody wakes, because a circle is worse than one message not heard.
 
+**The place's machine asks, the one with the login answers.** So one side alone decides what wakes, and a link that only one side can open is enough. The other machine learns an id, kinds and places. It never learns who listens or which words they look for.
+
+**The text waits with the event.** A place looks for words, so it needs the text once. Asking the service again for each event would cost a second request, and an event that is gone there by then would be lost. So a copy with its secrets taken out waits until the other machine has it, 14 days at most.
+
 **PR watches stay as they are.** They have their own table and their own way to wake.
 
 ## Decided against

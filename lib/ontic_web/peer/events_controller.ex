@@ -1,0 +1,54 @@
+defmodule OnticWeb.Peer.EventsController do
+  @moduledoc """
+  Events of the services this machine is signed in to, for places on a linked one
+  (ontic.events.linked). `Ontic.Events.Linked` holds what goes over the link. The domain comes
+  from the key that matched, never from the request.
+
+    * `GET /peer/v1/agent/events` - the logins that are connected here.
+    * `POST /peer/v1/agent/events/check` - whether the service takes the kinds and resources of
+      `filter`.
+    * `POST /peer/v1/agent/events/read` - takes all `wishes` of that machine for one login and
+      the events it has (`have`), and answers those that still wait for it.
+    * `POST /peer/v1/operator/threads/:slug/events` - the owner there subscribes that agent or
+      thread here to a login of that machine.
+  """
+  use OnticWeb, :controller
+
+  alias Ontic.Events
+  alias Ontic.Events.Linked
+  alias OnticWeb.ThreadLive.Thread
+
+  def index(conn, _params), do: json(conn, Linked.tell_logins(domain(conn)))
+  def check(conn, params), do: answer(conn, Linked.tell_check(domain(conn), params))
+
+  def read(conn, params),
+    do: answer(conn, Linked.tell(conn.assigns.peer_name, domain(conn), params))
+
+  def subscribe(conn, %{"slug" => slug} = params) do
+    wish =
+      params
+      |> Map.take(~w(provider workspace login filter))
+      |> Map.put("machine", conn.assigns.peer_name)
+
+    # A link with one domain comes here only for what it shares (OnticWeb.Peer.Scope).
+    with %Thread{key: key} <- Thread.load(slug),
+         target = target(key),
+         true <- Events.domain(target) in conn.assigns.peer_domains do
+      case Events.subscribe(target, :owner, wish) do
+        {:ok, subscription} -> json(conn, %{status: subscription.status})
+        {:error, why} -> answer(conn, {:error, why})
+      end
+    else
+      _none_or_other_domain -> answer(conn, {:error, "There is no such agent here."})
+    end
+  end
+
+  defp target({:chat, id}), do: {:agent, id}
+  defp target({kind, id}), do: {kind, id}
+
+  defp answer(conn, {:ok, answer}), do: json(conn, answer)
+  defp answer(conn, {:error, why}), do: conn |> put_status(422) |> json(%{error: why})
+
+  defp domain(%{assigns: %{peer_scope: :agent_work}}), do: :work
+  defp domain(%{assigns: %{peer_scope: :agent_personal}}), do: :personal
+end

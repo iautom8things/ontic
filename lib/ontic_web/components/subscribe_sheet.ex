@@ -6,7 +6,8 @@ defmodule OnticWeb.SubscribeSheet do
   The parent gives `sources`, the connected logins it may offer, at least one. The component
   answers with `{:subscribe_sheet, :closed | {:subscribed, text}}`. What there is to choose from
   comes from the service, so it loads after the drawer is open, and a list that is empty or
-  misses a name leaves a field to type one.
+  misses a name leaves a field to type one. The agent can be one of a linked machine, which then
+  keeps the subscription (ontic.events.linked).
   """
   use OnticWeb, :live_component
 
@@ -14,6 +15,7 @@ defmodule OnticWeb.SubscribeSheet do
 
   alias Ontic.{Events, Schedules, ThreadGroups}
   alias Ontic.Agents.Icon
+  alias Ontic.Fleet.Remote
   alias OnticWeb.Components.EventComponents
   alias Phoenix.LiveView.AsyncResult
 
@@ -39,7 +41,13 @@ defmodule OnticWeb.SubscribeSheet do
   def update(%{sources: [first | _] = sources, id: id}, socket) do
     {:ok,
      socket
-     |> assign(id: id, sources: sources, all: agents(), refusal: nil, saving?: false)
+     |> assign(
+       id: id,
+       sources: sources,
+       all: agents() ++ linked_agents(),
+       refusal: nil,
+       saving?: false
+     )
      |> pick(first)}
   end
 
@@ -78,6 +86,22 @@ defmodule OnticWeb.SubscribeSheet do
     end
   end
 
+  # The chats and threads in the lists of linked machines that are there now.
+  defp linked_agents do
+    for %{down: false, open: true, ref: nil, instance: machine} = agent <- Remote.agents() do
+      %{
+        id: agent.key,
+        slug: "#{machine}-#{agent.slug}",
+        name: "#{agent.name}, on #{machine}",
+        mark: agent.mark || :remote,
+        domain: nil,
+        serves: agent.domain,
+        default?: false,
+        there: {machine, agent.slug}
+      }
+    end
+  end
+
   @impl Phoenix.LiveComponent
   def handle_async({:choices, id}, answer, %{assigns: %{source: %{id: id}}} = socket) do
     choices =
@@ -105,8 +129,22 @@ defmodule OnticWeb.SubscribeSheet do
     {:noreply, socket}
   end
 
-  def handle_async(:subscribe, {:ok, {:error, why}}, socket),
-    do: {:noreply, assign(socket, saving?: false, refusal: why)}
+  def handle_async(:subscribe, {:ok, :ok}, socket) do
+    %{there: {machine, _slug}, name: name} = agent(socket.assigns)
+
+    send(
+      self(),
+      {:subscribe_sheet,
+       {:subscribed, "Subscribed #{name}. It stands with the watches of #{machine}."}}
+    )
+
+    {:noreply, socket}
+  end
+
+  def handle_async(:subscribe, {:ok, {:error, why}}, socket) do
+    why = if is_binary(why), do: why, else: refused(why, agent(socket.assigns))
+    {:noreply, assign(socket, saving?: false, refusal: why)}
+  end
 
   def handle_async(:subscribe, {:exit, _why}, socket),
     do: {:noreply, assign(socket, saving?: false, refusal: "This did not work. Try it again.")}
@@ -133,7 +171,7 @@ defmodule OnticWeb.SubscribeSheet do
     socket = assign(socket, params: read(params["subscribe"] || %{}))
     %{source: source, agent_id: agent_id} = socket.assigns
 
-    if agent(socket.assigns) do
+    if agent = agent(socket.assigns) do
       wish = %{
         "provider" => source.provider,
         "workspace" => source.workspace,
@@ -144,11 +182,24 @@ defmodule OnticWeb.SubscribeSheet do
       {:noreply,
        socket
        |> assign(saving?: true, refusal: nil)
-       |> start_async(:subscribe, fn -> Events.subscribe({:agent, agent_id}, :owner, wish) end)}
+       |> start_async(:subscribe, fn ->
+         case agent do
+           %{there: {machine, slug}} -> Remote.subscribe(machine, slug, source, wish["filter"])
+           _here -> Events.subscribe({:agent, agent_id}, :owner, wish)
+         end
+       end)}
     else
       {:noreply, assign(socket, refusal: "Pick the agent that these events wake.")}
     end
   end
+
+  defp refused({:refused, why}, _agent), do: why
+
+  defp refused(:updating, %{there: {machine, _slug}}),
+    do: "#{machine} runs an older Ontic. Update it there, then try again."
+
+  defp refused(_offline_or_timeout, %{there: {machine, _slug}}),
+    do: "#{machine} did not answer. Look there before you try again."
 
   defp read(params) do
     Map.new(@nothing, fn

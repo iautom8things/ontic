@@ -62,8 +62,13 @@ defmodule OnticWeb.Components.EventComponents do
   attr :sources, :list, required: true
   attr :focus, :any, required: true
   attr :now, DateTime, required: true
+  attr :listeners, :map, default: %{}, doc: "per source id, machines that listen with how many"
 
-  @doc "The logins that Ontic reads now, side by side, each with when it was read or why it cannot be."
+  @doc """
+  The logins that Ontic reads now, side by side, each with when it was read or why it cannot be.
+  One that a linked machine reads says so, and one read for a linked machine says for which. More
+  this machine does not know of who listens there.
+  """
   def source_strip(assigns) do
     ~H"""
     <ul
@@ -82,7 +87,15 @@ defmodule OnticWeb.Components.EventComponents do
             <span class="min-w-0 truncate font-semibold text-ink">{service(source)}</span>
             <.domain_tag :if={@focus == :all} domain={source.domain} />
           </div>
-          <span class="min-w-0 text-meta text-ink-2 wrap-anywhere">{source.workspace}</span>
+          <span class="min-w-0 text-meta text-ink-2 wrap-anywhere">
+            {source.workspace}{if source.machine != "", do: ", read by #{source.machine}"}
+          </span>
+          <span
+            :for={{machine, count} <- @listeners[source.id] || []}
+            class="min-w-0 text-meta text-graphite wrap-anywhere"
+          >
+            {count} private {if count == 1, do: "listener", else: "listeners"} on {machine}
+          </span>
           <.lamp
             :if={source.error}
             kind="stuck"

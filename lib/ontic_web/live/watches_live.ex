@@ -61,11 +61,12 @@ defmodule OnticWeb.WatchesLive do
     subscriptions = Enum.filter(Events.list(), &DomainFocus.matches?(&1.source.domain, focus))
     connected = Enum.filter(Events.connected(), &DomainFocus.matches?(&1.domain, focus))
 
-    {heard, places, matches} =
+    {heard, places, matches, listeners} =
       Repo.read_many([
         fn -> Events.heard_of(Enum.map(subscriptions, & &1.id), today) end,
         fn -> WakePlaces.read(Enum.map(subscriptions, &place/1)) end,
-        fn -> if open, do: Events.matches(open), else: [] end
+        fn -> if open, do: Events.matches(open), else: [] end,
+        fn -> Events.Linked.listeners(Enum.map(connected, & &1.id)) end
       ])
 
     rows =
@@ -78,7 +79,8 @@ defmodule OnticWeb.WatchesLive do
     %{
       rows: rows,
       connected: connected,
-      sources: Enum.uniq_by(listening, & &1.id),
+      sources: Enum.uniq_by(listening ++ Enum.filter(connected, &listeners[&1.id]), & &1.id),
+      listeners: listeners,
       count: Enum.count(subscriptions, &(&1.status != :ended)),
       matches: matches
     }
@@ -332,14 +334,15 @@ defmodule OnticWeb.WatchesLive do
             id="watches-subscribe-phone"
             class="mb-4 desk:hidden"
           />
+          <.source_strip
+            :if={page.sources != []}
+            sources={page.sources}
+            listeners={page.listeners}
+            focus={@domain_focus}
+            now={@now}
+          />
           <.nothing :if={page.rows == []} connected?={page.connected != []} />
           <div :if={page.rows != []}>
-            <.source_strip
-              :if={page.sources != []}
-              sources={page.sources}
-              focus={@domain_focus}
-              now={@now}
-            />
             <.filter_bar
               id="watches-filters"
               form={to_form(@filters, as: nil)}
@@ -425,7 +428,7 @@ defmodule OnticWeb.WatchesLive do
 
   # What to do next: connect a service, then subscribe an agent.
   defp nothing(assigns) do
-    assigns = assign(assigns, offered?: Events.offered?())
+    assigns = assign(assigns, offered?: Events.offered_here?())
 
     ~H"""
     <.empty_state id="watches-empty" icon="hero-signal">
