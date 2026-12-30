@@ -51,8 +51,17 @@ defmodule Ontic.Jobs.Backup do
       rotate(Path.dirname(path), Keyword.get(Ontic.Env.get(__MODULE__, []), :keep, @keep))
       Ontic.CommandRoutines.Runs.tidy()
       Uploads.prune_orphans()
-      Ontic.Retention.clean()
+      clean_rows()
     end
+  end
+
+  # A failed job would take the whole backup again.
+  defp clean_rows do
+    Ontic.Retention.clean()
+  rescue
+    error ->
+      Logger.warning("Rows that are over stay until the next night: #{Exception.message(error)}")
+      :ok
   end
 
   @doc """

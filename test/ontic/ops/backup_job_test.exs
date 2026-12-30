@@ -8,6 +8,7 @@ defmodule Ontic.Ops.BackupJobTest do
   @moduletag :ops
   use Oban.Testing, repo: Ontic.Repo
 
+  import ExUnit.CaptureLog
   import Ontic.DataCase, only: [only: 1]
   import Ontic.RuntimeCase, only: [eventually: 2]
 
@@ -202,6 +203,14 @@ defmodule Ontic.Ops.BackupJobTest do
 
     assert :ok = perform_job(Backup, %{"date" => "2026-12-17"})
     refute Ontic.Repo.reload(over)
+
+    # When the rows cannot go, the backup counts all the same.
+    Ontic.Repo.query!("ALTER TABLE fact_sync_refused RENAME TO away", [], write: true)
+
+    log =
+      capture_log(fn -> assert :ok = perform_job(Backup, %{"date" => "2026-12-18"}) end)
+
+    assert log =~ "Rows that are over stay until the next night"
   end
 
   defp ended_watch! do
