@@ -9,9 +9,10 @@ defmodule OnticWeb.ProjectLive.Leading do
   import Phoenix.Component, only: [assign: 2]
   import Phoenix.LiveView, only: [put_flash: 3, start_async: 3]
 
-  alias Ontic.Fleet.{Line, Remote, Store}
+  alias Ontic.Fleet.{FactSync, Line, Remote, Store}
   alias Ontic.{Instances, Stamp}
   alias Ontic.Projects.{Lead, LeadPin}
+  alias OnticWeb.ProjectLive.FactsLine
 
   @typedoc """
   What the page draws: sentences, whether Take lead here shows, the machines that can be made
@@ -162,10 +163,18 @@ defmodule OnticWeb.ProjectLive.Leading do
 
   def take(%{assigns: %{project: project}} = socket) do
     case LeadPin.take(project) do
-      {:ok, project} -> socket |> assign(project: project) |> tell(nil)
-      {:error, why} -> put_flash(socket, :error, why)
+      {:ok, project} ->
+        # The facts follow the PM. Nothing here waits for them.
+        FactSync.soon()
+        socket |> FactsLine.await(was_on(socket)) |> assign(project: project) |> tell(nil)
+
+      {:error, why} ->
+        put_flash(socket, :error, why)
     end
   end
+
+  defp was_on(%{assigns: %{led_there: %{machine: machine}}}), do: machine
+  defp was_on(_here), do: nil
 
   @doc "One click on Make NAME the lead. Only a machine the page offers it for is called."
   def give(%{assigns: %{project: project} = assigns} = socket, machine, others) do
@@ -173,6 +182,7 @@ defmodule OnticWeb.ProjectLive.Leading do
          true <- machine in can and not is_map_key(assigns.lead_away, machine) do
       socket
       |> assign(lead_busy: true)
+      |> FactsLine.await(machine)
       |> start_async({:make_lead, machine}, fn -> Remote.take_lead(machine, project) end)
     else
       _not_offered -> socket

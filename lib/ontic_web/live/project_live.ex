@@ -56,7 +56,7 @@ defmodule OnticWeb.ProjectLive do
   }
 
   alias Ontic.Bw.{Boards, Workbench}
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{FactSync, Remote}
   alias Ontic.Projects.{Lead, LeadPin, Project}
   alias Ontic.Ontology.Resolver
   alias Ontic.Repos.Domain
@@ -64,7 +64,19 @@ defmodule OnticWeb.ProjectLive do
   alias Ontic.Workers.Tickets
   alias OnticWeb.{FactComponents, Glyphs}
   alias OnticWeb.Components.FactAuthorSheet
-  alias OnticWeb.ProjectLive.{Facts, Form, Leading, Linked, Machines, SetUp, Tabs, Truth}
+
+  alias OnticWeb.ProjectLive.{
+    Facts,
+    FactsLine,
+    Form,
+    Leading,
+    Linked,
+    Machines,
+    SetUp,
+    Tabs,
+    Truth
+  }
+
   alias OnticWeb.ProjectLive.Backfill, as: BackfillTab
   alias OnticWeb.ProjectLive.Handover, as: HandoverTab
   alias OnticWeb.ThreadLive.Thread, as: ThreadView
@@ -109,7 +121,9 @@ defmodule OnticWeb.ProjectLive do
         pm_on: nil,
         pm_today: nil,
         lead_chat: nil,
-        led_there: nil
+        led_there: nil,
+        fact_standing: [],
+        fact_awaited: FactsLine.awaited(socket)
       )
 
     mount_action(socket.assigns.live_action, params, socket)
@@ -182,6 +196,7 @@ defmodule OnticWeb.ProjectLive do
         socket = put_peers(socket, project)
 
         if connected?(socket) do
+          FactsLine.subscribe()
           Phoenix.PubSub.subscribe(Ontic.PubSub, "project:#{project.id}")
           Phoenix.PubSub.subscribe(Ontic.PubSub, "bw:tickets")
           Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.PrWatcher.topic())
@@ -589,6 +604,7 @@ defmodule OnticWeb.ProjectLive do
     )
     |> Leading.put(project)
     |> SetUp.ask(project)
+    |> FactsLine.put(project)
   end
 
   # The project page says which thread to pick when none leads yet.
@@ -3021,7 +3037,10 @@ defmodule OnticWeb.ProjectLive do
 
     case result do
       {:ok, {:ok, project}} ->
-        {:noreply, saved(socket, project, :info, "Saved. The PM runs on #{machine} now.")}
+        {:noreply,
+         socket
+         |> FactsLine.await_next(machine)
+         |> saved(project, :info, "Saved. The PM runs on #{machine} now.")}
 
       _not_moved ->
         reason = with {:ok, {:error, reason}} <- result, do: reason
@@ -3253,6 +3272,12 @@ defmodule OnticWeb.ProjectLive do
         %{assigns: %{live_action: :show, project: project}} = socket
       ),
       do: {:noreply, put_peers(socket, project)}
+
+  def handle_info(
+        {:fact_sync, machine},
+        %{assigns: %{live_action: :show, project: project}} = socket
+      ),
+      do: {:noreply, FactsLine.heard(socket, project, machine)}
 
   def handle_info({:set_up_ask, key}, %{assigns: %{live_action: :new}} = socket),
     do: {:noreply, SetUp.ask_draft(socket, key)}
@@ -3672,7 +3697,11 @@ defmodule OnticWeb.ProjectLive do
       machine == Ontic.Instances.name() ->
         case LeadPin.take(project) do
           {:ok, project} ->
-            saved(socket, project, :info, "Saved. The PM runs on #{machine} now.")
+            FactSync.soon()
+
+            socket
+            |> FactsLine.await_next(assigns.pm_today)
+            |> saved(project, :info, "Saved. The PM runs on #{machine} now.")
 
           {:error, why} ->
             saved(socket, project, :error, "Saved, but the PM did not move. #{why}")
@@ -4407,6 +4436,7 @@ defmodule OnticWeb.ProjectLive do
           lead={@lead}
           chat={@lead_chat}
           machines={Machines.read(assigns)}
+          facts={FactsLine.read(@fact_standing, if(@led_there, do: 0, else: @stats["conflict"] || 0))}
           crumbs={@crumbs}
           upload_ref={@uploads.transcript.ref}
         />

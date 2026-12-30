@@ -407,6 +407,7 @@ defmodule OnticWeb.ProjectComponents do
     doc: "the conversation that leads here, `Ontic.Projects.Lead.chat/2`"
 
   attr :machines, :map, required: true, doc: "from `OnticWeb.ProjectLive.Machines.read/1`"
+  attr :facts, :map, default: nil, doc: "from `OnticWeb.ProjectLive.FactsLine.read/2`"
   attr :crumbs, :list, required: true
   attr :upload_ref, :string, required: true
 
@@ -585,6 +586,7 @@ defmodule OnticWeb.ProjectComponents do
         </div>
       </div>
       <.project_pm :if={is_nil(@project.archived_at)} view={@machines} />
+      <.facts_line :if={@facts} facts={@facts} slug={@project.slug} />
     </header>
     """
   end
@@ -694,7 +696,9 @@ defmodule OnticWeb.ProjectComponents do
     ~H"""
     <section id="project-pm" aria-label="PM" class="mt-4 grid min-w-0 gap-2">
       <p class="flex flex-wrap items-baseline gap-x-2 text-body-sm text-graphite">
-        <b class="text-body font-semibold wrap-anywhere text-ink">{@view.pm || "No PM yet"}</b>
+        <b class="text-body font-semibold wrap-anywhere text-ink">
+          {@view.pm || if(@view.there, do: "PM", else: "No PM yet")}
+        </b>
         <span :if={!@view.busy? and @view.says != ""} id="lead-pin" class="text-pretty wrap-anywhere">
           {@view.says}
         </span>
@@ -783,6 +787,51 @@ defmodule OnticWeb.ProjectComponents do
         </div>
       </div>
     </section>
+    """
+  end
+
+  attr :facts, :map, required: true
+  attr :slug, :string, required: true
+
+  # Whether the project's facts are the same on its machines. One quiet line, and a tap says what
+  # stayed home and why.
+  defp facts_line(assigns) do
+    ~H"""
+    <div
+      id="project-facts"
+      class="mt-1 flex flex-wrap items-start gap-x-3 text-meta text-graphite desk:mt-2"
+    >
+      <details
+        id="facts-line"
+        phx-mounted={JS.ignore_attributes("open")}
+        class="group/facts min-w-0 open:basis-full"
+      >
+        <summary class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 hover:text-ink desk:min-h-0 [&::-webkit-details-marker]:hidden">
+          <.spinner :if={@facts.running?} size="sm" />
+          <span class="min-w-0 text-pretty wrap-anywhere">
+            {@facts.says}<span :if={@facts.at} class="tabular-nums"> · {@facts.at}</span>
+          </span>
+          <.icon
+            name="hero-chevron-down-micro"
+            class="size-4 shrink-0 text-icon transition-transform duration-(--o-dur-fast) group-open/facts:rotate-180"
+          />
+        </summary>
+        <dl class="grid max-w-(--o-measure) gap-2 pt-1 pb-2 desk:pt-2">
+          <div :for={one <- @facts.more} id={"facts-on-" <> dom(%{key: one.machine})}>
+            <dt class="font-semibold wrap-anywhere text-ink-2">{one.machine}</dt>
+            <dd :for={say <- one.says} class="text-pretty wrap-anywhere">{say}</dd>
+          </div>
+        </dl>
+      </details>
+      <.link
+        :if={@facts.conflicts > 0}
+        id="facts-conflicts"
+        patch={"/projects/" <> @slug <> "?review=conflict"}
+        class="inline-flex min-h-(--o-hit) items-center font-semibold text-ink-2 underline decoration-line-strong underline-offset-2 hover:text-ink desk:min-h-0"
+      >
+        {@facts.conflicts} facts in conflict
+      </.link>
+    </div>
     """
   end
 

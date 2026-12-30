@@ -11,7 +11,7 @@ defmodule OnticWeb.ProjectLive.SetUp do
 
   alias Ontic.Fleet.{Reach, Remote}
   alias Ontic.Projects.{LeadPin, Project}
-  alias OnticWeb.ProjectLive.Form
+  alias OnticWeb.ProjectLive.{FactsLine, Form}
 
   # The owner still types: a machine hears of the new project after a rest.
   @rest_ms 400
@@ -54,6 +54,7 @@ defmodule OnticWeb.ProjectLive.SetUp do
       %{^instance => %{button?: true, busy?: false} = place} ->
         socket
         |> put(instance, %{place | busy?: true})
+        |> FactsLine.await(instance)
         |> start_async({:set_up_project, instance}, fn ->
           Remote.set_up_project(instance, project)
         end)
