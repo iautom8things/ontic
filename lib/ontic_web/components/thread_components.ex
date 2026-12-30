@@ -9998,11 +9998,6 @@ defmodule OnticWeb.ThreadComponents do
             // or the header takes them elsewhere, and Back returns the focus.
             this.input.addEventListener("focus", () => { this.writing = true })
             this.input.addEventListener("blur", flushDrafts)
-            // app.css reads it while the keyboard is open.
-            this.markFocus = () => document.documentElement
-              .toggleAttribute("data-composer-focus", document.activeElement?.id === "composer-input")
-            this.input.addEventListener("focus", this.markFocus)
-            this.input.addEventListener("blur", this.markFocus)
             // Noted as it moves: a field that has left the page has no caret.
             this.input.addEventListener("scroll", () => { this.caret = {...this.caret, scrollTop: this.input.scrollTop} })
             this.noteCaret = () => {
@@ -10685,7 +10680,6 @@ defmodule OnticWeb.ThreadComponents do
           },
           destroyed() {
             this.entries.disconnect()
-            this.markFocus()
             document.removeEventListener("selectionchange", this.noteCaret)
             window.removeEventListener("storage", this.onStorage)
             this.keepCaret()

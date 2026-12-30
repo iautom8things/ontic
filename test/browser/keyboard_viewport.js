@@ -80,6 +80,8 @@ async page => {
         const main = document.getElementById("main")
         return {
           open: root.hasAttribute("data-keyboard-open"),
+          writing: root.hasAttribute("data-composer-focus"),
+          top: getComputedStyle(document.getElementById("thread-top")).display,
           vars: ["--o-vv-h", "--o-vv-top", "--o-kb-h"].map(name => root.style.getPropertyValue(name)),
           shell: box("shell").toJSON(), style: document.getElementById("shell").getAttribute("style"),
           header: box("thread-header").top, bottom: box("composer-dock").bottom,
@@ -100,7 +102,7 @@ async page => {
       }, {values: {height, offsetTop, scale}, strips})
 
       const before = await measure(844)
-      const unchanged = state => check(!state.open && state.vars.every(v => !v) &&
+      const unchanged = state => check(!state.open && !state.writing && state.vars.every(v => !v) &&
         state.style === before.style && JSON.stringify(state.shell) === JSON.stringify(before.shell) &&
         JSON.stringify(state.aside) === JSON.stringify(before.aside),
         "Shell changed at rest", state)
@@ -163,6 +165,18 @@ async page => {
           landscape.shell.height === 240 && !landscape.overflow,
           "A long draft does not show three lines in landscape", landscape)
         aside(landscape, "in landscape")
+        check(landscape.writing && landscape.top === "none", "The header stays over the message field in landscape", landscape)
+        // In another field of the page the header stays.
+        await tab.evaluate(() => {
+          const other = document.createElement("input")
+          other.id = "other-field"
+          document.getElementById("composer-dock").append(other)
+          other.focus()
+        })
+        const other = await measure(240)
+        check(other.open && !other.writing && other.top !== "none", "The header went for another field", other)
+        await input.focus()
+        await tab.evaluate(() => document.getElementById("other-field").remove())
         await tab.setViewportSize({width, height: 844})
         unchanged(await measure(844))
         await input.fill("")
