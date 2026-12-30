@@ -1886,8 +1886,11 @@ defmodule OnticWeb.Peer.ReadController do
         {_, domain} -> Transcripts.scan(query, domain, [shared: Scope.one(conn) != nil] ++ opts)
       end
 
+    one = Scope.one(conn)
+    unnamed = Shared.unnamed(one, for(%{agent: %{id: id}} <- found.hits, do: id))
+
     json(conn, %{
-      "hits" => Enum.map(found.hits, &hit_json(&1, Scope.one(conn))),
+      "hits" => Enum.map(found.hits, &hit_json(&1, one, unnamed)),
       "left" => found.left,
       "failed" => found.failed,
       "next" => found.next
@@ -1910,9 +1913,15 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp passed_over(_params), do: 0
 
-  defp hit_json(hit, one) do
-    {name, agent} = Transcripts.names(hit)
-    {place, id} = hit.place
+  defp hit_json(hit, one, unnamed) do
+    named? = hit.agent == nil or hit.agent.id not in unnamed
+    {name, agent} = Transcripts.names(hit, named?)
+
+    # An agent's own chat is found by the agent's short name, so there the session opens.
+    {place, id} =
+      if not named? and hit.place == {:chat, hit.agent.slug},
+        do: {:session, hit.session.id},
+        else: hit.place
 
     %{
       "place" => place,

@@ -285,6 +285,13 @@ defmodule Ontic.Paths do
     if String.length(short) > @condensed, do: cut_middle(short), else: short
   end
 
+  # An absolute path in a text, not the rest of a web address.
+  @in_text ~r{(?<![\w:/.~-])~?/[^\s'"`,;]*/([^\s'"`,;/]+)}
+
+  @doc "`text` with each full path in it cut to its last name, for a reader who may not see where it is."
+  @spec names_only(String.t()) :: String.t()
+  def names_only(text), do: Regex.replace(@in_text, text, "\\1")
+
   defp tilde(home, home), do: "~"
 
   defp tilde(path, home) do

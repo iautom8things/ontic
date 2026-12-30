@@ -963,7 +963,7 @@ defmodule OnticWeb.Peer.OperatorController do
     with %Thread{} = thread <- Thread.load(s.thread.slug),
          %Session{} = session <- Thread.session(s.id),
          session = %{session | status: :ended},
-         true <- RemoteThread.thread_json(thread, session)["place"] != s.place do
+         true <- RemoteThread.thread_json(thread, session, Scope.one(conn))["place"] != s.place do
       emit_thread(conn, s, thread, session)
     else
       _same -> follow(conn, s)
@@ -1398,11 +1398,20 @@ defmodule OnticWeb.Peer.OperatorController do
          false <-
            act == "send_now" and not_theirs?(Runtime.lookup(thread.key), params["message_id"]) do
       case Act.run(thread, act, params, conn.assigns.peer_domains) do
-        {:ok, %Ontic.Threads.Thread{} = record} -> json(conn, %{"record" => Act.json(record)})
-        {:ok, %Ontic.Agents.Agent{} = agent} -> json(conn, %{"chat" => Act.chat_json(agent)})
-        {:ok, answer} -> json(conn, answer)
-        {:error, words} -> reply(conn, 422, %{error: words})
-        :unknown -> reply(conn, 404, %{})
+        {:ok, %Ontic.Threads.Thread{} = record} ->
+          json(conn, %{"record" => Act.json(record, Scope.one(conn))})
+
+        {:ok, %Ontic.Agents.Agent{} = agent} ->
+          json(conn, %{"chat" => Act.chat_json(agent)})
+
+        {:ok, answer} ->
+          json(conn, answer)
+
+        {:error, words} ->
+          reply(conn, 422, %{error: words})
+
+        :unknown ->
+          reply(conn, 404, %{})
       end
     else
       true -> reply(conn, 422, %{error: "That message is no longer queued."})

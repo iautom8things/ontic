@@ -2700,11 +2700,24 @@ defmodule OnticWeb.ThreadComponents do
   (`Ontic.Paths.condense/1`), whole on hover, and a click copies it whole.
   Copied shows for a moment as a tip under the path, which stays put.
   On a tight line the folder gives way before any name or tag beside it, and
-  its parents before its own name.
+  its parents before its own name. A folder that a link tells by its name alone
+  has nothing to copy.
   """
   attr :id, :string, required: true
   attr :path, :string, required: true
   attr :class, :any, default: nil
+
+  def folder(%{path: path} = assigns) when binary_part(path, 0, 1) != "/" do
+    ~H"""
+    <span
+      id={@id}
+      title={@path}
+      class={["min-w-0 shrink-9999 truncate font-mono text-caption text-graphite", @class]}
+    >
+      {@path}
+    </span>
+    """
+  end
 
   def folder(assigns) do
     {parents, name} = split_name(Ontic.Paths.condense(assigns.path))
@@ -2736,7 +2749,7 @@ defmodule OnticWeb.ThreadComponents do
   @doc """
   Session info's Folder row: the whole path, which wraps after its slashes,
   Copy, and an Open in editor picker. An editor here cannot open a linked thread's
-  folder, so that one has no picker.
+  folder, so that one has no picker. A folder told by its name alone has no Copy.
   """
   attr :path, :string, required: true
   attr :open_in_editor, :boolean, default: true
@@ -2751,7 +2764,7 @@ defmodule OnticWeb.ThreadComponents do
     <dt class="text-graphite">Folder</dt>
     <dd id="session-info-folder" class="grid min-w-0 justify-items-start gap-1 text-ink">
       <code class="font-mono wrap-anywhere" phx-no-format><%= for part <- String.split(@path, ~r{(?<=/)}) do %>{part}<wbr /><% end %></code>
-      <div class="flex flex-wrap items-center gap-1">
+      <div :if={String.starts_with?(@path, "/")} class="flex flex-wrap items-center gap-1">
         <.button
           id="session-info-folder-copy"
           intent={:tertiary}
