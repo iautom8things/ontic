@@ -294,7 +294,10 @@ defmodule Ontic.Events.Slack do
   # first that were not asked for the longest. Slack says the news of those on the page itself.
   defp follow(cursor, %{"thread" => thread, "in" => id}, messages) do
     last = messages |> Enum.map(&us(&1["ts"])) |> Enum.max(fn -> 0 end)
-    known = Enum.find_value(followed(cursor, id), 0, fn [ts, last] -> if ts == thread, do: us(last) end)
+
+    known =
+      Enum.find_value(followed(cursor, id), 0, fn [ts, last] -> if ts == thread, do: us(last) end)
+
     {[], remember(cursor, id, [[thread, ts(max(last, known))]])}
   end
 
@@ -303,10 +306,14 @@ defmodule Ontic.Events.Slack do
   defp follow(cursor, %{"in" => id} = now, messages) do
     cursor = forget(cursor, id, Enum.map(messages, & &1["ts"]) ++ (now["threads"] || []))
     asked = cursor |> followed(id) |> Enum.take(@asked)
-    here = for %{"ts" => ts, "latest_reply" => <<_, _::binary>> = last} <- messages, do: [ts, last]
 
-    {for([ts, last] <- asked, do: %{"in" => id, "name" => now["name"], "thread" => ts, "after" => last}),
-     remember(cursor, id, asked ++ here)}
+    here =
+      for %{"ts" => ts, "latest_reply" => <<_, _::binary>> = last} <- messages, do: [ts, last]
+
+    {for(
+       [ts, last] <- asked,
+       do: %{"in" => id, "name" => now["name"], "thread" => ts, "after" => last}
+     ), remember(cursor, id, asked ++ here)}
   end
 
   defp followed(cursor, id), do: cursor["threads"][id] || []
