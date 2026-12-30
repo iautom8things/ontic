@@ -560,7 +560,8 @@ defmodule OnticWeb.Inspector do
   end
 
   # Near its limit an arc is ink and ends in a dot. Ahead of pace it is ink with one gap,
-  # where the clock stands. Used up it is a full ring in stuck-ink.
+  # where the clock stands. Used up it is a full ring in stuck-ink with that gap, or whole
+  # while the elapsed share is not known.
   defp track(%{w: w} = assigns) do
     level = if w.state == :inactive, do: :idle, else: Pace.level(w) || :room
     used = if level == :used_up, do: 100, else: clamp(w.used)
@@ -569,7 +570,7 @@ defmodule OnticWeb.Inspector do
       assign(assigns,
         level: level,
         stop: if(level != :idle, do: 3.6 * used, else: 0),
-        clock: if(level == :ahead, do: 3.6 * clamp(w.elapsed))
+        clock: if(level in [:ahead, :used_up] and w.elapsed, do: 3.6 * clamp(w.elapsed))
       )
 
     ~H"""
@@ -582,7 +583,7 @@ defmodule OnticWeb.Inspector do
         stroke-width={@level == :idle && "3"}
         stroke-dasharray={@level == :idle && "0.1 9"}
       />
-      <circle :if={@stop >= 360} cx="50" cy="50" r={@r} class={arc_color(@level)} />
+      <circle :if={@stop >= 360 and is_nil(@clock)} cx="50" cy="50" r={@r} class={arc_color(@level)} />
       <path
         :for={{from, to} <- pieces(@r, @stop, @clock)}
         class={arc_color(@level)}
@@ -601,9 +602,16 @@ defmodule OnticWeb.Inspector do
     """
   end
 
-  # The arc from noon, in two pieces around the clock when it runs ahead.
-  defp pieces(_r, stop, _clock) when stop <= 0 or stop >= 360, do: []
+  # The arc from noon, in two pieces around the clock when it runs ahead. A full ring has
+  # no end at noon, so it is one piece from one side of the clock round to the other. The
+  # gap is its only sign, so it is half again as wide.
+  defp pieces(_r, stop, nil) when stop <= 0 or stop >= 360, do: []
   defp pieces(_r, stop, nil), do: [{0, stop}]
+
+  defp pieces(r, stop, clock) when stop >= 360 do
+    gap = 540 / r
+    [{clock + gap, clock + 360 - gap}]
+  end
 
   defp pieces(r, stop, clock) do
     gap = 360 / r

@@ -210,7 +210,8 @@ defmodule OnticWeb.Components.ControlsTest do
         ends_at: ~U[2031-01-07 21:00:00Z]
       },
       sliver: %{window: "5h", state: :ok, used: 99.6, elapsed: 78, ends_at: nil},
-      out: %{window: "5h", state: :blocked, used: nil, elapsed: nil, ends_at: nil}
+      out: %{window: "5h", state: :blocked, used: nil, elapsed: nil, ends_at: nil},
+      timed: %{window: "7d", state: :blocked, used: 100, elapsed: 59, ends_at: nil}
     }
 
     near = doc(~H|<Controls.quota_meter id="q" window={@near} />|)
@@ -239,6 +240,9 @@ defmodule OnticWeb.Components.ControlsTest do
     refute "max-desk:hidden" in classes(out, "#o > span:nth-child(3)")
     refute has?(out, "[data-reset]")
     refute has?(out, "[data-mark]")
+
+    timed = doc(~H|<Controls.quota_meter id="t" window={@timed} />|)
+    assert has?(timed, "#t-bar[data-tone=stuck] [data-mark][style='left: 59.0%']")
     assert has?(doc(~H|<Controls.effort_glyph level="high" />|), "svg[data-plates='3']")
   end
 

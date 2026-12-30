@@ -505,7 +505,7 @@ defmodule OnticWeb.UsageLive do
             id={closest_row_id(window, window) <> "-meter"}
             label={window_name(window.window) <> " used"}
             value={Pace.percent(window)}
-            mark={window.state == :ok && window.elapsed}
+            mark={window.state in [:ok, :blocked] && window.elapsed}
             tone={Pace.tone(window)}
             size={:md}
           />
@@ -609,7 +609,7 @@ defmodule OnticWeb.UsageLive do
           id={window_id(@id, window) <> "-meter"}
           label={window_name(window.window) <> " used"}
           value={Pace.percent(window)}
-          mark={window.state == :ok && window.elapsed}
+          mark={window.state in [:ok, :blocked] && window.elapsed}
           tone={Pace.tone(window)}
         />
         <p class="text-caption text-graphite">{window_line(window)}</p>

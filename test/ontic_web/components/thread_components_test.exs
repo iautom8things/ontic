@@ -164,14 +164,45 @@ defmodule OnticWeb.ThreadComponentsTest do
 
     claude_ring = LazyHTML.query(doc, "#toolbar-ring-claude-d29yaw")
 
-    # Used up is a full ring over its track, with no arc to end somewhere.
-    assert [track, full] =
-             LazyHTML.query(claude_ring, "[data-level=used_up] > circle")
-             |> LazyHTML.attribute("r")
+    # Used up is one arc round the whole ring, open where the clock stands.
+    assert Enum.count(LazyHTML.query(claude_ring, "path.text-stuck-ink")) == 1
+    assert Enum.empty?(LazyHTML.query(claude_ring, "circle.text-stuck-ink"))
+  end
 
-    assert track == full
-    assert Enum.count(LazyHTML.query(claude_ring, "circle.text-stuck-ink")) == 1
-    assert Enum.empty?(LazyHTML.query(claude_ring, "path"))
+  @tag spec: "ontic.web.shell.req.usage_pace"
+  test "a used-up ring is open at the share of the window gone, also at noon, and whole without one" do
+    ring = fn elapsed ->
+      week = %{window: "7d", limit: "default", state: :blocked, used: 100, elapsed: elapsed}
+      profile = %{harness: :antigravity, profile: "default", windows: [week], extra: []}
+
+      (&OnticWeb.Inspector.rings/1)
+      |> render_component(profiles: [profile])
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("[data-level=used_up]")
+    end
+
+    # Where the arc starts and ends, around the ring's center.
+    ends = fn elapsed ->
+      assert [d] =
+               ring.(elapsed) |> LazyHTML.query("path.text-stuck-ink") |> LazyHTML.attribute("d")
+
+      assert ["M" <> x1, y1, _r, _ry, "0", "1", "1", x2, y2] = String.split(d)
+      for n <- [x1, y1, x2, y2], do: String.to_float(n) - 50
+    end
+
+    # Halfway the gap is at the bottom: the arc starts left of it and ends right of it.
+    assert [x1, y1, x2, y2] = ends.(50)
+    assert x1 < 0 and x2 > 0 and y1 > 40 and y2 > 40
+
+    # A window that just began or is about to end has its gap across noon.
+    for elapsed <- [0, 100] do
+      assert [x1, y1, x2, y2] = ends.(elapsed)
+      assert x1 > 0 and x2 < 0 and y1 < -40 and y2 < -40
+    end
+
+    whole = ring.(nil)
+    assert Enum.empty?(LazyHTML.query(whole, "path"))
+    assert Enum.count(LazyHTML.query(whole, "circle.text-stuck-ink")) == 1
   end
 
   defp doc(entry) do

@@ -122,6 +122,35 @@ defmodule OnticWeb.UsageLiveTest do
   end
 
   @tag spec: "ontic.web.shell.req.usage_page"
+  test "a used-up window keeps its pace tick", %{conn: conn} do
+    file = Path.join(Ontic.TestTmp.dir!("usage-live-used-up"), "agent_usage.json")
+
+    row = %{
+      "tool" => "claude",
+      "profile" => "personal",
+      "window" => "7d",
+      "limit" => "default",
+      "state" => "blocked",
+      "used_percent" => 100,
+      "elapsed_percent" => 59.0,
+      "ends_at" => DateTime.utc_now() |> DateTime.add(3, :day) |> DateTime.to_iso8601()
+    }
+
+    File.write!(file, Jason.encode!([row]))
+    bin = Path.expand("../../support/bin/agent-usage", __DIR__)
+    Ontic.TestEnv.put(Ontic.Usage, bin: bin, env: [{"FAKE_AGENT_USAGE_OUT", file}])
+
+    {:ok, view, _html} = live(conn, ~p"/usage")
+    render_async(view)
+
+    for id <- ["#usage-claude-706572736f6e616c-7d", "#usage-closest-claude-706572736f6e616c-7d"],
+        do:
+          assert(
+            has_element?(view, id <> "-meter[data-tone=stuck] [data-mark][style='left: 59.0%']")
+          )
+  end
+
+  @tag spec: "ontic.web.shell.req.usage_page"
   test "the first paint waits on nothing, then limits and activity load", %{conn: conn, pm: pm} do
     work = session!(pm, :claude, "work", :work)
     personal = session!(pm, :antigravity, "personal", :personal)
@@ -394,8 +423,9 @@ defmodule OnticWeb.UsageLiveTest do
     assert count.(loud, "[data-level=ahead] path") == 2
 
     used_up = ring.([window.("7d", :blocked, 100, 55)])
-    assert count.(used_up, "[data-level=used_up] circle.text-stuck-ink") == 1
-    assert count.(used_up, "path[d*='A43']") == 0
+    # Used up is one arc round the ring, with its gap at the clock.
+    assert count.(used_up, "[data-level=used_up] path.text-stuck-ink") == 1
+    assert count.(used_up, "[data-level=used_up] circle.text-stuck-ink") == 0
   end
 
   @tag spec: "ontic.web.shell.req.usage_pace"

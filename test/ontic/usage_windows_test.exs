@@ -169,6 +169,16 @@ defmodule Ontic.UsageWindowsTest do
   end
 
   @tag spec: "ontic.harness.claude.req.usage_windows"
+  test "a blocked week says how much of it has gone", %{dir: dir} do
+    reset = DateTime.add(DateTime.utc_now(), 84 * 3600)
+    fake!(dir, "agy", live([%{id: "gemini-weekly", remaining_fraction: 0, reset_time: reset}]))
+
+    assert [%{profiles: [%{windows: [week]}]}] = Usage.windows(only: [:antigravity])
+    assert %{window: "7d", state: :blocked} = week
+    assert_in_delta week.elapsed, 50, 0.1
+  end
+
+  @tag spec: "ontic.harness.claude.req.usage_windows"
   test "expired and disabled buckets cannot mask a blocked window", %{dir: dir} do
     now = DateTime.utc_now()
     later = DateTime.add(now, 20_000)
