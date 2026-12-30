@@ -68,6 +68,8 @@ defmodule Ontic.PhoneProbes do
       "seed-live-code" => fn -> seed_wave21("live-code", %{pace: true}) end,
       "live-reply" => fn -> live_reply!("Check it.") end,
       "seed-room" => &seed_wave31/0,
+      "seed-widgets" => fn -> seed_wave21("weather-station") end,
+      "show-widgets" => &show_wave36/0,
       "ask" => &ask_wave31/0,
       "answer" => &answer_wave31/0,
       "long-code" => &long_reply!/0,
@@ -1097,6 +1099,72 @@ defmodule Ontic.PhoneProbes do
     TestEnv.put(Ontic.FakeHarness, Keyword.put(config, :history, [asked | said]))
   end
 
+  # Six widgets that count and hold what is typed, a chart and a file, in a thread that goes on.
+  defp show_wave36 do
+    path = Path.join(TestTmp.dir!("weather"), "station.ex")
+    File.write!(path, Enum.map_join(1..40, "", &"  read_sensor(#{&1})\n"))
+
+    widgets =
+      for n <- 1..6 do
+        html = """
+        <main style="padding:1rem;display:grid;gap:1rem">
+          <h1>Station #{n}</h1>
+          <label>Note <input id="note" type="text"></label>
+          <p id="drawn">0</p>
+        </main>
+        <script>
+          window.born = Math.random(); window.drawn = 0;
+          (function draw() { drawn++; document.getElementById("drawn").textContent = drawn; requestAnimationFrame(draw) })()
+        </script>
+        """
+
+        {"station-#{n}", "thread_show_part",
+         %{"kind" => "html", "spec" => %{"title" => "Station #{n}", "html" => html}},
+         %{part_ref: "p-000000000000000#{n}", source: nil}}
+      end
+
+    chart = %{
+      "mark" => "bar",
+      "title" => "Rain by day",
+      "data" => %{
+        "values" => for({d, r} <- [{"Mon", 3}, {"Tue", 5}], do: %{"day" => d, "rain" => r})
+      },
+      "encoding" => %{
+        "x" => %{"field" => "day", "type" => "nominal"},
+        "y" => %{"field" => "rain", "type" => "quantitative"}
+      }
+    }
+
+    others = [
+      {"rain", "thread_show_part", %{"kind" => "chart", "spec" => chart},
+       %{part_ref: "p-00000000000000aa", source: nil}},
+      {"code", "thread_show_file", %{"files" => [%{"path" => path}]},
+       %{files: [%{path: path, name: "station.ex", lines: "1-40"}]}}
+    ]
+
+    events =
+      for {id, tool, input, output} <- widgets ++ others,
+          event <- shown(id, tool, input, output) do
+        event
+      end
+
+    play!("Show the stations.", next_reply(), events)
+
+    # What a page reads when its line dropped and it opens again.
+    at = DateTime.utc_now()
+    asked = %{message_id: "asked", role: :user, at: at, text: "Show the stations.", tools: []}
+
+    said =
+      for {id, tool, input, output} <- widgets ++ others do
+        call = %{call_id: id, name: "mcp__ontic__" <> tool, input: input}
+        call = Map.put(call, :output, Jason.encode!(output))
+        %{message_id: "on-#{id}", role: :assistant, at: at, text: on(id), tools: [call]}
+      end
+
+    config = Ontic.Env.get(Ontic.FakeHarness, [])
+    TestEnv.put(Ontic.FakeHarness, Keyword.put(config, :history, [asked | said]))
+  end
+
   # Three decisions, a held call and a draft wait in the thread that is at work.
   defp ask_wave35 do
     id = :persistent_term.get(:live_replies)
@@ -1131,6 +1199,28 @@ defmodule Ontic.PhoneProbes do
 
     {:ok, _hold} = Ontic.Holds.open_tool(row, call, :delete, "wave35-#{System.unique_integer()}")
   end
+
+  defp shown(id, tool, input, output) do
+    [
+      %{"event" => "text_delta", "message_id" => "on-#{id}", "text" => on(id)},
+      %{"event" => "message_done", "message_id" => "on-#{id}"},
+      %{
+        "event" => "tool_started",
+        "name" => "mcp__ontic__" <> tool,
+        "input" => input,
+        "call_id" => id
+      },
+      %{
+        "event" => "tool_updated",
+        "status" => "completed",
+        "output" => Jason.encode!(output),
+        "call_id" => id
+      }
+    ]
+  end
+
+  defp on(id),
+    do: "What #{id} says. " <> String.duplicate("It reads the air once a minute. ", 12)
 
   # A question of another thread, which stands above the message field of every one, comes
   # and goes.
@@ -1224,7 +1314,6 @@ defmodule Ontic.PhoneProbes do
     do: (Ontic.Runtime.info(:persistent_term.get(:live_replies)).turn_seq || 0) + 1
 
   defp reply!(text, n, words) do
-    id = :persistent_term.get(:live_replies)
     call = %{"call_id" => "live-#{n}"}
 
     events =
@@ -1239,6 +1328,11 @@ defmodule Ontic.PhoneProbes do
           ]
         end) ++ [%{"event" => "message_done", "message_id" => "live-#{n}"}]
 
+    play!(text, n, events)
+  end
+
+  defp play!(text, n, events) do
+    id = :persistent_term.get(:live_replies)
     file = Path.join(TestTmp.dir!("live-replies"), "#{n}.jsonl")
     File.write!(file, Enum.map_join(events, &(Jason.encode!(&1) <> "\n")))
     via = "pr-watch-#{Ecto.UUID.generate()}-ok"
@@ -1577,6 +1671,31 @@ defmodule Ontic.PhoneProbes do
     [Map.put(first, "head", true) | rest]
   end
 
+  defp far_station(conn, ["stream"]) do
+    {owner, ref} = conn.private.req_private.ontic_thread
+    thread = OnticWeb.ThreadLive.Thread.load("weather-station")
+    {page, _state, _id} = OnticWeb.ThreadLive.Remote.page(thread)
+    data = "event: page\ndata: #{Jason.encode!(page)}\n\n"
+    send(owner, {:remote_thread, ref, {:data, data}})
+    monitor = Process.monitor(owner)
+
+    receive do
+      {:DOWN, ^monitor, _, _, _} -> Plug.Conn.send_resp(conn, 200, "")
+    end
+  end
+
+  defp far_station(conn, ["shown", id | content]) do
+    conn = Plug.Conn.fetch_query_params(conn)
+
+    %{conn | params: Map.merge(conn.query_params, %{"slug" => "weather-station", "id" => id})}
+    |> Plug.Conn.assign(:peer_domains, [:work, :personal])
+    |> OnticWeb.Peer.ThreadFilesController.call(
+      if(content == [], do: :shown, else: :shown_content)
+    )
+  end
+
+  defp far_station(conn, _rest), do: Plug.Conn.send_resp(conn, 404, "")
+
   defp linked_log(first, last) do
     for n <- max(first, 1)..last//1 do
       at = DateTime.add(~U[2026-12-09 07:00:00Z], n, :minute) |> DateTime.to_iso8601()
@@ -1811,6 +1930,10 @@ defmodule Ontic.PhoneProbes do
           do: {gain <> "-" <> w, :counters.new(1, [])}
 
     FleetStub.online!("sparebox", %{snapshot | "waiting" => [card, hold]}, fn
+      # The weather station of this machine, as another machine sends it.
+      %{path_info: ~w(peer v1 operator threads weather-far) ++ rest} = conn ->
+        far_station(conn, rest)
+
       %{path_info: ~w(peer v1 operator threads) ++ ["import-" <> name, "stream"]} = conn ->
         {owner, ref} = conn.private.req_private.ontic_thread
         :counters.add(opens[name], 1, 1)

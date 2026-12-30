@@ -797,7 +797,7 @@ defmodule OnticWeb.ArtifactsDrawer do
   # (ontic.web.threads.req.side_panel), and the list waits under it.
   defp picked(%{here: true} = assigns) do
     ~H"""
-    <.side_panel id="artifacts-picked" title={@row.name} auto>
+    <.side_panel id="artifacts-picked">
       <figure
         id="artifacts-picked"
         phx-mounted={JS.ignore_attributes(["popover"])}

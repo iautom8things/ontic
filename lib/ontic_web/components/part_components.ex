@@ -5,29 +5,28 @@ defmodule OnticWeb.PartComponents do
 
   A widget runs in the one sandboxed frame Ontic draws: scripts alone, no
   shared origin, a lazy document from `Ontic.Parts.Html.document/2`, no referrer
-  and no permissions. Its head holds the title, Light and Dark, Desktop and
-  Phone, and in a thread Comment (the element picker) and Snap and draw;
-  Expand opens it in the panel on the right (`side_panel/1`), and from there, on the
-  phone and outside a thread it fills the screen. The .WidgetFrame hook talks
-  to the frame's bridge over a private port it hands over in one hello,
-  with a nonce per load, and treats every message as untrusted. A load
-  whose bridge stays silent for 2 seconds fails closed. The
+  and no permissions. In a thread it is a card (`launch_card/1`) that opens it
+  in the workbench beside the thread, where `workbench_widget/1` is its head and
+  `workbench_frames/1` holds the frames of all that were opened. Outside a
+  thread the frame stands in its place, and Expand fills the screen with it.
+  Both talk to the frame's bridge through assets/js/widget_frame.js. The
   Artifacts pane draws a whole page in the same frame (`page/3`).
   """
 
   use Phoenix.Component
 
-  import OnticWeb.CoreComponents, only: [button: 1, input: 1]
-  import OnticWeb.Components.Controls, only: [segmented: 1, icon_button: 1, failure: 1]
+  import OnticWeb.CoreComponents, only: [button: 1, icon: 1, input: 1]
 
-  import OnticWeb.Components.Surfaces,
-    only: [sheet: 1, open_sheet: 1, side_panel: 1, side_grip: 1]
+  import OnticWeb.Components.Controls,
+    only: [segmented: 1, icon_button: 1, failure: 1, spinner: 1]
+
+  import OnticWeb.Components.Surfaces, only: [sheet: 1, open_sheet: 1]
 
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
   alias Ontic.Parts
   alias Ontic.Parts.Chart
-  alias Phoenix.LiveView.JS
+  alias OnticWeb.DomainFocus
 
   # A whole page is taller than a widget before its frame reports.
   @page_height 640
@@ -35,6 +34,10 @@ defmodule OnticWeb.PartComponents do
   attr :entry, :map, required: true
   attr :reader, :boolean, default: false
   attr :target, :any, default: nil
+
+  # One on a linked machine is not read before it is opened, and its card says no more.
+  def part(%{reader: false, entry: %{wait: %{part: "widget"}}} = assigns),
+    do: ~H"<.launch_card entry={@entry} />"
 
   def part(%{entry: entry} = assigns) do
     result = entry[:validation] || if(assigns.reader, do: validate(entry))
@@ -57,10 +60,16 @@ defmodule OnticWeb.PartComponents do
         </div>
         """
 
+      nil when html? ->
+        ~H"<.launch_card entry={@entry} />"
+
       nil ->
         ~H"""
         <div aria-busy="true"></div>
         """
+
+      {:ok, %{kind: :html}} when not assigns.reader ->
+        ~H"<.launch_card entry={@entry} />"
 
       {:ok, %{kind: :html} = widget} ->
         changed? =
@@ -71,18 +80,13 @@ defmodule OnticWeb.PartComponents do
             widget: widget,
             changed?: changed?,
             height: Parts.height(widget),
-            # One that is still on its way is its head and an empty box.
-            src:
-              widget.html && OnticWeb.WidgetController.src(entry.id, widget, entry.widget_context),
+            src: OnticWeb.WidgetController.src(entry.id, widget, entry.widget_context),
             domain: entry.widget_context.domain,
-            wall: OnticWeb.DomainFocus.wall(OnticWeb.DomainFocus.get())
+            wall: DomainFocus.wall(DomainFocus.get())
           )
 
         ~H"""
-        <.widget :if={@reader or @src == nil} {assigns} />
-        <.side_panel :if={not @reader and @src != nil} id={@entry.id} title={@widget.title}>
-          <.widget {assigns} />
-        </.side_panel>
+        <.widget {assigns} />
         """
 
       {:error, error} when html? ->
@@ -113,7 +117,7 @@ defmodule OnticWeb.PartComponents do
         rendered =
           assigns
           |> assign(chart: chart, changed?: changed?)
-          |> chart()
+          |> chart_figure()
           |> Phoenix.HTML.Safe.to_iodata()
 
         :telemetry.execute([:ontic, :part, :render], %{bytes: IO.iodata_length(rendered)}, %{
@@ -195,26 +199,14 @@ defmodule OnticWeb.PartComponents do
     }
   end
 
-  defp chart(%{reader: false} = assigns) do
-    ~H"""
-    <.side_panel id={@entry.id} title={@chart.title}>
-      <.chart_figure {assigns} />
-    </.side_panel>
-    """
-  end
-
-  defp chart(assigns), do: chart_figure(assigns)
-
   defp chart_figure(assigns) do
     ~H"""
     <figure
       id={@entry.id}
-      phx-mounted={!@reader && JS.ignore_attributes(["popover"])}
       data-part-ref={@entry[:part_ref] || @entry.ref.id}
       class="o-chart"
     >
-      <.side_grip :if={!@reader} for={@entry.id} />
-      <div data-side-head={!@reader} class={["o-chart-head", !@reader && "cursor-pointer"]}>
+      <div class="o-chart-head">
         <figcaption id={@entry.id <> "-title"} class="min-w-0 flex-1">
           {label(@chart.title, 88)}
         </figcaption>
@@ -228,32 +220,11 @@ defmodule OnticWeb.PartComponents do
           phx-target={@target}
           phx-value-part={@entry.id}
         />
-        <.icon_button
-          :if={!@reader}
-          id={@entry.id <> "-expand-open"}
-          icon="hero-arrows-pointing-out"
-          label="Expand this chart"
-          size="sm"
-          data-side-open="full"
-        />
-        <.icon_button
-          :if={!@reader}
-          id={@entry.id <> "-side-close"}
-          icon="hero-x-mark"
-          label="Close"
-          size="sm"
-          data-side-act="close"
-        />
       </div>
       <.lamp :if={@changed?} variant={:text}>
         <span class="whitespace-normal">Data changed since this reply. Showing current values.</span>
       </.lamp>
-      <div
-        :if={@entry.mode == "chart"}
-        data-chart-view="chart"
-        data-side-tap={!@reader}
-        class={!@reader && "cursor-pointer"}
-      >
+      <div :if={@entry.mode == "chart"} data-chart-view="chart">
         <.bars :if={@chart.mark == "bar"} chart={@chart} entry={@entry} target={@target} />
         <.lines :if={@chart.mark == "line"} chart={@chart} labelledby={@entry.id <> "-title"} />
       </div>
@@ -267,8 +238,511 @@ defmodule OnticWeb.PartComponents do
     """
   end
 
-  # A widget's head, frame and the sheets it opens. Only a thread, which has
-  # a composer, offers Comment and Snap and draw.
+  attr :entry, :map, required: true
+
+  # A widget's place in its thread: a card of a fixed height, never a frame.
+  defp launch_card(assigns) do
+    domain = get_in(assigns.entry, [:widget_context, :domain])
+
+    assigns =
+      assign(assigns,
+        title: widget_title(assigns.entry),
+        domain: domain,
+        away?: domain != nil and DomainFocus.wall(DomainFocus.get()) not in [:all, domain]
+      )
+
+    ~H"""
+    <section
+      id={@entry.id}
+      data-part-ref={@entry[:part_ref] || @entry.ref.id}
+      data-marker={@entry.id}
+      data-widget-domain={@domain}
+      hidden={@away?}
+      aria-label={@title}
+      class="relative flex h-15 max-w-(--o-layout-object) min-w-0 items-center gap-3 rounded-obj border border-line bg-raised px-3 hover:bg-hover [&[hidden]]:hidden"
+    >
+      <span
+        aria-hidden="true"
+        class="grid size-7.5 shrink-0 place-items-center rounded-md bg-well"
+      >
+        <.icon name="hero-window-mini" class="size-4 text-graphite" />
+      </span>
+      <span class="grid min-w-0 flex-1">
+        <span class="truncate text-body-sm leading-body-sm font-semibold text-ink">{@title}</span>
+        <span class="truncate text-meta text-graphite">Interactive widget</span>
+      </span>
+      <.open_in_panel
+        key={@entry.id}
+        label={@title}
+        class="after:absolute after:inset-0"
+      />
+    </section>
+    """
+  end
+
+  attr :key, :string, required: true, doc: "the item's name in the workbench"
+  attr :label, :string, required: true
+  attr :size, :string, default: "sm"
+  attr :class, :string, default: nil
+
+  @doc """
+  The button that opens a widget or a file in the workbench beside the thread. It stands in an
+  element whose `data-marker` is `key`, and says Show in panel while that item is open.
+  """
+  def open_in_panel(assigns) do
+    ~H"""
+    <.button
+      id={@key <> "-marker"}
+      type="button"
+      size={@size}
+      aria-controls="thread-workbench"
+      phx-click={OnticWeb.ThreadPanel.open(@key)}
+      class={[
+        "shrink-0 [&[aria-current=true]]:border-transparent [&[aria-current=true]]:text-graphite",
+        @class
+      ]}
+    >
+      <span class="[[aria-current=true]_&]:hidden">Open in panel</span>
+      <span class="hidden [[aria-current=true]_&]:inline">Show in panel</span>
+      <span class="sr-only">: {@label}</span>
+    </.button>
+    """
+  end
+
+  defp widget_title(%{validation: {:ok, %{title: title}}}), do: title
+  defp widget_title(%{wait: %{title: title}}) when is_binary(title), do: title
+  defp widget_title(%{input: %{"spec" => %{"title" => title}}}) when is_binary(title), do: title
+  defp widget_title(_entry), do: "Widget"
+
+  @doc """
+  What the workbench's list says of the entry of a widget, or nil for one that has none to
+  open: a chart, or a widget that is not checked yet or could not be shown.
+  """
+  @spec brief(map()) :: map() | nil
+  def brief(%{validation: {:ok, %{kind: :html}}} = entry), do: widget_brief(entry)
+  def brief(%{wait: %{part: "widget"}} = entry), do: widget_brief(entry)
+  def brief(_entry), do: nil
+
+  defp widget_brief(entry) do
+    %{
+      key: entry.id,
+      id: entry.id,
+      title: widget_title(entry),
+      line: nil,
+      icon: "hero-window-mini",
+      state: "Widget",
+      asks?: false,
+      at: entry[:at],
+      part: :widget,
+      entry: entry
+    }
+  end
+
+  attr :entry, :map, required: true
+
+  @doc """
+  A widget open in the workbench: its controls over the place of its frame, which
+  `workbench_frames/1` lays there. One control bar serves whichever widget is open.
+  """
+  def workbench_widget(%{entry: %{validation: {:ok, widget}} = entry} = assigns) do
+    changed? =
+      entry.ref.source && widget.source && entry.ref.source.sha256 != widget.source.sha256
+
+    assigns = assign(assigns, widget: widget, changed?: changed?)
+
+    ~H"""
+    <section
+      id="workbench-widget"
+      aria-labelledby="workbench-widget-title"
+      class="flex min-h-0 flex-1 flex-col"
+    >
+      <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 pb-2">
+        <h3
+          id="workbench-widget-title"
+          class="relative min-w-0 flex-1 basis-48 text-body-sm font-semibold break-words text-ink"
+        >
+          <%!-- While they pick, the hint takes the title's place, so nothing moves. --%>
+          <span
+            id="workbench-widget-hint"
+            hidden
+            role="status"
+            class="absolute inset-x-0 top-0 truncate text-ink-2"
+          >
+            Tap part of the widget to comment on it.
+          </span>
+          <span id="workbench-widget-name">{@widget.title}</span>
+        </h3>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <.segmented
+            id="workbench-widget-theme"
+            label="Widget theme"
+            size="sm"
+            lit_by={:aria}
+            options={[%{value: "light", label: "Light"}, %{value: "dark", label: "Dark"}]}
+            hook={"#{inspect(__MODULE__)}.WidgetSeg"}
+            data-key="theme"
+          />
+          <.segmented
+            id="workbench-widget-width"
+            label="Widget width"
+            size="sm"
+            lit_by={:aria}
+            value={@widget.viewport}
+            options={[%{value: "desktop", label: "Desktop"}, %{value: "phone", label: "Phone"}]}
+            hook={"#{inspect(__MODULE__)}.WidgetSeg"}
+            class="max-desk:hidden"
+            data-key="width"
+          />
+          <.icon_button
+            id="workbench-widget-comment"
+            icon="hero-cursor-arrow-rays"
+            label="Comment on part of this widget"
+            size="sm"
+            pressed={false}
+            data-widget-act="comment"
+          />
+          <.icon_button
+            id="workbench-widget-snap"
+            icon="hero-camera"
+            label="Snap and draw on this widget"
+            size="sm"
+            data-widget-act="snap"
+          />
+        </div>
+        <.lamp :if={@changed?} variant={:text} class="basis-full">
+          <span class="whitespace-normal">
+            File changed since this reply. Showing the current file.
+          </span>
+        </.lamp>
+      </div>
+      <div id="workbench-room" class="min-h-0 flex-1">
+        <div id="workbench-widget-gone" hidden class="p-4">
+          <.failure
+            id="workbench-widget-failure"
+            failure={
+              %{
+                what: "A widget did not respond",
+                error: "The frame did not confirm that it loaded the widget.",
+                modules: ["OnticWeb.PartComponents"]
+              }
+            }
+          >
+            The widget did not respond. Reload the page to try again.
+          </.failure>
+        </div>
+      </div>
+      <.sheet
+        id="workbench-widget-pick"
+        desk={:popover}
+        follow
+        align={:start}
+        anchor="#workbench-widget-comment"
+        width={:pop}
+        trigger="#workbench-widget-comment"
+        focus="#workbench-widget-pick-comment"
+        aria-labelledby="workbench-widget-pick-name"
+      >
+        <form id="workbench-widget-pick-form" class="grid gap-3">
+          <p id="workbench-widget-pick-name" class="text-meta break-words text-ink-2">
+            Comment on <b data-pick-name class="font-semibold text-ink"></b>
+          </p>
+          <.input
+            type="textarea"
+            id="workbench-widget-pick-comment"
+            name="comment"
+            value=""
+            rows="3"
+            placeholder="What should change here?"
+          />
+          <div class="flex justify-end gap-2">
+            <.button type="button" intent={:tertiary} size="sm" data-pick-cancel>Cancel</.button>
+            <.button type="submit" intent={:secondary} size="sm">Add to message</.button>
+          </div>
+        </form>
+      </.sheet>
+    </section>
+    """
+  end
+
+  def workbench_widget(%{entry: %{failure: words}} = assigns) when is_binary(words) do
+    ~H"""
+    <div
+      id="workbench-widget-failed"
+      class="grid justify-items-start gap-3 p-4 text-body-sm text-ink-2"
+    >
+      <p>Could not show this. {@entry.failure}</p>
+      <.button
+        id="workbench-widget-retry"
+        type="button"
+        size="sm"
+        phx-click="shown_retry"
+        phx-value-id={@entry.id}
+      >
+        Retry
+      </.button>
+    </div>
+    """
+  end
+
+  def workbench_widget(assigns) do
+    ~H"""
+    <p
+      id="workbench-widget-loading"
+      aria-busy="true"
+      class="flex min-w-0 items-center gap-2 p-4 text-meta text-graphite"
+    >
+      <.spinner size="sm" />
+      <span class="min-w-0 truncate">{loading_words(@entry)}</span>
+    </p>
+    """
+  end
+
+  defp loading_words(%{wait: %{bytes: bytes}} = entry)
+       when is_integer(bytes) and bytes >= 1_000_000,
+       do: "Loading #{widget_title(entry)}, #{Float.round(bytes / 1_000_000, 1)} MB"
+
+  defp loading_words(entry), do: "Loading #{widget_title(entry)}"
+
+  attr :entry, :map, default: nil, doc: "the widget that is open, or nil"
+  attr :owner, :string, required: true, doc: "the thread. Another one starts with no frame"
+
+  @doc """
+  The frames of the widgets that were opened, which run on while something else is open
+  (assets/js/kept_frames.js). It stands in the workbench over the place of the open one, and
+  LiveView never touches what is in it, also when a dropped line comes back.
+  """
+  def workbench_frames(assigns) do
+    assigns = assign(assigns, :shown, shown_frame(assigns.entry))
+
+    ~H"""
+    <template id="workbench-frame-template" phx-update="ignore">
+      <iframe
+        sandbox="allow-scripts"
+        referrerpolicy="no-referrer"
+        allow=""
+        class="block size-full border-0 bg-canvas"
+      >
+      </iframe>
+    </template>
+    <div
+      id="workbench-frames"
+      phx-hook=".WorkbenchFrames"
+      phx-update="ignore"
+      data-owner={@owner}
+      data-far={@entry && @entry[:wait] && !@entry[:ready?] && !@entry[:failure] && @entry.id}
+      data-key={@shown[:key]}
+      data-src={@shown[:src]}
+      data-ref={@shown[:ref]}
+      data-domain={@shown[:domain]}
+      data-title={@shown[:title]}
+      data-width={@shown[:width]}
+      class="o-frames"
+    >
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".WorkbenchFrames">
+      import {KeptFrames} from "@/js/kept_frames.js"
+      import {WidgetFrame} from "@/js/widget_frame.js"
+
+      const str = (v, n) => (typeof v === "string" ? v.slice(0, n) : "")
+      const int = v => (Number.isInteger(v) ? v : 0)
+      const box = (v, keys) => Object.fromEntries(keys.map(k => [k, int(v?.[k])]))
+      const $ = id => document.getElementById("workbench-" + id)
+
+      export default {
+        mounted() {
+          this.body = this.el.parentElement
+          this.lines = new Map()
+          this.frames = new KeptFrames(this.el, {gone: key => this.ended(key)})
+          this.room = new ResizeObserver(() => this.lay())
+          this.asked = new AbortController()
+          const {signal} = this.asked
+          this.body.addEventListener("ontic:widget-seg", e => this.seg(e.detail), {signal})
+          this.body.addEventListener("click", e => {
+            const act = e.target.closest("[data-widget-act]")?.dataset.widgetAct
+            if (act === "comment") this.picking(!("picking" in this.el.dataset))
+            else if (act === "snap") this.snap()
+            else if (e.target.closest("[data-pick-cancel]")) this.closePick()
+          }, {signal})
+          this.body.addEventListener("submit", e => {
+            if (e.target !== $("widget-pick-form")) return
+            e.preventDefault()
+            this.comment(e.target)
+          }, {signal})
+          window.addEventListener("click", e => this.link(e), {signal, capture: true})
+          this.handleEvent("widget:focus", ({wall}) => this.focus(wall))
+          this.owner = this.el.dataset.owner
+          this.sync()
+        },
+        updated() { this.sync() },
+        destroyed() {
+          this.asked.abort()
+          this.room.disconnect()
+          for (const line of this.lines.values()) line.end()
+        },
+        // Shows the frame of the open widget, and parks it when something else is open.
+        sync() {
+          const {owner, far, key, src} = this.el.dataset
+          if (owner !== this.owner) {
+            this.owner = owner
+            for (const kept of [...this.lines.keys()]) this.drop(kept)
+          }
+          if (far && far !== this.far) this.pushEvent("shown_near", {id: far})
+          this.far = far
+          if (key !== this.key) this.picking(false)
+          this.key = key
+          if (!key || !src) return this.frames.park()
+          if (this.place !== $("room")) {
+            this.room.disconnect()
+            this.place = $("room")
+            if (this.place) this.room.observe(this.place)
+          }
+          this.lay()
+          this.frames.show(key, holder => this.fill(holder, key))
+          // The controls of a widget opened after a card have their hooks a moment later.
+          requestAnimationFrame(() => this.lights())
+        },
+        fill(holder, key) {
+          const {src, title, width, domain} = this.el.dataset
+          const frame = $("frame-template").content.firstElementChild.cloneNode()
+          frame.title = title
+          frame.src = src
+          holder.dataset.width = width
+          if (domain) holder.dataset.domain = domain
+          this.lines.set(key, new WidgetFrame(frame, {
+            pick: d => { if (key === this.key) this.picked(d) },
+            pickCancel: () => { if (key === this.key) this.picking(false) },
+            gone: () => { holder.dataset.gone = ""; this.lights() },
+          }))
+          holder.append(frame)
+        },
+        ended(key) {
+          this.lines.get(key)?.end()
+          this.lines.delete(key)
+        },
+        drop(key) {
+          this.frames.drop(key)
+          this.ended(key)
+        },
+        // Over the place the workbench leaves for it. A parked frame keeps its last size.
+        lay() {
+          const place = this.place
+          if (!place?.isConnected || !place.offsetWidth || !place.offsetHeight) return
+          // Offsets, since the workbench may still slide in, and the page moves on between two
+          // reads of where things are.
+          Object.assign(this.el.style, {
+            left: place.offsetLeft + "px", top: place.offsetTop + "px",
+            width: place.offsetWidth + "px", height: place.offsetHeight + "px",
+          })
+        },
+        line() { return this.lines.get(this.key) },
+        holder() { return this.frames.holder(this.key) },
+        lights() {
+          const line = this.line(), holder = this.holder()
+          if (!line) return
+          const light = (id, detail) => $(id)?.dispatchEvent(new CustomEvent("ontic:widget-light", {detail}))
+          light("widget-theme", line.theme)
+          light("widget-width", holder.dataset.width)
+          const gone = "gone" in holder.dataset
+          const failure = $("widget-gone")
+          if (failure) this.js()[gone ? "removeAttribute" : "setAttribute"](failure, "hidden", "")
+          for (const id of ["widget-comment", "widget-snap"]) if ($(id)) $(id).disabled = gone
+        },
+        seg({key, value}) {
+          if (key === "theme" && (value === "light" || value === "dark")) this.line()?.paint(value)
+          else if (key === "width" && (value === "desktop" || value === "phone") && this.holder()) this.holder().dataset.width = value
+        },
+        // Of the other domain they are taken away, and so is their card in the thread.
+        focus(wall) {
+          const away = domain => !!domain && wall !== "all" && domain !== wall
+          for (const key of [...this.lines.keys()]) if (away(this.frames.holder(key)?.dataset.domain)) this.drop(key)
+          for (const card of document.querySelectorAll("[data-widget-domain]"))
+            this.js()[away(card.dataset.widgetDomain) ? "setAttribute" : "removeAttribute"](card, "hidden", "")
+        },
+        width() { return matchMedia("(max-width: 760px)").matches ? "phone" : this.holder()?.dataset.width || "desktop" },
+        picking(on) {
+          if (on && !this.line()) return
+          $("widget-comment")?.setAttribute("aria-pressed", String(on))
+          if (on) this.el.dataset.picking = ""
+          else delete this.el.dataset.picking
+          if ($("widget-hint")) $("widget-hint").hidden = !on
+          $("widget-name")?.classList.toggle("invisible", on)
+          this.line()?.post({type: "pick", on})
+          if (!on) this.closePick()
+        },
+        picked(d) {
+          this.picking(false)
+          this.pick = {
+            selector: str(d.selector, 300), name: str(d.label, 80), text: str(d.text, 280),
+            html: str(d.html, 600), rect: box(d.rect, ["x", "y", "w", "h"]), viewport: box(d.viewport, ["w", "h"]),
+            theme: d.theme === "dark" || d.theme === "light" ? d.theme : this.line().theme,
+          }
+          const sheet = $("widget-pick")
+          if (!this.pick.selector || !sheet) return
+          sheet.querySelector("[data-pick-name]").textContent = this.pick.name || "this part"
+          sheet.dataset.state = "open"
+        },
+        comment(form) {
+          const field = form.querySelector("textarea")
+          this.pushEvent("chip-add", {
+            kind: "element", part: this.el.dataset.ref, label: this.el.dataset.title,
+            width: this.width(), comment: field.value, ...this.pick,
+          })
+          field.value = ""
+          this.closePick()
+        },
+        closePick() {
+          const sheet = $("widget-pick")
+          if (sheet?.dataset.state === "open") sheet.dataset.state = "closed"
+        },
+        snap() {
+          const line = this.line()
+          if (!line) return
+          const widget = {part: this.key, title: this.el.dataset.title, width: this.width(), theme: line.theme}
+          window.dispatchEvent(new CustomEvent("ontic:snap", {detail: {widget}}))
+        },
+        // A row of the Artifacts tab, or a link in a message, that names what stands in this
+        // thread: a widget opens beside it, a chart comes into view, a picture opens.
+        link(e) {
+          if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+          const from = e.target.closest?.("[data-side-for], a[data-entity=page]")
+          if (!from) return
+          let ref = from.dataset.sideFor, picture
+          if (!ref) {
+            const url = new URL(from.href)
+            const item = url.pathname === "/artifacts" && url.searchParams.get("item")
+            // A linked machine's artifact has its name in front.
+            if (item) ref = item.split("--").at(-1)
+            else picture = url.pathname
+          }
+          const entries = document.getElementById("entries")
+          const shown = ref && entries?.querySelector(`[data-part-ref="${CSS.escape(ref)}"]:not([hidden])`)
+          const open = shown?.querySelector(":scope > [aria-controls=thread-workbench]") ||
+            (picture && entries?.querySelector(`[data-picture="${CSS.escape(picture)}"]`))
+          if (!open && (!shown || from.dataset.sideFor)) return
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          if (open) return open.click()
+          window.dispatchEvent(new CustomEvent("phx:ask:reveal", {detail: {id: shown.id}}))
+        },
+      }
+    </script>
+    """
+  end
+
+  defp shown_frame(%{validation: {:ok, %{kind: :html} = widget}} = entry) do
+    %{
+      key: entry.id,
+      src: OnticWeb.WidgetController.src(entry.id, widget, entry.widget_context),
+      ref: entry.ref.id,
+      domain: entry.widget_context.domain,
+      title: widget.title,
+      width: widget.viewport
+    }
+  end
+
+  defp shown_frame(_other), do: %{}
+
+  # A widget outside a thread: its head and its frame, at its place.
   defp widget(assigns) do
     ~H"""
     <figure
@@ -277,27 +751,12 @@ defmodule OnticWeb.PartComponents do
       data-widget
       class="o-widget relative grid w-full min-w-0 max-w-(--o-layout-object) gap-2"
     >
-      <.side_grip :if={not @reader and @src != nil} for={@entry.id} />
-      <div
-        data-side-head={not @reader}
-        class={["flex flex-wrap items-center gap-x-3 gap-y-2", not @reader && "cursor-pointer"]}
-      >
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
         <figcaption
           id={@entry.id <> "-title"}
-          class="relative min-w-0 flex-1 basis-48 text-body-sm font-semibold break-words text-ink"
+          class="min-w-0 flex-1 basis-48 text-body-sm font-semibold break-words text-ink"
         >
-          <%!-- While they pick, the hint takes the title's place, so the thread never moves. --%>
-          <span
-            :if={not @reader}
-            id={@entry.id <> "-hint"}
-            data-widget-hint
-            hidden
-            role="status"
-            class="absolute inset-x-0 top-0 truncate text-ink-2"
-          >
-            Tap part of the widget to comment on it.
-          </span>
-          <span data-widget-title>{@widget[:caption] || @widget.title}</span>
+          {@widget[:caption] || @widget.title}
         </figcaption>
         <div class="flex flex-wrap items-center gap-1.5">
           <.segmented
@@ -306,7 +765,7 @@ defmodule OnticWeb.PartComponents do
             size="sm"
             lit_by={:aria}
             options={[%{value: "light", label: "Light"}, %{value: "dark", label: "Dark"}]}
-            hook={@src && "#{inspect(__MODULE__)}.WidgetSeg"}
+            hook={"#{inspect(__MODULE__)}.WidgetSeg"}
             data-key="theme"
           />
           <.segmented
@@ -316,26 +775,9 @@ defmodule OnticWeb.PartComponents do
             lit_by={:aria}
             value={@widget.viewport}
             options={[%{value: "desktop", label: "Desktop"}, %{value: "phone", label: "Phone"}]}
-            hook={@src && "#{inspect(__MODULE__)}.WidgetSeg"}
+            hook={"#{inspect(__MODULE__)}.WidgetSeg"}
             class="max-desk:hidden"
             data-key="width"
-          />
-          <.icon_button
-            :if={not @reader}
-            id={@entry.id <> "-comment"}
-            icon="hero-cursor-arrow-rays"
-            label="Comment on part of this widget"
-            size="sm"
-            pressed={false}
-            data-widget-act="comment"
-          />
-          <.icon_button
-            :if={not @reader}
-            id={@entry.id <> "-snap"}
-            icon="hero-camera"
-            label="Snap and draw on this widget"
-            size="sm"
-            data-widget-act="snap"
           />
           <.icon_button
             id={@entry.id <> "-expand-open"}
@@ -343,15 +785,6 @@ defmodule OnticWeb.PartComponents do
             label="Expand this widget"
             size="sm"
             data-widget-act="expand"
-            data-side-open
-          />
-          <.icon_button
-            :if={not @reader and @src != nil}
-            id={@entry.id <> "-side-close"}
-            icon="hero-x-mark"
-            label="Close the panel"
-            size="sm"
-            data-side-act="close"
           />
         </div>
       </div>
@@ -360,10 +793,7 @@ defmodule OnticWeb.PartComponents do
           File changed since this reply. Showing the current file.
         </span>
       </.lamp>
-      <div :if={!@src} class="rounded-obj border border-edge" style={"height: #{@height + 2}px"}>
-      </div>
       <div
-        :if={@src}
         id={@entry.id <> "-frame"}
         phx-hook=".WidgetFrame"
         phx-update="ignore"
@@ -371,11 +801,10 @@ defmodule OnticWeb.PartComponents do
         data-domain={@domain}
         data-wall={@wall}
         data-ref={@entry.ref.id}
-        data-title={@widget.title}
         data-width={@widget.viewport}
         class={[
           "relative mx-auto w-full overflow-hidden rounded-obj border border-edge bg-canvas",
-          "data-[width=phone]:max-w-(--o-layout-phone) data-picking:outline-2 data-picking:-outline-offset-2 data-picking:outline-focus"
+          "data-[width=phone]:max-w-(--o-layout-phone)"
         ]}
       >
         <dialog
@@ -438,35 +867,6 @@ defmodule OnticWeb.PartComponents do
           </.failure>
         </div>
       </div>
-      <.sheet
-        :if={not @reader and @src != nil}
-        id={@entry.id <> "-pick"}
-        desk={:popover}
-        follow
-        anchor={"#" <> @entry.id <> "-comment"}
-        width={:panel}
-        trigger={"#" <> @entry.id <> "-comment"}
-        focus={"#" <> @entry.id <> "-pick-comment"}
-        aria-labelledby={@entry.id <> "-pick-name"}
-      >
-        <form id={@entry.id <> "-pick-form"} data-pick-form class="grid gap-3">
-          <p id={@entry.id <> "-pick-name"} class="text-meta break-words text-ink-2">
-            Comment on <b data-pick-name class="font-semibold text-ink"></b>
-          </p>
-          <.input
-            type="textarea"
-            id={@entry.id <> "-pick-comment"}
-            name="comment"
-            value=""
-            rows="3"
-            placeholder="What should change here?"
-          />
-          <div class="flex justify-end gap-2">
-            <.button type="button" intent={:tertiary} size="sm" data-pick-cancel>Cancel</.button>
-            <.button type="submit" intent={:secondary} size="sm">Add to message</.button>
-          </div>
-        </form>
-      </.sheet>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".WidgetSeg">
         // Light and Dark, Desktop and Phone: the browser holds the choice
         // and tells the widget's frame through ontic:widget-seg.
@@ -476,7 +876,8 @@ defmodule OnticWeb.PartComponents do
               const option = event.target.closest("[role=radio]")
               if (!option) return
               this.light(option.dataset.value)
-              this.el.closest("figure")?.dispatchEvent(new CustomEvent("ontic:widget-seg", {
+              this.el.dispatchEvent(new CustomEvent("ontic:widget-seg", {
+                bubbles: true,
                 detail: {key: option.dataset.key, value: option.dataset.value},
               }))
             })
@@ -492,7 +893,7 @@ defmodule OnticWeb.PartComponents do
         }
       </script>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".WidgetFrame">
-        import {heard, joined, left} from "@/js/framed_ink.js"
+        import {WidgetFrame} from "@/js/widget_frame.js"
 
         const MIN = 96, MAX = 1600
         // The height each widget last had at a width, so the next visit draws it as tall at once.
@@ -517,28 +918,6 @@ defmodule OnticWeb.PartComponents do
           try { localStorage.setItem(HEIGHTS, JSON.stringify([...all].slice(-KEPT))) } catch {}
         }
         window.addEventListener("pagehide", saveHeights)
-        const pageTheme = () => {
-          const t = document.documentElement.dataset.theme
-          if (t === "light" || t === "dark") return t
-          return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
-        }
-        const str = (v, n) => (typeof v === "string" ? v.slice(0, n) : "")
-        const int = v => (Number.isInteger(v) ? v : 0)
-        const box = (v, keys) => Object.fromEntries(keys.map(k => [k, int(v?.[k])]))
-        // One frame's private line: a fresh port and nonce for each load. A
-        // message without the current nonce is from a stale frame and drops.
-        const connect = (frame, theme, on) => {
-          const channel = new MessageChannel()
-          const nonce = crypto.randomUUID()
-          channel.port1.onmessage = ({data}) => {
-            if (data && data.nonce === nonce && typeof data.type === "string") on[data.type]?.(data)
-          }
-          frame.contentWindow?.postMessage({type: "ontic:hello", nonce, theme}, "*", [channel.port2])
-          return {post: m => channel.port1.postMessage(m), close: () => channel.port1.close()}
-        }
-        // Every load says hello. The widget's own document answers ready
-        // from its bridge; a frame moved in the page reloads that same
-        // document and answers too. A timeout can also mean a failed GET.
         export default {
           mounted() {
             this.figure = this.el.closest("figure")
@@ -555,30 +934,14 @@ defmodule OnticWeb.PartComponents do
               this.collapse()
             })
             this.part = this.el.dataset.part
-            this.theme = pageTheme()
-            this.frame.style.colorScheme = this.theme
+            this.line = new WidgetFrame(this.frame, {
+              height: value => { if (!this.dialog.matches(":modal")) this.size(Math.min(MAX, Math.max(MIN, Math.round(value)))) },
+              gone: () => this.gone(),
+            })
             this.lights()
             this.src = this.frame.getAttribute("src")
             const key = this.sizeKey(), last = unsaved.get(key) || heights().get(key)
             if (last) this.frame.style.height = last + "px"
-            this.frame.addEventListener("load", () => {
-              this.disconnectFrame()
-              delete this.frame.dataset.typed
-              if (!this.frame.hasAttribute("src")) return
-              const timer = this.timer = setTimeout(() => this.gone(), 2000)
-              this.line = connect(this.frame, this.theme, {
-                ready: () => clearTimeout(timer),
-                height: d => { if (!this.dialog.matches(":modal") && typeof d.value === "number") this.size(Math.min(MAX, Math.max(MIN, Math.round(d.value)))) },
-                pick: d => this.picked(d),
-                pick_cancel: () => this.picking(false),
-                typed: () => { this.frame.dataset.typed = "" },
-                search: () => { if (document.activeElement === this.frame) window.dispatchEvent(new CustomEvent("ontic:search")) },
-                snap: () => { if (document.activeElement === this.frame) window.dispatchEvent(new CustomEvent("ontic:snap")) },
-                parts: d => heard(this.frame, d),
-                boxes: d => heard(this.frame, d),
-              })
-              joined(this.frame, m => this.post(m))
-            })
             this.handleEvent("widget:focus", ({wall}) => this.focusWidget(wall))
             this.focusWidget(this.el.dataset.wall)
             this.onSeg = e => this.seg(e.detail)
@@ -586,23 +949,14 @@ defmodule OnticWeb.PartComponents do
               const button = e.target.closest("[data-widget-act]")
               if (button && this.figure.contains(button)) this.act(button.dataset.widgetAct, button)
             }
-            this.onLook = () => {
-              const css = document.getElementById("ontic-look")?.textContent || ""
-              this.post({type: "look", css})
-            }
             this.figure.addEventListener("ontic:widget-seg", this.onSeg)
             this.figure.addEventListener("click", this.onAct)
-            window.addEventListener("ontic:look", this.onLook)
-            this.pickSheet = document.getElementById(this.part + "-pick")
-            this.pickSheet?.querySelector("form")?.addEventListener("submit", e => { e.preventDefault(); this.comment() })
-            this.pickSheet?.querySelector("[data-pick-cancel]")?.addEventListener("click", () => this.closePick())
           },
           destroyed() {
             this.releaseEscape()
             this.figure?.removeEventListener("ontic:widget-seg", this.onSeg)
             this.figure?.removeEventListener("click", this.onAct)
-            window.removeEventListener("ontic:look", this.onLook)
-            this.disconnectFrame()
+            this.line.end()
           },
           sizeKey() { return this.el.dataset.ref + " " + this.el.clientWidth },
           size(height) {
@@ -611,21 +965,12 @@ defmodule OnticWeb.PartComponents do
             clearTimeout(saving)
             saving = setTimeout(saveHeights, 1000)
           },
-          disconnectFrame() {
-            clearTimeout(this.timer)
-            left(this.frame)
-            this.line?.close()
-            this.line = null
-          },
           focusWidget(wall) {
             const domain = this.el.dataset.domain
             const hide = domain && wall !== "all" && domain !== wall
             if (hide) {
               this.collapse()
-              this.leaveSide()
-              this.closePick()
-              this.picking(false)
-              this.disconnectFrame()
+              this.line.leave()
               this.frame.removeAttribute("src")
               this.figure.style.display = "none"
             } else if (!this.frame.hasAttribute("src")) {
@@ -633,70 +978,25 @@ defmodule OnticWeb.PartComponents do
               this.frame.src = this.src
             }
           },
-          post(m) { this.line?.post(m) },
-          leaveSide() { this.el.dispatchEvent(new CustomEvent("ontic:side-close", {bubbles: true})) },
           gone() {
-            this.disconnectFrame()
             this.collapse()
-            this.leaveSide()
             this.dialog.remove()
-            this.picking(false)
             this.el.querySelector("[data-widget-gone]").hidden = false
             for (const b of this.figure.querySelectorAll("[data-widget-act]")) b.disabled = true
           },
           lights() {
-            this.figure.querySelector(`#${this.part}-theme`)?.dispatchEvent(new CustomEvent("ontic:widget-light", {detail: this.theme}))
+            this.figure.querySelector(`#${this.part}-theme`)?.dispatchEvent(new CustomEvent("ontic:widget-light", {detail: this.line.theme}))
           },
           seg({key, value}) {
             if (key === "theme" && (value === "light" || value === "dark")) {
-              this.theme = value
-              this.frame.style.colorScheme = value
-              this.post({type: "theme", value})
+              this.line.paint(value)
             } else if (key === "width" && (value === "desktop" || value === "phone")) {
               this.el.dataset.width = value
             }
           },
           act(name, button) {
-            if (name === "comment") this.picking(button.getAttribute("aria-pressed") !== "true")
-            else if (name === "snap") this.snap()
-            else if (name === "expand") this.expand(button)
+            if (name === "expand") this.expand(button)
             else if (name === "collapse") this.collapse()
-          },
-          width() { return window.matchMedia("(max-width: 760px)").matches ? "phone" : this.el.dataset.width },
-          picking(on) {
-            const button = document.getElementById(this.part + "-comment")
-            button?.setAttribute("aria-pressed", String(on))
-            if (on) this.el.dataset.picking = ""
-            else delete this.el.dataset.picking
-            const hint = this.figure.querySelector("[data-widget-hint]")
-            if (hint) hint.hidden = !on
-            this.figure.querySelector("[data-widget-title]").classList.toggle("invisible", on)
-            this.line?.post({type: "pick", on})
-          },
-          picked(d) {
-            this.picking(false)
-            this.pick = {
-              selector: str(d.selector, 300), name: str(d.label, 80), text: str(d.text, 280),
-              html: str(d.html, 600), rect: box(d.rect, ["x", "y", "w", "h"]), viewport: box(d.viewport, ["w", "h"]),
-              theme: d.theme === "dark" || d.theme === "light" ? d.theme : this.theme,
-            }
-            if (!this.pick.selector || !this.pickSheet) return
-            this.pickSheet.querySelector("[data-pick-name]").textContent = this.pick.name || "this part"
-            this.pickSheet.dataset.state = "open"
-          },
-          comment() {
-            const field = this.pickSheet.querySelector("textarea")
-            this.pushEvent("chip-add", {
-              kind: "element", part: this.el.dataset.ref, label: this.el.dataset.title,
-              width: this.width(), comment: field.value, ...this.pick,
-            })
-            field.value = ""
-            this.closePick()
-          },
-          closePick() { if (this.pickSheet) this.pickSheet.dataset.state = "closed" },
-          snap() {
-            const widget = {part: this.part, title: this.el.dataset.title, width: this.width(), theme: this.theme}
-            window.dispatchEvent(new CustomEvent("ontic:snap", {detail: {widget}}))
           },
           // Keep the inline slot the same size while the dialog is in the top layer.
           expand(button) {

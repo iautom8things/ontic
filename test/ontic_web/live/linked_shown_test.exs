@@ -225,9 +225,8 @@ defmodule OnticWeb.LinkedShownTest do
     assert shown(view) == @all
     assert reads() == []
     assert has_element?(view, "#wait-part-c-chart", "Loading Runs by day")
-    assert has_element?(view, "#wait-part-c-widget", "Loading Queue layout, 8.4 MB")
-    # What still loads has nothing to open on the right.
-    refute has_element?(view, "[data-side-act=close]")
+    # A widget has its card at once and is read when it is opened.
+    assert has_element?(view, "section#part-c-widget[data-marker]", "Queue layout")
     assert has_element?(view, "#wait-files-c-file", "Loading plan.md")
     assert has_element?(view, "#wait-images-c-image", "Loading a picture")
     refute has_element?(view, "#entries iframe, #entries img")
@@ -235,9 +234,13 @@ defmodule OnticWeb.LinkedShownTest do
     assert at.("entry-msg-m-0") < at.(hd(@all))
     assert at.(List.last(@all)) < at.("entry-msg-m-1")
 
-    near(view)
+    near(view, @all -- ["entry-part-c-widget"])
+    refute Enum.any?(reads(), &(&1 =~ "c-widget"))
+    render_hook(view, "open_workbench", %{"id" => "part-c-widget"})
+    assert has_element?(view, "#workbench-widget-loading", "Loading Queue layout, 8.4 MB")
+    assert has_element?(view, "#workbench-frames[data-far=part-c-widget]:not([data-src])")
+    near(view, ["entry-part-c-widget"])
     read = reads()
-    assert "file?thumb=1" in read
     # What the widget packs to does not fit in two pieces.
     assert Enum.count(read, &(&1 == "part-c-widget/content")) > 2
 
@@ -245,9 +248,8 @@ defmodule OnticWeb.LinkedShownTest do
     view |> element("#part-c-chart [data-value=table]") |> render_click()
     assert has_element?(view, "#part-c-chart [data-chart-view=table]", "Tue")
 
-    assert has_element?(view, "#part-c-widget [data-widget-title]", "Queue layout")
-    assert has_element?(view, "#part-c-widget-place > #part-c-widget #part-c-widget-side-close")
-    [_, src] = Regex.run(~r/src="([^"]+)"/, view |> element("#part-c-widget-iframe") |> render())
+    assert has_element?(view, "#workbench-widget h3", "Queue layout")
+    [_, src] = Regex.run(~r/data-src="([^"]+)"/, view |> element("#workbench-frames") |> render())
     html = c.conn |> get(src) |> html_response(200)
     assert html =~ "<p>queue</p>"
     assert byte_size(html) > @most
@@ -262,15 +264,13 @@ defmodule OnticWeb.LinkedShownTest do
     assert has_element?(view, "#part-c-chart[data-part-ref=p-#{String.duplicate("a", 16)}]")
     assert has_element?(view, "#part-c-widget[data-part-ref=p-#{String.duplicate("b", 16)}]")
 
-    # Each opens in the panel on the right, a chart and a file also over the whole screen.
-    assert has_element?(view, "#part-c-chart-place > #part-c-chart button[data-side-open=full]")
-    assert has_element?(view, "#files-c-file .o-side > .md-code button[data-side-open=full]")
-    assert has_element?(view, "#entry-images-c-image .o-side button[data-side-open] img")
-
-    assert has_element?(
-             view,
-             "#entry-images-c-image .o-side img[data-side-src^='/instances/annex/']"
-           )
+    # A file opens beside the thread too, and a chart and a picture stay in it.
+    refute has_element?(view, "#entry-part-c-chart [aria-controls=thread-workbench]")
+    assert has_element?(view, "#entry-images-c-image button[data-picture^='/instances/annex/']")
+    [_, file] = Regex.run(~r/data-marker="(files-c-file[^"]*)"/, render(view))
+    assert has_element?(view, "[id='#{file}-marker'][aria-controls=thread-workbench]")
+    render_hook(view, "open_workbench", %{"id" => file})
+    assert has_element?(view, "#workbench-file code", "Ship on Friday")
 
     # The page that comes back after a lost line asks for nothing again and keeps the table.
     send(stream.stub, :close_stream)
@@ -284,7 +284,8 @@ defmodule OnticWeb.LinkedShownTest do
     # Nor does a page that opens anew, but for the file, which may have changed.
     {again, _stream} = open!(c)
     assert has_element?(again, "#part-c-chart [data-chart-view=chart]", "Tue")
-    assert has_element?(again, "#part-c-widget-iframe")
+    render_hook(again, "open_workbench", %{"id" => "part-c-widget"})
+    assert has_element?(again, "#workbench-frames[data-src]")
     assert has_element?(again, "#entry-images-c-image img")
     near(again)
     assert reads() == ["files-c-file"]
@@ -295,7 +296,8 @@ defmodule OnticWeb.LinkedShownTest do
     annex!(c.thread)
     {view, _stream} = open!(c)
     near(view, ["entry-part-c-widget"])
-    assert has_element?(view, "#part-c-widget-iframe")
+    render_hook(view, "open_workbench", %{"id" => "part-c-widget"})
+    assert has_element?(view, "#workbench-frames[data-src]")
     File.rm_rf!(Path.join(Ontic.Paths.cache_dir(), "linked-content"))
 
     ExUnit.CaptureLog.capture_log(fn ->
