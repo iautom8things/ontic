@@ -166,6 +166,46 @@ defmodule Ontic.Updates.EverywhereTest do
     shows!(&(&1.show == :done))
   end
 
+  test "a machine that looks online and does not answer is asked again after a pause", c do
+    test = self()
+
+    FleetStub.online!("annex", %{"updates" => json(there("0.2.50"))}, fn conn ->
+      if conn.request_path == "/peer/v1/operator/updates", do: send(test, :asked)
+      conn |> Plug.Conn.put_status(503) |> Req.Test.json(%{})
+    end)
+
+    server = UpdaterStub.everywhere!()
+    UpdaterStub.says!(c.dir, "approve", ran())
+    tap!()
+    assert_receive :asked, 2_000
+
+    # News of it does not bring the next ask forward.
+    changed("annex")
+    refute_receive :asked, 400
+    assert [%{ended_at: nil}] = Repo.all(Wish)
+
+    # The next one comes by itself, and the pause after it is longer.
+    paused = fn -> :sys.get_state(server).paused["annex"] end
+    assert {1, first} = paused.()
+    now = System.monotonic_time(:millisecond)
+    :sys.replace_state(server, &put_in(&1.paused["annex"], {1, now}))
+    changed("annex")
+    assert_receive :asked, 2_000
+    assert eventually(fn -> match?({2, _until}, paused.()) end)
+    assert elem(paused.(), 1) > first
+
+    # Once it was away, it is asked as soon as it is back.
+    is!("annex", :offline)
+    assert eventually(fn -> paused.() == nil end)
+    is!("annex", :online)
+    assert_receive :asked, 2_000
+
+    # A tap waits for no pause either.
+    assert eventually(fn -> paused.() != nil end)
+    assert {:ok, _state} = Everywhere.retry("annex")
+    assert_receive :asked, 2_000
+  end
+
   test "with only machines that are off there is no button until one is back", %{dir: dir} do
     UpdaterStub.says!(dir, "status", ran())
     Machine.ask()
