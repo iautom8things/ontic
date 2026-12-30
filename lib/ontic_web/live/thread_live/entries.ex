@@ -771,11 +771,17 @@ defmodule OnticWeb.ThreadLive.Entries do
     {state, from_ring} =
       Enum.reduce(ring, {state, []}, fn stamped, {state, acc} ->
         {state, changed} = step(state, stamped)
-        {state, merge(acc, changed)}
+        gone = dropped(stamped)
+        {state, acc |> Enum.reject(&(&1.id in gone)) |> merge(changed)}
       end)
 
     {upgrade(from_storage, from_ring), state}
   end
+
+  @doc "The ids of the entries a stamped event takes off the page."
+  @spec dropped(map()) :: [String.t()]
+  def dropped(%{event: {:message_dropped, %{message_id: id}}}), do: ["msg-" <> id]
+  def dropped(_stamped), do: []
 
   # A ring entry under a stored entry's id, such as a stored Read's
   # picture a later thread.show_image captions, takes that entry's place,
@@ -1746,6 +1752,14 @@ defmodule OnticWeb.ThreadLive.Entries do
       {_none, msgs} ->
         {%{state | msgs: msgs, n: state.n + 1}, []}
     end
+  end
+
+  # The next try takes the place of a reply the harness stopped, its name and mark too.
+  defp on(state, {:message_dropped, %{message_id: id}}, _at) do
+    {msg, msgs} = Map.pop(state.msgs, id)
+    state = %{state | msgs: msgs}
+    state = if msg && msg.head?, do: %{state | head?: false, head_at: nil}, else: state
+    {state, []}
   end
 
   defp on(state, {:tool_started, %{call_id: id, name: name} = info}, at) do

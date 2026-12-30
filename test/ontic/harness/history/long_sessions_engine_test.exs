@@ -9,6 +9,7 @@ defmodule Ontic.Harness.History.LongSessionsEngineTest do
 
   import Ontic.ClaudeTranscript
 
+  alias Ontic.Harness.{ACP, Antigravity}
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.Grok.Store, as: GrokStore
   alias Ontic.Harness.History.{Claude, Codex, OffsetIndex, Search}
@@ -515,6 +516,111 @@ defmodule Ontic.Harness.History.LongSessionsEngineTest do
     assert {:ok, %{prompts: 1, cursor: nil}} = AgyStore.window(pointer2, nil, nil)
   end
 
+  @tag spec: "ontic.harness.acp.req.history_from_store"
+  test "a reply agy stopped is no reply, and one from before a compaction is" do
+    home = Ontic.TestTmp.dir!("agy-stopped")
+    pointer = %{"harness" => "antigravity", "home" => home, "id" => "agy-stopped-1"}
+
+    write_agy_db!(home, "agy-stopped-1", [
+      {:user, "Is the export done?"},
+      {:reply, 5, "It started at nine."},
+      {:reply, 7, "First try"},
+      {:reply, 6, "Second try"},
+      {:call, "call-1"},
+      {:reply, 3, "It is done."}
+    ])
+
+    said = ["Is the export done?", "It started at nine.", "", "It is done."]
+
+    for read <- [&AgyStore.read/1, &AgyStore.read_range(&1, 0, nil)] do
+      assert {:ok, messages} = read.(pointer)
+      assert Enum.map(messages, & &1.text) == said
+      # The stopped try's own call stays on the page, and joins no other reply.
+      assert [_, %{tools: []}, %{tools: [%{call_id: "call-1"}]}, %{tools: []}] = messages
+    end
+
+    assert {:ok, %{messages: page}} = AgyStore.window(pointer, nil, nil)
+    assert Enum.map(page, & &1.text) == said
+
+    assert {:ok, found} = AgyStore.search_prose(pointer)
+
+    assert Enum.map(found, & &1.text) ==
+             ["It is done.", "It started at nine.", "Is the export done?"]
+
+    jsonl =
+      Path.join([home, "antigravity-cli", "brain", "agy-stopped-2", "transcript_full.jsonl"])
+
+    File.mkdir_p!(Path.dirname(jsonl))
+
+    File.write!(
+      jsonl,
+      for {status, text} <- [{"ERROR", "First try"}, {"CANCELED", "Second"}, {"DONE", "Done."}] do
+        json_line(%{type: "PLANNER_RESPONSE", status: status, content: text, created_at: @at})
+      end
+    )
+
+    assert {:ok, [%{text: "Done."}]} = AgyStore.read(%{pointer | "id" => "agy-stopped-2"})
+  end
+
+  @tag spec: "ontic.harness.acp.req.history_from_store"
+  test "a live try agy stopped leaves the page when the next one starts" do
+    home = Ontic.TestTmp.dir!("agy-live-stopped")
+
+    write_agy_db!(home, "s-1", [
+      {:user, "Is the export done?"},
+      {:reply, 3, "Looking."},
+      {:reply, 7, "First try\n"},
+      {:reply, 2, "It is"}
+    ])
+
+    state =
+      struct!(ACP,
+        agent: Antigravity,
+        harness: :antigravity,
+        acp_id: "s-1",
+        home: home,
+        phase: :ready,
+        prompt: 7
+      )
+
+    {events, _state} =
+      Enum.flat_map_reduce(
+        [{"1", "Looking."}, {"2", "First "}, {"2", "try"}, {"3", "It is"}, {"3", " done."}],
+        state,
+        fn {step, text}, state ->
+          line =
+            Jason.encode!(%{
+              method: "session/update",
+              params: %{
+                sessionId: "s-1",
+                update: %{
+                  sessionUpdate: "agent_message_chunk",
+                  messageId: step,
+                  content: %{type: "text", text: text}
+                }
+              }
+            })
+
+          {events, [], state} = Antigravity.handle_line(line, state)
+          {events, state}
+        end
+      )
+
+    assert [
+             {:text_delta, %{message_id: first, text: "Looking."}},
+             {:message_done, %{message_id: first}},
+             {:text_delta, %{message_id: second}},
+             {:text_delta, %{message_id: second}},
+             {:message_dropped, %{message_id: second}},
+             {:text_delta, %{message_id: third}},
+             {:text_delta, %{message_id: third}}
+           ] = events
+
+    ring = for {event, seq} <- Enum.with_index(events, 1), do: %{seq: seq, at: @at, event: event}
+    {entries, _state} = OnticWeb.ThreadLive.Entries.reattach([], ring, 1)
+    assert Enum.map(entries, & &1.text) == ["Looking.", "It is done."]
+  end
+
   ## Search raw-line prefilter, O(N) window_until, and centered_window/3
 
   @tag spec: "ontic.web.threads.req.thread_find"
@@ -708,13 +814,15 @@ defmodule Ontic.Harness.History.LongSessionsEngineTest do
 
     inserts =
       for {entry, idx} <- Enum.with_index(entries) do
-        {type, payload} =
+        {type, status, payload} =
           case entry do
-            {:user, text} -> {14, proto_field(19, proto_field(2, text))}
-            {:assistant, text} -> {15, proto_field(20, proto_field(1, text))}
+            {:user, text} -> {14, 3, proto_field(19, proto_field(2, text))}
+            {:assistant, text} -> {15, 3, proto_field(20, proto_field(1, text))}
+            {:reply, status, text} -> {15, status, proto_field(20, proto_field(1, text))}
+            {:call, id} -> {132, 6, proto_field(5, proto_field(4, proto_field(1, id)))}
           end
 
-        "INSERT INTO steps VALUES (#{idx}, #{type}, 0, X'#{Base.encode16(payload)}', NULL);\n"
+        "INSERT INTO steps VALUES (#{idx}, #{type}, #{status}, X'#{Base.encode16(payload)}', NULL);\n"
       end
 
     sql_file = file <> ".sql"

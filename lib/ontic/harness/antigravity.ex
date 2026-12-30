@@ -384,6 +384,11 @@ defmodule Ontic.Harness.Antigravity do
   def subagent_launch(conversation, state),
     do: AgyStore.call_id_for_subagent(%{"home" => state.home, "id" => state.acp_id}, conversation)
 
+  @doc "Whether agy's store says it stopped the reply `text` and tried again."
+  @impl Ontic.Harness.ACP
+  def stopped_reply?(text, state),
+    do: AgyStore.stopped_reply?(%{"home" => state.home, "id" => state.acp_id}, text)
+
   @impl Ontic.Harness.ACP
   def store(id, state) when is_binary(id), do: AgyStore.path(state.home, id)
   def store(_id, _state), do: nil

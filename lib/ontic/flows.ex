@@ -1572,6 +1572,9 @@ defmodule Ontic.Flows.StepWatcher do
     {:noreply, %{state | texts: texts, order: order}}
   end
 
+  defp handle_event({:message_dropped, %{message_id: mid}}, state),
+    do: {:noreply, %{state | texts: Map.delete(state.texts, mid)}}
+
   defp handle_event({:message_done, %{message_id: mid, text: text}}, state)
        when is_binary(text) and text != "" do
     if String.trim(Map.get(state.texts, mid, "")) == "" do

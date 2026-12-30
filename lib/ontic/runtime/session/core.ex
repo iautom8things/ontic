@@ -1901,6 +1901,9 @@ defmodule Ontic.Runtime.Session.Core do
   defp stamp(acc, {:message_done, %{message_id: id}} = event, now),
     do: acc |> flush(id, now) |> forget(id) |> put_stamp(event, now)
 
+  defp stamp(acc, {:message_dropped, %{message_id: id}} = event, now),
+    do: acc |> disarm({:pace, id}) |> forget(id) |> put_stamp(event, now)
+
   defp stamp(acc, {kind, _info} = event, now) when kind in @barriers,
     do: acc |> flush_all(now) |> put_stamp(event, now)
 
