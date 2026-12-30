@@ -4769,6 +4769,18 @@ defmodule OnticWeb.ThreadComponents do
   # The outer stream row is inserted on each release. A component keeps the
   # keyed block diffs between inserts, so only the changed tail goes on the wire.
   @impl Phoenix.LiveComponent
+  def update(%{message: %{drawn: drawn}}, %{assigns: %{drawn: newer}} = socket)
+      when drawn < newer,
+      do: {:ok, socket}
+
+  # The rest is as its row drew it (`OnticWeb.LiveReply`).
+  def update(%{piece: message, links: links}, socket) do
+    socket.assigns
+    |> Map.take([:id, :facts, :tickets, :thread, :ref_sheet])
+    |> Map.merge(%{message: message, links: links})
+    |> update(socket)
+  end
+
   def update(%{message: message} = assigns, socket) do
     open? = !message.done
     source = {message.text, open?}
@@ -4796,8 +4808,8 @@ defmodule OnticWeb.ThreadComponents do
 
     shown =
       assigns
-      |> Map.take([:id, :facts, :tickets, :thread])
-      |> Map.merge(Map.take(message, [:at, :head?, :streaming]))
+      |> Map.take([:id, :facts, :tickets, :thread, :ref_sheet])
+      |> Map.merge(Map.take(message, [:at, :head?, :streaming, :drawn]))
       |> Map.put(:links, found(assigns[:links]))
       |> Map.put(:reply_run, message[:reply_run])
 

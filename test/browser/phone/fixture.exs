@@ -60,8 +60,12 @@ defmodule Ontic.PhoneProbes do
     acts = %{
       "delete-dependency" => seed_thread(tmp),
       "seed-item-links" => &seed_wave18/0,
-      "seed-live-replies" => &seed_wave21/0,
+      "seed-live-replies" => fn -> seed_wave21("live-replies") end,
+      # At the pace a person sees, where the tests take each piece as it comes.
+      "seed-live-code" => fn -> seed_wave21("live-code", %{pace: true}) end,
       "live-reply" => fn -> live_reply!("Check it.") end,
+      "long-code" => &long_reply!/0,
+      "linked-code" => &linked_reply/0,
       "pr-reply" => fn -> live_reply!("PR watch: acme/shop#7 checks passed") end,
       "seed-artifact-versions" => fn -> seed_wave23(tmp) end,
       "seed-projects" => &seed_wave19/0,
@@ -874,15 +878,15 @@ defmodule Ontic.PhoneProbes do
   end
 
   # A thread whose agent is at work. The probe asks for its turns one by one.
-  defp seed_wave21 do
+  defp seed_wave21(slug, limits \\ %{}) do
     fake = Ontic.FakeHarness
     fake.setup(keep_paths: true)
     TestEnv.put(Ontic.Harness, modules: %{codex: fake, claude: Ontic.Harness.Claude})
 
     {:ok, %{agent: agent}} =
       Agents.create(:owner, %{
-        slug: "live-replies",
-        name: "Live replies",
+        slug: slug,
+        name: slug |> String.replace("-", " ") |> String.capitalize(),
         kind: :chat,
         harness: :codex,
         model: Ontic.Harness.Models.default_model(:codex),
@@ -890,16 +894,66 @@ defmodule Ontic.PhoneProbes do
         permission: :ask
       })
 
-    {:ok, id} = Ontic.Runtime.start_session(Agents.get(agent.id), kind: :chat)
+    {:ok, id} = Ontic.Runtime.start_session(Agents.get(agent.id), kind: :chat, limits: limits)
     :persistent_term.put(:live_replies, id)
   end
 
   # A turn that Ontic starts with `text`: a call, then a reply that comes in pieces.
   defp live_reply!(text) do
-    id = :persistent_term.get(:live_replies)
-    n = (Ontic.Runtime.info(id).turn_seq || 0) + 1
-    call = %{"call_id" => "live-#{n}"}
+    n = next_reply()
     words = String.split("Row #{n} matches its notes and needs nothing more.", ~r/(?<= )/)
+    reply!(text, n, words)
+  end
+
+  @long_words for(n <- 1..6, do: "Shelf #{n} holds the parts that its notes name.\n\n") ++
+                ["That is all."]
+
+  # A reply that takes a while, at the pace a person sees: a long block of code.
+  defp long_reply! do
+    [head | lines] = long_reply()
+    # A piece takes 40 ms, and a paragraph a while longer to write.
+    slow = Enum.flat_map(@long_words, &["", "", "", "", "", "", &1])
+    reply!("Check it.", next_reply(), [head] ++ lines ++ slow)
+  end
+
+  # A long block of code, then paragraphs, each a block of its own.
+  defp long_reply do
+    lines = for n <- 1..120, do: "  shelf_#{n} = count(parts, #{n})\n"
+    ["The count, in short.\n\n```elixir\n"] ++ lines ++ ["```\n\n"]
+  end
+
+  # The same reply in the two linked threads that stand open, as their machine tells it.
+  defp linked_reply do
+    entry = %{"id" => "msg-linked-#{System.unique_integer([:positive])}", "type" => "agent"}
+    entry = Map.merge(entry, %{"head" => true, "at" => DateTime.to_iso8601(DateTime.utc_now())})
+
+    pieces = (long_reply() |> Enum.chunk_every(2) |> Enum.map(&Enum.join/1)) ++ @long_words
+
+    text =
+      Enum.reduce(pieces, "", fn piece, text ->
+        tell_linked(Map.merge(entry, %{"text" => text <> piece, "done" => false}))
+        Process.sleep(if String.starts_with?(piece, "Shelf"), do: 250, else: 60)
+        text <> piece
+      end)
+
+    tell_linked(Map.merge(entry, %{"text" => text, "done" => true, "reply" => true}))
+  end
+
+  defp tell_linked(entry) do
+    data = "event: entries\ndata: #{Jason.encode!(%{"entries" => [entry]})}\n\n"
+
+    for width <- ~w(1440 390) do
+      {owner, ref} = :persistent_term.get({:linked_page, "log-" <> width})
+      send(owner, {:remote_thread, ref, {:data, data}})
+    end
+  end
+
+  defp next_reply,
+    do: (Ontic.Runtime.info(:persistent_term.get(:live_replies)).turn_seq || 0) + 1
+
+  defp reply!(text, n, words) do
+    id = :persistent_term.get(:live_replies)
+    call = %{"call_id" => "live-#{n}"}
 
     events =
       [
@@ -920,7 +974,7 @@ defmodule Ontic.PhoneProbes do
     replied!(id, n)
   end
 
-  defp replied!(id, n, tries \\ 400) do
+  defp replied!(id, n, tries \\ 2400) do
     case Ontic.Runtime.info(id) do
       %{status: :idle, turn_seq: ^n} -> :ok
       _busy when tries > 0 -> Process.sleep(25) && replied!(id, n, tries - 1)
@@ -1490,6 +1544,8 @@ defmodule Ontic.PhoneProbes do
         :counters.add(opens[name], 1, 1)
         [gain, _width] = String.split(name, "-")
         last = 30 + gains[gain] * :counters.get(opens[name], 1)
+
+        :persistent_term.put({:linked_page, name}, {owner, ref})
 
         page = %{
           "status" => "idle",

@@ -43,6 +43,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       push_navigate: 2,
       push_patch: 2,
       put_flash: 3,
+      put_private: 3,
       send_update: 2,
       start_async: 3,
       stream: 4,
@@ -117,6 +118,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   alias OnticWeb.ThreadLive
   alias OnticWeb.Live.Shell
+  alias OnticWeb.LiveReply
   alias OnticWeb.Components.{LinkedAgentSheet, SideChatComponents, WatchPrSheet}
 
   alias OnticWeb.ThreadLive.{
@@ -1250,6 +1252,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> assign(msg_ctx: nil, forward_msg: nil)
       |> put_limits()
       |> refresh_worker()
+      |> LiveReply.forget()
       |> stream(:entries, [], reset: true)
 
     # The first paint draws no messages: the page would jump to their end.
@@ -1426,12 +1429,35 @@ defmodule OnticWeb.ThreadLive.Remote do
     times = for %{type: :agent, at: %DateTime{} = at} <- entries, do: at
     new = for entry <- entries, id = "entry-" <> entry.id, not is_map_key(said, id), do: id
 
-    put(socket,
+    socket
+    |> keep_open(Enum.find(entries, &open?/1))
+    |> put(
       rows: if(where == :above, do: new ++ rows, else: rows ++ new),
-      said: Enum.into(entries, said, &{"entry-" <> &1.id, {&1[:text], &1[:at]}}),
+      said:
+        Enum.into(entries, said, &{"entry-" <> &1.id, {if(!open?(&1), do: &1[:text]), &1[:at]}}),
       newest: Enum.max(List.wrap(newest) ++ times, DateTime, fn -> nil end)
     )
     |> place_shown(entries)
+  end
+
+  # The page draws again whatever reads `remote`, so the text of the reply being written
+  # stays out of it.
+  defp keep_open(socket, nil), do: socket
+
+  # A reply drawn in blocks while it was written stays so, or its row would be made anew.
+  defp keep_open(socket, entry) do
+    ids = MapSet.put(socket.private[:block_replies] || MapSet.new(), entry.id)
+    socket |> put_private(:open_text, {entry.id, entry.text}) |> put_private(:block_replies, ids)
+  end
+
+  defp open?(entry), do: match?(%{type: :agent, done: false}, entry)
+
+  # The text and the time of the entry `id`, nil for one the page does not hold.
+  defp said_of(socket, id) do
+    case {socket.assigns.remote.said["entry-" <> id], socket.private[:open_text]} do
+      {{nil, at}, {^id, text}} -> {text, at}
+      {kept, _open} -> kept
+    end
   end
 
   # What `entries` show stays there until its place comes near the screen.
@@ -1536,6 +1562,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put(newer: page["newer"] || :end, newer_loading: false, find: nil)
     |> put(jumps: socket.assigns.remote.jumps + 1)
     |> drew(entries)
+    |> LiveReply.forget()
     |> stream(:entries, lined, reset: true)
     |> push_event("thread-turn:reveal", %{
       id: "entry-" <> turn,
@@ -1583,6 +1610,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> refresh_worker()
     |> put(first_day: first, last_day: last)
     |> drew(entries)
+    |> LiveReply.forget()
     |> stream(:entries, lined, reset: true)
   end
 
@@ -1824,6 +1852,7 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> put(newer: nil, newer_loading: false)
      |> put(status: nil, presence: :off, live: nil, work: [], ended: nil, info: false)
      |> assign(msg_ctx: nil, forward_msg: nil)
+     |> LiveReply.forget()
      |> stream(:entries, [], reset: true)
      # What the owner wrote here and that machine did not take is still theirs.
      |> put_kept()}
@@ -2252,6 +2281,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         |> put(first_day: first, last_day: last, said: %{}, rows: [], newest: nil)
         |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"])
         |> drew(entries)
+        |> LiveReply.forget()
         |> stream(:entries, lined, reset: true)
     end
   end
@@ -2269,7 +2299,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     socket =
       Enum.reduce(
         gone ++ ended,
-        socket,
+        LiveReply.forget(socket),
         &Phoenix.LiveView.stream_delete_by_dom_id(&2, :entries, &1)
       )
 
@@ -2293,7 +2323,12 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     cond do
       day == nil or (remote.last_day != nil and Date.compare(day, remote.last_day) != :gt) ->
-        stream_insert(socket, :entries, entry)
+        LiveReply.draw(
+          socket,
+          entry,
+          fn -> OnticWeb.Entities.linked(remote.instance) end,
+          &stream_insert(&1, :entries, entry)
+        )
 
       remote.last_day == nil and day == Stamp.today() ->
         socket |> put(first_day: {day, nil}, last_day: day) |> stream_insert(:entries, entry)
@@ -2468,7 +2503,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   # the peer itself reads as on that machine, and opens its session there.
   defp decode_entries(entries, socket) do
     remote = socket.assigns.remote
-    entries |> decoded(remote.instance) |> Enum.map(&filled(&1, remote))
+    in_blocks = socket.private[:block_replies] || MapSet.new()
+
+    for entry <- decoded(entries, remote.instance) do
+      entry = filled(entry, remote)
+      if entry.id in in_blocks, do: %{entry | render_blocks: true}, else: entry
+    end
   end
 
   @doc "`entries` as `instance` sent them, for the thread's components."
@@ -2525,16 +2565,19 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
 
   defp decode("agent", json, _instance),
-    do: %{
-      id: json["id"],
-      type: :agent,
-      text: json["text"] || "",
-      at: time(json["at"]),
-      head?: json["head"] == true,
-      reply_run: if(json["reply"], do: json["id"]),
-      done: json["done"] != false,
-      streaming: json["done"] == false
-    }
+    do:
+      %{
+        id: json["id"],
+        type: :agent,
+        text: json["text"] || "",
+        at: time(json["at"]),
+        head?: json["head"] == true,
+        reply_run: if(json["reply"], do: json["id"]),
+        done: json["done"] != false,
+        streaming: json["done"] == false,
+        render_blocks: json["done"] == false
+      }
+      |> LiveReply.stamp()
 
   defp decode("sent", %{"sender" => %{} = sender} = json, instance) do
     by = if sender["by"] == "peer", do: :peer, else: :system
@@ -3361,7 +3404,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   ## A message's menu (ontic.web.threads.req.linked_messages)
 
   def handle_event("copy_reply", %{"id" => id}, socket) do
-    case socket.assigns.remote.said["entry-" <> id] do
+    case said_of(socket, id) do
       {text, _at} when is_binary(text) ->
         {:reply, %{text: OnticWeb.Markdown.copy_text(text)}, socket}
 
@@ -3373,7 +3416,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("msg_ctx_open", %{"kind" => kind, "id" => id} = params, socket)
       when kind in ["you", "run"] and is_binary(id) do
     %{remote: remote} = socket.assigns
-    {text, at} = Map.get(remote.said, "entry-" <> id, {params["text"], nil})
+    {text, at} = said_of(socket, id) || {params["text"], nil}
 
     reference =
       Fleet.thread_path(remote.instance, remote.slug) <> "?" <> URI.encode_query(message: id)
