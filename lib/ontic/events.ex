@@ -244,7 +244,8 @@ defmodule Ontic.Events do
     has? = &(Code.ensure_loaded?(provider) and function_exported?(provider, &1, &2))
 
     resources =
-      with true <- has?.(:resources, 1), {:ok, names} <- provider.resources(account) do
+      with true <- source.machine == "" and has?.(:resources, 1),
+           {:ok, names} <- provider.resources(account) do
         names
       else
         _none -> []
@@ -254,12 +255,38 @@ defmodule Ontic.Events do
       fields: provider.fields(),
       kinds: if(has?.(:kinds, 0), do: provider.kinds(), else: []),
       resources: resources,
-      direct?: direct?(source) and source.include_direct,
+      direct?: has_direct?(provider) and source.include_direct,
       places_help:
         if(has?.(:places_help, 0),
           do: provider.places_help(),
           else: "With none, every place counts."
         )
+    }
+  end
+
+  @doc """
+  The logins of linked machines to subscribe to, as sources that are not saved, and a sentence for
+  each machine that could not be asked. It asks them, which can take seconds.
+  """
+  @spec linked_sources() :: %{sources: [Source.t()], away: [String.t()]}
+  def linked_sources do
+    known = Map.keys(providers())
+    found = for d <- [:work, :personal], known != [], login <- Linked.available(d), do: {d, login}
+
+    %{
+      sources:
+        for {domain, %{provider: name} = login} <- found, name in known do
+          %Source{
+            id: Enum.join([login.machine, name, login.workspace, login.login], "/"),
+            provider: name,
+            workspace: login.workspace,
+            login: Linked.kept_login(login.login, login.machine),
+            machine: login.machine,
+            domain: domain,
+            include_direct: login.direct
+          }
+        end,
+      away: Enum.uniq(for {_domain, %{error: why}} <- found, do: why)
     }
   end
 

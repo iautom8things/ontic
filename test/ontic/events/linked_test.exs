@@ -6,11 +6,15 @@ defmodule Ontic.Events.LinkedTest do
   use Oban.Testing, repo: Ontic.Repo
 
   @moduletag :tools
+  @endpoint OnticWeb.Endpoint
 
   import Ecto.Query, only: [from: 2]
   import Ontic.EventsStub, only: [event: 1, event: 2, install!: 1]
   import Ontic.RuntimeCase, only: [eventually: 1]
   import Ontic.ToolsHelpers
+  import OnticWeb.ConnCase, only: [register_and_log_in_owner: 1]
+  import Phoenix.ConnTest, only: [get: 2]
+  import Phoenix.LiveViewTest
 
   alias Ontic.{Events, FleetStreamAdapter, FleetStub, Instances, Watches}
   alias Ontic.Events.{Linked, Match, Outgoing, Source, Wish}
@@ -26,7 +30,7 @@ defmodule Ontic.Events.LinkedTest do
     Ontic.TestEnv.put(Watches, ready: true)
     entry!(%{})
     says([])
-    {:ok, session: session!(seeded.pm)}
+    {:ok, session: session!(seeded.pm), pm: seeded.pm}
   end
 
   defp entry!(fields) do
@@ -277,6 +281,27 @@ defmodule Ontic.Events.LinkedTest do
     assert %{status: :starting} = Repo.reload!(subscription)
     assert there().error =~ "Include DMs is off"
     assert heard(subscription) == ["dm"]
+  end
+
+  @tag spec: "ontic.web.shell.req.subscribe_sheet"
+  test "the drawer on the page offers a login of a linked machine for an agent here", ctx do
+    connect!()
+    %{conn: conn} = register_and_log_in_owner(%{conn: Phoenix.ConnTest.build_conn()})
+    {:ok, view, _html} = live(conn, "/watches")
+    render_async(view)
+    view |> element("#watches-subscribe") |> render_click()
+    source = "annex/harbor/northstar/robin"
+    view |> element("#subscribe-form") |> render_change(%{subscribe: %{source_id: source}})
+    render_async(view)
+    assert has_element?(view, "#subscribe-form", "since annex reads them")
+    view |> element("#subscribe-agent-" <> ctx.pm.slug) |> render_click()
+    assert has_element?(view, "#subscribe-headline", "wakes #{ctx.pm.name}, Work")
+
+    params = %{source_id: source, more_resources: "release-ops"}
+    view |> element("#subscribe-form") |> render_submit(%{subscribe: params})
+    render_async(view)
+    assert has_element?(view, "#watches-toast", "Subscribed #{ctx.pm.name} to release-ops")
+    assert [%{source: %{machine: "annex", login: "robin on annex"}}] = Events.list()
   end
 
   @tag spec: "ontic.events.linked"

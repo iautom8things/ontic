@@ -75,6 +75,7 @@ defmodule Ontic.Events.Linked do
            provider: provider,
            workspace: workspace,
            login: login,
+           direct: found["direct"] == true,
            filters: for(field <- List.wrap(found["filters"]), field in Filter.fields(), do: field)
          }
        end}
@@ -273,7 +274,9 @@ defmodule Ontic.Events.Linked do
   def tell_logins(domain) do
     logins =
       for source <- Events.connected(), source.domain == domain do
-        source |> named() |> Map.put("filters", Events.fields(source))
+        source
+        |> named()
+        |> Map.merge(%{"filters" => Events.fields(source), "direct" => source.include_direct})
       end
 
     %{"logins" => logins}
