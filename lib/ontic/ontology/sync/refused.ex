@@ -66,5 +66,12 @@ defmodule Ontic.Ontology.Sync.Refused do
     :ok
   end
 
-  defp day_ago, do: DateTime.add(DateTime.utc_now(), -@keep_s, :second)
+  @doc "Deletes the refusals that count no more, also those of a project that syncs no longer."
+  @spec forget_old(DateTime.t()) :: :ok
+  def forget_old(now) do
+    Repo.delete_all(from r in __MODULE__, where: r.at <= ^day_ago(now))
+    :ok
+  end
+
+  defp day_ago(now \\ DateTime.utc_now()), do: DateTime.add(now, -@keep_s, :second)
 end
