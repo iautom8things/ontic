@@ -744,6 +744,7 @@ document.addEventListener("click", async event => {
       // A final fence can shrink the scroll range past the old reading position.
       const after = top()
       if (after > before + 1 && after < inset) main.scrollTop += after - inset
+      window.dispatchEvent(new CustomEvent("ontic:moved"))
     }
     block.querySelector("[data-show-all]")?.focus({preventScroll: true})
     return

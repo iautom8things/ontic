@@ -13447,6 +13447,8 @@ defmodule OnticWeb.ThreadLive do
               if (e.target.closest("summary, [data-show-all], #show-earlier, #retry-earlier, [phx-click=part_view], .o-council-row")) this.release()
             }
             const reveal = () => { this.payShift(); this.card = null; this.release(); this.held = Date.now() + 1500 }
+            // Collapse on a long code block set the place itself, so changed() takes nothing back.
+            const moved = () => { this.last = s.scrollTop }
             // What changes the width of the thread says so before and after, with its reason. A reason
             // that is never taken back keeps following off until they open another thread.
             const interaction = ({detail: {reason, on}}) => {
@@ -13486,7 +13488,7 @@ defmodule OnticWeb.ThreadLive do
               [window, "ontic:interaction", interaction, true],
               [s, "touchstart", touchStart, true], [s, "touchmove", touchMove, true], [s, "pointerdown", press, true],
               [window, "pointerup", lift, true], [window, "pointercancel", lift, true], [window, "keydown", key, true],
-              [window, "ontic:reveal", reveal, true], [window, "ontic:last-sent", () => this.jumpSent(), true], [document, "selectionchange", select, true], [this.el, "click", click, true],
+              [window, "ontic:reveal", reveal, true], [window, "ontic:moved", moved, true], [window, "ontic:last-sent", () => this.jumpSent(), true], [document, "selectionchange", select, true], [this.el, "click", click, true],
               [window, "ontic:patch", patch, true],
               [s, "wheel", touched, true], [s, "touchstart", touched, true], [s, "pointerdown", touched, true], [window, "keydown", touched, true],
               [s, "touchstart", halt, true], [s, "pointerdown", halt, true], [window, "keydown", halt, true],
