@@ -11,7 +11,8 @@ defmodule Ontic.Fleet.OutboxDrainTest do
   import Ontic.RuntimeCase, only: [eventually: 1]
 
   alias Ontic.{FleetStub, Instances, Messages, Repo, ToolsHelpers}
-  alias Ontic.Fleet.{Outbox, Peer}
+  alias Ontic.Fleet.{Outbox, Peer, Store}
+  alias Ontic.Jobs.PeerOutboxDrain
   alias Ontic.Runtime.Inbox
   alias Ontic.Tools.Context
 
@@ -133,6 +134,87 @@ defmodule Ontic.Fleet.OutboxDrainTest do
                Repo.all(from o in Outbox, where: o.sender_session_id == ^pm.id)
              )
            end)
+  end
+
+  # A row for annex that nobody was told about.
+  defp waits!(s) do
+    now = DateTime.utc_now()
+
+    Repo.insert!(%Outbox{
+      message_id: "msg-" <> Ecto.UUID.generate(version: 7),
+      sender_session_id: ToolsHelpers.session!(s.pm, status: :running).id,
+      sender_agent_id: s.pm.id,
+      sender_name: "Triage PM",
+      sender_domain: :work,
+      target_instance: "annex",
+      target_ref: "env-pm",
+      via: "messages.send",
+      body: "Are you up?",
+      next_attempt_at: now,
+      expires_at: DateTime.add(now, 1, :hour)
+    })
+  end
+
+  @tag spec: "ontic.tools.remote_messages"
+  test "two pushes at once send a message once, and the second one comes again", %{s: s} do
+    test = self()
+    row = waits!(s)
+
+    Req.Test.stub(Ontic.Req, fn conn ->
+      send(test, {:deliver, self()})
+
+      receive do
+        :go_on -> Req.Test.json(conn, %{"session_id" => Ecto.UUID.generate()})
+      end
+    end)
+
+    first = Task.async(fn -> Outbox.push("annex") end)
+    assert_receive {:deliver, there}, 5_000
+    assert Outbox.push("annex") == :busy
+
+    assert {:snooze, _seconds} =
+             PeerOutboxDrain.perform(%Oban.Job{args: %{"instance" => "annex"}})
+
+    send(there, :go_on)
+    assert Task.await(first) == nil
+    assert %{status: :delivered} = Repo.reload(row)
+    refute_received {:deliver, _again}
+    assert Outbox.push("annex") == nil
+  end
+
+  @tag spec: "ontic.tools.remote_messages"
+  test "the job leaves a machine that is away alone, and what waits goes once it is back", %{s: s} do
+    serve([])
+    peer = start_peer!()
+    status = fn status -> match?(%{status: ^status}, Store.get("annex")) end
+    assert eventually(fn -> status.(:online) end)
+    assert eventually(fn -> :sys.get_state(peer).drain == nil end)
+    job = %Oban.Job{args: %{"instance" => "annex"}}
+
+    seen = fn ago ->
+      heard = DateTime.add(DateTime.utc_now(), -ago, :second)
+      Store.update("annex", &Map.merge(&1, %{status: :offline, last_seen_at: heard}))
+    end
+
+    row = waits!(s)
+    seen.(600)
+    assert PeerOutboxDrain.perform(job) == :ok
+    refute_received {:deliver, _key, _message}
+    assert %{status: :queued, attempts: 0} = Repo.reload(row)
+
+    # Its line opens again: its process sends what waits, without the job.
+    Peer.retry("annex")
+    send(peer, :unrelated)
+    :sys.replace_state(peer, &%{&1 | online?: false})
+    assert_receive {:deliver, _key, %{"text" => "Are you up?"}}, 5_000
+    assert eventually(fn -> match?(%{status: :delivered}, Repo.reload(row)) end)
+
+    # One that only takes too long over its snapshot was heard of just now.
+    row = waits!(s)
+    seen.(5)
+    assert PeerOutboxDrain.perform(job) == :ok
+    assert_receive {:deliver, _key, %{"text" => "Are you up?"}}, 5_000
+    assert %{status: :delivered} = Repo.reload(row)
   end
 
   @tag spec: "ontic.tools.remote_messages"

@@ -2,7 +2,8 @@ defmodule Ontic.Jobs.PeerOutboxDrain do
   @moduledoc """
   Oban worker on `:fleet` backing `Ontic.Fleet.Outbox` retries and expiry
   notifications so cross-machine messages drain durably across peer reconnects
-  or restarts and never die silently when they expire or permanently fail.
+  or restarts and never die silently when they expire or permanently fail. It opens no
+  connection to a machine that is away: the messages go when that machine is back.
   """
   use Oban.Worker,
     queue: :fleet,
@@ -15,7 +16,7 @@ defmodule Ontic.Jobs.PeerOutboxDrain do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Outbox
+  alias Ontic.Fleet.{Outbox, Peer}
   alias Ontic.Repo
 
   @incomplete ~w(available scheduled executing retryable)
@@ -95,10 +96,13 @@ defmodule Ontic.Jobs.PeerOutboxDrain do
   def perform(%Oban.Job{args: %{"instance" => instance}}) when is_binary(instance) do
     _ = Outbox.expire_and_notify!()
 
-    case Outbox.push(instance) do
+    case if(Peer.away?(instance), do: nil, else: Outbox.push(instance)) do
       %DateTime{} = next_at ->
         _ = schedule(instance, next_at)
         :ok
+
+      :busy ->
+        {:snooze, 5}
 
       nil ->
         :ok
