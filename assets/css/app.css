@@ -2699,6 +2699,36 @@ a:has(> .md-url-icon):focus-visible::before {
     gap: var(--o-sp-2);
   }
 
+  /* The project's words give way first, then the model's name, then its login's. Each switch
+     keeps the room of its icons, so none lies over the next. */
+  #composer-place {
+    flex-shrink: 9999;
+    min-width: calc(var(--o-spacing) * 14);
+  }
+
+  #composer-model-picker {
+    min-width: calc(var(--o-spacing) * 24);
+  }
+
+  #composer-model-picker-button > [data-switch-word] {
+    flex-shrink: 9999;
+  }
+
+  /* An account's name is long, so both names shorten. */
+  #composer-model-picker-button:has(> [data-account]) > [data-switch-word] {
+    flex-shrink: 1;
+  }
+
+  #composer-model-picker-button > [data-profile] {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  #composer-model-picker-button > [data-profile] > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   @container composer-row (width < 36rem) {
     #composer-switch :is(#composer-place, #composer-effort-picker) [data-switch-word] {
       display: none;
@@ -2710,6 +2740,7 @@ a:has(> .md-url-icon):focus-visible::before {
 
     #composer-place {
       flex: none;
+      min-width: 0;
     }
   }
 
@@ -2721,6 +2752,7 @@ a:has(> .md-url-icon):focus-visible::before {
 
     #composer-switch > [data-kind=menu] {
       flex: none;
+      min-width: 0;
     }
   }
 

@@ -1402,6 +1402,26 @@ const checks = [
     await ask({withdraw: "Checkout on narrow screens", hold})
     await other({withdraw: "Restore test of the backup", hold: there})
   }},
+  {name: "no switch of the message field lies over the next one", async run({page, open}) {
+    await open("Checkout on narrow screens", {bare: true})
+    // What the usage gauge, the context ring and Fast take when a thread has them all.
+    await page.locator("#composer-switch").evaluate(el => {
+      const taken = document.createElement("div")
+      taken.style.cssText = "flex: none; width: 150px"
+      el.after(taken)
+    })
+    for (let width = 440; width <= 760; width += 20) {
+      await page.locator("#composer-row").evaluate((el, width) => { el.style.width = width + "px" }, width)
+      const over = await page.locator("#composer-switch").evaluate(el => {
+        const ends = [...el.querySelectorAll(":scope > * > button")].map(button => {
+          const parts = [button, ...button.children].map(part => part.getBoundingClientRect()).filter(box => box.width)
+          return [button.id, Math.min(...parts.map(box => box.left)), Math.max(...parts.map(box => box.right))]
+        })
+        return ends.slice(1).filter(([, left], n) => ends[n][2] > left + 0.5).map(([id]) => id)
+      })
+      must(!over.length, "At " + width + " px something lies over " + over.join(" and "))
+    }
+  }},
   {name: "a row says its whole name, no run time and no last message", async run({page, go, threads}) {
     await go("/")
     const row = threads.filter({hasText: "Load test"}).first()

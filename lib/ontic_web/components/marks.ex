@@ -559,6 +559,7 @@ defmodule OnticWeb.Components.Marks do
     ~H"""
     <span
       data-profile={@profile}
+      data-account={@account != nil}
       data-domain={@domain}
       title={@account || (@profile == "default" && "The program's own login. No profile is picked.")}
       class={[
