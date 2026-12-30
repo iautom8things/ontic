@@ -6,6 +6,9 @@ defmodule Ontic.Events.Sentry do
   the newest one of the last read. Then come all issues that are regressed now. Sentry gives no
   time for a regression, so the cursor holds which ones were, and one that joins them is an event.
 
+  It names no time window, so Sentry's own holds: an issue it has not seen for longer than that
+  is in neither list.
+
   Every time here is Sentry's own, so a clock that is off changes nothing. An issue has no
   author, and its title can hold what a visitor typed, so all of it counts as from outside.
   """

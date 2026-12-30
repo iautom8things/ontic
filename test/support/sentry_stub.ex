@@ -24,14 +24,21 @@ defmodule Ontic.SentryStub do
         "shortId" => "CHECKOUT-#{id}",
         "title" => "Timeout for card 4242",
         "permalink" => "https://sentry.test/issues/#{id}/",
+        "status" => "unresolved",
         "substatus" => "new",
-        "firstSeen" => DateTime.to_iso8601(at),
-        "lastSeen" => DateTime.to_iso8601(at),
-        "project" => %{"id" => "1", "slug" => "checkout-api"}
+        "assignedTo" => nil,
+        "count" => "1",
+        "userCount" => 1,
+        "firstSeen" => time(at),
+        "lastSeen" => time(at),
+        "project" => %{"id" => "1", "name" => "Checkout API", "slug" => "checkout-api"}
       },
       attrs
     )
   end
+
+  # Sentry gives whole seconds.
+  defp time(at), do: at |> DateTime.truncate(:second) |> DateTime.to_iso8601()
 
   @impl true
   def events_probe(_opts) do
@@ -63,6 +70,7 @@ defmodule Ontic.SentryStub do
     }
   end
 
+  # Without a query Sentry leaves out what is resolved, so the adapter must send an empty one.
   defp found?(_issue, ""), do: true
   defp found?(issue, "is:regressed"), do: issue["substatus"] == "regressed"
 
