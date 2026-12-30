@@ -1,3 +1,5 @@
+Code.require_file("../../ontic/backfill/backfill_helper.exs", __DIR__)
+
 defmodule OnticWeb.Peer.OperatorHomeActionsTest do
   # Mark handled, Settle and Restore sent from another of the owner's
   # machines: each runs once here as the owner on that machine, and a repeat
@@ -7,10 +9,24 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
   @moduletag :web_platform
 
   import Ecto.Query, only: [from: 2]
+  import Ontic.BackfillHelper, only: [candidate!: 3, chunk!: 4, run!: 1]
   import Phoenix.LiveViewTest, only: [render_component: 2]
 
-  alias Ontic.{Attention, FleetStub, Holds, Ledger, Ontology, Pending, Repo, Sources}
+  alias Ontic.{
+    Agents,
+    Attention,
+    FleetStub,
+    Holds,
+    Ledger,
+    Ontology,
+    Pending,
+    Repo,
+    Sources,
+    ToolsHelpers
+  }
+
   alias Ontic.Fleet.Remote
+  alias Ontic.Ontology.Fact
   alias Ontic.Pending.Item
   alias Ontic.Projects.Project
   alias OnticWeb.Peer.{OperatorController, ReadController}
@@ -441,6 +457,86 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
 
     assert Repo.get(Project, project.id).name == "Before"
     assert %Item{status: :settled} = Pending.get(item.id)
+  end
+
+  defp detail(id),
+    do: OperatorController.detail(Attention.row(Attention.state(fleet: false), id))
+
+  @tag spec: "ontic.attention.remote_home_actions"
+  test "a change offers Restart while a chat runs an older version, and stays open" do
+    s = ToolsHelpers.seed!()
+
+    old = ToolsHelpers.session!(s.pm, %{status: :idle, turn: 0})
+    item = item!(:agent_changed, "Changed", %{"agent_id" => s.pm.id})
+    id = "item-" <> item.id
+    refute detail(id)["restart"]
+
+    pm = Agents.get(s.pm.id)
+    {:ok, _} = Agents.update(:owner, pm, %{instructions: "New"}, pm.version)
+    assert detail(id)["restart"]
+
+    body = body(id, "restart")
+
+    assert json_response(send_decision("agent_changed", id, body), 200) == %{
+             "outcome" => "decided"
+           }
+
+    assert Repo.reload!(old).end_reason == :restarted
+    assert Pending.get(item.id).status == :open
+    refute detail(id)["restart"]
+
+    # The card they saw is an old one now.
+    assert json_response(
+             send_decision("agent_changed", id, %{
+               body
+               | "idempotency_key" => Ecto.UUID.generate()
+             }),
+             409
+           )
+  end
+
+  @tag spec: "ontic.attention.remote_home_actions"
+  test "a digest offers Confirm for its routine facts, and Undo takes it back once" do
+    s = ToolsHelpers.seed!()
+
+    run = run!(s.triage)
+    chunk = chunk!(run, :archive, 1, [{"u1", DateTime.utc_now()}])
+    node = %{kind: :person, name: "Zuri", project_id: s.triage.id}
+    {:ok, node} = Ontology.create_node(:owner, node)
+    value = %{subject_id: node.id, predicate: "note", value: "v", project_id: s.triage.id}
+    {:ok, %{fact: fact}} = Ontology.assert(:owner, value)
+    candidate = candidate!(chunk, "u1", predicate: "note", value: "v")
+
+    {:ok, _} =
+      Ledger.transact(:owner, "Shape the fact for the test", fn _change ->
+        Repo.update!(Ecto.Changeset.change(candidate, status: :merged, fact_id: fact.id))
+        {:ok, fact |> Ecto.Changeset.change(review: :unreviewed) |> Repo.update!()}
+      end)
+
+    item =
+      item!(:digest, "The backfill wrote a fact", %{"backfill_run_id" => run.id}, %{
+        project_id: s.triage.id
+      })
+
+    id = "item-" <> item.id
+    assert detail(id) == %{"routine" => %{"n" => 1, "held" => %{}}}
+
+    body = body(id, "confirm")
+    assert %{"change" => change} = json_response(send_decision("digest", id, body), 200)
+    assert Repo.get!(Fact, fact.id).review == :confirmed
+    assert Pending.get(item.id).status == :open
+    assert detail(id) == nil
+
+    assert json_response(send_decision("digest", id, undo(change)), 200) == %{
+             "outcome" => "decided"
+           }
+
+    assert Repo.get!(Fact, fact.id).review == :unreviewed
+
+    # What they confirmed on this machine is not theirs to take back from there.
+    {:ok, %{change_id: here}} = Attention.confirm_routine(item.id)
+    json_response(send_decision("digest", id, undo(here)), 200)
+    assert Repo.get!(Fact, fact.id).review == :confirmed
   end
 
   @tag spec: "ontic.attention.remote_approvals"

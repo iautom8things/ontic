@@ -514,6 +514,9 @@ defmodule OnticWeb.ThreadLive.Home do
 
     socket =
       case result do
+        {:ok, {:ok, "decided"}} when is_map_key(there, :stays?) ->
+          socket |> assign(home_undos: undos) |> put_flash(:info, "Undone on #{instance}.")
+
         {:ok, {:ok, "decided"}} ->
           socket
           |> assign(home_undos: undos)
@@ -2516,8 +2519,16 @@ defmodule OnticWeb.ThreadLive.Home do
       {:ok, {:kept, answer}} ->
         socket |> decision_state(id, nil) |> put_kept(id, answer)
 
-      # The ticket stays in the list, and its next snapshot says when they asked.
-      {:ok, outcome} when decision == "ask_question" ->
+      # The row stays in the list, and its next snapshot says what came of it.
+      {:ok, {:undoable, change_id}} when decision == "confirm" ->
+        there = %{id: id, instance: instance, target: {kind, data.remote_id}, sent?: false}
+
+        socket
+        |> update(:home_undos, &Map.put(&1, change_id, Map.put(there, :stays?, true)))
+        |> decision_state(id, nil)
+        |> toast(remote_text("decided", decision, kind, instance), change_id)
+
+      {:ok, outcome} when decision in ~w(ask_question restart confirm) and is_binary(outcome) ->
         socket
         |> decision_state(id, nil)
         |> put_flash(:info, remote_text(outcome, decision, kind, instance))
@@ -2651,6 +2662,8 @@ defmodule OnticWeb.ThreadLive.Home do
   def remote_text("mark_handled", instance), do: "Marked handled on #{instance}."
   def remote_text("settle", instance), do: "Settled on #{instance}."
   def remote_text("restore", instance), do: "Restored on #{instance}."
+  def remote_text("restart", instance), do: "Restart requested on #{instance}."
+  def remote_text("confirm", instance), do: "Facts confirmed on #{instance}."
   def remote_text("decide", instance), do: "Decision recorded on #{instance}."
   def remote_text("answer", instance), do: "Answers sent to #{instance}."
   def remote_text("dismiss", instance), do: "Dismissed on #{instance}."

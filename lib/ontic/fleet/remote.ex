@@ -102,14 +102,14 @@ defmodule Ontic.Fleet.Remote do
     decision_ask: ~w(decide dismiss),
     routine_proposal: ~w(approve deny),
     report: ~w(thumbs_up),
-    digest: ~w(thumbs_up),
+    digest: ~w(thumbs_up confirm),
     proposal: ~w(approve settle),
     bw: ~w(mark_handled remove_flag ask_question),
     quota: ~w(mark_handled),
     note: ~w(settle),
     handover: ~w(approve settle),
     conflict: ~w(settle keep combine),
-    agent_changed: ~w(settle restore),
+    agent_changed: ~w(settle restore restart),
     update_approval: ~w(approve),
     update_failed: ~w(mark_handled),
     stuck_session: ~w(mark_handled),
@@ -134,7 +134,7 @@ defmodule Ontic.Fleet.Remote do
 
   # The kinds Home settles or opens rather than decides, whose detail says
   # where each opens on its machine.
-  @home_kinds ~w(bw question quota conflict agent_changed note handover)a
+  @home_kinds ~w(bw question quota conflict agent_changed note handover digest)a
 
   # The decisions only a peer that says `home_actions` takes; an older
   # one answers them 422.
@@ -210,7 +210,8 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   The decisions a peer's row offers now: none of Mark handled, Settle and
-  Restore from a peer whose snapshot does not say `home_actions`, Remove flag and
+  Restore from a peer whose snapshot does not say `home_actions`, Restart its sessions and
+  Confirm on a digest only where its detail says so, Remove flag and
   Ask for the question on a ticket where its snapshot says `flags`, else Mark
   handled, Restore
   only on a change it undoes, Settle on a handover row only where its
@@ -233,6 +234,8 @@ defmodule Ontic.Fleet.Remote do
         decision not in @home_decisions or data.home_actions?,
         kind != :bw or offers_flag?(decision, data),
         decision != "restore" or data.meta[:restore?] == true,
+        decision != "restart" or data.meta[:restart?] == true,
+        decision != "confirm" or is_map(data.meta[:routine]),
         decision != "keep_watch" or data.watch.status == :paused,
         decision != "send_again" or match?(%{tell: "failed"}, data.said),
         decision != "save" or not data.waiting.changed?,
@@ -433,7 +436,7 @@ defmodule Ontic.Fleet.Remote do
   `signoff` view or the `card`, with the `digest` a decision sends back,
   and for a row Home settles its `meta` (`ref`, `board`, `link`,
   `project_slug`, `chat_slug`, `path`, `marker`,
-  `restore?`, `skip?`, the `sources` a handover step asks to approve, a
+  `restore?`, `restart?`, `skip?`, the `routine` facts of a digest, the `sources` a handover step asks to approve, a
   `conflict` with its sides, the `changes` of an agent), empty
   from an older snapshot (ontic.attention.remote_home_actions). Only a
   row whose decision a peer takes keeps its one-tap action, and a row of
@@ -726,6 +729,8 @@ defmodule Ontic.Fleet.Remote do
       ask?: detail["ask"] == true,
       asked_at: time(detail["asked_at"]),
       restore?: detail["restore"] == true,
+      restart?: detail["restart"] == true,
+      routine: routine_facts(detail["routine"]),
       skip?: detail["skip"] == true,
       sources: sources(detail["sources"]),
       conflict: conflict(detail["conflict"]),
@@ -735,6 +740,25 @@ defmodule Ontic.Fleet.Remote do
   end
 
   defp meta(_kind, _detail), do: %{}
+
+  # How many facts of a digest Confirm takes there, and how many it leaves out by why.
+  defp routine_facts(%{"n" => n} = routine) when is_integer(n) and n > 0 do
+    held = if is_map(routine["held"]), do: routine["held"], else: %{}
+
+    %{
+      n: n,
+      held:
+        for(
+          why <- ~w(conflict changed new_kind domain)a,
+          count = held[to_string(why)],
+          is_integer(count) and count > 0,
+          into: %{},
+          do: {why, count}
+        )
+    }
+  end
+
+  defp routine_facts(_none), do: nil
 
   # The sources Approve approves, or nil when any is not as this build reads
   # it: the owner approves only a list they see whole.
@@ -2305,7 +2329,7 @@ defmodule Ontic.Fleet.Remote do
   `"note_lost"` when it did not arrive.
 
   Answers `{:ok, outcome}` (`"decided"`, or `"already"` when the peer had
-  settled it). With `undo?: true`, a Skip, a Thumbs up or a kept change that the peer can take
+  settled it). With `undo?: true`, a Skip, a Thumbs up, a Confirm or a kept change that the peer can take
   back answers `{:ok, {:undoable, change}}`, and `decision: "undo"` with that `:change` takes it
   back. An older release names no change. Else or `{:error, reason}`: `:offline`, `:timeout`, `:updating`
   when the peer has no such route yet, `:gone`, `:short_name`,
