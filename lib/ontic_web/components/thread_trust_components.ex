@@ -9,6 +9,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   """
   use OnticWeb, :html
 
+  import OnticWeb.Components.HoldWords, only: [agent_words: 1, exact_words: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, harness_slot: 1, lamp: 1]
 
   import OnticWeb.ObjectComponents,
@@ -271,12 +272,23 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     assigns =
       assign(assigns,
         question: About.words(non_empty(payload["question"] || payload[:question]), hold),
+        impact: About.words(non_empty(payload["impact"] || payload[:impact]), hold),
         recommendation: non_empty(payload["recommendation"] || payload[:recommendation])
       )
 
     ~H"""
-    <div :if={@question || @recommendation} class="grid min-w-0 grid-cols-1 gap-1">
-      <p :if={@question} class="line-clamp-2 text-body-sm text-ink wrap-anywhere">{@question}</p>
+    <div :if={@question || @impact || @recommendation} class="grid min-w-0 grid-cols-1 gap-1">
+      <.agent_words
+        :if={@question}
+        id={"#{@id_prefix}-question-#{@hold.id}"}
+        text={@question}
+      />
+      <.agent_words
+        :if={@impact}
+        id={"#{@id_prefix}-impact-#{@hold.id}"}
+        text={@impact}
+        class="text-meta text-ink-2"
+      />
       <p :if={@recommendation} class="text-caption text-graphite wrap-anywhere">
         Recommended choice · {@recommendation}
       </p>
@@ -317,7 +329,14 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     ~H"""
     <div :if={@cadence || @prompt} class="grid min-w-0 grid-cols-1 gap-1">
       <p :if={@cadence} class="text-caption text-graphite">{@cadence}</p>
-      <p :if={@prompt} class="line-clamp-2 text-body-sm text-ink-2 wrap-anywhere">{@prompt}</p>
+      <.exact_words
+        :if={@prompt}
+        id={"#{@id_prefix}-prompt-#{@hold.id}"}
+        text={@prompt}
+        lines={4}
+        characters={300}
+        class="text-body-sm text-ink-2"
+      />
     </div>
     """
   end
@@ -355,12 +374,14 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       >
         {@meta}
       </p>
-      <p
+      <.exact_words
         :if={match?({:text, _}, @detail)}
-        class="line-clamp-2 text-body-sm text-ink-2 wrap-anywhere"
-      >
-        {elem(@detail, 1)}
-      </p>
+        id={"#{@id_prefix}-text-#{@hold.id}"}
+        text={elem(@detail, 1)}
+        lines={4}
+        characters={300}
+        class="text-body-sm text-ink-2"
+      />
       <.hold_command_preview
         :if={match?({:code, _}, @detail)}
         id={"#{@id_prefix}-full-command-#{@hold.id}"}
@@ -597,7 +618,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     <div class="grid min-w-0 grid-cols-1 gap-1">
       <div
         class={[
-          @clamp_class,
+          @expandable? && @clamp_class,
           "min-w-0 rounded-md bg-well px-2.5 py-1.5 font-mono text-code break-all whitespace-pre-wrap text-ink"
         ]}
         phx-no-format
@@ -2019,13 +2040,18 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <:body :if={@worker || @meta || @question || @detail}>
         <.hold_worker_attribution worker={@worker} />
         <p :if={@meta} class="text-meta text-graphite wrap-anywhere">{@meta}</p>
-        <p :if={@question} class="line-clamp-3 text-body-sm text-ink-2 wrap-anywhere">{@question}</p>
-        <p
+        <.exact_words
+          :if={@question}
+          id={"ledger-hold-question-" <> @hold.id}
+          text={@question}
+          class="text-body-sm text-ink-2"
+        />
+        <.exact_words
           :if={match?({:text, _}, @detail)}
-          class="line-clamp-3 text-body-sm text-ink-2 wrap-anywhere"
-        >
-          {elem(@detail, 1)}
-        </p>
+          id={"ledger-hold-text-" <> @hold.id}
+          text={elem(@detail, 1)}
+          class="text-body-sm text-ink-2"
+        />
         <.hold_command_preview
           :if={match?({:code, _}, @detail)}
           id={"ledger-hold-full-command-" <> @hold.id}
@@ -2054,6 +2080,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             "Decision needed",
         ref: non_empty(Map.get(hold, :ref)),
         question: About.words(non_empty(payload["question"] || payload[:question]), hold),
+        impact: About.words(non_empty(payload["impact"] || payload[:impact]), hold),
         recommendation: non_empty(payload["recommendation"] || payload[:recommendation]),
         options: options
       )
@@ -2069,7 +2096,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     >
       <:title>
         <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-          <span class="line-clamp-2 font-semibold wrap-anywhere">{@topic}</span>
+          <span class="font-semibold wrap-anywhere">{@topic}</span>
           <.ref_after :if={@ref} ref={@ref} />
         </div>
       </:title>
@@ -2078,8 +2105,18 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       </:lamp>
       <:body>
         <.hold_worker_attribution worker={@worker} />
-        <p :if={@question} class="text-body-sm text-ink wrap-anywhere">{@question}</p>
+        <.agent_words
+          :if={@question}
+          id={"ledger-decision-ask-#{@hold.id}-question"}
+          text={@question}
+        />
         <OnticWeb.ObjectComponents.about_tiles id={"ledger-decision-ask-" <> @hold.id} hold={@hold} />
+        <.agent_words
+          :if={@impact}
+          id={"ledger-decision-ask-#{@hold.id}-impact"}
+          text={@impact}
+          class="text-meta text-ink-2"
+        />
         <p :if={@recommendation} class="text-meta text-graphite wrap-anywhere">
           Recommended choice · {@recommendation}
         </p>
@@ -2159,7 +2196,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     >
       <:title>
         <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-          <span class="line-clamp-2 font-semibold wrap-anywhere">{@name}</span>
+          <span class="font-semibold wrap-anywhere">{@name}</span>
           <.ref_after :if={@ref} ref={@ref} />
         </div>
       </:title>
@@ -2175,7 +2212,12 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           who={@proposer}
         />
         <p :if={@cadence && !@command?} class="text-meta text-graphite">{@cadence}</p>
-        <p :if={@prompt} class="line-clamp-3 text-body-sm text-ink-2 wrap-anywhere">{@prompt}</p>
+        <.exact_words
+          :if={@prompt}
+          id={"ledger-routine-prompt-" <> @hold.id}
+          text={@prompt}
+          class="text-body-sm text-ink-2"
+        />
         <OnticWeb.Components.OwnWords.own_words
           :if={!@command?}
           id={"ledger-rp-" <> @hold.id}
@@ -2250,12 +2292,12 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <:body :if={@worker || @meta || @detail || @direct_approve? || @question_dismiss?}>
         <.hold_worker_attribution worker={@worker} />
         <p :if={@meta} class="text-meta text-graphite wrap-anywhere">{@meta}</p>
-        <p
+        <.exact_words
           :if={match?({:text, _}, @detail)}
-          class="line-clamp-3 text-body-sm text-ink-2 wrap-anywhere"
-        >
-          {elem(@detail, 1)}
-        </p>
+          id={"ledger-hold-text-" <> @hold.id}
+          text={elem(@detail, 1)}
+          class="text-body-sm text-ink-2"
+        />
         <.hold_command_preview
           :if={match?({:code, _}, @detail)}
           id={"ledger-hold-full-command-" <> @hold.id}

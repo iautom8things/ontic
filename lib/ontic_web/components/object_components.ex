@@ -23,6 +23,7 @@ defmodule OnticWeb.ObjectComponents do
   """
   use OnticWeb, :html
 
+  import OnticWeb.Components.HoldWords, only: [agent_words: 1, exact_words: 1]
   import OnticWeb.Components.OwnWords, only: [own_words: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
 
@@ -589,9 +590,11 @@ defmodule OnticWeb.ObjectComponents do
                 <legend :if={q["header"] not in [nil, ""]} class="contents">
                   <span class="text-caption font-semibold text-graphite">{q["header"]}</span>
                 </legend>
-                <p class="text-body font-semibold text-ink wrap-anywhere">
-                  {About.words(q["question"], @hold)}
-                </p>
+                <.agent_words
+                  id={"#{@id}-q-#{i}-text"}
+                  text={About.words(q["question"], @hold) || ""}
+                  class="text-body font-semibold text-ink"
+                />
                 <p :if={q["multiple"] == true} class="text-meta text-graphite">Pick any</p>
                 <.choice_list
                   :if={q["options"] not in [nil, []]}
@@ -1899,6 +1902,7 @@ defmodule OnticWeb.ObjectComponents do
         card={@id}
         hold={@hold}
         snooze={@snooze}
+        whole
       >
         <span class="wrap-anywhere">{@topic}</span> <.ref_after ref={hold_ref(@hold, @instance)} />
         <:lamp>
@@ -1913,17 +1917,18 @@ defmodule OnticWeb.ObjectComponents do
           <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
           Asked {Stamp.at(@hold.inserted_at)}.
         </p>
-        <p :if={@question} id={@id <> "-question"} class="text-body-sm text-ink wrap-anywhere">
-          {About.words(@question, @hold)}
-        </p>
+        <.agent_words
+          :if={@question}
+          id={@id <> "-question"}
+          text={About.words(@question, @hold)}
+        />
         <.about_tiles id={@id} hold={@hold} remote={@remote} instance={@instance} down={@down} />
         <div :if={@impact}>
-          <p
+          <.agent_words
             id={@id <> "-impact"}
-            class={["text-meta text-ink-2 wrap-anywhere", @folds? && "max-desk:line-clamp-3"]}
-          >
-            {About.words(@impact, @hold)}
-          </p>
+            text={About.words(@impact, @hold)}
+            class={["text-meta text-ink-2", @folds? && "max-desk:line-clamp-3"]}
+          />
           <.button
             :if={@folds?}
             id={@id <> "-impact-more"}
@@ -1954,9 +1959,12 @@ defmodule OnticWeb.ObjectComponents do
           id={@id <> "-summaries"}
           class="grid gap-1 text-meta text-graphite"
         >
-          <li :for={opt <- @options} :if={opt.summary} class="wrap-anywhere">
-            <strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}
-          </li>
+          <li
+            :for={opt <- @options}
+            :if={opt.summary}
+            class="whitespace-pre-line wrap-anywhere"
+            phx-no-format
+          ><strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}</li>
         </ul>
         <.answer_kept
           :if={@answered?}
@@ -2224,8 +2232,7 @@ defmodule OnticWeb.ObjectComponents do
 
   @doc """
   Inline thread object for a durable `:routine_proposal` hold (`routines.propose`):
-  renders the routine name, cadence and target agent, reason, bounded prompt
-  preview, `Dismiss` (`deny_hold`), and `Approve routine` (`approve_hold`), or
+  renders the routine name, cadence and target agent, reason, the exact prompt, `Dismiss` (`deny_hold`), and `Approve routine` (`approve_hold`), or
   its settled receipt once decided. A command draws `command_approval/1` in place
   of the preview.
   """
@@ -2297,6 +2304,7 @@ defmodule OnticWeb.ObjectComponents do
         card={@id}
         hold={@hold}
         snooze={@snooze}
+        whole
       >
         <span class="wrap-anywhere">{@name}</span> <.ref_after ref={hold_ref(@hold, @instance)} />
         <:lamp>
@@ -2328,16 +2336,8 @@ defmodule OnticWeb.ObjectComponents do
         <p :if={@cadence || @agent_name} id={@id <> "-cadence"} class="text-meta text-ink-2">
           {@cadence}<span :if={@cadence && @agent_name}> · </span>{@agent_name}
         </p>
-        <p :if={@reason} id={@id <> "-reason"} class="text-body-sm text-ink wrap-anywhere">
-          {@reason}
-        </p>
-        <p
-          :if={@prompt}
-          id={@id <> "-prompt"}
-          class="line-clamp-3 rounded-md bg-well px-3 py-2 text-body-sm text-ink-2 wrap-anywhere"
-        >
-          {@prompt}
-        </p>
+        <.agent_words :if={@reason} id={@id <> "-reason"} text={@reason} />
+        <.routine_words :if={@prompt} id={@id <> "-prompt"} text={@prompt} />
         <.remote_note id={@id <> "-note"} note={@note} />
         <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
         <div
@@ -2380,6 +2380,25 @@ defmodule OnticWeb.ObjectComponents do
       </div>
       <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
     </section>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :text, :string, required: true
+
+  # What each run sends the agent, word for word.
+  defp routine_words(assigns) do
+    ~H"""
+    <div class="grid min-w-0 gap-1 rounded-md bg-well px-3 py-2">
+      <span class="text-caption font-semibold text-graphite">Instructions</span>
+      <.exact_words
+        id={@id}
+        text={@text}
+        lines={6}
+        characters={500}
+        class="text-body-sm text-ink-2"
+      />
+    </div>
     """
   end
 
@@ -4017,20 +4036,28 @@ defmodule OnticWeb.ObjectComponents do
         <.card_tools id={@id} hold={@data.hold} />
       </:lamp>
       <:body>
-        <p :if={@data[:question]} class="text-body-sm text-ink wrap-anywhere">
-          {About.words(@data.question, @data.hold)}
-        </p>
+        <.agent_words
+          :if={@data[:question]}
+          id={@id <> "-question"}
+          text={About.words(@data.question, @data.hold)}
+        />
         <.about_tiles id={@id} hold={@data.hold} />
-        <p :if={@data[:impact]} class="text-meta text-ink-2 wrap-anywhere">
-          {if @data[:hold], do: About.words(@data.impact, @data.hold), else: @data.impact}
-        </p>
+        <.agent_words
+          :if={@data[:impact]}
+          id={@id <> "-impact"}
+          text={About.words(@data.impact, @data.hold)}
+          class="text-meta text-ink-2"
+        />
         <p :if={@data[:recommendation]} class="text-meta text-graphite wrap-anywhere">
           Recommended choice · {@data.recommendation}
         </p>
         <ul :if={Enum.any?(@options, & &1.summary)} class="grid gap-1 text-meta text-graphite">
-          <li :for={opt <- @options} :if={opt.summary} class="wrap-anywhere">
-            <strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}
-          </li>
+          <li
+            :for={opt <- @options}
+            :if={opt.summary}
+            class="whitespace-pre-line wrap-anywhere"
+            phx-no-format
+          ><strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}</li>
         </ul>
         <.own_words id={@id} hold={@data.hold} />
       </:body>
@@ -4134,10 +4161,8 @@ defmodule OnticWeb.ObjectComponents do
         <p class="text-meta text-ink-2">
           {@cadence}<span :if={@data[:agent_name]}> · {@data.agent_name}</span>
         </p>
-        <p :if={@data[:reason]} class="text-body-sm text-ink wrap-anywhere">{@data.reason}</p>
-        <p :if={@data[:prompt]} class="line-clamp-3 text-body-sm text-graphite wrap-anywhere">
-          {@data.prompt}
-        </p>
+        <.agent_words :if={@data[:reason]} id={@id <> "-reason"} text={@data.reason} />
+        <.routine_words :if={@data[:prompt]} id={@id <> "-prompt"} text={@data.prompt} />
         <.own_words id={@id} hold={@data.hold} note_only? />
       </:body>
       <:actions
@@ -4182,7 +4207,7 @@ defmodule OnticWeb.ObjectComponents do
         <.lamp kind="turn">Proposal</.lamp>
       </:lamp>
       <:body>
-        <.proposal_lines :if={@prop} proposal={@prop} />
+        <.proposal_lines :if={@prop} id={@id} proposal={@prop} />
       </:body>
       <:actions
         id={@id <> "-accept"}
@@ -4413,7 +4438,7 @@ defmodule OnticWeb.ObjectComponents do
           {failing_words(@routine, @run)}
         </.failure>
         <.last_line :if={@run && @run.last_line} id={@id <> "-line"} text={@run.last_line} />
-        <.command_text :if={@said && @said.result} id={@id <> "-text"} text={@said.result} />
+        <.exact_words :if={@said && @said.result} id={@id <> "-text"} text={@said.result} />
         <p :if={@told} id={@id <> "-told"} class="text-meta text-graphite wrap-anywhere">{@told}</p>
       </:body>
       <:actions
@@ -4756,43 +4781,6 @@ defmodule OnticWeb.ObjectComponents do
   defp ago(at, now), do: Attention.checked_ago(at, now)
 
   ## Command routines on Home
-
-  @text_lines 12
-  @text_characters 1_000
-
-  # What a script wrote, as it wrote it: 12 lines, then Show all.
-  attr :id, :string, required: true
-  attr :text, :string, required: true
-
-  defp command_text(assigns) do
-    shown =
-      assigns.text
-      |> String.split("\n")
-      |> Enum.take(@text_lines)
-      |> Enum.join("\n")
-      |> String.slice(0, @text_characters)
-
-    assigns = assign(assigns, shown: shown, rest: String.replace_prefix(assigns.text, shown, ""))
-
-    ~H"""
-    <div class="grid min-w-0 justify-items-start gap-1">
-      <p
-        id={@id}
-        class="w-full min-w-0 text-body-sm whitespace-pre-wrap text-ink wrap-anywhere"
-        phx-no-format
-      >{@shown}<span :if={@rest != ""} id={@id <> "-rest"} class="hidden">{@rest}</span></p>
-      <.disclosure_button
-        :if={@rest != ""}
-        id={@id <> "-all"}
-        controls={@id <> "-rest"}
-        show="Show all"
-        hide="Show less"
-        display="inline"
-        class="-ml-2"
-      />
-    </div>
-    """
-  end
 
   defp failing_words(routine, %Run{} = run) do
     case routine.failed_runs do
@@ -5677,7 +5665,7 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <.linked_error id={@id <> "-error"} text={failing_words(@data.routine, @data.run)} />
     <.last_line :if={@data.run && @data.run.last_line} id={@id <> "-line"} text={@data.run.last_line} />
-    <.command_text :if={@data.said && @data.said.result} id={@id <> "-text"} text={@data.said.result} />
+    <.exact_words :if={@data.said && @data.said.result} id={@id <> "-text"} text={@data.said.result} />
     <.not_told id={@id} run={@data.said} />
     """
   end
@@ -5694,7 +5682,7 @@ defmodule OnticWeb.ObjectComponents do
 
   defp stopped_body(%{kind: :pm_proposal} = assigns) do
     ~H"""
-    <.proposal_lines proposal={@data.proposal} />
+    <.proposal_lines id={@id} proposal={@data.proposal} />
     """
   end
 
@@ -5762,16 +5750,22 @@ defmodule OnticWeb.ObjectComponents do
       {ended_words(@run)}
     </p>
     <p :if={@run.tell_note} class="text-body-sm text-ink wrap-anywhere">{@run.tell_note}</p>
-    <.command_text :if={@text != ""} id={@id <> "-text"} text={@text} />
+    <.exact_words :if={@text != ""} id={@id <> "-text"} text={@text} />
     """
   end
 
+  attr :id, :string, required: true
   attr :proposal, :map, required: true
 
   defp proposal_lines(assigns) do
     ~H"""
     <p :if={@proposal.title} class="text-body-sm text-ink wrap-anywhere">{@proposal.title}</p>
-    <p :if={@proposal.outcome} class="text-body-sm text-ink-2 wrap-anywhere">{@proposal.outcome}</p>
+    <.agent_words
+      :if={@proposal.outcome}
+      id={@id <> "-outcome"}
+      text={@proposal.outcome}
+      class="text-body-sm text-ink-2"
+    />
     """
   end
 
@@ -5947,6 +5941,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :card, :string, default: nil, doc: "the id of the card it heads"
   attr :hold, Hold, default: nil
   attr :snooze, :any, default: nil, doc: "true, or what names a peer's hold to the snooze menu"
+  attr :whole, :boolean, default: false, doc: "its title is part of what they say yes to"
   slot :inner_block, required: true
   slot :lamp
 
@@ -5968,7 +5963,13 @@ defmodule OnticWeb.ObjectComponents do
           data-row-toggle
           class="group flex min-w-0 cursor-pointer items-start gap-1.5 text-left max-desk:-my-2.5 max-desk:py-2.5 desk:grow desk:basis-60 desk:items-center"
         >
-          <b id={@id} class="line-clamp-2 min-w-0 break-words wrap-anywhere text-body font-semibold">
+          <b
+            id={@id}
+            class={[
+              "min-w-0 break-words wrap-anywhere text-body font-semibold",
+              !@whole && "line-clamp-2"
+            ]}
+          >
             {render_slot(@inner_block)}
           </b>
           <.icon
@@ -5980,7 +5981,10 @@ defmodule OnticWeb.ObjectComponents do
           :if={!@fold}
           id={@id}
           data-fold-title={@hold && folds?(@card)}
-          class="line-clamp-2 min-w-0 break-words wrap-anywhere text-body font-semibold data-fold-title:cursor-pointer desk:grow desk:basis-60"
+          class={[
+            "min-w-0 break-words wrap-anywhere text-body font-semibold data-fold-title:cursor-pointer desk:grow desk:basis-60",
+            if(@whole, do: "in-data-folded:line-clamp-2", else: "line-clamp-2")
+          ]}
         >
           {render_slot(@inner_block)}
         </b>

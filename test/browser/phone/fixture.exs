@@ -75,6 +75,7 @@ defmodule Ontic.PhoneProbes do
       "start-new-threads" => &start_wave25/0,
       "drop-new-threads" => &drop_wave25/0,
       "seed-turns" => &seed_wave26/0,
+      "seed-words" => &seed_wave33/0,
       "seed-flows" => &seed_wave22/0,
       "tick-flows" => &tick_wave22/0,
       "drop-flows" => fn -> Ontic.Repo.delete_all(Ontic.Flows.Run) end
@@ -607,6 +608,79 @@ defmodule Ontic.PhoneProbes do
         question: "Raise the batch size to 50?",
         options: [%{"label" => "Raise it"}, %{"label" => "Keep 25"}]
       })
+  end
+
+  # A decision and a routine with lists and long instructions, here and on the linked annex.
+  defp seed_wave33 do
+    {:ok, %{agent: desk}} =
+      Agents.create(:owner, %{
+        slug: "backup-desk",
+        name: "Backup desk",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :ask
+      })
+
+    session = ToolsHelpers.session!(desk, %{status: :idle})
+    row = %{agent_id: desk.id, session_id: session.id, project_id: nil, turn: 1}
+
+    {:ok, decision} =
+      Ontic.Holds.open_decision_ask(row, %{
+        topic: "Where the old backups go",
+        question:
+          "The disk is full in **9 days**. Which way?\n\n1. Move them to the `archive` disk\n2. Delete those over a year old\n3. Buy a second disk",
+        impact:
+          "What each one costs, by `priv/backups/nightly/storage_prices_2026.toml`:\n\n- Moving takes a night, and restores get slower\n- Deleting cannot be taken back\n- A disk is 90 dollars\n\nNothing is lost while you decide.\nThe nightly backup still runs, and the oldest copies stay where they are until you answer.",
+        recommendation: "Move them",
+        options: [
+          %{"label" => "Move them", "summary" => "Starts tonight at 22:00"},
+          %{"label" => "Delete them", "summary" => "Frees 400 GB at once"},
+          %{"label" => "Buy a disk"}
+        ]
+      })
+
+    steps =
+      Enum.map_join(1..18, "\n", fn n ->
+        "#{n}. Restore table #{n} into the scratch database and compare its row count with the live one."
+      end)
+
+    {:ok, routine} =
+      Ontic.Holds.open_routine_proposal(row, %{
+        target_agent: desk,
+        name: "Check the backup",
+        prompt: "Check last night's backup.\n\n" <> steps <> "\n\nReport only what differs.",
+        reason: "It finds a broken backup the same day:\n\n- missing tables\n- lost rows",
+        cron: "0 7 * * *",
+        cadence: "every day at 07:00",
+        delivery: "own_thread"
+      })
+
+    rows = Ontic.Attention.state(fleet: false).rows
+
+    waiting =
+      for hold <- [decision, routine] do
+        waits = Enum.find(rows, &(&1.data[:hold] && &1.data.hold.id == hold.id))
+        detail = waits |> OnticWeb.Peer.OperatorController.detail() |> Jason.encode!()
+        detail = Jason.decode!(detail)
+
+        %{
+          "id" => waits.id,
+          "kind" => to_string(waits.kind),
+          "group" => "decide",
+          "title" => waits.title,
+          "who" => "Backup desk",
+          "detail" => detail,
+          "digest" => Ontic.Fleet.Remote.digest(detail)
+        }
+      end
+
+    FleetStub.peer!("annex", %{
+      status: :online,
+      last_seen_at: DateTime.utc_now(),
+      snapshot: Map.merge(FleetStub.snapshot(), %{"waiting" => waiting, "workers" => []})
+    })
   end
 
   # A busy chat for each width: their last message is old, deliveries and replies came
