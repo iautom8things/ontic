@@ -111,6 +111,8 @@ defmodule OnticWeb.ThreadPanel do
      assign(socket,
        open: false,
        under: false,
+       full?: false,
+       agent: nil,
        at: nil,
        turn: nil,
        known: %{},
@@ -134,7 +136,11 @@ defmodule OnticWeb.ThreadPanel do
   @impl Phoenix.LiveComponent
   # Closed, it keeps all it shows.
   def update(%{open: false} = assigns, socket),
-    do: {:ok, assign(socket, Map.take(assigns, [:id, :open, :under, :thread, :owner]))}
+    do:
+      {:ok,
+       socket
+       |> assign(Map.take(assigns, [:id, :open, :under, :thread, :owner, :agent]))
+       |> assign(full?: false)}
 
   def update(%{briefs: briefs} = assigns, socket) do
     socket = if socket.assigns.open, do: socket, else: reopen(socket, briefs)
@@ -159,7 +165,7 @@ defmodule OnticWeb.ThreadPanel do
 
     {:ok,
      cond do
-       turned? -> show(socket, first(asked, socket))
+       turned? -> socket |> assign(full?: assigns[:full] == true) |> show(first(asked, socket))
        wanted && is_map_key(socket.assigns.known, wanted) -> show(socket, wanted)
        true -> socket
      end}
@@ -254,6 +260,16 @@ defmodule OnticWeb.ThreadPanel do
   @impl Phoenix.LiveComponent
   def handle_event("show", %{"key" => key}, socket), do: {:noreply, show(socket, key)}
   def handle_event("list", _params, socket), do: {:noreply, assign(socket, at: nil, wanted: nil)}
+  def handle_event("full", _params, socket), do: {:noreply, update(socket, :full?, &(!&1))}
+
+  # Back beside the thread, and then to the place in it they asked for.
+  def handle_event("float", params, socket) do
+    socket = assign(socket, full?: false)
+
+    {:noreply,
+     if(id = params["reveal"], do: push_event(socket, "ask:reveal", %{id: id}), else: socket)}
+  end
+
   def handle_event("earlier", _params, socket), do: {:noreply, update(socket, :earlier?, &(!&1))}
 
   def handle_event("reset", _params, %{assigns: %{known: known}} = socket) do
@@ -301,6 +317,7 @@ defmodule OnticWeb.ThreadPanel do
         close={@close}
         role="dialog"
         aria-labelledby="workbench-title"
+        data-fullscreen={@full? && !@under && "true"}
         data-steps
       >
         <.resize_handle
@@ -321,6 +338,7 @@ defmodule OnticWeb.ThreadPanel do
           data-open={@open}
           data-under={@under}
           data-place={@owner}
+          data-full={@full? && !@under}
           data-at={@at}
           data-waits={Jason.encode!(@waits)}
           class="relative flex min-h-0 flex-1 flex-col"
@@ -336,7 +354,7 @@ defmodule OnticWeb.ThreadPanel do
               :if={@brief}
               id="workbench-back"
               data-sheet-back
-              data-escape
+              data-escape={!@full?}
               type="button"
               intent={:tertiary}
               size="sm"
@@ -344,13 +362,17 @@ defmodule OnticWeb.ThreadPanel do
               phx-target={@myself}
               class="-ml-2"
             >
-              <.icon name="hero-chevron-left-mini" class="size-4" /> All items
+              <.icon name="hero-chevron-left-mini" class="size-4" />
+              <span class={@full? && "max-desk:sr-only"}>All items</span>
             </.button>
             <h2
               id="workbench-title"
-              class={["text-body font-semibold text-ink", @brief && "sr-only"]}
+              class={[
+                "min-w-0 truncate text-body font-semibold text-ink",
+                @brief && if(@full?, do: "max-desk:sr-only", else: "sr-only")
+              ]}
             >
-              Workbench
+              {if @full? && @agent, do: "#{@agent} · Workbench", else: "Workbench"}
             </h2>
             <span id="workbench-count" class="ml-1 flex items-center">
               <OnticWeb.ShellComponents.badge :if={@waits != []}>
@@ -359,6 +381,19 @@ defmodule OnticWeb.ThreadPanel do
               <span :if={@waits != []} class="sr-only">waiting</span>
             </span>
             <span class="flex-1"></span>
+            <.button
+              :if={@full?}
+              id="workbench-live"
+              type="button"
+              intent={:tertiary}
+              size="sm"
+              title="Back to the thread"
+              phx-click="float"
+              phx-target={@myself}
+              class="min-w-0 has-[#workbench-live-words:empty]:hidden"
+            >
+              <span id="workbench-live-words" phx-update="ignore" class="truncate"></span>
+            </.button>
             <span :if={@brief && length(@rows) > 1} class="flex shrink-0 items-center">
               <.icon_button
                 id="workbench-before"
@@ -370,7 +405,10 @@ defmodule OnticWeb.ThreadPanel do
                 phx-value-key={@previous}
                 phx-target={@myself}
               />
-              <span id="workbench-place" class="text-meta text-graphite tabular-nums">
+              <span
+                id="workbench-place"
+                class={["text-meta text-graphite tabular-nums", @full? && "max-desk:sr-only"]}
+              >
                 {@place + 1} / {length(@rows)}
               </span>
               <.icon_button
@@ -384,6 +422,16 @@ defmodule OnticWeb.ThreadPanel do
                 phx-target={@myself}
               />
             </span>
+            <.icon_button
+              id="workbench-full"
+              data-escape={@full?}
+              icon={if @full?, do: "hero-arrows-pointing-in", else: "hero-arrows-pointing-out"}
+              label="Full screen"
+              title={if @full?, do: "Back beside the thread (F)", else: "Full screen (F)"}
+              pressed={@full?}
+              phx-click="full"
+              phx-target={@myself}
+            />
             <.icon_button
               id="workbench-close"
               icon="hero-x-mark"
@@ -491,6 +539,7 @@ defmodule OnticWeb.ThreadPanel do
           <div
             :if={@brief}
             id="workbench-meta"
+            data-card={!@brief[:part]}
             class="flex shrink-0 items-center justify-between gap-2 px-4 pt-2 text-meta text-graphite"
           >
             <span>{@brief.at && Ontic.Stamp.stamp(@brief.at, DateTime.utc_now())}</span>
@@ -500,7 +549,11 @@ defmodule OnticWeb.ThreadPanel do
               intent={:tertiary}
               size="xs"
               data-turn={@brief.id}
-              phx-click={JS.dispatch("phx:ask:reveal", detail: %{id: @brief.id})}
+              phx-click={
+                if @full?,
+                  do: JS.push("float", target: @myself, value: %{reveal: @brief.id}),
+                  else: JS.dispatch("phx:ask:reveal", detail: %{id: @brief.id})
+              }
               class="-mr-2 data-[away=true]:hidden"
             >
               Show in thread
@@ -612,7 +665,9 @@ defmodule OnticWeb.ThreadPanel do
               const link = e.target.closest("a[data-phone-href]")
               if (link && matchMedia("(max-width: 760px)").matches) link.setAttribute("href", link.dataset.phoneHref)
             }, true)
+            this.quiet = []
             this.light()
+            this.fill()
             this.stand()
             this.shape("open" in this.el.dataset)
           },
@@ -674,9 +729,9 @@ defmodule OnticWeb.ThreadPanel do
             if (at && at !== this.shaped) this.sheet.dispatchEvent(new CustomEvent("overlay:detent", {detail: at}))
             this.shaped = at
           },
-          // The page that comes back after a dropped line opens again what was open.
+          // The page that comes back after a dropped line opens again what was open, as large as it was.
           disconnected() {
-            this.lost = "open" in this.el.dataset ? {id: this.el.dataset.at || null} : null
+            this.lost = "open" in this.el.dataset ? {id: this.el.dataset.at || null, full: "full" in this.el.dataset} : null
           },
           reconnected() {
             this.pushEvent("workbench_room", {both: this.room === "both"})
@@ -702,6 +757,7 @@ defmodule OnticWeb.ThreadPanel do
             // would be the page's.
             if (now && this.inside && !this.sheet.contains(document.activeElement)) this.sheet.focus({preventScroll: true})
             this.light()
+            this.fill()
           },
           destroyed() {
             this.sizes.disconnect()
@@ -711,6 +767,8 @@ defmodule OnticWeb.ThreadPanel do
             delete root.dataset.track
             delete root.dataset.room
             delete root.dataset.bench
+            clearInterval(this.watch)
+            this.free()
             for (const el of document.querySelectorAll("[data-marker] > button[aria-current]"))
               this.js().removeAttribute(el, "aria-current")
             if (timer) release(SETTLED)
@@ -725,6 +783,39 @@ defmodule OnticWeb.ThreadPanel do
             }
             const turn = this.el.querySelector("#workbench-turn")
             if (turn) this.js().setAttribute(turn, "data-away", String(!document.getElementById(turn.dataset.turn)))
+          },
+          // In full screen nothing behind it takes a key or a tap, and the header says what goes on there.
+          fill() {
+            const full = "full" in this.el.dataset
+            if (full === !!this.full) return
+            this.full = full
+            clearInterval(this.watch)
+            if (!full) return this.free()
+            for (let el = this.sheet; el !== document.body; el = el.parentElement)
+              for (const other of el.parentElement.children) if (other !== el) this.hush(other)
+            this.known = new Set(this.turns())
+            this.watch = setInterval(() => this.live(), 500)
+            this.live()
+          },
+          // What opens over any page stays awake: Search, the shortcuts, the snooze menu, a card's
+          // picture and Snap and draw.
+          hush(el) {
+            const stays = "#toasts, #thread-workbench-scrim, dialog[data-top-layer], #page-snap-host, [id^=shell-]:not(#shell-ask-pill)"
+            if (el.inert || el.matches("script, style, " + stays)) return
+            if (el.querySelector(stays)) return [...el.children].forEach(child => this.hush(child))
+            this.js().setAttribute(el, "inert", "")
+            this.quiet.push(el)
+          },
+          free() {
+            for (const el of this.quiet.splice(0)) this.js().removeAttribute(el, "inert")
+          },
+          // A row that has its Copy is a turn that ended.
+          turns() { return [...document.querySelectorAll("#entries > [data-copy-row]")].map(row => row.id) },
+          live() {
+            const n = this.turns().filter(id => !this.known.has(id)).length
+            const words = [document.querySelector("#composer[data-running=true]") && "Live", n && n + (n === 1 ? " new turn" : " new turns")]
+            const text = words.filter(Boolean).slice(matchMedia("(width < 47.5625rem)").matches ? -1 : 0).join(" · "), at = document.getElementById("workbench-live-words")
+            if (at && at.textContent !== text) at.textContent = text
           },
           card() { return this.el.querySelector(".o-workbench-item:not([hidden])") },
           press(id) {
@@ -766,6 +857,7 @@ defmodule OnticWeb.ThreadPanel do
               case "[": return this.wait(-1)
               case "a": return this.focus("[id$='-approve'], [id$='-allow-once']")
               case "d": return this.focus("[id$='-deny'], [id$='-dismiss']")
+              case "f": return this.press("#workbench-full")
               case "t": return this.press("#workbench-turn")
             }
             // A digit goes to a choice and sends nothing.

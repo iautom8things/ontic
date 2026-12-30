@@ -223,6 +223,37 @@ defmodule OnticWeb.ThreadPanelTest do
     assert has_element?(view, "#hold-" <> hold.ref, "Denied")
   end
 
+  @tag spec: "ontic.web.threads.req.workbench_full"
+  test "it grows to full screen in its place and comes back on the same item", %{
+    conn: conn,
+    at: at
+  } do
+    hold = decision!(at, "The bridge")
+    decision!(at, "The harbor")
+    view = thread!(conn)
+    card = open_item(view, "#decision-ask-#{hold.ref}")
+    full = "#thread-workbench[data-fullscreen=true]"
+    refute has_element?(view, full)
+
+    press(view, "#workbench-full")
+    assert has_element?(view, "#{full} #{@shown} #{card}-opt-1", "Ship now")
+    assert has_element?(view, "#workbench-title", "Triage PM · Workbench")
+    # Escape presses the one that is marked: first out of full screen, then to the list.
+    assert has_element?(view, "#workbench-full[data-escape][aria-pressed=true]")
+    refute has_element?(view, "#workbench-back[data-escape]")
+
+    press(view, "#workbench-turn")
+    id = "decision-ask-#{hold.ref}"
+    assert_push_event(view, "ask:reveal", %{id: ^id})
+    refute has_element?(view, full)
+    assert has_element?(view, "#{@open} #{@shown} #{card}-opt-1")
+
+    press(view, "#workbench-full")
+    render_hook(view, "close_workbench", %{})
+    open_item(view, "#decision-ask-#{hold.ref}")
+    refute has_element?(view, full)
+  end
+
   test "a linked thread keeps the row of what was answered on its machine", %{conn: conn} do
     slug = "0193a0a0-0000-7000-8000-0000000000c3"
     FleetStub.use_stub!(thread_backoff: [20])
@@ -261,6 +292,15 @@ defmodule OnticWeb.ThreadPanelTest do
     assert has_element?(view, "#workbench-toggle", "2")
     card = open_item(view, marker)
     assert has_element?(view, "#{@open} #{@shown} #{card}-opt-0", "Yes")
+    press(view, "#workbench-full")
+
+    assert has_element?(
+             view,
+             "[data-fullscreen=true] #workbench-title",
+             "Restore test · Workbench"
+           )
+
+    press(view, "#workbench-full")
 
     # The Inspector takes its place there too, and Return brings it back.
     render_hook(view, "inspect_tab", %{"tab" => "usage", "profile" => "none"})

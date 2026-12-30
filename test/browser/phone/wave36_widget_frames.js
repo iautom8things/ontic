@@ -108,6 +108,19 @@ async (page, {act}) => {
       await act("live-reply")
       await tab.waitForTimeout(400)
       await same("after a reply")
+      // Full screen is the same panel, so the frame grows with its place and loads no second time.
+      for (const [name, large] of [["in full screen", true], ["back beside the thread", false]]) {
+        await tab.locator("#workbench-full").click()
+        await tab.waitForSelector("#thread-workbench" + (large ? "[data-fullscreen=true]" : ":not([data-fullscreen])"))
+        await tab.waitForTimeout(500)
+        await same(name)
+        const [place, at] = await tab.evaluate(() => ["#workbench-room", '#workbench-frames [data-frame="part-station-1"] iframe'].map(id => {
+          const r = document.querySelector(id).getBoundingClientRect()
+          return [r.left, r.top, r.width, r.height].map(Math.round)
+        }))
+        if (place.some((n, i) => Math.abs(n - at[i]) > 1)) say(name + " the frame is at " + at + ", its place at " + place)
+        if (large) await shot("full")
+      }
 
       await tab.evaluate(() => new Promise(done => { liveSocket.disconnect(() => { liveSocket.connect(); done() }) }))
       await tab.waitForSelector(".phx-connected #entries[data-thread-ready=true]", {state: "attached"})

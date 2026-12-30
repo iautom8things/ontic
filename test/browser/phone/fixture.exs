@@ -1226,6 +1226,19 @@ defmodule Ontic.PhoneProbes do
     session = Ontic.Repo.get!(Ontic.Sessions.Session, id)
     row = %{agent_id: session.agent_id, session_id: id, project_id: nil, turn: 1}
 
+    {:ok, sign} =
+      Ontic.Attachments.put(
+        Ontic.Attachments.scope(session),
+        IO.iodata_to_binary(photo(320, 200)),
+        "Sign.png"
+      )
+
+    picture =
+      sign
+      |> Map.take([:id, :name, :mime, :width, :height])
+      |> Map.new(fn {key, value} -> {to_string(key), value} end)
+      |> Map.put("kind", "image")
+
     for {topic, question} <- [
           {"Color of the harbor sign", "Blue as before, or **green** like the boats?"},
           {"When the shop opens", "Open at 8 on weekdays?"},
@@ -1235,6 +1248,7 @@ defmodule Ontic.PhoneProbes do
         Ontic.Holds.open_decision_ask(row, %{
           topic: topic,
           question: question,
+          about: if(topic =~ "harbor", do: [picture]),
           impact:
             Enum.map_join(1..14, "\n", &"- Shelf #{&1} is full of the paint that is left over."),
           recommendation: "The first one",

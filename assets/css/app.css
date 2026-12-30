@@ -4035,13 +4035,62 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   white-space: normal;
 }
 
-/* The workbench is as narrow as a phone in any window, so they stand as they do there. */
-.o-workbench-item [id$="-controls"].desk\:flex {
+/* Beside the thread it is as narrow as a phone in any window, so they stand as they do there. */
+.o-workbench:not([data-fullscreen]) .o-workbench-item [id$="-controls"].desk\:flex {
   display: grid;
 
   > [id$="-dismiss"] {
     order: 1;
     margin-inline: 0;
+  }
+}
+
+/* Full screen is the same panel grown over the page (ontic.web.threads.req.workbench_full). The
+   thread behind it keeps its margin, so no text there wraps anew. */
+:root .o-sheet.o-workbench[data-fullscreen="true"] {
+  @apply layer-sheet;
+  inset: var(--o-sp-3);
+  width: auto;
+  height: auto;
+  max-height: none;
+  border: 1px solid var(--o-line-strong);
+  border-radius: var(--o-radius-xl);
+  box-shadow: var(--o-shadow-pop);
+
+  > #workbench-grip {
+    visibility: hidden;
+  }
+
+  .o-workbench-item {
+    padding-inline: max(0px, calc((100% - var(--spacing) * 180) / 2));
+  }
+
+  #workbench-list {
+    padding-inline: max(var(--o-sp-3), calc((100% - var(--spacing) * 180) / 2));
+  }
+
+  /* Over a widget or a file, which fill the width, the line does too. */
+  :is(#workbench-meta[data-card], #workbench-foot) {
+    padding-inline: max(var(--o-sp-4), calc((100% - var(--spacing) * 180) / 2));
+  }
+}
+
+:root .o-scrim:has(+ .o-workbench[data-fullscreen="true"]) {
+  display: block;
+}
+
+/* The sheet of a phone has its height in its style. The least height wins over that. */
+@media (width < 47.5625rem) {
+  :root .o-sheet.o-workbench[data-fullscreen="true"] {
+    inset: 0;
+    min-height: 100dvh;
+    padding-block-start: env(safe-area-inset-top);
+    border: 0;
+    border-radius: 0;
+
+    > [data-sheet-grab] {
+      display: none;
+    }
   }
 }
 

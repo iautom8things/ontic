@@ -6366,8 +6366,12 @@ defmodule OnticWeb.ThreadLive do
       {:reply, %{open: true}, clear_side(socket)}
     else
       case open_workbench(socket, params["id"]) do
-        {:ok, socket} -> {:reply, %{open: true}, socket}
-        :none -> {:reply, %{open: false}, socket}
+        {:ok, socket} ->
+          {:reply, %{open: true},
+           update(socket, :workbench, &Map.put(&1, :full?, params["full"]))}
+
+        :none ->
+          {:reply, %{open: false}, socket}
       end
     end
   end
@@ -12376,6 +12380,8 @@ defmodule OnticWeb.ThreadLive do
           }
           at={@workbench[:at]}
           turn={@workbench[:turn]}
+          full={@workbench[:full?]}
+          agent={@thread.name}
           briefs={
             if @workbench,
               do:
