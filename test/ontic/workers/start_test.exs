@@ -117,7 +117,8 @@ defmodule Ontic.Workers.StartTest do
     clear!(t.log)
     cap!(1)
     Workers.promote()
-    assert %{status: :failed, session_id: nil, error: "Peer policy" <> _} = worker!(ref)
+    assert %{status: :failed, session_id: nil, error: why} = worker!(ref)
+    assert why =~ "cannot confirm with remote now"
     assert calls(t.log, "git") == []
   end
 

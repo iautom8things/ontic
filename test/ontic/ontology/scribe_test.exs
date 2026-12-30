@@ -14,7 +14,6 @@ defmodule Ontic.Ontology.ScribeTest do
     git(dir, ["init", "-q"])
     File.write!(Path.join(dir, "README.md"), "Hello\nDecision: Keep the first review.\n")
     File.write!(Path.join(dir, "Makefile"), "all:\n\ttouch executed")
-    File.write!(Path.join(dir, "truth.jsonl"), ~s({"predicate":"note","value":"Run locally."}))
     commit(dir, "Decision: Store evidence.")
 
     {:ok, project} =
@@ -55,7 +54,7 @@ defmodule Ontic.Ontology.ScribeTest do
   } do
     {:ok, work} = Projects.create(:owner, %{name: "Work #{p.slug}", domain: :work, workdir: dir})
 
-    for {kind, loc} <- [git_commit: %{}, git_blob: %{"file" => "README.md"}, truth_snapshot: %{}] do
+    for {kind, loc} <- [git_commit: %{}, git_blob: %{"file" => "README.md"}] do
       assert {:error, :unavailable_evidence} = Scribe.index(work.id, kind, loc)
     end
 

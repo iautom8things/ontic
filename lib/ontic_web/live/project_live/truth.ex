@@ -27,7 +27,6 @@ defmodule OnticWeb.ProjectLive.Truth do
 
     %{
       impact: nil,
-      peers: Ontic.Ontology.TruthRevision.pending(project),
       revisions:
         for(
           {ref, {_, fact}} <- Ontic.Ontology.ImpactScan.changes(agreements),
@@ -290,7 +289,6 @@ defmodule OnticWeb.ProjectLive.Truth do
         </.row_menus>
       </section>
       <section :if={is_nil(@truth.at)} id="decision-impact" class="space-y-2 wrap-anywhere">
-        <p :for={message <- @truth.peers} class="text-meta text-ink-2">{message}</p>
         <.button
           :for={{ref, name} <- @truth.revisions}
           id={"impact-" <> ref}

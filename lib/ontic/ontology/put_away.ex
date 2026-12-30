@@ -107,8 +107,7 @@ defmodule Ontic.Ontology.PutAway do
 
   @doc """
   Whether a write that nobody asked for would bring back what was put away: a
-  fact of this subject and predicate was. A signed claim from another
-  publisher is somebody's own words, so it may.
+  fact of this subject and predicate was.
   """
   @spec bars?(Ledger.actor(), keyword(), String.t(), String.t()) :: boolean()
   def bars?(actor, opts, subject_id, predicate) do
@@ -122,7 +121,7 @@ defmodule Ontic.Ontology.PutAway do
   end
 
   defp collector?({:backfill, _run}), do: true
-  defp collector?({:system, name}), do: to_string(name) != "truth_snapshot"
+  defp collector?({:system, _name}), do: true
   defp collector?(_actor), do: false
 
   defp kinds(subjects) do
@@ -226,7 +225,7 @@ defmodule Ontic.Ontology.PutAway do
   defp by_itself do
     dynamic(
       [change: c],
-      c.actor_kind == :backfill or (c.actor_kind == :system and c.actor_id != "truth_snapshot")
+      c.actor_kind in [:backfill, :system]
     )
   end
 

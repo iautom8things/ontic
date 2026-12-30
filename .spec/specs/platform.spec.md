@@ -803,8 +803,7 @@ decisions:
     peer and the peer never calls this machine: it still shows the peer's
     threads, waiting items and workers and sends it messages and actions,
     but refuses its owner's calls (ontic.access.req.peer_bearer), asks it for
-    no signed facts (ontic.ontology.req.signed_truth) and no sessions
-    (ontic.repo_backfill.peer_pull). may_write_here, may_ask_here and
+    no sessions (ontic.repo_backfill.peer_pull). may_write_here, may_ask_here and
     may_start_here say what that machine's agents may do here
     (ontic.access.req.peer_agent_acts), each as may_call_here when missing.
     With writing off this machine pulls none of its messages

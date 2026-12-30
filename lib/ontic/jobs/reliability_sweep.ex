@@ -2,7 +2,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
   @moduledoc """
   Periodic self-healing reconciler for Ontic's watch, schedule, PR watcher,
   snooze, house, PM handoff, agent promise, local hold delivery, peer outbox,
-  remote worker watch, multi-stage flows, and cross-machine truth sync chains.
+  remote worker watch and multi-stage flow chains.
   Runs every 2 minutes via Oban Cron (and self-schedules as a fallback) so a
   discarded Oban job or transient lock contention can never silently strand an
   active watcher, flow run, or cross-machine chain until reboot.
@@ -32,8 +32,6 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     SnoozeWake
   }
 
-  alias Ontic.Ontology.{TruthRevision, TruthSnapshot}
-  alias Ontic.Projects.Project
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Runtime.Asks
   alias Ontic.Schedules.Reconcile, as: SchedulesReconcile
@@ -78,8 +76,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     * queued workers that no freed place started, which report nothing here;
     * idle workers whose starter has not heard of their last turn, the same;
     * threads whose move to another machine was lost on the way, the same;
-    * eval runs of linked machines that nobody fetched in time, the same;
-    * periodic `TruthSnapshot` peer sync for configured grants.
+    * eval runs of linked machines that nobody fetched in time, the same.
   """
   @spec run(DateTime.t()) :: %{
           watches: map(),
@@ -94,8 +91,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
           hold_deliveries: boolean(),
           peer_outbox: %{expired: non_neg_integer(), scheduled: [String.t()]},
           remote_watches: [String.t()],
-          flows: %{harvested: [String.t()], enqueued: [String.t()]},
-          truth_sync: [String.t()]
+          flows: %{harvested: [String.t()], enqueued: [String.t()]}
         }
   def run(now \\ DateTime.utc_now()) do
     watches = WatchesReconcile.sweep(now)
@@ -118,7 +114,6 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     Ontic.Workers.notify_waiting()
     Ontic.Threads.Away.settle(now)
     Ontic.Evals.Guests.sweep(now)
-    truth_sync = sweep_truth_snapshots()
 
     report = %{
       watches: watches,
@@ -133,8 +128,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
       hold_deliveries: hold_deliveries,
       peer_outbox: peer_outbox,
       remote_watches: remote_watches,
-      flows: flows,
-      truth_sync: truth_sync
+      flows: flows
     }
 
     if repaired?(report) do
@@ -172,42 +166,6 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     |> Enum.reverse()
   end
 
-  defp sweep_truth_snapshots do
-    case TruthRevision.grants() do
-      grants when is_map(grants) and map_size(grants) > 0 ->
-        for {peer_name, projects} <- grants,
-            is_map(projects),
-            %{status: :online, allowed_domains: domains} <- [Store.get(peer_name)],
-            {slug, %{"publisher" => hex, "domain" => domain}} <- projects,
-            is_binary(hex),
-            {:ok, public} when byte_size(public) == 32 <- [Base.decode16(hex, case: :mixed)],
-            %Project{} = project <- [Repo.get_by(Project, slug: slug)],
-            to_string(project.domain) == domain,
-            project.domain in domains,
-            sync_peer_truth(peer_name, project, public) == :ok do
-          "#{peer_name}/#{slug}"
-        end
-
-      _ ->
-        []
-    end
-  rescue
-    error ->
-      Logger.warning("ReliabilitySweep truth snapshot sync skipped: #{Exception.message(error)}")
-      []
-  end
-
-  defp sync_peer_truth(peer_name, project, public) do
-    case TruthSnapshot.request(peer_name, project, public) do
-      {:ok, _ids} -> :ok
-      _ -> :error
-    end
-  rescue
-    _ -> :error
-  catch
-    :exit, _ -> :error
-  end
-
   defp repaired?(%{
          watches: w,
          schedules: s,
@@ -221,14 +179,13 @@ defmodule Ontic.Jobs.ReliabilitySweep do
          hold_deliveries: hold_deliveries,
          peer_outbox: outbox,
          remote_watches: remote_watches,
-         flows: flows,
-         truth_sync: truth_sync
+         flows: flows
        }) do
     w.expired > 0 or w.inserted != [] or w.released != [] or
       s.reclaimed != [] or s.caught_up != [] or s.missed != [] or s.scheduled != [] or
       pr != [] or pr_merged != [] or sn != [] or h.reconciled_runs > 0 or h.requeued_jobs != [] or
       ship_holds != [] or pm_handoffs or promises != [] or hold_deliveries or
       outbox.expired > 0 or outbox.scheduled != [] or remote_watches != [] or
-      flows.harvested != [] or flows.enqueued != [] or truth_sync != []
+      flows.harvested != [] or flows.enqueued != []
   end
 end

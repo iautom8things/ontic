@@ -67,8 +67,6 @@ defmodule OnticWeb.Peer.Scope do
   @rules %{
     {ReadController, :snapshot} => :narrowed,
     {ReadController, :events} => :open,
-    {ReadController, :truth} => :narrowed,
-    {ReadController, :ack} => :narrowed,
     {ReadController, :project} => :narrowed,
     {SessionController, :show} => :session,
     {ReadController, :ticket} => :narrowed,

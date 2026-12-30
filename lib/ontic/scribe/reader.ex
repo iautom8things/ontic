@@ -20,7 +20,7 @@ defmodule Ontic.Scribe.Reader do
   end
 
   defp fetch(%{workdir: path, repo_key: key, domain: domain}, kind, locator)
-       when is_binary(path) and kind in [:git_commit, :git_blob, :truth_snapshot] do
+       when is_binary(path) and kind in [:git_commit, :git_blob] do
     with :absolute <- Path.type(path),
          {:ok, dir} <- Ontic.Ops.Disk.realpath(path),
          {:ok, %{repo_key: repo, remote_owner: owner}} <- GitMeta.read(dir),
@@ -108,9 +108,6 @@ defmodule Ontic.Scribe.Reader do
   defp endpoint(_, _), do: :error
 
   defp object(:git_commit, loc, commit) when loc == %{}, do: {:ok, "commit", commit}
-
-  defp object(:truth_snapshot, loc, commit) when loc == %{},
-    do: {:ok, "blob", commit <> ":truth.jsonl"}
 
   defp object(:git_blob, %{"file" => file} = loc, commit)
        when map_size(loc) == 1 and is_binary(file) and byte_size(file) <= 240 do

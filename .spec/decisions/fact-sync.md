@@ -74,4 +74,6 @@ Another name that somebody gives a thing does not travel by itself. A merge does
 
 A merge whose thing that stays is unknown on a machine waits there. Until that thing comes, the facts stand under the old name there.
 
+The signed export of confirmed facts is gone with its routes and its file of grants. No machine had used it. Its tables stay empty until a later release drops them.
+
 A machine with an older Ontic takes part in nothing of this. It is still asked, and what it says is told whole.
