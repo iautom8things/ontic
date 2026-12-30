@@ -282,7 +282,7 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
   end
 
   @tag spec: "ontic.domains.req.remote_message_notice"
-  test "a machine listed here without personal delivers nothing under its personal key", %{s: s} do
+  test "a machine listed here for one domain delivers nothing under the other's key", %{s: s} do
     %{agent: agent} = Ontic.RuntimeCase.env_pm!()
     env = ToolsHelpers.session!(agent, status: :running)
     pm = ToolsHelpers.session!(s.pm, status: :running)
@@ -306,7 +306,9 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
     assert why =~ "does not let annex see anything personal."
 
     list.(["personal"])
-    deliver.("work-key", pm.id, 200)
+    assert %{"error" => why} = deliver.("work-key", pm.id, 422)
+    assert why =~ "does not let annex see anything work."
+    assert inbox(pm.id) == []
 
     list.(["work"])
     said = "No agent or session goes by #{env.id}."
