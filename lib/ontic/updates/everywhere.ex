@@ -38,6 +38,8 @@ defmodule Ontic.Updates.Everywhere do
   # go on.
   @wait 15 * 60
   @follow 20 * 60
+  # The pause before a machine that did not answer is asked again, in seconds.
+  @pauses [5, 10, 20, 40, 60]
   @lost "Ontic could not keep your tap. Try again."
   @blank %{show: nil, version: nil, done: 0, total: 0, machines: [], changes: [], news: []}
 
@@ -180,6 +182,8 @@ defmodule Ontic.Updates.Everywhere do
       shown: @blank,
       here: %{},
       tasks: %{},
+      # The machines that did not answer: how often, and when each is asked again.
+      paused: %{},
       settled: nil,
       timer: nil,
       soon: nil,
@@ -244,8 +248,9 @@ defmodule Ontic.Updates.Everywhere do
     end
   end
 
+  # A tap waits for no pause.
   defp went_on(state, wish) do
-    state = %{state | wish: wish, settled: nil}
+    state = %{state | wish: wish, settled: nil, paused: %{}}
     safely(state, fn -> go_on(state) end)
   end
 
@@ -449,6 +454,7 @@ defmodule Ontic.Updates.Everywhere do
   defp go_on(state) do
     now = DateTime.utc_now()
     machines = machines()
+    state = back(state, machines)
     {wish, actions} = steps(state, machines, now)
     tasks = Enum.reduce(actions, state.tasks, &begin(&1, wish, &2))
     state = %{state | wish: wish, tasks: tasks} |> settle(machines, now) |> read_news(machines)
@@ -460,6 +466,12 @@ defmodule Ontic.Updates.Everywhere do
     state = %{state | shown: shown}
     tell_pages(before, state)
     later(tell(state))
+  end
+
+  # One that is out of reach is asked at once when it is back.
+  defp back(state, machines) do
+    away = for machine <- machines, not machine.online?, do: machine.name
+    %{state | paused: Map.drop(state.paused, away)}
   end
 
   defp tell_pages(before, state) do
@@ -524,7 +536,8 @@ defmodule Ontic.Updates.Everywhere do
       Enum.reduce(linked ++ mine, {wish, []}, fn machine, {wish, actions} ->
         entry = wish.machines[machine.name]
 
-        if entry && machine.name not in busy && my_turn?(machine, entry, wish, machines, now) do
+        if entry && machine.name not in busy && not paused?(state, machine) &&
+             my_turn?(machine, entry, wish, machines, now) do
           {entry, action} = step(machine, entry, wish, now)
           wish = put_in(wish.machines[machine.name], entry)
           {wish, if(action, do: [{machine, action} | actions], else: actions)}
@@ -541,6 +554,23 @@ defmodule Ontic.Updates.Everywhere do
       {wish, actions}
     end
   end
+
+  defp paused?(%{paused: paused, wish: wish}, machine) do
+    case paused[machine.name] do
+      {_times, until} -> mono() < until and not Wish.reached?(machine.status, wish.version)
+      nil -> false
+    end
+  end
+
+  # A machine can look online for a while after its line is gone. Without the pause it would be
+  # asked again as fast as each ask fails.
+  defp pause(state, name) do
+    {times, _until} = state.paused[name] || {0, nil}
+    seconds = Enum.at(@pauses, times) || List.last(@pauses)
+    %{state | paused: Map.put(state.paused, name, {times + 1, mono() + seconds * 1_000})}
+  end
+
+  defp mono, do: System.monotonic_time(:millisecond)
 
   defp my_turn?(%{peer: nil}, entry, wish, machines, now) do
     entry["first"] == true or entry["since"] != nil or
@@ -624,7 +654,8 @@ defmodule Ontic.Updates.Everywhere do
   defp now?(wish, name), do: wish.machines[name]["now"] == true
 
   # An action that was taken shows in what the updater says next.
-  defp answered(state, {_name, _action}, {:ok, _status}), do: state
+  defp answered(state, {name, _action}, {:ok, _status}),
+    do: %{state | paused: Map.delete(state.paused, name)}
 
   defp answered(state, {_name, action}, _error) when action in [:check, :restart, :news],
     do: state
@@ -636,12 +667,13 @@ defmodule Ontic.Updates.Everywhere do
     {:ok, wish} =
       Wish.update({:system, :updates}, wish, %{machines: Map.put(machines, name, entry)})
 
-    %{state | wish: wish}
+    state = %{state | wish: wish}
+    if reason == :offline, do: pause(state, name), else: state
   end
 
   defp answered(state, _task, _error), do: state
 
-  # Out of reach, it is asked again once it is back.
+  # Out of reach, it is asked again after a pause, or once it is back.
   defp refused(entry, _name, _action, :offline), do: Map.drop(entry, ["did", "at"])
   defp refused(entry, _name, _action, :timeout), do: entry
 
