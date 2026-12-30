@@ -161,6 +161,47 @@ defmodule OnticWeb.ThreadLive.LinkedPartTest do
     assert has_element?(view, "#thread-body[data-earlier-turns='0']:not([data-has-newer])")
   end
 
+  @tag spec: ["ontic.web.threads.req.linked_turn", "ontic.web.threads.req.remote_find"]
+  test "a found message that names its turn opens the page around it at once", c do
+    session = Ecto.UUID.generate()
+
+    view =
+      annex!(c, fn %{"seq" => "9", "session" => ^session} ->
+        part(7..12, %{"turn" => "you-m-9", "cursor" => "before-7", "newer" => "after-12"})
+      end)
+
+    found = &"/instances/annex/chat/triage-pm?#{URI.encode_query(&1)}"
+    render_patch(view, found.(find: "turn 11", turn: 9, session: session))
+    stream!(view)
+    render_async(view)
+    assert_received {:read, %{"seq" => "9"}}
+    refute_received {:read, _older}
+    assert turns(view) == Enum.to_list(7..12)
+    assert_push_event(view, "thread-find:reveal", %{id: "entry-you-m-11", query: "turn 11"})
+
+    # Words that the part lacks land on the turn.
+    render_patch(view, found.(find: "wombat", turn: 9, session: session))
+    stream!(view)
+    render_async(view)
+    assert_push_event(view, "thread-turn:reveal", %{id: "entry-you-m-9"})
+  end
+
+  @tag spec: ["ontic.web.threads.req.linked_turn", "ontic.web.threads.req.remote_find"]
+  test "an older build answers no turn, and the older pages lead to the message", c do
+    view =
+      annex!(c, fn
+        %{"seq" => "9"} -> newest(38..40)
+        %{"before" => "before-38"} -> part(7..37, %{"cursor" => "before-7"})
+      end)
+
+    query = URI.encode_query(find: "turn 9", turn: 9, session: Ecto.UUID.generate())
+    render_patch(view, "/instances/annex/chat/triage-pm?" <> query)
+    stream!(view)
+    render_async(view)
+    assert_push_event(view, "thread-find:reveal", %{id: "entry-you-m-9"}, 2_000)
+    assert turns(view) == Enum.to_list(7..40)
+  end
+
   test "a part that begins inside the newest page stays where it is", c do
     view =
       annex!(c, fn %{"turn" => "38"} ->

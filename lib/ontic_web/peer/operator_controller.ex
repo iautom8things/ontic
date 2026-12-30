@@ -602,6 +602,7 @@ defmodule OnticWeb.Peer.OperatorController do
           before: params["before"],
           after: params["after"],
           turn: turn(params["turn"]),
+          at: turn_at(params),
           only: Scope.one(conn),
           opened: opened?(conn)
         )
@@ -1634,6 +1635,15 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp turn(_none), do: nil
+
+  # A turn as its session counts. What names none reads the newest page, as with no turn.
+  defp turn_at(params) do
+    with "" <> _ = seq <- params["seq"],
+         {:ok, seq} <- Turn.parse_seq(seq),
+         {:ok, session} <- session_asked(params["session"]),
+         do: {seq, session},
+         else: (_none -> nil)
+  end
 
   ## Approvals
 

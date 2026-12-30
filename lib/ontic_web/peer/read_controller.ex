@@ -1959,6 +1959,7 @@ defmodule OnticWeb.Peer.ReadController do
       "by" => hit.by,
       "asked" => hit.asked,
       "turn" => hit.turn,
+      "turn_session" => hit.turn_session,
       "project" => hit.project && hit.project.name
     }
   end

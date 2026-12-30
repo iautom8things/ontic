@@ -2036,7 +2036,7 @@ defmodule Ontic.Fleet.Remote do
             mark: mark(hit["mark"]),
             snippet: snippet,
             at: time(hit["at"]),
-            path: hit_path(peer.name, hit) <> "?" <> URI.encode_query(find: text),
+            path: hit_path(peer.name, hit) <> "?" <> URI.encode_query([find: text] ++ at(hit)),
             text: short(hit["text"], 2_000) || snippet,
             by: if(hit["by"] == "person", do: :person, else: :agent),
             asked: short(hit["asked"], 500),
@@ -2052,6 +2052,16 @@ defmodule Ontic.Fleet.Remote do
       {:error, _reason} = error -> error
     end
   end
+
+  # The turn of a hit, so its thread opens on the page around it. A session's page has it all.
+  defp at(%{"turn" => seq, "turn_session" => id, "place" => "chat"}) when is_integer(seq) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> [turn: seq, session: id]
+      :error -> []
+    end
+  end
+
+  defp at(_older), do: []
 
   # An older release sends none of these.
   defp short("" <> text, most), do: String.slice(text, 0, most)
@@ -2894,7 +2904,7 @@ defmodule Ontic.Fleet.Remote do
   Reads a page of a peer's thread (ontic.web.threads.req.remote_thread):
   `GET /peer/v1/operator/threads/:slug` with `limit` (50 unless given)
   and `before`, the cursor an earlier page answered, or `turn`, the number of a turn of the
-  owner to read around, or `after`, the `newer` cursor such a page answered. Answers the page
+  owner to read around, or `seq` and `session`, a turn as its session counts, or `after`, the `newer` cursor such a page answered. Answers the page
   (`thread`, `entries`, `cursor`, `status`, `mode`, and `turn` and `newer` where they were
   asked for and that machine knows them) or an error as `decide_approval/3` does.
   """
@@ -2905,7 +2915,9 @@ defmodule Ontic.Fleet.Remote do
         limit: Keyword.get(opts, :limit, 50),
         before: opts[:before],
         after: opts[:after],
-        turn: opts[:turn]
+        turn: opts[:turn],
+        seq: opts[:seq],
+        session: opts[:session]
       ]
       |> Enum.reject(fn {_key, value} -> is_nil(value) end)
       |> URI.encode_query()

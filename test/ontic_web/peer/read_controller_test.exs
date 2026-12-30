@@ -118,7 +118,9 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       started_at: DateTime.add(DateTime.utc_now(), -60)
     })
 
-    assert %{"hits" => [%{"turn" => 7}]} =
+    id = session.id
+
+    assert %{"hits" => [%{"turn" => 7, "turn_session" => ^id}]} =
              json_response(read("/peer/v1/messages?q=wombat"), 200)
 
     serves.(["personal"])

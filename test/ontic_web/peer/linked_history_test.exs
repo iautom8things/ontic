@@ -273,6 +273,26 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
     assert c |> walk(page, "newer", :after) |> Enum.flat_map(&turns/1) == ~w(Two Three Four)
   end
 
+  @tag spec: "ontic.web.threads.req.linked_turn"
+  test "a page around a turn of a session is of a conversation that the link may read", c do
+    one = session!(c, 0, for(n <- 1..30, do: "Turn #{n}"))
+    two = session!(c, 1, ["Later 1", "Later 2"], %{handoff_from_id: one.id})
+
+    opens = fn page -> Enum.find(page["entries"], &(&1["id"] == page["turn"]))["text"] end
+    assert opens.(ask(c, "", seq: 3, session: one.id)) == "Turn 3"
+    assert opens.(ask(c, "", seq: 2, session: two.id)) == "Later 2"
+    assert opens.(ask(c, "", seq: 1)) == "Later 1"
+
+    # What names no turn that the link may read answers the newest page and no turn.
+    one |> Ecto.Changeset.change(project_id: c.home.id) |> Repo.update!()
+
+    for asked <- [[seq: 3, session: one.id], [seq: 9, session: two.id], [seq: 1, session: "x"]] do
+      page = ask(c, "", asked)
+      assert turns(page) == ["Later 1", "Later 2"]
+      refute is_map_key(page, "turn")
+    end
+  end
+
   @tag spec: "ontic.web.threads.req.linked_part"
   test "an opened thread names no turn, and a page after one stays in the opened project", c do
     one = session!(c, 0, ["One"], %{project_id: nil})

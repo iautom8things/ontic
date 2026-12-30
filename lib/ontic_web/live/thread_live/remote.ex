@@ -194,9 +194,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   `:before` cursor, newest last. Its first page leads on to the conversation before, as Show
   earlier on this machine does. `:only` is the one domain the asking link serves: nothing
   of the other domain is named to it. `:turn` asks for the page around that turn of the owner,
-  by its number in `OnticWeb.ThreadLive.Marks`, and `:after` for the one that a `newer`
+  by its number in `OnticWeb.ThreadLive.Marks`, `:at` for the one around `{seq, session}`, a turn as
+  its session counts, and `:after` for the one that a `newer`
   cursor names. Both answer `newer`, the cursor of the page after it or nil at the end of what
-  is stored, and `:turn` answers the entry that opens it as `turn`. One that the link does not
+  is stored, and `:turn` and `:at` answer the entry that opens it as `turn`. One that the link does not
   reach gets the newest page with neither, as from an older Ontic. Answers the JSON map (`thread`,
   `entries`, `cursor`, the opaque cursor of the page before it or nil,
   `status` and `mode`), the `Entries` state its live events go on from,
@@ -209,7 +210,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     only = opts[:only]
     opened? = opts[:opened] == true
     {window, upto} = decode_cursor(opts[:after] || opts[:before])
-    window = around(thread, id, opts[:turn], only, opened?) || window
+    asked = opts[:turn] || opts[:at]
+    window = around(thread, id, asked, only, opened?) || window
     {window, read, entries} = drawn(thread, id, window, only, opened?)
     upto = min(upto || length(entries), length(entries))
     # What a page around a turn or after one holds is all of it, for no cursor names the rest.
@@ -240,7 +242,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           Thread.cut?(read.session.id)
     }
 
-    {Map.merge(json, onward(window, read, opts[:turn])), read.state, id}
+    {Map.merge(json, onward(window, read, asked)), read.state, id}
   end
 
   # Where the page goes on below, and the entry that opens the turn it was asked for.
@@ -263,6 +265,21 @@ defmodule OnticWeb.ThreadLive.Remote do
       %{marks: [%{current?: true, place: place}]} -> {:turn, place}
       %{marks: [%{conversation: id, place: place}]} -> {:session, id, {:turn, place}}
       _none -> nil
+    end
+  end
+
+  # A turn of a conversation that the pages for this link lead to, and of no other.
+  defp around(thread, id, {seq, session_id}, only, false) do
+    newest = session(thread, id)
+    sessions = Thread.resume_sessions(newest)
+    {told, _all?} = earlier(thread, sessions, newest, only)
+    now = Thread.store_chain(sessions)
+    session_id = session_id || List.first(now)
+
+    with ids when ids != nil <- Enum.find([now | told], &(session_id in &1)),
+         %Turn{} = row <- Repo.get_by(Turn, session_id: session_id, seq: seq) do
+      place = {:turn, ThreadLive.prompt_place(row, ids)}
+      if ids == now, do: place, else: {:session, hd(ids), place}
     end
   end
 
@@ -1306,11 +1323,20 @@ defmodule OnticWeb.ThreadLive.Remote do
   @doc """
   Lands on the newest message that holds the words of `query`, where a search hit's
   `?find=` points (ontic.web.threads.req.remote_find): in the newest page,
-  else in the first older one that has it.
+  else around `turn` of `session` when the hit names it, else in the first older page that has it.
   """
-  @spec find(Phoenix.LiveView.Socket.t(), String.t() | nil) :: Phoenix.LiveView.Socket.t()
-  def find(socket, query) when is_binary(query) and query != "" do
-    socket = put(socket, find: %{query: String.trim(query), pages: @find_pages})
+  @spec find(Phoenix.LiveView.Socket.t(), String.t() | nil, String.t() | nil, String.t() | nil) ::
+          Phoenix.LiveView.Socket.t()
+  def find(socket, query, turn \\ nil, session \\ nil)
+
+  def find(socket, query, turn, session) when is_binary(query) and query != "" do
+    at =
+      with "" <> _ <- turn,
+           {:ok, seq} <- Turn.parse_seq(turn),
+           do: {seq, session},
+           else: (_ -> nil)
+
+    socket = put(socket, find: %{query: String.trim(query), pages: @find_pages, at: at})
 
     # An open thread starts again from its newest page.
     cond do
@@ -1320,20 +1346,45 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  def find(socket, _none), do: socket
+  def find(socket, _none, _turn, _session), do: socket
 
   @doc "Lands on the message whose entry is `id`, where Copy reference points (`?message=`)."
   @spec find_message(Phoenix.LiveView.Socket.t(), String.t() | nil) :: Phoenix.LiveView.Socket.t()
-  def find_message(%{assigns: %{remote: remote}} = socket, "" <> _ = id) do
+  def find_message(socket, "" <> _ = id), do: find_entry(socket, id, nil)
+  def find_message(socket, _none), do: socket
+
+  # `at` names its turn, where that is known, so no older page has to lead to it.
+  defp find_entry(%{assigns: %{remote: remote}} = socket, id, at) do
+    find = %{id: "entry-" <> id, query: "", pages: @find_pages, at: at}
+
     cond do
       # The stream's first page looks for it.
-      not remote.fresh -> put(socket, find: %{id: "entry-" <> id, query: "", pages: @find_pages})
-      is_map_key(remote.said, "entry-" <> id) -> reveal(socket, "entry-" <> id, "")
-      true -> look_back(socket, "entry-" <> id, "")
+      not remote.fresh -> put(socket, find: find)
+      is_map_key(remote.said, find.id) -> reveal(socket, find.id, "")
+      at != nil -> look_around(socket, find)
+      true -> look_back(socket, find.id, "")
     end
   end
 
-  def find_message(socket, _none), do: socket
+  defp look_around(%{assigns: %{remote: remote}} = socket, %{at: {seq, session} = at} = find) do
+    %{key: key, instance: instance, slug: slug} = remote
+
+    socket
+    |> put(find: find)
+    |> start_async({:remote, :part, {key, at}}, fn ->
+      Fleet.get_thread(instance, slug, seq: seq, session: session)
+    end)
+  end
+
+  defp part_found(socket, find, {:ok, {:ok, %{"turn" => "" <> _ = turn} = page}}),
+    do: draw_part(socket, page, turn, find)
+
+  # An older Ontic answers its newest page and no turn. Then the older pages lead there.
+  defp part_found(socket, %{id: id, query: query}, _older_or_away),
+    do: look_back(socket, id, query)
+
+  defp part_found(socket, find, _older_or_away),
+    do: socket |> put(find: %{find | at: nil}) |> look([])
 
   @doc """
   Lands on turn `turn` of `session`, where `?turn=<n>&session=<id>` points, as on a thread of
@@ -1346,7 +1397,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     with true <- connected?(socket), {seq, ""} when seq > 0 <- Integer.parse(turn) do
       %{key: key, instance: instance, slug: slug} = remote
 
-      start_async(socket, {:remote, :turn, {key, seq}}, fn ->
+      start_async(socket, {:remote, :turn, {key, {seq, session}}}, fn ->
         Fleet.get_turn(instance, slug, seq, session)
       end)
     else
@@ -1356,18 +1407,18 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def find_turn(socket, _none, _session), do: socket
 
-  defp turn_found(socket, {:ok, {:ok, %{"entry" => "" <> _ = id}}}, _seq),
-    do: find_message(socket, id)
+  defp turn_found(socket, {:ok, {:ok, %{"entry" => "" <> _ = id}}}, at),
+    do: find_entry(socket, id, at)
 
-  defp turn_found(socket, {:ok, {:ok, %{"session" => "" <> _ = id}}}, seq) do
+  defp turn_found(socket, {:ok, {:ok, %{"session" => "" <> _ = id}}}, {seq, _session}) do
     path = Fleet.session_path(socket.assigns.remote.instance, id)
     push_navigate(socket, to: "#{path}#t-#{seq}")
   end
 
-  defp turn_found(socket, {:ok, {:error, :not_found}}, _seq),
+  defp turn_found(socket, {:ok, {:error, :not_found}}, _at),
     do: put_flash(socket, :error, "That turn is not in this thread's history.")
 
-  defp turn_found(socket, _older_or_away, _seq) do
+  defp turn_found(socket, _older_or_away, _at) do
     instance = socket.assigns.remote.instance
     put_flash(socket, :error, "#{instance} could not say where that turn is.")
   end
@@ -1417,7 +1468,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # What an older part lacks can be below it, so from there it starts at the thread's end.
   defp look_back(socket, id, query) do
-    find = %{id: id, query: query, pages: @find_pages}
+    find = %{id: id, query: query, pages: @find_pages, at: nil}
 
     if apart?(socket) do
       socket = to_the_end(socket)
@@ -1433,21 +1484,14 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp look(%{assigns: %{remote: %{find: nil}}} = socket, _entries), do: socket
 
   defp look(%{assigns: %{remote: %{find: find, cursor: cursor}}} = socket, entries) do
-    holds? =
-      case find do
-        %{id: id} ->
-          &("entry-" <> &1.id == id)
-
-        _words ->
-          words = Words.new(find.query)
-          &(is_binary(&1[:text]) and Words.match(said(&1), words))
-      end
-
-    case {entries |> Enum.reverse() |> Enum.find(holds?), cursor} do
+    case {held(entries, find), cursor} do
       {%{id: id}, _cursor} ->
         socket
         |> put(find: nil)
         |> push_event("thread-find:reveal", %{id: "entry-" <> id, query: find.query})
+
+      {nil, "" <> _} when find.at != nil ->
+        look_around(socket, find)
 
       {nil, "" <> _} when find.pages > 0 ->
         socket |> put(find: %{find | pages: find.pages - 1}) |> earlier(@limit_max)
@@ -1455,6 +1499,17 @@ defmodule OnticWeb.ThreadLive.Remote do
       _not_there ->
         socket |> put(find: nil) |> put_flash(:error, "Could not find that message here.")
     end
+  end
+
+  # The newest of the entries that `find` looks for.
+  defp held(entries, %{id: id}), do: Enum.find(entries, &("entry-" <> &1.id == id))
+
+  defp held(entries, %{query: query}) do
+    words = Words.new(query)
+
+    entries
+    |> Enum.reverse()
+    |> Enum.find(&(is_binary(&1[:text]) and Words.match(said(&1), words)))
   end
 
   # What the thread shows of a message, without what Ontic sent along with a question.
@@ -1599,10 +1654,21 @@ defmodule OnticWeb.ThreadLive.Remote do
       else: stream_insert(socket, :entries, entry)
   end
 
-  # The part of the thread around a turn, in place of what the page shows.
-  defp draw_part(socket, page, turn) do
+  # The part of the thread around a turn, in place of what the page shows. A search lands on the
+  # message there that holds its words.
+  defp draw_part(socket, page, turn, find \\ %{id: nil}) do
     entries = page |> Map.get("entries", []) |> decode_entries(socket)
     {lined, first, last} = with_days(entries)
+
+    {event, to} =
+      with %{query: query} when not is_map_key(find, :id) <- find,
+           %{id: id} <- held(entries, find) do
+        {"thread-find:reveal", %{id: "entry-" <> id, query: query}}
+      else
+        _turn ->
+          ring = "p[data-bubble], details[data-brief]"
+          {"thread-turn:reveal", %{id: "entry-" <> turn, ring: ring, top: true}}
+      end
 
     socket
     |> put(rows: [], said: %{}, first_day: first, last_day: last)
@@ -1612,11 +1678,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> drew(entries)
     |> LiveReply.forget()
     |> stream(:entries, lined, reset: true)
-    |> push_event("thread-turn:reveal", %{
-      id: "entry-" <> turn,
-      ring: "p[data-bubble], details[data-brief]",
-      top: true
-    })
+    |> push_event(event, to)
     |> catch_up()
   end
 
@@ -4014,6 +4076,13 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_async({:remote, :around, _left}, _result, socket), do: {:noreply, socket}
+
+  def handle_async({:remote, :part, {key, at}}, result, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, find: %{at: ^at} = find} -> {:noreply, part_found(socket, find, result)}
+      _left -> {:noreply, socket}
+    end
+  end
 
   def handle_async(
         {:remote, :newer, {_key, newer}},
