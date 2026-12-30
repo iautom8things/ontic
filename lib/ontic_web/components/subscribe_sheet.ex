@@ -15,6 +15,7 @@ defmodule OnticWeb.SubscribeSheet do
 
   alias Ontic.{Events, Schedules, ThreadGroups}
   alias Ontic.Agents.Icon
+  alias Ontic.Events.Filter
   alias Ontic.Fleet.Remote
   alias OnticWeb.Components.EventComponents
   alias Phoenix.LiveView.AsyncResult
@@ -377,6 +378,21 @@ defmodule OnticWeb.SubscribeSheet do
     </fieldset>
     <fieldset :if={"resources" in @choices.fields} class="grid min-w-0 gap-1.5">
       <legend class="mb-1.5 text-meta font-semibold text-ink-2">Where</legend>
+      <.choice_list :if={@choices.direct?} id="subscribe-direct" multiple>
+        <.radio_card
+          id="subscribe-all-direct"
+          name="subscribe[resources][]"
+          value={Filter.direct()}
+          label="All direct messages"
+          checked={Filter.direct() in @params["resources"]}
+          multiple
+          in_list
+        />
+      </.choice_list>
+      <p :if={@choices.direct?} class="text-meta text-graphite">
+        Group messages too, as a watch of their own. News in a quiet conversation can take minutes,
+        up to 20 when there are 200.
+      </p>
       <div :if={@choices.resources != []} class="max-h-combobox overflow-y-auto">
         <.choice_list id="subscribe-resources" multiple>
           <.radio_card

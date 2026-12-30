@@ -245,6 +245,40 @@ defmodule Ontic.Events.LinkedTest do
     assert [%{text: false}] = Repo.all(Wish)
   end
 
+  @tag spec: "ontic.events.slack_direct"
+  test "direct messages come over a link for the owner alone, while that login includes them",
+       ctx do
+    connect!()
+    target = {:agent, ctx.session.agent_id}
+    wish = Map.put(@wish, "filter", %{"resources" => ["@direct"]})
+    assert {:error, "Include DMs is off" <> _} = Events.subscribe(target, :owner, wish)
+
+    :ok = Events.include_direct(here().id, true)
+    assert {:error, "An agent cannot" <> _} = Events.subscribe(ctx.session, wish)
+    assert {:ok, subscription} = Events.subscribe(target, :owner, wish)
+    Events.read(there().id)
+    Events.read(here().id)
+    Events.read(there().id)
+    assert %{status: :active} = Repo.reload!(subscription)
+
+    says([event("dm", resource: "D0SAM", direct?: true), event("not", resource: "D0SAM")])
+    Events.read(here().id)
+    assert keys(waiting()) == ["dm"]
+    Events.read(there().id)
+    assert heard(subscription) == ["dm"]
+
+    says([event("late", resource: "D0SAM", direct?: true)])
+    Events.read(here().id)
+    assert "late" in keys(waiting())
+    :ok = Events.include_direct(here().id, false)
+    assert waiting() == []
+    assert Repo.all(Wish) == []
+    Events.read(there().id)
+    assert %{status: :starting} = Repo.reload!(subscription)
+    assert there().error =~ "Include DMs is off"
+    assert heard(subscription) == ["dm"]
+  end
+
   @tag spec: "ontic.events.linked"
   test "a subscription that was paused or ended gets nothing that waited", ctx do
     connect!()

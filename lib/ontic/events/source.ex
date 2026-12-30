@@ -7,6 +7,7 @@ defmodule Ontic.Events.Source do
   reads it (`Ontic.Events.Linked`), "" for this one. Its `cursor` then names the events that
   came last, and its `login` ends in that machine's name. With `outside_text` the agents here also
   get what authors from outside wrote, which only the owner turns on.
+  With `include_direct` a watch the owner made may follow all direct messages.
   """
   use Ontic, :schema
 
@@ -25,6 +26,7 @@ defmodule Ontic.Events.Source do
     field :wait_until, :utc_datetime_usec
     field :connected, :boolean, default: false
     field :outside_text, :boolean, default: false
+    field :include_direct, :boolean, default: false
     timestamps()
   end
 end

@@ -21,6 +21,7 @@ defmodule Ontic.Events.Provider do
   event read twice has the same key and two changes of one object have two. `subject` is what
   belongs together, such as a thread or an issue. `outside?` is false only when the adapter knows
   that the author belongs to the workspace's own organization. Left out, it counts as true.
+  `direct?` says that it came as a direct message, for who follows all of them.
   """
   @type event :: %{
           required(:key) => String.t(),
@@ -30,6 +31,7 @@ defmodule Ontic.Events.Provider do
           optional(:subject) => String.t() | nil,
           optional(:actor) => String.t() | nil,
           optional(:outside?) => boolean(),
+          optional(:direct?) => boolean(),
           optional(:text) => String.t() | nil,
           optional(:url) => String.t() | nil
         }
@@ -95,7 +97,14 @@ defmodule Ontic.Events.Provider do
   """
   @callback tidy(Ontic.Events.Filter.t()) :: {:ok, Ontic.Events.Filter.t()} | {:error, String.t()}
 
+  @doc """
+  Whether `filter` asks for direct messages, one conversation or all. Only an adapter whose service
+  has them defines it, and its owner then has a switch for all of them.
+  """
+  @callback direct?(Ontic.Events.Filter.t()) :: boolean()
+
   @optional_callbacks kind_words: 1,
+                      direct?: 1,
                       kinds: 0,
                       resources: 1,
                       here?: 0,

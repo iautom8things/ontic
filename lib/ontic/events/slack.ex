@@ -8,6 +8,11 @@ defmodule Ontic.Events.Slack do
   after its last reply, 25 in each channel and five in a read, so its news can take five
   minutes. One that a subscription names is asked for in each read.
 
+  A watch of all direct messages names no place. Slack does not say which conversation has news,
+  so each read takes the ten that spoke last, within a day, and ten of the others in turns. With
+  200 conversations news in a quiet one can take 20 minutes. Group messages count too. Old threads
+  are not followed there. A conversation's first read tells what came since the first read of all.
+
   The cursor holds one time for each channel, the one of its newest message or reply, and
   Slack's own. A read looks two minutes further back, and Ontic knows by the key what it has. Once that
   time is an hour old it looks no further back, since Ontic forgets keys after a week.
@@ -30,6 +35,11 @@ defmodule Ontic.Events.Slack do
   @followed 25
   @asked 5
   @followed_for 7 * 86_400_000_000
+  @direct Ontic.Events.Filter.direct()
+  @lively 10
+  @in_turn 10
+  @lively_for 86_400_000_000
+  @list_again 600_000_000
   @told [nil, "bot_message", "file_share", "me_message", "thread_broadcast"]
 
   # Slack counts as work, as Jira does (ontic.domains.req.jira_work_only).
@@ -79,6 +89,19 @@ defmodule Ontic.Events.Slack do
   def check(account, %{"resources" => [_ | _] = wanted} = filter, by) do
     wanted = wanted |> Enum.map(&place/1) |> Enum.uniq()
 
+    cond do
+      @direct not in wanted -> check(account, wanted, filter, by)
+      by != :owner -> {:error, for_the_owner()}
+      wanted == [@direct] -> tidy(%{filter | "resources" => wanted})
+      true -> {:error, "All direct messages are a watch of their own. Name no channel with them."}
+    end
+  end
+
+  def check(_account, _filter, _by),
+    do: {:error, "Name the channels to listen to, such as release-ops."}
+
+  # copy: agent
+  defp check(account, wanted, filter, by) do
     with {:ok, filter} <- tidy(filter),
          {:ok, places} <- places(account, wanted) do
       missing = Enum.reject(wanted, &places[&1])
@@ -88,8 +111,7 @@ defmodule Ontic.Events.Slack do
           {:error, gone(missing)}
 
         by != :owner and Enum.any?(places, fn {_name, place} -> place["direct"] end) ->
-          {:error,
-           "An agent cannot subscribe to direct messages. #{Identity.display_name()} can do it for you on the Watches page."}
+          {:error, for_the_owner()}
 
         true ->
           {:ok, Map.put(filter, "resources", for({_name, place} <- places, do: place["name"]))}
@@ -97,8 +119,19 @@ defmodule Ontic.Events.Slack do
     end
   end
 
-  def check(_account, _filter, _by),
-    do: {:error, "Name the channels to listen to, such as release-ops."}
+  # copy: agent
+  defp for_the_owner,
+    do:
+      "An agent cannot subscribe to direct messages. #{Identity.display_name()} can do it for you on the Watches page."
+
+  # Slack names a group message by its people, after mpdm-, and one with a person by its id.
+  @impl true
+  def direct?(filter),
+    do:
+      Enum.any?(
+        filter["resources"] || [],
+        &(&1 == @direct or &1 =~ ~r/\A(mpdm-|D[A-Z0-9]{6,}\z)/)
+      )
 
   @impl true
   def tidy(filter) do
@@ -179,11 +212,16 @@ defmodule Ontic.Events.Slack do
 
   def read(account, wanted, cursor) do
     names = wanted |> Enum.flat_map(&(&1["resources"] || [])) |> Enum.uniq()
+    all? = @direct in names
+    names = names -- [@direct]
     known = Map.take(cursor["places"] || %{}, names)
 
     with {:ok, me} <- me(account, cursor),
-         {:ok, new} <- places(account, names -- Map.keys(known)) do
+         {:ok, new} <- places(account, names -- Map.keys(known)),
+         {:ok, direct} <- direct(account, all?, cursor["direct"]) do
       places = Map.merge(known, new)
+      here = for {name, %{"id" => id} = place} <- places, do: {id, name, all? and place["direct"]}
+      {turn, direct} = turn(direct, cursor["since"] || %{}, Enum.map(here, &elem(&1, 0)))
       missing = for {name, nil} <- places, do: name
 
       step(account, %{
@@ -194,11 +232,71 @@ defmodule Ontic.Events.Slack do
         "since" => cursor["since"] || %{},
         "newest" => %{},
         "threads" => cursor["threads"] || %{},
-        "queue" => for({name, %{"id" => id}} <- places, do: channel(id, name, wanted)),
+        "direct" => direct,
+        "queue" =>
+          for(
+            {id, name, all?} <- here,
+            do: id |> channel(name, wanted) |> Map.put("direct", all?)
+          ) ++
+            turn,
         "said" => cursor["said"],
         "gone" => missing
       })
     end
+  end
+
+  # Every conversation, those that nobody read yet first. A list that is ten minutes old is read
+  # again, so that the first word of a new person comes soon.
+  defp direct(_account, false, _known), do: {:ok, nil}
+
+  defp direct(account, true, known) do
+    now = System.os_time(:microsecond)
+    known = known || %{"from" => ts(now), "listed" => ts(0), "all" => []}
+
+    if now - us(known["listed"]) < @list_again do
+      {:ok, known}
+    else
+      with {:ok, found} <- conversations(account, [], nil) do
+        ids = Enum.map(found, &hd/1)
+        old = for [id, _name] = one <- known["all"], id in ids, do: one
+        {:ok, %{known | "listed" => ts(now), "all" => (found -- old) ++ old}}
+      end
+    end
+  end
+
+  defp conversations(account, found, next) do
+    params = with_cursor(list(~w(im mpim)), next)
+
+    with {:ok, %{"items" => items} = page} <-
+           Mcpd.read(@service, account, "conversations_list", params) do
+      found = found ++ for %{"id" => id} = item <- items, do: [id, item["name"] || id]
+
+      if page["next_cursor"],
+        do: conversations(account, found, page["next_cursor"]),
+        else: {:ok, found}
+    end
+  end
+
+  # Whose turn it is in this read. Those that a subscription names are read anyway.
+  defp turn(nil, _since, _named), do: {[], nil}
+
+  defp turn(%{"all" => all, "from" => from} = direct, since, named) do
+    lately = System.os_time(:microsecond) - @lively_for
+    all = Enum.reject(all, fn [id, _name] -> id in named end)
+
+    lively =
+      all
+      |> Enum.filter(fn [id, _name] -> us(since[id]) > lately end)
+      |> Enum.sort_by(fn [id, _name] -> us(since[id]) end, :desc)
+      |> Enum.take(@lively)
+
+    quiet = Enum.take(all -- lively, @in_turn)
+
+    queue =
+      for [id, name] <- lively ++ quiet,
+          do: %{"in" => id, "name" => name, "direct" => true, "from" => from}
+
+    {queue, %{direct | "all" => (all -- quiet) ++ quiet}}
   end
 
   defp me(_account, %{"me" => me}), do: {:ok, me}
@@ -220,7 +318,7 @@ defmodule Ontic.Events.Slack do
 
       # A thread can go with its first message. A channel that is gone must not stop the others.
       {:refused, code, _words} when code in ~w(not_found forbidden bad_request) ->
-        gone = if now["thread"], do: [], else: [now["name"]]
+        gone = if now["thread"] || now["from"], do: [], else: [now["name"]]
         cursor = forget(cursor, now["in"], [now["thread"]])
         {:ok, page([], %{cursor | "queue" => rest, "gone" => cursor["gone"] ++ gone})}
 
@@ -286,6 +384,9 @@ defmodule Ontic.Events.Slack do
   # Ontic keeps its keys, so the next read knows it again.
   defp floor(_cursor, %{"after" => last}), do: overlap(us(last))
 
+  defp floor(%{"since" => since}, %{"in" => id, "from" => from}) when not is_map_key(since, id),
+    do: us(from)
+
   defp floor(%{"since" => since, "newest" => newest}, %{"in" => id}) do
     if is_map_key(since, id),
       do: overlap(us(since[id])),
@@ -300,11 +401,13 @@ defmodule Ontic.Events.Slack do
   defp threads(now, messages, floor) do
     news = for message <- messages, us(message["latest_reply"]) > floor, do: message["ts"]
     named = (now["threads"] || []) -- Enum.map(messages, & &1["ts"])
-    for ts <- news ++ named, do: now |> Map.take(~w(in name)) |> Map.put("thread", ts)
+    for ts <- news ++ named, do: now |> Map.take(~w(in name direct from)) |> Map.put("thread", ts)
   end
 
   # The threads of a channel that had a reply lately, each with the time of its last one, those
   # first that were not asked for the longest. Slack says the news of those on the page itself.
+  defp follow(cursor, %{"from" => _in_turn}, _messages), do: {[], cursor}
+
   defp follow(cursor, %{"thread" => thread, "in" => id}, messages) do
     last = messages |> Enum.map(&us(&1["ts"])) |> Enum.max(fn -> 0 end)
 
@@ -401,6 +504,7 @@ defmodule Ontic.Events.Slack do
   defp page(events, cursor) do
     said = if cursor["gone"] != [], do: gone(Enum.sort(cursor["gone"]))
     ids = for {_name, %{"id" => id}} <- cursor["places"], do: id
+    direct = for [id, _name] <- cursor["direct"]["all"] || [], do: id
     since = Map.merge(cursor["since"], cursor["newest"])
     today = Date.to_iso8601(Date.utc_today())
 
@@ -414,7 +518,8 @@ defmodule Ontic.Events.Slack do
         # A member can become a guest, so each author is looked up again on another day.
         "people" => if(cursor["day"] == today, do: cursor["people"], else: %{}),
         "day" => today,
-        "since" => Map.take(since, ids),
+        "since" => Map.take(since, ids ++ direct),
+        "direct" => cursor["direct"],
         "threads" => Map.take(cursor["threads"], ids),
         "said" => said
       }
@@ -436,6 +541,7 @@ defmodule Ontic.Events.Slack do
       subject: thread,
       actor: author["name"],
       outside?: author["outside"] or message["bot_id"] != nil,
+      direct?: now["direct"] == true,
       text: words(message["text"] || "", people),
       url:
         "https://app.slack.com/client/#{account.workspace}/#{now["in"]}/thread/#{now["in"]}-#{thread}"

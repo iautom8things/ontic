@@ -106,6 +106,15 @@ defmodule OnticWeb.SettingsLive do
     end
   end
 
+  def handle_event("toggle_direct", %{"id" => id}, socket) do
+    source = Enum.find(socket.assigns.told, &(&1.id == id))
+
+    if source && Events.direct?(source),
+      do: :ok = Events.include_direct(id, not source.include_direct)
+
+    {:noreply, assign(socket, told: Events.told_here())}
+  end
+
   def handle_event("toggle_outside_text", %{"id" => id}, socket) do
     if source = Enum.find(socket.assigns.told, &(&1.id == id)),
       do: :ok = Events.tell_outside_text(id, not source.outside_text)
@@ -377,6 +386,35 @@ defmodule OnticWeb.SettingsLive do
                 </li>
               </ul>
             </.async_result>
+            <div
+              :if={Enum.any?(@told, &Events.direct?/1)}
+              id="include-direct"
+              class="grid gap-2 border-t border-line pt-4"
+            >
+              <h3 class="text-body-sm font-semibold text-ink">Include DMs</h3>
+              <p class="text-meta text-graphite">
+                On, a watch that you make may follow all your direct and group messages, also for an
+                agent on a linked machine. The ten that spoke last
+                are read each minute and the others in turns, so with 200 of them news can take 20
+                minutes. Off, nothing new is read and what waits
+                on this machine is dropped.
+              </p>
+              <span
+                :for={source <- Enum.filter(@told, &Events.direct?/1)}
+                class="flex min-w-0 items-center gap-3"
+              >
+                <span class="min-w-0 flex-1 text-body-sm text-ink-2 wrap-anywhere">
+                  {EventComponents.service(source)}, {source.workspace}, as {source.login}
+                </span>
+                <.switch
+                  id={"include-direct-" <> source.id}
+                  on={source.include_direct}
+                  label={"Include DMs of #{EventComponents.service(source)}, #{source.workspace}, as #{source.login}"}
+                  phx-click="toggle_direct"
+                  phx-value-id={source.id}
+                />
+              </span>
+            </div>
             <div :if={@told != []} id="outside-text" class="grid gap-2 border-t border-line pt-4">
               <h3 class="text-body-sm font-semibold text-ink">Text from outside authors</h3>
               <p class="text-meta text-graphite">

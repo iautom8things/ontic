@@ -235,6 +235,7 @@ defmodule Ontic.Events do
           fields: [String.t()],
           kinds: [String.t()],
           resources: [String.t()],
+          direct?: boolean(),
           places_help: String.t()
         }
   def choices(%Source{} = source) do
@@ -253,6 +254,7 @@ defmodule Ontic.Events do
       fields: provider.fields(),
       kinds: if(has?.(:kinds, 0), do: provider.kinds(), else: []),
       resources: resources,
+      direct?: direct?(source) and source.include_direct,
       places_help:
         if(has?.(:places_help, 0),
           do: provider.places_help(),
@@ -349,6 +351,61 @@ defmodule Ontic.Events do
     changed(id)
   end
 
+  @doc "Whether the service of `source` has direct messages, which the owner can include."
+  @spec direct?(Source.t()) :: boolean()
+  def direct?(source) do
+    module = providers()[source.provider]
+    source.machine == "" and module != nil and has_direct?(module)
+  end
+
+  defp has_direct?(module),
+    do: Code.ensure_loaded?(module) and function_exported?(module, :direct?, 1)
+
+  @doc """
+  Lets a watch that the owner made follow all direct messages of source `id`, also one of a linked
+  machine. Off, a read that runs saves nothing more, what waits for such watches is dropped, and
+  they stay and start silent when it is on again.
+  """
+  @spec include_direct(String.t(), boolean()) :: :ok
+  def include_direct(id, include?) do
+    {:ok, :ok} =
+      Repo.transaction(fn ->
+        Repo.advisory_lock!(@lock)
+        source = Repo.get!(Source, id)
+        turn(id, include_direct: include?)
+        if not include?, do: exclude_direct(source)
+        if wanted?(id), do: EventPoll.now(id)
+        changed(id)
+      end)
+
+    :ok
+  end
+
+  defp exclude_direct(%{id: id} = source) do
+    {all, others} = id |> heard() |> Repo.all() |> Enum.split_with(&Filter.all_direct?(&1.filter))
+    ids = Enum.map(all, & &1.id)
+    Deliveries.drop(ids, "direct messages are off")
+
+    Repo.update_all(from(s in Subscription, where: s.id in ^ids),
+      set: [status: :starting, updated_at: DateTime.utc_now()]
+    )
+
+    Linked.forget(id, &Map.fetch!(providers(), source.provider).direct?(&1))
+
+    # Nothing else is read, so the next read starts anew and not from today.
+    if others == [] and not Linked.wanted?(id), do: turn(id, cursor: %{}, error: nil)
+  end
+
+  @doc "Whether `source` may tell what `filter` asks for: all direct messages only while they are on."
+  @spec included?(Source.t(), Filter.t()) :: boolean()
+  def included?(source, filter),
+    do: source.machine != "" or source.include_direct or not Filter.all_direct?(filter)
+
+  # copy: agent
+  defp direct_off(name),
+    do:
+      "Include DMs is off for #{String.capitalize(name)}. #{Identity.display_name()} can turn it on in Settings, under Services."
+
   @doc "Whether subscription `id` gets the text of authors from outside."
   @spec outside_text?(String.t()) :: boolean()
   def outside_text?(id) do
@@ -400,9 +457,9 @@ defmodule Ontic.Events do
       Repo.transaction(fn ->
         Repo.advisory_lock!(@lock)
 
-        if source = Repo.get_by(Source, key),
-          do: same(source, target, filter) || start!(source, target, filter, by),
-          else: Repo.rollback(not_connected(name))
+        source = Repo.get_by(Source, key) || Repo.rollback(not_connected(name))
+        if not included?(source, filter), do: Repo.rollback(direct_off(name))
+        same(source, target, filter) || start!(source, target, filter, by)
       end)
     end
   end
@@ -415,7 +472,7 @@ defmodule Ontic.Events do
          {:ok, login} <- one_of(logins, machine, args),
          {:ok, filter} <- Filter.new(args["filter"] || %{}, login.filters),
          {:ok, filter} <- tidy(login.provider, filter),
-         {:ok, filter} <- Linked.check(login, domain, filter) do
+         {:ok, filter} <- Linked.check(login, domain, filter, by) do
       # Under a login's name of its own, since the same login can be here too.
       kept = %{login | login: Linked.kept_login(login.login, machine)}
       key = [{:machine, machine} | key(login.provider, kept, domain)]
@@ -460,16 +517,34 @@ defmodule Ontic.Events do
   @spec fields(Source.t()) :: [String.t()]
   def fields(source), do: Map.fetch!(providers(), source.provider).fields()
 
-  @doc "The filter a linked machine wishes for, of the fields `spoken`, as the service takes it."
-  @spec check_wish(Source.t(), term(), [String.t()]) :: {:ok, Filter.t()} | {:error, String.t()}
-  def check_wish(source, given, spoken) do
+  @doc """
+  The filter a linked machine wishes for, of the fields `spoken`, as the service takes it. Direct
+  messages go over a link only for the owner (`owner?`), and while the login includes them.
+  """
+  @spec check_wish(Source.t(), term(), [String.t()], boolean()) ::
+          {:ok, Filter.t()} | {:error, String.t()}
+  def check_wish(source, given, spoken, owner?) do
     provider = Map.fetch!(providers(), source.provider)
     fields = for field <- provider.fields(), field in spoken, do: field
 
-    # Whoever asks over a link counts as an agent.
+    by = if owner?, do: :owner, else: "linked"
+
     with {:ok, filter} <- Filter.new(given, fields),
-         do: check(provider, Map.take(source, [:workspace, :login]), filter, "linked")
+         {:ok, filter} <- check(provider, Map.take(source, [:workspace, :login]), filter, by) do
+      if (owner? and source.include_direct) or not has_direct?(provider) or
+           not provider.direct?(filter),
+         do: {:ok, filter},
+         else: {:error, not_over_a_link(source, owner?)}
+    end
   end
+
+  # copy: agent
+  defp not_over_a_link(_source, false),
+    do:
+      "An agent cannot subscribe to direct messages. #{Identity.display_name()} can do it for you."
+
+  defp not_over_a_link(source, true),
+    do: direct_off(source.provider) <> " That is on #{Ontic.Instances.name()}."
 
   # An adapter may ask its service, so this comes before the transaction.
   defp check(provider, account, filter, by) do
@@ -674,12 +749,17 @@ defmodule Ontic.Events do
 
       source.machine == "" ->
         with {:ok, wanted} <- Filter.new(wanted, provider.fields()),
-             do: check(provider, Map.take(source, [:workspace, :login]), wanted, by)
+             {:ok, wanted} <- check(provider, Map.take(source, [:workspace, :login]), wanted, by),
+             do:
+               if(included?(source, wanted),
+                 do: {:ok, wanted},
+                 else: {:error, direct_off(source.provider)}
+               )
 
       true ->
         with {:ok, wanted} <- Filter.new(wanted, provider.fields()),
              {:ok, wanted} <- tidy(source.provider, wanted),
-             do: Linked.check(source, source.domain, wanted)
+             do: Linked.check(source, source.domain, wanted, by)
     end
   end
 
@@ -956,7 +1036,7 @@ defmodule Ontic.Events do
     {over, open} = source.id |> heard() |> Repo.all() |> Enum.split_with(&expired?/1)
     waiting = Deliveries.waiting(Enum.map(over, & &1.id))
     finish(Enum.reject(over, &(&1.id in waiting)), :expired)
-    Enum.reject(open, &unfit(%{&1 | source: source}))
+    for s <- open, included?(source, s.filter), !unfit(%{s | source: source}), do: s
   end
 
   @doc "Why the place of `subscription` may not hear its source any more, which ends it, or nil."

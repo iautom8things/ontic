@@ -42,7 +42,7 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 
 **A Sentry issue comes without its title.** A title can hold what a visitor typed. The kind, project, short id, time and link are enough to look. The switch for outside text brings it, as a marked line.
 
-**Slack is read channel by channel.** It has no list of all news. A subscription names its channels, and a message says when its last reply came, so no thread needs a cursor of its own. Direct messages are heard only where the owner named one.
+**Slack is read channel by channel.** It has no list of all news. A subscription names its channels, and a message says when its last reply came, so no thread needs a cursor of its own. Direct messages are heard only by a watch the owner made. It names one, or follows all while the owner has that switch on. The 10 that spoke last are read each minute and the others in turns, since asking 200 conversations each minute would run into Slack's limit.
 
 **An agent does not hear its own posts.** Agents write to Slack with the owner's login, so their posts would wake them in a circle. Slack's apps mark what a person types there, and a post through mcpd has no such mark. So what the owner types wakes an agent. When the mark is missing nobody wakes, because a circle is worse than one message not heard.
 

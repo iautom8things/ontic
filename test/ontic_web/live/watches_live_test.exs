@@ -114,6 +114,32 @@ defmodule OnticWeb.WatchesLiveTest do
     refute has_element?(view, "#watches-subscribe, #event-sources")
   end
 
+  test "Include DMs in Settings offers all direct messages in the drawer, and off a watch waits",
+       %{conn: conn, pm: pm} do
+    work = Enum.find(Events.connected(), &(&1.domain == :work))
+    {:ok, settings, _html} = live(conn, ~p"/settings")
+    render_async(settings)
+    switch = "#include-direct-" <> work.id
+    assert has_element?(settings, switch <> "[aria-checked=false]")
+    settings |> element(switch) |> render_click()
+    assert has_element?(settings, switch <> "[aria-checked=true]")
+
+    view = open(conn)
+    view |> element("#watches-subscribe") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#subscribe-direct")
+    view |> element("#subscribe-form") |> render_change(%{subscribe: %{source_id: work.id}})
+    render_async(view)
+    assert has_element?(view, "#subscribe-direct", "All direct messages")
+
+    s = subscribe!(pm, %{"resources" => ["@direct"]})
+    view = open(conn)
+    assert has_element?(view, "#subscription-" <> s.id, "All direct messages")
+    settings |> element(switch) |> render_click()
+    view = open(conn)
+    assert has_element?(view, "#subscription-" <> s.id, "Include DMs is off")
+  end
+
   test "a switch in Settings lets the text of outside authors through, for one login",
        %{conn: conn, pm: pm} do
     s = subscribe!(pm, %{})

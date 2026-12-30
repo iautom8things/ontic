@@ -9,7 +9,7 @@ defmodule OnticWeb.Components.EventComponents do
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
   alias Ontic.Events
-  alias Ontic.Events.{Delivery, Subscription}
+  alias Ontic.Events.{Delivery, Filter, Subscription}
   alias Ontic.Stamp
   alias OnticWeb.{AskOperator, AskSheet}
 
@@ -250,7 +250,12 @@ defmodule OnticWeb.Components.EventComponents do
   def state_words(%{heard: %{delivery: %Delivery{status: :failed} = d}}, _now),
     do: {"stuck", "The last one did not arrive: #{d.reason}"}
 
-  def state_words(%{subscription: %{status: :starting}}, _now), do: {"quiet", "Starting"}
+  def state_words(%{subscription: %{status: :starting} = s}, _now) do
+    if Events.included?(s.source, s.filter),
+      do: {"quiet", "Starting"},
+      else: {"quiet", "Waits, Include DMs is off in Settings"}
+  end
+
   def state_words(_listens, _now), do: nil
 
   defp end_words("unsubscribed"), do: "Unsubscribed"
@@ -266,7 +271,7 @@ defmodule OnticWeb.Components.EventComponents do
   @doc "What a subscription listens for, in one line."
   @spec headline(map()) :: String.t()
   def headline(%{subscription: %{filter: filter, source: source}}) do
-    where = words(filter["resources"])
+    where = words(Enum.map(filter["resources"] || [], &place/1))
 
     what =
       [
@@ -285,6 +290,8 @@ defmodule OnticWeb.Components.EventComponents do
       {where, what} -> where <> ": " <> what
     end
   end
+
+  defp place(name), do: if(name == Filter.direct(), do: "All direct messages", else: name)
 
   defp words(nil), do: ""
   defp words(values), do: Enum.join(values, ", ")
@@ -452,9 +459,11 @@ defmodule OnticWeb.Components.EventComponents do
 
   defp chips(%{filter: filter, source: source}) do
     for {field, label} <- @fields, value <- filter[field] || [] do
-      if field == "kinds",
-        do: source.provider |> Events.kind_words(value) |> capitalized(),
-        else: label <> value
+      cond do
+        field == "kinds" -> source.provider |> Events.kind_words(value) |> capitalized()
+        value == Filter.direct() -> place(value)
+        true -> label <> value
+      end
     end
   end
 
