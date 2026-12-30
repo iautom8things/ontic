@@ -199,11 +199,12 @@ defmodule Mix.Tasks.Ontic.Sqlite.Baseline do
     -- The one row holds the change a transaction is writing, for the triggers.
     CREATE TABLE "current_change" (
       "one" INTEGER PRIMARY KEY CHECK ("one" = 1),
-      "change_id" TEXT
+      "change_id" TEXT,
+      "fact_sync" TEXT
     );
 
     -- Starting rows.
-    INSERT INTO "current_change" VALUES (1, NULL);
+    INSERT INTO "current_change" ("one") VALUES (1);
 
     #{Enum.map_join(sections[:rows], @between, & &1)};
     """

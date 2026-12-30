@@ -1,0 +1,123 @@
+defmodule Ontic.Ontology.Sync.Merge do
+  @moduledoc """
+  What two machines make of one fact that each of them holds, and of one statement that
+  both wrote (ontic.ontology.req.fact_sync). Pure, and the same on every machine: the order
+  does not matter, and a second time changes nothing.
+
+  A state is what `Ontic.Ontology.Sync.Rows` reads: a map with
+
+    * `life`: `rev`, `ended`, `retired_at`, `end_reason`, `valid_from`, `valid_to`,
+      `replaced_by` and `qualifiers`. A fact in conflict reads as one that stands, since each
+      machine sees a conflict for itself.
+    * `review`: `rev`, `state` and `agent_changed`.
+    * `sources`, `premises` and `beside` (the facts the owner kept next to this one), each a
+      map by a key that is the same on every machine. These only grow.
+
+  For `life` and `review` the higher `rev` wins, each for itself. At a tie, ended wins over
+  standing and confirmed over unreviewed, and then the greater canonical text does.
+  """
+
+  @type state :: %{
+          :id => String.t(),
+          :at => String.t(),
+          :life => map(),
+          :review => map(),
+          :sources => %{String.t() => map()},
+          :premises => %{String.t() => map()},
+          :beside => %{String.t() => true},
+          optional(atom()) => term()
+        }
+
+  @reviews ~w(unreviewed corrected overridden confirmed)
+
+  @doc "One fact as two machines hold it."
+  @spec join(state(), state()) :: state()
+  def join(%{id: id} = a, %{id: id} = b) do
+    %{
+      a
+      | life: Enum.max_by([a.life, b.life], &life_rank/1),
+        review: Enum.max_by([a.review, b.review], &review_rank/1),
+        sources: Map.merge(a.sources, b.sources, fn _key, x, y -> max(x, y) end),
+        premises: Map.merge(a.premises, b.premises, fn _key, x, y -> premise(x, y) end),
+        beside: Map.merge(a.beside, b.beside)
+    }
+  end
+
+  @doc """
+  One statement that stands under two ids. The older fact stays, with the sources of both,
+  and confirmed when one of them is. The newer one ends as merged into it. Answers
+  `{older, newer}`.
+  """
+  @spec same_statement(state(), state()) :: {state(), state()}
+  def same_statement(a, b) do
+    [older, newer] = Enum.sort_by([a, b], &{&1.at, &1.id})
+
+    ended =
+      Map.merge(newer.life, %{
+        rev: newer.life.rev + 1,
+        ended: true,
+        end_reason: "merged",
+        replaced_by: older.id
+      })
+
+    review =
+      if newer.review.state == "confirmed" and older.review.state != "confirmed",
+        do: %{newer.review | rev: max(older.review.rev, newer.review.rev) + 1},
+        else: older.review
+
+    {%{older | review: review, sources: Map.merge(newer.sources, older.sources)},
+     %{newer | life: ended}}
+  end
+
+  @doc "Whether the fact stands."
+  @spec standing?(state()) :: boolean()
+  def standing?(%{life: life}), do: not ended?(life)
+
+  @doc "All of a state that travels and can change, as 16 hex characters."
+  @spec mark(state()) :: String.t()
+  def mark(state) do
+    premises = for {id, p} <- state.premises, do: [id, p.settled_at, p.retired_at]
+
+    text =
+      Jason.encode!([
+        life(state.life),
+        review(state.review),
+        state.sources |> Map.keys() |> Enum.sort(),
+        Enum.sort(premises),
+        state.beside |> Map.keys() |> Enum.sort()
+      ])
+
+    :sha256 |> :crypto.hash(text) |> binary_part(0, 8) |> Base.encode16(case: :lower)
+  end
+
+  defp life_rank(life),
+    do: {life.rev, if(ended?(life), do: 1, else: 0), Jason.encode!(life(life))}
+
+  defp review_rank(review) do
+    {review.rev, Enum.find_index(@reviews, &(&1 == review.state)), Jason.encode!(review(review))}
+  end
+
+  defp ended?(life), do: life.ended or life.retired_at != nil
+
+  # Settled or retired on one machine is so on both, since the earliest time.
+  defp premise(a, b), do: Map.new(a, fn {key, at} -> {key, earliest(at, b[key])} end)
+
+  defp earliest(nil, b), do: b
+  defp earliest(a, nil), do: a
+  defp earliest(a, b), do: min(a, b)
+
+  defp life(life) do
+    [
+      life.rev,
+      life.ended,
+      life.retired_at,
+      life.end_reason,
+      life.valid_from,
+      life.valid_to,
+      life.replaced_by,
+      life.qualifiers |> Enum.map(&Tuple.to_list/1) |> Enum.sort()
+    ]
+  end
+
+  defp review(review), do: [review.rev, review.state, review.agent_changed]
+end

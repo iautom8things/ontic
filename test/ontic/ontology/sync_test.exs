@@ -1,0 +1,674 @@
+defmodule Ontic.Ontology.SyncTest do
+  # Two machines are two databases of one test, one after the other: what one hands out as
+  # rows, the next takes in.
+  use Ontic.DataCase, async: true
+
+  @moduletag :ontology
+  @moduletag spec: "ontic.ontology.req.fact_sync"
+
+  alias Ontic.{Instances, Ledger, Ontology, Projects, TestEnv}
+  alias Ontic.Ontology.{Conflict, Derivation, Fact, FactSource, Node, Source, Sync}
+  alias Ontic.Ontology.Sync.{Receipt, Refused, Waiting}
+  alias Ontic.Pending.Item
+
+  @all Enum.to_list(0..255)
+
+  setup do
+    TestEnv.put(Ontic.Secrets, impl: Ontic.Secrets.Clean)
+    :ok
+  end
+
+  # Runs `fun` on another machine's database, with its own project of the same name.
+  defp elsewhere(fun) do
+    Task.async(fn -> isolated(fn -> fun.(project()) end) end)
+    |> Task.await(to_timeout(second: 30))
+  end
+
+  defp project(name \\ "Kite shop") do
+    {:ok, project} = Projects.create(:owner, %{name: name, domain: :work})
+    project
+  end
+
+  defp node(project, kind, name) do
+    {:ok, node} = Ontology.create_node(:owner, %{kind: kind, name: name, project_id: project.id})
+    node
+  end
+
+  defp fact(project, subject, predicate, object, opts \\ []) do
+    attrs = %{subject_id: subject.id, predicate: predicate, project_id: project.id}
+
+    attrs =
+      if match?(%Node{}, object),
+        do: Map.put(attrs, :object_id, object.id),
+        else: Map.put(attrs, :value, object)
+
+    {:ok, %{fact: fact}} = Ontology.assert(:owner, Map.merge(attrs, Map.new(opts)))
+    fact
+  end
+
+  # Marks are kept until a change is announced, and a test's commits are not.
+  defp marks(project) do
+    Sync.Digests.changed(project.id)
+    Sync.ids(project, @all)
+  end
+
+  defp all(project) do
+    %{rows: rows, held: held} = Sync.export(project, Map.keys(marks(project)))
+    assert held == %{}
+    rows
+  end
+
+  # The rows as they look on the way from a machine with this name.
+  defp sent(rows, name), do: rename(rows, Instances.name(), name)
+  defp back(rows, name), do: rename(rows, name, Instances.name())
+
+  defp rename(rows, from, to) do
+    for row <- rows do
+      Map.update!(row, "sources", fn sources ->
+        for source <- sources do
+          Map.update!(source, "locator", fn
+            %{"machine" => ^from} = locator -> %{locator | "machine" => to}
+            locator -> locator
+          end)
+        end
+      end)
+    end
+  end
+
+  defp take!(project, rows) do
+    {:ok, done} = Sync.import(project, "north", rows)
+    assert done.refused == %{}
+    done
+  end
+
+  # Both sides say the same of every fact. Answers what differs, by fact and field.
+  defp differs(a, b) do
+    a = Map.new(a, &{&1["id"], &1})
+    b = Map.new(b, &{&1["id"], &1})
+
+    for id <- Enum.uniq(Map.keys(a) ++ Map.keys(b)),
+        field <- Map.keys(a[id] || b[id]),
+        # When it was last written differs, and a machine's own name is in the mark.
+        field not in ~w(updated_at mark),
+        a[id][field] != b[id][field],
+        do: {id, field, a[id][field], b[id][field]}
+  end
+
+  defp count(schema), do: Repo.aggregate(schema, :count)
+
+  defp counters(id),
+    do: Repo.one!(from f in Fact, where: f.id == ^id, select: {f.life_rev, f.review_rev})
+
+  # A project with one fact of each shape. Answers the facts by a name.
+  defp stock(project) do
+    kite = node(project, "person", "Robin Vale")
+    shop = node(project, "ticket", "Repair the spools")
+
+    slack = %{
+      kind: :slack_message,
+      locator: %{"channel" => "C1", "ts" => "1.1"},
+      excerpt: "the red one flies best"
+    }
+
+    turn = %{kind: :harness_turn, locator: %{"session_id" => Ecto.UUID.generate(), "turn" => 3}}
+
+    plain = fact(project, kite, "note", "flies on Sundays", sources: [slack, turn])
+    linked = fact(project, shop, "relates_to", kite)
+    old = fact(project, shop, "status", "open", valid_from: ~U[2026-12-01 09:00:00Z])
+
+    {:ok, %{fact: new}} =
+      Ontology.replace(:owner, old.id, %{value: "done", valid_from: ~U[2026-12-02 09:00:00Z]}, [])
+
+    wrong = fact(project, kite, "note", "hates wind", qualifiers: %{"role" => "rule"})
+    {:ok, %{fact: right}} = Ontology.correct(:owner, wrong.id, %{value: "loves wind"})
+    gone = fact(project, kite, "note", "sells boats")
+    {:ok, _} = Ontology.retract(:owner, gone.id)
+    derived = fact(project, kite, "note", "is free on Mondays", derived_from: [plain.id])
+
+    %{
+      plain: plain,
+      linked: linked,
+      old: old,
+      new: new,
+      wrong: wrong,
+      right: right,
+      gone: gone,
+      derived: derived
+    }
+    |> Map.new(fn {name, fact} -> {name, fact.id} end)
+  end
+
+  describe "the counters" do
+    test "go up with the life and the review, whoever writes, and not with a conflict" do
+      project = project()
+      ticket = node(project, "ticket", "Repair the spools")
+      a = fact(project, ticket, "status", "open")
+      assert counters(a.id) == {1, 1}
+
+      b = fact(project, ticket, "status", "done")
+      assert Repo.get!(Fact, a.id).status == :conflict
+      assert counters(a.id) == {1, 1}
+
+      conflict = Repo.get_by!(Conflict, status: :open)
+      {:ok, _} = Ontology.resolve_conflict(:owner, conflict.id, :b)
+      assert counters(a.id) == {2, 1}
+      assert counters(b.id) == {1, 1}
+
+      {:ok, confirmed} = Ontology.confirm(:owner, b.id)
+      assert counters(b.id) == {1, 2}
+      assert confirmed.id == b.id
+
+      {:ok, _} =
+        Ledger.transact(:owner, "all at once", fn _change ->
+          {:ok, Repo.update_all(Fact, set: [retired_at: DateTime.utc_now()])}
+        end)
+
+      assert counters(a.id) == {3, 1}
+      assert counters(b.id) == {2, 2}
+    end
+
+    test "go up with an undo too" do
+      project = project()
+      robin = node(project, "person", "Robin Vale")
+      fact = fact(project, robin, "note", "flies on Sundays")
+      {:ok, %{change_id: change}} = retracted(fact)
+      assert counters(fact.id) == {2, 1}
+      {:ok, _} = Ontology.undo(:owner, change)
+      assert counters(fact.id) == {3, 1}
+      assert Fact.standing?(Repo.get!(Fact, fact.id))
+    end
+
+    test "leave one history row for each write" do
+      project = project()
+      robin = node(project, "person", "Robin Vale")
+      fact = fact(project, robin, "note", "flies on Sundays")
+      {:ok, _} = Ontology.confirm(:owner, fact.id)
+
+      assert ["INSERT", "UPDATE"] =
+               Repo.all(
+                 from r in "change_rows",
+                   where: r.table_name == "facts" and r.row_id == ^fact.id,
+                   order_by: r.op,
+                   select: r.op
+               )
+    end
+  end
+
+  defp retracted(fact) do
+    {:ok, _} = Ontology.retract(:owner, fact.id)
+
+    change =
+      Repo.one!(
+        from c in Ledger.Change,
+          where: like(c.reason, "Retracted%"),
+          order_by: [desc: c.at],
+          limit: 1
+      )
+
+    {:ok, %{change_id: change.id}}
+  end
+
+  describe "a project on a second machine" do
+    test "has every fact with its id, ref, state, links and sources, in any order" do
+      {ids, rows, marks, refs} =
+        elsewhere(fn project ->
+          ids = stock(project)
+          refs = Map.new(Repo.all(from f in Fact, select: {f.id, f.ref}))
+          {ids, all(project), marks(project), refs}
+        end)
+
+      project = project()
+      changes = count(Ledger.Change)
+      cards = count(Item)
+
+      for row <- Enum.shuffle(sent(rows, "north")), do: take!(project, [row])
+
+      assert Map.keys(marks(project)) == Map.keys(marks)
+      assert project |> all() |> back("north") |> differs(rows) == []
+      assert Map.new(Repo.all(from f in Fact, select: {f.id, f.ref})) == refs
+
+      assert Repo.get!(Fact, ids.old).replaced_by_id == ids.new
+      assert %Fact{status: :replaced, end_reason: :superseded} = Repo.get!(Fact, ids.old)
+      assert Repo.get!(Fact, ids.right).corrected_from_id == ids.wrong
+      assert Repo.get!(Fact, ids.right).review == :confirmed
+      assert Repo.get!(Fact, ids.gone).retired_at
+      assert Repo.get_by!(Derivation, derived_fact_id: ids.derived).premise_fact_id == ids.plain
+      assert count(Waiting) == 0
+
+      # The turn lies on the other machine, the message anywhere.
+      sources =
+        Repo.all(
+          from s in Source,
+            join: fs in FactSource,
+            on: fs.source_id == s.id,
+            where: fs.fact_id == ^ids.plain
+        )
+
+      assert %{locator: %{"machine" => "north"}} = Enum.find(sources, &(&1.kind == :harness_turn))
+      slack = Enum.find(sources, &(&1.kind == :slack_message))
+      assert slack.locator == %{"channel" => "C1", "ts" => "1.1"}
+
+      assert count(Item) == cards
+      assert count(Ledger.Change) == changes + length(rows)
+      assert Repo.all(from r in Receipt, select: r.machine, distinct: true) == ["north"]
+
+      # A second time changes nothing and leaves nothing.
+      changes = count(Ledger.Change)
+      done = take!(project, sent(rows, "north"))
+      assert %{new: 0, changed: 0} = done
+      assert done.same == length(rows)
+      assert count(Ledger.Change) == changes
+    end
+
+    test "writes one history row for a whole batch, and says that facts changed" do
+      rows = elsewhere(&(stock(&1) && all(&1)))
+      project = project()
+      assert %{new: new, changed: 0} = take!(project, sent(rows, "north"))
+      assert new == length(rows)
+
+      receipt = Repo.one!(Receipt)
+      assert Enum.sort(receipt.fact_ids) == rows |> Enum.map(& &1["id"]) |> Enum.sort()
+
+      assert ["fact_sync_receipts"] =
+               Repo.all(
+                 from r in "change_rows",
+                   where: r.change_id == type(^receipt.change_id, Ecto.UUID),
+                   select: r.table_name
+               )
+
+      notice = Ledger.notice(receipt.change_id)
+      assert "facts" in notice.tables
+      assert notice.project_ids == [project.id]
+      assert "facts:global" in Ledger.Listener.topics(notice, Ledger.Schema.modules())
+    end
+
+    test "says who wrote a fact" do
+      rows = elsewhere(&(stock(&1) && all(&1)))
+      project = project()
+      take!(project, for(row <- rows, do: %{row | "by" => "Kestrel"}))
+      assert Repo.all(from f in Fact, distinct: true, select: f.written_by) == ["Kestrel"]
+      assert %{rows: [%{"by" => "Kestrel"} | _]} = Sync.export(project, [hd(rows)["id"]])
+    end
+  end
+
+  describe "a change on two sides" do
+    test "each machine changed the same fact: both ends say the same" do
+      {id, first} =
+        elsewhere(fn project ->
+          fact = fact(project, node(project, "person", "Robin Vale"), "note", "flies on Sundays")
+          {fact.id, all(project)}
+        end)
+
+      # The south retracts it.
+      {south, south_marks} =
+        elsewhere(fn project ->
+          take!(project, first)
+          {:ok, _} = Ontology.retract(:owner, id)
+          {all(project), marks(project)}
+        end)
+
+      # The north confirms it, and then hears of the south.
+      {north, north_marks} =
+        elsewhere(fn project ->
+          take!(project, first)
+          {:ok, _} = Ontology.confirm(:owner, id)
+          assert marks(project) != south_marks
+          assert %{changed: 1} = take!(project, south)
+          {all(project), marks(project)}
+        end)
+
+      project = project()
+      take!(project, south)
+      assert %{changed: 1} = take!(project, north)
+      assert marks(project) == north_marks
+      assert %Fact{review: :confirmed, retired_at: %DateTime{}} = Repo.get!(Fact, id)
+
+      # A fact that was here keeps its history.
+      assert Repo.exists?(
+               from r in "change_rows",
+                 where: r.table_name == "facts" and r.row_id == ^id and r.op == "UPDATE"
+             )
+    end
+
+    test "both machines wrote the same statement: the older id stays, with both sources" do
+      say = fn project, ts ->
+        source = %{kind: :slack_message, locator: %{"channel" => "C1", "ts" => ts}}
+        robin = node(project, "person", "Robin Vale")
+        fact(project, robin, "note", "flies on Sundays", sources: [source]).id
+      end
+
+      {older, rows} = elsewhere(&{say.(&1, "1"), all(&1)})
+
+      {newer, mine, there} =
+        elsewhere(fn project ->
+          newer = say.(project, "2")
+          {:ok, _} = Ontology.confirm(:owner, newer)
+          mine = all(project)
+          take!(project, rows)
+          {newer, mine, all(project)}
+        end)
+
+      project = project()
+      take!(project, rows)
+      take!(project, mine)
+      assert differs(all(project), there) == []
+
+      assert %Fact{status: :current, review: :confirmed} = Repo.get!(Fact, older)
+
+      assert %Fact{status: :replaced, end_reason: :merged, replaced_by_id: ^older} =
+               Repo.get!(Fact, newer)
+
+      assert Repo.aggregate(from(fs in FactSource, where: fs.fact_id == ^older), :count) == 2
+      assert {:ok, _} = Ontology.explain(newer)
+    end
+
+    test "a disagreement opens a conflict without a card, and the answer closes it elsewhere" do
+      status = fn project, value ->
+        fact(project, node(project, "ticket", "Repair the spools"), "status", value).id
+      end
+
+      {open, rows} = elsewhere(&{status.(&1, "open"), all(&1)})
+      {done, more} = elsewhere(&{status.(&1, "done"), all(&1)})
+
+      for keep <- [:a, :both] do
+        answer =
+          elsewhere(fn project ->
+            take!(project, rows ++ more)
+            conflict = Repo.get_by!(Conflict, status: :open)
+            {:ok, _} = Ontology.resolve_conflict(:owner, conflict.id, keep)
+            all(project)
+          end)
+
+        elsewhere(fn project ->
+          cards = count(Item)
+          take!(project, rows)
+          take!(project, more)
+          assert count(Item) == cards
+          assert %Conflict{} = Repo.get_by!(Conflict, status: :open)
+          assert Repo.all(from f in Fact, select: f.status) == [:conflict, :conflict]
+
+          take!(project, answer)
+          refute Repo.get_by(Conflict, status: :open)
+
+          standing = Repo.all(from f in Fact, where: f.status == :current, select: f.id)
+          assert length(standing) == if(keep == :both, do: 2, else: 1)
+          assert standing -- [open, done] == []
+
+          # What came first tells it nothing new.
+          assert %{changed: 0} = take!(project, rows ++ more)
+          refute Repo.get_by(Conflict, status: :open)
+        end)
+      end
+    end
+  end
+
+  test "a third machine gets all through the second, and all three end the same" do
+    first = elsewhere(&(stock(&1) && all(&1))) |> sent("north")
+
+    second =
+      elsewhere(fn project ->
+        take!(project, first)
+        robin = node(project, "person", "robin  vale")
+        fact(project, robin, "note", "flies on Mondays")
+        all(project)
+      end)
+
+    third =
+      elsewhere(fn project ->
+        take!(project, second)
+        {:ok, _} = Ontology.confirm(:owner, hd(first)["id"])
+        assert Repo.aggregate(from(n in Node, where: n.kind_key == "person"), :count) == 1
+        {all(project), marks(project)}
+      end)
+
+    {rows, marks} = third
+
+    for known <- [first, second] do
+      elsewhere(fn project ->
+        take!(project, known)
+        take!(project, Enum.shuffle(rows))
+        assert marks(project) == marks
+      end)
+    end
+  end
+
+  describe "what stays home" do
+    test "a fact about a node of another domain is counted and in no digest" do
+      project = project()
+      robin = node(project, "person", "Robin Vale")
+      goes = fact(project, robin, "note", "flies on Sundays")
+      {:ok, sam} = Ontology.create_node(:owner, %{kind: "person", name: "Sam", domain: :personal})
+
+      {:ok, _} =
+        Ledger.transact(:owner, "made up", fn _change ->
+          {:ok,
+           Repo.insert!(%Fact{
+             ref: Ontic.Ontology.Ref.generate(),
+             subject_id: sam.id,
+             predicate: "note",
+             value: "a friend",
+             value_text: "a friend",
+             object_key: Ontology.object_key({:value, "a friend"}),
+             project_id: project.id,
+             status: :current,
+             review: :unreviewed
+           })}
+        end)
+
+      ids = Repo.all(from f in Fact, select: f.id)
+      assert length(ids) == 2
+      assert Map.keys(marks(project)) == [goes.id]
+      assert %{rows: [%{"id" => id}], held: %{"domain" => 1}} = Sync.export(project, ids)
+      assert id == goes.id
+    end
+
+    test "a fact with a secret is held, remembered, and scanned again only when it changed" do
+      project = project()
+      robin = node(project, "person", "Robin Vale")
+      goes = fact(project, robin, "note", "flies on Sundays")
+      stays = fact(project, robin, "note", "signs in with ghp_made_up")
+
+      find = fn text ->
+        case Regex.run(~r/ghp_/, text, return: :index) do
+          [{at, 4}] -> {:found, [%{kind: "token", start: at, length: 4}]}
+          nil -> :clean
+        end
+      end
+
+      Ontic.SecretsProbe.use!(find)
+      assert map_size(marks(project)) == 2
+
+      assert %{rows: [%{"id" => id}], held: %{"secret" => 1}} =
+               Sync.export(project, [goes.id, stays.id])
+
+      assert id == goes.id
+      assert_received {:scanned, _text, false}
+      assert Map.keys(marks(project)) == [goes.id]
+
+      assert %{rows: [], held: %{"secret" => 1}} = Sync.export(project, [stays.id])
+      refute_received {:scanned, _text, _open}
+
+      {:ok, _} = Ontology.confirm(:owner, stays.id)
+      assert map_size(marks(project)) == 2
+      assert %{held: %{"secret" => 1}} = Sync.export(project, [stays.id])
+      assert_received {:scanned, _text, false}
+    end
+
+    test "a scan that never ends holds the facts for this run only" do
+      project = project()
+      fact = fact(project, node(project, "person", "Robin Vale"), "note", "flies on Sundays")
+      Ontic.SecretsProbe.use!(fn _text -> {:error, {:unfinished, "slow"}} end)
+      assert %{rows: [], held: %{"unscreened" => 1}} = Sync.export(project, [fact.id])
+      assert Map.keys(marks(project)) == [fact.id]
+    end
+  end
+
+  test "a row that is wrong is refused and counted, and the others come in" do
+    rows = elsewhere(&(stock(&1) && all(&1)))
+    project = project()
+    [a, b, c | rest] = Enum.reject(rows, & &1["corrected_from"])
+
+    bad = [
+      Map.put(a, "life", %{}),
+      Map.put(b, "predicate", "never_heard_of"),
+      Map.put(c, "subject", %{"kind" => "person", "name" => "Sam", "domain" => "personal"}),
+      "nonsense"
+    ]
+
+    assert {:ok, %{new: new, refused: refused}} = Sync.import(project, "north", bad ++ rest)
+    assert new == length(rest)
+    assert refused == %{"invalid" => 2, "unknown_kind" => 1, "domain" => 1}
+  end
+
+  test "a fact whose ref another fact has here comes in with a new one" do
+    rows = elsewhere(&(stock(&1) && all(&1)))
+    project = project()
+    robin = node(project, "person", "Robin Vale")
+    mine = fact(project, robin, "note", "was here first")
+    [a, b, c | _rest] = Enum.reject(rows, & &1["corrected_from"])
+
+    # One ref is taken here, and two that come have the same.
+    assert %{new: 3} =
+             take!(project, [Map.put(a, "ref", mine.ref), b, Map.put(c, "ref", b["ref"])])
+
+    refs = Repo.all(from f in Fact, select: f.ref)
+    assert length(Enum.uniq(refs)) == 4
+    assert Enum.all?(refs, &Ontic.Ontology.Ref.valid?/1)
+    assert Repo.get!(Fact, mine.id).ref == mine.ref
+    assert b["ref"] in refs
+    # The ref is no part of what is compared.
+    assert Map.take(marks(project), [a["id"]]) == %{a["id"] => a["mark"]}
+  end
+
+  # SQLite stores such a text.
+  @tag skip: only(:postgres)
+  test "one row the database refuses does not keep the others out" do
+    rows = elsewhere(&(stock(&1) && all(&1)))
+    project = project()
+    {[bad | more], rest} = Enum.split_with(rows, &is_binary(&1["value"]))
+    bad = Map.put(bad, "value", "a \0 in it")
+
+    assert {:ok, %{new: new, refused: %{"failed" => 1}}} =
+             Sync.import(project, "north", [bad | more] ++ rest)
+
+    assert new == length(rows) - 1
+  end
+
+  describe "a statement that stands here in another project" do
+    defp say(project, value \\ "flies on Sundays") do
+      source = %{kind: :slack_message, locator: %{"channel" => project.slug, "ts" => "1"}}
+      robin = node(project, "person", "Robin Vale")
+      fact(project, robin, "note", value, sources: [source])
+    end
+
+    test "is not touched, whichever is older, and the fact that comes stays out" do
+      {id, rows} =
+        elsewhere(fn project ->
+          id = say(project).id
+          say(project, "sells boats")
+          {id, all(project)}
+        end)
+
+      for year <- ~w(2020 2030) do
+        elsewhere(fn shared ->
+          other = project("Boat yard")
+          mine = say(other)
+          before = {Repo.get!(Fact, mine.id), marks(other), all(other)}
+          rows = for row <- rows, do: Map.put(row, "at", "#{year}-12-01T09:00:00.000000Z")
+
+          assert {:ok, %{new: 1, changed: 0, refused: %{"elsewhere" => 1}}} =
+                   Sync.import(shared, "north", rows)
+
+          # Nothing of the other project changed, and nothing of either goes back.
+          assert {Repo.get!(Fact, mine.id), marks(other), all(other)} == before
+          refute Repo.get(Fact, id)
+          refute Map.has_key?(marks(shared), id)
+          assert Sync.export(shared, [id, mine.id]) == %{rows: [], held: %{}}
+        end)
+      end
+    end
+
+    test "comes in once the other one has ended" do
+      {id, rows} = elsewhere(&{say(&1).id, all(&1)})
+      shared = project()
+      mine = say(project("Boat yard"))
+      assert {:ok, %{refused: %{"elsewhere" => 1}}} = Sync.import(shared, "north", rows)
+      {:ok, _} = Ontology.retract(:owner, mine.id)
+      assert %{new: 1} = take!(shared, rows)
+      assert Fact.standing?(Repo.get!(Fact, id))
+    end
+
+    test "keeps a fact that ended here from standing again" do
+      {id, [stands]} = elsewhere(&{say(&1).id, all(&1)})
+
+      ended =
+        update_in(
+          stands["life"],
+          &Map.merge(&1, %{"ended" => true, "end_reason" => "superseded"})
+        )
+
+      stands = put_in(stands["life"]["rev"], 2)
+
+      shared = project()
+      take!(shared, [ended])
+      mine = say(project("Boat yard"))
+      mark = marks(shared)
+      assert {:ok, %{refused: %{"elsewhere" => 1}}} = Sync.import(shared, "north", [stands])
+      refute Fact.standing?(Repo.get!(Fact, id))
+      assert Fact.standing?(Repo.get!(Fact, mine.id))
+      assert marks(shared) == mark
+
+      # North sees its own mark, so neither side sends the fact again.
+      Sync.Digests.changed(shared.id)
+      assert Sync.ids(shared, @all, "north") == %{id => stands["mark"]}
+    end
+  end
+
+  test "a refused fact is not asked for again until it changes or a day has passed" do
+    {rows, marks} = elsewhere(&(stock(&1) && {all(&1), marks(&1)}))
+    project = project()
+    {[odd], rest} = Enum.split_with(rows, &(&1["value"] == "sells boats"))
+    rows = [Map.put(odd, "predicate", "never_heard_of") | rest]
+    marks = Map.take(marks, Enum.map(rows, & &1["id"]))
+    assert {:ok, %{refused: %{"unknown_kind" => 1}}} = Sync.import(project, "north", rows)
+
+    towards = fn machine ->
+      Sync.Digests.changed(project.id)
+      {Sync.digests(project, machine), Sync.ids(project, @all, machine)}
+    end
+
+    # North finds nothing that differs. Another machine sees that the fact is not here.
+    {digests, ids} = towards.("north")
+    assert ids == marks
+    {plain, without} = towards.("south")
+    assert without == Map.delete(marks, odd["id"])
+    assert towards.(nil) == {plain, without}
+    assert digests != plain
+    assert map_size(digests) >= map_size(plain)
+
+    assert %{fact_id: id, reason: "unknown_kind", here: nil} = Repo.one!(Refused)
+    assert id == odd["id"]
+
+    # The kind is known by now, and the fact comes in.
+    take!(project, [odd])
+    assert elem(towards.("north"), 1) == marks
+
+    # It is refused again, and then changes here: what is here counts.
+    assert {:ok, _} = Sync.import(project, "north", [Map.put(odd, "predicate", "nobody_knows")])
+
+    {:ok, _} =
+      Ledger.transact(:owner, "made up", fn _change ->
+        {:ok,
+         Repo.update_all(from(f in Fact, where: f.id == ^odd["id"]), set: [review: :confirmed])}
+      end)
+
+    assert elem(towards.("north"), 1)[odd["id"]] == marks(project)[odd["id"]]
+    refute marks(project)[odd["id"]] == odd["mark"]
+
+    other = %{hd(rows) | "id" => Ecto.UUID.generate(version: 7)}
+    assert {:ok, _} = Sync.import(project, "north", [other])
+    assert elem(towards.("north"), 1)[other["id"]] == other["mark"]
+    Repo.update_all(Refused, set: [at: DateTime.add(DateTime.utc_now(), -25, :hour)])
+    refute Map.has_key?(elem(towards.("north"), 1), other["id"])
+  end
+end

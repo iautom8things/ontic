@@ -106,6 +106,8 @@ defmodule Ontic.Application do
         # Turns committed changes into broadcasts and warms the look,
         # spaces and settings caches as it starts.
         Ontic.Ledger.Listener,
+        # Keeps what linked machines compare until a fact changes.
+        Ontic.Ontology.Sync.Digests,
         {Registry, keys: :duplicate, name: Ontic.Ops.Quiet},
         {Registry, keys: :unique, name: Ontic.Runtime.Registry},
         {Task.Supervisor, name: Ontic.Mcpd.SessionTasks},

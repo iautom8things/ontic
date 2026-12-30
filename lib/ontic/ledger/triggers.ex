@@ -13,6 +13,10 @@ defmodule Ontic.Ledger.Triggers do
       default. A table without that column records none.
     * `:exclude` - columns left out of the old values.
     * `:refuse_updates` - true for a table whose rows never change.
+    * `:unseen` - columns whose change alone leaves no history.
+
+  History leaves out what a fact import adds, whose receipt names it
+  (`Ontic.Ontology.Sync`): `current_change.fact_sync` reads `new` meanwhile.
 
   History reads a column by its declared type, since SQLite keeps a boolean as a
   number and JSON as text. So a migration declares an audited table's column as
@@ -50,7 +54,8 @@ defmodule Ontic.Ledger.Triggers do
     "fact_candidates" => [exclude: ~w(excerpt value equivalents)],
     "fact_derivations" => [],
     "fact_sources" => [],
-    "facts" => [],
+    "fact_sync_receipts" => [refuse_updates: true],
+    "facts" => [unseen: ~w(life_rev review_rev)],
     "holds" => [exclude: ~w(payload answer)],
     "house_model" => [],
     "image_gen" => [],
@@ -145,7 +150,7 @@ defmodule Ontic.Ledger.Triggers do
             operation <- ["UPDATE", "DELETE"],
             do: create!(repo, refuse(table, operation, "ontic_append_only"))
 
-        Enum.each(grants() ++ former_projects(), &create!(repo, &1))
+        Enum.each([fact_counters() | grants() ++ former_projects()], &create!(repo, &1))
         Index.refresh!(repo)
       end)
 
@@ -243,12 +248,24 @@ defmodule Ontic.Ledger.Triggers do
     project_key = Keyword.get(opts, :project_key, "project_id")
     project = if [project_key] in Enum.map(columns, &Enum.take(&1, 1)), do: project_key
 
-    for {operation, old} <- [
-          {"INSERT", "NULL"},
-          {"UPDATE", "json_object(#{Enum.join(old, ", ")})"}
+    seen =
+      if unseen = opts[:unseen],
+        do:
+          " OF " <>
+            Enum.map_join(
+              columns -- Enum.filter(columns, &(hd(&1) in unseen)),
+              ", ",
+              &~s("#{hd(&1)}")
+            ),
+        else: ""
+
+    for {operation, on, old} <- [
+          {"INSERT", "INSERT", "NULL"},
+          {"UPDATE", "UPDATE" <> seen, "json_object(#{Enum.join(old, ", ")})"}
         ] do
       """
-      CREATE TRIGGER #{name("ontic_change_rows", table, operation)} AFTER #{operation} ON "#{table}"
+      CREATE TRIGGER #{name("ontic_change_rows", table, operation)} AFTER #{on} ON "#{table}"
+      WHEN (SELECT fact_sync FROM current_change) IS NOT 'new'
       BEGIN
         INSERT INTO change_rows (change_id, table_name, row_id, op, old, project_id, at)
         SELECT #{@change}, '#{table}', NEW."#{Keyword.get(opts, :key, "id")}", '#{operation}',
@@ -269,6 +286,31 @@ defmodule Ontic.Ledger.Triggers do
   end
 
   defp old_value(name, _type), do: ~s(OLD."#{name}")
+
+  # Raises a fact's counters when what they count changed (ontic.ontology.req.fact_sync), as
+  # ontic_fact_counters() does on Postgres. An import writes them itself.
+  defp fact_counters do
+    differs = fn columns ->
+      Enum.map_join(columns, " OR ", &"NEW.#{&1} IS NOT OLD.#{&1}")
+    end
+
+    life =
+      "(NEW.status = 'replaced') <> (OLD.status = 'replaced') OR " <>
+        differs.(~w(retired_at end_reason valid_from valid_to replaced_by_id qualifiers))
+
+    review = differs.(~w(review agent_changed))
+
+    """
+    CREATE TRIGGER #{name("ontic_fact_counters", "facts", "UPDATE")}
+    AFTER UPDATE OF status, retired_at, end_reason, valid_from, valid_to, replaced_by_id,
+      qualifiers, review, agent_changed ON "facts"
+    WHEN (SELECT fact_sync FROM current_change) IS NULL AND (#{life} OR #{review})
+    BEGIN
+      UPDATE facts SET life_rev = OLD.life_rev + (#{life}), review_rev = OLD.review_rev + (#{review})
+      WHERE id = NEW.id;
+    END
+    """
+  end
 
   # The project a row leaves and the lead a project loses, kept in the statement that changes it.
   defp former_projects do
