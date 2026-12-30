@@ -116,6 +116,25 @@ defmodule OnticWeb.PageSnapTest do
   end
 
   describe "the ways in" do
+    @tag spec: ["ontic.web.shell.req.more_sheet", "ontic.web.shell.req.page_annotator"]
+    test "the phone's More sheet begins with both, over what scrolls", %{conn: conn, s: s} do
+      for path <- [~p"/", ~p"/schedules", ~p"/settings", ~p"/chat/#{s.pm.slug}"] do
+        {:ok, view, _html} = live(conn, path)
+
+        assert has_element?(
+                 view,
+                 "#more-sheet > [data-sheet-grab] + #more-annotate + #more-focus"
+               )
+
+        assert has_element?(view, "#more-annotate > #more-snap + #more-part")
+        refute has_element?(view, "#more-list button", "Annotate page")
+        refute has_element?(view, "#more-list button", "Comment on a part")
+
+        assert {"ontic:snap", %{"part" => false}} in dispatched(view, "#more-snap")
+        assert {"ontic:snap", %{"part" => true}} in dispatched(view, "#more-part")
+      end
+    end
+
     @tag spec: ["ontic.web.shell.req.page_annotator", "ontic.web.shell.req.palette_streaming"]
     test "a right click on the page offers Annotate page and the picker, and a link keeps its own items first",
          %{conn: conn} do
