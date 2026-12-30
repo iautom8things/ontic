@@ -4150,26 +4150,29 @@ defmodule OnticWeb.ThreadLive.Remote do
   def note?(%{thread: thread}),
     do: thread[:domain] == :personal and Ontic.Instances.work_default?()
 
+  # A pending hold wins, as on every page: the thread waits on the owner.
+  defp worked_out(%{remote: remote} = assigns) do
+    holds = holds(assigns.attention, remote)
+
+    %{
+      holds: holds,
+      asked_elsewhere: QuickAct.questions(assigns.attention, nil, Enum.map(holds, & &1.id)),
+      down: for(row <- holds, Attention.down?(assigns.attention, row), do: row.id),
+      voice: voice(remote.thread),
+      # Not `presence`: the page holds that for a thread of this machine, and a value
+      # equal to it would count as unchanged and never draw.
+      linked_presence: if(Enum.any?(holds, &asks?/1), do: :waiting, else: remote.presence),
+      running: remote.status in [:running, :waiting],
+      permission?: remote.thread.permission != nil,
+      files?: "files" in (remote.thread[:takes] || []),
+      artifacts?: "artifacts" in (remote.thread[:takes] || []),
+      diff?: "diff" in (remote.thread[:takes] || [])
+    }
+  end
+
   @doc "The remote thread's page."
   def render(assigns) do
-    remote = assigns.remote
-
-    holds = holds(assigns[:attention], remote)
-
-    # A pending hold wins, as on every page: the thread waits on the owner.
-    assigns =
-      ThreadLive.derive(assigns, [:attention, :remote],
-        holds: holds,
-        voice: voice(remote.thread),
-        # Not `presence`: the page holds that for a thread of this machine, and a value
-        # equal to it would count as unchanged and never draw.
-        linked_presence: if(Enum.any?(holds, &asks?/1), do: :waiting, else: remote.presence),
-        running: remote.status in [:running, :waiting],
-        permission?: remote.thread.permission != nil,
-        files?: "files" in (remote.thread[:takes] || []),
-        artifacts?: "artifacts" in (remote.thread[:takes] || []),
-        diff?: "diff" in (remote.thread[:takes] || [])
-      )
+    assigns = ThreadLive.derive(assigns, [:attention, :remote], &worked_out/1)
 
     ~H"""
     <Layouts.app
@@ -4485,7 +4488,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                       do: :sending,
                       else: @remote.decisions[row.id]
                   }
-                  down={@remote.offline or Attention.down?(@attention, row)}
+                  down={@remote.offline or row.id in @down}
                   now={nil}
                 />
               </div>
@@ -4538,10 +4541,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                 <ThreadLive.return_live running={@running && @remote.status == :running} />
               </:return>
               <:question>
-                <QuickAct.question_line
-                  attention={@attention}
-                  shown={Enum.map(@holds, & &1.id)}
-                />
+                <QuickAct.question_line questions={@asked_elsewhere} />
               </:question>
               <:above_card>
                 <OnticWeb.NewThread.where

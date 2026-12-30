@@ -11822,17 +11822,48 @@ defmodule OnticWeb.ThreadLive do
 
   defp room?(_assigns), do: false
 
-  @doc """
-  Adds values that a render works out from the assigns `from`. They count as changed only
-  when one of those did. assign/2 in a render would mark them on every one, and the page
-  would send what reads them again.
-  """
-  @spec derive(map(), [atom()], Enumerable.t()) :: map()
-  def derive(assigns, from, values) do
-    if Enum.any?(from, &changed?(assigns, &1)),
-      do: assign(assigns, values),
-      else: Enum.into(values, assigns)
+  # A thread draws nothing of Home, so what waits there is no change to it.
+  defp home_attention(%{live_action: :home, attention: attention}), do: attention
+  defp home_attention(_thread), do: nil
+
+  # Home has no message field for them to stand above.
+  defp asked_elsewhere(%{slug: nil}), do: []
+
+  defp asked_elsewhere(assigns) do
+    drawn = ThreadGuard.delegated_holds(assigns.delegated_workers)
+    QuickAct.questions(assigns.attention, "/chat/" <> assigns.slug, Enum.map(drawn, & &1.id))
   end
+
+  @doc """
+  Adds the values that a render works out with `fun` from the assigns `from`. One counts as
+  changed only when it differs from the one before. assign/2 in a render would mark them all
+  every time, and the page would send what reads them again.
+  """
+  @spec derive(map(), [atom()], (map() -> map())) :: map()
+  def derive(assigns, from, fun) do
+    values = fun.(assigns)
+
+    case Enum.filter(from, &changed?(assigns, &1)) do
+      [] -> Map.merge(assigns, values)
+      changed -> mark(assigns, values, before(assigns, changed), fun)
+    end
+  end
+
+  defp mark(assigns, values, nil, _fun), do: assign(assigns, values)
+
+  defp mark(assigns, values, before, fun) do
+    old = fun.(before)
+    {same, new} = Map.split_with(values, fn {key, value} -> old[key] == value end)
+    assigns |> Map.merge(same) |> assign(new)
+  end
+
+  # LiveView keeps the old value of a changed map or list, and `true` for any other.
+  defp before(%{__changed__: %{} = old} = assigns, changed) do
+    old = Map.take(old, changed)
+    if Enum.all?(old, fn {_key, value} -> value != true end), do: Map.merge(assigns, old)
+  end
+
+  defp before(_assigns, _changed), do: nil
 
   @impl Phoenix.LiveView
   # One root for both pages. With a root of its own each way between them, LiveView would
@@ -11872,11 +11903,12 @@ defmodule OnticWeb.ThreadLive do
       |> Map.put_new(:council, nil)
       |> Map.put_new(:decision_receipt, nil)
       |> Map.put_new(:memory_receipt, nil)
-      |> then(
-        &derive(&1, ~w(swarm_board swarms council detail evidence runs progress)a,
-          room?: room?(&1)
-        )
+      |> derive(
+        ~w(swarm_board swarms council detail evidence runs progress)a,
+        &%{room?: room?(&1)}
       )
+      |> derive([:attention, :slug, :delegated_workers], &%{asked_elsewhere: asked_elsewhere(&1)})
+      |> derive([:attention, :live_action], &%{home_attention: home_attention(&1)})
 
     ~H"""
     <Layouts.app
@@ -12239,7 +12271,7 @@ defmodule OnticWeb.ThreadLive do
             >
               <Home.home
                 :if={@live_action == :home}
-                attention={@attention}
+                attention={@home_attention}
                 waiting_stream={@streams.home_waiting}
                 ctx={@home_ctx}
                 lead={@home_lead}
@@ -12520,11 +12552,7 @@ defmodule OnticWeb.ThreadLive do
             >
               <:return><.return_live running={@status == :running} /></:return>
               <:question>
-                <QuickAct.question_line
-                  attention={@attention}
-                  path={"/chat/" <> @slug}
-                  shown={Enum.map(ThreadGuard.delegated_holds(@delegated_workers), & &1.id)}
-                />
+                <QuickAct.question_line questions={@asked_elsewhere} />
               </:question>
               <:above_card>
                 <OnticWeb.NewThread.where

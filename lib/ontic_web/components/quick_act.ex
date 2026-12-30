@@ -124,13 +124,9 @@ defmodule OnticWeb.QuickAct do
   Answer, which opens the dialog on it, and Later, which puts away every
   question that waits now on this device.
   """
-  attr :attention, :map, required: true
-  attr :path, :string, default: nil, doc: "the open thread's path, whose own questions it shows"
-  attr :shown, :list, default: [], doc: "the ids of the items the page already draws"
+  attr :questions, :list, required: true, doc: "questions/3's"
 
   def question_line(assigns) do
-    assigns = assign(assigns, :questions, questions(assigns))
-
     ~H"""
     <div
       :if={@questions != []}
@@ -206,9 +202,15 @@ defmodule OnticWeb.QuickAct do
     """
   end
 
-  # The questions of other threads, newest first, under every domain focus. One on
-  # a machine out of reach cannot be answered, so it stays out.
-  defp questions(%{attention: %{rows: rows}, path: path, shown: shown}) do
+  @doc """
+  What `question_line/1` shows in the thread at `path`: the questions of other threads,
+  newest first, under every domain focus. One on a machine out of reach cannot be answered,
+  so it stays out, and so do those in `shown`, the ids of the items the page already draws.
+  """
+  @spec questions(Attention.t() | nil, String.t() | nil, [String.t()]) :: [map()]
+  def questions(attention, path, shown \\ [])
+
+  def questions(%{rows: rows}, path, shown) do
     asked = Enum.filter(rows, &(&1.kind in [:question, :decision_ask]))
     {peer, local} = Enum.split_with(asked, &(&1.source == :peer))
 
@@ -226,7 +228,7 @@ defmodule OnticWeb.QuickAct do
     |> Enum.sort_by(&(&1.at || ~U[1970-01-01 00:00:00Z]), {:desc, DateTime})
   end
 
-  defp questions(_assigns), do: []
+  def questions(_none, _path, _shown), do: []
 
   defp question(%Row{} = row, id, thread) do
     text =

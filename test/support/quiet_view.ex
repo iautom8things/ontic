@@ -17,6 +17,17 @@ defmodule OnticWeb.QuietView do
     end
   end
 
+  @doc "Hands the page a snapshot of what waits that differs in nothing it draws."
+  @spec new_snapshot(pid()) :: any()
+  def new_snapshot(pid) do
+    :sys.replace_state(pid, fn %{socket: socket} = state ->
+      attention = Map.update!(socket.assigns.attention, :count, &(&1 + 1))
+      %{state | socket: Phoenix.Component.assign(socket, :attention, attention)}
+    end)
+
+    send(pid, :nothing_new)
+  end
+
   defp change_unread(pid) do
     :sys.replace_state(pid, fn state ->
       %{state | socket: Phoenix.Component.assign(state.socket, :read_by_nothing, make_ref())}

@@ -213,6 +213,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     {view, _stream} = open!(conn)
     assert render(view) =~ "It ships tonight on annex."
     assert OnticWeb.QuietView.answers(view) == []
+
+    assert OnticWeb.QuietView.answers(view, &OnticWeb.QuietView.new_snapshot/1) == []
   end
 
   @tag spec: ["ontic.web.threads.req.one_socket", "ontic.web.shell.req.live_rail"]
