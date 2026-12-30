@@ -189,7 +189,7 @@ defmodule OnticWeb.ThreadRailTest do
             ~r/getBoundingClientRect|getComputedStyle|offset(Top|Height)|scroll(Top|Height)|clientHeight/,
           do: name
 
-    assert Enum.sort(readers) == ~w(fill measure showCurrent sync)
+    assert Enum.sort(readers) == ~w(apart fill measure showCurrent sync)
     assert hook =~ ~r/ontic:reveal.*phx:rail:reveal/s
 
     css = File.read!("assets/css/app.css")
@@ -360,6 +360,139 @@ defmodule OnticWeb.ThreadRailTest do
     # That session stored nothing, so there the thread starts.
     {page, _state, _id} = Remote.page(thread, limit: 9, before: page["cursor"])
     assert {page["entries"], page["cursor"], page["earlier_turns"]} == {[], nil, 0}
+  end
+
+  @tag spec: ["ontic.web.threads.req.turn_provenance", "ontic.web.threads.req.switch_dividers"]
+  test "a page says which model answered before, here and on a linked machine", %{conn: conn} do
+    FakeHarness.put_env(Ontic.Harness, modules: %{})
+    %{agent: agent} = env_pm!()
+
+    records =
+      for n <- 1..3,
+          record <- [
+            prompt("Question #{n}", "2026-12-09T17:0#{n}:00Z"),
+            said("msg_#{n}", "Answer #{n}.", "2026-12-09T17:0#{n}:10Z")
+          ],
+          do: record
+
+    {hsid, pointer} = jsonl!(records)
+
+    row =
+      row!(agent, %{
+        harness_session_id: hsid,
+        pointer: pointer,
+        started_at: ~U[2026-12-09 17:00:00.000000Z]
+      })
+
+    # The program moved to another version before the third turn.
+    for {model, n} <- Enum.with_index(~w(claude-opus-5-5 claude-opus-5-5 claude-opus-5-6), 1) do
+      Repo.insert!(%Ontic.Sessions.Turn{
+        session_id: row.id,
+        seq: n,
+        by: :owner,
+        # A moment after the message that began it.
+        started_at: DateTime.new!(~D[2026-12-09], Time.new!(17, n, 0, {400_000, 6})),
+        usage: %{"model" => model, "model_confirmed" => true}
+      })
+    end
+
+    thread = Thread.load(env_slug())
+    now = %{harness: :claude, model: "claude-opus-5-6"}
+    thread = %{thread | runs: Map.merge(thread.runs, now)}
+    {page, _state, _id} = Remote.page(thread, limit: 20)
+
+    divider = "switch-turn-#{row.id}-3"
+
+    assert ["Question 1", "Answer 1.", "Question 2", "Answer 2.", ^divider, "Question 3" | _] =
+             for(
+               %{"type" => type} = entry <- page["entries"],
+               type != "run",
+               do: entry["text"] || entry["id"]
+             )
+
+    assert %{"reroute" => true, "harness" => :claude} =
+             Enum.find(page["entries"], &(&1["id"] == divider))
+
+    {:ok, view, _html} = live(conn, ~p"/chat/#{env_slug()}")
+    assert eventually(fn -> has_element?(view, "#entries [data-entry=you]") end, 5_000)
+    assert has_element?(view, "#entries [data-entry=switch-divider][data-label$='(rerouted)']")
+
+    order =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#entries [data-entry=you], #entries [data-entry=switch-divider]")
+      |> LazyHTML.attribute("data-entry")
+
+    assert order == ~w(you you switch-divider you)
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "each switch stands where it happened, also over several conversations", %{conn: conn} do
+    FakeHarness.put_env(Ontic.Harness, modules: %{})
+    %{agent: agent} = env_pm!()
+
+    Enum.reduce(~w(claude-opus-5-5 claude-sonnet-5-6 opus), {15, nil}, fn
+      model, {hour, from} ->
+        at = "2026-12-09T#{hour}:01:00Z"
+        {hsid, pointer} = jsonl!([prompt("Ask #{hour}", at), said("m#{hour}", "Yes.", at)])
+
+        attrs = %{
+          harness_session_id: hsid,
+          pointer: pointer,
+          model: model,
+          handoff_from_id: from,
+          started_at: DateTime.new!(~D[2026-12-09], Time.new!(hour, 0, 0, {0, 6}))
+        }
+
+        session = row!(agent, attrs)
+        turn = %Ontic.Sessions.Turn{session_id: session.id, seq: 1, by: :owner}
+        Repo.insert!(%{turn | started_at: DateTime.add(session.started_at, 60)})
+        {hour + 1, session.id}
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/chat/#{env_slug()}")
+    assert eventually(fn -> has_element?(view, "#entries [data-entry=you]", "Ask 17") end, 5_000)
+    assert landmarks(view) == ["Claude Opus", "you"]
+
+    for _ <- 1..2 do
+      render_hook(view, "show_earlier", %{})
+      render_async(view, 5_000)
+    end
+
+    assert landmarks(view) == ["you", "Claude Sonnet 5.6", "you", "Claude Opus", "you"]
+  end
+
+  defp landmarks(view) do
+    view
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#entries [data-entry=you], #entries [data-entry=switch-divider]")
+    |> Enum.map(&(List.first(LazyHTML.attribute(&1, "data-label")) || "you"))
+  end
+
+  @tag spec: "ontic.web.threads.req.turn_provenance"
+  test "an agent's head line wears the harness of its own turn" do
+    thread = %{mark: :harness, name: "Claude", runs: %{harness: :claude}}
+
+    head = fn answer ->
+      (&OnticWeb.ThreadComponents.agent_head/1)
+      |> render_component(thread: thread, at: ~U[2026-12-09 17:01:00Z], answer: answer)
+      |> LazyHTML.from_fragment()
+    end
+
+    before = head.(%{harness: :codex, note: "Codex GPT-6.3 Astra"})
+    marks = before |> LazyHTML.query("svg[data-harness]") |> LazyHTML.attribute("data-harness")
+    assert Enum.uniq(marks) == ["codex"]
+
+    assert before |> LazyHTML.query("[data-slot=model]") |> LazyHTML.text() =~
+             "Codex GPT-6.3 Astra"
+
+    # What runs now needs no word.
+    now = head.(%{harness: :claude, note: nil})
+    marks = now |> LazyHTML.query("svg[data-harness]") |> LazyHTML.attribute("data-harness")
+    assert Enum.uniq(marks) == ["claude"]
+    assert now |> LazyHTML.query("[data-slot=model]") |> Enum.empty?()
   end
 
   # Each method of the hook object, by name, with its body.

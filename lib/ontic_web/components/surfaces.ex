@@ -3452,7 +3452,8 @@ defmodule OnticWeb.Components.Surfaces do
   The one Reveal hook. It brings an element into the band between the
   sticky top (every visible `[data-band=top]`: the shell's top stack, a
   page's bar, a thread's header) and the dock (every visible `[data-band=bottom]`: the
-  composer's dock, the tab bar), top first when it is taller than the band
+  composer's dock, the tab bar), clear of what hangs under the top (`[data-reveal-clear]`),
+  top first when it is taller than the band
   and not at all when it already sits inside, honoring the element's
   scroll-margin-top. A thread's turn always goes to the top, so its answer shows.
   What is farther than two screens away stands there at once, with no glide through all that
@@ -3521,7 +3522,7 @@ defmodule OnticWeb.Components.Surfaces do
           return document.getElementById("main") || document.scrollingElement
         },
         band(target, scroller) {
-          const tops = [...document.querySelectorAll("[data-band=top]")].filter(shown).map(e => e.getBoundingClientRect().bottom)
+          const tops = [...document.querySelectorAll("[data-band=top], [data-reveal-clear]")].filter(shown).map(e => e.getBoundingClientRect().bottom)
           const bottoms = [...document.querySelectorAll("[data-band=bottom]")].filter(shown).map(e => e.getBoundingClientRect().top)
           const margin = parseFloat(getComputedStyle(target).scrollMarginTop) || 0
           const base = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top

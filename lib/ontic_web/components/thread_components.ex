@@ -1446,6 +1446,9 @@ defmodule OnticWeb.ThreadComponents do
   defp mark_harness(%Thread{mark: :harness, runs: %{harness: harness}}), do: harness
   defp mark_harness(_thread), do: nil
 
+  defp head_harness(%{mark: :harness}, %{harness: harness}), do: harness
+  defp head_harness(thread, _answer), do: mark_harness(thread)
+
   # Edit agent beside the name it edits (ontic.web.threads.req.edit_agent_inline):
   # a pencil on an agent's own chat, where nothing else edits, and the
   # adjustments icon beside a project or standalone thread's Rename pencil.
@@ -2594,15 +2597,30 @@ defmodule OnticWeb.ThreadComponents do
       else: model
   end
 
+  @doc ~s(A model beside its harness's name or mark: "Opus 5.6", "GPT-6.3 Astra", "4.7" for Grok 4.7.)
+  @spec model_alone(map()) :: String.t()
+  def model_alone(run),
+    do: String.replace_prefix(model_words(run), harness_text(run.harness) <> " ", "")
+
+  @doc ~s(What answered a turn, in one name: "Claude Opus 5.6", "Codex GPT-6.3 Astra".)
+  @spec answer_words(map()) :: String.t()
+  def answer_words(%{model: nil} = run), do: harness_text(run.harness)
+  def answer_words(run), do: harness_text(run.harness) <> " " <> model_alone(run)
+
   @doc """
   How a switch divider names where the thread moved: the model and, when
   it names them, the effort level and the service tier ("Opus 5.5 · High",
-  "GPT-6.2 Sol · Medium · Fast").
+  "GPT-6.2 Sol · Medium · Fast"). One inside a session, which the program made, ends in
+  "(rerouted)".
   """
   @spec switch_label(map()) :: String.t()
   def switch_label(run) do
     effort = run[:effort] && Models.effort_label(run.effort)
-    Enum.join([model_words(run)] ++ Enum.reject([effort, tier_label(run)], &is_nil/1), " · ")
+
+    words =
+      Enum.join([model_words(run)] ++ Enum.reject([effort, tier_label(run)], &is_nil/1), " · ")
+
+    if run[:reroute?], do: words <> " (rerouted)", else: words
   end
 
   defp tier_label(%{service_tier: tier} = run) when is_binary(tier) do
@@ -3876,6 +3894,7 @@ defmodule OnticWeb.ThreadComponents do
         id={@entry.id <> "-head"}
         thread={@thread}
         at={@entry.at}
+        answer={@entry[:answer]}
         reply={@entry.id}
         run={@entry[:reply_run]}
       />
@@ -3927,7 +3946,7 @@ defmodule OnticWeb.ThreadComponents do
       data-fresh={@entry[:fresh] && "true"}
       class="grid min-w-0 grid-cols-1"
     >
-      <.agent_head :if={@entry.head?} thread={@thread} at={@entry.at} />
+      <.agent_head :if={@entry.head?} thread={@thread} at={@entry.at} answer={@entry[:answer]} />
       <.call_line :for={call <- @sent} call={call} />
       <.call_line :if={@pinned} call={@pinned} href={@href} selected={@selected} pinned />
       <div
@@ -4003,7 +4022,13 @@ defmodule OnticWeb.ThreadComponents do
   def entry(%{entry: %{type: :part}} = assigns) do
     ~H"""
     <div data-entry="part" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
-      <.agent_head :if={@entry.head?} id={@entry.id <> "-head"} thread={@thread} at={@entry.at} />
+      <.agent_head
+        :if={@entry.head?}
+        id={@entry.id <> "-head"}
+        thread={@thread}
+        at={@entry.at}
+        answer={@entry[:answer]}
+      />
       <OnticWeb.PartComponents.part entry={@entry} />
     </div>
     """
@@ -4014,7 +4039,13 @@ defmodule OnticWeb.ThreadComponents do
   def entry(%{entry: %{type: :images}} = assigns) do
     ~H"""
     <div data-entry="images" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
-      <.agent_head :if={@entry.head?} id={@entry.id <> "-head"} thread={@thread} at={@entry.at} />
+      <.agent_head
+        :if={@entry.head?}
+        id={@entry.id <> "-head"}
+        thread={@thread}
+        at={@entry.at}
+        answer={@entry[:answer]}
+      />
       <.shown_images entry={@entry} />
     </div>
     """
@@ -4023,7 +4054,13 @@ defmodule OnticWeb.ThreadComponents do
   def entry(%{entry: %{type: :files}} = assigns) do
     ~H"""
     <div data-entry="files" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
-      <.agent_head :if={@entry.head?} id={@entry.id <> "-head"} thread={@thread} at={@entry.at} />
+      <.agent_head
+        :if={@entry.head?}
+        id={@entry.id <> "-head"}
+        thread={@thread}
+        at={@entry.at}
+        answer={@entry[:answer]}
+      />
       <.shown_files entry={@entry} panel />
     </div>
     """
@@ -4654,33 +4691,48 @@ defmodule OnticWeb.ThreadComponents do
   attr :thread, :map, default: nil
   attr :at, :any, default: nil
 
+  attr :answer, :map,
+    default: nil,
+    doc: "what answered the turn (`Entries.answered/3`), nil for what runs now"
+
   attr :reply, :string, default: nil
   attr :run, :string, default: nil
 
   # The agent's head line, on the thread's one text edge: its
-  # name and time, gap-head-after above the first line. From the hang
+  # name and time, gap-head-after above the first line. A mark that is a harness's is the one
+  # that answered this turn, and its model follows the time when the thread runs on another
+  # one now (ontic.web.threads.req.turn_provenance). From the hang
   # breakpoint the 24 px mark hangs in the margin, 12 px left of the text;
   # narrower, where the lane leaves no room for it, and on the phone, a
   # 20 px mark sits in the line. Its time names the day unless that
   # is today: a search or a link lands far below the day's own line.
   @doc false
   def agent_head(assigns) do
+    assigns = assign(assigns, :harness, head_harness(assigns.thread, assigns.answer))
+
     ~H"""
     <div
       id={@id}
       class="relative mb-(--o-gap-head-after) flex min-w-0 max-w-(--o-measure) items-center gap-2 text-prose"
     >
       <span class="absolute top-1/2 right-full mr-3 hidden -translate-y-1/2 hang:block">
-        <.agent_mark :if={@thread} mark={@thread.mark} size={24} harness={mark_harness(@thread)} />
+        <.agent_mark :if={@thread} mark={@thread.mark} size={24} harness={@harness} />
       </span>
       <%!-- No taller than the name, so nothing moves as a panel beside the thread takes the lane. --%>
       <span class="h-5 shrink-0 leading-none hang:hidden">
-        <.agent_mark :if={@thread} mark={@thread.mark} size={20} harness={mark_harness(@thread)} />
+        <.agent_mark :if={@thread} mark={@thread.mark} size={20} harness={@harness} />
       </span>
       <b class="min-w-0 truncate text-body-sm font-semibold">{@thread && @thread.name}</b>
       <time :if={@at} class="shrink-0 text-caption text-graphite tabular-nums">
         {Stamp.stamp(@at)}
       </time>
+      <span
+        :if={@answer[:note]}
+        data-slot="model"
+        class="-ml-1 min-w-0 truncate text-caption text-graphite"
+      >
+        · {@answer.note}
+      </span>
       <.reply_actions :if={@run} id={@reply} run={@run} />
     </div>
     """
@@ -4829,6 +4881,7 @@ defmodule OnticWeb.ThreadComponents do
       |> Map.merge(Map.take(message, [:at, :head?, :streaming, :drawn]))
       |> Map.put(:links, found(assigns[:links]))
       |> Map.put(:reply_run, message[:reply_run])
+      |> Map.put(:answer, message[:answer])
 
     {:ok, assign(socket, shown)}
   end
@@ -4847,6 +4900,7 @@ defmodule OnticWeb.ThreadComponents do
         id={@id <> "-head"}
         thread={@thread}
         at={@at}
+        answer={@answer}
         reply={@id}
         run={@reply_run}
       />
@@ -11521,6 +11575,22 @@ defmodule OnticWeb.ThreadComponents do
       >
         Jump to a turn
       </p>
+      <%!-- The hook shows it once the thread has a switch, and counts them. --%>
+      <div
+        id="turn-index-filter"
+        phx-update="ignore"
+        hidden
+        class="shrink-0 border-b border-line bg-raised px-4 py-2 desk:px-3.5"
+      >
+        <.segmented
+          id="turn-index-only"
+          label="Turns shown"
+          size="sm"
+          lit_by={:aria}
+          value="all"
+          options={[%{value: "all", label: "All turns"}, %{value: "switches", label: "Switches"}]}
+        />
+      </div>
       <ol
         id="turn-index-rows"
         phx-update="ignore"
@@ -11540,6 +11610,22 @@ defmodule OnticWeb.ThreadComponents do
           >
             <span data-slot="mark" class="flex w-4 shrink-0 items-center justify-center"></span>
             <span data-slot="text" class="min-w-0 flex-1 truncate font-regular text-ink"></span>
+            <span data-slot="at" class="shrink-0 text-caption text-graphite tabular-nums"></span>
+          </.button>
+        </li>
+        <%!-- A model the program did not name itself says so on a line of its own. --%>
+        <li data-proto="asked-row" class="min-w-0">
+          <.button
+            type="button"
+            intent={:tertiary}
+            size="sm"
+            class={["w-full justify-start py-1 text-left", current_bar(:row)]}
+          >
+            <span data-slot="mark" class="flex w-4 shrink-0 items-center justify-center"></span>
+            <span class="grid min-w-0 flex-1">
+              <span data-slot="text" class="truncate font-regular text-ink"></span>
+              <span data-slot="asked" class="truncate text-caption font-regular text-graphite"></span>
+            </span>
             <span data-slot="at" class="shrink-0 text-caption text-graphite tabular-nums"></span>
           </.button>
         </li>
@@ -11577,6 +11663,7 @@ defmodule OnticWeb.ThreadComponents do
           </ShellComponents.lamp>
         </span>
         <span data-proto="earlier"><.icon name="hero-arrow-up-mini" class="size-4 text-icon" /></span>
+        <.harness_mark :for={harness <- harness_keys()} harness={harness} data-proto={harness} />
       </template>
     </.sheet>
     """
@@ -11662,6 +11749,22 @@ defmodule OnticWeb.ThreadComponents do
           </div>
         </div>
       </div>
+      <%!-- Which model answered the turn in view, while they read back. --%>
+      <.button
+        id="scrollback-provenance"
+        data-reveal-clear
+        type="button"
+        size="xs"
+        floating
+        hidden
+        class="pointer-events-auto absolute top-2 left-1/2 w-max max-w-11/12 -translate-x-1/2 gap-1.5 rounded-full! px-3 text-caption shadow-xs hidden:hidden data-under:invisible desk:h-7"
+      >
+        <span data-slot="mark" class="flex shrink-0 items-center"></span>
+        <b data-slot="harness" class="shrink-0 font-semibold text-ink empty:hidden max-desk:hidden">
+        </b>
+        <b data-slot="model" class="min-w-0 truncate font-semibold text-ink"></b>
+        <span data-slot="turn" class="shrink-0 font-regular text-graphite tabular-nums"></span>
+      </.button>
     </div>
     <.reveal id="rail-reveal" on="rail:reveal" />
     <script :type={Phoenix.LiveView.ColocatedHook} name=".ThreadRail">
@@ -11705,6 +11808,8 @@ defmodule OnticWeb.ThreadComponents do
           this.count = this.el.querySelector("[data-earlier-turns]")
           this.roll = this.el.querySelector("[data-roll]")
           this.waiting = this.el.querySelector("[data-rail-wait]")
+          this.pill = this.el.querySelector("#scrollback-provenance")
+          this.filter = document.getElementById("turn-index-filter")
           if (!this.main || !this.body || !this.entries || !this.protos) return
           this.marks = []
           this.ticks = new Map()
@@ -11736,7 +11841,7 @@ defmodule OnticWeb.ThreadComponents do
             if (!row) return
             const i = row.dataset.i
             if (i !== "earlier") {
-              this.picked = this.marks[+i]?.el.id
+              this.picked = this.marks[+i]?.el?.id
               this.queue()
             }
             i === "earlier" ? this.earlier() : "last" in row.dataset ? this.lastSent() : this.jump(+i)
@@ -11758,6 +11863,8 @@ defmodule OnticWeb.ThreadComponents do
             [this.roll, "click", e => { const row = e.target.closest("[data-row]"); if (row) this.jump(+row.dataset.i) }],
             [this.count, "click", () => this.first()],
             [this.rows, "click", choose],
+            [this.pill, "click", () => this.epoch()],
+            [this.filter, "click", e => { const b = e.target.closest("[data-value]"); if (b) this.only(b.dataset.value) }],
             [window, "phx:page-loading-start", e => { if (["patch", "redirect"].includes(e.detail?.kind)) this.close() }],
           ]
           for (const [target, type, fun] of this.listeners) target?.addEventListener(type, fun, {passive: true})
@@ -11816,6 +11923,9 @@ defmodule OnticWeb.ThreadComponents do
           this.track.style.left = x - 4 + "px"
           this.layer.style.left = x + "px"
           this.waiting.style.left = x + "px"
+          // It hangs under the header, which can be taller than the strip's own place under it.
+          const over = this.top ? this.top.offsetHeight - parseFloat(getComputedStyle(this.el).top) : 0
+          this.pill.style.top = Math.max(0, Math.round(over)) + 8 + "px"
           this.count.style.left = x - 4 + "px"
           this.roll.style.left = x + 44 + "px"
           this.room = edge - m.left - 36 >= 32
@@ -11862,8 +11972,17 @@ defmodule OnticWeb.ThreadComponents do
           this.unloaded = Math.max(0, kept < 0 ? +told || 0 : this.places.get(yours[kept].el.id) - kept)
           this.told = told
           this.unsure = told === undefined && !!document.getElementById("show-earlier")
-          let turns = this.unloaded
-          for (const m of marks) { m.before = turns; if (m.kind === "you") turns++ }
+          let turns = this.unloaded, led = false
+          for (const m of marks) {
+            m.before = turns
+            if (m.kind === "switch") led = true
+            // Whether the page draws the switch before this turn itself.
+            if (m.kind === "you") { m.led = led; led = false; turns++ }
+          }
+          // After a switch each answer can be one of an earlier model.
+          const switched = marks.filter(m => m.kind === "switch").length
+          if (switched !== this.switched) this.asked.clear()
+          this.switched = switched
           this.places = new Map(yours.map(m => [m.el.id, m.before]))
           // A turn the page does not hold has its mark too, in its place, so the spine shows the
           // whole thread at once and none of it moves when that turn comes.
@@ -11888,6 +12007,8 @@ defmodule OnticWeb.ThreadComponents do
           this.said = new Map()
           this.asked = new Set()
           this.total = null
+          this.turnedTo = new Map()
+          this.only("all")
         },
         page(n) { return Math.max(0, n - n % PAGE) },
         // Asks for the turns around landmark i once.
@@ -11899,13 +12020,16 @@ defmodule OnticWeb.ThreadComponents do
             this.pushEvent("turn_marks", {from: this.page(n), path: this.path})
           }
         },
-        learn({path, total, marks}) {
+        learn({path, total, marks, switches}) {
           if (path !== this.path) return
           const known = this.total
           this.total = total
           for (const m of marks) this.said.set(m.n, m)
+          this.turnedTo = new Map((switches || []).map(s => [s.n, s]))
           if (known !== total && this.body.dataset.hasNewer === "true") this.rebuild()
           if (this.shown) this.draw()
+          if (this.open()) this.fill()
+          this.tell()
         },
         middle() { return Math.max(0, Math.min(this.marks.length - 1, Math.round(this.pos))) },
         // Draws the marks and the roll. It writes transforms and opacity and reads no layout. It runs
@@ -11918,7 +12042,7 @@ defmodule OnticWeb.ThreadComponents do
             const said = m.kind === "you" ? this.said.get(m.before) : null
             // A question goes before an artifact. A switch on the page has a mark of its own.
             const asked = !!said?.asked, made = !asked && !!said?.artifacts.length
-            const harness = m.harness || (!m.el && said?.switch?.harness), diamond = asked || m.kind === "hold"
+            const harness = m.harness || (!m.led && said?.switch?.harness), diamond = asked || m.kind === "hold"
             let tick = this.ticks.get(key)
             if (!tick) {
               tick = this.spare.pop() || this.layer.appendChild(document.createElement("i"))
@@ -11987,7 +12111,7 @@ defmodule OnticWeb.ThreadComponents do
           if (m.kind === "hold") return {title: words(this.proto("hold")), at: m.text}
           if (m.kind === "switch") return {title: "Switched to " + m.text, at: m.at}
           const said = this.said.get(m.before)
-          const when = said ? [said.ago, said.stamp, !m.el && said.switch && "Switched to " + said.switch.label, said.asked && "Asked you", ...said.artifacts].filter(Boolean).join(" · ") : m.at
+          const when = said ? [said.ago, said.stamp, said.answer?.words, !m.led && said.switch && "Switched to " + said.switch.label, said.asked && "Asked you", ...said.artifacts].filter(Boolean).join(" · ") : m.at
           return {
             title: m.text || said?.words || (m.el ? "You" : "Turn " + (m.before + 1)),
             at: this.short === m.before && !m.el ? "Read back to turn " + (this.unloaded + 1) + " so far. Click again to go on." : when,
@@ -12035,7 +12159,14 @@ defmodule OnticWeb.ThreadComponents do
           this.turning = true
           this.rail.setAttribute("data-open", "")
           this.rollTo(i, atOnce)
+          this.apart()
           this.ask(this.aim)
+        },
+        // On a low window the open roll reaches the pill, which then steps aside.
+        apart() {
+          if (this.pill.hidden || this.pill.hasAttribute("data-under")) return
+          const a = this.roll.getBoundingClientRect(), b = this.pill.getBoundingClientRect()
+          this.pill.toggleAttribute("data-under", a.top < b.bottom + 4 && a.left < b.right && a.right > b.left)
         },
         // The roll closes, and the drum turns back to the turn in view.
         rest() {
@@ -12044,6 +12175,7 @@ defmodule OnticWeb.ThreadComponents do
           this.turned = 0
           this.rail.removeAttribute("data-open")
           this.roll.hidden = true
+          this.pill.removeAttribute("data-under")
           if (this.current >= 0) this.rollTo(this.current)
         },
         rollTo(i, atOnce = false) {
@@ -12067,7 +12199,9 @@ defmodule OnticWeb.ThreadComponents do
           const waits = this.room && this.body.dataset.loading === "true" && !this.marks.length
           if (this.waiting.hidden === waits) this.waiting.hidden = !waits
           this.show(this.room && scrollable && this.marks.length + (this.unsure ? 1 : 0) >= 2)
-          if ((!this.shown && !this.open()) || !this.marks.length) return
+          // The last 120 px are the thread's end, unless later turns are still to load.
+          this.back = this.body.dataset.hasNewer === "true" || s.scrollHeight - s.clientHeight - s.scrollTop > 120
+          if ((!this.shown && !this.open() && !this.back) || !this.marks.length) return this.tell()
           const marks = this.marks, first = this.unloaded, n = first + this.loaded
           if (first === n) return this.light(n - 1)
           if (!marks[first].el.isConnected) return this.rebuild()
@@ -12095,7 +12229,54 @@ defmodule OnticWeb.ThreadComponents do
           this.light(i)
         },
         light(i) {
-          if (i === this.current) return
+          if (i !== this.current) this.move(i)
+          this.tell()
+        },
+        // The owner's turn that landmark m stands in, from 0. A hold stands in the turn above it.
+        turnOf(m) { return Math.max(0, m.before - (m.kind === "hold" ? 1 : 0)) },
+        // The pill says which model answered the turn in view, only while they read back.
+        tell() {
+          const m = this.back ? this.marks[this.current] : null, n = m ? this.turnOf(m) : 0
+          const answer = m && this.said.get(n)?.answer
+          if (m && !this.said.has(n)) this.ask(this.current)
+          if (this.pill.hidden === !!answer) this.pill.hidden = !answer
+          const key = answer ? [answer.words, n, answer.earlier].join() : null
+          if (!answer || this.pill.dataset.said === key) return
+          this.pill.dataset.said = key
+          const slot = name => this.pill.querySelector(`[data-slot=${name}]`)
+          slot("mark").replaceChildren(...[this.proto(answer.harness)].filter(Boolean))
+          const name = answer.words.slice(0, answer.words.length - (answer.model || "").length).trim()
+          // The phone has no room for both, and the mark says the harness.
+          slot("harness").textContent = answer.model ? name + " ·" : ""
+          slot("model").textContent = answer.model || name
+          slot("turn").textContent = "· Turn " + (n + 1) + (answer.earlier ? " · earlier model" : "")
+          this.pill.title = "Go to where " + answer.words + " took over"
+        },
+        // Goes to the switch that brought the model in view, or to the first turn. The phone has
+        // no strip, so there it opens the list.
+        epoch() {
+          if (matchMedia("(width < 47.5625rem)").matches) return document.getElementById("turn-index-toggle")?.click()
+          const at = this.switches().filter(([i]) => i <= this.current).pop()
+          this.jump(at ? at[0] : 0)
+        },
+        // Every switch with its place in the marks. One the page does not draw stands at the turn after it.
+        switches() {
+          return this.marks.flatMap((m, i) => {
+            if (m.kind === "switch") return [[i, m]]
+            if (m.kind !== "you" || m.led) return []
+            // An older Ontic on a linked machine names only those of the turns it was asked for.
+            const said = this.said.get(m.before), s = this.turnedTo.get(m.before) || (said?.switch && {...said.switch, stamp: said.stamp})
+            return s ? [[i, {kind: "switch", el: m.el, mark: this.proto(s.harness), text: s.label, at: s.stamp}]] : []
+          })
+        },
+        only(value) {
+          this.shows = value
+          for (const b of this.filter?.querySelectorAll("[data-value]") || []) b.setAttribute("aria-checked", String(b.dataset.value === value))
+          if (!this.open()) return
+          this.fill()
+          this.showCurrent()
+        },
+        move(i) {
           this.current = i
           // Far away it stands there at once.
           if (this.turning) this.draw()
@@ -12132,6 +12313,7 @@ defmodule OnticWeb.ThreadComponents do
           }
           document.documentElement.dataset.turnIndex = ""
           this.sync()
+          for (let i = this.unloaded; i < this.unloaded + this.loaded; i += PAGE) this.ask(i)
           this.fill()
           this.showCurrent()
         },
@@ -12146,12 +12328,15 @@ defmodule OnticWeb.ThreadComponents do
         // on the rows they were on, whatever comes or goes around them.
         fill() {
           if (!this.rows) return
-          const list = this.rows, rows = []
+          const list = this.rows, rows = [], switches = this.switches()
+          this.filter.hidden = !switches.length
+          this.filter.querySelector("[data-value=switches] span").textContent = `Switches (${switches.length})`
+          const all = this.shows === "all" || !switches.length
           const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null
           const seen = [...list.querySelectorAll("li:not(.sticky) > [data-key]:not([data-i=earlier])")]
             .find(b => b.getBoundingClientRect().bottom > list.getBoundingClientRect().top)
           const top = seen?.getBoundingClientRect().top
-          const last = this.body.dataset.hasNewer === "true" ? -1 : this.marks.findLastIndex(m => m.kind === "you" && m.el)
+          const last = !all || this.body.dataset.hasNewer === "true" ? -1 : this.marks.findLastIndex(m => m.kind === "you" && m.el)
           if (last >= 0) {
             // It stays in view while the list scrolls.
             const li = this.row(this.marks[last], last, this.marks[last].text)
@@ -12165,8 +12350,9 @@ defmodule OnticWeb.ThreadComponents do
             li.classList.add("sticky", "top-0", "layer-sticky", "bg-raised", "pt-1")
             rows.push(li)
           }
-          if (document.getElementById("show-earlier")) rows.push(this.row({kind: "earlier", at: ""}, "earlier", "Earlier messages"))
-          this.marks.forEach((m, i) => {
+          if (all && document.getElementById("show-earlier")) rows.push(this.row({kind: "earlier", at: ""}, "earlier", "Earlier messages"))
+          if (!all) for (const [i, m] of switches) rows.push(this.row(m, i, "Switched to " + m.text))
+          else this.marks.forEach((m, i) => {
             if (m.el && i !== last) rows.push(this.row(m, i, m.kind === "switch" ? "Switched to " + m.text : m.text || "You"))
           })
           if (!this.marks.length) rows.push(this.proto("empty"))
@@ -12179,7 +12365,10 @@ defmodule OnticWeb.ThreadComponents do
         },
         row(m, i, text) {
           // A pending object's row wraps its action and puts its lamp under it.
-          const li = this.proto(m.kind === "hold" ? "hold-row" : "row")
+          const answer = this.switched && m.kind === "you" ? this.said.get(m.before)?.answer : null
+          const asked = answer && !answer.confirmed ? "Requested: " + answer.words : ""
+          const li = this.proto(m.kind === "hold" ? "hold-row" : asked ? "asked-row" : "row")
+          if (asked) li.querySelector("[data-slot=asked]").textContent = asked
           const button = li.querySelector("button")
           button.dataset.i = i
           button.dataset.key = m.el?.id || i
@@ -12190,7 +12379,9 @@ defmodule OnticWeb.ThreadComponents do
         // The row of the turn in view carries aria-current and its ink bar.
         mark() {
           for (const b of this.rows.querySelectorAll("[aria-current]")) b.removeAttribute("aria-current")
-          this.rows.querySelector(`[data-i="${this.current}"]`)?.setAttribute("aria-current", "true")
+          // Among the switches alone it is the one that brought the model in view.
+          const i = this.shows === "all" ? this.current : this.switches().filter(([i]) => i <= this.current).pop()?.[0]
+          this.rows.querySelector(`[data-i="${i}"]`)?.setAttribute("aria-current", "true")
         },
         // The list opens at the turn in view. The last one leads the list, and what they
         // sent right before it stands at the end.

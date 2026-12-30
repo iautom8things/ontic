@@ -95,9 +95,10 @@ defmodule OnticWeb.ThreadLive.Entries do
   alias Ontic.Agents.Presence
   alias Ontic.Harness.{Subagent, Workflow}
   alias Ontic.Runtime.{Inbox, Notices}
-  alias Ontic.Threads.Said
+  alias Ontic.Threads.{Provenance, Said}
   alias OnticWeb.Components.Marks
   alias OnticWeb.Markdown
+  alias OnticWeb.ThreadComponents
 
   @marker ~r/\[\[(f-\w+)\]\]/
 
@@ -160,6 +161,8 @@ defmodule OnticWeb.ThreadLive.Entries do
   @spawn_tools ~w(Agent Task invoke_subagent spawn_agent)
   @updates ~w(model effort tokens tool_uses last_action every last_at rounds)a
   @summary_max 240
+  # What an agent's head line can stand over.
+  @answers ~w(agent run part images files)a
   @type entry :: map()
 
   @doc """
@@ -180,6 +183,7 @@ defmodule OnticWeb.ThreadLive.Entries do
       service_tier: Map.get(run, :service_tier),
       at: run.at
     }
+    |> then(&if(run[:reroute?], do: Map.put(&1, :reroute?, true), else: &1))
   end
 
   @doc """
@@ -248,6 +252,57 @@ defmodule OnticWeb.ThreadLive.Entries do
       {before, rest} = Enum.split_while(entries, &(&1[:at] == nil or not after?(&1.at, run.at)))
       before ++ [divider(run) | rest]
     end)
+  end
+
+  @doc """
+  Places a divider where another model answered than before inside one session
+  (`Ontic.Threads.Provenance.reroutes/1`), above the message that began that turn. `answers`
+  are the turns of the conversation, so one that belongs to a later page waits for it.
+  """
+  @spec place_reroutes([map()], [map()], boolean()) :: [map()]
+  def place_reroutes(entries, answers, top?) do
+    first = Enum.find_value(entries, & &1[:at])
+    last = entries |> Enum.reverse() |> Enum.find_value(& &1[:at])
+    next = last && Enum.find_value(answers, &(&1.at && DateTime.after?(&1.at, last) && &1.at))
+
+    answers
+    |> Provenance.reroutes()
+    |> Enum.filter(
+      &(last != nil and (top? or DateTime.after?(&1.at, first)) and
+          (next == nil or not DateTime.after?(&1.at, next)))
+    )
+    |> Enum.reduce(entries, fn run, entries ->
+      {before, rest} = Enum.split_while(entries, &(&1[:at] == nil or not after?(&1.at, run.at)))
+      # A message can be a moment older than the turn it began.
+      {asked, before} = before |> Enum.reverse() |> Enum.split_while(&(&1.type == :you))
+      Enum.reverse(before) ++ [divider(run) | Enum.reverse(asked)] ++ rest
+    end)
+  end
+
+  @doc """
+  Each entry of an agent with what answered its turn: `answer`, the harness of that turn, and
+  as `note` its harness and model where the thread runs on another one `now`
+  (`Ontic.Threads.Provenance.current/2`, ontic.web.threads.req.turn_provenance).
+  """
+  @spec answered([map()], [map()], map()) :: [map()]
+  def answered(entries, answers, now) do
+    newest_first = Enum.reverse(answers)
+
+    Enum.map(entries, fn
+      %{type: type, at: %DateTime{} = at} = entry when type in @answers ->
+        case Enum.find(newest_first, &(&1.at && not DateTime.after?(&1.at, at))) do
+          nil -> entry
+          answer -> Map.put(entry, :answer, told(answer, now))
+        end
+
+      entry ->
+        entry
+    end)
+  end
+
+  defp told(answer, now) do
+    note = if Provenance.earlier?(answer, now), do: ThreadComponents.answer_words(answer)
+    %{harness: answer.harness, note: note}
   end
 
   defp divider(%{came: _} = move), do: move(move)

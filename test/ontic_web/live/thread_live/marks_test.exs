@@ -235,6 +235,64 @@ defmodule OnticWeb.ThreadLive.MarksTest do
     assert Enum.all?(Marks.told(older, "/chat/a").marks, &(&1.switch == nil and not &1.asked))
   end
 
+  @tag spec: "ontic.web.threads.req.turn_provenance"
+  test "a turn names the model that answered it, and a switch inside a session is a switch",
+       ctx do
+    {old, _} = session(ctx, [{:owner, "One"}, {:owner, "Two"}], @start)
+    later = DateTime.add(@start, 1, :hour)
+
+    attrs = %{handoff_from_id: old.id, harness: :codex, model: "gpt-6.3-astra", effort: :high}
+    turns = [{:owner, "Three"}, {:agent, nil}, {:owner, "Four"}, {:owner, "Five"}]
+    {new, _} = session(ctx, turns, later, attrs)
+
+    for {seq, model} <- [{1, "gpt-6.3-astra"}, {2, "gpt-6.2-sol"}, {3, "gpt-6.2-sol"}],
+        do: answered(new, seq, model)
+
+    thread = %{ctx.thread | runs: %{harness: :codex, model: "gpt-6.3-astra"}}
+    assert %{marks: marks, switches: switches} = page = Marks.page(thread, new)
+
+    assert Enum.map(marks, &{&1.answer.harness, &1.answer.confirmed, &1.answer.earlier}) == [
+             {"claude", false, true},
+             {"claude", false, true},
+             {"codex", true, true},
+             {"codex", true, false},
+             {"codex", false, false}
+           ]
+
+    assert %{words: words, model: model} = Enum.at(marks, 3).answer
+    assert words == "Codex " <> model
+    assert model =~ "Sol"
+
+    # The agent's own turn moved, so the owner's next one is the first after it.
+    assert [nil, nil, %{label: first}, %{harness: "codex", label: second}, nil] =
+             Enum.map(marks, & &1.switch)
+
+    refute first =~ "rerouted"
+    assert second =~ ~r/Sol · High \(rerouted\)$/
+
+    # All of them come with each page, however short it is.
+    assert Enum.map(switches, & &1.n) == [2, 3]
+    assert %{switches: ^switches, marks: [%{n: 4}]} = Marks.page(thread, new, 4, 1)
+
+    # A linked machine tells the same, and an older one nothing of it.
+    linked = page |> Jason.encode!() |> Jason.decode!()
+    assert Marks.told(linked, "/chat/a") == Marks.told(page, "/chat/a")
+    assert %{switches: [%{n: 2, stamp: "" <> _}, _]} = Marks.told(page, "/chat/a")
+
+    older =
+      linked
+      |> Map.delete("switches")
+      |> update_in(["marks", Access.all()], &Map.delete(&1, "answer"))
+
+    assert %{switches: [], marks: [%{answer: nil} | _]} = Marks.told(older, "/chat/a")
+  end
+
+  defp answered(session, seq, model) do
+    usage = %{"model" => model, "model_confirmed" => true}
+    turn = from t in Turn, where: t.session_id == ^session.id and t.seq == ^seq
+    {1, _} = Repo.update_all(turn, set: [usage: usage])
+  end
+
   defp ask(session) do
     row = %{agent_id: session.agent_id, session_id: session.id, project_id: session.project_id}
     ask = %{topic: "Berth 4", question: "Close it for the night?", options: ["Yes", "No"]}
