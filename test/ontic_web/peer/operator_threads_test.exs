@@ -1487,6 +1487,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   # A window in the background follows the thread too, and an agent's turn ends there.
   @tag spec: "ontic.web.threads.req.remote_thread_api"
   test "a stream whose page says the visits itself marks nothing read, and gives it the time" do
+    grant!([:personal, :work])
     %{agent: agent} = env_pm!()
     id = start!(agent)
     visit = fn -> Repo.get!(Ontic.Sessions.Session, id).last_visit_at end

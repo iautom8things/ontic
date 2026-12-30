@@ -220,7 +220,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     annex!(Map.put(page(), "at", "2026-12-30T09:00:00Z"))
     {view, stream} = open!(conn)
     read = "/peer/v1/operator/threads/triage-pm/act/read"
-    hidden = &render_hook(view, "visibility", %{"hidden" => &1})
+    seen = element(view, "#thread [id^=thread-seen-][hidden][phx-hook$=InView]")
+    hidden = &render_hook(seen, "visibility", %{"hidden" => &1})
 
     hidden.(false)
     assert_receive {:posted, ^read, %{"at" => "2026-12-30T09:00:00Z"}}, 2_000

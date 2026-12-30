@@ -1252,7 +1252,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     socket =
       socket
-      |> assign(remote: remote, path: Fleet.thread_path(instance, slug))
+      # The page says anew whether its window is in view.
+      |> assign(remote: remote, path: Fleet.thread_path(instance, slug), hidden: nil)
       |> assign(msg_ctx: nil, forward_msg: nil)
       |> put_limits()
       |> refresh_worker()
@@ -3563,10 +3564,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: {:noreply, push_navigate(socket, to: "/sessions?import=1")}
 
   # Whether the window is in sight. The row in the lists reads at once, before the page came.
-  def handle_event("visibility", %{"hidden" => hidden}, socket) when is_boolean(hidden) do
+  def handle_event("visibility", params, socket) do
     %{assigns: %{hidden: was, remote: %{instance: instance, slug: slug}}} = socket
+    hidden = params["hidden"] != false
 
-    if hidden == false and was != false do
+    if not hidden and was != false do
       Fleet.agents()
       |> Enum.find(&(&1.instance == instance and &1.slug == slug))
       |> LinkedRows.opened()
@@ -4480,6 +4482,18 @@ defmodule OnticWeb.ThreadLive.Remote do
         data-diff-beside={@diff? and @diff_beside?}
         class="flex min-h-full flex-col"
       >
+        <span id={"thread-seen-" <> @remote.key} phx-hook=".InView" hidden></span>
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".InView">
+          export default {
+            mounted() {
+              this.report = () => this.pushEvent("visibility", {hidden: document.hidden})
+              this.report()
+              document.addEventListener("visibilitychange", this.report)
+            },
+            reconnected() { this.report() },
+            destroyed() { document.removeEventListener("visibilitychange", this.report) },
+          }
+        </script>
         <div id="thread-top" data-band="top" class="sticky top-0 layer-header">
           <.remote_header
             remote={@remote}
