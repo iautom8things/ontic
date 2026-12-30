@@ -13,7 +13,7 @@ defmodule OnticWeb.WatchesLiveTest do
 
   alias Ontic.{Events, Repo, ToolsHelpers}
   alias Ontic.Events.{Delivery, Subscription}
-  alias OnticWeb.DomainFocus
+  alias OnticWeb.{DomainFocus, SubscribeSheet}
 
   setup :register_and_log_in_owner
 
@@ -125,6 +125,7 @@ defmodule OnticWeb.WatchesLiveTest do
 
     assert has_element?(view, "#subscribe-kind-message-created", "New message")
     assert has_element?(view, "#subscribe-headline", "Everything")
+    assert has_element?(view, "#" <> SubscribeSheet.id(), "With none, every place counts.")
     view |> element("#subscribe-agent-" <> pm.slug) |> render_click()
 
     wish = %{
