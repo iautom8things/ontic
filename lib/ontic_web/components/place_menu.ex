@@ -157,18 +157,23 @@ defmodule OnticWeb.PlaceMenu do
 
   @doc """
   `line/4` for the page of a linked machine, as JSON. That page draws `after_turn` only
-  while a turn runs, and `moved` until the next session starts in the new place.
+  while a turn runs, and `moved` until the next session starts in the new place. A link that serves
+  `only` one domain reads a folder by its name.
   """
-  @spec line_json(map() | nil, map() | nil, map() | nil) :: map() | nil
-  def line_json(nil, _session, _project), do: nil
+  @spec line_json(map() | nil, map() | nil, map() | nil, atom()) :: map() | nil
+  def line_json(record, session, project, only \\ nil)
+  def line_json(nil, _session, _project, _only), do: nil
 
-  def line_json(record, session, project) do
+  def line_json(record, session, project, only) do
     line =
       if match?(%{status: :ended}, session) and Place.moved?(record, session),
         do: {:moved, pending_line(record, project, nil).text},
         else: line(record, session, project && project.name, true)
 
-    with {kind, words} <- line, do: %{"kind" => to_string(kind), "words" => words}
+    with {kind, words} <- line do
+      words = if only, do: Ontic.Paths.names_only(words), else: words
+      %{"kind" => to_string(kind), "words" => words}
+    end
   end
 
   @doc "The line in the thread where its next message goes on after a move."

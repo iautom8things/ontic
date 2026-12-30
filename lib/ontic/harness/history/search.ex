@@ -100,7 +100,8 @@ defmodule Ontic.Harness.History.Search do
   Options: `:session`, `:session_id`, `:max`, `:budget_ms` (`:infinity` reads to
   the end), `:deliveries`, `:words`, to match as search does (`Ontic.Search.Words`)
   and not the text as typed, and `:positions`, false for a caller that needs no
-  `cursor` or `prompt_index`, which spares a second read of the file.
+  `cursor` or `prompt_index`, which spares a second read of the file. `:keep` is a function of a
+  message that says whether it may match, for a caller who may not read them all.
 
   A transcript that cannot be read answers `failed?: true`.
   """
@@ -180,6 +181,7 @@ defmodule Ontic.Harness.History.Search do
         max: max,
         deadline: deadline,
         deliveries: opts[:deliveries],
+        keep: opts[:keep],
         resolve: nil
       },
       0,
@@ -269,6 +271,7 @@ defmodule Ontic.Harness.History.Search do
       max: max,
       deadline: deadline,
       deliveries: opts[:deliveries],
+      keep: opts[:keep],
       resolve: nil
     }
 
@@ -456,7 +459,7 @@ defmodule Ontic.Harness.History.Search do
     else
       {images, ctx} = image_prompts([msg], state.ctx)
 
-      case match(msg, ctx.find, images) do
+      case match(msg, ctx, images) do
         nil ->
           %{state | ctx: ctx}
 
@@ -710,6 +713,7 @@ defmodule Ontic.Harness.History.Search do
       max: max,
       deadline: deadline,
       deliveries: opts[:deliveries],
+      keep: opts[:keep],
       resolve: nil
     }
 
@@ -805,6 +809,7 @@ defmodule Ontic.Harness.History.Search do
       max: max,
       deadline: deadline,
       deliveries: opts[:deliveries],
+      keep: opts[:keep],
       resolve: nil
     }
 
@@ -833,7 +838,7 @@ defmodule Ontic.Harness.History.Search do
                 turn = if msg.role == :user, do: seen, else: seen + 1
                 {images, ctx} = image_prompts([msg], ctx)
 
-                case match(msg, ctx.find, images) do
+                case match(msg, ctx, images) do
                   nil ->
                     {:cont, {acc, false, ctx, seen}}
 
@@ -963,7 +968,7 @@ defmodule Ontic.Harness.History.Search do
       count = if starts?, do: count + 1, else: count
       turn = if starts?, do: count, else: count + 1
 
-      case match(message, ctx.find, images) do
+      case match(message, ctx, images) do
         nil ->
           {found, count}
 
@@ -1011,14 +1016,16 @@ defmodule Ontic.Harness.History.Search do
     {images, ctx}
   end
 
-  defp match(%{role: role, text: text, message_id: id}, find, images)
+  defp match(%{role: role, text: text, message_id: id} = message, ctx, images)
        when role in [:user, :assistant] and is_binary(text) and is_binary(id) do
     with text when is_binary(text) <- prose(role, text, MapSet.member?(images, id)),
-         {at, length} <- find.(text),
-         do: snippet(text, at, length)
+         {at, length} <- ctx.find.(text),
+         true <- ctx.keep == nil or ctx.keep.(message),
+         do: snippet(text, at, length),
+         else: (_no_match -> nil)
   end
 
-  defp match(_message, _find, _images), do: nil
+  defp match(_message, _ctx, _images), do: nil
 
   # What Ontic or the harness wrote as the user is no prompt.
   defp prose(:assistant, text, _image?), do: text

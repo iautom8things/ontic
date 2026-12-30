@@ -230,10 +230,14 @@ defmodule OnticWeb.ThreadLive.Act do
   # The place menu (ontic.web.threads.req.place_button).
   def run(%Thread{record: %Record{} = record} = thread, "place" <> _ = name, params, domains) do
     # A page that is open there draws the new place at once.
-    with {:ok, %Record{}} = moved <-
-           PlaceAct.run(record, name, params, &offered?(thread, &1, domains)) do
-      broadcast(thread, :switched)
-      moved
+    case PlaceAct.run(record, name, params, &offered?(thread, &1, domains)) do
+      {:ok, %Record{}} = moved ->
+        broadcast(thread, :switched)
+        moved
+
+      answer ->
+        one? = is_list(domains) and match?([_], Enum.uniq(domains))
+        if one?, do: PlaceAct.unplaced(answer, params), else: answer
     end
   end
 
@@ -559,11 +563,28 @@ defmodule OnticWeb.ThreadLive.Act do
   def chat_json(%Thread{kind: :chat, record: nil, agent: %Agent{} = agent}), do: chat_json(agent)
   def chat_json(_thread), do: nil
 
-  @doc "What a linked machine's page draws of the record."
-  @spec json(Record.t() | nil) :: map() | nil
-  def json(nil), do: nil
+  @doc """
+  What a linked machine's page draws of the record. A link that serves `only` one domain reads its
+  folders by their names.
+  """
+  @spec json(Record.t() | nil, atom()) :: map() | nil
+  def json(record, only \\ nil)
+  def json(nil, _only), do: nil
 
-  def json(record),
+  def json(record, only) when only != nil do
+    away =
+      with %{"words" => "" <> words} = away <- record.away,
+           do: %{away | "words" => Ontic.Paths.names_only(words)}
+
+    json(%{
+      record
+      | folder: record.folder && Threads.Place.name(record.folder),
+        worktree: record.worktree && Threads.Place.name(record.worktree),
+        away: away
+    })
+  end
+
+  def json(record, nil),
     do:
       Map.new(
         ~w(id title title_source description settled_at snoozed_until pinned_at archived_at

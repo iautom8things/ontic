@@ -37,7 +37,7 @@ defmodule OnticWeb.ThreadHeaderAndBandTest do
         thread: thread,
         presence: :working,
         instance: "atelier",
-        cwd: "arrivals",
+        cwd: "/srv/arrivals",
         guard: %{active_watches: 1, next_run_at: at},
         autonomy_pill: ThreadGuard.autonomy_pill(%{}, :run_free)
       )
@@ -61,7 +61,7 @@ defmodule OnticWeb.ThreadHeaderAndBandTest do
              DateTime.to_iso8601(at)
 
     assert attr(doc, "#thread-autonomy-pill", "phx-value-tab") == "context"
-    assert attr(doc, "#thread-cwd", "data-copy") == "arrivals"
+    assert attr(doc, "#thread-cwd", "data-copy") == "/srv/arrivals"
   end
 
   test "a worker shows its full reference once, even when the title is the reference" do

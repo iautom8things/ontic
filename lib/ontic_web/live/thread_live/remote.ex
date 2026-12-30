@@ -100,7 +100,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
   alias Ontic.Sessions.{Session, Turn}
-  alias Ontic.Threads.Asked
+  alias Ontic.Threads.{Asked, Place}
 
   alias OnticWeb.{
     ArtifactsDrawer,
@@ -594,6 +594,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     runs = thread.runs || %{}
     named? = own_login?(thread, only)
     permission = permission(thread)
+    cwd = Thread.cwd(thread, session)
 
     %{
       "slug" => thread.slug,
@@ -610,7 +611,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       "profile" => if(named?, do: runs[:profile]),
       "domain" => if(named? and runs[:domain] != nil, do: to_string(runs[:domain])),
       "permission" => permission,
-      "cwd" => Thread.cwd(thread, session),
+      # Where it is on this machine goes over a link with both domains alone, else its name.
+      "cwd" => if(only == nil, do: cwd),
+      "folder" => cwd && Place.name(cwd),
       # The agent that Edit agent opens from there, by name, or nil (req.linked_agent).
       "agent" => with(%{name: name} <- RemoteAgent.agent(thread, only), do: name),
       # What this machine takes and answers, for one that asks (req.remote_activity).
@@ -636,8 +639,8 @@ defmodule OnticWeb.ThreadLive.Remote do
             "domain" => to_string(thread.project.domain)
           },
       "fits" => OnticWeb.NewThread.fits?(thread),
-      "place" => PlaceMenu.line_json(thread.record, session, thread.project),
-      "record" => Act.json(thread.record),
+      "place" => PlaceMenu.line_json(thread.record, session, thread.project, only),
+      "record" => Act.json(thread.record, only),
       "chat" => Act.chat_json(thread)
     }
   end
@@ -2444,7 +2447,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       },
       permission: atom(json["permission"], [:ask, :run_free]),
       own_servers: json["own_servers"],
-      cwd: cwd(json["cwd"]),
+      # A link with one domain, and a folder's name in place of its path.
+      cwd: cwd(json["cwd"]) || word(json["folder"]),
       next_step: json["next_step"] == true,
       switch: choices(json["switch"]),
       switching: json["switching"],

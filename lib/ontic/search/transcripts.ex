@@ -72,7 +72,8 @@ defmodule Ontic.Search.Transcripts do
     * `:reader`, who reads: a new search of the same reader ends the one before,
       which then answers that it read nothing
     * `:shared`, true to go by a session's project before its login, and to leave out Ontic's
-      own agents, as a link with one domain does (`OnticWeb.Peer.Scope`)
+      own agents, as a link with one domain does (`OnticWeb.Peer.Scope`), and what was said while
+      the thread was in a project of the other domain
     * `:window`, a function of a session and a cursor that returns that session's
       page, instead of the transcript on disk
   """
@@ -121,7 +122,10 @@ defmodule Ontic.Search.Transcripts do
       deadline = if wait == :infinity, do: :infinity, else: now() + wait
 
       rows =
-        domain |> candidates(opts[:shared] == true) |> Enum.drop(from) |> Enum.with_index(from)
+        domain
+        |> candidates(opts[:shared] == true)
+        |> Enum.drop(from)
+        |> Enum.with_index(from)
 
       progress = Keyword.get(opts, :progress, fn _found -> :ok end)
 
@@ -199,10 +203,15 @@ defmodule Ontic.Search.Transcripts do
         true -> where(query, [s], s.domain == ^domain)
       end
 
-    Repo.all(query)
+    rows = Repo.all(query)
+
+    if shared? and domain != nil,
+      do: for(row <- rows, row = Map.put(row, :only, domain), own?(run(row), row), do: row),
+      else: rows
   end
 
-  # A worker and a thread say where they are now. Their session says where it began.
+  # A worker and a thread say where they are now. Their session says where it began, and what was
+  # said there then is of that project (`own?/2`).
   defp shared(query, domain) do
     own = OnticWeb.DomainFocus.own_agents()
 
@@ -212,7 +221,74 @@ defmodule Ontic.Search.Transcripts do
         p.id == w.project_id or (is_nil(w.id) and p.id == t.project_id) or
           (is_nil(w.id) and is_nil(t.id) and p.id == s.project_id),
       where: p.domain == ^domain or (is_nil(p.id) and s.domain == ^domain),
-      where: not is_nil(p.id) or is_nil(a.slug) or a.slug not in ^own
+      where: not is_nil(p.id) or is_nil(a.slug) or a.slug not in ^own,
+      left_join: began in Project,
+      on: began.id == s.project_id,
+      select_merge: %{project: p, began: began.domain}
+  end
+
+  defp run(%{session: session, began: began}) do
+    session
+    |> Map.take([:id, :kind, :project_id, :domain])
+    |> Map.merge(%{began: began, at: session.started_at || session.inserted_at})
+  end
+
+  # Whether what the session `run` holds may go to the link: it ran in the project its
+  # thread or worker is in now, or in one of that domain on a login of it, as the pages of a linked
+  # thread have it (`OnticWeb.ThreadLive.Remote.earlier/5`). A worker's says its project itself.
+  defp own?(run, %{project: project, only: only} = row) do
+    cond do
+      project != nil and run.project_id == project.id -> true
+      run.project_id == nil and run.kind == :worker and row.worker != nil -> true
+      true -> (run.began || run.domain) == only and run.domain == only
+    end
+  end
+
+  # A session that goes on from another by id shares its transcript, and the thread may have been
+  # in a project of the other domain in between. Then only what was said in the sessions that may
+  # go out matches: each message is of the last one that had started by then.
+  defp keep(%{session: session, only: _domain} = row) do
+    runs = runs(session)
+    if not Enum.all?(runs, &own?(&1, row)), do: &said_in_own?(&1, runs, row)
+  end
+
+  defp keep(_row), do: nil
+
+  defp said_in_own?(message, [first | _] = runs, row) do
+    case parse_at(message[:at]) do
+      nil ->
+        false
+
+      at ->
+        runs
+        |> Enum.take_while(&(DateTime.compare(&1.at, at) != :gt))
+        |> List.last(first)
+        |> own?(row)
+    end
+  end
+
+  # Every session that wrote into the transcript of `session`, the oldest first.
+  defp runs(%Session{harness: harness, harness_session_id: harness_id} = session) do
+    ids = OnticWeb.ThreadLive.Thread.store_chain(session)
+    started = dynamic([s], coalesce(s.started_at, s.inserted_at))
+
+    same =
+      if harness_id,
+        do: dynamic([s], s.harness == ^harness and s.harness_session_id == ^harness_id),
+        else: false
+
+    Repo.all(
+      from s in Session,
+        left_join: p in Project,
+        on: p.id == s.project_id,
+        where: s.id in ^ids,
+        or_where: ^same,
+        order_by: ^started,
+        select: {map(s, [:id, :kind, :project_id, :domain, :started_at, :inserted_at]), p.domain}
+    )
+    |> Enum.map(fn {s, began} ->
+      Map.merge(s, %{began: began, at: s.started_at || s.inserted_at})
+    end)
   end
 
   # The task is linked to the page that searches, so raising here would take the
@@ -242,7 +318,8 @@ defmodule Ontic.Search.Transcripts do
         words: true,
         max: 1,
         positions: false,
-        budget_ms: remaining
+        budget_ms: remaining,
+        keep: keep(row)
       ]
 
       opts = if window, do: opts, else: [{:session, session} | opts]
@@ -265,14 +342,18 @@ defmodule Ontic.Search.Transcripts do
     })
   end
 
-  @doc "What a hit's thread is called, as the rail names it, and its agent's name."
-  @spec names(map()) :: {String.t(), String.t()}
-  def names(hit) do
-    agent = (hit.agent && hit.agent.name) || "Unknown agent"
+  @doc """
+  What a hit's thread is called, as the rail names it, and its agent's name. For a reader that
+  may not know the agent, `named?` is false: a thread with no title goes by its project then.
+  """
+  @spec names(map(), boolean()) :: {String.t(), String.t()}
+  def names(hit, named? \\ true) do
+    agent = if named?, do: (hit.agent && hit.agent.name) || "Unknown agent", else: "Another agent"
+    untitled = if named? or hit.project == nil, do: agent, else: hit.project.name
 
     cond do
       hit.worker && hit.worker.title -> {hit.worker.title, agent}
-      hit.thread -> {Ontic.Threads.label(hit.thread, agent), agent}
+      hit.thread -> {Ontic.Threads.label(hit.thread, untitled), agent}
       true -> {agent, agent}
     end
   end

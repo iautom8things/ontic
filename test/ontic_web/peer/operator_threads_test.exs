@@ -1030,8 +1030,12 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     stream = open_stream(thread.id)
     await_sse("page", thread.id)
 
-    assert %{"record" => %{"folder" => ^folder}} =
+    name = Path.basename(folder)
+
+    assert %{"record" => %{"folder" => ^name}} =
              act.("place_go", %{"project" => green.id, "path" => folder}, 200)
+
+    assert Repo.reload!(thread).folder == folder
 
     assert %{"project" => %{"name" => "Green"}} = await_sse("thread", "Green")
     assert Repo.reload!(thread).project_id == green.id

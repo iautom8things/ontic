@@ -18,11 +18,12 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
   """
   import OnticWeb.Components.Marks, only: [domain_word: 1, harness_text: 1]
 
-  alias Ontic.{Domains, Projects}
+  alias Ontic.{Domains, Paths, Projects}
   alias Ontic.Jobs.ThreadAway
   alias Ontic.Threads.{Away, Place, Thread}
   alias OnticWeb.Live.Shell
 
+  @key "folder:"
   @elsewhere "That project does not take this thread from here."
 
   @spec run(Thread.t(), String.t(), map(), (atom() -> boolean())) ::
@@ -73,10 +74,22 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
 
   def run(record, name, params, offered?) when name in ~w(place_folders place_left place_go) do
     with {:ok, project} <- project(record, params["project"], offered?),
+         {:ok, params} <- unkeyed(params, record, project),
          do: act(record, name, project, params)
   end
 
   def run(_record, _name, _params, _offered?), do: :unknown
+
+  defp unkeyed(%{"path" => @key <> _ = key} = params, record, project) do
+    paths = [Place.path(record) | Enum.map(Place.folders(project), & &1.path)]
+
+    case Enum.find(paths, &(key(&1) == key)) do
+      nil -> {:error, "That folder is not there any more. Open the menu again."}
+      path -> {:ok, %{params | "path" => path}}
+    end
+  end
+
+  defp unkeyed(params, _record, _project), do: {:ok, params}
 
   defp project(_record, none, _offered?) when none in [nil, ""], do: {:ok, nil}
 
@@ -91,6 +104,26 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
         {:error, @elsewhere}
     end
   end
+
+  @doc """
+  An answer of `run/4` to a link that serves one domain: it tells no full path. A folder goes by a
+  key, which that machine sends back for its path. Words about a path they typed name it as typed.
+  """
+  @spec unplaced(term(), map()) :: term()
+  def unplaced({:ok, %{"path" => path} = place}, _params),
+    do: {:ok, %{place | "path" => key(path)}}
+
+  def unplaced({:ok, %{"folders" => folders} = answer}, _params) do
+    folders = for folder <- folders, do: %{folder | "path" => key(folder["path"])}
+    {:ok, %{answer | "folders" => folders}}
+  end
+
+  def unplaced({:error, _words} = error, %{"path" => "/" <> _}), do: error
+  def unplaced({:error, "" <> words}, _params), do: {:error, Paths.names_only(words)}
+  def unplaced(answer, _params), do: answer
+
+  defp key(nil), do: nil
+  defp key(path), do: @key <> (:sha256 |> :crypto.hash(path) |> Base.url_encode64(padding: false))
 
   defp act(_record, "place_folders", project, _params) do
     folders =

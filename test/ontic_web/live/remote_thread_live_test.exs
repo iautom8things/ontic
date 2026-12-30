@@ -639,6 +639,26 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute has_element?(view, "#session-info")
   end
 
+  @tag spec: "ontic.web.threads.req.thread_place"
+  test "a folder that annex tells by its name alone shows with no Copy", %{conn: conn} do
+    annex_thread!(fn _act -> {200, "{}"} end)
+    {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+    render_click(view, "info")
+
+    emit(stream, "thread", %{
+      "slug" => @thread_id,
+      "name" => "Fix the tunnel",
+      "cwd" => nil,
+      "folder" => "tunnel",
+      "record" => %{"id" => @thread_id, "title" => "Fix the tunnel"}
+    })
+
+    render_async(view)
+    assert has_element?(view, "span#thread-cwd", "tunnel")
+    assert has_element?(view, "#session-info-folder", "tunnel")
+    refute has_element?(view, "#session-info-folder-copy")
+  end
+
   @tag spec: "ontic.web.threads.req.linked_messages"
   test "a message of annex has its menu and Copy reply, and a reference opens the thread on it",
        %{conn: conn} do
