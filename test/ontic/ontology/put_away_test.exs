@@ -255,7 +255,8 @@ defmodule Ontic.Ontology.PutAwayTest do
            ) == 10_000
 
     assert {:ok, %Ledger.Change{}} = Ontology.undo(:owner, done.change_id)
-    assert rows.() == before
+    # The counter goes on, so that a linked machine takes the facts back too.
+    assert rows.() == Enum.map(before, &%{&1 | life_rev: 3})
 
     # Undone facts can be put away again.
     assert %{total: 10_000} = away!(c)

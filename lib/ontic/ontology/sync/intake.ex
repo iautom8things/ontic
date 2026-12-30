@@ -1,0 +1,790 @@
+defmodule Ontic.Ontology.Sync.Intake do
+  @moduledoc """
+  Writes the facts that came from a linked machine (`Ontic.Ontology.Sync.import/3`).
+
+  Each portion is one short transaction, since SQLite has one writer. What is new here goes
+  in without a history row, and its receipt names it. A fact that was here already keeps its
+  history. Links come after all facts of the portion are in, so a fact may name one that
+  comes later in it, and one that comes with a later portion waits in `fact_sync_waiting`.
+  """
+  import Ecto.Query
+
+  alias Ontic.{Instances, Ledger, Ontology, Pending, Repo}
+  alias Ontic.Ontology.{Conflict, Derivation, Fact, FactSource, Kind, LinkKind, Node, Source}
+  alias Ontic.Ontology.Sync.{Merge, Receipt, Refused, Rows, Waiting}
+  alias Ontic.Projects.Project
+  alias Ontic.Repo.Dialect
+
+  require Dialect
+
+  @actor {:system, :fact_sync}
+  @portion 100
+
+  # What makes a statement: one stands only once.
+  @slot [:subject_id, :predicate, :object_key]
+
+  # `refused` holds `{id, reason, mark here}` of each fact until the end.
+  @nothing %{new: 0, changed: 0, same: 0, refused: []}
+
+  @doc "See `Ontic.Ontology.Sync.import/3`."
+  def run(%Project{} = project, machine, rows) do
+    marks = for %{"id" => id, "mark" => mark} <- rows, is_binary(mark), into: %{}, do: {id, mark}
+    {parsed, refused} = parse(project, rows)
+
+    result =
+      parsed
+      |> Enum.chunk_every(@portion)
+      |> Enum.reduce_while({:ok, %{@nothing | refused: refused}}, fn portion, {:ok, sum} ->
+        case portion(project, machine, portion) do
+          {:ok, done} -> {:cont, {:ok, add(sum, done)}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+
+    with {:ok, done} <- result do
+      refusals =
+        for {id, reason, here} <- done.refused, mark = marks[id] do
+          %{fact_id: id, mark: mark, here: here, reason: reason}
+        end
+
+      Refused.remember(project.id, machine, refusals)
+      {:ok, %{done | refused: Enum.frequencies_by(done.refused, &elem(&1, 1))}}
+    end
+  end
+
+  defp add(sum, done) do
+    Map.merge(sum, done, fn
+      :refused, a, b -> b ++ a
+      _count, a, b -> a + b
+    end)
+  end
+
+  ## Checking
+
+  defp parse(project, rows) do
+    links = Map.new(Repo.all(from l in LinkKind, where: l.status == :approved), &{&1.key, &1})
+    kinds = MapSet.new(Repo.all(from k in Kind, where: k.status == :approved, select: k.key))
+
+    results =
+      for row <- rows do
+        with {:ok, parsed} <- Rows.parse(row, project),
+             {:ok, parsed} <- known(parsed, links, kinds) do
+          {:ok, parsed}
+        else
+          {:error, reason} -> {:refused, {id(row), reason, nil}}
+        end
+      end
+
+    refused = for {:refused, refusal} <- results, do: refusal
+    parsed = for {:ok, row} <- results, do: row
+
+    # One fact twice in a call is one fact.
+    parsed =
+      parsed
+      |> Enum.group_by(& &1.state.id)
+      |> Map.values()
+      |> Enum.map(fn [first | rest] ->
+        %{first | state: Enum.reduce(rest, first.state, &Merge.join(&2, &1.state))}
+      end)
+      |> Enum.sort_by(&{&1.state.at, &1.state.id})
+
+    {parsed, refused}
+  end
+
+  defp id(%{"id" => id}) do
+    case Ontic.UUID.cast_text(id) do
+      {:ok, id} -> id
+      :error -> nil
+    end
+  end
+
+  defp id(_row), do: nil
+
+  defp known(row, links, kinds) do
+    link = links[row.predicate]
+    nodes = for %{kind: kind} <- [row.subject, row.object], do: kind
+
+    cond do
+      is_nil(link) or not Enum.all?(nodes, &(&1 in kinds)) -> {:error, "unknown_kind"}
+      link.object == :node != (row.object != nil) -> {:error, "invalid"}
+      true -> {:ok, row}
+    end
+  end
+
+  ## One portion
+
+  defp portion(project, machine, rows) do
+    ids = Enum.map(rows, & &1.state.id)
+    here = Rows.states(ids)
+
+    away =
+      MapSet.new(
+        Repo.all(
+          from f in Fact,
+            where: f.id in ^ids and (is_nil(f.project_id) or f.project_id != ^project.id),
+            select: f.id
+        )
+      )
+
+    {away, rows} = Enum.split_with(rows, &(&1.state.id in away))
+    {same, rows} = Enum.split_with(rows, &same?(&1.state, here[&1.state.id]))
+
+    done = %{
+      @nothing
+      | same: length(same),
+        refused: Enum.map(away, &refusal(&1, "elsewhere", nil))
+    }
+
+    if rows == [],
+      do: {:ok, done},
+      else:
+        project |> write(machine, rows) |> answer(rows, done, &portion(project, machine, [&1]))
+  end
+
+  defp refusal(row, reason, here), do: {row.state.id, reason, here && Merge.mark(here)}
+
+  defp answer({:ok, {_change, wrote}}, _rows, done, _alone), do: {:ok, add(done, wrote)}
+
+  # All of it stays out, or somebody else wrote it between the look and the lock.
+  defp answer({:error, {:nothing, wrote}}, _rows, done, _alone), do: {:ok, add(done, wrote)}
+
+  # One row that the database refuses must not keep the others out, now and at every later
+  # run. So each goes in alone, and that one is counted.
+  defp answer({:error, {:refused, _why}}, [row], done, _alone),
+    do: {:ok, %{done | refused: [refusal(row, "failed", nil) | done.refused]}}
+
+  defp answer({:error, {:refused, _why}}, rows, done, alone) do
+    Enum.reduce_while(rows, {:ok, done}, fn row, {:ok, sum} ->
+      case alone.(row) do
+        {:ok, done} -> {:cont, {:ok, add(sum, done)}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp answer({:error, reason}, _rows, _done, _alone), do: {:error, inspect(reason)}
+
+  defp same?(_state, nil), do: false
+  defp same?(state, here), do: Merge.mark(Merge.join(here, state)) == Merge.mark(here)
+
+  defp write(project, machine, rows) do
+    found = found(rows, project)
+
+    Ledger.transact(@actor, "Took in facts of #{project.name} from #{machine}", fn change ->
+      lock!(project, rows)
+
+      result =
+        silent(fn -> resolve(rows, project, found) end) |> plan(project) |> put!(project, change)
+
+      with {:ok, ids, wrote} <- result do
+        Repo.insert!(%Receipt{
+          project_id: project.id,
+          machine: machine,
+          change_id: change.id,
+          fact_ids: ids,
+          changed: wrote.changed
+        })
+
+        {:ok, wrote}
+      end
+    end)
+  rescue
+    error in [Dialect.query_error(), Ecto.ConstraintError] ->
+      {:error, {:refused, Exception.message(error)}}
+
+    error in DBConnection.ConnectionError ->
+      {:error, Exception.message(error)}
+  end
+
+  # The order every writer takes: the owner, the project's decisions, then the slots.
+  defp lock!(project, rows) do
+    Ontology.lock_owner!(project.id)
+
+    if Enum.any?(rows, &(&1.predicate in ~w(agreement note))),
+      do: Ontology.lock_decisions!(project.id)
+  end
+
+  ## Nodes
+
+  # Each node of the rows with its id here, or nil for one to make. It reads before the
+  # transaction opens, since a name that nobody has here is looked for in every alias.
+  defp found(rows, project) do
+    nodes = for row <- rows, %{} = node <- [row.subject, row.object], uniq: true, do: node
+    exact = exact(nodes, project)
+
+    Map.new(nodes, fn node ->
+      {node, exact[{node.kind, Node.normalize(node.name)}] || find(node, project)}
+    end)
+  end
+
+  # A decision belongs to its project, so its name alone does not find it.
+  defp exact(nodes, project) do
+    plain = Enum.reject(nodes, &(&1.kind == "decision"))
+    kinds = plain |> Enum.map(& &1.kind) |> Enum.uniq()
+    names = plain |> Enum.map(&Node.normalize(&1.name)) |> Enum.uniq()
+
+    Map.new(
+      Repo.all(
+        from n in Node,
+          where:
+            n.kind_key in ^kinds and n.name_key in ^names and n.domain == ^project.domain and
+              is_nil(n.retired_at),
+          select: {{n.kind_key, n.name_key}, n.id}
+      )
+    )
+  end
+
+  # Each row with the ids of its nodes here and its object key. A node that was retired or
+  # merged since it was found is looked for again.
+  defp resolve(rows, project, found) do
+    gone =
+      MapSet.new(
+        Repo.all(
+          from n in Node,
+            where: n.id in ^Enum.uniq(for {_node, id} <- found, id, do: id),
+            where: not is_nil(n.retired_at),
+            select: n.id
+        )
+      )
+
+    ids =
+      Map.new(found, fn {node, id} ->
+        if id && (node.retired or id not in gone),
+          do: {node, id},
+          else: {node, create!(node, project)}
+      end)
+
+    for row <- rows do
+      object_id = node_id(row.object, project, ids)
+      object = if object_id, do: {:node, %{id: object_id}}, else: {:value, row.value}
+
+      Map.merge(row, %{
+        subject_id: node_id(row.subject, project, ids),
+        object_node_id: object_id,
+        object_key: Ontology.object_key(object)
+      })
+    end
+  end
+
+  defp node_id(nil, _project, _ids), do: nil
+  defp node_id(:project, project, _ids), do: project.node_id
+  defp node_id(node, _project, ids), do: Map.fetch!(ids, node)
+
+  # By its name here, by a name it once had here, or by a name it once had there.
+  defp find(node, project) do
+    found =
+      named(node.name, node, project, true) ||
+        Enum.find_value(node.aliases, &named(&1, node, project, false)) ||
+        (node.retired && retired(node, project))
+
+    found && found.id
+  end
+
+  defp named(name, node, project, aliases?) do
+    opts = [domain: project.domain, domain_only: true, aliases: aliases?]
+    own = if node.own and node.kind == "decision", do: [project_id: project.id], else: []
+    Ontology.node_named(node.kind, name, own ++ opts)
+  end
+
+  defp retired(node, project) do
+    Repo.one(
+      from n in Node,
+        where:
+          n.kind_key == ^node.kind and n.domain == ^project.domain and
+            n.name_key == ^Node.normalize(node.name) and not is_nil(n.retired_at) and
+            is_nil(n.merged_into_id),
+        order_by: [asc: n.inserted_at],
+        limit: 1
+    )
+  end
+
+  defp create!(node, project) do
+    name_key = Node.normalize(node.name)
+    Repo.advisory_lock!("node_name:#{node.kind}:#{name_key}")
+    same = named(node.name, node, project, false) || (node.retired && retired(node, project))
+
+    if same do
+      same.id
+    else
+      Repo.insert!(%Node{
+        kind_key: node.kind,
+        name: node.name,
+        name_key: name_key,
+        aliases: node.aliases,
+        alias_keys: Node.alias_keys(node.aliases),
+        domain: project.domain,
+        project_id: if(node.own, do: project.id),
+        home_instance_id: Instances.local!().id,
+        retired_at: if(node.retired, do: DateTime.utc_now())
+      }).id
+    end
+  end
+
+  ## Merging
+
+  # What each fact becomes, with the slots locked: `{rows, was, came, refused}`. `was`
+  # holds the states of those that are here already, and `came` the ids of the rows that stay in. A fact here that says the same as one that comes
+  # joins in. One in another project does not, since its project may not be on the other
+  # machine, and one statement stands only once: so the fact that comes stays out.
+  defp plan(rows, project) do
+    rows
+    |> Enum.map(&{&1.subject_id, &1.predicate})
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.each(fn {id, predicate} -> Ontology.lock_fact_slot!(id, predicate, notes: false) end)
+
+    was = Rows.states(Enum.map(rows, & &1.state.id))
+    kept = slots(Map.keys(was))
+
+    rows =
+      for %{state: %{id: id}} = row <- rows do
+        # A fact that is here keeps its nodes.
+        if state = was[id],
+          do: row |> Map.merge(kept[id]) |> Map.put(:state, Merge.join(state, row.state)),
+          else: row
+      end
+
+    {twins, away} = rows |> twins() |> Enum.split_with(&(&1.project_id == project.id))
+    taken = MapSet.new(away, &Map.take(&1, @slot))
+
+    {out, rows} =
+      Enum.split_with(rows, &(Merge.standing?(&1.state) and Map.take(&1, @slot) in taken))
+
+    states = Rows.states(Enum.map(twins, & &1.id))
+    refused = Enum.map(out, &refusal(&1, "elsewhere", was[&1.state.id]))
+
+    more =
+      for twin <- twins,
+          do: twin |> Map.drop([:id, :project_id]) |> Map.put(:state, states[twin.id])
+
+    {one_each(rows ++ more), Map.merge(was, states), MapSet.new(rows, & &1.state.id), refused}
+  end
+
+  defp slots(ids),
+    do: Map.new(Repo.all(from f in Fact, where: f.id in ^ids, select: {f.id, map(f, ^@slot)}))
+
+  # The facts that stand here and say what one of the rows says.
+  defp twins(rows) do
+    standing = Enum.filter(rows, &Merge.standing?(&1.state))
+    slots = MapSet.new(standing, &Map.take(&1, @slot))
+    ids = Enum.map(rows, & &1.state.id)
+
+    from(f in Fact,
+      where:
+        f.subject_id in ^Enum.uniq(Enum.map(standing, & &1.subject_id)) and
+          f.object_key in ^Enum.uniq(Enum.map(standing, & &1.object_key)) and
+          is_nil(f.retired_at) and f.status != :replaced and f.id not in ^ids,
+      select: map(f, ^[:id, :project_id, :updated_at | @slot])
+    )
+    |> Repo.all()
+    |> Enum.filter(&(Map.take(&1, @slot) in slots))
+    |> Enum.map(&Map.update!(&1, :updated_at, fn at -> DateTime.to_iso8601(at) end))
+  end
+
+  # One standing fact for each statement: the oldest.
+  defp one_each(rows) do
+    {standing, ended} = Enum.split_with(rows, &Merge.standing?(&1.state))
+
+    standing
+    |> Enum.group_by(&Map.take(&1, @slot))
+    |> Enum.flat_map(fn {_slot, rows} ->
+      [oldest | rest] = Enum.sort_by(rows, &{&1.state.at, &1.state.id})
+
+      {oldest, merged} =
+        Enum.reduce(rest, {oldest, []}, fn row, {oldest, merged} ->
+          {older, newer} = Merge.same_statement(oldest.state, row.state)
+          {%{oldest | state: older}, [%{row | state: newer} | merged]}
+        end)
+
+      [oldest | merged]
+    end)
+    |> Enum.concat(ended)
+  end
+
+  ## Writing
+
+  defp put!({rows, was, came, refused}, project, change) do
+    {old, new} = Enum.split_with(rows, &is_map_key(was, &1.state.id))
+    {same, old} = Enum.split_with(old, &(Merge.mark(&1.state) == Merge.mark(was[&1.state.id])))
+    same = Enum.count(same, &(&1.state.id in came))
+    wrote = %{new: length(new), changed: length(old), same: same, refused: refused}
+
+    if old == [] and new == [] do
+      {:error, {:nothing, wrote}}
+    else
+      {stands, ends} = Enum.split_with(old, &Merge.standing?(&1.state))
+      ids = Enum.map(new, & &1.state.id)
+
+      # What ends goes first, so that one statement never stands twice.
+      counted(fn -> Enum.each(ends, &update!/1) end)
+      silent(fn -> insert!(new, project) end)
+      counted(fn -> Enum.each(stands, &update!/1) end)
+      silent(fn -> link!(new, was, project, change) end)
+      counted(fn -> link!(old, was, project, change) end)
+      silent(fn -> arrived!(ids, change) end)
+      counted(fn -> settle!(new ++ old, change) end)
+
+      {:ok, ids, wrote}
+    end
+  end
+
+  # A ref that another fact has here gives way to a new one. Links go by id.
+  defp refs(rows) do
+    taken =
+      MapSet.new(
+        Repo.all(from f in Fact, where: f.ref in ^Enum.map(rows, & &1.ref), select: f.ref)
+      )
+
+    {rows, _taken} =
+      Enum.map_reduce(rows, taken, fn row, taken ->
+        ref = if row.ref in taken, do: Ontology.free_ref([]), else: row.ref
+        {%{row | ref: ref}, MapSet.put(taken, ref)}
+      end)
+
+    rows
+  end
+
+  defp insert!(rows, project) do
+    entries =
+      for %{state: %{life: life, review: review}} = row <- refs(rows) do
+        Map.merge(columns(life, review), %{
+          id: row.state.id,
+          ref: row.ref,
+          subject_id: row.subject_id,
+          predicate: row.predicate,
+          object_node_id: row.object_node_id,
+          object_key: row.object_key,
+          value: row.value,
+          value_text: row.value && Ontology.value_text(row.value),
+          project_id: project.id,
+          written_by: row.by,
+          inserted_at: Rows.at(row.state.at),
+          updated_at: Rows.at(row.updated_at)
+        })
+      end
+
+    Repo.insert_all(Fact, entries)
+  end
+
+  defp update!(%{state: %{id: id, life: life, review: review}} = row) do
+    fact = Repo.get!(Fact, id)
+    columns = columns(life, review)
+
+    # A fact that stands reads current or conflict by what is here (settle!/2).
+    columns =
+      if columns.status == :current and fact.status == :conflict,
+        do: Map.delete(columns, :status),
+        else: columns
+
+    # link!/4 names a successor that comes later in this portion, or waits for it.
+    by = life.replaced_by
+    by = if by && Repo.exists?(from f in Fact, where: f.id == ^by), do: by
+    columns = Map.put(columns, :replaced_by_id, by)
+
+    updated_at = Enum.max([fact.updated_at, Rows.at(row.updated_at)], DateTime)
+    fact |> Ecto.Changeset.change(Map.put(columns, :updated_at, updated_at)) |> Repo.update!()
+  end
+
+  defp columns(life, review) do
+    %{
+      status: if(life.ended, do: :replaced, else: :current),
+      retired_at: Rows.at(life.retired_at),
+      end_reason: life.end_reason && String.to_existing_atom(life.end_reason),
+      valid_from: Rows.at(life.valid_from),
+      valid_to: Rows.at(life.valid_to),
+      qualifiers: life.qualifiers,
+      life_rev: life.rev,
+      review: String.to_existing_atom(review.state),
+      agent_changed: review.agent_changed,
+      review_rev: review.rev
+    }
+  end
+
+  ## Links
+
+  defp link!(rows, was, project, change) do
+    states = Enum.map(rows, & &1.state)
+    ids = Enum.map(states, & &1.id)
+    Repo.delete_all(from w in Waiting, where: w.fact_id in ^ids and w.link == "replaced_by")
+
+    cite!(states, was, project)
+
+    links =
+      for state <- states,
+          link <- links(state, was[state.id]),
+          do: Map.put(link, :fact_id, state.id)
+
+    targets = links |> Enum.map(& &1.target_id) |> Enum.uniq()
+    here = MapSet.new(Repo.all(from f in Fact, where: f.id in ^targets, select: f.id))
+    {ready, waiting} = Enum.split_with(links, &(&1.target_id in here))
+    fulfil!(ready, change)
+
+    waiting =
+      for link <- waiting do
+        Map.merge(
+          %{id: Ecto.UUID.generate(version: 7), life_rev: nil, settled_at: nil, retired_at: nil},
+          link
+        )
+      end
+
+    Repo.insert_all(Waiting, waiting,
+      on_conflict: {:replace, [:life_rev, :settled_at, :retired_at]},
+      conflict_target: [:fact_id, :link, :target_id]
+    )
+  end
+
+  # What the state names that the fact did not name here before.
+  defp links(state, was) do
+    replaced_by =
+      if id = state.life.replaced_by,
+        do: [%{link: "replaced_by", target_id: id, life_rev: state.life.rev}],
+        else: []
+
+    corrected_from =
+      if (id = state.corrected_from) && (was == nil or was.corrected_from == nil),
+        do: [%{link: "corrected_from", target_id: id}],
+        else: []
+
+    premises =
+      for {id, premise} <- state.premises, was == nil or was.premises[id] != premise do
+        %{
+          link: "premise",
+          target_id: id,
+          settled_at: Rows.at(premise.settled_at),
+          retired_at: Rows.at(premise.retired_at)
+        }
+      end
+
+    beside =
+      for {id, true} <- state.beside,
+          was == nil or not is_map_key(was.beside, id),
+          do: %{link: "beside", target_id: id}
+
+    replaced_by ++ corrected_from ++ premises ++ beside
+  end
+
+  # The links that waited for the facts that came.
+  defp arrived!(ids, change) do
+    waiting = Repo.all(from w in Waiting, where: w.target_id in ^ids)
+
+    revs =
+      from f in Fact, where: f.id in ^Enum.map(waiting, & &1.fact_id), select: {f.id, f.life_rev}
+
+    revs = Map.new(Repo.all(revs))
+
+    waiting
+    |> Enum.reject(&(&1.link == "replaced_by" and &1.life_rev != revs[&1.fact_id]))
+    |> fulfil!(change)
+
+    Repo.delete_all(from w in Waiting, where: w.id in ^Enum.map(waiting, & &1.id))
+  end
+
+  defp fulfil!(links, change) do
+    for {link, column} <- [
+          {"replaced_by", :replaced_by_id},
+          {"corrected_from", :corrected_from_id}
+        ],
+        {target_id, links} <-
+          links |> Enum.filter(&(&1.link == link)) |> Enum.group_by(& &1.target_id) do
+      ids = Enum.map(links, & &1.fact_id)
+
+      Repo.update_all(
+        from(f in Fact,
+          where: f.id in ^ids and (is_nil(field(f, ^column)) or field(f, ^column) != ^target_id)
+        ),
+        set: [{column, target_id}]
+      )
+    end
+
+    for %{link: "premise"} = link <- links, do: premise!(link)
+    for %{link: "beside"} = link <- links, do: beside!(link, change)
+  end
+
+  defp premise!(link) do
+    at = DateTime.utc_now()
+
+    Repo.insert_all(
+      Derivation,
+      [
+        %{
+          id: Ecto.UUID.generate(version: 7),
+          derived_fact_id: link.fact_id,
+          premise_fact_id: link.target_id,
+          settled_at: link.settled_at,
+          retired_at: link.retired_at,
+          inserted_at: at,
+          updated_at: at
+        }
+      ],
+      on_conflict: {:replace, [:settled_at, :retired_at, :updated_at]},
+      conflict_target: [:derived_fact_id, :premise_fact_id]
+    )
+  end
+
+  # The owner kept the two side by side on some machine, so nobody asks again.
+  defp beside!(%{fact_id: a, target_id: b}, change) do
+    pair =
+      from c in Conflict,
+        where:
+          (c.fact_a_id == ^a and c.fact_b_id == ^b) or (c.fact_a_id == ^b and c.fact_b_id == ^a)
+
+    case Repo.all(pair) do
+      [] ->
+        Repo.insert!(%Conflict{
+          fact_a_id: min(a, b),
+          fact_b_id: max(a, b),
+          project_id: Repo.one(from f in Fact, where: f.id == ^a, select: f.project_id),
+          status: :resolved,
+          resolution: :kept_both
+        })
+
+      found ->
+        if not Enum.any?(found, &(&1.resolution == :kept_both)) do
+          open = Enum.find(found, hd(found), &(&1.status == :open))
+
+          open
+          |> Ecto.Changeset.change(status: :resolved, resolution: :kept_both)
+          |> Repo.update!()
+
+          for item <- Pending.open_for_conflict(open.id),
+              do: Pending.settle!(change, item, "Kept both on a linked machine.")
+        end
+    end
+  end
+
+  ## Sources
+
+  defp cite!(states, was, project) do
+    cited =
+      for state <- states,
+          {key, source} <- state.sources,
+          was[state.id] == nil or not is_map_key(was[state.id].sources, key),
+          do: {state.id, source}
+
+    if cited != [] do
+      at = DateTime.utc_now()
+
+      wanted =
+        for {_id, %{"kind" => kind} = source} <- cited, uniq: true do
+          locator = Rows.keep(kind, source["locator"])
+          {{String.to_existing_atom(kind), Source.locator_key(locator)}, locator, source}
+        end
+
+      entries =
+        for {{kind, key}, locator, source} <- Enum.uniq_by(wanted, &elem(&1, 0)) do
+          %{
+            id: Ecto.UUID.generate(version: 7),
+            kind: kind,
+            locator: locator,
+            locator_key: key,
+            url: source["url"],
+            title: source["title"],
+            observed_at: Rows.at(source["observed_at"]),
+            project_id: project.id,
+            inserted_at: at,
+            updated_at: at
+          }
+        end
+
+      Repo.insert_all(Source, entries,
+        on_conflict: :nothing,
+        conflict_target: [:kind, :locator_key]
+      )
+
+      keys = Enum.map(entries, & &1.locator_key)
+
+      ids =
+        Map.new(
+          Repo.all(
+            from s in Source,
+              where: s.locator_key in ^keys,
+              select: {{s.kind, s.locator_key}, s.id}
+          )
+        )
+
+      links =
+        for {fact_id, %{"kind" => kind} = source} <- cited do
+          key =
+            {String.to_existing_atom(kind),
+             Source.locator_key(Rows.keep(kind, source["locator"]))}
+
+          %{
+            id: Ecto.UUID.generate(version: 7),
+            fact_id: fact_id,
+            source_id: Map.fetch!(ids, key),
+            excerpt: source["excerpt"],
+            project_id: project.id,
+            inserted_at: at
+          }
+        end
+
+      for part <- Enum.chunk_every(links, 1_000),
+          do:
+            Repo.insert_all(FactSource, part,
+              on_conflict: :nothing,
+              conflict_target: [:fact_id, :source_id]
+            )
+    end
+  end
+
+  ## Conflicts
+
+  # Only a slot where two values stand, or that an open conflict names, has anything to settle.
+  defp settle!(rows, change) do
+    slots = rows |> Enum.map(&{&1.subject_id, &1.predicate}) |> Enum.uniq()
+    subjects = slots |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+
+    crowded =
+      Repo.all(
+        from f in Fact,
+          join: l in LinkKind,
+          on: l.key == f.predicate,
+          where:
+            f.subject_id in ^subjects and is_nil(f.retired_at) and f.status != :replaced and
+              l.cardinality == :one,
+          group_by: [f.subject_id, f.predicate],
+          having: count(f.id) > 1,
+          select: {f.subject_id, f.predicate}
+      )
+
+    asked =
+      Repo.all(
+        from f in Fact,
+          where: f.subject_id in ^subjects and f.status == :conflict,
+          distinct: true,
+          select: {f.subject_id, f.predicate}
+      )
+
+    open =
+      Repo.all(
+        from c in Conflict,
+          join: f in Fact,
+          on: f.id == c.fact_a_id or f.id == c.fact_b_id,
+          where: c.status == :open and f.subject_id in ^subjects,
+          distinct: true,
+          select: {f.subject_id, f.predicate}
+      )
+
+    due = MapSet.new(crowded ++ asked ++ open)
+
+    for {subject_id, predicate} = slot <- slots,
+        slot in due,
+        do: Ontology.settle_synced!(@actor, change, subject_id, predicate)
+  end
+
+  ## What the triggers do meanwhile
+
+  # New rows: no history, and the counters stay as they came.
+  defp silent(fun), do: mode("new", fun)
+
+  # Rows that were here: history, and the counters stay as they came.
+  defp counted(fun), do: mode("change", fun)
+
+  # A rollback puts it back, on both databases.
+  defp mode(name, fun) do
+    Dialect.fact_sync(Repo, name)
+    result = fun.()
+    Dialect.fact_sync(Repo, "")
+    result
+  end
+end

@@ -173,6 +173,9 @@ defmodule OnticWeb.SessionComponents do
   session reader, /sessions/<id>#t-<seq>. nil for any other source.
   """
   @spec turn_href(Source.t() | map()) :: String.t() | nil
+  # A turn on a linked machine has no page here (Ontic.Ontology.Sync).
+  def turn_href(%Source{locator: %{"machine" => _name}}), do: nil
+
   def turn_href(%Source{kind: :harness_turn, locator: %{"session_id" => id, "turn" => turn}}),
     do: "/sessions/#{id}#t-#{turn}"
 

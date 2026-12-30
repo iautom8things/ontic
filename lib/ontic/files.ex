@@ -70,6 +70,9 @@ defmodule Ontic.Files do
 
   @doc "The Open link for a source /files serves, with its offset anchor, or nil."
   @spec href(Source.t()) :: String.t() | nil
+  # The file lies on a linked machine (Ontic.Ontology.Sync).
+  def href(%Source{kind: :upload, locator: %{"machine" => _name}}), do: nil
+
   def href(%Source{kind: kind, id: id} = source) when kind in [:upload, :artifact] do
     case offset(source) do
       nil -> "/files/#{id}"

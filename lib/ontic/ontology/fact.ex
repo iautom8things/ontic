@@ -19,6 +19,10 @@ defmodule Ontic.Ontology.Fact do
   `qualifiers` says how the statement holds (`Ontic.Ontology.Qualifiers`):
   flat strings from a closed list of keys, kept out of `object_key`.
 
+  `life_rev` and `review_rev` count the changes to its life and to its review, for
+  linked machines (`Ontic.Ontology.Sync`). A trigger raises them, never a writer.
+  `written_by` says who wrote a fact that came from a linked machine.
+
   `derived_from` and `needs_review` are read-time: the premise refs a fact
   was derived from (`Ontic.Ontology.Derivation`), and whether one of them
   stopped standing since the owner last confirmed it. Reads that load them say
@@ -29,7 +33,7 @@ defmodule Ontic.Ontology.Fact do
 
   use Ontic.Ledger.Schema,
     agent_writable: [:value, :value_text, :qualifiers],
-    system_only: [:ref, :predicate, :object_key, :status, :review, :end_reason],
+    system_only: [:ref, :predicate, :object_key, :status, :review, :end_reason, :written_by],
     topics: [:project, "facts:global"]
 
   alias Ontic.Ontology.{FactSource, Node}
@@ -65,6 +69,9 @@ defmodule Ontic.Ontology.Fact do
     field :end_reason, Ecto.Enum, values: @end_reasons
     field :corrected_from_id, Ecto.UUID
     field :agent_changed, :boolean, default: false
+    field :life_rev, :integer, default: 1
+    field :review_rev, :integer, default: 1
+    field :written_by, :string
     field :source_gone, :boolean, virtual: true, default: false
     field :derived_from, {:array, :string}, virtual: true, default: []
     field :needs_review, :boolean, virtual: true, default: false

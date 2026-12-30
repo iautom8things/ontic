@@ -428,6 +428,20 @@ defmodule Ontic.Repo.Dialect do
     repo.query!("PRAGMA query_only = OFF")
   end
 
+  @doc """
+  Says how the ledger's triggers treat facts for the rest of the transaction: `new` for
+  rows an import adds, `change` for ones it changes, empty as always
+  (`Ontic.Ontology.Sync.Intake`). A rollback puts it back.
+  """
+  def fact_sync(repo, mode, db \\ @db)
+
+  def fact_sync(repo, mode, :postgres),
+    do: repo.query!("SELECT set_config('ontic.fact_sync', $1, true)", [mode])
+
+  def fact_sync(repo, mode, :sqlite) do
+    repo.query!("UPDATE current_change SET fact_sync = nullif(?, '')", [mode], write: true)
+  end
+
   @doc "The exception a failed query raises, for a `rescue`."
   defmacro query_error, do: pick(__CALLER__, postgres: Postgrex.Error, sqlite: Exqlite.Error)
 

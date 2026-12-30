@@ -44,6 +44,15 @@ surface:
   - lib/ontic/ontology/qualifiers.ex
   - lib/ontic/ontology/derivation.ex
   - lib/ontic/ontology/put_away.ex
+  - lib/ontic/ontology/sync.ex
+  - lib/ontic/ontology/sync/digests.ex
+  - lib/ontic/ontology/sync/held.ex
+  - lib/ontic/ontology/sync/intake.ex
+  - lib/ontic/ontology/sync/merge.ex
+  - lib/ontic/ontology/sync/receipt.ex
+  - lib/ontic/ontology/sync/refused.ex
+  - lib/ontic/ontology/sync/rows.ex
+  - lib/ontic/ontology/sync/waiting.ex
   - lib/ontic/ontology/impact_scan.ex
   - lib/ontic/ontology/truth_revision.ex
 decisions:
@@ -550,6 +559,26 @@ decisions:
     answers at most three sentences, only when they fit, each with its ref out of
     brackets and with the words Not confirmed when nobody confirmed it. It writes
     nothing, ends after one second and then says that it did not answer.
+- id: ontic.ontology.req.fact_sync
+  priority: must
+  statement: >-
+    Ontic.Ontology.Sync says which facts a project has, hands them out and takes
+    them in, so that linked machines end with the same facts. A fact keeps its
+    id and text, and its ref unless another fact has it there. A database trigger counts the changes to its life and to
+    its review, whoever writes. The higher count wins, each for itself, and at a
+    tie ended wins over standing and confirmed over unreviewed, so the result is
+    the same in any order and when a row comes twice. One statement under two ids
+    keeps the older one, and the newer ends as merged into it. Two values that
+    disagree open a conflict without an item, and an answer from another machine
+    closes it. digests/2 and ids/3 compare a mark over the whole state and not
+    the counts alone, since two machines that each changed a fact once have equal
+    counts. A fact about a node of another domain, and one the secret scan stops,
+    stays home and is counted. One whose statement stands there in another project
+    is refused and touches nothing. A refused fact is not sent again for a day or
+    until it changes. An import writes at most 100 facts in one
+    transaction and leaves one receipt that names what was new, one history row
+    for it, and history for the facts it changed. One that changes nothing leaves
+    nothing.
 - id: ontic.ontology.req.recall_beside
   priority: must
   statement: >-
@@ -1564,6 +1593,7 @@ decisions:
     - ontic.ontology.req.remember
     - ontic.ontology.req.recall
     - ontic.ontology.req.linked_recall
+    - ontic.ontology.req.fact_sync
     - ontic.ontology.req.recall_beside
     - ontic.ontology.req.compare
     - ontic.ontology.req.put_away

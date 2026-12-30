@@ -386,7 +386,7 @@ defmodule Ontic.Memory do
         kind: type(fact),
         sentence: sentence(fact, from, labels) <> superseded(replaced[fact.subject_id]),
         why: fact.qualifiers["note"],
-        who: who(fact, authors[fact.id]),
+        who: who(fact, authors[fact.id] || fact.written_by),
         at: at(fact),
         from: Enum.find_value(from, & &1.words),
         confirmed?: fact.review in [:confirmed, :corrected]
@@ -475,7 +475,9 @@ defmodule Ontic.Memory do
 
   defp owner, do: Ontic.Identity.display_name()
 
-  defp authors(ids) do
+  @doc "Who wrote each fact on this machine, by the fact's id."
+  @spec authors([String.t()]) :: %{String.t() => String.t()}
+  def authors(ids) do
     changes =
       Repo.all(
         from f in Fact,

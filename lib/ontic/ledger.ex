@@ -238,9 +238,17 @@ defmodule Ontic.Ledger do
         prepare: :unnamed
       )
 
+    tables = rows |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+
+    # A receipt stands for the rows it names, which history leaves out (Ontic.Ontology.Sync).
+    tables =
+      if "fact_sync_receipts" in tables,
+        do: Enum.sort(Enum.uniq(tables ++ ~w(facts fact_sources nodes))),
+        else: tables
+
     %{
       change_id: change_id,
-      tables: rows |> Enum.map(&elem(&1, 0)) |> Enum.dedup(),
+      tables: tables,
       project_ids: for({_table, id} when is_binary(id) <- rows, uniq: true, do: id) |> Enum.sort()
     }
   end

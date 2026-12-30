@@ -1099,7 +1099,8 @@ defmodule Ontic.Ontology do
     end
   end
 
-  defp open_conflict!(actor, a, b, subject, link_kind) do
+  # `cards: false` leaves out the item, for a disagreement that came from a linked machine.
+  defp open_conflict!(actor, a, b, subject, link_kind, opts \\ []) do
     conflict =
       Repo.insert!(%Conflict{
         fact_a_id: a.id,
@@ -1108,14 +1109,16 @@ defmodule Ontic.Ontology do
         status: :open
       })
 
-    Pending.open!(actor, %{
-      kind: :conflict,
-      summary:
-        "#{subject.name} #{link_kind.label} #{text_of(a)} (#{a.ref}) or #{text_of(b)} (#{b.ref})?",
-      refs: %{"conflict_id" => conflict.id, "fact_a_id" => a.id, "fact_b_id" => b.id},
-      offers: ["keep_a", "keep_b", "keep_both"],
-      project_id: conflict.project_id
-    })
+    if Keyword.get(opts, :cards, true),
+      do:
+        Pending.open!(actor, %{
+          kind: :conflict,
+          summary:
+            "#{subject.name} #{link_kind.label} #{text_of(a)} (#{a.ref}) or #{text_of(b)} (#{b.ref})?",
+          refs: %{"conflict_id" => conflict.id, "fact_a_id" => a.id, "fact_b_id" => b.id},
+          offers: ["keep_a", "keep_b", "keep_both"],
+          project_id: conflict.project_id
+        })
 
     conflict
   end
@@ -1126,7 +1129,7 @@ defmodule Ontic.Ontology do
   # gone one stands too, those two now disagree, so one conflict opens
   # between them unless one already does. Then each standing fact reads
   # conflict exactly when an open conflict names it.
-  defp settle_conflicts!(actor, change, subject_id, predicate) do
+  defp settle_conflicts!(actor, change, subject_id, predicate, opts \\ []) do
     by_id = subject_id |> slot_facts(predicate) |> Map.new(&{&1.id, &1})
 
     Enum.each(open_conflicts(Map.keys(by_id)), fn conflict ->
@@ -1134,7 +1137,7 @@ defmodule Ontic.Ontology do
 
       unless Fact.standing?(a) and Fact.standing?(b) do
         close_conflict!(change, conflict, a, b, settled_receipt(a, b, by_id))
-        handed_over!(actor, a, b, by_id)
+        handed_over!(actor, a, b, by_id, opts)
       end
     end)
 
@@ -1189,7 +1192,7 @@ defmodule Ontic.Ontology do
   # The fact that replaced a gone conflict member takes the question over
   # from it when the other member still stands, unless the two were asked
   # about already: an open conflict names them, or the owner kept both.
-  defp handed_over!(actor, a, b, by_id) do
+  defp handed_over!(actor, a, b, by_id, opts) do
     with {gone, kept} <- gone_and_kept(a, b),
          %Fact{} = by <- by_id[gone.replaced_by_id],
          true <- Fact.standing?(by) and by.id != kept.id,
@@ -1199,7 +1202,8 @@ defmodule Ontic.Ontology do
         kept,
         by,
         Repo.get!(Node, kept.subject_id),
-        Repo.get_by!(LinkKind, key: kept.predicate)
+        Repo.get_by!(LinkKind, key: kept.predicate),
+        opts
       )
     end
   end
@@ -1214,6 +1218,19 @@ defmodule Ontic.Ontology do
     )
   end
 
+  @doc false
+  # After facts of this subject and predicate came from a linked machine
+  # (Ontic.Ontology.Sync): the conflicts that they answer close, and two values that stand
+  # and that nobody kept side by side open one. It opens no item.
+  def settle_synced!(actor, change, subject_id, predicate) do
+    settle_conflicts!(actor, change, subject_id, predicate, cards: false)
+
+    if Repo.get_by!(LinkKind, key: predicate).cardinality == :one,
+      do:
+        same_time_conflicts!(actor, change, standing_facts(subject_id, predicate), cards: false),
+      else: 0
+  end
+
   @doc """
   The backfill merge's same-time rule once it has ordered a single-valued
   (subject, predicate) by world time (`Ontic.Backfill.Merge`): the values
@@ -1224,8 +1241,9 @@ defmodule Ontic.Ontology do
   conflict names it. Runs inside the caller's `change` and answers how many
   conflicts it opened.
   """
-  @spec same_time_conflicts!(actor(), Ledger.Change.t(), [Fact.t()]) :: non_neg_integer()
-  def same_time_conflicts!(actor, change, facts) do
+  @spec same_time_conflicts!(actor(), Ledger.Change.t(), [Fact.t()], keyword()) ::
+          non_neg_integer()
+  def same_time_conflicts!(actor, change, facts, opts \\ []) do
     standing = facts |> Enum.map(&Repo.get!(Fact, &1.id)) |> Enum.filter(&Fact.standing?/1)
 
     pairs =
@@ -1241,8 +1259,8 @@ defmodule Ontic.Ontology do
       {[first | _], pairs} ->
         subject = Repo.get!(Node, first.subject_id)
         link_kind = Repo.get_by!(LinkKind, key: first.predicate)
-        Enum.each(pairs, fn {a, b} -> open_conflict!(actor, a, b, subject, link_kind) end)
-        settle_conflicts!(actor, change, first.subject_id, first.predicate)
+        Enum.each(pairs, fn {a, b} -> open_conflict!(actor, a, b, subject, link_kind, opts) end)
+        settle_conflicts!(actor, change, first.subject_id, first.predicate, opts)
         length(pairs)
     end
   end
@@ -5011,10 +5029,13 @@ defmodule Ontic.Ontology do
 
   # Writers of one (subject, predicate) run one at a time until commit.
   @doc false
-  def lock_fact_slot!(subject_id, predicate) do
+  # `notes: false` when the caller holds the project's decision key, or knows that no
+  # decision is the subject.
+  def lock_fact_slot!(subject_id, predicate, opts \\ []) do
     subject_id = Ecto.UUID.cast!(subject_id)
     Repo.advisory_lock!("facts:#{subject_id}:#{predicate}")
-    if predicate == "note", do: lock_notes!(subject_id)
+
+    if predicate == "note" and Keyword.get(opts, :notes, true), do: lock_notes!(subject_id)
   end
 
   @doc false
@@ -5052,9 +5073,10 @@ defmodule Ontic.Ontology do
   # Whoever changes what a project agreed on takes its decision key alone, before any
   # fact slot. Two writers that share it first would wait for each other in
   # `Impact.changing/3`, which needs it alone.
-  defp lock_decisions!(nil), do: :ok
+  @doc false
+  def lock_decisions!(nil), do: :ok
 
-  defp lock_decisions!(project_id) do
+  def lock_decisions!(project_id) do
     lock_owner!(project_id)
     Repo.advisory_lock!(decision_key(project_id))
   end
@@ -5325,9 +5347,10 @@ defmodule Ontic.Ontology do
     end)
   end
 
-  defp object_key({:node, node}), do: "node:" <> node.id
+  @doc false
+  def object_key({:node, node}), do: "node:" <> node.id
 
-  defp object_key({:value, value}) do
+  def object_key({:value, value}) do
     digest = :crypto.hash(:sha256, Jason.encode!(canonical(value)))
     "value:" <> Base.encode16(digest, case: :lower)
   end
@@ -5369,8 +5392,9 @@ defmodule Ontic.Ontology do
     )
   end
 
-  defp value_text(value) when is_binary(value), do: value
-  defp value_text(value), do: Jason.encode!(value)
+  @doc false
+  def value_text(value) when is_binary(value), do: value
+  def value_text(value), do: Jason.encode!(value)
 
   # A link that is about to stand, newly written or back again, passes its
   # link kind's rules or rolls the whole change back: an irreflexive link
@@ -5431,7 +5455,8 @@ defmodule Ontic.Ontology do
   end
 
   # The first ref, from the given list then random draws, that no fact holds.
-  defp free_ref(candidates) do
+  @doc false
+  def free_ref(candidates) do
     [ref] =
       candidates
       |> Stream.concat(Stream.repeatedly(&Ref.generate/0))
