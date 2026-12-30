@@ -49,6 +49,9 @@ defmodule Ontic.RestartEvents do
     :ok = Runtime.send_message(id, Ecto.UUID.generate(), "Plan the garden.")
     until(fn -> ended() == 1 end)
 
+    domain = Ontic.ThreadGroups.domain({:thread, thread.id}) || :work
+    {:ok, _source} = Events.connect("harbor", %{workspace: "home", login: "robin"}, domain)
+
     {:ok, %{source_id: source}} =
       Events.subscribe(Repo.get!(Session, id), %{"provider" => "harbor"})
 

@@ -206,7 +206,7 @@ defmodule OnticWeb.NavTest do
     assert %{label: "Schedules", path: "/schedules", icon: "hero-calendar-days"} =
              Nav.place(:schedules)
 
-    Ontic.EventsStub.install!(fn _wanted, _cursor -> {:error, "not read here"} end)
+    Ontic.EventsStub.offer!(fn _wanted, _cursor -> {:error, "not read here"} end)
     assert %{label: "Watches", path: "/watches"} = Nav.place(:schedules)
     Ontic.TestEnv.put(Ontic.Events, [])
     assert %{label: "Schedules"} = Nav.place(:schedules)

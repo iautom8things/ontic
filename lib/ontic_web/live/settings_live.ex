@@ -72,6 +72,27 @@ defmodule OnticWeb.SettingsLive do
     end
   end
 
+  # The logins stand as they were read, so one tap asks no service again.
+  def handle_event("toggle_service", %{"provider" => provider, "at" => at}, socket) do
+    with %{ok?: true, result: services} <- socket.assigns.services,
+         %{logins: logins} <- Enum.find(services, &(&1.provider == provider)),
+         {at, ""} <- Integer.parse(at),
+         %{workspace: "" <> _} = login <- Enum.at(logins, at) do
+      login = toggle(provider, login)
+
+      services =
+        for service <- services do
+          if service.provider == provider,
+            do: %{service | logins: List.replace_at(logins, at, login)},
+            else: service
+        end
+
+      {:noreply, assign(socket, services: AsyncResult.ok(services))}
+    else
+      _none -> {:noreply, socket}
+    end
+  end
+
   def handle_event("set_limits", %{"limits" => inputs}, socket) when is_map(inputs) do
     changes =
       for {key, _} <- Schema.limits(),
@@ -93,6 +114,16 @@ defmodule OnticWeb.SettingsLive do
       _ ->
         {:noreply, assign(socket, limit_error: "Enter whole numbers within the limits shown.")}
     end
+  end
+
+  defp toggle(provider, %{source_id: nil} = login) do
+    {:ok, source} = Events.connect(provider, login, login.domain)
+    %{login | source_id: source.id}
+  end
+
+  defp toggle(_provider, login) do
+    :ok = Events.disconnect(login.source_id)
+    %{login | source_id: nil}
   end
 
   # A limit's range in words, never its raw integer bounds: "Up to 500",
@@ -270,7 +301,10 @@ defmodule OnticWeb.SettingsLive do
             </div>
           </.settings_section>
           <.settings_section :if={Events.offered?()} id="services-h" title="Services">
-            <:help>What happens in a service can wake an agent, such as a new issue.</:help>
+            <:help>
+              What happens in a connected service can wake an agent, such as a new issue. Off, Ontic
+              reads nothing there and its subscriptions wait.
+            </:help>
             <.async_result :let={services} assign={@services}>
               <:loading>
                 <p class="flex items-center gap-2 text-body-sm text-graphite">
@@ -290,21 +324,32 @@ defmodule OnticWeb.SettingsLive do
                 >
                   <span class="font-semibold text-ink">{EventComponents.service(service)}</span>
                   <span
-                    :for={login <- service.logins}
-                    class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm text-ink-2"
+                    :for={{login, i} <- Enum.with_index(service.logins)}
+                    class="flex min-w-0 items-center gap-3"
                   >
-                    <span :if={login.workspace} class="min-w-0 wrap-anywhere">
-                      {login.workspace}, as {login.login}
+                    <span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm text-ink-2">
+                      <span :if={login.workspace} class="min-w-0 wrap-anywhere">
+                        {login.workspace}, as {login.login}
+                      </span>
+                      <.domain_tag domain={login.domain} />
+                      <.lamp
+                        :if={login.error}
+                        kind="stuck"
+                        variant={:text}
+                        class="min-w-0 shrink! whitespace-normal!"
+                      >
+                        {login.error}
+                      </.lamp>
                     </span>
-                    <.domain_tag domain={login.domain} />
-                    <.lamp
-                      :if={login.error}
-                      kind="stuck"
-                      variant={:text}
-                      class="min-w-0 shrink! whitespace-normal!"
-                    >
-                      {login.error}
-                    </.lamp>
+                    <.switch
+                      :if={login.workspace}
+                      id={"service-switch-#{service.provider}-#{i}"}
+                      on={login.source_id != nil}
+                      label={"Connect #{EventComponents.service(service)}, #{login.workspace}"}
+                      phx-click="toggle_service"
+                      phx-value-provider={service.provider}
+                      phx-value-at={i}
+                    />
                   </span>
                   <span :if={service.logins == []} class="text-body-sm text-graphite">
                     No login on this machine yet.

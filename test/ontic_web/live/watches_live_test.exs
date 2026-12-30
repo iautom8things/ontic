@@ -7,7 +7,7 @@ defmodule OnticWeb.WatchesLiveTest do
   @moduletag spec: "ontic.web.shell.req.watches_page"
 
   import Ecto.Query, only: [from: 2]
-  import Ontic.EventsStub, only: [event: 2, install!: 1]
+  import Ontic.EventsStub, only: [event: 2, install!: 1, offer!: 1]
   import Ontic.RuntimeCase, only: [eventually: 1]
   import Phoenix.LiveViewTest
 
@@ -17,15 +17,19 @@ defmodule OnticWeb.WatchesLiveTest do
 
   setup :register_and_log_in_owner
 
-  setup do
+  setup context do
     ToolsHelpers.clean_secrets(%{})
     seeded = ToolsHelpers.seed!()
-    says([])
+    if context[:not_connected], do: only_offered(), else: says([])
     seeded
   end
 
   defp says(events),
     do: install!(fn _wanted, _cursor -> {:ok, %{events: events, cursor: %{}, more?: false}} end)
+
+  # The service is there, and nobody connected it.
+  defp only_offered,
+    do: offer!(fn _wanted, _cursor -> {:ok, %{events: [], cursor: %{}, more?: false}} end)
 
   defp subscribe!(agent, filter) do
     {:ok, s} =
@@ -47,6 +51,7 @@ defmodule OnticWeb.WatchesLiveTest do
     view
   end
 
+  @tag :not_connected
   test "with no service to connect Schedules is as it was, and nothing leads to Watches",
        %{conn: conn} do
     Ontic.TestEnv.put(Events, [])
@@ -63,6 +68,7 @@ defmodule OnticWeb.WatchesLiveTest do
     refute has_element?(view, "#services-h, a[href='/watches']")
   end
 
+  @tag :not_connected
   test "a service that can be connected brings the name and the tabs, and one button leads to it",
        %{conn: conn} do
     view = schedules(conn)
@@ -85,7 +91,68 @@ defmodule OnticWeb.WatchesLiveTest do
     assert has_element?(view, "#settings-watches[href='/watches']", "Open Watches")
   end
 
-  test "both tabs count the subscriptions, and with none open the page says to ask an agent",
+  @tag :not_connected
+  test "a switch in Settings connects a login, and turned off its subscriptions wait",
+       %{conn: conn, pm: pm} do
+    watches = open(conn)
+    refute has_element?(watches, "#watches-subscribe")
+    {:ok, settings, _html} = live(conn, ~p"/settings")
+    render_async(settings)
+    switch = "#service-switch-harbor-0"
+    assert has_element?(settings, switch <> "[aria-checked=false]")
+
+    settings |> element(switch) |> render_click()
+    assert has_element?(settings, switch <> "[aria-checked=true]")
+    assert [%{workspace: "northstar", domain: :work}] = Events.connected()
+    assert eventually(fn -> has_element?(watches, "#watches-subscribe") end)
+
+    s = subscribe!(pm, %{})
+    settings |> element(switch) |> render_click()
+    assert has_element?(settings, switch <> "[aria-checked=false]")
+    view = open(conn)
+    assert has_element?(view, "#subscription-" <> s.id, "Harbor is not connected")
+    refute has_element?(view, "#watches-subscribe, #event-sources")
+  end
+
+  @tag spec: "ontic.web.shell.req.subscribe_sheet"
+  test "the drawer subscribes an agent with what they picked and typed", %{conn: conn, pm: pm} do
+    view = open(conn)
+    view |> element("#watches-subscribe") |> render_click()
+    render_async(view)
+    work = Enum.find(Events.connected(), &(&1.domain == :work))
+    view |> element("#subscribe-form") |> render_change(%{subscribe: %{source_id: work.id}})
+    render_async(view)
+
+    assert has_element?(view, "#subscribe-kind-message-created", "New message")
+    assert has_element?(view, "#subscribe-headline", "Everything")
+    view |> element("#subscribe-agent-" <> pm.slug) |> render_click()
+
+    wish = %{
+      source_id: work.id,
+      kinds: ["message.created"],
+      resources: ["release-ops"],
+      more_resources: "incidents, ",
+      text_any: "build red, rollback"
+    }
+
+    view |> element("#subscribe-form") |> render_change(%{subscribe: wish})
+    assert has_element?(view, "#subscribe-headline", "release-ops, incidents: new message")
+    view |> element("#subscribe-form") |> render_submit(%{subscribe: wish})
+    render_async(view)
+
+    refute has_element?(view, "#subscribe-sheet")
+    assert has_element?(view, "#watches-toast", "Subscribed #{pm.name} to")
+    assert [%{target_id: id, filter: filter, created_by_session_id: nil}] = Events.list()
+    assert id == pm.id
+
+    assert filter == %{
+             "kinds" => ["message.created"],
+             "resources" => ["incidents", "release-ops"],
+             "text_any" => ["build red", "rollback"]
+           }
+  end
+
+  test "both tabs count the subscriptions, and with none the page offers to subscribe one",
        %{conn: conn, pm: pm} do
     s = subscribe!(pm, %{})
     view = schedules(conn)
@@ -97,7 +164,7 @@ defmodule OnticWeb.WatchesLiveTest do
 
     Repo.delete!(s)
     view = open(conn)
-    assert has_element?(view, "#watches-empty", "Ask one to subscribe")
+    assert has_element?(view, "#watches-empty #watches-subscribe-first", "Subscribe an agent")
     refute has_element?(view, "#watches-connect")
   end
 

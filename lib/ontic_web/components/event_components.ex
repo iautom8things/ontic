@@ -219,6 +219,9 @@ defmodule OnticWeb.Components.EventComponents do
 
   def state_words(%{subscription: %{status: :paused}}, _now), do: {"quiet", "Paused"}
 
+  def state_words(%{subscription: %{source: %{connected: false} = source}}, _now),
+    do: {"quiet", "#{service(source)} is not connected"}
+
   def state_words(%{subscription: %{source: %{error: "" <> _}}}, _now),
     do: {"stuck", "Its source cannot be read"}
 
@@ -429,8 +432,9 @@ defmodule OnticWeb.Components.EventComponents do
     end
   end
 
-  # The first letter alone, so a name inside keeps its own.
-  defp capitalized(words) do
+  @doc "`words` with a capital first. A name inside keeps its own."
+  @spec capitalized(String.t()) :: String.t()
+  def capitalized(words) do
     {first, rest} = String.split_at(words, 1)
     String.upcase(first) <> rest
   end

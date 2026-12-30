@@ -326,6 +326,61 @@ defmodule Ontic.EventsTest do
     assert ask.(%{"provider" => "harbor"}) == {:error, "This Ontic has no source of events yet."}
   end
 
+  @tag spec: "ontic.events.connect"
+  test "a login that is not connected takes no subscription, and one turned off hears nothing",
+       ctx do
+    subscription = active!(ctx.session)
+    paused = active!(ctx.pm)
+    {:ok, _} = Events.pause({:agent, ctx.pm.agent_id}, paused.id)
+    says([event("a")])
+    :ok = Events.read(subscription.source_id)
+    assert heard(subscription) == ["a"]
+
+    :ok = Events.disconnect(subscription.source_id)
+    assert jobs() == []
+    assert heard(subscription) == []
+    assert %{status: :dropped} = Repo.one!(Delivery)
+    says_nothing = fn _wanted, _cursor -> flunk("it is not connected") end
+    Ontic.TestEnv.put(Ontic.EventsStub, says_nothing)
+    :ok = Events.read(subscription.source_id)
+
+    assert {:error, why} = Events.subscribe(ctx.session, %{"provider" => "harbor"})
+    assert why =~ "Harbor is not connected to Ontic"
+    assert [%{logins: [%{source_id: nil, workspace: "northstar"} | _]}] = Events.services()
+
+    # On again it starts silent, and the one they paused stays paused.
+    says([event("a"), event("b")])
+    assert [_job] = jobs()
+    :ok = Events.read(subscription.source_id)
+    assert heard(subscription) == []
+    assert %{status: :active} = Repo.reload!(subscription)
+    assert %{status: :paused} = Repo.reload!(paused)
+    says([event("c")])
+    :ok = Events.read(subscription.source_id)
+    assert heard(subscription) == ["c"]
+  end
+
+  @tag spec: "ontic.events.connect"
+  test "a connected login stays on the list while its service does not name it", ctx do
+    source = subscribe!(ctx.session).source_id
+    personal = [%{workspace: "home", login: "robin"}]
+
+    logins = fn accounts ->
+      Ontic.TestEnv.put(:events_stub_accounts, %{work: accounts, personal: personal})
+      [%{logins: logins}] = Events.services()
+      Enum.filter(logins, &(&1.domain == :work))
+    end
+
+    assert [%{workspace: "northstar", source_id: ^source, error: "Sign in."}] =
+             logins.([%{workspace: nil, login: "robin", error: "Sign in."}])
+
+    assert [%{workspace: "northstar", source_id: ^source, error: "This login is" <> _}] =
+             logins.([])
+
+    assert [%{source_id: ^source, error: "This login is" <> _}, %{workspace: nil, source_id: nil}] =
+             logins.([%{workspace: nil, login: "sam", error: "Sign in."}])
+  end
+
   @tag spec: "ontic.events.ends"
   test "a thread that moved to the other domain hears nothing more, and the reason stays", ctx do
     subscription = active!(ctx.session)
