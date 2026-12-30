@@ -1239,6 +1239,18 @@ defmodule Ontic.Runtime do
   @spec info(String.t()) :: map() | {:error, :not_live}
   def info(session_id), do: call(session_id, :info)
 
+  @doc """
+  Whether `answer`, from `info/1`, is none in time from a session whose process lives. It can
+  be busy, as after a restart on a loaded machine, and it has not ended.
+  """
+  @spec late?(term(), String.t() | nil) :: boolean()
+  def late?({:error, _reason}, id) when is_binary(id), do: whereis(id) != nil
+  def late?(_answer, _id), do: false
+
+  @doc "How many ms to wait before a late session is asked again, after `tries` such pauses."
+  @spec ask_pause(non_neg_integer()) :: pos_integer()
+  def ask_pause(tries), do: min(2_000 * Integer.pow(2, min(tries, 5)), 60_000)
+
   @doc "What a live session's background command printed (`Core.job_output/2`)."
   @spec job_output(String.t(), String.t()) ::
           {String.t(), boolean()} | nil | {:error, :not_live | term()}

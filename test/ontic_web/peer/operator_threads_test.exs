@@ -1178,6 +1178,44 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "a session that answers late is no ended one, and its answer brings the page anew", %{s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "m-late", "!reply It runs.\n!tool Bash k6 run load.js\n!hang")
+    await_event(id, {:tool_started, _})
+    runtime = Ontic.Env.get(Runtime, [])
+    FakeHarness.put_env(Runtime, Keyword.put(runtime, :call_timeout, 100))
+    :sys.suspend(Runtime.whereis(id))
+
+    stream = open_stream("triage-pm")
+    page = await_sse("page", "triage-pm")
+    assert %{"late" => true, "status" => "running"} = page
+    FakeHarness.put_env(Runtime, runtime)
+    :sys.resume(Runtime.whereis(id))
+
+    # The reading machine comes back for a fresh page when a stream ends, an older one too.
+    refute Jason.encode!(page["entries"]) =~ "It runs."
+    assert %Plug.Conn{status: 200, state: :chunked} = Task.await(stream)
+    stream = open_stream("triage-pm")
+    page = await_sse("page", "It runs.")
+    assert %{"late" => false, "status" => "running"} = page
+    FleetStreamAdapter.stop(stream)
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "a session that starts under an open stream and answers late says so there", %{s: s} do
+    stream = open_stream("triage-pm")
+    assert %{"late" => false} = await_sse("page", "triage-pm")
+    runtime = Ontic.Env.get(Runtime, [])
+    # No answer comes in no time.
+    FakeHarness.put_env(Runtime, Keyword.put(runtime, :call_timeout, 0))
+    id = start!(s.pm)
+    assert %{"session_id" => ^id} = await_sse("status", ~s("late":true))
+    FakeHarness.put_env(Runtime, runtime)
+    assert %Plug.Conn{status: 200, state: :chunked} = Task.await(stream)
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
   test "the stream follows a message queued behind a switched turn to the next session" do
     %{agent: agent} = env_pm!()
     id = start!(agent)

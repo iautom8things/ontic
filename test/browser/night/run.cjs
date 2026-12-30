@@ -384,6 +384,34 @@ const reached = el => {
     return [reach(1, 0) + reach(-1, 0) + 1, reach(0, 1) + reach(0, -1) + 1]
   }
 
+// `there` restarts twice while an agent runs a long command, with the page open at its thread.
+async function restarts({page, go, fromEnd, inView}, there, path_) {
+  const {thread} = await there.ask({long: "Load test over a restart"})
+  await go(path_ + thread)
+  await page.locator("#entries").getByText("The load test runs.").waitFor()
+  // A thread nobody read yet opens at its first new message.
+  await wait(1500)
+  if (await fromEnd() > 2) await page.locator("#thread-return button").click()
+  await until(async () => await fromEnd() < 2, "The thread does not go to its end")
+  const again = page.locator("#entries").getByText("I go on with the load test after the restart")
+  for (const [n, slow] of [[1, {NIGHT_LATE: "5000", NIGHT_SILENT: "18000"}], [2, {}]]) {
+    await there.restart(slow)
+    const told = n === 2 || page.locator("#reads-late").waitFor({timeout: 40000}).then(async () => {
+      await page.screenshot({path: path.join(proof, "reads-late" + path_.replace(/\W+/g, "-") + n + ".png")})
+      return true
+    }, () => false)
+    await until(async () => await again.count() === n, "What came after restart " + n + " is not there", 90000)
+    await until(() => inView("The first half stands, now the second."), "The newest reply is out of sight after restart " + n, 20000)
+    await page.locator("#work-row").waitFor({timeout: 20000})
+    if (path_ === "/chat/") must(await page.locator("#entries").getByText("and resumed this session.").count() === n, "Restart " + n + " has no line")
+    await until(async () => await fromEnd() < 2, "The thread stands above its end after restart " + n)
+    must(await told, "It did not say that the new rows are still to come")
+    must(await page.locator("#reads-late").count() === 0, "It still says that they are to come")
+    must(/Working/.test(await page.locator("#thread-header").innerText()), "The header does not say Working")
+    await page.screenshot({path: path.join(proof, "restart" + path_.replace(/\W+/g, "-") + n + ".png")})
+  }
+}
+
 const checks = [
   {name: "palette opens a thread by its exact name", async run({page, go, palette, key, composer}) {
     await go("/")
@@ -3567,28 +3595,13 @@ const checks = [
   {name: "stuck row shows its name and state whole on the phone", size: "phone", async run(hands) {
     await stuckRows(hands, "/threads", "phone")
   }},
-  // The last one, since a restart also stops what the other checks left running. After the first
+  // The last ones, since a restart also stops what the other checks left running. After the first
   // the page is back before its session is, and that one answers nobody for longer than a page waits.
-  {name: "restart twice in a long command and the thread stands at its live end", async run({page, go, laptop, ask, fromEnd, inView}) {
-    const {thread} = await ask({long: "Load test over a restart"})
-    await go("/chat/" + thread)
-    await page.locator("#entries").getByText("The load test runs.").waitFor()
-    const lines = page.locator("#entries").getByText("and resumed this session.")
-    for (const [n, slow] of [[1, {NIGHT_LATE: "5000", NIGHT_SILENT: "18000"}], [2, {}]]) {
-      await laptop.restart(slow)
-      const told = n === 2 || page.locator("#reads-late").waitFor({timeout: 30000}).then(async () => {
-        await page.screenshot({path: path.join(proof, "reads-late.png")})
-        return true
-      }, () => false)
-      await until(async () => await lines.count() === n, "Restart " + n + " has no line", 60000)
-      await until(() => inView("The first half stands, now the second."), "The newest reply is out of sight after restart " + n, 20000)
-      await page.locator("#work-row").waitFor()
-      await until(async () => await fromEnd() < 2, "The thread stands above its end after restart " + n)
-      must(await told, "It did not say that the new rows are still to come")
-      must(await page.locator("#reads-late").count() === 0, "It still says that they are to come")
-      must(/Working/.test(await page.locator("#thread-header").innerText()), "The header does not say Working")
-      await page.screenshot({path: path.join(proof, "restart-" + n + ".png")})
-    }
+  {name: "restart twice in a long command and the thread stands at its live end", async run({laptop, ...hands}) {
+    await restarts(hands, laptop, "/chat/")
+  }},
+  {name: "restart twice on a linked machine and its thread stands at its live end", async run({buildbox, ...hands}) {
+    await restarts(hands, buildbox, "/instances/buildbox/chat/")
   }}
 ]
 
@@ -3636,7 +3649,7 @@ async function main() {
       const at = Date.now()
       let error, note
       try {
-        note = await check.run({page, line, there: "http://localhost:" + ports.buildbox.web, laptop, ask: command => laptop.ask(command), other: buildbox.ask, freeze: on => buildbox.child.kill(on ? "SIGSTOP" : "SIGCONT"), ...hand(page, check.cuttable ? "http://localhost:" + cut : base)})
+        note = await check.run({page, line, there: "http://localhost:" + ports.buildbox.web, laptop, buildbox, ask: command => laptop.ask(command), other: command => buildbox.ask(command), freeze: on => buildbox.child.kill(on ? "SIGSTOP" : "SIGCONT"), ...hand(page, check.cuttable ? "http://localhost:" + cut : base)})
       } catch (e) {
         error = e.message.split("\n")[0]
         await page.screenshot({path: path.join(proof, check.name.replace(/\W+/g, "-") + ".png")}).catch(() => {})
