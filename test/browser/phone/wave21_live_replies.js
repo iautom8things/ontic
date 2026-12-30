@@ -2,6 +2,7 @@
 // reports the rows of watched pull requests that left, and the answer takes a while.
 async (page, {act}) => {
   const misses = [], tabs = []
+  const shows = n => [...document.querySelectorAll("#entries article")].pop()?.innerText.includes("Row " + n + " matches its notes and needs nothing more.")
   const chat = new URL("/chat/live-replies", page.url()).href
   try {
     for (const [width, height] of [[1440, 900], [390, 844]]) {
@@ -24,14 +25,23 @@ async (page, {act}) => {
     for (let n = 0; n < 25; n++) await act("live-reply")
     for (const [, tab] of tabs) await tab.evaluate(() => liveSocket.enableLatencySim(400))
     for (let n = 0; n < 25; n++) await act("pr-reply")
+    // Nobody scrolled, so the end stays in view, however slow the machine draws.
+    for (const [width, tab] of tabs) {
+      await tab.waitForFunction(shows, 70, {timeout: 90000}).catch(() => {})
+      await tab.waitForTimeout(1000)
+      const gap = await tab.evaluate(() => {
+        const main = document.getElementById("main")
+        return main.scrollHeight - main.clientHeight - main.scrollTop
+      })
+      if (gap > 1) misses.push(width + ": the page left the end by " + Math.round(gap) + " px")
+    }
     // And on a page that lost its connection and has it again.
     for (const [, tab] of tabs) await tab.evaluate(() => { liveSocket.disconnect(); setTimeout(() => liveSocket.connect(), 200) })
     for (const [, tab] of tabs) await tab.waitForFunction(() => liveSocket.isConnected() && document.querySelector(".phx-connected #entries[data-thread-ready=true]"))
     await tabs[0][1].waitForTimeout(3000)
     for (let n = 0; n < 50; n++) await act("pr-reply")
     for (const [width, tab] of tabs) {
-      const last = () => [...document.querySelectorAll("#entries article")].pop()?.innerText.includes("Row 120 matches its notes and needs nothing more.")
-      await tab.waitForFunction(last, null, {timeout: 20000}).catch(() => {})
+      await tab.waitForFunction(shows, 120, {timeout: 90000}).catch(() => {})
       await tab.waitForTimeout(1000)
       const now = await tab.evaluate(() => {
         const rows = [...document.querySelectorAll("#entries > *")]

@@ -13084,6 +13084,12 @@ defmodule OnticWeb.ThreadLive do
           placeKey() {
             return this.el.querySelector("#home") ? "/" : this.el.dataset.thread
           },
+          // Rows that leave at the top pull the end up. The page can be as tall as before again
+          // once the browser tells of it, and that is no scroll of the reader's.
+          pulledIn() {
+            const from = this.preUpdate?.scrollTop
+            if (this.follows() && from === this.last && this.scroller.scrollTop < from) this.last = this.scroller.scrollTop
+          },
           // At the end of a thread a patch keeps the end in view. On Home
           // nothing follows, so its end is a place to hold.
           follows() {
@@ -13299,6 +13305,7 @@ defmodule OnticWeb.ThreadLive do
           },
           redrawn() {
             this.resumeStream()
+            this.pulledIn()
             this.col = document.getElementById("thread-col")
             this.watchEarlier()
             if (this.hunt) this.later(() => this.hunting())
