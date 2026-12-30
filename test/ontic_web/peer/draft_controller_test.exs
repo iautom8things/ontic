@@ -52,6 +52,7 @@ defmodule OnticWeb.Peer.DraftControllerTest do
     thread |> Ecto.Changeset.change(agent_id: agent.id) |> Repo.update!()
     session = session!(agent, %{thread_id: thread.id})
     backend = opts[:backend] || "local"
+    message = %{"kind" => "slack_message", "to" => "C1", "body" => "It ships " <> name}
     n = System.unique_integer([:positive]) + 900_000
 
     {:ok, {_change, hold}} =
@@ -65,7 +66,7 @@ defmodule OnticWeb.Peer.DraftControllerTest do
            status: Hold.initial_status(backend),
            tool: "slack_post_message",
            target: "#harbor",
-           payload: %{"kind" => "slack_message", "to" => "C1", "body" => "It ships " <> name},
+           payload: opts[:payload] || message,
            agent_id: agent.id,
            session_id: session.id,
            project_id: project.id
@@ -120,6 +121,22 @@ defmodule OnticWeb.Peer.DraftControllerTest do
 
     assert %Hold{status: :pending, revision: 1} = Holds.get(hold.ref)
     assert [_, %{actor: "ontic-peer-annex"}] = Draft.versions(hold)
+  end
+
+  test "a Jira ticket's fields cross the link, each with its new text" do
+    ticket = %{
+      "kind" => "jira_create",
+      "to" => "HARBOR",
+      "issue_type" => "Task",
+      "summary" => "Kites",
+      "description" => "Old"
+    }
+
+    hold = draft!("Kites", :work, payload: ticket)
+
+    body = %{"base" => 0, "texts" => %{"description" => "New"}}
+    assert {200, %{"hold" => %{"payload" => payload}}} = call(:post, hold, "revise", body)
+    assert %{"summary" => "Kites", "description" => "New"} = payload
   end
 
   test "a machine whose mcpd cannot withdraw a card says so and changes nothing" do
