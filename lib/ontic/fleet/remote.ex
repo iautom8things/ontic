@@ -1892,14 +1892,15 @@ defmodule Ontic.Fleet.Remote do
   ## Search
 
   @doc """
-  The peers' agents, workers and projects whose name, title, ref or slug hold
+  The peers' agents, workers, projects and pull requests whose name, title, ref or slug hold
   each word of `text` (`Ontic.Search.Words`), at most `limit` in each group,
   from the snapshots alone. A worker that ended a day ago or more is `old`.
   """
   @spec search(String.t(), pos_integer(), [map()]) :: %{
           threads: [item()],
           workers: [item()],
-          projects: [item()]
+          projects: [item()],
+          pull_requests: [Ontic.Search.PullRequests.t()]
         }
   def search(text, limit \\ 5, peers \\ Store.list()) do
     words = Words.new(text)
@@ -1931,7 +1932,8 @@ defmodule Ontic.Fleet.Remote do
     %{
       threads: best.(threads, &[&1.label], & &1.last_active_at),
       workers: best.(workers, &[&1.title, &1.ref], & &1.at),
-      projects: best.(projects, &[&1.slug], fn _project -> nil end)
+      projects: best.(projects, &[&1.slug], fn _project -> nil end),
+      pull_requests: peers |> pr_watches() |> Ontic.Search.PullRequests.linked(words, limit)
     }
   end
 

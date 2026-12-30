@@ -133,6 +133,7 @@ defmodule OnticWeb.PrsLive do
         PrWatchView.load_board(focus, filters, now,
           include_details: false,
           include_ended: all_ended_filter?,
+          keep: reveal_item,
           limit: @page_limit
         )
 
@@ -169,6 +170,7 @@ defmodule OnticWeb.PrsLive do
         PrWatchView.load_board(focus, Map.put(filters, "state", "ended"), now,
           include_details: false,
           include_ended: true,
+          keep: reveal_item,
           limit: @page_limit
         )
 

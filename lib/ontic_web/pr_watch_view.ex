@@ -141,6 +141,8 @@ defmodule OnticWeb.PrWatchView do
     * `:limit` — optional maximum number of PR groups returned (enables cursor
       pagination via `has_more?` and `next_cursor`).
     * `:cursor` — opaque cursor from a previous page's `next_cursor`.
+    * `:keep` — the id of a watch whose pull request shows under every focus,
+      as the owner opened the page on it.
   """
   @spec load_board(DomainFocus.focus(), map(), DateTime.t() | keyword(), keyword()) :: map()
   def load_board(
@@ -272,7 +274,8 @@ defmodule OnticWeb.PrWatchView do
     enabled_peers = Enum.filter(peers, & &1.enabled)
     peer_instances = Enum.map(enabled_peers, & &1.name)
 
-    visible_watches = Enum.filter(watches, &watch_visible?(&1, ctx, focus))
+    keep = opts[:keep]
+    visible_watches = Enum.filter(watches, &(&1.id == keep or watch_visible?(&1, ctx, focus)))
 
     local_groups =
       visible_watches
@@ -282,7 +285,9 @@ defmodule OnticWeb.PrWatchView do
     remote_groups =
       peers
       |> Remote.pr_watches()
-      |> Enum.filter(&Remote.in_focus?(&1.domain, focus))
+      |> Enum.filter(fn group ->
+        Remote.in_focus?(group.domain, focus) or Enum.any?(group.watches, &(&1.id == keep))
+      end)
       |> Enum.map(&(&1 |> from_remote_group(now) |> Map.put(:details_loaded?, true)))
 
     all_groups = (local_groups ++ remote_groups) |> Enum.sort_by(&sort_key/1)
