@@ -64,12 +64,14 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Sessions.Session
   alias Ontic.Workers.Worker
   alias OnticWeb.{DomainFocus, FlowView}
-  alias OnticWeb.Peer.{OperatorController, PutAway, Scope, ScribeNote}
+  alias OnticWeb.Peer.{OperatorController, PutAway, Scope, ScribeNote, SnapshotCache}
 
   @coalesce_ms 200
   @artifacts_ms 500
   @heartbeat_ms to_timeout(second: 15)
   @load_ms to_timeout(second: 30)
+  # What a worker does now moves with each of its steps.
+  @activity_ms 1_500
   @off_threads 200
   # A conversation may take this long again after it, and the reader waits 6 s.
   @messages_ms 2_500
@@ -84,18 +86,45 @@ defmodule OnticWeb.Peer.ReadController do
   ## Snapshot
 
   def snapshot(conn, params) do
-    snapshot =
-      build_snapshot(
-        DateTime.utc_now(),
-        focus(params["domains"]),
-        key_focus(conn.assigns[:peer_domains]),
-        # An older Ontic would draw what is shared with buttons that are refused here.
-        params["shared"] == "1"
+    focus = focus(params["domains"])
+    key_focus = key_focus(conn.assigns[:peer_domains])
+    # An older Ontic would draw what is shared with buttons that are refused here.
+    shared? = params["shared"] == "1"
+
+    {etag, now, body} =
+      SnapshotCache.fetch({focus, key_focus, shared?, projects_now(key_focus)}, fn ->
+        DateTime.utc_now()
+        |> build_snapshot(focus, key_focus, shared?)
+        |> fit(Peer.snapshot_max())
+        |> encoded()
+      end)
+
+    conn = put_resp_header(conn, "etag", etag)
+
+    # What moves by the second is no part of the tag, so an answer with no body says it.
+    if etag in get_req_header(conn, "if-none-match"),
+      do: conn |> put_resp_header("x-ontic-now", now) |> send_resp(304, ""),
+      else: conn |> put_resp_content_type("application/json") |> send_resp(200, body)
+  end
+
+  defp encoded(snapshot) do
+    {now, rest} = Map.split(snapshot, Peer.moving())
+    hash = :crypto.hash(:sha256, Jason.encode_to_iodata!(rest))
+
+    # A weak tag, as the web server compresses no answer with a strong one.
+    {~s(W/"#{Base.encode16(hash, case: :lower)}"), Jason.encode!(now), Jason.encode!(snapshot)}
+  end
+
+  # Which projects are open and what the owner shares, read for each request. So what was
+  # closed is in no shared build, whether an event told of it or not.
+  defp projects_now(key_focus) do
+    projects =
+      Repo.all(
+        from p in Project, order_by: p.slug, select: {p.id, p.slug, p.domain, p.archived_at}
       )
 
-    conn
-    |> put_resp_content_type("application/json")
-    |> send_resp(200, Jason.encode!(fit(snapshot, Peer.snapshot_max())))
+    one = if key_focus in [:work, :personal], do: key_focus
+    :crypto.hash(:sha256, :erlang.term_to_binary({projects, Shared.with_link(one)}))
   end
 
   # The focus a `domains` parameter asks for: one domain, else everything.
@@ -237,8 +266,6 @@ defmodule OnticWeb.Peer.ReadController do
       "instance" => Instances.name(),
       "at" => now,
       "build" => build_json(),
-      "host_load" => HostLoad.to_json(HostLoad.current()),
-      "capacity" => Capacity.to_json(Capacity.current()),
       "waiting" => listed.(rows),
       "snoozed" => listed.(away),
       "answered" => listed.(answered),
@@ -306,6 +333,7 @@ defmodule OnticWeb.Peer.ReadController do
         "updates" => may_update?
       }
     }
+    |> Map.merge(load_json())
   end
 
   # Stricter than a row: a login with no domain goes only to a machine that
@@ -1490,7 +1518,10 @@ defmodule OnticWeb.Peer.ReadController do
             outbox_retry: retry,
             peer: peer,
             band: HostLoad.current().band,
+            # A reader that knows the event `load` reads no snapshot for it.
+            load?: params["load"] == "1",
             load: nil,
+            later: nil,
             artifacts: nil,
             facts: nil
           })
@@ -1547,11 +1578,13 @@ defmodule OnticWeb.Peer.ReadController do
         send(self(), stop)
         conn
 
-      # The snapshot this asks for carries the load too, so a load still
-      # waiting its turn has nothing left to say.
+      # The snapshot this asks for carries the load and what waits longer too, so
+      # neither has anything left to say.
       :peer_flush ->
         if timers.load, do: Process.cancel_timer(timers.load)
-        send_event(conn, "event: invalidate\ndata: {}\n\n", %{timers | flush: nil, load: nil})
+        with {ref, _due} <- timers.later, do: Process.cancel_timer(ref)
+        timers = %{timers | flush: nil, load: nil, later: nil}
+        send_event(conn, "event: invalidate\ndata: {}\n\n", timers)
 
       :peer_heartbeat ->
         heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
@@ -1590,22 +1623,34 @@ defmodule OnticWeb.Peer.ReadController do
         retry = schedule_outbox_retry(timers.outbox_retry, at)
         stream(conn, %{timers | outbox_retry: retry})
 
-      # The load moves every few seconds and a snapshot is read whole, so
-      # only a new band goes out at once.
+      # The load moves every few seconds, so only a new band goes out at once. An older
+      # reader hears of it by reading the whole snapshot.
       {:host_load_changed, %{band: band}} when band != timers.band ->
-        stream(conn, queue_flush(%{timers | band: band}))
+        timers = %{timers | band: band}
+        if timers.load?, do: send_load(conn, timers), else: stream(conn, queue_flush(timers))
 
       {:host_load_changed, _snapshot} ->
         load = timers.load || Process.send_after(self(), :peer_load, @load_ms)
         stream(conn, %{timers | load: load})
 
-      # A step's next tool waits as the load does. Whatever else changes brings it along.
-      {:flow_activity, _run_id} ->
-        load = timers.load || Process.send_after(self(), :peer_load, @load_ms)
-        stream(conn, %{timers | load: load})
-
       :peer_load when timers.load != nil ->
-        stream(conn, queue_flush(%{timers | load: nil}))
+        if timers.load?,
+          do: send_load(conn, timers),
+          else: stream(conn, queue_flush(%{timers | load: nil}))
+
+      # These wait. Whatever else changes brings them along. A flow's step takes its next
+      # tool, a pull request was checked and is as before, a worker takes its next step.
+      {:flow_activity, _run_id} ->
+        stream(conn, queue_later(timers, @load_ms))
+
+      {:pr_watch_polled, _account, _at} ->
+        stream(conn, queue_later(timers, @load_ms))
+
+      {:workers, :activity, _worker} ->
+        stream(conn, queue_later(timers, @activity_ms))
+
+      :peer_later when timers.later != nil ->
+        stream(conn, queue_flush(%{timers | later: nil}))
 
       message ->
         timers = if artifacts?(message), do: queue_artifacts(timers), else: timers
@@ -1637,6 +1682,35 @@ defmodule OnticWeb.Peer.ReadController do
   defp database(since) do
     data = Jason.encode!(%{gone_since: since, needs_hand: Watch.needs_hand?()})
     "event: database\ndata: #{data}\n\n"
+  end
+
+  # The soonest of what waits counts.
+  defp queue_later(%{flush: nil} = timers, ms) do
+    due = System.monotonic_time(:millisecond) + ms
+
+    case timers.later do
+      {_ref, sooner} when sooner <= due ->
+        timers
+
+      later ->
+        with {ref, _due} <- later, do: Process.cancel_timer(ref)
+        %{timers | later: {Process.send_after(self(), :peer_later, ms), due}}
+    end
+  end
+
+  defp queue_later(timers, _ms), do: timers
+
+  defp send_load(conn, timers) do
+    if timers.load, do: Process.cancel_timer(timers.load)
+    data = Jason.encode!(load_json())
+    send_event(conn, "event: load\ndata: #{data}\n\n", %{timers | load: nil})
+  end
+
+  defp load_json do
+    %{
+      "host_load" => HostLoad.to_json(HostLoad.current()),
+      "capacity" => Capacity.to_json(Capacity.current())
+    }
   end
 
   defp queue_flush(%{flush: nil} = timers), do: %{timers | flush: schedule_flush()}
@@ -1677,10 +1751,8 @@ defmodule OnticWeb.Peer.ReadController do
     do: Enum.any?(tables, &(&1 in ["holds", "pending_items", "profile_domains"]))
 
   defp local_change?({:thread_changed, _}), do: true
-  defp local_change?({:workers, :activity, _}), do: true
   defp local_change?({:host_catalog, :updated}), do: true
   defp local_change?({:pr_watch, _}), do: true
-  defp local_change?({:pr_watch_polled, _, _}), do: true
   defp local_change?({:flow_changed, _}), do: true
   defp local_change?({:flows, _}), do: true
   defp local_change?({:machine_update, _}), do: true
