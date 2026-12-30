@@ -1395,13 +1395,13 @@ defmodule OnticWeb.ShellComponents do
   def composer_threads_label(n), do: "Threads, #{n} waiting on you"
 
   @doc """
-  The phone More sheet (ontic.web.shell.req.more_sheet): the domain focus
-  (#more-domain-focus, `OnticWeb.DomainFocus`) held at the top, then a list
+  The phone More sheet (ontic.web.shell.req.more_sheet): the two ways into
+  Annotate page side by side and the domain focus (#more-domain-focus,
+  `OnticWeb.DomainFocus`) held at the top, then a list
   that scrolls when the phone is short: every place whose phone placement is
   :more as #more-<key>, Settings last, then the same preferences the
   rail's popover holds (#more-preferences, which renders its controls once
-  More first opens, so no page carries them at rest), and the two ways into
-  Annotate page side by side. Log out is at the end of Settings alone, where no
+  More first opens, so no page carries them at rest). Log out is at the end of Settings alone, where no
   thumb lands on it by accident. It is a
   `Surfaces.sheet/1` the browser holds (`desk={:none}`, so it never shows
   wider than 760 px): More opens it with `open_sheet/2`, picking an entry
@@ -1427,6 +1427,26 @@ defmodule OnticWeb.ShellComponents do
       role="dialog"
       aria-label="More"
     >
+      <%!-- A phone has no right click and no keys, so the ways into Annotate page come first.
+           As wide as their words, and one below the other where both do not fit. --%>
+      <div id="more-annotate" class="mx-3 flex shrink-0 flex-wrap gap-2 pb-3 *:grow *:px-2!">
+        <.button
+          id="more-snap"
+          type="button"
+          size="sm"
+          phx-click={close_sheet("more-sheet") |> snap_page()}
+        >
+          <.icon name="hero-camera-mini" class="size-4 shrink-0" /> Annotate page
+        </.button>
+        <.button
+          id="more-part"
+          type="button"
+          size="sm"
+          phx-click={close_sheet("more-sheet") |> snap_page(:part)}
+        >
+          <.icon name="hero-cursor-arrow-rays-mini" class="size-4 shrink-0" /> Comment on a part
+        </.button>
+      </div>
       <%!-- The focus stays put and whole; on a short phone the list under it
            scrolls. --%>
       <div id="more-focus" phx-hook=".AccountLabels" class="mx-3 grid shrink-0 gap-1.5 pb-2">
@@ -1488,25 +1508,6 @@ defmodule OnticWeb.ShellComponents do
             lazy
             on_alerts={close_sheet("more-sheet")}
           />
-        </div>
-        <%!-- As wide as their words, and one below the other where both do not fit. --%>
-        <div class="mx-1 mt-2 flex flex-wrap gap-2 *:grow *:px-2!">
-          <.button
-            id="more-snap"
-            type="button"
-            size="sm"
-            phx-click={close_sheet("more-sheet") |> snap_page()}
-          >
-            <.icon name="hero-camera-mini" class="size-4 shrink-0" /> Annotate page
-          </.button>
-          <.button
-            id="more-part"
-            type="button"
-            size="sm"
-            phx-click={close_sheet("more-sheet") |> snap_page(:part)}
-          >
-            <.icon name="hero-cursor-arrow-rays-mini" class="size-4 shrink-0" /> Comment on a part
-          </.button>
         </div>
       </div>
     </.sheet>

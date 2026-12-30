@@ -350,7 +350,7 @@ defmodule OnticWeb.PageSnap do
                  words, or on the phone its Move button, takes it to the
                  other end of the page. --%>
             <span data-pick-words class="min-w-0 flex-1 truncate text-meta font-semibold text-ink">
-              Tap part of the page to comment on it
+              Tap a part to comment
             </span>
             <.icon_button
               icon="hero-arrows-up-down"

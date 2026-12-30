@@ -2916,6 +2916,14 @@ a:has(> .md-url-icon):focus-visible::before {
   display: none;
 }
 
+/* On a small phone the keyboard leaves no room for the drawing tools over the comment and Send.
+   They are back once it closes. */
+@media (width < 47.5625rem) and (height < 620px) {
+  :root[data-keyboard-open] #annotator-bar {
+    display: none;
+  }
+}
+
 /* On its side the keyboard leaves about 190px. The thread's header and the row above the
    field step aside too, so the field shows three lines of what they type and the
    conversation keeps the rest. */

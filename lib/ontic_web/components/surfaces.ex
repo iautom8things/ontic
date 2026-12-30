@@ -3890,7 +3890,12 @@ defmodule OnticWeb.Components.Surfaces do
             >
             </canvas>
           </div>
-          <div class="grid shrink-0 gap-3 border-t border-line px-4 pt-3 pb-safe-sheet max-desk:gap-2 max-desk:pt-2 desk:pb-3">
+          <%!-- On the phone the keyboard can leave less than this needs. Then it scrolls under
+               where it goes and Send. --%>
+          <div
+            id="annotator-foot"
+            class="grid shrink-0 gap-3 border-t border-line px-4 pt-3 max-desk:shrink max-desk:gap-2 max-desk:overflow-y-auto max-desk:overscroll-contain max-desk:pt-2 desk:pb-3"
+          >
             <div id="annotator-import-error" phx-update="ignore" hidden role="alert">
               <.failure id="annotator-import-failure" failure={annotator_failure(@page)}>
                 Could not read this image. Try a PNG or JPEG.
@@ -3947,7 +3952,7 @@ defmodule OnticWeb.Components.Surfaces do
                 <span data-annotate-why>It did not reach the thread. Try again.</span>
               </.failure>
             </div>
-            <div class="flex flex-wrap items-center justify-end gap-2">
+            <div class="flex flex-wrap items-center justify-end gap-2 bg-raised max-desk:sticky max-desk:bottom-0 max-desk:pb-safe-sheet">
               <div
                 :if={@destination != []}
                 class="flex flex-wrap items-center gap-2 max-desk:grid max-desk:basis-full desk:mr-auto"
