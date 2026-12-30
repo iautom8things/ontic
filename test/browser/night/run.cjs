@@ -1530,6 +1530,9 @@ const checks = [
       const had = await rows()
       await press()
       await until(async () => await rows() > had, why)
+      // What landed above counts as height once the page stands. Before that, 600 px from the top
+      // is far below the oldest message.
+      await until(() => page.evaluate(() => !document.querySelector("#thread-col").style.marginTop), "The page never stands")
       await wait(300)
     }
     const count = page.locator("#thread-rail [data-earlier-turns]")
@@ -1975,7 +1978,9 @@ const checks = [
     await wait(600)
     const off = await page.evaluate(async () => {
       const edge = document.querySelector("#thread-top").getBoundingClientRect().bottom, thread = document.querySelector("#thread")
-      const part = [8, 24, 40].map(y => document.elementFromPoint(900, edge + y).closest("p, li, pre")).find(Boolean)
+      // Where their lines start, since the pill that names the model hangs over the middle.
+      const left = document.querySelector("#entries").getBoundingClientRect().left + 40
+      const part = [8, 24, 40].map(y => document.elementFromPoint(left, edge + y).closest("p, li, pre")).find(Boolean)
       const top = () => part.getBoundingClientRect().top, start = top(), off = []
       const say = on => window.dispatchEvent(new CustomEvent("ontic:interaction", {detail: {reason: "workbench", on}}))
       for (const width of ["420px", "0px"]) {
@@ -3474,7 +3479,10 @@ const checks = [
     await asked.getByText("Trim the hedge in May?").first().waitFor({timeout: 20000})
     await asked.getByText("git push --force origin beds").first().waitFor()
     await picture("questions")
-    await asked.getByRole("button", {name: "One day"}).click()
+    // Each is one line here, and its card opens in the workbench.
+    await asked.locator("[data-marker]", {hasText: "Trim the hedge in May?"}).locator("button").click()
+    await page.locator("#thread-workbench[data-state=open] .o-workbench-item:not([hidden])", {hasText: "Trim the hedge in May?"})
+      .getByRole("button", {name: "One day", exact: true}).click()
     await until(async () => await status(hedge) === "approved", "The answer in the thread did not arrive", 10000)
     const thread = page.url()
     await go("/")
