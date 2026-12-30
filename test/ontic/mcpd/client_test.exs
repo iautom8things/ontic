@@ -133,6 +133,38 @@ defmodule Ontic.Mcpd.ClientTest do
     end
   end
 
+  @tag spec: "ontic.events.mcpd"
+  test "an event read tells what the service refused from a refused bearer", %{opts: opts} do
+    answers = fn status, body ->
+      Req.Test.stub(Ontic.Req, fn conn ->
+        assert {conn.method, conn.request_path} == {"POST", "/ontic/events/read"}
+        conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
+      end)
+
+      Client.events_read(%{"mount" => "sentry"}, opts)
+    end
+
+    assert answers.(200, %{"items" => []}) == {:ok, %{"items" => []}}
+    refusal = &%{"error" => "Not now.", "refusal" => &1, "retry_after_s" => &2}
+    assert answers.(429, refusal.("rate_limited", 40)) == {:error, {:wait, 40, "Not now."}}
+
+    assert answers.(401, refusal.("auth_failed", nil)) ==
+             {:error, {:refused, "auth_failed", "Not now."}}
+
+    assert answers.(503, refusal.("needs_sign_in", nil)) ==
+             {:error, {:refused, "needs_sign_in", "Not now."}}
+
+    assert {:error, {:failing, words}} = answers.(403, "forbidden")
+    assert words =~ "refused Ontic's bearer"
+
+    Req.Test.stub(Ontic.Req, fn conn ->
+      assert {conn.method, conn.request_path} == {"GET", "/ontic/events/probe"}
+      Req.Test.json(conn, %{"mounts" => []})
+    end)
+
+    assert Client.events_probe(opts) == {:ok, %{"mounts" => []}}
+  end
+
   @tag spec: "ontic.tools.mcpd_never_live_in_tests"
   @tag spec: "ontic.outbox.goldens_pinned"
   test "a base URL on 7425 is refused before any request" do

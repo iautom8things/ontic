@@ -127,6 +127,9 @@ config :ontic, Ontic.Runtime.Session, pace: false
 
 config :ontic, Ontic.Mcpd, helper: nil
 
+# No test asks mcpd for services; a test of events puts its own source in place.
+config :ontic, Ontic.Events, providers: %{}
+
 # Every profile counts as installed, so tests need no registry on disk; the
 # host check's own tests turn it on (ontic.domains.req.default_runtime).
 config :ontic, Ontic.Runtime.Profiles, check_installed: false

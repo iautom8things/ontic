@@ -52,9 +52,13 @@ defmodule Ontic.Events do
   @spec shown?() :: boolean()
   def shown?, do: offered?() or used?()
 
-  @doc "Reads what `used?/0` answers."
+  @doc "Reads what `used?/0` and `offered?/0` answer."
   @spec warm() :: :ok
-  def warm, do: if(Repo.exists?(Source), do: used!(), else: :ok)
+  def warm do
+    # The answer to a session's list of tools is there by the time one asks.
+    offered?()
+    if Repo.exists?(Source), do: used!(), else: :ok
+  end
 
   defp used!, do: if(used?(), do: :ok, else: :persistent_term.put(used_key(), true))
   defp used_key, do: {__MODULE__, :used, Ontic.Env.async_owner()}
@@ -349,22 +353,25 @@ defmodule Ontic.Events do
       else: :ok
   end
 
-  @doc "Whether this Ontic has a service to subscribe to."
+  @doc "Whether this machine has a service to subscribe to, signed in or not. It answers at once."
   @spec offered?() :: boolean()
-  def offered?, do: providers() != %{}
+  def offered?, do: Enum.any?(providers(), fn {_name, module} -> here?(module) end)
 
-  @doc "The logins `target` may subscribe to, each with the filters its service knows."
+  defp here?(module) do
+    Code.ensure_loaded?(module) and
+      (not function_exported?(module, :here?, 0) or module.here?())
+  end
+
+  @doc """
+  The logins `target` may subscribe to, each with the filters its service knows. One that cannot
+  be read now has an `error`.
+  """
   @spec available(Watches.target()) :: [map()]
   def available(target) do
     domain = domain(target)
 
     for {name, provider} <- providers(), account <- provider.accounts(domain) do
-      %{
-        provider: name,
-        workspace: account.workspace,
-        login: account.login,
-        filters: provider.fields()
-      }
+      Map.merge(account, %{provider: name, filters: provider.fields()})
     end
   end
 
@@ -407,11 +414,12 @@ defmodule Ontic.Events do
 
     fits =
       for account <- accounts,
-          args["workspace"] in [nil, account.workspace],
+          args["workspace"] in [nil, account.workspace] or account.workspace == nil,
           args["login"] in [nil, account.login],
           do: account
 
     case fits do
+      [%{error: words}] -> {:error, words}
       [account] -> {:ok, account}
       _none_or_many when accounts == [] -> {:error, "This source has no #{domain} login here."}
       _none_or_many -> {:error, "Name one workspace and login: #{names(accounts)}."}
@@ -420,6 +428,7 @@ defmodule Ontic.Events do
 
   defp names(list) do
     Enum.map_join(list, ", ", fn
+      %{workspace: nil, login: login} -> login
       %{workspace: workspace, login: login} -> "#{workspace} / #{login}"
       name -> name
     end)
