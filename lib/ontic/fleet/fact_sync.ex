@@ -293,6 +293,7 @@ defmodule Ontic.Fleet.FactSync do
   end
 
   @impl GenServer
+  def handle_info({:fleet_changed, _name, :load}, state), do: {:noreply, state}
   def handle_info({:fleet_changed, _name, _kind}, state), do: {:noreply, links(state)}
 
   def handle_info({:ledger_changed, _notice} = message, state) do

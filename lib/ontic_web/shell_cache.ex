@@ -332,9 +332,11 @@ defmodule OnticWeb.ShellCache do
      }}
   end
 
-  # A worker's activity beat does not change a DB shell snapshot.
+  # A worker's activity beat does not change a DB shell snapshot, nor does the load of a
+  # linked machine.
   @impl GenServer
   def handle_info({:workers, :activity, _ref}, state), do: {:noreply, state}
+  def handle_info({:fleet_changed, _name, :load}, state), do: {:noreply, state}
 
   def handle_info(:flush_invalidation, state) do
     if state.dirty? do

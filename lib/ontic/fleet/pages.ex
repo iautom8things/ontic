@@ -27,6 +27,8 @@ defmodule Ontic.Fleet.Pages do
   end
 
   @impl GenServer
+  def handle_info({:fleet_changed, _name, :load}, state), do: {:noreply, state}
+
   def handle_info({:fleet_changed, _name, _kind}, %{timer: nil} = state),
     do: {:noreply, %{state | timer: schedule()}}
 
