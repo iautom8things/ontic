@@ -134,6 +134,46 @@ defmodule OnticWeb.MessageContextMenuTest do
     assert Enum.take(ids, -3) == ~w(msg-ctx-copy msg-ctx-reference msg-ctx-menu-annotate)
   end
 
+  @tag spec: "ontic.web.threads.req.image_copy"
+  test "an image leads the menu, and a message with no words has its image's items alone", %{
+    conn: conn,
+    s: s
+  } do
+    {view, run} = replied(conn, s, "Ship the poller fix today.")
+    image = %{"src" => "/files/a/abc", "name" => "Pier.jpg", "open" => "lightbox-YQ-open"}
+    open_menu(view, %{"kind" => "run", "id" => run, "image" => image})
+    assert has_element?(view, "#msg-ctx-image-copy[data-copy-image='/files/a/abc']", "Copy image")
+    assert view |> element("#msg-ctx-image-open", "Open") |> render() =~ "#lightbox-YQ-open"
+    download = "#msg-ctx-image-download[href='/files/a/abc'][download='Pier.jpg']"
+    assert has_element?(view, download <> ":not([target])", "Download")
+
+    assert ["msg-ctx-image-copy", "msg-ctx-image-open", "msg-ctx-image-download" | rest] =
+             items(view)
+
+    assert "msg-ctx-quote" in rest and "msg-ctx-copy" in rest
+
+    open_menu(view, %{"kind" => "you", "id" => "you-none", "text" => "", "image" => image})
+    assert ["msg-ctx-image-copy", _open, _download, "msg-ctx-menu-annotate"] = items(view)
+
+    # Only a file of this Ontic, and only a plain id, comes back into the page.
+    for src <- ["https://example.com/a.png", "//example.com/a.png", "/\\example.com/a.png", nil] do
+      open_menu(view, %{"kind" => "run", "id" => run, "image" => %{image | "src" => src}})
+      refute has_element?(view, "#msg-ctx-image-copy")
+    end
+
+    open_menu(view, %{"kind" => "run", "id" => run, "image" => %{image | "open" => "a, body"}})
+    refute has_element?(view, "#msg-ctx-image-open")
+  end
+
+  defp items(view) do
+    view
+    |> element("#msg-ctx-menu")
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("[role=menuitem]")
+    |> LazyHTML.attribute("id")
+  end
+
   @tag spec: ["ontic.web.threads.req.message_diagnose", "ontic.web.threads.req.message_reference"]
   test "Ask Operator on a reply puts it and its reference on the Operator's composer and sends nothing",
        %{conn: conn, s: s} do

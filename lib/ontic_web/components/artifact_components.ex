@@ -297,6 +297,8 @@ defmodule OnticWeb.ArtifactComponents do
               height={preview.image.height}
               decoding="async"
               data-key={@row.key}
+              data-image={preview.image.src}
+              data-image-name={preview.image.alt}
               phx-hook=".ArtifactImage"
               phx-target={@target}
               class="h-auto max-w-full rounded-md object-contain"

@@ -65,9 +65,20 @@ defmodule OnticWeb.AboutSheetTest do
     assert has_element?(view, "#about-image-#{ref}-0")
     assert has_element?(view, "#about-answer", "Should home.png go in?")
 
+    # The tile and the open picture name the whole file, for Copy image and Download.
+    assert has_element?(view, "#about-sheet-copy[data-copy-image^='/files/a/']")
+    assert has_element?(view, "#about-sheet-download[download='home.png']")
+    assert has_element?(view, "#about-pan-#{ref}-0[data-image^='/files/a/']")
+
+    assert has_element?(
+             view,
+             card <> "-about-0[data-image^='/files/a/'][data-image-name='home.png']"
+           )
+
     # The link between them stands on the card alone.
     view |> element("#about-next") |> render_click()
     assert has_element?(view, "#about-name", "plan.html")
+    refute has_element?(view, "#about-sheet-copy")
     assert has_element?(view, "#about-part-#{ref}-2-iframe[sandbox=allow-scripts]")
     assert has_element?(view, "#about-next[disabled]")
 

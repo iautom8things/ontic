@@ -4283,6 +4283,7 @@ defmodule OnticWeb.ThreadComponents do
           <.button id={@id <> "-reset"} type="button" size="sm" intent={:tertiary} hidden>
             Reset
           </.button>
+          <.image_actions id={@id} src={@url} name={@image.name} />
           <.icon_button
             id={@id <> "-close"}
             icon="hero-x-mark"
@@ -4294,6 +4295,8 @@ defmodule OnticWeb.ThreadComponents do
         <div
           id={@id <> "-pan"}
           phx-hook=".ImageZoom"
+          data-image={@url}
+          data-image-name={@image.name}
           class="mx-auto min-h-0 max-w-full touch-manipulation overflow-auto overscroll-contain"
         >
           <img
@@ -4379,6 +4382,8 @@ defmodule OnticWeb.ThreadComponents do
       aria-haspopup="dialog"
       phx-click={open_image(@id, @url)}
       data-picture={!@draft && @url}
+      data-image={@url}
+      data-image-name={@image.name}
     >
       <img
         src={@url <> "?thumb=1"}
@@ -9613,6 +9618,7 @@ defmodule OnticWeb.ThreadComponents do
         }
       </script>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".SelectionQuote">
+        import {imageAt} from "@/js/images.js"
         const MESSAGE = "#entries [data-entry=agent], #entries [data-entry=you]"
         const within = node => (node?.nodeType === 1 ? node : node?.parentElement)?.closest(MESSAGE)
         // A message's context menu (ontic.web.threads.req.message_menu): a
@@ -9644,6 +9650,9 @@ defmodule OnticWeb.ThreadComponents do
               // leads the menu with its own items, named by its href.
               const entity = e.target.closest?.("a[data-entity]")?.getAttribute("href")
               if (entity) at.entity = entity
+              // So does an image. One that is open in the viewer has the page's menu.
+              if (e.target.closest?.(".o-sheet")) return
+              at.image = imageAt(e.target)
               if (message.dataset.entry === "you") {
                 const text = (message.querySelector("p[data-bubble]") || message.querySelector("[data-brief] > p") || message.querySelector("[data-annotation]"))?.textContent || ""
                 e.preventDefault()

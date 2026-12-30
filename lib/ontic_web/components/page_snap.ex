@@ -10,7 +10,7 @@ defmodule OnticWeb.PageSnap do
   It opens four ways, all the `ontic:snap` event `Surfaces.snap_page/2`
   dispatches: Annotate page at the end of every context menu, a right click
   anywhere else (#page-ctx-menu, which leads with Open in a new tab and Copy
-  link on a link, and in an open thread has its Settle, Snooze and Archive),
+  link on a link and with Copy image, Open and Download on an image, and in an open thread has its Settle, Snooze and Archive),
   Cmd+Shift+S, and Cmd K, the phone's More sheet and Ontic.app's View menu. With `part` it turns on the picker first
   (priv/parts/picker.js, ontic.web.shell.req.page_picker), and the part they
   tap comes back named in the annotator, boxed in the picture.
@@ -78,6 +78,7 @@ defmodule OnticWeb.PageSnap do
       x: int(params["x"]),
       y: int(params["y"]),
       href: if(is_binary(params["href"]), do: params["href"]),
+      image: image(params["image"]),
       thread?: params["thread"] == true
     }
 
@@ -199,6 +200,12 @@ defmodule OnticWeb.PageSnap do
   defp in_reach(snap),
     do:
       for(target <- ContextMenu.shown(snap.targets || [], snap.q), !target[:off], do: target.slug)
+
+  # The page's own items stand under a hairline when an image leads.
+  defp under_image([_ | _] = image, [act | acts]),
+    do: image ++ [Map.put(act, :separated, true) | acts]
+
+  defp under_image(image, acts), do: image ++ acts
 
   defp int(n) when is_integer(n), do: n
   defp int(n) when is_float(n), do: round(n)
@@ -399,7 +406,7 @@ defmodule OnticWeb.PageSnap do
         close={JS.push("menu_close", target: @myself)}
         annotate={false}
         layer={:top}
-        items={@acts}
+        items={under_image(image_items("page-ctx", @menu.image), @acts)}
       >
         <:item
           :if={@menu.href}
@@ -421,7 +428,7 @@ defmodule OnticWeb.PageSnap do
         <:item
           id="page-ctx-annotate"
           group={:page}
-          separated={@menu.href != nil or @acts != []}
+          separated={@menu.href != nil or @menu.image != nil or @acts != []}
           icon="hero-camera-mini"
           on_pick={snap_page()}
         >
