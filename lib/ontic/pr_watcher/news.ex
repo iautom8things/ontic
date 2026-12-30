@@ -107,7 +107,7 @@ defmodule Ontic.PrWatcher.News do
     at = Map.get(details(snap), key) || ""
     before = told[key]
     told_now = Map.put(told, key, max(at, before || ""))
-    decided? = snap.review == kind and watch.review_state != kind
+    decided? = snap.decision == kind and watch.review_state != kind
 
     news? =
       cond do

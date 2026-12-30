@@ -333,6 +333,7 @@ defmodule Ontic.PrWatcherTest do
         head_sha: sha,
         checks: checks,
         review: review,
+        decision: review,
         mergeable: mergeable,
         details: %{"merge_state" => "clean"}
       }
