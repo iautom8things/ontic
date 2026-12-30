@@ -12842,7 +12842,7 @@ defmodule OnticWeb.ThreadLive do
               this.drawPill()
             })
             this.mo.observe(this.el.querySelector("#entries"), {childList: true})
-            // A patch of the server drops the marks. They are back before the page is painted.
+            // A patch keeps the marks (assets/js/app.js), and a row can change its kind in one.
             this.marks = new MutationObserver(() => this.markRows())
             this.marks.observe(this.el.querySelector("#entries"), {
               subtree: true, attributeFilter: ["data-row", "data-copy-row", "data-last-row", "data-newest-copy"]
@@ -13218,6 +13218,8 @@ defmodule OnticWeb.ThreadLive do
             this.rejoining = null
           },
           updated() {
+            // First, since what follows measures, and would style the rows with old marks.
+            this.markRows()
             this.redrawn()
             this.noteRows()
           },

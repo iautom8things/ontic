@@ -71,6 +71,66 @@ async page => {
       })
       await must("after a patch", "other")
     })
+    // Each patch of the page leaves the older ones hidden in every frame, with nothing fading,
+    // and one reply holds the mark, also as a new one comes. It fades only where motion is allowed.
+    if (!phone) await step("the older Copy replies stay hidden over patches", async () => {
+      await tab.emulateMedia({reducedMotion: "no-preference"})
+      await open()
+      // The linked thread has one reply, so a copy of it stands for an older one.
+      await tab.evaluate(() => {
+        const rows = [...document.querySelectorAll("#entries > [data-copy-row]")], last = rows.at(-1)
+        if (rows.length > 1) return
+        const older = last.cloneNode(true)
+        older.id = "entry-older"
+        older.removeAttribute("data-newest-copy")
+        last.before(older)
+      })
+      await tab.mouse.move(1, 1)
+      await tab.waitForTimeout(600)
+      await tab.evaluate(() => {
+        const entries = document.getElementById("entries"), saw = window.saw = {frames: 0, older: 0, marked: [], dropped: 0, patches: 0}
+        const rows = () => [...entries.querySelectorAll(":scope > [data-copy-row]")]
+        new MutationObserver(list => {
+          saw.dropped += list.filter(change => change.oldValue !== null).length
+        }).observe(entries, {attributeFilter: ["data-last-row"], attributeOldValue: true})
+        addEventListener("ontic:patch", () => saw.patches++)
+        const look = () => {
+          const all = rows()
+          saw.frames++
+          saw.rows = all.length
+          for (const row of all.slice(0, -1)) {
+            // A row that was the newest a moment ago fades out.
+            if (!row.dataset.wasNewest) saw.older = Math.max(saw.older, Number(getComputedStyle(row.querySelector(".o-copy-row")).opacity))
+          }
+          const marked = all.filter(row => "newestCopy" in row.dataset)
+          if (marked.length !== 1 || marked[0] !== all.at(-1)) saw.marked.push(saw.frames)
+          saw.on = requestAnimationFrame(look)
+        }
+        look()
+      })
+      for (let i = 0; i < 6; i++) {
+        await tab.evaluate(() => (document.getElementById("thread-find-toggle") || document.getElementById("thread-info")).click())
+        await tab.waitForTimeout(400)
+      }
+      const quiet = await tab.evaluate(() => ({...window.saw, marked: window.saw.marked.length}))
+      if (quiet.rows < 2 || quiet.patches < 3 || quiet.older > 0 || quiet.dropped || quiet.marked)
+        throw Error("over patches " + JSON.stringify(quiet))
+      await tab.evaluate(() => {
+        const all = document.querySelectorAll("#entries > [data-copy-row]"), last = all[all.length - 1]
+        const next = last.cloneNode(true)
+        next.removeAttribute("id")
+        next.removeAttribute("data-newest-copy")
+        last.dataset.wasNewest = "1"
+        document.getElementById("entries").append(next)
+      })
+      await tab.waitForTimeout(500)
+      const more = await tab.evaluate(() => {
+        cancelAnimationFrame(window.saw.on)
+        const all = [...document.querySelectorAll("#entries > [data-copy-row]")]
+        return {...window.saw, marked: window.saw.marked.length, before: getComputedStyle(all.at(-2).querySelector(".o-copy-row")).opacity}
+      })
+      if (more.older > 0 || more.marked || more.before !== "0") throw Error("with a new reply " + JSON.stringify(more))
+    })
     await step("a web link", async () => {
       const opened = context.waitForEvent("page", {timeout: 10000})
       await press(answer.getByRole("link", {name: "guide"}))
