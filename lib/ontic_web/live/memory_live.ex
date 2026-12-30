@@ -32,7 +32,7 @@ defmodule OnticWeb.MemoryLive do
 
   alias Ontic.Ontology.{Fact, Kind, LinkKind, Node, Resolver}
   alias OnticWeb.{FactComponents, Glyphs, ObjectComponents}
-  alias OnticWeb.Components.FactAuthorSheet
+  alias OnticWeb.Components.{FactAuthorSheet, MergeSheet}
   alias OnticWeb.ProjectLive.Facts
 
   @tabs ~w(facts decisions people schema)
@@ -61,6 +61,7 @@ defmodule OnticWeb.MemoryLive do
        review_filter: "",
        subject_filter: nil,
        subject_label: nil,
+       merging?: false,
        fact_ref: nil,
        projects: [],
        projects_by_id: %{},
@@ -142,6 +143,7 @@ defmodule OnticWeb.MemoryLive do
         kind_filter: kind_filter,
         review_filter: review_filter,
         subject_filter: subject_filter,
+        merging?: subject_filter != nil and params["merge"] == "1",
         fact_ref: fact_ref,
         filter_form:
           filter_form(%{
@@ -324,7 +326,8 @@ defmodule OnticWeb.MemoryLive do
         items =
           [
             %{label: "Open fact", icon: "hero-arrow-right-mini", patch: path},
-            %{label: "Copy fact reference", icon: "hero-document-duplicate-mini", copy: fact.ref}
+            %{label: "Copy fact reference", icon: "hero-document-duplicate-mini", copy: fact.ref},
+            merge_item(fact.subject_id)
           ] ++
             if fact[:project_slug] do
               [
@@ -350,7 +353,8 @@ defmodule OnticWeb.MemoryLive do
              Enum.find(socket.assigns.people, &(&1.person.id == id)) do
         build_row_ctx(params, person.name, [
           %{label: "Show facts", icon: "hero-arrow-right-mini", patch: path},
-          %{label: "Copy name", icon: "hero-document-duplicate-mini", copy: person.name}
+          %{label: "Copy name", icon: "hero-document-duplicate-mini", copy: person.name},
+          merge_item(person.id)
         ])
       end
 
@@ -612,6 +616,15 @@ defmodule OnticWeb.MemoryLive do
     end
   end
 
+  def handle_event("undo-merge", %{"change" => change_id}, socket) do
+    socket = socket |> mark_own_write() |> assign(fact_toast: nil)
+
+    case Ontology.unmerge(:owner, change_id) do
+      {:ok, _merge} -> {:noreply, socket |> put_flash(:info, "Taken back.") |> reload_all()}
+      {:error, _changed} -> {:noreply, put_flash(socket, :error, MergeSheet.too_late())}
+    end
+  end
+
   def handle_event("dismiss-fact-toast", _params, socket),
     do: {:noreply, assign(socket, fact_toast: nil)}
 
@@ -643,6 +656,22 @@ defmodule OnticWeb.MemoryLive do
       |> reload_all()
 
     {:noreply, socket}
+  end
+
+  def handle_info({:merge_sheet, :close}, socket),
+    do: {:noreply, push_patch(socket, to: memory_href(socket.assigns, %{}))}
+
+  def handle_info({:merge_sheet, {:merged, merge}}, socket) do
+    {:noreply,
+     socket
+     |> mark_own_write()
+     |> toast("Merged #{merge.loser.name} into #{merge.survivor.name}.", merge.change_id, :merge)
+     |> patch_after_write(%{"subject" => merge.survivor.id, "fact" => nil})}
+  end
+
+  def handle_info({:merge_sheet, :taken_back}, socket) do
+    {:noreply,
+     socket |> mark_own_write() |> put_flash(:info, "Taken back.") |> patch_after_write(%{})}
   end
 
   def handle_info({:fact_toast_expired, id}, socket) do
@@ -1819,6 +1848,14 @@ defmodule OnticWeb.MemoryLive do
     "#{target}, #{card}"
   end
 
+  defp merge_item(id) do
+    %{
+      label: "Merge with another",
+      icon: "hero-arrows-pointing-in-mini",
+      patch: "/memory?" <> URI.encode_query(%{"subject" => id, "merge" => "1"})
+    }
+  end
+
   defp build_row_ctx(params, label, items) do
     %{
       id: params["row"],
@@ -1858,6 +1895,12 @@ defmodule OnticWeb.MemoryLive do
           projects={@projects}
           kinds={@approved_kinds}
           link_kinds={@approved_link_kinds}
+        />
+        <.live_component
+          :if={@merging? && @loaded?}
+          module={MergeSheet}
+          id="merge-sheet-view"
+          node_id={@subject_filter}
         />
       </:overlays>
 
@@ -1912,6 +1955,15 @@ defmodule OnticWeb.MemoryLive do
               phx-click="clear-subject"
             />
           </span>
+          <.button
+            :if={@subject_label && @tab in ["facts", "decisions"]}
+            id="memory-merge"
+            intent={:tertiary}
+            size="sm"
+            patch={memory_href(assigns, %{"merge" => "1"})}
+          >
+            <.icon name="hero-arrows-pointing-in-mini" class="size-4" /> Merge with another
+          </.button>
         </div>
 
         <div
@@ -2058,7 +2110,11 @@ defmodule OnticWeb.MemoryLive do
           id="memory-fact-toast"
           undo={
             if @fact_toast.target_id do
-              if(@fact_toast.undo_mode == :retract, do: "undo-authored-fact", else: "undo-fact")
+              case @fact_toast.undo_mode do
+                :retract -> "undo-authored-fact"
+                :merge -> "undo-merge"
+                :change -> "undo-fact"
+              end
             end
           }
           undo_value={

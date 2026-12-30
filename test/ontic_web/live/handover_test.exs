@@ -548,6 +548,32 @@ defmodule OnticWeb.HandoverTest do
       assert has_element?(view, "#hs-toast-undo")
     end
 
+    @tag spec: "ontic.handover.digest_merges"
+    test "a project's own thing stays, though the other one is older", ctx do
+      own = ctx.triage.node_id
+
+      # An id from before the project.
+      loose = %Ontology.Node{
+        id: "018f0000-0000-7000-8000-000000000001",
+        kind_key: "project",
+        name: "triage-app",
+        name_key: "triage-app",
+        domain: ctx.triage.domain,
+        home_instance_id: Ontic.Instances.local!().id
+      }
+
+      Ontic.Ledger.transact(:owner, "Give the digest a proposed pair", fn _change ->
+        Repo.insert!(loose)
+        refs = Map.put(ctx.item.refs, "node_merges", [[loose.id, own, 0.8]])
+        {:ok, Repo.update!(Ecto.Changeset.change(ctx.item, refs: refs))}
+      end)
+
+      view = tab(ctx.conn)
+      view |> element("#digest-merge-node-#{own}-#{loose.id}") |> render_click()
+      assert %{merged_into_id: ^own} = Repo.get!(Ontology.Node, loose.id)
+      assert %{retired_at: nil} = Repo.get!(Ontology.Node, own)
+    end
+
     @tag spec: [
            "ontic.handover.digest_links_and_settles",
            "ontic.handover.scn.digest_filter_links",

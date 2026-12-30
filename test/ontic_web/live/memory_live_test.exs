@@ -655,4 +655,83 @@ defmodule OnticWeb.MemoryLiveTest do
     assert has_element?(view, "#fact-row-#{fact_b.ref}[aria-current='true']")
     refute has_element?(view, "#fact-row-#{fact_a.ref}[aria-current='true']")
   end
+
+  describe "merging two things" do
+    @describetag spec: ["ontic.web.shell.req.memory_merge", "ontic.ontology.req.merge_by_hand"]
+
+    setup do
+      name = unique("Harbor")
+      slug = unique("harbor")
+      {:ok, project} = Projects.create(:owner, %{name: name, slug: slug, domain: :personal})
+
+      {:ok, loose} =
+        Ontology.create_node(:owner, %{kind: "project", name: name <> " app", domain: :personal})
+
+      own = Repo.get!(Ontology.Node, project.node_id)
+      say!(own, "note", %{value: "Runs on two machines"})
+      say!(loose, "note", %{value: "Runs on two machines"})
+      fact = say!(loose, "note", %{value: "Written in Elixir"})
+      %{own: own, loose: loose, fact: fact}
+    end
+
+    defp open(conn, path) do
+      {:ok, view, _html} = live(conn, path)
+      render_async(view)
+      view
+    end
+
+    test "from the loose one: the project's own stays, and Undo takes it back", ctx do
+      %{own: own, loose: loose} = ctx
+      view = open(ctx.conn, "/memory?subject=#{loose.id}&domain=")
+      view |> element("#memory-merge") |> render_click()
+
+      view |> element("#merge-find") |> render_change(%{words: own.name})
+      view |> element("#merge-pick-#{own.id}") |> render_click()
+      assert has_element?(view, "#merge-stays-#{own.id}-input[checked]")
+      assert has_element?(view, "#merge-preview", "2 facts move to #{own.name}.")
+      assert has_element?(view, "#merge-preview", "1 of them is there already")
+
+      view |> form("#merge-stays") |> render_submit()
+      assert_patch(view)
+      render_async(view)
+      refute has_element?(view, "#merge-sheet")
+      assert has_element?(view, "#memory-subject-chip", own.name)
+      assert %{merged_into_id: into} = Repo.reload!(loose)
+      assert into == own.id
+
+      view |> element("#memory-fact-toast-undo") |> render_click()
+      assert %{retired_at: nil, merged_into_id: nil} = Repo.reload!(loose)
+    end
+
+    test "the owner turns it round, and takes it back from the sheet later", ctx do
+      %{own: own, loose: loose} = ctx
+
+      {:ok, _other} =
+        Ontology.create_node(:owner, %{kind: "project", name: "zz", domain: :personal})
+
+      view = open(ctx.conn, "/memory?subject=#{own.id}&merge=1&domain=")
+      view |> element("#merge-pick-#{loose.id}") |> render_click()
+      view |> element("#merge-stays") |> render_change(%{stays: loose.id})
+      assert has_element?(view, "#merge-preview", "1 fact moves to #{loose.name}.")
+      view |> element("#merge-stays") |> render_change(%{stays: own.id})
+      view |> form("#merge-stays") |> render_submit()
+
+      view = open(ctx.conn, "/memory?subject=#{own.id}&merge=1&domain=")
+      view |> element("#merge-take-back-#{loose.id}") |> render_click()
+      assert %{merged_into_id: nil} = Repo.reload!(loose)
+    end
+
+    test "says so in words when it is too late", ctx do
+      %{own: own, loose: loose, fact: fact} = ctx
+      {:ok, _merge} = Ontology.merge_nodes(:owner, own.id, loose.id)
+      %{replaced_by_id: now} = Repo.reload!(fact)
+      {:ok, _fact} = Ontology.confirm(:owner, now)
+
+      view = open(ctx.conn, "/memory?subject=#{own.id}&merge=1&domain=")
+      view |> element("#merge-take-back-#{loose.id}") |> render_click()
+      assert has_element?(view, "#merge-sheet-error", "can no longer be taken back")
+      assert %{merged_into_id: into} = Repo.reload!(loose)
+      assert into == own.id
+    end
+  end
 end

@@ -78,6 +78,7 @@ surface:
   - "lib/ontic_web/live/updates_live.ex"
   - "lib/ontic/updates/nightlies.ex"
   - "lib/ontic_web/live/memory_live.ex"
+  - "lib/ontic_web/components/merge_sheet.ex"
   - "lib/ontic_web/components/update_dot.ex"
   - "lib/ontic_web/plugs/theme_cookie.ex"
   - "lib/ontic_web/plugs/rail_mode_cookie.ex"
@@ -608,6 +609,9 @@ decisions:
 - id: ontic.web.shell.req.memory_place
   priority: must
   statement: "/memory (`OnticWeb.MemoryLive`) is a first-class place (`:memory`, chord `g m`, `#more-memory` in More, active under `OnticWeb.Nav.active(OnticWeb.MemoryLive, _, _)`) framed in `<.page width={:work}>` with segmented tabs for Facts, Decisions, People and Schema, a shared `<.filter_bar>` for search, domain, project, kind and review state (facts that were put away show only under Put away), `<.row_menus>` rows with an inline `<.sheet desk={:inline}>` fact panel (`OnticWeb.FactComponents.fact_panel/1`), owner schema approve and reject actions, and primary Add fact and Add decision controls opening `OnticWeb.Components.FactAuthorSheet` in place. Decisions leaves out who decided, why and what a decision supersedes unless one of them needs review or the decision has no other claim in the chosen domain and project (`Ontic.Ontology.Resolver.without_record/2`), whatever the search or review filter, and pages by the rows it draws. A replaced decision's rows read \"Superseded by\" with the replacement's name in place of the time."
+- id: ontic.web.shell.req.memory_merge
+  priority: must
+  statement: "The owner makes two things one on /memory. Merge with another stands beside About (#memory-merge) and in the menu of a fact's and a person's row, and `?subject=ID&merge=1` opens it. `OnticWeb.Components.MergeSheet` finds the other one, lets the owner pick which of the two stays, and says before Merge what moves, what both have and where a conflict can wait (ontic.ontology.req.merge_by_hand). A toast then offers Undo, and the sheet lists what was merged into a thing before, each with Take back. When some of these facts changed since, both say so in words and change nothing."
 - id: ontic.web.shell.req.prs_federation
   priority: must
   statement: "Peer snapshots (`GET /peer/v1/snapshot`) include domain-filtered `pr_watches` containing only safe enums, counts, timestamps, and Ontic watcher metadata (never untrusted GitHub PR titles, branch names, check names, or raw error strings) and `capabilities.pr_watches: true`. `Ontic.Fleet.Remote.pr_watches/1` normalizes and groups peer PR watches with `instance`, `down`, and `domain`, and `Ontic.Fleet.Remote.operate_pr_watch/3` calls operator-only, domain-checked `POST /peer/v1/operator/pr_watches/{check_now,stop,watch}` endpoints. `/prs` (`OnticWeb.PrsLive` and `OnticWeb.PrWatchView`) federates peer PR watches with `<.instance_tag>`, an `Offline` lamp with disabled remote actions when a peer is down, the owner's name, mark and link to its live thread there (`target_slug`; from an older peer the owner's own row in the snapshot, else its machine's page), plain words such as `This agent is gone` for an owner that no longer exists (`target_gone`; over a link for one domain such a watch goes by the domain of its repository), never an unknown mark, a Machine `<.segmented>` filter (`All`, `Local`, and enabled peers), and live refresh on `:fleet_refreshed` from `OnticWeb.Live.Shell`. `OnticWeb.Components.WatchPrSheet` provides one reusable in-place Watch PR sheet shared across `/prs`, Thread Inspector Ledger, and Project Work without navigating away."
@@ -1273,6 +1277,7 @@ decisions:
     - ontic.web.shell.req.work_host_pages
     - ontic.web.shell.req.federated_views
     - ontic.web.shell.req.memory_place
+    - ontic.web.shell.req.memory_merge
     - ontic.web.shell.req.prs_page
     - ontic.web.shell.req.prs_federation
     - ontic.web.shell.req.ask_about
