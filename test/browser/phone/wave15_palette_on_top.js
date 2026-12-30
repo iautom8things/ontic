@@ -136,19 +136,18 @@ async page => {
       if (await note.inputValue() !== "After the import") failed.push(width + " lost the note")
       await shot("came-back")
 
-      // The expanded widget sits in the browser's top layer, and its frame
-      // keeps the keyboard to itself.
+      // A widget opens in the workbench. Its frame lies over the workbench and keeps the keyboard to itself.
       await go(review)
-      const widget = el("#entries [data-widget]").first()
+      const widget = el("#entries section[data-marker^=part-] > button").first()
       await widget.scrollIntoViewIfNeeded()
-      await widget.locator("[data-widget-act=expand]").click()
-      if (!phone) await widget.locator("[data-widget-act=expand]").click()
-      await el("dialog[data-state=open]").waitFor()
-      await over("an expanded widget")
-      await widget.frameLocator("iframe").locator("input[type=text]").fill("Nightly")
+      await widget.click()
+      const frame = "#thread-workbench[data-state=open] #workbench-frames [data-frame]:not([data-parked]) iframe"
+      await el(frame).waitFor()
+      await tab.waitForTimeout(400)
+      await over("an open widget")
+      await tab.frameLocator(frame).locator("input[type=text]").fill("Nightly")
       await over("a widget's own field*")
-      if (phone) await over("the widget by its Search", () => el("dialog[data-state=open] [data-sheet-search]").tap())
-      await tab.keyboard.press("Escape")
+      if (phone) await over("the widget by its Search", () => el("#thread-workbench-search").tap())
 
       let opened = 0
       for (const path of ["/", "/chat/triage-pm", review, "/threads", "/projects", "/projects/triage", "/workers", "/tickets",
