@@ -221,7 +221,8 @@ defmodule Ontic.Ontology.Sync.Things do
     :sha256 |> :crypto.hash(Jason.encode!(Enum.sort(lines))) |> Base.encode16(case: :lower)
   end
 
-  # What may be sent. The names are screened once, as they never change.
+  # What may be sent. The names are screened once. join!/2 asks again when the one that stays
+  # gets another name.
   defp open(project) do
     rows =
       Repo.all(
@@ -329,7 +330,8 @@ defmodule Ontic.Ontology.Sync.Things do
 
       for other <- rows, other.project_id != project.id do
         owner = Repo.get!(Project, other.project_id)
-        put!(Map.merge(Map.from_struct(other) |> Map.delete(:__meta__), seen(to, best, owner)))
+        kept = other |> Map.from_struct() |> Map.drop([:__meta__, :secret])
+        put!(Map.merge(kept, seen(to, best, owner)))
       end
     end
   end

@@ -501,6 +501,22 @@ defmodule Ontic.Ontology.Sync.ThingsTest do
       TestEnv.put(Ontic.Secrets, impl: __MODULE__.Found)
       assert {[%{"goes" => "bo"}], _digest} = joined([one("bo", "al", 1)], [one("key", "al", 1)])
     end
+
+    test "scans the names again when another project's word changes the one that stays" do
+      TestEnv.put(Ontic.Secrets, impl: __MODULE__.Found)
+      {:ok, kites} = Projects.create(:owner, %{name: "Kite shop", domain: :work})
+      {:ok, boats} = Projects.create(:owner, %{name: "Boats", domain: :work})
+
+      :ok = Things.take(boats, [one("bo", "al", 1)])
+      assert [%{"stays" => "al"}] = Things.states(boats)
+
+      :ok = Things.take(kites, [one("bo", "key", 3)])
+      assert Things.states(boats) == []
+
+      # It stays home no longer than the name is there.
+      :ok = Things.take(kites, [one("bo", "cy", 5)])
+      assert [%{"stays" => "cy", "rev" => 5}] = Things.states(boats)
+    end
   end
 
   defmodule Found do
