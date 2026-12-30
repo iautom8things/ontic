@@ -1116,6 +1116,18 @@ a:has(> .md-url-icon):focus-visible::before {
   }
 }
 
+/* An agent's words on a card that waits for the owner keep the size of the
+   card's own text (HoldWords.agent_words/1), so the utility on the element
+   wins over the thread's prose. */
+.md-prose.o-card-words {
+  font-size: revert-layer;
+  line-height: revert-layer;
+}
+
+.md-prose.o-card-words > * + * {
+  margin-top: var(--o-gap-para-phone);
+}
+
 /* A fence: a bar with its language and Copy over lines that wrap inside
    the box, each hanging 2 ch inside its own indent (--i, at most 8), at
    the code block size. Its code reads the pre's size, not the inline one. */

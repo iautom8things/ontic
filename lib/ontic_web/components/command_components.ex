@@ -9,6 +9,7 @@ defmodule OnticWeb.Components.CommandComponents do
   """
   use OnticWeb, :html
 
+  import OnticWeb.Components.HoldWords, only: [agent_words: 1]
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
   alias Ontic.{Activity, Diagnose, Stamp}
@@ -623,9 +624,7 @@ defmodule OnticWeb.Components.CommandComponents do
           )}
         </p>
       </div>
-      <p :if={@reason} id={@id <> "-reason"} class="text-body-sm wrap-anywhere text-ink">
-        {@reason}
-      </p>
+      <.agent_words :if={@reason} id={@id <> "-reason"} text={@reason} />
       <div class="grid min-w-0 grid-cols-1 gap-1">
         <p class="flex items-baseline justify-between gap-2 text-meta text-graphite">
           <span class="font-semibold">Command</span>
@@ -643,10 +642,12 @@ defmodule OnticWeb.Components.CommandComponents do
           >{@environment}</code>
         </.fact>
       </dl>
-      <p :if={@instruction} id={@id <> "-instruction"} class="text-body-sm wrap-anywhere text-ink">
-        <span class="text-graphite">They will be asked to:</span>
-        {@instruction}
-      </p>
+      <p
+        :if={@instruction}
+        id={@id <> "-instruction"}
+        class="text-body-sm whitespace-pre-wrap wrap-anywhere text-ink"
+        phx-no-format
+      ><span class="text-graphite">They will be asked to:</span> {@instruction}</p>
       <p id={@id <> "-rule"} class="text-meta text-ink-2">
         Runs as you, with your logins. {after_words(@cron)}
       </p>

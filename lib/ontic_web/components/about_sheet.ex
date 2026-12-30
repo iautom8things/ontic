@@ -14,6 +14,8 @@ defmodule OnticWeb.AboutSheet do
   """
   use OnticWeb, :live_component
 
+  import OnticWeb.Components.HoldWords, only: [agent_words: 1]
+
   import OnticWeb.ObjectComponents,
     only: [approval_failed: 1, chose: 1, own_words_opts: 2, pinned_choices: 1]
 
@@ -372,9 +374,11 @@ defmodule OnticWeb.AboutSheet do
           class="grid max-h-sheet-foot overflow-y-auto overscroll-contain shrink-0 gap-2 border-t border-line px-4 pt-3 pb-safe-sheet desk:pb-4"
         >
           <%= if @hold.kind == :decision_ask do %>
-            <p class="line-clamp-2 text-body-sm text-ink wrap-anywhere">
-              {About.words(@hold.payload["question"], @hold)}
-            </p>
+            <.agent_words
+              id="about-question"
+              text={About.words(@hold.payload["question"], @hold) || ""}
+              class="max-h-32 overflow-y-auto text-body-sm text-ink"
+            />
             <.pinned_choices
               :if={@row}
               row={@row}

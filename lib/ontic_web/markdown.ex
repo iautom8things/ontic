@@ -259,8 +259,8 @@ defmodule OnticWeb.Markdown do
   the `i`th marker, in order. Options: `open: true` for a message still
   streaming, `chips: false` to leave markers as text, `id` to prefix the
   ids of the reference sheets (one per message on a page; by default one
-  made from the text), and `evidence: false` to keep a trailing Evidence
-  section in the prose.
+  made from the text), `evidence: false` to keep a trailing Evidence
+  section in the prose, and `breaks: true` to draw each line break as one.
 
   `entities: %{slug => :project | :agent}` turns on Ontic's links
   (ontic.web.threads.req.entity_links). A link to exactly one of Ontic's
@@ -487,7 +487,11 @@ defmodule OnticWeb.Markdown do
 
     {html, uuids} =
       doc
-      |> MDEx.to_html!(extension: @extension, render: [escape: true], sanitize: @sanitize)
+      |> MDEx.to_html!(
+        extension: @extension,
+        render: [escape: true, hardbreaks: Keyword.get(opts, :breaks, false)],
+        sanitize: @sanitize
+      )
       |> quote_attributes()
       |> code_blocks(open_fence?)
       |> tables()
