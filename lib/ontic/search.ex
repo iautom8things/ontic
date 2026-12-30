@@ -7,7 +7,7 @@ defmodule Ontic.Search do
   alias Ontic.Bw.Store
   alias Ontic.Ontology.{Fact, FactSource, Node}
   alias Ontic.Projects.Project
-  alias Ontic.Search.Words
+  alias Ontic.Search.{PullRequests, Words}
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
@@ -26,10 +26,11 @@ defmodule Ontic.Search do
     sessions: [],
     tickets: [],
     ticket_errors: [],
-    fleet: %{threads: [], workers: [], projects: []}
+    pull_requests: [],
+    fleet: %{threads: [], workers: [], projects: [], pull_requests: []}
   }
 
-  @groups [:threads, :projects, :agents, :facts, :sessions, :tickets, :fleet]
+  @groups [:threads, :projects, :agents, :facts, :sessions, :tickets, :pull_requests, :fleet]
 
   @doc """
   Returns matches by kind, up to :limit in each group. `:only` names the
@@ -46,8 +47,9 @@ defmodule Ontic.Search do
   slug, repo key, working folder name and description; a pinned project outranks an
   unpinned one that matches as well. `:repos`
   holds the local repos no project tracks yet, from the catalog snapshot.
-  `:fleet` holds the agents, workers and projects of the owner's other
-  machines that match, initially 5 of each, from their last snapshots in
+  `:pull_requests` holds those a watch knows (`Ontic.Search.PullRequests`).
+  `:fleet` holds the agents, workers, projects and pull requests of the owner's
+  other machines that match, initially 5 of each, from their last snapshots in
   memory (`Ontic.Fleet.Remote.search/2`), so it sends nothing over the
   network.
 
@@ -172,6 +174,9 @@ defmodule Ontic.Search do
     {tickets, errors} = ticket_matches(words, limit)
     %{tickets: tickets, ticket_errors: errors}
   end
+
+  defp group(:pull_requests, words, limit),
+    do: %{pull_requests: PullRequests.local(words, limit)}
 
   defp group(:fleet, words, limit), do: %{fleet: Ontic.Fleet.Remote.search(words.text, limit)}
 

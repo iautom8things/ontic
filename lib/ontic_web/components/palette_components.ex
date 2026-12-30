@@ -32,6 +32,7 @@ defmodule OnticWeb.PaletteComponents do
   # Groups that show this many rows, then Show all: sessions repeat one
   # agent's name many times over, so they never push threads off screen.
   @linked "Messages on other machines"
+  @pull_requests "Pull requests"
   @capped %{"Sessions" => 5, "Messages" => 8, @linked => 8}
 
   # Reading 30 days of messages waits for a pause in the typing; the next
@@ -50,7 +51,8 @@ defmodule OnticWeb.PaletteComponents do
       {"Threads", [:threads, :fleet]},
       {"Projects", [:projects, :fleet]},
       {"Agents", [:agents]},
-      {"Tickets", [:tickets]}
+      {"Tickets", [:tickets]},
+      {@pull_requests, [:pull_requests, :fleet]}
     ],
     host: [{"Machines", [:machines]}, {"Skills", [:skills]}, {"MCP servers", [:mcp]}],
     facts: [{"Facts", [:facts]}],
@@ -58,8 +60,12 @@ defmodule OnticWeb.PaletteComponents do
     linked: [{@linked, [:linked]}],
     sessions: [{"Sessions", [:sessions]}]
   ]
-  @named ["Threads", "Projects", "Agents", "Tickets"]
-  @fleet_kinds %{"Threads" => [:threads, :workers], "Projects" => [:projects]}
+  @named ["Threads", "Projects", "Agents", "Tickets", @pull_requests]
+  @fleet_kinds %{
+    "Threads" => [:threads, :workers],
+    "Projects" => [:projects],
+    @pull_requests => [:pull_requests]
+  }
 
   def on_mount(:default, _params, session, socket) do
     search = Map.get(session, "palette_search", Search)
@@ -436,7 +442,7 @@ defmodule OnticWeb.PaletteComponents do
       )
     )
     |> Enum.map(fn row ->
-      rank = min(Search.rank(row.label, words), Search.rank(row[:ref], words))
+      rank = min(name_rank(row, words), Search.rank(row[:ref], words))
       at = row[:used] || used[row[:used_id]]
       row = Map.put(row, :last?, row[:old] == true and rank > 0)
       {{row.last?, rank, if(rank < 5 and at, do: -DateTime.to_unix(at), else: 0)}, row}
@@ -446,6 +452,10 @@ defmodule OnticWeb.PaletteComponents do
   end
 
   defp best_first(rows, _label, _query, _used, _old), do: rows
+
+  # A pull request goes by its number too.
+  defp name_rank(row, words),
+    do: [row.label | row[:names] || []] |> Enum.map(&Search.rank(&1, words)) |> Enum.min()
 
   defp used_at(visible) do
     threads = visible[:threads] || []
@@ -658,14 +668,18 @@ defmodule OnticWeb.PaletteComponents do
       Enum.map(
         fleet[:projects] || [],
         &fleet_row(&1, "project", %{label: &1.slug, glyph: :project})
-      )
+      ) ++
+      Enum.map(fleet[:pull_requests] || [], fn pull_request ->
+        row = result(:pull_requests, pull_request)
+        Map.merge(row, fleet_row(pull_request, "pull-request", %{tag: row.tag}))
+      end)
   end
 
   defp fleet_row(item, kind, row) do
     Map.merge(row, %{
       remote_id: kind <> "-" <> item.key,
       instance: item.instance,
-      tag: item[:down] && "Offline",
+      tag: if(item[:down], do: "Offline", else: row[:tag]),
       path: item[:path] || Ontic.Fleet.Remote.thread_path(item.instance)
     })
   end
@@ -723,6 +737,7 @@ defmodule OnticWeb.PaletteComponents do
   defp match_id(%{thread: %{id: id}}), do: {:thread, id}
   defp match_id(%kind{id: id}), do: {kind, id}
   defp match_id(%{repo_key: key}), do: {:repo, key}
+  defp match_id(%{pr_number: _number, id: id}), do: {:pull_request, id}
   defp match_id({%Ontic.Ontology.Fact{id: id}, _project}), do: {:fact, id}
   defp match_id({%{path: path}, %{"id" => id}}), do: {path, id}
 
@@ -848,6 +863,18 @@ defmodule OnticWeb.PaletteComponents do
     }
   end
 
+  defp result(:pull_requests, pull_request) do
+    %{
+      label: pull_request.title || pull_request.ref,
+      names: pull_request.names,
+      detail: pull_request.title && pull_request.ref,
+      path: pull_request.path,
+      icon: Nav.place(:prs).icon,
+      used: pull_request.used,
+      tag: ended_tag(pull_request.status)
+    }
+  end
+
   defp result(:sessions, %{session: session, agent: agent, worker: worker}) do
     name = (worker && worker.title) || (agent && agent.name)
     time = Ontic.Stamp.stamp(session.started_at || session.inserted_at)
@@ -858,6 +885,10 @@ defmodule OnticWeb.PaletteComponents do
       harness: session.harness
     }
   end
+
+  defp ended_tag(:merged), do: "Merged"
+  defp ended_tag(:closed), do: "Closed"
+  defp ended_tag(_open_or_not_watched), do: nil
 
   # A brief's worker with no title goes by the words of its ref,
   # adhoc-<words>-<4 hex>.
@@ -1108,7 +1139,7 @@ defmodule OnticWeb.PaletteComponents do
 
     {names, rest} = Enum.split_with(groups, &(elem(&1, 0) in [:names, :host]))
     {names, finished} = finished_workers(names)
-    exact? = fn {_, _, rows} -> Enum.any?(rows, &(Search.rank(&1.label, words) == 0)) end
+    exact? = fn {_, _, rows} -> Enum.any?(rows, &(name_rank(&1, words) == 0)) end
     groups = Enum.sort_by(names, &(not exact?.(&1))) ++ rest
     for({_, label, rows} <- groups, do: {label, rows}) ++ finished
   end

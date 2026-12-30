@@ -783,6 +783,11 @@ defmodule OnticWeb.DomainFocus do
 
   def domain_of(%Project{} = project, lookup), do: project_of(project, lookup)
   def domain_of(%{repo_key: _key, domain: domain}, _lookup), do: domain
+
+  # A pull request is where its repository's project is, as on /prs.
+  def domain_of(%{pr_number: _number, project: project, domain: domain}, lookup),
+    do: if(project, do: project_of(project, lookup), else: domain)
+
   def domain_of({_fact, %Project{} = project}, lookup), do: project_of(project, lookup)
 
   def domain_of(%{session: %Session{} = session, agent: _agent, worker: _worker}, lookup),

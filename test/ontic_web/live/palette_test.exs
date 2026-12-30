@@ -485,6 +485,86 @@ defmodule OnticWeb.PaletteTest do
     refute html =~ "0f3a9c21"
   end
 
+  @tag spec: "ontic.web.shell.req.palette_pull_requests"
+  test "a pull request is found by its number, title or branch, here and on a linked machine",
+       %{conn: conn} do
+    on_exit(fn -> OnticWeb.DomainFocus.set(:all) end)
+    now = DateTime.utc_now()
+
+    watch = fn number, attrs ->
+      Repo.insert!(
+        struct!(
+          %Ontic.PrWatcher.Watch{
+            repo_slug: "northwind/cedar",
+            pr_number: number,
+            domain: :work,
+            target_kind: :agent,
+            target_ref: Ecto.UUID.generate(),
+            state_changed_at: now,
+            expires_at: DateTime.add(now, 7, :day)
+          },
+          attrs
+        )
+      )
+    end
+
+    open = watch.(412, details: %{"title" => "Retry the kiln", "head_ref" => "fix/oven-door"})
+    watch.(412, status: :stopped, target_ref: Ecto.UUID.generate())
+    merged = watch.(4120, status: :merged, details: %{"title" => "Close step 412"})
+    home = watch.(77, domain: :personal, details: %{"title" => "Paint the shed"})
+
+    Ontic.FleetStub.use_stub!()
+
+    far = %{"id" => "pw-1", "repo_slug" => "northwind/birch", "pr_number" => 412}
+
+    Ontic.FleetStub.peer!("annex", %{
+      status: :online,
+      snapshot: Map.put(Ontic.FleetStub.snapshot(), "pr_watches", [far]),
+      last_seen_at: now
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    group = "#palette-group-pull-requests"
+
+    for query <- ["#412", "412"] do
+      search_palette(view, query)
+
+      assert ["Retry the kiln", "northwind/birch #412", "Close step 412"] -- labels(view, group) ==
+               []
+
+      assert List.last(labels(view, group)) == "Close step 412"
+    end
+
+    assert has_element?(view, ~s(#{group} a[href="/prs?item=#{open.id}"]), "northwind/cedar #412")
+    assert has_element?(view, ~s(#{group} a[href="/prs?item=annex--pw-1"]), "annex")
+
+    # /prs lists an ended one for a week, its filter for ended ones as long as it is known.
+    ended =
+      "/prs?" <> URI.encode_query(state: "ended", q: "northwind/cedar #4120", item: merged.id)
+
+    assert has_element?(view, ~s(#{group} a[href="#{ended}"]), "Merged")
+
+    for query <- ["kiln", "oven"] do
+      search_palette(view, query)
+      assert labels(view, group) == ["Retry the kiln"]
+    end
+
+    # The focus hides one of the other domain, and says that there is one.
+    OnticWeb.DomainFocus.set(:work)
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    search_palette(view, "shed")
+    refute has_element?(view, group)
+    assert has_element?(view, "#palette-scope-switch", "1 more in Personal")
+
+    # Opened from Search all, it shows on /prs under that focus too.
+    {:ok, prs, _html} = live(conn, "/prs?item=#{home.id}")
+    render_async(prs)
+    assert has_element?(prs, "#pr-row-#{home.id}")
+    {:ok, prs, _html} = live(conn, ~p"/prs")
+    render_async(prs)
+    refute has_element?(prs, "#pr-row-#{home.id}")
+  end
+
   @tag spec: "ontic.attention.bw_index_snapshot"
   test "a ticket on a project's own board names the project, not its id", %{conn: conn} do
     {:ok, project} = Projects.create(:owner, %{name: "Quokka", domain: :personal})
