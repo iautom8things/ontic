@@ -9635,6 +9635,9 @@ defmodule OnticWeb.ThreadLive do
     |> worker_start_card(stamped)
     |> swarm_card(stamped)
     |> streamed(stamped, changed)
+    |> then(
+      &Enum.reduce(Entries.dropped(stamped), &1, fn id, socket -> drop_entry(socket, id) end)
+    )
     |> put_entries(changed)
     |> settle_work()
     |> shown(changed)

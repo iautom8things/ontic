@@ -871,6 +871,34 @@ defmodule OnticWeb.ThreadLiveTest do
     assert_reply view, %{text: "The checks passed."}
   end
 
+  @tag spec: "ontic.harness.acp.req.history_from_store"
+  test "a Claude turn that ends with no reply keeps its page, and only a stopped reply leaves it",
+       %{conn: conn, s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    view = page(conn, ~p"/chat/triage-pm")
+    render_async(view, 5_000)
+    pid = view.pid
+
+    event = fn seq, event ->
+      stamped = %{seq: seq, at: DateTime.utc_now(), event: event}
+      send(pid, {:session, id, {:event, stamped}})
+      render(view)
+    end
+
+    event.(1_001, {:turn_started, %{turn: 1, by: :owner}})
+    event.(1_002, {:turn_done, %{}})
+    assert view.pid == pid and Process.alive?(pid)
+
+    event.(1_003, {:turn_started, %{turn: 2, by: :owner}})
+    event.(1_004, {:text_delta, %{message_id: "try-1", text: "First try."}})
+    assert has_element?(view, "#msg-try-1")
+    event.(1_005, {:message_dropped, %{message_id: "try-1"}})
+    event.(1_006, {:text_delta, %{message_id: "try-2", text: "It is done."}})
+    refute has_element?(view, "#msg-try-1")
+    assert has_element?(view, "#msg-try-2", "It is done.")
+  end
+
   defp ask!(id, command, request_id) do
     session = Repo.get!(Session, id)
 

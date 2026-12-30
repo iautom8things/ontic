@@ -152,7 +152,13 @@ defmodule Ontic.Harness.ACP do
   one that outlives its turn.
   """
   @callback own_job(tool_call :: map(), tool()) :: {:now | :left, map()} | nil
-  @optional_callbacks configure: 2,
+  @doc """
+  Whether the harness stopped the reply `text` and tries again. Asked when the
+  next step's text follows with no call between.
+  """
+  @callback stopped_reply?(text :: String.t(), t()) :: boolean()
+  @optional_callbacks stopped_reply?: 2,
+                      configure: 2,
                       opened: 1,
                       failure: 2,
                       silence: 1,
@@ -177,7 +183,9 @@ defmodule Ontic.Harness.ACP do
     :prompt,
     :waiting,
     :message,
+    :step,
     :thinking,
+    text: "",
     gate: Ontic.Runtime.Gate,
     instructions: "",
     mode: :ask,
@@ -660,6 +668,8 @@ defmodule Ontic.Harness.ACP do
         cancelling: false,
         tokens?: false,
         message: nil,
+        step: nil,
+        text: "",
         thinking: nil,
         answered: MapSet.new(),
         tools: %{},
@@ -898,18 +908,24 @@ defmodule Ontic.Harness.ACP do
 
   defp notification(_method, _params, state), do: {[], [], state}
 
-  defp update("agent_message_chunk", %{"content" => %{"type" => "text", "text" => text}}, state)
+  defp update(
+         "agent_message_chunk",
+         %{"content" => %{"type" => "text", "text" => text}} = update,
+         state
+       )
        when is_binary(text) do
+    {ended, state} = next_step(update["messageId"], state)
     {thinking, state} = thinking_off(state)
     {left, state} = left_running(state, fn _job -> true end)
     {id, state} = message_id(state)
     said? = state.said? or String.trim(text) != ""
 
-    {thinking ++ left ++ [{:text_delta, %{message_id: id, text: text}}], [],
-     %{state | said?: said?}}
+    state = %{state | said?: said?, step: update["messageId"], text: state.text <> text}
+    {ended ++ thinking ++ left ++ [{:text_delta, %{message_id: id, text: text}}], [], state}
   end
 
   defp update("agent_thought_chunk", update, state) do
+    {ended, state} = next_step(update["messageId"], state)
     {id, state} = message_id(state)
     start = if state.thinking, do: [], else: [{:thinking, %{message_id: id, on: true}}]
 
@@ -922,7 +938,7 @@ defmodule Ontic.Harness.ACP do
           []
       end
 
-    {start ++ delta, [], %{state | thinking: id}}
+    {ended ++ start ++ delta, [], %{state | thinking: id}}
   end
 
   defp update(variant, %{"toolCallId" => call_id} = update, state)
@@ -1615,8 +1631,9 @@ defmodule Ontic.Harness.ACP do
 
   ## Messages
 
-  # agy's chunks carry no message id, so the client names each message of a
-  # turn: a message ends where a tool call starts or the turn ends.
+  # The client names each message of a turn, since not every chunk carries an
+  # id: a message ends where a tool call starts, the turn ends or the text of
+  # another step begins.
   defp message_id(%{message: nil} = state) do
     count = state.count + 1
     id = "#{state.acp_id}:#{state.turn}:#{count}"
@@ -1624,6 +1641,24 @@ defmodule Ontic.Harness.ACP do
   end
 
   defp message_id(state), do: {state.message, state}
+
+  # agy names the step of each chunk since 1.5.28. Text of another step right
+  # after a message is a new reply, or agy's next try at one it stopped.
+  defp next_step(step, %{step: open} = state)
+       when is_nil(step) or is_nil(open) or step == open,
+       do: {[], state}
+
+  defp next_step(_step, %{message: id, text: text} = state) do
+    if function_exported?(state.agent, :stopped_reply?, 2) and
+         state.agent.stopped_reply?(text, state) do
+      {thinking, state} = thinking_off(state)
+
+      {thinking ++ [{:message_dropped, %{message_id: id}}],
+       %{state | message: nil, step: nil, text: ""}}
+    else
+      close_message(state)
+    end
+  end
 
   defp thinking_off(%{thinking: nil} = state), do: {[], state}
 
@@ -1639,7 +1674,7 @@ defmodule Ontic.Harness.ACP do
 
       id ->
         {thinking ++ [{:message_done, %{message_id: id, role: :assistant}}],
-         %{state | message: nil}}
+         %{state | message: nil, step: nil, text: ""}}
     end
   end
 

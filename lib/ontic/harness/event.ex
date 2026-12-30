@@ -58,6 +58,8 @@ defmodule Ontic.Harness.Event do
           | {:turn_started, %{optional(:turn) => pos_integer(), by: :owner | :agent | :system}}
           | {:text_delta, %{message_id: String.t(), text: String.t()}}
           | {:message_done, %{message_id: String.t(), role: :assistant | :user}}
+          # In place of message_done: the harness stopped this reply and tries again.
+          | {:message_dropped, %{message_id: String.t()}}
           | {:thinking_delta, %{message_id: String.t() | nil, text: String.t()}}
           | {:thinking, %{message_id: String.t(), on: boolean()}}
           | {:tool_started,
