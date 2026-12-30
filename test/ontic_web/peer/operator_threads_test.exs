@@ -1451,7 +1451,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert %{"pinned" => true} = pinned = row.()
     refute pinned["unread_reply"]
     assert json_response(row_act(thread.id, "unpin"), 200)
-    assert %{"pinned" => false} = row.()
+    refute row.()["pinned"]
     assert json_response(row_act(thread.id, "unread"), 200)
     assert %{"unread_reply" => true} = row.()
 

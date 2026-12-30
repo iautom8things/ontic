@@ -96,6 +96,25 @@ defmodule Ontic.Tools.UnnamedStartTest do
     assert_received {:asked, "annex", %{"place" => "auto", "start_id" => _id}}
   end
 
+  test "a machine whose list of workers was cut has as many free places as it says" do
+    link!(annex: 400)
+
+    places = fn ->
+      [%{places: places}] = Workers.Machines.linked(:work)
+      places
+    end
+
+    say = fn field, value ->
+      Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot[field], value))
+    end
+
+    # An older Ontic sends its list alone.
+    say.("workers", for(state <- ~w(running idle), do: %{"ref" => state, "state" => state}))
+    assert places.() == 49
+    say.("active_workers_count", 12)
+    assert places.() == 38
+  end
+
   test "a busy machine leaves no row and the next one is asked, and at last this one", %{ctx: ctx} do
     link!(annex: 400, barn: 300)
     full!()
