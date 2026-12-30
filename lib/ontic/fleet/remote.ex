@@ -36,7 +36,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
   alias Ontic.CommandRoutines.{Routine, Run}
-  alias Ontic.Fleet.{Answer, Contents, Peer, Starters, Store}
+  alias Ontic.Fleet.{Answer, Contents, FactSync, Peer, Starters, Store}
   alias Ontic.Holds.Hold
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
@@ -2060,6 +2060,8 @@ defmodule Ontic.Fleet.Remote do
              )
            ),
          %{} = there <- there(instance, there) do
+      # Its facts follow by themselves. The answer does not wait for them.
+      FactSync.soon(instance)
       {:ok, there, present(body["note"])}
     else
       {:cannot, why} -> {:error, {:refused, why}}
@@ -2075,8 +2077,12 @@ defmodule Ontic.Fleet.Remote do
   """
   @spec take_lead(String.t(), Project.t()) ::
           {:ok, Project.t()} | {:error, :offline | :timeout | :updating | {:refused, String.t()}}
-  def take_lead(instance, %Project{} = project),
-    do: post_lead(instance, project, %{take: true}, @lead_ms)
+  def take_lead(instance, %Project{} = project) do
+    with {:ok, project} <- post_lead(instance, project, %{take: true}, @lead_ms) do
+      FactSync.soon(instance)
+      {:ok, project}
+    end
+  end
 
   @doc "Tells `instance` the pin that `project` has here, and learns the one it has after that."
   @spec send_lead_pin(String.t(), Project.t()) ::

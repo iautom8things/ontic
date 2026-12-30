@@ -2996,7 +2996,7 @@ defmodule Ontic.Attention do
       item_id:
         case Pending.open_for_conflict(conflict.id) do
           [item | _] -> item.id
-          [] -> nil
+          [] -> conflict.id
         end,
       title: "#{a.subject.name} #{label}",
       label: label,
@@ -3122,14 +3122,9 @@ defmodule Ontic.Attention do
   @spec combine_conflict(String.t(), String.t(), keyword()) ::
           {:ok, %{change_id: String.t(), fact: Fact.t()}} | {:error, term()}
   def combine_conflict(item_id, text, opts \\ []) do
-    with %Item{kind: :conflict, refs: %{"conflict_id" => id}} <-
-           Pending.get(item_id) || {:error, :not_found},
-         {:ok, %{fact: fact}} <- Ontology.combine(actor(opts), id, text) do
-      {:ok, %{change_id: Pending.get(item_id).settled_change_id, fact: fact}}
-    else
-      %Item{} -> {:error, :not_a_conflict}
-      error -> error
-    end
+    with {:ok, id} <- conflict_of(item_id),
+         {:ok, %{fact: fact}} <- Ontology.combine(actor(opts), id, text),
+         do: {:ok, %{change_id: closed_by(id), fact: fact}}
   end
 
   @doc """
@@ -3139,14 +3134,29 @@ defmodule Ontic.Attention do
   @spec resolve_conflict(String.t(), :a | :b | :both, keyword()) ::
           {:ok, %{change_id: String.t()}} | {:error, term()}
   def resolve_conflict(item_id, keep, opts \\ []) when keep in [:a, :b, :both] do
-    with %Item{kind: :conflict, refs: %{"conflict_id" => id}} <-
-           Pending.get(item_id) || {:error, :not_found},
-         {:ok, _conflict} <- Ontology.resolve_conflict(actor(opts), id, keep) do
-      {:ok, %{change_id: Pending.get(item_id).settled_change_id}}
-    else
+    with {:ok, id} <- conflict_of(item_id),
+         {:ok, _conflict} <- Ontology.resolve_conflict(actor(opts), id, keep),
+         do: {:ok, %{change_id: closed_by(id)}}
+  end
+
+  # A conflict that came with the facts of a linked machine has no item, so its card sends its
+  # own id.
+  defp conflict_of(id) do
+    case Pending.get(id) do
+      %Item{kind: :conflict, refs: %{"conflict_id" => conflict_id}} -> {:ok, conflict_id}
       %Item{} -> {:error, :not_a_conflict}
-      error -> error
+      nil -> if Repo.get(Conflict, id), do: {:ok, id}, else: {:error, :not_found}
     end
+  end
+
+  defp closed_by(conflict_id) do
+    Repo.one(
+      from r in "change_rows",
+        where: r.table_name == "conflicts" and r.row_id == ^conflict_id and r.op == "UPDATE",
+        order_by: [desc: r.at],
+        limit: 1,
+        select: type(r.change_id, Ecto.UUID)
+    )
   end
 
   @doc """
