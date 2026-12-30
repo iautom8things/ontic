@@ -648,6 +648,103 @@ defmodule Ontic.Runtime.RuntimeTest do
     end
   end
 
+  describe "a conversation from before Diagnose became the Operator" do
+    setup %{seeded: s} do
+      seeded = Ontic.Operator.agent()
+
+      {:ok, _} =
+        Ontic.Ledger.transact({:system, :test}, "Make room", fn _change ->
+          seeded |> Ecto.Changeset.change(slug: seeded.id) |> Repo.update()
+        end)
+
+      attrs =
+        s.pm
+        |> Agents.current_version()
+        |> Map.take([:harness, :model, :profile, :permission])
+        |> Map.merge(%{
+          slug: "operator",
+          name: "Diagnose",
+          kind: :chat,
+          instructions: "You find out why something in Ontic failed."
+        })
+
+      {:ok, %{agent: agent}} = Agents.create({:system, :seeds}, attrs)
+      {:ok, agent: agent}
+    end
+
+    defp rename!(agent) do
+      text = Ontic.Operator.opening() <> " Look and answer."
+      attrs = %{name: "Ontic Operator", instructions: text}
+      {:ok, %{agent: agent}} = Agents.update({:system, :seeds}, agent, attrs, 1)
+      agent
+    end
+
+    # The app stops: the record stays live, as after a restart.
+    defp stop_app!(id) do
+      :ok =
+        DynamicSupervisor.terminate_child(Ontic.Runtime.SessionSupervisor, Runtime.whereis(id))
+    end
+
+    @tag spec: "ontic.runtime.session.req.renamed_agent"
+    test "is not resumed, once, and its sessions stay", %{agent: agent, log: log} do
+      s1 = start!(agent)
+      say!(s1, "m-1", "who are you")
+      await_status(s1, :idle)
+      stop_app!(s1)
+      agent = rename!(agent)
+
+      old = Repo.get!(Session, s1)
+      assert {:ok, s2} = Runtime.wake_for_message(old)
+      assert s2 != s1
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(s2))
+      say!(s2, "m-2", "and now")
+      await_status(s2, :idle)
+      assert List.last(FakeHarness.starts(log))["resume"] == nil
+      assert List.last(FakeHarness.prompts(log))["text"] =~ ~r/\A<ontic-context>/
+
+      # The chat shows the older messages through this link.
+      assert Repo.get!(Session, s2).handoff_from_id == s1
+      shown = Session |> Repo.get!(s2) |> OnticWeb.ThreadLive.Thread.resume_sessions()
+      assert Enum.map(shown, & &1.id) == [s2, s1]
+
+      ended = Repo.get!(Session, s1)
+      assert {ended.status, ended.end_reason} == {:ended, :idle}
+      assert ended.harness_session_id == old.harness_session_id
+      assert Repo.get!(Session, s2).agent_version_id == Agents.current_version(agent).id
+      # A message that names the old session starts none in it either.
+      stop_app!(s2)
+      Records.end_row!(Repo.get!(Session, s2), :idle, DateTime.utc_now())
+      assert {:error, :not_resumable} = Runtime.resume_for_message(ended)
+
+      # The new conversation goes on as any other.
+      s3 = start!(agent)
+      say!(s3, "m-3", "back")
+      await_status(s3, :idle)
+
+      assert List.last(FakeHarness.starts(log))["resume"] ==
+               Repo.get!(Session, s2).harness_session_id
+    end
+
+    @tag spec: "ontic.runtime.session.req.renamed_agent"
+    test "goes on while a turn of it runs", %{agent: agent, log: log} do
+      s1 = start!(agent)
+      say!(s1, "m-1", "!hang")
+      await_status(s1, :running)
+      agent = rename!(agent)
+      assert Runtime.lookup({:chat, agent.id}) == s1
+
+      # A restart cut the turn, and Recovery picks it up where it was.
+      assert eventually(fn -> Repo.get!(Session, s1).harness_session_id end)
+      stop_app!(s1)
+      row = Repo.get!(Session, s1)
+      assert {:ok, ^s1} = Runtime.start_session(agent, resume: row, require_same_row: true)
+
+      assert eventually(fn ->
+               List.last(FakeHarness.starts(log))["resume"] == row.harness_session_id
+             end)
+    end
+  end
+
   describe "crash logs" do
     @tag spec: "ontic.visibility.launch_secrets_unlogged"
     @tag spec: "ontic.runtime.session.req.crash_isolated"

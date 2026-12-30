@@ -94,6 +94,56 @@ defmodule Ontic.Context.HandoffTest do
     ]
   end
 
+  @tag spec: "ontic.runtime.session.req.renamed_agent"
+  test "a renamed agent's own words carry its name of now, and what others wrote stays", %{
+    seeded: s,
+    now: now
+  } do
+    import ClaudeTranscript
+
+    attrs =
+      s.pm
+      |> Ontic.Agents.current_version()
+      |> Map.take([:harness, :model, :profile, :permission])
+      |> Map.merge(%{
+        slug: "was-diagnose",
+        name: "Diagnose",
+        kind: :chat,
+        instructions: "Find it."
+      })
+
+    {:ok, %{agent: agent}} = Ontic.Agents.create({:system, :seeds}, attrs)
+
+    talk = [
+      prompt("Diagnose, look at the poller", "2026-12-09T06:41:00Z"),
+      said("msg_1", "Diagnose here. I diagnose it now.", "2026-12-09T06:41:10Z")
+    ]
+
+    previous = session!(agent, Map.put(transcript(talk), :end_reason, :idle))
+    build = fn -> Context.build(agent, nil, now, previous: previous, domain: :work) |> elem(0) end
+    assert build.() =~ "You: Diagnose here."
+
+    {:ok, _} =
+      Ontic.Agents.update(
+        {:system, :seeds},
+        agent,
+        %{name: "Ontic Operator", instructions: Ontic.Operator.opening()},
+        1
+      )
+
+    block = build.()
+    assert block =~ "You: Ontic Operator here. I diagnose it now."
+    assert block =~ "User: Diagnose, look at the poller"
+
+    checkpoint = %Ontic.Context.Checkpoint{
+      summary: "I am Diagnose.",
+      open_loops: ["Diagnose asks"]
+    }
+
+    assert %{summary: "I am Ontic Operator.", open_loops: ["Ontic Operator asks"]} =
+             Context.Handoff.own_name(checkpoint, true)
+  end
+
   @tag spec: "ontic.runtime.session.req.handoff"
   @tag spec: "ontic.runtime.session.scenario.handoff_after_switch"
   test "after a harness switch the block carries the goal and the last turns, and names the session",

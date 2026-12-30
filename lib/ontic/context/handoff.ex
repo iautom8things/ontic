@@ -42,6 +42,7 @@ defmodule Ontic.Context.Handoff do
   alias Ontic.Harness.History.Claude, as: ClaudeHistory
   alias Ontic.Harness.History.Codex, as: CodexHistory
   alias Ontic.Holds.Hold
+  alias Ontic.Operator
   alias Ontic.Repo
   alias Ontic.Runtime.Records
   alias Ontic.Sessions.Session
@@ -98,7 +99,8 @@ defmodule Ontic.Context.Handoff do
     with {:ok, read} <- Conversations.read_session(previous.id, false) do
       tokens = config(:tokens, @tokens)
       goal = goal(previous, read, div(tokens, @goal_share))
-      turns = Enum.flat_map(read.messages, &turn/1)
+      renamed? = Operator.before_rename?(previous)
+      turns = Enum.flat_map(read.messages, &(&1 |> own_name(renamed?) |> turn()))
       {kept, dropped?} = newest(turns, tokens - Ontic.Context.tokens(goal || ""))
       # A short conversation carries its first prompt among its turns.
       goal = if goal && (goal in kept or ("User: " <> goal) in kept), do: nil, else: goal
@@ -123,7 +125,7 @@ defmodule Ontic.Context.Handoff do
     checkpoint =
       Checkpoint.latest_for_session(previous.id) || matching_thread_checkpoint(previous)
 
-    with %Checkpoint{} = cp <- checkpoint,
+    with %Checkpoint{} = cp <- own_name(checkpoint, Operator.before_rename?(previous)),
          lines =
            section("### Session checkpoint", cp.summary && [cp.summary]) ++
              section("### Open loops", Enum.map(cp.open_loops || [], &("- " <> &1))) ++
@@ -136,6 +138,23 @@ defmodule Ontic.Context.Handoff do
       _nothing -> nil
     end
   end
+
+  @doc false
+  # What an agent wrote before Ontic renamed it, with the name it has now, so it does not
+  # take the old one from there. What others wrote stays as it is.
+  def own_name(%Checkpoint{} = cp, true) do
+    %{
+      cp
+      | summary: cp.summary && Operator.in_own_name(cp.summary),
+        open_loops: Enum.map(cp.open_loops || [], &Operator.in_own_name/1),
+        watch_findings: Enum.map(cp.watch_findings || [], &Operator.in_own_name/1)
+    }
+  end
+
+  def own_name(%{role: role, text: text} = reply, true) when role != "user",
+    do: %{reply | text: Operator.in_own_name(text)}
+
+  def own_name(other, _renamed?), do: other
 
   defp matching_thread_checkpoint(%Session{} = previous) do
     target = if previous.thread_id, do: previous.thread_id, else: {:chat, previous.agent_id}
