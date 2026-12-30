@@ -3995,6 +3995,24 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   margin-inline: 0;
 }
 
+/* The buttons under a card keep to the card's width, whatever the window's: a label with no room
+   takes another line (ontic.web.threads.req.answer_buttons). */
+[id$="-controls"] > .o-button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+}
+
+/* The workbench is as narrow as a phone in any window, so they stand as they do there. */
+.o-workbench-item [id$="-controls"].desk\:flex {
+  display: grid;
+
+  > [id$="-dismiss"] {
+    order: 1;
+    margin-inline: 0;
+  }
+}
+
 /* From here the thread's commands stand beside it, and their tips show over it. */
 @media (min-width: 80rem) {
   .o-inspector {

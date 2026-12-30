@@ -687,7 +687,10 @@ defmodule OnticWeb.ObjectComponents do
               id={@id <> "-controls"}
               class={[
                 "items-center gap-2",
-                if(@open, do: "grid grid-cols-1 desk:flex", else: "flex desk:justify-between")
+                if(@open,
+                  do: "grid grid-cols-1 desk:flex desk:flex-wrap",
+                  else: "flex desk:flex-wrap desk:justify-between"
+                )
               ]}
             >
               <.button
@@ -2370,7 +2373,7 @@ defmodule OnticWeb.ObjectComponents do
         class={
           if @pinned,
             do: "max-w-full grow whitespace-normal",
-            else: "max-desk:w-full max-desk:py-1.5 max-desk:whitespace-normal"
+            else: "py-1.5 max-desk:w-full"
         }
       >
         {opt.label}
