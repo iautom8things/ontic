@@ -954,8 +954,9 @@ decisions:
     mode 0700 that must belong to the user, bound with mask 0177.
     Closing it stops ssh's whole process group and removes the socket.
     Calls go through the Ontic.Fleet.Finch pool (2 s connect, 3 s
-    receive, 10 s for the snapshot, no retry) and the event stream through
-    Ontic.Fleet.StreamFinch (45 s receive). ssh's stderr sorts a
+    receive, 10 s for the snapshot, no retry, compressed answers) and the event stream through
+    Ontic.Fleet.StreamFinch (45 s receive). A pool ends after 60 s without
+    a call. ssh's stderr sorts a
     failure into auth_error (a refused key or forward, a changed host
     key) or offline. Ontic.Tools.Thread.secret?/1 refuses any path under
     /tmp/ontic-.
@@ -969,9 +970,13 @@ decisions:
     A peer opens its channel, follows GET /peer/v1/events and
     reads GET /peer/v1/snapshot on ready and on each invalidate, one read
     at a time: ticks during a read ask for exactly one more read after
-    it. An artifacts event asks for no snapshot: the pages that show
+    it. A read that takes over 10 s drops no channel: while the stream is open
+    an online peer stays online with its last snapshot. After a read that
+    failed the next one waits out the backoff, and an invalidate does not
+    hurry it. A peer that was not read yet is degraded after such a read.
+    An artifacts event asks for no snapshot: the pages that show
     artifacts of that machine hear it (Peer.artifacts_topic/0), and so
-    they do after each ready. A snapshot over 256 KiB, or one it cannot
+    they do after each ready. A snapshot over 256 KiB unpacked, or one it cannot
     read, makes it
     degraded; a 401 or 403 makes it auth_error at once. A channel that
     drops after the peer was online keeps it online for a 30 s grace

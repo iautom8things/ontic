@@ -105,6 +105,130 @@ defmodule Ontic.Fleet.PeerTest do
   end
 
   @tag spec: "ontic.platform.fleet_peer"
+  test "a snapshot that takes too long keeps the channel and the last rows, and a silent stream still ends it",
+       %{name: name} do
+    FleetStub.use_stub!(backoff: [60_000])
+    FleetStub.peer!(name)
+    test = self()
+
+    stub = fn snapshot ->
+      Req.Test.stub(Ontic.Req, fn
+        %{request_path: "/peer/v1/snapshot"} = conn ->
+          send(test, :snapshot_read)
+          snapshot.(conn)
+
+        %{request_path: "/peer/v1/events"} = conn ->
+          {_peer, gen} = conn.private.req_private.ontic_fleet
+          send(test, {:listening, self(), gen})
+
+          receive do
+            :silent -> Req.Test.transport_error(conn, :timeout)
+          end
+
+        conn ->
+          Req.Test.json(conn, %{"messages" => []})
+      end)
+    end
+
+    slow = &Req.Test.transport_error(&1, :timeout)
+    said = &"event: #{&1}\ndata: {}\n\n"
+
+    # Never read so far: Degraded, on the same channel.
+    stub.(slow)
+    pid = start!(name)
+    assert_receive {:listening, listener, gen}
+    send(pid, {:fleet_stream, gen, said.("ready")})
+    assert_receive {:fleet_changed, ^name, :status}
+    assert %{status: :degraded, error: "Its Ontic could not be read" <> _} = Store.get(name)
+    assert_receive :snapshot_read
+
+    stub.(&FleetStub.snapshot_json(&1, %{"waiting" => [%{"id" => "w1"}]}))
+    send(pid, {:fleet_stream, gen, said.("ready")})
+    assert_receive {:fleet_changed, ^name, :snapshot}
+    assert_receive :snapshot_read
+
+    # Read before: it stays as it is, and calls still go out.
+    stub.(slow)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      send(pid, {:fleet_stream, gen, said.("invalidate")})
+      assert_receive :snapshot_read
+      refute_receive {:fleet_changed, ^name, _}, 100
+    end)
+
+    assert %{status: :online, snapshot: %{"waiting" => [_]}} = Store.get(name)
+    assert {:ok, %Req.Request{}} = Peer.rpc(name)
+
+    # The next read waits for its time, not for the next tick.
+    send(pid, {:fleet_stream, gen, said.("invalidate")})
+    refute_receive :snapshot_read, 100
+    refute_received {:listening, _, _}
+
+    send(listener, :silent)
+    assert_receive {:fleet_changed, ^name, :status}
+    assert %{status: :offline} = Store.get(name)
+  end
+
+  @tag spec: "ontic.platform.fleet_peer"
+  test "a peer that comes back slowly has its grace window, then reads Degraded", %{name: name} do
+    FleetStub.use_stub!(grace_ms: 300, backoff: [10, 60_000])
+    FleetStub.peer!(name)
+    FleetStub.serve(&FleetStub.snapshot_json/1)
+    pid = start!(name)
+    assert_receive {:events_opened, _gen}
+    assert_receive {:fleet_changed, ^name, :snapshot}
+
+    test = self()
+
+    FleetStub.serve(fn conn ->
+      send(test, {:slow_read, status(name)})
+      Req.Test.transport_error(conn, :timeout)
+    end)
+
+    send(pid, {:stub_down, :normal})
+    assert_receive {:slow_read, :online}
+    assert_receive {:fleet_changed, ^name, :status}, 2_000
+    assert status(name) == :degraded
+    assert {:ok, _req} = Peer.rpc(name)
+  end
+
+  @tag spec: "ontic.platform.fleet_transport"
+  test "a compressed snapshot is asked for and read, and its unpacked size counts" do
+    test = self()
+
+    read = fn body ->
+      answer = fn conn ->
+        send(test, {:accepts, Plug.Conn.get_req_header(conn, "accept-encoding")})
+
+        conn
+        |> Plug.Conn.put_resp_header("content-encoding", "gzip")
+        |> Plug.Conn.send_resp(200, body)
+      end
+
+      name = "peer-#{System.unique_integer([:positive])}"
+      FleetStub.peer!(name)
+      FleetStub.serve(answer)
+      start_supervised!({Peer, name: name, callers: [self()]}, id: name)
+      assert_receive {:accepts, [accepts]}
+      assert accepts =~ "gzip"
+      assert_receive {:fleet_changed, ^name, _kind}
+      Store.get(name)
+    end
+
+    zip = &(&1 |> Jason.encode!() |> :zlib.gzip())
+    small = %{"waiting" => [], "agents" => [], "workers" => []}
+    assert %{status: :online, snapshot: ^small} = read.(zip.(small))
+
+    # A few hundred bytes on the way, over the limit here.
+    large = zip.(Map.put(small, "pad", String.duplicate("p", Peer.snapshot_max())))
+    assert byte_size(large) < 2_000
+    assert %{status: :degraded, error: "Its snapshot is 256 KiB" <> _} = read.(large)
+
+    assert %{status: :degraded, error: "It sent a snapshot Ontic could not read."} =
+             read.("not gzip")
+  end
+
+  @tag spec: "ontic.platform.fleet_peer"
   test "past the grace window a peer that stays out of reach reads Offline with why", %{
     name: name
   } do

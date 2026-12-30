@@ -8,6 +8,13 @@ defmodule Ontic.Application do
   require Logger
 
   @boot_id_key {__MODULE__, :ontic_boot_id}
+  # Each tunnel has a socket of its own and so a pool of its own, which ends a minute after
+  # its last call. One that holds a stream is not idle.
+  @fleet_pool [
+    conn_opts: [transport_opts: [timeout: 2_000]],
+    conn_max_idle_time: 60_000,
+    pool_max_idle_time: 60_000
+  ]
 
   @doc "The identity of this Ontic boot."
   def boot_id, do: :persistent_term.get(@boot_id_key)
@@ -128,12 +135,8 @@ defmodule Ontic.Application do
         {Ontic.Fleet.Store, load: background?},
         # Requests to peers over their tunnels: short calls in one pool, the
         # long-lived event streams in another (Ontic.Fleet.Transport.SshTunnel).
-        {Finch,
-         name: Ontic.Fleet.Finch,
-         pools: %{default: [conn_opts: [transport_opts: [timeout: 2_000]]]}},
-        {Finch,
-         name: Ontic.Fleet.StreamFinch,
-         pools: %{default: [conn_opts: [transport_opts: [timeout: 2_000]]]}},
+        {Finch, name: Ontic.Fleet.Finch, pools: %{default: @fleet_pool}},
+        {Finch, name: Ontic.Fleet.StreamFinch, pools: %{default: @fleet_pool}},
         # One Ontic.Fleet.Peer per enabled peer, started by Ontic.Fleet.Manager.
         {DynamicSupervisor, name: Ontic.Fleet.PeerSupervisor, strategy: :one_for_one},
         # The outbox's mcpd calls: one task per live card, and the registry
