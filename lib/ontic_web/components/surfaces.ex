@@ -3321,6 +3321,10 @@ defmodule OnticWeb.Components.Surfaces do
     default: false,
     doc: "its lamp names a machine too, so on the desk even one button takes a row of its own"
 
+  attr :banded, :boolean,
+    default: false,
+    doc: "its body is never empty. One that holds a live component has to say so"
+
   attr :class, :any, default: nil
   attr :rest, :global
   slot :mark
@@ -3328,18 +3332,20 @@ defmodule OnticWeb.Components.Surfaces do
   slot :lamp
   slot :body
   slot :field
+  slot :chat, doc: "questions about it, between its body and its buttons"
+  slot :note, doc: "the note that goes along with a button"
 
   slot :actions,
     validate_attrs: false,
     doc: "one small button each, its attrs passed to <.button>"
 
   def object_card(assigns) do
-    banded? = filled?(assigns.body) or assigns.field != []
+    banded? =
+      assigns.banded or assigns.field != [] or assigns.chat != [] or filled?(assigns.body)
 
     assigns =
       assign(assigns,
         banded?: banded?,
-        body?: filled?(assigns.body),
         buttons: drawn_buttons(assigns.actions)
       )
 
@@ -3393,8 +3399,17 @@ defmodule OnticWeb.Components.Surfaces do
         class="grid min-w-0 grid-cols-1 gap-3 border-t border-line px-4 py-3"
       >
         {render_slot(@body)}
-        {render_slot(@field)}
-        <.card_buttons :if={@buttons != []} id={@id <> "-controls"} buttons={@buttons} />
+        {render_slot(@chat)}
+        <div
+          :if={@field != [] or @note != [] or @buttons != []}
+          data-card-foot
+          data-own-words={@note != []}
+          class="grid min-w-0 grid-cols-1 gap-3"
+        >
+          {render_slot(@field)}
+          {render_slot(@note)}
+          <.card_buttons :if={@buttons != []} id={@id <> "-controls"} buttons={@buttons} />
+        </div>
       </div>
     </section>
     """

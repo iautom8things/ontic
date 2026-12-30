@@ -17,6 +17,7 @@ defmodule Ontic.Cards.Asks do
 
   require Logger
 
+  alias Ontic.Attention
   alias Ontic.Attention.Row
   alias Ontic.Cards.{Ask, Place, Reads}
   alias Ontic.Context.Handoff
@@ -26,6 +27,8 @@ defmodule Ontic.Cards.Asks do
   alias OnticWeb.Peer.OperatorController
 
   @tasks Ontic.Cards.Tasks
+  # The process of each question that runs, by its id, so Stop can end its program.
+  @running Ontic.Cards.Running
   @kinds [
     :draft,
     :tool_hold,
@@ -75,6 +78,13 @@ defmodule Ontic.Cards.Asks do
   @doc "The topic of a card's questions. Each change says `{:card_asks, card}`."
   @spec topic(String.t()) :: String.t()
   def topic(card), do: Ontic.Env.test_topic("card_asks:" <> card)
+
+  @doc "The card `id` while it waits on this machine, snoozed or not, else nil."
+  @spec waiting(String.t()) :: Row.t() | nil
+  def waiting(id) do
+    state = Attention.state(fleet: false, agents: false)
+    Attention.row(state, id) || Enum.find(state.snoozed, &(&1.id == id))
+  end
 
   @doc "What was asked about `card`, the oldest first."
   @spec list(String.t()) :: [Ask.t()]
@@ -137,7 +147,10 @@ defmodule Ontic.Cards.Asks do
   end
 
   defp start(ask, row, place) do
-    case Task.Supervisor.start_child(@tasks, fn -> answer(ask, row, place) end) do
+    case Task.Supervisor.start_child(@tasks, fn ->
+           {:ok, _owner} = Registry.register(@running, ask.id, nil)
+           answer(ask, row, place)
+         end) do
       {:ok, _pid} ->
         told(ask.card)
         {:ok, ask}
@@ -148,11 +161,14 @@ defmodule Ontic.Cards.Asks do
     end
   end
 
-  @doc "Stops the question about `card` that runs. An answer that still comes is dropped."
+  @doc "Stops the question about `card` that runs, and its program. A late answer is dropped."
   @spec stop(String.t()) :: :ok
   def stop(card) do
-    from(a in Ask, where: a.card == ^card and a.status == :thinking)
-    |> Repo.update_all(set: [status: :stopped, updated_at: DateTime.utc_now()])
+    {_count, ids} =
+      from(a in Ask, where: a.card == ^card and a.status == :thinking, select: a.id)
+      |> Repo.update_all(set: [status: :stopped, updated_at: DateTime.utc_now()])
+
+    for id <- ids, {pid, _none} <- Registry.lookup(@running, id), do: Runner.stop(pid)
 
     told(card)
   end
@@ -318,12 +334,13 @@ defmodule Ontic.Cards.Asks do
     end
   end
 
+  # The first line is for them, and what the program said stands below it.
   defp failure(harness, why) do
     words = "This question could not be asked"
 
-    case screened("#{words}. #{Harness.label(harness)}: #{why}", nil) do
+    case screened("#{words}.\n#{Harness.label(harness)}: #{why}", nil) do
       {:ok, text} -> text
-      {:error, _} -> "#{words}. #{Harness.label(harness)} did not answer."
+      {:error, _} -> "#{words}.\n#{Harness.label(harness)} did not answer."
     end
   end
 

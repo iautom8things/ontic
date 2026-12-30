@@ -23,6 +23,7 @@ defmodule OnticWeb.ObjectComponents do
   """
   use OnticWeb, :html
 
+  import OnticWeb.Components.CardChat, only: [card_chat: 1]
   import OnticWeb.Components.HoldWords, only: [agent_words: 1, exact_words: 1]
   import OnticWeb.Components.OwnWords, only: [own_words: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
@@ -56,9 +57,12 @@ defmodule OnticWeb.ObjectComponents do
   attr :thread, :map, default: nil
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
+
   def object(%{entry: %{type: :ask}} = assigns) do
     ~H"""
     <.ask_object
+      chat={@chat}
       hold={@entry.hold}
       who={@entry[:who] || who_name(@thread)}
       pick={@entry[:pick] || pick(@thread)}
@@ -72,6 +76,7 @@ defmodule OnticWeb.ObjectComponents do
   def object(%{entry: %{type: :question}} = assigns) do
     ~H"""
     <.question_object
+      chat={@chat}
       hold={@entry.hold}
       who={@entry[:who] || who_name(@thread)}
       pick={@entry[:pick] || pick(@thread)}
@@ -95,6 +100,7 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <.signoff_object
       :if={@view}
+      chat={@chat}
       id={@id}
       view={@view}
       who={@who}
@@ -110,6 +116,7 @@ defmodule OnticWeb.ObjectComponents do
   def object(%{entry: %{type: :hold, hold: %Hold{kind: :cross_domain}}} = assigns) do
     ~H"""
     <.cross_domain_object
+      chat={@chat}
       hold={@entry.hold}
       pick={@entry[:pick] || pick(@thread)}
       prefix={@entry[:prefix] || ""}
@@ -122,6 +129,7 @@ defmodule OnticWeb.ObjectComponents do
   def object(%{entry: %{type: :hold, hold: %Hold{kind: :decision_ask}}} = assigns) do
     ~H"""
     <.decision_ask_object
+      chat={@chat}
       pinned={@entry[:pinned] || false}
       hold={@entry.hold}
       who={@entry[:who] || who_name(@thread)}
@@ -135,6 +143,7 @@ defmodule OnticWeb.ObjectComponents do
   def object(%{entry: %{type: :hold, hold: %Hold{kind: :routine_proposal}}} = assigns) do
     ~H"""
     <.routine_proposal_object
+      chat={@chat}
       hold={@entry.hold}
       who={@entry[:who] || who_name(@thread)}
       pick={@entry[:pick] || pick(@thread)}
@@ -147,6 +156,7 @@ defmodule OnticWeb.ObjectComponents do
   def object(%{entry: %{type: :hold}} = assigns) do
     ~H"""
     <.hold_object
+      chat={@chat}
       hold={@entry.hold}
       who={@entry[:who] || who_name(@thread)}
       pick={@entry[:pick] || pick(@thread)}
@@ -273,6 +283,8 @@ defmodule OnticWeb.ObjectComponents do
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
+
   def ask_object(assigns) do
     %{hold: hold} = assigns
     offers = hold.payload["offers"] || []
@@ -300,7 +312,6 @@ defmodule OnticWeb.ObjectComponents do
     <section
       id={@id}
       data-status={hold_status(@hold)}
-      data-own-words={@pending?}
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Allow " <> @words}
       class={[
@@ -411,62 +422,65 @@ defmodule OnticWeb.ObjectComponents do
             </dd>
           </div>
         </dl>
-        <.remote_note id={@id <> "-note"} note={@note} />
-        <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
-        <div
-          id={@id <> "-controls"}
-          data-scope="safe"
-          class={controls_class(if(@session? && !@limit, do: 2, else: 1))}
-        >
-          <.button
-            id={@id <> "-deny"}
-            type="button"
-            intent={deny_intent(@hold)}
-            safe
-            phx-target={@events_to}
-            {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
-            disabled={@down}
-            class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
+        <.card_chat id={@id} chat={@chat} class="-mx-4" />
+        <div data-card-foot data-own-words class="grid min-w-0 gap-3">
+          <.remote_note id={@id <> "-note"} note={@note} />
+          <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
+          <div
+            id={@id <> "-controls"}
+            data-scope="safe"
+            class={controls_class(if(@session? && !@limit, do: 2, else: 1))}
           >
-            Deny
-          </.button>
-          <.button
-            :if={@session?}
-            id={@id <> "-allow-session"}
-            type="button"
-            safe
-            phx-target={@events_to}
-            {click(@remote, "allow_session", %{"phx-click" => "allow_session", "phx-value-hold" => @hold.id})}
-            disabled={@down}
-            class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
-          >
-            Allow for this session
-          </.button>
-          <.button
-            :if={@limit && @permanent? && !@remote}
-            id={@id <> "-raise-limit"}
-            type="button"
-            safe
-            phx-click="raise_limit"
-            phx-target={@events_to}
-            phx-value-hold={@hold.id}
-            disabled={@down}
-            class="min-w-0 max-desk:whitespace-normal"
-          >
-            Raise to {@limit["needed"]} permanently
-          </.button>
-          <.button
-            id={@id <> "-allow-once"}
-            type="button"
-            intent={approve_intent(@hold)}
-            safe
-            phx-target={@events_to}
-            {click(@remote, "allow_once", %{"phx-click" => "allow_once", "phx-value-hold" => @hold.id})}
-            disabled={@down}
-            class="col-span-full min-w-0 max-desk:whitespace-normal"
-          >
-            Allow once
-          </.button>
+            <.button
+              id={@id <> "-deny"}
+              type="button"
+              intent={deny_intent(@hold)}
+              safe
+              phx-target={@events_to}
+              {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
+              disabled={@down}
+              class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
+            >
+              Deny
+            </.button>
+            <.button
+              :if={@session?}
+              id={@id <> "-allow-session"}
+              type="button"
+              safe
+              phx-target={@events_to}
+              {click(@remote, "allow_session", %{"phx-click" => "allow_session", "phx-value-hold" => @hold.id})}
+              disabled={@down}
+              class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
+            >
+              Allow for this session
+            </.button>
+            <.button
+              :if={@limit && @permanent? && !@remote}
+              id={@id <> "-raise-limit"}
+              type="button"
+              safe
+              phx-click="raise_limit"
+              phx-target={@events_to}
+              phx-value-hold={@hold.id}
+              disabled={@down}
+              class="min-w-0 max-desk:whitespace-normal"
+            >
+              Raise to {@limit["needed"]} permanently
+            </.button>
+            <.button
+              id={@id <> "-allow-once"}
+              type="button"
+              intent={approve_intent(@hold)}
+              safe
+              phx-target={@events_to}
+              {click(@remote, "allow_once", %{"phx-click" => "allow_once", "phx-value-hold" => @hold.id})}
+              disabled={@down}
+              class="col-span-full min-w-0 max-desk:whitespace-normal"
+            >
+              Allow once
+            </.button>
+          </div>
         </div>
       </div>
       <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
@@ -517,6 +531,8 @@ defmodule OnticWeb.ObjectComponents do
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
+
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
 
   def question_object(assigns) do
     %{hold: hold} = assigns
@@ -704,6 +720,7 @@ defmodule OnticWeb.ObjectComponents do
               </.button>
             </div>
           </.form>
+          <.card_chat id={@id} chat={@chat} />
         <% true -> %>
           <.question_receipt
             id={@id <> "-receipt"}
@@ -1191,6 +1208,8 @@ defmodule OnticWeb.ObjectComponents do
   attr :session?, :boolean, default: true
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
+
   def cross_domain_object(assigns) do
     %{hold: hold} = assigns
     payload = hold.payload
@@ -1212,7 +1231,6 @@ defmodule OnticWeb.ObjectComponents do
     <section
       id={@id}
       data-status={hold_status(@hold)}
-      data-own-words={@pending?}
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Allow message to " <> @target}
       class={[
@@ -1277,47 +1295,50 @@ defmodule OnticWeb.ObjectComponents do
             </dd>
           </div>
         </dl>
-        <.remote_note id={@id <> "-note"} note={@note} />
-        <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
-        <div
-          id={@id <> "-controls"}
-          data-scope="safe"
-          class={controls_class(if(@session?, do: 2, else: 1))}
-        >
-          <.button
-            id={@id <> "-deny"}
-            type="button"
-            safe
-            phx-target={@events_to}
-            {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
-            disabled={@down}
-            class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
+        <.card_chat id={@id} chat={@chat} class="-mx-4" />
+        <div data-card-foot data-own-words class="grid min-w-0 gap-3">
+          <.remote_note id={@id <> "-note"} note={@note} />
+          <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
+          <div
+            id={@id <> "-controls"}
+            data-scope="safe"
+            class={controls_class(if(@session?, do: 2, else: 1))}
           >
-            Deny
-          </.button>
-          <.button
-            :if={@session?}
-            id={@id <> "-allow-session"}
-            type="button"
-            safe
-            phx-target={@events_to}
-            {click(@remote, "allow_session", %{"phx-click" => "allow_session", "phx-value-hold" => @hold.id})}
-            disabled={@down}
-            class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
-          >
-            Allow for this session
-          </.button>
-          <.button
-            id={@id <> "-allow-once"}
-            type="button"
-            intent={:irreversible}
-            phx-target={@events_to}
-            {click(@remote, "allow_once", %{"phx-click" => "allow_once", "phx-value-hold" => @hold.id})}
-            disabled={@down}
-            class="col-span-full min-w-0 max-desk:whitespace-normal"
-          >
-            Allow once
-          </.button>
+            <.button
+              id={@id <> "-deny"}
+              type="button"
+              safe
+              phx-target={@events_to}
+              {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
+              disabled={@down}
+              class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
+            >
+              Deny
+            </.button>
+            <.button
+              :if={@session?}
+              id={@id <> "-allow-session"}
+              type="button"
+              safe
+              phx-target={@events_to}
+              {click(@remote, "allow_session", %{"phx-click" => "allow_session", "phx-value-hold" => @hold.id})}
+              disabled={@down}
+              class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
+            >
+              Allow for this session
+            </.button>
+            <.button
+              id={@id <> "-allow-once"}
+              type="button"
+              intent={:irreversible}
+              phx-target={@events_to}
+              {click(@remote, "allow_once", %{"phx-click" => "allow_once", "phx-value-hold" => @hold.id})}
+              disabled={@down}
+              class="col-span-full min-w-0 max-desk:whitespace-normal"
+            >
+              Allow once
+            </.button>
+          </div>
         </div>
       </div>
       <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
@@ -1553,6 +1574,8 @@ defmodule OnticWeb.ObjectComponents do
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
+
   def hold_object(assigns) do
     assigns =
       assign(assigns,
@@ -1568,7 +1591,6 @@ defmodule OnticWeb.ObjectComponents do
     <section
       id={@id}
       data-status={hold_status(@hold)}
-      data-own-words={@pending?}
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={hold_pill(@hold, @what)}
       class={[
@@ -1630,49 +1652,52 @@ defmodule OnticWeb.ObjectComponents do
           <span class="font-mono wrap-anywhere">{@server}</span>
           run without asking until you take it back in Session info.
         </p>
-        <.remote_note id={@id <> "-note"} note={@note} />
-        <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
-        <div
-          id={@id <> "-controls"}
-          data-scope="safe"
-          class={controls_class(if(@server, do: 2, else: 1))}
-        >
-          <.button
-            id={@id <> "-deny"}
-            type="button"
-            intent={deny_intent(@hold)}
-            safe
-            phx-target={@events_to}
-            {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
-            disabled={@down}
-            class="max-desk:flex-1"
+        <.card_chat id={@id} chat={@chat} class="-mx-4" />
+        <div data-card-foot data-own-words class="grid min-w-0 gap-3">
+          <.remote_note id={@id <> "-note"} note={@note} />
+          <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
+          <div
+            id={@id <> "-controls"}
+            data-scope="safe"
+            class={controls_class(if(@server, do: 2, else: 1))}
           >
-            Deny
-          </.button>
-          <.button
-            :if={@server}
-            id={@id <> "-allow-session"}
-            type="button"
-            safe
-            phx-target={@events_to}
-            {click(@remote, "allow_session", %{"phx-click" => "allow_session", "phx-value-hold" => @hold.id})}
-            disabled={@down}
-            class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
-          >
-            Allow in this thread
-          </.button>
-          <.button
-            id={@id <> "-approve"}
-            type="button"
-            intent={approve_intent(@hold)}
-            safe
-            phx-target={@events_to}
-            {click(@remote, "approve", %{"phx-click" => "approve", "phx-value-hold" => @hold.id})}
-            disabled={@down}
-            class={if(@server, do: "col-span-full", else: "max-desk:flex-1")}
-          >
-            {if @server, do: "Allow once", else: "Approve"}
-          </.button>
+            <.button
+              id={@id <> "-deny"}
+              type="button"
+              intent={deny_intent(@hold)}
+              safe
+              phx-target={@events_to}
+              {click(@remote, "deny", %{"phx-click" => "deny", "phx-value-hold" => @hold.id})}
+              disabled={@down}
+              class="max-desk:flex-1"
+            >
+              Deny
+            </.button>
+            <.button
+              :if={@server}
+              id={@id <> "-allow-session"}
+              type="button"
+              safe
+              phx-target={@events_to}
+              {click(@remote, "allow_session", %{"phx-click" => "allow_session", "phx-value-hold" => @hold.id})}
+              disabled={@down}
+              class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
+            >
+              Allow in this thread
+            </.button>
+            <.button
+              id={@id <> "-approve"}
+              type="button"
+              intent={approve_intent(@hold)}
+              safe
+              phx-target={@events_to}
+              {click(@remote, "approve", %{"phx-click" => "approve", "phx-value-hold" => @hold.id})}
+              disabled={@down}
+              class={if(@server, do: "col-span-full", else: "max-desk:flex-1")}
+            >
+              {if @server, do: "Allow once", else: "Approve"}
+            </.button>
+          </div>
         </div>
       </div>
       <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
@@ -1859,6 +1884,8 @@ defmodule OnticWeb.ObjectComponents do
     default: true,
     doc: "what names a peer's hold to the snooze menu, nil for none"
 
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
+
   def decision_ask_object(assigns) do
     %{hold: hold} = assigns
     payload = hold.payload || %{}
@@ -1891,7 +1918,6 @@ defmodule OnticWeb.ObjectComponents do
       data-status={hold_status(@hold)}
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Decide " <> @topic}
-      data-own-words={!@pinned}
       class={[
         "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised data-folded:*:border-b-0 data-folded:*:not-first:hidden",
         if(@asks?, do: "border-line-strong shadow-raise", else: "border-line")
@@ -1983,17 +2009,24 @@ defmodule OnticWeb.ObjectComponents do
           thread={@thread}
           after?
         />
-        <.decision_choices
+        <.card_chat :if={!@answered?} id={@id} chat={@chat} class={["-mx-4", @pinned && "-mb-3.5"]} />
+        <div
           :if={!@pinned and !@answered?}
-          id={@id}
-          thread={@thread}
-          hold={@hold}
-          options={@options}
-          down={@down}
-          remote={@remote}
-          note={@note}
-          events_to={@events_to}
-        />
+          data-card-foot
+          data-own-words
+          class="grid min-w-0 gap-3"
+        >
+          <.decision_choices
+            id={@id}
+            thread={@thread}
+            hold={@hold}
+            options={@options}
+            down={@down}
+            remote={@remote}
+            note={@note}
+            events_to={@events_to}
+          />
+        </div>
       </div>
       <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
     </section>
@@ -2262,6 +2295,8 @@ defmodule OnticWeb.ObjectComponents do
     default: true,
     doc: "what names a peer's hold to the snooze menu, nil for none"
 
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
+
   def routine_proposal_object(assigns) do
     %{hold: hold} = assigns
     payload = hold.payload || %{}
@@ -2297,7 +2332,6 @@ defmodule OnticWeb.ObjectComponents do
     <section
       id={@id}
       data-status={hold_status(@hold)}
-      data-own-words={@pending?}
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Approve " <> @name}
       class={[
@@ -2325,6 +2359,7 @@ defmodule OnticWeb.ObjectComponents do
       </.tray>
       <div :if={@pending? && @command?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
         <.command_approval
+          chat={@chat}
           id={@id <> "-command"}
           hold={@hold}
           who={@who}
@@ -2347,44 +2382,47 @@ defmodule OnticWeb.ObjectComponents do
         </p>
         <.agent_words :if={@reason} id={@id <> "-reason"} text={@reason} />
         <.routine_words :if={@prompt} id={@id <> "-prompt"} text={@prompt} />
-        <.remote_note id={@id <> "-note"} note={@note} />
-        <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
-        <div
-          id={@id <> "-controls"}
-          class="grid grid-cols-1 gap-2 desk:flex desk:flex-wrap desk:justify-end"
-        >
-          <.button
-            id={@id <> "-dismiss"}
-            type="button"
-            intent={:tertiary}
-            phx-target={@events_to}
-            {click(@remote, "deny", %{"phx-click" => "deny_hold", "phx-value-id" => @hold.id})}
-            disabled={@down}
-            class="max-desk:order-last max-desk:w-full desk:mr-auto desk:-ml-3.5"
+        <.card_chat id={@id} chat={@chat} class="-mx-4" />
+        <div data-card-foot data-own-words class="grid min-w-0 gap-3">
+          <.remote_note id={@id <> "-note"} note={@note} />
+          <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
+          <div
+            id={@id <> "-controls"}
+            class="grid grid-cols-1 gap-2 desk:flex desk:flex-wrap desk:justify-end"
           >
-            Dismiss
-          </.button>
-          <.button
-            id={@id <> "-approve"}
-            type="button"
-            intent={:secondary}
-            phx-target={@events_to}
-            {click(@remote, "approve", %{"phx-click" => "approve_hold", "phx-value-id" => @hold.id})}
-            disabled={@down}
-            class="max-desk:w-full"
-          >
-            Approve routine
-          </.button>
-          <%!-- In the thread itself the card has no name of it. --%>
-          <.button
-            :if={@remote != nil and @thread[:name] != nil}
-            id={@id <> "-open"}
-            navigate={@thread.path}
-            intent={:tertiary}
-            class="max-desk:w-full"
-          >
-            Open thread
-          </.button>
+            <.button
+              id={@id <> "-dismiss"}
+              type="button"
+              intent={:tertiary}
+              phx-target={@events_to}
+              {click(@remote, "deny", %{"phx-click" => "deny_hold", "phx-value-id" => @hold.id})}
+              disabled={@down}
+              class="max-desk:order-last max-desk:w-full desk:mr-auto desk:-ml-3.5"
+            >
+              Dismiss
+            </.button>
+            <.button
+              id={@id <> "-approve"}
+              type="button"
+              intent={:secondary}
+              phx-target={@events_to}
+              {click(@remote, "approve", %{"phx-click" => "approve_hold", "phx-value-id" => @hold.id})}
+              disabled={@down}
+              class="max-desk:w-full"
+            >
+              Approve routine
+            </.button>
+            <%!-- In the thread itself the card has no name of it. --%>
+            <.button
+              :if={@remote != nil and @thread[:name] != nil}
+              id={@id <> "-open"}
+              navigate={@thread.path}
+              intent={:tertiary}
+              class="max-desk:w-full"
+            >
+              Open thread
+            </.button>
+          </div>
         </div>
       </div>
       <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
@@ -2428,6 +2466,8 @@ defmodule OnticWeb.ObjectComponents do
   attr :down, :boolean, default: false
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
+
   def command_approval(assigns) do
     {approve, deny, target} =
       if assigns.row,
@@ -2444,7 +2484,8 @@ defmodule OnticWeb.ObjectComponents do
       at={@hold.inserted_at}
     >
       <:actions>
-        <div data-own-words class="grid w-full gap-3">
+        <.card_chat id={@id} chat={@chat} class="-mx-4 w-auto grow basis-full" />
+        <div data-card-foot data-own-words class="grid w-full gap-3">
           <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
           <div class="flex w-full flex-wrap items-center justify-end gap-2">
             <.button
@@ -2777,6 +2818,8 @@ defmodule OnticWeb.ObjectComponents do
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's draft"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
+
   def signoff_object(assigns) do
     %{view: view} = assigns
 
@@ -2795,7 +2838,6 @@ defmodule OnticWeb.ObjectComponents do
       data-kind="signoff"
       aria-busy={@preparing}
       data-status={hold_status(@hold)}
-      data-own-words={@view.pending?}
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Review the " <> draft_pill(@hold, :lower)}
       class={[
@@ -2875,85 +2917,90 @@ defmodule OnticWeb.ObjectComponents do
         >
           <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" /> {@view.line}
         </p>
-        <.remote_note id={@id <> "-note"} note={@note} />
-        <div :if={@view.pending?} class="o-signoff-rest min-w-0">
-          <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
-        </div>
+        <.remote_note :if={!@view.pending?} id={@id <> "-note"} note={@note} />
+        <.card_chat :if={@view.pending?} id={@id} chat={@chat} class="-mx-4" />
         <div
           :if={@view.pending?}
-          id={@id <> "-left-words"}
-          data-with-words
-          class="o-signoff-rest flex flex-wrap items-center justify-between gap-2 rounded-md bg-turn-wash px-3 py-2 text-meta text-turn-ink"
+          data-card-foot
+          data-own-words
+          class="o-signoff-rest grid min-w-0 gap-3"
         >
-          <p class="min-w-0 wrap-anywhere">Your words are not in the draft.</p>
-          <.button
-            id={@id <> "-as-is"}
-            type="button"
-            intent={:tertiary}
-            size="xs"
-            phx-target={@approve_to}
-            {@tap}
-            phx-value-as_is="true"
-            disabled={@no_send?}
+          <.remote_note id={@id <> "-note"} note={@note} />
+          <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
+          <div
+            id={@id <> "-left-words"}
+            data-with-words
+            class="flex flex-wrap items-center justify-between gap-2 rounded-md bg-turn-wash px-3 py-2 text-meta text-turn-ink"
           >
-            Send unchanged and pass this on
-          </.button>
+            <p class="min-w-0 wrap-anywhere">Your words are not in the draft.</p>
+            <.button
+              id={@id <> "-as-is"}
+              type="button"
+              intent={:tertiary}
+              size="xs"
+              phx-target={@approve_to}
+              {@tap}
+              phx-value-as_is="true"
+              disabled={@no_send?}
+            >
+              Send unchanged and pass this on
+            </.button>
+          </div>
+          <div
+            id={@id <> "-controls"}
+            class={[controls_class(1), "-mx-4 border-t border-line px-4 pt-3"]}
+          >
+            <.button
+              id={@id <> "-deny"}
+              type="button"
+              safe
+              phx-target={@events_to}
+              {click(@remote, "deny", %{
+                "phx-click" => "att_deny",
+                "phx-value-row" => @row,
+                "phx-value-hold" => @hold.ref
+              })}
+              disabled={@disabled}
+              class={grow()}
+            >
+              <span data-no-words>Deny</span><span data-with-words>Deny with these words</span>
+            </.button>
+            <.button
+              id={@id <> "-approve-off"}
+              type="button"
+              intent={:irreversible}
+              disabled
+              data-with-words
+              class={grow()}
+            >
+              {@view.approve}
+            </.button>
+            <.live_component
+              :if={@sends?}
+              module={DraftSend}
+              id={@id <> "-send"}
+              button={@id <> "-approve"}
+              hold={@hold}
+              digest={(@view[:card] || %{})["digest"]}
+              label={@view.approve}
+              disabled={@no_send?}
+              class={grow()}
+            />
+            <.button
+              :if={!@sends?}
+              id={@id <> "-approve"}
+              type="button"
+              intent={:irreversible}
+              phx-target={@events_to}
+              {@tap}
+              disabled={@no_send?}
+              data-no-words
+              class={grow()}
+            >
+              {@view.approve}
+            </.button>
+          </div>
         </div>
-      </div>
-      <div
-        :if={@view.pending?}
-        id={@id <> "-controls"}
-        class={["o-signoff-rest", controls_class(1), "border-t border-line px-4 py-3"]}
-      >
-        <.button
-          id={@id <> "-deny"}
-          type="button"
-          safe
-          phx-target={@events_to}
-          {click(@remote, "deny", %{
-            "phx-click" => "att_deny",
-            "phx-value-row" => @row,
-            "phx-value-hold" => @hold.ref
-          })}
-          disabled={@disabled}
-          class={grow()}
-        >
-          <span data-no-words>Deny</span><span data-with-words>Deny with these words</span>
-        </.button>
-        <.button
-          id={@id <> "-approve-off"}
-          type="button"
-          intent={:irreversible}
-          disabled
-          data-with-words
-          class={grow()}
-        >
-          {@view.approve}
-        </.button>
-        <.live_component
-          :if={@sends?}
-          module={DraftSend}
-          id={@id <> "-send"}
-          button={@id <> "-approve"}
-          hold={@hold}
-          digest={(@view[:card] || %{})["digest"]}
-          label={@view.approve}
-          disabled={@no_send?}
-          class={grow()}
-        />
-        <.button
-          :if={!@sends?}
-          id={@id <> "-approve"}
-          type="button"
-          intent={:irreversible}
-          phx-target={@events_to}
-          {@tap}
-          disabled={@no_send?}
-          data-no-words
-          class={grow()}
-        >
-          {@view.approve}
-        </.button>
       </div>
       <.receipt
         :if={!@view.pending? and !(@failure && @hold.status == :failed)}
@@ -3410,9 +3457,12 @@ defmodule OnticWeb.ObjectComponents do
     default: "",
     doc: "what those three objects' ids start with where the page may draw them too"
 
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
+
   def home_object(%{row: %Row{source: :peer}} = assigns) do
     ~H"""
     <.remote_object
+      chat={@chat}
       decision={@decision}
       row={@row}
       name={@name}
@@ -3438,6 +3488,7 @@ defmodule OnticWeb.ObjectComponents do
   def home_object(%{row: %Row{kind: :draft}} = assigns) do
     ~H"""
     <.signoff_object
+      chat={@chat}
       id={"object-" <> @row.id}
       view={@detail.signoff}
       who={@row.who[:name] || "An agent"}
@@ -3455,6 +3506,7 @@ defmodule OnticWeb.ObjectComponents do
   def home_object(%{row: %Row{kind: kind}} = assigns) when kind in [:tool_hold, :field_change] do
     ~H"""
     <.hold_object
+      chat={@chat}
       hold={@row.data.hold}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
@@ -3472,6 +3524,7 @@ defmodule OnticWeb.ObjectComponents do
   def home_object(%{row: %Row{kind: :cross_domain}} = assigns) do
     ~H"""
     <.cross_domain_object
+      chat={@chat}
       hold={@row.data.hold}
       pick={@row.who[:pick]}
       prefix="object-"
@@ -3488,6 +3541,7 @@ defmodule OnticWeb.ObjectComponents do
   def home_object(%{row: %Row{kind: :ask}} = assigns) do
     ~H"""
     <.ask_object
+      chat={@chat}
       hold={@row.data.hold}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
@@ -3505,6 +3559,7 @@ defmodule OnticWeb.ObjectComponents do
   def home_object(%{row: %Row{kind: :question}} = assigns) do
     ~H"""
     <.question_object
+      chat={@chat}
       hold={@row.data.hold}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
@@ -3523,6 +3578,7 @@ defmodule OnticWeb.ObjectComponents do
   def home_object(%{row: %Row{kind: :card}} = assigns) do
     ~H"""
     <.card_object
+      chat={@chat}
       row={@row}
       card={@row.data.card}
       name={@name}
@@ -3624,6 +3680,7 @@ defmodule OnticWeb.ObjectComponents do
           down={@down}
         />
       </:body>
+      <:chat :if={@chat}><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
       <:actions
         :if={@conflict && @combine}
         id={@id <> "-combine-cancel"}
@@ -3705,6 +3762,7 @@ defmodule OnticWeb.ObjectComponents do
           {@item.summary}
         </p>
       </:body>
+      <:chat :if={@chat}><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
       <:actions
         :if={@item.refs["board"]}
         id={@id <> "-add-work"}
@@ -3780,6 +3838,7 @@ defmodule OnticWeb.ObjectComponents do
       <:body :if={@detail[:changes] not in [nil, []]}>
         <.change_lines id={@id <> "-changes"} changes={@detail.changes} />
       </:body>
+      <:chat :if={@chat}><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
       <:actions
         :if={@detail[:path]}
         id={@id <> "-open"}
@@ -4029,7 +4088,7 @@ defmodule OnticWeb.ObjectComponents do
       )
 
     ~H"""
-    <.object_card id={@id} raised data-kind={@row.kind} data-own-words>
+    <.object_card id={@id} raised data-kind={@row.kind}>
       <:mark><.row_who who={@row.who} /></:mark>
       <:title><.object_title id={@id} row={@row} fold={@fold} ref={@data.hold.ref} /></:title>
       <:lamp>
@@ -4061,8 +4120,9 @@ defmodule OnticWeb.ObjectComponents do
             phx-no-format
           ><strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}</li>
         </ul>
-        <.own_words id={@id} hold={@data.hold} />
       </:body>
+      <:chat><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
+      <:note><.own_words id={@id} hold={@data.hold} /></:note>
       <:actions
         id={@id <> "-dismiss"}
         type="button"
@@ -4113,7 +4173,7 @@ defmodule OnticWeb.ObjectComponents do
     assigns = assign(assigns, id: "object-" <> assigns.row.id, data: assigns.row.data)
 
     ~H"""
-    <.object_card id={@id} raised data-kind={@row.kind} data-own-words>
+    <.object_card id={@id} raised banded data-kind={@row.kind}>
       <:mark><.row_who who={@row.who} /></:mark>
       <:title><.object_title id={@id} row={@row} fold={@fold} ref={@data.hold.ref} /></:title>
       <:lamp>
@@ -4124,6 +4184,7 @@ defmodule OnticWeb.ObjectComponents do
       </:lamp>
       <:body>
         <.command_approval
+          chat={@chat}
           id={@id <> "-command"}
           hold={@data.hold}
           who={@row.who[:name] || "The agent"}
@@ -4150,7 +4211,7 @@ defmodule OnticWeb.ObjectComponents do
     assigns = assign(assigns, id: "object-" <> assigns.row.id, data: data, cadence: cadence)
 
     ~H"""
-    <.object_card id={@id} raised data-kind={@row.kind} data-own-words>
+    <.object_card id={@id} raised data-kind={@row.kind}>
       <:mark><.row_who who={@row.who} /></:mark>
       <:title><.object_title id={@id} row={@row} fold={@fold} ref={@data.hold.ref} /></:title>
       <:lamp>
@@ -4165,8 +4226,9 @@ defmodule OnticWeb.ObjectComponents do
         </p>
         <.agent_words :if={@data[:reason]} id={@id <> "-reason"} text={@data.reason} />
         <.routine_words :if={@data[:prompt]} id={@id <> "-prompt"} text={@data.prompt} />
-        <.own_words id={@id} hold={@data.hold} note_only? />
       </:body>
+      <:chat><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
+      <:note><.own_words id={@id} hold={@data.hold} note_only? /></:note>
       <:actions
         id={@id <> "-deny"}
         type="button"
@@ -4211,6 +4273,7 @@ defmodule OnticWeb.ObjectComponents do
       <:body>
         <.proposal_lines :if={@prop} id={@id} proposal={@prop} />
       </:body>
+      <:chat :if={@chat}><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
       <:actions
         id={@id <> "-accept"}
         type="button"
@@ -4957,6 +5020,8 @@ defmodule OnticWeb.ObjectComponents do
     default: "",
     doc: "what its ids start with where the page may draw it too"
 
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
+
   def card_object(assigns) do
     card = assigns.card
     wanted = Cards.typed_name(card)
@@ -5015,6 +5080,7 @@ defmodule OnticWeb.ObjectComponents do
           {String.capitalize(@checked)}.
         </p>
       </:body>
+      <:chat :if={@chat}><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
       <:field :if={@wanted}>
         <.short_name
           id={@id <> "-name"}
@@ -5111,11 +5177,14 @@ defmodule OnticWeb.ObjectComponents do
   attr :combine, :string, default: nil, doc: "a conflict's text while Combine is open"
   attr :detail, :map, default: %{}, doc: "a quota turn's logins (`ThreadLive.Home.detail/1`)"
 
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
+
   def remote_object(%{row: %Row{kind: :ask, data: %{hold: %Hold{}}}} = assigns) do
     assigns = remote_assigns(assigns)
 
     ~H"""
     <.ask_object
+      chat={@chat}
       hold={@row.data.hold}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
@@ -5138,6 +5207,7 @@ defmodule OnticWeb.ObjectComponents do
 
     ~H"""
     <.cross_domain_object
+      chat={@chat}
       hold={@row.data.hold}
       session?={"allow_session" in Remote.offered(@row)}
       pick={@row.who[:pick]}
@@ -5161,6 +5231,7 @@ defmodule OnticWeb.ObjectComponents do
 
     ~H"""
     <.hold_object
+      chat={@chat}
       hold={@row.data.hold}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
@@ -5183,6 +5254,7 @@ defmodule OnticWeb.ObjectComponents do
 
     ~H"""
     <.question_object
+      chat={@chat}
       hold={@row.data.hold}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
@@ -5205,6 +5277,7 @@ defmodule OnticWeb.ObjectComponents do
 
     ~H"""
     <.decision_ask_object
+      chat={@chat}
       pinned={@pinned}
       takes_words={@row.data[:own_words?] == true}
       hold={@row.data.hold}
@@ -5229,6 +5302,7 @@ defmodule OnticWeb.ObjectComponents do
 
     ~H"""
     <.routine_proposal_object
+      chat={@chat}
       hold={@row.data.hold}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
@@ -5251,6 +5325,7 @@ defmodule OnticWeb.ObjectComponents do
 
     ~H"""
     <.signoff_object
+      chat={@chat}
       id={@within <> "object-" <> @row.id}
       view={@row.data.signoff}
       who={@row.who[:name] || "An agent"}
@@ -5275,6 +5350,7 @@ defmodule OnticWeb.ObjectComponents do
 
     ~H"""
     <.card_object
+      chat={@chat}
       row={@row}
       card={@row.data.card}
       within={@within}
@@ -5320,6 +5396,7 @@ defmodule OnticWeb.ObjectComponents do
         />
         <.remote_note id={@id <> "-note"} note={@note} />
       </:body>
+      <:chat :if={@chat}><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
       <:actions
         :if={@combine}
         id={@id <> "-combine-cancel"}
@@ -5437,6 +5514,7 @@ defmodule OnticWeb.ObjectComponents do
         <.stopped_body :if={not @blind?} id={@id} kind={@row.kind} data={@row.data} />
         <.remote_note id={@id <> "-note"} note={@note} />
       </:body>
+      <:chat :if={@chat}><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
       <:actions
         :for={{key, label, intent, to} <- @buttons}
         id={@id <> "-" <> key}
@@ -5524,6 +5602,7 @@ defmodule OnticWeb.ObjectComponents do
         </p>
         <.remote_note id={@id <> "-note"} note={@note} />
       </:body>
+      <:chat :if={@chat}><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
       <:actions
         :if={@opens && @opens.external?}
         id={@id <> "-open"}

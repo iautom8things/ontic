@@ -64,6 +64,22 @@ defmodule Ontic.Attention.Row do
   @spec groups() :: [{atom(), String.t()}]
   def groups, do: @groups
 
+  @doc "The id of the row that a hold stands in."
+  @spec hold_id(Ontic.Holds.Hold.t()) :: String.t()
+  def hold_id(%{kind: kind, ref: ref}) do
+    prefix =
+      case kind do
+        :ask -> "ask"
+        :question -> "question"
+        :decision_ask -> "decision"
+        :routine_proposal -> "routine-prop"
+        :cross_domain -> "cross"
+        _draft_or_call -> "hold"
+      end
+
+    dom_id([prefix, ref])
+  end
+
   @doc "A DOM-safe id from parts: letters, digits, dashes and underscores only."
   @spec dom_id([String.t() | atom()]) :: String.t()
   def dom_id(parts) do

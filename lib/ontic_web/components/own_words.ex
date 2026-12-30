@@ -13,10 +13,11 @@ defmodule OnticWeb.Components.OwnWords do
   type (`Ontic.Holds.add_words/4`).
 
   The words live in the browser until they went (assets/js/stored_drafts.js), one draft for each
-  card. Pictures and files pasted or dropped on the card go to `OnticWeb.AnswerFileController` at
+  card. Pictures and files pasted or dropped there go to `OnticWeb.AnswerFileController` at
   once, and a tap waits for one that is still on its way.
 
-  The element with `data-own-words` around the field and its buttons is the card.
+  The element with `data-own-words` around the field and its buttons is the card's last band. A
+  question about the card (`OnticWeb.Components.CardChat`) stands outside of it.
   """
   use Phoenix.Component
 

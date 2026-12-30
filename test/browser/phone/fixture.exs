@@ -49,6 +49,9 @@ defmodule Ontic.PhoneProbes do
     TestEnv.put(Ontic.Instances.Config, Keyword.merge(host, name: "homebox"))
     {:ok, _} = Application.ensure_all_started(:ontic)
     Ontic.AccountsFixtures.seed_owner!()
+
+    # The model that answers questions about a card. "Break" stands for a program that does not start.
+    TestEnv.put(Ontic.Cards.Asks, runner: &card_answer/3)
     :ok
   end
 
@@ -560,6 +563,24 @@ defmodule Ontic.PhoneProbes do
 
     # A check dated tomorrow keeps Home's own refresh from replacing them.
     Ontic.Attention.Store.put(:bw, {:ok, tickets}, DateTime.add(now, 1, :day))
+  end
+
+  defp card_answer(_pick, _system, input) do
+    question = Jason.decode!(input)["question"]
+    if question =~ "slowly", do: Process.sleep(3_000)
+
+    if question =~ "Break",
+      do: {:error, "it stopped with exit status 1: Error: Unknown feature flag: goals"},
+      else:
+        {:ok,
+         %{
+           usage: %{},
+           text:
+             Jason.encode!(%{
+               reply:
+                 "A batch of 50 halves the runs.\n\n- **Today:** 25 rows, 40 runs a night\n- **Then:** 50 rows, 20 runs a night\n\nThe conversation does not say how much memory a run takes."
+             })
+         }}
   end
 
   # Two decisions and a held call wait on Release desk, for the sidebar's count.

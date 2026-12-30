@@ -177,6 +177,13 @@ defmodule Ontic.House.Runner do
     end
   end
 
+  @doc "Ends the run that `pid` waits for. One that waits for none ends its next run at once."
+  @spec stop(pid()) :: :ok
+  def stop(pid) do
+    send(pid, {__MODULE__, :stop})
+    :ok
+  end
+
   defp safe_send(os_pid, data) do
     :exec.send(os_pid, data)
   catch
@@ -198,12 +205,20 @@ defmodule Ontic.House.Runner do
 
       {:DOWN, ^os_pid, :process, ^pid, reason} ->
         {:error, "it stopped with #{exit_words(reason)}#{tail(err <> said(out))}"}
+
+      {__MODULE__, :stop} ->
+        end_run(pid, os_pid)
+        {:error, "it was stopped"}
     after
       left ->
-        Ontic.Ops.Cmd.stop(os_pid)
-        drain(pid, os_pid, System.monotonic_time(:millisecond) + 500)
+        end_run(pid, os_pid)
         {:error, "it gave no answer within #{div(timeout, 1000)} seconds"}
     end
+  end
+
+  defp end_run(pid, os_pid) do
+    Ontic.Ops.Cmd.stop(os_pid)
+    drain(pid, os_pid, System.monotonic_time(:millisecond) + 500)
   end
 
   defp drain(pid, os_pid, deadline) do

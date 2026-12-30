@@ -6,11 +6,13 @@ defmodule OnticWeb.SweepComponents do
   """
   use OnticWeb, :html
 
+  import OnticWeb.Components.CardChat, only: [card_chat: 1]
   import OnticWeb.ObjectComponents, only: [object_title: 1, row_who: 1]
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
   attr :row, :any, required: true
   attr :fold, :any, default: nil
+  attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
 
   def change_card(assigns) do
     assigns = assign(assigns, id: "object-" <> assigns.row.id, w: assigns.row.data.waiting)
@@ -25,6 +27,7 @@ defmodule OnticWeb.SweepComponents do
       <:body>
         <.counts id={@id} w={@w} />
       </:body>
+      <:chat :if={@chat}><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
       <:actions
         :if={not @w.changed?}
         id={@id <> "-save"}

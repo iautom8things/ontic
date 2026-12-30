@@ -78,7 +78,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.Workers.Commitment
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.TicketComponents
-  alias OnticWeb.Components.HomeOpsComponents
+  alias OnticWeb.Components.{CardChat, HomeOpsComponents}
   alias OnticWeb.InstancesComponents
   alias OnticWeb.{DomainFocus, ObjectComponents, SnoozeMenu, ThreadComponents, ThreadLive}
   alias OnticWeb.{HoldStill, QuickAct}
@@ -3395,6 +3395,7 @@ defmodule OnticWeb.ThreadLive.Home do
                   >
                     <.home_object
                       row={item.row}
+                      chat={CardChat.for_row(item.row)}
                       decision={
                         if is_reference(@decisions[item.row.id]),
                           do: :sending,
@@ -3492,6 +3493,7 @@ defmodule OnticWeb.ThreadLive.Home do
                 <div class="min-w-0 flex-1">
                   <.home_object
                     row={row}
+                    chat={CardChat.for_row(row)}
                     decision={
                       if is_reference(@decisions[row.id]), do: :sending, else: @decisions[row.id]
                     }
