@@ -70,7 +70,10 @@ defmodule Ontic.Fleet.Peer do
   @snapshot_ms to_timeout(second: 10)
   @stderr_max 4_096
 
-  @doc "The topic peers announce changes on: `{:fleet_changed, name, kind}`."
+  @doc """
+  The topic peers announce changes on: `{:fleet_changed, name, kind}`, with the kind `:load`
+  when only the CPU load and the capacity of the machine moved.
+  """
   @spec topic() :: String.t()
   def topic, do: Ontic.Env.test_topic(@topic)
 

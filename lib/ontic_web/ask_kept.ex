@@ -134,6 +134,8 @@ defmodule OnticWeb.AskKept do
 
   def handle_info({:pr_watch, _target}, state), do: {:noreply, look(state)}
 
+  def handle_info({:fleet_changed, _name, :load}, state), do: {:noreply, state}
+
   def handle_info({:fleet_changed, name, kind}, state) do
     state = if state.checks["instance"] == name, do: look(state), else: state
     back? = kind == :status and state.to["instance"] == name and state.away != nil

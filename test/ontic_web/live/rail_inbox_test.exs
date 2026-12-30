@@ -1199,6 +1199,35 @@ defmodule OnticWeb.RailInboxTest do
     end
 
     @tag spec: "ontic.web.shell.req.machine_strip"
+    test "a linked machine's new load moves its gauge alone and stays", %{conn: conn} do
+      ToolsHelpers.seed!()
+      FleetStub.use_stub!()
+      FleetStub.online!("annex", FleetStub.snapshot())
+      load = %{"load1" => 12.5, "load5" => 1.0, "load15" => 1.0, "cores" => 10}
+
+      for {path, prefix} <- [{"/workers", "rail"}, {"/threads", "threads"}] do
+        Ontic.Fleet.Store.update(
+          "annex",
+          &put_in(&1.snapshot["host_load"], %{load | "load1" => 1.0})
+        )
+
+        view = page(conn, path)
+        gauge = "##{prefix}-machines-load-annex [data-load=hot]"
+        refute has_element?(view, gauge)
+
+        Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["host_load"], load))
+        send(view.pid, {:fleet_changed, "annex", :load})
+        _ = render(view)
+        assert has_element?(view, gauge, "1.25×")
+        refute :sys.get_state(view.pid).socket.private[:ontic_fleet]
+
+        # The strip is drawn again from what the page read before.
+        view |> element("##{prefix}-machines-pick-annex") |> render_click()
+        assert has_element?(view, gauge, "1.25×")
+      end
+    end
+
+    @tag spec: "ontic.web.shell.req.machine_strip"
     test "a new load reaches the rail and /threads with no read of the rows", %{conn: conn} do
       ToolsHelpers.seed!()
       FleetStub.use_stub!()

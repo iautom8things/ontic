@@ -27,7 +27,18 @@ defmodule OnticWeb.MachineGauge do
   def update(%{load: load}, socket),
     do: {:ok, update(socket, :machine, &%{&1 | load: load})}
 
-  def update(assigns, socket), do: {:ok, assign(socket, assigns)}
+  # The page around it can be drawn again with a reading from before the last one.
+  def update(%{machine: machine} = assigns, socket) do
+    given = machine.load
+
+    machine =
+      case socket.assigns do
+        %{given: ^given, machine: %{load: newer}} -> %{machine | load: newer}
+        _first_or_new -> machine
+      end
+
+    {:ok, socket |> assign(assigns) |> assign(given: given, machine: machine)}
+  end
 
   @impl Phoenix.LiveComponent
   def render(assigns) do

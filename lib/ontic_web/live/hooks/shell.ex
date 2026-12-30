@@ -58,7 +58,7 @@ defmodule OnticWeb.Live.Shell do
   A connected page subscribes to `fleet` too (`Ontic.Fleet.Peer.topic/0`,
   ontic.web.shell.req.federated_views), where each of the owner's other
   machines announces a new snapshot or status. The first
-  `{:fleet_changed, name, kind}` arms one read 200 ms out: `@attention`
+  `{:fleet_changed, name, kind}` of any kind but `:load` arms one read 200 ms out: `@attention`
   again, with the peers' waiting items, the rail's peer threads and
   projects (`OnticWeb.Rail.refresh_fleet/1`), and `:fleet_refreshed` to
   the pages that list peers' things (Home, /threads, /workers,
@@ -85,7 +85,7 @@ defmodule OnticWeb.Live.Shell do
 
   alias Ontic.{Agents, Attention, Holds}
   alias Ontic.Agents.Presence
-  alias Ontic.Fleet.{Peer, Remote}
+  alias Ontic.Fleet.{Peer, Remote, Store}
   alias Ontic.Ops.HostLoad
   alias Ontic.Threads.Tree
   alias OnticWeb.Plugs.RailModeCookie
@@ -93,6 +93,7 @@ defmodule OnticWeb.Live.Shell do
   alias OnticWeb.{
     BwQuickDrawer,
     DomainFocus,
+    MachineGauge,
     Nav,
     Preferences,
     ProjectLive,
@@ -902,6 +903,13 @@ defmodule OnticWeb.Live.Shell do
       OnticWeb.Rail.reload(load)
       {:halt, socket}
     end
+  end
+
+  # The CPU load of a linked machine moved and nothing else did, so its gauge alone follows.
+  defp handle_info({:fleet_changed, name, :load}, socket) do
+    strip = if socket.view == ThreadsLive, do: "threads-machines", else: "rail-machines"
+    MachineGauge.reload(self(), strip, name, name |> Store.get() |> Remote.host_load())
+    if socket.view == OnticWeb.InstancesLive, do: {:cont, socket}, else: {:halt, socket}
   end
 
   # /instances follows the fleet topic itself, so the notice goes on to it.

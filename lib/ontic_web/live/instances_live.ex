@@ -788,6 +788,9 @@ defmodule OnticWeb.InstancesLive do
      |> push_patch(to: tab_path("machines"))}
   end
 
+  def handle_info({:fleet_changed, _name, :load}, socket),
+    do: {:noreply, assign(socket, :peers, peers())}
+
   def handle_info({:fleet_changed, _name, _kind}, socket) do
     socket = assign(socket, peers: peers(), capacity: Capacity.current())
 

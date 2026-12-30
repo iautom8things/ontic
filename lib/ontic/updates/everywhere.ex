@@ -270,6 +270,7 @@ defmodule Ontic.Updates.Everywhere do
   end
 
   def handle_info({:machine_update, _status}, state), do: {:noreply, soon(state)}
+  def handle_info({:fleet_changed, _name, :load}, state), do: {:noreply, state}
   def handle_info({:fleet_changed, _name, _kind}, state), do: {:noreply, soon(state)}
 
   def handle_info({ref, answer}, %{tasks: tasks} = state) when is_map_key(tasks, ref) do
