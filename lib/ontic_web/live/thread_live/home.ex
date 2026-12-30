@@ -93,7 +93,7 @@ defmodule OnticWeb.ThreadLive.Home do
   @tick to_timeout(minute: 1)
   @toast_for to_timeout(second: 8)
   # Taps on a card that decide nothing.
-  @reads ~w(att_toggle att_open att_name att_combine att_combine_edit att_combine_cancel)
+  @reads ~w(att_toggle att_open att_name att_check att_combine att_combine_edit att_combine_cancel)
   @default_coalesce_ms if Mix.env() == :test, do: 0, else: 150
   # How long an answered card keeps its place after the last answer.
   @answered_for if Mix.env() == :test, do: 0, else: to_timeout(second: 2)
@@ -568,6 +568,30 @@ defmodule OnticWeb.ThreadLive.Home do
       end
 
     {:halt, sync_waiting_stream(socket)}
+  end
+
+  defp handle_async({:att_check, harness}, result, socket) do
+    name = harness_text(harness)
+
+    socket =
+      case result do
+        {:ok, :running} ->
+          socket
+
+        {:ok, %{status: :match}} ->
+          put_flash(socket, :info, "#{name} works again.")
+
+        {:ok, %{status: :no_answer, version: nil}} ->
+          put_flash(socket, :error, "#{name} still does not start.")
+
+        {:ok, _failed} ->
+          put_flash(socket, :error, "#{name} still fails the check.")
+
+        {:exit, _reason} ->
+          put_flash(socket, :error, "The check stopped. Try again.")
+      end
+
+    {:halt, socket}
   end
 
   defp handle_async(_name, _result, socket), do: {:cont, socket}
@@ -1729,6 +1753,26 @@ defmodule OnticWeb.ThreadLive.Home do
       }
     ]
 
+  defp waiting_actions(%Row{action: :got_it, source: source, data: data, id: id}) do
+    got_it =
+      if source == :peer,
+        do: JS.push("att_remote", value: %{row: id, decision: "settle"}),
+        else: JS.push("att_settle", value: %{row: id})
+
+    check =
+      if match?(%{running?: false}, data[:check]),
+        do: [
+          %{
+            label: "Check again",
+            icon: "hero-arrow-path-mini",
+            on_pick: JS.push("att_check", value: %{row: id})
+          }
+        ],
+        else: []
+
+    [%{label: "Got it", icon: "hero-check-mini", on_pick: got_it} | check]
+  end
+
   defp waiting_actions(_row), do: []
 
   # A tap that settled a row tells the .Keys hook which one left, so focus
@@ -2204,6 +2248,13 @@ defmodule OnticWeb.ThreadLive.Home do
       {:ok, _} -> settled(socket)
       {:error, reason} -> put_flash(socket, :error, message(reason))
     end
+  end
+
+  # Runs in the background and says itself when it is done, also on every other page.
+  defp act("att_check", %Row{data: %{check: %{harness: harness}}} = row, _params, socket) do
+    socket
+    |> open_row(row)
+    |> start_async({:att_check, harness}, fn -> Ontic.Canary.Card.check_again(harness) end)
   end
 
   defp act("att_ack", %Row{} = row, %{"how" => how}, socket) when how in ~w(open hand mark) do
@@ -2865,9 +2916,10 @@ defmodule OnticWeb.ThreadLive.Home do
     do: if(MapSet.member?(set, id), do: MapSet.delete(set, id), else: MapSet.put(set, id))
 
   # Objects with a one-tap action on their index row start folded; the
-  # rest start open, so their own primary button is one tap away.
+  # rest start open, so their own primary button is one tap away. A note starts
+  # open too, since its card is what there is to read.
   defp open?(%Row{} = row, toggled) do
-    row.action != nil == MapSet.member?(toggled, row.id)
+    row.action not in [nil, :got_it] == MapSet.member?(toggled, row.id)
   end
 
   # An open row draws its object in its own place in the index. A row whose
@@ -4129,6 +4181,23 @@ defmodule OnticWeb.ThreadLive.Home do
       class={@class}
     >
       Skip
+    </.button>
+    """
+  end
+
+  defp row_action(%{row: %Row{action: :got_it}} = assigns) do
+    ~H"""
+    <.button
+      id={"waiting-row-" <> @row.id <> "-settle"}
+      type="button"
+      size="sm"
+      phx-click={if(@row.source == :peer, do: "att_remote", else: "att_settle")}
+      phx-value-row={@row.id}
+      phx-value-decision={if(@row.source == :peer, do: "settle")}
+      disabled={@down}
+      class={@class}
+    >
+      Got it
     </.button>
     """
   end

@@ -5,6 +5,10 @@ defmodule Ontic.Runtime.Executables do
   @names Map.put(@shims, :grok, "grok")
   defp config, do: Ontic.Env.get(Launch, [])
 
+  @doc "The command that starts `harness`, as the owner types it."
+  @spec name(atom()) :: String.t()
+  def name(harness), do: Map.fetch!(@names, harness)
+
   def resolve(harness) do
     cond do
       disabled_on_starter?(harness) ->

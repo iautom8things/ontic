@@ -1120,7 +1120,7 @@ defmodule Ontic.Attention do
         # A quota notice, an undelivered answer, a restart storm or a full disk has nothing to
         # approve, so it reads as a note.
         :report when :erlang.map_get("about", item.refs) in @notes ->
-          %{group: :decide, kind: :note}
+          %{group: :decide, kind: :note, action: :got_it}
 
         :report ->
           %{group: :thumbs_up, kind: :report, action: :thumbs_up}
@@ -1151,11 +1151,20 @@ defmodule Ontic.Attention do
           %{
             group: :decide,
             kind: :note,
+            action: :got_it,
             data: %{item: item, threads: item_loop_threads(item.refs, threads)}
           }
 
-        _note ->
+        :protocol_drift ->
+          check = Ontic.Canary.Card.check(item)
+          %{group: :decide, kind: :note, action: :got_it, data: %{item: item, check: check}}
+
+        # Its thread answers a move, so Home only opens it.
+        :thread_move ->
           %{group: :decide, kind: :note}
+
+        _note ->
+          %{group: :decide, kind: :note, action: :got_it}
       end
 
     struct!(Row, Map.merge(base, fields))

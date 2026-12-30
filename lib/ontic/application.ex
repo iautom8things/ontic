@@ -171,6 +171,7 @@ defmodule Ontic.Application do
         # background work runs, by a model-free probe at boot, every 24 hours
         # and when Ontic.Canary finds a harness's executable replaced.
         {Task.Supervisor, name: Ontic.Harness.Models.Tasks},
+        {Registry, keys: :unique, name: Ontic.Canary.Checking},
         {Ontic.Harness.Models.Catalog, refresh: background?},
         # What this machine has for agents (profiles, shared skills, mcpd
         # mounts), read in one task at a time apart from Ontic.Ops.Disk's

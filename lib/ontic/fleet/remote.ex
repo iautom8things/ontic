@@ -459,7 +459,7 @@ defmodule Ontic.Fleet.Remote do
        when is_binary(id) do
     with kind when kind != nil <- row_kind(item),
          group when group != nil <- atom(group, @groups) || if(kind == :other, do: :decide) do
-      action = atom(item["action"], [:approve, :thumbs_up, :retry, :dismiss])
+      action = atom(item["action"], [:approve, :thumbs_up, :retry, :dismiss, :got_it])
 
       detail =
         kind
@@ -800,6 +800,7 @@ defmodule Ontic.Fleet.Remote do
   defp action_decision(:failed_commitment, :retry), do: "retry"
   defp action_decision(_kind, :retry), do: "run"
   defp action_decision(_kind, :dismiss), do: "dismiss"
+  defp action_decision(_kind, :got_it), do: "settle"
 
   # An item names its agent; a row from an older release, or one whose
   # agent the peer sent no pick for, takes the pick the snapshot's agents

@@ -509,9 +509,55 @@ defmodule Ontic.Harness.HarnessGlobalTest do
     assert Canary.health_field() ==
              "degraded: Codex: thread/start: params.developerInstructions is not in the schema"
 
+    # The same job found Claude well, so the card of the nights before is settled.
+    assert Pending.open_for(:protocol_drift, "harness", "claude") == []
+    assert Pending.get(claude_item.id).receipt == "Claude works again."
+
     put_env(Ontic.Instances.Config, enabled_harnesses: [:claude])
     assert Canary.harnesses() == [:claude]
     assert Canary.health_field() == Canary.field(Canary.latest(:claude))
+  end
+
+  @tag spec: "ontic.harness.claude.req.nightly_drift_item"
+  @tag spec: "ontic.harness.claude.scn.card_says_which"
+  @tag spec: "ontic.harness.claude.req.drift_item_once"
+  test "the card says whether a program did not start or changed, and names no version it does not know" do
+    at = DateTime.utc_now()
+    result = %{harness: :codex, status: :no_answer, version: nil, differences: [], at: at}
+
+    texts = fn ->
+      for i <- Pending.open_for(:protocol_drift, "harness", "codex"), do: i.summary
+    end
+
+    keep = fn change ->
+      Canary.Card.keep(Map.merge(result, change))
+      assert [text] = texts.()
+      refute text =~ "unknown"
+      text
+    end
+
+    text = keep.(%{differences: ["no answer within 30 s"]})
+    assert text =~ "Codex did not start: no answer within 30 s. Run codex --version in a terminal"
+    refute text =~ "changed how it talks"
+
+    assert keep.(%{differences: ["no Codex program is set up here"]}) =~
+             "Codex did not start: no Codex program is set up here. Install codex"
+
+    assert keep.(%{version: "0.180.0", differences: ["it did not finish writing its schema"]}) =~
+             "Codex 0.180.0 started but did not finish Ontic's check"
+
+    drift = %{status: :drift, differences: ["initialize failed"]}
+    assert keep.(drift) =~ "Codex changed how it talks to Ontic"
+    assert keep.(Map.put(drift, :version, "0.180.0")) =~ "Codex 0.180.0 changed how it talks"
+
+    # The refresher settles it as well when the program passes.
+    put_env(Ontic.Instances.Config, enabled_harnesses: [:codex])
+    log = Path.join(Ontic.TestTmp.dir!("card-log"), "codex.log")
+    put_env(CodexCanary, codex_canary_opts(fresh_schema!(& &1), log))
+    on_exit(fn -> :persistent_term.erase({Canary, :codex}) end)
+    :persistent_term.erase({Canary, :codex})
+    start_supervised!({Canary, tick: 60_000})
+    assert eventually(fn -> texts.() == [] end, 10_000)
   end
 
   ## Codex HOME + Canary

@@ -10,12 +10,10 @@ defmodule Ontic.Harness.ACP.Canary do
   a newer agent that still answers the way Ontic relies on matches, as the
   Claude canary treats added keys.
 
-  `nightly/2` runs it and, on drift, opens one `protocol_drift` pending
-  item naming the harness unless one for it is still open. It never touches
-  the recording.
+  `nightly/2` runs it and keeps the harness's card on Home
+  (`Ontic.Canary.Card`). It never touches the recording.
   """
 
-  alias Ontic.{Ledger, Pending}
   alias Ontic.Harness.ACP
 
   @type result :: %{
@@ -95,46 +93,20 @@ defmodule Ontic.Harness.ACP.Canary do
 
   @doc """
   The nightly run: the canary for `harness` through `canary` (a zero-arity
-  function returning a result), cached as the harness's latest, and one
-  `protocol_drift` item on drift while none for the harness is open.
+  function returning a result), cached as the harness's latest, with its card
+  on Home kept by `Ontic.Canary.Card.keep/1`.
   """
   @spec nightly(atom(), (-> result())) :: result()
   def nightly(harness, canary) do
     result = canary.()
     :persistent_term.put({__MODULE__, harness}, result)
-    if result.status != :match, do: drift_item(result)
+    Ontic.Canary.Card.keep(result)
     result
   end
 
   @doc "The latest result for `harness` in this node, or nil. Starts nothing."
   @spec latest(atom()) :: result() | nil
   def latest(harness), do: :persistent_term.get({__MODULE__, harness}, nil)
-
-  defp drift_item(%{harness: harness} = drift) do
-    name = to_string(harness)
-
-    if Pending.open_for(:protocol_drift, "harness", name) == [] do
-      label = Ontic.Harness.label(harness)
-      version = drift.version || "unknown"
-      actor = {:system, :protocol_canary}
-
-      summary =
-        "#{label} #{version} changed how it talks to Ontic, so #{label} sessions may fail " <>
-          "until Ontic is updated for it. Changes: " <> Enum.join(drift.differences, "; ") <> "."
-
-      {:ok, _} =
-        Ledger.transact(actor, "#{label}'s protocol drifted", fn _change ->
-          {:ok,
-           Pending.open!(actor, %{
-             kind: :protocol_drift,
-             summary: summary,
-             refs: %{"harness" => name, "version" => version, "differences" => drift.differences}
-           })}
-        end)
-    end
-
-    :ok
-  end
 
   ## The probe
 

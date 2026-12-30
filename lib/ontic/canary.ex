@@ -558,12 +558,19 @@ defmodule Ontic.Canary do
 
   def handle_info(_message, state), do: {:noreply, state}
 
+  # A pass settles the card a night left. A failure waits for the nightly job to open one.
   defp check(harness) do
-    with %{status: status, differences: diffs} when status != :match <-
-           refresh(harness, DateTime.utc_now()) do
-      Logger.warning(
-        "#{Ontic.Harness.label(harness)} protocol canary: " <> Enum.join(diffs, "; ")
-      )
+    case refresh(harness, DateTime.utc_now()) do
+      :fresh ->
+        :ok
+
+      %{status: :match} = result ->
+        Task.Supervisor.start_child(Ontic.Harness.Models.Tasks, Ontic.Canary.Card, :keep, [result])
+
+      %{differences: diffs} ->
+        Logger.warning(
+          "#{Ontic.Harness.label(harness)} protocol canary: " <> Enum.join(diffs, "; ")
+        )
     end
   end
 end
