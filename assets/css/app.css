@@ -2321,6 +2321,38 @@ a:has(> .md-url-icon):focus-visible::before {
   }
 }
 
+/* Search and the preview of its marked row (ontic.web.shell.req.palette_preview). The list keeps its
+   place and its width while the preview comes and goes at its right. */
+:root {
+  --o-palette-left: calc((100vw - var(--o-layout-dialog)) / 2);
+}
+
+[data-unfolded] > [data-preview] {
+  display: block;
+}
+
+@media (width >= 60rem) {
+  :root {
+    --o-palette-left: min(
+      calc((100vw - var(--o-layout-dialog)) / 2),
+      calc(100vw - var(--o-layout-dialog) - var(--o-layout-drawer) - var(--o-sp-6))
+    );
+  }
+
+  #palette:has(#palette-preview:not([hidden])) {
+    --o-palette-width: calc(var(--o-layout-dialog) + var(--o-layout-drawer));
+    min-height: min(var(--o-layout-drawer), 75dvh);
+    padding-inline-end: var(--o-layout-drawer);
+  }
+
+  #palette-preview:not([hidden]) {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: var(--o-layout-drawer);
+  }
+}
+
 @media (width >= 78rem) {
   .o-sheet.o-inline {
     animation: none;

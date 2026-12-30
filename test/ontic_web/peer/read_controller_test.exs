@@ -80,7 +80,8 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     s = Ontic.ToolsHelpers.seed!()
     stamp = DateTime.to_iso8601(DateTime.utc_now())
     said = Ontic.ClaudeTranscript.said("m-1", "The wombat poller backs off.", stamp)
-    {id, pointer} = Ontic.ClaudeTranscript.write!([said])
+    asked = Ontic.ClaudeTranscript.prompt("Why so slow?", stamp)
+    {id, pointer} = Ontic.ClaudeTranscript.write!([asked, said])
 
     session =
       Ontic.ToolsHelpers.session!(s.pm, %{
@@ -105,6 +106,20 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert %{"place" => "chat", "name" => name, "agent" => name, "snippet" => snippet} = hit
     assert name == s.pm.name and hit["domain"] == to_string(session.domain)
     assert snippet =~ "wombat poller"
+
+    # What a preview shows of it, so that choosing it asks nothing more.
+    assert %{"text" => "The wombat poller backs off.", "by" => "agent"} = hit
+    assert %{"asked" => "Why so slow?", "turn" => nil} = hit
+
+    Ontic.Repo.insert!(%Ontic.Sessions.Turn{
+      session_id: session.id,
+      seq: 7,
+      by: :owner,
+      started_at: DateTime.add(DateTime.utc_now(), -60)
+    })
+
+    assert %{"hits" => [%{"turn" => 7}]} =
+             json_response(read("/peer/v1/messages?q=wombat"), 200)
 
     serves.(["personal"])
     assert %{"hits" => []} = json_response(read("/peer/v1/messages?q=wombat"), 200)

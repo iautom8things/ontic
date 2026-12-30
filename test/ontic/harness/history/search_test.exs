@@ -152,6 +152,50 @@ defmodule Ontic.Harness.History.SearchTest do
     assert Enum.any?(page.messages, &(&1.message_id == "m-3"))
   end
 
+  @tag spec: "ontic.web.shell.req.palette_preview"
+  test "a match tells more of its message and what the owner asked before it" do
+    at = &"2026-12-09T07:0#{&1}:00Z"
+
+    peer =
+      "[Ontic: Scout, session 01a2b6f2-929c-7ba3-a0e3-db0435268843, sent this with messages.send. Not from Owner.]"
+
+    long = String.duplicate("The keeper walks on. ", 60)
+
+    {id, pointer} =
+      write!(
+        [
+          prompt("Where is the lantern?", at.(1)),
+          said("m-1", "Somewhere.", at.(1)),
+          prompt("Who holds it now?", at.(2)),
+          thinks_and_calls("m-2", "plan", "t-2", "Read", %{}, at.(3)),
+          result("t-2", "a user of the tool", at.(3)),
+          said("m-2", "It hangs here:\n\n#{long}by ~/.ssh/id_rsa, the lantern. #{long}", at.(3)),
+          prompt("What comes later?", at.(4)),
+          prompt("#{peer}\n\nWhere is the ladder?", at.(5)),
+          said("m-3", "The ladder is in the shed.", at.(6))
+        ],
+        "preview"
+      )
+
+    session = %Ontic.Sessions.Session{id: id, harness: :claude, pointer: pointer}
+    match = &hd(Search.run(session, &1, words: true, max: 1, positions: false).matches)
+
+    found = match.("lantern")
+    assert %{by: :agent, text: "…" <> text} = Search.passage(found.message, "lantern")
+    assert text =~ "by [hidden], the lantern." and String.ends_with?(text, "…")
+    assert String.length(text) in 600..1_000
+    assert Search.asked(session, found, []) == "Who holds it now?"
+
+    # What may not be read is not passed over for an older one.
+    assert Search.asked(session, found, keep: &(&1.text =~ "lantern")) == nil
+
+    # An agent asked this one, and a prompt has nothing before it to show.
+    assert Search.asked(session, match.("ladder shed"), []) == nil
+    asked = match.("where lantern")
+    assert Search.passage(asked.message, "where") == %{by: :person, text: "Where is the lantern?"}
+    assert Search.asked(session, asked, []) == nil
+  end
+
   @tag spec: "ontic.web.threads.req.thread_find"
   test "the raw filter lets no hit slip, whatever the letters or the length of a line" do
     at = "2026-12-09T07:00:00Z"

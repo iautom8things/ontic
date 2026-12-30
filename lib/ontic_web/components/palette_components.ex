@@ -619,7 +619,8 @@ defmodule OnticWeb.PaletteComponents do
       mark: transcript_mark(hit),
       said_by: agent != name && agent,
       snippet: said(hit.snippet, query),
-      time: hit.at && Ontic.Stamp.stamp(hit.at)
+      time: hit.at && Ontic.Stamp.stamp(hit.at),
+      preview: said_preview(hit, name, agent, hit.project && hit.project.name, query)
     }
   end
 
@@ -631,12 +632,68 @@ defmodule OnticWeb.PaletteComponents do
       instance: hit.instance,
       said_by: hit.agent != hit.name && hit.agent,
       snippet: said(hit.snippet, query),
-      time: hit.at && Ontic.Stamp.stamp(hit.at)
+      time: hit.at && Ontic.Stamp.stamp(hit.at),
+      preview: said_preview(hit, hit.name, hit.agent, hit.project, query)
     }
   end
 
-  defp said(snippet, query),
-    do: snippet |> String.replace(~r/\*\*|`/, "") |> Words.snippet(query) |> near()
+  # What the row shows of itself before it is opened (ontic.web.shell.req.palette_preview).
+  defp said_preview(hit, name, agent, project, query) do
+    %{
+      instance: hit[:instance],
+      project: project,
+      place: hit.turn && "Turn #{hit.turn}",
+      title: name,
+      asked: hit.asked && plain(hit.asked),
+      by: if(hit.by == :person, do: "You", else: agent),
+      text: hit.text |> plain() |> Words.snippet(query),
+      open: if(hit.turn, do: "Jump to turn #{hit.turn}", else: "Open")
+    }
+  end
+
+  defp pull_request_preview(pull_request) do
+    project = pull_request.project && pull_request.project.name
+
+    %{
+      instance: pull_request[:instance],
+      project: project || pull_request[:project_slug],
+      place: "##{pull_request.pr_number}",
+      title: pull_request.title || pull_request.ref,
+      facts:
+        [pull_request.title && pull_request.ref, pull_request.head_ref] ++
+          states(pull_request) ++ watched_by(pull_request[:watched_by]),
+      open: "Open ##{pull_request.pr_number}"
+    }
+  end
+
+  defp states(%{status: :merged}), do: ["Merged"]
+  defp states(%{status: :closed}), do: ["Closed"]
+
+  defp states(pull_request) do
+    [
+      if(pull_request.status == :stopped, do: "Not watched any more", else: "Open"),
+      case pull_request.checks_state do
+        :success -> "Checks passed"
+        :failure -> "Checks failed"
+        :pending -> "Checks are running"
+        nil -> nil
+      end,
+      case pull_request.review_state do
+        :approved -> "Approved"
+        :changes_requested -> "Changes requested"
+        :review_required -> "Waits for a review"
+        nil -> nil
+      end,
+      pull_request.mergeable == :conflicting && "Has conflicts"
+    ]
+  end
+
+  defp watched_by([_ | _] = names), do: ["Watched by " <> Enum.join(names, ", ")]
+  defp watched_by(_unknown), do: []
+
+  defp said(snippet, query), do: snippet |> plain() |> Words.snippet(query) |> near()
+
+  defp plain(text), do: String.replace(text, ~r/\*\*|`/, "")
 
   # A row is short, so only the last words before the match stay.
   defp near([{before, false} | [_match | _] = rest]) when byte_size(before) > 12 do
@@ -878,7 +935,8 @@ defmodule OnticWeb.PaletteComponents do
       path: pull_request.path,
       icon: Nav.place(:prs).icon,
       used: pull_request.used,
-      tag: ended_tag(pull_request.status)
+      tag: ended_tag(pull_request.status),
+      preview: pull_request_preview(pull_request)
     }
   end
 
@@ -1454,6 +1512,14 @@ defmodule OnticWeb.PaletteComponents do
           <.diagnose id="palette-diagnose" failure={@missing.failure} />
         </div>
       </div>
+      <aside
+        id="palette-preview"
+        phx-update="ignore"
+        aria-label="Preview"
+        class="overflow-y-auto overscroll-contain border-l border-line px-4 pt-4"
+        hidden
+      >
+      </aside>
       <.portal :if={@ctx} id="palette-ctx-portal" target="#palette-context-layer">
         <.row_context
           id="palette-ctx"
@@ -1488,8 +1554,11 @@ defmodule OnticWeb.PaletteComponents do
             this.query.addEventListener("input", this.typed)
             this.query.addEventListener("focus", this.focused)
             this.el.paletteRows = () => this.rows()
+            this.el.palettePreview = () => this.preview()
             this.activate = event => {
-              if (event.target.closest("[data-palette-row]")) this.pressed = null
+              const row = event.target.closest("[data-palette-row]")
+              if (row) this.pressed = null
+              if (this.unfold(row, event)) return
               const localBtn = event.target.closest("[data-rail-target]")
               if (localBtn) {
                 event.preventDefault()
@@ -1523,7 +1592,9 @@ defmodule OnticWeb.PaletteComponents do
                 if (this.pressed !== key) return
                 this.pressed = null
                 const row = [...this.el.querySelectorAll("[data-palette-row]")].find(row => shown(row) && keyOf(row) === key)
+                this.late = true
                 row?.querySelector("button, a")?.click()
+                this.late = false
                 if (finger) this.dropLate(event)
               }, finger ? CLICK_MS : 0)
             }
@@ -1681,7 +1752,7 @@ defmodule OnticWeb.PaletteComponents do
           },
           select(expansion) {
             const text = this.text()
-            if (text !== this.last) this.key = null
+            if (text !== this.last) this.key = this.unfolded = null
             this.last = text
             const rows = this.rows()
             let pick = this.key && rows.find(row => keyOf(row) === this.key)
@@ -1706,6 +1777,34 @@ defmodule OnticWeb.PaletteComponents do
             }
             if (pick) this.query.setAttribute("aria-activedescendant", pick.id)
             else this.query.removeAttribute("aria-activedescendant")
+            this.preview()
+          },
+          // On the desk the marked row's preview stands beside the list. In a narrow window the first
+          // tap opens it under its row, the next one closes it, and its button goes there. Enter
+          // on an open one goes there too.
+          narrow() { return !matchMedia("(width >= 60rem)").matches },
+          unfold(row, event) {
+            const own = row?.querySelector(":scope > [data-preview]")
+            if (!own || own.contains(event.target) || !this.narrow()) return false
+            const open = this.unfolded === keyOf(row)
+            if (open && event.detail === 0 && !this.late) return false
+            event.preventDefault()
+            event.stopImmediatePropagation()
+            this.unfolded = open ? null : keyOf(row)
+            this.mark(row)
+            row.scrollIntoView({block: "nearest"})
+            return true
+          },
+          preview() {
+            const narrow = this.narrow()
+            for (const row of this.el.querySelectorAll("[data-palette-row]:has(> [data-preview])"))
+              row.toggleAttribute("data-unfolded", narrow && keyOf(row) === this.unfolded)
+            const beside = this.el.querySelector("#palette-preview")
+            const from = !narrow && this.marked()?.querySelector(":scope > [data-preview]")
+            beside.hidden = !from
+            if (!from || this.beside === from.innerHTML) return
+            this.beside = beside.innerHTML = from.innerHTML
+            beside.scrollTop = 0
           }
         }
       </script>
@@ -2086,6 +2185,55 @@ defmodule OnticWeb.PaletteComponents do
           ↵
         </kbd>
       </.button>
+      <.preview :if={@row[:preview]} preview={@row.preview} path={@row.path} />
+    </div>
+    """
+  end
+
+  attr :preview, :map, required: true
+  attr :path, :string, required: true
+
+  # It carries no ids: the .Palette hook copies it into #palette-preview on the desk.
+  defp preview(assigns) do
+    assigns = assign(assigns, facts: Enum.filter(assigns.preview[:facts] || [], & &1))
+
+    ~H"""
+    <div data-preview class="hidden px-2 pt-1">
+      <div class="flex min-h-full flex-col gap-3">
+        <p class="flex min-w-0 flex-wrap items-center gap-x-2 text-meta text-graphite">
+          <span class="font-semibold text-ink-2">Preview</span>
+          <.instance_tag name={@preview.instance || Ontic.Instances.name()} />
+          <span :if={@preview.project} class="min-w-0 truncate">{@preview.project}</span>
+          <span :if={@preview.place} class="tabular-nums">{@preview.place}</span>
+        </p>
+        <p class="text-body font-semibold text-ink wrap-anywhere">{@preview.title}</p>
+        <div :if={@preview[:asked]} class="grid gap-0.5 border-l border-line-strong pl-3">
+          <p class="text-meta font-semibold text-graphite">You</p>
+          <p class="text-body-sm whitespace-pre-line text-ink-2 wrap-anywhere">{@preview.asked}</p>
+        </div>
+        <div :if={@preview[:text]} class="grid gap-0.5">
+          <p class="text-meta font-semibold text-graphite">{@preview.by}</p>
+          <.marked
+            parts={@preview.text}
+            class="text-body-sm whitespace-pre-line text-ink wrap-anywhere"
+          />
+        </div>
+        <ul :if={@facts != []} class="grid gap-1 text-body-sm text-ink-2">
+          <li :for={fact <- @facts} class="wrap-anywhere">{fact}</li>
+        </ul>
+        <div
+          data-preview-foot
+          class="sticky bottom-0 mt-auto flex items-center justify-between gap-3 bg-raised py-3"
+        >
+          <span class="min-w-0 truncate text-meta text-graphite">
+            {if @preview.instance, do: "Linked, #{@preview.instance}", else: "On this machine"}
+          </span>
+          <.button navigate={@path} intent={:secondary} class="shrink-0">
+            {@preview.open}
+            <kbd class="hidden text-meta text-graphite pointer-fine:inline">↵</kbd>
+          </.button>
+        </div>
+      </div>
     </div>
     """
   end
