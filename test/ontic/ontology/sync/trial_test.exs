@@ -13,7 +13,7 @@ defmodule Ontic.Ontology.Sync.TrialTest do
   @names ["Robin Vale", "robin  vale", "Kim Sands"]
   @words ["flies on Sundays", "likes wind", "sells boats"]
   # What reads the same everywhere. A ref can differ, and a name keeps the spelling it has.
-  @same ~w(id mark at predicate value life review premises beside corrected_from)
+  @same ~w(id mark at predicate value life review premises beside)
 
   setup do
     TestEnv.put(Ontic.Secrets, impl: Ontic.Secrets.Clean)
@@ -68,7 +68,8 @@ defmodule Ontic.Ontology.Sync.TrialTest do
 
   defp said(rows) do
     Map.new(rows, fn row ->
-      same = Map.take(row, @same)
+      # Of two facts that were corrected to this one, each machine may name another.
+      same = row |> Map.take(@same) |> Map.put("corrected", row["corrected_from"] != nil)
 
       {row["id"],
        %{same | "premises" => Enum.sort(row["premises"]), "beside" => Enum.sort(row["beside"])}}

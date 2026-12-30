@@ -69,8 +69,12 @@ defmodule Ontic.Ontology.Sync.Merge do
         do: %{newer.review | rev: max(older.review.rev, newer.review.rev) + 1},
         else: older.review
 
-    {%{older | review: review, sources: Map.merge(newer.sources, older.sources)},
-     %{newer | life: ended}}
+    {%{
+       older
+       | review: review,
+         sources: Map.merge(newer.sources, older.sources),
+         corrected_from: older.corrected_from || newer.corrected_from
+     }, %{newer | life: ended}}
   end
 
   @doc "Whether the fact stands."
@@ -83,17 +87,27 @@ defmodule Ontic.Ontology.Sync.Merge do
     premises = for {id, p} <- state.premises, do: [id, p.settled_at, p.retired_at]
 
     text =
-      Jason.encode!([
-        life(state.life),
-        review(state.review),
-        state.sources |> Map.keys() |> Enum.sort(),
-        Enum.sort(premises),
-        state.beside |> Map.keys() |> Enum.sort(),
-        state.corrected_from
-      ])
+      Jason.encode!(
+        [
+          life(state.life),
+          review(state.review),
+          state.sources |> Map.keys() |> Enum.sort(),
+          Enum.sort(premises),
+          state.beside |> Map.keys() |> Enum.sort()
+        ] ++ if(link_lost?(state), do: ["corrected_from"], else: [])
+      )
 
     :sha256 |> :crypto.hash(text) |> binary_part(0, 8) |> Base.encode16(case: :lower)
   end
+
+  # A correction leaves a source that names the fact it corrected, so a fact with that source and
+  # no link to it lost the link on the way. Only such a fact gets another mark, and with it is
+  # fetched again. All others keep the mark that a release from before this gives them.
+  defp link_lost?(%{corrected_from: nil, sources: sources}) do
+    Enum.any?(sources, &match?({_key, %{"locator" => %{"correction_of" => _ref}}}, &1))
+  end
+
+  defp link_lost?(_state), do: false
 
   defp life_rank(life),
     do: {life.rev, if(ended?(life), do: 1, else: 0), Jason.encode!(life(life))}

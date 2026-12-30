@@ -88,6 +88,37 @@ defmodule Ontic.Ontology.Sync.MergeTest do
     assert Merge.join(%{base | review: waits}, %{base | review: confirmed}).review == confirmed
   end
 
+  test "only a fact that lost the link to what it was corrected from has another mark" do
+    corrected = %{
+      state()
+      | life: %{
+          rev: 1,
+          ended: false,
+          retired_at: nil,
+          end_reason: nil,
+          valid_from: "2026-12-01T09:00:00.000000Z",
+          valid_to: nil,
+          replaced_by: nil,
+          qualifiers: %{"role" => "rule"}
+        },
+        review: %{rev: 2, state: "confirmed", agent_changed: false},
+        sources: %{"manual  a" => %{"locator" => %{"correction_of" => "f-abc1234"}}},
+        premises: %{},
+        beside: %{},
+        corrected_from: hd(@ids)
+    }
+
+    # The one that the first releases with the sync give it. Linked machines run different
+    # releases, and another mark would send all facts again in each run.
+    assert Merge.mark(corrected) == "21238f0490112356"
+
+    lost = %{corrected | corrected_from: nil}
+    assert Merge.mark(lost) != Merge.mark(corrected)
+    assert Merge.join(lost, corrected) == corrected
+    assert Merge.join(corrected, lost) == corrected
+    assert Merge.mark(%{lost | sources: %{}}) == Merge.mark(%{corrected | sources: %{}})
+  end
+
   test "of one statement under two ids the older stays, with the sources of both" do
     for _ <- 1..500 do
       [a, b] = for id <- Enum.take(@ids, 2), do: state(id)

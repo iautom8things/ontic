@@ -414,6 +414,46 @@ defmodule Ontic.Ontology.SyncTest do
     end
   end
 
+  test "a link to the corrected fact that was lost on the way comes back by itself" do
+    {rows, right, wrong} =
+      elsewhere(fn project ->
+        kite = node(project, "person", "Robin Vale")
+        right = fact(project, kite, "note", "loves wind")
+        wrong = fact(project, kite, "note", "hates wind")
+        before = all(project)
+        {:ok, %{fact: landed}} = Ontology.correct(:owner, wrong.id, %{value: "loves wind"})
+        assert landed.id == right.id
+        {{before, all(project), marks(project)}, right.id, wrong.id}
+      end)
+
+    {before, corrected, there} = rows
+    from = fn id -> Repo.get!(Fact, id).corrected_from_id end
+
+    elsewhere(fn project ->
+      take!(project, before)
+      take!(project, corrected)
+      assert from.(right) == wrong
+      assert marks(project) == there
+
+      # As an earlier release left it.
+      {:ok, _} =
+        Ledger.transact({:system, :test}, "Lost", fn _change ->
+          {:ok,
+           Repo.update_all(from(f in Fact, where: f.id == ^right), set: [corrected_from_id: nil])}
+        end)
+
+      assert for({id, mark} <- marks(project), there[id] != mark, do: id) == [right]
+      lost = all(project)
+      assert %{changed: 1} = take!(project, corrected)
+      assert from.(right) == wrong
+      assert marks(project) == there
+
+      # The machine that lacks it takes nothing from the one that has it.
+      assert %{changed: 0} = take!(project, lost)
+      assert from.(right) == wrong
+    end)
+  end
+
   test "a third machine gets all through the second, and all three end the same" do
     {plain, first} = elsewhere(&{stock(&1).plain, all(&1)})
     first = sent(first, "north")
