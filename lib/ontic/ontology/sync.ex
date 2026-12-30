@@ -14,7 +14,7 @@ defmodule Ontic.Ontology.Sync do
        is pushed: `export/2` here, `import/3` there.
 
   A mark covers all that travels and can change: both counters, the life of the
-  fact, its review, its sources and its derivations. It names nothing that differs
+  fact, its review, its sources, its derivations and the fact it was corrected from. It names nothing that differs
   between machines, so two machines that hold the same show the same mark, and two
   that changed one fact once each show different ones.
 

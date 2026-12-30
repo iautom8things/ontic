@@ -508,7 +508,11 @@ defmodule Ontic.Ontology.Sync.Intake do
   defp link!(rows, was, project, change) do
     states = Enum.map(rows, & &1.state)
     ids = Enum.map(states, & &1.id)
-    Repo.delete_all(from w in Waiting, where: w.fact_id in ^ids and w.link == "replaced_by")
+
+    # A fact names one of each, and links/2 names them anew.
+    Repo.delete_all(
+      from w in Waiting, where: w.fact_id in ^ids and w.link in ["replaced_by", "corrected_from"]
+    )
 
     cite!(states, was, project)
 
@@ -544,7 +548,7 @@ defmodule Ontic.Ontology.Sync.Intake do
         else: []
 
     corrected_from =
-      if (id = state.corrected_from) && (was == nil or was.corrected_from == nil),
+      if id = state.corrected_from,
         do: [%{link: "corrected_from", target_id: id}],
         else: []
 

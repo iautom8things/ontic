@@ -415,7 +415,8 @@ defmodule Ontic.Ontology.SyncTest do
   end
 
   test "a third machine gets all through the second, and all three end the same" do
-    first = elsewhere(&(stock(&1) && all(&1))) |> sent("north")
+    {plain, first} = elsewhere(&{stock(&1).plain, all(&1)})
+    first = sent(first, "north")
 
     second =
       elsewhere(fn project ->
@@ -428,7 +429,7 @@ defmodule Ontic.Ontology.SyncTest do
     third =
       elsewhere(fn project ->
         take!(project, second)
-        {:ok, _} = Ontology.confirm(:owner, hd(first)["id"])
+        {:ok, _} = Ontology.confirm(:owner, plain)
         assert Repo.aggregate(from(n in Node, where: n.kind_key == "person"), :count) == 1
         {all(project), marks(project)}
       end)

@@ -12,6 +12,8 @@ defmodule Ontic.Ontology.Sync.Merge do
     * `review`: `rev`, `state` and `agent_changed`.
     * `sources`, `premises` and `beside` (the facts the owner kept next to this one), each a
       map by a key that is the same on every machine. These only grow.
+    * `corrected_from`: the fact a correction landed here from, or nil. One that is set stays,
+      and of two the smaller id does.
 
   For `life` and `review` the higher `rev` wins, each for itself. At a tie, ended wins over
   standing and confirmed over unreviewed, and then the greater canonical text does.
@@ -25,6 +27,7 @@ defmodule Ontic.Ontology.Sync.Merge do
           :sources => %{String.t() => map()},
           :premises => %{String.t() => map()},
           :beside => %{String.t() => true},
+          :corrected_from => String.t() | nil,
           optional(atom()) => term()
         }
 
@@ -39,7 +42,8 @@ defmodule Ontic.Ontology.Sync.Merge do
         review: Enum.max_by([a.review, b.review], &review_rank/1),
         sources: Map.merge(a.sources, b.sources, fn _key, x, y -> max(x, y) end),
         premises: Map.merge(a.premises, b.premises, fn _key, x, y -> premise(x, y) end),
-        beside: Map.merge(a.beside, b.beside)
+        beside: Map.merge(a.beside, b.beside),
+        corrected_from: earliest(a.corrected_from, b.corrected_from)
     }
   end
 
@@ -84,7 +88,8 @@ defmodule Ontic.Ontology.Sync.Merge do
         review(state.review),
         state.sources |> Map.keys() |> Enum.sort(),
         Enum.sort(premises),
-        state.beside |> Map.keys() |> Enum.sort()
+        state.beside |> Map.keys() |> Enum.sort(),
+        state.corrected_from
       ])
 
     :sha256 |> :crypto.hash(text) |> binary_part(0, 8) |> Base.encode16(case: :lower)

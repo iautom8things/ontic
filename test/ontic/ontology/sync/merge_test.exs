@@ -36,7 +36,8 @@ defmodule Ontic.Ontology.Sync.MergeTest do
       },
       sources: some.(~w(a b c), fn -> %{"excerpt" => pick.([nil, "x", "y"])} end),
       premises: some.(@ids, fn -> %{settled_at: pick.(@times), retired_at: pick.(@times)} end),
-      beside: some.(@ids, fn -> true end)
+      beside: some.(@ids, fn -> true end),
+      corrected_from: pick.([nil | @ids])
     }
   end
 
