@@ -1,7 +1,8 @@
 defmodule Ontic.Fleet.FactSync.ExchangeTest do
   # A run between two machines, each with a database of its own. The other one answers with
   # its real routes.
-  use Ontic.DataCase, async: true
+  # The sync has one process and one name, so no two of its files run at once.
+  use Ontic.DataCase, async: true, group: :fact_sync
 
   # On Postgres two tests of one database are no two machines: they wait for each other's rows.
   @moduletag skip: only(:sqlite)
