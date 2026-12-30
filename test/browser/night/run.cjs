@@ -2358,6 +2358,23 @@ const checks = [
     await until(async () => (await composer.inputValue()).includes("too much"), "The comment is lost")
     await page.locator("#composer-shelf img").first().waitFor()
   }},
+  {name: "words on a card go with the button, also after the card was drawn anew", async run({page, ask, go}) {
+    const {hold} = await ask({hold: "Checkout on narrow screens", command: "curl -X DELETE https://example.com/copies/1"})
+    const sent = []
+    page.on("websocket", socket => socket.on("framesent", ({payload}) => sent.push(String(payload))))
+    await go("/")
+    const card = page.locator("#object-hold-" + hold)
+    await card.locator(".o-own-words textarea").fill("Ask again after the count")
+    // As a redraw does: the field moves into a new element around the same buttons.
+    await card.locator("[data-own-words]").evaluate(old => {
+      const next = old.cloneNode(false)
+      old.replaceWith(next)
+      next.append(...old.childNodes)
+    })
+    await card.getByRole("button", {name: "Deny"}).click()
+    const deny = await until(() => sent.find(frame => frame.includes('"event":"deny"')), "Deny was not sent")
+    must(deny.includes("Ask again after the count"), "Deny went without the words")
+  }},
   {name: "a question an agent takes back leaves every page", async run({ask, other, page, go}) {
     for (const [there, title, question] of [
       [ask, "Checkout on narrow screens", "Hide the coupon field?"],

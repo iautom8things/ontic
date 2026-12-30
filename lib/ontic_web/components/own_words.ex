@@ -104,7 +104,6 @@ defmodule OnticWeb.Components.OwnWords do
         export default {
           mounted() {
             const {draft, kept} = this.el.dataset
-            this.card = this.el.closest("[data-own-words]") || this.el
             this.field = this.el.querySelector("textarea")
             this.list = this.el.querySelector("[data-files-list]")
             this.uploads = new Set()
@@ -119,19 +118,21 @@ defmodule OnticWeb.Components.OwnWords do
             window.addEventListener("ontic:own-words", ({detail}) => {
               if (detail.from !== this.el && detail.draft === this.el.dataset.draft) this.fill(detail.value)
             }, {signal: this.off.signal})
-            const on = (type, run, capture = false) =>
-              this.card.addEventListener(type, run, {capture, signal: this.off.signal})
+            // On the document, since a redraw can put the field into another card element.
+            const on = (type, run) => document.addEventListener(type, e => {
+              if (this.card().contains(e.target)) run(e)
+            }, {capture: true, signal: this.off.signal})
             this.field.addEventListener("input", () => this.changed())
             this.field.addEventListener("focus", () => this.inReach())
             this.field.addEventListener("keydown", e => {
               if (e.isComposing || e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return
               e.preventDefault()
               if ("after" in this.el.dataset) return this.keep(true)
-              const button = this.card.querySelector("[data-send-words]") || this.el.closest("form")?.querySelector("[type=submit]")
+              const button = this.card().querySelector("[data-send-words]") || this.el.closest("form")?.querySelector("[type=submit]")
               if (this.note && button && !button.disabled) button.click()
             })
-            on("click", e => this.tapped(e), true)
-            on("submit", e => this.tapped(e), true)
+            on("click", e => this.tapped(e))
+            on("submit", e => this.tapped(e))
             on("paste", e => {
               const files = [...(e.clipboardData?.files || [])]
               // What a table copies is its text, with a picture of it beside.
@@ -152,6 +153,7 @@ defmodule OnticWeb.Components.OwnWords do
               this.attach([...e.dataTransfer.files])
             })
           },
+          card() { return this.el.closest("[data-own-words]") || this.el },
           // The words go with the tap. One that comes while a file is on its way waits for it.
           tapped(e) {
             const button = e.type === "submit" ? e.submitter : e.target.closest("[phx-click]")
@@ -187,8 +189,9 @@ defmodule OnticWeb.Components.OwnWords do
             else dropDraft(this.el.dataset.draft)
             window.dispatchEvent(new CustomEvent("ontic:own-words", {detail: {from: this.el, draft: this.el.dataset.draft, value}}))
             // A new line, a file or the button that came moved the others down.
-            if (this.height !== this.card.offsetHeight) this.inReach()
-            this.height = this.card.offsetHeight
+            const height = this.card().offsetHeight
+            if (this.height !== height) this.inReach()
+            this.height = height
             // The first key holds the answer back, and each save after it as long as they write.
             if (!("after" in this.el.dataset) || this.save) return
             const rest = SAVE_AFTER - (Date.now() - (this.kept || 0))
@@ -249,7 +252,7 @@ defmodule OnticWeb.Components.OwnWords do
           // above it, the field first.
           inReach() {
             const show = () => {
-              this.card.querySelector("[id$=-controls]")?.scrollIntoView({block: "nearest"})
+              this.card().querySelector("[id$=-controls]")?.scrollIntoView({block: "nearest"})
               this.field.scrollIntoView({block: "nearest"})
             }
             const signal = this.off.signal
