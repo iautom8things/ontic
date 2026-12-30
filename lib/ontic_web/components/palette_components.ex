@@ -2099,7 +2099,15 @@ defmodule OnticWeb.PaletteComponents do
   attr :target, :any, default: nil, doc: "the palette, which a Show all row opens its group in"
 
   defp palette_row(assigns) do
-    assigns = assign(assigns, :command, palette_command(assigns.row, assigns.target))
+    # A row whose thread this machine cannot read opens nothing.
+    opens? = not match?(%{preview: %{open: nil}}, assigns.row)
+
+    assigns =
+      assign(assigns,
+        opens?: opens?,
+        path: if(opens?, do: assigns.row[:path]),
+        command: if(opens?, do: palette_command(assigns.row, assigns.target))
+      )
 
     ~H"""
     <div
@@ -2129,7 +2137,7 @@ defmodule OnticWeb.PaletteComponents do
       }
     >
       <.button
-        navigate={@row[:path]}
+        navigate={@path}
         phx-click={@command}
         intent={:tertiary}
         tabindex="-1"
@@ -2188,6 +2196,7 @@ defmodule OnticWeb.PaletteComponents do
         <.instance_tag :if={@row[:instance]} name={@row.instance} class="shrink-0" />
         <span :if={@row[:tag]} class="shrink-0 text-meta text-graphite">{@row.tag}</span>
         <kbd
+          :if={@opens?}
           data-palette-key
           class="hidden rounded bg-well px-1.5 text-meta text-ink-2 pointer-fine:group-current:inline"
         >

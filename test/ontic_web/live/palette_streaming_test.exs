@@ -501,10 +501,11 @@ defmodule OnticWeb.PaletteStreamingTest do
     assert has_element?(view, row, "Keeper rota")
     refute has_element?(view, "#palette-searched", "annex")
 
-    # Its thread cannot be read from here, so the preview offers no way in.
+    # Its thread cannot be read from here, so neither the preview nor the row opens it.
     preview = row <> " [data-preview-foot]"
     assert has_element?(view, preview, "Opens only on annex")
-    refute has_element?(view, preview <> " a")
+    refute has_element?(view, row <> " a")
+    refute has_element?(view, row <> " [data-palette-key]")
   end
 
   @tag spec: "ontic.web.shell.req.palette_linked_messages"
