@@ -829,6 +829,11 @@ defmodule Ontic.Workers.Commitment do
   def active?(row),
     do: row.approved and is_nil(row.cancelled_at) and row.instruction in ~w(accept resume)
 
+  @doc "What the owner's message `mid` recorded in the project, or nil."
+  @spec recorded(String.t(), String.t()) :: t() | nil
+  def recorded(project_id, mid),
+    do: Repo.get_by(__MODULE__, project_id: project_id, request_id: mid)
+
   @spec cancel!(Ontic.Workers.Worker.t(), DateTime.t()) :: :ok
   def cancel!(%{pm_instruction_id: nil}, _), do: :ok
 

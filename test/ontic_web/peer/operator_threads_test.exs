@@ -25,7 +25,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
   alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
   alias Ontic.Ledger.Change
-  alias Ontic.Workers.Worker
+  alias Ontic.Workers.{Commitment, Worker}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.RemoteUsage
   alias OnticWeb.ThreadLive.Thread
@@ -496,7 +496,17 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert %{"outcome" => "cancelled", "text" => "Edit me"} =
              call("operator-key", :post, url, params) |> json_response(200)
 
-    assert %{"outcome" => "gone"} = call("operator-key", :post, url, params) |> json_response(200)
+    # Its answer can get lost, so the same tap again hears the same, inside the same domains.
+    assert %{"outcome" => "cancelled", "text" => "Edit me"} =
+             call("operator-key", :post, url, params) |> json_response(200)
+
+    grant!([:work])
+    refute call("operator-key", :post, url, params).resp_body =~ "Edit me"
+    grant!([:personal])
+
+    assert %{"outcome" => "gone"} =
+             call("operator-key", :post, url, %{"message_id" => "never sent"})
+             |> json_response(200)
   end
 
   @tag spec: [
@@ -522,6 +532,93 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     assert %{mode: :ask} = Runtime.info(id)
     assert Agents.current_version(Ontic.Operator.agent()) == before
+  end
+
+  # A project of its own with a PM and one open ticket on its board.
+  defp pm_project! do
+    u = System.unique_integer([:positive])
+    dir = Ontic.TestTmp.board!(Path.join(Ontic.TestTmp.dir!("linked-pm"), "cedar-#{u}"))
+
+    {:ok, project} =
+      Ontic.Projects.create(:owner, %{
+        name: "Cedar #{u}",
+        slug: "cedar-#{u}",
+        domain: :personal,
+        workdir: dir
+      })
+
+    {:ok, pm} = Ontic.Projects.Lead.ensure(:owner, project)
+    {:ok, sha} = Ontic.Bw.Boards.head_sha(dir)
+    {:ok, _} = Ontic.Bw.add_board_path(:owner, dir, :personal, watch_on_home: false)
+
+    Ontic.Bw.Store.put_for_test(%{path: dir, domain: :personal, sha: sha}, [
+      %{"id" => "ced-1", "title" => "Fix upload", "status" => "open"}
+    ])
+
+    {Repo.reload!(project), pm}
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_owner_words"
+  test "a PM takes the owner's start and hold from another machine as from its own page" do
+    {project, pm} = pm_project!()
+    grant!([:personal])
+    send = &call(&1, :post, "/peer/v1/operator/threads/#{pm.slug}/send", &2)
+    say = &(send.("operator-key", %{"text" => &2, "message_id" => &1}) |> json_response(200))
+    rows = fn -> Repo.all(from c in Commitment, where: c.project_id == ^project.id) end
+    stream = open_stream(pm.slug)
+    await_sse("page", "")
+
+    assert %{"outcome" => "ok", "receipt" => "Accepted ced-1." <> _} =
+             say.("m-1", "start ced-1")
+
+    # The bubble comes on the stream, which an older Ontic on the other side reads too.
+    await_sse("entries", "start ced-1")
+
+    assert %{"outcome" => "ok", "receipt" => "On hold." <> _} = say.("m-2", "hold ced-1")
+
+    # An answer that got lost: the same message again is recorded once, also after another.
+    assert %{"outcome" => "duplicate", "receipt" => "Accepted ced-1." <> _} =
+             say.("m-1", "start ced-1")
+
+    assert ["m-1", "m-2"] == rows.() |> Enum.sort_by(& &1.revision) |> Enum.map(& &1.request_id)
+
+    # None of it is a message to the PM, so no session began.
+    assert Runtime.lookup({:chat, pm.id}) == nil
+
+    # An agent's words are not the owner's, and a question is a message.
+    for {mid, more} <- [
+          {"m-3", %{"text" => "start ced-1", "starter" => "Codex"}},
+          {"m-4", %{"text" => "start ced-1?"}}
+        ] do
+      answer = send.("operator-key", Map.put(more, "message_id", mid)) |> json_response(200)
+      assert is_binary(answer["session_id"])
+      refute answer["receipt"]
+    end
+
+    assert length(rows.()) == 2
+    Task.shutdown(stream, :brutal_kill)
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_owner_words"
+  test "a plain sentence that decides is saved from another machine too, once", %{s: s} do
+    grant!([:personal, :work])
+    {:ok, thread} = Ontic.Threads.create(s.triage, %{title: "Fix login"}, by: :owner)
+    url = "/peer/v1/operator/threads/#{thread.id}/send"
+    body = %{"text" => "We're going with passkeys.", "message_id" => "d-1"}
+
+    assert %{"outcome" => "ok", "saved" => %{"value" => "We're going with passkeys."} = saved} =
+             call("operator-key", :post, url, body) |> json_response(200)
+
+    assert %{reason: "Recorded a project decision"} = Repo.get!(Change, saved["change"])
+
+    again = call("operator-key", :post, url, body) |> json_response(200)
+    assert again["outcome"] == "duplicate"
+    refute again["saved"]
+
+    for {mid, more} <- [{"d-2", %{"starter" => "Codex"}}, {"d-3", %{"text" => "Maybe passkeys."}}] do
+      body = body |> Map.merge(more) |> Map.put("message_id", mid)
+      refute (call("operator-key", :post, url, body) |> json_response(200))["saved"]
+    end
   end
 
   @tag spec: [

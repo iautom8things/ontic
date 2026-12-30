@@ -124,6 +124,14 @@ defmodule OnticWeb.RemoteThreadLiveTest do
                 :refuse -> Plug.Conn.send_resp(conn, 409, "")
               end
 
+            "/peer/v1/operator/threads/triage-pm/send" when mid == "m-start" ->
+              receipt = "Accepted ced-1. Its PM starts it."
+              Req.Test.json(conn, %{"outcome" => "duplicate", "receipt" => receipt})
+
+            "/peer/v1/operator/threads/triage-pm/send" when mid == "m-decides" ->
+              saved = %{"value" => "We're going with passkeys.", "change" => "c-1"}
+              Req.Test.json(conn, %{"outcome" => "ok", "saved" => saved})
+
             _send_or_stop ->
               Req.Test.json(conn, %{"outcome" => "ok"})
           end
@@ -1868,6 +1876,26 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
     assert has_element?(view, "#entry-you-m-own", "Dinner at eight")
     refute Ontic.Repo.exists?(Ontic.Fleet.Outbox)
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_owner_words"
+  test "the page shows what annex recorded and what it saved from the owner's words", %{
+    conn: conn
+  } do
+    annex!()
+    {view, _stream} = open!(conn)
+    say = &render_hook(element(view, "#composer"), "send", %{"text" => &2, "message_id" => &1})
+
+    say.("m-start", "start ced-1")
+    render_async(view)
+    assert_push_event(view, "composer:sent", %{message_id: "m-start"})
+    assert render(view) =~ "Accepted ced-1. Its PM starts it."
+
+    refute has_element?(view, "#decision-receipt")
+    say.("m-decides", "We're going with passkeys.")
+    render_async(view)
+    assert_push_event(view, "composer:sent", %{message_id: "m-decides"})
+    assert has_element?(view, "#decision-receipt", "passkeys")
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread"
