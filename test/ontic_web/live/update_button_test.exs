@@ -178,6 +178,43 @@ defmodule OnticWeb.UpdateButtonTest do
     refute has_element?(view, "#update-approves")
   end
 
+  test "right under its version stands what a build brings, and what is the same each time stands last",
+       %{conn: conn} do
+    offer = fn version, news ->
+      state(:offer, [machine("homebox", :behind)], %{version: version, news: news})
+    end
+
+    # What the sheet of `place` says, in the order one reads it.
+    reads = fn view, place ->
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("##{place}-sheet :is(h2, h3, p, li)")
+      |> Enum.map(&(&1 |> LazyHTML.text() |> String.split() |> Enum.join(" ")))
+    end
+
+    view = page(conn, offer.("0.2.517", ["Times read in AM and PM", "Drafts keep their text"]))
+
+    for place <- ["update", "phone-update"] do
+      assert [
+               "New in 0.2.517",
+               "Times read in AM and PM",
+               "Drafts keep their text",
+               "Machines" | rest
+             ] =
+               reads.(view, place)
+
+      assert List.last(rest) == "Each machine waits for its agents, at most 30 minutes."
+    end
+
+    say(view, offer.("0.2.518", ["The search finds old threads"]))
+
+    for place <- ["update", "phone-update"] do
+      assert ["New in 0.2.518", "The search finds old threads", "Machines" | _] =
+               reads.(view, place)
+    end
+  end
+
   test "each machine that needs the owner says why, and only a tap that can help is offered", %{
     conn: conn
   } do

@@ -266,6 +266,7 @@ defmodule OnticWeb.UpdateButton do
         align={:start}
         follow
         width={:panel}
+        class="max-desk:max-h-sheet max-desk:overflow-y-auto max-desk:overscroll-contain"
         role="dialog"
         aria-labelledby={@p <> "-sheet-title"}
       >
@@ -274,11 +275,12 @@ defmodule OnticWeb.UpdateButton do
             <h2 id={@p <> "-sheet-title"} class="text-body font-semibold text-ink">
               {if @update.news != [], do: "New in", else: "Ontic"} {@update.version}
             </h2>
-            <p :if={@update.show == :offer} id={@p <> "-restarts"} class="text-body-sm text-ink-2">
-              Each machine waits until its agents pause, at most 30 minutes. Agents that still work then
-              stop for the restart and go on after it.
-            </p>
-            <ul :if={@update.news != []} class="grid gap-1 text-body-sm text-ink-2">
+            <%!-- Only what this build brings stands here. What is the same at every update stands last. --%>
+            <ul
+              :if={@update.news != []}
+              id={@p <> "-news"}
+              class="grid list-disc gap-1.5 pl-5 text-body-sm wrap-anywhere text-ink marker:text-graphite"
+            >
               <li :for={line <- @update.news}>{line}</li>
             </ul>
           </section>
@@ -317,6 +319,9 @@ defmodule OnticWeb.UpdateButton do
               </.link>
             </div>
           </section>
+          <p :if={@update.show == :offer} id={@p <> "-restarts"} class="text-caption text-graphite">
+            Each machine waits for its agents, at most 30 minutes.
+          </p>
         </div>
       </.sheet>
     </div>

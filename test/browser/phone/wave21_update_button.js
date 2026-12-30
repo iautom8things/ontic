@@ -132,7 +132,21 @@ async (page, {act}) => {
       await part(tab, "approves").waitFor()
       await tab.waitForTimeout(400)
       await stays("what is new")
+      // Right under the version stands what this build brings, and the next one reads otherwise.
+      // Its first line is in view also when the list is longer than the screen.
+      const first = () => part(tab, "sheet").evaluate(sheet => {
+        const under = sheet.querySelector("h2").nextElementSibling
+        const line = under.querySelector("li") || under
+        const r = line.getBoundingClientRect()
+        return r.top >= 0 && r.bottom <= innerHeight ? line.textContent.trim() : "nothing in view"
+      })
+      const reads = async words => { const now = await first(); if (now !== words) misses.push(name + " opens on " + now + ", not " + words) }
+      await reads("Drafts keep their text over a restart")
       await shot("open")
+      await show("next")
+      await reads("The search finds archived threads")
+      await shot("open-next")
+      await show("show")
       await tab.keyboard.press("Escape")
     } catch (error) {
       misses.push(name + ": " + error.message.slice(0, 300))
