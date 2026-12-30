@@ -6,27 +6,34 @@ defmodule Ontic.PrWatcher.Opened do
   `Ontic.Runtime.Session` hands it each call that completed, with the raw input and output.
   Claude reports every command a REPL script runs as a call of its own, with its own output,
   so a script needs no reading here, however late its results come.
+
+  `gh` prints a long hint after the address, so a command that keeps only the last lines
+  loses it. Then the repo and the branch the create names, or those of the folder it went to,
+  say which pull request to ask GitHub for, once.
   """
   require Logger
 
-  alias Ontic.{PrWatcher, ThreadGroups}
+  alias Ontic.{PrWatcher, ThreadGroups, Worktrees}
   alias Ontic.Sessions.Session
   alias Ontic.Workers.Track
 
+  @git_timeout 5_000
+
   @doc """
   Watches the pull request that `call` of `session` opened, beside the session, so the turn
-  never waits for it and never fails with it. Any other call does nothing.
+  never waits for it and never fails with it. Any other call does nothing. A create that
+  gave no watch leaves one line in the log.
   """
   @spec note(Session.t(), map() | nil) :: :ok
   def note(%Session{kind: kind} = session, %{name: name, input: %{} = input, output: output})
       when kind in [:chat, :helper] do
-    opened =
-      if Track.shell?(name), do: Track.opened(input["command"] || input["cmd"], output), else: []
+    command = input["command"] || input["cmd"]
 
-    for {slug, number} <- opened do
-      Task.Supervisor.start_child(Ontic.Ops.Health.Tasks, fn ->
-        watch(session, slug, number)
-      end)
+    if Track.shell?(name) do
+      case Track.opened(command, output) do
+        [] -> unnamed(session, Track.unnamed(command, output))
+        opened -> for {slug, number} <- opened, do: beside(session, &watch(&1, slug, number))
+      end
     end
 
     :ok
@@ -34,13 +41,75 @@ defmodule Ontic.PrWatcher.Opened do
 
   def note(_session, _call), do: :ok
 
+  defp unnamed(_session, nil), do: :ok
+  defp unnamed(session, {:none, why}), do: beside(session, fn _target -> {:error, why} end)
+
+  defp unnamed(session, {:look, creates}),
+    do: for(create <- creates, do: beside(session, &find(&1, create)))
+
   # A helper ends when it answers, so the thread that asked for it hears the news.
-  defp watch(session, slug, number) do
-    with {_kind, _ref} = target <- ThreadGroups.target_of(session),
-         {:error, reason} <- PrWatcher.watch_opened(target, slug, number) do
-      Logger.warning("no PR watch for #{slug}##{number}: #{reason}")
+  defp beside(session, fun) do
+    Task.Supervisor.start_child(Ontic.Ops.Health.Tasks, fn ->
+      result =
+        try do
+          case ThreadGroups.target_of(session) do
+            nil -> {:error, "it belongs to no thread"}
+            target -> fun.(target)
+          end
+        rescue
+          error -> {:error, Exception.message(error)}
+        end
+
+      with {:error, why} <- result,
+           do: Logger.warning("no PR watch for a gh pr create in session #{session.id}: #{why}")
+    end)
+  end
+
+  defp watch(target, slug, number) do
+    with {:error, why} <- PrWatcher.watch_opened(target, slug, number),
+         do: {:error, "#{slug}##{number}: #{why}"}
+  end
+
+  defp find(target, %{repo: repo, branch: branch, folder: folder}) do
+    with {:ok, slug} <- repo(repo, folder),
+         {:ok, branch} <- branch(branch, folder),
+         do: PrWatcher.watch_branch(target, slug, branch)
+  end
+
+  defp repo("" <> slug, _folder), do: {:ok, slug}
+
+  # With more than one remote, gh has its own mind about which one it takes.
+  defp repo(nil, "/" <> _ = folder) do
+    with {:ok, "" <> remote} <- git(folder, ~w(remote)),
+         [remote] <- String.split(remote),
+         {:ok, url} <- git(folder, ["remote", "get-url", remote]),
+         {:ok, slug, _number} <- PrWatcher.parse_repo(String.trim(url)) do
+      {:ok, slug}
+    else
+      _unsure -> {:error, "its output names no pull request, and its repo is not sure"}
     end
-  rescue
-    error -> Logger.warning("no PR watch for #{slug}##{number}: #{Exception.message(error)}")
+  end
+
+  defp repo(_repo, _folder),
+    do: {:error, "its output names no pull request, and its repo is not sure"}
+
+  defp branch("" <> branch, _folder), do: {:ok, branch}
+
+  defp branch(nil, "/" <> _ = folder) do
+    with {:ok, output} <- git(folder, ~w(branch --show-current)),
+         "" <> _ = branch when branch != "" <- String.trim(output) do
+      {:ok, branch}
+    else
+      _unsure -> {:error, "its output names no pull request, and its branch is not sure"}
+    end
+  end
+
+  defp branch(_branch, _folder),
+    do: {:error, "its output names no pull request, and its branch is not sure"}
+
+  defp git(folder, args) do
+    if File.dir?(folder),
+      do: Worktrees.run("git " <> hd(args), "git", args, folder, @git_timeout),
+      else: :gone
   end
 end
