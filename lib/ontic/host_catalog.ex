@@ -31,7 +31,9 @@ defmodule Ontic.HostCatalog do
     * the shared skills, each `<name>/SKILL.md`'s first 4 KiB under
       the profile manager's llms/skills (`Ontic.HostCatalog.Skills`);
     * mcpd's released mounts.json, its disabled switch and the per-mount
-      profile fences in its config.json (`Ontic.HostCatalog.Mcp`).
+      profile fences in its config.json (`Ontic.HostCatalog.Mcp`);
+    * whether Claude Code or Gemini CLI is set to delete transcripts, from
+      each settings.json (`Ontic.HostCatalog.Transcripts`).
 
   It never reads a harness's .claude.json or login file, or mcpd's token.
 
@@ -42,7 +44,7 @@ defmodule Ontic.HostCatalog do
   """
   use GenServer
 
-  alias Ontic.HostCatalog.{Accounts, Mcp, Skills}
+  alias Ontic.HostCatalog.{Accounts, Mcp, Skills, Transcripts}
   alias Ontic.Instances.Harnesses
   alias Ontic.Runtime.{Executables, Profiles}
 
@@ -72,6 +74,7 @@ defmodule Ontic.HostCatalog do
     mounts: [],
     mounts_error: nil,
     mcpd_off?: false,
+    transcripts: [],
     scanning?: false,
     stalled: nil
   }
@@ -90,6 +93,7 @@ defmodule Ontic.HostCatalog do
           mounts: [mount()],
           mounts_error: term(),
           mcpd_off?: boolean(),
+          transcripts: [Transcripts.finding()],
           scanning?: boolean(),
           stalled: Path.t() | nil
         }
@@ -320,7 +324,9 @@ defmodule Ontic.HostCatalog do
   def discover(config, notify \\ fn _ -> :ok end, known \\ %{}) do
     notify.({"the installed programs", to_timeout(second: 15)})
     installed = Map.new(@harnesses, &{&1, Executables.program_installed?(&1)})
-    config |> discover_profiles(notify, known) |> Map.put(:installed, installed)
+    found = discover_profiles(config, notify, known)
+    transcripts = Transcripts.scan(found.profiles[:claude] || [], io(notify))
+    Map.merge(found, %{installed: installed, transcripts: transcripts})
   end
 
   defp discover_profiles(config, notify, known) do
@@ -391,11 +397,7 @@ defmodule Ontic.HostCatalog do
   """
   @spec scan(keyword(), (Path.t() -> any())) :: map()
   def scan(config, notify \\ fn _path -> :ok end) do
-    io = fn path, read ->
-      notify.(path)
-      read.()
-    end
-
+    io = io(notify)
     profileless? = io.("profileless switch", &Profiles.profileless?/0)
     profiles = Map.new(@harnesses, &{&1, profiles(&1, io)})
     skills_root = skills_root(config, io)
@@ -412,6 +414,13 @@ defmodule Ontic.HostCatalog do
       mounts_error: error_of(mcp),
       mcpd_off?: ok_or(mcp, %{off?: false}).off?
     }
+  end
+
+  defp io(notify) do
+    fn path, read ->
+      notify.(path)
+      read.()
+    end
   end
 
   defp profiles(:antigravity, io) do

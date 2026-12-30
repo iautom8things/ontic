@@ -397,6 +397,39 @@ defmodule OnticWeb.InstancesLiveTest do
       refute render(view) =~ ".tailnet"
     end
 
+    @tag spec: ["ontic.web.shell.req.instances_page", "ontic.platform.transcripts_kept"]
+    test "a machine set to delete transcripts says what to set, here and on a link", %{
+      conn: conn,
+      name: name
+    } do
+      live_peer!(name, %{status: :online, snapshot: @snapshot})
+      {:ok, view, _html} = live(conn, ~p"/instances?item=#{name}")
+      render_async(view)
+      refute has_element?(view, "#instance-transcripts")
+      refute has_element?(view, "#peer-instance-#{name}-transcripts")
+      refute has_element?(view, "#peer-sheet-transcripts-list")
+
+      row = %{
+        program: :claude,
+        place: "claude-client",
+        profile: "client",
+        state: :unset,
+        days: nil
+      }
+
+      catalog!(%{transcripts: [row]})
+      assert has_element?(view, "#instance-transcripts", "deletes transcripts after 30 days")
+      assert has_element?(view, "#instance-transcripts", "cleanupPeriodDays to 99999")
+
+      sent = [%{"program" => "gemini", "place" => "gemini", "state" => "on", "days" => 120}]
+      snapshot = Map.put(@snapshot, "transcripts", sent)
+      live_peer!(name, %{status: :online, snapshot: snapshot})
+      {:ok, view, _html} = live(conn, ~p"/instances?item=#{name}")
+      render_async(view)
+      assert has_element?(view, "#peer-instance-#{name}-transcripts", "Set to delete transcripts")
+      assert has_element?(view, "#peer-sheet-transcripts-list", "after 120 days")
+    end
+
     @tag spec: "ontic.web.shell.req.instances_page"
     test "a machine that may not call here says so on its row and in its drawer", %{
       conn: conn,

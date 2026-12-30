@@ -22,11 +22,24 @@ defmodule Ontic.Runtime.Profiles.Registry do
     end
   end
 
-  def read(harness) do
+  @doc "The homes of the profiles the profile manager put aside."
+  def archived_homes(harness) do
+    case read(harness, "archived_profiles") do
+      {:ok, profiles} ->
+        for {_name, %{"config_dir" => dir}} when is_binary(dir) <- profiles,
+            {:ok, home} <- [expand(dir)],
+            do: home
+
+      _ ->
+        []
+    end
+  end
+
+  def read(harness, key \\ "profiles") do
     case :prim_file.read_file(registry_path(harness)) do
       {:ok, json} ->
         case Jason.decode(json) do
-          {:ok, %{"profiles" => profiles}} when is_map(profiles) -> {:ok, profiles}
+          {:ok, %{^key => profiles}} when is_map(profiles) -> {:ok, profiles}
           _ -> {:ok, %{}}
         end
 

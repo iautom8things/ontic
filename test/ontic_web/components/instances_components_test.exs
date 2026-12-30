@@ -19,6 +19,7 @@ defmodule OnticWeb.InstancesComponentsTest do
     mounts: [%{name: "jira", profiles: ["claude-work"]}, %{name: "slack", profiles: nil}],
     mounts_error: nil,
     mcpd_off?: false,
+    transcripts: [],
     scanning?: false,
     stalled: nil
   }

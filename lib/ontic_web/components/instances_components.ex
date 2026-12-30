@@ -14,6 +14,7 @@ defmodule OnticWeb.InstancesComponents do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.{Diagnose, Domains, Stamp}
   alias Ontic.Fleet.{Line, Reach, Remote}
+  alias Ontic.HostCatalog.Transcripts
   alias Ontic.Ops.Capacity.Weight
   alias Phoenix.LiveView.AsyncResult
   alias OnticWeb.AgentLive.Grid
@@ -179,6 +180,9 @@ defmodule OnticWeb.InstancesComponents do
             </.button>
           </div>
         </.fact_row>
+        <.fact_row :if={@host.transcripts != []} id="instance-transcripts" label="Transcripts">
+          <.transcripts findings={@host.transcripts} id="instance-transcripts" />
+        </.fact_row>
         <.fact_row :if={@peers != []} id="instance-weight" label="Weight">
           <div class="grid grid-cols-1 gap-1.5">
             <.segmented
@@ -302,6 +306,13 @@ defmodule OnticWeb.InstancesComponents do
                 </span>
               </span>
               <.follower_lamp peer={peer} id={"peer-instance-" <> peer.name <> "-follower"} />
+              <span
+                :if={Transcripts.from_snapshot(peer[:snapshot]) != []}
+                id={"peer-instance-" <> peer.name <> "-transcripts"}
+                class="text-meta text-graphite"
+              >
+                Set to delete transcripts
+              </span>
               <.lamp
                 :if={keyless?(peer)}
                 kind="turn"
@@ -879,6 +890,7 @@ defmodule OnticWeb.InstancesComponents do
     assigns =
       assign(assigns,
         peer_build: Remote.peer_build(assigns.peer),
+        transcripts: Transcripts.from_snapshot(assigns.peer[:snapshot]),
         target: if(unreachable_a_day?(assigns.peer, assigns.now), do: assigns.peer.ssh_target)
       )
 
@@ -947,6 +959,10 @@ defmodule OnticWeb.InstancesComponents do
           >
             {outbox_summary_line(@peer[:snapshot]["outbox_summary"])}
           </p>
+        </section>
+        <section :if={@transcripts != []} class="grid grid-cols-1 gap-1.5">
+          <h3 class="text-meta font-semibold text-graphite">Transcripts</h3>
+          <.transcripts findings={@transcripts} id="peer-sheet-transcripts" />
         </section>
         <section class="grid grid-cols-1 gap-1.5">
           <h3 class="text-meta font-semibold text-graphite">Shared domains</h3>
@@ -1108,6 +1124,55 @@ defmodule OnticWeb.InstancesComponents do
     </div>
     """
   end
+
+  attr :findings, :list, required: true
+  attr :id, :string, required: true
+
+  # The programs of a machine that delete their own transcripts (ontic.platform.transcripts_kept).
+  defp transcripts(assigns) do
+    ~H"""
+    <ul id={@id <> "-list"} class="grid grid-cols-1 gap-2">
+      <li :for={finding <- @findings} class="grid min-w-0 grid-cols-1 gap-0.5 text-body-sm">
+        <span class="wrap-anywhere text-ink">
+          {if(finding.program == :claude, do: "Claude Code", else: "Gemini CLI")}
+          <span class="font-mono text-ink-2">{finding.place || "in another folder"}</span>
+        </span>
+        <span class="text-ink-2">{transcripts_state(finding)}</span>
+        <span class="text-meta wrap-anywhere text-graphite">
+          Set <span class="font-mono">{elem(transcripts_setting(finding), 0)}</span>
+          to <span class="font-mono">{elem(transcripts_setting(finding), 1)}</span>
+          in its settings file.
+        </span>
+      </li>
+    </ul>
+    """
+  end
+
+  defp transcripts_state(%{program: :gemini, state: :missing}),
+    do: "Has no settings file, so it may delete transcripts after 30 days."
+
+  defp transcripts_state(%{program: :gemini, state: :unset, days: days}),
+    do: "Sets no choice, so it may delete transcripts after #{days || 30} days."
+
+  defp transcripts_state(%{program: :gemini, state: :unreadable}),
+    do: "Its settings file can't be read here, so look yourself."
+
+  defp transcripts_state(%{state: :missing}),
+    do: "Has no settings file, so it deletes transcripts after 30 days."
+
+  defp transcripts_state(%{state: :unset}),
+    do: "Sets no time, so it deletes transcripts after 30 days."
+
+  defp transcripts_state(%{state: :unreadable}),
+    do: "Its settings file can't be read, so it may delete transcripts after 30 days."
+
+  defp transcripts_state(%{days: nil}), do: "Deletes old transcripts."
+
+  defp transcripts_state(%{days: days}),
+    do: "Deletes transcripts after #{days} #{plural(days, "day", "days")}."
+
+  defp transcripts_setting(%{program: :claude}), do: {"cleanupPeriodDays", "99999"}
+  defp transcripts_setting(_gemini), do: {"general.sessionRetention.enabled", "false"}
 
   attr :harness, :atom, required: true
   attr :result, :map, default: nil
