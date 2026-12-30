@@ -3164,12 +3164,16 @@ defmodule Ontic.Fleet.Remote do
 
   # One piece after the other, so what else goes over the link, a thread's text first of all,
   # waits for one piece at most. A peer on an older Ontic sends the whole as the first.
-  defp in_pieces(instance, url, params, path, from \\ 0) do
+  # With an `if_none_match` among `headers` it can answer that nothing changed.
+  defp in_pieces(instance, url, params, path, opts \\ []) do
+    from = opts[:from] || 0
+
     with {:ok, req} <- Peer.rpc(instance),
          {:ok, %Req.Response{status: 200} = response} <-
            Req.get(req,
              url: url,
              params: [from: from] ++ params,
+             headers: opts[:headers] || [],
              into: File.stream!(path, [:append]),
              receive_timeout: @file_ms
            ) do
@@ -3178,13 +3182,14 @@ defmodule Ontic.Fleet.Remote do
       case Req.Response.get_header(response, "x-ontic-size") do
         [size] when here > from ->
           if here < String.to_integer(size),
-            do: in_pieces(instance, url, params, path, here),
+            do: in_pieces(instance, url, params, path, from: here),
             else: {:ok, type(response)}
 
         _whole ->
           {:ok, type(response)}
       end
     else
+      {:ok, %Req.Response{status: 304}} -> :unchanged
       other -> not_read(other)
     end
   end
@@ -3197,20 +3202,63 @@ defmodule Ontic.Fleet.Remote do
       |> String.split(";")
       |> hd()
 
-  @doc "Reads the image artifact `key` of a peer's thread into the file `path`, and answers its type."
-  @spec get_artifact_image(String.t(), String.t(), String.t(), Path.t()) ::
-          {:ok, String.t()} | {:error, term()}
-  def get_artifact_image(instance, slug, key, path),
-    do: download(instance, below_thread(slug, ["artifacts", key, "image"]), [], path)
+  @type picture :: {:ok, Path.t(), String.t()} | {:ok, String.t()} | {:error, term()}
 
   @doc """
-  Reads the `image` an artifact of a peer is, or the `thumb` that machine drew of it, into the
-  file `path`, and answers its type.
+  The image artifact `key` of a peer's thread, whose content hash starts with `version`. The
+  peer is asked each time, and says no once this machine may not see it. A copy kept here
+  (`Ontic.Fleet.Contents`) saves the bytes alone, and is answered as `{:ok, path, type}`. When
+  the file there is another one by now it goes into `path` alone, as `{:ok, type}`.
   """
-  @spec get_library_image(String.t(), String.t(), String.t(), keyword(), Path.t()) ::
+  @spec get_artifact_image(String.t(), String.t(), String.t(), String.t() | nil, Path.t()) ::
+          picture()
+  def get_artifact_image(instance, slug, key, version, path),
+    do: image(instance, below_thread(slug, ["artifacts", key, "image"]), version, path)
+
+  @doc "The image the artifact `key` of a peer is, as `get_artifact_image/5` answers it."
+  @spec get_library_image(String.t(), String.t(), String.t() | nil, Path.t()) :: picture()
+  def get_library_image(instance, key, version, path),
+    do: image(instance, library_url(key) <> "/image", version, path)
+
+  @doc "Reads the picture a peer drew of its artifact `key` into the file `path`, and answers its type."
+  @spec get_library_thumb(String.t(), String.t(), String.t(), Path.t()) ::
           {:ok, String.t()} | {:error, term()}
-  def get_library_image(instance, key, kind, params, path) when kind in ["image", "thumb"],
-    do: download(instance, library_url(key) <> "/" <> kind, params, path)
+  def get_library_thumb(instance, key, theme, path),
+    do: download(instance, library_url(key) <> "/thumb", [theme: theme], path)
+
+  defp image(instance, url, nil, path), do: download(instance, url, [], path)
+
+  defp image(instance, url, version, path) do
+    key = Contents.hash(Enum.intersperse([instance, url, version], 0))
+    kept = Contents.path(key)
+    headers = if kept, do: [if_none_match: version], else: []
+
+    case in_pieces(instance, url, [], path, headers: headers) do
+      :unchanged ->
+        {:ok, kept, MIME.from_path(kept)}
+
+      {:ok, type} ->
+        keep_image(key, version, path, type, fn -> whole_image(instance, url, path) end)
+
+      {:error, _why} = error ->
+        error
+    end
+  end
+
+  # The pieces of a file that changed there meanwhile do not fit together.
+  defp keep_image(key, version, path, type, again) do
+    with true <- Contents.version?(path, version), [ext | _] <- MIME.extensions(type) do
+      Contents.keep(key, fn temp -> with :ok <- File.cp(path, temp), do: {:ok, ext} end)
+      {:ok, type}
+    else
+      _another_version -> again.()
+    end
+  end
+
+  defp whole_image(instance, url, path) do
+    File.rm(path)
+    download(instance, url, [], path)
+  end
 
   @doc "Reads a page of everything a peer's agents made, within `wait` milliseconds."
   @spec list_library(String.t(), keyword(), pos_integer()) :: {:ok, map()} | {:error, term()}

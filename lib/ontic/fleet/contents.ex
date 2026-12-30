@@ -1,7 +1,7 @@
 defmodule Ontic.Fleet.Contents do
   @moduledoc """
   What came over a link to be shown here: the pictures, widgets and charts of a linked
-  thread's messages (ontic.web.threads.req.linked_shown). Each is one file in
+  thread's messages (ontic.web.threads.req.linked_shown) and the images its agents made. Each is one file in
   `linked-content` below `Ontic.Paths.cache_dir/0`, named by the hash of its content, so
   what is looked at again, or shown twice, is not sent again. The machine that sends keeps a
   widget here too, packed, while the other one reads it in pieces.
@@ -56,6 +56,11 @@ defmodule Ontic.Fleet.Contents do
       end
     end
   end
+
+  @doc "Whether the hash of the file `path` starts with the 12 or more digits `version`."
+  @spec version?(Path.t(), String.t()) :: boolean()
+  def version?(path, version),
+    do: byte_size(version) >= 12 and String.starts_with?(file_hash(path), version)
 
   defp file_hash(path) do
     path

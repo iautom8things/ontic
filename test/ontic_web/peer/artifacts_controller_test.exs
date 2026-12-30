@@ -380,6 +380,11 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
     assert get_resp_header(answer, "content-type") == ["image/png"]
     assert call("/n-#{note.id}/image").status == 404
 
+    # A machine that names a byte gets the rest from there on, and one without gets the whole.
+    answer = call("/n-#{image.id}/image", %{"from" => "10"})
+    assert answer.resp_body == binary_part(@png, 10, byte_size(@png) - 10)
+    assert get_resp_header(answer, "x-ontic-size") == [to_string(byte_size(@png))]
+
     # A small image is its own tile, and a note has none.
     answer = call("/n-#{image.id}/thumb", %{"theme" => "dark"})
     assert {answer.status, answer.resp_body} == {200, @png}

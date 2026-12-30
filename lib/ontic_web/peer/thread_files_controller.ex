@@ -5,7 +5,8 @@ defmodule OnticWeb.Peer.ThreadFilesController do
   `GET /peer/v1/operator/threads/:slug`:
 
     * `/artifacts` lists its artifacts, or with `older` the widgets older sessions showed.
-    * `/artifacts/:key` answers what one shows, and `/artifacts/:key/image` an image's bytes.
+    * `/artifacts/:key` answers what one shows, and `/artifacts/:key/image` (`from`) an image's
+      bytes, a piece at a time when asked.
     * `/marks` (`from`) answers a page of the owner's turns for the history strip.
     * `/shown/:id` (`session`) answers what a chart, a widget or files in its messages show,
       and `/shown/:id/content` (`token`, `from`) a piece of the widget, packed.
@@ -52,12 +53,12 @@ defmodule OnticWeb.Peer.ThreadFilesController do
     answer(conn, RemoteArtifacts.preview_json(thread, key, domains))
   end
 
-  def artifact_image(conn, %{"key" => key}) do
+  def artifact_image(conn, %{"key" => key} = params) do
     %{thread: thread, peer_domains: domains} = conn.assigns
 
     case RemoteArtifacts.image(thread, key, domains) do
-      {:ok, %{bytes: bytes, mime: mime}} ->
-        conn |> put_resp_header("content-type", mime) |> send_resp(200, bytes)
+      {:ok, image} ->
+        Piece.send_image(conn, params, image)
 
       {:error, :not_found} ->
         refuse(conn, 404, "The thread has no such image.")
