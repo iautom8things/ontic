@@ -71,7 +71,7 @@ defmodule OnticWeb.ThreadPanelTest do
     card = open_item(view, "#decision-ask-#{hold.ref}")
     assert has_element?(view, "#{@open}:not([inert]) #{@shown} #{card}-opt-1", "Ship now")
     assert has_element?(view, "#{card}-chat", "Ask about this")
-    assert has_element?(view, "#thread[data-inspector-open]")
+    assert has_element?(view, "#thread[data-workbench-open]:not([data-inspector-open])")
     # With one item there is nothing to go back to.
     refute has_element?(view, "#workbench-back")
 
@@ -137,18 +137,73 @@ defmodule OnticWeb.ThreadPanelTest do
     assert has_element?(view, "#{@open} #{@shown} #wb-hold-#{first.ref}-approve")
   end
 
-  test "one thing stands beside the thread at a time", %{conn: conn, at: at} do
+  @under "#{@open}[data-under][inert]"
+
+  @tag spec: "ontic.web.threads.req.workbench_place"
+  test "with no room for both the Inspector takes its place, and one tap brings it back",
+       %{conn: conn, at: at} do
     hold = decision!(at, "The bridge")
+    decision!(at, "The road")
     view = thread!(conn)
     open_item(view, "#decision-ask-#{hold.ref}")
+    refute has_element?(view, "#workbench-return")
 
     press(view, "#inspector-toggle")
-    refute has_element?(view, @open)
     assert has_element?(view, "#thread-inspector")
+    assert has_element?(view, "#{@under} #{@shown} #wb-decision-ask-#{hold.ref}")
+    assert has_element?(view, "#workbench-return", ~r"Return to Workbench\s+\(2 waiting\)")
 
-    press(view, "#workbench-toggle")
+    # It is on the item they left, not on the list.
+    press(view, "#workbench-return")
     refute has_element?(view, "#thread-inspector")
-    assert has_element?(view, "#{@open} #{@shown} #wb-decision-ask-#{hold.ref}")
+    assert has_element?(view, "#{@open}:not([inert]) #{@shown} #wb-decision-ask-#{hold.ref}")
+
+    # Another way in brings it back too.
+    press(view, "#inspector-toggle")
+    press(view, "#inspector-close")
+    assert has_element?(view, "#{@open}:not([inert])")
+  end
+
+  @tag spec: "ontic.web.threads.req.workbench_place"
+  test "with room for both they stand beside each other", %{conn: conn, at: at} do
+    decision!(at, "The bridge")
+    view = thread!(conn)
+    render_hook(view, "workbench_room", %{"both" => true})
+    press(view, "#inspector-toggle")
+    press(view, "#workbench-toggle")
+    assert has_element?(view, "#thread-inspector")
+    assert has_element?(view, "#{@open}:not([inert])")
+    assert has_element?(view, "#thread[data-workbench-open][data-inspector-open]")
+    refute has_element?(view, "#workbench-return")
+
+    # A narrower window leaves the Inspector there.
+    render_hook(view, "workbench_room", %{"both" => false})
+    assert has_element?(view, "#thread-inspector")
+    assert has_element?(view, @under)
+  end
+
+  @tag spec: "ontic.web.threads.req.workbench_place"
+  test "a thread with something for it says so from its first paint", %{conn: conn, at: at} do
+    refute conn |> get(~p"/chat/triage-pm") |> html_response(200) |> track?()
+    decision!(at, "The bridge")
+    assert conn |> get(~p"/chat/triage-pm") |> html_response(200) |> track?()
+  end
+
+  defp track?(html),
+    do:
+      html |> LazyHTML.from_document() |> LazyHTML.query("#thread[data-workbench]") |> Enum.any?()
+
+  test "a link opens its list", %{conn: conn, at: at} do
+    decision!(at, "The bridge")
+    decision!(at, "The road")
+    view = thread!(conn, ~p"/chat/triage-pm?workbench=all")
+    wait_for(view, "#{@open} #workbench-rows > li:nth-child(2)")
+
+    # The address no longer opens it once they closed it.
+    render_hook(view, "close_workbench", %{})
+    press(view, "#inspector-toggle")
+    press(view, "#inspector-close")
+    refute has_element?(view, @open)
   end
 
   test "a link to what waits opens it", %{conn: conn, at: at} do
@@ -206,6 +261,14 @@ defmodule OnticWeb.ThreadPanelTest do
     assert has_element?(view, "#workbench-toggle", "2")
     card = open_item(view, marker)
     assert has_element?(view, "#{@open} #{@shown} #{card}-opt-0", "Yes")
+
+    # The Inspector takes its place there too, and Return brings it back.
+    render_hook(view, "inspect_tab", %{"tab" => "usage", "profile" => "none"})
+    assert has_element?(view, "#thread-inspector")
+    assert has_element?(view, "#{@under} #{@shown} #{card}-opt-0")
+    press(view, "#workbench-return")
+    refute has_element?(view, "#thread-inspector")
+    assert has_element?(view, "#{@open}:not([inert]) #{@shown} #{card}-opt-0")
 
     Store.update("annex", &put_in(&1.snapshot["waiting"], tl(items)))
     :ok = Ontic.Attention.broadcast()

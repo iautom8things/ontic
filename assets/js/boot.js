@@ -13,6 +13,9 @@ try {
     const most = Math.round(window.innerWidth * 0.45)
     root.style.setProperty("--o-layout-side", `max(260px, min(${Math.round(width)}px, 480px, ${most}px - var(--o-sp-14)))`)
   }
+  // The workbench's width, in the bounds its grip has (ontic.web.threads.req.workbench_place).
+  const bench = Number(localStorage.getItem("ontic:workbench-width"))
+  if (bench > 0 && Number.isFinite(bench)) root.style.setProperty("--o-wb-want", Math.min(560, Math.max(360, Math.round(bench))) + "px")
   // The desk's sidebar stays away until they bring it back (ontic.web.shell.req.hide_sidebar).
   if (localStorage.getItem("ontic:sidebar") === "hidden") root.dataset.sidebar = "hidden"
   const share = Number(localStorage.getItem("ontic:rail-projects"))

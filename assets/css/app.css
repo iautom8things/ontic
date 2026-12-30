@@ -3817,12 +3817,112 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   background-image: linear-gradient(to right, transparent, color-mix(in srgb, currentColor var(--o-mix-person-ring), var(--o-line)));
 }
 
+/* The track at the right of a thread (ontic.web.threads.req.workbench_place), which the workbench and
+   the Inspector share. The room beside the sidebar decides, not the window: they drag the sidebar
+   or hide it. A length times 9999 is far below 0 or far above any size and a clamp cuts it, so
+   it is a yes or a no, and the first paint is right without a script.
+   --o-wb-left is what the text leaves over its least width. The .Workbench hook reads it in px,
+   so it is registered as a length. */
+@property --o-wb-left {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+:root {
+  --o-wb-left: calc(100vw - var(--o-sp-14) - var(--o-sidebar-shown) - var(--o-layout-text-min) - 2 * var(--o-sp-6) - 2 * var(--o-sp-3));
+  --o-wb-most: var(--o-wb-want, var(--o-layout-panel));
+}
+
+/* The thread reckons with the server's marks on it, so its text has its width with the patch. What
+   stands beside it reads the marks the .Workbench hook sets on the page. */
+:root,
+#thread {
+  /* The Inspector's width while both stand beside the text, else nothing. */
+  --o-wb-both: 0px;
+  /* It gives way to its least width before it stops standing beside the text. Over the thread
+     it has the width they gave it. */
+  --o-wb-width: max(
+    clamp(var(--o-layout-drawer), min(var(--o-wb-most), var(--o-wb-left) - var(--o-wb-both)), var(--o-layout-dialog)),
+    min((var(--o-layout-drawer) - 1px - var(--o-wb-left)) * 9999, var(--o-wb-most))
+  );
+  --o-wb-track: 0px;
+}
+
+@media (width >= 47.5625rem) {
+  /* The server's mark holds for the first paint, and then the one .Workbench sets. */
+  :root[data-track="on"],
+  :root[data-track="on"] #thread,
+  :root:not([data-track]) #thread[data-workbench] {
+    --o-wb-track: clamp(0px, (var(--o-wb-left) - var(--o-layout-drawer) + 1px) * 9999, var(--o-wb-width) + 2 * var(--o-sp-3));
+  }
+
+  :root[data-bench="beside"],
+  #thread[data-workbench-open]:is([data-inspector-open], [data-diff-beside]) {
+    --o-wb-both: clamp(0px, (var(--o-wb-left) - 2 * var(--o-layout-drawer) + 1px) * 9999, var(--o-layout-drawer));
+  }
+
+  :root[data-bench] {
+    --o-wb-grip: 0px;
+  }
+
+  :root[data-bench="under"] {
+    --o-wb-bar: var(--o-sp-12);
+  }
+
+  #thread {
+    margin-inline-end: var(--o-wb-track);
+  }
+
+  .o-scrim:has(+ .o-workbench) {
+    display: none;
+  }
+
+  .o-sheet.o-workbench {
+    @apply layer-header;
+    inset-block: var(--o-sp-3);
+    inset-inline-end: calc(var(--o-sp-3) + var(--o-wb-both));
+    inline-size: var(--o-wb-width);
+    border: 1px solid var(--o-line-strong);
+    border-radius: var(--o-radius-xl);
+    box-shadow: var(--o-shadow-raise);
+  }
+
+  /* With no room beside the text it floats over the thread, which stays as it is, and leaves the
+     header and the composer in reach. */
+  :root[data-room="over"] .o-sheet.o-workbench {
+    inset-block: calc(var(--o-wb-top, 0px) + var(--o-sp-3)) calc(var(--o-wb-bottom, 0px) + var(--o-sp-3));
+    box-shadow: var(--o-shadow-pop);
+  }
+
+  /* Over the Inspector, a sheet itself in a narrow window that comes later in the page. */
+  .o-workbench-return {
+    z-index: 45;
+    display: flex;
+    position: fixed;
+    inset-block-start: 0;
+    inset-inline-end: var(--o-side-end, 0px);
+    block-size: var(--o-sp-12);
+    inline-size: max(var(--o-layout-drawer), var(--o-wb-track));
+  }
+
+  .o-inspector {
+    padding-block-start: var(--o-wb-bar, 0px);
+  }
+}
+
+@media (width < 47.5625rem) {
+  .o-workbench-return {
+    display: none;
+  }
+}
+
 /* At 1120px the 56px toolbar, a rail of at most 448px and the 360px Inspector leave 256px for the thread.
-   The Diff drawer takes the same column until its wide view. */
+   The Diff drawer takes the same column until its wide view. On the track either has all of it, so
+   nothing moves, unless the workbench stands beside it. */
 @media (min-width: 70rem) {
-  #thread[data-inspector-open],
-  #thread[data-diff-beside] {
-    margin-inline-end: calc(var(--o-layout-drawer) + var(--o-side-end, 0px));
+  #thread:is([data-inspector-open], [data-diff-beside]) {
+    margin-inline-end: calc(var(--o-wb-both) + max(var(--o-wb-track), var(--o-layout-drawer) + var(--o-side-end, 0px)));
   }
 
   .o-scrim:has(+ .o-inspector) {
@@ -3831,6 +3931,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
   .o-inspector {
     inset-inline-end: var(--o-side-end, 0px);
+    inline-size: max(var(--o-layout-drawer), var(--o-wb-track) - var(--o-wb-both) * 9999);
     box-shadow: none;
   }
 }
@@ -3847,9 +3948,21 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   transition-property: transform, translate, height, visibility;
 }
 
-.o-sheet.o-workbench[data-state=closed] {
+.o-sheet.o-workbench[data-state=closed],
+.o-sheet.o-workbench[data-under] {
   display: flex;
   visibility: hidden;
+}
+
+@media (width >= 47.5625rem) {
+  .o-sheet.o-workbench[data-state=closed],
+  .o-sheet.o-workbench[data-under] {
+    transform: translateX(calc(100% + 2 * var(--o-sp-3)));
+  }
+
+  .o-sheet.o-workbench[data-under] {
+    transition: none;
+  }
 }
 
 /* In the workbench a card fills the panel, and its buttons, and then Undo, stay in sight at the
@@ -3952,6 +4065,9 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
   .o-commands[data-out] & { opacity: 0; pointer-events: none; }
   .o-commands[data-gone] & { visibility: hidden; }
+
+  /* In the gap at the workbench's right, and its strip comes out over the workbench. */
+  inset-inline-end: var(--o-wb-grip, calc(var(--o-sp-4) - 2px));
 }
 
 /* A pick of the Artifacts tab, in the panel on the right (Surfaces.side_panel/1). The Inspector
@@ -4100,7 +4216,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     display: block;
   }
 
-  .o-inspector {
+  :is(.o-inspector, .o-workbench, .o-workbench-return) {
     visibility: hidden;
   }
 }
@@ -4110,11 +4226,11 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
    its own margin, and the list takes its place meanwhile. Under 1280px the thread would get too narrow. */
 @media (min-width: 80rem) {
   :where(:root[data-turn-index]) #thread {
-    margin-inline-end: calc(var(--o-layout-drawer) + var(--o-side-end, 0px));
+    margin-inline-end: max(var(--o-wb-track), var(--o-layout-drawer) + var(--o-side-end, 0px));
   }
 
   /* One thing at a time stands there: what was open waits under the list. */
-  :root[data-turn-index] :is(.o-inspector, .o-side[data-side=""] > figure) {
+  :root[data-turn-index] :is(.o-inspector, .o-workbench, .o-workbench-return, .o-side[data-side=""] > figure) {
     visibility: hidden;
   }
 

@@ -216,7 +216,10 @@ defmodule OnticWeb.ThreadComponents do
             :if={@state?}
             id="thread-state"
             data-presence={@presence}
-            class={["shrink-0 font-semibold", presence_ink(@presence)]}
+            class={[
+              "shrink-0 font-semibold max-desk:shrink max-desk:truncate",
+              presence_ink(@presence)
+            ]}
           >
             {Presence.word(@presence)}
           </span>
@@ -596,7 +599,7 @@ defmodule OnticWeb.ThreadComponents do
             // the thread, and the diff is a sheet of the page's overlays.
             this.thread = document.getElementById("thread")
             this.watch = new MutationObserver(() => this.sync())
-            this.watch.observe(root, {attributes: true, attributeFilter: ["data-side", "data-turn-index"]})
+            this.watch.observe(root, {attributes: true, attributeFilter: ["data-side", "data-turn-index", "data-track", "data-room"]})
             this.watch.observe(this.thread, {attributes: true, attributeFilter: ["data-inspector-open"]})
             const overlays = document.getElementById("page-overlays")
             if (overlays) this.watch.observe(overlays, {childList: true, subtree: true})
@@ -626,7 +629,9 @@ defmodule OnticWeb.ThreadComponents do
             if (button.id !== "edge-turns") window.dispatchEvent(new CustomEvent("ontic:side-open"))
           },
           sync() {
-            const taken = this.taken(), held = taken && this.wide.matches
+            // On the workbench's track the Inspector has the whole track.
+            const track = root.dataset.track === "on" && root.dataset.room !== "over" && !this.cover()
+            const taken = this.taken(), held = taken && this.wide.matches && !track
             this.gone = taken && !held
             if (held !== !!this.held) {
               this.held = held
@@ -9450,7 +9455,7 @@ defmodule OnticWeb.ThreadComponents do
             this.queue = () => { this.frame ||= requestAnimationFrame(() => { this.frame = null; this.draw() }) }
             this.mo = new MutationObserver(this.queue)
             const thread = document.getElementById("thread")
-            if (thread) this.mo.observe(thread, {childList: true, subtree: true, attributes: true, attributeFilter: ["data-status", "data-inspector-open"]})
+            if (thread) this.mo.observe(thread, {childList: true, subtree: true, attributes: true, attributeFilter: ["data-status", "data-workbench-open"]})
             this.scroller.addEventListener("scroll", this.queue, {passive: true})
             window.addEventListener("resize", this.queue)
             // A dock that grows can hide the object they had in view.

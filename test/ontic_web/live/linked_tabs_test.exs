@@ -312,7 +312,8 @@ defmodule OnticWeb.LinkedTabsTest do
     "last_sent_missing" => %{"why" => "none"},
     "msg_ctx_open" => %{"kind" => "you", "id" => "m-hook"},
     "palette-scope" => %{"all" => false},
-    "shown_near" => %{"id" => "part-hook"}
+    "shown_near" => %{"id" => "part-hook"},
+    "workbench_room" => %{"both" => true}
   }
 
   @tag spec: "ontic.web.threads.req.thread_acts"

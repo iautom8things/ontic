@@ -57,15 +57,15 @@ defmodule Ontic.LookTest do
       )
 
   @tag spec: "ontic.look.req.seed"
-  test "the seed has 210 typed tokens in six groups, passes every check and is v1" do
+  test "the seed has 211 typed tokens in six groups, passes every check and is v1" do
     seed = Seed.tokens()
-    assert length(seed) == 210
+    assert length(seed) == 211
 
     assert Enum.frequencies_by(seed, & &1.group) ==
              %{
                "color" => 80,
                "type" => 30,
-               "space" => 70,
+               "space" => 71,
                "motion" => 14,
                "kinds" => 6,
                "agents" => 10
