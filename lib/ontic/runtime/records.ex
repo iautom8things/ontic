@@ -3,8 +3,8 @@ defmodule Ontic.Runtime.Records do
   Writes the session records (ontic.runtime.session.req.session_records):
   the `sessions` row from launch, a write per status change, `ended_at`
   and the end reason at the end, a `turns` row per turn with its seq, who
-  started it (another machine's agent by machine and name), its times, stop reason and usage, and the session's usage as
-  the sum of its turns'. `turn_tools` keeps the names of the tools in
+  started it (another machine's agent by machine and name), its times, stop reason, usage and
+  what each tool did in counts, and the session's usage as the sum of its turns'. `turn_tools` keeps the names of the tools in
   flight for the handoff.
 
   Records hold ids, times, status, usage and the pointer to the harness
@@ -104,6 +104,7 @@ defmodule Ontic.Runtime.Records do
           stop_reason: turn.stop_reason,
           stop_detail: stop_detail(turn),
           usage: usage,
+          tools: Map.get(turn, :tools),
           updated_at: DateTime.utc_now()
         ]
       )

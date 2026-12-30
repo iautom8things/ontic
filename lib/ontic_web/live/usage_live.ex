@@ -26,7 +26,7 @@ defmodule OnticWeb.UsageLive do
 
   import OnticWeb.ShellComponents, only: [lamp: 1, page_head: 1, settings_page: 1]
 
-  alias Ontic.{Diagnose, Logins, Stamp, Usage}
+  alias Ontic.{Activity, Diagnose, Logins, Stamp, Usage}
   alias Ontic.Usage.{Pace, Summary}
   alias OnticWeb.{Glyphs, InstancesComponents, LinkedUsage}
   alias Phoenix.LiveView.AsyncResult
@@ -892,6 +892,7 @@ defmodule OnticWeb.UsageLive do
           </ul>
         <% end %>
 
+        <.tools :if={@summary[:tools]} tools={@summary.tools} pre={@pre} />
         <.pauses pauses={@summary.pauses} range={@summary.range} pre={@pre} />
       </div>
     </div>
@@ -980,6 +981,120 @@ defmodule OnticWeb.UsageLive do
 
   defp spend_row,
     do: "flex flex-col gap-1 px-4 py-2.5 @xl:flex-row @xl:items-center @xl:gap-4"
+
+  attr :tools, :map, required: true
+  attr :pre, :string, required: true
+
+  # What the tools did (ontic.web.shell.req.usage_tools), folded to one line that says how
+  # often agents stopped for the owner. Each tool opens what else is known of it.
+  defp tools(assigns) do
+    ~H"""
+    <section
+      :if={@tools.rows != []}
+      id={@pre <> "tools"}
+      class="mt-5 overflow-hidden rounded-xl border border-line bg-raised"
+    >
+      <.disclosure_button
+        id={@pre <> "tools-toggle"}
+        controls={@pre <> "tools-rows"}
+        class={tool_button("py-3")}
+      >
+        <span class="grid min-w-0 flex-1 gap-0.5">
+          <span class="text-body-sm font-semibold text-ink">Tools</span>
+          <span class="text-meta font-regular whitespace-normal text-graphite">
+            {stops_line(@tools)}
+          </span>
+        </span>
+        <.tool_chevron />
+      </.disclosure_button>
+      <div id={@pre <> "tools-rows"} class="hidden border-t border-line">
+        <p
+          :if={@tools.from}
+          id={@pre <> "tools-from"}
+          class="border-b border-line px-4 py-2.5 text-meta text-graphite"
+        >
+          Counted since {Stamp.stamp(@tools.from)}.
+        </p>
+        <ul class="divide-y divide-line">
+          <li :for={row <- @tools.rows} :key={row.tool} data-tool={row.tool}>
+            <.disclosure_button
+              id={tool_id(@pre, row)}
+              controls={tool_id(@pre, row) <> "-more"}
+              display="grid"
+              class={tool_button("py-2.5")}
+            >
+              <span class="flex min-w-0 flex-1 flex-col gap-0.5 @xl:flex-row @xl:items-baseline @xl:gap-4">
+                <span class="min-w-0 flex-1 truncate text-body-sm font-semibold text-ink">
+                  {tool_name(row.tool)}
+                </span>
+                <span class="flex gap-x-3 text-meta font-regular tabular-nums @xl:contents @xl:text-body-sm">
+                  <span class="text-ink-2 @xl:w-24 @xl:shrink-0 @xl:text-right">
+                    {counted(row.calls, "call")}
+                  </span>
+                  <span class={[
+                    "@xl:w-36 @xl:shrink-0 @xl:text-right",
+                    if(row.asked > 0, do: "text-ink", else: "text-graphite")
+                  ]}>
+                    {if row.asked > 0, do: "Stopped #{times(row.asked)}", else: "Never stopped"}
+                  </span>
+                </span>
+              </span>
+              <.tool_chevron />
+            </.disclosure_button>
+            <dl
+              id={tool_id(@pre, row) <> "-more"}
+              class="hidden grid-cols-2 gap-px border-t border-line bg-line @xl:grid-cols-4"
+            >
+              <.total label="Failed" value={count(row.failed)} small />
+              <.total label="Denied" value={count(row.denied)} small />
+              <.total label="Time in calls" value={Activity.duration(row.ms)} small />
+              <.total label="Waited for you" value={Activity.duration(row.waited_ms)} small />
+            </dl>
+          </li>
+        </ul>
+      </div>
+    </section>
+    """
+  end
+
+  defp tool_button(padding),
+    do: [
+      "group h-auto! min-h-(--o-row) w-full justify-start gap-3 rounded-none! px-4 text-left hover:bg-hover",
+      padding
+    ]
+
+  defp tool_chevron(assigns) do
+    ~H"""
+    <.icon
+      name="hero-chevron-right-mini"
+      class="size-4 shrink-0 text-icon transition-transform duration-(--o-dur-fast) group-aria-expanded:rotate-90"
+    />
+    """
+  end
+
+  defp tool_id(pre, row), do: pre <> "tool-" <> Base.url_encode64(row.tool, padding: false)
+
+  defp stops_line(%{asked: 0}), do: "Agents never stopped for you."
+
+  defp stops_line(%{asked: asked, waited_ms: ms}),
+    do: "Agents stopped for you #{times(asked)}, #{Activity.duration(ms)} in all."
+
+  defp times(1), do: "once"
+  defp times(n), do: "#{count(n)} times"
+
+  defp counted(1, thing), do: "1 " <> thing
+  defp counted(n, thing), do: "#{count(n)} #{thing}s"
+
+  # A tool of a server reads with the server's name before it.
+  defp tool_name(tool) do
+    case String.split(tool, "__", parts: 3) do
+      ["mcp", server, name] ->
+        "#{Activity.service(server)}: #{String.replace_prefix(name, server <> "_", "")}"
+
+      _own ->
+        tool
+    end
+  end
 
   attr :pauses, :list, required: true
   attr :range, :atom, required: true

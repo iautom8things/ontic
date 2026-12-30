@@ -98,6 +98,43 @@ defmodule Ontic.Usage.SummaryTest do
     assert length(month.pauses) == 3
   end
 
+  @tag spec: "ontic.web.shell.req.usage_tools"
+  test "adds up what the tools did, those that stopped for the owner first", %{pm: pm} do
+    work = session!(pm, :claude, "work", :work, project_id: nil)
+    home = session!(pm, :codex, "personal", :personal, project_id: nil)
+    turn!(work, 1, hours(30), %{})
+
+    turn!(work, 2, hours(5), %{}, %{
+      "Bash" => %{"calls" => 9, "failed" => 2, "ms" => 900},
+      "mcp__ontic__messages_send" => %{"calls" => 1, "ms" => 10}
+    })
+
+    turn!(work, 3, hours(3), %{}, %{
+      "Bash" => %{"calls" => 1, "ms" => 100},
+      "Edit" => %{"calls" => 2, "denied" => 1, "asked" => 2, "waited_ms" => 5_000},
+      "messages.send" => %{"calls" => 1}
+    })
+
+    turn!(home, 1, hours(2), %{}, %{"Read" => %{"calls" => 40}})
+
+    tools = Summary.load(:week, :work, now: @now).tools
+    assert %{asked: 2, waited_ms: 5_000, from: from} = tools
+    assert from == DateTime.add(@now, -5, :hour)
+
+    assert [
+             %{tool: "Edit", calls: 2, denied: 1, failed: 0, asked: 2},
+             %{tool: "Bash", calls: 10, failed: 2, ms: 1_000, asked: 0},
+             %{tool: "messages.send", calls: 2}
+           ] = tools.rows
+
+    # The whole range is counted, so nothing needs saying.
+    assert %{from: nil, rows: [%{tool: "Edit"}, %{tool: "Read"} | _]} =
+             Summary.load(:day, :all, now: @now).tools
+
+    assert Summary.load(:week, :all, now: @now, sessions: []).tools ==
+             %{rows: [], asked: 0, waited_ms: 0, from: nil}
+  end
+
   @tag spec: "ontic.web.shell.req.linked_usage"
   test "counts only the sessions it is given, also more than one statement can bind", %{pm: pm} do
     counted = session!(pm, :claude, "work", :work, project_id: nil)
@@ -126,14 +163,15 @@ defmodule Ontic.Usage.SummaryTest do
     )
   end
 
-  defp turn!(%Session{} = session, seq, at, usage) do
+  defp turn!(%Session{} = session, seq, at, usage, tools \\ nil) do
     Repo.insert!(%Turn{
       session_id: session.id,
       seq: seq,
       by: :owner,
       started_at: at,
       project_id: session.project_id,
-      usage: usage
+      usage: usage,
+      tools: tools
     })
   end
 end

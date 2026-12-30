@@ -258,6 +258,35 @@ defmodule OnticWeb.UsageLiveTest do
     assert has_element?(view, "#usage-by-profile-claude-work-work")
   end
 
+  @tag spec: "ontic.web.shell.req.usage_tools"
+  test "Tools is one line until it is opened, and each tool opens the rest", %{conn: conn, pm: pm} do
+    session = session!(pm, :claude, "work", :work)
+    turn!(session, 3, %{"input" => 10})
+
+    tools = %{
+      "Bash" => %{"calls" => 12, "failed" => 1, "ms" => 61_000},
+      "mcp__jira__search_issues" => %{"calls" => 1, "asked" => 1, "waited_ms" => 720_000}
+    }
+
+    session |> turn!(2, %{"input" => 10}) |> Ecto.Changeset.change(tools: tools) |> Repo.update!()
+
+    {:ok, view, _html} = live(conn, ~p"/usage?tab=activity")
+    render_async(view)
+
+    assert has_element?(
+             view,
+             "#usage-tools-toggle[aria-expanded=false][aria-controls=usage-tools-rows]",
+             "Agents stopped for you once, 12 min in all."
+           )
+
+    assert has_element?(view, "#usage-tools-rows.hidden #usage-tools-from", "Counted since ")
+    assert has_element?(view, "#usage-tools-rows li:first-child", "Jira: search_issues")
+    assert has_element?(view, "[data-tool='mcp__jira__search_issues']", "Stopped once")
+    assert has_element?(view, "[data-tool=Bash] button[aria-expanded=false]", "12 calls")
+    assert has_element?(view, "[data-tool=Bash]", "Never stopped")
+    assert has_element?(view, "[data-tool=Bash] dl.hidden", "1:01")
+  end
+
   @tag spec: "ontic.web.shell.req.usage_page"
   test "a new range keeps the old numbers dimmed until its own land, a new focus clears them",
        %{conn: conn, pm: pm, triage: triage} do

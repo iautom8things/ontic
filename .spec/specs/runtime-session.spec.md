@@ -232,6 +232,9 @@ decisions:
 - id: ontic.runtime.session.req.turn_model
   priority: must
   statement: "A turn's usage names what answered beside its numbers. `model` is one name: the session's own when it answered, else the one with the most output tokens, and the last one when Codex moves the turn. `models` lists every name when more than one answered. `model_confirmed` is true only when the program named the model: Claude and Grok in the turn's result, Codex for its thread, a switch or a reroute. Otherwise the name is the one Ontic asked for and it is false, as always for Antigravity. A confirmed name takes the place of an asked one, never the reverse. `binary_version` is the program's version in that turn. The session's usage and every total add up the numbers alone, and an earlier turn without these keys reads as before."
+- id: ontic.runtime.session.req.turn_tools
+  priority: must
+  statement: "A turn's end writes what each tool did, under the name its calls started with: how many calls ended, failed and were denied, their milliseconds, how often one asked the owner and how long it waited. The wait is not in the call's own time. A call that still runs when the turn ends is not counted. It is one map on the turn's row, written with its usage, and holds counts alone. A turn that a restart cut has none."
 - id: ontic.runtime.session.req.records_hold_no_text
   priority: must
   statement: "No column of `sessions`, `turns` or a delivered inbox row holds prompt text, reply text, thinking, or a tool call's input or output, except `sessions.council_answer_text` which persists the secret-screened council/flow helper settlement answer once so synthesis survives restarts (`ontic.helpers`, `ontic.workers`) and is never written for chat or worker sessions, and `turns.stop_detail`, the screened words of a harness's error (failed_turn_words). The only helper labels are explicit metadata from the caller (`title`, `council_topic` and `council_role`). Ontic never copies any of the brief into these fields. Without an explicit topic, a lone helper has a null title. The pointer is the only way from a record to the conversation."
@@ -1060,6 +1063,7 @@ decisions:
     - ontic.runtime.session.req.turns_at_once
     - ontic.runtime.session.req.recovery
     - ontic.runtime.session.req.session_records
+    - ontic.runtime.session.req.turn_tools
     - ontic.runtime.session.req.turn_model
     - ontic.runtime.session.req.records_hold_no_text
     - ontic.runtime.session.req.context_block

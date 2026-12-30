@@ -954,10 +954,12 @@ defmodule Ontic.Runtime.Session.Core do
     approval = %{
       call_id: Map.get(info, :call_id),
       tool: Map.get(info, :tool),
-      work_id: Map.get(info, :work_id)
+      work_id: Map.get(info, :work_id),
+      asked_at: now
     }
 
     {%{s | approvals: Map.put(s.approvals, id, approval)}, effects}
+    |> count(approval, %{"asked" => 1})
     |> disarm(:hang)
     |> status(:waiting, now)
   end
@@ -978,10 +980,14 @@ defmodule Ontic.Runtime.Session.Core do
     |> rearm_hang()
   end
 
-  defp on_event({s, effects}, {:tool_updated, %{call_id: id, status: status}}, _now)
+  defp on_event({s, effects}, {:tool_updated, %{call_id: id, status: status} = info}, now)
        when status in [:completed, :failed] do
     if Map.has_key?(s.turn.tools, id) do
-      {put_turn(s, :tools, Map.delete(s.turn.tools, id)), effects}
+      {s, effects}
+      |> count(%{call_id: id}, ended_call(s, id, info[:result][:status] || status, now))
+      |> then(fn {s, effects} ->
+        {put_turn(s, :tools, Map.delete(s.turn.tools, id)), effects}
+      end)
       |> record_tools()
       |> rearm_hang()
     else
@@ -1288,6 +1294,9 @@ defmodule Ontic.Runtime.Session.Core do
       Map.merge(attribution, %{
         thought_budget: @thought_budget,
         tools: %{},
+        # What each tool did, and how long each call waited for the owner.
+        counts: %{},
+        waits: %{},
         step?: false,
         # How long the turn is silent once its hang timer fires.
         silent_ms: 0,
@@ -1469,7 +1478,8 @@ defmodule Ontic.Runtime.Session.Core do
          stop_reason: to_string(stop),
          stop_detail: stop_detail(s, stop),
          ended_at: now,
-         usage: turn.usage
+         usage: turn.usage,
+         tools: turn.counts
        }}
     )
     |> then(fn {s, effects} ->
@@ -1651,10 +1661,55 @@ defmodule Ontic.Runtime.Session.Core do
   end
 
   defp resolve({s, effects} = acc, request_id, now) do
-    if Map.has_key?(s.approvals, request_id),
-      do: unwait({%{s | approvals: Map.delete(s.approvals, request_id)}, effects}, now),
-      else: acc
+    case Map.pop(s.approvals, request_id) do
+      {nil, _approvals} ->
+        acc
+
+      {approval, approvals} ->
+        {%{s | approvals: approvals}, effects} |> waited(approval, now) |> unwait(now)
+    end
   end
+
+  defp waited({%{turn: nil}, _} = acc, _approval, _now), do: acc
+
+  defp waited({s, effects}, %{call_id: id} = approval, now) do
+    ms = since(approval.asked_at, now)
+
+    {put_turn(s, :waits, Map.update(s.turn.waits, id, ms, &(&1 + ms))), effects}
+    |> count(approval, %{"waited_ms" => ms})
+  end
+
+  # Counts per tool for /usage (ontic.web.shell.req.usage_tools), under the name the call
+  # started with. Never an input, an output or a command.
+  defp count({%{turn: nil}, _} = acc, _call, _sums), do: acc
+
+  defp count({s, effects}, call, sums) do
+    name = s.turn.tools[call.call_id] || call[:tool]
+    add = &Map.merge(&1, sums, fn _key, a, b -> a + b end)
+
+    # A model can make a name up, of any length.
+    if is_binary(name) and name != "" do
+      name = String.slice(name, 0, 120)
+      {put_turn(s, :counts, Map.update(s.turn.counts, name, sums, add)), effects}
+    else
+      {s, effects}
+    end
+  end
+
+  # The time a call waited for the owner is not the tool's.
+  defp ended_call(s, id, status, now) do
+    ms = since(s.calls[id][:started_at], now) - Map.get(s.turn.waits, id, 0)
+    counts = %{"calls" => 1, "ms" => max(ms, 0)}
+
+    case status do
+      :failed -> Map.put(counts, "failed", 1)
+      :denied -> Map.put(counts, "denied", 1)
+      _done -> counts
+    end
+  end
+
+  defp since(%DateTime{} = at, now), do: max(DateTime.diff(now, at, :millisecond), 0)
+  defp since(nil, _now), do: 0
 
   # With no request left open, a waiting session runs its turn on, or is
   # idle between turns.
@@ -1888,7 +1943,13 @@ defmodule Ontic.Runtime.Session.Core do
         |> turn_checks()
         |> record(
           {:turn_ended,
-           %{seq: s.turn.seq, stop_reason: to_string(reason), ended_at: now, usage: s.turn.usage}}
+           %{
+             seq: s.turn.seq,
+             stop_reason: to_string(reason),
+             ended_at: now,
+             usage: s.turn.usage,
+             tools: s.turn.counts
+           }}
         )
       else
         acc

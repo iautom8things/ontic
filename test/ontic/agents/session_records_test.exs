@@ -46,12 +46,14 @@ defmodule Ontic.Agents.SessionRecordsTest do
     # `sessions.council_answer_text` is the one intentional secret-screened
     # settlement column for council/flow helpers (ontic.helpers / ontic.workers);
     # `sessions.context_primed_at` is a timestamp whose name contains "text" inside
-    # "context"; ordinary chat and worker turns never persist conversation text.
+    # "context"; `turns.tools` holds counts by a tool's name, never what a call was given or
+    # answered; ordinary chat and worker turns never persist conversation text.
     for table <- ["sessions", "turns"],
         column <- columns(table),
         {table, column} not in [
           {"sessions", "council_answer_text"},
-          {"sessions", "context_primed_at"}
+          {"sessions", "context_primed_at"},
+          {"turns", "tools"}
         ] do
       refute column =~ ~r/prompt|reply|thinking|tool|text|body|message|content/,
              "#{table}.#{column} looks like conversation text"
@@ -87,9 +89,12 @@ defmodule Ontic.Agents.SessionRecordsTest do
            seq: second.seq,
            ended_at: DateTime.utc_now(),
            stop_reason: "end_turn",
-           usage: %{"in" => 5, "out" => 2, "cost_usd" => 0.25, "model" => "opus"}
+           usage: %{"in" => 5, "out" => 2, "cost_usd" => 0.25, "model" => "opus"},
+           tools: %{"Bash" => %{"calls" => 3, "ms" => 40}}
          }}
       )
+
+    assert Repo.get!(Turn, second.id).tools == %{"Bash" => %{"calls" => 3, "ms" => 40}}
 
     assert Repo.get!(Session, session.id).usage ==
              %{"in" => 15, "out" => 2, "cost_usd" => 0.25}
