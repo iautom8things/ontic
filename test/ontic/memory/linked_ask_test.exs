@@ -72,6 +72,13 @@ defmodule Ontic.Memory.LinkedAskTest do
   defp says(sentences),
     do: fn _ -> {200, %{"answered" => true, "match" => true, "sentences" => sentences}} end
 
+  # As `says/1`, with the id of the fact behind each sentence.
+  defp names(said) do
+    {ids, sentences} = Enum.unzip(said)
+    answer = %{"answered" => true, "match" => true, "sentences" => sentences, "ids" => ids}
+    fn _ -> {200, answer} end
+  end
+
   defp recall(s, args \\ %{}, session \\ %{}) do
     ctx = s.pm |> ToolsHelpers.session!(session) |> ToolsHelpers.ctx()
     args = Map.merge(%{"question" => @question, "project" => s.birch.slug}, args)
@@ -102,6 +109,37 @@ defmodule Ontic.Memory.LinkedAskTest do
              recall(s, %{"question" => "Who paints zeppelins?"})
 
     assert note =~ "Nothing on this machine fits"
+  end
+
+  test "a sentence this machine holds is not told again, also when it ended here", s do
+    {:ok, %{fact: held}} = keep(s.birch, "Tarballs are packed at night.")
+    {:ok, %{fact: gone}} = keep(s.birch, "Tarballs are signed by hand.")
+    {:ok, %{fact: kept}} = keep(s.birch, "Tarballs are signed by the build.")
+
+    # As an import leaves one that says the same as an older one.
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Merged", fn _ ->
+        gone
+        |> Ecto.Changeset.change(status: :replaced, end_reason: :merged, replaced_by_id: kept.id)
+        |> Ontic.Repo.update()
+      end)
+
+    {:ok, cedar} = Projects.create(:owner, %{name: "Cedar #{s.u}", domain: :work})
+    {:ok, %{fact: other}} = keep(cedar, "Tarballs of the cedar go west.")
+
+    link!([{"annex", [:work]}, {"attic", [:work]}])
+    new = {Ecto.UUID.generate(), "Tarballs also go south."}
+    online!("annex", names([{held.id, "Packed."}, new, {gone.id, "Signed."}]))
+    online!("attic", names([{held.id, "Packed."}]))
+
+    said = recall(s)
+    assert said.linked_machines == [%{machine: "annex", sentences: ["Tarballs also go south."]}]
+    refute Map.has_key?(said, :note)
+
+    # Another project's fact is not in this answer, and what is no id counts for nothing.
+    online!("shed", names([{other.id, "West."}, {"f-abc1234", "East."}, {7, "Up."}]))
+    link!([{"shed", [:work]}])
+    assert [%{sentences: ["West.", "East.", "Up."]}] = recall(s).linked_machines
   end
 
   test "a machine without an answer is named, also when nothing is remembered here", s do

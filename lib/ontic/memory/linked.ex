@@ -7,11 +7,16 @@ defmodule Ontic.Memory.Linked do
   An answer only reads. The project is found here, by its repository, or by its slug when
   neither side has one. A question without a match ends there: it never searches
   other projects. The answer holds at most 3 sentences, and only when they fit.
+
+  Facts of a project travel between linked machines (ontic.decision.fact_sync), so an
+  answer names the fact of each sentence, and `beside/5` leaves out those that this
+  machine holds.
   """
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.{AgentRpc, Outbox}
   alias Ontic.{Instances, Memory, Repo}
+  alias Ontic.Ontology.Fact
   alias Ontic.Projects.{Project, Repository}
 
   require Logger
@@ -29,7 +34,9 @@ defmodule Ontic.Memory.Linked do
   @doc """
   Runs `search` here and asks the linked machines `question` about `project` at the same
   time. Answers what `search` did, a block for each machine that has something, and one
-  sentence that names the machines without an answer, or nil.
+  sentence that names the machines without an answer, or nil. A sentence whose fact this
+  machine holds in the project is left out, also when it ended here or was merged into
+  another.
 
   Only machines linked for `domain` are asked, and only when it is the project's own.
   The search here is never cut short. A machine has a second from the start, and nobody
@@ -52,10 +59,31 @@ defmodule Ontic.Memory.Linked do
       |> Task.yield_many(timeout: max(until - now(), 0), on_timeout: :kill_task)
       |> Enum.zip_with(asked, fn {_task, answer}, {name, _} -> {name, heard(answer)} end)
 
-    blocks = for {name, [_ | _] = said} <- answers, do: %{machine: name, sentences: said}
-
-    {result, blocks,
+    {result, blocks(answers, project),
      missing(for {name, why} when is_binary(why) <- answers, do: "#{name} #{why}")}
+  end
+
+  defp blocks(answers, project) do
+    heard = for {name, [_ | _] = said} <- answers, do: {name, said}
+    held = held(for({_name, said} <- heard, {id, _text} <- said, do: id), project)
+
+    for {name, said} <- heard,
+        [_ | _] = new <- [for({id, text} <- said, id not in held, do: text)],
+        do: %{machine: name, sentences: new}
+  end
+
+  # By id, because a fact whose ref was taken here has another one. An older Ontic
+  # names no facts, and another machine may send anything in place of an id.
+  defp held(ids, project) do
+    case for id <- ids, {:ok, id} <- [Ecto.UUID.cast(id)], do: id do
+      [] ->
+        []
+
+      ids ->
+        Repo.all(
+          from f in Fact, where: f.project_id == ^project.id and f.id in ^ids, select: f.id
+        )
+    end
   end
 
   defp now, do: System.monotonic_time(:millisecond)
@@ -92,10 +120,16 @@ defmodule Ontic.Memory.Linked do
     AgentRpc.request(peer, project.domain, :get, "/recall", params, from, opts)
   end
 
-  # Sentences, or in words why there are none. Another machine wrote what comes back,
-  # so it is held to the same limits here.
-  defp heard({:ok, {:ok, %{"answered" => true, "sentences" => said}}}) when is_list(said),
-    do: for(text <- Enum.take(said, @limit), is_binary(text), do: text |> plain() |> short())
+  # Sentences with the ids of their facts, or in words why there are none. Another
+  # machine wrote what comes back, so it is held to the same limits here.
+  defp heard({:ok, {:ok, %{"answered" => true, "sentences" => said} = answer}})
+       when is_list(said) do
+    ids = if is_list(answer["ids"]), do: answer["ids"], else: []
+
+    for {text, at} <- said |> Enum.take(@limit) |> Enum.with_index(),
+        is_binary(text),
+        do: {Enum.at(ids, at), text |> plain() |> short()}
+  end
 
   defp heard({:ok, {:cross_domain, _domain}}), do: []
   defp heard({:ok, {:error, :offline}}), do: "is offline"
@@ -113,7 +147,7 @@ defmodule Ontic.Memory.Linked do
 
   @typedoc """
   `answered` is false when the search took too long or failed, `match` says whether
-  this machine has the project.
+  this machine has the project. `ids` names the fact of each sentence, in their order.
   """
   @type answer :: %{String.t() => boolean() | [String.t()]}
 
@@ -149,7 +183,7 @@ defmodule Ontic.Memory.Linked do
       question = String.slice(question, 0, @question_max)
 
       case Memory.recall(question, as: {:agent, domain}, project: project, limit: @limit) do
-        {:fits, lines} -> said(true, true, Enum.map(lines, &sentence/1))
+        {:fits, lines} -> said(true, true, lines)
         {:near, _lines} -> said(true, true, [])
       end
     else
@@ -157,8 +191,14 @@ defmodule Ontic.Memory.Linked do
     end
   end
 
-  defp said(answered?, match?, sentences),
-    do: %{"answered" => answered?, "match" => match?, "sentences" => sentences}
+  defp said(answered?, match?, lines) do
+    %{
+      "answered" => answered?,
+      "match" => match?,
+      "sentences" => Enum.map(lines, &sentence/1),
+      "ids" => Enum.map(lines, & &1.id)
+    }
+  end
 
   # Only an open project of the asked domain counts. The one that stands for a
   # repository here is the one ontic.agents.project_repository names.
