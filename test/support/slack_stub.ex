@@ -63,10 +63,17 @@ defmodule Ontic.SlackStub do
     :counters.add(state.asked, 1, 1)
 
     cond do
-      state[:answer] -> state.answer
-      :counters.get(state.asked, 1) > (state[:limit] || 1_000) -> {:error, {:wait, 30, "slow down"}}
-      params["channel"] in (state[:gone] || []) -> {:error, {:refused, "not_found", "Not there."}}
-      true -> answer(operation, params, state)
+      state[:answer] ->
+        state.answer
+
+      :counters.get(state.asked, 1) > (state[:limit] || 1_000) ->
+        {:error, {:wait, 30, "slow down"}}
+
+      params["channel"] in (state[:gone] || []) ->
+        {:error, {:refused, "not_found", "Not there."}}
+
+      true ->
+        answer(operation, params, state)
     end
   end
 

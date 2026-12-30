@@ -163,6 +163,9 @@ defmodule Ontic.Mcpd.ClientTest do
     end)
 
     assert Client.events_probe(opts) == {:ok, %{"mounts" => []}}
+
+    Req.Test.stub(Ontic.Req, &Req.Test.json(&1, %{"asked" => &1.query_string}))
+    assert Client.events_probe([mount: "slack"] ++ opts) == {:ok, %{"asked" => "mount=slack"}}
   end
 
   @tag spec: "ontic.tools.mcpd_never_live_in_tests"

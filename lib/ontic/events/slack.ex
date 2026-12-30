@@ -48,7 +48,12 @@ defmodule Ontic.Events.Slack do
 
   @impl true
   def resources(account) do
-    case Mcpd.read(@service, account, "conversations_list", list(~w(public_channel private_channel))) do
+    case Mcpd.read(
+           @service,
+           account,
+           "conversations_list",
+           list(~w(public_channel private_channel))
+         ) do
       {:ok, %{"items" => channels}} ->
         {:ok, Enum.sort(for %{"is_member" => true, "name" => name} <- channels, do: name)}
 
@@ -130,7 +135,10 @@ defmodule Ontic.Events.Slack do
     with {:ok, %{"items" => channels} = page} <-
            waited(Mcpd.read(@service, account, "conversations_list", params)) do
       here =
-        for channel <- channels, name <- [channel["name"], channel["id"]], name in wanted, into: %{} do
+        for channel <- channels,
+            name <- [channel["name"], channel["id"]],
+            name in wanted,
+            into: %{} do
           {name,
            %{
              "id" => channel["id"],
@@ -185,7 +193,9 @@ defmodule Ontic.Events.Slack do
   defp me(account, _cursor), do: Mcpd.principal(account)
 
   defp channel(id, name, wanted) do
-    threads = for %{"resources" => names, "subjects" => threads} <- wanted, name in names, do: threads
+    threads =
+      for %{"resources" => names, "subjects" => threads} <- wanted, name in names, do: threads
+
     %{"in" => id, "name" => name, "threads" => threads |> Enum.concat() |> Enum.uniq()}
   end
 
@@ -313,7 +323,11 @@ defmodule Ontic.Events.Slack do
   defp person(person, account) do
     member? = person["team_id"] == account.workspace
     marks = ~w(is_bot is_restricted is_ultra_restricted is_stranger)
-    %{"name" => person["name"], "outside" => not member? or Enum.any?(marks, &(person[&1] == true))}
+
+    %{
+      "name" => person["name"],
+      "outside" => not member? or Enum.any?(marks, &(person[&1] == true))
+    }
   end
 
   defp page(events, %{"queue" => [_ | _]} = cursor),
@@ -357,14 +371,17 @@ defmodule Ontic.Events.Slack do
       actor: author["name"],
       outside?: author["outside"] or message["bot_id"] != nil,
       text: words(message["text"] || "", people),
-      url: "https://app.slack.com/client/#{account.workspace}/#{now["in"]}/thread/#{now["in"]}-#{thread}"
+      url:
+        "https://app.slack.com/client/#{account.workspace}/#{now["in"]}/thread/#{now["in"]}-#{thread}"
     }
   end
 
   # Slack's marks for people, channels and links, as a person reads them.
   defp words(text, people) do
     ~r/<([^<>]+)>/
-    |> Regex.replace(text, fn _all, mark -> mark |> String.split("|", parts: 2) |> mark(people) end)
+    |> Regex.replace(text, fn _all, mark ->
+      mark |> String.split("|", parts: 2) |> mark(people)
+    end)
     |> String.replace("&lt;", "<")
     |> String.replace("&gt;", ">")
     |> String.replace("&amp;", "&")

@@ -86,7 +86,9 @@ defmodule Ontic.Events.SlackTest do
     first = ts(at(0))
     assert %{resource: "release-ops", subject: ^first, actor: "sam", outside: false} = record
     assert record.text == "checkout-api is slow"
-    assert record.url == "https://app.slack.com/client/T0NORTHSTAR/C0RELEASE/thread/C0RELEASE-#{first}"
+
+    assert record.url ==
+             "https://app.slack.com/client/T0NORTHSTAR/C0RELEASE/thread/C0RELEASE-#{first}"
   end
 
   # Whatever Slack's clock says against ours.
@@ -110,7 +112,12 @@ defmodule Ontic.Events.SlackTest do
     subscription = active!(ctx.session)
     first = message(at(0))
     late = message(at(7200))
-    assert heard(subscription, [late, first]) == [{"message.created", 0}, {"message.created", 7200}]
+
+    assert heard(subscription, [late, first]) == [
+             {"message.created", 0},
+             {"message.created", 7200}
+           ]
+
     Repo.delete_all(Record)
     assert heard(subscription, [late, first]) == []
     assert heard(subscription, [message(at(9000)), late, first]) == [{"message.created", 9000}]
@@ -134,7 +141,6 @@ defmodule Ontic.Events.SlackTest do
     assert [{"message.created", 600} | _] = told = heard(subscription)
     assert length(told) == 10
     assert {"reply.created", 9000} in told
-    assert Repo.reload!(ctx.source).cursor["queue"] in [nil, []] or true
     refute inspect(Repo.reload!(ctx.source).cursor) =~ "checkout-api"
   end
 
@@ -148,7 +154,8 @@ defmodule Ontic.Events.SlackTest do
 
     heard(subscription, [reply(at(600), at(0), %{"user" => "U0OTHER"}) | old])
     first = ts(at(0))
-    assert [%{"ts" => ^first}] = asked("conversations_replies")
+    # Once for its author, once for its text.
+    assert [%{"ts" => ^first}] = Enum.uniq(asked("conversations_replies"))
     heard(subscription, [reply(at(600), at(0), %{"user" => "U0OTHER"}) | old])
     assert asked("conversations_replies") == []
     assert Enum.count(asked("user_info"), &(&1["user"] == "U0OTHER")) == 1
@@ -203,7 +210,10 @@ defmodule Ontic.Events.SlackTest do
     link = "https://northstar.slack.com/archives/C0BILLING/p1735556400000100"
     {:ok, subscription} = ask.(%{"resources" => ["#Release-Ops", link], "actors" => ["@Sam"]})
 
-    assert subscription.filter == %{"resources" => ["billing", "release-ops"], "actors" => ["sam"]}
+    assert subscription.filter == %{
+             "resources" => ["billing", "release-ops"],
+             "actors" => ["sam"]
+           }
 
     {:ok, again} = ask.(%{"resources" => ["billing", "release-ops"], "actors" => ["sam"]})
     assert again.id == subscription.id

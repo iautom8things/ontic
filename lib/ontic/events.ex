@@ -353,7 +353,8 @@ defmodule Ontic.Events do
   # An adapter may ask its service, so this comes before the transaction.
   defp check(provider, account, filter, by) do
     if function_exported?(provider, :check, 3) do
-      with {:ok, filter} <- provider.check(account, filter, by), do: Filter.new(filter, provider.fields())
+      with {:ok, filter} <- provider.check(account, filter, by),
+           do: Filter.new(filter, provider.fields())
     else
       {:ok, filter}
     end

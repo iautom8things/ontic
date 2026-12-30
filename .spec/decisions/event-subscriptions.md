@@ -40,6 +40,10 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 
 **A Sentry issue comes without its title.** A title can hold what a visitor typed. The kind, project, short id, time and link are enough to look.
 
+**Slack is read channel by channel.** It has no list of all news. A subscription names its channels, and a message says when its last reply came, so no thread needs a cursor of its own. Direct messages are heard only where the owner named one.
+
+**An agent does not hear its own login.** Agents write to Slack with the owner's login, so its messages would wake them in a circle. The owner's own messages wake nobody either.
+
 **PR watches stay as they are.** They have their own table and their own way to wake.
 
 ## Decided against
