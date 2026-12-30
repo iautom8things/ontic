@@ -214,9 +214,11 @@ defmodule Ontic.Ontology.Sync.Intake do
   defp found(rows, project) do
     nodes = for row <- rows, %{} = node <- [row.subject, row.object], uniq: true, do: node
     exact = exact(nodes, project)
+    merged = merged(nodes, project)
 
     Map.new(nodes, fn node ->
-      {node, exact[{node.kind, Node.normalize(node.name)}] || find(node, project)}
+      key = {node.kind, Node.normalize(node.name)}
+      {node, exact[key] || merged[key] || find(node, project)}
     end)
   end
 
@@ -273,18 +275,58 @@ defmodule Ontic.Ontology.Sync.Intake do
   defp node_id(:project, project, _ids), do: project.node_id
   defp node_id(node, _project, ids), do: Map.fetch!(ids, node)
 
-  # By its name here, by a name it once had here, or by a name it once had there.
+  # By its name, or by another name that is free there. A thing here that only goes by its name as
+  # another one can be another thing, and the machine it comes from may have both.
   defp find(node, project) do
     found =
-      named(node.name, node, project, true) ||
-        Enum.find_value(node.aliases, &named(&1, node, project, false)) ||
+      named(node.name, node, project) ||
+        Enum.find_value(node.free, &by_free_name(&1, node, project)) ||
         (node.retired && retired(node, project))
 
     found && found.id
   end
 
-  defp named(name, node, project, aliases?) do
-    opts = [domain: project.domain, domain_only: true, aliases: aliases?]
+  # A project says itself which node it is, so another name never leads to that one.
+  defp by_free_name(name, node, project) do
+    with %Node{id: id} = found <- named(name, node, project),
+         false <- Repo.exists?(from p in Project, where: p.node_id == ^id),
+         do: found,
+         else: (_none_or_a_projects -> nil)
+  end
+
+  # Where somebody here merged a thing of this name into another, the two are one here.
+  defp merged(nodes, project) do
+    plain = Enum.reject(nodes, &(&1.kind == "decision"))
+    kinds = plain |> Enum.map(& &1.kind) |> Enum.uniq()
+    names = plain |> Enum.map(&Node.normalize(&1.name)) |> Enum.uniq()
+
+    Repo.all(
+      from n in Node,
+        where:
+          n.kind_key in ^kinds and n.name_key in ^names and n.domain == ^project.domain and
+            not is_nil(n.merged_into_id),
+        distinct: true,
+        select: {{n.kind_key, n.name_key}, n.merged_into_id}
+    )
+    |> Enum.group_by(&elem(&1, 0), &survivor(elem(&1, 1), 20))
+    |> Enum.flat_map(fn {key, into} ->
+      case Enum.uniq_by(into, &(&1 && &1.id)) do
+        [%Node{retired_at: nil, id: id}] -> [{key, id}]
+        _none_or_several -> []
+      end
+    end)
+    |> Map.new()
+  end
+
+  defp survivor(id, left) do
+    case Repo.get(Node, id) do
+      %Node{merged_into_id: "" <> _ = into} when left > 0 -> survivor(into, left - 1)
+      node -> node
+    end
+  end
+
+  defp named(name, node, project) do
+    opts = [domain: project.domain, domain_only: true, aliases: false]
     own = if node.own and node.kind == "decision", do: [project_id: project.id], else: []
     Ontology.node_named(node.kind, name, own ++ opts)
   end
@@ -304,7 +346,7 @@ defmodule Ontic.Ontology.Sync.Intake do
   defp create!(node, project) do
     name_key = Node.normalize(node.name)
     Repo.advisory_lock!("node_name:#{node.kind}:#{name_key}")
-    same = named(node.name, node, project, false) || (node.retired && retired(node, project))
+    same = named(node.name, node, project) || (node.retired && retired(node, project))
 
     if same do
       same.id
@@ -347,6 +389,7 @@ defmodule Ontic.Ontology.Sync.Intake do
           else: row
       end
 
+    {rows, was} = one_stands(rows, was)
     {twins, away} = rows |> twins() |> Enum.split_with(&(&1.project_id == project.id))
     taken = MapSet.new(away, &Map.take(&1, @slot))
 
@@ -356,11 +399,73 @@ defmodule Ontic.Ontology.Sync.Intake do
     states = Rows.states(Enum.map(twins, & &1.id))
     refused = Enum.map(out, &refusal(&1, "elsewhere", was[&1.state.id]))
 
-    more =
-      for twin <- twins,
-          do: twin |> Map.drop([:id, :project_id]) |> Map.put(:state, states[twin.id])
+    more = for twin <- twins, do: here(twin, states[twin.id])
 
     {one_each(rows ++ more), Map.merge(was, states), MapSet.new(rows, & &1.state.id), refused}
+  end
+
+  # Where one machine merged a into b and another one b into a, both have ended, and one of
+  # them has to stand again. The others of such a ring can be here already.
+  defp one_stands(rows, was) do
+    by_id = Map.new(rows, &{&1.state.id, &1})
+    ids = Map.keys(by_id)
+    all = with_merged(by_id, 20)
+
+    again =
+      for id <- ids, ring = ring(all, id, []), uniq: true do
+        state = ring |> Enum.map(&all[&1].state) |> Merge.stands_again()
+        %{all[state.id] | state: state}
+      end
+
+    here =
+      for %{state: %{id: id}} <- again,
+          not is_map_key(by_id, id),
+          into: %{},
+          do: {id, all[id].state}
+
+    rows = Map.values(Map.merge(by_id, Map.new(again, &{&1.state.id, &1})))
+    {rows, Map.merge(was, here)}
+  end
+
+  # The rows with each fact here that one of them was merged into.
+  defp with_merged(rows, 0), do: rows
+
+  defp with_merged(rows, left) do
+    into = for {_id, row} <- rows, id = Merge.merged_into(row.state), uniq: true, do: id
+
+    case into -- Map.keys(rows) do
+      [] ->
+        rows
+
+      ids ->
+        states = Rows.states(ids)
+
+        found =
+          Repo.all(
+            from f in Fact, where: f.id in ^ids, select: map(f, ^[:id, :updated_at | @slot])
+          )
+
+        more = Map.new(found, &{&1.id, here(&1, states[&1.id])})
+        if more == %{}, do: rows, else: rows |> Map.merge(more) |> with_merged(left - 1)
+    end
+  end
+
+  # A fact that is here, as a row.
+  defp here(fact, state) do
+    fact
+    |> Map.drop([:id, :project_id])
+    |> Map.update!(:updated_at, &DateTime.to_iso8601/1)
+    |> Map.put(:state, state)
+  end
+
+  # The ids from `id` around to itself, smallest first, or nil when they lead to another end.
+  defp ring(rows, id, seen) do
+    cond do
+      id == List.last(seen) -> Enum.sort(seen)
+      id in seen or not is_map_key(rows, id) -> nil
+      into = Merge.merged_into(rows[id].state) -> ring(rows, into, [id | seen])
+      true -> nil
+    end
   end
 
   defp slots(ids),
@@ -381,7 +486,6 @@ defmodule Ontic.Ontology.Sync.Intake do
     )
     |> Repo.all()
     |> Enum.filter(&(Map.take(&1, @slot) in slots))
-    |> Enum.map(&Map.update!(&1, :updated_at, fn at -> DateTime.to_iso8601(at) end))
   end
 
   # One standing fact for each statement: the oldest.

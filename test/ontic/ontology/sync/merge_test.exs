@@ -122,6 +122,18 @@ defmodule Ontic.Ontology.Sync.MergeTest do
     assert Merge.mark(%{lost | sources: %{}}) == Merge.mark(%{corrected | sources: %{}})
   end
 
+  test "of facts that were merged into one another the newest stands again, on every machine" do
+    ring =
+      for {id, n} <- Enum.with_index(@ids),
+          do: %{state(id) | at: "2026-12-0#{n + 1}T09:00:00.000000Z"}
+
+    again = Merge.stands_again(Enum.shuffle(ring))
+
+    assert again.id == List.last(@ids)
+    assert Merge.standing?(again)
+    assert Merge.join(List.last(ring), again).life == again.life
+  end
+
   test "of one statement under two ids the older stays, with the sources of both" do
     for _ <- 1..500 do
       [a, b] = for id <- Enum.take(@ids, 2), do: state(id)

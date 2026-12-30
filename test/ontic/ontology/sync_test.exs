@@ -454,6 +454,164 @@ defmodule Ontic.Ontology.SyncTest do
     end)
   end
 
+  test "a merge that somebody makes the other way round than the sync leaves the statement standing" do
+    # One machine has it on two things that are one here, so the sync keeps the older fact.
+    # Then somebody merges the two there and keeps the newer one.
+    {before, later, newer} =
+      elsewhere(fn project ->
+        {:ok, long} = Projects.create(:owner, %{name: "Spool shop", domain: :work})
+        loose = node(project, "project", "Spool")
+        fact(project, loose, "note", "is open")
+        newer = fact(project, Repo.get!(Node, long.node_id), "note", "is open")
+        before = all(project)
+        {:ok, _} = Ontology.merge_nodes(:owner, long.node_id, loose.id)
+        {before, all(project), newer.id}
+      end)
+
+    one = fn rows ->
+      for row <- rows,
+          do: put_in(row, ["subject", "name"], "Spool") |> put_in(["subject", "own"], false)
+    end
+
+    back =
+      elsewhere(fn project ->
+        take!(project, one.(before))
+        assert Repo.get!(Fact, newer).end_reason == :merged
+        take!(project, Enum.reverse(one.(later)))
+        assert [%Fact{id: ^newer}] = Repo.all(from f in Fact, where: f.status == :current)
+        all(project)
+      end)
+
+    elsewhere(fn project ->
+      take!(project, later)
+      take!(project, back)
+      assert [%Fact{id: ^newer}] = Repo.all(from f in Fact, where: f.status == :current)
+    end)
+  end
+
+  describe "two things of one machine" do
+    # The names of the things that the facts on them hang on here, by the fact.
+    defp things(project) do
+      Map.new(
+        Repo.all(
+          from f in Fact,
+            join: n in assoc(f, :subject),
+            where: f.project_id == ^project.id,
+            select: {f.value, n.name}
+        )
+      )
+    end
+
+    test "never become one because of another name, whichever comes first" do
+      rows =
+        elsewhere(fn project ->
+          other = node(project, "person", "Robin")
+
+          {:ok, robin} =
+            Ontology.create_node(:owner, %{
+              kind: "person",
+              name: "Robin Vale",
+              aliases: ["Robin", "R. Vale"],
+              project_id: project.id
+            })
+
+          fact(project, robin, "note", "flies on Sundays")
+          fact(project, other, "note", "sells boats")
+          all(project)
+        end)
+
+      for rows <- [rows, Enum.reverse(rows)] do
+        elsewhere(fn project ->
+          for row <- rows, do: take!(project, [row])
+
+          assert things(project) == %{
+                   "flies on Sundays" => "Robin Vale",
+                   "sells boats" => "Robin"
+                 }
+        end)
+      end
+
+      # Nor when this machine knows one of them by both names.
+      elsewhere(fn project ->
+        {:ok, _robin} =
+          Ontology.create_node(:owner, %{
+            kind: "person",
+            name: "Robin Vale",
+            aliases: ["Robin"],
+            project_id: project.id
+          })
+
+        take!(project, rows)
+        assert things(project) == %{"flies on Sundays" => "Robin Vale", "sells boats" => "Robin"}
+      end)
+    end
+
+    test "stay two when one is a project's own and goes by the other's name here" do
+      row =
+        elsewhere(fn project ->
+          fact(project, node(project, "project", "Spool"), "status", "active")
+
+          [row] =
+            all(project) |> Enum.filter(&(&1["value"] == "active" and is_map(&1["subject"])))
+
+          row
+        end)
+
+      elsewhere(fn project ->
+        {:ok, shop} = Projects.create(:owner, %{name: "Spool shop", domain: :work})
+
+        {:ok, _} =
+          Ledger.transact(:owner, "Another name", fn _change ->
+            Repo.get!(Node, shop.node_id)
+            |> Ecto.Changeset.change(aliases: ["Spool"], alias_keys: ["spool"])
+            |> Repo.update()
+          end)
+
+        fact(shop, Repo.get!(Node, shop.node_id), "status", "paused")
+        take!(project, [row])
+
+        assert Repo.get!(Fact, row["id"]).subject_id != shop.node_id
+        assert count(Conflict) == 0
+      end)
+    end
+
+    test "are one where somebody merged them, and by a name that only one of them has" do
+      {free, plain} =
+        elsewhere(fn project ->
+          {:ok, robin} =
+            Ontology.create_node(:owner, %{
+              kind: "person",
+              name: "Robin Vale",
+              aliases: ["R. Vale"],
+              project_id: project.id
+            })
+
+          fact(project, robin, "note", "flies on Sundays")
+          fact(project, node(project, "person", "Kim"), "note", "sells boats")
+          rows = all(project)
+          by = &Enum.find(rows, fn row -> row["value"] == &1 end)
+          {by.("flies on Sundays"), by.("sells boats")}
+        end)
+
+      elsewhere(fn project ->
+        node(project, "person", "R. Vale")
+        kim = node(project, "person", "Kim")
+        sands = node(project, "person", "Kim Sands")
+        {:ok, _} = Ontology.merge_nodes(:owner, sands.id, kim.id)
+        take!(project, [free, plain])
+
+        assert things(project) == %{"flies on Sundays" => "R. Vale", "sells boats" => "Kim Sands"}
+      end)
+
+      # An earlier release does not say which names are free.
+      elsewhere(fn project ->
+        node(project, "person", "R. Vale")
+        take!(project, [update_in(free["subject"], &Map.delete(&1, "free"))])
+        assert things(project) == %{"flies on Sundays" => "Robin Vale"}
+      end)
+    end
+  end
+
   test "a third machine gets all through the second, and all three end the same" do
     {plain, first} = elsewhere(&{stock(&1).plain, all(&1)})
     first = sent(first, "north")

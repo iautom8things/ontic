@@ -59,6 +59,7 @@ defmodule Ontic.Ontology.Sync.Rows do
 
     states = states(going, :ids, Enum.map(going, & &1.id))
     nodes = nodes(going)
+    free = free_names(Map.values(nodes))
     authors = Ontic.Memory.authors(Enum.map(going, & &1.id))
 
     kinds =
@@ -79,8 +80,8 @@ defmodule Ontic.Ontology.Sync.Rows do
            "updated_at" => time(fact.updated_at),
            "by" => fact.written_by || authors[fact.id],
            "predicate" => fact.predicate,
-           "subject" => node(nodes[fact.subject_id], project),
-           "object" => fact.object_node_id && node(nodes[fact.object_node_id], project),
+           "subject" => node(nodes[fact.subject_id], project, free),
+           "object" => fact.object_node_id && node(nodes[fact.object_node_id], project, free),
            "value" => fact.value,
            "kinds" => kinds(fact, nodes, kinds),
            "corrected_from" => state.corrected_from,
@@ -316,13 +317,46 @@ defmodule Ontic.Ontology.Sync.Rows do
         do: definition
   end
 
-  defp node(%Node{id: id}, %Project{node_id: id}), do: "project"
+  # The other names of each node that nothing else of its kind goes by here, by its id. Only
+  # those may lead another machine to a node of its own.
+  defp free_names(nodes) do
+    case Enum.filter(nodes, &(&1.aliases != [])) do
+      [] ->
+        %{}
 
-  defp node(%Node{} = node, project) do
+      named ->
+        kinds = named |> Enum.map(& &1.kind_key) |> Enum.uniq()
+
+        taken =
+          Repo.all(
+            from n in Node,
+              where: n.kind_key in ^kinds and is_nil(n.retired_at),
+              select: {n.id, n.kind_key, n.domain, n.name_key, n.alias_keys}
+          )
+          |> Enum.flat_map(fn {id, kind, domain, name, aliases} ->
+            for key <- Enum.uniq([name | aliases]), do: {{kind, domain, key}, id}
+          end)
+          |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+        Map.new(named, fn node ->
+          free? = fn name ->
+            key = {node.kind_key, node.domain, Node.normalize(name)}
+            Map.get(taken, key, []) -- [node.id] == []
+          end
+
+          {node.id, Enum.filter(node.aliases, free?)}
+        end)
+    end
+  end
+
+  defp node(%Node{id: id}, %Project{node_id: id}, _free), do: "project"
+
+  defp node(%Node{} = node, project, free) do
     %{
       "kind" => node.kind_key,
       "name" => node.name,
       "aliases" => node.aliases,
+      "free" => Map.get(free, node.id, []),
       "domain" => to_string(node.domain),
       "own" => node.project_id == project.id,
       "retired" => node.retired_at != nil
@@ -394,6 +428,8 @@ defmodule Ontic.Ontology.Sync.Rows do
   defp parse_node(%{"kind" => kind, "name" => name, "domain" => domain} = node, project)
        when is_binary(kind) and is_binary(name) and kind != "" do
     aliases = node["aliases"] || []
+    # An earlier release does not say which of them are free, so none leads to a node here.
+    free = node["free"] || []
 
     cond do
       domain != to_string(project.domain) ->
@@ -402,7 +438,7 @@ defmodule Ontic.Ontology.Sync.Rows do
       Node.normalize(name) == "" ->
         :error
 
-      not (is_list(aliases) and Enum.all?(aliases, &is_binary/1)) ->
+      not (is_list(aliases) and is_list(free) and Enum.all?(aliases ++ free, &is_binary/1)) ->
         :error
 
       true ->
@@ -411,6 +447,7 @@ defmodule Ontic.Ontology.Sync.Rows do
            kind: kind,
            name: name,
            aliases: aliases,
+           free: free,
            own: node["own"] == true,
            retired: node["retired"] == true
          }}
