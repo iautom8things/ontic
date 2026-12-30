@@ -12,6 +12,8 @@ defmodule Ontic.PrWatcher.News do
     * A failure is news on a new commit, after passing checks were told, or when
       another check or another run of the same check fails.
     * Requested changes are news once per review, a conflict once per commit.
+      An approval is news once, also when a push or a dismissal hides it and it
+      comes back. One that stood before the watch kept approvals is no news.
       GitHub forgets `mergeable` for a moment each time the base moves, and that
       is no news.
 
@@ -106,10 +108,22 @@ defmodule Ontic.PrWatcher.News do
 
   defp changes_requested(told, _watch, _snap, _now), do: Map.delete(told, "changes")
 
-  defp approved(told, watch, %{review: :approved}, _now) when watch.review_state != :approved,
-    do: {:news, "approved", told}
+  defp approved(told, watch, snap, _now) do
+    at = Map.get(details(snap), "approved_at") || ""
+    before = told["approved_at"]
+    told_now = Map.put(told, "approved_at", max(at, before || ""))
+    decided? = snap.review == :approved and watch.review_state != :approved
 
-  defp approved(told, _watch, _snap, _now), do: told
+    news? =
+      cond do
+        # A watch that looked before approvals were kept can't tell an old one from a new one.
+        is_nil(before) and is_binary(watch.last_event_key) -> decided?
+        at == "" -> decided?
+        true -> at > (before || "")
+      end
+
+    if news?, do: {:news, "approved", told_now}, else: told_now
+  end
 
   defp conflict(%{"conflict_head" => head} = told, _watch, snap, _now)
        when snap.mergeable == :conflicting and snap.head_sha == head,
