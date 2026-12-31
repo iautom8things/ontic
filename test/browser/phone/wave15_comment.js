@@ -40,9 +40,16 @@ async (page, {requests}) => {
       await bar.waitFor()
       await tab.waitForTimeout(100)
     }
-    // The call a linked thread waits on, whichever element draws it.
+    // The call a linked thread waits on, whichever element draws it. Its row is a button, whose
+    // words no finger selects, so on the phone they open it first.
     const mark = async () => {
-      await tab.getByText("rm -rf /srv/old-cases").filter({visible: true}).last().evaluate(e => { e.dataset.probe = "" })
+      const call = tab.getByText("rm -rf /srv/old-cases").filter({visible: true})
+      if (phone) {
+        await call.last().tap()
+        await el("#thread-workbench[data-state=open]").waitFor()
+        await tab.waitForTimeout(400)
+      }
+      await call.last().evaluate(e => { e.dataset.probe = "" })
     }
     // The drawer puts the focus in its search field a moment after it shows, and that ends a selection.
     const drawer = async () => {

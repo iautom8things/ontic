@@ -1,9 +1,10 @@
 // Questions about a card stand apart from its answer: an unsent question, a pasted picture and
 // Cmd+Enter in the question never go out with a decision, on Home and in the dialog of a count.
-async page => {
+async (page, {act}) => {
   const storageState = await page.context().storageState(), origin = new URL(page.url()).origin
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
   const misses = []
+  await act("seed-card-chat")
   for (const [width, place] of [[390, "home"], [390, "dialog"], [1440, "home"], [1440, "dialog"]]) {
     const phone = width === 390
     const context = await page.context().browser().newContext({storageState, isMobile: phone, hasTouch: phone,
@@ -25,7 +26,7 @@ async page => {
       await tab.locator("[data-phx-main].phx-connected").waitFor()
       if (place === "dialog") {
         // On the phone the count stands in the closed sidebar, so the page taps it.
-        const count = tab.locator("[aria-haspopup=dialog][aria-label*='Release desk']").first()
+        const count = tab.locator("[aria-haspopup=dialog][aria-label*='Batch desk']").first()
         await count.waitFor({state: "attached"})
         await count.evaluate(node => node.click())
         await tab.locator("#shell-quick-act-sheet").waitFor()

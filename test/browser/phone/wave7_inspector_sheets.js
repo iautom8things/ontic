@@ -27,8 +27,11 @@ async page => {
       for (const colorScheme of ["light", "dark"]) {
         await page.emulateMedia({colorScheme})
         await frame()
-        check(await page.evaluate(() => [...document.querySelectorAll(".o-sheet[data-state=open]")].every(d =>
-          d.scrollWidth <= d.clientWidth && d.getBoundingClientRect().right <= innerWidth + 1)), name + " overflow")
+        // The workbench stays open past the edge while the Inspector stands in its place.
+        const over = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll(".o-sheet[data-state=open]")]
+          .filter(d => d.getBoundingClientRect().left < innerWidth)
+          .filter(d => d.scrollWidth > d.clientWidth || d.getBoundingClientRect().right > innerWidth + 1).map(d => d.id || d.tagName))
+        check(!over.length, name + " overflow: " + over)
         await page.screenshot({path: "wave7-" + name + "-" + width + "-" + colorScheme + ".png"})
       }
     }

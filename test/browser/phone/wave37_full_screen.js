@@ -4,8 +4,8 @@
 async (page, {act}) => {
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
   const misses = [], storageState = await page.context().storageState()
-  await act("seed-workbench")
-  const chat = new URL("/chat/paint-shop", page.url()).href
+  await act("seed-full-screen")
+  const chat = new URL("/chat/boat-shed", page.url()).href
   for (const colorScheme of ["dark", "light"]) for (const [width, height] of [[1728, 1080], [1440, 900], [1248, 800], [390, 844]]) {
     const phone = width === 390, at = width + "-" + colorScheme
     const want = (ok, what) => { if (!ok) misses.push(at + " " + what) }

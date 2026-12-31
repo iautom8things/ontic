@@ -23,6 +23,13 @@ async (page, {requests}) => {
         await tab.screenshot({path: proof + "/wave8-" + state + "-" + width + "-" + colorScheme + ".png"})
       }
       await tab.goto(new URL("/", page.url()).href)
+      // Home shows a page of what waits, and the checks before this one leave more.
+      await tab.locator(".phx-connected #waiting-index").waitFor()
+      for (let i = 0; i < 8 && !(await card.count() && await tab.locator(second).count()); i++) {
+        const more = tab.locator("#home-more-waiting")
+        if (await more.count()) await more.click()
+        await tab.waitForTimeout(500)
+      }
       await tab.locator(".phx-connected " + first + "-approve:enabled").waitFor()
       const before = requests().length
       const decision = colorScheme === "light" ? "approve" : "deny"

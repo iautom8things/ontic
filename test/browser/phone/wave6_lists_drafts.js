@@ -35,11 +35,12 @@ async page => {
       await tab.goto(origin + path)
       await visible(".phx-connected")
     }
-    // A quiet chat may stand in the folded Older line.
+    // A quiet chat may stand in the folded Older line, or behind Show more once other checks
+    // have added chats of their own.
     const unfold = async row => {
-      for (let i = 0; i < 6 && !await find(row).count(); i++) {
-        const older = find("[id$=-older-toggle][aria-expanded=false]:visible")
-        if (await older.count()) await older.first().click()
+      for (let i = 0; i < 12 && !await find(row).count(); i++) {
+        const shut = find("[id$=-older-toggle][aria-expanded=false]:visible, #threads-page-more:visible, #threads-more[aria-expanded=false]:visible")
+        if (await shut.count()) await shut.first().click()
         await tab.waitForTimeout(700)
       }
     }
@@ -76,10 +77,17 @@ async page => {
       if (phone) {
         const worker = "#threads-list a[id^=thread-row-bw-]"
         for (const id of ["chief-of-staff", "triage-pm", "operator"]) {
+          await unfold("#threads-list #thread-row-" + id)
           check(await find("#threads-list #thread-row-" + id).count() === 1, "Expected one row for " + id)
         }
+        // The working ones stand folded under the agent that runs them, unless an earlier check unfolded it.
+        const fold = "#threads-list #tree-fold-thread-row-triage-pm"
+        await visible(fold)
+        if (await find(fold).getAttribute("aria-expanded") === "false") await press(fold)
+        for (let n = 1; n <= 6; n++) await unfold("#threads-list a[id^=thread-row-bw-" + n + "a1]")
         for (const presence of ["waiting", "stuck"]) await visible("#threads-needs-you a[id^=thread-row-bw-][data-presence=" + presence + "]")
-        check(await find(worker).count() === 6, "Missing workers")
+        const workers = await find(worker).evaluateAll(rows => rows.map(row => row.id))
+        check(workers.length === 6, "Missing workers: " + workers)
         check(await find("#threads-list a[id^=thread-row-bw-][data-presence=working]").count() === 4, "Missing running workers")
         await mark(a)
         await shot("threads")
@@ -87,6 +95,7 @@ async page => {
         await press("#thread-row-operator")
       } else {
         await visible(a + "[aria-current=page]")
+        await unfold("#thread-row-operator")
         await press("#thread-row-operator")
         await visible("#thread-row-operator[aria-current=page]")
         await mark(a)
