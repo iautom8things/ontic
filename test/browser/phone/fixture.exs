@@ -1823,9 +1823,14 @@ defmodule Ontic.PhoneProbes do
         bind: bind
       )
 
-    # Its login makes it a thread of work.
+    # A thread of work, as one that began on a work login.
     thread
-    |> Ecto.Changeset.change(harness: :claude, profile: "work", model: "claude-opus-5-5")
+    |> Ecto.Changeset.change(
+      domain: :work,
+      harness: :claude,
+      profile: "work",
+      model: "claude-opus-5-5"
+    )
     |> Ontic.Repo.update!()
 
     {:ok, _quiet} =
