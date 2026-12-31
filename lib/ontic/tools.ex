@@ -431,7 +431,7 @@ defmodule Ontic.Tools do
   # What an answer says of this machine's facts. Two machines can give different facts the
   # same ref, so a ref that another machine wrote names no fact here.
   # An answer from there names its machine also when the call did not.
-  defp own(result, args) do
+  defp own(result, args) when is_map(result) and not is_struct(result) do
     named = [is_map(args) && args["instance"], result["instance"]]
     here = ["", Ontic.Instances.name()]
 
@@ -439,6 +439,8 @@ defmodule Ontic.Tools do
       do: %{},
       else: Map.delete(result, :linked_machines)
   end
+
+  defp own(result, _args), do: result
 
   # Every ref-shaped string in an answer that is the ref of a fact the
   # session sees, recorded once per session, turn and ref.
