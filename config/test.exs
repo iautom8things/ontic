@@ -74,6 +74,9 @@ config :ontic, Ontic.Paths,
 
 config :ontic, Ontic.ExternalSessions, home: Path.join(test_root, "home")
 
+# No test waits for a scan of the repos, which finds none here.
+config :ontic, OnticWeb.LinkedRepos, scan_ms: 0
+
 # Archive imports freeze through the recording impl, which sets no flag, so
 # the tmp root stays removable and Linux CI needs no chflags (04b T18).
 config :ontic, Ontic.Archive.Freeze, Ontic.Archive.Freeze.Recording

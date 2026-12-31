@@ -72,7 +72,8 @@ defmodule OnticWeb.Peer.Scope do
     OperatorController,
     OutboxController,
     PullRequestsController,
-    ReadController
+    ReadController,
+    RepoController
   }
 
   alias OnticWeb.Peer.{RowController, SchedulesController, SessionController, SettingsController}
@@ -209,6 +210,9 @@ defmodule OnticWeb.Peer.Scope do
     {SchedulesController, :act} => :narrowed,
     {UsageController, :index} => :narrowed,
     {UsageController, :measure} => :narrowed,
+    {RepoController, :index} => :narrowed,
+    {RepoController, :show} => :narrowed,
+    {RepoController, :create} => :narrowed,
     {MachineController, :check} => :machine,
     {SettingsController, :index} => :machine,
     {SettingsController, :change} => :machine,

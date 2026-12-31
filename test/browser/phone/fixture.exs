@@ -118,6 +118,7 @@ defmodule Ontic.PhoneProbes do
       "seed-inputs-there" => fn -> seed_wave55(false, false) end,
       "seed-inputs-alone" => fn -> seed_wave55(true, false) end,
       "seed-inputs-handover" => fn -> seed_wave55(false, true) end,
+      "seed-repos-there" => &seed_wave56/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -2119,6 +2120,32 @@ defmodule Ontic.PhoneProbes do
     changed("sparebox")
   end
 
+  # The repositories of sparebox that no project there tracks.
+  defp seed_wave56 do
+    Store.update("sparebox", &put_in(&1, [:snapshot, "capabilities", "repos"], true))
+    changed("sparebox")
+  end
+
+  @sparebox_repos [
+    {"crane-logs", "made-up/crane-logs", "work"},
+    {"rope-orders", "made-up/rope-orders", "work"},
+    {"seed-swap", nil, "personal"}
+  ]
+
+  defp sparebox_repos do
+    for {name, key, domain} <- @sparebox_repos do
+      board? = name == "crane-logs"
+
+      %{
+        "id" => "id-" <> name,
+        "name" => name,
+        "key" => key,
+        "domain" => domain,
+        "bw_board" => board?
+      }
+    end
+  end
+
   defp seed_wave54 do
     seed_wave44()
     Store.update("sparebox", &put_in(&1, [:snapshot, "capabilities", "project_backfill"], true))
@@ -3629,6 +3656,17 @@ defmodule Ontic.PhoneProbes do
         Req.Test.json(conn, %{
           "refused" => "quay-rope-order holds changes that no commit has."
         })
+
+      %{method: "GET", request_path: "/peer/v1/operator/repos"} = conn ->
+        Req.Test.json(conn, %{"repos" => sparebox_repos()})
+
+      %{method: "GET", path_info: ["peer", "v1", "operator", "repos", id]} = conn ->
+        fact = %{"ref" => "f-crane1", "statement" => "crane-logs is read by the night desk"}
+        repo = Enum.find(sparebox_repos(), &(&1["id"] == id))
+        Req.Test.json(conn, Map.merge(repo, %{"facts" => [fact], "more" => 0}))
+
+      %{method: "POST", request_path: "/peer/v1/operator/repos"} = conn ->
+        Req.Test.json(conn, %{"refused" => "sparebox could not track that repo."})
 
       %{method: "GET", request_path: "/peer/v1/operator/projects/cedar/backfill"} = conn ->
         if Plug.Conn.fetch_query_params(conn).query_params["scan"] do

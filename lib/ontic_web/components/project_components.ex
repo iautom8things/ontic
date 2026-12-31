@@ -193,21 +193,33 @@ defmodule OnticWeb.ProjectComponents do
   @doc """
   The read-only sheet for a local repo no project tracks, opened by
   /projects?repo=<key>: its folder, key, domain and bw board, and what the
-  ontology already holds about it. Opening it writes nothing. Chat with
+  ontology already holds about it. One of a linked machine names that machine
+  in place of its folder. Opening it writes nothing. Chat with
   its PM, Track as project and Add repo and local board can track it.
   """
   attr :sheet, :map, required: true
   attr :close, :string, required: true
 
   attr :attached, :boolean, default: false
+  attr :busy, :boolean, default: false, doc: "whether a linked machine works on a tap"
   slot :inner_block
 
   def repo_sheet(assigns) do
+    entry = assigns.sheet.entry
+    there = assigns.sheet[:there]
+
+    # A linked machine sends the key only of a repo that other machines can have too.
+    entry =
+      if there,
+        do: Map.merge(entry, %{repo_key: entry.key, display_name: entry.name, path: nil}),
+        else: entry
+
     assigns =
       assign(assigns,
-        entry: assigns.sheet.entry,
-        dom: repo_dom(assigns.sheet.entry.repo_key),
-        pm: pm_name(assigns.sheet.entry.display_name)
+        entry: entry,
+        there: there,
+        on: if(there, do: %{id: entry.id, on: there}, else: %{key: entry.repo_key}),
+        pm: pm_name(entry.display_name)
       )
 
     ~H"""
@@ -216,7 +228,7 @@ defmodule OnticWeb.ProjectComponents do
       width={:panel}
       close={JS.patch(@close)}
       desk={:drawer}
-      key={@entry.repo_key}
+      key={if @there, do: @there <> @entry.id, else: @entry.repo_key}
       pad={false}
       role="dialog"
       aria-labelledby="repo-sheet-title"
@@ -245,13 +257,17 @@ defmodule OnticWeb.ProjectComponents do
             <dt class="w-14 shrink-0 text-meta text-graphite">Domain</dt>
             <dd><.domain_tag id="repo-sheet-domain" domain={@entry.domain} /></dd>
           </div>
-          <div class="flex items-baseline gap-4">
+          <div :if={@there} class="flex items-baseline gap-4">
+            <dt class="w-14 shrink-0 text-meta text-graphite">Machine</dt>
+            <dd id="repo-sheet-machine"><.instance_tag name={@there} /></dd>
+          </div>
+          <div :if={!@there} class="flex items-baseline gap-4">
             <dt class="w-14 shrink-0 text-meta text-graphite">Folder</dt>
             <dd id="repo-sheet-path" class="min-w-0 font-mono text-meta wrap-break-word text-ink">
               {slashes(@entry.path)}
             </dd>
           </div>
-          <div class="flex items-baseline gap-4">
+          <div :if={@entry.repo_key} class="flex items-baseline gap-4">
             <dt class="w-14 shrink-0 text-meta text-graphite">Repo</dt>
             <dd id="repo-sheet-key" class="min-w-0 font-mono text-meta wrap-break-word text-ink">
               {slashes(@entry.repo_key)}
@@ -269,10 +285,17 @@ defmodule OnticWeb.ProjectComponents do
           <h3 id="repo-sheet-facts-h" class="mb-1.5 text-meta font-semibold text-graphite">
             What Ontic knows
           </h3>
+          <p
+            :if={@sheet.facts == nil}
+            id="repo-sheet-reading"
+            class="flex items-center gap-2 text-body-sm text-graphite"
+          >
+            <.spinner size="sm" /> Asking {@there}
+          </p>
           <p :if={@sheet.facts == []} class="text-body-sm text-graphite">
             Nothing about this repo yet.
           </p>
-          <ul :if={@sheet.facts != []} class="flex flex-col gap-1.5">
+          <ul :if={@sheet.facts not in [nil, []]} class="flex flex-col gap-1.5">
             <li
               :for={fact <- @sheet.facts}
               id={"repo-fact-" <> fact.ref}
@@ -293,16 +316,18 @@ defmodule OnticWeb.ProjectComponents do
         <.button
           intent={:secondary}
           id="repo-track"
-          phx-click="track-repo"
-          phx-value-key={@entry.repo_key}
+          phx-click={if @there, do: "track-repo-there", else: "track-repo"}
+          disabled={@busy}
+          {values(@on)}
         >
           Track as project
         </.button>
         <.button
           intent={:secondary}
           id="repo-chat"
-          phx-click="chat-repo"
-          phx-value-key={@entry.repo_key}
+          phx-click={if @there, do: "chat-repo-there", else: "chat-repo"}
+          disabled={@busy}
+          {values(@on)}
         >
           <.icon name="hero-chat-bubble-left-right-mini" class="size-4" /> Chat with {@pm}
         </.button>
@@ -310,6 +335,8 @@ defmodule OnticWeb.ProjectComponents do
     </.sheet>
     """
   end
+
+  defp values(on), do: for({key, value} <- on, do: {"phx-value-#{key}", value})
 
   # A path or key that breaks only after a slash.
   defp slashes(text) do
