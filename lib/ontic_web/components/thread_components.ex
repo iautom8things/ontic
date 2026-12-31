@@ -20,6 +20,7 @@ defmodule OnticWeb.ThreadComponents do
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Harness.Models
+  alias Ontic.Holds.About
   alias Ontic.Runtime.{Launch, Profiles}
   alias Ontic.Stamp
   alias Ontic.Threads.Asked
@@ -30,6 +31,7 @@ defmodule OnticWeb.ThreadComponents do
     EvidenceSource,
     FactComponents,
     Glyphs,
+    LinkedPlace,
     Markdown,
     Nav,
     ObjectComponents,
@@ -4427,6 +4429,7 @@ defmodule OnticWeb.ThreadComponents do
         :for={{image, n} <- Enum.with_index(@images)}
         id={"#{@id}-#{n}"}
         image={image}
+        label={About.picture_name(image.name, n + 1, length(@images))}
       />
     </div>
     """
@@ -4435,6 +4438,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :id, :string, required: true
   attr :image, :map, required: true
   attr :draft, :boolean, default: false
+  attr :label, :string, default: nil, doc: "what it reads as, when that is not its file name"
 
   defp image_thumbnail(%{image: %{mime: "image/svg+xml"}} = assigns) do
     ~H"""
@@ -4458,6 +4462,8 @@ defmodule OnticWeb.ThreadComponents do
       assign(assigns,
         id: "lightbox-" <> Base.url_encode64(assigns.id, padding: false),
         url: Ontic.Attachments.href(assigns.image),
+        label: assigns.label || assigns.image.name,
+        linked: Map.get(assigns.image, :instance),
         width: max(1, round(width * scale)),
         height: max(1, round(height * scale))
       )
@@ -4473,14 +4479,14 @@ defmodule OnticWeb.ThreadComponents do
         desk={:drawer}
         role="dialog"
         aria-modal="true"
-        aria-label={@image.name}
+        aria-label={@label}
         trigger={"#" <> @id <> "-open"}
         focus={"#" <> @id <> "-close"}
         pad={false}
         class="max-h-dvh gap-2 px-4 pb-safe-sheet desk:p-4 desk:inset-0! desk:m-auto desk:h-fit desk:w-fit! desk:max-w-full desk:rounded-xl"
       >
         <div class="flex shrink-0 items-center gap-2">
-          <p class="min-w-0 flex-1 truncate text-body-sm font-semibold">{@image.name}</p>
+          <p class="min-w-0 flex-1 truncate text-body-sm font-semibold">{@label}</p>
           <.button id={@id <> "-reset"} type="button" size="sm" intent={:tertiary} hidden>
             Reset
           </.button>
@@ -4498,15 +4504,25 @@ defmodule OnticWeb.ThreadComponents do
           phx-hook=".ImageZoom"
           data-image={@url}
           data-image-name={@image.name}
-          class="mx-auto min-h-0 max-w-full touch-manipulation overflow-auto overscroll-contain"
+          class="relative mx-auto min-h-0 max-w-full touch-manipulation overflow-auto overscroll-contain"
         >
           <img
             id={@id <> "-full"}
-            phx-mounted={JS.ignore_attributes(["src"])}
-            alt={@image.name}
+            phx-mounted={JS.ignore_attributes(["src", "data-lost"])}
+            phx-hook={@linked && "OnticWeb.LinkedPlace.LinkedSmall"}
+            data-src={@linked && @url}
+            style={@linked && LinkedPlace.size(@image.width, @image.height)}
+            alt={@label}
             draggable="false"
-            class="o-viewer-image block h-auto max-w-full cursor-zoom-in"
+            class="peer o-viewer-image block h-auto max-w-full cursor-zoom-in data-lost:invisible"
           />
+          <p
+            :if={@linked}
+            role="status"
+            class="absolute inset-0 hidden place-content-center rounded-lg border border-line bg-well p-3 text-center text-body-sm text-pretty text-ink-2 peer-data-lost:grid"
+          >
+            {@linked} did not send this picture. It shows as soon as it comes.
+          </p>
         </div>
         <script :type={Phoenix.LiveView.ColocatedHook} name=".ImageZoom">
           export default {
@@ -4576,10 +4592,10 @@ defmodule OnticWeb.ThreadComponents do
       id={@id <> "-open"}
       type="button"
       class={[
-        "max-w-full overflow-hidden p-0 px-0!",
+        "relative max-w-full overflow-hidden p-0 px-0!",
         !@draft && "w-full"
       ]}
-      aria-label={"Open #{@image.name}"}
+      aria-label={"Open #{@label}"}
       aria-haspopup="dialog"
       phx-click={open_image(@id, @url)}
       data-picture={!@draft && @url}
@@ -4587,17 +4603,28 @@ defmodule OnticWeb.ThreadComponents do
       data-image-name={@image.name}
     >
       <img
+        id={@linked && @id <> "-small"}
         src={@url <> "?thumb=1"}
+        phx-hook={@linked && "OnticWeb.LinkedPlace.LinkedSmall"}
+        phx-mounted={@linked && JS.ignore_attributes(["src", "data-lost"])}
+        data-src={@linked && @url <> "?thumb=1"}
+        style={@linked && "aspect-ratio: #{@width / @height}"}
         loading="lazy"
-        alt={@image.name}
+        alt={@label}
         width={@width}
         height={@height}
         class={
           if @draft,
             do: "size-12 rounded-md object-cover",
-            else: "h-auto w-full rounded-md object-contain"
+            else: "peer h-auto w-full rounded-md object-contain data-lost:invisible"
         }
       />
+      <span
+        :if={@linked}
+        class="absolute inset-0 hidden place-items-center bg-well peer-data-lost:grid"
+      >
+        <.icon name="hero-photo" class="size-6 text-icon" />
+      </span>
     </.button>
     """
   end

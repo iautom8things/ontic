@@ -436,7 +436,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   why there are none. Pictures come small, and a widget's HTML is kept here by its hash
   (`Ontic.Fleet.Contents`), so `kept/2` knows it from then on.
   """
-  @spec shown(of(), map()) :: {:ok, map()} | {:error, String.t()}
+  @spec shown(of(), map()) :: {:ok, map()} | {:error, String.t()} | {:away, String.t()}
   def shown(of, %{type: :images, images: images}) do
     Enum.reduce_while(images, {:ok, %{}}, fn image, ok ->
       if small?(image),
@@ -444,7 +444,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
         else:
           (case read_small(of, image) do
              {:ok, _path, _type} -> {:cont, ok}
-             {:error, reason} -> {:halt, {:error, why(reason, of)}}
+             {:error, reason} -> {:halt, unread(reason, of)}
            end)
     end)
   end
@@ -459,7 +459,20 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
         read
       end
     else
-      {:error, reason} -> {:error, why(reason, of)}
+      {:error, reason} -> unread(reason, of)
+    end
+  end
+
+  # `:away` is what may come at a later try.
+  defp unread(:not_found, of), do: {:error, "#{of.instance} does not hold it any more."}
+
+  defp unread(reason, of) do
+    words = Remote.act_words(reason, of.instance)
+
+    case reason do
+      {why, _text} when why in [:refused, :closed] -> {:error, words}
+      why when why in [:gone, :updating] -> {:error, words}
+      _away -> {:away, words}
     end
   end
 
@@ -525,9 +538,6 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
       _other -> {:error, @unreadable}
     end
   end
-
-  defp why(:not_found, of), do: "#{of.instance} does not hold it any more."
-  defp why(reason, of), do: Remote.act_words(reason, of.instance)
 
   defp domain(name), do: Enum.find([:work, :personal], &(to_string(&1) == name))
 

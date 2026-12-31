@@ -20,6 +20,13 @@ defmodule OnticWeb.LinkedPlace do
   @typedoc "What a place says: a state, or why nothing came."
   @type said :: state() | {:failed, String.t()}
 
+  # A machine that restarts counts as up for 30 s (`Ontic.Fleet.Peer`), so they last longer.
+  @again_ms Enum.map([1, 4, 10, 20], &to_timeout(second: &1))
+
+  @doc "The pauses after which a page asks again for what a machine that is up did not send."
+  @spec pauses() :: [pos_integer()]
+  def pauses, do: Ontic.Env.get(:linked_again_ms, @again_ms)
+
   @doc "How the linked machine `name` stands now."
   @spec state(String.t()) :: state()
   def state(name) do
@@ -100,9 +107,9 @@ defmodule OnticWeb.LinkedPlace do
         loading="lazy"
         alt=""
         phx-hook=".LinkedSmall"
-        phx-mounted={JS.ignore_attributes(["src", "hidden"])}
+        phx-mounted={JS.ignore_attributes(["src", "data-lost"])}
         data-src={@src}
-        class="absolute inset-0 size-full bg-well object-cover object-top"
+        class="absolute inset-0 size-full bg-well object-cover object-top data-lost:invisible"
       />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".LinkedSmall">
         // Only the browser sees that a picture failed. WebKit keeps the failure of an address, so
@@ -112,7 +119,7 @@ defmodule OnticWeb.LinkedPlace do
           mounted() {
             this.start()
             this.el.addEventListener("error", () => this.failed())
-            this.el.addEventListener("load", () => { this.lost = false; this.el.hidden = false })
+            this.el.addEventListener("load", () => { this.lost = false; delete this.el.dataset.lost })
             this.handleEvent("linked-pictures", ({name}) => {
               if (this.lost && this.src.startsWith("/instances/" + encodeURIComponent(name) + "/")) this.look()
             })
@@ -132,7 +139,7 @@ defmodule OnticWeb.LinkedPlace do
           },
           failed() {
             this.lost = true
-            this.el.hidden = true
+            this.el.dataset.lost = ""
             clearTimeout(this.timer)
             if (this.tries < waits.length) this.timer = setTimeout(() => this.look(), waits[this.tries] * 1000)
           },

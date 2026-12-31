@@ -7,9 +7,10 @@ defmodule OnticWeb.LinkedShownTest do
   @moduletag spec: "ontic.web.threads.req.linked_shown"
 
   import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [eventually: 2]
 
   alias Ontic.{Attachments, FleetStub, Projects, Repo, Threads, ToolsHelpers}
-  alias Ontic.Fleet.Contents
+  alias Ontic.Fleet.{Contents, Store}
   alias OnticWeb.Peer.{OperatorController, ThreadFilesController}
   alias OnticWeb.ThreadLive.{Remote, RemoteArtifacts, Thread}
 
@@ -131,6 +132,7 @@ defmodule OnticWeb.LinkedShownTest do
 
   # `fields` go into the page it sends, and `change` may answer a read in its place.
   defp annex!(thread, fields \\ %{}, change \\ fn _id -> nil end) do
+    Ontic.TestEnv.put(:linked_again_ms, [])
     test = self()
     base = "/peer/v1/operator/threads/#{thread.id}"
     {page, _state, _id} = Remote.page(Thread.load(thread.id))
@@ -356,6 +358,61 @@ defmodule OnticWeb.LinkedShownTest do
     view |> element("#part-c-chart-retry") |> render_click()
     settle(view)
     assert has_element?(view, "#part-c-chart [data-chart-view=chart]", "Tue")
+  end
+
+  test "what a machine that is up did not send is asked for a few more times", c do
+    asked = :counters.new(1, [])
+
+    annex!(c.thread, %{}, fn _id ->
+      :counters.add(asked, 1, 1)
+      if :counters.get(asked, 1) < 3, do: 503
+    end)
+
+    Ontic.TestEnv.put(:linked_again_ms, [5, 5])
+    {view, _stream} = open!(c)
+    near(view, ["entry-part-c-chart"])
+
+    assert eventually(
+             fn -> has_element?(view, "#part-c-chart [data-chart-view=chart]", "Tue") end,
+             5_000
+           )
+
+    assert reads() == List.duplicate("part-c-chart", 3)
+  end
+
+  test "what a machine away did not send keeps its place, and comes once it is back", c do
+    away = :counters.new(1, [])
+    :counters.add(away, 1, 1)
+    annex!(c.thread, %{}, fn _id -> if :counters.get(away, 1) == 1, do: 503 end)
+    {view, _stream} = open!(c)
+
+    Store.update("annex", &Map.merge(&1, %{status: :offline, failed_at: DateTime.utc_now()}))
+    near(view, ["entry-part-c-chart", "entry-files-c-file"])
+
+    for id <- ["part-c-chart", "files-c-file"] do
+      assert has_element?(view, "#wait-#{id} [role=status]", "annex is out of reach since")
+      assert has_element?(view, "#wait-#{id} button", "Retry")
+    end
+
+    reads()
+    :counters.sub(away, 1, 1)
+    Store.update("annex", &Map.merge(&1, %{status: :online, failed_at: nil}))
+
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Ontic.Fleet.Peer.topic(),
+      {:fleet_changed, "annex", :snapshot}
+    )
+
+    assert eventually(
+             fn ->
+               has_element?(view, "#part-c-chart [data-chart-view=chart]", "Tue") and
+                 has_element?(view, "#files-c-file code", "Ship on Friday")
+             end,
+             5_000
+           )
+
+    assert Enum.sort(reads()) == ["files-c-file", "part-c-chart"]
   end
 
   @tag spec: "ontic.web.threads.req.linked_panels"

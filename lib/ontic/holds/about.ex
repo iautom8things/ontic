@@ -148,15 +148,21 @@ defmodule Ontic.Holds.About do
   @spec label(item(), [item()]) :: String.t()
   def label(%{"kind" => "image", "name" => name} = item, items) do
     pictures = Enum.filter(items, &(&1["kind"] == "image"))
-
-    cond do
-      not (name =~ @hashed) -> name
-      length(pictures) < 2 -> "Picture"
-      true -> "Picture #{Enum.find_index(pictures, &(&1 == item)) + 1} of #{length(pictures)}"
-    end
+    at = Enum.find_index(pictures, &(&1 == item)) || 0
+    picture_name(name, at + 1, length(pictures))
   end
 
   def label(%{"name" => name}, _items), do: name
+
+  @doc "The name of picture `n` of `count` as people read it."
+  @spec picture_name(String.t(), pos_integer(), pos_integer()) :: String.t()
+  def picture_name(name, n, count) do
+    cond do
+      not (name =~ @hashed) -> name
+      count < 2 -> "Picture"
+      true -> "Picture #{n} of #{count}"
+    end
+  end
 
   @doc "Whether an item stands for something that could not be copied."
   @spec gone?(item()) :: boolean()
