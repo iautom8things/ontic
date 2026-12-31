@@ -169,7 +169,11 @@ defmodule OnticWeb.Peer.ScopeTest do
          "message_id" => "m-1"
        }, %{}}
 
-  defp named(:worker, w), do: {%{}, %{"ticket_ref" => w.worker.ticket_ref}}
+  defp named(:worker, w) do
+    ref = %{"ticket_ref" => w.worker.ticket_ref}
+    {ref, ref}
+  end
+
   defp named(:session, w), do: {%{"id" => w.session.id}, %{}}
   defp named(:file, w), do: {%{"id" => "work-#{w.thread.id}-one.png"}, %{}}
 
@@ -963,6 +967,66 @@ defmodule OnticWeb.Peer.ScopeTest do
 
       # The opened project shows over the link for work alone.
       assert Enum.any?(snapshot["agents"], &(&1["shared"] == true)) == (key == :work)
+    end
+  end
+
+  @tag spec: "ontic.workers.linked_card"
+  test "the card of a worker tells a link with one domain nothing of the other", c do
+    {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "personal"}, :personal)
+    ref = c.work.worker.ticket_ref
+
+    session =
+      session!(Agents.get("worker"), %{
+        kind: :worker,
+        ticket_ref: ref,
+        domain: :work,
+        status: :ended,
+        end_reason: :quota,
+        ended_at: DateTime.utc_now()
+      })
+
+    change!(c.work.worker, %{
+      session_id: session.id,
+      worktree: "/srv/trees/" <> ref,
+      started_by_agent_id: c.personal.agent.id,
+      started_at: DateTime.utc_now()
+    })
+
+    read = fn ->
+      card = call(:get, "/peer/v1/operator/workers/" <> ref)
+      assert card.status == 200
+      card = Jason.decode!(card.resp_body)
+      rows = json_response(call(:get, "/peer/v1/snapshot"), 200)["workers"]
+      offered = card["retry"]["allowed"] ++ card["retry"]["refused"]
+
+      {card, Enum.find(rows, &(&1["ref"] == ref)),
+       offered |> Enum.map(& &1["domain"]) |> Enum.uniq()}
+    end
+
+    allow!(["work", "personal"])
+    {card, row, domains} = read.()
+    assert card["facts"]["worktree"] == "/srv/trees/" <> ref
+    assert card["facts"]["ended"]
+    assert row["started"]["by"] == "Quillfeather PM"
+    assert %{"profile" => "personal", "domain" => "personal"} = row["runs_on"]
+    assert "personal" in domains
+
+    allow!(["work"])
+    {card, row, domains} = read.()
+    assert card["facts"]["worktree"] == ref
+    assert row["started"]["at"]
+    refute row["started"]["by"]
+    assert row["runs_on"]["harness"] == "claude"
+    for said <- ~w(profile account domain), do: refute(row["runs_on"][said])
+    assert domains == ["work"]
+
+    # It cannot name a login that it does not read.
+    login = %{"harness" => "claude", "profile" => "personal"}
+
+    for named <- [login, Map.delete(login, "harness"), Map.delete(login, "profile")] do
+      body = Map.put(named, "ticket_ref", ref)
+      refused = call(:post, "/peer/v1/operator/workers/retry", body)
+      assert json_response(refused, 422)["error"] == "This link has no such login here."
     end
   end
 end

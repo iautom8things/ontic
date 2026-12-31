@@ -69,7 +69,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Threads.{Thread, Tree}
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Machines, Worker}
-  alias OnticWeb.{DomainFocus, FlowView}
+  alias OnticWeb.{DomainFocus, FlowView, WorkerComponents}
   alias OnticWeb.Peer.{OperatorController, PutAway, Scope, ScribeNote, SnapshotCache}
 
   @coalesce_ms 200
@@ -356,6 +356,8 @@ defmodule OnticWeb.Peer.ReadController do
         "snooze" => true,
         "row_acts" => true,
         "worker_pins" => true,
+        # A worker's card there can ask for the rest (ontic.workers.linked_card).
+        "worker_card" => true,
         "thread_pictures" => true,
         # A card here takes the owner's own words as the answer, and a note after it.
         "own_words" => true,
@@ -1122,13 +1124,50 @@ defmodule OnticWeb.Peer.ReadController do
     crashes = Workers.crashes(ended)
     working = Workers.still_working(for %{state: :idle, worker: worker} <- views, do: worker)
     plans = OnticWeb.WorkerCards.last_plans(views)
+    starters = for %{worker: %{started_by_agent_id: "" <> _ = id}} <- views, do: id
+    closed = Shared.unnamed(one, starters)
 
     for view <- views do
       view
       |> worker_json(keys, crashes, working)
+      |> Map.merge(card_json(view, one, closed))
       |> put_plan(view.session && plans[view.session.id])
       |> unnamed(view.session || view.worker, one)
     end
+  end
+
+  # What the card of a worker says under its title, and its ticket. A login, a starter and a
+  # board of the other domain stay out.
+  defp card_json(%{worker: worker} = view, one, closed) do
+    runs = WorkerComponents.worker_runs(view)
+    login = {runs.harness, runs.profile}
+
+    where =
+      if runs.harness && runs.profile && Ontic.Domains.shown?(one, login),
+        do: %{
+          "profile" => runs.profile,
+          "account" => Ontic.Logins.name(login),
+          "domain" => Ontic.Domains.domain_of(login)
+        },
+        else: %{}
+
+    board = worker.board && Ontic.Bw.Store.board(worker.board)
+
+    %{
+      "runs_on" =>
+        Map.merge(where, %{
+          "harness" => runs.harness,
+          "model" => runs.model,
+          "effort" => runs[:effort]
+        }),
+      "started" => %{
+        "by" => if(worker.started_by_agent_id not in closed, do: view.starter),
+        "at" => WorkerComponents.started_at(view),
+        "position" => view.position
+      },
+      "pr" => worker.pr_number,
+      "board" => if(board && one in [nil, board[:domain]], do: board.slug)
+    }
   end
 
   # How far an idle worker's last turn got, in words. The steps stay here, in its thread.
