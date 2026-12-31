@@ -126,9 +126,11 @@ defmodule OnticWeb.PullLinks do
   end
 
   # A long title would push the rest of its sentence lines away. The link's own title has it all.
-  defp cut(title),
-    do:
-      if(String.length(title) > @most, do: String.slice(title, 0, @most - 1) <> "…", else: title)
+  defp cut(title) do
+    if String.length(title) > @most,
+      do: String.replace(String.slice(title, 0, @most), ~r/(?<=\S)\s+\S*\z/u, "") <> "…",
+      else: title
+  end
 
   defp state(%{code: code}) when code in @about_the_watch, do: nil
 

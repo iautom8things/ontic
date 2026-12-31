@@ -274,7 +274,9 @@ defmodule OnticWeb.EntityLinksTest do
   } do
     {:ok, _} = Ontic.Projects.update(:owner, s.triage, %{repo_key: "northwind/api"})
     fix = followed!(412, "Pay a refund once", checks_state: :pending)
-    lock = followed!(398, "Lock the refund row", status: :merged)
+
+    lock =
+      followed!(398, "Lock the refund row " <> String.duplicate("and wait ", 9), status: :merged)
 
     {view, _run} =
       replied(
@@ -287,7 +289,7 @@ defmodule OnticWeb.EntityLinksTest do
 
     assert pulls(view) == [
              {"the refund fix", "#412, checks running"},
-             {"Lock the refund row", "#398, merged"},
+             {"Lock the refund row and wait and wait and wait and wait and…", "#398, merged"},
              {"#412", ""}
            ]
 
