@@ -69,6 +69,12 @@ defmodule OnticWeb.LinkedMemoryTest do
     render_async(view)
   end
 
+  # After a tap the page reads the list again, and takes no other tap until it has it.
+  defp read_again(view) do
+    assert_receive {:asked, _params}
+    render_async(view)
+  end
+
   test "the machine is picked at the top, and the filters go to it", %{conn: conn} do
     annex!([row()])
     view = open(conn, "/memory")
@@ -106,12 +112,15 @@ defmodule OnticWeb.LinkedMemoryTest do
   test "a row opens with its taps, each goes there with the version it saw", %{conn: conn} do
     annex!([row()])
     view = open(conn, "/memory?instance=annex")
+    assert_receive {:asked, _first}
     press(view, "#linked-memory-rows button")
     press(view, "#linked-fact-confirm")
     assert_receive {:tapped, %{"id" => @id, "ask" => "confirm", "seen" => @seen}}
+    read_again(view)
     assert has_element?(view, "#linked-memory-said", "Confirmed on annex.")
     press(view, "#linked-memory-undo")
     assert_receive {:tapped, %{"id" => @id, "ask" => "undo", "change" => "c-1"}}
+    read_again(view)
     assert has_element?(view, "#linked-memory-said", "Undone on annex.")
     refute has_element?(view, "#linked-memory-undo")
 
@@ -121,6 +130,7 @@ defmodule OnticWeb.LinkedMemoryTest do
     view |> form("#linked-correct", linked: %{value: "seven"}) |> render_submit()
     render_async(view)
     assert_receive {:tapped, %{"ask" => "correct", "value" => "seven", "seen" => @seen}}
+    read_again(view)
 
     press(view, "#linked-memory-rows button")
     press(view, "#linked-fact-retire")

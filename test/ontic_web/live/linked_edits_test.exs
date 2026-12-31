@@ -2,6 +2,7 @@ defmodule OnticWeb.LinkedEditsTest do
   # Wake triggers and flows of a linked machine, changed from the pages here.
   use OnticWeb.ConnCase, async: true
 
+  import Ontic.RuntimeCase, only: [eventually: 1]
   import Phoenix.LiveViewTest
 
   alias Ontic.FleetStub
@@ -72,8 +73,8 @@ defmodule OnticWeb.LinkedEditsTest do
     assert_receive {:sent, "/peer/v1/operator/pr_watches/wake_on",
                     %{"watch_id" => "watch-1", "wake_on" => ["merged"]}}
 
+    assert eventually(fn -> render(view) =~ "Saved wake settings on annex." end)
     refute has_element?(view, "#wake-on-sheet")
-    assert render(view) =~ "Saved wake settings on annex."
   end
 
   test "a refusal stays in the sheet", %{conn: conn} do
@@ -81,7 +82,7 @@ defmodule OnticWeb.LinkedEditsTest do
     view = prs!(conn)
     render_click(view, "edit_wake_on", %{"id" => @row})
     render_submit(view, "save_wake_on", %{"wake_on_present" => "1", "wake_on" => ["merged"]})
-    assert has_element?(view, "#wake-on-refusal", "no longer active")
+    assert eventually(fn -> has_element?(view, "#wake-on-refusal", "no longer active") end)
   end
 
   test "a flow is cancelled there, and one that is over is no success", %{conn: conn} do
@@ -91,7 +92,7 @@ defmodule OnticWeb.LinkedEditsTest do
 
     view |> element("[id$=-cancel][phx-value-id=flow-1]") |> render_click()
     assert_receive {:sent, "/peer/v1/operator/flows/cancel", %{"flow_id" => "flow-1"}}
-    assert has_element?(view, "#toast-error", "That flow already finished.")
+    assert eventually(fn -> has_element?(view, "#toast-error", "That flow already finished.") end)
   end
 
   test "a machine on an older Ontic shows neither control", %{conn: conn} do

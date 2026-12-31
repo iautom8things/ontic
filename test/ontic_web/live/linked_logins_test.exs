@@ -6,6 +6,7 @@ defmodule OnticWeb.LinkedLoginsTest do
   @moduletag :web_pages
   @moduletag spec: ["ontic.web.shell.req.linked_logins", "ontic.web.shell.req.services_page"]
 
+  import Ontic.RuntimeCase, only: [eventually: 1]
   import Phoenix.LiveViewTest
 
   alias Ontic.{Events, FleetStub}
@@ -80,6 +81,7 @@ defmodule OnticWeb.LinkedLoginsTest do
     view
   end
 
+  # After a tap the page reads that machine again, so a switch turns only with the second answer.
   defp switch(view, state),
     do: element(view, "#services-on-annex button[role=switch][aria-checked=#{state}]")
 
@@ -109,8 +111,7 @@ defmodule OnticWeb.LinkedLoginsTest do
                     %{"on" => true, "provider" => "harbor", "workspace" => "southgate"} = tapped}
 
     assert %{"login" => "robin", "domain" => "work"} = tapped
-    render_async(view)
-    assert view |> switch(true) |> has_element?()
+    assert eventually(fn -> view |> switch(true) |> has_element?() end)
     assert Events.connected() == []
   end
 
@@ -135,8 +136,7 @@ defmodule OnticWeb.LinkedLoginsTest do
       view |> then(fn _ -> direct.(not on?) end) |> render_click()
       assert_receive {:tapped, %{"direct" => ^on?, "workspace" => "southgate"} = tapped}
       refute is_map_key(tapped, "on")
-      render_async(view)
-      assert has_element?(direct.(on?))
+      assert eventually(fn -> has_element?(direct.(on?)) end)
     end
 
     render_hook(view, "toggle_direct_there", %{
@@ -163,8 +163,10 @@ defmodule OnticWeb.LinkedLoginsTest do
     for on? <- [true, false] do
       view |> element("#outside-text-annex-s1[aria-checked=#{not on?}]") |> render_click()
       assert_receive {:tapped, %{"id" => "s1", "outside_text" => ^on?}}
-      render_async(view)
-      assert has_element?(view, "#outside-text-annex-s1[aria-checked=#{on?}]")
+
+      assert eventually(fn ->
+               has_element?(view, "#outside-text-annex-s1[aria-checked=#{on?}]")
+             end)
     end
 
     render_hook(view, "toggle_outside_text_there", %{"machine" => "annex", "id" => "s2"})
