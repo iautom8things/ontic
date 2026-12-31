@@ -3,6 +3,10 @@ import {connectionBack, connectionLost} from "./typed_text.js"
 // A setup page of a linked machine, in the frame of OnticWeb.SetupPageLive
 // (ontic.decision.peer_ui_embed). What it tells the page around it goes to the frame's own element.
 const tell = detail => window.frameElement?.dispatchEvent(new CustomEvent("ontic:frame", {detail, bubbles: true}))
+const tellPlace = () => {
+  const {content: prefix} = document.querySelector("meta[name='prefix']")
+  tell({at: location.pathname.slice(prefix.length) + location.search})
+}
 
 // A route has parts such as :id, which stand for anything but a slash.
 const fits = (route, path) => {
@@ -45,11 +49,15 @@ export const inFrame = (prefix, liveSocket, mayLeave) => {
     return to.here ? move(event, to.here, ...more) : tell({leave: to.leave})
   }
 
-  window.addEventListener("phx:navigate", () => tell({at: location.pathname.slice(prefix.length) + location.search}))
+  window.addEventListener("phx:navigate", tellPlace)
 }
 
 export const FrameLink = {
-  mounted() { tell({live: true}) },
+  mounted() {
+    tell({live: true})
+    // A page can have led to another one before it was live.
+    tellPlace()
+  },
   disconnected() {
     connectionLost()
     tell({live: false})

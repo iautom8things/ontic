@@ -73,7 +73,7 @@ defmodule OnticWeb.PeerUi do
 
   defp around(conn, name, path) do
     conn
-    |> put_resp_header("location", PageLinks.there(name, "/setup/" <> encoded(path)))
+    |> put_resp_header("location", asked(conn, PageLinks.there(name, "/setup/" <> encoded(path))))
     |> send_resp(302, "")
     |> halt()
   end
@@ -125,8 +125,10 @@ defmodule OnticWeb.PeerUi do
     end
   end
 
-  defp there(%{query_string: ""}, path), do: "/peer/v1/page/" <> encoded(path)
-  defp there(conn, path), do: there(%{conn | query_string: ""}, path) <> "?" <> conn.query_string
+  defp there(conn, path), do: asked(conn, "/peer/v1/page/" <> encoded(path))
+
+  defp asked(%{query_string: ""}, path), do: path
+  defp asked(conn, path), do: path <> "?" <> conn.query_string
 
   defp encoded(path),
     do: Enum.map_join(path, "/", &URI.encode(&1, fn c -> URI.char_unreserved?(c) end))

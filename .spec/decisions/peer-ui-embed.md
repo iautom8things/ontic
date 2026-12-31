@@ -13,7 +13,7 @@ affects:
 
 # A setup page of a linked machine opens inside Ontic here
 
-Settings, Services, Domains and spaces, Updates and Evals run this way. The rest of the order below does not yet.
+Settings, Services, Domains and spaces, Updates, the tabs of Instances, and Evals run this way. The rest of the order below does not yet.
 
 ## Context
 
@@ -67,6 +67,10 @@ They use connections of their own and do not wait behind the calls of the link.
 
 Styles, scripts and pictures come from annex under the prefix, so a page always runs with the script of its own release. Their names hold a digest, and the browser keeps them.
 
+### Keys
+
+The command that starts a saved MCP server can hold a key, and none crosses a link. In a frame its field is empty and says that it is saved. A page that shows a key elsewhere has to do the same.
+
 ### Links in the page
 
 - A link to another setup page of annex stays in the frame, and the address of the page around it follows. Reload and Back work.
@@ -78,7 +82,7 @@ Styles, scripts and pictures come from annex under the prefix, so a page always 
 
 One function in `app.js` decides this, for a tap and for a move the server asks for. Inside a frame this Ontic never answers with one of its own pages, so a missed link cannot show this machine's thread as one of annex.
 
-A framed page shows no third machine. The parts that list linked machines are left out. One stays, since it is a choice annex makes for itself: on which machine the runs of an experiment go.
+A framed page shows no third machine. The parts that list linked machines are left out. That holds for the links of annex too and for its messages to others that did not arrive. They stay on the page here that has them, and a link above the frame leads to it. One stays, since it is a choice annex makes for itself: on which machine the runs of an experiment go.
 
 The address of the page around the frame has the query of the page in it, so a view or an open sheet is there after a reload.
 
@@ -117,11 +121,10 @@ It does not work there. What annex holds open to this machine carries single rea
 
 1. Settings. A copy of it exists here to compare with.
 2. Its neighbours: logins of services, updates and domains.
-3. Profiles and models, Harnesses and MCP, and Skills. They are tabs of Instances, whose own tab lists the links and stays out.
+3. The tabs of Instances: Profiles and models, Harnesses and MCP, Skills, and the card of the machine. The card has the GitHub accounts, whose sheet signs in the command line login of GitHub, and the weight. It is the only such form, so none needs an address of its own.
 4. Studio.
-5. GitHub accounts and the forms that sign in a command line login. They are sheets today and first need an address of their own.
-6. The board mirror. It is a tab of a project and needs one too. The frame shows that tab and nothing else of the project.
-7. Backfill, in the same way. It brings the first upload.
+5. The board mirror. It is a tab of a project and needs one too. The frame shows that tab and nothing else of the project.
+6. Backfill, in the same way. It brings the first upload.
 
 A copy of such a page here goes only once the page works in the frame in a real build. A link that does not get the frame keeps the copy.
 

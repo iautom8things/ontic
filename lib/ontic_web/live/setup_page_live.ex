@@ -194,14 +194,14 @@ defmodule OnticWeb.SetupPageLive do
               Open {@machine}
             </.link>
           </p>
-          <%!-- These are tabs of Instances there and not in the frame yet. --%>
+          <%!-- The links of that machine name others, which a frame does not show. --%>
           <.link
             :if={@settings? and @more?}
             id="setup-page-more"
             navigate={~p"/instances/#{@machine}/settings"}
             class="mb-3 inline-flex min-h-(--o-hit) items-center gap-1 text-body-sm font-semibold text-ink hover:underline"
           >
-            Programs, logins, MCP servers and GitHub accounts
+            More settings of {@machine}
             <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
           </.link>
           <p

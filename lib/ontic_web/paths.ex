@@ -27,6 +27,10 @@ defmodule OnticWeb.Paths do
   @spec framed?() :: boolean()
   def framed?, do: prefix() != ""
 
+  @doc "This machine in a sentence: by its name in a frame, which another machine shows."
+  @spec this_machine() :: String.t()
+  def this_machine, do: if(framed?(), do: Ontic.Instances.name(), else: "this machine")
+
   # What Phoenix.VerifiedRoutes asks an endpoint for.
 
   @doc false

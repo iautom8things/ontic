@@ -93,6 +93,8 @@ defmodule OnticWeb.UpdatesLive do
     {:noreply, assign(socket, builds_error: :stopped, reading_builds: false)}
   end
 
+  defp here, do: if(Paths.framed?(), do: Ontic.Instances.name(), else: "This machine")
+
   # A frame shows no third machine.
   defp others, do: if(Paths.framed?(), do: [], else: linked_machines())
 
@@ -154,7 +156,7 @@ defmodule OnticWeb.UpdatesLive do
               build={build}
             />
             <p :if={!elem(@asked, 1)} class="text-body-sm text-ink-2">
-              This machine has no list of what build {elem(@asked, 0)} changed.
+              {here()} has no list of what build {elem(@asked, 0)} changed.
             </p>
           </section>
           <section

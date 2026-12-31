@@ -91,7 +91,7 @@ defmodule Ontic.Mcp.Servers do
          true <- Transport.valid?(transport) do
       {:ok, transport}
     else
-      _none -> {:error, "This machine has no such program. Try its full path."}
+      _none -> {:error, "There is no such program. Try its full path."}
     end
   rescue
     _unclosed_quote -> {:error, "A quote in the command is not closed."}

@@ -117,6 +117,13 @@ defmodule OnticWeb.PeerUiTest do
     alone = conn |> put_req_header("sec-fetch-dest", "document") |> get("/peer-ui/annex/settings")
     assert redirected_to(alone) == "/instances/annex/setup/settings"
 
+    tab =
+      conn
+      |> put_req_header("sec-fetch-dest", "document")
+      |> get("/peer-ui/annex/instances?tab=mcp")
+
+    assert redirected_to(tab) == "/instances/annex/setup/instances?tab=mcp"
+
     assert conn |> put_req_header("sec-fetch-dest", "iframe") |> get("/settings") |> response(404)
     assert conn |> get("/settings") |> html_response(200)
     assert Accounts.owner_exists?()

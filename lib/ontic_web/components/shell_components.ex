@@ -2392,11 +2392,15 @@ defmodule OnticWeb.ShellComponents do
   end
 
   # A frame on another machine shows only what can open in it. What Preferences has there is not
-  # about the browser, so it goes by another name.
+  # about the browser, and Instances has the card of that machine alone, so both go by other names.
   defp settings_pages do
     if Paths.framed?() do
       for page <- Nav.settings(), OnticWeb.PageRouter.page?(page.path) do
-        if page.key == :preferences, do: %{page | label: "General"}, else: page
+        case page.key do
+          :preferences -> %{page | label: "General"}
+          :instances -> %{page | label: Ontic.Instances.name()}
+          _other -> page
+        end
       end
     else
       Nav.settings()

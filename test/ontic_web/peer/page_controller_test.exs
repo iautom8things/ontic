@@ -7,7 +7,7 @@ defmodule OnticWeb.Peer.PageControllerTest do
 
   import Ontic.RuntimeCase, only: [eventually: 1]
 
-  alias Ontic.{FleetStub, Instances, Settings, UpdaterStub}
+  alias Ontic.{FleetStub, HostCatalog, Instances, Settings, UpdaterStub}
   alias Ontic.Fleet.Peer
   alias OnticWeb.{PageEndpoint, PageRouter}
 
@@ -87,7 +87,8 @@ defmodule OnticWeb.Peer.PageControllerTest do
     prefix = "/peer-ui/" <> Instances.name()
     html = ask() |> html_response(200) |> LazyHTML.from_document()
     links = html |> LazyHTML.query("#settings-list a") |> LazyHTML.attribute("href")
-    assert links == ~w(/settings/services /domains /updates)
+    tabs = for tab <- ~w(profiles mcp skills), do: "/instances?tab=" <> tab
+    assert links == ["/settings/services"] ++ tabs ++ ["/domains", "/instances", "/updates"]
 
     for {path, page} <- [{"/settings/services", "#services-page"}, {"/domains", "#domains-page"}] do
       {:ok, view, html} = live(ask(build_conn(), "/peer/v1/page" <> path))
@@ -97,6 +98,95 @@ defmodule OnticWeb.Peer.PageControllerTest do
       refute has_element?(view, "#settings-watches")
       refute has_element?(view, "#domains-this-machine")
     end
+  end
+
+  test "the tabs of Instances are pages, and the first is the card of this machine alone" do
+    FleetStub.peer!("attic", %{status: :online})
+
+    for path <- [
+          "/instances?item=attic"
+          | for(tab <- ~w(profiles mcp skills), do: "/instances?tab=" <> tab)
+        ] do
+      assert PageRouter.page?(path)
+      {:ok, view, _html} = live(ask(build_conn(), "/peer/v1/page" <> path))
+      render_async(view)
+      assert has_element?(view, "#instances-page")
+      refute render(view) =~ "attic", path
+    end
+
+    {:ok, view, _html} = live(ask(build_conn(), "/peer/v1/page/instances"))
+    render_async(view)
+    assert has_element?(view, "#page-head h1", Instances.name())
+    refute has_element?(view, "#instance-local-label")
+
+    for gone <- ~w(#peer-instances #link-machine #fleet-queue #machine-updates #peer-sheet),
+        do: refute(has_element?(view, gone), gone)
+
+    # Where to run a command is the machine that the page is of.
+    {:ok, profiles, _html} = live(ask(build_conn(), "/peer/v1/page/instances?tab=profiles"))
+    render_async(profiles)
+    profiles |> element("#add-profile") |> render_click()
+    assert has_element?(profiles, "#add-profile-sheet", "in a terminal on " <> Instances.name())
+
+    # The linked machines are why it has a weight.
+    assert has_element?(view, "#machine-weight")
+    view |> element("#instance-github-change") |> render_click()
+    assert has_element?(view, "#github-sheet-title", "GitHub accounts on " <> Instances.name())
+  end
+
+  test "a login with no mark says who sees it, and names no third machine" do
+    HostCatalog.put_for_test(%{
+      profiles: %{
+        claude: ["fresh#{System.unique_integer([:positive])}"],
+        codex: [],
+        antigravity: [],
+        grok: []
+      }
+    })
+
+    for {domain, words} <- [work: "gets work only", personal: "gets personal only"] do
+      FleetStub.peer!("attic", %{allowed_domains: [domain]})
+      {:ok, view, _html} = live(ask(build_conn(), "/peer/v1/page/instances?tab=profiles"))
+      render_async(view)
+      assert has_element?(view, "#unmarked-logins-why", "A linked machine " <> words)
+      refute render(view) =~ "attic"
+    end
+  end
+
+  test "Check now in the frame checks this machine, and asks no other one to check itself" do
+    test = self()
+
+    FleetStub.online!("attic", %{}, fn conn ->
+      send(test, {:asked_attic, conn.request_path})
+      Plug.Conn.send_resp(conn, 404, "")
+    end)
+
+    assert_receive {:events_opened, _first}
+    {:ok, view, _html} = live(ask(build_conn(), "/peer/v1/page/instances"))
+    render_async(view)
+
+    # This machine reads its own links again, which the one that shows the frame does not have.
+    view |> element("#check-now") |> render_click()
+    assert_receive {:events_opened, _again}, 5_000
+    refute_received {:asked_attic, "/peer/v1/operator/machine/check"}
+  end
+
+  test "what starts a saved MCP server does not leave this machine, and stays when it is not typed" do
+    program = Path.join(Ontic.TestTmp.dir!("server"), "notes")
+    File.write!(program, "#!/bin/sh\nexit 1\n")
+    File.chmod!(program, 0o755)
+    typed = program <> " --shelf blue"
+    server = %{name: "notes", run: typed, domains: ["work"], reads: %{}}
+    :ok = Ontic.Mcp.Servers.save(true, server)
+
+    {:ok, view, _html} = live(ask(build_conn(), "/peer/v1/page/instances?tab=mcp"))
+    render_async(view)
+    view |> element("#mcp-server-notes") |> render_click()
+    assert has_element?(view, "#mcp-server-run[placeholder='Saved. Type to replace it.']")
+    refute render(view) =~ "--shelf"
+
+    view |> form("#mcp-server-form", server: %{domains: ["personal"]}) |> render_submit()
+    assert {:ok, [%{run: ^typed, domains: [:personal]}]} = Ontic.Mcp.Servers.list()
   end
 
   test "Updates shows this machine's own row alone, and a tap asks its updater" do
