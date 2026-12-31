@@ -29,9 +29,12 @@ surface:
   - lib/ontic/events/outgoing.ex
   - lib/ontic/events/home.ex
   - lib/ontic/events/reader.ex
+  - lib/ontic/events/lead.ex
+  - lib/ontic/events/move.ex
   - lib/ontic_web/peer/events_controller.ex
   - lib/ontic/jobs/event_poll.ex
   - lib/ontic/jobs/event_wake.ex
+  - lib/ontic/jobs/event_lead.ex
 decisions:
   - ontic.decision.event_subscriptions
   - ontic.decision.test_tiers
@@ -101,6 +104,9 @@ decisions:
 - id: ontic.events.home
   priority: must
   statement: "A login can be kept by another machine than the one that has it (`Ontic.Events.Home`). That machine has the cursor, the events seen and the wishes, and needs no login of its own. It asks a machine with the login for each read, and it alone saves, only if nothing moved the source since the question. The machine with the login never reads it by its own clock. It answers a question of the one machine that it was given to, for a login that is connected there, in the domain of the key or of the open line, with the same answer for a login that is not there, off, of the other domain or not given. It reads at most some seconds, as the person the question names, takes secrets out of the texts and gives of an event that nobody wants the key alone. With one that is wanted go its places and the marks of its adapter, a direct message, an own post or a kind to ask for, since the other machine matches it again. The text of an outside author goes along only when a place looks for words or tells it. A direct message goes only while the login's own switch is on. A cursor it did not give out last begins anew without page marks and looked-up names (`c:Provider.restart/1`), and the keys take out what comes twice. A stage copy answers neither question. `Home.give/2` offers a login with its cursor, the keys of the last day and all wishes for it. Until the offer is known to have arrived the login is read as before, and it is offered again with each read. Once one arrived, a refusal of another one changes nothing. Then its places go on at the other machine with their id, state and history, a linked machine first gets what still waited for it and then hears where to ask, and nothing is missed or told twice. A login is not given away while a machine watches a whole project through it, or when its service does not say who is signed in. A watch here that brings its work to a personal place goes on also over a link for work alone: the login and the place are both here, the wish does not say that it crosses, and this machine checks before each message that it serves both (req crossing). A place on a third machine needs a link for both. A thread that moves (req along) names the machine that keeps the login, and one that comes with a login given away here hears it there. A second machine whose login is the same person's joins the first, and another person's is refused. A login that nobody gave away is read by its own machine as before, with no question over a link."
+- id: ontic.events.lead
+  priority: must
+  statement: "With two or more machines that have a login kept here (req home), one reads and the others stand by (`Ontic.Events.Lead`). While the login is wanted, the machine that keeps it asks each of them every 15 seconds whether it is there, which asks nothing of the service. It counts questions without an answer. A question that comes more than 30 seconds after the last one, or the first since this Ontic started, starts the count again. A machine that says its login is off or not for this one counts as one that did not answer. After four in a row another machine reads, but only one that answers now, is signed in as the same person and is shown every place that is wanted. When none is, nothing changes. A read that says the login needs a sign-in is asked once more, and then another machine reads. When each one needs a sign-in, one sentence names them. A pause that the service asked for goes along with the login, and an error of the service moves nothing. The machine that should read (`preferred`, the one the login came from first) gets it back once it answered for ten minutes without a gap and its login is ready. The owner can pick another one, which then should read and stays. A change goes on from the cursor, without what only the login before could use, and a read that began before the change saves nothing, so no event is lost or told twice. A login that cannot be read is asked at its service once a minute at most. Each change is kept for 30 days with its reason, and so is the time in which no machine could read. With one machine there is no such question and no such job."
 - id: ontic.events.crossing
   priority: must
   statement: "A work login may wake a personal chat or thread when the owner points it there (`crossing` of `subscribe/3`), and never the other way round. The page warns first that work messages will reach a personal agent, and subscribes only once the owner confirmed that. An agent that asks is refused with a sentence that names the owner, and it cannot change the filter of such a subscription, only silence or end it. It needs a machine that serves both domains (`Ontic.Instances.local_domains/0`). For a login of a linked machine the link has to serve both too, as each side lists it: the wish says that it crosses, and the machine with the login drops it otherwise and says why. A login that is here and only kept by the linked machine (req home) needs no such link, and its wish says nothing of it. This is looked up as the domain is, before each read, match and message (req ends), and the subscription ends with that reason when it is no longer so. The switches for outside text and direct messages count as for every subscription."
@@ -155,6 +161,7 @@ decisions:
     - ontic.events.mcpd
     - ontic.events.linked
     - ontic.events.home
+    - ontic.events.lead
     - ontic.events.sentry
     - ontic.events.states
     - ontic.events.sentry_states

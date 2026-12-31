@@ -509,4 +509,19 @@ defmodule Ontic.Events.SlackTest do
     assert heard(subscription, new) == [{"message.created", 3600}, {"reply.created", 7200}]
     assert Repo.reload!(ctx.source).error == nil
   end
+
+  @tag spec: "ontic.events.lead"
+  test "the first read of a login says too that it needs a sign-in", ctx do
+    wanted = [%{"resources" => ["release-ops"]}]
+    put!(messages: %{}, state: "needs_sign_in")
+    assert {:sign_in, "Slack " <> _} = Slack.read(ctx.account, wanted, %{})
+    # And so does a later one, while it looks up a channel and when it knows them all.
+    put!(messages: %{}, answer: {:error, {:refused, "auth_failed", "refresh failed"}})
+    assert {:sign_in, "Slack " <> _} = Slack.read(ctx.account, wanted, %{"me" => "U0ROBIN"})
+    place = %{"id" => @release, "name" => "release-ops", "direct" => false}
+    known = %{"me" => "U0ROBIN", "places" => %{"release-ops" => place}}
+    assert {:sign_in, "Slack " <> _} = Slack.read(ctx.account, wanted, known)
+    put!(messages: %{}, answer: {:error, {:wait, 30, "slow down"}})
+    assert {:wait, 30, _} = Slack.read(ctx.account, wanted, %{"me" => "U0ROBIN"})
+  end
 end

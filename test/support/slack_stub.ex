@@ -24,7 +24,7 @@ defmodule Ontic.SlackStub do
 
   @doc """
   Puts it in place of mcpd. `messages` holds a list for each channel id, `gone` the ids Slack
-  refuses, `direct` the ids of conversations with a person, and `limit` how many reads it answers before it asks for a pause.
+  refuses, `direct` the ids of conversations with a person, `limit` how many reads it answers before it asks for a pause, and `state` how its login is.
   """
   def put!(state) do
     Ontic.TestEnv.put(Ontic.Mcpd.Client, impl: __MODULE__)
@@ -48,7 +48,7 @@ defmodule Ontic.SlackStub do
          %{
            "mount" => "slack",
            "provider" => "slack",
-           "state" => "ready",
+           "state" => Ontic.Env.fetch!(__MODULE__)[:state] || "ready",
            "tenant_id" => @team,
            "principal_id" => "U0ROBIN"
          }

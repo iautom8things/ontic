@@ -16,6 +16,7 @@ defmodule Ontic.Jobs.EventPoll do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Events, Repo, Watches}
+  alias Ontic.Jobs.EventLead
 
   @every 60
   @waiting ~w(available scheduled retryable)
@@ -28,6 +29,7 @@ defmodule Ontic.Jobs.EventPoll do
 
       Events.wanted?(id) ->
         {:ok, _next} = %{source_id: id} |> new(schedule_in: @every) |> Oban.insert()
+        EventLead.start(id)
         if Events.read(id) == :busy, do: {:snooze, 5}, else: offer(id)
 
       true ->

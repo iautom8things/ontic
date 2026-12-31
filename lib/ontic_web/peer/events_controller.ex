@@ -12,6 +12,7 @@ defmodule OnticWeb.Peer.EventsController do
     * `POST /peer/v1/agent/events/offer` - takes a login that the owner gave this machine to keep
       (ontic.events.home).
     * `POST /peer/v1/agent/events/page` - reads a login here for the machine that keeps it.
+    * `POST /peer/v1/agent/events/ready` - whether a login here can be read for that machine.
     * `POST /peer/v1/operator/threads/:slug/events` - the owner there subscribes that agent or
       thread here to a login of that machine, or with `here` to one of this machine.
 
@@ -44,6 +45,9 @@ defmodule OnticWeb.Peer.EventsController do
 
   def page(conn, params),
     do: answer(conn, Home.tell_page(conn.assigns.peer_name, domain(conn), params))
+
+  def ready(conn, params),
+    do: answer(conn, Home.tell_ready(conn.assigns.peer_name, domain(conn), params))
 
   def subscribe(conn, %{"slug" => slug} = params) do
     machine = if params["here"] == true, do: "", else: conn.assigns.peer_name

@@ -11,6 +11,8 @@ defmodule Ontic.Events.Mcpd do
   @ask_again_seconds 600
   # Without an answer nothing is known, as while mcpd starts.
   @no_answer_seconds 60
+  # Only a person can help with these, or another machine that has the same login.
+  @sign_in ~w(needs_sign_in auth_failed credential_unavailable mount_disabled not_configured)
 
   @doc """
   The mounts of `service`, each as a login. None when mcpd does not answer, as `missing/1` says.
@@ -61,16 +63,20 @@ defmodule Ontic.Events.Mcpd do
   end
 
   @doc "Who `account` is at its service, by the id the service gives. nil when it does not say."
-  @spec principal(Provider.account()) :: {:ok, String.t() | nil} | {:error, String.t()}
+  @spec principal(Provider.account()) :: {:ok, String.t() | nil} | {:error | :sign_in, String.t()}
   def principal(%{login: mount}) do
     case Client.events_probe(mount: mount) do
       {:ok, %{"mounts" => [%{"state" => "ready"} = status]}} -> {:ok, status["principal_id"]}
-      {:ok, %{"mounts" => [status]}} -> {:error, account(status)[:error]}
+      {:ok, %{"mounts" => [status]}} -> {kind(status), account(status)[:error]}
       {:error, {:refused, _code, words}} -> {:error, words}
       {:error, {_kind, words}} -> {:error, words}
       _other -> {:error, "mcpd gave an answer Ontic does not understand."}
     end
   end
+
+  defp kind(%{"state" => "needs_sign_in"}), do: :sign_in
+  defp kind(%{"error_code" => code}) when code in @sign_in, do: :sign_in
+  defp kind(_status), do: :error
 
   defp mounts do
     case Client.events_probe() do
@@ -92,7 +98,7 @@ defmodule Ontic.Events.Mcpd do
   somebody else than `account`'s `principal`, when it has one.
   """
   @spec read(String.t(), Provider.account(), String.t(), map()) ::
-          {:ok, map()} | {:error, String.t()} | {:wait, pos_integer(), String.t()}
+          {:ok, map()} | {:error | :sign_in, String.t()} | {:wait, pos_integer(), String.t()}
   def read(service, account, operation, params) do
     with {:refused, _code, words} <- ask(service, account, operation, params), do: {:error, words}
   end
@@ -101,7 +107,7 @@ defmodule Ontic.Events.Mcpd do
   @spec ask(String.t(), Provider.account(), String.t(), map()) ::
           {:ok, map()}
           | {:refused, String.t(), String.t()}
-          | {:error, String.t()}
+          | {:error | :sign_in, String.t()}
           | {:wait, pos_integer(), String.t()}
   def ask(service, %{workspace: workspace, login: mount} = account, operation, params) do
     case Client.events_read(%{"mount" => mount, "operation" => operation, "params" => params}) do
@@ -117,6 +123,9 @@ defmodule Ontic.Events.Mcpd do
 
       {:error, {:wait, seconds, _words}} ->
         {:wait, seconds, "#{name(service)} asked for a pause."}
+
+      {:error, {:refused, code, words}} when code in @sign_in ->
+        {:sign_in, words(service, code, words, mount)}
 
       {:error, {:refused, code, words}} ->
         {:refused, code, words(service, code, words, mount)}
@@ -135,7 +144,7 @@ defmodule Ontic.Events.Mcpd do
         {:error, "mcpd on #{Instances.name()} does not say who is signed in. Update it there."}
 
       _other ->
-        {:error,
+        {:sign_in,
          "#{String.capitalize(service)} on #{Instances.name()} is signed in as somebody else now. " <>
            "To go on as this person, turn it off and on there in Settings, under Services."}
     end
@@ -144,7 +153,7 @@ defmodule Ontic.Events.Mcpd do
   defp same_person(_service, _account, page), do: {:ok, page}
 
   # mcpd's other sentences are its own and hold nothing of the service.
-  defp words(service, code, _words, mount) when code in ["needs_sign_in", "auth_failed"],
+  defp words(service, code, _words, mount) when code in @sign_in,
     do: helps(service, code, mount)
 
   defp words(_service, _code, words, _mount), do: words

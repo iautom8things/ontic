@@ -40,7 +40,8 @@ defmodule Ontic.Fleet.Line do
     "usage" => :usage
   }
   @kinds ~w(threads session recall swarm events events-check events-read events-offer
-            events-page messages) ++ Map.keys(@status) ++ @tickets ++ Map.keys(@reads)
+            events-page events-ready messages) ++
+           Map.keys(@status) ++ @tickets ++ Map.keys(@reads)
   @max_question 16 * 1024
   # These carry the cursor of a login, which grows with its channels.
   @long ~w(events-offer events-page)
@@ -67,6 +68,7 @@ defmodule Ontic.Fleet.Line do
   def question(:post, "/events/read", params), do: {"events-read", params}
   def question(:post, "/events/offer", params), do: {"events-offer", params}
   def question(:post, "/events/page", params), do: {"events-page", params}
+  def question(:post, "/events/ready", params), do: {"events-ready", params}
   def question(_method, _path, _params), do: nil
 
   ## The machine that asks
@@ -268,6 +270,7 @@ defmodule Ontic.Fleet.Line do
   defp read("events-read", peer, domain, params), do: Events.tell(peer, domain, params)
   defp read("events-offer", peer, domain, params), do: Home.take(peer, domain, params)
   defp read("events-page", peer, domain, params), do: Home.tell_page(peer, domain, params)
+  defp read("events-ready", peer, domain, params), do: Home.tell_ready(peer, domain, params)
   defp read("swarm", peer, domain, params), do: Ontic.Swarms.Linked.board(peer, domain, params)
 
   # A search names its domain in `params`, or means all that the link serves.

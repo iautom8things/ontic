@@ -17,8 +17,8 @@ defmodule Ontic.Events.Home do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Events, Instances, Repo, Watches}
-  alias Ontic.Events.{Filter, Linked, Outgoing, Reader, Record, Source, Subscription, Wish}
-  alias Ontic.Jobs.EventPoll
+  alias Ontic.Events.{Filter, Lead, Linked, Outgoing, Reader, Record, Source, Subscription, Wish}
+  alias Ontic.Jobs.{EventLead, EventPoll}
 
   @open [:starting, :active, :paused]
   @offer_ms 20_000
@@ -347,6 +347,36 @@ defmodule Ontic.Events.Home do
     end
   end
 
+  @doc """
+  Whether this machine can read the login for the machine `name`, which keeps it. A plain question
+  only shows that it is there. With `probe` mcpd says whether the login is ready and whose it is,
+  and the service whether it shows the places of `wanted`.
+  """
+  @spec tell_ready(String.t(), domain(), map()) :: {:ok, map()} | {:error, String.t()}
+  def tell_ready(name, domain, params) do
+    with :ok <- awake(),
+         {:ok, source} <- kept_by(name, domain, params) do
+      wanted = Enum.filter(list(params["wanted"]), &asked?/1)
+      {:ok, ready(source, params["principal"], params["probe"] == true, wanted)}
+    end
+  end
+
+  @doc "The same for a login of this machine that it keeps itself."
+  @spec ready(Source.t(), String.t() | nil, boolean(), [map()]) :: map()
+  def ready(_source, _principal, false, _wanted), do: %{}
+
+  def ready(source, principal, true, wanted) do
+    with {:same, {:ok, ^principal}} <- {:same, Events.principal(%{source | reader: ""})},
+         :ok <- Events.directs_allowed(source, wanted),
+         :ok <- Events.shows(source, principal, wanted) do
+      %{"ready" => true}
+    else
+      {:same, {:ok, _other}} -> %{"signed_out" => "Somebody else is signed in there."}
+      {:same, {:error, why}} -> %{"signed_out" => why}
+      {:error, why} -> %{"unfit" => why}
+    end
+  end
+
   # A stage copy and one that still starts read nothing.
   defp awake,
     do:
@@ -410,7 +440,8 @@ defmodule Ontic.Events.Home do
       "more" => found.more?,
       "trouble" => found[:trouble],
       "error" => found[:error],
-      "wait" => found[:wait]
+      "wait" => found[:wait],
+      "sign_in" => found[:sign_in] == true
     }
   end
 
@@ -434,6 +465,9 @@ defmodule Ontic.Events.Home do
 
       {:error, why} ->
         Map.put(found, :error, why)
+
+      {:sign_in, why} ->
+        Map.merge(found, %{error: why, sign_in: true})
 
       {:wait, seconds, why} ->
         Map.merge(found, %{error: why, wait: seconds})
@@ -508,6 +542,7 @@ defmodule Ontic.Events.Home do
           if kept.id == nil or not kept.connected, do: keys!(source, offer.keys)
           for wish <- offer.wishes, do: wish!(source, name, domain, wish)
           if Events.wanted?(source.id), do: EventPoll.now(source.id)
+          EventLead.start(source.id)
           if old, do: Events.changed(old.id)
           Events.changed(source.id)
           source
@@ -611,6 +646,8 @@ defmodule Ontic.Events.Home do
   # One that is kept already goes on from its own cursor.
   defp keep!(%Source{id: id, connected: true} = source, _name, offer) when id != nil do
     set!(id, principal_id: offer.principal)
+    # This machine's own login is one of them from now on.
+    if source.reader == "" and not Lead.shared?(id), do: reader!(source, "", source.login)
     source
   end
 
@@ -619,6 +656,7 @@ defmodule Ontic.Events.Home do
     |> Ecto.Changeset.change(
       connected: true,
       reader: name,
+      preferred: name,
       principal_id: offer.principal,
       cursor: offer.cursor,
       version: source.version + 1,
@@ -693,7 +731,9 @@ defmodule Ontic.Events.Home do
   what outside authors wrote.
   """
   @spec read(Source.t(), [Filter.t()], boolean()) ::
-          {:ok, map()} | {:error, String.t()} | {:wait, pos_integer(), String.t()}
+          {:ok, map()}
+          | {:error | :sign_in, String.t()}
+          | {:wait, pos_integer(), String.t()}
   def read(source, wanted, text?) do
     login = login(source)
 
@@ -738,6 +778,7 @@ defmodule Ontic.Events.Home do
        when is_integer(seconds) and seconds > 0,
        do: {:wait, seconds, why}
 
+  defp stop(%{"error" => "" <> _ = why, "sign_in" => true}), do: {:sign_in, why}
   defp stop(%{"error" => "" <> _ = why}), do: {:error, why}
   defp stop(_answer), do: nil
 

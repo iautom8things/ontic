@@ -79,7 +79,7 @@ defmodule Ontic.Events.Slack do
   def principal(account) do
     case Mcpd.principal(account) do
       {:ok, nil} -> {:error, "mcpd does not say who is signed in to Slack."}
-      answer -> answer
+      answer -> waited(answer)
     end
   end
 
@@ -131,7 +131,7 @@ defmodule Ontic.Events.Slack do
   # copy: agent
   defp check(account, wanted, filter, by) do
     with {:ok, filter} <- tidy(filter),
-         {:ok, places} <- places(account, wanted) do
+         {:ok, places} <- waited(places(account, wanted)) do
       missing = Enum.reject(wanted, &places[&1])
 
       cond do
@@ -205,7 +205,7 @@ defmodule Ontic.Events.Slack do
     params = with_cursor(list(~w(public_channel private_channel mpim)), next)
 
     with {:ok, %{"items" => channels} = page} <-
-           waited(Mcpd.read(@service, account, "conversations_list", params)) do
+           Mcpd.read(@service, account, "conversations_list", params) do
       here =
         for channel <- channels,
             name <- [channel["name"], channel["id"]],
@@ -229,6 +229,7 @@ defmodule Ontic.Events.Slack do
   end
 
   defp waited({:wait, _seconds, words}), do: {:error, words}
+  defp waited({:sign_in, words}), do: {:error, words}
   defp waited(answer), do: answer
 
   defp list(types), do: %{"types" => types, "exclude_archived" => true, "limit" => @channels}
