@@ -206,7 +206,8 @@ defmodule OnticWeb.LinkedTelemetry do
 
     if harness && name,
       do: %{
-        session_id: text(json["slug"]) || name,
+        # The columns name an agent by its session. An older Ontic says none.
+        session_id: text(json["session_id"]) || text(json["slug"]) || name,
         slug: text(json["slug"]),
         name: name,
         harness: harness,
