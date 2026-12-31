@@ -202,6 +202,8 @@ async page => {
           await wheel(-300)
           await tab.waitForTimeout(400)
         }
+        // Its last wheel can still move the page, and a place counts only once that is over.
+        for (let last = NaN, now = await gap(); now !== last; last = now, now = await gap()) await tab.waitForTimeout(400)
         const reading = await first("#entries > [id^=entry-]:not([id^=entry-day-])")
         const before = await at(reading)
         await go("/")

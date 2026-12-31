@@ -38,6 +38,9 @@ async (page, {act}) => {
       const button = tab.locator("#return-live")
       if (await button.isVisible()) await button.click()
       await tab.waitForTimeout(800)
+      // WebKit on a busy machine can stop drawing with a frame still asked for, and the thread
+      // moves to its end in that frame. Asking for another one wakes it.
+      await tab.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
       must([width, at, "with none"].join(" "), await tab.evaluate(place), false)
       await tab.screenshot({path: ["wave31", width, at, "none.png"].join("-")})
     }

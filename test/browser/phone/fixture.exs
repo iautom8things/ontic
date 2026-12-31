@@ -89,9 +89,13 @@ defmodule Ontic.PhoneProbes do
       "seed-draft" => &seed_wave36/0,
       "drop-drafts" => &drop_wave36/0,
       "seed-workbench" => fn -> seed_wave21("paint-shop", %{pace: true}) end,
+      "seed-full-screen" => fn -> seed_wave21("boat-shed", %{pace: true}) end,
+      "seed-workbench-rail" => fn -> seed_wave21("rope-walk", %{pace: true}) end,
+      "seed-card-chat" => &seed_card_chat/0,
       "seed-workbench-place" => fn -> seed_wave21("sail-loft", %{pace: true}) end,
       "seed-machine-section" => fn -> seed_wave21("lamp-room") end,
-      "seed-lineage" => &seed_wave39/0,
+      # Two checks look at this crew, and the second one finds it.
+      "seed-lineage" => fn -> Agents.get("harbor-crew") || seed_wave39() end,
       "seed-thread-info" => fn -> seed_wave42(tmp) end,
       "seed-linked-projects" => &seed_wave44/0,
       "seed-linked-menu" => &seed_wave45/0,
@@ -627,9 +631,10 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
-  # A Slack draft of a mount that Ontic serves itself, so its text can change without mcpd.
+  # A Slack draft of a mount that Ontic serves itself, so its text can change without mcpd. Its
+  # session holds no conversation, so it belongs to an agent whose thread no other probe opens.
   defp seed_wave36 do
-    agent = Agents.get("triage-pm")
+    agent = Agents.get("support-desk") || support_desk()
     session = ToolsHelpers.session!(agent, %{status: :waiting})
     n = System.unique_integer([:positive]) + 900_000
 
@@ -659,6 +664,21 @@ defmodule Ontic.PhoneProbes do
     Ontic.Attention.broadcast()
   end
 
+  defp support_desk do
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: "support-desk",
+        name: "Support desk",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :ask
+      })
+
+    agent
+  end
+
   defp drop_wave36 do
     import Ecto.Query
     drafts = from h in Ontic.Holds.Hold, where: h.kind == :draft and h.backend == "local"
@@ -666,6 +686,30 @@ defmodule Ontic.PhoneProbes do
     for hold <- Ontic.Repo.all(drafts),
         %{status: :pending, ref: ref} <- [Ontic.Holds.Hold.current(hold)],
         do: {:ok, _} = Ontic.Attention.deny_draft(ref, "ontic-user")
+  end
+
+  # One decision that the questions about a card leave open, on a desk no other check answers.
+  defp seed_card_chat do
+    {:ok, %{agent: desk}} =
+      Agents.create(:owner, %{
+        slug: "batch-desk",
+        name: "Batch desk",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :ask
+      })
+
+    session = ToolsHelpers.session!(desk, %{status: :idle})
+    row = %{agent_id: desk.id, session_id: session.id, project_id: nil, turn: 1}
+
+    {:ok, _hold} =
+      Ontic.Holds.open_decision_ask(row, %{
+        topic: "Batch size",
+        question: "Raise the batch size to 50?",
+        options: [%{"label" => "Raise it"}, %{"label" => "Keep 25"}]
+      })
   end
 
   # Two decisions and a held call wait on Release desk, for the sidebar's count.

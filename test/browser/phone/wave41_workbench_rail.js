@@ -3,8 +3,8 @@
 async (page, {act}) => {
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
   const misses = []
-  await act("seed-workbench")
-  const chat = new URL("/chat/paint-shop", page.url()).href
+  await act("seed-workbench-rail")
+  const chat = new URL("/chat/rope-walk", page.url()).href
   // 1203 and 1204 px are where the questions about a card get a place of their own, 923 and 924 the rail.
   for (const colorScheme of ["light", "dark"]) for (const [width, height] of [[1728, 1080], [1440, 900], [1204, 800], [1203, 800], [924, 800], [923, 800], [390, 844]]) {
     if (colorScheme === "dark" && ![1440, 390].includes(width)) continue
