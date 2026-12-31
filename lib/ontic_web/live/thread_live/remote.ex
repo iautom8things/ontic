@@ -201,6 +201,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # How long an open tab waits after news of its machine before it reads again.
   @tab_ms 10_000
+  # A call that is not over.
+  @going [:queued, :running, :waiting, :held]
 
   # The waiting items that stand in a thread where their call ran.
   @inline ~w(ask tool_hold cross_domain field_change draft question decision_ask
@@ -2413,6 +2415,7 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> refresh_worker()
      |> put_limits()
      |> refresh_cards()
+     |> read_turn_in(@tab_ms)
      |> read_tab_later()}
   end
 
@@ -2451,7 +2454,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp on_event({"page", page}, socket) do
-    %{instance: instance, slug: slug} = socket.assigns.remote
+    %{instance: instance, slug: slug, loaded: loaded?} = socket.assigns.remote
     # Only that machine's own answer says whether a turn still waits for Retry.
     {ended, page} = Map.pop(page, "ended")
     {side, page} = Map.pop(page, "side")
@@ -2492,6 +2495,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> look(told)
     |> land_item()
     |> read_tab()
+    # What an open Activity missed while the stream was away.
+    |> then(&if(loaded?, do: follow_started(&1), else: &1))
     |> showed(page)
     |> take_again()
   end
@@ -2518,7 +2523,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     if(now.assigns.remote.session_id == was, do: woke(now), else: ran(now))
     |> put_switch()
-    |> follow_turn()
+    |> then(&if(asked(&1) == asked(socket), do: follow_turn(&1), else: follow_started(&1)))
     |> read_tab_later()
     |> count_made(socket)
     |> refresh_offer(socket.assigns.remote.waits)
@@ -2530,13 +2535,15 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp on_event({"counts", data}, socket) do
     number = &if(is_integer(data[&1]) and data[&1] > 0, do: data[&1], else: 0)
 
-    put(socket,
+    socket
+    |> put(
       counts: %{
         active: number.("active"),
         waiting: number.("waiting"),
         failed: number.("failed")
       }
     )
+    |> follow_started()
   end
 
   defp on_event({"thought", data}, socket), do: put_thought(socket, data["thought"])
@@ -3763,7 +3770,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     if connected?(socket) do
       socket
-      |> put(activity: Map.put(remote.activity, :reading, :now))
+      |> put(activity: remote.activity |> Map.delete(:news) |> Map.put(:reading, :now))
       |> start_async({:remote, :activity, {key, asked}}, fn ->
         Fleet.get_activity(instance, slug, if(asked != "latest", do: asked))
       end)
@@ -3777,11 +3784,19 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp open_call(%{assigns: %{remote: %{activity: activity}}} = socket, id)
        when is_binary(id) and id != "" do
-    %{instance: instance, slug: slug, key: key} = remote = socket.assigns.remote
-    words = activity.run && Enum.find(activity.run.calls, &(&1.call_id == id))
-    reader = remote.session_id && Fleet.session_path(instance, remote.session_id)
+    remote = socket.assigns.remote
+    reader = remote.session_id && Fleet.session_path(remote.instance, remote.session_id)
+    words = call_in(activity.run, id)
     detail = %{id: id, state: :loading, words: words, raw: nil, reader: reader}
-    socket = put(socket, activity: %{activity | detail: detail})
+    socket |> put(activity: %{activity | detail: detail}) |> read_call()
+  end
+
+  defp open_call(%{assigns: %{remote: %{activity: activity}}} = socket, _none),
+    do: put(socket, activity: %{activity | detail: nil})
+
+  # A later read of the same call takes the place of one still on its way.
+  defp read_call(%{assigns: %{remote: %{activity: %{detail: %{id: id}}} = remote}} = socket) do
+    %{instance: instance, slug: slug, key: key} = remote
 
     if connected?(socket),
       do:
@@ -3791,8 +3806,59 @@ defmodule OnticWeb.ThreadLive.Remote do
       else: socket
   end
 
-  defp open_call(%{assigns: %{remote: %{activity: activity}}} = socket, _none),
-    do: put(socket, activity: %{activity | detail: nil})
+  defp call_in(run, id), do: run && Enum.find(run.calls, &(&1.call_id == id))
+
+  # The open call reads again when the turn says that it moved on.
+  defp call_changed(%{assigns: %{remote: %{activity: %{detail: %{}} = now}}} = socket, was) do
+    before = call_in(was.run, now.detail.id)
+    call = call_in(now.run, now.detail.id)
+    # A call that opened before its turn was read has its name from it.
+    detail = %{now.detail | words: now.detail.words || call}
+    goes_on? = detail.state == :running or (before != nil and before.status in @going)
+
+    if goes_on? and (before && before.status) != (call && call.status),
+      do:
+        socket
+        |> put(activity: %{now | detail: %{detail | words: call || detail.words}})
+        |> read_call(),
+      else: put(socket, activity: %{now | detail: detail})
+  end
+
+  defp call_changed(socket, _was), do: socket
+
+  defp put_call(detail, {:ok, {:ok, %{"name" => _} = json}}, _instance) do
+    raw = RemoteActivity.raw(json)
+    state = if raw.status in [:running, :waiting], do: :running, else: :done
+
+    detail
+    |> Map.delete(:error)
+    |> Map.merge(%{state: state, raw: raw, words: detail.words || Entries.raw_words(raw)})
+  end
+
+  # Its record went with the session that ran it. What was read of it stays.
+  defp put_call(%{raw: %{} = raw} = detail, {:ok, {:error, why}}, _instance)
+       when why in [:gone, :not_found] do
+    status = (detail.words || %{})[:status] || raw.status
+    over = if status in @going, do: :stopped, else: status
+    words = Map.put(detail.words || %{}, :status, over)
+
+    detail
+    |> Map.delete(:error)
+    |> Map.merge(%{state: :done, raw: %{raw | status: over}, words: words})
+  end
+
+  defp put_call(detail, {:ok, {:error, why}}, _instance) when why in [:gone, :not_found],
+    do: %{detail | state: :gone}
+
+  # What was read before stays beside the reason and Retry.
+  defp put_call(%{raw: %{} = raw} = detail, failed, instance) do
+    status = (detail.words || %{})[:status] || raw.status
+    state = if status in @going, do: :running, else: :done
+    Map.merge(detail, %{state: state, error: refused(failed, instance)})
+  end
+
+  defp put_call(detail, failed, instance),
+    do: Map.merge(detail, %{state: :error, error: refused(failed, instance)})
 
   defp open_work(%{assigns: %{remote: %{activity: %{work: %{work_id: id}}}}} = socket, id),
     do: socket
@@ -3872,11 +3938,25 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp follow_turn(socket), do: read_turn_in(socket, 1_000)
 
-  # A read that comes sooner takes the place of a later one.
+  # What the thread started or waits on changed there, so its lists read again, also under a
+  # turn that is over.
+  defp follow_started(%{assigns: %{remote: %{activity: %{} = activity}}} = socket),
+    do: socket |> put(activity: Map.put(activity, :news, true)) |> follow_turn()
 
+  defp follow_started(socket), do: socket
+
+  # Whether what is open can still change. Latest is the running turn, also while the last read
+  # found the one before.
+  defp changes?(%{activity: activity, status: status}) do
+    activity.state == :none or match?(%{done?: false}, activity.run) or runs_on?(activity.run) or
+      activity[:news] == true or
+      (activity.asked == "latest" and status in [:running, :waiting]) or
+      Enum.any?(activity.helpers || [], &(&1.state == :running))
+  end
+
+  # A read that comes sooner takes the place of a later one.
   defp read_turn_in(%{assigns: %{remote: %{activity: %{} = activity} = remote}} = socket, ms) do
-    waits? =
-      activity.state == :none or match?(%{done?: false}, activity.run) or runs_on?(activity.run)
+    waits? = changes?(remote)
 
     case activity[:timer] do
       {_timer, sooner} when sooner <= ms ->
@@ -3903,6 +3983,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp runs_on?(_none), do: false
 
+  defp asked(%{assigns: %{remote: %{waits: waits}}}), do: Enum.map(waits, & &1.id)
+
   defp put_turn(socket, activity, {:ok, {:ok, %{"turn" => %{"id" => _} = turn} = json}}) do
     now = %{
       activity
@@ -3911,7 +3993,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         helpers: RemoteActivity.asked(json)
     }
 
-    socket |> put(activity: now) |> work_changed(activity)
+    socket |> put(activity: now) |> work_changed(activity) |> call_changed(activity)
   end
 
   defp put_turn(socket, activity, {:ok, {:ok, none}}) do
@@ -4025,6 +4107,18 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("refresh_subagent", _params, socket), do: {:noreply, read_work(socket)}
+
+  def handle_event("read_call", _params, socket) do
+    case socket.assigns.remote.activity do
+      %{detail: %{} = detail} = activity ->
+        detail = Map.delete(detail, :error)
+        detail = if detail.raw, do: detail, else: %{detail | state: :loading}
+        {:noreply, socket |> put(activity: %{activity | detail: detail}) |> read_call()}
+
+      _closed ->
+        {:noreply, socket}
+    end
+  end
 
   def handle_event("toggle_thought", _params, %{assigns: %{remote: remote}} = socket) do
     case remote.thought do
@@ -4846,16 +4940,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, :call, {key, id}}, result, socket) do
     case socket.assigns.remote do
       %{key: ^key, activity: %{detail: %{id: ^id} = detail} = activity} ->
-        detail =
-          with {:ok, {:ok, %{"name" => _} = json}} <- result do
-            raw = RemoteActivity.raw(json)
-            state = if raw.status in [:running, :waiting], do: :running, else: :done
-            words = detail.words || Entries.raw_words(raw)
-            %{detail | state: state, raw: raw, words: words}
-          else
-            _failed -> %{detail | state: :gone}
-          end
-
+        detail = put_call(detail, result, socket.assigns.remote.instance)
         {:noreply, put(socket, activity: %{activity | detail: detail})}
 
       _left ->

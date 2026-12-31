@@ -8302,7 +8302,7 @@ defmodule OnticWeb.ThreadComponents do
   Back, Esc, the X, a drag down and a scrim tap close it through `close`.
 
   `detail` is `%{id, state, words, raw, reader}`: `state` is :loading,
-  :running, :done or :gone; `words` the call's `Ontic.Activity` words and
+  :running, :done, :gone or :error (then `error` says why); `words` the call's `Ontic.Activity` words and
   status; `raw` its name, input, output, times and status from the
   session's call cache or the harness's storage; `reader` the link to the
   session reader's turn. Asked shows the input as rows, never JSON;
@@ -8425,6 +8425,8 @@ defmodule OnticWeb.ThreadComponents do
           <p id="call-detail-gone" class="text-graphite">
             Ontic can't find this call in the session history.
           </p>
+        <% :error -> %>
+          <.call_error error={@detail.error} />
         <% _state -> %>
           <.asked id="call-detail-asked" name={@raw[:name]} input={@raw[:input]} words={@words} />
           <.bounded_returned :if={@detail[:bounded]} detail={@detail} />
@@ -8434,6 +8436,10 @@ defmodule OnticWeb.ThreadComponents do
             state={@detail.state}
             raw={@raw}
             words={@words}
+          />
+          <.call_error
+            :if={@detail[:error]}
+            error={@detail.error <> " This is what was read before."}
           />
           <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 border-t border-line pt-1">
             <button
@@ -8473,6 +8479,15 @@ defmodule OnticWeb.ThreadComponents do
           </div>
           <pre :if={!@detail[:bounded]} id="call-detail-raw" hidden>{@raw[:output]}</pre>
       <% end %>
+    </div>
+    """
+  end
+
+  defp call_error(assigns) do
+    ~H"""
+    <div id="call-detail-error" class="grid justify-items-start gap-2">
+      <p role="status" class="text-graphite">{@error}</p>
+      <.button id="call-detail-retry" size="sm" phx-click="read_call">Retry</.button>
     </div>
     """
   end
@@ -8664,6 +8679,7 @@ defmodule OnticWeb.ThreadComponents do
     status =
       case {state, words[:status] || raw[:status]} do
         {:loading, _} -> "Loading"
+        {:error, nil} -> nil
         {:running, _} -> "Running"
         {_, :failed} -> "Failed"
         {_, :denied} -> "Denied"

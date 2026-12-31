@@ -193,6 +193,9 @@ decisions:
 - id: ontic.web.threads.req.linked_panels
   priority: must
   statement: "The panels beside another machine's thread show nothing old as if it were new. A file in the workbench is read again each time it is opened. Until the answer comes the text that was read stands there. When the read fails it stays, and #workbench-file-kept says why and when it was read. A file that is gone there says so. When that machine no longer shows the thread, every panel closes, and the page drops what it had read of it, also what a closed workbench held and what was on its way. What the owner wrote stays. Fresh session tells a session that did not end, which is an error, from a thread with no session."
+- id: ontic.web.threads.req.linked_activity_current
+  priority: must
+  statement: "An open Activity on another machine's thread stays as that thread's own page has it. Latest gives way to the running turn, also when the turn it showed is over, and a turn that was picked stays. An open call is read again when its turn says that the call moved on. When its record went with the session, it reads Stopped and keeps what was read of it. A call that machine does not have reads as gone. A call that could not be read says why and has Retry (#call-detail-retry), beside what was read of it before. The lists of what the thread started and asked are read again when that machine counts something else, when what the thread waits on changes, and with any change while a helper works, also under a turn that is over. After the stream was away the open turn is read once more. Reads come at most once a second and one at a time."
 - id: ontic.web.threads.req.remote_files
   priority: must
   statement: "The composer of another machine's thread attaches pictures and files as a thread's own does (req.image_attachments, req.file_attachments), with their previews from this machine. On Send the message is kept here (req.kept_messages) and reads Sending to <machine> until that machine has every file, and the message goes only with all of them. A machine whose Ontic takes no files gets one picture with its message, and more than that waits with the reason on its bubble. Each goes as the body of its own POST /peer/v1/operator/threads/:slug/files?name=, never through memory whole, and the send then names the files it took. That machine takes only files stored for that thread, by their content and never by a path it was sent. Bubbles carry their attachments, and this machine serves one from there at /instances/<machine>/files/a/<id>, behind the login, for the domains that machine allows."
@@ -1769,6 +1772,7 @@ decisions:
     - ontic.web.threads.req.linked_started
     - ontic.web.threads.req.remote_activity
     - ontic.web.threads.req.linked_panels
+    - ontic.web.threads.req.linked_activity_current
     - ontic.web.threads.req.remote_files
     - ontic.web.threads.req.remote_thread_usage
     - ontic.web.threads.req.thread_place
