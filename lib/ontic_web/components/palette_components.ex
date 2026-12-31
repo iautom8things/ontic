@@ -740,7 +740,7 @@ defmodule OnticWeb.PaletteComponents do
       ) ++
       Enum.map(
         fleet[:projects] || [],
-        &fleet_row(&1, "project", %{label: &1.slug, glyph: :project})
+        &fleet_row(&1, "project", %{label: &1.name, glyph: :project})
       ) ++
       Enum.map(fleet[:pull_requests] || [], fn pull_request ->
         row = result(:pull_requests, pull_request)

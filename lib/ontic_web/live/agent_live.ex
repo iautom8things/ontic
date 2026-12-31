@@ -2409,7 +2409,7 @@ defmodule OnticWeb.AgentLive do
       protected?: Agents.protected?(agent),
       archived?: not is_nil(agent.archived_at),
       open: "/chat/" <> agent.slug,
-      new_here: if(lead, do: %{project_id: lead.id}, else: %{agent: agent.slug})
+      new_here: if(lead, do: %{project_id: lead.id, pick: "machine"}, else: %{agent: agent.slug})
     }
   end
 

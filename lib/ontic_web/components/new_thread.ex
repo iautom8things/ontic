@@ -11,8 +11,19 @@ defmodule OnticWeb.NewThread do
   alias OnticWeb.DomainFocus
   alias OnticWeb.ThreadLive.Thread
 
-  @doc "Only general New thread actions offer another machine."
+  @doc """
+  The machines that a New thread action offers beside this one: all that take a thread, or with
+  `pick` on a project those that have it. An action on an agent, and one whose machine is picked
+  already, offers none.
+  """
   def machines(%{"local" => "true"}), do: []
+
+  def machines(%{"project_id" => id, "pick" => "machine"}) when is_binary(id) do
+    with %{} = project <- Projects.get(id, as: :owner),
+         do: project |> Remote.hosts() |> Map.keys() |> Enum.sort(),
+         else: (_gone -> [])
+  end
+
   def machines(%{"project_id" => id}) when is_binary(id) and id != "", do: []
   def machines(%{"agent" => slug}) when is_binary(slug) and slug != "", do: []
   def machines(_params), do: Remote.thread_machines(DomainFocus.get())
@@ -26,10 +37,15 @@ defmodule OnticWeb.NewThread do
         instance: nil,
         choices: [],
         error: nil,
+        starting: nil,
+        project: assigns[:project],
         anchor: if(assigns[:machine], do: "#new-where", else: "#rail-new-thread")
       )
 
     case assigns do
+      %{machine: name, project: %{there: _slugs}} when is_binary(name) ->
+        {:ok, start(socket, name)}
+
       %{machine: name} when is_binary(name) ->
         {:noreply, socket} = handle_event("machine", %{"name" => name}, socket)
         {:ok, socket}
@@ -49,6 +65,13 @@ defmodule OnticWeb.NewThread do
 
   @impl Phoenix.LiveComponent
   def handle_event("close", _, socket), do: {:noreply, assign(socket, machines: nil)}
+
+  def handle_event("machine", _params, %{assigns: %{starting: "" <> _}} = socket),
+    do: {:noreply, socket}
+
+  def handle_event("machine", %{"name" => name}, %{assigns: %{project: %{there: slugs}}} = socket)
+      when is_map_key(slugs, name),
+      do: {:noreply, start(socket, name)}
 
   def handle_event("machine", %{"name" => name}, socket) do
     if name in (socket.assigns.machines || []) do
@@ -87,6 +110,28 @@ defmodule OnticWeb.NewThread do
   end
 
   def handle_event("create", _, socket), do: {:noreply, socket}
+
+  # The project is picked already, so its thread opens at once.
+  defp start(%{assigns: %{project: %{there: slugs} = project}} = socket, name) do
+    choice = %{project: slugs[name], name: project.name, domain: project.domain}
+
+    socket
+    |> assign(starting: name, error: nil)
+    |> start_async({:start, name}, fn -> Remote.create_thread(name, DomainFocus.get(), choice) end)
+  end
+
+  @impl Phoenix.LiveComponent
+  # Closed while it started, it leads nowhere.
+  def handle_async({:start, _name}, _answer, %{assigns: %{machines: nil}} = socket),
+    do: {:noreply, socket}
+
+  def handle_async({:start, _name}, {:ok, {:ok, path}}, socket),
+    do: {:noreply, push_navigate(socket, to: path)}
+
+  def handle_async({:start, name}, answer, socket) do
+    reason = with {:ok, {:error, reason}} <- answer, do: reason
+    socket |> assign(starting: nil) |> failed(name, reason)
+  end
 
   defp refused(socket, text), do: {:noreply, assign(socket, error: {:refused, text})}
   defp failed(socket, _name, {:refused, text}), do: refused(socket, text)
@@ -332,16 +377,29 @@ defmodule OnticWeb.NewThread do
             }
           </script>
         <% else %>
-          <h2 class="px-3 py-2 text-body font-semibold">Machine</h2>
-          <div class="grid min-h-0 grid-cols-1 gap-3 overflow-y-auto">
+          <h2 class="px-3 py-2 text-body font-semibold wrap-anywhere">
+            {if @project, do: "New thread in " <> @project.name, else: "Machine"}
+          </h2>
+          <div
+            id="new-thread-machines"
+            phx-hook={@project && ".Opens"}
+            class="grid min-h-0 grid-cols-1 gap-3 overflow-y-auto"
+          >
             <.button
+              :if={@project[:id] || !@project}
               type="button"
               intent={:tertiary}
               id="new-thread-local"
               class="w-full justify-start gap-2"
               phx-click={
                 JS.push("close", target: @myself)
-                |> JS.push(OnticWeb.Live.Shell.new_thread_event(), value: %{local: "true"})
+                |> JS.push(new_thread_event(),
+                  value:
+                    Map.merge(
+                      %{local: "true"},
+                      if(@project, do: %{project_id: @project.id}, else: %{})
+                    )
+                )
               }
             >
               <.instance_tag
@@ -355,6 +413,7 @@ defmodule OnticWeb.NewThread do
               intent={:tertiary}
               id={"new-thread-peer-#{name}"}
               class="w-full justify-start"
+              disabled={@starting != nil}
               phx-click="machine"
               phx-target={@myself}
               phx-value-name={name}
@@ -364,8 +423,9 @@ defmodule OnticWeb.NewThread do
                 class="min-w-0 shrink! text-start whitespace-normal wrap-anywhere"
               />
               <.machine_load name={name} />
+              <.spinner :if={@starting == name} size="sm" class="ml-auto" />
             </.button>
-            <div class="border-t border-line pt-2">
+            <div :if={!@project} class="border-t border-line pt-2">
               <.button
                 type="button"
                 intent={:tertiary}

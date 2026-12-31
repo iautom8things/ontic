@@ -1087,6 +1087,40 @@ defmodule OnticWeb.Live.Shell do
     {:halt, socket}
   end
 
+  # A project that only a linked machine has: its thread opens there at once.
+  defp handle_event(@new_thread, %{"machine" => name, "there" => slug}, socket) do
+    with %{} = project <- Enum.find(Remote.projects(), &(&1.instance == name and &1.slug == slug)) do
+      send_update(OnticWeb.NewThread,
+        id: "shell-new-thread",
+        machines: [name],
+        machine: name,
+        project: %{name: project.name, domain: project.domain, there: %{name => slug}}
+      )
+    end
+
+    {:halt, socket}
+  end
+
+  defp handle_event(@new_thread, %{"project_id" => id, "pick" => "machine"} = params, socket) do
+    with [_ | _] = machines <- OnticWeb.NewThread.machines(params),
+         %{} = project <- Ontic.Projects.get(id, as: :owner) do
+      send_update(OnticWeb.NewThread,
+        id: "shell-new-thread",
+        machines: machines,
+        project: %{
+          id: project.id,
+          name: project.name,
+          domain: project.domain,
+          there: Remote.hosts(project)
+        }
+      )
+
+      {:halt, socket}
+    else
+      _only_here -> local_thread(params, socket)
+    end
+  end
+
   defp handle_event(@new_thread, params, socket) do
     case OnticWeb.NewThread.machines(params) do
       [] ->

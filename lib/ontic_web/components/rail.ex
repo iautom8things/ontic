@@ -763,7 +763,7 @@ defmodule OnticWeb.Rail do
         project_row(assigns, {peer.domain, peer.slug}, active == {:projects, "peer:" <> key}, %{
           id: "peer-project-" <> key,
           path: peer.path,
-          label: peer.slug,
+          label: peer.name,
           domain: nil,
           instance: peer.instance
         })
@@ -790,10 +790,10 @@ defmodule OnticWeb.Rail do
           into: %{},
           do: {{child[:domain], child.key}, child.label}
 
-    for %{slug: slug, domain: domain} <- assigns.peer_projects,
+    for %{slug: slug, name: name, domain: domain} <- assigns.peer_projects,
         Remote.in_focus?(domain, focus),
         into: here,
-        do: {{domain, slug}, here[{domain, slug}] || slug}
+        do: {{domain, slug}, here[{domain, slug}] || name}
   end
 
   # The peers, their live agents and their projects, read from the fleet

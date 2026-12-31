@@ -93,6 +93,7 @@ defmodule Ontic.PhoneProbes do
       "seed-machine-section" => fn -> seed_wave21("lamp-room") end,
       "seed-lineage" => &seed_wave39/0,
       "seed-thread-info" => fn -> seed_wave42(tmp) end,
+      "seed-linked-projects" => &seed_wave44/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -1822,6 +1823,44 @@ defmodule Ontic.PhoneProbes do
       {:ok,
        %{source: Ontic.PhoneProbes.page("Weekly review", "#7c3aed"), type: "html", version: 1}}
     end
+  end
+
+  # Projects of two linked machines: with names, one opened by hand for the link, one that this
+  # machine has too, and one on an older Ontic that sends slugs alone.
+  defp seed_wave44 do
+    for name <- ~w(Cedar Harbor) do
+      slug = String.downcase(name)
+      {:ok, project} = Ontic.Projects.create(:owner, %{name: name, slug: slug, domain: :work})
+      {:ok, project} = Ontic.Projects.update(:owner, project, %{rail_pinned: true})
+      {:ok, _lead} = Ontic.Projects.Lead.ensure(:owner, project)
+    end
+
+    leads =
+      for {slug, name, more} <- [
+            {"cedar", "Cedar", %{"no_repo" => true}},
+            {"larch", "The larch", %{}},
+            {"quarry", "Quarry delivery schedule and rota", %{}},
+            {"rose-garden", "Rose garden", %{"domain" => "personal", "shared" => true}}
+          ] do
+        lead = %{"slug" => slug <> "-pm", "name" => name <> " lead"}
+        Map.merge(%{"slug" => slug, "name" => name, "domain" => "work", "lead" => lead}, more)
+      end
+
+    listed =
+      for %{"slug" => slug, "domain" => "work"} <- leads,
+          do: %{"slug" => slug, "domain" => "work"}
+
+    Store.update(
+      "sparebox",
+      &%{&1 | snapshot: Map.merge(&1.snapshot, %{"projects" => listed, "leads" => leads})}
+    )
+
+    changed("sparebox")
+
+    FleetStub.peer!("annex", %{
+      last_seen_at: DateTime.utc_now(),
+      snapshot: %{"waiting" => [], "agents" => [], "workers" => [], "projects" => ["orchard"]}
+    })
   end
 
   # One update of all machines, by the real server over a stand-in updater. sparebox takes it,

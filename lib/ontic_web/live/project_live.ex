@@ -160,6 +160,7 @@ defmodule OnticWeb.ProjectLive do
          catalog: [],
          catalog_status: nil,
          shown_projects: [],
+         shown_peers: [],
          repos: [],
          repo_total: 0,
          filtered?: false,
@@ -507,7 +508,11 @@ defmodule OnticWeb.ProjectLive do
       ) ++
         for e <- untracked, keep?.(e.domain, [e.display_name, e.repo_key, e.path]), do: {:repo, e}
 
+    focus = socket.assigns[:domain_focus] || :all
+    peers = Enum.filter(socket.assigns.peer_projects, &Remote.in_focus?(&1.domain, focus))
+
     assign(socket,
+      shown_peers: for(p <- peers, keep?.(p.domain, [p.name, p.slug, p.instance]), do: p),
       shown_projects:
         for(p <- tracked, keep?.(p.domain, [p.name, p.slug, p.repo_key, p.workdir]), do: p),
       shown_archived:
@@ -519,7 +524,7 @@ defmodule OnticWeb.ProjectLive do
       repos: if(socket.assigns.all_repos?, do: repos, else: Enum.take(repos, @repo_cap)),
       repo_total: length(repos),
       filtered?: needle != "" or domain != nil,
-      hidden: length(tracked) + length(repo_projects) + length(untracked),
+      hidden: length(tracked) + length(repo_projects) + length(untracked) + length(peers),
       empty?: projects == [] and archived_projects == [] and catalog == []
     )
   end
@@ -3300,7 +3305,10 @@ defmodule OnticWeb.ProjectLive do
   def handle_info(:fleet_refreshed, %{assigns: %{live_action: :index}} = socket),
     do:
       {:noreply,
-       socket |> assign(peer_projects: Linked.only_there(Remote.projects())) |> put_led()}
+       socket
+       |> assign(peer_projects: Linked.only_there(Remote.projects()))
+       |> assign_index_view()
+       |> put_led()}
 
   def handle_info(
         :fleet_refreshed,
@@ -4071,6 +4079,7 @@ defmodule OnticWeb.ProjectLive do
         <.empty_state
           :if={
             @filtered? and @hidden > 0 and @shown_projects == [] and @repo_total == 0 and
+              @shown_peers == [] and
               (not @show_archived? or @shown_archived == [])
           }
           id="projects-no-match"
@@ -4159,9 +4168,7 @@ defmodule OnticWeb.ProjectLive do
             />
           </ul>
         </section>
-        <.peer_projects projects={
-          Enum.filter(@peer_projects, &Remote.in_focus?(&1.domain, @domain_focus))
-        } />
+        <.peer_projects projects={@shown_peers} />
         <%!-- The phone keeps the page's secondary actions in one row at the
              end of the list (docs/design/STYLE.md, Phone rows). --%>
         <div
@@ -5306,7 +5313,7 @@ defmodule OnticWeb.ProjectLive do
     if source, do: "#{base} #{source}", else: base
   end
 
-  # The projects other machines' workers run in, read only.
+  # The projects that only another machine has. Each opens its page there.
   attr :projects, :list, required: true
 
   defp peer_projects(assigns) do
@@ -5321,7 +5328,13 @@ defmodule OnticWeb.ProjectLive do
             class="flex min-h-(--o-row) items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-hover max-desk:min-h-(--o-hit)"
           >
             <Glyphs.kind_glyph kind={:project} class="size-3.5 text-icon" />
-            <span class="min-w-0 flex-1 truncate text-body-sm text-ink">{p.slug}</span>
+            <span class="grid min-w-0 flex-1">
+              <span class="truncate text-body-sm text-ink">{p.name}</span>
+              <span :if={p.domain || p.pm} class="truncate text-meta text-graphite">
+                {p.domain && OnticWeb.ProjectComponents.domain_label(p.domain) <> " project."}{p.pm &&
+                  " PM: #{p.pm}."}
+              </span>
+            </span>
             <.instance_tag name={p.instance} class="shrink-0" />
             <.icon name="hero-chevron-right-mini" class="size-4 text-icon" />
           </.link>

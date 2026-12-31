@@ -1924,7 +1924,8 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   The projects a peer's snapshot names — from its workers, explicit `projects`
   list, agents, waiting items and the projects it shares — one each, for the rail and /projects:
-  `%{key, instance, slug, path, down, domain}`.
+  `%{key, instance, slug, name, pm, opened?, path, down, domain}`, where `opened?` says that the
+  owner opened it for a link that has not its domain.
   """
   @spec projects([map()]) :: [item()]
   def projects(peers \\ Store.list()) do
@@ -1940,6 +1941,28 @@ defmodule Ontic.Fleet.Remote do
 
     (from_workers ++ from_snapshots)
     |> Enum.uniq_by(&{&1.instance, &1.slug})
+    |> named(peers)
+  end
+
+  # The list of leads has each project's name and its PM. An older Ontic sends none, so there a
+  # project goes by its slug.
+  defp named(projects, peers) do
+    told =
+      for {peer, %{"leads" => entries}} when is_list(entries) <- with_snapshot(peers),
+          %{"slug" => slug} = entry <- entries,
+          into: %{},
+          do: {{peer.name, slug}, entry}
+
+    for project <- projects do
+      entry = told[{project.instance, project.slug}] || %{}
+      pm = with %{"name" => name} <- entry["lead"], do: present(name)
+
+      Map.merge(project, %{
+        name: present(entry["name"]) || project.slug,
+        pm: pm,
+        opened?: entry["shared"] == true
+      })
+    end
   end
 
   defp snapshot_projects(peer, snapshot) do
@@ -2047,12 +2070,12 @@ defmodule Ontic.Fleet.Remote do
       |> Enum.reject(&MapSet.member?(listed, {&1.instance, &1.ref}))
       |> Enum.map(&Map.put(&1, :old, &1.state not in @live_states and Ontic.Search.old?(&1.at)))
 
-    projects = peers |> projects() |> Enum.filter(&hit?.([&1.slug]))
+    projects = peers |> projects() |> Enum.filter(&hit?.([&1.name, &1.slug]))
 
     %{
       threads: best.(threads, &[&1.label], & &1.last_active_at),
       workers: best.(workers, &[&1.title, &1.ref], & &1.at),
-      projects: best.(projects, &[&1.slug], fn _project -> nil end),
+      projects: best.(projects, &[&1.name, &1.slug], fn _project -> nil end),
       pull_requests: peers |> pr_watches() |> Ontic.Search.PullRequests.linked(words, limit)
     }
   end
@@ -2997,6 +3020,20 @@ defmodule Ontic.Fleet.Remote do
   # that machine starts it on, so only the grant decides it.
   defp open?(%{project: nil, domain: domain}, access), do: domain in access.standalone
   defp open?(%{domain: domain}, access), do: domain in access.project
+
+  @doc """
+  The linked machines that have `project` and take a thread now, each with the project's slug
+  there.
+  """
+  @spec hosts(Project.t(), [map()]) :: %{String.t() => String.t()}
+  def hosts(%Project{domain: domain} = project, peers \\ Store.list()) do
+    take = for peer <- peers, thread_domains(peer, domain) != [], do: peer.name
+
+    for %{machine: name, project_slug: "" <> _ = slug} <- lead_pins(project, peers),
+        name in take,
+        into: %{},
+        do: {name, slug}
+  end
 
   @doc "Create once on the selected machine, checking the current focus and grant again."
   def create_thread(instance, focus, choice) do

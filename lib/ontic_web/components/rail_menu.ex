@@ -21,13 +21,14 @@ defmodule OnticWeb.RailMenu do
 
   @doc """
   The rows a right click opens a menu on, as a CSS selector: Home, a thread row
-  (never a helper's or a council's), another machine's row and a pinned project.
+  (never a helper's or a council's), another machine's row, a pinned project and a project of
+  another machine.
   """
   @spec rows() :: String.t()
   def rows,
     do:
       "#nav-home, [id^=thread-row-]:not([data-helper-row]):not([id^=thread-row-council-]), " <>
-        "[id^=peer-thread-], [id^=nav-projects-]"
+        "[id^=peer-thread-], [id^=nav-projects-], [id^=peer-project-]:not([id^=peer-project-row-])"
 
   @doc "Handles a `ctx_` event of the menu or its sheets."
   @spec handle(String.t(), map(), Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
@@ -156,6 +157,7 @@ defmodule OnticWeb.RailMenu do
   defp row_key("thread-row-council-" <> _id), do: nil
   defp row_key("thread-row-" <> slug), do: {:local, slug}
   defp row_key("peer-thread-" <> key), do: {:peer, key}
+  defp row_key("peer-project-" <> key), do: {:peer_project, key}
   defp row_key(dom), do: {:place, dom}
 
   defp describe(:place, dom, assigns) do
@@ -189,6 +191,24 @@ defmodule OnticWeb.RailMenu do
           tickets?: Ontic.Workers.Tickets.project_boards(project) != [],
           backfill: if(Ontic.Handover.handover?(project), do: "handover", else: "backfill")
         }
+    end
+  end
+
+  # A project that only another machine has: what its own page there can do from here.
+  defp describe(:peer_project, key, assigns) do
+    with %{} = project <- Enum.find(assigns[:peer_projects] || [], &(&1.key == key)) do
+      %{
+        kind: :peer_project,
+        label: project.name,
+        handle: project.slug,
+        instance: project.instance,
+        path: project.path,
+        tickets?: not project.opened?,
+        # One opened by hand for the link lies outside the domains it may start things in.
+        new?:
+          not project.opened? and project.domain != nil and
+            project.instance in Remote.thread_machines(project.domain)
+      }
     end
   end
 
@@ -264,7 +284,7 @@ defmodule OnticWeb.RailMenu do
       live: Ontic.Sessions.live_id(agent, record.id),
       target: target,
       group: ThreadGroups.group_of(target),
-      new_here: record.project_id && %{project_id: record.project_id}
+      new_here: record.project_id && %{project_id: record.project_id, pick: "machine"}
     })
   end
 
@@ -284,7 +304,8 @@ defmodule OnticWeb.RailMenu do
       live: Ontic.Sessions.live_id(agent),
       target: target,
       group: ThreadGroups.group_of(target),
-      new_here: if(project_id, do: %{project_id: project_id}, else: %{agent: agent.slug})
+      new_here:
+        if(project_id, do: %{project_id: project_id, pick: "machine"}, else: %{agent: agent.slug})
     })
   end
 
@@ -526,7 +547,9 @@ defmodule OnticWeb.RailMenu do
       <:item
         id="rail-ctx-project-new"
         icon="hero-pencil-square-mini"
-        on_pick={JS.push(Shell.new_thread_event(), value: %{project_id: @ctx.project.id})}
+        on_pick={
+          JS.push(Shell.new_thread_event(), value: %{project_id: @ctx.project.id, pick: "machine"})
+        }
       >
         New thread in {@ctx.label}
       </:item>
@@ -567,6 +590,48 @@ defmodule OnticWeb.RailMenu do
         on_pick={pick("unpin_project", @target)}
       >
         Unpin from sidebar
+      </:item>
+    </.context_menu>
+    """
+  end
+
+  defp row_menu(%{ctx: %{kind: :peer_project}} = assigns) do
+    assigns = assign(assigns, close: JS.push("ctx_close", target: assigns.target))
+
+    ~H"""
+    <.context_menu
+      id="rail-ctx-menu"
+      label="Project actions"
+      x={@ctx.x}
+      y={@ctx.y}
+      close={@close}
+      opener={@ctx.dom}
+    >
+      <:item
+        :if={@ctx.new?}
+        id="rail-ctx-project-new"
+        icon="hero-pencil-square-mini"
+        on_pick={
+          JS.push(Shell.new_thread_event(), value: %{machine: @ctx.instance, there: @ctx.handle})
+        }
+      >
+        New thread in {@ctx.label}
+      </:item>
+      <:item
+        :if={@ctx.tickets?}
+        id="rail-ctx-project-tickets"
+        icon="hero-ticket-mini"
+        navigate={@ctx.path <> "?tab=tickets"}
+      >
+        Tickets
+      </:item>
+      <:item
+        id="rail-ctx-copy-slug"
+        icon="hero-hashtag-mini"
+        copy={@ctx.handle}
+        on_pick={JS.push("shell_copied", value: %{what: "slug"})}
+      >
+        Copy slug
       </:item>
     </.context_menu>
     """
