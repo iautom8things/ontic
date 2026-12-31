@@ -810,7 +810,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       "made_by" => made_by(thread, only),
       # What this machine takes and answers, for one that asks (req.remote_activity).
       "takes" =>
-        ~w(files activity work place stop_started turn_diff councils swarms take_back names sources) ++
+        ~w(files activity work place stop_started turn_diff councils swarms swarm_acts take_back names
+           sources) ++
           RemoteTabs.names() ++ files(thread, session, only),
       "own_servers" => OnticWeb.OwnServersSwitch.json(thread),
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.

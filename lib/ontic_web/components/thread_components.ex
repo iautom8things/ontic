@@ -10019,7 +10019,9 @@ defmodule OnticWeb.ThreadComponents do
             const button = this.el.querySelector("button[type=submit]")
             if (!button.disabled && this.input.value.trim()) this.el.requestSubmit(button)
           })
-          this.handleEvent(this.el.dataset.accepted, () => {
+          // With the text that was accepted, what they wrote since then stays.
+          this.handleEvent(this.el.dataset.accepted, ({text} = {}) => {
+            if (text != null && this.input.value.trim() !== text) return
             this.input.value = ""
             this.grow()
           })

@@ -12,7 +12,7 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
   alias Ontic.{Agents, FakeHarness, FleetStub, Repo, ToolsHelpers}
   alias Ontic.Swarms.{Member, Post, Swarm}
   alias Ontic.Workers.Worker
-  alias OnticWeb.Peer.ThreadTabsController
+  alias OnticWeb.Peer.{OperatorController, ThreadTabsController}
   alias OnticWeb.ThreadLive.{Remote, RemoteSwarm, Thread}
 
   @base "/peer/v1/operator/threads/triage-pm"
@@ -114,6 +114,16 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
     end)
 
     answer
+  end
+
+  # As the operator route runs it. What it did stands when the answer gets lost.
+  defp ask(conn, ["act", act]) do
+    {:ok, body, conn} = Plug.Conn.read_body(conn)
+
+    %{conn | params: Map.merge(Jason.decode!(body), %{"slug" => "triage-pm", "act" => act})}
+    |> Plug.Conn.assign(:peer_domains, [:work, :personal])
+    |> Plug.Conn.assign(:peer_name, "laptop")
+    |> OperatorController.call(:thread_act)
   end
 
   defp ask(conn, ["swarms", id | what]) do
@@ -232,9 +242,6 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
     send(view.pid, {:remote_board, Ontic.Fleet.Remote.key("annex", "triage-pm"), c.swarm.id})
     shown?(view, "#swarm-post-2", "At seven.")
     assert has_element?(view, "#swarm-post-1")
-    # Writing and stopping stay on that machine.
-    refute has_element?(view, "#swarm-foot")
-    refute has_element?(view, "#swarm-input")
 
     render_patch(view, @path)
     refute has_element?(view, "#swarm-room")
@@ -286,6 +293,125 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
       refute has_element?(view, "#swarm-post-1")
       refute has_element?(view, "#swarm-title")
     end
+  end
+
+  defp write(view, text, to \\ ""),
+    do: render_submit(view, "swarm_post", %{"post" => text, "to" => to})
+
+  test "a post from here stands on the board there once, also after a lost answer", c do
+    answer = annex!(c)
+    {:ok, view, _html} = live(c.conn, @path <> "?swarm=" <> c.swarm.id)
+    shown?(view, "#swarm-empty", "Write the first one below.")
+    assert has_element?(view, "#swarm-input")
+
+    lost = fn conn ->
+      path = String.replace_prefix(conn.request_path, @base, "")
+      ask(conn, String.split(path, "/", trim: true))
+      Req.Test.transport_error(conn, :timeout)
+    end
+
+    Agent.update(answer, fn _ -> lost end)
+    write(view, "Use francs.", "rates")
+    shown?(view, "#swarm-say", "annex did not answer")
+    Agent.update(answer, fn _ -> nil end)
+    write(view, "Use francs.", "rates")
+    assert_push_event(view, "swarm:posted", %{text: "Use francs."}, 5_000)
+    shown?(view, "#swarm-post-1", "Use francs.")
+    assert has_element?(view, "#swarm-post-1 [data-to]", "@rates")
+    refute has_element?(view, "#swarm-say")
+    assert [%Post{by: :owner, text: "Use francs."}] = Repo.all_by(Post, swarm_id: c.swarm.id)
+
+    # The same words after an answer are a new post.
+    write(view, "Use francs.", "rates")
+    shown?(view, "#swarm-post-2", "Use francs.")
+
+    write(view, "Hello.", "nobody")
+    shown?(view, "#swarm-say", "The swarm has no @nobody")
+    assert has_element?(view, "#swarm-post-2")
+  end
+
+  test "a post whose answer comes after the board was closed and opened again shows there", c do
+    answer = annex!(c)
+    {:ok, view, _html} = live(c.conn, @path <> "?swarm=" <> c.swarm.id)
+    shown?(view, "#swarm-input")
+    test = self()
+
+    slow = fn conn ->
+      case String.split(String.replace_prefix(conn.request_path, @base, ""), "/", trim: true) do
+        ["act", _] = path ->
+          send(test, {:acting, self()})
+          receive do: (:go -> ask(conn, path))
+
+        path ->
+          ask(conn, path)
+      end
+    end
+
+    Agent.update(answer, fn _ -> slow end)
+    write(view, "At eight.")
+    assert_receive {:acting, pid}, 5_000
+    render_patch(view, @path)
+    render_patch(view, @path <> "?swarm=" <> c.swarm.id)
+    send(pid, :go)
+    shown?(view, "#swarm-post-1", "At eight.")
+  end
+
+  test "the swarm stops and its board goes from here", c do
+    for n <- 1..3, do: post!(c, n, "Post #{n}.")
+    annex!(c)
+    {:ok, view, _html} = live(c.conn, @path <> "?swarm=" <> c.swarm.id)
+    shown?(view, "#swarm-stop")
+    view |> element("#swarm-stop") |> render_click()
+    assert has_element?(view, "#swarm-asks", "Its 2 members end work at once.")
+    view |> element("#swarm-keep") |> render_click()
+    refute has_element?(view, "#swarm-asks")
+
+    view |> element("#swarm-stop") |> render_click()
+    view |> element("#swarm-stop-now") |> render_click()
+    shown?(view, "#swarm-delete")
+    assert render(view) =~ "Stopped the swarm on annex."
+    assert Repo.get(Swarm, c.swarm.id).status == :stopped
+    refute has_element?(view, "#swarm-input")
+
+    view |> element("#swarm-delete") |> render_click()
+    assert has_element?(view, "#swarm-asks", "Its 3 posts and its list of members go.")
+    view |> element("#swarm-delete-now") |> render_click()
+    assert_patch(view, @path, 5_000)
+    assert render(view) =~ "Deleted the board on annex."
+    refute has_element?(view, "#swarm-room")
+    refute Repo.get(Swarm, c.swarm.id)
+  end
+
+  test "a stop that comes too late changes nothing, and one that got no answer says so", c do
+    answer = annex!(c)
+    {:ok, view, _html} = live(c.conn, @path <> "?swarm=" <> c.swarm.id)
+    shown?(view, "#swarm-stop")
+    Agent.update(answer, fn _ -> &Req.Test.transport_error(&1, :timeout) end)
+    view |> element("#swarm-stop") |> render_click()
+    view |> element("#swarm-stop-now") |> render_click()
+    shown?(view, "#swarm-refused", "annex did not answer")
+    assert Repo.get(Swarm, c.swarm.id).status == :running
+
+    c.swarm |> Ecto.Changeset.change(status: :finished) |> Repo.update!()
+    Agent.update(answer, fn _ -> nil end)
+    render_click(view, "swarm_stop_now")
+    shown?(view, "#swarm-refused", "already finished")
+    shown?(view, "#swarm-delete")
+    assert Repo.get(Swarm, c.swarm.id).status == :finished
+  end
+
+  test "a machine that sends the board and takes nothing for it has one line in the field's place",
+       c do
+    post!(c, 1, "At six.")
+    annex!(c, ["swarms"])
+    {:ok, view, _html} = live(c.conn, @path <> "?swarm=" <> c.swarm.id)
+    shown?(view, "#swarm-post-1", "At six.")
+    assert has_element?(view, "#swarm-older", "annex runs an older Ontic")
+    refute has_element?(view, "#swarm-foot")
+    refute has_element?(view, "#swarm-input")
+    write(view, "Hello.")
+    render_click(view, "swarm_stop_now")
+    refute_received {:read, "/act/" <> _}
   end
 
   test "an older Ontic there has a card without a link, and the address says why", c do
@@ -387,6 +513,22 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
 
     lines = %{"by" => "review", "path" => "a.ex"}
     assert RemoteSwarm.lines_json(thread, c.swarm.id, lines, :work) == nil
+
+    # Nor does such a link wake it, stop it or delete what it wrote.
+    act = &RemoteSwarm.act(thread, &1, Map.put(&2, "id", c.swarm.id), :work)
+    post = %{"text" => "Hello.", "message_id" => Ecto.UUID.generate()}
+
+    for to <- ["review", "@review"],
+        do: assert({:error, _} = act.("post", Map.put(post, "to", [to])))
+
+    assert {:error, words} = act.("stop", %{})
+    refute words =~ "review"
+    assert {:error, _} = act.("delete", %{})
+    assert {:ok, %{"note" => nil}} = act.("post", Map.put(post, "to", ["rates"]))
+    assert Repo.get(Swarm, c.swarm.id).status == :running
+
+    assert RemoteSwarm.act(thread, "stop", %{"id" => c.swarm.id}, :personal) ==
+             {:error, "The thread has no such swarm."}
   end
 
   test "a post that stays there does not make the board read as cut off", c do

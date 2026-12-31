@@ -204,6 +204,59 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
 
   def lines_json(_thread, _id, _params, _only), do: nil
 
+  @doc """
+  Writes a post on the board of the swarm `id` that `thread` coordinates, stops the swarm or
+  deletes its board, as the owner on the machine that a link for `only` comes from.
+
+  The page there may be older than the swarm, so only a running one stops. A link for one
+  domain wakes, stops and deletes nothing of a member that it may not know (`closed/2`).
+  """
+  @spec act(Thread.t(), String.t(), map(), atom()) ::
+          {:ok, map()} | {:error, String.t()} | :unknown
+  def act(thread, does, %{"id" => id} = params, only) when does in ~w(post stop delete) do
+    with %{} = swarm <- of(thread, id, only),
+         %{} = view <- Swarm.view(swarm.id) do
+      do_act(does, swarm, closed(view, only), params)
+    else
+      _none -> {:error, "The thread has no such swarm."}
+    end
+  end
+
+  def act(_thread, _does, _params, _only), do: :unknown
+
+  defp do_act("post", swarm, closed, %{"text" => text, "to" => to, "message_id" => mid})
+       when is_binary(text) and is_list(to) do
+    to = for "" <> _ = handle <- to, do: String.trim_leading(handle, "@")
+
+    case UUID.cast_text(mid) do
+      {:ok, mid} ->
+        if Enum.any?(to, &(&1 in closed)),
+          do: {:error, "This link may not wake one of these members, so nothing was written."},
+          else: posted(Swarms.post(Workers.owner(), swarm.id, text, to, id: mid))
+
+      :error ->
+        {:error, "Ontic could not read that post."}
+    end
+  end
+
+  defp do_act("post", _swarm, _closed, _params), do: {:error, "Ontic could not read that post."}
+
+  defp do_act(_does, _swarm, [_ | _], _params),
+    do: {:error, "This link may not reach every member. Do this on the machine of the board."}
+
+  defp do_act("stop", %{status: :running, id: id}, [], _params) do
+    with {:ok, _stopped} <- Swarms.stop(Workers.owner(), id), do: {:ok, %{"outcome" => "stopped"}}
+  end
+
+  defp do_act("stop", swarm, [], _params), do: {:error, "This swarm is already #{swarm.status}."}
+
+  defp do_act("delete", swarm, [], _params) do
+    with :ok <- Swarms.delete(Workers.owner(), swarm.id), do: {:ok, %{"outcome" => "deleted"}}
+  end
+
+  defp posted({:ok, %{note: note}}), do: {:ok, %{"note" => note}}
+  defp posted({:error, words}), do: {:error, words}
+
   @doc "The JSON entries among `entries` that carry a swarm, by its id."
   @spec cards([map()]) :: %{String.t() => map()}
   def cards(entries),

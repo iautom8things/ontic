@@ -24,7 +24,7 @@ defmodule OnticWeb.ThreadLive.Act do
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.{Delivery, PlaceAct, Remote, RemoteActivity, RemoteHealth, RemoteMove}
-  alias OnticWeb.ThreadLive.{RemotePreview, RemoteTabs, Thread}
+  alias OnticWeb.ThreadLive.{RemotePreview, RemoteSwarm, RemoteTabs, Thread}
 
   @record_acts ~w(rename suggest_name restore_name settle unsettle snooze wake archive unarchive)
   # What an agent's own chat can do too, as its row on the left rail.
@@ -368,6 +368,10 @@ defmodule OnticWeb.ThreadLive.Act do
       {:error, words} -> {:error, words}
     end
   end
+
+  # The field and the foot of the board of a swarm it coordinates (req.linked_swarm_board).
+  def run(%Thread{} = thread, "swarm_" <> does, params, domains),
+    do: RemoteSwarm.act(thread, does, params, only(domains))
 
   # The Move into project card (ontic.web.threads.req.linked_move).
   def run(%Thread{} = thread, name, params, domains)

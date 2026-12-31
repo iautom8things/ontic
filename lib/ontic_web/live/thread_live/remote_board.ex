@@ -11,7 +11,9 @@ defmodule OnticWeb.ThreadLive.RemoteBoard do
   such swarm any more, or does not share it, leaves nothing of it on the page.
   """
   import Phoenix.Component, only: [assign: 2]
-  import Phoenix.LiveView, only: [connected?: 1, push_patch: 2, start_async: 3]
+
+  import Phoenix.LiveView,
+    only: [connected?: 1, push_event: 3, push_patch: 2, put_flash: 3, start_async: 3]
 
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.UUID
@@ -32,6 +34,7 @@ defmodule OnticWeb.ThreadLive.RemoteBoard do
   end
 
   defp sends?(remote), do: "swarms" in (remote.thread[:takes] || [])
+  defp acts?(remote), do: "swarm_acts" in (remote.thread[:takes] || [])
 
   @doc "Opens the board that `params` name, or closes the open one."
   @spec open(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
@@ -64,6 +67,11 @@ defmodule OnticWeb.ThreadLive.RemoteBoard do
           say: nil,
           asks: nil,
           refused: nil,
+          # Whether that machine takes posts, a stop and a delete from here, what is on its way
+          # there, and the last post with its id until that machine says it has it.
+          acts?: false,
+          doing: nil,
+          sent: nil,
           loaded?: false,
           error: nil,
           timer: nil
@@ -123,9 +131,38 @@ defmodule OnticWeb.ThreadLive.RemoteBoard do
       else: socket
   end
 
-  @doc "Takes the answer to a read of the board `id`. One for a board that closed is dropped."
+  @doc """
+  Takes the answer to a read of the board `id`, or to what the owner did on it. A read for a
+  board that closed is dropped, and an act that failed is still told.
+  """
   @spec answered(Phoenix.LiveView.Socket.t(), {String.t(), String.t(), term()}, term()) ::
           Phoenix.LiveView.Socket.t()
+  def answered(
+        %{assigns: %{remote: %{key: key, board: %{id: id}}}} = socket,
+        {key, id, {:act, does, _instance}},
+        result
+      ) do
+    socket = put(socket, doing: nil)
+
+    case result do
+      {:ok, {:ok, json}} -> done(socket, does, json)
+      failed -> not_done(socket, does, why(failed, socket.assigns.remote.instance))
+    end
+  end
+
+  def answered(socket, {_key, _id, {:act, _does, _instance}}, {:ok, {:ok, _json}}), do: socket
+
+  def answered(socket, {_key, _id, {:act, does, instance}}, failed) do
+    what =
+      case does do
+        :post -> "Your post may not be on the board. "
+        :stop -> "The swarm may still run. "
+        :delete -> "The board may still be there. "
+      end
+
+    put_flash(socket, :error, what <> why(failed, instance))
+  end
+
   def answered(
         %{assigns: %{remote: %{key: key, board: %{id: id}}}} = socket,
         {key, id, what},
@@ -140,7 +177,40 @@ defmodule OnticWeb.ThreadLive.RemoteBoard do
 
   def answered(socket, _closed, _result), do: socket
 
-  defp took(%{assigns: %{remote: %{board: board, instance: instance}}} = socket, :news, json) do
+  defp why({:ok, {:error, reason}}, instance), do: Remote.act_words(reason, instance)
+  defp why({:exit, _reason}, instance), do: Remote.act_words(:timeout, instance)
+
+  # The field may hold the start of the next post by now, so the event says which one arrived.
+  defp done(%{assigns: %{remote: %{board: %{sent: {text, _to, _id}}}}} = socket, :post, json) do
+    socket
+    |> put(sent: nil, say: if(is_binary(json["note"]), do: json["note"]))
+    |> push_event("swarm:posted", %{text: String.replace(text, "\r\n", "\n")})
+    |> read()
+  end
+
+  # They closed the board and opened it again before the answer came.
+  defp done(socket, :post, _json), do: read(socket)
+
+  defp done(%{assigns: %{remote: %{instance: instance}}} = socket, :stop, _json) do
+    socket
+    |> put(asks: nil)
+    |> put_flash(:info, "Stopped the swarm on #{instance}.")
+    |> read()
+  end
+
+  defp done(%{assigns: %{remote: remote}} = socket, :delete, _json) do
+    socket
+    |> put_flash(:info, "Deleted the board on #{remote.instance}.")
+    |> push_patch(to: Fleet.thread_path(remote.instance, remote.slug), replace: true)
+  end
+
+  # The read says whether this machine may still see the board, and what became of the swarm.
+  defp not_done(socket, :post, words), do: socket |> put(say: words) |> read()
+  defp not_done(socket, _foot, words), do: socket |> put(asks: nil, refused: words) |> read()
+
+  defp took(%{assigns: %{remote: remote}} = socket, :news, json) do
+    %{board: board, instance: instance} = remote
+
     case RemoteSwarm.decode(json, instance) do
       nil ->
         put(socket, error: "Ontic could not read what #{instance} sent.")
@@ -150,7 +220,10 @@ defmodule OnticWeb.ThreadLive.RemoteBoard do
         swarm = workers(swarm, socket)
 
         socket
-        |> put([swarm: swarm, loaded?: true] ++ newer(board, posts, RemoteSwarm.read(json)))
+        |> put(
+          [swarm: swarm, loaded?: true, acts?: acts?(remote)] ++
+            newer(board, posts, RemoteSwarm.read(json))
+        )
         |> later()
     end
   end
@@ -281,8 +354,57 @@ defmodule OnticWeb.ThreadLive.RemoteBoard do
     end
   end
 
+  # A post that got no answer keeps its id, so the same words sent again are the same post.
+  def event(
+        "swarm_post",
+        %{"post" => text, "to" => to},
+        %{assigns: %{remote: %{board: %{acts?: true, doing: nil} = board}}} = socket
+      ) do
+    text = String.trim(text)
+    to = String.split(to, ",", trim: true)
+
+    id =
+      case board.sent do
+        {^text, ^to, id} -> id
+        _another -> Ecto.UUID.generate()
+      end
+
+    if text == "" do
+      socket
+    else
+      socket
+      |> put(sent: {text, to, id}, say: nil)
+      |> act(:post, %{"text" => text, "to" => to, "message_id" => id})
+    end
+  end
+
+  def event("swarm_ask", %{"to" => to}, %{assigns: %{remote: %{board: %{acts?: true}}}} = socket)
+      when to in ["stop", "delete"],
+      do: put(socket, asks: String.to_existing_atom(to), refused: nil)
+
+  def event("swarm_keep", _params, %{assigns: %{remote: %{board: %{}}}} = socket),
+    do: put(socket, asks: nil)
+
+  def event(
+        "swarm_" <> does,
+        _params,
+        %{assigns: %{remote: %{board: %{acts?: true, doing: nil}}}} = socket
+      )
+      when does in ["stop_now", "delete_now"],
+      do: act(socket, if(does == "stop_now", do: :stop, else: :delete), %{})
+
   def event("swarm_retry", _params, %{assigns: %{remote: %{board: %{}}}} = socket),
     do: socket |> put(error: nil) |> read() |> read_found()
 
   def event(_other, _params, socket), do: socket
+
+  defp act(%{assigns: %{remote: %{board: %{id: id}} = remote}} = socket, does, body) do
+    %{instance: instance, slug: slug, key: key} = remote
+
+    socket
+    |> put(doing: does)
+    |> start_async({:remote, :board, {key, id, {:act, does, instance}}}, fn ->
+      Fleet.thread_act(instance, slug, "swarm_#{does}", Map.put(body, "id", id))
+    end)
+  end
 end
