@@ -1267,7 +1267,8 @@ defmodule OnticWeb.SessionsLive do
           </h2>
           <p class="text-meta text-graphite">
             {if @there,
-              do: "Open a Claude, Codex, Antigravity, or Grok session of #{@there} as a thread there.",
+              do:
+                "Open a Claude, Codex, Antigravity, or Grok session of #{@there} as a thread there.",
               else: "Open a local Claude, Codex, Antigravity, or Grok session as a thread."}
           </p>
         </div>
@@ -1303,7 +1304,7 @@ defmodule OnticWeb.SessionsLive do
             text={@sheet.note}
             class=""
           />
-          <div class="grid gap-2 sm:grid-cols-2">
+          <div class="grid gap-2">
             <.picker
               field={@import_form[:project_id]}
               id="import-cli-project"

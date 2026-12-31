@@ -99,7 +99,7 @@ defmodule Ontic.ExternalSessions do
     * `:live_window_s` — seconds threshold for `live?: true` badge (default `#{@default_live_s}`)
     * `:count_turns` — whether to populate `:turn_count` via `OffsetIndex` (default `true`)
     * `:include_ontic` — include sessions originally created by Ontic (default `false`)
-    * `:marked` — only logins that the owner marked with a domain (default `false`)
+    * `:known` — only logins whose domain is known (`Ontic.Domains.known?/1`, default `false`)
     * `:keep` — optional function that says of an entry whether it belongs in the list
     * `:roots` — optional map `%{harness => [%{name:, home:, domain:}]}` (for testing)
   """
@@ -433,12 +433,12 @@ defmodule Ontic.ExternalSessions do
 
         Map.new(harnesses, fn harness ->
           roots = harness_roots(harness, snapshot, domain_filter)
-          {harness, if(opts[:marked], do: Enum.filter(roots, &marked?(harness, &1)), else: roots)}
+          {harness, if(opts[:known], do: Enum.filter(roots, &known?(harness, &1)), else: roots)}
         end)
     end
   end
 
-  defp marked?(harness, root), do: Domains.mapped?({harness, root.name})
+  defp known?(harness, root), do: Domains.known?({harness, root.name})
 
   defp harness_roots(:antigravity, snapshot, domain_filter) do
     home = Path.expand(Antigravity.home())

@@ -86,11 +86,12 @@ defmodule OnticWeb.LinkedCliSessions do
   end
 
   defp opts(conn) do
-    if Scope.one(conn), do: [marked: true, keep: &shown?(conn, &1)], else: []
+    if Scope.one(conn), do: [known: true, keep: &shown?(conn, &1)], else: []
   end
 
-  # A link with one domain gets a session of a login that the owner marked with that domain, in a
-  # folder that no project of the other one has. What Ontic knows of the session counts too.
+  # A link with one domain gets a session of a login that is known to be of that domain
+  # (`Ontic.Domains.known?/1`), in a folder that no project of the other one has. What Ontic knows
+  # of the session counts too.
   defp shown?(conn, entry) do
     case Scope.one(conn) do
       nil ->
@@ -99,7 +100,7 @@ defmodule OnticWeb.LinkedCliSessions do
       only ->
         login = {entry.harness, entry.profile}
 
-        entry.profile_home != nil and Domains.mapped?(login) and Domains.domain_of(login) == only and
+        entry.profile_home != nil and Domains.known?(login) and Domains.domain_of(login) == only and
           folder?(only, entry.cwd) and known?(conn, entry)
     end
   end

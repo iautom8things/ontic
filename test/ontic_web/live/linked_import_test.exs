@@ -178,6 +178,30 @@ defmodule OnticWeb.LinkedImportTest do
     assert has_element?(view, "#import-cli-error", "No CLI session matched that path or ID on")
   end
 
+  test "a machine with both domains sends no session of a login without a mark", c do
+    cli!(c, :unmarked, "attic", "Sort the attic")
+    annex!([:work])
+    assert {:ok, %{entries: []}} = LinkedCliSessions.ask_search("annex", :all)
+  end
+
+  test "on a machine for work alone a login without a mark is work", c do
+    Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:work])
+    {:ok, garden} = Projects.create(:owner, %{name: "Garden", domain: :personal})
+    folder = Path.join([c.root, "code", "garden"])
+    File.mkdir_p!(folder)
+    {:ok, _} = Projects.update(:owner, garden, %{workdir: folder})
+
+    unmarked = cli!(c, :unmarked, "attic", "Sort the attic")
+    in_garden = cli!(c, :unmarked, "garden/shed", "Mend the shed")
+    cli!(c, :personal, "roses", "Water the roses")
+
+    annex!([:work])
+    assert prompts(LinkedCliSessions.ask_search("annex", :all)) == ["Sort the attic"]
+    assert {:ok, %{entries: [entry]}} = LinkedCliSessions.ask_find("annex", unmarked.id, "")
+    assert {:error, _not_there} = LinkedCliSessions.ask_find("annex", in_garden.id, "")
+    assert {:ok, _path} = attach(entry, "")
+  end
+
   test "a link for one domain gets that domain's sessions alone", c do
     {:ok, garden} = Projects.create(:owner, %{name: "Garden", domain: :personal})
     folder = Path.join([c.root, "code", "garden"])
