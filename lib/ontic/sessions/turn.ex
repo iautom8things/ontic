@@ -13,8 +13,8 @@ defmodule Ontic.Sessions.Turn do
 
   `plan` holds the last step list the agent kept in the turn, each step as its `content`
   and `status`, as `Ontic.Activity.plan_steps/1` reads them. The program's own transcript
-  cannot always give it back. It is under the same rules: screened, cut, and the thread's
-  alone to show. A step that was open when the turn ended stays open. It is nil on a turn
+  cannot always give it back. It is under the same rules: screened, cut, and shown by
+  the thread and the card of an idle worker alone. A step that was open when the turn ended stays open. It is nil on a turn
   that kept no list, on one from before it was kept and on one that a restart cut.
 
   `tools` holds counts per tool, by the tool's name: `calls` that ended, `failed`,

@@ -6,7 +6,7 @@ defmodule OnticWeb.WorkerCards do
   alias Ontic.Bw.{Store, TicketKey}
   alias Ontic.Fleet.Reach
   alias Ontic.Projects.Project
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Workers.Worker
   alias OnticWeb.ThreadLive.Thread
 
@@ -34,11 +34,15 @@ defmodule OnticWeb.WorkerCards do
       |> Enum.filter(&(&1.board && Store.board(&1.board)))
       |> TicketKey.current_ids()
 
+    plans = cards |> Enum.filter(&idle?/1) |> Enum.map(& &1.session.id) |> last_plans()
+
     cards
     |> OnticWeb.ThreadGuard.attach_worker_holds()
     |> OnticWeb.ThreadGuard.attach_worker_runs()
     |> Enum.map(fn view ->
-      view = Map.put(view, :pr, prs[view.id])
+      view =
+        Map.merge(view, %{pr: prs[view.id], plan: if(idle?(view), do: plans[view.session.id])})
+
       board = MapSet.member?(current, view.worker.ticket_key_id) && Store.board(view.worker.board)
 
       ticket =
@@ -55,6 +59,35 @@ defmodule OnticWeb.WorkerCards do
 
       Map.put(view, :ticket, ticket)
     end)
+  end
+
+  defp idle?(%{state: :idle, session: %{id: _}}), do: true
+  defp idle?(_view), do: false
+
+  # The step list of each session's newest turn, by session. One that kept none has none
+  # here, also when a turn before it did.
+  defp last_plans([]), do: %{}
+
+  defp last_plans(ids) do
+    newest =
+      from t in Turn,
+        where: t.session_id in ^ids,
+        group_by: t.session_id,
+        select: %{session_id: t.session_id, seq: max(t.seq)}
+
+    turns =
+      Repo.all(
+        from t in Turn,
+          join: n in subquery(newest),
+          on: n.session_id == t.session_id and n.seq == t.seq,
+          where: not is_nil(t.ended_at) and not is_nil(t.plan),
+          select: map(t, [:session_id, :seq, :plan])
+      )
+
+    for turn <- turns,
+        [_ | _] = steps <- [Ontic.Activity.plan_steps(%{"plan" => turn.plan})],
+        into: %{},
+        do: {turn.session_id, %{turn: turn.seq, steps: steps}}
   end
 
   def clock_targets(%{state: :running, session: session} = view),

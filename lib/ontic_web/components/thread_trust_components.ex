@@ -1005,6 +1005,42 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     """
   end
 
+  @doc """
+  The list an idle worker's last turn ended with, on its card (ontic.workers.worker_object):
+  one line with the turn and how far it got, which opens the steps.
+  """
+  attr :steps, :list, required: true
+  attr :turn, :integer, required: true
+  attr :id, :string, required: true
+  attr :class, :any, default: nil
+
+  def plan_last(assigns) do
+    ~H"""
+    <details
+      id={@id}
+      phx-mounted={JS.ignore_attributes("open")}
+      class={["group/plan min-w-0 text-body-sm", @class]}
+    >
+      <summary class="flex min-h-(--o-control-sm) cursor-pointer list-none items-center gap-1 text-ink-2 hover:text-ink max-desk:min-h-(--o-hit) [&::-webkit-details-marker]:hidden">
+        <span class="text-graphite">Turn {@turn} ·</span>
+        {plan_end(@steps)}
+        <.icon
+          name="hero-chevron-down-micro"
+          class="size-3.5 transition-transform duration-(--o-dur-fast) group-open/plan:rotate-180"
+        />
+      </summary>
+      <ol class="mt-1 grid gap-1">
+        <.plan_step
+          :for={{step, idx} <- Enum.with_index(@steps)}
+          id={"#{@id}-step-#{idx}"}
+          step={step}
+          over
+        />
+      </ol>
+    </details>
+    """
+  end
+
   @doc ~s(How far a finished turn got: "Plan 4 of 4", or "Stopped at step 3 of 5".)
   @spec plan_end([Ontic.Activity.plan_step()]) :: String.t()
   def plan_end(steps) do

@@ -406,6 +406,13 @@ defmodule OnticWeb.WorkerComponents do
             {elem(last, 1)}
           </code>
         </p>
+        <OnticWeb.Components.ThreadTrustComponents.plan_last
+          :if={plan = @view[:plan]}
+          id={@id <> "-plan"}
+          turn={plan.turn}
+          steps={plan.steps}
+          class={@row? && "max-desk:hidden"}
+        />
         <%!-- What they act on sits above the row's link, which covers the row
              on the phone: a positioned box later in the row paints over it. --%>
         <div :if={!@in_thread and (@view[:pending_holds] || []) != []} class="relative">
