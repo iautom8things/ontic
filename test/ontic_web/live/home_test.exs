@@ -948,6 +948,19 @@ defmodule OnticWeb.HomeTest do
   end
 
   @tag spec: "ontic.attention.no_agent"
+  test "a machine with no mcpd and no boards has nothing that it cannot read" do
+    # Where no mcpd is set up its poller does not run (Ontic.Application).
+    refute Process.whereis(Ontic.Mcpd.Poller)
+    fake_bw!(%{})
+    Attention.refresh(only: :bw)
+
+    for link <- [:all, :work, :personal, :none] do
+      snapshot = OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, link)
+      assert snapshot["silent"] == []
+    end
+  end
+
+  @tag spec: "ontic.attention.no_agent"
   test "the snapshot says what this machine cannot read, and a link hears of its own boards only" do
     mcpd!(fn -> [] end)
     [work, own] = for name <- ~w(birch home), do: Path.join(Ontic.TestTmp.dir!("boards"), name)
