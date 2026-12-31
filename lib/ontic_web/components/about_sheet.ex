@@ -10,7 +10,8 @@ defmodule OnticWeb.AboutSheet do
 
   It reads the copies the hold keeps (`Ontic.Holds.About`), never the thread or the file. Those
   of a linked machine's question come over the link once it opens, and its answer goes back
-  there.
+  there. Only a file without a copy is copied when it opens, on the machine that asked, and the
+  sheet says that it shows the file as it is now.
   """
   use OnticWeb, :live_component
 
@@ -25,7 +26,7 @@ defmodule OnticWeb.AboutSheet do
   alias Ontic.Fleet.Remote
   alias Ontic.Holds.{About, Hold, Words}
   alias OnticWeb.Live.Shell
-  alias OnticWeb.{PartComponents, WidgetController}
+  alias OnticWeb.{Markdown, PartComponents, WidgetController}
   alias OnticWeb.ThreadLive.{Home, RemoteHolds, Thread}
 
   @id "shell-about"
@@ -94,10 +95,11 @@ defmodule OnticWeb.AboutSheet do
 
   @impl Phoenix.LiveComponent
   def handle_async({:load, ref, n}, result, %{assigns: %{hold: %Hold{ref: ref}, n: n}} = socket) do
-    loaded =
+    {socket, loaded} =
       case result do
-        {:ok, loaded} -> loaded
-        {:exit, _reason} -> {:error, "This could not be loaded."}
+        {:ok, {:opened, item, loaded}} -> {assign(socket, item: item, now?: true), loaded}
+        {:ok, loaded} -> {socket, loaded}
+        {:exit, _reason} -> {socket, {:error, "This could not be loaded."}}
       end
 
     {:noreply, assign(socket, :shown, shown(socket.assigns, loaded))}
@@ -227,14 +229,14 @@ defmodule OnticWeb.AboutSheet do
   defp show(%{assigns: %{hold: hold}} = socket, n) do
     items = About.items(hold)
 
-    case Enum.at(items, n) do
-      %{"id" => _} = item ->
-        places = for {%{"id" => _}, i} <- Enum.with_index(items), do: i
-        at = Enum.find_index(places, &(&1 == n))
+    places = for {item, i} <- Enum.with_index(items), About.opens?(item), do: i
 
+    case Enum.find_index(places, &(&1 == n)) do
+      at when is_integer(at) ->
         assign(socket,
           n: n,
-          item: item,
+          item: Enum.at(items, n),
+          now?: false,
           count: length(places),
           place: at + 1,
           before: if(at > 0, do: Enum.at(places, at - 1)),
@@ -242,9 +244,20 @@ defmodule OnticWeb.AboutSheet do
         )
         |> load()
 
-      _none ->
+      nil ->
         close(socket)
     end
+  end
+
+  defp load(%{assigns: %{item: %{"kind" => "gone"}, row: row, hold: hold, n: n}} = socket) do
+    place = row && {row.data.instance, row.data[:thread][:slug]}
+
+    socket
+    |> assign(:shown, :loading)
+    |> start_async({:load, hold.ref, n}, fn ->
+      with {:ok, item} <- About.open(hold, n, place),
+           do: {:opened, item, About.load(item, row && row.data.instance)}
+    end)
   end
 
   defp load(%{assigns: %{row: nil} = now} = socket),
@@ -258,6 +271,11 @@ defmodule OnticWeb.AboutSheet do
 
   defp shown(_now, {:error, words}), do: {:error, words}
   defp shown(_now, {:ok, nil}), do: :image
+
+  defp shown(%{hold: hold, n: n}, {:ok, %{kind: :markdown, text: text}}),
+    do: {:markdown, Markdown.to_html(text, id: "about-prose-#{hold.ref}-#{n}", evidence: false)}
+
+  defp shown(_now, {:ok, %{kind: :text, text: text}}), do: {:text, text}
 
   defp shown(%{hold: hold, n: n, item: item}, {:ok, part}) do
     id = "about-part-#{hold.ref}-#{n}"
@@ -347,16 +365,23 @@ defmodule OnticWeb.AboutSheet do
           />
         </header>
         <div id="about-body" class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-4">
+          <p
+            :if={@now? and not match?({:error, _words}, @shown)}
+            id="about-now"
+            class="pb-3 text-meta text-graphite"
+          >
+            This is the file as it is now. It may have changed since the question.
+          </p>
           <%= case @shown do %>
             <% :loading -> %>
               <p id="about-loading" role="status" class="text-body-sm text-ink-2">
-                Loading from {@row.data.instance}
+                {if @row, do: "Loading from " <> @row.data.instance, else: "Loading"}
               </p>
             <% {:error, words} -> %>
               <div id="about-gone" class="flex flex-wrap items-center gap-3">
                 <p class="text-body-sm text-ink-2">{words}</p>
                 <.button
-                  :if={@row}
+                  :if={@row || About.gone?(@item)}
                   id="about-retry"
                   type="button"
                   size="sm"
@@ -384,6 +409,19 @@ defmodule OnticWeb.AboutSheet do
                   class="o-viewer-image block h-auto max-w-full cursor-zoom-in"
                 />
               </div>
+            <% {:markdown, html} -> %>
+              <div
+                id={"about-prose-#{@hold.ref}-#{@n}"}
+                class="md-prose max-w-(--o-measure) text-body text-ink wrap-anywhere"
+              >
+                {Phoenix.HTML.raw(html)}
+              </div>
+            <% {:text, text} -> %>
+              <pre
+                id={"about-text-#{@hold.ref}-#{@n}"}
+                class="font-mono text-code whitespace-pre-wrap text-ink wrap-anywhere"
+                phx-no-format
+              >{text}</pre>
             <% {:part, %{input: %{"kind" => "chart"}} = entry} -> %>
               <.live_component
                 module={OnticWeb.SessionLive.Chart}

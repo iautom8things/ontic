@@ -45,7 +45,7 @@ defmodule Ontic.Tools.Decisions do
             str("Optional: the option label you recommend and one short sentence on why."),
           "about" =>
             strs(
-              "What the question is about, shown on its card, up to #{About.max()}: the path of a picture or an HTML file, the part_ref of a widget or chart you showed, the id of an image you showed, or a link such as a pull request. A copy is kept with the question."
+              "What the question is about, shown on its card, up to #{About.max()}: the path of a picture, an HTML page, or a Markdown or other text file of up to 500 KB, the part_ref of a widget or chart you showed, the id of an image you showed, or a link such as a pull request. A copy is kept with the question."
             ),
           "ticket" => str("Optional: the id of the bw ticket this is about, such as app-3k2."),
           "board" =>

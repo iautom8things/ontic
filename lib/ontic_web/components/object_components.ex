@@ -595,7 +595,14 @@ defmodule OnticWeb.ObjectComponents do
             <input :if={!@remote} type="hidden" name="hold" value={@hold.id} />
             <input :if={@remote} type="hidden" name="row" value={@remote} />
             <.question_asked id={@id} who={@who} hold={@hold} />
-            <.about_tiles id={@id} hold={@hold} remote={@remote} instance={@instance} down={@down} />
+            <.about_tiles
+              id={@id}
+              hold={@hold}
+              remote={@remote}
+              instance={@instance}
+              thread={@thread}
+              down={@down}
+            />
             <%!-- What they typed stays while the page around it changes. --%>
             <div id={@id <> "-fields"} phx-update="ignore" class="grid min-w-0 grid-cols-1 gap-3">
               <fieldset
@@ -1762,8 +1769,9 @@ defmodule OnticWeb.ObjectComponents do
   defp hold_pill(_hold, what), do: "Approve " <> what
 
   @doc """
-  What a question is about, on its card: each picture, page, widget and chart as a tile that
-  opens it large (`OnticWeb.AboutSheet`), and each link as a button.
+  What a question is about, on its card: each picture, page, text, widget and chart as a tile
+  that opens it large (`OnticWeb.AboutSheet`), and each link as a button. A file without a copy
+  that may be there after all has a tile too.
   """
   attr :id, :string, required: true
   attr :hold, Hold, required: true
@@ -1782,8 +1790,12 @@ defmodule OnticWeb.ObjectComponents do
       assigns.hold
       |> About.items()
       |> Enum.with_index()
-      |> Enum.sort_by(fn {%{"kind" => kind}, _n} ->
-        Enum.find_index(["link", "gone"], &(&1 == kind)) || -1
+      |> Enum.sort_by(fn {item, _n} ->
+        cond do
+          About.opens?(item) -> 0
+          About.gone?(item) -> 2
+          true -> 1
+        end
       end)
 
     # A small picture that is kept here shows while its machine is away.
@@ -1795,7 +1807,7 @@ defmodule OnticWeb.ObjectComponents do
     <ul :if={@items != []} id={@id <> "-about"} aria-label="About" class="flex flex-wrap gap-2">
       <li
         :for={{item, n} <- @items}
-        class={["min-w-0 max-w-full", About.gone?(item) && "basis-full"]}
+        class={["min-w-0 max-w-full", About.gone?(item) && !About.opens?(item) && "basis-full"]}
       >
         <.about_tile
           id={"#{@id}-about-#{n}"}
@@ -1804,6 +1816,9 @@ defmodule OnticWeb.ObjectComponents do
           n={n}
           remote={@remote}
           place={place(assigns)}
+          opens?={About.opens?(item)}
+          there={About.stays?(item) && @instance && @thread[:path]}
+          instance={@instance}
           away={@away? && not Remote.small_kept?(item["id"] || "") && @instance}
           file={%{id: item["id"], name: item["name"], mime: item["mime"] || "", instance: @instance}}
         />
@@ -1835,11 +1850,14 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
-  defp about_tile(%{item: %{"kind" => "gone"}} = assigns) do
+  defp about_tile(%{item: %{"kind" => "gone"}, opens?: false} = assigns) do
     ~H"""
-    <p id={@id} class="py-1 text-meta text-graphite wrap-anywhere">
-      {@item["name"]} cannot be shown here{@item["why"] && ": " <> @item["why"]}.
-    </p>
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <p id={@id} class="py-1 text-meta text-graphite wrap-anywhere">{About.missing(@item)}</p>
+      <.button :if={@there} id={@id <> "-there"} navigate={@there} size="sm">
+        Open thread on {@instance}
+      </.button>
+    </div>
     """
   end
 
@@ -1886,7 +1904,7 @@ defmodule OnticWeb.ObjectComponents do
       </span>
       <span :if={@item["kind"] != "image"} class="grid h-20 place-items-center bg-well">
         <.icon
-          name={if @item["kind"] == "chart", do: "hero-chart-bar", else: "hero-window"}
+          name={about_icon(@item["kind"])}
           class="size-6 text-icon"
         />
       </span>
@@ -1896,6 +1914,10 @@ defmodule OnticWeb.ObjectComponents do
     </.button>
     """
   end
+
+  defp about_icon("chart"), do: "hero-chart-bar"
+  defp about_icon("html"), do: "hero-window"
+  defp about_icon(_file), do: "hero-document-text"
 
   ## The one line of a waiting thing in its thread
 
