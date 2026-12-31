@@ -97,6 +97,7 @@ defmodule OnticWeb.Peer.Scope do
     {ReadController, :project} => :narrowed,
     {SessionController, :show} => :session,
     {SessionController, :continue} => :session,
+    {SessionController, :refresh_servers} => :session,
     {SessionController, :index} => :narrowed,
     {CliSessionController, :index} => :narrowed,
     {CliSessionController, :attach} => :narrowed,

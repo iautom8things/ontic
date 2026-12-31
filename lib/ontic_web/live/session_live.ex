@@ -70,7 +70,7 @@ defmodule OnticWeb.SessionLive do
   alias Ontic.Sessions.{Session, Turn}
   alias OnticWeb.{Entities, Markdown, TicketComponents}
   alias OnticWeb.SessionLive.Linked
-  alias OnticWeb.ThreadLive.{Entries, Thread}
+  alias OnticWeb.ThreadLive.{Entries, RemoteHealth, Thread}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
 
   @session_page 25
@@ -163,6 +163,7 @@ defmodule OnticWeb.SessionLive do
        remote_id: id,
        remote_pending?: false,
        continuing?: false,
+       mcp_refreshing: false,
        composer_error: nil,
        resume_error: nil
      )
@@ -990,6 +991,19 @@ defmodule OnticWeb.SessionLive do
      end}
   end
 
+  # The harness there answers in its own time, so the page reads the report a little later.
+  def handle_async(:remote_servers, {:ok, {:ok, _asked}}, socket) do
+    Process.send_after(self(), :read_servers, 3_000)
+    {:noreply, socket}
+  end
+
+  def handle_async(:remote_servers, _failed, socket) do
+    {:noreply,
+     socket
+     |> assign(mcp_refreshing: false)
+     |> put_flash(:error, "#{socket.assigns.instance} did not answer. Try again.")}
+  end
+
   # The thread there takes the message once its page is open, as one of this machine does.
   def handle_async({:continue, mid}, {:ok, {:ok, %{"thread" => "" <> slug}}}, socket) do
     path = Linked.thread_path(socket.assigns.instance, slug)
@@ -1380,6 +1394,20 @@ defmodule OnticWeb.SessionLive do
     end
   end
 
+  def handle_event("refresh_mcp", _params, %{assigns: %{live_action: :remote}} = socket) do
+    %{instance: instance, remote_id: id} = socket.assigns
+
+    if socket.assigns.mcp_refreshing,
+      do: {:noreply, socket},
+      else:
+        {:noreply,
+         socket
+         |> assign(mcp_refreshing: true)
+         |> start_async(:remote_servers, fn ->
+           Ontic.Fleet.Remote.refresh_servers(instance, id)
+         end)}
+  end
+
   # Refresh asks the live session for a fresh MCP report, at most once in
   # 10 seconds from this page, as the session itself allows.
   def handle_event("refresh_mcp", _params, %{assigns: %{session: session}} = socket) do
@@ -1463,6 +1491,9 @@ defmodule OnticWeb.SessionLive do
   @impl Phoenix.LiveView
   def handle_info(:fleet_refreshed, %{assigns: %{live_action: :remote}} = socket),
     do: {:noreply, follow_remote(socket)}
+
+  def handle_info(:read_servers, socket),
+    do: {:noreply, socket |> assign(mcp_refreshing: false) |> read_remote(:servers, at: "latest")}
 
   def handle_info(:follow_remote, socket),
     do: {:noreply, socket |> put_private(:follow, nil) |> read_newest()}
@@ -1717,6 +1748,7 @@ defmodule OnticWeb.SessionLive do
             pending?={@remote_pending?}
             instance={@instance}
             domain_focus={@domain_focus}
+            refreshing?={@mcp_refreshing}
           />
         </div>
         <OnticWeb.ThreadComponents.composer
@@ -2123,6 +2155,10 @@ defmodule OnticWeb.SessionLive do
     end
   end
 
+  # After Refresh servers the turns stay as they stand.
+  defp put_remote(%{assigns: %{remote: {:ok, was}}} = socket, :servers, page),
+    do: assign(socket, remote: {:ok, Map.merge(was, Map.take(page, ~w(live mcp)))})
+
   # A turn read again takes the place of the one the page has, as a running one grows.
   defp put_remote(%{assigns: was} = socket, way, page) do
     read = Linked.turns(page, was.instance)
@@ -2161,6 +2197,7 @@ defmodule OnticWeb.SessionLive do
   attr :before, :any, default: nil
   attr :next, :any, default: nil
   attr :pending?, :boolean, default: false
+  attr :refreshing?, :boolean, default: false
   attr :instance, :string, required: true
   attr :domain_focus, :any, required: true
 
@@ -2183,11 +2220,23 @@ defmodule OnticWeb.SessionLive do
           </dd>
         </div>
         <div
-          :for={{label, value, mono?} <- remote_facts(@session, @started, @ended)}
+          :for={{label, value, mono?} <- remote_facts(@session, @instance, @started, @ended)}
           class="flex gap-3"
         >
           <dt class="w-24 shrink-0 font-semibold text-graphite">{label}</dt>
           <dd class={["min-w-0 text-ink", mono? && "font-mono"]}>{value}</dd>
+        </div>
+        <div :if={@session["live"] == true} class="flex gap-3">
+          <dt class="w-24 shrink-0 font-semibold text-graphite">MCP servers</dt>
+          <dd class="min-w-0 text-ink">
+            <.mcp_servers
+              id="remote-session-mcp"
+              status={RemoteHealth.mcp(@session["mcp"])}
+              refresh="refresh_mcp"
+              refreshing={@refreshing?}
+              linked
+            />
+          </dd>
         </div>
       </dl>
       <p
@@ -2285,10 +2334,10 @@ defmodule OnticWeb.SessionLive do
     """
   end
 
-  defp remote_facts(session, started, ended) do
+  defp remote_facts(session, instance, started, ended) do
     # An older Ontic names neither the agent nor the login nor who started it.
     [
-      session["agent"] && {"Agent", remote_agent(session), false},
+      session["agent"] && {"Agent", remote_agent(session, instance), false},
       {"Ticket", session["ticket_ref"] || "None", session["ticket_ref"] != nil},
       {"Started", if(started, do: Ontic.Stamp.stamp(started), else: "Not yet"), false},
       ended && {"Ended", Ontic.Stamp.stamp(ended), false},
@@ -2301,10 +2350,27 @@ defmodule OnticWeb.SessionLive do
     |> Enum.reject(&(&1 in [nil, false]))
   end
 
-  defp remote_agent(%{"agent" => name, "version" => n}) when is_integer(n),
-    do: "#{name}, version #{n}"
+  # As in the record of a session here: a worker leads to its thread, any other agent to its page,
+  # and the version to its place there. An older Ontic does not name the page.
+  defp remote_agent(%{"agent" => name} = session, instance) do
+    path = if slug = session["agent_slug"], do: Ontic.Fleet.Remote.agent_path(instance, slug)
+    thread = if session["kind"] == "worker", do: Linked.thread_path(instance, session["thread"])
+    version = if is_integer(session["version"]), do: session["version"]
+    assigns = %{name: name, path: path, thread: thread, version: version}
 
-  defp remote_agent(%{"agent" => name}), do: name
+    ~H"""
+    <span :if={!@path}>{@name}{@version && ", version #{@version}"}</span>
+    <span :if={@path} phx-no-format><.link
+        id="remote-session-agent"
+        navigate={@thread || @path}
+        class="font-medium underline underline-offset-2 hover:text-ink-2"
+      >{@name}</.link><span :if={@version}>, <.link
+        id="remote-session-version"
+        navigate={"#{@path}#version-#{@version}"}
+        class="font-medium underline underline-offset-2 hover:text-ink-2"
+      >version {@version}</.link></span></span>
+    """
+  end
 
   defp remote_login(%{"profile" => profile, "domain" => domain})
        when domain in ["work", "personal"],
@@ -2341,6 +2407,11 @@ defmodule OnticWeb.SessionLive do
 
   defp unsaid(%{"said" => "gone"}, instance),
     do: "#{instance} no longer has this session's messages in its storage."
+
+  defp unsaid(%{"said" => "none", "status" => "ended", "harness" => harness}, _instance),
+    do: "#{harness_text(harness)} saved no messages for this session."
+
+  defp unsaid(%{"said" => "none"}, _instance), do: "No messages yet."
 
   defp unsaid(%{"said" => _unread}, instance), do: "#{instance} could not read its messages."
 

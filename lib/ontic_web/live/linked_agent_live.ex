@@ -292,6 +292,9 @@ defmodule OnticWeb.LinkedAgentLive do
   defp no_more(socket),
     do: "#{socket.assigns.instance} lets this agent be changed only there now. Nothing was saved."
 
+  defp named(crumbs, %{name: name}), do: List.update_at(crumbs, -1, &%{&1 | label: name})
+  defp named(crumbs, nil), do: crumbs
+
   @impl Phoenix.LiveView
   def render(assigns) do
     ~H"""
@@ -304,7 +307,7 @@ defmodule OnticWeb.LinkedAgentLive do
       waiting={@waiting}
     >
       <.page id="linked-agent-page" width={:work}>
-        <.page_head crumbs={@crumbs} title={(@agent && @agent.name) || @slug}>
+        <.page_head crumbs={named(@crumbs, @agent)} title={(@agent && @agent.name) || @slug}>
           <:description>
             <span class="flex flex-wrap items-center gap-2">
               <.instance_tag id="linked-agent-instance" name={@instance} />
@@ -500,12 +503,23 @@ defmodule OnticWeb.LinkedAgentLive do
         <p :if={@said} id="linked-agent-said" role="status" class="mb-3 text-body-sm text-ink">
           {@said}
         </p>
-        <Diff.version_list
-          versions={@agent.versions}
-          current={@agent.version}
-          open={@open}
-          restore?={@agent.edits? == true}
-        />
+        <%!-- The versions come after the page, so a link to one lands once they stand here. --%>
+        <div id="linked-agent-versions" phx-hook=".VersionAnchor">
+          <Diff.version_list
+            versions={@agent.versions}
+            current={@agent.version}
+            open={@open}
+            restore?={@agent.edits? == true}
+          />
+        </div>
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".VersionAnchor">
+          export default {
+            mounted() {
+              const hash = window.location.hash
+              if (hash.startsWith("#version-")) document.getElementById(hash.slice(1))?.scrollIntoView({block: "center"})
+            }
+          }
+        </script>
         <.button
           :if={@agent.next}
           id="versions-more"

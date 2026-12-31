@@ -7,7 +7,9 @@ defmodule OnticWeb.Peer.SessionController do
   else the first. `before` and `next` say where the pages beside it start, and `way` how the
   session goes on. `POST /peer/v1/operator/sessions/:id/continue` starts it again as Resume and
   the composer of its page here do, and answers the thread that takes the message. `said` is `ok`, or why the messages are
-  missing: `gone` when the harness no longer holds them, else `unread`.
+  missing: `gone` when the harness no longer holds them, `none` when it has none yet, else `unread`.
+  One that runs has `live` and its MCP servers, and
+  `POST /peer/v1/operator/sessions/:id/servers` asks its harness for them again.
   The turns then carry only who started each and when. A session of a domain
   the key does not serve reads as one that is not here.
   """
@@ -15,12 +17,14 @@ defmodule OnticWeb.Peer.SessionController do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Agents, Domains, Repo}
+  alias Ontic.{Agents, Domains, Repo, Runtime}
   alias Ontic.Projects.Shared
+  alias Ontic.Runtime.Gate.Rows
   alias Ontic.Sessions.{Session, Turn}
   alias OnticWeb.Peer.{ReadController, Scope}
   alias OnticWeb.{LinkedSessions, SessionComponents, SessionLive}
   alias OnticWeb.SessionLive.Linked
+  alias OnticWeb.ThreadLive.RemoteHealth
 
   @unnamed "Another agent"
 
@@ -37,6 +41,7 @@ defmodule OnticWeb.Peer.SessionController do
         conn,
         session
         |> record(Scope.one(conn))
+        |> Map.merge(servers(session, Scope.one(conn)))
         |> Map.merge(Linked.who_json(who))
         |> Map.merge(kin)
         |> Map.merge(asked_by(page, who.asker, kin["asker"]))
@@ -48,6 +53,25 @@ defmodule OnticWeb.Peer.SessionController do
 
   @doc "A page of the sessions here (`OnticWeb.LinkedSessions.answer/2`)."
   def index(conn, params), do: json(conn, LinkedSessions.answer(conn, params))
+
+  @doc "Asks the harness of a session that runs what its MCP servers do now. The page reads the report."
+  def refresh_servers(conn, %{"id" => id}) do
+    with {:ok, uuid} <- Ecto.UUID.cast(id),
+         %Session{status: status} = session when status != :ended <- Repo.get(Session, uuid),
+         true <- Scope.shared?(conn, session.domain) do
+      :ok = Runtime.Session.refresh_mcp(session.id)
+      json(conn, %{"asked" => true})
+    else
+      _missing_or_outside -> conn |> put_status(404) |> json(%{error: "no session #{id}"})
+    end
+  end
+
+  # What a session that runs last said of its MCP servers.
+  defp servers(session, only) do
+    if session.status != :ended and Rows.get(session.id) != nil,
+      do: %{"live" => true, "mcp" => RemoteHealth.servers_json(session, only)},
+      else: %{}
+  end
 
   @doc "Starts the session again and answers its thread, or 409 with the reason."
   def continue(conn, %{"id" => id}) do
@@ -169,6 +193,7 @@ defmodule OnticWeb.Peer.SessionController do
         later && %{"id" => later.id, "how" => SessionComponents.recovery(session, later)},
       "asker" => asker || nil,
       "agent" => who.agent && who.agent.name,
+      "agent_slug" => who.agent && who.agent.slug,
       "version" => who.version,
       "started_by" => started_by(conn, session, who, asker),
       "way" => who.way && Linked.way_json(who.way, session.kind != :helper or leads?(asker))
@@ -205,7 +230,7 @@ defmodule OnticWeb.Peer.SessionController do
 
       {:ok, page} ->
         bare = bare(session, request)
-        {page.who, Map.put(bare, "said", if(bare["turns"] == [], do: "ok", else: "unread"))}
+        {page.who, Map.put(bare, "said", if(bare["turns"] == [], do: "ok", else: "none"))}
 
       {:error, :gone, who} ->
         {who, session |> bare(request) |> Map.put("said", "gone")}

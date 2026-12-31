@@ -83,6 +83,24 @@ defmodule OnticWeb.LinkedProjectsTest do
     refute has_element?(view, "#peer-project-row-annex--larch")
   end
 
+  @tag spec: "ontic.web.project.req.index"
+  test "Projects says that its machine is out of reach, and its pages say its name", c do
+    online!([larch()])
+    {:ok, view, _html} = live(c.conn, "/projects")
+    refute has_element?(view, "#peer-project-row-annex--larch [data-away]")
+
+    for path <- ["", "/archive"] do
+      {:ok, page, _html} = live(c.conn, "/instances/annex/projects/larch" <> path)
+      assert has_element?(page, "#crumbs", "The larch")
+    end
+
+    snapshot = Ontic.Fleet.Store.get("annex").snapshot
+    FleetStub.peer!("annex", %{status: :offline, snapshot: snapshot})
+    {:ok, view, _html} = live(c.conn, "/projects")
+    away = "#peer-project-row-annex--larch [data-away]"
+    assert has_element?(view, away, "annex is out of reach.")
+  end
+
   @tag spec: "ontic.web.shell.req.federated_views"
   test "with an older Ontic there it goes by its slug", c do
     online!(nil)

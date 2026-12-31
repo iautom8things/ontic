@@ -1535,6 +1535,7 @@ defmodule Ontic.Fleet.Remote do
       do: %{
         reason: reason,
         why: Presence.why(reason),
+        at: time(worker["ended_at"]),
         error: short(worker["last_error"]),
         dismiss?: true
       }
@@ -2663,6 +2664,16 @@ defmodule Ontic.Fleet.Remote do
         json: %{},
         receive_timeout: to_timeout(second: 45)
       )
+      |> answer()
+    end
+  end
+
+  @doc "Asks for a fresh report of a session's MCP servers: `POST /peer/v1/operator/sessions/:id/servers`."
+  @spec refresh_servers(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def refresh_servers(instance, id) do
+    with {:ok, req} <- Peer.rpc(instance) do
+      req
+      |> Req.post(url: "/peer/v1/operator/sessions/#{URI.encode(id)}/servers", json: %{})
       |> answer()
     end
   end

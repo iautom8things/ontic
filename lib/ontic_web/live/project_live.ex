@@ -5179,6 +5179,9 @@ defmodule OnticWeb.ProjectLive do
                 {p.domain && OnticWeb.ProjectComponents.domain_label(p.domain) <> " project."}{p.pm &&
                   " PM: #{p.pm}."}
               </span>
+              <span :if={p.down} data-away class="truncate text-meta text-graphite">
+                {Ontic.Fleet.Reach.away(p.instance)}
+              </span>
             </span>
             <.instance_tag name={p.instance} class="shrink-0" />
             <.icon name="hero-chevron-right-mini" class="size-4 text-icon" />

@@ -1409,9 +1409,13 @@ defmodule OnticWeb.Peer.ReadController do
   defp broke(%{state: :failed, worker: %{error: error}}),
     do: %{"start_error" => String.slice(error || "", 0, 200)}
 
-  defp broke(%{state: state, session: %{end_reason: reason}})
+  defp broke(%{state: state, session: %{end_reason: reason, ended_at: at}})
        when state in [:ended, :ended_early],
-       do: if(reason in Presence.stuck_ends(), do: %{"end_reason" => reason}, else: %{})
+       do:
+         if(reason in Presence.stuck_ends(),
+           do: %{"end_reason" => reason, "ended_at" => at},
+           else: %{}
+         )
 
   defp broke(_view), do: %{}
 

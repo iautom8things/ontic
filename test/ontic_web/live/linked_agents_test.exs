@@ -99,6 +99,7 @@ defmodule OnticWeb.LinkedAgentsTest do
     there = open(conn, "/instances/annex/agents/" <> agent.slug)
 
     assert has_element?(there, "h1", "Oakfield PM")
+    assert has_element?(there, "#crumbs", "Oakfield PM")
 
     text =
       there |> element("#linked-agent-instructions-text") |> render() |> LazyHTML.from_fragment()

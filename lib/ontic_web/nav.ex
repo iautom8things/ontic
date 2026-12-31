@@ -888,7 +888,11 @@ defmodule OnticWeb.Nav do
   def crumbs(ProjectLive, :remote, %{"instance" => instance, "slug" => slug}),
     do: [
       place_crumb(:projects),
-      %{label: slug, path: Ontic.Fleet.Remote.project_path(instance, slug)}
+      %{
+        label:
+          with(%{name: name} <- Ontic.Fleet.Remote.project(instance, slug), do: name) || slug,
+        path: Ontic.Fleet.Remote.project_path(instance, slug)
+      }
     ]
 
   def crumbs(CommandRoutineLive, :show, %{"id" => id}) do

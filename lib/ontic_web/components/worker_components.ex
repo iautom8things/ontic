@@ -440,7 +440,7 @@ defmodule OnticWeb.WorkerComponents do
         </div>
         <div :if={@state == :ended_early} class="relative">
           <.failure id={@id <> "-error"} failure={ended_failure(@view, harness_text(@harness))}>
-            {ended_line(@view)}
+            {ended_line(@view.session.end_reason, @view.session.ended_at, @view.now)}
             <:retry>
               <.button
                 id={@id <> "-retry"}
@@ -1258,8 +1258,8 @@ defmodule OnticWeb.WorkerComponents do
       assign(assigns,
         id: if(line, do: "worker-line-" <> line, else: "worker-" <> w.key),
         state: state,
-        state_text: failure_text(w[:failure]) || remote_state_text(w.state, w.cap, w.instance),
-        error: w[:failure] && w.failure.error,
+        state_text: remote_state_text(w.state, w.cap, w.instance),
+        error: broke_line(w[:failure]),
         tone: Atom.to_string(tone(state)),
         presence: remote_presence(state),
         live?: state in @remote_live,
@@ -1438,9 +1438,10 @@ defmodule OnticWeb.WorkerComponents do
         <p
           :if={@error}
           id={@id <> "-error"}
-          class="line-clamp-3 text-body-sm break-words text-ink"
+          class="flex items-start gap-1.5 text-body-sm text-stuck-ink"
         >
-          <span class="text-graphite">Last error</span> {@error}
+          <.icon name="hero-exclamation-circle-mini" class="mt-0.5 size-4 shrink-0" />
+          <span class="line-clamp-3 min-w-0 wrap-anywhere">{@error}</span>
         </p>
         <%!-- What it asks, above the link that covers the row on the phone. --%>
         <div
@@ -1495,13 +1496,12 @@ defmodule OnticWeb.WorkerComponents do
 
   defp remote_started(_older, _state), do: nil
 
-  # Why a peer's worker broke, when its machine says so.
-  defp failure_text(%{reason: :crashed}), do: "Crashed"
-  defp failure_text(%{reason: :hung}), do: "Stopped answering"
-  defp failure_text(%{reason: :quota}), do: "Quota used up"
-  defp failure_text(%{reason: :login_expired}), do: "Login expired"
-  defp failure_text(%{reason: :host_restarted}), do: "Ended by a restart"
-  defp failure_text(_failure), do: nil
+  # Why a peer's worker broke and when, as far as its machine says so, and what it said last.
+  defp broke_line(nil), do: nil
+  defp broke_line(%{reason: :failed, error: error}), do: error
+
+  defp broke_line(%{reason: reason, at: at, error: error}),
+    do: Enum.join([ended_line(reason, at, DateTime.utc_now()) | List.wrap(error)], " ")
 
   # What the ask window sends the worker about itself. One with no session yet has no thread
   # that takes a message.
@@ -1684,14 +1684,15 @@ defmodule OnticWeb.WorkerComponents do
   def dismissable?(view), do: shown(view) in [:failed, :ended_early]
 
   # What ended a worker's turn early, on its failure line.
-  defp ended_line(%{session: s, now: now}) do
-    at = Stamp.at(s.ended_at, now)
+  # An older Ontic on another machine does not send when.
+  defp ended_line(reason, at, now) do
+    at = if at, do: " " <> Stamp.at(at, now), else: ""
 
-    case s.end_reason do
-      :host_restarted -> "Ontic restarted #{at} and ended its session."
-      :quota -> "Its session hit its quota #{at}."
-      :login_expired -> "Its session's login expired #{at}."
-      reason -> "Its session #{reason(reason)} #{at}."
+    case reason do
+      :host_restarted -> "Ontic restarted#{at} and ended its session."
+      :quota -> "Its session hit its quota#{at}."
+      :login_expired -> "Its session's login expired#{at}."
+      reason -> "Its session #{reason(reason)}#{at}."
     end
   end
 

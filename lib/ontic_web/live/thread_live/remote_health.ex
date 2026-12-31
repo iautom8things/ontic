@@ -57,13 +57,12 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
   defp session_json(thread, %Session{} = session, only) do
     context = ThreadTrustComponents.context_usage(session)
     version = saved(thread)
-    mcp = if session.status != :ended, do: Rows.mcp_status(session.id)
 
     %{
       "context" => context && Map.take(context, [:used, :window]),
       "running" => running_version(session, version),
       "saved" => version && version.n,
-      "mcp" => mcp && mcp_json(mcp, only),
+      "mcp" => servers_json(session, only),
       "session" => %{
         "started_at" => session.started_at,
         "previous" => previous(session, only),
@@ -143,6 +142,14 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
   end
 
   def running_version(_session, _saved), do: nil
+
+  @doc "What a session that runs last said of its MCP servers, or nil."
+  @spec servers_json(Session.t(), atom() | nil) :: map() | nil
+  def servers_json(%Session{status: :ended}, _only), do: nil
+
+  def servers_json(session, only) do
+    if mcp = Rows.mcp_status(session.id), do: mcp_json(mcp, only)
+  end
 
   defp mcp_json(mcp, only) do
     servers =
@@ -235,7 +242,9 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
 
   defp usage(_none), do: nil
 
-  defp mcp(%{"servers" => servers} = json) when is_list(servers) do
+  @doc "The servers of `servers_json/2` as `OnticWeb.SessionComponents.mcp_servers/1` takes them."
+  @spec mcp(term()) :: map() | nil
+  def mcp(%{"servers" => servers} = json) when is_list(servers) do
     servers =
       for %{"name" => name} = server <- servers, is_binary(name) do
         %{
@@ -255,7 +264,7 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
     }
   end
 
-  defp mcp(_none), do: nil
+  def mcp(_none), do: nil
 
   @doc "The commands another machine sent, as `OnticWeb.ThreadLive.slash_options/2` takes them."
   @spec commands(term()) :: [map()]

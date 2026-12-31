@@ -484,11 +484,14 @@ url = git@github.com:team/fork.git
   test "a worker that broke there says why, and Dismiss goes to its machine", %{conn: conn} do
     old = %{"at" => "2026-12-09T08:00:00Z"}
 
+    ended = %{"state" => "ended", "ended_at" => "2026-12-09T08:20:00Z"}
+    at = Ontic.Stamp.at(~U[2026-12-09 08:20:00Z], DateTime.utc_now())
+
     broke = [
       {"bw-c1", %{"state" => "ended", "crashed" => true, "last_error" => "out of memory"}},
-      {"bw-h1", %{"state" => "ended", "crashed" => true, "end_reason" => "hung"}},
+      {"bw-h1", Map.put(ended, "crashed", true) |> Map.put("end_reason", "hung")},
       {"bw-l1", %{"state" => "ended_early", "end_reason" => "login_expired"}},
-      {"bw-s1", %{"state" => "ended", "end_reason" => "host_restarted"}},
+      {"bw-s1", Map.put(ended, "end_reason", "host_restarted")},
       {"bw-f1", %{"state" => "failed", "start_error" => "No such branch."}},
       # An older release sends no start_error, and refuses a Dismiss of it.
       {"bw-f2", %{"state" => "failed"}},
@@ -509,10 +512,10 @@ url = git@github.com:team/fork.git
     card = &"#worker-annex--#{&1}"
 
     for {ref, words} <- [
-          {"bw-c1", "Crashed"},
-          {"bw-h1", "Stopped answering"},
-          {"bw-l1", "Login expired"},
-          {"bw-s1", "Ended by a restart"},
+          {"bw-c1", "Turn ended early"},
+          {"bw-h1", "Turn ended early"},
+          {"bw-l1", "Turn ended early"},
+          {"bw-s1", "Turn ended early"},
           {"bw-f1", "Did not start"},
           {"bw-f2", "Did not start"},
           {"bw-d1", "Ended"},
@@ -524,9 +527,19 @@ url = git@github.com:team/fork.git
       assert has_element?(view, card.(ref) <> "-dismiss") == stuck?
     end
 
-    assert has_element?(view, card.("bw-c1") <> "-error", "out of memory")
+    # Why and when, as a card of this machine says it. An older release does not send when.
+    assert has_element?(view, card.("bw-c1") <> "-error", "Its session crashed. out of memory")
+    assert has_element?(view, card.("bw-l1") <> "-error", "Its session's login expired.")
+
+    assert has_element?(
+             view,
+             card.("bw-s1") <> "-error",
+             "Ontic restarted #{at} and ended its session."
+           )
+
     assert has_element?(view, card.("bw-f1") <> "-error", "No such branch.")
-    refute has_element?(view, card.("bw-h1") <> "-error")
+    assert has_element?(view, card.("bw-h1") <> "-error", "#{at}.")
+    refute has_element?(view, card.("bw-d1") <> "-error")
 
     view |> element(card.("bw-c1") <> "-dismiss") |> render_click()
     assert_receive {:posted, "/peer/v1/operator/workers/dismiss", %{"ticket_ref" => "bw-c1"}}

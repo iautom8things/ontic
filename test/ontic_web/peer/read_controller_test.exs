@@ -1874,7 +1874,9 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       {session, _path} = said_session!(c.s, 1, conversation())
       view = both(c.conn, session)
       assert has_element?(view, "h1", c.s.pm.name)
-      assert has_element?(view, "#remote-session", "#{c.s.pm.name}, version 1")
+      page = "/instances/box/agents/triage-pm"
+      assert has_element?(view, "#remote-session-agent[href='#{page}']", c.s.pm.name)
+      assert has_element?(view, "#remote-session-version[href='#{page}#version-1']", "version 1")
       assert has_element?(view, "#remote-session", "#{session.profile}, work")
       assert has_element?(view, "#remote-session", "Started by")
 
@@ -1884,6 +1886,48 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
       json = "/peer/v1/sessions/#{session.id}" |> read() |> json_response(200)
       assert json["started_by"] == "An agent"
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_session"
+    test "one that runs has its MCP servers, and Refresh servers asks for them again", c do
+      {_ended, _log} = resumable!(c.s)
+      Ontic.TestEnv.put(Ontic.FakeHarness, test_pid: self())
+      {:ok, id} = Ontic.Runtime.start_session(c.s.pm)
+
+      server = %{name: "slack", status: :needs_auth, tools: nil, error: nil, foreign?: false}
+      hidden = %{server | name: "far-mail", foreign?: true}
+      report = &%{servers: [&1, hidden], updated_at: DateTime.utc_now()}
+      :ok = Ontic.Runtime.Gate.Rows.put_mcp_status(id, report.(server))
+
+      view = both(c.conn, Repo.get!(Session, id))
+      assert has_element?(view, "#remote-session-mcp-slack", "Needs sign-in")
+      refute has_element?(view, "#remote-session-mcp", "far-mail")
+
+      view |> element("#remote-session-mcp-refresh", "Refresh servers") |> render_click()
+      assert has_element?(view, "#remote-session-mcp-refresh[disabled]", "Refreshing")
+      _ = render_async(view)
+      assert_receive {:fake_harness, :mcp_status}, 2_000
+
+      :ok = Ontic.Runtime.Gate.Rows.put_mcp_status(id, report.(%{server | status: :connected}))
+      send(view.pid, :read_servers)
+      _ = render_async(view)
+      assert has_element?(view, "#remote-session-mcp-slack", "Connected")
+      refute has_element?(view, "#remote-session-mcp-refresh[disabled]")
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_session"
+    test "one with turns and no messages yet says that there are none", c do
+      {session, path} = said_session!(c.s, 2, conversation())
+      File.write!(path, "")
+      json = "/peer/v1/sessions/#{session.id}" |> read() |> json_response(200)
+      assert %{"said" => "none", "turns" => [_, _]} = json
+      refute is_map_key(json, "mcp")
+
+      status = start_supervised!({Agent, fn -> "ended" end})
+      view = page(c.conn, fn _query -> %{json | "status" => Agent.get(status, & &1)} end)
+      assert has_element?(view, "#remote-session-unsaid", "Claude saved no messages for this")
+      Agent.update(status, fn _ended -> "running" end)
+      assert has_element?(open(c.conn), "#remote-session-unsaid", "No messages yet.")
     end
 
     @tag spec: "ontic.web.shell.req.linked_session"
@@ -1919,18 +1963,20 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       assert %{"error" => why} = read("/peer/v1/sessions/#{id}") |> json_response(404)
       refute why =~ id
 
-      answer =
-        build_conn()
-        |> put_req_header("x-ontic-peer", "annex")
-        |> put_req_header("authorization", "Bearer operator-key-for-tests")
-        |> dispatch(
-          OnticWeb.AgentEndpoint,
-          :post,
-          "/peer/v1/operator/sessions/#{id}/continue",
-          %{}
-        )
+      for act <- ~w(continue servers) do
+        answer =
+          build_conn()
+          |> put_req_header("x-ontic-peer", "annex")
+          |> put_req_header("authorization", "Bearer operator-key-for-tests")
+          |> dispatch(
+            OnticWeb.AgentEndpoint,
+            :post,
+            "/peer/v1/operator/sessions/#{id}/#{act}",
+            %{}
+          )
 
-      assert answer.status == 404
+        assert answer.status == 404
+      end
     end
   end
 end
