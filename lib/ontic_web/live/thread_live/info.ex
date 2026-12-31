@@ -174,8 +174,23 @@ defmodule OnticWeb.ThreadLive.Info do
 
   ## Over a link
 
-  @doc "What this machine says of `thread` to a link that serves `only` one domain, or all with nil."
-  @spec to_json(String.t(), Thread.t(), Session.t() | nil, atom() | nil) :: map()
+  @doc """
+  What this machine says of `thread` to a link that serves `only` one domain, or all with nil. Of a
+  thread that the owner opened to it (`Scope.reach/1`) it says the facts alone.
+  """
+  @spec to_json(String.t(), Thread.t(), Session.t() | nil, Scope.reach()) :: map()
+  def to_json(_key, thread, session, {:opened, only}) do
+    root = DiffDrawer.root(thread, session)
+    about = facts(thread, session)
+    reads? = root == nil or Scope.thread_folder?(thread, only, root)
+
+    %{
+      "tickets" => [],
+      "pulls" => [],
+      "about" => if(reads?, do: about, else: %{about | folder: nil, branch: nil})
+    }
+  end
+
   def to_json(key, thread, session, only) do
     tickets = key |> own_tickets(only: only || :all, linked: true)
 

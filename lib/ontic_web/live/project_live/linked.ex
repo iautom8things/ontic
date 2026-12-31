@@ -211,7 +211,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   defp read_archived(%{assigns: %{archived_read?: false, project: %{} = project}} = socket) do
     %{instance: instance, slug: slug} = socket.assigns
 
-    if connected?(socket) and project["shared"] != true do
+    if connected?(socket) and LinkedProjects.whole?(project) do
       socket
       |> assign(archived_read?: true)
       |> start_async(:linked_archived, fn -> LinkedProjects.archived(instance, slug) end)
@@ -262,7 +262,11 @@ defmodule OnticWeb.ProjectLive.Linked do
       linked_threads: threads(agents),
       workers: workers(peer, slug, project),
       pinned?: Pins.pinned?({instance, slug}, (entry || %{})["rail_pinned"] != false),
-      start?: domain != nil and instance in Remote.thread_machines(domain)
+      start?:
+        if((entry || project || %{})["shared"] == true,
+          do: Remote.starts_opened?(instance),
+          else: domain != nil and instance in Remote.thread_machines(domain)
+        )
     )
   end
 
@@ -682,18 +686,20 @@ defmodule OnticWeb.ProjectLive.Linked do
   def page_body(assigns) do
     {active, ended} = assigns.workers
     # An older Ontic does not say which boards the project has, so it gets no Board tab.
-    # A project that is only shared with this machine shows none here.
+    # A project that is only shared with this machine shows none here, also when it is as a whole.
     project = assigns.project || %{}
     board? = is_list(project["boards"]) and project["shared"] != true
     # The same holds for the Handover tab, which a project without a handover has nowhere.
     handover? = (assigns.project || %{})["handover"] == true
 
     own? = assigns.project != nil and project["shared"] != true
+    # One that its machine shares as a whole has its facts here, and no setting of it.
+    whole? = assigns.project != nil and LinkedProjects.whole?(project)
 
     shown? = %{
       "tickets" => board?,
-      "truth" => own?,
-      "timeline" => own?,
+      "truth" => whole?,
+      "timeline" => whole?,
       "handover" => handover?,
       # An older Ontic sends no backfill, and one with a handover has it on that tab.
       "backfill" => own? and not handover? and OnticWeb.LinkedBackfill.sends?(assigns.instance),
@@ -709,6 +715,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         more: length(ended) - @ended_shown,
         tabs: tabs(assigns, shown?),
         own?: own?,
+        whole?: whole?,
         archived?: project["archived"] == true,
         nothing?:
           assigns.project == nil and assigns.linked_threads == [] and assigns.workers == {[], []}
@@ -753,7 +760,7 @@ defmodule OnticWeb.ProjectLive.Linked do
             Chat with {@lead.name}
           </.button>
           <.button
-            :if={@archived?}
+            :if={@archived? and @own?}
             id="remote-head-restore"
             type="button"
             intent={:recovery}
@@ -881,7 +888,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         open={@fact}
       />
       <.facts
-        :if={@own? and (@tab == "overview" or (@tab == "truth" and @truth.date == nil))}
+        :if={@whole? and (@tab == "overview" or (@tab == "truth" and @truth.date == nil))}
         kind={if @tab == "truth", do: "decisions", else: "facts"}
         list={if @tab == "truth", do: @truth.list, else: @review}
         clear={page_path(%{assigns | review: nil}, "overview", @truth)}
@@ -897,7 +904,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         impact={@truth.impact}
       />
       <.live_component
-        :if={@decide? and @own?}
+        :if={@decide? and @whole?}
         module={OnticWeb.ProjectLive.LinkedDecision}
         id="linked-decide"
         instance={@instance}
@@ -905,7 +912,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         name={@name}
       />
       <LinkedSources.list
-        :if={@own? and @tab == "overview" and @review == nil}
+        :if={@whole? and @tab == "overview" and @review == nil}
         sources={@sources}
       />
       <LinkedAccounts.tab
@@ -977,7 +984,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         </.button>
       </section>
       <LinkedWork.tab
-        :if={@tab == "work" and @project != nil and @project["shared"] != true}
+        :if={@tab == "work" and @whole?}
         work={@work}
         instance={@instance}
         slug={@slug}
@@ -986,7 +993,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         lead={@lead}
       />
       <.live_component
-        :if={@fact && @own?}
+        :if={@fact && @whole?}
         module={RemoteFact}
         id="linked-fact"
         ref={@fact}

@@ -181,29 +181,56 @@ defmodule OnticWeb.Peer.SharedTurnFilesTest do
 
       assert turn["id"] == c.run["id"]
       assert [%{"call_id" => "c-0"}] = turn["calls"]
-      # The session reader opens nothing of an opened project.
-      assert turn["reader"] == nil
       assert activity(c, "/calls/c-0").body =~ "File written."
       assert activity(c, "/work/w-1?kind=job").status == 200
 
-      for rest <- ["/lineage", "/info", "/ledger", "/context", "/artifacts", "/sources/r-1/0"],
+      for rest <- ["/ledger", "/context", "/artifacts", "/sources/r-1/0"],
           do: assert(activity(c, rest).status == 403, rest)
     end
 
-    test "names no helper, whose page opens nowhere there", c do
-      helper =
-        session!(Agents.get("helper"), %{
-          kind: :helper,
-          parent_session_id: c.session.id,
-          title: "Quillfeather helper",
-          domain: :personal
-        })
+    test "has the marks of the owner's turns, and the page around one of them", c do
+      # The turn began before its first message.
+      Ontic.Sessions.Turn
+      |> Repo.get_by!(session_id: c.session.id, seq: 1)
+      |> Ecto.Changeset.change(started_at: DateTime.add(DateTime.utc_now(), -60))
+      |> Repo.update!()
 
-      watched = Ontic.Helpers.Watcher.key(helper.id)
-      {:ok, _} = Registry.register(Ontic.Runtime.Registry, watched, nil)
+      marks = c |> activity("/marks") |> Map.fetch!(:body) |> Jason.decode!()
+      assert %{"total" => 1, "marks" => [%{"n" => 0, "words" => "Where do the beds go?"}]} = marks
+
+      page = c |> activity("?turn=0") |> Map.fetch!(:body) |> Jason.decode!()
+      assert "" <> _ = page["turn"]
+      assert %{"entry" => _} = c |> activity("/turns/1") |> Map.fetch!(:body) |> Jason.decode!()
+
+      turn = c |> activity("/activity") |> Map.fetch!(:body) |> Jason.decode!() |> Map.get("turn")
+      assert turn["reader"] == %{"session" => c.session.id, "turn" => 1}
+
+      allow!(%{shared_projects: "files"})
+      assert activity(c, "/marks").status == 403
+      refute is_map_key(c |> activity("?turn=0") |> Map.fetch!(:body) |> Jason.decode!(), "turn")
+    end
+
+    test "names the helpers that work, and none for a closed project", c do
+      {:ok, closed} =
+        Projects.create(:owner, %{name: "Quillfeather", slug: "quillfeather", domain: :personal})
+
+      for {title, project} <- [{"Measures the wall", c.opened}, {"Quillfeather helper", closed}] do
+        helper =
+          session!(Agents.get("helper"), %{
+            kind: :helper,
+            parent_session_id: c.session.id,
+            project_id: project.id,
+            title: title,
+            domain: :personal
+          })
+
+        watched = Ontic.Helpers.Watcher.key(helper.id)
+        {:ok, _} = Registry.register(Ontic.Runtime.Registry, watched, nil)
+      end
+
       assert %{status: 200, body: body} = activity(c, "/activity")
       refute body =~ "Quillfeather"
-      assert %{"helpers" => []} = Jason.decode!(body)
+      assert %{"helpers" => [%{"title" => "Measures the wall"}]} = Jason.decode!(body)
     end
 
     test "opens nothing of a thread that was in a closed project", c do

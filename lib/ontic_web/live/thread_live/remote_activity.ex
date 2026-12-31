@@ -138,10 +138,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     end
   end
 
-  # Where the session reader has the turn: its session and its number there. The reader opens no
-  # session of an opened project.
-  defp reader(_run, _id, {:opened, _only}), do: nil
-
+  # Where the session reader has the turn: its session and its number there.
   defp reader(run, id, only) do
     place =
       case run do
@@ -236,10 +233,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     })
   end
 
-  # The helper each call of the turn asked, by the call, as far as the link may know of it. The
-  # page of a helper opens over no link of an opened project.
-  defp put_helpers(run, _thread, {:opened, _only}), do: Map.put(run, :helpers, %{})
-
+  # The helper each call of the turn asked, by the call, as far as the link may know of it.
   defp put_helpers(run, thread, only) do
     helpers =
       for %{tool: "helpers.ask", call_id: id} <- run[:calls] || [],
@@ -258,7 +252,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   title, never their brief, answer or login. A link that serves `only` one domain hears of
   none that a session asked whose conversation stays here.
   """
-  @spec helpers(Thread.t(), ([Session.t()] -> [Session.t()]), atom()) :: [map()]
+  @spec helpers(Thread.t(), ([Session.t()] -> [Session.t()]), Scope.reach()) :: [map()]
   def helpers(%Thread{} = thread, seen, only) do
     session = Remote.session(thread, Runtime.lookup(thread.key))
 
@@ -328,7 +322,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   its watcher can be there for a moment yet. A link that serves `only` one domain hears of no
   other.
   """
-  @spec waits(String.t() | nil, atom(), String.t() | nil) :: [map()]
+  @spec waits(String.t() | nil, Scope.reach(), String.t() | nil) :: [map()]
   def waits(id, only, ended \\ nil)
   def waits(nil, _only, _ended), do: []
 

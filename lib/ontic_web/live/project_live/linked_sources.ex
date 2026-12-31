@@ -9,13 +9,13 @@ defmodule OnticWeb.ProjectLive.LinkedSources do
   import OnticWeb.ProjectComponents, only: [section: 1, source_row: 1]
   import Phoenix.LiveView, only: [connected?: 1, start_async: 3]
 
-  alias OnticWeb.LinkedSources
+  alias OnticWeb.{LinkedProjects, LinkedSources}
 
   def new, do: %{rows: [], total: 0, next: nil, silent: nil, busy?: false, read?: false}
 
   @doc "Reads the first page, once for each time that Overview opens."
   def read(%{assigns: %{project: %{} = project, sources: %{read?: false}}} = socket) do
-    if connected?(socket) and project["shared"] != true, do: ask(socket, nil), else: socket
+    if connected?(socket) and LinkedProjects.whole?(project), do: ask(socket, nil), else: socket
   end
 
   def read(socket), do: socket

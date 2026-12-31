@@ -181,6 +181,10 @@ defmodule OnticWeb.Peer.ReadController do
     shared? = params["shared"] == "1"
     older? = params["older"] == "1"
     manages? = Scope.manages?(conn)
+
+    shared? =
+      if shared? and match?({:opened, _}, Scope.wide_reach(conn)), do: :full, else: shared?
+
     {focus(params["domains"]), key_focus, shared?, manages?, older?, projects_now(key_focus)}
   end
 
@@ -269,7 +273,7 @@ defmodule OnticWeb.Peer.ReadController do
           DateTime.t(),
           DomainFocus.focus(),
           DomainFocus.focus() | :none,
-          boolean(),
+          boolean() | :full,
           boolean() | nil
         ) :: map()
   def build_snapshot(
@@ -298,7 +302,7 @@ defmodule OnticWeb.Peer.ReadController do
     seen? = key_focus != :none
 
     # The projects of the other domain that the owner opened to it (ontic.access.req.shared_project).
-    opened = Shared.with_link(if shared? and focus in [:all, other(one)], do: one)
+    opened = Shared.with_link(if shared? != false and focus in [:all, other(one)], do: one)
 
     # What waits here and is not listed there does not read Waiting on you there either.
     unseen = if one, do: Scope.unseen(one), else: MapSet.new()
@@ -512,6 +516,8 @@ defmodule OnticWeb.Peer.ReadController do
         "owner_edits" => true,
         # A shared project's threads take the owner's files (ontic.access.req.shared_project).
         "shared_files" => true,
+        # Whether the owner and agents there start threads in the projects opened to this link.
+        "shared_starts" => shared? == :full and opened.projects != %{},
         "fact_sync" => FactSync.on?(),
         # Whether the reading machine may approve and run them.
         "updates" => may_update?,
@@ -1059,13 +1065,14 @@ defmodule OnticWeb.Peer.ReadController do
   @doc """
   `holds`, waiting or settled, by their id, as the snapshot gives a link for `one` domain, or for
   both with nil, what waits here. A settled one says how it ended too. One that the link may not
-  see is left out. With `shared` go those of a project that the owner opened to the link too.
+  see is left out. In an opened thread (`Scope.reach/1`) go those of the opened project too.
   """
-  @spec holds_json([Hold.t()], Scope.domain() | nil, Shared.t() | nil) :: %{String.t() => map()}
-  def holds_json(holds, one, shared \\ nil)
-  def holds_json([], _one, _shared), do: %{}
+  @spec holds_json([Hold.t()], Scope.reach()) :: %{String.t() => map()}
+  def holds_json([], _reach), do: %{}
+  def holds_json(holds, {:opened, one}), do: holds_json(holds, one, Shared.with_link(one))
+  def holds_json(holds, one), do: holds_json(holds, one, nil)
 
-  def holds_json(holds, one, shared) do
+  defp holds_json(holds, one, shared) do
     rows = Attention.rows_of(holds)
     lookup = DomainFocus.lookup(sessions: DomainFocus.row_sessions(rows))
 
@@ -2404,21 +2411,35 @@ defmodule OnticWeb.Peer.ReadController do
       %{} = project ->
         workers = project.id |> Workers.list() |> workers_json(Scope.one(conn))
 
-        json(conn, %{
-          "slug" => project.slug,
-          "name" => project.name,
-          "kind" => project.kind,
-          "domain" => project.domain,
-          "shared" => true,
-          "boards" => [],
-          "handover" => false,
-          "workers" => opened |> opened_workers(workers) |> newest_first()
-        })
+        json(
+          conn,
+          %{
+            "slug" => project.slug,
+            "name" => project.name,
+            "kind" => project.kind,
+            "domain" => project.domain,
+            "shared" => true,
+            "boards" => [],
+            "handover" => false,
+            "workers" => opened |> opened_workers(workers) |> newest_first()
+          }
+          |> Map.merge(whole_project(project, Scope.wide_reach(conn)))
+        )
 
       nil ->
         not_found(conn, "no project #{slug}")
     end
   end
+
+  # The page there has its facts, decisions and timeline too.
+  defp whole_project(project, {:opened, _only}),
+    do: %{
+      "whole" => true,
+      "description" => project.description,
+      "archived" => project.archived_at != nil
+    }
+
+  defp whole_project(_project, _reach), do: %{}
 
   # Named only. Their tickets come from OnticWeb.Peer.TicketsController.
   defp project_boards(project, domains) do

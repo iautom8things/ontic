@@ -94,8 +94,9 @@ defmodule OnticWeb.SharedProjectLiveTest do
   end
 
   # annex shares the project until the test sends its stub :close.
-  defp annex! do
+  defp annex!(thread \\ %{}) do
     test = self()
+    page = update_in(page(), ["thread"], &Map.merge(&1, thread))
     open? = :atomics.new(1, [])
 
     FleetStub.online!("annex", snapshot(), fn conn ->
@@ -109,14 +110,17 @@ defmodule OnticWeb.SharedProjectLiveTest do
         {"GET", 0} ->
           case conn.private.req_private do
             %{ontic_thread: {owner, ref}} ->
-              data = "event: page\ndata: #{Jason.encode!(page())}\n\n"
+              data = "event: page\ndata: #{Jason.encode!(page)}\n\n"
               send(owner, {:remote_thread, ref, {:data, data}})
               # After the page, so a test that hears of the stream finds the page drawn.
               send(test, {:stream, self()})
               receive do: (:close_stream -> Plug.Conn.send_resp(conn, 200, ""))
 
             _read ->
-              Req.Test.json(conn, page())
+              project = %{"slug" => "larkspur", "domain" => "personal", "shared" => true}
+              project = Map.merge(project, %{"boards" => [], "workers" => []})
+              project? = String.ends_with?(conn.request_path, "/projects/larkspur")
+              Req.Test.json(conn, if(project?, do: project, else: page))
           end
 
         {"GET", 1} ->
@@ -159,6 +163,26 @@ defmodule OnticWeb.SharedProjectLiveTest do
     refute has_element?(view, "#remote-new-thread")
     assert has_element?(view, "#worker-annex--ls-1", "Trim the hedge")
     refute has_element?(view, "#worker-annex--ls-1-stop")
+  end
+
+  test "a machine that shares all of it takes a new thread there", %{conn: conn} do
+    annex!()
+    Store.update("annex", &%{&1 | allowed_domains: [:work]})
+    # Under a work focus alone the project is not in sight.
+    assert "annex" not in Remote.start_machines(:personal)
+    assert {:error, {:refused, _}} = Remote.thread_choices("annex", :personal)
+
+    Store.update("annex", &put_in(&1, [:snapshot, "capabilities"], %{"shared_starts" => true}))
+    assert "annex" in Remote.start_machines(:personal)
+    assert "annex" not in Remote.thread_machines(:personal)
+
+    [row] = Remote.agents()
+    assert LinkedRows.menu(row, false) == %{new_here: %{machine: "annex", there: "larkspur"}}
+
+    {:ok, view, _html} = live(conn, "/instances/annex/projects/larkspur")
+    view |> element("#remote-new-thread") |> render_click()
+    assert_receive {:posted, "/peer/v1/operator/threads", asked}
+    assert %{"project" => "larkspur", "domains" => "personal"} = asked
   end
 
   test "its rows have no menu of acts, and Send to another agent lists its lead" do
@@ -258,6 +282,33 @@ defmodule OnticWeb.SharedProjectLiveTest do
     end
 
     refute_received {:posted, _, _}
+  end
+
+  test "the page of a thread that annex shares as a whole has what the owner does with it", %{
+    conn: conn
+  } do
+    record = %{"id" => Ecto.UUID.generate(), "title" => "Larkspur lead", "settled_at" => nil}
+    annex!(%{"whole" => true, "permission" => "ask", "record" => record})
+    {view, _stream} = open!(conn)
+
+    for id <- ~w(thread-rename permission-switch thread-section),
+        do: assert(has_element?(view, "#" <> id), id)
+
+    render_click(view, "info")
+
+    for id <- ~w(session-info-record session-rotate archive-thread end-session),
+        do: assert(has_element?(view, "#" <> id), id)
+
+    # Where it could move to is not asked, since it moves nowhere from here.
+    render_async(view)
+    refute_received {:posted, _, _}
+
+    for id <- ~w(thread-lead composer-place-button thread-watch-pr),
+        do: refute(has_element?(view, "#" <> id), id)
+
+    view |> element("#archive-thread") |> render_click()
+    render_async(view)
+    assert_received {:posted, "/peer/v1/operator/threads/larkspur-lead/act/archive", _body}
   end
 
   @tag leak: 18

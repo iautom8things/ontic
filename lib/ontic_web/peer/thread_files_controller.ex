@@ -34,7 +34,8 @@ defmodule OnticWeb.Peer.ThreadFilesController do
            do: from,
            else: (_ -> nil)
 
-    json(conn, Marks.page(thread, session, from, 30, domains, params["agents"] == "1"))
+    reach = with only when is_atom(only) <- Scope.reach(conn), do: domains
+    json(conn, Marks.page(thread, session, from, 30, reach, params["agents"] == "1"))
   end
 
   def artifacts(conn, params) do

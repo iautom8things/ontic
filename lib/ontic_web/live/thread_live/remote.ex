@@ -245,7 +245,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   most `:limit` entries (50 unless given, never over 200) before the
   `:before` cursor, newest last. Its first page leads on to the conversation before, as Show
   earlier on this machine does. `:only` is the one domain the asking link serves: nothing
-  of the other domain is named to it. `:turn` asks for the page around that turn of the owner,
+  of the other domain is named to it, but what `:reach` adds (`Scope.reach/1`). `:turn` asks for
+  the page around that turn of the owner,
   by its number in `OnticWeb.ThreadLive.Marks`, which an Ontic that asks with `:agents` counts with
   the turns of agents where the owner wrote few, `:at` for the one around `{seq, session}`, a turn as
   its session counts, and `:after` for the one that a `newer`
@@ -263,8 +264,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     only = opts[:only]
     opened? = opts[:opened] == true
     {window, upto} = decode_cursor(opts[:after] || opts[:before])
-    asked = opts[:turn] || opts[:at]
-    window = around(thread, id, asked, only, opened?, opts[:agents] == true) || window
+
+    # A link that gets no steps of an opened thread gets no marks, so there no number names a turn.
+    asked =
+      if not opened? or match?({:opened, _only}, opts[:reach]), do: opts[:turn] || opts[:at]
+
+    window = around(thread, id, asked, reach(only, opened?), opts[:agents] == true) || window
     {window, read, entries} = drawn(thread, id, window, only, opened?)
     upto = min(upto || length(entries), length(entries))
     # What a page around a turn or after one holds is all of it, for no cursor names the rest.
@@ -294,7 +299,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "turn_at" => if(window == nil, do: read.turn_at),
       "live" =>
         if(window == nil and id != nil,
-          do: live(read.state, RemoteActivity.waits(id, only), only)
+          do: live(read.state, RemoteActivity.waits(id, opts[:reach] || only), only)
         ),
       "thought" => if(window == nil and id != nil, do: thought(read.state)),
       "plan" => if(window == nil, do: read.state.plan),
@@ -358,12 +363,18 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  # The window around the owner's turn `n`, counted as the marks count for this link. An opened
-  # thread sends no marks, so there no number names a turn.
-  defp around(thread, id, n, only, false, agents?) when is_integer(n) and n >= 0 do
+  # The window around the owner's turn `n`, counted as the marks count for this link.
+  defp around(thread, id, n, reach, agents?) when is_integer(n) and n >= 0 do
     newest = session(thread, id)
 
-    case Marks.page(thread, newest, n, 1, if(only, do: [only], else: :all), agents?) do
+    domains =
+      case reach do
+        nil -> :all
+        {:opened, _only} -> reach
+        only -> [only]
+      end
+
+    case Marks.page(thread, newest, n, 1, domains, agents?) do
       %{marks: [%{current?: true, place: place}]} -> {:turn, place}
       %{marks: [%{conversation: id, place: place}]} -> {:session, id, {:turn, place}}
       _none -> nil
@@ -371,10 +382,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # A turn of a conversation that the pages for this link lead to, and of no other.
-  defp around(thread, id, {seq, session_id}, only, false, _agents?) do
+  defp around(thread, id, {seq, session_id}, reach, _agents?) do
+    {only, opened?} = split(reach)
     newest = session(thread, id)
     sessions = Thread.resume_sessions(newest)
-    {told, _all?} = earlier(thread, sessions, newest, only)
+    {told, _all?} = earlier(thread, sessions, newest, only, opened?)
     now = Thread.store_chain(sessions)
     session_id = session_id || List.first(now)
 
@@ -385,7 +397,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  defp around(_thread, _id, _n, _only, _opened?, _agents?), do: nil
+  defp around(_thread, _id, _n, _reach, _agents?), do: nil
 
   defp place({:session, _id, at}), do: place(at)
   defp place({way, _at} = place) when way in [:turn, :after], do: place
@@ -406,7 +418,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> SentCalls.for_link(Enum.uniq(read.store ++ List.wrap(id)), only)
       |> RemoteActivity.scoped(id || (read.session && read.session.id), only || :all)
       |> RemoteMove.with_cards(thread, only)
-      |> RemoteHolds.with_cards(thread, only)
+      |> RemoteHolds.with_cards(thread, reach(only, opened?))
       |> RemoteCouncil.with_cards(thread, only)
       |> Enum.flat_map(&json(&1, id))
 
@@ -493,6 +505,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     {earlier, _all?} = earlier(thread, Thread.resume_sessions(newest), newest, only, opened?)
     Stream.concat(List.wrap(newest), Stream.map(earlier, &Thread.session(hd(&1))))
   end
+
+  defp reach(only, true), do: {:opened, only}
+  defp reach(only, false), do: only
 
   defp split({:opened, only}), do: {only, true}
   defp split(only), do: {only, false}
@@ -906,7 +921,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp watch_json({kind, ref}), do: "#{kind}:#{ref}"
   defp watch_json(nil), do: nil
 
-  # What the page of an opened thread has no button for, so that no tap there is refused.
+  # What the page of an opened thread has no button for, so that no tap there is refused. Those of
+  # `@full` it has when the link gets all of the project.
+  @full ~w(switch switching next_switch permission chat)
   @shut %{
     "shared" => true,
     "switch" => nil,
@@ -919,6 +936,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     "cwd" => nil,
     "chat" => nil
   }
+  @opened_record ~w(id title settled_at archived_at)
+  @full_record ~w(title_source description snoozed_until pinned_at) ++ @opened_record
 
   # What goes over by name. A field or an event that is added later stays here until it is listed.
   @opened_page ~w(cursor session_id status turn_at late begins last_visit)
@@ -962,12 +981,17 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def opened_json("page", page, files, shares) do
     page
-    |> Map.take(if(shares == :full, do: ~w(thought plan) ++ @opened_page, else: @opened_page))
+    |> Map.take(
+      if(shares == :full,
+        do: ~w(thought plan newer turn mode health) ++ @opened_page,
+        else: @opened_page
+      )
+    )
     |> opened_status()
     |> Map.merge(opened_entries(page, files, shares))
     |> Map.merge(%{
       "thread" => opened_json("thread", page["thread"], [], shares),
-      "ended" => opened_json("ended", page["ended"])
+      "ended" => opened_json("ended", page["ended"], [], shares)
     })
   end
 
@@ -976,28 +1000,44 @@ defmodule OnticWeb.ThreadLive.Remote do
   def opened_json("status", data, _files, shares),
     do:
       data
-      |> Map.take(~w(status session_id late begins))
+      |> Map.take(
+        ~w(status session_id late begins) ++ if(shares == :full, do: ["mode"], else: [])
+      )
       |> opened_status()
       |> Map.put("live", opened_live(data["live"], shares))
 
   def opened_json("thread", json, _files, shares) do
-    record = json["record"] && Map.take(json["record"], ~w(id title settled_at archived_at))
     takes = for what <- @opened_takes[shares], what in List.wrap(json["takes"]), do: what
 
     json
     |> Map.take(@opened_thread)
     |> Map.merge(@shut)
-    |> Map.merge(%{"record" => record, "takes" => takes})
+    |> Map.merge(
+      if(shares == :full, do: json |> Map.take(@full) |> Map.put("whole", true), else: %{})
+    )
+    |> Map.merge(%{"record" => opened_record(json["record"], shares), "takes" => takes})
   end
 
-  def opened_json("ended", %{} = ended, _files, _shares),
-    do: ended |> Map.take(@opened_ended) |> Map.put("retryable", false)
+  def opened_json("ended", %{} = ended, _files, shares),
+    do:
+      ended
+      |> Map.take(@opened_ended)
+      |> Map.put("retryable", shares == :full and ended["retryable"] == true)
+
+  def opened_json("health", data, _files, :full), do: Map.take(data, ["health"])
+  def opened_json("usage", data, _files, :full), do: data
 
   def opened_json("unsaid", data, _files, _shares), do: Map.take(data, ["message_id"])
   def opened_json("dropped", data, _files, _shares), do: Map.take(data, ["ids"])
   def opened_json("plan", data, _files, :full), do: Map.take(data, ["plan"])
   def opened_json("thought", data, _files, :full), do: Map.take(data, ["thought"])
   def opened_json(_other, _data, _files, _shares), do: nil
+
+  @doc "What of a thread's `record` goes along with an opened thread. Never its folder."
+  @spec opened_record(map() | nil, Ontic.Instances.shares()) :: map() | nil
+  def opened_record(nil, _shares), do: nil
+  def opened_record(record, :full), do: Map.take(record, @full_record)
+  def opened_record(record, _shares), do: Map.take(record, @opened_record)
 
   defp opened_entries(data, files, shares) do
     entries =
@@ -1012,6 +1052,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp opened_fields("run", shares), do: @opened_entry["run"] ++ @opened_run[shares]
+
+  defp opened_fields("held", :full), do: ~w(id type at item new)
+  defp opened_fields("compact", :full), do: ~w(id type at pre_tokens post_tokens summary)
 
   defp opened_fields("council", shares) when shares != :messages,
     do: ~w(id type at council topic members)
@@ -2559,20 +2602,26 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp page_fields(thread, slug, record, chat \\ :unread)
 
   # Its machine keeps the name, the shelf and the lead of a thread that it only shares, and of each
-  # one while it is only read.
-  defp page_fields(%{shared?: shared?} = thread, slug, _record, _chat)
-       when shared? or thread.reads_only? do
-    Map.merge(thread, %{
-      slug: slug,
-      agent: nil,
-      version: nil,
-      record: nil,
-      tuck: nil,
-      may_lead: false
-    })
+  # one while it is only read. One that it shares as a whole has them here too.
+  defp page_fields(thread, slug, record, chat) do
+    if part?(thread) or thread[:reads_only?] == true do
+      Map.merge(thread, %{
+        slug: slug,
+        agent: nil,
+        version: nil,
+        record: nil,
+        tuck: nil,
+        may_lead: false
+      })
+    else
+      all_fields(thread, slug, record, chat)
+    end
   end
 
-  defp page_fields(thread, slug, record, chat) do
+  # Whether its machine shares the thread without what the owner does with it.
+  defp part?(thread), do: thread[:shared?] == true and thread[:whole?] != true
+
+  defp all_fields(thread, slug, record, chat) do
     Map.merge(thread, %{
       slug: slug,
       agent: nil,
@@ -3927,6 +3976,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       fits: json["fits"] != false,
       place: json["place"],
       shared?: json["shared"] == true,
+      whole?: json["whole"] == true,
       reads_only?: json["reads_only"] == true,
       rests: word(json["rests"]),
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
@@ -5699,9 +5749,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     {:noreply,
      cond do
-       remote.info -> socket
-       remote.thread.record && !remote.offline -> socket |> put_groups() |> act("projects")
-       true -> put_groups(socket)
+       remote.info ->
+         socket
+
+       remote.thread.record && !remote.offline && !remote.thread[:shared?] ->
+         socket |> put_groups() |> act("projects")
+
+       true ->
+         put_groups(socket)
      end}
   end
 
@@ -8586,7 +8641,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               Started {Stamp.stamp(@session.started_at)}.
             </span>
             <.link
-              :if={@remote.session_id && !@remote.thread[:shared?]}
+              :if={@remote.session_id && !part?(@remote.thread)}
               navigate={Fleet.session_path(@remote.instance, @remote.session_id)}
               id="session-info-record"
               class="font-semibold underline underline-offset-2"
@@ -8594,7 +8649,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               Open session
             </.link>
             <span
-              :if={@session && @session.previous && !@remote.thread[:shared?]}
+              :if={@session && @session.previous && !part?(@remote.thread)}
               id="session-info-handoff"
               class="mt-1 block"
             >
@@ -8814,9 +8869,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp live?(%{status: status}), do: status in [:starting, :idle, :running, :waiting]
 
   defp ends?(remote),
-    do:
-      live?(remote) and remote.thread[:reads_only?] != true and
-        not (remote.thread[:shared?] == true)
+    do: live?(remote) and remote.thread[:reads_only?] != true and not part?(remote.thread)
 
   # Whether that machine's own page came and no conversation was ever held in the thread.
   defp empty?(%{fresh: true, closed: false, offline: false, rows: [], cursor: nil} = remote) do
@@ -9235,9 +9288,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     """
   end
 
-  # The decisions of the thread's project there. A project that is only shared shows none here.
+  # The decisions of the thread's project there. One that is only shared shows none here.
   defp effects_path(%{instance: instance, thread: %{project: %{slug: "" <> _ = slug}} = thread}),
-    do: if(!thread[:shared?], do: Fleet.project_path(instance, slug) <> "?tab=truth")
+    do: if(!part?(thread), do: Fleet.project_path(instance, slug) <> "?tab=truth")
 
   defp effects_path(_remote), do: nil
 

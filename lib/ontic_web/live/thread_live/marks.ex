@@ -66,14 +66,15 @@ defmodule OnticWeb.ThreadLive.Marks do
   whether the turns of agents count. Without `agents?` they never do, as an older Ontic expects.
 
   For another machine, `domains` are those its link serves. It hears of no artifact of another
-  domain, and of the turns alone that its pages reach (`Remote.earlier/5`).
+  domain, and of the turns alone that its pages reach (`Remote.earlier/5`). In a thread the owner
+  opened to a link, `{:opened, domain}` (`OnticWeb.Peer.Scope.reach/1`), it hears of no artifact.
   """
   @spec page(
           Thread.t(),
           Session.t() | nil,
           integer() | nil,
           pos_integer(),
-          :all | [atom()],
+          :all | [atom()] | {:opened, atom()},
           boolean()
         ) ::
           %{
@@ -123,14 +124,22 @@ defmodule OnticWeb.ThreadLive.Marks do
   defp marked?(%{by: :owner}, _agents?), do: true
   defp marked?(turn, agents?), do: agents? and Turn.agent?(turn.by, turn.via)
 
+  defp reached([_ | _] = every, thread, session, {:opened, only}),
+    do: reached(every, thread, session, only, true)
+
   defp reached([_ | _] = every, thread, session, [_ | _] = domains) do
     only = with [one] <- Enum.uniq(domains), do: one, else: (_both -> nil)
-    {earlier, _all?} = Remote.earlier(thread, Thread.resume_sessions(session), session, only)
-    conversations = [session.id | Enum.map(earlier, &hd/1)]
-    Enum.filter(every, &(&1.conversation in conversations))
+    reached(every, thread, session, only, false)
   end
 
   defp reached(every, _thread, _session, _all), do: every
+
+  defp reached(every, thread, session, only, opened?) do
+    sessions = Thread.resume_sessions(session)
+    {earlier, _all?} = Remote.earlier(thread, sessions, session, only, opened?)
+    conversations = [session.id | Enum.map(earlier, &hd/1)]
+    Enum.filter(every, &(&1.conversation in conversations))
+  end
 
   @doc """
   A page as the strip takes it, with its times in the reader's words. `path` is the address
@@ -400,6 +409,7 @@ defmodule OnticWeb.ThreadLive.Marks do
   end
 
   defp rows(thread, :all), do: Artifacts.list({:thread, thread.key})
+  defp rows(_thread, {:opened, _only}), do: []
   defp rows(thread, domains), do: RemoteArtifacts.rows(thread, domains)
 
   defp made_in(%{created_session_id: id, created_turn_seq: seq}) when is_binary(id), do: {id, seq}

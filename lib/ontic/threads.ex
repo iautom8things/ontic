@@ -57,7 +57,10 @@ defmodule Ontic.Threads do
   send a personal project to a work login the owner did not pick for it
   (`Ontic.Domains.agent_refusal/3`). `:account` is the account another machine asks for
   (`Ontic.Logins.key/1`): with no `:profile`, the thread takes the login of that account
-  here when the harness has one and its mark fits, else the default as always.
+  here when the harness has one and its mark fits, else the default as always. `:link` is the one
+  domain of a link to which the owner opened all of the project (ontic.access.req.shared_project).
+  The thread then takes a login of that domain (`Ontic.Domains.for_link/2`), and nobody is asked
+  about it again.
   """
   @spec create(Project.t() | String.t(), map(), keyword()) ::
           {:ok, Thread.t()} | {:error, term()}
@@ -80,7 +83,11 @@ defmodule Ontic.Threads do
     version = Agents.current_version(agent)
     attrs = normalize(attrs)
     harness = harness(attrs[:harness]) || version.harness
-    attrs = on_account(attrs, harness, project, opts[:account])
+
+    {attrs, harness} =
+      attrs
+      |> on_account(harness, opts[:link] || project, opts[:account])
+      |> on_link(harness, version, opts[:link])
 
     defaults = %{
       harness: version.harness,
@@ -1288,6 +1295,18 @@ defmodule Ontic.Threads do
     end
   end
 
+  # A login or a program that the call names stays, and one that the link may not use is refused.
+  defp on_link(attrs, harness, version, link) do
+    with true <- link != nil and attrs[:profile] == nil,
+         own = if(harness == version.harness, do: version.profile),
+         {other, profile} <- Domains.for_link(link, {harness, own}),
+         true <- other == harness or attrs[:harness] == nil do
+      {Map.put(attrs, :profile, profile), other}
+    else
+      _named_or_none -> {attrs, harness}
+    end
+  end
+
   # A chat with no project sits in its login's domain, which stays the one offered.
   defp keeps_domain?(nil, login), do: Domains.domain_of(login) == standalone_domain()
   defp keeps_domain?(project, login), do: Domains.fits?(project, login)
@@ -1472,7 +1491,7 @@ defmodule Ontic.Threads do
   # The owner picks any login. An agent that opens a thread is cautioned when a
   # personal project would run on a work login (Ontic.Domains.Crossing).
   defp login_refusal(project, profile, opts) do
-    if opts[:by] == :agent,
+    if opts[:by] == :agent and opts[:link] == nil,
       do: Domains.Crossing.login(opts[:session], project, profile),
       else: Domains.refusal(profile)
   end

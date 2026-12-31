@@ -122,7 +122,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Holds.{About, Draft, Hold}
   alias Ontic.Jobs.WatchReaper
   alias Ontic.Mcpd.{Cards, Poller}
-  alias Ontic.Projects.{Lead, LeadPin, Project, Setup}
+  alias Ontic.Projects.{Lead, LeadPin, Project, Setup, Shared}
   alias Ontic.PrWatcher
   alias Ontic.Swarms
   alias Ontic.PrWatcher.Watch, as: PrWatch
@@ -527,19 +527,35 @@ defmodule OnticWeb.Peer.OperatorController do
         projects
       end
 
-    json(conn, %{choices: choices})
+    json(conn, %{choices: choices ++ opened_choices(conn, params)})
   end
+
+  # The projects that the owner opened to the link with all of them. An older Ontic does not ask.
+  defp opened_choices(conn, %{"shared" => "1"}) do
+    with {:opened, only} <- Scope.wide_reach(conn) do
+      shared = Shared.with_link(only)
+
+      for {_id, p} <- Enum.sort_by(shared.projects, fn {_id, p} -> p.name end),
+          p.lead_agent_id != nil and p.lead_agent_id not in shared.strange,
+          do: %{project: p.slug, name: p.name, domain: p.domain}
+    else
+      _own_alone -> []
+    end
+  end
+
+  defp opened_choices(_conn, _older), do: []
 
   def thread_create(conn, params) do
     domains = thread_domains(conn, params)
 
+    opened = Scope.opened_project(conn, params["project"])
+
     result =
       Repo.transact(fn ->
-        with [_ | _] <- domains,
+        with true <- domains != [] or opened != nil,
              {:ok, bind} <- starter(params, domains),
              opts = [by: :owner, account: text(params["account"]), bind: bind],
-             {:ok, thread} <- create_thread(params["project"], domains, opts),
-             true <- Ontic.Threads.domain(thread) in domains,
+             {:ok, thread} <- start_thread(conn, opened, params["project"], domains, opts),
              :ok <- link_login(conn, thread) do
           {:ok, thread}
         else
@@ -564,6 +580,23 @@ defmodule OnticWeb.Peer.OperatorController do
 
       {:error, _} ->
         reply(conn, 422, %{error: "Check the chat agent and its profile on this machine."})
+    end
+  end
+
+  defp start_thread(_conn, nil, slug, domains, opts) do
+    with {:ok, thread} <- create_thread(slug, domains, opts),
+         do:
+           if(Ontic.Threads.domain(thread) in domains, do: {:ok, thread}, else: {:error, :domain})
+  end
+
+  # Its PM can lead a closed project too, and then the link would not see the thread.
+  defp start_thread(conn, opened, _slug, _domains, opts) do
+    only = Scope.one(conn)
+
+    with {:ok, thread} <- Ontic.Threads.create(opened, %{}, [link: only] ++ opts) do
+      if only |> Shared.with_link() |> Shared.open?(:thread, thread.id),
+        do: {:ok, thread},
+        else: {:error, :domain}
     end
   end
 
@@ -635,7 +668,8 @@ defmodule OnticWeb.Peer.OperatorController do
           agents: params["agents"] == "1",
           at: turn_at(params),
           only: Scope.one(conn),
-          opened: opened?(conn)
+          opened: opened?(conn),
+          reach: reads_by(conn)
         )
 
       {entries, _known} = known_entries(conn, page, thread)
@@ -652,9 +686,9 @@ defmodule OnticWeb.Peer.OperatorController do
       if thread.record,
         do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Threads.topic(thread.record.id))
 
-      # A settle and a new ask, for the cards in their places. An opened thread sends none.
-      if not opened?(conn), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
-      holds = if opened?(conn), do: %{}, else: RemoteHolds.open(thread)
+      # A settle and a new ask, for the cards in their places.
+      if steps?(conn), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
+      holds = if steps?(conn), do: RemoteHolds.open(thread), else: %{}
 
       side = if not opened?(conn), do: side_chat(thread)
       since = DateTime.utc_now()
@@ -666,7 +700,8 @@ defmodule OnticWeb.Peer.OperatorController do
         RemoteThread.page(thread,
           limit: limit(params["limit"]),
           only: Scope.one(conn),
-          opened: opened?(conn)
+          opened: opened?(conn),
+          reach: reads_by(conn)
         )
 
       {entries, facts} = known_entries(conn, page, thread)
@@ -757,7 +792,7 @@ defmodule OnticWeb.Peer.OperatorController do
   defp read_usage(conn, thread) do
     domains = conn.assigns[:peer_domains] || []
 
-    if not opened?(conn) do
+    if steps?(conn) do
       Task.Supervisor.async_nolink(Ontic.Usage.Tasks, fn ->
         RemoteUsage.json(thread, domains)
       end).ref
@@ -1058,7 +1093,10 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp put_waits(conn, s, ended \\ nil),
-    do: %{s | waits: RemoteActivity.waits(s.id, Scope.one(conn), ended)}
+    do: %{s | waits: RemoteActivity.waits(s.id, reads_by(conn), ended)}
+
+  # A link that gets no steps reads an opened thread as one that is not its own.
+  defp reads_by(conn), do: if(steps?(conn), do: Scope.reach(conn), else: Scope.one(conn))
 
   # Whether the event ends a call that asked a helper or a council, which runs from then on.
   defp asked_helper?(state, %{event: {:tool_updated, %{call_id: id, result: %{status: status}}}})
@@ -1265,14 +1303,12 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # What an opened thread does not say (`RemoteThread.opened_json/3`).
   defp how_it_does(conn, thread, id) do
-    if opened?(conn) do
-      %{"health" => nil, "commands" => nil}
-    else
-      %{
-        "health" => RemoteHealth.json(thread, RemoteThread.session(thread, id), Scope.one(conn)),
-        "commands" => RemoteHealth.commands_json(thread, id)
-      }
-    end
+    health =
+      if steps?(conn),
+        do: RemoteHealth.json(thread, RemoteThread.session(thread, id), Scope.reach(conn))
+
+    commands = if not opened?(conn), do: RemoteHealth.commands_json(thread, id)
+    %{"health" => health, "commands" => commands}
   end
 
   defp maybe_health(conn, s) do
@@ -1320,11 +1356,11 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # What the owner answered, and what an agent asks now.
   defp maybe_holds(conn, s) do
-    if opened?(conn) do
-      {:ok, conn, s}
-    else
-      {holds, changed} = RemoteHolds.changed(s.thread, s.holds, Scope.one(conn))
+    if steps?(conn) do
+      {holds, changed} = RemoteHolds.changed(s.thread, s.holds, Scope.reach(conn))
       maybe_entries(conn, %{s | holds: holds}, changed)
+    else
+      {:ok, conn, s}
     end
   end
 
@@ -1781,7 +1817,7 @@ defmodule OnticWeb.Peer.OperatorController do
             "turn" => turn,
             "next" => next,
             "helpers" =>
-              RemoteActivity.helpers(thread, &Scope.sessions(conn, &1), Scope.one(conn)),
+              RemoteActivity.helpers(thread, &Scope.sessions(conn, &1), Scope.reach(conn)),
             "swarm" => RemoteSwarm.of_thread(thread, Scope.one(conn)),
             # An Ontic of before the workbench's Lineage lists them in Activity.
             "started" => RemoteActivity.started(thread, Scope.one(conn))
@@ -1803,15 +1839,15 @@ defmodule OnticWeb.Peer.OperatorController do
   # Who started the thread and what it started that is over. The rows of the snapshot say the rest.
   def thread_lineage(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- allowed_thread(conn, slug) do
-      only = Scope.one(conn)
-      turn = RemoteActivity.turn(thread, nil, only)
+      reach = Scope.reach(conn)
+      turn = RemoteActivity.turn(thread, nil, reach)
 
       native =
         for %{status: status} = item when status != :running <- (turn && turn["subagents"]) || [],
             do: item
 
       limit = page_size(params["limit"])
-      json(conn, Lineage.to_json(lineage_key(thread), limit, only, native, skip(params["skip"])))
+      json(conn, Lineage.to_json(lineage_key(thread), limit, reach, native, skip(params["skip"])))
     end
   end
 
@@ -1819,14 +1855,14 @@ defmodule OnticWeb.Peer.OperatorController do
   def thread_info(conn, %{"slug" => slug}) do
     with %Thread{} = thread <- allowed_thread(conn, slug) do
       session = RemoteThread.session(thread, Runtime.lookup(thread.key))
-      json(conn, Info.to_json(lineage_key(thread), thread, session, Scope.one(conn)))
+      json(conn, Info.to_json(lineage_key(thread), thread, session, Scope.reach(conn)))
     end
   end
 
   # The tool each of some running conversations is in, only of those the link may know.
   def doing(conn, params) do
     keys = String.split(text(params["keys"]) || "", ",", trim: true)
-    json(conn, Lineage.doing_json(keys, Scope.one(conn)))
+    json(conn, Lineage.doing_json(keys, Scope.wide_reach(conn)))
   end
 
   defp lineage_key(%Thread{key: {:session, id}}), do: "helper:" <> id
@@ -1898,9 +1934,12 @@ defmodule OnticWeb.Peer.OperatorController do
   # What the link may not see is gone there, as what never was.
   def thread_hold(conn, %{"slug" => slug, "ref" => ref}) do
     with %Thread{} = thread <- allowed_thread(conn, slug) do
-      card = if opened?(conn), do: &RemoteHolds.opened_card/3, else: &RemoteHolds.card/3
+      card =
+        if opened?(conn) and not steps?(conn),
+          do: RemoteHolds.opened_card(thread, ref, Scope.one(conn)),
+          else: RemoteHolds.card(thread, ref, Scope.reach(conn))
 
-      case key_focus(conn) != :none && card.(thread, ref, Scope.one(conn)) do
+      case key_focus(conn) != :none && card do
         %{} = card -> json(conn, %{"entry" => card})
         _none -> reply(conn, 410, %{error: "gone"})
       end
@@ -2040,11 +2079,9 @@ defmodule OnticWeb.Peer.OperatorController do
       case Act.run(thread, act, params, conn.assigns.peer_domains) do
         {:ok, %Ontic.Threads.Thread{} = record} ->
           one = Scope.one(conn)
-
-          json(
-            conn,
-            Map.merge(%{"record" => Act.json(record, one)}, was(act, thread.record, one))
-          )
+          saved = Act.json(record, one)
+          saved = if opened?(conn), do: RemoteThread.opened_record(saved, :full), else: saved
+          json(conn, Map.merge(%{"record" => saved}, was(act, thread.record, one)))
 
         {:ok, %Ontic.Agents.Agent{} = agent} ->
           json(conn, %{"chat" => Act.chat_json(agent)})
