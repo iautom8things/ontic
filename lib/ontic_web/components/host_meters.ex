@@ -9,8 +9,8 @@ defmodule OnticWeb.HostMeters do
   Ontic draws nothing here.
 
   The browser gets the 40 columns once and then only new ones, so pointing at a column or an
-  arrow key asks nothing here. A machine that sends no history gets one from the readings that
-  come while the page looks.
+  arrow key asks nothing here. A linked machine sends its history (`OnticWeb.LinkedTelemetry`),
+  and one with an older Ontic gets one from the readings that come while the page looks.
 
   With `section` it is the Machine section of a thread's workbench, under a heading of its
   own. It starts as one line while something waits there (`waits?`), until they pick.
@@ -56,10 +56,12 @@ defmodule OnticWeb.HostMeters do
          view: nil,
          heard: nil,
          told: nil,
+         kept?: false,
          drawn_for: nil,
          all?: false,
          load?: true,
          looks?: false,
+         ages?: false,
          section: false,
          waits?: false,
          away?: false,
@@ -74,6 +76,12 @@ defmodule OnticWeb.HostMeters do
 
   def update(%{reading: _unseen}, socket), do: {:ok, socket}
 
+  # No reading comes from a machine out of reach, so the time since moves on by itself.
+  def update(%{age: true}, %{assigns: %{away?: true, looks?: true}} = socket),
+    do: {:ok, socket |> draw() |> tell() |> age()}
+
+  def update(%{age: true}, socket), do: {:ok, assign(socket, ages?: false)}
+
   def update(assigns, socket) do
     # Of another machine nothing holds that was heard before.
     moved? = socket.assigns[:machine] not in [nil, assigns.machine]
@@ -85,7 +93,16 @@ defmodule OnticWeb.HostMeters do
     # A page around it that draws anew brings nothing new of the machine.
     if socket.assigns.view && drawn_for(socket) == socket.assigns.drawn_for,
       do: {:ok, socket},
-      else: {:ok, socket |> hear(last(here?, assigns.machine)) |> draw() |> tell()}
+      else: {:ok, socket |> hear(last(here?, assigns.machine)) |> draw() |> tell() |> ages()}
+  end
+
+  defp ages(%{assigns: %{away?: true, looks?: true, ages?: false}} = socket), do: age(socket)
+  defp ages(socket), do: socket
+
+  defp age(socket) do
+    wait = to_timeout(second: History.slot_s())
+    send_update_after(__MODULE__, [id: socket.assigns.id, age: true], wait)
+    assign(socket, ages?: true)
   end
 
   defp drawn_for(%{assigns: assigns}), do: {assigns.machine, assigns.away?, DomainFocus.get()}
@@ -95,7 +112,13 @@ defmodule OnticWeb.HostMeters do
     %{here?: here?, machine: machine, id: id} = socket.assigns
     HostTelemetry.watch(if(here?, do: :here, else: machine), {self(), id})
 
-    {:noreply, socket |> assign(looks?: true) |> hear(last(here?, machine)) |> draw() |> tell()}
+    {:noreply,
+     socket
+     |> assign(looks?: true)
+     |> hear(last(here?, machine))
+     |> draw()
+     |> tell()
+     |> ages()}
   end
 
   def handle_event("look", _gone, socket) do
@@ -114,23 +137,40 @@ defmodule OnticWeb.HostMeters do
 
   defp hear(socket, nil), do: assign(socket, reading: nil, heard: nil)
 
-  defp hear(%{assigns: %{here?: here?, machine: machine, heard: heard}} = socket, reading) do
-    kept = if here?, do: HostTelemetry.history(), else: History.new()
+  defp hear(%{assigns: %{here?: here?, machine: machine} = assigns} = socket, reading) do
+    kept = if here?, do: HostTelemetry.history(), else: HostTelemetry.linked_history(machine)
 
     history =
-      if kept.columns != [] do
-        kept
-      else
-        load =
-          if here?, do: HostLoad.current(), else: machine |> Store.get() |> Remote.host_load()
-
-        slot = History.slot(System.os_time(:second))
-        heard = heard || History.new()
-        History.add(heard, slot, reading, reading.working, @asked_ms, load || %{})
+      cond do
+        kept.columns != [] -> kept
+        assigns.away? and assigns.heard != nil -> assigns.heard
+        true -> from_readings(assigns, reading)
       end
 
-    assign(socket, reading: reading, heard: history)
+    assign(socket, reading: reading, heard: history, kept?: kept.columns != [])
   end
+
+  # A machine out of reach was last read when it was last heard of.
+  defp from_readings(%{here?: here?, machine: machine, heard: heard} = assigns, reading) do
+    load = if here?, do: HostLoad.current(), else: machine |> Store.get() |> Remote.host_load()
+    at = heard_at(assigns) || DateTime.utc_now()
+
+    History.add(
+      heard || History.new(),
+      History.slot(DateTime.to_unix(at)),
+      reading,
+      reading.working,
+      @asked_ms,
+      load || %{}
+    )
+    |> Map.put(:domains, domains(assigns))
+  end
+
+  # An older Ontic does not say of which domains its agents are.
+  defp domains(%{here?: true}), do: [:work, :personal]
+
+  defp domains(%{machine: machine}),
+    do: with(%{allowed_domains: domains} <- Store.get(machine), do: domains) || []
 
   defp draw(%{assigns: %{reading: nil}} = socket), do: assign(socket, view: nil)
 
@@ -140,31 +180,43 @@ defmodule OnticWeb.HostMeters do
     view =
       MachineView.new(assigns.heard,
         shows?: &DomainFocus.matches?(&1, focus),
-        whole?: focus == :all,
+        whole?: focus == :all and whole?(assigns),
         working: assigns.reading.working,
         more: assigns.reading.more,
         before: assigns.view,
         away?: assigns.away?,
-        slot: History.slot(System.os_time(:second))
+        slot: History.slot(System.os_time(:second)),
+        heard: heard_at(assigns)
       )
 
     assign(socket, view: view, focus: focus, drawn_for: drawn_for(socket))
   end
 
-  # The columns since the last one it told. Another focus may name other agents, so all go again.
-  defp tell(%{assigns: %{looks?: true, view: %{} = view, focus: focus} = assigns} = socket) do
+  defp heard_at(%{away?: true, here?: false, machine: machine}),
+    do: with(%{last_seen_at: at} <- Store.get(machine), do: at)
+
+  defp heard_at(_in_reach), do: nil
+
+  # A link for one domain, or an older Ontic there, may leave agents out and does not say so.
+  defp whole?(%{here?: true}), do: true
+  defp whole?(%{kept?: kept?, heard: heard}), do: kept? and length(heard.domains) == 2
+
+  # The columns since the last one it told. Where other agents may be named, all go again.
+  defp tell(%{assigns: %{looks?: true, view: %{} = view} = assigns} = socket) do
+    [%{slot: slot} | _older] = view.columns
+    source = {assigns.focus, assigns.kept?, assigns.heard.domains}
+
     {from, known} =
       case assigns.told do
-        %{focus: ^focus, slot: slot, known: known} -> {slot, known}
+        %{source: ^source, slot: before, known: known} when before <= slot -> {before, known}
         _nothing -> {nil, MapSet.new()}
       end
 
     said = MachineView.json(view, from, known)
-    [%{slot: slot} | _older] = view.columns
     known = said.names |> Map.keys() |> MapSet.new() |> MapSet.union(known)
 
     socket
-    |> assign(told: %{focus: focus, slot: slot, known: known})
+    |> assign(told: %{source: source, slot: slot, known: known})
     |> push_event("machine:" <> assigns.dom_id, said)
   end
 
@@ -329,7 +381,7 @@ defmodule OnticWeb.HostMeters do
             Object.assign(this.names, said.names)
             for (const column of said.columns) this.columns.set(column.s, column)
             this.said = said
-            for (const slot of this.columns.keys()) if (slot < this.first()) this.columns.delete(slot)
+            for (const slot of this.columns.keys()) if (slot < this.first() && slot !== said.heard) this.columns.delete(slot)
             if (!this.columns.has(this.at)) this.at = null
             if (moved === 1 && !said.all) this.slide()
             this.draw()
@@ -478,6 +530,8 @@ defmodule OnticWeb.HostMeters do
             }
           },
           drawThen(column, by, lead) {
+            // Nothing of a machine out of reach alarms.
+            const tone = rank => RANK[this.said.off ? 0 : rank]
             const amount = took => by ? memory(took?.[1] ?? 0) : percent(took?.[0] ?? 0)
             const agents = column.agents || {}, ids = Object.keys(agents)
             const [cpuWords, memoryWords, disk, free] = column.words
@@ -491,7 +545,7 @@ defmodule OnticWeb.HostMeters do
               if (what in texts) {
                 write(el, texts[what] ?? "")
                 const part = what === "free" ? 2 : PARTS.indexOf(what.split("-")[0])
-                if (part >= 0) el.dataset.tone = RANK[column.tones[part]]
+                if (part >= 0) el.dataset.tone = tone(column.tones[part])
               } else if (what === "agent") {
                 const one = agents[el.closest("[data-agent]").dataset.agent]
                 const said = [one ? percent(one[0]) : "–", one ? memory(one[1]) : "–"]
@@ -504,7 +558,7 @@ defmodule OnticWeb.HostMeters do
               else if (what === "verdict") {
                 const minutes = Math.round((this.said.now - column.s) / 4), top = column.tops?.[by]
                 const word = make("strong", null, column.at + " ")
-                word.dataset.tone = RANK[Math.max(...column.tones)]
+                word.dataset.tone = tone(Math.max(...column.tones))
                 word.append(make("span", null, minutes < 1 ? "just now" : minutes + " min ago"))
                 const says = make("p", "o-load-says")
                 says.append(make("span", null, column.says))

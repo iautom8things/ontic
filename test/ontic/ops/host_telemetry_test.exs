@@ -49,8 +49,8 @@ defmodule Ontic.Ops.HostTelemetryTest do
       end
     end
 
-    ask = fn name ->
-      send(test, {:asked, name})
+    ask = fn name, since ->
+      send(test, {:asked, name, since})
       Agent.get(set, & &1.ask)
     end
 
@@ -130,11 +130,28 @@ defmodule Ontic.Ops.HostTelemetryTest do
 
     test "a page that shows a linked machine asks that one, and names nobody of this one" do
       answer = %{HostTelemetry.unknown() | cpu: 0.5, working: []}
-      {server, _set} = machine(%{ask: answer})
+      {server, set} = machine(%{ask: {answer, nil}})
       :ok = HostTelemetry.watch("annex", {self(), "annex"}, server)
       assert {%{working: nil}, _reads} = tick(server)
-      assert_receive {:asked, "annex"}
+      assert_receive {:asked, "annex", 0}
       assert_receive {:host_telemetry_changed, "annex", ^answer}
+      assert HostTelemetry.linked_history("annex", server) == History.new()
+
+      # It sends its history, and is asked for what comes after that.
+      column = &History.column(&1, reading(%{cpu: 0.5}), 0.4, %{})
+      set.(%{ask: {answer, %{History.new() | columns: [column.(8), column.(7)]}}})
+      tick(server)
+      assert_receive {:host_telemetry_changed, "annex", ^answer}
+      set.(%{ask: {answer, %{History.new() | columns: [column.(9), column.(8)]}}})
+      tick(server)
+      assert_receive {:asked, "annex", 8}
+      assert_receive {:host_telemetry_changed, "annex", ^answer}
+      slots = fn -> Enum.map(HostTelemetry.linked_history("annex", server).columns, & &1.slot) end
+      assert slots.() == [9, 8, 7]
+
+      :ok = HostTelemetry.unwatch({self(), "annex"}, server)
+      tick(server)
+      assert slots.() == []
     end
   end
 
@@ -231,6 +248,24 @@ defmodule Ontic.Ops.HostTelemetryTest do
       # A clock that was set back.
       assert %{columns: [%{slot: 7}], names: names} = add.(history, 7, [])
       assert names == %{}
+    end
+
+    test "of a linked machine starts anew when its clock went back or its domains changed" do
+      part = fn slots, domains ->
+        columns =
+          for slot <- slots,
+              do: History.column(slot, reading(%{}), nil, %{"a" => %{cpu: nil, rss: 1}})
+
+        %{History.new() | columns: columns, names: %{"a" => %{name: "A"}}, domains: domains}
+      end
+
+      slots = &Enum.map(&1.columns, fn column -> column.slot end)
+      both = [:work, :personal]
+      history = History.merge(History.new(), part.([50, 49], both))
+      assert slots.(History.merge(history, part.([51, 50], both))) == [51, 50, 49]
+      assert slots.(History.merge(history, part.([90, 89], both))) == [90, 89]
+      assert slots.(History.merge(history, part.([12, 11], both))) == [12, 11]
+      assert slots.(History.merge(history, part.([51], [:work]))) == [51]
     end
 
     test "says where work waited" do

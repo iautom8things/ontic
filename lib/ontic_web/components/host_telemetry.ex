@@ -188,7 +188,7 @@ defmodule OnticWeb.Components.HostTelemetry do
         name={mark(@said.mark)}
         class={if(@small, do: "size-3.5 shrink-0", else: "size-4.5 shrink-0")}
       />
-      <span class="min-w-0">
+      <span class={["min-w-0", !@small && "truncate"]}>
         {@said.word}
         <span :if={@said.for} class="font-regular text-graphite">{@said.for}</span>
       </span>

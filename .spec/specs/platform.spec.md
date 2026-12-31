@@ -1433,6 +1433,14 @@ decisions:
     The CPU of a column is the mean of its readings by the time each covers. An
     agent's name stands once, beside the columns, with its domain, so that a
     page or a link leaves out what it may not know.
+    GET /peer/v1/operator/telemetry?since=SLOT sends a linked machine the
+    columns from that slot on as history, all of them for a slot the clock here
+    has not reached, and the names of the agents in them. An agent that the
+    link's domains leave out is in nothing of it: no name, no id, no count, no
+    sum and no mark. What it took is in the machine's totals alone. The side
+    that asks holds the same wall over what it gets. It keeps the columns while a page there looks, and
+    starts anew when the clock went back or the link's domains changed. Without
+    since, as an older Ontic asks, no history is sent.
 - id: ontic.platform.machine_weight
   priority: must
   stability: evolving

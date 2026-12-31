@@ -8,6 +8,9 @@ defmodule OnticWeb.MachineView do
   brings nothing else: no name, no id and no count. While there can be such agents (`whole?` is
   false) "others" never says how many they are, and nobody is said to take the most unless
   that holds for all of them.
+
+  The history of a link for one domain says nothing of other agents, so what they take is in
+  "the rest". There an agent takes the most only when it takes more than the rest does.
   """
   alias Ontic.Ops.HostTelemetry
   alias Ontic.Ops.HostTelemetry.History
@@ -38,21 +41,24 @@ defmodule OnticWeb.MachineView do
           rest: number() | nil,
           total?: boolean(),
           whole?: boolean(),
-          away?: boolean()
+          away?: boolean(),
+          heard: DateTime.t()
         }
 
   @doc """
   The view of a `history` with at least one column. Options: `:shows?` says whether an agent of
   a domain may be named, `:whole?` that all may, `:working` what each does now, `:more` how many
-  the machine left out, `:before` the last view, `:away?` that it is out of reach, and `:slot`
-  the slot that is now.
+  the machine left out, `:before` the last view, `:away?` that it is out of reach, `:slot`
+  the slot that is now, and `:heard` when a machine out of reach was last heard of.
   """
   @spec new(History.t(), keyword()) :: t()
   def new(%{columns: [_ | _]} = history, opts \\ []) do
     shows? = Keyword.get(opts, :shows?, fn _domain -> true end)
     away? = Keyword.get(opts, :away?, false)
     names = Map.filter(history.names, fn {_id, agent} -> shows?.(agent.domain) end)
-    [column | _older] = columns = Enum.map(history.columns, &cut(&1, names))
+    # Of one domain, or of none, somebody else may take more.
+    unsure? = length(history.domains) < 2
+    [column | _older] = columns = Enum.map(history.columns, &cut(&1, names, unsure?))
 
     {tone, since} = if away?, do: {:quiet, nil}, else: state(columns)
     part = if tone != :quiet, do: part(columns, tone)
@@ -81,30 +87,54 @@ defmodule OnticWeb.MachineView do
         more: more,
         total?: Enum.any?(columns, &(&1.agents == nil)),
         whole?: Keyword.get(opts, :whole?, true) and more == 0,
-        away?: away?
+        away?: away?,
+        heard: opts[:heard] || History.at(column.slot)
       },
-      split(column, order, names, by)
+      split(column, order, names, by, unsure?)
     )
   end
 
-  defp cut(%{agents: nil} = column, _names), do: Map.merge(column, %{hidden: nil, tops: nil})
+  defp cut(%{agents: nil} = column, _names, _unsure?),
+    do: Map.merge(column, %{hidden: nil, tops: nil})
 
-  defp cut(column, names) do
-    {shown, hidden} = Map.split(column.agents, Map.keys(names))
-    took = Map.values(hidden)
-    hidden = %{cpu: sum(took, & &1.cpu), rss: sum(took, & &1.rss)}
-    tops = Map.new([:cpu, :memory], &{&1, top(shown, took, &1)})
-    Map.merge(column, %{agents: shown, hidden: hidden, tops: tops})
+  defp cut(column, names, unsure?) do
+    {shown, gone} = Map.split(column.agents, Map.keys(names))
+    gone = Map.values(gone)
+    hidden = %{cpu: sum(gone, &amount(&1, :cpu)), rss: sum(gone, &amount(&1, :memory))}
+    column = Map.merge(column, %{agents: shown, hidden: hidden})
+
+    tops =
+      Map.new([:cpu, :memory], fn by ->
+        most = gone |> Enum.map(&amount(&1, by)) |> Enum.max(fn -> 0 end)
+        {by, top(column, by, most, unsure?)}
+      end)
+
+    Map.put(column, :tops, tops)
   end
 
-  # Who takes the most of all, or nil when that is one with no name here.
-  defp top(shown, hidden, by) do
-    with [_ | _] <- Map.keys(shown),
-         {id, took} = Enum.max_by(shown, fn {_id, took} -> amount(took, by) end),
-         true <- Enum.all?(hidden, &(amount(&1, by) <= amount(took, by))),
-         do: id,
-         else: (_nobody -> nil)
+  # Who takes the most of all, or nil when that is, or may be, one with no name here.
+  defp top(%{agents: agents} = column, by, most_hidden, unsure?) do
+    {id, took} = Enum.max_by(agents, fn {_id, took} -> amount(took, by) end, fn -> {nil, nil} end)
+
+    if id && amount(took, by) >= most_hidden && (not unsure? or tops_rest?(took, column, by)),
+      do: id
   end
+
+  defp tops_rest?(nil, _column, _by), do: false
+
+  defp tops_rest?(took, column, by) do
+    rest = rest(column, by)
+    rest != nil and amount(took, by) > rest
+  end
+
+  # What is no agent's, or nil without a total.
+  defp rest(%{reading: reading} = column, by) do
+    total = if by == :cpu, do: reading.cpu, else: used(reading)
+    total && max(total - agents(column, by), 0)
+  end
+
+  defp agents(column, by),
+    do: sum(Map.values(column.agents), &amount(&1, by)) + amount(column.hidden, by)
 
   ## How it is, and since when
 
@@ -194,20 +224,19 @@ defmodule OnticWeb.MachineView do
     end
   end
 
-  defp split(%{agents: nil}, _order, _names, _by),
+  defp split(%{agents: nil}, _order, _names, _by, _unsure?),
     do: %{lead: nil, leads?: false, others: nil, rest: nil}
 
-  defp split(column, order, names, by) do
-    total = if by == :cpu, do: column.reading.cpu, else: used(column.reading)
+  defp split(column, order, names, by, unsure?) do
     lead = List.first(order)
-    all = sum(Map.values(column.agents), &amount(&1, by)) + amount(column.hidden, by)
     leads = if lead, do: amount(column.agents[lead], by), else: 0
+    sure? = not unsure? or tops_rest?(column.agents[lead], column, by)
 
     %{
       lead: lead && Map.put(names[lead], :took, column.agents[lead]),
-      leads?: column.tops[by] != nil,
-      others: %{count: length(order) - 1, took: max(all - leads, 0)},
-      rest: total && max(total - all, 0)
+      leads?: column.tops[by] != nil and sure?,
+      others: %{count: length(order) - 1, took: max(agents(column, by) - leads, 0)},
+      rest: rest(column, by)
     }
   end
 
@@ -232,14 +261,14 @@ defmodule OnticWeb.MachineView do
           for: String.t() | nil,
           says: list()
         }
-  def verdict(%{away?: true, columns: [%{slot: slot} | _older], now: now}) do
-    heard = Stamp.clock(History.at(slot))
+  def verdict(%{away?: true, heard: heard, now: now}) do
+    slot = heard |> DateTime.to_unix() |> History.slot()
 
     %{
       mark: :gone,
       word: "Offline",
       for: if(now > slot, do: lasted(now - slot)),
-      says: ["Last heard at #{heard}. The figures are from then."]
+      says: ["Last heard at #{Stamp.clock(heard)}. The figures are from then."]
     }
   end
 
@@ -287,6 +316,13 @@ defmodule OnticWeb.MachineView do
   defp most(%{leads?: true, lead: lead, by: :memory}),
     do: [:lead, " holds the most, #{memory(lead.took.rss)}."]
 
+  # Nobody to name, but work waits.
+  defp most(%{tone: :stuck, by: :memory, columns: [%{reading: reading} | _older]}),
+    do: ["#{of(used(reading), reading.memory_total, @gib)} GB are in use."]
+
+  defp most(%{tone: :stuck, columns: [%{load: load} | _older]}) when is_number(load),
+    do: ["The machine is at #{times(load)}."]
+
   defp most(_nobody), do: []
 
   # Whose memory grew, against the column in which it held the least.
@@ -309,10 +345,8 @@ defmodule OnticWeb.MachineView do
 
   @doc "The verdict in the few words of the compact section."
   @spec brief(t()) :: %{mark: atom() | nil, word: String.t(), for: String.t() | nil, says: list()}
-  def brief(%{away?: true} = view) do
-    [%{slot: slot} | _older] = view.columns
-    %{verdict(view) | for: nil, says: ["Last heard at #{Stamp.clock(History.at(slot))}."]}
-  end
+  def brief(%{away?: true} = view),
+    do: %{verdict(view) | for: nil, says: ["Last heard at #{Stamp.clock(view.heard)}."]}
 
   def brief(%{tone: :quiet} = view), do: verdict(view)
 
@@ -332,6 +366,7 @@ defmodule OnticWeb.MachineView do
         %{part: :disk} -> most(view)
         %{leads?: true, by: :cpu} -> [:lead, " takes #{percent(view.lead.took.cpu || 0.0)}"]
         %{leads?: true, by: :memory} -> [:lead, " holds #{memory(view.lead.took.rss)}"]
+        %{tone: :stuck} -> most(view)
         _nobody -> ["Nothing waits."]
       end
 
@@ -366,7 +401,7 @@ defmodule OnticWeb.MachineView do
   end
 
   defp memory_words(reading, used) do
-    of = "#{size(used, @gib)} of #{size(reading.memory_total, @gib)} GB"
+    of = of(used, reading.memory_total, @gib) <> " GB"
 
     # Full swap says more than what the memory holds.
     if HostTelemetry.tone(reading, :swap) == :ink,
@@ -412,6 +447,8 @@ defmodule OnticWeb.MachineView do
   def memory(bytes) when bytes >= @gib, do: "#{size(bytes, @gib)} GB"
   def memory(bytes), do: "#{round(bytes / @mib)} MB"
 
+  defp of(used, total, unit), do: "#{size(used, unit)} of #{size(total, unit)}"
+
   # A whole number says no ".0".
   defp size(n, unit) do
     tenths = round(n * 10 / unit)
@@ -448,8 +485,8 @@ defmodule OnticWeb.MachineView do
     }
   end
 
-  defp since_json(%{away?: true}, heard),
-    do: %{s: heard, tone: :quiet, says: "last heard #{Stamp.clock(History.at(heard))}"}
+  defp since_json(%{away?: true, heard: at}, heard),
+    do: %{s: heard, tone: :quiet, says: "last heard #{Stamp.clock(at)}"}
 
   defp since_json(%{since: nil}, _heard), do: nil
 

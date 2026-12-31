@@ -130,6 +130,14 @@ defmodule Ontic.Ops.HostTelemetry do
     end
   end
 
+  @doc """
+  The last 10 minutes of the linked machine `name`, while a page here shows it. Empty when it
+  runs an Ontic that sends none.
+  """
+  @spec linked_history(String.t(), atom()) :: History.t()
+  def linked_history(name, server \\ server()),
+    do: stored(server, {:linked_history, name}) || History.new()
+
   defp stored(server, key) do
     case :ets.whereis(server) != :undefined and :ets.lookup(server, key) do
       [{^key, reading}] -> reading
@@ -301,7 +309,7 @@ defmodule Ontic.Ops.HostTelemetry do
   defp reads do
     Map.merge(Readings.all(), %{
       load: &HostLoad.current/0,
-      ask: &OnticWeb.LinkedTelemetry.read/1
+      ask: &OnticWeb.LinkedTelemetry.read/2
     })
   end
 
@@ -337,8 +345,11 @@ defmodule Ontic.Ops.HostTelemetry do
     state = %{state | asked: asked}
 
     case reason do
-      {:reading, %{} = reading} -> if watched?(state, name), do: put(state, name, reading)
-      _no_answer -> :ok
+      {:reading, {%{} = reading, history}} ->
+        if watched?(state, name), do: heard(state, name, reading, history)
+
+      _no_answer ->
+        :ok
     end
 
     {:noreply, state}
@@ -383,7 +394,8 @@ defmodule Ontic.Ops.HostTelemetry do
     for {_viewer, %{machine: machine}} <- gone,
         machine != :here,
         not Enum.any?(kept, fn {_viewer, seen} -> seen.machine == machine end),
-        do: :ets.delete(state.table, {:linked, machine})
+        key <- [:linked, :linked_history],
+        do: :ets.delete(state.table, {key, machine})
 
     %{state | viewers: kept}
   end
@@ -482,9 +494,20 @@ defmodule Ontic.Ops.HostTelemetry do
       state
     else
       ask = state.read.ask
-      {_pid, ref} = spawn_monitor(fn -> exit({:reading, ask.(name)}) end)
+      since = state.table |> then(&linked_history(name, &1)) |> History.newest()
+      {_pid, ref} = spawn_monitor(fn -> exit({:reading, ask.(name, since)}) end)
       put_in(state.asked[ref], name)
     end
+  end
+
+  # An older Ontic sends no history.
+  defp heard(state, name, reading, nil), do: put(state, name, reading)
+
+  defp heard(state, name, reading, part) do
+    before = linked_history(name, state.table)
+    history = History.merge(before, part)
+    :ets.insert(state.table, {{:linked_history, name}, history})
+    put(state, name, reading, History.newest(history) != History.newest(before))
   end
 
   defp put(state, machine, reading, tell? \\ false) do

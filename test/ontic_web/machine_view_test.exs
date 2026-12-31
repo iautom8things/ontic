@@ -98,7 +98,8 @@ defmodule OnticWeb.MachineViewTest do
 
       assert MachineView.figures(hd(view.columns)).memory == %{share: nil, words: "not read"}
 
-      view = MachineView.new(history(times(%{cpu: 0.95}, 3)), away?: true, slot: @start + 14)
+      away = [away?: true, slot: @start + 14, heard: History.at(@start + 2)]
+      view = MachineView.new(history(times(%{cpu: 0.95}, 3)), away)
       assert %{word: "Offline", for: "for 3 min", says: [says]} = MachineView.verdict(view)
       assert says == "Last heard at #{clock(2)}. The figures are from then."
       assert %{off: true, now: now, heard: heard} = MachineView.json(view, nil, MapSet.new())
@@ -129,6 +130,12 @@ defmodule OnticWeb.MachineViewTest do
     # Another one takes more, so nobody is said to take the most.
     assert says(MachineView.verdict(view)) == "Nothing waits. "
 
+    # Where work waits the sentence says so without them.
+    short = Map.merge(both, %{memory_free: 2 * @gib, memory_stall: 20.0})
+    short = MachineView.new(history([%{}] ++ times(short, 3)), opts)
+    assert says(MachineView.verdict(short)) == "62 of 64 GB are in use."
+    assert says(MachineView.brief(short)) == "62 of 64 GB are in use."
+
     json = MachineView.json(view, nil, MapSet.new())
     assert json.names == %{"seen" => "SEEN"}
     refute json.whole
@@ -142,6 +149,29 @@ defmodule OnticWeb.MachineViewTest do
     alone = %{cpu: 0.8, agents: [{"seen", 0.1, 1}]}
     alone = MachineView.new(history([%{}] ++ times(alone, 3)), opts)
     assert MachineView.json(alone, nil, MapSet.new()).whole == json.whole
+  end
+
+  test "over a link for one domain the rest may hide somebody, so one leads only above it" do
+    view = fn cpu, memory ->
+      column = %{cpu: 0.8, agents: [{"a", cpu, memory}, {"b", 0.1, 1}]}
+      one = %{history([%{}] ++ times(column, 3)) | domains: [:work]}
+      MachineView.new(one, whole?: false)
+    end
+
+    # The rest takes 30%, then 50%.
+    assert says(MachineView.verdict(view.(0.4, 1))) == "Nothing waits. LEAD takes the most, 40%."
+    below = view.(0.2, 1)
+    assert says(MachineView.verdict(below)) == "Nothing waits. "
+    assert says(MachineView.brief(below)) == "Nothing waits."
+    assert_in_delta below.rest, 0.5, 0.001
+    assert_in_delta below.others.took, 0.1, 0.001
+
+    # So it is for each column in the past, by its part: 24 GB are in use.
+    assert %{hidden: [_, 0], tops: [nil, nil]} =
+             hd(MachineView.json(below, nil, MapSet.new()).columns)
+
+    assert %{tops: ["a", nil]} = hd(MachineView.json(view.(0.4, 1), nil, MapSet.new()).columns)
+    assert %{tops: [nil, "a"]} = hd(MachineView.json(view.(0.2, 13), nil, MapSet.new()).columns)
   end
 
   test "the page gets all columns once, then those that are new, with new names alone" do

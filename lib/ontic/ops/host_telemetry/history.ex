@@ -9,8 +9,11 @@ defmodule Ontic.Ops.HostTelemetry.History do
 
   `agents` holds what each working agent took, by its session. It is nil when only the total is
   known. What an agent is called stands once in `names`, for as long as a column has it.
+
+  The history of a linked machine (`merge/2`) is made of what it sends. `domains` says of which
+  ones its agents are. Nothing in it tells of any other agent.
   """
-  alias Ontic.Ops.HostTelemetry
+  alias Ontic.Ops.{HostLoad, HostTelemetry}
   alias Ontic.Ops.HostTelemetry.Working
 
   @slot_s 15
@@ -34,7 +37,8 @@ defmodule Ontic.Ops.HostTelemetry.History do
   @type t :: %{
           columns: [column()],
           names: %{String.t() => map()},
-          open: %{passed: number(), cpu: float(), agents: %{String.t() => float()}}
+          open: %{passed: number(), cpu: float(), agents: %{String.t() => float()}},
+          domains: [:work | :personal]
         }
 
   @doc "How many columns there are."
@@ -55,7 +59,40 @@ defmodule Ontic.Ops.HostTelemetry.History do
 
   @doc "No columns."
   @spec new() :: t()
-  def new, do: %{columns: [], names: %{}, open: open()}
+  def new, do: %{columns: [], names: %{}, open: open(), domains: [:work, :personal]}
+
+  @doc "The newest slot it has, or 0."
+  @spec newest(t()) :: integer()
+  def newest(%{columns: [%{slot: slot} | _older]}), do: slot
+  def newest(_empty), do: 0
+
+  @doc "A column of a linked machine, from what it sent."
+  @spec column(integer(), HostTelemetry.t(), float() | nil, map() | nil) :: column()
+  def column(slot, reading, load, agents) do
+    %{slot: slot, reading: reading, load: load, agents: agents}
+    |> Map.put(:tones, tones(reading, HostLoad.band(load)))
+  end
+
+  @doc """
+  The history with the newer columns of `part`. One whose clock was set back, or that now
+  answers for other domains, starts anew with them.
+  """
+  @spec merge(t(), t()) :: t()
+  def merge(history, %{columns: columns} = part) do
+    first = newest(part) - @columns
+
+    if part.domains != history.domains or newest(part) < newest(history) do
+      part
+    else
+      sent = MapSet.new(columns, & &1.slot)
+      kept = Enum.reject(history.columns, &(&1.slot in sent or &1.slot <= first))
+      columns = columns ++ kept
+      %{part | columns: columns, names: names(history.names, part.names, columns)}
+    end
+  end
+
+  defp tones(reading, band),
+    do: Map.new([:cpu, :memory, :disk], &{&1, HostTelemetry.tone(reading, &1, band)})
 
   defp open, do: %{passed: 0, cpu: 0.0, agents: %{}}
 
@@ -85,12 +122,19 @@ defmodule Ontic.Ops.HostTelemetry.History do
       slot: slot,
       reading: reading,
       load: load[:ratio],
-      tones: Map.new([:cpu, :memory, :disk], &{&1, HostTelemetry.tone(reading, &1, band)}),
+      tones: tones(reading, band),
       agents: working && agents(open, working)
     }
 
     columns = [column | older]
-    %{columns: columns, names: names(history.names, working || [], columns), open: open}
+
+    named =
+      Map.new(
+        working || [],
+        &{&1.session_id, Map.take(&1, [:session_id, :slug, :name, :harness, :model, :domain])}
+      )
+
+    %{history | columns: columns, names: names(history.names, named, columns), open: open}
   end
 
   # Only a reading that knows the CPU says something about it.
@@ -117,15 +161,9 @@ defmodule Ontic.Ops.HostTelemetry.History do
     end
   end
 
-  defp names(names, working, columns) do
+  defp names(names, named, columns) do
     seen =
       for %{agents: %{} = agents} <- columns, {id, _took} <- agents, into: MapSet.new(), do: id
-
-    named =
-      Map.new(
-        working,
-        &{&1.session_id, Map.take(&1, [:session_id, :slug, :name, :harness, :model, :domain])}
-      )
 
     names |> Map.merge(named) |> Map.filter(fn {id, _name} -> id in seen end)
   end

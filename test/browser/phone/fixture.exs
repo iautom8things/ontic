@@ -94,6 +94,10 @@ defmodule Ontic.PhoneProbes do
       "seed-card-chat" => &seed_card_chat/0,
       "seed-workbench-place" => fn -> seed_wave21("sail-loft", %{pace: true}) end,
       "seed-machine-section" => fn -> seed_wave21("lamp-room") end,
+      # sparebox sends its last 10 minutes, over a link for both domains or for work alone.
+      "sparebox-history" => fn -> sparebox_link([:work, :personal]) end,
+      "sparebox-history-work" => fn -> sparebox_link([:work]) end,
+      "sparebox-no-history" => fn -> sparebox_link(nil) end,
       "machine-calm" => fn -> seed_meters(:calm) end,
       "machine-busy" => fn -> seed_meters(:busy) end,
       "machine-trouble" => fn -> seed_meters(:trouble) end,
@@ -3161,6 +3165,64 @@ defmodule Ontic.PhoneProbes do
     })
   end
 
+  # An older Ontic, which names five agents, until a check asks for one that sends its history.
+  defp sparebox_load(conn) do
+    case :persistent_term.get(:sparebox_load, nil) do
+      nil ->
+        %{
+          "telemetry" => HostTelemetry.to_json(busy_machine()),
+          "working" => Enum.take(working(), 5),
+          "working_count" => 7
+        }
+
+      domains ->
+        now = HostTelemetry.History.slot(System.os_time(:second))
+        since = String.to_integer(conn.query_params["since"])
+
+        history =
+          for i <- 0..39, reduce: HostTelemetry.History.new() do
+            history ->
+              at = machine_at(:trouble, i)
+              load = Ontic.Ops.HostLoad.snapshot({at.load * 16, 6.0, 5.0}, 16)
+
+              HostTelemetry.History.add(
+                history,
+                now - 39 + i,
+                sparebox_at(at),
+                sparebox_agents(at),
+                15_000,
+                load
+              )
+          end
+
+        at = machine_at(:trouble, 39)
+        shown = OnticWeb.LinkedTelemetry.shared(sparebox_agents(at), domains)
+
+        %{
+          "telemetry" => HostTelemetry.to_json(sparebox_at(at)),
+          "working" =>
+            Enum.map(shown, &Map.new(&1, fn {key, value} -> {to_string(key), value} end)),
+          "working_count" => length(shown),
+          "history" => OnticWeb.LinkedTelemetry.history_json(history, domains, since)
+        }
+    end
+  end
+
+  defp sparebox_at(at) do
+    HostTelemetry.unknown()
+    |> Map.merge(at.memory)
+    |> Map.merge(%{cpu: at.cpu, cores: 16, disk_total: 256_000_000_000, disk_free: at.free})
+  end
+
+  # The one that holds the most memory is personal.
+  defp sparebox_link(domains) do
+    :persistent_term.put(:sparebox_load, domains)
+    Store.update("sparebox", &%{&1 | allowed_domains: domains || [:work]})
+  end
+
+  defp sparebox_agents(at),
+    do: Enum.map(at.agents, &if(&1.slug == "w2", do: %{&1 | domain: :personal}, else: &1))
+
   defp seed_peer(requests) do
     TestEnv.put(Ontic.Fleet, transport: FleetStub)
     Req.Test.set_req_test_to_shared()
@@ -3208,11 +3270,7 @@ defmodule Ontic.PhoneProbes do
 
     FleetStub.online!("sparebox", %{snapshot | "waiting" => [card, hold]}, fn
       %{request_path: "/peer/v1/operator/telemetry"} = conn ->
-        Req.Test.json(conn, %{
-          "telemetry" => HostTelemetry.to_json(busy_machine()),
-          "working" => Enum.take(working(), 5),
-          "working_count" => 7
-        })
+        Req.Test.json(conn, conn |> Plug.Conn.fetch_query_params() |> sparebox_load())
 
       %{path_info: ["peer", "v1", "sessions", "rota-" <> which]} = conn
       when which in ~w(ended busy worker) ->

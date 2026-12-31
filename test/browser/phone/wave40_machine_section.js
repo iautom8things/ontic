@@ -137,6 +137,37 @@ async (page, {act}) => {
         await tab.locator("#workbench-back").waitFor()
         await tab.waitForTimeout(600)
         want(looks.at(-1) === false, "an open item leaves the hidden section asking")
+
+        if (width === 1440 || phone) {
+          // One that sends its history has it at once, and keeps it out of reach.
+          const there = async ways => {
+            await act("sparebox-history" + ways)
+            await go("/instances/sparebox/chat/triage-pm?workbench=all")
+            if (await tab.locator("#workbench-back").isVisible()) await tab.locator("#workbench-back").click()
+            await tab.locator(section + " [data-instance=sparebox]").waitFor()
+            if (await tab.locator("#thread-meters-compact").innerText() === "Expand") await tab.locator("#thread-meters-compact").click()
+            await tab.waitForFunction(at => document.querySelectorAll(at + " [data-columns=cpu] [data-run] > :not([data-none])").length === 40, section)
+          }
+          const key = () => tab.locator(section + " .o-load-key-now").innerText()
+          await there("")
+          want(/3 others/.test(await key()), "the key does not count the others: " + await key())
+          await tab.locator("#thread-meters-lanes").scrollIntoViewIfNeeded()
+          await shot("there")
+          await act("sparebox-away")
+          await tab.locator(section).getByText("Offline").waitFor()
+          want(/The figures are from then/.test(await tab.locator(section).innerText()), "offline does not say from when it is")
+          want(!await tab.locator(section + " .o-load-waits u, " + section + " [data-tone=stuck]").count(), "a machine out of reach alarms")
+          await tab.waitForTimeout(600)
+          await shot("offline")
+          await act("sparebox-back")
+
+          await there("-work")
+          want(!/Paint the pier/.test(await tab.locator(section).innerHTML()), "a link for work names a personal agent")
+          want(/others/.test(await key()) && !/\d others?/.test(await key()), "others says a number over a link for work: " + await key())
+          want(parseFloat((await key()).match(/others\s*([\d.]+)/)?.[1]) < 10, "others holds what the link may not know: " + await key())
+          await shot("work-link")
+          await act("sparebox-no-history")
+        }
       } catch (error) {
         misses.push(at + " " + error.message.split("\n").slice(0, 3).join(" "))
         await shot("miss").catch(() => {})

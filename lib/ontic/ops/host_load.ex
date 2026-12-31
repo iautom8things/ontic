@@ -68,9 +68,12 @@ defmodule Ontic.Ops.HostLoad do
     %{load1: load1, load5: load5, load15: load15, cores: cores, ratio: ratio, band: band(ratio)}
   end
 
-  defp band(ratio) when ratio < @warm, do: :calm
-  defp band(ratio) when ratio < @hot, do: :warm
-  defp band(_ratio), do: :hot
+  @doc "What a load against the cores means."
+  @spec band(float() | nil) :: band()
+  def band(nil), do: :unknown
+  def band(ratio) when ratio < @warm, do: :calm
+  def band(ratio) when ratio < @hot, do: :warm
+  def band(_ratio), do: :hot
 
   @doc "The snapshot a peer reads (`Ontic.Fleet.Remote.host_load/1`)."
   @spec to_json(t()) :: map()
