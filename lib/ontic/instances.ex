@@ -155,6 +155,7 @@ defmodule Ontic.Instances do
           may_ask_here: boolean(),
           may_start_here: boolean(),
           spillover_here: boolean(),
+          whole_machine: boolean(),
           shared_projects: shares()
         }
 
@@ -177,7 +178,8 @@ defmodule Ontic.Instances do
   `may_call_here` (default true, `may_call_here?/1`), `may_write_here`,
   `may_ask_here` and `may_start_here` (what that machine's agents may do here, each as
   `may_call_here` when missing), `spillover_here` (default false,
-  `spillover_here?/1`) and `shared_projects` (`messages` or `files`, read as `messages` when it is
+  `spillover_here?/1`), `whole_machine` (default true with both domains and false
+  with one, `whole_machine?/1`) and `shared_projects` (`messages` or `files`, read as `messages` when it is
   missing or anything else, `shared_projects/1`). A missing file is no
   peers. An entry with a bad field, a name that repeats, or this machine's
   name is refused with the reason, and the rest still load. A file other
@@ -256,7 +258,9 @@ defmodule Ontic.Instances do
            flag("may_ask_here", Map.get(entry, "may_ask_here", may_call_here)),
          {:ok, may_start_here} <-
            flag("may_start_here", Map.get(entry, "may_start_here", may_call_here)),
-         {:ok, spillover_here} <- flag("spillover_here", Map.get(entry, "spillover_here", false)) do
+         {:ok, spillover_here} <- flag("spillover_here", Map.get(entry, "spillover_here", false)),
+         {:ok, whole_machine} <-
+           flag("whole_machine", Map.get(entry, "whole_machine", length(domains) == 2)) do
       {:ok,
        %{
          name: name,
@@ -271,6 +275,7 @@ defmodule Ontic.Instances do
          may_ask_here: may_ask_here,
          may_start_here: may_start_here,
          spillover_here: spillover_here,
+         whole_machine: whole_machine,
          shared_projects: shares(entry["shared_projects"])
        }}
     end
@@ -425,6 +430,14 @@ defmodule Ontic.Instances do
   """
   @spec spillover_here?(String.t()) :: boolean()
   def spillover_here?(name), do: allows?(name, :spillover_here, false)
+
+  @doc """
+  Whether the owner on the machine `name` manages this one from there: its settings, programs,
+  logins, updates and commands (ontic.decision.one_shared_project). The entry says so with
+  `"whole_machine": true`, and nothing in the database changes it.
+  """
+  @spec whole_machine?(String.t()) :: boolean()
+  def whole_machine?(name), do: allows?(name, :whole_machine, false)
 
   defp allows?(name, field, unlisted) do
     case read_peers() do

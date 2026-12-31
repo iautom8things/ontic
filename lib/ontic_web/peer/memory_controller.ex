@@ -25,10 +25,14 @@ defmodule OnticWeb.Peer.MemoryController do
   use OnticWeb, :controller
 
   alias OnticWeb.{LinkedMemory, MemoryKinds, MemoryThings}
+  alias OnticWeb.Peer.Scope
 
-  plug OnticWeb.Peer.WholeMachine when action not in [:index, :act]
+  plug OnticWeb.Peer.WholeMachine, [all: true] when action not in [:index, :act]
 
-  def index(conn, params), do: json(conn, LinkedMemory.answer(params, conn.assigns.peer_domains))
+  def index(conn, params) do
+    domains = conn.assigns.peer_domains
+    json(conn, LinkedMemory.answer(params, domains, nil, Scope.manages?(conn)))
+  end
 
   def act(conn, params), do: reply(conn, LinkedMemory.run(params, conn.assigns.peer_domains))
 

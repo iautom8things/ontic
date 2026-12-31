@@ -152,15 +152,16 @@ defmodule OnticWeb.Peer.ReadController do
   defp whose(conn, params) do
     key_focus = key_focus(conn.assigns[:peer_domains])
     # An older Ontic would draw what is shared with buttons that are refused here.
-    {focus(params["domains"]), key_focus, params["shared"] == "1", projects_now(key_focus)}
+    shared? = params["shared"] == "1"
+    {focus(params["domains"]), key_focus, shared?, Scope.manages?(conn), projects_now(key_focus)}
   end
 
-  defp shared_build({focus, key_focus, shared?, _projects} = whose) do
+  defp shared_build({focus, key_focus, shared?, manages?, _projects} = whose) do
     SnapshotCache.fetch(whose, fn ->
       {_hash, _polls, _still, pages} =
         built =
         DateTime.utc_now()
-        |> build_snapshot(focus, key_focus, shared?)
+        |> build_snapshot(focus, key_focus, shared?, manages?)
         |> split(Peer.snapshot_max())
         |> encoded()
 
@@ -235,13 +236,19 @@ defmodule OnticWeb.Peer.ReadController do
   serves no domain (`:none`), so the reading machine marks nothing missing
   from a list it never got.
   """
-  @spec build_snapshot(DateTime.t(), DomainFocus.focus(), DomainFocus.focus() | :none, boolean()) ::
-          map()
+  @spec build_snapshot(
+          DateTime.t(),
+          DomainFocus.focus(),
+          DomainFocus.focus() | :none,
+          boolean(),
+          boolean() | nil
+        ) :: map()
   def build_snapshot(
         now \\ DateTime.utc_now(),
         focus \\ :all,
         key_focus \\ :all,
-        shared? \\ false
+        shared? \\ false,
+        manages? \\ nil
       ) do
     attention = Attention.state(now: now, fleet: false, open_threads: true)
     # A flagged ticket travels with what waits, so an older release still shows it.
@@ -300,8 +307,9 @@ defmodule OnticWeb.Peer.ReadController do
     HostCatalog.ensure_fresh()
     host = HostCatalog.snapshot()
     domains = Ontic.Domains.snapshot(nil)
-    may_update? = seen? and Scope.updates?(one)
-    whole? = may_update?
+    # Whether the link manages this machine, by default one with both domains.
+    may_update? = seen? and if(is_nil(manages?), do: one == nil, else: manages?)
+    whole? = may_update? and Scope.sees_all?(if one, do: [one], else: [:work, :personal])
 
     on = Instances.enabled_harnesses()
 
@@ -362,11 +370,11 @@ defmodule OnticWeb.Peer.ReadController do
       # The sizes cover both domains, so only a link for both gets them.
       "kept" => if(key_focus == :all, do: Ontic.Ops.Kept.to_json(Ontic.Ops.Kept.current())),
       "logins" => logins_json(key_focus, domains),
-      # Only for a link that may see the whole machine (`Scope.whole_machine?/1`).
-      "mcpd" => if(whole?, do: mcpd_json()),
+      # Only for a link that manages this machine (`Scope.manages?/1`).
+      "mcpd" => if(may_update?, do: mcpd_json()),
       "truncated" => %{"workers" => 0, "agents" => 0, "pr_watches" => 0, "flows" => 0},
       "follower" => follower(),
-      "updates" => updates(not may_update?),
+      "updates" => updates(not whole?),
       "capabilities" => %{
         "schedules" => true,
         "memory" => true,
@@ -476,9 +484,9 @@ defmodule OnticWeb.Peer.ReadController do
         # Whether the reading machine may approve and run them.
         "updates" => may_update?,
         # Whether it checks its programs and MCP servers for the reading machine.
-        "machine_check" => whole?,
+        "machine_check" => may_update?,
         # Whether the owner sees and changes its settings from the reading machine.
-        "settings" => whole?,
+        "settings" => may_update?,
         "measure_limits" => true
       }
     }
@@ -623,10 +631,10 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   # How many agents work here counts those of the other domain too, and so do the updater's
-  # own words while it waits for them. A link that may update has no other domain here.
+  # own words while it waits for them. Only a link that sees all of this machine gets them.
   @doc "What a linked machine reads of the updates here, over a link for `domains`."
   @spec updates_json([Scope.domain()]) :: map() | nil
-  def updates_json(domains), do: updates(not Scope.whole_machine?(domains))
+  def updates_json(domains), do: updates(not Scope.sees_all?(domains))
 
   defp updates(uncounted?) do
     status = Ontic.Updates.Machine.status()

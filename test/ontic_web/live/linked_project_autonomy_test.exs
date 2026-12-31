@@ -24,6 +24,7 @@ defmodule OnticWeb.LinkedProjectAutonomyTest do
 
   defp annex!(project, opts \\ []) do
     domains = opts[:domains] || [:work, :personal]
+    FleetStub.link!("annex", domains)
     entry = %{"slug" => project.slug, "name" => "Harbour", "domain" => "work", "lead" => nil}
 
     snapshot =
@@ -34,6 +35,7 @@ defmodule OnticWeb.LinkedProjectAutonomyTest do
 
     FleetStub.online!("annex", snapshot, fn conn ->
       conn = conn |> Plug.Conn.fetch_query_params() |> Plug.Conn.assign(:peer_domains, domains)
+      conn = Plug.Conn.assign(conn, :peer_name, "annex")
 
       case {conn.method, String.split(conn.request_path, "/", trim: true)} do
         {"GET", ["peer", "v1", "projects", slug]} ->
@@ -143,20 +145,20 @@ defmodule OnticWeb.LinkedProjectAutonomyTest do
     refute has_element?(view, "#project-autonomy-cross_domain, #project-autonomy-linked_messages")
     refute has_element?(view, "#project-autonomy", "personal")
 
-    {:ok, json} = LinkedAutonomy.answer(c.project.slug, [:work])
+    {:ok, json} = LinkedAutonomy.answer(c.project.slug, [:work], false)
     refute Jason.encode!(json) =~ ~r/cross_domain|linked_messages/
 
     # Nor does a request that no page sends.
-    ask = &LinkedAutonomy.run(c.project.slug, %{"changes" => &1}, [:work])
+    ask = &LinkedAutonomy.run(c.project.slug, %{"changes" => &1}, [:work], false)
     assert {:error, "This link" <> _} = ask.(%{"jira_edit" => %{"was" => false, "now" => true}})
     refute kept(c.project)["jira_edit"]
     {:ok, garden} = Projects.create(:owner, %{name: "Garden", domain: :personal})
-    assert :none = LinkedAutonomy.answer(garden.slug, [:work])
-    assert :none = LinkedAutonomy.run(garden.slug, %{"changes" => %{}}, [:work])
+    assert :none = LinkedAutonomy.answer(garden.slug, [:work], false)
+    assert :none = LinkedAutonomy.run(garden.slug, %{"changes" => %{}}, [:work], true)
   end
 
   test "what is no setting is refused", c do
-    run = &LinkedAutonomy.run(c.project.slug, &1, [:work, :personal])
+    run = &LinkedAutonomy.run(c.project.slug, &1, [:work, :personal], true)
     change = %{"was" => false, "now" => true}
 
     for changes <- [

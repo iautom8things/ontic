@@ -121,15 +121,19 @@ defmodule OnticWeb.LinkedKindsTest do
     assert has_element?(view, "#approved-kind-#{c.kind.key}")
   end
 
-  test "a machine for work alone shows its kinds over a link for work", c do
+  test "a machine for work alone shows its kinds over a link for work that manages it", c do
     Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:work])
     Ontic.TestEnv.put(Ontic.Bw, Keyword.put(Ontic.Env.get(Ontic.Bw, []), :boards, []))
     root = Ontic.TestTmp.dir!("profiles")
     Ontic.TestEnv.put(Ontic.Runtime.Profiles, root: root, check_installed: true)
-    snapshot = ReadController.build_snapshot(DateTime.utc_now(), :all, :work)
-    assert snapshot["capabilities"]["memory_kinds"]
+    snapshot = &ReadController.build_snapshot(DateTime.utc_now(), :all, :work, false, &1)
+    assert snapshot.(true)["capabilities"]["memory_kinds"]
+    refute snapshot.(false)["capabilities"]["memory_kinds"]
 
     annex!(@both, [:work])
+    path = Ontic.Instances.peers_path()
+    [entry] = path |> File.read!() |> Jason.decode!()
+    File.write!(path, Jason.encode!([Map.put(entry, "whole_machine", true)]))
     view = open(c.conn, "/memory?instance=annex&tab=schema")
     press(view, "#approve-kind-#{c.kind.key}")
     assert status(c.kind) == :approved

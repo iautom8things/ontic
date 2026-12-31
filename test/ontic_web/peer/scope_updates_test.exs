@@ -86,7 +86,7 @@ defmodule OnticWeb.Peer.ScopeUpdatesTest do
 
     {:ok, project} = Projects.update_autonomy(:owner, project, %{"cross_domain" => true})
     change = %{"was" => false, "now" => true}
-    run = &LinkedAutonomy.run(project.slug, %{"changes" => &1}, [:personal])
+    run = &LinkedAutonomy.run(project.slug, %{"changes" => &1}, [:personal], true)
 
     assert {:ok, %{"writes" => true, "settings" => settings}} = run.(%{"jira_edit" => change})
     assert settings["jira_edit"]
@@ -100,21 +100,21 @@ defmodule OnticWeb.Peer.ScopeUpdatesTest do
   test "a thread on an unmarked login is work" do
     serves!(:personal)
     agent = agent!("gardener")
-    assert Scope.updates?(:personal)
+    assert Scope.sees_all?([:personal])
     # Its session was stored under the login it had, and the thread decides.
     session!(agent, :work, %{thread_id: thread!(agent, "home").id})
-    assert Scope.updates?(:personal)
+    assert Scope.sees_all?([:personal])
     thread!(agent, "unmarked")
-    refute Scope.updates?(:personal)
+    refute Scope.sees_all?([:personal])
   end
 
   test "a thread on a personal login is personal" do
     serves!(:work)
     agent = agent!("gardener")
     thread!(agent, "unmarked")
-    assert Scope.updates?(:work)
+    assert Scope.sees_all?([:work])
     thread!(agent, "home")
-    refute Scope.updates?(:work)
+    refute Scope.sees_all?([:work])
   end
 
   for {only, other} <- [personal: :work, work: :personal] do
@@ -125,9 +125,9 @@ defmodule OnticWeb.Peer.ScopeUpdatesTest do
       session!(own, unquote(other), %{kind: :helper, parent_session_id: chat.id})
       agent = agent!("gardener")
       session!(agent, unquote(only))
-      assert Scope.updates?(unquote(only))
+      assert Scope.sees_all?([unquote(only)])
       session!(agent, unquote(other))
-      refute Scope.updates?(unquote(only))
+      refute Scope.sees_all?([unquote(only)])
     end
   end
 end

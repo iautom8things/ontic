@@ -18,11 +18,12 @@ defmodule OnticWeb.Peer.StudioController do
   use OnticWeb, :controller
 
   alias OnticWeb.{LinkedEvals, SweepSetup}
+  alias OnticWeb.Peer.Scope
 
-  plug OnticWeb.Peer.WholeMachine when action != :show
+  plug OnticWeb.Peer.WholeMachine, [all: true] when action != :show
 
   def show(conn, params) do
-    case LinkedEvals.answer(params, conn.assigns.peer_domains) do
+    case LinkedEvals.answer(params, conn.assigns.peer_domains, Scope.manages?(conn)) do
       {:ok, page} -> json(conn, page)
       {:error, why} -> conn |> put_status(404) |> json(%{error: why})
     end
