@@ -175,7 +175,7 @@ defmodule Ontic.Events do
   and what helps. A connected login stays on the list while its service does not name it. An
   adapter may ask another program, so this can take seconds.
   """
-  @spec services() :: [
+  @spec services([:work | :personal]) :: [
           %{
             provider: String.t(),
             missing: Ontic.Events.Provider.missing() | nil,
@@ -191,23 +191,29 @@ defmodule Ontic.Events do
             ]
           }
         ]
-  def services do
-    connected = Enum.group_by(connected(), & &1.provider)
+  def services(domains \\ [:work, :personal]) do
+    connected =
+      connected() |> Enum.filter(&(&1.domain in domains)) |> Enum.group_by(& &1.provider)
 
     for {name, provider} <- Enum.sort(providers()) do
       named =
         for domain <- [:work, :personal],
+            domain in domains,
             account <- provider.accounts(domain),
             do: Map.merge(%{error: nil, domain: domain}, account)
 
-      missing = if named == [], do: missing(provider)
+      missing = if named == [], do: missing(provider, domains)
       %{provider: name, missing: missing, logins: logins(named, connected[name] || [], missing)}
     end
   end
 
-  defp missing(provider) do
-    if Code.ensure_loaded?(provider) and function_exported?(provider, :missing, 0),
-      do: provider.missing()
+  defp missing(provider, domains) do
+    missing =
+      if Code.ensure_loaded?(provider) and function_exported?(provider, :missing, 0),
+        do: provider.missing()
+
+    # Asked for one domain, "there is none at all" would tell of the other.
+    if length(domains) == 2 or match?({:failing, _words}, missing), do: missing
   end
 
   defp missing_words({_kind, words}), do: words

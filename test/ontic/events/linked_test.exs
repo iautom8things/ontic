@@ -18,7 +18,7 @@ defmodule Ontic.Events.LinkedTest do
 
   alias Ontic.{Events, FleetStreamAdapter, FleetStub, Instances, Threads, Watches}
   alias Ontic.Events.{Linked, Match, Outgoing, Source, Wish}
-  alias Ontic.Fleet.{Line, Peer}
+  alias Ontic.Fleet.{Line, Peer, Store}
   alias Ontic.Jobs.EventPoll
   alias Ontic.Threads.Away
 
@@ -353,7 +353,7 @@ defmodule Ontic.Events.LinkedTest do
     source = "annex/harbor/northstar/robin"
     view |> element("#subscribe-form") |> render_change(%{subscribe: %{source_id: source}})
     render_async(view)
-    assert has_element?(view, "#subscribe-form", "since annex reads them")
+    assert has_element?(view, "#subscribe-resources", "deploy-log")
     view |> element("#subscribe-agent-" <> ctx.pm.slug) |> render_click()
     assert has_element?(view, "#subscribe-headline", "wakes #{ctx.pm.name}, Work")
 
@@ -362,6 +362,28 @@ defmodule Ontic.Events.LinkedTest do
     render_async(view)
     assert has_element?(view, "#watches-toast", "Subscribed #{ctx.pm.name} to release-ops")
     assert [%{source: %{machine: "annex", login: "robin on annex"}}] = Events.list()
+  end
+
+  @tag spec: ["ontic.web.shell.req.subscribe_sheet", "ontic.web.shell.req.linked_logins"]
+  test "the drawer subscribes an agent of a linked machine to a login of that machine", ctx do
+    connect!()
+    assert eventually(fn -> match?(%{status: :online, snapshot: %{}}, Store.get("annex")) end)
+    %{conn: conn} = register_and_log_in_owner(%{conn: Phoenix.ConnTest.build_conn()})
+    {:ok, view, _html} = live(conn, "/watches")
+    render_async(view)
+    view |> element("#watches-subscribe") |> render_click()
+    source = "annex/harbor/northstar/robin"
+    view |> element("#subscribe-form") |> render_change(%{subscribe: %{source_id: source}})
+    render_async(view)
+    view |> element("#subscribe-agent-annex-" <> ctx.pm.slug) |> render_click()
+    params = %{source_id: source, resources: ["deploy-log"]}
+    view |> element("#subscribe-form") |> render_submit(%{subscribe: params})
+    render_async(view)
+    assert has_element?(view, "#watches-toast", "Subscribed #{ctx.pm.name}, on annex.")
+
+    # The machine with the login has the agent too, so nothing of it goes over the link.
+    assert [%{source: %{machine: ""}, target_id: id, filter: filter}] = Events.list()
+    assert id == ctx.pm.id and filter == %{"resources" => ["deploy-log"]}
   end
 
   @tag spec: "ontic.events.crossing"

@@ -15,8 +15,7 @@ defmodule OnticWeb.WatchesLive do
   """
   use OnticWeb, :live_view
 
-  import OnticWeb.ShellComponents,
-    only: [linked_machines: 0, not_listed: 1, page: 1, page_head: 1]
+  import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
 
   import OnticWeb.AskPage, only: [page_ask_button: 1]
   import OnticWeb.Components.EventComponents
@@ -302,10 +301,12 @@ defmodule OnticWeb.WatchesLive do
 
   def handle_event("change", %{"id" => id}, socket) do
     case row(socket, id) do
-      %{subscription: %{status: status}} = row
-      when status != :ended and not is_map_key(row, :instance) ->
-        {:noreply,
-         assign(socket, changing: row, subscribing?: false, open: nil, ctx: nil, toast: nil)}
+      %{subscription: %{status: status}} = row when status != :ended ->
+        if LinkedSubscriptions.changes?(row),
+          do:
+            {:noreply,
+             assign(socket, changing: row, subscribing?: false, open: nil, ctx: nil, toast: nil)},
+          else: {:noreply, socket}
 
       _gone ->
         {:noreply, socket}
@@ -430,8 +431,10 @@ defmodule OnticWeb.WatchesLive do
           pick.("Unsubscribe", "hero-x-mark-mini", "unsubscribe", :danger)
         ]
 
-    # Its filter is changed on its own machine.
-    own = if row[:instance], do: Enum.reject(own, &(&1.label == "Change")), else: own
+    own =
+      if LinkedSubscriptions.changes?(row),
+        do: own,
+        else: Enum.reject(own, &(&1.label == "Change"))
 
     row_context(
       params,
@@ -451,7 +454,8 @@ defmodule OnticWeb.WatchesLive do
     {:noreply,
      socket
      |> assign(subscribing?: false, changing: nil, toast: %{kind: :info, text: text})
-     |> load()}
+     |> load()
+     |> ask_there()}
   end
 
   def handle_info({:events_changed, _source_id}, %{assigns: %{refresh: nil}} = socket),
@@ -594,12 +598,6 @@ defmodule OnticWeb.WatchesLive do
           :if={@shown?}
           tab={:subscriptions}
           count={(Events.used?() or @all != []) && @page.ok? && @count}
-        />
-        <.not_listed
-          id="watches-not-listed"
-          what="Subscriptions"
-          machines={linked_machines()}
-          class="mb-3"
         />
         <.async_result :let={page} assign={@page}>
           <:loading>

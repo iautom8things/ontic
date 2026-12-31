@@ -2,7 +2,7 @@ defmodule OnticWeb.ServicesLive do
   @moduledoc """
   /settings/services (ontic.web.shell.req.services_page): the logins of other services on this
   machine, each with a switch that lets Ontic read it (`Ontic.Events`), what of it may reach an
-  agent, and the linked machines, whose logins are turned on there.
+  agent, and the logins of linked machines with their switches (`OnticWeb.LinkedLogins`).
   """
   use OnticWeb, :live_view
 
@@ -11,20 +11,86 @@ defmodule OnticWeb.ServicesLive do
 
   alias Ontic.Events
   alias OnticWeb.Components.EventComponents
-  alias OnticWeb.Nav
+  alias OnticWeb.{LinkedLogins, Nav}
   alias Phoenix.LiveView.AsyncResult
 
   @impl Phoenix.LiveView
   def mount(_params, _session, socket) do
-    socket = assign(socket, services: AsyncResult.loading(), told: [], machines: [])
+    socket =
+      assign(socket,
+        services: AsyncResult.loading(),
+        told: [],
+        there: %{},
+        taps: MapSet.new(),
+        refused: %{}
+      )
+
     if connected?(socket), do: {:ok, read(socket)}, else: {:ok, socket}
   end
 
   # An adapter may ask another program for its logins, so the page does not wait for them.
   defp read(socket) do
     socket
-    |> assign(told: Events.told_here(), machines: Events.Linked.machines())
+    |> assign(told: Events.told_here(), refused: %{})
     |> assign_async(:services, fn -> {:ok, %{services: Events.services()}} end, reset: true)
+    |> ask_there()
+  end
+
+  # What each linked machine has, by name: its `services`, or in `note` why there are none.
+  defp ask_there(socket) do
+    there =
+      Map.new(LinkedLogins.machines(), fn {name, silent} ->
+        {name, %{services: nil, note: silent}}
+      end)
+
+    for {name, %{note: nil}} <- there, reduce: assign(socket, there: there) do
+      socket -> ask_there(socket, name)
+    end
+  end
+
+  defp ask_there(socket, name),
+    do: start_async(socket, {:there, name}, fn -> LinkedLogins.read(name) end)
+
+  @impl Phoenix.LiveView
+  def handle_async({:there, name}, answer, socket) do
+    now =
+      case answer do
+        {:ok, {:ok, services}} -> %{services: services, note: nil}
+        # What it showed before stays, with the reason why it is not new.
+        {:ok, {:error, why}} -> %{note: why}
+        {:exit, _why} -> %{note: "Ontic could not read the logins of #{name}."}
+      end
+
+    # It can be gone from the list since.
+    {:noreply,
+     update(socket, :there, fn
+       %{^name => was} = there -> %{there | name => Map.merge(was, now)}
+       there -> there
+     end)}
+  end
+
+  def handle_async({:turned, name, key}, answer, socket) do
+    refused =
+      case answer do
+        {:ok, :ok} -> %{}
+        {:ok, {:error, why}} -> %{key => why}
+        {:exit, _why} -> %{key => "That did not reach #{name}."}
+      end
+
+    {:noreply,
+     socket
+     |> update(:taps, &MapSet.delete(&1, key))
+     |> update(:refused, &(&1 |> Map.delete(key) |> Map.merge(refused)))
+     |> ask_there(name)}
+  end
+
+  # A login there, as a tap names it.
+  defp key(machine, provider, login),
+    do: {machine, provider, login.workspace, login.login, to_string(login.domain)}
+
+  defp dom_id(machine, provider, login) do
+    hash = :erlang.phash2(key(machine, provider, login))
+    "service-there-#{machine}-#{provider}-#{hash}"
   end
 
   @impl Phoenix.LiveView
@@ -48,6 +114,30 @@ defmodule OnticWeb.ServicesLive do
       {:noreply, assign(socket, services: AsyncResult.ok(services), told: Events.told_here())}
     else
       _none -> {:noreply, socket}
+    end
+  end
+
+  # That machine does it, once until it answers, and is asked again for what holds then.
+  def handle_event("toggle_there", %{"machine" => name, "provider" => provider} = tapped, socket) do
+    key = {name, provider, tapped["workspace"], tapped["login"], tapped["domain"]}
+
+    login =
+      for %{provider: ^provider, logins: logins} <- socket.assigns.there[name][:services] || [],
+          login <- logins,
+          key(name, provider, login) == key and key not in socket.assigns.taps,
+          do: login
+
+    case login do
+      [login] ->
+        {:noreply,
+         socket
+         |> update(:taps, &MapSet.put(&1, key))
+         |> start_async({:turned, name, key}, fn ->
+           LinkedLogins.turn(name, provider, login, not login.on)
+         end)}
+
+      _gone_or_tapped ->
+        {:noreply, socket}
     end
   end
 
@@ -121,23 +211,7 @@ defmodule OnticWeb.ServicesLive do
                     :for={{login, i} <- Enum.with_index(service.logins)}
                     class="flex min-w-0 items-center gap-3"
                   >
-                    <span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm text-ink-2">
-                      <span :if={login.workspace} class="min-w-0 wrap-anywhere">
-                        {login.workspace}, as {login.login}
-                      </span>
-                      <.domain_tag domain={login.domain} />
-                      <.lamp
-                        :if={login.error}
-                        kind="stuck"
-                        variant={:text}
-                        class="min-w-0 shrink! whitespace-normal!"
-                      >
-                        {login.error}
-                      </.lamp>
-                      <span :if={login.note} class="basis-full text-meta text-graphite">
-                        {login.note}
-                      </span>
-                    </span>
+                    <.login login={login} />
                     <.switch
                       :if={login.workspace}
                       id={"service-switch-#{service.provider}-#{i}"}
@@ -224,13 +298,13 @@ defmodule OnticWeb.ServicesLive do
               Open {Nav.watches()}
             </.button>
           </.settings_section>
-          <.settings_section :if={@machines != []} id="services-linked-h" title="On linked machines">
+          <.settings_section :if={@there != %{}} id="services-linked-h" title="On linked machines">
             <:help>
-              A login is turned on in the Ontic of the machine that has it. Open Settings, Services
-              there. Once it is on, agents here can listen to it too, as far as the link allows.
+              On, that machine reads the login, and it can wake agents there and here, as far as the
+              link allows. Off, that machine reads nothing there and its subscriptions wait.
             </:help>
-            <ul id="services-linked" class="grid gap-1">
-              <li :for={name <- @machines}>
+            <ul id="services-linked" class="grid gap-5">
+              <li :for={{name, at} <- @there} id={"services-on-" <> name} class="grid min-w-0 gap-2">
                 <.link
                   navigate={"/instances#peer-instance-" <> name}
                   class="inline-flex min-h-(--o-hit) items-center gap-2 text-body-sm font-semibold text-ink hover:underline"
@@ -238,12 +312,101 @@ defmodule OnticWeb.ServicesLive do
                   <.icon name="hero-computer-desktop-mini" class="size-4 shrink-0 text-icon" />
                   {name}
                 </.link>
+                <.machine name={name} at={at} taps={@taps} refused={@refused} />
               </li>
             </ul>
           </.settings_section>
         </div>
       </.settings_page>
     </Layouts.app>
+    """
+  end
+
+  attr :login, :map, required: true
+
+  defp login(assigns) do
+    ~H"""
+    <span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm text-ink-2">
+      <span :if={@login.workspace} class="min-w-0 wrap-anywhere">
+        {@login.workspace}, as {@login.login}
+      </span>
+      <.domain_tag domain={@login.domain} />
+      <.lamp
+        :if={@login.error}
+        kind="stuck"
+        variant={:text}
+        class="min-w-0 shrink! whitespace-normal!"
+      >
+        {@login.error}
+      </.lamp>
+      <span :if={@login.note} class="basis-full text-meta text-graphite">
+        {@login.note}
+      </span>
+    </span>
+    """
+  end
+
+  attr :name, :string, required: true
+
+  attr :at, :map,
+    required: true,
+    doc: "its `services`, nil until it answered, and why not in `note`"
+
+  attr :taps, :any, required: true
+  attr :refused, :map, required: true
+
+  defp machine(assigns) do
+    ~H"""
+    <p
+      :if={@at.note}
+      id={"services-note-" <> @name}
+      role="status"
+      class="text-body-sm text-graphite wrap-anywhere"
+    >
+      {@at.note}
+    </p>
+    <p
+      :if={@at.note == nil and @at.services == nil}
+      class="flex items-center gap-2 text-body-sm text-graphite"
+    >
+      <.spinner /> Asking {@name}
+    </p>
+    <p :if={@at.services == []} class="text-body-sm text-graphite">No login to show.</p>
+    <div :for={service <- @at.services || []} class="grid min-w-0 gap-1">
+      <span class="text-body-sm font-semibold text-ink">{EventComponents.service(service)}</span>
+      <div
+        :for={login <- service.logins}
+        id={dom_id(@name, service.provider, login)}
+        class="grid min-w-0"
+      >
+        <span class="flex min-w-0 items-center gap-3">
+          <.login login={login} />
+          <.switch
+            :if={login.workspace}
+            id={dom_id(@name, service.provider, login) <> "-switch"}
+            on={login.on}
+            disabled={key(@name, service.provider, login) in @taps}
+            label={"Connect #{EventComponents.service(service)}, #{login.workspace}, on #{@name}"}
+            phx-click="toggle_there"
+            phx-value-machine={@name}
+            phx-value-provider={service.provider}
+            phx-value-workspace={login.workspace}
+            phx-value-login={login.login}
+            phx-value-domain={login.domain}
+          />
+        </span>
+        <span :if={login.direct != nil} class="text-meta text-graphite">
+          Include DMs is {if login.direct, do: "on", else: "off"}. {@name} has the switch for it.
+        </span>
+        <.refusal
+          :if={why = @refused[key(@name, service.provider, login)]}
+          id={dom_id(@name, service.provider, login) <> "-refusal"}
+        >
+          {why}
+        </.refusal>
+      </div>
+      <.nothing :if={service.logins == []} missing={service.missing} />
+    </div>
     """
   end
 

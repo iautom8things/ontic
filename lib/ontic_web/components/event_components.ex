@@ -12,7 +12,7 @@ defmodule OnticWeb.Components.EventComponents do
   alias Ontic.Events.{Delivery, Filter, Subscription}
   alias Ontic.Fleet.Remote
   alias Ontic.Stamp
-  alias OnticWeb.{AskOperator, AskSheet}
+  alias OnticWeb.{AskOperator, AskSheet, LinkedSubscriptions}
 
   ## Tabs
 
@@ -526,7 +526,7 @@ defmodule OnticWeb.Components.EventComponents do
             Unsubscribe
           </.button>
           <.button
-            :if={!@row[:instance]}
+            :if={LinkedSubscriptions.changes?(@row)}
             id="subscription-change"
             intent={:secondary}
             phx-click="change"

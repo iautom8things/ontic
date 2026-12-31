@@ -8,10 +8,12 @@ defmodule OnticWeb.SubscribeSheet do
   answers with `{:subscribe_sheet, :closed | {:subscribed, text}}`. What there is to choose from
   comes from the service, so it loads after the drawer is open, and a list that is empty or
   misses a name leaves a field to type one. The agent can be one of a linked machine, which then
-  keeps the subscription (ontic.events.linked). A login of a linked machine wakes an agent here.
+  keeps the subscription (ontic.events.linked). A login of a linked machine wakes an agent here or
+  one of its own.
 
   With `changing`, a row of the page, it changes that subscription instead: its filter, a time
-  without messages and a time at which it ends. The login and the agent stay.
+  without messages and a time at which it ends. The login and the agent stay. One of a linked
+  machine is changed there.
   """
   use OnticWeb, :live_component
 
@@ -21,6 +23,7 @@ defmodule OnticWeb.SubscribeSheet do
   alias Ontic.Agents.Icon
   alias Ontic.Events.Filter
   alias Ontic.Fleet.Remote
+  alias OnticWeb.{LinkedLogins, LinkedSubscriptions}
   alias OnticWeb.Components.EventComponents
   alias Phoenix.LiveView.AsyncResult
 
@@ -51,7 +54,7 @@ defmodule OnticWeb.SubscribeSheet do
   def update(%{changing: %{subscription: %{source: source} = s} = row, id: id}, socket) do
     {:ok,
      socket
-     |> assign(id: id, changing: row, sources: [source], away: [], all: [])
+     |> assign(id: id, changing: row, sources: [source], away: [], all: [], silent: %{})
      |> assign(refusal: nil, saving?: false)
      |> pick(source)
      |> assign(params: spoken(s.filter))}
@@ -69,6 +72,8 @@ defmodule OnticWeb.SubscribeSheet do
        away: assigns[:away] || [],
        sources: sources,
        all: agents() ++ linked_agents(),
+       # Which linked machines cannot wake an agent of theirs with a login of theirs, and why.
+       silent: Map.new(LinkedLogins.machines("agents")),
        refusal: nil,
        saving?: false
      )
@@ -105,10 +110,10 @@ defmodule OnticWeb.SubscribeSheet do
   end
 
   # The agents of the login's domain, then for a work login the personal ones of this machine,
-  # when it serves both. An agent of a linked machine hears a login of this one alone.
-  defp pick(socket, source) do
+  # when it serves both. An agent of a linked machine hears a login of this one or of its own.
+  defp pick(%{assigns: %{silent: silent}} = socket, source) do
     {own, others} = Enum.split_with(socket.assigns.all, &(&1.serves == source.domain))
-    own = for a <- own, source.machine == "" or not is_map_key(a, :there), do: a
+    own = Enum.filter(own, &hears?(&1, source.machine, silent))
     crossing? = source.domain == :work and Events.crossable?(source.machine)
     others = for a <- others, crossing?, not is_map_key(a, :there), do: %{a | domain: a.serves}
     agents = own ++ others
@@ -125,7 +130,23 @@ defmodule OnticWeb.SubscribeSheet do
       refusal: nil,
       choices: AsyncResult.loading()
     )
-    |> start_async({:choices, login(source)}, fn -> Events.choices(source) end)
+    |> ask_choices(source)
+  end
+
+  defp hears?(%{there: {machine, _slug}}, at, silent),
+    do: at == "" or (at == machine and silent[machine] == nil)
+
+  defp hears?(_agent_here, _at, _silent), do: true
+
+  # The source of a linked machine's row is as that machine names it, with "" for itself.
+  defp ask_choices(%{assigns: %{changing: changing}} = socket, source) do
+    at =
+      case {changing, source} do
+        {%{instance: name}, %{machine: ""}} -> %{source | machine: name}
+        _of_here -> source
+      end
+
+    start_async(socket, {:choices, login(source)}, fn -> LinkedLogins.choices(at) end)
   end
 
   defp chosen(socket, answer) do
@@ -268,7 +289,11 @@ defmodule OnticWeb.SubscribeSheet do
     {:noreply,
      socket
      |> assign(saving?: true, refusal: nil)
-     |> start_async(:subscribe, fn -> Events.update({type, target_id}, :owner, id, changes) end)}
+     |> start_async(:subscribe, fn ->
+       if row[:instance],
+         do: change_there(row, changes),
+         else: Events.update({type, target_id}, :owner, id, changes)
+     end)}
   end
 
   def handle_event("save", params, socket) do
@@ -288,6 +313,11 @@ defmodule OnticWeb.SubscribeSheet do
       true ->
         subscribe(socket, agent)
     end
+  end
+
+  defp change_there(row, changes) do
+    with {:ok, filter} <- LinkedSubscriptions.change(row, changes),
+         do: {:ok, %{row.subscription | filter: filter}}
   end
 
   # The owner, warned, wants work to reach a personal agent.
@@ -428,7 +458,7 @@ defmodule OnticWeb.SubscribeSheet do
             <p :for={why <- @away} class="text-meta text-graphite wrap-anywhere">{why}</p>
 
             <p :if={@changing} class="text-body-sm text-ink wrap-anywhere">
-              Wakes {@changing.title}
+              Wakes {@changing.title}{if @changing[:instance], do: ", on #{@changing.instance}"}
             </p>
             <div :if={!@changing} class="grid min-w-0 gap-1.5">
               <span class="text-meta font-semibold text-ink-2">Agent to wake</span>
@@ -442,6 +472,13 @@ defmodule OnticWeb.SubscribeSheet do
               />
               <p :if={@agents == []} id="subscribe-no-agent" class="text-body-sm text-graphite">
                 No agent works in this domain yet.
+              </p>
+              <p
+                :if={why = @silent[@source.machine]}
+                id="subscribe-agents-there"
+                class="text-meta text-graphite wrap-anywhere"
+              >
+                {why}
               </p>
             </div>
 
@@ -676,9 +713,9 @@ defmodule OnticWeb.SubscribeSheet do
       />
       <p class="text-meta text-graphite">
         Put a comma between several. {@choices.places_help}
-        <span :if={@source.machine != ""}>
-          The names are not listed here, since {@source.machine} reads them.
-        </span>
+      </p>
+      <p :if={@choices.unlisted} id="subscribe-unlisted" class="text-meta text-graphite wrap-anywhere">
+        {@choices.unlisted}
       </p>
     </fieldset>
     <.typed

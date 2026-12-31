@@ -2319,8 +2319,9 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   Subscribes the agent `slug` on `instance` to events of `source`, a login of this machine
-  (ontic.events.linked). That machine keeps the subscription and asks this one for the events.
-  An older Ontic answers `{:error, :updating}`.
+  (ontic.events.linked) or of that one. That machine keeps the subscription, and asks this one for
+  the events of a login here. An older Ontic answers `{:error, :updating}`. One without the
+  capability `event_logins` takes every login for one of this machine, so ask for that first.
   """
   @spec subscribe(String.t(), String.t(), Ontic.Events.Source.t(), map()) ::
           :ok | {:error, :offline | :timeout | :updating | {:refused, String.t()}}
@@ -2328,7 +2329,8 @@ defmodule Ontic.Fleet.Remote do
     wish = %{
       "provider" => source.provider,
       "workspace" => source.workspace,
-      "login" => source.login,
+      "login" => Ontic.Events.Linked.login(source),
+      "here" => source.machine == instance,
       "filter" => filter
     }
 

@@ -10,18 +10,22 @@ defmodule OnticWeb.Peer.EventsController do
     * `POST /peer/v1/agent/events/read` - takes all `wishes` of that machine for one login and
       the events it has (`have`), and answers those that still wait for it.
     * `POST /peer/v1/operator/threads/:slug/events` - the owner there subscribes that agent or
-      thread here to a login of that machine.
+      thread here to a login of that machine, or with `here` to one of this machine.
 
   The other three are for the owner's page there and no agent: the subscriptions here
   (`GET /peer/v1/operator/events`), what one of them matched (`GET /peer/v1/operator/events/:id`)
   and one tap on it (`POST /peer/v1/operator/events`, `id` and `action`).
   `OnticWeb.LinkedSubscriptions` answers and asks.
+
+  So are the logins here with their switches (`GET` and `POST /peer/v1/operator/event_logins`) and
+  what there is to choose from in one (`GET /peer/v1/operator/event_choices`), which
+  `OnticWeb.LinkedLogins` answers and asks.
   """
   use OnticWeb, :controller
 
   alias Ontic.Events
   alias Ontic.Events.Linked
-  alias OnticWeb.LinkedSubscriptions
+  alias OnticWeb.{LinkedLogins, LinkedSubscriptions}
   alias OnticWeb.ThreadLive.Thread
 
   def index(conn, _params), do: json(conn, Linked.tell_logins(domain(conn)))
@@ -31,10 +35,10 @@ defmodule OnticWeb.Peer.EventsController do
     do: answer(conn, Linked.tell(conn.assigns.peer_name, domain(conn), params))
 
   def subscribe(conn, %{"slug" => slug} = params) do
+    machine = if params["here"] == true, do: "", else: conn.assigns.peer_name
+
     wish =
-      params
-      |> Map.take(~w(provider workspace login filter))
-      |> Map.put("machine", conn.assigns.peer_name)
+      params |> Map.take(~w(provider workspace login filter)) |> Map.put("machine", machine)
 
     # A link with one domain comes here only for what it shares (OnticWeb.Peer.Scope).
     with %Thread{key: key} <- Thread.load(slug),
@@ -63,10 +67,21 @@ defmodule OnticWeb.Peer.EventsController do
     do: answer(conn, LinkedSubscriptions.matches(id, conn.assigns.peer_domains))
 
   def act(conn, params) do
-    with :ok <- LinkedSubscriptions.run(params, conn.assigns.peer_domains),
+    with {:ok, now} <- LinkedSubscriptions.run(params, conn.assigns.peer_domains),
+         do: json(conn, Map.put(now, "done", true)),
+         else: (error -> answer(conn, error))
+  end
+
+  def logins(conn, _params), do: json(conn, LinkedLogins.answer(conn.assigns.peer_domains))
+
+  def turn(conn, params) do
+    with :ok <- LinkedLogins.turn(params, conn.assigns.peer_domains),
          do: json(conn, %{"done" => true}),
          else: (error -> answer(conn, error))
   end
+
+  def choices(conn, params),
+    do: answer(conn, LinkedLogins.choices(params, conn.assigns.peer_domains))
 
   defp target({:chat, id}), do: {:agent, id}
   defp target({kind, id}), do: {kind, id}

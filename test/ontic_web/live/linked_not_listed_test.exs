@@ -12,7 +12,6 @@ defmodule OnticWeb.LinkedNotListedTest do
   @pages [
     {"/agents", "agents", "Agents"},
     {"/sessions", "sessions", "Sessions"},
-    {"/watches", "watches", "Subscriptions"},
     {"/memory", "memory", "Facts, decisions and people kept only"},
     {"/evals", "studio", "Experiments and sweeps"},
     {"/updates", "updates", "Updates"},

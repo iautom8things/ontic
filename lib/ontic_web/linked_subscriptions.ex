@@ -135,12 +135,22 @@ defmodule OnticWeb.LinkedSubscriptions do
   end
 
   @doc """
-  Does what the owner asked for from a linked machine: `action` is pause, resume or end. One that
-  the link does not share reads as gone.
+  Does what the owner asked for from a linked machine: `action` is pause, resume, end or change,
+  which takes `filter`, `muted_until` and `expires_at` as `Ontic.Events.update/4` does and answers
+  the filter there is now. One that the link does not share reads as gone.
   """
-  @spec run(map(), [:work | :personal]) :: :ok | {:error, String.t()}
+  @spec run(map(), [:work | :personal]) :: {:ok, map()} | {:error, String.t()}
+  def run(%{"id" => id, "action" => "change"} = params, domains) when is_binary(id) do
+    with {:ok, s} <- find(id, domains),
+         {:ok, changes} <- changes(params),
+         {:ok, now} <- Events.update(place(s), :owner, s.id, changes),
+         do: {:ok, %{"filter" => now.filter}}
+  end
+
   def run(%{"id" => id, "action" => action}, domains) when is_binary(id) do
-    with {:ok, s} <- find(id, domains), {:ok, _done} <- do_it(action, place(s), s.id), do: :ok
+    with {:ok, s} <- find(id, domains),
+         {:ok, _done} <- do_it(action, place(s), s.id),
+         do: {:ok, %{}}
   end
 
   def run(_params, _domains), do: {:error, "Name a subscription, and what to do."}
@@ -149,6 +159,23 @@ defmodule OnticWeb.LinkedSubscriptions do
   defp do_it("resume", target, id), do: Events.resume(target, id)
   defp do_it("end", target, id), do: Events.unsubscribe(target, id)
   defp do_it(_other, _target, _id), do: {:error, "#{Instances.name()} cannot do that."}
+
+  defp changes(params) do
+    filter = params["filter"] || %{}
+
+    times =
+      for {field, key} <- [muted_until: "muted_until", expires_at: "expires_at"],
+          is_map_key(params, key),
+          do: {field, Ecto.Type.cast(:utc_datetime_usec, params[key])}
+
+    if is_map(filter) and Enum.all?(filter, &texts?(elem(&1, 1))) and
+         Enum.all?(times, &match?({_field, {:ok, _time}}, &1)),
+       do:
+         {:ok, Map.new([{:filter, filter} | for({field, {:ok, at}} <- times, do: {field, at})])},
+       else: {:error, "Send each field of the filter as a list of texts, and times in ISO 8601."}
+  end
+
+  defp texts?(values), do: is_list(values) and Enum.all?(values, &is_binary/1)
 
   defp find(id, domains) do
     with {:ok, id} <- Ecto.UUID.cast(id),
@@ -200,6 +227,22 @@ defmodule OnticWeb.LinkedSubscriptions do
     end
   end
 
+  @doc "Sends `changes` (`Ontic.Events.update/4`) to the machine of `row`, and answers its filter now."
+  @spec change(map(), map()) :: {:ok, Filter.t()} | {:error, String.t()}
+  def change(%{instance: name, remote_id: id}, changes) do
+    case LinkedAsk.post(name, @path, Map.merge(changes, %{id: id, action: "change"}), wait: :long) do
+      {:ok, body} -> {:ok, filter(body["filter"])}
+      {:error, why} -> {:error, LinkedAsk.undone(name, why)}
+    end
+  end
+
+  @doc "Whether Change can open for `row`. A linked machine may know a service that this one does not."
+  @spec changes?(map()) :: boolean()
+  def changes?(%{instance: _name, subscription: %{source: source}}),
+    do: Events.service?(source.provider)
+
+  def changes?(_here), do: true
+
   defp row(
          name,
          domains,
@@ -240,7 +283,7 @@ defmodule OnticWeb.LinkedSubscriptions do
   defp filter(%{} = filter) do
     for {field, values} <- filter,
         field in Filter.fields(),
-        is_list(values) and Enum.all?(values, &is_binary/1),
+        texts?(values),
         into: %{},
         do: {field, values}
   end
