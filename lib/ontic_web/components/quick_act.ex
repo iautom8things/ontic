@@ -213,6 +213,7 @@ defmodule OnticWeb.QuickAct do
 
     peer =
       for %Row{data: %{down: false} = data} = row <- peer,
+          data[:reads_only?] != true,
           do: question(row, row.id, data.thread)
 
     local =

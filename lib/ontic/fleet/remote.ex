@@ -231,6 +231,8 @@ defmodule Ontic.Fleet.Remote do
   since a machine that sends none takes no answer to it.
   """
   @spec offered(Row.t()) :: [String.t()]
+  def offered(%Row{data: %{reads_only?: only?}}) when only? != false, do: []
+
   def offered(%Row{kind: kind, data: data}) do
     for decision <- decisions(kind),
         # Only Clear stale sends it, to a machine that says so.
@@ -614,6 +616,7 @@ defmodule Ontic.Fleet.Remote do
       action = atom(item["action"], [:approve, :thumbs_up, :retry, :dismiss, :got_it, :skip])
       # Skip stands on a row only where its card has it.
       action = if action != :skip or meta(kind, item["detail"])[:skip?] == true, do: action
+      action = if not Store.reads_only?(peer), do: action
 
       detail =
         kind
@@ -655,6 +658,7 @@ defmodule Ontic.Fleet.Remote do
             domain: domain(peer, item),
             mcpd?: mcpd_cards?(peer),
             home_actions?: home_actions?(peer),
+            reads_only?: Store.reads_only?(peer),
             clears?: match?(%{"capabilities" => %{"clear_stale" => true}}, peer.snapshot),
             raises?: match?(%{"capabilities" => %{"raise_limit" => true}}, peer.snapshot),
             flags?: match?(%{"capabilities" => %{"flags" => true}}, peer.snapshot),
@@ -1476,7 +1480,7 @@ defmodule Ontic.Fleet.Remote do
         mark: mark(worker["mark"]) || marks[ref] || :template,
         at: time(worker["at"]),
         down: down?(peer),
-        shared?: worker["shared"] == true,
+        shared?: worker["shared"] == true or Store.reads_only?(peer),
         domain: domain(peer, worker)
       }
     end
@@ -3257,7 +3261,10 @@ defmodule Ontic.Fleet.Remote do
 
   @doc "Online machines that share a domain with the current focus."
   def thread_machines(focus) do
-    for peer <- Shown.list(), thread_domains(peer, focus) != [], do: peer.name
+    for peer <- Shown.list(),
+        not Store.reads_only?(peer),
+        thread_domains(peer, focus) != [],
+        do: peer.name
   end
 
   defp thread_domains(%{enabled: true, status: :online, allowed_domains: domains}, focus),

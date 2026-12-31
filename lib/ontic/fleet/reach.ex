@@ -29,6 +29,17 @@ defmodule Ontic.Fleet.Reach do
   @spec why(String.t(), String.t()) :: String.t()
   def why(name, otherwise), do: why(Store.get(name)) || otherwise
 
+  @doc """
+  Why `name` takes no act from here: its line only reads, else `older`, the words for one that runs
+  an older Ontic.
+  """
+  @spec no_acts(String.t(), String.t()) :: String.t()
+  def no_acts(name, older) do
+    if Store.reads_only?(name),
+      do: "#{name} only connects to this machine. Do that there.",
+      else: older
+  end
+
   @doc "That `name` is out of reach, or that its database does not answer."
   @spec away(String.t()) :: String.t()
   def away(name) do

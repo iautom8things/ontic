@@ -2345,7 +2345,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     socket
     |> put(
-      thread: thread(page["thread"], socket.assigns.remote.thread),
+      thread: page["thread"] |> no_acts(instance(socket)) |> thread(socket.assigns.remote.thread),
       cursor: page["cursor"],
       earlier_turns: page["earlier_turns"],
       loaded: true
@@ -2394,15 +2394,18 @@ defmodule OnticWeb.ThreadLive.Remote do
         permission: nil,
         project: nil,
         domain: agent.domain,
-        shared?: agent.shared?
+        shared?: agent.shared?,
+        reads_only?: Store.reads_only?(agent.instance)
       }
       |> page_fields(slug, nil)
 
   # What the shared header, More and sheets read of a thread of this machine.
   defp page_fields(thread, slug, record, chat \\ :unread)
 
-  # Its machine keeps the name, the shelf and the lead of a thread that it only shares.
-  defp page_fields(%{shared?: true} = thread, slug, _record, _chat) do
+  # Its machine keeps the name, the shelf and the lead of a thread that it only shares, and of each
+  # one while it is only read.
+  defp page_fields(%{shared?: shared?} = thread, slug, _record, _chat)
+       when shared? or thread.reads_only? do
     Map.merge(thread, %{
       slug: slug,
       agent: nil,
@@ -2951,7 +2954,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     socket
     |> put(
-      thread: thread(page["thread"], socket.assigns.remote.thread),
+      thread: page["thread"] |> no_acts(instance(socket)) |> thread(socket.assigns.remote.thread),
       loaded: true,
       fresh: true,
       landed: true,
@@ -3079,7 +3082,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp on_event({"thread", data}, socket) do
     socket
-    |> put(thread: thread(data, socket.assigns.remote.thread))
+    |> put(thread: data |> no_acts(instance(socket)) |> thread(socket.assigns.remote.thread))
     |> put_switch()
     |> put_slash()
     |> put_title()
@@ -3201,7 +3204,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       title: json["title"],
       detail: json["detail"],
       next: json["next"],
-      retryable?: json["retryable"] == true,
+      retryable?: json["retryable"] == true and not Store.reads_only?(instance(socket)),
       retry: nil,
       pick: nil,
       diagnose: ended_failure(socket.assigns.remote, json)
@@ -3669,6 +3672,35 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp presence(:ended, was) when was in [:working, :waiting, :idle], do: :off
   defp presence(_status, was), do: was
 
+  # What the page has no button for while the machine is only read, so that no tap there is refused.
+  @no_acts %{
+    "switch" => nil,
+    "switching" => nil,
+    "next_switch" => nil,
+    "permission" => nil,
+    "watch" => nil,
+    "own_servers" => nil,
+    "new_thread" => nil,
+    "place" => nil,
+    "agent" => nil
+  }
+  @acts_taken ~w(files place stop_started swarm_acts take_back names)
+
+  defp no_acts(%{} = json, instance) do
+    if Store.reads_only?(instance),
+      do:
+        json
+        |> Map.merge(@no_acts)
+        |> Map.merge(%{
+          "reads_only" => true,
+          "speaker" => json["speaker"] || json["agent"],
+          "takes" => List.wrap(json["takes"]) -- @acts_taken
+        }),
+      else: json
+  end
+
+  defp no_acts(json, _instance), do: json
+
   defp thread(%{} = json, was) do
     %{
       name:
@@ -3715,6 +3747,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       fits: json["fits"] != false,
       place: json["place"],
       shared?: json["shared"] == true,
+      reads_only?: json["reads_only"] == true,
       rests: word(json["rests"]),
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
     }
@@ -3722,6 +3755,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp thread(_json, was), do: was
+
+  defp instance(socket), do: socket.assigns.remote.instance
 
   # `:older` from an Ontic that names none, and nil where the link may not hear of the agent.
   defp made_by(%{"made_by" => %{"slug" => "" <> _ = slug, "name" => "" <> _ = name}}),
@@ -7832,14 +7867,25 @@ defmodule OnticWeb.ThreadLive.Remote do
             </div>
             <%!-- The composer comes with the page, which names the agent
                  its placeholder reads. --%>
+            <div
+              :if={@remote.thread[:reads_only?] && @remote.loaded}
+              id="remote-reads-only"
+              data-band="bottom"
+              class="sticky bottom-0 layer-sticky bg-canvas px-3 pt-2 pb-safe desk:px-6 desk:pb-4"
+            >
+              <p class="mx-auto mb-2 max-w-(--o-layout-column) rounded-obj border border-line bg-tray px-4 py-2.5 text-body-sm text-ink-2">
+                {@remote.instance} only connects to this machine, so you can read this thread here. Write in it on {@remote.instance}.
+              </p>
+            </div>
             <ChiefRest.resting_line
-              :if={@remote.thread[:rests] && @remote.loaded}
+              :if={@remote.thread[:rests] && @remote.loaded && !@remote.thread[:reads_only?]}
               name={@voice.name}
               machine={@remote.thread.rests}
             />
             <.composer
               :if={
-                (@remote.loaded or @remote.offline) and !@remote.closed and !@remote.thread[:rests]
+                (@remote.loaded or @remote.offline) and !@remote.closed and !@remote.thread[:rests] and
+                  !@remote.thread[:reads_only?]
               }
               slug={"peer:" <> @remote.key}
               running={@running}
@@ -8099,7 +8145,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           </span>
           <.link
             :if={
-              (@remote.thread.record || @remote.thread[:shared?]) && @remote.thread[:project] &&
+              (@remote.thread.record || @remote.thread[:shared?] || @remote.thread[:reads_only?]) &&
+                @remote.thread[:project] &&
                 @remote.thread.project.slug
             }
             id="thread-project"
@@ -8399,7 +8446,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               id="session-info-mcp"
               status={@remote.health.mcp}
               harness={@remote.thread.runs[:harness]}
-              refresh={!@remote.offline && "refresh_mcp"}
+              refresh={!@remote.offline && !@remote.thread[:reads_only?] && "refresh_mcp"}
               refreshing={@remote.mcp_refreshing}
               linked
             />
@@ -8567,7 +8614,10 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp live?(%{status: status}), do: status in [:starting, :idle, :running, :waiting]
 
-  defp ends?(remote), do: live?(remote) and not (remote.thread[:shared?] == true)
+  defp ends?(remote),
+    do:
+      live?(remote) and remote.thread[:reads_only?] != true and
+        not (remote.thread[:shared?] == true)
 
   # Whether that machine's own page came and no conversation was ever held in the thread.
   defp empty?(%{fresh: true, closed: false, offline: false, rows: [], cursor: nil} = remote) do

@@ -5620,6 +5620,20 @@ defmodule OnticWeb.ObjectComponents do
 
   attr :chat, :map, default: nil, doc: "what card_chat/1 asks about"
 
+  # Nothing on it can be done from here, so it is only read. The choices of a question stay in
+  # sight, since they are part of what it asks.
+  def remote_object(%{row: %Row{kind: kind, data: %{reads_only?: true} = data} = row} = assigns) do
+    assigns =
+      assign(assigns,
+        choices?: kind in [:question, :decision_ask],
+        row: %{row | data: %{data | reads_only?: :within}}
+      )
+
+    ~H"""
+    <div class="o-reads-only contents" data-choices={@choices?}>{remote_object(assigns)}</div>
+    """
+  end
+
   def remote_object(%{row: %Row{kind: :ask, data: %{hold: %Hold{}}}} = assigns) do
     assigns = remote_assigns(assigns)
 
@@ -6506,7 +6520,9 @@ defmodule OnticWeb.ObjectComponents do
       instance: data.instance,
       prefix: assigns.within <> "object-peer-" <> data.instance <> "--",
       no_approve?: no_approve?,
-      off?: down or (mcpd_off? and not no_approve?) or assigns.decision in [:sending, :settled],
+      off?:
+        down or data[:reads_only?] == :within or (mcpd_off? and not no_approve?) or
+          assigns.decision in [:sending, :settled],
       note:
         cond do
           assigns.decision == :sending ->
@@ -6514,6 +6530,9 @@ defmodule OnticWeb.ObjectComponents do
 
           assigns.decision == :settled ->
             "Settled on #{data.instance}."
+
+          data[:reads_only?] ->
+            "#{data.instance} only connects to this machine. Decide this there."
 
           is_binary(assigns.decision) ->
             assigns.decision

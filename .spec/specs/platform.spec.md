@@ -1198,7 +1198,12 @@ decisions:
     at once, and past that a request hears nothing and its own time limit ends it. A crash report of
     the peer process and a warning name what broke and where, and nothing of what it held. That machine
     fetches its messages, agrees on leads and syncs facts itself, so none of that runs over the line (Ontic.Fleet.Store.opens?/1),
-    and a route that is not listed answers in words that it does not work from here yet. No worker is
+    and a route that is not listed answers in words that it does not work from here yet. While a
+    machine's line carries reads alone, its peer process drops from the snapshot what that machine
+    says it takes from a tap, and the pages offer nothing that would be refused
+    (Ontic.Fleet.Store.reads_only?/1): no message field, switches or acts on a thread, no answer on
+    a card, no act on a worker or a row, and no start there. The thread and the card say in one line
+    that it is done on that machine. No worker is
     placed there and no old session is copied from there. An older Ontic names no group and stays as
     in ontic.platform.open_line. When a reader comes back with an Ontic that names none, its
     snapshot goes and it counts as its setting says again.

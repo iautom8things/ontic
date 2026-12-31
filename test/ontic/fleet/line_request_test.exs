@@ -332,11 +332,61 @@ defmodule Ontic.Fleet.LineRequestTest do
       assert eventually(fn -> not has_element?(view, "#loading-history") end)
       refute has_element?(view, "#remote-offline, #history-failure, #remote-gone")
 
+      # Nothing on it could be done from here, so it offers nothing and says where to write.
+      assert has_element?(view, "#remote-reads-only", "Write in it on laptop.")
+      view |> element("#thread-info") |> render_click()
+      refute has_element?(view, "#composer, #thread-rename, #thread-more-permission-switch")
+      refute has_element?(view, "#thread-rename-phone, #thread-definition-phone, #end-session")
+      refute has_element?(view, "#thread-watch-pr, #session-info-own-servers")
+
       assert {:error, {:refused, words}} =
                Remote.thread_action("laptop", "triage-pm", :stop, %{})
 
       assert words =~ "laptop only connects to this machine"
     end
+  end
+
+  describe "the pages" do
+    setup :register_and_log_in_owner
+
+    test "offer no act on what a machine shows that is only read, and say where it is done", %{
+      conn: conn
+    } do
+      for reads_only? <- [false, true] do
+        annex!(reads_only?)
+        {:ok, home, _html} = live(conn, "/")
+        assert eventually(fn -> has_element?(home, "[id^='waiting-row-peer-annex--']") end)
+        acts = "[id^='object-peer-annex--'] [phx-click=att_remote]:not([disabled])"
+        assert has_element?(home, acts) != reads_only?
+
+        assert has_element?(home, ".o-reads-only [id^='object-peer-annex--']") == reads_only?
+        stuck = %{instance: "annex", ref: "bw-9", presence: :stuck}
+        assert OnticWeb.RailTriage.for_row(stuck) == [] == reads_only?
+
+        [agent | _] = Remote.agents()
+        menu = OnticWeb.LinkedRows.menu(agent, false)
+        assert is_map_key(menu, :tuck) != reads_only?
+
+        if reads_only?,
+          do: assert(menu.why == "annex only connects to this machine. Do that there.")
+
+        assert "annex" in Remote.thread_machines(:all) != reads_only?
+        assert Enum.all?(Remote.workers(), &(&1.shared? == reads_only?))
+      end
+    end
+  end
+
+  # As its peer process leaves it, once over a tunnel and once over its line.
+  defp annex!(reads_only?) do
+    can = if reads_only?, do: %{}, else: %{"row_acts" => true, "home_actions" => true}
+
+    FleetStub.peer!("annex", %{
+      enabled: not reads_only?,
+      they_connect: reads_only?,
+      line: reads_only?,
+      status: :online,
+      snapshot: Map.put(FleetStub.snapshot(), "capabilities", can)
+    })
   end
 
   test "with May connect here off nothing gets in, and it works again once it is on" do

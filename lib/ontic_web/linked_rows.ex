@@ -55,8 +55,10 @@ defmodule OnticWeb.LinkedRows do
     }
   end
 
-  def menu(%{instance: instance}, _open?),
-    do: %{why: "#{instance} runs an older Ontic. Update it to change this thread from here."}
+  def menu(%{instance: instance}, _open?) do
+    older = "#{instance} runs an older Ontic. Update it to change this thread from here."
+    %{why: Reach.no_acts(instance, older)}
+  end
 
   # A new thread in its project, where that machine may start one from here. An agent's own chat
   # that leads none opens one with the agent.
