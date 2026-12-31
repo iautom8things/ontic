@@ -12,7 +12,7 @@ defmodule Ontic.Tools.ForLink do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Bw, Domains, HostCatalog, Memory, Projects, Repo}
+  alias Ontic.{Bw, Domains, Flows, HostCatalog, Memory, Projects, PrWatcher, Repo, Watches}
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.HostCatalog.Mcp
   alias Ontic.Memory.Linked
@@ -20,10 +20,13 @@ defmodule Ontic.Tools.ForLink do
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Tools
   alias Ontic.Tools.{Render, Schema, Status}
-  alias OnticWeb.DomainFocus
+  alias Ontic.Tools.Routines.Saved
+  alias OnticWeb.{DomainFocus, LinkedSchedules}
+  alias OnticWeb.Peer.Scope
 
   @tools ~w(projects.list status.project status.agents agents.get recall
-             bw.list bw.show bw.history)
+             bw.list bw.show bw.history
+             pr.status flows.status watches.list routines.list routines.read)
 
   # A query carries them as words.
   @flags ~w(all include_unopened_repos)
@@ -146,6 +149,86 @@ defmodule Ontic.Tools.ForLink do
          {:ok, history} <- Bw.history(:owner, board, id, limit: Schema.integer(args, "limit")),
          do: {:ok, %{history: history}}
   end
+
+  defp answer("pr.status", args, seen) do
+    with {:ok, wanted?} <- Tools.Pr.wanted(args) do
+      watches = PrWatcher.list(work_only: work?(seen), now: seen.now)
+      domains = if seen.link, do: Scope.watch_domains(watches), else: %{}
+
+      {:ok,
+       %{
+         prs:
+           for(
+             w <- watches,
+             seen.link in [nil, domains[w.id]],
+             wanted?.({w.repo_slug, w.pr_number}),
+             do: w |> PrWatcher.describe() |> Map.delete(:mine)
+           )
+       }}
+    end
+  end
+
+  # Without a run it lists those of the whole machine, since the caller has no thread there.
+  defp answer("flows.status", args, seen) do
+    known? = &((not work?(seen) or &1.domain != :personal) and Scope.flow?(seen.link, &1))
+
+    case Schema.optional(args, "run_id") do
+      nil ->
+        limit = (Schema.integer(args, "limit") || 20) |> max(1) |> min(50)
+
+        runs =
+          [status: Tools.Flows.status(args), limit: 100]
+          |> Flows.list_runs()
+          |> Enum.filter(known?)
+          |> Enum.take(limit)
+
+        {:ok, %{runs: Enum.map(runs, &Tools.Flows.shown/1), total: length(runs)}}
+
+      id ->
+        run = Flows.get_run(id)
+
+        if run && known?.(run),
+          do: {:ok, Tools.Flows.shown(run)},
+          else: {:error, "Unknown flow run #{id}."}
+    end
+  end
+
+  defp answer("watches.list", _args, seen) do
+    watches = Watches.list(work_only: work?(seen), include_paused: true)
+
+    {:ok,
+     %{
+       watches:
+         for(
+           w <- watches,
+           theirs?(w, seen),
+           do: w |> Watches.describe() |> Map.drop([:mine, :prompt])
+         )
+     }}
+  end
+
+  defp answer("routines.list", _args, seen) do
+    with {:ok, %{routines: rows}} <- Saved.list(reader(seen), &theirs?(&1, seen)),
+         do: {:ok, %{routines: Enum.map(rows, &unsigned(&1, seen))}}
+  end
+
+  # What a routine runs, and where, stays on its machine for an agent. Only the owner's page shows it.
+  @kept [:script, :left_out, :folder, :environment_names, :instruction, :log_path]
+  defp answer("routines.read", args, seen) do
+    with {:ok, page} <- Saved.read(args, reader(seen), &theirs?(&1, seen)),
+         do: {:ok, page |> Map.drop(@kept) |> unsigned(seen)}
+  end
+
+  defp work?(seen), do: seen.scope == {:agent, :work}
+  defp reader(seen), do: %{Status.owner(seen.now) | scope: seen.scope}
+  defp theirs?(_thing, %{link: nil}), do: true
+  defp theirs?(thing, %{link: link}), do: LinkedSchedules.domain(thing) == link
+
+  # Who paused it can be an agent of the other domain.
+  defp unsigned(%{paused_by: by} = row, %{link: link}) when link != nil and by != "owner",
+    do: %{row | paused_by: "an agent"}
+
+  defp unsigned(row, _seen), do: row
 
   ## Boards
 

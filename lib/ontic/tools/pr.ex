@@ -15,6 +15,7 @@ defmodule Ontic.Tools.Pr do
   alias Ontic.{PrWatcher, Watches}
   alias Ontic.PrWatcher.Watch
   alias Ontic.Tools.{Context, PrBoard}
+  alias Ontic.Tools.Status.Elsewhere
 
   @impl Ontic.Tools
   def tools do
@@ -46,8 +47,9 @@ defmodule Ontic.Tools.Pr do
       ),
       tool(
         "pr.status",
-        "The PRs Ontic watches, newest first, and the ones it stopped in the last 30 days: status, PR state, checks, failing check names and GitHub run URLs, safe check counts and completeness flags (checks_total, checks_truncated, checks_capped, check_basis), review, reviewer logins, mergeable, merge state, draft/auto-merge flags, unresolved thread count and review_threads_truncated, when it last checked and whether the watch is yours. The chief of staff gets what the Pull requests page shows instead, on this machine and every linked one: each open PR with its machine, its owners (the agents, threads or workers that watch it), state, checks, review, merge state and link. total_ended counts those merged, closed or stopped in the last 7 days, and not_current names each machine whose PRs are old or missing here, and why. A read: it changes nothing and asks GitHub nothing.",
+        "The PRs Ontic watches, newest first, and the ones it stopped in the last 30 days: status, PR state, checks, failing check names and GitHub run URLs, safe check counts and completeness flags (checks_total, checks_truncated, checks_capped, check_basis), review, reviewer logins, mergeable, merge state, draft/auto-merge flags, unresolved thread count and review_threads_truncated, when it last checked and whether the watch is yours. The chief of staff gets what the Pull requests page shows instead, on this machine and every linked one: each open PR with its machine, its owners (the agents, threads or workers that watch it), state, checks, review, merge state and link. total_ended counts those merged, closed or stopped in the last 7 days, and not_current names each machine whose PRs are old or missing here, and why. A read: it changes nothing and asks GitHub nothing. Name instance for every PR that another of #{Ontic.Identity.display_name()}'s machines watches in your domain, with its failing checks by name.",
         %{
+          "instance" => Elsewhere.instance(),
           "number" => int("Only this PR number."),
           "repo" => str("Only PRs in this repo (owner/name or GitHub URL)."),
           "ended" =>
@@ -104,16 +106,32 @@ defmodule Ontic.Tools.Pr do
   end
 
   def call("pr.status", args, %Context{} = ctx) do
+    with {:ok, wanted?} <- wanted(args) do
+      Elsewhere.read("pr.status", args, ctx, "pull requests", fn ->
+        one? = integer(args, "number") != nil or url_number(args) != nil
+        {:ok, status(ctx, wanted?, args["ended"] == true or one?)}
+      end)
+    end
+  end
+
+  @doc "Whether the `number` and `repo` of `args` mean the PR `{repo_slug, number}`."
+  @spec wanted(map()) :: {:ok, ({String.t(), pos_integer()} -> boolean())} | {:error, String.t()}
+  def wanted(args) do
     with {:ok, repo_slug, url_number} <- status_repo_filter(optional(args, "repo")) do
       number = integer(args, "number") || url_number
 
-      match? = fn {slug, n} ->
-        (is_nil(number) or n == number) and
-          (is_nil(repo_slug) or String.downcase(slug) == repo_slug)
-      end
-
-      {:ok, status(ctx, match?, args["ended"] == true or number != nil)}
+      {:ok,
+       fn {slug, n} ->
+         (is_nil(number) or n == number) and
+           (is_nil(repo_slug) or String.downcase(slug) == repo_slug)
+       end}
     end
+  end
+
+  defp url_number(args) do
+    with {:ok, _slug, number} <- status_repo_filter(optional(args, "repo")),
+         do: number,
+         else: (_none -> nil)
   end
 
   # The owner's own assistant reads across projects and machines, as the page does.
