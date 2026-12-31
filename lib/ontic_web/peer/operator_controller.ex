@@ -2504,10 +2504,12 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   # A linked machine shows why it stopped, and takes the buttons from this.
-  def detail(%Row{kind: :stuck_session, data: %{session: session, agent: agent}}) do
+  def detail(%Row{kind: :stuck_session, data: %{session: session, agent: agent} = data}) do
     compact(%{
-      "error" => Presence.why(session.end_reason) || "stopped unexpectedly",
-      "chat_slug" => session.thread_id || agent.slug
+      "error" => data[:error] || Presence.why(session.end_reason) || "stopped unexpectedly",
+      "start" => data[:start?] != false,
+      "worker" => session.kind == :worker,
+      "chat_slug" => session.thread_id || session.ticket_ref || agent.slug
     })
   end
 

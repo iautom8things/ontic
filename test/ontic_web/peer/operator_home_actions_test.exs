@@ -908,7 +908,8 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
     })
 
     row = row(:stuck_session)
-    assert row.data.error == "crashed"
+    assert row.data.error == "Its program ended in the middle of the work."
+    assert row.data.start?
     assert row.data.thread.path == "/instances/here/chat/" <> pm.slug
     assert {row.action, Remote.offered(row)} == {:retry, ["mark_handled"]}
     decide(row, "mark_handled")

@@ -5164,7 +5164,7 @@ defmodule OnticWeb.ObjectComponents do
           failure={
             Ontic.Diagnose.failure(
               what: "Session for #{@row.title}",
-              error: @data[:reason] || "The session stopped unexpectedly.",
+              error: @data[:error] || "The session stopped unexpectedly.",
               at: (@s && @s.updated_at) || DateTime.utc_now(),
               records: if(@s, do: [{"session", @s.id}], else: []),
               modules: ["Ontic.Runtime.Session", "Ontic.Runtime"],
@@ -5172,10 +5172,26 @@ defmodule OnticWeb.ObjectComponents do
             )
           }
         >
-          {@data[:reason] || "The session stopped before finishing."}
+          {@data[:error] || "The session stopped before finishing."}
         </.failure>
       </:body>
-      <:actions :if={@data[:path]} id={@id <> "-open"} intent={:secondary} navigate={@data.path}>
+      <:actions
+        :if={@data[:start?]}
+        id={@id <> "-start"}
+        type="button"
+        intent={:secondary}
+        phx-click="att_retry"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Start it again
+      </:actions>
+      <:actions
+        :if={@data[:path]}
+        id={@id <> "-open"}
+        intent={if(@data[:start?], do: :tertiary, else: :secondary)}
+        navigate={@data.path}
+      >
         Open thread
       </:actions>
       <:actions
@@ -5187,7 +5203,7 @@ defmodule OnticWeb.ObjectComponents do
         phx-value-how="mark"
         disabled={@down}
       >
-        Mark handled
+        Dismiss
       </:actions>
     </.object_card>
     """
@@ -5977,7 +5993,11 @@ defmodule OnticWeb.ObjectComponents do
         raised?: decisions != [] and not assigns.off?,
         failure: if(not row.data.blind?, do: linked_failure(row)),
         buttons:
-          for({key, _, _, to} = b <- stopped_buttons(row), to != nil or key in decisions, do: b)
+          for(
+            {key, _, _, to} = b <- stopped_buttons(row),
+            to != nil or key in ["start" | decisions],
+            do: b
+          )
       )
 
     ~H"""
@@ -6157,10 +6177,13 @@ defmodule OnticWeb.ObjectComponents do
 
     case kind do
       :stuck_session ->
-        [
-          {"open", "Open thread", :secondary, thread},
-          {"mark_handled", "Mark handled", :tertiary, nil}
-        ]
+        start? = Remote.startable?(data)
+
+        if(start?, do: [{"start", "Start it again", :secondary, nil}], else: []) ++
+          [
+            {"open", "Open thread", if(start?, do: :tertiary, else: :secondary), thread},
+            {"mark_handled", "Dismiss", :tertiary, nil}
+          ]
 
       :failed_routine ->
         [{"run", "Run now", :secondary, nil}, {"dismiss", "Dismiss", :tertiary, nil}, schedules]
@@ -6223,6 +6246,17 @@ defmodule OnticWeb.ObjectComponents do
     do: %{href: to, target: "_blank", rel: "noopener noreferrer"}
 
   defp stopped_tap(_key, "/" <> _ = to, _row, _events_to, _off?), do: %{navigate: to}
+
+  # The thread's own Retry there, so it is no decision about the row.
+  defp stopped_tap("start", nil, row, events_to, off?) do
+    %{
+      "type" => "button",
+      "phx-click" => "att_retry",
+      "phx-target" => events_to,
+      "phx-value-row" => row,
+      "disabled" => off?
+    }
+  end
 
   defp stopped_tap(decision, nil, row, events_to, off?) do
     %{

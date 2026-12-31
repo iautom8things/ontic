@@ -50,7 +50,6 @@ defmodule OnticWeb.ThreadLive.Home do
       attach_hook: 4,
       connected?: 1,
       push_event: 3,
-      push_navigate: 2,
       put_flash: 3,
       start_async: 3,
       stream: 4,
@@ -81,7 +80,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias OnticWeb.Components.{CardChat, HomeOpsComponents}
   alias OnticWeb.InstancesComponents
   alias OnticWeb.{DomainFocus, ObjectComponents, SnoozeMenu, ThreadComponents, ThreadLive}
-  alias OnticWeb.{HoldStill, QuickAct}
+  alias OnticWeb.{HoldStill, LinkedRows, QuickAct, RailTriage}
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.Thread
   alias Phoenix.LiveView.AsyncResult
@@ -610,6 +609,21 @@ defmodule OnticWeb.ThreadLive.Home do
 
         {:exit, _reason} ->
           put_flash(socket, :error, "The check stopped. Try again.")
+      end
+
+    {:halt, socket}
+  end
+
+  defp handle_async({:start_again, id}, result, socket) do
+    socket = update(socket, :home_approving, &List.delete(&1, id))
+
+    socket =
+      case result do
+        {:ok, {kind, text}} ->
+          socket |> settled() |> put_flash(kind, text)
+
+        {:exit, _why} ->
+          put_flash(socket, :error, "That did not finish. Open the thread to see where it is.")
       end
 
     {:halt, socket}
@@ -2178,6 +2192,18 @@ defmodule OnticWeb.ThreadLive.Home do
        when kind in [:failed_routine, :failed_command, :failed_commitment],
        do: remote(socket, row, if(kind == :failed_commitment, do: "retry", else: "run"))
 
+  # It starts a program, which can take a moment, so no tap holds the page.
+  defp act("att_retry", %Row{kind: :stuck_session, id: id} = row, _params, socket) do
+    with false <- id in socket.assigns.home_approving,
+         start when is_function(start) <- starter(row) do
+      socket
+      |> update(:home_approving, &[id | &1])
+      |> start_async({:start_again, id}, start)
+    else
+      _busy_or_gone -> socket
+    end
+  end
+
   defp act("att_retry", %Row{source: :peer, kind: :quota} = row, %{"pair" => pair}, socket),
     do: remote(socket, row, "retry", pair: pair, slug: row.data.meta[:chat_slug])
 
@@ -2577,11 +2603,6 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  defp act("att_retry", %Row{kind: :stuck_session, data: %{path: path}}, _params, socket)
-       when is_binary(path) do
-    push_navigate(socket, to: path)
-  end
-
   defp act("att_retry", %Row{kind: :quota} = row, %{"pair" => pair}, socket) do
     case retry(row, pair) do
       {:ok, label} ->
@@ -2593,6 +2614,22 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp act(_event, _row, _params, socket), do: socket
+
+  # What Start it again runs: the Retry of the thread or worker, for the session the row shows.
+  defp starter(%Row{source: :peer, data: data}) do
+    session = String.replace_prefix(data.remote_id, "stuck-", "")
+
+    cond do
+      not Remote.startable?(data) -> nil
+      data.worker? -> fn -> RailTriage.run(:retry, data.thread.slug, data.instance, session) end
+      true -> fn -> LinkedRows.retry(data.instance, data.thread.slug, session) end
+    end
+  end
+
+  defp starter(%Row{data: %{start?: true, path: "/chat/" <> slug, session: session}}),
+    do: fn -> RailTriage.run(:retry, slug, nil, session.id) end
+
+  defp starter(_row), do: nil
 
   defp change(socket, row, what) do
     case Attention.agent_change(row.data.item.id, String.to_existing_atom(what)) do
@@ -4524,11 +4561,27 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp row_action(%{row: %Row{kind: :stuck_session, action: :retry, data: data}} = assigns) do
-    assigns = assign(assigns, path: data[:path] || (data[:thread] && data.thread.path))
+    assigns =
+      assign(assigns,
+        path: data[:path] || (data[:thread] && data.thread.path),
+        start?: starter(assigns.row) != nil
+      )
 
     ~H"""
     <.button
-      :if={@path}
+      :if={@start?}
+      id={"waiting-row-" <> @row.id <> "-start"}
+      type="button"
+      size="sm"
+      phx-click="att_retry"
+      phx-value-row={@row.id}
+      disabled={@down}
+      class={@class}
+    >
+      Start it again
+    </.button>
+    <.button
+      :if={@path && not @start?}
       id={"waiting-row-" <> @row.id <> "-retry"}
       navigate={@path}
       size="sm"

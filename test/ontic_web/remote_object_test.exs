@@ -386,7 +386,13 @@ defmodule OnticWeb.RemoteObjectTest do
 
     stuck = render(row(:stuck_session, true))
     assert LazyHTML.text(stuck) =~ "crashed"
-    assert buttons.(stuck) == ["Open thread", "Mark handled"]
+    assert buttons.(stuck) == ["Start it again", "Open thread", "Dismiss"]
+    start = LazyHTML.query(stuck, "button[phx-click=att_retry]")
+    assert LazyHTML.attribute(start, "phx-value-row") != []
+
+    # One that its Retry does not take can only be opened or put away.
+    cannot = render(row(:stuck_session, Map.put(detail(:stuck_session), "start", false)))
+    assert buttons.(cannot) == ["Open thread", "Dismiss"]
 
     failed = render(row(:failed_routine, true))
     assert LazyHTML.text(failed) =~ "Profile rate limited"

@@ -9,9 +9,10 @@ defmodule Ontic.Runtime.Recovery.Report do
   GET /ops/recovery gives the counts to the updater, which waits for them.
 
   `watch/0` runs once per boot. A session whose harness ended again before it
-  finished a turn gets one fresh session with the handoff. Then the owner hears
-  once how many agents stopped. Before that they hear once of a restart storm
-  (`tell_storm/1`). A second restart in between keeps what the owner was not told yet.
+  finished a turn gets one fresh session with the handoff. Then the record keeps
+  the sessions that stand still (`left/0`), and Home draws a row for each one that has not
+  gone on since (`Ontic.Attention`). Before that the owner hears once of a restart storm
+  (`tell_storm/1`). A second restart in between keeps what was not looked at yet.
 
   The record is a file in Ontic's state folder, so it needs no migration and an
   older build runs beside it.
@@ -20,7 +21,7 @@ defmodule Ontic.Runtime.Recovery.Report do
 
   require Logger
 
-  alias Ontic.{Ledger, Pending, Repo, Runtime, Stamp, Threads}
+  alias Ontic.{Attention, Ledger, Pending, Repo, Runtime, Stamp}
   alias Ontic.Agents.Presence
   alias Ontic.Ops.Health
   alias Ontic.Runtime.Recovery
@@ -30,6 +31,7 @@ defmodule Ontic.Runtime.Recovery.Report do
   @settle_ms 15_000
   @limit_ms 120_000
   @poll_ms 1_000
+  @most_left 50
 
   @type status :: %{
           worked: non_neg_integer(),
@@ -51,7 +53,8 @@ defmodule Ontic.Runtime.Recovery.Report do
     write(%{
       "at" => DateTime.to_iso8601(DateTime.utc_now()),
       "worked" => Enum.uniq(Enum.map(rows, & &1.id) ++ untold),
-      "stopped" => Map.take(old["stopped"], untold),
+      "stopped" => Map.take(old["stopped"], untold ++ old["left"]),
+      "left" => old["left"],
       "told" => false
     })
   end
@@ -67,6 +70,13 @@ defmodule Ontic.Runtime.Recovery.Report do
   @spec why(String.t()) :: String.t() | nil
   def why(id), do: read()["stopped"][id]
 
+  @doc """
+  The sessions that stood still after a restart. One can have gone on since, in its own row or
+  in a newer one, so who shows them looks at the sessions as they are now.
+  """
+  @spec left() :: [String.t()]
+  def left, do: read()["left"]
+
   @doc "How many of the agents that worked before the restart work again."
   @spec status() :: status()
   def status do
@@ -81,7 +91,7 @@ defmodule Ontic.Runtime.Recovery.Report do
     }
   end
 
-  @doc "Follows the agents until each works or stopped, then tells the owner about the stopped ones."
+  @doc "Follows the agents until each works or stopped, then keeps the stopped ones for Home."
   @spec watch(keyword()) :: :ok
   def watch(opts \\ []) do
     settle = Keyword.get(opts, :settle_ms, @settle_ms)
@@ -174,42 +184,23 @@ defmodule Ontic.Runtime.Recovery.Report do
     :ok
   end
 
-  @doc "Tells the owner once which agents stopped. Says nothing when all went on."
+  @doc "Keeps which agents stand still, so that Home shows them until they go on."
   @spec tell() :: :ok
   def tell do
     record = read()
-    states = states(record)
-    stopped = for {row, :stopped, last} <- states, do: {row, last}
-
-    if stopped != [] and record["told"] == false do
-      {:ok, _} =
-        Ledger.transact({:system, :runtime}, "Agents stopped at a restart", fn _change ->
-          {:ok,
-           Pending.open!({:system, :runtime}, %{
-             kind: :report,
-             summary: summary(length(stopped), length(states), Enum.map(stopped, &name/1)),
-             refs: %{"stopped_sessions" => Enum.map(stopped, fn {row, _last} -> row.id end)}
-           })}
-        end)
-    end
-
-    write(%{read() | "told" => true})
+    stopped = for {_row, :stopped, last} <- states(record), do: last.id
+    left = Enum.take(Enum.uniq(stopped ++ record["left"]), @most_left)
+    write(%{read() | "told" => true, "left" => left})
+    settle_reports()
+    Attention.broadcast()
   end
 
-  defp summary(stopped, worked, names) do
-    more = length(names) - 3
-    named = names |> Enum.take(3) |> Enum.join(", ")
-    named = if more > 0, do: "#{named} and #{more} more", else: named
+  # An older Ontic opened one report per restart, which nothing took away again.
+  defp settle_reports do
+    open = Repo.all(from i in Pending.Item, where: i.kind == :report and i.status == :open)
 
-    "#{stopped} of #{worked} agents did not go on after Ontic restarted: #{named}."
-  end
-
-  defp name({%Session{kind: :worker, ticket_ref: ref}, _last}) when is_binary(ref), do: ref
-
-  defp name({row, _last}) do
-    thread = row.thread_id && Threads.get(row.thread_id)
-    agent = Ontic.Agents.get(row.agent_id)
-    (thread && thread.title) || (agent && agent.name) || "a chat"
+    for %{refs: %{"stopped_sessions" => _ids}} = item <- open,
+        do: Pending.settle({:system, :runtime}, item.id, "Home shows each agent by itself.")
   end
 
   # Each session the restart cut, what became of it, and the session that
@@ -276,7 +267,7 @@ defmodule Ontic.Runtime.Recovery.Report do
   defp path, do: Path.join(Ontic.Paths.state_dir(), @file_name)
 
   defp read do
-    empty = %{"at" => nil, "worked" => [], "stopped" => %{}, "told" => true}
+    empty = %{"at" => nil, "worked" => [], "stopped" => %{}, "left" => [], "told" => true}
 
     with {:ok, bytes} <- File.read(path()),
          {:ok, %{"worked" => worked, "stopped" => %{}} = record} when is_list(worked) <-

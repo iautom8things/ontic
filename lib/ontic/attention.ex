@@ -68,6 +68,7 @@ defmodule Ontic.Attention do
   alias Ontic.Ontology.{Conflict, Fact, FactSource, Kind, LinkKind, Node, Source}
   alias Ontic.Pending.Item
   alias Ontic.PrWatcher.Watch, as: PrWatch
+  alias Ontic.Runtime.Recovery.Report
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Watches.Watch
   alias Ontic.Workers.{Commitment, Proposal, Worker}
@@ -172,7 +173,10 @@ defmodule Ontic.Attention do
       end
 
     {quota_sessions, stuck_chat_sessions} =
-      Enum.split_with(ended_sessions, &(&1.end_reason in [:quota, :login_expired]))
+      Enum.split_with(
+        ended_sessions,
+        &(&1.kind == :chat and &1.end_reason in [:quota, :login_expired])
+      )
 
     {open_proposals, failed_commit_items, paused_watch_rows, failed_routine_pairs,
      errored_pr_rows, commands, failing_logins, projects} =
@@ -1632,7 +1636,7 @@ defmodule Ontic.Attention do
   defp ended_title(%Session{thread_id: id, end_reason: reason}, agent, threads) do
     with %Threads.Thread{} = thread <- threads[id],
          name when name != agent.name <- Threads.label(thread, agent.name) do
-      "#{name}: #{Presence.why(reason) || "stopped unexpectedly"}"
+      "#{name}: #{stopped_short(reason)}"
     else
       _no_name -> nil
     end
@@ -1660,19 +1664,26 @@ defmodule Ontic.Attention do
   ## failed routines, errored PR watches, command routines, and non-quota stuck
   ## chat sessions.
 
+  # A worker that stopped shows on /workers. Here it stands when a restart stopped it.
   defp ended_attention_sessions_query do
+    left = Report.left()
+
     from s in Session,
       as: :s,
+      where: s.status == :ended,
       where:
-        s.kind == :chat and s.status == :ended and
-          s.end_reason in [:quota, :login_expired, :crashed, :hung, :host_restarted],
+        (s.kind == :chat and
+           s.end_reason in [:quota, :login_expired, :crashed, :hung, :host_restarted]) or
+          (s.id in ^left and s.kind in [:chat, :worker] and
+             s.end_reason in [:quota, :login_expired, :crashed, :hung, :host_restarted, :error]),
       where:
         not exists(
           from l in Session,
+            where: l.inserted_at > parent_as(:s).inserted_at and l.kind == parent_as(:s).kind,
             where:
-              l.kind == :chat and l.agent_id == parent_as(:s).agent_id and
-                fragment("? IS NOT DISTINCT FROM ?", l.thread_id, parent_as(:s).thread_id) and
-                l.inserted_at > parent_as(:s).inserted_at
+              (l.kind == :chat and l.agent_id == parent_as(:s).agent_id and
+                 fragment("? IS NOT DISTINCT FROM ?", l.thread_id, parent_as(:s).thread_id)) or
+                (l.kind == :worker and l.ticket_ref == parent_as(:s).ticket_ref)
         ),
       # What the owner settled or dismissed after it ended is seen, here as in the sidebar.
       where:
@@ -1684,7 +1695,8 @@ defmodule Ontic.Attention do
         not exists(
           from a in Agents.Agent,
             where:
-              is_nil(parent_as(:s).thread_id) and a.id == parent_as(:s).agent_id and
+              parent_as(:s).kind == :chat and is_nil(parent_as(:s).thread_id) and
+                a.id == parent_as(:s).agent_id and
                 a.settled_at > parent_as(:s).ended_at
         ),
       order_by: [asc_nulls_last: s.ended_at]
@@ -1760,25 +1772,68 @@ defmodule Ontic.Attention do
   end
 
   defp stuck_session_rows(sessions, who, names, threads, handled) do
+    workers = stopped_workers(sessions)
+
     for session <- sessions,
         not MapSet.member?(handled, QuotaAck.turn_key(session.id)),
-        agent = names[session.agent_id] do
+        agent = names[session.agent_id],
+        worker <- [workers[session.ticket_ref]],
+        session.kind == :chat or on_it?(worker) do
       path = session_path(session, agent)
-      why = Presence.why(session.end_reason) || "stopped unexpectedly"
 
       %Row{
         id: Row.dom_id(["stuck", session.id]),
         group: :retry,
         kind: :stuck_session,
         source: :sessions,
-        title: ended_title(session, agent, threads) || "#{agent.name} #{why}",
+        title: stopped_title(session, worker, agent, threads),
         action: :retry,
         at: session.ended_at || session.updated_at,
         who: who.(agent.id, nil),
-        data: %{session: session, agent: agent, reason: session.end_reason, path: path}
+        data: %{
+          session: session,
+          agent: agent,
+          error: Report.why(session.id) || stopped_why(session.end_reason),
+          start?: session.end_reason in Presence.stuck_ends(),
+          path: path
+        }
       }
     end
   end
+
+  defp stopped_workers(sessions) do
+    case for %Session{kind: :worker, ticket_ref: "" <> _ = ref} <- sessions, do: ref do
+      [] ->
+        %{}
+
+      refs ->
+        Map.new(Repo.all(from w in Worker, where: w.ticket_ref in ^refs), &{&1.ticket_ref, &1})
+    end
+  end
+
+  # One that was stopped or whose pull request is merged has nothing left to do.
+  defp on_it?(%Worker{stopped_at: nil, stage: stage}), do: stage != :merged
+  defp on_it?(_worker), do: false
+
+  defp stopped_title(%Session{kind: :worker} = session, worker, _agent, _threads),
+    do: "#{worker.title || "A worker"}: #{stopped_short(session.end_reason)}"
+
+  defp stopped_title(session, _worker, agent, threads) do
+    ended_title(session, agent, threads) ||
+      "#{agent.name} #{stopped_short(session.end_reason)}"
+  end
+
+  defp stopped_short(:host_restarted), do: "did not go on after a restart"
+  defp stopped_short(reason), do: Presence.why(reason) || "stopped unexpectedly"
+
+  defp stopped_why(:host_restarted),
+    do: "The agent did not go on by itself after Ontic restarted."
+
+  defp stopped_why(:crashed), do: "Its program ended in the middle of the work."
+  defp stopped_why(:hung), do: "Its program stopped answering, so Ontic ended it."
+  defp stopped_why(:quota), do: "Its quota ran out."
+  defp stopped_why(:login_expired), do: "Its login expired."
+  defp stopped_why(_reason), do: "Its program did not start."
 
   defp pm_proposal_rows(proposals, projects_by_id, who) do
     for proposal <- proposals do
