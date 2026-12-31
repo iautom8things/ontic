@@ -18,6 +18,7 @@ defmodule Ontic.Threads.Lineage do
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Harness.Models
   alias Ontic.{Helpers, Repo}
+  alias Ontic.Helpers.Away
   alias Ontic.Ops.HostTelemetry.Working
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
@@ -156,13 +157,17 @@ defmodule Ontic.Threads.Lineage do
     limit = opts[:limit] || @page
     wall = {opts[:only] || :all, opts[:linked] == true}
 
-    {parent, waiting, workers, threads, helpers, flows} =
+    {parent, waiting, workers, threads, helpers, away, flows} =
       Repo.read_many([
         fn -> key |> starter() |> known(wall) end,
-        fn -> queued(key, wall) ++ snoozed(key, wall) ++ running_flows(key, wall) end,
+        fn ->
+          queued(key, wall) ++
+            snoozed(key, wall) ++ running_flows(key, wall) ++ running_away(key, wall)
+        end,
         fn -> page(workers(key, wall), limit, &worker/1) end,
         fn -> page(threads(key, wall), limit, &thread/1) end,
         fn -> page(helpers(key, wall), limit, &helper/1) end,
+        fn -> page(over_away(key, wall), limit, &away(&1, wall)) end,
         fn ->
           with(
             {rows, total} <- page(flows(key, wall), limit, & &1),
@@ -171,7 +176,7 @@ defmodule Ontic.Threads.Lineage do
         end
       ])
 
-    done = [workers, threads, helpers, flows]
+    done = [workers, threads, helpers, away, flows]
 
     %{
       parent: parent,
@@ -490,6 +495,47 @@ defmodule Ontic.Threads.Lineage do
         at: h.ended_at || h.updated_at,
         path: Helpers.thread_path(h.id)
     }
+  end
+
+  # Helpers it asked on other machines, and the members of its councils there.
+  defp asked_away(key, wall) do
+    from(a in Away, as: :domain, where: a.parent_session_id in subquery(askers(key, wall)))
+    |> of_domain(wall)
+  end
+
+  defp over_away(key, wall) do
+    from [domain: a] in asked_away(key, wall),
+      where: a.status != :running,
+      order_by: [desc: coalesce(a.ended_at, a.updated_at)],
+      select: %{row: a, total: over(count(a.id))}
+  end
+
+  # A link hears neither of a third machine nor of a way to it.
+  defp away(%Away{} = row, {_only, linked?}) do
+    %{
+      blank("away:" <> row.id, :helper, row.title || row.label || "Helper")
+      | host: if(!linked?, do: row.instance),
+        harness: row.harness && String.to_existing_atom(row.harness),
+        model: if(row.title, do: row.label),
+        outcome: away_word(row),
+        at: row.ended_at || row.updated_at,
+        path: if(!linked?, do: Away.thread(row))
+    }
+  end
+
+  defp away_word(%{status: :unsure}), do: "No answer"
+  defp away_word(%{council_outcome: :ended}), do: "Ended"
+  defp away_word(_row), do: "Answered"
+
+  defp running_away(key, wall) do
+    rows =
+      from [domain: a] in asked_away(key, wall),
+        where: a.status == :running,
+        order_by: [asc: a.inserted_at]
+
+    for row <- Repo.all(rows) do
+      %{away(row, wall) | presence: :working, outcome: nil, at: nil, since: row.inserted_at}
+    end
   end
 
   defp flows(key, wall) do

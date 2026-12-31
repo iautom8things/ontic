@@ -6,7 +6,8 @@ defmodule Ontic.Threads.LineageTest do
   @moduletag spec: "ontic.web.threads.req.lineage"
 
   alias Ontic.Flows.{Run, Step}
-  alias Ontic.{Ledger, Projects, Threads, ToolsHelpers}
+  alias Ontic.Helpers.Away
+  alias Ontic.{Ledger, Projects, Repo, Threads, ToolsHelpers}
   alias Ontic.Threads.{Lineage, Starter}
   alias Ontic.Workers.Worker
 
@@ -61,6 +62,45 @@ defmodule Ontic.Threads.LineageTest do
 
     assert [%{name: "app-3", presence: :queued}] = record.waiting
     assert %{total: 4, completed: [%{name: "app-1"}]} = Lineage.record(c.key, limit: 1)
+  end
+
+  test "a helper on another machine stands with that machine and opens there", c do
+    away! = fn fields ->
+      base = %{
+        id: Ecto.UUID.generate(),
+        instance: "annex",
+        session_id: Ecto.UUID.generate(),
+        parent_session_id: c.asker.id,
+        domain: :work,
+        status: :over,
+        label: "Claude Opus",
+        harness: "claude"
+      }
+
+      Repo.insert!(struct!(Away, Map.merge(base, fields)))
+    end
+
+    runs = away!.(%{status: :running, title: "Reads it"})
+    away!.(%{ended_at: ago(2)})
+    away!.(%{status: :unsure, title: "Silent", ended_at: ago(3)})
+    away!.(%{title: "Beds", domain: :personal, ended_at: ago(1)})
+
+    record = Lineage.record(c.key)
+    path = "/instances/annex/chat/" <> runs.session_id
+
+    assert [%{name: "Reads it", host: "annex", presence: :working, model: "Claude Opus"} = row] =
+             record.waiting
+
+    assert row.path == path
+
+    assert Enum.map(record.completed, &{&1.name, &1.outcome}) ==
+             [{"Beds", "Answered"}, {"Claude Opus", "Answered"}, {"Silent", "No answer"}]
+
+    # A link hears of its own domain, and neither of a third machine nor of a way to it.
+    linked = Lineage.record(c.key, only: :work, linked: true)
+    assert [%{name: "Reads it", host: nil, path: nil}] = linked.waiting
+    assert names(linked.completed) == ["Claude Opus", "Silent"]
+    assert linked.total == 2
   end
 
   test "each kind names what it came from", c do

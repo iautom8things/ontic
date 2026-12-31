@@ -7,6 +7,7 @@ defmodule OnticWeb.ThreadLive.Council do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Agents.Presence
+  alias Ontic.Helpers.Away
   alias Ontic.Holds.Hold
   alias Ontic.Repo
   alias Ontic.Sessions.Session
@@ -23,7 +24,57 @@ defmodule OnticWeb.ThreadLive.Council do
     seats = if only, do: Scope.seats(seats, thread, only), else: seats
 
     held = held_seats(for s <- seats, s.council_outcome == :running, do: s.id)
-    Enum.map(seats, &member(&1, Map.get(held, &1.id, 0)))
+    here = Enum.map(seats, &member(&1, Map.get(held, &1.id, 0)))
+    away = thread |> away(id) |> Enum.filter(&(only in [nil, &1.domain]))
+
+    Enum.sort_by(here ++ Enum.map(away, &away_member(&1, only)), & &1.position)
+  end
+
+  defp away(thread, id) do
+    asked = from s in Thread.asking(thread), select: s.id
+
+    Repo.all(
+      from a in Away, where: a.council_id == ^id and a.parent_session_id in subquery(asked)
+    )
+  end
+
+  # It runs on another machine and opens there. What it does meanwhile stays there. A link for
+  # one domain hears of no third machine.
+  defp away_member(row, only) do
+    why = if row.council_outcome == :ended, do: upcase_first(row.why || "it ended") <> "."
+    label = if only, do: row.label || "Helper", else: Away.name(row)
+
+    %{
+      id: row.session_id || row.id,
+      position: row.council_position,
+      away: true,
+      linked: if(!only, do: row.instance),
+      opens?: is_nil(only) and row.session_id != nil,
+      council_id: row.council_id,
+      topic: row.council_topic,
+      role: row.council_role,
+      label: label,
+      harness: String.to_existing_atom(row.harness),
+      model: nil,
+      effort: nil,
+      profile: row.profile,
+      domain: row.domain,
+      pointer: nil,
+      text: row.council_answer_text,
+      outcome: row.council_outcome,
+      presence: if(row.council_outcome == :running, do: :working, else: :off),
+      since: row.inserted_at,
+      why: why,
+      failure:
+        why &&
+          %{
+            what: "#{label} on the council on #{row.council_topic}",
+            error: why,
+            at: row.ended_at || row.updated_at,
+            records: [{"council", row.council_id}, {"parent", row.parent_session_id}],
+            modules: ["Ontic.Helpers", "Ontic.Helpers.Away"]
+          }
+    }
   end
 
   defp held_seats([]), do: %{}
@@ -47,6 +98,7 @@ defmodule OnticWeb.ThreadLive.Council do
 
     %{
       id: s.id,
+      position: s.council_position,
       council_id: s.council_id,
       topic: s.council_topic,
       role: s.council_role,
@@ -104,6 +156,8 @@ defmodule OnticWeb.ThreadLive.Council do
 
   @doc "The last message with text of a `members/3` member, as its harness stored it, or nil."
   @spec answer(map()) :: {:ok, String.t() | nil} | {:error, term()}
+  def answer(%{away: true, text: text}), do: {:ok, text}
+
   def answer(%{harness: harness, pointer: pointer}) when is_map(pointer) do
     with {:ok, messages} <- Ontic.Harness.module(harness).history(pointer) do
       {:ok,

@@ -9,9 +9,10 @@ defmodule OnticWeb.ThreadCouncilTest do
   @moduletag :web_threads
 
   import Phoenix.LiveViewTest
-  import Ontic.RuntimeCase, only: [await_event: 2, eventually: 2]
+  import Ontic.RuntimeCase, only: [await_event: 2, eventually: 1, eventually: 2]
 
   alias Ontic.{FakeHarness, Repo, Runtime, Tools, ToolsHelpers}
+  alias Ontic.Helpers.Away
   alias Ontic.Sessions.Session
   alias OnticWeb.ThreadLive.CouncilRoom
 
@@ -161,5 +162,80 @@ defmodule OnticWeb.ThreadCouncilTest do
     assert has_element?(view, "#pane-#{b.session_id}", "After reopening")
     render_patch(view, "/?council=#{cid}")
     refute has_element?(view, "#council-room")
+  end
+
+  @tag spec: [
+         "ontic.web.threads.req.council_card",
+         "ontic.web.threads.req.council_reader",
+         "ontic.web.threads.req.helper_lines"
+       ]
+  test "helpers and council members on another machine show with it and open there", %{
+    conn: conn,
+    s: s
+  } do
+    {:ok, pm} = Runtime.start_session(s.pm, kind: :chat)
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(pm))
+    await_event(pm, {:session_started, _})
+
+    {:ok, %{council_id: cid, members: [here, _]}} =
+      council(pm, %{
+        "topic" => "the retry plan",
+        "brief" => "!hang",
+        "members" => [%{"harness" => "claude"}, %{"harness" => "codex"}]
+      })
+
+    away! = fn fields ->
+      base = %{
+        id: Ecto.UUID.generate(),
+        instance: "annex",
+        session_id: Ecto.UUID.generate(),
+        parent_session_id: pm,
+        domain: Repo.get!(Session, pm).domain,
+        status: :running,
+        label: "Claude Opus",
+        harness: "claude"
+      }
+
+      Repo.insert!(struct!(Away, Map.merge(base, fields)))
+    end
+
+    lone = away!.(%{})
+
+    seat =
+      away!.(%{
+        council_id: cid,
+        council_topic: "the retry plan",
+        council_role: "Judge",
+        council_position: 2,
+        council_outcome: :running
+      })
+
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
+    render_async(view, 5_000)
+    there = "/instances/annex/chat/" <> lone.session_id
+    waits = "#waiting-" <> lone.session_id
+    assert has_element?(view, ~s(#{waits}[href="#{there}"]), "Claude Opus on annex")
+
+    # The list of what runs has it with a way there. It is stopped there.
+    render_hook(view, "inspect_tab", %{"tab" => "work"})
+    row = "#insp-helper-" <> lone.session_id
+    assert has_element?(view, ~s(#{row} a[href="#{there}"]), "Open thread")
+    refute has_element?(view, "#insp-helper-stop-" <> lone.session_id)
+
+    # Its answer takes the wait off the open page.
+    :ok = Away.heard("annex", Away.message_id(lone.id))
+    assert eventually(fn -> not has_element?(view, waits) end)
+
+    # The council's room has the member elsewhere beside those here.
+    render_patch(view, "/chat/triage-pm?council=#{cid}")
+    render_async(view)
+    pane = "#pane-" <> seat.session_id
+    assert has_element?(view, "#pane-" <> here.session_id)
+    assert has_element?(view, pane, "Claude Opus on annex")
+    assert has_element?(view, pane, "Working")
+    assert has_element?(view, ~s(#{pane} a[href="/instances/annex/chat/#{seat.session_id}"]))
+
+    :ok = Ontic.Helpers.finish_council_member(cid, seat.id, {:answered, "Retry **twice**."})
+    assert eventually(fn -> has_element?(view, "#{pane} strong", "twice") end, 5_000)
   end
 end

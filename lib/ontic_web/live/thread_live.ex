@@ -91,6 +91,7 @@ defmodule OnticWeb.ThreadLive do
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Tickets
+  alias Ontic.Helpers.Away
   alias Ontic.Threads.{Asked, Child, Provenance}
   alias Ontic.Threads.Thread, as: ThreadRecord
   alias Ontic.Workers.{Commitment, OwnerInstruction, Proposal}
@@ -4176,6 +4177,21 @@ defmodule OnticWeb.ThreadLive do
         council_id: helper.council_id,
         path: Ontic.Helpers.thread_path(helper.id),
         since: helper.started_at || helper.inserted_at
+      }
+    end ++ away_helpers(session_id)
+  end
+
+  # Those it asked on other machines. Each opens its thread there.
+  defp away_helpers(session_id) do
+    for %{session_id: "" <> _ = id} = row <- Away.open([session_id]) do
+      %{
+        id: id,
+        label: Away.name(row),
+        harness: row.harness && String.to_existing_atom(row.harness),
+        council_id: row.council_id,
+        path: Away.thread(row),
+        linked: row.instance,
+        since: row.inserted_at
       }
     end
   end
@@ -9469,6 +9485,8 @@ defmodule OnticWeb.ThreadLive do
 
   defp on_thread(socket, :switched), do: reload_thread(socket)
 
+  defp on_thread(socket, {:away, _id}), do: socket |> put_helpers() |> assign_presence()
+
   defp on_thread(socket, {:council, id}),
     do: socket |> refresh_council(id) |> put_helpers() |> assign_presence()
 
@@ -12627,7 +12645,11 @@ defmodule OnticWeb.ThreadLive do
                 id="helper-waits"
                 class="grid"
               >
-                <.helper_wait :for={helper <- @helpers} helper={helper} />
+                <.helper_wait
+                  :for={helper <- @helpers}
+                  helper={helper}
+                  linked={helper[:linked] != nil}
+                />
               </div>
               <div id="thread-end" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
             </div>

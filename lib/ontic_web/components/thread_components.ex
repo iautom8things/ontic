@@ -8454,6 +8454,10 @@ defmodule OnticWeb.ThreadComponents do
             </.failure>
           <% @member.outcome == :ended -> %>
             <p class="text-graphite">{@member.why}</p>
+          <% @member[:away] -> %>
+            <ShellComponents.lamp kind="live" variant={:text}>
+              {Presence.word(:working)}
+            </ShellComponents.lamp>
           <% @member.presence in [:off, :stuck] -> %>
             <ShellComponents.lamp kind={presence_kind(@member.presence)} variant={:text}>
               {Presence.word(@member.presence)}

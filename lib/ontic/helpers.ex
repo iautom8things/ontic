@@ -1988,13 +1988,14 @@ defmodule Ontic.Helpers do
   `{:thread, topic, {:council, id}}`: a coarse nudge that carries no text.
   """
   @spec announce_council(Session.t() | nil, String.t()) :: :ok
-  def announce_council(parent, council_id) do
-    case thread_topic(parent) do
-      nil ->
-        :ok
+  def announce_council(parent, council_id), do: announce(parent, {:council, council_id})
 
-      topic ->
-        Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:council, council_id}})
+  @doc "Tells the thread page of `parent` what changed, as `{:thread, topic, change}`, without a text."
+  @spec announce(Session.t() | nil, {:council | :away, String.t()}) :: :ok
+  def announce(parent, change) do
+    case thread_topic(parent) do
+      nil -> :ok
+      topic -> Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, change})
     end
   end
 

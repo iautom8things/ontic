@@ -133,6 +133,14 @@ defmodule Ontic.Helpers.Away do
     :ok
   end
 
+  @doc "Its label with the machine it runs on."
+  @spec name(t()) :: String.t()
+  def name(row), do: "#{row.label || "Helper"} on #{row.instance}"
+
+  # The page of the thread that asked draws its waits again.
+  defp changed(row),
+    do: Helpers.announce(Repo.get(Session, row.parent_session_id), {:away, row.id})
+
   @doc "The seats of council `id` on other machines."
   @spec seats(String.t()) :: [t()]
   def seats(id), do: Repo.all(from r in __MODULE__, where: r.council_id == ^id)
@@ -213,6 +221,8 @@ defmodule Ontic.Helpers.Away do
       ]
     )
 
+    changed(row)
+
     {:ok, Map.merge(answer, %{"instance" => row.instance, "thread" => path(row.instance, id)})}
   end
 
@@ -234,7 +244,8 @@ defmodule Ontic.Helpers.Away do
   def thread(%__MODULE__{session_id: nil}), do: nil
   def thread(row), do: path(row.instance, row.session_id)
 
-  defp path(instance, id), do: "/instances/#{instance}/sessions/#{id}"
+  # Its live thread, as the pages of a linked machine have it (Ontic.Fleet.Remote.thread_path/2).
+  defp path(instance, id), do: "/instances/#{instance}/chat/#{id}"
 
   @doc "The answer to a call came with the message `id` of the machine `instance`."
   @spec heard(String.t(), String.t()) :: :ok
@@ -242,10 +253,13 @@ defmodule Ontic.Helpers.Away do
     with {:ok, id} <- Ontic.UUID.cast_text(id) do
       now = DateTime.utc_now()
 
-      Repo.update_all(
-        from(r in __MODULE__, where: r.id == ^id and r.instance == ^instance),
-        set: [status: :over, ended_at: now, updated_at: now]
-      )
+      {_count, rows} =
+        Repo.update_all(
+          from(r in __MODULE__, where: r.id == ^id and r.instance == ^instance, select: r),
+          set: [status: :over, ended_at: now, updated_at: now]
+        )
+
+      Enum.each(rows, &changed/1)
     end
 
     :ok
@@ -270,7 +284,10 @@ defmodule Ontic.Helpers.Away do
         set: [status: :unsure, updated_at: now]
       )
 
-    Enum.each(rows, &tell/1)
+    Enum.each(rows, fn row ->
+      tell(row)
+      changed(row)
+    end)
   end
 
   defp tell(%{council_outcome: :running} = row) do

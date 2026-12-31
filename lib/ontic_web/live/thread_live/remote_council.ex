@@ -96,7 +96,7 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
         for %{outcome: :running, presence: presence} = member <- members,
             presence not in [:off, :stuck],
             into: %{},
-            do: {member.id, pane_json(member.id, only)}
+            do: {member.id, if(member[:away], do: works(), else: pane_json(member.id, only))}
 
       members |> council_json(only) |> Map.put("panes", panes)
     else
@@ -124,12 +124,10 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
         |> Map.put("opens", false)
       end
 
-    works = %{"text" => Presence.word(:working), "steps" => []}
-
     panes =
       for %{"outcome" => "running", "presence" => :working, "id" => id} <- members,
           into: %{},
-          do: {id, works}
+          do: {id, works()}
 
     json |> Map.take(@opened) |> Map.merge(%{"members" => members, "panes" => panes})
   end
@@ -170,6 +168,9 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
   defp cut(text) when byte_size(text) <= @answer_max, do: text
   defp cut(text), do: String.byte_slice(text, 0, @answer_max) <> @cut
 
+  # That it works, and no step.
+  defp works, do: %{"text" => Presence.word(:working), "steps" => []}
+
   defp council_json([first | _] = members, only) do
     %{
       "council" => first.council_id,
@@ -194,7 +195,9 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
       "presence" => member.presence,
       "since" => member.since,
       "why" => member.why,
-      "failed" => member.failure != nil
+      "failed" => member.failure != nil,
+      # A member on a third machine has no thread on this one.
+      "opens" => !member[:away]
     }
   end
 

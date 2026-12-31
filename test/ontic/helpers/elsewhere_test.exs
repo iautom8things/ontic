@@ -91,7 +91,7 @@ defmodule Ontic.Helpers.ElsewhereTest do
     id = answer["session_id"]
 
     assert %{"instance" => "annex", "profile" => "work", "helper" => "Claude Opus xhigh"} = answer
-    assert answer["thread"] == "/instances/annex/sessions/#{id}"
+    assert answer["thread"] == "/instances/annex/chat/#{id}"
     assert answer["message"] =~ "It runs there on the Claude login work."
 
     # There it has no parent, the project of that name, and says who asked.
@@ -202,7 +202,7 @@ defmodule Ontic.Helpers.ElsewhereTest do
     assert eventually(fn -> heard(log, child, "No answer came from") != [] end)
     assert [notice] = heard(log, child, "No answer came from")
     assert notice =~ "Claude Opus on annex within 24 hours"
-    assert notice =~ "Its thread is /instances/annex/sessions/#{id}."
+    assert notice =~ "Its thread is /instances/annex/chat/#{id}."
 
     # The one that waited for it answers its own parent now.
     assert eventually(fn -> heard(log, pm, "Claude Opus answered:") != [] end)
@@ -275,7 +275,7 @@ defmodule Ontic.Helpers.ElsewhereTest do
     assert {:ok, %{members: [here, there]} = answer} = council(pm, [@here, @there])
     assert %{instance: nil, session_id: one} = here
     assert %{instance: "annex", session_id: two, profile: "work", role: "skeptic"} = there
-    assert there.thread == "/instances/annex/sessions/#{two}"
+    assert there.thread == "/instances/annex/chat/#{two}"
     assert %{council_id: nil, title: "the gate"} = Repo.get!(Session, two)
     assert eventually(fn -> said(log, two) != [] end)
     assert hd(said(log, two)) =~ "You sit on a council of 2 on the gate. Your role: skeptic."

@@ -547,6 +547,11 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   def council_seats(_, _), do: from(s in Session, where: false)
 
+  @doc "The sessions of `thread`, any of which can have asked a council."
+  @spec asking(t()) :: Ecto.Query.t()
+  def asking(%__MODULE__{kind: kind} = thread) when kind in [:chat, :worker], do: sessions(thread)
+  def asking(_thread), do: from(s in Session, where: false)
+
   defp sessions(%__MODULE__{kind: :chat, agent: agent} = thread),
     do:
       from(s in Session,

@@ -21,7 +21,8 @@ defmodule OnticWeb.ThreadLive.CouncilRoom do
 
   # Subscribe before replay. Entries.step ignores events already in the ring.
   def sync(socket, previous, members) do
-    ids = for %{outcome: :running, id: id} <- members, do: id
+    # One on another machine writes nothing here.
+    ids = for %{outcome: :running, id: id} = member <- members, !member[:away], do: id
     unsubscribe(previous, ids)
 
     initial = {socket, Map.take(previous, ids)}
