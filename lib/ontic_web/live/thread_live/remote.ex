@@ -924,7 +924,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # What the page of an opened thread has no button for, so that no tap there is refused. Those of
   # `@full` it has when the link gets all of the project.
-  @full ~w(switch switching next_switch permission chat)
+  @full ~w(switch switching next_switch permission chat watch)
   @shut %{
     "shared" => true,
     "switch" => nil,

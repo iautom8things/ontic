@@ -21,7 +21,7 @@ defmodule OnticWeb.Peer.EditController do
   @doc "Sets `wake_on` of the watch `watch_id`."
   def wake_on(conn, %{"watch_id" => "" <> id, "wake_on" => wake_on}) when is_list(wake_on) do
     with %Watch{} = watch <- fetch(Watch, id),
-         true <- serves?(conn, watch.domain),
+         true <- serves?(conn, watch.domain) or Scope.opened_watch?(conn, watch),
          true <- Scope.watch?(conn, watch),
          {:ok, watch} <- PrWatcher.update_wake_on(watch.id, wake_on) do
       json(conn, %{"watch_id" => watch.id, "wake_on" => watch.wake_on})

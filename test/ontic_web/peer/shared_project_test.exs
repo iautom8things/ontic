@@ -572,6 +572,53 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert call(:get, board).status == 403
     end
 
+    @tag spec: "ontic.web.shell.req.linked_pull_requests"
+    test "watches a pull request for it, of a repository of an opened project alone", c do
+      for {project, name} <- [{c.opened, "beds"}, {c.closed, "quill"}] do
+        {:ok, _change} =
+          Ontic.Ledger.transact(:owner, "Name its repository", fn _change ->
+            Repo.update(Ecto.Changeset.change(project, repo_key: "github.com/garden/" <> name))
+          end)
+      end
+
+      watches = fn part -> "/peer/v1/operator/pr_watches" <> part end
+
+      start = fn thread, name ->
+        target = %{"target_kind" => "thread", "target_ref" => thread.id}
+        body = Map.merge(target, %{"repo" => "garden/" <> name, "number" => 7})
+        call(:post, watches.("/watch"), body)
+      end
+
+      form = json_response(call(:get, watches.("/form"), %{"repo" => "garden/beds"}), 200)
+      assert c.thread.id in Enum.map(form["targets"], & &1["ref"])
+      refute Jason.encode!(form) =~ "uill"
+
+      assert %{"watch_id" => id} = json_response(start.(c.thread, "beds"), 200)
+      assert start.(c.thread, "quill").status == 403
+      other = thread!(c.closed, c.clerk, "Another plan")
+      assert start.(other, "beds").status == 403
+
+      seen = fn ->
+        rows =
+          json_response(call(:get, "/peer/v1/snapshot", %{"shared" => "1"}), 200)["pr_watches"]
+
+        said = json_response(call(:get, watches.("")), 200)["pull_requests"]
+        {Enum.map(rows, & &1["id"]), Enum.map(said, & &1["id"])}
+      end
+
+      assert seen.() == {[id], [id]}
+      wake = %{"watch_id" => id, "wake_on" => Ontic.PrWatcher.Watch.default_wake_on()}
+      assert call(:post, watches.("/wake_on"), wake).status == 200
+
+      allow!(["work"], %{shared_projects: "files"})
+      assert seen.() == {[], []}
+      assert call(:post, watches.("/stop"), %{"watch_id" => id}).status == 403
+      assert start.(c.thread, "beds").status == 403
+
+      allow!(["work"], %{shared_projects: "full"})
+      assert call(:post, watches.("/stop"), %{"watch_id" => id}).status == 200
+    end
+
     test "Lineage asks about all helpers and flows at once, however many they are", c do
       flow! = fn n ->
         Repo.insert!(%Ontic.Flows.Run{

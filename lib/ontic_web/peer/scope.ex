@@ -768,8 +768,14 @@ defmodule OnticWeb.Peer.Scope do
   # A project opened to the link shares its waiting drafts and their decisions, and no pen.
   defp check(:draft_text, params, domain, conn), do: check(:card_asks, params, domain, conn)
 
-  defp check(:watch, %{"target_kind" => kind, "target_ref" => ref}, domain, _conn),
-    do: kind |> target_domain(ref) |> only(domain)
+  # What the watch wakes. The controller asks about its repository.
+  defp check(:watch, %{"target_kind" => kind, "target_ref" => ref}, domain, conn) do
+    cond do
+      target_domain(kind, ref) == domain -> :ok
+      opened_wake?(kind, ref, wide_reach(conn)) -> :opened
+      true -> false
+    end
+  end
 
   # The ticket is looked up on the boards of the domain and those of the projects opened with all of
   # them, and the controller starts it from the board it was found on, so it never asks another.
@@ -856,9 +862,6 @@ defmodule OnticWeb.Peer.Scope do
   end
 
   defp acts(conn), do: if(reaches?(conn, :full), do: @full_acts, else: @opened_acts)
-
-  defp only(domain, domain), do: :ok
-  defp only(_other_or_none, _domain), do: false
 
   defp refuse(conn, status, words) do
     conn
@@ -1417,6 +1420,33 @@ defmodule OnticWeb.Peer.Scope do
         String.downcase("github.com/" <> watch.repo_slug) not in closed,
         do: watch
   end
+
+  defp opened_wake?("worker", ref, {:opened, only}) when is_binary(ref),
+    do: only |> Shared.with_link() |> Shared.open?(:worker, ref)
+
+  defp opened_wake?(kind, ref, {:opened, only})
+       when kind in ["agent", "thread"] and is_binary(ref),
+       do: ref |> Thread.load() |> opened?(only)
+
+  defp opened_wake?(_kind, _ref, _own_alone), do: false
+
+  @doc """
+  The repositories, as `owner/name` in lower case, of the projects that the owner opened to a link that
+  reads by `reach` with all of them. One that a closed project has too is left out.
+  """
+  @spec opened_repos(reach()) :: MapSet.t(String.t())
+  def opened_repos({:opened, only}) do
+    shared = Shared.with_link(only)
+
+    open =
+      for {_id, %{repo_key: "github.com/" <> slug}} <- shared.projects, do: String.downcase(slug)
+
+    keys = from p in Project, where: p.id in ^shared.closed, select: p.repo_key
+    closed = for "github.com/" <> slug <- Repo.all(keys), do: String.downcase(slug)
+    MapSet.new(open -- closed)
+  end
+
+  def opened_repos(_own_alone), do: MapSet.new()
 
   defp opened_target?(%{target_kind: :worker, target_ref: ref}, shared, _only),
     do: Shared.open?(shared, :worker, ref)

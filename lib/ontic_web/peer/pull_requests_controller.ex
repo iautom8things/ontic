@@ -5,6 +5,10 @@ defmodule OnticWeb.Peer.PullRequestsController do
   """
   use OnticWeb, :controller
 
-  def index(conn, _params),
-    do: json(conn, OnticWeb.LinkedPullRequests.answer(conn.assigns.peer_domains))
+  def index(conn, _params) do
+    opened =
+      with {:opened, only} <- OnticWeb.Peer.Scope.wide_reach(conn), do: only, else: (_own -> nil)
+
+    json(conn, OnticWeb.LinkedPullRequests.answer(conn.assigns.peer_domains, opened))
+  end
 end
