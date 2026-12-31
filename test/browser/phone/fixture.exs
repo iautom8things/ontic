@@ -130,7 +130,7 @@ defmodule Ontic.PhoneProbes do
       "ask-workbench" => &ask_wave35/0,
       "seed-pictures" => &seed_wave58/0,
       "seed-skyline" => &seed_wave57/0,
-      "seed-move-there" => &seed_wave59/0,
+      "seed-move-there" => &seed_wave60/0,
       "seed-skyline-project" => &seed_wave57_project/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
@@ -2145,7 +2145,7 @@ defmodule Ontic.PhoneProbes do
   # A thread in Cedar, which sparebox has too. One linked machine has other projects only, one is
   # linked for personal things, and one is away.
   @crane_thread "01a2cd00-0000-7000-8000-000000000059"
-  defp seed_wave59 do
+  defp seed_wave60 do
     seed_wave44()
     project = Ontic.Projects.get_by_slug("cedar", as: :owner)
 
