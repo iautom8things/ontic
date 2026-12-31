@@ -830,7 +830,7 @@ defmodule OnticWeb.ShellComponents do
     assigns = assign(assigns, head: head, last: last)
 
     ~H"""
-    <span class={["o-name-marked min-w-0", @class]} title={@title} phx-no-format><span><span class="o-name-text">{@head}<span class="whitespace-nowrap">{@last}<.pin_mark :if={@pin?} /><.guard_mark :if={@guards > 0} count={@guards} /></span></span><span class="o-name-end" aria-hidden="true">…<.icon :if={@pin?} name="hero-pin-mini" class="size-3.5 text-icon" /><.guard_icon :if={@guards > 0} /></span></span></span>
+    <span class={["o-name-marked min-w-0", @class]} title={@title} phx-no-format><span><span class="o-name-text">{@head}<span class="whitespace-nowrap">{@last}<.pin_mark :if={@pin?} /><.guard_mark :if={@guards > 0} count={@guards} /></span></span><span class="o-name-end" aria-hidden="true"><span><span data-words={@name}><span class="o-name-cut"><.icon :if={@pin?} name="hero-pin-mini" class="size-3.5 text-icon" /><.guard_icon :if={@guards > 0} /></span></span></span></span></span></span>
     """
   end
 

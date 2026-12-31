@@ -78,7 +78,10 @@ async (page, {act}) => {
             const text = words.querySelector(".o-name-text")
             if (text) {
               const short = box(words.querySelector(".o-name-end")), marks = all(text, ".o-name-mark")
-              if (short && short.height > 1) wrong.push(...(short.bottom > words.getBoundingClientRect().bottom + 1 ? [name + " hides its marks"] : []))
+              if (short && short.height > 1) {
+                const cut = box(words.querySelector(".o-name-cut"))
+                if (!cut || Math.abs(cut.bottom - short.bottom) > 1.5 || Math.abs(cut.right - short.right) > 1 || short.bottom > words.getBoundingClientRect().bottom + 1) wrong.push(name + " has no marks at the end of its second line")
+              }
               else {
                 const range = document.createRange(), walk = document.createTreeWalker(text, NodeFilter.SHOW_TEXT)
                 let last = null

@@ -3721,9 +3721,10 @@ a[data-thread-row][data-row-grid] {
 a[data-thread-row]:not([data-row-grid]) > [data-tone=turn] { margin-inline-end: calc(var(--row-block) - var(--row-turn)); }
 
 /* A name with a pin or a clock right after its last word (ShellComponents.name_of/1). It takes two
-   lines at most, and more of it ends in .o-name-end: an ellipsis and the same marks. How many
+   lines at most. More of it hides, and .o-name-end stands in for it: the same words, which the
+   browser cuts between two letters with an ellipsis, and the same marks behind them. How many
    lines the name has is the height of the box around both: a third one gives .o-name-end its
-   height, and takes its place out of the second line of the words. */
+   height, and takes it from the words. */
 .o-name-marked {
   display: block;
   max-block-size: 2lh;
@@ -3733,24 +3734,32 @@ a[data-thread-row]:not([data-row-grid]) > [data-tone=turn] { margin-inline-end: 
 }
 
 .o-name-text {
-  --end: 3.25rem;
   display: block;
-  mask:
-    linear-gradient(currentColor 0 0) 0 0 / 100% 1lh no-repeat,
-    linear-gradient(currentColor 0 0) 0 1lh / calc(100% - var(--end)) 1lh no-repeat,
-    linear-gradient(currentColor 0 0) 0 calc(1lh + max(0px, (100% - 1lh) * 999)) / 100% 1lh no-repeat;
+  mask: linear-gradient(currentColor 0 0) 0 0 / 100% max(0px, (2lh + 1px - 100%) * 999) no-repeat;
 }
 
 .o-name-end {
   position: absolute;
-  inset-block-start: 1lh;
-  inset-inline-end: 0;
-  inline-size: 3.25rem;
-  block-size: clamp(0px, (100% - 2lh) * 999, 1lh);
+  inset-block-start: 0;
+  inset-inline: 0;
+  block-size: clamp(0px, (100% - 2lh - 1px) * 999, 2lh);
   overflow: hidden;
+
+  /* The marks float at the end of the second line, under a float with no width in the first. */
+  & > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  & [data-words] { display: block; }
+  & [data-words]::before { content: ""; float: inline-end; block-size: 1lh; }
+  & [data-words]::after { content: attr(data-words); }
+}
+
+.o-name-cut {
+  float: inline-end;
+  clear: both;
   display: flex;
+  block-size: 1lh;
   align-items: center;
   gap: var(--o-sp-1);
+  margin-inline-start: var(--o-sp-1);
 }
 
 .o-name-mark {
@@ -3898,8 +3907,6 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
   html:not([data-cmd-held="true"]) .o-triage-row:is(:hover, :has(:focus-visible), :has([aria-expanded="true"][data-row-menu])):has(> .o-row-quick) {
     & > .o-row-quick { opacity: 1; }
-    /* Unpin says it, and the mark would stick out behind the buttons. */
-    & > a [data-pinned] { opacity: 0; }
   }
   .o-triage-row:has(> .o-row-quick):hover > a:not([aria-current="page"]) { background-color: var(--o-hover); }
 }
