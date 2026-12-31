@@ -313,7 +313,7 @@ defmodule OnticWeb.Peer.Scope do
     {RowController, :act} => :full,
     {ChildController, :create} => :closed,
     {ChildController, :show} => :closed,
-    {ThreadTabsController, :ledger} => :closed,
+    {ThreadTabsController, :ledger} => :full,
     {ThreadTabsController, :compaction} => :full,
     {ThreadTabsController, :swarm} => :closed,
     {ThreadTabsController, :swarm_found} => :closed,
@@ -338,7 +338,8 @@ defmodule OnticWeb.Peer.Scope do
   @full_acts @opened_acts ++
                ~w(unread rename suggest_name restore_name settle unsettle snooze wake archive
                   unarchive chat_settle chat_unsettle chat_snooze chat_wake retry_list retry fresh
-                  refresh_models refresh_mcp whole_usage)
+                  refresh_models refresh_mcp whole_usage inspector decide remember undo_saved
+                  side_ask side_close)
   @more %{messages: 0, files: 1, full: 2}
   # The kinds of hold that go along with it (`opened_rows/2`).
   @asked ~w(ask tool question decision_ask routine_proposal draft)a
@@ -1256,7 +1257,56 @@ defmodule OnticWeb.Peer.Scope do
 
   @doc "Whether the link of `conn` may know of a pull request watch."
   @spec watch?(Plug.Conn.t(), Watch.t()) :: boolean()
-  def watch?(conn, watch), do: one(conn) in [nil, watch_domain(watch)]
+  def watch?(conn, watch),
+    do: one(conn) in [nil, watch_domain(watch)] or opened_watch?(conn, watch)
+
+  @doc """
+  Whether the link of `conn` gets all of the project that the owner opened to it and that `watch`
+  is of (`opened_watches/2`), whichever domain its repository has.
+  """
+  @spec opened_watch?(Plug.Conn.t(), Watch.t()) :: boolean()
+  def opened_watch?(conn, watch) do
+    case wide_reach(conn) do
+      {:opened, only} -> opened_watches([watch], only) != []
+      _own_alone -> false
+    end
+  end
+
+  @doc """
+  Those of the pull request `watches` that belong to what the owner opened to a link for `only`:
+  what each wakes is open, and no closed project has the repository.
+  """
+  @spec opened_watches([Watch.t()], domain()) :: [Watch.t()]
+  def opened_watches([], _only), do: []
+
+  def opened_watches(watches, only) do
+    shared = Shared.with_link(only)
+
+    closed =
+      from(p in Project,
+        where: p.id in ^shared.closed and not is_nil(p.repo_key),
+        select: p.repo_key
+      )
+      |> Repo.all()
+      |> MapSet.new(&String.downcase/1)
+
+    open =
+      for target <- Enum.uniq_by(watches, &{&1.target_kind, &1.target_ref}),
+          opened_target?(target, shared, only),
+          into: MapSet.new(),
+          do: {target.target_kind, target.target_ref}
+
+    for watch <- watches,
+        {watch.target_kind, watch.target_ref} in open,
+        String.downcase("github.com/" <> watch.repo_slug) not in closed,
+        do: watch
+  end
+
+  defp opened_target?(%{target_kind: :worker, target_ref: ref}, shared, _only),
+    do: Shared.open?(shared, :worker, ref)
+
+  defp opened_target?(%{target_ref: ref}, _shared, only),
+    do: ref |> Thread.load() |> opened?(only)
 
   defp project_domain(id), do: Repo.one(from p in Project, where: p.id == ^id, select: p.domain)
 
@@ -1339,7 +1389,14 @@ defmodule OnticWeb.Peer.Scope do
   @doc "Whether a link for `only` may read `hold`, waiting or settled, by `opened_rows/2`."
   @spec opened_hold?(Hold.t(), domain()) :: boolean()
   def opened_hold?(hold, only),
-    do: opened_rows([decided_row(hold.ref, %{hold: hold})], Shared.with_link(only)) != []
+    do: opened_holds([hold], only) != []
+
+  @doc "Those of `holds` that a link for `only` may read, by `opened_rows/2`."
+  @spec opened_holds([Hold.t()], domain()) :: [Hold.t()]
+  def opened_holds(holds, only) do
+    rows = for hold <- holds, do: decided_row(hold.ref, %{hold: hold})
+    for row <- opened_rows(rows, Shared.with_link(only)), do: row.data.hold
+  end
 
   # Whether it is the copy that a card's file became when such a link opened it, while what asked
   # is still open.

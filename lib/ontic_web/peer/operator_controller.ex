@@ -395,7 +395,11 @@ defmodule OnticWeb.Peer.OperatorController do
   defp fetch_peer_pr_watch(conn, watch_id) do
     with {:ok, uuid} <- Ecto.UUID.cast(watch_id),
          %PrWatch{} = watch <- Repo.get(PrWatch, uuid),
-         :ok <- check_peer_domain(conn, watch.domain),
+         :ok <-
+           if(Scope.opened_watch?(conn, watch),
+             do: :ok,
+             else: check_peer_domain(conn, watch.domain)
+           ),
          true <- Scope.watch?(conn, watch) do
       {:ok, watch}
     else
@@ -690,7 +694,7 @@ defmodule OnticWeb.Peer.OperatorController do
       if steps?(conn), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
       holds = if steps?(conn), do: RemoteHolds.open(thread), else: %{}
 
-      side = if not opened?(conn), do: side_chat(thread)
+      side = if steps?(conn), do: side_chat(conn, thread)
       since = DateTime.utc_now()
       before = Runtime.lookup(thread.key)
       if before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(before))
@@ -1037,14 +1041,14 @@ defmodule OnticWeb.Peer.OperatorController do
 
       # Someone asked beside this thread, so this stream watches the answer too.
       {:thread, _topic, :side_chat} ->
-        if side = not opened?(conn) && side_chat(s.thread),
+        if side = steps?(conn) && side_chat(conn, s.thread),
           do: emit(conn, s, "side", side),
           else: follow(conn, s)
 
       {:side_chat, _id, view} ->
-        if opened?(conn),
-          do: follow(conn, s),
-          else: emit(conn, s, "side", SideChatLive.json(newest_view(view)))
+        if steps?(conn),
+          do: emit(conn, s, "side", side_json(conn, s.thread, newest_view(view))),
+          else: follow(conn, s)
 
       # A post, a member or the state of a member's worker changed.
       {:swarm_changed, id} when is_map_key(s.swarms, id) ->
@@ -1118,14 +1122,16 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp visited(_worker), do: 0
 
-  defp side_chat(thread) do
+  defp side_chat(conn, thread) do
     with %{id: id} <- SideChatLive.beside(thread),
          %{} = view <- Ontic.Runtime.SideChat.watch(id, self()) do
-      SideChatLive.json(view)
+      side_json(conn, thread, view)
     else
       _none -> nil
     end
   end
+
+  defp side_json(conn, thread, view), do: SideChatLive.json(view, thread, Scope.one(conn))
 
   # Each word of an answer sends the whole view, so only the newest one goes out.
   defp newest_view(view) do
@@ -1290,7 +1296,10 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp maybe_counts(conn, s) do
-    counts = if opened?(conn), do: s.counts, else: RemoteTabs.counts(s.thread, key_focus(conn))
+    counts =
+      if steps?(conn),
+        do: RemoteTabs.counts(s.thread, RemoteTabs.seen_by(conn)),
+        else: s.counts
 
     with true <- counts != s.counts,
          {:ok, conn} <- event(conn, "counts", counts) do
@@ -1460,7 +1469,7 @@ defmodule OnticWeb.Peer.OperatorController do
       same_turn? = &(s.run != nil and &1["turn"] == s.run["turn"])
       run = Enum.find(page["entries"], s.run, same_turn?)
       {entries, facts} = known_entries(conn, page, s.thread)
-      page = Map.merge(page, %{"entries" => entries, "side" => side_chat(s.thread)})
+      page = Map.merge(page, %{"entries" => entries, "side" => side_chat(conn, s.thread)})
 
       s = %{
         s

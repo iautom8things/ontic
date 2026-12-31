@@ -324,6 +324,38 @@ defmodule OnticWeb.SharedProjectLiveTest do
     assert_received {:posted, "/peer/v1/operator/threads/larkspur-lead/act/archive", _body}
   end
 
+  test "the Ledger and the commands work where annex says that it takes them", %{conn: conn} do
+    annex!(%{"whole" => true, "takes" => ~w(files activity ledger commands)})
+    {view, _stream} = open!(conn)
+    assert has_element?(view, "#composer-slash")
+
+    for {typed, act} <- [
+          {"/btw Why?", "side_ask"},
+          {"/decide Hedge: Trim it", "decide"},
+          {"/remember We trim it in May", "remember"}
+        ] do
+      say(view, typed, "m-" <> act)
+      render_async(view)
+      path = "/peer/v1/operator/threads/larkspur-lead/act/" <> act
+      assert_received {:posted, ^path, _body}
+      refute has_element?(view, "#composer-error")
+    end
+
+    render_click(view, "inspect_tab", %{"tab" => "ledger"})
+    assert has_element?(view, "#inspector-tabs-ledger")
+    refute has_element?(view, "#inspector-tabs-context")
+  end
+
+  test "an Ontic that shares the whole thread but takes no command yet says where they work", %{
+    conn: conn
+  } do
+    annex!(%{"whole" => true, "takes" => ~w(files activity)})
+    {view, _stream} = open!(conn)
+    say(view, "/btw why", "m-1")
+    assert has_element?(view, "#composer-error", "That command works on annex")
+    refute_received {:posted, _, _}
+  end
+
   @tag leak: 18
   test "a project that annex closes leaves the open page, and comes back when it opens it", %{
     conn: conn

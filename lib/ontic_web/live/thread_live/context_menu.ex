@@ -482,6 +482,14 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
     ~s(/btw Regarding "#{gist}": )
   end
 
+  # A thread that its machine only shares, or that is only read, takes neither a decision nor /btw.
+  defp commands?(thread) do
+    thread = thread || %{}
+
+    Map.get(thread, :reads_only?) != true and
+      (Map.get(thread, :shared?) != true or "commands" in (Map.get(thread, :takes) || []))
+  end
+
   attr :ctx, :map, required: true
   attr :slug, :string, default: nil
   attr :diagnose?, :boolean, default: false
@@ -497,9 +505,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         entity: assigns.ctx[:entity],
         message?: message?,
         reads_only?: Map.get(assigns.thread || %{}, :reads_only?) == true,
-        closed?:
-          Map.get(assigns.thread || %{}, :shared?) == true or
-            Map.get(assigns.thread || %{}, :reads_only?) == true,
+        commands?: commands?(assigns.thread),
         reference: message? && reference_path(assigns.ctx, %{slug: assigns.slug})
       )
 
@@ -596,7 +602,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         Send to another agent
       </:item>
       <:item
-        :if={@message? and match?(%{kind: :chat}, @thread) and !@closed?}
+        :if={@message? and match?(%{kind: :chat}, @thread) and @commands?}
         id="msg-ctx-side"
         icon="hero-chat-bubble-left-right-mini"
         on_pick={
@@ -609,7 +615,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         Ask in side chat
       </:item>
       <:item
-        :if={@message? and match?(%{project: %{}}, @thread) and !@closed?}
+        :if={@message? and match?(%{project: %{}}, @thread) and @commands?}
         id="msg-ctx-decision"
         icon="hero-check-circle-mini"
         on_pick={JS.push("msg_ctx_pick", value: %{do: "decision"})}

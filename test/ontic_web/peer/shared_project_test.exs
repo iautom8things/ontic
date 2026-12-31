@@ -214,6 +214,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
           do: {OperatorController, action}
 
     steps = [{ThreadTabsController, :compaction}, {ThreadFilesController, :marks} | steps]
+    steps = [{ThreadTabsController, :ledger} | steps]
 
     acts =
       for action <- ~w(thread_permission thread_switch thread_end)a,
@@ -273,10 +274,8 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     assert open.(:messages) == ~w(read send_now take_back find)
     assert open.(:files) == open.(:messages)
 
-    # Nothing moves it to a project or a folder, and its memory and side chat stay here.
-    assert acts -- open.(:full) ==
-             ~w(inspector decide remember undo_saved side_ask side_close place place_pick
-                projects attach_project something_new)
+    # Nothing moves it to a project or a folder.
+    assert acts -- open.(:full) == ~w(place place_pick projects attach_project something_new)
 
     refused = call(:post, thread_path(thread.id, "/act/projects"))
     assert %{"error" => "Do that on " <> _} = json_response(refused, 403)
@@ -681,6 +680,252 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert act.("retry", %{"pair" => "claude:alder"}).status == 422
     end
 
+    defp guard!(c, name, project, attrs \\ %{}) do
+      at = DateTime.add(DateTime.utc_now(), if(project == c.closed, do: 60, else: 600))
+
+      watch =
+        Repo.insert!(%Ontic.Watches.Watch{
+          project_id: project && project.id,
+          domain: :personal,
+          kind: :interval,
+          status: :active,
+          target_type: :thread,
+          target_id: c.thread.id,
+          interval_seconds: 300,
+          next_run_at: at,
+          dedupe_key: name,
+          label: name <> " watch"
+        })
+
+      promise =
+        Repo.insert!(
+          struct!(
+            %Ontic.Workers.Promise{
+              thread_id: c.thread.id,
+              agent_id: c.pm.id,
+              project_id: project && project.id,
+              domain: :personal,
+              summary: name <> " promise",
+              status: :blocked
+            },
+            attrs
+          )
+        )
+
+      schedule =
+        Repo.insert!(%Ontic.Schedules.Schedule{
+          agent_id: c.pm.id,
+          thread_id: c.thread.id,
+          project_id: project && project.id,
+          domain: :personal,
+          name: name <> " routine",
+          prompt: "Look",
+          cron: "0 9 * * *",
+          next_run_at: at
+        })
+
+      %{watch: watch, promise: promise, schedule: schedule}
+    end
+
+    defp pr!(c, repo, number) do
+      Repo.insert!(%Ontic.PrWatcher.Watch{
+        repo_slug: repo,
+        pr_number: number,
+        domain: :personal,
+        target_kind: :thread,
+        target_ref: c.thread.id,
+        status: :active,
+        expires_at: DateTime.add(DateTime.utc_now(), 1, :day)
+      })
+    end
+
+    test "reads the Ledger, with no row and no count of a closed project", c do
+      {:ok, closed} =
+        Projects.update(:owner, c.closed, %{repo_key: "github.com/acme/quillfeather"})
+
+      row = waiting!(c.pm, c.thread, c.opened)
+      card = decision!(row)
+      tool!(row)
+      decision!(%{row | project_id: closed.id}, %{topic: "Quillfeather plan"})
+      beds = guard!(c, "Beds", c.opened)
+      own = guard!(c, "Own", nil)
+      shut = guard!(c, "Quillfeather", closed)
+      pr = pr!(c, "acme/larkspur", 1)
+      shut_pr = pr!(c, "Acme/Quillfeather", 2)
+
+      # A promise of the opened project that a thread of the closed one made.
+      other = thread!(closed, c.clerk, "Another plan")
+
+      guard!(c, "Quillfeather loose", c.opened, %{thread_id: other.id}).watch
+      |> Ecto.Changeset.change(status: :cancelled)
+      |> Repo.update!()
+
+      answer = call(:get, thread_path(c.thread.id, "/ledger"))
+      assert %{"guard" => guard, "ledger" => ledger} = json_response(answer, 200)
+      assert card.ref in Enum.map(ledger["holds"], & &1["ref"])
+      assert length(ledger["holds"]) == 2
+      refute Enum.any?(ledger["holds"], &is_map_key(&1["payload"], "cwd"))
+
+      assert Enum.sort(for row <- ledger["commitments"], do: row["id"]) ==
+               Enum.sort([beds.promise.id, own.promise.id])
+
+      assert Enum.sort(for row <- guard["watches"], do: row["id"]) ==
+               Enum.sort([beds.watch.id, own.watch.id])
+
+      assert [%{"id" => id}] = guard["pr_watches_list"]
+      assert id == pr.id
+      assert %{"active_watches" => 2, "pr_watches" => 1, "next_run_at" => next} = guard
+      # The closed project's watch and routine fire first, which nothing here says.
+      assert next == DateTime.to_iso8601(beds.watch.next_run_at)
+
+      for row <- [shut.watch, shut.promise, shut.schedule, shut_pr],
+          do: refute(answer.resp_body =~ row.id)
+
+      refute answer.resp_body =~ "Quillfeather watch"
+      refute answer.resp_body =~ "Quillfeather plan"
+
+      # Its buttons run on what it lists alone.
+      act = &call(:post, thread_path(c.thread.id, "/act/inspector"), %{"do" => &1, "id" => &2})
+      assert act.("stop", shut.watch.id).status == 422
+      assert Repo.reload!(shut.watch).status == :active
+      assert act.("done", shut.promise.id).status == 422
+      assert act.("stop", beds.watch.id).status == 200
+      assert Repo.reload!(beds.watch).status == :cancelled
+      assert act.("done", beds.promise.id).status == 200
+      # Context stays here, so its buttons do too.
+      assert act.("confirm", Ecto.UUID.generate()).status == 422
+
+      stop = &call(:post, "/peer/v1/operator/pr_watches/stop", %{"watch_id" => &1.id})
+      assert stop.(shut_pr).status in [403, 410]
+      assert Repo.reload!(shut_pr).status == :active
+      assert stop.(pr).status == 200
+
+      closed_thread = thread_path(other.id, "/ledger")
+      assert call(:get, closed_thread).status == 403
+
+      allow!(["work"], %{shared_projects: "files"})
+      assert call(:get, thread_path(c.thread.id, "/ledger")).status == 403
+      assert act.("done", own.promise.id).status == 403
+      assert stop.(pr!(c, "acme/larkspur", 3)).status in [403, 410]
+    end
+
+    test "a decision and a sentence belong to the project, and Undo takes back those alone", c do
+      act = &call(:post, thread_path(&1, "/act/#{&2}"), &3)
+      said = &%{"text" => &1, "message_id" => Ecto.UUID.generate()}
+
+      facts = fn project ->
+        Repo.all(from f in Ontic.Ontology.Fact, where: f.project_id == ^project.id)
+      end
+
+      # The closed project knows the same sentence, which nothing here tells.
+      closed = Ontic.Threads.get(thread!(c.closed, c.clerk, "Another plan").id)
+      page = OnticWeb.ThreadLive.Thread.load(closed.id)
+
+      {:ok, %{change: strange}} =
+        OnticWeb.ThreadLive.Act.remember(page, "Water at dawn.", %{"message" => "m-0"})
+
+      decided = act.(c.thread.id, "decide", said.("Hedge: Trim it in May"))
+
+      assert %{"value" => "Hedge: Trim it in May", "change" => change} =
+               json_response(decided, 200)
+
+      kept = act.(c.thread.id, "remember", said.("Water at dawn."))
+      assert %{"words" => "Remembered" <> _} = json_response(kept, 200)
+
+      assert facts.(c.opened) |> Enum.map(& &1.value) |> Enum.sort() ==
+               ["Hedge: Trim it in May", "Water at dawn."]
+
+      assert %{actor_kind: :owner} = Repo.get(Ontic.Ledger.Change, change)
+
+      assert act.(c.thread.id, "undo_saved", %{"change" => strange}).status == 422
+      assert act.(c.thread.id, "undo_saved", %{"change" => change}).status == 200
+
+      assert act.(closed.id, "decide", said.("Roof: Slate")).status == 403
+      assert act.(closed.id, "remember", said.("The roof is slate.")).status == 403
+      assert [%{value: "Water at dawn."}] = facts.(c.closed)
+
+      allow!(["work"], %{shared_projects: "files"})
+
+      for name <- ~w(decide remember),
+          do: assert(act.(c.thread.id, name, said.("Hedge: No")).status == 403, name)
+    end
+
+    test "a side question runs beside the thread, and its stream carries the answer", c do
+      stream = stream!(c.thread.id)
+      assert sent_until("event: page") =~ ~s("commands")
+      ask = &call(:post, thread_path(&1, "/act/side_ask"), %{"question" => "How many beds?"})
+      answer = json_response(ask.(c.thread.id), 200)
+      assert %{"thread_id" => id, "turns" => [%{"question" => "How many beds?"}]} = answer
+      assert id == c.thread.id
+      assert sent_until("How many beds?") =~ "event: side"
+
+      closed = thread!(c.closed, c.clerk, "Another plan")
+      assert ask.(closed.id).status == 403
+      assert Runtime.SideChat.whereis(closed.id) == nil
+
+      assert call(:post, thread_path(c.thread.id, "/act/side_close")).status == 200
+      assert Runtime.SideChat.whereis(c.thread.id) == nil
+      FleetStreamAdapter.stop(stream)
+
+      allow!(["work"], %{shared_projects: "files"})
+      assert ask.(c.thread.id).status == 403
+    end
+
+    # A project decision that waits in the Ledger, as two claims about it disagree.
+    defp disputed!(project, about, name) do
+      id = fact!(project, about, name)
+
+      {:ok, _fact} =
+        Ontic.Ledger.transact({:system, :test}, "A fixture", fn _change ->
+          Ontic.Ontology.Fact
+          |> Repo.get!(id)
+          |> Ecto.Changeset.change(status: :conflict)
+          |> Repo.update()
+        end)
+    end
+
+    test "no decision about a thing of a closed project is in the Ledger or its counts", c do
+      row = waiting!(c.pm, c.thread, c.opened)
+      card = decision!(row)
+      hidden = decision!(row, %{topic: "Quillfeather roof", project: c.closed})
+      fact!(c.opened, c.opened, "The gate")
+      disputed!(c.opened, c.opened, "The hedge")
+      disputed!(c.opened, c.closed, "Quillfeather wall")
+
+      # Here the owner reads all four.
+      thread = OnticWeb.ThreadLive.Thread.load(c.thread.id)
+      {_guard, _workers, here} = OnticWeb.ThreadGuard.load_all(thread, :all)
+      assert length(here.holds) == 2
+      assert length(here.decisions) == 2
+
+      answer = call(:get, thread_path(c.thread.id, "/ledger"))
+      assert %{"ledger" => ledger} = json_response(answer, 200)
+      assert [%{"ref" => ref}] = ledger["holds"]
+      assert ref == card.ref
+      assert [%{"subject" => %{"name" => "The hedge"}}] = ledger["decisions"]
+      refute answer.resp_body =~ "Quillfeather"
+      refute answer.resp_body =~ hidden.id
+
+      stream = stream!(c.thread.id)
+      assert sent_until(~s("waiting":)) =~ ~s("waiting":2)
+      FleetStreamAdapter.stop(stream)
+    end
+
+    test "the header counts what waits in its Ledger, and nothing of a closed project", c do
+      decision!(waiting!(c.pm, c.thread, c.opened))
+      guard!(c, "Beds", c.opened)
+      guard!(c, "Quillfeather", c.closed)
+      stream = stream!(c.thread.id)
+      sent = sent_until("event: counts")
+      sent = if sent =~ ~s("active_watches"), do: sent, else: sent_until("active_watches", sent)
+      assert sent =~ ~s("waiting":1)
+      assert sent =~ ~s("active_watches":1)
+      assert sent =~ ~s("failed":1)
+      assert sent =~ ~s("routines":1)
+      refute sent =~ ~s("autonomy")
+      FleetStreamAdapter.stop(stream)
+    end
+
     test "opens the thread of a helper, and none that works for a closed project", c do
       open = helper!(c, "Measures the wall", c.opened)
       closed = helper!(c, "Quillfeather helper", c.closed)
@@ -770,7 +1015,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     assert page =~ ~s("shared":true)
     assert page =~ ~s("mode":)
     assert page =~ ~s("health":{)
-    refute page =~ ~s("commands")
+    refute page =~ ~s("commands":)
 
     work = %{work_id: "w-1", kind: :subagent, name: "Beds import", summary: "It says so"}
     stamped = %{seq: 1_000, at: DateTime.utc_now(), event: {:work_started, work}}

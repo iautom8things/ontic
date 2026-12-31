@@ -847,7 +847,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       # What this machine takes and answers, for one that asks (req.remote_activity).
       "takes" =>
         ~w(files activity work place stop_started turn_diff councils swarms swarm_acts take_back names
-           sources) ++
+           sources commands) ++
           RemoteTabs.names() ++ files(thread, session, only),
       "own_servers" => OnticWeb.OwnServersSwitch.json(thread),
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.
@@ -959,7 +959,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   @opened_takes %{
     messages: ["files"],
     files: ~w(files diff turn_diff councils),
-    full: ~w(files activity work diff turn_diff councils)
+    full: ~w(files activity work diff turn_diff councils ledger commands)
   }
   @opened_run %{
     messages: [],
@@ -974,7 +974,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   subagents, the side chat, other files and the login stay on this machine, and so does an
   event that is not named here (nil). A link whose `shares` are `:files` also gets the councils
   and the files that a turn changed. One with `:full` gets the steps of a turn too: what its line
-  counts, what runs now, the plan and the thinking (`OnticWeb.ThreadLive.RemoteActivity`).
+  counts, what runs now, the plan and the thinking (`OnticWeb.ThreadLive.RemoteActivity`), its side
+  chat and the numbers of its Ledger.
   """
   @spec opened_json(String.t(), map() | nil, [String.t()], Ontic.Instances.shares()) ::
           map() | nil
@@ -984,7 +985,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     page
     |> Map.take(
       if(shares == :full,
-        do: ~w(thought plan newer turn mode health) ++ @opened_page,
+        do: ~w(thought plan newer turn mode health side) ++ @opened_page,
         else: @opened_page
       )
     )
@@ -1027,6 +1028,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def opened_json("health", data, _files, :full), do: Map.take(data, ["health"])
   def opened_json("usage", data, _files, :full), do: data
+  def opened_json("side", data, _files, :full), do: data
+  def opened_json("counts", data, _files, :full), do: Map.take(data, ~w(waiting failed guard))
 
   def opened_json("unsaid", data, _files, _shares), do: Map.take(data, ["message_id"])
   def opened_json("dropped", data, _files, _shares), do: Map.take(data, ["ids"])
@@ -3410,13 +3413,18 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp woke(socket), do: socket
 
-  # Ontic's own commands. That machine's agent has more, which it takes as typed. A shared
-  # thread takes none of Ontic's.
-  defp put_slash(%{assigns: %{remote: %{thread: %{shared?: true}}}} = socket),
-    do: ThreadLive.push_slash(socket, [])
+  # Ontic's own commands. That machine's agent has more, which it takes as typed.
+  defp put_slash(%{assigns: %{remote: %{thread: thread, commands: commands}}} = socket) do
+    options =
+      if commands?(thread), do: ThreadLive.slash_options(commands, thread.project), else: []
 
-  defp put_slash(%{assigns: %{remote: %{thread: thread, commands: commands}}} = socket),
-    do: ThreadLive.push_slash(socket, ThreadLive.slash_options(commands, thread.project))
+    ThreadLive.push_slash(socket, options)
+  end
+
+  @doc "Whether `/btw`, `/decide` and `/remember` work on the thread. One that is only shared takes none."
+  @spec commands?(map()) :: boolean()
+  def commands?(thread),
+    do: thread[:shared?] != true or "commands" in (thread[:takes] || [])
 
   defp put_ended(socket, %{"id" => "ended-" <> id} = json) do
     ended = %{
@@ -4521,7 +4529,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     body = &%{"text" => &1, "message_id" => mid}
 
     cond do
-      remote.thread[:shared?] ->
+      not commands?(remote.thread) ->
         if ThreadLive.decision(typed) || ThreadLive.sentence(typed) ||
              Ontic.Commands.side_chat(typed),
            do: put(socket, error: "That command works on #{remote.instance}, not from here."),
@@ -8176,7 +8184,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               quote_mark={@remote.thread.mark}
               quota={@remote.quota && @remote.quota.warning}
               session={context(@remote)}
-              slash={!@remote.thread[:shared?]}
+              slash={commands?(@remote.thread)}
               keep_row={!@remote.thread[:new]}
               hint={@remote.said == %{}}
               collapse_on_scroll

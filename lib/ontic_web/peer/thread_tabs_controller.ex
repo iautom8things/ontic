@@ -120,7 +120,8 @@ defmodule OnticWeb.Peer.ThreadTabsController do
   end
 
   defp tab(conn, params, name),
-    do: with_thread(conn, params, &json(conn, RemoteTabs.json(&1, name, focus(conn))))
+    do:
+      with_thread(conn, params, &json(conn, RemoteTabs.json(&1, name, RemoteTabs.seen_by(conn))))
 
   defp focus(conn), do: ReadController.key_focus(conn.assigns.peer_domains)
 
