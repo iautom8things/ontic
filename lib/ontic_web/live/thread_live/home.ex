@@ -2528,7 +2528,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp decision_reply(
          socket,
-         %Row{id: id, kind: kind, data: %{instance: instance} = data},
+         %Row{id: id, kind: kind, data: %{instance: instance} = data} = row,
          decision,
          reply
        ) do
@@ -2571,6 +2571,7 @@ defmodule OnticWeb.ThreadLive.Home do
         socket
         |> update(:home_names, &Map.delete(&1, id))
         |> decision_state(id, :settled)
+        |> keep_card(row, decision)
         |> label(id, text)
         |> put_flash(:info, text)
 
@@ -2588,6 +2589,21 @@ defmodule OnticWeb.ThreadLive.Home do
         decision_state(socket, id, remote_refusal(reason, decision, instance))
     end
   end
+
+  # A linked thread's page keeps the card they answered, with what they said, while that
+  # machine shows the thread here.
+  defp keep_card(
+         %{assigns: %{home_on: false, remote: %{answered: answered, closed: false}}} = socket,
+         row,
+         said
+       ) do
+    case OnticWeb.ThreadLive.Remote.answered(row, said) do
+      nil -> socket
+      card -> update(socket, :remote, &%{&1 | answered: Map.put(answered, row.id, card)})
+    end
+  end
+
+  defp keep_card(socket, _row, _decision), do: socket
 
   # The machine holds the answer for its few seconds. The page shows that at once, and
   # its next snapshot says the same.

@@ -1406,6 +1406,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     remote = %{
       decisions: %{},
+      # The cards the owner answered on this page, as the answer left them (answered/2).
+      answered: %{},
       instance: instance,
       slug: slug,
       key: Fleet.key(instance, slug),
@@ -2329,6 +2331,7 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> put(ref: nil, pid: nil, closed: true, gone: status == 404, loaded: true)
      # A read on its way finds none of these and is dropped.
      |> put(shown: %{}, workbench: nil, said: %{}, cards: %{}, councils: %{}, rows: [])
+     |> put(answered: %{})
      |> put(named: nil, started: nil, plan: [], thought: nil, offer: [], find: nil)
      |> put(counts: %{active: 0, waiting: 0, failed: 0}, watching: false, editing: false)
      |> put(cursor: nil, search: nil, side: nil)
@@ -5692,8 +5695,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   """
   @spec holds(Attention.t() | nil, map()) :: [Row.t()]
   def holds(%{rows: rows, snoozed: snoozed} = attention, %{instance: instance} = remote) do
+    answered = Map.get(remote, :answered, %{})
+    waiting = Enum.reject(rows ++ snoozed ++ attention.answered, &is_map_key(answered, &1.id))
+
     for %Row{source: :peer, kind: kind, data: %{instance: ^instance} = data} = row <-
-          rows ++ snoozed ++ attention.answered,
+          waiting ++ Map.values(answered),
         kind in @inline,
         data[:thread][:slug] == remote.slug or
           (is_binary(remote.session_id) and data.session_id == remote.session_id),
@@ -5723,6 +5729,37 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp answers(_attention, _instance), do: %{}
+
+  @doc """
+  The card `row` after the owner's `decision` on this page, with its receipt, or nil for one
+  that leaves none here. That machine sends an answered card no more, and this page knows the
+  answer, so it stays where it stood as on its own machine.
+  """
+  @spec answered(Row.t(), String.t()) :: Row.t() | nil
+  def answered(%Row{kind: kind, data: %{hold: %Ontic.Holds.Hold{} = hold}} = row, decision)
+      when kind != :draft do
+    case receipt(kind, decision) do
+      {status, result} ->
+        now = DateTime.utc_now()
+        hold = %{hold | status: status, result: result, updated_at: now}
+        put_in(row.data.hold, hold)
+
+      nil ->
+        nil
+    end
+  end
+
+  def answered(_row, _decision), do: nil
+
+  defp receipt(_kind, "deny"), do: {:denied, "Denied."}
+
+  defp receipt(kind, "approve") when kind in [:tool_hold, :field_change],
+    do: {:approved, "Approved."}
+
+  defp receipt(_kind, "allow_once"), do: {:approved, "Allowed once."}
+  defp receipt(:tool_hold, "allow_session"), do: {:approved, "Allowed in this thread."}
+  defp receipt(_kind, "allow_session"), do: {:approved, "Allowed for this session."}
+  defp receipt(_kind, _decision), do: nil
 
   # An ask to move this thread, whose card stands among the messages.
   defp move_asked?(%{rows: rows}, %{instance: instance, slug: slug}) do
