@@ -2870,7 +2870,6 @@ defmodule Ontic.PhoneProbes do
     gib = 2 ** 30
 
     read = %{
-      linked?: fn -> true end,
       kinds: fn -> %{cores: 16, fast_cores: 6, slow_cores: 10} end,
       cpu: fn ->
         :counters.add(looks, 1, 1)
@@ -2891,7 +2890,7 @@ defmodule Ontic.PhoneProbes do
       end,
       disk: fn -> %{disk_total: 256_000_000_000, disk_free: 108_000_000_000} end,
       trees: fn -> %{} end,
-      name: fn _used ->
+      name: fn _used, _doing? ->
         for agent <- Enum.take(working(), 3),
             do:
               Map.new(agent, fn {k, v} -> {String.to_atom(k), v} end)

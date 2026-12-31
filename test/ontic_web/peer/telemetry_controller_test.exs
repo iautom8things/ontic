@@ -42,13 +42,12 @@ defmodule OnticWeb.Peer.TelemetryControllerTest do
     Ontic.TestEnv.put(HostTelemetry, name: name)
 
     read = %{
-      linked?: fn -> false end,
       kinds: fn -> %{cores: 4} end,
       cpu: fn -> nil end,
       memory: fn -> %{memory_total: 8 * 2 ** 30, memory_free: 2 ** 30} end,
       disk: fn -> %{} end,
       trees: fn -> %{} end,
-      name: fn _used -> working end
+      name: fn _used, _doing? -> working end
     }
 
     start_supervised!({HostTelemetry, name: name, poll: false, read: read, topic: "#{name}"})

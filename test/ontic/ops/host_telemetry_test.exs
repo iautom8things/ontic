@@ -7,7 +7,7 @@ defmodule Ontic.Ops.HostTelemetryTest do
   @moduletag spec: "ontic.platform.host_telemetry"
 
   alias Ontic.Ops.HostTelemetry
-  alias Ontic.Ops.HostTelemetry.{Readings, Working}
+  alias Ontic.Ops.HostTelemetry.{History, Readings, Working}
 
   @gib 2 ** 30
 
@@ -17,7 +17,14 @@ defmodule Ontic.Ops.HostTelemetryTest do
         {Agent,
          fn ->
            Map.merge(
-             %{linked?: false, now: 0, kinds: %{cores: 2}, cpu: {0, 1}, memory: %{}, disk: %{}}
+             %{
+               now: 0,
+               load: %{ratio: 0.2, band: :calm},
+               kinds: %{cores: 2},
+               cpu: {0, 1},
+               memory: %{},
+               disk: %{}
+             }
              |> Map.merge(%{trees: %{}, ask: nil}),
              values
            )
@@ -27,7 +34,7 @@ defmodule Ontic.Ops.HostTelemetryTest do
     test = self()
 
     read =
-      for key <- ~w(linked? now kinds cpu memory disk trees)a, into: %{} do
+      for key <- ~w(now load kinds cpu memory disk trees)a, into: %{} do
         {key,
          fn ->
            if key != :now, do: send(test, {:read, key})
@@ -35,7 +42,12 @@ defmodule Ontic.Ops.HostTelemetryTest do
          end}
       end
 
-    named = fn used -> for {id, cpu, rss} <- used, do: %{session_id: id, cpu: cpu, rss: rss} end
+    named = fn used, doing? ->
+      for {id, cpu, rss} <- used do
+        doing = if doing?, do: "Thinking"
+        %{session_id: id, name: "Agent #{id}", doing: doing, cpu: cpu, rss: rss, domain: :work}
+      end
+    end
 
     ask = fn name ->
       send(test, {:asked, name})
@@ -44,7 +56,7 @@ defmodule Ontic.Ops.HostTelemetryTest do
 
     topic = "host_telemetry:#{inspect(test)}"
     Phoenix.PubSub.subscribe(Ontic.PubSub, topic)
-    read = Map.merge(read, %{name: named, ask: ask})
+    read = Map.merge(read, %{name: named, ask: ask, clock: read.now})
     name = :"host_telemetry_#{inspect(test)}"
 
     start_supervised!({HostTelemetry, name: name, poll: false, read: read, topic: topic})
@@ -68,31 +80,25 @@ defmodule Ontic.Ops.HostTelemetryTest do
     do: %{ppid: ppid, pgid: pgid, ticks: ticks, cpu: nil, rss: rss}
 
   describe "when it reads" do
-    test "alone and unwatched it reads nothing, and linked it leaves the processes out" do
+    test "with nobody there it reads once in each slot, and asks no agent what it does" do
       {server, set} = machine(%{memory: %{memory_total: 8, memory_free: 4}})
-      assert {reading, [:linked?]} = tick(server)
-      assert reading == HostTelemetry.unknown()
-
-      set.(%{linked?: true})
       assert {%{memory_total: 8, working: nil}, reads} = tick(server)
-      assert :memory in reads
-      refute :trees in reads
-
-      # The last machine is unlinked, so nothing it said stays.
-      set.(%{linked?: false, now: 15_000})
-      assert {reading, [:linked?]} = tick(server)
-      assert reading == HostTelemetry.unknown()
+      assert :trees in reads
+      set.(%{now: 14_000})
+      assert {_reading, []} = tick(server)
+      set.(%{now: 15_000})
+      assert {%{working: nil}, [_ | _]} = tick(server)
     end
 
-    test "a viewer brings the processes, until it says so no more, ends or falls silent" do
+    test "a viewer brings the agents, until it says so no more, ends or falls silent" do
       {server, set} = machine(%{})
       viewer = {self(), "meters"}
       :ok = HostTelemetry.watch(:here, viewer, server)
-      assert {%{working: []}, reads} = tick(server)
-      assert :trees in reads
+      assert {%{working: []}, _reads} = tick(server)
 
       :ok = HostTelemetry.unwatch(viewer, server)
-      assert {%{working: nil}, [:linked?]} = tick(server)
+      set.(%{now: 15_000})
+      assert {%{working: nil}, _reads} = tick(server)
 
       page = spawn(fn -> receive(do: (:stop -> :ok)) end)
       :ok = HostTelemetry.watch(:here, {page, "meters"}, server)
@@ -101,41 +107,41 @@ defmodule Ontic.Ops.HostTelemetryTest do
       Process.exit(page, :kill)
       assert_receive {:DOWN, ^ref, :process, ^page, :killed}
       # The server hears of the end on its own monitor, which may come a moment later.
-      Ontic.RuntimeCase.eventually(fn -> HostTelemetry.tick(server).working == nil end, 1_000)
-      reads()
+      Ontic.RuntimeCase.eventually(fn -> :sys.get_state(server).viewers == %{} end, 1_000)
+      set.(%{now: 30_000})
+      assert {%{working: nil}, _reads} = tick(server)
 
       :ok = HostTelemetry.watch(:here, viewer, server)
       # It has heard of the viewer before the clock moves.
       assert {%{working: []}, _reads} = tick(server)
-      set.(%{now: 70_000})
+      set.(%{now: 100_000})
       assert {%{working: []}, _reads} = tick(server)
-      set.(%{now: 75_000})
-      assert {%{working: nil}, [:linked?]} = tick(server)
+      set.(%{now: 105_000})
+      assert {%{working: nil}, _reads} = tick(server)
     end
 
     test "a linked machine that asks counts as a viewer for a few seconds" do
       {server, set} = machine(%{})
       HostTelemetry.look("annex", server)
       assert {%{working: []}, _reads} = tick(server)
-      set.(%{now: 12_000})
+      set.(%{now: 15_000})
       assert {%{working: nil}, _reads} = tick(server)
     end
 
-    test "a page that shows a linked machine asks that one and leaves this one alone" do
+    test "a page that shows a linked machine asks that one, and names nobody of this one" do
       answer = %{HostTelemetry.unknown() | cpu: 0.5, working: []}
       {server, _set} = machine(%{ask: answer})
       :ok = HostTelemetry.watch("annex", {self(), "annex"}, server)
-      assert {reading, [:linked?]} = tick(server)
-      assert reading == HostTelemetry.unknown()
+      assert {%{working: nil}, _reads} = tick(server)
       assert_receive {:asked, "annex"}
       assert_receive {:host_telemetry_changed, "annex", ^answer}
     end
   end
 
   test "the CPU is the busy share since the last reading, and unknown after a sleep" do
-    {server, set} = machine(%{linked?: true, cpu: {100, 1_000}})
+    {server, set} = machine(%{cpu: {100, 1_000}})
     assert {%{cpu: nil, cores: 2}, _reads} = tick(server)
-    set.(%{now: 5_000, cpu: {350, 2_000}})
+    set.(%{now: 15_000, cpu: {350, 2_000}})
     assert {%{cpu: 0.25}, _reads} = tick(server)
     set.(%{now: 90_000, cpu: {900, 3_000}})
     assert {%{cpu: nil}, _reads} = tick(server)
@@ -143,23 +149,98 @@ defmodule Ontic.Ops.HostTelemetryTest do
 
   test "it tells the pages only what they would draw otherwise" do
     memory = %{memory_total: 64 * @gib, memory_free: 32 * @gib}
-    {server, set} = machine(%{linked?: true, memory: memory})
+    {server, set} = machine(%{memory: memory})
     tick(server)
     assert_received {:host_telemetry_changed, :here, %{memory_total: _}}
 
-    set.(%{now: 5_000, memory: %{memory | memory_free: 32 * @gib + 1_000_000}})
+    set.(%{now: 15_000, memory: %{memory | memory_free: 32 * @gib + 1_000_000}})
     tick(server)
     refute_received {:host_telemetry_changed, _machine, _reading}
 
-    set.(%{now: 10_000, memory: %{memory | memory_free: 31 * @gib}})
+    set.(%{now: 30_000, memory: %{memory | memory_free: 31 * @gib}})
     tick(server)
     assert_received {:host_telemetry_changed, :here, _reading}
   end
 
   test "a reading that breaks is unknown alone" do
-    {server, _set} = machine(%{linked?: true, memory: nil, cpu: nil, disk: nil, kinds: nil})
+    {server, _set} = machine(%{memory: nil, cpu: nil, disk: nil, kinds: nil})
     assert {reading, _reads} = tick(server)
     assert reading == HostTelemetry.unknown()
+  end
+
+  describe "the history" do
+    @describetag spec: "ontic.platform.host_history"
+
+    defp reading(values), do: Map.merge(HostTelemetry.unknown(), values)
+
+    defp agent(id, cpu, rss),
+      do: %{session_id: id, name: "Agent #{id}", domain: :work, doing: "x", cpu: cpu, rss: rss}
+
+    test "is kept while nobody looks, with what each agent took and its name once" do
+      tree = fn ticks -> %{"a" => %{10 => proc(1, 10, ticks, 7)}} end
+      memory = %{memory_total: 100, memory_free: 10}
+      {server, set} = machine(%{memory: memory, cpu: {0, 1_000}, trees: tree.(0)})
+      tick(server)
+      set.(%{now: 15_000, cpu: {500, 2_000}, trees: tree.(1_500)})
+      tick(server)
+
+      assert %{columns: [now, first], names: %{"a" => %{name: "Agent a"} = name}} =
+               HostTelemetry.history(server)
+
+      refute is_map_key(name, :doing)
+      # 15 seconds of one core out of two.
+      assert %{slot: 1, load: 0.2, agents: %{"a" => %{cpu: 0.5, rss: 7}}} = now
+      assert %{cpu: 0.5, memory_total: 100, memory_free: 10, working: nil} = now.reading
+      assert %{slot: 0, reading: %{cpu: nil}, agents: %{"a" => %{cpu: nil}}} = first
+      assert first.tones == %{cpu: :quiet, memory: :ink, disk: :quiet}
+    end
+
+    test "knows the total alone when the processes cannot be read" do
+      {server, _set} = machine(%{memory: %{memory_total: 100, memory_free: 10}, trees: nil})
+      tick(server)
+
+      assert %{columns: [%{reading: %{memory_free: 10}, agents: nil}]} =
+               HostTelemetry.history(server)
+    end
+
+    test "weighs the readings of a slot by the time each covers, and keeps who ended in it" do
+      add = &History.add(&1, 4, reading(%{cpu: &2}), &3, &4, %{})
+
+      assert %{columns: [column]} =
+               History.new()
+               |> add.(0.9, [agent("a", 0.8, 5), agent("b", 0.1, 5)], 1_000)
+               |> add.(0.5, [agent("b", 0.5, 6)], 3_000)
+
+      assert_in_delta column.reading.cpu, 0.6, 0.001
+      assert_in_delta column.agents["a"].cpu, 0.2, 0.001
+      assert %{rss: 0} = column.agents["a"]
+      assert_in_delta column.agents["b"].cpu, 0.4, 0.001
+      assert %{rss: 6} = column.agents["b"]
+    end
+
+    test "holds 10 minutes, leaves out what nobody read and forgets the names with their columns" do
+      add = &History.add(&1, &2, reading(%{cpu: 0.5}), &3, 15_000, %{})
+      history = History.new() |> add.(1, [agent("a", 0.1, 1)]) |> add.(3, [agent("b", 0.1, 1)])
+      assert Enum.map(history.columns, & &1.slot) == [3, 1]
+      assert Map.keys(history.names) == ["a", "b"]
+
+      history = add.(history, 41, [])
+      assert Enum.map(history.columns, & &1.slot) == [41, 3]
+      assert Map.keys(history.names) == ["b"]
+
+      # A clock that was set back.
+      assert %{columns: [%{slot: 7}], names: names} = add.(history, 7, [])
+      assert names == %{}
+    end
+
+    test "says where work waited" do
+      full = %{cpu: 0.95, memory_total: 100, memory_free: 50, memory_stall: 12.0}
+
+      history =
+        History.add(History.new(), 1, reading(full), nil, 15_000, %{ratio: 1.4, band: :hot})
+
+      assert %{columns: [%{load: 1.4, tones: %{cpu: :stuck, memory: :stuck}}]} = history
+    end
   end
 
   describe "tone/3" do

@@ -118,6 +118,7 @@ surface:
   - lib/ontic/ops/capacity/speed.ex
   - lib/ontic/ops/capacity/weight.ex
   - lib/ontic/ops/host_telemetry.ex
+  - lib/ontic/ops/host_telemetry/history.ex
   - lib/ontic/ops/host_telemetry/readings.ex
   - lib/ontic/ops/host_telemetry/working.ex
   - lib/ontic/host_catalog.ex
@@ -1375,9 +1376,9 @@ decisions:
     Ontic.Ops.HostTelemetry reads how full this machine is for the owner to
     look at: the busy share of all cores, memory with its parts, swap, the disk
     worktrees land on, and which agents work here with the CPU and memory of
-    their processes. It reads on demand: every 5 seconds while a page shows it,
-    every 15 seconds without the processes while a machine is linked and nobody
-    looks, else nothing, and never by itself in the test environment. A viewer
+    their processes. It reads every 5 seconds while a page shows it, else once
+    in every 15 seconds for the history and the linked machines, when it asks no
+    agent what it does, and never by itself in the test environment. A viewer
     counts until it says it is gone, its page ends or it is silent for 75
     seconds. A linked machine that asks counts for 12 seconds, and a page that
     shows a linked machine has that one asked every 5 seconds.
@@ -1390,6 +1391,19 @@ decisions:
     and its process group, and only one in a turn or with work of its own
     running counts as working. A snapshot carries the figures under telemetry,
     never an agent, and capabilities.telemetry says that the machine reads them.
+- id: ontic.platform.host_history
+  priority: must
+  stability: evolving
+  statement: >-
+    Ontic.Ops.HostTelemetry.history/0 answers the last 10 minutes of this
+    machine as 40 columns of 15 seconds (Ontic.Ops.HostTelemetry.History), each
+    with the reading and the load of its time, whether work waited for the CPU,
+    the memory or the disk, and what each agent that worked took of the first two. It is kept whether or not a page
+    shows it, in memory alone, so a restart empties it. A slot nobody read has
+    no column, and one whose processes could not be read knows the total alone.
+    The CPU of a column is the mean of its readings by the time each covers. An
+    agent's name stands once, beside the columns, with its domain, so that a
+    page or a link leaves out what it may not know.
 - id: ontic.platform.machine_weight
   priority: must
   stability: evolving
@@ -2119,6 +2133,7 @@ decisions:
     - ontic.platform.host_load
     - ontic.platform.machine_capacity
     - ontic.platform.host_telemetry
+    - ontic.platform.host_history
     - ontic.platform.machine_weight
     - ontic.platform.compatibility_fixtures
     - ontic.platform.versioned_settings

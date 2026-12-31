@@ -1,12 +1,13 @@
 defmodule Ontic.Ops.HostTelemetry do
   @moduledoc """
   How full this machine is right now and which agents fill it, for the owner to look at
-  (ontic.platform.host_telemetry). `Ontic.Ops.Capacity` answers for the scheduler and
+  (ontic.platform.host_telemetry), and how it was in the last 10 minutes
+  (ontic.platform.host_history). `Ontic.Ops.Capacity` answers for the scheduler and
   `Ontic.Ops.HostLoad` for the sidebar's gauge, and both go on without this one.
 
-  It reads only on demand. While a page shows the meters (`watch/3`) it reads every 5
-  seconds, with what each working agent's processes take. While a machine is linked and
-  nobody looks it reads every 15 seconds and leaves the processes out. Else it reads nothing.
+  While a page shows the meters (`watch/3`) it reads every 5 seconds and says what each
+  working agent does. Else it reads once every 15 seconds, for the history (`history/1`) and
+  for the machines that are linked, and asks no agent anything.
 
   A page that shows a linked machine's meters watches that machine by its name. Then this
   process asks it every 5 seconds, which makes this machine a viewer there.
@@ -20,11 +21,11 @@ defmodule Ontic.Ops.HostTelemetry do
   use GenServer
 
   alias Ontic.Fleet.Store
-  alias Ontic.Ops.{Capacity, DiskWatch}
-  alias Ontic.Ops.HostTelemetry.{Readings, Working}
+  alias Ontic.Ops.{DiskWatch, HostLoad}
+  alias Ontic.Ops.HostTelemetry.{History, Readings, Working}
 
   @viewed_ms to_timeout(second: 5)
-  @linked_ms to_timeout(second: 15)
+  @slot_ms to_timeout(second: History.slot_s())
   # Shares need two readings, so the second comes soon after the first.
   @soon_ms 1_100
   # An older count says nothing about now, as after a sleep.
@@ -106,9 +107,13 @@ defmodule Ontic.Ops.HostTelemetry do
   @spec topic() :: String.t()
   def topic, do: Ontic.Env.test_topic("host_telemetry")
 
-  @doc "This machine's last reading, all unknown while nothing is read."
+  @doc "This machine's last reading, all unknown before the first."
   @spec current(atom()) :: t()
   def current(server \\ server()), do: stored(server, :current) || @unknown
+
+  @doc "The last 10 minutes of this machine, newest first."
+  @spec history(atom()) :: History.t()
+  def history(server \\ server()), do: stored(server, :history) || History.new()
 
   @doc """
   The last reading of the linked machine `name`: what it answered while somebody looks, else
@@ -281,6 +286,7 @@ defmodule Ontic.Ops.HostTelemetry do
       viewers: %{},
       timer: nil,
       at: nil,
+      slot: nil,
       trees_at: nil,
       cpu: nil,
       trees: nil,
@@ -289,13 +295,12 @@ defmodule Ontic.Ops.HostTelemetry do
       asked: %{}
     }
 
-    {:ok, arm(state, @linked_ms)}
+    {:ok, arm(state, @soon_ms)}
   end
 
   defp reads do
     Map.merge(Readings.all(), %{
-      # Capacity looks every 15 seconds whether a machine is linked, and knows nothing without one.
-      linked?: fn -> Capacity.current() != Capacity.unknown() end,
+      load: &HostLoad.current/0,
       ask: &OnticWeb.LinkedTelemetry.read/1
     })
   end
@@ -322,7 +327,7 @@ defmodule Ontic.Ops.HostTelemetry do
     state = forget(state)
     first? = state.at == nil
     state = refresh(state)
-    {:noreply, arm(state, if(first?, do: next_ms(state), else: every_ms(state)))}
+    {:noreply, arm(state, if(first?, do: @soon_ms, else: every_ms(state)))}
   end
 
   # What a linked machine answered, from the process that asked it.
@@ -357,16 +362,19 @@ defmodule Ontic.Ops.HostTelemetry do
 
     seen = %{machine: machine, until: state.read.now.() + lease, ref: ref}
     state = put_in(state.viewers[viewer], seen)
+    first? = state.at == nil
 
     cond do
       known? or not state.poll? -> state
       machine == :here and fresh?(state) -> arm(state, @viewed_ms)
-      machine == :here -> state |> refresh() |> then(&arm(&1, next_ms(&1)))
+      machine == :here -> state |> refresh() |> arm(if(first?, do: @soon_ms, else: @viewed_ms))
       true -> state |> ask(machine) |> arm(@viewed_ms)
     end
   end
 
-  defp fresh?(%{trees_at: at, read: read}), do: at != nil and read.now.() - at < @viewed_ms
+  # A reading that nobody looked at names no agent.
+  defp fresh?(%{at: at, read: read, table: table}),
+    do: at != nil and current(table).working != nil and read.now.() - at < @viewed_ms
 
   defp drop(state, gone?) do
     {gone, kept} = Map.split_with(state.viewers, fn {viewer, _seen} -> gone?.(viewer) end)
@@ -397,46 +405,50 @@ defmodule Ontic.Ops.HostTelemetry do
     %{state | timer: Process.send_after(self(), :poll, ms)}
   end
 
-  defp every_ms(%{viewers: viewers}) when viewers == %{}, do: @linked_ms
-  defp every_ms(_state), do: @viewed_ms
+  # With nobody there it reads in the middle of each slot of the history, so a timer that comes
+  # a little late never leaves a slot out.
+  defp every_ms(%{viewers: viewers} = state) when viewers == %{},
+    do: @slot_ms + div(@slot_ms, 2) - rem(state.read.clock.(), @slot_ms)
 
-  defp next_ms(state),
-    do: if(state.at && watched?(state, :here), do: @soon_ms, else: every_ms(state))
+  defp every_ms(_state), do: @viewed_ms
 
   defp refresh(state) do
     machines = for {_viewer, %{machine: "" <> _ = name}} <- state.viewers, uniq: true, do: name
     state = Enum.reduce(machines, state, &ask(&2, &1))
 
-    cond do
-      watched?(state, :here) -> read(state, true)
-      safely(state.read.linked?) == true -> read(state, false)
-      true -> rest(state)
-    end
+    slot = History.slot(div(state.read.clock.(), 1000))
+    looks? = watched?(state, :here)
+
+    # A page that shows another machine comes by more often than this one needs.
+    if looks? or slot != state.slot,
+      do: read(%{state | slot: slot}, looks?),
+      else: state
   end
 
-  defp rest(%{at: nil} = state), do: state
-
-  defp rest(state) do
-    :ets.delete(state.table, :current)
-    %{state | at: nil, trees_at: nil, cpu: nil, trees: nil, disk: nil}
-  end
-
-  defp read(state, trees?) do
+  defp read(state, looks?) do
     now = state.read.now.()
     state = %{state | kinds: state.kinds || safely(state.read.kinds) || %{}}
     state = disk(state, now)
     cpu = safely(state.read.cpu)
-    {working, trees} = if trees?, do: working(state, now), else: {nil, nil}
+    {working, trees} = working(state, now, looks?)
 
     reading =
       @unknown
       |> Map.merge(Map.take(state.kinds, [:cores, :fast_cores, :slow_cores]))
       |> Map.merge(safely(state.read.memory) || %{})
       |> Map.merge(elem(state.disk, 1))
-      |> Map.merge(%{cpu: share(state.cpu, cpu && {now, cpu}, now), working: working})
+      |> Map.merge(%{cpu: share(state.cpu, cpu && {now, cpu}, now)})
 
-    put(state, :here, reading)
+    remember(state, reading, working, now)
+    put(state, :here, %{reading | working: if(looks?, do: working || [])})
     %{state | at: now, trees_at: trees && now, cpu: cpu && {now, cpu}, trees: trees}
+  end
+
+  defp remember(state, reading, working, now) do
+    load = safely(state.read.load) || %{}
+    passed = state.at && now - state.at
+    history = History.add(history(state.table), state.slot, reading, working, passed, load)
+    :ets.insert(state.table, {:history, history})
   end
 
   defp disk(%{disk: {at, _sizes}} = state, now) when now - at < @disk_ms, do: state
@@ -449,8 +461,9 @@ defmodule Ontic.Ops.HostTelemetry do
 
   defp share(_before, _after, _now), do: nil
 
-  defp working(state, now) do
-    trees = safely(state.read.trees) || %{}
+  # Without the processes the history knows the total alone.
+  defp working(state, now, looks?) do
+    trees = safely(state.read.trees)
 
     passed =
       case state do
@@ -458,8 +471,8 @@ defmodule Ontic.Ops.HostTelemetry do
         _first -> nil
       end
 
-    used = Working.used(trees, passed && state.trees, passed, state.kinds[:cores] || 1)
-    {safely(fn -> state.read.name.(used) end) || [], trees}
+    used = Working.used(trees || %{}, passed && state.trees, passed, state.kinds[:cores] || 1)
+    {trees && safely(fn -> state.read.name.(used, looks?) end), trees}
   end
 
   # In a process of its own, since a machine out of reach can take seconds.
