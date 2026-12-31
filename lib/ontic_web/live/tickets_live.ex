@@ -385,7 +385,9 @@ defmodule OnticWeb.TicketsLive do
 
   # The shell says so when a linked machine comes, goes or changes.
   def handle_info(:fleet_refreshed, socket),
-    do: {:noreply, socket |> ask_linked(true) |> ask_missing_ticket() |> reload()}
+    do:
+      {:noreply,
+       socket |> ask_linked(true) |> ask_missing_ticket() |> refresh_worker() |> reload()}
 
   def handle_info(:ask_linked_again, socket) do
     Process.send_after(self(), :ask_linked_again, @ask_again_ms)
@@ -753,7 +755,7 @@ defmodule OnticWeb.TicketsLive do
         %{
           key: ticket_key(board.slug, id),
           ticket: Map.take(ticket, ~w(id title status type priority labels blocked_by)),
-          board: Map.take(board, [:slug, :name, :domain, :machine, :lead]),
+          board: Map.take(board, [:slug, :name, :domain, :machine, :way, :lead]),
           blockers: blockers,
           current?: selection == {board.slug, id},
           patch: ticket_index_path(filters, {board.slug, id})
@@ -987,6 +989,7 @@ defmodule OnticWeb.TicketsLive do
       detail_state: :ready,
       github: AsyncResult.ok(found.url)
     )
+    |> refresh_worker()
   end
 
   # What is on the page stays when a later read gets no answer.
@@ -1140,8 +1143,8 @@ defmodule OnticWeb.TicketsLive do
   defp start_read(socket, key, read),
     do: socket |> assign(key, AsyncResult.loading()) |> start_async(key, read)
 
-  defp refresh_worker(%{assigns: %{detail: %{board: %{path: path}, ticket: ticket}}} = socket),
-    do: assign(socket, worker: live_worker(ticket["id"], path))
+  defp refresh_worker(%{assigns: %{detail: %{board: board, ticket: ticket}}} = socket),
+    do: assign(socket, worker: live_worker(ticket["id"], board))
 
   defp refresh_worker(socket), do: assign(socket, worker: nil)
 

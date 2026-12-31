@@ -68,8 +68,9 @@ defmodule OnticWeb.LinkedTicketsTest do
 
   defp cedar(%{request_path: "/peer/v1/operator/tickets/one"} = conn) do
     ticket =
-      if conn.query_params["id"] == "tr-7" do
+      if conn.query_params["id"] in ~w(tr-6 tr-7) do
         row(7, %{
+          "id" => conn.query_params["id"],
           "description" => "The **whole** story.",
           "comments" => [%{"author" => "Zuri", "text" => "Seen again."}],
           "blocks" => ["tr-8"],
@@ -82,7 +83,7 @@ defmodule OnticWeb.LinkedTicketsTest do
       "ticket" => ticket,
       "blockers" => [],
       "titles" => %{"tr-8" => "Case 8"},
-      "url" => "https://github.com/northwind/triage/tr-7"
+      "url" => if(ticket["id"] == "tr-7", do: "https://github.com/northwind/triage/tr-7")
     })
   end
 
@@ -113,13 +114,24 @@ defmodule OnticWeb.LinkedTicketsTest do
     end
   end
 
+  # The project of tr-6 is a personal one.
+  defp cedar(%{request_path: "/peer/v1/tickets/tr-" <> n} = conn) when n in ~w(6 7) do
+    Req.Test.json(conn, %{
+      "ref" => "tr-" <> n,
+      "title" => "Case " <> n,
+      "board" => "/srv/boards/triage",
+      "board_key" => "k",
+      "domain" => if(n == "6", do: "personal", else: "work")
+    })
+  end
+
   defp cedar(conn), do: Plug.Conn.send_resp(conn, 404, "")
 
-  defp online!(capabilities),
+  defp online!(capabilities, workers \\ []),
     do:
       FleetStub.online!(
         "cedar",
-        %{"capabilities" => capabilities},
+        %{"capabilities" => capabilities, "workers" => workers},
         &cedar(Plug.Conn.fetch_query_params(&1))
       )
 
@@ -208,7 +220,7 @@ defmodule OnticWeb.LinkedTicketsTest do
 
       assert has_element?(view, "#ticket-open-github")
 
-      for id <- ~w(ticket-start-worker ticket-actions ticket-editor),
+      for id <- ~w(ticket-worker ticket-actions ticket-editor),
           do: refute(has_element?(view, "#" <> id))
 
       view |> element("#toggle-ticket-history") |> render_click()
@@ -226,12 +238,101 @@ defmodule OnticWeb.LinkedTicketsTest do
     assert has_element?(view, "#ticket-unavailable")
   end
 
+  @tag spec: "ontic.web.shell.req.linked_tickets"
+  test "Start worker opens the setup on the machine of the ticket", %{conn: conn} do
+    Ontic.ToolsHelpers.seed!()
+
+    for {login, domain} <- [{"home", :personal}, {"desk", :work}],
+        do: {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, login}, domain)
+
+    online!(%{
+      "tickets" => true,
+      "harnesses" => ["claude"],
+      "profiles" => %{"claude" => ["desk", "home"]}
+    })
+
+    {:ok, view, _html} = live(conn, "/tickets/cedar--triage/tr-7")
+    render_async(view)
+    start = "/workers?board=cedar--triage&start=worker&ticket=tr-7"
+    assert has_element?(view, "#ticket-start-worker[href='#{start}']", "Start worker")
+
+    {:ok, view, _html} =
+      view |> element("#ticket-start-worker") |> render_click() |> follow_redirect(conn, start)
+
+    render_async(view)
+    assert has_element?(view, "#worker-setup", "Case 7")
+    assert has_element?(view, "#worker-setup-machine", "cedar")
+    assert has_element?(view, "#worker-setup input[value='claude:desk'][checked]")
+
+    # One that is not on GitHub has the button on its page too.
+    {:ok, view, _html} = live(conn, "/tickets/cedar--triage/tr-6")
+    render_async(view)
+
+    # Personal work gets no work login by itself, as for a ticket here.
+    {:ok, view, _html} =
+      view |> element("#ticket-start-worker") |> render_click() |> follow_redirect(conn)
+
+    render_async(view)
+    assert has_element?(view, "#worker-setup input[value='claude:home'][checked]")
+  end
+
+  @tag spec: ["ontic.web.shell.req.linked_tickets", "ontic.web.shell.req.row_menus"]
+  test "the menu of a linked row has Start worker until one runs there", %{conn: conn} do
+    online!(%{"tickets" => true})
+
+    open = fn workers ->
+      Ontic.Fleet.Store.update("cedar", &put_in(&1.snapshot["workers"], workers))
+      {:ok, view, _html} = live(conn, "/tickets")
+      render_async(view)
+      render_hook(view, "ctx_open", %{"row" => "ticket-card-cedar--triage-tr-120"})
+      assert has_element?(view, "#tickets-ctx-menu", "Open ticket")
+      view
+    end
+
+    start = "/workers?start=worker&ticket=tr-120&board=cedar--triage"
+    view = open.([])
+    assert has_element?(view, "#tickets-ctx-menu-start[href='#{start}']", "Start worker")
+
+    worker = %{"ref" => "w-1", "ticket_id" => "tr-120", "board" => "triage", "state" => "running"}
+    refute has_element?(open.([worker]), "#tickets-ctx-menu-start")
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_tickets"
+  test "a linked ticket names the worker that runs on it there", %{conn: conn} do
+    worker = %{"ref" => "w-7", "ticket_id" => "tr-7", "board" => "triage", "state" => "running"}
+    online!(%{"tickets" => true}, [worker])
+    {:ok, view, _html} = live(conn, "/tickets/cedar--triage/tr-7")
+    render_async(view)
+    thread = "/instances/cedar/chat/w-7"
+    assert has_element?(view, "#ticket-worker[href='#{thread}']", "Open worker thread")
+    refute has_element?(view, "#ticket-start-worker")
+
+    put = fn change ->
+      Ontic.Fleet.Store.update(
+        "cedar",
+        &put_in(&1.snapshot["workers"], [Map.merge(worker, change)])
+      )
+
+      send(view.pid, :fleet_refreshed)
+      render_async(view)
+    end
+
+    put.(%{"state" => "queued"})
+    assert has_element?(view, "#ticket-worker[href='/workers#worker-cedar--w-7']", "Open worker")
+    assert has_element?(view, "#ticket-worker-state", "Worker queued")
+
+    # One on another board, and one that is done, are not the worker of this ticket.
+    put.(%{"board" => "garden"})
+    assert has_element?(view, "#ticket-start-worker")
+    put.(%{"state" => "merged"})
+    assert has_element?(view, "#ticket-start-worker")
+  end
+
   @tag spec: "ontic.web.shell.req.linked_ticket_writes"
   test "a linked ticket changes on its own machine and says what came of it", %{conn: conn} do
     online!(%{"tickets" => true, "ticket_changes" => true})
     {:ok, view, _html} = live(conn, "/tickets/cedar--triage/tr-7")
     render_async(view)
-    refute has_element?(view, "#ticket-start-worker")
 
     view |> element("#edit-ticket") |> render_click()
     view |> form("#ticket-edit", %{"ticket" => %{"title" => "Case seven"}}) |> render_submit()
