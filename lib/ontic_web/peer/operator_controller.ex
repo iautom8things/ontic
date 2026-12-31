@@ -294,7 +294,8 @@ defmodule OnticWeb.Peer.OperatorController do
       actor: {:owner, "peer:" <> conn.assigns.peer_name},
       agent_id: nil,
       session_id: nil,
-      project: nil
+      # The one opened to the link that a start is in (`Scope`).
+      project: conn.assigns[:project]
     }
 
   defp ref(conn, params) do

@@ -14,6 +14,7 @@ defmodule OnticWeb.Peer.WorkerController do
   use OnticWeb, :controller
 
   alias Ontic.Domains
+  alias Ontic.Projects.Shared
   alias OnticWeb.Components.WorkerPeekDrawer
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Act, Thread}
@@ -24,16 +25,18 @@ defmodule OnticWeb.Peer.WorkerController do
 
   def show(conn, %{"ticket_ref" => ref}) do
     one = Scope.one(conn)
+    # A worker of an opened project is of the other domain.
+    focus = if conn.assigns[:opened], do: :all, else: one || :all
 
-    case WorkerCards.for_thread(ref, one || :all) do
+    case WorkerCards.for_thread(ref, focus) do
       nil ->
         conn |> put_status(404) |> json(%{error: "#{ref} has no worker any more."})
 
       view ->
         json(conn, %{
-          "ticket" => view.ticket && view.ticket.fields,
+          "ticket" => view.ticket && board?(view.worker.board, conn) && view.ticket.fields,
           "setup_problem" => view.worker |> WorkerComponents.setup_problem() |> cut(one),
-          "facts" => view |> WorkerComponents.facts() |> narrow(ref, one),
+          "facts" => view |> WorkerComponents.facts() |> narrow(ref, one, conn),
           "retry" => retry(view, one)
         })
     end
@@ -69,14 +72,14 @@ defmodule OnticWeb.Peer.WorkerController do
   defp cut(text, _one),
     do: Regex.replace(@path, text, "\\1")
 
-  defp narrow(facts, _ref, nil), do: facts
+  defp narrow(facts, _ref, nil, _conn), do: facts
 
-  defp narrow(facts, ref, one) do
+  defp narrow(facts, ref, one, conn) do
     unseen? = MapSet.member?(Scope.unseen(one), {:worker, ref})
 
     %{
       facts
-      | board: board(facts.board, one),
+      | board: if(board?(facts.board, conn), do: Path.basename(facts.board)),
         repo: facts.repo && Path.basename(facts.repo),
         worktree: facts.worktree && Path.basename(facts.worktree),
         waiting: if(unseen?, do: [], else: facts.waiting),
@@ -85,12 +88,21 @@ defmodule OnticWeb.Peer.WorkerController do
     }
   end
 
-  defp board(nil, _one), do: nil
-
-  defp board(name, one) do
-    board = Ontic.Bw.Store.board(name)
-    if board && board[:domain] == one, do: Path.basename(name)
+  # Whether the link sees the board of a worker: one of its domain, or of a project opened to it.
+  # A link for both domains sees each, also one that is gone.
+  defp board?(name, conn) do
+    case Scope.wide_reach(conn) do
+      nil -> true
+      reach -> board_in?(name && Ontic.Bw.Store.board(name), reach)
+    end
   end
+
+  defp board_in?(nil, _reach), do: false
+
+  defp board_in?(board, {:opened, only}),
+    do: board[:domain] == only or board.path in Shared.board_paths(only)
+
+  defp board_in?(board, only), do: board[:domain] == only
 
   defp retry(%{state: :ended_early, session: %{end_reason: reason}} = view, one)
        when reason in [:quota, :login_expired] do

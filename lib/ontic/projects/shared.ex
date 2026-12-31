@@ -251,6 +251,11 @@ defmodule Ontic.Projects.Shared do
     end
   end
 
+  @doc "The paths of the boards that `boards/1` gives."
+  @spec board_paths(:work | :personal) :: [Path.t()]
+  def board_paths(only),
+    do: for({_project, boards} <- boards(only), %{path: path} <- boards, uniq: true, do: path)
+
   defp closed_board?(path, closed) do
     project = Tickets.board_project(path)
     project != nil and project.id in closed

@@ -1515,7 +1515,9 @@ defmodule Ontic.Fleet.Remote do
         mark: mark(worker["mark"]) || marks[ref] || :template,
         at: time(worker["at"]),
         down: down?(peer),
-        shared?: worker["shared"] == true or Store.reads_only?(peer),
+        # Whether it takes no act from here. One of a project shared as a whole does.
+        shared?:
+          (worker["shared"] == true and worker["whole"] != true) or Store.reads_only?(peer),
         domain: domain(peer, worker)
       }
     end

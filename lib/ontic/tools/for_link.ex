@@ -377,9 +377,7 @@ defmodule Ontic.Tools.ForLink do
     Enum.uniq(own ++ opened_boards(seen))
   end
 
-  defp opened_boards(%{link: link, whole?: true}),
-    do: for({_project, boards} <- Shared.boards(link), board <- boards, do: board.path)
-
+  defp opened_boards(%{link: link, whole?: true}), do: Shared.board_paths(link)
   defp opened_boards(_seen), do: []
 
   @doc """

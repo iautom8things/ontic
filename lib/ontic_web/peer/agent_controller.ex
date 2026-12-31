@@ -116,6 +116,8 @@ defmodule OnticWeb.Peer.AgentController do
     run = for key <- @run, do: {String.to_existing_atom(key), text(params[key])}
     run = [start_id: start_id(params), place: place, work: text(params["work"])] ++ run
 
+    {caller, run} = in_opened(conn, caller, run, params)
+
     case {params["mode"], text(params["ticket_ref"]), text(params["prompt"])} do
       {mode, ref, nil} when mode in [nil, "ticket"] and is_binary(ref) ->
         reply(conn, Workers.start(caller, ref, run))
@@ -126,6 +128,20 @@ defmodule OnticWeb.Peer.AgentController do
 
       _other ->
         reply(conn, {:error, "Pass ticket_ref for a bw ticket, or prompt for an ad-hoc brief."})
+    end
+  end
+
+  # A start in a project that the link gets all of. A ticket there is started from the board it was
+  # found on.
+  defp in_opened(conn, caller, run, params) do
+    whole = Map.put(caller, :whole?, true)
+
+    with ref when is_binary(ref) <- text(params["ticket_ref"]),
+         {:ok, ticket} <- Scope.opened_ticket(conn, ref, params) do
+      {%{whole | project: ticket.project}, [{:preview_board, ticket.board} | run]}
+    else
+      nil -> {if(Scope.opened_project(conn, params["project"]), do: whole, else: caller), run}
+      _elsewhere -> {caller, run}
     end
   end
 
@@ -163,7 +179,7 @@ defmodule OnticWeb.Peer.AgentController do
         do: %{workers: Workers.status(ref, now, [{:limit, limit} | sees(conn)])},
         else: Workers.overview(now, sees(conn))
 
-    workers = answer.workers ++ Workers.opened(ref, Scope.one(conn), now)
+    workers = answer.workers ++ Workers.opened(ref, Scope.one(conn), now, whole?(conn))
     json(conn, %{answer | workers: Enum.map(workers, &(&1 |> busy() |> shown(conn)))})
   end
 
@@ -194,17 +210,22 @@ defmodule OnticWeb.Peer.AgentController do
     with {:ok, ref, _session} <- visible(conn, params) do
       opts = [
         lines: Ontic.Tools.Schema.integer(params, "lines"),
-        work_only: domain(conn) == :work
+        work_only: domain(conn) == :work and not Scope.opened_worker?(conn, ref)
       ]
 
-      reply(conn, Workers.read(Workers.remote_caller(actor(conn)), ref, opts))
+      reply(conn, Workers.read(caller_of(conn, ref), ref, opts))
     end
   end
 
   def stop(conn, params) do
     with {:ok, ref, session} <- visible(conn, params) do
-      reply(conn, Workers.stop(Workers.remote_caller(actor(conn)), ref, session: session))
+      reply(conn, Workers.stop(caller_of(conn, ref), ref, session: session))
     end
+  end
+
+  defp caller_of(conn, ref) do
+    caller = conn |> actor() |> Workers.remote_caller()
+    if Scope.opened_worker?(conn, ref), do: Map.put(caller, :whole?, true), else: caller
   end
 
   def message(conn, params) do
@@ -258,6 +279,7 @@ defmodule OnticWeb.Peer.AgentController do
         {ref, session} = run(named)
 
         if sees(conn) == [work_only: false, personal_only: false] or
+             Scope.opened_worker?(conn, ref) or
              Workers.status(ref, DateTime.utc_now(), [{:git, false} | sees(conn)]) != [],
            do: {:ok, ref, session},
            else: reply(conn, {:error, "#{named} has no worker."})

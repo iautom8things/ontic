@@ -14,7 +14,7 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
   import Phoenix.ConnTest, only: [dispatch: 5, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias Ontic.{FakeHarness, FleetStub, Instances, Repo, Workers}
+  alias Ontic.{Domains, FakeHarness, FleetStub, Instances, Projects, Repo, Workers}
   alias Ontic.Ledger.Change
   alias Ontic.Repos.Catalog
   alias Ontic.Sessions.Session
@@ -34,11 +34,14 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
     {:ok, t: t}
   end
 
-  defp post(key, action, params) do
+  defp post(key, action, params), do: call(key, :post, "operator/workers/" <> action, params)
+
+  defp call(key, method, path, params, headers \\ []) do
     build_conn()
     |> put_req_header("x-ontic-peer", "homebox")
     |> put_req_header("authorization", "Bearer " <> key)
-    |> dispatch(OnticWeb.AgentEndpoint, :post, "/peer/v1/operator/workers/" <> action, params)
+    |> Map.update!(:req_headers, &(headers ++ &1))
+    |> dispatch(OnticWeb.AgentEndpoint, method, "/peer/v1/" <> path, params)
   end
 
   defp actor_of(reason) do
@@ -393,5 +396,153 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
              |> json_response(200)
 
     assert eventually(fn -> FakeHarness.starts(log) != [] end)
+  end
+
+  describe "a link for work with all of one personal project" do
+    setup do
+      project = fn name ->
+        slug = String.downcase(name)
+        {:ok, project} = Projects.create(:owner, %{name: name, slug: slug, domain: :personal})
+        project
+      end
+
+      opened = project.("Larkspur")
+      {:ok, opened} = Projects.update_autonomy(:owner, opened, %{"linked_messages" => true})
+      closed = project.("Quillfeather")
+
+      # "beds" leads to its project by itself, "seeds" only by the owner's link.
+      t =
+        boards!(%{
+          "beds" => [project: "larkspur", domain: :personal, tickets: ~w(bed-1 bed-2)],
+          "seeds" => [domain: :personal, tickets: ~w(seed-1)],
+          "nibs" => [project: "quillfeather", domain: :personal, tickets: ~w(nib-1)]
+        })
+
+      {:ok, _link} = Projects.BoardLinks.link(opened, t.boards["seeds"])
+      level!("full")
+      cap!(0)
+      {:ok, opened: opened, closed: closed, boards: t.boards}
+    end
+
+    defp level!(level) do
+      entry = %{
+        "name" => "homebox",
+        "ssh_target" => "me@homebox",
+        "allowed_domains" => ["work"],
+        "shared_projects" => level
+      }
+
+      File.write!(Instances.peers_path(), Jason.encode!([entry]))
+      File.chmod!(Instances.peers_path(), 0o600)
+    end
+
+    defp read(path), do: call("operator-key", :get, path, nil)
+
+    @tag spec: "ontic.access.req.shared_project"
+    test "starts a worker in it, on a login of the link, and none in a closed one", c do
+      for ref <- ~w(bed-1 seed-1) do
+        found = read("tickets/#{ref}") |> json_response(200)
+        assert %{"project" => "larkspur", "domain" => "work"} = found
+        answer = post("operator-key", "start", %{"ticket_ref" => ref})
+        assert %{"status" => "queued"} = json_response(answer, 200)
+        worker = worker!(ref)
+        assert worker.project_id == c.opened.id
+        assert Domains.domain_of({worker.harness, worker.profile}) == :work
+      end
+
+      start = &post("operator-key", "start", &1)
+      assert start.(%{"ticket_ref" => "nib-1"}).status == start.(%{"ticket_ref" => "no-1"}).status
+      named = %{"ticket_ref" => "nib-1", "board" => c.boards["nibs"]}
+      assert start.(named).status == 403
+      assert Workers.get("nib-1") == nil
+      assert read("tickets/nib-1").status == 404
+
+      # A login of the other domain is refused by its name.
+      own = %{"ticket_ref" => "bed-2", "harness" => "claude", "profile" => "personal"}
+      assert start.(own).status == 422
+
+      level!("files")
+      assert start.(%{"ticket_ref" => "seed-1"}).status == 403
+      assert read("tickets/bed-1").status == 404
+    end
+
+    @tag spec: "ontic.access.req.shared_project"
+    test "reads, stops and dismisses its workers, and knows none of a closed one", c do
+      insert = fn ref, project ->
+        insert_worker!(%{
+          ticket_ref: ref,
+          title: "Digs",
+          repo: "/tmp/x",
+          project_id: project.id,
+          domain: :personal,
+          board: c.boards["beds"],
+          status: :queued
+        })
+      end
+
+      beds = %{path: c.boards["beds"], slug: "beds", name: "beds", domain: :personal}
+      :ok = Ontic.Bw.Store.put_for_test(beds, [])
+      insert.("bed-1", c.opened)
+      insert.("nib-1", c.closed)
+
+      told = fn ->
+        rows = read("snapshot?shared=1") |> json_response(200) |> Map.fetch!("workers")
+        Map.new(rows, &{&1["ref"], &1})
+      end
+
+      assert %{"bed-1" => %{"shared" => true, "whole" => true, "board" => "beds"}} = told.()
+      refute is_map_key(told.(), "nib-1")
+      assert %{"facts" => _facts} = read("operator/workers/bed-1") |> json_response(200)
+      assert read("operator/workers/nib-1").status == 403
+
+      for action <- ~w(stop dismiss start_now retry),
+          do: assert(post("operator-key", action, %{"ticket_ref" => "nib-1"}).status == 403)
+
+      level!("files")
+      refute is_map_key(told.()["bed-1"], "whole")
+      assert read("operator/workers/bed-1").status == 403
+      assert post("operator-key", "stop", %{"ticket_ref" => "bed-1"}).status == 403
+
+      level!("full")
+      assert post("operator-key", "stop", %{"ticket_ref" => "bed-1"}).status == 200
+      assert worker!("bed-1").status != :queued
+      assert worker!("nib-1").status == :queued
+    end
+
+    @tag spec: ["ontic.access.req.shared_project", "ontic.workers.remote_callers"]
+    test "an agent of the link does so with its key for work", c do
+      headers = [{"x-ontic-agent", "coordinator"}, {"x-ontic-session", Ecto.UUID.generate()}]
+      agent = &call("work-key", &1, "agent/workers/" <> &2, &3, headers)
+
+      start = &agent.(:post, "start", &1)
+      assert %{"status" => "queued"} = start.(%{"ticket_ref" => "seed-1"}) |> json_response(200)
+      worker = worker!("seed-1")
+      assert worker.project_id == c.opened.id
+      assert Domains.domain_of({worker.harness, worker.profile}) == :work
+
+      none = start.(%{"ticket_ref" => "no-1"}) |> json_response(422)
+      said = start.(%{"ticket_ref" => "nib-1"}) |> json_response(422)
+      assert said["error"] == String.replace(none["error"], "no-1", "nib-1")
+      brief = &start.(%{"prompt" => "Write the plan.", "project" => &1})
+      none = brief.("no-project") |> json_response(422)
+      said = brief.("quillfeather") |> json_response(422)
+      assert said["error"] == String.replace(none["error"], "no-project", "quillfeather")
+
+      status = fn -> agent.(:get, "status", %{}) |> json_response(200) end
+      assert [%{"ticket" => "seed-1", "harness" => _program}] = status.()["workers"]
+      read = agent.(:get, "read", %{"ticket_ref" => "seed-1"})
+      assert json_response(read, 200)
+
+      level!("files")
+      assert [row] = status.()["workers"]
+      assert row |> Map.keys() |> Enum.sort() == ~w(project state ticket title)
+      assert agent.(:get, "read", %{"ticket_ref" => "seed-1"}).status == 422
+      assert start.(%{"ticket_ref" => "bed-1"}).status == 422
+      assert agent.(:post, "stop", %{"ticket_ref" => "seed-1"}).status == 422
+
+      level!("full")
+      assert agent.(:post, "stop", %{"ticket_ref" => "seed-1"}).status == 200
+      assert worker!("seed-1").status != :queued
+    end
   end
 end

@@ -366,6 +366,8 @@ defmodule Ontic.Workers do
     end
   end
 
+  # The link of the caller gets all of the project (ontic.access.req.shared_project).
+  defp worker_scope(%{whole?: true}), do: {:agent, :personal}
   defp worker_scope(caller), do: Bw.scope(caller.actor)
 
   # A personal board's tickets stay out of sight of a work session until the owner
@@ -408,7 +410,7 @@ defmodule Ontic.Workers do
     with {:ok, instruction} <-
            Commitment.authorize(caller, ticket, opts[:pm_revision]),
          {:ok, run} <- run_on(opts),
-         run = place(run, ticket_domain(ticket), opts[:account]),
+         run = place(run, login_domain(caller, ticket_domain(ticket)), opts[:account]),
          :ok <- domain(caller, ticket.project || ticket_domain(ticket), run),
          {:ok, run} <- with_effort(run, opts),
          :ok <- Admission.login(run, opts[:place]) do
@@ -651,6 +653,10 @@ defmodule Ontic.Workers do
 
   defp place(run, domain, _account), do: for_domain(run, domain)
 
+  # A link for one domain gives its own logins, also in a project of the other one that the owner
+  # opened to it.
+  defp login_domain(caller, domain), do: link_domain(caller.actor) || domain
+
   # A worker the call names no profile for runs on a login of its ticket's
   # domain (ontic.workers.work_profile_default), so it answers its PM inside
   # that domain. The template's profile stays when it already fits, and when
@@ -767,6 +773,9 @@ defmodule Ontic.Workers do
   defp login_refusal(%{actor: {:agent, _, _, _}, session_id: id}, project, profile) do
     Domains.Crossing.login(id && Repo.get(Session, id), project, profile)
   end
+
+  # With all of the project the owner said yes to a login of the link's domain.
+  defp login_refusal(%{whole?: true}, _project, profile), do: Domains.refusal(profile)
 
   defp login_refusal(%{actor: {:remote_agent, _, _, _, _}}, project, profile),
     do: Domains.agent_refusal(project, profile)
@@ -1696,7 +1705,12 @@ defmodule Ontic.Workers do
          :ok <- valid_from(opts[:from]),
          {:ok, run} <- run_on(opts),
          {:ok, target} <- brief_target(caller, opts),
-         run = place(run, brief_domain(target.project, target.domain), opts[:account]),
+         run =
+           place(
+             run,
+             login_domain(caller, brief_domain(target.project, target.domain)),
+             opts[:account]
+           ),
          :ok <- domain(caller, target.project || target.domain, run),
          {:ok, run} <- with_effort(run, opts),
          :ok <- Admission.login(run, opts[:place]),
@@ -3525,11 +3539,12 @@ defmodule Ontic.Workers do
   @doc """
   The workers that a machine whose link serves `only` sees of the other domain, since the
   owner opened their projects to it: newest first, or `ticket_ref`'s alone. Each says what it
-  works on and its state, and nothing of how it runs. One that waits only for what that link may
+  works on and its state, and nothing of how it runs, but with `whole?`, for a link that gets all of
+  these projects. One that waits only for what that link may
   not see does not read as waiting (`OnticWeb.Peer.Scope.unseen/1`).
   """
-  @spec opened(String.t() | nil, :work | :personal | nil, DateTime.t()) :: [map()]
-  def opened(ticket_ref, only, now) do
+  @spec opened(String.t() | nil, :work | :personal | nil, DateTime.t(), boolean()) :: [map()]
+  def opened(ticket_ref, only, now, whole? \\ false) do
     shared = Shared.with_link(only)
     newest = [desc: dynamic([w], w.inserted_at), desc: dynamic([w], w.ticket_ref)]
     one = if ticket_ref, do: dynamic([w], w.ticket_ref == ^ticket_ref), else: true
@@ -3550,7 +3565,8 @@ defmodule Ontic.Workers do
     |> Enum.filter(&(&1.ticket_ref in open))
     |> views(now)
     |> Enum.map(&if({:worker, &1.id} in unseen, do: unasked(&1), else: &1))
-    |> Enum.map(&(&1 |> answer() |> Map.take([:ticket, :title, :project, :state])))
+    |> Enum.map(&answer/1)
+    |> Enum.map(&if(whole?, do: &1, else: Map.take(&1, [:ticket, :title, :project, :state])))
   end
 
   # A worker as it stands without what waits for the owner.
