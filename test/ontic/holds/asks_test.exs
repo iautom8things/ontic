@@ -162,6 +162,8 @@ defmodule Ontic.Holds.AsksTest do
     assert {:ask, hold} = Gate.ask(call.("req-1", "mix test"), context)
     {:ok, _} = Holds.approve(:owner, hold, scope: :session)
     await_event(id, {:approval_resolved, %{decision: :allow}})
+    # The program writes its log once it read the answer, and then the turn goes on to its end.
+    await_event(id, {:turn_done, _})
     assert [%{"value" => "allow"}] = FakeHarness.entries(log, "approval")
 
     assert Gate.ask(call.("req-2", "mix test"), context) == :allow
@@ -198,6 +200,7 @@ defmodule Ontic.Holds.AsksTest do
     assert allowed.answer == %{"note" => "Only the test folder."}
     # No program takes words with an allow.
     await_event(id, {:approval_resolved, %{decision: :allow}})
+    await_event(id, {:turn_done, _})
     assert [%{"value" => "allow"}] = FakeHarness.entries(log, "approval")
 
     told = fn -> Enum.filter(FakeHarness.prompts(log), &(&1["text"] =~ "test folder")) end
