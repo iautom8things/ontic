@@ -137,7 +137,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
-  alias OnticWeb.Peer.{Piece, ReadController, Scope, ScribeNote}
+  alias OnticWeb.Peer.{Body, Piece, ReadController, Scope, ScribeNote}
   alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, Info, Lineage, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
@@ -1671,37 +1671,18 @@ defmodule OnticWeb.Peer.OperatorController do
   @doc "Takes one file for the thread's next message: its bytes are the body, its name a parameter."
   def thread_file(conn, %{"slug" => slug, "name" => name}) when is_binary(name) do
     with %Thread{} = thread <- load_thread(conn, slug) do
-      path = Path.join(System.tmp_dir!(), "ontic-peer-" <> Ecto.UUID.generate())
+      stored =
+        Body.with_file(conn, fn conn, path ->
+          with {:ok, ref} <- Attachments.receive_file(file_scope(thread), path, name),
+               do: json(conn, Map.take(ref, [:id, :name, :mime, :width, :height]))
+        end)
 
-      try do
-        with {:ok, conn} <- File.open(path, [:write, :binary, :exclusive], &save_body(conn, &1)),
-             {:ok, ref} <- Attachments.receive_file(file_scope(thread), path, name) do
-          json(conn, Map.take(ref, [:id, :name, :mime, :width, :height]))
-        else
-          {:error, reason} -> reply(conn, 422, %{error: Attachments.file_message(reason)})
-        end
-      after
-        File.rm(path)
-      end
+      with {:error, reason} <- stored,
+           do: reply(conn, 422, %{error: Attachments.file_message(reason)})
     end
   end
 
   def thread_file(conn, _params), do: reply(conn, 422, %{error: "Name the file."})
-
-  defp save_body(conn, device) do
-    case read_body(conn, length: 1_000_000) do
-      {:more, bytes, conn} ->
-        :ok = IO.binwrite(device, bytes)
-        save_body(conn, device)
-
-      {:ok, bytes, conn} ->
-        :ok = IO.binwrite(device, bytes)
-        conn
-
-      {:error, reason} ->
-        raise "the other machine stopped sending: #{inspect(reason)}"
-    end
-  end
 
   defp file_scope(thread), do: Thread.image_scope(thread, Runtime.lookup(thread.key))
 

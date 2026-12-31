@@ -3709,12 +3709,25 @@ defmodule Ontic.Fleet.Remote do
          do: {:ok, Enum.reverse(files)}
   end
 
-  defp put_file(instance, slug, %{path: path, name: name}) do
+  defp put_file(instance, slug, file), do: post_file(instance, thread_url(slug) <> "/files", file)
+
+  @doc """
+  Sends a file for project `slug` of the peer, from the disk and once. Answers what the owner
+  reads. A file that the peer has already comes in a second time.
+  """
+  @spec put_upload(String.t(), String.t(), %{path: Path.t(), name: String.t()}) ::
+          {:ok, map()} | {:error, term()}
+  def put_upload(instance, slug, file) do
+    slug = URI.encode(slug, &URI.char_unreserved?/1)
+    post_file(instance, "/peer/v1/operator/projects/#{slug}/uploads", file)
+  end
+
+  defp post_file(instance, url, %{path: path, name: name}) do
     with {:ok, req} <- Peer.rpc(instance),
          true <- File.regular?(path) || {:error, {:refused, "#{name} is no longer here."}} do
       req
       |> Req.post(
-        url: thread_url(slug) <> "/files",
+        url: url,
         params: [name: name],
         headers: [{"content-type", "application/octet-stream"}],
         body: File.stream!(path, 65_536),

@@ -17,7 +17,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   use OnticWeb, :html
 
   import OnticWeb.ProjectComponents,
-    only: [domain_label: 1, project_threads: 1, thread_rows: 4]
+    only: [domain_label: 1, project_threads: 1, thread_rows: 4, upload_list: 1]
 
   import OnticWeb.ShellComponents, only: [lamp: 1, page: 1, page_head: 1, peer_unreachable: 1]
   import OnticWeb.WorkerComponents, only: [remote_worker_object: 1]
@@ -30,8 +30,19 @@ defmodule OnticWeb.ProjectLive.Linked do
   alias Ontic.Projects.Repository
   alias OnticWeb.Components.{LinkedProjectSheet, WorkerMenu}
   alias OnticWeb.LinkedProjectEdit
-  alias OnticWeb.ProjectLive.{LinkedBoard, LinkedHandover, LinkedWork, LinkedWorktrees, Tabs}
-  alias OnticWeb.ProjectLive.{Facts, LinkedAccounts, LinkedSources}
+
+  alias OnticWeb.ProjectLive.{
+    Facts,
+    LinkedAccounts,
+    LinkedBoard,
+    LinkedHandover,
+    LinkedSources,
+    LinkedUploads,
+    LinkedWork,
+    LinkedWorktrees,
+    Tabs
+  }
+
   alias OnticWeb.{LinkedProjects, WorkerCards}
 
   @read_again_ms 3_000
@@ -75,11 +86,14 @@ defmodule OnticWeb.ProjectLive.Linked do
        edit?: false,
        archiving?: false,
        reloading?: false,
+       sending: nil,
+       unsent: [],
        show_all_threads: false,
        show_ended: false,
        ctx: nil
      )
      |> put()
+     |> LinkedUploads.allow()
      |> read()}
   end
 
@@ -271,6 +285,11 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_event("remote-reload", _params, socket),
     do: {:noreply, socket |> assign(reloading?: true) |> read()}
 
+  def handle_event("validate-upload", _params, socket), do: {:noreply, socket}
+
+  def handle_event("cancel-upload", %{"ref" => ref}, socket),
+    do: {:noreply, LinkedUploads.cancel(socket, ref)}
+
   # The pin is this machine's own, so it takes no answer from there.
   def handle_event("remote-pin", %{"pin" => pin}, socket) when pin in ~w(true false) do
     %{instance: instance, slug: slug, name: name} = socket.assigns
@@ -364,6 +383,9 @@ defmodule OnticWeb.ProjectLive.Linked do
      |> put()
      |> read_tab()}
   end
+
+  def handle_async(:linked_upload, answer, socket),
+    do: {:noreply, socket |> LinkedUploads.answered(answer) |> read()}
 
   def handle_async(:linked_archive, answer, socket) do
     name = socket.assigns.name
@@ -635,6 +657,14 @@ defmodule OnticWeb.ProjectLive.Linked do
               >
                 Edit project
               </:item>
+              <:item
+                :if={@own?}
+                id="remote-menu-upload"
+                icon="hero-arrow-up-tray-mini"
+                for={@uploads.transcript.ref}
+              >
+                Upload files
+              </:item>
               <:item id="remote-menu-reload" icon="hero-arrow-path-mini" on_pick="remote-reload">
                 Reload project
               </:item>
@@ -658,6 +688,16 @@ defmodule OnticWeb.ProjectLive.Linked do
           </div>
         </:actions>
       </.page_head>
+      <form
+        :if={@own?}
+        id="upload-form"
+        phx-change="validate-upload"
+        phx-submit="validate-upload"
+        class="sr-only"
+      >
+        <.live_file_input upload={@uploads.transcript} />
+      </form>
+      <.upload_list upload={@uploads.transcript} to={@instance} />
       <.live_component
         :if={@edit? and @own?}
         module={LinkedProjectSheet}

@@ -392,6 +392,13 @@ defmodule OnticWeb.AgentRouter do
     post "/", ProjectController, :save, log: false
   end
 
+  # A file of the owner for a project here, from the same page.
+  scope "/peer/v1/operator/projects/:slug/uploads", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    post "/", ProjectController, :upload, log: false
+  end
+
   # The worktrees of a project here, for the same page.
   scope "/peer/v1/operator/projects/:slug/worktrees", OnticWeb.Peer do
     pipe_through :peer_operator

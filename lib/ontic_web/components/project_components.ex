@@ -1365,9 +1365,11 @@ defmodule OnticWeb.ProjectComponents do
   defp source_kind(kind), do: Ontic.Ontology.Source.label(kind)
 
   @doc """
-  Files being uploaded, each with its own progress, or why it failed.
+  Files being uploaded, each with its own progress, or why it failed. One that this machine has
+  whole goes on `to` a linked machine, one after the other.
   """
   attr :upload, :map, required: true
+  attr :to, :string, default: nil
 
   def upload_list(assigns) do
     ~H"""
@@ -1403,7 +1405,7 @@ defmodule OnticWeb.ProjectComponents do
           <% end %>
         </span>
         <span :if={entry.valid?} class="shrink-0 text-meta text-graphite tabular-nums">
-          {entry.progress}%
+          {if @to && entry.done?, do: "Sending to #{@to}", else: "#{entry.progress}%"}
         </span>
         <.icon_button
           icon="hero-x-mark-mini"
@@ -1416,6 +1418,20 @@ defmodule OnticWeb.ProjectComponents do
     </div>
     """
   end
+
+  @doc "What the owner reads once a file is stored."
+  def uploaded(upload) do
+    if Ontic.Sources.readable?(upload.path),
+      do: "Uploaded #{upload.name}.",
+      else:
+        "Uploaded #{upload.name}. Ontic can't read this kind of file, so it finds no facts in it."
+  end
+
+  @doc "Why the file `name` was not stored."
+  def not_saved(:enospc, name),
+    do: "The disk is full, so #{name} was not saved. Free some space, then upload it again."
+
+  def not_saved(_reason, name), do: "Could not save #{name}. Upload it again."
 
   @doc "Why an upload was refused."
   def upload_error({:writer_failure, :enospc}),

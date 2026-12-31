@@ -3680,25 +3680,9 @@ defmodule OnticWeb.ProjectLive do
       {:ok, %{upload: upload}} ->
         {:noreply, socket |> put_flash(:info, uploaded(upload)) |> load_show()}
 
-      {:error, :enospc} ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "The disk is full, so #{entry.client_name} was not saved. Free some space, then upload it again."
-         )}
-
-      {:error, _reason} ->
-        {:noreply,
-         put_flash(socket, :error, "Could not save #{entry.client_name}. Upload it again.")}
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, not_saved(reason, entry.client_name))}
     end
-  end
-
-  defp uploaded(upload) do
-    if Ontic.Sources.readable?(upload.path),
-      do: "Uploaded #{upload.name}.",
-      else:
-        "Uploaded #{upload.name}. Ontic can't read this kind of file, so it finds no facts in it."
   end
 
   ## Writes
