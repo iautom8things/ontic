@@ -117,9 +117,20 @@ defmodule OnticWeb.LinkedProjectAutonomyTest do
 
     settle(view)
     assert has_element?(view, "#project-autonomy-error", "changed on annex meanwhile")
-    assert has_element?(view, "#project-autonomy-slack-channels[value='C0GATES']")
+    # What was typed stays, with what holds there under it, until it is saved.
+    assert has_element?(view, "#project-autonomy-slack-channels[value='C0LOCKS']")
+    assert has_element?(view, "#project-autonomy-kept-slack_channels", "On annex now: C0GATES")
     refute on?(view, "slack_reply")
     assert kept(c.project) == %{"slack_channels" => ["C0GATES"]}
+
+    turn(view, "jira_edit")
+    settle(view)
+    assert has_element?(view, "#project-autonomy-slack-channels[value='C0LOCKS']")
+
+    view |> element("#project-autonomy-allowlists") |> render_submit()
+    settle(view)
+    assert %{"slack_channels" => ["C0LOCKS"], "jira_edit" => true} = kept(c.project)
+    refute has_element?(view, "#project-autonomy-error, #project-autonomy-kept-slack_channels")
   end
 
   test "over a link for work they are there to read, without a word of the other domain", c do

@@ -3,7 +3,8 @@ defmodule OnticWeb.ProjectLive.LinkedAutonomy do
   The autonomy settings on the page of a project on a linked machine
   (ontic.web.project.req.linked_autonomy), drawn by the card a project here has
   (`OnticWeb.ProjectLive.AutonomyCard`). They are asked with the Overview and saved there one tap
-  at a time. What stands there stays until the next answer.
+  at a time. What stands there stays until the next answer, and what the owner typed into the two
+  lists until it is saved.
   """
   use OnticWeb, :html
 
@@ -12,7 +13,7 @@ defmodule OnticWeb.ProjectLive.LinkedAutonomy do
   alias OnticWeb.LinkedAutonomy
   alias OnticWeb.ProjectLive.AutonomyCard
 
-  def new, do: %{found: nil, silent: nil, error: nil, saving?: false}
+  def new, do: %{found: nil, silent: nil, error: nil, saving?: false, typed: nil}
 
   @doc "Reads them when the project there was read and is not only shared with this machine."
   def read(%{assigns: %{instance: name, slug: slug, project: %{} = project}} = socket) do
@@ -36,8 +37,11 @@ defmodule OnticWeb.ProjectLive.LinkedAutonomy do
   def handle_event("toggle-project-autonomy", %{"key" => key}, socket),
     do: save(socket, &if(is_boolean(&1[key]), do: %{key => not &1[key]}, else: %{}))
 
-  def handle_event("save-project-autonomy-allowlists", %{"autonomy" => params}, socket),
-    do: save(socket, &Map.reject(AutonomyCard.allowlists(params), fn {k, v} -> &1[k] == v end))
+  def handle_event("save-project-autonomy-allowlists", %{"autonomy" => params}, socket) do
+    socket
+    |> change(typed: Map.take(params, ~w(slack_channels jira_projects)))
+    |> save(&Map.reject(AutonomyCard.allowlists(params), fn {k, v} -> &1[k] == v end))
+  end
 
   def handle_event(_event, _params, socket), do: socket
 
@@ -68,11 +72,14 @@ defmodule OnticWeb.ProjectLive.LinkedAutonomy do
         change(socket,
           found: found,
           error:
-            "They changed on #{name} meanwhile, so nothing was saved. This is how they are now."
+            "They changed on #{name} meanwhile, so nothing was saved. This is how they are now." <>
+              if(socket.assigns.autonomy.typed, do: " What you typed is still here.", else: "")
         )
 
       {:ok, {:ok, found}} ->
-        socket |> change(found: found) |> put_flash(:info, "Saved autonomy settings.")
+        socket
+        |> change(found: found, typed: unsaved(socket.assigns.autonomy.typed, found.settings))
+        |> put_flash(:info, "Saved autonomy settings.")
 
       {:ok, {:error, why}} ->
         socket |> change(error: why) |> read()
@@ -80,6 +87,14 @@ defmodule OnticWeb.ProjectLive.LinkedAutonomy do
       {:exit, _reason} ->
         socket |> change(error: "Could not save autonomy settings.") |> read()
     end
+  end
+
+  # A switch can be saved while the lists still wait.
+  defp unsaved(nil, _settings), do: nil
+
+  defp unsaved(typed, settings) do
+    lists = AutonomyCard.allowlists(typed)
+    if lists == Map.take(settings, Map.keys(lists)), do: nil, else: typed
   end
 
   attr :autonomy, :map, required: true
@@ -97,6 +112,8 @@ defmodule OnticWeb.ProjectLive.LinkedAutonomy do
       domain={@domain}
       error={@autonomy.error}
       saving?={@autonomy.saving?}
+      typed={@autonomy.typed}
+      instance={@instance}
       writes?={@autonomy.found.writes?}
     >
       <:note :if={!@autonomy.found.writes?}>

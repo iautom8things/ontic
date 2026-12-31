@@ -42,6 +42,8 @@ defmodule OnticWeb.ProjectLive.AutonomyCard do
   attr :error, :string, default: nil
   attr :writes?, :boolean, default: true, doc: "whether they can be changed from here"
   attr :saving?, :boolean, default: false
+  attr :typed, :map, default: nil, doc: "the two lists as typed, while they are not saved"
+  attr :instance, :string, default: nil, doc: "the machine of the project, when it is another one"
 
   slot :note, doc: "why they cannot be changed from here"
 
@@ -55,14 +57,8 @@ defmodule OnticWeb.ProjectLive.AutonomyCard do
           items != [],
           do: {title, items}
 
-    allowlist_form =
-      to_form(
-        %{
-          "slack_channels" => Enum.join(eff["slack_channels"] || [], ", "),
-          "jira_projects" => Enum.join(eff["jira_projects"] || [], ", ")
-        },
-        as: :autonomy
-      )
+    kept = Map.new(~w(slack_channels jira_projects), &{&1, Enum.join(eff[&1] || [], ", ")})
+    allowlist_form = to_form(Map.merge(kept, assigns.typed || %{}), as: :autonomy)
 
     assigns =
       assign(assigns,
@@ -71,6 +67,7 @@ defmodule OnticWeb.ProjectLive.AutonomyCard do
         # The domain of the links that keep this project out.
         other: if(assigns.domain == :work, do: :personal, else: :work),
         groups: groups,
+        kept: kept,
         allowlist_form: allowlist_form
       )
 
@@ -137,22 +134,28 @@ defmodule OnticWeb.ProjectLive.AutonomyCard do
         phx-submit="save-project-autonomy-allowlists"
         class="mt-4 grid gap-3 border-t border-line pt-4 sm:grid-cols-2"
       >
-        <.input
-          id="project-autonomy-slack-channels"
-          field={@allowlist_form[:slack_channels]}
-          label="Slack channel IDs"
-          placeholder="Blank allows any channel"
-          autocomplete="off"
-          readonly={!@writes?}
-        />
-        <.input
-          id="project-autonomy-jira-projects"
-          field={@allowlist_form[:jira_projects]}
-          label="Jira project keys"
-          placeholder="Blank allows any project"
-          autocomplete="off"
-          readonly={!@writes?}
-        />
+        <div>
+          <.input
+            id="project-autonomy-slack-channels"
+            field={@allowlist_form[:slack_channels]}
+            label="Slack channel IDs"
+            placeholder="Blank allows any channel"
+            autocomplete="off"
+            readonly={!@writes?}
+          />
+          <.kept_there :if={@typed && @error} key="slack_channels" {assigns} />
+        </div>
+        <div>
+          <.input
+            id="project-autonomy-jira-projects"
+            field={@allowlist_form[:jira_projects]}
+            label="Jira project keys"
+            placeholder="Blank allows any project"
+            autocomplete="off"
+            readonly={!@writes?}
+          />
+          <.kept_there :if={@typed && @error} key="jira_projects" {assigns} />
+        </div>
         <div :if={@writes?} class="flex items-center justify-end sm:col-span-2">
           <.button
             id="project-autonomy-save-allowlists"
@@ -167,6 +170,19 @@ defmodule OnticWeb.ProjectLive.AutonomyCard do
         </div>
       </.form>
     </section>
+    """
+  end
+
+  # What the machine has, under a field with something else typed in it.
+  defp kept_there(assigns) do
+    ~H"""
+    <p
+      :if={@typed[@key] != @kept[@key]}
+      id={"project-autonomy-kept-" <> @key}
+      class="mt-1 text-meta text-graphite"
+    >
+      On {@instance} now: {if @kept[@key] == "", do: "any", else: @kept[@key]}
+    </p>
     """
   end
 
