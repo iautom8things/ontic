@@ -153,7 +153,6 @@ defmodule OnticWeb.LinkedBackfill do
     list = Sources.proposed_list(project) || Sources.approved_list(project)
 
     %{
-      "now" => DateTime.utc_now(),
       "handover" => Handover.handover?(project),
       "from" => project.handover_from,
       "login" => Backfill.profile_label(project),
@@ -376,7 +375,7 @@ defmodule OnticWeb.LinkedBackfill do
   defp found({:ok, %{"run" => %{} = run} = body}, name) do
     {:ok,
      %{
-       now: time(body["now"]) || DateTime.utc_now(),
+       now: DateTime.utc_now(),
        handover?: body["handover"] == true,
        from: text(body["from"]) || "",
        login: text(body["login"]),

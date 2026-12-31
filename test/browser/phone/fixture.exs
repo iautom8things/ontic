@@ -2134,7 +2134,6 @@ defmodule Ontic.PhoneProbes do
     ]
 
     %{
-      "now" => DateTime.utc_now(),
       "handover" => false,
       "from" => nil,
       "login" => "Claude work",
