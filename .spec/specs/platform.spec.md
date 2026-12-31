@@ -1392,6 +1392,18 @@ decisions:
     Ontic.Fleet.Remote.host_load/1 checks and bands again here; an older
     peer, or a 1 minute load or core count that is negative, not a number or
     past a sane bound, reads as nil, so no peer can break the rail.
+- id: ontic.platform.load_news
+  priority: must
+  stability: evolving
+  statement: >-
+    The event stream of a linked machine tells the load at most every 30
+    seconds, and only when it reads otherwise there than the last one that went
+    out (OnticWeb.Peer.LoadNews): another band, work that begins
+    or ends to wait, a figure that comes or goes, the CPU's mean of a minute
+    that moved by a tenth, the load by a fifth, or memory, swap or disk by a
+    twentieth of its size. A new band goes out at once. Each load that goes out wakes every
+    open page there, so one that says the same is left out. A page that shows
+    the meters asks for readings of its own (ontic.platform.host_telemetry).
 - id: ontic.platform.machine_capacity
   priority: must
   stability: evolving
@@ -2196,6 +2208,7 @@ decisions:
     - ontic.platform.refused_read_shown
     - ontic.platform.file_server_watchdog
     - ontic.platform.host_load
+    - ontic.platform.load_news
     - ontic.platform.machine_capacity
     - ontic.platform.host_telemetry
     - ontic.platform.host_history
