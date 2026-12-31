@@ -13270,6 +13270,7 @@ defmodule OnticWeb.ThreadLive do
             // beforeUpdate the list is empty and the page measures short.
             const patch = e => {
               if (!e.detail?.contains(this.el)) return
+              this.takeBack()
               this.holdAbove()
               this.preUpdate = this.measure()
             }
@@ -13738,6 +13739,7 @@ defmodule OnticWeb.ThreadLive do
               this.place = nextPlace
               this.pages = 0
               this.returning = false
+              this.again = null
               this.newest = this.marked = null
               this.tail = []
               this.locks.clear()
@@ -13776,6 +13778,10 @@ defmodule OnticWeb.ThreadLive do
               const same = this.unvisited && this.historySeq === "1" && this.follows()
               this.historySeq = nextSeq
               this.earlier = revision
+              // The same page of the same thread is read anew, such as when an answer wakes its
+              // session. That is no visit, so what they read stays where it stood before the first
+              // patch of it. A window around an older turn is another page.
+              if (!this.preUpdate?.centered) this.again ||= this.preUpdate?.anchor
               if (!nextLoading) {
                 this.open(stay || same)
               } else {
@@ -13806,6 +13812,11 @@ defmodule OnticWeb.ThreadLive do
             this.earlier = revision
             const prev = this.preUpdate
             this.preUpdate = null
+            // The first patch of a new read already moves the lines, and what is there still shows.
+            if (nextLoading && prev && prev.place === this.place && !prev.centered && !this.follows()) {
+              this.again ||= prev.anchor
+              this.restore(this.again)
+            }
             if (!nextLoading && prev && prev.place === this.place) {
               const curWidth = this.col?.offsetWidth || 0
               const widthChanged = curWidth !== prev.colWidth
@@ -13859,7 +13870,8 @@ defmodule OnticWeb.ThreadLive do
             if (reply && !("newestCopy" in reply.dataset)) reply.dataset.newestCopy = ""
           },
           open(stay = false) {
-            const back = this.returning ? this.preUpdate?.anchor || this.rejoinAnchor : null
+            const back = this.returning ? this.preUpdate?.anchor || this.rejoinAnchor : this.again
+            this.again = null
             cancelAnimationFrame(this.frame)
             clearTimeout(this.pillShowTimer)
             this.pillShowTimer = null
@@ -13909,6 +13921,13 @@ defmodule OnticWeb.ThreadLive do
               this.mode = "free"
               this.last = s.scrollTop
               if (!this.firstNew(this.loadScroll())) this.see(this.el.querySelector("#entries")?.lastElementChild || null)
+            } else if (back && this.restore(back)) {
+              this.mode = "free"
+              this.restoreGuardUntil = Date.now() + 120
+              this.placed = true
+              // The card they answered goes on being what stays.
+              if (back.under) this.card = {id: back.id, seen: false}
+              this.colAnchor = this.visibleAnchor()
             } else if (!stay && this.lost(saved)) {
               this.mode = "free"
               this.restoreGuardUntil = Date.now() + 120
@@ -14157,14 +14176,19 @@ defmodule OnticWeb.ThreadLive do
                 const outside = entries.some(e => e.target !== this.col && !this.el.contains(e.target))
                 this.queueFollow(lost !== 0 || outside)
               }
-            // The dock lies over the thread, so a taller one moves no text. At the end the browser
-            // pulls the page down as the dock gets lower, and that is taken back.
-            } else if (this.last - this.scroller.scrollTop > 0.5 && this.gap() < 1 && !this.movingDown()) {
-              this.room(this.last)
-              this.scroller.scrollTop = this.last
-            }
+            } else this.takeBack()
             if (this.blank()) this.later(() => this.room())
             this.drawPill()
+          },
+          // The dock lies over the thread, so a taller one moves no text. At the end the browser
+          // pulls the page down as the dock gets lower, and that is taken back. A patch can come
+          // before the observer has seen the lower dock, and must not take the pulled place for theirs.
+          takeBack() {
+            if (this.mode === "end" || this.last - this.scroller.scrollTop <= 0.5 || this.gap() >= 1 || this.movingDown()) return
+            // On their way up through the blank space the end comes with them. That is no pull.
+            if (Date.now() - (this.upwardAt || 0) < UPWARD_MS) return
+            this.room(this.last)
+            this.scroller.scrollTop = this.last
           },
           queueFollow(jump = false) {
             if (!this.follows()) return
