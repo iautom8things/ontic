@@ -2913,7 +2913,11 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#sent-c-1", "Sent to")
     assert has_element?(view, "#sent-c-1", "Garden PM")
     assert has_element?(view, "#sent-c-1", "Not read yet")
-    assert has_element?(view, ~s(#sent-c-1 a[href="/instances/annex/chat/#{reader}"]))
+    refute has_element?(view, "#sent-c-1 a")
+    view |> element("#sent-c-1 button") |> render_click()
+    first = "#sent-c-1 [data-opened] > a:first-child"
+    assert has_element?(view, first <> "[href='/instances/annex/chat/#{reader}']", "Open thread")
+    assert has_element?(view, "#sent-c-1", "The text cannot be read from here.")
     # What went on to a third machine says where it stands. Its failure is looked into there.
     assert has_element?(view, "#sent-c-2", "Offline 24h")
     assert has_element?(view, "#sent-c-2", "shed")

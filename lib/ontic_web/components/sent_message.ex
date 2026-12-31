@@ -1,8 +1,13 @@
 defmodule OnticWeb.SentMessage do
-  @moduledoc "Reads one outgoing message from the sender's call only when opened."
+  @moduledoc """
+  The line of one outgoing message. Closed it says to whom, and whether it was read. A tap opens
+  it: Open thread first, then when it was read, then the text, which is read from the sender's
+  call only now. A linked thread sends no text, so its line says so.
+  """
   use OnticWeb, :live_component
 
   alias Ontic.{Messages, Repo}
+  alias Ontic.Stamp
   alias OnticWeb.ThreadLive.Thread
 
   @impl true
@@ -65,37 +70,59 @@ defmodule OnticWeb.SentMessage do
     end
   end
 
+  # Nil where nobody knows, such as for an agent on another machine.
+  defp read_words(%{read_at: nil}), do: "Not read yet"
+  defp read_words(%{read_at: at}), do: "Read #{Stamp.stamp(at)}"
+  defp read_words(_call), do: nil
+
   @impl true
   def render(assigns) do
+    call = assigns.call
+    read = read_words(call)
+
+    assigns =
+      assign(assigns,
+        read: read,
+        opens?: (call[:send_source] || assigns.path || read) != nil
+      )
+
     ~H"""
     <div id={@id} class="min-w-0">
-      <div class="flex min-w-0 items-center gap-2">
-        <div
-          :if={!@call[:send_source]}
-          class="flex min-w-0 flex-1 items-center gap-2 text-meta text-graphite"
-        >
-          {render_slot(@inner_block)}
-        </div>
-        <button
-          :if={@call[:send_source]}
-          type="button"
-          phx-click="toggle"
-          phx-target={@myself}
-          aria-expanded={to_string(@open)}
-          class="flex min-h-(--o-hit) min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left text-meta text-graphite hover:bg-hover desk:min-h-(--o-control-sm)"
-        >
-          {render_slot(@inner_block)}
+      <div :if={!@opens?} class="flex min-w-0 items-center gap-2 text-meta text-graphite">
+        {render_slot(@inner_block)}
+      </div>
+      <button
+        :if={@opens?}
+        type="button"
+        phx-click="toggle"
+        phx-target={@myself}
+        aria-expanded={to_string(@open)}
+        title={@read}
+        class="flex min-h-(--o-hit) w-full min-w-0 cursor-pointer items-center gap-2 rounded-md text-left text-meta text-graphite hover:bg-hover desk:min-h-(--o-control-sm)"
+      >
+        {render_slot(@inner_block)}
+        <span :if={@read} data-read={to_string(@call.read_at != nil)} class="flex shrink-0">
           <.icon
-            name="hero-chevron-right-micro"
-            class={["size-4 shrink-0 text-icon", @open && "rotate-90"]}
+            name={if @call.read_at, do: "hero-check-micro", else: "hero-envelope-micro"}
+            class="size-3.5 text-icon"
           />
-        </button>
-        <.button :if={@path} class="shrink-0" size="xs" intent={:tertiary} navigate={@path}>
+          <span class="sr-only">{@read}</span>
+        </span>
+        <.icon
+          name="hero-chevron-right-micro"
+          class={["size-4 shrink-0 text-icon", @open && "rotate-90"]}
+        />
+      </button>
+      <div
+        :if={@open}
+        data-opened
+        class="ml-2 grid justify-items-start gap-1 border-l border-line pl-4 text-meta text-ink"
+      >
+        <.button :if={@path} class="-ml-2.5" size="xs" intent={:tertiary} navigate={@path}>
           Open thread
         </.button>
-      </div>
-      <div :if={@open} class="ml-2 border-l border-line pl-4 text-meta text-ink">
-        <p :if={!@body} class="text-graphite">Message unavailable</p>
+        <p :if={@read} class="text-graphite">{@read}</p>
+        <p :if={!@body} class="text-graphite">The text cannot be read from here.</p>
         <p :if={@body} class="whitespace-pre-wrap wrap-anywhere" phx-no-format>{@body.preview}{if @full, do: @body.rest, else: if(@body.rest != "", do: "…")}</p>
         <.button
           :if={@body && @body.rest != ""}

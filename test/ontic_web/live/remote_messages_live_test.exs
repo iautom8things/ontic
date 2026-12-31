@@ -83,7 +83,7 @@ defmodule OnticWeb.RemoteMessagesLiveTest do
     assert has_element?(
              view,
              ~s([data-sender=peer] a[href="/instances/annex/sessions/#{them}"]),
-             "Open sender"
+             "Open thread"
            )
 
     from_annex(them, "/compact")
@@ -149,7 +149,9 @@ defmodule OnticWeb.RemoteMessagesLiveTest do
     assert has_element?(reloaded, "details[data-sender=peer] summary code", "/compact")
     refute render(reloaded) =~ "Unknown agent"
 
-    refute has_element?(reloaded, "#sent-one button[phx-click=toggle]")
+    refute has_element?(reloaded, "#sent-one a")
+    refute has_element?(reloaded, "#sent-one [data-read]")
+    reloaded |> element("#sent-one button[phx-click=toggle]") |> render_click()
 
     assert has_element?(
              reloaded,

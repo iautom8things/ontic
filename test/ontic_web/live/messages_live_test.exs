@@ -115,12 +115,20 @@ defmodule OnticWeb.MessagesLiveTest do
 
     selector = "#sent-#{call_id}"
     assert eventually(fn -> has_element?(view, selector, "Sent to #{s.chief.name}") end)
-    assert has_element?(view, selector, "Not read yet")
+
+    # Whether it was read is an icon of its own shape, with words for the tooltip and a screen reader.
+    assert has_element?(view, selector <> " [data-read=false] .hero-envelope-micro")
+    assert has_element?(view, selector <> " [data-read=false] .sr-only", "Not read yet")
     :ok = Runtime.answer_waiting(receiver, busy, :allow)
-    assert eventually(fn -> has_element?(view, selector, "Read ") end)
+    assert eventually(fn -> has_element?(view, selector <> " [data-read=true]") end)
+    assert has_element?(view, selector <> " [data-read=true] .hero-check-micro")
+    assert has_element?(view, selector <> " [data-read=true] .sr-only", "Read ")
     refute has_element?(view, selector, "Not read yet")
     assert has_element?(view, "#sent-#{call_id} [data-mark=pick]")
-    refute has_element?(view, selector <> " button[phx-click=toggle]")
+    refute has_element?(view, selector <> " a")
+    view |> element(selector <> " button[phx-click=toggle]") |> render_click()
+    assert has_element?(view, selector <> " [data-opened] > a:first-child", "Open thread")
+    assert has_element?(view, selector <> " [data-opened]", "The text cannot be read from here.")
     assert has_element?(view, ~s(#sent-#{call_id} a[href="/sessions/#{receiver}"]), "Open thread")
 
     header =
@@ -463,21 +471,24 @@ defmodule OnticWeb.MessagesLiveTest do
     {:ok, view, _} = live(conn, ~p"/chat/#{agent.slug}")
     render_async(view, 5_000)
     refute has_element?(view, "#sent-private", "Private destination")
-    refute has_element?(view, "#sent-private button")
+    view |> element("#sent-private button") |> render_click()
     refute has_element?(view, "#sent-private", "private body")
+    refute has_element?(view, "#sent-private", "Private destination")
     assert has_element?(view, "#sent-private a", "Open thread")
     view |> element("#sent-command button") |> render_click()
     assert has_element?(view, "#sent-command", "/compact")
     assert has_element?(view, "#sent-short", "Audit retries")
 
+    refute has_element?(view, "#sent-short a")
+    view |> element("#sent-short button[aria-expanded=false]") |> render_click()
+    assert has_element?(view, "#sent-short", "Read <only>")
+
     assert has_element?(
              view,
-             "#sent-short button[aria-expanded=false] + a[href='/sessions/#{receiver}']",
+             "#sent-short [data-opened] > a:first-child[href='/sessions/#{receiver}']",
              "Open thread"
            )
 
-    view |> element("#sent-short button") |> render_click()
-    assert has_element?(view, "#sent-short", "Read <only>")
     view |> element("#sent-long button") |> render_click()
     refute has_element?(view, "#sent-long", "last line")
     view |> element("#sent-long button", "Show full message") |> render_click()
@@ -505,10 +516,10 @@ defmodule OnticWeb.MessagesLiveTest do
     view |> element("#sent-live-short button") |> render_click()
     assert has_element?(view, "#sent-live-short", "Read <only>")
     view |> element("#sent-live-capped button") |> render_click()
-    assert has_element?(view, "#sent-live-capped", "Message unavailable")
+    assert has_element?(view, "#sent-live-capped", "The text cannot be read from here.")
     refute has_element?(view, "#sent-live-capped", "Show full message")
+    view |> element("#sent-live-private button") |> render_click()
     assert has_element?(view, "#sent-live-private a", "Open thread")
-    refute has_element?(view, "#sent-live-private button")
     refute has_element?(view, "#sent-live-private", "Private destination")
   end
 
@@ -588,15 +599,16 @@ defmodule OnticWeb.MessagesLiveTest do
     FakeHarness.put_env(FakeHarness, history: history)
     send(reader, :continue)
     render_async(view, 10_000)
+    view |> element("#sent-notes button") |> render_click()
     assert has_element?(view, "#sent-notes a", "Open thread")
-    refute has_element?(view, "#sent-notes button")
+    refute has_element?(view, "#sent-notes", "Read the notebook")
     refute has_element?(view, "#sent-notes", "Private notes")
     OnticWeb.DomainFocus.set(:all)
     assert eventually(fn -> has_element?(view, "#sent-notes button", "Private notes") end)
     view |> element("#sent-notes button") |> render_click()
     assert has_element?(view, "#sent-notes", "Read the notebook")
     OnticWeb.DomainFocus.set(:work)
-    assert eventually(fn -> not has_element?(view, "#sent-notes button") end)
+    assert eventually(fn -> not has_element?(view, "#sent-notes", "Private notes") end)
     refute has_element?(view, "#sent-notes", "Private notes")
     refute has_element?(view, "#sent-notes", "Read the notebook")
     OnticWeb.DomainFocus.set(:personal)
@@ -607,7 +619,7 @@ defmodule OnticWeb.MessagesLiveTest do
 
     Repo.delete!(delivery)
     OnticWeb.DomainFocus.set(:all)
-    assert eventually(fn -> not has_element?(view, "#sent-notes button") end)
+    assert eventually(fn -> not has_element?(view, "#sent-notes", "Private notes") end)
     refute has_element?(view, "#entries", "Read the notebook")
     refute has_element?(view, "#entries", "Private notes")
   end
@@ -673,7 +685,7 @@ defmodule OnticWeb.MessagesLiveTest do
     assert ThreadCost.take(view.pid).inserts == %{}
 
     {:ok, _} = Ontic.Threads.attach_project(thread, s.triage)
-    assert eventually(fn -> not has_element?(view, "#sent-moved button") end)
+    assert eventually(fn -> not has_element?(view, "#sent-moved", "Private notes") end)
     refute has_element?(view, "#sent-moved", "Private notes")
     refute has_element?(view, "#sent-moved", "Read the notebook")
   end
