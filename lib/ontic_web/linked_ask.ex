@@ -3,7 +3,7 @@ defmodule OnticWeb.LinkedAsk do
   A question of the owner's page to one linked machine, and its answer. `OnticWeb.LinkedSchedules`
   and `OnticWeb.LinkedSubscriptions` ask this way, each machine on its own.
   """
-  alias Ontic.Fleet.{Answer, Peer, Reach, Shown}
+  alias Ontic.Fleet.{Answer, Peer, Protocol, Reach, Shown}
   alias Ontic.Instances
 
   @wait_ms to_timeout(second: 5)
@@ -17,26 +17,29 @@ defmodule OnticWeb.LinkedAsk do
   @type refusal :: {:error, why()}
 
   @doc """
-  Every linked machine, with nil when it answers questions about `capability` now, else why not.
-  `what` names its rows in the sentence, and `older` those that an older Ontic does not send.
+  Every linked machine, with nil when it answers questions now, else why not. `what` names its
+  rows in the sentence. `older?` says whether a machine is too old to send them. A page that
+  changes something there asks `writers/1`.
   """
-  @spec machines(String.t(), String.t(), String.t()) :: [{String.t(), String.t() | nil}]
-  def machines(capability, what, older) do
+  @spec machines(String.t(), (map() -> boolean())) :: [{String.t(), String.t() | nil}]
+  def machines(what, older? \\ &Protocol.too_old?/1) do
     for peer <- Shown.list(),
         peer.enabled or Instances.connects?(peer),
         peer.allowed_domains != [],
-        do: {peer.name, silent(peer, capability, what, older)}
+        do: {peer.name, silent(peer, what, older?)}
   end
 
-  defp silent(%{enabled: false, name: name}, _capability, what, _older),
+  @doc "As `machines/1`, for a page that changes something there. One that is only read says so."
+  @spec writers(String.t()) :: [{String.t(), String.t() | nil}]
+  def writers(what), do: machines(what, &(not Protocol.takes_acts?(&1)))
+
+  defp silent(%{enabled: false, name: name}, what, _older?),
     do: "This machine cannot connect to #{name}, so its #{what} are not shown."
 
-  defp silent(%{status: :online} = peer, capability, _what, older) do
-    if get_in(peer, [:snapshot, "capabilities", capability]) != true,
-      do: Reach.no_acts(peer.name, older(peer.name, older))
-  end
+  defp silent(%{status: :online, name: name} = peer, what, older?),
+    do: if(older?.(peer), do: Reach.no_acts(name, older(name, what)))
 
-  defp silent(%{name: name}, _capability, what, _older), do: away(name, what)
+  defp silent(%{name: name}, what, _older?), do: away(name, what)
 
   @doc "That the machine `name` needs an update before its `what` can come."
   @spec older(String.t(), String.t()) :: String.t()

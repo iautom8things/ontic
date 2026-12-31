@@ -379,6 +379,8 @@ defmodule OnticWeb.ServicesLive do
   attr :refused, :map, required: true
 
   defp machine(assigns) do
+    assigns = assign(assigns, :reads_only?, Ontic.Fleet.Store.reads_only?(assigns.name))
+
     ~H"""
     <p
       :if={@at.note}
@@ -395,6 +397,13 @@ defmodule OnticWeb.ServicesLive do
       <.spinner /> Asking {@name}
     </p>
     <p :if={@at.services == []} class="text-body-sm text-graphite">No login to show.</p>
+    <p
+      :if={@reads_only? and @at.services not in [nil, []]}
+      id={"services-reads-only-" <> @name}
+      class="text-meta text-graphite wrap-anywhere"
+    >
+      {@name} only connects to this machine. Turn its logins on and off there.
+    </p>
     <div :for={service <- @at.services || []} class="grid min-w-0 gap-1">
       <span class="text-body-sm font-semibold text-ink">{EventComponents.service(service)}</span>
       <div
@@ -404,8 +413,9 @@ defmodule OnticWeb.ServicesLive do
       >
         <span class="flex min-w-0 items-center gap-3">
           <.login login={login} />
+          <.state :if={login.workspace && @reads_only?} on={login.on} />
           <.switch
-            :if={login.workspace}
+            :if={login.workspace && !@reads_only?}
             id={dom_id(@name, service.provider, login) <> "-switch"}
             on={login.on}
             disabled={key(@name, service.provider, login) in @taps}
@@ -419,7 +429,7 @@ defmodule OnticWeb.ServicesLive do
           />
         </span>
         <span
-          :if={login.direct != nil and LinkedLogins.turns_direct?(@name)}
+          :if={login.direct != nil}
           class="flex min-w-0 items-center gap-3"
         >
           <span class="min-w-0 flex-1 text-meta text-graphite">
@@ -427,7 +437,9 @@ defmodule OnticWeb.ServicesLive do
             On, a watch that you make may follow all direct and group messages of this login, also for
             an agent on a linked machine. Off, nothing new is read and what waits is dropped.
           </span>
+          <.state :if={@reads_only?} on={login.direct} />
           <.switch
+            :if={!@reads_only?}
             id={dom_id(@name, service.provider, login) <> "-direct"}
             on={login.direct}
             disabled={key(@name, service.provider, login) in @taps}
@@ -439,13 +451,6 @@ defmodule OnticWeb.ServicesLive do
             phx-value-login={login.login}
             phx-value-domain={login.domain}
           />
-        </span>
-        <span
-          :if={login.direct != nil and not LinkedLogins.turns_direct?(@name)}
-          class="text-meta text-graphite"
-        >
-          Include DMs is {if login.direct, do: "on", else: "off"}. {@name} runs an older Ontic, so its
-          own Settings have the switch.
         </span>
         <.refusal
           :if={why = @refused[key(@name, service.provider, login)]}
@@ -467,7 +472,9 @@ defmodule OnticWeb.ServicesLive do
           <span class="min-w-0 flex-1 text-body-sm text-ink-2 wrap-anywhere">
             {EventComponents.service(source)}, {source.workspace}, as {source.login}
           </span>
+          <.state :if={@reads_only?} on={source.on} />
           <.switch
+            :if={!@reads_only?}
             id={"outside-text-#{@name}-#{source.id}"}
             on={source.on}
             disabled={{@name, source.id} in @taps}
@@ -491,6 +498,17 @@ defmodule OnticWeb.ServicesLive do
     >
       {@name} runs an older Ontic, so its own Settings have the switch for text from outside authors.
     </p>
+    """
+  end
+
+  attr :on, :boolean, required: true
+
+  # What a switch would show, where nothing can be turned from here.
+  defp state(assigns) do
+    ~H"""
+    <span class="flex min-h-(--o-hit) shrink-0 items-center text-body-sm font-semibold text-ink-2">
+      {if @on, do: "On", else: "Off"}
+    </span>
     """
   end
 

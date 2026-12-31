@@ -291,7 +291,7 @@ defmodule OnticWeb.LinkedScheduleEdits do
 
   @doc "Every linked machine, with nil when a routine can be written there, else why not."
   @spec machines() :: [{String.t(), String.t() | nil}]
-  def machines, do: LinkedAsk.machines("schedule_edits", @what, @what)
+  def machines, do: LinkedAsk.writers(@what)
 
   @doc "What the forms can offer for the machine `name`, or why nothing."
   @spec choices(String.t()) :: {:ok, choices()} | {:error, String.t()}

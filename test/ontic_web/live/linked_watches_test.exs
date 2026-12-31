@@ -161,6 +161,7 @@ defmodule OnticWeb.LinkedWatchesTest do
   test "an older Ontic there is named, and the page works as before", %{conn: conn, pm: pm} do
     {:ok, here} = Events.subscribe({:agent, pm.id}, :owner, %{"provider" => "harbor"})
     annex!([], capabilities: %{"schedules" => true})
+    FleetStub.older!("annex")
     view = open(conn)
     assert has_element?(view, "#watches-linked-annex", "annex runs an older Ontic")
     assert has_element?(view, "#subscription-" <> here.id)
@@ -195,15 +196,5 @@ defmodule OnticWeb.LinkedWatchesTest do
     view |> element("#subscribe-form") |> render_submit(%{subscribe: %{resources: []}})
     render_async(view)
     assert has_element?(view, "#subscribe-refusal", "That is not there any more.")
-  end
-
-  test "an older Ontic there still changes one, and says why it lists no names", %{conn: conn} do
-    annex!([json()], capabilities: %{"subscriptions" => true})
-    view = open(conn)
-    render_click(view, "change", %{"id" => @row})
-    render_async(view)
-    assert has_element?(view, "#subscribe-unlisted", "annex runs an older Ontic")
-    refute has_element?(view, "#subscribe-resources")
-    assert has_element?(view, "#subscribe-more-resources[value=release-ops]")
   end
 end

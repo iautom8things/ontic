@@ -9,7 +9,7 @@ defmodule OnticWeb.ProjectLive.LinkedUploads do
   import Phoenix.Component, only: [assign: 2, update: 3]
   import Phoenix.LiveView
 
-  alias Ontic.Fleet.{Reach, Remote, Store}
+  alias Ontic.Fleet.{Protocol, Reach, Remote, Store}
   alias OnticWeb.LinkedAsk
 
   def allow(socket) do
@@ -31,14 +31,13 @@ defmodule OnticWeb.ProjectLive.LinkedUploads do
   @spec refusal(String.t()) :: String.t() | nil
   def refusal(name) do
     case Store.get(name) do
-      %{status: :online, snapshot: %{"capabilities" => %{"project_uploads" => true}}} ->
-        nil
-
-      %{status: :online} ->
-        Reach.no_acts(
-          name,
-          "#{name} runs an older Ontic, so it takes no files from here. Update it there."
-        )
+      %{status: :online} = peer ->
+        if not Protocol.takes_acts?(peer) do
+          Reach.no_acts(
+            name,
+            "#{name} runs an older Ontic, so it takes no files from here. Update it there."
+          )
+        end
 
       _away ->
         LinkedAsk.undone(name, :offline)

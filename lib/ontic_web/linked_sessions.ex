@@ -150,7 +150,7 @@ defmodule OnticWeb.LinkedSessions do
 
   @doc "Every linked machine, with nil when it can list its sessions here now, else why not."
   @spec machines() :: [{String.t(), String.t() | nil}]
-  def machines, do: LinkedAsk.machines("sessions", @what, @what)
+  def machines, do: LinkedAsk.machines(@what)
 
   @doc """
   A page of the machine `name` for the filters of the page and its domain focus, after

@@ -1565,7 +1565,7 @@ defmodule OnticWeb.PrsLive do
     assign(socket, watch_sheet: nil, watch_there: linked)
   end
 
-  defp watch_machines, do: LinkedAsk.machines("pr_watch_form", "agents", "agents")
+  defp watch_machines, do: LinkedAsk.writers("agents")
 
   defp find_existing_active_watch(_socket, "", _num, _target), do: nil
   defp find_existing_active_watch(_socket, _repo, nil, _target), do: nil

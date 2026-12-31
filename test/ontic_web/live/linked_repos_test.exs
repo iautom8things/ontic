@@ -272,6 +272,7 @@ defmodule OnticWeb.LinkedReposTest do
   test "an older Ontic there has one line", c do
     repo!(c, "pier-tools", :personal)
     annex!([:work, :personal], %{})
+    FleetStub.older!("annex")
     view = open!(c.conn)
     line = "annex runs an older Ontic, so its repos are not shown. Update it there."
     assert has_element?(view, "#peer-repos-silent-annex", line)

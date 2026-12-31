@@ -365,6 +365,7 @@ defmodule OnticWeb.LinkedProjectSourcesTest do
 
   test "an older Ontic is named, and a shared project asks nothing", c do
     annex!(c.work, caps: [])
+    FleetStub.older!("annex")
     view = there!(c.conn, c.work)
     older = "annex runs an older Ontic, so its sources are not shown. Update it there."
     assert has_element?(view, "#linked-sources-silent", older)

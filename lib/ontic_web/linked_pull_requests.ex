@@ -89,7 +89,7 @@ defmodule OnticWeb.LinkedPullRequests do
   """
   @spec read(String.t()) :: {:ok, %{String.t() => said()}} | {:gone | :error, String.t()}
   def read(name) do
-    with %{^name => nil} <- Map.new(LinkedAsk.machines("pull_requests", @what, @what)),
+    with %{^name => nil} <- Map.new(LinkedAsk.machines(@what)),
          {:ok, body} <- LinkedAsk.get(name, @path) do
       {:ok,
        for(

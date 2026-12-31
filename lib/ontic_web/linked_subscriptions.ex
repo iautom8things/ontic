@@ -191,7 +191,7 @@ defmodule OnticWeb.LinkedSubscriptions do
 
   @doc "Every linked machine, with nil when it can be asked now, else why its rows are not here."
   @spec machines() :: [{String.t(), String.t() | nil}]
-  def machines, do: LinkedAsk.machines("subscriptions", @what, @what)
+  def machines, do: LinkedAsk.machines(@what)
 
   @doc "The subscriptions of the machine `name`, with what came since `today`, or why there are none."
   @spec read(String.t(), DateTime.t()) :: {:ok, [map()]} | {:error, String.t()}

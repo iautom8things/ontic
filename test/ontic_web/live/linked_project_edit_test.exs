@@ -310,6 +310,7 @@ defmodule OnticWeb.LinkedProjectEditTest do
 
     test "an older Ontic takes none and is named", c do
       annex!(c.project)
+      FleetStub.older!("annex")
       view = there!(c.conn, c.project)
       pick(view, "a.md", "a")
       settle(view)
@@ -320,6 +321,7 @@ defmodule OnticWeb.LinkedProjectEditTest do
 
   test "an older Ontic is named, and nothing is sent to it", c do
     annex!(c.project, caps: [])
+    FleetStub.older!("annex")
     view = there!(c.conn, c.project, "?edit=true")
     assert has_element?(view, "#edit-project-error", "annex runs an older Ontic")
     click(view, "#remote-menu-archive")

@@ -399,6 +399,7 @@ defmodule OnticWeb.LinkedTabsTest do
 
   test "Watch PR asks annex to watch for this thread, and a refusal stays in the sheet", c do
     annex!()
+    Ontic.FleetStub.older!("annex")
     {:ok, view, _html} = live(c.conn, @path)
     view |> element("#thread-watch-pr") |> render_click()
     assert has_element?(view, "#watch-pr-sheet", "Triage PM")

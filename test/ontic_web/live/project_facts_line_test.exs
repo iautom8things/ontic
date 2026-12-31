@@ -223,12 +223,16 @@ defmodule OnticWeb.ProjectFactsLineTest do
       "lead_pin" => nil
     }
 
-    FleetStub.online!("annex", Map.put(FleetStub.snapshot(), "leads", [lead]), fn conn ->
-      send(test, {:asked, self()})
+    FleetStub.online!("annex", Map.put(FleetStub.snapshot(), "leads", [lead]), fn
+      %{method: "GET"} = conn ->
+        Req.Test.json(conn, %{})
 
-      receive do
-        {:answer, answer} -> Req.Test.json(conn, answer)
-      end
+      conn ->
+        send(test, {:asked, self()})
+
+        receive do
+          {:answer, answer} -> Req.Test.json(conn, answer)
+        end
     end)
 
     FleetStub.write_key!("annex", "a-key-for-tests")

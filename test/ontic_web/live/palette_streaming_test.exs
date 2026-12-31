@@ -154,6 +154,7 @@ defmodule OnticWeb.PaletteStreamingTest do
     )
 
     Ontic.FleetStub.peer!("barn", %{status: :online, snapshot: %{"capabilities" => %{}}})
+    Ontic.FleetStub.older!("barn")
 
     {:ok, view, _html} = live(conn, ~p"/instances")
     view |> element("#palette-form") |> render_change(%{"q" => "wombat"})

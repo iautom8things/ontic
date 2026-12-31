@@ -10,7 +10,7 @@ defmodule OnticWeb.LinkedLogins do
   """
   alias Ontic.{Events, Instances}
   alias Ontic.Events.{Filter, Linked, Source}
-  alias Ontic.Fleet.{Remote, Shown, Store}
+  alias Ontic.Fleet.Shown
   alias OnticWeb.LinkedAsk
 
   @path "/peer/v1/operator/event_logins"
@@ -154,11 +154,7 @@ defmodule OnticWeb.LinkedLogins do
   Every linked machine, with nil when it can be asked now, else why its `what` are missing here.
   """
   @spec machines(String.t()) :: [{String.t(), String.t() | nil}]
-  def machines(what \\ @what), do: LinkedAsk.machines("event_logins", what, what)
-
-  @doc "Whether the machine `name` lets this one turn direct messages of a login on and off."
-  @spec turns_direct?(String.t()) :: boolean()
-  def turns_direct?(name), do: Remote.can?(Store.get(name), "event_direct")
+  def machines(what \\ @what), do: LinkedAsk.machines(what)
 
   @doc """
   The services of the machine `name` with their logins, and its `told`, nil from an older Ontic. Or

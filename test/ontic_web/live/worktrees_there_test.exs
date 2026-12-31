@@ -133,6 +133,7 @@ defmodule OnticWeb.WorktreesThereTest do
 
   test "an older or absent machine has a line, and one that only shares it nothing", c do
     annex!(c.project, %{}, %{})
+    FleetStub.older!("annex")
     assert has_element?(open(c.conn, c.project), "#annex--linked-worktrees-silent", "annex")
 
     Ontic.Fleet.Store.update(

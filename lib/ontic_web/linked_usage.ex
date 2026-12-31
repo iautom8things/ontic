@@ -113,7 +113,7 @@ defmodule OnticWeb.LinkedUsage do
   end
 
   defp silent(%{status: :online, name: name} = peer) do
-    if get_in(peer, [:snapshot, "capabilities", "usage"]) != true,
+    if Ontic.Fleet.Protocol.too_old?(peer),
       do: "#{name} runs an older Ontic, so its activity is not shown."
   end
 

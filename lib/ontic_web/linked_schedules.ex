@@ -442,7 +442,7 @@ defmodule OnticWeb.LinkedSchedules do
   @doc "Every linked machine, with nil when it can be asked now, else why its rows are not here."
   @spec machines() :: [{String.t(), String.t() | nil}]
   def machines,
-    do: LinkedAsk.machines("schedules", "schedules", "routines and timers")
+    do: LinkedAsk.machines("schedules")
 
   @doc "The routines and watches of the machine `name`, or why there are none."
   @spec read(String.t()) :: {:ok, rows()} | {:error, String.t()}
@@ -535,7 +535,7 @@ defmodule OnticWeb.LinkedSchedules do
     what = "prompts, run histories and logs"
     path = "#{@path}/#{kind}/#{URI.encode(id, &URI.char_unreserved?/1)}"
 
-    with %{^name => nil} <- Map.new(LinkedAsk.machines("schedule_details", what, what)),
+    with %{^name => nil} <- Map.new(LinkedAsk.machines(what)),
          {:ok, body} <- LinkedAsk.get(name, path, params) do
       {:ok, body}
     else

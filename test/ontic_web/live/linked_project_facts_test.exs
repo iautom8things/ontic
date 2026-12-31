@@ -164,6 +164,7 @@ defmodule OnticWeb.LinkedProjectFactsTest do
   # Such an Ontic answers for all projects at once, so it is not asked.
   test "an older Ontic is named, and none of its other facts stand here", %{conn: conn} do
     annex!(caps: ["memory"])
+    FleetStub.older!("annex")
     view = open!(conn, @page)
 
     assert has_element?(

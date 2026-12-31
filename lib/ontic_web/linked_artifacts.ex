@@ -202,7 +202,7 @@ defmodule OnticWeb.LinkedArtifacts do
     do: "This machine cannot connect to #{name}, so its artifacts are not shown."
 
   defp silent(%{status: :online} = peer) do
-    if get_in(peer, [:snapshot, "capabilities", "artifacts"]) != true, do: older(peer.name)
+    if Ontic.Fleet.Protocol.too_old?(peer), do: older(peer.name)
   end
 
   defp silent(%{name: name}), do: away(name)

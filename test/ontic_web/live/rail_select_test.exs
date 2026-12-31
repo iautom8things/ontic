@@ -58,9 +58,10 @@ defmodule OnticWeb.RailSelectTest do
     FleetStub.use_stub!()
 
     FleetStub.online!("annex", snapshot, fn conn ->
-      send(test, {:asked, Path.basename(conn.request_path), self()})
+      if conn.method == "POST",
+        do: send(test, {:asked, Path.basename(conn.request_path), self()})
 
-      case status do
+      case if(conn.method == "POST", do: status, else: 200) do
         :hold ->
           receive(do: (:go -> Req.Test.json(conn, %{"record" => %{}})))
 
