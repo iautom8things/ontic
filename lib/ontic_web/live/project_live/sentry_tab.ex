@@ -14,14 +14,13 @@ defmodule OnticWeb.ProjectLive.SentryTab do
 
   import OnticWeb.Components.Surfaces, only: [sheet: 1]
 
-  alias Ontic.{Events, Sentry, Stamp}
-  alias Ontic.Bw.Boards
-  alias Ontic.Events.Linked
   alias Ontic.Fleet.Tickets
-  alias Ontic.Sentry.{Answers, Chart, Link, Setup}
-  alias OnticWeb.LinkedSentry
+  alias Ontic.Sentry.Chart
+  alias Ontic.Stamp
+  alias OnticWeb.{LinkedSentry, SentryActs}
 
   @again_ms to_timeout(minute: 1)
+  @failed "That did not work. Try again."
   @groups ~w(you pm fix quiet closed)
 
   @new %{
@@ -97,105 +96,56 @@ defmodule OnticWeb.ProjectLive.SentryTab do
     do: {:halt, change(socket, open: id, said: nil)}
 
   def handle_event("sentry-close", _params, socket),
-    do: {:halt, change(socket, open: nil, setup: nil)}
+    do: {:halt, change(socket, open: nil, setup: nil, said: nil)}
 
-  def handle_event("sentry-setup", _params, socket) do
-    if socket.assigns[:instance],
-      do: {:halt, change(socket, setup: %{there: true})},
-      else: {:halt, set_up(socket)}
-  end
+  def handle_event("sentry-setup", _params, socket), do: {:halt, set_up(socket)}
 
   # What they picked stays while the logins of other machines come in.
   def handle_event("sentry-form", params, %{assigns: %{sentry: %{setup: %{logins: _}}}} = socket),
     do: {:halt, change_setup(socket, picked: Map.take(params, ~w(login place board)))}
 
-  def handle_event(
-        "sentry-watch",
-        params,
-        %{assigns: %{sentry: %{setup: %{logins: logins}}}} = socket
-      ) do
-    project = socket.assigns.project
-    login = Enum.find(logins, &(key(&1) == params["login"]))
-    board = Enum.find_value(boards(), fn {path, _name} -> path == params["board"] && path end)
-    named = String.trim(params["place"] || "")
-
-    if login && board do
-      login = Map.take(login, [:machine, :provider, :workspace, :login])
-
-      {:halt,
-       socket
-       |> change(busy?: true)
-       |> start_async(:sentry_watch, fn -> Setup.watch(project, login, named, board) end)}
-    else
-      {:halt, refused(socket, "Pick a Sentry login and a board.")}
-    end
+  def handle_event("sentry-watch", params, %{assigns: %{sentry: %{setup: %{logins: _}}}} = socket) do
+    login = Enum.find(socket.assigns.sentry.setup.logins, &(key(&1) == params["login"]))
+    watch = %{"login" => login, "place" => params["place"] || "", "board" => params["board"]}
+    {:halt, act(socket, "watch", watch)}
   end
 
-  def handle_event(
-        "sentry-turn-on",
-        %{"id" => id},
-        %{assigns: %{project: %{id: project_id}}} = socket
-      ) do
-    said =
-      with %Link{} = link <- Ontic.Repo.get_by(Link, id: id, project_id: project_id),
-           do: Sentry.activate(link.id, link.home_gen)
+  def handle_event("sentry-turn-on", %{"id" => id}, socket),
+    do: {:halt, act(socket, "turn_on", %{"id" => id})}
 
-    note =
-      case said do
-        {:ok, {:error, why}} -> why
-        {:error, :not_home} -> "Another machine watches this Sentry project now."
-        _on_or_gone -> nil
-      end
-
-    {:halt, socket |> read() |> change(note: note)}
-  end
-
-  def handle_event(
-        "sentry-stop",
-        %{"id" => id},
-        %{assigns: %{project: %{id: project_id}}} = socket
-      ) do
-    case Ontic.Repo.get_by(Link, id: id, project_id: project_id) do
-      nil ->
-        {:halt, socket}
-
-      link ->
-        {:halt,
-         socket
-         |> change(busy?: true)
-         |> start_async(:sentry_watch, fn -> Setup.stop(link, "Stopped by the owner.") end)}
-    end
-  end
+  def handle_event("sentry-stop", %{"id" => id}, socket),
+    do: {:halt, act(socket, "stop", %{"id" => id})}
 
   # The answer goes in as the PM's would, for this one issue.
-  def handle_event(
-        "sentry-answer",
-        %{"answer" => answer},
-        %{assigns: %{project: %{id: project_id}, sentry: %{chart: %{"lanes" => lanes}}}} = socket
-      ) do
-    lane = Enum.find(lanes, &(&1["id"] == socket.assigns.sentry.open))
+  def handle_event("sentry-answer", %{"answer" => answer}, socket) do
+    %{chart: chart, open: open} = socket.assigns.sentry
 
-    with %{"question" => "" <> _ = code, "watch" => id, "short_id" => short} <- lane,
-         %{} = fields <- answer(answer),
-         %Link{} = link <- Ontic.Repo.get_by(Link, id: id, project_id: project_id) do
-      answers = [Map.put(fields, "incident", short)]
+    case Enum.find((chart && chart["lanes"]) || [], &(&1["id"] == open)) do
+      %{"question" => "" <> _ = code, "watch" => id, "short_id" => issue} ->
+        params = %{"id" => id, "code" => code, "issue" => issue, "answer" => answer}
+        {:halt, act(socket, "answer", params)}
 
-      {:halt,
-       socket
-       |> change(busy?: true)
-       |> start_async(:sentry_answer, fn -> Answers.take({:owner, link}, code, answers) end)}
-    else
-      _answered_or_gone -> {:halt, read(socket)}
+      _answered_or_gone ->
+        {:halt, read(socket)}
     end
   end
 
   def handle_event(_event, _params, socket), do: {:cont, socket}
 
-  # "start_agent" is for the PM alone until something starts a worker for it.
-  defp answer("have_it"), do: %{"answer" => "have_it"}
-  defp answer("later"), do: %{"answer" => "later", "hours" => 24}
-  defp answer("noise"), do: %{"answer" => "noise"}
-  defp answer(_other), do: nil
+  # One at a time, on the machine of the project.
+  defp act(%{assigns: %{sentry: %{busy?: true}}} = socket, _act, _params), do: socket
+
+  defp act(socket, act, params) do
+    params = Map.put(params, "act", act)
+
+    run =
+      case socket.assigns do
+        %{instance: name, slug: slug} -> fn -> LinkedSentry.act(name, slug, params) end
+        %{project: project} -> fn -> SentryActs.run(project, params) end
+      end
+
+    socket |> change(busy?: true, said: nil) |> start_async({:sentry_act, act}, run)
+  end
 
   @doc false
   def handle_info(:sentry_again, socket) do
@@ -233,22 +183,33 @@ defmodule OnticWeb.ProjectLive.SentryTab do
     end
   end
 
-  def handle_async(:sentry_answer, {:ok, {:ok, %{"lines" => lines}}}, socket),
-    do: {:halt, socket |> read() |> change(busy?: false, said: Enum.join(lines, " "))}
+  # The machine of the project says what a watch can be made of.
+  def handle_async(:sentry_choices, answer, socket) do
+    case {socket.assigns.sentry.setup, answer} do
+      {%{logins: _}, {:ok, {:ok, choices}}} ->
+        {:halt, offer(socket, choices)}
 
-  def handle_async(:sentry_answer, {:ok, {:error, why}}, socket),
-    do: {:halt, socket |> read() |> change(busy?: false, said: why)}
+      {%{logins: _}, {:ok, {:error, why}}} ->
+        {:halt, change_setup(socket, asking: [], error: why)}
 
-  def handle_async(:sentry_answer, {:exit, _reason}, socket),
-    do: {:halt, change(socket, busy?: false, said: "That did not work. Try again.")}
+      {%{logins: _}, _exit} ->
+        {:halt, change_setup(socket, asking: [], error: @failed)}
 
-  def handle_async(:sentry_watch, {:ok, {:ok, _link}}, socket),
-    do: {:halt, socket |> change(setup: nil, busy?: false, asked_at: nil) |> read()}
+      _closed ->
+        {:halt, socket}
+    end
+  end
 
-  def handle_async(:sentry_watch, {:ok, {:error, why}}, socket), do: {:halt, refused(socket, why)}
+  def handle_async({:sentry_act, act}, answer, socket) do
+    socket = change(socket, busy?: false)
 
-  def handle_async(:sentry_watch, {:exit, _reason}, socket),
-    do: {:halt, refused(socket, "That did not work. Try again.")}
+    case answer do
+      {:ok, {:ok, said}} when act == "watch" -> {:halt, done(change(socket, asked_at: nil), said)}
+      {:ok, {:ok, said}} -> {:halt, done(socket, said)}
+      {:ok, {:error, why}} -> {:halt, socket |> read() |> refused(why)}
+      {:exit, _reason} -> {:halt, refused(socket, @failed)}
+    end
+  end
 
   def handle_async(name, {:exit, _reason}, socket) when name in [:sentry_chart, :sentry_titles],
     do: {:halt, change(socket, note: "That did not work. Open the tab again.")}
@@ -260,50 +221,57 @@ defmodule OnticWeb.ProjectLive.SentryTab do
   defp change_setup(socket, changes),
     do: change(socket, setup: Map.merge(socket.assigns.sentry.setup, Map.new(changes)))
 
-  # They can have closed the sheet meanwhile.
-  defp refused(%{assigns: %{sentry: %{setup: nil}}} = socket, why),
-    do: change(socket, busy?: false, note: why)
+  defp done(socket, said), do: socket |> change(setup: nil) |> read() |> change(said: said)
 
-  defp refused(socket, why), do: socket |> change(busy?: false) |> change_setup(error: why)
+  # It stands in the sheet that is open, or on the page when they closed it.
+  defp refused(%{assigns: %{sentry: %{setup: %{}}}} = socket, why),
+    do: change_setup(socket, error: why)
+
+  defp refused(socket, why), do: change(socket, said: why)
 
   ## What a watch can be made of
 
-  # The sheet opens with the logins here. Each other machine is asked on its own, so one that sleeps
+  # The sheet opens at once. Each other machine is asked for its logins on its own, so one that sleeps
   # holds up nothing, and one that does not answer adds none.
+  defp set_up(%{assigns: %{instance: name, slug: slug} = assigns} = socket) do
+    if acts?(assigns.sentry.chart) do
+      setup = %{logins: [], asking: [name], boards: nil, picked: %{}, error: nil}
+
+      socket
+      |> change(setup: setup)
+      |> start_async(:sentry_choices, fn -> LinkedSentry.choices(name, slug) end)
+    else
+      change(socket, setup: %{there: true})
+    end
+  end
+
   defp set_up(socket) do
-    here =
-      for %{provider: "sentry", domain: :work, reader: ""} = source <- Events.connected(),
-          do: Map.take(source, [:machine, :provider, :workspace, :login])
+    setup = %{logins: [], asking: [], boards: [], picked: %{}, error: nil}
+    socket |> change(setup: setup) |> offer(SentryActs.choices())
+  end
 
-    machines = linked_machines()
-    setup = %{logins: here, asking: machines, boards: boards(), picked: %{}, error: nil}
+  defp offer(socket, %{"logins" => logins, "boards" => boards, "machines" => machines}) do
+    socket = change_setup(socket, logins: logins, boards: boards, asking: machines)
 
-    for machine <- machines, reduce: change(socket, setup: setup) do
-      socket -> start_async(socket, {:sentry_logins, machine}, fn -> there(machine) end)
+    for machine <- machines, reduce: socket do
+      socket ->
+        ask =
+          case socket.assigns do
+            %{instance: name, slug: slug} -> fn -> LinkedSentry.logins(name, slug, machine) end
+            _here -> fn -> SentryActs.logins(machine) end
+          end
+
+        start_async(socket, {:sentry_logins, machine}, ask)
     end
   end
 
-  defp there(machine) do
-    case Linked.logins(machine, :work) do
-      {:ok, logins} -> for %{provider: "sentry"} = login <- logins, do: login
-      _silent -> []
-    end
-  end
+  # An older Ontic there shows its chart and takes no act.
+  defp acts?(chart), do: chart != nil and chart["acts"] == true
 
-  defp linked_machines do
-    for %{enabled: true, name: name, allowed_domains: domains} <- Ontic.Fleet.Store.list(),
-        :work in domains,
-        do: name
-  end
+  defp key(login), do: Enum.join([login["machine"], login["workspace"], login["login"]], "|")
 
-  defp key(login), do: Enum.join([login.machine, login.workspace, login.login], "|")
-
-  defp login_name(%{machine: ""} = login), do: login.workspace
-  defp login_name(login), do: "#{login.workspace} on #{login.machine}"
-
-  defp boards do
-    for %{path: path, domain: :work, name: name} <- Boards.entries(), do: {path, name}
-  end
+  defp login_name(%{"machine" => ""} = login), do: login["workspace"]
+  defp login_name(login), do: "#{login["workspace"]} on #{login["machine"]}"
 
   ## Rendering
 
@@ -325,7 +293,9 @@ defmodule OnticWeb.ProjectLive.SentryTab do
         view: view(assigns.sentry.days, now),
         needs: Enum.count(lanes, &(&1["group"] == "you")),
         opened: chart && Enum.find(chart["lanes"], &(&1["id"] == assigns.sentry.open)),
-        pm: assigns.pm || "the PM"
+        pm: assigns.pm || "the PM",
+        # The machine to go to, when it takes no act from here.
+        only_on: if(assigns.instance && !acts?(chart), do: assigns.instance)
       )
 
     ~H"""
@@ -334,13 +304,21 @@ defmodule OnticWeb.ProjectLive.SentryTab do
         {@sentry.note}
       </p>
       <p
+        :if={@sentry.said && @opened == nil}
+        id="sentry-said"
+        role="status"
+        class="text-body-sm wrap-anywhere text-ink"
+      >
+        {@sentry.said}
+      </p>
+      <p
         :if={@chart == nil and @sentry.note == nil}
         id="sentry-loading"
         class="flex items-center gap-2 text-body-sm text-graphite"
       >
         <.spinner size="sm" /> Loading
       </p>
-      <.start :if={@chart && @watches == []} instance={@instance} />
+      <.start :if={@chart && @watches == []} only_on={@only_on} />
       <.head
         :if={@watches != []}
         needs={@needs}
@@ -353,7 +331,8 @@ defmodule OnticWeb.ProjectLive.SentryTab do
         :if={watch["status"] == "shadow"}
         watch={watch}
         pm={@pm}
-        instance={@instance}
+        only_on={@only_on}
+        busy?={@sentry.busy?}
       />
       <p :for={why <- @sentry.silent} class="text-meta wrap-anywhere text-graphite" data-silent>
         {why}
@@ -385,6 +364,7 @@ defmodule OnticWeb.ProjectLive.SentryTab do
         now={@now}
         pm={@pm}
         instance={@instance}
+        only_on={@only_on}
         busy?={@sentry.busy?}
         said={@sentry.said}
       />
@@ -393,22 +373,22 @@ defmodule OnticWeb.ProjectLive.SentryTab do
         setup={@sentry.setup}
         watches={@watches}
         busy?={@sentry.busy?}
-        instance={@instance}
+        only_on={@only_on}
         pm={@pm}
       />
     </section>
     """
   end
 
-  attr :instance, :string, default: nil
+  attr :only_on, :string, default: nil
 
   defp start(assigns) do
     ~H"""
     <.empty_state id="sentry-start" icon="hero-bug-ant">
       No Sentry project is watched. Ontic can follow its errors here and ask the project's PM about
-      new ones.{if @instance, do: " Set it up on #{@instance}."}
+      new ones.{if @only_on, do: " Set it up on #{@only_on}."}
       <:action>
-        <.button :if={@instance == nil} id="sentry-begin" phx-click="sentry-setup">
+        <.button :if={@only_on == nil} id="sentry-begin" phx-click="sentry-setup">
           Watch a Sentry project
         </.button>
       </:action>
@@ -474,7 +454,8 @@ defmodule OnticWeb.ProjectLive.SentryTab do
   attr :watch, :map, required: true
   attr :pm, :string, required: true
 
-  attr :instance, :string, default: nil
+  attr :only_on, :string, default: nil
+  attr :busy?, :boolean, required: true
 
   # A watch that only looks. What it would have asked is drawn as what it would ask. After three days
   # the owner can turn it on (`Ontic.Sentry.can_activate/2`).
@@ -493,16 +474,16 @@ defmodule OnticWeb.ProjectLive.SentryTab do
           Turned on, it asks {@pm} about each new error. What stays unanswered becomes a ticket.
         </p>
         <.button
-          :if={@instance == nil}
+          :if={@only_on == nil}
           id={"sentry-turn-on-" <> @watch["id"]}
           intent={:primary}
           phx-click="sentry-turn-on"
           phx-value-id={@watch["id"]}
-          phx-disable-with="Turning on"
+          disabled={@busy?}
         >
           Turn on
         </.button>
-        <span :if={@instance} class="text-meta text-graphite">Turn it on on {@instance}.</span>
+        <span :if={@only_on} class="text-meta text-graphite">Turn it on on {@only_on}.</span>
       </div>
     </div>
     """
@@ -806,6 +787,7 @@ defmodule OnticWeb.ProjectLive.SentryTab do
   attr :now, :any, required: true
   attr :pm, :string, required: true
   attr :instance, :string, default: nil
+  attr :only_on, :string, default: nil
   attr :busy?, :boolean, required: true
   attr :said, :string, default: nil
 
@@ -854,7 +836,7 @@ defmodule OnticWeb.ProjectLive.SentryTab do
         <p :if={@said} id="sentry-said" role="status" class="text-body-sm wrap-anywhere text-ink">
           {@said}
         </p>
-        <.answers :if={@lane["question"]} lane={@lane} instance={@instance} busy?={@busy?} />
+        <.answers :if={@lane["question"]} lane={@lane} only_on={@only_on} busy?={@busy?} />
         <ol class="grid gap-2 border-l border-line pl-4 text-body-sm">
           <li :for={{words, at} <- @steps} class="flex items-baseline justify-between gap-3">
             <span class="wrap-anywhere text-ink">{words}</span>
@@ -906,7 +888,7 @@ defmodule OnticWeb.ProjectLive.SentryTab do
   end
 
   attr :lane, :map, required: true
-  attr :instance, :string, default: nil
+  attr :only_on, :string, default: nil
   attr :busy?, :boolean, required: true
 
   # What the PM can answer, for the owner too.
@@ -914,8 +896,8 @@ defmodule OnticWeb.ProjectLive.SentryTab do
     ~H"""
     <div id="sentry-answers" class="grid gap-3">
       <p :if={@lane["nobody"]} class="text-body-sm wrap-anywhere text-graphite">{@lane["nobody"]}</p>
-      <p :if={@instance} class="text-body-sm text-graphite">Answer it on {@instance}.</p>
-      <div :if={@instance == nil} class="grid grid-cols-3 gap-2">
+      <p :if={@only_on} class="text-body-sm text-graphite">Answer it on {@only_on}.</p>
+      <div :if={@only_on == nil} class="grid grid-cols-3 gap-2">
         <.button
           :for={{answer, words} <- answer_words()}
           id={"sentry-answer-" <> answer}
@@ -994,7 +976,7 @@ defmodule OnticWeb.ProjectLive.SentryTab do
   attr :setup, :map, required: true
   attr :watches, :list, required: true
   attr :busy?, :boolean, required: true
-  attr :instance, :string, default: nil
+  attr :only_on, :string, default: nil
   attr :pm, :string, required: true
 
   defp setup(assigns) do
@@ -1035,7 +1017,7 @@ defmodule OnticWeb.ProjectLive.SentryTab do
               </span>
             </span>
             <.button
-              :if={@instance == nil}
+              :if={@only_on == nil}
               size="sm"
               phx-click="sentry-stop"
               phx-value-id={watch["id"]}
@@ -1046,9 +1028,9 @@ defmodule OnticWeb.ProjectLive.SentryTab do
             </.button>
           </li>
         </ul>
-        <p :if={@instance} class="text-body-sm text-graphite">Change this on {@instance}.</p>
+        <p :if={@only_on} class="text-body-sm text-graphite">Change this on {@only_on}.</p>
         <.form
-          :if={@instance == nil}
+          :if={@only_on == nil}
           for={%{}}
           as={:watch}
           id="sentry-watch-form"
@@ -1095,12 +1077,12 @@ defmodule OnticWeb.ProjectLive.SentryTab do
             This machine has no work board. Add one on the Board tab first.
           </p>
           <.picker
-            :if={@setup.boards != []}
+            :if={@setup.boards not in [nil, []]}
             id="sentry-board"
             name="board"
             label="Board that notes who watches"
-            value={@setup.picked["board"] || @setup.boards |> hd() |> elem(0)}
-            options={for {path, name} <- @setup.boards, do: {name, path}}
+            value={@setup.picked["board"] || hd(@setup.boards)["slug"]}
+            options={for board <- @setup.boards, do: {board["name"], board["slug"]}}
           />
           <p class="text-meta text-graphite">
             All your machines look at one ticket on this board first, so no error is asked about twice.
@@ -1110,7 +1092,7 @@ defmodule OnticWeb.ProjectLive.SentryTab do
           <.button
             type="submit"
             id="sentry-watch"
-            disabled={@busy? or @setup.logins == [] or @setup.boards == []}
+            disabled={@busy? or @setup.logins == [] or @setup.boards in [nil, []]}
           >
             {if @busy?, do: "Asking your machines", else: "Start watching"}
           </.button>

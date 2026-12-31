@@ -165,6 +165,7 @@ defmodule OnticWeb.SentryTabTest do
     TestEnv.put(Sentry, sends: true)
     view = opened(conn, c.path)
     view |> element(button) |> render_click()
+    render_async(view, 5_000)
     assert Repo.get!(Link, link.id).status == :active
     refute has_element?(view, "#sentry-trial-" <> link.id)
   end
@@ -178,6 +179,8 @@ defmodule OnticWeb.SentryTabTest do
     view
     |> element("#sentry-watch-form")
     |> render_submit(%{"place" => "checkout-api/production"})
+
+    render_async(view, 5_000)
 
     assert has_element?(view, "#sentry-setup-error", "Pick a Sentry login and a board.")
     assert Repo.all(Link) == []
@@ -215,9 +218,9 @@ defmodule OnticWeb.SentryTabTest do
 
   test "a start that fails after the sheet was closed says so on the page" do
     socket = %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}, sentry: SentryTab.new()}}
-    failed = {:ok, {:error, "The board does not answer."}}
-    assert {:halt, socket} = SentryTab.handle_async(:sentry_watch, failed, socket)
-    assert %{note: "The board does not answer.", setup: nil} = socket.assigns.sentry
+    failed = {:exit, :killed}
+    assert {:halt, socket} = SentryTab.handle_async({:sentry_act, "watch"}, failed, socket)
+    assert %{said: "That did not work" <> _, setup: nil, busy?: false} = socket.assigns.sentry
   end
 
   test "a personal project has no such tab", %{conn: conn} do
@@ -233,7 +236,8 @@ defmodule OnticWeb.SentryTabTest do
     @caps ~w(project_sentry)
 
     # annex is this machine too, so its page reads what the real endpoint answers.
-    defp annex!(project, caps) do
+    # An `older?` one sends its chart without saying that it takes acts.
+    defp annex!(project, caps, older? \\ false) do
       there = %{"slug" => project.slug, "name" => project.name, "domain" => "work", "lead" => nil}
       capabilities = Map.new(caps, &{&1, true})
 
@@ -247,9 +251,14 @@ defmodule OnticWeb.SentryTabTest do
           Req.Test.json(conn, Map.merge(there, %{"workers" => [], "boards" => []}))
 
         conn ->
-          conn
-          |> put_req_header("x-ontic-peer", "homebox")
-          |> AgentEndpoint.call(AgentEndpoint.init([]))
+          answer =
+            conn
+            |> put_req_header("x-ontic-peer", "homebox")
+            |> AgentEndpoint.call(AgentEndpoint.init([]))
+
+          if older? and String.ends_with?(conn.request_path, "/sentry"),
+            do: Req.Test.json(conn, answer.resp_body |> Jason.decode!() |> Map.delete("acts")),
+            else: answer
       end)
 
       # The page asks with the key it has for annex, and annex knows it as homebox's.
@@ -265,6 +274,44 @@ defmodule OnticWeb.SentryTabTest do
       render_async(view, 5_000)
       assert has_element?(view, "#sentry-needs", "1 needs you")
       assert has_element?(view, lane(link, 31), SentryChartRows.titles()["31"])
+    end
+
+    test "takes the owner's answer, Turn on and Stop", %{conn: conn} = c do
+      link = seed!(c)
+      annex!(c.project, @caps)
+      path = "/instances/annex/projects/#{c.project.slug}?tab=sentry"
+      view = opened(conn, path)
+      render_async(view, 5_000)
+      view |> element(lane(link, 28)) |> render_click()
+      view |> element("#sentry-answer-noise") |> render_click()
+      render_async(view, 5_000)
+      assert has_element?(view, "#sentry-said", "noise for 90 days")
+      assert %{state: :known_noise} = Repo.get_by!(Incident, link_id: link.id, n: 28)
+
+      TestEnv.put(Sentry, sends: true)
+      days = DateTime.add(c.now, -4, :day)
+      Repo.update!(Ecto.Changeset.change(Repo.reload!(link), status: :shadow, shadow_at: days))
+      view = opened(conn, path)
+      render_async(view, 5_000)
+      view |> element("#sentry-turn-on-" <> link.id) |> render_click()
+      render_async(view, 5_000)
+      assert %{status: :active} = Repo.reload!(link)
+
+      view |> element("#sentry-gear") |> render_click()
+      render_async(view, 5_000)
+      assert has_element?(view, "#sentry-watch-form")
+      view |> element("#sentry-watched-#{link.id} button") |> render_click()
+      render_async(view, 5_000)
+      # Its claims board is made up, so the watch rests until the board answers.
+      assert %{status: :paused} = Repo.reload!(link)
+      assert has_element?(view, "#sentry-setup-error")
+    end
+
+    test "shows the errors of an older Ontic and says where to act", %{conn: conn} = c do
+      link = seed!(c)
+      annex!(c.project, @caps, true)
+      view = opened(conn, "/instances/annex/projects/#{c.project.slug}?tab=sentry")
+      render_async(view, 5_000)
       view |> element(lane(link, 28)) |> render_click()
       assert has_element?(view, "#sentry-answers", "Answer it on annex.")
       refute has_element?(view, "#sentry-answer-noise")
@@ -272,6 +319,32 @@ defmodule OnticWeb.SentryTabTest do
       view |> element("#sentry-gear") |> render_click()
       assert has_element?(view, "#sentry-setup", "Change this on annex.")
       refute has_element?(view, "#sentry-watch-form")
+    end
+
+    test "an act that comes twice is done once, and only over a link that serves the project",
+         c do
+      TestEnv.put(Sentry, sends: true)
+      days = DateTime.add(c.now, -4, :day)
+      link = seed!(c, %{status: :shadow, shadow_at: days})
+      act = &LinkedSentry.run(c.project.slug, Map.put(&1, "id", link.id), &2)
+
+      on = %{"act" => "turn_on"}
+      assert :none = act.(on, [:personal])
+      assert %{status: :shadow} = Repo.reload!(link)
+      assert {:ok, %{"said" => nil}} = act.(on, [:work])
+      %{active_at: at} = Repo.reload!(link)
+      assert {:ok, %{"said" => nil}} = act.(on, [:work])
+      assert %{active_at: ^at} = Repo.reload!(link)
+
+      assert {:error, "This watch is not there" <> _} =
+               LinkedSentry.run(c.project.slug, %{"act" => "stop", "id" => "nobody"}, [:work])
+
+      # A link for work alone hears of no other machine.
+      FleetStub.peer!("shed")
+      slug = c.project.slug
+      assert {:ok, %{"machines" => []}} = LinkedSentry.answer_choices(slug, %{}, [:work])
+      both = [:work, :personal]
+      assert {:ok, %{"machines" => ["shed"]}} = LinkedSentry.answer_choices(slug, %{}, both)
     end
 
     test "says that an older Ontic needs an update", %{conn: conn} = c do

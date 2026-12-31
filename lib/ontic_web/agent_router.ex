@@ -414,7 +414,9 @@ defmodule OnticWeb.AgentRouter do
 
     get "/facts", ProjectController, :facts, log: false
     get "/sentry", ProjectController, :sentry, log: false
+    post "/sentry", ProjectController, :sentry_act, log: false
     get "/sentry/titles", ProjectController, :sentry_titles, log: false
+    get "/sentry/choices", ProjectController, :sentry_choices, log: false
     get "/archived", ProjectController, :archived, log: false
     get "/archive", ProjectController, :archive, log: false
     get "/sources", ProjectController, :sources, log: false

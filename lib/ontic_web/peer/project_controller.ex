@@ -168,6 +168,12 @@ defmodule OnticWeb.Peer.ProjectController do
   def sentry(conn, %{"slug" => slug}),
     do: answer(conn, slug, LinkedSentry.answer(slug, conn.assigns.peer_domains))
 
+  def sentry_act(conn, %{"slug" => slug} = params),
+    do: answer(conn, slug, LinkedSentry.run(slug, params, conn.assigns.peer_domains))
+
+  def sentry_choices(conn, %{"slug" => slug} = params),
+    do: answer(conn, slug, LinkedSentry.answer_choices(slug, params, conn.assigns.peer_domains))
+
   def sentry_titles(conn, %{"slug" => slug}),
     do: answer(conn, slug, LinkedSentry.answer_titles(slug, conn.assigns.peer_domains))
 
