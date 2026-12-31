@@ -384,7 +384,7 @@ defmodule Ontic.Tools do
 
   def call(%Context{} = ctx, name, args) do
     with {:ok, result} <- call_tool(ctx, name, args) do
-      record_served!(ctx, result)
+      record_served!(ctx, own(result, args))
       {:ok, result}
     end
   end
@@ -427,6 +427,18 @@ defmodule Ontic.Tools do
   def served_refs(session_id, turn), do: Repo.all(ServedRef.for_turn(session_id, turn))
 
   @ref ~r/\bf-(?:[0-9a-z]){7}\b/
+
+  # What an answer says of this machine's facts. Two machines can give different facts the
+  # same ref, so a ref that another machine wrote names no fact here.
+  # An answer from there names its machine also when the call did not.
+  defp own(result, args) do
+    named = [is_map(args) && args["instance"], result["instance"]]
+    here = ["", Ontic.Instances.name()]
+
+    if Enum.any?(named, &(is_binary(&1) and String.trim(&1) not in here)),
+      do: %{},
+      else: Map.delete(result, :linked_machines)
+  end
 
   # Every ref-shaped string in an answer that is the ref of a fact the
   # session sees, recorded once per session, turn and ref.

@@ -581,7 +581,8 @@ decisions:
     the start. Each machine that has something gets a block of its own, at most three
     sentences. A sentence whose fact this machine holds in the project is left out,
     also when it ended here or was merged into another, and a machine that has nothing
-    else gets no block. An answer that names no facts, from an older Ontic, is told whole. One sentence names each machine that is offline, late, refused or too
+    else gets no block. An answer that names no facts, from an older Ontic, is told whole. The ref that a sentence
+    ends on is left out, since it can be that of another fact here. One sentence names each machine that is offline, late, refused or too
     old. Without a linked machine the answer is the one of this machine alone.
 - id: ontic.ontology.req.compare
   priority: must

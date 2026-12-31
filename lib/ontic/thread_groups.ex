@@ -292,6 +292,19 @@ defmodule Ontic.ThreadGroups do
 
   def resolve(_key), do: {:error, :unknown}
 
+  @doc """
+  The keys (`<machine>:<key>`) of the threads that the linked machines list, from their last
+  snapshots. With `work: true` a personal one is left out, unless the owner opened its project
+  to this machine.
+  """
+  @spec listed_there(keyword()) :: MapSet.t(String.t())
+  def listed_there(opts \\ []) do
+    for %{peer_key: key} = row when is_binary(key) <- Ontic.Fleet.Remote.agents(),
+        not hidden?(row.domain, opts[:work] == true) or row.shared?,
+        into: MapSet.new(),
+        do: "#{row.instance}:#{key}"
+  end
+
   defp uuid?(key), do: match?({:ok, _}, Ontic.UUID.cast_text(key))
 
   @doc """
