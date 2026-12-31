@@ -213,6 +213,10 @@ defmodule OnticWeb.AgentRouter do
     post "/operator/threads/:slug/act/:act", OperatorController, :thread_act, log: false
     get "/operator/sessions", SessionController, :index, log: false
     post "/operator/sessions/:id/continue", SessionController, :continue
+
+    # The sessions a CLI made there outside Ontic. Their paths stay out of the request log.
+    get "/operator/cli_sessions", CliSessionController, :index, log: false
+    post "/operator/cli_sessions", CliSessionController, :attach, log: false
     get "/operator/rows", RowController, :index, log: false
     post "/operator/rows/:slug/:act", RowController, :act, log: false
   end

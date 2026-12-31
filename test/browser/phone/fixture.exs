@@ -104,6 +104,7 @@ defmodule Ontic.PhoneProbes do
       "seed-linked-sessions" => &seed_wave47/0,
       "seed-answered-there" => &seed_wave52/0,
       "seed-worktrees-there" => &seed_wave51/0,
+      "seed-import-there" => &seed_wave53/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -2519,6 +2520,39 @@ defmodule Ontic.PhoneProbes do
     changed("sparebox")
   end
 
+  # sparebox reads its disk for sessions of a CLI, as `OnticWeb.Peer.CliSessionController` answers.
+  defp seed_wave53 do
+    seed_wave45()
+    Store.update("sparebox", &put_in(&1.snapshot["capabilities"]["cli_sessions"], true))
+    changed("sparebox")
+  end
+
+  defp cli_sessions do
+    found = [
+      {"claude", "Plan the night shift for the two cranes", "quay-rota", 14, 6, true},
+      {"codex", "Why does the tide table skip the first hour?", "tide-table", 9, 52, false},
+      {"claude", "Order rope and paint for the north quay", "harbor-store", 31, 190, false},
+      {"grok", "Read rota.yml and list the free days", "quay-rota", 4, 1500, false}
+    ]
+
+    sessions =
+      for {{harness, said, folder, turns, ago, live?}, n} <- Enum.with_index(found) do
+        %{
+          "ref" => "ref-#{n}",
+          "harness" => harness,
+          "profile" => "work",
+          "session_id" => "0193a0a0-0000-7000-8000-00000000000#{n}",
+          "folder" => folder,
+          "first_prompt" => said,
+          "turn_count" => turns,
+          "modified_at" => DateTime.add(DateTime.utc_now(), -ago, :minute),
+          "live" => live?
+        }
+      end
+
+    %{"sessions" => sessions, "projects" => [%{"slug" => "cedar", "name" => "Cedar"}]}
+  end
+
   # 40 sessions there, two pages of them. The newest is the one `linked_session/1` opens.
   defp linked_sessions(%{query_params: asked}) do
     names = ["Harbor desk", "Plan the quay rota", "Check the crane log", "Order rope and paint"]
@@ -3011,6 +3045,12 @@ defmodule Ontic.PhoneProbes do
       %{path_info: ~w(peer v1 operator sessions rota-busy continue)} = conn ->
         words = "This agent has a live session now. Open its thread to go on."
         conn |> Plug.Conn.put_status(409) |> Req.Test.json(%{"error" => words})
+
+      %{method: "POST", request_path: "/peer/v1/operator/cli_sessions"} = conn ->
+        Req.Test.json(conn, %{"thread" => "quay-rota"})
+
+      %{request_path: "/peer/v1/operator/cli_sessions"} = conn ->
+        Req.Test.json(conn, cli_sessions())
 
       %{request_path: "/peer/v1/operator/sessions"} = conn ->
         Req.Test.json(conn, conn |> Plug.Conn.fetch_query_params() |> linked_sessions())

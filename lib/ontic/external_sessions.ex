@@ -99,6 +99,8 @@ defmodule Ontic.ExternalSessions do
     * `:live_window_s` — seconds threshold for `live?: true` badge (default `#{@default_live_s}`)
     * `:count_turns` — whether to populate `:turn_count` via `OffsetIndex` (default `true`)
     * `:include_ontic` — include sessions originally created by Ontic (default `false`)
+    * `:marked` — only logins that the owner marked with a domain (default `false`)
+    * `:keep` — optional function that says of an entry whether it belongs in the list
     * `:roots` — optional map `%{harness => [%{name:, home:, domain:}]}` (for testing)
   """
   @spec discover(keyword()) :: {:ok, [entry()]}
@@ -129,21 +131,24 @@ defmodule Ontic.ExternalSessions do
       end)
       |> Enum.sort_by(& &1.modified_at, {:desc, DateTime})
 
-    # Describe slightly more than limit if query/project filter is active so
+    keep = Keyword.get(opts, :keep, fn _entry -> true end)
+
+    # Describe slightly more than limit if a filter is active so
     # filtering still returns a full page within budget.
-    describe_cap = if query != nil or opts[:project_id] != nil, do: limit * 4, else: limit
+    narrowed? = query != nil or opts[:project_id] != nil or opts[:keep] != nil
+    describe_cap = if narrowed?, do: limit * 4, else: limit
 
     entries =
       raw_candidates
       |> Enum.take(describe_cap)
       |> Enum.reduce_while([], fn cand, acc ->
-        if length(acc) >= limit and query == nil and opts[:project_id] == nil do
+        if length(acc) >= limit do
           {:halt, acc}
         else
           entry =
             describe_candidate(cand, existing_index, projects, count_turns?, deadline)
 
-          if matches_filters?(entry, domain_filter, opts[:project_id], query) do
+          if matches_filters?(entry, domain_filter, opts[:project_id], query) and keep.(entry) do
             {:cont, [entry | acc]}
           else
             {:cont, acc}
@@ -427,10 +432,13 @@ defmodule Ontic.ExternalSessions do
         snapshot = Domains.snapshot(nil)
 
         Map.new(harnesses, fn harness ->
-          {harness, harness_roots(harness, snapshot, domain_filter)}
+          roots = harness_roots(harness, snapshot, domain_filter)
+          {harness, if(opts[:marked], do: Enum.filter(roots, &marked?(harness, &1)), else: roots)}
         end)
     end
   end
+
+  defp marked?(harness, root), do: Domains.mapped?({harness, root.name})
 
   defp harness_roots(:antigravity, snapshot, domain_filter) do
     home = Path.expand(Antigravity.home())
@@ -463,10 +471,13 @@ defmodule Ontic.ExternalSessions do
     |> Enum.filter(&(root_allowed?(&1, domain_filter) and File.dir?(&1.home)))
   end
 
-  defp default_cli_home(:claude), do: Path.join(Paths.home(), ".claude") |> Path.expand()
-  defp default_cli_home(:codex), do: Path.join(Paths.home(), ".codex") |> Path.expand()
-  defp default_cli_home(:grok), do: Path.join(Paths.home(), ".grok") |> Path.expand()
+  defp default_cli_home(:claude), do: Path.join(cli_home(), ".claude") |> Path.expand()
+  defp default_cli_home(:codex), do: Path.join(cli_home(), ".codex") |> Path.expand()
+  defp default_cli_home(:grok), do: Path.join(cli_home(), ".grok") |> Path.expand()
   defp default_cli_home(_), do: nil
+
+  # A test has a home of its own, so that it reads no session of who runs it.
+  defp cli_home, do: Ontic.Env.get(__MODULE__, [])[:home] || Paths.home()
 
   defp mapped_domain(snapshot, harness, name) do
     case Domains.mapped_domain(snapshot, {harness, name}) do

@@ -42,7 +42,7 @@ defmodule OnticWeb.SessionsLive do
   alias Ontic.Compat.LegacyOwner
   alias Ontic.ExternalSessions.Attach
   alias Ontic.Sessions.Session
-  alias OnticWeb.{DomainFocus, LinkedSessions}
+  alias OnticWeb.{DomainFocus, LinkedCliSessions, LinkedSessions}
 
   @page_size 30
   # How often the page asks a machine again by itself for a full page.
@@ -371,6 +371,51 @@ defmodule OnticWeb.SessionsLive do
 
   def handle_async(:discover_cli_sessions, _result, socket), do: {:noreply, socket}
 
+  # An answer of the linked machine that the sheet asked last.
+  def handle_async(
+        :cli_there,
+        {:ok, {ask, result}},
+        %{assigns: %{import_sheet: %{} = sheet}} = socket
+      ) do
+    sheet = %{sheet | asking: nil, error: nil}
+
+    case result do
+      {:ok, path} when is_binary(path) ->
+        {:noreply, socket |> assign(:import_sheet, nil) |> push_navigate(to: path)}
+
+      {:ok, found} ->
+        sheet = %{sheet | projects: found.projects}
+
+        {:noreply,
+         assign(
+           socket,
+           :import_sheet,
+           if(ask == :search,
+             do: %{sheet | entries: found.entries, searched?: true},
+             else: %{sheet | inspected: List.first(found.entries)}
+           )
+         )}
+
+      {:closed, why} ->
+        {:noreply, assign(socket, :import_sheet, %{nothing_there(sheet) | error: why})}
+
+      {:error, why} ->
+        {:noreply, assign(socket, :import_sheet, %{sheet | error: why})}
+    end
+  end
+
+  def handle_async(:cli_there, {:exit, reason}, socket)
+      when reason not in [:shutdown, {:shutdown, :cancel}] do
+    {:noreply,
+     update(
+       socket,
+       :import_sheet,
+       &(&1 && %{&1 | asking: nil, error: "Could not read the answer. Try again."})
+     )}
+  end
+
+  def handle_async(:cli_there, _result, socket), do: {:noreply, socket}
+
   defp note(socket, name, why), do: update(socket, :notes, &Map.put(&1, name, why))
 
   # The URL filters plus the domain focus, which narrows the query but is
@@ -422,6 +467,7 @@ defmodule OnticWeb.SessionsLive do
     {:noreply,
      socket
      |> cancel_async(:discover_cli_sessions)
+     |> cancel_async(:cli_there)
      |> assign(:import_sheet, nil)
      |> push_patch(to: ~p"/sessions?#{query}", replace: true)}
   end
@@ -431,7 +477,13 @@ defmodule OnticWeb.SessionsLive do
         _params,
         %{assigns: %{import_sheet: %{} = sheet}} = socket
       ) do
-    {:noreply, start_discover_cli(socket, %{sheet | loading?: true, error: nil})}
+    if sheet.machine == "" do
+      {:noreply, start_discover_cli(socket, %{sheet | loading?: true, error: nil})}
+    else
+      focus = DomainFocus.wall(socket.assigns.domain_focus)
+      search = fn -> LinkedCliSessions.ask_search(sheet.machine, focus) end
+      {:noreply, ask_there(socket, sheet, :search, search)}
+    end
   end
 
   def handle_event("refresh_import_cli", _params, socket), do: {:noreply, socket}
@@ -451,7 +503,7 @@ defmodule OnticWeb.SessionsLive do
         error: nil
     }
 
-    {:noreply, assign(socket, :import_sheet, updated)}
+    {:noreply, pick_import_machine(socket, updated, Map.get(params, "machine", sheet.machine))}
   end
 
   def handle_event("import_cli_change", _params, socket), do: {:noreply, socket}
@@ -485,28 +537,13 @@ defmodule OnticWeb.SessionsLive do
       end
 
     input = String.trim(raw || "")
-    opts = inspect_opts(hint)
 
-    case ExternalSessions.inspect_source(input, opts) do
-      {:ok, entry} ->
-        {:noreply,
-         assign(socket, :import_sheet, %{
-           sheet
-           | source_input: input,
-             harness_hint: hint,
-             inspected: entry,
-             error: nil
-         })}
-
-      {:error, reason} ->
-        {:noreply,
-         assign(socket, :import_sheet, %{
-           sheet
-           | source_input: input,
-             harness_hint: hint,
-             inspected: nil,
-             error: import_error_message(reason)
-         })}
+    if sheet.machine == "" do
+      {:noreply, inspect_here(socket, sheet, input, hint)}
+    else
+      sheet = %{sheet | source_input: input, harness_hint: hint, inspected: nil}
+      find = fn -> LinkedCliSessions.ask_find(sheet.machine, input, hint) end
+      {:noreply, ask_there(socket, sheet, :find, find)}
     end
   end
 
@@ -539,6 +576,11 @@ defmodule OnticWeb.SessionsLive do
 
   defp open_import_sheet(socket) do
     sheet = %{
+      machine: "",
+      machines: LinkedCliSessions.machines(),
+      note: nil,
+      asking: nil,
+      searched?: false,
       loading?: true,
       entries: [],
       projects: [],
@@ -574,6 +616,49 @@ defmodule OnticWeb.SessionsLive do
         {:error, reason} -> {:error, reason}
       end
     end)
+  end
+
+  defp inspect_here(socket, sheet, input, hint) do
+    sheet = %{sheet | source_input: input, harness_hint: hint}
+
+    sheet =
+      case ExternalSessions.inspect_source(input, inspect_opts(hint)) do
+        {:ok, entry} -> %{sheet | inspected: entry, error: nil}
+        {:error, reason} -> %{sheet | inspected: nil, error: import_error_message(reason)}
+      end
+
+    assign(socket, :import_sheet, sheet)
+  end
+
+  # The sheet for another machine is empty until the owner asks that machine.
+  defp pick_import_machine(socket, %{machine: machine} = sheet, machine),
+    do: assign(socket, :import_sheet, sheet)
+
+  defp pick_import_machine(socket, sheet, machine) do
+    socket = socket |> cancel_async(:discover_cli_sessions) |> cancel_async(:cli_there)
+    sheet = nothing_there(%{sheet | asking: nil, q: ""})
+
+    case List.keyfind(sheet.machines, machine, 0) do
+      {name, why} ->
+        assign(socket, :import_sheet, %{sheet | machine: name, note: why, loading?: false})
+
+      nil ->
+        start_discover_cli(socket, %{sheet | machine: "", note: nil, loading?: true})
+    end
+  end
+
+  defp nothing_there(sheet),
+    do: %{sheet | entries: [], projects: [], inspected: nil, project_id: "", searched?: false}
+
+  defp ask_there(socket, sheet, ask, question) do
+    socket
+    |> assign(:import_sheet, %{sheet | asking: ask, error: nil})
+    |> start_async(:cli_there, fn -> {ask, question.()} end)
+  end
+
+  defp do_attach_cli(socket, entry, %{machine: machine} = sheet) when machine != "" do
+    attach = fn -> LinkedCliSessions.ask_attach(machine, entry, sheet.mode, sheet.project_id) end
+    {:noreply, ask_there(socket, sheet, :attach, attach)}
   end
 
   defp do_attach_cli(socket, entry, sheet) do
@@ -1125,6 +1210,9 @@ defmodule OnticWeb.SessionsLive do
   defp import_cli_sheet(assigns) do
     entries = filtered_import_entries(assigns.sheet)
 
+    machine = assigns.sheet.machine
+    names = Enum.map(assigns.sheet.machines, &elem(&1, 0))
+
     project_options =
       [{"No project", ""}] ++
         Enum.map(assigns.sheet.projects, &{&1.name, &1.id})
@@ -1140,6 +1228,7 @@ defmodule OnticWeb.SessionsLive do
     form =
       to_form(
         %{
+          "machine" => machine,
           "source" => assigns.sheet.source_input,
           "harness" => assigns.sheet.harness_hint,
           "project_id" => assigns.sheet.project_id,
@@ -1152,6 +1241,9 @@ defmodule OnticWeb.SessionsLive do
     assigns =
       assign(assigns,
         entries: entries,
+        there: if(machine != "", do: machine),
+        machine_options: if(names != [], do: [{"This machine", ""} | Enum.map(names, &{&1, &1})]),
+        busy?: assigns.sheet.asking != nil or assigns.sheet.note != nil,
         project_options: project_options,
         harness_options: harness_options,
         import_form: form
@@ -1174,7 +1266,9 @@ defmodule OnticWeb.SessionsLive do
             Import CLI session
           </h2>
           <p class="text-meta text-graphite">
-            Open a local Claude, Codex, Antigravity, or Grok session as a thread.
+            {if @there,
+              do: "Open a Claude, Codex, Antigravity, or Grok session of #{@there} as a thread there.",
+              else: "Open a local Claude, Codex, Antigravity, or Grok session as a thread."}
           </p>
         </div>
         <.icon_button
@@ -1195,6 +1289,20 @@ defmodule OnticWeb.SessionsLive do
           phx-submit="inspect_import_source"
           class="grid gap-3 rounded-xl border border-line bg-tray p-3.5"
         >
+          <.picker
+            :if={@machine_options}
+            field={@import_form[:machine]}
+            id="import-cli-machine"
+            label="Machine"
+            options={@machine_options}
+          />
+          <.linked_note
+            :if={@sheet.note}
+            id="import-cli-note"
+            name={@there}
+            text={@sheet.note}
+            class=""
+          />
           <div class="grid gap-2 sm:grid-cols-2">
             <.picker
               field={@import_form[:project_id]}
@@ -1244,8 +1352,9 @@ defmodule OnticWeb.SessionsLive do
               intent={:secondary}
               size="sm"
               phx-disable-with="Checking"
+              disabled={@busy?}
             >
-              Find session
+              {if @sheet.asking == :find, do: "Checking", else: "Find session"}
             </.button>
           </div>
         </.form>
@@ -1282,6 +1391,7 @@ defmodule OnticWeb.SessionsLive do
               intent={:primary}
               size="sm"
               phx-click="attach_inspected_cli"
+              disabled={@busy?}
             >
               Open as thread
             </.button>
@@ -1290,8 +1400,22 @@ defmodule OnticWeb.SessionsLive do
 
         <section id="import-cli-discovered" class="grid gap-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-meta font-semibold text-ink-2">Recent local sessions</h3>
+            <h3 class="text-meta font-semibold text-ink-2">
+              {if @there, do: "Sessions on " <> @there, else: "Recent local sessions"}
+            </h3>
             <.button
+              :if={@there}
+              id="import-cli-search-there"
+              type="button"
+              intent={:secondary}
+              size="xs"
+              phx-click="refresh_import_cli"
+              disabled={@busy?}
+            >
+              <.icon name="hero-magnifying-glass-mini" class="size-3.5" /> Search
+            </.button>
+            <.button
+              :if={!@there}
               id="import-cli-refresh"
               type="button"
               intent={:tertiary}
@@ -1331,13 +1455,21 @@ defmodule OnticWeb.SessionsLive do
           </p>
 
           <p
-            :if={not @sheet.loading? and @entries == []}
+            :if={@sheet.asking in [:search, :attach]}
+            id="import-cli-asking"
+            role="status"
+            class="flex items-center gap-2 py-4 text-body-sm text-graphite"
+          >
+            <.spinner size="sm" />
+            {if @sheet.asking == :search, do: "Searching " <> @there, else: "Opening on " <> @there}
+          </p>
+
+          <p
+            :if={not @sheet.loading? and @entries == [] and not @busy?}
             id="import-cli-empty"
             class="rounded-xl border border-line bg-tray px-3.5 py-4 text-body-sm text-graphite"
           >
-            {if @sheet.entries == [],
-              do: "No local CLI sessions found. Paste a file path or session ID above.",
-              else: "No discovered sessions match that filter."}
+            {import_empty(@sheet)}
           </p>
 
           <ul
@@ -1370,6 +1502,7 @@ defmodule OnticWeb.SessionsLive do
                 size="sm"
                 phx-click="attach_cli_session"
                 phx-value-index={idx}
+                disabled={@busy?}
               >
                 Open as thread
               </.button>
@@ -1380,6 +1513,16 @@ defmodule OnticWeb.SessionsLive do
     </.sheet>
     """
   end
+
+  defp import_empty(%{entries: [_ | _]}), do: "No discovered sessions match that filter."
+
+  defp import_empty(%{machine: ""}),
+    do: "No local CLI sessions found. Paste a file path or session ID above."
+
+  defp import_empty(%{searched?: true, machine: name}),
+    do: "No CLI sessions found on #{name}. Paste a file path or session ID of that machine above."
+
+  defp import_empty(%{machine: name}), do: "Search #{name} to see its CLI sessions."
 
   defp import_entry_meta(entry) do
     parts =

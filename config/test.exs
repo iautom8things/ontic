@@ -72,6 +72,8 @@ config :ontic, Ontic.Paths,
   downloads: Path.join(test_root, "downloads"),
   vault: Path.join(test_root, "vault")
 
+config :ontic, Ontic.ExternalSessions, home: Path.join(test_root, "home")
+
 # Archive imports freeze through the recording impl, which sets no flag, so
 # the tmp root stays removable and Linux CI needs no chflags (04b T18).
 config :ontic, Ontic.Archive.Freeze, Ontic.Archive.Freeze.Recording
