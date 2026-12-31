@@ -55,6 +55,19 @@ defmodule Ontic.Events.SentryTest do
   end
 
   @tag spec: "ontic.events.sentry"
+  test "the list of projects says that it is not whole, and an empty one says nothing" do
+    put!(issues: [issue(1, @at)])
+    [account] = Sentry.accounts(:work)
+    {:ok, source} = Events.connect("sentry", account, :work)
+
+    assert %{resources: [_project], left_out: "Only projects with recent issues" <> _} =
+             Events.choices(source)
+
+    put!(issues: [])
+    assert %{resources: [], left_out: nil} = Events.choices(source)
+  end
+
+  @tag spec: "ontic.events.sentry"
   test "a new issue is told once, with its project, short id, time and link", ctx do
     put!(issues: [issue(1, @at)])
     subscription = active!(ctx.session)

@@ -663,6 +663,9 @@ defmodule OnticWeb.SubscribeSheet do
           />
         </.choice_list>
       </div>
+      <p :if={@choices.left_out} id="subscribe-left-out" class="text-meta text-graphite">
+        {@choices.left_out}
+      </p>
       <.input
         id="subscribe-more-resources"
         name="subscribe[more_resources]"

@@ -42,6 +42,10 @@ defmodule Ontic.Events.Sentry do
   def kind_words("issue.regressed"), do: "issue came back"
   def kind_words(_kind), do: nil
 
+  @impl true
+  def left_out,
+    do: "Only projects with recent issues are listed. Type any other name under Others."
+
   # mcpd has no list of projects, so these are the ones of the newest issues.
   @impl true
   def resources(account) do
