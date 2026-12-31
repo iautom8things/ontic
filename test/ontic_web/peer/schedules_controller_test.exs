@@ -9,6 +9,7 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
   alias Ontic.{Agents, CommandRoutines, FleetStub, Instances, Projects, Repo, Schedules}
   alias Ontic.{Threads, ToolsHelpers, Watches}
   alias Ontic.CommandRoutines.Run
+  alias OnticWeb.LinkedSchedules
 
   setup do
     Ontic.TestEnv.put(Ontic.Watches, ready: true)
@@ -20,10 +21,10 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
     seeded
   end
 
-  defp link!(domains) do
+  defp link!(domains, more \\ %{}) do
     path = Instances.peers_path()
     File.mkdir_p!(Path.dirname(path))
-    entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
+    entry = Map.merge(%{name: "annex", ssh_target: "me@annex", allowed_domains: domains}, more)
     File.write!(path, Jason.encode!([entry]))
     File.chmod!(path, 0o600)
   end
@@ -116,6 +117,20 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
     refute text =~ "the-script"
   end
 
+  test "why a nightly job failed goes only to a link for both domains" do
+    row = %{key: "backup", name: "Nightly backup", cron: "30 3 * * *", status: :stuck}
+
+    row =
+      Map.merge(row, %{at: DateTime.utc_now(), error: "No room in /srv/shedrow.", detail: "x"})
+
+    assert %{status: :stuck, error: "The reason is on " <> _} =
+             LinkedSchedules.job_json(row, [:work])
+
+    both = LinkedSchedules.job_json(row, [:work, :personal])
+    assert both.error == row.error
+    refute is_map_key(both, :detail)
+  end
+
   test "the owner there turns a routine off and on, runs it and stops a watch", %{pm: pm} do
     schedule = routine!(pm)
     assert tap("routine", schedule.id, "off") == %{"done" => true}
@@ -137,7 +152,7 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
     tap("watch", watch.id, "stop")
     assert Repo.reload!(watch).status == :cancelled
     assert %{"error" => "That is not there any more."} = tap("watch", watch.id, "stop", 422)
-    assert %{"error" => _why} = tap("routine", schedule.id, "delete", 422)
+    assert %{"error" => _why} = tap("routine", schedule.id, "explode", 422)
   end
 
   # Both projects run on the work login, whose domain the rows keep.
@@ -365,6 +380,117 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
 
       link!(["work", "personal"])
       assert inspect(ask(:get, "/commands/" <> command.id)) =~ home.name
+    end
+  end
+
+  describe "writing one from there" do
+    @describetag spec: "ontic.web.shell.req.linked_schedule_edits"
+
+    defp save(kind, id, attrs, status \\ 200, more \\ %{}) do
+      params = %{"kind" => kind, "id" => id, "action" => "save", "attrs" => attrs}
+      call(:post, Map.merge(params, more), status)
+    end
+
+    test "the forms get the agents of the link's domain, and whether a command can be written",
+         ctx do
+      {_project, home} = lead!("Shedrow", :personal)
+      answer = ask(:get, "/choices")
+      ids = Enum.map(answer["agents"], & &1["id"])
+      assert ctx.pm.id in ids
+      refute home.id in ids
+      refute inspect(answer) =~ home.name
+      assert %{"why_not" => nil, "both_domains" => false} = answer
+
+      link!(["work", "personal"], %{may_start_here: false})
+      answer = ask(:get, "/choices")
+      assert home.id in Enum.map(answer["agents"], & &1["id"])
+      assert answer["why_not"] =~ "lets annex start no work"
+      ask(:get, "/choices", %{}, 403, "agent_work")
+    end
+
+    test "a routine is made, changed, deleted and brought back", %{pm: pm} do
+      attrs = %{"name" => "Brief", "prompt" => "What is new?", "agent_id" => pm.id}
+      attrs = Map.merge(attrs, %{"cron" => "30 8 * * 1-5", "delivery" => "own_thread"})
+      assert %{"saved" => %{"id" => id, "name" => "Brief"}} = save("routine", nil, attrs)
+
+      # What nobody changed there stays as it is here.
+      Schedules.update(Schedules.get(id), %{"prompt" => "Changed here."})
+      assert %{"saved" => _} = save("routine", id, %{"name" => "Morning"})
+      assert %{name: "Morning", prompt: "Changed here."} = Schedules.get(id)
+
+      assert %{"refused" => %{"fields" => %{"name" => _why}}} =
+               save("routine", id, %{"name" => ""})
+
+      tap("routine", id, "delete")
+      assert %{deleted_at: %DateTime{}} = Schedules.get(id)
+      tap("routine", id, "restore")
+      assert %{deleted_at: nil} = Schedules.get(id)
+    end
+
+    test "an agent and a routine of the other domain read as ones that are gone", %{pm: pm} do
+      {_project, home} = lead!("Shedrow", :personal)
+      attrs = %{"name" => "Brief", "prompt" => "What?", "cron" => "30 8 * * *"}
+      gone = save("routine", nil, Map.put(attrs, "agent_id", Ecto.UUID.generate()), 422)
+      assert save("routine", nil, Map.put(attrs, "agent_id", home.id), 422) == gone
+
+      gone = save("routine", Ecto.UUID.generate(), %{"name" => "x"}, 422)
+      private = routine!(home)
+      assert save("routine", private.id, %{"name" => "x"}, 422) == gone
+      tap("routine", private.id, "delete", 422)
+
+      Schedules.delete(private)
+      tap("routine", private.id, "restore", 422)
+      assert Schedules.get(private.id).deleted_at
+      assert Schedules.list() |> Enum.filter(&(&1.agent_id == pm.id)) == []
+    end
+
+    test "a command keeps the values of its environment, which never cross" do
+      attrs = %{
+        "name" => "Nightly",
+        "script" => "make it",
+        "folder" => "~",
+        "domain" => "personal"
+      }
+
+      attrs = Map.merge(attrs, %{"cron" => "47 4 * * *", "environment" => "COLOR=teal\nCI=1"})
+      assert %{"saved" => %{"id" => id}} = save("command", nil, attrs)
+      # The link is for work alone.
+      assert %{domain: :work} = CommandRoutines.get(id)
+
+      assert %{"saved" => _} = save("command", id, %{"environment" => "COLOR\nCI=2\nNEW=3"})
+      assert CommandRoutines.get(id).environment == "COLOR=teal\nCI=2\nNEW=3"
+
+      assert %{"refused" => %{"fields" => %{"environment" => _why}}} =
+               save("command", id, %{"environment" => "OTHER"})
+
+      tap("command", id, "delete")
+      assert CommandRoutines.get(id).deleted_at
+      tap("command", id, "restore")
+      refute CommandRoutines.get(id).deleted_at
+    end
+
+    test "a command that no agent hears is of the link's domain, also when nobody says it", ctx do
+      attrs = %{"name" => "Nightly", "script" => "make it", "folder" => "~", "cron" => ""}
+      assert %{"saved" => %{"id" => id}} = save("command", nil, attrs)
+      assert %{domain: :work, agent_id: nil} = CommandRoutines.get(id)
+
+      assert %{"saved" => _} = save("command", id, %{"agent_id" => ctx.pm.id})
+      assert CommandRoutines.get(id).agent_id == ctx.pm.id
+      assert %{"saved" => _} = save("command", id, %{"agent_id" => ""})
+      assert %{domain: :work, agent_id: nil} = CommandRoutines.get(id)
+    end
+
+    test "a link that may start no work here writes no command, and still a prompt", %{pm: pm} do
+      command = command!("work")
+      link!(["work"], %{may_start_here: false})
+
+      assert %{"error" => why} = save("command", command.id, %{"script" => "rm it"}, 422)
+      assert why =~ "lets annex start no work"
+      save("command", nil, %{"name" => "x", "script" => "make it"}, 422)
+      assert CommandRoutines.get(command.id).script == "make the-script"
+
+      schedule = routine!(pm)
+      assert %{"saved" => _} = save("routine", schedule.id, %{"name" => "Morning"})
     end
   end
 end

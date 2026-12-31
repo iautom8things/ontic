@@ -71,6 +71,12 @@ defmodule OnticWeb.LinkedSchedulesTest do
           agent: %{slug: "plain", name: "Plain"}
         }
       ],
+      maintenance: [
+        %{key: "backup", name: "Backup", cron: "30 3 * * *", status: "done", at: at},
+        %{key: "broken"},
+        %{key: "protocol", name: "Protocol check", cron: "0 4 * * *", status: "stuck", at: at}
+        |> Map.put(:error, "A login did not answer.")
+      ],
       watches: [
         %{
           watch: %{
@@ -104,7 +110,7 @@ defmodule OnticWeb.LinkedSchedulesTest do
     "checks_since" => "2026-12-09T08:00:00.000000Z"
   }
 
-  defp annex!(capabilities, reply \\ {200, %{"done" => true}}, leads \\ []) do
+  defp annex!(capabilities, reply \\ {200, %{"done" => true}}, leads \\ [], why_not \\ nil) do
     test = self()
     snapshot = %{"capabilities" => capabilities, "pr_watches" => [@pr], "leads" => leads}
 
@@ -114,12 +120,28 @@ defmodule OnticWeb.LinkedSchedulesTest do
 
       %{method: "GET", request_path: "/peer/v1/operator/schedules/routines/" <> @routine} = conn ->
         run = %{id: @run, status: "sent", trigger: "manual", started_at: DateTime.utc_now()}
-        Req.Test.json(conn, %{prompt: "Say what is new.", runs: [run, %{status: "sent"}]})
+        schedule = %{name: "Morning brief", cron: "30 8 * * 1-5", agent_id: @thread}
+        schedule = Map.put(schedule, :delivery, "own_thread")
+        runs = [run, %{status: "sent"}]
+        Req.Test.json(conn, %{prompt: "Say what is new.", runs: runs, schedule: schedule})
+
+      %{method: "GET", request_path: "/peer/v1/operator/schedules/choices"} = conn ->
+        agent = %{id: @thread, slug: "garden-pm", name: "Garden PM", domain: "work"}
+        private = %{id: @secret, slug: "diary-pm", name: "Diary PM", domain: "personal"}
+
+        why_not = if is_function(why_not), do: why_not.(), else: why_not
+
+        Req.Test.json(conn, %{
+          agents: [agent, private],
+          default: @thread,
+          why_not: why_not,
+          both_domains: false
+        })
 
       %{method: "POST"} = conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
         send(test, {:tapped, conn.request_path, Jason.decode!(body)})
-        {status, answer} = reply
+        {status, answer} = if is_function(reply), do: reply.(), else: reply
         conn |> Plug.Conn.put_status(status) |> Req.Test.json(answer)
 
       conn ->
@@ -173,7 +195,7 @@ defmodule OnticWeb.LinkedSchedulesTest do
     assert has_element?(view, routine <> " [data-instance=annex]")
     assert has_element?(view, routine, "Morning brief")
     assert has_element?(view, routine <> " a[href='/instances/annex/chat/#{@thread}']", "Sent")
-    refute has_element?(view, "#routine-edit-annex--#{@routine}")
+    assert has_element?(view, "#routine-edit-annex--#{@routine}")
     assert has_element?(view, "#schedules-zones", "keeps that machine's time")
     refute render(view) =~ "Diary"
 
@@ -183,7 +205,7 @@ defmodule OnticWeb.LinkedSchedulesTest do
     page = "/instances/annex/schedules/commands/#{@command}"
     assert has_element?(view, "#command-open-annex--#{@command}[href='#{page}']", "Nightly tests")
     assert has_element?(view, "#command-strip-annex--#{@command} a[href='#{page}?run=#{@run}']")
-    refute has_element?(view, "#command-edit-annex--#{@command}")
+    assert has_element?(view, "#command-edit-annex--#{@command}")
     assert has_element?(view, "#command-stop-annex--#{@command}", "Stop")
 
     watch = "#agent-watches-list #watch-annex--#{@watch}"
@@ -199,10 +221,202 @@ defmodule OnticWeb.LinkedSchedulesTest do
     render_hook(view, "ctx_open", %{"row" => "routine-annex--" <> @routine})
     assert has_element?(view, "#schedules-ctx-menu", "Run now")
 
-    assert has_element?(view, "#schedules-ctx-menu", "Run history")
+    for pick <- ["Run history", "Edit schedule", "Delete schedule"],
+        do: assert(has_element?(view, "#schedules-ctx-menu", pick))
 
-    for own <- ["Edit", "Delete"],
-        do: refute(has_element?(view, "#schedules-ctx-menu [role=menuitem]", own))
+    # The script does not come with a row.
+    render_hook(view, "ctx_open", %{"row" => "command-annex--" <> @command})
+    refute has_element?(view, "#schedules-ctx-menu", "Copy command")
+  end
+
+  describe "writing one there" do
+    @describetag spec: "ontic.web.shell.req.linked_schedule_edits"
+    @edits %{"schedules" => true, "schedule_details" => true, "schedule_edits" => true}
+
+    defp saves(fields),
+      do: {200, %{"saved" => Map.merge(%{"id" => @routine, "name" => "Morning"}, fields)}}
+
+    test "Edit opens with what that machine holds, and only the change goes there", %{conn: conn} do
+      annex!(@edits, saves(%{}))
+      view = open(conn)
+      view |> element("#routine-edit-annex--#{@routine}") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#schedule-there", "It runs on annex")
+      assert has_element?(view, "#schedule_name[value='Morning brief']")
+      assert has_element?(view, "#schedule-agent", "Garden PM")
+      refute has_element?(view, "#schedule-machine")
+
+      view |> element("#schedule-form") |> render_submit(%{"schedule" => %{"name" => "Morning"}})
+      assert_receive {:tapped, "/peer/v1/operator/schedules", sent}
+      assert %{"action" => "save", "kind" => "routine", "id" => @routine} = sent
+      assert sent["attrs"] == %{"name" => "Morning"}
+      settle(view)
+      assert has_element?(view, "#command-toast", "Saved Morning on annex.")
+      refute has_element?(view, "#schedule-form")
+    end
+
+    test "what that machine refuses stands at its field", %{conn: conn} do
+      refused = %{"refused" => %{"fields" => %{"name" => "Use a shorter name."}}}
+      annex!(@edits, {200, refused})
+      view = open(conn)
+      view |> element("#routine-edit-annex--#{@routine}") |> render_click()
+      render_async(view)
+      view |> element("#schedule-form") |> render_submit(%{"schedule" => %{"name" => "Long"}})
+      render_async(view)
+      assert has_element?(view, "#schedule-form", "Use a shorter name.")
+      refute has_element?(view, "#schedule-save[disabled]")
+    end
+
+    test "New schedule picks the machine, then one of its agents", %{conn: conn} do
+      annex!(@edits, saves(%{}))
+      view = open(conn)
+      view |> element("#schedule-new") |> render_click()
+
+      view
+      |> element("#schedule-form")
+      |> render_change(%{"schedule" => %{"machine" => "annex", "name" => "Water"}})
+
+      render_async(view)
+      assert has_element?(view, "#schedule-agent", "Garden PM")
+      refute has_element?(view, "#schedule-agent", "Diary PM")
+
+      fields = %{"machine" => "annex", "name" => "Water", "prompt" => "Water it."}
+      view |> element("#schedule-form") |> render_submit(%{"schedule" => fields})
+      assert_receive {:tapped, _path, %{"id" => nil, "attrs" => attrs}}
+      assert %{"name" => "Water", "prompt" => "Water it.", "agent_id" => @thread} = attrs
+      settle(view)
+      assert Ontic.Schedules.list() == []
+    end
+
+    # That machine answers with `answer` once the test says so.
+    defp late(answer) do
+      test = self()
+
+      fn ->
+        send(test, {:waits, self()})
+        receive do: (:answer -> answer)
+      end
+    end
+
+    defp type_here(view, name) do
+      view |> element("#schedule-new") |> render_click()
+      view |> element("#schedule-form") |> render_change(%{"schedule" => %{"name" => name}})
+    end
+
+    test "a save that answers late leaves a form opened since", %{conn: conn} do
+      annex!(@edits, late(saves(%{})))
+      view = open(conn)
+      view |> element("#routine-edit-annex--#{@routine}") |> render_click()
+      render_async(view)
+      view |> element("#schedule-form") |> render_submit(%{"schedule" => %{"name" => "Morning"}})
+      assert_receive {:waits, there}
+      view |> element("#schedule-cancel") |> render_click()
+      type_here(view, "Water")
+
+      send(there, :answer)
+      settle(view)
+      assert has_element?(view, "#command-toast", "Saved Morning on annex.")
+      assert has_element?(view, "#schedule_name[value='Water']")
+    end
+
+    test "an Edit that answers late does not take the place of a form opened since", ctx do
+      annex!(@edits, {200, %{}}, [], late(nil))
+      view = open(ctx.conn)
+      view |> element("#routine-edit-annex--#{@routine}") |> render_click()
+      assert_receive {:waits, there}
+      type_here(view, "Water")
+
+      send(there, :answer)
+      settle(view)
+      assert has_element?(view, "#schedule_name[value='Water']")
+      refute has_element?(view, "#schedule-there")
+    end
+
+    test "a command goes back to this machine while the other one still answers", ctx do
+      annex!(@edits, {200, %{}}, [], late(nil))
+      view = open(ctx.conn)
+      view |> element("#schedule-new") |> render_click()
+      render_click(view, "pick_kind", %{"kind" => "command"})
+
+      pick =
+        &(view |> element("#command-form") |> render_change(%{"command" => %{"machine" => &1}}))
+
+      pick.("annex")
+      assert_receive {:waits, there}
+      assert has_element?(view, "#command-save[disabled]")
+      pick.("")
+      send(there, :answer)
+      settle(view)
+      refute has_element?(view, "#command-save[disabled]")
+
+      fields = %{"name" => "Copies", "script" => "true", "folder" => "~"}
+      view |> element("#command-form") |> render_submit(%{"command" => fields})
+      settle(view)
+      assert [%{script: "true"}] = Ontic.CommandRoutines.list()
+    end
+
+    test "Delete goes there, and Undo brings it back", %{conn: conn} do
+      annex!(@edits)
+      view = open(conn)
+      render_click(view, "delete", %{"id" => "annex--" <> @routine})
+      assert_receive {:tapped, _path, %{"action" => "delete", "id" => @routine}}
+      settle(view)
+
+      assert has_element?(
+               view,
+               "#schedule-undo-toast, #command-toast",
+               "Deleted Morning brief on annex."
+             )
+
+      render_click(view, "undo_delete_there", %{
+        "machine" => "annex",
+        "kind" => "routine",
+        "id" => @routine
+      })
+
+      assert_receive {:tapped, _path, %{"action" => "restore", "id" => @routine}}
+      settle(view)
+    end
+
+    test "a link that may start no work there says so in place of the form", %{conn: conn} do
+      annex!(@edits, {200, %{}}, [], "annex lets homebox start no work there.")
+      view = open(conn)
+      view |> element("#command-edit-annex--#{@command}") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#command-toast", "start no work there")
+      refute has_element?(view, "#command-form")
+    end
+
+    test "an older Ontic there says that it needs an update", %{conn: conn} do
+      annex!(%{"schedules" => true})
+      view = open(conn)
+      view |> element("#routine-edit-annex--#{@routine}") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#command-toast", "annex runs an older Ontic")
+      view |> element("#schedule-new") |> render_click()
+      assert has_element?(view, "#schedule-form", "annex runs an older Ontic")
+    end
+  end
+
+  test "the nightly jobs of that machine stand with the ones here", %{conn: conn} do
+    annex!(%{"schedules" => true})
+    view = open(conn)
+    assert has_element?(view, "#maintenance-annex--backup [data-instance=annex]")
+    assert has_element?(view, "#maintenance-annex--backup", "Last ran")
+    refute has_element?(view, "#maintenance-not-listed")
+
+    # An older Ontic there takes no failure from here.
+    assert has_element?(view, "#maintenance-annex--protocol", "A login did not answer.")
+    refute has_element?(view, "#maintenance-annex--protocol-diagnose")
+  end
+
+  @tag spec: "ontic.web.shell.req.diagnose_thread"
+  test "a failed nightly job there leads to the Operator of that machine", %{conn: conn} do
+    annex!(%{"schedules" => true, "diagnose" => true, "operator" => "operator"})
+    view = open(conn)
+
+    assert {:error, {:live_redirect, %{to: "/instances/annex/chat/operator?diagnose=" <> _}}} =
+             view |> element("#maintenance-annex--protocol-diagnose") |> render_click()
   end
 
   test "Run history opens with the prompt and the runs of that machine", %{conn: conn} do

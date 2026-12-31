@@ -278,9 +278,10 @@ defmodule OnticWeb.AgentRouter do
     pipe_through :peer_operator
 
     get "/", SchedulesController, :index, log: false
+    get "/choices", SchedulesController, :choices, log: false
     get "/routines/:id", SchedulesController, :routine, log: false
     get "/commands/:id", SchedulesController, :command, log: false
-    post "/", SchedulesController, :act
+    post "/", SchedulesController, :act, log: false
   end
 
   # The facts here for the owner's Memory page on another machine

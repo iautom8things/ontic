@@ -45,18 +45,27 @@ defmodule OnticWeb.LinkedSchedules do
   # What the page of a command and the history of a prompt show beyond a row.
   @command_page @command ++
                   ~w(paused_by agent_id proposed_by_agent_id failed_runs missed_runs last_success_at
-                     failure_told_at told_at script folder environment time_limit_minutes)a
+                     failure_told_at told_at script folder environment time_limit_minutes
+                     retries retry_minutes instruction delivery)a
   @listed ~w(id routine_id trigger asked_by_agent_id scheduled_for inserted_at attempt retries pid
              started_at retry_at stop_requested_at stopped_by finished_at outcome exit_code reason)a
   @picked @listed ++
             ~w(name script folder environment time_limit_minutes restarts slots_passed last_line
                result tell tell_note told_at tell_thread_id tell_error seen_at)a
+  @form ~w(name cron agent_id delivery)a
   @history ~w(id status error thread_id trigger started_at)a
+
+  @job ~w(key name cron status at error)a
 
   @said 300
 
   @typedoc "What a machine shows: its rows, or why there are none."
-  @type rows :: %{routines: [map()], watches: [map()], subscriptions: [:work | :personal]}
+  @type rows :: %{
+          routines: [map()],
+          watches: [map()],
+          maintenance: [map()] | nil,
+          subscriptions: [:work | :personal]
+        }
 
   ## The machine that answers
 
@@ -79,9 +88,24 @@ defmodule OnticWeb.LinkedSchedules do
       "commands" =>
         for(%{command: _} = row <- rows, do: row |> without(strange) |> command_json(unnamed)),
       "watches" => for(%{watch: _} = row <- rows, do: watch_json(row, unnamed)),
+      "maintenance" => for(row <- Schedules.maintenance(), do: job_json(row, domains)),
       # For the number at the other tab of Watches.
       "subscriptions" => LinkedSubscriptions.open_domains(domains)
     }
+  end
+
+  @doc """
+  A line of Ontic's own nightly work, which has no domain. Its details name parts of Ontic and stay
+  here. Why it failed can name a folder or a project, so a link for one domain hears only where the
+  reason is.
+  """
+  @spec job_json(map(), [:work | :personal]) :: map()
+  def job_json(row, domains) do
+    job = Map.take(row, @job)
+
+    if job.error == nil or length(Enum.uniq(domains)) == 2,
+      do: job,
+      else: %{job | error: "The reason is on #{Instances.name()}."}
   end
 
   # The slugs of the agents that stopped a run or paused a command, whose own project the link
@@ -259,7 +283,12 @@ defmodule OnticWeb.LinkedSchedules do
     with {:ok, schedule, _domain} <- shared("routine", id, domains) do
       runs = Schedules.runs(schedule.id)
 
-      {:ok, %{"prompt" => schedule.prompt, "runs" => Enum.map(runs, &Map.take(&1, @history))}}
+      {:ok,
+       %{
+         "prompt" => schedule.prompt,
+         "runs" => Enum.map(runs, &Map.take(&1, @history)),
+         "schedule" => Map.take(schedule, @form)
+       }}
     end
   end
 
@@ -326,7 +355,10 @@ defmodule OnticWeb.LinkedSchedules do
       else: run
   end
 
-  defp shared(kind, id, domains) do
+  @doc "The routine or command `id` here with its domain, when a link for `domains` shares it."
+  @spec shared(String.t(), term(), [:work | :personal]) ::
+          {:ok, struct(), :work | :personal} | {:error, String.t()}
+  def shared(kind, id, domains) when is_binary(id) do
     with %{} = row <- found(kind, id),
          %{} = shared <- domains([row], domains),
          domain when domain != nil <- shared[row.id] do
@@ -336,14 +368,17 @@ defmodule OnticWeb.LinkedSchedules do
     end
   end
 
+  def shared(_kind, _id, _domains), do: gone()
+
   @doc """
   Does what the owner asked for from a linked machine: `kind` and `id` name the row and
-  `action` is run, on, off, stop, send_again or keep. A row the link does not share reads as gone.
+  `action` is run, on, off, stop, send_again, keep, delete or restore. A row the link does not share
+  reads as gone.
   """
   @spec run(map(), [:work | :personal]) :: :ok | {:error, String.t()}
   def run(%{"kind" => kind, "id" => id, "action" => action} = params, domains)
       when is_binary(id) do
-    row = found(kind, id)
+    row = if action == "restore", do: kept(kind, id), else: found(kind, id)
 
     if row && domains([row], domains)[row.id],
       do: do_it(row, action, params),
@@ -357,10 +392,19 @@ defmodule OnticWeb.LinkedSchedules do
   defp found("watch", id), do: Enum.find(Watches.list(include_paused: true), &(&1.id == id))
   defp found(_kind, _id), do: nil
 
+  # A deleted one is kept for a day.
+  defp kept("routine", id), do: Schedules.get(id)
+  defp kept("command", id), do: CommandRoutines.get(id)
+  defp kept(_kind, _id), do: nil
+
   defp standing(%{deleted_at: nil} = row), do: row
   defp standing(_gone), do: nil
 
   defp do_it(%Schedule{} = schedule, "run", _params), do: done(Schedules.run_now(schedule))
+  defp do_it(%Schedule{} = schedule, "delete", _params), do: done(Schedules.delete(schedule))
+  defp do_it(%Schedule{id: id}, "restore", _params), do: done(Schedules.restore(id))
+  defp do_it(%Routine{} = routine, "delete", _params), do: done(CommandRoutines.delete(routine))
+  defp do_it(%Routine{id: id}, "restore", _params), do: done(CommandRoutines.restore(id))
 
   defp do_it(%Schedule{} = schedule, action, _params) when action in ["on", "off"],
     do: done(Schedules.set_enabled(schedule, action == "on"))
@@ -414,12 +458,15 @@ defmodule OnticWeb.LinkedSchedules do
 
   @doc "The prompt and the newest runs of the routine `id` on the machine `name`."
   @spec routine(String.t(), String.t()) ::
-          {:ok, %{prompt: String.t() | nil, runs: [Schedules.Run.t()]}} | {:error, String.t()}
+          {:ok, %{prompt: String.t() | nil, runs: [Schedules.Run.t()], schedule: Schedule.t()}}
+          | {:error, String.t()}
   def routine(name, id) do
     case detail(name, "routines", id, []) do
       {:ok, body} ->
         runs = for run <- List.wrap(body["runs"]), do: struct_of(%Schedules.Run{}, run, @history)
-        {:ok, %{prompt: if(is_binary(body["prompt"]), do: body["prompt"]), runs: whole(runs)}}
+        prompt = if is_binary(body["prompt"]), do: body["prompt"]
+        schedule = struct_of(%Schedule{prompt: prompt}, body["schedule"] || %{}, @form)
+        {:ok, %{prompt: prompt, runs: whole(runs), schedule: schedule}}
 
       {_error_or_gone, why} ->
         {:error, why}
@@ -478,7 +525,7 @@ defmodule OnticWeb.LinkedSchedules do
       more?: json["more"] == true,
       cut?: json["cut"] == true,
       bytes: if(is_integer(json["bytes"]), do: json["bytes"], else: 0),
-      at: struct_of(%Run{}, %{"told_at" => json["at"]}, [:told_at]).told_at
+      at: time(json["at"])
     }
   end
 
@@ -571,8 +618,35 @@ defmodule OnticWeb.LinkedSchedules do
           to_string(domain) == name,
           do: domain
 
-    %{routines: routines ++ commands, watches: watches, subscriptions: subscriptions}
+    %{
+      routines: routines ++ commands,
+      watches: watches,
+      # nil from an older Ontic, which does not send them.
+      maintenance: if(is_list(body["maintenance"]), do: jobs(name, body["maintenance"])),
+      subscriptions: subscriptions
+    }
   end
+
+  defp jobs(machine, rows) do
+    for %{"key" => "" <> _ = key, "name" => "" <> _ = name, "cron" => "" <> _ = cron} = row <-
+          rows do
+      at = time(row["at"])
+      status = if at, do: %{"done" => :done, "stuck" => :stuck}[row["status"]]
+
+      %{
+        key: Remote.key(machine, key),
+        job: key,
+        instance: machine,
+        name: name,
+        cron: cron,
+        status: status,
+        at: at,
+        error: if(is_binary(row["error"]), do: row["error"])
+      }
+    end
+  end
+
+  defp time(json), do: struct_of(%Run{}, %{"told_at" => json}, [:told_at]).told_at
 
   # A machine on an older Ontic does not say which project a row has.
   defp project(machine, %{"project" => %{"slug" => "" <> _ = slug, "name" => "" <> _ = name}}),
