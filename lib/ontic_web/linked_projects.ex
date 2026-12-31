@@ -188,13 +188,18 @@ defmodule OnticWeb.LinkedProjects do
 
   ## The machine that asks
 
-  @doc "What project `slug` of the machine `name` has, or why it is not shown."
-  @spec read(String.t(), String.t()) :: {:ok, found()} | {:error, String.t()}
+  @doc """
+  What project `slug` of the machine `name` has, or why it is not shown. `{:gone, why}` is the
+  machine's own refusal, such as for a project that the link may not see any more.
+  """
+  @spec read(String.t(), String.t()) ::
+          {:ok, found()} | {:gone, String.t()} | {:error, String.t()}
   def read(name, slug) do
     with nil <- silent(name),
          {:ok, json} <- LinkedAsk.get(name, path(slug)) do
       {:ok, found(json, name)}
     else
+      {:error, why} when is_binary(why) -> {:gone, why}
       {:error, why} -> {:error, LinkedAsk.unread(name, why, @what)}
       why -> {:error, why}
     end

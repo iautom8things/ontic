@@ -57,6 +57,7 @@ defmodule OnticWeb.ProjectLive.LinkedWork do
   defp kept(nil, before), do: {before, nil}
   defp kept({:ok, new}, _before), do: {new, nil}
   defp kept({:older, new, why}, _before), do: {new, why}
+  defp kept({:gone, why}, _before), do: {nil, why}
   defp kept({:error, why}, before), do: {before, why}
 
   # A command routine has no row on the Work tab of a project here either.

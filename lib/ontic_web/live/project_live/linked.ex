@@ -271,6 +271,20 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_async(:linked_board, answer, socket),
     do: {:noreply, LinkedBoard.answered(socket, answer)}
 
+  # The machine has it no more, or this one may not see it any more. Nothing read before stays.
+  def handle_async(:linked_project, {:ok, {:error, :not_found}}, socket) do
+    {:noreply,
+     socket
+     |> assign(
+       read: {:error, :not_found},
+       project: nil,
+       board: LinkedBoard.new(),
+       handover: LinkedHandover.new(),
+       work: LinkedWork.new()
+     )
+     |> put()}
+  end
+
   def handle_async(:linked_project, result, socket) do
     reason = with {:ok, {:error, reason}} <- result, do: reason
     {:noreply, socket |> assign(read: {:error, reason}) |> put()}

@@ -97,8 +97,15 @@ defmodule OnticWeb.LinkedProjectWorkTest do
     FleetStub.online!("annex", snapshot, fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn)
       send(test, {conn.method, conn.request_path, if(body != "", do: Jason.decode!(body))})
+      gone = if opts[:gone], do: :atomics.get(opts[:gone], 1), else: 0
 
       case {conn.method, conn.request_path} do
+        {"GET", "/peer/v1/operator/projects/harbour/work"} when gone > 0 ->
+          conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"error" => "no project harbour"})
+
+        {"GET", "/peer/v1/projects/harbour"} when gone > 1 ->
+          conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"error" => "no project harbour"})
+
         {"GET", "/peer/v1/projects/harbour"} ->
           Req.Test.json(conn, Map.merge(entry, %{"workers" => [], "boards" => [@board]}))
 
@@ -214,6 +221,39 @@ defmodule OnticWeb.LinkedProjectWorkTest do
     view = open!(c.conn, "tickets")
     view |> element("#linked-board-sync-quay") |> render_click()
     assert render_async(view) =~ "Could not sync quay."
+  end
+
+  test "what that machine does not show any more leaves the page", c do
+    gone = :atomics.new(1, [])
+    annex!(gone: gone)
+    view = open!(c.conn, "work")
+    assert has_element?(view, "#commitment-card-c-1")
+
+    # Only out of reach, it keeps what it knew.
+    online = Ontic.Fleet.Store.get("annex")
+    Ontic.Fleet.Store.update("annex", &Map.put(&1, :status, :offline))
+    view |> element("#tab-tickets") |> render_click()
+    view |> element("#tab-work") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#commitment-card-c-1")
+    assert has_element?(view, "#linked-silent-0", "annex is out of reach")
+    Ontic.Fleet.Store.update("annex", fn _away -> online end)
+
+    # The commitments alone, then the whole project.
+    :atomics.put(gone, 1, 1)
+    view |> element("#tab-tickets") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#linked-board-annex--quay", "0 open")
+    refute has_element?(view, "#linked-board-sync-quay, #linked-board-link-crane")
+    view |> element("#tab-work") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#commitment-card-c-1, #proj-prop-p-1")
+
+    :atomics.put(gone, 1, 2)
+    send(view.pid, :read_linked_project)
+    render_async(view)
+    refute has_element?(view, "#linked-work, #tab-tickets")
+    assert has_element?(view, "#remote-project-missing", "annex has no project harbour")
   end
 
   test "an older Ontic is named, and its page goes on working", c do
