@@ -363,7 +363,8 @@ defmodule OnticWeb.WatchesLive do
   # What keeps a service from being turned on, each reason once with the services it is about.
   # That a machine has no login at all says nothing to who has subscriptions already.
   defp unready(%{services: services, domain_focus: focus}, rows) do
-    none = for %{logins: [], missing: "" <> why} = s <- services || [], rows == [], do: {why, s}
+    none =
+      for %{logins: [], missing: {_kind, why}} = s <- services || [], rows == [], do: {why, s}
 
     logins =
       for %{logins: logins} = s <- services || [],

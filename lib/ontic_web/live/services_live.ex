@@ -145,14 +145,7 @@ defmodule OnticWeb.ServicesLive do
                       phx-value-at={i}
                     />
                   </span>
-                  <.lamp
-                    :if={service.logins == []}
-                    kind="stuck"
-                    variant={:text}
-                    class="min-w-0 shrink! whitespace-normal!"
-                  >
-                    {service.missing || "No login on this machine yet."}
-                  </.lamp>
+                  <.nothing :if={service.logins == []} missing={service.missing} />
                 </li>
               </ul>
               <.button
@@ -247,6 +240,34 @@ defmodule OnticWeb.ServicesLive do
         </div>
       </.settings_page>
     </Layouts.app>
+    """
+  end
+
+  attr :missing, :any, required: true
+
+  # Red is for what was there and does not work.
+  defp nothing(%{missing: {:failing, words}} = assigns) do
+    assigns = assign(assigns, words: words)
+
+    ~H"""
+    <.lamp kind="stuck" variant={:text} class="min-w-0 shrink! whitespace-normal!">
+      {@words}
+    </.lamp>
+    """
+  end
+
+  defp nothing(assigns) do
+    assigns =
+      assign(assigns,
+        words:
+          case assigns.missing do
+            {:absent, words} -> words
+            nil -> "No login on this machine yet."
+          end
+      )
+
+    ~H"""
+    <span class="text-body-sm text-graphite">{@words}</span>
     """
   end
 end

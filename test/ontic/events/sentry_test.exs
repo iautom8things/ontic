@@ -233,7 +233,7 @@ defmodule Ontic.Events.SentryTest do
     put!(issues: [], mounts: [%{ready() | "state" => "needs_sign_in", "tenant_id" => nil}])
 
     why =
-      "Sentry needs a sign-in on this machine. In a terminal there, run mcpd-ctl creds warm sentry and approve the 1Password prompt."
+      "Sentry needs a sign-in on this machine. Unlock 1Password there, then run mcpd-ctl creds retry sentry && mcpd-ctl creds warm sentry in a terminal. If that does not help, see docs/new-machine.md in mcpd."
 
     assert [%{login: "sentry", workspace: nil, error: ^why}] = Sentry.accounts(:work)
     assert Sentry.accounts(:personal) == []
@@ -266,10 +266,10 @@ defmodule Ontic.Events.SentryTest do
     put!(issues: [])
     assert Sentry.missing() == nil
     put!(issues: [], mounts: [])
-    assert Sentry.missing() =~ "no mount for Sentry"
+    assert {:absent, "mcpd has no mount for Sentry" <> _} = Sentry.missing()
     put!(issues: [], probe: {:error, {:failing, "econnrefused"}})
-    assert Sentry.missing() =~ "mcpd does not answer"
-    assert [%{missing: "mcpd does not answer" <> _, logins: []}] = sentry_alone()
+    assert {:failing, "mcpd does not answer" <> _} = Sentry.missing()
+    assert [%{missing: {:failing, _why}, logins: []}] = sentry_alone()
 
     for {code, words} <- [
           {"auth_failed", "refused this login"},

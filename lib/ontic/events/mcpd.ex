@@ -29,16 +29,17 @@ defmodule Ontic.Events.Mcpd do
   Why mcpd names no login of `service`, and the step that helps, for a person. nil when it names
   one.
   """
-  @spec missing(String.t()) :: String.t() | nil
+  @spec missing(String.t()) :: Provider.missing() | nil
   def missing(service) do
     case Client.events_probe() do
       {:ok, %{"mounts" => mounts}} ->
         if Enum.all?(mounts, &(&1["provider"] != service)),
           do:
-            "mcpd has no mount for #{name(service)} on this machine. Add one to its config first."
+            {:absent,
+             "mcpd has no mount for #{name(service)} on this machine. Add one to its config first."}
 
       _no_answer ->
-        "mcpd does not answer on this machine. Check that it runs, then ask again."
+        {:failing, "mcpd does not answer on this machine. Check that it runs, then ask again."}
     end
   end
 
@@ -135,8 +136,10 @@ defmodule Ontic.Events.Mcpd do
   defp helps(service, _code, _mount),
     do: "mcpd cannot read #{name(service)} right now. Ask again in a minute."
 
+  # mcpd keeps a failure for a while, so a retry clears it first.
   defp warm(mount),
-    do: "In a terminal there, run mcpd-ctl creds warm #{mount} and approve the 1Password prompt."
+    do:
+      "Unlock 1Password there, then run mcpd-ctl creds retry #{mount} && mcpd-ctl creds warm #{mount} in a terminal. If that does not help, see docs/new-machine.md in mcpd."
 
   defp name(service), do: String.capitalize(service)
 

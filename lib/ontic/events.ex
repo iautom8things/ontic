@@ -177,7 +177,7 @@ defmodule Ontic.Events do
   @spec services() :: [
           %{
             provider: String.t(),
-            missing: String.t() | nil,
+            missing: Ontic.Events.Provider.missing() | nil,
             logins: [
               %{
                 workspace: String.t() | nil,
@@ -208,6 +208,9 @@ defmodule Ontic.Events do
       do: provider.missing()
   end
 
+  defp missing_words({_kind, words}), do: words
+  defp missing_words(nil), do: nil
+
   # A login that needs a sign-in may come without its workspace. Its error then stands at the
   # connected one, which is known.
   defp logins(named, connected, missing) do
@@ -221,7 +224,7 @@ defmodule Ontic.Events do
 
     Enum.map(known, &login(&1, ids[full.(&1)], &1.error)) ++
       Enum.map(away, fn login ->
-        why = errors[short.(login)] || missing || "This login is not here now."
+        why = errors[short.(login)] || missing_words(missing) || "This login is not here now."
         login(login, login.id, why)
       end) ++
       Enum.map(new, &login(&1, nil, &1.error))

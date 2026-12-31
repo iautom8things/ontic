@@ -144,7 +144,7 @@ defmodule OnticWeb.WatchesLiveTest do
   test "with no login both pages say what is missing, and ask again when told to", %{conn: conn} do
     why = "mcpd does not answer on this machine. Check that it runs, then ask again."
     Ontic.TestEnv.put(:events_stub_accounts, %{work: [], personal: []})
-    Ontic.TestEnv.put(:events_stub_missing, why)
+    Ontic.TestEnv.put(:events_stub_missing, {:failing, why})
 
     watches = open(conn)
     assert has_element?(watches, "#watches-unready", "Harbor")
@@ -152,7 +152,14 @@ defmodule OnticWeb.WatchesLiveTest do
     refute has_element?(watches, "#watches-empty")
     {:ok, settings, _html} = live(conn, ~p"/settings/services")
     render_async(settings)
-    assert has_element?(settings, "#service-harbor", why)
+    assert has_element?(settings, "#service-harbor .text-stuck-ink", why)
+
+    # What this machine never had is no fault.
+    Ontic.TestEnv.put(:events_stub_missing, {:absent, "There is no mount."})
+    settings |> element("#services-ask-again") |> render_click()
+    render_async(settings)
+    assert has_element?(settings, "#service-harbor", "There is no mount.")
+    refute has_element?(settings, "#service-harbor .text-stuck-ink")
 
     sign_in = "Harbor needs a sign-in on this machine."
 
