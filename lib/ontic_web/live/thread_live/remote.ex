@@ -6349,13 +6349,18 @@ defmodule OnticWeb.ThreadLive.Remote do
             do: Fleet.thread_path(@remote.instance, @remote.slug),
             else: activity_path(@remote, "latest")
         }
-        class={["desk:@max-lg:-mx-1", (@asks > 0 or @ledger?) && "max-desk:hidden"]}
+        class={[
+          "desk:@max-lg:-mx-1",
+          (@asks > 0 or @ledger?) && "max-desk:hidden",
+          @ledger? && "@max-sm:hidden"
+        ]}
       >
         <.icon name="hero-view-columns" class="size-5" />
         <span class="max-desk:sr-only @max-2xl:sr-only">Activity</span>
         <span :if={@active > 0} class="shrink-0 text-graphite tabular-nums">{@active}</span>
       </.button>
-      <%!-- On the phone it stands in Activity's place too, whose drawer it opens. --%>
+      <%!-- On the phone and in a narrow header it stands in Activity's place too, whose
+      drawer it opens. --%>
       <.ledger_attention
         :if={@ledger?}
         waiting={@remote.counts.waiting}

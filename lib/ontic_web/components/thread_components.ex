@@ -798,7 +798,8 @@ defmodule OnticWeb.ThreadComponents do
 
   attr :activity, :boolean,
     default: false,
-    doc: "on the phone the Workbench button stands in Activity's place, so it is here"
+    doc:
+      "on the phone and in a narrow header another button stands in Activity's place, so it is here"
 
   def thread_more(assigns) do
     assigns = assign(assigns, :pre, if(assigns.linked, do: "more-", else: ""))
@@ -832,7 +833,7 @@ defmodule OnticWeb.ThreadComponents do
           :if={@activity}
           id="thread-more-activity"
           intent={:tertiary}
-          class="w-full justify-start! gap-2 desk:hidden"
+          class="w-full justify-start! gap-2"
           phx-click={from_more("inspect_tab", %{tab: "evidence"})}
         >
           <.icon name="hero-view-columns-mini" class="size-4" /> Activity
