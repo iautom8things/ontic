@@ -350,6 +350,13 @@ defmodule OnticWeb.ThreadLive.Act do
   def run(%Thread{} = thread, "stop_started", params, domains),
     do: {:ok, thread |> newest() |> RemoteActivity.stop_started(params["kind"], only(domains))}
 
+  # Open preview on a linked page (ontic.worktrees.linked_preview_open).
+  def run(%Thread{} = thread, "start_preview", params, domains),
+    do: RemotePreview.start(thread, only(domains), params)
+
+  def run(%Thread{} = thread, "look_preview", _params, domains),
+    do: RemotePreview.look(thread, only(domains))
+
   # Stop preview on a linked page (ontic.worktrees.linked_preview).
   def run(%Thread{} = thread, "stop_preview", _params, domains),
     do: RemotePreview.stop(thread, only(domains))

@@ -95,8 +95,9 @@ defmodule OnticWeb.PreviewLiveTest do
     :ok = Previews.start(ctx.feat)
     assert has_element?(send!.(), "#thread-preview-stop", "Stop preview")
 
-    # Open works on that machine alone for now.
-    refute has_element?(send!.(), "#thread-preview, #thread-more-preview")
+    open = "/instances/annex/chat/#{thread.slug}/preview"
+    assert has_element?(send!.(), "#thread-preview[target=_blank][href='#{open}']")
+    assert has_element?(send!.(), "#thread-more-preview[href='#{open}']")
 
     send!.() |> element("#thread-preview-stop") |> render_click()
     assert render_async(send!.()) =~ "Stopping the preview on annex."
@@ -122,6 +123,286 @@ defmodule OnticWeb.PreviewLiveTest do
 
     # An older Ontic says nothing of it.
     assert RemoteTabs.header(%{}).preview == nil
+  end
+
+  defmodule App do
+    # What a branch runs: a Phoenix app that takes a WebSocket from its own origin alone.
+    use Phoenix.Endpoint, otp_app: :ontic
+
+    socket "/live", Phoenix.LiveView.Socket, websocket: [check_origin: true]
+    plug :answer
+
+    def answer(%{request_path: "/big"} = conn, _opts),
+      do: Plug.Conn.send_resp(conn, 200, :binary.copy("0123456789", 400_000))
+
+    def answer(conn, _opts), do: Plug.Conn.send_resp(conn, 200, "host " <> conn.host)
+  end
+
+  defmodule Annex do
+    # The agent port of the linked machine, on a real socket and with this test's settings.
+    def init(test), do: test
+
+    def call(conn, test) do
+      Process.put(:"$callers", [test])
+
+      conn
+      |> Plug.Conn.put_req_header("x-ontic-peer", "homebox")
+      |> OnticWeb.AgentEndpoint.call([])
+    end
+  end
+
+  defmodule Wire do
+    @behaviour Ontic.Fleet.Transport
+    defdelegate open(peer, gen), to: Ontic.FleetStub
+    defdelegate close(handle), to: Ontic.FleetStub
+    defdelegate handle_message(handle, message), to: Ontic.FleetStub
+    def req_options(%{url: url}, _kind), do: [base_url: url]
+  end
+
+  # Annex runs `ctx.feat` for real: its agent port and the app both answer on loopback.
+  defp wire!(ctx, domains \\ [:work, :personal]) do
+    serve = [ip: {127, 0, 0, 1}, port: 0, startup_log: false]
+    agent = {Bandit, [plug: {Annex, self()}] ++ serve}
+    annex = start_supervised!(agent, id: :annex)
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(annex)
+    url = "http://127.0.0.1:#{port}"
+
+    FleetStub.use_stub!(
+      transport: Wire,
+      stub_open: fn _peer, gen -> {:ok, %{gen: gen, url: url}} end
+    )
+
+    FleetStub.write_key!("homebox", "key-for-annex")
+    grant!(domains)
+    test = self()
+    FleetStub.online!("annex", FleetStub.snapshot(), &Annex.call(&1, test))
+
+    start_supervised!(
+      {App,
+       server: true,
+       adapter: Bandit.PhoenixAdapter,
+       http: [ip: {127, 0, 0, 1}, port: 0, startup_log: false],
+       url: [host: "localhost"],
+       secret_key_base: String.duplicate("a", 64),
+       live_view: [signing_salt: "preview"]}
+    )
+
+    {:ok, {_ip, port}} = App.server_info(:http)
+    Host.put(%{slot: port - Previews.port(0), path: ctx.feat, state: :ready})
+    port
+  end
+
+  defp grant!(domains) do
+    path = Ontic.Instances.peers_path()
+    peer = %{name: "homebox", ssh_target: "me@homebox", allowed_domains: domains}
+    File.write!(path, Jason.encode!([peer]))
+    File.chmod!(path, 0o600)
+  end
+
+  # The address that Open preview goes to.
+  defp open!(ctx) do
+    {:ok, view, _html} = live(ctx.conn, "/instances/annex/chat/#{ctx.thread.id}/preview")
+    render_async(view, 5_000)
+    html = view |> element("#preview-go") |> render()
+    [_, url] = Regex.run(~r/href="([^"]+)"/, html)
+    URI.parse(url)
+  end
+
+  defp ask(port, host, path \\ "/", headers \\ "connection: close\r\n") do
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+    :ok = :gen_tcp.send(socket, "GET #{path} HTTP/1.1\r\nHost: #{host}\r\n#{headers}\r\n")
+    socket
+  end
+
+  defp all(socket, read \\ "") do
+    case :gen_tcp.recv(socket, 0, 5_000) do
+      {:ok, more} -> all(socket, read <> more)
+      {:error, :closed} -> read
+    end
+  end
+
+  defp upgrade(origin) do
+    "Connection: Upgrade\r\nUpgrade: websocket\r\nOrigin: http://#{origin}\r\n" <>
+      "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+  end
+
+  @tag spec: "ontic.worktrees.linked_preview_open"
+  @tag :capture_log
+  test "Open preview shows a linked branch's app at an address of its own here", ctx do
+    app = wire!(ctx)
+    url = open!(ctx)
+    assert "preview-" <> _ = url.host
+    assert String.ends_with?(url.host, ".localhost")
+    host = "#{url.host}:#{url.port}"
+
+    page = all(ask(url.port, host))
+    assert page =~ "200 OK" and page =~ "host " <> url.host
+    assert byte_size(all(ask(url.port, host, "/big"))) > 4_000_000
+
+    # The app takes no WebSocket from a name it does not know, and gets the one it knows.
+    socket = "/live/websocket?vsn=2.0.0"
+    direct = ask(app, host, socket, upgrade(host))
+    assert {:ok, "HTTP/1.1 403" <> _} = :gen_tcp.recv(direct, 0, 5_000)
+    live = ask(url.port, host, socket, upgrade(host))
+    assert {:ok, "HTTP/1.1 101" <> _} = :gen_tcp.recv(live, 0, 5_000)
+
+    # Another name gets nothing, and neither does one beside the right one.
+    assert all(ask(url.port, "localhost:#{url.port}")) == ""
+    assert all(ask(url.port, host, "/", "Host: other.example\r\n")) == ""
+
+    # The link drops: what was open closes, and the door stays for its return.
+    :ok = stop_supervised(:annex)
+    assert all(live) == ""
+    assert all(ask(url.port, host)) == ""
+    assert {:ok, _socket} = :gen_tcp.connect({127, 0, 0, 1}, url.port, [])
+  end
+
+  @tag spec: "ontic.worktrees.linked_preview_open"
+  @tag :capture_log
+  test "more connections than a door takes wait for a place", ctx do
+    wire!(ctx)
+    url = open!(ctx)
+    host = "#{url.host}:#{url.port}"
+    socket = "/live/websocket?vsn=2.0.0"
+
+    [first | _] = held = for _ <- 1..32, do: ask(url.port, host, socket, upgrade(host))
+    for one <- held, do: assert({:ok, "HTTP/1.1 101" <> _} = :gen_tcp.recv(one, 0, 5_000))
+
+    waits = ask(url.port, host)
+    assert {:error, :timeout} = :gen_tcp.recv(waits, 0, 200)
+    :gen_tcp.close(first)
+    assert all(waits) =~ "200 OK"
+  end
+
+  @tag spec: "ontic.worktrees.linked_preview_open"
+  @tag :capture_log
+  test "a door shuts when nobody looks any more, and when the preview has ended", ctx do
+    wire!(ctx)
+    gone = open!(ctx)
+    [%{slot: slot} = preview] = Host.list()
+    Host.stop(slot)
+    assert all(ask(gone.port, "#{gone.host}:#{gone.port}")) == ""
+    assert shut?(gone.port)
+
+    Host.put(preview)
+    Ontic.TestEnv.put(Previews.Door, idle_ms: 50)
+    assert shut?(open!(ctx).port)
+  end
+
+  defp shut?(port) do
+    Ontic.RuntimeCase.eventually(fn ->
+      # A connection that waited while the door shut is reset, and the next one refused.
+      case :gen_tcp.connect({127, 0, 0, 1}, port, []) do
+        {:ok, socket} -> :gen_tcp.close(socket) != :ok
+        {:error, why} -> why == :econnrefused
+      end
+    end)
+  end
+
+  @tag spec: "ontic.worktrees.linked_preview_open"
+  @tag :capture_log
+  test "a link for the other domain opens none, and an open one ends when the link may not see it",
+       ctx do
+    mine = ctx.project.domain
+    wire!(ctx, [mine])
+    url = open!(ctx)
+    assert RemotePreview.still?(ctx.thread.id, mine)
+    refute RemotePreview.still?(ctx.thread.id, if(mine == :work, do: :personal, else: :work))
+
+    grant!([if(mine == :work, do: :personal, else: :work)])
+    assert all(ask(url.port, "#{url.host}:#{url.port}")) == ""
+    assert shut?(url.port)
+    {:ok, view, _html} = live(ctx.conn, "/instances/annex/chat/#{ctx.thread.id}/preview")
+    render_async(view, 5_000)
+    assert has_element?(view, "#preview-failed")
+    refute has_element?(view, "#preview-go")
+  end
+
+  @tag spec: "ontic.worktrees.linked_preview_open"
+  @tag :capture_log
+  test "the page starts a linked preview, shows one that failed, and offers a full machine's idlest",
+       ctx do
+    wire!(ctx)
+    for %{slot: slot} <- Host.list(), do: Host.stop(slot)
+    path = "/instances/annex/chat/#{ctx.thread.id}/preview"
+
+    {:ok, view, _html} = live(ctx.conn, path)
+    render_async(view, 5_000)
+    assert has_element?(view, "#preview-starting")
+    assert has_element?(view, "#preview-log", "Compiling")
+    assert [%{state: :starting} = preview] = Host.list()
+
+    Host.put(%{preview | state: :failed})
+    {:ok, view, _html} = live(ctx.conn, path)
+    render_async(view, 5_000)
+    assert has_element?(view, "#preview-failed", "The app did not start.")
+    assert [%{state: :failed}] = Host.list()
+    view |> element("#preview-retry") |> render_click()
+    render_async(view, 5_000)
+    assert [%{state: :starting, slot: slot}] = Host.list()
+
+    Host.stop(slot)
+
+    for slot <- 1..6 do
+      other = linked!(ctx.repo, "app-#{slot}", "ref: refs/heads/p#{slot}")
+      File.write!(Path.join([ctx.repo, ".git/worktrees/app-#{slot}/preview.log"]), "GET /\n")
+      Host.put(%{slot: slot, path: other, state: :ready})
+    end
+
+    {:ok, view, _html} = live(ctx.conn, path)
+    render_async(view, 5_000)
+    assert has_element?(view, "#preview-full")
+    [_, idle] = Regex.run(~r/data-worktree="([^"]+)"/, render(view))
+    view |> element("#preview-replace") |> render_click()
+    render_async(view, 5_000)
+    refute Enum.any?(Host.list(), &(Path.basename(&1.path) == idle))
+  end
+
+  @tag spec: "ontic.worktrees.linked_preview_open"
+  @tag :capture_log
+  test "a machine that only connects here has no preview to open yet, and is asked nothing",
+       ctx do
+    test = self()
+    open = fn _peer, gen -> {:ok, %{gen: gen, url: "http://annex"}} end
+    FleetStub.use_stub!(transport: Wire, stub_open: open)
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      send(test, {:asked, conn.request_path})
+      Plug.Conn.send_resp(conn, 404, "")
+    end)
+
+    {:ok, view, _html} = live(ctx.conn, "/instances/annex/chat/#{ctx.thread.id}/preview")
+
+    assert has_element?(
+             view,
+             "#preview-failed",
+             "annex only connects to this machine, so Open preview does not work from here yet."
+           )
+
+    refute_received {:asked, "/peer/v1/operator/threads/" <> _}
+  end
+
+  @tag spec: "ontic.worktrees.linked_preview_open"
+  @tag :capture_log
+  test "a page at another address opens none, and an older Ontic is asked to update", ctx do
+    FleetStub.use_stub!()
+
+    FleetStub.online!(
+      "annex",
+      FleetStub.snapshot(),
+      &Req.Test.json(Plug.Conn.put_status(&1, 404), %{})
+    )
+
+    path = "/instances/annex/chat/#{ctx.thread.id}/preview"
+
+    {:ok, phone, _html} = live(%{ctx.conn | host: "ontic.example"}, path)
+    assert has_element?(phone, "#preview-failed", "only on the computer")
+
+    {:ok, view, _html} = live(ctx.conn, path)
+    assert render_async(view) =~ "annex runs an older Ontic"
+
+    signed_out = %{build_conn() | host: "localhost"}
+    assert {:error, {:redirect, %{to: "/login"}}} = live(signed_out, path)
   end
 
   # The page here of `thread`, which runs on annex. Each call sends its numbers as they are now.

@@ -3216,6 +3216,18 @@ const checks = [
     await page.locator("#evidence-drawer-title").waitFor()
     must(!await page.locator("#activity-elsewhere").count(), "Activity still says that something is elsewhere")
   }})),
+  {name: "the preview of a linked branch opens here", async run({page, open}) {
+    await open("Pump installed")
+    await page.locator("#thread-preview").waitFor()
+    await page.screenshot({path: path.join(proof, "linked-preview-header.png")})
+    const [app] = await Promise.all([page.waitForEvent("popup"), page.click("#thread-preview")])
+    await app.waitForURL(/^http:\/\/preview-[a-z2-7]{32}\.localhost:\d+\//)
+    // Its sign-in page is a LiveView, so its WebSocket went over the link too.
+    await app.locator("[data-phx-main].phx-connected").waitFor()
+    must(await app.title(), "The app has no title")
+    await app.screenshot({path: path.join(proof, "linked-preview-app.png")})
+    await app.close()
+  }},
   {name: "the preview of a linked branch stops from here", async run({page, open}) {
     await open("Pump installed")
     const stop = page.locator("#thread-preview-stop")

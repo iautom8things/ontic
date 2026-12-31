@@ -29,14 +29,18 @@ defmodule OnticWeb.Peer.ThreadTabsController do
     * `.../swarms/:id/found` answers what its members changed and the pictures they made, and
       `.../swarms/:id/lines` the lines of the file `path` of the member `by`.
 
+  `GET /peer/v1/operator/threads/:slug/preview` is a WebSocket that carries one connection of the
+  owner's browser to the preview of the thread's branch (`OnticWeb.Peer.PreviewSocket`).
+
   A thread outside the domains the calling
   machine may see gets 403.
   """
   use OnticWeb, :controller
 
-  alias OnticWeb.Peer.{ReadController, Scope}
+  alias OnticWeb.Peer.{PreviewSocket, ReadController, Scope}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
-  alias OnticWeb.ThreadLive.{RemoteCouncil, RemoteFact, RemoteSwarm, RemoteTabs, Thread}
+  alias OnticWeb.ThreadLive.{RemoteCouncil, RemoteFact, RemotePreview, RemoteSwarm}
+  alias OnticWeb.ThreadLive.{RemoteTabs, Thread}
 
   def ledger(conn, params), do: tab(conn, params, "ledger")
   def context(conn, params), do: tab(conn, params, "context")
@@ -96,6 +100,21 @@ defmodule OnticWeb.Peer.ThreadTabsController do
       case read.(thread) do
         nil -> refuse(conn, 404, "The thread has no such swarm.")
         json -> json(conn, json)
+      end
+    end)
+  end
+
+  def preview(conn, %{"slug" => slug} = params) do
+    only = Scope.one(conn)
+
+    with_thread(conn, params, fn thread ->
+      with {:port, port} when port != nil <- {:port, RemotePreview.port(thread, only)},
+           :ok <- WebSockAdapter.UpgradeValidation.validate_upgrade(conn) do
+        state = %{port: port, still?: fn -> RemotePreview.still?(slug, only) end}
+        conn |> WebSockAdapter.upgrade(PreviewSocket, state, timeout: :infinity) |> halt()
+      else
+        {:port, nil} -> refuse(conn, 404, "This thread has no preview.")
+        {:error, _words} -> refuse(conn, 400, "This address takes a WebSocket.")
       end
     end)
   end

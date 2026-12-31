@@ -7293,7 +7293,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           profiles={@remote.profiles}
           diff_available={@diff?}
           artifacts={@artifacts?}
-          preview={preview(@remote)}
+          preview={preview(@remote, @preview_here?)}
           mode={@remote.mode}
           info_open={@remote.info}
           find_open={@remote.search != nil}
@@ -7365,6 +7365,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             presence={@linked_presence}
             permission?={@permission?}
             diff?={@diff?}
+            preview={preview(@remote, @preview_here?)}
             asks={@asks}
             waiting={@waiting}
           />
@@ -7869,6 +7870,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   attr :presence, :atom, required: true
   attr :permission?, :boolean, required: true
   attr :diff?, :boolean, required: true
+  attr :preview, :map, default: nil, doc: "how its branch's preview stands, or nil without one"
   attr :asks, :integer, required: true, doc: "how many holds wait here"
   attr :stands?, :boolean, required: true, doc: "the workbench stays open beside the text"
   attr :waiting, :integer, required: true, doc: "what waits on the owner across threads"
@@ -8079,6 +8081,16 @@ defmodule OnticWeb.ThreadLive.Remote do
         label="Diff"
         title="Diff (⌘⇧D)"
         phx-click="toggle_diff"
+        class="max-desk:hidden @max-sm:hidden"
+      />
+      <.icon_button
+        :if={@preview && @preview.open?}
+        id="thread-preview"
+        icon="hero-arrow-top-right-on-square"
+        label="Open preview"
+        title="Open preview"
+        href={Fleet.thread_path(@remote.instance, @remote.slug) <> "/preview"}
+        target="_blank"
         class="max-desk:hidden @max-sm:hidden"
       />
       <.last_sent />
@@ -8486,11 +8498,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp inspecting?(remote),
     do: remote.usage or remote.info or remote.activity != nil or remote.tab != nil
 
-  # What More says of its branch's preview (ontic.worktrees.linked_preview).
-  defp preview(%{offline: false, counts: %{preview: state}}) when state != nil,
-    do: %{running?: state in [:starting, :ready]}
+  # How its branch's preview stands (ontic.worktrees.linked_preview). It opens in a browser on this
+  # machine alone, as one from here does.
+  defp preview(%{offline: false, counts: %{preview: state}}, here?) when state != nil,
+    do: %{running?: state in [:starting, :ready], open?: here?}
 
-  defp preview(_remote), do: nil
+  defp preview(_remote, _here?), do: nil
 
   # Whether its Ledger holds something that waits or failed.
   defp ledger?(%{thread: thread, counts: counts}),

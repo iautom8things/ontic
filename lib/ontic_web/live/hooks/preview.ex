@@ -6,7 +6,7 @@ defmodule OnticWeb.Live.Preview do
   none to open, else `%{path: path, running?: boolean}`. The button opens
   `OnticWeb.PreviewLive` in a new tab, which does the starting.
   """
-  import Phoenix.Component, only: [assign: 3]
+  import Phoenix.Component, only: [assign: 2, assign: 3]
   import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1]
 
   alias Ontic.Previews
@@ -18,7 +18,7 @@ defmodule OnticWeb.Live.Preview do
     if connected?(socket), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Previews.topic())
 
     socket
-    |> assign(:branch_preview, nil)
+    |> assign(branch_preview: nil, preview_here?: here?(socket))
     |> attach_hook(:preview, :handle_event, &handle_event/3)
     |> attach_hook(:preview, :handle_info, &handle_info/2)
   end

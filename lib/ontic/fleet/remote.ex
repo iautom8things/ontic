@@ -3405,7 +3405,7 @@ defmodule Ontic.Fleet.Remote do
   # Archive waits for the session to end there, a name comes from a model, and Retry reads
   # what each login has left and starts a session.
   @slow_acts ~w(archive suggest_name retry retry_list side_ask stop_started diagnose
-                swarm_stop swarm_delete)
+                swarm_stop swarm_delete start_preview)
 
   @doc """
   Runs act `name` of `OnticWeb.ThreadLive.Act` on the peer's thread and answers what it
