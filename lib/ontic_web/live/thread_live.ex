@@ -5252,22 +5252,8 @@ defmodule OnticWeb.ThreadLive do
         {:ok, {count, left}},
         %{assigns: %{slug: slug}} = socket
       ) do
-    socket =
-      cond do
-        left != [] ->
-          put_flash(
-            socket,
-            :error,
-            "#{ThreadTrustComponents.agents(length(left))} did not stop. Try again."
-          )
-
-        count == 0 ->
-          put_flash(socket, :error, "They had all finished.")
-
-        true ->
-          put_flash(socket, :info, "Stopped #{ThreadTrustComponents.agents(count)}.")
-      end
-
+    {kind, words} = ThreadTrustComponents.stopped_words(count, length(left))
+    socket = put_flash(socket, kind, words)
     offer = if left != [], do: %{id: id, members: left}
     {:noreply, socket |> assign(stop_offer: offer) |> put_helpers() |> reload_thread_flows()}
   end

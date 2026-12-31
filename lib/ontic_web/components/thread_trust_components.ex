@@ -69,6 +69,16 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     "#{agents(length(members))} it started still run: #{names}#{more}."
   end
 
+  @doc "What the page says once `count` agents were stopped and `left` still run."
+  @spec stopped_words(term(), non_neg_integer()) :: {:info | :error, String.t()}
+  def stopped_words(_count, left) when left > 0,
+    do: {:error, "#{agents(left)} did not stop. Try again."}
+
+  def stopped_words(count, _left) when is_integer(count) and count > 0,
+    do: {:info, "Stopped #{agents(count)}."}
+
+  def stopped_words(_none, _left), do: {:error, "They had all finished."}
+
   @doc "How many agents, in words: 1 agent, 3 agents."
   @spec agents(non_neg_integer()) :: String.t()
   def agents(1), do: "1 agent"

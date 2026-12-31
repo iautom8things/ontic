@@ -63,6 +63,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       helper_wait: 1,
       citation_mark: 1,
       thought_line: 1,
+      ledger_attention: 1,
       linked_helpers: 1,
       remote_switch: 1,
       work_row: 1,
@@ -126,7 +127,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias OnticWeb.{ObjectComponents, PartComponents, ThreadLive}
   alias OnticWeb.Live.Shell
   alias OnticWeb.LiveReply
-  alias OnticWeb.Components.{LinkedAgentSheet, PrComponents, SideChatComponents, WatchPrSheet}
+  alias OnticWeb.Components.{LinkedAgentSheet, PrComponents, SideChatComponents}
+  alias OnticWeb.Components.{ThreadTrustComponents, WatchPrSheet}
 
   alias OnticWeb.ThreadLive.{
     Act,
@@ -723,7 +725,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       "agent" => with(%{name: name} <- RemoteAgent.agent(thread, only), do: name),
       # What this machine takes and answers, for one that asks (req.remote_activity).
       "takes" =>
-        ["files", "activity", "work", "place" | RemoteTabs.names()] ++ files(thread, session),
+        ["files", "activity", "work", "place", "stop_started" | RemoteTabs.names()] ++
+          files(thread, session),
       "own_servers" => OnticWeb.OwnServersSwitch.json(thread),
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.
       "watch" => watch_json(ThreadGuard.watch_target(thread)),
@@ -1457,6 +1460,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       # The helpers it waits on, and what it started there: `%{workers: rows, flows: rows}`
       # once its Activity was read, by the refs and ids it named.
       waits: [],
+      # What its header there counts beside them, and by name what it started that still runs
+      # after Stop, until the owner answers the offer.
+      counts: %{active: 0, waiting: 0, failed: 0},
+      offer: [],
       named: nil,
       started: nil,
       # The flows whose cancel that machine did not answer yet.
@@ -2364,10 +2371,23 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> follow_turn()
     |> read_tab_later()
     |> count_made(socket)
+    |> refresh_offer(socket.assigns.remote.waits)
     |> then(&if(data["status"] in ~w(idle ended), do: showed(&1, data), else: &1))
   end
 
   defp on_event({"plan", data}, socket), do: socket |> put_plan(data) |> follow_turn()
+
+  defp on_event({"counts", data}, socket) do
+    number = &if(is_integer(data[&1]) and data[&1] > 0, do: data[&1], else: 0)
+
+    put(socket,
+      counts: %{
+        active: number.("active"),
+        waiting: number.("waiting"),
+        failed: number.("failed")
+      }
+    )
+  end
 
   defp on_event({"thought", data}, socket), do: put_thought(socket, data["thought"])
 
@@ -2822,6 +2842,19 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp follows_turn?(%{activity: %{run: %{done?: false}}}), do: true
   defp follows_turn?(%{activity: %{asked: "latest", run: nil}}), do: true
   defp follows_turn?(_remote), do: false
+
+  # What a thread that was stopped still runs there, by name. An older Ontic names none.
+  defp offer(socket, answer) do
+    names = for name <- List.wrap(answer["started"]), is_binary(name) and name != "", do: name
+    put(socket, offer: names)
+  end
+
+  # It follows the thread's helpers as they end.
+  defp refresh_offer(%{assigns: %{remote: %{offer: [_ | _], waits: waits}}} = socket, was)
+       when waits != was,
+       do: act(socket, "started")
+
+  defp refresh_offer(socket, _was), do: socket
 
   # A program that goes on after its turn works, as in its own thread there.
   defp beside(socket, %{"live" => %{"work" => work} = live}) do
@@ -3339,7 +3372,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
         socket
         |> to_the_end()
-        |> put(error: nil, sending: Map.put(remote.sending, mid, entry))
+        |> put(error: nil, offer: [], sending: Map.put(remote.sending, mid, entry))
         |> begins(true)
         |> add(entry)
         |> start_async({:remote, :send, {remote.key, mid}}, fn ->
@@ -3992,6 +4025,17 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, socket |> put(info: false) |> act(act_name(socket, @acts[event]), body)}
   end
 
+  # The offer after Stop, and Stop all by its helpers
+  # (ontic.web.threads.req.stop_what_it_started).
+  def handle_event("stop_started", _params, %{assigns: %{remote: %{offer: [_ | _]}}} = socket),
+    do: {:noreply, act(socket, "stop_started")}
+
+  def handle_event("stop_started", _params, socket), do: {:noreply, socket}
+  def handle_event("keep_started", _params, socket), do: {:noreply, put(socket, offer: [])}
+
+  def handle_event("stop_helpers", _params, socket),
+    do: {:noreply, act(socket, "stop_started", %{"kind" => "helper"}, :helpers)}
+
   # The Move into project card (ontic.web.threads.req.linked_move).
   def handle_event(event, %{"id" => id} = params, socket)
       when event in ["accept_move", "decline_move", "retry_move"] do
@@ -4354,7 +4398,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     socket = put(socket, cancelling: MapSet.delete(cancelling, id))
 
     case result do
-      {:ok, {:ok, _flow}} -> {:noreply, stopped(socket, "Flow cancelled on #{instance}.")}
+      {:ok, {:ok, _flow}} -> {:noreply, stopped(socket, :info, "Flow cancelled on #{instance}.")}
       failed -> {:noreply, put_flash(socket, :error, refused(failed, instance))}
     end
   end
@@ -4362,7 +4406,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, :helper, _asked}, result, socket) do
     case result do
       {:ok, {:ok, _ended}} ->
-        {:noreply, stopped(socket, "Stopped helper.")}
+        {:noreply, stopped(socket, :info, "Stopped helper.")}
 
       failed ->
         {:noreply, put_flash(socket, :error, refused(failed, socket.assigns.remote.instance))}
@@ -4753,6 +4797,23 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, socket |> read_tab() |> put_flash(:error, words)}
   end
 
+  # It answers a late one too, after the owner said Keep running or wrote on.
+  def handle_async({:remote, :act, {_key, "started", _}}, {:ok, {:ok, answer}}, socket) do
+    if socket.assigns.remote.offer == [],
+      do: {:noreply, socket},
+      else: {:noreply, offer(socket, answer)}
+  end
+
+  def handle_async({:remote, :act, {_key, "started", _}}, _failed, socket),
+    do: {:noreply, socket}
+
+  def handle_async({:remote, :act, {_key, "stop_started", _}}, {:ok, {:ok, answer}}, socket) do
+    socket = offer(socket, answer)
+    left = length(socket.assigns.remote.offer)
+    {kind, words} = ThreadTrustComponents.stopped_words(answer["stopped"], left)
+    {:noreply, stopped(socket, kind, words)}
+  end
+
   # The card as it stands there now, also when the answer changed nothing.
   def handle_async({:remote, :act, {_key, _name, _}}, {:ok, {:ok, %{"move" => json}}}, socket) do
     entries = decoded([json], socket.assigns.remote.instance)
@@ -4788,8 +4849,11 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> put_flash(:info, text)}
   end
 
+  def handle_async({:remote, :stop, _}, {:ok, {:ok, answer}}, socket),
+    do: {:noreply, offer(socket, answer)}
+
   def handle_async({:remote, action, _}, {:ok, {:ok, _answer}}, socket)
-      when action in [:stop, :end, :switch],
+      when action in [:end, :switch],
       do: {:noreply, socket}
 
   def handle_async({:remote, :switch, _}, result, socket),
@@ -4837,8 +4901,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp left(_action, _thread, _tag, _result, socket), do: socket
 
   # An open Activity reads what is left.
-  defp stopped(%{assigns: %{remote: %{activity: activity}}} = socket, words) do
-    socket = put_flash(socket, :info, words)
+  defp stopped(%{assigns: %{remote: %{activity: activity}}} = socket, kind, words) do
+    socket = put_flash(socket, kind, words)
     if activity, do: read_turn(socket), else: socket
   end
 
@@ -5217,7 +5281,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           mode={@remote.mode}
           info_open={@remote.info}
           find_open={@remote.search != nil}
-          activity={@asks > 0 and activity?(@remote)}
+          activity={(@asks > 0 or ledger?(@remote)) and activity?(@remote)}
         />
         <.thread_sheets thread={@remote.thread} />
         <.turn_index />
@@ -5628,6 +5692,10 @@ defmodule OnticWeb.ThreadLive.Remote do
                     Stop now
                   </.button>
                 </p>
+                <ThreadTrustComponents.stop_offer
+                  :if={@remote.offer != [] && !@remote.offline}
+                  members={for name <- @remote.offer, do: %{name: name}}
+                />
               </:above_card>
               <:controls :if={@remote.thread[:switch] || place?(@remote)}>
                 <.remote_switch
@@ -5707,6 +5775,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     assigns =
       assign(assigns,
         helper_label: helper_label,
+        active: active_count(assigns.remote),
+        ledger?: ledger?(assigns.remote),
         helper_model?: helper_label not in [nil, assigns.remote.thread.name]
       )
 
@@ -5868,7 +5938,13 @@ defmodule OnticWeb.ThreadLive.Remote do
             model={unless @helper_label, do: @remote.thread.runs[:model]}
             profile={@remote.thread.runs[:profile]}
             domain={@remote.thread.runs[:domain]}
-            class="o-drop-tags shrink-9999 whitespace-nowrap max-desk:hidden"
+            class={[
+              "relative whitespace-nowrap max-desk:hidden",
+              if(@remote.thread.runs[:profile] && @remote.thread.runs[:domain],
+                do: "o-keep-domain",
+                else: "o-drop-tags shrink-9999"
+              )
+            ]}
           />
         </div>
       </div>
@@ -5898,18 +5974,27 @@ defmodule OnticWeb.ThreadLive.Remote do
         id="inspector-toggle"
         intent={:tertiary}
         size="sm"
-        aria-label="Activity"
+        aria-label={"Activity, #{@active} active"}
         aria-expanded={to_string(@remote.activity != nil)}
         patch={
           if @remote.activity,
             do: Fleet.thread_path(@remote.instance, @remote.slug),
             else: activity_path(@remote, "latest")
         }
-        class={["desk:@max-lg:-mx-1", @asks > 0 && "max-desk:hidden"]}
+        class={["desk:@max-lg:-mx-1", (@asks > 0 or @ledger?) && "max-desk:hidden"]}
       >
         <.icon name="hero-view-columns" class="size-5" />
         <span class="max-desk:sr-only @max-2xl:sr-only">Activity</span>
+        <span :if={@active > 0} class="shrink-0 text-graphite tabular-nums">{@active}</span>
       </.button>
+      <%!-- On the phone it stands in Activity's place too, whose drawer it opens. --%>
+      <.ledger_attention
+        :if={@ledger?}
+        waiting={@remote.counts.waiting}
+        failed={@remote.counts.failed}
+        tight
+        class={@asks > 0 && "max-desk:hidden"}
+      />
       <.icon_button
         id="thread-info"
         icon="hero-information-circle"
@@ -6139,6 +6224,16 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp presence_ink(:stuck), do: "text-stuck-ink"
   defp presence_ink(_quiet), do: "text-graphite"
 
+  # Whether its Ledger holds something that waits or failed.
+  defp ledger?(%{thread: thread, counts: counts}),
+    do: "ledger" in (thread[:takes] || []) and counts.waiting + counts.failed > 0
+
+  # What works there now: what it started, its helpers, and its program's own work but a timer.
+  defp active_count(%{offline: true}), do: 0
+
+  defp active_count(%{counts: counts, waits: waits, work: work}),
+    do: counts.active + length(waits) + Enum.count(work, &(&1.kind != :timer))
+
   # From a machine whose Ontic does not answer it yet, the page offers none.
   defp activity?(remote), do: "activity" in (remote.thread[:takes] || [])
 
@@ -6216,7 +6311,11 @@ defmodule OnticWeb.ThreadLive.Remote do
           started={@remote.started}
           cancelling={@remote.cancelling}
         />
-        <.linked_helpers instance={@remote.instance} helpers={@remote.activity.helpers || []} />
+        <.linked_helpers
+          instance={@remote.instance}
+          helpers={@remote.activity.helpers || []}
+          stop_all={"stop_started" in (@remote.thread[:takes] || [])}
+        />
       </div>
     </.sheet>
     """

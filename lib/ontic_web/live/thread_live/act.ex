@@ -22,7 +22,7 @@ defmodule OnticWeb.ThreadLive.Act do
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
-  alias OnticWeb.ThreadLive.{PlaceAct, RemoteMove, RemoteTabs, Thread}
+  alias OnticWeb.ThreadLive.{PlaceAct, RemoteActivity, RemoteMove, RemoteTabs, Thread}
 
   @record_acts ~w(rename suggest_name restore_name settle unsettle snooze wake archive unarchive)
   # What an agent's own chat can do too, as its row on the left rail.
@@ -272,6 +272,14 @@ defmodule OnticWeb.ThreadLive.Act do
     end
   end
 
+  # The offer after Stop on a linked page, and Stop all by its helpers
+  # (ontic.web.threads.req.stop_what_it_started). Only what this thread started.
+  def run(%Thread{} = thread, "started", _params, domains),
+    do: {:ok, %{"started" => thread |> newest() |> RemoteActivity.running(only(domains))}}
+
+  def run(%Thread{} = thread, "stop_started", params, domains),
+    do: {:ok, thread |> newest() |> RemoteActivity.stop_started(params["kind"], only(domains))}
+
   # The Move into project card (ontic.web.threads.req.linked_move).
   def run(%Thread{} = thread, name, params, domains)
       when name in ["accept_move", "decline_move", "retry_move"],
@@ -452,6 +460,12 @@ defmodule OnticWeb.ThreadLive.Act do
       # Read on a linked machine, where "this machine" would be another one.
       "reason" => row.reason && String.replace(row.reason, "this machine", Ontic.Instances.name())
     }
+
+  # The session that carries the thread now, or did last.
+  defp newest(thread) do
+    session = OnticWeb.ThreadLive.Remote.session(thread, live(thread))
+    session && session.id
+  end
 
   # The one domain a link serves, or nil for one with both.
   defp only(domains) when is_list(domains) do

@@ -61,7 +61,8 @@ defmodule Ontic.Family do
 
   @doc """
   What the thread of session `id` started and still runs, an agent before the ones
-  it started. `only: :helper` keeps its helpers and what those started.
+  it started. `only: :helper` keeps its helpers and what those started. `see`, a function,
+  keeps the members it answers true for, such as those a linked machine may know of.
   """
   @spec below(String.t(), keyword()) :: [member()]
   def below(id, opts \\ []) do
@@ -72,7 +73,8 @@ defmodule Ontic.Family do
       session ->
         ids = line(session)
         kinds = if only = opts[:only], do: [only], else: [:flow, :worker, :thread, :helper]
-        walk(ids, MapSet.new(ids), kinds)
+        members = walk(ids, MapSet.new(ids), kinds)
+        if see = opts[:see], do: Enum.filter(members, see), else: members
     end
   end
 
