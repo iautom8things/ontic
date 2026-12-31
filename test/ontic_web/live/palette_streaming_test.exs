@@ -20,6 +20,12 @@ defmodule OnticWeb.PaletteStreamingTest do
     render_async(view)
   end
 
+  # An Ontic that finds agents, tickets, facts and sessions for others.
+  defp searches(snapshot) do
+    can = Map.get(snapshot, "capabilities", %{})
+    Map.put(snapshot, "capabilities", Map.put(can, "search", true))
+  end
+
   @tag spec: "ontic.web.shell.req.palette_streaming"
   test "palette streams facts with marked snippets, keeps group order, and shows pending search status",
        %{conn: conn} do
@@ -76,6 +82,174 @@ defmodule OnticWeb.PaletteStreamingTest do
 
     assert doc |> LazyHTML.query("#palette-searching[role=status]") |> LazyHTML.text() =~
              "Searching messages"
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_linked_names"
+  test "agents, tickets, facts and sessions of linked machines stand below all else, asked once",
+       %{conn: conn} do
+    s = seed!()
+    Ontic.FleetStub.use_stub!()
+    test = self()
+
+    {:ok, node} =
+      Ontology.create_node(:owner, %{
+        kind: :person,
+        name: "Wombat Keeper",
+        project_id: s.triage.id
+      })
+
+    {:ok, _} =
+      Ontology.assert(:owner, %{
+        subject_id: node.id,
+        predicate: "note",
+        value: "feeds at noon",
+        project_id: s.triage.id
+      })
+
+    here = Repo.get_by!(Ontology.Fact, subject_id: node.id)
+    fact = %{"ref" => "f-annex1", "project" => "Burrow", "domain" => "work"}
+
+    found = %{
+      "agents" => [%{"slug" => "wombat-pm", "name" => "Wombat PM", "project" => "Burrow"}],
+      "tickets" => [
+        %{
+          "id" => "bur-7",
+          "title" => "Wombat door",
+          "board" => "burrow",
+          "name" => "Burrow",
+          "domain" => "work"
+        },
+        %{
+          "id" => "bur-8",
+          "title" => "Wombat sleeps at one",
+          "board" => "burrow",
+          "name" => "Burrow",
+          "domain" => "work"
+        },
+        # What the link does not serve is dropped here too.
+        %{"id" => "p-1", "title" => "Wombat bath", "board" => "home", "domain" => "personal"}
+      ],
+      "facts" => [
+        Map.merge(fact, %{"id" => Ecto.UUID.generate(), "statement" => "Wombat sleeps at one"}),
+        # One that this machine has too stands under Facts.
+        Map.merge(fact, %{"id" => here.id, "statement" => "Wombat Keeper feeds at noon"})
+      ],
+      "sessions" => [
+        %{"id" => Ecto.UUID.generate(), "name" => "Wombat PM", "harness" => "codex", "x" => 1}
+      ]
+    }
+
+    Ontic.FleetStub.online!("annex", searches(Ontic.FleetStub.snapshot()), fn
+      %{request_path: "/peer/v1/operator/search"} = conn ->
+        send(test, {:asked, URI.decode_query(conn.query_string)})
+        Req.Test.json(conn, found)
+
+      conn ->
+        Plug.Conn.send_resp(conn, 404, "")
+    end)
+
+    Ontic.FleetStub.peer!(
+      "annex",
+      Map.put(Ontic.Fleet.Store.get("annex"), :allowed_domains, [:work])
+    )
+
+    Ontic.FleetStub.peer!("barn", %{status: :online, snapshot: %{"capabilities" => %{}}})
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    view |> element("#palette-form") |> render_change(%{"q" => "wombat"})
+    render_async(view, 5_000)
+
+    group = "#palette-group-on-other-machines"
+    row = &"#{group} [data-label='#{&1}'] a[href='#{&2}']"
+
+    assert has_element?(
+             view,
+             row.("Wombat PM", "/instances/annex/agents/wombat-pm"),
+             "Agent in Burrow"
+           )
+
+    assert has_element?(
+             view,
+             "#{group} a[href^='/tickets'][href*='annex--burrow']",
+             "Wombat door"
+           )
+
+    assert has_element?(
+             view,
+             row.("Wombat sleeps at one", "/memory?instance=annex&tab=facts&q=f-annex1"),
+             "Fact in Burrow"
+           )
+
+    assert has_element?(view, "#{group} a[href^='/instances/annex/sessions/']", "Session")
+
+    # Two rows with the same words each say what they are.
+    for what <- ~w(Ticket Fact),
+        do: assert(has_element?(view, "#{group} [data-palette-context]", what))
+
+    refute has_element?(view, group, "Wombat Keeper")
+    refute has_element?(view, group, "Wombat bath")
+    assert has_element?(view, "#palette-group-facts", "Wombat Keeper")
+
+    heads = view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query("#palette-options h3")
+    heads = Enum.map(heads, &(&1 |> LazyHTML.text() |> String.trim()))
+    assert List.last(heads -- ["Actions", "On this page"]) == "On other machines"
+
+    assert has_element?(
+             view,
+             "#palette-searched",
+             "barn runs an older Ontic, so its agents, tickets, facts and sessions are not shown."
+           )
+
+    assert_receive {:asked, %{"q" => "wombat"}}
+    refute_receive {:asked, _again}, 20
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_linked_names"
+  test "a kind with many rows on linked machines hides none of the others", %{conn: conn} do
+    Ontic.FleetStub.use_stub!()
+    fact = %{"id" => Ecto.UUID.generate(), "ref" => "f-barn1", "statement" => "Wombat sleeps"}
+
+    tickets =
+      for n <- 1..5,
+          do: %{
+            "id" => "bur-#{n}",
+            "title" => "Wombat #{n}",
+            "board" => "burrow",
+            "domain" => "work"
+          }
+
+    # Both machines have the same fact, and it stands there once.
+    for machine <- ~w(annex barn) do
+      Ontic.FleetStub.online!(machine, searches(Ontic.FleetStub.snapshot()), fn
+        %{request_path: "/peer/v1/operator/search"} = conn ->
+          Req.Test.json(conn, %{"tickets" => tickets, "facts" => [fact]})
+
+        conn ->
+          Plug.Conn.send_resp(conn, 404, "")
+      end)
+    end
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    view |> element("#palette-form") |> render_change(%{"q" => "wombat"})
+    render_async(view, 5_000)
+
+    group = "#palette-group-on-other-machines"
+
+    labels = fn ->
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#{group} [data-label^='Wombat']")
+      |> LazyHTML.attribute("data-label")
+    end
+
+    # The best ticket of each machine, then the fact, then the other tickets in turn.
+    first = ["Wombat 1", "Wombat 1", "Wombat sleeps", "Wombat 2", "Wombat 2", "Wombat 3"]
+    assert Enum.take(labels.(), 6) == first
+    assert length(labels.()) == 8
+
+    view |> element("#{group} [data-expand] [phx-click]") |> render_click()
+    assert length(labels.()) == 11
   end
 
   @tag spec: "ontic.web.shell.req.palette_linked_messages"
@@ -138,7 +312,10 @@ defmodule OnticWeb.PaletteStreamingTest do
     test = self()
 
     peer =
-      Ontic.FleetStub.online!("annex", Ontic.FleetStub.snapshot(), fn
+      Ontic.FleetStub.online!("annex", searches(Ontic.FleetStub.snapshot()), fn
+        %{request_path: "/peer/v1/operator/search"} = conn ->
+          Req.Test.json(conn, %{})
+
         %{request_path: "/peer/v1/messages"} = conn ->
           asked = URI.decode_query(conn.query_string)
           send(test, {:asked, asked["domains"]})
@@ -499,7 +676,12 @@ defmodule OnticWeb.PaletteStreamingTest do
     view = search.()
     row = "#palette-messages-on-other-machines-0"
     assert has_element?(view, row, "Keeper rota")
-    refute has_element?(view, "#palette-searched", "annex")
+    refute has_element?(view, "#palette-searched", "messages")
+
+    away =
+      "This machine cannot connect to annex, so its agents, tickets, facts and sessions are not"
+
+    assert has_element?(view, "#palette-searched", away)
 
     # Its thread cannot be read from here, so neither the preview nor the row opens it.
     preview = row <> " [data-preview-foot]"

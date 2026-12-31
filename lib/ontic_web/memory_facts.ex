@@ -4,7 +4,7 @@ defmodule OnticWeb.MemoryFacts do
   does with one. `OnticWeb.MemoryLive` reads this machine's with it, and
   `OnticWeb.LinkedMemory` answers a linked machine with it, whose link `only` narrows.
   """
-  import Ecto.Query, only: [from: 2, where: 3, order_by: 3, limit: 2, preload: 3]
+  import Ecto.Query, only: [from: 2, where: 3, order_by: 3, limit: 2, preload: 3, select: 3]
   import Ontic.Repo.Dialect, only: [matches: 2]
 
   alias Ontic.Ontology
@@ -115,6 +115,17 @@ defmodule OnticWeb.MemoryFacts do
     else
       :error -> nil
     end
+  end
+
+  @doc "Those of the facts `ids` that a link for `only` may see."
+  @spec seen([String.t()], :work | :personal | nil) :: MapSet.t(String.t())
+  def seen(ids, only) do
+    facts_and_nodes()
+    |> seen_by(only)
+    |> where([fact: f], f.id in ^ids)
+    |> select([fact: f], f.id)
+    |> Repo.all()
+    |> MapSet.new()
   end
 
   ## What the owner does with one

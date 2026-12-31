@@ -16,6 +16,7 @@ defmodule OnticWeb.PaletteComponents do
     DomainFocus,
     Glyphs,
     InstancesComponents,
+    LinkedSearch,
     Nav,
     TicketComponents
   }
@@ -33,7 +34,8 @@ defmodule OnticWeb.PaletteComponents do
   # agent's name many times over, so they never push threads off screen.
   @linked "Messages on other machines"
   @pull_requests "Pull requests"
-  @capped %{"Sessions" => 5, "Messages" => 8, @linked => 8}
+  @there "On other machines"
+  @capped %{"Sessions" => 5, "Messages" => 8, @linked => 8, @there => 8}
 
   # Reading 30 days of messages waits for a pause in the typing; the next
   # letter cancels it.
@@ -58,7 +60,8 @@ defmodule OnticWeb.PaletteComponents do
     facts: [{"Facts", [:facts]}],
     transcripts: [{"Messages", [:transcripts]}],
     linked: [{@linked, [:linked]}],
-    sessions: [{"Sessions", [:sessions]}]
+    sessions: [{"Sessions", [:sessions]}],
+    there: [{@there, [:there]}]
   ]
   @named ["Threads", "Projects", "Agents", "Tickets", @pull_requests]
   @fleet_kinds %{
@@ -285,7 +288,7 @@ defmodule OnticWeb.PaletteComponents do
     cond do
       String.length(query) < Transcripts.min_chars() -> base
       linked(focus) == [] -> base ++ [:transcripts]
-      true -> base ++ [:transcripts, :linked]
+      true -> base ++ [:transcripts, :linked, :there]
     end
   end
 
@@ -334,6 +337,18 @@ defmodule OnticWeb.PaletteComponents do
   rescue
     error ->
       Logger.warning("Palette search of linked machines failed: #{inspect(error.__struct__)}")
+      :error
+  end
+
+  # The agents, tickets, facts and sessions of the linked machines, one question to each. They
+  # stand below all else, so a late answer moves nothing.
+  defp run(:there, _search, query, focus, _page) do
+    Process.sleep(2 * @transcripts_pause_ms)
+    {rows, silent} = focus |> linked() |> Enum.map(& &1.name) |> LinkedSearch.read(query, focus)
+    {[{@there, Enum.map(rows, &there_row(&1, focus))}], [], {Enum.join(silent, " "), true}}
+  rescue
+    error ->
+      Logger.warning("Palette search on linked machines failed: #{inspect(error.__struct__)}")
       :error
   end
 
@@ -627,6 +642,37 @@ defmodule OnticWeb.PaletteComponents do
       preview: said_preview(hit, name, agent, hit.project && hit.project.name, query)
     }
   end
+
+  defp there_row(found, focus) do
+    row = %{
+      remote_id: "#{found.kind}-#{found.instance}-#{found.id}",
+      instance: found.instance,
+      label: found.label,
+      path: found.path
+    }
+
+    # What a row with the same words as another one says on a phone.
+    what = found.kind |> to_string() |> String.capitalize()
+    row = Map.put(row, :what, what)
+    row = if focus == :all, do: Map.put(row, :domain, found.domain), else: row
+
+    case found.kind do
+      :agent ->
+        Map.merge(row, %{mark: Icon.mark_for(found.agent), detail: kind(what, found.project)})
+
+      :ticket ->
+        Map.merge(row, %{glyph: :ticket, ref: found.id, board: %{name: found.board}})
+
+      :fact ->
+        Map.merge(row, %{glyph: :note, detail: kind(what, found.project)})
+
+      :session ->
+        Map.merge(row, %{harness: found.harness, detail: what})
+    end
+  end
+
+  defp kind(word, nil), do: word
+  defp kind(word, project), do: "#{word} in #{project}"
 
   defp linked_row(hit, query) do
     %{
@@ -1247,7 +1293,9 @@ defmodule OnticWeb.PaletteComponents do
     {names, finished} = finished_workers(names)
     exact? = fn {_, _, rows} -> Enum.any?(rows, &(name_rank(&1, words) == 0)) end
     groups = Enum.sort_by(names, &(not exact?.(&1))) ++ rest
-    for({_, label, rows} <- groups, do: {label, rows}) ++ finished
+    {there, groups} = Enum.split_with(groups, &(elem(&1, 0) == :there))
+    drawn = &for({_, label, rows} <- &1, do: {label, rows})
+    drawn.(groups) ++ finished ++ drawn.(there)
   end
 
   # The next page of Threads is mostly theirs, so its Show more goes along.
@@ -1276,7 +1324,7 @@ defmodule OnticWeb.PaletteComponents do
     places = places()
     results = assigns.results
 
-    notes = for task <- [:transcripts, :linked], note = assigns[:notes][task], do: note
+    notes = for task <- [:transcripts, :linked, :there], note = assigns[:notes][task], do: note
     narrow? = assigns.scope != :all and not assigns.wide?
 
     said? = :transcripts in assigns.pending or is_map_key(results, :transcripts)
@@ -1498,7 +1546,9 @@ defmodule OnticWeb.PaletteComponents do
             <.palette_row
               :for={{row, index} <- Enum.with_index(rows)}
               id={palette_id(group, row, index)}
-              context={if @frequencies[row.label] > 1, do: String.trim_trailing(group, "s")}
+              context={
+                if @frequencies[row.label] > 1, do: row[:what] || String.trim_trailing(group, "s")
+              }
               row={row}
               target={assigns[:myself]}
             />
@@ -1534,13 +1584,6 @@ defmodule OnticWeb.PaletteComponents do
         >
           {@searched_note}
         </p>
-        <OnticWeb.ShellComponents.not_listed
-          :if={@query not in [nil, ""] and !@searching}
-          id="palette-not-listed"
-          what="Agents, tickets, facts and sessions"
-          machines={OnticWeb.ShellComponents.linked_machines()}
-          class="px-2 py-1"
-        />
         <OnticWeb.ShellComponents.not_listed
           :if={@query not in [nil, ""] and !@searching}
           id="palette-no-catalog"
@@ -1593,7 +1636,7 @@ defmodule OnticWeb.PaletteComponents do
         const railRowSelector = "[data-thread-row], a[id^='thread-row-'], a[id^='peer-thread-']"
         const LOCAL = "#palette-waiting, #palette-here, #palette-places, #palette-local-threads, #palette-actions"
         // They stand below the messages, so none is marked before those of this machine have landed.
-        const LATE = "#palette-group-sessions, #palette-group-finished-workers"
+        const LATE = "#palette-group-sessions, #palette-group-finished-workers, #palette-group-on-other-machines"
         // A tap is shorter than this, and its click follows the finger within CLICK_MS.
         const TAP_MS = 400
         const CLICK_MS = 60
