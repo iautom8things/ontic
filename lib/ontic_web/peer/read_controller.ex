@@ -83,15 +83,15 @@ defmodule OnticWeb.Peer.ReadController do
   @ended_watches ~w(merged closed stopped)
   # Without these a reader takes the row for one of an older Ontic.
   @always_said ~w(open lead)
-  # Room for the counts under `truncated`, which grow while rows go, and for the names of the pages.
-  @count_room 100 + 50 * SnapshotRest.most()
+  # Room for the counts under `truncated`, which grow while rows go.
+  @count_room 100
   @ended_pr_window_seconds 7 * 86_400
   @safe_merge_states ~w(clean dirty blocked behind unstable has_hooks unknown draft)
 
   ## Snapshot
 
   def snapshot(conn, params) do
-    {etag, now, body, _rest} = shared_build(conn, params)
+    {etag, now, body, _pages} = conn |> whose(params) |> shared_build()
     conn = put_resp_header(conn, "etag", etag)
 
     # What moves by the second is no part of the tag, so an answer with no body says it.
@@ -100,27 +100,38 @@ defmodule OnticWeb.Peer.ReadController do
       else: conn |> put_resp_content_type("application/json") |> send_resp(200, body)
   end
 
-  @doc "A page of what the snapshot for this key left out, built and kept with it."
-  def rest(conn, %{"page" => page} = params) do
-    {_etag, _now, _body, rest} = shared_build(conn, params)
+  @doc "A page of what a snapshot for this key left out."
+  def rest(conn, %{"page" => name} = params) do
+    whose = whose(conn, params)
 
-    case List.keyfind(rest, page, 0) do
-      {_page, json} -> conn |> put_resp_content_type("application/json") |> send_resp(200, json)
-      nil -> not_found(conn, "That page is not here any more.")
-    end
+    if json = SnapshotCache.page(whose, name) || built_page(whose, name),
+      do: conn |> put_resp_content_type("application/json") |> send_resp(200, json),
+      else: not_found(conn, "That page is not here any more.")
   end
 
-  defp shared_build(conn, params) do
-    focus = focus(params["domains"])
+  defp built_page(whose, name) do
+    {_etag, _now, _body, pages} = shared_build(whose)
+    with {_name, json} <- List.keyfind(pages, name, 0), do: json
+  end
+
+  # What a reader may see. One build, and the pages of it, are for the same of these alone.
+  defp whose(conn, params) do
     key_focus = key_focus(conn.assigns[:peer_domains])
     # An older Ontic would draw what is shared with buttons that are refused here.
-    shared? = params["shared"] == "1"
+    {focus(params["domains"]), key_focus, params["shared"] == "1", projects_now(key_focus)}
+  end
 
-    SnapshotCache.fetch({focus, key_focus, shared?, projects_now(key_focus)}, fn ->
-      DateTime.utc_now()
-      |> build_snapshot(focus, key_focus, shared?)
-      |> split(Peer.snapshot_max())
-      |> encoded()
+  defp shared_build({focus, key_focus, shared?, _projects} = whose) do
+    SnapshotCache.fetch(whose, fn ->
+      {_etag, _now, _body, pages} =
+        built =
+        DateTime.utc_now()
+        |> build_snapshot(focus, key_focus, shared?)
+        |> split(Peer.snapshot_max())
+        |> encoded()
+
+      SnapshotCache.keep_pages(whose, pages)
+      built
     end)
   end
 
@@ -658,7 +669,9 @@ defmodule OnticWeb.Peer.ReadController do
     snapshot = Map.put(snapshot, "workers", active ++ finished)
     size = json_size(snapshot)
 
-    if size <= max, do: {snapshot, %{}}, else: cut(snapshot, size + @count_room - max)
+    if size <= max,
+      do: {snapshot, %{}},
+      else: cut(snapshot, size + @count_room + SnapshotRest.names_bytes(size - max) - max)
   end
 
   # `over` is how many bytes still have to go.

@@ -629,31 +629,32 @@ defmodule Ontic.Fleet.Peer do
   defp fetch(%{fetch: nil} = state) do
     req = request(state, :rpc)
     etag = with {etag, _snapshot} <- state.last, do: etag
-    rest = state.rest
-    %{state | fetch: Task.async(fn -> get_whole(req, etag, rest) end), again?: false}
+    %{rest: rest, name: name} = state
+    %{state | fetch: Task.async(fn -> get_whole(req, etag, rest, name) end), again?: false}
   end
 
   defp fetch(state), do: %{state | again?: true}
 
-  # The snapshot with what it left out. A page that does not come leaves its rows counted under
-  # `truncated`, and the next read asks for all again.
-  defp get_whole(req, etag, had) do
+  # The snapshot with what it left out. In place of a page that does not come it keeps what was
+  # shown before. What is still missing stays counted under `truncated`, and the next read asks for
+  # all again.
+  defp get_whole(req, etag, had, name) do
     with {:ok, snapshot, etag} <- get_snapshot(req, etag) do
       named = SnapshotRest.named(snapshot)
       until = System.monotonic_time(:millisecond) + @snapshot_ms
 
       rest =
-        Enum.reduce_while(named, %{}, fn name, rest ->
-          left = until - System.monotonic_time(:millisecond)
+        for page <- named,
+            left = until - System.monotonic_time(:millisecond),
+            %{} = rows <- [had[page] || (left > 0 && get_rest(req, page, left))],
+            into: %{},
+            do: {page, rows}
 
-          case had[name] || (left > 0 && get_rest(req, name, left)) do
-            %{} = page -> {:cont, Map.put(rest, name, page)}
-            _none -> {:halt, rest}
-          end
-        end)
+      whole = SnapshotRest.put(snapshot, for(page <- named, rows = rest[page], do: rows))
 
-      whole = SnapshotRest.put(snapshot, for(name <- named, page = rest[name], do: page))
-      {:ok, whole, if(map_size(rest) == length(named), do: etag), rest}
+      if map_size(rest) == length(named),
+        do: {:ok, whole, etag, rest},
+        else: {:ok, SnapshotRest.keep(whole, Store.get(name)[:snapshot]), nil, rest}
     end
   end
 

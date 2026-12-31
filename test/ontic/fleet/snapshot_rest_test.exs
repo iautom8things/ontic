@@ -12,7 +12,7 @@ defmodule Ontic.Fleet.SnapshotRestTest do
   alias Ontic.Fleet.{Peer, Remote, SnapshotRest, Store}
   alias Ontic.Holds.Hold
   alias Ontic.PrWatcher.Watch
-  alias OnticWeb.Peer.ReadController
+  alias OnticWeb.Peer.{ReadController, SnapshotCache}
 
   setup do
     FleetStub.use_stub!()
@@ -152,7 +152,7 @@ defmodule Ontic.Fleet.SnapshotRestTest do
     assert [_only_one] = pages_asked()
   end
 
-  test "a page that is lost leaves its rows counted, and the next read asks again", c do
+  test "a page that is lost is asked for again, and takes away nothing that was shown", c do
     for _ <- 1..3, do: ask!(c.session, c.project, 120_000)
     for n <- 1..30, do: watch!(n)
     lost = :atomics.new(1, [])
@@ -169,6 +169,51 @@ defmodule Ontic.Fleet.SnapshotRestTest do
     peer = Store.get("annex")
     assert peer.snapshot["truncated"]["pr_watches"] == 0
     refute Enum.any?(waiting_there(peer), fn {_ref, row} -> row.data.blind? end)
+
+    :atomics.put(lost, 1, 1)
+    for n <- 31..32, do: watch!(n)
+    Repo.update_all(Watch, set: [events: 7])
+    Attention.broadcast()
+    assert_receive {:fleet_changed, "annex", :snapshot}, 10_000
+    peer = Store.get("annex")
+    assert length(peer.snapshot["pr_watches"]) == 30
+    assert peer.snapshot["truncated"]["pr_watches"] == 2
+    refute Enum.any?(waiting_there(peer), fn {_ref, row} -> row.data.blind? end)
+  end
+
+  test "a change between the snapshot and its first page takes nothing away", c do
+    name = :"snapshots-#{System.unique_integer([:positive])}"
+    Ontic.TestEnv.put(SnapshotCache, name: name)
+    start_supervised!({SnapshotCache, name: name, callers: [self()]})
+    holds = for _ <- 1..3, do: ask!(c.session, c.project, 120_000)
+    for n <- 1..30, do: watch!(n)
+    test = self()
+    moved = :atomics.new(1, [])
+
+    # Everything moves as the first page is asked for: no page of now has the name it had.
+    peer =
+      connect!(fn path ->
+        if path =~ "/rest/" and :atomics.exchange(moved, 1, 1) == 0 do
+          Repo.update_all(Watch, set: [events: 7, updated_at: DateTime.utc_now()])
+
+          {:ok, _} =
+            Ledger.transact({:system, :test}, "The asks change", fn _change ->
+              {3, _} = Repo.update_all(Hold, set: [target: "May it run now?"])
+              {:ok, nil}
+            end)
+
+          Attention.broadcast()
+          send(test, :moved)
+        end
+
+        false
+      end)
+
+    assert_received :moved
+    assert peer.snapshot["truncated"]["pr_watches"] == 0
+    assert length(peer.snapshot["pr_watches"]) == 30
+    there = waiting_there(peer)
+    for hold <- holds, do: assert("allow_once" in Remote.offered(there["ask-" <> hold.ref]))
   end
 
   test "a link for one domain gets no page of the other one", c do
