@@ -61,6 +61,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       edit_agent: 1,
       evidence_drawer: 1,
       helper_wait: 1,
+      citation_mark: 1,
+      thought_line: 1,
       linked_helpers: 1,
       remote_switch: 1,
       work_row: 1,
@@ -104,6 +106,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Search.Words
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.{Asked, Place, Provenance}
+  alias Ontic.Turns.Evidence
 
   alias OnticWeb.{
     ArtifactsDrawer,
@@ -156,6 +159,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   @limit 50
   @limit_max 200
+  # How much of a line of thinking goes out, in bytes.
+  @thought_max 200
   # How many pages of @limit_max a search hit may read back to its message.
   @find_pages 60
   @fact_marks [:unreviewed, :conflict, :gone, :replaced, :changed]
@@ -242,7 +247,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       "mode" => read.mode && to_string(read.mode),
       "turn_at" => if(window == nil, do: read.turn_at),
       "live" =>
-        if(window == nil and id != nil, do: live(read.state, RemoteActivity.waits(id, only))),
+        if(window == nil and id != nil,
+          do: live(read.state, RemoteActivity.waits(id, only), only)
+        ),
+      "thought" => if(window == nil and id != nil and not opened?, do: thought(read.state)),
       "plan" => if(window == nil and not opened?, do: read.state.plan),
       "ended" => if(window == nil and id == nil, do: ended_json(thread, only)),
       # A restart stopped its turn, which goes on once the session is back.
@@ -568,13 +576,26 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
   end
 
+  # The turn of each stored run says what it planned and what it cited.
   defp put_plans(entries, store) do
     times = for %{type: :run, at: %DateTime{} = at} <- entries, do: at
 
-    if times == [],
-      do: entries,
-      else: Thread.put_plans(entries, Thread.message_turns(store, Thread.time_bounds(times)))
+    if times == [] do
+      entries
+    else
+      turns = Thread.message_turns(store, Thread.time_bounds(times))
+      entries |> Enum.map(&put_turn_key(&1, turns)) |> Thread.put_plans(turns)
+    end
   end
+
+  defp put_turn_key(%{type: :run} = run, turns) when not is_map_key(run, :turn_key) do
+    case Thread.recorded_turn(run, turns) do
+      %{session_id: id, seq: seq} -> Map.put(run, :turn_key, {id, seq})
+      nil -> run
+    end
+  end
+
+  defp put_turn_key(entry, _turns), do: entry
 
   # The session whose store `window` reads, its cursor there, and the conversations before it.
   # A cursor comes from the other machine, so it opens only what that one may read.
@@ -984,6 +1005,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           "answer" => answer_json(run),
           "label" => label
         })
+        |> Map.merge(turn_json(run))
       ],
       else: []
   end
@@ -1025,6 +1047,10 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def entry_json(_entry), do: []
 
+  # The turn a run ended, for `with_facts/3`, which takes it out again.
+  defp turn_json(%{turn_key: {id, seq}}), do: %{"turn" => [id, seq]}
+  defp turn_json(_run), do: %{}
+
   defp shown_json(entry, kind, what) do
     entry
     |> base("shown")
@@ -1056,7 +1082,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   their chips read on this machine. `focus` is what the asking machine's key
   serves (`:none` for nothing): a fact or a ticket outside it is left out, and reads as
   an unknown one there. So is the name of an agent of the other domain that wrote into the
-  thread. `known` holds the facts and tickets read so far, so a message
+  thread, and what a turn cited counts only what `focus` serves.
+  `known` holds the facts and tickets read so far, so a message
   that grows word by word reads each once, and again when it is done.
   """
   @spec with_facts([map()], DomainFocus.focus() | :none, map()) :: {[map()], map()}
@@ -1087,9 +1114,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     known = Map.merge(known, Map.new(keys, &{{:ticket, &1}, ticket_json(&1, held[&1])}))
 
     heard = entries |> Enum.flat_map(&peer_sender/1) |> heard(focus)
+    receipts = receipts(entries, focus)
 
     entries =
       for entry <- entries do
+        {turn, entry} = Map.pop(entry, "turn")
+        receipt = receipts[turn]
+        entry = if receipt, do: Map.put(entry, "receipt", receipt), else: entry
         facts = for ref <- cited.(entry), fact = known[ref], into: %{}, do: {ref, fact}
         tickets = for key <- named(entry), ticket = known[{:ticket, key}], do: ticket
         entry = Map.replace_lazy(entry, "sender", &Map.get(heard, &1, &1))
@@ -1098,6 +1129,18 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     {entries, known}
+  end
+
+  # What each turn of `entries` cited, by its key (`turn_json/1`).
+  defp receipts(_entries, :none), do: %{}
+
+  defp receipts(entries, focus) do
+    keys = for %{"turn" => [id, seq]} <- entries, do: {id, seq}
+
+    for {{id, seq}, receipt} <- Evidence.receipts(keys, focus),
+        ThreadComponents.receipt?(receipt),
+        into: %{},
+        do: {[id, seq], RemoteActivity.receipt_json(receipt)}
   end
 
   defp named(%{"type" => "agent", "text" => text}), do: OnticWeb.Markdown.ticket_keys(text)
@@ -1225,8 +1268,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   it waits, what its program goes on with beside the turn or after it, and the
   helpers it waits on (`RemoteActivity.waits/3`).
   """
-  @spec live(Entries.t(), [map()]) :: map()
-  def live(state, waits \\ []) do
+  @spec live(Entries.t(), [map()], atom()) :: map()
+  def live(state, waits \\ [], only \\ nil) do
     live = Entries.live(state)
     beside = RemoteActivity.beside(state)
 
@@ -1237,7 +1280,33 @@ defmodule OnticWeb.ThreadLive.Remote do
       "waits" => waits,
       "works" => beside["works"] or waits != []
     })
+    |> Map.merge(steps(Entries.progress(state), only))
   end
+
+  # How many steps the running turn finished, and the last one. The words of a call that wrote a
+  # fact can name one of the other domain, so a link that serves `only` one gets the count alone.
+  defp steps(nil, _only), do: %{}
+
+  defp steps(%{done: done, last: last}, only) do
+    wrote? = last != nil and (last[:detail_refs] || []) != []
+    hide? = last == nil or (only != nil and (wrote? or last[:detail_incomplete?] == true))
+
+    if hide?,
+      do: %{"done" => done},
+      else: %{"done" => done, "last" => RemoteActivity.step_json(last)}
+  end
+
+  @doc """
+  The last line of what the running turn thinks, cut to #{@thought_max} bytes, or nil. The whole
+  text goes out only when the owner opens it (`RemoteActivity.work/3`).
+  """
+  @spec thought(Entries.t()) :: map() | nil
+  def thought(%{thought: %{id: id, text: text, live?: live?}}) do
+    line = text |> String.split("\n", trim: true) |> List.last() |> to_string() |> String.trim()
+    %{"id" => id, "live" => live?, "line" => String.byte_slice(line, 0, @thought_max)}
+  end
+
+  def thought(_state), do: nil
 
   defp encode_cursor(cursor),
     do: cursor |> :erlang.term_to_binary() |> Base.url_encode64(padding: false)
@@ -1345,6 +1414,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       live: nil,
       # The running turn's step list, none from an older Ontic.
       plan: [],
+      # The last line of what it thinks, with all of it once the owner opened it.
+      thought: nil,
       # What the program there runs by itself: the strip's rows, and whether it works.
       work: [],
       # The helpers it waits on, and what it started there: `%{workers: rows, flows: rows}`
@@ -2217,6 +2288,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> status(page, time(page["turn_at"]))
     |> put(plan: [])
     |> put_plan(page)
+    |> put_thought(page["thought"])
     |> draw_page(page, told)
     |> put_ended(ended)
     |> put_switch()
@@ -2256,6 +2328,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp on_event({"plan", data}, socket), do: socket |> put_plan(data) |> follow_turn()
+
+  defp on_event({"thought", data}, socket), do: put_thought(socket, data["thought"])
 
   defp on_event({"unsaid", %{"message_id" => mid}}, socket), do: unsay(socket, mid)
 
@@ -2636,6 +2710,44 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp plan(_remote), do: []
 
+  # One the owner has open stays open and reads on.
+  defp put_thought(socket, %{"id" => "" <> _ = id, "line" => "" <> _ = line} = json) do
+    was = socket.assigns.remote.thought
+    kept = if was && was.id == id, do: was, else: %{open?: false, text: nil}
+    now = Map.merge(kept, %{id: id, line: line, live?: json["live"] == true})
+    socket |> put(thought: now) |> read_thought()
+  end
+
+  defp put_thought(socket, _none), do: put(socket, thought: nil)
+
+  defp read_thought(%{assigns: %{remote: %{thought: %{open?: true, id: id}} = remote}} = socket) do
+    %{instance: instance, slug: slug, key: key} = remote
+
+    start_async(socket, {:remote, :thought, {key, id}}, fn ->
+      Fleet.get_work(instance, slug, id, "thought")
+    end)
+  end
+
+  defp read_thought(socket), do: socket
+
+  defp thought_now(%{offline: false, status: status, thought: thought})
+       when status in [:running, :waiting],
+       do: thought
+
+  defp thought_now(_remote), do: nil
+
+  # An older Ontic counts no steps, and out of reach nobody knows how many there are.
+  defp progress(%{offline: false, live: %{"done" => done} = live} = remote)
+       when is_integer(done) do
+    if activity?(remote), do: %{done: done, last: RemoteActivity.step(live["last"])}
+  end
+
+  defp progress(_remote), do: nil
+
+  defp follows_turn?(%{activity: %{run: %{done?: false}}}), do: true
+  defp follows_turn?(%{activity: %{asked: "latest", run: nil}}), do: true
+  defp follows_turn?(_remote), do: false
+
   # A program that goes on after its turn works, as in its own thread there.
   defp beside(socket, %{"live" => %{"work" => work} = live}) do
     %{status: status, presence: presence} = socket.assigns.remote
@@ -2915,6 +3027,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       id: json["id"],
       type: :remote_run,
       label: json["label"],
+      receipt: RemoteActivity.receipt(json["receipt"]),
       head?: json["head"] == true,
       answer: answer(json["answer"]),
       at: time(json["at"])
@@ -3475,6 +3588,16 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("refresh_subagent", _params, socket), do: {:noreply, read_work(socket)}
+
+  def handle_event("toggle_thought", _params, %{assigns: %{remote: remote}} = socket) do
+    case remote.thought do
+      %{open?: open?} = thought ->
+        {:noreply, socket |> put(thought: %{thought | open?: not open?}) |> read_thought()}
+
+      nil ->
+        {:noreply, socket}
+    end
+  end
 
   def handle_event("inspect_tab", %{"tab" => "evidence"}, socket),
     do: {:noreply, push_patch(socket, to: activity_path(socket.assigns.remote, "latest"))}
@@ -4247,6 +4370,23 @@ defmodule OnticWeb.ThreadLive.Remote do
           end
 
         {:noreply, put(socket, activity: %{activity | work: work})}
+
+      _left ->
+        {:noreply, socket}
+    end
+  end
+
+  # A read that fails leaves the text that was there, or the line alone.
+  def handle_async({:remote, :thought, {key, id}}, result, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, thought: %{id: ^id} = thought} ->
+        text =
+          case result do
+            {:ok, {:ok, %{"output" => "" <> _ = text}}} -> text
+            _none -> thought.text || thought.line
+          end
+
+        {:noreply, put(socket, thought: %{thought | text: text})}
 
       _left ->
         {:noreply, socket}
@@ -5277,10 +5417,26 @@ defmodule OnticWeb.ThreadLive.Remote do
               >
                 What is new here is still loading.
               </p>
+              <.thought_line
+                :if={thought = @remote.loaded && thought_now(@remote)}
+                id="linked-thought"
+                live?={thought.live?}
+                preview={thought.line}
+                text={thought.text}
+                open={thought.open?}
+              />
               <.plan_bar :if={@remote.loaded} id="thread-plan-bar" steps={plan(@remote)} />
               <.work_row
                 :if={@running && @remote.loaded}
                 live={work_line(@remote)}
+                progress={progress(@remote)}
+                evidence={
+                  if follows_turn?(@remote),
+                    do: Fleet.thread_path(@remote.instance, @remote.slug),
+                    else: activity_path(@remote, "latest")
+                }
+                reopen={follows_turn?(@remote) && activity_path(@remote, "latest")}
+                expanded={follows_turn?(@remote)}
                 waiting={
                   @linked_presence == :waiting and
                     (@remote.status == :waiting or work_line(@remote).waiting?)
@@ -5893,6 +6049,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     <.evidence_drawer
       run={@remote.activity.run}
       plan={if @remote.activity.run[:done?] == false, do: plan(@remote), else: []}
+      facts={@remote.activity.run.facts}
       links={@links}
       remote={Map.put(@remote, :tabs, tabs(@remote))}
       thread={voice(@remote.thread)}
@@ -6069,13 +6226,15 @@ defmodule OnticWeb.ThreadLive.Remote do
         class="flex min-w-0 items-center gap-2 text-body-sm text-graphite"
       >
         <.icon name="hero-list-bullet-micro" class="size-4 shrink-0 text-icon" />
+        <.citation_mark :if={!@href} receipt={@entry.receipt} />
         <span :if={!@href} class="min-w-0 truncate">{@entry.label}</span>
         <.link
           :if={@href}
           patch={@href}
-          class="flex min-w-0 items-center truncate rounded-md underline-offset-4 hover:underline max-desk:min-h-(--o-hit)"
+          class="flex min-w-0 items-center gap-2 truncate rounded-md underline-offset-4 hover:underline max-desk:min-h-(--o-hit)"
         >
-          {@entry.label}
+          <.citation_mark receipt={@entry.receipt} />
+          <span class="min-w-0 truncate">{@entry.label}</span>
         </.link>
       </p>
     </div>

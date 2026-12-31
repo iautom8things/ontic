@@ -1086,6 +1086,50 @@ const checks = [
     await wait(500)
     await page.screenshot({path: path.join(proof, "linked-pr-ledger.png")})
   }},
+  {name: "a linked thread shows what a turn rests on and what a running one thinks", async run({page, open}) {
+    const sizes = async name => {
+      for (const [width, height] of [[1280, 900], [390, 844]]) {
+        await page.setViewportSize({width, height})
+        await wait(1200)
+        await page.screenshot({path: path.join(proof, name + "-" + width + ".png")})
+      }
+      await page.setViewportSize({width: 1280, height: 900})
+      await wait(500)
+    }
+    const errors = []
+    const see = async (where, words) => {
+      try { await page.locator(where).filter({hasText: words}).first().waitFor({timeout: 5000}) }
+      catch { errors.push(where + " lacks " + words) }
+    }
+    await open("Opening hours of the shop")
+    await sizes("linked-rests-line")
+    await see("#entries [data-citation-receipt]", "1 fact cited")
+    await page.locator("#entries a[href*='evidence=']").last().click()
+    await page.locator("#evidence-work").waitFor()
+    await page.locator("#citation-context summary").click({timeout: 3000}).catch(() => {})
+    await sizes("linked-rests-drawer")
+    await see("#cited-facts", "Closing time: 18:00 on weekdays")
+    await see("#context-facts", "Lunch break")
+    await see("#evidence-facts", "Closing time in summer")
+    await open("Tide table for May", {bare: true})
+    await page.locator("#work-row").waitFor()
+    await sizes("linked-thinks")
+    await see("#work-evidence", "2 steps")
+    await see("#linked-thought", "High water comes")
+    const line = page.locator("#linked-thought-toggle")
+    if (await line.count()) {
+      const was = await line.innerText()
+      await until(async () => await line.innerText() !== was, "The line of thinking stands still")
+      await line.click()
+      await see("#linked-thought-body", "1 minutes later")
+      await sizes("linked-thought-open")
+      await line.click()
+      await page.locator("#work-evidence").click()
+      await see("#evidence-work", "tides.csv")
+      await see("#work-evidence[aria-expanded=true]", "2 steps")
+    }
+    must(!errors.length, errors.join("; "))
+  }},
   {name: "a linked thread in a hidden window keeps its reply unread", async run({page, other, open}) {
     const unread = async () => (await other({unread: "Garden lead"})).unread
     const window = hidden => page.evaluate(hidden => {

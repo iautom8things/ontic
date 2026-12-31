@@ -453,6 +453,27 @@ defmodule Ontic.Night.Seed do
     })
   end
 
+  # A thread whose turn wrote one fact and cited another, with what the program had in its brief.
+  def rests_on!(project, title, root) do
+    cited = fact!(project, "Closing time", "18:00 on weekdays")
+    wrote = fact!(project, "Closing time in summer", "20:00 from June to August")
+    known = fact!(project, "Lunch break", "12:30 to 13:00")
+    output = Jason.encode!(%{fact: %{ref: wrote.ref, value: "20:00"}})
+
+    calls = [
+      {"mcp__ontic__ontology_assert", %{"subject_name" => "Closing time in summer"}, output}
+    ]
+
+    said = "The shop closes as in [[#{cited.ref}]]. I wrote down the summer hours."
+    thread = past!(project, title, 0, [{"When does the shop close?", said}], root, calls: calls)
+
+    session = Repo.get_by!(Session, thread_id: thread.id)
+    pins = for fact <- [cited, known], do: Ontic.Context.TruthSet.pin(fact, "decision")
+    Ontic.Turns.Evidence.record(session.id, 1, :brief, pins)
+    turn = from t in Turn, where: t.session_id == ^session.id and t.seq == 1
+    Repo.update_all(turn, set: [cited_refs: [cited.ref]])
+  end
+
   # A decision of the project that says `value`.
   def fact!(project, name, value) do
     {:ok, node} =
@@ -863,6 +884,8 @@ else
   Seed.old_worker!("Back door of the depot", "depot-1", 20)
 
   Seed.live!(payments, "Restore test of the backup", "Restore the backup and compare the rows.")
+  Seed.rests_on!(payments, "Opening hours of the shop", root)
+  Seed.live!(payments, "Tide table for May", "Compare the tables. Think until I say stop.")
 end
 
 # Linked only now: a machine makes no PM for a project once it knows the other one's, and here

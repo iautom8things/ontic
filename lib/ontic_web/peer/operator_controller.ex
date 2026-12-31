@@ -147,6 +147,9 @@ defmodule OnticWeb.Peer.OperatorController do
   # agent-usage keeps its own answer for 15 minutes.
   @usage_ms to_timeout(minute: 5)
 
+  # How long a line of thinking stands before the next one goes out.
+  @thought_ms 1_000
+
   # What a peer's object draws of a hold's payload: an ask's call and
   # offers, a held command and where it runs, a cross-domain message, a
   # field change, a question's prompts, and a draft's text.
@@ -668,6 +671,10 @@ defmodule OnticWeb.Peer.OperatorController do
             live: page["live"],
             waits: (page["live"] || %{})["waits"] || [],
             plan: page["plan"],
+            thought: page["thought"],
+            thought_wait: nil,
+            # The entry of the turn that ended last, until its receipt is known.
+            run: nil,
             beat: beat,
             queued: queued,
             facts: facts,
@@ -770,7 +777,15 @@ defmodule OnticWeb.Peer.OperatorController do
              {:ok, conn, s} <- maybe_entries(conn, s, changed ++ lines),
              {:ok, conn, s} <- maybe_live(conn, s),
              {:ok, conn, s} <- maybe_plan(conn, s),
+             {:ok, conn, s} <- maybe_thought(conn, s),
              do: follow(conn, s)
+
+      # What the turn cited is counted once it is over.
+      {:session, ^id, {:turn_report, %{seq: seq}}} when is_binary(id) ->
+        follow_receipt(conn, s, seq)
+
+      :thread_thought ->
+        with {:ok, conn, s} <- maybe_thought(conn, %{s | thought_wait: nil}), do: follow(conn, s)
 
       {:session, ^id, {:status, status}} when is_binary(id) ->
         {state, changed} =
@@ -792,7 +807,8 @@ defmodule OnticWeb.Peer.OperatorController do
 
         with {:ok, conn, s} <- maybe_entries(conn, s, changed),
              {:ok, conn, s} <- say_status(conn, s),
-             {:ok, conn, s} <- maybe_plan(conn, s) do
+             {:ok, conn, s} <- maybe_plan(conn, s),
+             {:ok, conn, s} <- maybe_thought(conn, s) do
           if status == :ended, do: emit_ended(conn, s), else: follow(conn, s)
         end
 
@@ -805,7 +821,7 @@ defmodule OnticWeb.Peer.OperatorController do
         with {:ok, conn, s} <- maybe_live(conn, put_waits(conn, s)), do: follow(conn, s)
 
       {:session, ^id, {:mode, mode}} when is_binary(id) ->
-        emit(conn, s, "status", status_json(s, mode))
+        emit(conn, s, "status", status_json(conn, s, mode))
 
       {:session, ^id, {:owner_delivered, mid}} when is_binary(id) ->
         case Map.pop(s.queued, mid) do
@@ -1017,6 +1033,7 @@ defmodule OnticWeb.Peer.OperatorController do
          {:ok, conn, s} <- say_status(conn, s),
          # The new session's own list, also when it looks like the one before it.
          {:ok, conn, s} <- maybe_plan(conn, %{s | plan: nil}),
+         {:ok, conn, s} <- maybe_thought(conn, %{s | thought: :unsaid}),
          {:ok, conn, s} <- arrived(conn, s),
          do: settle_ended(conn, s, Thread.session(new))
   end
@@ -1090,9 +1107,10 @@ defmodule OnticWeb.Peer.OperatorController do
   defp maybe_entries(conn, s, []), do: {:ok, conn, s}
 
   defp maybe_entries(conn, s, changed) do
+    s = %{s | run: Enum.find(changed, s.run, &is_map_key(&1, "turn"))}
     {changed, facts} = RemoteThread.with_facts(changed, key_focus(conn), s.facts)
 
-    live = RemoteThread.live(s.state, s.waits)
+    live = RemoteThread.live(s.state, s.waits, Scope.one(conn))
 
     case event(conn, "entries", %{"entries" => changed, "live" => live}) do
       {:ok, conn} -> {:ok, conn, %{s | facts: facts, live: live}}
@@ -1110,7 +1128,7 @@ defmodule OnticWeb.Peer.OperatorController do
   # What the agent does now, and the program's own work beside the turn or after it, change
   # with no entry too. An opened thread hears of neither, only whether something works.
   defp maybe_live(conn, s) do
-    live = RemoteThread.live(s.state, s.waits)
+    live = RemoteThread.live(s.state, s.waits, Scope.one(conn))
 
     if told_live(conn, live) == told_live(conn, s.live),
       do: {:ok, conn, s},
@@ -1121,7 +1139,7 @@ defmodule OnticWeb.Peer.OperatorController do
     do: if(opened?(conn), do: live && Map.take(live, ["works"]), else: live)
 
   defp say_status(conn, s) do
-    json = status_json(s, nil)
+    json = status_json(conn, s, nil)
 
     case event(conn, "status", json) do
       {:ok, conn} -> {:ok, conn, %{s | live: json["live"]}}
@@ -1144,14 +1162,49 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp key_focus(conn), do: ReadController.key_focus(conn.assigns[:peer_domains])
 
-  defp status_json(s, mode),
+  # The last line of what the turn thinks, once a second at most, and nil once the turn is over.
+  # An opened thread sends none.
+  defp maybe_thought(conn, s) do
+    thought = RemoteThread.thought(s.state)
+    # What starts, stops or ends goes out at once.
+    grows? =
+      match?({%{"id" => id, "live" => live}, %{"id" => id, "live" => live}}, {thought, s.thought})
+
+    if opened?(conn) or thought == s.thought or (grows? and s.thought_wait != nil) do
+      {:ok, conn, s}
+    else
+      wait = s.thought_wait || Process.send_after(self(), :thread_thought, @thought_ms)
+
+      case event(conn, "thought", %{"thought" => thought}) do
+        {:ok, conn} -> {:ok, conn, %{s | thought: thought, thought_wait: wait}}
+        {:error, _closed} -> conn
+      end
+    end
+  end
+
+  # The line of the turn that just ended goes out again with what it cited.
+  defp follow_receipt(conn, %{id: id, run: %{"turn" => [id, seq]} = run} = s, seq) do
+    {[run], facts} = RemoteThread.with_facts([run], key_focus(conn), s.facts)
+    s = %{s | run: nil, facts: facts}
+
+    if run["receipt"] && not opened?(conn) do
+      live = RemoteThread.live(s.state, s.waits, Scope.one(conn))
+      emit(conn, s, "entries", %{"entries" => [run], "live" => live})
+    else
+      follow(conn, s)
+    end
+  end
+
+  defp follow_receipt(conn, s, _seq), do: follow(conn, s)
+
+  defp status_json(conn, s, mode),
     do:
       %{
         "status" => s.status && to_string(s.status),
         "session_id" => s.id,
         "late" => is_tuple(s.asked),
         "mode" => mode && to_string(mode),
-        "live" => RemoteThread.live(s.state, s.waits)
+        "live" => RemoteThread.live(s.state, s.waits, Scope.one(conn))
       }
       |> put_at(s.visits)
 
@@ -1372,7 +1425,13 @@ defmodule OnticWeb.Peer.OperatorController do
     with %Thread{} = thread <- allowed_thread(conn, slug),
          do:
            json(conn, %{
-             "turn" => RemoteActivity.turn(thread, text(params["run"]), Scope.one(conn)),
+             "turn" =>
+               RemoteActivity.turn(
+                 thread,
+                 text(params["run"]),
+                 Scope.one(conn),
+                 key_focus(conn)
+               ),
              "helpers" =>
                RemoteActivity.helpers(thread, &Scope.sessions(conn, &1), Scope.one(conn)),
              "started" => RemoteActivity.started(thread, Scope.one(conn))
