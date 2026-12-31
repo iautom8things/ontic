@@ -515,7 +515,9 @@ defmodule OnticWeb.LinkedFilesTest do
     assert "diff" in Remote.thread_json(thread, nil, mine)["takes"]
     assert {:ok, %{"files" => [_ | _]}} = RemoteDiff.files_json(thread, %{}, mine)
 
-    # As for a thread of `other` that works in this folder.
+    # As for a thread of `other` that works in this folder. Its name stays here too.
+    assert Remote.thread_json(thread, nil, mine)["folder"] == "app-feat-x"
+    assert Remote.thread_json(thread, nil, other)["folder"] == nil
     refute "diff" in Remote.thread_json(thread, nil, other)["takes"]
     assert {:error, words} = RemoteDiff.files_json(thread, %{}, other)
     assert {:error, ^words} = RemoteDiff.lines_json(thread, %{"path" => "lib/a.ex"}, other)

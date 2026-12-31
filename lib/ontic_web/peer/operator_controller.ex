@@ -140,7 +140,8 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, Lineage, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
-  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteLines, RemoteMove, RemoteTabs, RemoteUsage}
+  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteCouncil, RemoteLines, RemoteMove}
+  alias OnticWeb.ThreadLive.{RemoteTabs, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.{UpdateComponents, WorkerCards}
 
@@ -690,6 +691,7 @@ defmodule OnticWeb.Peer.OperatorController do
             limit: limit(params["limit"]),
             reroutes: reroutes(conn, id),
             moves: RemoteMove.open(page["entries"]),
+            councils: RemoteCouncil.open(page["entries"]),
             counts: nil
           }
 
@@ -784,11 +786,14 @@ defmodule OnticWeb.Peer.OperatorController do
         s = %{s | state: state, starts: starts ++ s.starts}
         s = if asked_helper?(state, stamped), do: put_waits(conn, s), else: s
         asked = RemoteMove.start(state, stamped, id)
+        council = RemoteCouncil.start(state, stamped, id)
 
         with {:ok, conn} <- maybe_dropped(conn, Entries.dropped(stamped)),
              {:ok, conn, s} <- maybe_entries(conn, s, changed ++ lines),
              # A new ask replaces the one before it, whose card says so.
              {:ok, conn, s} <- if(asked, do: maybe_moves(conn, s, [asked]), else: {:ok, conn, s}),
+             {:ok, conn, s} <-
+               if(council, do: put_council(conn, s, council), else: {:ok, conn, s}),
              {:ok, conn, s} <- maybe_live(conn, s),
              {:ok, conn, s} <- maybe_plan(conn, s),
              {:ok, conn, s} <- maybe_thought(conn, s),
@@ -840,8 +845,10 @@ defmodule OnticWeb.Peer.OperatorController do
         with {:ok, conn, s} <- maybe_live(conn, put_waits(conn, s, info.helper_id)),
              do: follow(conn, s)
 
-      {:thread, _topic, {:council, _council_id}} ->
-        with {:ok, conn, s} <- maybe_live(conn, put_waits(conn, s)), do: follow(conn, s)
+      {:thread, _topic, {:council, id}} ->
+        with {:ok, conn, s} <- council_moved(conn, s, id),
+             {:ok, conn, s} <- maybe_live(conn, put_waits(conn, s)),
+             do: follow(conn, s)
 
       {:session, ^id, {:mode, mode}} when is_binary(id) ->
         emit(conn, s, "status", status_json(conn, s, mode))
@@ -1177,6 +1184,25 @@ defmodule OnticWeb.Peer.OperatorController do
 
     changed = Enum.reject(cards, &(&1 == moves[&1["item"]]))
     maybe_entries(conn, %{s | moves: RemoteMove.open(cards)}, changed)
+  end
+
+  # The card of a council the thread just asked, or of one whose member moved. One that all have
+  # answered changes no more.
+  defp council_moved(conn, %{councils: councils} = s, id) do
+    case councils do
+      %{^id => %{"id" => entry, "at" => at}} ->
+        put_council(conn, s, %{id: entry, council_id: id, at: at})
+
+      _not_here ->
+        {:ok, conn, s}
+    end
+  end
+
+  defp put_council(conn, %{councils: councils} = s, %{council_id: id} = entry) do
+    cards = RemoteCouncil.cards(s.thread, [entry], Scope.one(conn))
+    changed = Enum.reject(cards, &(&1 == councils[id]))
+    s = %{s | councils: councils |> Map.delete(id) |> Map.merge(RemoteCouncil.open(cards))}
+    maybe_entries(conn, s, changed)
   end
 
   # The entries of a reply the program took back.

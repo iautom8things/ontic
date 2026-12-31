@@ -437,6 +437,61 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     end
   end
 
+  @tag spec: "ontic.web.threads.req.linked_council"
+  test "a council's card goes with the page, and again when a member answers", %{s: s} do
+    grant!([:work, :personal])
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    parent = Repo.get!(Ontic.Sessions.Session, id)
+    cid = Ecto.UUID.generate()
+
+    seat =
+      session!(Agents.get("helper"), %{
+        kind: :helper,
+        parent_session_id: id,
+        project_id: parent.project_id,
+        domain: parent.domain,
+        council_id: cid,
+        council_topic: "the retry plan",
+        council_position: 1,
+        council_outcome: :running,
+        status: :running
+      })
+
+    council = %{
+      call_id: "c-1",
+      name: "mcp__ontic__helpers_council",
+      input: %{"topic" => "the retry plan"},
+      output: Jason.encode!(%{council_id: cid, topic: "the retry plan"})
+    }
+
+    FakeHarness.put_env(FakeHarness,
+      history: [
+        %{role: :user, message_id: "u-1", text: "Ask them.", at: nil, tools: []},
+        %{role: :assistant, message_id: "a-1", text: "Asked.", at: nil, tools: [council]}
+      ]
+    )
+
+    task = open_stream("triage-pm")
+    page = await_sse("page", cid)
+    assert %{"members" => [member]} = Enum.find(page["entries"], &(&1["type"] == "council"))
+    assert %{"outcome" => "running", "label" => _} = member
+    refute Map.has_key?(member, "pointer")
+
+    Repo.update!(Ecto.Changeset.change(seat, council_outcome: :answered))
+    Ontic.Helpers.announce_council(parent, cid)
+    assert %{"entries" => [%{"id" => "council-" <> ^cid} = card]} = await_sse("entries", cid)
+    assert [%{"outcome" => "answered"}] = card["members"]
+    FleetStreamAdapter.stop(task)
+
+    # An opened project's threads keep it, and so does a key that reads less.
+    path = @threads <> "triage-pm/councils/"
+    assert call("work-key", :get, path <> cid).status == 403
+    assert call("operator-key", :get, path <> "x").status == 404
+    assert %{"panes" => panes} = call("operator-key", :get, path <> cid) |> json_response(200)
+    assert panes == %{}
+  end
+
   describe "an ask to move a thread into a project" do
     @describetag spec: "ontic.web.threads.req.linked_move"
 

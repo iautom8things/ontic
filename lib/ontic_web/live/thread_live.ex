@@ -116,6 +116,7 @@ defmodule OnticWeb.ThreadLive do
 
   alias OnticWeb.ThreadLive.{
     ContextMenu,
+    Council,
     CouncilRoom,
     Entries,
     Home,
@@ -431,6 +432,7 @@ defmodule OnticWeb.ThreadLive do
      |> Remote.find_turn(if(params["find"] in [nil, ""], do: params["turn"]), params["session"])
      |> Remote.find_item(params["item"])
      |> Remote.activity(params)
+     |> Remote.council(params)
      |> Remote.find_waiting(params["workbench"])
      |> assign(linked_snap: params["snap"])
      |> take_linked_snap()}
@@ -4368,7 +4370,11 @@ defmodule OnticWeb.ThreadLive do
   # keeps it to draw again when a seat moves or its drawer opens. Its
   # members wait in the card, so they leave the work row's waits.
   defp put_council(socket, %{council_id: id} = entry) do
-    entry = Map.merge(entry, %{members: council_members(socket, id), open: open_seat(socket, id)})
+    entry =
+      Map.merge(entry, %{
+        members: Council.members(socket.assigns.thread, id),
+        open: open_seat(socket, id)
+      })
 
     socket =
       socket
@@ -4388,7 +4394,7 @@ defmodule OnticWeb.ThreadLive do
     socket =
       case cards(socket) do
         %{^id => entry} ->
-          entry = %{entry | members: council_members(socket, id)}
+          entry = %{entry | members: Council.members(socket.assigns.thread, id)}
 
           socket
           |> assign(councils: Map.put(cards(socket), id, entry))
@@ -4403,90 +4409,6 @@ defmodule OnticWeb.ThreadLive do
       %{id: ^id, member: member} -> open_council(socket, id, member.id)
       _other -> socket
     end
-  end
-
-  # One query for the seats, and one for the holds of those still running.
-  defp council_members(socket, id) do
-    seats = Repo.all(Thread.council_seats(socket.assigns.thread, id))
-
-    held = held_seats(for s <- seats, s.council_outcome == :running, do: s.id)
-    Enum.map(seats, &council_member(&1, Map.get(held, &1.id, 0)))
-  end
-
-  defp held_seats([]), do: %{}
-
-  defp held_seats(ids) do
-    Map.new(
-      Repo.all(
-        from h in Hold,
-          where: ^Hold.asking(),
-          where:
-            h.session_id in ^ids and
-              h.kind in ^Presence.hold_kinds(),
-          group_by: h.session_id,
-          select: {h.session_id, count(h.id)}
-      )
-    )
-  end
-
-  defp council_member(%Session{} = s, held) do
-    why = seat_why(s)
-
-    %{
-      id: s.id,
-      council_id: s.council_id,
-      topic: s.council_topic,
-      role: s.council_role,
-      label: Ontic.Helpers.label(s),
-      harness: s.harness,
-      model: s.model,
-      effort: s.effort && Atom.to_string(s.effort),
-      profile: s.profile,
-      domain: s.domain,
-      pointer: s.pointer,
-      outcome: s.council_outcome,
-      presence: Presence.of(s, held),
-      since: s.started_at || s.inserted_at,
-      why: why,
-      failure: seat_failure(s, why)
-    }
-  end
-
-  defp seat_why(%Session{council_outcome: :ended, end_reason: reason}),
-    do: ended_why(reason || :no_text)
-
-  defp seat_why(_seat), do: nil
-
-  # Why a seat never answered, in one plain sentence. A reason that reads
-  # as an event takes "before it answered"; one that already says it ended
-  # with nothing stands alone.
-  @before_answer [:host_restarted, :crashed, :quota, :login_expired, :hung] ++
-                   [:harness_switched, :idle, :cancelled]
-
-  defp ended_why(:ended_by_owner),
-    do: "You stopped it before it answered."
-
-  defp ended_why(reason) when reason in @before_answer,
-    do: upcase_first(Ontic.Helpers.why(reason)) <> " before it answered."
-
-  defp ended_why(reason), do: upcase_first(Ontic.Helpers.why(reason)) <> "."
-
-  defp upcase_first(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
-  defp upcase_first(text), do: text
-
-  # A seat that ended without an answer failed, unless the owner ended it.
-  defp seat_failure(%Session{end_reason: :ended_by_owner}, _why), do: nil
-
-  defp seat_failure(_seat, nil), do: nil
-
-  defp seat_failure(%Session{} = s, why) do
-    %{
-      what: "#{Ontic.Helpers.label(s)} on the council on #{s.council_topic}",
-      error: why,
-      at: s.ended_at || s.updated_at,
-      records: [{"session", s.id}, {"council", s.council_id}, {"parent", s.parent_session_id}],
-      modules: ["Ontic.Helpers", "Ontic.Helpers.Watcher"]
-    }
   end
 
   # Where a council row goes: this page with ?council= and ?member=.
@@ -4523,7 +4445,7 @@ defmodule OnticWeb.ThreadLive do
     members =
       case {cards(socket), is_binary(id) && Ecto.UUID.cast(id)} do
         {%{^id => %{members: [_ | _] = members}}, _cast} -> members
-        {_councils, {:ok, id}} -> council_members(socket, id)
+        {_councils, {:ok, id}} -> Council.members(socket.assigns.thread, id)
         _ -> []
       end
 
@@ -4563,32 +4485,11 @@ defmodule OnticWeb.ThreadLive do
     else
       socket
       |> put_answer(id, :loading)
-      |> start_async({:council_answer, member}, fn -> stored_answer(member) end)
+      |> start_async({:council_answer, member}, fn -> Council.answer(member) end)
     end
   end
 
   defp read_answer(socket, _member), do: socket
-
-  # The member's last assistant message with text, as its harness stored it.
-  defp stored_answer(%{harness: harness, pointer: pointer}) when is_map(pointer) do
-    with {:ok, messages} <- Ontic.Harness.module(harness).history(pointer) do
-      {:ok,
-       messages
-       |> Enum.reverse()
-       |> Enum.find_value(fn
-         %{role: :assistant, stopped: true} ->
-           nil
-
-         %{role: :assistant, text: text} when is_binary(text) ->
-           if String.trim(text) != "", do: String.trim(text)
-
-         _other ->
-           nil
-       end)}
-    end
-  end
-
-  defp stored_answer(_member), do: {:ok, nil}
 
   defp finish_answer(socket, %{id: id} = member, result) do
     answer =

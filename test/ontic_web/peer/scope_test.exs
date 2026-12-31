@@ -161,6 +161,7 @@ defmodule OnticWeb.Peer.ScopeTest do
       {%{
          "slug" => w.thread.id,
          "id" => "c-1",
+         "member" => "c-2",
          "key" => "n-1",
          "act" => "settle",
          "seq" => "1",

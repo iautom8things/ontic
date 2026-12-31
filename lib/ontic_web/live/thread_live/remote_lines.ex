@@ -25,9 +25,13 @@ defmodule OnticWeb.ThreadLive.RemoteLines do
   end
 
   def told(%{sender: %{via: "helpers.council", session_id: nil}, text: text} = entry),
-    do: line(entry.id, text |> String.split("\n", parts: 2) |> hd(), entry[:at])
+    do: line(entry.id, text |> String.split("\n", parts: 2) |> hd(), entry[:at], room(entry.id))
 
   def told(_message), do: nil
+
+  # A page that knows council rooms opens this one from its line.
+  defp room("sent-council-" <> id), do: %{"council" => id}
+  defp room(_id), do: %{}
 
   @doc """
   `entries` with the swarm on each call that began one, and the worker on each that started one
@@ -194,6 +198,6 @@ defmodule OnticWeb.ThreadLive.RemoteLines do
   defp why(nil), do: ""
   defp why(error), do: error |> String.split("\n", parts: 2) |> hd() |> String.slice(0, 300)
 
-  defp line(id, text, at, more \\ %{}),
+  defp line(id, text, at, more),
     do: Map.merge(%{"id" => id, "type" => "system", "text" => text, "at" => at}, more)
 end

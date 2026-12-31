@@ -1,0 +1,126 @@
+defmodule OnticWeb.ThreadLive.Council do
+  @moduledoc """
+  The members of a council as its thread's page draws them, and what each answered
+  (ontic.web.threads.req.council_card, req.council_reader). `OnticWeb.ThreadLive.RemoteCouncil`
+  sends the same to a linked machine.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.Agents.Presence
+  alias Ontic.Holds.Hold
+  alias Ontic.Repo
+  alias Ontic.Sessions.Session
+  alias OnticWeb.Peer.Scope
+  alias OnticWeb.ThreadLive.Thread
+
+  @doc """
+  The members of the council `id` that `thread` asked, in seat order. `only` keeps those whose
+  session is of that domain. One query for the seats, and one for the holds of those still running.
+  """
+  @spec members(Thread.t(), String.t(), atom()) :: [map()]
+  def members(thread, id, only \\ nil) do
+    seats = Repo.all(Thread.council_seats(thread, id))
+    seats = if only, do: Scope.of_domain(seats, only), else: seats
+
+    held = held_seats(for s <- seats, s.council_outcome == :running, do: s.id)
+    Enum.map(seats, &member(&1, Map.get(held, &1.id, 0)))
+  end
+
+  defp held_seats([]), do: %{}
+
+  defp held_seats(ids) do
+    Map.new(
+      Repo.all(
+        from h in Hold,
+          where: ^Hold.asking(),
+          where:
+            h.session_id in ^ids and
+              h.kind in ^Presence.hold_kinds(),
+          group_by: h.session_id,
+          select: {h.session_id, count(h.id)}
+      )
+    )
+  end
+
+  defp member(%Session{} = s, held) do
+    why = seat_why(s)
+
+    %{
+      id: s.id,
+      council_id: s.council_id,
+      topic: s.council_topic,
+      role: s.council_role,
+      label: Ontic.Helpers.label(s),
+      harness: s.harness,
+      model: s.model,
+      effort: s.effort && Atom.to_string(s.effort),
+      profile: s.profile,
+      domain: s.domain,
+      pointer: s.pointer,
+      outcome: s.council_outcome,
+      presence: Presence.of(s, held),
+      since: s.started_at || s.inserted_at,
+      why: why,
+      failure: seat_failure(s, why)
+    }
+  end
+
+  defp seat_why(%Session{council_outcome: :ended, end_reason: reason}),
+    do: ended_why(reason || :no_text)
+
+  defp seat_why(_seat), do: nil
+
+  # Why a seat never answered, in one plain sentence. A reason that reads
+  # as an event takes "before it answered"; one that already says it ended
+  # with nothing stands alone.
+  @before_answer [:host_restarted, :crashed, :quota, :login_expired, :hung] ++
+                   [:harness_switched, :idle, :cancelled]
+
+  defp ended_why(:ended_by_owner),
+    do: "You stopped it before it answered."
+
+  defp ended_why(reason) when reason in @before_answer,
+    do: upcase_first(Ontic.Helpers.why(reason)) <> " before it answered."
+
+  defp ended_why(reason), do: upcase_first(Ontic.Helpers.why(reason)) <> "."
+
+  defp upcase_first(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
+  defp upcase_first(text), do: text
+
+  # A seat that ended without an answer failed, unless the owner ended it.
+  defp seat_failure(%Session{end_reason: :ended_by_owner}, _why), do: nil
+
+  defp seat_failure(_seat, nil), do: nil
+
+  defp seat_failure(%Session{} = s, why) do
+    %{
+      what: "#{Ontic.Helpers.label(s)} on the council on #{s.council_topic}",
+      error: why,
+      at: s.ended_at || s.updated_at,
+      records: [{"session", s.id}, {"council", s.council_id}, {"parent", s.parent_session_id}],
+      modules: ["Ontic.Helpers", "Ontic.Helpers.Watcher"]
+    }
+  end
+
+  @doc "The last message with text of a `members/3` member, as its harness stored it, or nil."
+  @spec answer(map()) :: {:ok, String.t() | nil} | {:error, term()}
+  def answer(%{harness: harness, pointer: pointer}) when is_map(pointer) do
+    with {:ok, messages} <- Ontic.Harness.module(harness).history(pointer) do
+      {:ok,
+       messages
+       |> Enum.reverse()
+       |> Enum.find_value(fn
+         %{role: :assistant, stopped: true} ->
+           nil
+
+         %{role: :assistant, text: text} when is_binary(text) ->
+           if String.trim(text) != "", do: String.trim(text)
+
+         _other ->
+           nil
+       end)}
+    end
+  end
+
+  def answer(_member), do: {:ok, nil}
+end
