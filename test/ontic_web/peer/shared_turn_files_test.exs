@@ -157,6 +157,74 @@ defmodule OnticWeb.Peer.SharedTurnFilesTest do
     end
   end
 
+  describe "a link that also sees the steps of a turn" do
+    setup c do
+      allow!(%{shared_projects: "full"})
+      session = wrote!(c, ["#{c.folder}/beds.md"])
+      {run, _body} = turn(c)
+      {:ok, run: run, session: session}
+    end
+
+    defp activity(c, rest), do: call(:get, thread_path(c.thread.id) <> rest)
+
+    test "opens Activity from the line, and each call with what came back", c do
+      assert %{"tally" => %{"refs" => _}, "label" => "" <> _} = c.run
+      page = c.thread.id |> thread_path() |> then(&call(:get, &1)) |> Map.fetch!(:body)
+      assert %{"thread" => %{"takes" => takes}} = Jason.decode!(page)
+      assert "activity" in takes and "work" in takes
+
+      assert %{"turn" => turn} =
+               c
+               |> activity("/activity?run=#{c.run["id"]}")
+               |> Map.fetch!(:body)
+               |> Jason.decode!()
+
+      assert turn["id"] == c.run["id"]
+      assert [%{"call_id" => "c-0"}] = turn["calls"]
+      # The session reader opens nothing of an opened project.
+      assert turn["reader"] == nil
+      assert activity(c, "/calls/c-0").body =~ "File written."
+      assert activity(c, "/work/w-1?kind=job").status == 200
+
+      for rest <- ["/lineage", "/info", "/ledger", "/context", "/artifacts", "/sources/r-1/0"],
+          do: assert(activity(c, rest).status == 403, rest)
+    end
+
+    test "names no helper, whose page opens nowhere there", c do
+      helper =
+        session!(Agents.get("helper"), %{
+          kind: :helper,
+          parent_session_id: c.session.id,
+          title: "Quillfeather helper",
+          domain: :personal
+        })
+
+      watched = Ontic.Helpers.Watcher.key(helper.id)
+      {:ok, _} = Registry.register(Ontic.Runtime.Registry, watched, nil)
+      assert %{status: 200, body: body} = activity(c, "/activity")
+      refute body =~ "Quillfeather"
+      assert %{"helpers" => []} = Jason.decode!(body)
+    end
+
+    test "opens nothing of a thread that was in a closed project", c do
+      {:ok, closed} =
+        Projects.create(:owner, %{name: "Quillfeather", slug: "quillfeather", domain: :personal})
+
+      {:ok, thread} = Threads.attach_project(c.thread, closed)
+      {:ok, _back} = Threads.attach_project(thread, c.opened)
+
+      for rest <- ["", "/activity", "/calls/c-0", "/work/w-1"],
+          do: assert(activity(c, rest).status == 403, rest)
+    end
+
+    test "a link with less gets the steps no more", c do
+      allow!(%{shared_projects: "files"})
+      for rest <- ["/activity", "/calls/c-0"], do: assert(activity(c, rest).status == 403, rest)
+      {run, _body} = turn(c)
+      for field <- ~w(tally command pinned receipt), do: refute(is_map_key(run, field), field)
+    end
+  end
+
   test "has the lines too when every file is in the folder", c do
     wrote!(c, ["#{c.folder}/beds.md", "#{c.folder}/plans/wall.md"])
     {run, _body} = turn(c)

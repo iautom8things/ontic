@@ -53,36 +53,40 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
 
   @doc """
   The turn `run_id` of `thread`, or the running or newest one of its conversation for nil, as
-  JSON. A link that serves `only` one domain finds none in what `Remote.page/2` keeps from it.
+  JSON. A link finds none in what `Remote.page/2` keeps from it, by its `reach` (`Scope.reach/1`).
   The facts the turn wrote and cited go along as far as `focus` reaches, what the asking key
   serves, and a call that wrote one outside it stays here.
   """
-  @spec turn(Thread.t(), String.t() | nil, atom(), OnticWeb.DomainFocus.focus() | :none) ::
-          map() | nil
-  def turn(%Thread{} = thread, run_id, only, focus \\ :none),
-    do: thread |> look(run_id, nil, only, focus) |> elem(0)
+  @spec turn(
+          Thread.t(),
+          String.t() | nil,
+          Scope.reach(),
+          OnticWeb.DomainFocus.focus() | :none
+        ) :: map() | nil
+  def turn(%Thread{} = thread, run_id, reach, focus \\ :none),
+    do: thread |> look(run_id, nil, reach, focus) |> elem(0)
 
   @doc """
   `turn/4` from the page before `cursor` on, or from the newest. One read looks through
   #{@windows} pages at most. With more of them it answers no turn and the cursor to look on from.
   """
-  @spec look(Thread.t(), String.t() | nil, String.t() | nil, atom(), term()) ::
+  @spec look(Thread.t(), String.t() | nil, String.t() | nil, Scope.reach(), term()) ::
           {map() | nil, String.t() | nil}
-  def look(%Thread{} = thread, run_id, cursor, only, focus) do
+  def look(%Thread{} = thread, run_id, cursor, reach, focus) do
     id = Runtime.lookup(thread.key)
 
-    case find(thread, id, run_id, Remote.window(cursor), {only, focus}, windows()) do
+    case find(thread, id, run_id, Remote.window(cursor), {reach, focus}, windows()) do
       %{} = run ->
         session = Remote.session(thread, id)
         run = Entries.attach_holds(run, Thread.call_holds(thread, run.calls))
         [run] = scoped([run], id || (session && session.id), focus)
-        run = run |> cited(thread.project, focus) |> put_helpers(thread, only)
+        run = run |> cited(thread.project, focus) |> put_helpers(thread, reach)
 
         json =
           run
           |> run_json()
-          |> Map.put("reader", reader(run, id, only))
-          |> Map.put("holds", RemoteHolds.of_calls(run, thread, focus, only))
+          |> Map.put("reader", reader(run, id, reach))
+          |> Map.put("holds", RemoteHolds.of_calls(run, thread, focus, reach))
 
         {json, nil}
 
@@ -134,7 +138,10 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     end
   end
 
-  # Where the session reader has the turn: its session and its number there.
+  # Where the session reader has the turn: its session and its number there. The reader opens no
+  # session of an opened project.
+  defp reader(_run, _id, {:opened, _only}), do: nil
+
   defp reader(run, id, only) do
     place =
       case run do
@@ -153,8 +160,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   defp find(_thread, _id, nil, _window, _served, 0), do: nil
   defp find(_thread, _id, _run_id, window, _served, 0), do: {:further, window}
 
-  defp find(thread, id, run_id, window, {only, focus} = served, left) do
-    {runs, cursor, state} = Remote.runs(thread, id, window, only)
+  defp find(thread, id, run_id, window, {reach, focus} = served, left) do
+    {runs, cursor, state} = Remote.runs(thread, id, window, reach)
     newest = window == nil && List.last(runs)
 
     run =
@@ -229,7 +236,10 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     })
   end
 
-  # The helper each call of the turn asked, by the call, as far as the link may know of it.
+  # The helper each call of the turn asked, by the call, as far as the link may know of it. The
+  # page of a helper opens over no link of an opened project.
+  defp put_helpers(run, _thread, {:opened, _only}), do: Map.put(run, :helpers, %{})
+
   defp put_helpers(run, thread, only) do
     helpers =
       for %{tool: "helpers.ask", call_id: id} <- run[:calls] || [],
@@ -421,13 +431,13 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   comes in pieces of 256 KB, this one `from` a byte on, and `next` says where the one after it
   begins. A live session keeps only the start of a long output, so that comes from the record.
   """
-  @spec call(Thread.t(), String.t(), atom(), non_neg_integer()) :: map() | nil
-  def call(%Thread{} = thread, call_id, only, from \\ 0) do
+  @spec call(Thread.t(), String.t(), Scope.reach(), non_neg_integer()) :: map() | nil
+  def call(%Thread{} = thread, call_id, reach, from \\ 0) do
     id = Runtime.lookup(thread.key)
 
     stored = fn ->
       thread
-      |> Remote.conversations(id, only)
+      |> Remote.conversations(id, reach)
       |> Enum.find_value(&Thread.stored_call(&1, call_id))
     end
 
