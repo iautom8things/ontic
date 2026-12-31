@@ -681,6 +681,21 @@ defmodule Ontic.Events.SentryStatesTest do
       assert Repo.reload!(ctx.source).places == %{"1" => %{"machine" => "ridge", "home_gen" => 2}}
     end
 
+    @tag spec: "ontic.events.states"
+    test "a machine that takes over under the same wish begins with its own baseline", ctx do
+      wish = place()
+      ask([wish])
+      read(ctx.source, [issue(1, @at)])
+      assert [%{status: :active}] = Repo.all(Wish)
+
+      assert %{"ready" => [], "events" => []} = ask([%{wish | "home_gen" => 2}], [], "ridge")
+      assert [%{machine: "ridge", status: :starting}] = Repo.all(Wish)
+      read(ctx.source, [issue(1, @at)])
+
+      assert %{"events" => [%{"initial" => true} | _]} =
+               ask([%{wish | "home_gen" => 2}], [], "ridge")
+    end
+
     @tag spec: "ontic.events.sentry_states"
     test "a project is found by its name, and its environment has to be there" do
       project = %{"id" => "1", "slug" => "checkout-api", "environments" => ["production"]}

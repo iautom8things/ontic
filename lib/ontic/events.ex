@@ -1249,8 +1249,9 @@ defmodule Ontic.Events do
     end
   end
 
-  defp wanted(%{wish_gen: gen, wish: id, filter: filter}) when is_integer(gen),
-    do: Map.put(filter, "readers", ["#{id}/#{gen}"])
+  # Its row is new each time the watch begins, also when another machine takes over.
+  defp wanted(%{wish_gen: gen, id: id, filter: filter}) when is_integer(gen),
+    do: Map.put(filter, "readers", [id])
 
   defp wanted(%{filter: filter}), do: filter
 
