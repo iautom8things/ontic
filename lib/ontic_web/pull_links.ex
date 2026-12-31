@@ -138,7 +138,7 @@ defmodule OnticWeb.PullLinks do
     do: String.downcase(<<first::utf8>>) <> rest
 
   @doc """
-  What stands in gray after the words of a link to `pull`, such as "#412, checks passing", or
+  What stands in gray after the words of a link to `pull`, such as "#7, checks passing", or
   nil. This is the one place that says it: with nil for all, only the words stay.
   """
   @spec says(pull(), String.t()) :: String.t() | nil
