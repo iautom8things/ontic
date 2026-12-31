@@ -170,7 +170,7 @@ defmodule Ontic.AttentionTest do
       assert state.count == 4
 
       assert Enum.sort(kinds(state)) ==
-               Enum.sort([:card, :draft, :report, :quota])
+               Enum.sort([:card, :draft, :note, :quota])
 
       assert Enum.sort(for r <- state.flagged, do: r.data.ticket.id) == ["bw-2x8", "bw-4c1"]
 

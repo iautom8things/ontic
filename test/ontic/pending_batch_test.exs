@@ -225,7 +225,8 @@ defmodule Ontic.PendingBatchTest do
       agent: agent
     } do
       session = session!(agent, %{status: :waiting})
-      safe_report = item!(:report, "Safe report", %{}, project_id: project.id)
+      refs = %{"fact_ids" => [Ecto.UUID.generate()]}
+      safe_report = item!(:report, "Safe report", refs, project_id: project.id)
       safe_note = item!(:unguarded_session, "Safe notice", %{}, project_id: project.id)
 
       {:ok, hold} =

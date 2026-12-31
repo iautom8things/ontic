@@ -220,16 +220,39 @@ defmodule Ontic.Workers.Publish do
              "check_id" => check.id,
              "session_id" => session.id,
              "fact_refs" => refs,
-             "rule_ids" => Enum.map(refs, &rules[&1].id)
+             "rule_ids" => Enum.map(refs, &rules[&1].id),
+             "expected" => expected(admitted.rules, refs)
            }
          })}
       end)
   end
 
+  @doc "Whether the rules that a report names are again as its patch was checked against."
+  @spec expected?(Pending.Item.t()) :: boolean()
+  def expected?(%{refs: %{"expected" => %{} = then, "session_id" => id}}) do
+    case Repo.get(Session, id) do
+      nil ->
+        false
+
+      session ->
+        {_domain, rules} = Preflight.rules(session)
+        expected(rules, Map.keys(then)) == then
+    end
+  end
+
+  def expected?(_older), do: false
+
+  # A digest stands for each rule, and nil for one that did not restrict anything.
+  defp expected(rules, refs) do
+    rules = by_ref(rules)
+    Map.new(refs, &{&1, if(rule = rules[&1], do: Preflight.digest(rule))})
+  end
+
+  defp by_ref(rules),
+    do: Map.new(Impact.restricting(rules), fn {ref, _at, rule} -> {ref, rule} end)
+
   defp changes(before, now) do
-    [before, now] =
-      for rules <- [before, now],
-          do: Map.new(Impact.restricting(rules), fn {ref, _at, rule} -> {ref, rule} end)
+    [before, now] = Enum.map([before, now], &by_ref/1)
 
     for ref <- before |> Map.merge(now) |> Map.keys() |> Enum.sort(), before[ref] != now[ref] do
       {ref,

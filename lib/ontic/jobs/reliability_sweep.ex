@@ -83,7 +83,8 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     * threads whose move to another machine was lost on the way, the same;
     * eval runs of linked machines that nobody fetched in time, the same;
     * watched Sentry projects whose clock was lost, the same;
-    * helpers on other machines that sessions here wait for (`AwayHelpers`), the same.
+    * helpers on other machines that sessions here wait for (`AwayHelpers`), the same;
+    * notes on Home that tell of something that is over (`Ontic.Pending.Over`), the same.
   """
   @spec run(DateTime.t()) :: %{
           watches: map(),
@@ -126,6 +127,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     SentryClock.reconcile()
     SentryTicket.reconcile()
     AwayHelpers.reconcile(now)
+    Ontic.Pending.Over.settle(now)
 
     report = %{
       watches: watches,

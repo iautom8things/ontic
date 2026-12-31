@@ -25,7 +25,8 @@ defmodule OnticWeb.HomeGreetingAndStillLayoutTest do
   defp report!(summary) do
     {:ok, {_change, item}} =
       Ledger.transact({:system, :test}, "Raised a report", fn _change ->
-        {:ok, Repo.insert!(%Item{kind: :report, summary: summary, refs: %{}})}
+        refs = %{"fact_ids" => [Ecto.UUID.generate()]}
+        {:ok, Repo.insert!(%Item{kind: :report, summary: summary, refs: refs})}
       end)
 
     item

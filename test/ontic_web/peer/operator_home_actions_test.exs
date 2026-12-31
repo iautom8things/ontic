@@ -322,7 +322,8 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
   test "Skip, Thumbs up, Got it and Keep the change name their change, and Undo takes it back once" do
     attrs = %{project_id: project!().id}
     note = item!(:unguarded_session, "Bash ran unguarded", %{}, attrs)
-    report = item!(:report, "The week in short", %{}, attrs)
+    listed = %{"fact_ids" => [Ecto.UUID.generate()]}
+    report = item!(:report, "The week in short", listed, attrs)
     step = item!(:grade_run, "Grade the acceptance run", %{}, attrs)
     changed = item!(:agent_changed, "The model of an agent changed", %{}, attrs)
 
@@ -357,7 +358,8 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
   test "Clear stale from another machine clears an old item once, and refuses a new one" do
     assert ReadController.build_snapshot()["capabilities"]["clear_stale"]
     attrs = %{project_id: project!().id}
-    [old, new] = for text <- ["Last week", "Today"], do: item!(:report, text, %{}, attrs)
+    listed = %{"fact_ids" => [Ecto.UUID.generate()]}
+    [old, new] = for text <- ["Last week", "Today"], do: item!(:report, text, listed, attrs)
     past = DateTime.add(DateTime.utc_now(), -4, :day)
 
     {:ok, _} =
