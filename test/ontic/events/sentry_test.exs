@@ -108,6 +108,23 @@ defmodule Ontic.Events.SentryTest do
     end
   end
 
+  @tag spec: "ontic.events.home"
+  test "another login goes on from a cursor in the middle of a read, with nothing told twice",
+       ctx do
+    put!(issues: [issue(1, @at)])
+    subscription = active!(ctx.session)
+    issues = for n <- 1..250, do: issue(n, at(n))
+    put!(issues: issues)
+    source = Repo.get!(Source, subscription.source_id)
+    account = Map.take(source, [:workspace, :login])
+    assert {:ok, %{cursor: %{"next" => _} = middle}} = Sentry.read(account, [%{}], source.cursor)
+
+    again = Sentry.restart(middle)
+    assert again |> Map.keys() |> Enum.sort() == ["regressed", "seen", "since"]
+    Repo.update_all(from(s in Source, where: s.id == ^source.id), set: [cursor: again])
+    assert length(heard(subscription, issues)) == 249
+  end
+
   @tag spec: "ontic.events.sentry"
   test "an issue that stays the newest one for weeks is not new again", ctx do
     put!(issues: [])
@@ -206,7 +223,7 @@ defmodule Ontic.Events.SentryTest do
     refused = {:error, {:refused, "needs_sign_in", "sentry needs a login"}}
     assert heard(subscription, [], answer: refused) == []
     source = Repo.get!(Source, subscription.source_id)
-    assert source.error =~ "Sentry needs a sign-in on this machine."
+    assert source.error =~ "Sentry needs a sign-in on #{Ontic.Instances.name()}."
     assert source.cursor == cursor
 
     assert heard(subscription, [issue(2, at(5)), issue(1, @at)]) == ["issue:2:created"]
@@ -255,7 +272,7 @@ defmodule Ontic.Events.SentryTest do
     put!(issues: [], mounts: [%{ready() | "state" => "needs_sign_in", "tenant_id" => nil}])
 
     why =
-      "Sentry needs a sign-in on this machine. Unlock 1Password there, then run mcpd-ctl creds retry sentry && mcpd-ctl creds warm sentry in a terminal. If that does not help, see docs/new-machine.md in mcpd."
+      "Sentry needs a sign-in on #{Ontic.Instances.name()}. Unlock 1Password there, then run mcpd-ctl creds retry sentry && mcpd-ctl creds warm sentry in a terminal. If that does not help, see docs/new-machine.md in mcpd."
 
     assert [%{login: "sentry", workspace: nil, error: ^why}] = Sentry.accounts(:work)
     assert Sentry.accounts(:personal) == []

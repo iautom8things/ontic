@@ -151,7 +151,7 @@ defmodule Ontic.Events.Mcpd do
 
   # What is wrong with a mount, and the one step that helps.
   defp helps(service, "needs_sign_in", mount),
-    do: "#{name(service)} needs a sign-in on this machine. #{warm(mount)}"
+    do: "#{name(service)} needs a sign-in on #{Instances.name()}. #{warm(mount)}"
 
   defp helps(service, "auth_failed", mount),
     do: "#{name(service)} refused this login. Renew its token in 1Password first. #{warm(mount)}"

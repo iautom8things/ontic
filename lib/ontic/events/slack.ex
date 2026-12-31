@@ -76,6 +76,24 @@ defmodule Ontic.Events.Slack do
       "Name at least one channel. A message you send with a file may not wake the agent. In a thread that began before the newest 200 messages, replies are heard for 7 days after its last one, in the 25 latest of a channel. Edits are heard for the newest 200 messages, not for replies."
 
   @impl true
+  def principal(account) do
+    case Mcpd.principal(account) do
+      {:ok, nil} -> {:error, "mcpd does not say who is signed in to Slack."}
+      answer -> answer
+    end
+  end
+
+  # Channels and authors are looked up again, so nobody can put others in their place.
+  @impl true
+  def restart(cursor) do
+    kept = Map.take(cursor, ~w(since threads edits))
+
+    if direct = cursor["direct"],
+      do: Map.put(kept, "direct", %{"from" => direct["from"], "listed" => ts(0), "all" => []}),
+      else: kept
+  end
+
+  @impl true
   def resources(account), do: member_of(account, [], nil)
 
   # A page can be shorter than the limit and still not be the last one.

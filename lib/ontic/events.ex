@@ -10,7 +10,8 @@ defmodule Ontic.Events do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Identity, Repo, Secrets, ThreadGroups, Threads, Watches}
-  alias Ontic.Events.{Deliveries, Delivery, Filter, Linked, Match, Record, Source, Subscription}
+  alias Ontic.Events.{Deliveries, Delivery, Filter, Home, Linked, Match, Record, Source}
+  alias Ontic.Events.Subscription
   alias Ontic.Jobs.EventPoll
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Onward
@@ -62,7 +63,8 @@ defmodule Ontic.Events do
     if Repo.exists?(Source), do: used!(), else: :ok
   end
 
-  defp used!, do: if(used?(), do: :ok, else: :persistent_term.put(used_key(), true))
+  @doc false
+  def used!, do: if(used?(), do: :ok, else: :persistent_term.put(used_key(), true))
   defp used_key, do: {__MODULE__, :used, Ontic.Env.async_owner()}
 
   @doc "What a person reads for `kind`, in the words of the service's adapter, else `kind` itself."
@@ -192,8 +194,9 @@ defmodule Ontic.Events do
           }
         ]
   def services(domains \\ [:work, :personal]) do
-    connected =
-      connected() |> Enum.filter(&(&1.domain in domains)) |> Enum.group_by(& &1.provider)
+    # One that is kept here for another machine is no login of this one.
+    here = Enum.filter(connected(), &(&1.reader == "" and &1.domain in domains))
+    connected = Enum.group_by(here, & &1.provider)
 
     for {name, provider} <- Enum.sort(providers()) do
       named =
@@ -268,7 +271,7 @@ defmodule Ontic.Events do
     has? = &(Code.ensure_loaded?(provider) and function_exported?(provider, &1, &2))
 
     resources =
-      with true <- source.machine == "" and has?.(:resources, 1),
+      with true <- source.machine == "" and source.reader == "" and has?.(:resources, 1),
            {:ok, names} <- provider.resources(account) do
         names
       else
@@ -540,9 +543,21 @@ defmodule Ontic.Events do
     with :ok <- reachable(target),
          {:ok, domain} <- heard_domain(target, by, args, ""),
          {:ok, name, provider} <- provider(args["provider"]),
-         {:ok, account} <- account(provider, domain, args),
-         {:ok, filter} <- Filter.new(args["filter"] || %{}, provider.fields()),
-         key = [connected: true] ++ key(name, account, domain),
+         {:ok, account} <- account(name, provider, domain, args) do
+      case account do
+        # The login is here, and another machine keeps it.
+        %{home: home, there: login} ->
+          subscribe_there(target, by, home, Map.put(args, "login", login))
+
+        _here ->
+          subscribe_here(target, by, args, {name, provider, domain, account})
+      end
+    end
+  end
+
+  defp subscribe_here(target, by, args, {name, provider, domain, account}) do
+    with {:ok, filter} <- Filter.new(args["filter"] || %{}, provider.fields()),
+         key = [machine: "", connected: true] ++ key(name, account, domain),
          true <- Repo.exists?(from Source, where: ^key) || {:error, not_connected(name)},
          {:ok, filter} <- check(provider, account, filter, by) do
       Repo.transaction(fn ->
@@ -560,7 +575,7 @@ defmodule Ontic.Events do
   # Whose logins `target` may hear: those of its own domain, or work for a personal place when the
   # owner said so.
   # copy: agent
-  defp heard_domain(target, by, %{"crossing" => true}, machine) do
+  defp heard_domain(target, by, %{"crossing" => true} = args, machine) do
     cond do
       by != :owner ->
         {:error,
@@ -569,7 +584,7 @@ defmodule Ontic.Events do
       domain(target) != :personal ->
         {:error, "This place is not personal, so nothing crosses."}
 
-      not crossable?(machine) ->
+      not crossable?(login_at(machine, args)) ->
         {:error, why(:crossing_closed)}
 
       true ->
@@ -579,14 +594,18 @@ defmodule Ontic.Events do
 
   defp heard_domain(target, _by, _args, _machine), do: {:ok, domain(target)}
 
+  defp login_at(machine, args),
+    do: %{machine: machine, provider: args["provider"], workspace: args["workspace"]}
+
   @doc """
-  Whether work events of a login on `machine`, "" for this one, may reach a personal place here:
-  only while this machine serves both domains, and so does the link.
+  Whether work events of the login of `source` may reach a personal place here: only while this
+  machine serves both domains, and so does the link to the login's machine. A login that is here
+  and only kept by the other machine needs no such link, since nothing of the place goes there.
   """
-  @spec crossable?(String.t()) :: boolean()
-  def crossable?(machine) do
+  @spec crossable?(map()) :: boolean()
+  def crossable?(%{machine: machine} = source) do
     [:work, :personal] -- Ontic.Instances.local_domains() == [] and
-      (machine == "" or Linked.serves_both?(machine))
+      (machine == "" or Linked.serves_both?(machine) or Home.given_here?(source))
   end
 
   # The login is of another machine, which says what it has and takes the wish.
@@ -595,6 +614,8 @@ defmodule Ontic.Events do
          {:ok, domain} <- heard_domain(target, by, args, machine),
          {:ok, logins} <- Linked.logins(machine, domain),
          {:ok, login} <- one_of(logins, machine, args),
+         true <-
+           (args["crossing"] != true or crossable?(login)) || {:error, why(:crossing_closed)},
          {:ok, filter} <- Filter.new(args["filter"] || %{}, login.filters),
          {:ok, filter} <- tidy(login.provider, filter),
          {:ok, filter} <- Linked.check(login, domain, filter, by) do
@@ -620,11 +641,19 @@ defmodule Ontic.Events do
     source
   end
 
-  @doc "The source of `login` of this machine. One that is new here is off."
+  @doc """
+  The source of `login` of this machine. One that is new here is off, and one that was given to
+  another machine is heard there.
+  """
   @spec source_here!(String.t(), map(), :work | :personal) :: Source.t()
   def source_here!(name, login, domain) do
     key = [{:machine, ""} | key(name, login, domain)]
-    Repo.get_by(Source, key) || Repo.insert!(struct!(Source, key))
+
+    case Repo.get_by(Source, key) do
+      nil -> Repo.insert!(struct!(Source, key))
+      %{given: true} = given -> Home.there(given) || given
+      here -> here
+    end
   end
 
   @doc "Whether this Ontic knows the service `name`."
@@ -678,7 +707,8 @@ defmodule Ontic.Events do
     with {:ok, filter} <- Filter.new(given, fields),
          states? = states?(provider, filter),
          :ok <- a_watch(provider, filter, states?, asker),
-         {:ok, filter, facts} <- ask_check(provider, account_of(source, states?), filter, by),
+         {:ok, filter, facts} <-
+           ask_check(provider, account_of(source, states?), filter, by, asker.home_gen),
          :ok <- if(states?, do: Linked.held(source.places, filter, asker), else: :ok) do
       if over_a_link?(source, filter, owner?),
         do: {:ok, filter, facts},
@@ -716,10 +746,28 @@ defmodule Ontic.Events do
       Enum.any?(filter["kinds"] || [], &(&1 in provider.state_kinds()))
   end
 
-  @doc "Whose login `source` is now, for the first watch of a project on it."
+  @doc """
+  Whose login `source` is now, for the first watch of a project on it and before another machine
+  keeps it. One that another machine reads was asked for when it was given away.
+  """
   @spec principal(Source.t()) :: {:ok, String.t()} | {:error, String.t()}
-  def principal(source),
-    do: Map.fetch!(providers(), source.provider).principal(account_of(source, false))
+  def principal(%Source{reader: "" <> _ = reader, principal_id: id}) when reader != "",
+    do: {:ok, id}
+
+  def principal(source) do
+    provider = Map.fetch!(providers(), source.provider)
+
+    if exports?(provider, :principal, 1),
+      do: provider.principal(account_of(source, false)),
+      else: {:error, "#{String.capitalize(source.provider)} does not say who is signed in."}
+  end
+
+  defp exports?(module, name, arity),
+    do: Code.ensure_loaded?(module) and function_exported?(module, name, arity)
+
+  # The login is on another machine, which checks whose it is with each read.
+  defp account_of(%{reader: "" <> _ = reader} = source, _states?) when reader != "",
+    do: %{far: source}
 
   # Whose login it is counts only where a watch reads, so other subscriptions stay as they are.
   defp account_of(%{principal_id: id} = source, true) when is_binary(id),
@@ -744,7 +792,14 @@ defmodule Ontic.Events do
     end
   end
 
-  defp ask_check(provider, account, filter, by) do
+  defp ask_check(provider, account, filter, by, home_gen \\ nil)
+
+  defp ask_check(_provider, %{far: source}, filter, by, home_gen) do
+    with {:ok, filter} <- tidy(source.provider, filter),
+         do: Linked.ask_check(Home.login(source), source.domain, filter, by, home_gen)
+  end
+
+  defp ask_check(provider, account, filter, by, _home_gen) do
     if function_exported?(provider, :check, 3) do
       case provider.check(account, filter, by) do
         {:ok, filter} -> fields_of(provider, filter, %{})
@@ -796,8 +851,10 @@ defmodule Ontic.Events do
   def available(target) do
     domain = domain(target)
 
-    for {name, provider} <- providers(), account <- provider.accounts(domain) do
-      Map.merge(account, %{provider: name, filters: provider.fields()})
+    for {name, provider} <- providers(), account <- accounts(name, provider, domain) do
+      account
+      |> Map.take([:workspace, :login, :error])
+      |> Map.merge(%{provider: name, filters: provider.fields()})
     end
   end
 
@@ -838,9 +895,32 @@ defmodule Ontic.Events do
 
   defp providers, do: Keyword.get(Ontic.Env.get(__MODULE__, []), :providers, %{})
 
+  # The logins on this machine and those that are kept here for another one.
+  defp accounts(name, provider, domain) do
+    moved =
+      for source <- Repo.all(from s in Source, where: s.connected and s.machine == ""),
+          source.provider == name and source.domain == domain,
+          source.given or source.reader != "",
+          into: %{},
+          do: {{source.workspace, source.login}, moved(source)}
+
+    own = for a <- provider.accounts(domain), do: Map.get(moved, {a.workspace, a.login}, a)
+    own ++ (Map.values(moved) -- own)
+  end
+
+  defp moved(%Source{given: true} = source),
+    do: %{
+      workspace: source.workspace,
+      login: source.login,
+      home: source.home,
+      there: Home.login_there(source)
+    }
+
+  defp moved(source), do: %{workspace: source.workspace, login: source.login, far: source}
+
   # With one login the caller need not name it.
-  defp account(provider, domain, args) do
-    accounts = provider.accounts(domain)
+  defp account(name, provider, domain, args) do
+    accounts = accounts(name, provider, domain)
 
     fits =
       for account <- accounts,
@@ -965,7 +1045,7 @@ defmodule Ontic.Events do
 
       source.machine == "" ->
         with {:ok, wanted} <- Filter.new(wanted, provider.fields()),
-             {:ok, wanted} <- check(provider, Map.take(source, [:workspace, :login]), wanted, by),
+             {:ok, wanted} <- check(provider, account_of(source, false), wanted, by),
              do:
                if(included?(source, wanted),
                  do: {:ok, wanted},
@@ -1116,7 +1196,10 @@ defmodule Ontic.Events do
   @doc "Forgets source `id` once nobody wants anything of it, also no linked machine."
   @spec unwanted(String.t()) :: :ok
   def unwanted(id) do
-    if not wanted?(id), do: forget(id)
+    # Of one that was given away it still holds what linked machines have not fetched.
+    if not wanted?(id) and not Repo.exists?(from s in Source, where: s.id == ^id and s.given),
+      do: forget(id)
+
     :ok
   end
 
@@ -1164,7 +1247,14 @@ defmodule Ontic.Events do
   A paused one does not.
   """
   @spec wanted?(String.t()) :: boolean()
-  def wanted?(id), do: Repo.exists?(heard(id)) or Linked.wanted?(id)
+  def wanted?(id) do
+    Repo.exists?(from s in Source, where: s.id == ^id and not s.given) and
+      (Repo.exists?(heard(id)) or Linked.wanted?(id) or offered_away?(id))
+  end
+
+  # The job that reads it also offers it again.
+  defp offered_away?(id),
+    do: Repo.exists?(from s in Source, where: s.id == ^id and s.connected and s.home != "")
 
   @doc """
   Reads source `id` to its end and keeps what is new. `:busy` says that another read of it
@@ -1226,6 +1316,7 @@ defmodule Ontic.Events do
       if page.more?, do: pages(source, starting), else: finish(left, :moved_away)
     else
       [] -> :ok
+      {:kept, there, login} -> Home.follow(source, there, login)
       {:error, :moved} -> :busy
       {:error, reason} -> failed(source, reason, nil)
     end
@@ -1238,8 +1329,10 @@ defmodule Ontic.Events do
          {:ok, _name, provider} <- provider(source.provider),
          wanted = wishing |> Enum.map(&wanted/1) |> Enum.uniq(),
          account = account_of(source, Enum.any?(wishes, & &1.wish_gen)),
-         {:ok, page} <- provider.read(account, wanted, source.cursor),
-         {:ok, source} <- save(source, page, if(page.more?, do: @nobody, else: starting)) do
+         {:ok, page} <- one_page(provider, account, wanted, source, wishing),
+         whole? = not page.more? and page[:stop] == nil,
+         {:ok, source} <- save(source, page, if(whole?, do: starting, else: @nobody)),
+         nil <- page[:stop] do
       if page.more?, do: pages(source, starting), else: :ok
     else
       [] -> :ok
@@ -1247,6 +1340,52 @@ defmodule Ontic.Events do
       {:error, reason} -> failed(source, reason, nil)
       {:wait, seconds, reason} -> failed(source, reason, seconds)
     end
+  end
+
+  defp one_page(_provider, %{far: source}, wanted, _source, wishing) do
+    looks? = &(Map.get(&1, :text) == true or Map.has_key?(&1.filter, "text_any"))
+    Home.read(source, wanted, source.outside_text or Enum.any?(wishing, looks?))
+  end
+
+  defp one_page(provider, account, wanted, source, _wishing),
+    do: provider.read(account, wanted, source.cursor)
+
+  @doc "A page of the login of `source` here, for the machine that keeps it (`Ontic.Events.Home`)."
+  @spec ask_page(Source.t(), Ontic.Events.Provider.account(), [Filter.t()], map()) ::
+          {:ok, Ontic.Events.Provider.page()}
+          | {:error, String.t()}
+          | {:wait, pos_integer(), String.t()}
+  def ask_page(source, account, wanted, cursor),
+    do: Map.fetch!(providers(), source.provider).read(account, wanted, cursor)
+
+  @doc "`cursor` without what only the login that got it can go on from."
+  @spec restart(Source.t(), map()) :: map()
+  def restart(source, cursor) do
+    provider = Map.fetch!(providers(), source.provider)
+    if exports?(provider, :restart, 1), do: provider.restart(cursor), else: cursor
+  end
+
+  @doc "Whether the login of `source` lets another machine ask for what `wanted` names."
+  @spec directs_allowed(Source.t(), [Filter.t()]) :: :ok | {:error, String.t()}
+  def directs_allowed(source, wanted) do
+    if Enum.all?(wanted, &over_a_link?(source, &1, true)),
+      do: :ok,
+      else: {:error, not_over_a_link(source, true)}
+  end
+
+  @doc "What `event` says to another machine, with its secrets taken out."
+  @spec over_a_link(map()) :: map()
+  def over_a_link(event), do: kept(event, @linked_text_bytes)
+
+  @doc "Saves the `rows` that waited at the machine of the linked `source`, before it moves."
+  @spec heard_there(Source.t(), [map()]) :: :ok
+  def heard_there(source, rows) do
+    events = for row <- rows, %{wishes: _} = event <- Linked.event(row), do: event
+
+    if events != [],
+      do: save(source, %{events: events, cursor: source.cursor, states: []}, @nobody)
+
+    :ok
   end
 
   # Its row is new each time the watch begins, also when another machine takes over.
@@ -1336,7 +1475,7 @@ defmodule Ontic.Events do
       gone -> gone
       domain(target) == source.domain -> nil
       not crossing? or source.domain != :work -> :domain_changed
-      crossable?(source.machine) -> nil
+      crossable?(source) -> nil
       true -> :crossing_closed
     end
   end
@@ -1586,5 +1725,6 @@ defmodule Ontic.Events do
   def domain({:thread, id}), do: id |> Threads.get() |> Threads.domain()
   def domain(target), do: ThreadGroups.domain(target) || :work
 
-  defp id, do: Ecto.UUID.generate(version: 7)
+  @doc false
+  def id, do: Ecto.UUID.generate(version: 7)
 end

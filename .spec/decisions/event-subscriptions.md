@@ -54,6 +54,8 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 
 **Work may wake a personal place, when the owner says so.** Both are the owner's, and some want one agent for all of it. So it takes the owner, a warning and a machine that serves both. An agent cannot do it, since a public channel could then talk one into it. Personal never wakes work.
 
+**One machine keeps a login, and asks for each read.** Two machines can have the same login, so that one reads while the other sleeps. Then somebody has to say who reads. A lease that runs out would need clocks, terms and a laptop that knows it slept. Here the machine that keeps the login asks and saves, and the one with the login only answers. A laptop that wakes for a minute has nothing to go on with, and an answer that comes too late reaches nobody. The price is that nothing is read while the machine that keeps it is off, so the owner picks one that is always on.
+
 **A watched project gets states, not events.** An event is told once, and a machine that slept would get each of them. For a project only how each issue stands now counts, so a newer state takes the place of the one that waits. The first one is the line between old and new issues and is never replaced, else an issue that comes while the other machine sleeps would count as old.
 
 **PR watches stay as they are.** They have their own table and their own way to wake.

@@ -26,7 +26,7 @@ defmodule Ontic.Events.Linked do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Events, Instances, Repo}
-  alias Ontic.Events.{Filter, Outgoing, Source, Subscription, Wish}
+  alias Ontic.Events.{Filter, Home, Outgoing, Source, Subscription, Wish}
   alias Ontic.Fleet.AgentRpc
   alias Ontic.Jobs.EventPoll
   alias Ontic.Runtime.Profiles
@@ -106,14 +106,22 @@ defmodule Ontic.Events.Linked do
   @spec check(map(), domain(), Filter.t(), String.t() | :owner) ::
           {:ok, Filter.t()} | {:error, String.t()}
   def check(login, domain, filter, by) do
+    with {:ok, filter, _facts} <- ask_check(login, domain, filter, by, nil), do: {:ok, filter}
+  end
+
+  @doc "The same with what the service says of it, for the watch with the number `home_gen` too."
+  @spec ask_check(map(), domain(), Filter.t(), String.t() | :owner, pos_integer() | nil) ::
+          {:ok, Filter.t(), map()} | {:error, String.t()}
+  def ask_check(login, domain, filter, by, home_gen) do
     {spoken, own} = Map.split(filter, @spoken)
-    params = login |> named() |> Map.merge(%{"filter" => spoken, "owner" => by == :owner})
+    params = %{"filter" => spoken, "owner" => by == :owner, "home_gen" => home_gen}
+    params = login |> named() |> Map.merge(params)
 
     with {:ok, peer} <- peer(login.machine, domain),
-         {:ok, %{"filter" => %{} = taken}} <-
+         {:ok, %{"filter" => %{} = taken} = answer} <-
            ask(peer, domain, :post, "/events/check", params, @wait_ms),
          {:ok, taken} <- Filter.new(taken, @spoken) do
-      {:ok, Map.merge(own, taken)}
+      {:ok, Map.merge(own, taken), Map.delete(answer, "filter")}
     else
       {:ok, _other} -> {:error, "#{login.machine} gave an answer Ontic does not understand."}
       {:error, _why} = error -> error
@@ -124,14 +132,17 @@ defmodule Ontic.Events.Linked do
   What the machine of `source` has for `subscriptions`, as a page of an adapter
   (`c:Ontic.Events.Provider.read/3`). Its events name their `wishes`, and `ready` holds those
   that are past their silent start there, and `echoes` how many own posts each heard.
+  `{:kept, machine, login}` says that another machine keeps the login now, and that nothing
+  waits at this one any more (`Ontic.Events.Home`).
   """
-  @spec page(Source.t(), [Subscription.t()]) :: {:ok, map()} | {:error, String.t()}
+  @spec page(Source.t(), [Subscription.t()]) ::
+          {:ok, map()} | {:kept, String.t(), String.t()} | {:error, String.t()}
   def page(%Source{} = source, subscriptions) do
     params =
       source
       |> named()
       |> Map.merge(%{
-        "wishes" => for(s <- subscriptions, do: wish(s, source.outside_text)),
+        "wishes" => for(s <- subscriptions, do: wish(s, source)),
         "have" => source.cursor["have"] || []
       })
 
@@ -141,7 +152,7 @@ defmodule Ontic.Events.Linked do
            ask(peer, source.domain, :post, "/events/read", params, @wait_ms) do
       {:ok,
        %{
-         events: Enum.flat_map(rows, &event/1),
+         events: for(row <- rows, %{wishes: _} = event <- event(row), do: event),
          states:
            for(%{"obs" => obs, "wish_gen" => _} = row when is_integer(obs) <- rows, do: row),
          cursor: %{"have" => for(%{"id" => id} when is_binary(id) <- rows, do: id)},
@@ -151,54 +162,69 @@ defmodule Ontic.Events.Linked do
          echoes: if(is_map(answer["echoes"]), do: answer["echoes"], else: %{})
        }}
     else
-      {:ok, _other} -> {:error, "#{source.machine} gave an answer Ontic does not understand."}
-      {:error, _why} = error -> error
+      {:ok, %{"kept_by" => "" <> _ = machine, "login" => "" <> _ = login}} ->
+        {:kept, machine, login}
+
+      {:ok, _other} ->
+        {:error, "#{source.machine} gave an answer Ontic does not understand."}
+
+      {:error, _why} = error ->
+        error
     end
   end
 
   @doc "Tells the machine of `source` that nobody here wants anything of it any more."
   @spec leave(Source.t()) :: :ok | {:error, String.t()}
   def leave(%Source{} = source) do
-    with {:ok, _page} <- page(source, []), do: :ok
+    with {done, _, _} when done == :kept <- page(source, []) do
+      :ok
+    else
+      {:ok, _page} -> :ok
+      {:error, _why} = error -> error
+    end
   end
 
-  defp wish(subscription, outside_text?) do
+  # A login that is here is only kept there, so that machine need not know of a crossing.
+  defp wish(subscription, source) do
     %{
       "id" => subscription.wish_id,
       "filter" => Map.take(subscription.filter, @spoken),
       "owner" => subscription.created_by_session_id == nil,
-      "crossing" => subscription.crossing,
-      "text" => outside_text? or Map.has_key?(subscription.filter, "text_any")
+      "crossing" => subscription.crossing and not Home.given_here?(source),
+      "text" => source.outside_text or Map.has_key?(subscription.filter, "text_any")
     }
   end
 
-  # Another machine wrote it, so a row that is not whole is passed over and still counts as had.
-  defp event(%{"key" => "" <> _ = key, "at" => "" <> _ = at, "wishes" => [_ | _] = wishes} = row) do
+  @doc """
+  The event of a `row` that another machine wrote, in a list. One that is not whole gives none and
+  still counts as had.
+  """
+  @spec event(map()) :: [map()]
+  def event(%{"key" => "" <> _ = key, "at" => "" <> _ = at} = row) do
     names = for name <- @names, value = row[name], do: {String.to_existing_atom(name), value}
 
     with {:ok, at, _offset} <- DateTime.from_iso8601(at),
          true <- Enum.all?(names, fn {_name, value} -> is_binary(value) end),
          true <- is_binary(row["kind"]) and (row["text"] == nil or is_binary(row["text"])) do
-      [
-        Map.merge(
-          %{
-            key: key,
-            at: %{at | microsecond: {elem(at.microsecond, 0), 6}},
-            wishes: wishes,
-            outside?: row["outside"] != false,
-            direct?: row["direct"] == true,
-            places: List.wrap(row["places"]),
-            text: row["text"]
-          },
-          Map.new(names)
-        )
-      ]
+      event = %{
+        key: key,
+        at: %{at | microsecond: {elem(at.microsecond, 0), 6}},
+        outside?: row["outside"] != false,
+        direct?: row["direct"] == true,
+        echo?: row["echo"] == true,
+        asked_only?: row["asked_only"] == true,
+        places: List.wrap(row["places"]),
+        text: row["text"]
+      }
+
+      wishes = with [_ | _] = wishes <- row["wishes"], do: %{wishes: wishes}, else: (_none -> %{})
+      [event |> Map.merge(wishes) |> Map.merge(Map.new(names))]
     else
       _not_whole -> []
     end
   end
 
-  defp event(_row), do: []
+  def event(_row), do: []
 
   @doc "Whether the link to the machine `name` serves work and personal, as this machine lists it."
   @spec serves_both?(String.t()) :: boolean()
@@ -239,28 +265,61 @@ defmodule Ontic.Events.Linked do
     end
   end
 
-  # The link counts on both sides: here for what may come in, there for what may go out.
-  defp peer(name, domain) when is_binary(name) do
+  @doc """
+  The linked machine of that name, when its link here serves `domain`. The link counts on both
+  sides: here for what may come in, there for what may go out.
+  """
+  @spec peer(String.t() | map(), domain()) :: {:ok, map()} | {:error, String.t()}
+  def peer(name, domain) when is_binary(name) do
     with {:ok, peer} <- AgentRpc.peer(name), do: peer(peer, domain)
   end
 
-  defp peer(%{allowed_domains: domains, name: name} = peer, domain) do
+  def peer(%{allowed_domains: domains, name: name} = peer, domain) do
     if domain in domains,
       do: {:ok, peer},
       else: {:error, "The link to #{name} is not for #{domain}."}
   end
 
-  # copy: agent
+  @doc """
+  Posts `params` to the machine `name`. An error has its kind before its words, `:offline`,
+  `:late`, `:outdated` or `:refused`.
+  """
+  @spec request(String.t(), domain(), String.t(), map(), pos_integer()) ::
+          {:ok, map()} | {:error, atom(), String.t()}
+  def request(name, domain, path, params, wait_ms) do
+    case peer(name, domain) do
+      {:ok, peer} -> try_ask(peer, domain, :post, path, params, wait_ms)
+      {:error, why} -> {:error, :refused, why}
+    end
+  end
+
   defp ask(peer, domain, method, path, params, wait_ms) do
+    with {:error, _kind, why} <- try_ask(peer, domain, method, path, params, wait_ms),
+         do: {:error, why}
+  end
+
+  # copy: agent
+  defp try_ask(peer, domain, method, path, params, wait_ms) do
     opts = [open_only: true, receive_ms: wait_ms]
 
     case AgentRpc.request(peer, domain, method, path, params, @from, opts) do
-      {:ok, answer} -> {:ok, answer}
-      {:error, :offline} -> {:error, "#{peer.name} is away. What happens there waits for it."}
-      {:error, :late} -> {:error, "#{peer.name} did not answer in time."}
-      {:error, :outdated} -> {:error, outdated(peer.name)}
-      {:error, why} -> {:error, why}
-      {:cross_domain, _domain} -> {:error, "The link to #{peer.name} is not for #{domain}."}
+      {:ok, answer} ->
+        {:ok, answer}
+
+      {:error, :offline} ->
+        {:error, :offline, "#{peer.name} is away. What happens there waits for it."}
+
+      {:error, :late} ->
+        {:error, :late, "#{peer.name} did not answer in time."}
+
+      {:error, :outdated} ->
+        {:error, :outdated, outdated(peer.name)}
+
+      {:error, why} ->
+        {:error, :refused, why}
+
+      {:cross_domain, _domain} ->
+        {:error, :refused, "The link to #{peer.name} is not for #{domain}."}
     end
   end
 
@@ -305,7 +364,7 @@ defmodule Ontic.Events.Linked do
   @spec tell_logins(domain()) :: map()
   def tell_logins(domain) do
     logins =
-      for source <- Events.connected(), source.domain == domain do
+      for source <- Events.connected(), source.domain == domain, not source.given do
         source
         |> named()
         |> Map.merge(%{"filters" => Events.fields(source), "direct" => source.include_direct})
@@ -354,12 +413,12 @@ defmodule Ontic.Events.Linked do
   """
   @spec tell(String.t(), domain(), map()) :: {:ok, map()} | {:error, String.t()}
   def tell(name, domain, params) do
-    with {:ok, source} <- source(domain, params),
+    with {:ok, %{given: false} = source} <- source(domain, params),
          {:ok, wishes} <- wishes(params["wishes"]) do
       {wishes, closed} = open_to(name, wishes)
       {known, new, refused} = new(source, name, wishes)
       {new, principal, unread} = bind(source, new)
-      have = for id <- List.wrap(params["have"]), {:ok, id} <- [Ecto.UUID.cast(id)], do: id
+      have = had(params)
 
       {:ok, answer} =
         Repo.transaction(fn ->
@@ -371,8 +430,28 @@ defmodule Ontic.Events.Linked do
         end)
 
       {:ok, answer}
+    else
+      {:ok, %{given: true} = source} -> tell_rest(source, name, had(params))
+      {:error, _why} = error -> error
     end
   end
+
+  # Another machine keeps this login now. First goes what still waits here, then where to ask.
+  defp tell_rest(source, name, have) do
+    {:ok, answer} =
+      Repo.transaction(fn ->
+        Events.lock!()
+        Repo.delete_all(from o in waiting(source.id, name), where: o.id in ^have)
+        answer(source, name, nil)
+      end)
+
+    if answer["events"] == [],
+      do: {:ok, %{"kept_by" => source.home, "login" => Home.login_there(source)}},
+      else: {:ok, %{answer | "more" => true}}
+  end
+
+  defp had(params),
+    do: for(id <- List.wrap(params["have"]), {:ok, id} <- [Ecto.UUID.cast(id)], do: id)
 
   defp source(domain, %{"provider" => provider, "workspace" => workspace, "login" => login}) do
     wanted = {provider, workspace, login, domain}
@@ -604,6 +683,13 @@ defmodule Ontic.Events.Linked do
       "echoes" => for(%{echoes: n} = wish when n > 0 <- wishes, into: %{}, do: {wish.wish, n}),
       "error" => refused || Repo.reload!(source).error
     }
+  end
+
+  @doc "The `rows` that wait here for the machine `name`, as they go over the link."
+  @spec rows([Outgoing.t()], Source.t(), String.t()) :: [map()]
+  def rows(rows, source, name) do
+    texts = for %{text: true} = wish <- Repo.all(of(source.id, name)), do: wish.wish
+    Enum.map(rows, &row(&1, texts))
   end
 
   # Of an author from outside the text goes only to a place that looks for words in it or tells it.
