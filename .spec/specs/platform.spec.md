@@ -1110,7 +1110,8 @@ decisions:
   statement: >-
     A machine that this one cannot open a connection to shall still answer reads
     here, over the event stream it holds open (Ontic.Fleet.Line). Its peer process
-    names the kinds it answers in GET /peer/v1/events?asks=, and an agent's call to
+    names the kinds it answers in GET /peer/v1/events?asks= and its Operator in
+    ?operator= (ontic.tools.operator_address), and an agent's call to
     /threads, /sessions/:id, /waiting, /worker-sessions, /sessions or /usage
     (Ontic.Fleet.AgentRpc) then goes out as an ask event with
     an id, a kind, a domain and the parameters. The owner's /tickets asks for tickets the
