@@ -76,20 +76,20 @@ defmodule Ontic.Fleet.RemoteTest do
     bw = %{"id" => "bw-1", "group" => "decide", "kind" => "bw", "title" => "Ship it"}
     current = Map.merge(bw, %{"detail" => detail, "digest" => Remote.digest(detail)})
 
-    snapshot = fn waiting, caps ->
-      Map.merge(FleetStub.snapshot(), %{"waiting" => waiting, "capabilities" => caps})
+    snapshot = fn waiting, version ->
+      Map.merge(FleetStub.snapshot(), %{"waiting" => waiting, "protocol_version" => version})
     end
 
-    put_snapshot!("annex", %{snapshot: snapshot.([current], %{"home_actions" => true})})
-    put_snapshot!("airbox", %{snapshot: snapshot.([bw], %{})})
+    version = Ontic.Fleet.Protocol.version()
+    put_snapshot!("annex", %{snapshot: snapshot.([current], version)})
+    put_snapshot!("airbox", %{snapshot: snapshot.([bw], nil)})
 
     [new] = for r <- Remote.rows(), r.data.instance == "annex", do: r
     assert new.data.meta == %{ref: "annex-7k2", board: "annex", project_slug: "annex"}
     assert new.data.home_actions?
-    assert Remote.offered(new) == ["mark_handled"]
+    assert Remote.offered(new) == ["remove_flag"]
 
-    # A release that knows flags takes the label off, and asks its PM while it can.
-    caps = %{"home_actions" => true, "flags" => true}
+    # It asks its PM while it can.
     can = Map.put(detail, "ask", true)
     asked = Map.put(detail, "asked_at", "2026-12-30T12:00:00Z")
 
@@ -98,7 +98,7 @@ defmodule Ontic.Fleet.RemoteTest do
           {asked, ["remove_flag"]}
         ] do
       item = Map.merge(bw, %{"detail" => detail, "digest" => Remote.digest(detail)})
-      put_snapshot!("annex", %{snapshot: snapshot.([item], caps)})
+      put_snapshot!("annex", %{snapshot: snapshot.([item], version)})
       assert [row] = for(r <- Remote.rows(), r.data.instance == "annex", do: r)
       assert Remote.offered(row) == offered
     end
@@ -170,7 +170,7 @@ defmodule Ontic.Fleet.RemoteTest do
       ]
     }
 
-    put_snapshot!("annex", %{snapshot: %{"agents" => [agent]}})
+    put_snapshot!("annex", %{snapshot: %{"agents" => [agent], "protocol_version" => nil}})
 
     assert [
              %{
@@ -187,10 +187,10 @@ defmodule Ontic.Fleet.RemoteTest do
     assert {old.helpers, old.completed_24h, old.completed_3h, old.completed_7d} ==
              {[], nil, nil, nil}
 
-    caps = %{"thread_tree" => true}
+    version = Ontic.Fleet.Protocol.version()
 
     put_snapshot!("annex", %{
-      snapshot: %{"agents" => [Map.merge(agent, sent)], "capabilities" => caps}
+      snapshot: %{"agents" => [Map.merge(agent, sent)], "protocol_version" => version}
     })
 
     assert [%{started_by: :agent, starter_name: "Triage", parent_slug: "p"} = new] =
@@ -207,12 +207,12 @@ defmodule Ontic.Fleet.RemoteTest do
           {[0, 0, 0, 0, 0, 0, 0, -3], nil}
         ] do
       counts = Map.merge(agent, %{"completed_24h" => 3, "completed_3h" => parts})
-      put_snapshot!("annex", %{snapshot: %{"agents" => [counts], "capabilities" => caps}})
+      put_snapshot!("annex", %{snapshot: %{"agents" => [counts], "protocol_version" => version}})
       assert [%{completed_24h: 3, completed_3h: ^read}] = Remote.agents()
     end
 
     put_snapshot!("annex", %{
-      snapshot: %{"agents" => [Map.merge(agent, sent)], "capabilities" => caps}
+      snapshot: %{"agents" => [Map.merge(agent, sent)], "protocol_version" => version}
     })
 
     assert [%{id: "h1", key: "annex--h1", harness: :codex, presence: :working} = helper] =

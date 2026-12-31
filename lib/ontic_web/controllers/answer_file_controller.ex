@@ -23,7 +23,7 @@ defmodule OnticWeb.AnswerFileController do
 
   def linked(conn, %{"instance" => instance, "slug" => slug, "name" => name})
       when is_binary(name) do
-    if Remote.own_words?(Store.get(instance)),
+    if Remote.acts?(Store.get(instance)),
       do: take(conn, &send_on(instance, slug, &1, name)),
       else: refuse(conn, "#{instance} runs an older Ontic that takes no files here.")
   end

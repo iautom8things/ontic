@@ -46,7 +46,7 @@ defmodule OnticWeb.LinkedFailedWorkerTest do
     "live" => false
   }
 
-  defp snapshot(worker, able \\ true) do
+  defp snapshot(worker, more \\ %{}) do
     row =
       Map.merge(
         %{
@@ -64,10 +64,7 @@ defmodule OnticWeb.LinkedFailedWorkerTest do
         worker
       )
 
-    Map.merge(FleetStub.snapshot(), %{
-      "workers" => [row],
-      "capabilities" => %{"worker_card" => able, "worker_peek" => able}
-    })
+    FleetStub.snapshot() |> Map.put("workers", [row]) |> Map.merge(more)
   end
 
   defp annex!(snapshot, told \\ @told) do
@@ -201,7 +198,7 @@ defmodule OnticWeb.LinkedFailedWorkerTest do
   test "an older Ontic has the card without Peek, and a worker it names no more its line", %{
     conn: conn
   } do
-    annex!(snapshot(%{}, false))
+    annex!(snapshot(%{}, %{"protocol_version" => nil}))
     view = open!(conn)
     assert has_element?(view, @card)
     refute has_element?(view, @card <> "-peek")

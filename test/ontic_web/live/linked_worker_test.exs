@@ -77,7 +77,7 @@ defmodule OnticWeb.LinkedWorkerTest do
 
     snapshot =
       FleetStub.snapshot()
-      |> Map.merge(%{"workers" => [worker], "capabilities" => %{"worker_card" => true}})
+      |> Map.put("workers", [worker])
       |> Map.merge(more)
 
     FleetStub.online!("annex", snapshot, fn conn ->
@@ -168,7 +168,7 @@ defmodule OnticWeb.LinkedWorkerTest do
       |> worker()
       |> Map.drop(~w(runs_on started pr board))
 
-    annex!(old, nil, %{"capabilities" => %{}})
+    annex!(old, nil, %{"protocol_version" => nil})
     view = open!(conn)
     refute has_element?(view, @card <> "-run")
     refute has_element?(view, @card <> "-ticket")

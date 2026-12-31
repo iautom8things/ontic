@@ -19,7 +19,7 @@ defmodule OnticWeb.LinkedEditsTest do
 
   @row "annex--watch-1"
 
-  defp annex!(edits?, answer \\ &Req.Test.json(&1, %{})) do
+  defp annex!(more, answer \\ &Req.Test.json(&1, %{})) do
     test = self()
 
     snapshot =
@@ -40,7 +40,7 @@ defmodule OnticWeb.LinkedEditsTest do
       |> Map.put("flows", [
         %{"id" => "flow-1", "title" => "Audit", "status" => "running", "domain" => "work"}
       ])
-      |> Map.update("capabilities", %{}, &Map.put(&1, "owner_edits", edits?))
+      |> Map.merge(more)
 
     FleetStub.online!("annex", snapshot, fn
       %{method: "GET"} = conn ->
@@ -66,7 +66,7 @@ defmodule OnticWeb.LinkedEditsTest do
   test "triggers of a linked watch are saved there", %{
     conn: conn
   } do
-    annex!(true)
+    annex!(%{})
     view = prs!(conn)
     assert has_element?(view, "#prs-ctx", "Stop watching")
     assert has_element?(view, "#prs-ctx", "Edit triggers")
@@ -82,7 +82,7 @@ defmodule OnticWeb.LinkedEditsTest do
   end
 
   test "a refusal stays in the sheet", %{conn: conn} do
-    annex!(true, &refuse(&1, "That pull request watch is no longer active."))
+    annex!(%{}, &refuse(&1, "That pull request watch is no longer active."))
     view = prs!(conn)
     render_click(view, "edit_wake_on", %{"id" => @row})
     render_submit(view, "save_wake_on", %{"wake_on_present" => "1", "wake_on" => ["merged"]})
@@ -90,7 +90,7 @@ defmodule OnticWeb.LinkedEditsTest do
   end
 
   test "a flow is cancelled there, and one that is over is no success", %{conn: conn} do
-    annex!(true, &refuse(&1, "That flow already finished."))
+    annex!(%{}, &refuse(&1, "That flow already finished."))
     {:ok, view, _html} = live(conn, ~p"/workers")
     render_async(view)
 
@@ -100,7 +100,7 @@ defmodule OnticWeb.LinkedEditsTest do
   end
 
   test "a machine on an older Ontic shows neither control", %{conn: conn} do
-    annex!(false)
+    annex!(%{"protocol_version" => nil})
     view = prs!(conn)
     assert has_element?(view, "#prs-ctx", "Stop watching")
     refute has_element?(view, "#prs-ctx", "Edit triggers")

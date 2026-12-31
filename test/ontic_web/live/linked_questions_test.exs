@@ -250,25 +250,22 @@ defmodule OnticWeb.LinkedQuestionsTest do
     render_async(view)
 
     assert_receive {:posted, "/peer/v1/operator/approvals/routine_proposal/routine-prop-h-33",
+                    %{"decision" => "approve", "note" => "Only on weekdays."}}
+
+    refute_received {:posted, "/peer/v1/operator/threads/" <> _, _}
+
+    FleetStub.older!("annex")
+    opts = [decision: "approve", note: "Only on weekdays.", slug: @slug]
+    target = {:routine_proposal, "routine-prop-h-33"}
+    assert {:ok, "noted"} = Remote.decide_approval("annex", target, opts)
+
+    assert_receive {:posted, "/peer/v1/operator/approvals/" <> _,
                     %{"decision" => "approve"} = body}
 
     refute body["note"]
 
     assert_receive {:posted, "/peer/v1/operator/threads/" <> _,
                     %{"text" => "Only on weekdays.", "message_id" => _}}
-
-    Store.update("annex", fn peer ->
-      put_in(peer, [Access.key(:snapshot), "capabilities"], %{"approval_notes" => true})
-    end)
-
-    opts = [decision: "approve", note: "Only on weekdays.", slug: @slug]
-    target = {:routine_proposal, "routine-prop-h-33"}
-    assert {:ok, "decided"} = Remote.decide_approval("annex", target, opts)
-
-    assert_receive {:posted, "/peer/v1/operator/approvals/" <> _,
-                    %{"note" => "Only on weekdays."}}
-
-    refute_received {:posted, "/peer/v1/operator/threads/" <> _, _}
   end
 
   @tag spec: "ontic.attention.own_words"

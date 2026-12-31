@@ -171,7 +171,7 @@ defmodule OnticWeb.HomeNoteCardTest do
 
   @tag spec: "ontic.attention.flagged_list"
   @tag spec: "ontic.attention.shared_once"
-  test "flagged tickets of linked machines stand once in the quiet list, and each takes what its release knows",
+  test "flagged tickets of linked machines stand once in the quiet list, and each takes its flag off there",
        %{conn: conn} do
     FleetStub.use_stub!()
     test = self()
@@ -189,15 +189,7 @@ defmodule OnticWeb.HomeNoteCardTest do
       }
     end
 
-    snapshot = fn waiting, caps ->
-      %{
-        "waiting" => waiting,
-        "workers" => [],
-        "projects" => [],
-        "agents" => [],
-        "capabilities" => Map.put(caps, "home_actions", true)
-      }
-    end
+    snapshot = &%{"waiting" => &1, "workers" => [], "projects" => [], "agents" => []}
 
     answer = fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn)
@@ -206,9 +198,9 @@ defmodule OnticWeb.HomeNoteCardTest do
     end
 
     shared = flagged.("gd-1", "garden", %{"ask" => true})
-    FleetStub.online!("annex", snapshot.([shared], %{"flags" => true}), answer)
-    old = snapshot.([shared, flagged.("gd-2", "garden", %{})], %{})
-    FleetStub.online!("oldbox", old, answer)
+    FleetStub.online!("annex", snapshot.([shared]), answer)
+    both = snapshot.([shared, flagged.("gd-2", "garden", %{})])
+    FleetStub.online!("barn", both, answer)
 
     view = home(conn)
     assert has_element?(view, "#waiting-flagged summary", ~r/2\s+tickets flagged for you/)
@@ -216,10 +208,10 @@ defmodule OnticWeb.HomeNoteCardTest do
 
     new = "#flagged-peer-annex--bw-gd-1-1"
     assert has_element?(view, new, "gd-1")
-    refute has_element?(view, "#flagged-peer-oldbox--bw-gd-1-1")
+    refute has_element?(view, "#flagged-peer-barn--bw-gd-1-1")
     refute has_element?(view, new <> "-mark_handled")
-    assert has_element?(view, "#flagged-peer-oldbox--bw-gd-2-1-mark_handled", "Mark handled")
-    refute has_element?(view, "#flagged-peer-oldbox--bw-gd-2-1-remove_flag")
+    assert has_element?(view, "#flagged-peer-barn--bw-gd-2-1-remove_flag")
+    refute has_element?(view, "#flagged-peer-barn--bw-gd-2-1-ask_question")
 
     # Asked, the ticket stays. Its flag taken off, the other machine's copy stays away too.
     view |> element(new <> "-ask_question") |> render_click()

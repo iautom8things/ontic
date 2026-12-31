@@ -28,7 +28,6 @@ defmodule OnticWeb.SharedProjectLiveTest do
   # The lead is settled there, so it has no row and stands among the leads alone.
   defp snapshot do
     %{
-      "capabilities" => %{"thread_tree" => true, "row_acts" => true},
       "leads" => [
         %{
           "slug" => "larkspur",
@@ -171,21 +170,19 @@ defmodule OnticWeb.SharedProjectLiveTest do
     targets = ContextMenu.linked_targets(nil, Store.list())
     assert Enum.map(targets, & &1.label) == ["A plan", "Larkspur lead"]
     assert ContextMenu.linked_targets(@path, Store.list()) |> Enum.map(& &1.label) == ["A plan"]
-    # A note with a picture of the page goes there too, unless its Ontic refuses the picture.
-    assert ContextMenu.linked_targets(nil, Store.list(), false) == []
-    refute Remote.thread_takes_files?("annex", "plan")
-
-    Store.update("annex", &put_in(&1, [:snapshot, "capabilities", "shared_files"], true))
+    # A note with a picture of the page goes there too.
     targets = ContextMenu.linked_targets(nil, Store.list(), false)
     assert Enum.map(targets, & &1.label) == ["A plan", "Larkspur lead"]
     assert Enum.all?(["plan", "larkspur-lead"], &Remote.thread_takes_files?("annex", &1))
+
+    FleetStub.older!("annex")
+    refute Remote.thread_takes_files?("annex", "plan")
   end
 
   @tag spec: "ontic.web.shell.req.page_snap_handoff"
   test "Add to message puts the picture on the thread's field here, and it goes when they send",
        %{conn: conn} do
     annex!()
-    Store.update("annex", &put_in(&1, [:snapshot, "capabilities", "shared_files"], true))
 
     chip = %{
       "kind" => "page",

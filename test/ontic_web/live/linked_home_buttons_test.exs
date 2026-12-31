@@ -205,10 +205,9 @@ defmodule OnticWeb.LinkedHomeButtonsTest do
     end
 
     # Annex takes every decision but one on `item-stuck`, and names its change.
-    defp takes!(items, can \\ %{}) do
+    defp takes!(items, more \\ %{}) do
       test = self()
-      can = Map.merge(%{"home_actions" => true, "clear_stale" => true}, can)
-      snapshot = Map.merge(FleetStub.snapshot(), %{"waiting" => items, "capabilities" => can})
+      snapshot = FleetStub.snapshot() |> Map.put("waiting", items) |> Map.merge(more)
 
       FleetStub.online!("annex", snapshot, fn
         %{method: "POST"} = conn ->
@@ -297,13 +296,24 @@ defmodule OnticWeb.LinkedHomeButtonsTest do
          %{conn: conn} do
       old = DateTime.add(DateTime.utc_now(), -5, :day)
       for text <- ["One", "Two"], do: report!(text, old)
-      takes!([report("item-old", old)], %{"clear_stale" => false})
+      takes!([report("item-old", old)], %{"protocol_version" => nil})
 
       {:ok, view, _html} = live(conn, "/")
       assert has_element?(view, "#att-batch-stale", "Clear 2 stale")
       assert has_element?(view, "#batch-stale-older", "annex needs an update")
       view |> element("#att-batch-stale") |> render_click()
       refute_receive {:sent, _id, _decision, _change}, 20
+    end
+
+    test "a machine that is only read is not told to update", %{conn: conn} do
+      old = DateTime.add(DateTime.utc_now(), -5, :day)
+      for text <- ["One", "Two"], do: report!(text, old)
+      takes!([report("item-old", old)])
+      Ontic.Fleet.Store.update("annex", &Map.put(&1, :line, true))
+
+      {:ok, view, _html} = live(conn, "/")
+      assert has_element?(view, "#att-batch-stale", "Clear 2 stale")
+      refute has_element?(view, "#batch-stale-older")
     end
   end
 end

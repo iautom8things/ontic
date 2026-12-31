@@ -77,7 +77,7 @@ defmodule OnticWeb.PageSnapTest do
   end
 
   # The same decision on the linked machine annex, by the id of its row here.
-  defp linked_decision!(can \\ %{"own_words" => true}) do
+  defp linked_decision!(more \\ %{}) do
     test = self()
     Ontic.TestEnv.put(Ontic.Fleet, transport: FleetStub)
     options = [%{"label" => "Ship now"}, %{"label" => "Wait"}]
@@ -94,7 +94,7 @@ defmodule OnticWeb.PageSnapTest do
       "digest" => Ontic.Fleet.Remote.digest(detail)
     }
 
-    FleetStub.online!("annex", %{"capabilities" => can, "waiting" => [item]}, fn conn ->
+    FleetStub.online!("annex", Map.put(more, "waiting", [item]), fn conn ->
       case conn.request_path do
         "/peer/v1/operator/threads/triage-pm/files" ->
           name = Plug.Conn.fetch_query_params(conn).query_params["name"]
@@ -303,7 +303,7 @@ defmodule OnticWeb.PageSnapTest do
       agent = &%{"slug" => &1, "name" => &2, "key" => "chat:" <> &1, "open" => true}
       FleetStub.use_stub!()
       agents = [agent.("garden-pm", "Garden PM"), agent.("shed-pm", "Shed PM")]
-      FleetStub.online!("annex", %{"agents" => agents})
+      FleetStub.online!("annex", %{"agents" => agents, "protocol_version" => nil})
       {:ok, view, _html} = live(conn, ~p"/schedules")
       hook(view, "open", Map.put(@open, "thread", "peer:annex/shed-pm"))
       hook(view, "to", %{"to" => "other"})
@@ -316,7 +316,7 @@ defmodule OnticWeb.PageSnapTest do
       refute has_element?(view, "#annotator-attach")
 
       # One that takes files into its field here has Add to message.
-      snapshot = %{"agents" => agents, "capabilities" => %{"thread_tree" => true}}
+      snapshot = %{"agents" => agents, "protocol_version" => Ontic.Fleet.Protocol.version()}
       Ontic.Fleet.Store.update("annex", &%{&1 | snapshot: snapshot})
       hook(view, "open", Map.put(@open, "thread", "peer:annex/shed-pm"))
       assert has_element?(view, "#annotator-attach")
@@ -335,7 +335,8 @@ defmodule OnticWeb.PageSnapTest do
       FleetStub.use_stub!()
 
       FleetStub.online!("annex", %{
-        "agents" => [agent.("beds", "Compost beds"), agent.("heap", "Compost heap")]
+        "agents" => [agent.("beds", "Compost beds"), agent.("heap", "Compost heap")],
+        "protocol_version" => nil
       })
 
       FleetStub.online!("barn", %{"agents" => [agent.("bins", "Compost bins")]})
@@ -359,7 +360,7 @@ defmodule OnticWeb.PageSnapTest do
       assert lit(view) == heap
       assert goes_to(view) == nil
 
-      # Its machine takes no pictures, so the browser leaves Send to them.
+      # Its machine is older and takes no pictures, so the browser leaves Send to them.
       hook(view, "go", %{"q" => "compost"})
       assert_reply(view, %{picked: true, words_only: true})
       assert goes_to(view) == "peer:annex/heap"
@@ -503,7 +504,7 @@ defmodule OnticWeb.PageSnapTest do
     end
 
     test "a decision of a linked machine on an older Ontic takes no drawing", %{conn: conn} do
-      row = linked_decision!(%{})
+      row = linked_decision!(%{"protocol_version" => nil})
       {:ok, view, _html} = live(conn, ~p"/schedules")
       hook(view, "open", Map.merge(@open, %{"decision" => row, "deciding" => true}))
       assert goes_to(view) == Ontic.Operator.slug()
@@ -513,7 +514,7 @@ defmodule OnticWeb.PageSnapTest do
       test = self()
       Ontic.TestEnv.put(Ontic.Fleet, transport: FleetStub)
 
-      FleetStub.online!("annex", %{"capabilities" => %{"thread_pictures" => true}}, fn conn ->
+      FleetStub.online!("annex", %{}, fn conn ->
         send(test, {:peer, conn.request_path, Jason.decode!(Req.Test.raw_body(conn))})
         Req.Test.json(conn, %{"outcome" => "ok"})
       end)
@@ -540,8 +541,16 @@ defmodule OnticWeb.PageSnapTest do
       {:ok, status} = Agent.start_link(fn -> 503 end)
 
       FleetStub.online!("annex", %{}, fn conn ->
-        send(test, {:peer, Jason.decode!(Req.Test.raw_body(conn))["message_id"]})
-        conn |> Plug.Conn.put_status(Agent.get(status, & &1)) |> Req.Test.json(%{})
+        conn = Plug.Conn.put_status(conn, Agent.get(status, & &1))
+
+        # The kept picture goes first, as a file.
+        if String.ends_with?(conn.request_path, "/files") do
+          id = "work-#{Ecto.UUID.generate()}-#{String.duplicate("a", 64)}.png"
+          Req.Test.json(conn, %{"id" => id, "name" => "Schedules snapshot.png"})
+        else
+          send(test, {:peer, Jason.decode!(Req.Test.raw_body(conn))["message_id"]})
+          Req.Test.json(conn, %{})
+        end
       end)
 
       place = {"annex", "triage-pm"}
