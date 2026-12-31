@@ -90,6 +90,15 @@ defmodule OnticWeb.MachineViewTest do
     test "knows a machine at rest, one that cannot be read in full and one out of reach" do
       assert %{word: "Calm"} = MachineView.verdict(MachineView.new(history([%{}, %{}])))
 
+      for {columns, word} <- [{1, "No CPU figure yet"}, {2, "CPU unknown"}] do
+        view = MachineView.new(history(times(%{cpu: nil}, columns)))
+
+        assert %{word: ^word, says: ["Memory and disk are calm."]} = MachineView.verdict(view)
+
+        assert [%{says: "No CPU figure then."} | _] =
+                 MachineView.json(view, nil, MapSet.new()).columns
+      end
+
       view = MachineView.new(history(times(%{memory_free: nil}, 2)))
 
       assert %{word: "Memory unknown", says: ["CPU and disk are calm."]} =
