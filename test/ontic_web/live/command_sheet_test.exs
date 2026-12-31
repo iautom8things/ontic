@@ -256,6 +256,12 @@ defmodule OnticWeb.CommandSheetTest do
     assert has_element?(edit(conn, routine), "#command-more[open]")
   end
 
+  test "a folder check that ends after another machine was picked changes nothing" do
+    # The check takes as long as the disk does, so no page can be made to wait for it here.
+    socket = %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}, folder: nil}}
+    assert CommandSheet.handle_async(:folder, {:ok, :missing}, socket) == {:noreply, socket}
+  end
+
   test "a password is named on its field and saves only when they say so", %{conn: conn} do
     ToolsHelpers.use_secrets(impl: Ontic.FoundSecrets)
     view = new_command(conn)

@@ -373,11 +373,11 @@ defmodule OnticWeb.CommandSheet do
   def handle_event("stop_test", _params, socket), do: {:noreply, stop_test(socket)}
 
   @impl Phoenix.LiveComponent
-  def handle_async(:folder, {:ok, found}, socket) do
-    {:noreply, update(socket, :folder, fn {folder, _found} -> {folder, found} end)}
-  end
+  def handle_async(:folder, {:ok, found}, %{assigns: %{folder: {folder, _found}}} = socket),
+    do: {:noreply, assign(socket, folder: {folder, found})}
 
-  def handle_async(:folder, {:exit, _reason}, socket), do: {:noreply, socket}
+  # They can have picked another machine since, whose folders are not looked at here.
+  def handle_async(:folder, _result, socket), do: {:noreply, socket}
 
   # They can have picked another machine since.
   def handle_async({:choices, name}, result, %{assigns: %{machine: name}} = socket) do
