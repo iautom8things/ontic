@@ -26,10 +26,11 @@ defmodule Ontic.Fleet.Line do
   alias Ontic.{Bw, Instances}
   alias Ontic.Events.Linked, as: Events
   alias Ontic.Memory.Linked
-  alias Ontic.Tools.{Conversations, Status}
+  alias Ontic.Tools.{Conversations, ForLink, Status}
 
   @registry Ontic.Runtime.Registry
   @tickets Bw.Linked.kinds()
+  @reads Map.new(ForLink.tools(), &{"tools/" <> &1, &1})
   @status %{
     "waiting" => :waiting,
     "worker-sessions" => :workers,
@@ -37,7 +38,7 @@ defmodule Ontic.Fleet.Line do
     "usage" => :usage
   }
   @kinds ~w(threads session recall swarm events events-check events-read messages) ++
-           Map.keys(@status) ++ @tickets
+           Map.keys(@status) ++ @tickets ++ Map.keys(@reads)
   @max_question 16 * 1024
   @max_answer 512 * 1024
 
@@ -53,6 +54,7 @@ defmodule Ontic.Fleet.Line do
   def question(:get, "/threads", params), do: {"threads", params}
   def question(:get, "/sessions/" <> id, _params), do: {"session", %{"id" => URI.decode(id)}}
   def question(:get, "/" <> kind, params) when is_map_key(@status, kind), do: {kind, params}
+  def question(:get, "/tools/" <> _ = path, params), do: {String.trim_leading(path, "/"), params}
   def question(:get, "/recall", params), do: {"recall", params}
   def question(:get, "/swarms/" <> id, params), do: {"swarm", Map.put(params, "id", id)}
   def question(:get, "/events", params), do: {"events", params}
@@ -239,6 +241,11 @@ defmodule Ontic.Fleet.Line do
     args = Map.take(params, ~w(q status project agent limit))
     opts = [work_only: domain == :work, link: only(peer)]
     Status.for_link(@status[kind], args, DateTime.utc_now(), opts)
+  end
+
+  defp read(kind, peer, domain, params) when is_map_key(@reads, kind) do
+    opts = [work_only: domain == :work, link: only(peer)]
+    ForLink.read(@reads[kind], params, DateTime.utc_now(), opts)
   end
 
   defp read("session", peer, domain, %{"id" => id}) when is_binary(id) do

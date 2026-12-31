@@ -75,8 +75,9 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.agents",
-        "Every agent with its kind, project and current version: harness, model, profile and permission.",
-        %{}
+        "Every agent with its kind, project and current version: harness, model, profile and permission. agents.get reads one whole." <>
+          @elsewhere,
+        %{"instance" => Elsewhere.instance()}
       ),
       tool(
         "status.workers",
@@ -130,8 +131,9 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.project",
-        "One project at a glance: its domain, lead, lead agent, agents, open items, standing facts, live sessions and last change. lead is the conversation that is its PM, as messages.send takes it, or null when it has none. It can be another one than its lead agent's own chat. With linked machines, linked names those that have the project and told this one so: machine, project (its slug there), and the name and to of its PM there, or null when it has none. led_by is there only while the PM runs on another machine: that machine, and the name and to of the PM, null while not known here. Then lead was only the PM before.",
-        %{"project" => str("The project's slug or id.")},
+        "One project at a glance: its domain, lead, lead agent, agents, open items, standing facts, live sessions and last change. lead is the conversation that is its PM, as messages.send takes it, or null when it has none. It can be another one than its lead agent's own chat. With linked machines, linked names those that have the project and told this one so: machine, project (its slug there), and the name and to of its PM there, or null when it has none. led_by is there only while the PM runs on another machine: that machine, and the name and to of the PM, null while not known here. Then lead was only the PM before. On another instance led_elsewhere says that its PM does not run there, and shared that only its name and its lead are told." <>
+          @elsewhere,
+        %{"project" => str("The project's slug or id."), "instance" => Elsewhere.instance()},
         ["project"]
       ),
       tool(
@@ -158,37 +160,22 @@ defmodule Ontic.Tools.Status do
     end)
   end
 
-  def call("status.agents", _args, ctx) do
-    agents =
-      from(a in Agent,
-        join: v in Version,
-        on: v.agent_id == a.id and v.n == a.version,
-        left_join: p in Project,
-        on: p.id == a.project_id,
-        order_by: [asc: a.inserted_at],
-        select: {a, v, p}
-      )
-      |> agent_scope(ctx)
-      |> Repo.all()
+  def call("status.agents", args, ctx) do
+    Elsewhere.read("status.agents", args, ctx, "agents", fn ->
+      agents =
+        from(a in Agent,
+          join: v in Version,
+          on: v.agent_id == a.id and v.n == a.version,
+          left_join: p in Project,
+          on: p.id == a.project_id,
+          order_by: [asc: a.inserted_at],
+          select: {a, v, p}
+        )
+        |> agent_scope(ctx)
+        |> Repo.all()
 
-    {:ok,
-     %{
-       agents:
-         for {a, v, p} <- agents do
-           %{
-             slug: a.slug,
-             path: Render.path(:agent, a.slug),
-             name: a.name,
-             kind: a.kind,
-             project: p && p.slug,
-             version: v.n,
-             harness: v.harness,
-             model: v.model,
-             profile: v.profile,
-             permission: v.permission
-           }
-         end
-     }}
+      {:ok, %{agents: Enum.map(agents, &agent_row/1)}}
+    end)
   end
 
   def call("status.workers", args, ctx) do
@@ -240,59 +227,20 @@ defmodule Ontic.Tools.Status do
   end
 
   def call("status.project", args, ctx) do
-    with {:ok, key} <- required(args, "project"),
-         %Project{} = project <- project(key, ctx) || {:error, "Unknown project #{key}."} do
-      lead = project.lead_agent_id && Repo.get(Agent, project.lead_agent_id)
+    with {:ok, key} <- required(args, "project") do
+      Elsewhere.read("status.project", args, ctx, "projects", fn ->
+        case project(key, ctx) do
+          nil ->
+            {:error, "Unknown project #{key}."}
 
-      {open_items, _facts} =
-        from(i in Item,
-          where: i.project_id == ^project.id and i.status == :open and i.inserted_at <= ^ctx.now
-        )
-        |> Repo.all()
-        |> in_domain_items(ctx)
-
-      node_ids = Projects.node_ids(project)
-
-      facts =
-        from([fact: f] in Visible.standing_facts(ctx),
-          where:
-            (f.project_id == ^project.id or f.subject_id in ^node_ids or
-               f.object_node_id in ^node_ids) and f.status != :replaced and
-              f.inserted_at <= ^ctx.now
-        )
-        |> Repo.aggregate(:count)
-
-      live =
-        Repo.aggregate(
-          from(s in Session,
-            where:
-              s.project_id == ^project.id and s.status != :ended and s.inserted_at <= ^ctx.now
-          ),
-          :count
-        )
-
-      last_change =
-        Repo.one(
-          from r in "change_rows",
-            where:
-              r.project_id == type(^project.id, Ecto.UUID) and
-                r.at <= type(^ctx.now, :utc_datetime_usec),
-            select: type(max(r.at), :utc_datetime_usec)
-        )
-
-      {:ok,
-       %{
-         project: Render.project(project),
-         lead: with(%{slug: slug} <- Projects.Lead.chat(project, lead), do: slug),
-         lead_agent: lead && lead.slug,
-         agents: for(%{agent: a} <- Agents.of_project(project.id), do: a.slug),
-         open_items: length(open_items),
-         standing_facts: facts,
-         live_sessions: live,
-         last_change_at: last_change
-       }
-       |> Map.merge(linked(project, ctx))
-       |> Map.merge(led_by(project))}
+          project ->
+            {:ok,
+             project
+             |> at_a_glance(ctx)
+             |> Map.merge(linked(project, ctx))
+             |> Map.merge(led_by(project))}
+        end
+      end)
     end
   end
 
@@ -463,6 +411,77 @@ defmodule Ontic.Tools.Status do
 
     {Enum.filter(items, &((backed[&1.refs["hold_id"]] || &1).id in goes)),
      Enum.filter(holds, &(&1.id in goes))}
+  end
+
+  @doc "An agent with its version and project, as `status.agents` lists it."
+  @spec agent_row({Agent.t(), Version.t(), Project.t() | nil}) :: map()
+  def agent_row({a, v, p}) do
+    %{
+      slug: a.slug,
+      path: Render.path(:agent, a.slug),
+      name: a.name,
+      kind: a.kind,
+      project: p && p.slug,
+      version: v.n,
+      harness: v.harness,
+      model: v.model,
+      profile: v.profile,
+      permission: v.permission
+    }
+  end
+
+  @doc "`project` at `now` as `status.project` tells of it, without what other machines have."
+  @spec glance(Project.t(), {:agent, :work | :personal}, DateTime.t()) :: map()
+  def glance(project, scope, now), do: at_a_glance(project, %{owner(now) | scope: scope})
+
+  defp at_a_glance(project, ctx) do
+    lead = project.lead_agent_id && Repo.get(Agent, project.lead_agent_id)
+
+    {open_items, _facts} =
+      from(i in Item,
+        where: i.project_id == ^project.id and i.status == :open and i.inserted_at <= ^ctx.now
+      )
+      |> Repo.all()
+      |> in_domain_items(ctx)
+
+    node_ids = Projects.node_ids(project)
+
+    facts =
+      from([fact: f] in Visible.standing_facts(ctx),
+        where:
+          (f.project_id == ^project.id or f.subject_id in ^node_ids or
+             f.object_node_id in ^node_ids) and f.status != :replaced and
+            f.inserted_at <= ^ctx.now
+      )
+      |> Repo.aggregate(:count)
+
+    live =
+      Repo.aggregate(
+        from(s in Session,
+          where: s.project_id == ^project.id and s.status != :ended and s.inserted_at <= ^ctx.now
+        ),
+        :count
+      )
+
+    last_change =
+      Repo.one(
+        from r in "change_rows",
+          where:
+            r.project_id == type(^project.id, Ecto.UUID) and
+              r.at <= type(^ctx.now, :utc_datetime_usec),
+          select: type(max(r.at), :utc_datetime_usec)
+      )
+
+    %{
+      project: Render.project(project),
+      lead: with(%{slug: slug} <- Projects.Lead.chat(project, lead), do: slug),
+      lead_agent: lead && lead.slug,
+      agents: for(%{agent: a} <- Agents.of_project(project.id), do: a.slug),
+      open_items: length(open_items),
+      standing_facts: facts,
+      live_sessions: live,
+      last_change_at: last_change
+    }
   end
 
   @doc "The owner's context for the status tools as of `now`: no session, both domains."

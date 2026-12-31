@@ -1,0 +1,219 @@
+defmodule Ontic.Tools.ForLink do
+  @moduledoc """
+  The reads of agents' tools that this machine answers for an agent on a linked one
+  (ontic.tools.reads_elsewhere). `tools/0` is the whole list. They come in at
+  `GET /peer/v1/agent/tools/:tool` or over the stream that the other machine holds open
+  (`Ontic.Fleet.Line`), and `Ontic.Tools.Status.Elsewhere.read/5` asks for them.
+
+  A `:work_only` caller, or a personal one, sees what its domain reads here. `:link` is the one
+  domain that the link serves, if it serves one. Then only what is known to be of that domain
+  goes out, and of a project of the other one that the owner opened to it
+  (`Ontic.Projects.Shared`) its name and its lead. What stays closed reads as what is not here.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Domains, HostCatalog, Projects, Repo}
+  alias Ontic.Agents.{Agent, Version}
+  alias Ontic.HostCatalog.Mcp
+  alias Ontic.Projects.{Project, Shared}
+  alias Ontic.Tools
+  alias Ontic.Tools.{Render, Schema, Status}
+  alias OnticWeb.DomainFocus
+
+  @tools ~w(projects.list status.project status.agents agents.get)
+
+  @doc "The tools that read here for an agent on another machine."
+  @spec tools() :: [String.t()]
+  def tools, do: @tools
+
+  @doc "What `tool` answers here at `now`. The values of `args` can be the strings of a query."
+  @spec read(String.t(), map(), DateTime.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
+  def read(tool, args, %DateTime{} = now, opts) when tool in @tools do
+    seen = %{
+      now: now,
+      scope: {:agent, if(opts[:work_only], do: :work, else: :personal)},
+      link: opts[:link],
+      opened: Shared.with_link(opts[:link]),
+      marks: opts[:link] && Domains.snapshot(nil)
+    }
+
+    answer(tool, args, seen)
+  end
+
+  defp answer("projects.list", args, seen) do
+    projects = projects(seen)
+    closed = Shared.unnamed(seen.link, for(%{lead_agent_id: "" <> _ = id} <- projects, do: id))
+    named = for p <- projects, do: if(p.lead_agent_id in closed, do: unled(p), else: p)
+
+    unopened =
+      if args["include_unopened_repos"] in [true, "true"], do: repos(seen), else: []
+
+    {:ok,
+     Tools.Projects.page(
+       Tools.Projects.rows(named) ++ Enum.map(opened(seen), &opened_row(&1, seen)) ++ unopened,
+       args
+     )}
+  end
+
+  defp answer("status.project", args, seen) do
+    with {:ok, key} <- Schema.required(args, "project") do
+      named = &(key in [&1.slug, &1.id])
+
+      cond do
+        project = Enum.find(projects(seen), named) ->
+          {:ok, project |> Status.glance(seen.scope, seen.now) |> outside(project, seen)}
+
+        project = Enum.find(opened(seen), named) ->
+          row = opened_row(project, seen)
+          {:ok, %{project: Map.delete(row, :lead), lead: row[:lead]}}
+
+        true ->
+          {:error, "Unknown project #{key}."}
+      end
+    end
+  end
+
+  defp answer("status.agents", _args, seen) do
+    {own, opened} = agents(seen)
+    {:ok, %{agents: Enum.map(own, &agent_row(&1, seen)) ++ Enum.map(opened, &opened_agent/1)}}
+  end
+
+  defp answer("agents.get", args, seen) do
+    with {:ok, key} <- Schema.required(args, "agent") do
+      {own, _opened} = agents(seen)
+
+      case Enum.find(own, fn {a, _v, _p} -> key in [a.slug, a.id] end) do
+        nil ->
+          {:error, "Unknown agent #{key}."}
+
+        {agent, version, _p} ->
+          {:ok, agent |> Tools.Agents.whole(version) |> fenced(version, seen)}
+      end
+    end
+  end
+
+  ## Projects
+
+  defp projects(%{link: link} = seen),
+    do: for(p <- Projects.list(as: seen.scope), link in [nil, p.domain], do: p)
+
+  defp opened(seen) do
+    for({_id, %{archived_at: nil} = p} <- seen.opened.projects, do: p)
+    |> Enum.sort_by(& &1.inserted_at, DateTime)
+  end
+
+  defp opened_row(project, seen) do
+    lead = Shared.lead(seen.opened, project)
+
+    %{
+      slug: project.slug,
+      path: Render.path(:project, project.slug),
+      name: project.name,
+      domain: project.domain,
+      shared: true,
+      lead: lead && lead.slug
+    }
+  end
+
+  defp unled(project), do: %{project | lead_agent_id: nil}
+
+  # A repository in the folder of any project here is not offered, so it tells of none.
+  defp repos(%{link: link, scope: {:agent, reads}}) do
+    folders = Repo.all(from p in Project, where: not is_nil(p.workdir), select: p.workdir)
+    domain = link || if(reads == :work, do: :work)
+
+    for row <- Tools.Projects.unopened(MapSet.new(folders), domain),
+        link in [nil, row.domain],
+        do: row
+  end
+
+  # The machine that asks reads nothing of a third one, nor who works here for the other domain.
+  defp outside(glance, project, seen) do
+    ids = Repo.all(from a in Agent, where: a.slug in ^glance.agents, select: {a.slug, a.id})
+    ids = Map.new(ids)
+    lead = Projects.Lead.chat(project)
+    closed = Shared.unnamed(seen.link, List.wrap(project.lead_agent_id) ++ Map.values(ids))
+    lead_closed? = lead != nil and lead.agent_id in closed
+    away? = Projects.LeadPin.elsewhere(project) != nil
+
+    glance
+    |> Map.update!(:project, &Map.drop(&1, [:lead_agent_id, :handover_from]))
+    |> Map.update!(:agents, fn slugs -> Enum.reject(slugs, &(ids[&1] in closed)) end)
+    |> Map.update!(:lead, &if(lead_closed? or away?, do: nil, else: &1))
+    |> Map.update!(:lead_agent, &if(project.lead_agent_id in closed, do: nil, else: &1))
+    |> then(&if(away?, do: Map.put(&1, :led_elsewhere, true), else: &1))
+  end
+
+  ## Agents
+
+  # Those the caller sees, each with its version and project, and those of an opened project.
+  defp agents(%{link: nil, scope: scope}) do
+    own =
+      for {_a, _v, p} = row <- all_agents(),
+          scope == {:agent, :personal} or p == nil or p.domain == :work,
+          do: row
+
+    {own, []}
+  end
+
+  # Its projects say whose an agent is, and only without one its login. Ontic's own have neither.
+  defp agents(%{link: link, marks: marks} = seen) do
+    led =
+      from(p in Project, where: not is_nil(p.lead_agent_id), select: {p.lead_agent_id, p.domain})
+      |> Repo.all()
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    {own, others} =
+      Enum.split_with(all_agents(), fn {a, v, p} ->
+        domains = if(p, do: [p.domain], else: []) ++ Map.get(led, a.id, [])
+        domains = if domains == [], do: [Domains.mapped_domain(marks, login(v))], else: domains
+        a.slug not in DomainFocus.own_agents() and Enum.all?(domains, &(&1 == link))
+      end)
+
+    open = Shared.open(seen.opened, :agent, for({a, _v, _p} <- others, do: a.id))
+    {own, for({a, _v, %Project{}} = row <- others, a.id in open, do: row)}
+  end
+
+  defp all_agents do
+    Repo.all(
+      from a in Agent,
+        join: v in Version,
+        on: v.agent_id == a.id and v.n == a.version,
+        left_join: p in Project,
+        on: p.id == a.project_id,
+        order_by: [asc: a.inserted_at],
+        select: {a, v, p}
+    )
+  end
+
+  defp agent_row({_a, v, _p} = row, seen) do
+    row = Status.agent_row(row)
+    if login?(v, seen), do: row, else: Map.delete(row, :profile)
+  end
+
+  defp opened_agent({a, _v, p}),
+    do: %{slug: a.slug, name: a.name, kind: a.kind, project: p.slug, shared: true}
+
+  # A link for one domain names no login of the other, nor what only that login reaches.
+  defp fenced(whole, _version, %{link: nil}), do: whole
+
+  defp fenced(whole, version, %{link: link, marks: marks} = seen) do
+    served =
+      for m <- HostCatalog.snapshot().mounts, Mcp.serves?(m.profiles, link, marks), do: m.name
+
+    mounts = fn names -> Enum.filter(names || [], &(&1 in served)) end
+    whole = update_in(whole.definition.mcpd_mounts, mounts)
+
+    if login?(version, seen) do
+      whole
+    else
+      own = fn names -> Enum.reject(names || [], &String.starts_with?(&1, "local.")) end
+      %{whole | definition: whole.definition |> Map.delete(:profile) |> Map.update!(:tools, own)}
+    end
+  end
+
+  defp login?(_version, %{link: nil}), do: true
+  defp login?(version, seen), do: Domains.mapped_domain(seen.marks, login(version)) == seen.link
+
+  defp login(version), do: {version.harness, version.profile}
+end

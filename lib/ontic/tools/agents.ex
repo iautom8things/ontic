@@ -18,6 +18,7 @@ defmodule Ontic.Tools.Agents do
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.Projects.Project
   alias Ontic.Tools.{Context, Render}
+  alias Ontic.Tools.Status.Elsewhere
 
   @definition %{
     "instructions" => str("What the agent is told at the start of every session."),
@@ -48,8 +49,11 @@ defmodule Ontic.Tools.Agents do
       ),
       tool(
         "agents.get",
-        "Read an agent's whole current definition: its instructions, tools, skills and mcpd mounts, with harness, model, profile and permission. Read it before agents.update, which replaces each list and text you send. switched_off names the tools every agent has that are off for this one.",
-        %{"agent" => str("The agent's slug or id.")},
+        "Read an agent's whole current definition: its instructions, tools, skills and mcpd mounts, with harness, model, profile and permission. Read it before agents.update, which replaces each list and text you send. switched_off names the tools every agent has that are off for this one. Name instance to read one on another of #{Ontic.Identity.display_name()}'s machines, where only its own agents can change it.",
+        %{
+          "agent" => str("The agent's slug or id."),
+          "instance" => Elsewhere.instance()
+        },
         ["agent"]
       ),
       tool(
@@ -101,16 +105,11 @@ defmodule Ontic.Tools.Agents do
   end
 
   def call("agents.get", args, ctx) do
-    with {:ok, key} <- required(args, "agent"),
-         {:ok, agent} <- agent(key, ctx) do
-      version = Agents.current_version(agent)
-
-      {:ok,
-       %{
-         agent: agent(agent),
-         definition: definition(version),
-         switched_off: Agents.tools_off(version)
-       }}
+    with {:ok, key} <- required(args, "agent") do
+      Elsewhere.read("agents.get", args, ctx, "agents", fn ->
+        with {:ok, agent} <- agent(key, ctx),
+             do: {:ok, whole(agent, Agents.current_version(agent))}
+      end)
     end
   end
 
@@ -134,6 +133,16 @@ defmodule Ontic.Tools.Agents do
       expected = integer(args, "expected_version") || agent.version
       saved(Agents.restore_version(ctx.actor, agent, k, expected))
     end
+  end
+
+  @doc "What `agents.get` answers of `agent` at `version`."
+  @spec whole(Agent.t(), Version.t()) :: map()
+  def whole(agent, version) do
+    %{
+      agent: agent(agent),
+      definition: definition(version),
+      switched_off: Agents.tools_off(version)
+    }
   end
 
   # The local reads asked for that the agent's login does not have.
