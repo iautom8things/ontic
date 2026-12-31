@@ -636,45 +636,17 @@ defmodule OnticWeb.AgentLive do
     {:noreply, change(socket, %{default_instance: value}, "runs-on")}
   end
 
-  def handle_event("set_autonomy", %{"key" => key, "mode" => mode}, socket) do
-    if key in Autonomy.boolean_keys() do
-      current = Autonomy.normalize(definition(socket).autonomy)
+  def handle_event(event, params, socket)
+      when event in ~w(set_autonomy save_autonomy_allowlists clear_autonomy_allowlist) do
+    current = definition(socket).autonomy
+    next = AgentComponents.pick_autonomy(current, event, params)
 
-      next =
-        case mode do
-          "allow" -> Map.put(current, key, true)
-          "ask" -> Map.put(current, key, false)
-          "inherit" -> Map.delete(current, key)
-          _other -> current
-        end
-
-      {:noreply, change(socket, %{autonomy: next}, "autonomy")}
-    else
-      {:noreply, socket}
-    end
+    {:noreply,
+     if(next == Autonomy.normalize(current),
+       do: socket,
+       else: change(socket, %{autonomy: next}, "autonomy")
+     )}
   end
-
-  def handle_event("save_autonomy_allowlists", %{"autonomy" => params}, socket) do
-    current = Autonomy.normalize(definition(socket).autonomy)
-    slack = parse_allowlist(params["slack_channels"])
-    jira = parse_allowlist(params["jira_projects"])
-
-    next =
-      current
-      |> put_or_drop_allowlist("slack_channels", slack)
-      |> put_or_drop_allowlist("jira_projects", jira)
-
-    {:noreply, change(socket, %{autonomy: next}, "autonomy")}
-  end
-
-  def handle_event("clear_autonomy_allowlist", %{"key" => key}, socket)
-      when key in ["slack_channels", "jira_projects"] do
-    current = Autonomy.normalize(definition(socket).autonomy)
-    next = Map.delete(current, key)
-    {:noreply, change(socket, %{autonomy: next}, "autonomy")}
-  end
-
-  def handle_event("clear_autonomy_allowlist", _params, socket), do: {:noreply, socket}
 
   def handle_event("open_loop_sheet", _params, %{assigns: %{live_action: :show}} = socket) do
     {:noreply, assign(socket, :loop_sheet, blank_loop_sheet())}
@@ -2518,19 +2490,6 @@ defmodule OnticWeb.AgentLive do
 
   defp shown_model(browse, definition, picked),
     do: picked || Grid.model_for(browse, definition.model)
-
-  defp parse_allowlist(nil), do: []
-
-  defp parse_allowlist(raw) when is_binary(raw) do
-    raw
-    |> String.split(~r/[\s,]+/, trim: true)
-    |> Enum.uniq()
-  end
-
-  defp parse_allowlist(_other), do: []
-
-  defp put_or_drop_allowlist(map, key, []), do: Map.delete(map, key)
-  defp put_or_drop_allowlist(map, key, list), do: Map.put(map, key, list)
 
   defp blank_loop_sheet do
     build_loop_sheet(

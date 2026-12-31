@@ -576,34 +576,12 @@ defmodule OnticWeb.AgentComponents do
   attr :persisted, :boolean, default: true
 
   def autonomy_grants_card(assigns) do
-    overrides = Autonomy.normalize(assigns.autonomy)
-    project_eff = Autonomy.effective(assigns.project, nil)
-    eff = Autonomy.effective(assigns.project, overrides)
-    active_autonomy = Enum.count(@autonomy_boolean_keys, &(eff[&1] == true))
-
-    slack_override? = Map.has_key?(overrides, "slack_channels")
-    jira_override? = Map.has_key?(overrides, "jira_projects")
-
-    allowlist_form =
-      to_form(
-        %{
-          "slack_channels" =>
-            if(slack_override?, do: Enum.join(overrides["slack_channels"], ", "), else: ""),
-          "jira_projects" =>
-            if(jira_override?, do: Enum.join(overrides["jira_projects"], ", "), else: "")
-        },
-        as: :autonomy
-      )
+    eff = Autonomy.effective(assigns.project, Autonomy.normalize(assigns.autonomy))
 
     assigns =
       assign(assigns,
-        overrides: overrides,
-        project_eff: project_eff,
-        active_autonomy: active_autonomy,
-        groups: @autonomy_groups,
-        slack_override?: slack_override?,
-        jira_override?: jira_override?,
-        allowlist_form: allowlist_form
+        base: Autonomy.effective(assigns.project, nil),
+        active_autonomy: Enum.count(@autonomy_boolean_keys, &(eff[&1] == true))
       )
 
     ~H"""
@@ -634,6 +612,60 @@ defmodule OnticWeb.AgentComponents do
         <% _other -> %>
       <% end %>
 
+      <.autonomy_fields autonomy={@autonomy} base={@base} persisted={@persisted} />
+
+      <:note>
+        <%= if @persisted do %>
+          Inherit follows the project setting. Changes take effect on running and new sessions.
+        <% else %>
+          Inherit follows the project setting. Allowlists save when you create the agent.
+        <% end %>
+      </:note>
+    </.card>
+    """
+  end
+
+  @doc """
+  The autonomy switches of an agent, each Inherit, Allow or Ask, and its allowlists. `base` is what
+  its project gives, for what it inherits. Their events change the map with `pick_autonomy/3`.
+  """
+  attr :autonomy, :map, required: true
+  attr :base, :map, required: true
+
+  attr :persisted, :boolean,
+    default: false,
+    doc: "whether the allowlists have a button of their own"
+
+  attr :target, :any, default: nil
+
+  def autonomy_fields(assigns) do
+    overrides = Autonomy.normalize(assigns.autonomy)
+    slack_override? = Map.has_key?(overrides, "slack_channels")
+    jira_override? = Map.has_key?(overrides, "jira_projects")
+
+    allowlist_form =
+      to_form(
+        %{
+          "slack_channels" =>
+            if(slack_override?, do: Enum.join(overrides["slack_channels"], ", "), else: ""),
+          "jira_projects" =>
+            if(jira_override?, do: Enum.join(overrides["jira_projects"], ", "), else: "")
+        },
+        as: :autonomy
+      )
+
+    assigns =
+      assign(assigns,
+        overrides: overrides,
+        project_eff: assigns.base,
+        groups: @autonomy_groups,
+        slack_override?: slack_override?,
+        jira_override?: jira_override?,
+        allowlist_form: allowlist_form
+      )
+
+    ~H"""
+    <div>
       <div class="grid gap-5">
         <div :for={{group_title, items} <- @groups}>
           <h3 class="mb-1.5 text-meta font-semibold text-graphite">{group_title}</h3>
@@ -658,8 +690,7 @@ defmodule OnticWeb.AgentComponents do
                 size="sm"
                 name="mode"
                 value={autonomy_mode(@overrides, key)}
-                on_pick="set_autonomy"
-                phx-value-key={key}
+                on_pick={JS.push("set_autonomy", [value: %{key: key}] ++ to(@target))}
                 options={[
                   %{value: "inherit", label: "Inherit"},
                   %{value: "allow", label: "Allow"},
@@ -676,6 +707,7 @@ defmodule OnticWeb.AgentComponents do
         id="agent-autonomy-allowlists"
         phx-change={if(!@persisted, do: "save_autonomy_allowlists")}
         phx-submit="save_autonomy_allowlists"
+        phx-target={@target}
         class="mt-4 grid gap-3 border-t border-line pt-4 sm:grid-cols-2"
       >
         <div>
@@ -694,6 +726,7 @@ defmodule OnticWeb.AgentComponents do
             intent={:tertiary}
             size="xs"
             phx-click="clear_autonomy_allowlist"
+            phx-target={@target}
             phx-value-key="slack_channels"
           >
             Inherit project channels
@@ -715,6 +748,7 @@ defmodule OnticWeb.AgentComponents do
             intent={:tertiary}
             size="xs"
             phx-click="clear_autonomy_allowlist"
+            phx-target={@target}
             phx-value-key="jira_projects"
           >
             Inherit project keys
@@ -732,17 +766,48 @@ defmodule OnticWeb.AgentComponents do
           </.button>
         </div>
       </.form>
-
-      <:note>
-        <%= if @persisted do %>
-          Inherit follows the project setting. Changes take effect on running and new sessions.
-        <% else %>
-          Inherit follows the project setting. Allowlists save when you create the agent.
-        <% end %>
-      </:note>
-    </.card>
+    </div>
     """
   end
+
+  defp to(nil), do: []
+  defp to(target), do: [target: target]
+
+  @doc "The autonomy of an agent after an event of `autonomy_fields/1`."
+  @spec pick_autonomy(map() | nil, String.t(), map()) :: map()
+  def pick_autonomy(autonomy, event, params) do
+    current = Autonomy.normalize(autonomy)
+
+    case {event, params} do
+      {"set_autonomy", %{"key" => key, "mode" => mode}} when key in @autonomy_boolean_keys ->
+        case mode do
+          "allow" -> Map.put(current, key, true)
+          "ask" -> Map.put(current, key, false)
+          "inherit" -> Map.delete(current, key)
+          _other -> current
+        end
+
+      {"save_autonomy_allowlists", %{"autonomy" => %{} = lists}} ->
+        Enum.reduce(Autonomy.list_keys(), current, fn key, map ->
+          case allowlist(lists[key]) do
+            [] -> Map.delete(map, key)
+            names -> Map.put(map, key, names)
+          end
+        end)
+
+      {"clear_autonomy_allowlist", %{"key" => key}}
+      when key in ["slack_channels", "jira_projects"] ->
+        Map.delete(current, key)
+
+      _other ->
+        current
+    end
+  end
+
+  defp allowlist(raw) when is_binary(raw),
+    do: raw |> String.split(~r/[\s,]+/, trim: true) |> Enum.uniq()
+
+  defp allowlist(_none), do: []
 
   defp autonomy_mode(overrides, key) do
     case Map.fetch(overrides, key) do

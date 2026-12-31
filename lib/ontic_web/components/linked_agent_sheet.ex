@@ -14,7 +14,7 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
   use OnticWeb, :live_component
 
   import OnticWeb.Components.LinkedAgentFields,
-    only: [definition_fields: 1, holds_fields: 1, is_pick: 1]
+    only: [autonomy_fold: 1, definition_fields: 1, holds_fields: 1, is_pick: 1]
 
   import OnticWeb.Components.Marks, only: [instance_tag: 1]
   import OnticWeb.ShellComponents, only: [archived_agent: 2, lamp: 1]
@@ -189,6 +189,9 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
     socket |> show(agent) |> put_form(typed)
   end
 
+  # The program it is saved with, which the switch is for.
+  defp harness(agent), do: Enum.find(agent.logins, &(&1.value == agent.login)).harness
+
   defp receipt(%{archived?: true}, agent),
     do: archived_agent(agent.name, agent.threads_left)
 
@@ -271,19 +274,37 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
                 target={@myself}
               />
             </form>
-            <.holds_fields
-              :if={@agent.offers}
-              id="edit-agent"
-              form={@form}
-              choices={@agent}
-              target={@myself}
-            />
+            <div class="grid grid-cols-1">
+              <.holds_fields
+                :if={@agent.offers}
+                id="edit-agent"
+                form={@form}
+                choices={@agent}
+                target={@myself}
+              />
+              <.autonomy_fold
+                :if={@agent.autonomy}
+                id="edit-agent"
+                form={@form}
+                inherits={@agent.inherits}
+                target={@myself}
+              />
+              <.fold :if={@agent.own_servers} id="edit-agent-own-servers" label="Your MCP servers">
+                <.live_component
+                  module={OnticWeb.OwnServersSwitch}
+                  id="edit-agent-own-servers-switch"
+                  remote={%{instance: @instance, agent: @thread, state: @agent.own_servers}}
+                  harness={harness(@agent)}
+                />
+                <p class="mt-3 text-caption text-graphite">This switch saves right away.</p>
+              </.fold>
+            </div>
             <p id="edit-agent-note" class="text-caption text-graphite">
               {if @own_picks,
                 do:
                   "This thread keeps its own login, model, effort and Run free. A new thread takes these. Running sessions keep the old instructions until they restart.",
                 else:
-                  "Run free applies at once. For the rest, running sessions keep the old version until they restart."}
+                  "Run free and autonomy apply at once. For the rest, running sessions keep the old version until they restart."}
               <span :if={!@agent.offers}>
                 To change tools and skills from here, update Ontic on {@instance}.
               </span>

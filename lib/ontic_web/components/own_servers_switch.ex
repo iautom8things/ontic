@@ -8,6 +8,8 @@ defmodule OnticWeb.OwnServersSwitch do
   Under it stand the servers the owner allowed in the thread, with a session live or not,
   each with Ask again, which takes that back (ontic.runtime.own_servers.thread_allow).
 
+  An agent of a linked machine has it in Edit agent, with `agent` in `remote` in place of `slug`.
+
   Give it `chain` (`Ontic.OwnServers.chain/1`), with `thread?` in a thread and `servers`
   while a session is live, or `remote` with the `instance`, the `slug` and the `state` that machine sent.
   """
@@ -18,6 +20,7 @@ defmodule OnticWeb.OwnServersSwitch do
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.OwnServers
   alias Ontic.OwnServers.Allowances
+  alias OnticWeb.ThreadLive.RemoteAgent
 
   @doc "The chain of a thread of this machine, nearest first."
   @spec chain(map()) :: [OwnServers.thing()]
@@ -122,6 +125,14 @@ defmodule OnticWeb.OwnServersSwitch do
     end
   end
 
+  # An agent there, by the address of the sheet that shows it.
+  def handle_event("pick", %{"servers" => pick}, %{assigns: %{remote: %{agent: agent}}} = socket)
+      when pick in ~w(on off default) do
+    instance = socket.assigns.remote.instance
+    save = fn -> RemoteAgent.save(instance, agent, %{"own_servers" => pick}) end
+    {:noreply, start_async(socket, :pick, save)}
+  end
+
   def handle_event("pick", %{"servers" => pick}, %{assigns: %{remote: remote}} = socket)
       when pick in ~w(on off default) do
     %{instance: instance, slug: slug} = remote
@@ -153,6 +164,15 @@ defmodule OnticWeb.OwnServersSwitch do
   @impl Phoenix.LiveComponent
   def handle_async(:pick, {:ok, {:ok, %{"on" => _} = json}}, socket),
     do: {:noreply, socket |> assign(state: decode(json), error: nil) |> listed()}
+
+  def handle_async(:pick, {:ok, {:ok, %{own_servers: %{} = json}}}, socket),
+    do: {:noreply, assign(socket, state: decode(json), error: nil)}
+
+  # That machine lets this one change the agent no more.
+  def handle_async(:pick, {:ok, :gone}, socket) do
+    send(self(), :edit_agent_gone)
+    {:noreply, socket}
+  end
 
   def handle_async(:pick, _failed, socket) do
     {:noreply,

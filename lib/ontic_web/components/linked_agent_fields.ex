@@ -8,14 +8,15 @@ defmodule OnticWeb.Components.LinkedAgentFields do
   use OnticWeb, :html
 
   import OnticWeb.AgentComponents,
-    only: [local_mounts: 1, skills_and_mounts: 1, tool_switches: 1]
+    only: [autonomy_fields: 1, local_mounts: 1, skills_and_mounts: 1, tool_switches: 1]
 
   alias Ontic.Agents.Version
   alias Ontic.Harness.Models
   alias Ontic.Mcp.Mounts
   alias OnticWeb.AgentComponents
 
-  @picks ~w(toggle_tool toggle_builtin add_item remove_item)
+  @autonomy ~w(set_autonomy save_autonomy_allowlists clear_autonomy_allowlist)
+  @picks ~w(toggle_tool toggle_builtin add_item remove_item) ++ @autonomy
 
   @type choices :: %{
           :logins => [OnticWeb.ThreadLive.RemoteAgent.login()],
@@ -35,16 +36,22 @@ defmodule OnticWeb.Components.LinkedAgentFields do
 
   @doc "What `agent` holds as fields of a form, or none from an Ontic that does not change it from here."
   @spec holds(map()) :: map()
-  def holds(%{offers: nil}), do: %{}
+  def holds(agent) do
+    tools =
+      if agent.offers,
+        do: %{
+          "tools" => agent.tools,
+          "tools_off" => agent.tools_off,
+          "builtin_tools" => agent.builtin_tools,
+          "skills" => agent.skills,
+          "mounts" => agent.mounts
+        },
+        else: %{}
 
-  def holds(agent),
-    do: %{
-      "tools" => agent.tools,
-      "tools_off" => agent.tools_off,
-      "builtin_tools" => agent.builtin_tools,
-      "skills" => agent.skills,
-      "mounts" => agent.mounts
-    }
+    if agent.autonomy,
+      do: Map.put(tools, "autonomy", agent.autonomy),
+      else: tools
+  end
 
   @doc "What a tap on a switch or a chip changes of `form`."
   @spec pick(map(), String.t(), map()) :: map()
@@ -67,6 +74,9 @@ defmodule OnticWeb.Components.LinkedAgentFields do
     {key, item} = item(field, item)
     %{key => List.delete(form[key], item)}
   end
+
+  def pick(%{"autonomy" => autonomy}, event, params) when event in @autonomy,
+    do: %{"autonomy" => AgentComponents.pick_autonomy(autonomy, event, params)}
 
   def pick(_form, _event, _params), do: %{}
 
@@ -254,6 +264,32 @@ defmodule OnticWeb.Components.LinkedAgentFields do
     case String.split(value, ":", parts: 2) do
       [_harness, profile] -> profile
       [_kept] -> nil
+    end
+  end
+
+  attr :id, :string, required: true
+  attr :form, :map, required: true
+  attr :inherits, :map, required: true, doc: "what the agent's project gives"
+  attr :target, :any, required: true, doc: "takes the events of `pick/3`"
+
+  @doc "The autonomy switches and allowlists. Like `holds_fields/1` it stands beside the sheet's form."
+  def autonomy_fold(assigns) do
+    ~H"""
+    <.fold id={@id <> "-autonomy"} label="Autonomy" detail={autonomy(@inherits, @form["autonomy"])}>
+      <.autonomy_fields autonomy={@form["autonomy"]} base={@inherits} target={@target} />
+      <p class="mt-3 text-caption text-graphite">
+        Inherit follows the project setting. Changes take effect on running and new sessions.
+      </p>
+    </.fold>
+    """
+  end
+
+  defp autonomy(inherits, own) do
+    on = Map.merge(inherits, own)
+
+    case for {key, true} <- on, key != "linked_messages", do: AgentComponents.autonomy_label(key) do
+      [] -> "Drafts only"
+      labels -> Enum.join(labels, ", ")
     end
   end
 end

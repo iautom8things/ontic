@@ -15,7 +15,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   itself, which needs no thread (ontic.agents.linked_pages).
   """
 
-  alias Ontic.{Agents, Autonomy, Domains, HostCatalog, Runtime}
+  alias Ontic.{Agents, Autonomy, Domains, HostCatalog, OwnServers, Runtime}
   alias Ontic.Agents.{Agent, Blueprints, Presence, Version}
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Harness.Models
@@ -65,6 +65,10 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
           builtin_tools: boolean(),
           skills: [String.t()],
           mounts: [String.t()],
+          # nil from an Ontic that does not send them, as `own_servers` is.
+          autonomy: map() | nil,
+          inherits: map(),
+          own_servers: map() | nil,
           archived?: boolean() | nil,
           threads_left: non_neg_integer()
         }
@@ -103,6 +107,18 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       "logins" => Enum.map(logins, &Map.delete(&1, :pair))
     }
     |> Map.merge(holds_json(version, only))
+    |> Map.merge(%{
+      "inherits" => Autonomy.effective(project(agent), nil),
+      "own_servers" => own_servers(agent)
+    })
+  end
+
+  defp project(%{project_id: nil}), do: nil
+  defp project(%{project_id: id}), do: Ontic.Projects.get(id, as: :owner)
+
+  defp own_servers(agent) do
+    %{pick: pick, default: default, on?: on?} = OwnServers.state([{:agent, agent.id}, :all])
+    %{"pick" => pick, "default" => default, "on" => on?}
   end
 
   # The tools, skills and MCP servers of `version`, and what else it could have. A link for one
@@ -116,7 +132,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       "builtin_tools" => version.builtin_tools,
       "skills" => shown.skills,
       "mounts" => shown.mcpd_mounts,
-      "offers" => offers(only)
+      "offers" => offers(only),
+      "autonomy" => version.autonomy || %{}
     }
   end
 
@@ -164,7 +181,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   `restore` that one, when the agent is still at their `version`. Answers `read_json/2` with
   the new version as `saved`, or the version somebody else saved as `stale`. With `archive` it
   archives the agent, and says as `threads_left` how many threads left the sidebar with it, or
-  brings it back on false, at whatever version it is.
+  brings it back on false, at whatever version it is. `own_servers` (on, off or default) is the
+  switch of its page for "Your MCP servers", which no version holds.
   """
   @spec save_json(Agent.t(), map(), Scope.domain() | nil, Ontic.Ledger.actor()) ::
           {:ok, map()} | {:error, String.t()}
@@ -175,6 +193,15 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       {:ok, agent} -> {:ok, agent |> read_json(only) |> put_left(agent, archive?)}
       {:error, :protected} -> {:error, "Core system agents cannot be archived."}
       {:error, _reason} -> {:error, "Ontic could not save that. Try again."}
+    end
+  end
+
+  def save_json(agent, %{"own_servers" => pick}, only, actor) when pick in ~w(on off default) do
+    value = %{"on" => true, "off" => false, "default" => nil}[pick]
+
+    case OwnServers.set(actor, {:agent, agent.id}, value) do
+      :ok -> {:ok, read_json(agent, only)}
+      {:error, _reason} -> {:error, "Ontic could not save the switch. Pick again."}
     end
   end
 
@@ -255,7 +282,11 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
     native? = login != nil and Runtime.Profiles.native_policy?(login.harness)
 
     %{
-      "projects" => for(p <- projects(only), do: %{id: p.id, name: p.name, domain: p.domain}),
+      "projects" =>
+        for p <- projects(only) do
+          %{id: p.id, name: p.name, domain: p.domain, inherits: Autonomy.effective(p, nil)}
+        end,
+      "inherits" => Autonomy.effective(nil, nil),
       "logins" => Enum.map(logins, &Map.delete(&1, :pair)),
       "login" => login && login.value,
       "model" => Enum.find(models, List.first(models), &(version != nil and &1 == version.model)),
@@ -284,6 +315,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
           if(only, do: Enum.filter(bp.mcpd_mounts, &(&1 in served)), else: bp.mcpd_mounts),
         "builtin_tools" => bp.builtin_tools,
         "permission" => bp.permission,
+        "autonomy" => Autonomy.normalize(bp.autonomy),
+        # For a page that does not show the autonomy.
         "allows" =>
           for(
             {key, true} <- Autonomy.normalize(bp.autonomy),
@@ -319,12 +352,14 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
          true <- project != nil or wanted != nil or marked?(only, pair(picked)),
          {:ok, role} <- role(params["blueprint"]),
          {:ok, holds} <- holds(@start, params, login, true, only),
+         {:ok, autonomy} <- autonomy(params),
          attrs =
            [
              picked,
              role,
              Map.take(@start, ~w(tools tools_off skills mcpd_mounts builtin_tools)a),
-             holds
+             holds,
+             autonomy
            ]
            |> Enum.reduce(basics, &Map.merge(&2, &1))
            |> Map.merge(%{
@@ -426,8 +461,16 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   defp attrs(agent, before, params, only) do
     with {:ok, login, picked} <- picks(logins(agent, before, only), params),
          {:ok, holds} <- holds(before, params, login, login.pair != pair(before), only),
-         do: {:ok, Map.merge(picked, holds)}
+         {:ok, autonomy} <- autonomy(params),
+         do: {:ok, picked |> Map.merge(holds) |> Map.merge(autonomy)}
   end
+
+  # An older page sends no autonomy, so it stays as it is, or as the blueprint has it.
+  defp autonomy(%{"autonomy" => map}) do
+    with {:ok, map} <- Autonomy.validate(map), do: {:ok, %{autonomy: map}}
+  end
+
+  defp autonomy(_older), do: {:ok, %{}}
 
   # The tools, skills and MCP servers that `params` name, as attributes of the next version after
   # `before`. What the link does not hear of stays. A name that it was not offered reads as one
@@ -667,7 +710,12 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
        projects:
          for(
            %{"id" => "" <> _ = id, "name" => "" <> _ = name} = project <- json["projects"],
-           do: %{id: id, name: name, domain: atom(project["domain"], [:work, :personal])}
+           do: %{
+             id: id,
+             name: name,
+             domain: atom(project["domain"], [:work, :personal]),
+             inherits: Autonomy.normalize(project["inherits"])
+           }
          )
      }
      |> Map.merge(read_holds(json, instance))}
@@ -687,7 +735,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
           "skills" => texts(json["skills"]),
           "mounts" => texts(json["mounts"]),
           "builtin_tools" => json["builtin_tools"] != false,
-          "permission" => json["permission"]
+          "permission" => json["permission"],
+          "autonomy" => Autonomy.normalize(json["autonomy"])
         }
       }
     ]
@@ -779,7 +828,10 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       tools_off: texts(json["tools_off"]),
       builtin_tools: json["builtin_tools"] != false,
       skills: texts(json["skills"]),
-      mounts: texts(json["mounts"])
+      mounts: texts(json["mounts"]),
+      autonomy: if(is_map(json["inherits"]), do: Autonomy.normalize(json["autonomy"])),
+      inherits: Autonomy.normalize(json["inherits"]),
+      own_servers: if(is_map(json["own_servers"]), do: json["own_servers"])
     }
   end
 
