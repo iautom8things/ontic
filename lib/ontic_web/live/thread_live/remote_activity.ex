@@ -138,10 +138,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     end
   end
 
-  # Where the session reader has the turn: its session and its number there. The reader opens no
-  # session of an opened project.
-  defp reader(_run, _id, {:opened, _only}), do: nil
-
+  # Where the session reader has the turn: its session and its number there.
   defp reader(run, id, only) do
     place =
       case run do

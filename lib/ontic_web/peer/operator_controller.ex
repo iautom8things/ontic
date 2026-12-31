@@ -653,9 +653,9 @@ defmodule OnticWeb.Peer.OperatorController do
       if thread.record,
         do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Threads.topic(thread.record.id))
 
-      # A settle and a new ask, for the cards in their places. An opened thread sends none.
-      if not opened?(conn), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
-      holds = if opened?(conn), do: %{}, else: RemoteHolds.open(thread)
+      # A settle and a new ask, for the cards in their places.
+      if steps?(conn), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
+      holds = if steps?(conn), do: RemoteHolds.open(thread), else: %{}
 
       side = if not opened?(conn), do: side_chat(thread)
       since = DateTime.utc_now()
@@ -1325,11 +1325,11 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # What the owner answered, and what an agent asks now.
   defp maybe_holds(conn, s) do
-    if opened?(conn) do
-      {:ok, conn, s}
-    else
-      {holds, changed} = RemoteHolds.changed(s.thread, s.holds, Scope.one(conn))
+    if steps?(conn) do
+      {holds, changed} = RemoteHolds.changed(s.thread, s.holds, Scope.reach(conn))
       maybe_entries(conn, %{s | holds: holds}, changed)
+    else
+      {:ok, conn, s}
     end
   end
 
@@ -1903,9 +1903,12 @@ defmodule OnticWeb.Peer.OperatorController do
   # What the link may not see is gone there, as what never was.
   def thread_hold(conn, %{"slug" => slug, "ref" => ref}) do
     with %Thread{} = thread <- allowed_thread(conn, slug) do
-      card = if opened?(conn), do: &RemoteHolds.opened_card/3, else: &RemoteHolds.card/3
+      card =
+        if opened?(conn) and not steps?(conn),
+          do: RemoteHolds.opened_card(thread, ref, Scope.one(conn)),
+          else: RemoteHolds.card(thread, ref, Scope.reach(conn))
 
-      case key_focus(conn) != :none && card.(thread, ref, Scope.one(conn)) do
+      case key_focus(conn) != :none && card do
         %{} = card -> json(conn, %{"entry" => card})
         _none -> reply(conn, 410, %{error: "gone"})
       end

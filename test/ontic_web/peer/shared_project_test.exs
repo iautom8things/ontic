@@ -201,8 +201,11 @@ defmodule OnticWeb.Peer.SharedProjectTest do
              Enum.sort(messages ++ files)
 
     steps =
-      for action <- ~w(thread_activity thread_call thread_work thread_lineage thread_info)a,
+      for action <-
+            ~w(thread_activity thread_call thread_work thread_lineage thread_info thread_turn)a,
           do: {OperatorController, action}
+
+    steps = [{ThreadTabsController, :compaction}, {ThreadFilesController, :marks} | steps]
 
     assert passed([thread.id, c.pm.slug], [other.id, c.clerk.slug], :full) ==
              Enum.sort(messages ++ files ++ steps)
@@ -496,6 +499,45 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     test "Session info says what the thread runs on, and no ticket yet", c do
       info = call(:get, thread_path(c.thread.id, "/info")) |> json_response(200)
       assert %{"tickets" => [], "pulls" => [], "about" => %{"harness" => "claude"}} = info
+    end
+
+    test "has the cards of its threads in their places, and none about a closed project", c do
+      row = waiting!(c.pm, c.thread, c.opened)
+      card = decision!(row)
+      closed = decision!(%{row | project_id: c.closed.id}, %{topic: "Quillfeather plan"})
+
+      page = fn -> call(:get, thread_path(c.thread.id)) end
+      held = &for(%{"type" => "held"} = entry <- json_response(&1, 200)["entries"], do: entry)
+      assert [%{"item" => %{"id" => id, "shared" => true}}] = held.(page.())
+      assert id =~ card.ref
+      refute page.().resp_body =~ "Quillfeather"
+
+      one = &call(:get, thread_path(c.thread.id, "/holds/#{&1.ref}"))
+      assert %{"entry" => %{"item" => %{"id" => ^id}}} = json_response(one.(card), 200)
+      assert one.(closed).status == 410
+
+      # Less than all of a thread has a decision card alone, by its ref.
+      tool = tool!(row)
+      assert one.(tool).status == 200
+      allow!(["work"], %{shared_projects: "files"})
+      assert held.(page.()) == []
+      assert one.(card).status == 200
+      assert one.(tool).status == 410
+      assert one.(closed).status == 410
+    end
+
+    test "reads a session of an opened project, which goes on from here alone", c do
+      read = &call(:get, "/peer/v1/sessions/#{&1.id}")
+      assert %{"way" => nil, "agent" => "larkspur-pm agent"} = json_response(read.(c.asker), 200)
+      go_on = "/peer/v1/operator/sessions/#{c.asker.id}/continue"
+      assert call(:post, go_on).status == 404
+
+      closed = thread!(c.closed, c.clerk, "Another plan")
+      closed = session!(c.clerk, %{thread_id: closed.id, project_id: c.closed.id})
+      assert read.(closed).status == 404
+
+      allow!(["work"], %{shared_projects: "files"})
+      assert read.(c.asker).status == 404
     end
 
     test "opens the thread of a helper, and none that works for a closed project", c do
