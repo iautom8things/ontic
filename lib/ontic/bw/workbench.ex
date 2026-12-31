@@ -114,7 +114,8 @@ defmodule Ontic.Bw.Workbench do
   A view of a snapshot: `%{rows:, total:, counts:}`, where `counts` holds
   each view's size under the same search and filters. `params` takes
   `:view`, `:window`, `:q`, `:priority`, `:label`, `:board`, `:status`,
-  `:sort` and `:on_screen` (rows from `resolve_refs/2`).
+  `:sort` and `:on_screen` (rows from `resolve_refs/2`). A row whose `found_by` is `:q` matches
+  it: a linked machine found it in words that stay there.
   """
   @spec query(snapshot(), map()) :: %{rows: [row()], total: non_neg_integer(), counts: map()}
   def query(snapshot, params) do
@@ -245,12 +246,12 @@ defmodule Ontic.Bw.Workbench do
     end
   end
 
-  defp filtered?(%{ticket: ticket, board: board}, params) do
+  defp filtered?(%{ticket: ticket, board: board} = row, params) do
     (blank?(params[:board]) or board.slug == params[:board]) and
       (blank?(params[:priority]) or
          Integer.to_string(priority_number(ticket)) == params[:priority]) and
       (blank?(params[:label]) or params[:label] in (ticket["labels"] || [])) and
-      matches?(ticket, params[:q])
+      (matches?(ticket, params[:q]) or row[:found_by] == params[:q])
   end
 
   defp matches?(ticket, query) do

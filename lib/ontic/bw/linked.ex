@@ -21,7 +21,7 @@ defmodule Ontic.Bw.Linked do
   @page_max 500
   @history 30
   @url_ms 1_000
-  @row ~w(id title status type priority labels created updated_at)
+  @row ~w(id title status type priority labels created updated_at defer_until)
 
   @type domain :: :work | :personal
 

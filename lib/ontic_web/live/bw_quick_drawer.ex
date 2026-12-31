@@ -8,7 +8,9 @@ defmodule OnticWeb.BwQuickDrawer do
   and the ticket ids visible on screen. It scopes to that project's boards
   with a one-tap switch to every board, and lands on On this screen when
   any visible id is a real ticket. The scope is a two-way switch, the
-  project or All boards. It wraps `OnticWeb.BwWorkbench` in `:drawer`
+  project or All boards. On a page of a linked machine the project is the
+  one there, and All boards holds the boards of linked machines too
+  (`OnticWeb.BwWorkbench.There`). It wraps `OnticWeb.BwWorkbench` in `:drawer`
   mode.
 
   Escape and an outside tap run `bwq-escape`: an open ticket goes back to
@@ -19,15 +21,33 @@ defmodule OnticWeb.BwQuickDrawer do
   use OnticWeb, :live_component
 
   alias Ontic.Bw.Store
+  alias Ontic.Fleet.{Remote, Tickets}
   alias Ontic.Projects.{BoardLinks, Project}
+
+  @typedoc "The project of a page of the linked `machine`. Its `slug` is nil where there is none."
+  @type there :: %{machine: String.t(), slug: String.t() | nil, name: String.t() | nil}
 
   @doc """
   The project a page is about, read from what its assigns already hold: a
   project page's project, a project thread's project, or an agent's
-  project. Any other page, or a project not saved yet, gives nil, and the
+  project, here or on a linked machine. Any other page, or a project not saved yet, gives nil, and the
   drawer shows every board.
   """
-  @spec project_for(map()) :: Project.t() | nil
+  @spec project_for(map()) :: Project.t() | there() | nil
+  def project_for(%{remote: %{instance: machine, thread: thread}}) do
+    project = thread[:project] || %{}
+    %{machine: machine, slug: project[:slug], name: project[:name]}
+  end
+
+  def project_for(%{instance: machine, agent: _linked, slug: slug}) when is_binary(machine) do
+    agent = Enum.find(Remote.agents(), &(&1.instance == machine and &1.slug == slug))
+    project = agent[:project_slug]
+    %{machine: machine, slug: project, name: name(machine, project)}
+  end
+
+  def project_for(%{instance: machine, slug: slug, live_action: :remote}) when is_binary(slug),
+    do: %{machine: machine, slug: slug, name: name(machine, slug)}
+
   def project_for(%{project: %Project{id: id} = project}) when is_binary(id), do: project
   def project_for(%{thread: %{project: %Project{} = project}}), do: project
 
@@ -36,19 +56,38 @@ defmodule OnticWeb.BwQuickDrawer do
 
   def project_for(_assigns), do: nil
 
+  defp name(_machine, nil), do: nil
+  defp name(machine, slug), do: (Remote.project(machine, slug) || %{})[:name] || slug
+
   @impl Phoenix.LiveComponent
   def mount(socket),
     do:
       {:ok,
-       assign(socket, open?: false, project: nil, all?: false, refs: [], boards: [], tick: 0)}
+       assign(socket,
+         open?: false,
+         project: nil,
+         machine: nil,
+         all?: false,
+         refs: [],
+         boards: [],
+         there: nil,
+         tick: 0
+       )}
 
   @impl Phoenix.LiveComponent
   def update(%{open: %{} = open}, socket) do
-    project = open[:project]
+    # A linked page without a project has its machine alone.
+    {project, machine} =
+      case open[:project] do
+        %{machine: machine, slug: nil} -> {nil, machine}
+        %{machine: machine} = there -> {there, machine}
+        here -> {here, nil}
+      end
 
     {:ok,
      socket
-     |> assign(open?: true, project: project, all?: is_nil(project), refs: open[:refs] || [])
+     |> assign(open?: true, project: project, machine: machine, all?: is_nil(project))
+     |> assign(refs: open[:refs] || [])
      |> reload()}
   end
 
@@ -74,9 +113,18 @@ defmodule OnticWeb.BwQuickDrawer do
     do: {:noreply, socket |> assign(all?: scope == "all") |> reload()}
 
   defp reload(%{assigns: assigns} = socket) do
-    boards = if assigns.all?, do: Store.boards(), else: BoardLinks.for_project(assigns.project)
-    assign(socket, boards: boards, tick: assigns.tick + 1)
+    {boards, there} = scope(assigns)
+    assign(socket, boards: boards, there: there, tick: assigns.tick + 1)
   end
+
+  # The boards here, and what to ask linked machines for.
+  defp scope(%{all?: true, machine: machine}),
+    do: {Store.boards(), if(Tickets.machines() != [], do: %{machine: machine, slug: nil})}
+
+  defp scope(%{project: %{machine: machine, slug: slug}}),
+    do: {[], %{machine: machine, slug: slug}}
+
+  defp scope(%{project: project}), do: {BoardLinks.for_project(project), nil}
 
   defp close(%{assigns: %{open?: false}} = socket), do: socket
 
@@ -137,6 +185,7 @@ defmodule OnticWeb.BwQuickDrawer do
             id="bwq-workbench"
             mode={:drawer}
             boards={@boards}
+            there={@there}
             refs={@refs}
             tick={@tick}
           />
