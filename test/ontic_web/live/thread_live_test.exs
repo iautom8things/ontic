@@ -2228,10 +2228,11 @@ defmodule OnticWeb.ThreadLiveTest do
   @tag spec: "ontic.web.threads.req.turn_end_lines"
   @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
   @tag spec: "ontic.web.threads.scenario.quota_retry_list"
-  test "a quota object names the reset and lists the other profiles, most headroom first", %{
-    conn: conn,
-    s: s
-  } do
+  test "a quota object names the reset and lists the logins of its own domain first, the spent one last of them",
+       %{
+         conn: conn,
+         s: s
+       } do
     usage!([
       {"claude", "personal", 10},
       {"claude", "k3", 20},
@@ -2273,10 +2274,15 @@ defmodule OnticWeb.ThreadLiveTest do
       |> LazyHTML.query("#{object}-retry-form input[name=pair]")
       |> LazyHTML.attribute("value")
 
-    assert Enum.take(offered, 3) == ["claude:personal", "claude:k3", "codex:team"]
-    # The profile that ended comes last.
-    assert List.last(offered) == "claude:work"
-    assert "codex:work" in offered
+    # Triage is a work project: the same program there first, and personal only after all of work,
+    # however much is left on it.
+    assert Enum.take(offered, 2) == ["claude:k3", "codex:work"]
+    domain = fn pair -> pair |> pair() |> Ontic.Domains.domain_of() end
+    {work, personal} = Enum.split_while(offered, &(domain.(&1) == :work))
+    assert List.last(work) == "claude:work"
+    assert hd(personal) == "claude:personal"
+    assert Enum.all?(personal, &(domain.(&1) == :personal))
+    assert has_element?(view, "#{object}-retry", "Retry on Claude, k3")
 
     assert offered ==
              Enum.map(
@@ -2287,16 +2293,32 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, "#{object}-retry-claude\\:personal", "90% left")
   end
 
+  defp pair(value) do
+    [harness, profile] = String.split(value, ":")
+    {String.to_existing_atom(harness), profile}
+  end
+
   @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
-  test "Antigravity's one login comes last after its quota ran out, whatever the project called it" do
+  test "Antigravity's one login comes last of its domain after its quota ran out, whatever the project called it" do
     usage!([{"claude", "personal", 60}, {"codex", "team", 80}, {"antigravity", "default", 5}])
 
     for profile <- ["default", "personal", "work"] do
       ended = %Session{harness: :antigravity, profile: profile, end_reason: :quota}
       offered = Thread.retry(Thread.load("triage-pm"), ended).allowed
-      assert List.last(offered).harness == :antigravity
+      spent = Enum.find(offered, &(&1.harness == :antigravity))
+      assert offered |> Enum.filter(&(&1.domain == spent.domain)) |> List.last() == spent
       assert length(offered) > 1
     end
+  end
+
+  @tag spec: "ontic.domains.req.retry_list"
+  test "without a project the headroom alone orders the logins, whatever their domain" do
+    usage!([{"claude", "personal", 10}, {"claude", "k3", 20}, {"codex", "team", 5}])
+    ended = %Session{harness: :claude, profile: "work", end_reason: :quota}
+    offered = Thread.retry(%Thread{kind: :chat, project: nil}, ended).allowed
+    pairs = for login <- offered, do: "#{login.harness}:#{login.profile}"
+    assert Enum.take(pairs, 2) == ["codex:team", "claude:personal"]
+    assert List.last(pairs) == "claude:work"
   end
 
   @tag spec: "ontic.web.threads.req.turn_end_lines"
@@ -2326,7 +2348,7 @@ defmodule OnticWeb.ThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
-  test "Retry offers every login by headroom and starts there with the handoff",
+  test "Retry offers every login, the project's own domain and program first, and starts there with the handoff",
        %{conn: conn, log: log} do
     usage!([{"claude", "personal", 10}, {"codex", "team", 30}, {"antigravity", "personal", 70}])
     %{agent: env} = env_pm!()
@@ -2355,11 +2377,13 @@ defmodule OnticWeb.ThreadLiveTest do
       |> LazyHTML.query("#{object}-retry-form input[name=pair]")
       |> LazyHTML.attribute("value")
 
-    assert Enum.take(offered, 3) == ["claude:personal", "codex:team", "antigravity:default"]
+    # The project is personal, and so is the team login of the program that ended.
+    assert Enum.take(offered, 3) == ["codex:team", "claude:personal", "antigravity:default"]
 
     for pair <- ~w(claude:work claude:k3 codex:work), do: assert(pair in offered)
     assert text(view, "#{object}-retry-claude\\:personal") == "Claude personal 90% left"
 
+    view |> form("#{object}-retry-form", %{"pair" => "claude:personal"}) |> render_change()
     view |> element("#{object}-retry") |> render_click()
     wait(fn -> length(starts(log)) == 2 end)
     new = List.last(starts(log))["session"]
@@ -2445,7 +2469,8 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, "#composer-quota[data-level=used_up]")
     assert has_element?(view, "#toolbar-ring-codex-cGVyc29uYWw[aria-current=true]")
 
-    view |> element("#{object}-retry") |> render_click()
+    view |> form("#{object}-retry-form", %{"pair" => "claude:personal"}) |> render_change()
+    view |> element("#{object}-retry", "Retry on Claude, personal") |> render_click()
     wait(fn -> length(starts(log)) == 2 end)
     new = List.last(starts(log))["session"]
     wait(fn -> Repo.get!(Session, new).status == :idle end)
@@ -2501,7 +2526,8 @@ defmodule OnticWeb.ThreadLiveTest do
     await_status(id, :ended)
     settle(view)
 
-    view |> element("#ended-#{id}-retry") |> render_click()
+    view |> form("#ended-#{id}-retry-form", %{"pair" => "claude:personal"}) |> render_change()
+    view |> element("#ended-#{id}-retry", "Retry on Claude, personal") |> render_click()
     wait(fn -> length(starts(log)) == 2 end)
     new = List.last(starts(log))["session"]
 

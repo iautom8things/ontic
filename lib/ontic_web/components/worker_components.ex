@@ -682,9 +682,9 @@ defmodule OnticWeb.WorkerComponents do
 
   @doc """
   A worker whose session ended on its quota or an expired login, as a turn
-  that ended early: what happened and when, and "Run it again on" with up
-  to three allowed profiles, most headroom first, the refused ones in a fold
-  with their reasons, Retry on the picked profile through the
+  that ended early: what happened and when, and "Run it again on" with the
+  allowed profiles as `OnticWeb.ThreadLive.Thread.retry/2` orders them, the refused ones in a
+  fold with their reasons, Retry on the picked profile through the
   workers.start path (ontic.workers.turns_ended_early), and Dismiss, which
   marks it stopped (ontic.workers.stop).
   """
