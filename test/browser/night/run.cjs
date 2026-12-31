@@ -3200,6 +3200,29 @@ const checks = [
     const text = await card.innerText()
     for (const name of ["Agents", "tides", "charts"]) must(text.includes(name), name + " is not in " + text)
   }},
+  // From Edit agent on a linked thread to the versions of its agent there, and back to an earlier one.
+  ...["desk", "phone"].map(size => ({name: size + " restores a version from Edit agent on a linked thread", ...(size === "phone" && {size}), async run({page, go}) {
+    await go("/instances/buildbox/chat/triage-pm")
+    if (size === "phone") await page.locator("#thread-more-toggle").click()
+    await page.click(size === "phone" ? "#thread-definition-phone" : "#thread-definition")
+    const before = Number((await page.innerText("#edit-agent-version")).match(/\d+/)[0])
+    await page.fill("#edit-agent-form textarea[name=instructions]", "Read the tide table first, " + size + ".")
+    await page.click("#edit-agent-save")
+    await page.locator("#edit-agent-saved", {hasText: "Saved as v" + (before + 1)}).waitFor()
+    const link = page.locator("#edit-agent-history")
+    await link.scrollIntoViewIfNeeded()
+    await page.screenshot({path: path.join(proof, size + "-agent-history-link.png")})
+    await link.click()
+    await page.waitForURL(url => url.pathname === "/instances/buildbox/agents/triage-pm")
+    await page.click("#version-" + (before + 1) + "-toggle")
+    await page.locator("#version-" + (before + 1) + "-diff", {hasText: "Read the tide table first, " + size}).waitFor()
+    await page.locator("#linked-agent-history").scrollIntoViewIfNeeded()
+    await page.screenshot({path: path.join(proof, size + "-agent-history.png")})
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    must(wide <= 0, "The page scrolls sideways by " + wide)
+    await page.click("#restore-" + before)
+    await page.locator("#linked-agent-said", {hasText: "Restored v" + before + " as v" + (before + 2)}).waitFor()
+  }})),
   {name: "a waiting row shows its machine and its state whole", async run({other, page, go}) {
     await other({ask: "Restore test of the backup", question: "Which copy first?"})
     await go("/")

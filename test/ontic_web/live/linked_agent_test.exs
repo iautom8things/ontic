@@ -164,6 +164,16 @@ defmodule OnticWeb.LinkedAgentTest do
     refute has_element?(view, "#edit-agent")
   end
 
+  test "the sheet leads to the agent's page there, which has its versions", c do
+    page = "/instances/annex/agents/#{c.agent.slug}"
+    # The slug of a project's thread is not the one of its agent.
+    thread = thread!(c)
+    annex!(thread.id)
+    view = sheet!(c.conn, thread.id)
+    link = "#edit-agent-history[href='#{page}']"
+    assert has_element?(view, link, "Version history and Restore")
+  end
+
   test "an agent that changed there meanwhile is not overwritten, and the edit stays", c do
     annex!(c.agent.slug)
     view = sheet!(c.conn, c.agent.slug)

@@ -19,6 +19,7 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
   import OnticWeb.Components.Marks, only: [instance_tag: 1]
   import OnticWeb.ShellComponents, only: [archived_agent: 2, lamp: 1]
 
+  alias Ontic.Fleet.Remote
   alias OnticWeb.Components.LinkedAgentFields
   alias OnticWeb.ThreadLive.RemoteAgent
 
@@ -286,6 +287,14 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
               <span :if={!@agent.offers}>
                 To change tools and skills from here, update Ontic on {@instance}.
               </span>
+              <.link
+                :if={@agent.slug && is_binary(@thread)}
+                id="edit-agent-history"
+                navigate={Remote.agent_path(@instance, @agent.slug)}
+                class="font-semibold text-ink underline underline-offset-2"
+              >
+                Version history and Restore
+              </.link>
             </p>
           </div>
           <footer class="grid shrink-0 gap-3 border-t border-line px-4 pt-3 pb-safe-sheet desk:pb-3">
