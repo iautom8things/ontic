@@ -2087,7 +2087,11 @@ defmodule OnticWeb.Peer.OperatorController do
         _ = session && Thread.end_for_switch(session, picked)
         topic = Thread.topic(thread)
         Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, :switched})
-        json(conn, %{"outcome" => "switched"})
+
+        json(conn, %{
+          "outcome" => "switched",
+          "note" => Ontic.Threads.stays_personal(thread.record)
+        })
       else
         {:error, :no_change} -> json(conn, %{"outcome" => "switched"})
         {:error, {_kind, words}} -> reply(conn, 422, %{error: words})

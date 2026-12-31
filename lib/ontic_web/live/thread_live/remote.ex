@@ -6711,6 +6711,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, :stop, _}, {:ok, {:ok, answer}}, socket),
     do: {:noreply, offer(socket, answer)}
 
+  def handle_async({:remote, :switch, _}, {:ok, {:ok, %{"note" => "" <> _ = note}}}, socket),
+    do: {:noreply, put_flash(socket, :info, note)}
+
   def handle_async({:remote, action, _}, {:ok, {:ok, _answer}}, socket)
       when action in [:end, :switch],
       do: {:noreply, socket}

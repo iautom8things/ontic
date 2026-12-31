@@ -2028,7 +2028,7 @@ defmodule Ontic.Attention do
         awaiting_workers?: Map.get(t, :awaiting_workers?, false),
         helpers_count: length(Map.get(t, :helpers, []))
       }
-      |> Map.merge(Map.take(t, [:standalone_profile]))
+      |> Map.merge(Map.take(t, [:standalone_profile, :standalone_domain]))
       |> Map.merge(if(open?, do: open_fields(t), else: %{}))
     end)
   end

@@ -10,6 +10,7 @@ defmodule Ontic.Threads.Lineage do
   `helper:<session id>`, with `<machine>:` before another machine's.
   """
   import Ecto.Query
+  import Ontic.Threads.Thread, only: [own_domain: 2]
   import Ontic.Repo.Dialect, only: [json_text: 2, one_of: 2]
 
   alias Ontic.Agents.{Agent, Presence}
@@ -430,7 +431,7 @@ defmodule Ontic.Threads.Lineage do
                 "CASE WHEN ? IS NOT NULL THEN ? ELSE coalesce(?, 'work') END",
                 t.project_id,
                 p.domain,
-                d.domain
+                own_domain(t, d)
               ),
               p.domain
             )

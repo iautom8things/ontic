@@ -10,6 +10,7 @@ defmodule OnticWeb.Entities do
   looked up, nil for a key nothing matches, so a key is read once.
   """
   import Ecto.Query, only: [from: 2, union_all: 2]
+  import Ontic.Threads.Thread, only: [own_domain: 2]
 
   use OnticWeb, :verified_routes
 
@@ -294,7 +295,7 @@ defmodule OnticWeb.Entities do
         left_join: d in ProfileDomain,
         on: d.harness == t.harness and d.profile == t.profile,
         where: t.id in ^ids,
-        select: {t, coalesce(p.domain, d.domain), p.space_id}
+        select: {t, coalesce(p.domain, own_domain(t, d)), p.space_id}
 
     Map.new(Repo.all(query), fn {t, domain, space} ->
       {t.id, {t, domain || :work, space}}

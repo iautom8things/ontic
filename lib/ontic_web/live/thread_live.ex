@@ -7893,6 +7893,8 @@ defmodule OnticWeb.ThreadLive do
   # fills in place, so the divider always reads after it.
   defp switched(socket, picked) do
     before = current_runs(socket.assigns.thread)
+    personal = Threads.stays_personal(socket.assigns.thread.record)
+    socket = if personal, do: put_flash(socket, :info, personal), else: socket
     now = DateTime.utc_now()
     id = socket.assigns.session_id
     live? = id != nil and Thread.end_for_switch(socket.assigns.session, picked) == :ok

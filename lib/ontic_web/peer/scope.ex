@@ -418,8 +418,18 @@ defmodule OnticWeb.Peer.Scope do
       left_join: d in ProfileDomain,
       on: d.harness == t.harness and d.profile == t.profile,
       where: is_nil(t.project_id),
-      where: d.domain == ^domain or (is_nil(d.domain) and ^(domain == :work))
+      where: ^own(domain)
   end
+
+  defp own(:personal), do: dynamic([t, d], t.domain == :personal or d.domain == :personal)
+
+  defp own(:work),
+    do:
+      dynamic(
+        [t, d],
+        (is_nil(t.domain) or t.domain != :personal) and
+          (is_nil(d.domain) or d.domain != :personal)
+      )
 
   # The sessions that `session_domain/1` gives `domain` by their login. The others have it from
   # a project, a thread, a worker or the session that asked for them, which are asked themselves.

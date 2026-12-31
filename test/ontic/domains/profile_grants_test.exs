@@ -29,7 +29,7 @@ defmodule Ontic.Domains.ProfileGrantsTest do
 
   @tag spec: "ontic.domains.req.grant_parity"
   @tag spec: "ontic.domains.req.scoped_reads"
-  test "marking a profile work narrows a plain chat at once and leaves the chief of staff alone" do
+  test "marking a profile work narrows its new sessions, and its personal chat stays personal" do
     profile = {:claude, "parity"}
     assert {:ok, _} = Domains.set_profile_domain(:owner, profile, :personal)
     {:ok, private} = Projects.create(:owner, %{name: "Private", domain: :personal})
@@ -68,7 +68,8 @@ defmodule Ontic.Domains.ProfileGrantsTest do
                  select: {type(grant_change.old, :map), type(g.active, :boolean)}
              )
 
-    assert Threads.domain(chat) == :work
+    # What was said in it is personal (ontic.domains.req.thread_domain_now).
+    assert Threads.domain(chat) == :personal
     plain = ToolsHelpers.session!(Agents.get("plain"), harness: :claude, profile: "parity")
     refute Projects.get(private.id, as: ToolsHelpers.ctx(plain).scope)
 

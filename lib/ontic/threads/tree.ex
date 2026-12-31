@@ -21,6 +21,7 @@ defmodule Ontic.Threads.Tree do
   One read serves every row. It walks in memory and never visits a row twice, so a loop ends.
   """
   import Ecto.Query, only: [from: 2]
+  import Ontic.Threads.Thread, only: [own_domain: 2]
   import Ontic.Compat.LegacyOwner, only: [by_owner?: 1]
   import Ontic.Repo.Dialect, only: [json_text: 2]
 
@@ -384,7 +385,7 @@ defmodule Ontic.Threads.Tree do
              settled_at: t.settled_at,
              archived_at: t.archived_at,
              project_domain: p.domain,
-             profile_domain: d.domain
+             profile_domain: own_domain(t, d)
            }}
     )
     |> Map.new(fn {id, t} ->

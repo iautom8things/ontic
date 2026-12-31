@@ -893,6 +893,7 @@ defmodule OnticWeb.PrWatchView do
                   title: t.title,
                   agent_id: t.agent_id,
                   project_id: t.project_id,
+                  domain: t.domain,
                   harness: t.harness,
                   profile: t.profile
                 }
@@ -908,6 +909,7 @@ defmodule OnticWeb.PrWatchView do
                        title: t.title,
                        agent_id: t.agent_id,
                        project_id: t.project_id,
+                       domain: t.domain,
                        harness: t.harness,
                        profile: t.profile
                      }
@@ -1035,7 +1037,7 @@ defmodule OnticWeb.PrWatchView do
       for t <- threads,
           agent = agent_by_id[t.agent_id],
           proj = t.project_id && projects_by_id[t.project_id],
-          dom = (proj && proj.domain) || Map.get(profile_domains, {t.harness, t.profile}, :work),
+          dom = (proj && proj.domain) || own_domain(t, profile_domains),
           target_domain_ok?.(dom, proj) do
         label = Thread.display_title(t.title) || (agent && agent.name) || "Thread"
 
@@ -2443,6 +2445,10 @@ defmodule OnticWeb.PrWatchView do
   end
 
   ## Internal grouping & context
+
+  # As `Ontic.Threads.domain/3` has it.
+  defp own_domain(%{domain: :personal}, _logins), do: :personal
+  defp own_domain(thread, logins), do: Map.get(logins, {thread.harness, thread.profile}, :work)
 
   defp build_context(projects, threads, workers, agents, focus) do
     projects_by_id = Map.new(projects, &{&1.id, &1})
