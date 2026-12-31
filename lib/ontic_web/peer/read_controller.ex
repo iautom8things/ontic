@@ -34,7 +34,8 @@ defmodule OnticWeb.Peer.ReadController do
       the parameters of the snapshot and for the same key. 404 when something changed since.
     * `GET /peer/v1/events` - server-sent events: `ready` when the stream
       opens, then `invalidate` at most every 200 ms after a local change
-      on attention, threads, workers or the host catalog, and for this
+      on attention, threads, workers or the host catalog (with `step` in its data when
+      nothing changed but what a worker does), and for this
       machine's CPU load when its band changes or at most every 30 s,
       `outbox` at once when an agent
       here queues a message for the reading machine
@@ -1875,6 +1876,8 @@ defmodule OnticWeb.Peer.ReadController do
             load?: params["load"] == "1",
             load: nil,
             later: nil,
+            # Whether the next `invalidate` tells of nothing but these.
+            step?: false,
             artifacts: nil,
             facts: nil
           })
@@ -1936,8 +1939,9 @@ defmodule OnticWeb.Peer.ReadController do
       :peer_flush ->
         if timers.load, do: Process.cancel_timer(timers.load)
         with {ref, _due} <- timers.later, do: Process.cancel_timer(ref)
-        timers = %{timers | flush: nil, load: nil, later: nil}
-        send_event(conn, "event: invalidate\ndata: {}\n\n", timers)
+        data = if timers.step?, do: ~s({"step":true}), else: "{}"
+        timers = %{timers | flush: nil, load: nil, later: nil, step?: false}
+        send_event(conn, "event: invalidate\ndata: #{data}\n\n", timers)
 
       :peer_heartbeat ->
         heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
@@ -2012,7 +2016,7 @@ defmodule OnticWeb.Peer.ReadController do
         stream(conn, queue_later(timers, @activity_ms))
 
       :peer_later when timers.later != nil ->
-        stream(conn, queue_flush(%{timers | later: nil}))
+        stream(conn, queue_flush(%{timers | later: nil, step?: timers.flush == nil}))
 
       message ->
         timers = if artifacts?(message), do: queue_artifacts(timers), else: timers
@@ -2020,7 +2024,7 @@ defmodule OnticWeb.Peer.ReadController do
         if FactSync.asked?(message, timers.peer), do: send(self(), :peer_facts)
 
         if local_change?(message),
-          do: stream(conn, queue_flush(timers)),
+          do: stream(conn, queue_flush(%{timers | step?: false})),
           else: stream(conn, timers)
     end
   end

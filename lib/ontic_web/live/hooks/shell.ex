@@ -188,6 +188,7 @@ defmodule OnticWeb.Live.Shell do
         Phoenix.PubSub.subscribe(Ontic.PubSub, spaces_topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, "profiles")
         Phoenix.PubSub.subscribe(Ontic.PubSub, Peer.topic())
+        Peer.look()
         Phoenix.PubSub.subscribe(Ontic.PubSub, HostLoad.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, HostTelemetry.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Repo.Watch.topic())

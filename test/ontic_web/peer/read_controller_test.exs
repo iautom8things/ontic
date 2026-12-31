@@ -829,9 +829,11 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     refute_received {:flush_timer, _, _, _}
     assert_receive {:flush_timer, ^pid, :peer_flush, 200}, 3_000
 
-    # What else changes meanwhile goes out in the same event.
+    # It says that it is for steps alone, so a reader with no page open can wait.
     send(pid, :peer_flush)
-    assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
+    assert_receive {:fleet_stream, 1, ~s(event: invalidate\ndata: {"step":true}\n\n)}
+
+    # What else changes meanwhile goes out in the same event.
     send(pid, {:workers, :activity, "bw-1"})
     send(pid, {:attention, :changed})
     assert_receive {:flush_timer, ^pid, :peer_flush, 200}
