@@ -82,7 +82,10 @@ defmodule Ontic.Runtime.RuntimeGlobalTest do
       assert [{^id, jti}] = Runtime.active_mcpd_sessions()
       assert :ok = Runtime.close(id)
       assert_receive {:close_waiting, request_pid}
-      [watcher] = Task.Supervisor.children(Ontic.Mcpd.SessionTasks) -- [request_pid]
+      # The close also deletes the session's temporary folder in a task of the same supervisor.
+      {:dictionary, dict} = Process.info(request_pid, :dictionary)
+      [watcher | _] = dict[:"$callers"]
+      assert watcher in Task.Supervisor.children(Ontic.Mcpd.SessionTasks)
       watcher_ref = Process.monitor(watcher)
       request_ref = Process.monitor(request_pid)
 

@@ -13,7 +13,7 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
   import Ontic.RuntimeCase, only: [eventually: 2]
 
   alias Ontic.{FleetStub, Instances, Ledger, Memory, Projects, TestEnv}
-  alias Ontic.Fleet.FactSync
+  alias Ontic.Fleet.{FactSync, Store}
   alias Ontic.Fleet.FactSync.Exchange
   alias Ontic.Ontology
   alias Ontic.Ontology.{Fact, Node, Sync}
@@ -527,14 +527,23 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
 
     assert length(on(ctx.annex, fn -> texts(ctx.there) end)) == 1
 
-    # The other machine can be away for days, so a restart keeps what was known.
-    before = FactSync.standing(ctx.here.id)
+    # The other machine can be away for days, so a restart keeps what was known. The process has
+    # one name, so a machine of another test can start a run here at any time. With annex away
+    # that run changes nothing.
+    stop_supervised!({Ontic.Fleet.Peer, "annex"})
+    Store.update("annex", &%{&1 | status: :offline})
+    until(fn -> FactSync.running() == [] end)
+    before = known(ctx.here)
     stop_supervised!(FactSync)
     assert FactSync.standing(ctx.here.id) == []
     sync!(pause_ms: 0, settle_ms: 60_000, file: Ontic.Env.get(FactSync)[:file])
     start_supervised!({FactSync, callers: [self()]})
-    assert FactSync.standing(ctx.here.id) == before
+    assert [%{machine: "annex", state: :same, at: %DateTime{}}] = before
+    assert known(ctx.here) == before
   end
+
+  defp known(project),
+    do: for(one <- FactSync.standing(project.id), do: Map.delete(one, :running?))
 
   test "a statement that stands in another project there stays here, and both machines count it",
        ctx do

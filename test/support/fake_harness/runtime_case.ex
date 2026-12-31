@@ -43,7 +43,21 @@ defmodule Ontic.RuntimeCase do
   def start!(agent, opts \\ []) do
     {:ok, id} = Ontic.Runtime.start_session(agent, opts)
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Runtime.topic(id))
+    hear_start(id)
     id
+  end
+
+  # The program can report its start before the test listens. The session keeps that event, so
+  # a test that did not hear it gets it here.
+  defp hear_start(id) do
+    with %{recent_events: events} <- Ontic.Runtime.info(id) do
+      {:messages, heard} = Process.info(self(), :messages)
+
+      for %{event: {:session_started, _}} = stamped <- events,
+          message = {:session, id, {:event, stamped}},
+          message not in heard,
+          do: send(self(), message)
+    end
   end
 
   @doc "Waits for a session's status broadcast."
