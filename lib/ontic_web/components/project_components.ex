@@ -506,7 +506,7 @@ defmodule OnticWeb.ProjectComponents do
           <.icon_button
             :if={is_nil(@project.archived_at)}
             id="head-pin"
-            icon={if @project.rail_pinned, do: "hero-bookmark-solid", else: "hero-bookmark"}
+            icon={Ontic.Icons.of(if(@project.rail_pinned, do: :unpin, else: :pin), :mini)}
             label={if @project.rail_pinned, do: "Unpin from sidebar", else: "Pin to sidebar"}
             title={if @project.rail_pinned, do: "Unpin from sidebar", else: "Pin to sidebar"}
             phx-click="pin-toggle"

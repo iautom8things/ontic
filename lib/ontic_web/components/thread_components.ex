@@ -39,7 +39,8 @@ defmodule OnticWeb.ThreadComponents do
     PageLinks,
     PullLinks,
     SessionComponents,
-    ShellComponents
+    ShellComponents,
+    Wakes
   }
 
   alias OnticWeb.ThreadLive.{CouncilRoom, Entries, Thread}
@@ -156,7 +157,7 @@ defmodule OnticWeb.ThreadComponents do
     assigns =
       assign(assigns,
         state?: assigns.thread != nil and not quiet_start?(assigns),
-        guard_words: guard_words(assigns.guard),
+        wakes?: Wakes.line(assigns.guard) != nil,
         # What waits in the thread itself is the workbench's count, and no second one here.
         activity_waiting: max(assigns.activity_waiting - assigns.asks_open, 0)
       )
@@ -318,7 +319,7 @@ defmodule OnticWeb.ThreadComponents do
             {tuck}
           </ShellComponents.lamp>
           <span
-            :if={@guard_words && @guard_words != ""}
+            :if={@wakes?}
             data-pill-dot
             aria-hidden="true"
             class="max-desk:hidden panel:@max-3xl:hidden"
@@ -710,34 +711,28 @@ defmodule OnticWeb.ThreadComponents do
     )
   end
 
-  @doc "What guards the thread, in the header's line, which opens the Ledger. Nothing without a guard."
+  @doc "When the thread wakes, in the header's line, which opens the Ledger. Nothing when nothing will."
   attr :guard, :map, required: true
 
   def guard_line(assigns) do
-    assigns = assign(assigns, :guard_words, guard_words(assigns.guard))
+    assigns =
+      assign(assigns, line: Wakes.line(assigns.guard), counts: Wakes.counts(assigns.guard))
 
     ~H"""
     <button
-      :if={@guard_words}
+      :if={@line}
       id="thread-guard"
       type="button"
       phx-click="inspect_tab"
       phx-value-tab="ledger"
-      title={
-        if @guard.next_run_at,
-          do: "Guarded · #{@guard_words} · next #{Stamp.stamp(@guard.next_run_at)}",
-          else: "Guarded · #{@guard_words}"
-      }
+      title={@line <> " · " <> @counts}
       class="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-sm whitespace-nowrap text-ink-2 hover:text-ink hover:underline max-desk:hidden"
     >
-      <.icon name="hero-clock-micro" class="size-3.5 shrink-0 text-icon" />
+      <.icon name={Ontic.Icons.of(:wakes)} class="size-3.5 shrink-0 text-icon" />
       <span class="min-w-0 truncate @max-lg:sr-only">
-        <span class="@max-5xl:sr-only">Guarded · </span>{@guard_words}<span
-          :if={@guard.next_run_at}
-          class="@max-2xl:sr-only panel:@max-3xl:sr-only"
-        > · <span class="sr-only">next </span>{Stamp.stamp(@guard.next_run_at)}</span>
+        {@line}<span class="@max-5xl:sr-only"> · {@counts}</span>
       </span>
-      <span :if={@guard.next_run_at} class="sr-only">
+      <span :if={@guard[:next_run_at]} class="sr-only">
         (<.clock id="thread-guard-countdown" until={@guard.next_run_at} />)
       </span>
     </button>
@@ -772,29 +767,6 @@ defmodule OnticWeb.ThreadComponents do
     </button>
     """
   end
-
-  @doc """
-  What guards a thread in words, such as "1 timer, 2 routines", or nil: the
-  desk header's guard line and Inspector Context on the phone.
-  """
-  @spec guard_words(map() | nil) :: String.t() | nil
-  def guard_words(%{} = g) do
-    watches = (g[:active_watches] || 0) + (g[:paused_watches] || 0) + (g[:held_watches] || 0)
-    routines = g[:routines] || 0
-
-    case [
-           if(watches > 0, do: "#{watches} #{if watches == 1, do: "timer", else: "timers"}"),
-           if(routines > 0,
-             do: "#{routines} #{if routines == 1, do: "routine", else: "routines"}"
-           )
-         ]
-         |> Enum.reject(&is_nil/1) do
-      [] -> nil
-      parts -> Enum.join(parts, ", ")
-    end
-  end
-
-  def guard_words(_), do: nil
 
   attr :thread, :map, required: true
   attr :mode, :atom, default: nil
@@ -1215,7 +1187,7 @@ defmodule OnticWeb.ThreadComponents do
 
     %{
       id: "#{id}-#{act}",
-      icon: "hero-pin-mini",
+      icon: Ontic.Icons.of(if(tuck.pinned_at, do: :unpin, else: :pin), :mini),
       label: label,
       on_pick: send.("thread_#{act}", %{})
     }
@@ -1241,7 +1213,7 @@ defmodule OnticWeb.ThreadComponents do
     for true <- [snoozed?(tuck)],
         do: %{
           id: id <> "-wake",
-          icon: "hero-bell-alert-mini",
+          icon: Ontic.Icons.of(:wake_now, :mini),
           label: "Wake thread now",
           on_pick: send.("thread_wake", %{})
         }
@@ -1251,7 +1223,7 @@ defmodule OnticWeb.ThreadComponents do
     [
       %{
         id: id <> "-hour",
-        icon: "hero-clock-mini",
+        icon: Ontic.Icons.of(:time, :mini),
         label: "In 1 hour",
         heading: "Snooze until",
         on_pick: send.("thread_snooze", %{pick: "hour"})
@@ -1352,7 +1324,7 @@ defmodule OnticWeb.ThreadComponents do
         label={if(@words, do: @words <> ". Snooze until another time", else: "Snooze until")}
         class="flex min-h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md border border-transparent px-3.5 text-meta font-semibold text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink aria-expanded:bg-hover max-desk:min-h-(--o-hit)"
       >
-        <.icon name="hero-bell-snooze-mini" class="size-4 shrink-0" />
+        <.icon name={Ontic.Icons.of(:snooze, :mini)} class="size-4 shrink-0" />
         <span class="min-w-0 truncate">{@words || "Snooze until"}</span>
       </:trigger>
       <:item :for={item <- @times} id={item.id} icon={item.icon} on_pick={item.on_pick}>
@@ -1437,9 +1409,9 @@ defmodule OnticWeb.ThreadComponents do
 
   # The trigger shows the state the thread is in, so the header reads it
   # without opening the menu.
-  defp tuck_icon(_settled?, true), do: "hero-clock-mini"
+  defp tuck_icon(_settled?, true), do: Ontic.Icons.of(:snooze, :mini)
   defp tuck_icon(true, _snoozed?), do: "hero-check-circle-mini"
-  defp tuck_icon(_settled?, _snoozed?), do: "hero-bell-snooze-mini"
+  defp tuck_icon(_settled?, _snoozed?), do: Ontic.Icons.of(:snooze, :mini)
 
   defp tuck_label(_settled?, true), do: "Snoozed. Wake, settle or snooze this thread again"
   defp tuck_label(true, _snoozed?), do: "Settled. Bring this thread back or snooze it"
@@ -3909,7 +3881,7 @@ defmodule OnticWeb.ThreadComponents do
       <p class="flex flex-wrap items-center justify-end gap-x-2 text-caption text-graphite tabular-nums">
         <span :if={@entry[:from]} data-from>From {@entry.from}</span>
         <span :if={@entry.queued} class="inline-flex items-center gap-1 font-semibold text-ink-2">
-          <.icon name="hero-clock-micro" class="size-3.5" />
+          <.icon name={Ontic.Icons.of(:queued)} class="size-3.5" />
           {@entry[:kept] || reads(@entry, @next_step)}
         </span>
         <span :if={@entry.queued} class="inline-flex flex-wrap items-center justify-end gap-2">
@@ -9725,7 +9697,7 @@ defmodule OnticWeb.ThreadComponents do
       <div class="overflow-hidden rounded-obj border border-line bg-raised shadow-xs">
         <div :if={@items != []} class="max-desk:hidden">
           <p class="flex items-center gap-2 border-b border-line bg-tray px-4 py-2.5 text-meta font-semibold text-ink">
-            <.icon name="hero-clock-micro" class="size-4 text-icon" /> Since you were here
+            <.icon name={Ontic.Icons.of(:time)} class="size-4 text-icon" /> Since you were here
             <span :if={@from} class="font-normal text-graphite">
               {Stamp.stamp(@from)}
             </span>
@@ -9741,7 +9713,7 @@ defmodule OnticWeb.ThreadComponents do
         </div>
         <details :if={@items != []} id="since-fold" class="group/since desk:hidden">
           <summary class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-2 px-4 text-meta [&::-webkit-details-marker]:hidden">
-            <.icon name="hero-clock-micro" class="size-4 shrink-0 text-icon" />
+            <.icon name={Ontic.Icons.of(:time)} class="size-4 shrink-0 text-icon" />
             <span class="min-w-0 flex-1 truncate">
               <b class="font-semibold">Since you were here:</b> {@summary}
             </span>
@@ -9766,7 +9738,7 @@ defmodule OnticWeb.ThreadComponents do
             @items != [] && "border-t border-line"
           ]}
         >
-          <.icon name="hero-clock-micro" class="size-4 text-icon" />
+          <.icon name={Ontic.Icons.of(:time)} class="size-4 text-icon" />
           <span>Last session:</span>
           <.link
             navigate={@last.path}
@@ -10651,7 +10623,7 @@ defmodule OnticWeb.ThreadComponents do
             >
             </p>
             <span class="flex items-center gap-1.5 text-caption text-graphite">
-              <.icon name="hero-clock" class="size-4 text-graphite" />
+              <.icon name={Ontic.Icons.of(:queued)} class="size-4 text-graphite" />
               <span data-pending-note hidden></span>
             </span>
           </div>
@@ -12138,7 +12110,7 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  defp remote_icon(%{kind: kind}) when kind in [:queued, :held], do: "hero-clock-micro"
+  defp remote_icon(%{kind: kind}) when kind in [:queued, :held], do: Ontic.Icons.of(:queued)
   defp remote_icon(%{kind: :failed}), do: "hero-exclamation-circle-micro"
   defp remote_icon(%{kind: :denied}), do: "hero-no-symbol-micro"
   defp remote_icon(nil), do: "hero-paper-airplane-micro"

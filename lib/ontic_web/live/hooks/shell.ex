@@ -2447,7 +2447,10 @@ defmodule OnticWeb.Live.Shell do
 
   defp put_guard(row, thread) do
     count = Map.get(thread, :guard_count) || 0
-    if count > 0, do: Map.put(row, :guard_count, count), else: row
+
+    if count > 0,
+      do: Map.merge(row, %{guard_count: count, guard: thread[:guard]}),
+      else: row
   end
 
   # What a live row says beyond its presence, each only when set, so a

@@ -84,7 +84,7 @@ defmodule OnticWeb.Components.ThreadContextComponents do
         can_rotate?: can_rotate?,
         settings_link: settings_link,
         truth_href: truth_href,
-        guard_words: OnticWeb.ThreadComponents.guard_words(assigns.guard)
+        wakes: OnticWeb.Wakes.title(assigns.guard)
       )
 
     ~H"""
@@ -94,7 +94,7 @@ defmodule OnticWeb.Components.ThreadContextComponents do
     >
       <%!-- The desk header's status, read here on the phone. --%>
       <section
-        :if={@autonomy_pill || @guard_words}
+        :if={@autonomy_pill || @wakes}
         id="context-thread-status"
         class="grid min-w-0 grid-cols-1 gap-1 desk:hidden"
       >
@@ -111,17 +111,15 @@ defmodule OnticWeb.Components.ThreadContextComponents do
           <span class="truncate">{@autonomy_pill.label}</span>
         </p>
         <button
-          :if={@guard_words}
+          :if={@wakes}
           id="context-guard"
           type="button"
           phx-click="inspect_tab"
           phx-value-tab="ledger"
           class="flex min-h-(--o-hit) min-w-0 cursor-pointer items-center gap-2 rounded-md text-left text-body-sm text-ink hover:bg-hover"
         >
-          <.icon name="hero-clock-mini" class="size-4 shrink-0 text-icon" />
-          <span class="min-w-0 flex-1 truncate">
-            Guarded · {@guard_words}<span :if={@guard.next_run_at}> · next {Stamp.stamp(@guard.next_run_at)}</span>
-          </span>
+          <.icon name={Ontic.Icons.of(:wakes, :mini)} class="size-4 shrink-0 text-icon" />
+          <span class="min-w-0 flex-1 truncate">{@wakes}</span>
           <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
         </button>
       </section>

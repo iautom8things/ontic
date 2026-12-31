@@ -1837,4 +1837,25 @@ defmodule OnticWeb.RailInboxTest do
     _ = :sys.get_state(view.pid)
     render(view)
   end
+
+  @tag spec: "ontic.web.shell.req.icon_meanings"
+  test "a row says when its thread wakes", %{conn: conn} do
+    {:ok, thread} = Threads.create_standalone(%{title: "Lamp oil"}, by: :owner)
+    owner = Agents.get(Threads.plain_slug())
+    ToolsHelpers.session!(owner, %{thread_id: thread.id, status: :idle})
+
+    Repo.insert!(%Ontic.PrWatcher.Watch{
+      repo_slug: "harbor/quay",
+      pr_number: System.unique_integer([:positive]),
+      domain: :personal,
+      target_kind: :thread,
+      target_ref: thread.id,
+      status: :active,
+      expires_at: DateTime.add(DateTime.utc_now(), 3600)
+    })
+
+    {:ok, view, _html} = live(conn, "/projects")
+    title = "Wakes when the PR changes · 1 pull request"
+    assert has_element?(view, "#rail [data-guarded='1'][title='#{title}']")
+  end
 end

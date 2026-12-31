@@ -100,7 +100,7 @@ defmodule OnticWeb.StudioComponents do
     do: {"hero-question-mark-circle-micro", "bg-well text-ink-2", "no check could tell"}
 
   defp look(%{ending: :own} = run, :ending),
-    do: {"hero-clock-micro", "bg-well text-ink", run.reason}
+    do: {Ontic.Icons.of(:time), "bg-well text-ink", run.reason}
 
   defp look(%{ending: :forbidden} = run, :ending),
     do: {"hero-no-symbol-micro", "bg-stuck-wash text-stuck-ink", run.reason}

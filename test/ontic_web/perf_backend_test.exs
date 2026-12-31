@@ -306,7 +306,9 @@ defmodule OnticWeb.PerfBackendTest do
     thread_row = Enum.find(rows, &(&1.key == {:thread, thread.id}))
 
     assert pm_row.guard_count == 1
+    assert %{active_watches: 1, paused_watches: 0, next_run_at: %DateTime{}} = pm_row.guard
     assert thread_row.guard_count == 2
+    assert %{pr_watches: 1, routines: 1, next_run_at: nil} = thread_row.guard
     assert thread_row.waiting == 1
   end
 

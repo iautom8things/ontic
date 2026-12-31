@@ -243,7 +243,7 @@ async page => {
         }, 800)
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
         if (document.activeElement !== window.hook.input || window.hook.input.value ||
-            !document.querySelector("#thread-pending .hero-clock") ||
+            !document.querySelector("#thread-pending .hero-hourglass-micro") ||
             document.querySelector("#thread-pending p").textContent !== "Can we try this on Friday?")
           throw Error("Pending bubble or focused empty field missing after two frames")
       })

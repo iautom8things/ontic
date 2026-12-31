@@ -4653,7 +4653,7 @@ defmodule OnticWeb.ProjectLive do
           {"work", "Work", "hero-cpu-chip-mini", assigns.base <> "?tab=work"},
           {"tickets", "Board", "hero-rectangle-stack-mini", assigns.base <> "?tab=tickets"},
           {"truth", "Decisions", "hero-map-mini", assigns.base <> "?tab=truth"},
-          {"timeline", "Timeline", "hero-clock-mini", assigns.base <> "?tab=timeline"},
+          {"timeline", "Timeline", Ontic.Icons.of(:time, :mini), assigns.base <> "?tab=timeline"},
           {"worktrees", "Worktrees", "hero-share-mini", assigns.base <> "?tab=worktrees"},
           {"accounts", "Accounts", "hero-user-group-mini", assigns.base <> "?tab=accounts"}
         ] ++

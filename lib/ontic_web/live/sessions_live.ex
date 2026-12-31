@@ -1110,7 +1110,7 @@ defmodule OnticWeb.SessionsLive do
         <.empty_state
           :if={@loaded? and not @loading? and not @any?}
           id="sessions-empty"
-          icon="hero-clock"
+          icon={Ontic.Icons.of(:time, :outline)}
         >
           No sessions yet. Each session an agent runs leaves a record here.
         </.empty_state>

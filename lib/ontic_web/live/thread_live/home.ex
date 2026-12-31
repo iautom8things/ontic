@@ -4055,7 +4055,7 @@ defmodule OnticWeb.ThreadLive.Home do
       class="group/snoozed max-w-(--o-layout-object) text-meta"
     >
       <summary class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 px-4 font-semibold text-graphite hover:text-ink max-desk:px-0 desk:min-h-(--o-control-sm)">
-        <.icon name="hero-bell-snooze-micro" class="size-4 shrink-0 text-icon" />
+        <.icon name={Ontic.Icons.of(:snooze)} class="size-4 shrink-0 text-icon" />
         {length(@rows)} snoozed
         <.icon
           name="hero-chevron-right-micro"
@@ -4990,8 +4990,13 @@ defmodule OnticWeb.ThreadLive.Home do
 
     ~H"""
     <p id="home-guard" class="flex flex-wrap items-center gap-1.5 px-1 text-meta text-graphite">
-      <.icon name="hero-clock-micro" class="size-3.5 shrink-0 text-icon" />
-      <span>Guarded ·</span>
+      <.icon name={Ontic.Icons.of(:wakes)} class="size-3.5 shrink-0 text-icon" />
+      <span>
+        Wakes agents<span :if={@guard.next_run_at}>, next {Stamp.at(@guard.next_run_at, @now)} (<ThreadComponents.clock
+            id="home-guard-countdown"
+            until={@guard.next_run_at}
+          />)</span> ·
+      </span>
       <.link
         :if={@other_parts != ""}
         navigate="/schedules"
@@ -5008,12 +5013,6 @@ defmodule OnticWeb.ThreadLive.Home do
       >
         {@pr_label}
       </.link>
-      <span :if={@guard.next_run_at}>
-        · <span class="max-desk:hidden">next </span>{Stamp.stamp(@guard.next_run_at, @now)} (<ThreadComponents.clock
-          id="home-guard-countdown"
-          until={@guard.next_run_at}
-        />)
-      </span>
     </p>
     """
   end

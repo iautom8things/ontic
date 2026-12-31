@@ -3178,7 +3178,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <.empty_state
         :if={@watches == [] and @routines == []}
         id="project-guards-empty"
-        icon="hero-clock"
+        icon={Ontic.Icons.of(:wakes, :mini)}
       >
         No watches or routines for {@project}.
       </.empty_state>

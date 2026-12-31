@@ -861,7 +861,7 @@ defmodule OnticWeb.RailRows do
       ]}
     >
       <span class="grid w-6 shrink-0 place-items-center" aria-hidden="true">
-        <.icon name="hero-pin-micro" class="size-3 text-icon" />
+        <.icon name={Ontic.Icons.of(:pin)} class="size-3 text-icon" />
       </span>
       <span class="min-w-0 truncate">{ShellComponents.row_name(@row)}</span>
     </button>
@@ -900,6 +900,7 @@ defmodule OnticWeb.RailRows do
             <ShellComponents.name_of
               name={ShellComponents.row_name(@row)}
               guards={@row[:guard_count] || 0}
+              guard={@row[:guard]}
             />
           </span>
           <ShellComponents.act_room row={@row} />

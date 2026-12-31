@@ -773,7 +773,7 @@ defmodule OnticWeb.ProjectLive.Linked do
             <.icon_button
               :if={!@archived?}
               id="remote-head-pin"
-              icon={if @pinned?, do: "hero-bookmark-solid", else: "hero-bookmark"}
+              icon={Ontic.Icons.of(if(@pinned?, do: :unpin, else: :pin), :mini)}
               label={if @pinned?, do: "Unpin from sidebar", else: "Pin to sidebar"}
               title={if @pinned?, do: "Unpin from sidebar", else: "Pin to sidebar"}
               phx-click="remote-pin"
@@ -1100,7 +1100,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       {"work", "Work", "hero-cpu-chip-mini", base <> "?tab=work"},
       {"tickets", "Board", "hero-rectangle-stack-mini", base <> "?tab=tickets"},
       {"truth", "Decisions", "hero-map-mini", base <> "?tab=truth"},
-      {"timeline", "Timeline", "hero-clock-mini", base <> "?tab=timeline"},
+      {"timeline", "Timeline", Ontic.Icons.of(:time, :mini), base <> "?tab=timeline"},
       {"worktrees", "Worktrees", "hero-share-mini", base <> "?tab=worktrees"},
       {"accounts", "Accounts", "hero-user-group-mini", base <> "?tab=accounts"},
       {"backfill", "Backfill", "hero-arrow-down-tray-mini", base <> "?tab=backfill"},

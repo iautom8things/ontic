@@ -1062,7 +1062,7 @@ defmodule OnticWeb.QuickAct do
             tokens={@tokens}
             class="justify-self-end"
           >
-            <.icon name="hero-bell-snooze-mini" class="size-4" /> Snooze all
+            <.icon name={Ontic.Icons.of(:snooze, :mini)} class="size-4" /> Snooze all
           </SnoozeMenu.snooze_button>
           <.more :if={@pinned?} id={@id} more={@more} />
         </div>

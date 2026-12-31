@@ -11,6 +11,7 @@
 @source "../../lib/ontic_web";
 /* Ontic.Activity names the icon of each call line. */
 @source "../../lib/ontic/activity.ex";
+@source "../../lib/ontic/icons.ex";
 
 /* A Tailwind plugin that makes "hero-#{ICON}" classes available.
    The heroicons installation itself is managed by your mix.exs */

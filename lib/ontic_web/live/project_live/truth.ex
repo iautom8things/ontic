@@ -423,7 +423,7 @@ defmodule OnticWeb.ProjectLive.Truth do
     <p :if={@truth.at && @truth.capped?} class="text-meta text-graphite">
       Each view covers the latest {Ontology.truth_limit()} facts. Older changes may fall outside this range.
     </p>
-    <.empty_state :if={@truth.empty?} id="truth-empty" icon="hero-clock">
+    <.empty_state :if={@truth.empty?} id="truth-empty" icon={Ontic.Icons.of(:time, :outline)}>
       {cond do
         @truth.changes? -> "No changes since then. Try an earlier date."
         @truth.at -> "No facts on that day yet. Try a later date."

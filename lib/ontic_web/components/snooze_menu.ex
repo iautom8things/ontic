@@ -20,8 +20,8 @@ defmodule OnticWeb.SnoozeMenu do
   @id "shell-snooze"
 
   @picks [
-    %{pick: "half_hour", icon: "hero-clock-mini", label: "In 30 minutes"},
-    %{pick: "hour", icon: "hero-clock-mini", label: "In 1 hour"},
+    %{pick: "half_hour", icon: Ontic.Icons.of(:time, :mini), label: "In 30 minutes"},
+    %{pick: "hour", icon: Ontic.Icons.of(:time, :mini), label: "In 1 hour"},
     %{pick: "tomorrow", icon: "hero-sun-mini", label: "Tomorrow at "}
   ]
 
@@ -66,7 +66,7 @@ defmodule OnticWeb.SnoozeMenu do
     <.icon_button
       :if={@inner_block == []}
       id={@id}
-      icon="hero-bell-snooze-mini"
+      icon={Ontic.Icons.of(:snooze, :mini)}
       label={@label}
       size="sm"
       aria-haspopup="menu"

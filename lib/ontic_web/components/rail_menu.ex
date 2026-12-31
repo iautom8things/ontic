@@ -664,7 +664,7 @@ defmodule OnticWeb.RailMenu do
       <:item
         id="rail-ctx-project-unpin"
         group={:danger}
-        icon="hero-bookmark-slash-mini"
+        icon={Ontic.Icons.of(:unpin, :mini)}
         on_pick={pick("unpin_project", @target)}
       >
         Unpin from sidebar
@@ -722,7 +722,7 @@ defmodule OnticWeb.RailMenu do
       <:item
         id="rail-ctx-project-unpin"
         group={:danger}
-        icon="hero-bookmark-slash-mini"
+        icon={Ontic.Icons.of(:unpin, :mini)}
         on_pick={pick("unpin_project", @target)}
       >
         Unpin from sidebar
@@ -871,7 +871,7 @@ defmodule OnticWeb.RailMenu do
         :if={@pin}
         id={if(@pin.pinned_at, do: "rail-ctx-unpin", else: "rail-ctx-pin")}
         separated
-        icon="hero-pin-mini"
+        icon={Ontic.Icons.of(if(@pin.pinned_at, do: :unpin, else: :pin), :mini)}
         on_pick={pick(if(@pin.pinned_at, do: "unpin", else: "pin"), @target)}
       >
         {if(@pin.pinned_at, do: "Unpin", else: "Pin to top")}
@@ -913,7 +913,7 @@ defmodule OnticWeb.RailMenu do
       <:item
         :if={@snoozed?}
         id="rail-ctx-wake"
-        icon="hero-bell-alert-mini"
+        icon={Ontic.Icons.of(:wake_now, :mini)}
         on_pick={pick("wake", @target)}
       >
         Wake thread now
@@ -1053,7 +1053,7 @@ defmodule OnticWeb.RailMenu do
     [
       %{
         id: "rail-ctx-hour",
-        icon: "hero-clock-mini",
+        icon: Ontic.Icons.of(:time, :mini),
         heading: "Snooze until",
         label: "In 1 hour",
         on_pick: pick("snooze", target, %{pick: "hour"})

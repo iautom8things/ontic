@@ -1387,7 +1387,7 @@ defmodule OnticWeb.PrsLive do
   defp edit_triggers(watcher) do
     %{
       label: "Edit triggers",
-      icon: "hero-bell-mini",
+      icon: Ontic.Icons.of(:wakes, :mini),
       group: :act,
       on_pick: JS.push("edit_wake_on", value: %{id: watcher.watch_id})
     }

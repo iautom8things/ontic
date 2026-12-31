@@ -207,9 +207,9 @@ defmodule OnticWeb.RailTriage do
 
   defp quick_buttons,
     do: [
-      {:pin, "hero-pin-micro", "Pin to top", nil},
-      {:unpin, "hero-bookmark-slash-micro", "Unpin", nil},
-      {:snooze, "hero-clock-micro", "Snooze", "menu"},
+      {:pin, Ontic.Icons.of(:pin), "Pin to top", nil},
+      {:unpin, Ontic.Icons.of(:unpin), "Unpin", nil},
+      {:snooze, Ontic.Icons.of(:snooze), "Snooze", "menu"},
       {:archive, "hero-archive-box-micro", "Archive", "dialog"}
     ]
 
@@ -230,7 +230,7 @@ defmodule OnticWeb.RailTriage do
   defp icon_of(:dismiss), do: "hero-x-mark-mini"
   defp icon_of(:retry), do: "hero-arrow-path-mini"
   defp icon_of(:unsettle), do: "hero-arrow-uturn-left-mini"
-  defp icon_of(:wake), do: "hero-bell-alert-mini"
+  defp icon_of(:wake), do: Ontic.Icons.of(:wake_now, :mini)
 
   defp word(:dismiss), do: "Dismiss"
   defp word(:retry), do: "Retry"

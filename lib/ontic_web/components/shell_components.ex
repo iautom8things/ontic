@@ -345,6 +345,7 @@ defmodule OnticWeb.ShellComponents do
             name={row_name(@row)}
             pin?={@pin?}
             guards={@guards}
+            guard={@row[:guard]}
             class={["text-body-sm leading-meta", if(@active, do: "font-medium", else: "font-regular")]}
           />
           <span
@@ -417,6 +418,7 @@ defmodule OnticWeb.ShellComponents do
             name={row_name(@row)}
             pin?={@pin?}
             guards={@guards}
+            guard={@row[:guard]}
             class="max-w-full text-body-sm leading-meta font-semibold"
             title={@row[:ref] && @title}
           />
@@ -566,7 +568,7 @@ defmodule OnticWeb.ShellComponents do
       case assigns.state do
         :success -> {"hero-check-micro", "Checks passed", "text-live-ink"}
         :failure -> {"hero-x-mark-micro", "Checks failed", "text-stuck-ink"}
-        :pending -> {"hero-clock-micro", "Checks pending", "text-graphite"}
+        :pending -> {Ontic.Icons.of(:queued), "Checks pending", "text-graphite"}
       end
 
     assigns = assign(assigns, icon: icon, label: label, tone: tone)
@@ -802,12 +804,17 @@ defmodule OnticWeb.ShellComponents do
 
   attr :name, :string, required: true
   attr :pin?, :boolean, default: false
-  attr :guards, :integer, default: 0, doc: "how many watches, PR watches and routines guard it"
+  attr :guards, :integer, default: 0, doc: "how many timers, PRs and routines will wake it"
+
+  attr :guard, :map,
+    default: nil,
+    doc: "which and when, for `OnticWeb.Wakes`. Not on a linked row"
+
   attr :class, :any, default: nil
   attr :title, :string, default: nil
 
   @doc """
-  A row's name on at most two lines, with its pin and its clock right after the last word. A
+  A row's name on at most two lines, with its pin and its alarm clock right after the last word. A
   name of more lines ends in an ellipsis with both behind it, which `.o-name-end` in app.css
   draws. CSS finds out which it is, so the name never waits for a script.
   """
@@ -830,28 +837,30 @@ defmodule OnticWeb.ShellComponents do
     assigns = assign(assigns, head: head, last: last)
 
     ~H"""
-    <span class={["o-name-marked min-w-0", @class]} title={@title} phx-no-format><span><span class="o-name-text">{@head}<span class="whitespace-nowrap">{@last}<.pin_mark :if={@pin?} /><.guard_mark :if={@guards > 0} count={@guards} /></span></span><span class="o-name-end" aria-hidden="true"><span><span data-words={@name}><span class="o-name-cut"><.icon :if={@pin?} name="hero-pin-mini" class="size-3.5 text-icon" /><.guard_icon :if={@guards > 0} /></span></span></span></span></span></span>
+    <span class={["o-name-marked min-w-0", @class]} title={@title} phx-no-format><span><span class="o-name-text">{@head}<span class="whitespace-nowrap">{@last}<.pin_mark :if={@pin?} /><.guard_mark :if={@guards > 0} count={@guards} guard={@guard} /></span></span><span class="o-name-end" aria-hidden="true"><span><span data-words={@name}><span class="o-name-cut"><.icon :if={@pin?} name={Ontic.Icons.of(:pin, :mini)} class="size-3.5 text-icon" /><.guard_icon :if={@guards > 0} /></span></span></span></span></span></span>
     """
   end
 
   attr :count, :integer, required: true
+  attr :guard, :map, required: true
 
-  # A thread guarded by active watches, PR watches or routines: a quiet clock in icon gray.
+  # Something will wake this thread: a timer, a routine or a pull request it watches. A quiet alarm
+  # clock in icon gray, whose tooltip says when. A linked row knows the count alone.
   defp guard_mark(assigns) do
     ~H"""
-    <span class="o-name-mark" data-guarded={@count} title={guard_label(@count)}>
+    <span class="o-name-mark" data-guarded={@count} title={guard_label(@guard, @count)}>
       <.guard_icon />
       <span class="sr-only">
-        {guard_label(@count)}
+        {guard_label(@guard, @count)}
       </span>
     </span>
     """
   end
 
-  defp guard_icon(assigns), do: ~H|<.icon name="hero-clock-micro" class="size-3.5 text-icon" />|
+  defp guard_icon(assigns),
+    do: ~H|<.icon name={Ontic.Icons.of(:wakes)} class="size-3.5 text-icon" />|
 
-  defp guard_label(1), do: "Guarded by 1 watch"
-  defp guard_label(n), do: "Guarded by #{n} watches"
+  defp guard_label(guard, count), do: OnticWeb.Wakes.title(guard || %{count: count})
 
   attr :by, :map, required: true, doc: "name, path and instance, `RailList.list/2`'s"
   attr :class, :any, default: nil
@@ -879,7 +888,10 @@ defmodule OnticWeb.ShellComponents do
   defp pin_mark(assigns) do
     ~H"""
     <span class="o-name-mark" data-pinned>
-      <.icon name="hero-pin-mini" class="size-3.5 text-icon" /><span class="sr-only">Pinned</span>
+      <.icon name={Ontic.Icons.of(:pin, :mini)} class="size-3.5 text-icon" />
+      <span class="sr-only">
+        Pinned
+      </span>
     </span>
     """
   end

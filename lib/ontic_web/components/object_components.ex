@@ -347,7 +347,7 @@ defmodule OnticWeb.ObjectComponents do
           {@who} {@title}
         </p>
         <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
-          <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
+          <.icon name={Ontic.Icons.of(:time)} class="mt-0.5 size-3.5 shrink-0" />
           {if(@described?, do: "Asked", else: @who <> " asked")} {Stamp.at(@hold.inserted_at)}.
         </p>
         <div :if={@command} class="grid gap-1 rounded-md bg-well px-3 py-2.5">
@@ -836,7 +836,7 @@ defmodule OnticWeb.ObjectComponents do
   defp question_asked(assigns) do
     ~H"""
     <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
-      <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
+      <.icon name={Ontic.Icons.of(:time)} class="mt-0.5 size-3.5 shrink-0" />
       {@who} asked {Stamp.at(@hold.inserted_at)}.
     </p>
     """
@@ -1293,7 +1293,7 @@ defmodule OnticWeb.ObjectComponents do
           id={@id <> "-sent"}
           class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-graphite"
         >
-          <.icon name="hero-clock-micro" class="size-3.5 shrink-0" />
+          <.icon name={Ontic.Icons.of(:time)} class="size-3.5 shrink-0" />
           Held {Stamp.at(@hold.inserted_at)} from
           <.domain_tag :if={@from} domain={@from} /><span :if={!@from}>its domain</span>
           to <.domain_tag :if={@into} domain={@into} /><span :if={!@into}>the other</span>
@@ -1657,7 +1657,7 @@ defmodule OnticWeb.ObjectComponents do
       </.tray>
       <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
         <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
-          <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
+          <.icon name={Ontic.Icons.of(:time)} class="mt-0.5 size-3.5 shrink-0" />
           {@who} {if(@change?, do: "asked", else: "tried to run it")} {Stamp.at(@hold.inserted_at)}.
         </p>
         <code
@@ -2012,7 +2012,7 @@ defmodule OnticWeb.ObjectComponents do
 
   defp brief_icon(hold) do
     cond do
-      Hold.snoozed?(hold) -> "hero-bell-snooze-mini"
+      Hold.snoozed?(hold) -> Ontic.Icons.of(:snooze, :mini)
       Hold.answered?(hold) or hold.status in [:approved, :sent] -> "hero-check-mini"
       true -> "hero-minus-mini"
     end
@@ -2338,7 +2338,7 @@ defmodule OnticWeb.ObjectComponents do
   defp decision_prompt(assigns) do
     ~H"""
     <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
-      <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
+      <.icon name={Ontic.Icons.of(:time)} class="mt-0.5 size-3.5 shrink-0" />
       Asked {Stamp.at(@hold.inserted_at)}.
     </p>
     <.agent_words
@@ -2829,7 +2829,7 @@ defmodule OnticWeb.ObjectComponents do
       </div>
       <div :if={@pending? && !@command?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
         <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
-          <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
+          <.icon name={Ontic.Icons.of(:time)} class="mt-0.5 size-3.5 shrink-0" />
           {@who} proposed this routine {Stamp.at(@hold.inserted_at)}.
         </p>
         <p :if={@cadence || @agent_name} id={@id <> "-cadence"} class="text-meta text-ink-2">
@@ -3371,7 +3371,7 @@ defmodule OnticWeb.ObjectComponents do
           id={@id <> "-line"}
           class="flex items-start gap-1.5 text-meta text-graphite"
         >
-          <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" /> {@view.line}
+          <.icon name={Ontic.Icons.of(:time)} class="mt-0.5 size-3.5 shrink-0" /> {@view.line}
         </p>
         <.remote_note :if={!@view.pending?} id={@id <> "-note"} note={@note} />
         <.card_chat :if={@view.pending?} id={@id} chat={@chat} class="-mx-4" />

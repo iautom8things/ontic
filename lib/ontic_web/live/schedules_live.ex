@@ -1696,16 +1696,20 @@ defmodule OnticWeb.SchedulesLive do
     end
   end
 
+  # Run now has the play icon, so a schedule that starts to wake agents again has the alarm clock.
+  defp pause_icon(true), do: "hero-pause-mini"
+  defp pause_icon(false), do: Ontic.Icons.of(:wakes, :mini)
+
   defp schedule_context("routine-" <> id, params, %{routines: routines}) do
     with %{schedule: schedule} = row <-
            Enum.find(routines, &match?(%{schedule: %{id: ^id}}, &1)) do
       own_context(row, params, schedule.name, [
-        schedule_pick("Run history", "hero-clock-mini", "history", id, :open),
+        schedule_pick("Run history", Ontic.Icons.of(:time, :mini), "history", id, :open),
         schedule_pick("Edit schedule", "hero-pencil-mini", "edit", id, :act),
         schedule_pick("Run now", "hero-play-mini", "run_now", id, :act),
         %{
           label: if(schedule.enabled, do: "Pause schedule", else: "Resume schedule"),
-          icon: "hero-clock-mini",
+          icon: pause_icon(schedule.enabled),
           on_pick: JS.push("set_enabled", value: %{id: id, enabled: not schedule.enabled})
         },
         schedule_pick("Delete schedule", "hero-trash-mini", "delete", id, :danger)
@@ -1730,7 +1734,7 @@ defmodule OnticWeb.SchedulesLive do
 
       pause = %{
         label: if(r.enabled, do: "Pause schedule", else: "Resume schedule"),
-        icon: "hero-clock-mini",
+        icon: pause_icon(r.enabled),
         on_pick: JS.push("enable_command", value: %{id: id, enabled: not r.enabled})
       }
 

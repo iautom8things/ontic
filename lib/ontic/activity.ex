@@ -441,7 +441,7 @@ defmodule Ontic.Activity do
   defp describe({:builtin, "sleep"}, input, _raw) do
     time = duration(input["duration_ms"]) || "a while"
 
-    base(:wait, :wait, "Waited #{time}", "Waiting #{time}", "hero-clock-micro",
+    base(:wait, :wait, "Waited #{time}", "Waiting #{time}", Ontic.Icons.of(:queued),
       family: :other,
       clause: "waited #{time}",
       many: "waited %n times"
@@ -638,7 +638,7 @@ defmodule Ontic.Activity do
   end
 
   defp describe({:ontic, "watches.list"}, _input, _raw) do
-    base(:status, :status, "Checked watches", "Checking watches", "hero-clock-micro",
+    base(:status, :status, "Checked watches", "Checking watches", Ontic.Icons.of(:wakes),
       noun: "watches",
       clause: "checked status",
       many: "checked status %n times"
@@ -646,7 +646,7 @@ defmodule Ontic.Activity do
   end
 
   defp describe({:ontic, "watches.create"}, input, _raw) do
-    ontic_write("watches.create", "Set a watch", "Setting a watch", "hero-clock-micro",
+    ontic_write("watches.create", "Set a watch", "Setting a watch", Ontic.Icons.of(:wakes),
       prep: "on",
       target: text(input["label"]),
       clause: "set a watch",
@@ -655,14 +655,23 @@ defmodule Ontic.Activity do
   end
 
   defp describe({:ontic, "watches.cancel"}, _input, _raw) do
-    ontic_write("watches.cancel", "Cancelled a watch", "Cancelling a watch", "hero-clock-micro",
+    ontic_write(
+      "watches.cancel",
+      "Cancelled a watch",
+      "Cancelling a watch",
+      Ontic.Icons.of(:wakes),
       clause: "cancelled a watch",
       many: "cancelled %n watches"
     )
   end
 
   defp describe({:ontic, "events.list"}, _input, _raw) do
-    base(:status, :status, "Checked subscriptions", "Checking subscriptions", "hero-bell-micro",
+    base(
+      :status,
+      :status,
+      "Checked subscriptions",
+      "Checking subscriptions",
+      Ontic.Icons.of(:wakes),
       noun: "subscriptions",
       clause: "checked status",
       many: "checked status %n times"
@@ -674,7 +683,7 @@ defmodule Ontic.Activity do
       "events.subscribe",
       "Set a subscription",
       "Setting a subscription",
-      "hero-bell-micro",
+      Ontic.Icons.of(:wakes),
       prep: "for",
       target: text(input["provider"]),
       clause: "set a subscription",
@@ -683,7 +692,12 @@ defmodule Ontic.Activity do
   end
 
   defp describe({:ontic, "events.recent"}, _input, _raw) do
-    base(:status, :status, "Checked subscriptions", "Checking subscriptions", "hero-bell-micro",
+    base(
+      :status,
+      :status,
+      "Checked subscriptions",
+      "Checking subscriptions",
+      Ontic.Icons.of(:wakes),
       noun: "subscriptions",
       clause: "checked status",
       many: "checked status %n times"
@@ -695,7 +709,7 @@ defmodule Ontic.Activity do
       "events.update",
       "Changed a subscription",
       "Changing a subscription",
-      "hero-bell-micro",
+      Ontic.Icons.of(:wakes),
       clause: "changed a subscription",
       many: "changed %n subscriptions"
     )
@@ -706,7 +720,7 @@ defmodule Ontic.Activity do
       "events.unsubscribe",
       "Cancelled a subscription",
       "Cancelling a subscription",
-      "hero-bell-micro",
+      Ontic.Icons.of(:wakes),
       clause: "cancelled a subscription",
       many: "cancelled %n subscriptions"
     )
@@ -803,7 +817,7 @@ defmodule Ontic.Activity do
       "routines.propose",
       "Proposed a routine",
       "Proposing a routine",
-      "hero-clock-micro",
+      Ontic.Icons.of(:wakes),
       target: name,
       hint: "Waits on you",
       clause: "proposed a routine" <> if(name, do: " #{name}", else: ""),
@@ -827,7 +841,7 @@ defmodule Ontic.Activity do
   end
 
   defp describe({:ontic, "routines.list"}, _input, _raw) do
-    base(:status, :status, "Listed routines", "Listing routines", "hero-clock-micro",
+    base(:status, :status, "Listed routines", "Listing routines", Ontic.Icons.of(:wakes),
       noun: "routines",
       clause: "checked status",
       many: "checked status %n times"

@@ -47,15 +47,15 @@ defmodule OnticWeb.ThreadHeaderAndBandTest do
     assert text(doc, "#thread-project .truncate") == thread.project.name
     assert attr(doc, "#thread-project", "href") == "/projects/harbor"
     assert attr(doc, "#thread-guard", "phx-value-tab") == "ledger"
-    stamp = Ontic.Stamp.stamp(at)
-    assert attr(doc, "#thread-guard", "title") == "Guarded · 1 timer · next #{stamp}"
+    words = "Wakes #{Ontic.Stamp.at(at)} · 1 timer"
+    assert attr(doc, "#thread-guard", "title") == words
 
     [label] = doc |> LazyHTML.query("#thread-guard > .truncate") |> Enum.to_list()
 
-    assert label |> LazyHTML.text() |> String.split() ==
-             String.split("Guarded · 1 timer · next #{stamp}")
+    assert label |> LazyHTML.text() |> String.split() == String.split(words)
 
-    assert attr(doc, "#thread-guard > .truncate > span:last-child", "class") =~ "@max-2xl:sr-only"
+    # The time stays longest, since the tooltip says by what.
+    assert attr(doc, "#thread-guard > .truncate > span", "class") =~ "@max-5xl:sr-only"
 
     assert attr(doc, "#thread-guard .sr-only #thread-guard-countdown", "data-until") ==
              DateTime.to_iso8601(at)
