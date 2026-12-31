@@ -26,6 +26,9 @@ defmodule OnticWeb.Peer.ProjectController do
     * `GET /peer/v1/operator/projects/:slug/truth` - its brief and map, and with a `date` its facts
       of that day or, with `view` changes, what changed since
       (ontic.web.project.req.linked_truth).
+    * `GET /peer/v1/operator/projects/:slug/list` - one page of the facts that Truth Health counts,
+      or of the decisions that need attention or are history
+      (ontic.web.project.req.linked_truth_lists).
     * `GET /peer/v1/operator/projects/:slug/fact` - the fact `ref` with its sources.
 
     * `GET /peer/v1/operator/projects/:slug/sources` - one page of its sources, and
@@ -141,6 +144,19 @@ defmodule OnticWeb.Peer.ProjectController do
 
   def truth(conn, %{"slug" => slug} = params),
     do: answer(conn, slug, LinkedTruth.answer(slug, params, conn.assigns.peer_domains))
+
+  def list(conn, %{"slug" => slug} = params) do
+    domains = conn.assigns.peer_domains
+
+    answer(
+      conn,
+      slug,
+      with(
+        {:ok, project} <- LinkedProjects.shared(slug, domains),
+        do: LinkedMemory.answer_list(params, domains, project)
+      )
+    )
+  end
 
   def fact(conn, %{"slug" => slug} = params),
     do:

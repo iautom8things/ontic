@@ -13,12 +13,13 @@ defmodule OnticWeb.LinkedMemory do
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.Project
   alias OnticWeb.{FactComponents, LinkedAsk, LinkedProjects, MemoryFacts}
-  alias OnticWeb.ProjectLive.Facts
+  alias OnticWeb.ProjectLive.{Facts, Truth}
 
   import Ecto.Query, only: [from: 2]
 
   @path "/peer/v1/operator/memory"
   @domains [:work, :personal]
+  @page_size 50
   @acts [:confirm, :correct, :retire]
   @reviews ~w(confirmed needs_review conflict put_away)
   @fact ~w(id ref status review agent_changed retired_at end_reason inserted_at predicate)a
@@ -58,15 +59,74 @@ defmodule OnticWeb.LinkedMemory do
           | project_filter: if(project, do: project.id, else: "")
         }
 
-        page = MemoryFacts.page(wanted, cursor(params["after"]), Facts.labels())
-        projects = projects(page.rows)
-
-        %{
-          "rows" => Enum.map(page.rows, &row_json(&1, projects[&1.fact.project_id])),
-          "next" => if(page.more?, do: next(page.cursor))
-        }
+        page_json(wanted, params)
     end
   end
+
+  defp page_json(wanted, params) do
+    page = MemoryFacts.page(wanted, cursor(params["after"]), Facts.labels())
+    %{"rows" => rows_json(page.rows), "next" => if(page.more?, do: next(page.cursor))}
+  end
+
+  defp rows_json(rows) do
+    projects = projects(rows)
+    Enum.map(rows, &row_json(&1, projects[&1.fact.project_id]))
+  end
+
+  @doc """
+  One page of a `list` of `project`, as `answer/3` sends it: the facts that Truth Health counts as
+  unreviewed, conflict, changed or gone, or its decisions that need attention or are history.
+  """
+  @spec answer_list(map(), [:work | :personal], Project.t()) ::
+          {:ok, map()} | {:error, String.t()}
+  def answer_list(%{"list" => list} = params, domains, project) do
+    only = one(Enum.uniq(domains))
+
+    cond do
+      list in Facts.reviews() ->
+        ids = Facts.review_ids(project, list, only)
+        {:ok, %{"q" => params["q"]} |> wanted(only) |> Map.put(:ids, ids) |> page_json(params)}
+
+      list in ["attention", "history"] ->
+        {:ok, decisions_json(project, list, params, only)}
+
+      true ->
+        {:error, "#{Instances.name()} has no such list."}
+    end
+  end
+
+  def answer_list(_params, _domains, _project), do: {:error, "Name a list."}
+
+  defp decisions_json(project, list, params, only) do
+    %{rows: found} = Truth.decisions(project, list, text(params["q"]), Facts.labels(), only)
+
+    found =
+      with {_at, ref} <- cursor(params["after"]), do: after_ref(found, ref), else: (_ -> found)
+
+    {page, rest} = Enum.split(found, @page_size)
+    changers = if only, do: %{}, else: Facts.changers(for {fact, _mark} <- page, do: fact)
+    labels = Facts.labels()
+
+    rows =
+      for {fact, mark} <- page do
+        %{
+          fact: fact,
+          statement: Facts.decision_statement(fact, labels),
+          superseded: mark,
+          changed_by: changers[fact.id]
+        }
+      end
+
+    last = List.last(rows)
+
+    %{
+      "rows" => rows_json(rows),
+      "next" => if(rest != [], do: next({last.fact.inserted_at, last.fact.ref}))
+    }
+  end
+
+  defp after_ref(found, ref),
+    do: found |> Enum.drop_while(fn {fact, _mark} -> fact.ref != ref end) |> Enum.drop(1)
 
   defp one([only]), do: only
   defp one(_both), do: nil
@@ -195,13 +255,14 @@ defmodule OnticWeb.LinkedMemory do
 
   @doc """
   One page of the facts of the machine `name`, or why there are none. With a `project` in `params`,
-  its short name there, they are that project's.
+  its short name there, they are that project's, and with a `list` those of `answer_list/3`.
   """
   @spec read(String.t(), map()) ::
           {:ok, %{rows: [row()], next: String.t() | nil}} | {:error, String.t()}
   def read(name, params) do
     {project, params} = Map.pop(params, :project)
     params = Enum.reject(params, &(elem(&1, 1) in [nil, ""]))
+    params = Enum.sort_by(params, &(elem(&1, 0) != :list))
 
     with %{allowed_domains: domains} <- Store.get(name),
          {:ok, body} <- ask(name, project, params) do
@@ -222,6 +283,9 @@ defmodule OnticWeb.LinkedMemory do
       {:error, why} -> {:error, LinkedAsk.unread(name, why, "facts")}
     end
   end
+
+  defp ask(name, project, [{:list, _} | _] = params),
+    do: LinkedProjects.ask(name, project, "list", "filtered lists", params)
 
   # An older Ontic does not know the filter, and would send the facts of every project.
   defp ask(name, project, params),

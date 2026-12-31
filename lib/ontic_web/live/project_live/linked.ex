@@ -42,7 +42,8 @@ defmodule OnticWeb.ProjectLive.Linked do
     LinkedUploads,
     LinkedWork,
     LinkedWorktrees,
-    Tabs
+    Tabs,
+    Truth
   }
 
   alias OnticWeb.ThreadLive.RemoteFact
@@ -96,6 +97,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        show_all_threads: false,
        show_ended: false,
        fact: nil,
+       review: nil,
        ctx: nil
      )
      |> put()
@@ -151,6 +153,9 @@ defmodule OnticWeb.ProjectLive.Linked do
     |> assign(tab: tab, handover: handover, facts_q: q, archived_read?: false, edit?: edit?)
     |> LinkedSources.opened()
     |> assign(fact: with("" <- params["fact"], do: nil))
+    |> assign(
+      review: if(tab == "overview" and params["review"] in Facts.reviews(), do: params["review"])
+    )
     |> update(:truth, &if(tab == "truth", do: LinkedTruth.pick(&1, params), else: &1))
     |> read_tab()
   end
@@ -357,6 +362,11 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def handle_event("timeline-earlier", _params, socket),
     do: {:noreply, LinkedTimeline.more(socket)}
+
+  def handle_event("decision-filter", %{"filter" => view}, socket) do
+    truth = LinkedTruth.pick(socket.assigns.truth, %{"view" => view})
+    {:noreply, push_patch(socket, to: page_path(socket.assigns, "truth", truth))}
+  end
 
   def handle_event("truth-date", %{"truth" => %{"date" => date}} = params, socket) do
     truth =
@@ -755,7 +765,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       />
       <Tabs.strip :if={!@nothing?} tabs={@tabs} tab={@tab} />
       <.project_threads
-        :if={@tab == "overview"}
+        :if={@tab == "overview" and @review == nil}
         rows={thread_rows([], %{}, @linked_threads, nil)}
         archived={@archived}
         show_archived={@show_archived}
@@ -764,7 +774,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         instance={@instance}
       />
       <.empty_state
-        :if={@tab == "overview" and @linked_threads == [] and !@nothing?}
+        :if={@tab == "overview" and @review == nil and @linked_threads == [] and !@nothing?}
         id="remote-project-no-threads"
         icon="hero-chat-bubble-left-right"
       >
@@ -782,12 +792,17 @@ defmodule OnticWeb.ProjectLive.Linked do
       <.facts
         :if={@own? and (@tab == "overview" or (@tab == "truth" and @truth.date == nil))}
         kind={if @tab == "truth", do: "decisions", else: "facts"}
+        list={if @tab == "truth", do: @truth.list, else: @review}
+        clear={page_path(%{assigns | review: nil}, "overview", @truth)}
         q={@facts_q}
         instance={@instance}
         slug={@slug}
         glyphs={@glyphs}
       />
-      <LinkedSources.list :if={@own? and @tab == "overview"} sources={@sources} />
+      <LinkedSources.list
+        :if={@own? and @tab == "overview" and @review == nil}
+        sources={@sources}
+      />
       <LinkedAccounts.tab
         :if={@tab == "accounts"}
         accounts={@accounts}
@@ -862,6 +877,8 @@ defmodule OnticWeb.ProjectLive.Linked do
   end
 
   attr :kind, :string, required: true
+  attr :list, :string, required: true, doc: "which of them, or nil for all"
+  attr :clear, :string, required: true, doc: "the page with all of them"
   attr :q, :string, required: true
   attr :instance, :string, required: true
   attr :slug, :string, required: true
@@ -872,8 +889,18 @@ defmodule OnticWeb.ProjectLive.Linked do
     <section id="linked-facts" aria-labelledby="linked-facts-h" class="my-4 grid min-w-0 gap-3">
       <div class="flex flex-wrap items-center gap-3">
         <h2 id="linked-facts-h" class="mr-auto px-2 text-meta font-semibold text-graphite">
-          {String.capitalize(@kind)}
+          {title(@kind, @list)}
         </h2>
+        <Truth.filter :if={@kind == "decisions"} value={@list} />
+        <.button
+          :if={@kind == "facts" && @list}
+          id="linked-facts-all"
+          patch={@clear}
+          intent={:tertiary}
+          size="sm"
+        >
+          Back to Overview
+        </.button>
         <form
           id="linked-facts-search"
           phx-change="linked-facts-search"
@@ -899,16 +926,28 @@ defmodule OnticWeb.ProjectLive.Linked do
         tab={@kind}
         q={@q}
         glyphs={@glyphs}
+        list={if @list != "current", do: @list}
       />
       <p :if={@kind == "decisions"} id="linked-decisions-there" class="px-2 text-meta text-graphite">
-        New decisions, the replaced ones and the check of what a change affects are on {@instance}.
+        New decisions and the check of what a change affects are on {@instance}.
       </p>
     </section>
     """
   end
 
-  defp page_path(%{instance: instance, slug: slug}, tab, truth, ref \\ nil),
-    do: LinkedTruth.path(instance, slug, tab, truth, ref)
+  defp title("decisions", "attention"), do: "Needs attention"
+  defp title("decisions", "history"), do: "Decision history"
+  defp title("decisions", _current), do: "Current decisions"
+  defp title(_facts, "unreviewed"), do: "Unreviewed facts"
+  defp title(_facts, "conflict"), do: "Facts in conflict"
+  defp title(_facts, "changed"), do: "Facts an agent changed"
+  defp title(_facts, "gone"), do: "Facts with a missing source"
+  defp title(_facts, nil), do: "Facts"
+
+  defp page_path(%{instance: instance, slug: slug, review: review}, tab, truth, ref \\ nil) do
+    review = if tab == "overview", do: review
+    LinkedTruth.path(instance, slug, tab, truth, fact: ref, review: review)
+  end
 
   defp tabs(%{instance: instance, slug: slug}, shown?) do
     base = Remote.project_path(instance, slug)

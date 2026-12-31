@@ -114,12 +114,30 @@ defmodule OnticWeb.ProjectLive.Facts do
     )
   end
 
-  defp standing_ids(%Project{id: id} = project) do
+  # What a link for the domain `only` may see.
+  defp seen_by(query, nil), do: query
+
+  defp seen_by(query, only) do
+    seen =
+      from(f in Fact,
+        as: :fact,
+        join: s in assoc(f, :subject),
+        as: :subject,
+        left_join: o in assoc(f, :object_node),
+        as: :object,
+        select: f.id
+      )
+
+    where(query, [f], f.id in subquery(Ontology.of_domain(seen, only)))
+  end
+
+  defp standing_ids(%Project{id: id} = project, only) do
     node_ids = Projects.node_ids(project)
 
     facts =
       from(f in Fact, where: is_nil(f.retired_at) and f.status != :replaced, select: %{id: f.id})
       |> in_domain(project.domain)
+      |> seen_by(only)
 
     subject = where(facts, [f], f.subject_id in ^node_ids)
     object = where(facts, [f], f.object_node_id in ^node_ids)
@@ -130,10 +148,10 @@ defmodule OnticWeb.ProjectLive.Facts do
     |> union(^object)
   end
 
-  defp with_standing(query, project),
-    do: with_cte(query, "standing", as: ^standing_ids(project))
+  defp with_standing(query, project, only \\ nil),
+    do: with_cte(query, "standing", as: ^standing_ids(project, only))
 
-  defp standing(project), do: with_standing(standing_facts(), project)
+  defp standing(project, only \\ nil), do: with_standing(standing_facts(), project, only)
 
   defp standing_facts do
     from f in Fact, as: :fact, join: st in "standing", on: st.id == f.id
@@ -205,11 +223,14 @@ defmodule OnticWeb.ProjectLive.Facts do
       on: mg.fact_id == f.id
   end
 
-  @doc "How many of the project's facts sit in each review bucket."
-  @spec stats(Project.t()) :: %{String.t() => non_neg_integer()}
-  def stats(project) do
+  @doc """
+  How many of the project's facts sit in each review bucket. `only` is the one domain of a link,
+  for what such a link may see.
+  """
+  @spec stats(Project.t(), :work | :personal | nil) :: %{String.t() => non_neg_integer()}
+  def stats(project, only \\ nil) do
     project
-    |> standing()
+    |> standing(only)
     |> join(:left, [fact: f], nr in subquery(standing_needs_review_subquery()),
       on: nr.fact_id == f.id,
       as: :nr
@@ -238,6 +259,11 @@ defmodule OnticWeb.ProjectLive.Facts do
     })
     |> Repo.one()
   end
+
+  @doc "The query of the ids that `stats/2` counts in the bucket `review`."
+  @spec review_ids(Project.t(), String.t(), :work | :personal | nil) :: Ecto.Query.t()
+  def review_ids(project, review, only) when review in @reviews,
+    do: project |> standing(only) |> bucket(review, project) |> select([fact: f], f.id)
 
   defp review_query(project, review, source) do
     query = standing(project)

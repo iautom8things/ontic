@@ -225,6 +225,7 @@ defmodule OnticWeb.Peer.Scope do
     {ProjectController, :link_account} => :narrowed,
     {ProjectController, :timeline} => :narrowed,
     {ProjectController, :truth} => :narrowed,
+    {ProjectController, :list} => :narrowed,
     {ProjectController, :fact} => :narrowed,
     {ProjectController, :worktrees} => :narrowed,
     {ProjectController, :worktree_act} => :narrowed,

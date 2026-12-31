@@ -9,7 +9,7 @@ defmodule OnticWeb.LinkedProjectTruthTest do
   import Phoenix.LiveViewTest
 
   alias Ontic.{FleetStub, Ontology, Projects}
-  alias OnticWeb.LinkedTruth
+  alias OnticWeb.{LinkedMemory, LinkedTruth}
 
   @page "/instances/annex/projects/harbour"
   @at "/peer/v1/operator/projects/harbour/"
@@ -44,6 +44,11 @@ defmodule OnticWeb.LinkedProjectTruthTest do
     json |> Jason.encode!() |> Jason.decode!() |> elsewhere()
   end
 
+  defp said(project, "list", params) do
+    {:ok, json} = LinkedMemory.answer_list(params, [:work], project)
+    json |> Jason.encode!() |> Jason.decode!() |> elsewhere()
+  end
+
   defp said(project, "fact", params) do
     case LinkedTruth.answer_fact(project.slug, params["ref"], [:work]) do
       {:ok, json} -> json |> Jason.encode!() |> Jason.decode!() |> elsewhere()
@@ -57,13 +62,15 @@ defmodule OnticWeb.LinkedProjectTruthTest do
     %{json | "rows" => Enum.map(rows, &elsewhere/1), "links" => Enum.map(links, &elsewhere/1)}
   end
 
+  defp elsewhere(%{"rows" => rows} = json), do: %{json | "rows" => Enum.map(rows, &elsewhere/1)}
+
   defp elsewhere(json), do: json
 
   defp annex!(answer, opts \\ []) do
     test = self()
     project = %{"slug" => "harbour", "name" => "Harbour", "domain" => "work", "lead" => nil}
     project = Map.merge(project, opts[:project] || %{})
-    caps = opts[:caps] || ~w(project_facts project_truth project_fact)
+    caps = opts[:caps] || ~w(project_facts project_truth project_fact project_list)
 
     snapshot =
       Map.merge(FleetStub.snapshot(), %{
@@ -81,7 +88,7 @@ defmodule OnticWeb.LinkedProjectTruthTest do
         @at <> "facts" ->
           Req.Test.json(conn, %{"rows" => [], "next" => nil})
 
-        @at <> part when part in ~w(truth fact) ->
+        @at <> part when part in ~w(truth fact list) ->
           send(test, {:asked, part, conn.query_params})
 
           case answer.(part, conn.query_params) do
@@ -156,6 +163,86 @@ defmodule OnticWeb.LinkedProjectTruthTest do
     assert has_element?(view, "#linked-facts")
   end
 
+  @tag spec: "ontic.web.project.req.linked_truth_lists"
+  test "Truth Health counts as on the project's own page, and each count opens its facts", c do
+    note = fn name ->
+      {:ok, node} =
+        Ontology.create_node(:owner, %{kind: :note, name: name, project_id: c.project.id})
+
+      about = %{subject_id: node.id, predicate: "note", value: "high", project_id: c.project.id}
+      {:ok, %{fact: fact}} = Ontology.assert(:owner, about)
+      fact
+    end
+
+    for name <- ["Tide", "Crane"], do: note.(name)
+    annex!(&said(c.project, &1, &2))
+    own = open!(c.conn, "/projects/#{c.project.slug}?tab=truth")
+    view = open!(c.conn, @page <> "?tab=truth")
+    assert words(view, "#truth-health") == words(own, "#truth-health")
+
+    view |> element("#truth-health a", "Review facts") |> render_click()
+    settle(view)
+    assert_patch(view, @page <> "?review=unreviewed")
+    assert has_element?(view, "#linked-facts-h", "Unreviewed facts")
+    assert has_element?(view, "#linked-memory-rows", "Tide")
+    assert has_element?(view, "#linked-memory-rows", "Crane")
+    refute has_element?(view, "#linked-memory-rows", "Gate")
+    refute has_element?(view, "#project-threads")
+
+    view |> element("#linked-facts-all") |> render_click()
+    settle(view)
+    assert has_element?(view, "#linked-facts-h", ~r/^\s*Facts\s*$/)
+  end
+
+  @tag spec: "ontic.web.project.req.linked_truth_lists"
+  test "Needs attention and the history list what they list on the project's own page", c do
+    {:ok, _} = Ontology.revise_agreement(:owner, Ontic.Repo.reload!(c.gate), "Opens at seven")
+
+    decision = fn name, text, premises ->
+      {:ok, node} =
+        Ontology.create_node(:owner, %{kind: :decision, name: name, project_id: c.project.id})
+
+      {:ok, %{fact: fact}} =
+        Ontology.assert(:owner, %{
+          subject_id: node.id,
+          predicate: "note",
+          value: text,
+          project_id: c.project.id,
+          derived_from: premises
+        })
+
+      fact
+    end
+
+    premise = decision.("Schedule", "Start Monday", [])
+    decision.("Rollout", "Enable the lamps", [premise.ref])
+    {:ok, _} = Ontology.retract(:owner, premise.id)
+
+    annex!(&said(c.project, &1, &2))
+    view = open!(c.conn, @page <> "?tab=truth")
+
+    for {list, listed} <- [{"attention", ["Rollout"]}, {"history", ["Opens at six", "Schedule"]}] do
+      own = open!(c.conn, "/projects/#{c.project.slug}?tab=truth&view=#{list}")
+      view |> element("#decision-filter-#{list}") |> render_click()
+      settle(view)
+      assert_patch(view, @page <> "?tab=truth&view=#{list}")
+      assert_received {:asked, "list", %{"list" => ^list}}
+
+      for text <- listed do
+        assert has_element?(own, "#truth-rows", text)
+        assert has_element?(view, "#linked-memory-rows", text)
+      end
+
+      refute has_element?(view, "#linked-memory-rows", "Opens at seven")
+    end
+
+    # A search stays in the list.
+    view |> element("#linked-facts-search") |> render_change(%{"q" => "monday"})
+    settle(view)
+    assert_received {:asked, "list", %{"list" => "history", "q" => "monday"}}
+    refute has_element?(view, "#linked-memory-rows", "Opens at six")
+  end
+
   test "a fact that only that machine has opens with its words, and closes where it was", c do
     annex!(&said(c.project, &1, &2))
     day = Date.to_iso8601(Date.utc_today())
@@ -204,6 +291,8 @@ defmodule OnticWeb.LinkedProjectTruthTest do
 
   test "an older Ontic is named once and not asked", c do
     annex!(&said(c.project, &1, &2), caps: ["project_facts"])
+    view = open!(c.conn, @page <> "?tab=truth&view=attention")
+    assert has_element?(view, "#linked-memory-away", "annex runs an older Ontic")
     view = open!(c.conn, @page <> "?tab=truth")
     assert has_element?(view, "#linked-truth-silent", "annex runs an older Ontic")
     assert has_element?(view, "#linked-facts")

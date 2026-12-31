@@ -280,9 +280,70 @@ defmodule OnticWeb.Peer.ProjectControllerTest do
     # One that is hidden reads as one that is not there.
     assert fact.(ben, 422) == fact.(%{ref: "f-none"}, 422)
 
+    # Truth Health counts what its lists hold.
+    note = fn name, domain ->
+      home = if domain == own.domain, do: own.id
+      thing = %{kind: "note", name: name, project_id: home, domain: domain}
+      {:ok, node} = Ontic.Ontology.create_node(:owner, thing)
+      about = %{subject_id: node.id, predicate: "note", value: "high", project_id: own.id}
+      {:ok, _} = Ontic.Ontology.assert(:owner, about)
+    end
+
+    for {name, domain} <- [{"Tide", :personal}, {"Crane", :work}], do: note.(name, domain)
+    list = &call(:get, own.slug, %{"list" => &1}, 200, "list")
+    told = &for(row <- &1["rows"], do: row["statement"])
+
+    assert read.(%{})["health"]["unreviewed"] == 1
+    assert ["Tide" <> _] = told.(list.("unreviewed"))
+    for name <- ~w(conflict changed gone attention history), do: assert(told.(list.(name)) == [])
+    call(:get, own.slug, %{"list" => "secrets"}, 422, "list")
+
+    link!(["work", "personal"])
+    assert read.(%{})["health"]["unreviewed"] == 2
+    assert length(told.(list.("unreviewed"))) == 2
+
     link!(["work"])
+    call(:get, own.slug, %{"list" => "unreviewed"}, 404, "list")
     call(:get, own.slug, %{}, 404, "truth")
     call(:get, own.slug, %{"ref" => ana.ref}, 404, "fact")
+  end
+
+  @tag spec: "ontic.web.project.req.linked_truth_lists"
+  test "why a decision needs attention names nothing that a link for one domain may not see", c do
+    own = project!(:personal, c.root)
+
+    decide = fn name, domain, more ->
+      home = if domain == own.domain, do: own.id
+      thing = %{kind: "decision", name: name, project_id: home, domain: domain}
+      {:ok, node} = Ontic.Ontology.create_node(:owner, thing)
+
+      about = %{
+        subject_id: node.id,
+        predicate: "note",
+        value: name <> " holds",
+        project_id: own.id
+      }
+
+      {:ok, %{fact: fact}} = Ontic.Ontology.assert(:owner, Map.merge(about, more))
+      {:ok, _} = Ontic.Ontology.confirm(:owner, fact.id)
+      fact
+    end
+
+    premise = decide.("Crane", :work, %{})
+    gate = decide.("Gate", :personal, %{derived_from: [premise.ref]})
+    # A decision of work takes the place of Gate, and the premise of Gate falls.
+    quay = decide.("Quay", :work, %{})
+    replaces = %{subject_id: quay.subject_id, predicate: "supersedes", object_id: gate.subject_id}
+    {:ok, _} = Ontic.Ontology.assert(:owner, Map.put(replaces, :project_id, own.id))
+    {:ok, _} = Ontic.Ontology.retract(:owner, premise.id)
+
+    list = &call(:get, own.slug, %{"list" => &1}, 200, "list")
+    link!(["personal"])
+    assert %{"rows" => [row]} = answer = list.("attention")
+    assert %{"superseded" => "A premise changed. Revisit this plan."} = row
+    assert %{"rows" => []} = list.("history")
+    refute inspect(answer) =~ "Crane"
+    refute inspect(answer) =~ "Quay"
   end
 
   @tag spec: "ontic.web.project.req.linked_timeline"
