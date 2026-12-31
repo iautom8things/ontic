@@ -162,6 +162,11 @@ defmodule Ontic.SharedBoards do
     put(state, board, Map.update!(state.clones[board][id], "comments", &(&1 ++ [comment])))
   end
 
+  defp command(["update", id, "--json" | flags], board, state) do
+    text = flag(flags, "--description")
+    put(state, board, Map.put(state.clones[board][id], "description", text))
+  end
+
   defp command([word, id, "--json" | _flags], board, state) when word in ["close", "reopen"] do
     status = if word == "close", do: "closed", else: "open"
     at = Calendar.strftime(DateTime.utc_now(), "%Y-%m-%d %H:%M")

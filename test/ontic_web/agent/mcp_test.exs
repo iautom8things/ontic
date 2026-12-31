@@ -273,7 +273,8 @@ defmodule OnticWeb.Agent.McpTest do
         |> json_response(200)
 
       all = Ontic.Tools.list(Agents.current_version(agent))
-      assert length(all) == length(dotted)
+      # Who leads a watched project has this one, and nobody by a grant (ontic.tools.triage).
+      assert length(all) == length(dotted -- ["triage.answer"])
       assert tools == Enum.reject(all, &(&1["name"] == "workers_propose"))
       refute Enum.any?(tools, &(&1["name"] == "workers_propose"))
       assert "ontology_search" in Enum.map(tools, & &1["name"])

@@ -21,6 +21,10 @@ surface:
   - lib/ontic/sentry/clock.ex
   - lib/ontic/sentry/ask.ex
   - lib/ontic/sentry/ticket.ex
+  - lib/ontic/sentry/assignment.ex
+  - lib/ontic/sentry/answer.ex
+  - lib/ontic/sentry/answers.ex
+  - lib/ontic/jobs/sentry_ask.ex
   - lib/ontic/jobs/sentry_ticket.ex
   - lib/ontic/jobs/sentry_names.ex
   - lib/ontic/jobs/sentry_clock.ex
@@ -53,6 +57,15 @@ decisions:
 - id: ontic.sentry.ticket
   priority: must
   statement: "An incident has at most one ticket, titled with its short id and never with Sentry's title. One job for each ticket carries its key alone and brings it to the wish that stands then, so a close that runs late closes nothing that came back. It runs only while the watch is active. Each run syncs the board first and checks that the claim is still this machine's. A claim that was closed or has a newer owner pauses the watch. A board that does not answer gets no ticket however long it takes, and the row says so. A ticket is found by a whole line in its description. One from after the first try is taken, since a try that was cut off left it. An older one, or several, are named on the row and not taken. A ticket whose incident closed stays open, with the reason as a comment, while a worker or an open ticket below is on it, or when somebody opened it again after the quiet time. The sweep makes a lost job again."
+- id: ontic.sentry.assigned
+  priority: must
+  statement: "A question goes to the thread or agent that leads the project on this machine, and is bound to that assignment: the number of the project's pin, the machine and the project's count in `project_leads`. The database raises that count in the statement that changes the lead agent, the lead thread, the pin's number, machine or tie, or the domain, or that archives, brings back or moves the lead thread. So a lead that went away and came back is another assignment. The clock takes a question back when the assignment is not the one of now and asks the present lead with full deadlines, at most twice in an episode. When the lead is on another machine, two machines hold the pin, there is no lead or the project is not work, nobody is asked. The question then says why in `about.nobody`, and its deadlines and tickets go on."
+- id: ontic.sentry.sent
+  priority: must
+  statement: "`Ontic.Jobs.SentryAsk` is saved with the question and hands it over under a fixed id, so a second try wakes nobody twice. Right before that it looks again whether the question stands, the watch is active and the assignment is the same. The message comes via `triage`, and its header says that code wrote it. The one reminder goes out at its time. When a turn read the question and ended without an answer, one line names the tool, and that line is the reminder."
+- id: ontic.sentry.answered
+  priority: must
+  statement: "`Answers.take/4` takes one answer for each incident of a question: `have_it`, `start_agent`, `noise` or `later`. It checks the assignment and writes everything in one transaction under the link's lock. A question is used once. The same answer again gets the same outcome, and another one gets it with a line that says so. What was left out or was wrong stands in a new question with the same deadlines, and an answer with nothing right uses nothing up. An unknown field, or one of another answer, is refused with a sentence. An incident that changed since is left alone. Incidents with one cause share the ticket of one owner, named by `same_as` or the same ticket. Itself, a member, one without a ticket and a ticket of another watch are refused, and entries that go together are written together or not at all. The shared ticket has a line for each incident, also for one that joins later. The owner's answer counts the same and needs no assignment."
 - id: ontic.sentry.active
   priority: must
   statement: "`Sentry.can_activate/2` says whether the shadow of a watch can end now, or why not in one sentence: it runs in shadow for three days, this machine is its Home, and this Ontic has the part that sends its questions. `Sentry.activate/3` refuses for the same reasons. Only the owner calls it, no job and no tool of an agent."
@@ -61,7 +74,7 @@ decisions:
   statement: "Each link has at most one waiting job, at the next time something is due, and none when nothing is. The sweep makes a lost one again. It asks Sentry nothing. One question holds at most 12 incidents, fatal ones first, then by users and events. Urgent ones go out at most every 10 minutes and others by the link's setting, 30 minutes at first, and neither waits for the other. An incident with a live worker is not asked about. No answer brings one reminder, and then a ticket. When a time passed more than 30 minutes ago the machine slept, and each deadline gets an hour. In shadow the same rows are written, each question void from the start, and nothing is sent. In the first 24 hours after the shadow at most 5 questions that are not urgent go out."
 - id: ontic.sentry.question
   priority: must
-  statement: "`Ask.text/2` writes the question from its saved row alone: each incident with its number, short id, type and file when they are known, counts, address and what Ontic found for it, then the answers there are. A title is nowhere, a pull request goes by its number, and an address that is not an issue on the host of the login is left out. A lookup that failed is a line, and then nothing is told as not found."
+  statement: "`Ask.text/2` writes the question from its saved row alone: each incident by Sentry's own short id, with its type and file when they are known, counts, address and what Ontic found for it, then the answers there are. A title is nowhere, a pull request goes by its number, and an address that is not an issue on the host of the login is left out. A lookup that failed is a line, and then nothing is told as not found."
 - id: ontic.sentry.days
   priority: must
   statement: "A link counts its states, questions, reminders, tickets and issues below the floor for each day in UTC, and a login the requests of its regular reads and the pauses Sentry asked for. An issue below the floor counts once a day. Thirty days are kept, as numbers without a title or a short id. `Sentry.tally/2` says in one sentence what the last three days came to a day."
@@ -86,6 +99,9 @@ decisions:
     - ontic.sentry.facts
     - ontic.sentry.effects
     - ontic.sentry.ticket
+    - ontic.sentry.assigned
+    - ontic.sentry.sent
+    - ontic.sentry.answered
     - ontic.sentry.active
     - ontic.sentry.clock
     - ontic.sentry.question

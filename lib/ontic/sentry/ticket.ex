@@ -93,7 +93,7 @@ defmodule Ontic.Sentry.Ticket do
 
         [%{"id" => id} = ticket] ->
           if ours?(ticket, row),
-            do: toward(link, %{row | ticket_id: id}, ticket, %{ticket_id: id}),
+            do: named!(link, %{row | ticket_id: id}, ticket, %{ticket_id: id}),
             else: {:as_is, %{ticket_error: "#{id} names this issue already."}}
 
         several ->
@@ -106,7 +106,7 @@ defmodule Ontic.Sentry.Ticket do
   defp bring(link, row) do
     case Bw.show(@actor, row.ticket_board, row.ticket_id, links: false) do
       {:ok, ticket} ->
-        toward(link, row, ticket, %{})
+        named!(link, row, ticket, %{})
 
       {:error, why} ->
         if Bw.no_ticket?(why),
@@ -142,9 +142,6 @@ defmodule Ontic.Sentry.Ticket do
   end
 
   defp create(link, row) do
-    issues =
-      Repo.all(from i in Incident, where: i.same_as_id == ^row.id, select: i.sentry_issue_id)
-
     attrs = %{
       title: "Sentry issue #{row.short_id}",
       description: """
@@ -152,7 +149,7 @@ defmodule Ontic.Sentry.Ticket do
 
       Ontic opened this ticket, since the issue has nobody yet. It closes it when the issue was fixed and stayed quiet.
 
-      #{Enum.map_join([row.sentry_issue_id | issues], "\n", &Facts.marker(link, &1))}
+      #{link |> markers(row) |> Enum.join("\n")}
       """
     }
 
@@ -162,6 +159,36 @@ defmodule Ontic.Sentry.Ticket do
       # It may be there all the same. The next try looks.
       {:error, _why} -> :silent
     end
+  end
+
+  # Each incident on the ticket has its line there, also one that joined later.
+  defp named!(link, row, ticket, saved) do
+    text = ticket["description"] || ""
+
+    case markers(link, row) -- lines(text) do
+      [] ->
+        toward(link, row, ticket, saved)
+
+      missing ->
+        text = String.trim_trailing(text) <> "\n\n" <> Enum.join(missing, "\n") <> "\n"
+
+        with {:ok, _ticket} <-
+               Bw.update(@actor, row.ticket_board, row.ticket_id, %{description: text},
+                 links: false
+               ),
+             {_as_is, saved} <- toward(link, row, ticket, saved) do
+          {:wrote, saved}
+        else
+          _silent -> :silent
+        end
+    end
+  end
+
+  defp markers(link, row) do
+    issues =
+      Repo.all(from i in Incident, where: i.same_as_id == ^row.id, select: i.sentry_issue_id)
+
+    for issue <- [row.sentry_issue_id | issues], do: Facts.marker(link, issue)
   end
 
   defp toward(link, %{ticket_want: :open} = row, %{"status" => "closed"}, saved),

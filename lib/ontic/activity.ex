@@ -65,6 +65,7 @@ defmodule Ontic.Activity do
   @bases Map.new(@verbs, fn {base, {past, _ing}} -> {past, base} end)
          |> Map.merge(%{
            "asked" => "ask",
+           "answered" => "answer",
            "cancelled" => "cancel",
            "changed" => "change",
            "closed" => "close",
@@ -266,7 +267,7 @@ defmodule Ontic.Activity do
             agents.update agents.restore_version look.set_tokens look.tokens candidates.propose
             candidates.standing thread.show_file watches.create watches.list watches.cancel
             events.subscribe events.list events.recent events.update events.unsubscribe
-            pr.watch pr.unwatch pr.status helpers.council
+            triage.answer pr.watch pr.unwatch pr.status helpers.council
             decisions.ask decisions.withdraw commitments.track commitments.resolve routines.propose
             routines.propose_command routines.list routines.read routines.control)
 
@@ -677,6 +678,17 @@ defmodule Ontic.Activity do
       target: text(input["provider"]),
       clause: "set a subscription",
       many: "set %n subscriptions"
+    )
+  end
+
+  defp describe({:ontic, "triage.answer"}, _input, _raw) do
+    ontic_write(
+      "triage.answer",
+      "Answered a Sentry question",
+      "Answering a Sentry question",
+      "hero-bug-ant-micro",
+      clause: "answered a Sentry question",
+      many: "answered %n Sentry questions"
     )
   end
 

@@ -22,6 +22,7 @@ defmodule Ontic.Sentry.State do
     * `:gap`, the quiet time was not watched without a break
     * `:over_limit`, noise beyond its limit
     * `:close`, `by` hand
+    * `:asks_anew`, its question was taken back, since somebody else leads the project now
     * `:overslept`, its Home was away when its time came
     * `:activated`, the watch begins to ask in earnest
 
@@ -230,6 +231,9 @@ defmodule Ontic.Sentry.State do
     {%{state: :being_fixed, worker_ref: ref, due_at: later(at, settings.stall_hours)}, []}
   end
 
+  defp step(:asked, :asks_anew, _row, %{at: at}, _settings),
+    do: {Map.merge(@question, %{state: :new, due_at: at}), []}
+
   defp step(:asked, :answer, row, input, settings), do: answer(input.answer, row, input, settings)
 
   defp step(:asked, :due, row, %{at: at}, settings) do
@@ -366,7 +370,9 @@ defmodule Ontic.Sentry.State do
   end
 
   defp answer(:start_agent, row, input, settings) do
-    {being_fixed(row, input, settings) |> Map.put(:start_id, input.start_id), [:ticket, :worker]}
+    {being_fixed(row, input, settings)
+     |> Map.merge(named(input))
+     |> Map.put(:start_id, input.start_id), [:ticket, :worker]}
   end
 
   defp answer(:noise, row, %{at: at} = input, _settings) do

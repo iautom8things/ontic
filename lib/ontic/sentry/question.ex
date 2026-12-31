@@ -18,6 +18,7 @@ defmodule Ontic.Sentry.Question do
     field :incidents, {:array, :map}, default: []
     field :about, :map, default: %{}
     field :sent_at, :utc_datetime_usec
+    field :reminded_at, :utc_datetime_usec
     field :remind_at, :utc_datetime_usec
     field :ticket_at, :utc_datetime_usec
     field :consumed_at, :utc_datetime_usec

@@ -11,8 +11,10 @@ defmodule Ontic.Sentry.Clock do
   """
   import Ecto.Query
 
+  alias Ontic.Events.Sentry.Places
+  alias Ontic.Jobs.SentryAsk
   alias Ontic.{Repo, Sentry}
-  alias Ontic.Sentry.{Ask, Days, Effects, Facts, Incident, Link, Question}
+  alias Ontic.Sentry.{Ask, Assignment, Days, Effects, Facts, Incident, Link, Question}
 
   @late_minutes 30
   @urgent_minutes 10
@@ -20,6 +22,8 @@ defmodule Ontic.Sentry.Clock do
   @first_day 5
   @day 24 * 60 * 60
   @shadow "shadow"
+  @lead_changed "lead_changed"
+  @most_anew 2
 
   @doc "Does what is due for the link at `at`. A machine that is not its Home does nothing."
   @spec run(String.t(), pos_integer(), DateTime.t()) :: :ok
@@ -34,6 +38,8 @@ defmodule Ontic.Sentry.Clock do
 
   # The times that passed. Then which questions may go out now.
   defp pass!(link, at) do
+    if link.status == :active, do: ask_the_new_lead!(link, at)
+
     rows = Repo.all(from i in timed(link), where: i.due_at <= ^at)
     late? = Enum.any?(rows, &(DateTime.diff(at, &1.due_at, :minute) > @late_minutes))
     input = {if(late?, do: :overslept, else: :due), %{at: at, by: by(link)}}
@@ -46,6 +52,39 @@ defmodule Ontic.Sentry.Clock do
           do: kind
 
     {link, kinds}
+  end
+
+  # A question to somebody who leads the project no more is taken back, and its incidents are asked
+  # about again, at most twice in an episode.
+  defp ask_the_new_lead!(link, at) do
+    now = Assignment.now(link).assign
+
+    open =
+      from q in Question,
+        where: q.link_id == ^link.id and is_nil(q.void_at) and is_nil(q.consumed_at)
+
+    for question <- Repo.all(open), question.assign != now do
+      Repo.update!(Ecto.Changeset.change(question, void_at: at, void_reason: @lead_changed))
+      asked = from i in Incident, where: i.ask_id == ^question.id and i.state == :asked
+
+      for row <- Repo.all(asked), taken_back(link, row) <= @most_anew do
+        Effects.put!(link, row.id, Sentry.move!(link, row, {:asks_anew, %{at: at}}), at)
+      end
+    end
+  end
+
+  defp taken_back(link, row) do
+    questions =
+      from q in Question,
+        where: q.link_id == ^link.id and q.void_reason == @lead_changed,
+        select: %{at: q.inserted_at, incidents: q.incidents}
+
+    began = with %{"closed_at" => "" <> _ = at} <- List.last(row.history), do: Places.time(at)
+
+    Enum.count(Repo.all(questions), fn question ->
+      Enum.any?(question.incidents, &(&1["id"] == row.id)) and
+        (began == nil or DateTime.after?(question.at, began))
+    end)
   end
 
   defp by(%Link{status: :shadow}), do: @shadow
@@ -124,8 +163,11 @@ defmodule Ontic.Sentry.Clock do
         :hour
       )
 
+    who = Assignment.now(link)
+
     about =
       Map.merge(about, %{
+        "nobody" => who.nobody,
         "urgent" => urgent?,
         "missing" => facts["missing"] || [],
         "release" => facts["release"],
@@ -143,6 +185,8 @@ defmodule Ontic.Sentry.Clock do
           code: code(link, id),
           home_machine: link.home_machine,
           home_gen: link.home_gen,
+          to_ref: who.to_ref,
+          assign: who.assign,
           incidents: for({row, match} <- found, do: Ask.entry(row, match)),
           about: about,
           inserted_at: at,
@@ -153,6 +197,7 @@ defmodule Ontic.Sentry.Clock do
       )
     )
 
+    if link.status == :active and who.nobody == nil, do: SentryAsk.send!(id, :ask)
     asked = {:asked, %{at: at, ask_id: id, by: by(link)}}
     for {row, _match} <- found, do: Effects.put!(link, row.id, Sentry.move!(link, row, asked), at)
 
@@ -165,8 +210,9 @@ defmodule Ontic.Sentry.Clock do
     Sentry.count!(link, &Days.add(&1, at, %{"questions" => 1}))
   end
 
-  # Short enough to say, and once in its link.
-  defp code(link, id) do
+  @doc "The code of question `id`: short enough to say, and once in its link."
+  @spec code(Link.t(), String.t()) :: String.t()
+  def code(link, id) do
     hex = String.replace(id, "-", "")
 
     Enum.find_value(4..32, fn n ->

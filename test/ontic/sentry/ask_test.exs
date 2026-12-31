@@ -49,7 +49,7 @@ defmodule Ontic.Sentry.AskTest do
     row = row(1, %{exception_type: "Checkout.EmptyCart", file: "lib/cart.ex", level: "fatal"})
     text = text([Ask.entry(row, match)])
     assert text =~ "1 issue needs a word from you. Question q-7f3a."
-    assert text =~ "S-1  CHECKOUT-31  fatal, Checkout.EmptyCart in lib/cart.ex"
+    assert text =~ "CHECKOUT-31  fatal, Checkout.EmptyCart in lib/cart.ex"
     assert text =~ "3 events, 1 user since"
 
     assert text =~
@@ -86,7 +86,7 @@ defmodule Ontic.Sentry.AskTest do
       })
 
     assert text =~ "It came back. It was closed"
-    assert text =~ "S-4 CHECKOUT-34: the worker chk-w is on it already."
+    assert text =~ "CHECKOUT-34: the worker chk-w is on it already."
     assert text =~ "3 more issues wait for the next question."
   end
 

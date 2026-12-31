@@ -153,7 +153,15 @@ defmodule Ontic.Runtime.Session.Core do
   # Wakes an agent may read and leave without a word.
   # What every harness's words for a turn that failed hold.
   @failed_words "ended the turn with an error"
-  @silent_wakes ["watches", "pr.watch", "command.routine", "workers.notify", "swarm", "events"]
+  @silent_wakes [
+    "watches",
+    "pr.watch",
+    "command.routine",
+    "workers.notify",
+    "swarm",
+    "events",
+    "triage"
+  ]
 
   @defaults %{
     idle_ms: 60 * 60_000,

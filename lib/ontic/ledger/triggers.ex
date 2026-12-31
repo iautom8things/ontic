@@ -1,7 +1,8 @@
 defmodule Ontic.Ledger.Triggers do
   @moduledoc """
   The ledger's triggers on a SQLite build, the one that keeps `profile_grants` beside the
-  profiles' marks, and those that keep the projects a thing was in (`former_projects`). Postgres builds get theirs from
+  profiles' marks, those that keep the projects a thing was in (`former_projects`), and those that
+  count who leads a project (`project_leads`). Postgres builds get theirs from
   migrations, through `Ontic.Ledger.Migration`.
 
   `refresh!/1` runs after every migrate and makes each trigger again from the
@@ -151,7 +152,11 @@ defmodule Ontic.Ledger.Triggers do
             operation <- ["UPDATE", "DELETE"],
             do: create!(repo, refuse(table, operation, "ontic_append_only"))
 
-        Enum.each([fact_counters() | grants() ++ former_projects()], &create!(repo, &1))
+        Enum.each(
+          [fact_counters() | grants() ++ former_projects() ++ project_leads()],
+          &create!(repo, &1)
+        )
+
         Index.refresh!(repo)
       end)
 
@@ -337,6 +342,35 @@ defmodule Ontic.Ledger.Triggers do
       end
 
     [lead | moves]
+  end
+
+  # Counts each change of who leads a project, in the statement that makes it.
+  defp project_leads do
+    raise_it = "ON CONFLICT (project_id) DO UPDATE SET assign_gen = assign_gen + 1"
+    pin = &"json_extract(#{&1}.lead_pin, '$.#{&2}')"
+
+    differs =
+      Enum.map(~w(lead_agent_id lead_thread_id domain), &"OLD.#{&1} IS NOT NEW.#{&1}") ++
+        Enum.map(~w(number machine tied), &"#{pin.("OLD", &1)} IS NOT #{pin.("NEW", &1)}")
+
+    [
+      """
+      CREATE TRIGGER #{name("ontic_project_lead", "projects", "UPDATE")} AFTER UPDATE ON "projects"
+      WHEN #{Enum.join(differs, " OR ")}
+      BEGIN
+        INSERT INTO project_leads (project_id, assign_gen) VALUES (NEW.id, 1) #{raise_it};
+      END
+      """,
+      """
+      CREATE TRIGGER #{name("ontic_project_lead", "threads", "UPDATE")} AFTER UPDATE ON "threads"
+      WHEN (OLD.archived_at IS NULL) <> (NEW.archived_at IS NULL)
+        OR OLD.project_id IS NOT NEW.project_id
+      BEGIN
+        INSERT INTO project_leads (project_id, assign_gen)
+        SELECT id, 1 FROM projects WHERE lead_thread_id = NEW.id #{raise_it};
+      END
+      """
+    ]
   end
 
   # What each profile's mark grants, kept beside it (profile_grants).

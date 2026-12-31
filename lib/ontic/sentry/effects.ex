@@ -9,9 +9,9 @@ defmodule Ontic.Sentry.Effects do
   """
   import Ecto.Query
 
-  alias Ontic.Jobs.SentryTicket
+  alias Ontic.Jobs.{SentryAsk, SentryTicket}
   alias Ontic.{Repo, Sentry}
-  alias Ontic.Sentry.{Days, Incident, Link, State}
+  alias Ontic.Sentry.{Days, Incident, Link, Question, State}
 
   @doc "Notes `effects` of the incident `id`, inside `Ontic.Sentry.write/3`."
   @spec put!(Link.t(), String.t(), [State.effect()], DateTime.t()) :: :ok
@@ -20,8 +20,14 @@ defmodule Ontic.Sentry.Effects do
     :ok
   end
 
-  defp put(:remind, link, _id, at),
-    do: Sentry.count!(link, &Days.add(&1, at, %{"reminders" => 1}))
+  defp put(:remind, link, id, at) do
+    Sentry.count!(link, &Days.add(&1, at, %{"reminders" => 1}))
+    question = Repo.get(Question, Repo.get!(Incident, id).ask_id)
+
+    if link.status == :active and question.to_ref != %{} and question.reminded_at == nil,
+      do: SentryAsk.send!(question.id, :again),
+      else: :ok
+  end
 
   # A ticket that several incidents share is closed only when all of them are.
   defp put(:ticket, link, id, at) do
@@ -41,10 +47,24 @@ defmodule Ontic.Sentry.Effects do
   # An issue is followed, and a worker started, by the parts that come with the PM's answer.
   defp put(effect, _link, _id, _at) when effect in [:follow, :worker], do: :ok
 
+  @doc "Has the ticket of `owner_id` name every incident that shares it, inside `write/3`."
+  @spec name!(Link.t(), String.t()) :: :ok
+  def name!(link, owner_id) do
+    owner = Repo.get!(Incident, owner_id)
+
+    if owner.ticket_want == nil,
+      do: :ok,
+      else: wish!(link, owner, owner.ticket_want)
+  end
+
   defp want!(link, owner, want, at) do
     if want == :open and owner.ticket_id == nil,
       do: Sentry.count!(link, &Days.add(&1, at, %{"tickets" => 1}))
 
+    wish!(link, owner, want)
+  end
+
+  defp wish!(link, owner, want) do
     ticket =
       if link.status == :shadow do
         %{ticket_want: want}

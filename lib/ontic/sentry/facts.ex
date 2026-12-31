@@ -175,12 +175,15 @@ defmodule Ontic.Sentry.Facts do
         do: id
   end
 
-  # The newest one that ran, by the last state of the project. An event of it shows that it did.
-  defp release(link) do
-    ran = for %{"last_event" => "" <> _} = one <- link.place["releases"] || [], do: one
+  @doc "The newest release of a `place.state` that ran. An event of it shows that it did."
+  @spec ran(map()) :: map() | nil
+  def ran(place) do
+    for(%{"last_event" => "" <> _} = one <- place["releases"] || [], do: one)
+    |> Enum.max_by(&(&1["created_at"] || ""), fn -> nil end)
+  end
 
-    with %{"version" => version, "created_at" => at} <-
-           Enum.max_by(ran, &(&1["created_at"] || ""), fn -> nil end),
+  defp release(link) do
+    with %{"version" => version, "created_at" => at} <- ran(link.place),
          "" <> _ = root <- SentryNames.root(link.id),
          "" <> _ = name <- Known.release(root, version) do
       %{"version" => name, "created_at" => at}

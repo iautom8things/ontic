@@ -36,7 +36,7 @@ defmodule Ontic.Tools do
 
   Families: memory, ontology, status, projects and agents, look, bw, conversations,
   outbox, archive, candidates, sources, workers, watches, pr, helpers, flows,
-  swarm, events, messages, logs, thread and media.
+  swarm, events, triage, messages, logs, thread and media.
   """
   alias Ontic.Agents.Version
   alias Ontic.Evals.StandIns
@@ -87,7 +87,8 @@ defmodule Ontic.Tools do
     Ontic.Tools.Routines,
     Ontic.Tools.Flows,
     Ontic.Tools.Swarm,
-    Ontic.Tools.Events
+    Ontic.Tools.Events,
+    Ontic.Tools.Triage
   ]
 
   @always ["look.tokens", "remember", "recall"]
@@ -195,6 +196,7 @@ defmodule Ontic.Tools do
   defp specs(Ontic.Tools.Flows), do: Ontic.Tools.Flows.tools()
   defp specs(Ontic.Tools.Swarm), do: Ontic.Tools.Swarm.tools()
   defp specs(Ontic.Tools.Events), do: Ontic.Tools.Events.tools()
+  defp specs(Ontic.Tools.Triage), do: Ontic.Tools.Triage.tools()
   defp specs(extra), do: extra.tools()
 
   defp run(Ontic.Tools.Memory, name, args, ctx), do: Ontic.Tools.Memory.call(name, args, ctx)
@@ -239,6 +241,7 @@ defmodule Ontic.Tools do
   defp run(Ontic.Tools.Swarm, name, args, ctx), do: Ontic.Tools.Swarm.call(name, args, ctx)
 
   defp run(Ontic.Tools.Events, name, args, ctx), do: Ontic.Tools.Events.call(name, args, ctx)
+  defp run(Ontic.Tools.Triage, name, args, ctx), do: Ontic.Tools.Triage.call(name, args, ctx)
 
   defp run(extra, name, args, ctx), do: extra.call(name, args, ctx)
 
@@ -256,6 +259,8 @@ defmodule Ontic.Tools do
   """
   @spec grants?([String.t()], String.t()) :: boolean()
   def grants?(grants, "patch.apply"), do: "patch.apply" in grants
+  # Who leads a watched project has it, and nobody by a grant.
+  def grants?(_grants, "triage." <> _), do: false
 
   def grants?(grants, name) do
     [family | _] = String.split(name, ".", parts: 2)
@@ -287,7 +292,14 @@ defmodule Ontic.Tools do
   @spec list(Version.t(), atom()) :: [map()]
   def list(%Version{} = version, kind), do: version |> granted_to(kind) |> wire()
 
-  defp context_granted(%Context{} = ctx), do: granted_to(ctx.version, StandIns.plays(ctx.session))
+  defp context_granted(%Context{} = ctx),
+    do: granted_to(ctx.version, StandIns.plays(ctx.session)) ++ triage(ctx.session)
+
+  defp triage(session) do
+    if not StandIns.trial?(session) and Ontic.Sentry.Assignment.links(session) != [],
+      do: Enum.filter(all(), &(&1.family == Ontic.Tools.Triage)),
+      else: []
+  end
 
   defp granted_to(version, kind) do
     version

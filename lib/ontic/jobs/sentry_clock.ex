@@ -34,6 +34,16 @@ defmodule Ontic.Jobs.SentryClock do
     :ok
   end
 
+  @doc "Wakes the watch of `link` at once, also when nothing is due."
+  @spec now!(Link.t()) :: :ok
+  def now!(link) do
+    %{link_id: link.id, home_gen: link.home_gen}
+    |> new(scheduled_at: DateTime.utc_now(), replace: [scheduled: [:scheduled_at, :args]])
+    |> Oban.insert!()
+
+    :ok
+  end
+
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"link_id" => id, "home_gen" => home_gen}}) do
     now = DateTime.utc_now()

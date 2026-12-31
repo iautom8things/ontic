@@ -11,7 +11,7 @@ defmodule Ontic.Sentry.Observe do
   alias Ontic.{Repo, Sentry}
   alias Ontic.Events.Sentry.Places
   alias Ontic.Jobs.{SentryClock, SentryNames}
-  alias Ontic.Sentry.{Days, Effects, Incident, Link, Place, State}
+  alias Ontic.Sentry.{Days, Effects, Facts, Incident, Link, Place, State}
 
   # What both databases and JSON keep exactly.
   @most 9_007_199_254_740_991
@@ -147,7 +147,7 @@ defmodule Ontic.Sentry.Observe do
           for(row <- Repo.all(watching), do: {row.id, Sentry.move!(link, row, {:gap, %{at: at}})}),
         else: []
 
-    {link, todo}
+    {link, todo ++ released!(link, facts, at)}
   end
 
   defp state!("issue.state", facts, link, place, at) do
@@ -172,4 +172,20 @@ defmodule Ontic.Sentry.Observe do
 
   # What a proof says about a fix is for the part that follows fixes.
   defp state!(_kind, _facts, link, _place, _at), do: {link, []}
+
+  # Who said "after the next release" is asked again once another one runs.
+  defp released!(link, facts, at) do
+    waiting =
+      from i in Incident,
+        where: i.link_id == ^link.id and i.state == :asked and not is_nil(i.snooze_release)
+
+    case Facts.ran(facts) do
+      %{"version" => version} ->
+        for row <- Repo.all(waiting),
+            do: {row.id, Sentry.move!(link, row, {:release, %{at: at, version: version}})}
+
+      nil ->
+        []
+    end
+  end
 end

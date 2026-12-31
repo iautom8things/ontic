@@ -18,7 +18,8 @@ defmodule Ontic.Runtime.Inbox.Row do
                   "watches",
                   "pr.watch",
                   "pm.handoff",
-                  "events"
+                  "events",
+                  "triage"
                 ]
 
   schema "session_inbox" do
