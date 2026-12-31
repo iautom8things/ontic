@@ -95,6 +95,7 @@ defmodule OnticWeb.InstancesLive do
         local_workers: 0,
         local_flows: 0,
         peers: [],
+        checking: MapSet.new(),
         weight: nil,
         outbox: [],
         remote_watches: [],
@@ -260,6 +261,21 @@ defmodule OnticWeb.InstancesLive do
     do: Enum.map(Store.list(), &Map.put(&1, :keyless, AgentRpc.missing_keys(&1)))
 
   @impl Phoenix.LiveView
+  def handle_async({:check_peer, name}, answer, socket) do
+    socket = socket |> update(:checking, &MapSet.delete(&1, name)) |> assign(peers: peers())
+
+    case answer do
+      {:ok, :ok} ->
+        {:noreply, socket}
+
+      {:ok, {:error, {:refused, words}}} ->
+        {:noreply, put_flash(socket, :error, words)}
+
+      _away ->
+        {:noreply, put_flash(socket, :error, "#{name} did not answer. Try again.")}
+    end
+  end
+
   def handle_async({:load_tab, tab, _} = request, result, socket) do
     case {socket.assigns.tab_request, result} do
       {^request, {:ok, data}} ->
@@ -342,6 +358,19 @@ defmodule OnticWeb.InstancesLive do
      |> read_host()
      |> assign(peers: peers())
      |> reload_fleet_queues()}
+  end
+
+  def handle_event("check-peer", %{"name" => name}, socket) do
+    peer = Enum.find(socket.assigns.peers, &(&1.name == name))
+
+    if peer && Remote.can?(peer, "machine_check") do
+      {:noreply,
+       socket
+       |> update(:checking, &MapSet.put(&1, name))
+       |> start_async({:check_peer, name}, fn -> Remote.check_machine(name) end)}
+    else
+      {:noreply, socket}
+    end
   end
 
   def handle_event("machine-update", params, socket),
@@ -1031,6 +1060,7 @@ defmodule OnticWeb.InstancesLive do
           github={@github || github(@instance)}
           linking?={@link != nil}
           problem={@problem}
+          checking={@checking}
         />
         <.live_component
           :if={@ready_tab == "machines" and @github_open?}

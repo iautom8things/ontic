@@ -35,7 +35,8 @@ defmodule OnticWeb.Peer.ScopeTest do
     :approval,
     :start,
     :watch,
-    :update
+    :update,
+    :machine
   ]
 
   setup do
@@ -185,6 +186,7 @@ defmodule OnticWeb.Peer.ScopeTest do
        %{"target_kind" => "thread", "target_ref" => w.thread.id, "repo" => "a/b", "number" => 1}}
 
   defp named(:update, _w), do: {%{}, %{"ask" => "check"}}
+  defp named(:machine, _w), do: {%{}, %{}}
 
   defp fill(path, parts), do: Regex.replace(~r/:(\w+)/, path, fn _all, part -> parts[part] end)
 
@@ -247,9 +249,9 @@ defmodule OnticWeb.Peer.ScopeTest do
         rule = Scope.rule(plug, action),
         rule in (@looked_up -- [:start]) do
       for {world, domains, passes?} <- [
-            {c.work, [:work], rule != :update},
+            {c.work, [:work], rule not in [:update, :machine]},
             {c.work, [:personal], false},
-            {c.personal, [:personal], rule != :update},
+            {c.personal, [:personal], rule not in [:update, :machine]},
             {c.personal, [:work, :personal], true}
           ] do
         {parts, params} = named(rule, world)
@@ -285,6 +287,11 @@ defmodule OnticWeb.Peer.ScopeTest do
       assert {422, _, true} = update!()
       allow!(["personal"])
       assert {403, _, false} = update!()
+
+      # Check now goes by the same rule.
+      check = "/peer/v1/operator/machine/check"
+      assert passes?([:work], :post, check, %{})
+      refute passes?([:personal], :post, check, %{})
     end
 
     test "a machine with both domains takes them from a link with both alone" do

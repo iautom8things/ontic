@@ -280,6 +280,14 @@ defmodule OnticWeb.AgentRouter do
     pipe_through :peer_operator
 
     get "/", UsageController, :index, log: false
+    post "/measure", UsageController, :measure, log: false
+  end
+
+  # What the owner looks at and changes of this machine as a whole from another one.
+  scope "/peer/v1/operator/machine", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    post "/check", MachineController, :check
   end
 
   # How full this machine is and who works on it, while the owner looks at it on another one

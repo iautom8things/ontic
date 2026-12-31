@@ -262,6 +262,7 @@ defmodule OnticWeb.Peer.ReadController do
     host = HostCatalog.snapshot()
     domains = Ontic.Domains.snapshot(nil)
     may_update? = Scope.updates?(one)
+    whole? = key_focus != :none and may_update?
 
     on = Instances.enabled_harnesses()
 
@@ -322,7 +323,9 @@ defmodule OnticWeb.Peer.ReadController do
       "transcripts" => HostCatalog.Transcripts.to_json(host.transcripts, key_focus, domains),
       # The sizes cover both domains, so only a link for both gets them.
       "kept" => if(key_focus == :all, do: Ontic.Ops.Kept.to_json(Ontic.Ops.Kept.current())),
-      "logins" => Ontic.Logins.to_json(domains, &login_visible?(&1, key_focus)),
+      "logins" => logins_json(key_focus, domains),
+      # Only for a link that may see the whole machine (`Scope.whole_machine?/1`).
+      "mcpd" => if(whole?, do: mcpd_json()),
       "truncated" => %{"workers" => 0, "agents" => 0, "pr_watches" => 0, "flows" => 0},
       "follower" => follower(),
       "updates" => updates(one && not may_update?),
@@ -386,7 +389,10 @@ defmodule OnticWeb.Peer.ReadController do
         "shared_files" => true,
         "fact_sync" => FactSync.on?(),
         # Whether the reading machine may approve and run them.
-        "updates" => may_update?
+        "updates" => may_update?,
+        # Whether it checks its programs and MCP servers for the reading machine.
+        "machine_check" => whole?,
+        "measure_limits" => true
       }
     }
     |> Map.merge(load_json())
@@ -414,6 +420,35 @@ defmodule OnticWeb.Peer.ReadController do
     Map.reject(row, fn {field, value} ->
       value in [nil, false, 0, []] and field not in @always_said
     end)
+  end
+
+  @doc "The logins a link for `domains` may know, with their last limits (`Ontic.Logins.to_json/2`)."
+  @spec logins_json([atom()] | nil) :: [map()]
+  def logins_json(domains), do: logins_json(key_focus(domains), Ontic.Domains.snapshot(nil))
+
+  defp logins_json(key_focus, domains),
+    do: Ontic.Logins.to_json(domains, &login_visible?(&1, key_focus))
+
+  @doc """
+  What mcpd does here, `connected`, `off`, `unreachable` or `checking`, and when it last
+  answered. Nil where Ontic has no mcpd. The words of an error stay here, since they can name an
+  address.
+  """
+  @spec mcpd_json() :: map() | nil
+  def mcpd_json do
+    host = HostCatalog.snapshot()
+
+    if Process.whereis(Poller) do
+      state =
+        case {host[:mcpd_off?], Poller.status()} do
+          {true, _status} -> "off"
+          {_on, :ok} -> "connected"
+          {_on, {:failing, _message}} -> "unreachable"
+          {_on, _starting} -> "checking"
+        end
+
+      %{"state" => state, "checked_at" => Poller.checked_at()}
+    end
   end
 
   # Stricter than a row: a login with no domain goes only to a machine that

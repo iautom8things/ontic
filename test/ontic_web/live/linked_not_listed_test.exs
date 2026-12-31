@@ -14,6 +14,7 @@ defmodule OnticWeb.LinkedNotListedTest do
     {"/sessions", "sessions", "Sessions"},
     {"/memory", "memory", "Facts, decisions and people kept only"},
     {"/evals", "studio", "Experiments and sweeps"},
+    # A machine that says how its updater stands has its own row.
     {"/updates", "updates", "Updates"},
     {"/schedules", "maintenance", "Maintenance jobs"}
   ]

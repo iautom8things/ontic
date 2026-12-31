@@ -207,8 +207,8 @@ defmodule OnticWeb.MachineUpdatesTest do
            )
   end
 
-  @tag spec: "ontic.web.shell.req.linked_updates"
-  test "a linked machine has the same row, and its buttons ask that machine", %{conn: conn} do
+  # A linked machine whose build waits for approval. Each request it gets comes to the test.
+  defp linked! do
     Ontic.FleetStub.use_stub!()
     test = self()
 
@@ -225,6 +225,28 @@ defmodule OnticWeb.MachineUpdatesTest do
       send(test, {conn.request_path, Jason.decode!(body)})
       Req.Test.json(conn, updates)
     end)
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_updates"
+  test "Settings has the row of a linked machine too, with what the build there brings", %{
+    conn: conn
+  } do
+    Ontic.NightliesStub.github!()
+    {:ok, _builds} = Ontic.Updates.Nightlies.know(["0.2.51"])
+    linked!()
+    Ontic.FleetStub.peer!("shed", %{status: :online, snapshot: %{}})
+
+    {:ok, page, _html} = live(conn, ~p"/updates")
+    assert has_element?(page, "#peer-update-annex-lamp", "Needs your approval")
+    assert has_element?(page, "#peer-builds-annex", "Open a preview")
+    assert has_element?(page, "#updates-not-listed", "Updates on shed are not listed here.")
+    page |> element("#peer-update-annex-approve") |> render_click()
+    assert_receive {"/peer/v1/operator/updates", %{"ask" => "approve"}}
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_updates"
+  test "a linked machine has the same row, and its buttons ask that machine", %{conn: conn} do
+    linked!()
 
     {:ok, view, _html} = live(conn, ~p"/instances")
     render_async(view)
