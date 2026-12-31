@@ -59,7 +59,7 @@ defmodule OnticWeb.ThreadLive.Info do
       for group <- PrWatchView.linked(machine, focus),
           Enum.any?(
             group.watchers,
-            &("#{&1.watch.target_kind}:#{&1.watch.target_ref}" == thread.watch)
+            &("#{&1.watch.target_kind}:#{&1.watch.target_ref}" == thread[:watch])
           ),
           do: group
 
