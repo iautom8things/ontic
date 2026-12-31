@@ -415,6 +415,18 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
     refute Repo.get(Swarm, c.swarm.id)
   end
 
+  test "a swarm with a member that is not for this link is stopped on its own machine alone", c do
+    answer = annex!(c)
+    board = "triage-pm" |> Thread.load() |> RemoteSwarm.board_json(c.swarm.id, %{}, nil)
+    hide = &if(&1["handle"] == "review", do: Map.take(&1, ["handle", "presence"]), else: &1)
+    board = Map.update!(board, "members", &Enum.map(&1, hide))
+    Agent.update(answer, fn _ -> &Req.Test.json(&1, board) end)
+    {:ok, view, _html} = live(c.conn, @path <> "?swarm=" <> c.swarm.id)
+    shown?(view, "#swarm-stays", "Stop this swarm on annex.")
+    refute has_element?(view, "#swarm-foot")
+    assert has_element?(view, "#swarm-input")
+  end
+
   test "a stop that comes too late changes nothing, and one that got no answer says so", c do
     answer = annex!(c)
     {:ok, view, _html} = live(c.conn, @path <> "?swarm=" <> c.swarm.id)
