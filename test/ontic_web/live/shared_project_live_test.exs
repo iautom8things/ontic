@@ -153,7 +153,7 @@ defmodule OnticWeb.SharedProjectLiveTest do
   } do
     annex!()
     {:ok, view, _html} = live(conn, "/projects")
-    assert has_element?(view, "#peer-project-row-annex--larkspur", "larkspur")
+    assert has_element?(view, "#peer-project-row-annex--larkspur", "Larkspur")
 
     {:ok, view, _html} = live(conn, "/instances/annex/projects/larkspur?tab=work")
     assert has_element?(view, "#remote-open-lead[href='#{@path}']", "Larkspur lead")
