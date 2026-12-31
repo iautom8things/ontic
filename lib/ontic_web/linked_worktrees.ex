@@ -243,7 +243,7 @@ defmodule OnticWeb.LinkedWorktrees do
           {:ok, map()} | {:gone, String.t()} | {:error, String.t()}
   def read(name, slug) do
     # Git reads each worktree there first.
-    with {:ok, json} <- LinkedProjects.ask(name, slug, "worktrees", @what, wait: :long) do
+    with {:ok, json} <- LinkedProjects.ask(name, slug, "worktrees", @what, [], wait: :long) do
       sent = for %{"id" => "" <> _, "name" => "" <> _} = row <- list(json["worktrees"]), do: row
 
       {:ok,
@@ -286,7 +286,7 @@ defmodule OnticWeb.LinkedWorktrees do
       threads:
         for(
           %{"id" => "" <> _ = id} = t <- list(json["threads"]),
-          do: %{id: id, title: text(t["title"]), harness: harness(t["harness"])}
+          do: %{id: id, title: text(t["title"]), harness: LinkedProjects.harness(t["harness"])}
         ),
       workers:
         for(
@@ -320,10 +320,6 @@ defmodule OnticWeb.LinkedWorktrees do
        do: %{dirty: dirty, ahead: ahead, behind: behind}
 
   defp status(_unknown), do: :unknown
-
-  # One of a newer Ontic has no mark here.
-  defp harness(name),
-    do: Enum.find([:claude, :codex, :antigravity, :grok], &(to_string(&1) == name))
 
   defp checks("failure"), do: :failure
   defp checks("success"), do: :success

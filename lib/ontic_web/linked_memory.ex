@@ -12,7 +12,7 @@ defmodule OnticWeb.LinkedMemory do
   alias Ontic.Fleet.Store
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.Project
-  alias OnticWeb.{FactComponents, LinkedAsk, MemoryFacts}
+  alias OnticWeb.{FactComponents, LinkedAsk, LinkedProjects, MemoryFacts}
   alias OnticWeb.ProjectLive.Facts
 
   import Ecto.Query, only: [from: 2]
@@ -42,15 +42,22 @@ defmodule OnticWeb.LinkedMemory do
 
   ## The machine that answers
 
-  @doc "One page of the facts here that a link for `domains` may see, as JSON-ready maps."
-  @spec answer(map(), [:work | :personal]) :: map()
-  def answer(params, domains) do
+  @doc """
+  One page of the facts here that a link for `domains` may see, as JSON-ready maps: all of them, or
+  those of one `project`.
+  """
+  @spec answer(map(), [:work | :personal], Project.t() | nil) :: map()
+  def answer(params, domains, project \\ nil) do
     case Enum.uniq(domains) do
       [] ->
         %{"rows" => [], "next" => nil}
 
       domains ->
-        wanted = wanted(params, one(domains))
+        wanted = %{
+          wanted(params, one(domains))
+          | project_filter: if(project, do: project.id, else: "")
+        }
+
         page = MemoryFacts.page(wanted, cursor(params["after"]), Facts.labels())
         projects = projects(page.rows)
 
@@ -184,21 +191,40 @@ defmodule OnticWeb.LinkedMemory do
   @spec machines() :: [{String.t(), String.t() | nil}]
   def machines, do: LinkedAsk.machines("memory", "facts", "facts and decisions")
 
-  @doc "One page of the facts of the machine `name`, or why there are none."
+  @doc """
+  One page of the facts of the machine `name`, or why there are none. With a `project` in `params`,
+  its short name there, they are that project's.
+  """
   @spec read(String.t(), map()) ::
           {:ok, %{rows: [row()], next: String.t() | nil}} | {:error, String.t()}
   def read(name, params) do
+    {project, params} = Map.pop(params, :project)
+    params = Enum.reject(params, &(elem(&1, 1) in [nil, ""]))
+
     with %{allowed_domains: domains} <- Store.get(name),
-         {^name, nil} <- List.keyfind(machines(), name, 0),
-         {:ok, body} <-
-           LinkedAsk.get(name, @path, Enum.reject(params, &(elem(&1, 1) in [nil, ""]))) do
+         {:ok, body} <- ask(name, project, params) do
       {:ok, %{rows: rows(body["rows"], domains), next: body["next"]}}
+    else
+      nil -> {:error, LinkedAsk.away(name, "facts")}
+      {_gone, why} -> {:error, why}
+    end
+  end
+
+  defp ask(name, nil, params) do
+    with {^name, nil} <- List.keyfind(machines(), name, 0),
+         {:ok, body} <- LinkedAsk.get(name, @path, params) do
+      {:ok, body}
     else
       nil -> {:error, LinkedAsk.away(name, "facts")}
       {^name, why} -> {:error, why}
       {:error, why} -> {:error, LinkedAsk.unread(name, why, "facts")}
     end
   end
+
+  # An older Ontic does not know the filter, and would send the facts of every project.
+  defp ask(name, project, params),
+    do:
+      LinkedProjects.ask(name, project, "facts", "facts, decisions and archived threads", params)
 
   @doc "Sends the owner's tap to the machine `name`, once. Answers the change, for Undo."
   @spec act(String.t(), map()) :: {:ok, String.t() | nil} | {:error, String.t()}

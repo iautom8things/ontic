@@ -6,7 +6,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   A project that this machine has too opens its own page, which shows the leads and threads of
   every machine, so no link needs to know which it is.
 
-  Overview has its threads, Work what runs and waits for it, Board its tickets, Worktrees the
+  Overview has its threads, the archived ones too, and its facts, Decisions its decisions, Work what runs and waits for it, Board its tickets, Worktrees the
   checkouts of its repo and Handover the owner's steps of its handover. Its lead and threads come from what that
   machine last sent, so they stand there at once and while it is out of reach. Its workers come from the same and from one read of the project
   (`Ontic.Fleet.Remote.get_project/2`), which also has the ones that ended long ago. The read
@@ -30,7 +30,8 @@ defmodule OnticWeb.ProjectLive.Linked do
   alias Ontic.Projects.Repository
   alias OnticWeb.Components.WorkerMenu
   alias OnticWeb.ProjectLive.{LinkedBoard, LinkedHandover, LinkedWork, LinkedWorktrees, Tabs}
-  alias OnticWeb.WorkerCards
+  alias OnticWeb.ProjectLive.Facts
+  alias OnticWeb.{LinkedProjects, WorkerCards}
 
   @read_again_ms 3_000
   @ended ~w(merged stopped ended)
@@ -60,6 +61,11 @@ defmodule OnticWeb.ProjectLive.Linked do
        handover: LinkedHandover.new(),
        work: LinkedWork.new(),
        worktrees: LinkedWorktrees.new(),
+       archived: [],
+       archived_read?: false,
+       show_archived: false,
+       facts_q: "",
+       glyphs: %{},
        repo: "",
        read_soon?: false,
        starting?: false,
@@ -107,14 +113,47 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def pick_tab(socket, params) do
     tab =
-      if params["tab"] in ~w(work tickets handover worktrees), do: params["tab"], else: "overview"
+      if params["tab"] in ~w(work tickets truth handover worktrees),
+        do: params["tab"],
+        else: "overview"
 
     handover = %{socket.assigns.handover | step: params["step"]}
-    socket |> assign(tab: tab, handover: handover) |> read_tab()
+    q = if tab == socket.assigns.tab, do: socket.assigns.facts_q, else: ""
+
+    socket
+    |> assign(tab: tab, handover: handover, facts_q: q, archived_read?: false)
+    |> read_tab()
   end
 
   defp read_tab(%{assigns: %{tab: "worktrees"}} = socket), do: LinkedWorktrees.read(socket)
+
+  defp read_tab(%{assigns: %{tab: "overview"}} = socket),
+    do: socket |> glyphs() |> read_archived()
+
+  defp read_tab(%{assigns: %{tab: "truth"}} = socket), do: glyphs(socket)
   defp read_tab(socket), do: socket |> read_work() |> read_board() |> read_handover()
+
+  # What the kinds of facts look like, as this machine has them.
+  defp glyphs(%{assigns: %{glyphs: none}} = socket) when none == %{},
+    do: if(connected?(socket), do: assign(socket, glyphs: Facts.glyphs()), else: socket)
+
+  defp glyphs(socket), do: socket
+
+  # A busy project has hundreds of them, so they are read when the tab opens and not with every
+  # change on that machine.
+  defp read_archived(%{assigns: %{archived_read?: false, project: %{} = project}} = socket) do
+    %{instance: instance, slug: slug} = socket.assigns
+
+    if connected?(socket) and project["shared"] != true do
+      socket
+      |> assign(archived_read?: true)
+      |> start_async(:linked_archived, fn -> LinkedProjects.archived(instance, slug) end)
+    else
+      socket
+    end
+  end
+
+  defp read_archived(socket), do: socket
 
   defp read_work(%{assigns: %{tab: tab}} = socket) when tab in ~w(work tickets),
     do: LinkedWork.read(socket)
@@ -251,6 +290,12 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_event("more_linked_tickets", _params, socket),
     do: {:noreply, LinkedBoard.more(socket)}
 
+  def handle_event("show_archived_threads", _params, socket),
+    do: {:noreply, update(socket, :show_archived, &(!&1))}
+
+  def handle_event("linked-facts-search", %{"q" => q}, socket),
+    do: {:noreply, assign(socket, facts_q: q)}
+
   def handle_event("show_all_threads", _params, socket),
     do: {:noreply, update(socket, :show_all_threads, &(!&1))}
 
@@ -282,6 +327,15 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_async(:linked_act, answer, socket),
     do: {:noreply, socket |> LinkedWork.done(answer) |> read()}
 
+  # One that does not answer, or an older Ontic, is named by the facts below the threads.
+  def handle_async(:linked_archived, answer, socket) do
+    case answer do
+      {:ok, {:ok, threads}} -> {:noreply, assign(socket, archived: threads)}
+      {:ok, {:gone, _why}} -> {:noreply, assign(socket, archived: [])}
+      _late -> {:noreply, assign(socket, archived_read?: false)}
+    end
+  end
+
   def handle_async(:linked_worktrees, answer, socket),
     do: {:noreply, LinkedWorktrees.answered(socket, answer)}
 
@@ -304,7 +358,9 @@ defmodule OnticWeb.ProjectLive.Linked do
        board: LinkedBoard.new(),
        handover: LinkedHandover.new(),
        work: LinkedWork.new(),
-       worktrees: LinkedWorktrees.new()
+       worktrees: LinkedWorktrees.new(),
+       archived: [],
+       archived_read?: false
      )
      |> put()}
   end
@@ -375,8 +431,14 @@ defmodule OnticWeb.ProjectLive.Linked do
     # The same holds for the Handover tab, which a project without a handover has nowhere.
     handover? = (assigns.project || %{})["handover"] == true
 
-    worktrees? = assigns.project != nil and project["shared"] != true
-    shown? = %{"tickets" => board?, "handover" => handover?, "worktrees" => worktrees?}
+    own? = assigns.project != nil and project["shared"] != true
+
+    shown? = %{
+      "tickets" => board?,
+      "truth" => own?,
+      "handover" => handover?,
+      "worktrees" => own?
+    }
 
     assigns =
       assign(assigns,
@@ -385,6 +447,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         ended: if(assigns.show_ended, do: ended, else: Enum.take(ended, @ended_shown)),
         more: length(ended) - @ended_shown,
         tabs: tabs(assigns, shown?),
+        own?: own?,
         nothing?:
           assigns.project == nil and assigns.linked_threads == [] and assigns.workers == {[], []}
       )
@@ -440,8 +503,11 @@ defmodule OnticWeb.ProjectLive.Linked do
       <.project_threads
         :if={@tab == "overview"}
         rows={thread_rows([], %{}, @linked_threads, nil)}
-        archived={[]}
+        archived={@archived}
+        show_archived={@show_archived}
         show_all={@show_all_threads}
+        lead={@lead}
+        instance={@instance}
       />
       <.empty_state
         :if={@tab == "overview" and @linked_threads == [] and !@nothing?}
@@ -450,6 +516,14 @@ defmodule OnticWeb.ProjectLive.Linked do
       >
         No open threads in this project on {@instance}{if @lead, do: " beside its PM's"}.
       </.empty_state>
+      <.facts
+        :if={@own? and @tab in ~w(overview truth)}
+        kind={if @tab == "truth", do: "decisions", else: "facts"}
+        q={@facts_q}
+        instance={@instance}
+        slug={@slug}
+        glyphs={@glyphs}
+      />
       <LinkedHandover.tab :if={@tab == "handover"} handover={@handover} instance={@instance} />
       <LinkedWorktrees.tab
         :if={@tab == "worktrees"}
@@ -502,6 +576,52 @@ defmodule OnticWeb.ProjectLive.Linked do
     """
   end
 
+  attr :kind, :string, required: true
+  attr :q, :string, required: true
+  attr :instance, :string, required: true
+  attr :slug, :string, required: true
+  attr :glyphs, :map, required: true
+
+  defp facts(assigns) do
+    ~H"""
+    <section id="linked-facts" aria-labelledby="linked-facts-h" class="my-4 grid min-w-0 gap-3">
+      <div class="flex flex-wrap items-center gap-3">
+        <h2 id="linked-facts-h" class="mr-auto px-2 text-meta font-semibold text-graphite">
+          {String.capitalize(@kind)}
+        </h2>
+        <form
+          id="linked-facts-search"
+          phx-change="linked-facts-search"
+          phx-submit="linked-facts-search"
+        >
+          <.input
+            type="search"
+            name="q"
+            id="linked-facts-q"
+            value={@q}
+            aria-label={"Search " <> @kind}
+            placeholder={"Search " <> @kind}
+            phx-debounce="300"
+            autocomplete="off"
+          />
+        </form>
+      </div>
+      <.live_component
+        module={OnticWeb.MemoryLive.Linked}
+        id="linked-memory"
+        machine={@instance}
+        project={@slug}
+        tab={@kind}
+        q={@q}
+        glyphs={@glyphs}
+      />
+      <p :if={@kind == "decisions"} id="linked-decisions-there" class="px-2 text-meta text-graphite">
+        The map, the changes, the look at an earlier day and the Timeline are on {@instance}.
+      </p>
+    </section>
+    """
+  end
+
   defp tabs(%{instance: instance, slug: slug}, shown?) do
     base = Remote.project_path(instance, slug)
 
@@ -509,6 +629,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       {"overview", "Overview", "hero-squares-2x2-mini", base},
       {"work", "Work", "hero-cpu-chip-mini", base <> "?tab=work"},
       {"tickets", "Board", "hero-rectangle-stack-mini", base <> "?tab=tickets"},
+      {"truth", "Decisions", "hero-map-mini", base <> "?tab=truth"},
       {"worktrees", "Worktrees", "hero-share-mini", base <> "?tab=worktrees"},
       {"handover", "Handover", "hero-arrows-right-left-mini", base <> "?tab=handover"}
     ]

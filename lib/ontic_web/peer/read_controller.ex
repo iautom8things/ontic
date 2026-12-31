@@ -341,6 +341,8 @@ defmodule OnticWeb.Peer.ReadController do
         "usage" => true,
         "project_work" => true,
         "project_worktrees" => true,
+        "project_facts" => true,
+        "project_archived" => true,
         "telemetry" => true,
         "artifacts" => true,
         "harnesses" => Instances.enabled_harnesses(),

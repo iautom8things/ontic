@@ -1004,6 +1004,7 @@ defmodule OnticWeb.ProjectComponents do
   attr :archived, :list, required: true
   attr :show_archived, :boolean, default: false
   attr :show_all, :boolean, default: false
+  attr :instance, :string, default: nil, doc: "the linked machine that has the project"
 
   def project_threads(assigns) do
     {busy, quiet} = Enum.split_with(assigns.rows, &busy?/1)
@@ -1014,7 +1015,7 @@ defmodule OnticWeb.ProjectComponents do
         shown: if(assigns.show_all, do: assigns.rows, else: busy ++ first),
         more: length(more),
         machines?: Enum.any?(assigns.rows, & &1[:instance]),
-        mark: assigns.lead && Ontic.Agents.Icon.mark_for(assigns.lead)
+        mark: assigns.lead && lead_mark(assigns.lead, assigns.instance)
       )
 
     ~H"""
@@ -1073,7 +1074,7 @@ defmodule OnticWeb.ProjectComponents do
         class="max-w-(--o-layout-column)"
       >
         <li :for={thread <- @archived}>
-          <.thread_link thread={thread} lead={@lead} mark={@mark} />
+          <.thread_link thread={thread} lead={@lead} mark={@mark} instance={@instance} />
         </li>
       </ul>
     </section>
@@ -1146,25 +1147,34 @@ defmodule OnticWeb.ProjectComponents do
   attr :thread, :map, required: true
   attr :lead, :map, required: true
   attr :mark, :any, required: true
+  attr :instance, :string, required: true
 
   defp thread_link(assigns) do
     ~H"""
     <.link
-      navigate={"/chat/" <> @thread.id}
+      navigate={
+        if @instance,
+          do: Ontic.Fleet.Remote.thread_path(@instance, @thread.id),
+          else: "/chat/" <> @thread.id
+      }
       id={"project-thread-" <> @thread.id}
       class={[
         "flex min-h-(--o-hit) items-center gap-2.5 rounded-md px-2 py-1.5 text-body-sm hover:bg-hover",
         "text-graphite"
       ]}
     >
-      <.agent_mark mark={@mark} size={24} />
+      <.agent_mark :if={@mark} mark={@mark} size={24} />
       <span class="min-w-0 flex-1 truncate font-semibold">
         {Ontic.Threads.Thread.display_title(@thread.title) || (@lead && @lead.name) || "Thread"}
       </span>
-      <.harness_mark harness={@thread.harness} />
+      <.harness_mark :if={@thread.harness} harness={@thread.harness} />
     </.link>
     """
   end
+
+  # A linked machine sends the mark of its lead ready to draw.
+  defp lead_mark(lead, nil), do: Ontic.Agents.Icon.mark_for(lead)
+  defp lead_mark(lead, _instance), do: lead[:mark]
 
   @doc """
   What each linked machine has of the project the form would make: a tick that sets it up
