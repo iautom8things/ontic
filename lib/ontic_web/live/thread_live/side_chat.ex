@@ -22,6 +22,7 @@ defmodule OnticWeb.ThreadLive.SideChat do
   alias Ontic.Agents.Agent
   alias Ontic.Runtime.SideChat
   alias Ontic.Threads.Thread, as: ThreadRecord
+  alias OnticWeb.ThreadLive.Remote
 
   @only_threads "Side chats do not open on worker or helper threads. Remove /btw to send here, or ask in an agent chat or project thread."
   @failed "The side chat could not start. Try again."
@@ -63,15 +64,18 @@ defmodule OnticWeb.ThreadLive.SideChat do
     end
   end
 
-  @doc "A side chat's view for a linked machine's page, without what Diagnose sends."
-  @spec json(SideChat.view() | :closed) :: map()
-  def json(:closed), do: %{"status" => "closed", "turns" => []}
+  @doc """
+  A side chat's view for a linked machine's page, without what Diagnose sends. A link that serves
+  `only` one domain hears nothing of a login of `thread` that it does not serve.
+  """
+  @spec json(SideChat.view() | :closed, map(), atom()) :: map()
+  def json(:closed, _thread, _only), do: %{"status" => "closed", "turns" => []}
 
-  def json(view),
+  def json(view, thread, only),
     do: %{
       "thread_id" => view.thread_id,
       "status" => to_string(view.status),
-      "error" => view.error,
+      "error" => view.error && Remote.told(view.error, thread, only),
       "turns" =>
         for(
           turn <- view.turns,
@@ -84,7 +88,7 @@ defmodule OnticWeb.ThreadLive.SideChat do
         )
     }
 
-  @doc "What `json/1` said, as the drawer draws it, or nil once it closed."
+  @doc "What `json/3` said, as the drawer draws it, or nil once it closed."
   @spec from_json(map()) :: map() | nil
   def from_json(%{"status" => "closed"}), do: nil
 

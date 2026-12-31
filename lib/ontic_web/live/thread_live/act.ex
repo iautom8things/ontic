@@ -176,7 +176,7 @@ defmodule OnticWeb.ThreadLive.Act do
         said_in(thread, params)
       )
 
-    if thread.project && offered?(thread, thread.project.domain, domains) do
+    if thread.project && saves?(thread, thread.project.domain, domains) do
       with {:ok, receipt} <- decide(thread, text, evidence),
            do: {:ok, %{"value" => receipt.fact.value, "change" => receipt.change_id}}
     else
@@ -186,9 +186,7 @@ defmodule OnticWeb.ThreadLive.Act do
 
   def run(thread, "remember", %{"text" => said, "message_id" => mid}, domains)
       when is_binary(said) and is_binary(mid) do
-    domain = memory_domain(thread)
-
-    if offered?(thread, domain, domains),
+    if saves?(thread, memory_domain(thread), domains),
       do: remember(thread, said, %{"message" => mid, "session" => live(thread)}),
       else: {:error, "Not saved. This project does not take changes from here."}
   end
@@ -234,10 +232,10 @@ defmodule OnticWeb.ThreadLive.Act do
   end
 
   # `/btw`: the page's own stream then follows the side chat (OperatorController).
-  def run(thread, "side_ask", %{"question" => question}, _domains) when is_binary(question) do
+  def run(thread, "side_ask", %{"question" => question}, domains) when is_binary(question) do
     with {:ok, view} <- SideChatLive.start(thread, question, self()) do
       broadcast(thread, :side_chat)
-      {:ok, SideChatLive.json(view)}
+      {:ok, SideChatLive.json(view, thread, only(domains))}
     end
   end
 
@@ -595,6 +593,12 @@ defmodule OnticWeb.ThreadLive.Act do
   # The login a thread runs on opens nothing more to a link with one domain.
   defp offered?(_thread, domain, [only]), do: domain == only
   defp offered?(thread, domain, domains), do: domain in [Thread.domain(thread) | domains]
+
+  # What the owner says in a thread of a project they opened to the link belongs to that project.
+  defp saves?(thread, domain, domains),
+    do:
+      offered?(thread, domain, domains) or
+        (thread.project != nil and match?({:opened, _only}, reach(only(domains), thread)))
 
   defp said_in(thread, %{"side" => side, "at" => at}) when side in ["you", "run"] do
     session = OnticWeb.ThreadLive.Remote.session(thread, live(thread))

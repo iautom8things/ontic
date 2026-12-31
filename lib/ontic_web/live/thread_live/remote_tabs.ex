@@ -19,7 +19,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
   alias Ontic.{Ontology, PrWatcher, Repo, Runtime, Schedules, Watches}
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Holds.Hold
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{Project, Shared}
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Commitment, Proposal, Server}
   alias OnticWeb.{DomainFocus, ThreadGuard, ThreadLive, WorkerCards}
@@ -122,8 +122,32 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
 
   ## The machine that runs the thread
 
-  @doc "What tab `name` of `thread` holds for a machine that may see `focus`."
-  @spec json(Thread.t(), String.t(), DomainFocus.focus()) :: map()
+  @typedoc """
+  What a machine may see: its domains, or `{:opened, domain}` for a thread of a project that the
+  owner opened to a link for `domain` with all of it (ontic.access.req.shared_project).
+  """
+  @type seen :: DomainFocus.focus() | {:opened, :work | :personal}
+
+  @doc "What the machine that asks with `conn` may see of the thread it names."
+  @spec seen_by(Plug.Conn.t()) :: seen()
+  def seen_by(conn) do
+    case Scope.reach(conn) do
+      {:opened, _only} = reach -> reach
+      _own -> ReadController.key_focus(conn.assigns.peer_domains)
+    end
+  end
+
+  @doc "What tab `name` of `thread` holds for a machine that may see `focus`. An opened thread has its Ledger alone."
+  @spec json(Thread.t(), String.t(), seen()) :: map()
+  def json(%Thread{} = thread, "ledger", {:opened, only}) do
+    {guard, ledger} = opened(thread, only)
+
+    %{
+      "guard" => guard && guard_json(guard, :all),
+      "ledger" => ledger && ledger_json(ledger, :all)
+    }
+  end
+
   def json(%Thread{} = thread, "ledger", focus) do
     {guard, _workers, ledger} = thread |> own_project(focus) |> ThreadGuard.load_all(focus)
 
@@ -157,7 +181,18 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
   run, how many rows of its Ledger wait and how many failed, what guards it, and how free its
   agent is. Only of what a machine that may see `focus` reads. Its helpers come with `live`.
   """
-  @spec counts(Thread.t(), DomainFocus.focus()) :: map()
+  @spec counts(Thread.t(), seen()) :: map()
+  def counts(%Thread{} = thread, {:opened, only}) do
+    {guard, ledger} = opened(thread, only)
+    {waiting, failed} = if ledger, do: ledger_counts(ledger, :all), else: {0, 0}
+
+    %{
+      "waiting" => waiting,
+      "failed" => failed + if(guard, do: failed_guards(guard, :all), else: 0),
+      "guard" => guard && line_json(guard, :all)
+    }
+  end
+
   def counts(%Thread{} = thread, focus) do
     only = if focus in [:work, :personal], do: focus
     seen = own_project(thread, focus)
@@ -183,6 +218,116 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
       "preview" => RemotePreview.json(thread, only)
     }
   end
+
+  # The guards and the Ledger of a thread in an opened project, without a row that is of a closed
+  # one too, and with counts of what is left.
+  defp opened(thread, only) do
+    {guard, _workers, ledger} = ThreadGuard.load_all(thread, :all)
+    shared = Shared.with_link(only)
+
+    {guard && opened_guard(guard, thread, shared, only),
+     ledger && opened_ledger(ledger, thread, shared, only)}
+  end
+
+  defp opened_guard(guard, thread, shared, only) do
+    watches = Enum.filter(guard.watches, &of_opened?(&1, shared))
+
+    pr_ids = for watch <- guard.pr_watches_list, do: watch.id
+    pr_watches = Repo.all(from w in PrWatcher.Watch, where: w.id in ^pr_ids)
+    open = pr_watches |> Scope.opened_watches(only) |> MapSet.new(& &1.id)
+    pr_watches = Enum.filter(guard.pr_watches_list, &(&1.id in open))
+
+    # An agent's own chat lists the routines of its threads too, which can be of any project.
+    routines =
+      for %{schedule: schedule} = entry <- guard.routines_list,
+          of_opened?(schedule, shared),
+          schedule.project_id != nil or schedule.thread_id in [nil, Thread.thread_id(thread)],
+          do: entry
+
+    active = Enum.filter(watches, &(&1.status == :active))
+
+    on =
+      for %{schedule: schedule} <- routines, Schedules.Schedule.waiting?(schedule), do: schedule
+
+    fires = for %{next_run_at: %DateTime{} = at} <- active ++ on, do: at
+
+    counts = %{
+      active_watches: Enum.count(active, &(&1.held == nil)),
+      held_watches: Enum.count(active, &(&1.held != nil)),
+      paused_watches: Enum.count(watches, &(&1.status == :paused)),
+      pr_watches: Enum.count(pr_watches, &(&1.status == :active)),
+      routines: length(on)
+    }
+
+    if watches != [] or pr_watches != [] or routines != [] do
+      guard
+      |> Map.merge(counts)
+      |> Map.merge(%{
+        watches: watches,
+        pr_watches_list: pr_watches,
+        routines_list: routines,
+        errored_pr_watches: failed_watches(pr_watches),
+        failed_routines:
+          Enum.count(routines, &(&1.schedule.enabled and match?(%{status: :failed}, &1.run))),
+        total: counts |> Map.values() |> Enum.sum(),
+        next_run_at: Enum.min(fires, DateTime, fn -> nil end)
+      })
+    end
+  end
+
+  defp opened_ledger(ledger, thread, shared, only) do
+    promises = for %{kind: :promise} = row <- ledger.commitments, do: row
+    threads = for %{thread_id: "" <> _ = id} <- promises, do: id
+    threads = Shared.open(shared, :thread, threads)
+    own = Thread.thread_id(thread)
+
+    commitments =
+      Enum.filter(ledger.commitments, fn
+        # Workers of many projects run on one agent, so there it can be of any of them.
+        %{kind: :promise, thread_id: nil, project_id: nil} -> thread.kind == :chat and own == nil
+        %{kind: :promise} = row -> row.thread_id in [nil | Enum.to_list(threads)]
+        _ticket -> true
+      end)
+
+    %{
+      ledger
+      | holds:
+          for(
+            hold <- Scope.opened_holds(ledger.holds, only),
+            do: %{hold | payload: Map.delete(hold.payload || %{}, "cwd")}
+          ),
+        commitments: Enum.filter(commitments, &of_opened?(&1, shared)),
+        decisions: opened_facts(ledger.decisions, only)
+    }
+  end
+
+  # What names no project is of the thread itself.
+  defp of_opened?(%{project_id: nil}, _shared), do: true
+  defp of_opened?(%{project_id: id}, shared), do: is_map_key(shared.projects, id)
+
+  defp opened_facts([], _only), do: []
+
+  defp opened_facts(facts, only) do
+    ids = Enum.map(facts, & &1.id)
+
+    known =
+      from(f in Ontology.Fact,
+        as: :fact,
+        join: s in assoc(f, :subject),
+        as: :subject,
+        left_join: o in assoc(f, :object_node),
+        as: :object,
+        where: f.id in ^ids,
+        select: f.id
+      )
+      |> Ontology.of_domain({:opened, only})
+      |> Repo.all()
+
+    Enum.filter(facts, &(&1.id in known))
+  end
+
+  defp failed_watches(watches),
+    do: Enum.count(watches, &(&1.status in [:paused, :errored] or &1.error not in [nil, ""]))
 
   defp line_json(guard, focus) do
     watches = rows_json(guard.watches, [:status, :held, :next_run_at], focus)
@@ -214,9 +359,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
   defp failed_guards(guard, :all), do: guard.failed_routines + guard.errored_pr_watches
 
   defp failed_guards(guard, focus) do
-    watches = own_watches(guard.pr_watches_list, focus)
-
-    Enum.count(watches, &(&1.status in [:paused, :errored] or &1.error not in [nil, ""])) +
+    failed_watches(own_watches(guard.pr_watches_list, focus)) +
       Enum.count(guard.routines_list, fn %{schedule: schedule, run: run} ->
         seen?(schedule.domain, focus) and run != nil and run.status == :failed
       end)
@@ -354,9 +497,10 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
   @spec act(Thread.t(), String.t() | nil, String.t() | nil, :all | [atom()]) ::
           {:ok, map()} | {:error, String.t()}
   def act(%Thread{} = thread, act, id, domains) do
-    focus = if domains == :all, do: :all, else: ReadController.key_focus(domains)
+    focus = focus(thread, domains)
 
     with {:ok, tab, list} <- place(act),
+         true <- (tab == "ledger" or not match?({:opened, _only}, focus)) || :unknown,
          json = json(thread, tab, focus),
          true <- id != nil and id in ids(json, list) do
       case run(act, id, thread) do
@@ -368,6 +512,17 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
       :unknown -> {:error, "This machine does not know that action."}
       false -> {:error, "That is no longer open."}
     end
+  end
+
+  # A thread of the other domain comes this far only when its project is open to the link.
+  defp focus(_thread, :all), do: :all
+
+  defp focus(thread, domains) do
+    focus = ReadController.key_focus(domains)
+
+    if focus in [:work, :personal] and Scope.thread_domain(thread) != focus,
+      do: {:opened, focus},
+      else: focus
   end
 
   defp place(act) when act in ~w(accept dismiss), do: {:ok, "ledger", :proposals}
