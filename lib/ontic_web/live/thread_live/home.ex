@@ -1728,14 +1728,14 @@ defmodule OnticWeb.ThreadLive.Home do
       }
     ]
 
-  defp waiting_actions(%Row{action: :skip, id: id}),
-    do: [
-      %{
-        label: "Skip",
-        icon: "hero-x-mark-mini",
-        on_pick: JS.push("att_settle", value: %{row: id})
-      }
-    ]
+  defp waiting_actions(%Row{action: :skip, id: id, source: source}) do
+    skip =
+      if source == :peer,
+        do: JS.push("att_remote", value: %{row: id, decision: "settle"}),
+        else: JS.push("att_settle", value: %{row: id})
+
+    [%{label: "Skip", icon: "hero-x-mark-mini", on_pick: skip}]
+  end
 
   defp waiting_actions(%Row{kind: :failed_commitment, id: id}),
     do: [
@@ -4297,8 +4297,9 @@ defmodule OnticWeb.ThreadLive.Home do
       id={"waiting-row-" <> @row.id <> "-skip"}
       type="button"
       size="sm"
-      phx-click="att_settle"
+      phx-click={if(@row.source == :peer, do: "att_remote", else: "att_settle")}
       phx-value-row={@row.id}
+      phx-value-decision={if(@row.source == :peer, do: "settle")}
       disabled={@down}
       class={@class}
     >

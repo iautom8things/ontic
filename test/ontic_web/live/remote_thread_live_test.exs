@@ -486,6 +486,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_receive {:act, "retry_list", _}
     render_async(view)
     assert has_element?(view, "#thread-state[data-presence=stuck]")
+    # This machine names no Operator that a page here reaches.
+    refute has_element?(view, "#ended-s-1-diagnose")
     view |> element("#ended-s-1-retry-form") |> render_change(%{pair: "claude:personal"})
     view |> element("#ended-s-1-retry") |> render_click()
     assert_receive {:act, "retry", %{"pair" => "claude:personal"}}

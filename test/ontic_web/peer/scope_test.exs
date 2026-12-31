@@ -690,6 +690,9 @@ defmodule OnticWeb.Peer.ScopeTest do
     end
 
     allow!(["work"])
+    # Retry on its row keeps the thread's own login, which this link may not use.
+    retried = call(:post, "#{path}/act/retry")
+    assert retried.status == 422 and hidden?(retried.resp_body)
     moved = call(:post, "#{path}/act/attach_project", %{"id" => c.personal.project.id})
     assert moved.status == 422 and hidden?(moved.resp_body)
     switched = call(:post, "#{path}/switch", %{"pick" => "claude:hobbyhorse:opus"})

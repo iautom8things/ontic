@@ -214,11 +214,34 @@ defmodule OnticWeb.LinkedRowsTest do
       annex!({422, %{error: "This thread is gone."}}, agents: [stuck(1, "thread")])
       view = open!(conn)
       row = "#peer-thread-annex--0193a0a0-0000-7000-8000-00000000b001"
-      refute has_element?(view, row <> "-retry")
       view |> element(row <> "-dismiss") |> render_click()
       render_async(view)
       assert has_element?(view, "#toast-error", "This thread is gone.")
       assert soon(fn -> has_element?(view, row <> "-dismiss") end)
+    end
+
+    test "Retry runs it again there on the thread's own login", %{conn: conn} do
+      session = "0193a0a0-0000-7000-8000-00000000c001"
+      agents = [stuck(1, "thread", %{"session_id" => session})]
+      annex!({200, %{"on" => "Codex, home"}}, agents: agents)
+      view = open!(conn)
+      id = "0193a0a0-0000-7000-8000-00000000b001"
+      view |> element("#peer-thread-annex--#{id}-retry") |> render_click()
+      render_async(view)
+
+      retry = "/peer/v1/operator/threads/#{id}/act/retry"
+      assert_receive {:asked, ^retry, body}
+      assert Jason.decode!(body) == %{"session_id" => session}
+      assert has_element?(view, "#toast-info-text", "Running it again on Codex, home, on annex.")
+    end
+
+    test "Retry on an older machine says to update it", %{conn: conn} do
+      annex!({404, %{}}, agents: [stuck(1, "thread")])
+      view = open!(conn)
+      row = "#peer-thread-annex--0193a0a0-0000-7000-8000-00000000b001"
+      view |> element(row <> "-retry") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#toast-error", "annex runs an older Ontic")
     end
 
     test "what cannot be dismissed from here stays out of the line", %{conn: conn} do
@@ -229,7 +252,7 @@ defmodule OnticWeb.LinkedRowsTest do
       refute has_element?(view, "#rail-needs-you [data-failures]")
       row = "#peer-thread-annex--0193a0a0-0000-7000-8000-00000000b00"
       assert has_element?(view, row <> "1-dismiss")
-      for n <- [3, 4], do: refute(has_element?(view, "#{row}#{n}-dismiss"))
+      for n <- [3, 4], do: refute(has_element?(view, "#{row}#{n}-dismiss, #{row}#{n}-retry"))
     end
 
     test "an older machine gives no reason, and each has its own Dismiss", %{conn: conn} do

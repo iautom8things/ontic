@@ -2745,7 +2745,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       next: json["next"],
       retryable?: json["retryable"] == true,
       retry: nil,
-      pick: nil
+      pick: nil,
+      diagnose: ended_failure(socket.assigns.remote, json)
     }
 
     socket = socket |> put(ended: ended) |> put_row(ended)
@@ -2753,6 +2754,50 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp put_ended(socket, _none), do: put(socket, ended: nil)
+
+  # What Ask Operator sends the Operator there, who reads the records. A worker's card above its
+  # thread has the button.
+  defp ended_failure(%{thread: thread, instance: instance, slug: slug, worker: nil}, json) do
+    if Ontic.Operator.asked_from_here?(instance) do
+      %{
+        what: "#{thread.name}'s turn that ended early",
+        error: [json["title"], json["detail"]] |> Enum.reject(&is_nil/1) |> Enum.join(". "),
+        at: time(json["at"]),
+        records: [
+          {"session", String.replace_prefix(json["id"], "ended-", "")},
+          {"thread", slug},
+          {"end reason", json["reason"]}
+        ],
+        modules: ["Ontic.Runtime.Session", "Ontic.Runtime.Recovery"],
+        page: "/chat/" <> slug,
+        there: instance
+      }
+    end
+  end
+
+  defp ended_failure(_remote, _json), do: nil
+
+  @doc """
+  Ask Operator on something that failed on this machine leads to the page of its Operator, which
+  sends it the failure once (ontic.web.shell.req.diagnose_thread). The failure leaves the URL,
+  so a reload sends nothing.
+  """
+  @spec diagnose(Phoenix.LiveView.Socket.t(), String.t() | nil) :: Phoenix.LiveView.Socket.t()
+  def diagnose(%{assigns: %{remote: remote}} = socket, "" <> _ = token) do
+    if connected?(socket) do
+      path = Fleet.thread_path(remote.instance, remote.slug)
+      socket = push_patch(socket, to: path, replace: true)
+
+      case OnticWeb.Live.Diagnose.verify(token) do
+        {:ok, failure} -> act(socket, "diagnose", %{"failure" => Ontic.Diagnose.to_json(failure)})
+        :error -> put_flash(socket, :error, "That link is out of date. Tap Ask Operator again.")
+      end
+    else
+      socket
+    end
+  end
+
+  def diagnose(socket, _none), do: socket
 
   defp change_ended(%{assigns: %{remote: %{ended: %{} = ended}}} = socket, fields) do
     ended = Map.merge(ended, fields)
@@ -5277,6 +5322,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     pick = Enum.find_value(retry.allowed, &"#{&1.harness}:#{&1.profile}")
     {:noreply, change_ended(socket, %{retry: retry, pick: pick})}
   end
+
+  # Its message comes with the thread's stream.
+  def handle_async({:remote, :act, {_key, "diagnose", _}}, {:ok, {:ok, _asked}}, socket),
+    do: {:noreply, socket}
 
   def handle_async({:remote, :act, {_key, "retry", _}}, {:ok, {:ok, answer}}, socket),
     do:

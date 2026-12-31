@@ -11,7 +11,7 @@ defmodule OnticWeb.ThreadLive.Act do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Agents, Domains, Ontology, Repo, Runtime, Sessions, Threads}
+  alias Ontic.{Agents, Diagnose, Domains, Ontology, Repo, Runtime, Sessions, Threads}
   alias Ontic.Agents.{Agent, Presence}
   alias Ontic.Context.Since
   alias Ontic.Fleet.Store
@@ -23,7 +23,7 @@ defmodule OnticWeb.ThreadLive.Act do
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
-  alias OnticWeb.ThreadLive.{PlaceAct, RemoteActivity, RemoteMove, RemoteTabs, Thread}
+  alias OnticWeb.ThreadLive.{Delivery, PlaceAct, RemoteActivity, RemoteMove, RemoteTabs, Thread}
 
   @record_acts ~w(rename suggest_name restore_name settle unsettle snooze wake archive unarchive)
   # What an agent's own chat can do too, as its row on the left rail.
@@ -141,16 +141,21 @@ defmodule OnticWeb.ThreadLive.Act do
       when is_binary(pair) do
     with [h, profile] <- String.split(pair, ":", parts: 2),
          harness when harness != nil <- Grid.harness(h),
-         true <- offered?(thread, Domains.domain_of({harness, profile}), domains),
-         true <- still_ended?(thread, params["session_id"]) || :moved_on do
-      case Thread.retry_on(thread.agent, Thread.thread_id(thread), {harness, profile}) do
-        {:ok, id} -> {:ok, %{"session_id" => id, "on" => Thread.pair_label(harness, profile)}}
-        {:error, reason} -> {:error, Thread.start_refusal(thread, reason, Ontic.Instances.name())}
-      end
+         true <- offered?(thread, Domains.domain_of({harness, profile}), domains) do
+      retry(thread, {harness, profile}, params["session_id"])
     else
-      :moved_on -> {:error, "This thread is not stuck any more, so nothing ran again."}
       _other -> {:error, "Pick a profile this machine offers."}
     end
+  end
+
+  # Retry on the thread's row, which names no login: the thread's own, as on this machine.
+  def run(%Thread{kind: :chat, version: version} = thread, "retry", params, domains)
+      when not is_map_key(params, "pair") do
+    pair = {version.harness, version.profile}
+
+    if offered?(thread, Domains.domain_of(pair), domains),
+      do: retry(thread, pair, params["session_id"]),
+      else: {:error, "Open the thread to pick a login for it."}
   end
 
   # `/decide` on a linked machine's page (ontic.web.threads.req.linked_commands), and
@@ -334,6 +339,21 @@ defmodule OnticWeb.ThreadLive.Act do
   def run(%Thread{} = thread, "stop_started", params, domains),
     do: {:ok, thread |> newest() |> RemoteActivity.stop_started(params["kind"], only(domains))}
 
+  # Ask Operator on a linked page, about something that failed here
+  # (ontic.web.shell.req.diagnose_thread). The same failure is sent once.
+  def run(%Thread{operator?: true, agent: agent} = thread, "diagnose", params, _domains) do
+    with %{} = failure <- Diagnose.from_json(params["failure"]),
+         mid = Diagnose.message_id(failure),
+         false <- Diagnose.sent?(agent, mid),
+         {:ok, _outcome, _id} <- Delivery.send(thread, mid, Diagnose.brief(failure)) do
+      {:ok, %{"outcome" => "asked"}}
+    else
+      true -> {:ok, %{"outcome" => "asked"}}
+      nil -> {:error, "Ontic could not read what failed."}
+      {:error, words} -> {:error, words}
+    end
+  end
+
   # The Move into project card (ontic.web.threads.req.linked_move).
   def run(%Thread{} = thread, name, params, domains)
       when name in ["accept_move", "decline_move", "retry_move"],
@@ -499,6 +519,17 @@ defmodule OnticWeb.ThreadLive.Act do
         Thread.ship_receipts(id),
         &(&1[:caller_session] == id and &1[:restarted?] != false)
       )
+
+  defp retry(thread, {harness, profile} = pair, session_id) do
+    if still_ended?(thread, session_id) do
+      case Thread.retry_on(thread.agent, Thread.thread_id(thread), pair) do
+        {:ok, id} -> {:ok, %{"session_id" => id, "on" => Thread.pair_label(harness, profile)}}
+        {:error, reason} -> {:error, Thread.start_refusal(thread, reason, Ontic.Instances.name())}
+      end
+    else
+      {:error, "This thread is not stuck any more, so nothing ran again."}
+    end
+  end
 
   # Home's Retry names the turn it stands for. The thread's own page names none.
   defp still_ended?(_thread, nil), do: true

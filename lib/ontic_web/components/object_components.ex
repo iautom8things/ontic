@@ -5738,8 +5738,8 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
-  # A card with no hold, as its own machine draws it. Ask Operator is not on it, since the
-  # Operator here cannot read the records there.
+  # A card with no hold, as its own machine draws it. Ask Operator on it asks the Operator
+  # there, who can read the records.
   def remote_object(%{row: %Row{kind: kind}} = assigns) when kind in @stopped do
     %{row: row} = assigns
     decisions = Remote.offered(row)
@@ -5753,6 +5753,7 @@ defmodule OnticWeb.ObjectComponents do
         lamp: stopped_lamp(row),
         note: assigns.note || if(row.data.blind?, do: blind_note(row)),
         raised?: decisions != [] and not assigns.off?,
+        failure: if(not row.data.blind?, do: linked_failure(row)),
         buttons:
           for({key, _, _, to} = b <- stopped_buttons(row), to != nil or key in decisions, do: b)
       )
@@ -5768,6 +5769,12 @@ defmodule OnticWeb.ObjectComponents do
       </:lamp>
       <:body>
         <.stopped_body :if={not @blind?} id={@id} kind={@row.kind} data={@row.data} />
+        <.diagnose
+          :if={@failure}
+          id={@id <> "-diagnose"}
+          failure={@failure}
+          class="justify-self-start"
+        />
         <.remote_note id={@id <> "-note"} note={@note} />
       </:body>
       <:chat :if={@chat}><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
@@ -6049,6 +6056,38 @@ defmodule OnticWeb.ObjectComponents do
     <.linked_error id={@id <> "-error"} text={@data[:error] || "It gave no reason."} />
     """
   end
+
+  # What failed there, as the card of that machine tells its own Operator.
+  defp linked_failure(%Row{kind: kind, data: data} = row)
+       when kind in ~w(stuck_session failed_routine failed_command failed_commitment
+                       errored_pr_watch)a do
+    if Ontic.Operator.asked_from_here?(data.instance) do
+      {what, modules} =
+        case kind do
+          :stuck_session -> {"Session for", ["Ontic.Runtime.Session", "Ontic.Runtime"]}
+          :failed_routine -> {"Sending routine", ["Ontic.Jobs.ScheduleTick", "Ontic.Schedules"]}
+          :failed_command -> {"Command routine", ["Ontic.CommandRoutines"]}
+          :failed_commitment -> {"Delivering commitment", ["Ontic.Workers.Commitment"]}
+          :errored_pr_watch -> {"Polling pull request", ["Ontic.PrWatcher.Poller"]}
+        end
+
+      %{
+        what: "#{what} #{row.title}",
+        error: data[:error] || (data[:routine] && failing_words(data.routine, data.run)),
+        at: row.at,
+        records: [
+          {"item", data.remote_id},
+          {"session", data.session_id},
+          {"thread", data[:thread][:slug]}
+        ],
+        modules: modules,
+        page: "/",
+        there: data.instance
+      }
+    end
+  end
+
+  defp linked_failure(_row), do: nil
 
   attr :id, :string, required: true
   attr :text, :string, required: true

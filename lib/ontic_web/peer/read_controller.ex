@@ -361,6 +361,8 @@ defmodule OnticWeb.Peer.ReadController do
         "approval_notes" => true,
         # An ask that hit a workspace limit takes Raise permanently.
         "raise_limit" => true,
+        # The Operator here takes a failure of this machine from the page there.
+        "diagnose" => true,
         # The owner can ask about a card that waits here (ontic.attention.card_asks).
         "card_asks" => true,
         # An answer there can change the text of a draft (ontic.attention.draft_asks).
