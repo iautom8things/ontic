@@ -212,11 +212,21 @@ defmodule OnticWeb.PaletteTest do
     {:ok, view, html} = live(conn, ~p"/instances")
     doc = LazyHTML.from_fragment(html)
 
-    # The places' chords, then the domain focus's (ontic.web.shell.req.domain_switch).
-    focus = for key <- ~w(d D 1 2 3 4 5 6 7), do: %{chord: key}
+    [keys] = doc |> LazyHTML.query("#shortcut-keys") |> LazyHTML.attribute("data-keys")
+    keys = Jason.decode!(keys)
 
-    assert doc |> LazyHTML.query("#shell-keys") |> LazyHTML.attribute("data-chords") ==
-             [Jason.encode!(Nav.chords() ++ focus)]
+    # The places, then the domain focus (ontic.web.shell.req.domain_switch), each with its link.
+    for chord <- Nav.chords() do
+      assert keys["go_#{chord.key}"]["key"] == "g " <> chord.chord
+      assert has_element?(view, "#shell-keys a[data-go=go_#{chord.key}][href='#{chord.path}']")
+    end
+
+    for step <- ~w(next prev 1 2 3 4 5 6 7) do
+      assert keys["focus_#{step}"]
+      assert has_element?(view, "#shell-keys button[data-go=focus_#{step}]")
+    end
+
+    assert has_element?(view, "#shortcuts #shortcuts-change", "Change shortcuts")
 
     assert has_element?(view, "#shortcuts section h3", "Focus")
 

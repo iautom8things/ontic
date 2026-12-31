@@ -89,11 +89,11 @@ defmodule OnticWeb.DomainsLiveTest do
     assert has_element?(view, "#domain-switch-caption", "Client")
 
     keys = "#shell-keys button[phx-click=cycle_domain_focus]"
-    view |> element(keys <> "[data-chord=d]") |> render_click()
+    view |> element(keys <> "[data-go=focus_next]") |> render_click()
     assert DomainFocus.get() == :personal
-    view |> element(keys <> "[data-chord='2']") |> render_click()
+    view |> element(keys <> "[data-go=focus_2]") |> render_click()
     assert DomainFocus.get() == :work
-    view |> element(keys <> "[data-chord=D]") |> render_click()
+    view |> element(keys <> "[data-go=focus_prev]") |> render_click()
     assert DomainFocus.get() == :all
 
     html =

@@ -32,7 +32,7 @@ defmodule OnticWeb.Components.Surfaces do
   import OnticWeb.CoreComponents, only: [button: 1, icon: 1, input: 1]
 
   import OnticWeb.Components.Controls,
-    only: [icon_button: 1, segmented: 1, spinner: 1, failure: 1, kbd: 1]
+    only: [icon_button: 1, segmented: 1, spinner: 1, failure: 1, kbd: 1, shortcut_key: 1]
 
   alias Phoenix.LiveView.JS
 
@@ -566,6 +566,7 @@ defmodule OnticWeb.Components.Surfaces do
       {render_slot(@inner_block)}
     </section>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Overlay">
+      import {actionOf, keyOf} from "@/js/shortcuts.js"
       // The one hook behind every sheet, menu and combobox (Surfaces.sheet/1,
       // menu/1, combobox/1). A combobox keeps focus in its field (the
       // trigger): it takes no focus on open, Escape in that field closes
@@ -609,12 +610,11 @@ defmodule OnticWeb.Components.Surfaces do
       const headerBottom = () => Math.max(0, ...[...document.querySelectorAll("[data-band=top]")]
         .filter(shown).map(el => el.getBoundingClientRect().bottom))
       const announce = () => window.dispatchEvent(new CustomEvent("ontic:layers"))
-      // The palette sits in a <dialog data-top-layer>, which showModal lifts
+      // The palette and the shortcuts each sit in a <dialog data-top-layer>, which showModal lifts
       // over every sheet, menu, annotator and expanded widget: the browser's
       // top layer draws the last dialog opened on top, and nothing below it
       // takes a tap or a key. The page must not notice, so what lies below
       // hears no blur or focus while the dialog takes focus and gives it back.
-      const mac = /mac|iphone|ipad|ios/i.test(navigator.userAgentData?.platform || navigator.platform || "")
       const TEXT = "input, textarea, select, [contenteditable]"
       // The line of a waiting thing in its thread, when it has the keyboard.
       const marker = () => document.activeElement?.closest?.("[data-marker]")
@@ -783,12 +783,11 @@ defmodule OnticWeb.Components.Surfaces do
       document.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") press(document.activeElement) }, true)
       // Register once before the shell mounts its shortcuts. A portalled
       // menu can sit before its drawer in the DOM, so use opening order.
-      // It hears every key first, so Cmd K (Ctrl K elsewhere) opens the
+      // It hears every key first, so the key of Search opens the
       // palette whatever holds the keyboard, and Escape closes the palette
       // before a picker or an expanded widget sees it.
       window.addEventListener("keydown", e => {
-        const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
-        if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k" && palette) {
+        if (palette && actionOf(keyOf(e)) === "search") {
           e.preventDefault()
           e.stopImmediatePropagation()
           if (!e.repeat) search()
@@ -840,7 +839,7 @@ defmodule OnticWeb.Components.Surfaces do
           this.host = this.el.closest("dialog[data-top-layer]")
           this.lifts = this.host?.dataset.topLayer === this.el.id
           if (this.lifts) {
-            palette = this
+            if (this.el.id === "palette") palette = this
             // The phone's back key asks a dialog to close.
             this.host.addEventListener("cancel", e => { e.preventDefault(); this.close() })
             this.host.addEventListener("close", () => { if (this.isOpen) this.close() })
@@ -1770,6 +1769,7 @@ defmodule OnticWeb.Components.Surfaces do
     attr :heading, :any, doc: "a muted label over this item that starts a group"
     attr :icon, :string
     attr :shortcut, :string
+    attr :action, :string, doc: "an action of OnticWeb.Shortcuts, whose key it shows"
     attr :on_pick, :any
     attr :navigate, :string
     attr :for, :string
@@ -1973,6 +1973,7 @@ defmodule OnticWeb.Components.Surfaces do
     <span :if={@item[:label]} class="min-w-0 flex-1 wrap-anywhere">{@item.label}</span>
     {if !@item[:label], do: render_slot(@item)}
     <.kbd :if={@item[:shortcut]}>{@item.shortcut}</.kbd>
+    <.shortcut_key :if={@item[:action]} action={@item.action} hint />
     <.icon :if={@checked} name="hero-check-mini" class="ml-auto size-4 shrink-0 text-ink" />
     """
   end
@@ -2070,6 +2071,7 @@ defmodule OnticWeb.Components.Surfaces do
     attr :separated, :boolean, doc: "a hairline over this item with no label"
     attr :icon, :string
     attr :shortcut, :string
+    attr :action, :string, doc: "an action of OnticWeb.Shortcuts, whose key it shows"
     attr :group, :atom
     attr :on_pick, :any
     attr :copy, :string, doc: "text a pick writes to the clipboard"
@@ -2140,7 +2142,8 @@ defmodule OnticWeb.Components.Surfaces do
               id: @id <> "-annotate",
               icon: "hero-camera-mini",
               on_pick: snap_page(),
-              label: "Annotate page"
+              label: "Annotate page",
+              action: "annotate"
             }
           }
           menu={@id}

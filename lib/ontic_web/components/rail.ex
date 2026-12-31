@@ -1042,7 +1042,8 @@ defmodule OnticWeb.Rail do
           <.icon_button
             id="toolbar-search"
             label="Search"
-            title="Search (⌘K)"
+            title="Search"
+            data-key-hint="search"
             icon="hero-magnifying-glass"
             phx-click={open_sheet("palette")}
             aria-haspopup="dialog"

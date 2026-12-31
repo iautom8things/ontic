@@ -23,11 +23,21 @@ defmodule Ontic.Settings.Resolve do
   def subscribe,
     do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Env.test_topic("workspace_limits"))
 
+  @doc "Hears :shortcuts_changed when the owner changed a keyboard shortcut."
+  def subscribe_shortcuts,
+    do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Env.test_topic("shortcuts"))
+
   defp notify(before, heads) do
     old = resolve_for(before, nil)
     current = resolve_for(heads, nil)
 
-    changes = Map.take(diff(old, current), Map.keys(Schema.limits()))
+    changed = diff(old, current)
+    changes = Map.take(changed, Map.keys(Schema.limits()))
+
+    if changed["shortcuts"] do
+      topic = Ontic.Env.test_topic("shortcuts")
+      Phoenix.PubSub.broadcast(Ontic.PubSub, topic, :shortcuts_changed)
+    end
 
     if changes != %{} do
       Phoenix.PubSub.broadcast(

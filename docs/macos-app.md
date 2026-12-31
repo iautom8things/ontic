@@ -84,7 +84,7 @@ of the saved profile. Smoke tests use it so they never touch the real sign-in.
 | File | Close Window | Cmd+W |
 | Edit | Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Select All | the usual keys, Cmd+Opt+Shift+V for match style |
 | View | Reload Page | Cmd+R |
-| View | Annotate Page | Cmd+Shift+S |
+| View | Annotate Page | Cmd+Shift+S, or the key picked in Settings, Keyboard shortcuts |
 | View | Comment on a Part | |
 | View | Actual Size, Zoom In, Zoom Out | Cmd+0, Cmd+= or Cmd++, Cmd+- |
 | View | Enter Full Screen | Ctrl+Cmd+F |
@@ -96,6 +96,10 @@ or have a sheet or dialog open. They stay put in the screenshot drawer and while
 you pick a part of the page. On pages without the
 shortcut handler, WebKit handles history. Undo and Redo change strokes in
 the screenshot drawer. Focus a text field to undo or redo typing instead.
+
+The menu follows a changed key for Annotate Page. An app from before December 31, 2026
+keeps showing Cmd+Shift+S there, though the page no longer lets that key act once it is
+changed. Run the installer again and reopen the app to update the menu.
 
 Cmd+K (the command palette) and Cmd+Left and Cmd+Right (cursor motion in the
 composer) stay with the page; no menu item binds them. Zoom steps through 50%

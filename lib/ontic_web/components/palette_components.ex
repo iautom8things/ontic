@@ -2032,7 +2032,7 @@ defmodule OnticWeb.PaletteComponents do
       new_here(path, assigns[:new_there]) ++
       artifacts(path, assigns[:artifacts_there?]) ++
       [
-        %{label: "Annotate page", icon: "hero-camera-mini", action: "snap"},
+        %{label: "Annotate page", icon: "hero-camera-mini", action: "snap", keys: "annotate"},
         %{
           label: "Comment on a part",
           icon: "hero-cursor-arrow-rays-mini",
@@ -2282,6 +2282,7 @@ defmodule OnticWeb.PaletteComponents do
         <.domain_tag :if={@row[:domain]} domain={@row.domain} class="shrink-0" />
         <.instance_tag :if={@row[:instance]} name={@row.instance} class="shrink-0" />
         <span :if={@row[:tag]} class="shrink-0 text-meta text-graphite">{@row.tag}</span>
+        <.shortcut_key :if={@row[:keys]} action={@row.keys} hint />
         <kbd
           :if={@opens?}
           data-palette-key

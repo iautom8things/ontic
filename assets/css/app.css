@@ -248,6 +248,8 @@
 @custom-variant offline (&:where(:root[data-offline] *));
 /* A touch phone, where Return adds a line (app.js): key hints go. */
 @custom-variant phone-keys (&:where(:root[data-phone-keys] *));
+/* A keyboard with Ctrl in place of Cmd (boot.js). */
+@custom-variant pc-keys (&:where(:root[data-pc-keys] *));
 /* A touch screen: a phone or tablet, never the Mac app's window. */
 @custom-variant touch (@media (hover: none) and (pointer: coarse));
 /* A phone on its side: wide enough for the rail, too low to give it a third

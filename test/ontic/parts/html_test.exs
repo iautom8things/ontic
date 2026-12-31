@@ -93,6 +93,7 @@ defmodule Ontic.Parts.HtmlTest do
     [head, body] = String.split(doc, "</head><body>", parts: 2)
     assert head =~ "ontic:hello"
     assert head =~ "function picker("
+    assert head =~ "function keyOf("
     refute head =~ "export function"
     assert head =~ ~s(<style id="ontic-safe">) <> Ontic.Look.CSS.safe_block() <> "</style>"
     assert head =~ "outline:2px solid var(--o-safe-ink)"

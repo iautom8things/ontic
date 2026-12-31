@@ -203,6 +203,18 @@ func testRecovery() {
   checkEqual(Core.displayAddress(url("https://ontic.example.ts.net")), "ontic.example.ts.net:443", "https port")
 }
 
+func testMenuKey() {
+  checkEqual(Core.menuKey("mod+shift+s"), Core.annotateKey, "the first key")
+  checkEqual(Core.menuKey("mod+j"), Core.MenuKey(key: "j"), "Cmd alone")
+  checkEqual(Core.menuKey("mod+alt+shift+x"), Core.MenuKey(key: "x", shift: true, option: true), "all")
+  checkEqual(Core.menuKey("mod+plus"), Core.MenuKey(key: "+"), "a plus")
+  checkEqual(Core.menuKey("mod+?"), Core.MenuKey(key: "?"), "a sign holds its Shift")
+  checkEqual(Core.menuKey("mod+alt+arrowup"), Core.MenuKey(key: "\u{F700}", option: true), "an arrow")
+  for bad in ["", "s", "g h", "mod+", "mod+f5", "ctrl+s", "mod+hyper+s"] {
+    checkEqual(Core.menuKey(bad), nil, "no menu key: \(bad)")
+  }
+}
+
 func testAlertAnswers() {
   checkEqual(Core.AlertAnswer.taken.reply, ["result": "taken"], "taken")
   checkEqual(Core.AlertAnswer.listed.reply, ["result": "listed"], "listed")
@@ -220,6 +232,7 @@ struct CoreTests {
     testNavigation()
     testSnapHeight()
     testAlertAnswers()
+    testMenuKey()
     testDownloads()
     testLoadErrors()
     testZoom()

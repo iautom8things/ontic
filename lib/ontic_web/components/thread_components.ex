@@ -382,7 +382,8 @@ defmodule OnticWeb.ThreadComponents do
         id="header-diff-toggle"
         icon="hero-code-bracket-square"
         label="Diff"
-        title="Diff (⌘⇧D)"
+        title="Diff"
+        data-key-hint="diff"
         phx-click="toggle_diff"
         class="max-desk:hidden @max-sm:hidden"
       />
@@ -10449,7 +10450,7 @@ defmodule OnticWeb.ThreadComponents do
         </div>
         <div id="composer-stash-note" phx-update="ignore" hidden>
           <p class="px-1 text-caption text-graphite">
-            Stashed prompt ready · press ⌘D on an empty field to restore
+            Stashed prompt ready · press <.shortcut_key action="draft" /> on an empty field to restore
           </p>
         </div>
         <template id="composer-pending">

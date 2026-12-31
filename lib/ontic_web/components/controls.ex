@@ -27,6 +27,7 @@ defmodule OnticWeb.Components.Controls do
 
   alias OnticWeb.Components.Surfaces
   alias OnticWeb.ShellComponents
+  alias OnticWeb.Shortcuts
   alias Phoenix.LiveView.JS
 
   import OnticWeb.Components.Marks,
@@ -1764,6 +1765,29 @@ defmodule OnticWeb.Components.Controls do
     <kbd class="shrink-0 whitespace-nowrap rounded bg-well px-1.5 text-caption text-ink-2">
       {render_slot(@inner_block)}
     </kbd>
+    """
+  end
+
+  @doc """
+  A shortcut's key (`OnticWeb.Shortcuts`) as this keyboard names it: ⌘ on a Mac, Ctrl elsewhere.
+  `action` draws the key that action has now. With `hint` it stands beside a control, and a
+  device without a keyboard shows none.
+  """
+  attr :key, :string, default: nil
+  attr :action, :string, default: nil
+  attr :hint, :boolean, default: false
+
+  def shortcut_key(assigns) do
+    assigns = assign(assigns, :key, assigns.key || Shortcuts.key(assigns.action))
+
+    ~H"""
+    <kbd
+      class={[
+        "shrink-0 whitespace-nowrap rounded bg-well px-1.5 text-ink-2",
+        if(@hint, do: "hidden text-caption pointer-fine:inline", else: "text-meta")
+      ]}
+      phx-no-format
+    ><span class="pc-keys:hidden">{Shortcuts.words(@key, :mac)}</span><span class="hidden pc-keys:inline">{Shortcuts.words(@key, :pc)}</span></kbd>
     """
   end
 

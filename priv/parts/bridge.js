@@ -70,7 +70,10 @@ const look = () => {
   if (now !== told) { told = now; send({type: "boxes", boxes}) }
   looking = requestAnimationFrame(look)
 }
+let keys = {}
+const learn = map => { if (map && typeof map === "object") keys = map }
 const commands = {
+  keys: d => learn(d.value),
   parts: d => send({type: "parts", items: parts(d.top, d.bottom)}),
   watch: d => { watched = d.parts; told = ""; look() },
   theme: d => theme(d.value),
@@ -87,6 +90,7 @@ addEventListener("message", e => {
   port = e.ports[0]
   port.onmessage = ({data}) => commands[data?.type]?.(data)
   theme(e.data.theme)
+  learn(e.data.keys)
   send({type: "ready"})
   if (typed) send({type: "typed"})
   last = 0
@@ -99,17 +103,14 @@ addEventListener("input", e => {
   typed = true
   send({type: "typed"})
 }, true)
-// Keys pressed in a frame never reach the page, so Cmd K and Annotate page's
-// Cmd Shift S go on by hand.
-const mac = /mac|iphone|ipad/i.test(navigator.platform || "")
+// Keys pressed in a frame never reach the page, so those of Search, Annotate page and the
+// shortcuts go on by hand. The parent says which they are now, and which one says nothing.
 addEventListener("keydown", e => {
-  const key = e.key.toLowerCase()
-  const type = key === "k" && !e.shiftKey ? "search" : key === "s" && e.shiftKey ? "snap" : null
-  if (!e.isTrusted || !type || e.altKey) return
-  if (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return
+  const key = keyOf(e)
+  if (!e.isTrusted || !key || !Object.hasOwn(keys, key)) return
   e.preventDefault()
   e.stopImmediatePropagation()
-  if (!e.repeat) send({type})
+  if (!e.repeat) send({type: keys[key]})
 }, true)
 addEventListener("DOMContentLoaded", () => {
   document.body.append(box)

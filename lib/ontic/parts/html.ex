@@ -6,7 +6,7 @@ defmodule Ontic.Parts.Html do
   `document/2` always writes Ontic's own head first: the strict CSP meta
   (`csp/0`), the viewport, the seed's `--o-safe-*` tokens for the picker,
   the live Look's CSS when the widget inherits the theme, and the review
-  bridge (`priv/parts/picker.js` and
+  bridge (`priv/parts/picker.js`, `priv/parts/keys.js` and
   `priv/parts/bridge.js`, read at compile time). The agent's HTML follows
   in the body, so none of it runs before the policy holds, and a CSP or
   head of its own lands in the body, where it does nothing. The frame
@@ -30,13 +30,17 @@ defmodule Ontic.Parts.Html do
 
   @picker_path Path.expand("../../../priv/parts/picker.js", __DIR__)
   @bridge_path Path.expand("../../../priv/parts/bridge.js", __DIR__)
+  @keys_path Path.expand("../../../priv/parts/keys.js", __DIR__)
   @external_resource @picker_path
+  @external_resource @keys_path
   @external_resource @bridge_path
 
   # One classic script, so the bridge's names stay out of the widget's
-  # globals; picker.js is an ES module app.js can import as it is.
+  # globals; picker.js and keys.js are ES modules app.js can import as they are.
   @script "(() => {\n" <>
             String.replace(File.read!(@picker_path), ~r/^export /m, "") <>
+            "\n" <>
+            String.replace(File.read!(@keys_path), ~r/^export /m, "") <>
             "\n" <> File.read!(@bridge_path) <> "\n})()"
 
   @safe_css Ontic.Look.CSS.safe_block()

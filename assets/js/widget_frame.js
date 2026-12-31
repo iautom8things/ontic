@@ -4,6 +4,7 @@
 // answers ready from its bridge, and one that stays silent for 2 seconds is `gone`, which can
 // also mean a failed GET.
 import {heard, joined, left} from "./framed_ink.js"
+import {frameKeys} from "./shortcuts.js"
 
 export const pageTheme = () => {
   const theme = document.documentElement.dataset.theme
@@ -20,6 +21,8 @@ export class WidgetFrame {
     frame.style.colorScheme = this.theme
     this.look = () => this.post({type: "look", css: document.getElementById("ontic-look")?.textContent || ""})
     window.addEventListener("ontic:look", this.look)
+    this.keys = () => this.post({type: "keys", value: frameKeys()})
+    window.addEventListener("ontic:shortcuts-changed", this.keys)
     frame.addEventListener("load", () => this.hello())
   }
 
@@ -38,6 +41,7 @@ export class WidgetFrame {
       typed: () => { frame.dataset.typed = "" },
       search: () => focused("ontic:search"),
       snap: () => focused("ontic:snap"),
+      shortcuts: () => focused("ontic:shortcuts"),
       parts: d => heard(frame, d),
       boxes: d => heard(frame, d),
     }
@@ -46,7 +50,7 @@ export class WidgetFrame {
       if (data && data.nonce === nonce && typeof data.type === "string" && Object.hasOwn(says, data.type)) says[data.type](data)
     }
     this.port = channel.port1
-    frame.contentWindow?.postMessage({type: "ontic:hello", nonce, theme: this.theme}, "*", [channel.port2])
+    frame.contentWindow?.postMessage({type: "ontic:hello", nonce, theme: this.theme, keys: frameKeys()}, "*", [channel.port2])
     joined(frame, m => this.post(m))
   }
 
@@ -69,5 +73,6 @@ export class WidgetFrame {
   end() {
     this.leave()
     window.removeEventListener("ontic:look", this.look)
+    window.removeEventListener("ontic:shortcuts-changed", this.keys)
   }
 }

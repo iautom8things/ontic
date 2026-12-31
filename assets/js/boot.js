@@ -1,5 +1,9 @@
 import {keepEarlyTaps} from "./early_tap.js"
 import {answerLostTaps} from "./lost_tap.js"
+import {mac} from "../../priv/parts/keys.js"
+
+// Hints name Ctrl in place of Cmd (app.css's pc-keys variant).
+if (!mac()) document.documentElement.dataset.pcKeys = ""
 
 // Runs in the head before the first paint, so the rail draws with the width
 // (ontic.web.shell.req.rail_width), the split and the fold this browser keeps

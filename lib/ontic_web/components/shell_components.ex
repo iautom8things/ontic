@@ -118,7 +118,8 @@ defmodule OnticWeb.ShellComponents do
       label="Hide sidebar"
       title="Hide sidebar"
       phx-hook=".Sidebar"
-      phx-mounted={JS.ignore_attributes(["aria-label", "title"])}
+      phx-mounted={JS.ignore_attributes(["aria-label", "title", "data-key-label"])}
+      data-key-hint="sidebar"
       class="absolute top-2.5 left-2.5 layer-fold max-desk:hidden phone-side:hidden"
     >
       <:badge>
@@ -132,7 +133,6 @@ defmodule OnticWeb.ShellComponents do
     </.icon_button>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Sidebar">
       const root = document.documentElement
-      const mac = () => /mac|iphone|ipad|ios/i.test(navigator.userAgentData?.platform || navigator.platform || "")
       const hidden = () => root.dataset.sidebar === "hidden"
       export default {
         mounted() {
@@ -153,9 +153,10 @@ defmodule OnticWeb.ShellComponents do
           const what = hidden() ? "Show sidebar" : "Hide sidebar"
           const n = hidden() && this.count.textContent.trim()
           const name = n ? what + ", " + n + " waiting on you" : what
-          const title = what + (mac() ? " (⌘ S)" : " (Ctrl+S)")
           if (this.el.getAttribute("aria-label") !== name) this.el.setAttribute("aria-label", name)
-          if (this.el.title !== title) this.el.title = title
+          if (this.el.dataset.keyLabel === what) return
+          this.el.dataset.keyLabel = what
+          this.el.title = what
         },
         flip() {
           // The phone has no sidebar and draws no button.
@@ -1577,7 +1578,6 @@ defmodule OnticWeb.ShellComponents do
       id="shell-keys"
       phx-hook=".Keys"
       class="contents"
-      data-chords={Jason.encode!(@chords ++ Enum.map(focus_chords(), &Map.take(&1, [:chord])))}
       data-open-palette={open_sheet("palette")}
       data-open-shortcuts={open_sheet("shortcuts")}
       data-ticket-pattern={OnticWeb.Markdown.ticket_pattern()}
@@ -1617,46 +1617,8 @@ defmodule OnticWeb.ShellComponents do
       </dialog>
       <.live_component module={OnticWeb.BwQuickDrawer} id="bw-quick" />
       <.live_component module={OnticWeb.AlertsComponents} id="alerts" />
-      <.sheet
-        id="shortcuts"
-        desk={:drawer}
-        role="dialog"
-        aria-labelledby="shortcuts-heading"
-        aria-modal="true"
-        data-keys-dialog
-        focus="#shortcuts-close"
-        class="overflow-auto [&_dl>div]:flex [&_dl>div]:justify-between [&_dl>div]:gap-4 [&_dl>div]:rounded-md [&_dl>div]:px-2 [&_dl>div]:py-0.5 [&_dd]:shrink-0 [&_dd]:whitespace-nowrap [&_kbd]:rounded [&_kbd]:bg-well [&_kbd]:px-1.5 [&_kbd]:text-meta [&_kbd]:text-ink-2 max-desk:max-h-5/6 desk:inset-auto! desk:top-16! desk:left-1/2! desk:max-h-3/4 desk:w-(--o-layout-pop)! desk:-translate-x-1/2 desk:rounded-xl desk:border desk:border-line"
-      >
-        <div class="flex items-center justify-between gap-3">
-          <h2 id="shortcuts-heading" class="text-title font-semibold text-ink">Keyboard shortcuts</h2>
-          <.icon_button
-            id="shortcuts-close"
-            label="Close shortcuts"
-            icon="hero-x-mark"
-            phx-click={close_sheet("shortcuts")}
-          />
-        </div>
-        <section
-          :for={{heading, shortcuts} <- shortcut_groups(@chords)}
-          class="mb-2"
-        >
-          <h3 class="px-2 py-1 text-meta font-semibold text-graphite">{heading}</h3>
-          <dl class="grid gap-0.5 text-body-sm">
-            <div :for={{keys, label} <- shortcuts}>
-              <dt>{label}</dt>
-              <dd><kbd>{keys}</kbd></dd>
-            </div>
-          </dl>
-        </section>
-        <a
-          id="shortcuts-default-look"
-          href={@current_path <> "?look=default"}
-          class="flex min-h-(--o-hit) items-center gap-2.5 rounded-lg border border-safe-ink bg-safe-canvas px-3 text-meta font-semibold text-safe-ink"
-        >
-          <.icon name="hero-swatch-mini" class="size-4" /> Open this page in the starting look
-        </a>
-      </.sheet>
-      <.link :for={chord <- @chords} navigate={chord.path} data-chord={chord.chord} class="hidden">
+      <.live_component module={OnticWeb.ShortcutsSheet} id="shortcut-layer" path={@current_path} />
+      <.link :for={chord <- @chords} navigate={chord.path} data-go={"go_#{chord.key}"} class="hidden">
         {chord.label}
       </.link>
       <.link
@@ -1668,20 +1630,20 @@ defmodule OnticWeb.ShellComponents do
       </.link>
       <%!-- The focus chords step the domain focus through the Shell hook. --%>
       <button
-        :for={chord <- focus_chords()}
+        :for={{step, label} <- focus_steps()}
         type="button"
-        data-chord={chord.chord}
+        data-go={"focus_#{step}"}
         phx-click="cycle_domain_focus"
-        phx-value-step={chord.step}
+        phx-value-step={step}
         class="hidden"
       >
-        {chord.label}
+        {label}
       </button>
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Keys">
       import {workbenchRoom} from "@/js/workbench_room.js"
+      import {actionOf, keyOf, mac, staleMenuKey} from "@/js/shortcuts.js"
       const visible = el => el && el.getClientRects().length && !el.disabled
-      const mac = () => /mac|iphone|ipad|ios/i.test(navigator.userAgentData?.platform || navigator.platform || "")
       const pick = (root, selector) => [...root.querySelectorAll(selector)].filter(visible)
       const overlay = ".o-sheet[data-state=open], [data-kind=menu][data-state=open]"
       const topDialog = layers => layers.findLast(el => el.matches("[data-keys-dialog]"))
@@ -1709,10 +1671,23 @@ defmodule OnticWeb.ShellComponents do
         "[phx-click=att_remote][phx-value-decision=thumbs_up]"
       ].join(", ")
 
+      // These work over the picker, the palette and every sheet.
+      const FREE = ["annotate", "shortcuts"]
+      // These work with a sheet open, given a key with Cmd or Ctrl.
+      const OVER = ["tickets", "sidebar", "draft", "diff", "inspector", "model", "effort", "permission"]
+      const say = (name, detail) => window.dispatchEvent(new CustomEvent(name, {detail}))
+
       export default {
         mounted() {
           this.el.addEventListener("ontic:tickets", () => this.toggleTickets())
-          this.keydown = event => this.press(event)
+          this.keydown = event => {
+            this.press(event)
+            // Else the menu of an older Ontic.app annotates on the key Annotate page had.
+            if (staleMenuKey(event)) event.preventDefault()
+          }
+          // From a widget's frame (assets/js/widget_frame.js).
+          this.shortcuts = () => this.toggleShortcuts()
+          window.addEventListener("ontic:shortcuts", this.shortcuts)
           this.keyup = event => this.release(event)
           this.cmdJumpSlots = []
           this.clearCmdHeld = () => this.setCmdHeld(false)
@@ -1769,6 +1744,7 @@ defmodule OnticWeb.ShellComponents do
           this.setCmdHeld(false)
           this.stopMenu?.()
           window.removeEventListener("ontic:menu", this.menuHistory, true)
+          window.removeEventListener("ontic:shortcuts", this.shortcuts)
           window.removeEventListener("keydown", this.keydown, true)
           window.removeEventListener("keyup", this.keyup, true)
           window.removeEventListener("blur", this.clearCmdHeld)
@@ -1891,20 +1867,20 @@ defmodule OnticWeb.ShellComponents do
           if (taken) return
           event.preventDefault()
           if (event.repeat) return
-          const palette = document.getElementById("palette")
-          if (palette?.dataset.state === "open") this.js().setAttribute(palette, "data-state", "closed")
+          this.closePalette()
           document.querySelector('[data-history="' + action + '"]')?.click()
         },
         press(event) {
           if (event.defaultPrevented || event.isComposing) return
           const target = event.target
           const key = event.key
-          const lower = key.toLowerCase()
+          const press = keyOf(event)
+          const action = actionOf(press)
           const palette = document.getElementById("palette")
           const paletteOpen = palette?.dataset.state === "open"
-          // While they pick a part of the page, every key is the picker's,
+          // While they pick a part of the page, every other key is the picker's,
           // unless the palette is open over it.
-          if ("picking" in document.documentElement.dataset && !paletteOpen) return
+          if ("picking" in document.documentElement.dataset && !paletteOpen && !FREE.includes(action)) return
           const isMac = mac()
           const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
           if (key === (isMac ? "Meta" : "Control")) {
@@ -1914,24 +1890,12 @@ defmodule OnticWeb.ShellComponents do
           if (event.shiftKey || event.altKey || (isMac ? event.ctrlKey : event.metaKey)) {
             this.setCmdHeld(false)
           }
-          // Cmd K is Surfaces' .Overlay's, which hears it before any surface.
-          if (this.snapKey(event, key)) {
+          // Search is Surfaces' .Overlay's, which hears its key before any surface.
+          // A key with Cmd or Ctrl works from a field too.
+          if (action && press.startsWith("mod+")) {
+            if (this.blocked(action, target, paletteOpen)) return
             this.setCmdHeld(false)
-            event.preventDefault()
-            if (paletteOpen) this.js().setAttribute(palette, "data-state", "closed")
-            if (!event.repeat) window.dispatchEvent(new CustomEvent("ontic:snap"))
-            return
-          }
-          if (this.sidebarKey(event, key)) {
-            this.setCmdHeld(false)
-            event.preventDefault()
-            if (!event.repeat) window.dispatchEvent(new CustomEvent("ontic:toggle-sidebar"))
-            return
-          }
-          if (this.ticketsKey(event, key) && !paletteOpen) {
-            this.setCmdHeld(false)
-            event.preventDefault()
-            if (!event.repeat) this.toggleTickets()
+            if (this.run(action, event)) event.preventDefault()
             return
           }
           // Cmd+1..9 jump directly to the 1st..9th visible thread row in #rail-scroll.
@@ -1947,37 +1911,6 @@ defmodule OnticWeb.ShellComponents do
               }
             }
           }
-          // Cmd+D puts the draft of the open thread aside or brings it back, from anywhere.
-          if (mod && !event.shiftKey && !event.altKey && lower === "d" && !paletteOpen) {
-            this.setCmdHeld(false)
-            event.preventDefault()
-            if (!event.repeat) document.getElementById("composer-input")?.dispatchEvent(new CustomEvent("ontic:toggle-draft"))
-            return
-          }
-          // Power shortcuts (Cmd+Shift+D, Cmd+Shift+I, Cmd+Shift+M/E/A, Cmd+Alt+Down).
-          if (mod && event.shiftKey && !event.altKey && lower === "d" && !paletteOpen && !document.getElementById("palette-ctx")) {
-            this.setCmdHeld(false)
-            event.preventDefault()
-            if (!event.repeat) window.dispatchEvent(new CustomEvent("ontic:toggle-diff"))
-            return
-          }
-          if (mod && event.shiftKey && !event.altKey && lower === "i" && !paletteOpen && !document.getElementById("palette-ctx")) {
-            event.preventDefault()
-            if (!event.repeat) window.dispatchEvent(new CustomEvent("ontic:toggle-inspector"))
-            return
-          }
-          if (mod && event.shiftKey && !event.altKey && (lower === "m" || lower === "e" || lower === "a") && !paletteOpen && !document.getElementById("palette-ctx")) {
-            const action = {m: "model", e: "effort", a: "permission"}[lower]
-            event.preventDefault()
-            if (!event.repeat) window.dispatchEvent(new CustomEvent("ontic:composer-action", {detail: {action}}))
-            return
-          }
-          if (mod && event.altKey && !event.shiftKey && key === "ArrowDown" && !historyBlocked()) {
-            event.preventDefault()
-            if (!event.repeat) this.nextWaiting()
-            return
-          }
-
           if (!event.ctrlKey && !event.shiftKey && event.metaKey !== event.altKey && (isMac || event.altKey)) {
             const keys = event.metaKey ? ["[", "]"] : ["ArrowLeft", "ArrowRight"]
             const direction = keys.indexOf(key)
@@ -1994,8 +1927,7 @@ defmodule OnticWeb.ShellComponents do
           if (document.getElementById("palette-ctx")) return
           switch (key) {
             case "Escape":
-              this.chord = false
-              this.bracketChord = false
+              this.first = null
               // Overlay has first refusal. Find also owns Escape in its field, and so does the
               // rail's project search while it is open.
               if (event.repeat || target.closest?.('[phx-keydown][phx-key="Escape"], [data-finding]')) return
@@ -2014,91 +1946,115 @@ defmodule OnticWeb.ShellComponents do
             return
           }
           if (this.typing(event)) {
-            this.chord = false
-            this.bracketChord = false
+            this.first = null
             return
           }
-          if (key === "?") {
-            this.chord = false
-            this.bracketChord = false
-            event.preventDefault()
-            this.open(this.el.dataset.openShortcuts, document.getElementById("shortcuts"))
+          if (FREE.includes(action) || action === "shortcuts_plain") {
+            this.first = null
+            if (this.run(action, event)) event.preventDefault()
             return
           }
-          // With the focus in the workbench its own keys count.
-          if (pick(document, overlay).some(el => !el.matches(panel) && (!beside(el) || el.contains(target)))) return
+          if (this.covered(target)) return
 
-          if (this.bracketChord) {
-            this.bracketChord = false
-            if (key === "w") {
-              event.preventDefault()
-              this.nextWaiting()
-              return
-            }
-          }
-
-          if (this.chord) {
-            this.chord = false
-            const chord = JSON.parse(this.el.dataset.chords).find(chord => chord.chord === key)
-            if (chord) {
-              event.preventDefault()
-              this.el.querySelector(`[data-chord="${CSS.escape(chord.chord)}"]`).click()
-              return
-            }
-          }
-
+          // g and ] start a shortcut of two keys.
+          const second = this.first && actionOf(this.first + " " + press)
+          this.first = null
+          if (second) {
+            if (this.run(second, event)) event.preventDefault()
+          } else if (press === "g" || press === "]") this.first = event.repeat ? null : press
+          else if (action && this.run(action, event)) event.preventDefault()
+        },
+        // With the focus in the workbench its own keys count.
+        covered(target) {
+          return pick(document, overlay).some(el => !el.matches(panel) && (!beside(el) || el.contains(target)))
+        },
+        blocked(action, target, paletteOpen) {
+          if (FREE.includes(action)) return false
+          // The sidebar moves beside the palette too.
+          if (paletteOpen) return action !== "sidebar"
+          if (document.getElementById("palette-ctx")) return !["sidebar", "tickets", "draft"].includes(action)
+          if (action === "next_waiting") return historyBlocked()
+          return !OVER.includes(action) && this.covered(target)
+        },
+        // Does what a shortcut stands for (OnticWeb.Shortcuts). False leaves the key to the browser.
+        run(action, event) {
+          const go = this.el.querySelector(`[data-go="${action}"]`)
           const composer = document.getElementById("composer-input")
-          switch (key) {
-            case "g":
-              this.chord = !event.repeat
-              break
-            case "]":
-              this.chord = false
-              this.bracketChord = !event.repeat
-              break
-            case "/":
-              event.preventDefault()
+          const palette = document.getElementById("palette")
+          if (action === "row_next" || action === "row_previous") return this.focusRow(action === "row_next" ? 1 : -1)
+          // A held key acts once.
+          if (event.repeat) return true
+          if (go) {
+            go.click()
+            return true
+          }
+          switch (action) {
+            case "annotate":
+              this.closePalette()
+              say("ontic:snap")
+              return true
+            case "shortcuts":
+            case "shortcuts_plain":
+              this.toggleShortcuts()
+              return true
+            case "sidebar":
+              say("ontic:toggle-sidebar")
+              return true
+            case "tickets":
+              this.toggleTickets()
+              return true
+            // Puts the draft of the open thread aside or brings it back.
+            case "draft":
+              composer?.dispatchEvent(new CustomEvent("ontic:toggle-draft"))
+              return true
+            case "diff":
+              say("ontic:toggle-diff")
+              return true
+            case "inspector":
+              say("ontic:toggle-inspector")
+              return true
+            case "model":
+            case "effort":
+            case "permission":
+              say("ontic:composer-action", {action})
+              return true
+            case "next_waiting":
+            case "next_waiting_plain":
+              this.nextWaiting()
+              return true
+            case "compose":
               if (composer) composer.focus()
               else this.open(this.el.dataset.openPalette, palette)
-              break
-            case ".":
-              if (this.click(document.getElementById("composer-stop"))) event.preventDefault()
-              break
-            case "j":
-            case "k":
-              if (this.focusRow(key === "j" ? 1 : -1)) event.preventDefault()
-              break
-            case "p": {
+              return true
+            case "stop":
+              return this.click(document.getElementById("composer-stop"))
+            case "pin": {
               const pin = document.getElementById("rail-pin-open")
-              if (!pin || event.repeat) return
-              event.preventDefault()
-              pin.click()
-              break
+              pin?.click()
+              return !!pin
             }
-            case "a":
-            case "d":
-            case "s":
-            case "o":
+            case "approve":
+            case "deny":
+            case "settle":
+            case "open":
               this.order = this.rowOrder()
-              if (this.act(key, target)) event.preventDefault()
-              break
+              return this.act(action, event.target)
           }
+          return false
         },
-        // Cmd+B on Apple keyboards, Ctrl+B elsewhere, so Ctrl+B in a Mac field still
-        // moves the cursor back a letter.
-        ticketsKey(event, key) {
-          if (key.toLowerCase() !== "b" || event.shiftKey || event.altKey) return false
-          return mac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+        closePalette() {
+          const palette = document.getElementById("palette")
+          if (palette?.dataset.state !== "open") return false
+          this.js().setAttribute(palette, "data-state", "closed")
+          return true
         },
-        // Cmd+S on Apple keyboards, Ctrl+S elsewhere, from a field too.
-        sidebarKey(event, key) {
-          if (key.toLowerCase() !== "s" || event.shiftKey || event.altKey) return false
-          return mac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-        },
-        // Cmd+Shift+S on Apple keyboards, Ctrl+Shift+S elsewhere.
-        snapKey(event, key) {
-          if (key.toLowerCase() !== "s" || !event.shiftKey || event.altKey) return false
-          return mac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+        // Over whatever is open. Search steps aside for it, and a pick on the page ends.
+        toggleShortcuts() {
+          const sheet = document.getElementById("shortcuts")
+          const covered = this.closePalette()
+          say("ontic:stop-picking")
+          if (sheet.dataset.state !== "open") this.open(this.el.dataset.openShortcuts, sheet)
+          else if (!covered) this.js().setAttribute(sheet, "data-state", "closed")
         },
         toggleTickets() {
           const drawer = document.getElementById("bw-quick-drawer")
@@ -2130,7 +2086,8 @@ defmodule OnticWeb.ShellComponents do
           if (layer.dataset.state !== "open") this.js().exec(command)
         },
         trap(event) {
-          const dialog = pick(document, "#palette[data-state=open]")[0] || topDialog(pick(document, overlay))
+          const dialog = document.activeElement?.closest("#shortcuts[data-state=open]") ||
+            pick(document, "#palette[data-state=open]")[0] || topDialog(pick(document, overlay))
           if (!dialog) return
           const items = pick(dialog, "a[href], button, input, select, textarea")
             .filter(el => el.tabIndex >= 0 && !el.disabled)
@@ -2178,7 +2135,7 @@ defmodule OnticWeb.ShellComponents do
         },
         act(key, target) {
           const open = "a[href], [phx-click=att_open], [id$='-open']"
-          if (key === "o" && target.matches?.(open)) return this.click(target)
+          if (key === "open" && target.matches?.(open)) return this.click(target)
           const row = target.getAttribute?.("phx-value-row")
           const object = (row && document.querySelector("#" + CSS.escape("object-" + row))) || target.closest?.(focusedObject)
           if (object) return this.actOn(key, object)
@@ -2189,11 +2146,11 @@ defmodule OnticWeb.ShellComponents do
           return this.click(opener)
         },
         actOn(key, object) {
-          if (key === "a") return this.approve(pick(object, approve))
+          if (key === "approve") return this.approve(pick(object, approve))
           const selectors = {
-            d: "[phx-click=att_deny], [phx-click=deny]",
-            s: "[phx-click=att_settle]",
-            o: "a[href], [phx-click=att_open], [id$='-open']"
+            deny: "[phx-click=att_deny], [phx-click=deny]",
+            settle: "[phx-click=att_settle]",
+            open: "a[href], [phx-click=att_open], [id$='-open']"
           }
           return this.click(pick(object, selectors[key])[0])
         },
@@ -2231,47 +2188,11 @@ defmodule OnticWeb.ShellComponents do
     """
   end
 
-  # g d and g D step the domain focus; g 1 to g 7 jump to a tile of the
-  # strip (OnticWeb.DomainFocus.order/0).
-  defp focus_chords do
-    [
-      %{chord: "d", step: "next", label: "Next focus"},
-      %{chord: "D", step: "prev", label: "Previous focus"}
-    ] ++ for(n <- 1..7, do: %{chord: "#{n}", step: "#{n}", label: "Focus tile #{n}"})
-  end
-
-  defp shortcut_groups(chords) do
-    [
-      {"Go to", Enum.map(chords, &{"g " <> &1.chord, &1.label})},
-      {"Focus",
-       [
-         {"g d", "Next focus"},
-         {"g D", "Previous focus"},
-         {"g 1 to g 7", "Jump to a focus in the strip"}
-       ]},
-      {"Here",
-       [
-         {"⌘ [ / ⌘ ]", "Back or forward"},
-         {"⌘ 1 to ⌘ 9", "Jump to a thread in the rail"},
-         {"⌘ K", "Search Ontic"},
-         {"⌘ B", "Open tickets"},
-         {"⌘ S", "Hide or show the sidebar"},
-         {"⌘ D", "Put the draft aside or bring it back"},
-         {"⌘ ⇧ D", "Toggle diff"},
-         {"⌘ ⇧ I", "Toggle inspector"},
-         {"⌘ ⇧ M / E / A", "Switch model, effort or permission"},
-         {"⌘ ⌥ ↓ / ] w", "Next waiting thread"},
-         {"⌘ ⇧ S", "Annotate page"},
-         {"?", "Show shortcuts"},
-         {"/", "Jump to the message field, or search"},
-         {".", "Stop the turn"},
-         {"j / k", "Move to the next or previous row"},
-         {"p", "Pin or unpin the open thread"},
-         {"a / d / s / o", "Approve, deny, settle or open the focused item"},
-         {"a, Enter", "Approve on a call you can't undo needs Enter."},
-         {"Esc", "Close what is open, or stop the turn"}
-       ]}
-    ]
+  # What steps the domain focus, and what jumps to a tile of the strip
+  # (OnticWeb.DomainFocus.order/0).
+  defp focus_steps do
+    [{"next", "Next focus"}, {"prev", "Previous focus"}] ++
+      for(n <- 1..7, do: {"#{n}", "Focus tile #{n}"})
   end
 
   @doc """
