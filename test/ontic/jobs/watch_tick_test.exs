@@ -190,7 +190,10 @@ defmodule Ontic.Jobs.WatchTickTest do
     {watch, id, now} =
       stalled_watch!(s, fn watch, now, _pid ->
         other = watch_row!(Repo.get!(Session, watch.created_by_session_id), %{expires_at: nil})
+        # This one is no repeating watch, so its calls have the general limit.
+        put_env(Runtime, watch_timeout: 25, call_timeout: 25)
         assert :deferred = WatchTick.run(other.id, now)
+        put_env(Runtime, watch_timeout: 25)
         assert Repo.reload!(other).held == :budget
         assert :deferred = WatchTick.run(watch.id, DateTime.add(now, 60))
         assert %{reserved: true, budget_count: 1, runs_count: 0} = Repo.reload!(watch)

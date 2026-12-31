@@ -57,6 +57,8 @@ defmodule Ontic.Backfill.RepoBackfillTest do
     room!()
     put_env(Ontic.Backfill, extractor: Ontic.BackfillHelper.FakeExtractor)
     put_env(Ontic.BackfillHelper.FakeExtractor, test: self())
+    # No test scans the disk for repos, so nothing would come of the wait for a first scan.
+    put_env(Ontic.Backfill.SessionDiscovery, catalog_wait_ms: 0)
     %{project: seeded.triage}
   end
 

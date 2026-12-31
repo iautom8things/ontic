@@ -59,6 +59,15 @@ defmodule Ontic.DataCase do
     after
       Ontic.TestPool.stop_owner(self())
     end
+
+    @doc """
+    Ends the process `pid`, also in the middle of `isolated/1`, and removes its database. A
+    process that a test started ends with the test, and then does no clean-up of its own.
+    """
+    def end_isolated(pid) do
+      stop_process(pid)
+      Ontic.TestPool.drop(pid)
+    end
   else
     def isolated(fun) do
       :ok = Ecto.Adapters.SQL.Sandbox.checkout(Ontic.Repo)
@@ -66,6 +75,15 @@ defmodule Ontic.DataCase do
     after
       Ecto.Adapters.SQL.Sandbox.checkin(Ontic.Repo)
     end
+
+    # The sandbox takes its connection back by itself.
+    def end_isolated(pid), do: stop_process(pid)
+  end
+
+  defp stop_process(pid) do
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    receive do: ({:DOWN, ^ref, _, _, _} -> :ok)
   end
 
   @doc "Runs `fun` on the committed seeds, outside the test's sandbox, as an `on_exit` that resets a global."

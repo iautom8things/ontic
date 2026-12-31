@@ -89,6 +89,11 @@ defmodule Ontic.Harness.ProbeTest do
     on_exit(fn -> :persistent_term.put(key, before) end)
     :persistent_term.put(key, nil)
 
+    # This one says nothing either and leaves when nobody talks to it, so no check waits to
+    # end it. The last check has the one that has to be ended.
+    held_back = File.read!(ctx.exe)
+    File.write!(ctx.exe, "#!/bin/sh\necho $$ >> '#{ctx.dir}/pids'\nexec cat >/dev/null\n")
+
     # A day apart, so the last result is never fresh by its age.
     check = fn day ->
       now = DateTime.add(DateTime.utc_now(), day, :day)
@@ -100,10 +105,12 @@ defmodule Ontic.Harness.ProbeTest do
     assert check.(4) == :fresh
     assert length(ctx.starts.()) == 2
     assert Canary.latest(:codex) == last
-    assert eventually(fn -> alive(ctx.starts) == [] end)
 
+    File.write!(ctx.exe, held_back)
     Probe.retry()
     assert %{status: :no_answer} = check.(4)
+    assert length(ctx.starts.()) == 3
+    assert eventually(fn -> alive(ctx.starts) == [] end)
   end
 
   test "an answer, a new program file and the owner's tap each end the wait", ctx do

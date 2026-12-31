@@ -71,7 +71,8 @@ defmodule Ontic.OwnServers.CodexTest do
           *config/read*) cat '#{dir}/config' ;;
           *) cat '#{dir}/hooks' ;;
         esac
-        echo; sleep 5 ;;
+        # Like Codex, it leaves when nobody talks to it any more.
+        echo; cat >/dev/null ;;
       *'"/"={trust_level="trusted"}'*) cat '#{dir}/trusted' ;;
       *) cat '#{dir}/untrusted' ;;
     esac
