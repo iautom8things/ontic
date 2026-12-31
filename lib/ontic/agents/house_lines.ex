@@ -41,7 +41,8 @@ defmodule Ontic.Agents.HouseLines do
   Sites for a whole app. With `exoterm?: true`, when the session mounts
   `exoterm-artifacts`, the line names its tools before the CLI. The lines name
   each tool as the agent sees it in its tool list (`helpers_ask`,
-  `Ontic.Tools.wire_name/1`).
+  `Ontic.Tools.wire_name/1`). It also reads that its `$TMPDIR` goes with the session
+  (`Ontic.Runtime.SessionTmp`).
   """
 
   alias Ontic.Autonomy
@@ -71,6 +72,8 @@ defmodule Ontic.Agents.HouseLines do
   defp show_part_copy,
     do:
       "To show #{Ontic.Identity.display_name()} a chart, or an interactive HTML widget, layout or component preview, call `thread_show_part`; draw a PNG only when they ask for an image file. Set screenshot on a widget to see your own render and refine it, and draft to check it before they see it."
+
+  @tmp "`$TMPDIR` is this session's own folder and is deleted when the session ends, also when it ends because it was idle. Keep what you need later in your working folder."
 
   @watches "To check back on something later, call `watches_create`: a timer runs once, an interval repeats, and each run wakes you even after your session went idle. Never wait in a shell loop."
 
@@ -197,7 +200,8 @@ defmodule Ontic.Agents.HouseLines do
             if(starter?, do: starter_show_part_copy(), else: show_part_copy()),
           Ontic.Tools.grants?(grants, "shared.write") && @shared_write,
           links?(grants) && if(starter?, do: starter_links_copy(), else: links_copy()),
-          pages(opts[:harness], Keyword.get(opts, :exoterm?, false), starter?)
+          pages(opts[:harness], Keyword.get(opts, :exoterm?, false), starter?),
+          opts[:harness] && @tmp
         ],
         &is_binary/1
       )

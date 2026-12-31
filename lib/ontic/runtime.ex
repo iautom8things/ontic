@@ -20,7 +20,7 @@ defmodule Ontic.Runtime do
   alias Ontic.Mcpd.Keys
   alias Ontic.Ontology.Impact
   alias Ontic.Projects.Project
-  alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Recovery, Records}
+  alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Recovery, Records, SessionTmp}
   alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Runtime.Gate.Rows, as: GateRows
   alias Ontic.Runtime.Session, as: SessionProcess
@@ -2456,6 +2456,7 @@ defmodule Ontic.Runtime do
            {:ok, launch} <- Launch.build(version, launching, project),
            launch = narrowed(launch, session, plan),
            :ok <- File.mkdir_p(launch.cwd),
+           launch = SessionTmp.prepare(launch),
            {:ok, launch} <- prepare_launch(launch),
            :ok <- skills_json(launch),
            {:ok, _pid} <- start_session_child(child(session, launch, key, plan, opts)) do

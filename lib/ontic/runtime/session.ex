@@ -65,7 +65,7 @@ defmodule Ontic.Runtime.Session do
   alias Ontic.Ontology.Impact
   alias Ontic.OwnServers
   alias Ontic.OwnServers.Allowances
-  alias Ontic.Runtime.{Asks, Gate, Inbox, Launch, Notices, Places, Reaper, Records}
+  alias Ontic.Runtime.{Asks, Gate, Inbox, Launch, Notices, Places, Reaper, Records, SessionTmp}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Recovery.Background
   alias Ontic.Runtime.Session.Core
@@ -2089,6 +2089,7 @@ defmodule Ontic.Runtime.Session do
     delete_mcp_config(s.launch.mcp_config)
     if s.launch.hook, do: Hook.delete(s.session.id)
     Reaper.reap(s.session.id, s.launch.cwd, below)
+    SessionTmp.delete(s.session.id)
     Enum.each(Map.values(s.timers), &Process.cancel_timer/1)
 
     if match?({:worker, _}, s.key),
