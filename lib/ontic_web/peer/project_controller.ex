@@ -46,7 +46,9 @@ defmodule OnticWeb.Peer.ProjectController do
     * `GET` and `POST /peer/v1/operator/projects/:slug/backfill` - its backfill run and digest, and
       one step of the owner (ontic.web.project.req.linked_backfill).
 
-  A project that the link may not see reads as one that is not here.
+  A project that the link may not see reads as one that is not here. One of the other domain that
+  the owner opened with all of it (ontic.access.req.shared_project) gives its commitments, archived
+  threads, timeline, facts, decisions and sources.
   `OnticWeb.LinkedProjects`, `OnticWeb.LinkedProjectEdit`, `OnticWeb.LinkedTruth` and
   `OnticWeb.LinkedWorktrees` answer.
   """
@@ -105,11 +107,11 @@ defmodule OnticWeb.Peer.ProjectController do
   def upload(conn, %{"slug" => slug}), do: answer(conn, slug, {:error, "Name the file."})
 
   def work(conn, %{"slug" => slug}),
-    do: answer(conn, slug, LinkedProjects.answer(slug, conn.assigns.peer_domains))
+    do: answer(conn, slug, LinkedProjects.answer(slug, reach(conn, slug)))
 
   def act(conn, %{"slug" => slug} = params) do
     result =
-      with {:ok, said} <- LinkedProjects.run(slug, params, conn.assigns.peer_domains),
+      with {:ok, said} <- LinkedProjects.run(slug, params, reach(conn, slug)),
            do: {:ok, %{"said" => said}}
 
     answer(conn, slug, result)
@@ -122,7 +124,7 @@ defmodule OnticWeb.Peer.ProjectController do
     do: answer(conn, slug, LinkedWorktrees.run(slug, params, conn.assigns.peer_domains))
 
   def facts(conn, %{"slug" => slug} = params) do
-    domains = conn.assigns.peer_domains
+    domains = reach(conn, slug)
 
     answer(
       conn,
@@ -135,16 +137,16 @@ defmodule OnticWeb.Peer.ProjectController do
   end
 
   def archived(conn, %{"slug" => slug}),
-    do: answer(conn, slug, LinkedProjects.archived_json(slug, conn.assigns.peer_domains))
+    do: answer(conn, slug, LinkedProjects.archived_json(slug, reach(conn, slug)))
 
   def archive(conn, %{"slug" => slug} = params),
     do: answer(conn, slug, LinkedArchive.answer(slug, params, conn.assigns.peer_domains))
 
   def sources(conn, %{"slug" => slug} = params),
-    do: answer(conn, slug, LinkedSources.answer(slug, params, conn.assigns.peer_domains))
+    do: answer(conn, slug, LinkedSources.answer(slug, params, reach(conn, slug)))
 
   def source(conn, %{"slug" => slug, "id" => id} = params) do
-    case LinkedSources.file(slug, id, conn.assigns.peer_domains) do
+    case LinkedSources.file(slug, id, reach(conn, slug)) do
       {:ok, file} -> Piece.send_piece(conn, params, file.path, "application/octet-stream")
       other -> answer(conn, slug, other)
     end
@@ -168,14 +170,13 @@ defmodule OnticWeb.Peer.ProjectController do
     do: answer(conn, slug, LinkedBackfill.step(slug, params, conn.assigns.peer_domains))
 
   def timeline(conn, %{"slug" => slug} = params),
-    do:
-      answer(conn, slug, LinkedTimeline.answer(slug, params["count"], conn.assigns.peer_domains))
+    do: answer(conn, slug, LinkedTimeline.answer(slug, params["count"], reach(conn, slug)))
 
   def truth(conn, %{"slug" => slug} = params),
-    do: answer(conn, slug, LinkedTruth.answer(slug, params, conn.assigns.peer_domains))
+    do: answer(conn, slug, LinkedTruth.answer(slug, params, reach(conn, slug)))
 
   def list(conn, %{"slug" => slug} = params) do
-    domains = conn.assigns.peer_domains
+    domains = reach(conn, slug)
 
     answer(
       conn,
@@ -192,15 +193,22 @@ defmodule OnticWeb.Peer.ProjectController do
       answer(
         conn,
         slug,
-        LinkedTruth.answer_impact(slug, params["ref"], conn.assigns.peer_domains)
+        LinkedTruth.answer_impact(slug, params["ref"], reach(conn, slug))
       )
 
   def decide(conn, %{"slug" => slug} = params),
-    do: answer(conn, slug, LinkedTruth.add(slug, params, conn.assigns.peer_domains))
+    do: answer(conn, slug, LinkedTruth.add(slug, params, reach(conn, slug)))
 
   def fact(conn, %{"slug" => slug} = params),
-    do:
-      answer(conn, slug, LinkedTruth.answer_fact(slug, params["ref"], conn.assigns.peer_domains))
+    do: answer(conn, slug, LinkedTruth.answer_fact(slug, params["ref"], reach(conn, slug)))
+
+  # A project that the owner opened with all of it is read by what the link may see of it. What
+  # this controller asks with `peer_domains` alone stays closed there.
+  defp reach(conn, slug) do
+    if Scope.opened_project(conn, slug),
+      do: Scope.wide_reach(conn),
+      else: conn.assigns.peer_domains
+  end
 
   defp answer(conn, _slug, {:ok, json}), do: json(conn, json)
 

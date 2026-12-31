@@ -185,4 +185,17 @@ defmodule OnticWeb.LinkedProjectFactsTest do
     refute_received {"GET", @facts, _params}
     refute_received {"GET", @archived, _params}
   end
+
+  @tag spec: "ontic.access.req.shared_project"
+  test "one that its machine shares as a whole has its facts, and no setting of it", c do
+    annex!(entry: %{"shared" => true, "whole" => true, "archived" => true})
+    view = open!(c.conn, @page)
+    assert has_element?(view, "#linked-facts", "The crane is red")
+    assert has_element?(view, "#project-threads-archived")
+    for tab <- ~w(truth timeline), do: assert(has_element?(view, "#tab-#{tab}"), tab)
+
+    for id <- ~w(tab-tickets tab-worktrees tab-accounts tab-backfill remote-edit-project
+                 remote-head-restore remote-menu-restore remote-menu-upload),
+        do: refute(has_element?(view, "#" <> id), id)
+  end
 end

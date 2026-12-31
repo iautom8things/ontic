@@ -47,7 +47,7 @@ defmodule OnticWeb.LinkedTruth do
   @spec answer(String.t(), map(), LinkedProjects.domains()) :: {:ok, map()} | :none
   def answer(slug, params, domains) do
     with {:ok, project} <- LinkedProjects.shared(slug, domains) do
-      only = one(domains)
+      only = LinkedProjects.only(domains)
       labels = Facts.labels()
       truth = Truth.load(project, params["date"], params["view"] == "changes", labels, only)
 
@@ -98,7 +98,7 @@ defmodule OnticWeb.LinkedTruth do
           {:ok, map()} | {:error, String.t()} | :none
   def answer_impact(slug, ref, domains) do
     with {:ok, project} <- LinkedProjects.shared(slug, domains) do
-      case ImpactScan.run(project, ref, one(domains)) do
+      case ImpactScan.run(project, ref, LinkedProjects.only(domains)) do
         nil ->
           {:error, "Reload the current decisions and try again."}
 
@@ -147,15 +147,21 @@ defmodule OnticWeb.LinkedTruth do
   @spec answer_fact(String.t(), term(), LinkedProjects.domains()) ::
           {:ok, map()} | {:error, String.t()} | :none
   def answer_fact(slug, ref, domains) do
-    with {:ok, _project} <- LinkedProjects.shared(slug, domains),
-         %{} = json <- is_binary(ref) && RemoteFact.json(ref, ReadController.key_focus(domains)),
-         %{} = json <- seen_by(json, one(domains)) do
+    with {:ok, project} <- LinkedProjects.shared(slug, domains),
+         %{} = json <- is_binary(ref) && fact_json(ref, project, domains),
+         %{} = json <- seen_by(json, LinkedProjects.only(domains)) do
       {:ok, json}
     else
       :none -> :none
       _unseen -> {:error, "There is no such fact."}
     end
   end
+
+  defp fact_json(ref, project, {:opened, _only} = reach),
+    do: RemoteFact.json(ref, project.domain, reach)
+
+  defp fact_json(ref, _project, domains),
+    do: RemoteFact.json(ref, ReadController.key_focus(domains))
 
   # One about a thing that is gone reads as it stands, and takes no tap.
   defp seen_by(json, only) do
@@ -164,8 +170,6 @@ defmodule OnticWeb.LinkedTruth do
       fact -> Map.merge(json, LinkedMemory.taps(%{fact | needs_review: json.needs_review}))
     end
   end
-
-  defp one(domains), do: with([only] <- Enum.uniq(domains), do: only, else: (_both -> nil))
 
   ## The machine that asks
 

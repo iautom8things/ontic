@@ -50,8 +50,13 @@ defmodule OnticWeb.LinkedMemory do
   One page of the facts here that a link for `domains` may see, as JSON-ready maps: all of them, or
   those of one `project`.
   """
-  @spec answer(map(), [:work | :personal], Project.t() | nil, boolean()) :: map()
-  def answer(params, domains, project \\ nil, whole? \\ true) do
+  @spec answer(map(), LinkedProjects.domains(), Project.t() | nil, boolean()) :: map()
+  def answer(params, domains, project \\ nil, whole? \\ true)
+
+  def answer(params, {:opened, _only} = reach, %Project{id: id}, _whole?),
+    do: %{wanted(params, reach, false) | project_filter: id} |> page_json(params)
+
+  def answer(params, domains, project, whole?) do
     case Enum.uniq(domains) do
       [] ->
         %{"rows" => [], "next" => nil}
@@ -87,10 +92,10 @@ defmodule OnticWeb.LinkedMemory do
   One page of a `list` of `project`, as `answer/3` sends it: the facts that Truth Health counts as
   unreviewed, conflict, changed or gone, or its decisions that need attention or are history.
   """
-  @spec answer_list(map(), [:work | :personal], Project.t()) ::
+  @spec answer_list(map(), LinkedProjects.domains(), Project.t()) ::
           {:ok, map()} | {:error, String.t()}
   def answer_list(%{"list" => list} = params, domains, project) do
-    only = one(Enum.uniq(domains))
+    only = LinkedProjects.only(domains)
 
     cond do
       list in Facts.reviews() ->
@@ -229,10 +234,10 @@ defmodule OnticWeb.LinkedMemory do
   retire, or undo of the `change` that one of these made. `seen` is the version of the fact that
   the page showed. A fact the link may not see reads as gone. Answers the change, for Undo.
   """
-  @spec run(map(), [:work | :personal]) :: {:ok, %{change: String.t()}} | {:error, String.t()}
+  @spec run(map(), LinkedProjects.domains()) ::
+          {:ok, %{change: String.t()}} | {:error, String.t()}
   def run(%{"id" => id, "ask" => ask} = params, domains) when is_binary(id) do
-    domains = Enum.uniq(domains)
-    fact = if domains != [], do: MemoryFacts.get(id, one(domains))
+    fact = if domains != [], do: MemoryFacts.get(id, LinkedProjects.only(domains))
 
     cond do
       fact == nil -> {:error, "That is not there any more."}

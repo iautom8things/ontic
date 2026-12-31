@@ -14,7 +14,7 @@ defmodule OnticWeb.ProjectLive.LinkedTruth do
 
   alias Ontic.Fleet.Remote
   alias Ontic.Stamp
-  alias OnticWeb.LinkedTruth
+  alias OnticWeb.{LinkedProjects, LinkedTruth}
   alias OnticWeb.ProjectLive.Truth
 
   def new,
@@ -40,7 +40,7 @@ defmodule OnticWeb.ProjectLive.LinkedTruth do
   def read(%{assigns: %{instance: name, slug: slug, project: %{} = project} = assigns} = socket) do
     %{date: date, changes?: changes?} = assigns.truth
 
-    if connected?(socket) and project["shared"] != true,
+    if connected?(socket) and LinkedProjects.whole?(project),
       do:
         start_async(socket, :linked_truth, fn -> LinkedTruth.read(name, slug, date, changes?) end),
       else: socket

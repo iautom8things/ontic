@@ -37,7 +37,8 @@ defmodule Ontic.Ontology.ImpactScan do
         |> Enum.take(4)
 
       sources =
-        documents(project.workdir, only) ++ tickets(project) ++ threads(project, terms, only)
+        documents(project.workdir, only) ++
+          tickets(project, only) ++ threads(project, terms, only)
 
       {missing, texts} = Enum.split_with(sources, &is_binary/1)
 
@@ -181,7 +182,10 @@ defmodule Ontic.Ontology.ImpactScan do
     end
   end
 
-  defp tickets(%{workdir: root, domain: domain}) do
+  # The tickets of an opened project do not go along with its facts.
+  defp tickets(_project, {:opened, _domain}), do: []
+
+  defp tickets(%{workdir: root, domain: domain}, _only) do
     with %{state: :ready, domain: ^domain} <- root && Store.board(root) do
       for t <- Store.list_tickets(root),
           t["status"] != "closed",
@@ -202,7 +206,7 @@ defmodule Ontic.Ontology.ImpactScan do
           limit: 21
       )
 
-    sessions = if only, do: Scope.of_domain(sessions, only), else: sessions
+    sessions = Scope.known(:session, sessions, only)
 
     skipped = if length(sessions) > 20, do: ["Older conversations"], else: []
     skipped ++ Enum.flat_map(Enum.take(sessions, 20), &search(&1, terms))
