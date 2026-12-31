@@ -49,11 +49,15 @@ defmodule Ontic.Ontology.DecisionAsk do
       trimmed when is_binary(trimmed) and trimmed != "" ->
         base = %{"label" => trimmed}
 
-        if is_binary(summary) and String.trim(summary) != "" do
-          Map.put(base, "summary", String.trim(summary))
-        else
-          base
-        end
+        base =
+          if is_binary(summary) and String.trim(summary) != "",
+            do: Map.put(base, "summary", String.trim(summary)),
+            else: base
+
+        # What Ontic does itself on this answer (`Ontic.Cards.Act.offer/2`).
+        if map["does"] in [nil, ""],
+          do: base,
+          else: Map.put(base, "act", %{"do" => map["does"], "machines" => map["machines"]})
 
       _ ->
         nil

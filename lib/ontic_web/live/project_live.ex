@@ -2792,6 +2792,9 @@ defmodule OnticWeb.ProjectLive do
         OnticWeb.Live.Shell.flash(:info, toast)
         {:noreply, load_tab_with_stats(socket, :reload)}
 
+      {:error, {:refused, why}} ->
+        {:noreply, put_flash(socket, :error, why)}
+
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not save that decision. Try again.")}
     end

@@ -287,7 +287,8 @@ defmodule OnticWeb.PageSnap do
     %{
       id: id,
       topic: payload["topic"] || hold.target || hold.ref,
-      options: Enum.map(options, & &1.label)
+      # An answer that acts is picked on the card, where the line under it says what it does.
+      options: for(%{label: label, act: nil} <- options, do: label)
     }
   end
 

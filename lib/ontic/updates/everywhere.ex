@@ -16,7 +16,8 @@ defmodule Ontic.Updates.Everywhere do
   minutes, and each one looks at once when another knows a newer build than its own updater.
 
   Only the owner's page and the operator key of a linked machine call `update_all/1`, `retry/1`
-  and `take/3`. No tool of an agent does.
+  and `take/3`, and their answer to a card that offers it (`Ontic.Cards.Act.UpdateMachines`). No
+  tool of an agent does.
   """
   use GenServer
 

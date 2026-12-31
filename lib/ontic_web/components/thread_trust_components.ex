@@ -325,7 +325,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       assign(assigns,
         question: About.words(non_empty(payload["question"] || payload[:question]), hold),
         impact: About.words(non_empty(payload["impact"] || payload[:impact]), hold),
-        recommendation: non_empty(payload["recommendation"] || payload[:recommendation])
+        recommendation: non_empty(payload["recommendation"] || payload[:recommendation]),
+        options: normalize_decision_options(payload["options"] || payload[:options] || [])
       )
 
     ~H"""
@@ -346,6 +347,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <p :if={@recommendation} class="text-caption text-graphite wrap-anywhere">
         Recommended choice · <.line_words text={@recommendation} from={Map.get(@hold, :instance)} />
       </p>
+      <.act_lines id={"#{@id_prefix}-#{@hold.id}"} options={@options} />
+      <.act_refused id={"#{@id_prefix}-#{@hold.id}"} hold={@hold} />
     </div>
     """
   end
@@ -2161,6 +2164,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         <p :if={@recommendation} class="text-meta text-graphite wrap-anywhere">
           Recommended choice · <.line_words text={@recommendation} from={Map.get(@hold, :instance)} />
         </p>
+        <.act_lines id={"ledger-dec-" <> @hold.id} options={@options} />
+        <.act_refused id={"ledger-dec-" <> @hold.id} hold={@hold} />
         <OnticWeb.Components.OwnWords.own_words
           id={"ledger-dec-" <> @hold.id}
           hold={@hold}
@@ -2795,13 +2800,13 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   def normalize_decision_options(options) when is_list(options) do
     Enum.flat_map(options, fn
       %{"label" => label} = o when is_binary(label) ->
-        [%{label: label, summary: o["summary"]}]
+        [%{label: label, summary: o["summary"], act: act(o["act"])}]
 
       %{label: label} = o when is_binary(label) ->
-        [%{label: label, summary: o[:summary]}]
+        [%{label: label, summary: o[:summary], act: nil}]
 
       label when is_binary(label) and label != "" ->
-        [%{label: label, summary: nil}]
+        [%{label: label, summary: nil, act: nil}]
 
       _ ->
         []
@@ -2809,6 +2814,49 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   end
 
   def normalize_decision_options(_), do: []
+
+  # What Ontic does itself on that answer, in the words it wrote (`Ontic.Cards.Act`).
+  defp act(%{"line" => line, "doing" => doing}) when is_binary(line) and is_binary(doing),
+    do: %{line: line, doing: doing}
+
+  defp act(_none), do: nil
+
+  attr :id, :string, required: true
+  attr :options, :list, required: true, doc: "as normalize_decision_options/1 gives them"
+
+  @doc "Under the options of a decision, what Ontic does itself on each answer that acts."
+  def act_lines(assigns) do
+    ~H"""
+    <p
+      :for={{%{act: %{line: line}} = opt, idx} <- Enum.with_index(@options)}
+      id={"#{@id}-act-#{idx}"}
+      class="flex min-w-0 items-start gap-1.5 text-meta text-ink-2"
+    >
+      <.icon name="hero-bolt-micro" class="mt-0.5 size-3.5 shrink-0 text-icon" />
+      <span class="min-w-0 wrap-anywhere">
+        <strong class="font-semibold">{opt.label}</strong> · {line}
+      </span>
+    </p>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :hold, :map, required: true
+
+  @doc "Why the act of the last answer did not go through, on a card that is open again."
+  def act_refused(assigns) do
+    ~H"""
+    <p
+      :if={is_nil(@hold.answer_at) and is_map(@hold.answer) and @hold.answer["why"]}
+      id={@id <> "-refused"}
+      role="status"
+      class="flex min-w-0 items-start gap-1.5 text-meta font-semibold text-ink"
+    >
+      <.icon name="hero-exclamation-circle-micro" class="mt-0.5 size-3.5 shrink-0 text-icon" />
+      <span class="min-w-0 wrap-anywhere">{@hold.answer["why"]}</span>
+    </p>
+    """
+  end
 
   @doc """
   How the button of option `label` is drawn: the one the agent recommends stands out,

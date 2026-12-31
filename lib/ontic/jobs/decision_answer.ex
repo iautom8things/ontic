@@ -25,6 +25,9 @@ defmodule Ontic.Jobs.DecisionAnswer do
   alias Ontic.Holds.Hold
   alias Ontic.Repo
 
+  # Seconds between two looks at an act of the answer that goes on (`Ontic.Cards.Act`).
+  @acting 5
+
   @impl Oban.Worker
   def backoff(_job), do: 10
 
@@ -34,6 +37,8 @@ defmodule Ontic.Jobs.DecisionAnswer do
       {:ok, _sent} -> :ok
       {:error, :decided} -> :ok
       {:error, :early} -> {:snooze, 1}
+      {:error, :acting} -> {:snooze, @acting}
+      {:error, {:refused, _why}} -> :ok
       {:error, _reason} = error -> error
     end
   end

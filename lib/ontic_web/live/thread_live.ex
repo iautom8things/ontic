@@ -6348,6 +6348,9 @@ defmodule OnticWeb.ThreadLive do
          |> refresh_worker_starts()
          |> put_flash(:error, "Already decided elsewhere. Nothing changed.")}
 
+      {:error, {:refused, why}} ->
+        {:noreply, socket |> sync_inline_hold(Holds.get(id)) |> put_flash(:error, why)}
+
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not save that decision. Try again.")}
     end

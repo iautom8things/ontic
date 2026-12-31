@@ -1423,8 +1423,10 @@ defmodule OnticWeb.ThreadLive.Home do
     words = if source != :peer or row.data[:own_words?] == true, do: %{hold: hold, row: row}
 
     Map.merge(kept, %{
-      text: ObjectComponents.chose(hold.answer),
-      undo: undo,
+      text: ObjectComponents.kept_words(hold),
+      # What an answer began (ontic.attention.answer_acts) cannot be taken back.
+      acts?: hold.answer["acts"] == true,
+      undo: if(hold.answer["acts"] != true, do: undo),
       words: words,
       gone?: true
     })
@@ -3721,7 +3723,14 @@ defmodule OnticWeb.ThreadLive.Home do
                     inert={item.answered != nil}
                     class={
                       item.answered &&
-                        "[&_.o-own-words]:invisible [&_[data-intent]]:invisible [&_[data-lamp]]:invisible"
+                        [
+                          "[&_[data-answer-kept]]:invisible [&_[data-intent]]:invisible [&_[data-lamp]]:invisible",
+                          # What Ontic does on the answer can take long, so its card holds no room for a note.
+                          if(item.answered[:acts?],
+                            do: "[&_.o-card-chat]:hidden [&_.o-own-words]:hidden",
+                            else: "[&_.o-own-words]:invisible"
+                          )
+                        ]
                     }
                   >
                     <.home_object
@@ -4106,7 +4115,12 @@ defmodule OnticWeb.ThreadLive.Home do
           after?
         />
       </div>
-      <.icon name="hero-check-circle-mini" class="size-4.5 shrink-0 text-icon" />
+      <.spinner :if={@answered[:acts?]} size="lg" />
+      <.icon
+        :if={!@answered[:acts?]}
+        name="hero-check-circle-mini"
+        class="size-4.5 shrink-0 text-icon"
+      />
       <span class="min-w-0 flex-1 font-semibold wrap-anywhere">{@answered.text}</span>
       <.button
         :if={@answered.undo}
