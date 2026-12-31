@@ -1146,6 +1146,12 @@ defmodule OnticWeb.ObjectComponents do
   def receipt_text(%Hold{kind: :draft, status: :failed} = hold),
     do: "Approved #{Stamp.at(hold.updated_at)}, but #{send_failure(hold.result)}"
 
+  # The fact a decision wrote is named for the agent.
+  def receipt_text(%Hold{kind: :decision_ask, result: result} = hold) when is_binary(result) do
+    words = result |> String.replace(~r/ \(\[\[f-\w+\]\]\)/, "") |> String.trim_trailing(".")
+    "#{words} #{Stamp.at(hold.updated_at)}."
+  end
+
   def receipt_text(%Hold{result: result} = hold) when is_binary(result),
     do: "#{String.trim_trailing(result, ".")} #{Stamp.at(hold.updated_at)}."
 

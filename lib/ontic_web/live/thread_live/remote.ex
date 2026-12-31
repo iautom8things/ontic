@@ -159,6 +159,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemoteLines,
     RemoteCouncil,
     RemoteHealth,
+    RemoteHolds,
     RemoteMove,
     RemoteNames,
     RemotePullRequests,
@@ -398,6 +399,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> SentCalls.for_link(Enum.uniq(read.store ++ List.wrap(id)), only)
       |> RemoteActivity.scoped(id || (read.session && read.session.id), only || :all)
       |> RemoteMove.with_cards(thread, only)
+      |> RemoteHolds.with_cards(thread, only)
       |> RemoteCouncil.with_cards(thread, only)
       |> Enum.flat_map(&json(&1, id))
 
@@ -607,6 +609,9 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     {entries, state} =
       Entries.reattach(history, ring, running && running - before, holds, before, work)
+
+    entries =
+      if window == nil, do: entries ++ RemoteHolds.late(holds, entries, state), else: entries
 
     top? = page.cursor == nil
     newer = if forward?(window), do: newer(session, page, newest, told)
@@ -1037,8 +1042,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   @doc """
   An entry as the other machine draws it, or nothing for an entry it
-  leaves out (a day line, a chart, a council, a hold, which arrives as a
-  waiting item).
+  leaves out (a day line, a hold the link may not see).
   """
   @spec entry_json(map()) :: [map()]
   def entry_json(%{type: :you} = entry),
@@ -1179,6 +1183,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     [entry |> shown_json("part", what) |> Map.put("ref", entry.ref.id) |> Map.merge(measures)]
   end
 
+  # What waits for the owner or was answered, where it was asked (`RemoteHolds.with_cards/3`).
+  def entry_json(%{type: type, card: %{} = card}) when type in [:ask, :question, :hold],
+    do: [card]
+
   # An ask to move the thread, with its card (`RemoteMove.with_cards/3`).
   def entry_json(%{type: :proposal, card: %{} = card}), do: [card]
 
@@ -1238,6 +1246,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   """
   @spec with_facts([map()], DomainFocus.focus() | :none, map()) :: {[map()], map()}
   def with_facts(entries, focus, known \\ %{}) do
+    # A link with no domain reads nothing that waits here (`ReadController.build_snapshot/4`).
+    entries = if focus == :none, do: Enum.reject(entries, &(&1["type"] == "held")), else: entries
+
     cited = fn
       %{"type" => "agent", "text" => text} -> Ontic.Turns.cited(text)
       _entry -> []
@@ -1517,6 +1528,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       decisions: %{},
       # The cards the owner answered on this page, as the answer left them (answered/2).
       answered: %{},
+      # The cards that machine sent for their places among the messages, by their row's id.
+      held: %{},
       instance: instance,
       slug: slug,
       key: Fleet.key(instance, slug),
@@ -1859,8 +1872,9 @@ defmodule OnticWeb.ThreadLive.Remote do
            holds(socket.assigns[:attention], remote),
            &String.ends_with?(&1.id, "-" <> remote.item)
          ) do
+      # Answered long ago or asked on an older page: that machine has it by its number.
       nil ->
-        socket |> put(landing: :missing) |> push_event("thread-item:reveal", %{id: "remote-item"})
+        ask_item(socket)
 
       row ->
         brief = ObjectComponents.brief(row)
@@ -1874,6 +1888,17 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp reveal(socket, id, query),
     do: push_event(socket, "thread-find:reveal", %{id: id, query: query})
+
+  defp ask_item(%{assigns: %{remote: remote}} = socket) do
+    %{key: key, item: item, instance: instance, slug: slug} = remote
+
+    socket
+    |> put(landing: :asking)
+    |> start_async({:remote, :item, {key, item}}, fn -> Fleet.get_hold(instance, slug, item) end)
+  end
+
+  defp no_item(socket),
+    do: socket |> put(landing: :missing) |> push_event("thread-item:reveal", %{id: "remote-item"})
 
   # What an older part lacks can be below it, so from there it starts at the thread's end.
   defp look_back(socket, id, query) do
@@ -1962,7 +1987,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp drew(socket, entries, where \\ :below) do
-    %{said: said, newest: newest, rows: rows} = socket.assigns.remote
+    %{said: said, newest: newest, rows: rows, held: held} = socket.assigns.remote
     times = for %{type: :agent, at: %DateTime{} = at} <- entries, do: at
     new = for entry <- entries, id = "entry-" <> entry.id, not is_map_key(said, id), do: id
     rows = if where == :above, do: new ++ rows, else: rows ++ new
@@ -1988,7 +2013,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           into: socket.assigns.remote.prompts,
           do: {entry.id, entry}
         ),
-      lines: RemoteWorkers.keep(socket.assigns.remote.lines, entries)
+      lines: RemoteWorkers.keep(socket.assigns.remote.lines, entries),
+      held: for(%{type: :held} = entry <- entries, into: held, do: {entry.sent.id, entry})
     )
     |> put_edited(entries, where)
     |> put_councils(entries)
@@ -2198,7 +2224,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     socket
-    |> put(rows: [], last_run: nil, said: %{}, cards: %{}, runs: %{}, lines: %{})
+    |> put(rows: [], last_run: nil, said: %{}, cards: %{}, held: %{}, runs: %{}, lines: %{})
     |> put(first_day: first, last_day: last)
     |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"], earlier: false)
     |> put(newer: page["newer"] || :end, newer_loading: false, find: nil)
@@ -2222,7 +2248,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp to_the_end(%{assigns: %{remote: remote}} = socket) do
     socket
-    |> put(rows: [], last_run: nil, said: %{}, cards: %{}, runs: %{}, lines: %{})
+    |> put(rows: [], last_run: nil, said: %{}, cards: %{}, held: %{}, runs: %{}, lines: %{})
     |> put(newer: nil, newer_loading: false, earlier: false)
     |> put(jumps: remote.jumps + 1, returning: true)
     |> draw_kept(Store.page(remote.instance, remote.slug))
@@ -2554,7 +2580,7 @@ defmodule OnticWeb.ThreadLive.Remote do
        last_visit: nil,
        new_above?: false
      )
-     |> put(answered: %{})
+     |> put(answered: %{}, held: %{})
      |> put(named: nil, started: nil, plan: [], thought: nil, offer: [], find: nil)
      |> put(counts: @no_counts, watching: false, editing: false)
      |> put(cursor: nil, search: nil, side: nil)
@@ -2659,7 +2685,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   # The stream brings the new place with the thread.
   def handle_info(:place_done, socket), do: {:noreply, put(socket, place: false)}
 
-  def handle_info({:attention, :changed}, socket), do: {:noreply, refresh_questions(socket)}
+  def handle_info({:attention, :changed}, socket),
+    do: {:noreply, socket |> refresh_questions() |> refresh_held()}
 
   def handle_info({:domain_focus_changed, _focus}, socket),
     do: {:noreply, socket |> refresh_worker() |> put_limits() |> refresh_cards()}
@@ -2718,6 +2745,30 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: {:noreply, OnticWeb.WorkerCards.operate(socket, machine, act, ref)}
 
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp hold(socket, entries) do
+    held = for entry <- entries, into: socket.assigns.remote.held, do: {entry.sent.id, entry}
+    put(socket, held: held)
+  end
+
+  # A card in its place says what the snapshot or an answer from here says of it now.
+  defp refresh_held(%{assigns: %{remote: %{held: held}}} = socket) do
+    rows = Map.new(holds(socket.assigns[:attention], socket.assigns.remote), &{&1.id, &1})
+
+    for {id, entry} <- held, row = rows[id], row != entry.row, reduce: socket do
+      socket ->
+        entry = %{entry | row: row}
+
+        socket
+        |> put(held: Map.put(socket.assigns.remote.held, id, entry))
+        |> stream_insert(:entries, entry, update_only: true)
+    end
+  end
+
+  @doc "Keeps the `card` they answered here (`answered/2`) on the page, where it stands."
+  @spec keep_card(Phoenix.LiveView.Socket.t(), Row.t()) :: Phoenix.LiveView.Socket.t()
+  def keep_card(%{assigns: %{remote: %{answered: answered}}} = socket, card),
+    do: socket |> put(answered: Map.put(answered, card.id, card)) |> refresh_held()
 
   # A question that a turn asked was answered there, or a new one came.
   defp refresh_questions(%{assigns: %{remote: %{runs: runs}}} = socket) do
@@ -2863,6 +2914,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       do: Store.add_entries(socket.assigns.remote.instance, socket.assigns.remote.slug, said)
 
     {socket, entries} = take_over(socket, decode_entries(entries, socket))
+    # One that this page does not show further up stays known, for the end of the thread.
+    {held, entries} = Enum.split_with(entries, &(&1.type == :held))
+    socket = if held != [], do: socket |> hold(held) |> follow_started(), else: socket
+    entries = entries ++ Enum.filter(held, &(&1.new? or on_page?(socket, &1)))
     said = for %{type: :you, message_id: mid} <- entries, do: mid
     %{sending: sending, kept: kept} = socket.assigns.remote
     socket = put(socket, sending: Map.drop(sending, said), kept: Map.drop(kept, said))
@@ -3248,6 +3303,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           last_day: last,
           said: %{},
           cards: %{},
+          held: %{},
           runs: %{},
           lines: %{},
           rows: [],
@@ -3680,9 +3736,25 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     entries
+    |> held_now(socket)
     |> open_questions(socket)
     |> RemoteWorkers.fill(remote, socket.assigns.domain_focus)
     |> RemotePullRequests.fill(remote, socket.assigns.domain_focus)
+  end
+
+  # Each card as the snapshot and the answers given here say, where they are newer.
+  defp held_now(entries, %{assigns: %{remote: remote}} = socket) do
+    case for(%{type: :held} = entry <- entries, into: %{}, do: {entry.sent.id, entry}) do
+      none when none == %{} ->
+        entries
+
+      held ->
+        rows = Map.new(holds(socket.assigns[:attention], %{remote | held: held}), &{&1.id, &1})
+
+        for entry <- entries do
+          with %{type: :held, sent: %{id: id}} <- entry, do: %{entry | row: rows[id] || entry.row}
+        end
+    end
   end
 
   # How many of the questions that a turn asked still wait, from that machine's snapshot.
@@ -3905,6 +3977,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
   end
 
+  defp decode("held", json, instance), do: RemoteHolds.decode(json, instance)
   defp decode("move", json, instance), do: RemoteMove.decode(json, instance)
   defp decode("council", json, instance), do: RemoteCouncil.decode(json, instance)
   defp decode("shown", json, instance), do: shown(json["kind"], json, instance)
@@ -6085,6 +6158,33 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, put(socket, earlier: false, find: nil, earlier_failed: failed)}
   end
 
+  def handle_async({:remote, :item, {key, item}}, result, socket) do
+    case {socket.assigns.remote, result} do
+      {%{key: ^key, item: ^item, landing: :asking, closed: false} = remote, {:ok, answer}} ->
+        entry =
+          with {:ok, %{"entry" => %{} = json}} <- answer, do: decoded([json], remote.instance)
+
+        case entry do
+          [%{type: :held} = entry] ->
+            socket = put(socket, held: Map.put_new(remote.held, entry.sent.id, entry))
+            {:noreply, socket |> put(landing: :on_its_way) |> land_item()}
+
+          # The page that comes when it is back lands on it. An older Ontic (`:updating`) has none.
+          {:error, reason} when reason in [:offline, :timeout] ->
+            {:noreply, put(socket, landing: :on_its_way)}
+
+          _gone ->
+            {:noreply, no_item(socket)}
+        end
+
+      {%{key: ^key, item: ^item, landing: :asking}, _crashed} ->
+        {:noreply, no_item(socket)}
+
+      _left ->
+        {:noreply, socket}
+    end
+  end
+
   # An older Ontic answers with its newest page and names no turn. Then the page reads back to
   # the turn page by page. Of two quick clicks the later one counts, whichever is answered first.
   def handle_async(
@@ -6588,15 +6688,19 @@ defmodule OnticWeb.ThreadLive.Remote do
   """
   @spec holds(Attention.t() | nil, map()) :: [Row.t()]
   def holds(%{rows: rows, snoozed: snoozed} = attention, %{instance: instance} = remote) do
-    answered = Map.get(remote, :answered, %{})
-    waiting = Enum.reject(rows ++ snoozed ++ attention.answered, &is_map_key(answered, &1.id))
+    of_thread = fn rows ->
+      for %Row{source: :peer, kind: kind, data: %{instance: ^instance} = data} = row <- rows,
+          kind in @inline,
+          data[:thread][:slug] == remote.slug or
+            (is_binary(remote.session_id) and data.session_id == remote.session_id),
+          do: row
+    end
 
-    for %Row{source: :peer, kind: kind, data: %{instance: ^instance} = data} = row <-
-          waiting ++ Map.values(answered),
-        kind in @inline,
-        data[:thread][:slug] == remote.slug or
-          (is_binary(remote.session_id) and data.session_id == remote.session_id),
-        do: row
+    RemoteHolds.merged(
+      of_thread.(rows ++ snoozed ++ attention.answered),
+      remote |> Map.get(:answered, %{}) |> Map.values() |> of_thread.(),
+      for({_id, entry} <- Map.get(remote, :held, %{}), do: entry.sent)
+    )
   end
 
   def holds(_attention, _remote), do: []
@@ -6786,6 +6890,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   def note?(%{thread: thread}),
     do: thread[:domain] == :personal and Ontic.Instances.work_default?()
 
+  defp placed?(%{held: held, said: said}, id),
+    do: is_map_key(held, id) and is_map_key(said, "entry-" <> held[id].id)
+
   # A pending hold wins, as on every page: the thread waits on the owner.
   defp worked_out(%{remote: remote} = assigns) do
     holds = holds(assigns.attention, remote)
@@ -6799,6 +6906,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       answers: if(remote.tab, do: answers(assigns.attention, remote.instance), else: %{}),
       holds: holds,
       briefs: briefs,
+      # Those with no place among the messages on this page stand after the newest one.
+      loose: Enum.reject(briefs, &placed?(remote, &1.key)),
       asks: Enum.count(briefs, & &1.asks?),
       shows: shown_briefs(remote, assigns.domain_focus),
       asked_elsewhere: QuickAct.questions(assigns.attention, nil, drawn),
@@ -7290,6 +7399,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                     entry={entry}
                     thread={@voice}
                   />
+                  <.object_marker :if={entry.type == :held} brief={ObjectComponents.brief(entry.row)} />
                   <ObjectComponents.move_card :if={entry.type == :proposal} entry={entry} />
                   <.council
                     :if={entry.type == :council}
@@ -7305,7 +7415,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   <.waiting :if={waits?(entry)} entry={entry} thread={@voice} />
                   <.entry
                     :if={
-                      entry.type not in ~w(remote_run pull_request not_shown proposal council swarm helper)a and
+                      entry.type not in ~w(remote_run pull_request not_shown proposal council swarm helper held)a and
                         not waits?(entry) and entry[:worker] == nil
                     }
                     entry={entry}
@@ -7363,11 +7473,11 @@ defmodule OnticWeb.ThreadLive.Remote do
                 thread={@voice}
                 diagnose?
               />
-              <div :if={@holds != []} id="remote-holds" class="grid gap-3 pt-(--o-gap-block)">
-                <.object_marker :for={brief <- @briefs} brief={brief} />
+              <div :if={@loose != []} id="remote-holds" class="grid gap-3 pt-(--o-gap-block)">
+                <.object_marker :for={brief <- @loose} brief={brief} />
               </div>
               <div :if={@remote.landing == :missing} id="remote-item" class="pt-(--o-gap-block)">
-                <%!-- That machine sends no settled items, so this page cannot tell which it is. --%>
+                <%!-- An older Ontic sends no settled items, so there this cannot tell which it is. --%>
                 <.missing_item text="This was answered already, or it is gone." />
               </div>
               <.archived_line

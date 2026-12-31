@@ -139,6 +139,7 @@ defmodule OnticWeb.AgentRouter do
     get "/operator/doing", OperatorController, :doing, log: false
     get "/operator/threads/:slug/calls/:id", OperatorController, :thread_call, log: false
     get "/operator/threads/:slug/work/:id", OperatorController, :thread_work, log: false
+    get "/operator/threads/:slug/holds/:ref", OperatorController, :thread_hold, log: false
     get "/operator/threads/:slug/turns/:seq", OperatorController, :thread_turn, log: false
     post "/operator/threads/:slug/children", ChildController, :create, log: false
     get "/operator/threads/:slug/children/:message_id", ChildController, :show, log: false

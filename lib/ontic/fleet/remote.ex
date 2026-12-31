@@ -78,6 +78,7 @@ defmodule Ontic.Fleet.Remote do
   @pr_target_kinds [:worker, :thread, :agent]
   @pr_merge_states ~w(clean dirty blocked behind unstable has_hooks unknown draft)
   @hold_kinds Ecto.Enum.values(Hold, :kind)
+  @hold_statuses Ecto.Enum.values(Hold, :status)
   @fact_marks [:unreviewed, :conflict, :gone, :replaced, :changed]
   @hold_classes Ecto.Enum.values(Hold, :class)
   @max_cores 65_536
@@ -558,6 +559,40 @@ defmodule Ontic.Fleet.Remote do
         row = row(peer, item, marks, threads),
         do: row
   end
+
+  @doc """
+  A hold that a thread's page of the peer `instance` sent in its place, as the row of a waiting
+  item (`rows/1`), with how it ended once it is settled.
+  """
+  @spec thread_row(String.t(), map()) :: Row.t() | nil
+  def thread_row(instance, item) do
+    with [{peer, snapshot}] <- instance |> Store.get() |> List.wrap() |> with_snapshot(),
+         %Row{data: %{hold: %Hold{}}} = row <-
+           row(peer, item, agent_marks(snapshot), threads(snapshot)),
+         do: put_settled(row, item["settled"]),
+         else: (_none -> nil)
+  end
+
+  defp put_settled(%Row{data: data} = row, %{"status" => status} = settled) do
+    said =
+      if is_map(settled["said"]), do: Map.take(settled["said"], ~w(answers edited)), else: %{}
+
+    hold = %{
+      data.hold
+      | status: atom(status, @hold_statuses) || :withdrawn,
+        result: string(settled["result"]),
+        updated_at: time(settled["at"]),
+        used_at: time(settled["used_at"]),
+        payload: Map.merge(data.hold.payload, said)
+    }
+
+    data = if data[:signoff], do: put_in(data.signoff, over(data.signoff, hold)), else: data
+    %{row | data: %{data | hold: hold}}
+  end
+
+  defp put_settled(row, _waits), do: row
+
+  defp over(signoff, hold), do: %{signoff | hold: hold, pending?: false}
 
   defp row(peer, %{"id" => id, "kind" => _, "group" => group} = item, marks, threads)
        when is_binary(id) do
@@ -4043,6 +4078,14 @@ defmodule Ontic.Fleet.Remote do
         params: if(from > 0, do: [from: from], else: []),
         receive_timeout: @update_ms
       )
+
+  @doc """
+  Reads the ask, question, decision or draft `ref` (h-42) of a peer's thread, waiting or settled.
+  An older Ontic has no such page.
+  """
+  @spec get_hold(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_hold(instance, slug, ref),
+    do: get(instance, below_thread(slug, ["holds", ref]), receive_timeout: @update_ms)
 
   @doc """
   Reads one piece of what a program runs by itself in a peer's thread: the end

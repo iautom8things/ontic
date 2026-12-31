@@ -2737,13 +2737,13 @@ defmodule OnticWeb.ThreadLive.Home do
   # A linked thread's page keeps the card they answered, with what they said, while that
   # machine shows the thread here.
   defp keep_card(
-         %{assigns: %{home_on: false, remote: %{answered: answered, closed: false}}} = socket,
+         %{assigns: %{home_on: false, remote: %{answered: _, closed: false}}} = socket,
          row,
          said
        ) do
     case OnticWeb.ThreadLive.Remote.answered(row, said) do
       nil -> socket
-      card -> update(socket, :remote, &%{&1 | answered: Map.put(answered, row.id, card)})
+      card -> OnticWeb.ThreadLive.Remote.keep_card(socket, card)
     end
   end
 

@@ -10185,7 +10185,7 @@ defmodule OnticWeb.ThreadLive do
         MapSet.member?(shown, entry.id) ->
           update(socket, :asks, &Map.put(&1, hold.id, entry))
 
-        hold.status == :pending or owned?(hold, running) ->
+        hold.status == :pending or Entries.owned?(hold, running) ->
           socket |> update(:asks, &Map.put(&1, hold.id, entry)) |> put_entries([entry])
 
         true ->
@@ -10199,11 +10199,6 @@ defmodule OnticWeb.ThreadLive do
       nil -> []
       run -> run.calls
     end
-  end
-
-  defp owned?(hold, calls) do
-    id = hold.payload && hold.payload["tool_use_id"]
-    Enum.any?(calls, &((is_binary(id) and &1.call_id == id) or &1[:hold_ref] == hold.ref))
   end
 
   # The run on the page whose call owns `hold`: by the call id an ask or a

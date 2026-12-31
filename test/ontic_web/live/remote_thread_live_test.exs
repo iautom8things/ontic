@@ -88,6 +88,10 @@ defmodule OnticWeb.RemoteThreadLiveTest do
             :close_stream -> Plug.Conn.send_resp(conn, 200, "")
           end
 
+        # An older Ontic has no page for one item.
+        {"GET", "/peer/v1/operator/threads/triage-pm/holds/" <> _ref} ->
+          Plug.Conn.send_resp(conn, 404, "")
+
         {"GET", "/peer/v1/operator/threads/triage-pm"} ->
           send(test, {:read, conn.query_string})
 
