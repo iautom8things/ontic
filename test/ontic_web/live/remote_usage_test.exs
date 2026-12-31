@@ -180,6 +180,14 @@ defmodule OnticWeb.RemoteUsageTest do
     assert mine =~ "91%"
   end
 
+  @tag spec: @spec_id
+  test "a thread that the linked machine did not list opens beside its logins", %{conn: conn} do
+    {_view, _emit} = open!(conn)
+    logins!([usage("default", 12)])
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/a-helper")
+    assert has_element?(view, "#thread-header")
+  end
+
   @tag spec: "ontic.web.shell.req.ring_machine"
   test "a picked machine puts its logins in the toolbar, and with no linked machine there is no cap",
        %{conn: conn} do

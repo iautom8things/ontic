@@ -70,8 +70,8 @@ defmodule OnticWeb.ThreadLive.Quota do
 
     Enum.filter(profiles, fn p ->
       running? =
-        p.harness == thread.runs.harness and
-          Ontic.Runtime.Profiles.same_login?(p.harness, p.profile, thread.runs.profile)
+        p.harness == thread.runs[:harness] and
+          Ontic.Runtime.Profiles.same_login?(p.harness, p.profile, thread.runs[:profile])
 
       domain in [nil, "all"] or to_string(domain) == to_string(p.domain || :work) or
         (pin == "auto" and running? and is_nil(p.domain))
