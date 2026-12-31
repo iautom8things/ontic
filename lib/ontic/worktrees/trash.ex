@@ -25,19 +25,15 @@ defmodule Ontic.Worktrees.Trash do
   Config, `config :ontic, Ontic.Worktrees.Trash`: `:whole` (default false),
   `:most_bytes` and `:least_free`.
   """
-  import Ecto.Query, only: [from: 2]
-
   require Logger
 
   alias Ontic.Ops.{Cmd, DiskWatch}
   alias Ontic.Ops.Capacity.Readings
-  alias Ontic.PrWatcher.Watch
   alias Ontic.Worktrees
 
   @most_bytes 10 * 1024 * 1024 * 1024
   @least_free 0.2
   @keep_hours 12
-  @builds ~w(_build node_modules assets/node_modules)
   @timeout to_timeout(second: 30)
   @remove_timeout to_timeout(minute: 2)
 
@@ -189,28 +185,17 @@ defmodule Ontic.Worktrees.Trash do
     end)
   end
 
-  # Git takes only what it ignores, so a folder of that name in the repo stays.
-  defp drop_builds(entry) do
-    Enum.any?(@builds, &File.dir?(Path.join(entry.path, &1))) and
-      safely(entry, fn ->
-        args = ["clean", "-ffdXq", "--" | @builds]
-        match?({:ok, _}, Worktrees.run("git clean", "git", args, entry.path, @remove_timeout))
-      end)
-  end
+  defp drop_builds(entry), do: safely(entry, fn -> Worktrees.drop_builds(entry.path) end)
 
-  # A start brings a worktree back under the lock on the folder it came from.
+  # A start brings a worktree back under the lock on the folder it came from. GitHub squashes
+  # a pull request and its branch goes, so origin does not have the commits of a merged one.
   defp safely(entry, fun) do
     Worktrees.locked(entry.home, fn ->
       case File.dir?(entry.path) and Worktrees.Status.work_in(entry.path) do
         %{files: [], pushed: true} -> fun.()
-        %{files: [], commit: commit} -> merged?(commit) and fun.()
+        %{files: [], commit: commit} -> Worktrees.merged_head?(commit) and fun.()
         _changed_or_unknown -> false
       end
     end)
-  end
-
-  # GitHub squashes a pull request and its branch goes, so origin does not have the commit.
-  defp merged?(commit) do
-    Ontic.Repo.exists?(from w in Watch, where: w.status == :merged and w.head_sha == ^commit)
   end
 end

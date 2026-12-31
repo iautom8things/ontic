@@ -73,6 +73,8 @@ defmodule Ontic.Worktrees do
   @merged_for to_timeout(hour: 2)
   # The same 2 hours for `wt sweep`, which cuts the days it gets to whole hours.
   @merged_days "0.0834"
+  @stopped_for to_timeout(hour: 12)
+  @builds ~w(_build node_modules assets/node_modules)
 
   @doc """
   The worktree of `branch` in `repo`: the registered one, or a new one
@@ -289,65 +291,108 @@ defmodule Ontic.Worktrees do
   end
 
   @doc """
-  Puts away each worker's worktree whose pull request merged over 2 hours ago
-  (ontic.worktrees.put_away_merged). The worker's row and its PR watch say what
-  merged, so nothing here asks GitHub. `wt sweep` says which of them are clean,
-  not locked, with no process inside and no commit or checkout for 2 hours.
-  Under the lock each one must then still be at the commit that merged, with no
-  changed or untracked file and no live session. Whatever does not answer, or
-  answers something else, leaves the worktree to `sweep/1`.
+  Puts away the finished worktrees of `repos` (ontic.worktrees.put_away_finished): each one
+  whose pull request merged over 2 hours ago, whoever made it, and the one of each worker
+  that was stopped over 12 hours ago.
+
+  `wt sweep` says which are clean, not locked, with no process inside and no commit or
+  checkout for 2 hours. Under the lock each one must then still have no changed or
+  untracked file and no live session, and hold no commit that is nowhere else. The builds of
+  a merged one go for good. Whatever does not answer leaves the worktree to `sweep/1`.
   """
-  @spec sweep_merged(DateTime.t()) :: :ok
-  def sweep_merged(now \\ DateTime.utc_now()) do
-    now
-    |> merged()
-    |> Enum.filter(fn {path, _commit} -> File.dir?(path) and not live_in?(path) end)
-    |> Enum.group_by(fn {path, _commit} -> linked(path) end)
-    |> Enum.each(fn
-      {{:ok, common}, merged} -> sweep_merged_in(Path.dirname(common), merged)
-      {{:error, _not_a_worktree}, _merged} -> :ok
-    end)
+  @spec sweep_finished([Path.t()], DateTime.t()) :: :ok
+  def sweep_finished(repos, now \\ DateTime.utc_now()) do
+    stopped = stopped(DateTime.add(now, -@stopped_for, :millisecond))
+    merged_by = DateTime.add(now, -@merged_for, :millisecond)
+
+    for repo <- repos, [_primary, _linked | _] <- [Ontic.Worktrees.Inventory.list(repo)] do
+      sweep_finished_in(repo, stopped, merged_by)
+    end
+
+    :ok
   end
 
-  # Each worker's worktree with the last commit of its merged pull request. A folder
-  # that a thread is bound to as well is the thread's.
-  defp merged(now) do
+  defp stopped(by) do
     Ontic.Repo.all(
       from w in Ontic.Workers.Worker,
-        join: p in Ontic.PrWatcher.Watch,
-        on:
-          p.target_kind == :worker and p.target_ref == w.ticket_ref and
-            p.pr_number == w.pr_number,
-        left_join: t in Ontic.Threads.Thread,
-        on: t.worktree == w.worktree,
-        where: p.status == :merged and not is_nil(p.head_sha),
-        where: w.merged_at <= ^DateTime.add(now, -@merged_for, :millisecond),
-        where: not is_nil(w.worktree) and is_nil(t.id),
-        select: {w.worktree, p.head_sha}
+        where: w.stopped_at <= ^by and not is_nil(w.worktree) and is_nil(w.worktree_removed_at),
+        select: w.worktree
     )
+    |> MapSet.new()
   end
 
-  defp sweep_merged_in(repo, merged) do
+  defp sweep_finished_in(repo, stopped, merged_by) do
     case wt(["sweep", "--days", @merged_days], repo) do
       {:ok, unused} ->
-        unused = MapSet.new(unused, & &1["path"])
-
-        for {path, commit} <- merged, path in unused do
-          locked(path, fn -> put_away_merged(path, commit) end)
+        for %{"path" => path} <- unused, not for_a_thread?(path) do
+          locked(path, fn -> put_away_finished(path, path in stopped, merged_by) end)
         end
 
-        :ok
-
       {:error, failure} ->
-        Logger.warning("sweep of merged worktrees in #{repo} failed: #{failure.log}")
+        Logger.warning("sweep of finished worktrees in #{repo} failed: #{failure.log}")
     end
   end
 
-  defp put_away_merged(path, commit) do
-    with %{commit: ^commit, files: []} <- Ontic.Worktrees.Status.work_in(path),
+  # Its thread can go on after a merge, and nobody stops a thread as they do a worker.
+  defp for_a_thread?(path),
+    do: Ontic.Repo.exists?(from t in Ontic.Threads.Thread, where: t.worktree == ^path)
+
+  defp put_away_finished(path, stopped?, merged_by) do
+    with false <- live_in?(path),
+         %{files: []} = work <- Ontic.Worktrees.Status.work_in(path),
+         why when is_binary(why) <- finished(path, work, stopped?, merged_by),
          :ok <- take_away(path, false) do
-      Logger.info("put away the worktree #{path}: its pull request merged at #{commit}")
+      Logger.info("put away the worktree #{path}: #{why}")
     end
+  end
+
+  defp finished(path, work, stopped?, merged_by) do
+    cond do
+      merged?(path, work, merged_by) ->
+        drop_builds(path)
+        "its pull request merged"
+
+      stopped? and (work.pushed or merged_head?(work.commit)) ->
+        "its worker was stopped"
+
+      true ->
+        nil
+    end
+  end
+
+  # The pull request of its branch merged. The commit here is the last one of it, or main
+  # has it. A new worktree is at a commit of main too, so that alone says nothing.
+  defp merged?(path, %{commit: commit, branch: branch}, by) do
+    merged = from p in merged_watches(), where: coalesce(p.state_changed_at, p.updated_at) <= ^by
+
+    Ontic.Repo.exists?(from p in merged, where: p.head_sha == ^commit) or
+      (branch != nil and
+         Ontic.Repo.exists?(from p in merged, where: p.details["head_ref"] == ^branch) and
+         in_main?(path))
+  end
+
+  @doc "Whether a pull request merged whose last commit is `commit`."
+  @spec merged_head?(String.t()) :: boolean()
+  def merged_head?(commit),
+    do: Ontic.Repo.exists?(from p in merged_watches(), where: p.head_sha == ^commit)
+
+  defp merged_watches, do: from(p in Ontic.PrWatcher.Watch, where: p.status == :merged)
+
+  defp in_main?(path) do
+    args = ["merge-base", "--is-ancestor", "HEAD", Ontic.Worktrees.Diff.base(path)]
+    match?({:ok, _yes}, run("git merge-base", "git", args, path, @fetch_timeout))
+  end
+
+  @doc """
+  Deletes the builds in the worktree at `path`, which can be made again: whether there were
+  any. Git takes only what it ignores, so a folder of that name in the repo stays.
+  """
+  @spec drop_builds(Path.t()) :: boolean()
+  def drop_builds(path) do
+    args = ["clean", "-ffdXq", "--" | @builds]
+
+    Enum.any?(@builds, &File.dir?(Path.join(path, &1))) and
+      match?({:ok, _output}, run("git clean", "git", args, path, @remove_timeout))
   end
 
   @doc """
