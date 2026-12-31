@@ -173,6 +173,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   @find_pages 60
   @fact_marks [:unreviewed, :conflict, :gone, :replaced, :changed]
   @backoff [1_000, 2_000, 5_000, 15_000, 30_000]
+  # How often words taken back are asked for at once, when the answer did not come.
+  @asks 3
 
   # The page's taps that change the thread's record, and the act each runs there.
   @acts %{
@@ -732,7 +734,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "agent" => with(%{name: name} <- RemoteAgent.agent(thread, only), do: name),
       # What this machine takes and answers, for one that asks (req.remote_activity).
       "takes" =>
-        ~w(files activity work place stop_started turn_diff councils) ++
+        ~w(files activity work place stop_started turn_diff councils take_back) ++
           RemoteTabs.names() ++ files(thread, session, only),
       "own_servers" => OnticWeb.OwnServersSwitch.json(thread),
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.
@@ -1511,6 +1513,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       pending_switch: nil,
       # What was sent from here, by its message id, until that machine says it back.
       sending: %{},
+      # What was taken back while that machine gave no answer, to ask again once it does.
+      taking: [],
       # Whether a message is on its way to the first turn of a session there.
       begins: false,
       # The drawer of a `/btw` side chat there, the last saved decision and sentence.
@@ -2110,8 +2114,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  defp backoff, do: Keyword.get(Ontic.Env.get(Ontic.Fleet, []), :thread_backoff, @backoff)
+
   defp reconnect_later(%{assigns: %{remote: remote}} = socket) do
-    backoff = Keyword.get(Ontic.Env.get(Ontic.Fleet, []), :thread_backoff, @backoff)
+    backoff = backoff()
     delay = Enum.at(backoff, min(remote.attempt, length(backoff) - 1))
     timer = Process.send_after(self(), {:remote_reconnect, remote.key}, delay)
     put(socket, retry: timer, attempt: remote.attempt + 1)
@@ -2397,6 +2403,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> land_item()
     |> read_tab()
     |> showed(page)
+    |> take_again()
   end
 
   defp on_event({"entries", %{"entries" => entries} = data}, socket) do
@@ -4259,8 +4266,15 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{instance: instance, slug: slug} = socket.assigns.remote
 
     case List.last(Kept.entries({instance, slug})) do
-      %{message_id: mid} -> handle_event("cancel_queued", %{"message_id" => mid}, socket)
-      nil -> {:noreply, act(socket, "take_back")}
+      %{message_id: mid} ->
+        handle_event("cancel_queued", %{"message_id" => mid}, socket)
+
+      # The same `ref` hears the same answer, so asking again takes no second message back.
+      nil ->
+        ref =
+          if "take_back" in (socket.assigns.remote.thread[:takes] || []), do: Ecto.UUID.generate()
+
+        {:noreply, act(socket, "take_back", if(ref, do: %{"ref" => ref}, else: %{}), ref)}
     end
   end
 
@@ -4566,9 +4580,38 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp action(socket, action, body) do
     %{instance: instance, slug: slug, key: key} = socket.assigns.remote
 
+    ask = fn -> Fleet.thread_action(instance, slug, action, body) end
+
     start_async(socket, {:remote, action, {key, body["message_id"]}}, fn ->
-      Fleet.thread_action(instance, slug, action, body)
+      if action == :cancel, do: insist(ask), else: ask.()
     end)
+  end
+
+  # The words left that machine's queue even when its answer got lost, so the page asks for
+  # them again. It answers the same tap the same way for 10 minutes.
+  defp insist(ask, asks \\ @asks) do
+    case ask.() do
+      {:error, reason} when reason in @away and asks > 1 ->
+        Process.sleep(hd(backoff()))
+        insist(ask, asks - 1)
+
+      answer ->
+        answer
+    end
+  end
+
+  defp take_again(%{assigns: %{remote: %{taking: []}}} = socket), do: socket
+
+  defp take_again(%{assigns: %{remote: %{taking: taking}}} = socket) do
+    Enum.reduce(taking, put(socket, taking: []), fn
+      {:cancel, mid}, socket -> action(socket, :cancel, %{"message_id" => mid})
+      {:take_back, ref}, socket -> act(socket, "take_back", %{"ref" => ref}, ref)
+    end)
+  end
+
+  defp taking(%{assigns: %{remote: remote}} = socket, taken) do
+    words = "#{remote.instance} did not answer. The words come back here once it does."
+    socket |> put(taking: remote.taking ++ [taken]) |> put_flash(:error, words)
   end
 
   # An agent's own chat has names of its own over the link (OnticWeb.ThreadLive.Act.run/4).
@@ -4588,8 +4631,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp act(socket, name, body, tag) do
     %{instance: instance, slug: slug, key: key} = socket.assigns.remote
 
+    ask = fn -> Fleet.thread_act(instance, slug, name, body) end
+
     start_async(socket, {:remote, :act, {key, name, tag}}, fn ->
-      Fleet.thread_act(instance, slug, name, body)
+      # Without a ref an older Ontic there would take the next message back too.
+      if name == "take_back" and tag, do: insist(ask), else: ask.()
     end)
   end
 
@@ -4937,6 +4983,10 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> push_event("composer:restore", %{thread: thread, text: Asked.words(text)})}
   end
 
+  def handle_async({:remote, :cancel, {_key, mid}}, {:ok, {:error, reason}}, socket)
+      when reason in @away,
+      do: {:noreply, taking(socket, {:cancel, mid})}
+
   def handle_async({:remote, :cancel, _}, {:ok, {:ok, %{"outcome" => "gone"}}}, socket),
     do: {:noreply, put_flash(socket, :error, "That message is no longer queued.")}
 
@@ -4967,9 +5017,13 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_async({:remote, :act, {key, "take_back", _}}, {:ok, {:ok, answer}}, socket) do
     %{"message_id" => mid, "text" => text} = answer
-    restore = %{thread: "peer:" <> key, text: text}
+    restore = %{thread: "peer:" <> key, text: Asked.words(text)}
     {:noreply, socket |> unsay(mid) |> push_event("composer:restore", restore)}
   end
+
+  def handle_async({:remote, :act, {_key, "take_back", ref}}, {:ok, {:error, reason}}, socket)
+      when is_binary(ref) and reason in @away,
+      do: {:noreply, taking(socket, {:take_back, ref})}
 
   def handle_async({:remote, :act, {_key, "retry_list", _}}, {:ok, {:ok, answer}}, socket) do
     retry = %{allowed: retry_rows(answer["allowed"]), refused: retry_rows(answer["refused"])}
@@ -5184,7 +5238,7 @@ defmodule OnticWeb.ThreadLive.Remote do
        do: push_event(socket, "composer:restore", %{thread: thread, text: Asked.words(text)})
 
   defp left("take_back", thread, _tag, {:ok, {:ok, %{"text" => text}}}, socket),
-    do: push_event(socket, "composer:restore", %{thread: thread, text: text})
+    do: push_event(socket, "composer:restore", %{thread: thread, text: Asked.words(text)})
 
   defp left(name, thread, "" <> mid, {:ok, {:ok, _saved}}, socket)
        when name in ["decide", "remember", "side_ask"],

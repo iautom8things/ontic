@@ -27,6 +27,8 @@ defmodule OnticWeb.LinkedLateAnswersTest do
 
     FleetStub.online!("annex", FleetStub.snapshot(), fn
       %{method: "POST"} = conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test, {:asked, List.last(conn.path_info), Jason.decode!(body)})
         send(test, {:held, List.last(conn.path_info), self()})
 
         receive do
@@ -40,6 +42,7 @@ defmodule OnticWeb.LinkedLateAnswersTest do
             {owner, ref} = conn.private.req_private.ontic_thread
             data = "event: page\ndata: #{Jason.encode!(page(slug, entries))}\n\n"
             send(owner, {:remote_thread, ref, {:data, data}})
+            send(test, {:page, owner, ref})
             send(test, {:streams, slug})
 
             receive do
@@ -172,6 +175,58 @@ defmodule OnticWeb.LinkedLateAnswersTest do
         text: "Edit me"
       })
     end
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_late_answers"
+  test "words taken back come home when the first answer is lost", %{conn: conn} do
+    entry = %{
+      "id" => "you-pending",
+      "message_id" => "pending",
+      "type" => "you",
+      "text" => "Edit me",
+      "queued" => true
+    }
+
+    annex!([entry])
+    view = open!(conn)
+    view |> element("#cancel-queued-pending") |> render_click()
+    assert_receive {:held, "cancel", lost}
+    send(lost, {:answer, :timeout})
+    assert_receive {:held, "cancel", again}, 1_000
+    answer(view, again, {:answer, 200, %{"outcome" => "cancelled", "text" => "Edit me"}})
+    assert_push_event(view, "composer:restore", %{text: "Edit me"})
+
+    # The same ref, so annex does not take the message before it back too.
+    render_hook(view, "pull_latest_queued", %{})
+    assert_receive {:held, "take_back", lost}
+    assert_receive {:asked, "take_back", %{"ref" => ref}}
+    send(lost, {:answer, :timeout})
+    assert_receive {:held, "take_back", again}, 1_000
+    assert_receive {:asked, "take_back", %{"ref" => ^ref}}
+    answer(view, again, {:answer, 200, %{"message_id" => "m-9", "text" => "Me too"}})
+    assert_push_event(view, "composer:restore", %{text: "Me too"})
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_late_answers"
+  test "words taken back while annex is away come home once it is back", %{conn: conn} do
+    annex!([])
+    view = open!(conn)
+    render_hook(view, "cancel_queued", %{"message_id" => "pending"})
+
+    for _ask <- 1..3 do
+      assert_receive {:held, "cancel", lost}, 1_000
+      send(lost, {:answer, :timeout})
+    end
+
+    render_async(view)
+    assert render(view) =~ "The words come back here once it does."
+
+    assert_received {:page, owner, ref}
+    data = "event: page\ndata: #{Jason.encode!(page("triage-pm", []))}\n\n"
+    send(owner, {:remote_thread, ref, {:data, data}})
+    assert_receive {:held, "cancel", back}, 1_000
+    answer(view, back, {:answer, 200, %{"outcome" => "cancelled", "text" => "Edit me"}})
+    assert_push_event(view, "composer:restore", %{text: "Edit me"})
   end
 
   @tag spec: "ontic.web.threads.req.linked_late_answers"

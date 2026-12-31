@@ -14,6 +14,7 @@ defmodule OnticWeb.ThreadLive.Act do
   alias Ontic.{Agents, Domains, Ontology, Repo, Runtime, Sessions, Threads}
   alias Ontic.Agents.{Agent, Presence}
   alias Ontic.Context.Since
+  alias Ontic.Fleet.Store
   alias Ontic.Ledger.Change
   alias Ontic.Runtime.Inbox
   alias Ontic.Threads.Thread, as: Record
@@ -76,7 +77,25 @@ defmodule OnticWeb.ThreadLive.Act do
     end
   end
 
-  # Takes the newest waiting message back into the field it came from.
+  # Takes the newest waiting message back into the field it came from. The answer can get
+  # lost on its way to a linked machine, so the same `ref` hears the same one again.
+  def run(thread, "take_back", %{"ref" => ref} = params, domains) when is_binary(ref) do
+    asked = {:taken_back, thread.key, ref}
+
+    :global.trans(
+      {asked, self()},
+      fn ->
+        with nil <- Store.idem_get(asked),
+             {:ok, _taken} = answer <-
+               run(thread, "take_back", Map.delete(params, "ref"), domains) do
+          Store.idem_put(asked, answer)
+          answer
+        end
+      end,
+      [node()]
+    )
+  end
+
   def run(thread, "take_back", _params, _domains) do
     with id when is_binary(id) <- live(thread),
          mid when is_binary(mid) <- queued(id, &List.last/1),

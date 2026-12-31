@@ -9611,6 +9611,8 @@ defmodule OnticWeb.ThreadLive do
   defp on_thread(%{assigns: %{session_id: nil}} = socket, {:session, id}), do: attach(socket, id)
   defp on_thread(socket, {:session, _id}), do: socket
   defp on_thread(socket, :send_now), do: assign(socket, quiet_stop: true)
+  # A linked machine's page asked on the side. The drawer opens where it was asked.
+  defp on_thread(socket, :side_chat), do: socket
   defp on_thread(socket, {:hold, hold}), do: put_hold(socket, hold)
   # A switch from another page draws its divider here too; this page's own
   # switch reloaded the thread already, so its broadcast finds no change.
