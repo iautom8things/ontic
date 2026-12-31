@@ -9,7 +9,7 @@ defmodule OnticWeb.LinkedProjects do
   """
   alias Ontic.{Bw, Projects, Repos}
   alias Ontic.Bw.Boards
-  alias Ontic.Fleet.{Protocol, Remote}
+  alias Ontic.Fleet.{Protocol, Remote, Shown}
   alias Ontic.Projects.{BoardLinks, Lead, Project, Shared}
   alias Ontic.Repos.Domain
   alias Ontic.Workers.{Commitment, Proposal}
@@ -233,6 +233,16 @@ defmodule OnticWeb.LinkedProjects do
   """
   @spec whole?(map()) :: boolean()
   def whole?(project), do: project["shared"] != true or project["whole"] == true
+
+  @doc """
+  The domains whose facts the page of project `slug` of the machine `name` shows, or nil without
+  that machine: those of its link, and both for a project that its machine shares as a whole.
+  """
+  @spec shown(String.t(), String.t()) :: [:work | :personal] | nil
+  def shown(name, slug) do
+    with %{allowed_domains: domains} <- Shown.get(name),
+         do: if(Remote.shared_whole?(name, slug), do: [:work, :personal], else: domains)
+  end
 
   @doc """
   What project `slug` of the machine `name` has, or why it is not shown. `{:gone, why}` is the
