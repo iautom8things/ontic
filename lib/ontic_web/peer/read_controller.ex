@@ -354,6 +354,8 @@ defmodule OnticWeb.Peer.ReadController do
         # A card here takes the owner's own words as the answer, and a note after it.
         "own_words" => true,
         "approval_notes" => true,
+        # An ask that hit a workspace limit takes Raise permanently.
+        "raise_limit" => true,
         # The owner can ask about a card that waits here (ontic.attention.card_asks).
         "card_asks" => true,
         # An answer there can change the text of a draft (ontic.attention.draft_asks).

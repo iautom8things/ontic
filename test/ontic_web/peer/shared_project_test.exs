@@ -867,6 +867,32 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert Holds.get(denied.ref).status == :denied
     end
 
+    @tag spec: "ontic.attention.remote_approvals"
+    test "a limit is raised over a link of the project's domain, not where it is only opened",
+         c do
+      {:ok, _} = Ontic.Settings.put_limits(:owner, %{"helper_cap" => 1}, 0)
+      row = waiting!(c.pm, thread!(c.opened, c.pm, "A plan"), c.opened)
+      session = Repo.get!(Ontic.Sessions.Session, row.session_id)
+      limit = %{"setting" => "helper_cap", "label" => "helpers"}
+      limit = Map.merge(limit, %{"running" => 0, "needed" => 2, "limit" => 1})
+      {:ok, %{hold: ref}} = Holds.open_limit(session, "helpers.council", limit, "limit-digest")
+      id = "ask-" <> ref
+
+      assert [%{"id" => ^id, "detail" => %{"hold" => %{"payload" => payload}}}] = asks()
+      assert payload["offers"] == ~w(deny allow_once allow_session)
+      assert answer(id, "ask", "raise_limit").status == 403
+      assert Ontic.Helpers.cap() == 1
+
+      allow!(["personal"])
+      row = Ontic.Attention.row(Ontic.Attention.state(fleet: false), id)
+      detail = OperatorController.detail(row)
+      assert "raise_limit" in detail["hold"]["payload"]["offers"]
+      body = %{"decision" => "raise_limit", "digest" => Ontic.Fleet.Remote.digest(detail)}
+      assert call(:post, "/peer/v1/operator/approvals/ask/#{id}", body).status == 200
+      assert Ontic.Helpers.cap() == 2
+      assert Holds.get(ref).status == :approved
+    end
+
     test "a closed project's question is not listed or counted, and takes no answer", c do
       thread = thread!(c.closed, c.clerk, "Another plan")
       hold = tool!(waiting!(c.clerk, thread, c.closed))

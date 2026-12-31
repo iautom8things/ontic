@@ -474,6 +474,39 @@ defmodule Ontic.Night.Seed do
     Repo.update_all(turn, set: [cited_refs: [cited.ref]])
   end
 
+  # A thread that started a worker, which hit a limit and wants to remove a folder.
+  def worker_asks!(project, title, ref, root) do
+    thread = past!(project, title, 0, [{"Buy the paint.", "A worker does it."}], root)
+    parent = Repo.get_by!(Session, thread_id: thread.id)
+    worker = Agents.get("worker")
+
+    session =
+      Ontic.ToolsHelpers.session!(worker, %{
+        kind: :worker,
+        ticket_ref: ref,
+        project_id: project.id,
+        status: :waiting
+      })
+
+    old_worker!("Order the paint", ref, 0, %{
+      project_id: project.id,
+      domain: :work,
+      stage: :working,
+      merged_at: nil,
+      session_id: session.id,
+      started_by_agent_id: thread.agent_id,
+      started_by_session_id: parent.id
+    })
+
+    limit = %{"setting" => "helper_cap", "label" => "helpers"}
+    limit = Map.merge(limit, %{"running" => 1, "needed" => 40, "limit" => 1})
+    {:ok, _} = Holds.open_limit(session, "helpers.council", limit, "limit-" <> ref)
+
+    asker = %{agent_id: worker.id, session_id: session.id, project_id: project.id}
+    call = %Runtime.Gate.Call{tool: "Bash", command: "rm -rf /srv/paint", cwd: "/srv/payments"}
+    {:ok, _} = Holds.open_tool(asker, call, :remote_delete, Ecto.UUID.generate())
+  end
+
   # A thread that asked a council of three: two answered and one crashed.
   def council!(project, title, root) do
     id = Ecto.UUID.generate()
@@ -963,6 +996,8 @@ else
   Seed.live!(payments, "Restore test of the backup", "Restore the backup and compare the rows.")
   Seed.rests_on!(payments, "Opening hours of the shop", root)
   Seed.council!(payments, "A pump for the depot", root)
+  Seed.worker_asks!(payments, "Paint for the desk", "paint-1", root)
+  Seed.worker_asks!(payments, "Paint for the phone", "paint-2", root)
   Seed.live!(payments, "Tide table for May", "Compare the tables. Think until I say stop.")
 end
 

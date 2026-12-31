@@ -421,6 +421,10 @@ defmodule OnticWeb.Peer.Scope do
   defp whole_server?(%Row{data: %{hold: %Hold{kind: :tool}}}, params),
     do: params["decision"] == "allow_session"
 
+  # A raised limit counts for every session of this machine.
+  defp whole_server?(%Row{data: %{hold: %Hold{kind: :ask}}}, params),
+    do: params["decision"] == "raise_limit"
+
   defp whole_server?(_row, _params), do: false
 
   defp opens?(conn, params) do
