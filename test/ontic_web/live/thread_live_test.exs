@@ -1677,6 +1677,103 @@ defmodule OnticWeb.ThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.queued_mid_turn"
+  test "what a running turn adds stands above the messages that wait for its end",
+       %{conn: conn, s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "m-1", "!tool Bash ls\n!tool_done ok\n!approval Bash")
+    await_event(id, {:approval_requested, _})
+    view = page(conn, ~p"/chat/triage-pm")
+
+    say(view, "!reply Second\n!approval Bash", "m-2")
+    say(view, "!reply Third", "m-3")
+    wait_for(view, "#entry-you-m-3 [data-queued]")
+
+    # The first turn ends with no text, only its evidence row.
+    view |> element("#composer-stop") |> render_click()
+    await_event(id, {:approval_requested, %{request_id: "req-2"}})
+    wait(fn -> turn_order(view) == ["run", "you-m-2", "Second", "you-m-3"] end)
+
+    :ok = Runtime.answer(id, "req-2", :allow)
+    wait(fn -> turn_order(view) == ["run", "you-m-2", "Second", "you-m-3", "Third"] end)
+  end
+
+  @tag spec: "ontic.web.threads.req.queued_mid_turn"
+  test "the reply to a message sent ahead of the others stands under that message", %{
+    conn: conn,
+    s: s
+  } do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "m-1", "!approval Bash")
+    await_event(id, {:approval_requested, _})
+    view = page(conn, ~p"/chat/triage-pm")
+
+    say(view, "Wait for it", "m-2")
+    say(view, "!reply Ahead\n!approval Bash", "m-3")
+    wait_for(view, "#send-now-m-3")
+    view |> element("#send-now-m-3") |> render_click()
+    wait(fn -> turn_order(view) == ["you-m-2", "you-m-3", "Ahead"] end)
+    assert has_element?(view, "#entry-you-m-2 [data-queued]")
+  end
+
+  @tag spec: "ontic.web.threads.req.queued_mid_turn"
+  test "a full page keeps what the running turn adds above the messages that wait", %{
+    conn: conn,
+    s: s
+  } do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "m-1", "!tool Bash ls\n!tool_done ok\n!approval Bash")
+    await_event(id, {:approval_requested, _})
+    view = page(conn, ~p"/chat/triage-pm")
+
+    :sys.replace_state(view.pid, fn state ->
+      put_in(state.socket.private.stream_limit, 2)
+    end)
+
+    say(view, "!approval Bash", "m-2")
+    say(view, "Wait for it", "m-3")
+    wait(fn -> ids(view) == ["entry-you-m-2", "entry-you-m-3"] end)
+
+    view |> element("#composer-stop") |> render_click()
+    await_event(id, {:approval_requested, %{request_id: "req-2"}})
+    wait(fn -> not has_element?(view, "#entry-you-m-2 [data-queued]") end)
+
+    assert "run" in turn_order(view)
+    assert Enum.take(turn_order(view), -2) == ["you-m-2", "you-m-3"]
+    assert ids(view) == shown_ids(view)
+
+    # The next bubble trims the page from the top again.
+    say(view, "And this", "m-4")
+    wait(fn -> ids(view) == ["entry-you-m-3", "entry-you-m-4"] end)
+    assert ids(view) == shown_ids(view)
+  end
+
+  defp shown_ids(view),
+    do: Enum.map(:sys.get_state(view.pid).socket.private.shown, &("entry-" <> &1))
+
+  # The rows from the first turn's end on: a bubble by its id, a reply by its words, and the
+  # evidence row of a turn without text.
+  defp turn_order(view) do
+    for row <- view |> doc() |> LazyHTML.query("#entries > [data-row]"),
+        name = row_name(row),
+        do: name
+  end
+
+  defp row_name(row) do
+    [id] = LazyHTML.attribute(row, "id")
+
+    cond do
+      id == "entry-you-m-1" or id =~ "entry-you-s-m-1" -> nil
+      id =~ "entry-you-" -> "you-" <> String.slice(id, -3, 3)
+      text = Enum.find(~w(Second Third Ahead), &(LazyHTML.text(row) =~ &1)) -> text
+      Enum.any?(LazyHTML.query(row, "[data-entry=run]:not([data-bare])")) -> "run"
+      true -> nil
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.queued_mid_turn"
   @tag spec: "ontic.web.threads.scenario.message_read_mid_turn"
   test "a message the running turn takes says when it was read, on every page and to the agent that sent it",
        %{conn: conn, s: s, log: log} do

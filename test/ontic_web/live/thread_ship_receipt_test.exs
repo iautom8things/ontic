@@ -267,7 +267,7 @@ defmodule OnticWeb.ThreadShipReceiptTest do
   end
 
   @tag spec: ["ontic.web.threads.req.turn_end_lines", "ontic.deploy.req.ship_receipt"]
-  test "sending to a thread held for deploy verification keeps the message under the verifying line",
+  test "a message that waits for a deploy stands under the deploy's line, live as after a reload",
        %{conn: conn, s: s, ship_dir: ship_dir} do
     {:ok, thread} = Threads.create(s.triage, %{title: "Held deploy thread"})
     version = Agents.current_version(s.pm)
@@ -337,6 +337,10 @@ defmodule OnticWeb.ThreadShipReceiptTest do
     today = now |> Ontic.Stamp.local() |> DateTime.to_date()
     assert has_element?(view, "#entry-day-#{today} + #entry-you-m-held-1")
 
+    receipt = "#entry-sys-ship-#{deploy_id}"
+    assert has_element?(view, "#{receipt} ~ #entry-you-m-held-1")
+    assert has_element?(reload(conn, thread), "#{receipt} ~ #entry-you-m-held-1")
+
     verified = %{
       deploy_id: deploy_id,
       version: 1,
@@ -364,6 +368,26 @@ defmodule OnticWeb.ThreadShipReceiptTest do
     assert updated =~ "Deploy #{String.slice(deploy_id, 0, 8)} verified"
     assert updated =~ "serving 8b41d2f (PID 41877)"
     refute updated =~ "is verifying."
-    assert has_element?(view, "#entry-you-m-held-1 + #entry-sys-ship-#{deploy_id}")
+
+    write_attempt!(ship_dir, deploy_id, %{
+      "caller_session" => held_session.id,
+      "started_at" => DateTime.to_iso8601(yesterday),
+      "finished_at" => DateTime.to_iso8601(now)
+    })
+
+    reloaded = reload(conn, thread)
+    refute render(reloaded) =~ "is verifying."
+
+    # The deploy ended today and the message still waits, so both stand under today.
+    for page <- [view, reloaded] do
+      assert has_element?(page, "#entry-day-#{today} + #{receipt}")
+      assert has_element?(page, "#{receipt} + #entry-you-m-held-1")
+    end
+  end
+
+  defp reload(conn, thread) do
+    {:ok, view, _html} = live(conn, ~p"/chat/#{thread.id}")
+    render_async(view)
+    view
   end
 end

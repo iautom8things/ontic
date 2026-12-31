@@ -212,6 +212,15 @@ defmodule OnticWeb.ThreadComponentsTest do
     assert Enum.count(LazyHTML.query(whole, "circle.text-stuck-ink")) == 1
   end
 
+  test "Thoughts starts on the text edge and is a small row on the desk" do
+    thought = doc(%{id: "th", type: :thought, live?: false, text: "Looking.", at: @at})
+    [class] = thought |> LazyHTML.query("#th-toggle") |> LazyHTML.attribute("class")
+
+    # The pull is the button's own padding.
+    assert class =~ "px-2.5" and class =~ "-ml-2.5"
+    assert class =~ "desk:min-h-(--o-control-sm)" and class =~ "max-desk:min-h-(--o-hit)"
+  end
+
   defp doc(entry) do
     (&ThreadComponents.entry/1)
     |> render_component(entry: entry, thread: @thread)

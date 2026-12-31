@@ -352,6 +352,7 @@ defmodule OnticWeb.ThreadHelpersTest do
     assert has_element?(view, "#entries", "Checking the three claims now.")
     assert has_element?(view, "#entries [data-entry=thought] button[aria-expanded=false]")
     assert has_element?(view, "#entries [data-entry=thought] .hidden", "Checking the source.")
+    assert has_element?(view, "#entries > [data-row=thought] + [data-row=agent-head]")
     assert has_element?(view, "#work-row")
     assert has_element?(view, "#thread-state[data-presence=working]")
     assert has_element?(view, "#composer[data-placeholder='Ask Claude Opus']")
