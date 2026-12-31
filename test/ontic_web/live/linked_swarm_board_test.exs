@@ -82,12 +82,18 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
   defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
 
   # annex with this machine's own Triage PM. The agent holds what answers in the board's place.
-  defp annex!(c, takes \\ nil, snapshot \\ FleetStub.snapshot()) do
+  defp annex!(c, takes \\ nil, snapshot \\ FleetStub.snapshot(), entries \\ nil) do
     test = self()
     {:ok, answer} = Agent.start_link(fn -> nil end)
     thread = Remote.thread_json(Thread.load("triage-pm"), nil)
     thread = if takes, do: Map.put(thread, "takes", takes), else: thread
-    page = %{"thread" => thread, "entries" => [line(c)], "cursor" => nil, "status" => "idle"}
+
+    page = %{
+      "thread" => thread,
+      "entries" => entries || [line(c)],
+      "cursor" => nil,
+      "status" => "idle"
+    }
 
     FleetStub.online!("annex", snapshot, fn conn ->
       path = String.replace_prefix(conn.request_path, @base, "")
@@ -124,6 +130,14 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
     |> Plug.Conn.assign(:peer_domains, [:work, :personal])
     |> Plug.Conn.assign(:peer_name, "laptop")
     |> OperatorController.call(:thread_act)
+  end
+
+  defp ask(conn, ["activity"]) do
+    conn = Plug.Conn.fetch_query_params(conn)
+
+    %{conn | params: Map.put(conn.query_params, "slug", "triage-pm")}
+    |> Plug.Conn.assign(:peer_domains, [:work, :personal])
+    |> OperatorController.call(:thread_activity)
   end
 
   defp ask(conn, ["swarms", id | what]) do
@@ -184,6 +198,25 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
     assert has_element?(there, "#swarm-member-rates a[href='/instances/annex/chat/#{ref}']")
     # Its snapshot does not hold the worker, so there is nothing to peek at.
     refute has_element?(there, "#swarm-peek-rates")
+  end
+
+  test "Activity lists the swarm there and here, also when no card of it is on the page", c do
+    annex!(c, nil, FleetStub.snapshot(), [])
+    row = "#insp-swarm-" <> c.swarm.id
+    {:ok, here, _html} = live(c.conn, "/chat/triage-pm")
+    render_hook(here, "inspect_tab", %{"tab" => "work"})
+    shown?(here, row, "Prices in francs")
+
+    {:ok, there, _html} = live(c.conn, @path <> "?evidence=overview")
+    shown?(there, row, "Prices in francs")
+    refute has_element?(there, "#no-evidence")
+    there |> element(row <> " a", "Open board") |> render_click()
+    assert_patch(there, @path <> "?swarm=" <> c.swarm.id)
+    shown?(there, "#swarm-title", "Swarm on prices in francs")
+
+    thread = Thread.load("triage-pm")
+    assert RemoteSwarm.of_thread(thread, :work)["id"] == c.swarm.id
+    assert RemoteSwarm.of_thread(thread, :personal) == nil
   end
 
   test "a member has Peek when that machine lists its worker and can answer", c do

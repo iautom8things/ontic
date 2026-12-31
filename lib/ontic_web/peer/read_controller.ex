@@ -1112,6 +1112,8 @@ defmodule OnticWeb.Peer.ReadController do
           do: thread.starter_name
         ),
       "parent_thread_slug" => if(parent?, do: parent_slug),
+      # It began this one, so the name does not have to tell.
+      "parent_started" => parent? and started_from?(thread, info.parent),
       "opener" => if(key_focus == :all, do: thread.opener),
       "moved_to" => Tree.moved_to(thread.away),
       "owner_last_wrote_at" => thread.owner_last_wrote_at,

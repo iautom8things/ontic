@@ -281,6 +281,20 @@ defmodule OnticWeb.ThreadLineageTest do
       %{snapshot: snapshot, id: id}
     end
 
+    test "has a child whose starter got another title since, and none that only stands under it",
+         %{conn: conn, id: id} = c do
+      [first, second, child] = c.snapshot["agents"]
+      child = Map.merge(child, %{"starter_name" => "Untitled", "parent_started" => true})
+      under = Map.merge(child, %{"key" => "thread:#{id}4", "slug" => id <> "4"})
+      under = Map.merge(under, %{"name" => "Sweeps the yard", "parent_started" => false})
+      snapshot = %{c.snapshot | "agents" => [first, second, child, under]}
+      FleetStub.online!("annex", snapshot, &Plug.Conn.send_resp(&1, 503, ""))
+
+      view = open!(conn, "/instances/annex/chat/#{id}1")
+      wait_for(view, "#lineage-running [data-lineage='annex:thread:#{id}3']", "Checks the copy")
+      refute has_element?(view, "[data-lineage='annex:thread:#{id}4']")
+    end
+
     test "has what its machine says", %{conn: conn, id: id} = c do
       gone = %{
         "key" => "worker:app-1",

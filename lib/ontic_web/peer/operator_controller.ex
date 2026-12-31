@@ -1768,6 +1768,7 @@ defmodule OnticWeb.Peer.OperatorController do
             "next" => next,
             "helpers" =>
               RemoteActivity.helpers(thread, &Scope.sessions(conn, &1), Scope.one(conn)),
+            "swarm" => RemoteSwarm.of_thread(thread, Scope.one(conn)),
             # An Ontic of before the workbench's Lineage lists them in Activity.
             "started" => RemoteActivity.started(thread, Scope.one(conn))
           })

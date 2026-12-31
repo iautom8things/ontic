@@ -1198,6 +1198,7 @@ defmodule Ontic.Fleet.Remote do
       started_by: atom(agent["started_by"], [:owner, :agent, :routine]),
       starter_name: present(agent["starter_name"]),
       parent_slug: present(agent["parent_thread_slug"]),
+      parent_started?: agent["parent_started"] == true,
       opener: present(agent["opener"]),
       moved_to: present(agent["moved_to"]),
       owner_last_wrote_at: time(agent["owner_last_wrote_at"]),
