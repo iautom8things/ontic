@@ -238,6 +238,29 @@ defmodule Ontic.Runtime.RecoveryTest do
     assert Inbox.message_ids(parent.id) == [Ontic.Helpers.council_message_id(cid)]
   end
 
+  @tag spec: "ontic.runtime.session.req.facts_before_agents"
+  test "boot reads the facts of a project once, before its first agent goes on", %{seeded: s} do
+    for name <- ~w(first second), do: s.pm |> row!(%{}) |> mid_turn!(name)
+    test = self()
+    handler = "facts-#{inspect(test)}"
+
+    told = fn _event, _times, %{source: source}, _config ->
+      if self() == test and source == "facts", do: send(test, :facts)
+    end
+
+    :ok = :telemetry.attach(handler, [:ontic, :repo, :query], told, nil)
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    launcher = fn row ->
+      send(test, :launch)
+      {:ok, row.id}
+    end
+
+    Recovery.boot(launcher: launcher)
+    {:messages, seen} = Process.info(self(), :messages)
+    assert [:facts, :launch, :launch] = Enum.filter(seen, &(&1 in [:facts, :launch]))
+  end
+
   @tag spec: "ontic.outbox.session_reconcile"
   test "boot reconciles before the first relaunch and reconciles again after Recovery", %{
     seeded: s
