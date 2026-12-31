@@ -93,9 +93,9 @@ defmodule Ontic.Events.SentryStatesTest do
 
     aged =
       update_in(cursor["states"], fn states ->
-        Map.new(states, fn {part, entries} ->
-          {part, Map.new(entries, fn {name, entry} -> {name, aged(entry, seconds)} end)}
-        end)
+        for part <- ~w(places proofs), reduce: states do
+          states -> update_in(states[part], &Map.new(&1, fn {k, v} -> {k, aged(v, seconds)} end))
+        end
       end)
 
     Repo.update_all(from(s in Source, where: s.id == ^source.id), set: [cursor: aged])
@@ -385,6 +385,73 @@ defmodule Ontic.Events.SentryStatesTest do
       assert byte_size(Jason.encode!(row)) <= 6 * 1024
     end
 
+    @tag spec: "ontic.events.sentry_states"
+    test "releases past the thirtieth and those of a next page count as cut", ctx do
+      release = &%{"version" => "0.#{&1}.0", "dateCreated" => iso(0)}
+      cut = fn -> state("baseline:1")["facts"]["releases_cut"] end
+      ask([place()])
+      read(ctx.source, [issue(1, @at)], releases: for(n <- 1..30, do: release.(n)))
+      assert cut.() == false
+
+      for {count, page} <- [{31, 100}, {4, 2}] do
+        ask([])
+        ask([place()])
+
+        read(ctx.source, [issue(1, @at)],
+          releases: for(n <- 1..count, do: release.(n)),
+          page: page
+        )
+
+        assert cut.() == true
+      end
+    end
+
+    @tag spec: "ontic.events.sentry_states"
+    test "what came in the hours after an empty read is told, however old", ctx do
+      ask([place()])
+      read(ctx.source, [])
+      issues = [issue(1, at(0)), issue(2, at(7_200)), issue(3, at(14_400))]
+      # Also over more pages than one read takes.
+      read(ctx.source, issues ++ for(id <- 4..15, do: issue(id, at(id * 7_200))), page: 2)
+      read(ctx.source, issues ++ for(id <- 4..15, do: issue(id, at(id * 7_200))), page: 2)
+      told = for %{"kind" => "issue.state", "subject" => id} <- waiting(), do: id
+      assert Enum.sort(told) == Enum.sort(for id <- 1..15, do: to_string(id))
+    end
+
+    @tag spec: "ontic.events.sentry_states"
+    test "an answer without an issue does not move the mark", ctx do
+      ask([place()])
+      read(ctx.source, [issue(1, @at)])
+      read(ctx.source, [])
+      read(ctx.source, [issue(1, @at), issue(2, at(600)), issue(3, at(9_000))])
+      assert ["1", "2", "3"] -- subjects() == []
+    end
+
+    @tag spec: "ontic.events.sentry_states"
+    test "issues whose first time Sentry leaves out are named as the source's error", ctx do
+      words = "Sentry does not say when some issues began, so they are left out."
+      lost = %{"lifetime" => nil}
+      error = fn -> Repo.reload!(ctx.source).error end
+      ask([place()])
+
+      # With none at all there is no baseline, else each issue would count as new.
+      read(ctx.source, [issue(1, @at, lost)])
+      read(ctx.source, [issue(1, @at, lost)])
+      assert {error.(), waiting()} == {words, []}
+
+      # With some, the others are told and the error stands.
+      issues = [issue(1, @at, lost), issue(2, at(600))]
+      read(ctx.source, issues)
+      assert error.() == words
+      assert subjects() == ["baseline:1", "2"]
+      read(ctx.source, issues)
+      assert error.() == words
+
+      later!(ctx.source, 601)
+      read(ctx.source, [issue(1, @at), issue(2, at(600))])
+      assert error.() == nil
+    end
+
     @tag spec: "ontic.events.states"
     test "a watch that begins anew gets its own baseline, and nothing of the old one", ctx do
       wish = place()
@@ -607,13 +674,35 @@ defmodule Ontic.Events.SentryStatesTest do
 
       read(ctx.source, [issue(2, at(900))], principal: "8")
       source = Repo.reload!(ctx.source)
-      assert source.error == "Sentry on pine is signed in as somebody else now."
+      assert source.error =~ "Sentry on pine is signed in as somebody else now. To go on"
       assert {waiting(), source.cursor, source.principal_id} == {before, cursor, "7"}
       assert %{"error" => "Sentry on pine is signed in" <> _} = ask([wish])
 
       read(ctx.source, [issue(2, at(900))], old: true)
       assert Repo.reload!(ctx.source).error =~ "does not say who is signed in"
       assert waiting() == before
+    end
+
+    @tag spec: ["ontic.events.mcpd", "ontic.events.connect"]
+    test "off and on in Services goes on as the person who is signed in now", ctx do
+      wish = place()
+      ask([wish])
+      read(ctx.source, [issue(1, @at)])
+      read(ctx.source, [issue(1, @at)], principal: "8")
+      assert Repo.reload!(ctx.source).error =~ "turn it off and on there in Settings"
+
+      Events.disconnect(ctx.source.id)
+      assert Repo.reload!(ctx.source).principal_id == nil
+      [account] = Sentry.accounts(:work)
+      {:ok, _source} = Events.connect("sentry", account, :work)
+      assert %{"error" => nil, "ready" => []} = ask([wish])
+      assert %{principal_id: "8", places: %{"1" => _}} = Repo.reload!(ctx.source)
+
+      read(ctx.source, [issue(1, @at)], principal: "8")
+      assert Repo.reload!(ctx.source).error == nil
+      assert "baseline:1" in subjects()
+      read(ctx.source, [issue(1, @at)], principal: "7")
+      assert Repo.reload!(ctx.source).error =~ "somebody else"
     end
 
     @tag spec: "ontic.events.mcpd"

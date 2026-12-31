@@ -136,7 +136,8 @@ defmodule Ontic.Events.Mcpd do
 
       _other ->
         {:error,
-         "#{String.capitalize(service)} on #{Instances.name()} is signed in as somebody else now."}
+         "#{String.capitalize(service)} on #{Instances.name()} is signed in as somebody else now. " <>
+           "To go on as this person, turn it off and on there in Settings, under Services."}
     end
   end
 

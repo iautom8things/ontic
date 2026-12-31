@@ -387,7 +387,9 @@ defmodule Ontic.Events do
         Deliveries.drop(Repo.all(from s in hearing, select: s.id), "disconnected")
         Repo.update_all(hearing, set: [status: :starting, updated_at: DateTime.utc_now()])
         Linked.forget(id)
-        Repo.update_all(from(s in Source, where: s.id == ^id), set: [connected: false])
+        # Turned on again, the first watch notes anew whose login it is.
+        off = [connected: false, principal_id: nil]
+        Repo.update_all(from(s in Source, where: s.id == ^id), set: off)
         forget(id)
         changed(id)
       end)

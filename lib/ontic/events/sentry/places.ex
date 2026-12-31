@@ -254,8 +254,13 @@ defmodule Ontic.Events.Sentry.Places do
       seen = for issue <- items, at = time(issue["lastSeen"]), do: {issue, at}
       last_seen = latest([time(had["last_seen"]) | Enum.map(seen, &elem(&1, 1))])
       top = latest([time(had["top"]) | Enum.map(seen, &elem(&1, 1))])
-      down_to = overlap(time(had["mark"]) || top)
-      new = for {issue, at} <- seen, not DateTime.before?(at, down_to), do: {issue, at}
+      down_to = down_to(had, top)
+
+      new =
+        for {issue, at} <- seen,
+            down_to == nil or not DateTime.before?(at, down_to),
+            do: {issue, at}
+
       facts = for {issue, _at} <- new, facts = facts(issue, project, account), do: facts
 
       # An issue of the last two minutes is read again, and told only when it changed.
@@ -270,6 +275,7 @@ defmodule Ontic.Events.Sentry.Places do
         had
         |> Map.put("last_seen", text(last_seen))
         |> Map.put("telling", Map.merge(had["telling"] || %{}, now_told))
+        |> Map.put("blind", had["blind"] == true or Enum.any?(new, &blind?(elem(&1, 0), project)))
         |> scanned(over?, page["next_cursor"], text(top))
 
       moved = moved(cursor["proofs"], resource, facts)
@@ -278,13 +284,25 @@ defmodule Ontic.Events.Sentry.Places do
       with {:ok, before, now} <- place_state(account, place, readers, now, facts) do
         now = %{now | "pages" => now["pages"] + 1}
         again = if now["next"] && now["pages"] < @pages, do: :again, else: :next
-        {:ok, before ++ states, put_in(cursor["places"][resource], now), again}
+        cursor = put_in(cursor["places"][resource], now)
+        cursor = if now["blind"], do: Map.put(cursor, "trouble", blind()), else: cursor
+        {:ok, before ++ states, cursor, again}
       end
     end
   end
 
+  # After a whole read that found nothing, all there is came later, however long ago that was.
+  defp down_to(%{"mark" => "" <> mark}, _top), do: overlap(time(mark))
+  defp down_to(%{"empty" => true}, _top), do: nil
+  defp down_to(_first_read, top), do: overlap(top)
+
+  # An answer without an issue moves no mark.
   defp scanned(now, true, _next, top) do
-    now |> Map.drop(~w(next top telling)) |> Map.merge(%{"mark" => top, "told" => now["telling"]})
+    mark = text(latest([time(now["mark"]), time(top)]))
+
+    now
+    |> Map.drop(~w(next top telling))
+    |> Map.merge(%{"mark" => mark, "empty" => mark == nil, "told" => now["telling"]})
   end
 
   defp scanned(now, false, next, top), do: Map.merge(now, %{"next" => next, "top" => top})
@@ -323,13 +341,9 @@ defmodule Ontic.Events.Sentry.Places do
       query = %{"query" => "", "sort" => "new"}
 
       with {:ok, %{"items" => issues}} <- issues(account, place, query, nil),
-           {:ok, %{"items" => releases}} <- ask(account, "releases_list", params(place)) do
-        firsts =
-          for issue <- issues,
-              in_project?(issue, project),
-              at = time(issue["lifetime"]["firstSeen"]),
-              do: {issue["id"], at}
-
+           {:ok, firsts} <- firsts(issues, project),
+           {:ok, %{"items" => releases} = page} <-
+             ask(account, "releases_list", params(place)) do
         newest = firsts |> Enum.map(&elem(&1, 1)) |> latest()
         ids = for {id, at} <- firsts, not DateTime.before?(at, overlap(newest)), do: id
 
@@ -341,7 +355,8 @@ defmodule Ontic.Events.Sentry.Places do
               "since" => now["since"],
               "last_seen" => now["last_seen"]
             },
-            for(release <- releases, one = release(release), do: one)
+            for(release <- releases, one = release(release), do: one),
+            page["next_cursor"] != nil
           )
 
         now =
@@ -349,6 +364,7 @@ defmodule Ontic.Events.Sentry.Places do
             "at" => text(DateTime.utc_now()),
             "newest" => text(newest),
             "ids" => ids,
+            "blind" => Enum.any?(issues, &blind?(&1, project)),
             "readers" => readers
           })
 
@@ -359,10 +375,22 @@ defmodule Ontic.Events.Sentry.Places do
     end
   end
 
+  # With no time at all a project would look as if it had no issue, and each one as new.
+  defp firsts(issues, project) do
+    ours = Enum.filter(issues, &in_project?(&1, project))
+    firsts = for issue <- ours, at = time(issue["lifetime"]["firstSeen"]), do: {issue["id"], at}
+    if ours != [] and firsts == [], do: {:error, blind()}, else: {:ok, firsts}
+  end
+
+  defp blind?(issue, project),
+    do: in_project?(issue, project) and time(issue["lifetime"]["firstSeen"]) == nil
+
+  defp blind, do: "Sentry does not say when some issues began, so they are left out."
+
   # A reader has to see that some are missing, or it takes a missing release for none.
-  defp fitting(facts, releases) do
+  defp fitting(facts, releases, more?) do
     kept = releases |> Enum.take(@releases) |> fit(&Map.put(facts, "releases", &1))
-    cut? = length(kept) < min(length(releases), @releases)
+    cut? = more? or length(kept) < length(releases)
     Map.merge(facts, %{"releases" => kept, "releases_cut" => cut?})
   end
 

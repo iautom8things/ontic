@@ -381,12 +381,14 @@ defmodule Ontic.Events.Linked do
            Events.connected(),
            &({&1.provider, &1.workspace, &1.login, &1.domain} == wanted)
          ) do
-      nil -> {:error, "That login is not connected on #{Instances.name()}."}
+      nil -> {:error, not_connected()}
       source -> {:ok, source}
     end
   end
 
   defp source(_domain, _params), do: {:error, "Name the provider, workspace and login."}
+
+  defp not_connected, do: "That login is not connected on #{Instances.name()}."
 
   defp wishes(list) when is_list(list) and length(list) <= @most_wishes do
     wishes =
@@ -445,7 +447,8 @@ defmodule Ontic.Events.Linked do
     end)
   end
 
-  # The first watch on a login notes whose it is. It never changes by itself after that.
+  # The first watch on a login notes whose it is. Only the owner changes that, by turning the login
+  # off and on (`Events.disconnect/1`).
   defp bind(%{principal_id: nil} = source, new) do
     if Enum.any?(new, & &1.home_gen) do
       case Events.principal(source) do
@@ -457,18 +460,23 @@ defmodule Ontic.Events.Linked do
     end
   end
 
-  defp bind(source, new), do: {new, source.principal_id, nil}
+  defp bind(_source, new), do: {new, nil, nil}
 
   # Which machine watches a project is written here and outlives the wishes. The counter of a
   # reader that came back from a backup goes on where the other machine is.
   defp hold!(source, name, wishes, principal) do
     if Enum.any?(wishes, & &1.home_gen) do
       source = Repo.get!(Source, source.id)
+      # The login can be turned off since this question began. The next one binds it anew.
+      principal = if source.connected, do: source.principal_id || principal
 
       {kept, places, why} =
         Enum.reduce(wishes, {[], source.places, nil}, fn
           %{home_gen: nil} = wish, {kept, places, why} ->
             {[wish | kept], places, why}
+
+          _wish, {kept, places, _why} when principal == nil ->
+            {kept, places, not_connected()}
 
           wish, {kept, places, why} ->
             case held(places, wish.filter, Map.put(wish, :machine, name)) do
@@ -482,7 +490,7 @@ defmodule Ontic.Events.Linked do
         end)
 
       obs = wishes |> Enum.map(& &1.last_obs) |> Enum.max() |> max(source.obs)
-      set = [places: places, obs: obs, principal_id: source.principal_id || principal]
+      set = [places: places, obs: obs, principal_id: principal]
       Repo.update_all(from(s in Source, where: s.id == ^source.id), set: set)
       lose!(source, places)
       {kept, why}
