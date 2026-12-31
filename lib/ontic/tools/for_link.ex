@@ -12,21 +12,35 @@ defmodule Ontic.Tools.ForLink do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Bw, Domains, Flows, HostCatalog, Memory, Projects, PrWatcher, Repo, Watches}
+  alias Ontic.{
+    Bw,
+    Domains,
+    Flows,
+    HostCatalog,
+    Memory,
+    Projects,
+    PrWatcher,
+    Repo,
+    Secrets,
+    Watches
+  }
+
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.HostCatalog.Mcp
   alias Ontic.Memory.Linked
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Tools
-  alias Ontic.Tools.{Render, Schema, Status}
+  alias Ontic.Tools.{Logs, Render, Schema, Status}
   alias Ontic.Tools.Routines.Saved
+  alias Ontic.Tools.Status.Machine
   alias OnticWeb.{DomainFocus, LinkedSchedules}
   alias OnticWeb.Peer.Scope
 
   @tools ~w(projects.list status.project status.agents agents.get recall
              bw.list bw.show bw.history
-             pr.status flows.status watches.list routines.list routines.read)
+             pr.status flows.status watches.list routines.list routines.read
+             status.machine logs.files logs.read)
 
   # A query carries them as words.
   @flags ~w(all include_unopened_repos)
@@ -218,6 +232,61 @@ defmodule Ontic.Tools.ForLink do
     with {:ok, page} <- Saved.read(args, reader(seen), &theirs?(&1, seen)),
          do: {:ok, page |> Map.drop(@kept) |> unsigned(seen)}
   end
+
+  defp answer("status.machine", _args, seen) do
+    machine =
+      if seen.link, do: Machine.for_domain(seen.link), else: Machine.read(work?(seen))
+
+    {:ok, Map.put(machine, :reads, @tools)}
+  end
+
+  # A log tells of everything a machine does, and no line says of which domain it is. So it goes
+  # only to who reads both, and the refusal is the same whatever this machine holds.
+  defp answer("logs." <> _, _args, %{scope: scope, link: link})
+       when scope == {:agent, :work} or link != nil do
+    {:error,
+     "A log tells of work and personal things alike, so a machine sends it only to a personal agent over a link for both."}
+  end
+
+  defp answer("logs.files", _args, _seen), do: Logs.files()
+
+  defp answer("logs.read", args, _seen) do
+    with {:ok, read} <- Logs.read(args),
+         {:ok, entries} <- screened(read.entries),
+         do: {:ok, %{read | entries: entries}}
+  end
+
+  # The text is screened whole, since a secret can run over more than one entry.
+  defp screened(entries) do
+    case entries |> Enum.map_join("\n", & &1.text) |> Secrets.screen() do
+      :clean -> {:ok, entries}
+      {:found, found} -> {:ok, redacted(entries, found)}
+      {:error, _why} -> unscreened()
+    end
+  end
+
+  # Spans count codepoints of the whole text. Each entry takes out its part of them.
+  defp redacted(entries, found) do
+    {entries, _end} =
+      Enum.map_reduce(entries, 0, fn entry, start ->
+        size = entry.text |> String.to_charlist() |> length()
+
+        its =
+          for span <- found,
+              from = max(span.start - start, 0),
+              to = min(span.start + span.length - start, size),
+              from < to,
+              do: %{span | start: from, length: to - from}
+
+        {%{entry | text: Secrets.redact(entry.text, its)}, start + size + 1}
+      end)
+
+    entries
+  end
+
+  defp unscreened,
+    do:
+      {:error, "The log could not be checked for secrets, so nothing of it was sent. Try again."}
 
   defp work?(seen), do: seen.scope == {:agent, :work}
   defp reader(seen), do: %{Status.owner(seen.now) | scope: seen.scope}

@@ -20,8 +20,27 @@ defmodule Ontic.Tools.Status.Machine do
     |> Map.merge(%{
       machine: Instances.name(),
       health: Map.drop(health, @not_health),
-      mcpd: mcpd(work?)
+      mcpd: mcpd(if(work?, do: :work))
     })
+  end
+
+  @doc """
+  This machine for a link that serves `domain` alone: the mounts and logins of that domain, how
+  each health field is without its reason, which can name anything here, and never how many work.
+  """
+  @spec for_domain(:work | :personal) :: map()
+  def for_domain(domain) do
+    {_status, health} = Health.report()
+
+    health =
+      for {field, value} <- Map.drop(health, @not_health),
+          field == :failing or is_binary(value) or is_boolean(value),
+          into: %{},
+          do: {field, if(is_binary(value), do: value |> String.split(":") |> hd(), else: value)}
+
+    updates()
+    |> uncounted(true)
+    |> Map.merge(%{machine: Instances.name(), health: health, mcpd: mcpd(domain)})
   end
 
   defp updates do
@@ -53,11 +72,10 @@ defmodule Ontic.Tools.Status.Machine do
 
   defp uncounted(read, _alone?), do: read
 
-  defp mcpd(work?) do
+  defp mcpd(domain) do
     HostCatalog.ensure_fresh()
     host = HostCatalog.snapshot()
     logins = Domains.snapshot(nil)
-    domain = if work?, do: :work
 
     %{
       switched_off: host.mcpd_off?,
