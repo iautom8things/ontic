@@ -128,9 +128,11 @@ defmodule Ontic.Events.Sentry do
       kept = for {issue, at} <- new, from?(at, overlap(newest)), do: issue["id"]
       kept = (cursor["kept"] || []) ++ kept
 
+      # Sentry cuts the first time of an old issue to the last 90 days, and sorts by that one.
       events =
         for {issue, at} <- new,
             seen != nil and issue["id"] not in seen,
+            from?(time(issue["lifetime"]["firstSeen"]) || at, down_to),
             do: event(issue, "issue.created", at, "created")
 
       cursor =

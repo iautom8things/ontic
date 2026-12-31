@@ -561,6 +561,7 @@ defmodule Ontic.Events.Sentry.Places do
          {:ok, %{"items" => without}} <- issues(account, place, query, nil),
          whole = issue["filtered"] || issue,
          without = for(%{"id" => ^id} = one <- without, do: one["filtered"] || one),
+         values = tagged(values, without),
          :ok <- readable([whole | without] ++ Enum.take(values, @releases)) do
       {named, unnamed} =
         values |> Enum.take(@releases) |> Enum.split_with(&fits(&1["value"], @release))
@@ -584,6 +585,19 @@ defmodule Ontic.Events.Sentry.Places do
        })}
     end
   end
+
+  # The events without a release are the answer to `!has:release` and also a row without a value.
+  # mcpd sends no value for a name it refuses either, so only the row that equals the answer goes.
+  defp tagged(values, [one]) do
+    untagged = &{&1["value"], number(&1["count"]), unix(time(&1["lastSeen"]))}
+    same = untagged.(Map.put(one, "value", nil))
+    List.delete(values, Enum.find(values, &(untagged.(&1) == same)))
+  end
+
+  defp tagged(values, _none), do: values
+
+  defp unix(nil), do: nil
+  defp unix(at), do: DateTime.to_unix(at)
 
   # A release without its time would look quiet, so then there is no proof at all.
   defp readable(counted) do
@@ -626,10 +640,18 @@ defmodule Ontic.Events.Sentry.Places do
   defp ask(account, operation, params) do
     case Mcpd.ask(@service, account, operation, params) do
       {:refused, "operation_not_allowed", _words} -> {:error, outdated()}
-      {:refused, _code, words} -> {:error, words}
+      {:refused, code, words} -> {:error, refused(code, words, params)}
       answer -> answer
     end
   end
+
+  # mcpd does not say which project it is, and silence would read as a project without errors.
+  defp refused("forbidden", _words, %{"project" => [project]}) do
+    "The Sentry login on #{Instances.name()} may not read the project #{project}. " <>
+      "What goes wrong in it is not known."
+  end
+
+  defp refused(_code, words, _params), do: words
 
   defp outdated,
     do: "mcpd on #{Instances.name()} cannot watch a Sentry project yet. Update it there."

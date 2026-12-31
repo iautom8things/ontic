@@ -239,6 +239,59 @@ defmodule Ontic.Events.SentryStatesTest do
       assert after_gap.baseline == home.baseline
     end
 
+    # The shape that a real Sentry answers with, as looked up on December 31, 2026.
+    @tag spec: "ontic.events.sentry_states"
+    test "without a query the counts stand on top, and the age is the whole one", ctx do
+      wish = place()
+      ask([wish])
+
+      # Sentry cuts firstSeen to the last 90 days. A message has no exception and no file.
+      message = fn id, count ->
+        issue(id, at(id), %{
+          "filtered" => nil,
+          "count" => count,
+          "userCount" => 0,
+          "firstSeen" => iso(id - 90 * 86_400),
+          "lifetime" => %{"firstSeen" => iso(id - 300 * 86_400)},
+          "exceptionType" => nil,
+          "file" => nil
+        })
+      end
+
+      read(ctx.source, [message.(1, "16"), message.(2, "767")])
+      assert Repo.reload!(ctx.source).error == nil
+      home = %{resource: @place, wish_gen: 1, last_obs: 0, baseline: nil}
+      {home, taken} = Place.take(home, ask([wish])["events"])
+      assert DateTime.compare(home.baseline.at, at(2 - 300 * 86_400)) == :eq
+
+      assert [one, two] =
+               for(%{"kind" => "issue.state", "facts" => facts} <- taken, do: facts)
+               |> Enum.sort_by(& &1["id"])
+
+      assert %{"count" => 16, "users" => 0, "short_id" => "CHECKOUT-1"} = one
+      assert %{"count" => 767, "short_id" => "CHECKOUT-2"} = two
+      assert %{"exception_type" => nil, "file" => nil, "url" => "https://" <> _} = one
+      assert one["url"] != two["url"]
+      assert one["first_seen"] =~ Date.to_iso8601(DateTime.to_date(at(1 - 300 * 86_400)))
+    end
+
+    @tag spec: "ontic.events.sentry_states"
+    test "a project that the login may not read is an error, and never one without issues", ctx do
+      wish = place()
+      ask([wish])
+      refused = {:error, {:refused, "forbidden", "This mount's login may not read that."}}
+      read(ctx.source, [], answers: %{"issues_list" => refused, "releases_list" => refused})
+      # The events of the whole organization come from the same list, so nothing is read at all.
+      assert waiting() == []
+      put!(issues: [], answers: %{"releases_list" => refused})
+      Events.read(ctx.source.id)
+      assert waiting() == []
+      answer = ask([wish])
+      assert %{"events" => [], "error" => error} = answer
+      assert error =~ "The Sentry login on pine may not read the project 1."
+      assert error =~ "is not known"
+    end
+
     @tag spec: "ontic.events.sentry_states"
     test "in a project without an issue the first one is new", ctx do
       wish = place()
@@ -510,7 +563,7 @@ defmodule Ontic.Events.SentryStatesTest do
       ask([place()])
       refused = {:error, {:refused, "forbidden", "The login may not read that."}}
       read(ctx.source, [issue(1, @at)], answers: %{"releases_list" => refused})
-      assert Repo.reload!(ctx.source).error == "The login may not read that."
+      assert Repo.reload!(ctx.source).error =~ "may not read the project 1."
       # It stands through the next read too, and does not come and go.
       %{cursor: cursor} = source = Repo.reload!(ctx.source)
       put!(issues: [issue(1, @at)], answers: %{"releases_list" => refused})
@@ -576,6 +629,26 @@ defmodule Ontic.Events.SentryStatesTest do
       later!(ctx.source, 3_601)
       read(ctx.source, [issue(1, @at)], values: %{"1" => [value.(5, nil), value.(9, "0.1")]})
       assert %{"complete" => false, "no_release" => %{"count" => 1}} = state("1")["facts"]
+    end
+
+    @tag spec: "ontic.events.sentry_states"
+    test "counts what has no release once, though Sentry says it twice", ctx do
+      put!(issues: [issue(1, @at)])
+      ask([proof(1)])
+      counted = %{"count" => "16", "userCount" => 0, "lastSeen" => iso(600)}
+      one = issue(1, at(600), %{"filtered" => counted, "no_release" => true})
+      untagged = %{"value" => nil, "count" => 16, "lastSeen" => iso(600)}
+      read(ctx.source, [one], values: %{"1" => [untagged]})
+
+      assert %{"total" => 16, "complete" => true, "by_release" => none} = state("1")["facts"]
+      assert %{"no_release" => %{"count" => 16}} = state("1")["facts"]
+      assert none == %{}
+
+      # A name that mcpd refused has no value either. It is not that row, so the proof has a gap.
+      later!(ctx.source, 3_601)
+      broken = %{"value" => nil, "count" => 2, "lastSeen" => iso(30)}
+      read(ctx.source, [one], values: %{"1" => [untagged, broken]})
+      assert %{"complete" => false, "no_release" => %{"count" => 18}} = state("1")["facts"]
     end
 
     @tag spec: "ontic.events.sentry_states"
