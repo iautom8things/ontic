@@ -187,6 +187,8 @@ defmodule Ontic.Events do
                 login: String.t(),
                 domain: :work | :personal,
                 source_id: String.t() | nil,
+                home: String.t(),
+                given: boolean(),
                 error: String.t() | nil,
                 note: String.t() | nil
               }
@@ -195,7 +197,7 @@ defmodule Ontic.Events do
         ]
   def services(domains \\ [:work, :personal]) do
     # One that is kept here for another machine is no login of this one.
-    here = Enum.filter(connected(), &(&1.reader == "" and &1.domain in domains))
+    here = for source <- Lead.own(here()), source.domain in domains, do: source
     connected = Enum.group_by(here, & &1.provider)
 
     for {name, provider} <- Enum.sort(providers()) do
@@ -228,25 +230,28 @@ defmodule Ontic.Events do
     full = &{&1.workspace, &1.login, &1.domain}
     short = &{&1.login, &1.domain}
     {unknown, known} = Enum.split_with(named, &is_nil(&1.workspace))
-    ids = Map.new(connected, &{full.(&1), &1.id})
+    on = Map.new(connected, &{full.(&1), &1})
     away = Enum.reject(connected, &(full.(&1) in Enum.map(known, full)))
     errors = Map.new(unknown, &{short.(&1), &1.error})
     new = Enum.reject(unknown, &(short.(&1) in Enum.map(away, short)))
 
-    Enum.map(known, &login(&1, ids[full.(&1)], &1.error)) ++
+    Enum.map(known, &login(&1, on[full.(&1)], &1.error)) ++
       Enum.map(away, fn login ->
         why = errors[short.(login)] || missing_words(missing) || "This login is not here now."
-        login(login, login.id, why)
+        login(login, login, why)
       end) ++
       Enum.map(new, &login(&1, nil, &1.error))
   end
 
-  defp login(from, source_id, error) do
+  # `home` is the machine that keeps it, once the owner picked one, and `given` that it arrived.
+  defp login(from, source, error) do
     %{
       workspace: from.workspace,
       login: from.login,
       domain: from.domain,
-      source_id: source_id,
+      source_id: source && source.id,
+      home: if(source, do: source.home, else: ""),
+      given: source != nil and source.given,
       error: error,
       note: Map.get(from, :note)
     }
@@ -355,6 +360,10 @@ defmodule Ontic.Events do
     )
   end
 
+  @doc "Those of `connected/0` that are heard here. One that went back to its machine is heard there."
+  @spec here() :: [Source.t()]
+  def here, do: Enum.reject(connected(), &(&1.given and &1.reader != ""))
+
   @doc """
   Connects a login that `services/0` named, so that it can be subscribed to. Subscriptions from
   before go on, silently: nothing that happened meanwhile counts.
@@ -366,23 +375,40 @@ defmodule Ontic.Events do
     Repo.transaction(fn ->
       Repo.advisory_lock!(@lock)
 
-      with source when source == nil or not source.connected <- Repo.get_by(Source, key) do
-        source =
-          Repo.insert_or_update!(
-            Ecto.Changeset.change(source || struct!(Source, key), connected: true)
-          )
+      case Repo.get_by(Source, key) do
+        %Source{connected: true} = source ->
+          Home.join(source)
 
-        if wanted?(source.id), do: EventPoll.now(source.id)
-        Repo.after_commit(&used!/0)
-        changed(source.id)
-        source
+        source ->
+          source =
+            Repo.insert_or_update!(
+              Ecto.Changeset.change(source || struct!(Source, key), connected: true)
+            )
+
+          if wanted?(source.id), do: EventPoll.now(source.id)
+          Repo.after_commit(&used!/0)
+          changed(source.id)
+          source
       end
     end)
   end
 
+  @doc """
+  Runs `fun`, which may wait for another machine, and answers what it does. It runs to its end
+  also when the caller, a page that is closed meanwhile, does not.
+  """
+  @spec finish((-> answer)) :: answer when answer: term()
+  def finish(fun),
+    do: Ontic.Events.Tasks |> Task.Supervisor.async_nolink(fun) |> Task.await(:infinity)
+
   @doc "Reads nothing more of source `id`. Its subscriptions stay, and hear nothing until `connect/3`."
   @spec disconnect(String.t()) :: :ok
   def disconnect(id) do
+    # Kept with other machines that have it, it is read on by those.
+    if Home.leave(id) == :stays, do: changed(id), else: turn_off(id)
+  end
+
+  defp turn_off(id) do
     {:ok, :ok} =
       Repo.transaction(fn ->
         Repo.advisory_lock!(@lock)
@@ -415,7 +441,7 @@ defmodule Ontic.Events do
           order_by: [s.provider, s.workspace, s.login, s.domain]
       )
 
-    connected() ++ there
+    here() ++ there
   end
 
   @doc """

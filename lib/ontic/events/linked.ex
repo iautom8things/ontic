@@ -307,10 +307,10 @@ defmodule Ontic.Events.Linked do
         {:ok, answer}
 
       {:error, :offline} ->
-        {:error, :offline, "#{peer.name} is away. What happens there waits for it."}
+        {:error, :offline, away(peer.name)}
 
       {:error, :late} ->
-        {:error, :late, "#{peer.name} did not answer in time."}
+        {:error, :late, late(peer.name)}
 
       {:error, :outdated} ->
         {:error, :outdated, outdated(peer.name)}
@@ -326,9 +326,24 @@ defmodule Ontic.Events.Linked do
   defp outdated(name),
     do: "#{name} runs an Ontic that cannot tell other machines of events yet. Update it there."
 
+  @doc "Whether `words`, the error of a source, say no more than that its machine `name` does not answer."
+  @spec away?(String.t(), String.t()) :: boolean()
+  def away?(name, words), do: words in [away(name), late(name)]
+
+  defp away(name), do: "#{name} is away. What happens there waits for it."
+  defp late(name), do: "#{name} did not answer in time."
+
   @doc "Whether there is a linked machine that could have a login. It reads the list of them alone."
   @spec linked?() :: boolean()
-  def linked?, do: not Profiles.native?() and Enum.any?([:work, :personal], &(peers(&1) != []))
+  def linked?, do: machines() != []
+
+  @doc "The names of the linked machines that could have a login."
+  @spec machines() :: [String.t()]
+  def machines do
+    if Profiles.native?(),
+      do: [],
+      else: Enum.uniq(for domain <- [:work, :personal], peer <- peers(domain), do: peer.name)
+  end
 
   @doc """
   Whether a linked machine has shown a login to subscribe to. It answers from memory and looks

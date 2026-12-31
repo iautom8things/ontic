@@ -49,9 +49,35 @@ defmodule Ontic.Events.Lead do
   @spec shared?(String.t()) :: boolean()
   def shared?(id), do: Repo.exists?(of(id))
 
+  @doc "Those of `sources` that are read with a login of this machine, alone or with others."
+  @spec own([Source.t()]) :: [Source.t()]
+  def own(sources) do
+    ids = Enum.map(sources, & &1.id)
+
+    rows =
+      Repo.all(from r in Reader, where: r.source_id in ^ids, select: {r.source_id, r.machine})
+
+    shared = Enum.map(rows, &elem(&1, 0))
+
+    for s <- sources, {s.id, ""} in rows or (s.reader == "" and s.id not in shared), do: s
+  end
+
   @doc "The machines that have the login of source `id`, by name. \"\" is this one."
   @spec readers(String.t()) :: [Reader.t()]
   def readers(id), do: Repo.all(from r in of(id), order_by: r.machine)
+
+  @doc "The machines that have the login of each source `ids` that several can have."
+  @spec readers_of([String.t()]) :: %{String.t() => [Reader.t()]}
+  def readers_of(ids) do
+    from(r in Reader, where: r.source_id in ^ids, order_by: r.machine)
+    |> Repo.all()
+    |> Enum.group_by(& &1.source_id)
+  end
+
+  @doc "When `reader` can read again, if it is there without a gap from now on."
+  @spec back_at(Reader.t()) :: DateTime.t() | nil
+  def back_at(%{steady_since: nil}), do: nil
+  def back_at(reader), do: DateTime.add(reader.steady_since, config(:steady, @steady))
 
   @doc "Who read source `id` before, the newest change first."
   @spec moves(String.t()) :: [Move.t()]
@@ -272,6 +298,29 @@ defmodule Ontic.Events.Lead do
       :away -> {:error, "#{machine} does not answer now."}
       {_kind, why} -> {:error, why}
       :there -> {:error, "#{machine} did not say whether its login is ready."}
+    end
+  end
+
+  @doc """
+  Takes `machine` out of those that read `source`, since its login is not for this machine any
+  more. Another one reads on, if there is one. `:last` changes nothing.
+  """
+  @spec drop(Source.t(), String.t()) :: :ok | :last
+  def drop(source, machine) do
+    others = for r <- readers(source.id), r.machine != machine, do: r
+
+    case Enum.sort_by(others, &{standing(&1) != :there, &1.machine != source.preferred}) do
+      [] ->
+        :last
+
+      [next | _] ->
+        if source.reader == machine, do: lead!(source, next.machine, :owner)
+        gone = from r in of(source.id), where: r.machine == ^machine
+        Repo.delete_all(gone)
+        stays = from s in Source, where: s.id == ^source.id and s.preferred == ^machine
+        Repo.update_all(stays, set: [preferred: next.machine])
+        Events.changed(source.id)
+        :ok
     end
   end
 

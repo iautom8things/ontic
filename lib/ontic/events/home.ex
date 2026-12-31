@@ -54,6 +54,121 @@ defmodule Ontic.Events.Home do
     end
   end
 
+  @doc """
+  Takes the login of source `id` back, so that this machine reads it by its own clock again.
+  `:stays` says that another machine with the same login reads on for the machine that keeps it,
+  and that the places here listen on there. `:returns` says that this one was the last. Then its
+  cursor, wishes and what waits come back with an offer, so nothing is missed.
+  """
+  @spec take_back(String.t()) :: :ok | :stays | :returns | {:error, String.t()}
+  def take_back(id) do
+    case Repo.get(Source, id) do
+      %Source{home: "" <> _ = home, given: true} = source when home != "" ->
+        case ask_back(source, %{}) do
+          {:ok, %{"returns" => true}} ->
+            :returns
+
+          {:ok, %{"stays" => true}} ->
+            release!(source, false) && :stays
+
+          {:ok, %{"gone" => true}} ->
+            release!(source, true) && :ok
+
+          {:ok, _other} ->
+            {:error, "#{home} runs an Ontic that cannot give it back. Update it there."}
+
+          {:error, _kind, why} ->
+            {:error, why}
+        end
+
+      %Source{} = source ->
+        # No offer arrived. One that is on its way finds nothing to give any more.
+        set!(source.id, home: "", error: nil)
+        Events.changed(source.id)
+        :ok
+    end
+  end
+
+  @doc """
+  Source `id` is turned off here. If another machine keeps it, that one hears so, and with no
+  other login the places here come back and wait. For a login that this machine keeps with other
+  machines, those read on: `:stays`.
+  """
+  @spec leave(String.t()) :: :ok | :stays
+  def leave(id) do
+    source = Repo.get!(Source, id)
+
+    cond do
+      source.home != "" and source.given ->
+        others? = match?({:ok, %{"stays" => true}}, ask_back(source, %{"off" => true}))
+        release!(source, not others?)
+
+      source.home != "" ->
+        set!(id, home: "")
+        :ok
+
+      Repo.exists?(from r in Reader, where: r.source_id == ^id and r.machine == "") ->
+        if Lead.drop(source, "") == :ok, do: :stays, else: :ok
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc "This machine's own login is turned on, and `source` is kept here for others that have it."
+  @spec join(Source.t()) :: Source.t()
+  def join(%Source{given: true, reader: "" <> _ = reader} = source) when reader != "" do
+    # It went back to its machine before. Here it begins anew.
+    anew = [home: "", given: false, reader: "", preferred: "", cursor: %{}]
+    Repo.update!(Ecto.Changeset.change(source, anew))
+  end
+
+  def join(source) do
+    if Lead.shared?(source.id) do
+      reader!(source, "", source.login)
+      EventLead.start(source.id)
+      Events.changed(source.id)
+    end
+
+    source
+  end
+
+  defp ask_back(source, more) do
+    params =
+      Map.merge(more, %{
+        "back" => true,
+        "provider" => source.provider,
+        "workspace" => source.workspace,
+        "login" => source.login
+      })
+
+    Linked.request(source.home, source.domain, "/events/offer", params, @offer_ms)
+  end
+
+  # The places here start anew when they come back without the cursor.
+  defp release!(source, places?) do
+    {:ok, :ok} =
+      Repo.transaction(fn ->
+        Events.lock!()
+        there = there(source)
+
+        if places? and there do
+          move!(there.id, source.id)
+          anew = from s in Subscription, where: s.source_id == ^source.id and s.status == :active
+          Repo.update_all(anew, set: [status: :starting, updated_at: DateTime.utc_now()])
+          set!(there.id, connected: false, cursor: %{}, error: nil)
+          EventPoll.stop(there.id)
+          Events.changed(there.id)
+        end
+
+        set!(source.id, home: "", given: false, cursor: %{}, error: nil)
+        if Events.wanted?(source.id), do: EventPoll.now(source.id)
+        Events.changed(source.id)
+      end)
+
+    :ok
+  end
+
   defp own(id) do
     case Repo.get(Source, id) do
       %Source{machine: "", reader: "", connected: true} = source -> {:ok, source}
@@ -147,6 +262,8 @@ defmodule Ontic.Events.Home do
       "provider" => source.provider,
       "workspace" => source.workspace,
       "login" => source.login,
+      # Kept here for that machine, so it goes back to where it came from.
+      "returns" => source.reader != "",
       "principal" => source.principal_id,
       "cursor" => source.cursor,
       "direct" => source.include_direct,
@@ -218,6 +335,7 @@ defmodule Ontic.Events.Home do
             Repo.delete_all(from w in Wish, where: w.source_id == ^id and w.machine == ^home)
             Repo.delete_all(from o in Outgoing, where: o.source_id == ^id and o.machine == ^home)
             set!(id, given: true, cursor: %{}, error: nil, wait_until: nil)
+            Repo.delete_all(from r in Reader, where: r.source_id == ^id)
             EventPoll.stop(id)
             if Events.wanted?(there.id), do: EventPoll.now(there.id)
             Events.changed(id)
@@ -523,11 +641,13 @@ defmodule Ontic.Events.Home do
   answers its name here. Another machine that has the same person's login joins the first.
   """
   @spec take(String.t(), domain(), map()) :: {:ok, map()} | {:error, String.t()}
+  def take(name, domain, %{"back" => true} = params), do: give_back(name, domain, params)
+
   def take(name, domain, params) do
     with :ok <- awake(),
          :ok <- served(domain),
          {:ok, offer} <- offered(params),
-         {:ok, kept} <- kept(offer, domain) do
+         {:ok, kept} <- kept(offer, name, domain) do
       old = Repo.get_by(Source, old(name, domain, offer))
       if old, do: Events.heard_there(old, offer.waiting)
 
@@ -536,10 +656,13 @@ defmodule Ontic.Events.Home do
           Events.lock!()
           kept = again(kept, offer)
           source = keep!(kept, name, offer)
-          reader!(source, name, offer.login)
+
+          if source.reader != "" or Lead.shared?(source.id),
+            do: reader!(source, name, offer.login)
+
           if old, do: move!(old.id, source.id)
           if old, do: set!(old.id, connected: false, cursor: %{}, error: nil)
-          if kept.id == nil or not kept.connected, do: keys!(source, offer.keys)
+          if kept.id == nil or not kept.connected or kept.given, do: keys!(source, offer.keys)
           for wish <- offer.wishes, do: wish!(source, name, domain, wish)
           if Events.wanted?(source.id), do: EventPoll.now(source.id)
           EventLead.start(source.id)
@@ -552,6 +675,36 @@ defmodule Ontic.Events.Home do
       {:ok, %{"login" => source.login}}
     end
   end
+
+  # The machine `name` wants its login back, or turned it off there.
+  defp give_back(name, domain, %{"provider" => p, "workspace" => w, "login" => l} = params)
+       when is_binary(p) and is_binary(w) and is_binary(l) do
+    kept =
+      from s in Source,
+        join: r in Reader,
+        on: r.source_id == s.id,
+        where: r.machine == ^name and r.login == ^l and not s.given,
+        where: s.machine == "" and s.provider == ^p and s.workspace == ^w and s.domain == ^domain
+
+    with %Source{} = source <- Repo.one(kept),
+         :last <- Lead.drop(source, name) do
+      if params["off"] == true do
+        Repo.delete_all(from r in Reader, where: r.source_id == ^source.id)
+        Events.disconnect(source.id)
+        {:ok, %{"gone" => true}}
+      else
+        set!(source.id, home: name)
+        EventPoll.now(source.id)
+        {:ok, %{"returns" => true}}
+      end
+    else
+      :ok -> {:ok, %{"stays" => true}}
+      nil -> {:ok, %{"gone" => true}}
+    end
+  end
+
+  defp give_back(_name, _domain, _params),
+    do: {:error, "Name the provider, workspace and login."}
 
   defp served(domain) do
     if domain in Instances.local_domains(),
@@ -576,6 +729,7 @@ defmodule Ontic.Events.Home do
        principal: principal,
        cursor: cursor,
        direct: params["direct"] == true,
+       returns?: params["returns"] == true,
        wait_until: time(params["wait_until"]),
        keys:
          for([key, at] when is_binary(key) <- list(params["keys"]), at = time(at), do: {key, at}),
@@ -611,7 +765,7 @@ defmodule Ontic.Events.Home do
   defp time(_other), do: nil
 
   # The source here for this person's login: the one that is kept already, or a new one.
-  defp kept(offer, domain) do
+  defp kept(offer, name, domain) do
     key = [machine: "", provider: offer.provider, workspace: offer.workspace, domain: domain]
     here = Repo.all(from s in Source, where: ^key)
     on = Enum.filter(here, & &1.connected)
@@ -620,6 +774,12 @@ defmodule Ontic.Events.Home do
     cond do
       not Events.service?(offer.provider) ->
         {:error, "#{Instances.name()} does not know #{offer.provider}. Update it there."}
+
+      back = Enum.find(on, &(&1.given and &1.home == name and &1.principal_id == offer.principal)) ->
+        {:ok, back}
+
+      offer.returns? ->
+        {:error, "#{Instances.name()} gave no such login away."}
 
       gone = Enum.find(on, &(&1.home != "")) ->
         {:error, "#{Instances.name()} gave a login of #{offer.workspace} to #{gone.home} itself."}
@@ -642,6 +802,22 @@ defmodule Ontic.Events.Home do
   end
 
   defp again(%Source{id: id}, _offer), do: Repo.get!(Source, id)
+
+  # It comes back: a login of this machine, or one that was kept here before.
+  defp keep!(%Source{given: true} = source, name, offer) do
+    kept = if source.reader == "", do: [], else: [reader: name, preferred: name]
+
+    set = [
+      home: "",
+      given: false,
+      cursor: offer.cursor,
+      wait_until: offer.wait_until,
+      error: nil,
+      version: source.version + 1
+    ]
+
+    Repo.update!(Ecto.Changeset.change(source, kept ++ set))
+  end
 
   # One that is kept already goes on from its own cursor.
   defp keep!(%Source{id: id, connected: true} = source, _name, offer) when id != nil do

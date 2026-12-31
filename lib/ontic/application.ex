@@ -213,6 +213,8 @@ defmodule Ontic.Application do
         # detached, so stopping these never touches it (Ontic.CommandRoutines).
         {Registry, keys: :unique, name: Ontic.CommandRoutines.Registry},
         {DynamicSupervisor, name: Ontic.CommandRoutines.Keepers, strategy: :one_for_one},
+        # What the owner tapped about a login runs to its end there (Ontic.Events.finish/1).
+        {Task.Supervisor, name: Ontic.Events.Tasks},
         # Each minds the Operator's session of one open ask window.
         {Task.Supervisor, name: OnticWeb.AskOperator.Tasks},
         OnticWeb.Endpoint,
