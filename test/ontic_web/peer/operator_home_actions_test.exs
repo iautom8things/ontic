@@ -281,8 +281,13 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
 
   @tag spec: "ontic.attention.remote_home_actions"
   test "Got it from another machine leaves an ask to move a thread open for the thread's card" do
-    item = item!(:thread_move, "Move this thread", %{"thread_id" => Ecto.UUID.generate()})
+    thread = Ecto.UUID.generate()
+    item = item!(:thread_move, "Move this thread", %{"thread_id" => thread})
     id = "item-" <> item.id
+    waiting = ReadController.build_snapshot()["waiting"]
+
+    assert %{"thread" => ^thread, "detail" => %{"in_thread" => true}} =
+             Enum.find(waiting, &(&1["id"] == id))
 
     assert %{"error" => "Open the thread" <> _} =
              json_response(send_decision("note", id, body(id, "settle")), 409)

@@ -787,6 +787,9 @@ defmodule OnticWeb.Peer.ReadController do
   # The slug of the thread a hold came from. A decision outlives the session that
   # asked for it, so the session alone does not find its thread.
   defp row_thread(%{data: %{hold: %{}, path: "/chat/" <> slug}}), do: slug
+
+  # An ask to move a thread is answered there.
+  defp row_thread(%{data: %{item: %{kind: :thread_move, refs: %{"thread_id" => id}}}}), do: id
   defp row_thread(_row), do: nil
 
   # Each row with what `Ontic.Threads.Tree` says of it. The counts come from every row

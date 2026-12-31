@@ -25,10 +25,13 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
   alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
   alias Ontic.Ledger.Change
+  alias Ontic.Threads.Move
   alias Ontic.Workers.{Commitment, Worker}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
+
+  @threads "/peer/v1/operator/threads/"
 
   setup do
     owner = self()
@@ -310,6 +313,196 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     :ok = Runtime.end_session(helper)
     told = events_until(fn name, data -> name == "status" and data["live"]["waits"] == [] end)
     assert {"status", %{"status" => _}} = List.last(told)
+  end
+
+  describe "an ask to move a thread into a project" do
+    @describetag spec: "ontic.web.threads.req.linked_move"
+
+    # A plain thread on the login `profile` whose agent asked to move it, as its own page shows it.
+    defp asked!(domain, profile) do
+      u = System.unique_integer([:positive])
+
+      {:ok, project} =
+        Ontic.Projects.create(:owner, %{name: "Shed #{u}", slug: "shed-#{u}", domain: domain})
+
+      {:ok, thread} = Ontic.Threads.create_standalone(%{profile: profile}, by: :owner)
+      {:ok, item} = Move.propose(:owner, thread, project.slug, "This is about the shed.")
+      history!([item])
+      id = thread_session!(thread)
+      %{project: project, thread: thread, item: item, id: id, path: @threads <> thread.id}
+    end
+
+    defp history!(items) do
+      tools =
+        for {item, n} <- Enum.with_index(items) do
+          %{
+            call_id: "c-#{n}",
+            name: "mcp__ontic__thread_propose_project",
+            input: %{"project" => "shed"},
+            output: Jason.encode!(%{proposal_id: item.id, asked: "Asked the owner."})
+          }
+        end
+
+      FakeHarness.put_env(FakeHarness,
+        history: [
+          %{
+            message_id: "u-1",
+            role: :user,
+            text: "Plan the shed",
+            tools: [],
+            at: ~U[2026-12-09 08:00:00Z]
+          },
+          %{
+            message_id: "a-1",
+            role: :assistant,
+            text: "I asked to move it.",
+            at: ~U[2026-12-09 08:00:05Z],
+            tools: tools
+          }
+        ]
+      )
+    end
+
+    defp thread_session!(thread) do
+      {:ok, id} = Runtime.start_session(Agents.get(thread.agent_id), thread_id: thread.id)
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
+      await_event(id, {:session_started, _})
+      id
+    end
+
+    defp move_card(path),
+      do:
+        call("operator-key", :get, path)
+        |> json_response(200)
+        |> Map.fetch!("entries")
+        |> Enum.find(&(&1["id"] =~ "proposal-"))
+
+    defp move(path, act, params), do: call("operator-key", :post, path <> "/act/" <> act, params)
+
+    test "comes with its project and reason, and a yes from the other machine moves the thread" do
+      grant!([:work, :personal])
+      c = asked!(:personal, "personal")
+      name = c.project.name
+
+      assert %{
+               "type" => "move",
+               "status" => "pending",
+               "reason" => "This is about the shed.",
+               "project" => %{"name" => ^name, "domain" => "personal"},
+               "refusal" => nil,
+               "choices" => []
+             } = move_card(c.path)
+
+      stream = open_stream(c.thread.id)
+      await_sse("page", "about the shed")
+
+      # A login the card does not offer moves nothing.
+      body = %{"item" => c.item.id, "pair" => "claude:work"}
+
+      assert %{"move" => %{"status" => "pending", "notice" => "The logins" <> _}} =
+               move(c.path, "accept_move", body) |> json_response(200)
+
+      assert Ontic.Threads.get(c.thread.id).project_id == nil
+
+      assert %{"move" => %{"status" => "moved"}} =
+               move(c.path, "accept_move", %{"item" => c.item.id}) |> json_response(200)
+
+      assert Ontic.Threads.get(c.thread.id).project_id == c.project.id
+      assert %{"entries" => [%{"type" => "move"}]} = await_sse("entries", ~s("status":"moved"))
+
+      # A page with the old card gets the card as it is, and nothing changes.
+      assert %{"move" => %{"status" => "moved"}} =
+               move(c.path, "decline_move", %{"item" => c.item.id}) |> json_response(200)
+
+      assert "Attached to " <> _ = Ontic.Pending.get(c.item.id).receipt
+      FleetStreamAdapter.stop(stream)
+    end
+
+    test "goes from an open linked page when it is answered on the thread's own machine" do
+      grant!([:work, :personal])
+      c = asked!(:personal, "personal")
+      stream = open_stream(c.thread.id)
+      await_sse("page", "about the shed")
+
+      {:ok, _item} = Move.decline(c.item)
+      assert %{"entries" => [%{"item" => item}]} = await_sse("entries", ~s("status":"stayed"))
+      assert item == c.item.id
+      FleetStreamAdapter.stop(stream)
+    end
+
+    test "comes on an open page as the agent asks, and the ask before it reads Replaced" do
+      grant!([:work, :personal])
+      c = asked!(:personal, "personal")
+      stream = open_stream(c.thread.id)
+      await_sse("page", "about the shed")
+
+      {:ok, newer} = Move.propose(:owner, c.thread, c.project.slug, "The shed needs a roof.")
+      out = Jason.encode!(%{proposal_id: newer.id})
+      say = "!tool mcp__ontic__thread_propose_project shed\n!tool_done #{out}"
+      :ok = Runtime.send_message(c.id, "m-ask", say)
+
+      # The older card may go out before, with any other change of the thread.
+      told = events_until(fn _name, data -> Jason.encode!(data) =~ "needs a roof" end)
+
+      cards =
+        for {"entries", %{"entries" => all}} <- told, %{"type" => "move"} = card <- all, do: card
+
+      states = Map.new(cards, &{&1["item"], &1["status"]})
+      assert states == %{c.item.id => "replaced", newer.id => "pending"}
+      FleetStreamAdapter.stop(stream)
+    end
+
+    test "offers other logins when the thread's own is off, and takes one of them" do
+      grant!([:work, :personal])
+      c = asked!(:personal, "personal")
+      {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, {:claude, "personal"}, true)
+
+      card = move_card(c.path)
+      assert card["refusal"] =~ "Enable it on receiver in Settings"
+      assert %{"harness" => "claude", "profile" => "personal"} = card["current"]
+      assert [%{"harness" => harness, "profile" => profile} | _] = card["choices"]
+
+      # Without a login the thread's own would run, which is off.
+      assert %{"move" => %{"status" => "pending", "notice" => _}} =
+               move(c.path, "accept_move", %{"item" => c.item.id}) |> json_response(200)
+
+      body = %{"item" => c.item.id, "pair" => "#{harness}:#{profile}"}
+
+      assert %{"move" => %{"status" => "moved"}} =
+               move(c.path, "accept_move", body) |> json_response(200)
+
+      assert %{profile: ^profile, project_id: id} = Ontic.Threads.get(c.thread.id)
+      assert id == c.project.id
+    end
+
+    test "names no project of a domain the link does not serve, and takes no answer to it" do
+      grant!([:personal])
+      c = asked!(:work, "personal")
+
+      assert %{"type" => "system", "text" => words} = card = move_card(c.path)
+      assert words =~ "a project that receiver does not share"
+      refute inspect(card) =~ c.project.name
+      refute inspect(card) =~ "about the shed"
+
+      for act <- ~w(accept_move decline_move) do
+        assert %{"error" => "That ask is not here" <> _} =
+                 move(c.path, act, %{"item" => c.item.id}) |> json_response(422)
+      end
+
+      assert Ontic.Pending.get(c.item.id).status == :open
+    end
+
+    test "is answered in its own thread alone" do
+      grant!([:work, :personal])
+      c = asked!(:personal, "personal")
+      {:ok, other} = Ontic.Threads.create_standalone(%{profile: "personal"}, by: :owner)
+
+      for item <- [c.item.id, "no-id", nil] do
+        assert move(@threads <> other.id, "accept_move", %{"item" => item}).status == 422
+      end
+
+      assert Ontic.Pending.get(c.item.id).status == :open
+    end
   end
 
   @tag spec: "ontic.web.threads.req.remote_files"

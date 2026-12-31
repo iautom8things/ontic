@@ -1354,6 +1354,117 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     end
   end
 
+  describe "an ask to move a thread on annex" do
+    @describetag spec: "ontic.web.threads.req.linked_move"
+
+    defp move_json(fields \\ %{}) do
+      Map.merge(
+        %{
+          "id" => "proposal-p-1",
+          "type" => "move",
+          "item" => "p-1",
+          "at" => "2026-12-09T09:00:07Z",
+          "status" => "pending",
+          "project" => %{"name" => "Shed", "domain" => "personal"},
+          "reason" => "This is about the shed.",
+          "repo" => "shed",
+          "branch" => "thread/abc123"
+        },
+        fields
+      )
+    end
+
+    test "is answered from here, and the card says how it ended there", %{conn: conn} do
+      annex_thread!(fn
+        "accept_move" ->
+          {200, Jason.encode!(%{"move" => move_json(%{"status" => "setting_up"})})}
+
+        "decline_move" ->
+          {200, Jason.encode!(%{"move" => move_json(%{"notice" => "Look again."})})}
+
+        "retry_move" ->
+          {422, Jason.encode!(%{"error" => "Nothing to set up again."})}
+      end)
+
+      {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+
+      emit(stream, "entries", %{
+        "entries" => [move_json(), move_json(%{"id" => "x", "item" => 1})]
+      })
+
+      card = "#entries #proposal-p-1"
+      assert has_element?(view, card <> "[data-status=pending]", "This is about the shed.")
+      assert has_element?(view, card <> "-facts", "thread/abc123")
+
+      view |> element("#proposal-p-1-stay") |> render_click()
+      assert_receive {:act, "decline_move", %{"item" => "p-1"}}
+      render_async(view)
+      assert has_element?(view, "#proposal-p-1-notice", "Look again.")
+
+      view |> element("#proposal-p-1-accept", "Move into Shed") |> render_click()
+      assert_receive {:act, "accept_move", body}
+      assert body == %{"item" => "p-1"}
+      render_async(view)
+      assert has_element?(view, card <> "[data-status=setting_up]", "Setting up the worktree")
+
+      # The setup failed there, which is no failure for the Operator here.
+      failed = %{"status" => "failed", "error" => "The setup stopped."}
+      emit(stream, "entries", %{"entries" => [move_json(failed)]})
+      assert has_element?(view, "#proposal-p-1-failure", "The setup stopped.")
+      refute has_element?(view, "#proposal-p-1-failure-diagnose")
+      view |> element("#proposal-p-1-retry") |> render_click()
+      assert_receive {:act, "retry_move", %{"item" => "p-1"}}
+      assert render_async(view) =~ "Nothing to set up again."
+
+      moved = %{"status" => "moved", "settled_at" => "2026-12-09T09:01:00Z"}
+      emit(stream, "entries", %{"entries" => [move_json(moved)]})
+      assert has_element?(view, "#proposal-p-1-receipt", "Moved into Shed")
+    end
+
+    test "waits on the owner in the header, as in its own thread", %{conn: conn} do
+      ask = %{
+        "id" => "item-2",
+        "group" => "decide",
+        "kind" => "note",
+        "title" => "Move this thread into Shed",
+        "detail" => %{"in_thread" => true}
+      }
+
+      annex_thread!(fn _act -> {404, ""} end)
+
+      for {thread, words} <- [{@thread_id, "Waiting"}, {Ecto.UUID.generate(), "Idle"}] do
+        waiting = [Map.put(ask, "thread", thread)]
+        Store.update("annex", &put_in(&1, [:snapshot, "waiting"], waiting))
+        {view, _stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+        assert has_element?(view, "#thread-state", words)
+      end
+    end
+
+    test "offers the logins annex allows when the thread's own is off", %{conn: conn} do
+      annex_thread!(fn "accept_move" ->
+        {200, Jason.encode!(%{"move" => move_json(%{"status" => "moved"})})}
+      end)
+
+      {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+
+      off = %{
+        "refusal" => "Claude work is disabled.",
+        "current" => %{"harness" => "claude", "profile" => "work", "domain" => "work"},
+        "choices" => [
+          %{"harness" => "codex", "profile" => "home", "domain" => "personal"},
+          %{"harness" => "unknown", "profile" => "home", "domain" => "personal"}
+        ]
+      }
+
+      emit(stream, "entries", %{"entries" => [move_json(off)]})
+      assert has_element?(view, "#proposal-p-1-refusal", "Claude work is disabled.")
+      refute has_element?(view, "#proposal-p-1-accept")
+      refute has_element?(view, "#proposal-p-1-on-unknown-home")
+      view |> element("#proposal-p-1-on-codex-home") |> render_click()
+      assert_receive {:act, "accept_move", %{"item" => "p-1", "pair" => "codex:home"}}
+    end
+  end
+
   @tag spec: "ontic.web.threads.req.remote_activity"
   test "Activity lists the helpers of annex's thread, with and without a turn", %{conn: conn} do
     [running, answered, failed] = for _ <- 1..3, do: Ecto.UUID.generate()

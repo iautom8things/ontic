@@ -1440,7 +1440,7 @@ defmodule OnticWeb.ObjectComponents do
           {@name} has no repo, so this thread moves without a worktree.
         </p>
         <.refusal :if={@entry.refusal} id={@id <> "-refusal"}>
-          <span phx-no-format>This thread runs on <.harness_name harness={@entry.current.harness} /> <span class="whitespace-nowrap"><.profile_tag profile={@entry.current.profile} domain={@entry.current.domain} class="pr-0" />.</span> {@entry.refusal} {if(@entry.choices == [], do: "No profile here may run it, so it stays for now.", else: "Pick a profile below to move it.")}</span>
+          <span phx-no-format><%= if @entry.current do %>This thread runs on <.harness_name harness={@entry.current.harness} /> <span class="whitespace-nowrap"><.profile_tag profile={@entry.current.profile} domain={@entry.current.domain} class="pr-0" />.</span> <% end %>{@entry.refusal} {if(@entry.choices == [], do: "No profile here may run it, so it stays for now.", else: "Pick a profile below to move it.")}</span>
         </.refusal>
         <.refusal :if={@entry.notice} id={@id <> "-notice"}>{@entry.notice}</.refusal>
         <div
@@ -1492,6 +1492,7 @@ defmodule OnticWeb.ObjectComponents do
       <div :if={@entry.status == :failed} class="px-4 py-3.5">
         <.failure
           id={@id <> "-failure"}
+          linked={@entry[:linked] != nil}
           failure={
             Ontic.Diagnose.failure(
               what: "Setting up the worktree for a thread moved into #{@name}",
@@ -1503,7 +1504,13 @@ defmodule OnticWeb.ObjectComponents do
         >
           {@entry.error || "The worktree could not be set up."}
           <:retry>
-            <.button id={@id <> "-retry"} type="button" size="sm" phx-click="retry_move">
+            <.button
+              id={@id <> "-retry"}
+              type="button"
+              size="sm"
+              phx-click="retry_move"
+              phx-value-id={@entry.item_id}
+            >
               Retry
             </.button>
           </:retry>
@@ -5794,7 +5801,7 @@ defmodule OnticWeb.ObjectComponents do
         meta: meta,
         project_label: assigns.project || meta[:project_slug],
         thread: row.data[:thread],
-        note: assigns.note || if(decisions == [], do: blind_note(row)),
+        note: assigns.note || if(decisions == [] and !meta[:in_thread?], do: blind_note(row)),
         where: if(!handover, do: handover_place(row, decisions)),
         buttons: buttons,
         opens: handover || remote_open(row, meta, buttons != [] and not assigns.off?)
@@ -6227,6 +6234,9 @@ defmodule OnticWeb.ObjectComponents do
 
       kind == :question and meta[:chat_slug] ->
         %{label: on, to: Remote.thread_path(instance, meta.chat_slug), external?: false}
+
+      meta[:in_thread?] && thread[:path] ->
+        %{label: "Open thread", to: thread.path, external?: false}
 
       kind in [:agent_changed, :note] ->
         if thread[:name],
