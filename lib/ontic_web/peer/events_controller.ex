@@ -11,11 +11,17 @@ defmodule OnticWeb.Peer.EventsController do
       the events it has (`have`), and answers those that still wait for it.
     * `POST /peer/v1/operator/threads/:slug/events` - the owner there subscribes that agent or
       thread here to a login of that machine.
+
+  The other three are for the owner's page there and no agent: the subscriptions here
+  (`GET /peer/v1/operator/events`), what one of them matched (`GET /peer/v1/operator/events/:id`)
+  and one tap on it (`POST /peer/v1/operator/events`, `id` and `action`).
+  `OnticWeb.LinkedSubscriptions` answers and asks.
   """
   use OnticWeb, :controller
 
   alias Ontic.Events
   alias Ontic.Events.Linked
+  alias OnticWeb.LinkedSubscriptions
   alias OnticWeb.ThreadLive.Thread
 
   def index(conn, _params), do: json(conn, Linked.tell_logins(domain(conn)))
@@ -41,6 +47,25 @@ defmodule OnticWeb.Peer.EventsController do
     else
       _none_or_other_domain -> answer(conn, {:error, "There is no such agent here."})
     end
+  end
+
+  def list(conn, params) do
+    since =
+      case DateTime.from_iso8601(to_string(params["since"])) do
+        {:ok, at, _offset} -> at
+        {:error, _none} -> DateTime.add(DateTime.utc_now(), -1, :day)
+      end
+
+    json(conn, LinkedSubscriptions.answer(conn.assigns.peer_domains, since))
+  end
+
+  def matches(conn, %{"id" => id}),
+    do: answer(conn, LinkedSubscriptions.matches(id, conn.assigns.peer_domains))
+
+  def act(conn, params) do
+    with :ok <- LinkedSubscriptions.run(params, conn.assigns.peer_domains),
+         do: json(conn, %{"done" => true}),
+         else: (error -> answer(conn, error))
   end
 
   defp target({:chat, id}), do: {:agent, id}

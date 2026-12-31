@@ -9,15 +9,19 @@ defmodule OnticWeb.WatchesLive do
   The first paint runs no query. The connected mount reads the page in one task, and again when
   `Ontic.Events` says that something changed or half a minute went by, since a read that found
   nothing says nothing.
+
+  The subscriptions of linked machines stand in the same list (`OnticWeb.LinkedSubscriptions`). Each
+  machine is asked on its own, beside the page.
   """
   use OnticWeb, :live_view
 
   import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
   import OnticWeb.AskPage, only: [page_ask_button: 1]
   import OnticWeb.Components.EventComponents
+  import OnticWeb.Components.ScheduleComponents, only: [linked_note: 1]
 
   alias Ontic.{Events, Repo, Stamp}
-  alias OnticWeb.{AskPage, DomainFocus, Nav, SubscribeSheet, WakePlaces}
+  alias OnticWeb.{AskPage, DomainFocus, LinkedSubscriptions, Nav, SubscribeSheet, WakePlaces}
   alias OnticWeb.Components.EventComponents
   alias Phoenix.LiveView.AsyncResult
 
@@ -39,6 +43,8 @@ defmodule OnticWeb.WatchesLive do
         subscribing?: false,
         changing: nil,
         linked: %{sources: [], away: []},
+        there: %{},
+        taps: MapSet.new(),
         services: nil,
         shown?: Events.shown?(),
         all_off?: false,
@@ -55,6 +61,7 @@ defmodule OnticWeb.WatchesLive do
       {:ok,
        socket
        |> load()
+       |> ask_there()
        |> start_async(:linked, &Events.linked_sources/0)
        |> start_async(:services, &Events.services/0)}
     else
@@ -64,9 +71,69 @@ defmodule OnticWeb.WatchesLive do
 
   defp load(socket) do
     %{domain_focus: focus, open: open} = socket.assigns
-    id = open && open.row.subscription.id
-    {:ok, today} = Stamp.parse_local("#{Stamp.today()} 00:00")
+    id = if open && !open.row[:instance], do: open.row.subscription.id
+    today = today()
     start_async(socket, :read, fn -> read(focus, id, today) end)
+  end
+
+  defp today do
+    {:ok, today} = Stamp.parse_local("#{Stamp.today()} 00:00")
+    today
+  end
+
+  ## Linked machines
+
+  # What each machine shows, by name: its `rows`, and in `note` why there are none.
+  defp ask_there(%{assigns: %{there: was}} = socket) do
+    today = today()
+
+    there =
+      Map.new(LinkedSubscriptions.machines(), fn {name, silent} ->
+        rows = if silent == nil, do: was[name][:rows]
+        note = silent || if(match?(%{silent: nil}, was[name]), do: was[name].note)
+        {name, %{silent: silent, rows: rows || [], note: note}}
+      end)
+
+    for {name, %{silent: nil}} <- there, reduce: assign(socket, there: there) do
+      socket ->
+        start_async(socket, {:there, name}, fn -> LinkedSubscriptions.read(name, today) end)
+    end
+  end
+
+  defp ask_there(socket, name) do
+    today = today()
+    start_async(socket, {:there, name}, fn -> LinkedSubscriptions.read(name, today) end)
+  end
+
+  # The rows here and there under the focus, newest first and those that ended last.
+  defp rows(%{page: %{ok?: true, result: %{rows: here}}, there: there, domain_focus: focus}) do
+    case for {_name, %{rows: rows}} <- there,
+             row <- rows,
+             DomainFocus.matches?(row.subscription.source.domain, focus),
+             do: row do
+      [] ->
+        here
+
+      linked ->
+        Enum.sort_by(here ++ linked, fn %{subscription: s} ->
+          {s.status == :ended, -DateTime.to_unix(s.inserted_at, :microsecond)}
+        end)
+    end
+  end
+
+  defp rows(_not_read), do: []
+
+  # A tap on a linked machine's row goes there, once until it answers.
+  defp tap(%{assigns: %{taps: taps}} = socket, %{instance: name} = row, action, toast) do
+    id = row.subscription.id
+
+    if id in taps do
+      socket
+    else
+      socket
+      |> assign(taps: MapSet.put(taps, id), ctx: nil, toast: nil)
+      |> start_async({:tapped, name, id, toast}, fn -> LinkedSubscriptions.act(row, action) end)
+    end
   end
 
   # Every row under the focus. The filters narrow them as the page draws.
@@ -94,7 +161,6 @@ defmodule OnticWeb.WatchesLive do
       connected: connected,
       sources: Enum.uniq_by(listening ++ Enum.filter(connected, &listeners[&1.id]), & &1.id),
       listeners: listeners,
-      count: Enum.count(subscriptions, &(&1.status != :ended)),
       matches: matches
     }
   end
@@ -118,28 +184,80 @@ defmodule OnticWeb.WatchesLive do
 
   def handle_async(:linked, {:exit, _why}, socket), do: {:noreply, socket}
 
+  def handle_async({:there, name}, answer, %{assigns: %{there: there}} = socket) do
+    case {there[name], answer} do
+      {nil, _gone} ->
+        {:noreply, socket}
+
+      {was, {:ok, {:ok, rows}}} ->
+        there = Map.put(there, name, %{was | rows: rows, note: nil})
+        {:noreply, socket |> assign(there: there) |> reopen()}
+
+      # What it showed before stays, with the reason why it is not new.
+      {was, {:ok, {:error, why}}} ->
+        {:noreply, assign(socket, there: Map.put(there, name, %{was | note: why}))}
+
+      {was, {:exit, _why}} ->
+        why = "Ontic could not read the subscriptions of #{name}."
+        {:noreply, assign(socket, there: Map.put(there, name, %{was | note: why}))}
+    end
+  end
+
+  def handle_async({:tapped, name, id, toast}, answer, socket) do
+    toast =
+      case answer do
+        {:ok, :ok} -> toast
+        {:ok, {:error, why}} -> %{kind: :error, text: why}
+        {:exit, _why} -> %{kind: :error, text: "That did not reach #{name}."}
+      end
+
+    {:noreply,
+     socket |> update(:taps, &MapSet.delete(&1, id)) |> assign(toast: toast) |> ask_there(name)}
+  end
+
+  def handle_async({:heard, id}, answer, %{assigns: %{open: open}} = socket) do
+    matches =
+      case answer do
+        {:ok, {:ok, matches}} -> matches
+        {:ok, {:error, why}} -> {:error, why}
+        {:exit, _why} -> {:error, "Ontic could not read them."}
+      end
+
+    if open && open.row.subscription.id == id,
+      do: {:noreply, assign(socket, open: %{open | matches: matches})},
+      else: {:noreply, socket}
+  end
+
   # What the drawer shows is as new as the page, unless they opened another one meanwhile.
   defp reopen(%{assigns: %{open: nil}} = socket), do: socket
 
   defp reopen(%{assigns: %{open: %{row: %{subscription: %{id: id}}}, page: page}} = socket) do
     case row(socket, id) do
       nil -> assign(socket, open: nil)
+      %{instance: _name} = row -> update(socket, :open, &%{&1 | row: row})
       row -> assign(socket, open: %{row: row, matches: page.result.matches})
     end
   end
 
-  defp row(%{assigns: %{page: %{ok?: true, result: %{rows: rows}}}}, id),
-    do: Enum.find(rows, &(&1.subscription.id == id))
-
-  defp row(_not_read, _id), do: nil
+  defp row(%{assigns: assigns}, id),
+    do: assigns |> rows() |> Enum.find(&(&1.subscription.id == id))
 
   ## Events
 
   @impl Phoenix.LiveView
   def handle_event("open", %{"id" => id}, socket) do
     case row(socket, id) do
-      nil -> {:noreply, socket}
-      row -> {:noreply, assign(socket, open: %{row: row, matches: Events.matches(id)}, ctx: nil)}
+      nil ->
+        {:noreply, socket}
+
+      %{instance: _name} = row ->
+        {:noreply,
+         socket
+         |> assign(open: %{row: row, matches: :asked}, ctx: nil)
+         |> start_async({:heard, id}, fn -> LinkedSubscriptions.heard(row) end)}
+
+      row ->
+        {:noreply, assign(socket, open: %{row: row, matches: Events.matches(id)}, ctx: nil)}
     end
   end
 
@@ -171,34 +289,25 @@ defmodule OnticWeb.WatchesLive do
     end
   end
 
-  def handle_event("toggle", %{"id" => id}, socket) do
-    act(socket, id, fn target, row ->
-      if row.subscription.status == :paused,
-        do: Events.resume(target, id),
-        else: pause(target, row)
-    end)
+  # A linked machine does it, and its answer says whether it did.
+  def handle_event(event, %{"id" => id}, socket)
+      when event in ["toggle", "resume", "unsubscribe"] do
+    case row(socket, id) do
+      %{instance: _name} = row -> {:noreply, act_there(event, row, socket)}
+      _here_or_gone -> act_here(event, id, socket)
+    end
   end
-
-  # Undo of a pause. Meanwhile it can listen again, so this never pauses.
-  def handle_event("resume", %{"id" => id}, socket),
-    do: act(socket, id, fn target, _row -> Events.resume(target, id) end)
 
   def handle_event("change", %{"id" => id}, socket) do
     case row(socket, id) do
-      %{subscription: %{status: status}} = row when status != :ended ->
+      %{subscription: %{status: status}} = row
+      when status != :ended and not is_map_key(row, :instance) ->
         {:noreply,
          assign(socket, changing: row, subscribing?: false, open: nil, ctx: nil, toast: nil)}
 
       _gone ->
         {:noreply, socket}
     end
-  end
-
-  def handle_event("unsubscribe", %{"id" => id}, socket) do
-    act(socket, id, fn target, row ->
-      with {:ok, _ended} <- Events.unsubscribe(target, id),
-           do: {:said, "Unsubscribed from #{EventComponents.headline(row)}."}
-    end)
   end
 
   def handle_event("filter", params, socket) do
@@ -228,12 +337,55 @@ defmodule OnticWeb.WatchesLive do
       hint: "Which of these can go, and why?",
       rows:
         for(
-          row <- shown(socket.assigns.page, socket.assigns.filters),
+          row <- shown(rows(socket.assigns), socket.assigns.filters),
           do: {"subscription-" <> row.subscription.id, EventComponents.row_text(row, now)}
         )
     })
 
     {:noreply, socket}
+  end
+
+  defp act_there(event, %{subscription: %{id: id}} = row, socket) do
+    headline = EventComponents.headline(row)
+
+    {action, toast} =
+      cond do
+        event == "unsubscribe" ->
+          {"end", %{kind: :info, text: "Unsubscribed from #{headline} on #{row.instance}."}}
+
+        event == "resume" or row.subscription.status == :paused ->
+          {"resume", nil}
+
+        true ->
+          {"pause",
+           %{
+             kind: :info,
+             text: "Paused #{headline} on #{row.instance}.",
+             undo: "resume",
+             undo_value: %{id: id}
+           }}
+      end
+
+    tap(socket, row, action, toast)
+  end
+
+  defp act_here("toggle", id, socket) do
+    act(socket, id, fn target, row ->
+      if row.subscription.status == :paused,
+        do: Events.resume(target, id),
+        else: pause(target, row)
+    end)
+  end
+
+  # Undo of a pause. Meanwhile it can listen again, so this never pauses.
+  defp act_here("resume", id, socket),
+    do: act(socket, id, fn target, _row -> Events.resume(target, id) end)
+
+  defp act_here("unsubscribe", id, socket) do
+    act(socket, id, fn target, row ->
+      with {:ok, _ended} <- Events.unsubscribe(target, id),
+           do: {:said, "Unsubscribed from #{EventComponents.headline(row)}."}
+    end)
   end
 
   defp pause(target, %{subscription: %{id: id}} = row) do
@@ -276,6 +428,9 @@ defmodule OnticWeb.WatchesLive do
           pick.("Unsubscribe", "hero-x-mark-mini", "unsubscribe", :danger)
         ]
 
+    # Its filter is changed on its own machine.
+    own = if row[:instance], do: Enum.reject(own, &(&1.label == "Change")), else: own
+
     row_context(
       params,
       EventComponents.headline(row),
@@ -304,7 +459,7 @@ defmodule OnticWeb.WatchesLive do
 
   def handle_info(:read_again, socket) do
     Process.send_after(self(), :read_again, @again_ms)
-    {:noreply, load(socket)}
+    {:noreply, socket |> load() |> ask_there()}
   end
 
   def handle_info({:domain_focus_changed, _focus}, socket) do
@@ -325,10 +480,7 @@ defmodule OnticWeb.WatchesLive do
 
   ## Filters
 
-  defp shown(%{ok?: true, result: %{rows: rows}}, filters),
-    do: Enum.filter(rows, &matches?(&1, filters))
-
-  defp shown(_not_read, _filters), do: []
+  defp shown(rows, filters), do: Enum.filter(rows, &matches?(&1, filters))
 
   defp matches?(%{subscription: s} = row, filters) do
     filters["provider"] in ["", s.source.provider] and
@@ -389,13 +541,16 @@ defmodule OnticWeb.WatchesLive do
 
   @impl Phoenix.LiveView
   def render(assigns) do
-    rows = if assigns.page.ok?, do: assigns.page.result.rows, else: []
+    rows = rows(assigns)
     here = if assigns.page.ok?, do: assigns.page.result.connected, else: []
     off = if assigns.page.ok?, do: off(assigns, here), else: []
 
     assigns =
       assign(assigns,
         now: DateTime.utc_now(),
+        all: rows,
+        count: Enum.count(rows, &(&1.subscription.status != :ended)),
+        notes: for({name, %{note: "" <> _ = note}} <- assigns.there, do: {name, note}),
         off: off,
         unready: unready(assigns, rows),
         hidden: hidden(assigns),
@@ -406,7 +561,7 @@ defmodule OnticWeb.WatchesLive do
               assigns.linked.sources,
               &DomainFocus.matches?(&1.domain, assigns.domain_focus)
             ),
-        rows: shown(assigns.page, assigns.filters),
+        rows: shown(rows, assigns.filters),
         providers:
           choices(rows, "Every service", fn %{subscription: %{source: s}} ->
             {EventComponents.service(s), s.provider}
@@ -436,7 +591,7 @@ defmodule OnticWeb.WatchesLive do
         <.watches_tabs
           :if={@shown?}
           tab={:subscriptions}
-          count={Events.used?() && @page.ok? && @page.result.count}
+          count={(Events.used?() or @all != []) && @page.ok? && @count}
         />
         <.async_result :let={page} assign={@page}>
           <:loading>
@@ -453,7 +608,7 @@ defmodule OnticWeb.WatchesLive do
             </.failure>
           </:failed>
           <.subscribe_button
-            :if={@offered != [] and page.rows != []}
+            :if={@offered != [] and @all != []}
             id="watches-subscribe-phone"
             class="mb-4 desk:hidden"
           />
@@ -464,23 +619,30 @@ defmodule OnticWeb.WatchesLive do
             focus={@domain_focus}
             now={@now}
           />
+          <.linked_note
+            :for={{name, why} <- @notes}
+            :if={@shown?}
+            name={name}
+            id={"watches-linked-" <> name}
+            text={why}
+          />
           <.off_logins :if={@off != []} logins={@off} all?={@all_off?} />
           <.unready :if={@unready != []} unready={@unready} />
           <p
-            :if={page.rows == [] and @services == nil}
+            :if={@all == [] and @services == nil}
             id="watches-asking"
             class="flex items-center gap-2 px-1 pb-4 text-body-sm text-graphite"
           >
             <.spinner /> Asking the services of this machine
           </p>
           <.nothing
-            :if={page.rows == [] and @services != nil and (@offered != [] or @unready == [])}
+            :if={@all == [] and @services != nil and (@offered != [] or @unready == [])}
             offered?={@offered != []}
             services={@services}
             hidden={@hidden}
             focus={@domain_focus}
           />
-          <div :if={page.rows != []}>
+          <div :if={@all != []}>
             <.filter_bar
               id="watches-filters"
               form={to_form(@filters, as: nil)}

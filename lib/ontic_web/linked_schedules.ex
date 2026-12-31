@@ -15,16 +15,17 @@ defmodule OnticWeb.LinkedSchedules do
 
   alias Ontic.{Agents, CommandRoutines, Instances, Repo, Schedules, Threads, Watches}
   alias Ontic.CommandRoutines.{Routine, Run}
-  alias Ontic.Fleet.{Answer, Peer, Remote, Store}
+  alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Schedules.Schedule
   alias Ontic.Watches.Watch
   alias Ontic.Workers.Worker
   alias OnticWeb.Components.CommandComponents
-  alias OnticWeb.{DomainFocus, SchedulesLive}
+  alias OnticWeb.{DomainFocus, LinkedAsk, LinkedSubscriptions, SchedulesLive}
+
+  import LinkedAsk, only: [struct_of: 3]
 
   @path "/peer/v1/operator/schedules"
-  @wait_ms to_timeout(second: 5)
 
   @schedule ~w(id name domain cron delivery enabled next_run_at inserted_at
                runs_count runs_since)a
@@ -40,7 +41,7 @@ defmodule OnticWeb.LinkedSchedules do
   @said 300
 
   @typedoc "What a machine shows: its rows, or why there are none."
-  @type rows :: %{routines: [map()], watches: [map()]}
+  @type rows :: %{routines: [map()], watches: [map()], subscriptions: [:work | :personal]}
 
   ## The machine that answers
 
@@ -52,7 +53,7 @@ defmodule OnticWeb.LinkedSchedules do
   def answer(domains) do
     %{routines: routines, watches: watches} = SchedulesLive.own_rows()
     rows = routines ++ watches
-    domain = rows |> Enum.map(&thing/1) |> shared_domains(domains)
+    domain = rows |> Enum.map(&thing/1) |> domains(domains)
     rows = for row <- rows, shared = domain[thing(row).id], do: put_domain(row, shared)
     one = if match?([_one], Enum.uniq(domains)), do: hd(domains)
     unnamed = Shared.unnamed(one, for(%{by: %{key: id}} <- rows, do: id))
@@ -62,7 +63,9 @@ defmodule OnticWeb.LinkedSchedules do
       "routines" => for(%{schedule: _} = row <- rows, do: routine_json(row)),
       "commands" =>
         for(%{command: _} = row <- rows, do: row |> without(strange) |> command_json(unnamed)),
-      "watches" => for(%{watch: _} = row <- rows, do: watch_json(row, unnamed))
+      "watches" => for(%{watch: _} = row <- rows, do: watch_json(row, unnamed)),
+      # For the number at the other tab of Watches.
+      "subscriptions" => LinkedSubscriptions.open_domains(domains)
     }
   end
 
@@ -112,11 +115,14 @@ defmodule OnticWeb.LinkedSchedules do
   @spec domain(Schedule.t() | Watch.t()) :: :work | :personal | nil
   def domain(thing), do: domain_of(thing, read_places([thing]), true)
 
-  # The domain of each thing a link for `domains` shares, by its id. A thing keeps the domain of
-  # a login, but its project counts first, as it is now: its own, that of the thread or worker it
-  # wakes and that of its agent. Where those differ, and for Ontic's own agents, it has none. A
-  # link for one domain does not share what has none.
-  defp shared_domains(things, domains) do
+  @doc """
+  The domain of each thing a link for `domains` shares, by its id. A thing keeps the domain of
+  a login, but its project counts first, as it is now: its own, that of the thread or worker it
+  wakes and that of its agent. Where those differ, and for Ontic's own agents, it has none. A
+  link for one domain does not share what has none.
+  """
+  @spec domains([Schedule.t() | Watch.t()], [:work | :personal]) :: map()
+  def domains(things, domains) do
     read = read_places(things)
     one? = match?([_one], Enum.uniq(domains))
 
@@ -241,7 +247,7 @@ defmodule OnticWeb.LinkedSchedules do
       when is_binary(id) do
     row = found(kind, id)
 
-    if row && shared_domains([row], domains)[row.id],
+    if row && domains([row], domains)[row.id],
       do: do_it(row, action, params),
       else: gone()
   end
@@ -291,79 +297,27 @@ defmodule OnticWeb.LinkedSchedules do
 
   @doc "Every linked machine, with nil when it can be asked now, else why its rows are not here."
   @spec machines() :: [{String.t(), String.t() | nil}]
-  def machines do
-    for peer <- Store.list(),
-        peer.enabled or Instances.connects?(peer),
-        peer.allowed_domains != [],
-        do: {peer.name, silent(peer)}
-  end
-
-  defp silent(%{enabled: false, name: name}),
-    do: "This machine cannot connect to #{name}, so its schedules are not shown."
-
-  defp silent(%{status: :online} = peer) do
-    if get_in(peer, [:snapshot, "capabilities", "schedules"]) != true,
-      do: "#{peer.name} runs an older Ontic, so its routines and agent watches are not shown."
-  end
-
-  defp silent(%{name: name}), do: "#{name} is out of reach, so its schedules are not shown."
+  def machines,
+    do: LinkedAsk.machines("schedules", "schedules", "routines and agent watches")
 
   @doc "The routines and watches of the machine `name`, or why there are none."
   @spec read(String.t()) :: {:ok, rows()} | {:error, String.t()}
   def read(name) do
     with %{allowed_domains: domains} <- Store.get(name),
-         {:ok, req} <- Peer.rpc(name),
-         {:ok, body} <-
-           req |> Req.get(url: @path, redirect: false, receive_timeout: @wait_ms) |> reply() do
+         {:ok, body} <- LinkedAsk.get(name, @path) do
       {:ok, rows(name, domains, body)}
     else
-      {:error, why} when is_binary(why) -> {:error, why}
-      {:error, :late} -> {:error, "#{name} did not answer in time."}
-      _offline -> {:error, "#{name} is out of reach, so its schedules are not shown."}
+      nil -> {:error, LinkedAsk.away(name, "schedules")}
+      {:error, why} -> {:error, LinkedAsk.unread(name, why, "schedules")}
     end
   end
 
   @doc "Sends the owner's tap to the machine of `row`. It is never sent twice."
   @spec act(map(), map()) :: :ok | {:error, String.t()}
   def act(%{instance: name}, params) do
-    with {:ok, req} <- Peer.rpc(name),
-         {:ok, _done} <-
-           req
-           |> Req.post(url: @path, json: params, redirect: false, receive_timeout: @wait_ms)
-           |> reply() do
-      :ok
-    else
-      {:error, why} when is_binary(why) -> {:error, why}
-      {:error, :late} -> {:error, "#{name} did not answer. Look at the row before you try again."}
-      _offline -> {:error, "#{name} is out of reach right now."}
-    end
-  end
-
-  defp reply({:ok, %Req.Response{status: status, body: body} = response}) do
-    case {status, decoded(body)} do
-      {200, %{} = body} ->
-        {:ok, body}
-
-      {_refused, %{"error" => why}} when is_binary(why) ->
-        {:error, Answer.named(why, elem(Answer.from(response), 0))}
-
-      {status, _none} when status >= 500 ->
-        {:error, Answer.words(response)}
-
-      _other ->
-        {:error, "It answered in a way Ontic could not read."}
-    end
-  end
-
-  defp reply({:error, %{reason: :timeout}}), do: {:error, :late}
-  defp reply({:error, _dropped}), do: {:error, :offline}
-
-  defp decoded(%{} = body), do: body
-
-  defp decoded(body) do
-    case Jason.decode(body) do
-      {:ok, json} -> json
-      {:error, _why} -> nil
+    case LinkedAsk.post(name, @path, params) do
+      {:ok, _done} -> :ok
+      {:error, why} -> {:error, LinkedAsk.undone(name, why)}
     end
   end
 
@@ -425,7 +379,13 @@ defmodule OnticWeb.LinkedSchedules do
         }
       end
 
-    %{routines: routines ++ commands, watches: watches}
+    subscriptions =
+      for name <- List.wrap(body["subscriptions"]),
+          domain <- domains,
+          to_string(domain) == name,
+          do: domain
+
+    %{routines: routines ++ commands, watches: watches, subscriptions: subscriptions}
   end
 
   # A machine on an older Ontic does not say which project a row has.
@@ -434,10 +394,6 @@ defmodule OnticWeb.LinkedSchedules do
 
   defp project(_machine, %{"project" => nil}), do: nil
   defp project(_machine, _older), do: :unknown
-
-  # A cast drops what this Ontic does not know, such as a status of a newer one.
-  defp struct_of(struct, json, fields),
-    do: struct |> Ecto.Changeset.cast(json, fields) |> Ecto.Changeset.apply_changes()
 
   defp asks(%{"name" => "" <> _ = name, "slug" => "" <> _ = slug}), do: %{name: name, slug: slug}
   defp asks(_nobody), do: nil
