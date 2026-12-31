@@ -3975,8 +3975,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   @flag_acts [
     {"ask_question", "Ask for the question"},
-    {"remove_flag", "Remove flag"},
-    {"mark_handled", "Mark handled"}
+    {"remove_flag", "Remove flag"}
   ]
 
   # What a flagged ticket's row reads and offers, for one of this machine and for a linked one.

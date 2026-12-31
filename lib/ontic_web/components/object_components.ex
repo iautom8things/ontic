@@ -5606,6 +5606,7 @@ defmodule OnticWeb.ObjectComponents do
     {"restart", "Restart its sessions", :tertiary},
     {"restore", "Restore", :recovery},
     {"settle", "Got it", :secondary},
+    {"remove_flag", "Remove flag", :secondary},
     {"mark_handled", "Mark handled", :secondary}
   ]
 

@@ -213,14 +213,20 @@ defmodule OnticWeb.RemoteObjectTest do
         do: Map.merge(item, %{"detail" => detail, "digest" => Remote.digest(detail)}),
         else: item
 
-    capabilities = if rich?, do: %{"home_actions" => true, "mcpd_cards" => true}, else: %{}
+    version = if rich?, do: Ontic.Fleet.Protocol.version()
+    capabilities = %{"mcpd_cards" => rich? != false}
 
     peer = %{
       name: "annex",
       enabled: true,
       status: :online,
       allowed_domains: [:work],
-      snapshot: %{"waiting" => [item], "agents" => [], "capabilities" => capabilities}
+      snapshot: %{
+        "waiting" => [item],
+        "agents" => [],
+        "capabilities" => capabilities,
+        "protocol_version" => version
+      }
     }
 
     [row] = Remote.rows([peer])
@@ -442,7 +448,7 @@ defmodule OnticWeb.RemoteObjectTest do
   # What takes a card off Home: an answer, or putting it away.
   @clears ~w(deny dismiss_question att_ack att_approve att_decide att_deny att_keep att_settle
              att_stop_pr_watch att_stop_watch att_thumbs)
-  @clears_there ~w(approve deny dismiss mark_handled settle skip stop_watch thumbs_up)
+  @clears_there ~w(approve deny dismiss mark_handled remove_flag settle skip stop_watch thumbs_up)
 
   @tag spec: ["ontic.attention.remote_home_actions", "ontic.attention.every_card_clears"]
   test "every kind of card has a control that clears it, from this machine and from a linked one" do
