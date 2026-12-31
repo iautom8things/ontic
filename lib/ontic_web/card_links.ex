@@ -15,6 +15,9 @@ defmodule OnticWeb.CardLinks do
   # With the edges of a ticket id, so a part of a longer word or an address is none.
   @ref ~r"(?<![\w./@:&#-])h-[1-9]\d{0,6}(?![\w/-]|\.\w)"
 
+  # An answer in words of their own can be a paragraph.
+  @most_said 40
+
   @type key :: String.t()
   @type card :: %{
           kind: :card,
@@ -85,7 +88,8 @@ defmodule OnticWeb.CardLinks do
   defp state(%Hold{answer_at: %DateTime{}, answer: %{"choice" => "" <> said}}), do: said(said)
   defp state(_waiting), do: "waits for you"
 
-  defp said(words), do: words |> String.replace(~r/\s+/u, " ") |> String.trim() |> PullLinks.cut()
+  defp said(words),
+    do: words |> String.replace(~r/\s+/u, " ") |> String.trim() |> PullLinks.cut(@most_said)
 
   @doc """
   What stands in gray after the title of `card`, such as "h-157, Yes". This is the one place

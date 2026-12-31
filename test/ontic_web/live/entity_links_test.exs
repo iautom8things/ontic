@@ -343,7 +343,9 @@ defmodule OnticWeb.EntityLinksTest do
     assert has_element?(view, "#entries a[href='/?item=#{card.ref}'][data-phx-link=redirect]")
     assert view |> element("#entries .md-prose") |> render() =~ "not on h-999999"
 
-    {:ok, _hold} = Holds.answer_decision(:owner, card.id, "Half", nil)
+    {:ok, _hold} = Holds.answer_decision(card.id, "Half")
+    # What a committed change sends. The sandbox commits none.
+    send(view.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: ["holds"]}})
     assert eventually(fn -> {"Refund amount", "#{card.ref}, Half"} in cards.() end, 2_000)
 
     # A page of the other domain says nothing of it.
