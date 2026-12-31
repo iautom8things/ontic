@@ -4435,6 +4435,23 @@ defmodule Ontic.Ontology do
     end
   end
 
+  @doc """
+  Narrows a query of facts, with their `:subject` and `:object` things, to what a link for
+  `domain` alone may see: facts of its projects about things of that domain. None without a
+  project, and none about a thing that belongs to a project of the other domain.
+  """
+  @spec of_domain(Ecto.Queryable.t(), :work | :personal) :: Ecto.Query.t()
+  def of_domain(query, domain) do
+    open = from p in Ontic.Projects.Project, where: p.domain == ^domain, select: p.id
+    shut = from p in Ontic.Projects.Project, where: p.domain != ^domain, select: p.id
+
+    from [fact: f, subject: s, object: o] in query,
+      where: f.project_id in subquery(open) and s.domain == ^domain,
+      where: is_nil(o.id) or o.domain == ^domain,
+      where: is_nil(s.project_id) or s.project_id not in subquery(shut),
+      where: is_nil(o.project_id) or o.project_id not in subquery(shut)
+  end
+
   @doc "Project history includes retired rows within the project's visibility boundary."
   def project_history_query(domain), do: visible_facts(project_scope(domain))
 

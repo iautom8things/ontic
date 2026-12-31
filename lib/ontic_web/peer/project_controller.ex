@@ -21,6 +21,8 @@ defmodule OnticWeb.Peer.ProjectController do
       `OnticWeb.Peer.MemoryController` answers for all projects, which also takes the taps
       (ontic.web.project.req.linked_facts).
     * `GET /peer/v1/operator/projects/:slug/archived` - its archived threads.
+    * `GET /peer/v1/operator/projects/:slug/timeline` - the newest `count` changes of its facts
+      (ontic.web.project.req.linked_timeline).
 
     * `GET /peer/v1/operator/projects/:slug/sources` - one page of its sources, and
       `/sources/:id` the file of one, piece by piece (ontic.web.project.req.linked_sources).
@@ -37,7 +39,7 @@ defmodule OnticWeb.Peer.ProjectController do
 
   alias Ontic.Uploads
   alias OnticWeb.{LinkedAccounts, LinkedArchive, LinkedMemory, LinkedProjectEdit}
-  alias OnticWeb.{LinkedProjects, LinkedSources, LinkedWorktrees}
+  alias OnticWeb.{LinkedProjects, LinkedSources, LinkedTimeline, LinkedWorktrees}
   alias OnticWeb.Peer.{Body, Piece}
 
   def edit(conn, %{"slug" => slug}),
@@ -127,6 +129,10 @@ defmodule OnticWeb.Peer.ProjectController do
 
     answer(conn, slug, result)
   end
+
+  def timeline(conn, %{"slug" => slug} = params),
+    do:
+      answer(conn, slug, LinkedTimeline.answer(slug, params["count"], conn.assigns.peer_domains))
 
   defp answer(conn, _slug, {:ok, json}), do: json(conn, json)
 

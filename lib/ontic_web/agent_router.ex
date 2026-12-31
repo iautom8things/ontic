@@ -383,6 +383,7 @@ defmodule OnticWeb.AgentRouter do
     get "/sources/:id", ProjectController, :source, log: false
     get "/accounts", ProjectController, :accounts, log: false
     post "/accounts", ProjectController, :link_account, log: false
+    get "/timeline", ProjectController, :timeline, log: false
   end
 
   # The form of a project here, for the same page. The texts stay out of the request log.

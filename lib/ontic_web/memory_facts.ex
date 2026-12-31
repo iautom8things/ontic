@@ -198,7 +198,7 @@ defmodule OnticWeb.MemoryFacts do
       left_join: o in Node,
       as: :object,
       on: o.id == f.object_node_id,
-      left_join: p in Ontic.Projects.Project,
+      left_join: p in Project,
       as: :project,
       on: p.id == f.project_id,
       where: is_nil(s.retired_at)
@@ -210,15 +210,7 @@ defmodule OnticWeb.MemoryFacts do
   # one about a thing of the other domain.
   defp seen_by(query, nil), do: query
 
-  defp seen_by(query, only) do
-    shut = from p in Project, where: p.domain != ^only, select: p.id
-
-    query
-    |> where([project: p, subject: s], p.domain == ^only and s.domain == ^only)
-    |> where([object: o], is_nil(o.id) or o.domain == ^only)
-    |> where([subject: s], is_nil(s.project_id) or s.project_id not in subquery(shut))
-    |> where([object: o], is_nil(o.project_id) or o.project_id not in subquery(shut))
-  end
+  defp seen_by(query, only), do: Ontology.of_domain(query, only)
 
   defp after_cursor(query, nil), do: query
 

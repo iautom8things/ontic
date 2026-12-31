@@ -197,6 +197,62 @@ defmodule OnticWeb.Peer.ProjectControllerTest do
     call(:post, c.work.slug, "High at noon", 422, "uploads")
   end
 
+  @tag spec: "ontic.web.project.req.linked_timeline"
+  test "the Timeline tells a link for one domain only what is of it, and no gap", c do
+    fact! = fn project, name, domain ->
+      home = if domain == project.domain, do: project.id
+      thing = %{kind: "note", name: name, project_id: home, domain: domain}
+      {:ok, node} = Ontic.Ontology.create_node(:owner, thing)
+      about = %{subject_id: node.id, predicate: "note", value: "high", project_id: project.id}
+      {:ok, %{fact: fact}} = Ontic.Ontology.assert(:owner, about)
+      fact
+    end
+
+    own = project!(:personal, c.root)
+    tide = fact!.(own, "Tide", :personal)
+    # Newer, in the same project, and about a thing of work.
+    crane = fact!.(own, "Crane", :work)
+    {:ok, _} = Ontic.Ontology.confirm(:owner, tide.id)
+
+    read = &call(:get, own.slug, %{"count" => &1}, 200, "timeline")
+    told = fn answer -> for(e <- answer["entries"], do: {e["statement"], e["action"]}) end
+
+    link!(["work", "personal"])
+
+    assert [{"Tide" <> _, "confirmed"}, {"Crane" <> _, nil}, {"Tide" <> _, nil}] =
+             told.(read.("40"))
+
+    assert %{"more" => true, "entries" => [%{"by" => "owner"}]} = read.("1")
+
+    link!(["personal"])
+    answer = read.("40")
+    assert [{"Tide" <> _, "confirmed"}, {"Tide" <> _, nil}] = told.(answer)
+    refute inspect(answer) =~ crane.ref
+    assert %{"more" => false, "entries" => [_, _]} = read.("2")
+
+    link!(["work"])
+    call(:get, own.slug, %{}, 404, "timeline")
+  end
+
+  @tag spec: "ontic.web.project.req.linked_timeline"
+  test "the Timeline has the last visit, over a link for one domain only one of its own", c do
+    {:ok, thread} = Ontic.Threads.create(c.work, %{title: "Tides"}, by: :owner)
+    lead = Ontic.Agents.get(c.work.lead_agent_id)
+    seen = ~U[2026-12-01 10:00:00.000000Z]
+    later = DateTime.add(seen, 3600)
+    at = &%{project_id: c.work.id, last_visit_at: &1}
+    ToolsHelpers.session!(lead, Map.put(at.(seen), :thread_id, thread.id))
+
+    # Its thread went to the other domain since.
+    {:ok, moved} = Ontic.Threads.create(c.own, %{title: "Diary"}, by: :owner)
+    ToolsHelpers.session!(lead, Map.put(at.(later), :thread_id, moved.id))
+
+    visit = fn -> call(:get, c.work.slug, %{}, 200, "timeline")["visit"] end
+    assert visit.() == DateTime.to_iso8601(seen)
+    link!(["work", "personal"])
+    assert visit.() == DateTime.to_iso8601(later)
+  end
+
   test "the owner links and unlinks a board, and settles a commitment", c do
     slug = Enum.find(call(:get, c.work.slug)["linkable"], &(&1["name"] == "crane"))["slug"]
     assert tap(c.work, "link_board", slug) == %{"said" => "Linked crane."}
