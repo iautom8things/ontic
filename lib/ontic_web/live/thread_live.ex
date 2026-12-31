@@ -775,9 +775,14 @@ defmodule OnticWeb.ThreadLive do
 
   defp open_diff(socket, _diff), do: socket
 
-  # The Inspector stands over the Diff in the same column, so it makes room.
+  # The Diff is a tab of Logs, so the tab that was open closes.
   defp diff_in_place(socket, opts) do
     send_update(OnticWeb.DiffDrawer, [id: "diff-drawer", open: true] ++ opts)
+    inspect_tab(socket, nil)
+  end
+
+  defp diff_tab(socket) do
+    Panel.show_diff(socket)
     inspect_tab(socket, nil)
   end
 
@@ -5733,7 +5738,7 @@ defmodule OnticWeb.ThreadLive do
         {:noreply, socket}
 
       Panel.inspecting?(a) ->
-        {:noreply, diff_in_place(socket, [])}
+        {:noreply, diff_tab(socket)}
 
       true ->
         send_update(OnticWeb.DiffDrawer, id: "diff-drawer", toggle: true)
@@ -6020,8 +6025,9 @@ defmodule OnticWeb.ThreadLive do
     do: {:noreply, socket}
 
   def handle_event("toggle_inspector", _, socket) do
-    target = if !Panel.inspecting?(socket.assigns), do: "work"
-    {:noreply, socket |> inspect_tab(target) |> Panel.read_tab(target)}
+    if Panel.inspecting?(socket.assigns),
+      do: {:noreply, socket |> clear_side() |> Panel.read_tab(nil)},
+      else: {:noreply, socket |> inspect_tab("work") |> Panel.read_tab("work")}
   end
 
   def handle_event("open_workbench", _params, %{assigns: %{thread: nil}} = socket),
@@ -6045,7 +6051,7 @@ defmodule OnticWeb.ThreadLive do
 
   # The tabs of the card beside the thread. Logs that stand beside the workbench are open already.
   def handle_event("panel_tab", %{"tab" => "logs"}, socket) do
-    if Panel.inspecting?(socket.assigns),
+    if Panel.logs?(socket.assigns),
       do: {:noreply, socket},
       else: handle_event("toggle_inspector", %{}, socket)
   end
@@ -6058,7 +6064,13 @@ defmodule OnticWeb.ThreadLive do
     do: {:noreply, if(socket.assigns.stands?, do: socket, else: shut_workbench(socket))}
 
   def handle_event("close_inspector", _, socket),
-    do: {:noreply, socket |> assign(inspector_loading: nil) |> inspect_tab(nil)}
+    do: {:noreply, socket |> assign(inspector_loading: nil) |> clear_side()}
+
+  # The diff can wait under the tab that closes, and Logs closes as a whole.
+  def handle_event("close_diff", _params, socket), do: {:noreply, Panel.close_diff(socket)}
+
+  def handle_event("inspect_tab", %{"tab" => "diff"}, socket),
+    do: {:noreply, if(socket.assigns.diff_available, do: diff_tab(socket), else: socket)}
 
   def handle_event("inspect_tab", %{"tab" => "work"}, socket) do
     {:noreply,
@@ -6738,7 +6750,7 @@ defmodule OnticWeb.ThreadLive do
 
   # Escape or a pointer down outside Session info (the .Overlay hook).
   def handle_event("close_info", _params, socket),
-    do: {:noreply, assign(socket, info_open: false)}
+    do: {:noreply, socket |> Panel.close_diff() |> assign(info_open: false)}
 
   # Session info's account picker: a harness and profile pair, with the
   # model a move to that harness keeps and the effort it takes.
@@ -8783,7 +8795,7 @@ defmodule OnticWeb.ThreadLive do
     do: {:noreply, WorkerCards.operate(socket, machine, act, ref)}
 
   def handle_info({:inspect_artifacts, open?}, socket),
-    do: {:noreply, inspect_tab(socket, if(open?, do: "artifacts"))}
+    do: {:noreply, if(open?, do: inspect_tab(socket, "artifacts"), else: clear_side(socket))}
 
   def handle_info(
         {:session, id, payload},
@@ -12075,7 +12087,7 @@ defmodule OnticWeb.ThreadLive do
           open={@workbench != nil}
           under={@under?}
           covers={@covers?}
-          logs={if @inspecting?, do: :open, else: :offer}
+          logs={if @logs?, do: :open, else: :offer}
           asks={@held_here}
           at={@workbench[:at]}
           turn={@workbench[:turn]}
@@ -12108,12 +12120,15 @@ defmodule OnticWeb.ThreadLive do
           thread={@thread}
           session={@session}
           turn_files={latest_turn_files(@runs, @progress)}
+          tabs={OnticWeb.Inspector.all(true)}
+          under={@inspecting?}
         />
         <.live_component
           :if={@thread && @thread.agent}
           module={OnticWeb.ArtifactsDrawer}
           id="artifacts-drawer"
           active={@inspector == "artifacts" and not @room?}
+          only={OnticWeb.Inspector.all(@diff_available)}
           of={{:thread, @thread}}
         />
 
@@ -12149,6 +12164,7 @@ defmodule OnticWeb.ThreadLive do
         >
           <OnticWeb.Inspector.tabs
             tab={@inspector}
+            only={OnticWeb.Inspector.all(@diff_available)}
             phone_tabs_only
           />
           <div
@@ -12250,6 +12266,7 @@ defmodule OnticWeb.ThreadLive do
         <.session_info
           :if={@info_open && @thread && @thread.version}
           thread={@thread}
+          tabs={OnticWeb.Inspector.all(@diff_available)}
           watches={@watches}
           groups={assigns[:group_picker]}
           projects={assigns[:project_picker]}
@@ -12794,6 +12811,7 @@ defmodule OnticWeb.ThreadLive do
             <.evidence_drawer
               :if={@shown_run}
               run={@shown_run}
+              tabs={OnticWeb.Inspector.all(@diff_available)}
               started={started_count(@delegated_workers, @linked_workers, @active_flows)}
               links={@links}
               tickets={@tickets}

@@ -3060,6 +3060,7 @@ defmodule OnticWeb.ThreadComponents do
     doc: "the whole thread's usage once Whole thread was tapped (`Thread.whole_usage/1`)"
 
   attr :running_version, :integer, default: nil
+  attr :tabs, :list, default: nil, doc: "the tabs of Logs (`Inspector.all/1`)"
 
   def session_info(assigns) do
     thread = assigns.thread
@@ -3089,7 +3090,7 @@ defmodule OnticWeb.ThreadComponents do
       role="dialog"
       aria-label="Session info"
     >
-      <OnticWeb.Inspector.tabs tab="context" close="close_info" />
+      <OnticWeb.Inspector.tabs tab="context" close="close_info" only={@tabs} />
       <div class="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto px-4 pb-safe-sheet">
         <div class="-ml-2 flex items-center">
           <.button
@@ -6498,6 +6499,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :href, :any, required: true
   attr :back, :string, required: true
   attr :close, :string, required: true
+  attr :tabs, :list, default: nil, doc: "the tabs of Logs (`Inspector.all/1`)"
 
   def evidence_drawer(assigns) do
     run = assigns.run
@@ -6522,7 +6524,7 @@ defmodule OnticWeb.ThreadComponents do
       id="evidence-drawer"
       class="o-inspector"
       keep="#inspector-toggle, #usage-rings, #toolbar-rings"
-      close={JS.patch(if(@detail || @subagent || @preview, do: @back, else: @close))}
+      close={if @detail || @subagent || @preview, do: JS.patch(@back), else: leave_logs(@close)}
       back={!!(@detail || @subagent || @preview)}
       desk={:drawer}
       detents={[:large]}
@@ -6540,9 +6542,9 @@ defmodule OnticWeb.ThreadComponents do
     >
       <OnticWeb.Inspector.tabs
         tab="evidence"
-        only={@remote && @remote[:tabs]}
+        only={@tabs}
         close_id="evidence-close"
-        close={JS.patch(@close)}
+        close={leave_logs(@close)}
       />
       <%= cond do %>
         <% @detail -> %>
@@ -6805,6 +6807,13 @@ defmodule OnticWeb.ThreadComponents do
     </.sheet>
     """
   end
+
+  @doc """
+  Leaves Logs for the address `to`, on which no turn is open. The diff can wait under the turn,
+  and it closes too.
+  """
+  @spec leave_logs(String.t()) :: JS.t()
+  def leave_logs(to), do: JS.push("close_diff") |> JS.patch(to)
 
   attr :id, :string, required: true
   attr :refs, :list, required: true

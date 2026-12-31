@@ -636,7 +636,7 @@ defmodule OnticWeb.ThreadPanel do
               class={[
                 "border-line pb-2",
                 if(@order == [] and @earlier == [] and @shows == [],
-                  do: "peer-data-any:mt-2 peer-data-any:border-t peer-data-any:pt-1",
+                  do: "pt-3 peer-data-any:mt-2 peer-data-any:border-t peer-data-any:pt-1",
                   else: "mt-2 border-t pt-1"
                 )
               ]}

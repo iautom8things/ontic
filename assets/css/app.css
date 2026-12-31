@@ -2454,10 +2454,9 @@ a:has(> .md-url-icon):focus-visible::before {
   }
 }
 
-/* The diff drawer's wide view, an expanded widget and the annotator on
-   the desk: the wide layout, never past the window. */
+/* An expanded widget and the annotator on the desk: the wide layout,
+   never past the window. */
 @media (width >= 47.5625rem) {
-  .o-sheet.o-diff-wide,
   .o-sheet.o-wide-drawer {
     width: min(var(--o-layout-wide), 100%);
   }
@@ -4355,6 +4354,21 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     border: 1px solid var(--o-line-strong);
     border-radius: var(--o-radius-xl);
     box-shadow: var(--o-shadow-raise);
+  }
+
+  /* The diff waits under another tab of Logs with what is open in it. */
+  .o-sheet.o-inspector[data-under] {
+    visibility: hidden;
+  }
+
+  /* In full screen it fills the window like the workbench there. */
+  .o-sheet.o-diff-wide {
+    inset: var(--o-sp-3);
+    width: auto;
+    max-width: none;
+    border: 1px solid var(--o-line-strong);
+    border-radius: var(--o-radius-xl);
+    box-shadow: var(--o-shadow-pop);
   }
 
   :root[data-bench="beside"] .o-sheet.o-inspector {

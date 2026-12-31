@@ -180,7 +180,15 @@ defmodule OnticWeb.DiffDrawer do
   def mount(socket),
     do:
       {:ok,
-       assign(socket, open: false, session: nil, linked: nil, ssh: nil, latest_turn_files: [])}
+       assign(socket,
+         open: false,
+         session: nil,
+         linked: nil,
+         ssh: nil,
+         latest_turn_files: [],
+         under: false,
+         tabs: ["diff"]
+       )}
 
   @impl Phoenix.LiveComponent
   def update(%{toggle: true}, socket) do
@@ -217,6 +225,8 @@ defmodule OnticWeb.DiffDrawer do
        thread: thread,
        linked: linked,
        ssh: assigns[:ssh],
+       under: assigns[:under] == true,
+       tabs: assigns[:tabs] || ["diff"],
        session: Map.get(assigns, :session, socket.assigns[:session]),
        latest_turn_files: latest_turn_files
      )}
@@ -271,7 +281,7 @@ defmodule OnticWeb.DiffDrawer do
     assign(socket, @closed)
   end
 
-  # The thread's page makes room for the drawer while it is not wide.
+  # It is a tab of Logs beside the thread while it does not fill the screen.
   defp beside(beside?), do: send(self(), {:diff_beside, beside?})
 
   defp thread_key(thread), do: Map.take(thread || %{}, [:kind, :slug, :ref])
@@ -678,13 +688,56 @@ defmodule OnticWeb.DiffDrawer do
         detents={[:full]}
         pad={false}
         role="dialog"
-        aria-labelledby="diff-title"
+        aria-label="Diff"
         data-diff-sheet
+        data-under={@under}
         class={[if(@wide, do: "o-diff-wide", else: "o-inspector")]}
       >
         <.drawer {assigns} />
       </.sheet>
     </div>
+    """
+  end
+
+  # The way to an editor stands in the first row on the phone and in full screen, and beside the
+  # thread, where that row is the panel's, with the other buttons.
+  defp open_in(assigns) do
+    ~H"""
+    <.menu :if={@root && @editors != []} id="diff-editor-menu" label="Open in editor">
+      <:trigger
+        label="Open in editor"
+        chevron="hero-chevron-down-micro"
+        class="inline-flex min-h-(--o-control-sm) items-center gap-1.5 rounded-md px-2 text-meta font-semibold text-ink hover:bg-hover max-desk:min-h-(--o-hit)"
+      >
+        <.icon name="hero-arrow-top-right-on-square-mini" class="size-4 text-icon" />
+        <span class="max-desk:hidden">
+          {if(@preferred, do: "Open in #{@preferred.label}", else: "Open")}
+        </span>
+      </:trigger>
+      <:item
+        :for={ed <- @editors}
+        id={"diff-editor-#{ed.id}"}
+        icon={editor_icon(ed.kind)}
+        checked={@preferred && @preferred.id == ed.id}
+        on_pick={
+          JS.push("open_in_editor",
+            value: %{path: @root, editor: ed.id, remember: true}
+          )
+        }
+      >
+        {ed.label}
+      </:item>
+    </.menu>
+    <.button
+      :if={folder = there(@ssh, @listing)}
+      id="diff-vscode"
+      intent={:tertiary}
+      size="sm"
+      href={ThreadComponents.vscode(@ssh, folder)}
+      class="max-desk:hidden"
+    >
+      <.icon name="hero-arrow-top-right-on-square-mini" class="size-4 text-icon" /> Open in VS Code
+    </.button>
     """
   end
 
@@ -727,84 +780,67 @@ defmodule OnticWeb.DiffDrawer do
       |> assign(:preferred, preferred)
 
     ~H"""
-    <header class="grid min-w-0 shrink-0 grid-cols-1 gap-2.5 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
-      <div class="flex min-w-0 items-center gap-1.5">
-        <h2 id="diff-title" class="min-w-0 flex-1 text-body leading-body-sm font-semibold text-ink">
-          Diff
-        </h2>
-        <.menu :if={@root && @editors != []} id="diff-editor-menu" label="Open in editor">
-          <:trigger
-            label="Open in editor"
-            chevron="hero-chevron-down-micro"
-            class="inline-flex min-h-(--o-control-sm) items-center gap-1.5 rounded-md px-2 text-meta font-semibold text-ink hover:bg-hover max-desk:min-h-(--o-hit)"
-          >
-            <.icon name="hero-arrow-top-right-on-square-mini" class="size-4 text-icon" />
-            <span class="max-desk:hidden">
-              {if(@preferred, do: "Open in #{@preferred.label}", else: "Open")}
-            </span>
-          </:trigger>
-          <:item
-            :for={ed <- @editors}
-            id={"diff-editor-#{ed.id}"}
-            icon={editor_icon(ed.kind)}
-            checked={@preferred && @preferred.id == ed.id}
-            on_pick={
-              JS.push("open_in_editor",
-                value: %{path: @root, editor: ed.id, remember: true}
-              )
-            }
-          >
-            {ed.label}
-          </:item>
-        </.menu>
-        <.button
-          :if={folder = there(@ssh, @listing)}
-          id="diff-vscode"
-          intent={:tertiary}
-          size="sm"
-          href={ThreadComponents.vscode(@ssh, folder)}
-          class="max-desk:hidden"
-        >
-          <.icon name="hero-arrow-top-right-on-square-mini" class="size-4 text-icon" />
-          Open in VS Code
-        </.button>
-        <.segmented
-          :if={@phone}
-          id="diff-mode"
-          label="Review mode"
-          value={@mode}
-          name="mode"
-          on_pick="mode"
-          phx-target={@myself}
-          class="desk:hidden"
-          options={[%{value: "read", label: "Read"}, %{value: "select", label: "Select"}]}
-        />
-        <.icon_button
-          id="diff-wide"
-          icon={if(@wide, do: "hero-arrows-pointing-in", else: "hero-arrows-pointing-out")}
-          label={if(@wide, do: "Narrow view", else: "Wide view")}
-          pressed={@wide}
-          phx-click="wide"
-          phx-target={@myself}
-          class="max-desk:hidden"
-        />
-        <.icon_button
-          id="diff-refresh"
-          icon="hero-arrow-path"
-          label="Refresh"
-          phx-click="refresh"
-          phx-target={@myself}
-        />
-        <.icon_button
-          id="diff-close"
-          icon="hero-x-mark"
-          label="Close"
-          phx-click="close"
-          phx-target={@myself}
-          data-overlay-close
-          class="-mr-2"
-        />
-      </div>
+    <div
+      data-panel-head
+      class={[
+        "flex min-w-0 shrink-0 items-center gap-1.5 px-4 pt-2",
+        if(@wide, do: "desk:pt-4", else: "desk:px-3 desk:pt-0")
+      ]}
+    >
+      <h2 class="min-w-0 flex-1 text-body leading-body-sm font-semibold text-ink">
+        <span class={!@wide && "desk:hidden"}>Diff</span>
+        <span :if={!@wide} class="max-desk:hidden">Logs</span>
+      </h2>
+      <.open_in :if={@phone or @wide} {assigns} />
+      <.segmented
+        :if={@phone}
+        id="diff-mode"
+        label="Review mode"
+        value={@mode}
+        name="mode"
+        on_pick="mode"
+        phx-target={@myself}
+        class="desk:hidden"
+        options={[%{value: "read", label: "Read"}, %{value: "select", label: "Select"}]}
+      />
+      <.icon_button
+        id="diff-refresh"
+        icon="hero-arrow-path"
+        label="Refresh"
+        phx-click="refresh"
+        phx-target={@myself}
+      />
+      <.icon_button
+        id="diff-wide"
+        icon={if(@wide, do: "hero-arrows-pointing-in", else: "hero-arrows-pointing-out")}
+        label="Full screen"
+        title={if(@wide, do: "Back beside the thread", else: "Full screen")}
+        pressed={@wide}
+        phx-click="wide"
+        phx-target={@myself}
+        class="max-desk:hidden"
+      />
+      <.icon_button
+        id="diff-close"
+        icon="hero-x-mark"
+        label="Close"
+        phx-click="close"
+        phx-target={@myself}
+        data-overlay-close
+        class={if(@wide, do: "-mr-2", else: "max-desk:-mr-2")}
+      />
+    </div>
+    <OnticWeb.Inspector.row
+      :if={!@wide}
+      id="diff-tabs"
+      selected="diff"
+      only={@tabs}
+      class="max-desk:hidden"
+    />
+    <header class={[
+      "grid min-w-0 shrink-0 grid-cols-1 gap-2.5 border-b border-line px-4 pt-2.5 pb-3",
+      !@wide && length(@tabs) > 1 && "desk:pt-1"
+    ]}>
       <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <.segmented
           id="diff-scope"
@@ -822,6 +858,7 @@ defmodule OnticWeb.DiffDrawer do
           options={@scope_options}
         />
         <div class="flex flex-wrap items-center gap-1">
+          <.open_in :if={!(@phone or @wide)} {assigns} />
           <.segmented
             :if={@wide && !@phone}
             id="diff-view"

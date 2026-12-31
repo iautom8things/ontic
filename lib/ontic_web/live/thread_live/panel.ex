@@ -52,19 +52,29 @@ defmodule OnticWeb.ThreadLive.Panel do
   def inspecting?(a), do: !!(a[:inspector] || a.info_open || evidence_run(a))
 
   @doc """
-  Whether the Inspector or the diff has the one place at the right, with no room for a second
+  Whether Logs has the one place at the right, with no room for a second
   card. The tab row over it leads back to the workbench.
   """
   @spec covers?(map()) :: boolean()
-  def covers?(a), do: not a.both? and (inspecting?(a) or diff?(a))
+  def covers?(a), do: not a.both? and logs?(a)
 
   @doc "Whether the workbench is open and waits under what has its place."
   @spec under?(map()) :: boolean()
   def under?(a), do: workbench(a) != nil and covers?(a)
 
+  @doc "Whether Logs is open: the Inspector or, as one of its tabs, the diff."
+  @spec logs?(map()) :: boolean()
+  def logs?(a), do: inspecting?(a) or diff?(a)
+
   @doc "All that a render asks of the panel."
-  @spec shown(map()) :: %{inspecting?: boolean(), covers?: boolean(), under?: boolean()}
-  def shown(a), do: %{inspecting?: inspecting?(a), covers?: covers?(a), under?: under?(a)}
+  @spec shown(map()) :: %{
+          inspecting?: boolean(),
+          logs?: boolean(),
+          covers?: boolean(),
+          under?: boolean()
+        }
+  def shown(a),
+    do: %{inspecting?: inspecting?(a), logs?: logs?(a), covers?: covers?(a), under?: under?(a)}
 
   defp workbench(%{remote: %{workbench: workbench}}), do: workbench
   defp workbench(%{workbench: workbench}), do: workbench
@@ -82,6 +92,16 @@ defmodule OnticWeb.ThreadLive.Panel do
   @spec evidence_run(String.t() | nil, map(), map()) :: map() | nil
   def evidence_run(id, _runs, %{run: %{id: id} = run}), do: run
   def evidence_run(id, runs, _progress), do: id && runs[id]
+
+  @doc """
+  Opens the diff, or brings back the one that waits under another tab of Logs with what is open
+  in it. The page then closes that tab.
+  """
+  @spec show_diff(Socket.t()) :: :ok
+  def show_diff(socket) do
+    unless diff?(socket.assigns), do: send_update(DiffDrawer, id: "diff-drawer", open: true)
+    :ok
+  end
 
   @doc "Closes the diff that stands beside the thread."
   @spec close_diff(Socket.t()) :: Socket.t()
