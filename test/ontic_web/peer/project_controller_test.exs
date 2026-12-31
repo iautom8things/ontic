@@ -2,6 +2,8 @@ defmodule OnticWeb.Peer.ProjectControllerTest do
   # What a linked machine reads of a project here beside its workers, and what its owner may do.
   use OnticWeb.ConnCase, async: true
 
+  import Ecto.Query, only: [from: 2]
+
   @moduletag :web_platform
   @moduletag spec: "ontic.web.project.req.linked_project_work"
 
@@ -344,6 +346,71 @@ defmodule OnticWeb.Peer.ProjectControllerTest do
     assert %{"rows" => []} = list.("history")
     refute inspect(answer) =~ "Crane"
     refute inspect(answer) =~ "Quay"
+  end
+
+  @tag :tmp_dir
+  @tag spec: "ontic.web.project.req.linked_decide"
+  test "a new decision and the check of a change, over a link for one domain", c do
+    root = Path.join(c.tmp_dir, "harbour")
+    File.mkdir_p!(root)
+    File.write!(Path.join(root, "README.md"), "The gate opens at six.\n")
+    # A document of the project that lies outside its folder.
+    File.ln_s!(Path.join(c.tmp_dir, "elsewhere.md"), Path.join(root, "tides.md"))
+    own = project!(:personal, root)
+    link!(["personal"])
+    add = &call(:post, own.slug, &1, &2, "decisions")
+    add.(%{"title" => "Gate", "text" => " "}, 422)
+    add.(%{"title" => "Gate", "text" => "Gate opens at six"}, 200)
+    [old] = Ontic.Ontology.Resolver.agreements(own).current
+
+    # Two decisions rest on it, one of them about a thing of work.
+    for {name, domain} <- [{"Lamps", :personal}, {"Crane", :work}] do
+      home = if domain == own.domain, do: own.id
+      thing = %{kind: "decision", name: name, project_id: home, domain: domain}
+      {:ok, node} = Ontic.Ontology.create_node(:owner, thing)
+      about = %{subject_id: node.id, predicate: "note", value: "holds", project_id: own.id}
+
+      {:ok, _} =
+        Ontic.Ontology.assert(:owner, Map.put(about, :derived_from, [old.ref]))
+    end
+
+    {:ok, _} = Ontic.Ontology.revise_agreement(:owner, old, "Gate opens at seven")
+
+    assert [%{"name" => "Gate", "ref" => ref}] =
+             call(:get, own.slug, %{}, 200, "truth")["revisions"]
+
+    check = fn -> call(:get, own.slug, %{"ref" => ref}, 200, "impact") end
+
+    link!(["work", "personal"])
+    assert "Crane needs review" in check.()["will"]
+
+    link!(["personal"])
+    answer = check.()
+    assert answer["will"] == ["Lamps needs review"]
+    assert [%{"source" => "README.md", "line" => 1}] = answer["may"]
+    refute inspect(answer) =~ "Crane"
+    refute inspect(answer) =~ c.tmp_dir
+    call(:get, own.slug, %{"ref" => "f-none"}, 422, "impact")
+
+    # One that no longer holds still opens, also when its thing is gone, and takes no tap then.
+    fact = &call(:get, own.slug, %{"ref" => &1}, 200, "fact")
+    [lamps] = Repo.all(from f in Ontic.Ontology.Fact, where: f.value_text == "holds", limit: 1)
+    {:ok, _} = Ontic.Ontology.retract(:owner, lamps.id)
+
+    for domains <- [["personal"], ["work", "personal"]] do
+      link!(domains)
+      assert %{"acts" => []} = fact.(lamps.ref)
+      assert %{"acts" => []} = fact.(old.ref)
+    end
+
+    {:ok, _} = Ontic.Ontology.retire_node(:owner, lamps.subject_id)
+
+    assert %{"statement" => _} = fact.(lamps.ref)
+
+    link!(["work"])
+    call(:get, own.slug, %{"ref" => ref}, 404, "impact")
+    call(:post, own.slug, %{"text" => "Closed"}, 404, "decisions")
+    assert [%{value: "Gate opens at seven"}] = Ontic.Ontology.Resolver.agreements(own).current
   end
 
   @tag spec: "ontic.web.project.req.linked_timeline"

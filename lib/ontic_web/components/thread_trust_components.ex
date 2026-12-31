@@ -1855,7 +1855,9 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
                   class="-ml-2"
                   navigate={
                     if @linked,
-                      do: Remote.project_path(@linked, @thread.project.slug) <> "?tab=truth",
+                      do:
+                        Remote.project_path(@linked, @thread.project.slug) <>
+                          "?tab=truth&view=attention",
                       else: "/projects/#{@thread.project.slug}?tab=truth&view=attention"
                   }
                 >

@@ -184,6 +184,10 @@ defmodule OnticWeb.LinkedMemory do
     })
   end
 
+  @doc "What the owner can do with `fact` from a linked machine, as `row_json/2` sends it."
+  @spec taps(Fact.t()) :: map()
+  def taps(fact), do: %{acts: acts(fact), seen: fact.updated_at, value: Facts.value(fact)}
+
   # Two values that disagree are settled on their own card, on Home.
   defp acts(fact) do
     conflict = if fact.status == :conflict, do: true

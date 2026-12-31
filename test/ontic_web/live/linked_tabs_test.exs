@@ -323,7 +323,12 @@ defmodule OnticWeb.LinkedTabsTest do
     tab!(view, "ledger")
     row = "#ledger-decision-" <> decision.subject.id
     there = "/instances/annex/projects/triage"
-    assert has_element?(view, "#{row} a[href='#{there}?tab=truth']", "Review decision")
+
+    assert has_element?(
+             view,
+             "#{row} a[href='#{there}?tab=truth&view=attention']",
+             "Review decision"
+           )
 
     tab!(view, "context")
     assert has_element?(view, "#context-facts", "two tubes")

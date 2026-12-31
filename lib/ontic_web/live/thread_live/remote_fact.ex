@@ -4,7 +4,8 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
   (ontic.web.threads.req.linked_facts), both ends of it.
 
   With `project` in place of `slug` it is a fact that the page of a project there leads to
-  (ontic.web.project.req.linked_truth).
+  (ontic.web.project.req.linked_truth), with Confirm, Correct and Retract as that machine allows
+  them (ontic.web.project.req.linked_decide). After each the page gets `:linked_fact_changed`.
 
   That machine answers with the statement, how it stands and its sources (`json/2`), as far as the
   link may read them. This component asks it and draws the fact panel of a project's page without
@@ -29,6 +30,8 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
   alias OnticWeb.ThreadLive.Thread
 
   @fields ~w(ref status review agent_changed retired_at end_reason predicate qualifiers)a
+
+  @acts ~w(confirm correct retire)a
 
   ## The machine that runs the thread
 
@@ -142,17 +145,74 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
   end
 
   @impl Phoenix.LiveComponent
-  def mount(socket), do: {:ok, assign(socket, ref: nil, panel: nil, here: nil, error: nil)}
+  def mount(socket) do
+    {:ok,
+     assign(socket,
+       ref: nil,
+       panel: nil,
+       here: nil,
+       error: nil,
+       correcting: nil,
+       busy?: false,
+       said: nil
+     )}
+  end
 
   @impl Phoenix.LiveComponent
   def update(%{ref: ref} = assigns, socket) do
     changed? = ref != socket.assigns.ref
     socket = assign(socket, assigns)
-    {:ok, if(changed?, do: socket |> assign(panel: nil, here: nil) |> read(), else: socket)}
+
+    if changed?,
+      do: {:ok, socket |> assign(panel: nil, here: nil, correcting: nil, said: nil) |> read()},
+      else: {:ok, socket}
   end
 
   @impl Phoenix.LiveComponent
   def handle_event("retry", _params, socket), do: {:noreply, read(socket)}
+
+  def handle_event("correct", _params, %{assigns: %{panel: %{value: value}}} = socket),
+    do: {:noreply, assign(socket, correcting: correction(value))}
+
+  def handle_event("cancel-correct", _params, socket),
+    do: {:noreply, assign(socket, correcting: nil)}
+
+  def handle_event("save-correction", %{"correction" => %{"value" => value}}, socket) do
+    # What was typed stays until that machine took it.
+    socket = assign(socket, correcting: correction(value))
+    {:noreply, act(socket, "Corrected", %{ask: "correct", value: value})}
+  end
+
+  def handle_event("confirm", _params, socket),
+    do: {:noreply, act(socket, "Confirmed", %{ask: "confirm"})}
+
+  def handle_event("retract", _params, socket) do
+    done =
+      if match?(%{fact: %{predicate: "agreement"}}, socket.assigns.panel),
+        do: "Retired",
+        else: "Retracted"
+
+    {:noreply, act(socket, done, %{ask: "retire"})}
+  end
+
+  def handle_event("undo", _params, %{assigns: %{said: %{undo: "" <> change}}} = socket),
+    do: {:noreply, act(socket, "Undone", %{ask: "undo", change: change})}
+
+  def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  defp correction(value), do: to_form(%{"value" => value}, as: :correction)
+
+  # One tap goes out at a time, and none twice.
+  defp act(%{assigns: %{busy?: false, panel: %{} = panel}} = socket, done, params) do
+    %{instance: instance, ref: ref} = socket.assigns
+    params = Map.merge(params, %{id: panel.fact.id, seen: panel.seen})
+
+    socket
+    |> assign(busy?: true, said: nil)
+    |> start_async({:act, ref, done}, fn -> LinkedMemory.act(instance, params) end)
+  end
+
+  defp act(socket, _done, _params), do: socket
 
   defp read(%{assigns: %{instance: instance, ref: ref} = assigns} = socket) do
     from = Map.take(assigns, [:project, :slug])
@@ -166,6 +226,30 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
   defp ask(instance, %{slug: slug}, ref), do: Fleet.read_thread(instance, slug, ["facts", ref])
 
   @impl Phoenix.LiveComponent
+  def handle_async({:act, ref, done}, answer, socket) do
+    # What was undone once has no Undo of its own.
+    {said, correcting} =
+      case answer do
+        {:ok, {:ok, change}} ->
+          undo = if done != "Undone", do: change
+          {%{text: "#{done} on #{socket.assigns.instance}.", undo: undo}, nil}
+
+        {:ok, {:error, why}} ->
+          {%{text: why, undo: nil}, socket.assigns.correcting}
+
+        {:exit, _reason} ->
+          text = "That did not finish. Look at the fact before you try again."
+          {%{text: text, undo: nil}, socket.assigns.correcting}
+      end
+
+    send(self(), :linked_fact_changed)
+    socket = assign(socket, busy?: false)
+
+    if ref == socket.assigns.ref,
+      do: {:noreply, socket |> assign(said: said, correcting: correcting) |> read()},
+      else: {:noreply, socket}
+  end
+
   def handle_async({:read, ref}, _late, %{assigns: %{ref: other}} = socket) when ref != other,
     do: {:noreply, socket}
 
@@ -183,7 +267,7 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
   # It is not there, or that machine keeps it to itself.
   def handle_async({:read, _ref}, {:ok, {:error, why}}, socket)
       when why == :not_found or elem(why, 0) in [:refused, :closed],
-      do: {:noreply, assign(socket, error: :gone)}
+      do: {:noreply, assign(socket, error: :gone, panel: nil, correcting: nil)}
 
   def handle_async({:read, _ref}, _failed, socket),
     do: {:noreply, assign(socket, error: :unread)}
@@ -203,6 +287,9 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
       glyph: Map.get(Facts.glyphs(), json["kind"], :note),
       changed_by: word(json["changed_by"]),
       now: word(json["now"]),
+      acts: Enum.filter(@acts, &(to_string(&1) in List.wrap(json["acts"]))),
+      seen: word(json["seen"]),
+      value: word(json["value"]) || "",
       conflict: nil,
       links: [],
       sources:
@@ -264,8 +351,32 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
         panel={@panel}
         close={@close}
         readonly
+        acts={if @here[@panel.fact.id], do: [], else: @panel.acts}
+        target={@myself}
+        correcting={@correcting}
         memory={@here[@panel.fact.id] && ~p"/memory?#{[fact: @here[@panel.fact.id]]}"}
-      />
+      >
+        <:note>
+          <div
+            :if={@said}
+            id="fact-said"
+            role="status"
+            class="mb-3 flex flex-wrap items-center gap-3 rounded-lg bg-well px-3 py-2 text-body-sm text-ink"
+          >
+            <span class="min-w-0 flex-1 wrap-anywhere">{@said.text}</span>
+            <.button
+              :if={@said.undo}
+              id="fact-undo"
+              intent={:recovery}
+              size="sm"
+              phx-click="undo"
+              phx-target={@myself}
+            >
+              Undo
+            </.button>
+          </div>
+        </:note>
+      </FactComponents.fact_panel>
       <.sheet
         :if={!@panel}
         id="fact-panel"

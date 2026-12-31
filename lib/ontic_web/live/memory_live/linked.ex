@@ -30,7 +30,11 @@ defmodule OnticWeb.MemoryLive.Linked do
      )}
   end
 
+  # What the page did there with one of them, or nil when only the list may be another.
   @impl Phoenix.LiveComponent
+  def update(%{said: said}, socket),
+    do: {:ok, socket |> assign(said: said, open: nil, correcting: nil) |> read()}
+
   def update(assigns, socket) do
     wanted = {assigns.machine, Map.take(assigns, [:tab, :q, :domain, :review, :project, :list])}
     changed? = wanted != socket.assigns.wanted
@@ -76,7 +80,12 @@ defmodule OnticWeb.MemoryLive.Linked do
   def handle_async(:act, {:ok, {_id, _done, {:error, why}}}, socket),
     do: {:noreply, socket |> assign(said: %{text: why, undo: nil}, correcting: nil) |> read()}
 
-  def handle_async(name, {:exit, _reason}, socket) when name in [:read, :act],
+  def handle_async(:act, {:exit, _reason}, socket) do
+    text = "That did not finish. Look at the row before you try again."
+    {:noreply, socket |> assign(said: %{text: text, undo: nil}) |> read()}
+  end
+
+  def handle_async(:read, {:exit, _reason}, socket),
     do: {:noreply, assign(socket, busy?: false, error: "That did not work. Try again.")}
 
   @impl Phoenix.LiveComponent

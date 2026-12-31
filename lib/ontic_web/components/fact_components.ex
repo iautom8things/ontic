@@ -282,9 +282,18 @@ defmodule OnticWeb.FactComponents do
     default: false,
     doc: "a linked machine's fact beside a thread: a drawer with no actions and no History"
 
+  attr :acts, :list,
+    default: nil,
+    doc:
+      "with `readonly`, what that machine lets the owner do with it: :confirm, :correct and :retire"
+
+  attr :target, :any, default: nil, doc: "the component that takes the taps, or the page"
+
+  slot :note, doc: "what stands above the statement, such as what a tap did"
+
   attr :memory, :string, default: nil, doc: "with `readonly`, the page here that acts on the fact"
 
-  def fact_panel(assigns) do
+  def fact_panel(%{acts: acts} = assigns) do
     assigns =
       assign(assigns,
         fact: assigns.panel.fact,
@@ -295,10 +304,10 @@ defmodule OnticWeb.FactComponents do
           save: "conflict-save",
           cancel: "conflict-cancel"
         },
-        confirm?: confirm?(assigns.panel),
-        override?: override?(assigns.panel),
-        correct?: retract?(assigns.panel.fact),
-        retract?: retract?(assigns.panel.fact),
+        confirm?: if(acts, do: :confirm in acts, else: confirm?(assigns.panel)),
+        override?: acts == nil and override?(assigns.panel),
+        correct?: if(acts, do: :correct in acts, else: retract?(assigns.panel.fact)),
+        retract?: if(acts, do: :retire in acts, else: retract?(assigns.panel.fact)),
         conflict_card: assigns.panel[:conflict_card]
       )
 
@@ -346,8 +355,15 @@ defmodule OnticWeb.FactComponents do
         id="fact-panel-body"
         class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-3.5 pb-6"
       >
+        {render_slot(@note)}
         <%= if @correcting do %>
-          <.form for={@correcting} id="correct-form" phx-submit="save-correction" class="mb-4">
+          <.form
+            for={@correcting}
+            id="correct-form"
+            phx-submit="save-correction"
+            phx-target={@target}
+            class="mb-4"
+          >
             <label for="correct-value" class="mb-1.5 block text-meta font-semibold text-graphite">
               {if @fact.predicate == "agreement", do: "Change decision", else: "Correct the value"}
             </label>
@@ -692,7 +708,7 @@ defmodule OnticWeb.FactComponents do
         <.button navigate={@memory} id="fact-open-memory" intent={:secondary}>Open in Memory</.button>
       </footer>
       <footer
-        :if={!@readonly and (@correct? or @confirm? or @override? or @retract?)}
+        :if={(!@readonly or @acts != nil) and (@correct? or @confirm? or @override? or @retract?)}
         id="fact-actions"
         class="grid shrink-0 auto-cols-fr grid-flow-col gap-2 border-t border-line bg-raised px-4 pt-3 pb-safe-sheet max-desk:rounded-none desk:rounded-b-xl desk:pb-3"
       >
@@ -702,6 +718,7 @@ defmodule OnticWeb.FactComponents do
             intent={:tertiary}
             type="button"
             phx-click="cancel-correct"
+            phx-target={@target}
           >
             Cancel
           </.button>
@@ -717,6 +734,7 @@ defmodule OnticWeb.FactComponents do
             :if={@confirm?}
             id="fact-confirm"
             phx-click="confirm"
+            phx-target={@target}
             phx-value-ref={@fact.ref}
           >
             <.icon name="hero-check-mini" class="size-4" /> Confirm
@@ -726,6 +744,7 @@ defmodule OnticWeb.FactComponents do
             id="fact-correct"
             intent={:tertiary}
             phx-click="correct"
+            phx-target={@target}
             phx-value-ref={@fact.ref}
           >
             <.icon name="hero-pencil-mini" class="size-4" /> {if @fact.predicate == "agreement",
@@ -746,6 +765,7 @@ defmodule OnticWeb.FactComponents do
             id="fact-retract"
             intent={:tertiary}
             phx-click="retract"
+            phx-target={@target}
             phx-value-ref={@fact.ref}
           >
             {if @fact.predicate == "agreement", do: "Retire", else: "Retract"}

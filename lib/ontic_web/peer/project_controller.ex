@@ -29,6 +29,9 @@ defmodule OnticWeb.Peer.ProjectController do
     * `GET /peer/v1/operator/projects/:slug/list` - one page of the facts that Truth Health counts,
       or of the decisions that need attention or are history
       (ontic.web.project.req.linked_truth_lists).
+    * `GET /peer/v1/operator/projects/:slug/impact` - what the changed decision `ref` affects, and
+      `POST /peer/v1/operator/projects/:slug/decisions` - a new decision of the owner, with a
+      `title` and its `text` (ontic.web.project.req.linked_decide).
     * `GET /peer/v1/operator/projects/:slug/fact` - the fact `ref` with its sources.
 
     * `GET /peer/v1/operator/projects/:slug/sources` - one page of its sources, and
@@ -157,6 +160,17 @@ defmodule OnticWeb.Peer.ProjectController do
       )
     )
   end
+
+  def impact(conn, %{"slug" => slug} = params),
+    do:
+      answer(
+        conn,
+        slug,
+        LinkedTruth.answer_impact(slug, params["ref"], conn.assigns.peer_domains)
+      )
+
+  def decide(conn, %{"slug" => slug} = params),
+    do: answer(conn, slug, LinkedTruth.add(slug, params, conn.assigns.peer_domains))
 
   def fact(conn, %{"slug" => slug} = params),
     do:

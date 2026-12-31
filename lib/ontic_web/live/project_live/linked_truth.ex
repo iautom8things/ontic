@@ -17,7 +17,8 @@ defmodule OnticWeb.ProjectLive.LinkedTruth do
   alias OnticWeb.LinkedTruth
   alias OnticWeb.ProjectLive.Truth
 
-  def new, do: %{date: nil, changes?: false, list: "current", found: nil, silent: nil}
+  def new,
+    do: %{date: nil, changes?: false, list: "current", found: nil, silent: nil, impact: nil}
 
   @doc """
   Takes the day, or which decisions to list, from the page's address. Another day starts empty.
@@ -47,8 +48,43 @@ defmodule OnticWeb.ProjectLive.LinkedTruth do
 
   def read(socket), do: socket
 
+  @doc "Asks what the changed decision `ref` affects there, one at a time."
+  def scan(%{assigns: %{instance: name, slug: slug, truth: truth}} = socket, ref) do
+    if truth.impact != :loading and List.keymember?(revisions(truth), ref, 0),
+      do:
+        socket
+        |> change(impact: :loading)
+        |> start_async({:linked_impact, ref}, fn -> LinkedTruth.impact(name, slug, ref) end),
+      else: socket
+  end
+
+  # The day or the decision can be another one by now.
+  def scanned(%{assigns: %{truth: %{impact: :loading} = truth}} = socket, ref, answer) do
+    impact =
+      with true <- List.keymember?(revisions(truth), ref, 0), {:ok, {_ok, report}} <- answer do
+        report
+      else
+        false -> :stale
+        {:exit, _reason} -> "That did not work. Try again."
+      end
+
+    change(socket, impact: impact)
+  end
+
+  def scanned(socket, _ref, _late), do: socket
+
+  @doc "The changed decisions there. An older Ontic names none and takes no new one."
+  def revisions(%{found: %{revisions: [_ | _] = revisions}}), do: revisions
+  def revisions(_none), do: []
+
+  def decides?(%{found: %{revisions: revisions}}), do: is_list(revisions)
+  def decides?(_unread), do: false
+
   def answered(socket, {:ok, {:ok, found}}), do: change(socket, found: found, silent: nil)
-  def answered(socket, {:ok, {:gone, why}}), do: change(socket, found: nil, silent: why)
+
+  def answered(socket, {:ok, {:gone, why}}),
+    do: change(socket, found: nil, silent: why, impact: nil)
+
   def answered(socket, {:ok, {:error, why}}), do: change(socket, silent: why)
 
   def answered(socket, {:exit, _reason}),

@@ -9,8 +9,9 @@ defmodule OnticWeb.LinkedTruth do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.Store
-  alias Ontic.{Ontology, Repo}
-  alias Ontic.Ontology.Fact
+  alias Ontic.{Ontology, Paths, Repo}
+  alias Ontic.Ontology.{Fact, ImpactScan, Resolver}
+  alias OnticWeb.Components.FactAuthorSheet
   alias OnticWeb.{LinkedAsk, LinkedMemory, LinkedProjects, MemoryFacts}
   alias OnticWeb.Peer.ReadController
   alias OnticWeb.ProjectLive.{Facts, Truth}
@@ -24,7 +25,16 @@ defmodule OnticWeb.LinkedTruth do
           links: [map()],
           rows: [map()],
           capped?: boolean(),
-          health: %{String.t() => non_neg_integer()} | nil
+          health: %{String.t() => non_neg_integer()} | nil,
+          revisions: [{String.t(), String.t()}] | nil
+        }
+
+  @typedoc "What a changed decision affects there, as `Ontic.Ontology.ImpactScan` finds it."
+  @type report :: %{
+          will: [String.t()],
+          may: [{String.t(), pos_integer(), String.t()}],
+          missing: [String.t()],
+          reason: String.t()
         }
 
   ## The machine that answers
@@ -61,6 +71,7 @@ defmodule OnticWeb.LinkedTruth do
          "rows" =>
            if(truth.at, do: Enum.map(truth.rows, &row_json(&1, project, labels)), else: []),
          "capped" => truth.capped?,
+         "revisions" => if(truth.at, do: [], else: revisions(project, only)),
          "health" => project |> Facts.stats(only) |> Map.take(Facts.reviews())
        }}
     end
@@ -73,6 +84,58 @@ defmodule OnticWeb.LinkedTruth do
     |> LinkedMemory.row_json(project)
     |> Map.merge(%{kind: Facts.item(fact, project).kind_key, change: change})
   end
+
+  defp revisions(project, only) do
+    for {ref, {_old, fact}} <- ImpactScan.changes(Resolver.agreements(project, only)),
+        do: %{ref: ref, name: fact.subject.name}
+  end
+
+  @doc """
+  What the changed decision `ref` of the project `slug` affects here, for a link that serves
+  `domains`. No folder of this machine is named.
+  """
+  @spec answer_impact(String.t(), term(), LinkedProjects.domains()) ::
+          {:ok, map()} | {:error, String.t()} | :none
+  def answer_impact(slug, ref, domains) do
+    with {:ok, project} <- LinkedProjects.shared(slug, domains) do
+      case ImpactScan.run(project, ref, one(domains)) do
+        nil ->
+          {:error, "Reload the current decisions and try again."}
+
+        report ->
+          may = for {at, line, text} <- report.may, do: %{source: at, line: line, text: text}
+          missing = for source <- report.missing, do: inside(source, project.workdir)
+          {:ok, %{report | may: may, missing: Enum.uniq(missing)}}
+      end
+    end
+  end
+
+  defp inside(root, root) when is_binary(root), do: "The project's folder"
+
+  # A link in the folder can lead out of it.
+  defp inside(source, root),
+    do: source |> String.replace_prefix("#{root}/", "") |> Paths.names_only()
+
+  @doc """
+  Adds a decision of the owner to the project `slug` here, as Add decision does. Answers the fact
+  and the change, for Undo.
+  """
+  @spec add(String.t(), map(), LinkedProjects.domains()) ::
+          {:ok, map()} | {:error, String.t()} | :none
+  def add(slug, params, domains) do
+    with {:ok, project} <- LinkedProjects.shared(slug, domains),
+         {:ok, %{fact: fact}} <-
+           FactAuthorSheet.decide(
+             project,
+             text(params["title"], 200),
+             text(params["text"], 10_000)
+           ) do
+      {:ok, %{"id" => fact.id, "change" => Facts.last_change(fact.id)}}
+    end
+  end
+
+  defp text("" <> text, most), do: String.slice(text, 0, most)
+  defp text(_none, _most), do: ""
 
   defp ids(refs),
     do: Map.new(Repo.all(from f in Fact, where: f.ref in ^refs, select: {f.ref, f.id}))
@@ -94,9 +157,13 @@ defmodule OnticWeb.LinkedTruth do
     end
   end
 
-  defp seen_by(json, nil), do: json
-
-  defp seen_by(json, only), do: if(MemoryFacts.get(json.id, only), do: json)
+  # One about a thing that is gone reads as it stands, and takes no tap.
+  defp seen_by(json, only) do
+    case MemoryFacts.get(json.id, only) do
+      nil -> if only == nil, do: json
+      fact -> Map.merge(json, LinkedMemory.taps(%{fact | needs_review: json.needs_review}))
+    end
+  end
 
   defp one(domains), do: with([only] <- Enum.uniq(domains), do: only, else: (_both -> nil))
 
@@ -120,7 +187,8 @@ defmodule OnticWeb.LinkedTruth do
          links: links(json["links"]),
          rows: rows(json["rows"], domains),
          capped?: json["capped"] == true,
-         health: health(json["health"])
+         health: health(json["health"]),
+         revisions: revisions(json["revisions"])
        }}
     else
       nil -> {:error, LinkedAsk.away(name, "map and changes")}
@@ -128,6 +196,12 @@ defmodule OnticWeb.LinkedTruth do
       {:error, why} -> {:error, if(date != nil or lists?(name), do: why)}
     end
   end
+
+  # An older Ontic names none, and takes no decision from here either.
+  defp revisions(rows) when is_list(rows),
+    do: for(%{"ref" => "" <> ref, "name" => "" <> name} <- rows, do: {ref, name})
+
+  defp revisions(_none), do: nil
 
   defp health(%{} = counts) do
     counts = Map.take(counts, Facts.reviews())
@@ -168,6 +242,44 @@ defmodule OnticWeb.LinkedTruth do
 
   defp word("" <> _ = word) when word != "", do: word
   defp word(_none), do: nil
+
+  @doc "What the changed decision `ref` of project `slug` affects on the machine `name`."
+  @spec impact(String.t(), String.t(), String.t()) :: {:ok, report()} | {:error, String.t()}
+  def impact(name, slug, ref) do
+    # It reads the files, the tickets and the conversations of the project there.
+    case LinkedProjects.ask(name, slug, "impact", "checks of a change", [ref: ref], wait: :long) do
+      {:ok, json} ->
+        {:ok,
+         %{
+           will: words(json["will"]),
+           may:
+             for(
+               %{"source" => "" <> source, "line" => line, "text" => "" <> text} <-
+                 List.wrap(json["may"]),
+               is_integer(line),
+               do: {source, line, text}
+             ),
+           missing: words(json["missing"]),
+           reason: word(json["reason"]) || ""
+         }}
+
+      {_silent, why} ->
+        {:error, why}
+    end
+  end
+
+  defp words(list), do: for("" <> word <- List.wrap(list), do: word)
+
+  @doc "Adds a decision to project `slug` on the machine `name`, once. Answers the change, for Undo."
+  @spec decide(String.t(), String.t(), map()) ::
+          {:ok, %{id: String.t(), change: String.t() | nil}} | {:error, String.t()}
+  def decide(name, slug, params) do
+    case LinkedAsk.post(name, LinkedProjects.path(slug, "decisions"), params) do
+      {:ok, %{"id" => "" <> id} = json} -> {:ok, %{id: id, change: word(json["change"])}}
+      {:ok, _unreadable} -> {:error, LinkedAsk.undone(name, :late)}
+      {:error, why} -> {:error, LinkedAsk.undone(name, why)}
+    end
+  end
 
   @doc "The fact `ref` of project `slug` on the machine `name`, as `answer_fact/3` sends it."
   @spec fact(String.t(), String.t(), String.t()) ::
