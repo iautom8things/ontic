@@ -40,12 +40,15 @@ defmodule OnticWeb.ThreadLive.Kept do
   # A closed one only holds its text. Oban deletes ended jobs, so it stays a scheduled one.
   @closed 30 * 24 * 60 * 60
 
+  @registry Ontic.Runtime.Registry
+
   @typedoc "A thread here by its slug, or one on another machine."
   @type place :: String.t() | {instance :: String.t(), slug :: String.t()}
 
   @doc """
   Keeps the message for `place` and answers the bubble that shows it. `opens: true` says that
-  it is the first one of a new thread, which goes out at once.
+  it is the first one of a new thread, which goes out at once. `at` is when it was written,
+  for one that was tried first: it goes before those written after it.
   """
   @spec keep(place(), String.t(), String.t(), [map()], keyword()) :: map()
   def keep(place, message_id, text, attachments \\ [], opts \\ []) do
@@ -60,7 +63,8 @@ defmodule OnticWeb.ThreadLive.Kept do
         "text" => text,
         "attachments" => %{"images" => images, "files" => files},
         "starter" => opts[:starter],
-        "opens" => opts[:opens] == true
+        "opens" => opts[:opens] == true,
+        "written" => DateTime.to_iso8601(opts[:at] || DateTime.utc_now())
       }
       |> new(if opts[:opens], do: [], else: [schedule_in: @soon])
       |> Oban.insert!()
@@ -70,9 +74,29 @@ defmodule OnticWeb.ThreadLive.Kept do
     entry
   end
 
-  @doc "Whether a message for `place` still waits, so a later one waits behind it."
+  @doc """
+  Says that this process sends a message to another machine's thread at once. The messages kept
+  for `place` wait behind it until `answered/1`, or until this process ends.
+  """
+  @spec on_its_way(place()) :: :ok
+  def on_its_way(place) do
+    _ = Registry.register(@registry, sending(place), nil)
+    :ok
+  end
+
+  @doc "Ends `on_its_way/1` for the thread `key` (`Ontic.Fleet.Remote.key/2`)."
+  @spec answered(String.t()) :: :ok
+  def answered(key), do: Registry.unregister(@registry, Runtime.registry_key({:sending, key}))
+
+  defp on_its_way?({_, _} = place), do: Registry.lookup(@registry, sending(place)) != []
+  defp on_its_way?(_here), do: false
+
+  defp sending({instance, slug}),
+    do: Runtime.registry_key({:sending, Remote.key(instance, slug)})
+
+  @doc "Whether a message for `place` still waits or is on its way, so a later one waits behind it."
   @spec waiting?(place()) :: boolean()
-  def waiting?(place), do: jobs(place) != []
+  def waiting?(place), do: on_its_way?(place) or jobs(place) != []
 
   @doc "Whether the message is kept here or a session has it already."
   @spec known?(String.t()) :: boolean()
@@ -128,7 +152,7 @@ defmodule OnticWeb.ThreadLive.Kept do
   def perform(%Oban.Job{args: args} = job) do
     place = place(args)
 
-    if Enum.any?(jobs(place), &(&1.id < job.id)),
+    if on_its_way?(place) or ahead_of(jobs(place), job.id) != [],
       do: {:snooze, @soon},
       else: send_to(place, args, job)
   end
@@ -243,8 +267,10 @@ defmodule OnticWeb.ThreadLive.Kept do
 
   # What became of job `id` changes what those behind it wait for: `ahead`, or nothing.
   defp tell_later(place, id, ahead) do
-    for job <- jobs(place), job.id > id, do: broadcast(place, {:said, entry(job, ahead)})
+    for job <- jobs(place), job.id != id, do: broadcast(place, {:said, entry(job, ahead)})
   end
+
+  defp ahead_of(jobs, id), do: Enum.take_while(jobs, &(&1.id != id))
 
   # The oldest message that waits, once it is refused. It holds up all behind it.
   defp refused_ahead(place) do
@@ -278,9 +304,13 @@ defmodule OnticWeb.ThreadLive.Kept do
       where: j.state in ["available", "scheduled", "executing", "retryable"]
     )
     |> Repo.all()
-    |> Enum.sort_by(& &1.id)
+    |> Enum.sort_by(&{written(&1), &1.id})
     |> Enum.filter(&(place == :any or place(&1.args) == place))
   end
+
+  # When it was written, which an older job does not say.
+  defp written(%{args: %{"written" => at}}), do: at
+  defp written(%{inserted_at: at}), do: DateTime.to_iso8601(at)
 
   defp job(message_id), do: Enum.find(kept(:any), &(&1.args["message_id"] == message_id))
 
@@ -289,7 +319,7 @@ defmodule OnticWeb.ThreadLive.Kept do
   defp entry(%Oban.Job{} = job, nil), do: entry(job)
 
   defp entry(%Oban.Job{id: id} = job, %Oban.Job{id: ahead, args: first}) do
-    if ahead < id and not is_map_key(job.args, "closed") do
+    if ahead != id and not is_map_key(job.args, "closed") do
       by = first["instance"] || "this thread"
       words = "Waits for the message before it, which #{by} refused"
       %{entry(job) | kept: words, behind: first["message_id"]}

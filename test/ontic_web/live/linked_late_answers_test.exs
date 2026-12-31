@@ -2,6 +2,7 @@ defmodule OnticWeb.LinkedLateAnswersTest do
   # A linked machine answers after the page moved on to another thread. Its answer belongs to
   # the thread that asked. Each test's fleet, topic and stub are its own.
   use OnticWeb.ConnCase, async: true
+  use Oban.Testing, repo: Ontic.Repo
 
   @moduletag :web_threads
 
@@ -227,6 +228,88 @@ defmodule OnticWeb.LinkedLateAnswersTest do
     assert_receive {:held, "cancel", back}, 1_000
     answer(view, back, {:answer, 200, %{"outcome" => "cancelled", "text" => "Edit me"}})
     assert_push_event(view, "composer:restore", %{text: "Edit me"})
+  end
+
+  # Each job once, newest first, so only the jobs themselves can keep the order.
+  defp run_jobs do
+    for job <- Enum.sort_by(all_enqueued(worker: Kept), & &1.id, :desc) do
+      with :ok <- Kept.perform(job), do: Ontic.Repo.delete!(job)
+    end
+  end
+
+  # annex takes each message that a job brings, and the test hears the ids in order.
+  defp taken_by_jobs(times) do
+    run = Task.async(fn -> for _ <- 1..times, do: run_jobs() end)
+
+    mids =
+      for _ <- 1..times do
+        assert_receive {:held, "send", call}, 1_000
+        assert_receive {:asked, "send", %{"message_id" => mid}}
+        send(call, {:answer, 200, %{"outcome" => "ok"}})
+        mid
+      end
+
+    Task.await(run)
+    mids
+  end
+
+  defp write_three(view) do
+    first = say(view, "First", "m-1")
+    assert_receive {:asked, "send", %{"message_id" => "m-1"}}
+
+    for {text, mid} <- [{"Second", "m-2"}, {"Third", "m-3"}] do
+      view
+      |> element("#composer")
+      |> render_hook("send", %{"text" => text, "message_id" => mid})
+    end
+
+    first
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_late_answers"
+  test "messages behind one with no answer wait for it, and go in order", %{conn: conn} do
+    annex!()
+    view = open!(conn)
+    first = write_three(view)
+    assert has_element?(view, "#entry-you-m-2 + #entry-you-m-3", "Third")
+    assert kept("triage-pm") == ["Second", "Third"]
+    run_jobs()
+    refute_received {:held, "send", _call}
+
+    answer(view, first, {:answer, 200, %{"outcome" => "ok"}})
+    assert taken_by_jobs(2) == ["m-2", "m-3"]
+    assert kept("triage-pm") == []
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_late_answers"
+  test "messages that wait behind another arrive when the page is gone", %{conn: conn} do
+    annex!()
+    view = open!(conn)
+    # annex has the first. The page ends before it hears so.
+    write_three(view)
+    ref = Process.monitor(view.pid)
+    Process.flag(:trap_exit, true)
+    Process.exit(view.pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, _pid, :killed}
+
+    assert taken_by_jobs(2) == ["m-2", "m-3"]
+    assert kept("triage-pm") == []
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_late_answers"
+  test "a first message that annex did not take in time goes before those behind it", %{
+    conn: conn
+  } do
+    annex!()
+
+    for {elsewhere, n} <- Enum.with_index([nil | @elsewhere]) do
+      view = open!(conn)
+      first = write_three(view)
+      if elsewhere, do: render_patch(view, elsewhere)
+      answer(view, first, {:answer, :timeout})
+      assert {n, kept("triage-pm")} == {n, ["First", "Second", "Third"]}
+      assert taken_by_jobs(3) == ["m-1", "m-2", "m-3"]
+    end
   end
 
   @tag spec: "ontic.web.threads.req.linked_late_answers"
