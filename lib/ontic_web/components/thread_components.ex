@@ -814,6 +814,10 @@ defmodule OnticWeb.ThreadComponents do
     doc:
       "the page's path when the thread runs on another machine, whose header holds some of these"
 
+  attr :activity, :boolean,
+    default: false,
+    doc: "on the phone the Workbench button stands in Activity's place, so it is here"
+
   def thread_more(assigns) do
     assigns = assign(assigns, :pre, if(assigns.linked, do: "more-", else: ""))
 
@@ -842,6 +846,15 @@ defmodule OnticWeb.ThreadComponents do
           <.icon name="hero-magnifying-glass-mini" class="size-4" /> Search
         </.button>
         <OnticWeb.ThreadPanel.from_more />
+        <.button
+          :if={@activity}
+          id="thread-more-activity"
+          intent={:tertiary}
+          class="w-full justify-start! gap-2 desk:hidden"
+          phx-click={from_more("inspect_tab", %{tab: "evidence"})}
+        >
+          <.icon name="hero-view-columns-mini" class="size-4" /> Activity
+        </.button>
         <.thread_section thread={@thread} />
         <.button
           id="thread-more-annotate"

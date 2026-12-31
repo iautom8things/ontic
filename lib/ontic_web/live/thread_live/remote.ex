@@ -5017,10 +5017,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   # A pending hold wins, as on every page: the thread waits on the owner.
   defp worked_out(%{remote: remote} = assigns) do
     holds = holds(assigns.attention, remote)
+    briefs = briefs(holds)
 
     %{
       holds: holds,
-      briefs: briefs(holds),
+      briefs: briefs,
+      asks: Enum.count(briefs, & &1.asks?),
       shows: shown_briefs(remote, assigns.domain_focus),
       widgets?: widget_briefs(remote.shown, assigns.domain_focus) != [],
       asked_elsewhere: QuickAct.questions(assigns.attention, nil, Enum.map(holds, & &1.id)),
@@ -5173,6 +5175,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           mode={@remote.mode}
           info_open={@remote.info}
           find_open={@remote.search != nil}
+          activity={@asks > 0 and activity?(@remote)}
         />
         <.thread_sheets thread={@remote.thread} />
         <.turn_index />
@@ -5222,7 +5225,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             presence={@linked_presence}
             permission?={@permission?}
             diff?={@diff?}
-            asks={Enum.count(@briefs, & &1.asks?)}
+            asks={@asks}
           />
           <OnticWeb.WorkerComponents.thread_worker :if={@remote.worker} identity={@remote.worker.key}>
             <OnticWeb.WorkerComponents.remote_worker_object worker={@remote.worker} in_thread />
@@ -5843,12 +5846,9 @@ defmodule OnticWeb.ThreadLive.Remote do
         class="max-desk:hidden @max-sm:hidden"
       />
       <.last_sent />
-      <%!-- On the phone the machine's name needs the room, and the pill leads there. --%>
-      <ThreadPanel.toggle
-        count={@asks}
-        open={@remote.workbench != nil}
-        class="max-desk:hidden"
-      />
+      <%!-- On the phone the machine's name needs room too, so while something waits this
+      stands in Activity's place, and More has Activity. --%>
+      <ThreadPanel.toggle count={@asks} open={@remote.workbench != nil} tight />
       <.button
         :if={activity?(@remote)}
         id="inspector-toggle"
@@ -5861,7 +5861,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             do: Fleet.thread_path(@remote.instance, @remote.slug),
             else: activity_path(@remote, "latest")
         }
-        class="desk:@max-lg:-mx-1"
+        class={["desk:@max-lg:-mx-1", @asks > 0 && "max-desk:hidden"]}
       >
         <.icon name="hero-view-columns" class="size-5" />
         <span class="max-desk:sr-only @max-2xl:sr-only">Activity</span>
