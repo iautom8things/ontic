@@ -23,6 +23,7 @@ async (page, {act}) => {
         const of = el => { const {left, right, top, bottom} = el.getBoundingClientRect(); return {left, right, top, bottom} }
         const chat = node.querySelector("[data-card-chat]")
         return {card: of(node), chat: of(chat), write: of(chat.querySelector("[data-write]")), foot: of(node.querySelector("[id$=-controls]")),
+          last: of(chat.querySelector("ol > li:last-child") || chat), band: of(node.querySelector("[data-card-foot]") || node.querySelector("[id$=-controls]")),
           stage: of(node.parentElement), wide: node.scrollWidth > node.clientWidth + 1 || chat.scrollWidth > chat.clientWidth + 1}
       })
       let is = await places()
@@ -42,6 +43,11 @@ async (page, {act}) => {
       await tab.waitForTimeout(300)
       is = await places()
       want(!is.wide, "something is wider than its place")
+      // The newest answer and the field are in sight once it came, with no scroll.
+      const end = beside ? is.write.top : is.band.top
+      want(is.last.bottom <= end + 1, "the newest answer lies under what sticks: " + is.last.bottom + " > " + end)
+      want(beside || is.write.bottom <= end + 1, "the field lies under the answer buttons: " + is.write.bottom + " > " + end)
+      await tab.screenshot({path: proof + "/side-by-side-asked-" + at + ".png"})
       if (beside) {
         want(is.chat.left >= is.card.right - 1, "the questions are not beside the card: " + JSON.stringify(is))
         want(Math.abs(is.chat.top - is.stage.top) <= 1 && Math.abs(is.chat.bottom - is.stage.bottom) <= 1, "the questions do not take the whole height")

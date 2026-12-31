@@ -729,7 +729,14 @@ defmodule OnticWeb.Components.CardChat do
             // A new line pushes the field out of a card that scrolls. The newest words come first.
             inReach() {
               this.state = this.el.dataset.state
-              this.el.querySelector("[data-write]")?.scrollIntoView({block: "nearest"})
+              const write = this.el.querySelector("[data-write]")
+              if (!write) return
+              // In the workbench the card's buttons stick over its end, as tall as their labels make them.
+              const foot = this.el.closest(".o-workbench-item")?.querySelector("[data-card-foot], [id$='-controls']")
+              if (foot) write.style.setProperty("scroll-margin-bottom", foot.offsetHeight + 8 + "px", "important")
+              write.scrollIntoView({block: "nearest"})
+              // Beside the card the questions scroll by themselves, and the field sticks in sight.
+              this.el.parentElement.scrollTo(0, this.el.parentElement.scrollHeight)
             },
             box() { return this.one ? this.el.parentElement.parentElement : this.el },
             field() { return this.box().querySelector(this.one ? "[data-card-foot] .o-own-words textarea" : "textarea[name=question]") },
