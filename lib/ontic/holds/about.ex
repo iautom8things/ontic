@@ -27,9 +27,10 @@ defmodule Ontic.Holds.About do
   alias Ontic.{Artifacts, Attachments, Parts, Repo}
   alias Ontic.Fleet.{Contents, Remote}
   alias Ontic.Holds.Hold
+  alias Ontic.Messages.Files
   alias Ontic.Ops.Disk
   alias Ontic.Sessions.Session
-  alias Ontic.Tools.Thread
+  alias Ontic.Tools.{Context, Thread}
 
   @max 6
   # A question waits no longer than this for its copies.
@@ -348,6 +349,7 @@ defmodule Ontic.Holds.About do
       why =~ ~r/\bMB\b|too (?:big|large)|over \d/ -> "it is too big"
       why =~ "could not check" -> @unchecked
       why =~ ~r/secrets|credentials/ -> "it can hold secrets"
+      why =~ "is personal" -> "it is personal, and this thread is for work"
       why =~ "showed no such" -> "this thread did not show it"
       why =~ ~r/not a text file|Choose a PNG/ -> "Ontic cannot show this kind of file"
       why =~ "is a folder" -> "it is a folder"
@@ -381,29 +383,61 @@ defmodule Ontic.Holds.About do
   end
 
   defp copy(session, name) do
-    ext = name |> Path.extname() |> String.downcase()
-
     cond do
       name =~ @part -> shown_part(session, name)
       name =~ @image -> shown_image(session, name)
-      ext in [".html", ".htm"] -> page(session, name)
-      ext in @pictures -> picture(session, name)
-      true -> text(session, name, if(ext in [".md", ".markdown"], do: "markdown", else: "text"))
+      true -> with {:ok, real} <- source(session, name), do: file(session, name, real)
     end
   end
 
-  defp picture(session, path),
-    do: with({:ok, ref} <- Thread.image(session, path), do: {:ok, image(ref)})
+  # Where the file really lies. The copy counts as the thread's own from then on, also for a
+  # linked machine, so a work thread copies nothing personal, whatever link leads there.
+  defp source(session, name) do
+    scope = Context.read_scope(session)
+
+    with path when is_binary(path) <- Thread.resolve(name, Thread.workdir(session)),
+         {:ok, real} <- Disk.realpath(path),
+         false <- Files.personal?(path, scope) or Files.personal?(real, scope),
+         {:ok, _stat} <- Disk.stat(real) do
+      {:ok, real}
+    else
+      nil -> {:error, "give an absolute path, since this session has no working folder."}
+      true -> {:error, "it is personal, and this session works in work."}
+      {:error, :enoent} -> {:error, "no such file."}
+      {:error, why} -> {:error, "it could not be read: #{Disk.format_error(why)}"}
+    end
+  end
+
+  defp file(session, given, real) do
+    name = Path.basename(given)
+    ext = name |> Path.extname() |> String.downcase()
+
+    cond do
+      Thread.secret?(Path.expand(given, Thread.workdir(session) || "/")) ->
+        {:error, "it can hold secrets, so Ontic does not show it."}
+
+      ext in [".html", ".htm"] ->
+        page(session, name, real)
+
+      ext in @pictures ->
+        picture(session, name, real)
+
+      true ->
+        text(session, name, real, if(ext in [".md", ".markdown"], do: "markdown", else: "text"))
+    end
+  end
+
+  defp picture(session, name, real),
+    do: with({:ok, ref} <- Thread.image(session, real), do: {:ok, image(%{ref | name: name})})
 
   # What is no text may be a picture without its extension.
-  defp text(session, path, kind) do
-    name = Path.basename(path)
-
-    with {:ok, text} <- Thread.text(session, path, @text_bytes),
+  defp text(session, name, real, kind) do
+    with {:ok, text} <- Thread.text(session, real, @text_bytes),
          {:ok, id} <- store(session, text, name) do
       {:ok, %{"kind" => kind, "id" => id, "name" => clip(name)}}
     else
-      {:error, why} -> with {:error, _no_picture} <- picture(session, path), do: {:error, why}
+      {:error, why} ->
+        with {:error, _no_picture} <- picture(session, name, real), do: {:error, why}
     end
   end
 
@@ -447,21 +481,9 @@ defmodule Ontic.Holds.About do
     }
   end
 
-  defp page(session, path) do
-    spec = %{"title" => Path.basename(path), "path" => path}
-    input = %{"kind" => "html", "spec" => spec}
-
-    workdir = Thread.workdir(session)
-
-    with :ok <- there(Thread.resolve(path, workdir)),
-         {:ok, part} <- checked(input, workdir: workdir),
-         do: keep(session, part)
-  end
-
-  defp there(path) do
-    if is_binary(path) and Disk.stat(path) == {:error, :enoent},
-      do: {:error, "no such file."},
-      else: :ok
+  defp page(session, name, real) do
+    input = %{"kind" => "html", "spec" => %{"title" => name, "path" => name}}
+    with {:ok, part} <- checked(input, path: real), do: keep(session, part)
   end
 
   defp shown_part(session, ref) do
@@ -519,7 +541,8 @@ defmodule Ontic.Holds.About do
 
     try do
       with :ok <- File.write(path, text),
-           {:ok, ref} <- Attachments.put_file(Attachments.scope(session), path, name) do
+           {:ok, ref} <-
+             Attachments.put_file(Attachments.scope(session), path, name, text: true) do
         {:ok, ref.id}
       else
         {:error, reason} -> {:error, Attachments.file_message(reason)}

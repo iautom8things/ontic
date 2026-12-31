@@ -50,6 +50,17 @@ defmodule Ontic.Holds.AboutTest do
       }
   end
 
+  defmodule Planted do
+    @behaviour Ontic.Secrets
+    @impl Ontic.Secrets
+    def screen(text, _opts) do
+      case :binary.match(text, "PLANTED") do
+        :nomatch -> :clean
+        {at, length} -> {:found, [%{kind: "api_key", start: at, length: length}]}
+      end
+    end
+  end
+
   setup do
     ToolsHelpers.clean_secrets(%{})
     Ontic.TestEnv.put(Ontic.Harness, modules: %{claude: Stored})
@@ -195,6 +206,58 @@ defmodule Ontic.Holds.AboutTest do
     assert length(answer.not_attached) == 4
     refute Enum.any?(missing, &About.opens?/1)
     assert About.named([%{"question" => "Is docs/plan.md right?"}]) == ["docs/plan.md"]
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "a work thread copies nothing personal, whatever link leads there",
+       %{pm: pm, cwd: cwd} do
+    temp = Path.join(cwd, "kept")
+    File.write!(temp, "# Private")
+    owner = {:personal, Ecto.UUID.generate()}
+    {:ok, note} = Attachments.put_file(owner, temp, "note.md")
+    {:ok, picture} = Attachments.put(owner, @png, "home.png")
+    File.write!(temp, "<p>private</p>")
+    {:ok, page} = Attachments.put_file(owner, temp, "page.html")
+
+    links =
+      for {name, ref} <- [{"a.md", note}, {"b.png", picture}, {"c.html", page}] do
+        link = Path.join(cwd, name)
+        File.ln_s!(ref.path, link)
+        link
+      end
+
+    session = ToolsHelpers.session!(pm, %{harness: :claude, cwd: cwd, domain: :work})
+    given = [note.path | links]
+    {items, missing} = About.attach(session, given)
+    assert length(missing) == 4
+
+    for item <- items,
+        do: assert(item["why"] == "it is personal, and this thread is for work")
+
+    # Nor when an older card's file is opened later, here or for a linked machine.
+    old = for path <- given, do: %{"kind" => "gone", "name" => "a.md", "path" => path}
+    hold = %Holds.Hold{session_id: session.id, payload: %{"about" => old}}
+
+    for n <- 0..3 do
+      assert {:error, words} = About.open(hold, n)
+      assert words =~ "it is personal"
+    end
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "text that begins like a PDF is checked for secrets as any text is",
+       %{session: session, cwd: cwd} do
+    Ontic.TestEnv.put(Ontic.Secrets, impl: Planted)
+    for name <- ["a.md", "b.txt"], do: File.write!(Path.join(cwd, name), "%PDF-1.7 PLANTED")
+
+    {[markdown, text], []} = About.attach(session, ["a.md", "b.txt"])
+    assert {:ok, %{kind: :markdown, text: "%PDF-1.7 [redacted]"}} = About.load(markdown, nil)
+    assert {:ok, %{kind: :text, text: "%PDF-1.7 [redacted]"}} = About.load(text, nil)
+
+    # Without a check nothing is kept.
+    ToolsHelpers.unfinished_secrets()
+    {items, [_, _]} = About.attach(session, ["a.md", "b.txt"])
+    for item <- items, do: assert(item["why"] == "it could not be checked for secrets")
   end
 
   @tag spec: "ontic.attention.question_shows"

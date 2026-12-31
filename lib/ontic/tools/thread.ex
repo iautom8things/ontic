@@ -652,7 +652,7 @@ defmodule Ontic.Tools.Thread do
          :ok <- not_secret(real),
          {:ok, %File.Stat{type: :regular, size: size}} <- stat(real),
          :ok <- small(size, most),
-         {:ok, content} <- read(real),
+         {:ok, content} <- read(real, most),
          :ok <- text(content) do
       {:ok, real, content}
     end
@@ -687,9 +687,11 @@ defmodule Ontic.Tools.Thread do
       {:error,
        "it is #{Float.round(size / 1_000_000, 1)} MB, over the #{most / 1_000_000} MB Ontic shows here."}
 
-  defp read(path) do
-    case Disk.read(path) do
+  # It can have grown since its size was read.
+  defp read(path, most) do
+    case Disk.read_bounded(path, most) do
       {:ok, content} -> {:ok, content}
+      {:error, :too_large} -> small(most + 1, most)
       {:error, why} -> {:error, disk(why)}
     end
   end
