@@ -68,7 +68,7 @@ defmodule OnticWeb.LinkedHomeButtonsTest do
     {:ok, view, _html} = live(conn, "/")
     refute has_element?(view, card <> "-diagnose")
 
-    said = %{"home_actions" => true, "diagnose" => true, "operator" => "operator"}
+    said = %{"home_actions" => true, "operator" => "operator"}
     Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["capabilities"], said))
     {:ok, view, _html} = live(conn, "/")
 

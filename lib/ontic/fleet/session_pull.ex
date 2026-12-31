@@ -27,12 +27,12 @@ defmodule Ontic.Fleet.SessionPull do
   `fetch/4` streams one session into a staging file, stops past 512 MiB,
   and checks the bytes against the `x-ontic-sha256` the peer sent. For a
   grown session it takes `offset:` and `prefix_sha256:`
-  (`Ontic.Backfill.Tail.prefix/2`): a peer that advertises `backfill_tail`
+  (`Ontic.Backfill.Tail.prefix/2`): a peer that sends its `protocol_version`
   sends the new part alone, and an older one is sent no unknown key, so
   its fetch reads as before, and the whole file is checked and cut here.
   """
   alias Ontic.Backfill.{SessionDiscovery, Tail}
-  alias Ontic.Fleet.{Answer, Peer, Served, Store}
+  alias Ontic.Fleet.{Answer, Peer, Protocol, Remote, Served, Store}
   alias Ontic.Projects.Project
 
   @type host :: %{
@@ -92,7 +92,7 @@ defmodule Ontic.Fleet.SessionPull do
       peer.status != :online ->
         row(peer.name, :offline, nil)
 
-      not backfill?(peer) ->
+      not Remote.current?(peer) ->
         row(peer.name, :needs_update, nil)
 
       true ->
@@ -110,11 +110,6 @@ defmodule Ontic.Fleet.SessionPull do
       do: Enum.filter(list, &(Ontic.Archive.harness(&1) != nil))
 
   def harnesses(_peer), do: []
-
-  @doc "Whether a peer's last snapshot says it serves the backfill routes."
-  @spec backfill?(map()) :: boolean()
-  def backfill?(%{snapshot: %{"capabilities" => %{"backfill_sessions" => true}}}), do: true
-  def backfill?(_peer), do: false
 
   defp ask(name, project, harnesses) do
     body = %{"repo_key" => project.repo_key, "domain" => Atom.to_string(project.domain)}
@@ -161,11 +156,6 @@ defmodule Ontic.Fleet.SessionPull do
     }
   end
 
-  @doc "Whether a peer's last snapshot says its fetch sends a grown session's new part."
-  @spec tail?(map() | nil) :: boolean()
-  def tail?(%{snapshot: %{"capabilities" => %{"backfill_tail" => true}}}), do: true
-  def tail?(_peer), do: false
-
   @doc """
   Pulls `session` (`%{host:, harness:, profile:, session_id:}`) of `project` from
   its peer into `dest`, which must not exist: `{:ok, %{sha256:, size:}}`
@@ -180,8 +170,9 @@ defmodule Ontic.Fleet.SessionPull do
   @spec fetch(Project.t(), map(), Path.t(), keyword()) ::
           {:ok, map()} | {:error, String.t() | Tail.refusal()}
   def fetch(%Project{} = project, session, dest, opts \\ []) do
-    case {opts[:offset], tail?(Store.get(session.host))} do
-      {nil, _tail?} ->
+    # One that sends no number may answer with the whole session, so it is asked for that.
+    case {opts[:offset], Protocol.knows?(Store.get(session.host), :one_number)} do
+      {nil, _numbered?} ->
         pull(project, session, dest, %{})
 
       {offset, true} ->

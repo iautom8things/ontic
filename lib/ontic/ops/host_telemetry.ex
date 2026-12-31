@@ -20,7 +20,7 @@ defmodule Ontic.Ops.HostTelemetry do
   """
   use GenServer
 
-  alias Ontic.Fleet.Store
+  alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Ops.{DiskWatch, HostLoad}
   alias Ontic.Ops.HostTelemetry.{History, Readings, Working}
 
@@ -121,13 +121,10 @@ defmodule Ontic.Ops.HostTelemetry do
   """
   @spec linked(String.t(), atom()) :: t() | nil
   def linked(name, server \\ server()) do
-    case Store.get(name) do
-      %{snapshot: %{"capabilities" => %{"telemetry" => true}} = snapshot} ->
-        stored(server, {:linked, name}) || from_json(snapshot["telemetry"])
+    peer = Store.get(name)
 
-      _older_or_gone ->
-        nil
-    end
+    if Remote.current?(peer),
+      do: stored(server, {:linked, name}) || from_json(peer.snapshot["telemetry"])
   end
 
   @doc """

@@ -33,7 +33,6 @@ defmodule OnticWeb.LinkedBoardTest do
     snapshot =
       FleetStub.snapshot()
       |> Map.put("leads", [entry])
-      |> Map.update("capabilities", %{"tickets" => true}, &Map.put(&1, "tickets", true))
 
     FleetStub.online!("annex", snapshot, fn conn ->
       case conn.request_path do

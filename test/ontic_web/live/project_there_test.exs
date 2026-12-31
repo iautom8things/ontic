@@ -19,7 +19,7 @@ defmodule OnticWeb.ProjectThereTest do
   end
 
   # cedar calls the project "trees" and answers by path.
-  defp cedar!(repo, answers, capabilities \\ %{"tickets" => true, "artifacts" => true}) do
+  defp cedar!(repo, answers, capabilities \\ %{"artifacts" => true}) do
     entry = %{"slug" => "trees", "name" => "Trees", "domain" => "work", "repo" => repo}
     snapshot = Map.merge(FleetStub.snapshot(), %{"leads" => [Map.put(entry, "lead", nil)]})
     snapshot = Map.put(snapshot, "capabilities", capabilities)
@@ -271,7 +271,7 @@ defmodule OnticWeb.ProjectThereTest do
 
     test "of a machine that is older or away have a line that says so", c do
       mine = own!(c.project, "New plan", 1)
-      cedar!(c.repo, %{}, %{"tickets" => true})
+      cedar!(c.repo, %{}, %{})
       FleetStub.older!("cedar")
       view = pane(c.conn, c.project)
       assert rows(view) == [mine]

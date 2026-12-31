@@ -196,7 +196,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     page = page(%{"thread" => thread})
     base = "/peer/v1/operator/threads/" <> thread["slug"]
 
-    snapshot = Map.put(FleetStub.snapshot(), "capabilities", %{"tickets" => true})
+    snapshot = Map.put(FleetStub.snapshot(), "capabilities", %{})
 
     FleetStub.online!("annex", snapshot, fn conn ->
       case {conn.method, String.replace_prefix(conn.request_path, base, "")} do
@@ -2453,7 +2453,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     say.("m-broke")
     refute has_element?(view, "#composer-error-diagnose")
 
-    said = %{"diagnose" => true, "operator" => "operator"}
+    said = %{"operator" => "operator"}
     Store.update("annex", &put_in(&1, [:snapshot, "capabilities"], said))
     say.("m-off")
     refute has_element?(view, "#composer-error-diagnose")

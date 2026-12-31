@@ -3749,9 +3749,7 @@ defmodule Ontic.PhoneProbes do
         "capabilities" => %{
           "thread_pictures" => true,
           "mcpd_cards" => true,
-          "artifacts" => true,
-          "tickets" => true,
-          "telemetry" => true
+          "artifacts" => true
         }
       })
       |> Map.merge(%{

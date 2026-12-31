@@ -148,7 +148,7 @@ defmodule OnticWeb.LinkedCommandTest do
       page(%{outcome: "exited", exit_code: 2, finished_at: at, last_line: "2 tests failed"})
 
     failed = put_in(failed, [:routine, :failing_since], at)
-    said = %{"schedule_details" => true, "diagnose" => true, "operator" => "operator"}
+    said = %{"schedule_details" => true, "operator" => "operator"}
     annex!(failed)
     view = open(conn)
     assert has_element?(view, "#command-failing", "Failing since")

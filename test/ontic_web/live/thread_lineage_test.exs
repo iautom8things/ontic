@@ -489,6 +489,7 @@ defmodule OnticWeb.ThreadLineageTest do
 
     test "on an older Ontic still has what runs", %{conn: conn, id: id} = c do
       FleetStub.online!("annex", c.snapshot, &older/1)
+      FleetStub.older!("annex")
       view = open!(conn, "/instances/annex/chat/#{id}1")
       wait_for(view, "#lineage-running [data-lineage='annex:thread:#{id}3']", "Checks the copy")
       refute has_element?(view, "#lineage-completed-toggle")
@@ -508,6 +509,7 @@ defmodule OnticWeb.ThreadLineageTest do
         ])
 
       FleetStub.online!("annex", snapshot, &older/1)
+      FleetStub.older!("annex")
       view = open!(conn, "/instances/annex/chat/#{id}1")
       wait_for(view, "#workbench-empty", "Nothing waits")
       refute has_element?(view, "#thread-meters-line")
@@ -515,9 +517,7 @@ defmodule OnticWeb.ThreadLineageTest do
 
     test "names the machine it runs on, not this one", %{conn: conn, id: id} = c do
       figures = Ontic.Ops.HostTelemetry.unknown() |> Map.put(:cpu, 0.31)
-      caps = Map.put(c.snapshot["capabilities"], "telemetry", true)
-      told = %{"capabilities" => caps, "telemetry" => Ontic.Ops.HostTelemetry.to_json(figures)}
-      snapshot = Map.merge(c.snapshot, told)
+      snapshot = Map.put(c.snapshot, "telemetry", Ontic.Ops.HostTelemetry.to_json(figures))
       FleetStub.online!("annex", snapshot, &older/1)
       view = open!(conn, "/instances/annex/chat/#{id}1")
       wait_for(view, "#thread-meters [data-instance=annex]")
