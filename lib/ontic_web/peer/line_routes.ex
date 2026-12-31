@@ -12,11 +12,13 @@ defmodule OnticWeb.Peer.LineRoutes do
   """
   alias OnticWeb.AgentRouter
 
-  # That machine fetches and sends its messages itself, and moving a conversation is no read.
+  # That machine fetches and sends its messages itself, moving a conversation is no read,
+  # and a preview is a WebSocket.
   @closed ~w(
     /peer/v1/outbox/pending
     /peer/v1/outbox/file
     /peer/v1/operator/threads/:slug/conversation
+    /peer/v1/operator/threads/:slug/preview
   )
 
   @doc "The groups this machine answers, as it names them when it opens a stream."
