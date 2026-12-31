@@ -138,6 +138,46 @@ defmodule OnticWeb.LinkedMemoryTest do
     assert has_element?(view, "#linked-memory-said", "Retracted on annex.")
   end
 
+  test "Undo goes out while the list is still read, once", %{conn: conn} do
+    test = self()
+    held = :counters.new(1, [])
+
+    FleetStub.online!("annex", %{"capabilities" => %{"memory" => true}}, fn
+      %{method: "GET", request_path: "/peer/v1/operator/memory"} = conn ->
+        :counters.add(held, 1, 1)
+        n = :counters.get(held, 1)
+        send(test, {:asked, n, self()})
+        # The read after Confirm.
+        if n == 2, do: receive(do: (:go -> :ok))
+        Req.Test.json(conn, %{"rows" => [row()], "next" => nil})
+
+      %{method: "POST", request_path: "/peer/v1/operator/memory"} = conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        tapped = Jason.decode!(body)
+        send(test, {:tapped, tapped, self()})
+        if tapped["ask"] == "undo", do: receive(do: (:go -> :ok))
+        Req.Test.json(conn, %{"change" => "c-1"})
+    end)
+
+    view = open(conn, "/memory?instance=annex")
+    press(view, "#linked-memory-rows button")
+    view |> element("#linked-fact-confirm") |> render_click()
+    assert_receive {:asked, 2, reading}
+    view |> element("#linked-memory-undo") |> render_click()
+    assert_receive {:tapped, %{"ask" => "undo", "change" => "c-1"}, undoing}
+
+    # The list comes while the Undo is on its way, and the rows take no tap until it is done.
+    send(reading, :go)
+    view |> element("#linked-memory-rows button") |> render_click()
+    assert has_element?(view, "#linked-fact-confirm[disabled]")
+
+    send(undoing, :go)
+    assert_receive {:asked, 3, _reading}
+    render_async(view)
+    assert has_element?(view, "#linked-memory-said", "Undone on annex.")
+    refute_received {:tapped, %{"ask" => "undo"}, _pid}
+  end
+
   test "an open row merges its thing with another where that machine takes it", %{conn: conn} do
     ok = {200, %{"change" => "c-1"}}
     annex!([row(%{"subject" => @id})], ok, %{"memory_things" => true})
