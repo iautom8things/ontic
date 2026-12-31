@@ -221,6 +221,11 @@ defmodule Ontic.Application do
       if(background?, do: [Ontic.Fleet.ManagedLinks], else: []) ++
       [
         OnticWeb.Endpoint,
+        %{
+          id: OnticWeb.PageEndpoint,
+          start: {OnticWeb.PageEndpoint, :start, []},
+          type: :supervisor
+        },
         OnticWeb.AgentEndpoint,
         # Live sessions, one key each, under the only supervisor that runs
         # them (Ontic.Runtime.start_session/2 is the one launch path). Their
@@ -276,6 +281,7 @@ defmodule Ontic.Application do
   @impl Application
   def config_change(changed, _new, removed) do
     OnticWeb.Endpoint.config_change(changed, removed)
+    OnticWeb.PageEndpoint.config_change(changed, removed)
     OnticWeb.AgentEndpoint.config_change(changed, removed)
     :ok
   end

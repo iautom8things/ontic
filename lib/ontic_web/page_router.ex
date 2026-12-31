@@ -1,0 +1,99 @@
+defmodule OnticWeb.PageRouter do
+  @moduledoc """
+  The setup pages that a linked machine can show in a frame, and nothing else
+  (ontic.decision.peer_ui_embed). They are the pages of `OnticWeb.Router`, with the same modules.
+  """
+  use OnticWeb, :router
+
+  alias Ontic.Accounts
+  alias OnticWeb.{PageEndpoint, Paths}
+  alias OnticWeb.Peer.PageLink
+  alias Phoenix.LiveView
+
+  # How often an open page asks whether the link still allows it.
+  @check_ms to_timeout(second: 15)
+
+  pipeline :page do
+    plug :accepts, ["html"]
+    plug :fetch_query_params
+    plug :fetch_session
+    plug :renew
+    plug :fetch_live_flash
+    plug :put_root_layout, html: {OnticWeb.Layouts, :root}
+    plug :protect_from_forgery
+
+    plug :put_secure_browser_headers, %{
+      "content-security-policy" => "base-uri 'self'; frame-ancestors 'self'; frame-src 'self'"
+    }
+
+    plug OnticWeb.Plugs.ThemeCookie
+    plug :owner
+  end
+
+  scope "/", OnticWeb do
+    pipe_through :page
+
+    live_session :page,
+      on_mount: [
+        {OnticWeb.PageRouter, :page},
+        OnticWeb.Live.Shell,
+        OnticWeb.Live.Look,
+        OnticWeb.Live.Diagnose
+      ] do
+      live "/settings", SettingsLive, :index
+    end
+  end
+
+  # The page around the frame asks this every few minutes, so the pass does not run out.
+  scope "/" do
+    pipe_through [:fetch_session, :renew]
+    get "/pass", OnticWeb.PageRouter.Pass, []
+  end
+
+  @doc "Whether the page at `path` can be shown in a frame."
+  @spec page?(String.t()) :: boolean()
+  def page?(path),
+    do: match?(%{plug: LiveView.Plug}, Phoenix.Router.route_info(__MODULE__, "GET", path, ""))
+
+  defp renew(conn, _opts),
+    do: PageLink.renew(conn, conn.assigns.page_link, conn.assigns.page_serves)
+
+  defp owner(conn, _opts) do
+    Paths.put_prefix(PageEndpoint.prefix())
+    assign(conn, :current_scope, Accounts.Scope.for_user(Accounts.owner()))
+  end
+
+  def on_mount(:page, _params, session, socket) do
+    Paths.put_prefix(PageEndpoint.prefix())
+    if LiveView.connected?(socket), do: ask_later()
+
+    {:cont,
+     socket
+     |> Phoenix.Component.assign(:current_scope, Accounts.Scope.for_user(Accounts.owner()))
+     |> LiveView.attach_hook(:page_link, :handle_info, &still(&1, &2, session))}
+  end
+
+  defp ask_later, do: Process.send_after(self(), {__MODULE__, :still?}, @check_ms)
+
+  # Both sockets of the page close. Its browser then loads the page again and reads the refusal.
+  defp still({__MODULE__, :still?}, socket, session) do
+    if PageLink.still?(session),
+      do: ask_later(),
+      else: PageEndpoint.broadcast(session["live_socket_id"], "disconnect", %{})
+
+    {:halt, socket}
+  end
+
+  defp still(_message, socket, _session), do: {:cont, socket}
+
+  defmodule Pass do
+    @moduledoc false
+    @behaviour Plug
+
+    @impl Plug
+    def init(opts), do: opts
+
+    @impl Plug
+    def call(conn, _opts), do: Plug.Conn.send_resp(conn, 204, "")
+  end
+end

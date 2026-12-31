@@ -19,7 +19,7 @@ defmodule OnticWeb.SettingsLive do
 
   alias Ontic.Settings
   alias Ontic.Watches.Governance
-  alias OnticWeb.{LimitComponents, LinkedSettings, LinkedSettingsLive}
+  alias OnticWeb.{LimitComponents, LinkedSettings, LinkedSettingsLive, Paths}
   alias Phoenix.LiveView.AsyncResult
 
   @impl Phoenix.LiveView
@@ -32,7 +32,9 @@ defmodule OnticWeb.SettingsLive do
        form_error: nil,
        kept: AsyncResult.loading(),
        deletes: Ontic.HostCatalog.snapshot().transcripts,
-       machines: LinkedSettings.machines()
+       framed?: Paths.framed?(),
+       # A frame shows no third machine.
+       machines: if(Paths.framed?(), do: [], else: LinkedSettings.machines())
      )
      |> read_kept()}
   end
@@ -106,7 +108,8 @@ defmodule OnticWeb.SettingsLive do
         <LinkedSettingsLive.machine_choice machines={@machines} />
         <div class="grid max-w-(--o-layout-object) gap-5">
           <.settings_list />
-          <.settings_section id="preferences-h" title="Preferences">
+          <%!-- They are about the browser, which is the other machine's. --%>
+          <.settings_section :if={!@framed?} id="preferences-h" title="Preferences">
             <:help>The look shows on every device. The rest stay on this one.</:help>
             <.live_component
               module={OnticWeb.Preferences}
@@ -207,7 +210,7 @@ defmodule OnticWeb.SettingsLive do
             <% build = Ontic.Updates.current() %> Ontic {build.version} · {build.sha} · {build.mode}
             <span :if={build.built_at}>Built {Ontic.Stamp.stamp(build.built_at)}</span>
           </.link>
-          <div class="border-t border-line pt-2 desk:px-px panel:hidden">
+          <div :if={!@framed?} class="border-t border-line pt-2 desk:px-px panel:hidden">
             <.settings_logout id="settings-list-logout" />
           </div>
         </div>

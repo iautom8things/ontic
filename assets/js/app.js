@@ -15,12 +15,11 @@ import {ShortcutKeys} from "./shortcuts.js"
 import {PageSnap, TopLayer} from "./page_snap.js"
 import {Comeback} from "./comeback.js"
 import {PushAside} from "./push_aside.js"
-import {openTrees, Trees} from "./open_trees.js"
-import {keptQuestions} from "./ask_kept.js"
+import {Trees} from "./open_trees.js"
+import {connectParams} from "./connect_params.js"
 import {readDraft} from "./stored_drafts.js"
 import {ThreadScroll} from "./thread_scroll.js"
 import {connectionBack, connectionLost, putBack, typedTextOpen} from "./typed_text.js"
-import {workbenchRoom} from "./workbench_room.js"
 
 const root = document.documentElement
 const token = name => getComputedStyle(root).getPropertyValue(`--o-${name}`).trim()
@@ -785,15 +784,9 @@ document.addEventListener("click", async event => {
 const prefix = document.querySelector("meta[name='prefix']")?.content || ""
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket(prefix + "/live", Socket, {
-  params: page => ({
-    _csrf_token: csrfToken,
-    usage_domain: tabStorage.getItem(usageKey),
-    rail_project: tabStorage.getItem(railProjectKey),
-    browser_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    zone: localStorage.getItem("ontic-zone"),
-    clock: localStorage.getItem("ontic-clock"),
-    // Phoenix also asks with no page, for the socket's address, where a long list would not fit.
-    ...(page && {open_trees: openTrees(), kept: keptQuestions(), workbench_room: workbenchRoom()}),
+  params: page => connectParams({
+    prefix, csrf: csrfToken, page,
+    tab: {usage_domain: tabStorage.getItem(usageKey), rail_project: tabStorage.getItem(railProjectKey)},
   }),
   hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, ShortcutKeys, Ink, TopLayer, Comeback, Annotator, PushAside, ThreadScroll, Trees},
   sessionStorage: tabStorage,

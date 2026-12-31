@@ -15,7 +15,7 @@ defmodule OnticWeb.ShellComponents do
   use OnticWeb, :html
 
   alias Ontic.Agents.Presence
-  alias OnticWeb.{Nav, PaletteComponents, Preferences, Skyline}
+  alias OnticWeb.{Nav, PaletteComponents, Paths, Preferences, Skyline}
 
   @doc "What the owner reads after they archived the agent `name` and `threads` left the sidebar with it."
   @spec archived_agent(String.t(), non_neg_integer()) :: String.t()
@@ -2266,7 +2266,8 @@ defmodule OnticWeb.ShellComponents do
   slot :inner_block, required: true
 
   def settings_page(assigns) do
-    assigns = assign(assigns, :open, Nav.setting(assigns.active, assigns.tab))
+    assigns =
+      assign(assigns, open: Nav.setting(assigns.active, assigns.tab), framed?: Paths.framed?())
 
     ~H"""
     <.page id={@id} width={:work} class={["panel:[&_#crumbs]:hidden", @class]}>
@@ -2278,7 +2279,7 @@ defmodule OnticWeb.ShellComponents do
         >
           <p class="mb-1 px-2.5 text-meta font-semibold text-graphite">Settings</p>
           <.nav_row
-            :for={page <- Nav.settings()}
+            :for={page <- settings_pages()}
             {if(@active == :instances and page.place == :instances,
               do: [patch: page.path],
               else: [navigate: page.path]
@@ -2289,7 +2290,7 @@ defmodule OnticWeb.ShellComponents do
             <.icon name={page.icon_mini} class="size-4.5 shrink-0 text-icon" />
             {page.label}
           </.nav_row>
-          <div class="mt-2 border-t border-line pt-2">
+          <div :if={!@framed?} class="mt-2 border-t border-line pt-2">
             <.settings_logout id="settings-logout" />
           </div>
         </nav>
@@ -2325,15 +2326,17 @@ defmodule OnticWeb.ShellComponents do
   above Preferences, each with the id #settings-list-<key>.
   """
   def settings_list(assigns) do
+    assigns = assign(assigns, :pages, Enum.reject(settings_pages(), &(&1.key == :preferences)))
+
     ~H"""
     <nav
+      :if={@pages != []}
       id="settings-list"
       aria-label="Settings pages"
       class="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised panel:hidden max-desk:overflow-visible max-desk:rounded-none max-desk:border-0 max-desk:bg-transparent"
     >
       <.link
-        :for={page <- Nav.settings()}
-        :if={page.key != :preferences}
+        :for={page <- @pages}
         navigate={page.path}
         id={"settings-list-#{page.key}"}
         class="flex min-h-13 items-center gap-3 px-4 text-body text-ink hover:bg-hover max-desk:px-0"
@@ -2344,6 +2347,13 @@ defmodule OnticWeb.ShellComponents do
       </.link>
     </nav>
     """
+  end
+
+  # A frame on another machine shows only what can open in it.
+  defp settings_pages do
+    if Paths.framed?(),
+      do: Enum.filter(Nav.settings(), &OnticWeb.PageRouter.page?(&1.path)),
+      else: Nav.settings()
   end
 
   @doc "Log out at the end of the Settings side nav or the narrow Settings page."

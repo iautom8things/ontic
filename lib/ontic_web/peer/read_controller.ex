@@ -397,6 +397,8 @@ defmodule OnticWeb.Peer.ReadController do
         "memory_kinds" => whole?,
         # Whether it lists its people and merges two things for the reading machine.
         "memory_things" => whole?,
+        # Whether its setup pages open in a frame on the reading machine.
+        "setup_pages" => whole?,
         # Whether it finds agents, tickets, facts and sessions for the reading machine.
         "search" => true,
         "experiments" => true,

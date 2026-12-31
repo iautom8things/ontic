@@ -6,6 +6,7 @@ import Config
 # which you should run after static files are built and
 # before starting your production server.
 config :ontic, OnticWeb.Endpoint, cache_static_manifest: "priv/static/cache_manifest.json"
+config :ontic, OnticWeb.PageEndpoint, cache_static_manifest: "priv/static/cache_manifest.json"
 
 # Force SSL for requests that came through the tailnet (tailscale serve sets
 # x-forwarded-proto). Requests straight to loopback stay on plain HTTP.

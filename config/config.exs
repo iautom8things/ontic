@@ -92,6 +92,14 @@ config :ontic, OnticWeb.Endpoint,
   pubsub_server: Ontic.PubSub,
   live_view: [signing_salt: "pvBAsMyU"]
 
+# The setup pages for a linked machine. It opens no port (OnticWeb.PageEndpoint).
+config :ontic, OnticWeb.PageEndpoint,
+  adapter: Bandit.PhoenixAdapter,
+  server: false,
+  render_errors: [formats: [html: OnticWeb.ErrorHTML], layout: false],
+  pubsub_server: Ontic.PubSub,
+  live_view: [signing_salt: "pvBAsMyU"]
+
 # Configure the mailer
 #
 # By default it uses the "Local" adapter which stores the emails

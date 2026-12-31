@@ -72,6 +72,7 @@ defmodule OnticWeb.Peer.Scope do
     MoveController,
     OperatorController,
     OutboxController,
+    PageController,
     PullRequestsController,
     ReadController,
     RepoController
@@ -216,6 +217,8 @@ defmodule OnticWeb.Peer.Scope do
     {RepoController, :show} => :narrowed,
     {RepoController, :create} => :narrowed,
     {MachineController, :check} => :machine,
+    # A setup page as it is here, which filters nothing (OnticWeb.Peer.PageLink asks more).
+    {PageController, :show} => :all,
     {SettingsController, :index} => :machine,
     {SettingsController, :change} => :machine,
     {SettingsController, :servers} => :machine,

@@ -206,6 +206,7 @@
 1 POST /peer/v1/outbox/ack
 1 GET /peer/v1/outbox/file
 1 GET /peer/v1/outbox/pending
+4 GET /peer/v1/page/*path
 1 GET /peer/v1/projects/:slug
 1 GET /peer/v1/sessions/:id
 1 GET /peer/v1/snapshot

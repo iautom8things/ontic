@@ -380,6 +380,14 @@ defmodule OnticWeb.AgentRouter do
     post "/", RepoController, :create, log: false
   end
 
+  # Its setup pages as they are here, with their sockets and assets, for a frame on a machine that
+  # manages this one (ontic.access.req.setup_page_there).
+  scope "/peer/v1/page", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/*path", PageController, :show, log: false
+  end
+
   # Its settings, for the owner alone (ontic.web.shell.req.linked_settings).
   scope "/peer/v1/operator/settings", OnticWeb.Peer do
     pipe_through :peer_operator
