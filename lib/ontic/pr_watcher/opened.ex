@@ -99,13 +99,13 @@ defmodule Ontic.PrWatcher.Opened do
 
   defp repo("" <> slug, _folder), do: {:ok, slug}
 
-  # With more than one remote, gh has its own mind about which one it takes.
+  # With more than one remote, gh takes the one somebody set with `gh repo set-default`, else the
+  # first by its own order.
   defp repo(nil, "/" <> _ = folder) do
-    with {:ok, "" <> remote} <- git(folder, ~w(remote)),
-         [remote] <- String.split(remote),
-         {:ok, url} <- git(folder, ["remote", "get-url", remote]),
-         {:ok, slug, _number} <- PrWatcher.parse_repo(String.trim(url)) do
-      {:ok, slug}
+    with {:ok, "" <> names} <- git(folder, ~w(remote)),
+         [_ | _] = remotes <- names |> String.split() |> Enum.flat_map(&remote(folder, &1)) do
+      chosen = Enum.find_value(remotes, & &1.chosen)
+      {:ok, chosen || Enum.min_by(remotes, &order(&1.name)).slug}
     else
       _unsure -> {:error, "its output names no pull request, and its repo is not sure"}
     end
@@ -113,6 +113,25 @@ defmodule Ontic.PrWatcher.Opened do
 
   defp repo(_repo, _folder),
     do: {:error, "its output names no pull request, and its repo is not sure"}
+
+  defp remote(folder, name) do
+    with {:ok, url} <- git(folder, ["remote", "get-url", name]),
+         {:ok, slug, _number} <- PrWatcher.parse_repo(String.trim(url)),
+         {:ok, set} <-
+           git(folder, ["config", "--default", "", "--get", "remote.#{name}.gh-resolved"]) do
+      [%{name: name, slug: slug, chosen: chosen(String.trim(set), slug)}]
+    else
+      _no_github -> []
+    end
+  end
+
+  defp chosen("base", slug), do: slug
+
+  defp chosen(set, _slug) do
+    with {:ok, slug, _number} <- PrWatcher.parse_repo(set), do: slug, else: (_none -> nil)
+  end
+
+  defp order(name), do: Enum.find_index(~w(upstream github origin), &(&1 == name)) || 3
 
   defp branch("" <> branch, _folder), do: {:ok, branch}
 

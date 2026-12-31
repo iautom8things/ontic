@@ -274,6 +274,30 @@ defmodule Ontic.PrWatcher.OpenedTest do
     assert watches() == []
   end
 
+  @tag spec: "ontic.workers.pr_watch_opened"
+  test "with more than one remote the repo is the one gh takes", %{seeded: s} do
+    session = session!(s.pm, %{thread_id: thread!(s.triage).id})
+    folder = checkout!("feat/shelves")
+    git = &({_, 0} = System.cmd("git", ["-C", folder | &1]))
+    git.(~w(remote add backup /srv/git/work.git))
+    git.(~w(remote add aside git@github.com:Northwind/harbor.git))
+
+    asked = fn ->
+      github!([])
+      noted(session, call(@hint, "cd #{folder} && gh pr create --fill | tail -1"))
+      assert_received {:graphql, %{"owner" => "northwind", "name" => name}}
+      name
+    end
+
+    assert asked.() == "work"
+    git.(~w(remote add upstream git@github.com:Northwind/pine.git))
+    assert asked.() == "pine"
+    git.(~w(config remote.aside.gh-resolved base))
+    assert asked.() == "harbor"
+    git.(~w(config remote.aside.gh-resolved northwind/ridge))
+    assert asked.() == "ridge"
+  end
+
   # A worker on its own branch, with its session.
   defp worker!(ref, attrs \\ %{}) do
     session = worker_session!(ref)

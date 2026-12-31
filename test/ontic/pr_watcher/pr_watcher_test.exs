@@ -516,6 +516,31 @@ defmodule Ontic.PrWatcherTest do
     assert %{checks_state: :failure, error: nil, events: 1} = Repo.reload!(watch)
   end
 
+  @tag spec: "ontic.workers.pr_watch"
+  test "news that a session refuses for good stays untold until the worker has another" do
+    session = worker!("bw-crashed", :ended)
+    session = session |> Ecto.Changeset.change(end_reason: :crashed) |> Repo.update!()
+    now = DateTime.utc_now()
+    watch = opened!("bw-crashed", now)
+
+    github!(pr("FAILURE"))
+
+    for minute <- 0..1 do
+      assert %{checked: 1, woke: 0} = Poller.run(@account, DateTime.add(now, 60 * minute))
+      assert %{last_event_key: nil, events: 0, error: error} = Repo.reload!(watch)
+      assert error == "Ontic could not wake this PR's session."
+    end
+
+    session
+    |> Ecto.Changeset.change(status: :running, end_reason: nil, ended_at: nil)
+    |> Repo.update!()
+
+    assert %{checked: 1, woke: 1} = Poller.run(@account, DateTime.add(now, 120))
+    assert [%{text: text}] = Inbox.waiting(session.id)
+    assert text =~ "Checks failed"
+    assert %{checks_state: :failure, error: nil, events: 1} = Repo.reload!(watch)
+  end
+
   for {state, status, words} <- [
         {"MERGED", :merged, "was merged"},
         {"CLOSED", :closed, "closed without merging"}

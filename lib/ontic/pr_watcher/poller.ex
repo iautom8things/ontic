@@ -828,18 +828,21 @@ defmodule Ontic.PrWatcher.Poller do
 
   defp finalize_locked(
          current,
-         _snap,
+         snap,
          _key,
          details,
          d_hash,
          _wakes,
          _n,
-         {:error, :transient, error_msg},
+         {:error, kind, error_msg},
          now
-       ) do
+       )
+       when kind == :transient or snap.state == :open do
     # Preserve last_event_key, events, and state enums so the next poll retries
     # wake delivery, while still persisting fresh details and last_succeeded_at
     # (never regressing details if a newer concurrent poll already updated them).
+    # That holds also for a session that refused for good while the PR is open: its
+    # target can get another one, and until then the error stands on Home.
     # A merged or closed PR stays watched until its thread heard the news.
     fresh_details = preserve_newer_details(current, details, d_hash, now)
 
@@ -1181,8 +1184,13 @@ defmodule Ontic.PrWatcher.Poller do
         {:timeout, recipient}
 
       {:error, reason} when reason in [:gone, :not_resumable, :archived] ->
-        Logger.warning("pr watch #{watch.id} wake refused permanently: #{inspect(reason)}")
-        {:error, :permanent, "Ontic could not wake this PR's session."}
+        why = "Ontic could not wake this PR's session."
+
+        # The next poll tries again, so one line has to do.
+        if watch.error != why,
+          do: Logger.warning("pr watch #{watch.id} wake refused permanently: #{inspect(reason)}")
+
+        {:error, :permanent, why}
 
       {:error, reason}
       when reason in [:not_live, :not_applicable] and watch.target_kind == :worker ->
