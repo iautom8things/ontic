@@ -348,6 +348,7 @@ defmodule OnticWeb.Peer.ReadController do
         "sessions" => true,
         "subscriptions" => true,
         "event_logins" => true,
+        "event_direct" => true,
         "usage" => true,
         "project_edit" => true,
         "project_uploads" => true,

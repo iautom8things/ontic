@@ -35,16 +35,13 @@ defmodule OnticWeb.LinkedLoginsTest do
   defp annex!(logins, opts \\ []) do
     test = self()
     capabilities = Keyword.get(opts, :capabilities, %{"event_logins" => true})
-    {:ok, on} = Agent.start_link(fn -> nil end)
+    {:ok, set} = Agent.start_link(fn -> %{} end)
 
     FleetStub.online!("annex", %{"capabilities" => capabilities}, fn
       %{method: "GET", request_path: "/peer/v1/operator/event_logins"} = conn ->
-        logins =
-          case Agent.get(on, & &1) do
-            nil -> logins
-            on? -> Enum.map(logins, &Map.put(&1, "on", on?))
-          end
-
+        set = Agent.get(set, & &1)
+        # A login without direct messages stays without.
+        logins = for l <- logins, do: Map.merge(l, Map.reject(set, fn {k, _} -> l[k] == nil end))
         Req.Test.json(conn, %{services: [%{provider: "harbor", missing: nil, logins: logins}]})
 
       %{method: "POST", request_path: "/peer/v1/operator/event_logins"} = conn ->
@@ -52,7 +49,7 @@ defmodule OnticWeb.LinkedLoginsTest do
         tapped = Jason.decode!(body)
         send(test, {:tapped, tapped})
         {status, answer} = Keyword.get(opts, :reply, {200, %{"done" => true}})
-        if status == 200, do: Agent.update(on, fn _was -> tapped["on"] end)
+        if status == 200, do: Agent.update(set, &Map.merge(&1, Map.take(tapped, ~w(on direct))))
         conn |> Plug.Conn.put_status(status) |> Req.Test.json(answer)
 
       conn ->
@@ -79,7 +76,14 @@ defmodule OnticWeb.LinkedLoginsTest do
     annex!([login(%{"direct" => false}), diary])
     view = open(conn)
     assert has_element?(view, "#services-on-annex", "southgate, as robin")
-    assert has_element?(view, "#services-on-annex", "annex has the switch for it")
+    # This annex takes no tap on Include DMs yet, so it is told alone.
+    assert has_element?(
+             view,
+             "#services-on-annex",
+             "Include DMs is off. annex runs an older Ontic"
+           )
+
+    refute has_element?(view, "#services-on-annex [phx-click=toggle_direct_there]")
     refute render(view) =~ "diary"
 
     view |> switch(false) |> render_click()
@@ -91,6 +95,42 @@ defmodule OnticWeb.LinkedLoginsTest do
     render_async(view)
     assert view |> switch(true) |> has_element?()
     assert Events.connected() == []
+  end
+
+  test "Include DMs of a login there goes on and off there, after what it opens", %{conn: conn} do
+    annex!(
+      [
+        login(%{"on" => true, "direct" => false}),
+        login(%{"on" => true, "workspace" => "no-dms"}),
+        login(%{"on" => true, "direct" => false, "workspace" => "diary", "domain" => "personal"})
+      ],
+      capabilities: %{"event_logins" => true, "event_direct" => true}
+    )
+
+    view = open(conn)
+    assert has_element?(view, "#services-on-annex", "all direct and group messages of this login")
+
+    direct =
+      &element(view, "#services-on-annex [phx-click=toggle_direct_there][aria-checked=#{&1}]")
+
+    # One switch: a login without direct messages has none, and the personal one is not here.
+    for on? <- [true, false] do
+      view |> then(fn _ -> direct.(not on?) end) |> render_click()
+      assert_receive {:tapped, %{"direct" => ^on?, "workspace" => "southgate"} = tapped}
+      refute is_map_key(tapped, "on")
+      render_async(view)
+      assert has_element?(direct.(on?))
+    end
+
+    render_hook(view, "toggle_direct_there", %{
+      "machine" => "annex",
+      "provider" => "harbor",
+      "workspace" => "no-dms",
+      "login" => "robin",
+      "domain" => "work"
+    })
+
+    refute_received {:tapped, _}
   end
 
   test "what that machine refuses stands at the login", %{conn: conn} do
