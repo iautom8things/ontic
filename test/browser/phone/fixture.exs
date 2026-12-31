@@ -2168,8 +2168,21 @@ defmodule Ontic.PhoneProbes do
     quay = %{"slug" => "quay", "name" => "Quay", "domain" => "work", "no_repo" => true}
     snapshot = %{"waiting" => [], "agents" => [], "workers" => [], "leads" => [quay]}
     on = %{status: :online, last_seen_at: DateTime.utc_now(), snapshot: snapshot}
-    FleetStub.peer!("boathouse", on)
     FleetStub.peer!("lighthouse", Map.put(on, :allowed_domains, [:personal]))
+
+    # It is asked whether it can take Cedar, over a connection of its own.
+    FleetStub.peer!("boathouse")
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Peer.topic())
+    start_supervised!({Ontic.Fleet.Peer, name: "boathouse", callers: [self()]}, id: :boathouse)
+
+    receive do
+      {:fleet_changed, "boathouse", :snapshot} -> :ok
+    after
+      15_000 -> raise "boathouse sent no snapshot"
+    end
+
+    on = put_in(on, [:snapshot, "protocol_version"], Ontic.Fleet.Protocol.version())
+    Store.update("boathouse", &Map.merge(&1, on))
   end
 
   # Cedar, which sparebox has too, with artifacts and tickets on both.
