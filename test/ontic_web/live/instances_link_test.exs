@@ -266,6 +266,27 @@ defmodule OnticWeb.InstancesLinkTest do
     assert %{enabled: true, line: true} = Store.get(name)
   end
 
+  @tag spec: "ontic.access.req.shared_project"
+  test "the sheet does not offer the steps of a turn, and keeps them when the entry has them",
+       %{conn: conn, name: name} do
+    Ontic.FleetStub.write_key!(name, random_key())
+    entry = %{name: name, enabled: false, allowed_domains: ["work"], shared_projects: "full"}
+    File.write!(Instances.peers_path(), Jason.encode!([entry]))
+    File.chmod!(Instances.peers_path(), 0o600)
+    {:ok, _peers} = Instances.load_peers()
+
+    view = open(conn)
+    change_link(view, name, %{may_call_here: "false"})
+    assert [%{"may_call_here" => false, "shared_projects" => "full"}] = entries()
+    assert Instances.shared_projects(name) == :full
+
+    view |> element("#peer-instance-#{name}") |> render_click()
+    view |> element("#peer-sheet-link") |> render_click()
+    assert has_element?(view, "#link-shared-files")
+    refute has_element?(view, "#link-shared-full")
+    refute has_element?(view, "#link-shared [checked]")
+  end
+
   @tag spec: "ontic.access.req.manages_machine"
   test "a link says who manages this machine, and a domain less takes it back", c do
     view = open(c.conn)

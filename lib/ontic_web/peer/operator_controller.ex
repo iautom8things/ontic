@@ -1366,7 +1366,7 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   # What the agent does now, and the program's own work beside the turn or after it, change
-  # with no entry too. An opened thread hears of neither, only whether something works.
+  # with no entry too. A link that gets no steps hears of neither, only whether something works.
   defp maybe_live(conn, s) do
     live = RemoteThread.live(s.state, s.waits, Scope.one(conn))
 
@@ -1376,7 +1376,7 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp told_live(conn, live),
-    do: if(opened?(conn), do: live && Map.take(live, ["works"]), else: live)
+    do: if(steps?(conn), do: live, else: live && Map.take(live, ["works"]))
 
   # The line under a turn that stopped, or a session that a switch ended, as on the thread's
   # own page (ontic.web.threads.req.turn_end_lines).
@@ -1467,9 +1467,9 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   # The step list of the running turn, whole, each time it changes, and empty once the turn is
-  # over (ontic.web.threads.req.linked_plan). An opened thread sends none.
+  # over (ontic.web.threads.req.linked_plan).
   defp maybe_plan(conn, %{state: %{plan: plan}} = s) do
-    if opened?(conn) or plan == s.plan do
+    if not steps?(conn) or plan == s.plan do
       {:ok, conn, s}
     else
       case event(conn, "plan", %{"plan" => plan}) do
@@ -1485,14 +1485,13 @@ defmodule OnticWeb.Peer.OperatorController do
     do: RemoteThread.with_facts(page["entries"], key_focus(conn), RemoteThread.known(thread))
 
   # The last line of what the turn thinks, once a second at most, and nil once the turn is over.
-  # An opened thread sends none.
   defp maybe_thought(conn, s) do
     thought = RemoteThread.thought(s.state)
     # What starts, stops or ends goes out at once.
     grows? =
       match?({%{"id" => id, "live" => live}, %{"id" => id, "live" => live}}, {thought, s.thought})
 
-    if opened?(conn) or thought == s.thought or (grows? and s.thought_wait != nil) do
+    if not steps?(conn) or thought == s.thought or (grows? and s.thought_wait != nil) do
       {:ok, conn, s}
     else
       wait = s.thought_wait || Process.send_after(self(), :thread_thought, @thought_ms)
@@ -1509,7 +1508,7 @@ defmodule OnticWeb.Peer.OperatorController do
     {runs, facts} = RemoteThread.with_facts([run], key_focus(conn), s.facts)
     s = %{s | run: nil, facts: facts}
 
-    if match?([%{"receipt" => _}], runs) and not opened?(conn),
+    if match?([%{"receipt" => _}], runs) and steps?(conn),
       do: emit_again(conn, s, runs),
       else: follow(conn, s)
   end
@@ -1555,6 +1554,9 @@ defmodule OnticWeb.Peer.OperatorController do
   # A thread of a project the owner opened to a link with one domain (ontic.access.req.shared_project).
   defp opened?(conn), do: conn.assigns[:opened] == true
 
+  # Whether the link gets what an agent does in a turn, step by step.
+  defp steps?(conn), do: Scope.opens?(conn, :full)
+
   # What leaves this machine of a page or an event, on every link.
   defp told(conn, event, data) do
     case if(opened?(conn), do: opened_json(conn, event, data), else: data) do
@@ -1571,8 +1573,8 @@ defmodule OnticWeb.Peer.OperatorController do
           do: id
 
     only = Scope.one(conn)
-    shares = if Scope.opens?(conn, :files), do: :files, else: :messages
-    data = if shares == :files, do: with_edits(conn, data, only), else: data
+    shares = conn.assigns[:peer_shares] || :messages
+    data = if Scope.opens?(conn, :files), do: with_edits(conn, data, only), else: data
     ShownFiles.note(List.wrap(data["entries"]), only)
     RemoteThread.opened_json(event, data, Scope.owners_files(files, only), shares)
   end
@@ -1766,7 +1768,7 @@ defmodule OnticWeb.Peer.OperatorController do
           thread,
           text(params["run"]),
           text(params["before"]),
-          Scope.one(conn),
+          Scope.reach(conn),
           key_focus(conn)
         )
 
@@ -1884,7 +1886,7 @@ defmodule OnticWeb.Peer.OperatorController do
       end
 
     with %Thread{} = thread <- allowed_thread(conn, slug) do
-      case RemoteActivity.call(thread, id, Scope.one(conn), from) do
+      case RemoteActivity.call(thread, id, Scope.reach(conn), from) do
         nil -> reply(conn, 410, %{error: "gone"})
         call -> json(conn, call)
       end

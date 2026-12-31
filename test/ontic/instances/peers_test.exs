@@ -64,7 +64,8 @@ defmodule Ontic.Instances.PeersTest do
           "ssh_target" => "me@" <> b,
           "allowed_domains" => ["work"],
           "enabled" => false,
-          "may_call_here" => false
+          "may_call_here" => false,
+          "shared_projects" => "full"
         }
       ])
 
@@ -95,7 +96,7 @@ defmodule Ontic.Instances.PeersTest do
                may_write_here: false,
                may_ask_here: false,
                may_start_here: false,
-               shared_projects: :messages
+               shared_projects: :full
              }
            ] = Store.list()
 

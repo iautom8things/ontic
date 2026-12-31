@@ -280,7 +280,8 @@ defmodule OnticWeb.Peer.Scope do
   # How much of a project the owner opened to such a link each route about a thread needs
   # (ontic.access.req.shared_project), by what the link's entry in peers.json says of it
   # (`Ontic.Instances.shared_projects/1`). `:messages` is to read a thread, follow it, write,
-  # attach files and take that back. `:files` is its changed files and council rooms too. What no
+  # attach files and take that back. `:files` is its changed files and council rooms too, and `:full`
+  # what an agent did in a turn. What no
   # link gets is `:closed`. A route without a line is closed as well, and a test asks for its line.
   @shares %{
     {OperatorController, :thread} => :messages,
@@ -295,11 +296,11 @@ defmodule OnticWeb.Peer.Scope do
     {ThreadFilesController, :diff_file} => :files,
     {ThreadTabsController, :council} => :files,
     {ThreadTabsController, :council_answer} => :files,
-    {OperatorController, :thread_activity} => :closed,
+    {OperatorController, :thread_activity} => :full,
     {OperatorController, :thread_lineage} => :closed,
     {OperatorController, :thread_info} => :closed,
-    {OperatorController, :thread_call} => :closed,
-    {OperatorController, :thread_work} => :closed,
+    {OperatorController, :thread_call} => :full,
+    {OperatorController, :thread_work} => :full,
     # A decision card alone, by the rule of the ones that wait (`opened_rows/2`).
     {OperatorController, :thread_hold} => :messages,
     {OperatorController, :thread_hold_about} => :messages,
@@ -332,7 +333,7 @@ defmodule OnticWeb.Peer.Scope do
     {EditController, :save_agent} => :closed
   }
   @opened_acts ~w(read send_now take_back find message)
-  @more %{messages: 0, files: 1}
+  @more %{messages: 0, files: 1, full: 2}
   # The kinds of hold that go along with it (`opened_rows/2`).
   @asked ~w(ask tool question decision_ask routine_proposal draft)a
 
@@ -341,13 +342,21 @@ defmodule OnticWeb.Peer.Scope do
 
   @type domain :: :work | :personal
 
+  @typedoc """
+  What a read of one thread goes by: the one domain of the link, nil for a link with both, and
+  `{:opened, domain}` for a thread of a project that the owner opened to a link for `domain`.
+  There only what is in the opened project counts as the thread's own. A function that does not
+  know the pair finds nothing for it.
+  """
+  @type reach :: domain() | nil | {:opened, domain()}
+
   @doc "The rule of a route, or nil for one that nobody wrote down."
   @spec rule(module(), atom()) :: atom() | nil
   def rule(controller, action), do: @rules[{controller, action}]
 
   @doc """
   What a link has to get of an opened project before the route answers it for a thread there:
-  `:messages`, `:files`, or `:closed` for no link. Nil for a route that nobody wrote down.
+  `:messages`, `:files`, `:full`, or `:closed` for no link. Nil for a route that nobody wrote down.
   """
   @spec shares(module(), atom()) :: Instances.shares() | :closed | nil
   def shares(controller, action), do: @shares[{controller, action}]
@@ -376,6 +385,11 @@ defmodule OnticWeb.Peer.Scope do
       _both_or_unlisted -> nil
     end
   end
+
+  @doc "What the request may read of the thread it names."
+  @spec reach(Plug.Conn.t()) :: reach()
+  def reach(%{assigns: %{opened: true}} = conn), do: {:opened, one(conn)}
+  def reach(conn), do: one(conn)
 
   @doc """
   Whether a login's `domain` lets a controller go on. For a link with one domain this plug has
