@@ -95,6 +95,9 @@ decisions:
 - id: ontic.agents.linked_autonomy
   priority: must
   statement: "Edit agent and New agent on a linked machine also change the autonomy of an agent there (`OnticWeb.AgentComponents.autonomy_fields/1`, as on /agents, with what the agent's project gives for what it inherits). It saves with the rest of the sheet as one version, over the version the sheet read, and a blueprint fills it too. Edit agent has the switch Your MCP servers (`OnticWeb.OwnServersSwitch`), which no version holds and which saves right away, as on the agent's page there. A link for one domain changes both only for an agent that it may change (ontic.agents.linked_pages). A machine on an older Ontic sends neither, and its sheet does not show them. An older one here leaves the autonomy as it is."
+- id: ontic.agents.linked_loops
+  priority: must
+  statement: "The page of an agent on a linked machine has the standing loops of its own page there: the same card (`<.standing_loops_card>`) with its routines and watches, a switch that pauses a routine, Stop on a watch, and for a chat agent the same sheet to add a routine, with the suggested loops of its blueprint. `OnticWeb.AgentLive.Loops` reads the rows and holds the draft for both pages. That machine sends them with the page, only those that a link of the domain shares by the rule of ontic.web.shell.req.linked_schedules, and no prompt. Pause, Stop and the new routine go through the routes of that rule and of ontic.web.shell.req.linked_schedule_edits, once, as the owner's, and the page reads the agent again after each. While a save runs its button is off. A refusal keeps the sheet with what they typed and says why, and a late answer never closes a sheet opened since. An agent that machine shows no more takes the card and the sheet off the page. An older Ontic there sends no loops, so the page says to update it."
 - id: ontic.agents.list_groups
   priority: must
   statement: "/agents lists chat agents first, then a Templates group holding every worker_template and system agent, each group in the order `Ontic.Agents.list/0` gives (creation order). Each row is `#agent-row-<slug>` and links to /agents/<slug>; a Templates row never links to a thread at /chat/<slug>. A chat row carries the agent's icon from `OnticWeb.AgentComponents.picks/1`, which reads each chat agent's stored pick (`agents.icon_shape` and `agents.icon_hue`, set as the row is inserted, ontic.web.shell.req.pick_stored) and walks the chat agents in creation order only for a row stored without one, so the chief of staff draws the same icon as the rail's pinned row; a Templates row takes no icon and sits on a neutral tile. The page carries `#new-agent`, and with no agents it reads \"No agents yet.\""
@@ -428,6 +431,7 @@ decisions:
     - ontic.agents.linked_pages
     - ontic.agents.linked_holds
     - ontic.agents.linked_autonomy
+    - ontic.agents.linked_loops
     - ontic.agents.list_groups
     - ontic.agents.new_agent_page
     - ontic.agents.new_agent_inline_project

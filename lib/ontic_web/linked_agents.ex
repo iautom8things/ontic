@@ -12,16 +12,19 @@ defmodule OnticWeb.LinkedAgents do
   this one does not know, is nil.
   """
   import Ecto.Query, only: [from: 2]
+  import OnticWeb.LinkedAsk, only: [struct_of: 3]
 
   alias Ontic.{Agents, Domains, Repo, Threads}
   alias Ontic.Agents.{Blueprints, Icon, Version}
   alias Ontic.Fleet.Remote
   alias Ontic.Ledger.Change
   alias Ontic.Projects.Project
+  alias Ontic.Schedules.Schedule
   alias Ontic.Tools.ForLink
-  alias OnticWeb.AgentLive.{Diff, History}
+  alias Ontic.Watches.Watch
+  alias OnticWeb.AgentLive.{Diff, History, Loops}
   alias OnticWeb.Components.Marks
-  alias OnticWeb.DomainFocus
+  alias OnticWeb.{DomainFocus, LinkedSchedules}
   alias OnticWeb.Peer.Scope
 
   @versions 10
@@ -30,6 +33,8 @@ defmodule OnticWeb.LinkedAgents do
   @harnesses [:claude, :codex, :antigravity, :grok]
   @domains [:work, :personal]
   @permissions [:run_free, :ask]
+  @routine ~w(id name cron enabled next_run_at)a
+  @watch ~w(id kind status label next_run_at)a
 
   @type only :: :work | :personal | nil
 
@@ -86,10 +91,26 @@ defmodule OnticWeb.LinkedAgents do
         "instance" => fenced.default_instance,
         "threads" => threads(agent, version, only),
         "edits" => Scope.edits?(only, agent),
-        "chats" => chat?(agent)
+        "chats" => chat?(agent),
+        "loops" => loops(agent, version, only)
       })
       |> Map.merge(history(agent, nil, view, own))
     end
+  end
+
+  # What wakes it, by the rule for the schedules of this link. A routine is added with the id.
+  defp loops(agent, version, only) do
+    routines = Loops.routines(agent)
+    watches = Loops.watches(agent)
+    shared = LinkedSchedules.domains(routines ++ watches, List.wrap(only || @domains))
+    told = fn rows, fields -> for(r <- rows, shared[r.id], do: Map.take(r, fields)) end
+
+    %{
+      "agent_id" => agent.id,
+      "role" => version.blueprint_role,
+      "routines" => told.(routines, @routine),
+      "watches" => told.(watches, @watch)
+    }
   end
 
   @doc "The versions of the agent `slug` before version `before`, or nil without such an agent."
@@ -361,6 +382,7 @@ defmodule OnticWeb.LinkedAgents do
            threads: read_threads(json["threads"]),
            # false from an Ontic that opens none from here.
            chats?: json["chats"] == true,
+           loops: read_loops(json["loops"]),
            # nil from an Ontic that is changed only there.
            edits?: if(is_boolean(json["edits"]), do: json["edits"])
          })}
@@ -369,6 +391,25 @@ defmodule OnticWeb.LinkedAgents do
       end
     end
   end
+
+  # nil from an Ontic that does not send them.
+  defp read_loops(
+         %{"agent_id" => "" <> _ = id, "routines" => routines, "watches" => watches} = json
+       )
+       when is_list(routines) and is_list(watches) do
+    rows = fn struct, rows, fields ->
+      for %{} = row <- rows, %{id: "" <> _} = read <- [struct_of(struct, row, fields)], do: read
+    end
+
+    %{
+      agent_id: id,
+      role: text(json["role"]),
+      routines: rows.(%Schedule{}, routines, @routine),
+      watches: rows.(%Watch{}, watches, @watch)
+    }
+  end
+
+  defp read_loops(_older), do: nil
 
   @doc "The versions of the agent `slug` of `instance` before `before`."
   @spec read_versions(String.t(), String.t(), pos_integer()) :: {:ok, map()} | {:error, term()}

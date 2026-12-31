@@ -41,6 +41,7 @@ defmodule OnticWeb.AgentLive do
 
   import Ecto.Query, only: [from: 2]
   import OnticWeb.AgentComponents, except: [agent_row: 1]
+  import OnticWeb.AgentLive.Loops, only: [is_draft: 1]
 
   import OnticWeb.ShellComponents,
     only: [
@@ -72,12 +73,12 @@ defmodule OnticWeb.AgentLive do
   alias Ontic.Harness.Models
   alias Ontic.Ledger.Change
   alias Ontic.Projects.{Instance, Lead, Project}
-  alias Ontic.Schedules.{Cadence, Schedule}
+  alias Ontic.Schedules.Schedule
   alias Ontic.Watches.Watch
   alias OnticWeb.{AgentComponents, ChiefRest, DomainFocus}
   alias OnticWeb.Components.LinkedNewAgent
   alias OnticWeb.Live.Shell
-  alias OnticWeb.AgentLive.{Diff, Grid, History, Linked, NewProject, Sent}
+  alias OnticWeb.AgentLive.{Diff, Grid, History, Linked, Loops, NewProject, Sent}
 
   @actor :owner
   @toast_ms 30_000
@@ -289,8 +290,8 @@ defmodule OnticWeb.AgentLive do
         fn ->
           if(agent.kind == :chat, do: OnticWeb.PrWatchView.count_for_agent(agent.id), else: 0)
         end,
-        fn -> agent_routines(agent) end,
-        fn -> agent_watches(agent) end,
+        fn -> Loops.routines(agent) end,
+        fn -> Loops.watches(agent) end,
         fn -> Sent.load(agent.id) end
       ])
 
@@ -328,25 +329,6 @@ defmodule OnticWeb.AgentLive do
   end
 
   defp archived_words(agent), do: archived_agent(agent.name, Presence.thread_count(agent))
-
-  defp agent_routines(agent) do
-    Repo.all(
-      from s in Schedule,
-        where: s.agent_id == ^agent.id and is_nil(s.deleted_at),
-        order_by: [asc: s.inserted_at]
-    )
-  end
-
-  defp agent_watches(agent) do
-    Repo.all(
-      from w in Watch,
-        where:
-          w.status in [:active, :paused] and
-            ((w.target_type == :agent and w.target_id == ^agent.id) or
-               w.created_by_agent_id == ^agent.id),
-        order_by: [asc: w.next_run_at, asc: w.inserted_at]
-    )
-  end
 
   defp host_options(current_instance) do
     local = Instances.name()
@@ -648,70 +630,20 @@ defmodule OnticWeb.AgentLive do
      )}
   end
 
-  def handle_event("open_loop_sheet", _params, %{assigns: %{live_action: :show}} = socket) do
-    {:noreply, assign(socket, :loop_sheet, blank_loop_sheet())}
+  def handle_event(event, params, %{assigns: %{live_action: :show} = now} = socket)
+      when is_draft(event) do
+    sheet = Loops.draft(event, params, now.loop_sheet, now.version.blueprint_role)
+    {:noreply, assign(socket, loop_sheet: sheet)}
   end
 
-  def handle_event("close_loop_sheet", _params, socket) do
-    {:noreply, assign(socket, :loop_sheet, nil)}
-  end
+  def handle_event("save_loop", %{"loop" => params}, %{assigns: %{loop_sheet: %{}}} = socket),
+    do: {:noreply, socket |> update(:loop_sheet, &Loops.fill(&1, params)) |> save_loop([])}
 
-  def handle_event(
-        "apply_loop_preset",
-        %{"index" => raw_idx},
-        %{assigns: %{live_action: :show, version: version, loop_sheet: sheet}} = socket
-      )
-      when not is_nil(sheet) do
-    presets = Blueprints.suggested_loops(version.blueprint_role)
+  def handle_event("save_loop_anyway", _params, %{assigns: %{loop_sheet: %{}}} = socket),
+    do: {:noreply, save_loop(socket, allow_secret: true)}
 
-    case Integer.parse(to_string(raw_idx)) do
-      {idx, ""} when idx >= 0 ->
-        case Enum.at(presets, idx) do
-          nil ->
-            {:noreply, socket}
-
-          preset ->
-            params = loop_params_from_preset(preset)
-            {:noreply, assign(socket, :loop_sheet, build_loop_sheet(params, nil))}
-        end
-
-      _other ->
-        {:noreply, socket}
-    end
-  end
-
-  def handle_event("apply_loop_preset", _params, socket), do: {:noreply, socket}
-
-  def handle_event(
-        "validate_loop",
-        %{"loop" => params},
-        %{assigns: %{loop_sheet: sheet}} = socket
-      )
-      when not is_nil(sheet) do
-    merged = Map.merge(sheet.params, params)
-    {:noreply, assign(socket, :loop_sheet, build_loop_sheet(merged, nil))}
-  end
-
-  def handle_event("validate_loop", _params, socket), do: {:noreply, socket}
-
-  def handle_event(
-        "save_loop",
-        %{"loop" => params},
-        %{assigns: %{live_action: :show, agent: agent, loop_sheet: sheet}} = socket
-      )
-      when not is_nil(sheet),
-      do: {:noreply, save_loop(socket, agent, Map.merge(sheet.params, params), [])}
-
-  def handle_event("save_loop", _params, socket), do: {:noreply, socket}
-
-  def handle_event(
-        "save_loop_anyway",
-        _params,
-        %{assigns: %{live_action: :show, agent: agent, loop_sheet: %{} = sheet}} = socket
-      ),
-      do: {:noreply, save_loop(socket, agent, sheet.params, allow_secret: true)}
-
-  def handle_event("save_loop_anyway", _params, socket), do: {:noreply, socket}
+  def handle_event(event, _params, socket) when event in ~w(save_loop save_loop_anyway),
+    do: {:noreply, socket}
 
   def handle_event(
         "toggle_routine",
@@ -724,7 +656,7 @@ defmodule OnticWeb.AgentLive do
 
         {:noreply,
          socket
-         |> assign(routines: agent_routines(agent))
+         |> assign(routines: Loops.routines(agent))
          |> put_flash(
            :info,
            if(schedule.enabled, do: "Paused #{schedule.name}.", else: "Resumed #{schedule.name}.")
@@ -746,11 +678,11 @@ defmodule OnticWeb.AgentLive do
           {:ok, _stopped} ->
             {:noreply,
              socket
-             |> assign(watches: agent_watches(agent))
+             |> assign(watches: Loops.watches(agent))
              |> put_flash(:info, "Stopped watch #{watch.label}.")}
 
           {:error, :not_active} ->
-            {:noreply, assign(socket, watches: agent_watches(agent))}
+            {:noreply, assign(socket, watches: Loops.watches(agent))}
         end
 
       nil ->
@@ -1297,14 +1229,14 @@ defmodule OnticWeb.AgentLive do
         {:schedules, _id},
         %{assigns: %{live_action: :show, show_loading?: false, agent: agent}} = socket
       ) do
-    {:noreply, assign(socket, routines: agent_routines(agent))}
+    {:noreply, assign(socket, routines: Loops.routines(agent))}
   end
 
   def handle_info(
         {:watches, _target},
         %{assigns: %{live_action: :show, show_loading?: false, agent: agent}} = socket
       ) do
-    {:noreply, assign(socket, watches: agent_watches(agent))}
+    {:noreply, assign(socket, watches: Loops.watches(agent))}
   end
 
   def handle_info({:new_linked_agent, why, machine}, socket),
@@ -2491,120 +2423,17 @@ defmodule OnticWeb.AgentLive do
   defp shown_model(browse, definition, picked),
     do: picked || Grid.model_for(browse, definition.model)
 
-  defp blank_loop_sheet do
-    build_loop_sheet(
-      %{
-        "name" => "",
-        "cadence" => "weekdays",
-        "weekday" => "1",
-        "time" => "09:00",
-        "delivery" => "own_thread",
-        "prompt" => ""
-      },
-      nil
-    )
-  end
-
-  defp build_loop_sheet(params, error, secret? \\ false) do
-    %{
-      params: params,
-      form: to_form(params, as: :loop),
-      error: error,
-      secret?: secret?
-    }
-  end
-
-  defp save_loop(socket, agent, params, opts) do
-    attrs = %{
-      "name" => params["name"],
-      "prompt" => params["prompt"],
-      "agent_id" => agent.id,
-      "cron" => loop_cron(params),
-      "delivery" => params["delivery"] || "own_thread"
-    }
-
-    case Schedules.create(attrs, DateTime.utc_now(), opts) do
+  defp save_loop(%{assigns: %{agent: agent, loop_sheet: sheet}} = socket, opts) do
+    case Schedules.create(Loops.attrs(sheet, agent.id), DateTime.utc_now(), opts) do
       {:ok, schedule} ->
         socket
-        |> assign(loop_sheet: nil, routines: agent_routines(agent))
+        |> assign(loop_sheet: nil, routines: Loops.routines(agent))
         |> put_flash(:info, "Added routine #{schedule.name}.")
 
-      {:error, {:secret, _field, text}} ->
-        assign(socket, :loop_sheet, build_loop_sheet(params, text, true))
-
-      {:error, {:refused, message}} ->
-        assign(socket, :loop_sheet, build_loop_sheet(params, message))
-
-      {:error, %Ecto.Changeset{} = changeset} ->
-        message = Enum.map_join(changeset.errors, " ", fn {_field, {msg, _opts}} -> msg end)
-        assign(socket, :loop_sheet, build_loop_sheet(params, message))
+      {:error, why} ->
+        assign(socket, loop_sheet: Loops.refused(sheet, why))
     end
   end
-
-  defp loop_params_from_preset(preset) do
-    {cadence, weekday, time} =
-      case Cadence.preset(preset.cron) do
-        {:weekdays, h, m} -> {"weekdays", "1", format_clock(h, m)}
-        {:daily, h, m} -> {"daily", "1", format_clock(h, m)}
-        {:weekly, d, h, m} -> {"weekly", Integer.to_string(d), format_clock(h, m)}
-        {:hourly, _m} -> {"hourly", "1", "09:00"}
-        :custom -> {"weekdays", "1", "09:00"}
-      end
-
-    %{
-      "name" => preset.name,
-      "cadence" => cadence,
-      "weekday" => weekday,
-      "time" => time,
-      "delivery" => to_string(preset[:delivery] || :own_thread),
-      "prompt" => preset.prompt
-    }
-  end
-
-  defp format_clock(h, m) do
-    "#{String.pad_leading(Integer.to_string(h), 2, "0")}:#{String.pad_leading(Integer.to_string(m), 2, "0")}"
-  end
-
-  defp loop_cron(params) do
-    {hour, minute} = parse_clock(params["time"])
-
-    case params["cadence"] do
-      "daily" ->
-        Cadence.cron({:daily, hour, minute})
-
-      "weekly" ->
-        day =
-          case Integer.parse(to_string(params["weekday"] || "1")) do
-            {d, ""} when d in 0..6 -> d
-            _ -> 1
-          end
-
-        Cadence.cron({:weekly, day, hour, minute})
-
-      "hourly" ->
-        Cadence.cron({:hourly, 0})
-
-      _weekdays ->
-        Cadence.cron({:weekdays, hour, minute})
-    end
-  end
-
-  defp parse_clock(value) when is_binary(value) do
-    case String.split(String.trim(value), ":") do
-      [h, m] ->
-        with {hour, ""} when hour in 0..23 <- Integer.parse(h),
-             {minute, ""} when minute in 0..59 <- Integer.parse(m) do
-          {hour, minute}
-        else
-          _ -> {9, 0}
-        end
-
-      _ ->
-        {9, 0}
-    end
-  end
-
-  defp parse_clock(_other), do: {9, 0}
 
   @doc "The slug a new agent's name gives: lower case, other runs as one dash."
   @spec slugify(String.t()) :: String.t()
