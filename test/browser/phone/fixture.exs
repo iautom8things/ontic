@@ -1693,7 +1693,15 @@ defmodule Ontic.PhoneProbes do
       {"Ferry timetable", [0, 0, 0, 1, 6, 2, 0, 1], %{ask: 56}},
       {"Sort the mooring lines", [0, 1, 0, 0, 2, 0, 1, 3],
        %{under: "Harbor rebuild", status: :running, usage: %{"input" => 98_700_000}, below: 1}},
-      {"Winter rota", [0, 0, 0, 0, 0, 0, 0, 0], %{}}
+      {"Winter rota", [0, 0, 0, 0, 0, 0, 0, 0], %{}},
+      {"Pilot rota", [0, 0, 0, 0, 0, 0, 0, 0], %{watched: true, usage: %{"input" => 38_200_000}}},
+      # A pin and a clock behind a name of two lines, and behind one that takes more.
+      {"Harbor state assessment and repair plans", [0, 0, 0, 0, 0, 0, 1, 2],
+       %{pinned: true, watched: true, usage: %{"input" => 38_200_000}}},
+      {"Check the winch logs of the whole west harbor for rust and for worn cables before the spring storms",
+       [0, 0, 0, 0, 0, 0, 0, 0], %{pinned: true, watched: true}},
+      {"Tug roster", [0, 0, 0, 0, 0, 0, 0, 0], %{ask: 58, below: 11, watched: true}},
+      {"Paint order", [0, 0, 0, 0, 0, 0, 0, 0], %{below: 4}}
     ]
 
     for {title, parts, more} <- rows do
@@ -1757,7 +1765,17 @@ defmodule Ontic.PhoneProbes do
         "completed_3h" => [0, 3, 8, 5, 0, 0, 2, 6]
       }),
       # Its Ontic is older and sends the one number.
-      row.("buoy-check", "Buoy check", %{"completed_24h" => 9})
+      row.("buoy-check", "Buoy check", %{"completed_24h" => 9}),
+      row.("gull-note", "Gull note", %{
+        "unread_reply" => true,
+        "finished_at" => DateTime.to_iso8601(now)
+      }),
+      row.("mast-light", "Mast light", %{
+        "unread_reply" => true,
+        "finished_at" => DateTime.to_iso8601(now),
+        "completed_24h" => 7,
+        "completed_3h" => [0, 0, 0, 1, 0, 2, 0, 4]
+      })
     ]
 
     Store.update("sparebox", fn peer ->

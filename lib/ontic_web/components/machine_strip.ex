@@ -358,7 +358,7 @@ defmodule OnticWeb.MachineStrip do
     ~H"""
     <.icon
       name={if(@lit?, do: "hero-x-mark-micro", else: "hero-server-stack-micro")}
-      class={["size-3.5 shrink-0", !@lit? && "text-icon"]}
+      class={["size-3.5 shrink-0", !@lit? && "text-icon @max-2xs:hidden"]}
     />
     <span
       class={["min-w-0 flex-1 truncate text-start font-mono text-caption", !@lit? && "text-ink"]}
@@ -367,7 +367,10 @@ defmodule OnticWeb.MachineStrip do
       {@machine.name}
     </span>
     <span class={["flex shrink-0 text-caption tabular-nums", !@lit? && "text-ink-2"]}>
-      <span :for={{kind, word} <- signals()} class="flex w-6.5 items-center">
+      <span
+        :for={{kind, word} <- signals()}
+        class={["flex items-center", if(kind == :stuck, do: "w-7", else: "w-9")]}
+      >
         <.signal :if={@machine[kind] > 0} kind={kind} count={@machine[kind]} word={word} lit?={@lit?} />
       </span>
     </span>

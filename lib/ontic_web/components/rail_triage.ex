@@ -163,7 +163,7 @@ defmodule OnticWeb.RailTriage do
           const fill = slot => {
             const row = slot.parentElement.querySelector(":scope > a")
             const words = row.querySelector("[data-name]")?.cloneNode(true)
-            words?.querySelector("[data-pinned]")?.remove()
+            words?.querySelectorAll(".o-name-mark, .o-name-end").forEach(mark => mark.remove())
             const name = (words || row).textContent.replace(/\s+/g, " ").trim()
             const {offers} = slot.dataset
             const now = offers + " " + name

@@ -437,6 +437,26 @@ defmodule OnticWeb.ShellComponentsTest do
     assert has?(html, "#worker [data-name] [title^='app-8v3-526639e3']")
   end
 
+  @tag spec: ["ontic.web.shell.req.thread_pins", "ontic.web.shell.req.rail_tokens"]
+  test "a pin and a clock stand at the last word of the name, and the size ends the second line" do
+    row = live_row(:idle, pinned?: true, guard_count: 2, tokens: 142_000)
+    row = %{row | label: "Harbor repair plans"}
+    row = Map.put(row, :finished_at, ~U[2026-12-09 09:00:00Z])
+
+    html =
+      (&ShellComponents.thread_row/1)
+      |> render_component(row: row, id: "row", link: [navigate: "/chat/a"], size: 32)
+      |> LazyHTML.from_fragment()
+
+    last = "#row [data-name] .whitespace-nowrap"
+    assert html |> LazyHTML.query(last) |> LazyHTML.text() =~ ~r/\Aplans\s*Pinned/
+    assert has?(html, last <> " > [data-pinned] + [data-guarded='2']")
+    assert has?(html, "#row [data-meta] > [data-tokens]:last-child", "142k")
+    # What stands behind a name of three lines says nothing twice.
+    assert has?(html, "#row [data-name] .o-name-end[aria-hidden=true]")
+    refute has?(html, "#row > [data-tokens], #row > [data-guarded]")
+  end
+
   @tag spec: "ontic.web.shell.req.page_frame"
   test "a page takes one of three widths and owns the padding, the top offset and the head's gap" do
     assigns = %{}
