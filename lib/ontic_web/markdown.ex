@@ -81,7 +81,7 @@ defmodule OnticWeb.Markdown do
 
   alias Ontic.Bw.Store
   alias Ontic.MarkdownBlocks
-  alias OnticWeb.PageLinks
+  alias OnticWeb.{PageLinks, PullLinks}
 
   @marker ~r/\[\[(f-\w+)\]\]/
   # The start of a marker still arriving at the end of a streaming prefix.
@@ -114,6 +114,13 @@ defmodule OnticWeb.Markdown do
              non_neg_integer()}
           | {:entity, entity_kind(), String.t(), String.t(), non_neg_integer()}
           | {:uuid_ref, String.t(), String.t(), non_neg_integer()}
+          | {:pull_ref, PullLinks.key(), pull_form(), String.t(), non_neg_integer()}
+
+  @typedoc """
+  How a pull request was named: by a link with words, by its bare address, by its number in the
+  text or in inline code, or by a number that the reply linked before.
+  """
+  @type pull_form :: :link | :address | :text | :code | :again
 
   @type entity_kind :: :project | :agent | :chat | :session | :page
 
@@ -225,11 +232,11 @@ defmodule OnticWeb.Markdown do
 
   @doc """
   The pages `text` links by hand and the UUIDs it names, as
-  `{:project | :agent | :chat | :session, key}` and `{:uuid, id}`, once
+  `{:project | :agent | :chat | :session, key}`, `{:uuid, id}` and `{:pull, key}`, once
   each: what a page looks up so the reply's links and chips know their
   targets (ontic.web.threads.req.entity_links). The scan is pure.
   """
-  @spec entity_keys(String.t() | nil) :: [{entity_kind() | :uuid, String.t()}]
+  @spec entity_keys(String.t() | nil) :: [{entity_kind() | :uuid | :pull, String.t()}]
   def entity_keys(nil), do: []
 
   def entity_keys(text) do
@@ -239,7 +246,8 @@ defmodule OnticWeb.Markdown do
           do: {kind, key}
 
     uuids = for [id] <- Regex.scan(@uuid_word, text), do: {:uuid, id}
-    Enum.uniq(links ++ uuids)
+    pulls = for key <- PullLinks.keys(text), do: {:pull, key}
+    Enum.uniq(links ++ uuids ++ pulls)
   end
 
   @doc """
@@ -293,6 +301,9 @@ defmodule OnticWeb.Markdown do
   or of inline code. Nothing links inside a fence, a link or a heading. A
   UUID becomes `{:uuid_ref, id, html, i}`, `html` being the shortened
   reference it reads as when the page knows no thread or session by it.
+  A pull request, by its address on GitHub, as `owner/repo#12` or by its number alone, becomes
+  `{:pull_ref, key, form, label, i}` (`OnticWeb.PullLinks`), and `pull_html/3` draws one the
+  page does not know.
 
   `tickets: [prefix]` are prefixes of ticket ids that this machine has no board for, such as
   those of a linked machine.
@@ -577,7 +588,26 @@ defmodule OnticWeb.Markdown do
       {:ticket_ref, _id, {:link, _, anchor}, _i} -> anchor
       {:entity, _kind, _key, label, _i} -> escape(label)
       {:uuid_ref, _id, html, _i} -> html
+      {:pull_ref, key, form, label, _i} -> pull_html(key, form, label)
     end)
+  end
+
+  @doc """
+  A pull request that the page does not know: the words of a link lead to its page on GitHub,
+  and a number stays as it was written unless its repo stands beside it.
+  """
+  @spec pull_html(PullLinks.key(), pull_form(), String.t()) :: String.t()
+  def pull_html(key, form, label) do
+    text = if form == :code, do: "<code>#{escape(label)}</code>", else: escape(label)
+
+    case PullLinks.github(key) do
+      nil ->
+        text
+
+      href ->
+        text = if form == :address, do: href, else: text
+        links_out(~s(<a href="#{href}" target="_blank" rel="noopener noreferrer">#{text}</a>))
+    end
   end
 
   # Rewrites the inline nodes: a text node with tokens becomes raw HTML
@@ -608,7 +638,7 @@ defmodule OnticWeb.Markdown do
 
     cond do
       chips? -> slots(text, ctx, acc)
-      ctx.scan? and ctx.vocab != %{} -> bare_nodes(node, ctx, acc)
+      ctx.scan? -> bare_nodes(node, ctx, acc)
       true -> {[node], acc}
     end
   end
@@ -623,9 +653,11 @@ defmodule OnticWeb.Markdown do
   end
 
   defp inline(%MDEx.Code{literal: slug} = code, ctx, acc) do
-    case vocab_slot(slug, ctx, acc, fn _slug -> true end) do
+    with :error <- vocab_slot(slug, ctx, acc, fn _slug -> true end),
+         :error <- pull_code(slug, ctx, acc) do
+      {[code], acc}
+    else
       {:ok, raw, acc} -> {[raw], acc}
-      :error -> {[code], acc}
     end
   end
 
@@ -633,10 +665,16 @@ defmodule OnticWeb.Markdown do
   # A link to one of Ontic's own pages becomes an entity slot instead.
   # One to a ticket's page becomes its ticket part, as a labeled GitHub link of it does.
   defp inline(%MDEx.Link{url: url} = link, ctx, acc) do
-    case page_part(url) || page_ticket(url) || (ctx.scan? && internal(url)) do
+    case page_part(url) || page_ticket(url) || (ctx.scan? && (internal(url) || page_pull(url))) do
       {:part, name} ->
         text = link.nodes |> text_of_nodes() |> literal(ctx.markers) |> escape()
         {[%MDEx.Raw{literal: ~s(<span class="ontic-ink-#{name}">#{text}</span>)}], acc}
+
+      {:pull, key} ->
+        label = link.nodes |> text_of_nodes() |> literal(ctx.markers) |> String.trim()
+        form = if label in ["", url], do: :address, else: :link
+        {raw, acc} = pull_slot(key, form, if(form == :link, do: label, else: key), acc)
+        {[raw], acc}
 
       {kind, key} ->
         label = link.nodes |> text_of_nodes() |> literal(ctx.markers) |> String.trim()
@@ -675,6 +713,29 @@ defmodule OnticWeb.Markdown do
   defp page_part(_url), do: nil
 
   defp page_ticket(url), do: if(key = PageLinks.ticket(url), do: {:ticket, key})
+
+  defp page_pull(url), do: if(key = PullLinks.key(url), do: {:pull, key})
+
+  # The number of a pull request that a reply named before comes with no more words.
+  defp pull_slot(key, form, label, acc) do
+    seen = {:pull, key |> String.split("#") |> List.last()}
+    form = if form in [:text, :code] and seen in acc.seen, do: :again, else: form
+    {raw, acc} = entity_slot({:pull, form}, key, label, acc)
+    {raw, %{acc | seen: MapSet.put(acc.seen, seen)}}
+  end
+
+  defp pull_code(code, %{scan?: true}, acc) do
+    case PullLinks.scan(code) do
+      [{0, size, key}] when size == byte_size(code) ->
+        {raw, acc} = pull_slot(key, :code, code, acc)
+        {:ok, raw, acc}
+
+      _other_code ->
+        :error
+    end
+  end
+
+  defp pull_code(_code, _ctx, _acc), do: :error
 
   defp default_inline(other, ctx, acc) do
     {other, acc} = node(other, ctx, acc)
@@ -737,10 +798,32 @@ defmodule OnticWeb.Markdown do
     end
   end
 
-  # `text` as `{:text, text}` and `{:slot, raw}` pieces. The scan finds
-  # each slug-shaped word by index and looks it up, so it never builds a
+  # `text` as `{:text, text}` and `{:slot, raw}` pieces: the slugs first, then the pull
+  # requests in what is left.
+  defp bare(text, ctx, acc) do
+    {pieces, acc} = bare_slugs(text, ctx, acc)
+
+    Enum.flat_map_reduce(pieces, acc, fn
+      {:text, text}, acc when ctx.scan? -> bare_pulls(text, acc)
+      piece, acc -> {[piece], acc}
+    end)
+  end
+
+  defp bare_pulls(text, acc) do
+    {pieces, {at, acc}} =
+      text
+      |> PullLinks.scan()
+      |> Enum.flat_map_reduce({0, acc}, fn {start, size, key}, {at, acc} ->
+        {raw, acc} = pull_slot(key, :text, binary_part(text, start, size), acc)
+        {[{:text, binary_part(text, at, start - at)}, {:slot, raw}], {start + size, acc}}
+      end)
+
+    {pieces ++ [{:text, binary_part(text, at, byte_size(text) - at)}], acc}
+  end
+
+  # The scan finds each slug-shaped word by index and looks it up, so it never builds a
   # pattern from the vocabulary.
-  defp bare(text, %{scan?: true, vocab: vocab} = ctx, acc) when vocab != %{} do
+  defp bare_slugs(text, %{scan?: true, vocab: vocab} = ctx, acc) when vocab != %{} do
     {pieces, {at, acc}} =
       @slug_word
       |> Regex.scan(text, return: :index)
@@ -759,7 +842,7 @@ defmodule OnticWeb.Markdown do
     {pieces ++ [{:text, binary_part(text, at, byte_size(text) - at)}], acc}
   end
 
-  defp bare(text, _ctx, acc), do: {[{:text, text}], acc}
+  defp bare_slugs(text, _ctx, acc), do: {[{:text, text}], acc}
 
   defp slots(text, ctx, acc) do
     {html, acc} =
@@ -1628,6 +1711,9 @@ defmodule OnticWeb.Markdown do
               {:ticket, {_page, id} = key, label} ->
                 label = if label == key, do: id, else: label
                 {{:ticket_ref, key, {:link, label, escape(label)}, n}, n + 1}
+
+              {{:pull, form}, key, label} ->
+                {{:pull_ref, key, form, label, i}, n}
 
               {kind, key, label} ->
                 {{:entity, kind, key, label, i}, n}

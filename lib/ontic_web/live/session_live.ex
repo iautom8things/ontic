@@ -772,7 +772,7 @@ defmodule OnticWeb.SessionLive do
             }
           end
 
-        links = links(turns)
+        links = links(turns, session)
         linked_turns = linked_turns(turns, links)
 
         facts = linked_facts(linked_turns, context)
@@ -1148,7 +1148,7 @@ defmodule OnticWeb.SessionLive do
 
   # The page's vocabulary, and every thread, session and page its replies
   # link or name by id (ontic.web.threads.req.entity_links).
-  defp links(turns) do
+  defp links(turns, session) do
     keys =
       for turn <- turns,
           %{type: :agent, text: text} <- turn.entries,
@@ -1156,7 +1156,11 @@ defmodule OnticWeb.SessionLive do
           uniq: true,
           do: key
 
-    Entities.resolve(Entities.load(), keys)
+    project = session.project_id && Ontic.Repo.get(Ontic.Projects.Project, session.project_id)
+
+    Entities.load()
+    |> Entities.in_repo(project && project.repo_key)
+    |> Entities.resolve(keys)
   end
 
   defp entry_refs(%{type: :agent, text: text}), do: Entries.refs(text)

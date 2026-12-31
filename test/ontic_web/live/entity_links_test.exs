@@ -10,7 +10,8 @@ defmodule OnticWeb.EntityLinksTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [await_event: 2, eventually: 2]
 
-  alias Ontic.{FakeHarness, Runtime, Spaces, Threads}
+  alias Ontic.{FakeHarness, PrWatcher, Repo, Runtime, Spaces, Threads}
+  alias Ontic.PrWatcher.Watch
   alias OnticWeb.Entities
 
   setup :register_and_log_in_owner
@@ -234,5 +235,82 @@ defmodule OnticWeb.EntityLinksTest do
 
     assert {:error, {:live_redirect, %{to: "/projects/triage"}}} =
              view |> element("#entries " <> project) |> render_click()
+  end
+
+  defp followed!(number, title, fields) do
+    Repo.insert!(
+      struct!(
+        %Watch{
+          repo_slug: "northwind/api",
+          pr_number: number,
+          domain: :work,
+          target_kind: :agent,
+          target_ref: "triage-pm",
+          status: :active,
+          details: %{"title" => title},
+          last_succeeded_at: DateTime.utc_now(),
+          expires_at: DateTime.add(DateTime.utc_now(), 7, :day)
+        },
+        fields
+      )
+    )
+  end
+
+  defp pulls(view) do
+    for a <-
+          view
+          |> render()
+          |> LazyHTML.from_fragment()
+          |> LazyHTML.query("#entries a[data-entity=pull]"),
+        do:
+          {LazyHTML.text(LazyHTML.query(a, ".md-entity-title")),
+           LazyHTML.text(LazyHTML.query(a, ".md-entity-meta"))}
+  end
+
+  @tag spec: "ontic.web.threads.req.pull_links"
+  test "a pull request that this machine follows opens on the PRs page and says its state", %{
+    conn: conn,
+    s: s
+  } do
+    {:ok, _} = Ontic.Projects.update(:owner, s.triage, %{repo_key: "northwind/api"})
+    fix = followed!(412, "Pay a refund once", checks_state: :pending)
+
+    lock =
+      followed!(398, "Lock the refund row " <> String.duplicate("and wait ", 9), status: :merged)
+
+    {view, _run} =
+      replied(
+        conn,
+        s,
+        "Ready: [the refund fix](https://github.com/northwind/api/pull/412). #398 goes first, " <>
+          "then #412 and #77. Not ours: https://github.com/northwind/web/pull/9 and " <>
+          "[a review](https://github.com/northwind/api/pull/412/files)."
+      )
+
+    assert pulls(view) == [
+             {"the refund fix", "#412, checks running"},
+             {"Lock the refund row and wait and wait and wait and wait and…", "#398, merged"},
+             {"#412", ""}
+           ]
+
+    assert has_element?(view, "#entries a[href='/prs?item=#{fix.id}'][data-phx-link=redirect]")
+    assert has_element?(view, "#entries a[href*='state=ended'][href*='#{lock.id}']")
+    assert view |> element("#entries .md-prose") |> render() =~ "and #77. Not ours"
+
+    for url <- ~w(northwind/web/pull/9 northwind/api/pull/412/files),
+        do:
+          assert(
+            has_element?(view, "#entries a[href='https://github.com/#{url}'][target=_blank]")
+          )
+
+    Repo.update!(Ecto.Changeset.change(fix, status: :merged))
+    Phoenix.PubSub.broadcast(Ontic.PubSub, PrWatcher.topic(), {:pr_watch, {:agent, "someone"}})
+    assert eventually(fn -> {"the refund fix", "#412, merged"} in pulls(view) end, 2_000)
+
+    # Another domain's page says nothing of it: the link leads where the agent's did.
+    OnticWeb.DomainFocus.set(:personal)
+    assert eventually(fn -> pulls(view) == [] end, 2_000)
+    refute view |> element("#entries .md-prose") |> render() =~ "Lock the refund row"
+    assert has_element?(view, "#entries a[href='https://github.com/northwind/api/pull/412']")
   end
 end

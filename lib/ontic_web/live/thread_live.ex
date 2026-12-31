@@ -1953,6 +1953,9 @@ defmodule OnticWeb.ThreadLive do
 
     thread = socket.assigns.thread
     previous_since = socket.assigns.since
+    # The number of a pull request alone means the repo of the thread's project.
+    repo = thread.project && thread.project.repo_key
+    socket = update(socket, :links, &Entities.in_repo(&1, repo))
     entity_links = socket.assigns.links
     domain_focus = socket.assigns.domain_focus
     preloaded_session = opts[:session]
@@ -9029,6 +9032,8 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_info({:pr_watch, target}, %{assigns: %{thread: thread}} = socket)
       when thread != nil do
+    socket = coalesce_thread_info(socket, :pulls, true)
+
     socket =
       if watch_target(thread) == target do
         coalesce_thread_info(socket, :pr_changed, true)
@@ -9262,6 +9267,8 @@ defmodule OnticWeb.ThreadLive do
           socket
       end
 
+    socket = if dirty[:pulls], do: refresh_pulls(socket), else: socket
+
     socket =
       case {dirty[:pr_changed] || dirty[:pr_watch_polled], socket.assigns[:thread],
             socket.assigns[:guard]} do
@@ -9296,6 +9303,30 @@ defmodule OnticWeb.ThreadLive do
     case dirty[:ledger] do
       %MapSet{} = tables -> apply_ledger_tables(socket, MapSet.to_list(tables))
       _ -> socket
+    end
+  end
+
+  # Draws the messages again that name a pull request whose state changed, and no other. While a
+  # turn runs nothing moves above what it writes, and the next change or the turn's end catches up.
+  defp refresh_pulls(%{assigns: %{working: true}} = socket), do: put_private(socket, :pulls, true)
+
+  defp refresh_pulls(%{assigns: %{links: links}} = socket) do
+    fresh = Entities.refresh_pulls(links)
+    socket = put_private(socket, :pulls, false)
+
+    changed =
+      for {{:pull, _} = key, pull} <- fresh.known, links.known[key] != pull, do: key
+
+    if changed == [] do
+      socket
+    else
+      entries =
+        for {id, meta} <- socket.assigns.cites,
+            %{text: "" <> text} = entry <- [cite_entry_for_redraw(socket, id, meta)],
+            Enum.any?(Markdown.entity_keys(text), &(&1 in changed)),
+            do: entry
+
+      Enum.reduce(entries, assign(socket, links: fresh), &insert(&2, &1, update_only: true))
     end
   end
 
@@ -9643,6 +9674,7 @@ defmodule OnticWeb.ThreadLive do
       :idle ->
         socket
         |> assign(working: false, starting: false, turn_at: nil, followed: false)
+        |> then(&if &1.private[:pulls], do: refresh_pulls(&1), else: &1)
         |> finish_turn()
         |> turn_line(prev)
         |> read_answers()

@@ -32,7 +32,7 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
       {Enum.map(entries, &named(&1, [])), known}
     else
       links = known[:names] || Entities.load()
-      links = Entities.resolve(links, Enum.flat_map(texts, &Markdown.entity_keys/1))
+      links = Entities.resolve(links, Enum.flat_map(texts, &named_keys/1))
 
       entries =
         for entry <- entries, do: named(entry, json(links, keys(entry["text"], links), focus))
@@ -48,8 +48,12 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
 
   defp keys(text, %{vocab: vocab}) do
     slugs = for slug <- Markdown.slugs(text, vocab), do: {vocab[slug], slug}
-    Enum.uniq(Markdown.entity_keys(text) ++ slugs)
+    Enum.uniq(named_keys(text) ++ slugs)
   end
+
+  # Pull requests are for the pages of this machine alone so far.
+  defp named_keys(text),
+    do: for({kind, _} = key when kind in @kinds <- Markdown.entity_keys(text), do: key)
 
   @doc "What `keys` name, as JSON, as far as `focus` reaches."
   @spec of([Entities.key()], DomainFocus.focus() | :none) :: [map()]
