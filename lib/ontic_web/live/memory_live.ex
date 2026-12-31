@@ -11,7 +11,7 @@ defmodule OnticWeb.MemoryLive do
   use OnticWeb, :live_view
   require Logger
 
-  import Ecto.Query, only: [from: 2, where: 3, order_by: 3, limit: 2, preload: 3]
+  import Ecto.Query, only: [from: 2, where: 3, order_by: 3, limit: 2]
   import Ontic.Repo.Dialect, only: [matches: 2]
   import OnticWeb.FactComponents
   import OnticWeb.ProjectComponents, only: [day: 1]
@@ -23,6 +23,7 @@ defmodule OnticWeb.MemoryLive do
     Attention,
     Context,
     Files,
+    Instances,
     Ledger,
     Ontology,
     Pending,
@@ -33,11 +34,12 @@ defmodule OnticWeb.MemoryLive do
   }
 
   alias Ontic.Ontology.{Fact, Kind, LinkKind, Node, Resolver}
-  alias OnticWeb.{FactComponents, Glyphs, ObjectComponents}
+  alias OnticWeb.{FactComponents, Glyphs, LinkedMemory, MemoryFacts, ObjectComponents}
   alias OnticWeb.Components.{FactAuthorSheet, MergeSheet}
   alias OnticWeb.ProjectLive.Facts
 
   @tabs ~w(facts decisions people schema)
+  @linked_tabs ~w(facts decisions)
   @reviews ~w(confirmed needs_review conflict put_away)
   @page_size 50
   @toast_ms 30_000
@@ -55,6 +57,8 @@ defmodule OnticWeb.MemoryLive do
      |> assign(
        loaded?: connected?(socket),
        loading?: connected?(socket),
+       machines: [],
+       machine: nil,
        tab: "facts",
        q: "",
        domain: focus_domain(socket.assigns[:domain_focus]),
@@ -130,6 +134,11 @@ defmodule OnticWeb.MemoryLive do
     subject_filter = parse_uuid(params["subject"])
     fact_ref = if is_binary(params["fact"]) and params["fact"] != "", do: params["fact"]
 
+    # Another machine answers for its facts and decisions alone, and its list reads them.
+    machines = LinkedMemory.machines()
+    machine = if List.keymember?(machines, params["instance"], 0), do: params["instance"]
+    tab = if machine && tab not in @linked_tabs, do: "facts", else: tab
+
     tab_key = {tab, q, domain, project_filter, kind_filter, review_filter, subject_filter}
     panel_key = fact_ref
     state = socket.private.memory_view
@@ -138,6 +147,8 @@ defmodule OnticWeb.MemoryLive do
     socket =
       socket
       |> assign(
+        machines: machines,
+        machine: machine,
         tab: tab,
         q: q,
         domain: domain,
@@ -164,6 +175,11 @@ defmodule OnticWeb.MemoryLive do
       cond do
         not connected?(socket) ->
           socket
+
+        machine != nil ->
+          socket
+          |> put_private(:memory_view, %{state | tab_key: nil, panel_key: nil, ref_loaded?: false})
+          |> assign(loaded?: true, loading?: false, panel: nil, glyphs: Facts.glyphs())
 
         tab_key != state.tab_key ->
           socket
@@ -238,6 +254,18 @@ defmodule OnticWeb.MemoryLive do
   end
 
   def handle_event("filter", _params, socket), do: {:noreply, socket}
+
+  def handle_event("pick-machine", %{"instance" => name}, socket) do
+    changes = %{
+      "instance" => blank_nil(name),
+      "project" => nil,
+      "kind" => nil,
+      "subject" => nil,
+      "fact" => nil
+    }
+
+    {:noreply, push_patch(socket, to: memory_href(socket.assigns, changes))}
+  end
 
   def handle_event("clear-filters", _params, socket) do
     {:noreply,
@@ -402,8 +430,7 @@ defmodule OnticWeb.MemoryLive do
 
     case {socket.assigns.panel, value} do
       {%{fact: fact}, text} when text != "" ->
-        with {:ok, new} <- corrected_attrs(fact, text),
-             {:ok, %{fact: saved, corrected: old}} <- change_value(fact, new) do
+        with {:ok, %{fact: saved, corrected: old}} <- MemoryFacts.correct(fact, text) do
           change_id = Facts.last_change(old.id)
 
           label =
@@ -444,7 +471,7 @@ defmodule OnticWeb.MemoryLive do
   def handle_event("retract", %{"ref" => ref}, socket) do
     with {:ok, fact} <- fetch_fact(ref),
          {{:ok, %{fact: _retracted}}, [change | _]} <-
-           Ledger.collect(fn -> retire_value(fact) end) do
+           Ledger.collect(fn -> MemoryFacts.retire(fact) end) do
       label = if fact.predicate == "agreement", do: "Retired decision.", else: "Retracted."
 
       {:noreply,
@@ -962,7 +989,7 @@ defmodule OnticWeb.MemoryLive do
            is_nil(ctx.subject_filter) do
         Ontology.memory_tab_counts(domain: ctx.domain, project_id: ctx.project_filter).facts
       else
-        count_filtered_facts(ctx)
+        MemoryFacts.count(ctx)
       end
 
     has_any? = if tab == "decisions", do: tab_counts.decisions > 0, else: tab_counts.facts > 0
@@ -1068,118 +1095,13 @@ defmodule OnticWeb.MemoryLive do
      }}
   end
 
-  # Facts that were put away are read only when the filter asks for them.
-  defp listed_facts("put_away"),
-    do: where(facts_and_nodes(), [fact: f], f.end_reason == :put_away)
-
-  defp listed_facts(_review), do: standing_facts()
-
-  defp standing_facts,
-    do: where(facts_and_nodes(), [fact: f], is_nil(f.retired_at) and f.status != :replaced)
-
-  defp facts_and_nodes do
-    from(f in Fact,
-      as: :fact,
-      join: s in Node,
-      as: :subject,
-      on: s.id == f.subject_id,
-      left_join: o in Node,
-      as: :object,
-      on: o.id == f.object_node_id,
-      left_join: p in Ontic.Projects.Project,
-      as: :project,
-      on: p.id == f.project_id,
-      where: is_nil(s.retired_at)
-    )
-  end
-
-  defp filtered_facts_query(ctx) do
-    in_scope =
-      listed_facts(ctx.review_filter)
-      |> filter_domain(ctx.domain)
-      |> filter_project(ctx.project_filter)
-
-    in_scope
-    |> then(fn query ->
-      if ctx.tab == "decisions",
-        do:
-          query
-          |> where([subject: s], s.kind_key == "decision")
-          |> Resolver.without_record(in_scope),
-        else: query
-    end)
-    |> filter_kind(ctx.tab, ctx.kind_filter)
-    |> filter_review(ctx.review_filter)
-    |> filter_subject(ctx.subject_filter)
-    |> filter_search(ctx.q)
-  end
-
-  defp count_filtered_facts(ctx) do
-    ctx
-    |> filtered_facts_query()
-    |> Repo.aggregate(:count)
-  end
-
   defp fetch_facts_page(ctx, cursor) do
-    %{
-      tab: tab,
-      projects_by_id: projects_by_id,
-      glyphs: glyphs,
-      labels: labels
-    } = ctx
-
-    fetched =
-      ctx
-      |> filtered_facts_query()
-      |> apply_facts_cursor(cursor)
-      |> order_by([fact: f], desc: f.inserted_at, asc: f.ref)
-      |> limit(^(@page_size + 1))
-      |> preload([subject: s, object: o], subject: s, object_node: o)
-      |> Repo.all()
-
-    more? = length(fetched) > @page_size
-    page_facts = Enum.take(fetched, @page_size)
-    page_ids = Enum.map(page_facts, & &1.id)
-
-    standing_ids =
-      for f <- page_facts, is_nil(f.retired_at) and f.status != :replaced, do: f.id
-
-    {gone_set, review_set} =
-      Repo.read_many([
-        fn -> Ontology.missing_origins_for(page_ids, true) end,
-        fn -> Ontology.needs_review_for(standing_ids) end
-      ])
-
-    facts =
-      page_facts
-      |> Enum.map(fn fact ->
-        %{
-          fact
-          | source_gone: MapSet.member?(gone_set, fact.id),
-            needs_review: MapSet.member?(review_set, fact.id)
-        }
-      end)
-      |> Facts.name_conversations()
-
-    changers = Facts.changers(facts)
-
-    replacing =
-      if tab == "decisions",
-        do: facts |> Enum.map(& &1.subject_id) |> Enum.uniq() |> Resolver.replacing(:personal),
-        else: %{}
+    page = MemoryFacts.page(ctx, cursor, ctx.labels)
 
     rows =
-      for fact <- facts do
-        project = fact.project_id && projects_by_id[fact.project_id]
-
-        statement =
-          if tab == "decisions",
-            do: Facts.decision_statement(fact, labels),
-            else: Facts.statement(fact, labels)
-
+      for %{fact: fact} = row <- page.rows do
+        project = fact.project_id && ctx.projects_by_id[fact.project_id]
         scope_label = if project, do: project.name, else: "Global"
-        by = for {name, _ref} <- Map.get(replacing, fact.subject_id, []), do: name
-        mark = Facts.superseded_mark(by) || Stamp.stamp(fact.inserted_at)
 
         %{
           fact:
@@ -1195,32 +1117,16 @@ defmodule OnticWeb.MemoryLive do
               :needs_review
             ])
             |> Map.put(:project_slug, project && project.slug),
-          statement: statement,
-          glyph: Map.get(glyphs, fact.subject.kind_key, :note),
-          sub: "#{scope_label} · #{mark}",
-          changed_by: changers[fact.id],
+          statement: row.statement,
+          glyph: Map.get(ctx.glyphs, fact.subject.kind_key, :note),
+          sub: "#{scope_label} · #{row.superseded || Stamp.stamp(fact.inserted_at)}",
+          changed_by: row.changed_by,
           open: ctx.fact_ref == fact.ref,
           href: memory_href(ctx, %{"fact" => fact.ref})
         }
       end
 
-    next_cursor =
-      case List.last(facts) do
-        nil -> nil
-        last -> {last.inserted_at, last.ref}
-      end
-
-    %{rows: rows, cursor: next_cursor, more?: more?}
-  end
-
-  defp apply_facts_cursor(query, nil), do: query
-
-  defp apply_facts_cursor(query, {inserted_at, ref}) do
-    where(
-      query,
-      [fact: f],
-      f.inserted_at < ^inserted_at or (f.inserted_at == ^inserted_at and f.ref > ^ref)
-    )
+    %{page | rows: rows}
   end
 
   defp fetch_people_page(ctx, cursor) do
@@ -1502,76 +1408,6 @@ defmodule OnticWeb.MemoryLive do
 
   ## Query helpers
 
-  defp filter_domain(query, "work") do
-    where(
-      query,
-      [subject: s, project: p],
-      (not is_nil(p.id) and p.domain == :work) or (is_nil(p.id) and s.domain == :work)
-    )
-  end
-
-  defp filter_domain(query, "personal") do
-    where(
-      query,
-      [subject: s, project: p],
-      (not is_nil(p.id) and p.domain == :personal) or (is_nil(p.id) and s.domain == :personal)
-    )
-  end
-
-  defp filter_domain(query, _other), do: query
-
-  defp filter_project(query, "global"), do: where(query, [fact: f], is_nil(f.project_id))
-
-  defp filter_project(query, id) when is_binary(id) and id != "" do
-    case Ecto.UUID.cast(id) do
-      {:ok, uuid} -> where(query, [fact: f], f.project_id == ^uuid)
-      :error -> query
-    end
-  end
-
-  defp filter_project(query, _other), do: query
-
-  defp filter_kind(query, "facts", kind) when is_binary(kind) and kind != "",
-    do: where(query, [subject: s], s.kind_key == ^kind)
-
-  defp filter_kind(query, _tab, _kind), do: query
-
-  defp filter_review(query, "confirmed"),
-    do: where(query, [fact: f], f.review in [:confirmed, :corrected] and f.status != :conflict)
-
-  defp filter_review(query, "needs_review"),
-    do: where(query, [fact: f], f.review == :unreviewed or f.agent_changed == true)
-
-  defp filter_review(query, "conflict"),
-    do: where(query, [fact: f], f.status == :conflict)
-
-  defp filter_review(query, _other), do: query
-
-  defp filter_subject(query, nil), do: query
-
-  defp filter_subject(query, id),
-    do: where(query, [fact: f], f.subject_id == ^id or f.object_node_id == ^id)
-
-  defp filter_search(query, q) when is_binary(q) do
-    trimmed = String.trim(q)
-
-    if trimmed == "" do
-      query
-    else
-      pattern = "%" <> escape_like(trimmed) <> "%"
-
-      where(
-        query,
-        [fact: f, subject: s, object: o],
-        matches(s.name, ^pattern) or matches(o.name, ^pattern) or
-          matches(coalesce(f.value_text, ""), ^pattern) or matches(f.predicate, ^pattern) or
-          matches(f.ref, ^pattern)
-      )
-    end
-  end
-
-  defp filter_search(query, _q), do: query
-
   defp filter_node_domain(query, "work"),
     do:
       where(
@@ -1607,19 +1443,12 @@ defmodule OnticWeb.MemoryLive do
     if trimmed == "" do
       query
     else
-      pattern = "%" <> escape_like(trimmed) <> "%"
+      pattern = "%" <> MemoryFacts.escape_like(trimmed) <> "%"
       where(query, [node: n], matches(n.name, ^pattern))
     end
   end
 
   defp filter_node_search(query, _q), do: query
-
-  defp escape_like(text),
-    do:
-      text
-      |> String.replace("\\", "\\\\")
-      |> String.replace("%", "\\%")
-      |> String.replace("_", "\\_")
 
   ## Helpers
 
@@ -1628,29 +1457,6 @@ defmodule OnticWeb.MemoryLive do
       {:ok, %Fact{} = fact} -> {:ok, fact}
       _ -> {:error, :unknown_fact}
     end
-  end
-
-  defp change_value(%{predicate: "agreement"} = fact, %{value: value}),
-    do: Ontology.revise_agreement(:owner, fact, value)
-
-  defp change_value(fact, new), do: Ontology.correct(:owner, fact.id, new)
-
-  defp retire_value(%{predicate: "agreement"} = fact),
-    do: Ontology.revise_agreement(:owner, fact, :retire)
-
-  defp retire_value(fact), do: Ontology.retract(:owner, fact.id)
-
-  defp corrected_attrs(%{object_node_id: nil}, value), do: {:ok, %{value: value}}
-
-  defp corrected_attrs(%{object_node: old}, name) do
-    with {:ok, node} <-
-           Ontology.create_node(:owner, %{
-             kind: old.kind_key,
-             name: name,
-             domain: old.domain,
-             project_id: old.project_id
-           }),
-         do: {:ok, %{object_id: node.id}}
   end
 
   defp settle_proposals(ref_key, key, receipt) do
@@ -1757,6 +1563,7 @@ defmodule OnticWeb.MemoryLive do
   defp memory_href(assigns, changes) do
     query =
       %{
+        "instance" => assigns[:machine],
         "tab" => if(assigns.tab != "facts", do: assigns.tab),
         "q" => blank_nil(assigns.q),
         "domain" => assigns.domain,
@@ -1908,7 +1715,7 @@ defmodule OnticWeb.MemoryLive do
 
       <.page id="memory-page" width={:work}>
         <.page_head crumbs={@crumbs} title="Memory">
-          <:actions>
+          <:actions :if={@machine == nil}>
             <.button
               id="memory-add-decision"
               intent={:tertiary}
@@ -1928,10 +1735,27 @@ defmodule OnticWeb.MemoryLive do
           </:actions>
         </.page_head>
 
+        <div :if={@machines != []} class="mb-3">
+          <.segmented
+            id="memory-machine"
+            label="Machine"
+            size="sm"
+            wrap
+            value={@machine || ""}
+            name="instance"
+            on_pick="pick-machine"
+            options={[
+              %{value: "", label: Instances.name()}
+              | Enum.map(@machines, fn {name, _why} -> %{value: name, label: name} end)
+            ]}
+          />
+        </div>
+
         <.not_listed
+          :if={@machine || @tab not in ["facts", "decisions"]}
           id="memory-not-listed"
-          what="Facts, decisions and people kept only"
-          machines={linked_machines()}
+          what="People and kinds"
+          machines={if @machine, do: [@machine], else: linked_machines()}
           class="mb-3"
         />
 
@@ -1943,12 +1767,19 @@ defmodule OnticWeb.MemoryLive do
             name="tab"
             on_pick="switch-tab"
             wrap
-            options={[
-              %{value: "facts", label: "Facts"},
-              %{value: "decisions", label: "Decisions"},
-              %{value: "people", label: "People"},
-              %{value: "schema", label: "Schema"}
-            ]}
+            options={
+              [
+                %{value: "facts", label: "Facts"},
+                %{value: "decisions", label: "Decisions"}
+              ] ++
+                if(@machine,
+                  do: [],
+                  else: [
+                    %{value: "people", label: "People"},
+                    %{value: "schema", label: "Schema"}
+                  ]
+                )
+            }
           />
           <span
             :if={@subject_label && @tab in ["facts", "decisions"]}
@@ -1984,7 +1815,7 @@ defmodule OnticWeb.MemoryLive do
               <.filter_bar
                 id="memory-filters"
                 form={@filter_form}
-                source={@has_source?}
+                source={@has_source? or @machine != nil}
                 search={search_placeholder(@tab)}
                 clear="clear-filters"
                 class="mb-0 w-full"
@@ -1997,6 +1828,7 @@ defmodule OnticWeb.MemoryLive do
                   options={[{"All domains", ""}, {"Work", "work"}, {"Personal", "personal"}]}
                 />
                 <:filter
+                  :if={@machine == nil}
                   field={:project}
                   label="Project"
                   options={
@@ -2005,7 +1837,7 @@ defmodule OnticWeb.MemoryLive do
                   }
                 />
                 <:filter
-                  :if={@tab == "facts"}
+                  :if={@tab == "facts" and @machine == nil}
                   field={:kind}
                   label="Kind"
                   options={[{"All kinds", ""}] ++ Enum.map(@approved_kinds, &{&1.label, &1.key})}
@@ -2052,6 +1884,17 @@ defmodule OnticWeb.MemoryLive do
           <div class="panel:flex panel:items-start panel:gap-6">
             <div class="min-w-0 flex-1">
               <%= cond do %>
+                <% @machine -> %>
+                  <.live_component
+                    module={OnticWeb.MemoryLive.Linked}
+                    id="linked-memory"
+                    machine={@machine}
+                    tab={@tab}
+                    q={@q}
+                    domain={@domain}
+                    review={@review_filter}
+                    glyphs={@glyphs}
+                  />
                 <% @loading? -> %>
                   <div
                     id="memory-loading"

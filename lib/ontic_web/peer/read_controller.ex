@@ -331,6 +331,7 @@ defmodule OnticWeb.Peer.ReadController do
       "updates" => updates(one && not may_update?),
       "capabilities" => %{
         "schedules" => true,
+        "memory" => true,
         "subscriptions" => true,
         "event_logins" => true,
         "usage" => true,

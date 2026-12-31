@@ -122,7 +122,8 @@ defmodule OnticWeb.FactComponents do
   attr :fact, :map, required: true
   attr :changed_by, :string, default: nil
 
-  defp fact_lamps(assigns) do
+  @doc "The lamps of a fact's row: what waits on it, and that it was corrected."
+  def fact_lamps(assigns) do
     ~H"""
     <.lamp :if={@fact.status == :conflict} kind="turn" variant={:text}>Conflict</.lamp>
     <.lamp

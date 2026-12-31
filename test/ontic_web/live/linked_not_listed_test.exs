@@ -12,7 +12,7 @@ defmodule OnticWeb.LinkedNotListedTest do
   @pages [
     {"/agents", "agents", "Agents"},
     {"/sessions", "sessions", "Sessions"},
-    {"/memory", "memory", "Facts, decisions and people kept only"},
+    {"/memory?tab=people", "memory", "People and kinds"},
     {"/evals", "studio", "Experiments and sweeps"},
     # A machine that says how its updater stands has its own row.
     {"/updates", "updates", "Updates"},
