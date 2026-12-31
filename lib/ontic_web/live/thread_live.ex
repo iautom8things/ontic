@@ -13143,6 +13143,8 @@ defmodule OnticWeb.ThreadLive do
               this.preUpdate = this.measure()
             }
             const touched = () => { this.placed = false; this.stopHunt(); if (this.seeking) this.stopSeek() }
+            // Enter in the palette starts the jump to their last message, and comes here after that.
+            const typed = e => { if (!this.hunt || e.timeStamp > this.hunt.at) touched() }
             const halt = () => { if (this.owed) this.awaitStand(HALT_MS) }
             const drag = () => { this.finger = Date.now() + DRAG_MS }
             const drop = () => { this.finger = 0 }
@@ -13169,7 +13171,7 @@ defmodule OnticWeb.ThreadLive do
               [window, "pointerup", lift, true], [window, "pointercancel", lift, true], [window, "keydown", key, true],
               [window, "ontic:reveal", reveal, true], [window, "ontic:moved", moved, true], [window, "ontic:last-sent", () => this.jumpSent(), true], [document, "selectionchange", select, true], [this.el, "click", click, true],
               [window, "ontic:patch", patch, true],
-              [s, "wheel", touched, true], [s, "touchstart", touched, true], [s, "pointerdown", touched, true], [window, "keydown", touched, true],
+              [s, "wheel", touched, true], [s, "touchstart", touched, true], [s, "pointerdown", touched, true], [window, "keydown", typed, true],
               [s, "touchstart", halt, true], [s, "pointerdown", halt, true], [window, "keydown", halt, true],
               // A place set under a finger that drags would tear the page from it.
               [s, "touchmove", drag, true], [window, "touchend", drop, true], [window, "touchcancel", drop, true],
@@ -13733,7 +13735,7 @@ defmodule OnticWeb.ThreadLive do
             clearTimeout(this.pillShowTimer)
             this.stopGlide()
             this.stopHunt()
-            for (const pill of [this.pill, this.sentPill]) if (pill) pill.onpointerdown = pill.onclick = null
+            if (this.pill) this.pill.onpointerdown = this.pill.onclick = null
             this.ro.disconnect()
             this.rowSizes.disconnect()
             clearTimeout(this.standTimer)
@@ -14168,7 +14170,6 @@ defmodule OnticWeb.ThreadLive do
             else this.unread = count
             if (this.marked && this.follows() && !this.gliding && !this.restoring) this.dropMark()
             this.drawReturn(immediate)
-            this.sentButton()
           },
           // Their last message on this page. The server sends every row between it and the end.
           sentRow() {
@@ -14178,25 +14179,15 @@ defmodule OnticWeb.ThreadLive do
             }
             return this.sent
           },
-          // Last turn in the header.
-          sentButton() {
-            const pill = document.getElementById("last-sent")
-            if (pill && pill !== this.sentPill) {
-              pill.onpointerdown = e => e.preventDefault()
-              pill.onclick = () => this.jumpSent()
-            }
-            return this.sentPill = pill
-          },
-          // A message above the loaded page comes with the pages between, one at a time, so
-          // this never lands on another one.
+          // Last turn, from the palette or the turn index. A message above the loaded page comes
+          // with the pages between, one at a time, so this never lands on another one.
           jumpSent() {
             if (this.hunt || !this.el.querySelector("#entries")) return
             if (this.older()) return pushAside("last_sent_missing", {why: "newer"})
             const row = this.sentRow()
             if (row) return this.toSent(row)
             this.release()
-            this.hunt = {left: HUNT_PAGES, from: null, timer: setTimeout(() => this.stopHunt(), HUNT_MS)}
-            this.sentPill?.querySelector("button").setAttribute("aria-busy", "true")
+            this.hunt = {at: performance.now(), left: HUNT_PAGES, from: null, timer: setTimeout(() => this.stopHunt(), HUNT_MS)}
             this.hunting()
           },
           hunting() {
@@ -14227,7 +14218,6 @@ defmodule OnticWeb.ThreadLive do
             if (!this.hunt) return
             clearTimeout(this.hunt.timer)
             this.hunt = null
-            this.sentPill?.querySelector("button").removeAttribute("aria-busy")
           },
           toSent(row) {
             window.dispatchEvent(new CustomEvent("ontic:reveal"))

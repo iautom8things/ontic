@@ -1551,7 +1551,7 @@ const checks = [
         await page.locator("#thread-header").screenshot({path: path.join(proof, "waits-header-" + at + ".png")})
         if (!long) await page.screenshot({path: path.join(proof, "waits-" + at + ".png")})
         const miss = await page.locator("#thread-header").evaluate(head => {
-          const box = el => el.getBoundingClientRect(), all = ["thread-back", "jump-last-sent", "workbench-toggle", "thread-more-toggle"].map(id => document.getElementById(id))
+          const box = el => el.getBoundingClientRect(), all = ["thread-back", "workbench-toggle", "thread-more-toggle"].map(id => document.getElementById(id))
           const covered = all.filter(el => { const r = box(el); return !r.width || r.right > innerWidth || !el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) }).map(el => el.id)
           const state = box(document.getElementById("thread-state")), line = box(document.getElementById("thread-state").parentElement)
           if (state.right > line.right + 1 || state.right > box(all[1]).left + 1) covered.push("the presence word is cut")
@@ -1572,6 +1572,31 @@ const checks = [
     await page.locator("#thread-workbench[data-state=open]", {hasText: "The crane"}).waitFor()
     await page.emulateMedia({colorScheme: "light"})
   }},
+  {name: "phone finds the last turn in More", size: "phone", async run({page, open}) {
+    const mine = page.locator("#entries [data-entry=you]").last()
+    const landed = async () => {
+      await mine.waitFor({timeout: 20000})
+      await until(() => mine.evaluate(el => {
+        const top = el.getBoundingClientRect().top
+        return top >= document.querySelector("#thread-top").getBoundingClientRect().bottom - 1 && top < document.querySelector("#composer-dock").getBoundingClientRect().top
+      }), "Their last message is not in view")
+    }
+    for (const title of ["Read the old books", "Read the bank's books"]) {
+      await open(title)
+      must(!await page.locator("#thread-header button", {hasText: "Last turn"}).count(), "The header has Last turn: " + title)
+      // The page may not hold a message of theirs yet, and Search reads on until it does.
+      await page.locator("#thread-more-toggle").click()
+      await page.locator("#thread-more-search").click()
+      await page.locator("#palette-here button", {hasText: "Last turn"}).click()
+      await landed()
+      await page.locator("#return-live").click()
+      await until(() => page.locator("#main").evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight < 5), "It is not at the end again")
+      await page.locator("#thread-more-toggle").click()
+      await page.locator("#turn-index-toggle").click()
+      await page.locator("#turn-index-rows button", {hasText: "Last turn"}).click()
+      await landed()
+    }
+  }},
   {name: "nothing in the head of a thread lies over its buttons", async run({page, open}) {
     for (const title of ["Read the old books", "Read the bank's books"]) {
       await open(title)
@@ -1580,7 +1605,7 @@ const checks = [
         await wait(300)
         const wrong = await page.locator("#thread-header").evaluate(head => {
           const box = el => el.getBoundingClientRect()
-          const buttons = [...head.querySelectorAll("#permission-switch, #jump-last-sent, #inspector-toggle, #thread-info, #thread-more-toggle")].map(box)
+          const buttons = [...head.querySelectorAll("#permission-switch, #inspector-toggle, #thread-info, #thread-more-toggle")].map(box)
           const line = head.querySelector("#thread-state").parentElement
           for (const el of line.querySelectorAll("li, a, button, span")) {
             const own = box(el), list = el.closest("ul")

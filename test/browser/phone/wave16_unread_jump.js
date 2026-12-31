@@ -28,7 +28,7 @@ async page => {
     const look = () => tab.evaluate(() => {
       const box = el => { const r = el?.getBoundingClientRect(); return r && {top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right)} }
       const s = document.querySelector("#main")
-      const pill = document.querySelector("#thread-return"), sent = document.querySelector("#last-sent")
+      const pill = document.querySelector("#thread-return")
       const mine = [...document.querySelectorAll("#entries [data-entry=you]")].pop()
       return {
         gap: Math.round(s.scrollHeight - s.clientHeight - s.scrollTop),
@@ -37,7 +37,6 @@ async page => {
         wide: document.documentElement.scrollWidth > innerWidth || s.scrollWidth > s.clientWidth,
         words: pill.inert ? null : pill.innerText.trim(),
         pill: box(pill),
-        sent: box(sent), sentWords: sent.innerText.trim(), sentName: sent.querySelector("button").getAttribute("aria-label"),
         field: Math.round(document.querySelector("#composer").getBoundingClientRect().top),
         asked: box(document.querySelector("#question-line [data-question]:not([hidden])")),
         later: box(document.querySelector("#question-line [data-question]:not([hidden]) [data-later]")),
@@ -56,15 +55,12 @@ async page => {
       await tab.waitForTimeout(1200)
       await tab.mouse.move(width / 2, 420)
     }
-    // The count stands in the dock, so it lies on no message. Last turn has its place in the
-    // header, as the arrow alone on the phone and in the narrow header beside the workbench.
+    // The count stands in the dock, so it lies on no message.
     const inDock = (check, now) => {
-      const {pill, sent, asked} = now, tall = width === 390 ? 44 : 28
+      const {pill, asked} = now, tall = width === 390 ? 44 : 28
       const within = box => box.top >= now.dock && box.bottom <= now.field && box.bottom - box.top >= tall
       const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top
       check(!now.wide && within(pill) && (!asked || apart(pill, asked)), now)
-      check(sent.top >= 0 && sent.bottom <= now.edge && sent.right <= width && sent.bottom - sent.top >= tall, now)
-      check(now.sentWords === "" && now.sentName === "Last turn", now)
     }
     const add = n => tab.evaluate(n => {
       for (let i = 0; i < n; i++) {
@@ -74,6 +70,12 @@ async page => {
         document.querySelector("#entries").append(row)
       }
     }, n)
+    const lastTurn = async () => {
+      await tab.keyboard.press("ControlOrMeta+k")
+      await tab.locator("#palette-query").fill("last turn")
+      await tab.waitForTimeout(400)
+      await tab.keyboard.press("Enter")
+    }
     const landed = async check => {
       await tab.waitForFunction(() => {
         const mine = [...document.querySelectorAll("#entries [data-entry=you] [data-bubble]")].pop()
@@ -119,7 +121,7 @@ async page => {
         await tab.locator("#question-line [data-question]:not([hidden]) [data-later]").click()
         await tab.waitForTimeout(400)
         const alone = await look()
-        check(!alone.asked && alone.sent.right === with_.sent.right, {with_, alone})
+        check(!alone.asked && alone.field === with_.field, {with_, alone})
         inDock(check, alone)
       })
       await step("the count falls as they read", async check => {
@@ -200,7 +202,7 @@ async page => {
         await open("/chat/import-log-" + width)
         const before = await look()
         check(!before.mine, before)
-        await tab.locator("#jump-last-sent").click()
+        await lastTurn()
         const now = await landed(check)
         check(now.mine.text.includes("batch 4.") && now.rows > before.rows, now)
         inDock(check, now)
@@ -223,15 +225,6 @@ async page => {
         await landed(check)
         await tab.keyboard.press("Escape")
         await tab.locator("#turn-index").waitFor({state: "hidden"})
-      })
-      await step("the palette goes there too", async check => {
-        await tab.locator("#return-live").click()
-        await tab.waitForTimeout(900)
-        await tab.keyboard.press("ControlOrMeta+k")
-        await tab.locator("#palette-query").fill("last turn")
-        await tab.waitForTimeout(400)
-        await tab.keyboard.press("Enter")
-        await landed(check)
       })
 
       // They read every message by now, so an older part of the thread has none that is new.
@@ -286,7 +279,7 @@ async page => {
         inDock(check, now)
       })
       await step("a linked thread goes to my last message", async check => {
-        await tab.locator("#jump-last-sent").click()
+        await lastTurn()
         const now = await landed(check)
         check(now.mine.text.includes("Check the dates."), now)
       })

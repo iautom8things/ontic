@@ -396,7 +396,6 @@ defmodule OnticWeb.ThreadComponents do
         target="_blank"
         class="max-desk:hidden @max-sm:hidden"
       />
-      <.last_sent :if={@thread} />
       <OnticWeb.ThreadPanel.toggle
         :if={@thread}
         count={@asks_open}
@@ -703,29 +702,6 @@ defmodule OnticWeb.ThreadComponents do
       ],
       & &1
     )
-  end
-
-  @doc """
-  Last turn in the thread's header: goes to the owner's own last message. The page's
-  .ThreadScroll hook does it. On the phone it is the arrow alone.
-  """
-  def last_sent(assigns) do
-    ~H"""
-    <div id="last-sent" phx-update="ignore" class="grid shrink-0 desk:@max-lg:-mx-1">
-      <.button
-        id="jump-last-sent"
-        type="button"
-        intent={:tertiary}
-        size="sm"
-        aria-label="Last turn"
-        title="Last turn"
-        class="min-w-(--o-hit) aria-busy:opacity-50"
-      >
-        <.icon name="hero-arrow-up-mini" class="size-5" />
-        <span class="max-desk:hidden @max-2xl:hidden">Last turn</span>
-      </.button>
-    </div>
-    """
   end
 
   @doc "What guards the thread, in the header's line, which opens the Ledger. Nothing without a guard."
@@ -9972,7 +9948,7 @@ defmodule OnticWeb.ThreadComponents do
 
   attr :keep_row, :boolean,
     default: true,
-    doc: "keeps the row for Last turn free above the field; false on a thread with no message yet"
+    doc: "keeps a row free above the field; false on a thread with no message yet"
 
   attr :hint, :boolean,
     default: true,
@@ -10076,7 +10052,7 @@ defmodule OnticWeb.ThreadComponents do
         )
       ]}
     >
-      <%!-- Reserve the row above the field for Last turn and the question.
+      <%!-- Reserve the row above the field for the question and the way to the newest message.
            When both kinds of questions wait, the ask pill gets its own row.
            A narrow row has no room for the way to the newest message beside
            either, so the ask pill gets its own row there too, and beside a
@@ -13147,7 +13123,7 @@ defmodule OnticWeb.ThreadComponents do
           this.fetching = null
           this.draw()
         },
-        // .ThreadScroll finds it, as its own button does.
+        // .ThreadScroll finds it, as for the palette.
         lastSent() {
           window.dispatchEvent(new CustomEvent("ontic:last-sent"))
         },
