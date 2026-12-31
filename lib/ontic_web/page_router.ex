@@ -44,11 +44,16 @@ defmodule OnticWeb.PageRouter do
     end
   end
 
-  # The page around the frame asks this every few minutes, so the pass does not run out.
+  # The other Ontic asks this before it opens a socket, so a page that was open for long goes on.
   scope "/" do
     pipe_through [:fetch_session, :renew]
     get "/pass", OnticWeb.PageRouter.Pass, []
   end
+
+  @doc "The paths of the pages that can be shown in a frame."
+  @spec pages() :: [String.t()]
+  def pages,
+    do: for(%{plug: LiveView.Plug, path: path} <- Phoenix.Router.routes(__MODULE__), do: path)
 
   @doc "Whether the page at `path` can be shown in a frame."
   @spec page?(String.t()) :: boolean()

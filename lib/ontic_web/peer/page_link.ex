@@ -48,7 +48,7 @@ defmodule OnticWeb.Peer.PageLink do
   @doc "Puts a pass for the link `name` in the session, or gives the one that is there more time."
   @spec renew(Plug.Conn.t(), String.t(), [domain()]) :: Plug.Conn.t()
   def renew(conn, name, serves) do
-    conn = if valid?(get_session(conn), name), do: conn, else: fresh(conn, name)
+    conn = if of?(get_session(conn), name), do: conn, else: fresh(conn, name)
 
     conn
     |> put_session("page_serves", Enum.map(serves, &to_string/1))
@@ -63,12 +63,14 @@ defmodule OnticWeb.Peer.PageLink do
     |> put_session("live_socket_id", "page:" <> Ecto.UUID.generate())
   end
 
+  @doc "Whether `session` holds a pass for the link `name`, also one that ran out."
+  @spec of?(map(), String.t()) :: boolean()
+  def of?(session, name), do: session["page_link"] == name
+
   @doc "Whether `session` holds a pass for the link `name` that has not run out."
   @spec valid?(map(), String.t()) :: boolean()
-  def valid?(%{"page_link" => name, "page_until" => until}, name),
-    do: until > System.system_time(:second)
-
-  def valid?(_session, _name), do: false
+  def valid?(session, name),
+    do: of?(session, name) and session["page_until"] > System.system_time(:second)
 
   @doc "Whether the link that `session` names may still show the pages."
   @spec still?(map()) :: boolean()

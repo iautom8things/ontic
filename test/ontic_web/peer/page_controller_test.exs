@@ -106,7 +106,7 @@ defmodule OnticWeb.Peer.PageControllerTest do
   test "no other page and no page outside the frame is there" do
     for path <- ~w(/ /threads /chat/plain /login), do: refute(PageRouter.page?(path), path)
     assert ask(build_conn(), "/peer/v1/page/threads").status == 404
-    assert build_conn() |> get("/peer-ui/#{Instances.name()}/settings") |> response(404)
+    assert build_conn() |> get("/peer-ui/#{Instances.name()}/settings") |> response(401)
   end
 
   test "a pass goes on over its own link, and one of another link starts anew" do

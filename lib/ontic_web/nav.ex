@@ -69,6 +69,7 @@ defmodule OnticWeb.Nav do
     ProjectLive,
     SessionComponents,
     SessionLive,
+    SetupPageLive,
     ShortcutsLive,
     UpdatesLive,
     UsageLive
@@ -450,6 +451,8 @@ defmodule OnticWeb.Nav do
     },
     # The settings of another machine (ontic.web.shell.req.linked_settings).
     "/instances/:instance/settings" => %{place: :settings, via: "settings-machine-:instance"},
+    # The same pick, where that machine hands its own page over (ontic.web.shell.req.setup_page_frame).
+    "/instances/:instance/setup/*page" => %{place: :settings, via: "settings-machine-:instance"},
     # The experiments of another machine, to read (ontic.studio.linked).
     "/instances/:instance/evals" => %{
       place: :evals,
@@ -815,6 +818,7 @@ defmodule OnticWeb.Nav do
   def active(ServicesLive, _action, _params), do: :settings
   def active(ShortcutsLive, _action, _params), do: :settings
   def active(LinkedSettingsLive, _action, _params), do: :settings
+  def active(SetupPageLive, _action, _params), do: :settings
   def active(DomainsLive, _action, _params), do: :domains
   def active(AgentLive, _action, _params), do: :agents
   def active(LinkedAgentLive, _action, _params), do: :agents

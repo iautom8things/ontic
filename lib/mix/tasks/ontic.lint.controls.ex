@@ -466,7 +466,11 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
       id: :iframe,
       on: true,
       pattern: ~r/<iframe\b/,
-      allowed: ["lib/ontic_web/components/part_components.ex"],
+      # The setup pages of the owner's own linked machines (ontic.decision.peer_ui_embed).
+      allowed: [
+        "lib/ontic_web/components/part_components.ex",
+        "lib/ontic_web/live/setup_page_live.ex"
+      ],
       use: "OnticWeb.PartComponents' widget frame, sandboxed to scripts alone",
       bad: ~s|<iframe src={@url}></iframe>|,
       good: ~s|<.part entry={@entry} />|

@@ -74,6 +74,7 @@ defmodule OnticWeb.Layouts do
     ~H"""
     <.look_style look={@look} />
     <span id="push-aside" phx-hook="PushAside" hidden></span>
+    <span id="frame-link" phx-hook="FrameLink" hidden></span>
     <main id="main" class="o-page relative h-dvh overflow-auto bg-canvas">
       {render_slot(@inner_block)}
     </main>

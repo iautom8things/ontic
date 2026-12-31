@@ -94,7 +94,7 @@ defmodule OnticWeb.PreviewLive do
     do: assign(socket, error: "The app did not start.", log: Previews.log(path))
 
   defp begin(%{assigns: %{instance: instance}} = socket, body) do
-    if Previews.Pipe.carries?(instance) do
+    if Fleet.Dial.carries?(instance) do
       ask(socket, "start_preview", body)
     else
       words = " only connects to this machine, so Open preview does not work from here yet."

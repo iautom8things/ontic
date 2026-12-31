@@ -12,14 +12,17 @@ defmodule OnticWeb.LinkedSettingsLive do
 
   alias Ontic.Instances
   alias Ontic.Ops.Capacity.Weight
-  alias OnticWeb.{InstancesComponents, LimitComponents, LinkedServers, LinkedSettings}
+  alias OnticWeb.{InstancesComponents, LimitComponents, LinkedServers, LinkedSettings, SetupPages}
   alias OnticWeb.InstancesLive.GithubSheet
   alias OnticWeb.LinkedSettingsLive.ServerSheet
 
-  @doc "The settings page of the linked machine `name`, or of this one for an empty name."
+  @doc """
+  The settings page of the linked machine `name`, or of this one for an empty name. Where that
+  machine hands its own page over, it is that one.
+  """
   @spec path(String.t()) :: String.t()
   def path(""), do: ~p"/settings"
-  def path(name), do: ~p"/instances/#{name}/settings"
+  def path(name), do: SetupPages.path(name) || ~p"/instances/#{name}/settings"
 
   @impl Phoenix.LiveView
   def mount(_params, _session, socket),

@@ -14,6 +14,10 @@ defmodule OnticWeb.Peer.PageLinkTest do
     refute PageLink.valid?(%{"page_link" => "annex", "page_until" => now + 60}, "attic")
     refute PageLink.valid?(%{"page_link" => "annex", "page_until" => now - 1}, "annex")
     refute PageLink.valid?(%{}, "annex")
+
+    # One that ran out can still be given more time by its own link.
+    assert PageLink.of?(%{"page_link" => "annex", "page_until" => now - 1}, "annex")
+    refute PageLink.of?(%{"page_link" => "annex", "page_until" => now + 60}, "attic")
   end
 
   @tag skip: is_nil(@node) && "needs node"

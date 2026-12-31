@@ -2410,7 +2410,8 @@ defmodule OnticWeb.ShellComponents do
       )
 
     ~H"""
-    <.page_bar crumbs={@crumbs} title={@title} back={@back}>
+    <%!-- In a frame the page around it has the phone's bar. --%>
+    <.page_bar :if={not Paths.framed?()} crumbs={@crumbs} title={@title} back={@back}>
       <:trailing>{render_slot(@bar)}</:trailing>
     </.page_bar>
     <header
