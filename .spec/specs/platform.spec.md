@@ -1185,8 +1185,14 @@ decisions:
     of at most 256 KiB, numbered from 0, packed from 1 KiB on, and only from the machine that was
     asked. What is written while a piece is on its way goes with the next one. A missing piece, a
     broken one and a stream that ends fail the request as a closed connection, and nothing is sent
-    again. When nobody waits any more the answer gets 404 and the request ends there. At most 16
-    reads and 32 live streams run at once, and past that the answer is 503 in words. That machine
+    again. When nobody waits any more the answer gets 404 and the request ends there. A file is read
+    a piece at a time, each once the one before it arrived. The event says how long the asker waits
+    (wait_ms). A read that says nothing for that long, and for 60 seconds at most, is ended, answers
+    504 in words when nothing went out yet, and gives its place back. At most 16 reads and 32 live
+    streams run at once, and past that the answer is 503 in words. Only GET /peer/v1/events and
+    GET /peer/v1/operator/threads/:slug/stream count as streams. At most 8 refusals are on their way
+    at once, and past that a request hears nothing and its own time limit ends it. A crash report of
+    the peer process and a warning name what broke and where, and nothing of what it held. That machine
     fetches its messages, agrees on leads and syncs facts itself, so none of that runs over the line (Ontic.Fleet.Store.opens?/1),
     and a route that is not listed answers in words that it does not work from here yet. No worker is
     placed there and no old session is copied from there. An older Ontic names no group and stays as

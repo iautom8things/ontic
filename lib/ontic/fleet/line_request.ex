@@ -9,7 +9,9 @@ defmodule Ontic.Fleet.LineRequest do
 
   The answer goes back in numbered pieces on this machine's own channel. What the endpoint
   writes while a piece is on its way goes along with the next one, so a slow line gets fewer and
-  larger pieces. When nobody waits for the answer any more, the request ends here.
+  larger pieces. When nobody waits for the answer any more, the request ends here. A read that says
+  nothing for as long as the other machine waits, and 60 seconds at most, ends too and gives its
+  place back. A stream has no such end.
 
   The process that calls `run/3` is the one that serves the request. It is also the Plug adapter
   that the endpoint writes to.
@@ -25,6 +27,8 @@ defmodule Ontic.Fleet.LineRequest do
   @piece 256 * 1024
   # A piece shorter than this gains nothing from being packed.
   @pack_from 1024
+  # Longer than any page waits for a read.
+  @read_ms to_timeout(second: 60)
 
   @doc "The largest piece, before it is packed."
   @spec piece_bytes() :: pos_integer()
@@ -33,7 +37,7 @@ defmodule Ontic.Fleet.LineRequest do
   @doc "Runs `asked`, which `peer` wrote on its stream, and sends the answer over `req`."
   @spec run(Req.Request.t(), String.t(), map()) :: :ok
   def run(req, peer, %{"id" => id} = asked) do
-    sender = sender(req, id)
+    sender = sender(req, id, silent_ms(asked))
 
     case conn(peer, asked, sender) do
       nil -> refuse(sender, 404, "Nobody answers that over this connection.")
@@ -46,9 +50,19 @@ defmodule Ontic.Fleet.LineRequest do
   @doc "Answers `asked` with `status` and the words `why`, and runs nothing."
   @spec refuse(Req.Request.t(), map(), pos_integer(), String.t()) :: :ok
   def refuse(req, %{"id" => id}, status, why) do
-    sender = sender(req, id)
+    sender = sender(req, id, :infinity)
     refuse(sender, status, why)
     finish(sender)
+  end
+
+  defp silent_ms(asked) do
+    wait_ms = asked["wait_ms"]
+
+    cond do
+      LineRoutes.stream?(to_string(asked["path"])) -> :infinity
+      is_integer(wait_ms) and wait_ms > 0 -> min(wait_ms, @read_ms)
+      true -> @read_ms
+    end
   end
 
   defp refuse(sender, status, why) do
@@ -60,8 +74,9 @@ defmodule Ontic.Fleet.LineRequest do
     AgentEndpoint.call(conn, AgentEndpoint.init([]))
   rescue
     error ->
+      # The message of an error can quote what it read.
       Logger.warning(
-        "Could not answer #{conn.request_path} over the line: #{Exception.message(error)}"
+        "Could not answer #{conn.request_path} over the line: #{inspect(error.__struct__)}"
       )
 
       send(sender, :broken)
@@ -100,13 +115,15 @@ defmodule Ontic.Fleet.LineRequest do
 
   ## The process that sends the pieces
 
-  defp sender(req, id) do
+  defp sender(req, id, silent_ms) do
     callers = [self() | Process.get(:"$callers", [])]
+    server = self()
 
     spawn_link(fn ->
       Process.put(:"$callers", callers)
       url = "/peer/v1/line/" <> URI.encode(id, &URI.char_unreserved?/1)
-      gather(%{req: req, url: url, n: 0, head: nil, data: [], bytes: 0, end: nil})
+      state = %{req: req, url: url, n: 0, head: nil, data: [], bytes: 0, end: nil}
+      gather(Map.merge(state, %{server: server, silent_ms: silent_ms}))
     end)
   end
 
@@ -119,7 +136,34 @@ defmodule Ontic.Fleet.LineRequest do
   defp gather(state) do
     receive do
       message -> message |> put(state) |> gather_more()
+    after
+      state.silent_ms -> late(state)
     end
+  end
+
+  # What serves it hangs, so it ends with the request.
+  defp late(state) do
+    Process.unlink(state.server)
+    Process.exit(state.server, :kill)
+
+    if state.n == 0 do
+      head = {:head, 504, [{"content-type", "application/json"}]}
+      why = "#{Ontic.Instances.name()} could not read that in time."
+      state = put({:data, Jason.encode!(%{error: why})}, put(head, state))
+      send_all(%{state | end: :done})
+    else
+      send_all(%{state | end: :broken})
+    end
+  end
+
+  # The file itself is read here, a piece at a time, each once the one before it arrived.
+  defp gather_more(%{file: {path, offset, length, from}} = state) do
+    state = Map.delete(state, :file)
+    file = File.open!(path, [:read, :binary, :raw])
+    state = send_part(file, offset, length, state)
+    :ok = File.close(file)
+    send(from, {:sent, self()})
+    gather(state)
   end
 
   defp gather_more(%{end: nil, bytes: bytes} = state) when bytes < @piece do
@@ -141,7 +185,24 @@ defmodule Ontic.Fleet.LineRequest do
   defp put({:data, data}, state),
     do: %{state | data: [state.data, data], bytes: state.bytes + IO.iodata_length(data)}
 
+  defp put({:file, path, offset, length, from}, state),
+    do: Map.put(state, :file, {path, offset, length, from})
+
   defp put(over, state) when over in [:done, :broken], do: %{state | end: over}
+
+  defp send_part(_file, _offset, 0, state), do: state
+
+  defp send_part(file, offset, length, state) do
+    case :file.pread(file, offset, min(length, @piece)) do
+      {:ok, data} ->
+        post!(state, data, nil)
+        size = byte_size(data)
+        send_part(file, offset + size, length - size, %{state | n: state.n + 1, head: nil})
+
+      :eof ->
+        state
+    end
+  end
 
   defp send_all(state) do
     data = IO.iodata_to_binary(state.data)
@@ -194,16 +255,20 @@ defmodule Ontic.Fleet.LineRequest do
   @impl Plug.Conn.Adapter
   def send_file(state, status, headers, path, offset, length) do
     length = if length == :all, do: File.stat!(path).size - offset, else: length
+    %{sender: sender} = state
+    ref = Process.monitor(sender)
+    send(sender, {:head, status, headers})
+    send(sender, {:file, path, offset, length, self()})
 
-    data =
-      File.open!(path, [:read, :binary, :raw], fn file ->
-        case :file.pread(file, offset, length) do
-          {:ok, data} -> data
-          :eof -> ""
-        end
-      end)
+    # The caller may delete the file as soon as this returns.
+    receive do
+      {:sent, ^sender} ->
+        Process.demonitor(ref, [:flush])
+        {:ok, nil, state}
 
-    send_resp(state, status, headers, data)
+      {:DOWN, ^ref, :process, _pid, _why} ->
+        {:error, :closed}
+    end
   end
 
   @impl Plug.Conn.Adapter

@@ -87,6 +87,7 @@ defmodule Ontic.Fleet.Transport.Line do
           id: id,
           query: request.url.query || "",
           key: key_shown(request),
+          wait_ms: request.options[:receive_timeout] || @receive_ms.rpc,
           headers:
             for(
               name <- @forwarded,

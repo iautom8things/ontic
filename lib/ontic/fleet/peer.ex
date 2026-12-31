@@ -74,6 +74,8 @@ defmodule Ontic.Fleet.Peer do
   # Requests of the other machine's pages. A live thread holds its place while it is open, so
   # those cannot take the places of the reads.
   @max_requests %{read: 16, stream: 32}
+  # Words for those that are too many. Past these a call hears nothing and runs into its own end.
+  @max_refusals 8
   @answer_ms to_timeout(second: 30)
   # A pause between two tries to connect, and the time a slow snapshot may take.
   @away_s 180
@@ -294,6 +296,7 @@ defmodule Ontic.Fleet.Peer do
       drain_more: [],
       answers: [],
       requests: %{},
+      refusals: [],
       pins: nil,
       pins_sent: %{},
       drain_timer: nil,
@@ -451,7 +454,8 @@ defmodule Ontic.Fleet.Peer do
        %{
          state
          | answers: List.delete(state.answers, pid),
-           requests: Map.delete(state.requests, pid)
+           requests: Map.delete(state.requests, pid),
+           refusals: List.delete(state.refusals, pid)
        }}
 
   def handle_info(message, %{handle: handle} = state) when handle != nil do
@@ -478,6 +482,31 @@ defmodule Ontic.Fleet.Peer do
     with %{enabled: false} <- Store.get(state.name),
          do: Store.update(state.name, &Map.merge(&1, %{status: :offline, database_gone: nil}))
   end
+
+  # What came over the stream holds the key of the link, and so can a term that an error quotes. A
+  # crash report says where it broke and nothing of it.
+  @impl GenServer
+  def format_status(status) do
+    status
+    |> Map.replace_lazy(:state, &Map.take(&1, [:name, :gen, :online?, :attempt]))
+    |> Map.replace(:message, :left_out)
+    |> Map.replace(:log, [])
+    |> Map.replace_lazy(:reason, &where/1)
+  end
+
+  defp where({why, [{_module, _name, _args, _at} | _] = stack}) do
+    stack =
+      for {module, name, args, at} <- stack,
+          do: {module, name, if(is_list(args), do: length(args), else: args), at}
+
+    {kind_of(why), stack}
+  end
+
+  defp where(why), do: why
+
+  defp kind_of(%{__exception__: true, __struct__: name}), do: name
+  defp kind_of(why) when is_tuple(why) and tuple_size(why) > 0, do: elem(why, 0)
+  defp kind_of(why), do: why
 
   ## Connecting
 
@@ -573,7 +602,9 @@ defmodule Ontic.Fleet.Peer do
     if state.listener, do: Process.unlink(state.listener) && Process.exit(state.listener, :kill)
     if state.fetch, do: Task.shutdown(state.fetch, :brutal_kill)
     # Their answers have no way back.
-    for pid <- state.answers ++ Map.keys(state.requests), do: Process.exit(pid, :kill)
+    for pid <- state.answers ++ state.refusals ++ Map.keys(state.requests),
+        do: Process.exit(pid, :kill)
+
     if state.handle, do: state.transport.close(state.handle)
     # Wait briefly for an in-flight outbox drain to finish its DB queries cleanly
     # instead of killing it mid-checkout (which also kills the test sandbox owner).
@@ -590,6 +621,7 @@ defmodule Ontic.Fleet.Peer do
         again?: false,
         answers: [],
         requests: %{},
+        refusals: [],
         pins: nil
     }
   end
@@ -661,10 +693,14 @@ defmodule Ontic.Fleet.Peer do
   # A process of its own reads and answers, so this one goes on. Past the limit the asking
   # machine hears so at once.
   defp answer(%{answers: answers} = state, %{"id" => id}) when length(answers) >= @max_answers do
-    Logger.warning("#{state.name} asks too much at once. One question was refused.")
-    busy = "#{Ontic.Instances.name()} answers too many questions at once. Ask again in a moment."
-    _pid = send_answer(state, id, fn -> Line.refuse(busy) end)
-    state
+    refusing(state, fn ->
+      Logger.warning("#{state.name} asks too much at once. One question was refused.")
+
+      busy =
+        "#{Ontic.Instances.name()} answers too many questions at once. Ask again in a moment."
+
+      send_answer(state, id, fn -> Line.refuse(busy) end)
+    end)
   end
 
   defp answer(state, %{"id" => id} = question) when is_binary(id) do
@@ -678,38 +714,40 @@ defmodule Ontic.Fleet.Peer do
   # A request of its owner. A process of its own runs it, and past the limit it hears so at once.
   defp serve(state, %{"id" => id, "path" => path} = asked)
        when is_binary(id) and is_binary(path) do
-    kind = if String.ends_with?(path, ["/stream", "/events"]), do: :stream, else: :read
+    kind = if LineRoutes.stream?(path), do: :stream, else: :read
     running = Enum.count(state.requests, fn {_pid, other} -> other == kind end)
     %{name: name} = state
     req = request(state, :rpc)
-    callers = [self() | Process.get(:"$callers", [])]
 
-    pid =
-      spawn_link(fn ->
-        Process.put(:"$callers", callers)
-
-        if running < @max_requests[kind],
-          do: LineRequest.run(req, name, asked),
-          else:
-            LineRequest.refuse(
-              req,
-              asked,
-              503,
-              "#{Ontic.Instances.name()} is busy. Try again in a moment."
-            )
-      end)
-
-    %{state | requests: Map.put(state.requests, pid, kind)}
+    if running < @max_requests[kind] do
+      pid = work(fn -> LineRequest.run(req, name, asked) end)
+      %{state | requests: Map.put(state.requests, pid, kind)}
+    else
+      busy = "#{Ontic.Instances.name()} is busy. Try again in a moment."
+      refusing(state, fn -> work(fn -> LineRequest.refuse(req, asked, 503, busy) end) end)
+    end
   end
 
   defp serve(state, _unreadable), do: state
 
-  defp send_answer(state, id, read) do
-    req = request(state, :rpc)
+  defp refusing(%{refusals: refusals} = state, _start) when length(refusals) >= @max_refusals,
+    do: state
+
+  defp refusing(state, start), do: %{state | refusals: [start.() | state.refusals]}
+
+  defp work(fun) do
     callers = [self() | Process.get(:"$callers", [])]
 
     spawn_link(fn ->
       Process.put(:"$callers", callers)
+      fun.()
+    end)
+  end
+
+  defp send_answer(state, id, read) do
+    req = request(state, :rpc)
+
+    work(fn ->
       {status, body} = read.()
 
       Req.post(req,
