@@ -194,6 +194,7 @@ defmodule OnticWeb.ThreadLive do
      |> Home.attach()
      |> OnticWeb.Live.Preview.attach()
      |> attach_hook(:usage_clock, :after_render, &usage_clock/1)
+     |> attach_hook(:palette_there, :after_render, &Remote.tell_palette/1)
      |> allow_upload(:images,
        accept: :any,
        auto_upload: true,

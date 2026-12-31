@@ -192,6 +192,27 @@ defmodule OnticWeb.LinkedUsageTest do
     assert_received {:asked, %{"range" => "day"}}
   end
 
+  test "its rows have the menu of the rows here, and lead to that machine", %{conn: conn} do
+    annex!(%{"usage" => true})
+    view = open(conn, "/usage?tab=activity")
+    session = "0197a000-0000-7000-8000-000000000001"
+
+    for {row, label, path} <- [
+          {"-by-project-garden", "Open project", "/instances/annex/projects/garden"},
+          {"-pause-" <> session, "Open session", "/instances/annex/sessions/" <> session},
+          {"-by-profile-codex-ci-work", "Open annex", "/instances?item=annex&tab=machines"}
+        ] do
+      id = @pre <> row
+      assert has_element?(view, id)
+
+      view
+      |> element("#usage-menus")
+      |> render_hook("ctx_open", %{"row" => String.trim_leading(id, "#")})
+
+      assert has_element?(view, "#usage-ctx-menu a[href='#{path}']", label)
+    end
+  end
+
   @tag spec: "ontic.web.shell.req.usage_tools"
   test "its closed row says how much it worked, and it opens its tools", %{conn: conn} do
     tools = %{

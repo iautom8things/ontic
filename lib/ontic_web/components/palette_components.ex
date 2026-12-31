@@ -2041,8 +2041,8 @@ defmodule OnticWeb.PaletteComponents do
     waiting(assigns[:waiting?]) ++
       thread(path) ++
       pin(assigns[:pin]) ++
-      new_here(path) ++
-      artifacts(path) ++
+      new_here(path, assigns[:new_there]) ++
+      artifacts(path, assigns[:artifacts_there?]) ++
       [
         %{label: "Annotate page", icon: "hero-camera-mini", action: "snap"},
         %{
@@ -2087,7 +2087,14 @@ defmodule OnticWeb.PaletteComponents do
 
   defp waiting(_none), do: []
 
-  defp thread("/chat/" <> _) do
+  defp thread("/chat/" <> _), do: in_thread()
+
+  defp thread("/instances/" <> rest),
+    do: if(rest =~ ~r{^[^/]+/chat/[^/]+$}, do: in_thread(), else: [])
+
+  defp thread(_path), do: []
+
+  defp in_thread do
     [
       %{
         label: "Find in this thread",
@@ -2099,12 +2106,6 @@ defmodule OnticWeb.PaletteComponents do
     ]
   end
 
-  defp thread("/instances/" <> rest) do
-    if rest =~ ~r{^[^/]+/chat/[^/]+$}, do: [last_sent()], else: []
-  end
-
-  defp thread(_path), do: []
-
   # `OnticWeb.Rail` says which, from the row of the open thread or worker.
   defp pin("pin"), do: [%{label: "Pin to top", icon: "hero-pin-mini", action: "pin"}]
   defp pin("unpin"), do: [%{label: "Unpin", icon: "hero-pin-mini", action: "pin", verbs: "pin"}]
@@ -2113,9 +2114,17 @@ defmodule OnticWeb.PaletteComponents do
   defp last_sent,
     do: %{label: "Last turn", icon: "hero-arrow-up-mini", action: "last_sent"}
 
-  defp new_here(path) do
-    if path =~ ~r{^/(chat|projects)/(?!new$)[^/]+$},
-      do: [%{label: "New thread here", icon: "hero-pencil-square-mini", action: "new_here"}],
+  # `there` is the project of the open thread of a linked machine, as `OnticWeb.Rail` says it.
+  defp new_here(path, there) do
+    if there || path =~ ~r{^/(chat|projects)/(?!new$)[^/]+$},
+      do: [
+        %{
+          label: "New thread here",
+          icon: "hero-pencil-square-mini",
+          action: "new_here",
+          there: there
+        }
+      ],
       else: []
   end
 
@@ -2140,8 +2149,9 @@ defmodule OnticWeb.PaletteComponents do
 
   # A thread, an agent and a project each keep what was made there
   # (OnticWeb.ArtifactsDrawer); no other page has the pane.
-  defp artifacts(path) do
-    if is_binary(path) and path =~ ~r{^/(chat|agents|projects)/(?!new$)[^/]+$},
+  # A linked thread has the pane where its machine sends artifacts, which its page says.
+  defp artifacts(path, there?) do
+    if there? || path =~ ~r{^/(chat|agents|projects)/(?!new$)[^/]+$},
       do: [%{label: "Open Artifacts", icon: "hero-window-mini", action: "artifacts"}],
       else: []
   end
@@ -2375,6 +2385,10 @@ defmodule OnticWeb.PaletteComponents do
 
       "new_thread" ->
         close_sheet("palette") |> JS.push(OnticWeb.Live.Shell.new_thread_event())
+
+      "new_here" when is_map(row.there) ->
+        close_sheet("palette")
+        |> JS.push(OnticWeb.Live.Shell.new_thread_event(), value: row.there)
 
       "new_here" ->
         close_sheet("palette") |> JS.push("palette-new-here")

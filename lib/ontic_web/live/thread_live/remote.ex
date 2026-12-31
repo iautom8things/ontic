@@ -6945,9 +6945,25 @@ defmodule OnticWeb.ThreadLive.Remote do
       running: remote.status in [:running, :waiting],
       permission?: remote.thread.permission != nil,
       files?: "files" in (remote.thread[:takes] || []),
-      artifacts?: not remote.closed and "artifacts" in (remote.thread[:takes] || []),
+      artifacts?: artifacts?(remote),
       diff?: not remote.closed and "diff" in (remote.thread[:takes] || [])
     }
+  end
+
+  defp artifacts?(remote),
+    do: not remote.closed and "artifacts" in (remote.thread[:takes] || [])
+
+  @doc "Says to the palette whether the open linked thread has the Artifacts pane."
+  @spec tell_palette(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def tell_palette(socket) do
+    there? = with(%{} = remote <- socket.assigns[:remote], do: artifacts?(remote)) || false
+
+    if connected?(socket) and there? != (socket.private[:artifacts_there?] || false) do
+      send_update(OnticWeb.PaletteComponents, id: "palette-content", artifacts_there?: there?)
+      put_private(socket, :artifacts_there?, there?)
+    else
+      socket
+    end
   end
 
   @doc "The remote thread's page."

@@ -128,6 +128,19 @@ defmodule OnticWeb.RailMenu do
     end
   end
 
+  @doc """
+  What New thread sends for a thread beside the open one of a linked machine, or nil where its
+  row's menu has none.
+  """
+  @spec new_there(map()) :: map() | nil
+  def new_there(assigns) do
+    with {:peer, key} <- open_key(assigns), %{} = peer <- find_peer(assigns, key) do
+      LinkedRows.menu(peer, true)[:new_here]
+    else
+      _none -> nil
+    end
+  end
+
   defp pin_act(pinned), do: if(pinned, do: "unpin", else: "pin")
 
   defp open_key(assigns) do

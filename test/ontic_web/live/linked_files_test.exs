@@ -278,6 +278,7 @@ defmodule OnticWeb.LinkedFilesTest do
     annex!(c.thread)
     view = open!(c)
     assert has_element?(view, "#artifacts-count", "3")
+    assert has_element?(view, "#palette button", "Open Artifacts")
 
     artifacts!(view)
     assert has_element?(view, "#artifacts-sheet.o-inspector #inspector-tabs")
