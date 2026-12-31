@@ -71,10 +71,8 @@ defmodule OnticWeb.WatchesLiveTest do
   @tag :not_connected
   test "a service that can be connected brings the name and the tabs, and one button leads to it",
        %{conn: conn} do
-    Ontic.TestEnv.put(:events_stub_accounts, %{
-      work: [%{workspace: "northstar", login: "robin", error: "Harbor needs a sign-in."}],
-      personal: [%{workspace: "home", login: "robin", error: "Harbor needs a sign-in."}]
-    })
+    accounts = Ontic.EventsStub.accounts(:work)
+    Ontic.TestEnv.put(:events_stub_accounts, %{work: [], personal: []})
 
     view = schedules(conn)
     assert has_element?(view, "h1", "Watches")
@@ -85,6 +83,11 @@ defmodule OnticWeb.WatchesLiveTest do
     view = open(conn)
     assert has_element?(view, "#watches-tab-subscriptions[aria-current=page]")
     refute has_element?(view, "#event-sources, #watches-filters, #subscriptions")
+
+    Ontic.TestEnv.put(:events_stub_accounts, %{
+      work: accounts,
+      personal: [%{workspace: "home", login: "robin"}]
+    })
 
     {:ok, view, _html} =
       view |> element("#watches-connect") |> render_click() |> follow_redirect(conn)
@@ -100,6 +103,7 @@ defmodule OnticWeb.WatchesLiveTest do
   test "a switch in Settings connects a login, and turned off its subscriptions wait",
        %{conn: conn, pm: pm} do
     watches = open(conn)
+    watches |> element("#watches-show-off") |> render_click()
     assert has_element?(watches, "#watches-off", "northstar, as robin")
     {:ok, settings, _html} = live(conn, ~p"/settings/services")
     render_async(settings)
@@ -117,7 +121,7 @@ defmodule OnticWeb.WatchesLiveTest do
     assert has_element?(settings, switch <> "[aria-checked=false]")
     view = open(conn)
     assert has_element?(view, "#subscription-" <> s.id, "Harbor is not connected")
-    assert has_element?(view, "#watches-off", "northstar, as robin")
+    assert has_element?(view, "#watches-off", "3 logins are off")
     refute has_element?(view, "#event-sources")
   end
 
@@ -125,6 +129,7 @@ defmodule OnticWeb.WatchesLiveTest do
   test "a login that is off is turned on where they look for it",
        %{conn: conn} do
     view = open(conn)
+    view |> element("#watches-show-off") |> render_click()
     assert has_element?(view, "#watches-off li", "northstar, as robin")
     assert Events.connected() == []
 
@@ -136,11 +141,79 @@ defmodule OnticWeb.WatchesLiveTest do
   end
 
   @tag :not_connected
+  test "with no login both pages say what is missing, and ask again when told to", %{conn: conn} do
+    why = "mcpd does not answer on this machine. Check that it runs, then ask again."
+    Ontic.TestEnv.put(:events_stub_accounts, %{work: [], personal: []})
+    Ontic.TestEnv.put(:events_stub_missing, why)
+
+    watches = open(conn)
+    assert has_element?(watches, "#watches-unready", "Harbor")
+    assert has_element?(watches, "#watches-unready", why)
+    refute has_element?(watches, "#watches-empty")
+    {:ok, settings, _html} = live(conn, ~p"/settings/services")
+    render_async(settings)
+    assert has_element?(settings, "#service-harbor", why)
+
+    sign_in = "Harbor needs a sign-in on this machine."
+
+    Ontic.TestEnv.put(:events_stub_accounts, %{
+      work: [%{workspace: nil, login: "harbor", error: sign_in}],
+      personal: []
+    })
+
+    for {view, id} <- [
+          {watches, "#watches-ask-again"},
+          {settings, "#services-ask-again"}
+        ] do
+      view |> element(id) |> render_click()
+      render_async(view)
+    end
+
+    assert has_element?(watches, "#watches-unready", sign_in)
+    assert has_element?(settings, "#service-harbor", sign_in)
+
+    Ontic.TestEnv.put(:events_stub_accounts, %{
+      work: [%{workspace: "northstar", login: "robin"}],
+      personal: []
+    })
+
+    watches |> element("#watches-ask-again") |> render_click()
+    render_async(watches)
+    refute has_element?(watches, "#watches-unready")
+    assert has_element?(watches, "#watches-off", "northstar, as robin")
+  end
+
+  @tag :not_connected
+  test "a login that the sidebar hides is named, and one tap shows it", %{conn: conn} do
+    Ontic.TestEnv.put(:events_stub_accounts, %{
+      work: [%{workspace: "northstar", login: "robin"}],
+      personal: []
+    })
+
+    :ok = DomainFocus.set(:personal)
+    view = open(conn)
+    refute has_element?(view, "#watches-off")
+    assert has_element?(view, "#watches-empty", "The sidebar shows Personal alone")
+    view |> element("#watches-all-domains") |> render_click()
+    assert eventually(fn -> has_element?(view, "#watches-off", "northstar") end)
+  end
+
+  @tag :not_connected
+  test "three logins that are off stand in one line that opens", %{conn: conn} do
+    view = open(conn)
+    assert has_element?(view, "#watches-off", "3 logins are off")
+    refute has_element?(view, "#watches-turn-on-0")
+    view |> element("#watches-show-off") |> render_click()
+    assert has_element?(view, "#watches-off", "northstar, as robin")
+    assert has_element?(view, "#watches-turn-on-2")
+  end
+
+  @tag :not_connected
   @tag spec: "ontic.web.shell.req.subscribe_sheet"
   test "the drawer offers a login that is off, and subscribing turns it on", %{conn: conn, pm: pm} do
     view = open(conn)
     view |> element("#watches-subscribe") |> render_click()
-    [work | _] = Events.off_here()
+    [work | _] = Events.off_here(Events.services())
     assert work.domain == :work
     view |> element("#subscribe-form") |> render_change(%{subscribe: %{source_id: work.id}})
     render_async(view)

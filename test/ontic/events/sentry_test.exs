@@ -184,7 +184,7 @@ defmodule Ontic.Events.SentryTest do
     refused = {:error, {:refused, "needs_sign_in", "sentry needs a login"}}
     assert heard(subscription, [], answer: refused) == []
     source = Repo.get!(Source, subscription.source_id)
-    assert source.error == "Sentry needs a sign-in on this machine."
+    assert source.error =~ "Sentry needs a sign-in on this machine."
     assert source.cursor == cursor
 
     assert heard(subscription, [issue(2, at(5)), issue(1, @at)]) == ["issue:2:created"]
@@ -231,7 +231,10 @@ defmodule Ontic.Events.SentryTest do
   @tag spec: "ontic.events.mcpd"
   test "a mount that cannot be read is listed with the reason, and refused", ctx do
     put!(issues: [], mounts: [%{ready() | "state" => "needs_sign_in", "tenant_id" => nil}])
-    why = "Sentry needs a sign-in on this machine."
+
+    why =
+      "Sentry needs a sign-in on this machine. In a terminal there, run mcpd-ctl creds warm sentry and approve the 1Password prompt."
+
     assert [%{login: "sentry", workspace: nil, error: ^why}] = Sentry.accounts(:work)
     assert Sentry.accounts(:personal) == []
     {:ok, target} = Watches.target(ctx.session)
@@ -257,6 +260,33 @@ defmodule Ontic.Events.SentryTest do
     assert words =~ "sentry.test/northstar / sentry"
     assert words =~ "sentry-eu"
   end
+
+  @tag spec: "ontic.events.mcpd"
+  test "without a login it says what is missing and the step that helps" do
+    put!(issues: [])
+    assert Sentry.missing() == nil
+    put!(issues: [], mounts: [])
+    assert Sentry.missing() =~ "no mount for Sentry"
+    put!(issues: [], probe: {:error, {:failing, "econnrefused"}})
+    assert Sentry.missing() =~ "mcpd does not answer"
+    assert [%{missing: "mcpd does not answer" <> _, logins: []}] = sentry_alone()
+
+    for {code, words} <- [
+          {"auth_failed", "refused this login"},
+          {"credential_unavailable", "creds warm sentry"},
+          {"mount_disabled", "Turn it on there"},
+          {"not_configured", "Complete it"},
+          {"upstream_unavailable", "in a minute"},
+          {nil, "Ask again"}
+        ] do
+      off = %{ready() | "state" => "unavailable", "tenant_id" => nil}
+      put!(issues: [], mounts: [Map.put(off, "error_code", code)])
+      assert [%{workspace: nil, error: why}] = Sentry.accounts(:work)
+      assert why =~ words
+    end
+  end
+
+  defp sentry_alone, do: Enum.filter(Events.services(), &(&1.provider == "sentry"))
 
   @tag spec: "ontic.events.mcpd"
   test "a service is offered once mcpd has shown it, and asked for at most now and then" do

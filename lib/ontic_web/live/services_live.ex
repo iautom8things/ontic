@@ -24,10 +24,12 @@ defmodule OnticWeb.ServicesLive do
   defp read(socket) do
     socket
     |> assign(told: Events.told_here(), machines: Events.Linked.machines())
-    |> assign_async(:services, fn -> {:ok, %{services: Events.services()}} end)
+    |> assign_async(:services, fn -> {:ok, %{services: Events.services()}} end, reset: true)
   end
 
   @impl Phoenix.LiveView
+  def handle_event("ask_again", _params, socket), do: {:noreply, read(socket)}
+
   # The logins stand as they were read, so one tap asks no service again.
   def handle_event("toggle_service", %{"provider" => provider, "at" => at}, socket) do
     with %{ok?: true, result: services} <- socket.assigns.services,
@@ -143,11 +145,28 @@ defmodule OnticWeb.ServicesLive do
                       phx-value-at={i}
                     />
                   </span>
-                  <span :if={service.logins == []} class="text-body-sm text-graphite">
-                    No login on this machine yet.
-                  </span>
+                  <.lamp
+                    :if={service.logins == []}
+                    kind="stuck"
+                    variant={:text}
+                    class="min-w-0 shrink! whitespace-normal!"
+                  >
+                    {service.missing || "No login on this machine yet."}
+                  </.lamp>
                 </li>
               </ul>
+              <.button
+                :if={
+                  Enum.any?(services, &(&1.logins == [] or Enum.any?(&1.logins, fn l -> l.error end)))
+                }
+                id="services-ask-again"
+                intent={:secondary}
+                size="sm"
+                class="mt-3 justify-self-start"
+                phx-click="ask_again"
+              >
+                Ask again
+              </.button>
             </.async_result>
             <div
               :if={Enum.any?(@told, &Events.direct?/1)}

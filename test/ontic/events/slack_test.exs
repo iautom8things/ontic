@@ -417,7 +417,7 @@ defmodule Ontic.Events.SlackTest do
     subscription = active!(ctx.session)
     refused = {:error, {:refused, "needs_sign_in", "slack needs a login"}}
     for _minute <- 1..5, do: assert(heard(subscription, [], answer: refused) == [])
-    assert Repo.reload!(ctx.source).error == "Slack needs a sign-in on this machine."
+    assert Repo.reload!(ctx.source).error =~ "Slack needs a sign-in on this machine."
 
     new = [message(at(3600)), reply(at(7200), at(0)), message(at(0))]
     assert heard(subscription, new) == [{"message.created", 3600}, {"reply.created", 7200}]

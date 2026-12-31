@@ -44,7 +44,7 @@ defmodule Ontic.SentryStub do
   def events_probe(_opts) do
     state = Ontic.Env.fetch!(__MODULE__)
     send(state.test, :probed)
-    {:ok, %{"mounts" => state[:mounts] || [ready()]}}
+    state[:probe] || {:ok, %{"mounts" => state[:mounts] || [ready()]}}
   end
 
   @impl true

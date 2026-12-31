@@ -48,6 +48,9 @@ defmodule Ontic.EventsStub do
   def accounts(domain), do: Ontic.Env.get(:events_stub_accounts, @accounts)[domain]
 
   @impl true
+  def missing, do: Ontic.Env.get(:events_stub_missing)
+
+  @impl true
   def kind_words("message.created"), do: "new message"
   def kind_words(_kind), do: nil
 
