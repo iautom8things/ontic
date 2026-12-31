@@ -225,6 +225,9 @@ defmodule Ontic.Events.SlackTest do
     ]
 
     assert length(heard(subscription, messages)) == 6
+    # Read again they are the same three.
+    heard(subscription, messages)
+    assert Repo.reload!(subscription).echoes == 3
     records = Repo.all(from r in Record, where: not is_nil(r.kind), order_by: r.at)
     assert Enum.map(records, & &1.outside) == [false, true, true, true, true, true]
     assert hd(records).text == "hello @sam & #lobby, a page (https://a.test/x)"

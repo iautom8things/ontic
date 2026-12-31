@@ -24,7 +24,8 @@ defmodule Ontic.Events.Provider do
   event read twice has the same key and two changes of one object have two. `subject` is what
   belongs together, such as a thread or an issue. `outside?` is false only when the adapter knows
   that the author belongs to the workspace's own organization. Left out, it counts as true.
-  `direct?` says that it came as a direct message, for who follows all of them.
+  `direct?` says that it came as a direct message, for who follows all of them. `echo?` says that
+  the login itself wrote it for an agent, so it wakes nobody and is only counted.
   """
   @type event :: %{
           required(:key) => String.t(),
@@ -35,6 +36,7 @@ defmodule Ontic.Events.Provider do
           optional(:actor) => String.t() | nil,
           optional(:outside?) => boolean(),
           optional(:direct?) => boolean(),
+          optional(:echo?) => boolean(),
           optional(:text) => String.t() | nil,
           optional(:url) => String.t() | nil
         }

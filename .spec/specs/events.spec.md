@@ -93,6 +93,14 @@ decisions:
 - id: ontic.events.crossing
   priority: must
   statement: "A work login may wake a personal chat or thread when the owner points it there (`crossing` of `subscribe/3`), and never the other way round. The page warns first that work messages will reach a personal agent, and subscribes only once the owner confirmed that. An agent that asks is refused with a sentence that names the owner, and it cannot change the filter of such a subscription, only silence or end it. It needs a machine that serves both domains (`Ontic.Instances.local_domains/0`). For a login of a linked machine the link has to serve both too, as each side lists it: the wish says that it crosses, and the machine with the login drops it otherwise and says why. This is looked up as the domain is, before each read, match and message (req ends), and the subscription ends with that reason when it is no longer so. The switches for outside text and direct messages count as for every subscription."
+- id: ontic.events.echoes
+  priority: must
+  statement: "A post that the login itself wrote for an agent wakes nobody. The adapter marks it (`echo?`), and Ontic keeps its key alone and counts it once for each active subscription whose filter it fits (`echoes`), from its last start on. The drawer and `events.list` say the number. The machine with a login counts for the wishes of others by kinds and places alone, so a place shows that number only when its filter has nothing else."
+  stability: evolving
+- id: ontic.events.gap
+  priority: must
+  statement: "A read goes on from its cursor, so a login that failed for days loses nothing that its service still has. But a linked machine forgets who listens after two weeks without a question, or when its login is turned off. Then the place's machine keeps the time from the last answer it got (`gap_since`) to the first new start (`gap_until`), and the source, the drawer and `events.list` say that something may be missing between them, for a week after it."
+  stability: evolving
 - id: ontic.events.sentry
   priority: must
   statement: "`Ontic.Events.Sentry` tells of an issue that is new (`issue.created`) and one that came back (`issue.regressed`), with its project, short id, time and link. It serves Work alone. Its title is outside text: text_any can look in it, and a message holds it only with the switch for outside text on. It reads the newest issues down to 2 minutes before the newest one of the last read and knows those it has told, also after Ontic forgot them. Then it reads all issues that are regressed. One that was not among them at the last read has come back, once for each time. Only Sentry's own times are compared, so its clock may be off."
@@ -130,4 +138,6 @@ decisions:
     - ontic.events.slack
     - ontic.events.slack_direct
     - ontic.events.crossing
+    - ontic.events.echoes
+    - ontic.events.gap
 ```

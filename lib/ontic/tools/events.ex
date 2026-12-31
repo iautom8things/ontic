@@ -211,8 +211,14 @@ defmodule Ontic.Tools.Events do
       ends_at: subscription.expires_at,
       ended_because: if(subscription.status == :ended, do: subscription.end_reason),
       paused_because: if(subscription.status == :paused, do: subscription.end_reason),
-      source_error: source.error
+      source_error: source.error,
+      ignored_own_posts: if(subscription.echoes > 0, do: subscription.echoes),
+      may_have_missed: missed(Events.gap(source))
     }
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
+
+  defp missed(nil), do: nil
+  defp missed({since, nil}), do: %{since: since}
+  defp missed({since, until}), do: %{since: since, until: until}
 end

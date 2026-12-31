@@ -109,7 +109,7 @@ defmodule Ontic.Events.Linked do
   @doc """
   What the machine of `source` has for `subscriptions`, as a page of an adapter
   (`c:Ontic.Events.Provider.read/3`). Its events name their `wishes`, and `ready` holds those
-  that are past their silent start there.
+  that are past their silent start there, and `echoes` how many own posts each heard.
   """
   @spec page(Source.t(), [Subscription.t()]) :: {:ok, map()} | {:error, String.t()}
   def page(%Source{} = source, subscriptions) do
@@ -131,7 +131,8 @@ defmodule Ontic.Events.Linked do
          cursor: %{"have" => for(%{"id" => id} when is_binary(id) <- rows, do: id)},
          more?: answer["more"] == true and rows != [],
          trouble: if(is_binary(answer["error"]), do: answer["error"]),
-         ready: ready
+         ready: ready,
+         echoes: if(is_map(answer["echoes"]), do: answer["echoes"], else: %{})
        }}
     else
       {:ok, _other} -> {:error, "#{source.machine} gave an answer Ontic does not understand."}
@@ -439,6 +440,7 @@ defmodule Ontic.Events.Linked do
       "events" => Enum.map(now, &row(&1, texts)),
       "more" => later != [] or length(live) + length(dead) == @batch * 5,
       "ready" => for(%{status: :active} = wish <- wishes, do: wish.wish),
+      "echoes" => for(%{echoes: n} = wish when n > 0 <- wishes, into: %{}, do: {wish.wish, n}),
       "error" => refused || Repo.reload!(source).error
     }
   end
@@ -480,6 +482,22 @@ defmodule Ontic.Events.Linked do
     |> Repo.all()
     |> Enum.group_by(&elem(&1, 0), fn {_id, machine, count} -> {machine, count} end)
   end
+
+  @doc "Counts for `wishes` the posts of the login itself, which go to nobody."
+  @spec echoed!([Wish.t()], [map()]) :: :ok
+  def echoed!(wishes, posts) do
+    for w <- wishes,
+        w.status == :active,
+        n = Enum.count(posts, &Filter.match?(w.filter, &1)),
+        n > 0,
+        do: Repo.update_all(from(x in Wish, where: x.id == ^w.id), inc: [echoes: n])
+
+    :ok
+  end
+
+  @doc "Whether the machine with a login knows all of `filter`, so that its count is exact."
+  @spec spoken?(Filter.t()) :: boolean()
+  def spoken?(filter), do: Map.keys(filter) -- @spoken == []
 
   @doc "The rows that `event` puts into the outbox for the `wishes` that are past their start."
   @spec outgoing([Wish.t()], map(), (boolean() -> map())) :: [map()]

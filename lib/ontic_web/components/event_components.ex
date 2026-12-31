@@ -108,6 +108,9 @@ defmodule OnticWeb.Components.EventComponents do
           <span :if={!source.error} class="text-meta text-graphite" data-ink-fact>
             {read_words(source, @now)}
           </span>
+          <span :if={gap = Events.gap(source)} class="text-meta text-ink-2" data-ink-fact>
+            {gap_words(gap, @now)}
+          </span>
         </div>
         <.ask_button
           id={"event-source-ask-" <> source.id}
@@ -133,11 +136,24 @@ defmodule OnticWeb.Components.EventComponents do
   defp read_words(%{read_at: nil}, _now), do: "Not read yet"
   defp read_words(%{read_at: at}, now), do: "Read #{Stamp.ago(at, now)}"
 
+  defp gap_words({since, nil}, now),
+    do: "May have missed what happened since #{Stamp.stamp(since, now)}"
+
+  defp gap_words({since, until}, now),
+    do:
+      "May have missed what happened from #{Stamp.stamp(since, now)} to #{Stamp.stamp(until, now)}"
+
   defp ask_source(source, now) do
+    gap = Events.gap(source)
+
     %{
       about: "#{service(source)}, #{source.workspace}",
       hint: if(source.error, do: "Why can Ontic not read it?", else: "Who listens to this?"),
-      facts: [read_words(source, now), source.error] |> Enum.reject(&is_nil/1),
+      facts:
+        Enum.reject(
+          [read_words(source, now), source.error, gap && gap_words(gap, now)],
+          &is_nil/1
+        ),
       to: AskOperator.receiver()
     }
   end
@@ -402,6 +418,14 @@ defmodule OnticWeb.Components.EventComponents do
           <dt :if={@s.expires_at && @s.status != :ended} class="text-graphite">Ends</dt>
           <dd :if={@s.expires_at && @s.status != :ended} id="subscription-ends" class="text-ink">
             {Stamp.stamp(@s.expires_at, @now)}
+          </dd>
+          <dt :if={@s.echoes > 0} class="text-graphite">Ignored</dt>
+          <dd :if={@s.echoes > 0} id="subscription-echoes" class="text-ink">
+            {@s.echoes} {if @s.echoes == 1, do: "post", else: "posts"} by this login itself, such as an agent's
+          </dd>
+          <dt :if={Events.gap(@s.source)} class="text-graphite">Gap</dt>
+          <dd :if={gap = Events.gap(@s.source)} id="subscription-gap" class="text-ink">
+            {gap_words(gap, @now)}
           </dd>
           <dt class="text-graphite">Since</dt>
           <dd class="text-ink">{Stamp.stamp(@s.inserted_at, @now)}</dd>
