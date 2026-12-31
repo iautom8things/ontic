@@ -6483,7 +6483,14 @@ defmodule OnticWeb.ThreadComponents do
                 facts={@facts}
                 id="cited"
               />
-              <details id="citation-context" class="min-w-0 text-meta text-graphite">
+              <p :if={receipt.cited_only} id="citation-cited-only" class="text-meta text-graphite">
+                Facts it did not cite are kept for {Ontic.Turns.Evidence.uncited_days()} days.
+              </p>
+              <details
+                :if={!receipt.cited_only}
+                id="citation-context"
+                class="min-w-0 text-meta text-graphite"
+              >
                 <summary class="cursor-pointer py-2 max-desk:min-h-(--o-hit)">
                   How the agent knew<span :if={receipt.changed_context_refs != []}> · {length(receipt.changed_context_refs)} changed in context</span>
                 </summary>

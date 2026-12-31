@@ -131,7 +131,9 @@ decisions:
     delivered refs the answer cites. The thread
     counts distinct refs per delivery channel, separating retained facts
     from the fresh brief. Each visible ref belongs to either the cited
-    or uncited context list. Each changed ref stays in its own group. Only facts visible to the session and current focus
+    or uncited context list. Each changed ref stays in its own group. A turn from over 14
+    days ago shows what it cited, and says that other facts are kept for 14 days in place of
+    their list and the counts per channel. Only facts visible to the session and current focus
     contribute to the counts, including changes to corrected claims.
     Written facts use that same check for their counts and links. A project-scoped reader also limits receipts and writes to authorized facts, including reachable projectless claims.
     A write detail requires visibility of every premise named by ref or ID.

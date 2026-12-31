@@ -541,10 +541,14 @@ decisions:
     After a nightly backup that worked, Ontic.Retention.clean/1 shall delete a watch of a
     pull request that merged, closed or was stopped 60 days ago, a watch of a worker on a
     linked machine that waits for nothing for 30 days, a wake of Ontic's own for another
-    machine that ended 30 days ago, and a refusal of a synced fact after a day. What is
-    open, paused or refused stays, and so do an agent's messages, a swarm's messages and
-    the last row that says on which machine a worker is. After a failed backup it deletes
-    nothing.
+    machine that ended 30 days ago, a request of a linked machine after 7 days, and a
+    refusal of a synced fact after a day. After 14 days it deletes the facts that a turn was
+    given and did not cite, and the refs that tools handed out but for one of each fact
+    that a session other than a background reader's got. 14 days after a backfill ended it
+    shortens the list of each done archive chunk to its first item, which names its file. What
+    is open, paused or refused stays, and so do an agent's messages, a swarm's messages, the
+    inbox of a session and the last row that says on which machine a worker is. After a
+    failed backup it deletes nothing.
   priority: must
   stability: evolving
 - id: ontic.platform.sqlite_restore

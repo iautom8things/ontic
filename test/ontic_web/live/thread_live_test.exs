@@ -133,6 +133,30 @@ defmodule OnticWeb.ThreadLiveTest do
     stored |> element("[data-activity-row]") |> render_click()
 
     assert receipt_counts(stored) == ["1", "0", "1", "1"]
+
+    # Two weeks on, only what it cited is kept.
+    Repo.update!(
+      Ecto.Changeset.change(turn, inserted_at: DateTime.add(turn.inserted_at, -15, :day))
+    )
+
+    old = page(conn, ~p"/chat/triage-pm")
+    old |> element("[data-activity-row]") |> render_click()
+
+    assert has_element?(
+             old,
+             "#citation-receipt h3",
+             "1 fact cited (1 decision) · 1 changed since"
+           )
+
+    assert has_element?(old, "#cited-#{fact.ref}", "Changed to Paused")
+
+    assert has_element?(
+             old,
+             "#citation-cited-only",
+             "Facts it did not cite are kept for 14 days."
+           )
+
+    refute has_element?(old, "#citation-context")
   end
 
   @tag spec: "ontic.web.threads.req.async_history"

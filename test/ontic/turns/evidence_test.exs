@@ -228,6 +228,28 @@ defmodule Ontic.Turns.EvidenceTest do
     assert Evidence.visible_writes(writes, :all) == MapSet.new([{one.id, fact.ref}])
   end
 
+  @tag spec: "ontic.ontology.req.turn_truth"
+  test "an old turn lists what it cited alone", %{seeded: s, fact: fact} do
+    session = ToolsHelpers.session!(s.pm)
+    key = {session.id, 1}
+    ref = fact.ref
+    assert {:ok, _} = Tools.call(ToolsHelpers.ctx(session), "ontology_get", %{"id" => ref})
+    turn = Repo.get_by!(Ontic.Sessions.Turn, session_id: session.id, seq: 1)
+    change = &Repo.update!(Ecto.Changeset.change(turn, &1))
+
+    change.(inserted_at: DateTime.add(DateTime.utc_now(), -13, :day))
+    assert %{cited_only: false, read: 1, context_refs: [^ref]} = Evidence.receipts([key])[key]
+
+    old = DateTime.add(DateTime.utc_now(), -15, :day)
+    change.(inserted_at: old)
+    assert Evidence.receipts([key]) == %{}
+
+    change.(inserted_at: old, cited_refs: [ref])
+
+    assert %{cited_only: true, cited_refs: [^ref], context_refs: []} =
+             Evidence.receipts([key])[key]
+  end
+
   if Application.compile_env(:ontic, :db, :postgres) == :sqlite do
     @tag spec: "ontic.ontology.req.turn_truth"
     test "receipts read their turns by index, not the whole table", %{seeded: s} do
