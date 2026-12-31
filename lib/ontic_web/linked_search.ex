@@ -54,12 +54,20 @@ defmodule OnticWeb.LinkedSearch do
     query = if is_binary(params["q"]), do: String.slice(params["q"], 0, 200), else: ""
 
     case Enum.filter(served, &(params["focus"] in [nil, "", to_string(&1)])) do
-      [] -> %{"agents" => [], "tickets" => [], "facts" => [], "sessions" => []}
-      domains -> conn |> Plug.Conn.assign(:peer_domains, domains) |> found(query, params["held"])
+      [] ->
+        %{"agents" => [], "tickets" => [], "facts" => [], "sessions" => []}
+
+      domains ->
+        opened = if params["focus"] in [nil, ""], do: opened(conn), else: []
+        conn = Plug.Conn.assign(conn, :peer_domains, domains)
+        found(conn, query, Bw.Linked.boards(domains ++ opened, params["held"]))
     end
   end
 
-  defp found(conn, query, held) do
+  # The boards of projects opened with all of them are of the other domain, so a focus leaves them out.
+  defp opened(conn), do: for({:opened, _only} = reach <- [Scope.wide_reach(conn)], do: reach)
+
+  defp found(conn, query, boards) do
     only = Scope.one(conn)
 
     found =
@@ -67,7 +75,7 @@ defmodule OnticWeb.LinkedSearch do
 
     %{
       "agents" => agents(found.agents, only),
-      "tickets" => tickets(found.tickets, conn.assigns.peer_domains, held),
+      "tickets" => tickets(found.tickets, boards, only),
       "facts" => facts(found.facts, only),
       "sessions" => sessions(conn, found.sessions)
     }
@@ -93,8 +101,8 @@ defmodule OnticWeb.LinkedSearch do
   defp list(only),
     do: for(row <- LinkedAgents.list(only)["agents"], do: Map.put_new(row, "shared", false))
 
-  defp tickets(tickets, domains, held) do
-    boards = MapSet.new(Bw.Linked.boards(domains, held), & &1.path)
+  defp tickets(tickets, boards, only) do
+    boards = MapSet.new(boards, & &1.path)
 
     first(
       for {board, ticket} <- tickets, board.path in boards do
@@ -103,7 +111,8 @@ defmodule OnticWeb.LinkedSearch do
           "title" => ticket["title"],
           "board" => board.slug,
           "name" => board.name,
-          "domain" => board.domain
+          "domain" => board.domain,
+          "shared" => only != nil and board.domain != only
         }
       end
     )
@@ -208,14 +217,15 @@ defmodule OnticWeb.LinkedSearch do
     end
   end
 
-  # What a domain that the link does not serve holds is dropped here too.
+  # What a domain that the link does not serve holds is dropped here too, but for a ticket of a
+  # project that the machine shares as a whole.
   defp rows(name, body) do
     served = with %{allowed_domains: domains} <- Shown.get(name), do: domains, else: (_ -> [])
 
     for {kind, key} <- [agent: "agents", ticket: "tickets", fact: "facts", session: "sessions"],
         %{} = json <- List.wrap(body[key]),
         %{} = row <- [row(kind, name, json)],
-        row.domain == nil or row.domain in served do
+        row.domain == nil or row.domain in served or (kind == :ticket and json["shared"] == true) do
       Map.merge(
         %{kind: kind, instance: name, project: nil, agent: nil, harness: nil, board: nil},
         row
