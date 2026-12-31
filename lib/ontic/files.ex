@@ -176,6 +176,10 @@ defmodule Ontic.Files do
 
   defp offset(_source), do: nil
 
+  @doc "The most bytes of a file that are read whole."
+  @spec page_bytes() :: pos_integer()
+  def page_bytes, do: @page_bytes
+
   @doc """
   The response for a file: `{:ok, {content_type, body, disposition}}`, or
   `{:error, {why, message}}` when the read fails or stalls. HTML as HTML;

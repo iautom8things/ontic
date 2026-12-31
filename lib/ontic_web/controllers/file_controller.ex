@@ -15,29 +15,66 @@ defmodule OnticWeb.FileController do
 
   alias Ontic.{Artifacts, Attachments, Files}
   alias Ontic.Fleet.Remote
+  alias OnticWeb.LinkedSources
 
   def show(conn, %{"source_id" => source_id}) do
     conn = file_headers(conn)
 
-    with {:ok, file} <- Files.resolve(source_id),
-         {:ok, {type, body, disposition}} <- Files.page(file) do
-      conn =
-        conn
-        |> put_resp_content_type(type)
-        |> put_resp_header("content-disposition", disposition(disposition, file.name))
-
-      case body do
-        {:file, path} -> send_file(conn, 200, path)
-        body -> send_resp(conn, 200, body)
-      end
-    else
-      {:error, {why, message}} ->
-        conn |> put_resp_content_type("text/plain") |> send_resp(status(why), message)
-
-      :error ->
-        conn |> put_resp_content_type("text/plain") |> send_resp(404, "Not found")
+    case Files.resolve(source_id) do
+      {:ok, file} -> page(conn, file)
+      {:error, {why, message}} -> said(conn, status(why), message)
+      :error -> said(conn, 404, "Not found")
     end
   end
+
+  # The file of a source of a project on a linked machine, made into a page here as one of this
+  # machine is (ontic.web.project.req.linked_sources). Its link names the file.
+  def linked_source(conn, %{"instance" => instance, "slug" => slug, "source_id" => id} = params) do
+    conn = file_headers(conn)
+    name = if is_binary(params["name"]), do: Path.basename(params["name"]), else: "file"
+    path = Path.join(System.tmp_dir!(), "ontic-file-" <> Ecto.UUID.generate() <> extension(name))
+
+    offset =
+      with "" <> at <- params["at"],
+           {at, ""} when at >= 0 <- Integer.parse(at),
+           do: at,
+           else: (_ -> nil)
+
+    try do
+      case LinkedSources.fetch(instance, slug, id, path) do
+        :ok -> page(conn, %{path: path, name: name, offset: offset})
+        {:error, :not_found} -> said(conn, 404, "Not found")
+        {:error, :too_large} -> said(conn, 413, "#{name} is over 16 MB. Open it on #{instance}.")
+        {:error, _away} -> said(conn, 503, "#{instance} did not send this file. Try again.")
+      end
+    after
+      File.rm(path)
+    end
+  end
+
+  defp extension(name),
+    do: ~r/\.[A-Za-z0-9]{1,8}\z/ |> Regex.run(name) |> List.wrap() |> Enum.join()
+
+  defp page(conn, file) do
+    case Files.page(file) do
+      {:ok, {type, body, disposition}} ->
+        conn =
+          conn
+          |> put_resp_content_type(type)
+          |> put_resp_header("content-disposition", disposition(disposition, file.name))
+
+        case body do
+          {:file, path} -> send_file(conn, 200, path)
+          body -> send_resp(conn, 200, body)
+        end
+
+      {:error, {why, message}} ->
+        said(conn, status(why), message)
+    end
+  end
+
+  defp said(conn, status, words),
+    do: conn |> put_resp_content_type("text/plain") |> send_resp(status, words)
 
   # A raster image renders inline. An SVG and any file attached by name only
   # downloads, under that name (ontic.web.threads.req.file_attachments), and is

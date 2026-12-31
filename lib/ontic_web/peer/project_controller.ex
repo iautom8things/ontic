@@ -16,12 +16,20 @@ defmodule OnticWeb.Peer.ProjectController do
       (ontic.web.project.req.linked_facts).
     * `GET /peer/v1/operator/projects/:slug/archived` - its archived threads.
 
+    * `GET /peer/v1/operator/projects/:slug/sources` - one page of its sources, and
+      `/sources/:id` the file of one, piece by piece (ontic.web.project.req.linked_sources).
+    * `GET /peer/v1/operator/projects/:slug/archive` - one page of its imported archive.
+    * `GET` and `POST /peer/v1/operator/projects/:slug/accounts` - the accounts that wrote its
+      sources, and one link of the owner (ontic.web.project.req.linked_accounts).
+
   A project that the link may not see reads as one that is not here.
   `OnticWeb.LinkedProjects` and `OnticWeb.LinkedWorktrees` answer.
   """
   use OnticWeb, :controller
 
-  alias OnticWeb.{LinkedMemory, LinkedProjects, LinkedWorktrees}
+  alias OnticWeb.{LinkedAccounts, LinkedArchive, LinkedMemory, LinkedProjects}
+  alias OnticWeb.{LinkedSources, LinkedWorktrees}
+  alias OnticWeb.Peer.Piece
 
   def work(conn, %{"slug" => slug}),
     do: answer(conn, slug, LinkedProjects.answer(slug, conn.assigns.peer_domains))
@@ -55,6 +63,30 @@ defmodule OnticWeb.Peer.ProjectController do
 
   def archived(conn, %{"slug" => slug}),
     do: answer(conn, slug, LinkedProjects.archived_json(slug, conn.assigns.peer_domains))
+
+  def archive(conn, %{"slug" => slug} = params),
+    do: answer(conn, slug, LinkedArchive.answer(slug, params, conn.assigns.peer_domains))
+
+  def sources(conn, %{"slug" => slug} = params),
+    do: answer(conn, slug, LinkedSources.answer(slug, params, conn.assigns.peer_domains))
+
+  def source(conn, %{"slug" => slug, "id" => id} = params) do
+    case LinkedSources.file(slug, id, conn.assigns.peer_domains) do
+      {:ok, file} -> Piece.send_piece(conn, params, file.path, "application/octet-stream")
+      other -> answer(conn, slug, other)
+    end
+  end
+
+  def accounts(conn, %{"slug" => slug}),
+    do: answer(conn, slug, LinkedAccounts.answer(slug, conn.assigns.peer_domains))
+
+  def link_account(conn, %{"slug" => slug} = params) do
+    result =
+      with {:ok, said} <- LinkedAccounts.run(slug, params, conn.assigns.peer_domains),
+           do: {:ok, %{"said" => said}}
+
+    answer(conn, slug, result)
+  end
 
   defp answer(conn, _slug, {:ok, json}), do: json(conn, json)
 

@@ -50,6 +50,7 @@ summary: "The Handover tab shows only when projects.handover_from is set. Its ro
 surface:
   - lib/ontic_web/live/project_live/handover.ex
   - lib/ontic_web/live/archive_live.ex
+  - lib/ontic_web/archive_reader.ex
   - lib/ontic/archive/index_cache.ex
   - lib/ontic_web/components/handover_components.ex
   - lib/ontic/evals/question.ex
@@ -123,7 +124,7 @@ decisions:
   statement: "Home and Work name annex as the archive source. Starter installs show only the local copy location. The reader checks Linux copies against the recorded digest on open, paging and expansion. It clears the records on a mismatch. /projects/<slug>/archive renders the records of the project's imported archive in file order, read straight from the frozen files, so every record shows verbatim. Readers share an offset index while the archive files match their indexed metadata. Each record carries the DOM id r-<record uuid>. Thinking and blocks longer than 1,500 characters open on request. The initial page carries the character count and a preview of each folded message or output. Expanding reads the original block from the file. #open-archive on the Archive row links to the reader, and Open on an archive_turn source links to /projects/<slug>/archive#r-<uuid of the first record in the source's range>, a link OnticWeb.ArchiveLive.source_href/2 builds. The crumb reads 'Projects / <project name> / Archive' and the active place is Projects with that project. Each file shows immutable or tamper-evident protection. A digest mismatch before, during or after index construction reports a changed file and leaves the failed index out of the cache."
 - id: ontic.handover.archive_reader_owner_only
   priority: must
-  statement: "The archive reader is served only by the browser endpoint inside the signed-in live_session. A signed-out request for /projects/<slug>/archive redirects to sign-in, and the agent endpoint on 127.0.0.1:4849 answers 404 for that path."
+  statement: "The archive reader is served only by the browser endpoint inside the signed-in live_session. A signed-out request for /projects/<slug>/archive redirects to sign-in, and the agent endpoint on 127.0.0.1:4849 answers 404 for that path. The owner's reader on a linked machine is the one other reader: it takes the operator key and a link that serves the project's domain (ontic.web.project.req.linked_sources)."
 - id: ontic.handover.archive_reader_file_missing
   priority: must
   statement: "When an archive row exists and one of its files is missing from the project's archive dir, at mount or when a later page reads it, the reader renders a file-missing state that names the file in place of records, and the LiveView process does not crash. A record block whose text or name is null renders as the raw block the file holds. The archive row and its recorded sha256 and size stay unchanged."

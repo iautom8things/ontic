@@ -544,7 +544,18 @@ defmodule OnticWeb.ProjectLive.Facts do
   @doc "Sources visible to this project, including citations owned by another visible project."
   def visible_sources(%Project{domain: domain}), do: Ontology.visible_sources(domain)
 
-  def sources_page(project, cursor, limit \\ @sources_page) do
+  defp seen_sources(project, nil), do: visible_sources(project)
+
+  defp seen_sources(project, only) do
+    its = from p in Project, where: p.domain == ^only, select: p.id
+    from s in visible_sources(project), where: s.project_id in subquery(its)
+  end
+
+  @doc """
+  One page of the project's sources after `cursor`, each with how many facts cite it. `only` is the
+  one domain of a link, which gets no source of a project of the other domain.
+  """
+  def sources_page(project, cursor, limit \\ @sources_page, only \\ nil) do
     counts =
       from fs in FactSource,
         join: st in "standing",
@@ -556,7 +567,7 @@ defmodule OnticWeb.ProjectLive.Facts do
     ids = from(c in "source_counts", select: %{id: c.id}) |> union(^own)
 
     sources =
-      from s in visible_sources(project),
+      from s in seen_sources(project, only),
         join: ids in "source_ids",
         on: ids.id == s.id,
         left_join: c in "source_counts",

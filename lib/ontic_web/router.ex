@@ -117,6 +117,7 @@ defmodule OnticWeb.Router do
       live "/instances/:instance/chat/:slug", ThreadLive, :remote_show
       live "/instances/:instance/agents/:slug", LinkedAgentLive, :show
       live "/instances/:instance/projects/:slug", ProjectLive, :remote
+      live "/instances/:instance/projects/:slug/archive", ArchiveLive, :remote
       live "/instances/:instance/sessions/:id", SessionLive, :remote
       live "/instances/:instance/settings", LinkedSettingsLive, :show
       live "/instances/:instance/evals", StudioLive, :index
@@ -153,6 +154,7 @@ defmodule OnticWeb.Router do
     get "/instances/:instance/files/artifacts/:slug/:key", FileController, :remote_artifact
     get "/files/widgets/:key", WidgetController, :show
     get "/files/:source_id", FileController, :show
+    get "/instances/:instance/projects/:slug/files/:source_id", FileController, :linked_source
 
     # Annotate page: a fresh render of a page, and an annotated snapshot on
     # its way to another thread (ontic.web.shell.req.page_snap_capture).

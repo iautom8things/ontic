@@ -3750,6 +3750,15 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
+  @doc """
+  Reads the file that `url` of a peer answers into `path`, and keeps no copy of it. One of more
+  than `max` bytes is `{:error, :too_large}` after its first piece.
+  """
+  @spec get_source_file(String.t(), String.t(), Path.t(), pos_integer()) ::
+          :ok | {:error, term()}
+  def get_source_file(instance, url, path, max),
+    do: with({:ok, _type} <- in_pieces(instance, url, [], path, max: max), do: :ok)
+
   @doc "Whether the small picture of the peer's attachment `id` is kept here."
   @spec small_kept?(String.t()) :: boolean()
   def small_kept?(id) do
@@ -3791,6 +3800,7 @@ defmodule Ontic.Fleet.Remote do
   # With an `if_none_match` among `headers` it can answer that nothing changed.
   defp in_pieces(instance, url, params, path, opts \\ []) do
     from = opts[:from] || 0
+    max = opts[:max] || :infinity
 
     with {:ok, req} <- Peer.rpc(instance),
          {:ok, %Req.Response{status: 200} = response} <-
@@ -3805,9 +3815,13 @@ defmodule Ontic.Fleet.Remote do
 
       case Req.Response.get_header(response, "x-ontic-size") do
         [size] when here > from ->
-          if here < String.to_integer(size),
-            do: in_pieces(instance, url, params, path, from: here),
-            else: {:ok, type(response)}
+          size = String.to_integer(size)
+
+          cond do
+            size > max -> {:error, :too_large}
+            here < size -> in_pieces(instance, url, params, path, from: here, max: max)
+            true -> {:ok, type(response)}
+          end
 
         _whole ->
           {:ok, type(response)}

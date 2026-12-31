@@ -35,28 +35,35 @@ defmodule OnticWeb.ProjectLive.People do
     socket = hook(socket)
     previous = socket.assigns[:ppl] || %{creating: nil, form: name_form(""), refused: %{}}
 
+    ppl = Map.merge(previous, read(project))
+    unlinked_ids = MapSet.new(ppl.unlinked, & &1.id)
+
+    assign(socket, :ppl, %{
+      ppl
+      | creating: if(previous.creating in unlinked_ids, do: previous.creating),
+        refused: Map.filter(previous.refused, fn {id, _text} -> id in unlinked_ids end)
+    })
+  end
+
+  @doc "The accounts and people that the tab of `project` lists."
+  @spec read(Project.t()) :: map()
+  def read(project) do
     rows = Enum.reject(People.accounts_for_project(project.id, :owner), & &1.account.is_bot)
     {unlinked, linked} = Enum.split_with(rows, &is_nil(&1.account.node_id))
     linked_people = for %{person: %Node{} = p} <- linked, uniq: true, do: p
     linked_ids = Enum.map(linked_people, & &1.id)
     accounts = People.accounts_by_node(linked_ids)
-    unlinked_ids = MapSet.new(unlinked, & &1.account.id)
 
-    ppl =
-      Map.merge(previous, %{
-        creating: if(previous.creating in unlinked_ids, do: previous.creating),
-        refused: Map.filter(previous.refused, fn {id, _text} -> id in unlinked_ids end),
-        unlinked: Enum.map(unlinked, & &1.account),
-        people:
-          linked_people
-          |> Enum.sort_by(&String.downcase(&1.name))
-          |> Enum.map(&%{person: &1, accounts: Map.get(accounts, &1.id, [])}),
-        candidates: Enum.sort_by(candidates(project, linked_ids), &String.downcase(&1.name)),
-        written: written(project.id),
-        empty?: rows == []
-      })
-
-    assign(socket, :ppl, ppl)
+    %{
+      unlinked: Enum.map(unlinked, & &1.account),
+      people:
+        linked_people
+        |> Enum.sort_by(&String.downcase(&1.name))
+        |> Enum.map(&%{person: &1, accounts: Map.get(accounts, &1.id, [])}),
+      candidates: Enum.sort_by(candidates(project, linked_ids), &String.downcase(&1.name)),
+      written: written(project.id),
+      empty?: rows == []
+    }
   end
 
   @doc "Leaves the tab: stops following the `accounts` topic and drops its data."
@@ -155,48 +162,62 @@ defmodule OnticWeb.ProjectLive.People do
 
   def handle_event("ppl-create", %{"person" => %{"name" => name}}, socket) do
     %{project: project, ppl: %{creating: account_id}} = socket.assigns
-    name = String.trim(name)
 
     cond do
-      is_nil(account_id) ->
-        {:halt, socket}
-
-      name == "" ->
-        {:halt, update_ppl(socket, form: name_form(""))}
-
-      # A new person takes the project's domain, so an account seen anywhere
-      # else would refuse the link after the person exists. Refuse first.
-      (refusal = domain_refusal(People.domains(account_id), project.domain)) != nil ->
-        {:halt, refuse(socket, account_id, refusal)}
-
-      true ->
-        case Ontology.create_node(:owner, %{kind: :person, name: name, project_id: project.id}) do
-          {:ok, person} -> {:halt, link(socket, account_id, person.id)}
-          {:error, reason} -> {:halt, refuse(socket, account_id, refusal_text(reason, project))}
-        end
+      is_nil(account_id) -> {:halt, socket}
+      String.trim(name) == "" -> {:halt, update_ppl(socket, form: name_form(""))}
+      true -> {:halt, linked(socket, account_id, create_person(project, account_id, name))}
     end
   end
 
   def handle_event(_event, _params, socket), do: {:cont, socket}
 
-  defp link(%{assigns: %{project: project}} = socket, account_id, person_id) do
+  defp link(%{assigns: %{project: project}} = socket, account_id, person_id),
+    do: linked(socket, account_id, link_person(project, account_id, person_id))
+
+  defp linked(socket, _account_id, {:ok, said}) do
+    socket
+    |> update_ppl(creating: nil, form: name_form(""))
+    |> load()
+    |> put_flash(:info, said)
+  end
+
+  defp linked(socket, account_id, {:error, why}), do: refuse(socket, account_id, why)
+
+  @doc "Links the account to the person as the owner. Answers what to say, or why it was refused."
+  @spec link_person(Project.t(), String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def link_person(project, account_id, person_id) do
     case People.link_account(account_id, person_id, :owner) do
       {:ok, account} ->
-        socket = socket |> update_ppl(creating: nil, form: name_form("")) |> load()
-        put_flash(socket, :info, linked_text(socket.assigns.ppl, account))
+        name = with %Node{name: name} <- Repo.get(Node, account.node_id), do: name
+
+        {:ok,
+         "Linked #{People.system_name(account.system)} #{account.external_id} to #{name || "the person"}."}
 
       {:error, reason} ->
-        refuse(socket, account_id, refusal_text(reason, account_id, project))
+        {:error, refusal_text(reason, account_id, project)}
     end
   end
 
-  defp linked_text(%{people: people}, account) do
-    name =
-      Enum.find_value(people, "the person", fn %{person: p} ->
-        p.id == account.node_id && p.name
-      end)
-
-    "Linked #{People.system_name(account.system)} #{account.external_id} to #{name}."
+  @doc "Makes a person `name` in `project` and links the account to it, as `link_person/3` does."
+  @spec create_person(Project.t(), String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def create_person(project, account_id, name) do
+    # A new person takes the project's domain, so an account seen anywhere else would refuse the
+    # link after the person exists. Refuse first.
+    with nil <- domain_refusal(People.domains(account_id), project.domain),
+         {:ok, person} <-
+           Ontology.create_node(:owner, %{
+             kind: :person,
+             name: String.trim(name),
+             project_id: project.id
+           }) do
+      link_person(project, account_id, person.id)
+    else
+      {:error, reason} -> {:error, refusal_text(reason, project)}
+      refusal -> {:error, refusal}
+    end
   end
 
   defp refuse(socket, account_id, text) do

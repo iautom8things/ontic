@@ -30,7 +30,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   alias Ontic.Projects.Repository
   alias OnticWeb.Components.WorkerMenu
   alias OnticWeb.ProjectLive.{LinkedBoard, LinkedHandover, LinkedWork, LinkedWorktrees, Tabs}
-  alias OnticWeb.ProjectLive.Facts
+  alias OnticWeb.ProjectLive.{Facts, LinkedAccounts, LinkedSources}
   alias OnticWeb.{LinkedProjects, WorkerCards}
 
   @read_again_ms 3_000
@@ -61,6 +61,8 @@ defmodule OnticWeb.ProjectLive.Linked do
        handover: LinkedHandover.new(),
        work: LinkedWork.new(),
        worktrees: LinkedWorktrees.new(),
+       accounts: LinkedAccounts.new(),
+       sources: LinkedSources.new(),
        archived: [],
        archived_read?: false,
        show_archived: false,
@@ -113,7 +115,7 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def pick_tab(socket, params) do
     tab =
-      if params["tab"] in ~w(work tickets truth handover worktrees),
+      if params["tab"] in ~w(work tickets truth handover worktrees accounts),
         do: params["tab"],
         else: "overview"
 
@@ -122,13 +124,15 @@ defmodule OnticWeb.ProjectLive.Linked do
 
     socket
     |> assign(tab: tab, handover: handover, facts_q: q, archived_read?: false)
+    |> LinkedSources.opened()
     |> read_tab()
   end
 
   defp read_tab(%{assigns: %{tab: "worktrees"}} = socket), do: LinkedWorktrees.read(socket)
+  defp read_tab(%{assigns: %{tab: "accounts"}} = socket), do: LinkedAccounts.read(socket)
 
   defp read_tab(%{assigns: %{tab: "overview"}} = socket),
-    do: socket |> glyphs() |> read_archived()
+    do: socket |> glyphs() |> read_archived() |> LinkedSources.read()
 
   defp read_tab(%{assigns: %{tab: "truth"}} = socket), do: glyphs(socket)
   defp read_tab(socket), do: socket |> read_work() |> read_board() |> read_handover()
@@ -287,6 +291,12 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_event("wt-" <> _ = event, params, socket),
     do: {:noreply, LinkedWorktrees.handle_event(event, params, socket)}
 
+  def handle_event("ppl-" <> _ = event, params, socket),
+    do: {:noreply, LinkedAccounts.handle_event(event, params, socket)}
+
+  def handle_event("linked-sources-more", _params, socket),
+    do: {:noreply, LinkedSources.more(socket)}
+
   def handle_event("more_linked_tickets", _params, socket),
     do: {:noreply, LinkedBoard.more(socket)}
 
@@ -336,6 +346,15 @@ defmodule OnticWeb.ProjectLive.Linked do
     end
   end
 
+  def handle_async(:linked_sources, answer, socket),
+    do: {:noreply, LinkedSources.answered(socket, answer)}
+
+  def handle_async(:linked_accounts, answer, socket),
+    do: {:noreply, LinkedAccounts.answered(socket, answer)}
+
+  def handle_async(:linked_account, answer, socket),
+    do: {:noreply, LinkedAccounts.done(socket, answer)}
+
   def handle_async(:linked_worktrees, answer, socket),
     do: {:noreply, LinkedWorktrees.answered(socket, answer)}
 
@@ -359,6 +378,8 @@ defmodule OnticWeb.ProjectLive.Linked do
        handover: LinkedHandover.new(),
        work: LinkedWork.new(),
        worktrees: LinkedWorktrees.new(),
+       accounts: LinkedAccounts.new(),
+       sources: LinkedSources.new(),
        archived: [],
        archived_read?: false
      )
@@ -437,7 +458,8 @@ defmodule OnticWeb.ProjectLive.Linked do
       "tickets" => board?,
       "truth" => own?,
       "handover" => handover?,
-      "worktrees" => own?
+      "worktrees" => own?,
+      "accounts" => own?
     }
 
     assigns =
@@ -523,6 +545,13 @@ defmodule OnticWeb.ProjectLive.Linked do
         instance={@instance}
         slug={@slug}
         glyphs={@glyphs}
+      />
+      <LinkedSources.list :if={@own? and @tab == "overview"} sources={@sources} />
+      <LinkedAccounts.tab
+        :if={@tab == "accounts"}
+        accounts={@accounts}
+        instance={@instance}
+        slug={@slug}
       />
       <LinkedHandover.tab :if={@tab == "handover"} handover={@handover} instance={@instance} />
       <LinkedWorktrees.tab
@@ -631,6 +660,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       {"tickets", "Board", "hero-rectangle-stack-mini", base <> "?tab=tickets"},
       {"truth", "Decisions", "hero-map-mini", base <> "?tab=truth"},
       {"worktrees", "Worktrees", "hero-share-mini", base <> "?tab=worktrees"},
+      {"accounts", "Accounts", "hero-user-group-mini", base <> "?tab=accounts"},
       {"handover", "Handover", "hero-arrows-right-left-mini", base <> "?tab=handover"}
     ]
     |> Enum.filter(fn {tab, _label, _icon, _path} -> Map.get(shown?, tab, true) end)
