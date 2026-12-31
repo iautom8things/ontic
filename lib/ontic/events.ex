@@ -662,19 +662,24 @@ defmodule Ontic.Events do
   @doc """
   The filter a linked machine wishes for, of the fields `spoken`, as the service takes it. Direct
   messages go over a link only for the owner (`owner?`), and while the login includes them.
+  States go only to a watch, which names its `home_gen`, and only to the `machine` that holds
+  their place (`Linked.held/4`). The facts are what the service says of the filter.
   """
-  @spec check_wish(Source.t(), term(), [String.t()], boolean()) ::
-          {:ok, Filter.t()} | {:error, String.t()}
-  def check_wish(source, given, spoken, owner?) do
+  @spec check_wish(Source.t(), term(), [String.t()], Linked.asker()) ::
+          {:ok, Filter.t(), map()} | {:error, String.t()}
+  def check_wish(source, given, spoken, %{owner?: owner?} = asker) do
     provider = Map.fetch!(providers(), source.provider)
     fields = for field <- provider.fields(), field in spoken, do: field
 
     by = if owner?, do: :owner, else: "linked"
 
     with {:ok, filter} <- Filter.new(given, fields),
-         {:ok, filter} <- check(provider, Map.take(source, [:workspace, :login]), filter, by) do
+         states? = states?(provider, filter),
+         :ok <- a_watch(provider, filter, states?, asker),
+         {:ok, filter, facts} <- ask_check(provider, account_of(source, states?), filter, by),
+         :ok <- if(states?, do: Linked.held(source.places, filter, asker), else: :ok) do
       if over_a_link?(source, filter, owner?),
-        do: {:ok, filter},
+        do: {:ok, filter, facts},
         else: {:error, not_over_a_link(source, owner?)}
     end
   end
@@ -688,6 +693,38 @@ defmodule Ontic.Events do
       not provider.direct?(filter)
   end
 
+  # A watch wants states of one place and nothing else.
+  defp a_watch(_provider, _filter, false, %{home_gen: nil}), do: :ok
+
+  defp a_watch(provider, %{"kinds" => kinds, "resources" => [_one]} = filter, true, %{
+         home_gen: gen
+       })
+       when is_integer(gen) and map_size(filter) == 2 do
+    if kinds -- provider.state_kinds() == [], do: :ok, else: {:error, only_a_watch()}
+  end
+
+  defp a_watch(_provider, _filter, _states?, _asker), do: {:error, only_a_watch()}
+
+  # copy: agent
+  defp only_a_watch,
+    do: "These kinds are for the watch of a whole project, not for a subscription."
+
+  defp states?(provider, filter) do
+    Code.ensure_loaded?(provider) and function_exported?(provider, :state_kinds, 0) and
+      Enum.any?(filter["kinds"] || [], &(&1 in provider.state_kinds()))
+  end
+
+  @doc "Whose login `source` is now, for the first watch of a project on it."
+  @spec principal(Source.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def principal(source),
+    do: Map.fetch!(providers(), source.provider).principal(account_of(source, false))
+
+  # Whose login it is counts only where a watch reads, so other subscriptions stay as they are.
+  defp account_of(%{principal_id: id} = source, true) when is_binary(id),
+    do: source |> account_of(false) |> Map.put(:principal, id)
+
+  defp account_of(source, _states?), do: Map.take(source, [:workspace, :login])
+
   # copy: agent
   defp not_over_a_link(_source, false),
     do:
@@ -698,13 +735,27 @@ defmodule Ontic.Events do
 
   # An adapter may ask its service, so this comes before the transaction.
   defp check(provider, account, filter, by) do
-    if function_exported?(provider, :check, 3) do
-      with {:ok, filter} <- provider.check(account, filter, by),
-           do: Filter.new(filter, provider.fields())
+    if states?(provider, filter) do
+      {:error, only_a_watch()}
     else
-      {:ok, filter}
+      with {:ok, filter, _facts} <- ask_check(provider, account, filter, by), do: {:ok, filter}
     end
   end
+
+  defp ask_check(provider, account, filter, by) do
+    if function_exported?(provider, :check, 3) do
+      case provider.check(account, filter, by) do
+        {:ok, filter} -> fields_of(provider, filter, %{})
+        {:ok, filter, facts} -> fields_of(provider, filter, facts)
+        {:error, _why} = error -> error
+      end
+    else
+      {:ok, filter, %{}}
+    end
+  end
+
+  defp fields_of(provider, filter, facts),
+    do: with({:ok, filter} <- Filter.new(filter, provider.fields()), do: {:ok, filter, facts})
 
   defp reachable(target) do
     if reason = gone(target),
@@ -1136,7 +1187,8 @@ defmodule Ontic.Events do
     # Before the new events, so that none of them joins a message that nobody sends.
     :ok = Deliveries.give_up_lost()
     subscriptions = for s <- fit(source), s.status == :starting, do: s.id
-    wishes = for w <- Linked.wished(source.id), w.status == :starting, do: w.id
+    # A wish for states starts with its first state (`Linked.put_states!/2`).
+    wishes = for w <- Linked.wished(source.id), w.status == :starting, !w.wish_gen, do: w.id
     starting = %{subscriptions: subscriptions, wishes: wishes}
     answer = if waits?(source), do: :ok, else: pages(source, starting)
     prune()
@@ -1178,10 +1230,12 @@ defmodule Ontic.Events do
   end
 
   defp pages(source, starting) do
-    with [_ | _] = wishing <- fit(source) ++ Linked.wished(source.id),
+    wishes = Linked.wished(source.id)
+
+    with [_ | _] = wishing <- fit(source) ++ wishes,
          {:ok, _name, provider} <- provider(source.provider),
-         wanted = wishing |> Enum.map(& &1.filter) |> Enum.uniq(),
-         account = Map.take(source, [:workspace, :login]),
+         wanted = wishing |> Enum.map(&wanted/1) |> Enum.uniq(),
+         account = account_of(source, Enum.any?(wishes, & &1.wish_gen)),
          {:ok, page} <- provider.read(account, wanted, source.cursor),
          {:ok, source} <- save(source, page, if(page.more?, do: @nobody, else: starting)) do
       if page.more?, do: pages(source, starting), else: :ok
@@ -1192,6 +1246,11 @@ defmodule Ontic.Events do
       {:wait, seconds, reason} -> failed(source, reason, seconds)
     end
   end
+
+  defp wanted(%{wish_gen: gen, wish: id, filter: filter}) when is_integer(gen),
+    do: Map.put(filter, "readers", ["#{id}/#{gen}"])
+
+  defp wanted(%{filter: filter}), do: filter
 
   # The reason can hold what the service answered, so it is screened like an event.
   defp failed(source, reason, seconds) do
@@ -1322,6 +1381,7 @@ defmodule Ontic.Events do
       count!(echoes, page[:echoes] || %{}, active)
       gap!(source, before, turned?, begun?)
       Linked.put!(source.id, Enum.flat_map(found, &elem(&1, 2)))
+      if source.machine == "", do: Linked.put_states!(source.id, page[:states] || [])
 
       if turned? or begun? or error != trouble or
            Enum.any?(found, fn {_record, readers, _outgoing} -> readers != [] end),

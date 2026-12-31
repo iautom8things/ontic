@@ -15,6 +15,11 @@ defmodule Ontic.Events.Linked do
   once more, and their keys take them out. A machine that did not ask for two weeks loses its
   wishes and what waited for them.
 
+  A **state** says how something stands now (ontic.events.states), so a newer one takes the place
+  of one that still waits. It goes only to the machine that watches its project, which names with
+  each wish the number of its ownership (`home_gen`), that of the watch (`wish_gen`) and the
+  last state it took (`last_obs`).
+
   The question goes the way an agent's does (`Ontic.Fleet.AgentRpc`), only over a connection
   that is open already, from either side.
   """
@@ -29,6 +34,8 @@ defmodule Ontic.Events.Linked do
   @batch 20
   @most_wishes 200
   @lost_days 14
+  # A number that both databases and JSON keep exactly.
+  @most_gen 9_007_199_254_740_992
   @wait_ms 10_000
   @look_ms 3_000
   @look_again_seconds 600
@@ -38,6 +45,13 @@ defmodule Ontic.Events.Linked do
   @from %{agent: "events", session_id: "events"}
 
   @type domain :: :work | :personal
+  @typedoc "Who asks for a filter. Only the watch of a project has a `home_gen`."
+  @type asker :: %{
+          required(:machine) => String.t(),
+          required(:owner?) => boolean(),
+          required(:home_gen) => pos_integer() | nil,
+          optional(atom()) => term()
+        }
 
   ## The machine of the place
 
@@ -128,6 +142,8 @@ defmodule Ontic.Events.Linked do
       {:ok,
        %{
          events: Enum.flat_map(rows, &event/1),
+         states:
+           for(%{"obs" => obs, "wish_gen" => _} = row when is_integer(obs) <- rows, do: row),
          cursor: %{"have" => for(%{"id" => id} when is_binary(id) <- rows, do: id)},
          more?: answer["more"] == true and rows != [],
          trouble: if(is_binary(answer["error"]), do: answer["error"]),
@@ -298,14 +314,39 @@ defmodule Ontic.Events.Linked do
     %{"logins" => logins}
   end
 
-  @doc "The kinds and resources of `params` as the service takes them, or why it refuses."
-  @spec tell_check(domain(), map()) :: {:ok, map()} | {:error, String.t()}
-  def tell_check(domain, params) do
+  @doc """
+  The kinds and resources of `params` as the service takes them, or why it refuses them to the
+  machine `name`. That name is the connection's, never one of `params`.
+  """
+  @spec tell_check(String.t(), domain(), map()) :: {:ok, map()} | {:error, String.t()}
+  def tell_check(name, domain, params) do
+    asker = %{machine: name, owner?: params["owner"] == true, home_gen: gen(params["home_gen"])}
+
     with {:ok, source} <- source(domain, params),
-         {:ok, filter} <-
-           Events.check_wish(source, params["filter"], @spoken, params["owner"] == true),
-         do: {:ok, %{"filter" => filter}}
+         {:ok, filter, facts} <- Events.check_wish(source, params["filter"], @spoken, asker),
+         do: {:ok, Map.put(facts, "filter", filter)}
   end
+
+  @doc """
+  Whether `asker` may have the states of `filter`: nobody holds their project in `places`, it
+  holds it itself, or it comes with a higher number, which only a new owner has.
+  """
+  @spec held(map(), Filter.t(), asker()) :: :ok | {:error, String.t()}
+  def held(places, filter, %{machine: name, home_gen: gen}) do
+    case places[project(filter)] do
+      nil -> :ok
+      %{"home_gen" => held} when gen > held -> :ok
+      %{"home_gen" => ^gen, "machine" => ^name} -> :ok
+      %{"machine" => ^name} -> {:error, "#{name} watches that project under a newer number."}
+      %{"machine" => other} -> {:error, "#{other} watches that project already."}
+    end
+  end
+
+  # One machine watches a whole project, whatever environment or issue of it.
+  defp project(%{"resources" => [resource]}), do: resource |> String.split("/") |> hd()
+
+  defp gen(number) when is_integer(number) and number > 0 and number < @most_gen, do: number
+  defp gen(_other), do: nil
 
   @doc """
   Takes the wishes of the machine `name` for one login and what it has, and answers what else
@@ -316,15 +357,17 @@ defmodule Ontic.Events.Linked do
     with {:ok, source} <- source(domain, params),
          {:ok, wishes} <- wishes(params["wishes"]) do
       {wishes, closed} = open_to(name, wishes)
-      {new, refused} = new(source, name, wishes)
+      {known, new, refused} = new(source, name, wishes)
+      {new, principal, unread} = bind(source, new)
       have = for id <- List.wrap(params["have"]), {:ok, id} <- [Ecto.UUID.cast(id)], do: id
 
       {:ok, answer} =
         Repo.transaction(fn ->
           Events.lock!()
-          keep!(source, name, wishes, new)
+          {wishes, taken} = hold!(source, name, known ++ new, principal)
+          keep!(source, name, wishes, for(wish <- wishes, wish in new, do: wish))
           Repo.delete_all(from o in waiting(source.id, name), where: o.id in ^have)
-          answer(source, name, refused || closed)
+          answer(source, name, refused || unread || taken || closed)
         end)
 
       {:ok, answer}
@@ -349,13 +392,13 @@ defmodule Ontic.Events.Linked do
     wishes =
       for %{"id" => id, "filter" => %{} = filter} = wish <- list,
           {:ok, id} <- [Ecto.UUID.cast(id)],
-          do: %{
-            wish: id,
-            filter: filter,
-            text: wish["text"] == true,
-            owner?: wish["owner"] == true,
-            crossing?: wish["crossing"] == true
-          }
+          do:
+            Map.merge(numbers(wish), %{
+              wish: id,
+              filter: filter,
+              owner?: wish["owner"] == true,
+              crossing?: wish["crossing"] == true
+            })
 
     if length(wishes) == length(list),
       do: {:ok, Enum.uniq_by(wishes, & &1.wish)},
@@ -375,18 +418,92 @@ defmodule Ontic.Events.Linked do
          "The link from #{Instances.name()} is for work alone, so no personal place hears it."}
   end
 
+  # A watch has both numbers, and never gets text. Without one of them it is none.
+  defp numbers(wish) do
+    case {gen(wish["home_gen"]), gen(wish["wish_gen"])} do
+      {home, gen} when home != nil and gen != nil ->
+        %{home_gen: home, wish_gen: gen, last_obs: gen(wish["last_obs"]) || 0, text: false}
+
+      _none ->
+        %{home_gen: nil, wish_gen: nil, last_obs: 0, text: wish["text"] == true}
+    end
+  end
+
   # An adapter may ask its service, so this comes before the transaction.
   defp new(source, name, wishes) do
-    known = Repo.all(from w in of(source.id, name), select: w.wish)
+    rows = Map.new(Repo.all(of(source.id, name)), &{{&1.wish, &1.wish_gen}, &1.filter})
 
-    wishes
-    |> Enum.reject(&(&1.wish in known))
-    |> Enum.reduce({[], nil}, fn wish, {new, refused} ->
-      case Events.check_wish(source, wish.filter, @spoken, wish.owner?) do
-        {:ok, filter} -> {[%{wish | filter: filter} | new], refused}
-        {:error, why} -> {new, why}
+    Enum.reduce(wishes, {[], [], nil}, fn wish, {known, new, refused} ->
+      with nil <- rows[{wish.wish, wish.wish_gen}],
+           {:ok, filter, _facts} <-
+             Events.check_wish(source, wish.filter, @spoken, Map.put(wish, :machine, name)) do
+        {known, [%{wish | filter: filter} | new], refused}
+      else
+        {:error, why} -> {known, new, why}
+        filter -> {[%{wish | filter: filter} | known], new, refused}
       end
     end)
+  end
+
+  # The first watch on a login notes whose it is. It never changes by itself after that.
+  defp bind(%{principal_id: nil} = source, new) do
+    if Enum.any?(new, & &1.home_gen) do
+      case Events.principal(source) do
+        {:ok, id} -> {new, id, nil}
+        {:error, why} -> {Enum.reject(new, & &1.home_gen), nil, why}
+      end
+    else
+      {new, nil, nil}
+    end
+  end
+
+  defp bind(source, new), do: {new, source.principal_id, nil}
+
+  # Which machine watches a project is written here and outlives the wishes. The counter of a
+  # reader that came back from a backup goes on where the other machine is.
+  defp hold!(source, name, wishes, principal) do
+    if Enum.any?(wishes, & &1.home_gen) do
+      source = Repo.get!(Source, source.id)
+
+      {kept, places, why} =
+        Enum.reduce(wishes, {[], source.places, nil}, fn
+          %{home_gen: nil} = wish, {kept, places, why} ->
+            {[wish | kept], places, why}
+
+          wish, {kept, places, why} ->
+            case held(places, wish.filter, Map.put(wish, :machine, name)) do
+              :ok ->
+                holder = %{"machine" => name, "home_gen" => wish.home_gen}
+                {[wish | kept], Map.put(places, project(wish.filter), holder), why}
+
+              {:error, why} ->
+                {kept, places, why}
+            end
+        end)
+
+      obs = wishes |> Enum.map(& &1.last_obs) |> Enum.max() |> max(source.obs)
+      set = [places: places, obs: obs, principal_id: source.principal_id || principal]
+      Repo.update_all(from(s in Source, where: s.id == ^source.id), set: set)
+      lose!(source, places)
+      {kept, why}
+    else
+      {wishes, nil}
+    end
+  end
+
+  # The machine that held a project before gets nothing more of it.
+  defp lose!(source, places) do
+    moved =
+      for {project, %{"machine" => old}} <- source.places,
+          places[project]["machine"] != old,
+          do: {project, old}
+
+    ids =
+      for %{wish_gen: gen} = wish when gen != nil <- wished(source.id),
+          moved != [] and {project(wish.filter), wish.machine} in moved,
+          do: wish.id
+
+    Repo.delete_all(from w in Wish, where: w.id in ^ids)
   end
 
   defp keep!(source, name, wishes, new) do
@@ -403,11 +520,16 @@ defmodule Ontic.Events.Linked do
       )
     end
 
-    heard = heard(source.id, Enum.map(new, & &1.wish))
+    # A watch that began anew under the same id starts again.
+    anew = for %{wish_gen: gen} = wish when gen != nil <- new, do: wish.wish
+    Repo.delete_all(from w in of(source.id, name), where: w.wish in ^anew)
+    heard = heard(source.id, Enum.map(new, & &1.wish) -- anew)
 
+    # One for states always starts, since its first state is the baseline.
     for wish <- new do
       status = if wish.wish in heard, do: :active, else: :starting
-      take!(source.id, name, wish |> Map.drop([:owner?, :crossing?]) |> Map.put(:status, status))
+      wish = Map.drop(wish, [:owner?, :crossing?, :last_obs])
+      take!(source.id, name, Map.put(wish, :status, status))
     end
 
     if new != [], do: EventPoll.now(source.id)
@@ -451,13 +573,18 @@ defmodule Ontic.Events.Linked do
   # An event whose wishes are all gone reaches nobody, so it goes too.
   defp answer(source, name, refused) do
     wishes = Repo.all(of(source.id, name))
-    ids = Enum.map(wishes, & &1.wish)
+    ids = MapSet.new(wishes, &{&1.wish, &1.wish_gen})
     texts = for wish <- wishes, wish.text, do: wish.wish
 
     {live, dead} =
-      from(o in waiting(source.id, name), order_by: o.inserted_at, limit: ^(@batch * 5))
+      from(o in waiting(source.id, name),
+        order_by: [asc_nulls_first: o.event["obs"], asc: o.inserted_at],
+        limit: ^(@batch * 5)
+      )
       |> Repo.all()
-      |> Enum.split_with(&Enum.any?(&1.event["wishes"], fn id -> id in ids end))
+      |> Enum.split_with(fn %{event: event} ->
+        Enum.any?(event["wishes"], &({&1, event["wish_gen"]} in ids))
+      end)
 
     Repo.delete_all(from o in Outgoing, where: o.id in ^Enum.map(dead, & &1.id))
     {now, later} = Enum.split(live, @batch)
@@ -475,7 +602,7 @@ defmodule Ontic.Events.Linked do
   defp row(%Outgoing{id: id, event: event}, texts) do
     event = Map.put(event, "id", id)
 
-    if event["outside"] and not Enum.any?(event["wishes"], &(&1 in texts)),
+    if event["outside"] == true and not Enum.any?(event["wishes"], &(&1 in texts)),
       do: Map.delete(event, "text"),
       else: event
   end
@@ -563,6 +690,97 @@ defmodule Ontic.Events.Linked do
 
     :ok
   end
+
+  @doc """
+  Puts `states` of a page of source `id` into the outbox, in the transaction of that page. Each
+  gets the next number of the source and takes the place of the one that waits for the same
+  subject, which passes on that its issue came back. The first `place.state` of a wish is
+  `initial`. Nothing takes its place, so what comes while the other machine sleeps is never
+  counted into it.
+  """
+  @spec put_states!(String.t(), [Ontic.Events.Provider.state()]) :: :ok
+  def put_states!(_id, []), do: :ok
+
+  def put_states!(id, states) do
+    wishes = for %{wish_gen: gen} = wish when gen != nil <- wished(id), do: wish
+    started = for wish <- wishes, wish.status == :active, into: MapSet.new(), do: wish.id
+    obs = Repo.one!(from s in Source, where: s.id == ^id, select: s.obs)
+
+    {rows, now_started, last} =
+      for state <- states,
+          wish <- wishes,
+          state.kind in wish.filter["kinds"] and state.resource in wish.filter["resources"],
+          reduce: {%{}, started, obs} do
+        {rows, started, obs} ->
+          case turn(state, wish, wish.id in started) do
+            :not_yet ->
+              {rows, started, obs}
+
+            subject ->
+              event = state_row(state, wish, subject, obs + 1)
+              rows = Map.update(rows, spot(wish.machine, event), event, &sticky(event, &1))
+              {rows, MapSet.put(started, wish.id), obs + 1}
+          end
+      end
+
+    if last > obs do
+      waiting = waiting_states(id)
+      gone = for {spot, _event} <- rows, {row_id, _old} <- waiting[spot] || [], do: row_id
+      Repo.delete_all(from o in Outgoing, where: o.id in ^gone)
+
+      put!(
+        id,
+        for {{machine, _, _, _, _} = spot, event} <- rows do
+          olds = for {_id, old} <- waiting[spot] || [], do: old
+          %{machine: machine, event: Enum.reduce(olds, event, &sticky(&2, &1))}
+        end
+      )
+
+      Repo.update_all(from(s in Source, where: s.id == ^id), set: [obs: last])
+      start!(MapSet.to_list(MapSet.difference(now_started, started)))
+    end
+
+    :ok
+  end
+
+  # The place comes first. An issue before it is part of that first state.
+  defp turn(state, _wish, true), do: state.subject
+  defp turn(%{kind: "place.state"}, wish, false), do: "baseline:#{wish.wish_gen}"
+
+  defp turn(state, %{filter: %{"kinds" => [kind]}}, false) when kind == state.kind,
+    do: state.subject
+
+  defp turn(_state, _wish, false), do: :not_yet
+
+  defp state_row(state, wish, subject, obs) do
+    %{
+      "kind" => state.kind,
+      "resource" => state.resource,
+      "subject" => subject,
+      "facts" => state.facts,
+      "initial" => String.starts_with?(subject, "baseline:"),
+      "wishes" => [wish.wish],
+      "wish_gen" => wish.wish_gen,
+      "obs" => obs
+    }
+  end
+
+  defp spot(machine, event),
+    do: {machine, event["kind"], event["resource"], event["subject"], event["wish_gen"]}
+
+  defp waiting_states(id) do
+    rows = Repo.all(from o in Outgoing, where: o.source_id == ^id and not is_nil(o.event["obs"]))
+
+    rows
+    |> Enum.reject(& &1.event["initial"])
+    |> Enum.group_by(&spot(&1.machine, &1.event), &{&1.id, &1.event})
+  end
+
+  # An issue that came back and was resolved again while the other machine slept is still told.
+  defp sticky(event, %{"facts" => %{"regressed" => true}}),
+    do: put_in(event["facts"]["regressed"], true)
+
+  defp sticky(event, _old), do: event
 
   @doc "The `wishes` have heard a whole read now."
   @spec start!([String.t()]) :: boolean()
