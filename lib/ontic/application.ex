@@ -178,6 +178,7 @@ defmodule Ontic.Application do
         {Task.Supervisor, name: Ontic.Previews.Tasks},
         {DynamicSupervisor, name: Ontic.Previews.Doors},
         Ontic.Repos.Catalog,
+        Ontic.Projects.Clones,
         # Page tickets and snapshots on their way to a thread (Ontic.Snaps).
         Ontic.Snaps,
         # Widget and page captures in headless Chromium, two at a time (Ontic.Parts.Snap).

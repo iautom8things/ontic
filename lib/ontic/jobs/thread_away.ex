@@ -5,7 +5,8 @@ defmodule Ontic.Jobs.ThreadAway do
   links the old thread to the new one.
 
   With `add` the machine gets the project first (`Ontic.Projects.AddThere`), while the thread goes
-  on here, and another job then moves the thread into it.
+  on here, and another job then moves the thread into it. While a repository is cloned there, the
+  job looks every few seconds, and stops the clone once the owner took the move back.
 
   `from` and `to` name the machines, nil for this one. Each step can run twice: a move that
   arrived already answers the thread it made. A move that cannot be done leaves the thread
@@ -39,12 +40,16 @@ defmodule Ontic.Jobs.ThreadAway do
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"add" => %{} = add} = args} = job) do
+    %{"move" => move} = args
     to = args["to"] || Ontic.Instances.name()
 
-    with {:ok, slug} <- AddThere.run(add, to),
+    with {:ok, %{"waits" => true}} <- waits(args),
+         {:ok, slug} <- AddThere.run(add, to, move),
          {:ok, _job} <- args |> Map.merge(%{"add" => nil, "project" => slug}) |> start() do
       :ok
     else
+      :cloning -> {:snooze, @wait_s}
+      {:ok, %{"waits" => false}} -> taken_back(to, move)
       {:error, reason} -> not_done(args, reason, job)
     end
   end
@@ -56,6 +61,20 @@ defmodule Ontic.Jobs.ThreadAway do
       # Taken back, or the thread is gone.
       {:error, words} when is_binary(words) -> {:cancel, words}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Only a clone takes long enough to ask. An older Ontic that sent none does not know the question.
+  defp waits(%{"add" => %{"clone" => %{"clone_url" => _url}}, "move" => move} = args),
+    do: at_source(args, "waits", %{"move" => move})
+
+  defp waits(_args), do: {:ok, %{"waits" => true}}
+
+  # When that machine is away the next attempt stops it.
+  defp taken_back(to, move) do
+    case AddThere.stop(to, move) do
+      {:error, reason} when reason in [:offline, :timeout] -> {:error, reason}
+      _stopped_or_older -> {:cancel, "This move was taken back."}
     end
   end
 
@@ -150,6 +169,9 @@ defmodule Ontic.Jobs.ThreadAway do
   @doc false
   # Also what the linked machine's act runs (OnticWeb.ThreadLive.PlaceAct).
   def step(thread, "pack", %{"move" => move}), do: Away.pack(thread, move)
+
+  def step(thread, "waits", %{"move" => move}),
+    do: {:ok, %{"waits" => match?(%{"move" => ^move, "state" => "waiting"}, thread.away)}}
 
   # `as`, because over the link `slug` names the thread that moved.
   def step(thread, "gone", %{"move" => move, "as" => slug}) when is_binary(slug),
