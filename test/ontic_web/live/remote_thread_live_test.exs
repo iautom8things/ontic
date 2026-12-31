@@ -1190,6 +1190,61 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#worker-annex--bw-ev4-down", "out of reach")
   end
 
+  @tag spec: "ontic.web.threads.req.queued_mid_turn"
+  test "what the running turn on annex adds stands over the messages that wait", %{conn: conn} do
+    you = fn id, at, queued? ->
+      %{
+        "id" => "you-" <> id,
+        "message_id" => id,
+        "type" => "you",
+        "text" => "Message " <> id,
+        "at" => at,
+        "queued" => queued?
+      }
+    end
+
+    said = fn id ->
+      %{
+        "id" => id,
+        "type" => "agent",
+        "text" => id,
+        "at" => "2026-12-09T09:05:00Z",
+        "done" => true
+      }
+    end
+
+    annex!(
+      page(%{"entries" => [you.("a", "2026-12-09T09:00:00Z", false)], "status" => "running"})
+    )
+
+    {view, stream} = open!(conn)
+    first = you.("b", "2026-12-09T09:01:00Z", true)
+    second = you.("c", "2026-12-09T09:02:00Z", true)
+    emit(stream, "entries", %{"entries" => [first]})
+    emit(stream, "entries", %{"entries" => [second]})
+    emit(stream, "entries", %{"entries" => [said.("msg-1")]})
+
+    rows = fn ->
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#entries > *")
+      |> LazyHTML.attribute("id")
+      |> Enum.reject(&String.starts_with?(&1, "entry-day-"))
+    end
+
+    assert rows.() == ~w(entry-you-a entry-msg-1 entry-you-b entry-you-c)
+
+    # Sent ahead of the older one, so its answer goes under it and the older one waits below.
+    emit(stream, "entries", %{"entries" => [%{second | "queued" => false}]})
+    emit(stream, "entries", %{"entries" => [said.("msg-2")]})
+    assert rows.() == ~w(entry-you-a entry-msg-1 entry-you-c entry-msg-2 entry-you-b)
+
+    emit(stream, "unsaid", %{"message_id" => "b"})
+    emit(stream, "entries", %{"entries" => [said.("msg-3")]})
+    assert rows.() == ~w(entry-you-a entry-msg-1 entry-you-c entry-msg-2 entry-msg-3)
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread"
   test "Cancel on a peer restores the withdrawn text to the peer thread", %{conn: conn} do
     entry = %{

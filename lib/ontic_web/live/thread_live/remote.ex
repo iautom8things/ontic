@@ -1660,6 +1660,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       peek: nil,
       # The rows of those entries, oldest first, and the newest turn among them that used a tool.
       rows: [],
+      # The messages of the owner among them that wait for the running turn to end, by id.
+      queue: %{},
       last_run: nil,
       # The pictures, charts, widgets and files among them by id, as {state, entry}: :far from
       # the screen, {:waiting, order}, :reading, :failed or :ready. A page that is read again
@@ -2093,7 +2095,14 @@ defmodule OnticWeb.ThreadLive.Remote do
           do: {entry.id, entry}
         ),
       lines: RemoteWorkers.keep(socket.assigns.remote.lines, entries),
-      held: for(%{type: :held} = entry <- entries, into: held, do: {entry.sent.id, entry})
+      held: for(%{type: :held} = entry <- entries, into: held, do: {entry.sent.id, entry}),
+      queue:
+        for(%{type: :you} = entry <- entries, reduce: socket.assigns.remote.queue) do
+          queue ->
+            if unread?(entry),
+              do: Map.put(queue, entry.id, entry),
+              else: Map.delete(queue, entry.id)
+        end
     )
     |> put_edited(entries, where)
     |> put_councils(entries)
@@ -2279,6 +2288,29 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp apart?(%{assigns: %{remote: %{newer: newer}}}), do: newer != nil
 
   defp on_page?(socket, entry), do: is_map_key(socket.assigns.remote.said, "entry-" <> entry.id)
+
+  defp unread?(entry), do: entry.type == :you and entry[:queued] == true
+
+  # Draws the messages that wait again below the rest, but for `later`, which the page lacks.
+  defp waiting_last(%{assigns: %{remote: remote}} = socket, later) do
+    later = Enum.map(later, &("entry-" <> &1.id))
+
+    again =
+      for "entry-" <> id = row <- remote.rows,
+          entry = remote.queue[id],
+          row not in later,
+          do: {row, entry}
+
+    rows = Enum.map(again, &elem(&1, 0)) ++ later
+
+    again
+    |> Enum.reduce(socket, fn {row, entry}, socket ->
+      socket
+      |> Phoenix.LiveView.stream_delete_by_dom_id(:entries, row)
+      |> stream_insert(:entries, entry)
+    end)
+    |> put(rows: (remote.rows -- rows) ++ rows)
+  end
 
   defp put_row(socket, entry) do
     if apart?(socket) and not on_page?(socket, entry),
@@ -3010,7 +3042,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     socket = put(socket, sending: Map.drop(sending, said), kept: Map.drop(kept, said))
     socket = if said != [], do: begins(socket, true), else: socket
     entries = if apart?(socket), do: Enum.filter(entries, &on_page?(socket, &1)), else: entries
-    entries |> Enum.reduce(drew(socket, entries), &add(&2, &1)) |> follow_turn()
+
+    # What the running turn adds goes over the messages that wait for it to end.
+    {later, now} = Enum.split_with(entries, &(unread?(&1) and not on_page?(socket, &1)))
+    adds? = Enum.any?(now, &(not on_page?(socket, &1)))
+    socket = Enum.reduce(now, drew(socket, entries), &add(&2, &1))
+    socket = if adds?, do: waiting_last(socket, later), else: socket
+    later |> Enum.reduce(socket, &add(&2, &1)) |> follow_turn()
   end
 
   defp on_event({"status", data}, socket) do
@@ -3516,8 +3554,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  defp unsay(socket, mid),
-    do: Phoenix.LiveView.stream_delete_by_dom_id(socket, :entries, "entry-you-" <> mid)
+  defp unsay(%{assigns: %{remote: remote}} = socket, mid) do
+    socket
+    |> put(queue: Map.delete(remote.queue, "you-" <> mid))
+    |> Phoenix.LiveView.stream_delete_by_dom_id(:entries, "entry-you-" <> mid)
+  end
 
   # The page or a turn's end is on the page. The owner saw it if the window is in view, else
   # once it is (ontic.web.threads.req.seen_while_visible). An older Ontic sends no time and
