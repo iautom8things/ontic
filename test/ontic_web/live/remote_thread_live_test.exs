@@ -1224,8 +1224,11 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#evidence-drawer #inspector-tabs", "Usage")
     refute has_element?(view, "#evidence-drawer #inspector-tabs", "Ledger")
     refute has_element?(view, "#evidence-drawer #inspector-tabs", "Context")
-    # A machine that names no helpers keeps the line that says where they are.
-    assert has_element?(view, "#activity-elsewhere", "helpers and the turn's diff show on annex")
+    # What an older Ontic does not send is named with what that machine needs.
+    line =
+      "To see subagent transcripts, helpers and the turn's diff here, annex needs a newer Ontic."
+
+    assert has_element?(view, "#activity-elsewhere", line)
     refute has_element?(view, "#linked-helpers")
 
     view |> element("#call-c-1") |> render_click()

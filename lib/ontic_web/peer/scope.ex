@@ -27,8 +27,9 @@ defmodule OnticWeb.Peer.Scope do
   import Ecto.Query, only: [dynamic: 2, from: 2]
   import Plug.Conn
 
-  alias Ontic.{Agents, Attachments, Attention, Bw, Domains, Holds, Instances, Pending, Repo}
-  alias Ontic.{Threads, Workers}
+  alias Ontic.{Agents, Attachments, Attention, Autonomy, Bw, Domains, Holds, Instances}
+  alias Ontic.{Pending, Repo}
+  alias Ontic.{Threads, Workers, Worktrees}
   alias Ontic.Flows.Run
   alias Ontic.Agents.Presence
   alias Ontic.Artifacts.Membership
@@ -38,6 +39,7 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.PrWatcher.Watch
+  alias Ontic.Repos.Catalog
   alias Ontic.Runtime.Inbox
   alias Ontic.Runtime.Profiles
   alias Ontic.Schedules.Schedule
@@ -256,6 +258,27 @@ defmodule OnticWeb.Peer.Scope do
     case (one(conn) != nil and is_binary(key)) && Repo.get_by(Project, repo_key: key) do
       %Project{domain: domain} -> domain == one(conn)
       _both_or_none -> true
+    end
+  end
+
+  @doc """
+  Whether a link that serves `only` one domain, or both for nil, may read the checkout `root`. A
+  thread of one domain can work in a folder that a project of the other one has. One that the
+  owner opened (`Ontic.Projects.Shared`) counts as the link's own.
+  """
+  @spec folder?(domain() | nil, Path.t()) :: boolean()
+  def folder?(nil, _root), do: true
+
+  def folder?(only, root) do
+    with {:ok, common} <- Worktrees.common_dir(root) do
+      checkout = Path.dirname(common)
+      key = with %{repo_key: key} <- Catalog.by_path(checkout), do: key
+      its = dynamic([p], p.workdir == ^checkout)
+      its = if key, do: dynamic([p], ^its or p.repo_key == ^key), else: its
+      projects = Repo.all(from p in Project, where: ^its)
+      projects == [] or Enum.any?(projects, &(&1.domain == only or Autonomy.linked_messages?(&1)))
+    else
+      :error -> true
     end
   end
 

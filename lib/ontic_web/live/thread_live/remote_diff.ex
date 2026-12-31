@@ -15,6 +15,7 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
   alias Ontic.Runtime
   alias Ontic.Worktrees.Diff
   alias OnticWeb.DiffDrawer
+  alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
   @statuses [:modified, :added, :deleted, :renamed, :copied, :untracked, :conflict]
@@ -25,17 +26,21 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
 
   ## The machine that runs the thread
 
-  @doc "The changed files of `thread`'s folder, for the `scope` and `limit` of the request."
-  @spec files_json(Thread.t(), map()) :: {:ok, map()} | {:error, String.t()}
-  def files_json(thread, params) do
-    with {:ok, _root, listing} <-
-           listing(thread, params, count(params["limit"], Diff.max_files())) do
+  @doc """
+  The changed files of `thread`'s folder, for the `scope` and `limit` of the request, as far as a
+  link that serves `only` one domain may read the folder.
+  """
+  @spec files_json(Thread.t(), map(), atom()) :: {:ok, map()} | {:error, String.t()}
+  def files_json(thread, params, only \\ nil) do
+    with {:ok, root, listing} <-
+           listing(thread, params, only, count(params["limit"], Diff.max_files())) do
       {:ok,
        %{
          "files" =>
            Enum.map(listing.files, &Map.take(&1, [:path, :old, :status, :added, :deleted, :hold])),
          "more" => listing.more,
          "capped" => listing.capped?,
+         "folder" => Path.basename(root),
          "head" => listing.head,
          "base" => listing.base
        }}
@@ -43,11 +48,14 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
   end
 
   @doc "The lines of the file `path`, which must be among the first `files` changed ones."
-  @spec lines_json(Thread.t(), map()) :: {:ok, map()} | {:error, String.t()}
-  def lines_json(thread, %{"path" => path} = params) when is_binary(path) do
+  @spec lines_json(Thread.t(), map(), atom()) :: {:ok, map()} | {:error, String.t()}
+  def lines_json(thread, params, only \\ nil)
+
+  def lines_json(thread, %{"path" => path} = params, only) when is_binary(path) do
     limit = count(params["limit"], Diff.max_lines())
 
-    with {:ok, root, listing} <- listing(thread, params, count(params["files"], Diff.max_files())) do
+    with {:ok, root, listing} <-
+           listing(thread, params, only, count(params["files"], Diff.max_files())) do
       case Diff.hunks(root, listing, path, limit) do
         {:ok, %{lines: lines, cut: cut}} ->
           {:ok, %{"lines" => for(l <- lines, do: [l.kind, l.old, l.new, l.text]), "cut" => cut}}
@@ -61,23 +69,23 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
     end
   end
 
-  def lines_json(_thread, _params), do: {:error, "Name the file to read."}
+  def lines_json(_thread, _params, _only), do: {:error, "Name the file to read."}
 
-  defp listing(thread, params, limit) do
+  defp listing(thread, params, only, limit) do
     scope = if params["scope"] == "branch", do: :branch, else: :uncommitted
 
-    case DiffDrawer.root(thread, Remote.session(thread, Runtime.lookup(thread.key))) do
-      nil ->
-        {:error, "This thread has no folder with a git repository any more."}
+    root = DiffDrawer.root(thread, Remote.session(thread, Runtime.lookup(thread.key)))
 
-      root ->
-        with {:ok, listing} <- Diff.files(root, scope, limit) do
-          # JSON holds text alone, and git takes any bytes as a file's name.
-          files =
-            Enum.filter(listing.files, &(String.valid?(&1.path) and String.valid?(&1.old || "")))
+    if root && Scope.folder?(only, root) do
+      with {:ok, listing} <- Diff.files(root, scope, limit) do
+        # JSON holds text alone, and git takes any bytes as a file's name.
+        files =
+          Enum.filter(listing.files, &(String.valid?(&1.path) and String.valid?(&1.old || "")))
 
-          {:ok, root, %{listing | files: files}}
-        end
+        {:ok, root, %{listing | files: files}}
+      end
+    else
+      {:error, "This thread has no folder with a git repository any more."}
     end
   end
 
@@ -102,6 +110,7 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
            files: Enum.flat_map(files, &file/1),
            more: number(json["more"]) || 0,
            capped?: json["capped"] == true,
+           folder: text(json["folder"]),
            head: text(json["head"]),
            base: text(json["base"]),
            git: []

@@ -78,10 +78,11 @@ defmodule OnticWeb.Peer.ThreadFilesController do
     end
   end
 
-  def diff(conn, params), do: answer(conn, RemoteDiff.files_json(conn.assigns.thread, params))
+  def diff(conn, params),
+    do: answer(conn, RemoteDiff.files_json(conn.assigns.thread, params, Scope.one(conn)))
 
   def diff_file(conn, params),
-    do: answer(conn, RemoteDiff.lines_json(conn.assigns.thread, params))
+    do: answer(conn, RemoteDiff.lines_json(conn.assigns.thread, params, Scope.one(conn)))
 
   defp put_thread(%{params: %{"slug" => slug}} = conn, _opts) do
     with %Thread{} = thread <- Thread.load(slug),
