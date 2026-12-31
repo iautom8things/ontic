@@ -134,6 +134,41 @@ defmodule OnticWeb.Peer.ProjectControllerTest do
              call(:post, c.work.slug, new, 422, "worktrees")
   end
 
+  @tag spec: "ontic.web.project.req.linked_facts"
+  test "the facts and archived threads are those of the project, in the link's domain", c do
+    fact! = fn project, value ->
+      {:ok, node} =
+        Ontic.Ontology.create_node(:owner, %{
+          kind: "note",
+          name: "Tide of #{value}",
+          project_id: project.id,
+          domain: project.domain
+        })
+
+      about = %{subject_id: node.id, predicate: "note", value: value, project_id: project.id}
+      {:ok, %{fact: fact}} = Ontic.Ontology.assert(:owner, about)
+      fact.id
+    end
+
+    other = project!(:work, c.root <> "/crane")
+    mine = fact!.(c.work, "high")
+    _theirs = fact!.(other, "low")
+    facts = &call(:get, &1.slug, %{"tab" => "facts"}, &2, "facts")
+    assert [%{"id" => ^mine}] = facts.(c.work, 200)["rows"]
+    facts.(c.own, 404)
+
+    {:ok, open} = Ontic.Threads.create(c.work, %{title: "Open"}, by: :owner)
+    {:ok, done} = Ontic.Threads.create(c.work, %{title: "Done"}, by: :owner)
+    {:ok, _archived} = Ontic.Threads.archive(done)
+
+    assert [%{"id" => id, "title" => "Done"}] =
+             call(:get, c.work.slug, %{}, 200, "archived")["threads"]
+
+    assert id == done.id
+    refute id == open.id
+    call(:get, c.own.slug, %{}, 404, "archived")
+  end
+
   test "the owner links and unlinks a board, and settles a commitment", c do
     slug = Enum.find(call(:get, c.work.slug)["linkable"], &(&1["name"] == "crane"))["slug"]
     assert tap(c.work, "link_board", slug) == %{"said" => "Linked crane."}

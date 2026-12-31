@@ -56,6 +56,15 @@ defmodule OnticWeb.LinkedProjects do
     end
   end
 
+  @doc "The archived threads of project `slug` here, newest first, for its page on another machine."
+  @spec archived_json(String.t(), domains()) :: {:ok, map()} | :none
+  def archived_json(slug, domains) do
+    with {:ok, project} <- shared(slug, domains) do
+      threads = Ontic.Threads.list_for_project(project, archived: true)
+      {:ok, %{"threads" => for(t <- threads, do: Map.take(t, [:id, :title, :harness]))}}
+    end
+  end
+
   @doc "The project `slug` here when a link that serves `domains` may see it."
   @spec shared(String.t(), domains()) :: {:ok, Project.t()} | :none
   def shared(slug, domains) do
@@ -200,16 +209,35 @@ defmodule OnticWeb.LinkedProjects do
     with {:ok, json} <- ask(name, slug, "work", @what), do: {:ok, found(json, name)}
   end
 
+  @doc "The archived threads of project `slug` of the machine `name`, as its page draws them."
+  @spec archived(String.t(), String.t()) ::
+          {:ok, [%{id: String.t(), title: String.t() | nil, harness: atom()}]}
+          | {:gone, String.t()}
+          | {:error, String.t()}
+  def archived(name, slug) do
+    with {:ok, json} <- ask(name, slug, "archived", "archived threads") do
+      {:ok,
+       for %{"id" => "" <> _ = id} = thread <- list(json["threads"]) do
+         %{id: id, title: text(thread["title"]), harness: harness(thread["harness"])}
+       end}
+    end
+  end
+
+  @doc "A harness that another machine names. One of a newer Ontic has no mark here."
+  @spec harness(term()) :: atom()
+  def harness(name),
+    do: Enum.find([:claude, :codex, :antigravity, :grok], &(to_string(&1) == name))
+
   @doc """
   Asks the machine `name` for one `part` of project `slug`, when it says that it can answer
-  (`project_<part>`). `what` is missing without the answer. `opts` are those of
-  `OnticWeb.LinkedAsk.get/4`.
+  (`project_<part>`). `what` is missing without the answer. `params` and
+  `opts` are those of `OnticWeb.LinkedAsk.get/4`.
   """
-  @spec ask(String.t(), String.t(), String.t(), String.t(), keyword()) ::
+  @spec ask(String.t(), String.t(), String.t(), String.t(), keyword(), keyword()) ::
           {:ok, map()} | {:gone, String.t()} | {:error, String.t()}
-  def ask(name, slug, part, what, opts \\ []) do
+  def ask(name, slug, part, what, params \\ [], opts \\ []) do
     with nil <- silent(name, "project_" <> part, what),
-         {:ok, json} <- LinkedAsk.get(name, path(slug, part), [], opts) do
+         {:ok, json} <- LinkedAsk.get(name, path(slug, part), params, opts) do
       {:ok, json}
     else
       {:error, {:refused, why}} -> {:gone, why}

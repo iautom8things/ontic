@@ -1,6 +1,7 @@
 defmodule OnticWeb.MemoryLive.Linked do
   @moduledoc """
-  The facts or decisions of one linked machine on /memory (ontic.web.shell.req.linked_memory).
+  The facts or decisions of one linked machine on /memory (ontic.web.shell.req.linked_memory), or
+  with `project` those of one project on its page there (ontic.web.project.req.linked_facts).
   It asks that machine through `OnticWeb.LinkedMemory` when it opens, when a filter changes and
   after each tap. A row opens in its place with Confirm, Correct and Retract. One that this
   machine has too opens here, since both keep it the same.
@@ -30,7 +31,7 @@ defmodule OnticWeb.MemoryLive.Linked do
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
-    wanted = {assigns.machine, Map.take(assigns, [:tab, :q, :domain, :review])}
+    wanted = {assigns.machine, Map.take(assigns, [:tab, :q, :domain, :review, :project])}
     changed? = wanted != socket.assigns.wanted
     socket = assign(socket, Map.take(assigns, [:id, :machine, :tab, :glyphs]))
 
@@ -188,7 +189,7 @@ defmodule OnticWeb.MemoryLive.Linked do
             id="linked-memory-empty"
             icon={if(@tab == "decisions", do: "hero-scale", else: "hero-book-open")}
           >
-            {@machine} has no {@tab} that match.
+            {empty(@wanted, @tab)}
           </.empty_state>
         <% true -> %>
           <ul
@@ -333,6 +334,11 @@ defmodule OnticWeb.MemoryLive.Linked do
   defp act_words(:correct, _fact), do: "Correct"
   defp act_words(:retire, %{predicate: "agreement"}), do: "Retire"
   defp act_words(:retire, _fact), do: "Retract"
+
+  defp empty({machine, %{project: _, q: ""}}, tab),
+    do: "No #{tab} in this project on #{machine} yet."
+
+  defp empty({machine, _params}, tab), do: "#{machine} has no #{tab} that match."
 
   defp glyph(row, glyphs), do: Map.get(glyphs, row.kind, :note)
 
