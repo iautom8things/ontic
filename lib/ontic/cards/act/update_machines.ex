@@ -5,22 +5,32 @@ defmodule Ontic.Cards.Act.UpdateMachines do
 
   A build with new release files needs the owner to read those, which a card does not show. So
   it is never offered here, and refused at the tap.
+
+  Update here covers no machine that only connects to this one. A card that names one has to be
+  tapped on a machine whose own Update covers all of them (`there`, `Ontic.Updates.Callers`).
+  That machine updates them (`Ontic.Jobs.UpdateHere`) and says here how it went. When it is not
+  heard for a minute before it began, the card is open again.
   """
   @behaviour Ontic.Cards.Act
 
   alias Ontic.Agents.Rest
   alias Ontic.Cards.Act
-  alias Ontic.Updates.{Everywhere, Wish}
+  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Instances
+  alias Ontic.Updates.{Callers, Everywhere, Wish}
 
   @files "The new build changes files that install Ontic. Read them at Update in the sidebar and tap it there."
   @path "/updates"
+  # Seconds the machine that updates has to begin, and then to say how it ended. It can wait 30
+  # minutes for its agents, and each update can take 45.
+  @silent_s 60
+  @lost_s 2 * 60 * 60
+  # So long a machine that a restart made unknown counts as on its way.
+  @back_s 60 * 60
 
   @impl Act
   def offer(args, ctx) do
-    state = Everywhere.state()
     names = args["machines"] |> List.wrap() |> Enum.uniq()
-    known = Enum.map(state.machines, & &1.name)
-    unknown = Enum.reject(names, &(&1 in known))
 
     cond do
       not (Act.leads?(ctx) or Rest.chief?(ctx.agent)) ->
@@ -29,83 +39,223 @@ defmodule Ontic.Cards.Act.UpdateMachines do
       names == [] ->
         {:error, "Name the machines to update in machines."}
 
-      unknown != [] ->
-        {:error,
-         "#{Enum.map_join(unknown, ", ", &to_string/1)}: no such machine. There are #{Enum.join(known, ", ")}."}
-
       true ->
-        act = %{
-          "do" => "update_machines",
-          "machines" => names,
-          "version" => state.version,
-          "line" => line(names, state.version),
-          "doing" => "Updating #{listed(names)}"
-        }
+        with {:ok, seen, there} <- way(names), :ok <- ready(seen, names) do
+          act = %{
+            "do" => "update_machines",
+            "machines" => names,
+            "version" => seen.version,
+            "line" => line(names, seen.version, there),
+            "doing" => "Updating #{listed(names)}"
+          }
 
-        with :ok <- check(act), do: {:ok, act}
+          {:ok,
+           if(there == [],
+             do: act,
+             else: Map.merge(act, %{"there" => there, "thread" => ctx.session.thread_id})
+           )}
+        end
     end
   end
 
-  defp line(names, version) do
+  defp line(names, version, there) do
     whose = if match?([_], names), do: "Its", else: "Their"
 
     "Ontic updates #{listed(names)} to #{version} or newer. #{whose} agents have 30 minutes to pause, " <>
-      "then they are stopped and go on after it. Go back in Updates there undoes it."
+      "then they are stopped and go on after it. Go back in Updates there undoes it." <>
+      if(there == [],
+        do: "",
+        else: " Tap this on #{listed(there, "or")}, which can update #{them(names)}."
+      )
   end
 
-  @impl Act
-  def check(act) do
+  defp them([_one]), do: "it"
+  defp them([_, _]), do: "both"
+  defp them(_names), do: "all of them"
+
+  # The machines that Update here covers, or with those that only connect here and the names of
+  # the ones that cover all of `names`.
+  defp way(names) do
     state = Everywhere.state()
+    known = Enum.map(state.machines, & &1.name)
 
-    cond do
-      mine(state, act) == [] ->
-        {:error, "Ontic does not see #{listed(act["machines"])} now. Try again later."}
+    case names -- known do
+      [] ->
+        {:ok, %{machines: state.machines, version: state.version, files?: state.changes != []},
+         []}
 
-      state.changes != [] ->
-        {:error, @files}
+      far ->
+        callers = Callers.list()
 
-      behind(state, act) != [] ->
-        :ok
+        with nil <- Enum.find_value(far, &cannot(&1, known)),
+             {:ok, there} <- takers(callers, names) do
+          newest = [state.version | Enum.map(callers, & &1.newest)]
 
-      true ->
-        {:error, "#{listed(act["machines"])} already #{runs(act)} the newest build."}
+          seen = %{
+            # What is newest for this machine alone may not be for all of them, so the builds count.
+            machines: Enum.map(state.machines, &Map.delete(&1, :stage)) ++ callers,
+            version: Enum.reduce(newest, &if(&2 == nil or Wish.newer?(&1, &2), do: &1, else: &2)),
+            files?: state.changes != [] or Enum.any?(callers, &(&1.name in names and &1.files?))
+          }
+
+          {:ok, seen, there}
+        else
+          {:error, why} -> {:error, why}
+          why -> {:error, why}
+        end
     end
   end
 
-  defp runs(%{"machines" => [_one]}), do: "runs"
-  defp runs(_act), do: "run"
+  defp cannot(name, known) do
+    peer = is_binary(name) && Store.get(name)
 
-  defp behind(state, act),
-    do: Enum.reject(mine(state, act), &(&1.stage in [:current, :done, :by_hand]))
+    cond do
+      peer in [nil, false] and name != Instances.name() ->
+        all = Enum.uniq(known ++ Enum.map(Store.list(), & &1.name))
+        "#{name}: no such machine. There are #{Enum.join(all, ", ")}."
 
-  defp mine(state, act), do: Enum.filter(state.machines, &(&1.name in act["machines"]))
+      peer && Remote.down?(peer) ->
+        "#{name} cannot be reached now. Try again once it is back."
+
+      peer == nil or Remote.updates(peer) == nil ->
+        "#{name} has no updater that Ontic could ask."
+
+      true ->
+        nil
+    end
+  end
+
+  defp takers(callers, names) do
+    case {Callers.takers(callers, names), for(%{reaches: nil, name: name} <- callers, do: name)} do
+      {[], []} ->
+        {:error,
+         "No machine updates #{listed(names)} with one tap. Offer one card for each of them."}
+
+      {[], older} ->
+        {:error,
+         "#{listed(older)} #{needs(older)} a newer Ontic for that. Update #{them(older)} there first."}
+
+      {there, _older} ->
+        {:ok, there}
+    end
+  end
+
+  defp needs([_one]), do: "needs"
+  defp needs(_more), do: "need"
+
+  # Another machine updates only by a tap of its own, which names itself in `runs`.
+  @impl Act
+  def tapped(%{"there" => [_ | _] = there}, answer) do
+    if Enum.any?(there, &(answer["by"] == "peer:" <> &1)) and is_binary(answer["runs"]),
+      do: :ok,
+      else: {:error, "Open this card on #{listed(there, "or")} and tap it there."}
+  end
+
+  def tapped(_act, _answer), do: :ok
 
   @impl Act
+  def check(%{"there" => [_ | _]} = act) do
+    with {:ok, seen, _there} <- way(act["machines"]), do: ready(seen, act["machines"])
+  end
+
+  def check(act) do
+    state = Everywhere.state()
+    seen = %{machines: state.machines, version: state.version, files?: state.changes != []}
+    ready(seen, act["machines"])
+  end
+
+  defp ready(seen, names) do
+    mine = mine(seen, names)
+
+    cond do
+      mine == [] ->
+        {:error, "Ontic does not see #{listed(names)} now. Try again later."}
+
+      seen.files? ->
+        {:error, @files}
+
+      Enum.any?(mine, &behind?(&1, seen.version)) ->
+        :ok
+
+      true ->
+        {:error, "#{listed(names)} already #{runs(names)} the newest build."}
+    end
+  end
+
+  defp runs([_one]), do: "runs"
+  defp runs(_names), do: "run"
+
+  defp behind?(%{stage: stage}, _version), do: stage not in [:current, :done, :by_hand]
+  defp behind?(machine, version), do: Wish.newer?(version, machine.runs)
+
+  defp mine(seen, names), do: Enum.filter(seen.machines, &(&1.name in names))
+
+  @impl Act
+  def start(%{"there" => [_ | _]} = act), do: check(act)
+
   def start(act) do
     state = Everywhere.state()
 
     with :ok <- check(act),
-         {:ok, _state} <- Everywhere.update_all(%{state | machines: mine(state, act)}),
+         {:ok, _state} <-
+           Everywhere.update_all(%{state | machines: mine(state, act["machines"])}),
          do: :ok
   end
 
   @impl Act
-  def stand(act) do
+  def stand(%{"there" => [_ | _]}, answer) do
+    now = DateTime.utc_now()
+    "peer:" <> name = answer["by"]
+    silent = Wish.age(answer["heard"], now)
+
+    cond do
+      answer["failed"] ->
+        {:error, answer["failed"]}
+
+      answer["ended"] ->
+        {:done, answer["ended"], @path}
+
+      answer["began"] == true and silent <= @lost_s ->
+        :going
+
+      answer["began"] == true ->
+        {:error, "#{name} did not say how the update ended. See Updates there."}
+
+      silent > @silent_s ->
+        {:error, "#{name} went away before the update began."}
+
+      true ->
+        :going
+    end
+  end
+
+  def stand(act, _answer) do
     state = Everywhere.state()
-    machines = Enum.map(mine(state, act), &{&1, stage(&1, act)})
+    machines = Enum.map(mine(state, act["machines"]), &{&1, stage(&1, act)})
 
     failed =
       for {machine, :failed} <- machines,
-          do: "#{machine.name}: #{machine.why || "It runs the old build."}"
+          do: "#{called(machine, act)}: #{machine.why || "It runs the old build."}"
 
     cond do
       # The updater starts after the page, so it knows no machine for a moment after a restart.
       state.machines == [] -> :going
       Enum.any?(machines, &(elem(&1, 1) == :going)) -> :going
+      comes_back?(act["machines"] -- Enum.map(machines, &elem(&1, 0).name)) -> :going
       failed != [] -> {:error, "The update did not go through. #{Enum.join(failed, " ")}"}
       machines == [] -> {:error, "#{listed(act["machines"])}: not linked any more."}
-      true -> {:done, Enum.map_join(machines, " ", &ended/1), @path}
+      true -> {:done, Enum.map_join(machines, " ", &ended(&1, act)), @path}
     end
+  end
+
+  # After a restart the linked machines are known again one by one.
+  defp comes_back?([]), do: false
+
+  defp comes_back?(names) do
+    wish = Wish.open()
+
+    wish != nil and Enum.any?(names, &is_map_key(wish.machines, &1)) and
+      DateTime.diff(DateTime.utc_now(), wish.inserted_at) < @back_s
   end
 
   defp stage(%{stage: stage}, _act) when stage in [:next, :updating], do: :going
@@ -116,9 +266,17 @@ defmodule Ontic.Cards.Act.UpdateMachines do
   defp stage(%{runs: runs}, act),
     do: if(Wish.newer?(act["version"], runs), do: :failed, else: :done)
 
-  defp ended({%{name: name}, :offline}), do: "#{name} is off and updates when it is back."
-  defp ended({%{name: name, runs: runs}, :done}), do: "#{name} runs #{runs}."
+  defp ended({machine, :offline}, act),
+    do: "#{called(machine, act)} is off and updates when it is back."
 
-  defp listed([name]), do: name
-  defp listed(names), do: Enum.join(Enum.drop(names, -1), ", ") <> " and " <> List.last(names)
+  defp ended({%{runs: runs} = machine, :done}, act), do: "#{called(machine, act)} runs #{runs}."
+
+  # The card of another machine has that machine's names.
+  defp called(%{name: name}, act), do: get_in(act, ["called", name]) || name
+
+  defp listed(names, word \\ "and")
+  defp listed([name], _word), do: name
+
+  defp listed(names, word),
+    do: Enum.join(Enum.drop(names, -1), ", ") <> " #{word} " <> List.last(names)
 end

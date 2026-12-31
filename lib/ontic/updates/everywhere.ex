@@ -25,7 +25,7 @@ defmodule Ontic.Updates.Everywhere do
 
   alias Ontic.Fleet.{Peer, Remote, Store}
   alias Ontic.Instances
-  alias Ontic.Updates.{FleetPicture, Machine, Nightlies, Updater, Wish}
+  alias Ontic.Updates.{Callers, FleetPicture, Machine, Nightlies, Updater, Wish}
 
   @idle to_timeout(minute: 1)
   @busy to_timeout(second: 5)
@@ -470,7 +470,7 @@ defmodule Ontic.Updates.Everywhere do
     before = page(state)
     state = %{state | shown: shown}
     tell_pages(before, state)
-    later(tell(state))
+    later(tell(state, machines))
   end
 
   # One that is out of reach is asked at once when it is back.
@@ -514,14 +514,21 @@ defmodule Ontic.Updates.Everywhere do
   end
 
   # The other machines read it from the snapshot, which the event stream then sends again.
-  defp tell(state) do
+  defp tell(state, machines) do
     entry = (state.wish && state.wish.machines[Instances.name()]) || %{}
 
     here = %{
       "looked" => state.looked && DateTime.to_iso8601(state.looked),
       "version" => state.wish && state.wish.version,
       "stage" => entry["stage"] || if(state.wish && Map.delete(entry, "tap") != %{}, do: "next"),
-      "why" => entry["why"]
+      "why" => entry["why"],
+      # Which machines Update here covers, for a card on one of them (`Ontic.Updates.Callers`).
+      "reaches" =>
+        for(
+          %{takes: takes} = one when takes != :no <- machines,
+          id = Callers.id(one.name),
+          do: id
+        )
     }
 
     if here != state.here,

@@ -8,9 +8,9 @@ defmodule Ontic.Cards.Act do
   both, so a linked machine draws the same.
 
   `check/1` runs at the owner's tap and once more when the time to take it back is over. Then
-  `start/1` does it by the code that the page has for it, and `stand/1` says how it goes until it
+  `start/1` does it by the code that the page has for it, and `stand/2` says how it goes until it
   ended (`Ontic.Holds.send_answer/2`). An act is started once. When a restart kept it from
-  beginning, `stand/1` says that it failed, and the card is open again.
+  beginning, `stand/2` says that it failed, and the card is open again.
 
   No act signs in, holds a key, changes what a login or a link may do or what an agent may, or
   deletes anything.
@@ -30,7 +30,9 @@ defmodule Ontic.Cards.Act do
   @callback tapped(t(), answer :: map()) :: :ok | {:error, String.t()}
   @optional_callbacks tapped: 2
   @callback start(t()) :: :ok | {:error, String.t()}
-  @callback stand(t()) :: :going | {:done, String.t(), path :: String.t()} | {:error, String.t()}
+  @doc "How it goes. `answer` holds what a machine that does the steps said (`Ontic.Holds.act_elsewhere/3`)."
+  @callback stand(t(), answer :: map()) ::
+              :going | {:done, String.t(), path :: String.t()} | {:error, String.t()}
 
   @acts %{
     "link_board" => Act.LinkBoard,
@@ -87,8 +89,8 @@ defmodule Ontic.Cards.Act do
   @spec start(t()) :: :ok | {:error, String.t()}
   def start(act), do: module(act).start(act)
 
-  @spec stand(t()) :: :going | {:done, String.t(), String.t()} | {:error, String.t()}
-  def stand(act), do: module(act).stand(act)
+  @spec stand(t(), map()) :: :going | {:done, String.t(), String.t()} | {:error, String.t()}
+  def stand(act, answer), do: module(act).stand(act, answer)
 
   defp module(%{"do" => name}), do: Map.fetch!(@acts, name)
 

@@ -1264,7 +1264,7 @@ defmodule Ontic.Holds do
 
   # What began is written first, so from here on it cannot be taken back.
   defp act(actor, %Hold{answer: %{"acts" => true}} = hold, act) do
-    case Act.stand(act) do
+    case Act.stand(act, hold.answer) do
       :going -> {:error, :acting}
       {:done, words, path} -> {:ok, %{"did" => words, "path" => path}}
       {:error, why} -> did_not(actor, hold, why)
@@ -1273,6 +1273,8 @@ defmodule Ontic.Holds do
 
   defp act(actor, hold, act) do
     answer = Map.put(hold.answer, "acts", true)
+    # The machine that does it has a minute from here to say something.
+    answer = if answer["runs"], do: Map.put(answer, "heard", stamp()), else: answer
 
     with {:ok, begun} <-
            change_answer(
@@ -1289,6 +1291,40 @@ defmodule Ontic.Holds do
       end
     end
   end
+
+  @doc """
+  What stands of the tap `run` on `hold`, for the linked machine that does its steps: `:soon` as
+  long as it can be taken back, `:go` once it began, and `:none` when it does not count. `told`
+  is what that machine says: that it `began`, and the words with which it `ended` or `failed`.
+  Only what is new is written, since that machine asks every few seconds.
+  """
+  @spec act_elsewhere(Hold.t(), String.t(), map()) :: :soon | :go | :none
+  def act_elsewhere(%Hold{status: :pending, answer: %{"runs" => run} = answer} = hold, run, told) do
+    said =
+      for {key, value} <- Map.take(told, ~w(began ended failed)),
+          value == true or is_binary(value),
+          into: %{},
+          do: {key, if(is_binary(value), do: String.slice(value, 0, 500), else: value)}
+
+    more = Map.merge(answer, said)
+
+    cond do
+      answer["acts"] != true -> :soon
+      more == answer or keep_said(hold, Map.put(more, "heard", stamp())) -> :go
+      # It changed in this moment, so that machine asks again.
+      true -> :soon
+    end
+  end
+
+  def act_elsewhere(_hold, _run, _told), do: :none
+
+  defp keep_said(hold, answer) do
+    actor = if(by = answer["by"], do: {:owner, by}, else: :owner)
+    reason = "Went on with #{hold.ref}"
+    match?({:ok, _}, change_answer(actor, reason, kept(hold), answer, hold.answer_at, false))
+  end
+
+  defp stamp, do: DateTime.to_iso8601(DateTime.utc_now())
 
   defp did_not(actor, hold, why) do
     with {:ok, _open} <- refuse(actor, hold, kept(hold), hold.answer["note"], why),

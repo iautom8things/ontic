@@ -45,7 +45,7 @@ defmodule Ontic.Tools.Decisions do
                 "does" =>
                   enum(
                     Act.names(),
-                    "Optional: Ontic does this itself when they pick the choice, so the card asks for no steps by hand. move_thread moves your own thread, or for the lead of a project the `thread` of it, to the one machine in `machines`, with its conversation. update_machines updates the machines in `machines` to the newest build, for the lead of a project and the Chief of staff. link_board links the ticket board `board` to the project of your thread. Under the choice Ontic writes what happens. You hear of the answer once it ended."
+                    "Optional: Ontic does this itself when they pick the choice, so the card asks for no steps by hand. move_thread moves your own thread, or for the lead of a project the `thread` of it, to the one machine in `machines`, with its conversation. update_machines updates the machines in `machines` to the newest build, for the lead of a project and the Chief of staff. With one that only connects to yours, the card says on which machine to tap it. link_board links the ticket board `board` to the project of your thread. Under the choice Ontic writes what happens. You hear of the answer once it ended."
                   ),
                 "machines" =>
                   strs(
