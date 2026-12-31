@@ -57,6 +57,11 @@ defmodule OnticWeb.Peer.UnevenLinkTest do
      clerk: agent!("quillfeather-pm", closed)}
   end
 
+  test "while Ontic starts there is no table yet, and then no machine has said anything" do
+    assert Served.theirs("annex") == [:work]
+    assert Served.theirs("annex", :no_such_table) == nil
+  end
+
   # The entry here, and what annex said of its own.
   defp link!(own, theirs, fields \\ %{}) do
     FleetStub.link!("annex", own)

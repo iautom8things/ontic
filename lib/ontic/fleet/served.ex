@@ -51,13 +51,16 @@ defmodule Ontic.Fleet.Served do
     :ok
   end
 
-  @doc "What the machine `name` said last that its entry allows, or nil."
-  @spec theirs(String.t()) :: [domain()] | nil
-  def theirs(name) do
-    case :ets.lookup(@table, {scope(), name}) do
-      [{_key, domains}] -> domains
-      [] -> nil
-    end
+  @doc """
+  What the machine `name` said last that its entry allows, or nil. While Ontic starts, others
+  ask before `Ontic.Fleet.Store` made the `table`, and then no machine has said anything.
+  """
+  @spec theirs(String.t(), atom()) :: [domain()] | nil
+  def theirs(name, table \\ @table) do
+    with true <- :ets.whereis(table) != :undefined,
+         [{_key, domains}] <- :ets.lookup(table, {scope(), name}),
+         do: domains,
+         else: (_nothing_said -> nil)
   end
 
   @doc "`domains`, which the entry of `name` here has, without those that its own entry lacks."
