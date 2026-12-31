@@ -41,7 +41,7 @@ defmodule Ontic.Sentry.Observe do
           {link, todo ++ more}
         end)
 
-      link = Repo.update!(Ecto.Changeset.change(link, taken(link, place)))
+      link = Repo.update!(Ecto.Changeset.change(link, taken(link, place, at)))
       count!(link, place, taken, at)
       for {id, effects} <- todo, do: Effects.put!(link, id, effects, at)
       SentryClock.set!(link)
@@ -111,16 +111,18 @@ defmodule Ontic.Sentry.Observe do
     }
   end
 
-  defp taken(link, %{last_obs: obs, baseline: nil}), do: %{last_obs: obs, status: link.status}
+  defp taken(link, %{last_obs: obs, baseline: nil}, _at),
+    do: %{last_obs: obs, status: link.status}
 
-  defp taken(link, %{last_obs: obs, baseline: baseline}) do
-    %{
+  defp taken(link, %{last_obs: obs, baseline: baseline}, at) do
+    begun = if link.status == :seeding, do: %{status: :shadow, shadow_at: at}, else: %{}
+
+    Map.merge(begun, %{
       last_obs: obs,
       baseline_at: baseline.at,
       baseline_ids: baseline.ids,
-      baseline_obs: baseline.obs,
-      status: if(link.status == :seeding, do: :shadow, else: link.status)
-    }
+      baseline_obs: baseline.obs
+    })
   end
 
   # A time that nobody read is a gap. What was counted as quiet in it proves nothing.

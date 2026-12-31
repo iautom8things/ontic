@@ -20,6 +20,8 @@ surface:
   - lib/ontic/sentry/effects.ex
   - lib/ontic/sentry/clock.ex
   - lib/ontic/sentry/ask.ex
+  - lib/ontic/sentry/ticket.ex
+  - lib/ontic/jobs/sentry_ticket.ex
   - lib/ontic/jobs/sentry_names.ex
   - lib/ontic/jobs/sentry_clock.ex
   - lib/ontic/sentry/claim.ex
@@ -47,7 +49,13 @@ decisions:
   statement: "`Facts.get/2` looks up what Ontic knows around the incidents of a link: the 30 open and 30 newest merged pull requests in one request to GitHub, the tickets that carry the marker line of an issue in one list of the board, the workers here and those that a linked machine shows of the same board, and the newest release that ran. So many incidents cost as much as one. It takes 20 seconds at most and is kept for five minutes. A lookup that fails is named and never reads as nothing found. Titles and branches of pull requests are searched for short ids and not kept."
 - id: ontic.sentry.effects
   priority: must
-  statement: "What a change of an incident brings along is written in the transaction of the change. A ticket that several incidents share is wished closed only when all of them are, and open again when one comes back. An incident that closes without a ticket wants none. In shadow the row only says what its ticket would be."
+  statement: "What a change of an incident brings along is written in the transaction of the change. A ticket that several incidents share is wished closed only when all of them are, and open again when one comes back. An incident that closes without a ticket wants none. In shadow the row only says what its ticket would be, and a ticket from an earlier watch keeps its last wish until the shadow ends."
+- id: ontic.sentry.ticket
+  priority: must
+  statement: "An incident has at most one ticket, titled with its short id and never with Sentry's title. One job for each ticket carries its key alone and brings it to the wish that stands then, so a close that runs late closes nothing that came back. It runs only while the watch is active. Each run syncs the board first and checks that the claim is still this machine's. A claim that was closed or has a newer owner pauses the watch. A board that does not answer gets no ticket however long it takes, and the row says so. A ticket is found by a whole line in its description. One from after the first try is taken, since a try that was cut off left it. An older one, or several, are named on the row and not taken. A ticket whose incident closed stays open, with the reason as a comment, while a worker or an open ticket below is on it, or when somebody opened it again after the quiet time. The sweep makes a lost job again."
+- id: ontic.sentry.active
+  priority: must
+  statement: "`Sentry.can_activate/2` says whether the shadow of a watch can end now, or why not in one sentence: it runs in shadow for three days, this machine is its Home, and this Ontic has the part that sends its questions. `Sentry.activate/3` refuses for the same reasons. Only the owner calls it, no job and no tool of an agent."
 - id: ontic.sentry.clock
   priority: must
   statement: "Each link has at most one waiting job, at the next time something is due, and none when nothing is. The sweep makes a lost one again. It asks Sentry nothing. One question holds at most 12 incidents, fatal ones first, then by users and events. Urgent ones go out at most every 10 minutes and others by the link's setting, 30 minutes at first, and neither waits for the other. An incident with a live worker is not asked about. No answer brings one reminder, and then a ticket. When a time passed more than 30 minutes ago the machine slept, and each deadline gets an hour. In shadow the same rows are written, each question void from the start, and nothing is sent. In the first 24 hours after the shadow at most 5 questions that are not urgent go out."
@@ -77,6 +85,8 @@ decisions:
     - ontic.sentry.known
     - ontic.sentry.facts
     - ontic.sentry.effects
+    - ontic.sentry.ticket
+    - ontic.sentry.active
     - ontic.sentry.clock
     - ontic.sentry.question
     - ontic.sentry.days

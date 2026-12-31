@@ -129,13 +129,14 @@ defmodule Ontic.Sentry.ClockTest do
   describe "the end of the shadow" do
     test "forty incidents are asked about anew, at most five questions on the first day" do
       link = link!()
-      for n <- 1..70, do: incident!(link, n, %{last_seen: at(60 * 24)})
+      for n <- 1..70, do: incident!(link, n, %{last_seen: at(60 * 60)})
       for n <- 71..80, do: incident!(link, n)
       for minutes <- 0..(60 * 72)//30, do: run(link, minutes)
       assert Enum.all?(rows(link), &(&1.ticket_want == :open))
       shadow = length(questions(link))
 
-      start = 60 * 47
+      start = 60 * 72
+      Ontic.TestEnv.put(Sentry, sends: true)
       assert {:ok, :active} = Sentry.activate(link.id, 1, at(start))
       {recent, old} = link |> rows() |> Enum.split(70)
       assert Enum.all?(recent, &(&1.state == :new and &1.asked_count == 0 and &1.ask_id == nil))
@@ -154,12 +155,28 @@ defmodule Ontic.Sentry.ClockTest do
       assert Enum.count(questions(link), &(&1.void_at == nil)) == 6
     end
 
-    test "it ends once, and only at the Home" do
-      link = link!()
-      assert {:error, :not_home} = Sentry.activate(link.id, 2, at(0))
-      assert {:ok, :active} = Sentry.activate(link.id, 1, at(0))
-      assert {:ok, :not_in_shadow} = Sentry.activate(link.id, 1, at(60))
-      assert again(link).active_at == at(0)
+    @tag spec: "ontic.sentry.active"
+    test "it ends after three days, once, at the Home and with a part that sends" do
+      link = link!(%{shadow_at: at(60)})
+      day = 24 * 60
+      assert {:ok, {:error, "It tries out until" <> _}} = Sentry.activate(link.id, 1, at(3 * day))
+      later = at(3 * day + 60)
+      assert {:ok, {:error, "Ontic can't send" <> _}} = Sentry.activate(link.id, 1, later)
+      assert again(link).status == :shadow
+
+      Ontic.TestEnv.put(Sentry, sends: true)
+      assert :ok = Sentry.can_activate(link, later)
+
+      assert {:error, "pine watches" <> _} =
+               Sentry.can_activate(%{link | home_machine: "pine"}, later)
+
+      assert {:error, "This watch does not" <> _} =
+               Sentry.can_activate(%{link | status: :paused}, later)
+
+      assert {:error, :not_home} = Sentry.activate(link.id, 2, later)
+      assert {:ok, :active} = Sentry.activate(link.id, 1, later)
+      assert {:ok, {:error, "This watch asks" <> _}} = Sentry.activate(link.id, 1, later)
+      assert again(link).active_at == later
     end
   end
 

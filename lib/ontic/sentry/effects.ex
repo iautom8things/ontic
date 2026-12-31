@@ -5,10 +5,11 @@ defmodule Ontic.Sentry.Effects do
   commit.
 
   In shadow nothing leaves this machine. A reminder and a ticket are counted, and the row says what
-  its ticket would be.
+  its ticket would be. A ticket from an earlier watch keeps its last wish until the shadow ends.
   """
   import Ecto.Query
 
+  alias Ontic.Jobs.SentryTicket
   alias Ontic.{Repo, Sentry}
   alias Ontic.Sentry.{Days, Incident, Link, State}
 
@@ -31,6 +32,7 @@ defmodule Ontic.Sentry.Effects do
 
     cond do
       want == owner.ticket_want -> :ok
+      link.status == :shadow and owner.ticket_id != nil -> :ok
       want == :closed and owner.ticket_want == nil and owner.ticket_id == nil -> :ok
       true -> want!(link, owner, want, at)
     end
@@ -58,5 +60,6 @@ defmodule Ontic.Sentry.Effects do
     owner
     |> Ecto.Changeset.change(Map.put(ticket, :revision, owner.revision + 1))
     |> Repo.update!()
+    |> SentryTicket.write!()
   end
 end

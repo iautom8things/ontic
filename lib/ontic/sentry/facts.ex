@@ -189,7 +189,9 @@ defmodule Ontic.Sentry.Facts do
     end
   end
 
-  defp workers(link) do
+  @doc "The live workers of the link's project here, and those of its board on linked machines."
+  @spec workers(Link.t()) :: [map()]
+  def workers(link) do
     here =
       Repo.all(
         from w in Worker,

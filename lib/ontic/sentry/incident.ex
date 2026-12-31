@@ -51,6 +51,7 @@ defmodule Ontic.Sentry.Incident do
     field :ticket_id, :string
     field :ticket_want, Ecto.Enum, values: [:open, :closed]
     field :ticket_gen, :integer, default: 0
+    field :ticket_done_gen, :integer, default: 0
     field :ticket_tried_at, :utc_datetime_usec
     field :ticket_error, :string
     field :start_id, Ecto.UUID

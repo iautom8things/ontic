@@ -30,6 +30,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     PromiseWake,
     PrWatchPoll,
     SentryClock,
+    SentryTicket,
     SnoozeWake
   }
 
@@ -117,6 +118,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     Ontic.Threads.Away.settle(now)
     Ontic.Evals.Guests.sweep(now)
     SentryClock.reconcile()
+    SentryTicket.reconcile()
 
     report = %{
       watches: watches,
