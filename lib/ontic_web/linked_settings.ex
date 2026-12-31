@@ -22,7 +22,7 @@ defmodule OnticWeb.LinkedSettings do
   alias Ontic.Sessions.Session
   alias Ontic.Settings.Schema
   alias Ontic.Watches.Governance
-  alias OnticWeb.{InstancesComponents, LinkedAsk, LinkedReach, LinkedServers}
+  alias OnticWeb.{InstancesComponents, LinkedAsk, LinkedGithub, LinkedReach, LinkedServers}
   alias OnticWeb.Live.Shell
 
   @path "/peer/v1/operator/settings"
@@ -59,7 +59,8 @@ defmodule OnticWeb.LinkedSettings do
           images: map(),
           weight: %{weight: String.t(), seen: String.t()},
           reach: LinkedReach.t() | nil,
-          servers: map() | nil
+          servers: map() | nil,
+          github: LinkedGithub.t() | nil
         }
 
   ## The machine that answers
@@ -83,6 +84,7 @@ defmodule OnticWeb.LinkedSettings do
       "images" => images(domains),
       "weight" => seal(%{"weight" => to_string(Weight.saved() || "automatic")}),
       "servers" => LinkedServers.answer(only),
+      "github" => LinkedGithub.answer(only),
       "reach" => LinkedReach.answer(only, asker)
     }
   end
@@ -425,7 +427,8 @@ defmodule OnticWeb.LinkedSettings do
          seen: weight_seen
        },
        reach: LinkedReach.parsed(body["reach"]),
-       servers: LinkedServers.parsed(body["servers"])
+       servers: LinkedServers.parsed(body["servers"]),
+       github: LinkedGithub.parsed(body["github"])
      }}
   end
 

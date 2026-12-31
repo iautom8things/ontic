@@ -12,10 +12,13 @@ defmodule Ontic.GithubAccounts do
   """
 
   alias Ontic.{HostFiles, Instances}
+  alias Ontic.Ops.Cmd
   alias Ontic.PrWatcher.Token
 
   # gh takes the name as an argument, so it never starts with a dash.
   @login ~r/\A[A-Za-z0-9][A-Za-z0-9_-]{0,99}\z/
+
+  @gh_ms to_timeout(second: 15)
 
   @type domain :: :work | :personal
 
@@ -66,6 +69,47 @@ defmodule Ontic.GithubAccounts do
   @doc "Whether gh on this machine is signed in to `login`."
   @spec signed_in?(String.t()) :: boolean()
   def signed_in?(login), do: match?({:ok, _token}, Token.fetch(login))
+
+  @doc "The account that the program `gh` uses for a plain command, nil without one, or an error."
+  @spec active(Path.t(), [{String.t(), String.t() | false}]) :: {:ok, String.t() | nil} | :error
+  def active(gh, env) do
+    case Cmd.run_group(gh, ~w(config get user --host github.com), timeout: @gh_ms, env: env) do
+      {:ok, {login, 0}} -> {:ok, if(String.trim(login) =~ @login, do: String.trim(login))}
+      {:ok, {_no_such_key, status}} when is_integer(status) -> {:ok, nil}
+      _failed -> :error
+    end
+  end
+
+  @doc """
+  Makes `before` the account of plain commands again after a sign-in, which gives that place to the
+  new one. Agents of both domains run gh, and would go on under another name. Nil leaves the new one.
+  Answers what to tell the owner when it did not work.
+  """
+  @spec put_back(Path.t(), [{String.t(), String.t() | false}], String.t() | nil) ::
+          :ok | {:error, String.t()}
+  def put_back(_gh, _env, nil), do: :ok
+
+  def put_back(gh, env, before) do
+    args = ["auth", "switch", "--hostname", "github.com", "--user", before]
+
+    with {:ok, now} when now != before <- active(gh, env),
+         {:ok, {_text, 0}} <- Cmd.run_group(gh, args, timeout: @gh_ms, env: env) do
+      :ok
+    else
+      {:ok, ^before} -> :ok
+      _failed -> {:error, not_back(active(gh, env), before)}
+    end
+  end
+
+  defp not_back({:ok, "" <> _ = now}, before) when now != before,
+    do:
+      "gh now uses #{now} for agents that run it. Ontic could not switch it back to #{before}. " <>
+        "Run gh auth switch --user #{before} in its terminal."
+
+  defp not_back(_unknown, before),
+    do:
+      "Ontic could not see that gh uses #{before} again for agents that run it. " <>
+        "Run gh auth switch --user #{before} in its terminal."
 
   @doc "The file that holds `domain`'s account."
   @spec path(domain()) :: Path.t()
