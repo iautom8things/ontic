@@ -232,7 +232,7 @@ defmodule OnticWeb.QuickAct do
     text =
       with %{hold: %Hold{payload: payload} = hold} <- row.data,
            text when is_binary(text) <- payload["question"] || first_question(hold),
-           do: About.words(text, hold)
+           do: text |> About.words(hold) |> OnticWeb.Markdown.plain()
 
     %{
       id: id,

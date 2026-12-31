@@ -88,6 +88,7 @@ defmodule OnticWeb.Components.CardChat do
       remote: remote,
       row: row,
       off: remote && named(remote.data[:asks_off], remote),
+      from: remote && remote.data[:instance],
       talks?: talks?,
       note: hold && "ontic:draft:answer:#{if remote, do: row.id, else: hold.id}",
       until:
@@ -594,6 +595,7 @@ defmodule OnticWeb.Components.CardChat do
             <.answer
               id={"#{@id}-ask-#{ask.n}"}
               ask={ask}
+              from={@chat.from}
               note={if !@one?, do: @chat.note}
               draft={@chat.draft}
               busy={@busy}
@@ -834,6 +836,7 @@ defmodule OnticWeb.Components.CardChat do
   attr :draft, :map, required: true
   attr :busy, :atom, required: true
   attr :target, :any, required: true
+  attr :from, :string, default: nil, doc: "the linked machine that wrote the answer"
 
   defp answer(%{ask: %{status: :thinking}} = assigns) do
     ~H"""
@@ -850,7 +853,12 @@ defmodule OnticWeb.Components.CardChat do
 
   defp answer(%{ask: %{status: :done}} = assigns) do
     ~H"""
-    <.agent_words :if={@ask.reply not in [nil, ""]} id={@id <> "-reply"} text={@ask.reply} />
+    <.agent_words
+      :if={@ask.reply not in [nil, ""]}
+      id={@id <> "-reply"}
+      text={@ask.reply}
+      from={@from}
+    />
     <.suggested
       :if={@draft && @ask.changes && !@ask.revision}
       id={@id}

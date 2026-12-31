@@ -569,7 +569,7 @@ defmodule OnticWeb.SwarmComponents do
         </p>
         <%= for {part, i} <- Enum.with_index(post.parts) do %>
           <div :if={is_binary(part)} class="md-prose min-w-0 text-body-sm wrap-anywhere">
-            {raw(Markdown.to_html(part))}
+            {raw(Markdown.to_html(part, from: OnticWeb.PageLinks.from()))}
           </div>
           <.change :if={is_map(part)} change={part} id={"swarm-diff-#{post.n}-#{i}"} />
         <% end %>

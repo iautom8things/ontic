@@ -201,7 +201,7 @@ defmodule OnticWeb.Entities do
 
   @doc "What a part names, from the page's links: hidden destinations stay distinct from unknown keys."
   @spec lookup(links() | nil, OnticWeb.Markdown.entity_kind() | :uuid, String.t()) ::
-          entity() | :hidden | :unknown
+          entity() | :hidden | :away | :unknown
   def lookup(%{focus: focus} = links, kind, key), do: lookup(links, kind, key, focus)
   def lookup(links, kind, key), do: lookup(links, kind, key, DomainFocus.get())
 
@@ -213,7 +213,7 @@ defmodule OnticWeb.Entities do
 
   def lookup(nil, _, _, _), do: :unknown
 
-  def lookup(%{instance: instance}, :page, key, _focus), do: page(PageLinks.on(key, instance))
+  def lookup(links, :page, key, _focus), do: key |> PageLinks.place(links[:instance]) |> page()
   def lookup(%{named: true, known: known}, kind, key, focus), do: known(known, kind, key, focus)
 
   def lookup(%{instance: instance}, kind, key, _focus) do
@@ -222,17 +222,19 @@ defmodule OnticWeb.Entities do
         %{kind: :project, name: key, href: PageLinks.there(instance, "/projects/" <> key)}
 
       :chat ->
-        page(PageLinks.there(instance, "/chat/" <> key))
+        page({:ok, PageLinks.there(instance, "/chat/" <> key)})
 
       :session ->
-        page(PageLinks.there(instance, "/sessions/" <> key))
+        page({:ok, PageLinks.there(instance, "/sessions/" <> key)})
 
-      _agent_or_uuid ->
+      :agent ->
+        page({:ok, PageLinks.there(instance, "/agents/" <> key)})
+
+      :uuid ->
         :unknown
     end
   end
 
-  def lookup(_links, :page, href, _focus), do: page(href)
   def lookup(%{known: known}, kind, key, focus), do: known(known, kind, key, focus)
 
   defp known(known, kind, key, focus) do
@@ -249,8 +251,9 @@ defmodule OnticWeb.Entities do
     end
   end
 
+  defp page({:ok, href}), do: %{kind: :page, name: href, href: href}
+  defp page(:away), do: :away
   defp page(nil), do: :unknown
-  defp page(href), do: %{kind: :page, name: href, href: href}
 
   defp scope(nil, domain, _space), do: domain
   defp scope(_, domain, space), do: {domain, space}

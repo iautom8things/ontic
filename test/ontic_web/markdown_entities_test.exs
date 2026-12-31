@@ -159,7 +159,7 @@ defmodule OnticWeb.MarkdownEntitiesTest do
   end
 
   @tag spec: "ontic.web.threads.req.entity_links"
-  test "a main page with its filters is a link, one Ontic does not have shows its path" do
+  test "a main page with its filters is a link, one Ontic does not have says so" do
     for {url, href} <- [
           {"/artifacts?q=agent+draws", "/artifacts?q=agent+draws"},
           {"/artifacts?item=p-0011aabb", "/artifacts?item=p-0011aabb"},
@@ -172,8 +172,8 @@ defmodule OnticWeb.MarkdownEntitiesTest do
     end
 
     for {text, words} <- [
-          {"[The list](/reports?q=late)", "The list (/reports?q=late)"},
-          {"[Set it](/settings/none)", "Set it (/settings/none)"},
+          {"[The list](/reports?q=late)", "The list" <> Markdown.aside(Markdown.nowhere())},
+          {"[Set it](/settings/none)", "Set it" <> Markdown.aside(Markdown.nowhere())},
           {"[core.ex](/srv/app/lib/core.ex)", "core.ex"},
           {"[mix.exs](/mix.exs)", "mix.exs"},
           {"[a](//evil.com/artifacts)", "a"}

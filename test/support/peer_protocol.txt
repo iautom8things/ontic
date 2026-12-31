@@ -223,9 +223,11 @@
 1 snapshot follower
 1 snapshot host_load
 1 snapshot instance
+5 snapshot instance_id
 1 snapshot kept
 1 snapshot leads
 1 snapshot logins
+5 snapshot machines
 1 snapshot mcpd
 1 snapshot outbox_summary
 1 snapshot pr_watches

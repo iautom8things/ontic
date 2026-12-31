@@ -589,6 +589,7 @@ defmodule OnticWeb.Components.CommandComponents do
   """
   attr :id, :string, required: true
   attr :payload, :map, required: true, doc: "the hold's payload, where `runs` is \"command\""
+  attr :from, :string, default: nil, doc: "the linked machine of that agent"
   attr :who, :string, required: true, doc: "the name of the agent that proposed it"
   attr :at, DateTime, required: true
   slot :actions, doc: "Dismiss, Approve and Approve and run now"
@@ -627,7 +628,7 @@ defmodule OnticWeb.Components.CommandComponents do
           )}
         </p>
       </div>
-      <.agent_words :if={@reason} id={@id <> "-reason"} text={@reason} />
+      <.agent_words :if={@reason} id={@id <> "-reason"} text={@reason} from={@from} />
       <div class="grid min-w-0 grid-cols-1 gap-1">
         <p class="flex items-baseline justify-between gap-2 text-meta text-graphite">
           <span class="font-semibold">Command</span>

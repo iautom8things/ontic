@@ -16,12 +16,26 @@ defmodule OnticWeb.Components.HoldWords do
   attr :text, :string, required: true
   attr :class, :any, default: "text-body-sm text-ink", doc: "its size and color"
 
+  attr :from, :string,
+    default: nil,
+    doc: "the linked machine whose agent wrote it, which its links mean"
+
   @doc "An agent's own words, with their lists, line breaks, bold, code and links."
   def agent_words(assigns) do
     ~H"""
     <div id={@id} class={["md-prose o-card-words wrap-anywhere", @class]}>
-      {Phoenix.HTML.raw(Markdown.to_html(@text, id: @id, evidence: false, breaks: true))}
+      {Phoenix.HTML.raw(Markdown.to_html(@text, id: @id, evidence: false, breaks: true, from: @from))}
     </div>
+    """
+  end
+
+  attr :text, :string, required: true
+  attr :from, :string, default: nil
+
+  @doc "What an agent says of a choice, inside the line that names it, with its links."
+  def line_words(assigns) do
+    ~H"""
+    <span class="o-line-words wrap-anywhere" phx-no-format>{Phoenix.HTML.raw(Markdown.line_html(@text, from: @from))}</span>
     """
   end
 

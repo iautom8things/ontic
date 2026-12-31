@@ -93,6 +93,7 @@ defmodule OnticWeb.Markdown do
   @dangling ~r/(?<![*_~`])[*_~`]+$/
 
   @schemes ~w(http https mailto)
+  @nowhere "Not reachable from here"
 
   @extension [strikethrough: true, table: true, autolink: true]
 
@@ -246,10 +247,27 @@ defmodule OnticWeb.Markdown do
           {kind, key} <- [internal(url)],
           do: {kind, key}
 
+    paths =
+      for {at, size, _path} <- page_paths(text),
+          {kind, key} when kind != :page <- [internal(binary_part(text, at, size))],
+          do: {kind, key}
+
     uuids = for [id] <- Regex.scan(@uuid_word, text), do: {:uuid, id}
     pulls = for key <- PullLinks.keys(text), do: {:pull, key}
     cards = for key <- CardLinks.keys(text), do: {:card, key}
-    Enum.uniq(links ++ uuids ++ pulls ++ cards)
+    Enum.uniq(links ++ paths ++ uuids ++ pulls ++ cards)
+  end
+
+  # The path of a thing in Ontic that stands in the text with no link around it.
+  @page_path ~r"(?<![\w.@/:#~)\]=\x22'-])(?:/instances/[A-Za-z0-9][A-Za-z0-9_-]{0,62})?/(?:projects|agents|chat|sessions)/[a-z0-9][a-z0-9-]{0,62}+(?![\w/?#-]|\.\w)"
+
+  defp page_paths(text) do
+    if String.contains?(text, "/") do
+      for [{at, size}] <- Regex.scan(@page_path, text, return: :index),
+          do: {at, size, {:path, binary_part(text, at, size)}}
+    else
+      []
+    end
   end
 
   @doc """
@@ -580,20 +598,86 @@ defmodule OnticWeb.Markdown do
 
   defp ref(markers, i), do: elem(markers.refs, String.to_integer(i))
 
-  @doc "The parts' HTML with each marker as its ref in text, for a caller with no chips."
+  @doc """
+  The parts' HTML with each marker as its ref in text, for a caller with no chips. With `from`,
+  the linked machine whose agent wrote `text`, or nil for this one, a link to a page of Ontic opens
+  that page (`OnticWeb.PageLinks.place/2`). Without it such a link is its words alone.
+  """
   @spec to_html(String.t() | nil, keyword()) :: String.t()
   def to_html(text, opts \\ []) do
+    {from, opts} = Keyword.pop(opts, :from, :unknown)
+    opts = if from == :unknown, do: opts, else: Keyword.put_new(opts, :entities, %{})
+
     Enum.map_join(parts(text, opts), fn
       {:html, html} -> html
       {:ref, ref, _i} -> ref
       {:ticket_ref, id, true, _i} -> "<code>" <> id <> "</code>"
       {:ticket_ref, id, false, _i} -> id
       {:ticket_ref, _id, {:link, _, anchor}, _i} -> anchor
-      {:entity, _kind, _key, label, _i} -> escape(label)
+      {:entity, _kind, _key, label, _i} when from == :unknown -> escape(label)
+      {:entity, kind, key, label, _i} -> page_html(page_path(kind, key), label, from)
       {:uuid_ref, _id, html, _i} -> html
       {:pull_ref, key, form, label, _i} -> pull_html(key, form, label)
       {:card_ref, ref, _form, _i} -> ref
     end)
+  end
+
+  @doc "`to_html/2` of words inside a line: with one paragraph, what stands in it."
+  @spec line_html(String.t(), keyword()) :: String.t()
+  def line_html(text, opts) do
+    html = text |> to_html([evidence: false] ++ opts) |> String.trim()
+
+    case Regex.run(~r"\A<p>(.*)</p>\z"s, html) do
+      [_all, line] -> if String.contains?(line, "<p>"), do: html, else: line
+      nil -> html
+    end
+  end
+
+  @doc "The path of the page that an entity part names."
+  @spec page_path(entity_kind(), String.t()) :: String.t()
+  def page_path(:page, href), do: href
+  def page_path(kind, key), do: Ontic.Tools.Render.path(kind, key)
+
+  defp page_html(path, label, from) do
+    words = if label == path, do: PageLinks.words(path), else: label
+
+    case PageLinks.place(path, from) do
+      {:ok, "/files/a/" <> _ = href} ->
+        ~s(<a href="#{href}" target="_blank">#{escape(words)}</a>)
+
+      {:ok, href} ->
+        if PageLinks.at?(href),
+          do: escape(words) <> aside("this thread"),
+          else:
+            ~s(<a href="#{escape(href)}" data-phx-link="redirect" data-phx-link-state="push">) <>
+              escape(words) <> "</a>"
+
+      _nowhere ->
+        escape(words) <> aside(@nowhere)
+    end
+  end
+
+  @doc "Quiet words behind a link that leads nowhere, or to where the reader is."
+  @spec aside(String.t()) :: String.t()
+  def aside(words), do: ~s( <span class="md-aside">#{escape(words)}</span>)
+
+  @doc "What stands behind the words of a link to a page that nobody gets to from here."
+  @spec nowhere() :: String.t()
+  def nowhere, do: @nowhere
+
+  @doc """
+  `text` for a line with no room for Markdown: the words of its links, with no bold, code, list
+  or heading marks and no citations.
+  """
+  @spec plain(String.t()) :: String.t()
+  def plain(text) do
+    text
+    |> copy_text()
+    |> String.replace(
+      ~r/!?\[([^\[\]\n]{0,400}+)\]\([^()\s]{0,800}+(?:[ \t]+"[^"\n]{0,200}+")?\)/,
+      "\\1"
+    )
+    |> String.replace(~r/\*\*|`|^\s*(?:[-*>]|#+)\s+/m, "")
   end
 
   @doc """
@@ -703,11 +787,11 @@ defmodule OnticWeb.Markdown do
 
   defp inline(other, ctx, acc), do: default_inline(other, ctx, acc)
 
-  # A page Ontic does not have reads as its words with the path beside them, so
-  # nobody looks for a link that is not there.
+  # A page Ontic does not have reads as its words and says so, and nobody looks for a link
+  # that is not there.
   defp beside(%{url: url} = link, %{scan?: true}) do
     if PageLinks.like_a_page?(url) and text_of_nodes(link.nodes) != url,
-      do: [%MDEx.Text{literal: " (#{url})"}],
+      do: [%MDEx.Raw{literal: aside(@nowhere)}],
       else: []
   end
 
@@ -724,6 +808,11 @@ defmodule OnticWeb.Markdown do
     form = if {:card, ref} in acc.seen, do: :again, else: :text
     {raw, acc} = entity_slot({:card, form}, ref, label, acc)
     {raw, %{acc | seen: MapSet.put(acc.seen, {:card, ref})}}
+  end
+
+  defp ref_slot({:path, path}, _label, acc) do
+    {kind, key} = internal(path)
+    entity_slot(kind, key, path, acc)
   end
 
   defp ref_slot(key, label, acc), do: pull_slot(key, :text, label, acc)
@@ -823,7 +912,7 @@ defmodule OnticWeb.Markdown do
 
   defp bare_refs(text, ctx, acc) do
     {pieces, {at, acc}} =
-      (PullLinks.scan(text) ++ CardLinks.scan(text, ctx.vocab))
+      (PullLinks.scan(text) ++ CardLinks.scan(text, ctx.vocab) ++ paths_in(text))
       |> Enum.sort()
       |> Enum.flat_map_reduce({0, acc}, fn {start, size, key}, {at, acc} ->
         {raw, acc} = ref_slot(key, binary_part(text, start, size), acc)
@@ -832,6 +921,9 @@ defmodule OnticWeb.Markdown do
 
     {pieces ++ [{:text, binary_part(text, at, byte_size(text) - at)}], acc}
   end
+
+  defp paths_in(text),
+    do: for({_at, _size, {:path, path}} = found <- page_paths(text), internal(path), do: found)
 
   # The scan finds each slug-shaped word by index and looks it up, so it never builds a
   # pattern from the vocabulary.

@@ -67,6 +67,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Fleet.{
     FactSync,
     Line,
+    MachineNames,
     Manager,
     Outbox,
     Peer,
@@ -185,10 +186,11 @@ defmodule OnticWeb.Peer.ReadController do
     shared? =
       if shared? and match?({:opened, _}, Scope.wide_reach(conn)), do: :full, else: shared?
 
-    {focus(params["domains"]), key_focus, shared?, manages?, older?, projects_now(key_focus)}
+    now = {projects_now(key_focus), machines_json(key_focus)}
+    {focus(params["domains"]), key_focus, shared?, manages?, older?, now}
   end
 
-  defp shared_build({focus, key_focus, shared?, manages?, older?, _projects} = whose) do
+  defp shared_build({focus, key_focus, shared?, manages?, older?, _now} = whose) do
     SnapshotCache.fetch(whose, fn ->
       {_hash, _polls, _still, pages, _parts} =
         built =
@@ -228,6 +230,12 @@ defmodule OnticWeb.Peer.ReadController do
     one = if key_focus in [:work, :personal], do: key_focus
     :crypto.hash(:sha256, :erlang.term_to_binary({projects, Shared.with_link(one)}))
   end
+
+  # What this machine calls each machine (ontic.access.req.machine_names). A link with no domain
+  # learns none.
+  defp machines_json(:none), do: %{}
+  defp machines_json(one) when one in [:work, :personal], do: MachineNames.json(one)
+  defp machines_json(_both), do: MachineNames.json(nil)
 
   # The focus a `domains` parameter asks for: one domain, else everything.
   defp focus(domains) when is_binary(domains) do
@@ -383,6 +391,8 @@ defmodule OnticWeb.Peer.ReadController do
 
     %{
       "instance" => Instances.name(),
+      "instance_id" => Instances.local!().id,
+      "machines" => machines_json(key_focus),
       "at" => now,
       "build" => build_json(),
       "protocol_version" => Ontic.Fleet.Protocol.version(),

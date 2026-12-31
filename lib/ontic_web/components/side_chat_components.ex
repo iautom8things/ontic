@@ -78,7 +78,7 @@ defmodule OnticWeb.Components.SideChatComponents do
               turn.status == :failed && "text-graphite"
             ]}
           >
-            {raw(Markdown.to_html(turn.answer))}
+            {raw(Markdown.to_html(turn.answer, from: OnticWeb.PageLinks.from()))}
           </div>
           <p
             :if={turn.answer == "" and turn.status == :thinking}

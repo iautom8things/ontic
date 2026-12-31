@@ -18,7 +18,8 @@ defmodule Ontic.Fleet.Protocol do
     {1, :one_number, "The number itself, and all that a capability told before it."},
     {2, :card_files, "A file that a card names without a copy is copied when it is opened."},
     {3, :tickets_event, "Its event stream says when a ticket or a board there changed."},
-    {4, :setup_pages, "Its setup pages open in a frame on a machine that manages it."}
+    {4, :setup_pages, "Its setup pages open in a frame on a machine that manages it."},
+    {5, :machine_names, "Its snapshot says which machine each of its names stands for."}
   ]
 
   @version @steps |> List.last() |> elem(0)

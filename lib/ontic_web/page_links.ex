@@ -5,8 +5,9 @@ defmodule OnticWeb.PageLinks do
   artifact, a shown image and what a linked machine runs.
 
   Agent text never becomes an href. `href/1` checks a path and builds the address again from
-  what it knows, and `on/2` points it at the machine whose thread wrote it.
+  what it knows, and `place/2` says where it leads for whoever reads it here.
   """
+  alias Ontic.Fleet.MachineNames
 
   # Each main page and what its address may hold.
   @pages %{
@@ -34,7 +35,9 @@ defmodule OnticWeb.PageLinks do
     "/threads" => nil
   }
   @image ~r"\A/files/a/[A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:\.[a-z0-9]{1,8})?\z"
-  @linked ~r"\A/instances/[A-Za-z0-9][A-Za-z0-9_-]{0,62}/(?:chat|projects|sessions)/[a-z0-9][a-z0-9-]{0,62}\z"
+  @linked ~r"\A/instances/[A-Za-z0-9][A-Za-z0-9_-]{0,62}/(?:chat|projects|agents|sessions)/[a-z0-9][a-z0-9-]{0,62}\z"
+  @linked_parts ~r"\A/instances/([^/]+)(/.+)\z"
+  @own ~r"\A/(?:chat|projects|agents|sessions)/[a-z0-9][a-z0-9-]{0,62}\z"
   # Where a link names a file on disk and no page.
   @disk ~w(Applications Library Users Volumes bin dev etc home mnt opt private root run srv tmp usr var)
   # A board's slug is its folder's name, so only what ends a path is out.
@@ -96,13 +99,40 @@ defmodule OnticWeb.PageLinks do
   def board_key(slug), do: "/tickets/" <> slug
 
   @doc """
-  The `href/1` address `href` as the linked machine `instance` means it, opened from here, or
-  nil where this machine shows no such page of it.
-  """
-  @spec on(String.t(), String.t()) :: String.t() | nil
-  def on("/files/a/" <> _ = href, instance), do: there(instance, href)
+  Where the page `url` of Ontic, as an agent of the linked machine `from` wrote it, or of this
+  one with nil, opens on this machine (ontic.web.threads.req.links_between_machines). `:away` is a
+  page that nobody gets to from here, and nil no page of Ontic.
 
-  def on(href, instance) do
+  A path with no machine in it means `from`. In `/instances/<name>/...` the name is the one
+  that `from` has for that machine, its own included, and it opens under the name it has here,
+  or as this machine's own page.
+  """
+  @spec place(String.t(), String.t() | nil) :: {:ok, String.t()} | :away | nil
+  def place(url, from) do
+    cond do
+      not is_binary(url) or byte_size(url) > @max -> nil
+      url =~ @own -> {:ok, if(from, do: there(from, url), else: url)}
+      url =~ @linked -> @linked_parts |> Regex.run(url, capture: :all_but_first) |> machine(from)
+      href = href(url) -> if(from, do: on(href, from), else: href) |> found()
+      true -> nil
+    end
+  end
+
+  defp machine([name, path], from) do
+    case MachineNames.find(name, from) do
+      :here -> {:ok, path}
+      {:linked, here} -> {:ok, there(here, path)}
+      nil -> :away
+    end
+  end
+
+  defp found(nil), do: :away
+  defp found(href), do: {:ok, href}
+
+  # The page that shows the things of `instance` here, or nil for one that shows this machine's alone.
+  defp on("/files/a/" <> _ = href, instance), do: there(instance, href)
+
+  defp on(href, instance) do
     uri = URI.parse(href)
 
     with {:ok, key} <- Map.fetch(@shared, uri.path) do
@@ -123,6 +153,36 @@ defmodule OnticWeb.PageLinks do
   @spec there(String.t(), String.t()) :: String.t()
   def there(instance, path),
     do: "/instances/" <> URI.encode(instance, &URI.char_unreserved?/1) <> path
+
+  @doc "What to call the page at `path` where the agent wrote no words for it."
+  @spec words(String.t()) :: String.t()
+  def words(path) do
+    case path |> String.split("/") |> Enum.take(-2) do
+      ["chat", _id] -> "thread"
+      ["sessions", _id] -> "session"
+      [_kind, name] -> name
+    end
+  end
+
+  @doc """
+  Keeps which thread this process shows, for `at?/1` and `from/0`: its paths, and the linked
+  machine that runs it. A page of anything else has no paths and no machine.
+  """
+  @spec stand_at([String.t()], String.t() | nil) :: :ok
+  def stand_at(paths, from \\ nil) do
+    Process.put(__MODULE__, {paths, from})
+    :ok
+  end
+
+  @doc "Whether `href` is the thread that the page shows already."
+  @spec at?(String.t()) :: boolean()
+  def at?(href), do: href in elem(stands(), 0)
+
+  @doc "The linked machine that runs the thread on this page, or nil."
+  @spec from() :: String.t() | nil
+  def from, do: elem(stands(), 1)
+
+  defp stands, do: Process.get(__MODULE__, {[], nil})
 
   @doc "Whether `url` reads as a page of Ontic, known or not, and not as a file on disk."
   @spec like_a_page?(String.t()) :: boolean()

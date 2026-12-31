@@ -766,7 +766,7 @@ defmodule OnticWeb.AskSheet do
         class="grid max-h-72 min-w-0 gap-3 overflow-y-auto overscroll-contain border-t border-line pt-3"
       >
         <div :for={text <- @answer.texts} class="md-prose min-w-0 text-body-sm wrap-anywhere">
-          {text |> Markdown.to_html() |> linked(@away) |> raw()}
+          {text |> Markdown.to_html(from: nil) |> linked(@away) |> raw()}
         </div>
       </div>
       <p :if={@words} role="status" class="flex min-w-0 items-center gap-2 text-meta text-graphite">
