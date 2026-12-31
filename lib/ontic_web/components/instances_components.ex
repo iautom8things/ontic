@@ -908,6 +908,7 @@ defmodule OnticWeb.InstancesComponents do
       desk={:drawer}
       key={@peer.name}
       pad={false}
+      class="max-desk:max-h-sheet"
       role="dialog"
       aria-labelledby="peer-sheet-title"
     >
@@ -2955,6 +2956,7 @@ defmodule OnticWeb.InstancesComponents do
       desk={:drawer}
       key={@skill.name}
       pad={false}
+      class="max-desk:max-h-sheet"
       role="dialog"
       aria-labelledby="skill-sheet-title"
     >
@@ -3353,6 +3355,7 @@ defmodule OnticWeb.InstancesComponents do
       desk={:drawer}
       key={@mount.name}
       pad={false}
+      class="max-desk:max-h-sheet"
       role="dialog"
       aria-labelledby="mount-sheet-title"
     >

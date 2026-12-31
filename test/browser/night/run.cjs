@@ -3360,6 +3360,20 @@ const checks = [
     await page.click("#restore-" + before)
     await page.locator("#linked-agent-said", {hasText: "Restored v" + before + " as v" + (before + 2)}).waitFor()
   }})),
+  {name: "phone reads the sheet of a linked machine to its end and closes it", size: "phone", async run({page, go}) {
+    await go("/instances?item=buildbox")
+    const sheet = page.locator("#peer-sheet"), body = page.locator("#peer-sheet-body")
+    const inside = async e => { const b = await e.boundingBox(); return b.y >= 0 && b.y + b.height <= 844 }
+    await page.locator("#peer-sheet-meters, #peer-sheet-link").first().waitFor()
+    await wait(800)
+    must(await inside(sheet), "The sheet is taller than the phone")
+    must(await inside(page.locator("#peer-sheet-close")), "Close is out of sight")
+    await page.screenshot({path: path.join(proof, "phone-machine-sheet.png")})
+    await body.evaluate(e => e.scrollTo(0, e.scrollHeight))
+    must(await inside(page.locator("#peer-sheet-link")), "The end of the sheet is out of reach")
+    await page.locator("#peer-sheet-close").tap()
+    await sheet.waitFor({state: "hidden"})
+  }},
   {name: "a waiting row shows its machine and its state whole", async run({other, page, go}) {
     await other({ask: "Restore test of the backup", question: "Which copy first?"})
     await go("/")
