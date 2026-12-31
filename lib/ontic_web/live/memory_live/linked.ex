@@ -28,6 +28,7 @@ defmodule OnticWeb.MemoryLive.Linked do
        open: nil,
        correcting: nil,
        busy?: false,
+       acting?: false,
        said: nil
      )}
   end
@@ -68,13 +69,21 @@ defmodule OnticWeb.MemoryLive.Linked do
     before = if from, do: socket.assigns.rows, else: []
     {machine, params} = socket.assigns.wanted
     if page.about, do: send(self(), {:linked_subject, machine, params.subject, page.about})
-    {:noreply, assign(socket, rows: before ++ page.rows, next: page.next, busy?: false)}
+    {:noreply, socket |> assign(rows: before ++ page.rows, next: page.next) |> was_read()}
   end
 
   def handle_async(:read, {:ok, {_from, {:error, why}}}, socket),
-    do: {:noreply, assign(socket, error: why, busy?: false)}
+    do: {:noreply, socket |> assign(error: why) |> was_read()}
 
-  def handle_async(:act, {:ok, {id, done, {:ok, change}}}, socket) do
+  def handle_async(:read, {:exit, _reason}, socket),
+    do: {:noreply, socket |> assign(error: "That did not work. Try again.") |> was_read()}
+
+  def handle_async(:act, answer, socket), do: acted(answer, assign(socket, acting?: false))
+
+  # An Undo can go out while the list is read, and then the rows still wait for it.
+  defp was_read(socket), do: assign(socket, busy?: socket.assigns.acting?)
+
+  defp acted({:ok, {id, done, {:ok, change}}}, socket) do
     said = %{
       text: "#{done} on #{socket.assigns.machine}.",
       undo: change && %{id: id, change: change}
@@ -83,16 +92,13 @@ defmodule OnticWeb.MemoryLive.Linked do
     {:noreply, socket |> assign(said: said, open: nil, correcting: nil) |> read()}
   end
 
-  def handle_async(:act, {:ok, {_id, _done, {:error, why}}}, socket),
+  defp acted({:ok, {_id, _done, {:error, why}}}, socket),
     do: {:noreply, socket |> assign(said: %{text: why, undo: nil}, correcting: nil) |> read()}
 
-  def handle_async(:act, {:exit, _reason}, socket) do
+  defp acted({:exit, _reason}, socket) do
     text = "That did not finish. Look at the row before you try again."
     {:noreply, socket |> assign(said: %{text: text, undo: nil}) |> read()}
   end
-
-  def handle_async(:read, {:exit, _reason}, socket),
-    do: {:noreply, assign(socket, busy?: false, error: "That did not work. Try again.")}
 
   @impl Phoenix.LiveComponent
   def handle_event("open", %{"id" => id}, socket) do
@@ -125,9 +131,10 @@ defmodule OnticWeb.MemoryLive.Linked do
     {:noreply, act(socket, row, row && ended(row.fact), %{ask: "retire"})}
   end
 
+  # It says itself what it takes back, so it needs no list and does not wait for one.
   def handle_event("undo", _params, %{assigns: %{said: %{undo: %{} = undo}}} = socket) do
     row = %{fact: %{id: undo.id}, seen: nil}
-    {:noreply, act(socket, row, "Undone", %{ask: "undo", change: undo.change})}
+    {:noreply, send_act(socket, row, "Undone", %{ask: "undo", change: undo.change})}
   end
 
   def handle_event("undo", _params, socket), do: {:noreply, socket}
@@ -139,14 +146,17 @@ defmodule OnticWeb.MemoryLive.Linked do
 
   # One tap goes out at a time, and none twice.
   defp act(%{assigns: %{busy?: true}} = socket, _row, _done, _params), do: socket
+  defp act(socket, row, done, params), do: send_act(socket, row, done, params)
 
-  defp act(%{assigns: %{machine: machine}} = socket, row, done, params) do
+  defp send_act(%{assigns: %{acting?: true}} = socket, _row, _done, _params), do: socket
+
+  defp send_act(%{assigns: %{machine: machine}} = socket, row, done, params) do
     params = Map.merge(params, %{id: row.fact.id, seen: row.seen})
     # What was undone once has no Undo of its own.
     kept = &if(params.ask == "undo", do: with({:ok, _change} <- &1, do: {:ok, nil}), else: &1)
 
     socket
-    |> assign(busy?: true, said: nil)
+    |> assign(busy?: true, acting?: true, said: nil)
     |> start_async(:act, fn ->
       {row.fact.id, done, machine |> LinkedMemory.act(params) |> kept.()}
     end)
