@@ -5147,9 +5147,23 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 }
 
 /* A height that is capped takes the width along, whatever width the tag names. */
+.o-viewer-image,
+.o-linked-place {
+  --tall: calc(100dvh - var(--o-hit) * 3);
+  max-block-size: var(--tall);
+}
+
 .o-viewer-image {
   width: auto;
-  max-block-size: calc(100dvh - var(--o-hit) * 3);
+}
+
+/* Where something of a linked machine will stand, at the size it will have, and the picture that
+   takes its place, from before its first byte. */
+.o-viewer-image[style*="--ratio"],
+.o-linked-place {
+  width: min(var(--w, 40rem), var(--tall) * var(--ratio, 16 / 9));
+  max-width: 100%;
+  aspect-ratio: var(--ratio, 16 / 9);
 }
 
 #council-room [data-panes][data-focused] > article {

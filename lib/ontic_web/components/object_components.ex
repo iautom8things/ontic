@@ -1813,6 +1813,7 @@ defmodule OnticWeb.ObjectComponents do
           id={"#{@id}-about-#{n}"}
           hold={@hold}
           item={item}
+          label={About.label(item, About.items(@hold))}
           n={n}
           remote={@remote}
           place={place(assigns)}
@@ -1883,18 +1884,16 @@ defmodule OnticWeb.ObjectComponents do
       id={@id}
       type="button"
       aria-haspopup="dialog"
-      aria-label={"Open " <> @item["name"]}
+      aria-label={"Open " <> @label}
       phx-click={OnticWeb.AboutSheet.open(@remote || @hold.id, @n, @id, @place)}
       data-image={@item["kind"] == "image" && !@away && Attachments.href(@file)}
       data-image-name={@item["name"]}
       class="h-auto! w-36 flex-col items-stretch gap-0 overflow-hidden p-0 px-0!"
     >
-      <img
+      <OnticWeb.LinkedPlace.small
         :if={@item["kind"] == "image" and !@away}
+        id={@id <> "-small"}
         src={Attachments.href(@file) <> "?thumb=1"}
-        loading="lazy"
-        alt=""
-        class="h-20 w-full bg-well object-cover object-top"
       />
       <span
         :if={@item["kind"] == "image" and @away}
@@ -1909,7 +1908,7 @@ defmodule OnticWeb.ObjectComponents do
         />
       </span>
       <span class="border-t border-line px-2 py-1.5 text-left text-meta whitespace-normal">
-        <span class="line-clamp-2 wrap-anywhere">{@item["name"]}</span>
+        <span class="line-clamp-2 wrap-anywhere">{@label}</span>
       </span>
     </.button>
     """

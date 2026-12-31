@@ -550,6 +550,7 @@ defmodule OnticWeb.Live.Shell do
 
   defp handle_info({:update_everywhere, state}, socket) do
     OnticWeb.UpdateButton.put(state)
+    OnticWeb.AboutSheet.fleet_changed()
     {:halt, socket}
   end
 
@@ -933,7 +934,10 @@ defmodule OnticWeb.Live.Shell do
   end
 
   # /instances follows the fleet topic itself, so the notice goes on to it.
-  defp handle_info({:fleet_changed, _name, _kind}, socket) do
+  defp handle_info({:fleet_changed, name, kind}, socket) do
+    socket =
+      if kind == :status or away_changed?(socket, name), do: linked(socket, name), else: socket
+
     socket =
       if socket.private[:ontic_fleet] do
         socket
@@ -1748,6 +1752,19 @@ defmodule OnticWeb.Live.Shell do
   end
 
   defp payload_mcpd_sig(other), do: other
+
+  # A machine that is back says so with its next snapshot alone.
+  defp away_changed?(socket, name), do: socket.private[:ontic_away][name] != away?(name)
+  defp away?(name), do: Remote.down?(Store.get(name) || %{})
+
+  # What an open question still waits for from that machine, and small pictures that failed.
+  defp linked(socket, name) do
+    away? = away?(name)
+    OnticWeb.AboutSheet.fleet_changed()
+    known = Map.put(socket.private[:ontic_away] || %{}, name, away?)
+    socket = put_private(socket, :ontic_away, known)
+    if away?, do: socket, else: push_event(socket, "linked-pictures", %{name: name})
+  end
 
   defp refresh_attention(socket) do
     case socket.private[:ontic_attention] do

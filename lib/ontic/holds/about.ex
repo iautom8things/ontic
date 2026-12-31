@@ -139,6 +139,25 @@ defmodule Ontic.Holds.About do
 
   defp known?(_item), do: false
 
+  @hashed ~r/\A[0-9a-f]{12,}(?:…|\.{3})?(?:\.[a-z0-9]{2,5})?\z/i
+
+  @doc """
+  What to call an item where people read it: its name, but "Picture 1 of 2" for a picture whose
+  file is only named by a hash.
+  """
+  @spec label(item(), [item()]) :: String.t()
+  def label(%{"kind" => "image", "name" => name} = item, items) do
+    pictures = Enum.filter(items, &(&1["kind"] == "image"))
+
+    cond do
+      not (name =~ @hashed) -> name
+      length(pictures) < 2 -> "Picture"
+      true -> "Picture #{Enum.find_index(pictures, &(&1 == item)) + 1} of #{length(pictures)}"
+    end
+  end
+
+  def label(%{"name" => name}, _items), do: name
+
   @doc "Whether an item stands for something that could not be copied."
   @spec gone?(item()) :: boolean()
   def gone?(item), do: item["kind"] == "gone"
@@ -177,7 +196,7 @@ defmodule Ontic.Holds.About do
           non_neg_integer(),
           {String.t(), String.t() | nil} | {:link, :work | :personal | nil} | nil
         ) ::
-          {:ok, item()} | {:error, String.t()}
+          {:ok, item()} | {:error, String.t()} | {:away, String.t()}
   def open(hold, n, place \\ nil)
 
   def open(hold, n, nil), do: open(hold, n, {:link, nil})
@@ -218,7 +237,7 @@ defmodule Ontic.Holds.About do
         {:error, words}
 
       {:error, _away} ->
-        {:error, "#{instance} does not answer."}
+        {:away, "#{instance} does not answer."}
     end
   end
 
@@ -255,9 +274,10 @@ defmodule Ontic.Holds.About do
   @doc """
   Has the copy of an item here, ready to draw: `{:ok, nil}` for a picture, `{:ok, part}` for
   a widget, chart or text, or why not, in words. One of the linked machine `instance` is read from
-  it once and then kept (`Ontic.Fleet.Contents`).
+  it once and then kept (`Ontic.Fleet.Contents`). `:away` is what may come at a later try.
   """
-  @spec load(item(), String.t() | nil) :: {:ok, map() | nil} | {:error, String.t()}
+  @spec load(item(), String.t() | nil) ::
+          {:ok, map() | nil} | {:error, String.t()} | {:away, String.t()}
   def load(item, nil) do
     result =
       if item["kind"] == "image", do: Attachments.locate(item["id"], false), else: part(item)
@@ -278,7 +298,7 @@ defmodule Ontic.Holds.About do
         {:error, "The copy of this is no longer on #{instance}."}
 
       _unread ->
-        {:error, "#{instance} does not answer."}
+        {:away, "#{instance} does not answer."}
     end
   end
 
