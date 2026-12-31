@@ -348,8 +348,8 @@ defmodule OnticWeb.ProjectLiveTest do
 
     {:ok, view, _} = live(conn, page <> "?tab=backfill")
     render_async(view)
-    refute has_element?(view, "#bf-ask-pm")
-    assert render_click(view, "bf-ask-pm", %{}) =~ "runs on cedar."
+    # What is asked goes to the PM there (OnticWeb.ProjectAskThereTest).
+    assert has_element?(view, "#bf-ask-pm[aria-label='Ask PM for sources, Tree PM']")
 
     # Out of reach there is no main button, and the row still opens what cedar last said.
     Ontic.FleetStub.peer!("cedar", %{status: :offline, snapshot: snapshot})

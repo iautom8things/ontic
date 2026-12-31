@@ -64,7 +64,7 @@ defmodule OnticWeb.ProjectLive.Handover do
   alias Ontic.Evals.Question
   alias Ontic.Pending.Item
   alias Ontic.Projects.{Lead, LeadPin}
-  alias OnticWeb.ProjectLive.Facts
+  alias OnticWeb.ProjectLive.{AskThere, Facts}
 
   @toast_ms 30_000
   @thumbs_receipt "Thumbs up on the digest."
@@ -584,6 +584,9 @@ defmodule OnticWeb.ProjectLive.Handover do
 
       text ->
         case add_missed(project, text) do
+          {:ok, _question} when socket.assigns.led_there != nil ->
+            {:noreply, socket |> assign(hs_missed_text: "") |> reload() |> ask_there(text)}
+
           {:ok, _question} ->
             socket = socket |> assign(hs_missed_text: "") |> reload()
 
@@ -770,6 +773,25 @@ defmodule OnticWeb.ProjectLive.Handover do
     end
   end
 
+  defp ask_there(%{assigns: %{project: project} = assigns} = socket, text) do
+    pm = AskThere.pm(assigns)
+    said = pm && "Added. #{pm.name} on #{pm.machine} is looking for the answer."
+    AskThere.ask(socket, missed_there(project, text), said || "", "Added, but ")
+  end
+
+  @doc "The same for a PM on another machine, which has neither the question nor the archive."
+  @spec missed_there(Ontic.Projects.Project.t(), String.t()) :: String.t()
+  def missed_there(project, text) do
+    # copy: agent. The lead agent reads this, so it names its tools.
+    """
+    I went back to #{project.handover_from} for something Ontic could not answer about #{project.name}:
+
+    #{text}
+
+    The question is saved on #{Ontic.Instances.name()}, and so is the conversation of #{project.handover_from}. Search what you have for the answer (ontology_search, archive_search and sources_read), assert what was missing with ontology_assert citing where you found it, and tell me here what you added.\
+    """
+  end
+
   @doc "The task the missed question queues for the Triage PM."
   @spec missed_task(Ontic.Projects.Project.t(), String.t()) :: String.t()
   def missed_task(project, text) do
@@ -838,7 +860,9 @@ defmodule OnticWeb.ProjectLive.Handover do
 
   attr :elsewhere?, :boolean,
     default: false,
-    doc: "whether another machine leads the project, so nothing here asks the lead"
+    doc: "whether another machine leads the project, whose PM cannot read what is here"
+
+  attr :pm, :map, default: nil, doc: "`OnticWeb.ProjectLive.AskThere.pm/1`"
 
   attr :stats, :map, required: true
   attr :questions, :map, required: true, doc: "saved questions by number"
@@ -1113,7 +1137,7 @@ defmodule OnticWeb.ProjectLive.Handover do
           approved?={@approved?}
           archive={@archive}
           saved_at={@saved_at}
-          lead={if(!@elsewhere?, do: @lead)}
+          pm={@pm}
           elsewhere?={@elsewhere?}
           unlisted={@unlisted}
           no_board={@no_board}
@@ -1136,7 +1160,7 @@ defmodule OnticWeb.ProjectLive.Handover do
           digest={@digest}
           stats={@stats}
           base={@base}
-          lead={if(!@elsewhere?, do: @lead)}
+          pm={@pm}
           target={@target == "hs-digest"}
         />
 
@@ -1215,7 +1239,7 @@ defmodule OnticWeb.ProjectLive.Handover do
   attr :approved?, :boolean, required: true
   attr :archive, :any, required: true
   attr :saved_at, :any, required: true
-  attr :lead, :any, required: true
+  attr :pm, :any, required: true
   attr :elsewhere?, :boolean, required: true
   attr :unlisted, :map, required: true
   attr :no_board, :any, required: true
@@ -1274,23 +1298,28 @@ defmodule OnticWeb.ProjectLive.Handover do
           </p>
         <% true -> %>
           <p id="sources-waiting" class="text-body-sm text-graphite">
-            {if(@archive,
-              do:
-                "The archive is in. Ask the #{Ontic.Identity.pm_label()} to search it and propose sources.",
-              else: "The #{Ontic.Identity.pm_label()} proposes sources once you import the archive."
-            )}
+            {cond do
+              @archive && @elsewhere? ->
+                "The archive is in. The PM runs on another machine and cannot search it. Make this machine the host above, and the PM here proposes sources."
+
+              @archive ->
+                "The archive is in. Ask the #{Ontic.Identity.pm_label()} to search it and propose sources."
+
+              true ->
+                "The #{Ontic.Identity.pm_label()} proposes sources once you import the archive."
+            end}
           </p>
       <% end %>
       <:foot :if={not @approved? and (@list != nil or (@archive != nil and not @elsewhere?))}>
         <%= if @list do %>
           <.button
-            :if={@lead}
+            :if={@pm}
             id="ask-pm-change"
-            aria-label={"Ask #{@lead.name} to change it"}
+            aria-label={"Ask #{@pm.name} to change it"}
             intent={:tertiary}
-            navigate={"/chat/" <> @lead.slug}
+            navigate={@pm.path}
           >
-            Ask {@lead.name}
+            Ask {@pm.name}
           </.button>
           <.button
             id="approve-sources"
@@ -1303,7 +1332,7 @@ defmodule OnticWeb.ProjectLive.Handover do
         <% else %>
           <.button
             id="ask-pm-propose"
-            aria-label={"Ask PM for sources" <> if(@lead, do: ", " <> @lead.name, else: "")}
+            aria-label={"Ask PM for sources" <> if(@pm, do: ", " <> @pm.name, else: "")}
             intent={:tertiary}
             phx-click="hs-ask-pm"
             class="ml-auto max-w-full text-left"
@@ -1536,7 +1565,7 @@ defmodule OnticWeb.ProjectLive.Handover do
   attr :digest, :any, required: true
   attr :stats, :map, required: true
   attr :base, :string, required: true
-  attr :lead, :any, required: true
+  attr :pm, :any, required: true
   attr :target, :boolean, required: true
 
   defp digest_step(assigns) do
@@ -1584,13 +1613,13 @@ defmodule OnticWeb.ProjectLive.Handover do
       <% end %>
       <:foot :if={@open?}>
         <.button
-          :if={@lead}
+          :if={@pm}
           id="ask-pm-digest"
-          aria-label={"Ask #{@lead.name} about the digest"}
+          aria-label={"Ask #{@pm.name} about the digest"}
           intent={:tertiary}
-          navigate={"/chat/" <> @lead.slug}
+          navigate={@pm.path}
         >
-          Ask {@lead.name}
+          Ask {@pm.name}
         </.button>
         <.button
           id="digest-thumbs-up"

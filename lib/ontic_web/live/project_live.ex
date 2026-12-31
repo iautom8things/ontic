@@ -66,6 +66,7 @@ defmodule OnticWeb.ProjectLive do
   alias OnticWeb.Components.FactAuthorSheet
 
   alias OnticWeb.ProjectLive.{
+    AskThere,
     Facts,
     FactsLine,
     Form,
@@ -3088,6 +3089,9 @@ defmodule OnticWeb.ProjectLive do
       when kind in [:project_offer, :set_up_project],
       do: {:noreply, SetUp.answered(socket, key, result)}
 
+  def handle_async({:ask_there, _pm, _said, _before, _text} = asked, result, socket),
+    do: {:noreply, AskThere.answered(socket, asked, result)}
+
   def handle_async({:make_lead, instance}, result, socket),
     do: {:noreply, socket |> Leading.given(instance, result) |> assign_leads()}
 
@@ -4584,7 +4588,7 @@ defmodule OnticWeb.ProjectLive do
           <% @tab == "backfill" -> %>
             <BackfillTab.tab
               project={@project}
-              lead={if(!@led_there, do: @lead_chat || @lead)}
+              pm={AskThere.pm(assigns)}
               stats={@stats}
               scan={@bf_scan}
               selected={@bf_selected}
@@ -4612,6 +4616,7 @@ defmodule OnticWeb.ProjectLive do
               project={@project}
               lead={@lead_chat || @lead}
               elsewhere?={@led_there != nil}
+              pm={AskThere.pm(assigns)}
               stats={@stats}
               questions={@questions}
               typed={@typed}

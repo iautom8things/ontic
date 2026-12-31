@@ -100,6 +100,7 @@ defmodule Ontic.PhoneProbes do
       "seed-linked-projects" => &seed_wave44/0,
       "seed-linked-menu" => &seed_wave45/0,
       "seed-project-there" => &seed_wave48/0,
+      "seed-ask-there" => &seed_wave50/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -1891,6 +1892,31 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
+  # The PMs of Cedar and Harbor run on sparebox. Harbor takes over from somebody.
+  defp seed_wave50 do
+    seed_wave44()
+    pin = %{"number" => 1, "machine" => "sparebox", "at" => "2026-12-20T10:00:00Z"}
+
+    Store.update("sparebox", fn peer ->
+      update_in(peer.snapshot["leads"], fn leads ->
+        cedar = leads |> Enum.find(&(&1["slug"] == "cedar")) |> Map.put("lead_pin", pin)
+        lead = %{"slug" => "harbor-pm", "name" => "Harbor lead"}
+        harbor = Map.merge(cedar, %{"slug" => "harbor", "name" => "Harbor", "lead" => lead})
+        [cedar, harbor | Enum.reject(leads, &(&1["slug"] == "cedar"))]
+      end)
+    end)
+
+    for slug <- ~w(cedar harbor) do
+      project = Ontic.Projects.get_by_slug(slug, as: :owner)
+      {:ok, project} = Ontic.Projects.LeadPin.learn(project, pin, "sparebox")
+
+      if slug == "harbor",
+        do: {:ok, _} = Ontic.Projects.update(:owner, project, %{handover_from: "harbor-chief"})
+    end
+
+    changed("sparebox")
+  end
+
   defp cedar_tickets(limit) do
     titles = [
       "Repair the crane rail",
@@ -2949,6 +2975,10 @@ defmodule Ontic.PhoneProbes do
           _other ->
             Req.Test.json(conn, %{"boards" => [], "rows" => [], "total" => 0, "closed" => 0})
         end
+
+      %{path_info: ["peer", "v1", "operator", "threads", pm, "send"]} = conn
+      when pm in ~w(cedar-pm harbor-pm) ->
+        Req.Test.json(conn, %{"state" => "queued"})
 
       %{request_path: "/peer/v1/projects/cedar"} = conn ->
         board = %{"slug" => "quay", "name" => "quay", "domain" => "work"}
