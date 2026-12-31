@@ -252,4 +252,19 @@ defmodule OnticWeb.TimelineTest do
 
     fact
   end
+
+  @tag spec: "ontic.web.shell.req.stamps"
+  test "a change stands under its month on the reader's clock" do
+    # New Year in Tokyo, and still December in New York.
+    entries = [%{kind: :fact_change, at: ~U[2025-12-31 20:00:00Z]}]
+
+    for {zone, month} <- [{"Asia/Tokyo", "January 2026"}, {"America/New_York", "December 2025"}] do
+      Ontic.Stamp.configure(%{"zone" => zone})
+
+      assert [%{kind: :month, at: at}, _change] =
+               Ontic.Ontology.Timeline.decorate(entries, nil, false)
+
+      assert Calendar.strftime(at, "%B %Y") == month
+    end
+  end
 end

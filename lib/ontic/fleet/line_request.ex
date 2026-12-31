@@ -21,6 +21,7 @@ defmodule Ontic.Fleet.LineRequest do
   alias OnticWeb.AgentEndpoint
   alias OnticWeb.Peer.LineRoutes
 
+  @headers ~w(accept if-none-match x-ontic-serves) ++ Ontic.Stamp.header_names()
   @piece 256 * 1024
   # A piece shorter than this gains nothing from being packed.
   @pack_from 1024
@@ -72,7 +73,7 @@ defmodule Ontic.Fleet.LineRequest do
       sent =
         for [name, value] <- List.wrap(asked["headers"]),
             is_binary(value),
-            name in ~w(accept if-none-match x-ontic-serves),
+            name in @headers,
             do: {name, value}
 
       %Plug.Conn{

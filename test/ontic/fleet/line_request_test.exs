@@ -140,6 +140,18 @@ defmodule Ontic.Fleet.LineRequestTest do
     end
   end
 
+  @tag spec: "ontic.web.shell.req.stamps"
+  test "the reader's clock goes over the connection too", %{s: s} do
+    ended = ~U[2026-01-15 12:02:30.000000Z]
+    row = %{status: :ended, end_reason: :crashed, ended_at: ended, harness: :claude}
+    ToolsHelpers.session!(s.pm, Map.put(row, :started_at, ended))
+    connect!()
+    follow!()
+    Ontic.Stamp.configure(%{"zone" => "Asia/Tokyo", "clock" => "24"})
+    assert {200, body} = over_line("/peer/v1/operator/threads/triage-pm")
+    assert body =~ "mid-turn on Jan 15 2026 at 21:02" or body =~ "mid-turn on Jan 15 at 21:02"
+  end
+
   test "a picture goes into its file here, whole and as a direct link gives it" do
     connect!()
     follow!()

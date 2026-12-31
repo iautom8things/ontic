@@ -26,12 +26,14 @@ defmodule OnticWeb.AgentRouter do
   # Every operator route passes both. Scope refuses a link with one domain what it has no
   # rule for.
   pipeline :peer_operator do
+    plug OnticWeb.Peer.ReaderClock
     plug :require_peer_operator
     plug :hold_while_stopping
     plug OnticWeb.Peer.Scope
   end
 
   pipeline :peer_agent do
+    plug OnticWeb.Peer.ReaderClock
     plug OnticWeb.Peer.PeerAuth, allow: [:agent_work, :agent_personal]
     plug OnticWeb.Peer.AgentMay
   end
