@@ -70,7 +70,7 @@ defmodule Ontic.Threads.Lineage do
       for %{presence: presence} = helper <- (own && own[:helpers]) || [], presence in @busy do
         helper
         |> member(:helper)
-        |> Map.merge(%{key: "helper:" <> helper.slug, host: own[:instance]})
+        |> Map.merge(%{key: helper_key(helper, own[:instance]), host: own[:instance]})
       end
 
     {running, idle} =
@@ -82,6 +82,10 @@ defmodule Ontic.Threads.Lineage do
 
     %{parent: parent(from, own, rows), running: running ++ helpers, idle: idle}
   end
+
+  # As the other keys, so that its machine knows it when it is asked what it does.
+  defp helper_key(helper, nil), do: "helper:" <> helper.slug
+  defp helper_key(helper, machine), do: machine <> ":helper:" <> helper.id
 
   # The lead a row falls to for want of its own starter is no answer.
   defp started_from(row), do: row[:opened_by] || row[:source]

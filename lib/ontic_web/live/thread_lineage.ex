@@ -191,7 +191,7 @@ defmodule OnticWeb.ThreadLineage do
 
         <div :if={@parent} id="lineage-parent">
           <.part_head label="Spawned by" />
-          <.member member={@parent} parent />
+          <.member member={@parent} parent place={@place} />
         </div>
         <div :if={@running != []} id="lineage-running">
           <.part_head label="Running" count={length(@running)} />
@@ -376,7 +376,7 @@ defmodule OnticWeb.ThreadLineage do
           phx-target={@target}
           class={[row(), "cursor-pointer rounded-md text-left hover:bg-hover"]}
         >
-          <.member_words member={@member} parent={false} />
+          <.member_words member={@member} parent={false} place={@place} />
           <.icon
             name="hero-chevron-down-micro"
             class={["size-4 shrink-0 text-icon", @open? && "rotate-180"]}
@@ -388,7 +388,7 @@ defmodule OnticWeb.ThreadLineage do
           <h5 class="flex min-h-7 items-center justify-between text-caption text-graphite">
             {phase.name}<span>{phase_word(phase.state)}</span>
           </h5>
-          <.member :for={member <- phase.members} member={member} room={@room} />
+          <.member :for={member <- phase.members} member={member} place={@place} room={@room} />
         </li>
         <li :if={path = Lineage.card(@member)}>
           <.button
@@ -457,7 +457,12 @@ defmodule OnticWeb.ThreadLineage do
     ~H"""
     <.stoppable member={@member} target={nil} place={@place} room={@room}>
       <div id={dom(@member)} data-lineage={@member.key} class={row()}>
-        <.member_words member={@member} parent={@parent} arrow={@room[:arrow?]} />
+        <.member_words
+          member={@member}
+          parent={@parent}
+          place={@place}
+          arrow={@room[:arrow?]}
+        />
       </div>
     </.stoppable>
     """
@@ -477,7 +482,12 @@ defmodule OnticWeb.ThreadLineage do
         patch={@member.path <> "?workbench=all"}
         class={[row(), "rounded-md hover:bg-hover"]}
       >
-        <.member_words member={@member} parent={@parent} arrow={@room[:arrow?]} />
+        <.member_words
+          member={@member}
+          parent={@parent}
+          place={@place}
+          arrow={@room[:arrow?]}
+        />
       </.link>
     </.stoppable>
     """
@@ -489,6 +499,7 @@ defmodule OnticWeb.ThreadLineage do
 
   attr :member, :map, required: true
   attr :parent, :boolean, required: true
+  attr :place, :any, required: true
   attr :arrow, :boolean, default: false, doc: "keeps the room of the arrow that other rows have"
 
   defp member_words(assigns) do
@@ -519,7 +530,12 @@ defmodule OnticWeb.ThreadLineage do
         </span>
       </span>
     </span>
-    <Marks.instance_tag :if={@member.host} name={@member.host} variant={:pill} class="max-w-24" />
+    <Marks.instance_tag
+      :if={elsewhere?(@member, @place)}
+      name={@member.host}
+      variant={:pill}
+      class="max-w-24"
+    />
     <.clock
       :if={!@parent && @member.presence == :working && @member.since}
       id={dom(@member) <> "-clock"}
@@ -530,6 +546,10 @@ defmodule OnticWeb.ThreadLineage do
     <span :if={@arrow} class="size-4 shrink-0"></span>
     """
   end
+
+  # The page of a linked thread names its machine in the header, so a row names another one alone.
+  defp elsewhere?(%{host: host}, {host, _slug}), do: false
+  defp elsewhere?(%{host: host}, _place), do: host != nil
 
   attr :member, :map, required: true
 

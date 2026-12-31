@@ -2617,7 +2617,7 @@ defmodule OnticWeb.ThreadLive.Home do
   defp in_scope?(%{home_on: true}, _row), do: true
 
   defp in_scope?(%{remote: %{offline: false} = remote, attention: attention}, row),
-    do: row in OnticWeb.ThreadLive.Remote.holds(attention, remote)
+    do: OnticWeb.ThreadLive.Remote.answers?(attention, remote, row)
 
   defp in_scope?(_assigns, _row), do: false
 

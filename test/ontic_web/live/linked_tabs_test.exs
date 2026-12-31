@@ -145,6 +145,7 @@ defmodule OnticWeb.LinkedTabsTest do
           Req.Test.json(
             conn,
             cond do
+              path =~ "/operator/approvals/" -> %{"outcome" => "kept"}
               path =~ "/pr_watches/watch" -> %{"repo_slug" => "org/tunnel", "pr_number" => 14}
               path =~ "/act/take_back" -> %{"message_id" => "m-hook", "text" => "Dig on"}
               path =~ "/act/chat_" -> %{"chat" => %{"settled_at" => DateTime.utc_now()}}
@@ -189,20 +190,33 @@ defmodule OnticWeb.LinkedTabsTest do
     assert_patch(view, @path <> "?evidence=latest")
   end
 
-  @tag spec: "ontic.web.threads.req.linked_answers"
-  test "Review in Ledger opens the answer dialog on that item", c do
-    detail = %{"hold" => OnticWeb.Peer.OperatorController.hold_json(c.hold)}
-
-    item = %{
-      "id" => "decision-h-9312",
-      "kind" => "decision_ask",
-      "group" => "decide",
-      "title" => "Which way",
-      "thread" => "triage-pm",
-      "detail" => detail,
-      "digest" => Ontic.Fleet.Remote.digest(detail)
+  defp waits(c, fields \\ %{}) do
+    payload = %{
+      "topic" => "Which way",
+      "question" => "Left or right?",
+      "impact" => "Left takes a week longer.",
+      "recommendation" => "Left",
+      "options" => ["Left", "Right"]
     }
 
+    hold = %{c.hold | payload: payload}
+    detail = %{"hold" => OnticWeb.Peer.OperatorController.hold_json(hold)}
+
+    Map.merge(
+      %{
+        "id" => "decision-h-9312",
+        "kind" => "decision_ask",
+        "group" => "decide",
+        "title" => "Which way",
+        "thread" => "triage-pm",
+        "detail" => detail,
+        "digest" => Ontic.Fleet.Remote.digest(detail)
+      },
+      fields
+    )
+  end
+
+  defp ledger!(c, item) do
     annex!(fn name -> RemoteTabs.json(Thread.load("triage-pm"), name, :all) end, %{
       "waiting" => [item]
     })
@@ -210,8 +224,36 @@ defmodule OnticWeb.LinkedTabsTest do
     {:ok, view, _html} = live(c.conn, @path)
     tab!(view, "ledger")
     refute has_element?(view, "#ledger-hold-home-#{c.hold.id}")
-    view |> element("#ledger-hold-answer-#{c.hold.id}") |> render_click()
-    assert has_element?(view, "#act-object-peer-annex--decision-ask-h-9312", "Left or right?")
+    view
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_answers"
+  test "Ledger answers a decision in place, with what it means and their words", c do
+    view = ledger!(c, waits(c))
+    card = "#ledger-decision-ask-#{c.hold.id}"
+    assert has_element?(view, card, "Left or right?")
+    assert has_element?(view, card, "Left takes a week longer.")
+    assert has_element?(view, card, "Recommended choice · Left")
+    # Their draft is the one of the same card on Home and in the workbench.
+    assert has_element?(view, "#{card} [data-row^='peer-annex']")
+
+    view
+    |> element("#ledger-dec-opt-#{c.hold.id}-1", "Right")
+    |> render_click(%{"note" => "Rain"})
+
+    path = "/peer/v1/operator/approvals/decision_ask/decision-h-9312"
+    digest = waits(c)["digest"]
+
+    assert_receive {:posted, ^path,
+                    %{
+                      "decision" => "decide",
+                      "choice" => "Right",
+                      "note" => "Rain",
+                      "digest" => ^digest
+                    }}
+
+    render_async(view)
+    refute has_element?(view, card)
   end
 
   test "Ledger shows what annex's thread has, and its buttons run there", c do
@@ -219,7 +261,7 @@ defmodule OnticWeb.LinkedTabsTest do
     {:ok, view, _html} = live(c.conn, @path)
     view |> element("#inspector-toggle") |> render_click()
     view |> element("#evidence-drawer [data-value=ledger]") |> render_click()
-    assert_patch(view, @path <> "?evidence=latest")
+    assert_patch(view, @path <> "?evidence=overview")
     assert_patch(view, @path)
     render_async(view)
 

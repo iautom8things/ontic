@@ -1030,7 +1030,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     render_hook(view, "toggle_diff", %{})
     refute has_element?(view, "#toast-info, #toast-error")
     render_hook(view, "toggle_inspector", %{})
-    assert_patch(view, path <> "?evidence=latest")
+    assert_patch(view, path <> "?evidence=overview")
   end
 
   defp retry_row(profile),
@@ -1292,6 +1292,9 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#entry-run-a-0 a[href$='?evidence=run-a-0']", "2 commands")
 
     view |> element("#inspector-toggle") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#evidence-drawer #call-c-1")
+    render_patch(view, "/instances/annex/chat/triage-pm?evidence=latest")
     render_async(view)
     assert has_element?(view, "#evidence-drawer #call-c-1", "Checked free space")
     # A machine that answers neither Ledger nor Context has no tab for them.
