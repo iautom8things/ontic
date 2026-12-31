@@ -207,7 +207,9 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     none = call("operator-key", :get, path <> "/activity", %{"run" => "run-x"})
     empty = %{"workers" => [], "flows" => []}
-    assert json_response(none, 200) == %{"turn" => nil, "helpers" => [], "started" => empty}
+
+    assert json_response(none, 200) ==
+             %{"turn" => nil, "next" => nil, "helpers" => [], "started" => empty}
   end
 
   @tag spec: "ontic.web.threads.req.remote_activity"
@@ -244,6 +246,31 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     assert %{"state" => "failed", "council" => "Which ledger?"} =
              Enum.find(rows, &(&1["id"] == failed.id))
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "activity names a helper that still works before twenty newer ones", %{s: s} do
+    grant!([:work, :personal])
+    asker = session!(s.pm, %{status: :idle})
+    helper = Agents.get("helper")
+
+    [first | rest] =
+      for n <- 1..23 do
+        at = DateTime.add(~U[2026-12-09 08:00:00.000000Z], n, :minute)
+        ended = if n == 1, do: %{status: :running}, else: %{status: :ended, end_reason: :finished}
+
+        attrs = %{kind: :helper, parent_session_id: asker.id, title: "Part #{n}", inserted_at: at}
+        session!(helper, Map.merge(attrs, ended))
+      end
+
+    # It owes its answer while its watcher runs.
+    {:ok, _} = Registry.register(Ontic.Runtime.Registry, Ontic.Helpers.Watcher.key(first.id), nil)
+    path = "/peer/v1/operator/threads/triage-pm/activity"
+    %{"helpers" => rows} = call("operator-key", :get, path) |> json_response(200)
+
+    newest = rest |> Enum.take(-20) |> Enum.reverse()
+    assert Enum.map(rows, & &1["id"]) == Enum.map(newest ++ [first], & &1.id)
+    assert Enum.find(rows, &(&1["id"] == first.id))["state"] == "running"
   end
 
   @tag spec: "ontic.web.threads.req.linked_started"

@@ -16,7 +16,7 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
   alias Ontic.Holds.Hold
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Swarms.{Member, Swarm}
-  alias OnticWeb.ThreadLive.{Remote, Thread}
+  alias OnticWeb.ThreadLive.{Remote, RemoteActivity, Thread}
 
   @key "over-there"
   @start ~U[2026-12-18 10:00:00.000000Z]
@@ -172,6 +172,53 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
 
     # A call of an older conversation says what it did.
     assert %{"output" => "ran One"} = ask(c, "/calls/c-0-0")
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "a turn far back is found over more than one read, with its place in the session reader",
+       c do
+    one = session!(c, 0, ["One", "Two"])
+    session!(c, 1, ["Three"], %{domain: :work})
+    session!(c, 2, ["Four"])
+    session!(c, 3, ["Five"])
+    old = for page <- pages(c, 50), %{"type" => "run"} = run <- page["entries"], do: run["id"]
+    run = List.last(old)
+
+    # One read looks through one page of the history here.
+    Ontic.TestEnv.put(:activity_windows, 1)
+    assert %{"turn" => nil, "next" => "" <> _} = ask(c, "/activity", run: run)
+
+    test = self()
+
+    read = fn run, cursor ->
+      send(test, {:read, run, cursor})
+      params = for {key, "" <> _ = value} <- [run: run, before: cursor], do: {key, value}
+      {:ok, ask(c, "/activity", params)}
+    end
+
+    assert {:ok, %{"turn" => turn, "helpers" => [], "at" => at}} =
+             RemoteActivity.read_turn(run, nil, read)
+
+    assert turn["id"] == run
+    assert [%{"call_id" => "c-0-" <> minute}] = turn["calls"]
+    seq = String.to_integer(minute) + 1
+    assert turn["reader"] == %{"session" => one.id, "turn" => seq}
+    assert_received {:read, ^run, nil}
+    assert_received {:read, ^run, ^at}
+
+    # Its work can go on in the background, and then it is read where it stood.
+    drain = fn drain -> receive do: ({:read, _, _} -> drain.(drain)), after: (0 -> :ok) end
+    drain.(drain)
+    assert {:ok, %{"turn" => ^turn}} = RemoteActivity.read_turn(run, {:at, at}, read)
+    assert_received {:read, nil, nil}
+    assert_received {:read, ^run, ^at}
+    refute_received {:read, _, _}
+
+    # A turn that is nowhere ends the search, and so does a cursor that leads nowhere.
+    assert {:ok, %{"turn" => nil}} = RemoteActivity.read_turn("run-x", nil, read)
+
+    assert %{"turn" => nil, "next" => nil} =
+             ask(c, "/activity", run: run, before: cursor(Ecto.UUID.generate()))
   end
 
   test "a conversation of the other domain and what came before it stay here", c do

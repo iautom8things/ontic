@@ -6857,10 +6857,12 @@ defmodule OnticWeb.ThreadComponents do
               %{
                 what: "A subagent's transcript",
                 error: @drawer.error,
-                records: [{"subagent", @drawer.work_id}],
-                modules: ["Ontic.Harness.Subagent", "OnticWeb.ThreadLive"]
+                records: [{"subagent", @drawer.work_id}, {"thread", @drawer[:thread]}],
+                modules: ["Ontic.Harness.Subagent", "OnticWeb.ThreadLive"],
+                there: @drawer[:there]
               }
             }
+            linked={@drawer[:linked?] == true and @drawer[:there] == nil}
           >
             {@drawer.error}
             <:retry>

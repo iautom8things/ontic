@@ -3873,13 +3873,15 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   Reads one turn of a peer's thread for Activity: `GET .../activity`, the turn
-  `run`, or the running or newest one for nil. `"turn"` is nil when there is none.
+  `run`, or the running or newest one for nil. `"turn"` is nil when there is none. With a
+  `"next"` the turn can stand further back, and a read `before` that looks on.
   """
-  @spec get_activity(String.t(), String.t(), String.t() | nil) :: {:ok, map()} | {:error, term()}
-  def get_activity(instance, slug, run),
+  @spec get_activity(String.t(), String.t(), String.t() | nil, String.t() | nil) ::
+          {:ok, map()} | {:error, term()}
+  def get_activity(instance, slug, run, before \\ nil),
     do:
       get(instance, thread_url(slug) <> "/activity",
-        params: if(run, do: [run: run], else: []),
+        params: for({key, "" <> _ = value} <- [run: run, before: before], do: {key, value}),
         receive_timeout: @update_ms
       )
 

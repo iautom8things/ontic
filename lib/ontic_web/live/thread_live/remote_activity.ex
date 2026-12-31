@@ -13,6 +13,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   """
 
   alias Ontic.{Activity, Family, Helpers, Runtime}
+  alias Ontic.Ops.Disk
   alias Ontic.Runtime.Session, as: Live
   alias Ontic.Sessions.Session
   alias Ontic.Turns.Evidence
@@ -20,13 +21,15 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   alias OnticWeb.{ThreadGuard, WorkerCards}
   alias OnticWeb.ThreadLive.{Entries, Remote, Thread}
 
-  # How many pages of a thread's history a turn is looked for in.
+  # How many pages of a thread's history one read looks for a turn in, and how many reads in a
+  # row look for it.
   @windows 60
+  @reads 40
   @output_max 256 * 1024
   # How much more of a long output one tap reads.
   @read_on_max 2 * 1024 * 1024
 
-  # The newest helpers a page lists.
+  # The newest helpers a page lists, beside those that work.
   @helpers 20
   @harnesses ~w(claude codex antigravity grok)a
   # Ends without an answer.
@@ -60,18 +63,52 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   """
   @spec turn(Thread.t(), String.t() | nil, atom(), OnticWeb.DomainFocus.focus() | :none) ::
           map() | nil
-  def turn(%Thread{} = thread, run_id, only, focus \\ :none) do
-    id = Runtime.lookup(thread.key)
+  def turn(%Thread{} = thread, run_id, only, focus \\ :none),
+    do: thread |> look(run_id, nil, only, focus) |> elem(0)
 
-    with %{} = run <- find(thread, id, run_id, nil, only, @windows) do
-      session = Remote.session(thread, id)
-      [run] = scoped([run], id || (session && session.id), focus)
-      run |> cited(focus) |> run_json()
+  @doc """
+  `turn/4` from the page before `cursor` on, or from the newest. One read looks through
+  #{@windows} pages at most. With more of them it answers no turn and the cursor to look on from.
+  """
+  @spec look(Thread.t(), String.t() | nil, String.t() | nil, atom(), term()) ::
+          {map() | nil, String.t() | nil}
+  def look(%Thread{} = thread, run_id, cursor, only, focus) do
+    id = Runtime.lookup(thread.key)
+    windows = Ontic.Env.get(:activity_windows, @windows)
+
+    case find(thread, id, run_id, Remote.window(cursor), only, windows) do
+      %{} = run ->
+        session = Remote.session(thread, id)
+        [run] = scoped([run], id || (session && session.id), focus)
+        json = run |> cited(focus) |> run_json() |> Map.put("reader", reader(run, id, only))
+        {json, nil}
+
+      {:further, window} ->
+        {nil, Remote.cursor(window)}
+
+      nil ->
+        {nil, nil}
     end
   end
 
-  defp find(_thread, _id, _run_id, _window, _only, 0), do: nil
+  # Where the session reader has the turn: its session and its number there.
+  defp reader(run, id, only) do
+    place =
+      case run do
+        %{turn_key: {_session, _seq} = key} -> key
+        %{done?: false, turn: turn} when is_integer(turn) and is_binary(id) -> {id, turn}
+        _unknown -> nil
+      end
+
+    with {session, turn} <- place,
+         true <- Scope.session?(only, session),
+         do: %{"session" => session, "turn" => turn},
+         else: (_none -> nil)
+  end
+
   defp find(_thread, _id, nil, {:session, _before, _cursor}, _only, _left), do: nil
+  defp find(_thread, _id, nil, _window, _only, 0), do: nil
+  defp find(_thread, _id, _run_id, window, _only, 0), do: {:further, window}
 
   defp find(thread, id, run_id, window, only, left) do
     {runs, cursor, state} = Remote.runs(thread, id, window, only)
@@ -147,9 +184,14 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     session
     |> Thread.helpers(Remote.reached(thread, session, only))
     |> seen.()
-    |> Enum.take(-@helpers)
-    |> Enum.reverse()
     |> Enum.map(&helper_json/1)
+    |> newest()
+  end
+
+  # One that still works stays however many started after it.
+  defp newest(helpers) do
+    {older, newest} = Enum.split(helpers, -@helpers)
+    Enum.reverse(Enum.filter(older, &(&1["state"] == "running")) ++ newest)
   end
 
   @doc """
@@ -289,10 +331,15 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       {:error, reason} when reason in [:gone, :unsupported] ->
         %{"state" => "gone"}
 
-      {:error, _reason} ->
-        %{"state" => "error"}
+      {:error, reason} ->
+        Map.merge(%{"state" => "error"}, why(reason))
     end
   end
+
+  # Why a read failed, for the words of the other machine. Any other reason can name a path.
+  defp why({:stalled, ms}) when is_integer(ms), do: %{"reason" => "stalled", "ms" => ms}
+  defp why(reason) when reason in [:eacces, :eperm], do: %{"reason" => "denied"}
+  defp why(_reason), do: %{}
 
   defp message_json(message) do
     tools = for tool <- message.tools, do: Map.take(tool, [:name, :input, :output, :error])
@@ -420,6 +467,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       at: time(json["at"]),
       since: time(json["since"]),
       done?: json["done"] != false,
+      reader: place(json["reader"]),
       calls: for(%{"call_id" => _} = call <- list(json["calls"]), do: call_words(call)),
       subagents: rows(json["subagents"]),
       jobs: rows(json["jobs"]),
@@ -433,6 +481,71 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
         )
     }
   end
+
+  defp place(%{"session" => session, "turn" => turn}) when is_integer(turn) do
+    with {:ok, id} <- Ecto.UUID.cast(session), do: {id, turn}, else: (_none -> nil)
+  end
+
+  defp place(_older), do: nil
+
+  @doc """
+  Reads the turn `run`, or the running or newest one for nil, with `read`, which takes a turn and
+  the cursor to look from. A turn far back takes more than one read, and `"at"` is where it stood.
+
+  `had` is what the page has of it (`had/1`), so nothing is looked for twice. For a turn that is
+  over, or that was nowhere, one read of the newest page tells of the helpers, and `"turn"` is
+  `:kept`.
+  """
+  @spec read_turn(String.t() | nil, had(), read()) :: {:ok, map()} | {:error, term()}
+  def read_turn(nil, _had, read), do: read.(nil, nil)
+
+  def read_turn(run, nil, read) do
+    with {:ok, %{"turn" => nil, "next" => "" <> _ = next} = first} <- read.(run, nil),
+         {:ok, turn, at} <- read_back(run, read, next, @reads),
+         do: {:ok, Map.merge(first, %{"turn" => turn, "at" => at})}
+  end
+
+  def read_turn(run, had, read) do
+    with {:ok, newest} <- read.(nil, nil) do
+      case {newest["turn"], had} do
+        {%{"id" => ^run}, _had} -> {:ok, newest}
+        {_another, {:at, at}} -> read_at(run, at, newest, read)
+        _over -> {:ok, Map.put(newest, "turn", :kept)}
+      end
+    end
+  end
+
+  defp read_at(run, at, newest, read) do
+    with {:ok, answer} <- read.(run, at),
+         do: {:ok, Map.merge(newest, %{"turn" => answer["turn"] || :kept, "at" => at})}
+  end
+
+  defp read_back(_run, _read, _cursor, 0), do: {:ok, nil, nil}
+
+  defp read_back(run, read, cursor, left) do
+    case read.(run, cursor) do
+      {:ok, %{"turn" => nil, "next" => "" <> _ = next}} -> read_back(run, read, next, left - 1)
+      {:ok, answer} -> {:ok, answer["turn"], cursor}
+      failed -> failed
+    end
+  end
+
+  @typedoc "Not looked for yet, over or nowhere, or where a turn stands whose work goes on."
+  @type had :: nil | :over | {:at, String.t() | nil}
+  @type read :: (String.t() | nil, String.t() | nil -> {:ok, map()} | {:error, term()})
+
+  @doc "What an open Activity has of its turn, for `read_turn/3`."
+  @spec had(map()) :: had()
+  def had(%{state: :none}), do: :over
+  def had(%{run: %{done?: false}} = activity), do: {:at, activity[:at]}
+
+  def had(%{run: %{subagents: agents, jobs: jobs}} = activity) do
+    if Enum.any?(agents ++ jobs, &(&1.status == :running)),
+      do: {:at, activity[:at]},
+      else: :over
+  end
+
+  def had(_activity), do: nil
 
   @doc "What a turn cited, as another machine sent it whole or as its evidence line marks it."
   @spec receipt(term()) :: map() | nil
@@ -506,8 +619,16 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
 
   def opened(drawer, %{"state" => "gone"}), do: %{drawer | state: :unavailable, messages: []}
 
-  def opened(drawer, _error),
-    do: %{drawer | state: :error, error: "That machine could not read it. Try again."}
+  def opened(drawer, failed),
+    do: %{drawer | state: :error, error: could_not(failed)}
+
+  defp could_not(%{"reason" => "stalled", "ms" => ms}) when is_integer(ms),
+    do: "That machine could not read it: #{Disk.format_error({:stalled, ms})}."
+
+  defp could_not(%{"reason" => "denied"}),
+    do: "That machine could not read it: #{Disk.format_error(:eacces)}."
+
+  defp could_not(_unsaid), do: "That machine could not read it. Try again."
 
   defp message(json) do
     tools =
