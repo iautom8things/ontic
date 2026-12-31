@@ -84,7 +84,7 @@ defmodule OnticWeb.Markdown do
 
   alias Ontic.Bw.Store
   alias Ontic.MarkdownBlocks
-  alias OnticWeb.{BuildLinks, CardLinks, CommitLinks, PageLinks, PullLinks}
+  alias OnticWeb.{BuildLinks, CardLinks, CommitLinks, OutsideLinks, PageLinks, PullLinks}
 
   @marker ~r/\[\[(f-\w+)\]\]/
   # The start of a marker still arriving at the end of a streaming prefix.
@@ -122,6 +122,8 @@ defmodule OnticWeb.Markdown do
           | {:card_ref, CardLinks.key(), :text | :again, non_neg_integer()}
           | {:commit_ref, CommitLinks.key(), :text | :code, String.t(), non_neg_integer()}
           | {:build_ref, BuildLinks.key(), String.t(), String.t(), non_neg_integer()}
+          | {:outside_ref, OutsideLinks.key(), pull_form(), String.t(), String.t(),
+             non_neg_integer()}
 
   @typedoc """
   How a pull request was named: by a link with words, by its bare address, by its number in the
@@ -240,11 +242,11 @@ defmodule OnticWeb.Markdown do
   @doc """
   The pages `text` links by hand and the UUIDs it names, as
   `{:project | :agent | :chat | :session, key}`, `{:uuid, id}`, `{:pull, key}`,
-  `{:card, ref}`, `{:commit, key}` and `{:build, version}`, once each: what a page looks up so the reply's links and chips know their
-  targets (ontic.web.threads.req.entity_links). The scan is pure.
+  `{:card, ref}`, `{:commit, key}`, `{:build, version}` and `{:outside, key}`, once each: what a
+  page looks up so the reply's links and chips know their targets (ontic.web.threads.req.entity_links). The scan is pure.
   """
   @spec entity_keys(String.t() | nil) :: [
-          {entity_kind() | :uuid | :pull | :card | :commit | :build, String.t()}
+          {entity_kind() | :uuid | :pull | :card | :commit | :build | :outside, String.t()}
         ]
   def entity_keys(nil), do: []
 
@@ -264,7 +266,8 @@ defmodule OnticWeb.Markdown do
     cards = for key <- CardLinks.keys(text), do: {:card, key}
     commits = for key <- CommitLinks.keys(text), do: {:commit, key}
     builds = for key <- BuildLinks.keys(text), do: {:build, key}
-    Enum.uniq(links ++ paths ++ uuids ++ pulls ++ cards ++ commits ++ builds)
+    outside = for key <- OutsideLinks.keys(text), do: {:outside, key}
+    Enum.uniq(links ++ paths ++ uuids ++ pulls ++ cards ++ commits ++ builds ++ outside)
   end
 
   # The path of a thing in Ontic that stands in the text with no link around it.
@@ -336,7 +339,9 @@ defmodule OnticWeb.Markdown do
   (`OnticWeb.CardLinks`). In inline code it stays code, where h-4 is a height.
   What may be a commit becomes `{:commit_ref, key, form, html, i}` (`OnticWeb.CommitLinks`), and
   what may be a build of Ontic `{:build_ref, version, label, html, i}` (`OnticWeb.BuildLinks`),
-  in the text or alone in inline code. `html` is how it reads when the page knows none.
+  in the text or alone in inline code. `html` is how it reads when the page knows none. So it is
+  with an issue of Jira, a message of Slack and an error of Sentry, by its id or its address:
+  `{:outside_ref, key, form, label, html, i}` (`OnticWeb.OutsideLinks`).
 
   `tickets: [prefix]` are prefixes of ticket ids that this machine has no board for, such as
   those of a linked machine.
@@ -637,6 +642,7 @@ defmodule OnticWeb.Markdown do
       {:card_ref, ref, _form, _i} -> ref
       {:commit_ref, key, form, html, _i} -> commit_html(key, form, html)
       {:build_ref, _version, _label, html, _i} -> html
+      {:outside_ref, _key, _form, _label, html, _i} -> html
     end)
   end
 
@@ -739,7 +745,7 @@ defmodule OnticWeb.Markdown do
   end
 
   defp written(:code, label), do: "<code>#{escape(label)}</code>"
-  defp written(:text, label), do: escape(label)
+  defp written(_text, label) when is_binary(label), do: escape(label)
 
   # What may be a commit or a build, with the HTML it has when it is none: a long hash is an id.
   defp written(entities, opts) when is_list(opts) do
@@ -747,7 +753,10 @@ defmodule OnticWeb.Markdown do
 
     for {entity, i} <- Enum.with_index(entities) do
       case entity do
-        {{kind, form}, key, label} when kind in [:commit, :build] ->
+        {{:outside, {form, url}}, key, label} ->
+          {{:outside, form, web_link(url, label)}, key, label}
+
+        {{kind, form}, key, label} when kind in [:commit, :build, :outside] ->
           {html, _none} =
             form
             |> written(label)
@@ -765,6 +774,12 @@ defmodule OnticWeb.Markdown do
           entity
       end
     end
+  end
+
+  defp web_link(url, label) do
+    links_out(
+      ~s(<a href="#{escape(url)}" target="_blank" rel="noopener noreferrer">#{escape(label)}</a>)
+    )
   end
 
   # Rewrites the inline nodes: a text node with tokens becomes raw HTML
@@ -829,7 +844,8 @@ defmodule OnticWeb.Markdown do
   # A link to one of Ontic's own pages becomes an entity slot instead.
   # One to a ticket's page becomes its ticket part, as a labeled GitHub link of it does.
   defp inline(%MDEx.Link{url: url} = link, ctx, acc) do
-    case page_part(url) || page_ticket(url) || (ctx.scan? && (internal(url) || page_pull(url))) do
+    case page_part(url) || page_ticket(url) ||
+           (ctx.scan? && (internal(url) || page_pull(url) || page_outside(url))) do
       {:part, name} ->
         text = link.nodes |> text_of_nodes() |> literal(ctx.markers) |> escape()
         {[%MDEx.Raw{literal: ~s(<span class="ontic-ink-#{name}">#{text}</span>)}], acc}
@@ -838,6 +854,13 @@ defmodule OnticWeb.Markdown do
         label = link.nodes |> text_of_nodes() |> literal(ctx.markers) |> String.trim()
         form = if label in ["", url], do: :address, else: :link
         {raw, acc} = pull_slot(key, form, if(form == :link, do: label, else: key), acc)
+        {[raw], acc}
+
+      {:outside, key} ->
+        label = link.nodes |> text_of_nodes() |> literal(ctx.markers) |> String.trim()
+        form = if label in ["", url], do: :address, else: :link
+        label = if label == "", do: url, else: label
+        {raw, acc} = entity_slot({:outside, {form, url}}, key, label, acc)
         {[raw], acc}
 
       {kind, key} ->
@@ -892,6 +915,8 @@ defmodule OnticWeb.Markdown do
 
   defp page_pull(url), do: if(key = PullLinks.key(url), do: {:pull, key})
 
+  defp page_outside(url), do: if(key = OutsideLinks.key(url), do: {:outside, key})
+
   defp ref_slot("h-" <> _ = ref, label, acc) do
     form = if {:card, ref} in acc.seen, do: :again, else: :text
     {raw, acc} = entity_slot({:card, form}, ref, label, acc)
@@ -901,6 +926,13 @@ defmodule OnticWeb.Markdown do
   defp ref_slot({:path, path}, _label, acc) do
     {kind, key} = internal(path)
     entity_slot(kind, key, path, acc)
+  end
+
+  # An id that a reply named before comes with no more words.
+  defp ref_slot({:outside, key}, label, acc) do
+    form = if {:outside, key} in acc.seen, do: :again, else: :text
+    {raw, acc} = entity_slot({:outside, form}, key, label, acc)
+    {raw, %{acc | seen: MapSet.put(acc.seen, {:outside, key})}}
   end
 
   defp ref_slot({kind, key}, label, acc) when kind in [:commit, :build],
@@ -929,9 +961,9 @@ defmodule OnticWeb.Markdown do
 
   defp pull_code(_code, _ctx, _acc), do: :error
 
-  # A commit or a build that is the whole of inline code.
+  # A commit, a build or an id of another service that is the whole of inline code.
   defp ref_code(code, %{scan?: true}, acc) do
-    case commits_and_builds(code) do
+    case refs_in(code) do
       [{0, size, {kind, key}}] when size == byte_size(code) ->
         {raw, acc} = entity_slot({kind, :code}, key, code, acc)
         {:ok, raw, acc}
@@ -943,9 +975,14 @@ defmodule OnticWeb.Markdown do
 
   defp ref_code(_code, _ctx, _acc), do: :error
 
-  defp commits_and_builds(text) do
-    commits = for {at, size, key} <- CommitLinks.scan(text), do: {at, size, {:commit, key}}
-    commits ++ for {at, size, key} <- BuildLinks.scan(text), do: {at, size, {:build, key}}
+  defp refs_in(text) do
+    for {kind, found} <- [
+          commit: CommitLinks.scan(text),
+          build: BuildLinks.scan(text),
+          outside: OutsideLinks.scan(text)
+        ],
+        {at, size, key} <- found,
+        do: {at, size, {kind, key}}
   end
 
   defp default_inline(other, ctx, acc) do
@@ -1010,7 +1047,8 @@ defmodule OnticWeb.Markdown do
   end
 
   # `text` as `{:text, text}` and `{:slot, raw}` pieces: the slugs first, then the pull
-  # requests, the decision cards, the commits and the builds in what is left.
+  # requests, the decision cards, the commits, the builds and the ids of other services in what
+  # is left.
   defp bare(text, ctx, acc) do
     {pieces, acc} = bare_slugs(text, ctx, acc)
 
@@ -1023,7 +1061,7 @@ defmodule OnticWeb.Markdown do
   defp bare_refs(text, ctx, acc) do
     {pieces, {at, acc}} =
       (PullLinks.scan(text) ++
-         CardLinks.scan(text, ctx.vocab) ++ paths_in(text) ++ commits_and_builds(text))
+         CardLinks.scan(text, ctx.vocab) ++ paths_in(text) ++ refs_in(text))
       |> Enum.sort()
       |> Enum.flat_map_reduce({0, acc}, fn {start, size, key}, {at, acc} ->
         {raw, acc} = ref_slot(key, binary_part(text, start, size), acc)
@@ -2037,6 +2075,9 @@ defmodule OnticWeb.Markdown do
 
               {{:build, _form, html}, key, label} ->
                 {{:build_ref, key, label, html, i}, n}
+
+              {{:outside, form, html}, key, label} ->
+                {{:outside_ref, key, form, label, html, i}, n}
 
               {kind, key, label} ->
                 {{:entity, kind, key, label, i}, n}

@@ -55,6 +55,7 @@ surface:
   - lib/ontic_web/card_links.ex
   - lib/ontic_web/commit_links.ex
   - lib/ontic_web/build_links.ex
+  - lib/ontic_web/outside_links.ex
   - lib/ontic/activity.ex
 decisions:
   - ontic.decision.one_launch_path
@@ -696,6 +697,10 @@ decisions:
 - id: ontic.web.threads.req.links_between_machines
   priority: must
   statement: "`OnticWeb.PageLinks.place/2` says where a path of Ontic that an agent wrote opens for whoever reads it. A path with no machine in it means the machine that runs the agent. In /instances/<name>/ the name is the one that this machine has for the other, its own name included (ontic.access.req.machine_names): it opens under the name that the reading machine has for it, or as a page of the reading machine itself. It holds for a link by hand and for the bare path of a project, agent, thread or session in the text, which reads as its name or, where the page knows none, as thread or session. It holds in replies, council answers, side chats, swarms, summaries and helper transcripts, and in what a card says: question, impact, reason, what stands beside a choice, and the answers of its chat, on Home, in the workbench, in a dialog and on the phone. A held call of a linked machine keeps that machine in `Hold.instance`. A link to a page that nobody gets to from here keeps its words with a quiet Not reachable from here behind them, and its address never shows. A link to the thread that the page shows reads as this thread and leads nowhere. A line with no room for Markdown shows the words of a link alone (`OnticWeb.Markdown.plain/1`). Agents are told to write the path that a tool returned, or /chat/<id> for a thread of their own machine, and never the name of their own machine."
+  stability: evolving
+- id: ontic.web.threads.req.outside_links
+  priority: must
+  statement: "A Jira issue, a Slack message and a Sentry error that an agent names, by its address (a link or bare) or by its id in the text or alone in inline code, is a `{:outside_ref, key, form, label, html, i}` part, outside fences and headings. `OnticWeb.OutsideLinks.find/1` looks them up in one read with the page's other links, in the events that this machine keeps for a week (ontic.events.records) and in the incidents of watched Sentry projects (ontic.sentry.rows), and asks Jira, Slack and Sentry nothing. A Jira issue with an event says who changed it last and when. One without is a plain link, whose hover says its key alone, while the events of its project name exactly one site. A project that no event names, or that two sites have, gives none. A Slack message says who wrote it and in which channel or that it was a direct message, and never what it says. A Sentry error of an incident says its type, as far as `Ontic.Sentry.Known` lets it be shown, and how often it came. One known by an event alone says its id, since the title comes from outside. An id that fits two things links nowhere. What Ontic does not know, or the domain focus hides, reads as it was written: an address as a link and an id as text. An id that the reply named before links with no more words. Each opens where it is, at an address that Ontic checked. A name from outside is one line, cut at 40 characters. In a thread on a linked machine (ontic.web.threads.req.linked_refs) that machine sends what it knows of them over a link that serves their domain. The looking machine checks each address, and once a message is done it adds what its own events know of the others, by its own focus, since a login can be there alone."
   stability: evolving
 - id: ontic.web.threads.req.linked_refs
   priority: must
@@ -1966,6 +1971,7 @@ decisions:
     - ontic.web.threads.req.card_links
     - ontic.web.threads.req.commit_links
     - ontic.web.threads.req.build_links
+    - ontic.web.threads.req.outside_links
     - ontic.web.threads.req.links_between_machines
     - ontic.web.threads.req.linked_refs
     - ontic.web.threads.req.delegated_holds_queue

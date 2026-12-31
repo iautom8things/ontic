@@ -37,6 +37,7 @@ defmodule OnticWeb.ThreadComponents do
     ObjectComponents,
     OwnWorkComponents,
     PageLinks,
+    OutsideLinks,
     PullLinks,
     SessionComponents,
     ShellComponents,
@@ -5413,6 +5414,23 @@ defmodule OnticWeb.ThreadComponents do
     end
   end
 
+  # What Ontic knows of an issue, a message or an error elsewhere
+  # (ontic.web.threads.req.outside_links).
+  defp prose_part(%{part: {:outside_ref, key, form, label, html, i}} = assigns) do
+    case Entities.lookup(assigns.links, :outside, key) do
+      %{} = thing ->
+        assigns = assign(assigns, i: i, thing: thing, form: form, label: label)
+
+        ~H"""
+        <.outside_ref id={"#{@id}-outside-#{@i}"} thing={@thing} form={@form} label={@label} />
+        """
+
+      _hidden_or_unknown ->
+        assigns = assign(assigns, :html, html)
+        ~H"{raw(@html)}"
+    end
+  end
+
   # Names before ids: a project or agent written as its bare slug or path reads as its name.
   # Words the agent chose for a link read as written. A link that leads nowhere says so, and so
   # does one to the thread that the page shows.
@@ -5531,6 +5549,44 @@ defmodule OnticWeb.ThreadComponents do
     ><.icon name="hero-code-bracket-square-micro" class="size-3.5 text-graphite" /><span class="md-entity-title">{@words}</span><span :if={@says} class="md-entity-meta ml-(--o-sp-0_5)! whitespace-normal! text-graphite"> {@says}</span><span :if={@away?} class="hero-arrow-top-right-on-square-micro md-url-icon" aria-hidden="true"></span></.link>
     """
   end
+
+  @doc """
+  A Jira issue, a Slack message or a Sentry error named in prose
+  (ontic.web.threads.req.outside_links): the words the agent wrote for it, or its name where they
+  wrote its address alone, then in gray what Ontic knows more (`OnticWeb.OutsideLinks.says/2`).
+  It opens where it is. An issue of which Ontic knows only the place is a plain link, and so is an
+  id that the reply named before (`form` :again).
+  """
+  attr :id, :string, required: true
+  attr :thing, :map, required: true, doc: "what `OnticWeb.OutsideLinks.find/1` knows"
+  attr :form, :atom, required: true
+  attr :label, :string, required: true
+
+  def outside_ref(assigns) do
+    %{thing: thing, form: form, label: label} = assigns
+    words = if form == :address, do: thing.name, else: label
+    plain? = form == :again or OutsideLinks.plain?(thing)
+    says = if not plain?, do: OutsideLinks.says(thing, words)
+    assigns = assign(assigns, words: words, says: says, plain?: plain?)
+
+    ~H"""
+    <a
+      href={@thing.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      id={@id}
+      class={if !@plain?, do: "o-chip relative text-ink"}
+      data-entity="outside"
+      data-entity-name={@thing.name}
+      title={OutsideLinks.hover(@thing)}
+      phx-no-format
+    ><.icon :if={!@plain?} name={outside_icon(@thing.service)} class="size-3.5 text-graphite" /><span class={if !@plain?, do: "md-entity-title"}>{@words}</span><span :if={@says} class="md-entity-meta ml-(--o-sp-0_5)! whitespace-normal! text-graphite"> {@says}</span><span class="hero-arrow-top-right-on-square-micro md-url-icon" aria-hidden="true"></span></a>
+    """
+  end
+
+  defp outside_icon(:jira), do: "hero-bookmark-square-micro"
+  defp outside_icon(:slack), do: "hero-chat-bubble-left-micro"
+  defp outside_icon(:sentry), do: "hero-bug-ant-micro"
 
   @doc """
   A decision card named in prose (ontic.web.threads.req.card_links): its title, then its ref and

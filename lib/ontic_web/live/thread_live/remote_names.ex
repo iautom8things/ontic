@@ -10,7 +10,9 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
 
   The pull requests and the decision cards that a message names go the same way
   (ontic.web.threads.req.linked_refs), with the state they have as the message goes out. So do the
-  commits and the builds, and the looking machine builds the address of each itself.
+  commits and the builds, and the looking machine builds the address of each itself. The Jira
+  issues, Slack messages and Sentry errors go along too (ontic.web.threads.req.outside_links). The
+  looking machine checks their addresses, and adds what it knows itself of the others.
   """
   import Ecto.Query, only: [from: 2]
 
@@ -22,13 +24,15 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
   alias Ontic.Search.PullRequests
   alias Ontic.Sessions.Session
   alias OnticWeb.Peer.Scope
-  alias OnticWeb.{BuildLinks, CardLinks, CommitLinks, DomainFocus, Entities, Markdown, PullLinks}
+  alias OnticWeb.{BuildLinks, CardLinks, CommitLinks, DomainFocus, Entities, Markdown}
+  alias OnticWeb.{OutsideLinks, PullLinks}
 
   @kinds ~w(project agent chat session uuid)a
-  @refs ~w(pull card commit build)a
+  @refs ~w(pull card commit build outside)a
   @shown ~w(project agent thread session)a
   @harnesses ~w(claude codex antigravity grok)a
   @domains ~w(work personal)a
+  @services ~w(jira slack sentry)a
 
   ## The machine that runs the thread
 
@@ -180,6 +184,13 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
 
   defp ref_json({:build, version}, _build, _threads), do: %{"kind" => :build, "key" => version}
 
+  defp ref_json({:outside, key}, thing, _threads) do
+    thing
+    |> Map.take(~w(service name who at count href)a)
+    |> Map.new(fn {field, value} -> {to_string(field), value} end)
+    |> Map.merge(%{"kind" => :outside, "key" => key})
+  end
+
   defp ref_json({:card, ref}, card, threads) do
     if slug = threads[ref],
       do: %{
@@ -241,6 +252,7 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
     for row <- rows do
       with names when is_list(names) <- row["names"] do
         known = for name <- names, entity = entity(name, instance), into: %{}, do: entity
+        known = Map.merge(outside_here(row, known), known)
         vocab = for {{kind, slug}, _} <- known, kind in [:project, :agent], do: {slug, kind}
         %{named: true, vocab: Map.new(vocab), known: known}
       else
@@ -248,6 +260,17 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
       end
     end
   end
+
+  # The login of another service can be on the looking machine alone, and then only that one has
+  # the events. It is asked once a message is done.
+  defp outside_here(%{"done" => true, "text" => "" <> text}, known) do
+    keys =
+      for {:outside, key} = ref <- Markdown.entity_keys(text), ref not in Map.keys(known), do: key
+
+    for {key, %{} = thing} <- OutsideLinks.find(keys), into: %{}, do: {{:outside, key}, thing}
+  end
+
+  defp outside_here(_row, _known), do: %{}
 
   @doc "The names of several messages as one, or nil when no message came with any."
   @spec merge([map() | nil]) :: map() | nil
@@ -326,6 +349,27 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
   # Builds are the same everywhere, and this machine's update page has to know this one.
   defp entity(%{"kind" => "build", "key" => "" <> version}, _instance) do
     if build = BuildLinks.find([version])[version], do: {{:build, version}, build}
+  end
+
+  defp entity(%{"kind" => "outside"} = json, _instance) do
+    with %{"key" => "" <> key, "name" => "" <> name, "href" => "" <> href} <- json,
+         [^key] <- OutsideLinks.keys(key),
+         service when service != nil <- atom(json["service"], @services),
+         "" <> href <- OutsideLinks.address(service, href) do
+      {{:outside, key},
+       %{
+         kind: :outside,
+         service: service,
+         name: PullLinks.cut(name),
+         who: if(is_binary(json["who"]), do: PullLinks.cut(json["who"])),
+         at: time(json["at"]),
+         count: if(is_integer(json["count"]), do: json["count"]),
+         href: href,
+         scope: atom(json["domain"], @domains)
+       }}
+    else
+      _unreadable -> nil
+    end
   end
 
   defp entity(%{"key" => "" <> key, "name" => "" <> name, "path" => "" <> path} = json, instance) do

@@ -17,7 +17,8 @@ defmodule OnticWeb.Entities do
   alias Ontic.{Helpers, Repo, Threads}
   alias Ontic.Agents.Version
   alias Ontic.Domains.ProfileDomain
-  alias OnticWeb.{BuildLinks, CardLinks, CommitLinks, DomainFocus, Markdown, PageLinks, PullLinks}
+  alias OnticWeb.{BuildLinks, CardLinks, CommitLinks, DomainFocus, Markdown}
+  alias OnticWeb.{OutsideLinks, PageLinks, PullLinks}
   alias Ontic.Agents.{Agent, Icon, Presence}
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
@@ -25,8 +26,16 @@ defmodule OnticWeb.Entities do
   alias Ontic.Workers.Worker
 
   @type key ::
-          {:project | :agent | :chat | :session | :uuid | :pull | :card | :commit | :build,
-           String.t()}
+          {:project
+           | :agent
+           | :chat
+           | :session
+           | :uuid
+           | :pull
+           | :card
+           | :commit
+           | :build
+           | :outside, String.t()}
 
   @type entity :: %{
           required(:kind) => :project | :agent | :thread | :session | :page,
@@ -277,6 +286,7 @@ defmodule OnticWeb.Entities do
     {cards, keys} = Enum.split_with(keys, &match?({:card, _ref}, &1))
     {commits, keys} = Enum.split_with(keys, &match?({:commit, _key}, &1))
     {builds, keys} = Enum.split_with(keys, &match?({:build, _version}, &1))
+    {outside, keys} = Enum.split_with(keys, &match?({:outside, _key}, &1))
     {by_id, by_slug} = Enum.split_with(keys, &(id_of(&1) != nil))
 
     pulls
@@ -285,6 +295,7 @@ defmodule OnticWeb.Entities do
     |> Map.merge(cards(cards))
     |> Map.merge(kind(:commit, CommitLinks.find(Enum.map(commits, &elem(&1, 1)), repo)))
     |> Map.merge(kind(:build, BuildLinks.find(Enum.map(builds, &elem(&1, 1)))))
+    |> Map.merge(kind(:outside, OutsideLinks.find(Enum.map(outside, &elem(&1, 1)))))
     |> Map.merge(find_ids(by_id))
     |> Map.merge(Map.new(by_slug, &{&1, find_slug(&1)}))
   end
