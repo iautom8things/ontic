@@ -797,8 +797,14 @@ defmodule Ontic.Bw do
     end
   end
 
-  defp board(_actor, _board, _opts),
-    do: {:error, "board is required. Use the absolute path of a configured board."}
+  # An agent that names no board gets the one of its project, so here there is none.
+  defp board(actor, _board, opts) do
+    {:error,
+     "No board was given, and this session has no project with a linked board. " <>
+       "Give the absolute path of a configured board, or ask #{Ontic.Identity.display_name()} " <>
+       "to link one on the project's page: Board tab, Link board. " <>
+       configured(opts[:scope] || scope(actor))}
+  end
 
   @doc "Checks a candidate board after applying the path scope."
   def check_board(board, scope) do
