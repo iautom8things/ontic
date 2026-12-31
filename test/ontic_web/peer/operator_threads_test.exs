@@ -2750,11 +2750,16 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
       assert %{"parent_thread_slug" => slug, "starter_name" => "Secret plan"} = row(rose, :all)
       assert slug == c.lead.id
-      assert %{"completed_24h" => 1, "completed_7d" => 1} = row(c.lead, :all)
+      parts = [0, 0, 0, 0, 0, 0, 0, 1]
+
+      assert %{"completed_24h" => 1, "completed_3h" => ^parts, "completed_7d" => 1} =
+               row(c.lead, :all)
 
       hidden = row(rose, :personal)
       for key <- ~w(parent_thread_slug starter_name opener), do: refute(Map.has_key?(hidden, key))
-      refute Map.has_key?(row(c.lead, :work), "completed_24h")
+
+      for key <- ~w(completed_24h completed_3h),
+          do: refute(Map.has_key?(row(c.lead, :work), key))
 
       # Without its parent's row it stands under a lead they may see. The name stays hidden.
       {:ok, _} = Ontic.Threads.settle(c.lead)

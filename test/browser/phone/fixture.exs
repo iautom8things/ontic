@@ -124,6 +124,8 @@ defmodule Ontic.PhoneProbes do
       "lineage-turn" => &turn_wave39/0,
       "seed-side-by-side" => fn -> seed_wave21("print-room", %{pace: true}) end,
       "ask-workbench" => &ask_wave35/0,
+      "seed-skyline" => &seed_wave57/0,
+      "seed-skyline-project" => &seed_wave57_project/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
       end,
@@ -1639,6 +1641,131 @@ defmodule Ontic.PhoneProbes do
       %{"event" => "text_delta", "message_id" => "crew", "text" => "One agent reads the rules."},
       %{"event" => "message_done", "message_id" => "crew"}
     ])
+  end
+
+  # Rows of every kind with work finished under them in the last day: eight counts each, the
+  # oldest first.
+  defp seed_wave57 do
+    now = DateTime.utc_now()
+    owner = Agents.get(Ontic.Threads.plain_slug())
+
+    rows = [
+      {"Tide table", [1, 0, 0, 2, 0, 0, 1, 0], %{}},
+      {"Crane slots for January", [0, 0, 3, 1, 0, 2, 3, 4], %{usage: %{"input" => 1_240_000}}},
+      {"Harbor rebuild", [2, 5, 9, 4, 0, 6, 12, 8], %{status: :running, below: 3}},
+      {"Dredging plan", [0, 0, 1, 2, 0, 3, 4, 5], %{ask: 57, below: 2}},
+      {"Quay lights", [0, 0, 0, 0, 2, 5, 7, 6], %{watched: true}},
+      {"Berth names", [0, 1, 0, 0, 0, 0, 0, 0], %{pinned: true}},
+      {"Count the crane hours of every berth along the north quay before the new season",
+       [0, 0, 4, 2, 1, 0, 0, 3], %{}},
+      {"Ferry timetable", [0, 0, 0, 1, 6, 2, 0, 1], %{ask: 56}},
+      {"Winter rota", [0, 0, 0, 0, 0, 0, 0, 0], %{}}
+    ]
+
+    for {title, parts, more} <- rows do
+      {:ok, thread} = Ontic.Threads.create_standalone(%{title: title}, by: :owner)
+      if more[:pinned], do: {:ok, _} = Ontic.Threads.pin(thread)
+
+      asker =
+        ToolsHelpers.session!(owner, %{
+          thread_id: thread.id,
+          status: if(more[:ask], do: :waiting, else: more[:status] || :idle),
+          usage: more[:usage] || %{}
+        })
+
+      if more[:ask], do: Ontic.RuntimeCase.ask_hold!(asker, more.ask)
+      if more[:watched], do: watch_wave57(thread, now)
+
+      for _ <- List.duplicate(nil, more[:below] || 0),
+          do: ToolsHelpers.session!(owner, %{kind: :helper, parent_session_id: asker.id})
+
+      for {count, nth} <- Enum.with_index(parts), _ <- List.duplicate(nil, count) do
+        ToolsHelpers.session!(owner, %{
+          kind: :helper,
+          parent_session_id: asker.id,
+          status: :ended,
+          end_reason: :finished,
+          ended_at: DateTime.add(now, -(24 * 60 - nth * 180 - 90), :minute)
+        })
+      end
+    end
+
+    row = fn slug, name, counts ->
+      Map.merge(
+        %{
+          "key" => "thread:" <> slug,
+          "slug" => slug,
+          "name" => name,
+          "presence" => "idle",
+          "harness" => "codex",
+          "open" => true,
+          "domain" => "work",
+          "last_active_at" => DateTime.to_iso8601(now),
+          "owner_last_wrote_at" => DateTime.to_iso8601(now)
+        },
+        counts
+      )
+    end
+
+    rows = [
+      row.("ship-log", "Ship log", %{
+        "completed_24h" => 24,
+        "completed_3h" => [0, 3, 8, 5, 0, 0, 2, 6]
+      }),
+      # Its Ontic is older and sends the one number.
+      row.("buoy-check", "Buoy check", %{"completed_24h" => 9})
+    ]
+
+    Store.update("sparebox", fn peer ->
+      peer
+      |> put_in([:snapshot, "capabilities", "thread_tree"], true)
+      |> update_in([:snapshot, "agents"], &(&1 ++ rows))
+    end)
+
+    changed("sparebox")
+  end
+
+  # Two threads of one project, one far busier than the other.
+  defp seed_wave57_project do
+    now = DateTime.utc_now()
+    pm = Agents.get("triage-pm")
+    project = Ontic.Projects.get(pm.project_id, as: :owner)
+
+    for {title, count} <- [{"Sort the harbor mail", 2}, {"Read the harbor log", 32}] do
+      {:ok, thread} = Ontic.Threads.create(project, %{title: title}, by: :owner)
+      asker = ToolsHelpers.session!(pm, %{thread_id: thread.id, status: :idle})
+
+      for _ <- 1..count do
+        ToolsHelpers.session!(pm, %{
+          kind: :helper,
+          parent_session_id: asker.id,
+          status: :ended,
+          end_reason: :finished,
+          ended_at: DateTime.add(now, -30, :minute)
+        })
+      end
+    end
+  end
+
+  # The clock at a row's end.
+  defp watch_wave57(thread, now) do
+    Ontic.Repo.insert!(%Ontic.PrWatcher.Watch{
+      repo_slug: "harbor/quay",
+      pr_number: 56,
+      domain: :personal,
+      target_kind: :thread,
+      target_ref: thread.id,
+      status: :active,
+      checks_state: :pending,
+      review_state: :review_required,
+      mergeable: :mergeable,
+      details: %{"title" => "feat: lights follow the tide"},
+      last_checked_at: now,
+      last_succeeded_at: now,
+      state_changed_at: now,
+      next_check_at: DateTime.add(now, 1, :hour),
+      expires_at: DateTime.add(now, 30, :day)
+    })
   end
 
   # A thread with tickets, pull requests and a changed folder.

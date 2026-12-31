@@ -14,7 +14,8 @@ defmodule Ontic.Threads.Tree do
   that works or waits on the owner. Done is a child thread at the earlier of settled and
   archived, a worker once its pull request merged, else when its session finished, and a
   helper whose session finished. A stopped or dismissed one is not done. Each counts once, on
-  the machine it ran on, an archived child too.
+  the machine it ran on, an archived child too. What was done in the last 24 hours is kept in
+  eight parts of three hours, the oldest first.
 
   The counts are kept by domain, since a linked machine learns only of the domains it may see.
   One read serves every row. It walks in memory and never visits a row twice, so a loop ends.
@@ -36,7 +37,7 @@ defmodule Ontic.Threads.Tree do
 
   @type counts :: %{
           active: non_neg_integer(),
-          day: non_neg_integer(),
+          day: [non_neg_integer()],
           week: non_neg_integer()
         }
 
@@ -57,7 +58,9 @@ defmodule Ontic.Threads.Tree do
           below: %{atom() => counts()}
         }
 
-  @none %{active: 0, day: 0, week: 0}
+  @parts 8
+  @part_seconds 3 * 60 * 60
+  @none %{active: 0, day: List.duplicate(0, @parts), week: 0}
   @finished [:finished, :idle]
   @busy [:working, :waiting]
   @unstarted %{
@@ -174,7 +177,9 @@ defmodule Ontic.Threads.Tree do
   defp bare({:above, key}), do: key
   defp bare(key), do: key
 
-  defp add(a, b), do: Map.merge(a, b, fn _key, x, y -> x + y end)
+  defp add(a, b) do
+    %{active: a.active + b.active, day: Enum.zip_with(a.day, b.day, &+/2), week: a.week + b.week}
+  end
 
   defp count({key, domain, counts}, below, lines, tree) do
     own = if open?(key, tree), do: [key], else: []
@@ -237,10 +242,16 @@ defmodule Ontic.Threads.Tree do
 
   defp done(key, domain, at, day, week) do
     cond do
-      DateTime.compare(at, day) != :lt -> [{key, domain, %{@none | day: 1, week: 1}}]
+      DateTime.compare(at, day) != :lt -> [{key, domain, %{@none | day: part(at, day), week: 1}}]
       DateTime.compare(at, week) != :lt -> [{key, domain, %{@none | week: 1}}]
       true -> []
     end
+  end
+
+  # One, in the three hours it was done in. A clock that was set back leaves it in the last.
+  defp part(at, day) do
+    nth = at |> DateTime.diff(day) |> div(@part_seconds) |> min(@parts - 1)
+    List.replace_at(@none.day, nth, 1)
   end
 
   ## Upwards
@@ -399,22 +410,33 @@ defmodule Ontic.Threads.Tree do
   end
 
   defp helpers(day, week) do
-    Repo.all(
+    query =
       from h in Session,
         join: s in Session,
         on: s.id == coalesce(h.root_session_id, h.parent_session_id),
         where: h.kind == :helper and h.status == :ended and h.end_reason in ^@finished,
         where: h.ended_at >= ^week,
         group_by: [s.kind, s.agent_id, s.ticket_ref, s.thread_id, h.domain],
-        select:
-          {%{
-             kind: s.kind,
-             agent_id: s.agent_id,
-             ticket_ref: s.ticket_ref,
-             thread_id: s.thread_id
-           }, h.domain, filter(count(h.id), h.ended_at >= ^day), count(h.id)}
-    )
-    |> Enum.map(fn {starter, domain, day, week} -> {Presence.key(starter), domain, day, week} end)
+        select: %{
+          kind: s.kind,
+          agent_id: s.agent_id,
+          ticket_ref: s.ticket_ref,
+          thread_id: s.thread_id,
+          domain: h.domain,
+          week: count(h.id)
+        }
+
+    # How many ended since the start of each part. The difference to the next is the part's own.
+    query =
+      Enum.reduce(0..(@parts - 1), query, fn nth, query ->
+        since = DateTime.add(day, nth * @part_seconds)
+        from h in query, select_merge: %{^nth => filter(count(h.id), h.ended_at >= ^since)}
+      end)
+
+    for row <- Repo.all(query) do
+      since = for nth <- 0..(@parts - 1), do: row[nth]
+      {Presence.key(row), row.domain, Enum.zip_with(since, tl(since) ++ [0], &-/2), row.week}
+    end
   end
 
   # The workers that have a row, run or wait to, and those done in the last week.

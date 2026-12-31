@@ -173,7 +173,7 @@ defmodule OnticWeb.RailInboxTest do
       ]
 
       rows = [
-        lead("lead", done: %{day: 6, week: 9}),
+        lead("lead", done: %{day: 6, parts: [0, 0, 1, 0, 0, 0, 4, 1]}),
         child("a", "thread:lead", helpers: helpers),
         child("b", "thread:a"),
         child("c", "thread:b"),
@@ -204,7 +204,9 @@ defmodule OnticWeb.RailInboxTest do
       assert "max-desk:min-w-(--o-hit)" in String.split(classes)
       refute "min-h-0!" in String.split(classes)
 
-      assert folded |> LazyHTML.query("[data-done]") |> LazyHTML.text() =~ "6 done today"
+      assert ["6 finished in the last 24 hours. Steady."] =
+               folded |> LazyHTML.query("[data-skyline]") |> LazyHTML.attribute("aria-label")
+
       # Its own ring says what it does itself, which is nothing.
       assert ids(folded, "#thread-row-lead[data-presence=idle]") != []
 
@@ -432,7 +434,7 @@ defmodule OnticWeb.RailInboxTest do
             peer_key: "thread:far",
             project_slug: "harbor",
             started_by: :agent,
-            completed_7d: 3
+            completed_24h: 3
           )
         ])
 
@@ -442,7 +444,7 @@ defmodule OnticWeb.RailInboxTest do
       assert rows["pm"].under == []
 
       # That machine counts every domain, so a focus shows no number of its own.
-      assert far.done.week == 3
+      assert far.done == %{day: 3, parts: nil}
       assert [%{entries: [{:row, row}]}] = list(%{}, peers: peers, focus: :work).days
       assert row[:done] == nil
     end

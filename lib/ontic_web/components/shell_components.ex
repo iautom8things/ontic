@@ -15,7 +15,7 @@ defmodule OnticWeb.ShellComponents do
   use OnticWeb, :html
 
   alias Ontic.Agents.Presence
-  alias OnticWeb.{Nav, PaletteComponents, Preferences}
+  alias OnticWeb.{Nav, PaletteComponents, Preferences, Skyline}
 
   @doc "What the owner reads after they archived the agent `name` and `threads` left the sidebar with it."
   @spec archived_agent(String.t(), non_neg_integer()) :: String.t()
@@ -257,7 +257,8 @@ defmodule OnticWeb.ShellComponents do
   with one name apart: the presence word while it is Working, Waiting on
   you or Stuck, when the thread was last active (`Ontic.Stamp.stamp/2`,
   `[data-stamp]`) and the project it belongs to (`[data-project]`). Idle
-  and Off are for screen readers only, since the time says as much.
+  and Off are for screen readers only, since the time says as much. What was
+  finished below the row stands at its right end (`OnticWeb.Skyline`).
 
   In the desk rail a quiet row (`compact_row?/2`: Idle or Off, with no
   count) is drawn closer, `[data-compact]`: a 20 px mark
@@ -306,10 +307,9 @@ defmodule OnticWeb.ShellComponents do
           not assigns.pinned and
             compact_row?(Map.put(row, :instance, assigns.instance), assigns.size),
         tokens: if(count == 0, do: row[:tokens]),
-        done: if(row[:count] in [nil, 0], do: done_words(row)),
         heard?: assigns.offline and waited?(row),
-        beside?: row[:from] != nil or row[:by] != nil or done_words(row) != nil,
-        under?: row[:finished_at] != nil or row[:by] != nil or done_words(row) != nil,
+        beside?: row[:from] != nil or row[:by] != nil,
+        under?: row[:finished_at] != nil or row[:by] != nil or Skyline.any?(row),
         # The watch mark waits for a wider rail.
         tight: if(row[:presence] in [:working, :waiting], do: "@max-sm:hidden")
       )
@@ -356,13 +356,12 @@ defmodule OnticWeb.ShellComponents do
              keeps its width. --%>
         <.machine_line :if={@instance} row={@row} instance={@instance} />
         <%!-- The time stands under the name, so the name has the row. --%>
-        <span
-          :if={!@instance and @under?}
-          class="flex min-w-0 flex-wrap items-baseline gap-x-3 overflow-x-clip"
-        >
-          <.row_meta row={@row} quiet?={true} brief class="text-caption leading-caption" />
-          <.started_by :if={@row[:by]} by={@row.by} class="text-caption leading-caption" />
-        </span>
+        <Skyline.beside :if={!@instance and @under?} row={@row} class="text-caption">
+          <span class="flex min-w-0 flex-wrap items-baseline gap-x-3 overflow-x-clip">
+            <.row_meta row={@row} quiet?={true} brief class="text-caption leading-caption" />
+            <.started_by :if={@row[:by]} by={@row.by} class="text-caption leading-caption" />
+          </span>
+        </Skyline.beside>
       </span>
       <.token_size :if={@tokens} tokens={@tokens} />
       <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} />
@@ -426,78 +425,73 @@ defmodule OnticWeb.ShellComponents do
           </span>
         </span>
         <.act_room row={@row} />
-        <%!-- Where it runs, a worker's ref, then what it does now. What does not
+        <Skyline.beside row={@row}>
+          <%!-- Where it runs, a worker's ref, then what it does now. What does not
              fit takes the next line, so no name of a machine and no time is cut. --%>
-        <span
-          :if={@instance || @row[:from] || @row[:by] || @done || (@ref && @working?)}
-          class={[
-            "flex min-w-0 items-center",
-            if(@beside?, do: "gap-x-3 overflow-x-clip", else: "gap-x-1.5"),
-            (@instance || @row[:by] || @done || needs_you?(@row)) && "flex-wrap gap-y-0.5"
-          ]}
-        >
-          <.instance_tag
-            :if={@instance}
-            name={@instance}
-            variant={:pill}
-            whole
-            class={@beside? && "-mr-1.5"}
-          />
           <span
-            :if={@ref && @working?}
+            :if={@instance || @row[:from] || @row[:by] || (@ref && @working?)}
             class={[
-              "min-w-0 truncate font-mono text-caption text-graphite",
-              (@instance || @row[:by]) && "w-0 grow @max-sm:hidden"
+              "flex min-w-0 items-center",
+              if(@beside?, do: "gap-x-3 overflow-x-clip", else: "gap-x-1.5"),
+              (@instance || @row[:by] || needs_you?(@row)) && "flex-wrap gap-y-0.5"
             ]}
           >
-            {@ref}
+            <.instance_tag
+              :if={@instance}
+              name={@instance}
+              variant={:pill}
+              whole
+              class={@beside? && "-mr-1.5"}
+            />
+            <span
+              :if={@ref && @working?}
+              class={[
+                "min-w-0 truncate font-mono text-caption text-graphite",
+                (@instance || @row[:by]) && "w-0 grow @max-sm:hidden"
+              ]}
+            >
+              {@ref}
+            </span>
+            <span
+              :if={@heard?}
+              class="shrink-0 text-meta text-graphite"
+            >
+              {Presence.word(@row.was)}
+            </span>
+            <.last_heard :if={@heard?} at={@row[:heard_at]} />
+            <.row_meta
+              :if={!@heard?}
+              row={@row}
+              quiet?={(@working? and !@row[:by]) or @quiet?}
+              bare={@working?}
+              beside={
+                cond do
+                  @working? or @row[:by] != nil -> nil
+                  @row[:from] -> :alone
+                  @instance -> beside(@row)
+                  true -> nil
+                end
+              }
+              class={["text-meta", @working? && "shrink-0"]}
+            />
+            <span
+              :if={@row[:from]}
+              class="o-row-dot flex max-w-full min-w-0 text-meta text-graphite"
+              data-under
+            >
+              <span class="min-w-0 truncate">under {@row.from}</span>
+            </span>
+            <.started_by :if={@row[:by]} by={@row.by} class="text-meta" />
           </span>
-          <span
-            :if={@heard?}
-            class="shrink-0 text-meta text-graphite"
-          >
-            {Presence.word(@row.was)}
-          </span>
-          <.last_heard :if={@heard?} at={@row[:heard_at]} />
           <.row_meta
-            :if={!@heard?}
-            row={Map.delete(@row, :done)}
-            quiet?={(@working? and !@row[:by]) or @quiet?}
+            :if={!@instance and !@row[:from] and !@row[:by] and !(@ref && @working?)}
+            row={@row}
+            quiet?={@working? or @quiet?}
             bare={@working?}
-            beside={
-              cond do
-                @working? or @row[:by] != nil -> nil
-                @row[:from] || @done -> :alone
-                @instance -> beside(@row)
-                true -> nil
-              end
-            }
-            class={["text-meta", @working? && "shrink-0"]}
+            beside={if needs_you?(@row), do: :wrap}
+            class={["text-meta", is_nil(@row.sub) && "min-h-(--o-lh-meta)"]}
           />
-          <span
-            :if={@row[:from]}
-            class="o-row-dot flex max-w-full min-w-0 text-meta text-graphite"
-            data-under
-          >
-            <span class="min-w-0 truncate">under {@row.from}</span>
-          </span>
-          <.started_by :if={@row[:by]} by={@row.by} class="text-meta" />
-          <span
-            :if={@done}
-            class="o-row-dot max-w-full shrink-0 text-meta text-graphite tabular-nums"
-            data-done
-          >
-            {@done}
-          </span>
-        </span>
-        <.row_meta
-          :if={!@instance and !@row[:from] and !@row[:by] and !@done and !(@ref && @working?)}
-          row={@row}
-          quiet?={@working? or @quiet?}
-          bare={@working?}
-          beside={if needs_you?(@row), do: :wrap}
-          class={["text-meta", is_nil(@row.sub) && "min-h-(--o-lh-meta)"]}
-        />
+        </Skyline.beside>
       </span>
       <span
         :if={@tokens || (@row[:guard_count] || 0) > 0}
@@ -643,25 +637,27 @@ defmodule OnticWeb.ShellComponents do
   @doc "The line under a quiet row of another machine: its tag, then `row_meta/1`."
   def machine_line(assigns) do
     ~H"""
-    <span
-      class={[
-        "flex min-w-0 flex-wrap items-center gap-y-0.5",
-        if(@row[:by], do: "gap-x-3 overflow-x-clip", else: "gap-x-1.5")
-      ]}
-      data-machine-line
-    >
-      <.instance_tag name={@instance} variant={:pill} whole class={@row[:by] && "-mr-1.5"} />
-      <.last_heard :if={waited?(@row)} at={@row[:heard_at]} />
-      <.row_meta
-        :if={!waited?(@row)}
-        row={@row}
-        quiet?={@row[:presence] in [:idle, :off]}
-        bare={@row[:presence] == :working}
-        beside={if(is_nil(@row[:by]), do: beside(@row))}
-        class="text-caption leading-caption"
-      />
-      <.started_by :if={@row[:by]} by={@row.by} class="text-caption leading-caption" />
-    </span>
+    <Skyline.beside row={@row}>
+      <span
+        class={[
+          "flex min-w-0 flex-wrap items-center gap-y-0.5",
+          if(@row[:by], do: "gap-x-3 overflow-x-clip", else: "gap-x-1.5")
+        ]}
+        data-machine-line
+      >
+        <.instance_tag name={@instance} variant={:pill} whole class={@row[:by] && "-mr-1.5"} />
+        <.last_heard :if={waited?(@row)} at={@row[:heard_at]} />
+        <.row_meta
+          :if={!waited?(@row)}
+          row={@row}
+          quiet?={@row[:presence] in [:idle, :off]}
+          bare={@row[:presence] == :working}
+          beside={if(is_nil(@row[:by]), do: beside(@row))}
+          class="text-caption leading-caption"
+        />
+        <.started_by :if={@row[:by]} by={@row.by} class="text-caption leading-caption" />
+      </span>
+    </Skyline.beside>
     """
   end
 
@@ -727,7 +723,6 @@ defmodule OnticWeb.ShellComponents do
             do: activity_at(row)
           ),
         why: if(!replied?, do: row[:why]),
-        done: if(is_nil(ask), do: done_words(row)),
         project:
           if(!assigns.bare and is_nil(ask) and is_nil(row[:from]) and is_nil(row[:by]),
             do: row[:project]
@@ -767,10 +762,6 @@ defmodule OnticWeb.ShellComponents do
         class={["whitespace-pre tabular-nums", if(@brief, do: "truncate", else: "shrink-0"), @why && "@max-sm:hidden max-desk:hidden"]}
         data-when
       ><span :if={!@hidden?} class={@said? && "max-desk:hidden"} aria-hidden="true">{" · "}</span><span data-stamp>{Ontic.Stamp.stamp(@at)}</span></span><span
-        :if={@done}
-        class="min-w-0 truncate whitespace-pre tabular-nums"
-        data-done
-      ><span :if={@at || !@hidden?} aria-hidden="true">{" · "}</span>{@done}</span><span
         :if={@project}
         class={[
           @beside in [:shrink, :wrap] && "w-0 grow",
@@ -779,20 +770,11 @@ defmodule OnticWeb.ShellComponents do
           "min-w-0 truncate whitespace-pre",
           @tight
         ]}
-      ><span :if={@at || @done || !@hidden?} aria-hidden="true">{" · "}</span><span data-project>{@project}</span></span><span
+      ><span :if={@at || !@hidden?} aria-hidden="true">{" · "}</span><span data-project>{@project}</span></span><span
         :if={@pr}
         class={["shrink-0 whitespace-pre tabular-nums", @tight]}
       ><span aria-hidden="true">{" · "}</span><span data-pr>PR #{@pr}</span><.checks :if={@checks} state={@checks} /></span></span>
     """
-  end
-
-  # What was finished below a row: today's, else the last week's.
-  defp done_words(row) do
-    case row[:done] do
-      %{day: day} when day > 0 -> "#{day} done today"
-      %{week: week} when week > 0 -> "#{week} done in 7 days"
-      _none -> nil
-    end
   end
 
   # A worker's ref can end in its session's UUID, which says nothing to a reader.

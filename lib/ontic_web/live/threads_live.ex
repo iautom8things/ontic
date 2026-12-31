@@ -109,6 +109,7 @@ defmodule OnticWeb.ThreadsLive do
         left_out: [],
         list: empty_list(),
         held: nil,
+        scale: nil,
         empty?: false,
         hidden: 0
       )
@@ -333,7 +334,8 @@ defmodule OnticWeb.ThreadsLive do
     peers = RailPeers.peer_rows(assigns.peer_agents, members ++ away, assigns.domain_focus)
 
     sections = for {key, _label} <- Shell.groups(), do: {key, Map.get(threads, key, [])}
-    socket = put_machines(socket)
+    scale = RailList.scale(assigns.scale, threads, assigns.peer_agents, assigns.domain_focus)
+    socket = socket |> assign(:scale, scale) |> put_machines()
     picked = socket.assigns.picked
 
     list =
@@ -347,6 +349,7 @@ defmodule OnticWeb.ThreadsLive do
         known: RailPeers.known(assigns.threads, assigns.peer_agents),
         pins?: "pins" in assigns.folds,
         focus: assigns.domain_focus,
+        scale: scale,
         asks: Attention.thread_places(assigns.attention),
         all?: assigns.more?
       )

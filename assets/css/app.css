@@ -100,6 +100,10 @@
   --color-chart-series-2: var(--o-chart-series-2);
   --color-chart-series-3: var(--o-chart-series-3);
   --color-chart-series-4: var(--o-chart-series-4);
+  --color-skyline-1: var(--o-skyline-1);
+  --color-skyline-2: var(--o-skyline-2);
+  --color-skyline-3: var(--o-skyline-3);
+  --color-skyline-4: var(--o-skyline-4);
   --color-harness-claude: var(--o-harness-claude);
   --color-harness-codex: var(--o-harness-codex);
   --color-harness-antigravity: var(--o-harness-antigravity);
@@ -3637,6 +3641,8 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
     & > a[data-thread-row] {
       padding-inline-end: var(--row-end);
       column-gap: var(--o-sp-1_5);
+      --sky-gap: var(--o-sp-1_5);
+      --sky-slot: var(--o-sp-9);
 
       & > [data-delegated] { margin-inline-end: 0; }
       & > [data-tone=turn] { margin-inline-end: var(--o-sp-1_5); }
@@ -3666,9 +3672,6 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
     & [data-tokens], & > [data-meta], & [data-meta] > [data-when] {
       @apply sr-only;
     }
-
-    /* A hidden time leaves no leading dot before the day's count. */
-    & [data-word].sr-only ~ [data-done] > [aria-hidden] { display: none; }
   }
 
   #nav-home [data-word] { flex-shrink: 1; }
@@ -3677,6 +3680,50 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 /* A row's name takes at most two lines, its ref included. lh counts the lines as
    large text draws them, where the token would cut the second one. */
 .o-row-name { max-block-size: 2lh; }
+
+/* What was finished below a row in the last day (OnticWeb.Skyline), at one distance from the
+   row's end, so it is one column down the list. --sky-used is what the row draws between its
+   name and its harness, each with its gap. Up to --sky-slot of it leaves the column alone, and
+   only a row with more, such as a count beside a green one, moves its picture left. */
+a[data-thread-row]:has(.o-skyline) {
+  --sky-gap: var(--o-sp-3);
+  --sky-slot: calc(var(--o-sp-7) + var(--o-sp-0_5));
+  --sky-below: 0px;
+  --sky-count: 0px;
+  --sky-size: 0px;
+  --sky-clock: 0px;
+  --sky-dot: 0px;
+  --sky-used: calc(var(--sky-below) + var(--sky-count) + var(--sky-size) + var(--sky-clock) + var(--sky-dot));
+  --sky-column: max(var(--sky-slot) + var(--sky-gap), var(--sky-used));
+  position: relative;
+
+  &:has(> [data-delegated]) { --sky-below: calc(var(--sky-slot) + var(--sky-gap)); }
+  &:has(> [data-tone=turn]) { --sky-count: calc(var(--o-sp-5) + var(--sky-gap)); }
+  &:has(> [data-delegated]):has(> [data-tone=turn]) { --sky-count: calc(var(--o-sp-7) + var(--sky-gap)); }
+  &:has([data-tokens]) { --sky-size: calc(var(--o-sp-7) + var(--o-sp-0_5) + var(--sky-gap)); }
+  &:has([data-guarded]) { --sky-clock: calc(var(--o-sp-3_5) + var(--sky-gap)); }
+  &:has(> [data-unread]) { --sky-dot: calc(var(--o-sp-2) + var(--sky-gap)); }
+}
+
+.o-sky-line {
+  display: flex;
+  min-inline-size: 0;
+  padding-inline-end: calc(var(--o-sp-12) + var(--sky-column) - var(--sky-used));
+}
+
+.o-skyline {
+  position: absolute;
+  inset-inline-end: calc(var(--row-end, var(--o-sp-2_5)) + var(--row-acts, 0px) + var(--o-sp-4) + var(--sky-gap) + var(--sky-column));
+  display: flex;
+  align-items: flex-end;
+  block-size: 1lh;
+  padding-block-end: var(--o-sp-1);
+  color: var(--color-skyline-1);
+
+  &[data-skyline="2"] { color: var(--color-skyline-2); }
+  &[data-skyline="3"] { color: var(--color-skyline-3); }
+  &[data-skyline="4"] { color: var(--color-skyline-4); }
+}
 
 /* The orange count as a button (QuickAct.row_count/1), right over the one the
    link draws: left of the harness column, and of the green count when a row

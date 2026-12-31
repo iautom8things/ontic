@@ -141,7 +141,7 @@ defmodule Ontic.Threads.TreeTest do
 
     tree = tree([c.pm])
     assert up(tree, a) == {:chat, c.pm.id} and up(tree, b) == {:chat, c.pm.id}
-    assert all(tree, {:thread, b.id}) == %{active: 0, day: 1, week: 1}
+    assert all(tree, {:thread, b.id}) == %{active: 0, day: [0, 0, 0, 0, 0, 0, 0, 1], week: 1}
   end
 
   @tag spec: "ontic.runtime.session.req.thread_tree"
@@ -191,11 +191,33 @@ defmodule Ontic.Threads.TreeTest do
     put!(child!(c.project, "Older", middle), archived_at: ago(24 * 8))
 
     tree = tree([c.pm])
+    day = [0, 0, 0, 0, 0, 0, 0, 1]
     # Middle itself and the worker that runs.
-    assert all(tree, {:thread, top.id}) == %{active: 2, day: 1, week: 4}
-    assert all(tree, {:thread, middle.id}) == %{active: 1, day: 1, week: 3}
-    assert Tree.counts(tree[{:thread, top.id}], &(&1 == :work)) == %{active: 2, day: 1, week: 3}
+    assert all(tree, {:thread, top.id}) == %{active: 2, day: day, week: 4}
+    assert all(tree, {:thread, middle.id}) == %{active: 1, day: day, week: 3}
+    assert Tree.counts(tree[{:thread, top.id}], &(&1 == :work)) == %{active: 2, day: day, week: 3}
     assert tree[{:worker, "t-run"}].parent == {:thread, middle.id}
+  end
+
+  @tag spec: "ontic.runtime.session.req.thread_tree"
+  test "the last day stands in eight parts of three hours, the oldest first", c do
+    top = thread!(c.project, "Top")
+    asks = ToolsHelpers.session!(c.pm, %{thread_id: top.id, status: :idle})
+
+    for hours <- [23, 4, 4, 1, 25] do
+      ToolsHelpers.session!(c.pm, %{
+        kind: :helper,
+        parent_session_id: asks.id,
+        status: :ended,
+        end_reason: :finished,
+        ended_at: ago(hours)
+      })
+    end
+
+    put!(child!(c.project, "Done", top), settled_at: ago(10), archived_at: ago(1))
+
+    assert all(tree([c.pm]), {:thread, top.id}) ==
+             %{active: 0, day: [1, 0, 0, 0, 1, 0, 2, 1], week: 6}
   end
 
   @tag spec: "ontic.runtime.session.req.thread_starter"
