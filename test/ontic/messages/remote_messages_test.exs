@@ -235,7 +235,7 @@ defmodule Ontic.Messages.RemoteMessagesTest do
     big = String.duplicate("x", Outbox.max_body() + 1)
 
     assert {:error, "That message is over 64 KiB. Push your branch and send its name and commit."} =
-             Messages.send(sender, "annex/env-pm", big, "messages.send")
+             Outbox.enqueue(%{body: big, target_instance: "annex"})
 
     assert Outbox.max_queued() == 100
     assert {:ok, _} = Ontic.Settings.put(:owner, :workspace, "outbox_max_queued", 2, 0)

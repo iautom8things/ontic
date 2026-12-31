@@ -19,7 +19,10 @@ defmodule Ontic.Tools.Messages do
             str(
               "Agent name, project slug for its PM, session id, bw ticket, thread id or thread title, or <machine>/<one of those>. There only a PM goes by its title."
             ),
-          "text" => str("Your message."),
+          "text" =>
+            str(
+              "Your message. To another machine, one over 64 KiB goes as a file: the recipient reads how it begins and where the whole text lies. Such a long text runs no /command, and one from a personal chat does not go to a work machine."
+            ),
           "files" =>
             strs(
               "Paths of files that go with it, 32 MB together at most. The recipient gets the path of a copy, also on another machine."

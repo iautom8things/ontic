@@ -271,6 +271,52 @@ defmodule Ontic.Messages.FilesTest do
     end
   end
 
+  @tag spec: "ontic.tools.long_messages"
+  test "a text over 64 KiB goes to a linked machine as a file, checked for secrets", %{
+    seeded: s,
+    dir: dir
+  } do
+    Ontic.TestEnv.put(Ontic.Secrets, impl: __MODULE__)
+    pm = caller(s.pm)
+    lines = String.duplicate("a line of the report\n", 4_000)
+    text = "Read all of this.\n" <> lines <> "key PLANTED-FINDING-0001 end"
+    path = file!(dir, "poller.log", @log)
+
+    assert {:ok, %{message: told, files: "With poller.log (1 KB)."}} =
+             Messages.send(pm, "annex/env-pm", text, "messages.send", [path])
+
+    assert told =~ "It is long, so its text goes as a file. With message.md (84 KB)."
+    assert told =~ "Ontic took what looks like a secret out of message.md."
+
+    row = row(pm)
+    assert row.files_wait and byte_size(row.body) < 2_000
+    assert row.body =~ "This message is long (84 KB). Its whole text is in message.md"
+    assert row.body =~ "Read all of this."
+    assert [%{"name" => "poller.log"}, %{"name" => "message.md", "id" => id}] = row.files
+
+    {:ok, kept, _mime} = Attachments.locate(id, false)
+    assert File.read!(kept) == String.replace(text, "PLANTED-FINDING-0001", "[redacted]")
+
+    # The recipient there reads where the whole text lies.
+    assert Files.with_paths(row.body, row.files) =~ "- #{kept} (message.md, 84 KB)"
+
+    # Too much for a message, or without a verdict, and nothing goes.
+    huge = String.duplicate("x", 32_000_001)
+    assert {:error, why} = Messages.send(pm, "annex/env-pm", huge, "messages.send")
+    assert why =~ "a message takes at most 32.0 MB"
+
+    ToolsHelpers.unfinished_secrets()
+    assert {:error, why} = Messages.send(pm, "annex/env-pm", text, "messages.send")
+    assert why =~ "could not check this long message for secrets, so it was not sent"
+    assert row(pm).id == row.id
+
+    # A long text of a personal chat goes to work no more than its files do.
+    link!(%{"annex" => ["work"]})
+    ToolsHelpers.use_secrets(impl: __MODULE__)
+    assert {:error, why} = Messages.send(caller(s.chief), "annex/env-pm", text, "messages.send")
+    assert why =~ "A message over 64 KiB goes as a file."
+  end
+
   @tag spec: "ontic.tools.message_files"
   test "a machine that takes no files is named, and one that is away is asked again", %{
     seeded: s,

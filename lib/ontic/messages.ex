@@ -510,6 +510,7 @@ defmodule Ontic.Messages do
 
   @machine ~r/\A[a-z0-9][a-z0-9-]*\z/
   @remote_vias ["messages.send", "messages.reply"]
+  @long Outbox.max_body()
 
   # `<machine>/<to>` names a recipient on another of the owner's machines when
   # this machine knows that machine: a peer in peers.json, or one that
@@ -544,7 +545,28 @@ defmodule Ontic.Messages do
     peer? or File.exists?(Ontic.Fleet.Peer.key_path(name))
   end
 
-  defp send_remote(caller, instance, ref, text, via, files, domain \\ nil) do
+  defp send_remote(caller, instance, ref, text, via, files, domain \\ nil)
+
+  # The outbox takes no text this long, so it goes as a file. A file has rules of its own.
+  defp send_remote(caller, instance, ref, text, via, files, domain)
+       when is_binary(text) and byte_size(text) > @long do
+    with {:ok, short, file} <- Files.long(caller.session, text, files) do
+      case send_remote(caller, instance, ref, short, via, files ++ [file], domain) do
+        {:ok, answer} ->
+          {:ok,
+           Map.update!(
+             answer,
+             :message,
+             &"#{&1} It is long, so its text goes as a file. #{Files.note([file])}"
+           )}
+
+        {:error, why} ->
+          {:error, "A message over 64 KiB goes as a file. #{why}"}
+      end
+    end
+  end
+
+  defp send_remote(caller, instance, ref, text, via, files, domain) do
     session = caller.session
     # Under a work key a personal file could reach a work agent there.
     domain =
