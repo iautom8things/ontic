@@ -1155,6 +1155,101 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert said.() == []
   end
 
+  @tag spec: "ontic.workers.session_names_run"
+  test "a session never becomes its ticket on another machine, and finds the one that has it", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, _said} = starter!(s, log)
+    start = started!(ctx)
+    worker = Ontic.Agents.get("worker")
+    # The same ticket ran here before, in another session than there.
+    here = ToolsHelpers.session!(worker, kind: :worker, ticket_ref: "work-7", status: :ended)
+    there = Ecto.UUID.generate()
+
+    row = %{
+      "ref" => "work-7",
+      "session_id" => there,
+      "state" => "running",
+      "start_ids" => [start]
+    }
+
+    knows = %{"capabilities" => %{"start_ids" => true, "worker_sessions" => true}}
+    FleetStub.peer!("annex", %{snapshot: Map.put(knows, "workers", [row])})
+
+    serve(fn conn, request ->
+      if (request.body["ticket_ref"] || request.query["ticket_ref"]) == there,
+        do: Req.Test.json(conn, %{"ticket" => "work-7", "status" => "ended", "workers" => []}),
+        else: conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{"error" => "No worker."})
+    end)
+
+    calls = [
+      {"workers.status", %{}},
+      {"workers.read", %{}},
+      {"workers.message", %{"text" => "Hi."}},
+      {"workers.stop", %{}}
+    ]
+
+    for {tool, more} <- calls do
+      # Named with a machine, the id goes there as it is. annex does not know it.
+      args = Map.merge(more, %{"ticket_ref" => here.id, "instance" => "annex"})
+      assert {:error, "No worker."} = Tool.call(tool, args, ctx)
+      assert_received {:peer_request, request}
+      assert here.id in [request.body["ticket_ref"], request.query["ticket_ref"]]
+
+      # Without a machine it is the run here, though the last start was there.
+      Tool.call(tool, Map.put(more, "ticket_ref", here.id), ctx)
+      refute_received {:peer_request, _}
+    end
+
+    # A session there needs no machine.
+    for {tool, more} <- calls do
+      assert {:ok, %{"ticket" => "work-7", "instance" => "annex"}} =
+               Tool.call(tool, Map.put(more, "ticket_ref", there), ctx)
+
+      assert_received {:peer_request, _}
+    end
+
+    assert Repo.one!(RemoteNotify).status == :cancelled
+
+    # An older Ontic there is asked nothing, and the agent reads what helps.
+    FleetStub.peer!("annex", %{snapshot: %{"capabilities" => %{}, "workers" => [row]}})
+
+    for {tool, more} <- calls do
+      assert {:error, "annex runs an older Ontic that finds a worker only by its ticket" <> _} =
+               Tool.call(tool, Map.put(more, "ticket_ref", there), ctx)
+    end
+
+    refute_received {:peer_request, _}
+  end
+
+  @tag spec: "ontic.workers.session_names_run"
+  @tag spec: "ontic.workers.kept_stop"
+  test "a stop by session is kept only for the run of that session", %{seeded: s, log: log} do
+    annex!()
+    {ctx, _said} = starter!(s, log)
+    start = started!(ctx)
+    there = Ecto.UUID.generate()
+
+    snapshot = fn ids ->
+      row = %{"ref" => "work-7", "session_id" => there, "state" => "running", "start_ids" => ids}
+      knows = %{"capabilities" => %{"start_ids" => true, "worker_sessions" => true}}
+      FleetStub.peer!("annex", %{snapshot: Map.put(knows, "workers", [row])})
+    end
+
+    serve(fn conn, _request -> Req.Test.transport_error(conn, :timeout) end)
+    stop = fn -> Tool.call("workers.stop", %{"ticket_ref" => there}, ctx) end
+
+    snapshot.([Ecto.UUID.generate()])
+    assert {:error, _why} = stop.()
+    assert Repo.one!(RemoteNotify).stop_asked_at == nil
+
+    snapshot.([start])
+    assert {:ok, %{"status" => "stop waits", "ticket" => "work-7"}} = stop.()
+    assert Repo.one!(RemoteNotify).stop_asked_at
+  end
+
   # A chat that follows work-9 on annex, and what it was told about it.
   defp follow!(s, log) do
     id = start!(s.pm)

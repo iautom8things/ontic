@@ -841,13 +841,16 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   @doc """
   Keeps `session`'s stop of `ref` until `peer` is back. Answers false for a
-  worker whose start has no id: a run by that name may be another one by then.
+  worker whose start has no id: a run by that name may be another one by then. With `run`,
+  the ids of the starts of one run, only a start of that run counts.
   """
-  @spec keep_stop(String.t(), String.t(), Session.t()) :: boolean()
-  def keep_stop(peer, ref, session) do
+  @spec keep_stop(String.t(), String.t(), Session.t(), [String.t()] | nil) :: boolean()
+  def keep_stop(peer, ref, session, run \\ nil) do
     known =
       from w in __MODULE__,
         where: w.peer == ^peer and w.ticket_ref == ^ref and not is_nil(w.start_id)
+
+    known = if run, do: from(w in known, where: w.start_id in ^run), else: known
 
     case newest(known, session) do
       nil ->

@@ -142,7 +142,7 @@ defmodule OnticWeb.Peer.AgentController do
   end
 
   def status(conn, params) do
-    ref = text(params["ticket_ref"])
+    {ref, _session} = run(text(params["ticket_ref"]))
     now = DateTime.utc_now()
 
     limit = Ontic.Tools.Schema.integer(params, "limit")
@@ -180,7 +180,7 @@ defmodule OnticWeb.Peer.AgentController do
   defp shown(worker, _conn), do: worker
 
   def read(conn, params) do
-    with {:ok, ref} <- visible(conn, params) do
+    with {:ok, ref, _session} <- visible(conn, params) do
       opts = [
         lines: Ontic.Tools.Schema.integer(params, "lines"),
         work_only: domain(conn) == :work
@@ -191,15 +191,17 @@ defmodule OnticWeb.Peer.AgentController do
   end
 
   def stop(conn, params) do
-    with {:ok, ref} <- visible(conn, params) do
-      reply(conn, Workers.stop(Workers.remote_caller(actor(conn)), ref))
+    with {:ok, ref, session} <- visible(conn, params) do
+      reply(conn, Workers.stop(Workers.remote_caller(actor(conn)), ref, session: session))
     end
   end
 
   def message(conn, params) do
-    opened? = opened?(conn, params["ticket_ref"])
+    {ref, session} = run(params["ticket_ref"])
+    opened? = opened?(conn, ref)
 
-    with {:ok, ref} <- if(opened?, do: {:ok, params["ticket_ref"]}, else: visible(conn, params)) do
+    with {:ok, ref, session} <-
+           if(opened?, do: {:ok, ref, session}, else: visible(conn, params)) do
       caller = conn |> actor() |> Workers.remote_caller() |> Map.put(:opened?, opened?)
 
       case {domain(conn), if(opened?, do: domain(conn), else: worker_domain(ref)), params["text"]} do
@@ -210,7 +212,7 @@ defmodule OnticWeb.Peer.AgentController do
               _ -> caller
             end
 
-          reply(conn, Workers.message(caller, ref, text))
+          reply(conn, Workers.message(caller, ref, text, session: session))
 
         {_, target, _} ->
           conn
@@ -234,17 +236,28 @@ defmodule OnticWeb.Peer.AgentController do
   defp sees(conn),
     do: [work_only: domain(conn) == :work, personal_only: Scope.one(conn) == :personal]
 
-  # A worker this caller cannot see reads as missing, as workers.status leaves it out.
+  # A worker this caller cannot see reads as missing, as workers.status leaves it out. The
+  # answer says the name that was asked, so a session id tells nobody its ticket.
   defp visible(conn, params) do
     case text(params["ticket_ref"]) do
       nil ->
         reply(conn, {:error, "ticket_ref is required."})
 
-      ref ->
+      named ->
+        {ref, session} = run(named)
+
         if sees(conn) == [work_only: false, personal_only: false] or
              Workers.status(ref, DateTime.utc_now(), [{:git, false} | sees(conn)]) != [],
-           do: {:ok, ref},
-           else: reply(conn, {:error, "#{ref} has no worker."})
+           do: {:ok, ref, session},
+           else: reply(conn, {:error, "#{named} has no worker."})
+    end
+  end
+
+  # A worker's session id names its ticket and one run of it.
+  defp run(named) do
+    case Workers.ref_of(named) do
+      nil -> {named, nil}
+      ref -> {ref, named}
     end
   end
 

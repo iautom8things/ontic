@@ -357,6 +357,29 @@ defmodule Ontic.Fleet.Remote do
   def start_branch?(_peer), do: nil
 
   @doc """
+  Whether the peer finds a worker by the id of its session. An older release knows only its ref.
+  Nil while this machine has not heard from it.
+  """
+  @spec worker_sessions?(map() | nil) :: boolean() | nil
+  def worker_sessions?(%{snapshot: %{"capabilities" => %{"worker_sessions" => true}}}), do: true
+  def worker_sessions?(%{snapshot: %{}}), do: false
+  def worker_sessions?(_peer), do: nil
+
+  @doc "The linked machine whose snapshot lists a worker with the session `id`, with that worker."
+  @spec worker_with_session(String.t()) :: {String.t(), map()} | nil
+  def worker_with_session(id) do
+    Enum.find_value(Ontic.Fleet.Store.list(), fn %{name: name, snapshot: snapshot} ->
+      worker =
+        Enum.find(
+          List.wrap(snapshot && snapshot["workers"]),
+          &(&1["session_id"] == id and is_binary(&1["ref"]))
+        )
+
+      worker && {name, worker}
+    end)
+  end
+
+  @doc """
   Whether the peer starts a worker at a named effort (ontic.workers.effort). An older release
   drops it and says nothing. Nil while this machine has not heard from it.
   """

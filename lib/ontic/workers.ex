@@ -125,6 +125,34 @@ defmodule Ontic.Workers do
   @spec get(String.t()) :: Worker.t() | nil
   def get(ticket_ref), do: Repo.get_by(Worker, ticket_ref: ticket_ref)
 
+  @doc "The ref of the worker that the session `id` here belongs or belonged to, or nil."
+  @spec ref_of(term()) :: String.t() | nil
+  def ref_of(id) do
+    with {:ok, id} <- Ontic.UUID.cast_text(id),
+         %Session{kind: :worker, ticket_ref: "" <> _ = ref} <- Repo.get(Session, id) do
+      ref
+    else
+      _none -> nil
+    end
+  end
+
+  # A ticket's later start is another run, with sessions of its own. A run's first session is
+  # the one its row names, and what resumed it came after.
+  defp same_run(worker, id) when is_nil(worker) or is_nil(id), do: :ok
+
+  defp same_run(%Worker{ticket_ref: ref, session_id: first}, id) do
+    with "" <> _ <- first,
+         %Session{ticket_ref: ^ref} = named <- Repo.get(Session, id),
+         %Session{inserted_at: began} <- Repo.get(Session, first),
+         true <- named.id == first or DateTime.after?(named.inserted_at, began) do
+      :ok
+    else
+      _another ->
+        {:error,
+         "That session is of an earlier run of #{ref}, which was started again since, so nothing was done. Name the ticket to reach the run it has now."}
+    end
+  end
+
   @doc """
   How a sentence names the worker on `ticket_ref`: "The bw-ev4 worker".
   A ticket's title names a worker in rows and headers, never as a
@@ -241,6 +269,11 @@ defmodule Ontic.Workers do
   """
   @spec starts_once?(String.t()) :: boolean() | nil
   def starts_once?(name), do: name |> Ontic.Fleet.Store.get() |> Ontic.Fleet.Remote.start_ids?()
+
+  @doc "Whether the linked machine `name` finds a worker by its session, as `starts_once?/1` says it."
+  @spec finds_by_session?(String.t()) :: boolean() | nil
+  def finds_by_session?(name),
+    do: name |> Ontic.Fleet.Store.get() |> Ontic.Fleet.Remote.worker_sessions?()
 
   @doc "Whether the linked machine `name` can begin a worker at a named branch, as `starts_once?/1` says it."
   @spec starts_from?(String.t()) :: boolean() | nil
@@ -2934,6 +2967,9 @@ defmodule Ontic.Workers do
   `:quiet` keeps the stop from the starter, whose own turn was stopped too
   (`Ontic.Family.stop/2`).
 
+  `:session` is the session the caller named the worker by. When the ticket was started again
+  since, that is another run, and the answer says so and stops nothing.
+
   Each path reads the worker again under the workers lock and starts over
   when it moved on, so a stop always ends the session or queue entry the
   worker has now.
@@ -3041,9 +3077,14 @@ defmodule Ontic.Workers do
     visible? = worker != nil and visible_worker(caller, worker) != nil
 
     cond do
-      visible? and (permit == nil or permit.(worker)) -> {:ok, worker}
-      permit != nil -> {:error, :not_permitted}
-      true -> {:error, refusal(caller, worker, ref)}
+      visible? and (permit == nil or permit.(worker)) ->
+        with :ok <- same_run(worker, opts[:session]), do: {:ok, worker}
+
+      permit != nil ->
+        {:error, :not_permitted}
+
+      true ->
+        {:error, refusal(caller, worker, ref)}
     end
   end
 
@@ -3261,11 +3302,13 @@ defmodule Ontic.Workers do
   next turn at once, or queued until the running turn ends. Wakes a
   Recovery-idle worker session automatically instead of rejecting it as
   not running. A queued or ended worker answers "<ticket_ref> is not running."
-  An agent's message reaches a worker in either domain at once.
+  An agent's message reaches a worker in either domain at once. `:session` is as in `stop/3`.
   """
-  @spec message(caller(), String.t(), String.t()) :: {:ok, map()} | {:error, String.t()}
-  def message(caller, ticket_ref, text) do
+  @spec message(caller(), String.t(), String.t(), keyword()) ::
+          {:ok, map()} | {:error, String.t()}
+  def message(caller, ticket_ref, text, opts \\ []) do
     with {:ok, text} <- text(text),
+         :ok <- same_run(opts[:session] && get(ticket_ref), opts[:session]),
          false <- keep_message(caller, ticket_ref, text),
          %Session{} = session <- live_session(ticket_ref),
          :ok <- key_reaches(caller, session, ticket_ref),
