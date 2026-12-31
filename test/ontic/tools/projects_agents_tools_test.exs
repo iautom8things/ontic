@@ -64,6 +64,13 @@ defmodule Ontic.Tools.ProjectsAgentsToolsTest do
 
     assert %{"instructions" => "Plan the work.", "tools" => ["status.*"]} = definition
     assert "workers.start" in answer["switched_off"]
+    assert %{"host" => nil} = definition
+
+    {:ok, _} = Agents.update(:owner, pm, %{default_instance: "attic"}, 2)
+
+    assert {:ok, %{"definition" => %{"host" => "attic"}}} =
+             call_tool(ctx.chief_b, "agents.get", %{"agent" => pm.slug})
+
     assert {:tool_error, _} = call_tool(ctx.chief_b, "agents.get", %{"agent" => "nobody"})
 
     holders =
