@@ -12,6 +12,9 @@ defmodule OnticWeb.ThreadPanel do
   they come back to it. The frames of opened widgets stay too, a few at a time
   (`OnticWeb.PartComponents.workbench_frames/1`).
 
+  In full screen with room for it the same list stands at the left of the item, as a rail
+  (ontic.web.threads.req.workbench_rail).
+
   The page holds whether it is open (`at`, with a new `turn` for each time something opens
   it) and sends the `briefs`. The order is taken once, so an answered row stays where it was.
   """
@@ -260,6 +263,14 @@ defmodule OnticWeb.ThreadPanel do
   @impl Phoenix.LiveComponent
   def handle_event("show", %{"key" => key}, socket), do: {:noreply, show(socket, key)}
   def handle_event("list", _params, socket), do: {:noreply, assign(socket, at: nil, wanted: nil)}
+
+  # From the list full screen starts on an item, so it is no wide page with a few rows.
+  def handle_event("full", _params, %{assigns: %{full?: false, at: nil} = now} = socket) do
+    socket = assign(socket, full?: true)
+    key = List.first(waiting_keys(now) ++ now.order ++ now.shows ++ now.earlier)
+    {:noreply, if(key, do: show(socket, key), else: socket)}
+  end
+
   def handle_event("full", _params, socket), do: {:noreply, update(socket, :full?, &(!&1))}
 
   # Back beside the thread, and then to the place in it they asked for.
@@ -290,6 +301,7 @@ defmodule OnticWeb.ThreadPanel do
     assigns =
       assign(assigns,
         brief: brief,
+        list?: brief == nil or assigns.full?,
         widget: if(brief[:part] == :widget, do: brief.entry),
         rows: rows,
         place: place,
@@ -350,6 +362,15 @@ defmodule OnticWeb.ThreadPanel do
             data-sheet-step={@brief != nil}
             class="flex min-h-(--o-hit) shrink-0 items-center gap-1 border-b border-line px-3 desk:min-h-(--o-sp-12) desk:bg-tray desk:pl-4"
           >
+            <.icon_button
+              :if={@brief && @full?}
+              id="workbench-rail-toggle"
+              icon="hero-bars-3-center-left"
+              label="List of items"
+              title="List of items"
+              pressed={false}
+              class="o-workbench-rail-toggle -ml-2"
+            />
             <.button
               :if={@brief}
               id="workbench-back"
@@ -444,15 +465,21 @@ defmodule OnticWeb.ThreadPanel do
           <div
             :if={@turn}
             id="workbench-list"
-            hidden={@brief != nil}
+            hidden={!@list?}
             class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-safe-sheet"
           >
             <div
-              :if={@order != [] and !@brief}
+              :if={@order != [] and @list?}
               id="workbench-needs"
               class="flex min-h-(--o-hit) items-center justify-between gap-2 desk:min-h-(--o-row)"
             >
-              <h3 class="text-meta font-semibold text-ink-2">Needs you</h3>
+              <h3 class="flex items-center gap-2 text-meta font-semibold text-ink-2">
+                Needs you
+                <span :if={@full? && @waits != []} id="workbench-rail-count" class="inline-flex">
+                  <OnticWeb.ShellComponents.badge>{length(@waits)}</OnticWeb.ShellComponents.badge>
+                  <span class="sr-only">waiting</span>
+                </span>
+              </h3>
               <.button
                 :if={@settled?}
                 id="workbench-reset"
@@ -466,14 +493,15 @@ defmodule OnticWeb.ThreadPanel do
               </.button>
             </div>
             <.item_rows
-              :if={@order != [] and !@brief}
+              :if={@order != [] and @list?}
               id="workbench-rows"
               keys={@order}
               known={@known}
+              at={@at}
               target={@myself}
             />
             <.button
-              :if={@earlier != [] and !@brief}
+              :if={@earlier != [] and @list?}
               id="workbench-earlier"
               type="button"
               intent={:tertiary}
@@ -494,6 +522,7 @@ defmodule OnticWeb.ThreadPanel do
               id="workbench-earlier-rows"
               keys={@earlier}
               known={@known}
+              at={@at}
               target={@myself}
             />
             <div :if={@shows != [] and !@brief} id="workbench-shows">
@@ -504,6 +533,7 @@ defmodule OnticWeb.ThreadPanel do
                 id="workbench-show-rows"
                 keys={@shows}
                 known={@known}
+                at={@at}
                 target={@myself}
               />
             </div>
@@ -511,7 +541,7 @@ defmodule OnticWeb.ThreadPanel do
             <.live_component
               module={ThreadLineage}
               id={@id <> "-lineage"}
-              open={@open and !@brief}
+              open={@open and @list?}
               alone={@order == [] and @earlier == [] and @shows == []}
               below?={HostMeters.any?(machine(@thread_key))}
               place={@thread_key}
@@ -654,6 +684,18 @@ defmodule OnticWeb.ThreadPanel do
         // The room the thread leaves beside its least text width, in px, as app.css reckons it.
         // With 359 the workbench stands beside the text, with 719 the Inspector does too.
         const ONE = 359, BOTH = 719, root = document.documentElement
+        // The panel's width in full screen is the window's without 12 px at each side. From 900 px
+        // the rail has its place, and from 1180 the questions about a card have theirs too.
+        const TWO = "(min-width: 924px)", THREE = "(min-width: 1204px)", RAIL = "ontic:workbench-rail"
+        let gone = null
+        const away = () => {
+          if (gone === null) try { gone = localStorage.getItem(RAIL) === "hidden" } catch (_) { gone = false }
+          return gone
+        }
+        const keep = hidden => {
+          gone = hidden
+          try { hidden ? localStorage.setItem(RAIL, "hidden") : localStorage.removeItem(RAIL) } catch (_) {}
+        }
         // These two lead away on purpose: to the message field and to the list of keys.
         const PASS = ["/", "?"]
 
@@ -670,6 +712,11 @@ defmodule OnticWeb.ThreadPanel do
             this.quiet = []
             this.light()
             this.fill()
+            this.sheet.addEventListener("click", e => e.target.closest("#workbench-rail-toggle") && this.flip())
+            // The questions about a card open and close by themselves, with no patch of this.
+            this.asks = new MutationObserver(() => this.rail())
+            this.asks.observe(this.el, {subtree: true, attributes: true, attributeFilter: ["data-open"]})
+            this.rail()
             this.stand()
             this.shape("open" in this.el.dataset)
           },
@@ -699,7 +746,7 @@ defmodule OnticWeb.ThreadPanel do
             // thread's own observer, which then misses that the browser pulled the text down.
             this.sizes = new ResizeObserver(() => requestAnimationFrame(measure()))
             for (const el of [document.getElementById("main"), top, dock]) if (el) this.sizes.observe(el)
-            this.resized = () => measure()()
+            this.resized = () => { measure()(); this.rail() }
             window.addEventListener("resize", this.resized)
             this.resized()
             this.settle()
@@ -760,8 +807,10 @@ defmodule OnticWeb.ThreadPanel do
             if (now && this.inside && !this.sheet.contains(document.activeElement)) this.sheet.focus({preventScroll: true})
             this.light()
             this.fill()
+            this.rail()
           },
           destroyed() {
+            this.asks.disconnect()
             this.sizes.disconnect()
             this.marks.disconnect()
             this.sides.disconnect()
@@ -785,6 +834,28 @@ defmodule OnticWeb.ThreadPanel do
             }
             const turn = this.el.querySelector("#workbench-turn")
             if (turn) this.js().setAttribute(turn, "data-away", String(!document.getElementById(turn.dataset.turn)))
+          },
+          // The list at the left of the item in full screen (ontic.web.threads.req.workbench_rail).
+          // While they ask about a card it makes room for the questions, where all three do not
+          // fit, unless they bring it back by hand.
+          rail() {
+            const full = "full" in this.el.dataset && !!this.el.dataset.at
+            const asks = !!this.card()?.querySelector("[data-card-chat][data-open=true]")
+            if (!full || !asks || !this.tight) this.byHand = false
+            this.tight = asks && !matchMedia(THREE).matches
+            const on = full && matchMedia(TWO).matches && !away() && (!this.tight || this.byHand)
+            const list = this.el.querySelector("#workbench-list"), had = list?.contains(document.activeElement)
+            on ? this.js().setAttribute(this.sheet, "data-rail", "") : this.js().removeAttribute(this.sheet, "data-rail")
+            const button = this.el.querySelector("#workbench-rail-toggle")
+            if (!button) return
+            this.js().setAttribute(button, "aria-pressed", String(on))
+            if (had && !on) button.focus({preventScroll: true})
+          },
+          flip() {
+            const on = this.sheet.hasAttribute("data-rail")
+            if (this.tight) this.byHand = !on
+            if (!this.tight || !on) keep(on)
+            this.rail()
           },
           // In full screen nothing behind it takes a key or a tap, and the header says what goes on there.
           fill() {
@@ -874,6 +945,7 @@ defmodule OnticWeb.ThreadPanel do
   attr :id, :string, required: true
   attr :keys, :list, required: true
   attr :known, :map, required: true
+  attr :at, :string, required: true
   attr :target, :any, required: true
 
   defp item_rows(assigns) do
@@ -888,7 +960,11 @@ defmodule OnticWeb.ThreadPanel do
           phx-click="show"
           phx-value-key={key}
           phx-target={@target}
-          class="flex h-13 w-full min-w-0 cursor-pointer items-center gap-3 text-left hover:bg-hover max-desk:h-(--o-row-lg)"
+          aria-current={key == @at && "true"}
+          class={[
+            "flex h-13 w-full min-w-0 cursor-pointer items-center gap-3 text-left hover:bg-hover max-desk:h-(--o-row-lg)",
+            current_bar(:row)
+          ]}
         >
           <.brief_words brief={@known[key]} />
         </button>

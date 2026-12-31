@@ -223,6 +223,38 @@ defmodule OnticWeb.ThreadPanelTest do
     assert has_element?(view, "#hold-" <> hold.ref, "Denied")
   end
 
+  @tag spec: "ontic.web.threads.req.workbench_rail"
+  test "full screen starts on what waits longest, with the list still there", %{
+    conn: conn,
+    at: at
+  } do
+    view = thread!(conn)
+    press(view, "#workbench-toggle")
+    press(view, "#workbench-full")
+    # With nothing to open it stays on the list.
+    refute has_element?(view, "#workbench-body[data-at]")
+    refute has_element?(view, "#workbench-rail-toggle")
+
+    [one, two] = for topic <- ~w(One Two), do: decision!(at, topic)
+    view = thread!(conn)
+    wait_for(view, "#decision-ask-#{two.ref}")
+    press(view, "#workbench-toggle")
+    refute has_element?(view, "#workbench-body[data-at]")
+    press(view, "#workbench-full")
+    assert has_element?(view, "#{@shown} #wb-decision-ask-#{one.ref}-opt-0")
+    refute has_element?(view, "#{@shown} [aria-checked=true], #{@shown} input:checked")
+
+    assert has_element?(view, "#workbench-list:not([hidden]) #workbench-needs", "2")
+    assert has_element?(view, "#workbench-row-#{one.id}[aria-current=true]")
+    press(view, "#workbench-row-#{two.id}")
+    assert has_element?(view, "#{@shown} #wb-decision-ask-#{two.ref}")
+    assert has_element?(view, "#workbench-row-#{two.id}[aria-current=true]")
+
+    press(view, "#workbench-full")
+    assert has_element?(view, "#workbench-list[hidden]")
+    refute has_element?(view, "#workbench-row-#{two.id}")
+  end
+
   @tag spec: "ontic.web.threads.req.workbench_full"
   test "it grows to full screen in its place and comes back on the same item", %{
     conn: conn,
