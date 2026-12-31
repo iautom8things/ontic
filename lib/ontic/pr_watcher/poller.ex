@@ -1282,7 +1282,7 @@ defmodule Ontic.PrWatcher.Poller do
           ", and it can merge."
 
         %{"merge_state" => "blocked"} ->
-          ", but GitHub does not let it merge yet. A review may be missing. Ontic wakes you when it can merge."
+          ", but GitHub still blocks the merge. A review may be missing, or only an admin may merge it."
 
         %{"merge_state" => state} when state in ~w(behind dirty) ->
           ", but it can't merge until its branch has the changes of its base."
