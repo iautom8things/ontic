@@ -101,25 +101,35 @@ defmodule Ontic.Workers.StartTest do
   end
 
   @tag spec: "ontic.workers.remote_operator"
-  test "a remote worker cannot start or leave the queue with unverified peer policy", %{seeded: s} do
+  test "a start from a linked machine leaves the queue under the project's rules here", %{
+    seeded: s
+  } do
     Ontic.FleetStub.use_stub!()
-    t = boards!(%{"triage" => [project: "triage", tickets: ["bw-94a", "bw-94b"]]})
+    boards!(%{"triage" => [project: "triage", tickets: ["bw-94a", "bw-94b"]]})
     cap!(0)
     caller = %{Workers.owner() | actor: {:owner, "peer:remote"}}
-    assert {:ok, %{status: "queued", ticket: ref}} = Workers.start(caller, "bw-94a")
+    rule = &Ontic.Ontology.capture_agreement(:owner, s.triage, Ecto.UUID.generate(), &1, %{})
 
-    {:ok, _} =
-      Ontic.Ontology.capture_agreement(:owner, s.triage, Ecto.UUID.generate(), "protect:lib", %{})
+    start = fn ref ->
+      {:ok, %{status: "queued", ticket: ref}} =
+        Workers.start(caller, ref, harness: :claude, profile: "work")
 
-    assert {:error, why} = Workers.start(caller, "bw-94b")
-    assert why =~ "cannot confirm with remote now. Start this work on remote"
-    refute Workers.get("bw-94b")
-    clear!(t.log)
+      ref
+    end
+
+    {:ok, _} = rule.("protect:lib")
+    free = start.("bw-94a")
     cap!(1)
     Workers.promote()
-    assert %{status: :failed, session_id: nil, error: why} = worker!(ref)
-    assert why =~ "cannot confirm with remote now"
-    assert calls(t.log, "git") == []
+    assert %{status: :started, session_id: "" <> _} = worker!(free)
+
+    cap!(0)
+    refused = start.("bw-94b")
+    {:ok, _} = rule.("deny profile claude/work")
+    cap!(2)
+    Workers.promote()
+    assert %{status: :failed, session_id: nil, error: why} = worker!(refused)
+    assert why =~ "A project agreement prohibits this"
   end
 
   @tag spec: "ontic.ontology.req.runtime_impact"

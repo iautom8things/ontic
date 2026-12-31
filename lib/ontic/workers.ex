@@ -378,8 +378,7 @@ defmodule Ontic.Workers do
          run = place(run, ticket_domain(ticket), opts[:account]),
          :ok <- domain(caller, ticket.project || ticket_domain(ticket), run),
          {:ok, run} <- with_effort(run, opts),
-         :ok <- Admission.login(run, opts[:place]),
-         :ok <- same_rules(caller, ticket.project) do
+         :ok <- Admission.login(run, opts[:place]) do
       key = Bw.TicketKey.claim!(identity, ref, not is_nil(opts[:board]))
       ref = key.worker_ref
 
@@ -461,24 +460,6 @@ defmodule Ontic.Workers do
        status: "starting",
        message: "#{Ontic.Instances.name()} took #{worker.ticket_ref} and sets it up now."
      }}
-  end
-
-  # A project's rules must be the same on both machines before one starts its work on
-  # the other.
-  defp same_rules(caller, project) do
-    caller.actor |> asking_peer() |> same_rules_as(project)
-  end
-
-  defp same_rules_as(nil, _project), do: :ok
-  defp same_rules_as(_peer, nil), do: :ok
-
-  defp same_rules_as(peer, project) do
-    if Ontic.Ontology.Impact.rules(project.id) == [] do
-      :ok
-    else
-      {:error,
-       "#{project.name} has rules that #{Ontic.Instances.name()} cannot confirm with #{peer} now. Start this work on #{peer}, or let the owner start it on #{Ontic.Instances.name()}."}
-    end
   end
 
   defp asking_peer({:remote_agent, name, _, _, _}), do: name
@@ -1537,7 +1518,6 @@ defmodule Ontic.Workers do
                :ok <- domain(owner(), project || worker.domain, pick),
                :ok <- link_login(worker.started_by_remote["peer"] || worker.policy_peer, pick),
                {:ok, _effort} <- effort_fits(pick, pick.effort),
-               :ok <- same_rules_as(worker.policy_peer, project),
                do: checked_workspace(worker)
 
         case result do
@@ -1682,7 +1662,6 @@ defmodule Ontic.Workers do
          :ok <- domain(caller, target.project || target.domain, run),
          {:ok, run} <- with_effort(run, opts),
          :ok <- Admission.login(run, opts[:place]),
-         :ok <- same_rules(caller, target.project),
          {:ok, prompt, note} <- screen_brief(prompt),
          :ok <- authorize_brief(caller, target) do
       title = blank(opts[:title])
@@ -1782,8 +1761,7 @@ defmodule Ontic.Workers do
         with {:ok, run} <- run_on(opts),
              run = for_domain(run, brief_domain(project, worker.domain)),
              :ok <- domain(caller, project || worker.domain, run),
-             {:ok, run} <- with_effort(run, opts),
-             :ok <- same_rules(caller, project) do
+             {:ok, run} <- with_effort(run, opts) do
           claim(
             caller,
             %{
@@ -4303,7 +4281,7 @@ defmodule Ontic.Workers do
     running_ids = for {_w, s, _report?} <- entries, s && s.status == :running, do: s.id
     idle_ids = for {_w, s, _report?} <- entries, s && s.status == :idle, do: s.id
 
-    # Only a linked machine that started the worker asks for its last turn.
+    # Only a linked machine that started the worker asks for these two.
     linked_ids =
       for {%{start_ids: [_ | _]}, s, _report?} <- entries, s && s.status != :running, do: s.id
 
@@ -4312,7 +4290,7 @@ defmodule Ontic.Workers do
     project_ids = for w <- workers, w.project_id, uniq: true, do: w.project_id
     any_queued? = Enum.any?(workers, &(&1.status == :queued))
 
-    {holds, reports, agents, projects, queue, turns, last_turns, silent} =
+    {holds, reports, agents, projects, queue, turns, last_turns, silent, protected} =
       Repo.read_many([
         fn -> open_holds(live_session_ids) end,
         fn -> if mode == :all, do: open_reports(session_ids), else: MapSet.new() end,
@@ -4326,7 +4304,8 @@ defmodule Ontic.Workers do
         fn -> if any_queued?, do: queue_positions(), else: %{} end,
         fn -> turn_starts(running_ids) end,
         fn -> last_turns(linked_ids) end,
-        fn -> unanswered(idle_ids) end
+        fn -> unanswered(idle_ids) end,
+        fn -> changed_protected(linked_ids) end
       ])
 
     last = Server.last_actions(Enum.map(workers, & &1.ticket_ref))
@@ -4355,9 +4334,24 @@ defmodule Ontic.Workers do
         last_turn: session && last_turns[session.id],
         stopped_answering?: session != nil and silent[session.id] == "hung",
         no_answer?: session != nil and silent[session.id] == "no_text",
+        changed_protected?: session != nil and session.id in protected,
         now: now
       }
     end
+  end
+
+  # The sessions with a patch in files that a project rule protects. The rule only warned.
+  defp changed_protected([]), do: []
+
+  defp changed_protected(session_ids) do
+    for {id, [_ | _]} <-
+          Repo.all(
+            from c in Ontic.Workers.TruthCheck,
+              where: c.session_id in ^session_ids and not is_nil(c.published_at),
+              select: {c.session_id, c.refs}
+          ),
+        uniq: true,
+        do: id
   end
 
   @doc """
@@ -4529,6 +4523,7 @@ defmodule Ontic.Workers do
       turn: view.last_turn,
       stopped_answering: view.stopped_answering?,
       no_answer: view.no_answer?,
+      changed_protected: view.changed_protected?,
       end_reason: s && s.status == :ended && s.end_reason,
       harness: Harness.label((s && s.harness) || w.harness || version.harness),
       model: (s && s.model) || w.model || (version && version.model),
