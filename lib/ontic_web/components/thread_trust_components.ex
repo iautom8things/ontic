@@ -1168,6 +1168,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   attr :running_version, :integer, default: nil
   attr :saved_version, :integer, default: nil
   attr :live, :boolean, default: false
+  attr :linked, :boolean, default: false, doc: "whether another machine runs the session"
 
   def thread_health_banners(assigns) do
     bad_mcp = failing_mcp(assigns.mcp)
@@ -1183,7 +1184,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <.failure
         :if={@bad_mcp != []}
         id="thread-mcp-failure"
-        failure={mcp_failure(@bad_mcp, @session)}
+        failure={if @linked, do: %{}, else: mcp_failure(@bad_mcp, @session)}
+        linked={@linked}
         class="rounded-lg border border-line bg-raised px-3 py-2"
       >
         {mcp_error_line(@bad_mcp)}

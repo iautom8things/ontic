@@ -141,7 +141,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteCouncil, RemoteLines, RemoteMove}
-  alias OnticWeb.ThreadLive.{RemoteTabs, RemoteUsage}
+  alias OnticWeb.ThreadLive.{RemoteHealth, RemoteTabs, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.{UpdateComponents, WorkerCards}
 
@@ -640,6 +640,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
       {entries, facts} = RemoteThread.with_facts(page["entries"], key_focus(conn))
       page = Map.merge(page, %{"entries" => entries, "side" => side})
+      page = Map.merge(page, how_it_does(conn, thread, id))
       if id && id != before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
 
       conn =
@@ -693,7 +694,9 @@ defmodule OnticWeb.Peer.OperatorController do
             reroutes: reroutes(conn, id),
             moves: RemoteMove.open(page["entries"]),
             councils: RemoteCouncil.open(page["entries"]),
-            counts: nil
+            counts: nil,
+            health: page["health"],
+            commands: page["commands"]
           }
 
           # The page does not wait for them.
@@ -855,6 +858,10 @@ defmodule OnticWeb.Peer.OperatorController do
              {:ok, conn, s} <- maybe_live(conn, put_waits(conn, s)),
              do: follow(conn, s)
 
+      # Its servers were asked again, or the program offers other commands.
+      {:session, ^id, {what, _new}} when is_binary(id) and what in [:mcp_status, :commands] ->
+        with {:ok, conn, s} <- maybe_health(conn, s), do: follow(conn, s)
+
       {:session, ^id, {:mode, mode}} when is_binary(id) ->
         emit(conn, s, "status", status_json(conn, s, mode))
 
@@ -958,9 +965,12 @@ defmodule OnticWeb.Peer.OperatorController do
           do: conn,
           else: follow(conn, s)
 
-      # The numbers of its header, asked again with each heartbeat, turn end and helper.
+      # The numbers of its header and how its session does, asked again with each heartbeat, turn
+      # end and helper.
       :thread_counts ->
-        with {:ok, conn, s} <- maybe_counts(conn, s), do: follow(conn, s)
+        with {:ok, conn, s} <- maybe_counts(conn, s),
+             {:ok, conn, s} <- maybe_health(conn, s),
+             do: follow(conn, s)
 
       :thread_heartbeat ->
         send(self(), :thread_counts)
@@ -1086,6 +1096,7 @@ defmodule OnticWeb.Peer.OperatorController do
          {:ok, conn, s} <- maybe_plan(conn, %{s | plan: nil}),
          {:ok, conn, s} <- maybe_thought(conn, %{s | thought: :unsaid}),
          {:ok, conn, s} <- arrived(conn, s),
+         {:ok, conn, s} <- maybe_health(conn, s),
          do: settle_ended(conn, s, Thread.session(new))
   end
 
@@ -1179,6 +1190,35 @@ defmodule OnticWeb.Peer.OperatorController do
       false -> {:ok, conn, s}
       {:error, _closed} -> conn
     end
+  end
+
+  # What an opened thread does not say (`RemoteThread.opened_json/3`).
+  defp how_it_does(conn, thread, id) do
+    if opened?(conn) do
+      %{"health" => nil, "commands" => nil}
+    else
+      %{
+        "health" => RemoteHealth.json(thread, RemoteThread.session(thread, id), Scope.one(conn)),
+        "commands" => RemoteHealth.commands_json(thread, id)
+      }
+    end
+  end
+
+  defp maybe_health(conn, s) do
+    now = how_it_does(conn, s.thread, s.id)
+
+    Enum.reduce_while(["health", "commands"], {:ok, conn, s}, fn name, {:ok, conn, s} ->
+      key = String.to_existing_atom(name)
+
+      if now[name] == Map.fetch!(s, key) do
+        {:cont, {:ok, conn, s}}
+      else
+        case event(conn, name, %{name => now[name]}) do
+          {:ok, conn} -> {:cont, {:ok, conn, Map.put(s, key, now[name])}}
+          {:error, _closed} -> {:halt, conn}
+        end
+      end
+    end)
   end
 
   # The cards that ask to move the thread, each when it changed, with those of the asks `new`.

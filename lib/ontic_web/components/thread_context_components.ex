@@ -33,6 +33,10 @@ defmodule OnticWeb.Components.ThreadContextComponents do
   attr :mcp, :map, default: nil
   attr :refreshing, :boolean, default: false
 
+  attr :servers?, :boolean,
+    default: nil,
+    doc: "whether the MCP servers are drawn, when `session` does not say it"
+
   attr :linked, :string,
     default: nil,
     doc: "the machine that runs the thread, when not this one: links go there"
@@ -457,7 +461,9 @@ defmodule OnticWeb.Components.ThreadContextComponents do
 
       <%!-- 7. MCP Health --%>
       <section
-        :if={@session && @live && @thread && @thread.version}
+        :if={
+          if(@servers? == nil, do: @session && @live && @thread && @thread.version, else: @servers?)
+        }
         id="context-mcp"
         class="grid min-w-0 grid-cols-1 gap-2 border-t border-line pt-4"
       >
@@ -465,10 +471,11 @@ defmodule OnticWeb.Components.ThreadContextComponents do
         <SessionComponents.mcp_servers
           id="context-mcp-servers"
           status={@mcp}
-          session_id={@session.id}
-          harness={@thread.version.harness}
+          session_id={@session && @session.id}
+          harness={if @linked, do: @thread.runs[:harness], else: @thread.version.harness}
           refresh="refresh_mcp"
           refreshing={@refreshing}
+          linked={@linked != nil}
         />
       </section>
     </div>

@@ -102,7 +102,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     only: [inspector_ledger: 1, plan_bar: 1, started_row: 1]
 
   alias Ontic.{Activity, Artifacts, Attention, Domains, Repo, Runtime, Stamp}
-  alias Ontic.Agents.Presence
+  alias Ontic.Agents.{Presence, Rest}
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.{Reach, Store, Tickets}
@@ -133,6 +133,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias OnticWeb.LiveReply
   alias OnticWeb.Components.{LinkedAgentSheet, PrComponents, SideChatComponents}
   alias OnticWeb.Components.{ThreadTrustComponents, WatchPrSheet}
+  alias OnticWeb.{ChiefRest, SessionComponents}
 
   alias OnticWeb.ThreadLive.{
     Act,
@@ -146,6 +147,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemoteArtifacts,
     RemoteLines,
     RemoteCouncil,
+    RemoteHealth,
     RemoteMove,
     RemotePullRequests,
     RemoteTabs,
@@ -203,6 +205,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   @tab_ms 10_000
   # A call that is not over.
   @going [:queued, :running, :waiting, :held]
+  @mcp_ms 5_000
 
   # The waiting items that stand in a thread where their call ran.
   @inline ~w(ask tool_hold cross_domain field_change draft question decision_ask
@@ -746,6 +749,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "next_switch" => login_for(ThreadLive.next_switch(thread, session), only),
       "new" => session == nil and match?(%Thread{record: %{title: nil}}, thread),
       "may_lead" => OnticWeb.ThreadComponents.may_lead?(thread),
+      "rests" => rests(thread, only),
       # Where a new thread opened from it would work, or nil (req.send_in_new_thread).
       "new_thread" => NewChild.offer(thread),
       "leads" => Thread.leads?(thread),
@@ -761,6 +765,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       "record" => Act.json(thread.record, only),
       "chat" => Act.chat_json(thread)
     }
+  end
+
+  # The machine whose chief of staff is used in place of this one, or this one's name for a link
+  # that may not hear of it.
+  defp rests(thread, only) do
+    machine = Rest.machine(thread.agent)
+    if machine && only, do: Ontic.Instances.name(), else: machine
   end
 
   # With no title a thread goes by its agent, whose own project the link may not see.
@@ -1487,6 +1498,11 @@ defmodule OnticWeb.ThreadLive.Remote do
       # after Stop, until the owner answers the offer.
       counts: %{active: 0, waiting: 0, failed: 0},
       offer: [],
+      # How its session does (`RemoteHealth`), nil from an older Ontic, the commands it offers,
+      # and whether its servers are asked again.
+      health: nil,
+      commands: [],
+      mcp_refreshing: false,
       # The flows whose cancel that machine did not answer yet.
       cancelling: MapSet.new(),
       works: false,
@@ -2307,6 +2323,8 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> put(named: nil, started: nil, plan: [], thought: nil, offer: [], find: nil)
      |> put(counts: %{active: 0, waiting: 0, failed: 0}, watching: false, editing: false)
      |> put(cursor: nil, search: nil, side: nil)
+     |> put(health: nil, commands: [], mcp_refreshing: false)
+     |> put_slash()
      |> put(newer: nil, newer_loading: false)
      |> put(status: nil, presence: :off, live: nil, work: [], waits: [], ended: nil, info: false)
      |> assign(msg_ctx: nil, forward_msg: nil)
@@ -2388,6 +2406,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       {:unsaid, mid} -> {:noreply, unsay(socket, mid)}
     end
   end
+
+  # No news within the wait: that machine had none, or its session ended.
+  def handle_info({:remote_mcp_over, key}, %{assigns: %{remote: %{key: key}}} = socket),
+    do: {:noreply, put(socket, mcp_refreshing: false)}
 
   # A peer that comes back or drops out moves the strip at once.
   # The stream brings the new place with the thread.
@@ -2472,6 +2494,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     # Only that machine's own answer says whether a turn still waits for Retry.
     {ended, page} = Map.pop(page, "ended")
     {side, page} = Map.pop(page, "side")
+    {health, page} = Map.pop(page, "health")
+    {commands, page} = Map.pop(page, "commands")
     told = page |> Map.get("entries", []) |> decode_entries(socket)
     page = Store.put_page(instance, slug, page)
     # What they sent as the page went to the thread's end can be on its way there still.
@@ -2492,6 +2516,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       sending: sending
     )
     |> put(side: side && SideChatLive.from_json(side))
+    |> put(health: RemoteHealth.decode(health), commands: RemoteHealth.commands(commands))
     |> put_slash()
     |> put_title()
     |> put_limits()
@@ -2559,6 +2584,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     )
     |> follow_started()
   end
+
+  defp on_event({"health", data}, socket),
+    do: put(socket, health: RemoteHealth.decode(data["health"]), mcp_refreshing: false)
+
+  defp on_event({"commands", data}, socket),
+    do: socket |> put(commands: RemoteHealth.commands(data["commands"])) |> put_slash()
 
   defp on_event({"thought", data}, socket), do: put_thought(socket, data["thought"])
 
@@ -2699,8 +2730,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp put_slash(%{assigns: %{remote: %{thread: %{shared?: true}}}} = socket),
     do: ThreadLive.push_slash(socket, [])
 
-  defp put_slash(%{assigns: %{remote: %{thread: thread}}} = socket),
-    do: ThreadLive.push_slash(socket, ThreadLive.slash_options([], thread.project))
+  defp put_slash(%{assigns: %{remote: %{thread: thread, commands: commands}}} = socket),
+    do: ThreadLive.push_slash(socket, ThreadLive.slash_options(commands, thread.project))
 
   defp put_ended(socket, %{"id" => "ended-" <> id} = json) do
     ended = %{
@@ -3094,6 +3125,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       fits: json["fits"] != false,
       place: json["place"],
       shared?: json["shared"] == true,
+      rests: word(json["rests"]),
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
     }
     |> page_fields(json["slug"] || was.slug, json["record"], Map.get(json, "chat", :unread))
@@ -4431,6 +4463,20 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("rotate_session", _params, socket),
     do: {:noreply, socket |> put(info: false) |> act("fresh")}
 
+  def handle_event("compact_now", _params, socket),
+    do: {:noreply, send_message(socket, "/compact", Ecto.UUID.generate(), [])}
+
+  def handle_event("refresh_mcp", _params, %{assigns: %{remote: remote}} = socket) do
+    socket = act(socket, "refresh_mcp")
+
+    if remote.offline do
+      {:noreply, socket}
+    else
+      Process.send_after(self(), {:remote_mcp_over, remote.key}, @mcp_ms)
+      {:noreply, put(socket, mcp_refreshing: true)}
+    end
+  end
+
   def handle_event("refresh_models", _params, socket),
     do: {:noreply, act(socket, "refresh_models")}
 
@@ -5289,12 +5335,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_async({:remote, :act, {_key, "fresh", _}}, {:ok, {:ok, answer}}, socket) do
-    text =
+    {kind, text} =
       if answer["outcome"] == "fresh",
-        do: "Fresh session ready; memory and watches preserved.",
-        else: "No live session running. Your next message starts fresh with memory."
+        do: {:info, "Fresh session ready; memory and watches preserved."},
+        else: {:error, "No live session running. Your next message starts fresh with memory."}
 
-    {:noreply, put_flash(socket, :info, text)}
+    {:noreply, put_flash(socket, kind, text)}
   end
 
   def handle_async({:remote, :act, {_key, "refresh_models", _}}, {:ok, {:ok, answer}}, socket) do
@@ -6024,6 +6070,14 @@ defmodule OnticWeb.ThreadLive.Remote do
                   </.button>
                 </:retry>
               </.failure>
+              <ThreadTrustComponents.thread_health_banners
+                :if={@remote.health && !@remote.offline}
+                mcp={@remote.health.mcp}
+                running_version={@remote.health.running}
+                saved_version={@remote.health.saved}
+                live={live?(@remote)}
+                linked
+              />
               <p
                 :if={!@remote.loaded && !@remote.offline && @remote.attempt < 3}
                 id="loading-history"
@@ -6251,8 +6305,15 @@ defmodule OnticWeb.ThreadLive.Remote do
             </div>
             <%!-- The composer comes with the page, which names the agent
                  its placeholder reads. --%>
+            <ChiefRest.resting_line
+              :if={@remote.thread[:rests] && @remote.loaded}
+              name={@voice.name}
+              machine={@remote.thread.rests}
+            />
             <.composer
-              :if={(@remote.loaded or @remote.offline) and !@remote.closed}
+              :if={
+                (@remote.loaded or @remote.offline) and !@remote.closed and !@remote.thread[:rests]
+              }
               slug={"peer:" <> @remote.key}
               running={@running}
               placeholder={placeholder(@remote.thread)}
@@ -6270,6 +6331,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               quote_author={@voice.name}
               quote_mark={@remote.thread.mark}
               quota={@remote.quota && @remote.quota.warning}
+              session={context(@remote)}
               slash={!@remote.thread[:shared?]}
               keep_row={!@remote.thread[:new]}
               new_thread={NewChild.note(@remote.thread[:new_thread])}
@@ -6692,10 +6754,19 @@ defmodule OnticWeb.ThreadLive.Remote do
             Open session
           </.link>
           <p id="session-info-elsewhere" class="text-graphite">
-            {if "ledger" in tabs(@remote),
-              do: "Its usage, MCP servers and skills",
-              else: "Its usage, MCP servers, skills and active watches"} show on {@remote.instance}.
+            {elsewhere(@remote)}
           </p>
+        </dd>
+        <dt :if={@remote.health && live?(@remote)} class="text-graphite">MCP servers</dt>
+        <dd :if={@remote.health && live?(@remote)} class="min-w-0 text-ink">
+          <SessionComponents.mcp_servers
+            id="session-info-mcp"
+            status={@remote.health.mcp}
+            harness={@remote.thread.runs[:harness]}
+            refresh={!@remote.offline && "refresh_mcp"}
+            refreshing={@remote.mcp_refreshing}
+            linked
+          />
         </dd>
         <dt :if={is_map(@remote.thread[:own_servers])} class="col-span-full mt-1 text-graphite">
           Your MCP servers
@@ -6831,6 +6902,18 @@ defmodule OnticWeb.ThreadLive.Remote do
       </div>
     </.sheet>
     """
+  end
+
+  # What Session info leaves to the other machine, and that an older one could tell more.
+  defp elsewhere(%{health: health, instance: instance} = remote) do
+    servers = if health == nil, do: ", MCP servers"
+    watches? = "ledger" not in tabs(remote)
+    left = if watches?, do: ", skills and active watches", else: " and skills"
+    words = "Its usage#{servers}#{left} show on #{instance}."
+
+    if health == nil and remote.fresh and not remote.thread[:shared?],
+      do: words <> " It needs a newer Ontic to show its servers here. Update it there.",
+      else: words
   end
 
   # A cursor that moved on since asks for another page.
@@ -7090,11 +7173,18 @@ defmodule OnticWeb.ThreadLive.Remote do
       guard={@guard}
       thread={@remote.thread}
       live={live?(@remote)}
+      mcp={@remote.health && @remote.health.mcp}
+      servers?={@remote.health != nil and live?(@remote)}
+      refreshing={@remote.mcp_refreshing}
       linked={@remote.instance}
       now={@now}
     />
     """
   end
+
+  # What the composer's meter reads of a session.
+  defp context(%{health: %{usage: %{} = usage}, offline: false}), do: %{usage: usage}
+  defp context(_remote), do: nil
 
   defp heard_at(instance), do: with(%{last_seen_at: at} <- Store.get(instance), do: at)
 
