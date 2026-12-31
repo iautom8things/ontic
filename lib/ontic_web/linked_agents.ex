@@ -22,7 +22,7 @@ defmodule OnticWeb.LinkedAgents do
   alias Ontic.Schedules.Schedule
   alias Ontic.Tools.ForLink
   alias Ontic.Watches.Watch
-  alias OnticWeb.AgentLive.{Diff, History, Loops}
+  alias OnticWeb.AgentLive.{Diff, History, Loops, Sent}
   alias OnticWeb.Components.Marks
   alias OnticWeb.{DomainFocus, LinkedSchedules}
   alias OnticWeb.Peer.Scope
@@ -92,7 +92,8 @@ defmodule OnticWeb.LinkedAgents do
         "threads" => threads(agent, version, only),
         "edits" => Scope.edits?(only, agent),
         "chats" => chat?(agent),
-        "loops" => loops(agent, version, only)
+        "loops" => loops(agent, version, only),
+        "sent" => agent |> Sent.load(only, first_version(agent, only)) |> Sent.json()
       })
       |> Map.merge(history(agent, nil, view, own))
     end
@@ -383,6 +384,9 @@ defmodule OnticWeb.LinkedAgents do
            # false from an Ontic that opens none from here.
            chats?: json["chats"] == true,
            loops: read_loops(json["loops"]),
+           sent: Sent.read(json["sent"]),
+           # An older Ontic does not say whether there is anything.
+           sent?: is_map_key(json, "sent"),
            # nil from an Ontic that is changed only there.
            edits?: if(is_boolean(json["edits"]), do: json["edits"])
          })}

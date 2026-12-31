@@ -121,10 +121,12 @@ defmodule Ontic.Evals.Layers.Sent do
   The newest `count` starts of an agent that carried instructions, each with
   its `session` and the `layers` it began with. A conversation that Codex,
   Antigravity or Grok resumed began earlier, so it is none. Nor is a run of an experiment,
-  which tries a text the agent may never get.
+  which tries a text the agent may never get. With `keep` only those of the newest 50 count
+  that it leaves.
   """
-  @spec starts(String.t(), pos_integer()) :: [%{session: Session.t(), layers: [t()]}]
-  def starts(agent_id, count) do
+  @spec starts(String.t(), pos_integer(), ([Session.t()] -> [Session.t()]) | nil) ::
+          [%{session: Session.t(), layers: [t()]}]
+  def starts(agent_id, count, keep \\ nil) do
     instructed =
       from l in __MODULE__,
         where: l.session_id == parent_as(:session).id and l.name == :house_lines
@@ -135,8 +137,10 @@ defmodule Ontic.Evals.Layers.Sent do
           as: :session,
           where: s.agent_id == ^agent_id and s.kind != :eval and exists(instructed),
           order_by: [desc: s.started_at],
-          limit: ^count
+          limit: ^if(keep, do: 50, else: count)
       )
+
+    sessions = if keep, do: sessions |> keep.() |> Enum.take(count), else: sessions
 
     for session <- sessions do
       %{session: session, layers: session.id |> list() |> Enum.uniq_by(&{&1.name, &1.position})}
