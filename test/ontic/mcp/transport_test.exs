@@ -3,6 +3,8 @@ defmodule Ontic.Mcp.TransportTest do
   use ExUnit.Case, async: true
   @moduletag :holds
 
+  import Ontic.RuntimeCase, only: [eventually: 1]
+
   alias Ontic.Mcp.Transport
 
   defp serve(version) do
@@ -65,5 +67,30 @@ defmodule Ontic.Mcp.TransportTest do
       assert_received {^version, "initialize", _}
       refute_received {^version, _, _}
     end
+  end
+
+  @tag spec: "ontic.outbox.local_mounts"
+  test "a server that quits before it read the next request is an error and ends nobody" do
+    init = %{jsonrpc: "2.0", id: 1, result: %{protocolVersion: "2025-06-18"}}
+    script = "read -r _; exec 0<&-; echo '#{Jason.encode!(init)}'; sleep 1"
+    server = {:stdio, "/bin/sh", ["-c", script]}
+
+    assert {:error, :unknown} = Transport.tools(server)
+    assert {:error, :unknown} = Transport.call(server, "find_note", %{})
+    assert {:error, :unknown} = Transport.read(server, "find_note", %{})
+  end
+
+  @tag spec: "ontic.outbox.local_mounts"
+  @tag :tmp_dir
+  test "a server leaves when whoever asked it is gone", %{tmp_dir: dir} do
+    left = Path.join(dir, "left")
+    File.write!(left, "")
+    script = "echo $$ > '#{left}'; cat > /dev/null; echo gone > '#{left}'"
+    {asker, ref} = spawn_monitor(fn -> Transport.tools({:stdio, "/bin/sh", ["-c", script]}) end)
+
+    eventually(fn -> File.read!(left) =~ ~r/\d/ end)
+    Process.exit(asker, :shutdown)
+    assert_receive {:DOWN, ^ref, :process, ^asker, :shutdown}
+    eventually(fn -> File.read!(left) == "gone\n" end)
   end
 end
