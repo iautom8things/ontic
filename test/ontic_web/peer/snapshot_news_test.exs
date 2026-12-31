@@ -49,7 +49,8 @@ defmodule OnticWeb.Peer.SnapshotNewsTest do
     assert line =~ "Linked machines read the snapshot 6 times, 5 in full, 10 KiB. "
 
     assert line =~
-             "Changed: first read 2, mcpd 1, nothing 1, workers 1, workers.last_action 1"
+             "Changed: first read 2, mcpd 1, nothing 1, workers 1, workers.last_action 1. " <>
+               "Largest: workers 0.1 in 1 rows, mcpd 0.0, leads 0.0"
 
     refute line =~ "Secret"
     refute line =~ "Bash"
