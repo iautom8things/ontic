@@ -129,7 +129,7 @@ async page => {
         await el(viewer + "-full").click({button: "right"})
         await el("#page-ctx-menu-menu").waitFor()
         const items = await el("#page-ctx-menu [role=menuitem]").evaluateAll(all => all.map(item => item.innerText.trim()))
-        check(items.slice(0, 2).join() === "Copy image,Download" && items.includes("Annotate page"), "The menu in the viewer", items)
+        check(items.slice(0, 2).join() === "Copy image,Download" && items.some(item => item.split("\n")[0] === "Annotate page"), "The menu in the viewer", items)
         await shot("viewer-menu")
         await el("#page-ctx-image-copy").click()
         check(await copied("From the menu in the viewer") === turned, "From the menu in the viewer")
