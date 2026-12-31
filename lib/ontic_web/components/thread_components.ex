@@ -5016,7 +5016,8 @@ defmodule OnticWeb.ThreadComponents do
           assigns.open,
           assigns.evidence,
           assigns.ref_sheet,
-          assigns.links
+          assigns.links,
+          assigns.facts
         )
 
     assigns = assign(assigns, :parts, parts)
@@ -5060,14 +5061,25 @@ defmodule OnticWeb.ThreadComponents do
   def reply_parts(text, id, ref_sheet, links \\ nil),
     do: parts(text, id, false, :row, ref_sheet, links)
 
-  defp parts(text, id, open?, evidence, ref_sheet, links) do
+  defp parts(text, id, open?, evidence, ref_sheet, links, facts \\ %{}) do
     text = if evidence == :row, do: elem(Markdown.evidence(text), 0), else: text
 
     Markdown.parts(
       text,
       [open: open?, id: id, evidence: evidence == :fold, ref_sheet: ref_sheet] ++
-        entities(links)
+        entities(links) ++ tickets(facts)
     )
+  end
+
+  @doc "The `OnticWeb.Markdown` option for the tickets that a linked machine sent among `facts`."
+  @spec tickets(map()) :: keyword()
+  def tickets(facts) do
+    prefixes =
+      for {{:ticket, key}, %{}} <- facts,
+          uniq: true,
+          do: key |> Markdown.ticket_id() |> String.split("-") |> hd()
+
+    if prefixes == [], do: [], else: [tickets: prefixes]
   end
 
   @doc "The `OnticWeb.Markdown` option that turns on a page's links, none without them."
@@ -5104,7 +5116,8 @@ defmodule OnticWeb.ThreadComponents do
             message.id,
             open?,
             socket.assigns[:cache],
-            [ref_sheet: assigns.ref_sheet] ++ entities(assigns[:links])
+            [ref_sheet: assigns.ref_sheet] ++
+              entities(assigns[:links]) ++ tickets(assigns[:facts] || %{})
           )
 
         assign(socket,

@@ -294,7 +294,8 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
       [%{text: text, facts: facts, names: names}] when text != "" ->
         opts =
           [id: "council-answer-" <> member, ref_sheet: "thread-reference", evidence: false] ++
-            ThreadComponents.entities(Entities.linked(instance, names))
+            ThreadComponents.entities(Entities.linked(instance, names)) ++
+            ThreadComponents.tickets(facts)
 
         facts = RemoteFact.open(facts, instance, slug)
         %{text: text, parts: Markdown.parts(text, opts), facts: facts, names: names}

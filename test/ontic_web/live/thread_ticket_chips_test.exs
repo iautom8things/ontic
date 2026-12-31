@@ -120,6 +120,61 @@ defmodule OnticWeb.ThreadTicketChipsTest do
   end
 
   @tag spec: "ontic.web.threads.req.ticket_chips"
+  test "a link to a ticket's page is its chip, and one that no visible board holds stays words",
+       %{conn: conn, s: s} do
+    previous = DomainFocus.get()
+    on_exit(fn -> DomainFocus.set(previous) end)
+    DomainFocus.set(:work)
+
+    Store.put_for_test(%{path: "/bw5/work", slug: "work", name: "Work", domain: :work}, [
+      bw_ticket("app-kbb", %{"title" => "Sidebar count"})
+    ])
+
+    Store.put_for_test(%{path: "/bw5/home", slug: "home", name: "Home", domain: :personal}, [
+      bw_ticket("app-hid", %{"title" => "Private title"})
+    ])
+
+    {:ok, id} = Runtime.start_session(s.pm, kind: :chat)
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
+    await_event(id, {:session_started, _})
+    {:ok, view, _} = live(conn, ~p"/chat/triage-pm")
+    render_async(view)
+
+    text =
+      "[the count bug](/tickets/work/app-kbb), app-kbb, [a hidden one](/tickets/home/app-hid), " <>
+        "[a lost one](/tickets/work/app-zzz) and [elsewhere](/tickets/home/app-kbb), app-hid"
+
+    view
+    |> element("#composer")
+    |> render_hook("send", %{"message_id" => "m-pages", "text" => "!reply " <> text})
+
+    await_event(id, {:turn_done, _})
+    chip = "#entries button[data-ticket='app-kbb'][phx-value-board='work']"
+    wait_for(view, chip <> "[aria-label='the count bug, app-kbb']")
+    assert has_element?(view, chip <> "[aria-label='Sidebar count, app-kbb']")
+
+    assert has_element?(
+             view,
+             "#entries .md-prose",
+             "a hidden one, a lost one and elsewhere, app-hid"
+           )
+
+    refute has_element?(
+             view,
+             "#entries [data-ticket='app-hid'], #entries [data-ticket='app-zzz']"
+           )
+
+    assert view
+           |> element("#entries [id$='-text'].md-prose")
+           |> render()
+           |> String.contains?("/tickets/") == false
+
+    view |> element(chip <> "[aria-label^='the count']") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#ticket-drawer-title", "Sidebar count")
+  end
+
+  @tag spec: "ontic.web.threads.req.ticket_chips"
   test "linked tickets open the drawer and hidden or unknown links keep their destination", %{
     conn: conn,
     s: s

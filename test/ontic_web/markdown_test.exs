@@ -582,6 +582,47 @@ defmodule OnticWeb.MarkdownTest do
     end
 
     @tag spec: "ontic.web.threads.req.ticket_chips"
+    test "a link to a ticket's page is a ticket part, and a path that is none stays words" do
+      page = "See [the *slow* import](/tickets/app/app-kbb) and [](/tickets/my.app/app-q1.2?x=1)."
+
+      assert Markdown.ticket_keys(page) == [
+               {"/tickets/app", "app-kbb"},
+               {"/tickets/my.app", "app-q1.2"}
+             ]
+
+      for opts <- [[], [entities: %{}]] do
+        assert [
+                 {{"/tickets/app", "app-kbb"}, {:link, "the slow import", "the slow import"}},
+                 {{"/tickets/my.app", "app-q1.2"}, {:link, "app-q1.2", _}}
+               ] =
+                 for({:ticket_ref, key, link, _i} <- Markdown.parts(page, opts), do: {key, link})
+      end
+
+      # Where nothing knows the ticket its words are left, without the path.
+      assert Markdown.to_html("[a <b>](/tickets/app/app-kbb)") =~ ">a &lt;b&gt;</p>"
+
+      for bad <-
+            ~w(/tickets/app /tickets/app/x /tickets/a/b/app-q1 /tickets//app-q1 //tickets/app/app-q1),
+          do: assert(Markdown.ticket_keys("[it](#{bad})") == [], bad)
+    end
+
+    @tag spec: "ontic.web.threads.req.ticket_chips"
+    test "an id without a digit is one only after a known prefix" do
+      text = "Fixed oak-kbb and `oak-kbc`, not birch-api or oak-kbb.ex or lib/oak-kbd."
+      refute Enum.any?(Markdown.parts(text), &match?({:ticket_ref, _, _, _}, &1))
+
+      assert for(
+               {:ticket_ref, id, code?, _i} <- Markdown.parts(text, tickets: ["oak"]),
+               do: {id, code?}
+             ) ==
+               [{"oak-kbb", false}, {"oak-kbc", true}]
+
+      # A slot's own words are no ids.
+      assert [{:html, _}, {:ticket_ref, "app-q1", false, 0}, {:html, _}] =
+               Markdown.parts("app-q1", tickets: ["ontic", "data"])
+    end
+
+    @tag spec: "ontic.web.threads.req.ticket_chips"
     test "agent text cannot forge a ticket slot, and Copy reply keeps the ids" do
       forged =
         Markdown.parts(

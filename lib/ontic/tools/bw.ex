@@ -2,7 +2,8 @@ defmodule Ontic.Tools.Bw do
   @moduledoc """
   The bw family over `Ontic.Bw`: tickets on the configured boards only.
   A call on any other board runs nothing and puts an Add this board item in
-  front of the owner. Each ticket's link is what bw-url printed, or none.
+  front of the owner. Each ticket's link is what bw-url printed, or none, and
+  its page is where Ontic shows it.
   """
   @behaviour Ontic.Tools
 
@@ -46,7 +47,7 @@ defmodule Ontic.Tools.Bw do
       ),
       tool(
         "bw.create",
-        "Create a ticket on a configured board and report it after, with its id and link. A ticket not yet synced has no link. With instance, on a board of that machine: name the board as bw.list names it there.",
+        "Create a ticket on a configured board and report it after, with its id, its page in Ontic and its link. A ticket not yet synced has no link, and its page works at once. With instance, on a board of that machine: name the board as bw.list names it there.",
         %{
           "instance" => Elsewhere.instance(),
           "board" => @board,
@@ -171,8 +172,11 @@ defmodule Ontic.Tools.Bw do
 
   def call("bw.show", args, ctx) do
     Elsewhere.read("bw.show", args, ctx, "tickets", fn ->
-      Bw.show(ctx.actor, board(args, ctx), args["id"], scope: Context.read_scope(ctx))
+      board = board(args, ctx)
+
+      Bw.show(ctx.actor, board, args["id"], scope: Context.read_scope(ctx))
       |> answer(Context.read_scope(ctx), &%{ticket: &1})
+      |> with_page(board)
     end)
   end
 
@@ -182,7 +186,8 @@ defmodule Ontic.Tools.Bw do
       if tool == "bw.comment", do: Map.update(args, "text", nil, &stamped(&1, ctx)), else: args
 
     Elsewhere.act(tool, args, ctx, "tickets", fn ->
-      change(tool, ctx.actor, board(args, ctx), args, Context.read_scope(ctx))
+      board = board(args, ctx)
+      tool |> change(ctx.actor, board, args, Context.read_scope(ctx)) |> with_page(board)
     end)
   end
 
@@ -195,6 +200,16 @@ defmodule Ontic.Tools.Bw do
       |> answer(Context.read_scope(ctx), &%{history: &1})
     end)
   end
+
+  # The ticket's page in Ontic, for a link in a reply. It is there before the ticket is synced.
+  defp with_page({:ok, %{ticket: %{"id" => id} = ticket} = done}, board) when is_binary(board) do
+    case Bw.Store.board(Path.expand(board)) do
+      %{slug: slug} -> {:ok, %{done | ticket: Map.put(ticket, "page", "/tickets/#{slug}/#{id}")}}
+      nil -> {:ok, done}
+    end
+  end
+
+  defp with_page(done, _board), do: done
 
   @doc "Does what the `args` of `tool` ask for on `board`, as `actor`."
   @spec change(String.t(), Ontic.Ledger.actor(), Path.t() | nil, map(), term()) ::

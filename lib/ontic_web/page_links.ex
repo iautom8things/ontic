@@ -37,6 +37,8 @@ defmodule OnticWeb.PageLinks do
   @linked ~r"\A/instances/[A-Za-z0-9][A-Za-z0-9_-]{0,62}/(?:chat|projects|sessions)/[a-z0-9][a-z0-9-]{0,62}\z"
   # Where a link names a file on disk and no page.
   @disk ~w(Applications Library Users Volumes bin dev etc home mnt opt private root run srv tmp usr var)
+  # A board's slug is its folder's name, so only what ends a path is out.
+  @ticket ~r"\A/tickets/([^\s/?#()<>\"']{1,80})/([a-z][a-z0-9]{0,15}-[a-z0-9]{2,12}(?:\.\d{1,6}){0,4})(?:[?#].*)?\z"
   @max 400
 
   @doc "The address of the page `url` names, built from its checked parts, or nil."
@@ -73,6 +75,25 @@ defmodule OnticWeb.PageLinks do
 
   defp address(path, params) when params == %{}, do: path
   defp address(path, params), do: path <> "?" <> URI.encode_query(params)
+
+  @doc """
+  The ticket whose page `url` names, as the key that `OnticWeb.Markdown.ticket_keys/1` has for
+  it, or nil. The page builds the address again from the board that holds the ticket, so one that
+  no visible board holds links nowhere.
+  """
+  @spec ticket(String.t()) :: {String.t(), String.t()} | nil
+  def ticket("/tickets/" <> _ = url) when byte_size(url) <= @max do
+    case Regex.run(@ticket, url, capture: :all_but_first) do
+      [board, id] -> {board_key(board), id}
+      nil -> nil
+    end
+  end
+
+  def ticket(_url), do: nil
+
+  @doc "The board `slug` as the first half of a `ticket/1` key, which no repository is named like."
+  @spec board_key(String.t()) :: String.t()
+  def board_key(slug), do: "/tickets/" <> slug
 
   @doc """
   The `href/1` address `href` as the linked machine `instance` means it, opened from here, or

@@ -64,6 +64,25 @@ defmodule Ontic.Bw.Store do
     end
   end
 
+  @doc """
+  What the ids of the cached tickets begin with, such as "app" for app-3k2. It steps from one
+  prefix of a board to the next, so it reads a few rows of each board and no ticket.
+  """
+  @spec prefixes() :: [String.t()]
+  def prefixes do
+    boards() |> Enum.flat_map(&prefixes(board_key(&1.path), "")) |> Enum.uniq()
+  end
+
+  defp prefixes(board, after_id) do
+    with {^board, id} <- :ets.next(@tickets, {board, after_id}),
+         [prefix, _rest] <- String.split(id, "-", parts: 2) do
+      # "." is the sign after "-", so this is past every id of the prefix.
+      [prefix | prefixes(board, prefix <> ".")]
+    else
+      _end_or_other_board -> []
+    end
+  end
+
   @doc "The cached tickets on a board, including compact closed tickets."
   def list_tickets(path), do: Enum.map(rows(path), fn {_, ticket, _} -> public_ticket(ticket) end)
 

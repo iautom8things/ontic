@@ -9,7 +9,7 @@ defmodule OnticWeb.TicketComponents do
   alias Ontic.Fleet.{Remote, Tickets}
   alias Ontic.Repos.{Catalog, GitMeta}
   alias Ontic.Stamp
-  alias OnticWeb.{AskTicket, DomainFocus, Glyphs, Markdown}
+  alias OnticWeb.{AskTicket, DomainFocus, Glyphs, Markdown, PageLinks}
 
   @description_cap 12 * 1024
 
@@ -71,10 +71,14 @@ defmodule OnticWeb.TicketComponents do
               key <- keys,
               do: {key, id, ticket}
 
-        repo = if Enum.any?(matches, &is_tuple(elem(&1, 0))), do: repo_key(board.path)
+        page = PageLinks.board_key(board.slug)
+
+        repo =
+          if Enum.any?(matches, &match?({{of, _id}, _, _} when of != page, &1)),
+            do: repo_key(board.path)
 
         for {key, id, ticket} <- matches,
-            key == id or key == {repo, id},
+            key == id or key == {repo, id} or key == {page, id},
             reduce: found do
           acc ->
             known = %{board: board.slug, title: ticket_title(ticket)}

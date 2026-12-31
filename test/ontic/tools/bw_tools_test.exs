@@ -255,10 +255,13 @@ defmodule Ontic.Tools.BwToolsTest do
   @tag spec: "ontic.tools.mcp_on_agent_endpoint"
   test "bw commands use -C with BW_CONFIG=/dev/null, stamp pipeline comments, and sanitize bw-url links",
        ctx do
-    assert {:ok, %{"ticket" => %{"id" => "app-3k2", "link" => link}}} =
+    Ontic.Bw.Store.put_for_test(%{path: ctx.ontic_board, slug: "ontic", domain: :personal}, [])
+
+    assert {:ok, %{"ticket" => %{"id" => "app-3k2", "link" => link, "page" => page}}} =
              call_tool(ctx.bearer, "bw.show", %{"board" => ctx.ontic_board, "id" => "app-3k2"})
 
     assert link == "https://bw.example.test/ontic/app-3k2"
+    assert page == "/tickets/ontic/app-3k2"
     assert Enum.any?(calls(ctx.log), &(&1 == ["bw-url app-3k2 " <> real(ctx.ontic_board)]))
 
     assert {:ok, _} =
