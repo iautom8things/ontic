@@ -655,15 +655,28 @@ defmodule OnticWeb.LinkedTabsTest do
           |> LazyHTML.from_fragment()
           |> LazyHTML.query("[phx-hook]")
           |> LazyHTML.attribute("phx-hook"),
-        [module, name] <- [Regex.run(~r/^(OnticWeb\..+)(\.\w+)$/, hook, capture: :all_but_first)],
-        source = Module.concat([module]).module_info(:compile)[:source],
+        source = hook_source(hook),
+        source != nil,
         [event] <-
           Regex.scan(
             ~r/push(?:Event|Aside)\("([^"]+)"(?!.*, this\.el\))/,
-            OnticWeb.HookSource.read!(source, name),
+            source,
             capture: :all_but_first
           ),
         uniq: true,
         do: event
+  end
+
+  # The scroll hook has its own file. The other hooks of `assets/js` are not read here.
+  defp hook_source("ThreadScroll"), do: File.read!("assets/js/thread_scroll.js")
+
+  defp hook_source(hook) do
+    case Regex.run(~r/^(OnticWeb\..+)(\.\w+)$/, hook, capture: :all_but_first) do
+      [module, name] ->
+        OnticWeb.HookSource.read!(Module.concat([module]).module_info(:compile)[:source], name)
+
+      nil ->
+        nil
+    end
   end
 end
