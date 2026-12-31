@@ -2309,6 +2309,8 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> put(named: nil, started: nil, plan: [], thought: nil, offer: [], find: nil)
      |> put(counts: %{active: 0, waiting: 0, failed: 0}, watching: false, editing: false)
      |> put(cursor: nil, search: nil, side: nil)
+     |> put(health: nil, commands: [], mcp_refreshing: false)
+     |> put_slash()
      |> put(newer: nil, newer_loading: false)
      |> put(status: nil, presence: :off, live: nil, work: [], waits: [], ended: nil, info: false)
      |> assign(msg_ctx: nil, forward_msg: nil)

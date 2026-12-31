@@ -140,6 +140,25 @@ defmodule OnticWeb.LinkedHealthTest do
     assert has_element?(view, "#session-info-elsewhere", "It needs a newer Ontic")
   end
 
+  test "nothing of it stays once that machine does not show the thread any more", c do
+    page = %{
+      "health" => RemoteHealth.json(Thread.load("triage-pm"), c.session, nil),
+      "commands" => [%{"name" => "deploy"}]
+    }
+
+    annex!(page)
+    {:ok, view, _html} = live(c.conn, @path)
+    assert_receive {:stream, owner, ref}
+    assert has_element?(view, "#thread-mcp-failure", "jira")
+    assert_push_event(view, "slash:catalog", %{options: [%{value: "deploy"} | _]})
+
+    send(owner, {:remote_thread, ref, {:closed, {:status, 403}}})
+    assert_push_event(view, "slash:catalog", %{options: [%{tag: "Ontic"} | _]})
+    refute has_element?(view, "#thread-health")
+    render_click(view, "info")
+    refute render(view) =~ "jira"
+  end
+
   test "a chief of staff that rests there has a line in place of the field", c do
     thread = Map.put(Remote.thread_json(Thread.load("triage-pm"), nil), "rests", "buildbox")
     annex!(%{"thread" => thread})
