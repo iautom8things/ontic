@@ -600,8 +600,11 @@ defmodule Ontic.Night.Seed do
     %{kind: kind, to: id}
   end
 
-  # A thread whose agent keeps its history, with some turns done and one that goes on.
-  def run(%{"long" => title}) do
+  # A thread whose agent keeps its history, with some turns done and one that goes on. With
+  # `as` that model answered them, and none goes on.
+  def run(%{"long" => title} = ask) do
+    as = if ask["as"], do: " Answer as #{ask["as"]}", else: ""
+
     {:ok, thread} =
       Threads.create(Projects.get_by_slug("payments-api", as: :owner), %{
         title: title,
@@ -612,11 +615,17 @@ defmodule Ontic.Night.Seed do
     Process.sleep(700)
 
     for n <- 1..12 do
-      :ok = Runtime.send_message(id, Ecto.UUID.generate(), "Question #{n} about the load test?")
+      :ok =
+        Runtime.send_message(id, Ecto.UUID.generate(), "Question #{n} about the load test?#{as}")
+
       Process.sleep(1000)
     end
 
-    :ok = Runtime.send_message(id, Ecto.UUID.generate(), "Run the load test until I say stop.")
+    if as == "",
+      do:
+        :ok =
+          Runtime.send_message(id, Ecto.UUID.generate(), "Run the load test until I say stop.")
+
     %{thread: thread.id}
   end
 

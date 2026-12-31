@@ -5,7 +5,8 @@ A message with "until I say stop" keeps its turn running, and one with "Think
 until I say stop" thinks meanwhile, a line each half second. Every other one gets
 a short answer. Directives ("!approval Bash") work as in the fake harness, and
 "!ontic NAME JSON" calls one of Ontic's own tools. A message with "Reply with: TEXT"
-gets TEXT back through messages_reply, as an agent answers another one.
+gets TEXT back through messages_reply, as an agent answers another one. After "Answer as MODEL"
+the turn's usage names that model.
 """
 import importlib.machinery
 import importlib.util
@@ -156,6 +157,9 @@ class Agent(fake_harness.Fake):
             fake_harness.out({"event": "text_delta", "message_id": message, "text": word + " "})
             time.sleep(0.03)
         fake_harness.out({"event": "message_done", "message_id": message})
+        model = re.search(r"Answer as (\S+)", text)
+        if model:
+            fake_harness.out({"event": "usage", "model": model.group(1)})
         if not stop.is_set():
             self.end("end_turn")
 

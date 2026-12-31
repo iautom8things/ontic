@@ -131,7 +131,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Agents.Presence
   alias Ontic.Runtime
   alias Ontic.Runtime.Inbox
-  alias Ontic.Threads.Tree
+  alias Ontic.Threads.{Provenance, Tree}
   alias Ontic.Updates.{Everywhere, Machine, Updater, Wish}
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.FactComponents
@@ -682,7 +682,9 @@ defmodule OnticWeb.Peer.OperatorController do
             place: page["thread"]["place"],
             asked: page["late"] && ask_later(thread, id, 0),
             usage: read_usage(conn, thread),
-            starts: []
+            starts: [],
+            limit: limit(params["limit"]),
+            reroutes: reroutes(conn, id)
           }
 
           # A write that fails says that the reading machine hung up. The plug still owes a conn.
@@ -808,7 +810,8 @@ defmodule OnticWeb.Peer.OperatorController do
         with {:ok, conn, s} <- maybe_entries(conn, s, changed),
              {:ok, conn, s} <- say_status(conn, s),
              {:ok, conn, s} <- maybe_plan(conn, s),
-             {:ok, conn, s} <- maybe_thought(conn, s) do
+             {:ok, conn, s} <- maybe_thought(conn, s),
+             {:ok, conn, s} <- maybe_rerouted(conn, s) do
           if status == :ended, do: emit_ended(conn, s), else: follow(conn, s)
         end
 
@@ -1027,6 +1030,7 @@ defmodule OnticWeb.Peer.OperatorController do
     asked = if late?, do: ask_later(s.thread, new, 0)
     s = %{s | id: new, seen: seen, state: state, status: status, queued: queued, asked: asked}
     s = put_waits(conn, s)
+    s = %{s | reroutes: reroutes(conn, new)}
     sent = for {_mid, entry} <- sent, do: %{entry | "queued" => false}
 
     with {:ok, conn, s} <- maybe_entries(conn, s, switch ++ sent ++ changed),
@@ -1145,6 +1149,61 @@ defmodule OnticWeb.Peer.OperatorController do
       {:ok, conn} -> {:ok, conn, %{s | live: json["live"]}}
       {:error, _closed} -> conn
     end
+  end
+
+  # A program says which model answered only as the turn ends. When it was another one than
+  # before, the switch stands above rows sent already, and older ones name their model, so the
+  # newest page goes out again (ontic.web.threads.req.turn_provenance).
+  defp maybe_rerouted(conn, %{status: :idle, id: id} = s) do
+    with count when count != s.reroutes <- reroutes(conn, id),
+         {page, state, _id} =
+           RemoteThread.page(s.thread, limit: s.limit, only: Scope.one(conn), opened: false),
+         true <- answered?(page["entries"]) do
+      # What the turn cited comes next, for the row as this page draws it.
+      same_turn? = &(s.run != nil and &1["turn"] == s.run["turn"])
+      run = Enum.find(page["entries"], s.run, same_turn?)
+      {entries, facts} = RemoteThread.with_facts(page["entries"], key_focus(conn))
+      page = Map.merge(page, %{"entries" => entries, "side" => side_chat(s.thread)})
+
+      s = %{
+        s
+        | reroutes: count,
+          state: state,
+          facts: facts,
+          live: page["live"],
+          plan: page["plan"],
+          thought: page["thought"],
+          run: run,
+          asked: page["late"] && ask_later(s.thread, id, 0)
+      }
+
+      with {:ok, conn} <- event(conn, "page", put_at(page, s.visits)),
+           {:ok, conn} <-
+             event(conn, "models", %{"from" => RemoteThread.models(s.thread, id, Scope.one(conn))}),
+           do: {:ok, conn, s}
+    else
+      _same_or_not_stored_yet -> {:ok, conn, s}
+    end
+  end
+
+  defp maybe_rerouted(conn, s), do: {:ok, conn, s}
+
+  # Whether the page holds the answer below its last switch. A program can store it a moment
+  # later, and a page without it would take it from the reader. The next turn's end tries again.
+  defp answered?(entries) do
+    entries
+    |> Enum.reverse()
+    |> Enum.take_while(&(&1["type"] != "switch"))
+    |> then(
+      &(length(&1) < length(entries) and Enum.any?(&1, fn row -> row["type"] == "agent" end))
+    )
+  end
+
+  # An opened thread names no model.
+  defp reroutes(conn, id) do
+    if is_binary(id) and not opened?(conn),
+      do: [id] |> Provenance.read() |> Provenance.reroutes() |> length(),
+      else: 0
   end
 
   # The step list of the running turn, whole, each time it changes, and empty once the turn is

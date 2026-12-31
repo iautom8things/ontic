@@ -492,7 +492,7 @@ defmodule OnticWeb.ThreadRailTest do
     now = head.(%{harness: :claude, name: "Claude", note: nil})
     marks = now |> LazyHTML.query("svg[data-harness]") |> LazyHTML.attribute("data-harness")
     assert Enum.uniq(marks) == ["claude"]
-    assert now |> LazyHTML.query("[data-slot=model]") |> Enum.empty?()
+    assert now |> LazyHTML.query("[data-slot=model]") |> LazyHTML.text() == ""
   end
 
   @tag spec: "ontic.web.threads.req.turn_provenance"
@@ -549,7 +549,53 @@ defmodule OnticWeb.ThreadRailTest do
            )
 
     assert has_element?(view, "#entries [data-entry=agent] b", "Claude")
-    refute has_element?(view, "#entries [data-entry=agent] [data-slot=model]")
+    refute has_element?(view, "#entries [data-entry=agent] [data-slot=model]", "·")
+  end
+
+  @tag spec: "ontic.web.threads.req.turn_provenance"
+  test "a program that moves to another model draws its switch as the turn ends", %{conn: conn} do
+    %{agent: agent} = env_pm!()
+    {:ok, id} = Runtime.start_session(agent, kind: :chat)
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
+    await_event(id, {:session_started, _})
+    {:ok, view, _html} = live(conn, ~p"/chat/#{env_slug()}")
+    render_async(view, 5_000)
+
+    for {tide, n} <- [{"Low", 1}, {"High", 2}] do
+      :ok = Runtime.send_message(id, "m-#{n}", "!reply #{tide} tide")
+      reply = fn -> has_element?(view, "#entries [data-entry=agent]", "#{tide} tide") end
+      assert eventually(reply, 5_000)
+      assert eventually(fn -> match?(%{status: :idle, turn_seq: ^n}, Runtime.info(id)) end, 5_000)
+    end
+
+    refute has_element?(view, "#entries [data-entry=switch-divider]")
+    render_async(view, 5_000)
+
+    for {model, n} <- [{"claude-opus-5-5", 1}, {"claude-sonnet-5-6", 2}] do
+      Ontic.Sessions.Turn
+      |> Repo.get_by!(session_id: id, seq: n)
+      |> Ecto.Changeset.change(usage: %{"model" => model, "model_confirmed" => true})
+      |> Repo.update!()
+    end
+
+    # Twice, for a later turn's end brings no second line.
+    for _ <- 1..2 do
+      send(view.pid, {:session, id, {:status, :idle}})
+      render_async(view, 5_000)
+
+      rows =
+        view
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#entries [data-entry=agent], #entries [data-entry=switch-divider]")
+        |> LazyHTML.attribute("data-entry")
+
+      assert rows == ~w(agent switch-divider agent)
+    end
+
+    # The older reply names its model now, and the one that brought the new one does not.
+    assert_push_event(view, "turn-models", %{rows: [%{note: "Claude Opus 5.5"} | rows]})
+    assert List.last(rows).note == nil
   end
 
   # Each method of the hook object, by name, with its body.

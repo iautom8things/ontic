@@ -2773,4 +2773,56 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     # The start of the thread is still on the page.
     refute has_element?(view, "#show-earlier")
   end
+
+  @tag spec: "ontic.web.threads.req.turn_provenance"
+  test "a switch that a later page brings stands above the turn it began", %{conn: conn} do
+    row = fn id, type, minute ->
+      at = DateTime.add(~U[2026-12-09 00:00:00Z], minute, :minute)
+      %{"id" => id, "type" => type, "text" => "Said #{id}", "at" => at}
+    end
+
+    before = [row.("a", "agent", 1), row.("b", "you", 2), row.("c", "agent", 3)]
+    line = %{"id" => "switch-turn-1", "type" => "switch", "harness" => "claude"}
+    line = Map.merge(line, %{"model" => "claude-opus-5-6", "reroute" => true})
+    line = Map.put(line, "at", ~U[2026-12-09 00:02:00Z])
+    test = self()
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      %{ontic_thread: {owner, ref}} = conn.private.req_private
+      say = &send(owner, {:remote_thread, ref, {:data, sse("page", page(%{"entries" => &1}))}})
+      say.(before)
+      send(test, {:stream, self()})
+
+      receive do
+        :moved ->
+          say.(List.insert_at(before, 1, line))
+          from = [{~U[2026-12-09 00:00:00Z], "Claude Opus 5.5"}, {~U[2026-12-09 00:02:00Z], nil}]
+          from = for {at, note} <- from, do: %{"at" => at, "note" => note}
+          send(owner, {:remote_thread, ref, {:data, sse("models", %{"from" => from})}})
+      end
+
+      receive do
+        :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm")
+    assert_receive {:stream, stub}
+    assert has_element?(view, "#entry-c")
+    send(stub, :moved)
+    assert Ontic.RuntimeCase.eventually(fn -> has_element?(view, "#entry-switch-turn-1") end)
+
+    ids =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#entries > [id^=entry-]:not([id^=entry-day-])")
+      |> LazyHTML.attribute("id")
+
+    assert ids == ~w(entry-a entry-switch-turn-1 entry-b entry-c)
+    assert_push_event(view, "turn-models", %{rows: rows})
+    assert %{id: "entry-a", note: "Claude Opus 5.5"} in rows
+    assert %{id: "entry-c", note: nil} in rows
+    send(stub, :close_stream)
+  end
 end
