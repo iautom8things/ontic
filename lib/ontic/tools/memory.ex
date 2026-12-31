@@ -13,6 +13,7 @@ defmodule Ontic.Tools.Memory do
   alias Ontic.Memory.Linked
   alias Ontic.Ontology.Fact
   alias Ontic.Tools.Context
+  alias Ontic.Tools.Status.Elsewhere
 
   @impl Ontic.Tools
   def tools do
@@ -35,12 +36,13 @@ defmodule Ontic.Tools.Memory do
       ),
       tool(
         "recall",
-        "Ask what is already known before you decide, assume or ask #{Ontic.Identity.display_name()}: earlier decisions with their reason, rules, traps, people and who owns what. Answers a question with plain sentences, best first, each with its kind, who said it, when, where from and its ref.",
+        "Ask what is already known before you decide, assume or ask #{Ontic.Identity.display_name()}: earlier decisions with their reason, rules, traps, people and who owns what. Answers a question with plain sentences, best first, each with its kind, who said it, when, where from and its ref. Linked machines that have the project are asked too, and more says that one knows more than it tells here. Name instance to ask that machine alone.",
         %{
+          "instance" => Elsewhere.instance(),
           "question" => str("What you want to know, in plain words."),
           "project" =>
             str(
-              "Another project's slug or id, or all for every project you can see. Default: this session's project."
+              "Another project's slug or id, or all for every project you can see. Default: this session's project, and all with instance, where it is the slug there."
             ),
           "limit" => int("At most this many sentences, up to 30. Default 8.")
         },
@@ -84,7 +86,14 @@ defmodule Ontic.Tools.Memory do
     end
   end
 
-  def call("recall", args, ctx) do
+  # An eval is answered from this machine alone, so that it can be repeated.
+  def call("recall", args, %{session: %{kind: :eval}} = ctx),
+    do: recall(Map.delete(args, "instance"), ctx)
+
+  def call("recall", args, ctx),
+    do: Elsewhere.read("recall", args, ctx, "facts", fn -> recall(args, ctx) end)
+
+  defp recall(args, ctx) do
     limit = (integer(args, "limit") || 8) |> max(1) |> min(30)
 
     with {:ok, question} <- required(args, "question"),
@@ -108,7 +117,6 @@ defmodule Ontic.Tools.Memory do
 
   defp note(answer, _linked), do: Memory.note(answer)
 
-  # An eval is answered from this machine alone, so that it can be repeated.
   defp beside(search, _project, _question, %{session: %{kind: :eval}}), do: {search.(), [], nil}
 
   defp beside(search, project, question, ctx) do

@@ -9,7 +9,7 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
 
   import Ontic.ToolsHelpers, only: [session!: 2, ctx: 1]
 
-  alias Ontic.{Agents, Domains, FleetStub, Instances, Projects, Tools}
+  alias Ontic.{Agents, Domains, FleetStub, Instances, Memory, Projects, Tools}
   alias Ontic.Fleet.{AgentRpc, Line}
 
   @tools ~w(projects.list status.project status.agents agents.get)
@@ -229,6 +229,57 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
     refute Enum.any?(whole["tools"], &String.starts_with?(&1, "local."))
     assert {:ok, %{"agents" => agents}} = there(ctx, "status.agents", %{})
     refute agents |> Enum.find(&(&1["slug"] == agent.slug)) |> Map.has_key?("profile")
+  end
+
+  test "recall with a machine reads there what it reads here, and only of the link's domain", c do
+    link!([:work, :personal])
+
+    keep = fn its, text ->
+      {:ok, _} = Memory.remember(:owner, %{text: text, type: "rule", project: its && its.project})
+    end
+
+    for n <- 1..5, do: keep.(c.work, "Tarballs of batch #{n} go to the north bucket.")
+    long = String.duplicate("Tarballs rest here. ", 45) <> "Then they leave."
+    keep.(c.work, long)
+    keep.(c.personal, "Tarballs of the garden go to the shed.")
+    ask = %{"question" => "Where do tarballs go?", "project" => "oakfield"}
+    bare = &String.replace(&1, ~r/ \[\[f-\w+\]\]/, "")
+
+    ctx = caller(c.s, :work)
+    refute Map.has_key?(ask, "instance")
+    assert {:ok, %{"sentences" => here}} = here(ctx, "recall", Map.put(ask, "limit", 30))
+
+    assert {:ok, %{"sentences" => there} = answer} =
+             there(ctx, "recall", Map.put(ask, "limit", 30))
+
+    assert length(there) >= 5
+    assert there == Enum.map(here, bare)
+    assert %{"instance" => "annex"} = answer
+    refute Map.has_key?(answer, "more")
+
+    # It says when there is more, and what does not fit.
+    assert {:ok, %{"sentences" => [_, _], "more" => true}} =
+             there(ctx, "recall", Map.put(ask, "limit", 2))
+
+    assert {:ok, %{"sentences" => [], "note" => "Nothing is remembered" <> _}} =
+             there(ctx, "recall", %{"question" => "Who paints zeppelins?"})
+
+    # Every project there, when none is named.
+    everywhere = Map.delete(ask, "project")
+    {:ok, %{"sentences" => all}} = there(caller(c.s, :personal), "recall", everywhere)
+    assert Enum.any?(all, &(&1 =~ "shed")) and Enum.any?(all, &(&1 =~ "north"))
+    {:ok, %{"sentences" => work}} = there(ctx, "recall", everywhere)
+    refute Enum.any?(work, &(&1 =~ "shed"))
+
+    link!([:personal])
+    {:ok, %{"sentences" => [only]}} = there(caller(c.s, :personal), "recall", everywhere)
+    assert only =~ "shed"
+
+    # A closed project reads as none, and the ask of an eval stays here.
+    assert there(caller(c.s, :personal), "recall", ask) == {:error, "Unknown project oakfield."}
+    eval = put_in(ctx.session.kind, :eval)
+    assert {:ok, said} = Tools.Memory.call("recall", Map.put(ask, "instance", "annex"), eval)
+    refute Map.has_key?(said, "instance")
   end
 
   test "an older Ontic there and a machine that may not be asked answer in words", c do

@@ -12,15 +12,21 @@ defmodule Ontic.Tools.ForLink do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Domains, HostCatalog, Projects, Repo}
+  alias Ontic.{Domains, HostCatalog, Memory, Projects, Repo}
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.HostCatalog.Mcp
+  alias Ontic.Memory.Linked
+  alias Ontic.Ontology.Fact
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Tools
   alias Ontic.Tools.{Render, Schema, Status}
   alias OnticWeb.DomainFocus
 
-  @tools ~w(projects.list status.project status.agents agents.get)
+  @tools ~w(projects.list status.project status.agents agents.get recall)
+
+  @recall_limit 8
+  @recall_max 30
+  @question_max 2_000
 
   @doc "The tools that read here for an agent on another machine."
   @spec tools() :: [String.t()]
@@ -91,6 +97,53 @@ defmodule Ontic.Tools.ForLink do
       end
     end
   end
+
+  defp answer("recall", args, seen) do
+    limit = (Schema.integer(args, "limit") || @recall_limit) |> max(1) |> min(@recall_max)
+
+    with {:ok, question} <- Schema.required(args, "question"),
+         {:ok, project} <- asked_project(Schema.optional(args, "project"), seen) do
+      question = String.slice(question, 0, @question_max)
+
+      # One more than asked, to say whether there is more. Over a link for one domain a
+      # sentence of every project counts only when it is of that domain.
+      over = if project || seen.link == nil, do: limit + 1, else: @recall_max * 2
+
+      {fit, lines} = Memory.recall(question, as: seen.scope, project: project, limit: over)
+      lines = if project, do: lines, else: of_link(lines, seen)
+      fit = if lines == [], do: :near, else: fit
+
+      {:ok,
+       %{sentences: lines |> Enum.take(limit) |> Enum.map(&Linked.told/1)}
+       |> put_if(:note, Memory.note({fit, lines}))
+       |> put_if(:more, length(lines) > limit || nil)}
+    end
+  end
+
+  defp asked_project(all, _seen) when all in [nil, "all"], do: {:ok, nil}
+
+  defp asked_project(key, seen) do
+    case Enum.find(projects(seen), &(key in [&1.slug, &1.id])) do
+      nil -> {:error, "Unknown project #{key}."}
+      project -> {:ok, project}
+    end
+  end
+
+  defp of_link(lines, %{link: nil}), do: lines
+
+  defp of_link(lines, seen) do
+    ids = for line <- lines, do: line.id
+    projects = Projects.list(as: seen.scope, include_archived: true)
+    projects = for p <- projects, p.domain == seen.link, do: p.id
+
+    known =
+      Repo.all(from f in Fact, where: f.id in ^ids and f.project_id in ^projects, select: f.id)
+
+    Enum.filter(lines, &(&1.id in known))
+  end
+
+  defp put_if(map, _key, nil), do: map
+  defp put_if(map, key, value), do: Map.put(map, key, value)
 
   ## Projects
 
