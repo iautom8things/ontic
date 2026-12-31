@@ -24,7 +24,15 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
   defp link!(domains, more \\ %{}) do
     path = Instances.peers_path()
     File.mkdir_p!(Path.dirname(path))
-    entry = Map.merge(%{name: "annex", ssh_target: "me@annex", allowed_domains: domains}, more)
+
+    entry = %{
+      name: "annex",
+      ssh_target: "me@annex",
+      allowed_domains: domains,
+      whole_machine: true
+    }
+
+    entry = Map.merge(entry, more)
     File.write!(path, Jason.encode!([entry]))
     File.chmod!(path, 0o600)
   end
@@ -564,6 +572,26 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
       save("command", nil, %{"name" => "x", "script" => "make it"}, 422)
       assert CommandRoutines.get(command.id).script == "make the-script"
 
+      schedule = routine!(pm)
+      assert %{"saved" => _} = save("routine", schedule.id, %{"name" => "Morning"})
+    end
+
+    @tag spec: "ontic.access.req.manages_machine"
+    test "a link that does not manage this machine writes and tests no command, and still a prompt",
+         %{pm: pm} do
+      command = command!("work")
+
+      for domains <- [["work"], ["work", "personal"]] do
+        link!(domains, %{whole_machine: false})
+        assert ask(:get, "/choices")["why_not"] =~ "is not managed from annex"
+        assert %{"error" => why} = save("command", command.id, %{"script" => "rm it"}, 422)
+        assert why =~ "is not managed from annex"
+        save("command", nil, %{"name" => "x", "script" => "make it"}, 422)
+        try_it(command.id, %{}, 422)
+      end
+
+      assert CommandRoutines.get(command.id).script == "make the-script"
+      assert Repo.all(Run) == []
       schedule = routine!(pm)
       assert %{"saved" => _} = save("routine", schedule.id, %{"name" => "Morning"})
     end

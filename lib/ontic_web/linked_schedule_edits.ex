@@ -6,8 +6,8 @@ defmodule OnticWeb.LinkedScheduleEdits do
   `OnticWeb.Peer.SchedulesController` answers with `offer/2` and `keep/3`, in the domains the link
   serves. `choices/1` and `save/4` ask it from the other side. `OnticWeb.LinkedSchedules` reads.
 
-  A command is a program with the rights of that machine's owner, so only a link that may start work
-  there writes one. The values of its environment stay there: a line with a name alone keeps the
+  A command is a program with the rights of that machine's owner, so only a link that manages that
+  machine and may start work there writes one (ontic.access.req.manages_machine). The values of its environment stay there: a line with a name alone keeps the
   value it has.
 
   Test runs the draft of a command there once (`try_here/3`), only on the owner's own click in the
@@ -80,9 +80,18 @@ defmodule OnticWeb.LinkedScheduleEdits do
   end
 
   defp why_not(peer) do
-    if not Instances.may_start_here?(peer),
-      do:
-        "#{Instances.name()} lets #{peer} start no work there, so a command is written in its own Ontic."
+    here = Instances.name()
+
+    cond do
+      not Instances.may_start_here?(peer) ->
+        "#{here} lets #{peer} start no work there, so a command is written in its own Ontic."
+
+      not Instances.whole_machine?(peer) ->
+        "#{here} is not managed from #{peer}, so a command is written in its own Ontic."
+
+      true ->
+        nil
+    end
   end
 
   defp both?(domains),
