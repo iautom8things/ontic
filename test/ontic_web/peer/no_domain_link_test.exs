@@ -102,7 +102,7 @@ defmodule OnticWeb.Peer.NoDomainLinkTest do
           do: assert(snapshot[key] == [], key)
 
       can = snapshot["capabilities"]
-      assert %{"boards" => [], "skills" => nil, "mounts" => nil, "operator" => nil} = can
+      assert %{"skills" => nil, "mounts" => nil, "operator" => nil} = can
       assert Enum.all?(can["profiles"], fn {_harness, names} -> names == [] end)
       assert %{"updates" => false, "machine_check" => false, "settings" => false} = can
       refute conn.resp_body =~ ~r/triage|quarry/i

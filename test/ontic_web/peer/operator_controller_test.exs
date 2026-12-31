@@ -406,8 +406,6 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
 
     @tag spec: "ontic.attention.remote_approvals"
     test "an older Ontic that asks this machine to take a lead is told it cannot", ctx do
-      refute Map.has_key?(ReadController.build_snapshot()["capabilities"], "lead_moves")
-
       # It reads a 404 with no "error" as a machine that has no such route.
       body = %{repo: "owner/ash", seen: nil}
       conn = send_decision("operator-key", "/peer/v1/operator/lead", body)

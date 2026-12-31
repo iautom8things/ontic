@@ -262,7 +262,6 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
 
     snapshot = Enum.find(ReadController.build_snapshot()["waiting"], &(&1["id"] == id))
     assert snapshot["detail"] == %{"project_slug" => project.slug, "path" => "lib/ontic.ex"}
-    assert ReadController.build_snapshot()["capabilities"]["home_actions"] == true
 
     body = body(id, "settle")
     assert %{"outcome" => "decided"} = json_response(send_decision("note", id, body), 200)
@@ -356,7 +355,6 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
 
   @tag spec: "ontic.attention.linked_batch"
   test "Clear stale from another machine clears an old item once, and refuses a new one" do
-    assert ReadController.build_snapshot()["capabilities"]["clear_stale"]
     attrs = %{project_id: project!().id}
     listed = %{"fact_ids" => [Ecto.UUID.generate()]}
     [old, new] = for text <- ["Last week", "Today"], do: item!(:report, text, listed, attrs)

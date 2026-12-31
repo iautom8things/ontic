@@ -140,7 +140,6 @@ defmodule OnticWeb.Peer.BackfillControllerTest do
       session!(ctx, Jason.encode!(%{"cwd" => Path.join(ctx.root, "harbor_client")}) <> "\n")
 
     assert fetch(ctx, %{"session_id" => stray}).status == 404
-    assert ReadController.build_snapshot()["capabilities"]["backfill_sessions"] == true
   end
 
   @tag spec: "ontic.repo_backfill.peer_compat"
@@ -224,7 +223,6 @@ defmodule OnticWeb.Peer.BackfillControllerTest do
 
     assert fetch(ctx, Map.delete(tail, "prefix_sha256")).status == 400
     assert fetch(ctx, %{tail | "offset" => "-4"}).status == 400
-    assert ReadController.build_snapshot()["capabilities"]["backfill_tail"] == true
   end
 
   @tag spec: "ontic.access.req.one_domain_link"

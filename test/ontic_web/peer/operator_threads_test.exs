@@ -3098,7 +3098,6 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     row = fn ->
       snapshot = OnticWeb.Peer.ReadController.build_snapshot()
-      assert snapshot["capabilities"]["worker_pins"]
       Enum.find(snapshot["agents"], &(&1["slug"] == ref))
     end
 
@@ -3158,7 +3157,6 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     row = fn ->
       snapshot = OnticWeb.Peer.ReadController.build_snapshot()
-      assert snapshot["capabilities"]["row_acts"]
       Enum.find(snapshot["agents"], &(&1["slug"] == thread.id))
     end
 

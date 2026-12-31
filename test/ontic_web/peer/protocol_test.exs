@@ -18,20 +18,6 @@ defmodule OnticWeb.Peer.ProtocolTest do
            machine_check mcpd_cards memory_kinds memory_things mounts operator profiles settings
            setup_pages shared_starts shared_tickets skills updates worker_cap)
 
-  # What a release can do, from before there was a number. They leave, and none joins them.
-  @leaving ~w(approval_notes artifacts backfill_sessions backfill_tail boards card_asks clear_stale
-              cli_sessions diagnose draft_asks event_direct event_logins experiments flags flows
-              handover handover_digest handover_grade home_actions measure_limits memory own_words
-              owner_edits page_places pr_watch_form pr_watches project_accounts project_archive
-              project_archived project_autonomy project_backfill project_edit project_fact
-              project_facts project_impact project_list project_sources project_timeline
-              project_truth project_uploads project_work project_worktrees pull_requests
-              raise_limit repos row_acts schedule_details schedule_edits schedules search sessions
-              shared_files snooze start_branch start_effort start_host start_ids start_places
-              subscriptions swarms telemetry thread_pictures thread_tree ticket_changes
-              ticket_dependencies tickets usage worker_card worker_peek worker_pins
-              worker_sessions)
-
   setup do
     FleetStub.use_stub!()
     %{snapshot: ReadController.build_snapshot(DateTime.utc_now(), :all, :all)}
@@ -70,8 +56,8 @@ defmodule OnticWeb.Peer.ProtocolTest do
         do: assert(number in 1..Protocol.version(), "#{what} has #{number}. #{@told}.")
   end
 
-  test "no capability says any more what a release can do", %{snapshot: snapshot} do
-    new = Map.keys(snapshot["capabilities"]) -- (@kept ++ @leaving)
+  test "no capability says what a release can do", %{snapshot: snapshot} do
+    new = Map.keys(snapshot["capabilities"]) -- @kept
     assert new == [], "New: #{inspect(new)}. For what a release can do: #{@told}."
   end
 end
