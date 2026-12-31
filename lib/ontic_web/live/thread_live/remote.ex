@@ -3831,7 +3831,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     state = if raw.status in [:running, :waiting], do: :running, else: :done
 
     detail
-    |> Map.delete(:error)
+    |> Map.drop([:error, :reading_on, :rest_error])
     |> Map.merge(%{state: state, raw: raw, words: detail.words || Entries.raw_words(raw)})
   end
 
@@ -4116,6 +4116,25 @@ defmodule OnticWeb.ThreadLive.Remote do
         {:noreply, socket |> put(activity: %{activity | detail: detail}) |> read_call()}
 
       _closed ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("read_call_rest", _params, %{assigns: %{remote: remote}} = socket) do
+    case remote.activity do
+      %{detail: %{id: id, raw: %{next: from} = raw} = detail} = activity
+      when is_integer(from) and not is_map_key(detail, :reading_on) ->
+        %{instance: instance, slug: slug, key: key} = remote
+        detail = detail |> Map.delete(:rest_error) |> Map.put(:reading_on, from)
+
+        {:noreply,
+         socket
+         |> put(activity: %{activity | detail: detail})
+         |> start_async({:remote, :call_rest, {key, id}}, fn ->
+           RemoteActivity.read_on(raw, &Fleet.get_call(instance, slug, id, &1))
+         end)}
+
+      _whole ->
         {:noreply, socket}
     end
   end
@@ -4941,6 +4960,27 @@ defmodule OnticWeb.ThreadLive.Remote do
     case socket.assigns.remote do
       %{key: ^key, activity: %{detail: %{id: ^id} = detail} = activity} ->
         detail = put_call(detail, result, socket.assigns.remote.instance)
+        {:noreply, put(socket, activity: %{activity | detail: detail})}
+
+      _left ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async({:remote, :call_rest, {key, id}}, result, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, activity: %{detail: %{id: ^id, reading_on: _} = detail} = activity} ->
+        detail = Map.delete(detail, :reading_on)
+
+        detail =
+          case result do
+            {:ok, {:ok, raw}} ->
+              %{detail | raw: raw}
+
+            failed ->
+              Map.put(detail, :rest_error, refused(failed, socket.assigns.remote.instance))
+          end
+
         {:noreply, put(socket, activity: %{activity | detail: detail})}
 
       _left ->

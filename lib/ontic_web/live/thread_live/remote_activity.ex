@@ -23,6 +23,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   # How many pages of a thread's history a turn is looked for in.
   @windows 60
   @output_max 256 * 1024
+  # How much more of a long output one tap reads.
+  @read_on_max 2 * 1024 * 1024
 
   # The newest helpers a page lists.
   @helpers 20
@@ -304,9 +306,13 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     %{"work" => rows, "works" => Entries.works?(state)}
   end
 
-  @doc "The call `call_id` of `thread` with what it was asked and what came back, as JSON."
-  @spec call(Thread.t(), String.t(), atom()) :: map() | nil
-  def call(%Thread{} = thread, call_id, only) do
+  @doc """
+  The call `call_id` of `thread` with what it was asked and what came back, as JSON. The output
+  comes in pieces of 256 KB, this one `from` a byte on, and `next` says where the one after it
+  begins. A live session keeps only the start of a long output, so that comes from the record.
+  """
+  @spec call(Thread.t(), String.t(), atom(), non_neg_integer()) :: map() | nil
+  def call(%Thread{} = thread, call_id, only, from \\ 0) do
     id = Runtime.lookup(thread.key)
 
     stored = fn ->
@@ -315,23 +321,29 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       |> Enum.find_value(&Thread.stored_call(&1, call_id))
     end
 
-    with nil <- id && Live.call_detail(id, call_id),
-         %{} = tool <- stored.() do
-      raw_json(Entries.stored_raw(tool))
-    else
-      %{name: _} = raw -> raw_json(raw)
-      _none -> nil
+    live = id && Live.call_detail(id, call_id)
+    whole? = live != nil and (live[:truncated?] != true or live.status in [:running, :waiting])
+
+    case if(whole?, do: nil, else: stored.()) do
+      %{} = tool -> tool |> Entries.stored_raw() |> raw_json(from)
+      nil -> live && raw_json(live, from)
     end
   end
 
-  defp raw_json(raw) do
+  defp raw_json(raw, from) do
     output = if is_binary(raw[:output]), do: raw.output, else: ""
+    size = byte_size(output)
+    piece = String.byte_slice(output, min(from, size), @output_max)
+    till = from + byte_size(piece)
+    next = if piece != "" and till < size, do: till
 
     %{
       "name" => raw.name,
       "input" => raw[:input],
-      "output" => String.byte_slice(output, 0, @output_max),
-      "truncated" => raw[:truncated?] == true or byte_size(output) > @output_max,
+      "output" => piece,
+      "truncated" => raw[:truncated?] == true or next != nil,
+      "size" => size,
+      "next" => next,
       "status" => raw[:status],
       "started_at" => raw[:started_at],
       "ended_at" => raw[:ended_at]
@@ -540,9 +552,35 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       status: status(json["status"]),
       started_at: time(json["started_at"]),
       ended_at: time(json["ended_at"]),
-      truncated?: json["truncated"] == true
+      truncated?: json["truncated"] == true,
+      size: number(json["size"]),
+      next: number(json["next"])
     }
   end
+
+  @doc """
+  Reads on in the output of a call from where `raw` ends, 2 MB at most, with `read`, which
+  answers the piece from a byte on. Answers `raw` with all that it read, or why it read nothing.
+  """
+  @spec read_on(map(), (non_neg_integer() -> {:ok, map()} | {:error, term()})) ::
+          {:ok, map()} | {:error, term()}
+  def read_on(%{next: from} = raw, read) when is_integer(from),
+    do: read_on(raw, read, byte_size(raw.output) + @read_on_max)
+
+  defp read_on(%{next: from} = raw, read, most)
+       when is_integer(from) and byte_size(raw.output) < most do
+    with {:ok, %{"output" => piece} = json} when is_binary(piece) and piece != "" <- read.(from) do
+      more = raw(json)
+      now = %{more | output: raw.output <> piece, input: raw.input}
+      # What came stays when a later piece fails, and the page offers the rest again.
+      with {:error, _why} <- read_on(now, read, most), do: {:ok, now}
+    else
+      {:error, why} -> {:error, why}
+      _changed -> {:error, :gone}
+    end
+  end
+
+  defp read_on(raw, _read, _most), do: {:ok, raw}
 
   defp call_words(json) do
     %{verb: "", running: "", clause: "", many: ""}

@@ -1681,9 +1681,16 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp no_turn(conn), do: reply(conn, 404, %{error: "This thread has no such turn."})
 
-  def thread_call(conn, %{"slug" => slug, "id" => id}) do
+  def thread_call(conn, %{"slug" => slug, "id" => id} = params) do
+    from =
+      with "" <> text <- params["from"], {from, ""} when from > 0 <- Integer.parse(text) do
+        from
+      else
+        _start -> 0
+      end
+
     with %Thread{} = thread <- allowed_thread(conn, slug) do
-      case RemoteActivity.call(thread, id, Scope.one(conn)) do
+      case RemoteActivity.call(thread, id, Scope.one(conn), from) do
         nil -> reply(conn, 410, %{error: "gone"})
         call -> json(conn, call)
       end

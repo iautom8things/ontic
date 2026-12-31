@@ -8441,6 +8441,7 @@ defmodule OnticWeb.ThreadComponents do
             :if={@detail[:error]}
             error={@detail.error <> " This is what was read before."}
           />
+          <.output_cut :if={!@detail[:bounded] and @raw[:truncated?]} detail={@detail} raw={@raw} />
           <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 border-t border-line pt-1">
             <button
               :if={copyable_output?(@detail, @raw)}
@@ -8450,7 +8451,11 @@ defmodule OnticWeb.ThreadComponents do
               class="o-ghost inline-flex min-h-(--o-hit) cursor-pointer items-center gap-1.5 rounded-sm text-meta font-semibold text-ink hover:bg-hover desk:min-h-(--o-control-xs)"
             >
               <.icon name="hero-document-duplicate-micro" class="size-3.5 text-icon" />
-              <span data-copy-label>Copy output</span>
+              <span data-copy-label>
+                {if @raw[:truncated?] and !@detail[:bounded],
+                  do: "Copy this part",
+                  else: "Copy output"}
+              </span>
             </button>
             <.link
               :if={@detail[:reader]}
@@ -8488,6 +8493,30 @@ defmodule OnticWeb.ThreadComponents do
     <div id="call-detail-error" class="grid justify-items-start gap-2">
       <p role="status" class="text-graphite">{@error}</p>
       <.button id="call-detail-retry" size="sm" phx-click="read_call">Retry</.button>
+    </div>
+    """
+  end
+
+  # What stands here of an output that did not come whole, and the way to the rest.
+  defp output_cut(assigns) do
+    ~H"""
+    <div id="call-detail-cut" class="grid justify-items-start gap-2">
+      <p role="status" class="text-meta text-graphite">
+        {if @raw[:next],
+          do: "This is the first #{size(@raw.output)} of #{size_words(@raw.size)}.",
+          else: "This is only a part of the output."}
+        {@detail[:rest_error]}
+      </p>
+      <.button
+        :if={@raw[:next]}
+        id="call-detail-rest"
+        size="sm"
+        intent={:secondary}
+        phx-click="read_call_rest"
+        disabled={@detail[:reading_on] != nil}
+      >
+        {if @detail[:reading_on], do: "Loading", else: "Show more output"}
+      </.button>
     </div>
     """
   end
@@ -9028,12 +9057,13 @@ defmodule OnticWeb.ThreadComponents do
 
   defp pretty_lines(json), do: json |> Jason.encode!(pretty: true) |> String.split("\n")
 
-  defp size(text) do
-    bytes = byte_size(text)
+  defp size(text), do: text |> byte_size() |> size_words()
 
+  defp size_words(bytes) do
     cond do
       bytes < 1024 -> "#{bytes} B"
-      true -> "#{round(bytes / 1024)} KB"
+      bytes < 1024 * 1024 -> "#{round(bytes / 1024)} KB"
+      true -> "#{Float.round(bytes / (1024 * 1024), 1)} MB"
     end
   end
 
