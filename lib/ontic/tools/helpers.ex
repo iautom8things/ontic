@@ -13,6 +13,7 @@ defmodule Ontic.Tools.Helpers do
   alias Ontic.Domains.Crossing
   alias Ontic.Harness.Models
   alias Ontic.Helpers
+  alias Ontic.Helpers.Away
 
   @impl Ontic.Tools
   def tools do
@@ -26,7 +27,7 @@ defmodule Ontic.Tools.Helpers do
     [
       tool(
         "helpers.settle",
-        "End a helper you started, even before it answers. Its transcript stays available.",
+        "End a helper you started, here or on another machine, even before it answers. Its transcript stays available.",
         %{
           "session_id" => str("The helper session id returned by helpers.ask or helpers.council.")
         },
@@ -34,8 +35,9 @@ defmodule Ontic.Tools.Helpers do
       ),
       tool(
         "helpers.ask",
-        "Spin up, launch or start another agent for a check, a review, a critique or a second opinion, on any harness, model and effort level. Use it whenever #{Ontic.Identity.display_name()} asks for another agent or another model's view. It runs as its own Ontic session on your project, reads your thread with conversations.read when the brief says so, and answers once: its answer comes back to you as a message when it finishes, so end your turn after you ask. It can write files: name the ones you want in the brief. It leaves a repo's own files alone unless the brief tells it to change them. Prefer workers.start for code work on a bw ticket; use helpers.ask as a fallback for focused unblocking when workers.start is broken or blocked. #{choices()}.",
+        "Spin up, launch or start another agent for a check, a review, a critique or a second opinion, on any harness, model and effort level. Use it whenever #{Ontic.Identity.display_name()} asks for another agent or another model's view. It runs as its own Ontic session on your project, reads your thread with conversations.read when the brief says so, and answers once: its answer comes back to you as a message when it finishes, so end your turn after you ask. It can write files: name the ones you want in the brief. It leaves a repo's own files alone unless the brief tells it to change them. Prefer workers.start for code work on a bw ticket; use helpers.ask as a fallback for focused unblocking when workers.start is broken or blocked. With instance it runs on another of #{Ontic.Identity.display_name()}'s machines, on a login of that machine, which the answer names. It sees none of your files and your thread only if it may read here, so write a brief that stands alone. A path of this machine means nothing there, and no file or picture goes along. #{choices()}.",
         %{
+          "instance" => str("The machine it runs on, by its peers.json name, when not this one."),
           "topic" =>
             str(
               "Give the helper a short topic such as PR 310 Round 1 review so its thread stands out in the sidebar. Optional, one line. Omit it to show the model and effort. Keep secrets and brief text out of the topic."
@@ -106,19 +108,16 @@ defmodule Ontic.Tools.Helpers do
   @impl Ontic.Tools
   def call("helpers.settle", args, ctx) do
     with {:ok, id} <- required(args, "session_id") do
-      Helpers.settle(ctx, id)
+      with {:error, _none} = error <- Helpers.settle(ctx, id), do: Away.settle(ctx, id) || error
     end
   end
 
   def call("helpers.ask", args, ctx) do
-    Helpers.ask(ctx.session, %{
-      topic: args["topic"],
-      brief: args["brief"],
-      harness: args["harness"],
-      model: optional(args, "model"),
-      effort: optional(args, "effort"),
-      profile: optional(args, "profile")
-    })
+    instance = optional(args, "instance")
+
+    if instance in [nil, Ontic.Instances.name()],
+      do: ask_here(args, ctx),
+      else: Away.ask(ctx, instance, args)
   end
 
   def call("helpers.council", args, ctx) do
@@ -126,6 +125,17 @@ defmodule Ontic.Tools.Helpers do
       topic: args["topic"],
       brief: args["brief"],
       members: args["members"]
+    })
+  end
+
+  defp ask_here(args, ctx) do
+    Helpers.ask(ctx.session, %{
+      topic: args["topic"],
+      brief: args["brief"],
+      harness: args["harness"],
+      model: optional(args, "model"),
+      effort: optional(args, "effort"),
+      profile: optional(args, "profile")
     })
   end
 end

@@ -7,6 +7,7 @@ defmodule Ontic.Tools.ForLink.Acts do
   The caller reaches what `Ontic.Tools.ForLink` lets it read, and nothing else. What stays closed
   reads as what is not here.
   """
+  alias Ontic.Helpers.Guest
   alias Ontic.Tools
   alias Ontic.Tools.{ForLink, Schema}
 
@@ -14,9 +15,12 @@ defmodule Ontic.Tools.ForLink.Acts do
 
   @doc "The tools that act here for an agent on another machine."
   @spec tools() :: [String.t()]
-  def tools, do: @tickets
+  def tools, do: @tickets ++ ~w(helpers.ask helpers.settle)
 
-  @doc "Does what `tool` does here for the remote `actor`. `opts` are those of `ForLink.read/4`."
+  @doc """
+  Does what `tool` does here for the remote `actor`. `opts` are those of `ForLink.read/4`, and
+  `:request`, the id of the call.
+  """
   @spec run(String.t(), map(), Ontic.Ledger.actor(), keyword()) ::
           {:ok, map()} | {:error, String.t()}
   def run(tool, args, actor, opts) when tool in @tickets do
@@ -25,6 +29,9 @@ defmodule Ontic.Tools.ForLink.Acts do
     with {:ok, board} <- board(tool, args, seen),
          do: Tools.Bw.change(tool, actor, board, args, seen.scope)
   end
+
+  def run("helpers.ask", args, actor, opts), do: Guest.ask(actor, opts[:request], args)
+  def run("helpers.settle", args, actor, _opts), do: Guest.settle(actor, args)
 
   # A new ticket has no board to be found on. A board that is not listed here opens no item.
   defp board("bw.create", args, seen) do
