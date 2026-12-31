@@ -320,7 +320,7 @@ defmodule OnticWeb.Peer.Scope do
     {ThreadTabsController, :swarm} => :full,
     {ThreadTabsController, :swarm_found} => :full,
     {ThreadTabsController, :swarm_lines} => :full,
-    {ThreadTabsController, :fact} => :closed,
+    {ThreadTabsController, :fact} => :full,
     {ThreadTabsController, :context} => :closed,
     {ThreadTabsController, :preview} => :full,
     {ThreadFilesController, :marks} => :full,

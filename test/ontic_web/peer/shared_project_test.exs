@@ -215,7 +215,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
           do: {OperatorController, action}
 
     tabs =
-      for action <- ~w(ledger compaction swarm swarm_found swarm_lines preview)a,
+      for action <- ~w(ledger fact compaction swarm swarm_found swarm_lines preview)a,
           do: {ThreadTabsController, action}
 
     steps = [{ThreadFilesController, :marks} | tabs ++ steps]
@@ -923,6 +923,95 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
       for name <- ~w(decide remember),
           do: assert(act.(c.thread.id, name, said.("Hedge: No")).status == 403, name)
+    end
+
+    @tag spec: ["ontic.access.req.shared_project", "ontic.web.threads.req.linked_owner_words"]
+    test "a plain sentence that decides is saved in the project, once, with Undo", c do
+      id = start!(c.pm)
+      say = &call(:post, thread_path(c.pm.slug, "/send"), Map.put(&1, "message_id", &2))
+      words = %{"text" => "We're going with cedar."}
+
+      assert %{"session_id" => ^id, "saved" => saved} = json_response(say.(words, "m-1"), 200)
+      assert %{"value" => "We're going with cedar.", "change" => change} = saved
+      assert %{actor_kind: :owner} = Repo.get(Ontic.Ledger.Change, change)
+      kept = from f in Ontic.Ontology.Fact, where: f.value_text == "We're going with cedar."
+      assert [%{project_id: project, retired_at: nil}] = Repo.all(kept)
+      assert project == c.opened.id
+      await_status(id, :idle)
+
+      again = json_response(say.(words, "m-1"), 200)
+      assert again["outcome"] == "duplicate"
+      refute again["saved"]
+
+      undo = call(:post, thread_path(c.pm.slug, "/act/undo_saved"), %{"change" => change})
+      assert undo.status == 200
+      assert [%{retired_at: %DateTime{}}] = Repo.all(kept)
+
+      # Neither an agent's words nor a sentence that only thinks about it decides.
+      for {more, mid} <- [
+            {%{"starter" => "Codex"}, "m-2"},
+            {%{"text" => "Maybe cedar."}, "m-3"}
+          ] do
+        refute json_response(say.(Map.merge(words, more), mid), 200)["saved"]
+        await_status(id, :idle)
+      end
+
+      allow!(["work"], %{shared_projects: "files"})
+      refute json_response(say.(words, "m-4"), 200)["saved"]
+      assert length(Repo.all(kept)) == 1
+    end
+
+    @tag spec: ["ontic.access.req.shared_project", "ontic.web.threads.req.linked_facts"]
+    test "a fact that an answer cites opens, and none of a closed project or of no project", c do
+      ref = &Repo.get!(Ontic.Ontology.Fact, &1).ref
+      mine = ref.(fact!(c.opened, c.opened, "The hedge"))
+      about = ref.(fact!(c.opened, c.closed, "Quillfeather wall"))
+      shut = ref.(fact!(c.closed, c.closed, "Quillfeather roof"))
+
+      {:ok, node} =
+        Ontic.Ontology.create_node(:owner, %{
+          kind: :decision,
+          name: "Quillfeather loose",
+          domain: :personal
+        })
+
+      {:ok, %{fact: %{ref: loose}}} =
+        Ontic.Ontology.assert(:owner, %{subject_id: node.id, predicate: "status", value: "open"})
+
+      id = start!(c.pm)
+      stream = stream!(c.pm.slug)
+      sent_until("event: page")
+      cites = Enum.map_join([mine, about, shut, loose], " ", &"[[#{&1}]]")
+
+      call(:post, thread_path(c.pm.slug, "/send"), %{
+        "text" => "!reply See #{cites}",
+        "message_id" => "m-cites"
+      })
+
+      sent = sent_until("The hedge: trimmed")
+      await_status(id, :idle)
+      refute sent =~ "Quillfeather"
+      FleetStreamAdapter.stop(stream)
+
+      read = &call(:get, thread_path(c.pm.slug, "/facts/" <> &1))
+      assert %{"statement" => "The hedge" <> _} = json_response(read.(mine), 200)
+
+      unknown = read.("f-zzzzzzz")
+      assert unknown.status == 404
+
+      for hidden <- [about, shut, loose] do
+        assert %{status: 404, resp_body: body} = read.(hidden)
+        assert body == unknown.resp_body
+      end
+
+      allow!(["work"], %{shared_projects: "files"})
+      assert read.(mine).status == 403
+      stream = stream!(c.pm.slug)
+      sent_until("event: page")
+      words = %{"text" => "!reply Again [[#{mine}]] stands", "message_id" => "m-again"}
+      call(:post, thread_path(c.pm.slug, "/send"), words)
+      refute sent_until(~s("status":"idle"), sent_until("stands")) =~ "The hedge: trimmed"
+      FleetStreamAdapter.stop(stream)
     end
 
     test "a side question runs beside the thread, and its stream carries the answer", c do

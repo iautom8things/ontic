@@ -37,6 +37,7 @@ defmodule OnticWeb.Peer.ThreadTabsController do
   """
   use OnticWeb, :controller
 
+  alias OnticWeb.MemoryFacts
   alias OnticWeb.Peer.{PreviewSocket, ReadController, Scope}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.{RemoteCouncil, RemoteFact, RemotePreview, RemoteSwarm}
@@ -79,12 +80,21 @@ defmodule OnticWeb.Peer.ThreadTabsController do
 
   def fact(conn, %{"ref" => ref} = params) do
     with_thread(conn, params, fn _thread ->
-      case RemoteFact.json(ref, focus(conn)) do
+      case cited(ref, Scope.reach(conn), focus(conn)) do
         nil -> refuse(conn, 404, "There is no such fact.")
         json -> json(conn, json)
       end
     end)
   end
+
+  # In a thread of an opened project a fact goes by its own project and by what it is about.
+  defp cited(ref, {:opened, _only} = reach, _focus) do
+    with %{} = json <- RemoteFact.json(ref, :all, reach),
+         %{} <- MemoryFacts.get(json.id, reach),
+         do: json
+  end
+
+  defp cited(ref, _reach, focus), do: RemoteFact.json(ref, focus)
 
   def swarm(conn, %{"id" => id} = params),
     do: of_swarm(conn, params, &RemoteSwarm.board_json(&1, id, params, Scope.reach(conn)))

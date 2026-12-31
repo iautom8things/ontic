@@ -218,6 +218,9 @@ defmodule Ontic.Turns.Evidence do
   end
 
   @doc "The fact query for a thread's cached citation labels and links."
+  def focused_facts({:opened, _domain} = reach),
+    do: Ontic.Ontology.of_domain(Visible.facts_query(), reach)
+
   def focused_facts(focus), do: where(Visible.facts_query(), ^focused(focus))
 
   defp focused(:all), do: dynamic(true)
