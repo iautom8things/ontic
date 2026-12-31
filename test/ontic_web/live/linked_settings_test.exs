@@ -13,6 +13,7 @@ defmodule OnticWeb.LinkedSettingsTest do
   alias OnticWeb.LinkedSettings
 
   @page "/instances/annex/settings"
+  @asker "walnut"
   @acme OnticWeb.InstancesComponents.profile_key(:claude, "acme")
   @home OnticWeb.InstancesComponents.profile_key(:claude, "home")
 
@@ -42,7 +43,7 @@ defmodule OnticWeb.LinkedSettingsTest do
 
     FleetStub.online!("annex", %{"capabilities" => can}, fn
       %{method: "GET", request_path: "/peer/v1/operator/settings"} = conn ->
-        Req.Test.json(conn, LinkedSettings.answer())
+        Req.Test.json(conn, LinkedSettings.answer(nil, @asker))
 
       %{method: "POST", request_path: "/peer/v1/operator/settings"} = conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
@@ -50,7 +51,7 @@ defmodule OnticWeb.LinkedSettingsTest do
         send(test, {:tapped, params})
 
         case LinkedSettings.run(params) do
-          :ok -> Req.Test.json(conn, LinkedSettings.answer())
+          :ok -> Req.Test.json(conn, LinkedSettings.answer(nil, @asker))
           {:error, why} -> conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{error: why})
         end
 
@@ -159,11 +160,12 @@ defmodule OnticWeb.LinkedSettingsTest do
   test "a machine there is unlinked after one question, and Undo takes it back", %{conn: conn} do
     annex!()
     FleetStub.peer!("pine", %{enabled: false})
-    here = Ontic.Instances.name()
-    FleetStub.peer!(here, %{enabled: false})
+    # The name of this machine in the list of annex, which is not the one it gives itself.
+    refute @asker == Ontic.Instances.name()
+    FleetStub.peer!(@asker, %{enabled: false})
 
     entries =
-      for name <- ["pine", here],
+      for name <- ["pine", @asker],
           do: %{name: name, ssh_target: "x", allowed_domains: ["work"], enabled: false}
 
     path = Ontic.Instances.peers_path()
@@ -171,10 +173,10 @@ defmodule OnticWeb.LinkedSettingsTest do
     File.write!(path, Jason.encode!(entries))
     view = open(conn)
 
-    press(view, "#linked-link-#{here}-unlink")
-    assert has_element?(view, "#linked-link-#{here}-ask", "This is the machine you use now.")
+    press(view, "#linked-link-#{@asker}-unlink")
+    assert has_element?(view, "#linked-link-#{@asker}-ask", "This is the machine you use now.")
     press(view, "#linked-link-pine-unlink")
-    refute has_element?(view, "#linked-link-#{here}-ask")
+    refute has_element?(view, "#linked-link-#{@asker}-ask")
     assert has_element?(view, "#linked-link-pine-ask", "pine keeps its own link")
     refute_receive {:tapped, _params}, 20
 
@@ -187,6 +189,17 @@ defmodule OnticWeb.LinkedSettingsTest do
     render_async(view)
     assert_receive {:tapped, %{"set" => "relink", "name" => "pine"}}
     assert File.read!(path) =~ "pine"
+
+    press(view, "#linked-link-#{@asker}-unlink")
+    press(view, "#linked-link-#{@asker}-yes")
+
+    assert has_element?(
+             view,
+             "#toast-info-text",
+             "Unlinked #{@asker} on annex. Link it again there."
+           )
+
+    refute has_element?(view, "#toast-info", "Undo")
   end
 
   test "the messages that wait there have Retry and Cancel here", %{conn: conn} do

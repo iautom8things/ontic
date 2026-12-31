@@ -263,13 +263,33 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
     assert reload(watch).status == :cancelled
   end
 
+  test "why a message waits crosses without the address and the paths in it" do
+    links!(["work"])
+    unreached = "Ontic could not reach pine: "
+
+    for {stored, told} <- [
+          {unreached <> "Load key /srv/made-up/link_key: Permission denied",
+           "Ontic could not reach pine."},
+          {unreached <> "Connection closed by 192.0.2.7 port 22", "Ontic could not reach pine."},
+          {unreached <> "pine did not answer in time.",
+           unreached <> "pine did not answer in time."},
+          {"pine could not read /srv/made-up/notes.md.", "pine could not read notes.md."},
+          {nil, nil}
+        ] do
+      %{id: id} = message!(%{last_error: stored})
+      assert %{"last_error" => ^told} = row(settings()["reach"]["messages"], %{"id" => id})
+    end
+  end
+
   defp reload(row), do: Ontic.Repo.get!(row.__struct__, row.id)
 
   test "the owner unlinks a machine here and takes it back" do
     links!(["work"])
     key = Ontic.Fleet.Peer.key_path("pine")
     pine = &row(&1["reach"]["links"], %{"name" => "pine"})
-    assert %{"domains" => ["work"], "seen" => seen} = pine.(settings())
+    assert %{"domains" => ["work"], "you" => false, "seen" => seen} = pine.(settings())
+    # The one that asks, by its name in this machine's list.
+    assert %{"you" => true} = row(settings()["reach"]["links"], %{"name" => "annex"})
 
     tap = %{"set" => "unlink", "name" => "pine"}
     assert :post |> ask(Map.put(tap, "seen", "old")) |> json_response(422) == @stale
@@ -294,10 +314,10 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
     [work, home] = for domain <- [:work, :personal], do: message!(%{sender_domain: domain})
 
     assert %{"links" => [%{"name" => "oak"}], "messages" => [%{"id" => id}]} =
-             LinkedReach.answer(:work)
+             LinkedReach.answer(:work, "annex")
 
     assert id == work.id
-    pine = Enum.find(LinkedReach.answer(nil)["links"], &(&1["name"] == "pine"))
+    pine = Enum.find(LinkedReach.answer(nil, "annex")["links"], &(&1["name"] == "pine"))
 
     for tap <- [
           %{"set" => "cancel", "id" => home.id},

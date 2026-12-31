@@ -118,8 +118,8 @@ defmodule OnticWeb.LinkedSettingsLive do
   end
 
   # The link that was cut may be the one this page asks over, and then nothing here takes it back.
-  defp said("unlink", %{unlink: %{name: name}, machine: machine}) do
-    if name == Instances.name(),
+  defp said("unlink", %{unlink: %{name: name, you?: you?}, machine: machine}) do
+    if you?,
       do: "Unlinked #{name} on #{machine}. Link it again there.",
       else: %{
         text: "Unlinked #{name} on #{machine}.",
@@ -663,7 +663,7 @@ defmodule OnticWeb.LinkedSettingsLive do
         aria-label="Confirm"
         class="grid gap-2"
       >
-        <p class="text-body-sm text-pretty text-ink-2">{unlink_words(@link.name, @machine)}</p>
+        <p class="text-body-sm text-pretty text-ink-2">{unlink_words(@link, @machine)}</p>
         <div class="flex flex-wrap items-center justify-end gap-2">
           <.button intent={:tertiary} size="sm" phx-click="cancel-unlink">Cancel</.button>
           <.button
@@ -682,8 +682,8 @@ defmodule OnticWeb.LinkedSettingsLive do
     """
   end
 
-  defp unlink_words(name, machine) do
-    if name == Instances.name(),
+  defp unlink_words(%{name: name, you?: you?}, machine) do
+    if you?,
       do:
         "This is the machine you use now. It can no longer open #{machine}, and you can link it again only on #{machine}.",
       else:

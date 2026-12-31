@@ -9,21 +9,30 @@ defmodule OnticWeb.LinkedReach do
   links.
   """
   alias Ontic.Domains
-  alias Ontic.Fleet.{Links, Outbox, RemoteNotify, Store}
+  alias Ontic.Fleet.{Links, Outbox, RemoteNotify, SshWords, Store}
+  alias Ontic.Paths
 
   @domains [:work, :personal]
   @gone "That is not there any more."
 
-  @type link :: %{name: String.t(), domains: [Domains.domain()], seen: String.t()}
+  @type link :: %{
+          name: String.t(),
+          domains: [Domains.domain()],
+          you?: boolean(),
+          seen: String.t()
+        }
   @type t :: %{links: [link()], messages: [map()], watches: [map()]}
 
   ## The machine that answers
 
-  @doc "What this machine tells a link with `only` one domain or, with nil, both."
-  @spec answer(Domains.domain() | nil) :: map()
-  def answer(only) do
+  @doc """
+  What this machine tells `asker`, over a link with `only` one domain or, with nil, both. A machine
+  can have another name here than it gives itself, so the answer marks its link as `you`.
+  """
+  @spec answer(Domains.domain() | nil, String.t() | nil) :: map()
+  def answer(only, asker) do
     %{
-      "links" => Enum.map(links(only), &link_json/1),
+      "links" => Enum.map(links(only), &link_json(&1, asker)),
       "messages" => Enum.map(messages(only), &message_json/1),
       "watches" => Enum.map(watches(only), &watch_json/1)
     }
@@ -36,8 +45,13 @@ defmodule OnticWeb.LinkedReach do
   defp within?(_domains, nil), do: true
   defp within?(domains, only), do: Enum.map(domains, &to_string/1) == [to_string(only)]
 
-  defp link_json(peer) do
-    %{"name" => peer.name, "domains" => peer.allowed_domains, "seen" => seen(peer)}
+  defp link_json(peer, asker) do
+    %{
+      "name" => peer.name,
+      "domains" => peer.allowed_domains,
+      "you" => peer.name == asker,
+      "seen" => seen(peer)
+    }
   end
 
   defp seen(peer), do: Enum.map_join([peer.name | peer.allowed_domains], " ", &to_string/1)
@@ -45,9 +59,22 @@ defmodule OnticWeb.LinkedReach do
   defp message_json(row) do
     row
     |> Map.take(~w(id status sender_name sender_domain target_instance target_ref target_name
-        attempts next_attempt_at expires_at inserted_at updated_at last_error)a)
+        attempts next_attempt_at expires_at inserted_at updated_at)a)
     |> Map.new(fn {field, value} -> {to_string(field), value} end)
+    |> Map.put("last_error", error(row.last_error, row.target_instance))
   end
+
+  # A line of ssh names the user, the address and the key file.
+  defp error("" <> _ = text, name) do
+    away = "Ontic could not reach #{name}"
+
+    case String.split(text, away <> ": ", parts: 2) do
+      ["", why] -> if SshWords.own?(why, name), do: text, else: away <> "."
+      _other -> Paths.names_only(text)
+    end
+  end
+
+  defp error(nil, _name), do: nil
 
   defp watch_json(watch) do
     watch
@@ -104,6 +131,7 @@ defmodule OnticWeb.LinkedReach do
           do: %{
             name: name,
             seen: seen,
+            you?: link["you"] == true,
             domains: for(d <- List.wrap(link["domains"]), domain = domain(d), do: domain)
           }
         ),

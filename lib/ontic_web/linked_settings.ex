@@ -64,11 +64,11 @@ defmodule OnticWeb.LinkedSettings do
   ## The machine that answers
 
   @doc """
-  The settings of this machine, as JSON-ready maps, for a link with `only` one domain or, with nil,
-  both.
+  The settings of this machine, as JSON-ready maps, for the machine `asker` over a link with `only`
+  one domain or, with nil, both.
   """
-  @spec answer(Domains.domain() | nil) :: map()
-  def answer(only \\ nil) do
+  @spec answer(Domains.domain() | nil, String.t() | nil) :: map()
+  def answer(only \\ nil, asker \\ nil) do
     domains = Domains.snapshot(nil)
     {limits, _version} = Settings.limits()
 
@@ -81,7 +81,7 @@ defmodule OnticWeb.LinkedSettings do
       "model" => model(domains),
       "images" => images(domains),
       "weight" => seal(%{"weight" => to_string(Weight.saved() || "automatic")}),
-      "reach" => LinkedReach.answer(only)
+      "reach" => LinkedReach.answer(only, asker)
     }
   end
 
