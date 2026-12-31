@@ -54,8 +54,8 @@ defmodule Ontic.Fleet.Peer do
 
   require Logger
 
-  alias Ontic.Fleet.{Answer, FactSync, Line, LineRequest, Outbox, Remote, SnapshotRest, Store}
-  alias Ontic.Fleet.Transport
+  alias Ontic.Fleet.{Answer, FactSync, Line, LineRequest, Outbox, Remote, Served, SnapshotRest}
+  alias Ontic.Fleet.{Store, Transport}
   alias Ontic.Projects.{Instance, LeadPin}
   alias Ontic.Repo
   alias OnticWeb.Peer.LineRoutes
@@ -612,7 +612,7 @@ defmodule Ontic.Fleet.Peer do
   # database the stream opens all the same.
   defp operator_here(name) do
     if Ontic.Instances.may_write_here?(name),
-      do: name |> Ontic.Instances.only_domain() |> Ontic.Messages.operator_for()
+      do: name |> Served.only_domain() |> Ontic.Messages.operator_for()
   rescue
     error ->
       Logger.warning("Could not tell #{name} of the Operator here: #{inspect(error)}")
@@ -1091,6 +1091,7 @@ defmodule Ontic.Fleet.Peer do
       headers: [
         {"authorization", "Bearer " <> state.key},
         {"x-ontic-peer", Ontic.Instances.name()}
+        | Served.headers(state.name)
       ]
     ]
     |> Keyword.merge(Ontic.Env.get(:req_options, []))

@@ -50,7 +50,7 @@ defmodule Ontic.Messages do
   alias Ontic.Agents.Presence
   alias Ontic.Agents.Rest
   alias Ontic.Domains.{Crossing, ProfileDomain}
-  alias Ontic.Fleet.Outbox
+  alias Ontic.Fleet.{Outbox, Served}
   alias Ontic.Holds.Hold
   alias Ontic.Messages.{Chief, Files, OneDomain, Relay, ToOperator}
   alias Ontic.Projects.{Lead, Project, Shared}
@@ -613,6 +613,10 @@ defmodule Ontic.Messages do
       {:disabled, []} ->
         {:error, closed(attrs.target_instance)}
 
+      {:configured, []} ->
+        {:error,
+         "This machine and #{attrs.target_instance} share no domain, so no message goes there."}
+
       {_mode, allowed} ->
         with {:ok, domain} <- OneDomain.leave(attrs, allowed),
              do: Outbox.enqueue(%{attrs | sender_domain: domain})
@@ -881,7 +885,7 @@ defmodule Ontic.Messages do
   defp told_name(name, nil, _instance), do: name
 
   defp told_name(name, session_id, instance) do
-    only = Ontic.Instances.only_domain(instance)
+    only = Served.only_domain(instance)
     session = only && Repo.get(Session, session_id)
 
     with %Session{agent_id: "" <> _ = agent, thread_id: "" <> _ = id} <- session,
@@ -905,7 +909,7 @@ defmodule Ontic.Messages do
   # guessed.
   defp nearest_for(instance, domain, to) do
     if Ontic.UUID.cast_text(to) == :error and Ontic.Instances.may_ask_here?(instance) do
-      only = Ontic.Instances.only_domain(instance)
+      only = Served.only_domain(instance)
       shared = Shared.with_link(only)
 
       seen? = fn
@@ -931,6 +935,9 @@ defmodule Ontic.Messages do
              :ok <- in_reach(policy, domain, to, target),
              :ok <- takes_files(files? and reach(target, domain) == :opened, to),
              do: {:ok, requested}
+
+      {:configured, []} ->
+        {:error, nobody(to)}
 
       _both_or_unlisted ->
         resolve(to, {:linked, domain})
@@ -972,7 +979,7 @@ defmodule Ontic.Messages do
           %{project: String.t(), name: String.t(), to: String.t()}
         ]
   def leads_for(instance, domain) do
-    only = Ontic.Instances.only_domain(instance)
+    only = Served.only_domain(instance)
     shared = Shared.with_link(only)
 
     for project <- Ontic.Projects.list(as: :owner),
@@ -1142,6 +1149,7 @@ defmodule Ontic.Messages do
     end
   end
 
+  defp in_reach({:configured, []}, _domain, to, _target), do: {:error, nobody(to)}
   defp in_reach(_both_or_unlisted, domain, _to, target), do: same_domain(domain, target)
 
   defp ended_worker?(target),

@@ -36,7 +36,8 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
   alias Ontic.CommandRoutines.{Routine, Run}
-  alias Ontic.Fleet.{Answer, Contents, FactSync, Line, Peer, SnapshotRest, Starters, Store}
+  alias Ontic.Fleet.{Answer, Contents, FactSync, Line, Peer, Shown, SnapshotRest}
+  alias Ontic.Fleet.{Starters, Store}
   alias Ontic.Holds.{DraftRevision, Hold}
   alias Ontic.HostCatalog.Mcp
   alias Ontic.Mcpd.Cards
@@ -164,8 +165,12 @@ defmodule Ontic.Fleet.Remote do
   domain, else none, so they show under every focus.
   """
   @spec domain(map()) :: :work | :personal | nil
-  def domain(%{allowed_domains: [domain]}), do: domain
-  def domain(_peer), do: nil
+  def domain(peer) do
+    case Shown.peer(peer) do
+      %{allowed_domains: [domain]} -> domain
+      _both_or_unknown -> nil
+    end
+  end
 
   @doc """
   The domain of one of a peer's things: the `domain` its snapshot row
@@ -1094,6 +1099,7 @@ defmodule Ontic.Fleet.Remote do
         pins?: pins?(peer, agent),
         acts?: row_acts?(peer),
         shared?: agent["shared"] == true,
+        opened?: false,
         project: present(agent["project_name"]),
         project_slug: present(agent["project_slug"]),
         of_project: of_project(peer, agent, worker),
@@ -1268,9 +1274,15 @@ defmodule Ontic.Fleet.Remote do
   What each linked machine that has `project`, in the same domain, last said of its pin
   (`Ontic.Projects.LeadPin`): the pin as it came, nil when that machine has none, or `:older`
   when its Ontic knows no pins. `project_slug` is the project's slug there, nil when unknown.
+  `opened?` says that the owner shares it there with machines of the other domain.
   """
   @spec lead_pins(Project.t(), [map()]) :: [
-          %{machine: String.t(), project_slug: String.t() | nil, pin: map() | nil | :older}
+          %{
+            machine: String.t(),
+            project_slug: String.t() | nil,
+            pin: map() | nil | :older,
+            opened?: boolean()
+          }
         ]
   def lead_pins(%Project{domain: domain} = project, peers \\ Store.list()) do
     same? = same?(project)
@@ -1284,7 +1296,8 @@ defmodule Ontic.Fleet.Remote do
         %{
           machine: peer.name,
           project_slug: row.project_slug,
-          pin: Map.get(entry, "lead_pin", :older)
+          pin: Map.get(entry, "lead_pin", :older),
+          opened?: row.opened?
         }
       end
 
@@ -1293,7 +1306,7 @@ defmodule Ontic.Fleet.Remote do
 
     older =
       for row <- leads ++ threads, row.domain == domain, row.instance not in known do
-        %{machine: row.instance, project_slug: row.project_slug, pin: :older}
+        %{machine: row.instance, project_slug: row.project_slug, pin: :older, opened?: false}
       end
 
     told ++ Enum.uniq_by(older, & &1.machine)
@@ -1305,7 +1318,8 @@ defmodule Ontic.Fleet.Remote do
       project: present(project["name"]),
       project_slug: present(project["slug"]),
       repo_key: present(project["repo"]),
-      no_repo?: project["no_repo"] == true
+      no_repo?: project["no_repo"] == true,
+      opened?: project["opened"] == true
     }
   end
 
@@ -2229,6 +2243,7 @@ defmodule Ontic.Fleet.Remote do
           keyword()
         ) :: {:ok, Ontic.Search.Transcripts.found()} | {:error, term()}
   def search_messages(peer, text, focus, opts \\ []) do
+    peer = Shown.peer(peer)
     # A link for one domain is asked for that one, under every focus.
     asked = if match?([_only], peer.allowed_domains), do: hd(peer.allowed_domains), else: focus
 
@@ -2502,7 +2517,7 @@ defmodule Ontic.Fleet.Remote do
                json:
                  Map.merge(wanted, %{
                    permission: lead_permission(project),
-                   pin: LeadPin.wire(project, Store.get(instance).allowed_domains)
+                   pin: LeadPin.wire(project, named_there(instance, project))
                  }),
                redirect: false,
                receive_timeout: @set_up_ms
@@ -2549,7 +2564,7 @@ defmodule Ontic.Fleet.Remote do
                json:
                  wanted
                  |> Map.merge(ask)
-                 |> Map.put(:pin, LeadPin.wire(project, Store.get(instance).allowed_domains)),
+                 |> Map.put(:pin, LeadPin.wire(project, named_there(instance, project))),
                redirect: false,
                receive_timeout: wait_ms
              )
@@ -2562,17 +2577,24 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
-  # A project of a domain the link does not serve is never named there.
+  # A project of a domain the link does not serve is never named there, but for one that the
+  # owner shares on that machine: that machine told of it, and the two agree on one lead.
   defp wanted(instance, project) do
     case Store.get(instance) do
-      %{enabled: true, status: :online, allowed_domains: domains} ->
-        if project.domain in domains,
+      %{enabled: true, status: :online} ->
+        if project.domain in named_there(instance, project),
           do: wanted(project),
           else: {:cannot, "#{instance} is not linked for #{project.domain} projects."}
 
       _none_or_off ->
         {:error, :offline}
     end
+  end
+
+  defp named_there(instance, project) do
+    peer = Store.get(instance)
+    opened? = Enum.any?(lead_pins(project, [peer]), & &1.opened?)
+    if opened?, do: Enum.uniq([project.domain | peer.allowed_domains]), else: peer.allowed_domains
   end
 
   defp wanted(project) do
@@ -3221,7 +3243,7 @@ defmodule Ontic.Fleet.Remote do
 
   @doc "Online machines that share a domain with the current focus."
   def thread_machines(focus) do
-    for peer <- Store.list(), thread_domains(peer, focus) != [], do: peer.name
+    for peer <- Shown.list(), thread_domains(peer, focus) != [], do: peer.name
   end
 
   defp thread_domains(%{enabled: true, status: :online, allowed_domains: domains}, focus),
@@ -3230,7 +3252,7 @@ defmodule Ontic.Fleet.Remote do
   defp thread_domains(_, _), do: []
 
   defp thread_access(instance, focus) do
-    case Store.get(instance) do
+    case Shown.get(instance) do
       %{enabled: true, status: :online} = peer ->
         case thread_domains(peer, focus) do
           [] -> domain_refusal()

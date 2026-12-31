@@ -397,7 +397,8 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
     for agent <- rows,
         agent.lead? or agent.open,
         agent.ref == nil and not match?("worker:" <> _, agent.peer_key),
-        agent.domain == nil or agent.domain in peer.allowed_domains or agent.shared? do
+        agent.domain == nil or agent.domain in Ontic.Fleet.Shown.peer(peer).allowed_domains or
+          agent.shared? do
       %{
         slug: "peer:" <> agent.key,
         address: "peer:#{peer.name}/#{agent.slug}",

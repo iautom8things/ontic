@@ -68,6 +68,7 @@ defmodule Ontic.FleetStub do
       )
 
     :ok = Ontic.Fleet.Store.put(peer)
+    Ontic.Fleet.Served.forget(name)
     write_key!(name, "key-for-" <> name)
     peer
   end
@@ -112,6 +113,7 @@ defmodule Ontic.FleetStub do
     entry = %{name: name, ssh_target: "me@" <> name, ssh_key_path: "/k", allowed_domains: domains}
     File.write!(path, Jason.encode!([entry]))
     File.chmod!(path, 0o600)
+    Ontic.Fleet.Served.forget(name)
   end
 
   @doc """

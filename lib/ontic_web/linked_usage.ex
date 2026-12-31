@@ -11,7 +11,7 @@ defmodule OnticWeb.LinkedUsage do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Domains, Repo}
-  alias Ontic.Fleet.{Answer, Peer, Remote, Store}
+  alias Ontic.Fleet.{Answer, Peer, Remote, Shown, Store}
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Usage.Summary
   alias OnticWeb.Peer.Scope
@@ -107,7 +107,7 @@ defmodule OnticWeb.LinkedUsage do
   """
   @spec machines(Summary.focus()) :: [{String.t(), String.t() | nil}]
   def machines(focus) do
-    for %{enabled: true, allowed_domains: [_ | _] = allowed} = peer <- Store.list(),
+    for %{enabled: true, allowed_domains: [_ | _] = allowed} = peer <- Shown.list(),
         focus == :all or focus in allowed,
         do: {peer.name, silent(peer)}
   end
@@ -143,7 +143,7 @@ defmodule OnticWeb.LinkedUsage do
   def read(name, range, focus) do
     params = if focus == :all, do: [range: range], else: [range: range, domain: focus]
 
-    with %{allowed_domains: allowed} <- Store.get(name),
+    with %{allowed_domains: allowed} <- Shown.get(name),
          {:ok, req} <- Peer.rpc(name),
          {:ok, %Req.Response{} = response} <-
            Req.get(req, url: @path, params: params, redirect: false, receive_timeout: @wait_ms) do

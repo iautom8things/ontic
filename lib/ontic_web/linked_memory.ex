@@ -9,7 +9,7 @@ defmodule OnticWeb.LinkedMemory do
   there are more.
   """
   alias Ontic.{Instances, Ontology, Repo}
-  alias Ontic.Fleet.Store
+  alias Ontic.Fleet.Shown
   alias Ontic.Ontology.{Fact, Node}
   alias Ontic.Projects.Project
   alias OnticWeb.{FactComponents, LinkedAsk, LinkedProjects, MemoryFacts}
@@ -295,7 +295,7 @@ defmodule OnticWeb.LinkedMemory do
     params = Enum.reject(params, &(elem(&1, 1) in [nil, ""]))
     params = Enum.sort_by(params, &(elem(&1, 0) != :list))
 
-    with %{allowed_domains: domains} <- Store.get(name),
+    with %{allowed_domains: domains} <- Shown.get(name),
          {:ok, body} <- ask(name, project, params) do
       {:ok, %{rows: rows(body["rows"], domains), next: body["next"], about: word(body["about"])}}
     else

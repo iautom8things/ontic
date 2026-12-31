@@ -8,7 +8,7 @@ defmodule OnticWeb.PaletteComponents do
   alias Ontic.Search.{Transcripts, Words}
   alias Ontic.Agents.{Agent, Icon}
   alias Ontic.Fleet.Remote, as: Fleet
-  alias Ontic.Fleet.Store
+  alias Ontic.Fleet.{Shown, Store}
   alias Ontic.Projects.Project
   alias Ontic.Workers.Worker
 
@@ -285,7 +285,7 @@ defmodule OnticWeb.PaletteComponents do
   defp linked({:space, _slug}), do: []
 
   defp linked(focus) do
-    for %{allowed_domains: [_ | _] = served} = peer <- Store.list(),
+    for %{allowed_domains: [_ | _] = served} = peer <- Shown.list(),
         peer.enabled or Ontic.Instances.connects?(peer),
         focus == :all or focus in served,
         do: peer
@@ -829,7 +829,7 @@ defmodule OnticWeb.PaletteComponents do
   # Only what this machine serves, and the link to another one, is ever counted, so a
   # machine for work alone hints at nothing personal.
   defp linked_domains(instance) do
-    case Store.get(instance) do
+    case Shown.get(instance) do
       %{allowed_domains: domains} -> domains
       nil -> []
     end
@@ -903,7 +903,7 @@ defmodule OnticWeb.PaletteComponents do
 
   # The linked machines that say nothing of their skills or MCP servers now.
   defp without_catalog do
-    for %{enabled: true} = peer <- Store.list(),
+    for %{enabled: true} = peer <- Shown.list(),
         Enum.any?([:skills, :mounts], &(not match?({:reporting, _}, Fleet.catalog(peer, &1)))),
         do: peer.name
   end

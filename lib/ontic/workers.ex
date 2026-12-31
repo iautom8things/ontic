@@ -63,6 +63,7 @@ defmodule Ontic.Workers do
     Threads
   }
 
+  alias Ontic.Fleet.Served
   alias Ontic.Worktrees
   alias Ontic.Agents.{Agent, Icon, Presence}
   alias Ontic.Harness.Models
@@ -748,16 +749,21 @@ defmodule Ontic.Workers do
 
   # The domains of a link decide its logins too, whatever this machine alone would allow.
   defp link_domain({:remote_agent, peer, _agent, _session, _domain}),
-    do: Ontic.Instances.only_domain(peer)
+    do: Served.only_domain(peer)
 
   defp link_domain({:owner, "peer:" <> peer}), do: Ontic.Instances.only_domain(peer)
   defp link_domain(_here), do: nil
 
   # A queued worker starts under the link as it is by then.
-  defp link_login(nil, _pick), do: :ok
+  defp link_login(worker, pick) do
+    only =
+      cond do
+        peer = worker.started_by_remote["peer"] -> Served.only_domain(peer)
+        peer = worker.policy_peer -> Ontic.Instances.only_domain(peer)
+        true -> nil
+      end
 
-  defp link_login(peer, pick) do
-    case Domains.link_refusal(Ontic.Instances.only_domain(peer), {pick.harness, pick.profile}) do
+    case Domains.link_refusal(only, {pick.harness, pick.profile}) do
       nil -> :ok
       why -> {:error, why}
     end
@@ -1553,7 +1559,7 @@ defmodule Ontic.Workers do
         result =
           with :ok <- Commitment.check(worker),
                :ok <- domain(owner(), project || worker.domain, pick),
-               :ok <- link_login(worker.started_by_remote["peer"] || worker.policy_peer, pick),
+               :ok <- link_login(worker, pick),
                {:ok, _effort} <- effort_fits(pick, pick.effort),
                do: checked_workspace(worker)
 

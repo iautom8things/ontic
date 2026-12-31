@@ -69,7 +69,9 @@ defmodule OnticWeb.MachineStrip do
 
     linked =
       for p <- online,
-          do: {machine(p.name, false, p[:host_load], by_name[p.name] || []), p[:allowed_domains]}
+          do:
+            {machine(p.name, false, p[:host_load], by_name[p.name] || []),
+             Ontic.Fleet.Shown.peer(p)[:allowed_domains]}
 
     shown =
       for {machine, domains} <- [{local, Ontic.Instances.local_domains()} | linked],

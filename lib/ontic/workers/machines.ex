@@ -6,7 +6,7 @@ defmodule Ontic.Workers.Machines do
   its own (ontic.tools.agent_key_only).
   """
 
-  alias Ontic.Fleet.{Remote, Scheduler, Store}
+  alias Ontic.Fleet.{Remote, Scheduler, Served, Shown, Store}
   alias Ontic.Ops.Capacity
   alias Ontic.Sessions.Session
   alias Ontic.{Instances, Repo, Workers, Worktrees}
@@ -43,7 +43,7 @@ defmodule Ontic.Workers.Machines do
     for %{enabled: true, status: :online} = peer <- Store.list(),
         # It takes no start over the stream it holds open here.
         Store.opens?(peer),
-        domain in peer.allowed_domains,
+        domain in served(peer, from).allowed_domains,
         answers_place?(peer, from),
         begins == nil or Remote.start_branch?(peer) == true,
         effort == nil or Remote.start_effort?(peer) == true do
@@ -55,6 +55,9 @@ defmodule Ontic.Workers.Machines do
       }
     end
   end
+
+  defp served(peer, :agent), do: Served.for_agents(peer)
+  defp served(peer, :page), do: Shown.peer(peer)
 
   defp answers_place?(peer, :agent), do: Remote.start_places?(peer) == true
 

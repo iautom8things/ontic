@@ -27,6 +27,7 @@ defmodule Ontic.Fleet.Line do
   alias Ontic.{Bw, Instances}
   alias Ontic.Events.Home
   alias Ontic.Events.Linked, as: Events
+  alias Ontic.Fleet.Served
   alias Ontic.Memory.Linked
   alias Ontic.Tools.{Conversations, ForLink, Status}
   alias OnticWeb.Peer.AgentMay
@@ -247,10 +248,12 @@ defmodule Ontic.Fleet.Line do
 
     cond do
       not Instances.may_ask_here?(peer) ->
-        leads = if kind == "threads" and domain in domains(peer), do: AgentMay.leads(peer, domain)
+        leads =
+          if kind == "threads" and domain in domains(peer, kind), do: AgentMay.leads(peer, domain)
+
         {:error, "#{Instances.refusal(peer, :ask)}#{leads}"}
 
-      domain not in domains(peer) ->
+      domain not in domains(peer, kind) ->
         {:error, "#{Instances.name()} does not let #{peer} see anything #{domain}."}
 
       true ->
@@ -260,10 +263,11 @@ defmodule Ontic.Fleet.Line do
 
   defp checked(peer, _other), do: {:error, "#{Instances.name()} does not answer that to #{peer}."}
 
-  defp domains(peer) do
+  # The owner's pages ask for tickets and for what was said, agents for the rest.
+  defp domains(peer, kind \\ nil) do
     with {:ok, %{peers: peers}} <- Instances.read_peers(),
          %{enabled: true, allowed_domains: domains} <- Enum.find(peers, &(&1.name == peer)) do
-      domains
+      if kind in ["messages" | @tickets], do: domains, else: Served.both(peer, domains)
     else
       _unlisted_or_off -> []
     end
@@ -306,7 +310,7 @@ defmodule Ontic.Fleet.Line do
 
   # A search names its domain in `params`, or means all that the link serves.
   defp read("messages", peer, _domain, params),
-    do: {:ok, Ontic.Search.Linked.answer(peer, domains(peer), params)}
+    do: {:ok, Ontic.Search.Linked.answer(peer, domains(peer, "messages"), params)}
 
   defp read(kind, _peer, domain, params) when kind in @tickets,
     do: Bw.Linked.answer(kind, domain, params)

@@ -13,7 +13,7 @@ defmodule OnticWeb.LinkedSearch do
 
   alias Ontic.{Bw, Repo, Search}
   alias Ontic.Agents.Agent
-  alias Ontic.Fleet.{Store, Tickets}
+  alias Ontic.Fleet.{Shown, Tickets}
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.Shared
   alias OnticWeb.{LinkedAgents, LinkedAsk, MemoryFacts, TicketComponents}
@@ -210,7 +210,7 @@ defmodule OnticWeb.LinkedSearch do
 
   # What a domain that the link does not serve holds is dropped here too.
   defp rows(name, body) do
-    served = with %{allowed_domains: domains} <- Store.get(name), do: domains, else: (_ -> [])
+    served = with %{allowed_domains: domains} <- Shown.get(name), do: domains, else: (_ -> [])
 
     for {kind, key} <- [agent: "agents", ticket: "tickets", fact: "facts", session: "sessions"],
         %{} = json <- List.wrap(body[key]),

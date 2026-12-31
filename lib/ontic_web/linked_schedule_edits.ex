@@ -17,7 +17,7 @@ defmodule OnticWeb.LinkedScheduleEdits do
   alias Ontic.{CommandRoutines, Instances, Schedules, ThreadGroups}
   alias Ontic.Agents.Icon
   alias Ontic.CommandRoutines.{Environment, Log, Routine, Run}
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Remote, Shown}
   alias Ontic.Schedules.Schedule
   alias Ontic.Watches.Watch
   alias OnticWeb.{LinkedAsk, LinkedSchedules}
@@ -297,7 +297,7 @@ defmodule OnticWeb.LinkedScheduleEdits do
   @spec choices(String.t()) :: {:ok, choices()} | {:error, String.t()}
   def choices(name) do
     with %{^name => nil} <- Map.new(machines()),
-         %{allowed_domains: domains} <- Store.get(name),
+         %{allowed_domains: domains} <- Shown.get(name),
          {:ok, body} <- LinkedAsk.get(name, @path <> "/choices") do
       {:ok,
        %{

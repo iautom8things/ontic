@@ -23,7 +23,7 @@ defmodule Ontic.Fleet.FactSync do
 
   require Logger
 
-  alias Ontic.Fleet.{Peer, Store}
+  alias Ontic.Fleet.{Peer, Served, Store}
   alias Ontic.Fleet.FactSync.{Exchange, Match}
   alias Ontic.Instances
   alias Ontic.Ontology.Sync
@@ -90,7 +90,7 @@ defmodule Ontic.Fleet.FactSync do
          {:ok, %{peers: peers}} <- Instances.read_peers(),
          %{allowed_domains: domains} = peer <- Enum.find(peers, &(&1.name == name)),
          true <- peer.enabled or Instances.connects?(peer) do
-      domains
+      Served.both(name, domains)
     else
       _unlisted_off_or_refused -> []
     end
@@ -113,7 +113,7 @@ defmodule Ontic.Fleet.FactSync do
 
         for %{name: name} = peer <- peers,
             peer.enabled or Instances.connects?(peer),
-            project.domain in peer.allowed_domains,
+            project.domain in Served.both(name, peer.allowed_domains),
             not Instances.may_ask_here?(name),
             takes?(Store.get(name)) or name in seen,
             do: name

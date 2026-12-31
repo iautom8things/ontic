@@ -128,7 +128,13 @@ defmodule Ontic.Tools.ThreadGroupToolTest do
     ]
 
     snapshot = Map.put(FleetStub.snapshot(), "agents", rows)
-    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+
+    FleetStub.peer!("annex", %{
+      status: :online,
+      snapshot: snapshot,
+      allowed_domains: [:work, :personal]
+    })
+
     FleetStub.peer!("attic", %{status: :online, snapshot: snapshot, allowed_domains: [:personal]})
 
     keys = [thread.id, "annex:thread:t-1", "annex:thread:t-3"]

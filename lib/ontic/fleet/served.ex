@@ -1,0 +1,95 @@
+defmodule Ontic.Fleet.Served do
+  @moduledoc """
+  Which domains go over a link whose two entries differ (ontic.domains.req.uneven_link).
+
+  Each machine lists in its own peers.json what the other one may see there. The two say so to
+  each other in the header `x-ontic-serves`, on every request and every answer, and
+  a table of its own keeps what a machine said last. Agents' tools read it,
+  so it holds names and domains and nothing of how a machine is reached
+  (ontic.tools.agent_key_only). `Ontic.Fleet.Store` owns the table.
+
+    * What agents do goes by the domains that both entries have (`for_agents/1`): messages,
+      lists, facts, starts, swarms and events, in both directions.
+    * The owner's pages go by what the machine that answers allows (`Ontic.Fleet.Shown`).
+    * What a machine shows of itself on the owner's pages elsewhere goes by its own entry.
+
+  A machine that has said nothing, as an older Ontic does, counts as if its entry were the
+  same as the one here. What it says only takes away from what agents get.
+  """
+  alias Ontic.Instances
+
+  @table :ontic_fleet_served
+  @header "x-ontic-serves"
+  @domains %{"work" => :work, "personal" => :personal}
+
+  @type domain :: :work | :personal
+
+  @doc "The header that tells the machine `name` what its entry here allows, or none when it has no entry."
+  @spec headers(String.t()) :: [{String.t(), String.t()}]
+  def headers(name) do
+    case own(name) do
+      nil -> []
+      domains -> [{@header, Enum.map_join(domains, ",", &Atom.to_string/1)}]
+    end
+  end
+
+  @doc "Keeps what the machine `name` said in `values`, its header of a request or an answer."
+  @spec learn(String.t(), [String.t()]) :: :ok
+  def learn(name, [value]) do
+    said = value |> String.split(",") |> Enum.map(&@domains[String.trim(&1)])
+
+    if nil not in said, do: :ets.insert(@table, {{scope(), name}, said})
+    :ok
+  end
+
+  def learn(_name, _none), do: :ok
+
+  @doc "Forgets what the machine `name` said."
+  @spec forget(String.t()) :: :ok
+  def forget(name) do
+    :ets.delete(@table, {scope(), name})
+    :ok
+  end
+
+  @doc "What the machine `name` said last that its entry allows, or nil."
+  @spec theirs(String.t()) :: [domain()] | nil
+  def theirs(name) do
+    case :ets.lookup(@table, {scope(), name}) do
+      [{_key, domains}] -> domains
+      [] -> nil
+    end
+  end
+
+  @doc "`domains`, which the entry of `name` here has, without those that its own entry lacks."
+  @spec both(String.t(), [domain()]) :: [domain()]
+  def both(name, domains) do
+    case theirs(name) do
+      nil -> domains
+      theirs -> Enum.filter(domains, &(&1 in theirs))
+    end
+  end
+
+  @doc "`peer` with the domains that agents go by."
+  @spec for_agents(peer) :: peer when peer: map()
+  def for_agents(%{name: name, allowed_domains: domains} = peer),
+    do: %{peer | allowed_domains: both(name, domains)}
+
+  @doc "The one domain that agents have over the link to `name`, as `Ontic.Instances.only_domain/1`."
+  @spec only_domain(String.t()) :: domain() | nil
+  def only_domain(name) do
+    case own(name) do
+      nil -> nil
+      domains -> with([only] <- both(name, domains), do: only, else: (_both_or_none -> nil))
+    end
+  end
+
+  defp own(name) do
+    with {:ok, %{peers: peers}} <- Instances.read_peers(),
+         %{allowed_domains: domains} <- Enum.find(peers, &(&1.name == name)),
+         do: domains,
+         else: (_unlisted -> nil)
+  end
+
+  # As `Ontic.Fleet.Store`: each async test has its own.
+  defp scope, do: Ontic.Env.async_owner() || :global
+end

@@ -49,7 +49,7 @@ defmodule OnticWeb.AgentHostTest do
 
   defp annex!(answer \\ &there/1, leads \\ []) do
     FleetStub.online!("annex", %{"leads" => leads}, answer)
-    entry = %{name: "homebox", ssh_target: "me@homebox", allowed_domains: [:work, :personal]}
+    entry = %{name: "homebox", ssh_target: "me@homebox", allowed_domains: [:work]}
     File.write!(Instances.peers_path(), Jason.encode!([entry]))
     File.chmod!(Instances.peers_path(), 0o600)
     FleetStub.write_key!("homebox", "key-for-annex")

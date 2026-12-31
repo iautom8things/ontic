@@ -22,7 +22,8 @@ defmodule OnticWeb.ChiefRest do
       machine: machine.name,
       online?: machine.online?,
       work_only?:
-        Instances.only_domain(machine.name) == :work and :personal in Instances.local_domains(),
+        Ontic.Fleet.Served.only_domain(machine.name) == :work and
+          :personal in Instances.local_domains(),
       here: Instances.name(),
       routines: held.schedules ++ held.commands,
       watches: held.watches,

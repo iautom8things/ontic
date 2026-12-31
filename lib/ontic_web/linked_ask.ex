@@ -3,7 +3,7 @@ defmodule OnticWeb.LinkedAsk do
   A question of the owner's page to one linked machine, and its answer. `OnticWeb.LinkedSchedules`
   and `OnticWeb.LinkedSubscriptions` ask this way, each machine on its own.
   """
-  alias Ontic.Fleet.{Answer, Peer, Store}
+  alias Ontic.Fleet.{Answer, Peer, Shown}
   alias Ontic.Instances
 
   @wait_ms to_timeout(second: 5)
@@ -22,7 +22,7 @@ defmodule OnticWeb.LinkedAsk do
   """
   @spec machines(String.t(), String.t(), String.t()) :: [{String.t(), String.t() | nil}]
   def machines(capability, what, older) do
-    for peer <- Store.list(),
+    for peer <- Shown.list(),
         peer.enabled or Instances.connects?(peer),
         peer.allowed_domains != [],
         do: {peer.name, silent(peer, capability, what, older)}

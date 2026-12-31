@@ -59,6 +59,7 @@ defmodule OnticWeb.RailPeers do
       end
 
     peer
+    |> Ontic.Fleet.Shown.peer()
     |> Map.take([:name, :enabled, :they_connect, :status, :database_gone, :allowed_domains])
     |> Map.merge(%{
       heard_at: Remote.heard_at(peer),

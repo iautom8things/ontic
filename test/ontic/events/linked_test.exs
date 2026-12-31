@@ -39,6 +39,8 @@ defmodule Ontic.Events.LinkedTest do
     File.mkdir_p!(Path.dirname(Instances.peers_path()))
     File.write!(Instances.peers_path(), Jason.encode!([Map.merge(entry, fields)]))
     File.chmod!(Instances.peers_path(), 0o600)
+    # Both ends read this one entry, so what the other end said of it before is old.
+    Ontic.Fleet.Served.forget("annex")
   end
 
   defp connect!, do: FleetStub.loop!("annex")
@@ -512,7 +514,8 @@ defmodule Ontic.Events.LinkedTest do
 
     # The owner takes work off the link while the event waits.
     entry!(%{"allowed_domains" => ["personal"]})
-    assert {:error, "The link to annex is not for work."} = Events.read(there().id)
+    assert {:error, why} = Events.read(there().id)
+    assert why =~ "not for work" or why =~ "share no domain"
 
     assert {422, _why} =
              Line.answer("annex", %{

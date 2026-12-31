@@ -12,7 +12,7 @@ defmodule Ontic.Threads.Host do
   """
   alias Ontic.{Agents, Domains, Instances, Repo, Threads}
   alias Ontic.Agents.Agent
-  alias Ontic.Fleet.{Reach, Remote, Store}
+  alias Ontic.Fleet.{Reach, Remote, Served, Shown, Store}
   alias Ontic.Projects.{LeadPin, Project}
 
   # New thread waits no longer than this for the Host, the look for the agent included.
@@ -44,28 +44,33 @@ defmodule Ontic.Threads.Host do
 
   @doc """
   Where a new chat of `agent` starts, in `project` or in none. It asks the Host for its agents
-  only when the chat has no project.
+  only when the chat has no project. An agent goes by the domains that both machines give the
+  link, the owner's page by those that the Host gives.
   """
-  @spec find(Agent.t() | nil, Project.t() | nil) :: found()
-  def find(agent, project) do
+  @spec find(Agent.t() | nil, Project.t() | nil, :agent | :page) :: found()
+  def find(agent, project, by \\ :page) do
     with "" <> _ = host <- saved(agent),
          project = project || led(agent),
          false <- project != nil and picked_here?(project) do
-      at(host, agent, project)
+      at(host, agent, project, by)
     else
       _none_or_picked -> {:here, nil}
     end
   end
+
+  defp served(nil, _by), do: nil
+  defp served(peer, :agent), do: Served.for_agents(peer)
+  defp served(peer, :page), do: Shown.peer(peer)
 
   # As on the agent's page over a link: a PM opens one in its project.
   defp led(agent) do
     with "" <> _ = id <- Threads.lead_project_id(agent.id), do: Repo.get(Project, id)
   end
 
-  @doc "Why `host` takes nothing of `domain` from this machine now, or nil."
-  @spec away(String.t(), atom()) :: String.t() | nil
-  def away(host, domain) do
-    case Store.get(host) do
+  @doc "Why `host` takes nothing of `domain` from an agent or a page of this machine now, or nil."
+  @spec away(String.t(), atom(), :agent | :page) :: String.t() | nil
+  def away(host, domain, by) do
+    case served(Store.get(host), by) do
       nil ->
         "#{host} is not linked to this machine."
 
@@ -80,11 +85,11 @@ defmodule Ontic.Threads.Host do
     end
   end
 
-  defp at(host, agent, project) do
+  defp at(host, agent, project, by) do
     domain = domain(agent, project)
 
     cond do
-      why = away(host, domain) ->
+      why = away(host, domain, by) ->
         {:here, why}
 
       project != nil ->

@@ -97,9 +97,9 @@ defmodule Ontic.Memory.Linked do
   defp peers(%Project{domain: domain}, domain) do
     case Instances.read_peers() do
       {:ok, %{peers: peers}} ->
-        for %{name: name} = peer <- peers,
-            domain in peer.allowed_domains,
+        for %{name: name} <- peers,
             {:ok, peer} <- [AgentRpc.peer(name)],
+            domain in peer.allowed_domains,
             do: peer
 
       {:error, _why} ->
