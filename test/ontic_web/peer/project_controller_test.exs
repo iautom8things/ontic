@@ -46,6 +46,10 @@ defmodule OnticWeb.Peer.ProjectControllerTest do
     build_conn()
     |> put_req_header("x-ontic-peer", "annex")
     |> put_req_header("authorization", "Bearer operator")
+    |> put_req_header(
+      "content-type",
+      if(is_binary(params), do: "text/plain", else: "application/json")
+    )
     |> dispatch(
       OnticWeb.AgentEndpoint,
       method,
@@ -179,6 +183,18 @@ defmodule OnticWeb.Peer.ProjectControllerTest do
     call(:get, c.own.slug, %{}, 404, "edit")
     call(:post, c.own.slug, %{"archive" => true}, 404, "edit")
     assert Repo.reload!(c.own).archived_at == nil
+  end
+
+  @tag spec: "ontic.web.project.req.linked_upload"
+  test "a file is stored for a project in the link's domain alone", c do
+    path = "uploads?name=tide.md"
+    assert %{"said" => "Uploaded tide.md."} = call(:post, c.work.slug, "High at noon", 200, path)
+    assert [%{name: "tide.md", path: stored}] = Ontic.Uploads.list(c.work)
+    assert File.read!(stored) == "High at noon"
+
+    call(:post, c.own.slug, "High at noon", 404, path)
+    assert Ontic.Uploads.list(c.own) == []
+    call(:post, c.work.slug, "High at noon", 422, "uploads")
   end
 
   test "the owner links and unlinks a board, and settles a commitment", c do

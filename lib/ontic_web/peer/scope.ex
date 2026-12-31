@@ -204,6 +204,7 @@ defmodule OnticWeb.Peer.Scope do
     {TicketsController, :change} => :narrowed,
     {ProjectController, :edit} => :narrowed,
     {ProjectController, :save} => :narrowed,
+    {ProjectController, :upload} => :narrowed,
     {ProjectController, :work} => :narrowed,
     {ProjectController, :act} => :narrowed,
     {ProjectController, :facts} => :narrowed,

@@ -10,6 +10,9 @@ defmodule OnticWeb.Peer.ProjectController do
     * `GET` and `POST /peer/v1/operator/projects/:slug/edit` - its form, and the owner's save,
       Archive or Restore (ontic.web.project.req.linked_edit).
 
+    * `POST /peer/v1/operator/projects/:slug/uploads?name=` - a file of the owner for the project,
+      as the body (ontic.web.project.req.linked_upload).
+
     * `GET /peer/v1/operator/projects/:slug/worktrees` - the worktrees of its repo, each with what
       runs in it (ontic.web.project.req.linked_worktrees).
     * `POST /peer/v1/operator/projects/:slug/worktrees` - one tap of the owner there.
@@ -30,15 +33,43 @@ defmodule OnticWeb.Peer.ProjectController do
   """
   use OnticWeb, :controller
 
+  import OnticWeb.ProjectComponents, only: [not_saved: 2, uploaded: 1]
+
+  alias Ontic.Uploads
   alias OnticWeb.{LinkedAccounts, LinkedArchive, LinkedMemory, LinkedProjectEdit}
   alias OnticWeb.{LinkedProjects, LinkedSources, LinkedWorktrees}
-  alias OnticWeb.Peer.Piece
+  alias OnticWeb.Peer.{Body, Piece}
 
   def edit(conn, %{"slug" => slug}),
     do: answer(conn, slug, LinkedProjectEdit.answer(slug, conn.assigns.peer_domains))
 
   def save(conn, %{"slug" => slug} = params),
     do: answer(conn, slug, LinkedProjectEdit.run(slug, params, conn.assigns.peer_domains))
+
+  def upload(conn, %{"slug" => slug, "name" => name}) when is_binary(name) do
+    result =
+      with {:ok, project} <- LinkedProjects.shared(slug, conn.assigns.peer_domains) do
+        Body.with_file(conn, fn conn, path ->
+          {conn, Uploads.store(:owner, project, path, name)}
+        end)
+      end
+
+    case result do
+      {conn, {:ok, %{upload: upload}}} ->
+        answer(conn, slug, {:ok, %{"said" => uploaded(upload)}})
+
+      {conn, {:error, reason}} ->
+        answer(conn, slug, {:error, not_saved(reason, name)})
+
+      {:error, reason} ->
+        answer(conn, slug, {:error, not_saved(reason, name)})
+
+      :none ->
+        answer(conn, slug, :none)
+    end
+  end
+
+  def upload(conn, %{"slug" => slug}), do: answer(conn, slug, {:error, "Name the file."})
 
   def work(conn, %{"slug" => slug}),
     do: answer(conn, slug, LinkedProjects.answer(slug, conn.assigns.peer_domains))

@@ -13,7 +13,9 @@ defmodule OnticWeb.LinkedProjectEditTest do
 
   alias Ontic.{FleetStub, Projects, Repo}
   alias Ontic.Fleet.Pins
+  alias Ontic.Uploads
   alias OnticWeb.LinkedProjectEdit
+  alias OnticWeb.Peer.ProjectController
 
   setup :register_and_log_in_owner
 
@@ -40,8 +42,6 @@ defmodule OnticWeb.LinkedProjectEditTest do
       })
 
     FleetStub.online!("annex", snapshot, fn conn ->
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-
       case {conn.method, String.split(conn.request_path, "/", trim: true)} do
         {"GET", ["peer", "v1", "projects", slug]} ->
           case Projects.get_by_slug(slug, as: :owner) do
@@ -70,7 +70,16 @@ defmodule OnticWeb.LinkedProjectEditTest do
         {"GET", ["peer", "v1", "operator", "projects", slug, "edit"]} ->
           sent(conn, LinkedProjectEdit.answer(slug, domains))
 
+        {"POST", ["peer", "v1", "operator", "projects", slug, "uploads"]} ->
+          %{"name" => name} = Plug.Conn.fetch_query_params(conn).query_params
+          if name =~ "slow", do: wait(test)
+
+          conn
+          |> Plug.Conn.assign(:peer_domains, domains)
+          |> ProjectController.upload(%{"slug" => slug, "name" => name})
+
         {"POST", ["peer", "v1", "operator", "projects", slug, "edit"]} ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
           json = Jason.decode!(body)
           send(test, {:sent, json})
           sent(conn, LinkedProjectEdit.run(slug, json, domains))
@@ -79,6 +88,16 @@ defmodule OnticWeb.LinkedProjectEditTest do
           conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"error" => "not found"})
       end
     end)
+  end
+
+  defp wait(test) do
+    send(test, {:taking, self()})
+
+    receive do
+      :go -> :ok
+    after
+      5_000 -> :ok
+    end
   end
 
   defp sent(conn, {:ok, json}), do: Req.Test.json(conn, json)
@@ -232,6 +251,60 @@ defmodule OnticWeb.LinkedProjectEditTest do
            )
 
     refute_received {:sent, _json}
+  end
+
+  describe "uploads" do
+    @describetag spec: "ontic.web.project.req.linked_upload"
+
+    # Each file by itself: the test's browser ends all files of one pick with the first.
+    defp pick(view, name, content),
+      do:
+        view
+        |> file_input("#upload-form", :transcript, [%{name: name, content: content}])
+        |> render_upload(name)
+
+    test "a file goes to that machine as it is, one after the other", c do
+      annex!(c.project, caps: ~w(project_edit project_uploads))
+      view = there!(c.conn, c.project)
+      assert has_element?(view, "#remote-menu-upload")
+      talk = "WEBVTT\n\n" <> String.duplicate("00:00.000 --> 00:01.000\nTide talk\n", 5_000)
+      pick(view, "slow talk.vtt", talk)
+      assert_receive {:taking, there}, 5_000
+      pick(view, "deck.pdf", <<"%PDF-1.4", 0, 255>>)
+      assert view |> element("#uploads") |> render() =~ "Sending to annex"
+      assert Uploads.list(c.project) == []
+
+      send(there, :go)
+      settle(view)
+      refute has_element?(view, "#uploads")
+      assert render(view) =~ "Uploaded deck.pdf. Ontic can&#39;t read this kind of file"
+
+      assert [%{name: "deck.pdf"}, %{name: "slow talk.vtt", path: path}] =
+               Uploads.list(c.project)
+
+      assert File.read!(path) == talk
+    end
+
+    test "one taken back on its way is not saved, and the next one goes", c do
+      annex!(c.project, caps: ~w(project_edit project_uploads))
+      view = there!(c.conn, c.project)
+      pick(view, "slow.vtt", "a")
+      assert_receive {:taking, _there}, 5_000
+      pick(view, "notes.md", "b")
+      view |> element("button[aria-label='Remove slow.vtt']") |> render_click()
+      settle(view)
+      refute has_element?(view, "#uploads")
+      assert [%{name: "notes.md"}] = Uploads.list(c.project)
+    end
+
+    test "an older Ontic takes none and is named", c do
+      annex!(c.project)
+      view = there!(c.conn, c.project)
+      pick(view, "a.md", "a")
+      settle(view)
+      assert render(view) =~ "annex runs an older Ontic, so it takes no files from here."
+      assert Uploads.list(c.project) == []
+    end
   end
 
   test "an older Ontic is named, and nothing is sent to it", c do
