@@ -376,6 +376,7 @@ defmodule OnticWeb.ThreadLive do
     |> put_private(:drawn_at, %{})
     |> put_private(:noted, nil)
     |> put_private(:owners, MapSet.new())
+    |> put_private(:agents, MapSet.new())
     |> put_private(:stream_limit, @stream_limit)
   end
 
@@ -7380,7 +7381,7 @@ defmodule OnticWeb.ThreadLive do
        prev_session = Thread.session(prev_id)
 
        if prev_session == nil do
-         {current_session, %{cursor: nil, before: 0, earlier_turns: 0}, [], %{}, %{},
+         {current_session, %{cursor: nil, before: 0, earlier_turns: {0, 0}}, [], %{}, %{},
           %{focus: domain_focus, links: entity_links, receipts: %{}}, rest_sessions}
        else
          prev_sessions = Thread.resume_sessions(prev_session)
@@ -10916,6 +10917,11 @@ defmodule OnticWeb.ThreadLive do
         do: put_private(socket, :owners, MapSet.put(socket.private.owners, entry.id)),
         else: socket
 
+    socket =
+      if ThreadComponents.agent_turn?(entry),
+        do: put_private(socket, :agents, MapSet.put(socket.private.agents, entry.id)),
+        else: socket
+
     socket = if shown?(socket, entry.id), do: socket, else: LiveReply.forget(socket)
 
     LiveReply.draw(
@@ -11007,13 +11013,20 @@ defmodule OnticWeb.ThreadLive do
   end
 
   # No stored place says where the page begins now (`from_the_end/1`). The strip beside it
-  # still counts the owner's turns among the rows that went.
+  # still counts the turns among the rows that went.
   defp first_rows_gone(%{assigns: %{history_page: %{} = page}} = socket, gone) do
-    cut = gone |> Enum.filter(&(&1 in socket.private.owners)) |> Enum.into(page.cut)
+    %{owners: owners, agents: agents} = socket.private
+    cut = gone |> Enum.filter(&(&1 in owners or &1 in agents)) |> Enum.into(page.cut)
     assign(socket, history_page: %{page | cursor: :end, cut: cut})
   end
 
   defp first_rows_gone(socket, _gone), do: socket
+
+  # The owner's turns before the page (0) or those of agents (1), with the rows that left it.
+  defp earlier_turns(%{earlier_turns: turns, cut: cut}, who),
+    do: elem(turns, who) + Enum.count(cut, &(agent_row?(&1) == (who == 1)))
+
+  defp agent_row?(id), do: String.starts_with?(id, "sent-")
 
   defp delete_row(socket, id) do
     socket
@@ -11035,7 +11048,7 @@ defmodule OnticWeb.ThreadLive do
   # per prompt would cost the page's assigns about 0.2 KB each.
   defp remember_refs(socket, entries, session) do
     refs =
-      for %{type: :you, id: id} = entry <- entries,
+      for %{type: type, id: id} = entry when type in [:you, :sent] <- entries,
           not Map.has_key?(socket.assigns.msg_refs, id),
           into: socket.assigns.msg_refs,
           do: {id, {session, entry[:turn], unix_us(entry[:at])}}
@@ -12379,9 +12392,8 @@ defmodule OnticWeb.ThreadLive do
                 )
               }
               data-has-newer={@history_page && @history_page[:has_newer?] && "true"}
-              data-earlier-turns={
-                @history_page && @history_page.earlier_turns + MapSet.size(@history_page.cut)
-              }
+              data-earlier-turns={@history_page && earlier_turns(@history_page, 0)}
+              data-earlier-agent-turns={@history_page && earlier_turns(@history_page, 1)}
               data-rejoining={to_string(@rejoining?)}
               data-reads-again={to_string(@rejoining? and @catching_up?)}
               data-top={@live_action == :home && "true"}

@@ -1324,13 +1324,15 @@ defmodule OnticWeb.ThreadLive.Thread do
   end
 
   @doc """
-  How many turns of the owner the page does not hold, for the strip beside it
-  (ontic.web.threads.req.turn_spine): theirs among the first `before` prompts of `chain`, and
+  How many turns the page does not hold, for the strip beside it
+  (ontic.web.threads.req.turn_spine): `{owner, agents}`, the owner's and those that an agent's
+  message began (`Ontic.Sessions.Turn.agent?/2`). They are those among the first `before` prompts of `chain`, and
   all of the `earlier` sessions. One count, which reads no text. A conversation that Ontic
-  did not run has no turns on record, so there each prompt counts.
+  did not run has no turns on record, so there each prompt counts as the owner's.
   """
-  @spec earlier_turns([String.t()], non_neg_integer(), [String.t()]) :: non_neg_integer()
-  def earlier_turns(_chain, 0, []), do: 0
+  @spec earlier_turns([String.t()], non_neg_integer(), [String.t()]) ::
+          {non_neg_integer(), non_neg_integer()}
+  def earlier_turns(_chain, 0, []), do: {0, 0}
 
   def earlier_turns(chain, before, earlier) do
     first =
@@ -1338,21 +1340,27 @@ defmodule OnticWeb.ThreadLive.Thread do
         where: t.session_id in ^chain and (by_owner?(t.by) or t.by in [:system, :peer]),
         order_by: t.started_at,
         limit: ^before,
-        select: %{by: t.by}
+        select: %{by: t.by, via: t.via}
 
-    {known, theirs} =
-      Repo.one(from t in subquery(first), select: {count(), filter(count(), by_owner?(t.by))})
+    {known, own, agents} = writers(subquery(first))
 
-    rest =
+    {_known, own_before, agents_before} =
       if earlier == [],
-        do: 0,
-        else:
-          Repo.aggregate(
-            from(t in Turn, where: t.session_id in ^earlier and by_owner?(t.by)),
-            :count
-          )
+        do: {0, 0, 0},
+        else: writers(from t in Turn, where: t.session_id in ^earlier)
 
-    if(known == 0, do: before, else: theirs) + rest
+    {if(known == 0, do: before, else: own) + own_before, agents + agents_before}
+  end
+
+  defp writers(turns) do
+    vias = Turn.agent_vias()
+
+    Repo.one(
+      from t in turns,
+        select:
+          {count(), filter(count(), by_owner?(t.by)),
+           filter(count(), t.by == :peer and (is_nil(t.via) or t.via in ^vias))}
+    )
   end
 
   defp prompt_at(%{at: at}) when is_binary(at) do

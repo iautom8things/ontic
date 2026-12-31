@@ -81,6 +81,7 @@ defmodule Ontic.PhoneProbes do
       "start-new-threads" => &start_wave25/0,
       "drop-new-threads" => &drop_wave25/0,
       "seed-turns" => &seed_wave26/0,
+      "seed-agent-turns" => &seed_wave59/0,
       "seed-words" => &seed_wave33/0,
       "seed-charts" => &seed_wave34/0,
       "seed-plan" => fn -> seed_wave21("tide-table") end,
@@ -1004,6 +1005,80 @@ defmodule Ontic.PhoneProbes do
         started_at: at.(n),
         ended_at: at.(n)
       })
+    end
+  end
+
+  # Threads that another agent drives: the owner wrote nothing in the first and every seventh
+  # message in the second. Ontic's own notes stand between.
+  defp seed_wave59 do
+    from = "Harbor lead, session #{Ecto.UUID.generate()}, sent this with messages.send"
+    owner = Ontic.Identity.display_name()
+    at = &DateTime.add(~U[2026-12-09 07:00:00.000000Z], &1 * 10, :minute)
+
+    for {slug, name, theirs} <- [
+          {"ferry-desk", "Ferry desk", fn _n -> false end},
+          {"ferry-office", "Ferry office", &(rem(&1, 7) == 2)}
+        ] do
+      {:ok, %{agent: agent}} =
+        Agents.create(:owner, %{
+          slug: slug,
+          name: name,
+          kind: :chat,
+          harness: :claude,
+          model: "opus",
+          profile: "personal",
+          permission: :ask
+        })
+
+      turns =
+        for n <- 1..72 do
+          cond do
+            theirs.(n) ->
+              {n, :owner, nil, "How is berth #{n} doing?"}
+
+            rem(n, 9) == 0 ->
+              {n, :system, "recovery", "[Ontic: recovery]\n\nContinue after berth #{n}."}
+
+            true ->
+              words = "Check berth #{n} and tell me what the ferry there still needs."
+              {n, :peer, "messages.send", "[Ontic: #{from}. Not from #{owner}.]\n\n#{words}"}
+          end
+        end
+
+      records =
+        for {n, _by, _via, text} <- turns do
+          stamp = DateTime.to_iso8601(at.(n))
+          note = String.duplicate("Berth #{n} has its ropes and its lamp. ", 14)
+          [prompt(text, stamp), said("#{slug}-#{n}", note, stamp)]
+        end
+
+      {id, pointer} = write!(List.flatten(records))
+
+      session =
+        ToolsHelpers.session!(agent, %{
+          turn: 0,
+          harness: :claude,
+          profile: "personal",
+          domain: :personal,
+          status: :ended,
+          end_reason: :idle,
+          harness_session_id: id,
+          pointer: pointer,
+          started_at: at.(0),
+          ended_at: at.(73),
+          last_visit_at: at.(74)
+        })
+
+      for {n, by, via, _text} <- turns do
+        Ontic.Repo.insert!(%Ontic.Sessions.Turn{
+          session_id: session.id,
+          seq: n,
+          by: by,
+          via: via,
+          started_at: at.(n),
+          ended_at: at.(n)
+        })
+      end
     end
   end
 
@@ -2956,12 +3031,42 @@ defmodule Ontic.PhoneProbes do
 
   defp far_desk(conn, rest), do: far_station(conn, rest, "invoice-desk")
 
-  defp far_station(conn, rest, slug \\ "weather-station")
+  # A ferry thread as a linked machine sends it. An older Ontic counts the owner's turns alone
+  # and knows of no others.
+  defp far_ferry(conn, name, rest) do
+    slug = String.replace_suffix(name, "-old", "")
+    old? = slug != name
+    thread = ThreadLive.Thread.load(slug)
+    params = Plug.Conn.fetch_query_params(conn).query_params
+    agents? = not old? and params["agents"] == "1"
+    number = &(params[&1] && String.to_integer(params[&1]))
 
-  defp far_station(conn, ["stream"], slug) do
+    case rest do
+      ["stream"] ->
+        far_station(conn, rest, slug, old?)
+
+      ["marks"] ->
+        session = ThreadLive.Remote.session(thread, nil)
+        page = ThreadLive.Marks.page(thread, session, number.("from"), 30, :all, agents?)
+        Req.Test.json(conn, if(old?, do: Map.delete(page, :agents), else: page))
+
+      [] ->
+        opts = [before: params["before"], after: params["after"], turn: number.("turn")]
+        {page, _state, _id} = ThreadLive.Remote.page(thread, [agents: agents?] ++ opts)
+        Req.Test.json(conn, if(old?, do: Map.delete(page, "earlier_agent_turns"), else: page))
+
+      _other ->
+        Plug.Conn.send_resp(conn, 404, "")
+    end
+  end
+
+  defp far_station(conn, rest, slug \\ "weather-station", old? \\ false)
+
+  defp far_station(conn, ["stream"], slug, old?) do
     {owner, ref} = conn.private.req_private.ontic_thread
     thread = OnticWeb.ThreadLive.Thread.load(slug)
     {page, _state, _id} = OnticWeb.ThreadLive.Remote.page(thread)
+    page = if old?, do: Map.delete(page, "earlier_agent_turns"), else: page
     data = "event: page\ndata: #{Jason.encode!(page)}\n\n"
     send(owner, {:remote_thread, ref, {:data, data}})
     monitor = Process.monitor(owner)
@@ -2971,7 +3076,7 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
-  defp far_station(conn, ["shown", id | content], _slug) do
+  defp far_station(conn, ["shown", id | content], _slug, _old?) do
     conn = Plug.Conn.fetch_query_params(conn)
 
     %{conn | params: Map.merge(conn.query_params, %{"slug" => "weather-station", "id" => id})}
@@ -2981,7 +3086,7 @@ defmodule Ontic.PhoneProbes do
     )
   end
 
-  defp far_station(conn, _rest, _slug), do: Plug.Conn.send_resp(conn, 404, "")
+  defp far_station(conn, _rest, _slug, _old?), do: Plug.Conn.send_resp(conn, 404, "")
 
   # sparebox lists its sessions, as `OnticWeb.LinkedSessions` answers.
   defp seed_wave47 do
@@ -3726,6 +3831,9 @@ defmodule Ontic.PhoneProbes do
 
       %{path_info: ~w(peer v1 operator threads invoice-far) ++ rest} = conn ->
         far_desk(conn, rest)
+
+      %{path_info: ~w(peer v1 operator threads) ++ ["ferry-" <> _ = name | rest]} = conn ->
+        far_ferry(conn, name, rest)
 
       %{path_info: ~w(peer v1 operator threads) ++ ["import-" <> name, "stream"]} = conn ->
         {owner, ref} = conn.private.req_private.ontic_thread

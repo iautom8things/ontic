@@ -1,9 +1,11 @@
 defmodule OnticWeb.ThreadLive.Marks do
   @moduledoc """
-  What the history strip shows of the owner's turns, a page at a time
+  What the history strip shows of the thread's turns, a page at a time
   (ontic.web.threads.req.turn_marks): when each was, its first words, and the artifacts made
-  and the questions asked before the owner wrote again. A page reads the prompts it names and nothing between them,
-  so a long thread costs no more than a short one.
+  and the questions asked before the next. They are the owner's. Where the owner wrote fewer than
+  two, those that an agent's message began count too (`Ontic.Sessions.Turn.agent?/2`), each with
+  the agent's name. A page reads the prompts it names and nothing between them, so a long thread
+  costs no more than a short one.
   """
   import Ecto.Query, only: [from: 2]
 
@@ -19,8 +21,8 @@ defmodule OnticWeb.ThreadLive.Marks do
   @words 80
 
   @typedoc """
-  One turn of the owner. `n` is its number from 0. `place` is where its prompt stands in what
-  its `conversation` stores, as `Thread.window_around/3` takes it, and `current?` whether that is
+  One turn that has a mark. `n` is its number from 0, and `from` the agent that began it.
+  `place` is where its prompt stands in what its `conversation` stores, as `Thread.window_around/3` takes it, and `current?` whether that is
   the conversation the thread goes on in, so not one from before a switch. `switch` is what the
   thread switched to before this turn, and `asked` whether an agent put a question to the owner
   after it. `answer` is what answered it, `earlier` when the thread runs on another model now
@@ -35,6 +37,7 @@ defmodule OnticWeb.ThreadLive.Marks do
           current?: boolean(),
           at: DateTime.t() | nil,
           words: String.t(),
+          from: String.t() | nil,
           artifacts: [%{key: String.t(), name: String.t()}],
           switch: %{harness: String.t(), label: String.t()} | nil,
           asked: boolean(),
@@ -49,7 +52,7 @@ defmodule OnticWeb.ThreadLive.Marks do
           earlier: boolean()
         }
 
-  @typedoc "A switch before turn `n` of the owner."
+  @typedoc "A switch before turn `n`."
   @type switch :: %{
           n: non_neg_integer(),
           harness: String.t(),
@@ -59,17 +62,34 @@ defmodule OnticWeb.ThreadLive.Marks do
 
   @doc """
   Up to `count` marks from number `from` on, how many there are, and every switch of the
-  thread. With `from` nil, the newest. `session` is the thread's newest one.
+  thread. With `from` nil, the newest. `session` is the thread's newest one. `agents` says
+  whether the turns of agents count. Without `agents?` they never do, as an older Ontic expects.
 
   For another machine, `domains` are those its link serves. It hears of no artifact of another
   domain, and of the turns alone that its pages reach (`Remote.earlier/5`).
   """
-  @spec page(Thread.t(), Session.t() | nil, integer() | nil, pos_integer(), :all | [atom()]) ::
-          %{total: non_neg_integer(), marks: [mark()], switches: [switch()]}
-  def page(%Thread{} = thread, session, from \\ nil, count \\ @page, domains \\ :all) do
+  @spec page(
+          Thread.t(),
+          Session.t() | nil,
+          integer() | nil,
+          pos_integer(),
+          :all | [atom()],
+          boolean()
+        ) ::
+          %{
+            total: non_neg_integer(),
+            marks: [mark()],
+            switches: [switch()],
+            agents: boolean()
+          }
+  def page(thread, session, from \\ nil, count \\ @page, domains \\ :all, agents? \\ true)
+
+  def page(%Thread{} = thread, session, from, count, domains, agents?) do
     every = turns(session)
     turns = reached(every, thread, session, domains)
-    theirs = for %{by: :owner} = turn <- turns, do: turn
+    agents? = agents? and Enum.count(turns, &(&1.by == :owner)) < 2
+    turns = Enum.map(turns, &Map.put(&1, :marked?, marked?(&1, agents?)))
+    theirs = Enum.filter(turns, & &1.marked?)
     total = length(theirs)
     from = max(from || total - count, 0)
     shown = theirs |> Enum.with_index(&Map.put(&1, :n, &2)) |> Enum.slice(from, count)
@@ -85,19 +105,23 @@ defmodule OnticWeb.ThreadLive.Marks do
 
     marks =
       for turn <- shown do
-        {words, at} = Map.get(prompts, {turn.conversation, turn.place}, {"", nil})
+        {words, at, from} = Map.get(prompts, {turn.conversation, turn.place}, {"", nil, nil})
 
         turn
         |> Map.take([:n, :session_id, :conversation, :seq, :place, :current?])
         |> Map.merge(%{words: words, at: turn.at || at})
+        |> Map.put(:from, if(turn.by != :owner, do: from || turn.sender_name || "An agent"))
         |> Map.put(:artifacts, Map.get(artifacts, turn.n, []))
         |> Map.put(:switch, last[turn.n])
         |> Map.put(:asked, turn.n in asked)
         |> Map.put(:answer, answers[turn.n])
       end
 
-    %{total: total, marks: marks, switches: switches}
+    %{total: total, marks: marks, switches: switches, agents: agents?}
   end
+
+  defp marked?(%{by: :owner}, _agents?), do: true
+  defp marked?(turn, agents?), do: agents? and Turn.agent?(turn.by, turn.via)
 
   defp reached([_ | _] = every, thread, session, [_ | _] = domains) do
     only = with [one] <- Enum.uniq(domains), do: one, else: (_both -> nil)
@@ -121,6 +145,7 @@ defmodule OnticWeb.ThreadLive.Marks do
           do: %{
             n: n,
             words: words,
+            from: if(is_binary(mark["from"]), do: mark["from"]),
             at: time(at),
             artifacts: for(%{"name" => name} <- artifacts, do: %{name: name}),
             switch: switch(mark["switch"]),
@@ -134,15 +159,16 @@ defmodule OnticWeb.ThreadLive.Marks do
             do: %{n: n, harness: harness, label: label, at: time(at)}
       end
 
-    told(%{total: total, marks: marks, switches: switches}, path)
+    told(%{total: total, marks: marks, switches: switches, agents: page["agents"]}, path)
   end
 
-  def told(%{total: total, marks: marks, switches: switches}, path) do
+  def told(%{total: total, marks: marks, switches: switches, agents: agents}, path) do
     marks =
       for mark <- marks do
         %{
           n: mark.n,
           words: mark.words,
+          from: mark.from,
           ago: Stamp.ago(mark.at),
           stamp: Stamp.stamp(mark.at),
           artifacts: Enum.map(mark.artifacts, & &1.name),
@@ -156,7 +182,8 @@ defmodule OnticWeb.ThreadLive.Marks do
       for %{at: at} = switch <- switches || [],
           do: switch |> Map.delete(:at) |> Map.put(:stamp, Stamp.stamp(at))
 
-    %{path: path, total: total, marks: marks, switches: switches}
+    # Nil is an older Ontic, which knows the owner's turns alone.
+    %{path: path, total: total, marks: marks, switches: switches, agents: agents}
   end
 
   defp answer(%{"harness" => harness, "words" => words} = answer),
@@ -184,7 +211,7 @@ defmodule OnticWeb.ThreadLive.Marks do
     )
   end
 
-  # Each switch stands at the first turn of the owner after it: in the session that runs
+  # Each switch stands at the first turn with a mark after it: in the session that runs
   # otherwise than the one before it, or from the turn on that another model answered.
   defp switches(theirs, turns, sessions, answers) do
     here = MapSet.new(turns, & &1.session_id)
@@ -260,6 +287,8 @@ defmodule OnticWeb.ThreadLive.Marks do
             seq: t.seq,
             at: t.started_at,
             by: t.by,
+            via: t.via,
+            sender_name: t.sender_name,
             usage: t.usage
           }
       )
@@ -291,6 +320,8 @@ defmodule OnticWeb.ThreadLive.Marks do
         seq: nil,
         at: nil,
         by: :owner,
+        via: nil,
+        sender_name: nil,
         conversation: session.id,
         place: place,
         current?: true
@@ -316,13 +347,15 @@ defmodule OnticWeb.ThreadLive.Marks do
     end
   end
 
-  # Each turn's prompt as it is stored: its first words and its time.
+  # Each turn's prompt as it is stored: its first words, its time and the agent that sent it.
   defp prompts(shown) do
     for {conversation, turns} <- Enum.group_by(shown, & &1.conversation),
         session = Thread.session(conversation),
         {place, prompt} <- Thread.prompts_at(session, Enum.map(turns, & &1.place)),
         into: %{},
-        do: {{conversation, place}, {first_words(prompt.text), time(prompt[:at])}}
+        do:
+          {{conversation, place},
+           {first_words(prompt.text), time(prompt[:at]), Said.sender(prompt.text)}}
   end
 
   defp first_words(text) when is_binary(text) do
@@ -346,12 +379,12 @@ defmodule OnticWeb.ThreadLive.Marks do
 
   defp time(at), do: at
 
-  # An artifact stands at the last turn of the owner before it was made, also when an agent's
-  # own turn made it.
+  # An artifact stands at the last turn with a mark before it was made, also when a turn without
+  # one made it.
   defp artifacts(rows, turns) do
     {numbers, _last} =
       Enum.map_reduce(turns, -1, fn turn, last ->
-        last = if turn.by == :owner, do: last + 1, else: last
+        last = if turn.marked?, do: last + 1, else: last
         {{{turn.session_id, turn.seq}, last}, last}
       end)
 

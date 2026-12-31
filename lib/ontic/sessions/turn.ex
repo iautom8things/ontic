@@ -62,6 +62,19 @@ defmodule Ontic.Sessions.Turn do
     timestamps()
   end
 
+  # What an agent wrote to the thread. The rest that comes from a peer is Ontic's own note, such
+  # as a watch, a pull request's news or a worker's end.
+  @agent_vias ~w(messages.send messages.reply messages.passed_on workers.message thread.open
+                 helpers.ask)
+
+  @doc "The ways an agent's own message comes to a session."
+  @spec agent_vias() :: [String.t()]
+  def agent_vias, do: @agent_vias
+
+  @doc "Whether what came `by` this writer `via` this way is an agent's own message."
+  @spec agent?(atom(), String.t() | nil) :: boolean()
+  def agent?(by, via), do: by == :peer and (is_nil(via) or via in @agent_vias)
+
   # The largest number the column holds. Postgres raises on a larger one.
   @last_seq 2_147_483_647
 

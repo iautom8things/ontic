@@ -3393,6 +3393,7 @@ defmodule Ontic.Fleet.Remote do
         before: opts[:before],
         after: opts[:after],
         turn: opts[:turn],
+        agents: opts[:turn] && 1,
         seq: opts[:seq],
         session: opts[:session]
       ]
@@ -4280,11 +4281,15 @@ defmodule Ontic.Fleet.Remote do
     )
   end
 
-  @doc "Reads a page of the owner's turns in a peer's thread, from number `from` on or the newest."
+  @doc """
+  Reads a page of the turns that the history strip marks in a peer's thread, from number `from` on
+  or the newest. With `agents` a newer Ontic there counts the turns of agents too where the
+  owner wrote few, and says so.
+  """
   @spec get_marks(String.t(), String.t(), integer() | nil) :: {:ok, map()} | {:error, term()}
   def get_marks(instance, slug, from) do
     get(instance, thread_url(slug) <> "/marks",
-      params: if(from, do: [from: from], else: []),
+      params: if(from, do: [agents: 1, from: from], else: [agents: 1]),
       receive_timeout: @update_ms
     )
   end

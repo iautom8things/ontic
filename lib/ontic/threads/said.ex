@@ -55,6 +55,15 @@ defmodule Ontic.Threads.Said do
     end
   end
 
+  @doc "The name of the agent whose message `prompt` is, by its header."
+  @spec sender(String.t() | nil) :: String.t() | nil
+  def sender(prompt) when is_binary(prompt) do
+    text = prompt |> without_launch_lines() |> String.replace(@context, "") |> String.trim()
+    with {%{by: :peer, name: name}, _body} <- Inbox.stamped(text), do: name, else: (_ -> nil)
+  end
+
+  def sender(_none), do: nil
+
   defp read_one(text, doubt) do
     case Inbox.stamped(text) do
       {%{from_kind: :watch}, body} -> {:system, body}

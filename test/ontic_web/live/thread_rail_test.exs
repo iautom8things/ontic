@@ -175,7 +175,10 @@ defmodule OnticWeb.ThreadRailTest do
     refute hook =~ "subtree:"
     assert hook =~ "observe(this.entries, {childList: true})"
     assert hook =~ "observe(this.body, {childList: true, attributes: true"
-    assert hook =~ ~s(attributeFilter: ["data-earlier-turns", "data-loading"])
+
+    assert hook =~
+             ~s(attributeFilter: ["data-earlier-turns", "data-earlier-agent-turns", "data-loading"])
+
     assert hook =~ ~s(attributeFilter: ["data-status"])
     refute hook =~ ~r/"(input|keydown|keyup|beforeinput|compositionend)"/
 
@@ -204,7 +207,7 @@ defmodule OnticWeb.ThreadRailTest do
   end
 
   @tag spec: "ontic.web.threads.req.turn_spine"
-  test "the turns a page lacks are the owner's alone, in one count" do
+  test "the turns a page lacks count apart, the owner's and those of agents, in one count" do
     %{agent: agent} = env_pm!()
 
     [older, first, second] =
@@ -227,13 +230,13 @@ defmodule OnticWeb.ThreadRailTest do
 
     chain = [second.id, first.id]
     # A turn the agent began itself stores no prompt, so it takes no place.
-    assert Thread.earlier_turns(chain, 5, []) == 2
-    assert Thread.earlier_turns(chain, 6, []) == 3
-    assert Thread.earlier_turns(chain, 6, [older.id]) == 5
-    assert Thread.earlier_turns(chain, 0, [older.id]) == 2
-    assert Thread.earlier_turns(chain, 0, []) == 0
+    assert Thread.earlier_turns(chain, 5, []) == {2, 2}
+    assert Thread.earlier_turns(chain, 6, []) == {3, 2}
+    assert Thread.earlier_turns(chain, 6, [older.id]) == {5, 3}
+    assert Thread.earlier_turns(chain, 0, [older.id]) == {2, 1}
+    assert Thread.earlier_turns(chain, 0, []) == {0, 0}
     # Ontic has no turns of a conversation it did not run.
-    assert Thread.earlier_turns([Ecto.UUID.generate()], 7, []) == 7
+    assert Thread.earlier_turns([Ecto.UUID.generate()], 7, []) == {7, 0}
   end
 
   @tag spec: ["ontic.web.threads.req.turn_spine", "ontic.web.threads.req.message_reference"]

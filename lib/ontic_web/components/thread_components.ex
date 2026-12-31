@@ -3967,6 +3967,7 @@ defmodule OnticWeb.ThreadComponents do
     <details
       id={@entry.id <> "-fold"}
       data-entry="sent"
+      data-turn={agent_turn?(@entry)}
       data-sender={@entry.sender.by}
       data-author={if @entry.sender.by == :peer, do: @entry.sender.name, else: "Ontic"}
       data-stamp={@entry.at && Stamp.stamp(@entry.at)}
@@ -4335,6 +4336,13 @@ defmodule OnticWeb.ThreadComponents do
     </p>
     """
   end
+
+  @doc "Whether the entry is an agent's own message, which the turn spine can mark."
+  @spec agent_turn?(map()) :: boolean()
+  def agent_turn?(%{type: :sent, sender: sender}),
+    do: Ontic.Sessions.Turn.agent?(sender[:by], sender[:via])
+
+  def agent_turn?(_entry), do: false
 
   @doc "What the owner typed or spoke, with several empty lines in a row drawn as one."
   @spec tight(String.t()) :: String.t()
@@ -12579,7 +12587,9 @@ defmodule OnticWeb.ThreadComponents do
     <script :type={Phoenix.LiveView.ColocatedHook} name=".ThreadRail">
       // The turn spine and the turn index (ThreadComponents.thread_rail/1,
       // turn_index/1). Landmarks are the owner's prompts, switch dividers and
-      // pending asks and holds in #entries. They are read again one frame after
+      // pending asks and holds in #entries. Where the owner wrote fewer than two prompts, the
+      // messages of agents are landmarks too, so a thread that agents drive has its spine. The
+      // server counts by the same rule (ThreadLive.Marks). They are read again one frame after
       // #entries or #thread-body gain or lose a child, so ThreadScroll has
       // restored the reader's place after Show earlier first, and when a pending
       // object's data-status changes. No observer watches a subtree, so a
@@ -12601,7 +12611,7 @@ defmodule OnticWeb.ThreadComponents do
       const FETCH_PAGES = 12, FETCH_MS = 20000
       // How far under the header the pill reaches, on the phone too, with a little room.
       const PILL = 60
-      const LANDMARK = ":scope > [data-entry=you], :scope > [data-entry=switch-divider], section[data-pill][data-status=pending]"
+      const LANDMARK = ":scope > [data-entry=you], :scope > [data-entry=sent][data-turn], :scope > [data-entry=switch-divider], section[data-pill][data-status=pending]"
       const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches
       const words = el => (el?.textContent || "").replace(/\s+/g, " ").trim()
       export default {
@@ -12644,7 +12654,7 @@ defmodule OnticWeb.ThreadComponents do
           this.mo = new MutationObserver(this.rebuild)
           this.mo.observe(this.entries, {childList: true})
           if (this.entries.parentElement !== this.body) this.mo.observe(this.entries.parentElement, {childList: true})
-          this.mo.observe(this.body, {childList: true, attributes: true, attributeFilter: ["data-earlier-turns", "data-loading"]})
+          this.mo.observe(this.body, {childList: true, attributes: true, attributeFilter: ["data-earlier-turns", "data-earlier-agent-turns", "data-loading"]})
           this.held = new MutationObserver(this.rebuild)
           this.state = new MutationObserver(() => this.index())
           if (this.sheet) this.state.observe(this.sheet, {attributes: true, attributeFilter: ["data-state"]})
@@ -12775,6 +12785,8 @@ defmodule OnticWeb.ThreadComponents do
                 // What an agent sent in their place is not their turn.
                 if (!el.querySelector("[data-from]"))
                   marks.push({el: row, kind: "you", text: words(el.querySelector("[data-bubble]")), at: el.dataset.stamp || ""})
+              } else if (entry === "sent") {
+                marks.push({el: row, kind: "you", from: el.dataset.author, text: words(el.querySelector("[data-sent-body]")).slice(0, 400), at: el.dataset.stamp || ""})
               } else if (entry === "switch-divider") {
                 const mark = el.querySelector("svg[data-harness]")
                 marks.push({el: row, kind: "switch", harness: el.dataset.harness, mark, text: el.dataset.label || "", at: el.dataset.stamp || ""})
@@ -12787,14 +12799,23 @@ defmodule OnticWeb.ThreadComponents do
         },
         build() {
           if (this.path !== location.pathname) this.forget()
-          this.marks = this.landmarks()
-          let marks = this.marks
+          const {earlierTurns: own, earlierAgentTurns: sent} = this.body.dataset
+          let marks = this.landmarks()
+          // Who the marks stand for. While they read an older part, the server alone knows how
+          // many turns of the owner come after it.
+          const agents = this.ownersAlone !== true && (+own || 0) + marks.filter(m => m.kind === "you" && !m.from).length < 2
+          if (agents !== this.agents) {
+            this.agents = agents
+            this.unlearn()
+          }
+          if (!agents) marks = marks.filter(m => !m.from)
+          this.marks = marks
           this.held.disconnect()
           for (const m of marks) if (m.kind === "hold") this.held.observe(m.el, {attributes: true, attributeFilter: ["data-status"]})
-          // How many of their turns come before the ones on the page. The server counts them
-          // when it reads a page. When the first rows leave a long page it says nothing, and
-          // the turns that stay keep their place.
-          const told = this.body.dataset.earlierTurns, yours = marks.filter(m => m.kind === "you")
+          // How many of these turns come before the ones on the page. The server counts them
+          // when it reads a page. An older Ontic says nothing of those of agents. When the first
+          // rows leave a long page it says nothing, and the turns that stay keep their place.
+          const told = !agents ? own : own === undefined || sent === undefined ? undefined : String(+own + +sent), yours = marks.filter(m => m.kind === "you")
           const kept = told === this.told ? yours.findIndex(m => this.places.has(m.el.id)) : -1
           this.unloaded = Math.max(0, kept < 0 ? +told || 0 : this.places.get(yours[kept].el.id) - kept)
           this.told = told
@@ -12831,11 +12852,16 @@ defmodule OnticWeb.ThreadComponents do
         // What the server told of the turns, by their number. Another thread starts anew.
         forget() {
           this.path = location.pathname
+          this.agents = this.ownersAlone = null
+          this.unlearn()
+          this.only("all")
+        },
+        unlearn() {
+          this.places = new Map()
           this.said = new Map()
           this.asked = new Set()
           this.total = null
           this.turnedTo = new Map()
-          this.only("all")
         },
         page(n) { return Math.max(0, n - n % PAGE) },
         // Asks for the turns around landmark i once.
@@ -12847,8 +12873,16 @@ defmodule OnticWeb.ThreadComponents do
             this.pushEvent("turn_marks", {from: this.page(n), path: this.path})
           }
         },
-        learn({path, total, marks, switches}) {
+        learn({path, total, marks, switches, agents}) {
           if (path !== this.path) return
+          if (this.agents && !agents) {
+            // The numbers are those of the owner's turns. An older Ontic knows no others.
+            if (agents !== false || total < 2) return
+            this.ownersAlone = true
+            return this.rebuild()
+          }
+          // The owner just wrote the second one, and the server did not count it yet.
+          if (agents && !this.agents) return this.asked.clear()
           const known = this.total
           this.total = total
           for (const m of marks) this.said.set(m.n, m)
@@ -12883,8 +12917,9 @@ defmodule OnticWeb.ThreadComponents do
             else if (tick.dataset.harness !== harness) tick.dataset.harness = harness
             tick.toggleAttribute("data-artifact", made)
             tick.toggleAttribute("data-asked", asked)
+            const from = m.from || said?.from
             const deep = Math.cos(turn), near = hot < 0 ? 0 : Math.exp(-(((i - hot) / 1.6) ** 2))
-            const length = now ? 26 : (harness ? 14 : 11) + 10 * near
+            const length = now ? 26 : (harness ? 14 : from ? 8 : 11) + 10 * near
             const scale = made || diamond ? 0.6 + 0.4 * deep : length * (0.55 + 0.45 * deep) / TICK
             tick.style.opacity = m.kind === "hold" || now || i === hot ? 1 : Math.max(0.12, deep ** 1.4).toFixed(2)
             tick.style.transform = `translateY(${(RADIUS * Math.sin(turn)).toFixed(1)}px) ${diamond ? "rotate(45deg) scale" : made ? "scale" : "scaleX"}(${scale.toFixed(2)})`
@@ -12940,9 +12975,13 @@ defmodule OnticWeb.ThreadComponents do
           const said = this.said.get(m.before)
           const when = said ? [said.ago, said.stamp, said.answer?.words, !m.led && said.switch && "Switched to " + said.switch.label, said.asked && "Asked you", ...said.artifacts].filter(Boolean).join(" · ") : m.at
           return {
-            title: m.text || said?.words || (m.el ? "You" : "Turn " + (m.before + 1)),
+            title: this.titled(m, said) || (m.el ? "You" : "Turn " + (m.before + 1)),
             at: this.short === m.before && !m.el ? "Read back to turn " + (this.unloaded + 1) + " so far. Click again to go on." : when,
           }
+        },
+        // Its first words, after the name of the agent that wrote them.
+        titled(m, said) {
+          return [m.from || said?.from, m.text || said?.words].filter(Boolean).join(": ")
         },
         // A pointer that rests on the strip opens the roll, one that crosses it does not.
         wait(e) {
@@ -13170,21 +13209,22 @@ defmodule OnticWeb.ThreadComponents do
           const last = !all || this.body.dataset.hasNewer === "true" ? -1 : this.marks.findLastIndex(m => m.kind === "you" && m.el)
           if (last >= 0) {
             // It stays in view while the list scrolls.
-            const li = this.row(this.marks[last], last, this.marks[last].text)
+            const li = this.row(this.marks[last], last, this.titled(this.marks[last]))
             const name = document.createElement("b")
             name.className = "mr-0.5 font-semibold"
             name.textContent = "Last turn"
             const text = li.querySelector("[data-slot=text]")
             text.prepend(name, " ")
             text.hidden = false
-            li.querySelector("button").dataset.last = ""
+            // The way to the last one goes to what the owner sent.
+            if (!this.marks[last].from) li.querySelector("button").dataset.last = ""
             li.classList.add("sticky", "top-0", "layer-sticky", "bg-raised", "pt-1")
             rows.push(li)
           }
           if (all && document.getElementById("show-earlier")) rows.push(this.row({kind: "earlier", at: ""}, "earlier", "Earlier messages"))
           if (!all) for (const [i, m] of switches) rows.push(this.row(m, i, "Switched to " + m.text))
           else this.marks.forEach((m, i) => {
-            if (m.el && i !== last) rows.push(this.row(m, i, m.kind === "switch" ? "Switched to " + m.text : m.text || "You"))
+            if (m.el && i !== last) rows.push(this.row(m, i, m.kind === "switch" ? "Switched to " + m.text : this.titled(m) || "You"))
           })
           if (!this.marks.length) rows.push(this.proto("empty"))
           list.replaceChildren(...rows)
