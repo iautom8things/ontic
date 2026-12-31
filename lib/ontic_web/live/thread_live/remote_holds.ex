@@ -26,7 +26,7 @@ defmodule OnticWeb.ThreadLive.RemoteHolds do
   ## The machine that runs the thread
 
   @doc "`entries` with the card, as JSON, on each hold that a link for `only` may see."
-  @spec with_cards([map()], Thread.t(), atom()) :: [map()]
+  @spec with_cards([map()], Thread.t(), Scope.reach()) :: [map()]
   def with_cards(entries, thread, only) do
     cards =
       for(%{type: type, hold: hold} when type in @types <- entries, do: hold)
@@ -55,7 +55,7 @@ defmodule OnticWeb.ThreadLive.RemoteHolds do
   end
 
   @doc "The one card `ref` (h-42) of `thread`, or nil when the link may not see it."
-  @spec card(Thread.t(), String.t(), atom()) :: map() | nil
+  @spec card(Thread.t(), String.t(), Scope.reach()) :: map() | nil
   def card(thread, ref, only) do
     thread |> Thread.hold(ref) |> List.wrap() |> cards(thread, only) |> List.first()
   end
@@ -72,7 +72,7 @@ defmodule OnticWeb.ThreadLive.RemoteHolds do
   What waits in `thread` now, and the cards that are new or changed since `was` (`open/1`). A new
   one stands after the newest message. The page may show another one further up, or not at all.
   """
-  @spec changed(Thread.t(), %{String.t() => Hold.t()}, atom()) ::
+  @spec changed(Thread.t(), %{String.t() => Hold.t()}, Scope.reach()) ::
           {%{String.t() => Hold.t()}, [map()]}
   def changed(thread, was, only) do
     now = open(thread)
@@ -94,9 +94,6 @@ defmodule OnticWeb.ThreadLive.RemoteHolds do
   @doc "What each call of `run` that a hold owns waits for or came to, by the call, as JSON."
   @spec of_calls(map(), Thread.t(), DomainFocus.focus() | :none, Scope.reach()) :: map()
   def of_calls(_run, _thread, :none, _only), do: %{}
-
-  # The cards of an opened thread come with the snapshot, which picks those the link may see.
-  def of_calls(_run, _thread, _focus, {:opened, _only}), do: %{}
 
   def of_calls(run, thread, _focus, only) do
     holds = for {call, %{hold: hold}} <- run[:holds] || %{}, do: {call, hold}

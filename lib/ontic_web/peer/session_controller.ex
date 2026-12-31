@@ -30,6 +30,8 @@ defmodule OnticWeb.Peer.SessionController do
          true <- Scope.shared?(conn, session.domain) do
       focus = ReadController.key_focus(conn.assigns.peer_domains)
       {who, page} = page(session, request(params), focus)
+      # One of an opened project goes on from this machine alone.
+      who = if conn.assigns[:opened], do: %{who | way: nil}, else: who
       who = unnamed(conn, session, who)
       kin = kin(conn, session, who)
 

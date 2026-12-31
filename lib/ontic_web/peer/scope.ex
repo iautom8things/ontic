@@ -297,8 +297,8 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :thread_info} => :full,
     {OperatorController, :thread_call} => :full,
     {OperatorController, :thread_work} => :full,
-    {OperatorController, :thread_hold} => :closed,
-    {OperatorController, :thread_turn} => :closed,
+    {OperatorController, :thread_hold} => :full,
+    {OperatorController, :thread_turn} => :full,
     {OperatorController, :thread_source} => :closed,
     {OperatorController, :thread_permission} => :closed,
     {OperatorController, :thread_switch} => :closed,
@@ -308,14 +308,14 @@ defmodule OnticWeb.Peer.Scope do
     {ChildController, :create} => :closed,
     {ChildController, :show} => :closed,
     {ThreadTabsController, :ledger} => :closed,
-    {ThreadTabsController, :compaction} => :closed,
+    {ThreadTabsController, :compaction} => :full,
     {ThreadTabsController, :swarm} => :closed,
     {ThreadTabsController, :swarm_found} => :closed,
     {ThreadTabsController, :swarm_lines} => :closed,
     {ThreadTabsController, :fact} => :closed,
     {ThreadTabsController, :context} => :closed,
     {ThreadTabsController, :preview} => :closed,
-    {ThreadFilesController, :marks} => :closed,
+    {ThreadFilesController, :marks} => :full,
     {ThreadFilesController, :artifacts} => :closed,
     {ThreadFilesController, :artifact} => :closed,
     {ThreadFilesController, :artifact_image} => :closed,
@@ -620,8 +620,14 @@ defmodule OnticWeb.Peer.Scope do
   defp check(:worker, %{"ticket_ref" => ref}, domain, _conn) when is_binary(ref),
     do: ref |> Workers.get() |> worker_domain() |> only(domain)
 
-  defp check(:session, %{"id" => id}, domain, _conn),
-    do: if(id |> session() |> session_domain() == domain, do: :ok, else: {404, @outside})
+  # A session of an opened project can be read there, and goes on from here alone.
+  defp check(:session, %{"id" => id}, domain, conn) do
+    cond do
+      session?(domain, id) -> :ok
+      route(conn) == {SessionController, :show} and session?(wide_reach(conn), id) -> :opened
+      true -> {404, @outside}
+    end
+  end
 
   # In an opened thread that is what the owner attached to a message, what a question shows and
   # the pictures an agent showed, and no other file.
