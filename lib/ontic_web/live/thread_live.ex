@@ -4732,8 +4732,10 @@ defmodule OnticWeb.ThreadLive do
     answered
   end
 
-  def handle_async({:remote, _action, _key} = name, result, socket),
-    do: Remote.handle_async(name, result, socket)
+  def handle_async({:remote, _action, _key} = name, result, socket) do
+    Remote.words_heard(name, result, socket)
+    Remote.handle_async(name, result, socket)
+  end
 
   # A thread that a linked machine opened from `slug`, wherever the page is by now.
   def handle_async({:child, slug, mid}, {:ok, {instance, sent, {:ok, child}}}, socket) do
