@@ -835,7 +835,7 @@ button[role="switch"][data-optimistic-checked="false"] [data-switch-knob] > .her
   overflow-anchor: none;
 }
 
-/* Keep cold thread renders hidden until .ThreadScroll snaps synchronously
+/* Keep cold thread renders hidden until ThreadScroll snaps synchronously
    to bottom or saved reading position (zero top-paint-then-snap flash). */
 [data-thread-ready="false"] {
   opacity: 0;
@@ -1951,7 +1951,7 @@ a:has(> .md-url-icon):focus-visible::before {
    shows while its reply or its row is hovered or holds focus; the latest
    turn's always shows, and so does every one on a touch screen.
 
-   .ThreadScroll says which row is the last (data-last-row) and which holds the
+   ThreadScroll says which row is the last (data-last-row) and which holds the
    newest reply (data-newest-copy). A rule that looks for them itself, with
    :nth-last-child() or :has(), makes Safari go over all rows for each new one.
    Until the script has run, every Copy reply shows. */

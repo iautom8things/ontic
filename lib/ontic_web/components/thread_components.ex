@@ -10119,7 +10119,7 @@ defmodule OnticWeb.ThreadComponents do
         // actions. The pill is Surfaces.ask_pill/1, cloned from the
         // template. A tap on one the workbench has no place for hands it to the one Reveal hook
         // (#ask-reveal below), which sends ontic:reveal before it scrolls,
-        // so .ThreadScroll lets go and a stream never pulls it back, lands
+        // so ThreadScroll lets go and a stream never pulls it back, lands
         // it in the band, focuses it and flashes it once the scroll arrives.
         // The tap raises phx:ask:reveal on window, the event a
         // push_event("ask:reveal") would raise, which Reveal's on= listens
@@ -12443,14 +12443,14 @@ defmodule OnticWeb.ThreadComponents do
       // The turn spine and the turn index (ThreadComponents.thread_rail/1,
       // turn_index/1). Landmarks are the owner's prompts, switch dividers and
       // pending asks and holds in #entries. They are read again one frame after
-      // #entries or #thread-body gain or lose a child, so .ThreadScroll has
+      // #entries or #thread-body gain or lose a child, so ThreadScroll has
       // restored the reader's place after Show earlier first, and when a pending
       // object's data-status changes. No observer watches a subtree, so a
       // streamed delta reads nothing. The turn in view is the last landmark
       // whose top sits above a line a quarter down the band under the header,
       // or the last one on screen at the thread's end. It is found on a scroll
       // frame from the last one's neighbors, else by binary search. A mark or a
-      // row lets .ThreadScroll go (ontic:reveal) and hands the entry to the one
+      // row lets ThreadScroll go (ontic:reveal) and hands the entry to the one
       // Reveal hook (#rail-reveal), which lands, focuses and flashes it. From a
       // row the focus stays in the index, which stays open for the next pick.
       //
@@ -13142,7 +13142,7 @@ defmodule OnticWeb.ThreadComponents do
           this.fetching = null
           this.draw()
         },
-        // .ThreadScroll finds it, as for the palette.
+        // ThreadScroll finds it, as for the palette.
         lastSent() {
           window.dispatchEvent(new CustomEvent("ontic:last-sent"))
         },

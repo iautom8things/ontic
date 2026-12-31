@@ -4,7 +4,7 @@ defmodule OnticWeb.HookSource do
   that hold a hook to what it may and may not do in the browser.
   """
 
-  @doc "The body of the `<script>` that defines hook `name` (`.ThreadScroll`) in `path`."
+  @doc "The body of the `<script>` that defines hook `name` (`.Composer`) in `path`."
   @spec read!(Path.t(), String.t()) :: String.t()
   def read!(path, name) do
     source = File.read!(Path.expand(path, File.cwd!()))

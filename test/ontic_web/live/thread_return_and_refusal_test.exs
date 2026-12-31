@@ -61,7 +61,7 @@ defmodule OnticWeb.ThreadReturnAndRefusalTest do
 
   @tag spec: "ontic.web.threads.req.last_seen_spot"
   test "a scroll writes the place once it pauses, and leaving the page writes it at once" do
-    scroll = HookSource.read!("lib/ontic_web/live/thread_live.ex", ".ThreadScroll")
+    scroll = File.read!("assets/js/thread_scroll.js")
 
     assert [_, _] = String.split(scroll, ".setItem(")
     assert scroll =~ "setTimeout(() => this.flushScroll(), SAVE_DELAY_MS)"

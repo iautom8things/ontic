@@ -2960,7 +2960,7 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, "#thread-body > #entries[phx-update=stream]")
     assert has_element?(view, "#composer-dock[data-band=bottom] #ask-pill[phx-hook$=AskPill]")
 
-    scroll = HookSource.read!("lib/ontic_web/live/thread_live.ex", ".ThreadScroll")
+    scroll = File.read!("assets/js/thread_scroll.js")
     assert scroll =~ "new ResizeObserver(entries => this.changed(entries))"
     assert scroll =~ "this.mo.observe(this.el, {childList: true})"
 

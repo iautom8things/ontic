@@ -327,7 +327,7 @@ defmodule OnticWeb.MessageReferenceTest do
     end
   end
 
-  # .ThreadScroll counts nothing as new and jumps to no message of theirs while newer ones
+  # ThreadScroll counts nothing as new and jumps to no message of theirs while newer ones
   # are missing. A failed page takes Show newer away, so the page says it itself.
   @tag spec: ["ontic.web.threads.req.last_seen_spot", "ontic.web.threads.req.last_sent_jump"]
   test "an older part of a thread says so until its newest message is there, a failed page too",

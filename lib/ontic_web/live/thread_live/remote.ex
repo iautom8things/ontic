@@ -7525,7 +7525,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           <div id="thread-col" class="flex min-w-0 flex-col">
             <div
               id="thread-body"
-              phx-hook="OnticWeb.ThreadLive.ThreadScroll"
+              phx-hook="ThreadScroll"
               data-thread={"peer:" <> @remote.key}
               data-earlier={@remote.earlier_revision}
               data-history-seq={

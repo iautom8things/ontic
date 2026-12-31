@@ -1,5 +1,5 @@
 defmodule OnticWeb.ThreadLastSeenTest do
-  # What the server gives .ThreadScroll to find the last seen spot and their last message.
+  # What the server gives ThreadScroll to find the last seen spot and their last message.
   # The hook itself runs in test/browser/phone/wave16_unread_jump.js.
   use OnticWeb.ConnCase, async: true
 
@@ -10,7 +10,6 @@ defmodule OnticWeb.ThreadLastSeenTest do
   import Ontic.RuntimeCase, only: [eventually: 2]
 
   alias Ontic.ToolsHelpers
-  alias OnticWeb.HookSource
 
   setup :register_and_log_in_owner
 
@@ -87,7 +86,7 @@ defmodule OnticWeb.ThreadLastSeenTest do
     end
 
     # Older pages come one by one, so the jump never lands on another message.
-    scroll = HookSource.read!("lib/ontic_web/live/thread_live.ex", ".ThreadScroll")
+    scroll = File.read!("assets/js/thread_scroll.js")
     refute scroll =~ "scrollIntoView"
     assert scroll =~ ~s[if (btn && (btn.disabled || from === this.hunt.from)) return]
   end
