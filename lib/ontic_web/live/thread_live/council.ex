@@ -14,13 +14,13 @@ defmodule OnticWeb.ThreadLive.Council do
   alias OnticWeb.ThreadLive.Thread
 
   @doc """
-  The members of the council `id` that `thread` asked, in seat order. `only` keeps those whose
-  session is of that domain. One query for the seats, and one for the holds of those still running.
+  The members of the council `id` that `thread` asked, in seat order. `only` keeps those that a link
+  for that domain may see. One query for the seats, and one for the holds of those still running.
   """
   @spec members(Thread.t(), String.t(), atom()) :: [map()]
   def members(thread, id, only \\ nil) do
     seats = Repo.all(Thread.council_seats(thread, id))
-    seats = if only, do: Scope.of_domain(seats, only), else: seats
+    seats = if only, do: Scope.seats(seats, thread, only), else: seats
 
     held = held_seats(for s <- seats, s.council_outcome == :running, do: s.id)
     Enum.map(seats, &member(&1, Map.get(held, &1.id, 0)))

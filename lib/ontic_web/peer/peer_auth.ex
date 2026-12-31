@@ -10,7 +10,8 @@ defmodule OnticWeb.Peer.PeerAuth do
 
   A match binds `peer_name`, `peer_scope` and `peer_domains` (the
   allowed domains peers.json gives that machine, none when it lists it
-  not, which is logged once). While peers.json cannot be read, nobody passes. What a link
+  not, which is logged once), and `peer_shares`, what its link gets of the projects that the
+  owner shared (`Ontic.Instances.shared_projects/1`). While peers.json cannot be read, nobody passes. What a link
   with one domain reaches is `OnticWeb.Peer.Scope`'s.
 
   A missing or wrong name or key, the ops key and the browser
@@ -52,7 +53,7 @@ defmodule OnticWeb.Peer.PeerAuth do
     with {:ok, name} <- peer_name(conn),
          {:ok, presented} <- bearer(conn),
          {:ok, scope} <- scope(name, presented),
-         {:ok, domains} <- domains(name, scope) do
+         {:ok, domains, shares} <- domains(name, scope) do
       cond do
         scope not in allow ->
           refuse(conn, 403, "this key may not read #{conn.request_path}")
@@ -71,6 +72,7 @@ defmodule OnticWeb.Peer.PeerAuth do
           |> assign(:peer_name, name)
           |> assign(:peer_scope, scope)
           |> assign(:peer_domains, domains)
+          |> assign(:peer_shares, shares)
       end
     else
       {:error, reason} -> refuse(conn, 401, reason)
@@ -150,12 +152,12 @@ defmodule OnticWeb.Peer.PeerAuth do
     with {:ok, %{peers: peers, refused: refused}} <- Ontic.Instances.read_peers(),
          false <- List.keymember?(refused, name, 0) do
       case Enum.find(peers, &match?(%{name: ^name}, &1)) do
-        %{allowed_domains: domains} ->
-          {:ok, domains}
+        %{allowed_domains: domains, shared_projects: shares} ->
+          {:ok, domains, shares}
 
         nil ->
           warn_unlisted(name, scope)
-          {:ok, []}
+          {:ok, [], :messages}
       end
     else
       _unreadable_or_refused -> :unreadable

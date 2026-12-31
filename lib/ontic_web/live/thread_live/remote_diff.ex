@@ -77,9 +77,7 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
   defp listing(thread, params, only, limit) do
     scope = if params["scope"] == "branch", do: :branch, else: :uncommitted
 
-    root = DiffDrawer.root(thread, Remote.session(thread, Runtime.lookup(thread.key)))
-
-    if root && Scope.folder?(only, root) do
+    if root = root(thread, only) do
       with {:ok, listing} <- Diff.files(root, scope, limit) do
         # JSON holds text alone, and git takes any bytes as a file's name.
         files =
@@ -90,6 +88,35 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
     else
       {:error, "This thread has no folder with a git repository any more."}
     end
+  end
+
+  @doc """
+  The JSON `entries` with only the changed files that are in `root`, each by its path there, and none
+  without a `root`. A turn can edit anywhere on the machine, and its diff shows that folder alone.
+  """
+  @spec within([map()], Path.t() | nil) :: [map()]
+  def within(entries, root) do
+    Enum.map(entries, fn
+      %{"edited" => %{files: files} = edited} = entry ->
+        files = for file <- files, path = root && relative(file, root), do: path
+        edited = if files != [], do: %{edited | files: files, count: length(files)}
+        %{entry | "edited" => edited}
+
+      entry ->
+        entry
+    end)
+  end
+
+  defp relative(file, root) do
+    path = file |> Path.expand(root) |> Path.relative_to(root)
+    if Path.type(path) == :relative, do: path
+  end
+
+  @doc "The folder of `thread` that a link which serves `only` one domain may read, or nil."
+  @spec root(Thread.t(), atom()) :: Path.t() | nil
+  def root(thread, only) do
+    root = DiffDrawer.root(thread, Remote.session(thread, Runtime.lookup(thread.key)))
+    if root && Scope.thread_folder?(thread, only, root), do: root
   end
 
   defp count(text, default, most \\ @most) do

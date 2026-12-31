@@ -123,6 +123,21 @@ defmodule OnticWeb.LinkedCouncilTest do
     |> ThreadTabsController.call(action)
   end
 
+  @tag spec: "ontic.access.req.shared_project"
+  test "a member whose thread the link does not open has no way there", c do
+    [card] = card(c)
+    annex!([RemoteCouncil.opened_json(card)], fn _path -> nil end)
+    {:ok, view, _html} = live(c.conn, @path)
+
+    assert [%{members: members}] = [
+             RemoteCouncil.decode(RemoteCouncil.opened_json(card), "annex")
+           ]
+
+    assert Enum.map(members, & &1.opens?) == [false, false]
+    assert [%{members: [%{opens?: true} | _]}] = [RemoteCouncil.decode(card, "annex")]
+    assert render_async(view) =~ "the retry plan"
+  end
+
   @tag spec: "ontic.web.threads.req.entity_links"
   test "the names in its answers open what they name", c do
     other =

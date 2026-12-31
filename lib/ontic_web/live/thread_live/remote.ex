@@ -881,7 +881,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     root = DiffDrawer.root(thread, session)
 
     if(thread.agent, do: ["artifacts"], else: []) ++
-      if(root && Scope.folder?(only, root), do: ["diff"], else: [])
+      if(root && Scope.thread_folder?(thread, only, root), do: ["diff"], else: [])
   end
 
   defp watch_json({kind, ref}), do: "#{kind}:#{ref}"
@@ -890,7 +890,6 @@ defmodule OnticWeb.ThreadLive.Remote do
   # What the page of an opened thread has no button for, so that no tap there is refused.
   @shut %{
     "shared" => true,
-    "takes" => ["files"],
     "switch" => nil,
     "switching" => nil,
     "permission" => nil,
@@ -915,60 +914,74 @@ defmodule OnticWeb.ThreadLive.Remote do
     "run" => ~w(id type at head answer label),
     "shown" => ~w(id type at what)
   }
+  # What of `takes` and of a finished run a link gets besides that sees changed files and councils.
+  @opened_takes %{messages: ["files"], files: ~w(files diff turn_diff councils)}
+  @opened_run %{messages: [], files: ["edited"]}
 
   @doc """
   What event `name` of a thread's stream says to a link with one domain that the owner opened
   the thread's project to (ontic.access.req.shared_project): what people and agents wrote, and
   whether a turn runs, with the owner's files, those `files` names. The calls, the work of
   subagents, the side chat, other files and the login stay on this machine, and so does an
-  event that is not named here (nil).
+  event that is not named here (nil). A link whose `shares` are `:files` also gets the councils
+  and the files that a turn changed.
   """
-  @spec opened_json(String.t(), map() | nil, [String.t()]) :: map() | nil
-  def opened_json(event, data, files \\ [])
+  @spec opened_json(String.t(), map() | nil, [String.t()], Ontic.Instances.shares()) ::
+          map() | nil
+  def opened_json(event, data, files \\ [], shares \\ :messages)
 
-  def opened_json("page", page, files) do
+  def opened_json("page", page, files, shares) do
     page
     |> Map.take(@opened_page)
     |> opened_status()
-    |> Map.merge(opened_entries(page, files))
+    |> Map.merge(opened_entries(page, files, shares))
     |> Map.merge(%{
-      "thread" => opened_json("thread", page["thread"]),
+      "thread" => opened_json("thread", page["thread"], [], shares),
       "ended" => opened_json("ended", page["ended"])
     })
   end
 
-  def opened_json("entries", data, files), do: opened_entries(data, files)
+  def opened_json("entries", data, files, shares), do: opened_entries(data, files, shares)
 
-  def opened_json("status", data, _files),
+  def opened_json("status", data, _files, _shares),
     do:
       data
       |> Map.take(~w(status session_id late begins))
       |> opened_status()
       |> Map.put("live", opened_live(data["live"]))
 
-  def opened_json("thread", json, _files) do
+  def opened_json("thread", json, _files, shares) do
     record = json["record"] && Map.take(json["record"], ~w(id title settled_at archived_at))
-    json |> Map.take(@opened_thread) |> Map.merge(@shut) |> Map.put("record", record)
+    takes = for what <- @opened_takes[shares], what in List.wrap(json["takes"]), do: what
+
+    json
+    |> Map.take(@opened_thread)
+    |> Map.merge(@shut)
+    |> Map.merge(%{"record" => record, "takes" => takes})
   end
 
-  def opened_json("ended", %{} = ended, _files),
+  def opened_json("ended", %{} = ended, _files, _shares),
     do: ended |> Map.take(@opened_ended) |> Map.put("retryable", false)
 
-  def opened_json("unsaid", data, _files), do: Map.take(data, ["message_id"])
-  def opened_json("dropped", data, _files), do: Map.take(data, ["ids"])
-  def opened_json(_other, _data, _files), do: nil
+  def opened_json("unsaid", data, _files, _shares), do: Map.take(data, ["message_id"])
+  def opened_json("dropped", data, _files, _shares), do: Map.take(data, ["ids"])
+  def opened_json(_other, _data, _files, _shares), do: nil
 
-  defp opened_entries(data, files) do
+  defp opened_entries(data, files, shares) do
     entries =
       for %{"type" => type} = entry <- data["entries"],
           entry["inner"] != true,
-          fields = @opened_entry[type] do
+          fields = opened_fields(type, shares) do
         words = if entry["fresh"] || entry["kept"], do: "Attached", else: only_here()
         entry |> Map.take(fields) |> opened_entry(files, words)
       end
 
     %{"entries" => entries, "live" => opened_live(data["live"])}
   end
+
+  defp opened_fields("run", shares), do: @opened_entry["run"] ++ @opened_run[shares]
+  defp opened_fields("council", :files), do: ~w(id type at council topic members)
+  defp opened_fields(type, _shares), do: @opened_entry[type]
 
   # What does not open there says so, or is only named while its message is not stored yet.
   defp opened_entry(%{"attachments" => [_ | _] = all} = entry, files, words) do
@@ -988,6 +1001,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       entry
       |> Map.delete("what")
       |> Map.merge(%{"type" => "system", "text" => "#{words}: #{what}"})
+
+  defp opened_entry(%{"type" => "council"} = entry, _files, _words),
+    do: entry |> RemoteCouncil.opened_json() |> Map.delete("panes")
 
   defp opened_entry(entry, _files, _words), do: entry
 

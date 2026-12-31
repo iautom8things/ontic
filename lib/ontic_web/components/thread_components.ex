@@ -8241,6 +8241,7 @@ defmodule OnticWeb.ThreadComponents do
       </div>
       <footer class="flex shrink-0 flex-wrap items-center gap-2 border-t border-line px-4 pt-3 pb-safe-sheet desk:pb-3">
         <.button
+          :if={@member[:opens?] != false}
           id="council-drawer-open"
           intent={:secondary}
           size="sm"
@@ -8403,6 +8404,7 @@ defmodule OnticWeb.ThreadComponents do
         </div>
         <p :if={@member.role} class="truncate text-meta text-graphite">{@member.label}</p>
         <.link
+          :if={@member[:opens?] != false}
           patch={if !@member[:linked], do: Ontic.Helpers.thread_path(@member.id)}
           navigate={if @member[:linked], do: Fleet.thread_path(@member.linked, @member.id)}
           class="inline-flex min-h-(--o-hit) items-center text-meta font-semibold text-ink underline underline-offset-2"

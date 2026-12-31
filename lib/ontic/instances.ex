@@ -154,8 +154,15 @@ defmodule Ontic.Instances do
           may_write_here: boolean(),
           may_ask_here: boolean(),
           may_start_here: boolean(),
-          spillover_here: boolean()
+          spillover_here: boolean(),
+          shared_projects: shares()
         }
+
+  @typedoc """
+  What a link with one domain gets of a project of the other domain that the owner shared:
+  its threads and their messages, or the changed files and the council rooms of these too.
+  """
+  @type shares :: :messages | :files
 
   @doc "Where the peer list lives: peers.json in the config directory."
   @spec peers_path() :: Path.t()
@@ -169,8 +176,9 @@ defmodule Ontic.Instances do
   `they_connect` (default false, `connects?/1`),
   `may_call_here` (default true, `may_call_here?/1`), `may_write_here`,
   `may_ask_here` and `may_start_here` (what that machine's agents may do here, each as
-  `may_call_here` when missing) and `spillover_here` (default false,
-  `spillover_here?/1`). A missing file is no
+  `may_call_here` when missing), `spillover_here` (default false,
+  `spillover_here?/1`) and `shared_projects` (`messages` or `files`, read as `messages` when it is
+  missing or anything else, `shared_projects/1`). A missing file is no
   peers. An entry with a bad field, a name that repeats, or this machine's
   name is refused with the reason, and the rest still load. A file other
   users can read loads with a warning.
@@ -262,7 +270,8 @@ defmodule Ontic.Instances do
          may_write_here: may_write_here,
          may_ask_here: may_ask_here,
          may_start_here: may_start_here,
-         spillover_here: spillover_here
+         spillover_here: spillover_here,
+         shared_projects: shares(entry["shared_projects"])
        }}
     end
   end
@@ -304,6 +313,10 @@ defmodule Ontic.Instances do
 
   defp flag(_field, value) when is_boolean(value), do: {:ok, value}
   defp flag(field, _value), do: {:error, "needs #{field} as true or false"}
+
+  # A word this release does not know opens no more than the least.
+  defp shares("files"), do: :files
+  defp shares(_least_or_unknown), do: :messages
 
   defp warn_mode(path) do
     case File.stat(path) do
@@ -361,6 +374,20 @@ defmodule Ontic.Instances do
       domain
     else
       _both_or_unlisted -> nil
+    end
+  end
+
+  @doc """
+  What the link to `name` gets of the projects that the owner shared with it. Only the sheet of the
+  link on this machine sets it: no route, no agent and no other machine does.
+  """
+  @spec shared_projects(String.t()) :: shares()
+  def shared_projects(name) do
+    with {:ok, %{peers: peers}} <- read_peers(),
+         %{shared_projects: shares} <- Enum.find(peers, &(&1.name == name)) do
+      shares
+    else
+      _unlisted_or_unread -> :messages
     end
   end
 

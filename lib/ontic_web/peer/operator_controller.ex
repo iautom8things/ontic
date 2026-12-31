@@ -143,7 +143,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteCouncil, RemoteHolds, RemoteLines, RemoteMove}
-  alias OnticWeb.ThreadLive.{RemoteHealth, RemoteSwarm, RemoteTabs, RemoteUsage}
+  alias OnticWeb.ThreadLive.{RemoteDiff, RemoteHealth, RemoteSwarm, RemoteTabs, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.{UpdateComponents, WorkerCards}
 
@@ -1560,15 +1560,33 @@ defmodule OnticWeb.Peer.OperatorController do
           %{id: id} <- files,
           do: id
 
-    RemoteThread.opened_json(event, data, Scope.owners_files(files, Scope.one(conn)))
+    only = Scope.one(conn)
+    shares = if Scope.opens?(conn, :files), do: :files, else: :messages
+    data = if shares == :files, do: with_edits(conn, data, only), else: data
+    RemoteThread.opened_json(event, data, Scope.owners_files(files, only), shares)
   end
 
-  # Asked again while a stream is open: the owner can close the project, or tie it to a closed one.
+  # The files a turn changed go out as those of the folder that the Diff shows there.
+  defp with_edits(conn, %{"entries" => entries} = data, only) do
+    if Enum.any?(entries, & &1["edited"]) do
+      thread = Thread.load(conn.path_params["slug"])
+      %{data | "entries" => RemoteDiff.within(entries, thread && RemoteDiff.root(thread, only))}
+    else
+      data
+    end
+  end
+
+  defp with_edits(_conn, data, _only), do: data
+
+  # Asked again while a stream is open: the owner can close the project, tie it to a closed one, or
+  # change what the link gets of it. After that the reading machine comes back for a fresh page.
   defp still?(conn, thread) do
     only = Scope.one(conn)
 
     if opened?(conn),
-      do: Scope.opened?(thread, only),
+      do:
+        conn.assigns.peer_shares == Ontic.Instances.shared_projects(conn.assigns.peer_name) and
+          Scope.opened?(thread, only),
       else: only in [nil, Scope.thread_domain(thread)]
   end
 

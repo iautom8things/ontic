@@ -584,13 +584,14 @@ defmodule Ontic.Night.Seed do
   end
 
   # A thread that asked a council of three: two answered and one crashed.
-  def council!(project, title, root) do
+  def council!(project, title, root, opts \\ []) do
     id = Ecto.UUID.generate()
     topic = "which pump to buy"
     output = Jason.encode!(%{council_id: id, topic: topic})
-    calls = [{"mcp__ontic__helpers_council", %{"topic" => topic}, output}]
+    asked = {"mcp__ontic__helpers_council", %{"topic" => topic}, output}
     turns = [{"Which pump do we buy?", "I asked three of them."}]
-    thread = past!(project, title, 0, turns, root, calls: calls)
+    opts = Keyword.update(opts, :calls, [asked], &(&1 ++ [asked]))
+    thread = past!(project, title, 0, turns, root, opts)
     parent = Repo.get_by!(Session, thread_id: thread.id)
     home = parent.pointer["home"]
     now = DateTime.utc_now()
@@ -631,6 +632,8 @@ defmodule Ontic.Night.Seed do
         ended_at: now
       })
     end
+
+    thread
   end
 
   # A decision of the project that says `value`.
@@ -894,7 +897,12 @@ defmodule Ontic.Night.Seed do
     path = Ontic.Instances.peers_path()
 
     peers =
-      for peer <- Jason.decode!(File.read!(path)), do: %{peer | "allowed_domains" => domains}
+      for peer <- Jason.decode!(File.read!(path)),
+          do:
+            Map.merge(peer, %{
+              "allowed_domains" => domains,
+              "shared_projects" => link["shares"] || "messages"
+            })
 
     File.write!(path, Jason.encode!(peers))
 
@@ -921,6 +929,23 @@ defmodule Ontic.Night.Seed do
       end
 
     %{lead: lead.id}
+  end
+
+  # A thread of the shared project with a council, and a folder where its turn wrote a file.
+  def run(%{"rooms" => title}) do
+    root = Path.dirname(Ontic.Repo.config()[:database])
+    beds = Path.join(root, "beds")
+    File.mkdir_p!(beds)
+    {_, 0} = System.cmd("git", ["init", "-q", beds])
+    sam = ~w(-c user.name=Sam -c user.email=sam@example.com commit -q --allow-empty -m Start)
+    {_, 0} = System.cmd("git", ["-C", beds | sam])
+    plan = Path.join(beds, "plan.md")
+    File.write!(plan, "Roses by the wall.\n")
+    project = Projects.get_by_slug("larkspur", as: :owner)
+    {:ok, project} = Projects.update(:owner, project, %{workdir: beds})
+    wrote = [{"Write", %{"file_path" => plan, "content" => File.read!(plan)}, "File written."}]
+    bind = %{worktree: beds, worktree_state: :ready, worktree_branch: "fix/beds"}
+    %{thread: council!(project, title, root, bind: bind, calls: wrote).id}
   end
 
   def run(%{"share" => on?}) do

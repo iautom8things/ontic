@@ -24,8 +24,9 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     Threads
   }
 
+  alias Ontic.Worktrees.Diff
   alias OnticWeb.AgentRouter
-  alias OnticWeb.Peer.{OperatorController, Scope}
+  alias OnticWeb.Peer.{OperatorController, Scope, ThreadFilesController, ThreadTabsController}
   alias OnticWeb.ThreadLive.Remote
 
   setup do
@@ -44,9 +45,9 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     {:ok, opened: opened, closed: closed, pm: pm, clerk: agent!("quillfeather-pm", closed)}
   end
 
-  defp allow!(domains) do
+  defp allow!(domains, entry \\ %{}) do
     path = Ontic.Instances.peers_path()
-    entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
+    entry = Map.merge(entry, %{name: "annex", ssh_target: "me@annex", allowed_domains: domains})
     File.write!(path, Jason.encode!([entry]))
     File.chmod!(path, 0o600)
   end
@@ -167,30 +168,52 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     end
   end
 
+  test "a new route about a thread needs a line that says who gets it of a shared project" do
+    for %{path: path, plug: plug, plug_opts: action} <- Phoenix.Router.routes(AgentRouter),
+        Scope.rule(plug, action) == :thread,
+        do:
+          assert(
+            Scope.shares(plug, action) in [:messages, :files, :closed],
+            "#{path} needs a line in @shares of OnticWeb.Peer.Scope"
+          )
+  end
+
   test "each route that names a thread, and which of them an opened one passes", c do
     thread = thread!(c.opened, c.pm, "A plan")
     other = thread!(c.closed, c.clerk, "Another plan")
 
+    messages =
+      ~w(thread thread_stream thread_send thread_file thread_cancel thread_stop thread_act)a
+
+    messages = for action <- messages, do: {OperatorController, action}
+
+    files =
+      for(action <- ~w(diff diff_file)a, do: {ThreadFilesController, action}) ++
+        for action <- ~w(council council_answer)a, do: {ThreadTabsController, action}
+
+    assert passed([thread.id, c.pm.slug], [other.id, c.clerk.slug], :messages) ==
+             Enum.sort(messages)
+
+    assert passed([thread.id, c.pm.slug], [other.id, c.clerk.slug], :files) ==
+             Enum.sort(messages ++ files)
+  end
+
+  defp passed(open, closed, shares) do
     passed =
       for %{verb: verb, path: "/peer/v1" <> _ = path, plug: plug, plug_opts: action} <-
             Phoenix.Router.routes(AgentRouter),
           Scope.rule(plug, action) == :thread,
-          slug <- [thread.id, c.pm.slug, other.id, c.clerk.slug],
-          passes?(verb, path, slug, %{"act" => "read"}) do
-        assert slug in [thread.id, c.pm.slug], "#{path} passes a closed thread"
+          slug <- open ++ closed,
+          passes?(verb, path, slug, %{"act" => "read"}, shares) do
+        assert slug in open, "#{path} passes a closed thread"
         {plug, action}
       end
 
-    assert passed |> Enum.uniq() |> Enum.sort() ==
-             Enum.sort(
-               for action <- ~w(thread thread_stream thread_send thread_file thread_cancel
-                                thread_stop thread_act)a,
-                   do: {OperatorController, action}
-             )
+    passed |> Enum.uniq() |> Enum.sort()
   end
 
   # The plug alone, so nothing that passes runs.
-  defp passes?(verb, path, slug, parts) do
+  defp passes?(verb, path, slug, parts, shares \\ :messages) do
     path =
       Regex.replace(~r/:(\w+)/, path, fn _all, part ->
         Map.get(Map.put(parts, "slug", slug), part, "x-1")
@@ -200,6 +223,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       build_conn(verb, path)
       |> Plug.Conn.assign(:peer_name, "annex")
       |> Plug.Conn.assign(:peer_domains, [:work])
+      |> Plug.Conn.assign(:peer_shares, shares)
       |> Plug.Conn.put_private(:phoenix_router, AgentRouter)
 
     %{path_params: params} = Phoenix.Router.route_info(AgentRouter, conn.method, path, "")
@@ -249,6 +273,139 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
     session = session!(c.pm, %{thread_id: thread.id})
     assert call(:get, "/peer/v1/sessions/#{session.id}").status == 404
+  end
+
+  describe "a link that also sees changed files and council rooms" do
+    setup c do
+      allow!(["work"], %{shared_projects: "files"})
+      folder = "shared" |> Ontic.TestTmp.physical_dir!() |> Ontic.TestTmp.board!(beadwork: false)
+      patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1 @@\n+Water the beds"
+      answer = %{uncommitted: [%{path: "plan.md"}], patches: %{"plan.md" => patch}}
+      Ontic.TestEnv.put(Diff, impl: Diff.Stub, answers: %{folder => answer})
+      {:ok, opened} = Projects.update(:owner, c.opened, %{workdir: folder})
+      thread = opened |> thread!(c.pm, "A plan") |> bind!(folder)
+      {:ok, folder: folder, opened: opened, thread: thread}
+    end
+
+    defp bind!(thread, folder) do
+      thread
+      |> Ecto.Changeset.change(worktree: folder, worktree_state: :ready)
+      |> Repo.update!()
+    end
+
+    defp seat!(c, thread, attrs) do
+      parent = session!(c.pm, %{thread_id: thread.id, project_id: thread.project_id})
+
+      seat = %{
+        kind: :helper,
+        parent_session_id: parent.id,
+        project_id: thread.project_id,
+        domain: parent.domain,
+        council_id: Ecto.UUID.generate(),
+        council_topic: "where the beds go",
+        council_position: 1
+      }
+
+      session!(Agents.get("helper"), Map.merge(seat, attrs))
+    end
+
+    test "reads the diff of a shared thread, of its own folder and no other", c do
+      page = call(:get, thread_path(c.thread.id)) |> json_response(200)
+      assert page["thread"]["takes"] == ~w(files diff turn_diff councils)
+
+      listing = call(:get, thread_path(c.thread.id, "/diff")) |> json_response(200)
+      assert [%{"path" => "plan.md"}] = listing["files"]
+      file = thread_path(c.thread.id, "/diff/file")
+      assert call(:get, file, %{"path" => "plan.md"}).resp_body =~ "Water the beds"
+
+      # The folder is of a project that nobody opened too, and then of none.
+      {:ok, _} = Projects.update(:owner, c.closed, %{workdir: c.folder})
+      assert call(:get, thread_path(c.thread.id, "/diff")).status == 422
+      page = call(:get, thread_path(c.thread.id)) |> json_response(200)
+      refute "diff" in page["thread"]["takes"]
+
+      strange =
+        "strange" |> Ontic.TestTmp.physical_dir!() |> Ontic.TestTmp.board!(beadwork: false)
+
+      thread = c.opened |> thread!(c.pm, "Elsewhere") |> bind!(strange)
+      assert call(:get, thread_path(thread.id, "/diff")).status == 422
+    end
+
+    test "opens no thread that is not shared, and none that moved from there", c do
+      other = c.closed |> thread!(c.clerk, "Another plan") |> bind!(c.folder)
+      moved = thread!(c.closed, c.clerk, "It came later")
+      session!(c.clerk, %{thread_id: moved.id, project_id: c.closed.id, status: :ended})
+      {:ok, moved} = Threads.attach_project(moved, c.opened)
+      bind!(moved, c.folder)
+
+      for id <- [other.id, moved.id],
+          rest <- ["", "/diff", "/councils/x-1"],
+          do: assert(call(:get, thread_path(id, rest)).status == 403, rest)
+
+      for rest <- ~w(/activity /calls/c-1 /ledger /artifacts /info),
+          do: assert(call(:get, thread_path(c.thread.id, rest)).status == 403, rest)
+    end
+
+    test "reads how the members of a council stand, and nothing they do", c do
+      # The name of a login crosses only when it is marked for the link's domain.
+      {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "secret-login"}, :personal)
+      seat = seat!(c, c.thread, %{council_outcome: :running, profile: "secret-login"})
+      path = "/councils/#{seat.council_id}"
+      answer = call(:get, thread_path(c.thread.id, path))
+      assert %{"topic" => "where the beds go", "panes" => panes} = json_response(answer, 200)
+
+      assert [%{"outcome" => "running", "profile" => nil, "opens" => false}] =
+               json_response(answer, 200)["members"]
+
+      for {_id, pane} <- panes, do: assert(pane["steps"] == [])
+      refute answer.resp_body =~ "secret-login"
+
+      allow!(["work"])
+      assert call(:get, thread_path(c.thread.id, path)).status == 403
+    end
+
+    @tag leak: 6
+    test "an open stream ends when the link gets less", c do
+      stream = stream!(c.pm.slug)
+      sent_until("event: page")
+      allow!(["work"])
+      Phoenix.PubSub.broadcast(Ontic.PubSub, Agents.Presence.topic(), {:thread_changed, :lead})
+      assert {:ok, %{status: 200}} = ends?(stream)
+    end
+
+    test "gets the councils and the changed files of a turn, each by its name", c do
+      alias OnticWeb.ThreadLive.{Remote, RemoteDiff}
+      edited = %{files: ["#{c.folder}/plan.md", "/srv/other/x"], count: 2, adds: 1, dels: 0}
+
+      entries = [
+        %{
+          "id" => "r-1",
+          "type" => "run",
+          "label" => "Read",
+          "edited" => edited,
+          "command" => "ls"
+        },
+        %{
+          "id" => "council-1",
+          "type" => "council",
+          "topic" => "Beds",
+          "secret" => 1,
+          "members" => [%{"id" => "s-1", "presence" => :waiting, "secret" => 1}]
+        }
+      ]
+
+      assert [%{"edited" => nil}, _council] = RemoteDiff.within(entries, nil)
+      page = %{"entries" => RemoteDiff.within(entries, c.folder), "live" => nil}
+      told = Remote.opened_json("entries", page, [], :files)
+      assert [run, %{"topic" => "Beds", "members" => [member]}] = told["entries"]
+      assert run["edited"] == %{files: ["plan.md"], count: 1, adds: 1, dels: 0}
+      refute is_map_key(run, "command")
+      assert member == %{"id" => "s-1", "presence" => :working, "opens" => false}
+      refute inspect(told) =~ "secret"
+
+      assert [run] = Remote.opened_json("entries", page)["entries"]
+      refute is_map_key(run, "edited")
+    end
   end
 
   test "its page has the words and no button that is refused", c do

@@ -4977,6 +4977,7 @@ defmodule OnticWeb.ProjectLive do
                   You can answer its questions and approvals there.
                   Pictures and files you attach to a message can be opened on both machines.
                   Starting workers, tickets, memory and all other files stay closed.
+                  In the link to a machine you choose if it also sees changed files and council rooms.
                   Everything written in these threads can be read there, also what it says about other projects.
                 </span>
               </span>
