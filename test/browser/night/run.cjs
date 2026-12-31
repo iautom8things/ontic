@@ -4108,6 +4108,27 @@ const checks = [
     await page.getByText("You stopped the turn").last().waitFor()
     return Date.now() - at + " ms"
   }},
+  {name: "Ontic.app alerts with its window closed after a lost connection", cuttable: true, async run({ask, page, go, line}) {
+    await page.addInitScript(() => {
+      window.alerted = []
+      const onticNotify = {postMessage: async alert => { window.alerted.push(alert); return {result: "taken"} }}
+      Object.defineProperty(window, "webkit", {configurable: true, value: {messageHandlers: {onticNotify}}})
+      localStorage.setItem("ontic.alerts", JSON.stringify({on: true, waiting: true, stuck: true, quiet: false}))
+    })
+    await go("/")
+    await wait(1000)
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", {configurable: true, value: "hidden"})
+      Object.defineProperty(document, "hidden", {configurable: true, value: true})
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+    line.cut()
+    await connected(page, false)
+    await line.plug()
+    await connected(page, true)
+    await ask({hold: "Checkout on narrow screens", command: "git push --force origin closed-window"})
+    await until(() => page.evaluate(() => window.alerted.length), "Nothing alerted", 15000)
+  }},
   {name: "phone sends once what was written with no connection", size: "phone", cuttable: true, async run({page, open, composer, line}) {
     await open("Checkout on narrow screens", {bare: true})
     await composer.tap()
