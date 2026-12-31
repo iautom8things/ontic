@@ -248,7 +248,8 @@ defmodule OnticWeb.EntityLinksTest do
           target_ref: "triage-pm",
           status: :active,
           details: %{"title" => title},
-          last_succeeded_at: DateTime.utc_now()
+          last_succeeded_at: DateTime.utc_now(),
+          expires_at: DateTime.add(DateTime.utc_now(), 7, :day)
         },
         fields
       )
