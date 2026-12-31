@@ -117,7 +117,7 @@ jobs:
       - name: Test shard ${{ matrix.shard }} of ${{ strategy.job-total }}
         env:
           MIX_TEST_PARTITION: ${{ matrix.shard }}
-        run: mix test --partitions ${{ strategy.job-total }} --max-cases 4 --slowest 10
+        run: mix test --partitions ${{ strategy.job-total }} --max-cases 4
 
   sqlite-build:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
@@ -191,7 +191,7 @@ jobs:
         env:
           MIX_TEST_PARTITION: ${{ matrix.shard }}
         run: >-
-          mix test --partitions ${{ strategy.job-total }} --max-cases 4 --slowest 10
+          mix test --partitions ${{ strategy.job-total }} --max-cases 4
           --only agents --only attention --only backfill --only bw
           --only context --only domains --only evals --only harness
           --only holds --only ledger --only lint --only look
