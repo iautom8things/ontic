@@ -9,11 +9,13 @@ defmodule Ontic.Domains.Crossing do
   restart.
 
   An agent cannot say the yes itself. It counts only when the owner sent the
-  thread a message, or answered a question there, after the caution. A helper's
-  thread is the one at the top of its line.
+  thread a message, or answered a question there, after the caution. A no does
+  not count, nor does what came before it, and nor does a message that a program
+  wrote with the owner's key. A helper's thread is the one at the top of its line.
   """
   use Ecto.Schema
   import Ecto.Query
+  import Ontic.Repo.Dialect, only: [json_text: 2]
 
   alias Ontic.{Autonomy, Domains, Repo}
   alias Ontic.Holds.Hold
@@ -123,15 +125,40 @@ defmodule Ontic.Domains.Crossing do
   defp heard_owner?(session, since) do
     ids = [session.id | Ontic.Family.line(top(session))]
 
-    Repo.exists?(
-      from r in Row, where: r.session_id in ^ids and r.by == :owner and r.inserted_at > ^since
-    ) or
-      Repo.exists?(
+    messages =
+      Repo.all(
+        from r in Row,
+          where: r.session_id in ^ids and r.by == :owner and r.inserted_at > ^since,
+          where: is_nil(json_text(r.attachments, "starter"))
+      )
+
+    answers =
+      Repo.all(
         from h in Hold,
           where: h.session_id in ^ids and h.kind in [:question, :decision_ask],
           where: h.status == :approved and h.updated_at > ^since
       )
+
+    said =
+      Enum.map(messages, &{&1.inserted_at, [Row.owner_text(&1)]}) ++
+        Enum.map(answers, &{&1.updated_at, answered(&1)})
+
+    said
+    |> Enum.sort_by(&elem(&1, 0), {:desc, DateTime})
+    |> Enum.take_while(fn {_at, words} -> not Enum.any?(words, &no?/1) end)
+    |> Enum.any?()
   end
+
+  defp answered(%Hold{kind: :decision_ask, answer: answer}), do: [answer["choice"]]
+
+  defp answered(%Hold{kind: :question, payload: payload}),
+    do: payload |> Map.get("answers", %{}) |> Map.values() |> List.flatten()
+
+  # "No problem" and "Don't ask, just do it" are none.
+  @no ~r/^\W*(no(?!\s+(problem|worries|objection))|nope|nah|never|(don['’]?t|do not)(?!\s+(ask|worry|mind))|not (now|yet))\b/iu
+
+  defp no?(words) when is_binary(words), do: words =~ @no
+  defp no?(_none), do: false
 
   defp caution(session, what, crosses \\ "crosses") do
     now = DateTime.utc_now()
