@@ -722,6 +722,10 @@ old = if name == "laptop", do: "Move the old archive", else: "Move the old libra
 for {days, turns} <- [{8, ground}, {7, []}, {6, upper}, {4, attic}],
     do: Seed.past!(payments, old, days, turns, root, into: moved)
 
+# Long enough that Show earlier stays through a few presses.
+lamps = if name == "laptop", do: "Count the lamps here", else: "Count the lamps there"
+Seed.past!(payments, lamps, 9, ground ++ upper ++ attic, root)
+
 if name == "laptop" do
   key =
     {"What makes the key stable?",
