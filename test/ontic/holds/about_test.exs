@@ -161,6 +161,47 @@ defmodule Ontic.Holds.AboutTest do
   end
 
   @tag spec: "ontic.attention.question_shows"
+  test "a work login links the threads of the personal project it works in, and of no other" do
+    [{pm, own}, {_other, closed}] =
+      for name <- ["Garden", "Cellar"] do
+        slug = String.downcase(name)
+        {:ok, project} = Projects.create(:owner, %{name: name, slug: slug, domain: :personal})
+        {:ok, thread} = Ontic.Threads.create(project, %{title: "#{name} plan"}, by: :owner)
+
+        {:ok, %{agent: agent}} =
+          Ontic.Agents.create(:owner, %{
+            slug: slug <> "-pm",
+            name: name,
+            kind: :chat,
+            project_id: project.id,
+            harness: :claude,
+            model: "opus",
+            profile: "work",
+            permission: :ask
+          })
+
+        {agent, "/chat/" <> thread.id}
+      end
+
+    session = ToolsHelpers.session!(pm, %{harness: :claude, profile: "work", domain: :work})
+    assert Tools.Context.work?(Tools.Context.for_session(session))
+
+    assert {[%{"kind" => "page", "name" => "Open Garden plan"}, project, gone], [_why]} =
+             About.attach(session, [own, "/projects/garden", closed])
+
+    assert %{"kind" => "page", "name" => "Open Garden"} = project
+    assert %{"kind" => "gone"} = gone
+    refute inspect(gone) =~ "Cellar"
+
+    # A personal login reads both.
+    session =
+      ToolsHelpers.session!(pm, %{harness: :claude, profile: "personal", domain: :personal})
+
+    assert {[%{"name" => "Open Garden plan"}, %{"name" => "Open Cellar plan"}], []} =
+             About.attach(session, [own, closed])
+  end
+
+  @tag spec: "ontic.attention.question_shows"
   test "a widget and a chart shown before are kept by their part_ref", %{ctx: ctx} do
     {_answer, [widget, chart]} = ask(ctx, ["p-aaaaaaaaaaaaaaaa", "p-bbbbbbbbbbbbbbbb"])
 

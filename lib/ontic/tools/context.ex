@@ -142,6 +142,16 @@ defmodule Ontic.Tools.Context do
     end
   end
 
+  @doc """
+  Whether the call may read a thing of `domain` in the project `project_id`. A call from work reads
+  nothing personal, but for the personal project that its session works in.
+  """
+  @spec sees?(t(), :work | :personal | nil, String.t() | nil) :: boolean()
+  def sees?(%__MODULE__{} = ctx, domain, project_id) do
+    not work?(ctx) or domain != :personal or
+      (project_id != nil and project_id == ctx.shared_project_id)
+  end
+
   @doc "Whether the call reads the work domain only."
   @spec work?(t()) :: boolean()
   def work?(%__MODULE__{scope: scope}), do: scope == {:agent, :work}
