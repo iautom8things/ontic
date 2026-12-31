@@ -316,6 +316,7 @@ defmodule OnticWeb.Peer.ReadController do
       "answered" => listed.(answered),
       "silent" => silent_json(attention, key_focus),
       "agents" => for(a <- agents, a["shared"] == true or keep.(a), do: bare(a)),
+      "guests" => for(g <- guests_json(key_focus), keep.(g), do: g),
       # A machine Ontic cannot place learns of none, whatever it asks for.
       "put_away" => PutAway.counts(effective_domain_filter(focus, key_focus)),
       "leads" => (key_focus |> leads_json() |> Enum.filter(keep)) ++ opened_leads(opened),
@@ -1141,6 +1142,29 @@ defmodule OnticWeb.Peer.ReadController do
       "completed_7d" => counts.week
     }
     |> Map.reject(fn {_field, value} -> value in [nil, false, 0, []] end)
+  end
+
+  # Helpers here that agents of linked machines asked. Who asked and from which machine goes
+  # only over a link for both domains: one build is for every machine with the same domains.
+  defp guests_json(key_focus) do
+    for asker <- Ontic.Helpers.Guest.askers(),
+        [%{"id" => first} | _] = helpers <- [helpers_json(asker, key_focus)] do
+      named =
+        if key_focus == :all,
+          do: %{
+            "name" => asker.name,
+            "asked_on" => asker.instance,
+            "asked_in" => asker.session_id
+          },
+          else: %{}
+
+      Map.merge(named, %{
+        "key" => first,
+        "domain" => asker.domain,
+        "at" => asker.asked_at,
+        "helpers" => helpers
+      })
+    end
   end
 
   # Those that work or wait, by what they run and their title, never their brief or login.

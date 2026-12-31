@@ -13,6 +13,7 @@ defmodule Ontic.Helpers.Away do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Helpers, Instances, Repo, Runtime}
+  alias Ontic.Agents.Agent
   alias Ontic.Fleet.AgentRpc
   alias Ontic.Helpers.Guest
   alias Ontic.Holds.Notify
@@ -243,6 +244,28 @@ defmodule Ontic.Helpers.Away do
   @spec thread(t()) :: String.t() | nil
   def thread(%__MODULE__{session_id: nil}), do: nil
   def thread(row), do: path(row.instance, row.session_id)
+
+  @doc """
+  Who here asked for each of the helper sessions `ids` on linked machines, by the machine and
+  the session there: the name, "Ada on shed", and the session that asked.
+  """
+  @spec askers([String.t()]) :: %{{String.t(), String.t()} => {String.t(), String.t()}}
+  def askers([]), do: %{}
+
+  def askers(ids) do
+    from(a in __MODULE__,
+      join: s in Session,
+      on: s.id == a.parent_session_id,
+      left_join: g in Agent,
+      on: g.id == s.agent_id,
+      where: a.session_id in ^ids,
+      select: {{a.instance, a.session_id}, {g.name, s.id}}
+    )
+    |> Repo.all()
+    |> Map.new(fn {key, {name, id}} ->
+      {key, {"#{name || "An agent"} on #{Instances.name()}", id}}
+    end)
+  end
 
   # Its live thread, as the pages of a linked machine have it (Ontic.Fleet.Remote.thread_path/2).
   defp path(instance, id), do: "/instances/#{instance}/chat/#{id}"

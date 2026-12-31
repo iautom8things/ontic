@@ -18,7 +18,7 @@ defmodule Ontic.Threads.Lineage do
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Harness.Models
   alias Ontic.{Helpers, Repo}
-  alias Ontic.Helpers.Away
+  alias Ontic.Helpers.{Away, Guest}
   alias Ontic.Ops.HostTelemetry.Working
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
@@ -684,7 +684,8 @@ defmodule Ontic.Threads.Lineage do
   defp starter("helper:" <> id) do
     case Repo.get(Session, id) do
       %{parent_session_id: parent} when is_binary(parent) -> {asker(parent), nil}
-      _none -> nil
+      %{} -> with "" <> _ = name <- Guest.asker(id), do: {nil, name}
+      nil -> nil
     end
   end
 

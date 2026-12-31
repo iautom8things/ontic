@@ -2267,6 +2267,7 @@ defmodule OnticWeb.Live.Shell do
       |> put_place(thread, tree[thread.key], wall)
       |> put_handle(thread, handles)
     end)
+    |> Enum.concat(asker_rows())
     |> Enum.group_by(&group(&1.presence))
     |> Map.new(fn {key, rows} -> {key, order(key, rows)} end)
     |> put_group("blank", Enum.map(blank, &%{slug: &1.slug}))
@@ -2351,6 +2352,48 @@ defmodule OnticWeb.Live.Shell do
       ref: nil,
       helpers: []
     }
+  end
+
+  # Who asked from a linked machine for a helper that runs here, over those helpers. As a
+  # thread that needs the owner, one with a helper that waits carries no domain.
+  defp asker_rows do
+    for asker <- Ontic.Helpers.Guest.askers() do
+      key = "asker:#{asker.instance}:#{asker.session_id}:#{asker.domain}"
+
+      asker_row(%{
+        key: key,
+        label: asker.name,
+        path: Ontic.Fleet.Remote.session_path(asker.instance, asker.session_id),
+        domain: asker.domain,
+        asked_at: asker.asked_at,
+        helpers: helper_rows(%{slug: key, mark: :template, helpers: asker.helpers})
+      })
+    end
+  end
+
+  @doc """
+  The row of an agent on another machine that asked for `helpers`, over them
+  (ontic.web.shell.req.asker_rows).
+  """
+  @spec asker_row(map()) :: map()
+  def asker_row(%{key: key, helpers: helpers, asked_at: at, domain: domain} = asker) do
+    waits? = Enum.any?(helpers, &(&1.presence == :waiting))
+
+    asker
+    |> Map.take([:label, :path, :helpers, :instance])
+    |> Map.merge(%{
+      slug: key,
+      ref: nil,
+      project_row?: true,
+      asker_row?: true,
+      presence: if(waits?, do: :waiting, else: :off),
+      domain: if(!waits?, do: domain),
+      mark: :template,
+      harness: nil,
+      last_active_at: at,
+      created_at: at,
+      place: %{key: key}
+    })
   end
 
   defp put_group(groups, _key, []), do: groups

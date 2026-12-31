@@ -1121,6 +1121,35 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
+  @doc """
+  The helpers on each machine within reach that agents of its linked machines asked, by who asked:
+  `%{key, instance, slug, name, asked_on, asked_in, domain, presence, asked_at, helpers}`. `name`
+  ("Ada on annex"), `asked_on` and `asked_in` (the machine and the session) are nil over a link
+  for one domain. An older Ontic names none.
+  """
+  @spec guests([map()]) :: [map()]
+  def guests(peers \\ Store.list()) do
+    for {peer, snapshot} <- with_snapshot(peers),
+        not down?(peer),
+        %{"key" => key} = guest when is_binary(key) <- List.wrap(snapshot["guests"]),
+        [_ | _] = helpers <- [helpers(peer, guest)] do
+      %{
+        key: key(peer.name, "guest-" <> key),
+        instance: peer.name,
+        slug: "guest-" <> key,
+        guest?: true,
+        open: true,
+        name: present(guest["name"]),
+        asked_on: present(guest["asked_on"]),
+        asked_in: present(guest["asked_in"]),
+        domain: domain(peer, guest),
+        presence: if(Enum.any?(helpers, &(&1.presence == :waiting)), do: :waiting, else: :off),
+        asked_at: time(guest["at"]),
+        helpers: helpers
+      }
+    end
+  end
+
   # Its helpers that work or wait, a council's members together. An older Ontic names none.
   defp helpers(peer, agent) do
     for %{"id" => id, "label" => label} = helper <- List.wrap(agent["helpers"]),

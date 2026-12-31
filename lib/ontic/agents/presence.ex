@@ -133,13 +133,13 @@ defmodule Ontic.Agents.Presence do
   @doc """
   Announces on `topic/0` that `session`'s status changed, as
   `{:thread_changed, key}` with its thread's key, for a chat or worker
-  session or one started from another session: the sessions a thread row
-  or its live children count reads. An extractor or eval session on its
+  session, a helper or one started from another session: the sessions a thread
+  row or its live children count reads. An extractor or eval session on its
   own announces nothing.
   """
   @spec announce(map()) :: :ok
   def announce(%{kind: kind, parent_session_id: parent} = session)
-      when kind in [:chat, :worker] or not is_nil(parent),
+      when kind in [:chat, :worker, :helper] or not is_nil(parent),
       do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:thread_changed, key(session)})
 
   def announce(_session), do: :ok
@@ -1531,28 +1531,32 @@ defmodule Ontic.Agents.Presence do
     )
     |> Enum.group_by(
       fn {_helper, parent} -> key(parent) end,
-      fn {helper, _parent} ->
-        %{
-          id: helper.id,
-          title: Ontic.Helpers.title(helper),
-          label: Ontic.Helpers.label(helper),
-          harness: helper.harness,
-          runs: Ontic.Harness.Models.with_effort(helper.model, helper.effort),
-          presence: of(helper),
-          answering: Ontic.Helpers.answering?(helper.id),
-          domain: helper.domain,
-          started_at: helper.started_at,
-          council:
-            helper.council_id &&
-              %{
-                id: helper.council_id,
-                topic: helper.council_topic,
-                position: helper.council_position
-              }
-        }
-      end
+      fn {helper, _parent} -> helper(helper) end
     )
     |> Map.new(fn {key, helpers} -> {key, seated(helpers)} end)
+  end
+
+  @doc "A live helper as `helpers/0` lists it."
+  @spec helper(Session.t()) :: helper()
+  def helper(%Session{} = helper) do
+    %{
+      id: helper.id,
+      title: Ontic.Helpers.title(helper),
+      label: Ontic.Helpers.label(helper),
+      harness: helper.harness,
+      runs: Ontic.Harness.Models.with_effort(helper.model, helper.effort),
+      presence: of(helper),
+      answering: Ontic.Helpers.answering?(helper.id),
+      domain: helper.domain,
+      started_at: helper.started_at,
+      council:
+        helper.council_id &&
+          %{
+            id: helper.council_id,
+            topic: helper.council_topic,
+            position: helper.council_position
+          }
+    }
   end
 
   # A council's members together, in seat order, where its first one sat.

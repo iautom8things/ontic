@@ -262,9 +262,23 @@ defmodule OnticWeb.RailRows do
           ]}
           aria-hidden="true"
         >
-          <Glyphs.kind_glyph kind={:project} class="size-3.5" />
+          <.icon :if={@row[:asker_row?]} name="hero-server-stack-micro" class="size-3.5 text-icon" />
+          <Glyphs.kind_glyph :if={!@row[:asker_row?]} kind={:project} class="size-3.5" />
         </span>
-        <span class="min-w-0 flex-1 truncate text-body-sm leading-meta" data-name>{@row.label}</span>
+        <span
+          class={[
+            "min-w-0 flex-1 text-body-sm leading-meta",
+            if(@row[:asker_row?], do: "line-clamp-2", else: "truncate")
+          ]}
+          data-name
+        >
+          {@row.label}
+        </span>
+        <.instance_tag
+          :if={@row[:asker_row?] && @row[:instance]}
+          name={@row.instance}
+          variant={:pill}
+        />
         <ShellComponents.active_slot row={@row} />
         <.harness_slot />
       </.nav_row>

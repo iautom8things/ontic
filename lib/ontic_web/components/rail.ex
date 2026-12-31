@@ -817,7 +817,7 @@ defmodule OnticWeb.Rail do
       assign(socket,
         local_build: local_build,
         peers: Enum.map(peers, &RailPeers.peer_state(&1, local_build)),
-        peer_agents: RailPeers.put_started(Remote.agents(peers)),
+        peer_agents: RailPeers.peer_agents(peers),
         peer_projects: RailPeers.peer_projects(peers),
         left_out: Remote.left_out(peers)
       )

@@ -6,7 +6,7 @@ defmodule Ontic.Threads.LineageTest do
   @moduletag spec: "ontic.web.threads.req.lineage"
 
   alias Ontic.Flows.{Run, Step}
-  alias Ontic.Helpers.Away
+  alias Ontic.Helpers.{Away, Guest}
   alias Ontic.{Ledger, Projects, Repo, Threads, ToolsHelpers}
   alias Ontic.Threads.{Lineage, Starter}
   alias Ontic.Workers.Worker
@@ -119,6 +119,21 @@ defmodule Ontic.Threads.LineageTest do
     assert %{name: "app-1", path: "/chat/app-1"} = parent.("worker:app-2")
     assert %{path: nil} = parent.("worker:app-3")
     assert parent.(c.key) == nil
+
+    # One that an agent of a linked machine asked. A link does not hear of that machine.
+    guest = ToolsHelpers.session!(c.pm, %{kind: :helper, domain: :work})
+
+    Repo.insert!(%Guest{
+      id: guest.id,
+      request: Ecto.UUID.generate(),
+      instance: "shed",
+      domain: :work,
+      asker_session_id: Ecto.UUID.generate(),
+      asker: "Ada"
+    })
+
+    assert %{name: "Ada on shed", path: nil} = parent.("helper:" <> guest.id)
+    assert Lineage.record("helper:" <> guest.id, only: :work, linked: true).parent == nil
   end
 
   test "a flow has its stages with the threads of their steps", c do

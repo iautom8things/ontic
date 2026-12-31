@@ -13,6 +13,7 @@ defmodule Ontic.Helpers.Guest do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Domains, Helpers, Instances, Messages, Projects, Repo}
+  alias Ontic.Agents.Presence
   alias Ontic.Helpers.Away
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
@@ -107,6 +108,45 @@ defmodule Ontic.Helpers.Guest do
   defp asked_by(agent, instance) do
     "\n\nYou were asked by #{agent} on the machine #{instance}. Paths in this text may be of that machine. Your last message is the answer, and it goes there by itself."
   end
+
+  @doc """
+  The live helpers here that agents of linked machines asked, by who asked, the first asked
+  first. They have no parent here, so this is what they stand under in the sidebar.
+  """
+  @spec askers() :: [
+          %{name: String.t(), instance: String.t(), domain: atom(), asked_at: DateTime.t()}
+          | map()
+        ]
+  def askers do
+    from(g in __MODULE__,
+      join: s in Session,
+      on: s.id == g.id,
+      where: s.status != :ended,
+      order_by: [asc: g.inserted_at, asc: g.id],
+      select: {g, s}
+    )
+    |> Repo.all()
+    |> Enum.group_by(fn {g, _s} -> {g.instance, g.asker_session_id, g.domain} end)
+    |> Enum.map(fn {{instance, session_id, domain}, [{first, _s} | _] = asked} ->
+      %{
+        name: name(first),
+        instance: instance,
+        session_id: session_id,
+        domain: domain,
+        asked_at: first.inserted_at,
+        helpers: for({_g, s} <- asked, do: Presence.helper(s))
+      }
+    end)
+    |> Enum.sort_by(& &1.asked_at, DateTime)
+  end
+
+  @doc "Who asked for the helper session `id`, \"Ada on annex\", or nil when nobody elsewhere did."
+  @spec asker(String.t()) :: String.t() | nil
+  def asker(id) do
+    with %__MODULE__{} = row <- Repo.get(__MODULE__, id), do: name(row)
+  end
+
+  defp name(row), do: "#{row.asker || "An agent"} on #{row.instance}"
 
   @doc "Whether an agent of another machine asked for the helper session `id`."
   @spec asked?(String.t()) :: boolean()

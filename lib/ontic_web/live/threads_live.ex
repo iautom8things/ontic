@@ -432,7 +432,7 @@ defmodule OnticWeb.ThreadsLive do
     states = Enum.map(peers, &RailPeers.peer_state/1)
 
     socket
-    |> assign(peer_agents: RailPeers.put_started(Remote.agents(peers)), peers: states)
+    |> assign(peer_agents: RailPeers.peer_agents(peers), peers: states)
     |> assign(left_out: Remote.left_out(peers))
     |> RailAway.ask_away()
   end

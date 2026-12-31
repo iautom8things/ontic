@@ -6,6 +6,7 @@ defmodule OnticWeb.RailPeers do
   """
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.{Pins, Remote, Starters}
+  alias Ontic.Helpers.Away
   alias OnticWeb.{DomainFocus, InstancesComponents, LinkedRows}
   alias OnticWeb.Live.Shell
 
@@ -86,7 +87,7 @@ defmodule OnticWeb.RailPeers do
   def peer_members([], _agents, _peers), do: []
 
   def peer_members(remote, agents, peers) do
-    by_key = Map.new(agents, &{{&1.instance, &1.peer_key}, &1})
+    by_key = Map.new(agents, &{{&1.instance, &1[:peer_key]}, &1})
     by_name = Map.new(peers, &{&1.name, &1})
     places = peer_places(agents)
 
@@ -168,15 +169,62 @@ defmodule OnticWeb.RailPeers do
   @spec peer_rows([map()], [map()], DomainFocus.focus(), String.t() | nil) :: [map()]
   def peer_rows(agents, members, focus, open \\ nil) do
     grouped = MapSet.new(members, & &1.slug)
+    {guests, agents} = Enum.split_with(agents, &(&1[:guest?] == true))
     places = peer_places(agents)
 
-    for agent <- agents,
-        agent[:open] == true,
-        not MapSet.member?(grouped, "peer:" <> agent.key),
-        Remote.shown?(agent, focus) or open == "peer:" <> agent.key,
-        row = peer_row(agent, places),
-        do: if(agent[:down] == true, do: offline(row), else: row)
+    asked = for guest <- guests, Remote.shown?(guest, focus), do: guest_row(guest)
+
+    rows =
+      for agent <- agents,
+          agent[:open] == true,
+          not MapSet.member?(grouped, "peer:" <> agent.key),
+          Remote.shown?(agent, focus) or open == "peer:" <> agent.key,
+          row = peer_row(agent, places),
+          do: if(agent[:down] == true, do: offline(row), else: row)
+
+    rows ++ asked
   end
+
+  @doc """
+  The rows of linked machines that the rail and /threads read: `Ontic.Fleet.Remote.agents/1` and
+  `guests/1`. A link for one domain does not say who asked, so what an agent here asked is named
+  from this machine's own record (`Ontic.Helpers.Away.askers/1`).
+  """
+  @spec peer_agents([map()]) :: [map()]
+  def peer_agents(peers) do
+    guests = Remote.guests(peers)
+    own = guests |> Enum.flat_map(& &1.helpers) |> Enum.map(& &1.id) |> Away.askers()
+
+    guests =
+      for guest <- guests do
+        case Enum.find_value(guest.helpers, &own[{guest.instance, &1.id}]) do
+          {name, id} -> Map.merge(guest, %{name: name, asked_on: instance_name(), asked_in: id})
+          nil -> guest
+        end
+      end
+
+    put_started(Remote.agents(peers)) ++ guests
+  end
+
+  defp guest_row(guest) do
+    helpers =
+      for helper <- guest.helpers, do: peer_helper(helper, Map.put(guest, :mark, :template))
+
+    Shell.asker_row(%{
+      key: "peer:" <> guest.key,
+      label: guest.name || "An agent on another machine",
+      path: asked_from(guest) || hd(helpers).path,
+      instance: guest.instance,
+      domain: guest.domain,
+      asked_at: guest.asked_at,
+      helpers: helpers
+    })
+  end
+
+  defp asked_from(%{asked_on: name, asked_in: id}) when is_binary(name) and is_binary(id),
+    do: if(name == instance_name(), do: "/sessions/" <> id, else: Remote.session_path(name, id))
+
+  defp asked_from(_unnamed), do: nil
 
   @doc """
   Where every conversation stands that has no row in the list, by its key in the
@@ -192,6 +240,7 @@ defmodule OnticWeb.RailPeers do
   # Where each agent of another machine stands (`Ontic.Fleet.Remote.agents/1`), by its key.
   # An older Ontic says nothing of it, and there each stands on its own.
   defp peer_places(agents) do
+    agents = Enum.reject(agents, &(&1[:guest?] == true))
     by_slug = Map.new(agents, &{{&1.instance, &1.slug}, peer_key(&1)})
     by_name = Map.new(agents, &{{&1.instance, &1.slug, &1[:label] || &1.name}, peer_key(&1)})
 
