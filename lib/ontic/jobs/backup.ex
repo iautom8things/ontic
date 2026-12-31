@@ -42,8 +42,8 @@ defmodule Ontic.Jobs.Backup do
   @extension if Application.compile_env(:ontic, :db, :postgres) == :sqlite, do: "db", else: "dump"
   @nightly ~r/\Anightly-\d{4}-\d{2}-\d{2}\.#{@extension}\z/
   @keep if @extension == "db", do: 7, else: 14
-  @before_update ~r/\Apre-[0-9a-f]{7,40}(-[A-Za-z0-9]+)?\.db\z/
-  @before_update_dump ~r/\Apre-[0-9a-f]{7,40}(-[A-Za-z0-9]+)?\.dump\z/
+  @before_update ~r/\Apre-[0-9a-f]{7,40}(-[A-Za-z0-9]+)*\.db\z/
+  @before_update_dump ~r/\Apre-[0-9a-f]{7,40}(-[A-Za-z0-9]+)*\.dump\z/
   if @extension == "db", do: @nightly_dump(~r/\Anightly-\d{4}-\d{2}-\d{2}\.dump\z/)
   @keep_before_update 2
   @hour 3_600

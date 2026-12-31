@@ -254,7 +254,7 @@ defmodule Ontic.Ops.BackupJobTest do
 
     # The newest are over an hour old, so both rules are seen to count.
     old = for n <- 1..5, do: put.("pre-#{sha.(n)}.db", 1 + n)
-    long = put.("pre-#{String.duplicate("b", 40)}-Deploy42.db", 100)
+    long = put.("pre-#{String.duplicate("b", 40)}-0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d.db", 100)
 
     # What an earlier Postgres build left.
     dumps =
@@ -273,7 +273,7 @@ defmodule Ontic.Ops.BackupJobTest do
             "pre-#{sha.(1)}.db.txt",
             "pre-abc.db",
             "pre-release.db",
-            "pre-#{sha.(1)}-a-b.db",
+            "pre-#{sha.(1)}--a.db",
             "my-pre-#{sha.(1)}.db"
           ],
           do: put.(name, 1000)
