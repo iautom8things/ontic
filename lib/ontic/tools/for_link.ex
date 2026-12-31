@@ -56,13 +56,14 @@ defmodule Ontic.Tools.ForLink do
 
   @doc "What `tool` answers here at `now`. The values of `args` can be the strings of a query."
   @spec read(String.t(), map(), DateTime.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
-  def read(tool, args, %DateTime{} = now, opts) when tool in @tools do
-    seen =
-      opts[:link]
-      |> view()
-      |> Map.merge(%{now: now, scope: {:agent, if(opts[:work_only], do: :work, else: :personal)}})
+  def read(tool, args, %DateTime{} = now, opts) when tool in @tools,
+    do: answer(tool, Map.new(args, &flag/1), Map.put(seen(opts), :now, now))
 
-    answer(tool, Map.new(args, &flag/1), seen)
+  @doc "What a caller sees here: `:work_only` for one with the key for work, and the `:link`."
+  @spec seen(keyword()) :: map()
+  def seen(opts) do
+    scope = {:agent, if(opts[:work_only], do: :work, else: :personal)}
+    opts[:link] |> view() |> Map.put(:scope, scope)
   end
 
   defp flag({key, "true"}) when key in @flags, do: {key, true}
@@ -362,17 +363,22 @@ defmodule Ontic.Tools.ForLink do
     Enum.filter(Bw.boards(scope), &(&1 in its))
   end
 
-  defp board(path, seen) do
+  @doc "The board `path`, when `seen` has it."
+  @spec board(String.t(), map()) :: {:ok, Path.t()} | {:error, String.t()}
+  def board(path, seen) do
     if path in boards(seen),
       do: {:ok, path},
       else:
         {:error,
-         "You can read no board #{path} there. bw.list without a board names those you can."}
+         "You can use no board #{path} there. bw.list without a board names those you can."}
   end
 
-  # Without a board, the one there that has the ticket. A board that cannot be read
-  # is told, since the ticket may be on it.
-  defp ticket(args, seen) do
+  @doc """
+  The ticket `id` of `args` and its board. Without a `board` it is the one here that has the
+  ticket. A board that cannot be read is told, since the ticket may be on it.
+  """
+  @spec ticket(map(), map()) :: {:ok, Path.t(), map()} | {:error, String.t()}
+  def ticket(args, seen) do
     with {:ok, id} <- Schema.required(args, "id"),
          {:ok, boards} <- searched(Schema.optional(args, "board"), id, seen) do
       none = {:error, "You can read no ticket #{id} there."}

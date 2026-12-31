@@ -13,6 +13,9 @@ defmodule Ontic.Tools.Bw do
   alias Ontic.{Bw, Projects}
   alias Ontic.Projects.BoardLinks
 
+  @changes ~w(bw.create bw.update bw.label bw.comment bw.close bw.reopen bw.dep)
+  @pipeline_comment ~r/(?:^|\n)(?:##\s+(?:Implement|Verify|Audit|Review|Investigate|Plan|Handoff)\b|Verdict:|Phase\s+\d)/i
+
   @board str(
            "The board: the absolute path of a configured board's repo. Default: your project's board. bw.list without a board lists them."
          )
@@ -43,8 +46,9 @@ defmodule Ontic.Tools.Bw do
       ),
       tool(
         "bw.create",
-        "Create a ticket on a configured board and report it after, with its id and link. A ticket not yet synced has no link.",
+        "Create a ticket on a configured board and report it after, with its id and link. A ticket not yet synced has no link. With instance, on a board of that machine: name the board as bw.list names it there.",
         %{
+          "instance" => Elsewhere.instance(),
           "board" => @board,
           "title" => str("The ticket's title."),
           "description" => str("What needs doing and why."),
@@ -62,8 +66,9 @@ defmodule Ontic.Tools.Bw do
       ),
       tool(
         "bw.update",
-        "Change a ticket's title, description, priority, status, assignee, type or parent, and report it after.",
+        "Change a ticket's title, description, priority, status, assignee, type or parent, and report it after. instance and board as in bw.show.",
         %{
+          "instance" => Elsewhere.instance(),
           "board" => @board,
           "id" => @id,
           "title" => str("A new title."),
@@ -81,8 +86,9 @@ defmodule Ontic.Tools.Bw do
       ),
       tool(
         "bw.label",
-        "Add or remove labels on a ticket. When you need an answer from #{Ontic.Identity.display_name()}, call decisions.ask with the ticket. Do not only label: #{Ontic.Identity.board_label()} asks no question, and the answer to the card takes it off.",
+        "Add or remove labels on a ticket. When you need an answer from #{Ontic.Identity.display_name()}, call decisions.ask with the ticket. Do not only label: #{Ontic.Identity.board_label()} asks no question, and the answer to the card takes it off. instance and board as in bw.show.",
         %{
+          "instance" => Elsewhere.instance(),
           "board" => @board,
           "id" => @id,
           "add" => strs("Labels to add."),
@@ -96,26 +102,37 @@ defmodule Ontic.Tools.Bw do
       ),
       tool(
         "bw.comment",
-        "Add a comment to a ticket.",
-        %{"board" => @board, "id" => @id, "text" => str("The comment text.")},
+        "Add a comment to a ticket. instance and board as in bw.show.",
+        %{
+          "instance" => Elsewhere.instance(),
+          "board" => @board,
+          "id" => @id,
+          "text" => str("The comment text.")
+        },
         ["id", "text"]
       ),
       tool(
         "bw.close",
-        "Close a ticket and report which tickets it unblocks.",
-        %{"board" => @board, "id" => @id, "reason" => str("Why the ticket is closing.")},
+        "Close a ticket and report which tickets it unblocks. instance and board as in bw.show.",
+        %{
+          "instance" => Elsewhere.instance(),
+          "board" => @board,
+          "id" => @id,
+          "reason" => str("Why the ticket is closing.")
+        },
         ["id"]
       ),
       tool(
         "bw.reopen",
-        "Reopen a closed ticket.",
-        %{"board" => @board, "id" => @id},
+        "Reopen a closed ticket. instance and board as in bw.show.",
+        %{"instance" => Elsewhere.instance(), "board" => @board, "id" => @id},
         ["id"]
       ),
       tool(
         "bw.dep",
-        "Add or remove a dependency. The blocker must finish before the blocked ticket can start.",
+        "Add or remove a dependency. The blocker must finish before the blocked ticket can start. instance and board as in bw.show.",
         %{
+          "instance" => Elsewhere.instance(),
           "board" => @board,
           "action" => str("add or remove."),
           "blocker" => @id,
@@ -147,7 +164,7 @@ defmodule Ontic.Tools.Bw do
         board ->
           ctx.actor
           |> page(board, args, Context.read_scope(ctx))
-          |> answer(ctx, &Function.identity/1)
+          |> answer(Context.read_scope(ctx), &Function.identity/1)
       end
     end)
   end
@@ -155,11 +172,40 @@ defmodule Ontic.Tools.Bw do
   def call("bw.show", args, ctx) do
     Elsewhere.read("bw.show", args, ctx, "tickets", fn ->
       Bw.show(ctx.actor, board(args, ctx), args["id"], scope: Context.read_scope(ctx))
-      |> answer(ctx, &%{ticket: &1})
+      |> answer(Context.read_scope(ctx), &%{ticket: &1})
     end)
   end
 
-  def call("bw.create", args, ctx) do
+  # On another machine that machine finds the board, and an unlisted one asks nobody there.
+  def call(tool, args, ctx) when tool in @changes do
+    args =
+      if tool == "bw.comment", do: Map.update(args, "text", nil, &stamped(&1, ctx)), else: args
+
+    Elsewhere.act(tool, args, ctx, "tickets", fn ->
+      change(tool, ctx.actor, board(args, ctx), args, Context.read_scope(ctx))
+    end)
+  end
+
+  def call("bw.history", args, ctx) do
+    Elsewhere.read("bw.history", args, ctx, "tickets", fn ->
+      Bw.history(ctx.actor, board(args, ctx), args["id"],
+        scope: Context.read_scope(ctx),
+        limit: integer(args, "limit")
+      )
+      |> answer(Context.read_scope(ctx), &%{history: &1})
+    end)
+  end
+
+  @doc "Does what the `args` of `tool` ask for on `board`, as `actor`."
+  @spec change(String.t(), Ontic.Ledger.actor(), Path.t() | nil, map(), term()) ::
+          {:ok, map()} | {:error, String.t()}
+  def change(tool, actor, board, args, scope),
+    do: tool |> run(actor, board, args, scope) |> answer(scope, &shown(tool, &1))
+
+  defp shown(tool, result) when tool in ~w(bw.close bw.dep), do: result
+  defp shown(_tool, ticket), do: %{ticket: ticket}
+
+  defp run("bw.create", actor, board, args, scope) do
     attrs = %{
       title: args["title"],
       description: optional(args, "description"),
@@ -171,11 +217,10 @@ defmodule Ontic.Tools.Bw do
       labels: strings(args, "labels") || []
     }
 
-    Bw.create(ctx.actor, board(args, ctx), attrs, scope: Context.read_scope(ctx))
-    |> answer(ctx, &%{ticket: &1})
+    Bw.create(actor, board, attrs, scope: scope)
   end
 
-  def call("bw.update", args, ctx) do
+  defp run("bw.update", actor, board, args, scope) do
     attrs = %{
       title: optional(args, "title"),
       description: optional(args, "description"),
@@ -188,83 +233,40 @@ defmodule Ontic.Tools.Bw do
       defer: clearable(args, "defer")
     }
 
-    Bw.update(ctx.actor, board(args, ctx), args["id"], attrs, scope: Context.read_scope(ctx))
-    |> answer(ctx, &%{ticket: &1})
+    Bw.update(actor, board, args["id"], attrs, scope: scope)
   end
 
-  def call("bw.label", args, ctx) do
-    Bw.label(
-      ctx.actor,
-      board(args, ctx),
-      args["id"],
-      strings(args, "add") || [],
-      strings(args, "remove") || [],
+  defp run("bw.label", actor, board, args, scope) do
+    add = strings(args, "add") || []
+    remove = strings(args, "remove") || []
+
+    Bw.label(actor, board, args["id"], add, remove,
       reason: optional(args, "reason"),
-      scope: Context.read_scope(ctx)
+      scope: scope
     )
-    |> answer(ctx, &%{ticket: &1})
   end
 
-  @pipeline_comment ~r/(?:^|\n)(?:##\s+(?:Implement|Verify|Audit|Review|Investigate|Plan|Handoff)\b|Verdict:|Phase\s+\d)/i
+  defp run("bw.comment", actor, board, args, scope),
+    do: Bw.comment(actor, board, args["id"], args["text"], scope: scope, links: true)
 
-  def call("bw.comment", args, ctx) do
-    text = stamp_pipeline_comment(args["text"], ctx)
-
-    Bw.comment(ctx.actor, board(args, ctx), args["id"], text,
-      scope: Context.read_scope(ctx),
-      links: true
-    )
-    |> answer(ctx, &%{ticket: &1})
+  defp run("bw.close", actor, board, args, scope) do
+    opts = [scope: scope, reason: optional(args, "reason"), links: true]
+    Bw.close(actor, board, args["id"], opts)
   end
 
-  def call("bw.close", args, ctx) do
-    Bw.close(ctx.actor, board(args, ctx), args["id"],
-      scope: Context.read_scope(ctx),
-      reason: optional(args, "reason"),
-      links: true
-    )
-    |> answer(ctx, &Function.identity/1)
+  defp run("bw.reopen", actor, board, args, scope),
+    do: Bw.reopen(actor, board, args["id"], scope: scope, links: true)
+
+  defp run("bw.dep", actor, board, %{"blocker" => blocker, "blocked" => blocked} = args, scope) do
+    case args["action"] do
+      "add" -> Bw.dep_add(actor, board, blocker, blocked, scope: scope, links: true)
+      "remove" -> Bw.dep_remove(actor, board, blocker, blocked, scope: scope, links: true)
+      _ -> {:error, "Choose add or remove for the dependency."}
+    end
   end
 
-  def call("bw.reopen", args, ctx) do
-    Bw.reopen(ctx.actor, board(args, ctx), args["id"],
-      scope: Context.read_scope(ctx),
-      links: true
-    )
-    |> answer(ctx, &%{ticket: &1})
-  end
-
-  def call("bw.dep", args, ctx) do
-    result =
-      case args["action"] do
-        "add" ->
-          Bw.dep_add(ctx.actor, board(args, ctx), args["blocker"], args["blocked"],
-            scope: Context.read_scope(ctx),
-            links: true
-          )
-
-        "remove" ->
-          Bw.dep_remove(ctx.actor, board(args, ctx), args["blocker"], args["blocked"],
-            scope: Context.read_scope(ctx),
-            links: true
-          )
-
-        _ ->
-          {:error, "Choose add or remove for the dependency."}
-      end
-
-    answer(result, ctx, &Function.identity/1)
-  end
-
-  def call("bw.history", args, ctx) do
-    Elsewhere.read("bw.history", args, ctx, "tickets", fn ->
-      Bw.history(ctx.actor, board(args, ctx), args["id"],
-        scope: Context.read_scope(ctx),
-        limit: integer(args, "limit")
-      )
-      |> answer(ctx, &%{history: &1})
-    end)
-  end
+  defp run("bw.dep", _actor, _board, _args, _scope),
+    do: {:error, "Name the blocker and the blocked ticket."}
 
   @doc "The tickets of `board` that the `args` of `bw.list` ask for."
   @spec page(Ontic.Ledger.actor(), Path.t(), map(), term()) :: {:ok, map()} | {:error, term()}
@@ -315,7 +317,7 @@ defmodule Ontic.Tools.Bw do
     if args[key] == "", do: :clear, else: optional(args, key)
   end
 
-  defp stamp_pipeline_comment(text, %{session: %{id: sid, harness: harness}})
+  defp stamped(text, %{session: %{id: sid, harness: harness}})
        when is_binary(text) and is_binary(sid) do
     if Regex.match?(@pipeline_comment, text) and not Regex.match?(~r/(?:^|\n)Session:/i, text) do
       who = if harness, do: "#{sid} (#{harness})", else: sid
@@ -325,11 +327,11 @@ defmodule Ontic.Tools.Bw do
     end
   end
 
-  defp stamp_pipeline_comment(text, _ctx), do: text
+  defp stamped(text, _ctx), do: text
 
-  defp answer({:ok, result}, _ctx, fun), do: {:ok, fun.(result)}
+  defp answer({:ok, result}, _scope, fun), do: {:ok, fun.(result)}
 
-  defp answer({:error, {:unlisted_board, board}}, ctx, _fun) do
+  defp answer({:error, {:unlisted_board, board}}, scope, _fun) do
     name = Ontic.Identity.display_name()
 
     next =
@@ -337,13 +339,12 @@ defmodule Ontic.Tools.Bw do
         do: "Ask #{name} to add it, then try again.",
         else: "#{name} skipped adding it."
 
-    {:error,
-     "#{board} is not on Ontic's board list. #{next} #{Bw.configured(Context.read_scope(ctx))}"}
+    {:error, "#{board} is not on Ontic's board list. #{next} #{Bw.configured(scope)}"}
   end
 
-  defp answer({:error, {:partial_create, ticket, why}}, _ctx, _fun),
+  defp answer({:error, {:partial_create, ticket, why}}, _scope, _fun),
     do: {:error, "Created #{ticket["id"]}, but could not add its labels. #{why}"}
 
-  defp answer({:error, message}, _ctx, _fun) when is_binary(message), do: {:error, message}
-  defp answer({:error, reason}, _ctx, _fun), do: {:error, Ontic.Tools.Render.error(reason)}
+  defp answer({:error, message}, _scope, _fun) when is_binary(message), do: {:error, message}
+  defp answer({:error, reason}, _scope, _fun), do: {:error, Ontic.Tools.Render.error(reason)}
 end

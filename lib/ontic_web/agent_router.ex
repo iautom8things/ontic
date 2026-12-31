@@ -256,6 +256,9 @@ defmodule OnticWeb.AgentRouter do
     # The other reads of agents' tools (ontic.tools.reads_elsewhere).
     get "/tools/:tool", AgentController, :tool, log: false
 
+    # What agents' tools do here (ontic.tools.acts_elsewhere).
+    post "/tools/:tool", AgentController, :act, log: false
+
     # The board of a swarm that has a member there (ontic.swarms.linked).
     get "/swarms/:id", SwarmController, :show, log: false
 

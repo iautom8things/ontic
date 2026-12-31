@@ -1,7 +1,9 @@
 defmodule Ontic.Tools.Status.Elsewhere do
   @moduledoc """
-  A tool's question to another of the owner's machines (ontic.tools.status_elsewhere,
-  ontic.tools.reads_elsewhere): one GET through `Ontic.Fleet.AgentRpc` with the key of the caller's domain. It only reads.
+  A tool's call to another of the owner's machines through `Ontic.Fleet.AgentRpc`, with the key of
+  the caller's domain. `read/5` and `ask/5` send one GET, which only reads
+  (ontic.tools.status_elsewhere, ontic.tools.reads_elsewhere). `act/5` sends one POST, which that
+  machine does once (ontic.tools.acts_elsewhere).
   """
   alias Ontic.Fleet.AgentRpc
   alias Ontic.Tools.{Context, Schema}
@@ -31,6 +33,77 @@ defmodule Ontic.Tools.Status.Elsewhere do
     end
   end
 
+  @doc """
+  What `tool` does: `here`, or on the machine that `args` names, which does it by
+  `Ontic.Tools.ForLink.Acts`. When no answer comes back it is sent once more with the same id,
+  and that machine answers what it did the first time.
+  """
+  @spec act(String.t(), map(), Context.t(), String.t(), (-> result)) :: result
+        when result: {:ok, map()} | {:error, String.t()}
+  def act(tool, args, ctx, what, here) do
+    {instance, args} = Map.pop(args, "instance")
+
+    if instance in [nil, "", Ontic.Instances.name()] do
+      here.()
+    else
+      params = %{"args" => args, "request" => Ecto.UUID.generate()}
+
+      with {:ok, answer} <- post(instance, "/tools/" <> tool, params, ctx, what) do
+        answer = Map.new(answer, fn {key, value} -> {key, there(value, instance)} end)
+        {:ok, Map.put(answer, "instance", instance)}
+      end
+    end
+  end
+
+  # A read may borrow the key of the other domain. An act may not: it carries words there.
+  defp post(instance, path, params, ctx, what) do
+    domain = domain(ctx)
+
+    with {:ok, peer, key} <- reached(instance, ctx, what),
+         :ok <- own_domain(domain, key, instance, what) do
+      send = fn -> AgentRpc.ask(peer, key, :post, path, params, from(ctx)) end
+
+      case send.() do
+        {:ok, answer} ->
+          {:ok, answer}
+
+        {:cross_domain, other} ->
+          {:error, "The #{what} on #{instance} are in the #{other} domain."}
+
+        {:error, why} ->
+          {:error, why}
+
+        {:unsure, _why} ->
+          again(send)
+      end
+    end
+  end
+
+  # The first one can have been done, whatever keeps the second one from an answer.
+  defp again(send) do
+    case send.() do
+      {:ok, answer} -> {:ok, answer}
+      {_other, why} -> {:error, "#{why} It may have been done there. Look before you try again."}
+    end
+  end
+
+  defp own_domain(domain, domain, _instance, _what), do: :ok
+
+  defp own_domain(domain, key, instance, what),
+    do:
+      {:error,
+       "#{instance} holds only #{key} #{what}, which a #{domain} session cannot change from here."}
+
+  defp domain(ctx), do: if(Context.work?(ctx), do: :work, else: :personal)
+
+  defp from(ctx), do: %{agent: ctx.agent.slug || ctx.agent.id, session_id: ctx.session.id}
+
+  defp reached(instance, ctx, what) do
+    with {:ok, peer} <- AgentRpc.peer(instance),
+         {:ok, key} <- key_domain(domain(ctx), peer, what),
+         do: {:ok, peer, key}
+  end
+
   # An agent's page is only on its own machine.
   defp there(%{"path" => "/agents/" <> _} = row, _instance), do: Map.delete(row, "path")
 
@@ -47,12 +120,8 @@ defmodule Ontic.Tools.Status.Elsewhere do
   @spec ask(String.t(), String.t(), map(), Context.t(), String.t()) ::
           {:ok, map()} | {:error, String.t()}
   def ask(instance, path, params, ctx, what) do
-    domain = if Context.work?(ctx), do: :work, else: :personal
-    from = %{agent: ctx.agent.slug || ctx.agent.id, session_id: ctx.session.id}
-
-    with {:ok, peer} <- AgentRpc.peer(instance),
-         {:ok, key} <- key_domain(domain, peer, what) do
-      case AgentRpc.request(peer, key, :get, path, params, from) do
+    with {:ok, peer, key} <- reached(instance, ctx, what) do
+      case AgentRpc.request(peer, key, :get, path, params, from(ctx)) do
         {:ok, answer} ->
           {:ok, Map.merge(answer, %{"instance" => instance, "read_at" => DateTime.utc_now()})}
 

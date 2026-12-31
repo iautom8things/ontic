@@ -47,6 +47,8 @@ defmodule Ontic.Bw.Opened do
     command = input["command"] || input["cmd"]
 
     cond do
+      # A ticket on the board of another machine is not on one here.
+      input["instance"] not in [nil, "", Ontic.Instances.name()] -> []
       Track.shell?(name) and is_binary(command) -> said(Track.count(command, @create), output)
       Activity.call(name, input).tool == "bw.create" -> @json |> found(output) |> Enum.take(1)
       true -> []
