@@ -142,7 +142,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias OnticWeb.Live.Shell
   alias OnticWeb.LiveReply
   alias OnticWeb.Components.{LinkedAgentSheet, PrComponents, SideChatComponents}
-  alias OnticWeb.Components.{ThreadTrustComponents, WatchPrSheet}
+  alias OnticWeb.Components.{ThreadTrustComponents, WatchPrSheet, WorkerPeekDrawer}
   alias OnticWeb.{ChiefRest, SessionComponents}
 
   alias OnticWeb.ThreadLive.{
@@ -160,6 +160,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemoteHealth,
     RemoteMove,
     RemotePullRequests,
+    RemoteWorkers,
     RemoteTabs,
     RemoteUsage,
     SentCalls,
@@ -215,6 +216,10 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # How long an open Activity waits after news of its machine before it reads again.
   @news_ms 10_000
+
+  # How often Peek reads a worker that writes.
+  @peek_ms 3_000
+
   # A call that is not over.
   @going [:queued, :running, :waiting, :held]
   # What the header says before its machine sent it, and once it shows the thread no more.
@@ -1504,6 +1509,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       cards: %{},
       # The turns that asked the owner something, by id (`open_questions/2`).
       asking: %{},
+      # The lines among them that name a worker, by id (`RemoteWorkers`), and the one in Peek.
+      lines: %{},
+      peek: nil,
       # The rows of those entries, oldest first, and the newest turn among them that used a tool.
       rows: [],
       last_run: nil,
@@ -1910,7 +1918,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           %{clipped: true} = entry <- entries,
           into: socket.assigns.remote.prompts,
           do: {entry.id, entry}
-        )
+        ),
+      lines: RemoteWorkers.keep(socket.assigns.remote.lines, entries)
     )
     |> put_edited(entries, where)
     |> put_councils(entries)
@@ -2119,7 +2128,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     socket
-    |> put(rows: [], last_run: nil, said: %{}, cards: %{}, asking: %{})
+    |> put(rows: [], last_run: nil, said: %{}, cards: %{}, asking: %{}, lines: %{})
     |> put(first_day: first, last_day: last)
     |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"], earlier: false)
     |> put(newer: page["newer"] || :end, newer_loading: false, find: nil)
@@ -2143,7 +2152,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp to_the_end(%{assigns: %{remote: remote}} = socket) do
     socket
-    |> put(rows: [], last_run: nil, said: %{}, cards: %{}, asking: %{})
+    |> put(rows: [], last_run: nil, said: %{}, cards: %{}, asking: %{}, lines: %{})
     |> put(newer: nil, newer_loading: false, earlier: false)
     |> put(jumps: remote.jumps + 1, returning: true)
     |> draw_kept(Store.page(remote.instance, remote.slug))
@@ -2455,6 +2464,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply,
      socket
      |> close_council()
+     |> close_peek()
      |> clear_side()
      |> put(ref: nil, pid: nil, closed: true, gone: status == 404, loaded: true)
      # A read on its way finds none of these and is dropped.
@@ -2464,6 +2474,7 @@ defmodule OnticWeb.ThreadLive.Remote do
        said: %{},
        cards: %{},
        asking: %{},
+       lines: %{},
        councils: %{},
        rows: [],
        last_run: nil
@@ -2614,6 +2625,13 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> read_turn_in(@news_ms)}
   end
 
+  def handle_info({:remote_peek, key, ref}, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, peek: %{worker: %{ref: ^ref}}} -> {:noreply, read_peek(socket)}
+      _closed -> {:noreply, socket}
+    end
+  end
+
   # Stop on a row of Lineage, which offers only what this thread started.
   def handle_info({:stop_one, {:flow, id}}, socket),
     do: {:noreply, cancel_flow(socket, id)}
@@ -2646,6 +2664,48 @@ defmodule OnticWeb.ThreadLive.Remote do
         |> put(cards: Map.put(socket.assigns.remote.cards, card.id, card))
         |> stream_insert(:entries, card, update_only: true)
     end
+    |> refresh_lines(RemoteWorkers.changed(remote, focus))
+    |> refresh_peek()
+  end
+
+  # A worker that this thread started moved on there.
+  defp refresh_lines(socket, lines) do
+    for line <- lines, reduce: socket do
+      socket ->
+        socket
+        |> put(lines: Map.put(socket.assigns.remote.lines, line.id, line))
+        |> stream_insert(:entries, line, update_only: true)
+    end
+  end
+
+  # Peek keeps the worker it had when the snapshot has it no more.
+  defp refresh_peek(%{assigns: %{remote: %{peek: %{worker: was} = peek} = remote}} = socket) do
+    case RemoteWorkers.worker(remote.instance, was.ref, socket.assigns.domain_focus) do
+      ^was -> socket
+      nil -> socket
+      %{down: true} = now -> put(socket, peek: %{peek | worker: now})
+      now -> socket |> put(peek: %{peek | worker: now}) |> read_peek()
+    end
+  end
+
+  defp refresh_peek(socket), do: socket
+
+  # One read at a time. A worker that writes is read again while Peek is open.
+  defp read_peek(%{assigns: %{remote: %{peek: %{reading?: false} = peek} = remote}} = socket) do
+    %{instance: instance, key: key} = remote
+    ref = peek.worker.ref
+    if peek.timer, do: Process.cancel_timer(peek.timer)
+
+    socket
+    |> put(peek: %{peek | reading?: true, timer: nil})
+    |> start_async({:remote, :peek, {key, ref}}, fn -> Fleet.get_worker_peek(instance, ref) end)
+  end
+
+  defp read_peek(socket), do: socket
+
+  defp close_peek(%{assigns: %{remote: %{peek: peek}}} = socket) do
+    if peek && peek.timer, do: Process.cancel_timer(peek.timer)
+    put(socket, peek: nil)
   end
 
   defp listed?(%{instance: instance, slug: slug}) do
@@ -3091,6 +3151,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           said: %{},
           cards: %{},
           asking: %{},
+          lines: %{},
           rows: [],
           last_run: nil,
           newest: nil
@@ -3495,6 +3556,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     entries
     |> open_questions(socket)
+    |> RemoteWorkers.fill(remote, socket.assigns.domain_focus)
     |> RemotePullRequests.fill(remote, socket.assigns.domain_focus)
   end
 
@@ -3631,7 +3693,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       at: time(json["at"]),
       icon: if(is_binary(icon) and icon =~ ~r/\Ahero-[a-z-]+\z/, do: icon),
       open: if(is_binary(open), do: Fleet.thread_path(instance, open)),
-      council_id: if(is_binary(json["council"]), do: json["council"])
+      council_id: if(is_binary(json["council"]), do: json["council"]),
+      worker_ref: if(is_binary(json["worker"]), do: json["worker"]),
+      worker: nil
     }
   end
 
@@ -5010,13 +5074,31 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("remote_" <> action, %{"instance" => name, "ticket" => ref}, socket)
       when action in ~w(stop retry start_now dismiss) do
-    with %{instance: ^name, ref: ^ref, down: false} = worker <- socket.assigns.remote.worker,
+    %{worker: own, peek: peek, lines: lines} = socket.assigns.remote
+    shown = [own, peek && peek.worker | for({_id, line} <- lines, do: line.worker)]
+
+    with %{down: false} = worker <- Enum.find(shown, &match?(%{instance: ^name, ref: ^ref}, &1)),
          true <- Fleet.in_focus?(worker.domain, socket.assigns.domain_focus) do
       {:noreply, OnticWeb.WorkerCards.operate(socket, name, action, ref)}
     else
       _ -> {:noreply, put_flash(socket, :error, "That worker changed on #{name}. Look again.")}
     end
   end
+
+  def handle_event("peek_linked_worker", %{"ticket" => ref}, socket) when is_binary(ref) do
+    %{instance: instance} = socket.assigns.remote
+
+    case RemoteWorkers.worker(instance, ref, socket.assigns.domain_focus) do
+      %{down: false, peek?: true} = worker ->
+        peek = %{worker: worker, read: nil, reading?: false, timer: nil}
+        {:noreply, socket |> close_peek() |> put(peek: peek) |> read_peek()}
+
+      _away ->
+        {:noreply, put_flash(socket, :error, "That worker changed on #{instance}. Look again.")}
+    end
+  end
+
+  def handle_event("close_worker_peek", _params, socket), do: {:noreply, close_peek(socket)}
 
   # Only what this thread's own lists show, by the names that machine gave.
   def handle_event("stop_linked_helper", %{"id" => id}, socket) do
@@ -5466,6 +5548,27 @@ defmodule OnticWeb.ThreadLive.Remote do
     case result do
       {:ok, {:ok, _flow}} -> {:noreply, stopped(socket, :info, "Flow cancelled on #{instance}.")}
       failed -> {:noreply, put_flash(socket, :error, refused(failed, instance))}
+    end
+  end
+
+  def handle_async({:remote, :peek, {key, ref}}, result, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, instance: name, peek: %{worker: %{ref: ^ref}} = peek} ->
+        read =
+          case result do
+            {:ok, {:ok, %{"calls" => _calls} = told}} -> told
+            {:ok, {:error, :offline}} -> Reach.away(name)
+            _no_answer -> "#{name} did not answer. Open this again to ask again."
+          end
+
+        timer =
+          if is_map(read) and read["live"] == true,
+            do: Process.send_after(self(), {:remote_peek, key, ref}, @peek_ms)
+
+        {:noreply, put(socket, peek: %{peek | read: read, reading?: false, timer: timer})}
+
+      _closed ->
+        {:noreply, socket}
     end
   end
 
@@ -6524,6 +6627,10 @@ defmodule OnticWeb.ThreadLive.Remote do
           only={tabs(@remote)}
           of={{:linked, Map.take(@remote, [:instance, :slug])}}
         />
+        <WorkerPeekDrawer.drawer
+          :if={@remote.peek}
+          peek={WorkerPeekDrawer.linked(@remote.peek.worker, @remote.peek.read)}
+        />
         <.live_component
           :if={@remote.watching}
           module={WatchPrSheet}
@@ -6793,7 +6900,9 @@ defmodule OnticWeb.ThreadLive.Remote do
                   data-provisional={entry[:provisional]}
                   data-row={ThreadComponents.row_kind(entry)}
                   data-copy-row={entry[:reply_run] != nil}
-                  hidden={entry.type == :pull_request and entry.group == nil}
+                  hidden={
+                    (entry.type == :pull_request and entry.group == nil) or entry[:worker] == :gone
+                  }
                   class="min-w-0"
                 >
                   <.run_line
@@ -6808,6 +6917,11 @@ defmodule OnticWeb.ThreadLive.Remote do
                     :if={entry.type == :pull_request and entry.group != nil}
                     id={entry.id}
                     group={entry.group}
+                  />
+                  <OnticWeb.WorkerComponents.remote_worker_object
+                    :if={is_map(entry[:worker])}
+                    worker={entry.worker}
+                    line={entry.id}
                   />
                   <.not_shown
                     :if={entry.type == :not_shown}
@@ -6824,7 +6938,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   <.entry
                     :if={
                       entry.type not in ~w(remote_run pull_request not_shown proposal council)a and
-                        not waits?(entry)
+                        not waits?(entry) and entry[:worker] == nil
                     }
                     entry={entry}
                     facts={entry[:facts] || %{}}

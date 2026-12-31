@@ -2,7 +2,7 @@ defmodule OnticWeb.Components.LinkedWorker do
   @moduledoc """
   The lower half of the card of a worker on a linked machine (ontic.workers.linked_card), drawn by
   `OnticWeb.WorkerComponents.remote_worker_object/1` on /workers, on a project and in the worker's
-  thread: its buttons, its ticket, what its worktree setup said, "Run it again on" with the logins
+  thread, and in the thread that started one that broke: its buttons, its ticket, what its worktree setup said, "Run it again on" with the logins
   that machine offers, and More details with Watch PR or Stop watching.
 
   The snapshot has the short facts of the card. The rest comes from that machine
@@ -28,18 +28,19 @@ defmodule OnticWeb.Components.LinkedWorker do
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
-    %{worker: worker, state: state, in_thread: in_thread} = assigns
-    # The turn that ended in the thread has the logins there.
+    %{worker: worker, state: state, in_thread: in_thread, line?: line?} = assigns
+
+    # The turn that ended in the thread has the logins there, and a line of another thread is short.
     broke? = state == :ended_early and worker[:failure][:reason] in [:quota, :login_expired]
 
     {:ok,
      socket
      |> assign(assigns)
      |> assign(
-       row?: not in_thread,
+       row?: not in_thread and not line?,
        actionable?: assigns.live? or state in [:failed, :ended_early],
        reads?: assigns.acts?,
-       choose?: assigns.acts? and broke? and not in_thread,
+       choose?: assigns.acts? and broke? and not in_thread and not line?,
        ticket_path: ticket_path(worker),
        pr_action: WorkerComponents.pr_action(worker[:pr_number], worker[:stage], worker[:watch])
      )
@@ -303,12 +304,25 @@ defmodule OnticWeb.Components.LinkedWorker do
             id={@card <> "-open"}
             navigate={@thread_path}
             size="sm"
-            class="max-desk:hidden"
+            class={if @row?, do: "max-desk:hidden", else: "max-desk:flex-1"}
           >
             Open thread
           </.button>
           <.button
-            :if={@worker.session_id && !@in_thread}
+            :if={@line? and @worker[:peek?] == true}
+            id={@card <> "-peek"}
+            intent={:tertiary}
+            phx-click="peek_linked_worker"
+            phx-value-ticket={@worker.ref}
+            size="sm"
+            disabled={@worker.down}
+            aria-describedby={@worker.down && @card <> "-down"}
+            class="max-desk:flex-1"
+          >
+            Peek
+          </.button>
+          <.button
+            :if={@worker.session_id && @row?}
             id={"peer-session-row-" <> Ontic.Fleet.Remote.key(@worker.instance, @worker.session_id)}
             intent={:tertiary}
             navigate={Ontic.Fleet.Remote.session_path(@worker.instance, @worker.session_id)}

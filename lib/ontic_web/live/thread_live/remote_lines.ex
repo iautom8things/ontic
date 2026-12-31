@@ -83,7 +83,9 @@ defmodule OnticWeb.ThreadLive.RemoteLines do
         do: {"#{name} stopped early.", %{"open" => entry.ticket_ref}},
         else: {String.trim("#{name} did not start. #{why(worker.error)}"), %{}}
 
-    [line(entry.id, words, entry.at, Map.put(more, "inner", true))]
+    # A page that knows `worker` draws its card in place of the words (`RemoteWorkers`).
+    more = Map.merge(more, %{"inner" => true, "worker" => entry.ticket_ref})
+    [line(entry.id, words, entry.at, more)]
   end
 
   def started(%{type: :swarm, swarm: swarm} = entry) do

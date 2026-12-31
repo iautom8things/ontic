@@ -1119,12 +1119,32 @@ const checks = [
     for (const words of [
       "Fresh session. Carried",
       "Claude Opus answered.",
-      "The worker Read the paper lists did not start. The folder is gone.",
-      "The worker Count the paper lists stopped early.",
       "Started a swarm of 2 agents on one price list for all shops"
     ]) await lines.filter({hasText: words}).first().waitFor({timeout: 10000})
-    must(await lines.filter({hasText: "did not start"}).getByRole("link").count() === 0, "A worker without a thread has a link")
-    await lines.filter({hasText: "Count the paper lists"}).getByText("Open its thread").click()
+    // A worker that broke has its card, as in a thread here, and Peek.
+    const cards = page.locator("#entries section[id^=worker-line-]")
+    const [none, early] = ["Read the paper lists", "Count the paper lists"].map(title => cards.filter({hasText: title}))
+    await none.getByText("The folder is gone.").waitFor()
+    must(await none.getByRole("link", {name: "Open thread"}).count() === 0, "A worker without a thread has a link")
+    await early.getByText("Quota used up").first().waitFor()
+    for (const [size, width, height] of [["desk", 1280, 900], ["phone", 390, 844]]) {
+      await page.setViewportSize({width, height})
+      await early.getByRole("button", {name: "Peek"}).scrollIntoViewIfNeeded()
+      await wait(400)
+      await page.screenshot({path: path.join(proof, "linked-failed-worker-" + size + ".png")})
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      must(wide <= 0, "The cards scroll sideways by " + wide)
+      await early.getByRole("button", {name: "Peek"}).click()
+      const peek = page.locator("#worker-peek-drawer")
+      await peek.getByText("Count the paper lists").first().waitFor()
+      await peek.getByText("Asking buildbox.").waitFor({state: "detached"})
+      await wait(400)
+      await page.screenshot({path: path.join(proof, "linked-peek-" + size + ".png")})
+      await page.locator("#worker-peek-close").click()
+      await peek.waitFor({state: "detached"})
+    }
+    await page.setViewportSize({width: 1280, height: 900})
+    await early.getByRole("link", {name: "Open thread"}).click()
     await page.waitForURL(/\/instances\/buildbox\/chat\/lists-2/)
     await page.locator("#thread").getByText("Count the paper lists").filter({visible: true}).first().waitFor()
     await page.screenshot({path: path.join(proof, "linked-lines-worker.png")})

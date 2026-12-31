@@ -1235,13 +1235,17 @@ defmodule OnticWeb.WorkerComponents do
   attr :in_thread, :boolean, default: false
   attr :menu, :boolean, default: false, doc: "whether the page opens a menu for the card"
 
+  attr :line, :string,
+    default: nil,
+    doc: "the line of a thread it stands for, in the thread that started the worker"
+
   def remote_worker_object(assigns) do
-    %{worker: w} = assigns
-    state = Enum.find(@remote_states, :queued, &(Atom.to_string(&1) == w.state))
+    %{worker: w, line: line} = assigns
+    state = remote_state(w)
 
     assigns =
       assign(assigns,
-        id: "worker-" <> w.key,
+        id: if(line, do: "worker-line-" <> line, else: "worker-" <> w.key),
         state: state,
         state_text: failure_text(w[:failure]) || remote_state_text(w.state, w.cap, w.instance),
         error: w[:failure] && w.failure.error,
@@ -1250,7 +1254,7 @@ defmodule OnticWeb.WorkerComponents do
         live?: state in @remote_live,
         started: remote_started(w, state),
         chip: pr_chip(%{pr: w[:watch]}),
-        row?: not assigns.in_thread,
+        row?: not assigns.in_thread and line == nil,
         # The owner shows this machine what such a worker does, and no more.
         acts?: w[:shared?] != true,
         thread_path: if(!assigns.in_thread, do: Ontic.Fleet.Remote.thread_path(w.instance, w.ref))
@@ -1461,6 +1465,7 @@ defmodule OnticWeb.WorkerComponents do
           live?={@live?}
           acts?={@acts?}
           in_thread={@in_thread}
+          line?={@line != nil}
           thread_path={@thread_path}
           failure={@state in [:failed, :ended_early] && remote_failure(@worker, @state)}
         />
@@ -1468,6 +1473,11 @@ defmodule OnticWeb.WorkerComponents do
     </section>
     """
   end
+
+  @doc "The state of a peer's worker, a row of `Ontic.Fleet.Remote.workers/1`."
+  @spec remote_state(map()) :: atom()
+  def remote_state(%{state: state}),
+    do: Enum.find(@remote_states, :queued, &(Atom.to_string(&1) == state))
 
   defp remote_started(%{started: %{at: at} = started}, state) when at != nil,
     do: started_words(state, started.by, at, started.position, DateTime.utc_now())
@@ -1514,8 +1524,9 @@ defmodule OnticWeb.WorkerComponents do
   defp ask_hint(:merged), do: "What did this change?"
   defp ask_hint(_ended_or_idle), do: "What is left to do?"
 
-  # What a peer worker's Diagnose sends: what its machine's snapshot says.
-  defp remote_failure(worker, state) do
+  @doc "What a peer worker's Diagnose sends: what its machine's snapshot says."
+  @spec remote_failure(map(), :failed | :ended_early) :: map()
+  def remote_failure(worker, state) do
     {what, error, modules} =
       case state do
         :failed ->

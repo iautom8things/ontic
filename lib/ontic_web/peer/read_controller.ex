@@ -365,6 +365,8 @@ defmodule OnticWeb.Peer.ReadController do
         "worker_pins" => true,
         # A worker's card there can ask for the rest (ontic.workers.linked_card).
         "worker_card" => true,
+        # And Peek there for what the worker does now.
+        "worker_peek" => true,
         "thread_pictures" => true,
         # A card here takes the owner's own words as the answer, and a note after it.
         "own_words" => true,

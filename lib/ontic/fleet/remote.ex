@@ -1396,6 +1396,7 @@ defmodule Ontic.Fleet.Remote do
         watch: watches[ref],
         board: present(worker["board"]),
         card?: get_in(snapshot, ["capabilities", "worker_card"]) == true,
+        peek?: get_in(snapshot, ["capabilities", "worker_peek"]) == true,
         cap: get_in(snapshot, ["capabilities", "worker_cap"]),
         last_action: worker["last_action"],
         project: worker["project"],
@@ -4030,10 +4031,15 @@ defmodule Ontic.Fleet.Remote do
   """
   @spec get_worker(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get_worker(instance, ref),
-    do:
-      get(instance, "/peer/v1/operator/workers/" <> URI.encode(ref, &URI.char_unreserved?/1),
-        receive_timeout: @update_ms
-      )
+    do: get(instance, worker_url(ref), receive_timeout: @update_ms)
+
+  @doc "Reads what Peek shows of a peer's worker: `GET /peer/v1/operator/workers/:ref/peek`."
+  @spec get_worker_peek(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_worker_peek(instance, ref),
+    do: get(instance, worker_url(ref) <> "/peek", receive_timeout: @update_ms)
+
+  defp worker_url(ref),
+    do: "/peer/v1/operator/workers/" <> URI.encode(ref, &URI.char_unreserved?/1)
 
   @doc """
   Asks a peer what the conversations of `keys` do now, by key. An older Ontic has no such page.

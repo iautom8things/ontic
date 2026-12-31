@@ -98,6 +98,7 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :start_now} => :worker,
     {OperatorController, :retry_worker} => :worker,
     {WorkerController, :show} => :worker,
+    {WorkerController, :peek} => :worker,
     {OperatorController, :pr_watch_check_now} => :narrowed,
     {OperatorController, :pr_watch_stop} => :narrowed,
     {OperatorController, :pr_watch_start} => :watch,
