@@ -17,16 +17,22 @@ defmodule OnticWeb.ProjectLive.LinkedTruth do
   alias OnticWeb.LinkedTruth
   alias OnticWeb.ProjectLive.Truth
 
-  def new, do: %{date: nil, changes?: false, found: nil, silent: nil}
+  def new, do: %{date: nil, changes?: false, list: "current", found: nil, silent: nil}
 
-  @doc "Takes the day from the page's address. Another one starts empty."
+  @doc """
+  Takes the day, or which decisions to list, from the page's address. Another day starts empty.
+  """
   def pick(truth, params) do
     date = if Truth.at(params["date"]), do: params["date"]
     changes? = date != nil and params["view"] == "changes"
 
-    if {date, changes?} == {truth.date, truth.changes?},
-      do: truth,
-      else: %{new() | date: date, changes?: changes?}
+    truth =
+      if {date, changes?} == {truth.date, truth.changes?},
+        do: truth,
+        else: %{new() | date: date, changes?: changes?}
+
+    list = if date == nil and params["view"] in ~w(attention history), do: params["view"]
+    %{truth | list: list || "current"}
   end
 
   @doc "Reads it when the project there was read and is not only shared with this machine."
@@ -50,20 +56,23 @@ defmodule OnticWeb.ProjectLive.LinkedTruth do
 
   defp change(socket, changes), do: update(socket, :truth, &Map.merge(&1, Map.new(changes)))
 
-  @doc "The page's address with the fact `ref` of that machine open, or with none."
-  def path(instance, slug, tab, truth, ref \\ nil) do
-    query =
-      [
-        tab: if(tab != "overview", do: tab),
-        date: if(tab == "truth", do: truth.date),
-        view: if(tab == "truth" and truth.changes?, do: "changes"),
-        fact: ref
-      ]
-      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+  @doc "The page's address at `tab`, with `more` such as the ref of a `fact` there to open."
+  def path(instance, slug, tab, truth, more \\ []) do
+    place = [
+      tab: if(tab != "overview", do: tab),
+      date: if(tab == "truth", do: truth.date),
+      view: if(tab == "truth", do: view(truth))
+    ]
+
+    query = for {_key, value} = pair <- place ++ more, value != nil, do: pair
 
     base = Remote.project_path(instance, slug)
     if query == [], do: base, else: base <> "?" <> URI.encode_query(query)
   end
+
+  defp view(%{changes?: true}), do: "changes"
+  defp view(%{list: "current"}), do: nil
+  defp view(%{list: list}), do: list
 
   attr :truth, :map, required: true
   attr :instance, :string, required: true
@@ -76,7 +85,7 @@ defmodule OnticWeb.ProjectLive.LinkedTruth do
     # A fact that both machines keep opens on this one, as everywhere.
     href = fn
       %{here: "" <> here} -> ~p"/memory?#{%{"fact" => here}}"
-      %{ref: ref} -> path(assigns.instance, assigns.slug, "truth", truth, ref)
+      %{ref: ref} -> path(assigns.instance, assigns.slug, "truth", truth, fact: ref)
     end
 
     assigns =
@@ -90,7 +99,8 @@ defmodule OnticWeb.ProjectLive.LinkedTruth do
               changes?: truth.changes?,
               brief: found.brief,
               capped?: found.capped?,
-              empty?: found.rows == []
+              empty?: found.rows == [],
+              health: found.health
             },
         links:
           for link <- (found && found.links) || [] do
@@ -136,7 +146,9 @@ defmodule OnticWeb.ProjectLive.LinkedTruth do
         name={@name}
         links={@links}
         phx-mounted={JS.ignore_attributes("open")}
-      />
+      >
+        <Truth.health :if={@shown.health} stats={@shown.health} base={@base} />
+      </Truth.compare>
       <section :if={@shown && @shown.at} class="min-w-0">
         <Truth.heading truth={@shown} />
         <div id="truth-rows" data-rows>

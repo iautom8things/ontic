@@ -1,7 +1,8 @@
 defmodule OnticWeb.MemoryLive.Linked do
   @moduledoc """
   The facts or decisions of one linked machine on /memory (ontic.web.shell.req.linked_memory), or
-  with `project` those of one project on its page there (ontic.web.project.req.linked_facts).
+  with `project` those of one project on its page there (ontic.web.project.req.linked_facts), all
+  of them or a `list` (ontic.web.project.req.linked_truth_lists).
   It asks that machine through `OnticWeb.LinkedMemory` when it opens, when a filter changes and
   after each tap. A row opens in its place with Confirm, Correct and Retract. One that this
   machine has too opens here, since both keep it the same.
@@ -31,7 +32,7 @@ defmodule OnticWeb.MemoryLive.Linked do
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
-    wanted = {assigns.machine, Map.take(assigns, [:tab, :q, :domain, :review, :project])}
+    wanted = {assigns.machine, Map.take(assigns, [:tab, :q, :domain, :review, :project, :list])}
     changed? = wanted != socket.assigns.wanted
     socket = assign(socket, Map.take(assigns, [:id, :machine, :tab, :glyphs]))
 
@@ -353,6 +354,12 @@ defmodule OnticWeb.MemoryLive.Linked do
       <p :if={@row.fact.status == :conflict} class="text-meta text-graphite">
         Two values disagree. Its card on Home settles that.
       </p>
+      <p
+        :if={@row.fact.retired_at != nil or @row.fact.status == :replaced}
+        class="text-meta text-graphite"
+      >
+        It no longer holds on {@machine}.
+      </p>
     </div>
     """
   end
@@ -362,6 +369,14 @@ defmodule OnticWeb.MemoryLive.Linked do
   defp act_words(:correct, _fact), do: "Correct"
   defp act_words(:retire, %{predicate: "agreement"}), do: "Retire"
   defp act_words(:retire, _fact), do: "Retract"
+
+  defp empty({machine, %{list: "attention", q: ""}}, _tab),
+    do: "No decision needs attention on #{machine}."
+
+  defp empty({machine, %{list: "history", q: ""}}, _tab),
+    do: "No decision was replaced on #{machine} yet."
+
+  defp empty({machine, %{list: "" <> _, q: ""}}, _tab), do: "#{machine} has no such facts now."
 
   defp empty({machine, %{project: _, q: ""}}, tab),
     do: "No #{tab} in this project on #{machine} yet."

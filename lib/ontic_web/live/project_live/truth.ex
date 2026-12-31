@@ -1,7 +1,8 @@
 defmodule OnticWeb.ProjectLive.Truth do
   @moduledoc """
   Project facts at a recorded time, and how they differ from today. The parts that a project on a
-  linked machine has too (ontic.web.project.req.linked_truth) are `compare/1` and `heading/1`.
+  linked machine has too (ontic.web.project.req.linked_truth) are `compare/1`, `health/1`,
+  `filter/1` and `heading/1`.
   """
   use OnticWeb, :html
   import OnticWeb.FactComponents
@@ -11,7 +12,11 @@ defmodule OnticWeb.ProjectLive.Truth do
 
   alias Ontic.Ontology.Resolver
 
-  def decisions(project, view, search, labels) do
+  @doc """
+  The decisions of `project` that `view` lists, each with why it needs attention or what replaced
+  it. `only` is the one domain of a link, for what such a link may see.
+  """
+  def decisions(project, view, search, labels, only \\ nil) do
     group =
       case view do
         "attention" -> :attention
@@ -20,7 +25,7 @@ defmodule OnticWeb.ProjectLive.Truth do
       end
 
     query = String.downcase(String.trim(search))
-    agreements = Resolver.agreements(project)
+    agreements = Resolver.agreements(project, only)
     facts = Map.fetch!(agreements, group)
 
     rows =
@@ -181,19 +186,7 @@ defmodule OnticWeb.ProjectLive.Truth do
         />
       </.form>
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <.segmented
-          id="decision-filter"
-          name="filter"
-          label="Decisions"
-          value={@truth.filter}
-          wrap
-          on_pick="decision-filter"
-          options={[
-            %{value: "current", label: "Current"},
-            %{value: "attention", label: "Needs attention"},
-            %{value: "history", label: "History"}
-          ]}
-        />
+        <.filter value={@truth.filter} />
         <.button
           id="truth-add-decision"
           intent={:secondary}
@@ -205,30 +198,7 @@ defmodule OnticWeb.ProjectLive.Truth do
         </.button>
       </div>
       <.compare truth={@truth} base={@base} name={@project.name} links={!@panel && @links}>
-        <h2 class="mt-4 text-body font-semibold">Truth Health today</h2>
-        <div class="mt-1">
-          <div :for={
-            {key, label} <- [
-              {"conflict", "Resolve conflicts"},
-              {"changed", "Check edits"},
-              {"unreviewed", "Review facts"},
-              {"gone", "Check missing sources"}
-            ]
-          }>
-            <.button
-              :if={@stats[key] > 0}
-              patch={@base <> "?review=" <> key}
-              intent={:tertiary}
-              size="sm"
-            >
-              {label}
-              <.badge>{@stats[key]}</.badge>
-            </.button>
-            <p :if={@stats[key] == 0} class="flex items-center gap-2 py-1 text-meta text-ink-2">
-              <.icon name="hero-check-mini" class="size-4" />{label}
-            </p>
-          </div>
-        </div>
+        <.health stats={@stats} base={@base} />
       </.compare>
       <section>
         <.heading truth={@truth} />
@@ -280,6 +250,60 @@ defmodule OnticWeb.ProjectLive.Truth do
           <% end %>
         </div>
       </section>
+    </div>
+    """
+  end
+
+  attr :value, :string, required: true
+
+  @doc "Which decisions the tab lists."
+  def filter(assigns) do
+    ~H"""
+    <.segmented
+      id="decision-filter"
+      name="filter"
+      label="Decisions"
+      value={@value}
+      wrap
+      on_pick="decision-filter"
+      options={[
+        %{value: "current", label: "Current"},
+        %{value: "attention", label: "Needs attention"},
+        %{value: "history", label: "History"}
+      ]}
+    />
+    """
+  end
+
+  attr :stats, :map, required: true
+  attr :base, :string, required: true, doc: "the project's page"
+
+  @doc "Truth Health: how many facts wait for what, each count leading to its facts."
+  def health(assigns) do
+    ~H"""
+    <h2 class="mt-4 text-body font-semibold">Truth Health today</h2>
+    <div id="truth-health" class="mt-1">
+      <div :for={
+        {key, label} <- [
+          {"conflict", "Resolve conflicts"},
+          {"changed", "Check edits"},
+          {"unreviewed", "Review facts"},
+          {"gone", "Check missing sources"}
+        ]
+      }>
+        <.button
+          :if={@stats[key] > 0}
+          patch={@base <> "?review=" <> key}
+          intent={:tertiary}
+          size="sm"
+        >
+          {label}
+          <.badge>{@stats[key]}</.badge>
+        </.button>
+        <p :if={@stats[key] == 0} class="flex items-center gap-2 py-1 text-meta text-ink-2">
+          <.icon name="hero-check-mini" class="size-4" />{label}
+        </p>
+      </div>
     </div>
     """
   end

@@ -314,7 +314,11 @@ defmodule Ontic.Ontology.Resolver do
     %{projection | reference: Enum.reject(references, &MapSet.member?(affected, &1.id))}
   end
 
-  def agreements(project) do
+  @doc """
+  The decisions of a project: `current`, those that need `attention` and the `history`. `only` is
+  the one domain of a link, for what such a link may see (`Ontology.of_domain/2`).
+  """
+  def agreements(project, only \\ nil) do
     ids = Projects.node_ids(project)
 
     from([fact: f, subject: s, object: o] in Ontology.project_history_query(project.domain),
@@ -326,6 +330,7 @@ defmodule Ontic.Ontology.Resolver do
       order_by: [desc: f.inserted_at, asc: f.ref],
       preload: [subject: s, object_node: o]
     )
+    |> Ontology.of_domain(only)
     |> Repo.all()
     |> attach_agreement_flags(project.domain == :personal)
     |> then(fn facts ->

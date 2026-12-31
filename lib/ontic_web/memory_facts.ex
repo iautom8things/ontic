@@ -17,7 +17,8 @@ defmodule OnticWeb.MemoryFacts do
 
   @typedoc """
   What to list: `tab` facts or decisions, the words `q`, and the filters as the page's address has
-  them. `only` is the one domain of a link, for what such a link may see.
+  them. `only` is the one domain of a link, for what such a link may see, and `ids` a query of the
+  facts to choose from.
   """
   @type wanted :: %{
           required(:tab) => String.t(),
@@ -28,6 +29,7 @@ defmodule OnticWeb.MemoryFacts do
           required(:review_filter) => String.t(),
           required(:subject_filter) => String.t() | nil,
           optional(:only) => :work | :personal | nil,
+          optional(:ids) => Ecto.Query.t(),
           optional(any()) => any()
         }
 
@@ -164,6 +166,7 @@ defmodule OnticWeb.MemoryFacts do
       |> seen_by(wanted[:only])
       |> filter_domain(wanted.domain)
       |> filter_project(wanted.project_filter)
+      |> filter_ids(wanted[:ids])
 
     in_scope
     |> then(fn query ->
@@ -250,6 +253,9 @@ defmodule OnticWeb.MemoryFacts do
   end
 
   defp filter_project(query, _other), do: query
+
+  defp filter_ids(query, nil), do: query
+  defp filter_ids(query, ids), do: where(query, [fact: f], f.id in subquery(ids))
 
   defp filter_kind(query, "facts", kind) when is_binary(kind) and kind != "",
     do: where(query, [subject: s], s.kind_key == ^kind)

@@ -360,6 +360,7 @@ defmodule OnticWeb.Peer.ReadController do
         "project_accounts" => true,
         "project_timeline" => true,
         "project_truth" => true,
+        "project_list" => true,
         "project_fact" => true,
         "telemetry" => true,
         "artifacts" => true,

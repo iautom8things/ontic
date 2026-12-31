@@ -23,7 +23,8 @@ defmodule OnticWeb.LinkedTruth do
           brief: [{String.t(), String.t()}],
           links: [map()],
           rows: [map()],
-          capped?: boolean()
+          capped?: boolean(),
+          health: %{String.t() => non_neg_integer()} | nil
         }
 
   ## The machine that answers
@@ -59,7 +60,8 @@ defmodule OnticWeb.LinkedTruth do
          # Without a day the list of decisions stands there instead.
          "rows" =>
            if(truth.at, do: Enum.map(truth.rows, &row_json(&1, project, labels)), else: []),
-         "capped" => truth.capped?
+         "capped" => truth.capped?,
+         "health" => project |> Facts.stats(only) |> Map.take(Facts.reviews())
        }}
     end
   end
@@ -117,7 +119,8 @@ defmodule OnticWeb.LinkedTruth do
            ),
          links: links(json["links"]),
          rows: rows(json["rows"], domains),
-         capped?: json["capped"] == true
+         capped?: json["capped"] == true,
+         health: health(json["health"])
        }}
     else
       nil -> {:error, LinkedAsk.away(name, "map and changes")}
@@ -125,6 +128,16 @@ defmodule OnticWeb.LinkedTruth do
       {:error, why} -> {:error, if(date != nil or lists?(name), do: why)}
     end
   end
+
+  defp health(%{} = counts) do
+    counts = Map.take(counts, Facts.reviews())
+
+    if map_size(counts) == length(Facts.reviews()) and
+         Enum.all?(counts, fn {_key, count} -> is_integer(count) end),
+       do: counts
+  end
+
+  defp health(_none), do: nil
 
   # A machine that cannot list the decisions either is named by that list.
   defp lists?(name),
