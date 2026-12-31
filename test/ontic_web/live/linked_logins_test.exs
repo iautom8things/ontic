@@ -42,14 +42,31 @@ defmodule OnticWeb.LinkedLoginsTest do
         set = Agent.get(set, & &1)
         # A login without direct messages stays without.
         logins = for l <- logins, do: Map.merge(l, Map.reject(set, fn {k, _} -> l[k] == nil end))
-        Req.Test.json(conn, %{services: [%{provider: "harbor", missing: nil, logins: logins}]})
+        services = [%{provider: "harbor", missing: nil, logins: logins}]
+
+        told =
+          for source <- Keyword.get(opts, :told, []),
+              do: Map.put(source, "on", Map.get(set, source["id"], source["on"]))
+
+        json = if opts[:told], do: %{services: services, told: told}, else: %{services: services}
+        Req.Test.json(conn, json)
 
       %{method: "POST", request_path: "/peer/v1/operator/event_logins"} = conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
         tapped = Jason.decode!(body)
         send(test, {:tapped, tapped})
         {status, answer} = Keyword.get(opts, :reply, {200, %{"done" => true}})
-        if status == 200, do: Agent.update(set, &Map.merge(&1, Map.take(tapped, ~w(on direct))))
+
+        if status == 200 do
+          now =
+            case tapped do
+              %{"id" => id, "outside_text" => on?} -> %{id => on?}
+              login -> Map.take(login, ~w(on direct))
+            end
+
+          Agent.update(set, &Map.merge(&1, now))
+        end
+
         conn |> Plug.Conn.put_status(status) |> Req.Test.json(answer)
 
       conn ->
@@ -131,6 +148,34 @@ defmodule OnticWeb.LinkedLoginsTest do
     })
 
     refute_received {:tapped, _}
+  end
+
+  test "text from outside authors goes on and off there for each login its agents hear",
+       %{conn: conn} do
+    own = %{"id" => "s1", "provider" => "harbor", "workspace" => "southgate", "login" => "robin"}
+    own = Map.merge(own, %{"domain" => "work", "on" => false})
+    diary = %{own | "id" => "s2", "workspace" => "diary", "domain" => "personal"}
+    annex!([login(%{"on" => true})], told: [own, diary])
+    view = open(conn)
+    assert has_element?(view, "#outside-text-on-annex", "southgate, as robin")
+    refute render(view) =~ "diary"
+
+    for on? <- [true, false] do
+      view |> element("#outside-text-annex-s1[aria-checked=#{not on?}]") |> render_click()
+      assert_receive {:tapped, %{"id" => "s1", "outside_text" => ^on?}}
+      render_async(view)
+      assert has_element?(view, "#outside-text-annex-s1[aria-checked=#{on?}]")
+    end
+
+    render_hook(view, "toggle_outside_text_there", %{"machine" => "annex", "id" => "s2"})
+    refute_received {:tapped, _}
+  end
+
+  test "an older Ontic there has the switch for text from outside itself", %{conn: conn} do
+    annex!([login(%{"on" => true})])
+    view = open(conn)
+    refute has_element?(view, "#outside-text-on-annex")
+    assert has_element?(view, "#services-on-annex", "the switch for text from outside authors")
   end
 
   test "what that machine refuses stands at the login", %{conn: conn} do

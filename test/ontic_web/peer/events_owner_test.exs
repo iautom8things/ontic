@@ -172,7 +172,7 @@ defmodule OnticWeb.Peer.EventsOwnerTest do
       Ontic.TestEnv.put(:events_stub_accounts, %{work: [], personal: []})
       Ontic.TestEnv.put(:events_stub_missing, {:absent, "There is no login at all."})
       for s <- Events.connected(), do: Events.disconnect(s.id)
-      assert ask(:get, "/event_logins") == %{"services" => []}
+      assert %{"services" => []} = ask(:get, "/event_logins")
 
       link!(["work", "personal"])
 
@@ -221,6 +221,24 @@ defmodule OnticWeb.Peer.EventsOwnerTest do
 
       ask(:post, "/event_logins", Map.put(@work, "direct", false), 403, "agent_work")
       assert direct?.("northstar")
+    end
+
+    test "a tap turns text from outside authors on and off, never for the other domain or an agent" do
+      id = fn workspace -> Enum.find(Events.connected(), &(&1.workspace == workspace)).id end
+      tap = &%{"id" => &1, "outside_text" => &2}
+      work = id.("northstar")
+
+      for on? <- [true, false, true] do
+        ask(:post, "/event_logins", tap.(work, on?))
+        assert %{"told" => [%{"id" => ^work, "on" => ^on?}]} = ask(:get, "/event_logins")
+      end
+
+      gone = ask(:post, "/event_logins", tap.(Ecto.UUID.generate(), true), 422)
+      assert ask(:post, "/event_logins", tap.(id.("home"), true), 422) == gone
+      refute Enum.find(Events.connected(), &(&1.workspace == "home")).outside_text
+
+      ask(:post, "/event_logins", tap.(work, false), 403, "agent_work")
+      assert Enum.find(Events.connected(), &(&1.id == work)).outside_text
     end
 
     test "one names its places, and one of the other domain reads as gone" do

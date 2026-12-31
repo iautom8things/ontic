@@ -36,11 +36,11 @@ defmodule OnticWeb.ServicesLive do
     |> ask_there()
   end
 
-  # What each linked machine has, by name: its `services`, or in `note` why there are none.
+  # What each linked machine has, by name: its `services` and `told`, or in `note` why there are none.
   defp ask_there(socket) do
     there =
       Map.new(LinkedLogins.machines(), fn {name, silent} ->
-        {name, %{services: nil, note: silent}}
+        {name, %{services: nil, told: nil, note: silent}}
       end)
 
     for {name, %{note: nil}} <- there, reduce: assign(socket, there: there) do
@@ -55,7 +55,7 @@ defmodule OnticWeb.ServicesLive do
   def handle_async({:there, name}, answer, socket) do
     now =
       case answer do
-        {:ok, {:ok, services}} -> %{services: services, note: nil}
+        {:ok, {:ok, found}} -> Map.put(found, :note, nil)
         # What it showed before stays, with the reason why it is not new.
         {:ok, {:error, why}} -> %{note: why}
         {:exit, _why} -> %{note: "Ontic could not read the logins of #{name}."}
@@ -138,6 +138,22 @@ defmodule OnticWeb.ServicesLive do
       do: :ok = Events.tell_outside_text(id, not source.outside_text)
 
     {:noreply, assign(socket, told: Events.told_here())}
+  end
+
+  def handle_event("toggle_outside_text_there", %{"machine" => name, "id" => id}, socket) do
+    key = {name, id}
+    source = Enum.find(socket.assigns.there[name][:told] || [], &(&1.id == id))
+
+    if source && key not in socket.assigns.taps do
+      {:noreply,
+       socket
+       |> update(:taps, &MapSet.put(&1, key))
+       |> start_async({:turned, name, key}, fn ->
+         LinkedLogins.tell_outside_text(name, id, not source.on)
+       end)}
+    else
+      {:noreply, socket}
+    end
   end
 
   # A login without direct messages has nothing to turn there.
@@ -357,7 +373,7 @@ defmodule OnticWeb.ServicesLive do
 
   attr :at, :map,
     required: true,
-    doc: "its `services`, nil until it answered, and why not in `note`"
+    doc: "its `services` and `told`, nil until it answered, and why not in `note`"
 
   attr :taps, :any, required: true
   attr :refused, :map, required: true
@@ -440,6 +456,41 @@ defmodule OnticWeb.ServicesLive do
       </div>
       <.nothing :if={service.logins == []} missing={service.missing} />
     </div>
+    <div :if={@at.told not in [nil, []]} id={"outside-text-on-" <> @name} class="grid min-w-0 gap-1">
+      <span class="text-body-sm font-semibold text-ink">Text from outside authors</span>
+      <p class="text-meta text-graphite">
+        Off, an agent on {@name} gets the facts and the link of what somebody outside your organization
+        wrote. On, it also gets the text, marked as data.
+      </p>
+      <div :for={source <- @at.told} class="grid min-w-0">
+        <span class="flex min-w-0 items-center gap-3">
+          <span class="min-w-0 flex-1 text-body-sm text-ink-2 wrap-anywhere">
+            {EventComponents.service(source)}, {source.workspace}, as {source.login}
+          </span>
+          <.switch
+            id={"outside-text-#{@name}-#{source.id}"}
+            on={source.on}
+            disabled={{@name, source.id} in @taps}
+            label={"Text from outside authors of #{EventComponents.service(source)}, #{source.workspace}, as #{source.login}, on #{@name}"}
+            phx-click="toggle_outside_text_there"
+            phx-value-machine={@name}
+            phx-value-id={source.id}
+          />
+        </span>
+        <.refusal
+          :if={why = @refused[{@name, source.id}]}
+          id={"outside-text-#{@name}-#{source.id}-refusal"}
+        >
+          {why}
+        </.refusal>
+      </div>
+    </div>
+    <p
+      :if={@at.told == nil and Enum.any?(@at.services || [], &Enum.any?(&1.logins, fn l -> l.on end))}
+      class="text-meta text-graphite"
+    >
+      {@name} runs an older Ontic, so its own Settings have the switch for text from outside authors.
+    </p>
     """
   end
 
