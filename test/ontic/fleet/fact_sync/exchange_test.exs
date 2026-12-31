@@ -457,7 +457,9 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
   @tag :first
   test "facts pushed to a machine wait for its backup too", ctx do
     keep!(ctx.here, "Tarballs go to the north bucket.")
-    sync!(pause_ms: 0, backup: fn -> {:error, "the disk is full"} end)
+    # A run of its own would hear of the failed backup, which is said once, before the one below.
+    full = fn -> {:error, "the disk is full"} end
+    sync!(pause_ms: 0, settle_ms: 60_000, quiet_ms: 60_000, backup: full)
     online!(ctx.annex)
 
     log =
