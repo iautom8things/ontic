@@ -20,7 +20,7 @@ defmodule OnticWeb.RailProjects do
   over a list that scrolls by itself. The browser owns the split, the fold and the search
   (ontic.web.shell.req.rail_split, ontic.web.shell.req.rail_project_search). app.css sizes it.
   The `foot` is part of the pane's height, so the head and the list stay where they are when it
-  comes. The list keeps two rows, and a pane too low for that grows.
+  comes. The list keeps 64 px, close to two rows, and a pane too low for that grows.
   """
   def projects_pane(assigns) do
     ~H"""
@@ -113,7 +113,7 @@ defmodule OnticWeb.RailProjects do
       <div
         id="rail-projects-list"
         phx-hook="OnticWeb.Rail.KeepScroll"
-        class="min-h-18 flex-1 basis-0 overflow-y-auto overscroll-contain px-2.5 pb-2 phone-side:flex-none in-data-[rail-projects=folded]:hidden phone-side:overflow-visible"
+        class="min-h-16 flex-1 basis-0 overflow-y-auto overscroll-contain px-2.5 pb-2 phone-side:flex-none in-data-[rail-projects=folded]:hidden phone-side:overflow-visible"
       >
         {render_slot(@inner_block)}
         <p :if={@empty?} class="px-2.5 py-1 text-meta text-graphite">Pinned projects show here.</p>

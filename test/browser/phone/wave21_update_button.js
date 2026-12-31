@@ -3,11 +3,13 @@
 // the phone on the tab bar. There is one at a time, whatever comes or goes there, and nothing
 // moves when it comes.
 async (page, {act}) => {
+  await act("seed-workbench")
+  await act("ask-workbench")
   await act("update-on")
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
   const misses = []
   // The part of the button that this width shows.
-  const part = (tab, name) => tab.locator(["", "bench-", "phone-"].map(p => "#" + p + "update-" + name).join(", ")).filter({visible: true})
+  const part = (tab, name) => tab.locator((tab.only || ["", "bench-", "phone-"]).map(p => "#" + p + "update-" + name).join(", ")).filter({visible: true})
   // The buttons in sight, for a script in the page.
   const bars = () => {
     window.bars = () => [...document.querySelectorAll("#update-button, #bench-update-button, #phone-update-button")]
@@ -56,7 +58,8 @@ async (page, {act}) => {
     const foot = async (what, id) => {
       const now = await tab.evaluate(id => {
         const b = window.bars()[0], box = document.getElementById(id), r = b?.getBoundingClientRect(), all = box.getBoundingClientRect()
-        return b && box.contains(b) && all.bottom - r.bottom < 12 && r.left - all.left < 12 && (all.right - r.right < 12 || all.width > 760) ? "" : "nowhere there"
+        return b && box.contains(b) && all.bottom - r.bottom < 12 &&
+          (all.width > 760 ? Math.abs(r.left - all.left - all.right + r.right) < 2 : r.left - all.left < 12 && all.right - r.right < 12) ? "" : "nowhere there"
       }, id)
       if (now) misses.push(name + " " + what + " is not at the foot of " + id + " but at " + await at())
     }
@@ -172,12 +175,13 @@ async (page, {act}) => {
         // The Inspector takes the workbench's track, and the bar goes to the sidebar meanwhile.
         await tab.click("#inspector-toggle")
         await tab.waitForTimeout(1000)
-        await rail("the Inspector")
+        // Over the text it is a drawer, whose scrim lies on the page.
+        await (beside ? rail : stays)("the Inspector")
         await tab.locator("#inspector-close, #evidence-close").first().click()
         await tab.waitForTimeout(700)
         await holds("the Inspector closed")
         // A card keeps its buttons in sight over it, also in full screen, which covers the sidebar.
-        for (const [what, path] of [["a card", "/chat/triage-pm?workbench=all"], ["a linked card", "/instances/sparebox/chat/triage-pm?item=h-8"]]) {
+        for (const [what, path] of [["a card", "/chat/paint-shop?workbench=all"], ["a linked card", "/instances/sparebox/chat/triage-pm?item=h-8"]]) {
           await open(path)
           if (what === "a card") await tab.locator("#workbench-rows [data-item]").first().click()
           const card = tab.locator(".o-workbench-item:not([hidden])")
@@ -251,6 +255,8 @@ async (page, {act}) => {
     })
     tab.setDefaultTimeout(10000)
     tab.updates = 0
+    // Before the page is connected the other one of the desk is there with no height.
+    tab.only = [width < 761 ? "phone-" : width > 1200 && path !== "/" ? "bench-" : ""]
     const from = Date.now()
     await tab.routeWebSocket(/\/live\/websocket/, ws => {
       const server = ws.connectToServer()
@@ -266,7 +272,7 @@ async (page, {act}) => {
     })
     tab.until = from + 60000
     await tab.goto(new URL(path, page.url()).href)
-    await tab.locator("[data-early-tap]").filter({visible: true}).waitFor()
+    await part(tab, "all").waitFor()
     tab.until = Date.now() + hold
     return tab
   }
