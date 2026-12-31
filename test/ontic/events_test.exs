@@ -10,7 +10,7 @@ defmodule Ontic.EventsTest do
   import Ontic.EventsStub, only: [event: 1, event: 2, install!: 1]
   import Ontic.ToolsHelpers
 
-  alias Ontic.Events
+  alias Ontic.{Attention, Events}
   alias Ontic.Events.{Delivery, Filter, Match, Record, Source, Subscription}
   alias Ontic.Jobs.EventPoll
   alias Ontic.{Threads, Watches}
@@ -248,6 +248,51 @@ defmodule Ontic.EventsTest do
     says([])
     :ok = Events.read(source.id)
     assert Repo.reload!(source).error == nil
+  end
+
+  @tag spec: "ontic.events.failing_login"
+  test "a login that fails 10 reads in a row is one row on Home until it works or is put away",
+       ctx do
+    %{source_id: id} = subscription = active!(ctx.session)
+
+    rows = fn ->
+      for %{kind: :failed_login} = row <- Attention.state(fleet: false).rows, do: row
+    end
+
+    fail = fn answer, times ->
+      install!(fn _wanted, _cursor -> answer end)
+      Repo.update_all(Source, set: [wait_until: nil])
+      for _ <- 1..times, do: assert({:error, _} = Events.read(id))
+    end
+
+    broken = {:error, "Harbor needs a sign-in."}
+    fail.(broken, 9)
+    # A pause that the service asked for says nothing of the login.
+    fail.({:wait, 600, "Too many requests."}, 1)
+    assert rows.() == []
+
+    fail.(broken, 1)
+    since = Repo.get!(Source, id).failing_since
+    assert [%{title: "Ontic cannot read Harbor (robin)", at: ^since} = row] = rows.()
+    assert row.data.error == "Harbor needs a sign-in."
+
+    # It goes to no other machine.
+    snapshot = OnticWeb.Peer.ReadController.build_snapshot()
+    refute inspect(snapshot["waiting"]) =~ "failed_login"
+
+    assert {:ok, _} = Attention.ack(row)
+    fail.(broken, 1)
+    assert rows.() == []
+
+    # It worked again, so what fails now is news.
+    says([])
+    assert Events.read(id) == :ok
+    assert %{failed_reads: 0, failing_since: nil} = Repo.get!(Source, id)
+    fail.(broken, 10)
+    assert [_row] = rows.()
+
+    {:ok, _ended} = Events.unsubscribe({:thread, ctx.thread.id}, subscription.id)
+    assert rows.() == []
   end
 
   @tag spec: "ontic.events.source"

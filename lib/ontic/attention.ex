@@ -43,6 +43,7 @@ defmodule Ontic.Attention do
   alias Ontic.{
     Agents,
     Backfill,
+    Events,
     Holds,
     Instances,
     Ledger,
@@ -105,7 +106,7 @@ defmodule Ontic.Attention do
         }
 
   # No proposal, failed promise, paused watch or failed routine to load.
-  @no_exceptions {false, false, false, false, false, false, false}
+  @no_exceptions {false, false, false, false, false, false, false, false}
 
   @draft_labels %{
     "slack_reply" => "Slack reply",
@@ -174,7 +175,7 @@ defmodule Ontic.Attention do
       Enum.split_with(ended_sessions, &(&1.end_reason in [:quota, :login_expired]))
 
     {open_proposals, failed_commit_items, paused_watch_rows, failed_routine_pairs,
-     errored_pr_rows, commands, projects} =
+     errored_pr_rows, commands, failing_logins, projects} =
       load_sparse_exceptions(flags, preloaded_projects, now)
 
     picks = Icon.picks(agents)
@@ -233,6 +234,7 @@ defmodule Ontic.Attention do
         paused_watches,
         failed_routines,
         errored_pr_watches,
+        failed_login_rows(failing_logins),
         Commands.rows(commands, names),
         sweep_rows(names, picks),
         card_rows(cards),
@@ -1707,6 +1709,7 @@ defmodule Ontic.Attention do
           w.status in [:errored, :paused] or
             (w.status == :active and not is_nil(w.error) and w.error != "")
 
+    logins = Events.failing_query()
     failing_commands = Commands.failing(now)
     command_results = Commands.unseen()
 
@@ -1715,7 +1718,7 @@ defmodule Ontic.Attention do
         select:
           {boolean(exists(proposals)), boolean(exists(commitments)), boolean(exists(promises)),
            boolean(exists(watches)), boolean(exists(routines)), boolean(exists(pr_watches)),
-           boolean(exists(failing_commands) or exists(command_results))}
+           boolean(exists(failing_commands) or exists(command_results)), boolean(exists(logins))}
     )
   rescue
     error in [query_error(), DBConnection.ConnectionError] ->
@@ -1725,9 +1728,9 @@ defmodule Ontic.Attention do
   @no_commands %{failing: [], failed: %{}, said: []}
 
   defp load_sparse_exceptions(@no_exceptions, _projects, _now),
-    do: {[], [], [], [], [], @no_commands, []}
+    do: {[], [], [], [], [], @no_commands, [], []}
 
-  defp load_sparse_exceptions({p?, fc?, bp?, pw?, fr?, ep?, cr?}, preloaded_projects, now) do
+  defp load_sparse_exceptions({p?, fc?, bp?, pw?, fr?, ep?, cr?, fl?}, preloaded_projects, now) do
     need_projects? = p? or fc? or bp?
 
     Repo.read_many([
@@ -1737,6 +1740,7 @@ defmodule Ontic.Attention do
       fn -> if(fr?, do: failed_routine_pairs(), else: []) end,
       fn -> if(ep?, do: errored_pr_watch_rows(), else: []) end,
       fn -> if(cr?, do: Commands.read(now), else: @no_commands) end,
+      fn -> if(fl?, do: failing_logins(), else: []) end,
       fn -> if(need_projects?, do: preloaded_projects || safe_projects_list(), else: []) end
     ])
   end
@@ -1934,6 +1938,29 @@ defmodule Ontic.Attention do
           error: error,
           path: target_path(watch.target_kind, watch.target_ref, names)
         }
+      }
+    end
+  end
+
+  # Those the owner put away stay away until the login has worked again.
+  defp failing_logins do
+    logins = Events.failing()
+    keys = Enum.map(logins, &QuotaAck.login_key/1)
+    handled = Repo.all(from a in QuotaAck, where: a.key in ^keys, select: a.key)
+    Enum.reject(logins, &(QuotaAck.login_key(&1) in handled))
+  end
+
+  defp failed_login_rows(logins) do
+    for login <- logins do
+      %Row{
+        id: Row.dom_id(["login", login.id]),
+        group: :retry,
+        kind: :failed_login,
+        source: :ontic,
+        title: "Ontic cannot read #{String.capitalize(login.provider)} (#{login.login})",
+        at: login.failing_since,
+        who: %{tile: :login},
+        data: %{login: login, error: login.error}
       }
     end
   end
@@ -2261,6 +2288,9 @@ defmodule Ontic.Attention do
 
   def ack(%Row{kind: :update_failed, data: %{update: %{last: last}}}, opts),
     do: handled(Updates.key(last), "Dismissed a failed update on home", opts)
+
+  def ack(%Row{kind: :failed_login, data: %{login: login}}, opts),
+    do: handled(QuotaAck.login_key(login), "Marked a failing login handled on home", opts)
 
   def ack(%Row{kind: :failed_routine, data: %{run: run}}, opts),
     do: handled(QuotaAck.routine_key(run.id), "Dismissed a failed routine on home", opts)

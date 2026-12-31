@@ -44,6 +44,9 @@ decisions:
 - id: ontic.events.source
   priority: must
   statement: "A source is a provider, a workspace and a login, as the service names both, in one domain, and stands once. Its cursor is the adapter's own map. It keeps when it was last read and the error of its last read, with secrets taken out, which the next read that works takes away. A service that wants no request for some seconds is not asked before they are over, also not for a new subscription."
+- id: ontic.events.failing_login
+  priority: must
+  statement: "A login that somebody listens to and that failed 10 reads in a row is one row on Home, of the kind failed_login, with the error of its last read, Open Services and Mark handled. Reads come once a minute while the machine is awake, so a night of sleep and the first failed read after it make no row. A read that works ends the count, and the row leaves. A pause the service asked for and a linked machine that is away do not count, since they say nothing of the login. Mark handled puts the row away until the login worked again and then fails anew. The row stands where the agents listen, also for a login that a linked machine reads, and no snapshot carries it to another machine."
 - id: ontic.events.connect
   priority: must
   statement: "A login starts out not connected. `connect/3` connects one that the owner turned on, and only a connected one can be subscribed to and is read. A wish for another is refused with a sentence that names Settings. `disconnect/1` ends the reads and forgets the events, and what waits to be sent is dropped. The subscriptions stay as they are, hear nothing, and start silent when the login is connected again. One that was paused stays paused. `services/1` lists each service with its logins in the domains it is asked for, also one that cannot be read now, with the reason. Asked for one domain it does not say that a service has no login at all, since that tells of the other domain. A connected login stays on it while its service does not name it, so that it can be turned off."
@@ -142,6 +145,7 @@ decisions:
 - kind: tagged_tests
   covers:
     - ontic.events.source
+    - ontic.events.failing_login
     - ontic.events.connect
     - ontic.events.subscribe
     - ontic.events.silent_start

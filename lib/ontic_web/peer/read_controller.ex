@@ -899,7 +899,9 @@ defmodule OnticWeb.Peer.ReadController do
   defp json_size(term), do: term |> Jason.encode_to_iodata!() |> IO.iodata_length()
 
   # FC2b merges peers' rows into the attention state; a snapshot carries
-  # only what started here.
+  # only what started here. A login that fails stands on the Home of each machine that listens
+  # to it, so it goes to no other (ontic.events.failing_login).
+  defp local?(%{kind: :failed_login}), do: false
   defp local?(row), do: Map.get(row.data, :instance) in [nil]
 
   defp domain_atom(domain) when domain in [:work, :personal], do: domain

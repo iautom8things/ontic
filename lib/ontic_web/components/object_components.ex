@@ -5068,6 +5068,62 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  def home_object(%{row: %Row{kind: :failed_login}} = assigns) do
+    data = assigns.row.data
+    login = data[:login]
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        error: data[:error] || "The last reads failed.",
+        login: login
+      )
+
+    ~H"""
+    <.object_card id={@id} raised data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.lamp kind="stuck">{Presence.word(:stuck)}</.lamp>
+      </:lamp>
+      <:body>
+        <.failure
+          id={@id <> "-failure"}
+          failure={
+            Ontic.Diagnose.failure(
+              what: @row.title,
+              error: @error,
+              at: @row.at || DateTime.utc_now(),
+              records: if(@login, do: [{"event_source", @login.id}], else: []),
+              modules: ["Ontic.Events", "Ontic.Jobs.EventPoll"],
+              page: "/settings/services"
+            )
+          }
+        >
+          {@error}
+        </.failure>
+        <p class="text-meta text-graphite">
+          Agents that listen to it hear nothing new until it works again. Ontic tries every minute.
+        </p>
+      </:body>
+      <:actions id={@id <> "-services"} intent={:secondary} navigate="/settings/services">
+        Open Services
+      </:actions>
+      <:actions
+        id={@id <> "-mark"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_ack"
+        phx-value-row={@row.id}
+        phx-value-how="mark"
+        disabled={@down}
+      >
+        Mark handled
+      </:actions>
+    </.object_card>
+    """
+  end
+
   def home_object(%{row: %Row{kind: :stuck_session}} = assigns) do
     data = assigns.row.data
     s = data[:session]
@@ -6701,6 +6757,8 @@ defmodule OnticWeb.ObjectComponents do
           <.icon name="hero-command-line-micro" class="size-3" />
         <% :update -> %>
           <.icon name="hero-arrow-down-tray-micro" class="size-3" />
+        <% :login -> %>
+          <.icon name="hero-key-micro" class="size-3" />
         <% _other -> %>
           <.icon name="hero-inbox-micro" class="size-3" />
       <% end %>
