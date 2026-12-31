@@ -75,7 +75,7 @@ defmodule OnticWeb.InstancesGithubTest do
     assert has_element?(view, "#github-open[href='https://github.com/login/device']")
     refute html =~ program.wrote
 
-    view |> element("#github-sign-in-cancel") |> render_click()
+    view |> element("#github-cancel") |> render_click()
     SignInsHelpers.until(fn -> not program.runs?.() end)
     render_async(view, 5_000)
     refute has_element?(view, "#github-code")

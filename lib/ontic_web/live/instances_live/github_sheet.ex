@@ -10,10 +10,10 @@ defmodule OnticWeb.InstancesLive.GithubSheet do
   """
   use OnticWeb, :live_component
 
+  import OnticWeb.InstancesLive.SignInSheet, only: [cancel: 1, open_link: 1]
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
-  alias Ontic.Stamp
-  alias OnticWeb.LinkedGithub
+  alias OnticWeb.{LinkedGithub, LinkedSignIns}
 
   @look_ms to_timeout(second: 2)
 
@@ -107,14 +107,11 @@ defmodule OnticWeb.InstancesLive.GithubSheet do
   def handle_async(_tap, {:exit, _reason}, socket),
     do: {:noreply, assign(socket, busy?: false, errors: %{base: "That went wrong. Try again."})}
 
-  # One that ended a while ago says nothing about now.
-  defp show(socket, %{sign_in: %{state: state, ends_at: ends_at}} = github)
-       when state in [:done, :failed] do
-    old? = ends_at == nil or DateTime.compare(ends_at, DateTime.utc_now()) == :lt
-    assign(socket, github: if(old?, do: %{github | sign_in: nil}, else: github))
-  end
-
-  defp show(socket, github), do: socket |> assign(github: github) |> watch()
+  defp show(socket, github),
+    do:
+      socket
+      |> assign(github: %{github | sign_in: LinkedSignIns.fresh(github.sign_in)})
+      |> watch()
 
   defp watch(%{assigns: %{machine: machine, github: %{sign_in: %{state: state}}}} = socket)
        when state in [:starting, :open] do
@@ -238,26 +235,13 @@ defmodule OnticWeb.InstancesLive.GithubSheet do
                   <.spinner size="sm" /> Getting a code from GitHub
                 </p>
               <% %{state: :open} -> %>
-                <p class="text-meta text-graphite">
-                  Open GitHub, sign in to the account you want and type this code there. It works until {Stamp.clock(
-                    @sign_in.ends_at
-                  )}.
-                </p>
-                <div class="flex flex-wrap items-center gap-2">
-                  <code id="github-code" class="font-mono text-title font-semibold text-ink">
-                    {@sign_in.code}
-                  </code>
-                  <.button
-                    id="github-code-copy"
-                    type="button"
-                    intent={:secondary}
-                    size="sm"
-                    data-copy={@sign_in.code}
-                  >
-                    <.icon name="hero-document-duplicate-micro" class="size-3.5" />
-                    <span data-copy-label>Copy</span>
-                  </.button>
-                </div>
+                <.open_link
+                  id="github"
+                  sign_in={@sign_in}
+                  label="GitHub"
+                  busy?={@busy?}
+                  target={@myself}
+                />
               <% %{state: :done} -> %>
                 <.lamp kind="live" variant={:text}>GitHub took the sign-in</.lamp>
                 <.field_error :if={@sign_in.why}>{@sign_in.why}</.field_error>
@@ -268,48 +252,30 @@ defmodule OnticWeb.InstancesLive.GithubSheet do
                   You get a link and a code for your browser. The accounts gh has now stay, and agents keep the one they use now.
                 </p>
             <% end %>
-            <div class="flex flex-wrap gap-2">
-              <.button
-                :if={match?(%{state: :open}, @sign_in)}
-                id="github-open"
-                intent={:primary}
-                size="sm"
-                href={@sign_in.url}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Open GitHub <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" />
-              </.button>
-              <.button
-                :if={match?(%{state: state} when state in [:starting, :open], @sign_in)}
-                id="github-sign-in-cancel"
-                type="button"
-                intent={:tertiary}
-                size="sm"
-                phx-click="cancel-sign-in"
-                phx-value-id={@sign_in.id}
-                phx-target={@myself}
-                disabled={@busy?}
-              >
-                Cancel
-              </.button>
-              <.button
-                :if={@sign_in == nil or @sign_in.state in [:done, :failed]}
-                id="github-sign-in-start"
-                type="button"
-                intent={:secondary}
-                size="sm"
-                phx-click="sign-in"
-                phx-target={@myself}
-                disabled={@busy?}
-              >
-                {cond do
-                  @sign_in == nil -> "Sign in"
-                  @sign_in.state == :failed -> "Try again"
-                  true -> "Sign in to another account"
-                end}
-              </.button>
-            </div>
+            <.cancel
+              :if={match?(%{state: :starting}, @sign_in)}
+              id="github"
+              sign_in={@sign_in}
+              busy?={@busy?}
+              target={@myself}
+            />
+            <.button
+              :if={@sign_in == nil or @sign_in.state in [:done, :failed]}
+              id="github-sign-in-start"
+              type="button"
+              intent={:secondary}
+              size="sm"
+              phx-click="sign-in"
+              phx-target={@myself}
+              disabled={@busy?}
+              class="justify-self-start"
+            >
+              {cond do
+                @sign_in == nil -> "Sign in"
+                @sign_in.state == :failed -> "Try again"
+                true -> "Sign in to another account"
+              end}
+            </.button>
           </section>
 
           <.button

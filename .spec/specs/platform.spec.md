@@ -855,8 +855,11 @@ decisions:
   stability: evolving
 - id: ontic.platform.sign_ins
   statement: >-
-    Ontic.SignIns shall run the sign-in of a program on the machine it is for,
-    when the owner starts it on a page there or over a link. It starts only a
+    Ontic.SignIns shall run the sign-in of a program (gh, Claude, Codex, Grok
+    and Antigravity) on the machine it is for, when the owner starts it on a
+    page there or over a link (OnticWeb.LinkedSignIns, OnticWeb.LinkedGithub,
+    OnticWeb.InstancesLive.SignInSheet). A login is named by its profile, which
+    has to be one of that machine. It starts only a
     command of its own list, and no page and no link sends one. One sign-in runs
     at a time. It ends when the program is through, when the owner cancels it or
     after 10 minutes, and goes on when the page closes, which shows where it
@@ -868,7 +871,17 @@ decisions:
     place of its plain commands to the account that signs in, so Ontic reads
     which one had it before and switches back to it after a sign-in that
     worked, since agents run gh. Without one before, the new one stays. A switch
-    back that fails is said on the page with both names. No tool of an
+    back that fails is said on the page with both names. Claude and
+    Antigravity wait for a code that the browser shows. It is a secret: it goes
+    from its field to the program once, the field is empty from then on, and no
+    state, log or retry holds it on either side. Codex and Grok sign in to an
+    empty home of their own, and the new login file takes the place of the old
+    one in one rename when the program is done, so a sign-in that ends early
+    leaves the old login as it was. Ontic never opens that file. Codex with its
+    logins in the keyring of the system signs the old one out first, and
+    Claude and Antigravity may. The page says so before the tap. A new login is made first by the machine's
+    profile manager, with a name of small letters, digits and dashes. Once it is
+    signed in the page says what an unmarked login counts as. No tool of an
     agent starts one.
   priority: must
   stability: evolving

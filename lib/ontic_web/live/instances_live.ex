@@ -82,6 +82,7 @@ defmodule OnticWeb.InstancesLive do
         server_sheet: nil,
         servers: {:ok, []},
         github_open?: false,
+        signing: nil,
         limits: nil,
         ctx: nil,
         toast: nil,
@@ -532,6 +533,18 @@ defmodule OnticWeb.InstancesLive do
     end
   end
 
+  def handle_event("sign-in", %{"harness" => harness, "profile" => profile}, socket) do
+    program = Enum.find(Ontic.SignIns.harnesses(), &(Atom.to_string(&1) == harness))
+    account = program && HostCatalog.account(socket.assigns.host, program, profile)
+    signing = %{program: program, profile: profile, signed_in?: account && account.signed_in?}
+    {:noreply, if(program, do: assign(socket, :signing, signing), else: socket)}
+  end
+
+  def handle_event("sign-in-new", _params, %{assigns: %{adding: %{} = adding}} = socket) do
+    signing = %{program: adding.harness, name: adding.name}
+    {:noreply, assign(socket, signing: signing, adding: nil)}
+  end
+
   def handle_event("add-profile", _params, socket) do
     harness = socket.assigns.instance |> add_harnesses() |> List.first()
     {:noreply, assign(socket, :adding, %{harness: harness, name: ""})}
@@ -766,6 +779,12 @@ defmodule OnticWeb.InstancesLive do
        undo_value: %{name: name}
      })}
   end
+
+  def handle_info({:sign_in, :closed}, socket), do: {:noreply, assign(socket, :signing, nil)}
+
+  # The scan that the new login starts brings its row and its account.
+  def handle_info({:sign_in, :done}, socket),
+    do: {:noreply, assign(socket, :domains, Domains.snapshot(nil))}
 
   def handle_info({:github_accounts, :closed}, socket),
     do: {:noreply, assign(socket, :github_open?, false)}
@@ -1022,6 +1041,15 @@ defmodule OnticWeb.InstancesLive do
           linking?={@link != nil}
           problem={@problem}
           checking={@checking}
+        />
+        <.live_component
+          :if={@ready_tab == "profiles" and @signing}
+          module={OnticWeb.InstancesLive.SignInSheet}
+          id="sign-in-sheet-component"
+          program={@signing.program}
+          profile={@signing[:profile]}
+          name={@signing[:name]}
+          signed_in?={@signing[:signed_in?]}
         />
         <.live_component
           :if={@ready_tab == "machines" and @github_open?}

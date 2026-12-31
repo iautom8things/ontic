@@ -152,7 +152,7 @@ config :ontic, Ontic.Fleet.FactSync, on: false
 # have an account, and a test drops one with Ontic.TestEnv.put/2.
 config :ontic, Ontic.PrWatcher, token: Ontic.PrTokenStub
 # No test signs in to anything. One that needs a sign-in brings a made-up program.
-config :ontic, Ontic.SignIns, commands: %{}
+config :ontic, Ontic.SignIns, commands: %{}, managers: %{}
 config :ontic, :github_accounts, %{work: "work-account", personal: "personal-account"}
 
 # Every Req request goes to Req.Test; one with no stub raises.

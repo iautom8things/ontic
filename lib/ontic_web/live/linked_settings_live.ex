@@ -13,7 +13,7 @@ defmodule OnticWeb.LinkedSettingsLive do
   alias Ontic.Instances
   alias Ontic.Ops.Capacity.Weight
   alias OnticWeb.{InstancesComponents, LimitComponents, LinkedServers, LinkedSettings}
-  alias OnticWeb.InstancesLive.GithubSheet
+  alias OnticWeb.InstancesLive.{GithubSheet, SignInSheet}
   alias OnticWeb.LinkedSettingsLive.ServerSheet
 
   @doc "The settings page of the linked machine `name`, or of this one for an empty name."
@@ -34,6 +34,7 @@ defmodule OnticWeb.LinkedSettingsLive do
          unlink: nil,
          server: nil,
          github_open?: false,
+         signing: nil,
          model: nil,
          images: nil,
          typed: %{},
@@ -231,6 +232,24 @@ defmodule OnticWeb.LinkedSettingsLive do
   def handle_event("cancel-remote-watch", %{"peer" => peer, "ref" => ref}, socket),
     do: {:noreply, change(socket, %{seen: nil}, %{set: "unwatch", peer: peer, ref: ref})}
 
+  def handle_event("sign-in", params, %{assigns: %{settings: %{sign_ins: %{}}}} = socket) do
+    case login(socket, params) do
+      %{harness: harness, profile: profile, signed_in?: signed_in?} ->
+        signing = %{program: harness, profile: profile, signed_in?: signed_in?}
+        {:noreply, assign(socket, signing: signing)}
+
+      nil ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("add-login", _params, socket) do
+    case socket.assigns.settings do
+      %{sign_ins: %{makes: [first | _]}} -> {:noreply, assign(socket, signing: %{program: first})}
+      _none -> {:noreply, socket}
+    end
+  end
+
   def handle_event("github-accounts", _params, %{assigns: %{settings: %{github: %{}}}} = socket),
     do: {:noreply, assign(socket, github_open?: true)}
 
@@ -355,6 +374,12 @@ defmodule OnticWeb.LinkedSettingsLive do
   def handle_info({:github_accounts, :saved}, %{assigns: %{machine: machine}} = socket),
     do: {:noreply, put_flash(socket, :info, "The GitHub accounts are saved on #{machine}.")}
 
+  def handle_info({:sign_in, :closed}, socket),
+    do: {:noreply, socket |> assign(signing: nil) |> read()}
+
+  # That machine reads the account of the login in a moment.
+  def handle_info({:sign_in, :done}, socket), do: {:noreply, read(socket)}
+
   def handle_info(_message, socket), do: {:noreply, socket}
 
   defp servers(%{assigns: %{settings: %{servers: %{servers: {:ok, servers}}}}}), do: servers
@@ -438,9 +463,27 @@ defmodule OnticWeb.LinkedSettingsLive do
                   logins={Enum.filter(@settings.logins, &(&1.harness == program.harness))}
                   machine={@machine}
                   marks?={@settings.marks? == true}
+                  signs?={@settings.sign_ins != nil}
                   note={@note}
                   mark={@mark}
                 />
+                <.button
+                  :if={match?(%{makes: [_ | _]}, @settings.sign_ins)}
+                  id="linked-add-login"
+                  intent={:secondary}
+                  size="sm"
+                  phx-click="add-login"
+                  class="justify-self-start"
+                >
+                  <.icon name="hero-plus-mini" class="size-4" /> Add a login
+                </.button>
+                <p
+                  :if={@settings.sign_ins == nil}
+                  id="linked-sign-ins-older"
+                  class="text-meta text-graphite"
+                >
+                  Update Ontic on {@machine} to sign in to its logins from here.
+                </p>
                 <p
                   :if={@settings.marks? == nil}
                   id="linked-marks-older"
@@ -508,6 +551,15 @@ defmodule OnticWeb.LinkedSettingsLive do
             </div>
         <% end %>
         <.live_component
+          :if={@signing}
+          module={SignInSheet}
+          id="sign-in-sheet-component"
+          program={@signing.program}
+          profile={@signing[:profile]}
+          signed_in?={@signing[:signed_in?]}
+          machine={@machine}
+        />
+        <.live_component
           :if={@github_open?}
           module={GithubSheet}
           id="github-sheet-component"
@@ -555,6 +607,7 @@ defmodule OnticWeb.LinkedSettingsLive do
   attr :logins, :list, required: true
   attr :machine, :string, required: true
   attr :marks?, :boolean, required: true
+  attr :signs?, :boolean, required: true
   attr :note, :any, required: true
   attr :mark, :any, required: true
 
@@ -583,6 +636,7 @@ defmodule OnticWeb.LinkedSettingsLive do
           :for={login <- @logins}
           login={login}
           marks?={@marks?}
+          signs?={@signs? and @program.installed?}
           note={if @note[:key] == {login.harness, login.profile}, do: @note}
           mark={if @mark[:key] == {login.harness, login.profile}, do: @mark}
         />
@@ -592,6 +646,7 @@ defmodule OnticWeb.LinkedSettingsLive do
   end
 
   attr :login, :map, required: true
+  attr :signs?, :boolean, required: true, doc: "whether the machine takes a sign-in from here"
   attr :marks?, :boolean, required: true, doc: "whether work or personal can be changed from here"
   attr :note, :map, required: true, doc: "what they write as its note, nil while they do not"
   attr :mark, :map, required: true, doc: "the domain they picked, until they say yes, or nil"
@@ -673,6 +728,17 @@ defmodule OnticWeb.LinkedSettingsLive do
           phx-value-profile={@login.profile}
         >
           {if @login.note, do: "Edit note", else: "Add note"}
+        </.button>
+        <.button
+          :if={@signs?}
+          id={@id <> "-sign-in"}
+          intent={:tertiary}
+          size="sm"
+          phx-click="sign-in"
+          phx-value-harness={@login.harness}
+          phx-value-profile={@login.profile}
+        >
+          {if @login.signed_in? == false, do: "Sign in", else: "Sign in again"}
         </.button>
       </div>
       <.form

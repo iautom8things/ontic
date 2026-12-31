@@ -44,7 +44,7 @@ defmodule Ontic.Runtime.Profiles do
         }
 
   @doc """
-  The env for a Claude or Codex process Ontic starts on `profile` (as
+  The env for a process of a harness that Ontic starts on `profile` (as
   `fetch/2` answers it) outside a session: the profile's home and its
   extra variables, with the variables an agent's shell sets unset.
   """
@@ -56,8 +56,8 @@ defmodule Ontic.Runtime.Profiles do
   end
 
   defp legacy_env(harness, profile) do
-    var = if harness == :claude, do: "CLAUDE_CONFIG_DIR", else: "CODEX_HOME"
-    home = if profile.env_home, do: [{var, profile.env_home}], else: []
+    var = %{claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", grok: "GROK_HOME"}[harness]
+    home = if var && profile.env_home, do: [{var, profile.env_home}], else: []
 
     Ontic.Runtime.ChildEnv.scrub_exec_env(home ++ profile.env ++ Enum.map(@nested, &{&1, false}))
   end

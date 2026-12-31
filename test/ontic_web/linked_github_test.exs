@@ -110,7 +110,13 @@ defmodule OnticWeb.LinkedGithubTest do
     answer = fn url ->
       %{
         "accounts" => [],
-        "sign_in" => %{"id" => "1", "state" => "open", "url" => url, "code" => "AB12-CD34"}
+        "sign_in" => %{
+          "id" => "1",
+          "program" => "github",
+          "state" => "open",
+          "url" => url,
+          "code" => "AB12-CD34"
+        }
       }
     end
 

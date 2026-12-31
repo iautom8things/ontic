@@ -6,10 +6,8 @@ defmodule OnticWeb.LinkedGithub do
 
   Account names, a link and a one-time code cross the link. A token never does: it stays with gh.
   """
-  require Logger
-
   alias Ontic.{Domains, GithubAccounts, Instances, Paths, SignIns}
-  alias OnticWeb.LinkedAsk
+  alias OnticWeb.{LinkedAsk, LinkedSignIns}
 
   @path "/peer/v1/operator/settings/github"
   @domains [:work, :personal]
@@ -44,17 +42,7 @@ defmodule OnticWeb.LinkedGithub do
   defp domains(nil), do: Instances.local_domains()
   defp domains(only), do: Enum.filter(Instances.local_domains(), &(&1 == only))
 
-  defp sign_in(%{program: :github} = now) do
-    %{
-      "id" => now.id,
-      "state" => to_string(now.state),
-      "url" => now.url,
-      "code" => now.code,
-      "why" => now.why,
-      "ends_at" => DateTime.to_iso8601(now.ends_at)
-    }
-  end
-
+  defp sign_in(%{program: :github} = now), do: LinkedSignIns.json(now)
   defp sign_in(_other), do: nil
 
   @doc "One tap of the owner over a link with `only` one domain, or with nil on both."
@@ -154,44 +142,11 @@ defmodule OnticWeb.LinkedGithub do
             login: word(account["login"])
           }
         ),
-      sign_in: parsed_sign_in(answer["sign_in"])
+      sign_in: LinkedSignIns.sign_in(answer["sign_in"])
     }
   end
 
   def parsed(_older), do: nil
 
-  # The link is checked on this side too, since the owner opens it here.
-  defp parsed_sign_in(%{"id" => "" <> _ = id, "state" => state} = now) do
-    sign_in = %{
-      id: id,
-      state: Enum.find([:starting, :open, :done], :failed, &(to_string(&1) == state)),
-      url: now["url"],
-      code: word(now["code"]),
-      why: word(now["why"]),
-      ends_at: time(now["ends_at"])
-    }
-
-    if sign_in.state != :open or SignIns.link?(:github, sign_in.url),
-      do: sign_in,
-      else: %{
-        sign_in
-        | state: :failed,
-          url: nil,
-          code: nil,
-          why: "Ontic could not read the link."
-      }
-  end
-
-  defp parsed_sign_in(_none), do: nil
-
   defp word(word), do: if(is_binary(word) and word != "", do: word)
-
-  defp time("" <> _ = text) do
-    case DateTime.from_iso8601(text) do
-      {:ok, at, _offset} -> at
-      _unreadable -> nil
-    end
-  end
-
-  defp time(_none), do: nil
 end

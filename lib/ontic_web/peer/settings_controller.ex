@@ -11,10 +11,12 @@ defmodule OnticWeb.Peer.SettingsController do
       (`OnticWeb.LinkedServers.run/2`). What is wrong comes back as `errors` by field.
     * `POST /peer/v1/operator/settings/github` - one tap on its GitHub accounts or on the sign-in
       to one (`OnticWeb.LinkedGithub.run/2`), with `errors` as well.
+    * `POST /peer/v1/operator/settings/sign_ins` - one step of the sign-in to a login of an agent
+      (`OnticWeb.LinkedSignIns.run/1`), with `errors` as well.
   """
   use OnticWeb, :controller
 
-  alias OnticWeb.{LinkedGithub, LinkedServers, LinkedSettings}
+  alias OnticWeb.{LinkedGithub, LinkedServers, LinkedSettings, LinkedSignIns}
   alias OnticWeb.Peer.Scope
 
   plug OnticWeb.Peer.WholeMachine
@@ -30,6 +32,7 @@ defmodule OnticWeb.Peer.SettingsController do
 
   def servers(conn, params), do: done(conn, LinkedServers.run(params, Scope.one(conn)))
   def github(conn, params), do: done(conn, LinkedGithub.run(params, Scope.one(conn)))
+  def sign_ins(conn, params), do: done(conn, LinkedSignIns.run(params))
 
   defp done(conn, {:ok, answer}), do: json(conn, answer)
   defp done(conn, {:error, errors}), do: json(conn, %{errors: errors})

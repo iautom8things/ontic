@@ -2332,6 +2332,18 @@ defmodule OnticWeb.InstancesComponents do
           >
             {if @row.note, do: "Edit note", else: "Add note"}
           </.button>
+          <.button
+            :if={@row.here?}
+            id={@id <> "-sign-in"}
+            type="button"
+            intent={:tertiary}
+            size="sm"
+            phx-click="sign-in"
+            phx-value-harness={@row.harness}
+            phx-value-profile={@row.name}
+          >
+            {if @state == :signed_out, do: "Sign in", else: "Sign in again"}
+          </.button>
         </div>
       </div>
       <div class="flex max-w-full grow flex-wrap items-center justify-end gap-2">
@@ -2614,8 +2626,21 @@ defmodule OnticWeb.InstancesComponents do
         <p :if={@adding.harness == :grok} class="text-body-sm text-ink-2">
           Grok has one profile, personal.
         </p>
+        <.button
+          :if={@adding.harness in Ontic.SignIns.makes()}
+          id="add-profile-sign-in"
+          type="button"
+          intent={:primary}
+          size="sm"
+          phx-click="sign-in-new"
+          class="justify-self-start"
+        >
+          Make it and sign in here
+        </.button>
         <div class="grid grid-cols-1 gap-1.5">
-          <p class="text-meta text-graphite">Run these in a terminal on this machine.</p>
+          <p class="text-meta text-graphite">
+            {if @adding.harness in Ontic.SignIns.makes(), do: "Or run", else: "Run"} these in a terminal on this machine.
+          </p>
           <.commands id="add-profile-commands" commands={@commands} />
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2">

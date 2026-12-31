@@ -22,7 +22,16 @@ defmodule OnticWeb.LinkedSettings do
   alias Ontic.Sessions.Session
   alias Ontic.Settings.Schema
   alias Ontic.Watches.Governance
-  alias OnticWeb.{InstancesComponents, LinkedAsk, LinkedGithub, LinkedReach, LinkedServers}
+
+  alias OnticWeb.{
+    InstancesComponents,
+    LinkedAsk,
+    LinkedGithub,
+    LinkedReach,
+    LinkedServers,
+    LinkedSignIns
+  }
+
   alias OnticWeb.Live.Shell
 
   @path "/peer/v1/operator/settings"
@@ -60,7 +69,8 @@ defmodule OnticWeb.LinkedSettings do
           weight: %{weight: String.t(), seen: String.t()},
           reach: LinkedReach.t() | nil,
           servers: map() | nil,
-          github: LinkedGithub.t() | nil
+          github: LinkedGithub.t() | nil,
+          sign_ins: LinkedSignIns.t() | nil
         }
 
   ## The machine that answers
@@ -85,6 +95,7 @@ defmodule OnticWeb.LinkedSettings do
       "weight" => seal(%{"weight" => to_string(Weight.saved() || "automatic")}),
       "servers" => LinkedServers.answer(only),
       "github" => LinkedGithub.answer(only),
+      "sign_ins" => LinkedSignIns.answer(),
       "reach" => LinkedReach.answer(only, asker)
     }
   end
@@ -428,7 +439,8 @@ defmodule OnticWeb.LinkedSettings do
        },
        reach: LinkedReach.parsed(body["reach"]),
        servers: LinkedServers.parsed(body["servers"]),
-       github: LinkedGithub.parsed(body["github"])
+       github: LinkedGithub.parsed(body["github"]),
+       sign_ins: LinkedSignIns.parsed(body["sign_ins"])
      }}
   end
 

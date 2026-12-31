@@ -373,6 +373,7 @@ defmodule OnticWeb.AgentRouter do
     post "/", SettingsController, :change, log: false
     post "/servers", SettingsController, :servers, log: false
     post "/github", SettingsController, :github, log: false
+    post "/sign_ins", SettingsController, :sign_ins, log: false
   end
 
   # How full this machine is and who works on it, while the owner looks at it on another one
