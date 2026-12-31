@@ -322,6 +322,7 @@ defmodule Ontic.Ops.BackupJobTest do
     assert {"50 3 * * *", Ontic.Jobs.ProtocolCanary} in cron[:crontab]
     assert {"40 4 * * *", Ontic.Jobs.WorktreeSweep} in cron[:crontab]
     # Not in the hour of the backup.
+    assert {"5,35 5,6 * * *", Ontic.Jobs.HistoryLists} in cron[:crontab]
     assert {"15,45 5,6 * * *", Ontic.Jobs.DatabaseShrink} in cron[:crontab]
 
     assert {"20,50 * * * *", Ontic.Jobs.WorktreeSweep, args: %{only: "merged"}} in cron[:crontab]

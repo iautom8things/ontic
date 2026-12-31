@@ -68,10 +68,13 @@ decisions:
   statement: "Every table on the ledger's audited list carries both the require-change trigger and the `change_rows` trigger. Once B1 lands, the list holds at least facts, fact_sources, nodes, sources, kinds, link_kinds, conflicts, projects, agents, agent_versions, look_tokens, look_versions, pending_items and holds. A schema check over the database's triggers (`Ontic.Ledger.check_triggers/1` over `Ontic.Ledger.audited_tables/0`, the schemas declared with `use Ontic.Ledger.Schema`) fails and names the table when any listed table lacks either trigger."
 - id: ontic.ledger.history_is_append_only
   priority: must
-  statement: "`changes` accepts INSERT only: an UPDATE or DELETE on it raises. `agent_versions` and `look_versions` refuse UPDATE as well as DELETE, even with a change id set."
+  statement: "`changes` accepts INSERT only: an UPDATE or DELETE on it raises. `agent_versions` and `look_versions` refuse UPDATE as well as DELETE, even with a change id set. `change_rows` refuses DELETE, and each UPDATE but the one of `ontic.ledger.old_lists_leave`."
+- id: ontic.ledger.old_lists_leave
+  priority: must
+  statement: "Once, at night, `Ontic.Ledger.OldLists.run/1` takes `items` out of the old values of the `backfill_chunks` entries that `change_rows` got before December 27, 2026. Both databases allow an UPDATE of `change_rows` that does exactly this to such an entry and changes no other column or value. Each entry stays. It asks at 05:05, 05:35, 06:05 and 06:35 host local time and runs when no agent works, Ontic runs for an hour, no update is under way and the disks have three times the size of the database free. It first writes the backup before-history-lists and reads all of it back, and a failed one leaves the history as it was. That backup is never made anew or deleted by Ontic. It changes the entries of 10 chunks at a time. One that stops goes on the next night. A machine without such entries makes no backup."
 - id: ontic.ledger.app_role_cannot_erase
   priority: must
-  statement: "The `ontic_app` role holds no UPDATE, DELETE or TRUNCATE privilege on `changes` and no DELETE or TRUNCATE privilege on any audited table, so the runtime cannot erase history through a statement that row triggers do not see. A SQLite build has no roles, and SQLite has no TRUNCATE."
+  statement: "The `ontic_app` role holds no UPDATE, DELETE or TRUNCATE privilege on `changes` and no DELETE or TRUNCATE privilege on any audited table, and of `change_rows` it may update `old` alone, so the runtime cannot erase history through a statement that row triggers do not see. A SQLite build has no roles, and SQLite has no TRUNCATE."
 - id: ontic.ledger.change_rows_keep_old_values
   priority: must
   statement: "Each INSERT or UPDATE on an audited table writes one `change_rows` row with the change id from `ontic.change_id`, the table name, the row id, the operation, the row's values from before the write as jsonb (null for an insert) and the row's project_id. The old values recorded for a `holds` row never include `payload`. A boolean, a map, a list and a generated column read back from the old values as JSON of their own type on Postgres and on SQLite."
@@ -343,6 +346,7 @@ decisions:
     - ontic.ledger.database_refuses_unledgered_writes
     - ontic.ledger.audited_tables_carry_triggers
     - ontic.ledger.history_is_append_only
+    - ontic.ledger.old_lists_leave
     - ontic.ledger.app_role_cannot_erase
     - ontic.ledger.change_rows_keep_old_values
     - ontic.ledger.history_in_order

@@ -12,3 +12,4 @@
 7 lib/ontic/search/postgres.ex
 2 lib/ontic/search/index.ex
 3 lib/ontic/repo/shrink.ex
+1 lib/ontic/ledger/old_lists.ex

@@ -67,6 +67,10 @@ defmodule Ontic.Repo.Shrink do
 
   defp write(repo, sql, opts), do: repo.query(sql, [], [write: true, timeout: :infinity] ++ opts)
 
+  @doc "The size of the database file of `repo`, in bytes."
+  @spec size(module()) :: pos_integer()
+  def size(repo), do: pages(repo).size
+
   defp pages(repo) do
     [size, pages, free] =
       for name <- ~w(page_size page_count freelist_count) do
@@ -97,12 +101,20 @@ defmodule Ontic.Repo.Shrink do
   # It writes the new file twice: in the folder for temporary files and beside the old one.
   defp room?(repo, size, opts) do
     free = Keyword.get(opts, :disk_free, &disk_free/1)
-    %{rows: [[_number, "main", file] | _]} = repo.query!("PRAGMA database_list")
-    at_least = free.([Path.dirname(file), temporary()])
+    at_least = free.(folders(repo))
     at_least != nil and at_least >= 2 * size
   end
 
-  defp disk_free(paths), do: paths |> Readings.df(to_timeout(second: 10)) |> Readings.parse_df()
+  @doc "The folders that a `VACUUM` of `repo` writes to."
+  @spec folders(module()) :: [Path.t()]
+  def folders(repo) do
+    %{rows: [[_number, "main", file] | _]} = repo.query!("PRAGMA database_list")
+    [Path.dirname(file), temporary()]
+  end
+
+  @doc "The free space of the fullest disk among those of `paths`, in bytes, or nil when unknown."
+  @spec disk_free([Path.t()]) :: non_neg_integer() | nil
+  def disk_free(paths), do: paths |> Readings.df(to_timeout(second: 10)) |> Readings.parse_df()
 
   # Where SQLite looks first.
   defp temporary,

@@ -75,10 +75,45 @@ defmodule Ontic.Jobs.Backup do
   """
   @spec take(String.t()) :: {:ok, Path.t()} | {:error, String.t()}
   def take(name) do
-    opts = Ontic.Env.get(__MODULE__, [])
-    dir = Keyword.get_lazy(opts, :dir, &Ontic.Paths.backups_dir/0)
-    File.mkdir_p!(dir)
-    save(Path.join(dir, "#{name}.#{@extension}"), opts)
+    path = path(name)
+    File.mkdir_p!(Path.dirname(path))
+    save(path, Ontic.Env.get(__MODULE__, []))
+  end
+
+  @doc "Where `take/1` writes the backup `name`."
+  @spec path(String.t()) :: Path.t()
+  def path(name) do
+    dir = Keyword.get_lazy(Ontic.Env.get(__MODULE__, []), :dir, &Ontic.Paths.backups_dir/0)
+    Path.join(dir, "#{name}.#{@extension}")
+  end
+
+  @doc "Reads all of the backup at `path`, so a broken one is known before it is needed."
+  @spec check(Path.t()) :: :ok | {:error, String.t()}
+  if @extension == "db" do
+    def check(path), do: Snapshot.check(path)
+  else
+    def check(path) do
+      opts = Ontic.Env.get(__MODULE__, [])
+
+      pg_restore =
+        opts |> Keyword.get(:pg_dump, "pg_dump") |> String.replace_suffix("dump", "restore")
+
+      timeout = Keyword.get(opts, :dump_timeout, @dump_timeout)
+
+      case Cmd.run_leaf(pg_restore, ["-f", "/dev/null", path],
+             timeout: timeout,
+             stderr_to_stdout: true
+           ) do
+        {:ok, {_output, 0}} ->
+          :ok
+
+        {:ok, {output, _status}} ->
+          {:error, "pg_restore cannot read #{path}: #{String.trim(output)}"}
+
+        {:error, reason} ->
+          {:error, "pg_restore did not finish: #{reason}"}
+      end
+    end
   end
 
   @doc "Whether a file name in the backups folder is one this job wrote on this build."
