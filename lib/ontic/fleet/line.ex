@@ -27,6 +27,7 @@ defmodule Ontic.Fleet.Line do
   alias Ontic.Events.Linked, as: Events
   alias Ontic.Memory.Linked
   alias Ontic.Tools.{Conversations, ForLink, Status}
+  alias OnticWeb.Peer.AgentMay
 
   @registry Ontic.Runtime.Registry
   @tickets Bw.Linked.kinds()
@@ -207,7 +208,8 @@ defmodule Ontic.Fleet.Line do
 
     cond do
       not Instances.may_ask_here?(peer) ->
-        {:error, Instances.refusal(peer, :ask)}
+        leads = if kind == "threads" and domain in domains(peer), do: AgentMay.leads(peer, domain)
+        {:error, "#{Instances.refusal(peer, :ask)}#{leads}"}
 
       domain not in domains(peer) ->
         {:error, "#{Instances.name()} does not let #{peer} see anything #{domain}."}

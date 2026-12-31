@@ -305,6 +305,38 @@ defmodule Ontic.ThreadGroups do
         do: "#{row.instance}:#{key}"
   end
 
+  @doc """
+  The names of the groups here that hold threads of the linked `machine`, by the handle each
+  thread has there. `:work` as `list/1` takes it.
+  """
+  @spec there(String.t(), keyword()) :: %{String.t() => String.t()}
+  def there(machine, opts \\ []) do
+    held =
+      for %{name: name, members: members} <- list(opts),
+          %{kind: :remote, key: key} <- members,
+          [^machine, key] <- [String.split(key, ":", parts: 2)],
+          into: %{},
+          do: {key, name}
+
+    # A chat goes by its agent's id in a group, and by its slug in a list.
+    chats =
+      if held == %{},
+        do: %{},
+        else:
+          for(
+            %{instance: ^machine, peer_key: "chat:" <> _ = key, slug: slug} <-
+              Ontic.Fleet.Remote.agents(),
+            name = held[key],
+            into: %{},
+            do: {slug, name}
+          )
+
+    for {key, name} <- held,
+        [kind, to] when kind in ["thread", "worker"] <- [String.split(key, ":", parts: 2)],
+        into: chats,
+        do: {to, name}
+  end
+
   defp uuid?(key), do: match?({:ok, _}, Ontic.UUID.cast_text(key))
 
   @doc """

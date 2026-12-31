@@ -31,7 +31,7 @@ defmodule OnticWeb.Peer.AgentMay do
 
     cond do
       not (may?(peer, act) or own?(conn, peer)) ->
-        refuse(conn, :unprocessable_entity, Instances.refusal(peer, act) <> leads(conn, peer))
+        refuse(conn, :unprocessable_entity, Instances.refusal(peer, act) <> leads_for(conn, peer))
 
       act != :ask and Ontic.Runtime.Recovery.running?() ->
         refuse(conn, :service_unavailable, "#{Instances.name()} is still starting.")
@@ -42,9 +42,17 @@ defmodule OnticWeb.Peer.AgentMay do
   end
 
   # copy: agent
-  defp leads(%{method: "GET", path_info: ["peer", "v1", "agent", "threads"]} = conn, peer) do
-    domain = if conn.assigns.peer_scope == :agent_personal, do: :personal, else: :work
+  defp leads_for(%{method: "GET", path_info: ["peer", "v1", "agent", "threads"]} = conn, peer),
+    do: leads(peer, if(conn.assigns.peer_scope == :agent_personal, do: :personal, else: :work))
 
+  defp leads_for(_conn, _peer), do: ""
+
+  @doc """
+  What a refusal of the list of threads adds: the project leads that an agent of `domain` on the
+  machine `peer` may write to here, or "". `Ontic.Fleet.Line` says it too.
+  """
+  @spec leads(String.t(), :work | :personal) :: String.t()
+  def leads(peer, domain) when is_binary(peer) do
     case Instances.may_write_here?(peer) && Messages.leads_for(peer, domain) do
       [_ | _] = leads ->
         " You can write to these PMs (leads) there: " <>
@@ -55,8 +63,6 @@ defmodule OnticWeb.Peer.AgentMay do
         ""
     end
   end
-
-  defp leads(_conn, _peer), do: ""
 
   defp refuse(conn, status, why),
     do: conn |> put_status(status) |> Phoenix.Controller.json(%{error: why}) |> halt()

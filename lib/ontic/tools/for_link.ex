@@ -40,7 +40,8 @@ defmodule Ontic.Tools.ForLink do
   @tools ~w(projects.list status.project status.agents agents.get recall
              bw.list bw.show bw.history
              pr.status flows.status watches.list routines.list routines.read
-             status.machine logs.files logs.read)
+             status.machine logs.files logs.read
+             status.since shared.list)
 
   # A query carries them as words.
   @flags ~w(all include_unopened_repos)
@@ -251,6 +252,28 @@ defmodule Ontic.Tools.ForLink do
     {:ok, Map.put(machine, :reads, @tools)}
   end
 
+  defp answer("status.since", args, seen),
+    do: Status.for_link(:since, args, seen.now, work_only: work?(seen), link: seen.link)
+
+  # The names and who wrote each. A path of this machine opens nothing on the other one.
+  defp answer("shared.list", args, seen) do
+    with {:ok, key} <- Schema.required(args, "project"),
+         %Project{} = project <-
+           Enum.find(projects(seen), &(key in [&1.slug, &1.id])) ||
+             {:error, "No project named #{key}."},
+         {:ok, %{files: files} = listing} <- Tools.Shared.listed(project) do
+      strange = strangers(project, seen)
+
+      files =
+        for file <- files do
+          file = Map.delete(file, :path)
+          if file[:written_by] in strange, do: Map.delete(file, :written_by), else: file
+        end
+
+      {:ok, %{listing | files: files}}
+    end
+  end
+
   # A log tells of everything a machine does, and no line says of which domain it is. So it goes
   # only to who reads both, and the refusal is the same whatever this machine holds.
   defp answer("logs." <> _, _args, %{scope: scope, link: link})
@@ -265,6 +288,24 @@ defmodule Ontic.Tools.ForLink do
     with {:ok, read} <- Logs.read(args),
          {:ok, entries} <- screened(read.entries),
          do: {:ok, %{read | entries: entries}}
+  end
+
+  # The names of the writers whose own project the link may not see.
+  defp strangers(_project, %{link: nil}), do: []
+
+  defp strangers(project, %{link: link}) do
+    writers =
+      Repo.all(
+        from d in Ontic.Shared.Doc,
+          join: a in Agent,
+          on: a.id == d.agent_id,
+          where: d.project_id == ^project.id,
+          distinct: true,
+          select: {a.id, a.name}
+      )
+
+    closed = Shared.unnamed(link, for({id, _name} <- writers, do: id))
+    for {id, name} <- writers, id in closed, do: name
   end
 
   # The text is screened whole, since a secret can run over more than one entry.

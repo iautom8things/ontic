@@ -11,7 +11,7 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
 
   alias Ontic.{Agents, CommandRoutines, Domains, FleetStub, Flows, HostCatalog, Instances}
   alias Ontic.{Memory, Projects}
-  alias Ontic.{PrWatcher, Repo, Schedules, Tools, Watches}
+  alias Ontic.{PrWatcher, Repo, Schedules, ThreadGroups, Threads, Tools, Watches}
   alias Ontic.Fleet.{AgentRpc, Line}
 
   defmodule Board do
@@ -662,6 +662,64 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
       end
 
     assert ["A log tells of work and personal things alike" <> _] = Enum.uniq(refusals)
+  end
+
+  test "changes and shared documents there read as here, and nothing of the other domain", c do
+    writer = fn its ->
+      its.agent |> session!(%{project_id: its.project.id}) |> ctx()
+    end
+
+    for {its, words} <- [{c.work, "Oak plan"}, {c.personal, "Quill plan"}] do
+      name = String.downcase(its.name) <> ".md"
+      {:ok, _} = Ontic.Shared.write(its.project, name, words, writer.(its))
+
+      {:ok, _} =
+        Projects.update(writer.(its).actor, its.project, %{description: its.name <> " news"})
+    end
+
+    link!([:work, :personal])
+
+    for domain <- [:work, :personal] do
+      ctx = caller(c.s, domain)
+      its = c[domain]
+      assert {:ok, %{"files" => [here]}} = here(ctx, "shared.list", %{"project" => its.slug})
+      assert {:ok, %{"files" => [there]}} = there(ctx, "shared.list", %{"project" => its.slug})
+      assert there == Map.delete(here, "path")
+      assert there["written_by"] == its.agent.name
+
+      since = %{"since" => DateTime.utc_now() |> DateTime.add(-3600) |> DateTime.to_iso8601()}
+      assert {:ok, here} = here(ctx, "status.since", since)
+      assert {:ok, there} = there(ctx, "status.since", since)
+      assert there["changes"] == here["changes"]
+      assert there["total"] == here["total"]
+    end
+
+    for {only, seen, closed} <- [{:work, c.work, c.personal}, {:personal, c.personal, c.work}] do
+      link!([only])
+      ctx = caller(c.s, only)
+      assert {:ok, %{"changes" => [_ | _]} = answer} = there(ctx, "status.since", %{})
+      said = inspect(answer, limit: :infinity, printable_limit: :infinity)
+      assert said =~ ~r/#{seen.name}/i
+      refute said =~ ~r/#{closed.name}/i
+      assert {:ok, %{"files" => [_]}} = there(ctx, "shared.list", %{"project" => seen.slug})
+      assert {:error, said} = there(ctx, "shared.list", %{"project" => closed.slug})
+      assert {:error, none} = there(ctx, "shared.list", %{"project" => "no-such"})
+      assert said == String.replace(none, "no-such", closed.slug)
+    end
+  end
+
+  @tag spec: "ontic.tools.status_threads"
+  test "a thread there names its group there and the one it is in here", c do
+    {:ok, thread} = Threads.create(c.work.project, %{title: "Retry plan"}, by: :owner)
+    {:ok, _} = ThreadGroups.create("Theirs", [{:thread, thread.id}])
+    link!([:work, :personal])
+    ask = fn -> there(caller(c.s, :work), "status.threads", %{"q" => "Retry plan"}) end
+    assert {:ok, %{"threads" => [%{"group" => "Theirs"} = row]}} = ask.()
+    refute Map.has_key?(row, "group_here")
+
+    {:ok, _} = ThreadGroups.create("Mine", [{:peer, "annex", "thread:" <> thread.id}])
+
+    assert {:ok, %{"threads" => [%{"group" => "Theirs", "group_here" => "Mine"}]}} = ask.()
   end
 
   test "an older Ontic there and a machine that may not be asked answer in words", c do
