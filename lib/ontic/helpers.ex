@@ -65,7 +65,7 @@ defmodule Ontic.Helpers do
   alias Ontic.{Agents, Domains, Ledger, Pending, Repo, Runtime, Workers}
   alias Ontic.Agents.Version
   alias Ontic.Harness.Models
-  alias Ontic.Helpers.{Guest, Open, Watcher}
+  alias Ontic.Helpers.{Away, Guest, Open, Watcher}
   alias Ontic.Projects.Project
   alias Ontic.Runtime.{Inbox, Places, Profiles, Records}
   alias Ontic.Sessions.{Session, Turn}
@@ -116,8 +116,9 @@ defmodule Ontic.Helpers do
     if effort, do: "#{words} #{effort}", else: words
   end
 
-  @doc "The label of a helper session row."
-  @spec label(Session.t()) :: String.t()
+  @doc "The label of a helper session row, or of a seat on another machine."
+  @spec label(Session.t() | Away.t()) :: String.t()
+  def label(%Away{label: label}), do: label || "helper"
   def label(%Session{model: model, effort: effort}), do: label(model, effort)
 
   @doc """
@@ -1080,12 +1081,17 @@ defmodule Ontic.Helpers do
   launch as ended, and starts each launched member's watcher; only then
   does each member get its brief. Answers `{:ok, answer}` with the
   council's id, topic and members, or `{:error, message}`.
+
+  A member with an `"instance"`, or `:instance` for all that name none, sits on that machine
+  (`Ontic.Helpers.Away`), and `:ctx` is the call's context then. Its seat is written before any
+  watcher starts. That machine checks the member itself, so a refusal there ends that seat.
   """
   @spec council(Session.t(), map()) :: {:ok, map()} | {:error, String.t()}
   def council(%Session{} = parent, args) do
     with {:ok, topic} <- council_label(args[:topic], "topic"),
          {:ok, brief} <- brief(args[:brief]),
          {:ok, members} <- members(args[:members]),
+         members = placed(members, args[:instance]),
          project = project(parent),
          {:ok, runs} <- council_runs(parent, project, members, brief),
          {:ok, template} <- template() do
@@ -1094,10 +1100,22 @@ defmodule Ontic.Helpers do
       seated =
         locked(parent, fn ->
           with :ok <- room(parent, "helpers.council", length(runs), args),
-               do: seat(parent, template, project, council, runs)
+               do: seat(parent, template, project, council, runs, args[:ctx])
         end)
 
-      with {:ok, seats} when is_list(seats) <- seated, do: convene(parent, council, seats)
+      with {:ok, seats} when is_list(seats) <- seated,
+           do: convene(parent, council, seats, args[:ctx])
+    end
+  end
+
+  defp placed(members, instance) do
+    for member <- members do
+      with %{} <- member do
+        case text(member["instance"]) || text(instance) do
+          nil -> Map.delete(member, "instance")
+          name -> Map.put(member, "instance", if(name != Ontic.Instances.name(), do: name))
+        end
+      end
     end
   end
 
@@ -1124,6 +1142,27 @@ defmodule Ontic.Helpers do
     |> case do
       {:error, why} -> {:error, why}
       runs -> {:ok, Enum.reverse(runs)}
+    end
+  end
+
+  # Its machine checks the rest.
+  defp council_run(parent, _project, %{"instance" => "" <> instance} = member) do
+    with {:ok, harness} <- harness(member["harness"]),
+         {:ok, role} <- council_label(member["role"], "role"),
+         :ok <- Away.may(parent, instance) do
+      effort = text(member["effort"])
+      model = text(member["model"])
+
+      {:ok,
+       %{
+         instance: instance,
+         harness: harness,
+         model: model,
+         effort: effort,
+         profile: text(member["profile"]),
+         role: role,
+         label: if(model, do: label(model, effort), else: Models.name(harness))
+       }}
     end
   end
 
@@ -1198,7 +1237,17 @@ defmodule Ontic.Helpers do
   # Launches every member at once, each in its own workdir. A seat that
   # failed to launch is recorded as ended before any watcher starts, so
   # the barrier always counts every seat.
-  defp seat(parent, template, project, council, runs) do
+  defp seat(parent, template, project, council, all, ctx) do
+    {away, runs} = Enum.split_with(all, &is_map_key(&1, :instance))
+    away = for run <- away, do: %{run: run, id: nil, away: Away.sit!(ctx, run, council)}
+
+    with {:ok, seats} <- seat_here(parent, template, project, council, runs, away != []),
+         do: {:ok, Enum.sort_by(seats ++ away, & &1.run.position)}
+  end
+
+  defp seat_here(_parent, _template, _project, _council, [], _others?), do: {:ok, []}
+
+  defp seat_here(parent, template, project, council, runs, others?) do
     permission = permission(parent)
 
     seats =
@@ -1222,7 +1271,7 @@ defmodule Ontic.Helpers do
     for %{result: {:error, _why}} = seat <- seats,
         do: failed_seat!(parent, template, project, council, seat.run)
 
-    if Enum.any?(seats, & &1.id) do
+    if others? or Enum.any?(seats, & &1.id) do
       for %{id: id} = seat when is_binary(id) <- seats do
         {:ok, _pid} =
           Watcher.start(%{
@@ -1320,9 +1369,14 @@ defmodule Ontic.Helpers do
     end
   end
 
-  defp convene(parent, council, seats) do
+  defp convene(parent, council, seats, ctx) do
+    asked = ask_away(seats, council, ctx)
+
     seats =
       Enum.map(seats, fn
+        %{away: row} = seat ->
+          Map.merge(seat, asked[row.id])
+
         %{id: id} = seat when is_binary(id) ->
           from = %{session_id: parent.id, via: "helpers.council"}
 
@@ -1358,29 +1412,70 @@ defmodule Ontic.Helpers do
          members:
            for seat <- seats do
              %{
-               helper: label(seat.run.model, seat.run.effort),
+               helper: seat_label(seat),
+               instance: seat.run[:instance],
                role: seat.run.role,
                session_id: seat.id,
                harness: Atom.to_string(seat.run.harness),
                model: seat.run.model,
                effort: seat.run.effort,
-               profile: seat.run.profile,
-               thread: seat.id && thread_url(seat.id),
+               profile: seat[:profile] || seat.run.profile,
+               thread: seat[:thread] || (seat.id && thread_url(seat.id)),
                error: seat_error(seat)
              }
            end,
          message:
-           "Asked a council of #{started} on #{council.topic}.#{waits(Enum.count(seats, &(&1.id && &1.place == :in_line)))} One message with every answer comes to you when all of them finish, so you can end your turn now.#{own_answer(parent)}"
+           "Asked a council of #{started} on #{council.topic}.#{waits(Enum.count(seats, &(&1.id && &1[:place] == :in_line)))} One message with every answer comes to you when all of them finish, so you can end your turn now.#{own_answer(parent)}"
        }}
     end
   end
 
-  defp council_kickoff(run, council, parent) do
+  # Asks the members on other machines side by side. Each machine answers when its helper
+  # started, and a refusal ends the seat with the reason.
+  defp ask_away(seats, council, ctx) do
+    away = for %{away: _row} = seat <- seats, do: seat
+
+    away
+    |> Task.async_stream(
+      fn %{run: run, away: row} ->
+        case Away.ask_member(ctx, row, run, seat_brief(run, council)) do
+          {:ok, answer} ->
+            thread = answer["thread"]
+            named = %{label: answer["helper"], profile: answer["profile"], thread: thread}
+            {row.id, Map.merge(named, %{id: answer["session_id"], result: :ok})}
+
+          {:error, why} ->
+            {row.id, %{result: {:error, String.trim_trailing(why, ".")}}}
+        end
+      end,
+      timeout: :infinity,
+      max_concurrency: max(length(away), 1)
+    )
+    |> Map.new(fn {:ok, asked} -> asked end)
+    |> tap(&end_refused(&1, seats, council))
+  end
+
+  # The council goes on without them. When nobody started there is none, and the call says why.
+  defp end_refused(asked, seats, council) do
+    refused = for {id, %{result: {:error, why}}} <- asked, do: {id, why}
+
+    if Enum.any?(seats, & &1.id) or map_size(asked) > length(refused),
+      do: for({id, why} <- refused, do: finish_council_member(council.id, id, {:ended, why})),
+      else: Away.forget(council.id)
+  end
+
+  defp seat_label(%{label: label}) when is_binary(label), do: label
+  defp seat_label(%{run: %{label: label}}), do: label
+  defp seat_label(%{run: run}), do: label(run.model, run.effort)
+
+  defp council_kickoff(run, council, parent),
+    do: seat_brief(run, council) <> parent_line(parent)
+
+  defp seat_brief(run, council) do
     role = if run.role, do: " Your role: #{run.role}.", else: ""
 
     run.brief <>
-      "\n\nYou sit on a council of #{council.size} on #{council.topic}.#{role} Answer once. Ontic sends your answer to your parent with the other members'." <>
-      parent_line(parent)
+      "\n\nYou sit on a council of #{council.size} on #{council.topic}.#{role} Answer once. Ontic sends your answer to your parent with the other members'."
   end
 
   @doc """
@@ -1416,6 +1511,12 @@ defmodule Ontic.Helpers do
   def save_council_answer(_session_id, _text), do: :ok
 
   defp persist_council_answer(session_id, screened) do
+    # The id is one of either table.
+    Repo.update_all(
+      from(a in Away, where: a.id == ^session_id and is_nil(a.council_answer_text)),
+      set: [council_answer_text: screened, updated_at: DateTime.utc_now()]
+    )
+
     Repo.update_all(
       from(s in Session, where: s.id == ^session_id and is_nil(s.council_answer_text)),
       set: [council_answer_text: screened, updated_at: DateTime.utc_now()]
@@ -1444,6 +1545,7 @@ defmodule Ontic.Helpers do
         key,
         fn ->
           result = if match?({:answered, _}, outcome), do: :answered, else: :ended
+          with {:ended, why} when is_binary(why) <- outcome, do: Away.ended!(id, why)
           {:ok, {action, members}} = Repo.transaction(fn -> settle(cid, id, result) end)
           delivered? = action == :deliver and deliver_and_mark(cid, members, id, outcome, result)
           {members, delivered?}
@@ -1500,6 +1602,9 @@ defmodule Ontic.Helpers do
     settled?
   end
 
+  # Its own machine closes it.
+  defp close_answered_seat(%Away{}), do: :ok
+
   defp close_answered_seat(seat) do
     Watcher.council_delivered(seat.id)
 
@@ -1517,9 +1622,8 @@ defmodule Ontic.Helpers do
   defp settle(cid, id, result) do
     Repo.advisory_lock!("council:" <> cid)
 
-    members =
-      Repo.all(from s in Session, where: s.council_id == ^cid, order_by: s.council_position)
-
+    here = Repo.all(from s in Session, where: s.council_id == ^cid)
+    members = Enum.sort_by(here ++ Away.seats(cid), & &1.council_position)
     running = for seat <- members, seat.council_outcome == :running, do: seat.id
 
     cond do
@@ -1543,6 +1647,13 @@ defmodule Ontic.Helpers do
   end
 
   defp mark_seat(id, result) do
+    now = DateTime.utc_now()
+
+    Repo.update_all(
+      from(a in Away, where: a.id == ^id and a.council_outcome == :running),
+      set: [council_outcome: result, status: :over, ended_at: now, updated_at: now]
+    )
+
     Repo.update_all(
       from(s in Session, where: s.id == ^id and s.council_outcome == :running),
       set: [council_outcome: result, updated_at: DateTime.utc_now()]
@@ -1581,7 +1692,7 @@ defmodule Ontic.Helpers do
     parts =
       for m <- members do
         name = Enum.join(Enum.filter([label(m), m.council_role], & &1), ", ")
-        link = "Its thread: " <> thread_url(m.id)
+        link = seat_link(m)
 
         case Map.fetch(answers, m.id) do
           {:ok, answer} when is_binary(answer) ->
@@ -1598,7 +1709,16 @@ defmodule Ontic.Helpers do
     Enum.join([head | parts], "\n\n")
   end
 
-  defp persisted_answer(%Session{council_answer_text: text})
+  defp seat_link(%Away{} = seat) do
+    case Away.thread(seat) do
+      nil -> "It was to run on #{seat.instance}."
+      thread -> "It ran on #{seat.instance}. Its thread: #{thread}"
+    end
+  end
+
+  defp seat_link(seat), do: "Its thread: " <> thread_url(seat.id)
+
+  defp persisted_answer(%{council_answer_text: text})
        when is_binary(text) and text != "",
        do: text
 
@@ -1606,6 +1726,9 @@ defmodule Ontic.Helpers do
 
   defp watcher_text(id, id, {:answered, text}), do: text
   defp watcher_text(_id, _helper_id, _outcome), do: nil
+
+  defp seat_reason(%Away{id: id}, id, {:ended, why}), do: why
+  defp seat_reason(%Away{why: why}, _helper_id, _outcome), do: why || :no_text
 
   defp seat_reason(%Session{id: id} = seat, helper_id, outcome) do
     case council_turn(id) do
@@ -1854,7 +1977,7 @@ defmodule Ontic.Helpers do
 
   # The parent's thread page redraws its waits and the rail; the topic is
   # its thread's, so it survives a harness switch on the parent.
-  defp council_changed([%Session{parent_session_id: parent_id} | _], council_id)
+  defp council_changed([%{parent_session_id: parent_id} | _], council_id)
        when is_binary(parent_id),
        do: announce_council(Repo.get(Session, parent_id), council_id)
 

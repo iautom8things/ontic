@@ -261,6 +261,89 @@ defmodule Ontic.Helpers.ElsewhereTest do
     assert eventually(fn -> heard(log, pm, "The claims hold.") != [] end)
   end
 
+  defp council(id, members, args \\ %{}) do
+    args = Map.merge(%{"topic" => "the gate", "brief" => "!reply It holds."}, args)
+    call(id, "helpers.council", Map.put(args, "members", members))
+  end
+
+  @here %{"harness" => "claude"}
+  @there %{"harness" => "claude", "instance" => "annex", "role" => "skeptic"}
+
+  @tag spec: "ontic.helpers.council_elsewhere"
+  test "a council with a member there waits for all and sends one message", %{seeded: s, log: log} do
+    pm = start!(s.pm)
+    assert {:ok, %{members: [here, there]} = answer} = council(pm, [@here, @there])
+    assert %{instance: nil, session_id: one} = here
+    assert %{instance: "annex", session_id: two, profile: "work", role: "skeptic"} = there
+    assert there.thread == "/instances/annex/sessions/#{two}"
+    assert %{council_id: nil, title: "the gate"} = Repo.get!(Session, two)
+    assert eventually(fn -> said(log, two) != [] end)
+    assert hd(said(log, two)) =~ "You sit on a council of 2 on the gate. Your role: skeptic."
+
+    # The one here is done and the parent hears nothing yet.
+    assert eventually(fn -> Repo.get!(Session, one).council_outcome == :answered end)
+    assert heard(log, pm, "Council on") == []
+    assert [_waits] = Open.list(pm)
+
+    fetched!(two)
+    assert eventually(fn -> heard(log, pm, "Council on") != [] end)
+    assert [message] = heard(log, pm, "It holds.")
+    assert message =~ "Council on the gate: 2 of 2 answered."
+
+    assert message =~
+             "Claude Opus, skeptic, answered:\n\nIt holds.\n\nIt ran on annex. Its thread: "
+
+    assert Open.list(pm) == []
+    assert [%{council_id: id, status: :over}] = Repo.all(Away)
+    assert id == answer.council_id
+  end
+
+  @tag spec: "ontic.helpers.council_elsewhere"
+  test "a whole council there, and a member that never answers is named", %{seeded: s, log: log} do
+    pm = start!(s.pm)
+    members = [@here, Map.put(@here, "role", "slow")]
+    args = %{"instance" => "annex", "brief" => "!approval Bash\n!reply It holds."}
+    assert {:ok, %{members: both}} = council(pm, members, args)
+    assert [%{instance: "annex", session_id: one}, %{instance: "annex", session_id: two}] = both
+
+    for id <- [one, two],
+        do: assert(eventually(fn -> match?(%{status: :waiting}, Runtime.info(id)) end))
+
+    # The second one never gets its yes there.
+    :ok = Runtime.answer_waiting(one, "req-1", :allow)
+    fetched!(one)
+    assert [:answered, :running] = Enum.sort(for row <- Repo.all(Away), do: row.council_outcome)
+    assert heard(log, pm, "Council on") == []
+
+    :ok = Away.give_up(DateTime.add(DateTime.utc_now(), 25, :hour))
+    assert eventually(fn -> heard(log, pm, "Council on") != [] end)
+    assert [message] = heard(log, pm, "Council on")
+    assert message =~ "1 of 2 answered."
+    assert message =~ "ended without an answer: no answer came from annex within 24 hours."
+  end
+
+  @tag spec: "ontic.helpers.council_elsewhere"
+  test "a refusal there ends that seat, and with nobody left there is no council", %{
+    seeded: s,
+    log: log
+  } do
+    pm = start!(s.pm)
+    bad = Map.put(@there, "model", "nope")
+    assert {:ok, %{members: [_, %{error: why}]}} = council(pm, [@here, bad])
+    assert why =~ "On #{Instances.name()}: "
+    assert eventually(fn -> heard(log, pm, "1 of 2 answered.") != [] end)
+    assert [message] = heard(log, pm, "Council on")
+    assert message =~ "has no model nope"
+
+    assert {:error, "No member of the council started: " <> _} = council(pm, [bad, bad])
+    assert length(Repo.all(Away)) == 1
+
+    before = length(helpers())
+    link!(%{may_write_here: false})
+    assert {:error, "Member 2: Agents on annex may not write" <> _} = council(pm, [@here, @there])
+    assert length(helpers()) == before
+  end
+
   test "it runs free only for a caller that does", %{seeded: s} do
     pm = start!(s.pm)
 

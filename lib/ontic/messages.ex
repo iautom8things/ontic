@@ -51,6 +51,7 @@ defmodule Ontic.Messages do
   alias Ontic.Agents.Rest
   alias Ontic.Domains.{Crossing, ProfileDomain}
   alias Ontic.Fleet.{Outbox, Served}
+  alias Ontic.Helpers.Away
   alias Ontic.Holds.Hold
   alias Ontic.Messages.{Chief, Files, OneDomain, Relay, ToOperator}
   alias Ontic.Projects.{Lead, Project, Shared}
@@ -732,6 +733,17 @@ defmodule Ontic.Messages do
 
               answer =
                 cond do
+                  # It waits with its council, and the parent reads one message for all.
+                  seat = Away.seated(instance, message_id, seat_text(text, land)) ->
+                    with {:ok, row} <- seat,
+                         do:
+                           {:ok,
+                            %{
+                              session_id: row.parent_session_id,
+                              target_name: "council",
+                              delivery: "queued"
+                            }}
+
                   chat = closed_chief(instance, domain, to) ->
                     chief? = message[:by_chief] == true
                     receive_for_chief(from, sender, chief?, chat, text, message_id, files?)
@@ -749,7 +761,7 @@ defmodule Ontic.Messages do
 
               if done?(answer) do
                 Files.landed(instance, message_id)
-                Ontic.Helpers.Away.heard(instance, message_id)
+                Away.heard(instance, message_id)
               end
 
               answer
@@ -763,6 +775,9 @@ defmodule Ontic.Messages do
       )
     end
   end
+
+  defp seat_text(text, land),
+    do: fn -> with({:ok, files} <- land.(), do: {:ok, Files.with_paths(text, files)}) end
 
   defp bare(message) do
     message

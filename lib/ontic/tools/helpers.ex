@@ -59,13 +59,14 @@ defmodule Ontic.Tools.Helpers do
       ),
       tool(
         "helpers.council",
-        "Ask a council: 2 to #{Helpers.council_max()} agents answer one brief side by side, on any mix of harnesses, models and effort levels, each in its own Ontic session. Use it when #{Ontic.Identity.display_name()} asks for several views at once, a panel, a vote or a debate. Their answers come back to you as one message once every member has finished, so end your turn after you ask. Each member can write files, as a helper of helpers.ask can: give each a path of its own. #{choices()}.",
+        "Ask a council: 2 to #{Helpers.council_max()} agents answer one brief side by side, on any mix of harnesses, models and effort levels, each in its own Ontic session. Use it when #{Ontic.Identity.display_name()} asks for several views at once, a panel, a vote or a debate. Their answers come back to you as one message once every member has finished, so end your turn after you ask. Each member can write files, as a helper of helpers.ask can: give each a path of its own. A member can sit on another of #{Ontic.Identity.display_name()}'s machines by instance, as for helpers.ask: then the brief must stand alone. #{choices()}.",
         %{
           "topic" =>
             str(
               "What the council is about, in one line. It shows on each member's thread, so keep secrets out of it."
             ),
           "brief" => str("What every member checks or answers, and the shape of the answer."),
+          "instance" => str("The machine of every member that names none, when not this one."),
           "members" =>
             objects(
               %{
@@ -74,6 +75,10 @@ defmodule Ontic.Tools.Helpers do
                 "model" => model,
                 "effort" => effort,
                 "profile" => str("Default: as for helpers.ask."),
+                "instance" =>
+                  str(
+                    "The machine this member runs on, by its peers.json name, when not this one."
+                  ),
                 "role" =>
                   str(
                     "Optional: the angle this member takes, in one line, such as skeptic or security reviewer."
@@ -124,7 +129,9 @@ defmodule Ontic.Tools.Helpers do
     Helpers.council(ctx.session, %{
       topic: args["topic"],
       brief: args["brief"],
-      members: args["members"]
+      members: args["members"],
+      instance: optional(args, "instance"),
+      ctx: ctx
     })
   end
 
