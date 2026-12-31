@@ -1119,8 +1119,10 @@ const checks = [
     for (const words of [
       "Fresh session. Carried",
       "Claude Opus answered.",
-      "Started a swarm of 2 agents on one price list for all shops"
     ]) await lines.filter({hasText: words}).first().waitFor({timeout: 10000})
+    const swarm = page.locator("#entries [data-entry=swarm]", {hasText: "Swarm on one price list for all shops"})
+    await swarm.waitFor({timeout: 10000})
+    must(await swarm.locator("li").count() === 2, "The card of the swarm does not list its two members")
     // A worker that broke has its card, as in a thread here, and Peek.
     const cards = page.locator("#entries section[id^=worker-line-]")
     const [none, early] = ["Read the paper lists", "Count the paper lists"].map(title => cards.filter({hasText: title}))

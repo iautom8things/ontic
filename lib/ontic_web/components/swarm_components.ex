@@ -19,7 +19,7 @@ defmodule OnticWeb.SwarmComponents do
 
   attr :swarm, :map, required: true
   attr :all?, :boolean, default: false, doc: "whether the members past the fifth show"
-  attr :href, :string, required: true, doc: "opens its board"
+  attr :href, :string, default: nil, doc: "opens its board, nil where the page has none"
 
   @doc "The card: who works on it and how, the first five by urgency, and the newest post."
   def card(assigns) do
@@ -41,16 +41,20 @@ defmodule OnticWeb.SwarmComponents do
       <header>
         <h3 class="line-clamp-2">
           <.link
+            :if={@href}
             id={@dom <> "-open"}
             patch={@href}
             class="underline underline-offset-2 max-desk:flex max-desk:min-h-(--o-hit) max-desk:items-center"
           >
             Swarm on {@swarm.goal}
           </.link>
+          <%= if !@href do %>
+            Swarm on {@swarm.goal}
+          <% end %>
         </h3>
         <ShellComponents.lamp kind={@kind} variant={:text}>{@word}</ShellComponents.lamp>
       </header>
-      <ul phx-no-format><li :for={m <- @shown} id={@dom <> "-" <> m.handle}><.link navigate={m.path || "/workers"} class="o-council-row"><.harness_mark harness={m.harness} /><span><b>@{m.handle}</b><i>{m.title}</i></span><.instance_tag :if={m.machine} name={m.machine} variant={:pill} /><.member_state member={m} /><span class="hero-chevron-right-micro"></span></.link></li></ul>
+      <ul phx-no-format><li :for={m <- @shown} id={@dom <> "-" <> m.handle}><.member_row member={m} to={m.path || (@href && "/workers")} /></li></ul>
       <div :if={@more > 0} class="px-1 pb-1">
         <.button
           id={@dom <> "-more"}
@@ -71,6 +75,33 @@ defmodule OnticWeb.SwarmComponents do
         </span>
       </p>
     </section>
+    """
+  end
+
+  attr :member, :map, required: true
+  attr :to, :string, default: nil, doc: "nil for one that has no page on this machine"
+
+  defp member_row(%{to: nil} = assigns) do
+    ~H"""
+    <div class="o-council-row"><.member_words member={@member} /></div>
+    """
+  end
+
+  defp member_row(assigns) do
+    ~H"""
+    <.link navigate={@to} class="o-council-row">
+      <.member_words member={@member} /><span class="hero-chevron-right-micro"></span>
+    </.link>
+    """
+  end
+
+  defp member_words(assigns) do
+    ~H"""
+    <.harness_mark :if={@member.harness} harness={@member.harness} /><span phx-no-format><b>@{@member.handle}</b><i>{@member.title}</i></span><.instance_tag
+      :if={@member.machine}
+      name={@member.machine}
+      variant={:pill}
+    /><.member_state member={@member} />
     """
   end
 

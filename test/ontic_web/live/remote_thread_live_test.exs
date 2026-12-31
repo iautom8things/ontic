@@ -3034,6 +3034,78 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert lines.() == [line.(10), line.(9), line.(8), "Today"]
   end
 
+  @tag spec: "ontic.web.threads.req.linked_swarm"
+  test "a swarm there has its card, which follows it and stays unfolded", %{conn: conn} do
+    id = Ecto.UUID.generate()
+
+    member = fn handle, more ->
+      Map.merge(
+        %{
+          "handle" => handle,
+          "title" => "Work of " <> handle,
+          "ref" => "pay-" <> handle,
+          "harness" => "claude",
+          "presence" => "idle"
+        },
+        more
+      )
+    end
+
+    members =
+      [
+        member.("rates", %{"presence" => "working"}),
+        # Its program is not known yet.
+        member.("far", %{"machine" => "shed", "presence" => "stuck", "harness" => nil})
+      ] ++ for n <- 1..5, do: member.("idle#{n}", %{})
+
+    swarm = %{"id" => id, "goal" => "prices in francs", "status" => "running"}
+    swarm = Map.merge(swarm, %{"members" => members, "newest" => nil})
+
+    line = %{
+      "id" => "swarm-" <> id,
+      "type" => "system",
+      "text" => "Started a swarm of 7 agents on prices in francs",
+      "at" => "2026-12-09T09:10:00Z",
+      "swarm" => swarm
+    }
+
+    annex!(update_in(page()["entries"], &(&1 ++ [line])))
+    {view, stream} = open!(conn)
+    card = "#swarm-" <> id
+    assert has_element?(view, card, "Swarm on prices in francs")
+    refute has_element?(view, card <> "-open")
+    refute has_element?(view, "#entry-swarm-" <> id, "Started a swarm")
+    assert has_element?(view, ~s(#{card}-rates a[href="/instances/annex/chat/pay-rates"]))
+    assert has_element?(view, "#{card}-rates [data-lamp=live]", "Working")
+    # One on a machine that is not linked here has no page here.
+    assert has_element?(view, "#{card}-far", "shed")
+    refute has_element?(view, "#{card}-far a")
+
+    refute has_element?(view, "#{card}-idle5")
+    view |> element("#{card}-more", "2 more") |> render_click()
+    assert has_element?(view, "#{card}-idle5")
+
+    # It comes again with what changed.
+    now = %{
+      swarm
+      | "status" => "finished",
+        "newest" => %{"handle" => "rates", "text" => "At six."}
+    }
+
+    emit(stream, "entries", %{"entries" => [%{line | "swarm" => now}]})
+    assert has_element?(view, card, "Finished")
+    assert has_element?(view, "#{card}-newest", "@rates")
+    assert has_element?(view, "#{card}-newest", "At six.")
+    assert has_element?(view, "#{card}-idle5")
+
+    emit(stream, "dropped", %{"ids" => ["swarm-" <> id]})
+    refute has_element?(view, card)
+
+    # One that cannot be read is the line in words.
+    emit(stream, "entries", %{"entries" => [%{line | "id" => "swarm-x", "swarm" => %{}}]})
+    assert has_element?(view, "#entry-swarm-x", "Started a swarm of 7 agents")
+  end
+
   defp said_json(id, clock),
     do: %{"id" => id, "type" => "you", "text" => id, "at" => "2026-12-09T#{clock}:00Z"}
 
