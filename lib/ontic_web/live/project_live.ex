@@ -68,6 +68,7 @@ defmodule OnticWeb.ProjectLive do
   alias OnticWeb.ProjectLive.{
     Facts,
     FactsLine,
+    Fields,
     Form,
     Leading,
     Linked,
@@ -1754,24 +1755,18 @@ defmodule OnticWeb.ProjectLive do
   ## Form
 
   defp form(socket, project) do
-    agents = for a <- Agents.list(), a.kind == :chat, do: lead_named(a, project)
-
-    others =
-      for p <- Projects.list(as: :owner),
-          is_nil(project) or p.id != project.id,
-          do: {p.name, p.id}
+    parents = for p <- Form.parents(project), do: {p.name, p.id}
 
     socket
-    |> assign(project: project, agents: agents, parents: others, slug_touched: false)
+    |> assign(
+      project: project,
+      agents: Form.leads(project),
+      parents: parents,
+      slug_touched: false
+    )
     |> assign(form_error: nil)
     |> put_form(Form.changeset(project, %{}, follow: is_nil(project)))
   end
-
-  # The one that leads the project goes by its leading thread, as on the project's page.
-  defp lead_named(%{id: id} = agent, %{lead_agent_id: id} = project),
-    do: %{agent | name: Lead.names([project], %{id => agent})[project.id]}
-
-  defp lead_named(agent, _project), do: agent
 
   # Create starts on a new PM, ahead of the chat agents. A project without one gets it from
   # Chat with its PM on its page.
@@ -4278,103 +4273,49 @@ defmodule OnticWeb.ProjectLive do
           phx-submit="save"
           class="flex flex-col gap-2 rounded-xl border border-line bg-raised px-5 pt-5 pb-4 shadow-hairline"
         >
-          <.input field={@form[:name]} id="project-name" label="Name" autocomplete="off" />
-          <.input
-            field={@form[:slug]}
-            id="project-slug"
-            label="Short name"
-            autocomplete="off"
-          />
-          <p class="-mt-1 mb-2 text-meta text-graphite">
-            The project's address is /projects/{@form[:slug].value || "short-name"}.{if @project,
-              do: " A new one breaks old links. Files stay where they are."}
-          </p>
-          <.input
-            field={@form[:description]}
-            id="project-description"
-            type="textarea"
-            rows="3"
-            label="Description"
-            placeholder="What the project is for, in a sentence or two"
-            maxlength={Ontic.Projects.Project.description_max()}
-          />
-          <div class="grid gap-x-4 sm:grid-cols-2">
-            <.picker
-              field={@form[:kind]}
-              id="project-kind"
-              label="Kind"
-              options={[{"Unit", "unit"}, {"Initiative", "initiative"}, {"Program", "program"}]}
-            />
-            <.picker
-              field={@form[:domain]}
-              id="project-domain"
-              label="Domain"
-              options={[{"Work", "work"}, {"Personal", "personal"}]}
-            />
-          </div>
-          <.picker
-            field={@form[:lead_agent_id]}
-            id="project-lead"
-            label="PM"
-            prompt={if(@project, do: "No PM")}
-            value={if(@new_pm, do: elem(Form.new_pm_option(), 1), else: @form[:lead_agent_id].value)}
-            options={lead_options(@project, @agents)}
-          />
-          <p :if={@new_pm} id="project-new-pm-note" class="-mt-1 mb-2 text-meta text-graphite">
-            Creates {new_pm_name(@form[:name].value)}{if(new_pm_there(assigns), do: " on " <> @pm_on)} with the project.
-          </p>
-          <.picker
-            :if={@pm_machines != [] and (@project != nil or SetUp.leads(assigns) == [])}
-            id="project-pm-machine"
-            name="pm_machine"
-            label="The PM runs on"
-            prompt={if(is_nil(@pm_today), do: "Not picked yet")}
-            value={@pm_on}
-            options={for(machine <- @pm_machines, do: {machine, machine})}
-          />
-          <p
-            :if={
-              @project != nil and @pm_machines != [] and (is_nil(@pm_today) or @pm_on != @pm_today)
-            }
-            id="project-pm-move"
-            class="-mt-1 mb-2 text-meta text-graphite"
+          <Fields.fields
+            form={@form}
+            leads={lead_options(@project, @agents)}
+            lead={if(@new_pm, do: elem(Form.new_pm_option(), 1), else: @form[:lead_agent_id].value)}
+            no_lead={if(@project, do: "No PM")}
+            parents={@parents}
+            new?={is_nil(@project)}
+            refusal={@workdir_refusal}
           >
-            <%= cond do %>
-              <% is_nil(@pm_on) -> %>
-                Each machine keeps its own PM until you pick one.
-              <% is_nil(@pm_today) -> %>
-                The PM on {@pm_on} runs the project. Any other one then starts nothing on its own.
-              <% true -> %>
-                The PM on {@pm_on} takes over. The one on {@pm_today} then starts nothing on its own.
-            <% end %>
-          </p>
-          <.picker
-            field={@form[:parent_id]}
-            id="project-parent"
-            label="Part of"
-            prompt="No parent project"
-            options={@parents}
-          />
-          <.input
-            field={@form[:workdir]}
-            id="project-workdir"
-            label="Working folder"
-            placeholder="An absolute path on this machine"
-            autocomplete="off"
-          />
-          <.refusal :if={@workdir_refusal} id="workdir-refusal" class="-mt-1 mb-2">
-            {@workdir_refusal}
-          </.refusal>
-          <.input
-            field={@form[:handover_from]}
-            id="project-handover"
-            label="Takes over from"
-            placeholder="An old fleet agent, such as triage-chief"
-            autocomplete="off"
-          />
-          <p class="-mt-1 mb-2 text-meta text-graphite">
-            Adds a Handover tab for moving this agent's work into Ontic.
-          </p>
+            <:pm>
+              <p :if={@new_pm} id="project-new-pm-note" class="-mt-1 mb-2 text-meta text-graphite">
+                Creates {new_pm_name(@form[:name].value)}{if(new_pm_there(assigns),
+                  do: " on " <> @pm_on
+                )} with the project.
+              </p>
+              <.picker
+                :if={@pm_machines != [] and (@project != nil or SetUp.leads(assigns) == [])}
+                id="project-pm-machine"
+                name="pm_machine"
+                label="The PM runs on"
+                prompt={if(is_nil(@pm_today), do: "Not picked yet")}
+                value={@pm_on}
+                options={for(machine <- @pm_machines, do: {machine, machine})}
+              />
+              <p
+                :if={
+                  @project != nil and @pm_machines != [] and
+                    (is_nil(@pm_today) or @pm_on != @pm_today)
+                }
+                id="project-pm-move"
+                class="-mt-1 mb-2 text-meta text-graphite"
+              >
+                <%= cond do %>
+                  <% is_nil(@pm_on) -> %>
+                    Each machine keeps its own PM until you pick one.
+                  <% is_nil(@pm_today) -> %>
+                    The PM on {@pm_on} runs the project. Any other one then starts nothing on its own.
+                  <% true -> %>
+                    The PM on {@pm_on} takes over. The one on {@pm_today} then starts nothing on its own.
+                <% end %>
+              </p>
+            </:pm>
+          </Fields.fields>
           <.new_project_places
             :if={is_nil(@project)}
             places={SetUp.rows(assigns, new_pm_there(assigns))}

@@ -344,6 +344,7 @@ defmodule OnticWeb.Peer.ReadController do
         "subscriptions" => true,
         "event_logins" => true,
         "usage" => true,
+        "project_edit" => true,
         "project_work" => true,
         "project_worktrees" => true,
         "project_facts" => true,
@@ -2056,6 +2057,8 @@ defmodule OnticWeb.Peer.ReadController do
         "name" => project.name,
         "kind" => project.kind,
         "domain" => project.domain,
+        "description" => project.description,
+        "archived" => project.archived_at != nil,
         "boards" => project_boards(project, conn.assigns.peer_domains),
         "handover" => Ontic.Handover.handover?(project),
         "workers" =>

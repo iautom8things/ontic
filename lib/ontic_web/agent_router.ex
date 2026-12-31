@@ -382,6 +382,14 @@ defmodule OnticWeb.AgentRouter do
     post "/accounts", ProjectController, :link_account, log: false
   end
 
+  # The form of a project here, for the same page. The texts stay out of the request log.
+  scope "/peer/v1/operator/projects/:slug/edit", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", ProjectController, :edit, log: false
+    post "/", ProjectController, :save, log: false
+  end
+
   # The worktrees of a project here, for the same page.
   scope "/peer/v1/operator/projects/:slug/worktrees", OnticWeb.Peer do
     pipe_through :peer_operator
