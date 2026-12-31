@@ -4363,7 +4363,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 @media (width >= 47.5625rem) {
   :root:not([data-side]) {
     &:not([data-room]) {
-      #shell:has(~ #page-overlays .o-workbench[data-state="open"]:not([data-under])) #shell-update {
+      #shell[data-bench] #shell-update {
         max-height: clamp(0px, (var(--o-layout-drawer) - 1px - var(--o-wb-left)) * 9999, 100vh);
         overflow: hidden;
       }
@@ -4376,7 +4376,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     }
 
     &:is([data-room="one"], [data-room="both"]) {
-      #shell:has(~ #page-overlays .o-workbench[data-state="open"]:not([data-under])) #shell-update {
+      &:is([data-bench="open"], [data-bench="beside"]) #shell-update {
         display: none;
       }
 
@@ -4385,7 +4385,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
       }
     }
 
-    #shell:has(~ #page-overlays .o-workbench[data-fullscreen="true"]) #shell-update {
+    &[data-bench-full] #shell-update {
       display: none;
     }
 

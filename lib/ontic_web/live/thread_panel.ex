@@ -885,6 +885,7 @@ defmodule OnticWeb.ThreadPanel do
             this.sides.disconnect()
             window.removeEventListener("resize", this.resized)
             document.removeEventListener("visibilitychange", this.looks)
+            root.removeAttribute("data-bench-full")
             // The next thread's is here already when one page turns to another.
             const next = document.getElementById("workbench-body")
             if (!next || next === this.el) for (const mark of ["track", "room", "bench"]) delete root.dataset[mark]
@@ -932,6 +933,8 @@ defmodule OnticWeb.ThreadPanel do
             const full = "full" in this.el.dataset
             if (full === !!this.full) return
             this.full = full
+            // The sidebar behind it has no Update button then (app.css).
+            root.toggleAttribute("data-bench-full", full)
             clearInterval(this.watch)
             if (!full) return this.free()
             for (let el = this.sheet; el !== document.body; el = el.parentElement)

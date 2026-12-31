@@ -52,6 +52,11 @@ defmodule OnticWeb.Layouts do
     values: [:tabbar, :composer, :save_bar],
     doc: "what sits at the bottom of the page, which the toasts stand above"
 
+  attr :bench, :boolean,
+    default: false,
+    doc:
+      "whether a workbench is open and under nothing, for the first paint (OnticWeb.UpdateButton)"
+
   attr :threads, :any,
     default: nil,
     doc:
@@ -66,7 +71,7 @@ defmodule OnticWeb.Layouts do
     <.look_style look={@look} />
     <%!-- First, so it is there before a hook of the page pushes (assets/js/push_aside.js). --%>
     <span id="push-aside" phx-hook="PushAside" hidden></span>
-    <div id="shell" class="flex h-dvh touch:px-safe">
+    <div id="shell" data-bench={@bench} class="flex h-dvh touch:px-safe">
       <.rail
         nav_active={@nav_active}
         look_version={@look.version}
