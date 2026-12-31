@@ -69,6 +69,9 @@ defmodule OnticWeb.Peer.AgentController do
       threads only, and those of an opened project over a link for work alone. The caller's machine names each handle after this one.
     * `GET /peer/v1/agent/tools/:tool` - what a tool of `Ontic.Tools.ForLink` reads here, with
       the arguments of the tool as the query (ontic.tools.reads_elsewhere).
+    * `POST /peer/v1/agent/tools/:tool` - what a tool of `Ontic.Tools.ForLink.Acts` does here:
+      its arguments in `args`, and in `request` an id of the caller's own. The same id again
+      answers what the first request did (ontic.tools.acts_elsewhere).
     * `GET /peer/v1/agent/sessions/:id` - one session's conversation as
       `conversations.read` reads it here (ontic.tools.remote_conversations).
       A work key reads only work sessions.
@@ -76,7 +79,7 @@ defmodule OnticWeb.Peer.AgentController do
   use OnticWeb, :controller
 
   alias Ontic.{Domains, Harness}
-  alias Ontic.Fleet.Outbox
+  alias Ontic.Fleet.{Once, Outbox}
   alias Ontic.Messages.OneDomain
   alias Ontic.Projects.Shared
   alias Ontic.ThreadGroups.Open
@@ -376,6 +379,24 @@ defmodule OnticWeb.Peer.AgentController do
       reply(conn, ForLink.read(tool, Map.delete(params, "tool"), DateTime.utc_now(), opts))
     else
       conn |> put_status(404) |> json(%{error: "This Ontic does not read #{tool} for you."})
+    end
+  end
+
+  # An older Ontic has no such route, so an act that is not known here answers as it does.
+  def act(conn, %{"tool" => tool} = params) do
+    args = if is_map(params["args"]), do: params["args"], else: %{}
+    opts = [work_only: domain(conn) == :work, link: Scope.one(conn)]
+
+    cond do
+      tool not in ForLink.Acts.tools() ->
+        conn |> put_status(404) |> json(%{error: "This Ontic does not do #{tool} for you."})
+
+      Ontic.UUID.cast_text(params["request"]) == :error ->
+        reply(conn, {:error, "Send an id with the request, so that it is done once."})
+
+      true ->
+        act = fn -> ForLink.Acts.run(tool, args, actor(conn), opts) end
+        reply(conn, Once.run(conn.assigns.peer_name, params["request"], act))
     end
   end
 
