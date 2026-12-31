@@ -326,6 +326,7 @@ defmodule OnticWeb.ShellComponents do
       title={@title}
       data-presence={@row[:presence]}
       data-compact
+      data-sky={Skyline.any?(@row)}
       data-sized={@tokens != nil and !@instance and !@under?}
     >
       <span class="grid w-(--o-av-32) shrink-0 place-items-center" data-mark-slot>
@@ -384,6 +385,7 @@ defmodule OnticWeb.ShellComponents do
       size="thread"
       class={@size == 32 && "min-h-13! py-1!"}
       data-thread-row
+      data-sky={Skyline.any?(@row)}
       title={@title}
       data-presence={@row[:presence]}
     >
