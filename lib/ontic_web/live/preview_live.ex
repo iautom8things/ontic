@@ -7,23 +7,45 @@ defmodule OnticWeb.PreviewLive do
   lines and Try again, and never starts again by itself. With six running it offers
   to stop the one idle longest and start this one. It stands outside the
   shell, since the app takes the tab over.
+
+  /instances/:instance/chat/:slug/preview does the same for a thread of a linked machine
+  (ontic.worktrees.linked_preview_open). That machine starts the preview, and this one opens a
+  door to it (`Ontic.Previews.Door`).
   """
   use OnticWeb, :live_view
 
   import OnticWeb.ShellComponents, only: [page: 1]
 
-  alias Ontic.Previews
+  alias Ontic.{Fleet, Previews}
   alias OnticWeb.DiffDrawer
-  alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.ThreadLive.{Remote, Thread}
 
   @poll_ms 1_000
+  @elsewhere "Previews open only on the computer you reach Ontic from as localhost."
 
   @impl Phoenix.LiveView
-  def mount(%{"slug" => slug}, _session, socket) do
+  def mount(%{"slug" => slug} = params, _session, socket) do
     socket =
-      assign(socket, page_title: "Preview", slug: slug, path: nil, error: nil, log: "", idle: nil)
+      socket
+      |> assign(page_title: "Preview", slug: slug, instance: params["instance"], url: nil)
+      |> assign(path: nil, error: nil, log: "", idle: nil, again?: false)
 
     {:ok, if(connected?(socket), do: open(socket), else: socket)}
+  end
+
+  defp open(%{assigns: %{instance: "" <> _}} = socket) do
+    cond do
+      not OnticWeb.Live.Preview.here?(socket) ->
+        assign(socket, :error, @elsewhere)
+
+      # The Mac app hands the app to the browser and keeps this page. One that comes back after a
+      # restart of this Ontic must not open it a second time.
+      get_connect_params(socket)["_mounts"] not in [nil, 0] ->
+        assign(socket, :again?, true)
+
+      true ->
+        begin(socket, %{})
+    end
   end
 
   defp open(socket) do
@@ -35,11 +57,7 @@ defmodule OnticWeb.PreviewLive do
         assign(socket, :error, "This thread has no worktree with a preview.")
 
       not OnticWeb.Live.Preview.here?(socket) ->
-        assign(
-          socket,
-          :error,
-          "Previews open only on the computer you reach Ontic from as localhost."
-        )
+        assign(socket, :error, @elsewhere)
 
       match?(%{state: :failed}, Previews.get(path)) ->
         failed(socket)
@@ -75,7 +93,64 @@ defmodule OnticWeb.PreviewLive do
   defp failed(%{assigns: %{path: path}} = socket),
     do: assign(socket, error: "The app did not start.", log: Previews.log(path))
 
+  defp begin(%{assigns: %{instance: instance}} = socket, body) do
+    if Previews.Pipe.carries?(instance) do
+      ask(socket, "start_preview", body)
+    else
+      words = " only connects to this machine, so Open preview does not work from here yet."
+      assign(socket, error: instance <> words, again?: false)
+    end
+  end
+
+  defp ask(%{assigns: %{instance: instance, slug: slug}} = socket, act, body \\ %{}) do
+    socket
+    |> assign(error: nil, idle: nil, url: nil, again?: false)
+    |> start_async(:asked, fn -> Fleet.Remote.thread_act(instance, slug, act, body) end)
+  end
+
+  defp answered(socket, %{"state" => "full", "idle" => name}),
+    do: assign(socket, idle: %{path: name}, log: "")
+
+  defp answered(socket, %{"state" => state} = answer) do
+    socket = assign(socket, path: answer["name"], log: answer["log"] || "")
+
+    case state do
+      "ready" ->
+        case Previews.Door.open(Map.take(socket.assigns, [:instance, :slug])) do
+          {:ok, url} -> assign(socket, :url, url)
+          {:error, words} -> assign(socket, :error, words)
+        end
+
+      "starting" ->
+        Process.send_after(self(), :look, @poll_ms)
+        socket
+
+      "failed" ->
+        assign(socket, :error, "The app did not start.")
+
+      _off ->
+        assign(socket, :error, "The preview was stopped.")
+    end
+  end
+
   @impl Phoenix.LiveView
+  def handle_async(:asked, {:ok, {:ok, answer}}, socket), do: {:noreply, answered(socket, answer)}
+
+  def handle_async(:asked, result, %{assigns: %{instance: instance}} = socket) do
+    reason = with {:ok, {:error, reason}} <- result, do: reason, else: (_exit -> :offline)
+    {:noreply, assign(socket, error: Remote.act_words(reason, instance), log: "")}
+  end
+
+  @impl Phoenix.LiveView
+  def handle_event("retry", _params, %{assigns: %{instance: "" <> _}} = socket) do
+    if OnticWeb.Live.Preview.here?(socket),
+      do: {:noreply, begin(socket, %{"again" => true})},
+      else: {:noreply, socket}
+  end
+
+  def handle_event("replace", _params, %{assigns: %{instance: "" <> _, idle: %{path: idle}}} = s),
+    do: {:noreply, ask(s, "start_preview", %{"replace" => idle})}
+
   def handle_event("replace", _params, %{assigns: %{idle: %{path: idle}, path: path}} = socket),
     do: {:noreply, started(socket, Previews.replace(idle, path))}
 
@@ -87,6 +162,9 @@ defmodule OnticWeb.PreviewLive do
   def handle_event("retry", _params, socket), do: {:noreply, open(socket)}
 
   @impl Phoenix.LiveView
+  def handle_info(:look, %{assigns: %{instance: "" <> _}} = socket),
+    do: {:noreply, ask(socket, "look_preview")}
+
   def handle_info(:look, socket), do: {:noreply, look(socket)}
 
   @impl Phoenix.LiveView
@@ -99,13 +177,24 @@ defmodule OnticWeb.PreviewLive do
           <OnticWeb.WorktreeComponents.badge name={Path.basename(@path)} />
         </p>
         <p
-          :if={!@error and !@idle}
+          :if={!@error and !@idle and !@url and !@again?}
           id="preview-starting"
           role="status"
           class="flex items-center gap-2 text-body text-ink"
         >
           <.spinner size="md" /> Starting. The first time takes a few minutes, then a few seconds.
         </p>
+        <div :if={@url} id="preview-open" class="grid justify-items-start gap-3">
+          <p class="text-body text-ink">
+            The app runs on {@instance}. This address works on this computer only, while you use it.
+          </p>
+          <.button id="preview-go" href={@url} phx-mounted={JS.dispatch("click")}>
+            Open the app
+          </.button>
+        </div>
+        <.button :if={@again?} id="preview-again" type="button" phx-click="retry">
+          Open preview
+        </.button>
         <div :if={@idle} id="preview-full" class="grid justify-items-start gap-3">
           <p class="text-body text-ink">
             Six previews run already. This one was idle longest:
@@ -122,7 +211,7 @@ defmodule OnticWeb.PreviewLive do
             %{
               what: "Opening a preview",
               error: Enum.join([@error, @log], "\n"),
-              records: [{"thread", @slug}],
+              records: [{"thread", @slug}, {"machine", @instance}],
               modules: ["Ontic.Previews", "Ontic.Previews.Systemd"]
             }
           }

@@ -173,6 +173,7 @@ defmodule Ontic.Application do
         Ontic.Harness.History.OffsetIndex,
         {Task.Supervisor, name: Ontic.Repos.Tasks},
         {Task.Supervisor, name: Ontic.Previews.Tasks},
+        {DynamicSupervisor, name: Ontic.Previews.Doors},
         Ontic.Repos.Catalog,
         # Page tickets and snapshots on their way to a thread (Ontic.Snaps).
         Ontic.Snaps,

@@ -1007,9 +1007,9 @@ defmodule OnticWeb.ThreadComponents do
           look={:button}
         />
         <.button
-          :if={@preview && !@linked}
+          :if={@preview && Map.get(@preview, :open?, true)}
           id="thread-more-preview"
-          href={"/chat/#{@thread.slug}/preview"}
+          href={(@linked || "/chat/#{@thread.slug}") <> "/preview"}
           target="_blank"
           intent={:tertiary}
           class="w-full justify-start! gap-2"

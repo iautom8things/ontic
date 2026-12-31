@@ -29,6 +29,8 @@ surface:
   - lib/ontic/jobs/worktree_sweep.ex
   - lib/ontic/previews.ex
   - lib/ontic/previews/systemd.ex
+  - lib/ontic/previews/door.ex
+  - lib/ontic/previews/pipe.ex
   - lib/ontic_web/live/hooks/preview.ex
   - lib/ontic_web/live/preview_live.ex
   - lib/ontic_web/live/thread_live/remote_preview.ex
@@ -96,7 +98,10 @@ decisions:
   statement: "`Ontic.Previews.Systemd` runs `bin/preview` with its own empty network, an empty home and `/run`, a clean environment and no new privileges. It sees the system's files, the language tools and the repo's git folder read only, and may write only its worktree. The slot's loopback port is the one way in. When the host cannot give it a network of its own, the preview refuses to start."
 - id: ontic.worktrees.linked_preview
   priority: must
-  statement: "The page of a linked machine's thread has Stop preview in More while the preview of its branch starts or runs. That machine says how the preview stands (off, starting, ready or failed) with the numbers of the thread's header, asked again with each heartbeat and at once when one starts or stops. Stop is the act stop_preview (`OnticWeb.ThreadLive.RemotePreview`). It answers before the app has ended, and the button goes when the stream says so. A link that serves one domain hears of no preview in a folder it may not read (`OnticWeb.Peer.Scope.folder?/2`) and stops none there. A project that is only shared shows none, and neither does an older Ontic. Open preview stays on the machine of the thread."
+  statement: "The page of a linked machine's thread has Stop preview in More while the preview of its branch starts or runs. That machine says how the preview stands (off, starting, ready or failed) with the numbers of the thread's header, asked again with each heartbeat and at once when one starts or stops. Stop is the act stop_preview (`OnticWeb.ThreadLive.RemotePreview`). It answers before the app has ended, and the button goes when the stream says so. A link that serves one domain hears of no preview in a folder it may not read (`OnticWeb.Peer.Scope.folder?/2`) and stops none there. A project that is only shared shows none, and neither does an older Ontic."
+- id: ontic.worktrees.linked_preview_open
+  priority: must
+  statement: "Open preview on the page of a linked machine's thread shows the app of its branch in the browser of this machine, only where the owner reaches Ontic as localhost. `/instances/:instance/chat/:slug/preview` asks that machine to start the preview (the acts start_preview and look_preview), and then opens a door (`Ontic.Previews.Door`): a free port of this machine's loopback under a random `preview-<random>.localhost` name, never Ontic's own address. Each connection whose first request carries that name goes through the link's own channel as one WebSocket (`Ontic.Previews.Pipe`, `OnticWeb.Peer.PreviewSocket`) to the preview's port there, and no machine opens a port to the network. A door carries 32 connections, and the next waits. It shuts two minutes after the last one, or when that machine says the preview or thread is gone. A request that opens a WebSocket gets the host and origin the app knows. That machine checks the thread's domain and folder at the start and every 15 seconds. When the link drops the open connections close and the door stays. A project that is only shared shows no Open, and an older Ontic is named as one to update. The stream of a machine that only connects to this one carries no WebSocket, so the page says that Open preview does not work from here yet and starts nothing."
 - id: ontic.worktrees.badge
   priority: must
   statement: "`OnticWeb.WorktreeComponents.badge/1` draws a worktree's branch or folder name in mono after the branch glyph, on existing tokens only, wrapping rather than scrolling on the phone; Cmd K's thread and worker results and the Worktrees tab use it."
@@ -157,6 +162,7 @@ decisions:
     - ontic.worktrees.preview
     - ontic.worktrees.preview_apart
     - ontic.worktrees.linked_preview
+    - ontic.worktrees.linked_preview_open
     - ontic.worktrees.badge
     - ontic.worktrees.search
 ```

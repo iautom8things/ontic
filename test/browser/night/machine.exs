@@ -61,7 +61,7 @@ defmodule Ontic.Night.Link do
 end
 
 defmodule Ontic.Night.Previews do
-  # A host whose previews run in name alone, so no app starts.
+  # A host whose previews run in name alone. This install itself stands in for the app.
   @behaviour Ontic.Previews
 
   def available?, do: true
@@ -1199,7 +1199,7 @@ else
   File.write!(Path.join(pump, "bin/preview"), "#!/bin/sh\n")
   File.chmod!(Path.join(pump, "bin/preview"), 0o755)
   put.(Ontic.Previews, host: Ontic.Night.Previews)
-  Ontic.Night.Previews.put([%{slot: 1, path: pump, state: :ready}])
+  Ontic.Night.Previews.put([%{slot: port - Ontic.Previews.port(0), path: pump, state: :ready}])
   valve = Path.join(pump, "valve.md")
   File.write!(valve, "Open it by hand once a month.\n")
   File.write!(Path.join(pump, "tide.md"), "High water is at noon.\n")

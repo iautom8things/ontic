@@ -53,6 +53,10 @@ defmodule Ontic.Previews.Systemd do
   [ "$ended" != "$app" ]
   """
 
+  @doc "The port the app listens on, inside its own network."
+  @spec port() :: :inet.port_number()
+  def port, do: @port
+
   @impl Ontic.Previews
   def available?, do: File.exists?(@proxy) and System.get_env("XDG_RUNTIME_DIR") != nil
 

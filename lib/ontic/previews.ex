@@ -97,6 +97,14 @@ defmodule Ontic.Previews do
   @spec url(t()) :: String.t()
   def url(%{slot: slot}), do: "http://preview-#{slot}.localhost:#{port(slot)}"
 
+  @doc "The port of this machine's loopback that a preview answers on."
+  @spec port(pos_integer()) :: :inet.port_number()
+  def port(slot), do: @first_port + slot
+
+  @doc "The host that the app knows itself by, in its own network."
+  @spec inner_host() :: String.t()
+  def inner_host, do: "localhost:#{Systemd.port()}"
+
   @doc "The last lines the preview of `path` wrote, for a start that failed."
   @spec log(Path.t()) :: String.t()
   def log(path) do
@@ -177,8 +185,6 @@ defmodule Ontic.Previews do
       {:error, _taken} -> false
     end
   end
-
-  defp port(slot), do: @first_port + slot
 
   defp gone, do: "This worktree is gone, or it has no bin/preview any more."
 
