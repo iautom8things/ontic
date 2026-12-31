@@ -225,5 +225,51 @@ async (page, {act}) => {
       await tab.close()
     }
   }
+  // On the track, open or not, the marks of the turns stand left of the text wherever its least
+  // width leaves them room.
+  {
+    await act("ask-workbench")
+    // Widgets make the thread long enough to scroll.
+    await act("show-widgets")
+    const least = 540 + 68 + 24
+    for (const path of ["/chat/sail-loft", "/instances/sparebox/chat/triage-pm"])
+      for (const width of [1966, 1728, 1440]) for (const side of [null, 480]) {
+        const at = path.split("/").pop() + " " + width + (side ? " with a wide sidebar" : ""), want = (ok, what) => { if (!ok) misses.push(at + ": " + what) }
+        const tab = await page.context().browser().newPage({storageState, viewport: {width, height: 1000}})
+        tab.setDefaultTimeout(10000)
+        try {
+          if (side) await tab.addInitScript(side => localStorage.setItem("ontic:rail-width", side), side)
+          await tab.goto(new URL(path, page.url()).href)
+          await tab.waitForSelector(".phx-connected #entries[data-thread-ready=true]", {state: "attached"})
+          await tab.waitForTimeout(900)
+          const look = () => tab.evaluate(() => {
+            const main = document.getElementById("main").getBoundingClientRect(), space = document.getElementById("thread-body"), style = getComputedStyle(space), box = space.getBoundingClientRect()
+            const left = box.left + parseFloat(style.paddingLeft), right = box.right - parseFloat(style.paddingRight)
+            return {track: parseFloat(getComputedStyle(document.getElementById("thread")).marginInlineEnd), main: main.width, left: left - main.left, text: right - left, marks: !document.querySelector("#thread-rail [data-rail]").hidden}
+          })
+          const shut = await look()
+          await tab.locator("#workbench-toggle").click()
+          await tab.locator(open).waitFor()
+          await tab.waitForTimeout(500)
+          const now = await look()
+          want(JSON.stringify(now) === JSON.stringify(shut), "opening changed " + JSON.stringify([shut, now]))
+          if (shut.track) {
+            const room = shut.main - shut.track, fits = room >= least
+            want((shut.left >= 68) === fits, "the margin " + JSON.stringify(shut))
+            // The linked one has too few turns for marks.
+            if (path === "/chat/sail-loft") want(shut.marks === fits, "the marks " + JSON.stringify(shut))
+            want(shut.text >= Math.min(540, room - 48), "the text has " + shut.text + " px")
+          }
+          await tab.locator("#workbench-close").click()
+          await tab.waitForTimeout(400)
+          want(JSON.stringify(await look()) === JSON.stringify(shut), "closing changed it")
+          await tab.screenshot({path: proof + "/place-5-marks-" + at.replaceAll(" ", "-") + ".png"})
+        } catch (error) {
+          misses.push(at + ": " + error.message.slice(0, 300))
+        } finally {
+          await tab.close()
+        }
+      }
+  }
   if (misses.length) throw Error(misses.join(" | "))
 }

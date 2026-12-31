@@ -3938,6 +3938,21 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     margin-inline-end: var(--o-wb-track);
   }
 
+  /* On the track the text gives the turn marks their margin: 68px from the edge of the thread, the 36px of an
+     agent's mark and the 32px .ThreadRail asks for. It goes back once the text would have less than its
+     least width. */
+  :root:not([data-side]) #thread-body {
+    --o-turns-margin: calc(var(--spacing) * 17);
+    padding-inline-start: max(
+      var(--o-sp-6),
+      min(
+        var(--o-wb-track) * 9999,
+        (100cqi - var(--o-layout-text-min) - var(--o-turns-margin) - var(--o-sp-6) + 1px) * 9999,
+        var(--o-turns-margin) - max(0px, (100cqi - var(--o-layout-column)) / 2)
+      )
+    );
+  }
+
   .o-scrim:has(+ .o-workbench) {
     display: none;
   }
