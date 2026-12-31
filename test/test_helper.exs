@@ -2,6 +2,9 @@
 # and no configured URL on mcpd's port 7425 (Ontic.TestTripwire).
 Ontic.TestTripwire.check!()
 
+# The telemetry of a machine at work, for the tests of linked machines.
+Ontic.FleetStub.keep_meters!()
+
 # What killed runs left in the tmp directory.
 Ontic.TestTmp.sweep()
 

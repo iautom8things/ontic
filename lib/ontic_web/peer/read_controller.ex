@@ -26,6 +26,8 @@ defmodule OnticWeb.Peer.ReadController do
       with its repository and the conversation that leads it, and is never cut.
       With `?shared=1` a machine whose link serves one domain also gets what the owner opened
       to it, each marked `shared` (ontic.access.req.shared_project).
+      With `?older=1` the workers and pull request watches that ended before the last day, or
+      before the last 20 that ended, come in the pages of `rest`.
       `silent` names the sources Home here cannot read (`mcpd`, `bw`, `records`), each with
       `partial` when some of it answered. A link for one domain hears of its own boards only.
       `put_away` counts the settled and the snoozed threads, whose rows
@@ -100,12 +102,18 @@ defmodule OnticWeb.Peer.ReadController do
   @off_threads 200
   @finished ~w(merged stopped ended ended_early failed)
   @ended_watches ~w(merged closed stopped)
+  # What ended goes out in pages after this, or after so many that ended later.
+  @recent_seconds 86_400
+  @recent 20
   # Without these a reader takes the row for one of an older Ontic.
   @always_said ~w(open lead)
   # Room for the counts under `truncated`, which grow while rows go.
   @count_room 100
   @ended_pr_window_seconds 7 * 86_400
   @safe_merge_states ~w(clean dirty blocked behind unstable has_hooks unknown draft)
+
+  @typedoc "The rows that a snapshot does not hold, by list."
+  @type left :: %{String.t() => [map()]}
 
   ## Snapshot
 
@@ -157,15 +165,18 @@ defmodule OnticWeb.Peer.ReadController do
     key_focus = key_focus(conn.assigns[:peer_domains])
     # An older Ontic would draw what is shared with buttons that are refused here.
     shared? = params["shared"] == "1"
-    {focus(params["domains"]), key_focus, shared?, Scope.manages?(conn), projects_now(key_focus)}
+    older? = params["older"] == "1"
+    manages? = Scope.manages?(conn)
+    {focus(params["domains"]), key_focus, shared?, manages?, older?, projects_now(key_focus)}
   end
 
-  defp shared_build({focus, key_focus, shared?, manages?, _projects} = whose) do
+  defp shared_build({focus, key_focus, shared?, manages?, older?, _projects} = whose) do
     SnapshotCache.fetch(whose, fn ->
       {_hash, _polls, _still, pages} =
         built =
         DateTime.utc_now()
         |> build_snapshot(focus, key_focus, shared?, manages?)
+        |> older_apart(older?)
         |> split(Peer.snapshot_max())
         |> encoded()
 
@@ -831,22 +842,66 @@ defmodule OnticWeb.Peer.ReadController do
   @spec fit(map(), pos_integer()) :: map()
   def fit(snapshot, max), do: snapshot |> split(max) |> elem(0)
 
-  @doc "The same with what was cut, by list, for `Ontic.Fleet.SnapshotRest.pages/1`."
-  @spec split(map(), pos_integer()) :: {map(), %{String.t() => [map()]}}
-  def split(snapshot, max) do
+  @doc """
+  The same with what was cut, by list, for `Ontic.Fleet.SnapshotRest.pages/1`. It takes a snapshot
+  that some rows were left out of already together with those rows.
+  """
+  @spec split(map() | {map(), left()}, pos_integer()) :: {map(), left()}
+  def split({snapshot, left}, max) do
     {finished, active} = Enum.split_with(snapshot["workers"], &finished?/1)
     snapshot = Map.put(snapshot, "workers", active ++ finished)
-    size = json_size(snapshot)
+    size = json_size(snapshot) + if(left == %{}, do: 0, else: SnapshotRest.names_max())
 
     if size <= max,
-      do: {snapshot, %{}},
-      else: cut(snapshot, size + @count_room + SnapshotRest.names_bytes(size - max) - max)
+      do: {snapshot, left},
+      else: cut(snapshot, left, size + @count_room + SnapshotRest.names_bytes(size - max) - max)
   end
 
+  def split(snapshot, max), do: split({snapshot, %{}}, max)
+
+  # The workers and watches that ended before the last day, or before the last 20 that ended. They
+  # hardly change, so in pages they cross once and not with each read. An older Ontic does not ask
+  # for that and gets them in the snapshot.
+  defp older_apart(snapshot, false), do: {snapshot, %{}}
+
+  defp older_apart(snapshot, true) do
+    Enum.reduce(
+      [{"workers", &finished?/1, & &1["at"]}, {"pr_watches", &ended_watch?/1, &watch_at/1}],
+      {snapshot, %{}},
+      fn {list, ended?, at}, {snapshot, left} ->
+        case older(snapshot[list], ended?, at, snapshot["at"]) do
+          [] ->
+            {snapshot, left}
+
+          older ->
+            snapshot =
+              snapshot
+              |> Map.update!(list, &(&1 -- older))
+              |> put_in(["truncated", list], length(older))
+
+            {snapshot, Map.put(left, list, older)}
+        end
+      end
+    )
+  end
+
+  # The oldest first, as pages want them.
+  defp older(rows, ended?, at, now) do
+    since = DateTime.add(now, -@recent_seconds)
+
+    {newest, rest} =
+      rows |> Enum.filter(ended?) |> Enum.sort_by(at, {:desc, DateTime}) |> Enum.split(@recent)
+
+    Enum.reverse(Enum.drop_while(newest, &DateTime.after?(at.(&1), since)) ++ rest)
+  end
+
+  defp watch_at(watch),
+    do: watch["state_changed_at"] || watch["updated_at"] || watch["inserted_at"]
+
   # `over` is how many bytes still have to go.
-  defp cut(snapshot, over) do
+  defp cut(snapshot, left, over) do
     {{snapshot, left}, _over} =
-      {{snapshot, %{}}, over}
+      {{snapshot, left}, over}
       |> bare_flows()
       |> cut_rows("pr_watches", &oldest_watches(&1, fn watch -> ended_watch?(watch) end))
       |> cut_rows("workers", &last_first(&1, fn worker -> finished?(worker) end))
@@ -908,9 +963,7 @@ defmodule OnticWeb.Peer.ReadController do
   defp oldest_watches(rows, part \\ fn _row -> true end) do
     rows
     |> Enum.filter(fn {watch, _at} -> part.(watch) end)
-    |> Enum.sort_by(fn {watch, _at} ->
-      to_string(watch["state_changed_at"] || watch["updated_at"] || watch["inserted_at"])
-    end)
+    |> Enum.sort_by(fn {watch, _at} -> to_string(watch_at(watch)) end)
   end
 
   defp drop_details({{snapshot, left}, over}, field)

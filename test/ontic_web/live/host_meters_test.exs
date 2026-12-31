@@ -19,6 +19,8 @@ defmodule OnticWeb.HostMetersTest do
   setup do
     ToolsHelpers.seed!()
     FleetStub.use_stub!()
+    # These tests say themselves what the machine reads.
+    Ontic.TestEnv.put(HostTelemetry, name: HostTelemetry)
     :ok
   end
 

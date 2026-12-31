@@ -847,7 +847,7 @@ defmodule Ontic.Fleet.Peer do
     with {:ok, %Req.Response{status: 200, body: body}} when byte_size(body) <= max <-
            Req.get(req,
              url: "/peer/v1/snapshot/rest/" <> URI.encode(name, &URI.char_unreserved?/1),
-             params: [shared: 1],
+             params: [shared: 1, older: 1],
              receive_timeout: wait_ms
            ),
          {:ok, %{} = page} <- Jason.decode(body) do
@@ -866,7 +866,7 @@ defmodule Ontic.Fleet.Peer do
     # This Ontic knows a row of a project shared with it (ontic.access.req.shared_project).
     case Req.get(req,
            url: "/peer/v1/snapshot",
-           params: [shared: 1, polls: 1],
+           params: [shared: 1, polls: 1, older: 1],
            receive_timeout: @snapshot_ms
          ) do
       {:ok, %Req.Response{status: 200, body: body}} when byte_size(body) > @snapshot_max ->
