@@ -49,8 +49,8 @@ defmodule OnticWeb.LinkedAgentsTest do
     %{name: name, project: project, agent: agent, thread: thread}
   end
 
-  defp annex!(domains \\ [:work, :personal]) do
-    FleetStub.online!("annex", FleetStub.snapshot(), &there/1)
+  defp annex!(domains \\ [:work, :personal], answer \\ &there/1) do
+    FleetStub.online!("annex", FleetStub.snapshot(), answer)
     entry = %{name: "homebox", ssh_target: "me@homebox", allowed_domains: domains}
     File.write!(Instances.peers_path(), Jason.encode!([entry]))
     File.chmod!(Instances.peers_path(), 0o600)
@@ -116,8 +116,115 @@ defmodule OnticWeb.LinkedAgentsTest do
       refute has_element?(view, "#versions-more")
     end
 
-    # Nothing there can be changed from its page yet.
-    refute has_element?(there, "#restore-1")
+    # An earlier version comes back there as the next one.
+    there |> element("#restore-1") |> render_click()
+    render_async(there, 5_000)
+    render_async(there, 5_000)
+    assert has_element?(there, "#linked-agent-said", "Restored v1 as v13.")
+    assert has_element?(there, "#version-13", "Current")
+    assert has_element?(there, "#linked-agent-instructions-text", "Answer in one line.")
+    assert %{version: 13} = Agents.get(agent.id)
+
+    # Not over what somebody saved there meanwhile.
+    {:ok, _} = save.(%{instructions: "Answer at length."}, 13)
+    there |> element("#restore-12") |> render_click()
+    render_async(there, 5_000)
+    render_async(there, 5_000)
+    assert has_element?(there, "#linked-agent-said", "is at v14 now")
+    assert has_element?(there, "#linked-agent-instructions-text", "Answer at length.")
+    assert %{version: 14} = Agents.get(agent.id)
+  end
+
+  test "an agent is edited and archived there from its page, also one without a thread", c do
+    annex!()
+
+    for slug <- [c.work.agent.slug, "worker"] do
+      before = Agents.get(slug)
+      page = open(c.conn, "/instances/annex/agents/" <> slug)
+      page |> element("#linked-agent-edit") |> render_click()
+      render_async(page, 5_000)
+      text = Agents.current_version(before).instructions <> " Be brief."
+      page |> element("#edit-agent-form") |> render_change(%{"instructions" => text})
+      page |> element("#edit-agent-form") |> render_submit()
+      render_async(page, 5_000)
+      assert has_element?(page, "#edit-agent-saved", "Saved as v#{before.version + 1}.")
+      assert Agents.current_version(Agents.get(slug)).instructions == text
+
+      page |> element("#edit-agent-done") |> render_click()
+      render_async(page, 5_000)
+      refute has_element?(page, "#edit-agent")
+      assert has_element?(page, "#linked-agent-instructions-text", "Be brief.")
+    end
+
+    page = open(c.conn, "/instances/annex/agents/" <> c.work.agent.slug)
+    page |> element("#linked-agent-edit") |> render_click()
+    render_async(page, 5_000)
+    page |> element("#edit-agent-archive") |> render_click()
+    render_async(page, 5_000)
+    page |> element("#edit-agent-done") |> render_click()
+    render_async(page, 5_000)
+    assert has_element?(page, "#linked-agent-archived")
+    refute has_element?(page, "#linked-agent-chat")
+  end
+
+  test "what they type while annex saves stays, as an edit to the new version", c do
+    test = self()
+
+    annex!([:work, :personal], fn
+      %{method: "POST"} = conn ->
+        send(test, {:saving, self()})
+        assert_receive :go, 5_000
+        there(conn)
+
+      conn ->
+        there(conn)
+    end)
+
+    page = open(c.conn, "/instances/annex/agents/" <> c.work.agent.slug)
+    page |> element("#linked-agent-edit") |> render_click()
+    render_async(page, 5_000)
+    page |> element("#edit-agent-form") |> render_change(%{"instructions" => "First."})
+    page |> element("#edit-agent-form") |> render_submit()
+    assert_receive {:saving, saving}, 5_000
+    page |> element("#edit-agent-form") |> render_change(%{"instructions" => "First. Then more."})
+    send(saving, :go)
+    render_async(page, 5_000)
+
+    assert has_element?(page, "#edit-agent-version", "v2 on")
+    assert has_element?(page, "#edit-agent-instructions", "First. Then more.")
+    assert has_element?(page, "#edit-agent-save:not([disabled])", "Save as v3")
+    assert Agents.current_version(Agents.get(c.work.agent.slug)).instructions == "First."
+  end
+
+  for {status, words} <- [{403, "Not for this machine."}, {404, "annex has no agent"}] do
+    test "a #{status} takes all of the agent off its page, an open sheet too", c do
+      shut = :counters.new(1, [])
+
+      annex!([:work, :personal], fn conn ->
+        if :counters.get(shut, 1) == 0,
+          do: there(conn),
+          else:
+            conn
+            |> Plug.Conn.put_status(unquote(status))
+            |> Req.Test.json(%{"error" => "Not for this machine."})
+      end)
+
+      page = open(c.conn, "/instances/annex/agents/" <> c.work.agent.slug)
+      page |> element("#linked-agent-edit") |> render_click()
+      render_async(page, 5_000)
+      page |> element("#edit-agent-form") |> render_change(%{"instructions" => "Mine."})
+      :counters.add(shut, 1, 1)
+      page |> element("#edit-agent-form") |> render_submit()
+      render_async(page, 5_000)
+      render_async(page, 5_000)
+
+      refute has_element?(page, "#edit-agent")
+      refute has_element?(page, "#linked-agent-instructions")
+      refute has_element?(page, "#linked-agent-edit")
+      assert has_element?(page, "#linked-agent-away", unquote(words))
+      refute page |> element("#main") |> render() =~ c.work.name
+      assert %{version: 1} = Agents.get(c.work.agent.slug)
+    end
   end
 
   test "archived agents of annex show with those here", %{conn: conn, work: work} do
@@ -136,6 +243,42 @@ defmodule OnticWeb.LinkedAgentsTest do
   end
 
   for {only, other, login} <- [{:work, :personal, "home"}, {:personal, :work, "work"}] do
+    test "a link for #{only} alone changes only its own agents, and restores what it sees", c do
+      {seen, closed} = {c[unquote(only)], c[unquote(other)]}
+      annex!([unquote(only)])
+      # A thread of the other domain runs this one.
+      {:ok, thread} = Threads.create(closed.project, %{title: "Borrowed"}, by: :owner)
+
+      share = fn agent ->
+        thread |> Ecto.Changeset.change(agent_id: agent.id) |> Repo.update!()
+      end
+
+      save = &Remote.save_agent("annex", &1, &2)
+      read = &Remote.get_agent_edit("annex", &1)
+
+      for slug <- [closed.agent.slug, "worker", "chief-of-staff", "plain", "no-such"] do
+        assert read.(slug) == {:error, :not_found}
+        assert save.(slug, %{"archive" => true}) == {:error, :not_found}
+      end
+
+      assert {:ok, %{"version" => 1}} = read.(seen.agent.slug)
+      {:ok, _} = Agents.update(:owner, seen.agent, %{instructions: "Two."}, 1)
+
+      assert {:ok, %{"saved" => 3}} =
+               save.(seen.agent.slug, %{"restore" => 1, "version" => 2})
+
+      assert {:error, {:refused, _words}} =
+               save.(seen.agent.slug, %{"restore" => 9, "version" => 3})
+
+      share.(seen.agent)
+      assert read.(seen.agent.slug) == {:error, :not_found}
+      page = open(c.conn, "/instances/annex/agents/" <> seen.agent.slug)
+      assert has_element?(page, "#linked-agent-instructions")
+      refute has_element?(page, "#linked-agent-edit")
+      refute has_element?(page, "#restore-1")
+      refute has_element?(page, "#linked-agent-rest", "update Ontic")
+    end
+
     test "a link for #{only} alone hears of no #{other} agent, login or earlier project", c do
       {only, seen, closed} = {unquote(only), c[unquote(only)], c[unquote(other)]}
       annex!([only])
@@ -203,6 +346,15 @@ defmodule OnticWeb.LinkedAgentsTest do
           do: assert(asked == {:error, :not_found})
 
       assert {:ok, %{"versions" => []}} = Remote.get_agent_versions("annex", "harbor-pm", 2)
+
+      for body <- [%{"restore" => 1}, %{"undo" => true}],
+          do:
+            assert(
+              {:error, {:refused, _words}} =
+                Remote.save_agent("annex", "harbor-pm", Map.put(body, "version", 3))
+            )
+
+      assert %{version: 3} = Agents.get("harbor-pm")
 
       gone = open(c.conn, "/instances/annex/agents/" <> closed.agent.slug)
       assert has_element?(gone, "#linked-agent-away", "annex has no agent #{closed.agent.slug}")
@@ -291,5 +443,12 @@ defmodule OnticWeb.LinkedAgentsTest do
     assert has_element?(page, "#linked-agent-instructions", "Sort the mail.")
     refute has_element?(page, "#linked-agent-away")
     refute has_element?(page, "#linked-agent-tools dt")
+    refute has_element?(page, "#linked-agent-edit")
+
+    assert has_element?(
+             page,
+             "#linked-agent-rest",
+             "To change it from here, update Ontic on annex."
+           )
   end
 end

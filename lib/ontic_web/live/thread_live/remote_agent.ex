@@ -5,12 +5,13 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
 
   The machine that has the agent answers what a thread's owner changes most with `read_json/2`:
   the instructions, the login with its models and efforts, and Run free. `save_json/4` writes
-  the next version there, or takes the last one back, and only while the agent is still at the
-  version the other machine read. It also archives the agent and brings it back. It refuses what
+  the next version there, takes the last one back or restores an earlier one, and only while the
+  agent is still at the version the other machine read. It also archives the agent and brings it back. It refuses what
   its own agent page refuses.
 
   The machine the owner looks from reads and sends with `load/2` and `save/3`, for
-  `OnticWeb.Components.LinkedAgentSheet`.
+  `OnticWeb.Components.LinkedAgentSheet`. The agent is that of a thread, or `{:agent, slug}`
+  itself, which needs no thread (ontic.agents.linked_pages).
   """
 
   alias Ontic.{Agents, Domains, Runtime}
@@ -18,6 +19,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Harness.Models
   alias Ontic.Mcp.Mounts
+  alias OnticWeb.LinkedAgents
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
@@ -82,11 +84,11 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   end
 
   @doc """
-  Saves what `params` change as the next version, or with `undo` the version before again, when
-  the agent is still at their `version`. Answers `read_json/2` with the new version as `saved`, or
-  the version somebody else saved as `stale`. With `archive` it archives the agent, and says as
-  `threads_left` how many threads left the sidebar with it, or brings it back on false, at
-  whatever version it is.
+  Saves what `params` change as the next version, or with `undo` the version before again and with
+  `restore` that one, when the agent is still at their `version`. Answers `read_json/2` with
+  the new version as `saved`, or the version somebody else saved as `stale`. With `archive` it
+  archives the agent, and says as `threads_left` how many threads left the sidebar with it, or
+  brings it back on false, at whatever version it is.
   """
   @spec save_json(Agent.t(), map(), Scope.domain() | nil, Ontic.Ledger.actor()) ::
           {:ok, map()} | {:error, String.t()}
@@ -132,21 +134,35 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
 
   defp put_left(json, _agent, false), do: json
 
-  defp write(agent, %{n: n} = _before, %{"undo" => true, "version" => n}, only, actor)
-       when n > 1 do
-    last = Enum.find(Agents.versions(agent), &(&1.n == n - 1))
-
-    if Domains.shown?(only, pair(last)),
+  defp write(agent, %{n: n}, %{"undo" => true, "version" => n}, only, actor) when n > 1 do
+    if restores?(agent, n - 1, only),
       do: Agents.restore_version(actor, agent, n - 1, n),
       else: {:error, "Undo that on #{Ontic.Instances.name()}."}
   end
 
-  defp write(_agent, %{n: n}, %{"undo" => true}, _only, _actor), do: {:error, {:stale, n}}
+  defp write(agent, %{n: n}, %{"restore" => k, "version" => n}, only, actor) when k in 1..n//1 do
+    if restores?(agent, k, only),
+      do: Agents.restore_version(actor, agent, k, n),
+      else: {:error, "Restore that on #{Ontic.Instances.name()}."}
+  end
+
+  defp write(_agent, %{n: n}, %{"version" => n, "restore" => _none}, _only, _actor),
+    do: {:error, "There is no such version."}
+
+  defp write(_agent, %{n: n}, params, _only, _actor)
+       when is_map_key(params, "undo") or is_map_key(params, "restore"),
+       do: {:error, {:stale, n}}
 
   defp write(agent, before, %{"version" => n} = params, only, actor) do
     with :ok <- Agents.check_version(%{agent | version: before.n}, n, nil),
          {:ok, attrs} <- attrs(agent, before, params, only),
          do: Agents.update(actor, agent, attrs, n)
+  end
+
+  # A link brings back only what its history shows, on a login it may name.
+  defp restores?(agent, k, only) do
+    k >= LinkedAgents.first_version(agent, only) and
+      Enum.any?(Agents.versions(agent), &(&1.n == k and Domains.shown?(only, pair(&1))))
   end
 
   defp attrs(agent, before, params, only) do
@@ -194,7 +210,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
 
   # The logins that work there now, and the agent's own also when it does not or has no name here.
   defp logins(agent, version, only) do
-    {pairs, _refused, _domains} = agent.slug |> Thread.load() |> Thread.choices()
+    {pairs, _refused, _domains} = Thread.choices(thread(agent, version))
     own = pair(version)
 
     offered =
@@ -212,6 +228,14 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
 
       true ->
         [login(own, @kept, Models.name(version.harness), version) | offered]
+    end
+  end
+
+  # A template runs no chat of its own, and may run on the logins that a chat of it could.
+  defp thread(agent, version) do
+    with nil <- Thread.load(agent.slug) do
+      project = agent.project_id && Ontic.Projects.get(agent.project_id, as: :owner)
+      %Thread{kind: :chat, agent: agent, version: version, project: project}
     end
   end
 
@@ -248,22 +272,43 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
 
   ## The machine the owner looks from
 
-  @doc "The agent of the thread `slug` on `instance`, or why it cannot be read."
-  @spec load(String.t(), String.t()) :: {:ok, agent()} | {:error, String.t()}
+  @typedoc "The slug of the agent's thread, or the agent itself."
+  @type address :: String.t() | {:agent, String.t()}
+
+  @doc """
+  The agent of the thread `slug` on `instance`, or why it cannot be read. An agent by its own slug
+  is `:gone` when that machine lets this one change it no more.
+  """
+  @spec load(String.t(), address()) :: {:ok, agent()} | :gone | {:error, String.t()}
+  def load(instance, {:agent, slug}) do
+    answer = Fleet.get_agent_edit(instance, slug)
+    if gone?(answer), do: :gone, else: read(answer, instance)
+  end
+
   def load(instance, slug), do: instance |> Fleet.read_thread(slug, ["agent"]) |> read(instance)
 
   @doc """
   Sends `body` (`save_json/4`) there: saved as a version, changed there since, or the agent as it
   is now, after an archive or when there was nothing to save.
   """
-  @spec save(String.t(), String.t(), map()) ::
+  @spec save(String.t(), address(), map()) ::
           {:ok, agent()}
           | {:saved, pos_integer(), agent()}
           | {:stale, pos_integer()}
+          | :gone
           | {:error, String.t()}
-  def save(instance, slug, body) do
-    answer = Fleet.thread_action(instance, slug, :agent, body)
+  def save(instance, {:agent, slug}, body) do
+    answer = Fleet.save_agent(instance, slug, body)
+    if gone?(answer), do: :gone, else: saved(answer, instance)
+  end
 
+  def save(instance, slug, body),
+    do: instance |> Fleet.thread_action(slug, :agent, body) |> saved(instance)
+
+  defp gone?({:error, why}), do: LinkedAgents.gone?(why)
+  defp gone?(_answer), do: false
+
+  defp saved(answer, instance) do
     case {answer, read(answer, instance)} do
       {{:ok, %{"stale" => n}}, _unread} when is_integer(n) -> {:stale, n}
       {{:ok, %{"saved" => n}}, {:ok, agent}} when is_integer(n) -> {:saved, n, agent}

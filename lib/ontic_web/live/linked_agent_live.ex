@@ -2,8 +2,9 @@ defmodule OnticWeb.LinkedAgentLive do
   @moduledoc """
   The page of an agent on a linked machine, /instances/:instance/agents/:slug
   (ontic.agents.linked_pages): its instructions, tools, skills, MCP servers, what it runs on, its
-  permission, its threads and its versions, as that machine answers them now. Nothing here changes
-  the agent.
+  permission, its threads and its versions, as that machine answers them now. Edit agent opens
+  the sheet of a linked thread (`OnticWeb.Components.LinkedAgentSheet`), and an earlier version
+  comes back with Restore. Both are saved there.
   """
   use OnticWeb, :live_view
 
@@ -14,17 +15,30 @@ defmodule OnticWeb.LinkedAgentLive do
   alias Ontic.Fleet.Remote
   alias Ontic.Harness.Models
   alias OnticWeb.AgentLive.Diff
+  alias OnticWeb.Components.LinkedAgentSheet
   alias OnticWeb.LinkedAgents
+  alias OnticWeb.ThreadLive.RemoteAgent
 
   @impl Phoenix.LiveView
   def mount(_params, _session, socket),
-    do: {:ok, assign(socket, instance: nil, slug: nil, agent: nil, error: nil, open: %{})}
+    do:
+      {:ok,
+       assign(socket,
+         instance: nil,
+         slug: nil,
+         agent: nil,
+         error: nil,
+         open: %{},
+         editing: false,
+         restoring: nil
+       )}
 
   @impl Phoenix.LiveView
   def handle_params(%{"instance" => instance, "slug" => slug}, _uri, socket) do
     {:noreply,
      socket
      |> assign(instance: instance, slug: slug, agent: nil, error: nil, open: %{}, said: nil)
+     |> assign(editing: false, restoring: nil)
      |> read()}
   end
 
@@ -73,7 +87,41 @@ defmodule OnticWeb.LinkedAgentLive do
     end
   end
 
+  def handle_event("edit", _params, %{assigns: %{agent: %{edits?: true}}} = socket),
+    do: {:noreply, assign(socket, editing: true)}
+
+  def handle_event(
+        "restore",
+        %{"n" => value},
+        %{assigns: %{agent: %{edits?: true, version: version}, restoring: nil}} = socket
+      ) do
+    %{instance: instance, slug: slug} = socket.assigns
+
+    case Integer.parse(value) do
+      {n, ""} ->
+        {:noreply,
+         socket
+         |> assign(said: nil, restoring: n)
+         |> start_async({:restore, instance, slug, n}, fn ->
+           RemoteAgent.save(instance, {:agent, slug}, %{"restore" => n, "version" => version})
+         end)}
+
+      _other ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  # The sheet is closed, and what it saved is on the page then.
+  @impl Phoenix.LiveView
+  def handle_info(:edit_agent_closed, socket),
+    do: {:noreply, socket |> assign(editing: false) |> read()}
+
+  def handle_info(:edit_agent_gone, socket),
+    do: {:noreply, socket |> assign(editing: false, said: no_more(socket)) |> read()}
+
+  def handle_info(_message, socket), do: {:noreply, socket}
 
   # An answer for a page that was left is dropped.
   @impl Phoenix.LiveView
@@ -88,7 +136,25 @@ defmodule OnticWeb.LinkedAgentLive do
   defp answered({:agent, _instance, _slug}, {:ok, agent}, socket),
     do: assign(socket, agent: agent, error: nil)
 
-  defp answered({:agent, _instance, _slug}, {:error, why}, socket), do: assign(socket, error: why)
+  # What was read stays when a later read fails, but not when that machine shows it no more.
+  defp answered({:agent, _instance, _slug}, {:error, why}, socket) do
+    if socket.assigns.agent == nil or LinkedAgents.gone?(why),
+      do: assign(socket, agent: nil, error: why, open: %{}, said: nil, editing: false),
+      else: unread(socket, why, "what it is now is")
+  end
+
+  defp answered({:restore, _instance, _slug, n}, answer, socket) do
+    said =
+      case answer do
+        {:saved, now, _agent} -> "Restored v#{n} as v#{now}."
+        {:stale, now} -> "It changed there and is at v#{now} now. Nothing was restored."
+        {:error, words} when is_binary(words) -> words
+        :gone -> no_more(socket)
+        _no_answer -> "#{socket.assigns.instance} did not answer. Look again before you try."
+      end
+
+    socket |> assign(said: said, restoring: nil) |> read()
+  end
 
   defp answered({:versions, _instance, _slug, from}, {:ok, more}, socket) do
     case socket.assigns.agent do
@@ -103,8 +169,17 @@ defmodule OnticWeb.LinkedAgentLive do
   defp answered({:changes, _instance, _slug, n}, {:ok, lines}, socket),
     do: update(socket, :open, &Map.put(&1, n, lines))
 
-  defp answered(_asked, {:error, why}, socket),
-    do: assign(socket, said: LinkedAgents.why(why, socket.assigns.instance, "that is"))
+  # Only the version may be gone, so the page asks for the agent again.
+  defp answered(_asked, {:error, why}, socket) do
+    socket = unread(socket, why, "that is")
+    if LinkedAgents.gone?(why), do: read(socket), else: socket
+  end
+
+  defp unread(socket, why, what),
+    do: assign(socket, said: LinkedAgents.why(why, socket.assigns.instance, what))
+
+  defp no_more(socket),
+    do: "#{socket.assigns.instance} lets this agent be changed only there now. Nothing was saved."
 
   @impl Phoenix.LiveView
   def render(assigns) do
@@ -125,8 +200,18 @@ defmodule OnticWeb.LinkedAgentLive do
               <span :if={@agent}>{about(@agent)}</span>
             </span>
           </:description>
-          <:actions :if={@agent && @agent.kind == :chat && !@agent.archived?}>
+          <:actions :if={@agent && (@agent.edits? || chats?(@agent))}>
             <.button
+              :if={@agent.edits?}
+              id="linked-agent-edit"
+              intent={:secondary}
+              phx-click="edit"
+              aria-haspopup="dialog"
+            >
+              Edit agent
+            </.button>
+            <.button
+              :if={chats?(@agent)}
               id="linked-agent-chat"
               intent={:primary}
               navigate={Remote.thread_path(@instance, @slug)}
@@ -147,7 +232,7 @@ defmodule OnticWeb.LinkedAgentLive do
         </p>
         <.empty_state :if={@error} id="linked-agent-away" icon="hero-server-stack">
           {error(@error, @instance, @slug)}
-          <:action :if={@error not in [:not_found, :updating]}>
+          <:action :if={@error != :updating and !LinkedAgents.gone?(@error)}>
             <.button id="linked-agent-retry" intent={:secondary} phx-click="retry">
               Try again
             </.button>
@@ -155,6 +240,14 @@ defmodule OnticWeb.LinkedAgentLive do
         </.empty_state>
         <.body :if={@agent} agent={@agent} instance={@instance} open={@open} said={@said} />
       </.page>
+      <.live_component
+        :if={@editing}
+        module={LinkedAgentSheet}
+        id="linked-agent"
+        instance={@instance}
+        thread={{:agent, @slug}}
+        own_picks={false}
+      />
     </Layouts.app>
     """
   end
@@ -246,6 +339,9 @@ defmodule OnticWeb.LinkedAgentLive do
         </.card>
         <p id="linked-agent-rest" class="px-1 text-meta text-graphite">
           Its standing loops, what it was sent and your own MCP servers for it are on {@instance}.
+          <span :if={@agent.edits? == nil}>
+            To change it from here, update Ontic on {@instance}.
+          </span>
         </p>
       </div>
       <.card id="linked-agent-history" title="Version history" class="min-w-0">
@@ -256,7 +352,7 @@ defmodule OnticWeb.LinkedAgentLive do
           versions={@agent.versions}
           current={@agent.version}
           open={@open}
-          restore?={false}
+          restore?={@agent.edits? == true}
         />
         <.button
           :if={@agent.next}
@@ -304,6 +400,8 @@ defmodule OnticWeb.LinkedAgentLive do
     </div>
     """
   end
+
+  defp chats?(agent), do: agent.kind == :chat and not agent.archived?
 
   defp about(%{kind: kind, project: project}) do
     kind =

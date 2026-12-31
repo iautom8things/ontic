@@ -187,6 +187,8 @@ defmodule OnticWeb.AgentRouter do
     # The agents here, on the owner's pages there (ontic.agents.linked_pages).
     get "/operator/agents", AgentsController, :index, log: false
     get "/operator/agents/:slug", AgentsController, :show, log: false
+    post "/operator/agents/:slug", AgentsController, :save, log: false
+    get "/operator/agents/:slug/edit", AgentsController, :edit, log: false
     get "/operator/agents/:slug/versions", AgentsController, :versions, log: false
     get "/operator/agents/:slug/versions/:n", AgentsController, :changes, log: false
     get "/operator/threads/:slug/agent", EditController, :agent, log: false
