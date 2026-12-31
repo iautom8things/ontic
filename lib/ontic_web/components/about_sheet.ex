@@ -539,6 +539,7 @@ defmodule OnticWeb.AboutSheet do
             <.agent_words
               id="about-question"
               text={About.words(@hold.payload["question"], @hold) || ""}
+              from={@hold.instance}
               class="max-h-32 overflow-y-auto text-body-sm text-ink"
             />
             <.pinned_choices

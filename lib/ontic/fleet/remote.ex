@@ -564,6 +564,7 @@ defmodule Ontic.Fleet.Remote do
         |> put_snooze(time(item["snoozed_until"]))
         |> put_answer(item["answer"], time(item["answer_at"]))
         |> put_resting(item["resting"])
+        |> put_instance(peer.name)
 
       blind? =
         (kind in @detailed and detail == %{}) or
@@ -626,6 +627,9 @@ defmodule Ontic.Fleet.Remote do
     do: %{detail | hold: %{hold | answer: answer, answer_at: at}}
 
   defp put_answer(detail, _none, _at), do: detail
+
+  defp put_instance(%{hold: %Hold{}} = detail, name), do: put_in(detail.hold.instance, name)
+  defp put_instance(detail, _name), do: detail
 
   defp put_resting(%{hold: %Hold{}} = detail, true), do: put_in(detail.hold.resting, true)
   defp put_resting(detail, _no), do: detail

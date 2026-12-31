@@ -103,6 +103,7 @@ defmodule OnticWeb.ThreadLive do
     EvidenceSource,
     Markdown,
     ObjectComponents,
+    PageLinks,
     PartComponents,
     QuickAct,
     SessionLive,
@@ -433,6 +434,8 @@ defmodule OnticWeb.ThreadLive do
           |> Remote.close()
           |> Remote.open(instance, slug)
 
+    PageLinks.stand_at([PageLinks.there(instance, "/chat/" <> slug)], instance)
+
     {:noreply,
      socket
      |> Remote.find(params["find"], params["turn"], params["session"])
@@ -470,6 +473,7 @@ defmodule OnticWeb.ThreadLive do
     socket = if socket.assigns[:remote], do: cancel_images(socket), else: socket
     socket = Remote.close(socket)
     socket = if same?, do: socket, else: open(socket, place)
+    PageLinks.stand_at(own_paths(place, socket.assigns[:thread]))
 
     query =
       Map.drop(params, [
@@ -931,6 +935,11 @@ defmodule OnticWeb.ThreadLive do
       )
 
   ## Opening and leaving a thread
+
+  # Where the thread on the page opens, by the slug in its address and by its id.
+  defp own_paths(:home, _thread), do: []
+  defp own_paths(slug, %{record: %{id: id}}), do: ["/chat/" <> slug, "/chat/" <> id]
+  defp own_paths(slug, _thread), do: ["/chat/" <> slug]
 
   # The thread on the page as {instance, slug}: nil for this machine's.
   defp identity(%{assigns: %{remote: %{instance: instance, slug: slug}}}), do: {instance, slug}

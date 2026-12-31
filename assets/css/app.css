@@ -1485,6 +1485,20 @@ a:has(> .md-url-icon):focus-visible::before {
   white-space: nowrap;
 }
 
+/* What stands behind the words of a link that leads nowhere, or to the thread they are in. */
+.md-aside {
+  font-size: var(--o-fs-meta);
+  color: var(--o-graphite);
+}
+
+/* The links in what an agent says of a choice, inside a line of a card. */
+.o-line-words a {
+  color: var(--o-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--o-line-strong);
+  text-underline-offset: 0.2em;
+}
+
 /* A project or agent an agent names: its words in semibold ink after its
    glyph or mark, over a hairline that turns ink on hover or focus, with no
    fill. Nothing grows the line box. */

@@ -24,7 +24,7 @@ defmodule OnticWeb.ObjectComponents do
   use OnticWeb, :html
 
   import OnticWeb.Components.CardChat, only: [ask_buttons: 1, card_chat: 1]
-  import OnticWeb.Components.HoldWords, only: [agent_words: 1, exact_words: 1]
+  import OnticWeb.Components.HoldWords, only: [agent_words: 1, exact_words: 1, line_words: 1]
   import OnticWeb.Components.OwnWords, only: [own_words: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
 
@@ -618,6 +618,7 @@ defmodule OnticWeb.ObjectComponents do
                 <.agent_words
                   id={"#{@id}-q-#{i}-text"}
                   text={About.words(q["question"], @hold) || ""}
+                  from={@hold.instance}
                   class="text-body font-semibold text-ink"
                 />
                 <p :if={q["multiple"] == true} class="text-meta text-graphite">Pick any</p>
@@ -637,7 +638,7 @@ defmodule OnticWeb.ObjectComponents do
                     }
                     value={option["label"]}
                     label={About.words(option["label"], @hold)}
-                    description={About.words(option["description"], @hold)}
+                    description={plain(About.words(option["description"], @hold))}
                     multiple={q["multiple"] == true}
                     in_list
                   />
@@ -2059,8 +2060,8 @@ defmodule OnticWeb.ObjectComponents do
     {title, hold.payload["command"] || receipt_target(hold), hold_pill(hold, what)}
   end
 
-  # One line has no room for an agent's lists and bold.
-  defp plain("" <> _ = text), do: String.replace(text, ~r/\*\*|`|^\s*(?:[-*>]|#+)\s+/m, "")
+  # One line has no room for an agent's lists, bold and links.
+  defp plain("" <> _ = text), do: OnticWeb.Markdown.plain(text)
   defp plain(_none), do: nil
 
   defp one_line(text) when is_binary(text) do
@@ -2245,7 +2246,7 @@ defmodule OnticWeb.ObjectComponents do
             :if={opt.summary}
             class="whitespace-pre-line wrap-anywhere"
             phx-no-format
-          ><strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}</li>
+          ><strong class="font-semibold text-ink-2">{opt.label}</strong> · <.line_words text={opt.summary} from={@hold.instance} /></li>
         </ul>
         <.answer_kept
           :if={@answered?}
@@ -2319,6 +2320,7 @@ defmodule OnticWeb.ObjectComponents do
       :if={@question}
       id={@id <> "-question"}
       text={About.words(@question, @hold)}
+      from={@hold.instance}
     />
     <.about_tiles
       id={@id}
@@ -2332,6 +2334,7 @@ defmodule OnticWeb.ObjectComponents do
       <.agent_words
         id={@id <> "-impact"}
         text={About.words(@impact, @hold)}
+        from={@hold.instance}
         class={["text-meta text-ink-2", @folds? && "max-desk:line-clamp-3"]}
       />
       <.button
@@ -2357,7 +2360,7 @@ defmodule OnticWeb.ObjectComponents do
       id={@id <> "-recommendation"}
       class="text-meta text-graphite wrap-anywhere"
     >
-      Recommended choice · {@recommendation}
+      Recommended choice · <.line_words text={@recommendation} from={@hold.instance} />
     </p>
     """
   end
@@ -2400,7 +2403,7 @@ defmodule OnticWeb.ObjectComponents do
               Your choice
             </span>
           </span>
-          <span :if={opt.summary} class="block whitespace-pre-line wrap-anywhere" phx-no-format>{opt.summary}</span>
+          <span :if={opt.summary} class="block whitespace-pre-line wrap-anywhere" phx-no-format><.line_words text={opt.summary} from={@hold.instance} /></span>
         </span>
       </li>
     </ul>
@@ -2773,7 +2776,7 @@ defmodule OnticWeb.ObjectComponents do
         <p :if={@cadence || @agent_name} id={@id <> "-cadence"} class="text-meta text-ink-2">
           {@cadence}<span :if={@cadence && @agent_name}> · </span>{@agent_name}
         </p>
-        <.agent_words :if={@reason} id={@id <> "-reason"} text={@reason} />
+        <.agent_words :if={@reason} id={@id <> "-reason"} text={@reason} from={@hold.instance} />
         <.routine_words :if={@prompt} id={@id <> "-prompt"} text={@prompt} />
         <.card_chat id={@id} chat={@chat} class="-mx-4" />
         <div data-card-foot data-own-words class="grid min-w-0 gap-3">
@@ -2873,6 +2876,7 @@ defmodule OnticWeb.ObjectComponents do
     <CommandComponents.command_proposal
       id={@id}
       payload={@hold.payload}
+      from={@hold.instance}
       who={@who}
       at={@hold.inserted_at}
     >
@@ -4514,16 +4518,18 @@ defmodule OnticWeb.ObjectComponents do
           :if={@data[:question]}
           id={@id <> "-question"}
           text={About.words(@data.question, @data.hold)}
+          from={@data.hold.instance}
         />
         <.about_tiles id={@id} hold={@data.hold} />
         <.agent_words
           :if={@data[:impact]}
           id={@id <> "-impact"}
           text={About.words(@data.impact, @data.hold)}
+          from={@data.hold.instance}
           class="text-meta text-ink-2"
         />
         <p :if={@data[:recommendation]} class="text-meta text-graphite wrap-anywhere">
-          Recommended choice · {@data.recommendation}
+          Recommended choice · <.line_words text={@data.recommendation} from={@data.hold.instance} />
         </p>
         <ul :if={Enum.any?(@options, & &1.summary)} class="grid gap-1 text-meta text-graphite">
           <li
@@ -4531,7 +4537,7 @@ defmodule OnticWeb.ObjectComponents do
             :if={opt.summary}
             class="whitespace-pre-line wrap-anywhere"
             phx-no-format
-          ><strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}</li>
+          ><strong class="font-semibold text-ink-2">{opt.label}</strong> · <.line_words text={opt.summary} from={@data.hold.instance} /></li>
         </ul>
       </:body>
       <:chat><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
@@ -4637,7 +4643,12 @@ defmodule OnticWeb.ObjectComponents do
         <p class="text-meta text-ink-2">
           {@cadence}<span :if={@data[:agent_name]}> · {@data.agent_name}</span>
         </p>
-        <.agent_words :if={@data[:reason]} id={@id <> "-reason"} text={@data.reason} />
+        <.agent_words
+          :if={@data[:reason]}
+          id={@id <> "-reason"}
+          text={@data.reason}
+          from={@data.hold.instance}
+        />
         <.routine_words :if={@data[:prompt]} id={@id <> "-prompt"} text={@data.prompt} />
       </:body>
       <:chat><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>

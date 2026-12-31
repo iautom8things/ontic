@@ -861,12 +861,13 @@ defmodule OnticWeb.RemoteThreadLiveTest do
       {"/artifacts?q=draws", "/artifacts?machine=annex&q=draws"},
       {"/prs?state=ready", "/prs?instance=annex&state=ready"},
       {"/schedules", "/schedules"},
-      {"/files/a/work-1.png", "/instances/annex/files/a/work-1.png"}
+      {"/files/a/work-1.png", "/instances/annex/files/a/work-1.png"},
+      {"/agents/triage-pm", "/instances/annex/agents/triage-pm"}
     ]
 
     text =
       Enum.map_join(links, " ", fn {url, _href} -> "[it](#{url})" end) <>
-        " [its agent](/agents/triage-pm) and triage-pm"
+        " [its use](/usage) and triage-pm"
 
     emit(stream, "entries", %{
       "entries" => [
@@ -886,8 +887,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert message |> LazyHTML.query("a") |> LazyHTML.attribute("href") ==
              Enum.map(links, &elem(&1, 1))
 
-    # This machine has a page for neither, so the words stand with the path.
-    assert message |> LazyHTML.text() =~ "its agent (/agents/triage-pm) and triage-pm"
+    # Nobody gets to its use page from here, and a bare slug of it is known by its names alone.
+    assert message |> LazyHTML.text() =~ "its use Not reachable from here and triage-pm"
   end
 
   @tag spec: "ontic.web.threads.req.ticket_chips"

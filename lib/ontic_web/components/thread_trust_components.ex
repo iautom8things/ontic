@@ -9,7 +9,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   """
   use OnticWeb, :html
 
-  import OnticWeb.Components.HoldWords, only: [agent_words: 1, exact_words: 1]
+  import OnticWeb.Components.HoldWords, only: [agent_words: 1, exact_words: 1, line_words: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1, not_listed: 1]
 
   import OnticWeb.ObjectComponents,
@@ -334,15 +334,17 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         :if={@question}
         id={"#{@id_prefix}-question-#{@hold.id}"}
         text={@question}
+        from={Map.get(@hold, :instance)}
       />
       <.agent_words
         :if={@impact}
         id={"#{@id_prefix}-impact-#{@hold.id}"}
         text={@impact}
+        from={Map.get(@hold, :instance)}
         class="text-meta text-ink-2"
       />
       <p :if={@recommendation} class="text-caption text-graphite wrap-anywhere">
-        Recommended choice · {@recommendation}
+        Recommended choice · <.line_words text={@recommendation} from={Map.get(@hold, :instance)} />
       </p>
     </div>
     """
@@ -2140,6 +2142,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           :if={@question}
           id={"ledger-decision-ask-#{@hold.id}-question"}
           text={@question}
+          from={Map.get(@hold, :instance)}
         />
         <OnticWeb.ObjectComponents.about_tiles
           id={"ledger-decision-ask-" <> @hold.id}
@@ -2152,10 +2155,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           :if={@impact}
           id={"ledger-decision-ask-#{@hold.id}-impact"}
           text={@impact}
+          from={Map.get(@hold, :instance)}
           class="text-meta text-ink-2"
         />
         <p :if={@recommendation} class="text-meta text-graphite wrap-anywhere">
-          Recommended choice · {@recommendation}
+          Recommended choice · <.line_words text={@recommendation} from={Map.get(@hold, :instance)} />
         </p>
         <OnticWeb.Components.OwnWords.own_words
           id={"ledger-dec-" <> @hold.id}

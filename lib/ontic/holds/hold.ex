@@ -96,6 +96,8 @@ defmodule Ontic.Holds.Hold do
     field :revision, :integer, default: 0
     # Its chief of staff rests and reads the answer later (`Ontic.Agents.Rest.mark/1`).
     field :resting, :boolean, virtual: true, default: false
+    # The linked machine that asked, whose agent wrote its words. Nil for a hold of this one.
+    field :instance, :string, virtual: true
     timestamps()
   end
 

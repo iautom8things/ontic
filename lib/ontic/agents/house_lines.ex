@@ -99,7 +99,7 @@ defmodule Ontic.Agents.HouseLines do
 
   defp links_copy,
     do:
-      "When a reply names an Ontic project, write its slug in bold (**#{Ontic.Identity.project_example()}**) or link it with the `path` your tool returned ([#{Ontic.Compat.HostDefaults.project_label()}](/projects/#{Ontic.Identity.project_example()})). Link a thread, session or agent with its `path` the same way; #{Ontic.Identity.display_name()} can tap any of them to open it."
+      "When a reply names an Ontic project, write its slug in bold (**#{Ontic.Identity.project_example()}**) or link it with the `path` your tool returned ([#{Ontic.Compat.HostDefaults.project_label()}](/projects/#{Ontic.Identity.project_example()})). Link a thread, session or agent with its `path` the same way; #{Ontic.Identity.display_name()} can tap any of them to open it. For a thread of your own machine that is /chat/ID. Never put the name of your own machine in a path: other machines have other names for it."
 
   defp provenance_copy,
     do:
@@ -137,7 +137,7 @@ defmodule Ontic.Agents.HouseLines do
 
   defp starter_links_copy,
     do:
-      "When a reply names an Ontic project, write its slug in bold (**my-app**) or link it with the `path` your tool returned ([My app](/projects/my-app)). Link a thread, session or agent with its `path` the same way; #{Ontic.Identity.reference()} can tap any of them to open it."
+      "When a reply names an Ontic project, write its slug in bold (**my-app**) or link it with the `path` your tool returned ([My app](/projects/my-app)). Link a thread, session or agent with its `path` the same way; #{Ontic.Identity.reference()} can tap any of them to open it. For a thread of your own machine that is /chat/ID. Never put the name of your own machine in a path: other machines have other names for it."
 
   defp starter_provenance_copy,
     do:

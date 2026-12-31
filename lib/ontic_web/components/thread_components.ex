@@ -36,6 +36,7 @@ defmodule OnticWeb.ThreadComponents do
     Nav,
     ObjectComponents,
     OwnWorkComponents,
+    PageLinks,
     PullLinks,
     SessionComponents,
     ShellComponents
@@ -5340,26 +5341,27 @@ defmodule OnticWeb.ThreadComponents do
   end
 
   defp prose_part(%{part: {:entity, kind, key, label, i}} = assigns) do
-    entity = Entities.lookup(assigns.links, kind, key)
-    entity = if entity == :unknown, do: nil, else: entity
+    path = Markdown.page_path(kind, key)
 
-    assigns =
-      assign(assigns,
-        i: i,
-        label: entity_label(entity, key, label),
-        path: if(entity == nil and label != key, do: entity_path(kind, key)),
-        entity: entity
-      )
+    case entity_words(Entities.lookup(assigns.links, kind, key), key, label, path) do
+      nil ->
+        ~H""
 
-    ~H"""
-    <.entity_ref
-      :if={@entity != :hidden}
-      id={"#{@id}-entity-#{@i}"}
-      entity={@entity}
-      label={@label}
-      path={@path}
-    />
-    """
+      {:text, words} ->
+        assigns = assign(assigns, :words, words)
+        ~H"{@words}"
+
+      {:aside, words, note} ->
+        assigns = assign(assigns, words: words, aside: Markdown.aside(note))
+        ~H"{@words}{raw(@aside)}"
+
+      {entity, words} ->
+        assigns = assign(assigns, i: i, entity: entity, words: words)
+
+        ~H"""
+        <.entity_ref id={"#{@id}-entity-#{@i}"} entity={@entity} label={@words} />
+        """
+    end
   end
 
   # Each clause renders with no whitespace around it, so the punctuation
@@ -5412,13 +5414,30 @@ defmodule OnticWeb.ThreadComponents do
     end
   end
 
-  # Names before ids: a project or agent written as its bare slug reads as
-  # its name; words the agent chose for a link read as written.
-  defp entity_label(%{name: name}, key, key), do: name
-  defp entity_label(_entity, _key, label), do: label
+  # Names before ids: a project or agent written as its bare slug or path reads as its name.
+  # Words the agent chose for a link read as written. A link that leads nowhere says so, and so
+  # does one to the thread that the page shows.
+  defp entity_words(:hidden, _key, _label, _path), do: nil
 
-  defp entity_path(:page, href), do: href
-  defp entity_path(kind, key), do: Ontic.Tools.Render.path(kind, key)
+  defp entity_words(:unknown, key, label, path) when label in [key, path],
+    do: {:text, label}
+
+  defp entity_words(nowhere, _key, label, path) when nowhere in [:unknown, :away] do
+    words = if label == path, do: PageLinks.words(path), else: label
+    {:aside, words, Markdown.nowhere()}
+  end
+
+  defp entity_words(entity, key, label, path) do
+    bare? = label in [key, path]
+
+    cond do
+      PageLinks.at?(entity.href) and bare? -> {:text, "this thread"}
+      PageLinks.at?(entity.href) -> {:aside, label, "this thread"}
+      not bare? -> {entity, label}
+      entity.kind == :page -> {entity, PageLinks.words(entity.href)}
+      true -> {entity, entity.name}
+    end
+  end
 
   @doc """
   A project, agent, thread or session named in prose
@@ -5430,17 +5449,12 @@ defmodule OnticWeb.ThreadComponents do
   ring, its title, a text lamp while it waits on the owner or is stuck, and
   for a session that ended, when. Each opens its page in Ontic through
   `<.link navigate>`, never a new tab. On the phone it takes taps in its own line, and in 44 px
-  when it stands alone in its paragraph, list item or cell. A thing the page does not know reads as the words, with the `path` a link gave
-  beside them. Another page of Ontic is a plain link, and a file opens in a new
+  when it stands alone in its paragraph, list item or cell. Another page of Ontic is a plain link, and a file opens in a new
   tab.
   """
   attr :id, :string, required: true
-  attr :entity, :map, default: nil, doc: "what `OnticWeb.Entities` knows, nil for nothing"
+  attr :entity, :map, required: true, doc: "what `OnticWeb.Entities` knows"
   attr :label, :string, required: true
-  attr :path, :string, default: nil
-
-  def entity_ref(%{entity: nil, path: nil} = assigns), do: ~H"{@label}"
-  def entity_ref(%{entity: nil} = assigns), do: ~H"{@label} ({@path})"
 
   def entity_ref(%{entity: %{kind: :page, href: href}} = assigns) do
     if href =~ "/files/a/",
@@ -6092,7 +6106,7 @@ defmodule OnticWeb.ThreadComponents do
             </p>
           <% :ok -> %>
             <div id="compact-summary" class="md-prose text-body text-ink">
-              {raw(Markdown.to_html(@drawer.summary))}
+              {raw(Markdown.to_html(@drawer.summary, from: PageLinks.from()))}
             </div>
           <% :error -> %>
             <p id="compact-error" class="text-meta text-graphite">{@drawer.error}</p>
@@ -7150,7 +7164,7 @@ defmodule OnticWeb.ThreadComponents do
                 :if={message.text != ""}
                 class={["md-prose min-w-0 text-ink wrap-anywhere", prompt_box(message.role)]}
               >
-                {raw(Markdown.to_html(message.text))}
+                {raw(Markdown.to_html(message.text, from: PageLinks.from()))}
               </div>
               <div :if={message.tools != []} class="grid min-w-0">
                 <.subagent_tool
