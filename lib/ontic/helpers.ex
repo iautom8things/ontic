@@ -120,6 +120,14 @@ defmodule Ontic.Helpers do
   @spec label(Session.t()) :: String.t()
   def label(%Session{model: model, effort: effort}), do: label(model, effort)
 
+  @doc """
+  What a helper is for in a few words, which is its name wherever it is listed: its role or the
+  topic on a council, or its title. Nil for one that has none and goes by its `label/1`.
+  """
+  @spec title(Session.t()) :: String.t() | nil
+  def title(%Session{} = helper),
+    do: helper.council_role || helper.council_topic || helper.title
+
   @doc "Where a helper's thread reads, as a link the owner can open."
   @spec thread_url(String.t()) :: String.t()
   def thread_url(id), do: String.trim_trailing(OnticWeb.Endpoint.url(), "/") <> thread_path(id)

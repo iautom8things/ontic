@@ -8,7 +8,7 @@ defmodule OnticWeb.Peer.TelemetryControllerTest do
   alias Ontic.{Domains, FleetStub, Instances, Projects, ToolsHelpers}
   alias Ontic.Ops.HostTelemetry
   alias Ontic.Ops.HostTelemetry.{History, Working}
-  alias OnticWeb.LinkedTelemetry
+  alias OnticWeb.{LinkedTelemetry, MachineStrip}
 
   setup do
     ToolsHelpers.clean_secrets(%{})
@@ -222,6 +222,71 @@ defmodule OnticWeb.Peer.TelemetryControllerTest do
     assert LinkedTelemetry.shared(nobodys, [:work]) == []
     assert LinkedTelemetry.shared(nobodys, []) == []
     assert LinkedTelemetry.shared(nobodys, [:work, :personal]) == nobodys
+  end
+
+  @tag spec: ["ontic.web.shell.req.machine_strip", "ontic.web.threads.req.lineage"]
+  test "a machine's line in the sidebar counts the same ones, helpers too, by the same names",
+       %{pm: pm, triage: triage} do
+    session =
+      &ToolsHelpers.session!(pm, Map.merge(%{turn: 0, harness: :claude, domain: :work}, &1))
+
+    chat = session.(%{status: :idle})
+    helper = &session.(Map.merge(%{kind: :helper, parent_session_id: chat.id}, &1))
+    council = %{council_id: Ecto.UUID.generate(), council_topic: "Which plan?"}
+    judge = helper.(Map.merge(council, %{council_role: "Judge", council_position: 0}))
+    other = helper.(Map.merge(council, %{council_position: 1, domain: :personal}))
+    worker = session.(%{kind: :worker, ticket_ref: "cove-7", project_id: triage.id})
+
+    row = %Ontic.Workers.Worker{
+      ticket_ref: "cove-7",
+      ticket_id: "cove-7",
+      title: "Count the coves",
+      project_id: triage.id,
+      domain: :work,
+      board: "/tmp/cove",
+      repo: "/tmp/cove",
+      queued_at: DateTime.utc_now(),
+      status: :started
+    }
+
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "A fixture", fn _change ->
+        {:ok, Ontic.Repo.insert!(row)}
+      end)
+
+    helper.(%{status: :idle, title: "Answered"})
+
+    working = at_work!([chat, judge, other, worker])
+
+    assert working |> Enum.map(& &1.name) |> Enum.sort() == [
+             "Count the coves",
+             "Judge",
+             "Which plan?"
+           ]
+
+    rows = Enum.flat_map(OnticWeb.Live.Shell.threads(), &elem(&1, 1))
+    assert %{online: [here]} = MachineStrip.machines(rows, [], [], nil)
+    assert %{running: 3, blocked: 0, stuck: 0} = here
+
+    # The filter keeps the row that they hang under, and Lineage has the same names.
+    assert parent = Enum.find(rows, &(&1.slug == pm.slug))
+    assert Enum.map(parent.helpers, & &1.title) == ["Judge", "Which plan?", "Answered"]
+
+    FleetStub.online!("annex", %{})
+
+    there = fn domains ->
+      snapshot = OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, domains)
+      snapshot = snapshot |> Jason.encode!() |> Jason.decode!()
+      Ontic.Fleet.Store.update("annex", &Map.put(&1, :snapshot, snapshot))
+      peers = [%{name: "annex", enabled: true, status: :online}]
+      agents = Enum.filter(Ontic.Fleet.Remote.agents(), &(&1.instance == "annex"))
+      assert %{online: [_here, annex]} = MachineStrip.machines([], agents, peers, nil)
+      annex.running
+    end
+
+    assert there.(:all) == 3
+    # A link for work counts what it may know.
+    assert there.(:work) == 2
   end
 
   test "an agent's key gets nothing" do

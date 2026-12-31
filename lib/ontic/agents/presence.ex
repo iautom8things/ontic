@@ -1534,7 +1534,7 @@ defmodule Ontic.Agents.Presence do
       fn {helper, _parent} ->
         %{
           id: helper.id,
-          title: helper.title,
+          title: Ontic.Helpers.title(helper),
           label: Ontic.Helpers.label(helper),
           harness: helper.harness,
           runs: Ontic.Harness.Models.with_effort(helper.model, helper.effort),

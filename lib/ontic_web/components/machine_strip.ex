@@ -54,7 +54,7 @@ defmodule OnticWeb.MachineStrip do
   machine's, after the domain focus) and `agents` (`Ontic.Fleet.Remote.agents/1`,
   after the focus too), and the peers out of reach with when each was last heard. `peers` are
   `OnticWeb.RailPeers.peer_state/2`'s and `load` is `Ontic.Ops.HostLoad.current/0`'s.
-  Each row counts, however deep it stands in the tree. `wall` is the domain the focus keeps
+  Each row counts, however deep it stands in the tree, and so does each helper under it. `wall` is the domain the focus keeps
   (`OnticWeb.DomainFocus.wall/1`): a machine online that serves only the other one is
   left out while nothing on it needs the owner.
   """
@@ -88,7 +88,8 @@ defmodule OnticWeb.MachineStrip do
     do: domains == nil or Enum.any?(domains, &DomainFocus.matches?(&1, wall))
 
   defp machine(name, local?, load, rows) do
-    count = fn presence -> Enum.count(rows, &((&1[:own_presence] || &1.presence) == presence)) end
+    doing = rows |> Enum.flat_map(&doing/1) |> Enum.frequencies()
+    count = &Map.get(doing, &1, 0)
 
     %{
       name: name,
@@ -98,6 +99,18 @@ defmodule OnticWeb.MachineStrip do
       blocked: count.(:waiting),
       stuck: count.(:stuck)
     }
+  end
+
+  # What a row does itself, and each helper that hangs under it. A helper's question makes its
+  # thread's row wait too, so a row that asks nothing else is not counted for it.
+  defp doing(row) do
+    helpers = for helper <- row[:helpers] || [], do: helper.presence
+    own = row[:own_presence] || row.presence
+    asked = Enum.count(helpers, &(&1 == :waiting))
+
+    if own == :waiting and asked > 0 and (row[:count] || row[:waiting] || 0) <= asked,
+      do: helpers,
+      else: [own | helpers]
   end
 
   @doc """
