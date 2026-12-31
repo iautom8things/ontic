@@ -62,6 +62,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   alias Ontic.{Attention, HostCatalog, Instances, Projects, PrWatcher, Repo, Workers, Worktrees}
   alias Ontic.Agents.{Agent, Icon, Presence}
+  alias Ontic.Cards.{Asks, Place}
 
   alias Ontic.Fleet.{
     FactSync,
@@ -307,6 +308,7 @@ defmodule OnticWeb.Peer.ReadController do
       own =
         rows
         |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
+        |> unanswered(rows)
         |> unnamed_askers(rows, one)
         |> named_readers(rows, one)
         |> Enum.filter(keep)
@@ -712,7 +714,12 @@ defmodule OnticWeb.Peer.ReadController do
 
     row
     |> row_json(domain, &OperatorController.opened_detail/1)
-    |> Map.merge(%{"shared" => true, "thread" => thread})
+    |> Map.merge(%{
+      "shared" => true,
+      "thread" => thread,
+      # As `OnticWeb.Peer.Scope` answers for a card of a project that was only opened.
+      "asks_off" => "This machine answers questions about this card on its own page alone."
+    })
   end
 
   # The agents as they stand without what waits for the owner here, for those in `unseen`.
@@ -1056,6 +1063,7 @@ defmodule OnticWeb.Peer.ReadController do
 
     rows
     |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
+    |> unanswered(rows)
     |> unnamed_askers(rows, one)
     |> Enum.zip(rows)
     |> Enum.concat(for(row <- opened, do: {opened_row(row, other(one)), row}))
@@ -1126,6 +1134,20 @@ defmodule OnticWeb.Peer.ReadController do
       "digest" => detail && Remote.digest(detail)
     }
   end
+
+  # Why nobody here may answer a question about a card, so a page there does not offer one
+  # (ontic.attention.card_ask_domain).
+  defp unanswered(items, rows) do
+    why = rows |> Enum.filter(&takes_questions?/1) |> Place.nobody()
+
+    for item <- items,
+        do: if(words = why[item["id"]], do: Map.put(item, "asks_off", words), else: item)
+  end
+
+  defp takes_questions?(%{data: %{hold: %Hold{status: status}}}) when status != :pending,
+    do: false
+
+  defp takes_questions?(row), do: row.kind in Asks.kinds()
 
   defp snoozed_until(%{data: %{hold: %{snoozed_until: until}}}), do: until
   defp snoozed_until(_row), do: nil

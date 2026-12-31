@@ -27,7 +27,7 @@ defmodule OnticWeb.Components.CardChat do
   alias Ontic.Harness.Models
   alias Ontic.Holds.{Draft, Hold}
   alias Ontic.Stamp
-  alias OnticWeb.Components.DraftText
+  alias OnticWeb.Components.{CardAskButtons, DraftText}
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.{Delivery, Thread}
 
@@ -41,6 +41,8 @@ defmodule OnticWeb.Components.CardChat do
           kind: atom(),
           name: String.t() | nil,
           remote: Row.t() | nil,
+          row: Row.t(),
+          off: String.t() | nil,
           talks?: boolean(),
           note: String.t() | nil,
           until: DateTime.t() | nil,
@@ -64,7 +66,17 @@ defmodule OnticWeb.Components.CardChat do
   @spec for_hold(Hold.t(), String.t() | nil) :: chat() | nil
   def for_hold(%Hold{} = hold, name) do
     kind = if hold.kind == :tool, do: :tool_hold, else: hold.kind
-    row = %{id: Row.hold_id(hold), kind: kind, who: %{name: name}}
+
+    row = %Row{
+      id: Row.hold_id(hold),
+      group: :decide,
+      kind: kind,
+      source: :ontic,
+      title: "",
+      who: %{name: name},
+      data: %{hold: hold}
+    }
+
     if kind in Asks.kinds(), do: chat(row, hold, nil, is_binary(hold.session_id))
   end
 
@@ -74,6 +86,8 @@ defmodule OnticWeb.Components.CardChat do
       kind: row.kind,
       name: row.who[:name],
       remote: remote,
+      row: row,
+      off: remote && named(remote.data[:asks_off], remote),
       talks?: talks?,
       note: hold && "ontic:draft:answer:#{if remote, do: row.id, else: hold.id}",
       until:
@@ -120,21 +134,18 @@ defmodule OnticWeb.Components.CardChat do
   """
   def ask_buttons(assigns) do
     ~H"""
-    <div data-with-words class="flex flex-wrap items-center justify-end gap-2">
-      <.button
-        :if={@chat.talks?}
-        id={@id <> "-tell"}
-        type="button"
-        size="sm"
-        intent={:tertiary}
-        data-send
-        class="max-w-full"
-      >
-        <span class="truncate">Send to {agent(@chat.name)}</span>
-      </.button>
-      <.button id={@id <> "-ask"} type="button" size="sm" intent={:secondary} data-ask>Ask</.button>
-    </div>
+    <.live_component module={CardAskButtons} id={@id <> "-ask-buttons"} card={@id} chat={@chat} />
     """
+  end
+
+  @doc """
+  Why nobody may answer a question about each of these chats, by card. A card of this machine is
+  looked at here, all of a page in one go, and a linked machine said it with its card.
+  """
+  @spec off([chat()]) :: %{String.t() => String.t() | nil}
+  def off(chats) do
+    {here, linked} = Enum.split_with(chats, &(&1.remote == nil))
+    Map.merge(Place.nobody(Enum.map(here, & &1.row)), Map.new(linked, &{&1.card, &1.off}))
   end
 
   @impl Phoenix.LiveComponent
@@ -153,8 +164,31 @@ defmodule OnticWeb.Components.CardChat do
      )}
   end
 
+  # The cards of a page come together, so they are looked at together.
   @impl Phoenix.LiveComponent
-  def update(%{changed: true}, socket) do
+  def update_many(all) do
+    fresh = for {%{chat: chat}, %{assigns: now}} <- all, not is_map_key(now, :chat), do: chat
+    why = off(fresh)
+
+    for {assigns, socket} <- all do
+      socket =
+        case assigns do
+          %{chat: %{remote: nil, card: card}} when is_map_key(why, card) ->
+            assign(socket, off: why[card])
+
+          %{chat: %{remote: %Row{}, off: off}} ->
+            assign(socket, off: off)
+
+          _known ->
+            socket
+        end
+
+      {:ok, socket} = change(assigns, socket)
+      socket
+    end
+  end
+
+  defp change(%{changed: true}, socket) do
     %{assigns: %{chat: chat, asks: asks}} = socket = read(socket)
 
     if chat.draft && !thinking?(asks),
@@ -162,7 +196,7 @@ defmodule OnticWeb.Components.CardChat do
       else: {:ok, socket}
   end
 
-  def update(assigns, socket) do
+  defp change(assigns, socket) do
     had = socket.assigns[:chat]
     socket = assign(socket, assigns)
 
@@ -194,8 +228,8 @@ defmodule OnticWeb.Components.CardChat do
   defp open(socket), do: socket |> assign(open?: true) |> follow()
 
   @impl Phoenix.LiveComponent
-  def handle_event("open", _params, socket),
-    do: {:noreply, socket |> assign(off: off(socket.assigns.chat)) |> open()}
+  def handle_event("open", _params, %{assigns: %{chat: chat}} = socket),
+    do: {:noreply, socket |> assign(off: off([chat])[chat.card]) |> open()}
 
   def handle_event("shut", _params, socket),
     do:
@@ -306,16 +340,6 @@ defmodule OnticWeb.Components.CardChat do
 
   ## The questions
 
-  # A question can run on a login of the card's own domain alone, and a card says when there is none.
-  defp off(%{remote: nil, card: card}) do
-    with %Row{} = row <- Asks.waiting(card),
-         {:error, words} <- Place.of(row),
-         do: words,
-         else: (_ -> nil)
-  end
-
-  defp off(_remote), do: nil
-
   defp ask(%{remote: nil, card: card}, question, domain) do
     domain = Enum.find([:work, :personal], &(to_string(&1) == domain))
 
@@ -336,10 +360,14 @@ defmodule OnticWeb.Components.CardChat do
     end
   end
 
-  defp words({:refused, text}, _row) when is_binary(text), do: text
+  defp words({:refused, text}, row) when is_binary(text), do: named(text, row)
   defp words(:gone, _row), do: "This card no longer waits."
   defp words(:timeout, row), do: "#{row.data.instance} did not answer in time."
   defp words(_away, row), do: "#{row.data.instance} is out of reach. Ask again once it is back."
+
+  # What a linked machine says of itself, for a reader who sits at another one.
+  defp named("This machine " <> rest, %Row{data: %{instance: name}}), do: "#{name} #{rest}"
+  defp named(words, _row), do: words
 
   defp read(%{assigns: %{chat: %{card: card}}} = socket),
     do: assign(socket, asks: Asks.list(card))
@@ -463,9 +491,18 @@ defmodule OnticWeb.Components.CardChat do
 
   defp sent(%{name: name}), do: "Sent to #{agent(name)}."
 
+  # Where a question goes when no login may answer it. A turn that waits for the card hears it late.
+  defp goes(%{kind: kind}) when kind in [:ask, :question],
+    do: "Your question goes to the agent, which reads it after you decide."
+
+  defp goes(_chat), do: "Your question goes to the agent, which answers in its thread."
+
+  @doc "The name of the agent behind a card, inside a sentence."
+  @spec agent(String.t() | nil) :: String.t()
   # A worker's name starts with The, which stands inside a sentence here.
-  defp agent("The " <> rest), do: "the " <> rest
-  defp agent(name), do: name || "the agent"
+  def agent(name)
+  def agent("The " <> rest), do: "the " <> rest
+  def agent(name), do: name || "the agent"
 
   ## The words
 
@@ -477,6 +514,8 @@ defmodule OnticWeb.Components.CardChat do
         answers: Enum.count(assigns.asks, &(&1.status == :done)),
         last: List.last(assigns.asks),
         one?: assigns.chat.draft != nil,
+        writes?: assigns.off == nil or assigns.chat.talks?,
+        title: title(assigns),
         shown?: assigns.open? and (assigns.chat.draft == nil or said?(assigns))
       )
 
@@ -488,6 +527,7 @@ defmodule OnticWeb.Components.CardChat do
       data-busy={@busy}
       data-thinking={@thinking?}
       aria-label="Questions about this card"
+      hidden={!@writes? and @asks == []}
       class={[
         "o-card-chat min-w-0 border-line-strong data-[open=true]:border-y data-[open=true]:bg-canvas",
         @class
@@ -505,7 +545,7 @@ defmodule OnticWeb.Components.CardChat do
         class="mx-2 my-1"
       >
         <.icon name="hero-chat-bubble-left-ellipsis-mini" class="size-4" />
-        <span>{if @one?, do: "Questions", else: "Ask about this"}</span>
+        <span>{@title}</span>
         <span :if={state(@asks, @answers)} id={@id <> "-state"} class="font-normal text-graphite">
           {state(@asks, @answers)}
         </span>
@@ -528,7 +568,7 @@ defmodule OnticWeb.Components.CardChat do
       >
         <div class="flex items-center justify-between gap-2">
           <h3 class="text-body-sm font-semibold text-ink">
-            {if @one?, do: "Questions", else: "Ask about this"}
+            {@title}
           </h3>
           <.icon_button
             id={@id <> "-shut"}
@@ -561,8 +601,10 @@ defmodule OnticWeb.Components.CardChat do
             />
           </li>
         </ol>
-        <p :if={@off} id={@id <> "-off"} class="text-meta text-ink-2">{@off}</p>
-        <div :if={!@off} data-write class="grid min-w-0 scroll-my-3 gap-2 max-desk:scroll-mb-20!">
+        <p :if={@off} id={@id <> "-off"} class="text-meta text-ink-2">
+          {@off} {if @writes?, do: goes(@chat)}
+        </p>
+        <div :if={@writes?} data-write class="grid min-w-0 scroll-my-3 gap-2 max-desk:scroll-mb-20!">
           <div :if={!@one?} id={@id <> "-write"} phx-update="ignore" class="grid min-w-0 gap-2">
             <.input
               bare
@@ -572,7 +614,7 @@ defmodule OnticWeb.Components.CardChat do
               id={@id <> "-field"}
               name="question"
               value=""
-              placeholder="Ask about this"
+              placeholder={@title}
               aria-label="Your question about this card"
               autocomplete="off"
             />
@@ -613,18 +655,22 @@ defmodule OnticWeb.Components.CardChat do
               id={@id <> "-send"}
               type="button"
               size="sm"
-              intent={:tertiary}
+              intent={if @off, do: :secondary, else: :tertiary}
               data-send
               disabled={@busy != nil}
               class="max-w-full"
             >
               <.spinner :if={@busy == :send} />
               <span class="truncate">
-                {if @busy == :send, do: "Sending", else: "Send to #{agent(@chat.name)}"}
+                {cond do
+                  @busy == :send -> "Sending"
+                  @off -> "Ask the agent"
+                  true -> "Send to #{agent(@chat.name)}"
+                end}
               </span>
             </.button>
             <.button
-              :if={!@thinking? and !@one?}
+              :if={!@thinking? and !@one? and !@off}
               id={@id <> "-ask"}
               type="button"
               size="sm"
@@ -678,7 +724,8 @@ defmodule OnticWeb.Components.CardChat do
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault()
                   e.stopPropagation()
-                  if (this.box().querySelector("[data-ask='']") && !this.thinking()) this.push("ask")
+                  if (this.box().querySelector("[data-ask='']")) { if (!this.thinking()) this.push("ask") }
+                  else if (this.box().querySelector("[data-send]")) this.push("send")
                 }
               })
               this.inReach()
@@ -894,6 +941,11 @@ defmodule OnticWeb.Components.CardChat do
     </div>
     """
   end
+
+  defp title(%{chat: %{draft: %{}}}), do: "Questions"
+  defp title(%{off: nil}), do: "Ask about this"
+  defp title(%{chat: %{talks?: true}}), do: "Ask the agent"
+  defp title(_nobody), do: "Questions"
 
   defp said?(%{asks: asks, pick: pick, problem: problem, sent: sent, busy: busy}),
     do: asks != [] or Enum.any?([pick, problem, sent, busy])
