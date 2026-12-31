@@ -71,6 +71,7 @@ defmodule OnticWeb.SessionLive do
   alias OnticWeb.{Entities, Markdown, TicketComponents}
   alias OnticWeb.SessionLive.Linked
   alias OnticWeb.ThreadLive.{Entries, Thread}
+  alias OnticWeb.ThreadLive.Remote, as: RemoteThread
 
   @session_page 25
   @call_bytes 64 * 1024
@@ -157,7 +158,14 @@ defmodule OnticWeb.SessionLive do
       ) do
     {:ok,
      socket
-     |> assign(instance: instance, remote_id: id, remote_pending?: false)
+     |> assign(
+       instance: instance,
+       remote_id: id,
+       remote_pending?: false,
+       continuing?: false,
+       composer_error: nil,
+       resume_error: nil
+     )
      |> open_remote()}
   end
 
@@ -258,7 +266,8 @@ defmodule OnticWeb.SessionLive do
   A page of `session` for another of the owner's machines
   (`OnticWeb.Peer.SessionController`), read as this page reads it: `:latest`, `:first`,
   `{:earlier, seq}`, `{:jump, seq}` or `{:more, seq}`. `who` names who ran it, their mark, the
-  path of its thread, the session before and after it and who a helper answers.
+  path of its thread, the session before and after it, who a helper answers, its agent and version
+  and who started it, with whether that was an agent of another machine.
   """
   @spec page(
           Session.t(),
@@ -275,13 +284,63 @@ defmodule OnticWeb.SessionLive do
       path: thread_path(session, record.agent),
       earlier: record.parent,
       later: record.next,
-      asker: record.asker
+      asker: record.asker,
+      agent: record.agent,
+      version: record.version,
+      started_by: record.started_by,
+      from_afar?: session.kind != :helper and record.by[1] == :peer,
+      way: way_on(session, record.agent)
     }
 
     case read_page(session, Map.put(record, :domain_focus, focus), request) do
       {:ok, page} -> {:ok, Map.put(page, :who, who)}
       {:error, reason} -> {:error, reason, who}
     end
+  end
+
+  @doc """
+  Goes on with `session` for another of the owner's machines as this page does: a live one or
+  one left idle is started as its thread starts it, an ended one is resumed. Answers the path of
+  the thread that takes the message.
+  """
+  @spec go_on(Session.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def go_on(%Session{} = session) do
+    agent = session.agent_id && Agents.get(session.agent_id)
+
+    result =
+      case way_on(session, agent) do
+        %{send: :live, go: {:thread, path}} ->
+          with {:ok, _id} <- live_start(session, agent), do: {:ok, path}
+
+        %{send: :resume} ->
+          with {:ok, id} <- resume(session) do
+            announce(session, agent, {:session, id})
+            {:ok, thread_path(session, agent)}
+          end
+
+        %{line: line} ->
+          {:error, {:refused, line}}
+      end
+
+    with {:error, reason} <- result, do: {:error, not_started(session, reason)}
+  end
+
+  defp not_started(_session, {:refused, text}) when is_binary(text), do: text
+
+  defp not_started(_session, :live),
+    do: "This agent has a live session now. Open its thread to go on."
+
+  defp not_started(session, :gone),
+    do:
+      "#{harness_text(session.harness)} no longer has this session, so it can't resume. " <>
+        "Message the agent in its thread to start a fresh one."
+
+  defp not_started(_session, :not_resumable),
+    do: "Ontic cannot resume this session. Open the agent's thread to start a fresh one."
+
+  defp not_started(_session, reason) do
+    Logger.warning("resume refused: #{OnticWeb.ThreadLive.Thread.reason_word(reason)}")
+    "The session did not start."
   end
 
   defp read_page(%Session{pointer: pointer}, _record, _request) when pointer in [nil, %{}],
@@ -931,6 +990,25 @@ defmodule OnticWeb.SessionLive do
      end}
   end
 
+  # The thread there takes the message once its page is open, as one of this machine does.
+  def handle_async({:continue, mid}, {:ok, {:ok, %{"thread" => "" <> slug}}}, socket) do
+    path = Linked.thread_path(socket.assigns.instance, slug)
+    socket = assign(socket, continuing?: false)
+
+    {:noreply, if(mid, do: hand_off(socket, mid, path), else: push_navigate(socket, to: path))}
+  end
+
+  def handle_async({:continue, mid}, result, socket) do
+    words =
+      case result do
+        {:ok, {:error, reason}} -> RemoteThread.act_words(reason, socket.assigns.instance)
+        _none -> "The session did not start."
+      end
+
+    field = if mid, do: :composer_error, else: :resume_error
+    {:noreply, socket |> assign([{field, words}, continuing?: false]) |> read_newest()}
+  end
+
   def handle_async(:history, {:ok, {ref, way, result}}, socket) do
     socket =
       if ref && socket.private.initial_resume == ref,
@@ -1317,36 +1395,20 @@ defmodule OnticWeb.SessionLive do
     end
   end
 
+  def handle_event("resume", _params, %{assigns: %{live_action: :remote}} = socket),
+    do: {:noreply, continue_there(socket, nil)}
+
   def handle_event("resume", _params, %{assigns: %{session: session, agent: agent}} = socket) do
     case resume(session) do
       {:ok, id} ->
         announce(session, agent, {:session, id})
         {:noreply, push_navigate(socket, to: thread_path(session, agent))}
 
-      {:error, :live} = error ->
+      {:error, reason} = error when reason in [:live, :gone, :not_resumable] ->
         {:noreply,
          assign(socket,
            way_on: way_on(session, agent, error),
-           resume_error: "This agent has a live session now. Open its thread to go on.",
-           resume_failure: nil
-         )}
-
-      {:error, :gone} = error ->
-        {:noreply,
-         assign(socket,
-           way_on: way_on(session, agent, error),
-           resume_error:
-             "#{harness_text(session.harness)} no longer has this session, so it can't resume. " <>
-               "Message the agent in its thread to start a fresh one.",
-           resume_failure: nil
-         )}
-
-      {:error, :not_resumable} = error ->
-        {:noreply,
-         assign(socket,
-           way_on: way_on(session, agent, error),
-           resume_error:
-             "Ontic cannot resume this session. Open the agent's thread to start a fresh one.",
+           resume_error: not_started(session, reason),
            resume_failure: nil
          )}
 
@@ -1366,9 +1428,11 @@ defmodule OnticWeb.SessionLive do
 
   def handle_event("send", %{"text" => text, "message_id" => mid}, socket)
       when is_binary(text) and is_binary(mid) and mid != "" do
-    if String.trim(text) == "",
-      do: {:noreply, socket},
-      else: {:noreply, continue(socket, socket.assigns.way_on, mid)}
+    cond do
+      String.trim(text) == "" -> {:noreply, socket}
+      socket.assigns.live_action == :remote -> {:noreply, continue_there(socket, mid)}
+      true -> {:noreply, continue(socket, socket.assigns.way_on, mid)}
+    end
   end
 
   def handle_event("send", _params, socket), do: {:noreply, socket}
@@ -1586,6 +1650,16 @@ defmodule OnticWeb.SessionLive do
 
   @impl Phoenix.LiveView
   def render(%{live_action: :remote} = assigns) do
+    page = with {:ok, page} <- assigns.remote, do: page, else: (_none -> %{})
+
+    assigns =
+      assign(assigns,
+        thread: Linked.thread_path(assigns.instance, page["thread"]),
+        way: Linked.way(page, assigns.instance) || %{send: nil, line: nil, go: nil},
+        name: page["name"] || "the agent",
+        crumbs: remote_crumbs(assigns.crumbs, page["name"])
+      )
+
     ~H"""
     <Layouts.app
       chords={@chords}
@@ -1594,46 +1668,65 @@ defmodule OnticWeb.SessionLive do
       nav_active={@nav_active}
       current_path={@current_path}
       waiting={@waiting}
+      dock={:composer}
     >
-      <.page id="session-page" width={:work}>
+      <.page id="session-page" width={:work} flush class="flex min-h-full flex-col">
         <.page_head crumbs={@crumbs}>
           <:actions>
             <span class="inline-flex items-center">
               <.instance_tag id="remote-session-instance" name={@instance} />
             </span>
-            <.go_button
-              :if={path = remote_thread(@remote, @instance)}
-              id="open-thread"
-              go={{:thread, path}}
-            />
+            <.button
+              :if={@way.send == :resume}
+              id="resume"
+              phx-click="resume"
+              disabled={@continuing?}
+            >
+              <.icon name="hero-play-mini" class="size-4" /> Resume
+            </.button>
+            <.go_button :if={@thread} id="open-thread" go={{:thread, @thread}} />
           </:actions>
         </.page_head>
-        <p :if={@remote == :loading} id="remote-session-loading" class="text-body-sm text-graphite">
-          <.spinner size="sm" /> Asking {@instance} for this session.
-        </p>
-        <p
-          :if={@remote == {:error, :closed}}
-          id="remote-session-closed"
-          class="text-body-sm text-graphite"
-        >
-          {@instance} does not show this session here.
-        </p>
-        <OnticWeb.ShellComponents.peer_unreachable
-          :if={match?({:error, why} when why != :closed, @remote)}
-          id="remote-session-offline"
-          instance={@instance}
-          what="this session"
-          retry="remote-retry"
+        <.failure :if={@resume_error} id="resume-error" linked failure={%{}} class="mb-4">
+          {@resume_error}
+        </.failure>
+        <div class="flex-1">
+          <p :if={@remote == :loading} id="remote-session-loading" class="text-body-sm text-graphite">
+            <.spinner size="sm" /> Asking {@instance} for this session.
+          </p>
+          <p
+            :if={@remote == {:error, :closed}}
+            id="remote-session-closed"
+            class="text-body-sm text-graphite"
+          >
+            {@instance} does not show this session here.
+          </p>
+          <OnticWeb.ShellComponents.peer_unreachable
+            :if={match?({:error, why} when why != :closed, @remote)}
+            id="remote-session-offline"
+            instance={@instance}
+            what="this session"
+            retry="remote-retry"
+          />
+          <.remote_session
+            :if={match?({:ok, _}, @remote)}
+            session={elem(@remote, 1)}
+            turns={@turns}
+            before={@before}
+            next={@next}
+            pending?={@remote_pending?}
+            instance={@instance}
+          />
+        </div>
+        <OnticWeb.ThreadComponents.composer
+          :if={@way.send && @thread}
+          in_thread={false}
+          slug={"peer:" <> String.replace_prefix(@thread, "/instances/#{@instance}/chat/", @instance <> "--")}
+          placeholder={"Ask " <> @name}
+          error={@composer_error}
+          no_files="This page takes no files."
         />
-        <.remote_session
-          :if={match?({:ok, _}, @remote)}
-          session={elem(@remote, 1)}
-          turns={@turns}
-          before={@before}
-          next={@next}
-          pending?={@remote_pending?}
-          instance={@instance}
-        />
+        <.way_on :if={!@way.send && @way.line} line={@way.line} go={@way.go} />
       </.page>
     </Layouts.app>
     """
@@ -1978,6 +2071,21 @@ defmodule OnticWeb.SessionLive do
 
   defp why_failed(_reason), do: nil
 
+  # Its name is known once that machine answered.
+  defp remote_crumbs(crumbs, name) when is_binary(name),
+    do: List.update_at(crumbs, -1, &%{&1 | label: name})
+
+  defp remote_crumbs(crumbs, _none), do: crumbs
+
+  # A message and Resume first start the session there. The thread sends the message itself.
+  defp continue_there(%{assigns: %{continuing?: true}} = socket, _mid), do: socket
+
+  defp continue_there(%{assigns: %{instance: instance, remote_id: id}} = socket, mid) do
+    socket
+    |> assign(continuing?: true, composer_error: nil, resume_error: nil)
+    |> start_async({:continue, mid}, fn -> Ontic.Fleet.Remote.continue_session(instance, id) end)
+  end
+
   defp open_remote(socket) do
     socket
     |> assign(remote: :loading, turns: [], before: nil, next: nil)
@@ -2067,7 +2175,7 @@ defmodule OnticWeb.SessionLive do
     <section id="remote-session" class="grid gap-4">
       <dl class="grid gap-1.5 text-meta">
         <div :if={@why} class="flex items-center gap-3">
-          <dt class="w-20 shrink-0 font-semibold text-graphite">Status</dt>
+          <dt class="w-24 shrink-0 font-semibold text-graphite">Status</dt>
           <dd id="remote-session-status">
             <.lamp kind={elem(@why, 0)}>{elem(@why, 1)}</.lamp>
           </dd>
@@ -2076,7 +2184,7 @@ defmodule OnticWeb.SessionLive do
           :for={{label, value, mono?} <- remote_facts(@session, @started, @ended)}
           class="flex gap-3"
         >
-          <dt class="w-20 shrink-0 font-semibold text-graphite">{label}</dt>
+          <dt class="w-24 shrink-0 font-semibold text-graphite">{label}</dt>
           <dd class={["min-w-0 text-ink", mono? && "font-mono"]}>{value}</dd>
         </div>
       </dl>
@@ -2176,16 +2284,31 @@ defmodule OnticWeb.SessionLive do
   end
 
   defp remote_facts(session, started, ended) do
+    # An older Ontic names neither the agent nor the login nor who started it.
     [
+      session["agent"] && {"Agent", remote_agent(session), false},
       {"Ticket", session["ticket_ref"] || "None", session["ticket_ref"] != nil},
       {"Started", if(started, do: Ontic.Stamp.stamp(started), else: "Not yet"), false},
       ended && {"Ended", Ontic.Stamp.stamp(ended), false},
       session["model"] && {"Model", session["model"], true},
       session["effort"] && {"Effort", Harness.Models.effort_label(session["effort"]), false},
+      session["profile"] && {"Login", remote_login(session), false},
+      session["started_by"] && {"Started by", session["started_by"], false},
       is_map(session["usage"]) && {"Usage", remote_usage(session), false}
     ]
     |> Enum.reject(&(&1 in [nil, false]))
   end
+
+  defp remote_agent(%{"agent" => name, "version" => n}) when is_integer(n),
+    do: "#{name}, version #{n}"
+
+  defp remote_agent(%{"agent" => name}), do: name
+
+  defp remote_login(%{"profile" => profile, "domain" => domain})
+       when domain in ["work", "personal"],
+       do: "#{profile}, #{domain}"
+
+  defp remote_login(%{"profile" => profile}), do: profile
 
   defp remote_usage(%{"usage" => usage, "status" => status}) do
     said = if usage == %{} and status == "ended", do: "No usage reported", else: usage(usage)
@@ -2209,9 +2332,6 @@ defmodule OnticWeb.SessionLive do
   end
 
   defp remote_asker(_none, _instance), do: nil
-
-  defp remote_thread({:ok, page}, instance), do: Linked.thread_path(instance, page["thread"])
-  defp remote_thread(_reading, _instance), do: nil
 
   # Why the turns show no messages: that machine lost them, could not read
   # them, or runs a release that does not send them.

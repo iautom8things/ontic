@@ -8,6 +8,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
   @moduletag :web_platform
 
+  import Ecto.Query, only: [from: 2]
   import Ontic.ToolsHelpers, only: [put_env: 2]
   import Phoenix.LiveViewTest
 
@@ -1716,6 +1717,106 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       refute has_element?(view, "#open-thread")
     end
 
+    # The page here over the real answers of this machine, which stands in for the other one.
+    defp both(conn, session) do
+      FleetStub.online!("box", FleetStub.snapshot(), fn asked ->
+        answer =
+          build_conn()
+          |> put_req_header("x-ontic-peer", "annex")
+          |> put_req_header("authorization", "Bearer operator-key-for-tests")
+          |> dispatch(
+            OnticWeb.AgentEndpoint,
+            asked.method |> String.downcase() |> String.to_existing_atom(),
+            asked.request_path <> "?" <> asked.query_string,
+            if(asked.method == "POST", do: %{})
+          )
+
+        asked |> put_status(answer.status) |> Req.Test.json(Jason.decode!(answer.resp_body))
+      end)
+
+      {:ok, view, _html} = live(conn, "/instances/box/sessions/#{session.id}")
+      _ = render_async(view)
+      view
+    end
+
+    defp resumable!(s, more \\ %{}) do
+      fake = Ontic.FakeHarness.setup()
+      modules = Map.new(~w(claude codex antigravity grok)a, &{&1, Ontic.FakeHarness})
+      Ontic.FakeHarness.put_env(Ontic.Harness, modules: modules)
+      owner = self()
+      on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+
+      ended = %{
+        domain: :work,
+        turn: 0,
+        status: :ended,
+        end_reason: :idle,
+        harness_session_id: "h-pm-far",
+        pointer: %{"id" => "h-pm-far"}
+      }
+
+      {Ontic.ToolsHelpers.session!(s.pm, Map.merge(ended, more)), fake.log}
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_session"
+    test "a message resumes an ended session there and goes on in its thread", c do
+      {session, log} = resumable!(c.s)
+      view = both(c.conn, session)
+      assert has_element?(view, "#resume", "Resume")
+      composer = "#composer[data-thread='peer:box--triage-pm'][data-in-thread='false']"
+      assert has_element?(view, composer)
+      assert Ontic.FakeHarness.starts(log) == []
+
+      asked = %{"text" => "Pick up the write switch", "message_id" => "m-far"}
+      view |> element("#composer") |> render_hook("send", asked)
+      assert_push_event(view, "composer:handoff", %{message_id: "m-far"}, 5_000)
+      assert_redirect(view, "/instances/box/chat/triage-pm", 5_000)
+      assert Ontic.RuntimeCase.eventually(fn -> Ontic.FakeHarness.starts(log) != [] end)
+      assert [%{"resume" => "h-pm-far"}] = Ontic.FakeHarness.starts(log)
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_session"
+    test "it says whose session it is, its login and version and who started it", c do
+      {session, _path} = said_session!(c.s, 1, conversation())
+      view = both(c.conn, session)
+      assert has_element?(view, "h1", c.s.pm.name)
+      assert has_element?(view, "#remote-session", "#{c.s.pm.name}, version 1")
+      assert has_element?(view, "#remote-session", "#{session.profile}, work")
+      assert has_element?(view, "#remote-session", "Started by")
+
+      # An agent of a third machine has a name that a link for one domain may not see.
+      from(t in Turn, where: t.session_id == ^session.id and t.seq == 1)
+      |> Repo.update_all(set: [by: :peer, sender_name: "Rose PM", sender_instance: "attic"])
+
+      json = "/peer/v1/sessions/#{session.id}" |> read() |> json_response(200)
+      assert json["started_by"] == "An agent"
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_session"
+    test "one that its agent has moved on from starts nothing and says so", c do
+      {session, log} = resumable!(c.s)
+      view = both(c.conn, session)
+      {:ok, _id} = Ontic.Runtime.start_session(c.s.pm)
+      assert Ontic.RuntimeCase.eventually(fn -> Ontic.FakeHarness.starts(log) != [] end)
+
+      view |> element("#resume") |> render_click()
+      _ = render_async(view)
+      assert has_element?(view, "#resume-error", "has a live session now")
+      _ = render_async(view)
+      refute has_element?(view, "#resume")
+      assert has_element?(view, "#way-on-line", "has a live session now")
+      assert has_element?(view, "#way-on-go[href='/instances/box/chat/triage-pm']")
+      assert length(Ontic.FakeHarness.starts(log)) == 1
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_session"
+    test "with an older Ontic there the page has no composer and no Resume", %{conn: conn} do
+      json = %{"id" => "x", "harness" => "claude", "thread" => "far", "turns" => []}
+      view = page(conn, fn _query -> json end)
+      assert has_element?(view, "#open-thread")
+      for id <- ~w(composer resume way-on), do: refute(has_element?(view, "#" <> id))
+    end
+
     @tag spec: "ontic.access.req.peer_read_api"
     test "a key that does not serve the session's domain reads none of it", %{s: s} do
       {%Session{id: id}, _path} = said_session!(s, 2, conversation())
@@ -1723,6 +1824,19 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
       assert %{"error" => why} = read("/peer/v1/sessions/#{id}") |> json_response(404)
       refute why =~ id
+
+      answer =
+        build_conn()
+        |> put_req_header("x-ontic-peer", "annex")
+        |> put_req_header("authorization", "Bearer operator-key-for-tests")
+        |> dispatch(
+          OnticWeb.AgentEndpoint,
+          :post,
+          "/peer/v1/operator/sessions/#{id}/continue",
+          %{}
+        )
+
+      assert answer.status == 404
     end
   end
 end

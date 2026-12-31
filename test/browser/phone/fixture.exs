@@ -2279,6 +2279,11 @@ defmodule Ontic.PhoneProbes do
       "started_at" => "2026-12-09T07:00:00Z",
       "usage" => %{"input" => 412_000, "output" => 31_000, "cost_usd" => 2.4},
       "name" => "Harbor desk",
+      "agent" => "Harbor desk",
+      "version" => 4,
+      "profile" => "default",
+      "domain" => "work",
+      "started_by" => "You",
       "thread" => "quay-rota",
       "earlier" => "rota-before",
       "later" => nil,
@@ -2286,8 +2291,28 @@ defmodule Ontic.PhoneProbes do
       "said" => "ok",
       "before" => if(first > 1, do: first),
       "next" => if(last < 60, do: last),
-      "turns" => for(n <- first..last//1, do: linked_turn(n))
+      "turns" => for(n <- first..last//1, do: linked_turn(n)),
+      "way" => %{
+        "send" => "live",
+        "line" => nil,
+        "go" => %{"kind" => "thread", "thread" => "quay-rota"}
+      }
     }
+  end
+
+  # How three sessions of sparebox go on. The thread of the first takes what is sent.
+  defp linked_way("ended") do
+    go = %{"kind" => "thread", "thread" => "triage-pm"}
+    way = %{"send" => "resume", "line" => nil, "go" => go}
+    %{"status" => "ended", "end_reason" => "idle", "thread" => "triage-pm", "way" => way}
+  end
+
+  defp linked_way("busy"), do: Map.put(linked_way("ended"), "name", "Night desk")
+
+  defp linked_way("worker") do
+    go = %{"kind" => "thread", "thread" => "quay-rota"}
+    line = "This worker takes messages in its thread."
+    %{"kind" => "worker", "way" => %{"send" => nil, "line" => line, "go" => go}}
   end
 
   defp linked_turn(n) do
@@ -2669,6 +2694,18 @@ defmodule Ontic.PhoneProbes do
           "working" => working(),
           "working_count" => 7
         })
+
+      %{path_info: ["peer", "v1", "sessions", "rota-" <> which]} = conn
+      when which in ~w(ended busy worker) ->
+        session = conn |> Plug.Conn.fetch_query_params() |> linked_session()
+        Req.Test.json(conn, Map.merge(session, linked_way(which)))
+
+      %{path_info: ~w(peer v1 operator sessions rota-ended continue)} = conn ->
+        Req.Test.json(conn, %{"thread" => "triage-pm"})
+
+      %{path_info: ~w(peer v1 operator sessions rota-busy continue)} = conn ->
+        words = "This agent has a live session now. Open its thread to go on."
+        conn |> Plug.Conn.put_status(409) |> Req.Test.json(%{"error" => words})
 
       %{path_info: ~w(peer v1 sessions rota)} = conn ->
         Req.Test.json(conn, conn |> Plug.Conn.fetch_query_params() |> linked_session())
