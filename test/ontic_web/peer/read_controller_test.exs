@@ -1048,6 +1048,83 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert LazyHTML.attribute(link, "href") == ["/instances/annex/chat/bw-idle"]
   end
 
+  @tag spec: "ontic.access.req.peer_snapshot_reads"
+  test "a snapshot and a project look up each login once, however many workers run on it" do
+    {:ok, project} =
+      Ontic.Projects.create(:owner, %{
+        slug: "harbour-#{System.unique_integer([:positive])}",
+        name: "Harbour",
+        domain: :work
+      })
+
+    add = fn numbers ->
+      for n <- numbers do
+        ref = "bw-row-#{n}"
+        session = Ontic.WorkersHelpers.worker_session!(ref, %{status: :idle, domain: :work})
+
+        Ontic.WorkersHelpers.insert_worker!(%{
+          ticket_ref: ref,
+          domain: :work,
+          project_id: project.id,
+          repo: "/tmp/" <> ref,
+          status: :started,
+          session_id: session.id
+        })
+      end
+    end
+
+    reads = fn ->
+      for domains <- [["work", "personal"], ["work"]],
+          path <- ["/peer/v1/snapshot", "/peer/v1/projects/" <> project.slug] do
+        allow!(domains)
+        read(path)
+        {answer, asked} = login_reads(fn -> read(path) end)
+        rows = json_response(answer, 200)["workers"]
+
+        logins =
+          for %{"ref" => "bw-row-" <> _} = row <- rows, do: row["runs_on"]["domain"]
+
+        {asked, length(logins), Enum.uniq(logins)}
+      end
+    end
+
+    add.(1..2)
+    few = reads.()
+    add.(3..12)
+    many = reads.()
+
+    # They run on a Personal login, which a link for Work does not hear of.
+    assert for({_asked, count, logins} <- many, do: {count, logins}) ==
+             [{12, ["personal"]}, {12, ["personal"]}, {12, [nil]}, {12, [nil]}]
+
+    asked = for {asked, _count, _logins} <- few, do: asked
+    assert Enum.all?(asked, &(&1 > 0))
+    assert for({asked, _count, _logins} <- many, do: asked) == asked
+  end
+
+  # What `fun` answers, and how often it read the marks of the logins.
+  defp login_reads(fun) do
+    test = self()
+    id = {__MODULE__, make_ref()}
+
+    count = fn _event, _times, %{query: query}, _config ->
+      if self() == test and query =~ ~s(FROM "profile_domains"), do: send(test, id)
+    end
+
+    :telemetry.attach(id, [:ontic, :repo, :query], count, nil)
+    result = fun.()
+    :telemetry.detach(id)
+    {result, received(id, 0)}
+  end
+
+  defp received(id, count) do
+    receive do
+      ^id -> received(id, count + 1)
+    after
+      0 -> count
+    end
+  end
+
   @tag spec: "ontic.web.shell.req.prs_federation"
   test "a watched pull request names its owner with a mark and what its link needs, or says it is gone" do
     alias Ontic.{Agents, Repo}
