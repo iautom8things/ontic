@@ -11851,6 +11851,8 @@ defmodule OnticWeb.ThreadComponents do
       const SEEN = 9.4, ANGLE = 0.16, RADIUS = 88, TICK = 20, PAGE = 30, REST_MS = 120, LEAVE_MS = 260
       // How many older pages a mark may load to reach its turn, and for how long.
       const FETCH_PAGES = 12, FETCH_MS = 20000
+      // How far under the header the pill reaches, on the phone too, with a little room.
+      const PILL = 60
       const LANDMARK = ":scope > [data-entry=you], :scope > [data-entry=switch-divider], section[data-pill][data-status=pending]"
       const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches
       const words = el => (el?.textContent || "").replace(/\s+/g, " ").trim()
@@ -12262,6 +12264,9 @@ defmodule OnticWeb.ThreadComponents do
           this.show(this.room && scrollable && this.marks.length + (this.unsure ? 1 : 0) >= 2)
           // The last 120 px are the thread's end, unless later turns are still to load.
           this.back = this.body.dataset.hasNewer === "true" || s.scrollHeight - s.clientHeight - s.scrollTop > 120
+          // At the page's top stands Show earlier, or why it failed, where the pill hangs. They win.
+          const under = el => { const r = el.getBoundingClientRect(); return r.bottom > this.band && r.top < this.band + PILL }
+          if (this.back && [...document.querySelectorAll("#show-earlier, #earlier-failure")].some(under)) this.back = false
           if ((!this.shown && !this.open() && !this.back) || !this.marks.length) return this.tell()
           const marks = this.marks, first = this.unloaded, n = first + this.loaded
           if (first === n) return this.light(n - 1)

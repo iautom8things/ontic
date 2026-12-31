@@ -1145,6 +1145,8 @@ const checks = [
         await page.setViewportSize({width, height})
         await wait(400)
         await page.screenshot({path: path.join(proof, "linked-" + name + "-" + width + ".png")})
+        const failed = page.locator("#earlier-failure")
+        if (await failed.count()) must(!await underPill(failed), "The pill lies over what failed at " + width + " px")
       }
       await page.setViewportSize({width: 1280, height: 900})
     }
@@ -2367,6 +2369,8 @@ const checks = [
       }), "Their message is not in view")
     }
   }},
+  {name: "Show earlier takes a press at the top of a thread, here and linked", run: pressesEarlier},
+  {name: "phone takes a press on Show earlier at the top of a thread, here and linked", size: "phone", run: pressesEarlier},
   {name: "a click far up goes to that turn, however long the thread", async run({page, open}) {
     await open("Read the harbour logs")
     const box = await page.locator("#thread-rail [data-track]").boundingBox()
@@ -3611,6 +3615,29 @@ async function signIn(page, base) {
   await page.locator(".phx-connected #login-password").fill("correct horse battery staple")
   await page.click("#login-submit")
   await page.waitForURL(base + "/")
+}
+
+// Whether the pill that names the model lies over `what`.
+const underPill = what => what.evaluate(el => {
+  const pill = document.getElementById("scrollback-provenance")
+  const a = el.getBoundingClientRect(), b = pill.getBoundingClientRect()
+  return b.height > 0 && getComputedStyle(pill).visibility === "visible" && a.top < b.bottom && a.bottom > b.top && a.left < b.right && a.right > b.left
+})
+
+// The first one is on this machine, the second on the other.
+async function pressesEarlier({page, open}) {
+  const first = () => page.locator("#entries > :has([data-entry=you])").evaluateAll(all => all[0]?.id)
+  for (const title of ["Count the lamps here", "Count the lamps there"]) {
+    await open(title)
+    await until(first, "No turn shows")
+    const before = await first()
+    await page.locator("#main").evaluate(el => { el.scrollTop = 0 })
+    await wait(800)
+    const button = page.locator("#show-earlier")
+    must(!await underPill(button), "The pill lies over Show earlier in " + title)
+    await button.click()
+    await until(async () => await first() !== before, "Show earlier reads nothing in " + title)
+  }
 }
 
 async function main() {
