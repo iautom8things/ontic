@@ -144,11 +144,31 @@ defmodule Ontic.Bw do
 
   def allow_path(_board, _scope), do: :ok
 
+  @doc """
+  As `allow_path/2`, for a file whose links were followed. A personal folder can be saved by a
+  path that itself goes through a link, so this also looks up where each one really lies.
+  """
+  def allow_real_path(path, scope) do
+    with :ok <- allow_path(path, scope) do
+      roots = scope |> personal_roots(Boards.entries()) |> Enum.map(&real_root/1)
+      if allowed_path?(Path.expand(path), roots), do: :ok, else: refused()
+    end
+  end
+
+  defp real_root(root) do
+    case Disk.realpath(root) do
+      {:ok, real} -> real
+      _none -> root
+    end
+  end
+
   defp check_scope(path, scope, entries) do
     if allowed_path?(path, personal_roots(scope, entries)) or path in linked(scope),
       do: :ok,
-      else: {:error, "Work profiles never read personal boards."}
+      else: refused()
   end
+
+  defp refused, do: {:error, "Work profiles never read personal boards."}
 
   defp personal_roots({:agent, :work, id}, entries) do
     case Domains.shared_project_id(:work, id) do

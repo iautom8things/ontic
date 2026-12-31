@@ -266,6 +266,26 @@ defmodule Ontic.Holds.AboutTest do
   end
 
   @tag spec: "ontic.attention.question_shows"
+  test "a personal project is closed to work also when its saved folder goes through a link",
+       %{pm: pm, cwd: cwd} do
+    folder = Ontic.TestTmp.dir!("personal-project")
+    File.write!(Path.join(folder, "plan.md"), "# Private")
+    saved = Path.join(Ontic.TestTmp.dir!("personal-link"), "garden")
+    File.ln_s!(folder, saved)
+
+    {:ok, _project} =
+      Ontic.Projects.create(:owner, %{name: "Garden plans", domain: :personal, workdir: saved})
+
+    link = Path.join(cwd, "a.md")
+    File.ln_s!(Path.join(saved, "plan.md"), link)
+    {:ok, real} = Ontic.Files.realpath(link)
+
+    session = ToolsHelpers.session!(pm, %{harness: :claude, cwd: cwd, domain: :work})
+    {items, _missing} = About.attach(session, [link, real])
+    assert [%{"why" => "it is personal" <> _}, %{"why" => "it is personal" <> _}] = items
+  end
+
+  @tag spec: "ontic.attention.question_shows"
   test "text that begins like a PDF is checked for secrets as any text is",
        %{session: session, cwd: cwd} do
     Ontic.TestEnv.put(Ontic.Secrets, impl: Planted)
