@@ -172,6 +172,8 @@ defmodule Ontic.Workers.TruthChecksTest do
     enforce()
     {:held, _, unapproved} = Apply.submit(id, @patch)
     Repo.update_all(TruthCheck, set: [expires_at: DateTime.add(DateTime.utc_now(), -1)])
+    # The program of the worker writes down its own start.
+    assert eventually(fn -> Ontic.FakeHarness.starts(log) != [] end)
     starts = Ontic.FakeHarness.starts(log)
     prompts = Ontic.FakeHarness.prompts(log)
     assert {:error, :not_live} = Holds.approve(:owner, unapproved)

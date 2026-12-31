@@ -419,8 +419,9 @@ defmodule Ontic.Holds.AboutTest do
     session = &ToolsHelpers.session!(pm, %{harness: :claude, cwd: cwd, pointer: %{"id" => &1}})
     late = "p-aaaaaaaaaaaaaaaa"
 
+    # Long enough to be past the database, whose connection a stopped read would take along.
     assert {[%{"kind" => "gone", "why" => "it took too long to read"} = gone], [_]} =
-             About.attach(session.("slow"), [late], 50)
+             About.attach(session.("slow"), [late], 1_000)
 
     # The picture has no clock, since a busy machine can need long for it. The other read is
     # stopped from the start, as the clock stops a slow one.
