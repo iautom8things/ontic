@@ -91,6 +91,32 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
     )
   end
 
+  @doc """
+  The project's last import: whether it still goes on, its `sessions`, how many are `done` and, once
+  it ended, its `report`. A page that did not hear each step reads it here. Nil without one.
+  """
+  @spec last(Project.t()) :: map() | nil
+  def last(%Project{id: id}) do
+    worker = Oban.Worker.to_string(__MODULE__)
+
+    job =
+      Repo.one(
+        from j in Oban.Job,
+          where: j.worker == ^worker and fragment("?->>'project_id' = ?", j.args, ^id),
+          order_by: [desc: j.inserted_at],
+          limit: 1
+      )
+
+    if job do
+      %{
+        active?: job.state in ~w(available scheduled executing retryable),
+        sessions: Enum.flat_map(job.args["sessions"], &session/1),
+        done: job.meta["done"] || 0,
+        report: job.meta["report"]
+      }
+    end
+  end
+
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"project_id" => id, "sessions" => sessions}} = job) do
     project = Repo.get!(Project, id)
@@ -122,9 +148,10 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
     try do
       sessions
       |> Enum.sort_by(&{&1.host != Instances.name(), &1.host})
-      |> each(project, staging, %{imported: [], skipped: [], failed: []})
+      |> each(project, staging, %{imported: [], skipped: [], failed: [], job: job.id})
       |> Map.put(:current, nil)
       |> Map.put(:done, true)
+      |> tap(&keep(&1, %{"report" => Map.take(&1, [:imported, :skipped, :failed])}))
       |> then(&notify(project, &1))
 
       :ok
@@ -137,11 +164,18 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
 
   defp each([s | rest] = sessions, project, staging, report) do
     report = notify(project, Map.put(report, :current, s.session_id))
+    done = length(report.imported) + length(report.skipped) + length(report.failed)
+    keep(report, %{"done" => done})
 
     case one(project, s, staging) do
       :run_exists ->
         {:ok, _job} = enqueue(project, sessions)
         report
+
+      {:held, owner} ->
+        s = Map.put(s, :held, true)
+        why = "#{owner} already holds this session."
+        each(rest, project, staging, add(report, :skipped, s, why))
 
       {kind, why} ->
         each(rest, project, staging, add(report, kind, s, why))
@@ -161,8 +195,16 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
 
   defp session(_other), do: []
 
-  defp add(report, kind, s, why),
-    do: Map.update!(report, kind, &(&1 ++ [%{host: s.host, session_id: s.session_id, why: why}]))
+  defp add(report, kind, s, why) do
+    entry = s |> Map.take([:host, :harness, :profile, :session_id, :held]) |> Map.put(:why, why)
+    Map.update!(report, kind, &(&1 ++ [entry]))
+  end
+
+  # The job's own row holds how far it came, for `last/1`.
+  defp keep(%{job: nil}, _meta), do: :ok
+
+  defp keep(%{job: id}, meta),
+    do: Repo.update_all(from(j in Oban.Job, where: j.id == ^id), set: [meta: meta])
 
   defp one(project, s, staging) do
     if Backfill.active_run?(project) do
@@ -285,7 +327,7 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
         {:skipped, "Already imported."}
 
       %{^sha => %{name: owner}} ->
-        {:skipped, "#{owner} already holds this session."}
+        {:held, owner}
 
       _none ->
         result =

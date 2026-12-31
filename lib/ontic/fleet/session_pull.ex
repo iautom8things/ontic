@@ -50,7 +50,7 @@ defmodule Ontic.Fleet.SessionPull do
   @doc "This host's and every peer's sessions of `project`'s repo, this host first."
   @spec scan(Project.t()) :: [host()]
   def scan(%Project{} = project) do
-    local = local(project)
+    here = here(project)
 
     enabled = Enum.filter(Store.list(), & &1.enabled)
 
@@ -67,10 +67,12 @@ defmodule Ontic.Fleet.SessionPull do
         {{:exit, _why}, peer} -> row(peer.name, :error, "It took too long to answer.")
       end)
 
-    [local | peers]
+    [here | peers]
   end
 
-  defp local(project) do
+  @doc "This host's own sessions of `project`'s repo."
+  @spec here(Project.t()) :: host()
+  def here(%Project{} = project) do
     params = %{repo_key: project.repo_key, workdir: project.workdir, domain: project.domain}
 
     case SessionDiscovery.discover(params) do

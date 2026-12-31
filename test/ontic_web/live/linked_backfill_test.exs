@@ -223,7 +223,7 @@ defmodule OnticWeb.LinkedBackfillTest do
     view = open!(conn, quay, "handover")
     refute has_element?(view, "#tab-backfill")
     assert has_element?(view, "#hs-backfill #backfill-done", "Added")
-    assert has_element?(view, "#linked-handover-rest", "The questions Ontic missed are")
+    refute has_element?(view, "#linked-handover-rest")
     press(view, "#digest-thumbs-up")
     assert Repo.reload!(item).status == :settled
     assert has_element?(view, "#digest-settled")

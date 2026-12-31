@@ -163,7 +163,9 @@ defmodule OnticWeb.ProjectLive.Handover do
     end)
   end
 
-  defp missed_count(project),
+  @doc "How many questions Ontic missed on the project."
+  @spec missed_count(Ontic.Projects.Project.t()) :: non_neg_integer()
+  def missed_count(project),
     do:
       Repo.aggregate(from(q in Question, where: q.project_id == ^project.id and q.missed), :count)
 
@@ -490,7 +492,7 @@ defmodule OnticWeb.ProjectLive.Handover do
           {:ok, _question} ->
             socket = socket |> assign(hs_missed_text: "") |> reload()
 
-            case tell_pm(project, missed_task(project, text)) do
+            case tell_missed(project, text) do
               :ok ->
                 {:noreply,
                  put_flash(
@@ -512,7 +514,7 @@ defmodule OnticWeb.ProjectLive.Handover do
   def handle_event("hs-ask-pm", _params, socket) do
     project = socket.assigns.project
 
-    case tell_pm(project, propose_task(project)) do
+    case ask_pm(project) do
       :ok ->
         {:noreply,
          put_flash(
@@ -746,7 +748,17 @@ defmodule OnticWeb.ProjectLive.Handover do
 
   ## The missed question and the PM's turns
 
-  defp add_missed(project, text) do
+  @doc "Asks the project's PM to propose sources, or says why it did not get that."
+  @spec ask_pm(Ontic.Projects.Project.t()) :: :ok | {:error, String.t()}
+  def ask_pm(project), do: tell_pm(project, propose_task(project))
+
+  @doc "Tells the project's PM of the missed question `text`, or says why it did not get that."
+  @spec tell_missed(Ontic.Projects.Project.t(), String.t()) :: :ok | {:error, String.t()}
+  def tell_missed(project, text), do: tell_pm(project, missed_task(project, text))
+
+  @doc "Adds a question that the owner took to somebody because Ontic could not answer it."
+  @spec add_missed(Ontic.Projects.Project.t(), String.t()) :: {:ok, struct()} | {:error, term()}
+  def add_missed(project, text) do
     :owner
     |> Ledger.transact("Added a missed question for #{project.name}", fn _change ->
       {:ok, Repo.insert!(%Question{project_id: project.id, text: text, missed: true})}
@@ -1163,48 +1175,59 @@ defmodule OnticWeb.ProjectLive.Handover do
           target={@target == "hs-acceptance"}
         />
 
-        <.hs_step id="hs-missed" n={7} title="Questions Ontic missed" state={:active}>
-          <:lamp>
-            <.hs_lamp
-              id="hs-missed-lamp"
-              lamp={{:quiet, if(@missed == 0, do: "Any time", else: "#{@missed} added")}}
-            />
-          </:lamp>
-          <p class="mb-3 text-body-sm text-graphite">
-            Add any question you took to {@from} because Ontic could not answer it. It joins the
-            acceptance questions, and the {Ontic.Identity.pm_label()} finds the answer in the sources, adds it to
-            Ontic and reports back.
-          </p>
-          <.form
-            for={%{}}
-            as={:missed}
-            id="missed-form"
-            phx-change="hs-missed-change"
-            phx-submit="hs-missed"
-          >
-            <label for="missed-text" class="sr-only">What did you ask {@from}?</label>
-            <.input
-              bare
-              type="textarea"
-              id="missed-text"
-              name="missed[text]"
-              value={@missed_text}
-              rows="2"
-              placeholder={"What did you ask #{@from}?"}
-            />
-            <div class="mt-2 flex justify-end">
-              <.button
-                id="add-missed"
-                type="submit"
-                disabled={String.trim(@missed_text) == ""}
-              >
-                Add missed question
-              </.button>
-            </div>
-          </.form>
-        </.hs_step>
+        <.missed_step from={@from} missed={@missed} text={@missed_text} />
       </ol>
     </div>
+    """
+  end
+
+  attr :from, :string, required: true
+  attr :missed, :integer, required: true
+  attr :text, :string, required: true
+
+  @doc "The step for questions Ontic missed, also of a project on a linked machine."
+  def missed_step(assigns) do
+    ~H"""
+    <.hs_step id="hs-missed" n={7} title="Questions Ontic missed" state={:active}>
+      <:lamp>
+        <.hs_lamp
+          id="hs-missed-lamp"
+          lamp={{:quiet, if(@missed == 0, do: "Any time", else: "#{@missed} added")}}
+        />
+      </:lamp>
+      <p class="mb-3 text-body-sm text-graphite">
+        Add any question you took to {@from} because Ontic could not answer it. It joins the
+        acceptance questions, and the {Ontic.Identity.pm_label()} finds the answer in the sources, adds it to
+        Ontic and reports back.
+      </p>
+      <.form
+        for={%{}}
+        as={:missed}
+        id="missed-form"
+        phx-change="hs-missed-change"
+        phx-submit="hs-missed"
+      >
+        <label for="missed-text" class="sr-only">What did you ask {@from}?</label>
+        <.input
+          bare
+          type="textarea"
+          id="missed-text"
+          name="missed[text]"
+          value={@text}
+          rows="2"
+          placeholder={"What did you ask #{@from}?"}
+        />
+        <div class="mt-2 flex justify-end">
+          <.button
+            id="add-missed"
+            type="submit"
+            disabled={String.trim(@text) == ""}
+          >
+            Add missed question
+          </.button>
+        </div>
+      </.form>
+    </.hs_step>
     """
   end
 

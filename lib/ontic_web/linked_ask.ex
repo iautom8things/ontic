@@ -49,7 +49,7 @@ defmodule OnticWeb.LinkedAsk do
 
   @doc """
   Reads `path` of the machine `name`. With `wait: :long` that machine may ask a service for the
-  answer, which can take seconds.
+  answer, which can take seconds, and with `wait: ms` it gets that long.
   """
   @spec get(String.t(), String.t(), keyword(), keyword()) :: {:ok, map()} | refusal()
   def get(name, path, params \\ [], opts \\ []),
@@ -61,6 +61,7 @@ defmodule OnticWeb.LinkedAsk do
     do: ask(name, &Req.post/2, [url: path, json: body] ++ wait(opts))
 
   defp wait(wait: :long), do: [receive_timeout: @long_ms]
+  defp wait(wait: ms) when is_integer(ms), do: [receive_timeout: ms]
   defp wait([]), do: [receive_timeout: @wait_ms]
 
   defp ask(name, method, opts) do

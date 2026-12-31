@@ -106,6 +106,9 @@ defmodule Ontic.PhoneProbes do
       "seed-worktrees-there" => &seed_wave51/0,
       "seed-import-there" => &seed_wave53/0,
       "seed-backfill-there" => &seed_wave54/0,
+      "seed-inputs-there" => fn -> seed_wave55(false, false) end,
+      "seed-inputs-alone" => fn -> seed_wave55(true, false) end,
+      "seed-inputs-handover" => fn -> seed_wave55(false, true) end,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -2113,6 +2116,138 @@ defmodule Ontic.PhoneProbes do
     changed("sparebox")
   end
 
+  # Cedar there also sends what its backfill reads, over a link for one domain with `alone?`.
+  defp seed_wave55(alone?, handover?) do
+    if :persistent_term.get(:cedar_inputs, nil) == nil, do: seed_wave54()
+
+    :persistent_term.put(:cedar_inputs, %{
+      alone?: alone?,
+      handover?: handover?,
+      import: nil,
+      missed: 0,
+      sources: [{"slack", "#quay-rota"}, {"bw", "quay"}]
+    })
+  end
+
+  defp cedar_inputs do
+    if state = :persistent_term.get(:cedar_inputs, nil) do
+      %{
+        "alone" => state.alone?,
+        "domain" => "work",
+        "repo" => true,
+        "files" => if(state.import, do: 14, else: 12),
+        "import" => state.import,
+        "list" => %{
+          "id" => "list-1",
+          "status" => "approved",
+          "sources" =>
+            for(
+              {kind, name} <- state.sources,
+              do: %{"kind" => kind, "name" => name, "read" => true}
+            )
+        },
+        "kinds" => ~w(slack bw jira artifacts),
+        "ask" => true,
+        "missed" => state.missed
+      }
+    end
+  end
+
+  defp cedar_scan do
+    alone? = :persistent_term.get(:cedar_inputs).alone?
+    ago = &DateTime.add(DateTime.utc_now(), -&1, :hour)
+
+    session = fn n, harness, worktree, more ->
+      Map.merge(
+        %{
+          "harness" => harness,
+          "profile" => "work",
+          "profile_domain" => "work",
+          "session_id" => "cedar-session-#{n}",
+          "worktree" => worktree,
+          "first_at" => ago.(20 * n + 3),
+          "last_at" => ago.(20 * n),
+          "modified_at" => ago.(20 * n),
+          "size" => 410_000 * n,
+          "recent" => true,
+          "checked" => true
+        },
+        more
+      )
+    end
+
+    host = &%{"host" => &1, "status" => &2, "sessions" => &3}
+
+    own = [
+      session.(1, "claude", "quay", %{}),
+      session.(2, "codex", "quay-rope-order", %{}),
+      session.(3, "claude", "quay", %{"checked" => false, "imported" => true})
+    ]
+
+    others = [
+      host.("millbox", "ok", [session.(4, "claude", "quay", %{})]),
+      host.("shedbox", "offline", [])
+    ]
+
+    %{"hosts" => [host.(nil, "ok", own) | if(alone?, do: [], else: others)]}
+  end
+
+  # One step of the owner on them, as that machine does it.
+  defp cedar_step(%{"step" => step} = params) do
+    state = :persistent_term.get(:cedar_inputs, nil)
+    put = &:persistent_term.put(:cedar_inputs, Map.merge(state, &1))
+
+    case step do
+      "import" ->
+        put.(%{import: %{"total" => length(params["sessions"]), "done" => 1}})
+        cedar_backfill()
+
+      "add-source" ->
+        name = Path.basename(params["value"])
+
+        if name == "all" do
+          %{"refused" => "No folder at all."}
+        else
+          put.(%{sources: state.sources ++ [{params["kind"], name}]})
+          cedar_backfill()
+        end
+
+      "missed" ->
+        put.(%{missed: 1})
+        cedar_backfill(%{"text" => "Added. The PM is looking for the answer."})
+
+      _merge ->
+        text = "Merged A. Ruiz into Ana Ruiz. Undo makes them two again and puts 6 facts back."
+        cedar_backfill(%{"text" => text, "undo" => "undo-1"})
+    end
+  end
+
+  # The import there ends between two reads.
+  defp cedar_import_ends do
+    case :persistent_term.get(:cedar_inputs, nil) do
+      %{import: %{"total" => total}} = state ->
+        import = %{"imported" => total, "left" => []}
+        :persistent_term.put(:cedar_inputs, %{state | import: import})
+
+      _none ->
+        :ok
+    end
+  end
+
+  defp cedar_handover do
+    %{
+      "from" => "the old desk",
+      "count" => 3,
+      "saved_at" => DateTime.utc_now(),
+      "questions" => %{"1" => "Who orders the rope?", "2" => "When is the rail checked?"},
+      "archive" => %{"at" => DateTime.utc_now(), "files" => ["desk.jsonl"]},
+      "downloads" => [],
+      "list" => nil,
+      "digest" => nil,
+      "acceptance" => nil
+    }
+  end
+
   # The backfill of Cedar there is done, with one part that failed and pairs to merge.
   defp cedar_backfill(said \\ nil) do
     at = &DateTime.add(DateTime.utc_now(), &1, :minute)
@@ -2134,8 +2269,9 @@ defmodule Ontic.PhoneProbes do
     ]
 
     %{
-      "handover" => false,
-      "from" => nil,
+      "handover" => match?(%{handover?: true}, :persistent_term.get(:cedar_inputs, nil)),
+      "from" => "the old desk",
+      "inputs" => cedar_inputs(),
       "login" => "Claude work",
       "run" => %{
         "id" => "run-1",
@@ -3343,16 +3479,24 @@ defmodule Ontic.PhoneProbes do
         })
 
       %{method: "GET", request_path: "/peer/v1/operator/projects/cedar/backfill"} = conn ->
-        Req.Test.json(conn, cedar_backfill())
+        if Plug.Conn.fetch_query_params(conn).query_params["scan"] do
+          Req.Test.json(conn, cedar_scan())
+        else
+          cedar_import_ends()
+          Req.Test.json(conn, cedar_backfill())
+        end
 
       %{method: "POST", request_path: "/peer/v1/operator/projects/cedar/backfill"} = conn ->
-        text = "Merged A. Ruiz into Ana Ruiz. Undo makes them two again and puts 6 facts back."
-        Req.Test.json(conn, cedar_backfill(%{"text" => text, "undo" => "undo-1"}))
+        Req.Test.json(conn, conn |> Req.Test.raw_body() |> Jason.decode!() |> cedar_step())
+
+      %{method: "GET", request_path: "/peer/v1/operator/projects/cedar/handover"} = conn ->
+        Req.Test.json(conn, cedar_handover())
 
       %{request_path: "/peer/v1/projects/cedar"} = conn ->
         board = %{"slug" => "quay", "name" => "quay", "domain" => "work"}
         project = %{"slug" => "cedar", "name" => "Cedar", "domain" => "work", "workers" => []}
-        Req.Test.json(conn, Map.put(project, "boards", [board]))
+        handover? = match?(%{handover?: true}, :persistent_term.get(:cedar_inputs, nil))
+        Req.Test.json(conn, Map.merge(project, %{"boards" => [board], "handover" => handover?}))
 
       %{path_info: ["peer", "v1", "artifacts", "n-cedar-" <> n]} = conn ->
         note = "## Crane inspection\n\nThe rail of crane 2 is worn on the north side."

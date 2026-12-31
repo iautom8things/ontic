@@ -7,6 +7,7 @@ defmodule OnticWeb.LinkedBackfill do
   project's own tab there does. `read/2` and `act/3` ask from the other side and give the shapes of
   `Ontic.Backfill.status/1` and the digest, so the same steps draw both. No path crosses, a link for
   one domain gets no name of the other one, and an Undo goes by an encrypted reference.
+  `OnticWeb.LinkedInputs` has the sessions and the sources that a run reads.
   """
   import Ecto.Query, only: [from: 2]
 
@@ -15,12 +16,15 @@ defmodule OnticWeb.LinkedBackfill do
   alias Ontic.Ontology
   alias Ontic.Ontology.{Fact, Node}
   alias Ontic.Projects.Project
-  alias OnticWeb.{LinkedAsk, LinkedProjects}
+  alias OnticWeb.{LinkedAsk, LinkedInputs, LinkedProjects}
   alias OnticWeb.ProjectLive.Backfill, as: BackfillTab
   alias OnticWeb.ProjectLive.Handover, as: HandoverTab
 
   @salt "linked backfill undo"
   @day 86_400
+  @input_steps LinkedInputs.steps()
+  # The scan there waits 20 seconds for the machines linked to it.
+  @scan_ms to_timeout(second: 30)
   @sources ~w(archive slack jira bw artifacts)a
   @statuses ~w(starting start_failed running waiting merging done)a
   @gone "That is not in this backfill any more. Look at it again."
@@ -31,12 +35,17 @@ defmodule OnticWeb.LinkedBackfill do
 
   @doc """
   The backfill of the project `slug` here for a link that serves `domains`, or :none. With
-  `estimate` it counts what a first run would read, which reads every imported session.
+  `estimate` it counts what a first run would read, which reads every imported session, and with
+  `scan` it looks for the sessions that can be imported.
   """
   @spec answer(String.t(), map(), domains()) :: {:ok, map()} | :none
   def answer(slug, params, domains) do
     with {:ok, project} <- LinkedProjects.shared(slug, domains) do
-      if params["estimate"], do: {:ok, estimate(project)}, else: {:ok, state(project, domains)}
+      cond do
+        params["estimate"] -> {:ok, estimate(project)}
+        params["scan"] -> {:ok, LinkedInputs.scan(project, one(domains))}
+        true -> {:ok, state(project, domains)}
+      end
     end
   end
 
@@ -47,6 +56,7 @@ defmodule OnticWeb.LinkedBackfill do
       case run(project, params, domains) do
         :ok -> {:ok, state(project, domains)}
         {:ok, text} -> {:ok, project |> state(domains) |> Map.put("said", said(text))}
+        {:warn, text} -> {:ok, project |> state(domains) |> Map.put("said", warned(text))}
         {:toast, text, change, undo} -> {:ok, undoable(project, domains, text, change, undo)}
         {:error, why} -> {:ok, %{"refused" => Paths.names_only(why)}}
       end
@@ -54,6 +64,7 @@ defmodule OnticWeb.LinkedBackfill do
   end
 
   defp said(text), do: %{"text" => Paths.names_only(text)}
+  defp warned(text), do: text |> said() |> Map.put("warn", true)
 
   # Undo says what it takes back before anybody presses it.
   defp undoable(project, domains, text, change, undo) do
@@ -142,22 +153,37 @@ defmodule OnticWeb.LinkedBackfill do
     end
   end
 
+  defp run(project, %{"step" => step} = params, domains) when step in @input_steps,
+    do: LinkedInputs.run(project, sources(project), params, one(domains))
+
   defp run(_project, _params, _domains),
     do: {:error, "#{Ontic.Instances.name()} could not read that step."}
 
   # A board of the other domain does not come onto the list from a link that may not see it.
   defp board?(path, domains), do: is_binary(path) and BackfillTab.board_domain(path) in domains
 
+  # The one domain that a link serves, or nil for both.
+  defp one(domains) do
+    case Enum.uniq(domains) do
+      [only] -> only
+      _both -> nil
+    end
+  end
+
+  defp sources(project), do: Sources.proposed_list(project) || Sources.approved_list(project)
+
   defp state(project, domains) do
     status = Backfill.status(project)
-    list = Sources.proposed_list(project) || Sources.approved_list(project)
+    list = sources(project)
+    new = new(project, status)
 
     %{
       "handover" => Handover.handover?(project),
       "from" => project.handover_from,
       "login" => Backfill.profile_label(project),
       "run" => run_json(status, list, domains),
-      "pending" => pending(project, status),
+      "pending" => new && pending(project, status, new),
+      "inputs" => LinkedInputs.state(project, list, new && new.sources, one(domains)),
       "digest" => digest(project, domains)
     }
   end
@@ -236,10 +262,13 @@ defmodule OnticWeb.LinkedBackfill do
     if hidden == [], do: shown, else: shown ++ ["another project"]
   end
 
-  defp pending(project, %{status: status, run: %Run{} = run})
-       when status in [:done, :start_failed] do
-    new = Backfill.pending_inputs(project)
+  # What the next pass reads first, once one ended.
+  defp new(project, %{status: status, run: %Run{}}) when status in [:done, :start_failed],
+    do: Backfill.pending_inputs(project)
 
+  defp new(_project, _status), do: nil
+
+  defp pending(project, %{run: run}, new) do
     %{
       "files" => length(new.files),
       "sources" => length(new.sources),
@@ -247,10 +276,8 @@ defmodule OnticWeb.LinkedBackfill do
     }
   end
 
-  defp pending(_project, _status), do: nil
-
   defp estimate(project) do
-    list = Sources.proposed_list(project) || Sources.approved_list(project)
+    list = sources(project)
 
     %{
       "estimate" =>
@@ -267,7 +294,7 @@ defmodule OnticWeb.LinkedBackfill do
     with %{} = digest <- HandoverTab.digest(project) do
       project
       |> HandoverTab.report(%{digest | merges: merges(digest, domains)})
-      |> Map.merge(%{"item" => digest.item.id, "one_domain" => match?([_], Enum.uniq(domains))})
+      |> Map.merge(%{"item" => digest.item.id, "one_domain" => one(domains) != nil})
     end
   end
 
@@ -276,10 +303,7 @@ defmodule OnticWeb.LinkedBackfill do
   defp merges(nil, _domains), do: []
 
   defp merges(%{merges: merges}, domains) do
-    case Enum.uniq(domains) do
-      [only] -> shown(merges, only)
-      _both -> merges
-    end
+    if only = one(domains), do: shown(merges, only), else: merges
   end
 
   defp shown(merges, only) do
@@ -368,6 +392,24 @@ defmodule OnticWeb.LinkedBackfill do
     end
   end
 
+  @doc "The sessions that can be imported there, as `Ontic.Fleet.SessionPull.scan/1` gives them."
+  @spec scan(String.t(), String.t()) :: {:ok, [map()]} | refusal()
+  def scan(name, slug) do
+    case LinkedAsk.get(name, path(slug), [scan: 1], wait: @scan_ms) do
+      {:ok, body} ->
+        case LinkedInputs.read_scan(body, name) do
+          nil -> {:error, "It answered in a way Ontic could not read."}
+          hosts -> {:ok, hosts}
+        end
+
+      {:error, {:refused, why}} ->
+        {:closed, why}
+
+      {:error, why} ->
+        {:error, LinkedAsk.unread(name, why, "sessions")}
+    end
+  end
+
   defp path(slug), do: "/peer/v1/operator/projects/#{URI.encode(slug)}/backfill"
 
   defp found({:ok, %{"refused" => "" <> _ = why}}, _name), do: {:error, why}
@@ -395,6 +437,7 @@ defmodule OnticWeb.LinkedBackfill do
          ),
        pending: pending(body["pending"]),
        digest: digest_of(body["digest"], name),
+       inputs: LinkedInputs.read(body["inputs"], name),
        states: (body["digest"] || %{})["states"] || %{},
        said: body["said"]
      }}

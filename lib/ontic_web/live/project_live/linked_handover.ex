@@ -22,6 +22,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
   alias Ontic.Evals.Run
   alias Ontic.Fleet
   alias OnticWeb.ProjectLive.{Acceptance, LinkedBackfill}
+  alias OnticWeb.ProjectLive.Handover, as: HandoverTab
   alias OnticWeb.ThreadComponents
   alias OnticWeb.ThreadLive.Remote
 
@@ -202,6 +203,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
     assigns =
       assign(assigns,
         found: found,
+        inputs: assigns.backfill.found && assigns.backfill.found.inputs,
         busy: assigns.handover.busy,
         picked: assigns.handover.picked,
         step: assigns.handover.step,
@@ -328,6 +330,18 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
               else: "The project's PM proposes sources once you import the archive."
             )}
           </p>
+          <:foot :if={!@list && @archive && @inputs && @inputs.ask?}>
+            <.button
+              id="ask-pm-propose"
+              aria-label={"Ask PM for sources" <> if(@lead, do: ", " <> @lead.name, else: "")}
+              intent={:tertiary}
+              phx-click="hs-ask-pm"
+              class="ml-auto max-w-full text-left"
+            >
+              <.icon name="hero-chat-bubble-left-ellipsis-mini" class="size-4 shrink-0" />
+              <span class="whitespace-normal">Ask PM for sources</span>
+            </.button>
+          </:foot>
           <:foot :if={@list && !@approved_at}>
             <.button
               id="approve-sources"
@@ -363,8 +377,14 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
           busy={@busy}
           target={@step == "acceptance"}
         />
+        <HandoverTab.missed_step
+          :if={@inputs}
+          from={@found["from"]}
+          missed={@inputs.missed}
+          text={@backfill.missed_text}
+        />
       </ol>
-      <p id="linked-handover-rest" class="mt-3 text-meta text-graphite">
+      <p :if={!@inputs} id="linked-handover-rest" class="mt-3 text-meta text-graphite">
         {there(@backfill.found != nil, @digest?, is_map(@acceptance))} on this project's page on {@instance}.
       </p>
     </div>

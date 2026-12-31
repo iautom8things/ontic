@@ -525,6 +525,12 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_async(:linked_backfill_estimate, answer, socket),
     do: {:noreply, LinkedBackfill.estimated(socket, answer)}
 
+  def handle_async(:linked_backfill_scan, answer, socket),
+    do: {:noreply, LinkedBackfill.scanned(socket, answer)}
+
+  def handle_async(:linked_backfill_thread, answer, socket),
+    do: {:noreply, LinkedBackfill.opened(socket, answer)}
+
   def handle_async(:linked_board, answer, socket),
     do: {:noreply, LinkedBoard.answered(socket, answer)}
 

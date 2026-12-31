@@ -231,18 +231,8 @@ defmodule OnticWeb.ProjectLive.Backfill do
   end
 
   def handle_event("bf-toggle", %{"key" => key}, socket) do
-    selected = socket.assigns.bf_selected
-
-    selected =
-      if MapSet.member?(selected, key),
-        do: MapSet.delete(selected, key),
-        else:
-          if(key in selectable(socket.assigns.bf_scan),
-            do: MapSet.put(selected, key),
-            else: selected
-          )
-
-    {:noreply, assign(socket, bf_selected: selected)}
+    %{bf_scan: scan, bf_selected: selected} = socket.assigns
+    {:noreply, assign(socket, bf_selected: toggle(scan, selected, key))}
   end
 
   def handle_event("bf-refresh", _params, %{assigns: %{bf_pending: %{} = pending}} = socket),
@@ -257,10 +247,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
         %{"key" => session_key},
         %{assigns: %{project: project}} = socket
       ) do
-    session =
-      Enum.find_value(hosts(socket.assigns.bf_scan), fn host ->
-        Enum.find(host.sessions, &(key(&1) == session_key))
-      end)
+    session = List.first(picked(socket.assigns.bf_scan, [session_key]))
 
     case session && attach_discovered_session(session, project) do
       {:ok, thread} ->
@@ -279,11 +266,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   end
 
   def handle_event("bf-import", _params, %{assigns: %{project: project}} = socket) do
-    sessions =
-      for host <- hosts(socket.assigns.bf_scan),
-          s <- host.sessions,
-          MapSet.member?(socket.assigns.bf_selected, key(s)),
-          do: s
+    sessions = picked(socket.assigns.bf_scan, socket.assigns.bf_selected)
 
     case sessions != [] && ImportSessions.enqueue(project, sessions) do
       false ->
@@ -315,51 +298,24 @@ defmodule OnticWeb.ProjectLive.Backfill do
     value = String.trim(value)
     socket = assign(socket, bf_value: value)
 
-    cond do
-      value == "" ->
-        {:noreply, assign(socket, bf_source_error: blank(socket.assigns.bf_kind))}
-
-      socket.assigns.bf_kind == "slack" ->
-        {:noreply,
-         socket
-         |> assign(bf_resolving: true, bf_source_error: nil)
-         |> start_async({:backfill_tab, :slack}, fn -> resolve_slack(value) end)}
-
-      true ->
-        case source(socket.assigns.bf_kind, value, socket.assigns.project) do
-          {:ok, source} -> {:noreply, add_source(socket, source)}
-          {:error, why} -> {:noreply, assign(socket, bf_source_error: why)}
-        end
+    if socket.assigns.bf_kind == "slack" and value != "" do
+      {:noreply,
+       socket
+       |> assign(bf_resolving: true, bf_source_error: nil)
+       |> start_async({:backfill_tab, :slack}, fn -> resolve_slack(value) end)}
+    else
+      case find_source(socket.assigns.bf_kind, value, socket.assigns.project) do
+        {:ok, source} -> {:noreply, added(socket, source)}
+        {:error, why} -> {:noreply, assign(socket, bf_source_error: why)}
+      end
     end
   end
 
   def handle_event("bf-remove-source", %{"i" => i}, %{assigns: %{project: project}} = socket) do
-    with %{status: status} = list when status in [:proposed, :approved] <- socket.assigns.hs_list,
-         {i, ""} <- Integer.parse(i),
-         true <- i in 0..(length(list.sources) - 1)//1 do
-      rest = List.delete_at(list.sources, i)
-
-      result =
-        cond do
-          rest == [] ->
-            drop_list(list, project, "Removed the last source", "You removed every source.")
-
-          status == :proposed and approved_sources?(project, rest) ->
-            drop_list(list, project, "Removed the new sources", "You removed the new sources.")
-
-          true ->
-            Sources.propose_list(:owner, project, rest)
-        end
-
-      case result do
-        {:ok, _} ->
-          {:noreply, reload(socket)}
-
-        {:error, _why} ->
-          {:noreply, put_flash(socket, :error, "The source was not removed. Try again.")}
-      end
-    else
-      _ -> {:noreply, socket}
+    case remove_source(project, socket.assigns.hs_list, i) do
+      :ok -> {:noreply, reload(socket)}
+      :none -> {:noreply, socket}
+      {:error, why} -> {:noreply, put_flash(socket, :error, why)}
     end
   end
 
@@ -373,7 +329,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
     lead = socket.assigns[:lead_chat] || socket.assigns[:lead]
     name = (lead && lead.name) || "The PM"
 
-    case tell_lead(project, propose_task(project)) do
+    case ask_lead(project) do
       :ok ->
         {:noreply,
          put_flash(socket, :info, "Asked #{name}. Its list shows here when it proposes one.")}
@@ -394,6 +350,94 @@ defmodule OnticWeb.ProjectLive.Backfill do
     do: {:noreply, socket |> told(start(project)) |> reload()}
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  @doc "The sessions of `scan` that `keys` name, as the rows name them."
+  @spec picked(term(), Enumerable.t()) :: [map()]
+  def picked(scan, keys), do: for(h <- hosts(scan), s <- h.sessions, key(s) in keys, do: s)
+
+  @doc "`selected` with the row `key` picked or left out. Only a session that can be imported is picked."
+  @spec toggle(term(), MapSet.t(), String.t()) :: MapSet.t()
+  def toggle(scan, selected, key) do
+    cond do
+      key in selected -> MapSet.delete(selected, key)
+      key in selectable(scan) -> MapSet.put(selected, key)
+      true -> selected
+    end
+  end
+
+  @doc "The keys of the sessions that a scan picks for the owner."
+  @spec preselected([map()]) :: MapSet.t()
+  def preselected(hosts),
+    do: for(h <- hosts, s <- h.sessions, s.checked?, into: MapSet.new(), do: key(s))
+
+  @doc """
+  The filter `current` when `hosts` still have a session of it beside another harness, else "all".
+  A filter on a harness this scan found no session of would hide them all, and one the scan hides
+  (one harness or none) could not be cleared.
+  """
+  @spec harness_filter_for([map()], String.t()) :: String.t()
+  def harness_filter_for(hosts, current) do
+    present = for h <- hosts, s <- h.sessions, uniq: true, do: s.harness
+
+    if length(present) > 1 and Enum.any?(present, &shown?(%{harness: &1}, current)),
+      do: current,
+      else: "all"
+  end
+
+  @doc "Takes the source at `i` off the project's `list`, or :none when it is not on it."
+  @spec remove_source(Ontic.Projects.Project.t(), map() | nil, String.t()) ::
+          :ok | :none | {:error, String.t()}
+  def remove_source(project, list, i) do
+    with %{status: status} = list when status in [:proposed, :approved] <- list,
+         {i, ""} <- Integer.parse(i),
+         true <- i in 0..(length(list.sources) - 1)//1 do
+      rest = List.delete_at(list.sources, i)
+
+      result =
+        cond do
+          rest == [] ->
+            drop_list(list, project, "Removed the last source", "You removed every source.")
+
+          status == :proposed and approved_sources?(project, rest) ->
+            drop_list(list, project, "Removed the new sources", "You removed the new sources.")
+
+          true ->
+            Sources.propose_list(:owner, project, rest)
+        end
+
+      with {:error, _why} <- result, do: {:error, "The source was not removed. Try again."}
+    else
+      _ -> :none
+    end
+    |> then(&if(match?({:ok, _list}, &1), do: :ok, else: &1))
+  end
+
+  @doc "Adds `source` to the project's `list`, or says why not."
+  @spec add_source(Ontic.Projects.Project.t(), map() | nil, map()) :: :ok | {:error, String.t()}
+  def add_source(project, list, source) do
+    sources = draft_sources(list)
+
+    if Enum.any?(sources, &same?(&1, source)) do
+      {:error, "That source is already on the list."}
+    else
+      case Sources.propose_list(:owner, project, sources ++ [source]) do
+        {:ok, _list} -> :ok
+        {:error, why} when is_binary(why) -> {:error, why}
+        {:error, _why} -> {:error, "The source was not saved. Try again."}
+      end
+    end
+  end
+
+  @doc "The source of `kind` that the owner typed as `value`, or why there is none."
+  @spec find_source(String.t(), String.t(), Ontic.Projects.Project.t()) ::
+          {:ok, map()} | {:error, String.t()}
+  def find_source(kind, "", _project), do: {:error, blank(kind)}
+  def find_source("slack", value, _project), do: resolve_slack(value)
+  def find_source(kind, value, project), do: source(kind, value, project)
+
+  @doc "Asks the project's PM to propose sources, or says why it did not get that."
+  @spec ask_lead(Ontic.Projects.Project.t()) :: :ok | {:error, String.t()}
+  def ask_lead(project), do: tell_lead(project, propose_task(project))
 
   defp told(socket, :ok), do: socket
   defp told(socket, {:error, why}), do: put_flash(socket, :error, why)
@@ -482,28 +526,15 @@ defmodule OnticWeb.ProjectLive.Backfill do
     end)
   end
 
-  defp add_source(socket, source) do
-    project = socket.assigns.project
-    sources = draft_sources(socket.assigns.hs_list) ++ [source]
+  defp added(socket, source) do
+    case add_source(socket.assigns.project, socket.assigns.hs_list, source) do
+      :ok ->
+        socket
+        |> assign(bf_value: "", bf_source_error: nil, bf_resolving: false)
+        |> reload()
 
-    if Enum.any?(draft_sources(socket.assigns.hs_list), &same?(&1, source)) do
-      assign(socket, bf_source_error: "That source is already on the list.", bf_resolving: false)
-    else
-      case Sources.propose_list(:owner, project, sources) do
-        {:ok, _list} ->
-          socket
-          |> assign(bf_value: "", bf_source_error: nil, bf_resolving: false)
-          |> reload()
-
-        {:error, why} when is_binary(why) ->
-          assign(socket, bf_source_error: why, bf_resolving: false)
-
-        {:error, _why} ->
-          assign(socket,
-            bf_source_error: "The source was not saved. Try again.",
-            bf_resolving: false
-          )
-      end
+      {:error, why} ->
+        assign(socket, bf_source_error: why, bf_resolving: false)
     end
   end
 
@@ -719,20 +750,12 @@ defmodule OnticWeb.ProjectLive.Backfill do
         %{host | sessions: SessionDiscovery.import_state(socket.assigns.project, host.sessions)}
       end)
 
-    selected = for host <- hosts, s <- host.sessions, s.checked?, into: MapSet.new(), do: key(s)
-
-    # A filter on a harness this scan found no session of would hide them
-    # all, and one the scan hides (one harness or none) could not be cleared.
-    present = for h <- hosts, s <- h.sessions, uniq: true, do: s.harness
-    current = socket.assigns.bf_harness
-
-    harness =
-      if length(present) > 1 and Enum.any?(present, &shown?(%{harness: &1}, current)),
-        do: current,
-        else: "all"
-
     {:noreply,
-     assign(socket, bf_scan: %{hosts: hosts}, bf_selected: selected, bf_harness: harness)}
+     assign(socket,
+       bf_scan: %{hosts: hosts},
+       bf_selected: preselected(hosts),
+       bf_harness: harness_filter_for(hosts, socket.assigns.bf_harness)
+     )}
   end
 
   def handle_async({:backfill_tab, :scan}, {:exit, reason}, socket) do
@@ -746,7 +769,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
     do: {:noreply, assign(socket, bf_estimate: estimate)}
 
   def handle_async({:backfill_tab, :slack}, {:ok, {:ok, source}}, socket),
-    do: {:noreply, add_source(socket, source)}
+    do: {:noreply, added(socket, source)}
 
   def handle_async({:backfill_tab, :slack}, {:ok, {:error, why}}, socket),
     do: {:noreply, assign(socket, bf_source_error: why, bf_resolving: false)}
@@ -927,8 +950,14 @@ defmodule OnticWeb.ProjectLive.Backfill do
   attr :queued, :boolean, default: false
   attr :base, :string, required: true
   attr :harness, :string, required: true
+  attr :there, :string, default: nil, doc: "the linked machine that has the project"
 
-  defp sessions_step(assigns) do
+  attr :alone?, :boolean,
+    default: false,
+    doc: "whether only that machine's own sessions are listed"
+
+  @doc "The Sessions step, also of a project on a linked machine."
+  def sessions_step(assigns) do
     assigns = assign(assigns, picked: MapSet.size(assigns.selected), hosts: hosts(assigns.scan))
 
     ~H"""
@@ -980,19 +1009,22 @@ defmodule OnticWeb.ProjectLive.Backfill do
         <p id="bf-sessions-lead" class="text-body-sm text-ink-2">
           Find the <.harness_name harness={:claude} />, <.harness_name harness={:codex} />,
           <.harness_name harness={:antigravity} /> and <.harness_name harness={:grok} />
-          sessions that ran in this repo on this machine and your other machines, then import the ones to read.
+          sessions that ran in this repo on {places(@there, @alone?)}, then import the ones to read.
+        </p>
+        <p :if={@alone?} id="bf-sessions-elsewhere" class="mt-1.5 text-meta text-graphite">
+          Sessions of other machines are listed on {@there}.
         </p>
         <%= case @scan do %>
           <% :scanning -> %>
             <p id="bf-scanning" class="mt-3 flex items-center gap-2 text-body-sm text-graphite">
-              <.spinner size="sm" /> Scanning this machine and your other machines
+              <.spinner size="sm" /> Scanning {places(@there, @alone?)}
             </p>
           <% {:error, why} -> %>
             <p id="bf-scan-error" class="mt-3 text-body-sm text-stuck-ink">{why}</p>
           <% %{hosts: hosts} -> %>
             <ul id="bf-hosts" class="mt-3 flex flex-wrap gap-1.5">
               <li :for={h <- hosts} id={"bf-host-" <> h.host}>
-                <.host_badge host={h} />
+                <.host_badge host={h} there={@there} />
               </li>
             </ul>
             <.harness_filter hosts={hosts} harness={@harness} />
@@ -1001,6 +1033,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
               selected={@selected}
               domain={@project.domain}
               harness={@harness}
+              here={@there || Instances.name()}
             />
           <% nil -> %>
         <% end %>
@@ -1049,13 +1082,18 @@ defmodule OnticWeb.ProjectLive.Backfill do
     """
   end
 
+  defp places(nil, _alone?), do: "this machine and your other machines"
+  defp places(there, true), do: there
+  defp places(there, false), do: "#{there} and the machines linked to it"
+
   attr :host, :map, required: true
+  attr :there, :string, default: nil
 
   defp host_badge(assigns) do
     ~H"""
     <span class="inline-flex flex-wrap items-center gap-x-1.5 rounded-md border border-line px-2 py-1 text-meta text-ink-2">
       <b class="font-semibold text-ink">{@host.host}</b>
-      <.lamp kind={host_kind(@host)} variant={:text}>{host_word(@host)}</.lamp>
+      <.lamp kind={host_kind(@host)} variant={:text}>{host_word(@host, @there)}</.lamp>
       <span :for={note <- host_notes(@host)} class="text-graphite">· {note}</span>
     </span>
     """
@@ -1066,6 +1104,9 @@ defmodule OnticWeb.ProjectLive.Backfill do
   defp host_kind(%{status: :ok}), do: "live"
   defp host_kind(%{status: :needs_update}), do: "turn"
   defp host_kind(_host), do: "quiet"
+
+  defp host_word(%{status: :one_way}, "" <> _ = there), do: "#{there} takes nothing from it"
+  defp host_word(host, _there), do: host_word(host)
 
   defp host_word(%{status: :ok, sessions: sessions}),
     do: "#{length(sessions)} #{plural(length(sessions), "session")}"
@@ -1140,6 +1181,10 @@ defmodule OnticWeb.ProjectLive.Backfill do
   attr :domain, :atom, required: true
   attr :harness, :string, required: true
 
+  attr :here, :string,
+    required: true,
+    doc: "the machine that can open its own sessions as threads"
+
   defp session_list(assigns) do
     shown =
       for h <- assigns.hosts do
@@ -1151,7 +1196,6 @@ defmodule OnticWeb.ProjectLive.Backfill do
     assigns =
       assign(assigns,
         shown: shown,
-        local_host: Instances.name(),
         total: length(all),
         count: Enum.count(all, &shown?(&1, assigns.harness)),
         hidden_picked:
@@ -1204,7 +1248,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
               </span>
             </label>
             <.button
-              :if={s.host == @local_host}
+              :if={s.host == @here}
               id={"bf-open-thread-" <> dom(s)}
               type="button"
               intent={:tertiary}
@@ -1345,21 +1389,29 @@ defmodule OnticWeb.ProjectLive.Backfill do
   attr :unlisted, :map, required: true
   attr :no_board, :any, required: true
   attr :pending, :map, default: nil
-  attr :target, :boolean, required: true
+  attr :target, :boolean, default: false
+  attr :there, :string, default: nil, doc: "the linked machine that has the project"
+  attr :offers, :list, default: nil, doc: "the kinds of source that can be added, all when nil"
 
-  defp sources_step(assigns) do
+  @doc "The Sources step, also of a project on a linked machine."
+  def sources_step(assigns) do
+    offers = assigns.offers || kinds(assigns.project)
+
     assigns =
       assign(assigns,
         sources: draft_sources(assigns.list),
         read: fn source -> assigns.pending != nil and source not in assigns.pending.sources end,
         kinds:
-          [
-            %{value: "slack", label: "Slack"},
-            %{value: "bw", label: "bw board"},
-            assigns.project.domain == :work && %{value: "jira", label: "Jira"},
-            %{value: "artifacts", label: "Files"}
-          ]
-          |> Enum.filter(& &1)
+          for(
+            {value, label} <- [
+              {"slack", "Slack"},
+              {"bw", "bw board"},
+              {"jira", "Jira"},
+              {"artifacts", "Files"}
+            ],
+            value in offers,
+            do: %{value: value, label: label}
+          )
       )
 
     ~H"""
@@ -1459,8 +1511,8 @@ defmodule OnticWeb.ProjectLive.Backfill do
             id="bf-source-value"
             name="source[value]"
             value={@value}
-            placeholder={placeholder(@kind)}
-            aria-label={placeholder(@kind)}
+            placeholder={placeholder(@kind, @there)}
+            aria-label={placeholder(@kind, @there)}
             autocomplete="off"
           />
         </div>
@@ -1503,10 +1555,16 @@ defmodule OnticWeb.ProjectLive.Backfill do
     |> Enum.intersperse(Phoenix.HTML.raw("/<wbr>"))
   end
 
-  defp placeholder("slack"), do: "#channel, its id or its link"
-  defp placeholder("bw"), do: "The board's folder, as an absolute path"
-  defp placeholder("jira"), do: "Filter id or JQL"
-  defp placeholder(_kind), do: "An absolute path on this machine"
+  @doc "The kinds of source that `project` can have. Jira is work only."
+  @spec kinds(map()) :: [String.t()]
+  def kinds(%{domain: :work}), do: ~w(slack bw jira artifacts)
+  def kinds(_personal), do: ~w(slack bw artifacts)
+
+  defp placeholder("slack", _there), do: "#channel, its id or its link"
+  defp placeholder("bw", nil), do: "The board's folder, as an absolute path"
+  defp placeholder("bw", there), do: "The board's folder, as an absolute path on #{there}"
+  defp placeholder("jira", _there), do: "Filter id or JQL"
+  defp placeholder(_kind, there), do: "An absolute path on #{there || "this machine"}"
 
   attr :project, :map, required: true
   attr :run, :map, required: true

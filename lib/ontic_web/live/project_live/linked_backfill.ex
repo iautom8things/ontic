@@ -1,6 +1,7 @@
 defmodule OnticWeb.ProjectLive.LinkedBackfill do
   @moduledoc """
-  The run and the digest of a backfill on a linked machine (ontic.web.project.req.linked_backfill),
+  The backfill on a linked machine (ontic.web.project.req.linked_backfill): the sessions and
+  sources that it reads (ontic.web.project.req.linked_inputs), its run and its digest,
   on the Backfill tab of a project without a handover there and on the Handover tab of one with it.
   The steps are those of the tabs here, drawn from `OnticWeb.LinkedBackfill`.
 
@@ -9,10 +10,11 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
   """
   use OnticWeb, :html
 
-  import Phoenix.LiveView, only: [connected?: 1, put_flash: 3, start_async: 3]
+  import Phoenix.LiveView, only: [connected?: 1, push_navigate: 2, put_flash: 3, start_async: 3]
 
   alias Ontic.Fleet.Remote
   alias OnticWeb.LinkedBackfill, as: There
+  alias OnticWeb.{LinkedAsk, LinkedCliSessions, LinkedInputs}
   alias OnticWeb.ProjectLive.Backfill, as: BackfillTab
   alias OnticWeb.ProjectLive.Handover, as: HandoverTab
   alias OnticWeb.ProjectLive.WorktreesThere
@@ -31,7 +33,10 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
     "hs-merge" => "merge",
     "hs-not-same" => "not-same"
   }
-  @events Map.keys(@steps) ++ ~w(hs-undo hs-undo-merge hs-dismiss-toast bf-refresh backfill-retry)
+  @events Map.keys(@steps) ++
+            ~w(hs-undo hs-undo-merge hs-dismiss-toast bf-refresh backfill-retry
+               bf-scan bf-toggle bf-harness bf-open-thread bf-import bf-kind bf-source-change
+               bf-add-source bf-remove-source bf-ask-pm hs-ask-pm hs-missed-change hs-missed)
 
   @doc "The clicks this part takes."
   def events, do: @events
@@ -41,6 +46,15 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
       found: nil,
       failed: nil,
       busy: nil,
+      doing: nil,
+      scan: nil,
+      selected: MapSet.new(),
+      harness: "all",
+      import?: false,
+      kind: nil,
+      value: "",
+      source_error: nil,
+      missed_text: "",
       estimate: nil,
       check?: false,
       toast: nil,
@@ -80,6 +94,84 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
     step(socket, %{"step" => "continue", "refresh" => refresh?})
   end
 
+  def handle_event("bf-scan", _params, socket),
+    do: socket |> change(scan: :scanning, selected: MapSet.new()) |> scan(true)
+
+  def handle_event("bf-toggle", %{"key" => key}, socket) do
+    %{scan: scan, selected: selected} = socket.assigns.backfill
+    change(socket, selected: BackfillTab.toggle(scan, selected, key))
+  end
+
+  def handle_event("bf-harness", %{"harness" => harness}, socket)
+      when harness in ~w(all claude codex antigravity grok),
+      do: change(socket, harness: harness)
+
+  def handle_event("bf-import", _params, socket) do
+    %{scan: scan, selected: selected} = socket.assigns.backfill
+
+    case BackfillTab.picked(scan, selected) do
+      [] ->
+        socket
+
+      sessions ->
+        named = LinkedInputs.picked(sessions, socket.assigns.instance)
+        step(socket, %{"step" => "import", "sessions" => named})
+    end
+  end
+
+  # The machine there finds the session by its id and opens it, as on its own page.
+  def handle_event("bf-open-thread", %{"key" => key}, socket) do
+    %{instance: instance, slug: slug, backfill: %{scan: scan}} = socket.assigns
+
+    case BackfillTab.picked(scan, [key]) do
+      [%{host: ^instance} = session] ->
+        start_async(socket, :linked_backfill_thread, fn -> thread(instance, slug, session) end)
+
+      _not_its_own ->
+        socket
+    end
+  end
+
+  def handle_event("bf-kind", %{"kind" => kind}, socket),
+    do: change(socket, kind: kind, value: "", source_error: nil)
+
+  def handle_event("bf-source-change", %{"source" => %{"value" => value}}, socket),
+    do: change(socket, value: value, source_error: nil)
+
+  def handle_event("bf-add-source", %{"source" => %{"value" => value}}, socket) do
+    socket = change(socket, value: value, source_error: nil)
+
+    step(socket, %{
+      "step" => "add-source",
+      "kind" => kind(socket.assigns.backfill),
+      "value" => value
+    })
+  end
+
+  def handle_event("bf-remove-source", %{"i" => i}, socket) do
+    case socket.assigns.backfill.found do
+      %{inputs: %{list: %{id: id}}} ->
+        step(socket, %{"step" => "remove-source", "list" => id, "i" => i})
+
+      _none ->
+        socket
+    end
+  end
+
+  def handle_event(event, _params, socket) when event in ~w(bf-ask-pm hs-ask-pm),
+    do: step(socket, %{"step" => "ask-pm"})
+
+  def handle_event("hs-missed-change", %{"missed" => %{"text" => text}}, socket),
+    do: change(socket, missed_text: text)
+
+  def handle_event("hs-missed", %{"missed" => %{"text" => text}}, socket) do
+    socket = change(socket, missed_text: text)
+
+    if String.trim(text) == "",
+      do: socket,
+      else: step(socket, %{"step" => "missed", "text" => text})
+  end
+
   def handle_event(event, params, socket) when is_map_key(@steps, event) do
     params = Map.take(params, ~w(chunk item kind a b))
     step(socket, Map.put(params, "step", @steps[event]))
@@ -92,19 +184,30 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
     %{instance: instance, slug: slug} = socket.assigns
 
     socket
-    |> change(busy: :step, toast: nil)
+    |> change(busy: :step, doing: params["step"], toast: nil)
     |> start_async(:linked_backfill, fn -> There.act(instance, slug, params) end)
   end
 
   defp step(socket, _params), do: socket
 
+  # The owner's pick or text goes once it arrived there, and stays when it did not.
   def answered(socket, {:ok, {:ok, found}}) do
+    before = socket.assigns.backfill
+
     socket
-    |> change(busy: nil, failed: nil, found: found)
+    |> change(busy: nil, doing: nil, failed: nil, found: found)
+    |> change(if(before.busy == :step, do: taken(before.doing), else: %{}))
+    |> brought(before.found, found)
     |> said(found.said)
     |> estimate()
     |> watch()
   end
+
+  def answered(
+        %{assigns: %{backfill: %{busy: :step, doing: "add-source"}}} = socket,
+        {:ok, {:error, why}}
+      ),
+      do: change(socket, busy: nil, doing: nil, source_error: why)
 
   def answered(%{assigns: %{backfill: %{busy: busy}}} = socket, result) do
     case result do
@@ -113,7 +216,7 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
 
       {:ok, {:error, why}} when busy == :step ->
         # What is there now can differ from what the owner pressed on.
-        socket |> change(busy: nil) |> put_flash(:error, why) |> read()
+        socket |> change(busy: nil, doing: nil) |> put_flash(:error, why) |> read()
 
       {:ok, {:error, why}} ->
         socket |> change(busy: nil, failed: why) |> watch()
@@ -122,6 +225,63 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
         change(socket, busy: nil, failed: "That stopped. Try again.")
     end
   end
+
+  defp taken("import"), do: %{selected: MapSet.new(), import?: true}
+  defp taken("add-source"), do: %{value: "", source_error: nil, estimate: nil}
+  defp taken("remove-source"), do: %{estimate: nil}
+  defp taken("missed"), do: %{missed_text: ""}
+  defp taken(_other), do: %{}
+
+  # Once an import ended, the count of a first run and the marks of the rows are old.
+  defp brought(socket, %{inputs: %{importing?: true}}, %{inputs: %{importing?: false}}) do
+    socket = change(socket, estimate: nil, import?: true)
+    if is_map(socket.assigns.backfill.scan), do: scan(socket, false), else: socket
+  end
+
+  defp brought(socket, _before, %{inputs: %{importing?: true}}), do: change(socket, import?: true)
+  defp brought(socket, _before, _found), do: socket
+
+  defp scan(%{assigns: %{instance: instance, slug: slug}} = socket, pick?) do
+    start_async(socket, :linked_backfill_scan, fn -> {pick?, There.scan(instance, slug)} end)
+  end
+
+  @doc "The sessions that machine found."
+  def scanned(socket, {:ok, {pick?, {:ok, hosts}}}) do
+    backfill = socket.assigns.backfill
+
+    change(socket,
+      scan: %{hosts: hosts},
+      selected: if(pick?, do: BackfillTab.preselected(hosts), else: backfill.selected),
+      harness: BackfillTab.harness_filter_for(hosts, backfill.harness)
+    )
+  end
+
+  # A machine that refuses has its backfill leave the page.
+  def scanned(socket, {:ok, {_pick?, {:closed, why}}}),
+    do: change(socket, Map.put(new(), :failed, why))
+
+  # The rows of the scan before stay when only their marks were asked for again.
+  def scanned(socket, {:ok, {false, {:error, _why}}}), do: socket
+  def scanned(socket, {:ok, {true, {:error, why}}}), do: change(socket, scan: {:error, why})
+
+  def scanned(socket, _stopped),
+    do: change(socket, scan: {:error, "The scan stopped before it finished. Scan again."})
+
+  defp thread(instance, slug, session) do
+    with {:ok, %{entries: [entry | _]}} <-
+           LinkedCliSessions.ask_find(instance, session.session_id, to_string(session.harness)),
+         do: LinkedCliSessions.ask_attach(instance, entry, :native, slug)
+  end
+
+  @doc "The session there that opened as a thread, or why it did not."
+  def opened(socket, {:ok, {:ok, path}}) when is_binary(path),
+    do: push_navigate(socket, to: path)
+
+  def opened(socket, {:ok, {kind, why}}) when kind in [:closed, :error] and is_binary(why),
+    do: put_flash(socket, :error, why)
+
+  def opened(socket, _none),
+    do: put_flash(socket, :error, "Could not open that session as a thread. Try again.")
 
   @doc "The count of what a first run would read there."
   def estimated(socket, {:ok, estimate}), do: change(socket, estimate: estimate)
@@ -138,7 +298,9 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
     change(socket, toast: %{id: id, text: text, change_id: undo, undo: undo && "hs-undo-merge"})
   end
 
-  defp said(socket, %{"text" => text}) when is_binary(text), do: put_flash(socket, :info, text)
+  defp said(socket, %{"text" => text} = said) when is_binary(text),
+    do: put_flash(socket, if(said["warn"], do: :error, else: :info), text)
+
   defp said(socket, _nothing), do: socket
 
   # Counting reads every session there, so it is asked once and only before the first run.
@@ -156,13 +318,22 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
 
   defp estimate(socket), do: socket
 
-  defp watch(%{assigns: %{backfill: %{again?: false, found: %{run: %{status: status}}}}} = socket)
-       when status in [:starting, :running, :waiting, :merging] do
-    Process.send_after(self(), :read_linked_backfill, @again_ms)
-    change(socket, again?: true)
+  defp watch(%{assigns: %{backfill: %{again?: false, found: %{} = found}}} = socket) do
+    if active?(found.run) or match?(%{importing?: true}, found.inputs) do
+      Process.send_after(self(), :read_linked_backfill, @again_ms)
+      change(socket, again?: true)
+    else
+      socket
+    end
   end
 
   defp watch(socket), do: socket
+
+  defp active?(run), do: run[:status] in [:starting, :running, :waiting, :merging]
+
+  # The kind of source that the owner picked, else the first that machine takes over this link.
+  defp kind(%{kind: kind, found: %{inputs: %{kinds: kinds}}}),
+    do: if(kind in kinds, do: kind, else: List.first(kinds))
 
   defp change(socket, changes), do: update(socket, :backfill, &Map.merge(&1, Map.new(changes)))
 
@@ -197,8 +368,12 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
           target={@target}
         />
       </ol>
-      <p :if={@backfill.found} id="linked-backfill-rest" class="mt-3 text-meta text-graphite">
-        The sessions and the sources it reads are on this project's page on {@instance}.
+      <p
+        :if={@backfill.found && !@backfill.found.inputs}
+        id="linked-backfill-rest"
+        class="mt-3 text-meta text-graphite"
+      >
+        {LinkedAsk.older(@instance, "sessions and sources")}
       </p>
     </div>
     """
@@ -211,7 +386,7 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
   attr :lead, :map, default: nil
   attr :target, :string, default: nil, doc: "the step that a link here names"
 
-  @doc "The two steps, inside the list of the tab that has them."
+  @doc "The steps, inside the list of the tab that has them. The Handover tab has its own sources."
   def steps(assigns) do
     %{found: found, check?: check?} = assigns.backfill
 
@@ -238,9 +413,18 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
       there={@instance}
       login={@login}
     />
+    <.inputs
+      :if={@found.inputs && !@found.handover?}
+      backfill={@backfill}
+      project={@project}
+      pending={@pending}
+      instance={@instance}
+      lead={@lead}
+      target={@target}
+    />
     <BackfillTab.run_step
       :if={!@found.handover?}
-      n={1}
+      n={if @found.inputs, do: 3, else: 1}
       project={@project}
       run={@found.run}
       list={nil}
@@ -254,11 +438,72 @@ defmodule OnticWeb.ProjectLive.LinkedBackfill do
       login={@login}
     />
     <HandoverTab.digest_step
-      n={if @found.handover?, do: 5, else: 2}
+      n={if @found.handover?, do: 5, else: if(@found.inputs, do: 4, else: 2)}
       digest={@found.digest}
       stats={@found.states}
       pm={@lead}
       target={@target == "digest"}
+    />
+    """
+  end
+
+  attr :backfill, :map, required: true
+  attr :project, :map, required: true
+  attr :pending, :map, default: nil
+  attr :instance, :string, required: true
+  attr :lead, :map, default: nil
+  attr :target, :string, default: nil
+
+  defp inputs(assigns) do
+    %{found: %{run: run, inputs: inputs}} = assigns.backfill
+
+    # The steps ask of a project if it has a repo and which kinds of source it takes.
+    project = Map.merge(assigns.project, %{repo_key: inputs.repo?, domain: inputs.domain})
+
+    assigns =
+      assign(assigns,
+        inputs: inputs,
+        project: project,
+        locked: active?(run),
+        queued: (run[:queued_behind] || []) != [],
+        pending: assigns.pending && %{assigns.pending | sources: inputs.unread},
+        pm:
+          if(inputs.ask?,
+            do: %{name: (assigns.lead && assigns.lead.name) || "The PM", machine: nil}
+          )
+      )
+
+    ~H"""
+    <BackfillTab.sessions_step
+      project={@project}
+      scan={@backfill.scan}
+      selected={@backfill.selected}
+      import={if @backfill.import?, do: @inputs.import}
+      importing={@inputs.importing?}
+      files={@inputs.files}
+      locked={@locked}
+      queued={@queued}
+      base={Remote.project_path(@instance, @project.slug)}
+      harness={@backfill.harness}
+      there={@instance}
+      alone?={@inputs.alone?}
+    />
+    <BackfillTab.sources_step
+      project={@project}
+      pm={@pm}
+      list={@inputs.list}
+      locked={@locked}
+      queued={@queued}
+      kind={kind(@backfill)}
+      value={@backfill.value}
+      error={@backfill.source_error}
+      resolving={@backfill.doing == "add-source"}
+      unlisted={%{}}
+      no_board={MapSet.new()}
+      pending={@pending}
+      target={@target == "sources"}
+      there={@instance}
+      offers={@inputs.kinds}
     />
     """
   end
