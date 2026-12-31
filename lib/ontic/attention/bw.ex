@@ -1,11 +1,16 @@
 defmodule Ontic.Attention.Bw do
   @moduledoc "Home's labeled active tickets from the shared board index."
 
-  alias Ontic.Bw.{Boards, Store}
+  alias Ontic.Bw.{Boards, Store, Workbench}
+  alias Ontic.Stamp
 
   @active ~w(open in_progress deferred)
 
-  @typedoc "One labeled ticket: its board, id, title, labels, link and marker."
+  @typedoc """
+  One labeled ticket: its board, id, title, labels, link and marker, the `question/1` in its
+  comments, the tickets it names as blockers, and whether it is `later?`: nothing the owner
+  can act on now.
+  """
   @type ticket :: %{
           key: String.t(),
           board: Path.t(),
@@ -13,7 +18,10 @@ defmodule Ontic.Attention.Bw do
           title: String.t(),
           labels: [String.t()],
           link: String.t() | nil,
-          marker: String.t()
+          marker: String.t(),
+          question: String.t() | nil,
+          blockers: [String.t()],
+          later?: boolean()
         }
 
   @doc "The labels that put a ticket in front of the owner."
@@ -148,6 +156,8 @@ defmodule Ontic.Attention.Bw do
   def waiting?(_ticket), do: false
 
   defp ticket(board, %{"id" => id} = raw) do
+    question = question(raw)
+
     %{
       key: key(board, id),
       board: board,
@@ -155,9 +165,82 @@ defmodule Ontic.Attention.Bw do
       title: to_string(raw["title"]),
       labels: raw["labels"],
       link: link(board, id),
-      marker: cached_marker(board, raw)
+      marker: cached_marker(board, raw),
+      question: question,
+      blockers: Workbench.blocker_ids(raw),
+      later?: later?(board, raw, question)
     }
   end
+
+  # Somebody chose the day of a deferred ticket. A blocked one waits for the ticket before it,
+  # but the answer to its question may be what it needs.
+  defp later?(board, raw, question) do
+    Workbench.deferred?(raw, Stamp.today()) or
+      (question == nil and Workbench.unresolved_blockers(board, raw) != [])
+  end
+
+  @doc """
+  The question an agent wrote in a comment when it flagged the ticket for the owner, or nil:
+  the newest comment line marked as one, such as "Decision request: ...".
+  """
+  @spec question(map()) :: String.t() | nil
+  def question(ticket) do
+    labels = Enum.map_join(labels(), "|", &Regex.escape/1)
+
+    marker =
+      ~r/^[-#*>\x60 ]*(?:decision request|decision needed|ask|question|#{labels})[*\x60 ]*[:–—-]\s*[* ]*(.+)/imu
+
+    (ticket["comments"] || [])
+    |> Enum.reverse()
+    |> Enum.sort_by(&comment_time/1, :desc)
+    |> Enum.find_value(fn comment ->
+      with [ask] <-
+             Regex.run(marker, comment["text"] || comment["body"] || "", capture: :all_but_first),
+           excerpt when excerpt != "" <- plain_excerpt(ask) do
+        if String.length(excerpt) > 280, do: String.slice(excerpt, 0, 279) <> "…", else: excerpt
+      else
+        _ -> nil
+      end
+    end)
+  end
+
+  defp plain_excerpt(text) when is_binary(text) and text != "" do
+    with {:ok, document} <- MDEx.parse_document(text) do
+      nodes =
+        case Enum.find(document, &match?(%MDEx.Paragraph{}, &1)) do
+          nil -> document
+          paragraph -> %MDEx.Document{nodes: [paragraph]}
+        end
+
+      nodes
+      |> Enum.map_join(fn
+        %MDEx.Text{literal: text} -> text
+        %MDEx.Code{literal: text} -> text
+        %MDEx.SoftBreak{} -> " "
+        %MDEx.LineBreak{} -> " "
+        _ -> ""
+      end)
+      |> String.trim()
+    else
+      _ -> ""
+    end
+  end
+
+  defp plain_excerpt(_text), do: ""
+
+  defp comment_time(%{"timestamp" => at}) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, at, _offset} ->
+        DateTime.to_unix(at, :microsecond)
+
+      _ ->
+        with {:ok, at} <- Stamp.parse_local(at),
+             do: DateTime.to_unix(at, :microsecond),
+             else: (_ -> 0)
+    end
+  end
+
+  defp comment_time(_comment), do: 0
 
   defp link(board, id) do
     case Ontic.Bw.cached_url(board, id) do

@@ -39,7 +39,7 @@ defmodule Ontic.Bw.Watcher do
     changed? =
       state.attention != nil or Attention.bw_read_in_progress?() or
         Enum.any?(ids, &AttentionBw.waiting?(Store.get_detail(path, &1))) or
-        Enum.any?(Attention.Store.get(:bw).items, &(&1.board == path and &1.id in ids))
+        Enum.any?(Attention.Store.get(:bw).items, &(&1.board == path and touched?(&1, ids)))
 
     {:noreply, if(changed?, do: refresh(state), else: state)}
   end
@@ -78,6 +78,9 @@ defmodule Ontic.Bw.Watcher do
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{attention: %{ref: ref}} = state),
     do: {:noreply, finished(state)}
+
+  # A blocker that closes can bring its ticket back to Home.
+  defp touched?(ticket, ids), do: Enum.any?([ticket.id | ticket.blockers], &(&1 in ids))
 
   defp source_failed?, do: match?({_, _}, Attention.Store.get(:bw).status)
 

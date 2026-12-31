@@ -1467,8 +1467,9 @@ defmodule Ontic.Attention do
 
   ## bw
 
+  # A ticket for later keeps its place in the source, so a linked copy does not stand in for it.
   defp bw_rows(tickets, acks, agents, preloaded_projects) do
-    waiting = Enum.reject(tickets, &Ack.settles?(acks, :bw, &1.key, &1.marker))
+    waiting = Enum.reject(tickets, &(&1.later? or Ack.settles?(acks, :bw, &1.key, &1.marker)))
 
     asked = asked(waiting)
 
@@ -1506,7 +1507,7 @@ defmodule Ontic.Attention do
     |> Map.new()
   end
 
-  # Which PM hears "Ask for the question" for each board's tickets, as board => target:
+  # Which PM hears "Ask its agent what it needs" for each board's tickets, as board => target:
   #
   #   * {:lead, agent}: the lead of the board's project (a `Workers` `:boards`
   #     `:project` override, else the project working in the board), when the
@@ -2215,15 +2216,22 @@ defmodule Ontic.Attention do
     state(now: now)
   end
 
-  @doc "Refreshes stale polled sources while a signed-in page is connected."
+  @doc """
+  Refreshes stale polled sources while a signed-in page is connected. Without one it reads them
+  once after a start and once on a new day, so the linked machines that read this one have its
+  tickets after an update, and a deferred one on its day.
+  """
   @spec refresh_stale(DateTime.t()) :: :ok
   def refresh_stale(now) do
-    if Ontic.Presence.connected?() do
+    if Ontic.Presence.connected?() or first_today?(Store.get(:bw).checked_at, now) do
       refresh_sources([:bw], now, :stale)
     end
 
     :ok
   end
+
+  defp first_today?(nil, _now), do: true
+  defp first_today?(checked_at, now), do: Stamp.local_date(checked_at) != Stamp.local_date(now)
 
   @doc false
   def bw_read_in_progress?, do: Registry.lookup(@refresh_registry, {__MODULE__, :bw}) != []
@@ -2330,7 +2338,7 @@ defmodule Ontic.Attention do
   ## Flagged tickets
 
   @doc """
-  Remove flag on a flagged ticket: takes the owner's labels off it on its board,
+  Take my label off on a flagged ticket: takes the owner's labels off it on its board,
   then writes its ack, so a linked machine's copy does not take its place. When
   the board refuses, nothing is written and the ticket stays in the list.
   """
@@ -2344,7 +2352,7 @@ defmodule Ontic.Attention do
     end
   end
 
-  @doc "Undo of Remove flag: puts the owner's label back on the ticket `key` (`Bw.key/2`) names."
+  @doc "Undo of Take my label off: puts the owner's label back on the ticket `key` (`Bw.key/2`) names."
   @spec put_flag_back(String.t()) :: :ok | {:error, term()}
   def put_flag_back(key) do
     {board, id} = Bw.split_key(key)
@@ -2356,8 +2364,8 @@ defmodule Ontic.Attention do
   end
 
   @doc """
-  Ask for the question on a flagged ticket: tells the PM of the ticket's board,
-  in its thread, to open a decision card or take the label off. It goes once for
+  Ask its agent what it needs on a flagged ticket: tells the PM of the ticket's board,
+  in its thread, to open a decision card, defer the ticket or take the label off. It goes once for
   each time the ticket is flagged. The message id names the ticket and its
   marker, so two taps at once send one message, and the `quota_acks` row it
   leaves (`QuotaAck.question_key/1`) says when the owner asked.
@@ -2398,9 +2406,9 @@ defmodule Ontic.Attention do
 
     # copy: agent. The PM reads it, so it may name tools.
     ask =
-      "Read it with bw.show. If it needs #{name}, open a card with decisions.ask: the exact question, the options, and this ticket and board in `ticket` and `board`. The answer takes the label off. If nothing is needed any more, take the label off with bw.label."
+      "Read it with bw.show. If it needs #{name}, open a card with decisions.ask: the exact question, the options, and this ticket and board in `ticket` and `board`. The answer takes the label off. If it waits for something else, such as another company or a date, defer it with bw.update to the day to look again: it leaves their Home until then. If nothing is needed any more, take the label off with bw.label."
 
-    "Ticket #{ticket.id} on the board #{ticket.board} is flagged for #{name} (#{labels}), but #{name} sees no question to answer. #{ask}"
+    "Ticket #{ticket.id} on the board #{ticket.board} is flagged for #{name} (#{labels}), but #{name} has no card to answer. #{ask}"
   end
 
   @doc """

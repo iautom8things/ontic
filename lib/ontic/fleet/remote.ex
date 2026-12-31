@@ -816,6 +816,7 @@ defmodule Ontic.Fleet.Remote do
       marker: present(detail["marker"]),
       ask?: detail["ask"] == true,
       asked_at: time(detail["asked_at"]),
+      question: if(is_binary(detail["question"]), do: detail["question"]),
       restore?: detail["restore"] == true,
       restart?: detail["restart"] == true,
       routine: routine_facts(detail["routine"]),

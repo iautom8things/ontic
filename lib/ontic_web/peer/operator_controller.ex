@@ -2527,6 +2527,8 @@ defmodule OnticWeb.Peer.OperatorController do
       "link" => ticket.link,
       "project_slug" => project && project.slug,
       "marker" => ticket.marker,
+      # Empty when it holds none, so an older release that does not say can be told apart.
+      "question" => ticket.question || "",
       "ask" => data.ask? and data.asked_at == nil,
       "asked_at" => data.asked_at && DateTime.to_iso8601(data.asked_at)
     })

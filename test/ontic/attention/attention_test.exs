@@ -216,11 +216,65 @@ defmodule Ontic.AttentionTest do
     end
   end
 
+  describe "a ticket for later" do
+    @tag spec: "ontic.attention.flagged_list"
+    @tag spec: "ontic.attention.scn.flagged_for_later"
+    test "a deferred or blocked ticket leaves the list until its day or its blocker comes" do
+      %{"triage" => triage} = boards(["triage"])
+      mcpd!(fn -> [] end)
+      flagged = &Map.merge(ticket(&1, &1, ["needs-owner"]), &2)
+      question = %{"comments" => [%{"text" => "Decision request: Keep both?"}]}
+      on = &%{"status" => "deferred", "defer_until" => &1}
+
+      tickets = [
+        flagged.("bw-now", %{}),
+        flagged.("bw-later", Map.merge(on.("2999-01-15"), question)),
+        flagged.("bw-came", on.("2026-01-15")),
+        flagged.("bw-no-day", %{"status" => "deferred"}),
+        flagged.("bw-blocked", %{"blocked_by" => ["bw-first"]}),
+        flagged.("bw-asks", Map.put(question, "blocked_by", ["bw-first"]))
+      ]
+
+      first = ticket("bw-first", "comes first", [])
+      fake_bw!(%{triage => [first | tickets]})
+      shown = fn -> Enum.sort(for r <- Attention.refresh().flagged, do: r.data.ticket.id) end
+
+      assert shown.() == ["bw-asks", "bw-came", "bw-no-day", "bw-now"]
+      # The tickets page and the source keep them all.
+      assert {:ok, all} = Bw.read()
+      assert length(all) == 6
+
+      put_tickets(triage, [%{first | "status" => "closed"} | tickets])
+      assert "bw-blocked" in shown.()
+      refute "bw-later" in shown.()
+    end
+
+    @tag spec: "ontic.attention.refresh_cadence"
+    test "a new day reads the boards once, also with no page open" do
+      %{"triage" => triage} = boards(["triage"])
+      mcpd!(fn -> [] end)
+      fake_bw!(%{triage => [ticket("bw-1", "count the stock", ["needs-owner"])]})
+      Attention.refresh(now: @nine)
+      refute Ontic.Presence.connected?()
+
+      assert :ok = Attention.refresh_stale(DateTime.add(@nine, 120))
+      assert list_reads() == [triage]
+
+      put_tickets(triage, [ticket("bw-1", "count the stock", [])])
+      tomorrow = DateTime.add(@nine, 1, :day)
+      assert :ok = Attention.refresh_stale(tomorrow)
+      assert list_reads() == [triage, triage]
+      assert Attention.state().flagged == []
+      assert :ok = Attention.refresh_stale(DateTime.add(tomorrow, 120))
+      assert list_reads() == [triage, triage]
+    end
+  end
+
   describe "refresh" do
     @tag spec: "ontic.attention.refresh_cadence"
     @tag spec: "ontic.attention.scn.cron_and_mount"
     @tag spec: "ontic.attention.scn.viewer_gates_reads"
-    test "prod cron runs every 5 minutes, reads nothing without a viewer, and refreshes only stale sources with one" do
+    test "prod cron runs every 5 minutes, reads once a day without a viewer, and refreshes only stale sources with one" do
       home = Ontic.TestTmp.dir!("cron-home")
       config = Path.join(home, ".config/ontic")
       File.mkdir_p!(config)
@@ -239,14 +293,16 @@ defmodule Ontic.AttentionTest do
       :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
 
       refute Ontic.Presence.connected?()
-      for _ <- 1..12, do: assert(:ok = perform_refresh())
-      assert list_reads() == []
+      # The first check after a start reads, so a linked machine has the tickets.
+      for n <- 12..1//-1, do: assert(:ok = Attention.refresh_stale(DateTime.add(@nine, -300 * n)))
+      assert_receive {:attention, :changed}
+      assert list_reads() == [triage]
+      assert Store.get(:bw).checked_at == DateTime.add(@nine, -3600)
 
       connect_viewer!()
 
       assert :ok = Attention.refresh_stale(@nine)
-      assert_receive {:attention, :changed}
-      assert list_reads() == [triage]
+      assert Store.get(:bw).checked_at == @nine
 
       assert :ok = Attention.refresh_stale(DateTime.add(@nine, 60))
       assert list_reads() == [triage]
@@ -261,6 +317,8 @@ defmodule Ontic.AttentionTest do
       assert :ok = Attention.refresh_stale(DateTime.add(@nine, 122))
       assert list_reads() == [triage, triage]
       assert_receive {:attention, :changed}
+      assert :ok = perform_refresh()
+      assert DateTime.after?(Store.get(:bw).checked_at, DateTime.add(@nine, 122))
     end
 
     @tag spec: "ontic.attention.refresh_writes_no_facts"

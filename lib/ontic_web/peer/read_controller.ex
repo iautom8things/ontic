@@ -479,7 +479,7 @@ defmodule OnticWeb.Peer.ReadController do
         "home_actions" => true,
         # Clear stale there takes this machine's old reports, digests and notes too.
         "clear_stale" => true,
-        # A flagged ticket here takes Remove flag and Ask for the question.
+        # A flagged ticket here takes its label off and asks its agent what it needs.
         "flags" => true,
         "snooze" => true,
         "row_acts" => true,

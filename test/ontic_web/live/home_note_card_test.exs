@@ -197,17 +197,20 @@ defmodule OnticWeb.HomeNoteCardTest do
       Req.Test.json(conn, %{"outcome" => "decided"})
     end
 
-    shared = flagged.("gd-1", "garden", %{"ask" => true})
+    shared = flagged.("gd-1", "garden", %{"ask" => true, "question" => "Is Fern right?"})
     FleetStub.online!("annex", snapshot.([shared]), answer)
-    both = snapshot.([shared, flagged.("gd-2", "garden", %{})])
+    line = "#waiting-flagged summary"
+    both = snapshot.([shared, flagged.("gd-2", "garden", %{"question" => ""})])
     FleetStub.online!("barn", both, answer)
 
     view = home(conn)
-    assert has_element?(view, "#waiting-flagged summary", ~r/2\s+tickets flagged for you/)
+    assert has_element?(view, line, ~r/2\s+tickets\s+have your label, 1 with a question/)
     refute Enum.any?(Ontic.Attention.state().rows, &(&1.kind == :bw))
 
     new = "#flagged-peer-annex--bw-gd-1-1"
     assert has_element?(view, new, "gd-1")
+    assert has_element?(view, new, "Is Fern right?")
+    assert has_element?(view, new <> "-ask_question", "Ask its agent what it needs")
     refute has_element?(view, "#flagged-peer-barn--bw-gd-1-1")
     refute has_element?(view, new <> "-mark_handled")
     assert has_element?(view, "#flagged-peer-barn--bw-gd-2-1-remove_flag")
@@ -216,12 +219,27 @@ defmodule OnticWeb.HomeNoteCardTest do
     # Asked, the ticket stays. Its flag taken off, the other machine's copy stays away too.
     view |> element(new <> "-ask_question") |> render_click()
     assert_receive {:asked, "ask_question"}, 2_000
-    assert render_async(view) =~ "Asked the PM on annex for the question."
+    assert render_async(view) =~ "Asked the agent on annex what it needs."
     view |> element(new <> "-remove_flag:not([disabled])") |> render_click()
     assert_receive {:asked, "remove_flag"}, 2_000
-    assert render_async(view) =~ "Flag removed on annex."
+    assert render_async(view) =~ "Your label is off on annex."
 
     assert [%{data: %{remote_id: "bw-gd-2-1"}}] = Ontic.Attention.state().flagged
+    assert has_element?(home(conn), line, ~r/1\s+ticket\s+has your label but no question/)
+  end
+
+  @tag spec: "ontic.attention.flagged_list"
+  test "the line claims no question for a ticket whose older machine does not say", %{conn: conn} do
+    FleetStub.use_stub!()
+    detail = %{"ref" => "gd-3", "board" => "garden", "marker" => "m1"}
+    digest = Ontic.Fleet.Remote.digest(detail)
+    ticket = %{"id" => "bw-gd-3-1", "group" => "decide", "kind" => "bw", "title" => "Pick a name"}
+    ticket = Map.merge(ticket, %{"detail" => detail, "digest" => digest})
+    snapshot = %{"waiting" => [ticket], "workers" => [], "projects" => [], "agents" => []}
+    FleetStub.online!("annex", snapshot, fn conn -> Req.Test.json(conn, %{}) end)
+
+    summary = conn |> home() |> element("#waiting-flagged summary") |> render()
+    assert summary =~ ~r/ticket\s+has your label\s*</
   end
 
   @tag spec: "ontic.harness.claude.req.check_again"
