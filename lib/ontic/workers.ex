@@ -67,7 +67,6 @@ defmodule Ontic.Workers do
   alias Ontic.Agents.{Agent, Icon, Presence}
   alias Ontic.Harness.Models
   alias Ontic.Holds.Hold
-  alias Ontic.Ontology.TruthRevision
   alias Ontic.OwnServers.Allowances
   alias Ontic.Pending
   alias Ontic.Pending.Item
@@ -467,13 +466,24 @@ defmodule Ontic.Workers do
   # A project's rules must be the same on both machines before one starts its work on
   # the other.
   defp same_rules(caller, project) do
-    peer = TruthRevision.peer(caller.actor)
+    caller.actor |> asking_peer() |> same_rules_as(project)
+  end
 
-    with {:error, _why} <- TruthRevision.authorize(peer, project) do
+  defp same_rules_as(nil, _project), do: :ok
+  defp same_rules_as(_peer, nil), do: :ok
+
+  defp same_rules_as(peer, project) do
+    if Ontic.Ontology.Impact.rules(project.id) == [] do
+      :ok
+    else
       {:error,
        "#{project.name} has rules that #{Ontic.Instances.name()} cannot confirm with #{peer} now. Start this work on #{peer}, or let the owner start it on #{Ontic.Instances.name()}."}
     end
   end
+
+  defp asking_peer({:remote_agent, name, _, _, _}), do: name
+  defp asking_peer({:owner, "peer:" <> name}), do: name
+  defp asking_peer(_actor), do: nil
 
   defp approve_start!(actor, worker),
     do: if(Commitment.owner?(actor), do: Commitment.approve_start!(worker))
@@ -790,7 +800,7 @@ defmodule Ontic.Workers do
           |> Team.with_names(caller[:team])
           |> says(caller)
           |> in_conversation(caller),
-        policy_peer: TruthRevision.peer(caller.actor),
+        policy_peer: asking_peer(caller.actor),
         stopped_by_remote: nil,
         session_id: nil,
         stopped_at: nil,
@@ -1331,7 +1341,7 @@ defmodule Ontic.Workers do
                 error: nil,
                 session_id: nil,
                 pm_instruction_id: usable_instruction(actor, worker),
-                policy_peer: queue_peer(worker) || TruthRevision.peer(actor)
+                policy_peer: queue_peer(worker) || asking_peer(actor)
               })
 
             approve_start!(actor, worker)
@@ -1527,7 +1537,7 @@ defmodule Ontic.Workers do
                :ok <- domain(owner(), project || worker.domain, pick),
                :ok <- link_login(worker.started_by_remote["peer"] || worker.policy_peer, pick),
                {:ok, _effort} <- effort_fits(pick, pick.effort),
-               :ok <- TruthRevision.authorize(worker.policy_peer, project),
+               :ok <- same_rules_as(worker.policy_peer, project),
                do: checked_workspace(worker)
 
         case result do
@@ -1773,7 +1783,7 @@ defmodule Ontic.Workers do
              run = for_domain(run, brief_domain(project, worker.domain)),
              :ok <- domain(caller, project || worker.domain, run),
              {:ok, run} <- with_effort(run, opts),
-             :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), project) do
+             :ok <- same_rules(caller, project) do
           claim(
             caller,
             %{

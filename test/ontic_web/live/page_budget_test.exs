@@ -27,7 +27,6 @@ defmodule OnticWeb.PageBudgetTest do
          "ontic.web.shell.req.places_dock",
          "ontic.web.shell.req.palette",
          "ontic.web.project.req.form_domain_refusal",
-         "ontic.ontology.req.signed_truth",
          "ontic.platform.versioned_settings",
          "ontic.web.shell.req.usage_page",
          "ontic.web.shell.req.schedules_page"

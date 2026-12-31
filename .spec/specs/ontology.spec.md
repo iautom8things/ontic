@@ -38,8 +38,6 @@ surface:
   - lib/ontic/search/sqlite.ex
   - lib/ontic/search/trigram.ex
   - lib/ontic/search/words.ex
-  - lib/ontic/ontology/truth_snapshot.ex
-  - lib/ontic/ontology/truth_import.ex
   - lib/ontic_web/live/project_live/truth.ex
   - lib/ontic/ontology/timeline.ex
   - lib/ontic/ontology/qualifiers.ex
@@ -59,7 +57,6 @@ surface:
   - lib/ontic/ontology/sync/vocabulary.ex
   - lib/ontic/ontology/sync/waiting.ex
   - lib/ontic/ontology/impact_scan.ex
-  - lib/ontic/ontology/truth_revision.ex
 decisions:
   - ontic.decision.postgres
   - ontic.decision.ledger_transact
@@ -118,59 +115,6 @@ decisions:
     without per-row correlated `EXISTS` scans.
     Work views require each visible citation to belong to a Work project.
     Sources without a project count as Personal, even on a Work fact.
-- id: ontic.ontology.req.signed_truth
-  priority: must
-  statement: >-
-    Peer snapshots sign the recipient, ordered revision and policy fingerprint.
-    The receiver commits changes only after the publisher accepts the receipt.
-    It applies the import once and undoes it, asks the publisher with no
-    transaction open, then applies it again under the same checks. A stale
-    answer or a stop before that commit leaves nothing. The publisher scans a
-    snapshot before it stores or signs it, with no transaction open, and issues
-    only the exact bytes it scanned. It refuses a project whose slug or domain
-    changed since the caller authorized it.
-    Repeating an accepted revision acknowledges it without reapplying it.
-    Decisions reads grants, claims and policy in batches across peers.
-    Import rejects stale or conflicting revisions under the import lock.
-    An operator acknowledges only the exact current bytes for that peer and
-    project. Offline or behind peers appear as pending on Decisions.
-    A project exports signed JSONL only for confirmed, selected current claims
-    whose complete premise chain may leave with them. Private claims and
-    their dependents stay local. A failed secret scan blocks sharing.
-    A file export atomically renames an exclusive temporary file in the same
-    directory and removes the temporary file if the rename fails.
-    Peers need an operator key, domain access and a project grant. A receiver
-    asks nothing of a peer that may not call it (ontic.platform.peer_registry).
-    Signing sorts nested object keys and unique withdrawal refs.
-    Import verifies the pinned publisher key and scope before any writes.
-    Import takes the shared owner lock before recording withdrawals or
-    sources. It rejects a snapshot if the destination slug or domain has
-    changed while it waited for the lock.
-    Before starting the transaction, import screens both the signed bytes
-    and all decoded strings, including nested keys and values. A finding or
-    scanner failure rejects the snapshot.
-    Under the assertion lock, a Work import rejects the snapshot if a merge,
-    conflict or withdrawal would touch a fact hidden from Work. Before
-    settling a withdrawal, it checks every standing fact with that subject
-    and predicate. A refusal rolls back the source and receipt changes too.
-    After rollback and upgrade, either a replay or a withdrawal can
-    recover the receipt from the earliest citation by insertion time.
-    A withdrawn source stays withdrawn on replay. The actor recorded by the ledger for the
-    last retirement distinguishes a publisher withdrawal from a local
-    retraction even if the receipt is gone.
-    A withdrawal before the first import leaves a withdrawn source
-    even without a citation, so rollback cannot revive that claim.
-    The ledger identifies the snapshot citation that created a proposal.
-    The last withdrawal retires an unreviewed imported proposal only
-    when no live citation remains, regardless of publisher order.
-    A local draft stays standing even if all its publishers withdraw.
-    A matching import never adds premises to an existing claim.
-    Publisher identities stay separate from same-name local people.
-    New facts start unreviewed and disagreements open normal conflicts.
-    A receipt prevents replay, even after a signed withdrawal. Withdrawal
-    preserves independently supported and confirmed local facts. A publisher
-    can withdraw only its own support. Unlike a local retraction, it never
-    blocks another publisher or the owner from asserting that value later.
 - id: ontic.ontology.req.turn_truth
   priority: must
   statement: >-
@@ -204,13 +148,13 @@ decisions:
     github_pull_request and truth_snapshot before writers do. Project rows,
     conflict cards and ontology.explain show them. The ontology and MCP
     tools refuse inline writes of these kinds or unknown kinds. Approved
-    Scribe proposals may add all five kinds. Verified signed snapshot
-    imports and withdrawals may also record truth_snapshot sources.
+    Scribe proposals may add the other four. Nothing writes truth_snapshot
+    any more. A source of that kind stays readable.
 - id: ontic.ontology.req.scribe
   priority: must
   statement: >-
     Automatic PR reads retain the screened revision digest even without a matching line. Repeated automatic reads of that revision and digest create no ledger change, proposal or pending item. Only an explicit read opens review.
-    Scribe screens Git, GitHub and snapshot evidence before proposing a project
+    Scribe screens Git and GitHub evidence before proposing a project
     note. A worker PR on a confirmed repository queues a deterministic read.
     The job matches GitHub repository keys without regard to case at enqueue
     and execution. Both reads check the checkout identity and domain against
@@ -671,8 +615,8 @@ decisions:
     While a fact of a subject and predicate is put away, no write that nobody
     asked for adds one there: assert/3 and replace/5 answer
     {:error, :put_away} to a backfill run, to Ontic itself and to the artifact
-    links of a turn's end, however new the source is. A person, an agent's own
-    write and another publisher's signed claim may. Undo lifts it.
+    links of a turn's end, however new the source is. A person and an agent's own
+    write may. Undo lifts it.
 - id: ontic.ontology.req.end_reason_recorded
   priority: must
   statement: >-
@@ -1613,7 +1557,6 @@ decisions:
 - kind: tagged_tests
   covers:
     - ontic.ontology.req.runtime_impact
-    - ontic.ontology.req.signed_truth
     - ontic.ontology.req.project_truth
     - ontic.ontology.req.turn_truth
     - ontic.ontology.req.source_read_compatibility

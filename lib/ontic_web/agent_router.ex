@@ -79,8 +79,6 @@ defmodule OnticWeb.AgentRouter do
 
     get "/snapshot", ReadController, :snapshot
     get "/events", ReadController, :events
-    get "/projects/:slug/truth", ReadController, :truth
-    post "/projects/:slug/truth/ack", ReadController, :ack
     get "/projects/:slug", ReadController, :project
     get "/sessions/:id", SessionController, :show, log: false
     get "/tickets/:ref", ReadController, :ticket

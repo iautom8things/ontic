@@ -2,7 +2,7 @@ defmodule Ontic.Ontology.ImpactScan do
   @moduledoc "Read-only review of a superseded decision, requested from the Decisions tab."
   import Ecto.Query
   alias Ontic.{Repo, Secrets}
-  alias Ontic.Ontology.{Resolver, RuntimeBinding, TruthRevision}
+  alias Ontic.Ontology.{Resolver, RuntimeBinding}
   alias Ontic.Bw.Store
 
   def changes(%{current: current, history: history}) do
@@ -48,7 +48,7 @@ defmodule Ontic.Ontology.ImpactScan do
           Secrets.screen(passage) == :clean
         end)
 
-      gaps = missing ++ Enum.map(hidden, &elem(&1, 0)) ++ TruthRevision.pending(project)
+      gaps = missing ++ Enum.map(hidden, &elem(&1, 0))
       gaps = if length(hits) > 40, do: ["More than 40 possible matches" | gaps], else: gaps
 
       %{

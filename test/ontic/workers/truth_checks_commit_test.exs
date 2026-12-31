@@ -5,7 +5,6 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
   @moduletag :tmp_dir
   import Ontic.ToolsHelpers, only: [put_env: 2]
   alias Ontic.{Holds, LockWait, Ontology}
-  alias Ontic.Ontology.{TruthImport, TruthSnapshot}
   alias Ontic.Workers.{Apply, Preflight}
 
   @patch """
@@ -113,71 +112,6 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
     refute Holds.get(hold).used_at
     assert Ontic.Domains.domain_of(profile) == :work
     assert Repo.get!(Ontic.Ontology.Node, node.id).domain == :work
-  end
-
-  @tag spec: "ontic.ontology.req.signed_truth"
-  @tag spec: "ontic.ontology.req.project_decision_writes"
-  @tag timeout: 120_000
-  test "signed import waits before taking project foreign keys and rejects a changed destination" do
-    repo = LockWait.start!()
-    Ontic.ToolsHelpers.seed!()
-    {:ok, target} = Ontic.Projects.create(:owner, %{name: Ecto.UUID.generate(), domain: :work})
-    {:ok, sender} = Ontic.Projects.create(:owner, %{name: Ecto.UUID.generate(), domain: :work})
-
-    {:ok, node} =
-      Ontology.create_node(:owner, %{
-        kind: "decision",
-        project_id: sender.id,
-        name: Ecto.UUID.generate()
-      })
-
-    {public, seed} = :crypto.generate_key(:eddsa, :ed25519)
-
-    snapshot = fn value ->
-      {:ok, %{fact: fact}} =
-        Ontology.assert(:owner, %{
-          subject_id: node.id,
-          project_id: sender.id,
-          predicate: "note",
-          value: value
-        })
-
-      {:ok, _} = Ontology.confirm(:owner, fact.id)
-      {:ok, bytes} = TruthSnapshot.export(%{sender | slug: target.slug}, [fact.ref], seed)
-      {fact.ref, bytes}
-    end
-
-    # The second claim resolves an existing decision, so its creation
-    # cannot incidentally acquire the owner lock before the source insert.
-    {first, initial} = snapshot.("First note")
-    assert {:ok, %{^first => _}} = TruthImport.receive_snapshot(target, initial, public)
-    {second, bytes} = snapshot.("Second note")
-
-    assert {:ok, importer} =
-             Repo.transaction(fn ->
-               Ontology.lock_decision_domains!(target.id)
-
-               importer =
-                 blocked_task(repo, fn -> TruthImport.receive_snapshot(target, bytes, public) end)
-
-               assert [_unlocked] =
-                        Repo.all(
-                          from p in Ontic.Projects.Project,
-                            where: p.id == ^target.id,
-                            lock: "FOR UPDATE SKIP LOCKED"
-                        )
-
-               assert {:ok, _} =
-                        Ontic.Projects.update(:owner, target, %{
-                          slug: "after-import",
-                          domain: :personal
-                        })
-
-               importer
-             end)
-
-    assert {:error, :invalid_snapshot} = Task.await(importer)
-    refute Repo.get_by(TruthImport, project_id: target.id, ref: second)
   end
 
   @tag spec: "ontic.ontology.req.nodes_unique_by_normalized_name"

@@ -38,7 +38,7 @@ defmodule Ontic.Scribe do
     with {:ok, event, lines} <- read(project, kind, locator),
          nil <- existing(event, link) do
       if link == :manual do
-        case choose(project, kind, lines, consent) do
+        case choose(project, lines, consent) do
           {text, line} ->
             if valid?(text), do: store(event, text, line, project, link), else: :skipped
 
@@ -73,23 +73,13 @@ defmodule Ontic.Scribe do
     end
   end
 
-  defp choose(project, kind, lines, consent) do
+  defp choose(project, lines, consent) do
     Enum.find(lines, fn {text, _} ->
-      valid?(text) and decision?(kind, text)
-    end) || (consent && kind != :truth_snapshot && select_line(project, lines))
+      valid?(text) and decision?(text)
+    end) || (consent && select_line(project, lines))
   end
 
-  defp decision?(:truth_snapshot, text) do
-    case Jason.decode(text) do
-      {:ok, %{"predicate" => "note", "value" => value}} when is_binary(value) ->
-        valid?(value) and Secrets.screen(value) == :clean
-
-      _ ->
-        false
-    end
-  end
-
-  defp decision?(_, text), do: Regex.match?(~r/\A(?:[-*] )?Decision: \S.+/i, text)
+  defp decision?(text), do: Regex.match?(~r/\A(?:[-*] )?Decision: \S.+/i, text)
 
   defp valid?(text),
     do:

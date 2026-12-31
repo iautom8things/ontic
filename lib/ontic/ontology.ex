@@ -1053,38 +1053,23 @@ defmodule Ontic.Ontology do
 
           case Enum.find(standing, &(&1.object_key == key)) do
             %Fact{} = equal ->
-              with :ok <- check_import_targets(actor, opts, [equal]),
-                   :ok <- same_qualifiers(equal, attrs.qualifiers) do
+              with :ok <- same_qualifiers(equal, attrs.qualifiers) do
                 cite!(equal, sources)
                 {:ok, %{fact: equal, outcome: :merged, conflict: nil}}
               end
 
             nil ->
-              conflicts = if link_kind.cardinality == :one, do: standing, else: []
-
-              with :ok <- check_import_targets(actor, opts, conflicts),
-                   :ok <- not_put_away(actor, opts, subject.id, link_kind.key),
+              with :ok <- not_put_away(actor, opts, subject.id, link_kind.key),
                    :ok <- not_retracted(subject.id, link_kind.key, key, sources) do
                 assert_new(actor, attrs, link_kind, subject, object, sources, standing, opts)
               end
           end
-          |> derive_assertion!(actor, premises)
+          |> derived!(premises)
         end,
         texts: texts
       )
     end
   end
-
-  # Standing uniqueness spans domains. Check the rows this assertion would
-  # touch under the same lock that protects the merge or conflict.
-  defp check_import_targets({:system, :truth_snapshot}, opts, [_ | _] = targets) do
-    ids = Enum.map(targets, & &1.id)
-    visible = where(visible_facts(scope(opts)), [fact: f], f.id in ^ids)
-
-    if Repo.aggregate(visible, :count) == length(ids), do: :ok, else: {:error, :invalid_claim}
-  end
-
-  defp check_import_targets(_, _, _), do: :ok
 
   # Qualifiers are set once: an assert that names other qualifiers for a
   # standing statement is refused rather than changing them on a merge, so
@@ -1461,12 +1446,6 @@ defmodule Ontic.Ontology do
   defp premises(_actor, other, _opts), do: {:error, {:unknown_premise, inspect(other)}}
 
   defp premise_view(actor), do: if(owner?(actor), do: :owner, else: {:agent, :work})
-
-  # A publisher can corroborate a local claim without changing its premises.
-  defp derive_assertion!({:ok, %{outcome: :merged}} = result, {:system, :truth_snapshot}, _),
-    do: result
-
-  defp derive_assertion!(result, _, premises), do: derived!(result, premises)
 
   # Records that the written fact rests on its premises, in the write's
   # change. A fact is never its own premise.
@@ -2762,27 +2741,6 @@ defmodule Ontic.Ontology do
     end
   end
 
-  @doc false
-  def withdraw_proposal(%Fact{review: :unreviewed} = fact, domain) do
-    actor = {:system, :truth_snapshot}
-
-    transact(actor, "Withdrew signed proposal #{fact.ref}", fn change ->
-      # TruthImport holds the assertion lock from before the support check.
-      # Settlement can update every standing value, including the other side.
-      targets = standing_facts(fact.subject_id, fact.predicate)
-
-      with :ok <- check_import_targets(actor, [as: {:agent, domain}], targets) do
-        retired =
-          fact
-          |> Ecto.Changeset.change(retired_at: now(), end_reason: :retracted)
-          |> Repo.update!()
-
-        settle_conflicts!(actor, change, fact.subject_id, fact.predicate)
-        {:ok, retired}
-      end
-    end)
-  end
-
   defp retract_locked(change, fact) do
     standing? = Fact.standing?(fact)
 
@@ -2872,28 +2830,11 @@ defmodule Ontic.Ontology do
     do: from(f in Fact, as: :fact, where: f.subject_id == ^subject_id)
 
   defp not_retracted(subject_id, predicate, key, sources) do
-    # Only a local retraction bars a later assertion. A publisher can retire
-    # its own proposal without vetoing the next publisher or the owner.
-    # Receipts can be rolled back. Use the actor of the last transition
-    # from live to retired, so a later human retraction still wins.
-    retirement =
-      from row in "change_rows",
-        join: change in Ledger.Change,
-        on: change.id == row.change_id,
-        where:
-          row.table_name == "facts" and row.op == "UPDATE" and
-            row.row_id == type(parent_as(:fact).id, :string) and
-            fragment("?->>'retired_at' IS NULL", row.old),
-        order_by: [desc: row.at],
-        limit: 1,
-        select: change.actor_kind == :system and change.actor_id == "truth_snapshot"
-
     retired_at =
       Repo.one(
         from f in retraction_scope(predicate, subject_id),
           where:
-            f.predicate == ^predicate and f.object_key == ^key and f.end_reason == :retracted and
-              not coalesce(subquery(retirement), false),
+            f.predicate == ^predicate and f.object_key == ^key and f.end_reason == :retracted,
           order_by: [desc: f.retired_at],
           limit: 1,
           select: f.retired_at

@@ -1834,31 +1834,6 @@ defmodule OnticWeb.Peer.ReadController do
 
   ## Reads
 
-  def truth(conn, %{"slug" => slug}) do
-    with %{} = project <- Projects.get_by_slug(slug, as: :owner),
-         true <- project.domain in conn.assigns.peer_domains,
-         {:ok, bytes} <- Ontic.Ontology.TruthSnapshot.for_peer(conn.assigns.peer_name, project) do
-      conn |> put_resp_content_type("application/x-ndjson") |> send_resp(200, bytes)
-    else
-      _ -> not_found(conn, "No shared snapshot")
-    end
-  end
-
-  def ack(conn, %{"slug" => slug} = params) do
-    with %{} = project <- Projects.get_by_slug(slug, as: :owner),
-         true <- project.domain in conn.assigns.peer_domains,
-         {:ok, _} <-
-           Ontic.Ontology.TruthRevision.acknowledge(
-             project,
-             conn.assigns.peer_name,
-             params["receipt"]
-           ) do
-      send_resp(conn, 204, "")
-    else
-      _ -> not_found(conn, "No matching revision")
-    end
-  end
-
   def project(conn, %{"slug" => slug}) do
     with %{} = project <- Projects.get_by_slug(slug, as: :owner),
          true <- project.domain in conn.assigns.peer_domains do
