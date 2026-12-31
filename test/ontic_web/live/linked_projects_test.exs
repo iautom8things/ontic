@@ -7,6 +7,7 @@ defmodule OnticWeb.LinkedProjectsTest do
   import Ontic.RuntimeCase, only: [eventually: 1]
   import Phoenix.LiveViewTest
 
+  alias Ontic.Fleet.Pins
   alias Ontic.{FleetStub, Projects, ToolsHelpers}
 
   @slug "0193a0a0-0000-7000-8000-000000000009"
@@ -124,6 +125,37 @@ defmodule OnticWeb.LinkedProjectsTest do
     {:ok, page, _html} = live(c.conn, "/instances/annex/projects/larch")
     render_async(page)
     refute has_element?(page, @row)
+  end
+
+  @tag spec: ["ontic.web.project.req.linked_pin", "ontic.web.project.req.index"]
+  test "Projects lists all of them, and the sidebar those that are pinned there", c do
+    quiet = fn slug, pinned? ->
+      larch(%{"slug" => slug, "name" => "The " <> slug, "rail_pinned" => pinned?})
+    end
+
+    # Nothing there names these two, so only the list of leads has them.
+    online!([larch(%{"rail_pinned" => false}), quiet.("rowan", true), quiet.("elder", false)])
+    {:ok, view, _html} = live(c.conn, "/projects")
+
+    for slug <- ~w(larch rowan elder),
+        do: assert(has_element?(view, "#peer-project-row-annex--" <> slug, "The " <> slug))
+
+    assert has_element?(view, "#peer-project-annex--rowan")
+    refute has_element?(view, "#peer-project-annex--elder")
+    refute has_element?(view, @row)
+
+    # The owner can pin one here that is not pinned there.
+    :ok = Pins.pin({"annex", "elder"}, true)
+    assert eventually(fn -> has_element?(view, "#peer-project-annex--elder") end)
+  end
+
+  @tag spec: "ontic.web.project.req.linked_pin"
+  test "of an older Ontic it lists only what something there names, in the sidebar too", c do
+    online!([larch(), larch(%{"slug" => "rowan", "name" => "The rowan"})])
+    {:ok, view, _html} = live(c.conn, "/projects")
+    assert has_element?(view, @row)
+    assert has_element?(view, "#peer-project-row-annex--larch")
+    refute has_element?(view, "#peer-project-row-annex--rowan")
   end
 
   @tag spec: "ontic.web.threads.req.new_thread"

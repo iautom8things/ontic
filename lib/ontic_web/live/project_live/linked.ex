@@ -260,7 +260,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       # Not `threads`, where the Shell hook puts this machine's rows when one changes.
       linked_threads: threads(agents),
       workers: workers(peer, slug, project),
-      pinned?: Pins.pinned?({instance, slug}),
+      pinned?: Pins.pinned?({instance, slug}, (entry || %{})["rail_pinned"] != false),
       start?: domain != nil and instance in Remote.thread_machines(domain)
     )
   end

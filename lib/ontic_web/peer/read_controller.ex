@@ -530,6 +530,7 @@ defmodule OnticWeb.Peer.ReadController do
         "slug" => project.slug,
         "name" => project.name,
         "domain" => project.domain,
+        "rail_pinned" => project.rail_pinned,
         "lead" => lead && %{"slug" => lead.slug, "name" => lead.name},
         # Also when there is none, so that a reader knows this Ontic has pins.
         "lead_pin" => LeadPin.wire(project, domains)
@@ -632,6 +633,7 @@ defmodule OnticWeb.Peer.ReadController do
         "name" => project.name,
         "domain" => project.domain,
         "shared" => true,
+        "rail_pinned" => project.rail_pinned,
         "lead" => lead && %{"slug" => lead.slug, "name" => lead.name}
       }
     end

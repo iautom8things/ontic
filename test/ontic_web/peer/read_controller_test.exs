@@ -550,6 +550,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
     home = project.("home", :personal, %{})
     {:ok, agent} = Ontic.Projects.Lead.ensure(:owner, home)
+    {:ok, _} = Ontic.Projects.update(:owner, home, %{rail_pinned: false})
     plan = project.("plan", :work, %{repo_key: "northwind/plan-#{u}"})
     # The owner lets the personal agent lead a work project too.
     {:ok, _} = Ontic.Projects.update(:owner, plan, %{lead_agent_id: agent.id})
@@ -571,6 +572,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       "name" => "plan",
       "domain" => "work",
       "repo" => "northwind/plan-#{u}",
+      "rail_pinned" => true,
       "lead" => lead,
       "lead_pin" => nil
     }
@@ -579,6 +581,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       "name" => "home",
       "domain" => "personal",
       "no_repo" => true,
+      "rail_pinned" => false,
       "lead" => lead,
       "lead_pin" => nil
     }
@@ -591,6 +594,15 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert sent.("?domains=personal") == []
     File.rm!(Ontic.Instances.peers_path())
     assert sent.("") == []
+  end
+
+  @tag spec: "ontic.web.project.req.linked_pin"
+  test "to pin a project here tells the linked machines at once" do
+    {:ok, project} = Ontic.Projects.create(:owner, %{name: "Quay", domain: :work})
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Agents.Presence.topic())
+    assert Ontic.Agents.Presence.topic() in OnticWeb.Peer.ReadController.local_topics()
+    {:ok, _} = Ontic.Projects.update(:owner, project, %{rail_pinned: false})
+    assert_receive {:thread_changed, :lead}
   end
 
   @tag spec: "ontic.access.req.peer_read_api"
