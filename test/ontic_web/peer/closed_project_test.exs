@@ -70,9 +70,10 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
     Ontic.ToolsHelpers.seed!()
     allow!(["work"])
 
-    shared = world!("Larkspur", :personal)
+    # No other test file has these names. On Postgres one that did would wait for this one to end.
+    shared = world!("Fernleigh", :personal)
     {:ok, _} = Projects.update_autonomy(:owner, shared.project, %{"linked_messages" => true})
-    {:ok, work: world!("Oakfield", :work), shared: shared}
+    {:ok, work: world!("Ashgrove", :work), shared: shared}
   end
 
   defp key(scope), do: "made-up-#{scope}"
