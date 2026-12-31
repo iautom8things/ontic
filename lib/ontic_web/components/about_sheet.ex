@@ -12,6 +12,10 @@ defmodule OnticWeb.AboutSheet do
   of a linked machine's question come over the link once it opens, and its answer goes back
   there. Only a file without a copy is copied when it opens, on the machine that asked, and the
   sheet says that it shows the file as it is now.
+
+  What a linked machine did not send yet has its place at once (`OnticWeb.LinkedPlace`). It is
+  asked for a few more times while that machine is up, and when it is back, which
+  `OnticWeb.Live.Shell` tells with `fleet_changed/0`.
   """
   use OnticWeb, :live_component
 
@@ -26,10 +30,13 @@ defmodule OnticWeb.AboutSheet do
   alias Ontic.Fleet.Remote
   alias Ontic.Holds.{About, Hold, Words}
   alias OnticWeb.Live.Shell
-  alias OnticWeb.{Markdown, PartComponents, WidgetController}
+  alias OnticWeb.{LinkedPlace, Markdown, PartComponents, WidgetController}
   alias OnticWeb.ThreadLive.{Home, RemoteHolds, Thread}
 
   @id "shell-about"
+  # While its machine is up, what it did not send is asked for again after these pauses. A machine
+  # that restarts counts as up for 30 s (`Ontic.Fleet.Peer`), so they last longer than that.
+  @again_ms Enum.map([1, 4, 10, 20], &to_timeout(second: &1))
 
   @doc """
   The JS that opens item `n` of a question from the control `from`. `id` is the hold's, or the
@@ -39,8 +46,44 @@ defmodule OnticWeb.AboutSheet do
   def open(id, n, from, place \\ nil),
     do: JS.push("open", target: "#" <> @id, value: %{hold: id, n: n, from: from, place: place})
 
+  @doc "Tells the sheet of the calling page that a linked machine went or came back."
+  @spec fleet_changed() :: :ok
+  def fleet_changed, do: send_update(__MODULE__, id: @id, fleet_changed: true)
+
   @impl Phoenix.LiveComponent
-  def mount(socket), do: {:ok, assign(socket, hold: nil, row: nil, sent: nil)}
+  def mount(socket),
+    do: {:ok, assign(socket, hold: nil, row: nil, sent: nil, there: :up, late: nil, tries: 0)}
+
+  @impl Phoenix.LiveComponent
+  def update(%{fleet_changed: true}, %{assigns: %{hold: %Hold{}, row: %Row{}}} = socket),
+    do: {:ok, follow(socket)}
+
+  def update(%{fleet_changed: true}, socket), do: {:ok, socket}
+
+  def update(%{again: {ref, n, tries}}, socket) do
+    case socket.assigns do
+      %{hold: %Hold{ref: ^ref}, n: ^n, tries: ^tries, late: late, there: :up} when late != nil ->
+        {:ok, load(socket)}
+
+      _moved_on ->
+        {:ok, socket}
+    end
+  end
+
+  def update(assigns, socket), do: {:ok, assign(socket, assigns)}
+
+  # The answers under it follow the machine too, and what is typed stays.
+  defp follow(%{assigns: %{row: row, there: was, late: late}} = socket) do
+    there = LinkedPlace.state(row.data.instance)
+    row = %{row | data: %{row.data | down: there != :up}}
+    socket = assign(socket, row: row, there: there)
+
+    cond do
+      late != nil and there == :up and was != :up -> socket |> assign(:tries, 0) |> load()
+      late != nil and there != :up -> assign(socket, :shown, :loading)
+      true -> socket
+    end
+  end
 
   @impl Phoenix.LiveComponent
   def handle_event("open", %{"hold" => id, "n" => n, "from" => from} = params, socket)
@@ -61,8 +104,8 @@ defmodule OnticWeb.AboutSheet do
   def handle_event("show", %{"n" => n}, %{assigns: %{hold: %Hold{}}} = socket),
     do: {:noreply, show(socket, String.to_integer(n))}
 
-  def handle_event("retry", _params, %{assigns: %{hold: %Hold{}, n: n}} = socket),
-    do: {:noreply, show(socket, n)}
+  def handle_event("retry", _params, %{assigns: %{hold: %Hold{}}} = socket),
+    do: {:noreply, socket |> assign(:tries, 0) |> load()}
 
   def handle_event("close", _params, socket), do: {:noreply, close(socket)}
 
@@ -102,7 +145,10 @@ defmodule OnticWeb.AboutSheet do
         {:exit, _reason} -> {socket, {:error, "This could not be loaded."}}
       end
 
-    {:noreply, assign(socket, :shown, shown(socket.assigns, loaded))}
+    case loaded do
+      {:away, words} -> {:noreply, wait(socket, words)}
+      loaded -> {:noreply, assign(socket, shown: shown(socket.assigns, loaded), late: nil)}
+    end
   end
 
   def handle_async({:find, name, n, from}, result, socket) do
@@ -139,6 +185,25 @@ defmodule OnticWeb.AboutSheet do
 
   defp open_at(socket, {hold, row}, n, from),
     do: socket |> assign(hold: hold, row: row, sent: nil, from: from) |> show(n)
+
+  # Its machine is away, and the news that it is back asks again. Or it is up and did not send it.
+  defp wait(%{assigns: %{row: row, hold: hold, n: n, tries: tries}} = socket, words) do
+    there = LinkedPlace.state(row.data.instance)
+    pause = Enum.at(Ontic.Env.get(:linked_again_ms, @again_ms), tries)
+    socket = assign(socket, there: there, late: words)
+
+    cond do
+      there != :up ->
+        socket
+
+      pause ->
+        send_update_after(__MODULE__, [id: @id, again: {hold.ref, n, tries + 1}], pause)
+        assign(socket, :tries, tries + 1)
+
+      true ->
+        assign(socket, :shown, {:error, words})
+    end
+  end
 
   defp find(id) do
     case Enum.find(Remote.rows() ++ Remote.snoozed() ++ Remote.answered(), &(&1.id == id)) do
@@ -222,7 +287,7 @@ defmodule OnticWeb.AboutSheet do
 
   defp close(socket) do
     WidgetController.prune(:about)
-    assign(socket, hold: nil, row: nil, item: nil, shown: nil)
+    assign(socket, hold: nil, row: nil, item: nil, shown: nil, late: nil)
   end
 
   # A link stands on the card alone, as what is missing does, so the arrows pass them by.
@@ -236,6 +301,9 @@ defmodule OnticWeb.AboutSheet do
         assign(socket,
           n: n,
           item: Enum.at(items, n),
+          label: About.label(Enum.at(items, n), items),
+          tries: 0,
+          late: nil,
           now?: false,
           count: length(places),
           place: at + 1,
@@ -253,7 +321,7 @@ defmodule OnticWeb.AboutSheet do
     place = row && {row.data.instance, row.data[:thread][:slug]}
 
     socket
-    |> assign(:shown, :loading)
+    |> loading()
     |> start_async({:load, hold.ref, n}, fn ->
       with {:ok, item} <- About.open(hold, n, place),
            do: {:opened, item, About.load(item, row && row.data.instance)}
@@ -265,8 +333,13 @@ defmodule OnticWeb.AboutSheet do
 
   defp load(%{assigns: %{row: row, hold: hold, n: n, item: item}} = socket) do
     socket
-    |> assign(:shown, :loading)
+    |> loading()
     |> start_async({:load, hold.ref, n}, fn -> About.load(item, row.data.instance) end)
+  end
+
+  defp loading(%{assigns: %{row: row}} = socket) do
+    there = if row, do: LinkedPlace.state(row.data.instance), else: :up
+    assign(socket, shown: :loading, there: there)
   end
 
   defp shown(_now, {:error, words}), do: {:error, words}
@@ -290,6 +363,11 @@ defmodule OnticWeb.AboutSheet do
        widget_context: %{scope: :about, owner: hold.id || hold.ref, domain: nil}
      }}
   end
+
+  defp place_icon("chart"), do: "hero-chart-bar"
+  defp place_icon("html"), do: "hero-window"
+  defp place_icon("image"), do: "hero-photo"
+  defp place_icon(_text), do: "hero-document-text"
 
   defp image_href(item, row),
     do: Attachments.href(%{id: item["id"], mime: "image/", instance: row && row.data.instance})
@@ -321,7 +399,7 @@ defmodule OnticWeb.AboutSheet do
             id="about-name"
             class="min-w-0 flex-1 truncate text-body leading-body-sm font-semibold text-ink"
           >
-            {@item["name"]}
+            {@label}
           </h2>
           <.button id="about-sheet-reset" type="button" size="sm" intent={:tertiary} hidden>
             Reset
@@ -374,12 +452,33 @@ defmodule OnticWeb.AboutSheet do
           </p>
           <%= case @shown do %>
             <% :loading -> %>
-              <p id="about-loading" role="status" class="text-body-sm text-ink-2">
-                {if @row, do: "Loading from " <> @row.data.instance, else: "Loading"}
-              </p>
+              <LinkedPlace.place
+                id="about-loading"
+                name={@row && @row.data.instance}
+                state={@there}
+                icon={place_icon(@item["kind"])}
+                width={@item["width"]}
+                height={@item["height"]}
+              >
+                <.button
+                  :if={@there != :up}
+                  id="about-retry"
+                  type="button"
+                  size="sm"
+                  phx-click="retry"
+                  phx-target={@myself}
+                >
+                  Retry
+                </.button>
+              </LinkedPlace.place>
             <% {:error, words} -> %>
-              <div id="about-gone" class="flex flex-wrap items-center gap-3">
-                <p class="text-body-sm text-ink-2">{words}</p>
+              <LinkedPlace.place
+                id="about-gone"
+                state={{:failed, words}}
+                icon={place_icon(@item["kind"])}
+                width={@item["width"]}
+                height={@item["height"]}
+              >
                 <.button
                   :if={@row || About.gone?(@item)}
                   id="about-retry"
@@ -390,7 +489,7 @@ defmodule OnticWeb.AboutSheet do
                 >
                   Retry
                 </.button>
-              </div>
+              </LinkedPlace.place>
             <% :image -> %>
               <div
                 id={"about-pan-#{@hold.ref}-#{@n}"}
@@ -402,9 +501,10 @@ defmodule OnticWeb.AboutSheet do
                 <img
                   id={"about-image-#{@hold.ref}-#{@n}"}
                   src={image_href(@item, @row)}
-                  alt={@item["name"]}
+                  alt={@label}
                   width={@item["width"]}
                   height={@item["height"]}
+                  style={LinkedPlace.size(@item["width"], @item["height"])}
                   draggable="false"
                   class="o-viewer-image block h-auto max-w-full cursor-zoom-in"
                 />

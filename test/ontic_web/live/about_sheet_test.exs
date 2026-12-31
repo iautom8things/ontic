@@ -153,6 +153,7 @@ defmodule OnticWeb.AboutSheetTest do
   # answer a read of a file in its place.
   defp annex!(ref, change \\ fn -> nil end) do
     FleetStub.use_stub!(thread_backoff: [20])
+    Ontic.TestEnv.put(:linked_again_ms, [5, 5])
     test = self()
     row = Enum.find(Attention.state(fleet: false).rows, &(&1.id == "decision-" <> ref))
     detail = row |> OperatorController.detail() |> Jason.encode!() |> Jason.decode!()
@@ -290,9 +291,19 @@ defmodule OnticWeb.AboutSheetTest do
     card = annex!(ref, fn -> Agent.get(link, & &1) end)
     {:ok, view, _html} = live(conn, ~p"/")
 
+    # Its answer waits until the page was looked at.
+    :sys.suspend(link)
     view |> element(card <> "-about-2") |> render_click()
-    render_async(view)
-    assert has_element?(view, "#about-gone", "annex does not answer.")
+    assert has_element?(view, "#about-loading [role=status]", "Loading from annex")
+    :sys.resume(link)
+    # It is up, so it is asked a few more times, and then they are.
+    assert eventually(
+             fn -> has_element?(view, "#about-gone", "annex does not answer.") end,
+             5_000
+           )
+
+    for _ <- 1..3, do: assert_received({:read, _page})
+    refute_received {:read, _page}
     assert has_element?(view, "#about-answer button", "Yes")
 
     Agent.update(link, fn _status -> nil end)
@@ -300,6 +311,51 @@ defmodule OnticWeb.AboutSheetTest do
     render_async(view)
     assert has_element?(view, "#about-part-#{ref}-2-iframe")
   end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "what a machine away did not send has its place, and comes by itself once it is back",
+       %{conn: conn, ref: ref} do
+    link = start_supervised!({Agent, fn -> nil end})
+    card = annex!(ref, fn -> Agent.get(link, & &1) end)
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    Agent.update(link, fn _status -> 503 end)
+    since = DateTime.utc_now()
+    away = &Map.merge(&1, %{status: :offline, failed_at: since, error: nil})
+    Store.update("annex", away)
+    tell("annex", :status)
+
+    view |> element(card <> "-about-2") |> render_click()
+    render_async(view)
+    words = "annex is out of reach since #{Ontic.Stamp.stamp(since)}. This shows as soon as"
+    assert has_element?(view, "#about-loading.o-linked-place [role=status]", words)
+    assert has_element?(view, "#about-retry")
+    assert_received {:read, _page}
+
+    # No news, no request.
+    render(view)
+    refute_received {:read, _page}
+
+    Agent.update(link, fn _status -> nil end)
+    Store.update("annex", &Map.merge(&1, %{status: :online, failed_at: nil}))
+    tell("annex", :snapshot)
+
+    assert eventually(
+             fn -> has_element?(view, "#about-part-#{ref}-2-iframe") end,
+             5_000
+           )
+
+    assert has_element?(view, "#about-answer button:not([disabled])", "Yes")
+    assert_push_event(view, "linked-pictures", %{name: "annex"})
+  end
+
+  defp tell(name, kind),
+    do:
+      Phoenix.PubSub.broadcast(
+        Ontic.PubSub,
+        Ontic.Fleet.Peer.topic(),
+        {:fleet_changed, name, kind}
+      )
 
   @tag spec: "ontic.attention.question_shows"
   test "a small picture that did not come yet says that its machine is away",
