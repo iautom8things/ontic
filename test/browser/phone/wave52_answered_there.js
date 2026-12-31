@@ -47,7 +47,7 @@ async (page, {act}) => {
         await shot(name)
         await card.locator("[id$=-options]").scrollIntoViewIfNeeded()
         await shot(name + "-options")
-        await card.locator("[id*=-about-0]").click()
+        await card.locator("[id$=-about-0]").click()
         await tab.locator("#about-name", {hasText: "Sample invoice.png"}).waitFor()
         await shot(name + "-picture")
         await tab.locator("#about-close").click()
