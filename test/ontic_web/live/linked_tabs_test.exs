@@ -255,7 +255,9 @@ defmodule OnticWeb.LinkedTabsTest do
     assert has_element?(view, "#context-commitment-#{c.promise.id}", "Tell the crew")
     assert has_element?(view, "#context-watch-#{c.watch.id}", "Look at the tunnel")
     assert has_element?(view, "#context-pr-#{c.pr.id}", "Dig the tunnel")
-    refute has_element?(view, "#context-autonomy-settings, #context-facts-all, #context-mcp")
+    settings = "#context-autonomy-settings"
+    assert has_element?(view, settings <> "[href='/instances/annex/projects/triage']")
+    refute has_element?(view, "#context-facts-all, #context-mcp")
 
     view |> element("#context-pr-open-#{c.pr.id}") |> render_click()
     render_async(view)

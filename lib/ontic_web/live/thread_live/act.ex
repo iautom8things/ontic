@@ -23,7 +23,8 @@ defmodule OnticWeb.ThreadLive.Act do
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
-  alias OnticWeb.ThreadLive.{Delivery, PlaceAct, RemoteActivity, RemoteMove, RemoteTabs, Thread}
+  alias OnticWeb.ThreadLive.{Delivery, PlaceAct, Remote, RemoteActivity, RemoteHealth, RemoteMove}
+  alias OnticWeb.ThreadLive.{RemoteTabs, Thread}
 
   @record_acts ~w(rename suggest_name restore_name settle unsettle snooze wake archive unarchive)
   # What an agent's own chat can do too, as its row on the left rail.
@@ -259,6 +260,16 @@ defmodule OnticWeb.ThreadLive.Act do
   def run(thread, "refresh_mcp", _params, _domains) do
     if id = live(thread), do: Runtime.Session.refresh_mcp(id)
     {:ok, %{"outcome" => "asked"}}
+  end
+
+  # The usage of the whole thread, which Session info asks for on a tap.
+  def run(thread, "whole_usage", _params, domains) do
+    only = if is_list(domains), do: one(Enum.uniq(domains))
+
+    case thread |> Remote.session(live(thread)) |> RemoteHealth.whole_json(only) do
+      nil -> {:error, "There is no usage of the whole thread to show."}
+      whole -> {:ok, whole}
+    end
   end
 
   # Reads again which models the thread's login offers.
@@ -586,6 +597,11 @@ defmodule OnticWeb.ThreadLive.Act do
 
   defp live(%Thread{key: {:session, id}}), do: if(Runtime.live?({:session, id}), do: id)
   defp live(%Thread{key: key}), do: Runtime.lookup(key)
+
+  # The one domain of a link, nil for one with both. A link that has none sees nothing.
+  defp one([]), do: :none
+  defp one([only]), do: only
+  defp one(_both), do: nil
 
   defp queued(id, pick) do
     rows = for row <- Inbox.waiting(id), row.by == :owner, is_binary(row.text), do: row.message_id

@@ -92,7 +92,12 @@ defmodule OnticWeb.ThreadLive.Remote do
       quota_sheet: 1,
       project_picker: 1,
       group_picker: 1,
-      remote_harness_picker: 1
+      remote_harness_picker: 1,
+      remote_sheet: 1,
+      guard_line: 1,
+      autonomy_button: 1,
+      session_usage: 1,
+      watches: 1
     ]
 
   import OnticWeb.ObjectComponents, only: [object_marker: 1, missing_item: 1]
@@ -207,7 +212,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   @tab_ms 10_000
   # A call that is not over.
   @going [:queued, :running, :waiting, :held]
+  # What the header says before its machine sent it, and once it shows the thread no more.
+  @no_counts %{active: 0, waiting: 0, failed: 0, guard: nil, autonomy: nil}
   @mcp_ms 5_000
+  @harnesses [:claude, :codex, :antigravity, :grok]
 
   # The waiting items that stand in a thread where their call ran.
   @inline ~w(ask tool_hold cross_domain field_change draft question decision_ask
@@ -938,9 +946,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # What the page's quick switches offer, for a thread whose harness can change.
   defp switch_json(%Thread{kind: :chat, version: %{}} = thread, only) do
-    {pairs, _domains} = Thread.picker(thread)
+    {pairs, refused, domains} = Thread.choices(thread)
     pairs = Enum.filter(pairs, &Domains.shown?(only, {&1.harness, &1.profile}))
-    ThreadComponents.switch_json(thread, pairs, Ontic.Instances.enabled_harnesses())
+    refused = for {h, p, _why} = one <- refused, Domains.shown?(only, {h, p}), do: one
+    choices = {pairs, refused, domains}
+    ThreadComponents.switch_json(thread, choices, Ontic.Instances.enabled_harnesses())
   end
 
   defp switch_json(_thread, _only), do: nil
@@ -1500,13 +1510,18 @@ defmodule OnticWeb.ThreadLive.Remote do
       waits: [],
       # What its header there counts beside them, and by name what it started that still runs
       # after Stop, until the owner answers the offer.
-      counts: %{active: 0, waiting: 0, failed: 0},
+      counts: @no_counts,
       offer: [],
       # How its session does (`RemoteHealth`), nil from an older Ontic, the commands it offers,
       # and whether its servers are asked again.
       health: nil,
       commands: [],
       mcp_refreshing: false,
+      # What Session info asks for: the whole thread's usage, and its watches or `:unread`.
+      whole_usage: nil,
+      watches: nil,
+      # The phone's sheet of the pickers: the harness and profile it browses, or `:effort`.
+      picker: nil,
       # The flows whose cancel that machine did not answer yet.
       cancelling: MapSet.new(),
       works: false,
@@ -2284,14 +2299,30 @@ defmodule OnticWeb.ThreadLive.Remote do
       active: {runs[:harness], runs[:profile]}
     })
 
-    put(socket, logins: logins, profiles: own, quota: quota(own, runs))
+    put(socket, logins: logins, profiles: own, quota: quota(own, logins, runs))
   end
 
-  # The composer's gauge, by the numbers of the login the thread runs on there.
-  defp quota([_ | _] = profiles, %{harness: harness, profile: profile}),
-    do: Quota.for_pair(profiles, harness, profile)
+  # The composer's gauge, by the numbers of the login the thread runs on there, with what the
+  # other logins of its harness have left.
+  defp quota([_ | _] = own, logins, %{harness: harness, profile: profile}) do
+    %{headroom: headroom} = Quota.for_pair(logins, harness, profile)
+    %{Quota.for_pair(own, harness, profile) | headroom: headroom}
+  end
 
-  defp quota(_none, _runs), do: nil
+  defp quota(_none, _logins, _runs), do: nil
+
+  defp headroom(%{logins: logins}) do
+    for harness <- logins |> Enum.map(& &1.harness) |> Enum.uniq(),
+        into: %{},
+        do: {harness, Quota.for_pair(logins, harness, nil).headroom}
+  end
+
+  # The logins the thread can move to.
+  defp logins(%{switch: %{logins: logins}}), do: Enum.filter(logins, &(&1.reason == nil))
+  defp logins(_thread), do: []
+
+  defp domains(thread),
+    do: Map.new(logins(thread), &{{&1.harness, &1.profile}, &1.domain})
 
   defp link_strip(socket, linked) do
     if connected?(socket) do
@@ -2336,9 +2367,12 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> put(shown: %{}, workbench: nil, said: %{}, cards: %{}, councils: %{}, rows: [])
      |> put(answered: %{})
      |> put(named: nil, started: nil, plan: [], thought: nil, offer: [], find: nil)
-     |> put(counts: %{active: 0, waiting: 0, failed: 0}, watching: false, editing: false)
+     |> put(counts: @no_counts, watching: false, editing: false)
      |> put(cursor: nil, search: nil, side: nil)
      |> put(health: nil, commands: [], mcp_refreshing: false)
+     |> put(whole_usage: nil, watches: nil, picker: nil)
+     |> put(thread: Map.merge(remote.thread, %{switch: nil, record: nil, cwd: nil, project: nil}))
+     |> put(projects: nil)
      |> put_slash()
      |> put(newer: nil, newer_loading: false)
      |> put(status: nil, presence: :off, live: nil, work: [], waits: [], ended: nil, info: false)
@@ -2597,11 +2631,12 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     socket
     |> put(
-      counts: %{
-        active: number.("active"),
-        waiting: number.("waiting"),
-        failed: number.("failed")
-      }
+      counts:
+        Map.merge(RemoteTabs.header(data), %{
+          active: number.("active"),
+          waiting: number.("waiting"),
+          failed: number.("failed")
+        })
     )
     |> follow_started()
   end
@@ -2836,7 +2871,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   @spec retry_rows(term()) :: [map()]
   def retry_rows(rows) do
     for %{"profile" => profile} = row <- List.wrap(rows),
-        harness = atom(row["harness"], [:claude, :codex, :antigravity, :grok]) do
+        harness = atom(row["harness"], @harnesses) do
       %{
         harness: harness,
         profile: profile,
@@ -3170,7 +3205,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       ref: json["ref"],
       mark: Fleet.mark_of(json["mark"]) || was.mark,
       runs: %{
-        harness: atom(json["harness"], [:claude, :codex, :antigravity, :grok]),
+        harness: atom(json["harness"], @harnesses),
         model: json["model"],
         profile: json["profile"],
         domain: atom(json["domain"], [:work, :personal])
@@ -3230,28 +3265,22 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # nil from a machine whose Ontic cannot switch from here yet.
   defp choices(%{"label" => label, "models" => models, "others" => others} = json) do
+    logins = if is_list(json["logins"]), do: json["logins"], else: older_logins(models, others)
+    logins = Enum.flat_map(logins, &login/1)
+
     %{
       label: label,
+      logins: logins,
       models:
-        for(
-          m <- models,
-          do: %{
-            value: m["value"],
-            label: m["label"],
-            current: m["current"] == true,
-            older: m["older"] == true
-          }
-        ),
+        for %{"value" => value} = m <- models, [_harness, _profile, id] <- [pick(value)] do
+          %{id: id, label: m["label"], current: m["current"] == true, older: m["older"] == true}
+        end,
       others:
-        for(
-          o <- others,
-          do: %{
-            value: o["value"],
-            harness: atom(o["harness"], [:claude, :codex, :antigravity, :grok]),
-            label: o["label"],
-            note: o["note"]
-          }
-        ),
+        for %{"value" => value} = o <- others do
+          account = Enum.find_value(logins, &(&1.value == value && &1.account))
+          harness = atom(o["harness"], @harnesses)
+          %{value: value, harness: harness, words: o["note"] || o["label"], account: account}
+        end,
       effort: json["effort"],
       efforts: json["efforts"] || [],
       default_effort: json["default_effort"],
@@ -3262,6 +3291,56 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp choices(_none), do: nil
+
+  defp login(%{"harness" => harness, "profile" => "" <> _ = profile} = json) do
+    models =
+      for %{"id" => id, "label" => label} = row <- List.wrap(json["models"]),
+          do: %{id: id, label: label, older: row["older"] == true}
+
+    case atom(harness, @harnesses) do
+      nil ->
+        []
+
+      harness ->
+        [
+          %{
+            harness: harness,
+            profile: profile,
+            value: json["value"],
+            account: word(json["account"]),
+            domain: atom(json["domain"], [:work, :personal]),
+            own?: json["own"] == true,
+            reason: word(json["reason"]),
+            models: models
+          }
+        ]
+    end
+  end
+
+  defp login(_unreadable), do: []
+
+  # An older Ontic sends the login it runs on with its models, and one row for each other one.
+  defp older_logins(models, others) do
+    own =
+      for %{"value" => value, "label" => label} <- models,
+          [harness, profile, id] <- [pick(value)],
+          do: {{harness, profile}, %{"id" => id, "label" => label}}
+
+    own =
+      for {{harness, profile}, models} <- Enum.group_by(own, &elem(&1, 0), &elem(&1, 1)),
+          do: %{"harness" => harness, "profile" => profile, "own" => true, "models" => models}
+
+    others =
+      for %{"value" => value} = row <- others, [harness, profile, id] <- [pick(value)] do
+        model = %{"id" => id, "label" => row["note"] || id}
+        %{"harness" => harness, "profile" => profile, "value" => value, "models" => [model]}
+      end
+
+    own ++ others
+  end
+
+  defp pick(value) when is_binary(value), do: String.split(value, ":", parts: 3)
+  defp pick(_none), do: nil
 
   # nil from a machine whose Ontic does not send it yet.
   defp cwd("/" <> _ = cwd), do: cwd
@@ -3517,7 +3596,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
 
   defp answer(%{"harness" => harness} = json) do
-    harness = atom(harness, [:claude, :codex, :antigravity, :grok])
+    harness = atom(harness, @harnesses)
     if harness, do: %{harness: harness, name: word(json["name"]), note: word(json["note"])}
   end
 
@@ -3525,7 +3604,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # Another harness than this Ontic knows draws nothing, and a field that is no text is left out.
   defp switch(json, at, key) do
-    harness = atom(json["harness"], [:claude, :codex, :antigravity, :grok])
+    harness = atom(json["harness"], @harnesses)
     text = &if(is_binary(json[&1]), do: json[&1])
 
     if harness do
@@ -4395,10 +4474,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("pick_model", %{"pick" => pick}, socket),
-    do: {:noreply, switch(socket, %{"pick" => pick})}
+    do: {:noreply, socket |> put(picker: nil) |> switch(%{"pick" => pick})}
 
   def handle_event("pick_effort", %{"effort" => level}, socket),
-    do: {:noreply, switch(socket, %{"effort" => level})}
+    do: {:noreply, socket |> put(picker: nil) |> switch(%{"effort" => level})}
 
   def handle_event("pick_tier", %{"tier" => tier}, socket),
     do: {:noreply, switch(socket, %{"tier" => tier})}
@@ -4502,11 +4581,39 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("open_composer_picker", %{"picker" => "place"}, socket),
     do: {:noreply, put(socket, place: true)}
 
+  def handle_event("open_composer_picker", %{"picker" => "effort"}, socket),
+    do: {:noreply, put(socket, picker: :effort)}
+
+  def handle_event(
+        "open_composer_picker",
+        %{"picker" => "model"},
+        %{assigns: %{remote: %{thread: %{switch: %{} = switch, runs: runs}}}} = socket
+      ) do
+    can = ThreadComponents.linked_harnesses(switch)
+    {:noreply, browse(socket, if(runs.harness in can, do: runs.harness, else: List.first(can)))}
+  end
+
+  # Its machine took the switches back since the tap.
+  def handle_event("open_composer_picker", _params, socket), do: {:noreply, socket}
+
+  def handle_event("browse_composer_harness", %{"harness" => name}, socket),
+    do: {:noreply, browse(socket, atom(name, @harnesses))}
+
+  def handle_event(
+        "browse_composer_profile",
+        %{"profile" => profile},
+        %{assigns: %{remote: %{picker: %{} = picker}}} = socket
+      ),
+      do: {:noreply, put(socket, picker: %{picker | profile: profile})}
+
   def handle_event("close_composer_picker", _params, socket),
-    do: {:noreply, put(socket, place: false)}
+    do: {:noreply, put(socket, place: false, picker: nil)}
+
+  def handle_event("whole_usage", _params, socket), do: {:noreply, act(socket, "whole_usage")}
 
   def handle_event("info", _params, %{assigns: %{remote: remote}} = socket) do
-    socket = put(socket, info: not remote.info, usage: false, tab: nil)
+    socket = put(socket, info: not remote.info, usage: false, tab: nil, whole_usage: nil)
+    socket = if remote.info, do: socket, else: read_watches(socket)
 
     {:noreply,
      cond do
@@ -4879,6 +4986,33 @@ defmodule OnticWeb.ThreadLive.Remote do
     stop_stream(remote)
     socket |> put(ref: nil, pid: nil) |> connect()
   end
+
+  # The phone's model sheet, on the login of `harness` the thread runs on, else its first.
+  defp browse(%{assigns: %{remote: %{thread: %{switch: %{logins: logins}}}}} = socket, harness) do
+    can = Enum.filter(logins, &(&1.reason == nil and &1.harness == harness))
+
+    case Enum.find(can, List.first(can), & &1.own?) do
+      %{profile: profile} -> put(socket, picker: %{harness: harness, profile: profile})
+      nil -> socket
+    end
+  end
+
+  defp browse(socket, _harness), do: socket
+
+  # The thread's active watches, for Session info, from the Ledger of its machine.
+  defp read_watches(%{assigns: %{remote: %{offline: false, closed: false} = remote}} = socket) do
+    %{instance: instance, slug: slug, key: key, thread: thread} = remote
+
+    if "ledger" in tabs(remote) and thread.kind in [:chat, :worker] do
+      start_async(socket, {:remote, :watches, {key, nil}}, fn ->
+        Fleet.get_tab(instance, slug, "ledger")
+      end)
+    else
+      socket
+    end
+  end
+
+  defp read_watches(socket), do: socket
 
   # A pick that is not taken says so by the pickers (ontic.web.threads.req.composer_refusal).
   defp switch(%{assigns: %{remote: %{offline: true, instance: instance}}} = socket, _pick),
@@ -5434,7 +5568,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, :act, {_key, "projects", _}}, result, socket) do
     # A machine on an older Ontic shows no picker.
     picker =
-      with {:ok, {:ok, %{"projects" => projects} = json}} <- result do
+      with false <- socket.assigns.remote.closed,
+           {:ok, {:ok, %{"projects" => projects} = json}} <- result do
         projects =
           for p <- projects,
               do: %{id: p["id"], name: p["name"], domain: atom(p["domain"], [:work, :personal])}
@@ -5462,6 +5597,28 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     {:noreply, put_flash(socket, :info, text)}
   end
+
+  # What Session info asked for comes too late once that machine shows the thread no more.
+  def handle_async({:remote, :act, {_key, "whole_usage", _}}, {:ok, {:ok, whole}}, socket) do
+    whole = if not socket.assigns.remote.closed, do: RemoteHealth.whole(whole)
+    {:noreply, put(socket, whole_usage: whole)}
+  end
+
+  def handle_async(
+        {:remote, :watches, _key},
+        _late,
+        %{assigns: %{remote: %{closed: true}}} = socket
+      ),
+      do: {:noreply, socket}
+
+  def handle_async({:remote, :watches, _key}, {:ok, {:ok, json}}, socket) do
+    {_ledger, guard} = RemoteTabs.ledger(json, socket.assigns.remote.instance)
+    watches = for %{status: :active} = watch <- (guard && guard.watches) || [], do: watch
+    {:noreply, put(socket, watches: watches)}
+  end
+
+  def handle_async({:remote, :watches, _key}, _failed, socket),
+    do: {:noreply, put(socket, watches: :unread)}
 
   def handle_async({:remote, :act, {_key, "attach_project", _}}, {:ok, {:ok, _moved}}, socket),
     do: {:noreply, act(socket, "projects")}
@@ -5884,6 +6041,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  # As `Thread.the/1` names it.
+  defp the(%{kind: :worker, ref: "" <> _ = ref}), do: ref
+  defp the(%{leads?: true} = thread), do: thread.name
+  defp the(thread), do: "the " <> voice(thread).name
+
   defp placeholder(%{leads?: true} = thread), do: "Message #{thread.name}"
   defp placeholder(thread), do: thread[:placeholder] || "Message #{voice(thread).name}"
 
@@ -6083,10 +6245,19 @@ defmodule OnticWeb.ThreadLive.Remote do
         />
         <.thread_sheets thread={@remote.thread} />
         <.turn_index />
+        <.remote_sheet
+          :if={@remote.thread[:switch] && @remote.picker}
+          picker={@remote.picker}
+          runs={@remote.thread.runs}
+          switch={@remote.thread.switch}
+          headroom={headroom(@remote)}
+          live={live?(@remote)}
+        />
         <.quota_sheet
           :if={@remote.quota && @remote.quota.warning}
           quota={@remote.quota}
-          pairs={[]}
+          pairs={logins(@remote.thread)}
+          profile_domains={domains(@remote.thread)}
         />
         <SideChatComponents.side_chat_drawer :if={@remote.side} view={@remote.side} />
         <.live_component
@@ -6105,7 +6276,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       <div
         id="thread"
         data-instance={@remote.instance}
-        data-inspector-open={@remote.usage or @remote.activity != nil or @remote.tab != nil}
+        data-inspector-open={
+          @remote.usage or @remote.info or @remote.activity != nil or @remote.tab != nil
+        }
         data-workbench={!@remote.closed}
         data-workbench-open={@remote.workbench != nil}
         data-diff-beside={@diff? and @diff_beside?}
@@ -6522,8 +6695,10 @@ defmodule OnticWeb.ThreadLive.Remote do
               <:controls :if={@remote.thread[:switch] || place?(@remote)}>
                 <.remote_switch
                   :if={@remote.thread[:switch]}
-                  harness={@remote.thread.runs[:harness]}
+                  runs={@remote.thread.runs}
                   switch={@remote.thread.switch}
+                  headroom={headroom(@remote)}
+                  live={live?(@remote)}
                 />
                 <PlaceMenu.place_button
                   :if={place?(@remote)}
@@ -6600,6 +6775,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         helper_label: helper_label,
         active: active_count(assigns.remote),
         ledger?: ledger?(assigns.remote),
+        pill: pill(assigns.remote, assigns.remote.counts.autonomy),
         helper_model?: helper_label not in [nil, assigns.remote.thread.name]
       )
 
@@ -6608,7 +6784,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     fit beside the four buttons. --%>
     <header
       id="thread-header"
-      class="@container flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-1 py-2 backdrop-blur-lg desk:gap-2 desk:pr-4 desk:pl-14 phone-side:pl-6 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
+      class="@container flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-1 py-1 backdrop-blur-lg desk:flex-wrap desk:gap-x-2 desk:pr-4 desk:pl-14 phone-side:pl-6 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
     >
       <.link
         navigate="/threads"
@@ -6629,16 +6805,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       <%!-- On the phone a helper's model joins the status line, so the
       header keeps two lines in its 52 px row. Only then does the status line
       give up half its width. --%>
-      <div class="@container min-w-0 flex-1 max-desk:flex max-desk:flex-wrap max-desk:items-center max-desk:gap-x-1.5 max-desk:pl-2">
+      <div class="min-w-0 flex-1 desk:contents max-desk:flex max-desk:flex-wrap max-desk:items-center max-desk:gap-x-1.5 max-desk:pl-2">
         <h1
           id="thread-title-line"
-          class={
-            [
-              "flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold max-desk:basis-full",
-              # As high as the pencil, so the header stays when that goes.
-              (@remote.thread[:agent_name] || @remote.thread.record) && "desk:min-h-6"
-            ]
-          }
+          class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold desk:flex-1 max-desk:basis-full"
         >
           <span id="thread-title" class="truncate">{@remote.thread.name}</span>
           <%!-- With no room for both, the pencil goes and the title stays. More has it. --%>
@@ -6646,12 +6816,12 @@ defmodule OnticWeb.ThreadLive.Remote do
             :if={@remote.thread[:agent_name] && !@remote.thread.record}
             linked
             icon="hero-pencil-mini"
-            class="@max-[7.75rem]:hidden"
+            class="@max-lg:hidden"
           />
           <.icon_button
             :if={@remote.thread.record}
             id="thread-rename"
-            class="max-desk:hidden @max-[7.75rem]:hidden"
+            class="max-desk:hidden @max-lg:hidden"
             icon="hero-pencil-mini"
             label="Rename thread"
             size="xs"
@@ -6674,14 +6844,15 @@ defmodule OnticWeb.ThreadLive.Remote do
         >
           {@helper_label}
         </span>
+        <%!-- On the desk it has the row under the buttons to itself, as in a thread here. --%>
         <div class={[
-          "flex min-w-0 items-center gap-x-1.5 overflow-x-clip text-meta text-graphite max-desk:overflow-hidden max-desk:text-caption",
+          "flex min-w-0 items-center gap-x-1.5 overflow-x-clip text-meta text-graphite desk:order-last desk:basis-full @3xl:desk:pl-10 @max-3xl:desk:gap-x-1 @max-3xl:desk:text-caption max-desk:overflow-hidden max-desk:text-caption",
           @helper_model? && "max-desk:max-w-1/2"
         ]}>
           <.head_state presence={@presence} offline={@remote.offline} />
           <span
             :if={@remote.thread[:agent_name] && @remote.thread.record}
-            class="flex min-w-0 items-center gap-0.5 max-desk:hidden"
+            class="flex min-w-0 max-w-1/4 shrink-0 items-center gap-0.5 panel:@max-3xl:max-w-1/5 max-desk:hidden"
           >
             <span
               :if={!same_name?(@remote.thread)}
@@ -6710,7 +6881,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                 do: "/projects/" <> @remote.thread.project.slug,
                 else: Fleet.project_path(@remote.instance, @remote.thread.project.slug)
             }
-            class="flex min-w-0 items-center gap-1 text-graphite hover:text-ink hover:underline @max-md:hidden max-desk:hidden"
+            class="flex min-w-0 max-w-1/4 shrink-0 items-center gap-1 text-graphite panel:@max-3xl:max-w-1/5 hover:text-ink hover:underline max-desk:hidden"
           >
             <OnticWeb.Glyphs.kind_glyph kind={:project} class="size-3.5 shrink-0" />
             <span class="truncate">{@remote.thread.project.name}</span>
@@ -6730,11 +6901,17 @@ defmodule OnticWeb.ThreadLive.Remote do
           >
             {tuck}
           </.lamp>
+          <.guard_line :if={!@remote.offline} guard={@remote.counts.guard || %{}} />
+          <.autonomy_button
+            :if={@pill}
+            pill={@pill}
+            open={match?(%{name: "context"}, @remote.tab)}
+          />
           <.instance_tag
             :if={!note?(@remote)}
             id="thread-instance"
             name={@remote.instance}
-            class="min-w-0 max-desk:shrink desk:@max-[7.5rem]:hidden"
+            class="min-w-0 desk:shrink-0 max-desk:shrink"
           />
           <span :if={note?(@remote)} aria-hidden="true">·</span>
           <span :if={note?(@remote)} id="remote-note" class="flex min-w-0 items-center gap-1.5">
@@ -6747,8 +6924,9 @@ defmodule OnticWeb.ThreadLive.Remote do
             path={@remote.thread.cwd}
             class="@max-4xl:hidden max-panel:hidden"
           />
+          <%!-- The switches in the message field say it for a thread that has them. --%>
           <.runs_on
-            :if={@remote.thread.runs[:harness]}
+            :if={@remote.thread.runs[:harness] && !@remote.thread[:switch]}
             id="thread-runs"
             variant={:tags}
             harness={@remote.thread.runs[:harness]}
@@ -6756,7 +6934,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             profile={@remote.thread.runs[:profile]}
             domain={@remote.thread.runs[:domain]}
             class={[
-              "relative whitespace-nowrap max-desk:hidden @max-[7.5rem]:hidden",
+              "relative whitespace-nowrap max-desk:hidden",
               if(@remote.thread.runs[:profile] && @remote.thread.runs[:domain],
                 do: "o-keep-domain",
                 else: "o-drop-tags shrink-9999"
@@ -6853,207 +7031,292 @@ defmodule OnticWeb.ThreadLive.Remote do
   # Session info for another machine's thread: where it runs, its state,
   # on the phone its usage and Run free, and End session while a session
   # runs there. Usage opens the Inspector, which shuts this sheet.
-  defp remote_info(assigns) do
+  defp remote_info(%{remote: %{health: health, thread: thread}} = assigns) do
+    about =
+      with(%{description: "" <> _ = about} <- thread.record, do: about, else: (_none -> nil))
+
+    assigns =
+      assign(assigns,
+        about: about,
+        session: health && health.session,
+        skills: health && health.skills,
+        worktree: health && health.worktree
+      )
+
     ~H"""
     <.sheet
       id="session-info"
       close="close_info"
       keep="#thread-info, #edge-info"
-      anchor="#thread-info, #thread-more-toggle"
-      follow
-      class="max-desk:max-h-11/12 max-desk:overflow-y-auto"
+      desk={:drawer}
+      detents={[:large]}
+      class="o-inspector"
+      pad={false}
       width={:panel}
       role="dialog"
       aria-label="Session info"
     >
-      <dl class="grid grid-cols-rows items-baseline gap-x-4 gap-y-2 text-meta">
-        <dt class="text-graphite">Runs on</dt>
-        <dd id="session-info-runs" class="flex min-w-0 flex-wrap items-center gap-1.5 text-ink">
-          <.instance_tag name={@remote.instance} />
-          <.runs_on
-            :if={@remote.thread.runs[:harness]}
-            variant={:tags}
-            id="session-info-runs-line"
-            harness={@remote.thread.runs[:harness]}
-            model={@remote.thread.runs[:model]}
-            profile={@remote.thread.runs[:profile]}
-            domain={@remote.thread.runs[:domain]}
-          />
-        </dd>
-        <.folder_row :if={@remote.thread[:cwd]} path={@remote.thread.cwd} open_in_editor={false} />
-        <dt class="text-graphite">Session</dt>
-        <dd id="session-info-state" class="min-w-0 text-ink">
-          {if live?(@remote),
-            do: "#{Presence.word(@presence)}.",
-            else: "No live session. Your next message starts one."}
-          <.link
-            :if={@remote.session_id && !@remote.thread[:shared?]}
-            navigate={Fleet.session_path(@remote.instance, @remote.session_id)}
-            id="session-info-record"
-            class="font-semibold underline underline-offset-2"
+      <OnticWeb.Inspector.tabs tab="context" close="close_info" only={tabs(@remote)} />
+      <div class="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto px-4 pb-safe-sheet">
+        <div :if={"context" in tabs(@remote)} class="-ml-2 flex items-center">
+          <.button
+            id="session-info-back"
+            type="button"
+            size="xs"
+            intent={:tertiary}
+            phx-click="inspect_tab"
+            phx-value-tab="context"
           >
-            Open session
-          </.link>
-          <p id="session-info-elsewhere" class="text-graphite">
-            {elsewhere(@remote)}
-          </p>
-        </dd>
-        <dt :if={@remote.health && live?(@remote)} class="text-graphite">MCP servers</dt>
-        <dd :if={@remote.health && live?(@remote)} class="min-w-0 text-ink">
-          <SessionComponents.mcp_servers
-            id="session-info-mcp"
-            status={@remote.health.mcp}
-            harness={@remote.thread.runs[:harness]}
-            refresh={!@remote.offline && "refresh_mcp"}
-            refreshing={@remote.mcp_refreshing}
-            linked
+            <.icon name="hero-arrow-left-micro" class="size-3.5" /> Back to Context
+          </.button>
+        </div>
+        <dl class="grid grid-cols-rows items-baseline gap-x-4 gap-y-2 text-meta">
+          <dt :if={@about} class="text-graphite">About</dt>
+          <dd :if={@about} id="session-info-description" class="min-w-0 text-pretty text-ink">
+            {@about}
+          </dd>
+          <dt class="text-graphite">Runs on</dt>
+          <dd id="session-info-runs" class="flex min-w-0 flex-wrap items-center gap-1.5 text-ink">
+            <.instance_tag name={@remote.instance} />
+            <.runs_on
+              :if={@remote.thread.runs[:harness]}
+              variant={:tags}
+              id="session-info-runs-line"
+              harness={@remote.thread.runs[:harness]}
+              model={@remote.thread.runs[:model]}
+              profile={@remote.thread.runs[:profile]}
+              domain={@remote.thread.runs[:domain]}
+            />
+          </dd>
+          <.folder_row :if={@remote.thread[:cwd]} path={@remote.thread.cwd} open_in_editor={false} />
+          <dt :if={@worktree} class="text-graphite">Worktree</dt>
+          <dd :if={@worktree} id="session-info-worktree" class="min-w-0 text-ink">
+            <OnticWeb.WorktreeComponents.badge name={@worktree} />
+          </dd>
+          <dt class="text-graphite">Session</dt>
+          <dd id="session-info-state" class="min-w-0 text-ink">
+            {if live?(@remote),
+              do: "#{Presence.word(@presence)}.",
+              else: "No live session. Your next message starts one."}
+            <span :if={@session && @session.started_at}>
+              Started {Stamp.stamp(@session.started_at)}.
+            </span>
+            <.link
+              :if={@remote.session_id && !@remote.thread[:shared?]}
+              navigate={Fleet.session_path(@remote.instance, @remote.session_id)}
+              id="session-info-record"
+              class="font-semibold underline underline-offset-2"
+            >
+              Open session
+            </.link>
+            <span
+              :if={@session && @session.previous && !@remote.thread[:shared?]}
+              id="session-info-handoff"
+              class="mt-1 block"
+            >
+              Continued from the one before.
+              <.link
+                navigate={Fleet.session_path(@remote.instance, @session.previous)}
+                id="session-info-handoff-link"
+                class="font-semibold underline underline-offset-2"
+              >
+                Open previous session
+              </.link>
+            </span>
+            <p :if={words = elsewhere(@remote)} id="session-info-elsewhere" class="text-graphite">
+              {words}
+            </p>
+          </dd>
+          <dt :if={@session && @session.no_plan} class="text-graphite">Plan</dt>
+          <dd :if={@session && @session.no_plan} id="session-info-plan" class="min-w-0 text-ink">
+            Claude Code {@session.no_plan} has no step list on this model, so no plan shows here.
+          </dd>
+          <.session_usage
+            :if={@session}
+            words={@session.words}
+            usage={@session.usage}
+            continued?={@session.continued? && !@remote.offline}
+            whole={@remote.whole_usage}
           />
-        </dd>
-        <dt :if={is_map(@remote.thread[:own_servers])} class="col-span-full mt-1 text-graphite">
-          Your MCP servers
-        </dt>
-        <dd :if={is_map(@remote.thread[:own_servers])} class="col-span-full min-w-0">
-          <.live_component
-            module={OnticWeb.OwnServersSwitch}
-            id="session-info-own-servers"
-            harness={@remote.thread.runs[:harness]}
-            remote={
-              %{
-                instance: @remote.instance,
-                slug: @remote.slug,
-                state: @remote.thread.own_servers
+          <dt :if={is_map(@remote.thread[:own_servers])} class="col-span-full mt-1 text-graphite">
+            Your MCP servers
+          </dt>
+          <dd :if={is_map(@remote.thread[:own_servers])} class="col-span-full min-w-0">
+            <.live_component
+              module={OnticWeb.OwnServersSwitch}
+              id="session-info-own-servers"
+              harness={@remote.thread.runs[:harness]}
+              remote={
+                %{
+                  instance: @remote.instance,
+                  slug: @remote.slug,
+                  state: @remote.thread.own_servers
+                }
               }
-            }
-          />
-        </dd>
-        <dt :if={@remote.projects} class="text-graphite">Project</dt>
-        <dd :if={@remote.projects} class="min-w-0">
-          <.project_picker projects={@remote.projects} />
-        </dd>
-        <dt :if={@remote.groups} class="text-graphite">Group</dt>
-        <dd :if={@remote.groups} class="min-w-0">
-          <.group_picker groups={@remote.groups} />
-        </dd>
-      </dl>
-      <OnticWeb.Inspector.smart_ring
-        :if={@profiles != []}
-        profiles={@profiles}
-        runs={@remote.thread.runs}
-        label="Usage"
-      />
-      <.permission_toggle
-        :if={@permission?}
-        id="permission-switch-phone"
-        thread={%{version: %{permission: @remote.thread.permission}}}
-        mode={@remote.mode}
-        help
-        class="desk:hidden"
-      />
-      <.find_phone />
-      <.tuck_menu
-        :if={tuck(@remote.thread)}
-        id="thread-snooze-phone"
-        tuck={tuck(@remote.thread)}
-        class="desk:hidden"
-      />
-      <div
-        :if={
-          @remote.thread[:may_lead] or @remote.thread.record != nil or
-            @remote.thread[:switch] != nil or ends?(@remote)
-        }
-        class="grid gap-2 desk:flex desk:flex-wrap desk:justify-end"
-      >
-        <.remote_harness_picker
-          :if={@remote.thread[:switch]}
+            />
+          </dd>
+          <dt :if={@remote.health && live?(@remote)} class="text-graphite">MCP servers</dt>
+          <dd :if={@remote.health && live?(@remote)} class="min-w-0 text-ink">
+            <SessionComponents.mcp_servers
+              id="session-info-mcp"
+              status={@remote.health.mcp}
+              harness={@remote.thread.runs[:harness]}
+              refresh={!@remote.offline && "refresh_mcp"}
+              refreshing={@remote.mcp_refreshing}
+              linked
+            />
+          </dd>
+          <dt :if={@skills} class="text-graphite">Skills</dt>
+          <dd :if={@skills} class="min-w-0">
+            <SessionComponents.skills
+              id="session-info-skills"
+              pins={@skills.pins}
+              missing={@skills.missing}
+            />
+          </dd>
+          <dt :if={@remote.projects} class="text-graphite">Project</dt>
+          <dd :if={@remote.projects} class="min-w-0">
+            <.project_picker projects={@remote.projects} />
+          </dd>
+          <dt :if={@remote.groups} class="text-graphite">Group</dt>
+          <dd :if={@remote.groups} class="min-w-0">
+            <.group_picker groups={@remote.groups} />
+          </dd>
+          <dt :if={@remote.watches} class="text-graphite">Active watches</dt>
+          <dd :if={@remote.watches} class="min-w-0">
+            <p :if={@remote.watches == :unread} id="session-info-watches" class="text-graphite">
+              Could not read them from {@remote.instance}.
+            </p>
+            <.watches
+              :if={is_list(@remote.watches)}
+              id="session-info-watches"
+              watches={@remote.watches}
+              ask={the(@remote.thread)}
+            />
+          </dd>
+        </dl>
+        <OnticWeb.Inspector.smart_ring
+          :if={@profiles != []}
+          profiles={@profiles}
           runs={@remote.thread.runs}
-          name={voice(@remote.thread).name}
-          switch={@remote.thread.switch}
+          label="Usage"
         />
-        <.button
-          :if={@remote.thread[:switch] && @remote.thread.runs[:harness] in [:claude, :codex]}
-          id="refresh-models"
-          type="button"
-          size="sm"
-          intent={:tertiary}
-          phx-click="refresh_models"
+        <.permission_toggle
+          :if={@permission?}
+          id="permission-switch-phone"
+          thread={%{version: %{permission: @remote.thread.permission}}}
+          mode={@remote.mode}
+          help
+          class="desk:hidden"
+        />
+        <.find_phone />
+        <.tuck_menu
+          :if={tuck(@remote.thread)}
+          id="thread-snooze-phone"
+          tuck={tuck(@remote.thread)}
+          class="desk:hidden"
+        />
+        <div
+          :if={
+            @remote.thread[:may_lead] or @remote.thread.record != nil or
+              @remote.thread[:switch] != nil or ends?(@remote)
+          }
+          class="grid gap-2 desk:flex desk:flex-wrap desk:justify-end"
         >
-          <.icon name="hero-arrow-path-micro" class="size-4" /> Refresh models
-        </.button>
-        <.button
+          <.remote_harness_picker
+            :if={@remote.thread[:switch]}
+            runs={@remote.thread.runs}
+            name={voice(@remote.thread).name}
+            switch={@remote.thread.switch}
+          />
+          <.button
+            :if={@remote.thread[:switch] && @remote.thread.runs[:harness] in [:claude, :codex]}
+            id="refresh-models"
+            type="button"
+            size="sm"
+            intent={:tertiary}
+            phx-click="refresh_models"
+          >
+            <.icon name="hero-arrow-path-micro" class="size-4" /> Refresh models
+          </.button>
+          <.button
+            :if={ends?(@remote)}
+            id="session-rotate"
+            aria-label="Fresh session (keep memory)"
+            type="button"
+            size="sm"
+            intent={:secondary}
+            phx-click="rotate_session"
+            phx-disable-with="Rotating"
+          >
+            Fresh session
+          </.button>
+          <.button
+            :if={@remote.thread.record && !@remote.thread.record.archived_at}
+            id="archive-thread"
+            type="button"
+            size="sm"
+            intent={:secondary}
+            phx-click="archive_thread"
+          >
+            Archive thread
+          </.button>
+          <.button
+            :if={@remote.thread.record && @remote.thread.record.archived_at}
+            id="unarchive-thread"
+            type="button"
+            size="sm"
+            intent={:secondary}
+            phx-click="unarchive_thread"
+          >
+            Bring back thread
+          </.button>
+          <.button
+            :if={@remote.thread[:may_lead]}
+            id="thread-lead"
+            type="button"
+            size="sm"
+            disabled={@remote.offline}
+            phx-click="thread_lead"
+          >
+            Make this thread the PM
+          </.button>
+        </div>
+        <div
           :if={ends?(@remote)}
-          id="session-rotate"
-          aria-label="Fresh session (keep memory)"
-          type="button"
-          size="sm"
-          intent={:secondary}
-          phx-click="rotate_session"
-          phx-disable-with="Rotating"
+          id="session-info-danger"
+          class="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3"
         >
-          Fresh session
-        </.button>
-        <.button
-          :if={@remote.thread.record && !@remote.thread.record.archived_at}
-          id="archive-thread"
-          type="button"
-          size="sm"
-          intent={:secondary}
-          phx-click="archive_thread"
-        >
-          Archive thread
-        </.button>
-        <.button
-          :if={@remote.thread.record && @remote.thread.record.archived_at}
-          id="unarchive-thread"
-          type="button"
-          size="sm"
-          intent={:secondary}
-          phx-click="unarchive_thread"
-        >
-          Bring back thread
-        </.button>
-        <.button
-          :if={@remote.thread[:may_lead]}
-          id="thread-lead"
-          type="button"
-          size="sm"
-          disabled={@remote.offline}
-          phx-click="thread_lead"
-        >
-          Make this thread the PM
-        </.button>
-      </div>
-      <div
-        :if={ends?(@remote)}
-        id="session-info-danger"
-        class="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3"
-      >
-        <span class="text-caption text-graphite">
-          Ends the session and stops its active watches.
-        </span>
-        <.button
-          id="end-session"
-          type="button"
-          size="sm"
-          intent={:tertiary}
-          disabled={@remote.offline}
-          phx-click="end_session"
-        >
-          End and stop watches
-        </.button>
+          <span class="text-caption text-graphite">
+            Ends the session and stops its active watches.
+          </span>
+          <.button
+            id="end-session"
+            type="button"
+            size="sm"
+            intent={:tertiary}
+            disabled={@remote.offline}
+            phx-click="end_session"
+          >
+            End and stop watches
+          </.button>
+        </div>
       </div>
     </.sheet>
     """
   end
 
-  # What Session info leaves to the other machine, and that an older one could tell more.
+  # What an older Ontic leaves to its own page, or nil once the machine told all of it.
+  defp elsewhere(%{health: %{session: %{}}}), do: nil
+  defp elsewhere(%{health: %{}, status: nil}), do: nil
+
   defp elsewhere(%{health: health, instance: instance} = remote) do
     servers = if health == nil, do: ", MCP servers"
-    watches? = "ledger" not in tabs(remote)
-    left = if watches?, do: ", skills and active watches", else: " and skills"
+    left = if "ledger" in tabs(remote), do: " and skills", else: ", skills and active watches"
     words = "Its usage#{servers}#{left} show on #{instance}."
 
-    if health == nil and remote.fresh and not remote.thread[:shared?],
-      do: words <> " It needs a newer Ontic to show its servers here. Update it there.",
+    if remote.fresh and not remote.offline and not remote.thread[:shared?],
+      do: words <> " It needs a newer Ontic to show them here. Update it there.",
       else: words
   end
 
@@ -7290,14 +7553,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp tab_body(%{data: {snapshot, autonomy, guard}, remote: remote} = assigns) do
-    mode = remote.mode || remote.thread.permission
-
     assigns =
       assign(assigns,
         snapshot: snapshot,
         autonomy: autonomy,
         guard: guard,
-        pill: remote.thread.kind in [:chat, :helper] && ThreadGuard.autonomy_pill(autonomy, mode),
+        pill: pill(remote, autonomy),
         now: DateTime.utc_now()
       )
 
@@ -7317,6 +7578,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     />
     """
   end
+
+  # How free its agent is, in words, for a chat or a helper.
+  defp pill(%{thread: %{kind: kind} = thread} = remote, %{} = autonomy)
+       when kind in [:chat, :helper],
+       do: ThreadGuard.autonomy_pill(autonomy, remote.mode || thread.permission)
+
+  defp pill(_remote, _older), do: nil
 
   # What the composer's meter reads of a session.
   defp context(%{health: %{usage: %{} = usage}, offline: false}), do: %{usage: usage}

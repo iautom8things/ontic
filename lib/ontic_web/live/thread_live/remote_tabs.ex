@@ -153,14 +153,15 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
   end
 
   @doc """
-  The numbers of the header of `thread`, as its own page counts them: how many workers and flows
-  it started that run, how many rows of its Ledger wait and how many failed. Only of what a
-  machine that may see `focus` reads. Its helpers come with `live`.
+  What the header of `thread` says on its own page: how many workers and flows it started that
+  run, how many rows of its Ledger wait and how many failed, what guards it, and how free its
+  agent is. Only of what a machine that may see `focus` reads. Its helpers come with `live`.
   """
   @spec counts(Thread.t(), DomainFocus.focus()) :: map()
   def counts(%Thread{} = thread, focus) do
     only = if focus in [:work, :personal], do: focus
-    {guard, workers, ledger} = thread |> own_project(focus) |> ThreadGuard.load_all(focus)
+    seen = own_project(thread, focus)
+    {guard, workers, ledger} = ThreadGuard.load_all(seen, focus)
     flows = ThreadGuard.thread_flows(thread, session_id: Runtime.lookup(thread.key))
     active = Ontic.Flows.Run.active_statuses()
 
@@ -176,7 +177,28 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
     %{
       "active" => working + Enum.count(flows, &(&1.status in active and Scope.flow?(only, &1))),
       "waiting" => waiting,
-      "failed" => failed + if(guard, do: failed_guards(guard, focus), else: 0)
+      "failed" => failed + if(guard, do: failed_guards(guard, focus), else: 0),
+      "guard" => guard && line_json(guard, focus),
+      "autonomy" => ThreadLive.autonomy(seen)
+    }
+  end
+
+  defp line_json(guard, focus) do
+    watches = rows_json(guard.watches, [:status, :held, :next_run_at], focus)
+
+    routines =
+      for %{schedule: schedule} <- guard.routines_list,
+          Schedules.Schedule.waiting?(schedule) and seen?(schedule.domain, focus),
+          do: schedule
+
+    active = Enum.filter(watches, &(&1.status == :active))
+    fires = for %{next_run_at: %DateTime{} = at} <- active ++ routines, do: at
+
+    %{
+      "active_watches" => length(active),
+      "paused_watches" => length(watches) - length(active),
+      "routines" => length(routines),
+      "next_run_at" => Enum.min(fires, DateTime, fn -> nil end)
     }
   end
 
@@ -464,6 +486,15 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
     @counts
     |> Map.new(&{&1, if(is_integer(json[to_string(&1)]), do: json[to_string(&1)], else: 0)})
     |> Map.put(:next_run_at, time(json["next_run_at"]))
+  end
+
+  @doc "What guards a thread there and how free its agent is, each nil from an older Ontic."
+  @spec header(map()) :: %{guard: map() | nil, autonomy: map() | nil}
+  def header(json) do
+    %{
+      guard: with(%{} = guard <- json["guard"], do: counts(guard), else: (_none -> nil)),
+      autonomy: with(%{} = autonomy <- json["autonomy"], do: autonomy, else: (_none -> nil))
+    }
   end
 
   @doc "The Context a linked machine sent, as `{snapshot, autonomy, guard}`."

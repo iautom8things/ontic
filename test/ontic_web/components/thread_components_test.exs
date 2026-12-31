@@ -16,15 +16,22 @@ defmodule OnticWeb.ThreadComponentsTest do
   @tag spec: "ontic.web.threads.req.remote_thread"
   test "Fast on a linked thread waits for the other machine" do
     switch = %{
+      label: "GPT-6.3 Astra",
+      logins: [],
       models: [],
       others: [],
+      effort: nil,
+      default_effort: nil,
       efforts: [],
       tier: nil,
       tiers: [%{id: "fast", name: "Fast"}]
     }
 
     doc =
-      render_component(&ThreadComponents.remote_switch/1, harness: :codex, switch: switch)
+      render_component(&ThreadComponents.remote_switch/1,
+        runs: %{harness: :codex},
+        switch: switch
+      )
       |> LazyHTML.from_fragment()
 
     selector = "#composer-fast[data-no-optimistic][aria-pressed=false]"
