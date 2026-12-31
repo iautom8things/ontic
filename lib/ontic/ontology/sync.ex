@@ -43,6 +43,7 @@ defmodule Ontic.Ontology.Sync do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Repo, Secrets}
+  alias Ontic.Ontology.Fact
   alias Ontic.Ontology.Sync.{Digests, Held, Intake, Merge, Rows}
   alias Ontic.Projects.Project
 
@@ -108,11 +109,13 @@ defmodule Ontic.Ontology.Sync do
     marked = for {row, state} <- rows, do: {row, Merge.mark(state)}
 
     held =
-      Map.new(Repo.all(from h in Held, where: h.fact_id in ^ids, select: {h.fact_id, h.mark}))
+      Map.new(
+        Repo.all(from h in Held.known(), where: h.fact_id in ^ids, select: {h.fact_id, h.mark})
+      )
 
     {before, marked} = Enum.split_with(marked, fn {row, mark} -> held[row["id"]] == mark end)
     verdicts = marked |> Enum.chunk_every(@scan) |> Enum.flat_map(&scan(&1, 2))
-    found = for {pair, :secret} <- verdicts, do: pair
+    found = for {{row, mark}, {:secret, rule}} <- verdicts, do: {row, mark, rule}
     remember(project, found)
 
     counts = [
@@ -130,17 +133,30 @@ defmodule Ontic.Ontology.Sync do
   defp remember(_project, []), do: :ok
 
   defp remember(project, found) do
-    entries = for {row, mark} <- found, do: %{fact_id: row["id"], mark: mark}
+    entries = for {row, mark, rule} <- found, do: %{fact_id: row["id"], mark: mark, rule: rule}
 
     Repo.insert_all(Held, entries,
-      on_conflict: {:replace, [:mark]},
+      on_conflict: {:replace, [:mark, :rule]},
       conflict_target: [:fact_id]
     )
 
     Digests.changed(project.id)
   end
 
-  # Each pair with `:clean`, `:secret` or `:unscreened`. A scan that was cut short runs
+  @doc "The facts of `project` that the secret scan keeps on this machine, by ref, with its rule."
+  @spec kept(Project.t()) :: [%{ref: String.t(), rule: String.t()}]
+  def kept(%Project{id: id}) do
+    Repo.all(
+      from h in Held.known(),
+        join: f in Fact,
+        on: f.id == h.fact_id,
+        where: f.project_id == ^id,
+        order_by: [desc: f.inserted_at],
+        select: %{ref: f.ref, rule: h.rule}
+    )
+  end
+
+  # Each pair with `:clean`, `{:secret, rule}` or `:unscreened`. A scan that was cut short runs
   # again on each half.
   defp scan([], _left), do: []
 
@@ -160,8 +176,13 @@ defmodule Ontic.Ontology.Sync do
           end)
 
         for {pair, {from, to}} <- Enum.zip(pairs, spans) do
-          hit? = Enum.any?(findings, &(&1.start < to and &1.start + &1.length > from))
-          {pair, if(hit?, do: :secret, else: :clean)}
+          rules =
+            for hit <- findings,
+                hit.start < to and hit.start + hit.length > from,
+                uniq: true,
+                do: hit.kind
+
+          {pair, if(rules == [], do: :clean, else: {:secret, Enum.join(rules, ", ")})}
         end
 
       {:error, {:unfinished, _why}} when left > 0 and length(pairs) > 1 ->

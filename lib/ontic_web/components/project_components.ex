@@ -821,6 +821,17 @@ defmodule OnticWeb.ProjectComponents do
             <dt class="font-semibold wrap-anywhere text-ink-2">{one.machine}</dt>
             <dd :for={say <- one.says} class="text-pretty wrap-anywhere">{say}</dd>
           </div>
+          <div :if={@facts.kept != []} id="facts-kept">
+            <dt class="font-semibold text-ink-2">
+              Kept on this machine by the check for passwords and keys
+            </dt>
+            <dd :for={fact <- @facts.kept} class="text-pretty wrap-anywhere">
+              <.link
+                navigate={"/memory?" <> URI.encode_query(fact: fact.ref)}
+                class="inline-flex min-h-(--o-hit) items-center font-semibold text-ink-2 underline decoration-line-strong underline-offset-2 hover:text-ink desk:min-h-0"
+              >{fact.ref}</.link>, rule “{fact.rule}”
+            </dd>
+          </div>
         </dl>
       </details>
       <.link

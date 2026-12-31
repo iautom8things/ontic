@@ -15,6 +15,7 @@ defmodule OnticWeb.ProjectLive.FactsLine do
 
   alias Ontic.Fleet.FactSync
   alias Ontic.Fleet.FactSync.Match
+  alias Ontic.Ontology.Sync
   alias Ontic.Stamp
 
   @typedoc "How the project stands with one machine, and whether to say that a run goes on."
@@ -28,13 +29,17 @@ defmodule OnticWeb.ProjectLive.FactsLine do
           optional(atom()) => term()
         }
 
-  @typedoc "`more` has one entry for each machine: its name and what there is to say, in sentences."
+  @typedoc """
+  `more` has one entry for each machine: its name and what there is to say, in sentences.
+  `kept` are the facts that the secret scan keeps on this machine.
+  """
   @type t :: %{
           says: String.t(),
           at: String.t() | nil,
           running?: boolean(),
           conflicts: non_neg_integer(),
-          more: [%{machine: String.t(), says: [String.t()]}]
+          more: [%{machine: String.t(), says: [String.t()]}],
+          kept: [%{ref: String.t(), rule: String.t()}]
         }
 
   @doc "Hears of each run."
@@ -56,7 +61,15 @@ defmodule OnticWeb.ProjectLive.FactsLine do
 
   @doc "Reads how the project stands with each machine."
   def put(%{assigns: %{fact_awaited: awaited}} = socket, project),
-    do: assign(socket, fact_standing: standing(project, awaited))
+    do: assign_standing(socket, project, standing(project, awaited))
+
+  # Most projects keep nothing here, and then nothing is read.
+  defp assign_standing(socket, project, standing) do
+    kept =
+      if Enum.any?(standing, &is_map_key(&1.held, "secret")), do: Sync.kept(project), else: []
+
+    assign(socket, fact_standing: standing, facts_kept: kept)
+  end
 
   @doc "A run with `machine` started or ended."
   def heard(%{assigns: %{fact_awaited: awaited}} = socket, project, machine) do
@@ -107,8 +120,8 @@ defmodule OnticWeb.ProjectLive.FactsLine do
   What to draw, or nil. `conflicts` is how many facts of the project disagree, and 0 on a
   machine that does not run its PM.
   """
-  @spec read([standing()], non_neg_integer()) :: t() | nil
-  def read(standing, conflicts) do
+  @spec read([standing()], non_neg_integer(), [map()]) :: t() | nil
+  def read(standing, conflicts, kept \\ []) do
     # That a machine does not have the project is what Set up on it says.
     case Enum.reject(standing, &(&1.reason == :none and not &1.running?)) do
       [] ->
@@ -123,6 +136,7 @@ defmodule OnticWeb.ProjectLive.FactsLine do
           at: if(running == [], do: since(level)),
           running?: running != [],
           conflicts: conflicts,
+          kept: kept,
           more: for(one <- standing, do: %{machine: one.machine, says: more(one)})
         }
     end

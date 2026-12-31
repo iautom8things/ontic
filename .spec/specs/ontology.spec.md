@@ -597,7 +597,8 @@ decisions:
     digests/2 and ids/3 compare a mark over the whole state and not
     the counts alone, since two machines that each changed a fact once have equal
     counts. A fact about a node of another domain, and one the secret scan stops,
-    stays home and is counted. One whose statement stands there in another project
+    stays home and is counted. The rule that stopped a fact is kept with it, and one that was
+    stopped before that is scanned once more. One whose statement stands there in another project
     is refused and touches nothing. A refused fact is not sent again for a day or
     until it changes. A fact brings the approved kinds and link kinds it needs.
     One whose key is unknown there is added as approved, without an item. One that

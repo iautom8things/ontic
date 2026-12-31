@@ -150,7 +150,7 @@ defmodule Ontic.Fleet.FactSync do
   def at_home(project, name) do
     secrets =
       Repo.one(
-        from h in Sync.Held,
+        from h in Sync.Held.known(),
           join: f in Ontic.Ontology.Fact,
           on: f.id == h.fact_id,
           where: f.project_id == ^project.id,
