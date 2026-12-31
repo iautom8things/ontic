@@ -98,6 +98,17 @@ defmodule Ontic.Workers.AdmissionTest do
     assert Workers.get("bw-7q2") == nil
   end
 
+  @tag spec: "ontic.workers.host"
+  test "work for the Host saved there needs no work by itself, but the switch for starts" do
+    link!(%{})
+    assert {:ok, %{admission: "accepted"}} = start("bw-9k1", place: "host")
+    assert eventually(fn -> worker!("bw-9k1").status == :started end)
+
+    link!(%{"may_start_here" => false, "spillover_here" => true})
+    assert {:ok, %{admission: "ineligible", message: why}} = start("bw-7q2", place: "host")
+    assert why =~ "does not let annex start work there."
+  end
+
   test "what a machine is short of, and unknown is never short" do
     known = &Map.merge(Capacity.unknown(), &1)
     assert Admission.short(Capacity.unknown()) == nil

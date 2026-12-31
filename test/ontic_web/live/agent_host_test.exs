@@ -205,4 +205,22 @@ defmodule OnticWeb.AgentHostTest do
 
     assert %Agent{version: 3} = Agents.get("tide-keeper")
   end
+
+  @tag spec: "ontic.workers.host"
+  test "the Worker template's page says it of workers", c do
+    annex!()
+    worker = Agents.get("worker")
+    {:ok, _} = Agents.update(:owner, worker, %{default_instance: "annex"}, worker.version)
+
+    says = fn ->
+      {:ok, page, _html} = live(c.conn, "/agents/worker")
+      for _ <- 1..3, do: render_async(page, 5_000)
+      page |> element("#agent-host-says-words") |> render()
+    end
+
+    assert says.() =~ "New workers start on this machine for now. annex runs an older Ontic."
+    known = %{"start_host" => true, "page_places" => true}
+    Store.update("annex", &%{&1 | snapshot: Map.put(&1.snapshot, "capabilities", known)})
+    assert says.() =~ "New workers start on annex when it has the repository and room."
+  end
 end

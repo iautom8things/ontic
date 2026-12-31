@@ -27,7 +27,7 @@ defmodule Ontic.Tools.Workers do
   alias Ontic.Messages.OneDomain
   alias Ontic.Projects.Project
   alias Ontic.Tools.Context
-  alias Ontic.Workers.Machines
+  alias Ontic.Workers.{Host, Machines}
 
   @impl Ontic.Tools
   def tools do
@@ -178,54 +178,100 @@ defmodule Ontic.Tools.Workers do
 
   # One that a linked machine never answered goes to that one again and nowhere else.
   defp unnamed(args, ctx) do
-    with [_ | _] = names <- Machines.names(),
-         {:ok, _post, _path, _params, _carried} <- remote_request("workers.start", args) do
-      case Enum.find(names, &sent?(&1, args, ctx)) do
-        nil ->
-          choose(args, ctx)
+    host = Host.saved()
 
-        name ->
-          with {:next, why} <- place(name, args, ctx), do: choose(args, ctx, [{name, why}])
-      end
-    else
-      _none -> start_here(args, ctx)
+    case Enum.find(Machines.names(), &sent?(&1, args, ctx)) do
+      nil ->
+        by_host(host, args, ctx, [])
+
+      ^host ->
+        ask_host(host, args, ctx, [])
+
+      name ->
+        with {:next, why} <- place(name, args, ctx, "auto"),
+             do: by_host(host, args, ctx, [{name, why}])
     end
   end
 
+  # The Host saved for workers is asked before the scheduler (ontic.workers.host).
+  defp by_host(nil, args, ctx, refused), do: choose(args, ctx, refused)
+
+  defp by_host(host, args, ctx, refused) do
+    if stays = stays(args, ctx) || work_stays(args, ctx) do
+      args |> start_here(ctx) |> refused_by(refused) |> told(Host.stayed(host, stays))
+    else
+      begins = optional(args, "from")
+
+      case Host.away(host, domain(ctx), :agent, begins, optional(args, "effort")) do
+        nil -> ask_host(host, args, ctx, refused)
+        why -> args |> choose(ctx, refused) |> told(Host.stayed(host, why))
+      end
+    end
+  end
+
+  defp ask_host(host, args, ctx, refused) do
+    case place(host, args, ctx, "host") do
+      {:next, why} ->
+        choose(args, ctx, refused ++ [{host, why}], host)
+
+      {:ok, %{"admission" => "accepted"} = body} ->
+        {:ok, said(body, "Started on #{host}, the Host saved for workers.")}
+
+      answer ->
+        answer
+    end
+  end
+
+  # A start here answers with atoms and one on a linked machine with strings.
+  defp told({:ok, %{"ticket" => _} = body}, line),
+    do: {:ok, Map.update(body, "message", line, &"#{&1} #{line}")}
+
+  defp told({:ok, body}, line), do: {:ok, Map.update(body, :message, line, &"#{&1} #{line}")}
+  defp told(answer, _line), do: answer
+
   # `refused` holds {machine, why} for each one that was asked and did not take it.
-  defp choose(args, ctx, refused \\ []) do
-    case Machines.linked(
-           domain(ctx),
-           :agent,
-           optional(args, "from"),
-           optional(args, "effort")
-         ) do
+  # `host` was asked as the Host just now, so it is not asked again.
+  defp choose(args, ctx, refused, host \\ nil) do
+    case linked_for(args, ctx, host) do
       [] ->
         args |> start_here(ctx) |> refused_by(refused)
 
       linked ->
         id = Ecto.UUID.generate()
         here = Machines.here()
-
-        stays =
-          Scheduler.stays(%{
-            sent_here?: Machines.sent_here?(ctx.session),
-            approved?: optional(args, "pm_revision") != nil,
-            crosses?: args["owner_agreed"] in [true, "true"]
-          })
-
-        start = %{work: :heavy, how: :auto, stays: stays}
+        start = %{work: :heavy, how: :auto, stays: stays(args, ctx)}
         order = Picks.choose(id, here, linked, start)
 
         # Its ticket and its repo are read only when it would leave.
-        order = if leaves?(order, here) and work_stays?(args, ctx), do: [], else: order
+        order = if leaves?(order, here) and work_stays(args, ctx) != nil, do: [], else: order
         ask(order, id, here.name, args, ctx, refused)
     end
   end
 
+  # None for a call that no linked machine can take. This one then says what is wrong with it.
+  defp linked_for(args, ctx, host) do
+    case remote_request("workers.start", args) do
+      {:ok, _post, _path, params, _carried} ->
+        domain(ctx)
+        |> Machines.linked(:agent, params["from"], params["effort"])
+        |> Enum.reject(&(&1.name == host))
+
+      {:error, _why} ->
+        []
+    end
+  end
+
+  defp stays(args, ctx) do
+    Scheduler.stays(%{
+      sent_here?: Machines.sent_here?(ctx.session),
+      approved?: optional(args, "pm_revision") != nil,
+      crosses?: args["owner_agreed"] in [true, "true"]
+    })
+  end
+
   defp leaves?([{first, _why} | _], here), do: first != here.name
 
-  defp work_stays?(args, ctx) do
+  defp work_stays(args, ctx) do
     begins = optional(args, "from")
 
     facts =
@@ -237,14 +283,14 @@ defmodule Ontic.Tools.Workers do
         ctx |> caller() |> Machines.brief(target, begins)
       end
 
-    Scheduler.stays(facts) != nil
+    Scheduler.stays(facts)
   end
 
   # Busy or not fit there: the next one. No answer there ends it, since it may run.
   defp ask([{name, why} | rest], id, here, args, ctx, refused) when name != here do
     Picks.asks(id, name)
 
-    case place(name, args, ctx) do
+    case place(name, args, ctx, "auto") do
       {:next, no} ->
         ask(rest, id, here, args, ctx, List.keystore(refused, name, 0, {name, no}))
 
@@ -280,12 +326,12 @@ defmodule Ontic.Tools.Workers do
 
   # It goes with the caller's own key and never again under the other domain's.
   # {:next, why} says that nothing runs there for this start.
-  defp place(name, args, ctx) do
+  defp place(name, args, ctx, how) do
     with {:ok, params, peer} <- placed_params(name, args, ctx) do
       request = {:post, "/workers/start", params, nil}
 
       with {:ok, _body} = answer <-
-             remote_start(ctx, peer, domain(ctx), request, notify(args["notify"]), "auto"),
+             remote_start(ctx, peer, domain(ctx), request, notify(args["notify"]), how),
            do: also_on(answer, args, name, ctx)
     else
       {:error, why} -> {:next, why}
