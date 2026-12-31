@@ -11156,7 +11156,7 @@ defmodule OnticWeb.ThreadComponents do
           collectAttachmentPreviews() {
             const previews = []
             for (const li of this.el.querySelectorAll("[data-draft-image]")) {
-              const name = li.querySelector("[data-image-name]")?.textContent?.trim() || "Image"
+              const name = li.querySelector("[data-words] [data-image-name]")?.textContent?.trim() || "Image"
               const img = li.querySelector("img")
               previews.push({kind: "image", label: name, src: img?.getAttribute("src") || null})
             }
