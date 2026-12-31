@@ -94,6 +94,7 @@ defmodule Ontic.Lint.TestsLintTest do
           "  @moduletag :ops",
           "  test \"violates every hygiene rule\" do",
           "    " <> "Application." <> "put_env(:ontic, Ontic.Foo, bar: 1)",
+          "    " <> "Ontic.TestEnv." <> "put(Ontic.Foo, bar: 1)",
           "    " <> "Ontic.DataCase.stop_sessions" <> "()",
           "    " <> "Process." <> "sleep(10)",
           "    _ = " <> "Ontic.Secrets." <> "CLI",
@@ -108,6 +109,7 @@ defmodule Ontic.Lint.TestsLintTest do
 
     error = assert_raise Mix.Error, fn -> run_lint(dir) end
     assert error.message =~ "mutates global :ontic app env"
+    assert error.message =~ "bad_async_test.exs:6: changes config for every test"
     assert error.message =~ "async: true test calls global"
     assert error.message =~ "calls sleep/1"
     assert error.message =~ "Secrets"

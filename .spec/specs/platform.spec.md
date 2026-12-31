@@ -1373,6 +1373,8 @@ decisions:
     shall stay at or above 75% async: true with a `# async: false -- <reason>`
     comment on every sync file, tests shall override app config via
     Ontic.TestEnv.put/2 rather than raw Application.put_env(:ontic, ...),
+    an async test that does so outside Ontic.DataCase and OnticWeb.ConnCase
+    shall call Ontic.TestEnv.mark_async/0, so no other test sees the value,
     async tests shall never call global stop_sessions/0, precommit tests
     shall never call Process.sleep/1 or :timer.sleep/1, and Ontic.Secrets.CLI
     and Ontic.Bw.CLI shall stay confined to their explicit boundary subsystems.

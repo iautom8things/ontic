@@ -10,6 +10,7 @@ defmodule Ontic.Parts.SnapHostTest do
   alias Ontic.Parts.{Html, Snap}
 
   setup do
+    Ontic.TestEnv.mark_async()
     # `make gates-host` puts HOME in a tmp dir; resolve the host's read-only
     # Playwright shell from the real home so host tests exercise the same
     # binary prod runs (each capture still writes only under System.tmp_dir!/0).

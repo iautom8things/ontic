@@ -9,6 +9,7 @@ defmodule Ontic.Updates.NightliesTest do
   @moduletag spec: "ontic.web.shell.req.nightly_changes"
 
   setup do
+    Ontic.TestEnv.mark_async()
     dir = Ontic.TestTmp.dir!("nightlies")
     Ontic.TestEnv.put(:nightlies_file, Path.join(dir, "nightlies.json"))
     :ok
