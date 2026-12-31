@@ -886,7 +886,8 @@ defmodule OnticWeb.InstancesComponents do
       assign(assigns,
         peer_build: Remote.peer_build(assigns.peer),
         mcpd: Remote.mcpd(assigns.peer),
-        mounts: mount_names(assigns.peer),
+        mounts: names(assigns.peer, :mounts),
+        skills: names(assigns.peer, :skills),
         check?: Remote.can?(assigns.peer, "machine_check"),
         checking?: assigns.peer.name in assigns.checking,
         transcripts: Transcripts.from_snapshot(assigns.peer[:snapshot]),
@@ -971,7 +972,7 @@ defmodule OnticWeb.InstancesComponents do
           <OnticWeb.KeptComponents.kept id="peer-sheet-kept" kept={@kept} />
         </section>
         <section
-          :if={@mcpd || @check?}
+          :if={@mcpd || @check? || @mounts != []}
           id="peer-sheet-mcp"
           class="grid grid-cols-1 gap-1.5"
         >
@@ -1000,6 +1001,12 @@ defmodule OnticWeb.InstancesComponents do
           >
             {if @checking?, do: "Checking", else: "Check now"}
           </.button>
+        </section>
+        <section :if={@skills != []} class="grid grid-cols-1 gap-1.5">
+          <h3 class="text-meta font-semibold text-graphite">Shared skills</h3>
+          <p id="peer-sheet-skills" class="text-body-sm text-ink-2 wrap-anywhere">
+            {Enum.join(@skills, ", ")}
+          </p>
         </section>
         <section :if={@transcripts != []} class="grid grid-cols-1 gap-1.5">
           <h3 class="text-meta font-semibold text-graphite">Transcripts</h3>
@@ -1058,8 +1065,8 @@ defmodule OnticWeb.InstancesComponents do
     """
   end
 
-  defp mount_names(peer) do
-    case Remote.catalog(peer, :mounts) do
+  defp names(peer, kind) do
+    case Remote.catalog(peer, kind) do
       {:reporting, names} -> names
       _unknown -> []
     end

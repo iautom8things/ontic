@@ -56,7 +56,7 @@ defmodule OnticWeb.LinkedNotListedTest do
     render_async(view)
 
     line =
-      "Agents, tickets, facts, sessions, skills and MCP servers on cedar are not listed here."
+      "Agents, tickets, facts and sessions on cedar are not listed here."
 
     assert has_element?(view, "#palette-not-listed", line)
   end

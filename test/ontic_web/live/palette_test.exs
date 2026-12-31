@@ -413,6 +413,47 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-options [role=group] h3", "MCP servers")
   end
 
+  @tag spec: "ontic.web.shell.req.palette"
+  test "a skill and an MCP server that only a linked machine has open that machine", %{conn: conn} do
+    skill = %{name: "harbor-notes", description: nil, path: "/s", manual?: false, link: nil}
+    Ontic.HostCatalog.put_for_test(%{skills: [skill], mounts: []})
+    Ontic.FleetStub.use_stub!()
+    has = %{"skills" => ["harbor-notes", "harbor-tides"], "mounts" => ["harbor-crm"]}
+
+    for {name, status, can} <- [
+          {"annex", :online, has},
+          # An older Ontic, one out of reach and one that is switched off name none.
+          {"birch", :online, %{}},
+          {"cedar", :offline, has},
+          {"elm", :online, has}
+        ],
+        do:
+          Ontic.FleetStub.peer!(name, %{
+            status: status,
+            enabled: name != "elm",
+            snapshot: %{"capabilities" => can}
+          })
+
+    {:ok, view, _html} = live(conn, ~p"/workers")
+    search_palette(view, "harbor")
+
+    there = "a[href='/instances?tab=machines&item=annex']"
+    assert has_element?(view, "#palette-skills-annex-harbor-tides #{there}", "annex")
+    assert has_element?(view, "#palette-mcp-servers-annex-harbor-crm #{there}", "annex")
+
+    # What this machine has too is one row, its own.
+    assert labels(view, "#palette-group-skills") == ["harbor-notes", "harbor-tides"]
+    assert labels(view, "#palette-group-mcp-servers") == ["harbor-crm"]
+
+    line = "Skills and MCP servers on birch and cedar are not listed here."
+    assert has_element?(view, "#palette-no-catalog", line)
+
+    {:ok, view, _html} = live(conn, ~p"/instances?tab=machines&item=annex")
+    render_async(view)
+    assert has_element?(view, "#peer-sheet-skills", "harbor-notes, harbor-tides")
+    assert has_element?(view, "#peer-sheet-mounts", "harbor-crm")
+  end
+
   @tag spec: "ontic.web.shell.req.palette_streaming"
   test "more sessions fetches beyond twelve and a new query resets the group", %{conn: conn} do
     seeded = ToolsHelpers.seed!()
