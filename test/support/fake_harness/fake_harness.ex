@@ -388,10 +388,10 @@ defmodule Ontic.FakeHarness do
   def entries(log, type) do
     case File.read(log) do
       {:ok, text} ->
-        # The fake may be midway through its last line, which has no newline yet.
+        # The fake may be midway through its last line, which has no newline yet. A fake that was
+        # killed leaves a piece of a line, which is no entry.
         for line <- text |> String.split("\n") |> Enum.drop(-1),
-            line != "",
-            %{^type => entry} = map <- [Jason.decode!(line)],
+            {:ok, %{^type => entry} = map} <- [Jason.decode(line)],
             do:
               if(is_map(entry), do: entry, else: %{"value" => entry})
               |> Map.put("session", map["session"])

@@ -67,7 +67,9 @@ def log(entry):
     if LOG:
         entry["session"] = SESSION
         with open(LOG, "a") as f:
-            f.write(json.dumps(entry) + "\n")
+            # A test can kill a fake in the middle of a line. The newline in front keeps the
+            # next entry, of this fake or another, off the piece that is left.
+            f.write("\n" + json.dumps(entry) + "\n")
 
 
 def out(obj):

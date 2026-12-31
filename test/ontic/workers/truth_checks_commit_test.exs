@@ -86,7 +86,7 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
         Apply.submit(session.id, @patch, check)
       end)
 
-    assert Ontic.RuntimeCase.eventually(fn -> File.exists?(Path.join(git, "writing")) end)
+    writing!(patch, Path.join(git, "writing"))
 
     # Each writer has a connection of its own, so a lock held through Git's work
     # would keep it waiting.
@@ -151,6 +151,21 @@ defmodule Ontic.Workers.TruthChecksCommitTest do
 
     assert {:ok, ^existing} = Task.await(creator)
     refute Ontology.node_named("decision", nickname, domain: :work, aliases: false)
+  end
+
+  # Waits until Git writes. The patch runs many Git commands before that, one after the other, and
+  # ends by itself when they take too long, so its end is the only limit here.
+  defp writing!(patch, file) do
+    cond do
+      File.exists?(file) ->
+        :ok
+
+      ended = Task.yield(patch, 20) ->
+        flunk("The patch ended before Git wrote: #{inspect(ended)}")
+
+      true ->
+        writing!(patch, file)
+    end
   end
 
   defp blocked_task(repo, fun) do

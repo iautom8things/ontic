@@ -45,6 +45,12 @@ defmodule Ontic.Events.LinkedTest do
 
   defp connect!, do: FleetStub.loop!("annex")
 
+  # A page asks annex for names only once its first snapshot is here, which comes after the link
+  # is open.
+  defp known!,
+    do:
+      assert(eventually(fn -> match?(%{status: :online, snapshot: %{}}, Store.get("annex")) end))
+
   # A request of annex under one of its keys.
   defp call(key, method, path, params) do
     %{Phoenix.ConnTest.build_conn() | host: "127.0.0.1"}
@@ -336,6 +342,7 @@ defmodule Ontic.Events.LinkedTest do
   @tag spec: "ontic.web.shell.req.subscribe_sheet"
   test "the drawer on the page offers a login of a linked machine for an agent here", ctx do
     connect!()
+    known!()
     %{conn: conn} = register_and_log_in_owner(%{conn: Phoenix.ConnTest.build_conn()})
     {:ok, view, _html} = live(conn, "/watches")
     render_async(view)
@@ -357,7 +364,7 @@ defmodule Ontic.Events.LinkedTest do
   @tag spec: ["ontic.web.shell.req.subscribe_sheet", "ontic.web.shell.req.linked_logins"]
   test "the drawer subscribes an agent of a linked machine to a login of that machine", ctx do
     connect!()
-    assert eventually(fn -> match?(%{status: :online, snapshot: %{}}, Store.get("annex")) end)
+    known!()
     %{conn: conn} = register_and_log_in_owner(%{conn: Phoenix.ConnTest.build_conn()})
     {:ok, view, _html} = live(conn, "/watches")
     render_async(view)
