@@ -107,7 +107,7 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.threads",
-        "Search the threads in #{Ontic.Identity.display_name()}'s sidebar: canonical agent chats, project and standalone threads, and workers that run, are stuck or wait on them. Each row has its title, its description when it has one, its handle (to, which messages.send takes), its agent, project, presence and last activity, and lead true when it is the PM of its project. Waiting, working and stuck threads come first, then the most recently active. A work session sees only work threads. Name instance to list the threads on another of #{Ontic.Identity.display_name()}'s machines. Then read_at says when it answered.",
+        "Search the threads in #{Ontic.Identity.display_name()}'s sidebar: canonical agent chats, project and standalone threads, and workers that run, are stuck or wait on them. Each row has its title, its description when it has one, its handle (to, which messages.send takes), its agent, project, presence and last activity, and lead true when it is the PM of its project. Waiting, working and stuck threads come first, then the most recently active. A work session sees only work threads. Name instance to list the threads on another of #{Ontic.Identity.display_name()}'s machines. Then read_at says when it answered, group is the thread's group there and group_here the one it is in on this machine.",
         %{
           "q" =>
             str(
@@ -126,8 +126,12 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.since",
-        "What changed since a time: each change with when, who and why, newest first, at most 50, plus the total.",
-        %{"since" => str("ISO 8601 time. Default: 24 hours ago.")}
+        "What changed since a time: each change with when, who and why, newest first, at most 50, plus the total." <>
+          @elsewhere,
+        %{
+          "instance" => Elsewhere.instance(),
+          "since" => str("ISO 8601 time. Default: 24 hours ago.")
+        }
       ),
       tool(
         "status.project",
@@ -194,38 +198,8 @@ defmodule Ontic.Tools.Status do
     end
   end
 
-  def call("status.since", args, ctx) do
-    with {:ok, since} <- time(args, "since") do
-      since = since || DateTime.add(ctx.now, -1, :day)
-
-      query =
-        from(c in Change, where: c.at > ^since and c.at <= ^ctx.now)
-        |> change_scope(ctx)
-        |> about_scope(ctx)
-
-      total = Repo.aggregate(query, :count)
-
-      changes =
-        from(c in query, order_by: [desc: c.at], limit: @list_cap)
-        |> Repo.all()
-
-      names = agent_names(changes)
-      about = about(Enum.map(changes, & &1.id))
-      seen = seen(about, ctx)
-
-      {:ok,
-       %{
-         since: since,
-         total: total,
-         changes:
-           Enum.map(changes, fn c ->
-             %{at: c.at, who: who(c, names), turn: c.turn_seq}
-             |> Map.merge(what(c, Map.get(about, c.id), seen))
-             |> Map.reject(fn {_k, v} -> is_nil(v) end)
-           end)
-       }}
-    end
-  end
+  def call("status.since", args, ctx),
+    do: Elsewhere.read("status.since", args, ctx, "changes", fn -> since(args, ctx, nil) end)
 
   def call("status.project", args, ctx) do
     with {:ok, key} <- required(args, "project") do
@@ -278,6 +252,39 @@ defmodule Ontic.Tools.Status do
       end)
 
     {:ok, %{self: local_name, instances: [self_entry | peers]}}
+  end
+
+  defp since(args, ctx, link) do
+    with {:ok, since} <- time(args, "since") do
+      since = since || DateTime.add(ctx.now, -1, :day)
+
+      query =
+        from(c in Change, where: c.at > ^since and c.at <= ^ctx.now)
+        |> change_scope(ctx, link)
+        |> about_scope(ctx)
+
+      total = Repo.aggregate(query, :count)
+
+      changes =
+        from(c in query, order_by: [desc: c.at], limit: @list_cap)
+        |> Repo.all()
+
+      names = agent_names(changes, link)
+      about = about(Enum.map(changes, & &1.id))
+      seen = about |> seen(ctx) |> of_link_nodes(link)
+
+      {:ok,
+       %{
+         since: since,
+         total: total,
+         changes:
+           Enum.map(changes, fn c ->
+             %{at: c.at, who: who(c, names, link), turn: c.turn_seq}
+             |> Map.merge(what(c, Map.get(about, c.id), seen))
+             |> Map.reject(fn {_k, v} -> is_nil(v) end)
+           end)
+       }}
+    end
   end
 
   defp operator_there(peer, ctx) do
@@ -945,7 +952,8 @@ defmodule Ontic.Tools.Status do
              Elsewhere.ask(instance, "/threads", remote_params(args), ctx, "threads") do
         case answer do
           %{"threads" => rows} when is_list(rows) ->
-            {:ok, %{answer | "threads" => Enum.map(rows, &prefixed(&1, instance))}}
+            groups = ThreadGroups.there(instance, work: Context.work?(ctx))
+            {:ok, %{answer | "threads" => Enum.map(rows, &prefixed(&1, instance, groups))}}
 
           _none ->
             {:error, "#{instance} answered with no list of threads."}
@@ -954,24 +962,28 @@ defmodule Ontic.Tools.Status do
     end
   end
 
-  defp prefixed(%{"to" => to} = row, instance) when is_binary(to),
-    do:
-      Map.merge(row, %{
-        "to" => instance <> "/" <> to,
-        "path" => Render.path(:chat, {instance, to})
-      })
+  defp prefixed(%{"to" => to} = row, instance, groups) when is_binary(to) do
+    named = %{"to" => instance <> "/" <> to, "path" => Render.path(:chat, {instance, to})}
+    row = Map.merge(row, named)
+    if group = groups[to], do: Map.put(row, "group_here", group), else: row
+  end
 
-  defp prefixed(row, _instance), do: row
+  defp prefixed(row, _instance, _groups), do: row
 
   ## What another machine reads here
 
   @doc """
-  What `tool` (waiting, workers, sessions or usage) answers here for a caller on another machine
+  What `tool` (waiting, workers, sessions, usage or since) answers here for a caller on another machine
   (`/peer/v1/agent`): what a `work_only` caller, or a personal one, sees at `now`. `link` is the
   one domain that the link to that machine serves, if it serves one. Then nothing goes out that
   is not known to be of that domain, and no name of an agent or a login that is not.
   """
-  @spec for_link(:waiting | :workers | :sessions | :usage, map(), DateTime.t(), keyword()) ::
+  @spec for_link(
+          :waiting | :workers | :sessions | :usage | :since,
+          map(),
+          DateTime.t(),
+          keyword()
+        ) ::
           {:ok, map()} | {:error, String.t()}
   def for_link(tool, args, %DateTime{} = now, opts) do
     scope = if opts[:work_only], do: {:agent, :work}, else: {:agent, :personal}
@@ -981,6 +993,7 @@ defmodule Ontic.Tools.Status do
       :waiting -> {:ok, waiting(ctx, opts[:link])}
       :workers -> {:ok, worker_sessions(ctx, opts[:link])}
       :sessions -> sessions(args, ctx, opts[:link])
+      :since -> since(args, ctx, opts[:link])
       :usage -> {:ok, Limits.read_for(opts[:link] || if(opts[:work_only], do: :work))}
     end
   end
@@ -1296,18 +1309,21 @@ defmodule Ontic.Tools.Status do
   # repeated assert, say) shows nothing, and its reason can quote a value
   # the owner has since retired. A work session also needs every row in a work
   # project.
-  defp change_scope(query, ctx) do
+  defp change_scope(query, ctx, link) do
+    only = link || if(Context.work?(ctx), do: :work)
+
     query =
       from(c in query,
         where: fragment("EXISTS (SELECT 1 FROM change_rows r WHERE r.change_id = ?)", c.id)
       )
 
-    if Context.work?(ctx) do
+    if only do
       from(c in query,
         where:
           fragment(
-            "NOT EXISTS (SELECT 1 FROM change_rows r LEFT JOIN projects p ON p.id = r.project_id WHERE r.change_id = ? AND (p.id IS NULL OR p.domain <> 'work'))",
-            c.id
+            "NOT EXISTS (SELECT 1 FROM change_rows r LEFT JOIN projects p ON p.id = r.project_id WHERE r.change_id = ? AND (p.id IS NULL OR p.domain <> ?))",
+            c.id,
+            ^to_string(only)
           )
       )
     else
@@ -1496,6 +1512,15 @@ defmodule Ontic.Tools.Status do
     }
   end
 
+  # A link for one domain gets no name of a node that is not known to be of it.
+  defp of_link_nodes(seen, nil), do: seen
+
+  defp of_link_nodes(seen, link) do
+    ids = Map.keys(seen.nodes)
+    known = Repo.all(from n in Node, where: n.id in ^ids and n.domain == ^link, select: n.id)
+    %{seen | nodes: Map.take(seen.nodes, known)}
+  end
+
   # A change about nothing reads as its reason. One about facts or nodes
   # reads as the ones that still stand, since its reason can quote a value
   # or a name the owner has since retired.
@@ -1533,10 +1558,18 @@ defmodule Ontic.Tools.Status do
 
   defp age_days(at, now), do: div(DateTime.diff(now, at, :second), 86_400)
 
-  defp agent_names(changes) do
+  defp agent_names(changes, link) do
     refs = for %Change{actor_kind: :agent, actor_id: id} <- changes, do: id
-    Map.new(Agents.actors(refs), fn {ref, agent} -> {ref, agent.name} end)
+    actors = Agents.actors(refs)
+    closed = Shared.unnamed(link, for({_ref, agent} <- actors, do: agent.id))
+    for {ref, agent} <- actors, agent.id not in closed, into: %{}, do: {ref, agent.name}
   end
+
+  # Another machine never reads the name of a third one.
+  defp who(%Change{actor_kind: :remote_agent}, _names, link) when link != nil,
+    do: "An agent on another machine"
+
+  defp who(change, names, _link), do: who(change, names)
 
   defp who(%Change{actor_kind: :owner}, _names),
     do: "#{Ontic.Identity.display_name()}"

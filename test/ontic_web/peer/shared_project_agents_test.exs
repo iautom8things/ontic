@@ -344,8 +344,11 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
           assert(json_response(deliver(to), 422)["error"] == "No agent or session goes by #{to}.")
 
     # Any other thread goes by its id alone.
-    thread!(c.opened, c.pm, "A plan")
-    assert json_response(deliver("A plan"), 422)["error"] == "No agent or session goes by A plan."
+    thread = thread!(c.opened, c.pm, "A plan")
+    thread!(c.closed, c.clerk, "A plan")
+
+    assert json_response(deliver("A plan"), 422)["error"] ==
+             "No agent or session goes by A plan. Nearest: A plan (#{Ontic.Instances.name()}/#{thread.id})."
 
     {:ok, _} = Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => false})
 

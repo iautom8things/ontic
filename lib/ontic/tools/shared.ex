@@ -4,6 +4,7 @@ defmodule Ontic.Tools.Shared do
 
   import Ontic.Tools.Schema
   alias Ontic.Tools.Context
+  alias Ontic.Tools.Status.Elsewhere
 
   alias Ontic.{Projects, Shared}
   alias Ontic.Projects.Project
@@ -22,7 +23,11 @@ defmodule Ontic.Tools.Shared do
         }),
         ["name", "text"]
       ),
-      tool("shared.list", "List a project's shared documents and who wrote them.", @project)
+      tool(
+        "shared.list",
+        "List a project's shared documents and who wrote them. Name instance and project for those on another machine. Only their names come, so ask the project's PM there for a text.",
+        Map.put(@project, "instance", Elsewhere.instance())
+      )
     ]
   end
 
@@ -35,8 +40,14 @@ defmodule Ontic.Tools.Shared do
   end
 
   def call("shared.list", args, ctx) do
-    with {:ok, project} <- project(args, ctx), do: Shared.list(project)
+    Elsewhere.read("shared.list", args, ctx, "shared documents", fn ->
+      with {:ok, project} <- project(args, ctx), do: Shared.list(project)
+    end)
   end
+
+  @doc "The documents of `project`, as `shared.list` has them."
+  @spec listed(Project.t()) :: {:ok, map()} | {:error, String.t()}
+  def listed(project), do: Shared.list(project)
 
   defp project(args, ctx) do
     case optional(args, "project") do

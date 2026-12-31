@@ -245,6 +245,26 @@ defmodule Ontic.Messages.OneDomainTest do
       assert [%{by: :peer}] = inbox(session)
     end
 
+    @tag spec: "ontic.tools.near_names"
+    test "hears the nearest names it may read, and none of a closed project", c do
+      {:ok, _} = Ontic.Threads.create(c.seeded.triage, %{title: "Nightly report"}, by: :owner)
+      {:ok, _} = Ontic.Threads.create(c.project, %{title: "Nightly diary"}, by: :owner)
+      assert {:error, said} = from_annex("nightly")
+
+      assert said =~
+               "No agent or session goes by nightly. Nearest: Nightly report (homebox/"
+
+      refute said =~ "diary"
+
+      # Nothing is guessed, also when one alone fits.
+      assert {:error, "No agent or session goes by report nightly. Nearest: " <> _} =
+               from_annex("report nightly")
+
+      open!(c.project)
+      assert {:error, said} = from_annex("nightly")
+      assert said =~ "diary" and said =~ "report"
+    end
+
     test "starts no ended worker for a message", %{seeded: s, project: project} do
       open!(project)
       ended = worker!(s.pm, project, :ended)

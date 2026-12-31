@@ -272,6 +272,15 @@ defmodule Ontic.Fleet.LineTest do
     assert {422, body} = ask.("work")
     assert Jason.decode!(body)["error"] == Instances.refusal("annex", :ask)
 
+    # As the route does, a refused list names the PMs that may still be written to.
+    entry!(%{"may_ask_here" => false, "may_write_here" => true})
+    refused = %{"kind" => "threads", "domain" => "work", "params" => %{}}
+    assert {422, body} = Line.answer("annex", refused)
+    assert body =~ "You can write to these PMs (leads) there: homebox/"
+    entry!(%{"may_ask_here" => false, "may_write_here" => false})
+    assert {422, body} = Line.answer("annex", refused)
+    assert Jason.decode!(body)["error"] == Instances.refusal("annex", :ask)
+
     # Only the answer for asking counts, not the one for the whole link.
     entry!(%{"may_call_here" => false, "may_ask_here" => true})
     threads = %{"kind" => "threads", "domain" => "work", "params" => %{}}

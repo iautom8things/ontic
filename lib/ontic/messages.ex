@@ -62,6 +62,8 @@ defmodule Ontic.Messages do
 
   @personal_project "a personal project"
   @loop_threshold 25
+  # How alike a name has to be to be told as one that was meant.
+  @alike 0.8
   @no_personal_files "A file from a personal chat does not go to an agent that works in work. Send text only."
   @ended_error {:error, "That session has ended and cannot take messages."}
 
@@ -871,6 +873,35 @@ defmodule Ontic.Messages do
   # A link with one domain hears the same of nobody and of a closed one, and it hears it before
   # a file lands. What it does not see takes no name from what it does.
   defp resolve_for(instance, domain, to, files?) do
+    with {:error, why} <- found_for(instance, domain, to, files?) do
+      {:error, if(why == nobody(to), do: why <> nearest_for(instance, domain, to), else: why)}
+    end
+  end
+
+  # The names that have every word of `to`, for a sender that may read the threads here. Only
+  # those of a project it sees, so nothing tells of another. It has to send again: nothing is
+  # guessed.
+  defp nearest_for(instance, domain, to) do
+    if Ontic.UUID.cast_text(to) == :error and Ontic.Instances.may_ask_here?(instance) do
+      only = Ontic.Instances.only_domain(instance)
+      shared = Shared.with_link(only)
+
+      seen? = fn
+        %{project: nil} -> false
+        one when only != nil -> open?(one, only, shared)
+        one -> domain == :personal or one.project.domain == :work
+      end
+
+      (chat_agents() ++ open_threads(true))
+      |> Enum.filter(&(fits?(&1, to) and seen?.(&1)))
+      |> Enum.map(&%{&1 | to: "#{Ontic.Instances.name()}/#{&1.to}"})
+      |> nearest(to)
+    else
+      ""
+    end
+  end
+
+  defp found_for(instance, domain, to, files?) do
     case Outbox.pull_policy(instance) do
       {:configured, [_only]} = policy ->
         with {:ok, requested} <- resolve_open(to, domain),
@@ -1574,8 +1605,6 @@ defmodule Ontic.Messages do
 
   # What the sender sees that has the words of `to` in its name, or an id that starts
   # with it. Only one goes: two are listed, and so are the names most like `to`.
-  @alike 0.8
-
   defp near(to, titles) do
     known = Enum.filter(chat_agents() ++ open_threads(true), &seen?(&1, titles))
 
