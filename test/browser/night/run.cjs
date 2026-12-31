@@ -1069,6 +1069,23 @@ const checks = [
     await page.locator("#thread").getByText("Count the paper lists").filter({visible: true}).first().waitFor()
     await page.screenshot({path: path.join(proof, "linked-lines-worker.png")})
   }},
+  {name: "a linked thread shows the pull request it watches", async run({page, open}) {
+    await open("Open the new till")
+    await page.getByText("I watch the pull request.").first().waitFor()
+    for (const [width, height] of [[1280, 900], [390, 844]]) {
+      await page.setViewportSize({width, height})
+      await wait(1500)
+      await page.screenshot({path: path.join(proof, "linked-pr-" + width + ".png")})
+    }
+    await page.setViewportSize({width: 1280, height: 900})
+    const card = page.locator("#entries [data-pr-receipt]")
+    await card.waitFor({timeout: 10000})
+    must((await card.innerText()).includes("Watching acme/payments-api #41"), "The card reads " + await card.innerText())
+    await card.locator("[data-check-strip]").click()
+    await page.locator("#thread-inspector").getByText("payments-api").first().waitFor()
+    await wait(500)
+    await page.screenshot({path: path.join(proof, "linked-pr-ledger.png")})
+  }},
   {name: "a linked thread in a hidden window keeps its reply unread", async run({page, other, open}) {
     const unread = async () => (await other({unread: "Garden lead"})).unread
     const window = hidden => page.evaluate(hidden => {

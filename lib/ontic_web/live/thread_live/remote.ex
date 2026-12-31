@@ -120,7 +120,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias OnticWeb.{ObjectComponents, PartComponents, ThreadLive}
   alias OnticWeb.Live.Shell
   alias OnticWeb.LiveReply
-  alias OnticWeb.Components.{LinkedAgentSheet, SideChatComponents, WatchPrSheet}
+  alias OnticWeb.Components.{LinkedAgentSheet, PrComponents, SideChatComponents, WatchPrSheet}
 
   alias OnticWeb.ThreadLive.{
     Act,
@@ -133,6 +133,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemoteAgent,
     RemoteArtifacts,
     RemoteLines,
+    RemotePullRequests,
     RemoteTabs,
     RemoteUsage,
     Thread
@@ -303,7 +304,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       read.entries
       |> Enum.map(&asked(&1, id))
       |> RemoteLines.with_started(only)
-      |> Enum.flat_map(&entry_json/1)
+      |> Enum.flat_map(&json(&1, id))
 
     # A conversation that a fresh session began opens with the line that says so.
     entries = if read.top?, do: RemoteLines.fresh(List.last(read.store)) ++ entries, else: entries
@@ -1181,8 +1182,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   @spec step(Entries.t(), map(), String.t() | nil) :: {Entries.t(), [map()]}
   def step(state, stamped, id \\ nil) do
     {state, changed} = Entries.step(state, stamped)
-    {state, changed |> Enum.map(&asked(&1, id)) |> Enum.flat_map(&entry_json/1)}
+    {state, changed |> Enum.map(&asked(&1, id)) |> Enum.flat_map(&json(&1, id))}
   end
+
+  @doc "An entry of the session `id` as JSON, with the pull requests whose card stands after it."
+  @spec json(map(), String.t() | nil) :: [map()]
+  def json(entry, id), do: entry_json(entry) ++ RemoteLines.pull_requests(entry, id)
 
   # A part that just ran, with what its call asked for in the live session `id`.
   defp asked(%{type: :part, input: nil} = entry, id) when is_binary(id) do
@@ -1204,10 +1209,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp asked(entry, _id), do: entry
 
   @doc "Ends the open turn in `state` as the session goes idle: its run and closed messages."
-  @spec finish(Entries.t()) :: {Entries.t(), [map()]}
-  def finish(state) do
+  @spec finish(Entries.t(), String.t() | nil) :: {Entries.t(), [map()]}
+  def finish(state, id \\ nil) do
     {state, changed} = Entries.finish(state, DateTime.utc_now())
-    {state, Enum.flat_map(changed, &entry_json/1)}
+    {state, Enum.flat_map(changed, &json(&1, id))}
   end
 
   @doc """
@@ -1294,6 +1299,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       # Find in this thread while it is open, and what each entry this page drew says.
       search: nil,
       said: %{},
+      # The cards of pull requests among them, by id (`RemotePullRequests`).
+      cards: %{},
       # The rows of those entries, oldest first.
       rows: [],
       # The pictures, charts, widgets and files among them by id, as {state, entry}: :far from
@@ -1599,7 +1606,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       rows: if(where == :above, do: new ++ rows, else: rows ++ new),
       said:
         Enum.into(entries, said, &{"entry-" <> &1.id, {if(!open?(&1), do: &1[:text]), &1[:at]}}),
-      newest: Enum.max(List.wrap(newest) ++ times, DateTime, fn -> nil end)
+      newest: Enum.max(List.wrap(newest) ++ times, DateTime, fn -> nil end),
+      cards: RemotePullRequests.keep(socket.assigns.remote.cards, entries)
     )
     |> place_shown(entries)
   end
@@ -1732,7 +1740,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     socket
-    |> put(rows: [], said: %{}, first_day: first, last_day: last)
+    |> put(rows: [], said: %{}, cards: %{}, first_day: first, last_day: last)
     |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"], earlier: false)
     |> put(newer: page["newer"] || :end, newer_loading: false, find: nil)
     |> put(jumps: socket.assigns.remote.jumps + 1)
@@ -1755,7 +1763,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp to_the_end(%{assigns: %{remote: remote}} = socket) do
     socket
-    |> put(rows: [], said: %{}, newer: nil, newer_loading: false, earlier: false)
+    |> put(rows: [], said: %{}, cards: %{})
+    |> put(newer: nil, newer_loading: false, earlier: false)
     |> put(jumps: remote.jumps + 1, returning: true)
     |> draw_kept(Store.page(remote.instance, remote.slug))
     |> put_kept()
@@ -2096,7 +2105,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_info(:place_done, socket), do: {:noreply, put(socket, place: false)}
 
   def handle_info({:domain_focus_changed, _focus}, socket),
-    do: {:noreply, socket |> refresh_worker() |> put_limits()}
+    do: {:noreply, socket |> refresh_worker() |> put_limits() |> refresh_cards()}
 
   def handle_info(:fleet_refreshed, %{assigns: %{remote: remote}} = socket) do
     peer = Store.get(remote.instance)
@@ -2126,10 +2135,20 @@ defmodule OnticWeb.ThreadLive.Remote do
           socket
       end
 
-    {:noreply, socket |> refresh_worker() |> put_limits() |> read_tab_later()}
+    {:noreply, socket |> refresh_worker() |> put_limits() |> refresh_cards() |> read_tab_later()}
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # The checks of a pull request moved there.
+  defp refresh_cards(%{assigns: %{remote: remote, domain_focus: focus}} = socket) do
+    for card <- RemotePullRequests.changed(remote, focus), reduce: socket do
+      socket ->
+        socket
+        |> put(cards: Map.put(socket.assigns.remote.cards, card.id, card))
+        |> stream_insert(:entries, card, update_only: true)
+    end
+  end
 
   defp listed?(%{instance: instance, slug: slug}) do
     peers = List.wrap(Store.get(instance))
@@ -2468,7 +2487,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         {lined, first, last} = with_days(entries)
 
         socket
-        |> put(first_day: first, last_day: last, said: %{}, rows: [], newest: nil)
+        |> put(first_day: first, last_day: last, said: %{}, cards: %{}, rows: [], newest: nil)
         |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"])
         |> drew(entries)
         |> LiveReply.forget()
@@ -2512,6 +2531,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     day = entry[:at] && Stamp.local_date(entry.at)
 
     cond do
+      RemotePullRequests.twice?(remote.cards, entry) ->
+        socket
+
       day == nil or (remote.last_day != nil and Date.compare(day, remote.last_day) != :gt) ->
         LiveReply.draw(
           socket,
@@ -2725,10 +2747,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     remote = socket.assigns.remote
     in_blocks = socket.private[:block_replies] || MapSet.new()
 
-    for entry <- decoded(entries, remote.instance) do
-      entry = filled(entry, remote)
-      if entry.id in in_blocks, do: %{entry | render_blocks: true}, else: entry
-    end
+    entries =
+      for entry <- decoded(entries, remote.instance) do
+        entry = filled(entry, remote)
+        if entry.id in in_blocks, do: %{entry | render_blocks: true}, else: entry
+      end
+
+    RemotePullRequests.fill(entries, remote, socket.assigns.domain_focus)
   end
 
   @doc "`entries` as `instance` sent them, for the thread's components."
@@ -2861,6 +2886,17 @@ defmodule OnticWeb.ThreadLive.Remote do
       answer: answer(json["answer"]),
       at: time(json["at"])
     }
+
+  defp decode("pull_request", json, _instance) do
+    %{
+      id: json["id"],
+      type: :pull_request,
+      watch: if(is_binary(json["watch"]), do: json["watch"]),
+      pull_request: {json["repo"], json["number"]},
+      group: nil,
+      at: time(json["at"])
+    }
+  end
 
   defp decode("shown", json, instance), do: shown(json["kind"], json, instance)
   defp decode(_type, _json, _instance), do: nil
@@ -4142,6 +4178,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     socket =
       lined
+      |> Enum.reject(&RemotePullRequests.twice?(remote.cards, &1))
       |> Enum.reverse()
       |> Enum.reduce(meet_days(socket, last), &stream_insert(&2, :entries, &1, at: 0))
       |> put(first_day: first || socket.assigns.remote.first_day)
@@ -5004,6 +5041,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   data-provisional={entry[:provisional]}
                   data-row={ThreadComponents.row_kind(entry)}
                   data-copy-row={entry[:reply_run] != nil}
+                  hidden={entry.type == :pull_request and entry.group == nil}
                   class="min-w-0"
                 >
                   <.run_line
@@ -5012,6 +5050,11 @@ defmodule OnticWeb.ThreadLive.Remote do
                     thread={@voice}
                     href={activity?(@remote) && activity_path(@remote, entry.id)}
                   />
+                  <PrComponents.inline_receipt
+                    :if={entry.type == :pull_request and entry.group != nil}
+                    id={entry.id}
+                    group={entry.group}
+                  />
                   <.not_shown
                     :if={entry.type == :not_shown}
                     entry={entry}
@@ -5019,7 +5062,10 @@ defmodule OnticWeb.ThreadLive.Remote do
                   />
                   <.waiting :if={waits?(entry)} entry={entry} thread={@voice} />
                   <.entry
-                    :if={entry.type not in [:remote_run, :not_shown] and not waits?(entry)}
+                    :if={
+                      entry.type not in [:remote_run, :pull_request, :not_shown] and
+                        not waits?(entry)
+                    }
                     entry={entry}
                     facts={entry[:facts] || %{}}
                     links={OnticWeb.Entities.linked(@remote.instance)}

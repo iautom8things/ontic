@@ -4133,23 +4133,27 @@ defmodule OnticWeb.ThreadLive do
       else: Enum.find(groups, &(&1.key == pr_key))
   end
 
-  defp sent_pr_watch_id(%{id: "sent-pr-watch-" <> rest}) when byte_size(rest) >= 36 do
+  @doc "The id of the pull request watch that sent the entry, or nil."
+  @spec sent_pr_watch_id(map()) :: String.t() | nil
+  def sent_pr_watch_id(%{id: "sent-pr-watch-" <> rest}) when byte_size(rest) >= 36 do
     case Ecto.UUID.cast(binary_part(rest, 0, 36)) do
       {:ok, uuid} -> uuid
       :error -> nil
     end
   end
 
-  defp sent_pr_watch_id(_), do: nil
+  def sent_pr_watch_id(_), do: nil
 
-  defp sent_pr_key(%{text: text}) when is_binary(text) do
+  @doc "The repository and the number that a pull request watch's message names, or nil."
+  @spec sent_pr_key(map()) :: {String.t(), integer()} | nil
+  def sent_pr_key(%{text: text}) when is_binary(text) do
     case Regex.run(~r/^PR watch:\s+([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)#(\d+)\b/, text) do
       [_, slug, num] -> {String.downcase(slug), String.to_integer(num)}
       _ -> nil
     end
   end
 
-  defp sent_pr_key(_), do: nil
+  def sent_pr_key(_), do: nil
 
   defp proposals(socket), do: Map.get(socket.assigns, :proposals, %{})
 

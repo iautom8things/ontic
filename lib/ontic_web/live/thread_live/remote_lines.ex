@@ -157,6 +157,40 @@ defmodule OnticWeb.ThreadLive.RemoteLines do
     placed
   end
 
+  @doc """
+  Where the card of a pull request stands: after the turn whose call began to watch it in the
+  session `id`, and after a message its watch sent. The reading machine has the pull request's
+  state from its snapshot, so this names the watch alone, or the pull request where a stored
+  message lost the watch.
+  """
+  @spec pull_requests(map(), String.t() | nil) :: [map()]
+  def pull_requests(%{type: :run, calls: calls, at: at}, id) when is_list(calls) do
+    for %{tool: "pr.watch", status: :completed} = call <- calls,
+        watch = call[:pr_watch_id] || began(id, call.call_id),
+        uniq: true,
+        do: pull_request(watch, %{"watch" => watch}, at)
+  end
+
+  def pull_requests(%{type: :sent, at: at} = entry, _id) do
+    case {ThreadLive.sent_pr_watch_id(entry), ThreadLive.sent_pr_key(entry)} do
+      {nil, nil} -> []
+      {nil, {repo, n}} -> [pull_request("#{repo}-#{n}", %{"repo" => repo, "number" => n}, at)]
+      {watch, _key} -> [pull_request(watch, %{"watch" => watch}, at)]
+    end
+  end
+
+  def pull_requests(_entry, _id), do: []
+
+  defp began(nil, _call), do: nil
+
+  defp began(id, call) do
+    with %{output: output} <- Runtime.Session.call_detail(id, call),
+         do: Entries.pr_watch_id_from_output(output)
+  end
+
+  defp pull_request(key, names, at),
+    do: Map.merge(names, %{"id" => "pr-" <> key, "type" => "pull_request", "at" => at})
+
   defp why(nil), do: ""
   defp why(error), do: error |> String.split("\n", parts: 2) |> hd() |> String.slice(0, 300)
 

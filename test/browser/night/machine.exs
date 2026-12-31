@@ -235,6 +235,7 @@ defmodule Ontic.Night.Seed do
   alias Ontic.{Agents, Holds, Projects, Repo, Runtime, Threads}
   alias Ontic.Context.Checkpoint
   alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Swarms.{Member, Swarm}
   alias Ontic.Workers.Worker
 
@@ -426,6 +427,30 @@ defmodule Ontic.Night.Seed do
       from(s in Session, where: s.thread_id == ^thread.id and s.id != ^before.id),
       set: [handoff_from_id: before.id]
     )
+  end
+
+  # A thread that watches a pull request with a failed check.
+  def pull_request!(project, title, root) do
+    id = Ecto.UUID.generate()
+    now = DateTime.utc_now()
+    calls = [{"mcp__ontic__pr_watch", %{}, Jason.encode!(%{watch: %{id: id}})}]
+    talk = [{"Tell me when the checks are through.", "I watch the pull request."}]
+    thread = past!(project, title, 0, talk, root, calls: calls)
+
+    Repo.insert!(%PrWatch{
+      id: id,
+      repo_slug: "acme/payments-api",
+      pr_number: 41,
+      domain: :work,
+      target_kind: :thread,
+      target_ref: thread.id,
+      checks_state: :failure,
+      details: %{"required_failed" => 1, "required_passed" => 4, "checks_total" => 5},
+      last_checked_at: now,
+      last_succeeded_at: now,
+      next_check_at: DateTime.add(now, 1, :day),
+      expires_at: DateTime.add(now, 7, :day)
+    })
   end
 
   # A decision of the project that says `value`.
@@ -765,6 +790,7 @@ else
   cites = {"When does the import run?", "The import follows [[#{fact.ref}]] on this machine."}
   Seed.past!(payments, "Payments lead", 1, talk.(4) ++ [cites], root)
   Seed.lines!(payments, "Compare the price lists", root)
+  Seed.pull_request!(payments, "Open the new till", root)
 
   Seed.past!(payments, "Disk space of the copies", 1, talk.(2), root,
     calls: [
