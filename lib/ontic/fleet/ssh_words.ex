@@ -22,6 +22,16 @@ defmodule Ontic.Fleet.SshWords do
 
   def words(line, _name), do: line
 
+  @doc """
+  Whether `text` is a sentence from here. What ssh wrote itself can hold an address or a path, so
+  it stays on its machine.
+  """
+  @spec own?(String.t(), String.t()) :: boolean()
+  def own?(text, name) do
+    text == kept_off(name) or
+      Enum.any?([:unknown, :refused, :late, :no_way, :network], &(sentence(&1, name) == text))
+  end
+
   defp kept_off(name),
     do:
       "#{name} may be off, or macOS does not let Ontic reach the local network. " <>
@@ -29,25 +39,20 @@ defmodule Ontic.Fleet.SshWords do
 
   defp said(line, name) do
     cond do
-      line =~ ~r/could not resolve/i ->
-        "The network knows no address for #{name}."
-
-      line =~ ~r/connection refused/i ->
-        "#{name} answers, but takes no SSH connection."
-
-      line =~ ~r/timed out/i ->
-        "#{name} did not answer in time."
-
-      line =~ ~r/no route to host|host is down/i ->
-        "The network finds no way to #{name}."
-
-      line =~ ~r/network is (unreachable|down)/i ->
-        "The network is down or has no way to #{name}."
-
-      true ->
-        line
+      line =~ ~r/could not resolve/i -> sentence(:unknown, name)
+      line =~ ~r/connection refused/i -> sentence(:refused, name)
+      line =~ ~r/timed out/i -> sentence(:late, name)
+      line =~ ~r/no route to host|host is down/i -> sentence(:no_way, name)
+      line =~ ~r/network is (unreachable|down)/i -> sentence(:network, name)
+      true -> line
     end
   end
+
+  defp sentence(:unknown, name), do: "The network knows no address for #{name}."
+  defp sentence(:refused, name), do: "#{name} answers, but takes no SSH connection."
+  defp sentence(:late, name), do: "#{name} did not answer in time."
+  defp sentence(:no_way, name), do: "The network finds no way to #{name}."
+  defp sentence(:network, name), do: "The network is down or has no way to #{name}."
 
   defp mac? do
     fleet = Ontic.Env.get(Ontic.Fleet, [])

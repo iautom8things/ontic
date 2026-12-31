@@ -388,11 +388,16 @@ defmodule OnticWeb.InstancesComponents do
     """
   end
 
-  attr :outbox, :list, required: true
+  attr :outbox, :list, required: true, doc: "`Ontic.Fleet.Outbox.unsent/0`"
   attr :remote_watches, :list, required: true
   attr :now, :any, required: true
 
-  defp fleet_queue(assigns) do
+  attr :there, :string,
+    default: nil,
+    doc: "the linked machine whose queue it is, nil for this one"
+
+  @doc "The messages of a machine that did not arrive yet, and the workers elsewhere it watches."
+  def fleet_queue(assigns) do
     ~H"""
     <section
       id="fleet-queue"
@@ -478,6 +483,7 @@ defmodule OnticWeb.InstancesComponents do
               :if={outbox_failed?(row)}
               id={"outbox-failure-" <> row.id}
               failure={outbox_failure(row)}
+              there={@there}
             >
               {outbox_error_line(row)}
               <:retry :if={row.status == :queued and not is_nil(row.next_attempt_at)}>

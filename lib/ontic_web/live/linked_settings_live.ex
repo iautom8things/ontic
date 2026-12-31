@@ -29,6 +29,7 @@ defmodule OnticWeb.LinkedSettingsLive do
          busy?: false,
          note: nil,
          mark: nil,
+         unlink: nil,
          model: nil,
          images: nil,
          typed: %{},
@@ -100,11 +101,8 @@ defmodule OnticWeb.LinkedSettingsLive do
     do: {:noreply, assign(socket, why: why, settings: nil, busy?: false)}
 
   def handle_async({:change, part}, {:ok, {:ok, settings}}, socket) do
-    {:noreply,
-     socket
-     |> show(settings)
-     |> saved(part)
-     |> put_flash(:info, "Saved on #{socket.assigns.machine}.")}
+    socket = socket |> show(settings) |> saved(part)
+    {:noreply, socket |> put_flash(:info, said(part, socket.assigns)) |> assign(unlink: nil)}
   end
 
   # What it has now is read again, so the next tap names what stands there.
@@ -112,12 +110,28 @@ defmodule OnticWeb.LinkedSettingsLive do
     do: {:noreply, socket |> assign(limit_error: why) |> read()}
 
   def handle_async({:change, _part}, {:ok, {:error, why}}, socket),
-    do: {:noreply, socket |> put_flash(:error, why) |> read()}
+    do: {:noreply, socket |> assign(unlink: nil) |> put_flash(:error, why) |> read()}
 
   def handle_async(_name, {:exit, _reason}, socket) do
     why = "Asking #{socket.assigns.machine} went wrong. Try again."
     {:noreply, assign(socket, why: why, settings: nil, busy?: false)}
   end
+
+  # The link that was cut may be the one this page asks over, and then nothing here takes it back.
+  defp said("unlink", %{unlink: %{name: name, you?: you?}, machine: machine}) do
+    if you?,
+      do: "Unlinked #{name} on #{machine}. Link it again there.",
+      else: %{
+        text: "Unlinked #{name} on #{machine}.",
+        undo: "undo-unlink",
+        undo_value: %{name: name}
+      }
+  end
+
+  defp said("retry", %{machine: machine}), do: "Trying again on #{machine}."
+  defp said("cancel", %{machine: machine}), do: "Cancelled on #{machine}."
+  defp said("unwatch", %{machine: machine}), do: "Stopped watching on #{machine}."
+  defp said(_part, %{machine: machine}), do: "Saved on #{machine}."
 
   @impl Phoenix.LiveView
   def handle_event("pick-machine", %{"machine" => name}, socket),
@@ -182,6 +196,29 @@ defmodule OnticWeb.LinkedSettingsLive do
     params = %{set: "mark", harness: harness, profile: profile, domain: mark.domain}
     {:noreply, socket |> change(mark, params) |> assign(mark: nil)}
   end
+
+  # It asks once too: the other machine can no longer be reached from there.
+  def handle_event("ask-unlink", %{"name" => name}, socket) do
+    links = (socket.assigns.settings.reach || %{links: []}).links
+    {:noreply, assign(socket, unlink: Enum.find(links, &(&1.name == name)))}
+  end
+
+  def handle_event("cancel-unlink", _params, socket), do: {:noreply, assign(socket, unlink: nil)}
+
+  def handle_event("save-unlink", _params, %{assigns: %{unlink: %{name: name} = link}} = socket),
+    do: {:noreply, change(socket, link, %{set: "unlink", name: name})}
+
+  def handle_event("undo-unlink", %{"name" => name}, socket),
+    do: {:noreply, socket |> clear_flash() |> change(%{seen: nil}, %{set: "relink", name: name})}
+
+  def handle_event("retry-outbox", %{"id" => id}, socket),
+    do: {:noreply, change(socket, %{seen: nil}, %{set: "retry", id: id})}
+
+  def handle_event("cancel-outbox", %{"id" => id}, socket),
+    do: {:noreply, change(socket, %{seen: nil}, %{set: "cancel", id: id})}
+
+  def handle_event("cancel-remote-watch", %{"peer" => peer, "ref" => ref}, socket),
+    do: {:noreply, change(socket, %{seen: nil}, %{set: "unwatch", peer: peer, ref: ref})}
 
   def handle_event("edit-note", params, socket) do
     login = login(socket, params)
@@ -375,6 +412,31 @@ defmodule OnticWeb.LinkedSettingsLive do
                   class="justify-self-start max-desk:grid max-desk:w-full max-desk:grid-cols-2"
                 />
               </.settings_section>
+              <.settings_section id="links-h" title="Linked machines">
+                <:help>The machines that {@machine} is linked to.</:help>
+                <p :if={!@settings.reach} id="linked-reach-older" class="text-body-sm text-graphite">
+                  Update Ontic on {@machine} to see its links and its messages from here.
+                </p>
+                <ul
+                  :if={match?(%{links: [_ | _]}, @settings.reach)}
+                  id="linked-links"
+                  class="divide-y divide-line"
+                >
+                  <.link_row
+                    :for={link <- @settings.reach.links}
+                    link={link}
+                    machine={@machine}
+                    ask?={@unlink != nil and @unlink.name == link.name}
+                  />
+                </ul>
+              </.settings_section>
+              <InstancesComponents.fleet_queue
+                :if={@settings.reach}
+                outbox={@settings.reach.messages}
+                remote_watches={@settings.reach.watches}
+                now={DateTime.utc_now()}
+                there={@machine}
+              />
             </div>
         <% end %>
       </.settings_page>
@@ -569,6 +631,63 @@ defmodule OnticWeb.LinkedSettingsLive do
       </.form>
     </li>
     """
+  end
+
+  attr :link, :map, required: true
+  attr :machine, :string, required: true
+  attr :ask?, :boolean, required: true
+
+  defp link_row(assigns) do
+    ~H"""
+    <li id={"linked-link-" <> @link.name} class="grid min-w-0 grid-cols-1 gap-2 py-2.5">
+      <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+        <p class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm">
+          <span class="min-w-0 font-semibold wrap-anywhere text-ink">{@link.name}</span>
+          <.domain_tag :for={domain <- @link.domains} domain={domain} />
+        </p>
+        <.button
+          :if={!@ask?}
+          id={"linked-link-#{@link.name}-unlink"}
+          intent={:tertiary}
+          size="sm"
+          phx-click="ask-unlink"
+          phx-value-name={@link.name}
+        >
+          Unlink
+        </.button>
+      </div>
+      <div
+        :if={@ask?}
+        id={"linked-link-#{@link.name}-ask"}
+        role="group"
+        aria-label="Confirm"
+        class="grid gap-2"
+      >
+        <p class="text-body-sm text-pretty text-ink-2">{unlink_words(@link, @machine)}</p>
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <.button intent={:tertiary} size="sm" phx-click="cancel-unlink">Cancel</.button>
+          <.button
+            id={"linked-link-#{@link.name}-yes"}
+            intent={:primary}
+            size="sm"
+            phx-click="save-unlink"
+            phx-disable-with="Unlinking"
+            phx-mounted={JS.focus()}
+          >
+            Unlink {@link.name}
+          </.button>
+        </div>
+      </div>
+    </li>
+    """
+  end
+
+  defp unlink_words(%{name: name, you?: you?}, machine) do
+    if you?,
+      do:
+        "This is the machine you use now. It can no longer open #{machine}, and you can link it again only on #{machine}.",
+      else:
+        "#{machine} no longer connects to #{name}, and #{name} can no longer connect there. #{name} keeps its own link until you unlink it there too."
   end
 
   # What the change does to the open sessions, and how far it goes.

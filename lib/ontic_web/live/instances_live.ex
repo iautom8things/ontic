@@ -181,7 +181,7 @@ defmodule OnticWeb.InstancesLive do
     {instance, outbox, remote_watches, local_workers, local_flows} =
       Ontic.Repo.read_many([
         &Instances.local!/0,
-        &load_outbox/0,
+        &Outbox.unsent/0,
         &RemoteNotify.list_active/0,
         &Workers.active_count/0,
         &active_flows_count/0
@@ -376,48 +376,11 @@ defmodule OnticWeb.InstancesLive do
   def handle_event("machine-update", params, socket),
     do: {:noreply, UpdateComponents.take(socket, params)}
 
-  def handle_event("retry-outbox", %{"id" => id}, socket) do
-    case Repo.get(Outbox, id) do
-      %Outbox{status: :queued, next_attempt_at: nil} ->
-        {:noreply,
-         socket
-         |> reload_fleet_queues()
-         |> put_flash(:info, "This message needs approval on Home before sending.")}
+  def handle_event("retry-outbox", %{"id" => id}, socket),
+    do: {:noreply, queue_answer(socket, Outbox.retry_now(id), &"Retrying delivery to #{&1}.")}
 
-      %Outbox{status: :queued, target_instance: instance} ->
-        Outbox.wake!(instance)
-        Outbox.announce(instance)
-
-        {:noreply,
-         socket
-         |> reload_fleet_queues()
-         |> put_flash(:info, "Retrying delivery to #{instance}.")}
-
-      _other ->
-        {:noreply,
-         socket
-         |> reload_fleet_queues()
-         |> put_flash(:info, "That message is no longer queued.")}
-    end
-  end
-
-  def handle_event("cancel-outbox", %{"id" => id}, socket) do
-    case Repo.get(Outbox, id) do
-      %Outbox{status: :queued, target_instance: instance} = row ->
-        Outbox.failed!(row, "Cancelled by owner.")
-
-        {:noreply,
-         socket
-         |> reload_fleet_queues()
-         |> put_flash(:info, "Cancelled message to #{instance}.")}
-
-      _other ->
-        {:noreply,
-         socket
-         |> reload_fleet_queues()
-         |> put_flash(:info, "That message is no longer queued.")}
-    end
-  end
+  def handle_event("cancel-outbox", %{"id" => id}, socket),
+    do: {:noreply, queue_answer(socket, Outbox.cancel(id), &"Cancelled message to #{&1}.")}
 
   def handle_event("cancel-remote-watch", %{"peer" => peer, "ref" => ref}, socket) do
     _ = RemoteNotify.cancel(peer, ref)
@@ -957,9 +920,19 @@ defmodule OnticWeb.InstancesLive do
     )
   end
 
+  defp queue_answer(socket, answer, words) do
+    text =
+      case answer do
+        {:ok, instance} -> words.(instance)
+        {:error, why} -> why
+      end
+
+    socket |> reload_fleet_queues() |> put_flash(:info, text)
+  end
+
   defp reload_fleet_queues(socket) do
     assign(socket,
-      outbox: load_outbox(),
+      outbox: Outbox.unsent(),
       remote_watches: RemoteNotify.list_active(),
       local_workers: Workers.active_count(),
       local_flows: active_flows_count()
@@ -972,15 +945,6 @@ defmodule OnticWeb.InstancesLive do
 
   defp active_flows_count do
     Repo.aggregate(from(r in Run, where: r.status in [:queued, :running]), :count)
-  end
-
-  defp load_outbox do
-    Repo.all(
-      from o in Outbox,
-        where: o.status in [:queued, :failed, :expired],
-        order_by: [desc: o.inserted_at, asc: o.message_id],
-        limit: 50
-    )
   end
 
   # The agents that pin each skill and mount in their current definition.
