@@ -170,8 +170,9 @@ defmodule Ontic.Events do
 
   @doc """
   Every service of this Ontic by name, with the logins it has on this machine and whether each is
-  connected. One that cannot be read now has an `error` for a person. Without a workspace nobody
-  can connect it yet. With no login `missing` says why and what helps. A connected login stays on the list while its service does not name it. An
+  connected. One that cannot be read now has an `error` for a person, and one that can, but not in
+  full, a `note`. Without a workspace nobody can connect it yet. With no login `missing` says why
+  and what helps. A connected login stays on the list while its service does not name it. An
   adapter may ask another program, so this can take seconds.
   """
   @spec services() :: [
@@ -184,7 +185,8 @@ defmodule Ontic.Events do
                 login: String.t(),
                 domain: :work | :personal,
                 source_id: String.t() | nil,
-                error: String.t() | nil
+                error: String.t() | nil,
+                note: String.t() | nil
               }
             ]
           }
@@ -236,7 +238,8 @@ defmodule Ontic.Events do
       login: from.login,
       domain: from.domain,
       source_id: source_id,
-      error: error
+      error: error,
+      note: Map.get(from, :note)
     }
   end
 

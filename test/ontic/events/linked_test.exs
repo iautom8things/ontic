@@ -135,6 +135,17 @@ defmodule Ontic.Events.LinkedTest do
   end
 
   @tag spec: "ontic.events.linked"
+  test "an event in several places reaches a wish for any of them", ctx do
+    connect!()
+    subscription = active!(ctx.session, %{"resources" => ["filter:101"]})
+    both = ["HARB", "filter:101"]
+    says([event("in", resource: "HARB", places: both), event("out", resource: "HARB")])
+    assert :ok = Events.read(here().id)
+    assert :ok = Events.read(there().id)
+    assert heard(subscription) == ["in"]
+  end
+
+  @tag spec: "ontic.events.linked"
   test "an answer that is lost, or came and was not noted, brings the event once", ctx do
     connect!()
     subscription = active!(ctx.session)

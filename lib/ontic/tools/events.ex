@@ -76,7 +76,7 @@ defmodule Ontic.Tools.Events do
     %{
       "kinds" =>
         strs(
-          "Only these kinds of event, such as message.created and reply.created of Slack. Without it you hear all but message.edited, which you get only by naming it."
+          "Only these kinds of event, such as message.created and reply.created of Slack. Without it you hear all but two, which you get only by naming them: message.edited of Slack, and issue.changed of Jira, any change of an issue that is not its status, such as a new assignee."
         ),
       "resources" => strs("Only in these places, such as a channel or a project."),
       "subjects" => strs("Only about these, such as one thread or one issue."),

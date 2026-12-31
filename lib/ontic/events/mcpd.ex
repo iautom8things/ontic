@@ -11,10 +11,26 @@ defmodule Ontic.Events.Mcpd do
   # Without an answer nothing is known, as while mcpd starts.
   @no_answer_seconds 60
 
-  @doc "The mounts of `service`, each as a login. None when mcpd does not answer, as `missing/1` says."
-  @spec accounts(String.t()) :: [Provider.account()]
-  def accounts(service),
-    do: for(%{"provider" => ^service} = mount <- mounts(), do: account(mount))
+  @doc """
+  The mounts of `service`, each as a login. None when mcpd does not answer, as `missing/1` says.
+  `needs` is an operation and the note for a login whose mcpd is older and lacks it.
+  """
+  @spec accounts(String.t(), {String.t(), String.t()} | nil) :: [Provider.account()]
+  def accounts(service, needs \\ nil),
+    do:
+      for(
+        %{"provider" => ^service} = mount <- mounts(),
+        do: mount |> account() |> noted(mount, needs)
+      )
+
+  defp noted(%{error: _words} = account, _mount, _needs), do: account
+  defp noted(account, _mount, nil), do: account
+
+  defp noted(account, mount, {operation, note}) do
+    if operation in List.wrap(mount["capabilities"]),
+      do: account,
+      else: Map.put(account, :note, note)
+  end
 
   defp account(%{"state" => "ready", "tenant_id" => tenant, "mount" => mount})
        when is_binary(tenant),

@@ -134,6 +134,9 @@ defmodule OnticWeb.ServicesLive do
                       >
                         {login.error}
                       </.lamp>
+                      <span :if={login.note} class="basis-full text-meta text-graphite">
+                        {login.note}
+                      </span>
                     </span>
                     <.switch
                       :if={login.workspace}
@@ -194,7 +197,8 @@ defmodule OnticWeb.ServicesLive do
               <h3 class="text-body-sm font-semibold text-ink">Text from outside authors</h3>
               <p class="text-meta text-graphite">
                 Off, an agent gets the facts and the link of what somebody outside your organization
-                wrote. On, it also gets the text, marked as data. Sentry titles count as such text.
+                wrote. On, it also gets the text, marked as data. Sentry titles count as such text, and
+                in Jira what customers and apps wrote.
               </p>
               <span :for={source <- @told} class="flex min-w-0 items-center gap-3">
                 <span class="min-w-0 flex-1 text-body-sm text-ink-2 wrap-anywhere">

@@ -171,6 +171,7 @@ defmodule Ontic.Events.Linked do
             wishes: wishes,
             outside?: row["outside"] != false,
             direct?: row["direct"] == true,
+            places: List.wrap(row["places"]),
             text: row["text"]
           },
           Map.new(names)
@@ -516,6 +517,7 @@ defmodule Ontic.Events.Linked do
             "key" => event.key,
             "at" => DateTime.to_iso8601(event.at),
             "direct" => event[:direct?] == true,
+            "places" => event[:places] || [],
             "wishes" => Enum.map(wishes, & &1.wish)
           })
       }
