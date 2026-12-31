@@ -602,6 +602,27 @@ defmodule OnticWeb.LinkedFilesTest do
     render_hook(view, "toggle_diff", %{})
     assert has_element?(view, "#diff-sheet")
     refute has_element?(view, "#thread-inspector")
+
+    # Its tabs lead there and back, and Close closes both.
+    view |> element("#diff-tabs-usage") |> render_click()
+    assert has_element?(view, "#diff-sheet[data-under]")
+    view |> element("#inspector-tabs-diff") |> render_click()
+    assert has_element?(view, "#diff-sheet:not([data-under])")
+    view |> element("#diff-tabs-usage") |> render_click()
+    view |> element("#inspector-close") |> render_click()
+    refute has_element?(view, "#diff-sheet, #thread-inspector")
+  end
+
+  @tag spec: ["ontic.web.threads.req.panel_tabs", "ontic.web.threads.req.linked_diff"]
+  test "a machine that sends the diff and no activity has Logs with the diff alone", c do
+    annex!(c.thread, takes: ["diff"])
+    view = open!(c)
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    view |> element("#panel-tabs-logs") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#panel-tabs-logs[aria-checked=true]")
+    assert has_element?(view, "#diff-total", "3 files")
+    refute has_element?(view, "#diff-tabs")
   end
 
   @tag spec: "ontic.web.threads.req.linked_diff"

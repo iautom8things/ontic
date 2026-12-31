@@ -16,12 +16,11 @@ defmodule OnticWeb.Inspector do
 
   attr :only, :list,
     default: nil,
-    doc: "the values of the tabs to draw, for a linked machine that answers only some"
+    doc: "the values of the tabs to draw (`all/1`), or nil for all but the diff"
 
   def tabs(assigns) do
-    # Four tabs (Activity | Ledger | Context | Usage) staying within STYLE.md's
-    # 2-5 segmented cap. Activity uses value "evidence" so existing evidence
-    # links and shortcuts land on the Activity tab seamlessly.
+    # Activity uses value "evidence" so existing evidence links and shortcuts
+    # land on the Activity tab seamlessly.
     selected =
       case assigns.tab do
         tab when tab in ~w(work evidence artifacts) -> "evidence"
@@ -47,19 +46,46 @@ defmodule OnticWeb.Inspector do
       <span :if={@tab in ~w(evidence work)} id="evidence-jump" class="ml-auto" />
       <.icon_button id={@close_id} label="Close" icon="hero-x-mark" phx-click={@close} />
     </div>
-    <div class="shrink-0 p-2">
+    <.row id="inspector-tabs" selected={@selected} only={@only} />
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :selected, :string, required: true
+  attr :only, :list, default: nil
+  attr :class, :any, default: nil
+
+  @doc """
+  The row with the tabs of Logs, for the Inspector and the diff
+  (ontic.web.threads.req.panel_tabs). One tab alone draws no row. The phone's sheets have no way
+  to the diff here.
+  """
+  def row(assigns) do
+    only = assigns.only || all(false)
+    assigns = assign(assigns, :options, Enum.filter(tab_options(), &(&1.value in only)))
+
+    ~H"""
+    <div :if={match?([_, _ | _], @options)} class={["shrink-0 p-2", @class]}>
       <.segmented
-        id="inspector-tabs"
+        id={@id}
         label="Inspector"
         size="sm"
         value={@selected}
         name="tab"
         on_pick="inspect_tab"
-        options={for o <- tab_options(), @only == nil or o.value in @only, do: o}
+        class={[
+          "max-desk:[&>[data-value=diff]]:hidden",
+          match?([_, _, _, _, _ | _], @options) && "desk:[&>button]:px-1.5"
+        ]}
+        options={@options}
       />
     </div>
     """
   end
+
+  @doc "The tabs of a thread of this machine, with the diff where it has one."
+  @spec all(boolean()) :: [String.t()]
+  def all(diff?), do: ~w(evidence ledger context usage) ++ if(diff?, do: ["diff"], else: [])
 
   @doc """
   Inspector's stand-in on the phone (docs/design/STYLE.md, Phone sheets):
@@ -75,7 +101,9 @@ defmodule OnticWeb.Inspector do
         size="sm"
         value={nil}
         name="tab"
-        options={for o <- tab_options(), do: %{o | value: String.downcase(o.label)}}
+        options={
+          for o <- tab_options(), o.value != "diff", do: %{o | value: String.downcase(o.label)}
+        }
       />
     </div>
     <div
@@ -93,7 +121,8 @@ defmodule OnticWeb.Inspector do
       %{label: "Activity", value: "evidence"},
       %{label: "Ledger", value: "ledger"},
       %{label: "Context", value: "context"},
-      %{label: "Usage", value: "usage"}
+      %{label: "Usage", value: "usage"},
+      %{label: "Diff", value: "diff"}
     ]
 
   attr :profiles, :list, required: true

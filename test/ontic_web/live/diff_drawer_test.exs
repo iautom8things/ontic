@@ -182,6 +182,46 @@ defmodule OnticWeb.DiffDrawerTest do
     refute has_element?(view, "#thread[data-diff-beside]")
   end
 
+  @tag spec: ["ontic.web.threads.req.panel_tabs", "ontic.git_diff.drawer"]
+  test "the diff is a tab of Logs, keeps what is open in it, and closes with Logs", ctx do
+    view = open!(ctx.conn, ctx.thread)
+    press = fn id -> view |> element(id) |> render_click() end
+
+    assert has_element?(view, ".o-panel-bar[data-covers] #panel-tabs-logs[aria-checked=true]")
+    assert has_element?(view, "#diff-tabs-diff[aria-checked=true]")
+    press.("#diff-file-0")
+    render_async(view)
+    assert has_element?(view, "#diff-file-0[aria-expanded=true]")
+
+    press.("#diff-tabs-usage")
+    assert has_element?(view, "#thread-inspector #inspector-tabs-usage[aria-checked=true]")
+    assert has_element?(view, "#diff-sheet[data-under]")
+
+    press.("#inspector-tabs-diff")
+    refute has_element?(view, "#thread-inspector")
+    assert has_element?(view, "#diff-sheet:not([data-under]) #diff-file-0[aria-expanded=true]")
+
+    # In full screen there are no tabs, and it comes back to its place.
+    press.("#diff-wide")
+    refute has_element?(view, "#diff-tabs")
+    refute has_element?(view, ".o-panel-bar[data-covers]")
+    press.("#diff-wide")
+
+    press.("#diff-tabs-context")
+    press.("#inspector-close")
+    refute has_element?(view, "#thread-inspector")
+    refute has_element?(view, "#diff-sheet")
+
+    # The shortcut leads from another tab to the diff.
+    press.("#inspector-toggle")
+    render_hook(view, "toggle_diff", %{})
+    assert has_element?(view, "#diff-sheet:not([data-under])")
+    refute has_element?(view, "#thread-inspector")
+    press.("#panel-tabs-work")
+    refute has_element?(view, "#diff-sheet")
+    assert has_element?(view, "#thread-workbench[data-state=open]:not([data-under])")
+  end
+
   @tag spec: ["ontic.git_diff.comment_chip", "ontic.git_diff.secret_safety"]
   @tag :capture_log
   test "a picked span screens secrets, fails closed on scan error with retry, and adds a diff chip",

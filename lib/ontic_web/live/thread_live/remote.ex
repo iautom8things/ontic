@@ -53,6 +53,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   import OnticWeb.ThreadComponents,
     only: [
+      leave_logs: 1,
       entry: 1,
       composer: 1,
       folder: 1,
@@ -2891,7 +2892,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     do:
       {:noreply, if(takes?(socket, "artifacts"), do: open_tab(socket, "artifacts"), else: socket)}
 
-  def handle_info({:inspect_artifacts, false}, socket), do: {:noreply, put(socket, tab: nil)}
+  def handle_info({:inspect_artifacts, false}, socket),
+    do: {:noreply, socket |> Panel.close_diff() |> put(tab: nil)}
 
   def handle_info({:shown_later, key, id}, %{assigns: %{remote: %{key: key} = remote}} = socket) do
     if match?(%{^id => {:paused, _entry}}, remote.shown),
@@ -5312,15 +5314,24 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # A tab that machine does not answer is not drawn.
   defp tabs(%{thread: thread}),
-    do: ["evidence", "usage" | Enum.filter(RemoteTabs.names(), &(&1 in (thread[:takes] || [])))]
+    do: [
+      "evidence",
+      "usage" | Enum.filter(RemoteTabs.names() ++ ["diff"], &(&1 in (thread[:takes] || [])))
+    ]
 
-  # Opens the Diff. The Inspector stands over it in the same column, so it makes room.
-  defp diff_in_place(%{assigns: %{remote: remote}} = socket, opts) do
+  # The Diff is a tab of Logs, so the tab that was open closes.
+  defp diff_in_place(socket, opts) do
     send_update(DiffDrawer, [id: "diff-drawer", open: true] ++ opts)
-    socket = put(socket, usage: false, tab: nil)
-    to = Fleet.thread_path(remote.instance, remote.slug)
-    if(remote.activity, do: push_patch(socket, to: to), else: socket)
+    leave_tab(socket)
   end
+
+  defp diff_tab(socket) do
+    Panel.show_diff(socket)
+    leave_tab(socket)
+  end
+
+  defp leave_tab(%{assigns: %{remote: remote}} = socket),
+    do: socket |> put(usage: false, info: false, tab: nil) |> leave_activity(remote)
 
   defp takes?(%{assigns: %{remote: remote}}, what), do: what in (remote.thread[:takes] || [])
 
@@ -5423,6 +5434,12 @@ defmodule OnticWeb.ThreadLive.Remote do
      )}
   end
 
+  def handle_event("inspect_tab", %{"tab" => "diff"}, socket),
+    do: {:noreply, if(takes?(socket, "diff"), do: diff_tab(socket), else: socket)}
+
+  # The diff can wait under the tab that closes, and Logs closes as a whole.
+  def handle_event("close_diff", _params, socket), do: {:noreply, Panel.close_diff(socket)}
+
   def handle_event("inspect_tab", %{"tab" => "artifacts"}, socket),
     do:
       {:noreply, if(takes?(socket, "artifacts"), do: open_tab(socket, "artifacts"), else: socket)}
@@ -5468,24 +5485,18 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # It closes whatever stands there, and else opens Activity.
   def handle_event("toggle_inspector", _params, %{assigns: %{remote: remote}} = socket) do
-    shut = put(socket, tab: nil, info: false, usage: false)
-
-    cond do
-      remote.activity -> {:noreply, push_patch(shut, to: home(remote))}
-      Panel.inspecting?(socket.assigns) -> {:noreply, shut}
-      true -> {:noreply, push_patch(socket, to: activity_path(remote, "overview"))}
-    end
+    if Panel.inspecting?(socket.assigns),
+      do: {:noreply, socket |> Panel.close_diff() |> leave_tab()},
+      else: {:noreply, push_patch(socket, to: activity_path(remote, "overview"))}
   end
 
   def handle_event("toggle_diff", _params, socket) do
-    %{remote: remote} = socket.assigns
-
     cond do
       !takes?(socket, "diff") ->
         {:noreply, socket}
 
-      remote.usage || remote.activity || remote.tab ->
-        {:noreply, diff_in_place(socket, [])}
+      Panel.inspecting?(socket.assigns) ->
+        {:noreply, diff_tab(socket)}
 
       true ->
         send_update(DiffDrawer, id: "diff-drawer", toggle: true)
@@ -5617,7 +5628,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("close_inspector", _, socket),
-    do: {:noreply, put(socket, usage: false, tab: nil)}
+    do: {:noreply, socket |> Panel.close_diff() |> put(usage: false, tab: nil)}
 
   def handle_event("open_workbench", _params, %{assigns: %{remote: %{closed: true}}} = socket),
     do: {:reply, %{open: false}, socket}
@@ -5645,10 +5656,13 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # The tabs of the card beside the thread. Logs that stand beside the workbench are open already.
-  def handle_event("panel_tab", %{"tab" => "logs"}, socket) do
-    if Panel.inspecting?(socket.assigns),
-      do: {:noreply, socket},
-      else: handle_event("toggle_inspector", %{}, socket)
+  # A machine that answers no activity can still send the diff.
+  def handle_event("panel_tab", %{"tab" => "logs"}, %{assigns: %{remote: remote}} = socket) do
+    cond do
+      Panel.logs?(socket.assigns) -> {:noreply, socket}
+      activity?(remote) -> handle_event("toggle_inspector", %{}, socket)
+      true -> handle_event("inspect_tab", %{"tab" => "diff"}, socket)
+    end
   end
 
   def handle_event("panel_tab", _params, socket),
@@ -5757,7 +5771,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("refresh_models", _params, socket),
     do: {:noreply, act(socket, "refresh_models")}
 
-  def handle_event("close_info", _params, socket), do: {:noreply, put(socket, info: false)}
+  def handle_event("close_info", _params, socket),
+    do: {:noreply, socket |> Panel.close_diff() |> put(info: false)}
 
   def handle_event("end_session", _params, socket),
     do: {:noreply, socket |> put(info: false) |> action(:end, %{})}
@@ -7432,8 +7447,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           covers={@covers?}
           logs={
             cond do
-              @inspecting? -> :open
-              activity?(@remote) -> :offer
+              @logs? -> :open
+              activity?(@remote) or @diff? -> :offer
               true -> nil
             end
           }
@@ -7468,6 +7483,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           ssh={ssh_name(@remote.instance)}
           thread={@remote.thread}
           turn_files={@remote.turn_files}
+          tabs={if activity?(@remote), do: tabs(@remote), else: ["diff"]}
+          under={@inspecting?}
         />
         <.sheet
           :if={@remote.usage}
@@ -9003,7 +9020,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       id="evidence-drawer"
       class="o-inspector"
       keep="#inspector-toggle"
-      close={JS.patch(Fleet.thread_path(@remote.instance, @remote.slug))}
+      close={leave_logs(Fleet.thread_path(@remote.instance, @remote.slug))}
       desk={:drawer}
       detents={[:large]}
       pad={false}
@@ -9014,7 +9031,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         tab="work"
         only={tabs(@remote)}
         close_id="evidence-close"
-        close={JS.patch(Fleet.thread_path(@remote.instance, @remote.slug))}
+        close={leave_logs(Fleet.thread_path(@remote.instance, @remote.slug))}
       />
       <div
         id="inspector-work"
@@ -9075,7 +9092,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       tickets={@remote.activity.run.tickets}
       preview={@remote.activity.preview}
       domain_focus={@domain_focus}
-      remote={Map.put(@remote, :tabs, tabs(@remote))}
+      remote={@remote}
+      tabs={tabs(@remote)}
       started={@remote.counts.active}
       thread={voice(@remote.thread)}
       detail={@remote.activity.detail}
@@ -9106,7 +9124,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       id="evidence-drawer"
       class="o-inspector"
       keep="#inspector-toggle"
-      close={JS.patch(Fleet.thread_path(@remote.instance, @remote.slug))}
+      close={leave_logs(Fleet.thread_path(@remote.instance, @remote.slug))}
       desk={:drawer}
       detents={[:large]}
       pad={false}
@@ -9117,7 +9135,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         tab="evidence"
         only={tabs(@remote)}
         close_id="evidence-close"
-        close={JS.patch(Fleet.thread_path(@remote.instance, @remote.slug))}
+        close={leave_logs(Fleet.thread_path(@remote.instance, @remote.slug))}
       />
       <div :if={@remote.activity.asked == "latest" and plan(@remote) != []} class="px-4 pt-3">
         <.plan_bar id="activity-plan-bar" steps={plan(@remote)} />
