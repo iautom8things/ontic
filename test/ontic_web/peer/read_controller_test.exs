@@ -1751,6 +1751,32 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       assert has_element?(view, "#t-30", "Answer 30.")
     end
 
+    @tag spec: "ontic.web.threads.req.linked_refs"
+    test "the number of a pull request means the repo of the session's project", %{
+      conn: conn,
+      s: s
+    } do
+      lines = [said("user", "Is it in?", 1), said("assistant", text("Yes, with #7."), 1)]
+      {session, _path} = said_session!(s, 1, lines)
+      {:ok, _} = Ontic.Projects.update(:owner, s.triage, %{repo_key: "larkspur/kiln"})
+      session |> Ecto.Changeset.change(project_id: s.triage.id) |> Repo.update!()
+
+      Repo.insert!(%Ontic.PrWatcher.Watch{
+        repo_slug: "larkspur/kiln",
+        pr_number: 7,
+        domain: :work,
+        target_kind: :agent,
+        target_ref: session.agent_id,
+        status: :merged,
+        details: %{"title" => "Fire the kiln once"},
+        expires_at: DateTime.add(DateTime.utc_now(), 7, :day)
+      })
+
+      path = "/peer/v1/sessions/#{session.id}"
+      view = page(conn, fn query -> read(path <> "?" <> query) |> json_response(200) end)
+      assert has_element?(view, "#t-1 a[data-entity=pull]", "Fire the kiln once")
+    end
+
     @tag spec: "ontic.web.shell.req.linked_session"
     test "its record says how it stands, what it used and which sessions stand beside it", %{
       conn: conn,

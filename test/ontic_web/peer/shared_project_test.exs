@@ -183,7 +183,8 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     other = thread!(c.closed, c.clerk, "Another plan")
 
     messages =
-      ~w(thread thread_stream thread_send thread_file thread_cancel thread_stop thread_act thread_hold_about)a
+      ~w(thread thread_stream thread_send thread_file thread_cancel thread_stop thread_act)a ++
+        ~w(thread_hold thread_hold_about)a
 
     messages =
       for(action <- messages, do: {OperatorController, action}) ++

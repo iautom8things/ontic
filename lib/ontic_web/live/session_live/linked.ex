@@ -17,11 +17,12 @@ defmodule OnticWeb.SessionLive.Linked do
   @doc """
   A page of `OnticWeb.SessionLive.page/3` for the other machine: the turns, and the turns
   that the pages beside it start from. `rows` are the turns on record by
-  number; `focus` is what the asking key serves, and `known` what
-  `OnticWeb.ThreadLive.Remote.with_facts/3` starts from.
+  number; `focus` is what the asking key serves.
   """
-  @spec json(map(), map(), atom(), map()) :: map()
-  def json(page, rows, focus, known \\ %{}) do
+  @spec json(map(), map(), atom()) :: map()
+  def json(page, rows, focus) do
+    known = %{repo: page[:repo]}
+
     %{
       "said" => "ok",
       "turns" => Enum.map(page.turns, &turn_json(&1, rows[&1.seq], focus, known)),

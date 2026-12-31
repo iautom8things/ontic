@@ -293,7 +293,7 @@ defmodule OnticWeb.SessionLive do
     }
 
     case read_page(session, Map.put(record, :domain_focus, focus), request) do
-      {:ok, page} -> {:ok, Map.put(page, :who, who)}
+      {:ok, page} -> {:ok, Map.merge(page, %{who: who, repo: repo_key(session)})}
       {:error, reason} -> {:error, reason, who}
     end
   end
@@ -342,6 +342,12 @@ defmodule OnticWeb.SessionLive do
     Logger.warning("resume refused: #{OnticWeb.ThreadLive.Thread.reason_word(reason)}")
     "The session did not start."
   end
+
+  # What the number of a pull request alone means in it.
+  defp repo_key(%Session{project_id: nil}), do: nil
+
+  defp repo_key(%Session{project_id: id}),
+    do: Repo.one(from p in Ontic.Projects.Project, where: p.id == ^id, select: p.repo_key)
 
   defp read_page(%Session{pointer: pointer}, _record, _request) when pointer in [nil, %{}],
     do: {:error, :no_pointer}
@@ -1156,10 +1162,8 @@ defmodule OnticWeb.SessionLive do
           uniq: true,
           do: key
 
-    project = session.project_id && Ontic.Repo.get(Ontic.Projects.Project, session.project_id)
-
     Entities.load()
-    |> Entities.in_repo(project && project.repo_key)
+    |> Entities.in_repo(repo_key(session))
     |> Entities.resolve(keys)
   end
 

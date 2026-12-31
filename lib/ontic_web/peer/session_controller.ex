@@ -197,19 +197,11 @@ defmodule OnticWeb.Peer.SessionController do
 
   defp started_by(_conn, _session, who, _asker), do: who.started_by
 
-  # What the number of a pull request alone means there.
-  defp repo(%Session{project_id: nil}), do: %{}
-
-  defp repo(%Session{project_id: id}),
-    do: %{
-      repo: Repo.one(from p in Ontic.Projects.Project, where: p.id == ^id, select: p.repo_key)
-    }
-
   defp page(session, request, focus) do
     case SessionLive.page(session, request, focus) do
       {:ok, %{turns: [_ | _]} = page} ->
         rows = rows(session, from(t in Turn, where: t.seq in ^Enum.map(page.turns, & &1.seq)))
-        {page.who, Linked.json(page, Map.new(rows, &{&1["seq"], &1}), focus, repo(session))}
+        {page.who, Linked.json(page, Map.new(rows, &{&1["seq"], &1}), focus)}
 
       {:ok, page} ->
         bare = bare(session, request)
