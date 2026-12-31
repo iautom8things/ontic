@@ -38,23 +38,26 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
   ## The machine that runs the thread
 
   @doc """
-  The health of `thread` with its newest `session`, for a link that serves `only` one domain or
-  both for nil. The words of a server's error can name anything here, and a server that is off for
+  The health of `thread` with its newest `session`, for a link that reads by `reach`
+  (`t:OnticWeb.Peer.Scope.reach/0`): one domain, both for nil, or an opened thread. The words of a server's error can name anything here, and a server that is off for
   this agent can be of the other domain, so they go to a link with both domains alone. So do the
   skills of an agent, a worktree and an earlier session that the link may not see.
   """
-  @spec json(Thread.t(), Session.t() | nil, atom()) :: map()
-  def json(%Thread{} = thread, session, only) do
+  @spec json(Thread.t(), Session.t() | nil, Scope.reach()) :: map()
+  def json(%Thread{} = thread, session, reach) do
     %{
-      "worktree" => worktree(thread, session, only),
-      "skills" => skills_json(thread, session, only)
+      "worktree" => worktree(thread, session, reach),
+      "skills" => skills_json(thread, session, one(reach))
     }
-    |> Map.merge(session_json(thread, session, only))
+    |> Map.merge(session_json(thread, session, reach))
   end
 
-  defp session_json(_thread, nil, _only), do: %{}
+  defp one({:opened, only}), do: only
+  defp one(only), do: only
 
-  defp session_json(thread, %Session{} = session, only) do
+  defp session_json(_thread, nil, _reach), do: %{}
+
+  defp session_json(thread, %Session{} = session, reach) do
     context = ThreadTrustComponents.context_usage(session)
     version = saved(thread)
     mcp = if session.status != :ended, do: Rows.mcp_status(session.id)
@@ -63,11 +66,11 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
       "context" => context && Map.take(context, [:used, :window]),
       "running" => running_version(session, version),
       "saved" => version && version.n,
-      "mcp" => mcp && mcp_json(mcp, only),
+      "mcp" => mcp && mcp_json(mcp, one(reach)),
       "session" => %{
         "started_at" => session.started_at,
-        "previous" => previous(session, only),
-        "continued" => continued?(session, only),
+        "previous" => previous(session, reach),
+        "continued" => continued?(session, reach),
         "no_plan" => if(session.plan_tool == false, do: session.binary_version),
         "words" => ThreadComponents.usage_line(session),
         "usage" => session.usage && Map.take(session.usage, @usage)
@@ -76,18 +79,20 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
   end
 
   # A link with both domains sees them all, so they are read on the tap alone.
-  defp continued?(session, only),
-    do: ThreadComponents.continued?(session) and (only == nil or counted(session, only) != nil)
+  defp continued?(session, reach),
+    do: ThreadComponents.continued?(session) and (reach == nil or counted(session, reach) != nil)
 
-  defp previous(%{handoff_from_id: nil}, _only), do: nil
-  defp previous(%{handoff_from_id: id}, only), do: if(Scope.session?(only, id), do: id)
+  defp previous(%{handoff_from_id: nil}, _reach), do: nil
+  defp previous(%{handoff_from_id: id}, reach), do: if(Scope.session?(reach, id), do: id)
 
-  defp worktree(thread, session, only) do
+  defp worktree(thread, session, reach) do
     name = ThreadComponents.worktree_name(thread)
-    if name && (only == nil or reads?(only, DiffDrawer.root(thread, session))), do: name
+    if name && (reach == nil or reads?(thread, reach, DiffDrawer.root(thread, session))), do: name
   end
 
-  defp reads?(only, root), do: root != nil and Scope.folder?(only, root)
+  defp reads?(_thread, _reach, nil), do: false
+  defp reads?(thread, {:opened, only}, root), do: Scope.thread_folder?(thread, only, root)
+  defp reads?(_thread, only, root), do: Scope.folder?(only, root)
 
   # The skills the agent pins, and those of them its program did not load.
   defp skills_json(%Thread{version: %{skills: pins}, agent: %{id: id}} = thread, session, only) do
@@ -104,23 +109,22 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
   defp skills_json(_thread, _session, _only), do: nil
 
   @doc """
-  The usage of the whole thread up to `session`, for the act `whole_usage` of a link that serves
-  `only` one domain or both for nil. Nil when the link may not see each session it counts.
+  The usage of the whole thread up to `session`, for the act `whole_usage` of a link that reads by
+  `reach`. Nil when the link may not see each session it counts.
   """
-  @spec whole_json(Session.t() | nil, atom()) :: map() | nil
-  def whole_json(nil, _only), do: nil
+  @spec whole_json(Session.t() | nil, Scope.reach() | :none) :: map() | nil
+  def whole_json(nil, _reach), do: nil
 
-  def whole_json(%Session{} = session, only) do
-    with [_ | _] = sessions <- counted(session, only) do
+  def whole_json(%Session{} = session, reach) do
+    with [_ | _] = sessions <- counted(session, reach) do
       %{usage: usage, sessions: count} = Thread.sum_usage(sessions)
       %{"usage" => usage, "sessions" => count}
     end
   end
 
-  defp counted(session, only) do
+  defp counted(session, reach) do
     sessions = Thread.usage_chain(session)
-    seen? = only == nil or length(Scope.of_domain(sessions, only)) == length(sessions)
-    if seen?, do: sessions
+    if length(Scope.known(:session, sessions, reach)) == length(sessions), do: sessions
   end
 
   # Read again each time, since the agent can be saved while a page follows the thread.

@@ -21,6 +21,7 @@ defmodule OnticWeb.ThreadLive.Act do
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.Components.Marks
   alias OnticWeb.Live.Shell
+  alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.{Delivery, PlaceAct, Remote, RemoteActivity, RemoteHealth, RemoteMove}
@@ -264,9 +265,9 @@ defmodule OnticWeb.ThreadLive.Act do
 
   # The usage of the whole thread, which Session info asks for on a tap.
   def run(thread, "whole_usage", _params, domains) do
-    only = if is_list(domains), do: one(Enum.uniq(domains))
+    reach = if is_list(domains), do: domains |> Enum.uniq() |> one() |> reach(thread)
 
-    case thread |> Remote.session(live(thread)) |> RemoteHealth.whole_json(only) do
+    case thread |> Remote.session(live(thread)) |> RemoteHealth.whole_json(reach) do
       nil -> {:error, "There is no usage of the whole thread to show."}
       whole -> {:ok, whole}
     end
@@ -617,6 +618,12 @@ defmodule OnticWeb.ThreadLive.Act do
   defp one([]), do: :none
   defp one([only]), do: only
   defp one(_both), do: nil
+
+  # A thread of the other domain comes this far only when its project is open to the link.
+  defp reach(only, _thread) when only in [nil, :none], do: only
+
+  defp reach(only, thread),
+    do: if(Scope.thread_domain(thread) == only, do: only, else: {:opened, only})
 
   defp queued(id, pick) do
     rows = for row <- Inbox.waiting(id), row.by == :owner, is_binary(row.text), do: row.message_id

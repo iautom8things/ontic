@@ -306,11 +306,11 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :thread_hold_about} => :messages,
     {OperatorController, :thread_turn} => :full,
     {OperatorController, :thread_source} => :closed,
-    {OperatorController, :thread_permission} => :closed,
-    {OperatorController, :thread_switch} => :closed,
+    {OperatorController, :thread_permission} => :full,
+    {OperatorController, :thread_switch} => :full,
     {OperatorController, :thread_lead} => :closed,
-    {OperatorController, :thread_end} => :closed,
-    {RowController, :act} => :closed,
+    {OperatorController, :thread_end} => :full,
+    {RowController, :act} => :full,
     {ChildController, :create} => :closed,
     {ChildController, :show} => :closed,
     {ThreadTabsController, :ledger} => :closed,
@@ -333,6 +333,12 @@ defmodule OnticWeb.Peer.Scope do
     {EditController, :save_agent} => :closed
   }
   @opened_acts ~w(read send_now take_back find message)
+  # What a link with `:full` does with the thread besides. No act that moves it to a project or a
+  # folder is among them.
+  @full_acts @opened_acts ++
+               ~w(unread rename suggest_name restore_name settle unsettle snooze wake archive
+                  unarchive chat_settle chat_unsettle chat_snooze chat_wake retry_list retry fresh
+                  refresh_models refresh_mcp whole_usage)
   @more %{messages: 0, files: 1, full: 2}
   # The kinds of hold that go along with it (`opened_rows/2`).
   @asked ~w(ask tool question decision_ask routine_proposal draft)a
@@ -751,8 +757,10 @@ defmodule OnticWeb.Peer.Scope do
     route = route(conn)
 
     reaches?(conn, @shares[route]) and
-      (route != {OperatorController, :thread_act} or params["act"] in @opened_acts)
+      (route != {OperatorController, :thread_act} or params["act"] in acts(conn))
   end
+
+  defp acts(conn), do: if(reaches?(conn, :full), do: @full_acts, else: @opened_acts)
 
   defp only(domain, domain), do: :ok
   defp only(_other_or_none, _domain), do: false
