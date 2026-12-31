@@ -12973,7 +12973,7 @@ defmodule OnticWeb.ThreadComponents do
           if (m.kind === "hold") return {title: words(this.proto("hold")), at: m.text}
           if (m.kind === "switch") return {title: "Switched to " + m.text, at: m.at}
           const said = this.said.get(m.before)
-          const when = said ? [said.ago, said.stamp, said.answer?.words, !m.led && said.switch && "Switched to " + said.switch.label, said.asked && "Asked you", ...said.artifacts].filter(Boolean).join(" · ") : m.at
+          const when = said ? [!said.stamp.startsWith(said.ago) && said.ago, said.stamp, said.answer?.words, !m.led && said.switch && "Switched to " + said.switch.label, said.asked && "Asked you", ...said.artifacts].filter(Boolean).join(" · ") : m.at
           return {
             title: this.titled(m, said) || (m.el ? "You" : "Turn " + (m.before + 1)),
             at: this.short === m.before && !m.el ? "Read back to turn " + (this.unloaded + 1) + " so far. Click again to go on." : when,

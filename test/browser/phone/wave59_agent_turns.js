@@ -51,6 +51,7 @@ async (page, {act}) => {
       await shot("open")
       const card = (await middle.innerText()).replace(/\s+/g, " ")
       say(card.startsWith(agents ? "Harbor lead: Check berth" : "How is berth"), "card: " + card)
+      say(card.split("Dec 9").length === 2, "the card says the day twice: " + card)
       const count = async () => (await tab.locator("button[data-earlier-turns]").innerText().catch(() => "")).trim()
       if (older) {
         say((await count()).includes("+"), "it counts what it cannot know: " + await count())
