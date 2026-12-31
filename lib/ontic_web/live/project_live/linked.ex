@@ -6,8 +6,8 @@ defmodule OnticWeb.ProjectLive.Linked do
   A project that this machine has too opens its own page, which shows the leads and threads of
   every machine, so no link needs to know which it is.
 
-  Overview has its threads, Work what runs and waits for it, Board its tickets and Handover the
-  owner's steps of its handover. Its lead and threads come from what that
+  Overview has its threads, Work what runs and waits for it, Board its tickets, Worktrees the
+  checkouts of its repo and Handover the owner's steps of its handover. Its lead and threads come from what that
   machine last sent, so they stand there at once and while it is out of reach. Its workers come from the same and from one read of the project
   (`Ontic.Fleet.Remote.get_project/2`), which also has the ones that ended long ago. The read
   runs again when that machine sends something new, at most once every few seconds.
@@ -28,7 +28,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   alias Ontic.Fleet.{Reach, Remote, Store}
   alias Ontic.Projects
   alias Ontic.Projects.Repository
-  alias OnticWeb.ProjectLive.{LinkedBoard, LinkedHandover, LinkedWork, Tabs}
+  alias OnticWeb.ProjectLive.{LinkedBoard, LinkedHandover, LinkedWork, LinkedWorktrees, Tabs}
   alias OnticWeb.WorkerCards
 
   @read_again_ms 3_000
@@ -58,6 +58,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        board: LinkedBoard.new(),
        handover: LinkedHandover.new(),
        work: LinkedWork.new(),
+       worktrees: LinkedWorktrees.new(),
        repo: "",
        read_soon?: false,
        starting?: false,
@@ -103,11 +104,14 @@ defmodule OnticWeb.ProjectLive.Linked do
   defp same?(_project, :unknown, _entry), do: false
 
   def pick_tab(socket, params) do
-    tab = if params["tab"] in ~w(work tickets handover), do: params["tab"], else: "overview"
+    tab =
+      if params["tab"] in ~w(work tickets handover worktrees), do: params["tab"], else: "overview"
+
     handover = %{socket.assigns.handover | step: params["step"]}
     socket |> assign(tab: tab, handover: handover) |> read_tab()
   end
 
+  defp read_tab(%{assigns: %{tab: "worktrees"}} = socket), do: LinkedWorktrees.read(socket)
   defp read_tab(socket), do: socket |> read_work() |> read_board() |> read_handover()
 
   defp read_work(%{assigns: %{tab: tab}} = socket) when tab in ~w(work tickets),
@@ -239,6 +243,9 @@ defmodule OnticWeb.ProjectLive.Linked do
       when event in ~w(watch-linked-pr linked-board pm-undo retry_commitment resolve_commitment),
       do: {:noreply, LinkedWork.handle_event(event, params, socket)}
 
+  def handle_event("wt-" <> _ = event, params, socket),
+    do: {:noreply, LinkedWorktrees.handle_event(event, params, socket)}
+
   def handle_event("more_linked_tickets", _params, socket),
     do: {:noreply, LinkedBoard.more(socket)}
 
@@ -265,6 +272,12 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_async(:linked_act, answer, socket),
     do: {:noreply, socket |> LinkedWork.done(answer) |> read()}
 
+  def handle_async(:linked_worktrees, answer, socket),
+    do: {:noreply, LinkedWorktrees.answered(socket, answer)}
+
+  def handle_async(:linked_worktree_act, answer, socket),
+    do: {:noreply, LinkedWorktrees.done(socket, answer)}
+
   def handle_async(:linked_handover, answer, socket),
     do: {:noreply, LinkedHandover.answered(socket, answer)}
 
@@ -280,7 +293,8 @@ defmodule OnticWeb.ProjectLive.Linked do
        project: nil,
        board: LinkedBoard.new(),
        handover: LinkedHandover.new(),
-       work: LinkedWork.new()
+       work: LinkedWork.new(),
+       worktrees: LinkedWorktrees.new()
      )
      |> put()}
   end
@@ -321,6 +335,9 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_info(:read_linked_handover, socket),
     do: {:noreply, LinkedHandover.read_again(socket)}
 
+  def handle_info(:read_linked_worktrees, socket),
+    do: {:noreply, LinkedWorktrees.read_again(socket)}
+
   def handle_info(:read_linked_project, socket),
     do: {:noreply, socket |> assign(read_soon?: false) |> read()}
 
@@ -348,7 +365,8 @@ defmodule OnticWeb.ProjectLive.Linked do
     # The same holds for the Handover tab, which a project without a handover has nowhere.
     handover? = (assigns.project || %{})["handover"] == true
 
-    shown? = %{"tickets" => board?, "handover" => handover?}
+    worktrees? = assigns.project != nil and project["shared"] != true
+    shown? = %{"tickets" => board?, "handover" => handover?, "worktrees" => worktrees?}
 
     assigns =
       assign(assigns,
@@ -423,6 +441,13 @@ defmodule OnticWeb.ProjectLive.Linked do
         No open threads in this project on {@instance}{if @lead, do: " beside its PM's"}.
       </.empty_state>
       <LinkedHandover.tab :if={@tab == "handover"} handover={@handover} instance={@instance} />
+      <LinkedWorktrees.tab
+        :if={@tab == "worktrees"}
+        worktrees={@worktrees}
+        instance={@instance}
+        slug={@slug}
+        lead={@lead}
+      />
       <LinkedBoard.tab :if={@tab == "tickets"} board={@board} instance={@instance} work={@work} />
       <section
         :if={@tab == "work" and !@nothing?}
@@ -471,6 +496,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       {"overview", "Overview", "hero-squares-2x2-mini", base},
       {"work", "Work", "hero-cpu-chip-mini", base <> "?tab=work"},
       {"tickets", "Board", "hero-rectangle-stack-mini", base <> "?tab=tickets"},
+      {"worktrees", "Worktrees", "hero-share-mini", base <> "?tab=worktrees"},
       {"handover", "Handover", "hero-arrows-right-left-mini", base <> "?tab=handover"}
     ]
     |> Enum.filter(fn {tab, _label, _icon, _path} -> Map.get(shown?, tab, true) end)

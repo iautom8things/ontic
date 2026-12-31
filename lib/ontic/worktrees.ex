@@ -247,7 +247,7 @@ defmodule Ontic.Worktrees do
   # A session that does not stop in time stays live in the record, so its folder
   # stays too. A row with no process, as Recovery leaves an idle one, just ends.
   defp end_sessions(path) do
-    for session <- Ontic.Repo.all(live(path)) do
+    for session <- sessions_in(path) do
       case Ontic.Runtime.whereis(session.id) do
         pid when is_pid(pid) ->
           ref = Process.monitor(pid)
@@ -514,6 +514,10 @@ defmodule Ontic.Worktrees do
 
     Ontic.Repo.exists?(query)
   end
+
+  @doc "The sessions that `live_in?/2` counts for the worktree at `path`."
+  @spec sessions_in(Path.t()) :: [Ontic.Sessions.Session.t()]
+  def sessions_in(path), do: Ontic.Repo.all(live(path))
 
   defp live(path) do
     from s in Ontic.Sessions.Session,
