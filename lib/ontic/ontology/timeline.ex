@@ -392,6 +392,9 @@ defmodule Ontic.Ontology.Timeline do
   defp actor(%{actor_kind: :owner}, _agents), do: {:owner, "You"}
   defp actor(%{actor_kind: :backfill}, _agents), do: {:system, "Backfill"}
 
+  defp actor(%{actor_kind: :remote_agent, actor_id: id}, _),
+    do: {:remote, Change.remote_agent(id)}
+
   defp actor(%{actor_kind: :agent, actor_id: id}, agents) do
     agent = agents[id]
     {agent, if(agent, do: agent.name, else: "Unknown agent")}

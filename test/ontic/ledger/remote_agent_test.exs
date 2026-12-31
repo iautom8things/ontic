@@ -25,6 +25,13 @@ defmodule Ontic.Ledger.RemoteAgentTest do
              {:remote_agent, "annex/triage-pm", @session, nil}
 
     assert Ledger.who(stored) == "remote_agent:annex/triage-pm"
+    assert Change.remote_agent(stored.actor_id) == "triage-pm on annex"
+
+    # One that its machine did not name.
+    for id <- ["annex/", "annex/agent"],
+        do: assert(Change.remote_agent(id) == "An agent on annex")
+
+    assert Change.remote_agent(nil) == "An agent on another machine"
 
     assert Change.new({:remote_agent, "annex", "triage-pm", "s-1", :personal}, "why").session_id ==
              nil
