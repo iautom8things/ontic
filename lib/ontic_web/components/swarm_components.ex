@@ -244,7 +244,8 @@ defmodule OnticWeb.SwarmComponents do
               :if={@board.tab == "board" and @board[:loaded?] != false}
               board={@board}
               members={@swarm.members}
-              over?={@over? or @linked != nil}
+              over?={@over?}
+              writes?={!@over? and !@linked}
             />
             <.members :if={@board.tab == "members"} members={@swarm.members} linked={@linked} />
             <.artifacts
@@ -489,6 +490,7 @@ defmodule OnticWeb.SwarmComponents do
   attr :board, :map, required: true
   attr :members, :list, required: true
   attr :over?, :boolean, required: true
+  attr :writes?, :boolean, required: true, doc: "whether the field stands under them"
 
   defp posts(assigns) do
     assigns = assign(assigns, harness: Map.new(assigns.members, &{&1.handle, &1.harness}))
@@ -506,10 +508,12 @@ defmodule OnticWeb.SwarmComponents do
       Earlier posts
     </.button>
     <.empty_state :if={@board.posts == []} id="swarm-empty" icon="hero-chat-bubble-left-right">
-      {if @over?,
-        do: "This swarm ended without a post. Its members keep their threads.",
-        else: "No posts yet. Write the first one below."}
-      <:action :if={@over?}>
+      {cond do
+        @over? -> "This swarm ended without a post. Its members keep their threads."
+        @writes? -> "No posts yet. Write the first one below."
+        true -> "No posts yet."
+      end}
+      <:action :if={!@writes?}>
         <.see_members />
       </:action>
     </.empty_state>

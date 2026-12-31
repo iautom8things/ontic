@@ -423,7 +423,8 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
 
     answer = annex!(c)
     {:ok, view, _html} = live(c.conn, @path <> "?swarm=" <> c.swarm.id)
-    shown?(view, "#swarm-empty")
+    shown?(view, "#swarm-empty", "No posts yet.")
+    refute has_element?(view, "#swarm-empty", "ended")
 
     Agent.update(answer, fn _ ->
       fn conn ->
