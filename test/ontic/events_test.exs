@@ -382,7 +382,8 @@ defmodule Ontic.EventsTest do
   end
 
   @tag spec: "ontic.events.ends"
-  test "a thread that moved to the other domain hears nothing more, and the reason stays", ctx do
+  test "one whose thread moved to the other domain is paused with the reason, and can go on",
+       ctx do
     subscription = active!(ctx.session)
     other = active!(ctx.pm)
     project = env_project!()
@@ -396,7 +397,19 @@ defmodule Ontic.EventsTest do
     :ok = Events.read(subscription.source_id)
     assert heard(subscription) == []
     assert heard(other) == ["a"]
-    assert %{status: :ended, end_reason: "domain_changed"} = Repo.reload!(subscription)
+    assert %{status: :paused, end_reason: "domain_changed"} = Repo.reload!(subscription)
+
+    # Back in its domain it goes on once somebody resumes it, silently.
+    place = {:thread, ctx.thread.id}
+    assert {:error, "It stays paused" <> _} = Events.resume(place, subscription.id)
+    assert Repo.reload!(subscription).status == :paused
+
+    ctx.thread
+    |> Repo.reload!()
+    |> Ecto.Changeset.change(project_id: ctx.thread.project_id)
+    |> Repo.update!()
+
+    assert {:ok, %{status: :starting, end_reason: nil}} = Events.resume(place, subscription.id)
   end
 
   @tag spec: "ontic.events.ends"
@@ -610,15 +623,15 @@ defmodule Ontic.EventsTest do
   end
 
   @tag spec: "ontic.events.pause"
-  test "one whose thread moved to the other domain in the pause ends when it is resumed", ctx do
+  test "one whose thread moved to the other domain in the pause is not resumed there", ctx do
     paused = active!(ctx.session)
     {:ok, _paused} = Events.pause({:thread, ctx.thread.id}, paused.id)
     ctx.thread |> Ecto.Changeset.change(project_id: env_project!().id) |> Repo.update!()
 
-    assert {:error, "This subscription ended" <> _} =
+    assert {:error, "It stays paused: this place moved" <> _} =
              Events.resume({:thread, ctx.thread.id}, paused.id)
 
-    assert %{status: :ended, end_reason: "domain_changed"} = Repo.reload!(paused)
+    assert Repo.reload!(paused).status == :paused
   end
 
   @tag spec: "ontic.events.subscribe"

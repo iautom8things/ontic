@@ -441,8 +441,19 @@ defmodule Ontic.Events do
 
     Linked.forget(id, &Map.fetch!(providers(), source.provider).direct?(&1))
 
-    # Nothing else is read, so the next read starts anew and not from today.
-    if others == [] and not Linked.wanted?(id), do: turn(id, cursor: %{}, error: nil)
+    # Without another listener the next read starts anew and not from today. With one, the adapter
+    # forgets the direct messages alone, so that being on again at once starts silent too.
+    if others == [] and not Linked.wanted?(id),
+      do: turn(id, cursor: %{}, error: nil),
+      else: turn(id, cursor: forget_direct(source))
+  end
+
+  defp forget_direct(%{provider: name, cursor: cursor}) do
+    provider = Map.fetch!(providers(), name)
+
+    if function_exported?(provider, :forget_direct, 1),
+      do: provider.forget_direct(cursor),
+      else: cursor
   end
 
   @doc "Whether `source` may tell what `filter` asks for: all direct messages only while they are on."
@@ -907,6 +918,9 @@ defmodule Ontic.Events do
       {:error, _none} = error ->
         error
 
+      :domain_changed ->
+        {:error, "It stays paused: #{why(:domain_changed)}, which this login does not serve."}
+
       reason ->
         {:ok, subscription} = own(target, id)
         finish([subscription], reason)
@@ -919,7 +933,8 @@ defmodule Ontic.Events do
     with {:ok, %{id: id} = subscription} <- own(target, id) do
       Repo.transaction(fn ->
         Repo.advisory_lock!(@lock)
-        set = [status: status, wish_id: Ecto.UUID.generate(), updated_at: DateTime.utc_now()]
+        now = DateTime.utc_now()
+        set = [status: status, end_reason: nil, wish_id: Ecto.UUID.generate(), updated_at: now]
         change = from s in Subscription, where: s.id == ^id and s.status in ^from
 
         if Repo.update_all(change, set: set) == {1, nil} do
@@ -1131,7 +1146,7 @@ defmodule Ontic.Events do
   end
 
   # The subscriptions that still may hear this source. A thread can move to a project of the
-  # other domain, and a target can be gone: both end here, with the reason.
+  # other domain, which pauses them, and a target can be gone, which ends them. The reason stays.
   # One whose time is over hears nothing more, and ends once nothing of it waits to be told.
   defp fit(source) do
     {over, open} = source.id |> heard() |> Repo.all() |> Enum.split_with(&expired?/1)
@@ -1140,12 +1155,40 @@ defmodule Ontic.Events do
     for s <- open, included?(source, s.filter), !unfit(%{s | source: source}), do: s
   end
 
-  @doc "Why the place of `subscription` may not hear its source any more, which ends it, or nil."
+  @doc """
+  Why the place of `subscription` may not hear its source now, or nil. One in the other domain is
+  paused, since a thread can move back. For any other reason the subscription ends.
+  """
   @spec unfit(Subscription.t()) :: atom() | nil
   def unfit(%Subscription{} = subscription) do
     reason = misfit(subscription, subscription.source)
-    if reason, do: finish([subscription], reason)
+
+    case reason do
+      nil -> :ok
+      :domain_changed -> stand_still(subscription, reason)
+      _for_good -> finish([subscription], reason)
+    end
+
     reason
+  end
+
+  defp stand_still(%{id: id, source_id: source_id}, reason) do
+    {:ok, _} =
+      Repo.transaction(fn ->
+        Repo.advisory_lock!(@lock)
+        listens = from s in Subscription, where: s.id == ^id and s.status in ^@heard
+        set = [status: :paused, end_reason: to_string(reason), updated_at: DateTime.utc_now()]
+
+        if Repo.update_all(listens, set: set) == {1, nil}, do: stood_still(id, source_id, reason)
+      end)
+
+    :ok
+  end
+
+  defp stood_still(id, source_id, reason) do
+    Deliveries.drop([id], to_string(reason))
+    if not wanted?(source_id), do: forget(source_id)
+    changed(source_id)
   end
 
   @doc "Keeps the groups and the state of subscriptions still until the transaction ends."

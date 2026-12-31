@@ -277,6 +277,16 @@ defmodule Ontic.Events.Slack do
     end
   end
 
+  @impl true
+  def forget_direct(cursor) do
+    named = for {_name, %{"id" => id}} <- cursor["places"] || %{}, do: id
+
+    cursor
+    |> Map.delete("direct")
+    |> Map.update("since", %{}, &Map.take(&1, named))
+    |> Map.update("queue", [], fn queue -> Enum.reject(queue, & &1["from"]) end)
+  end
+
   # Whose turn it is in this read. Those that a subscription names are read anyway.
   defp turn(nil, _since, _named), do: {[], nil}
 

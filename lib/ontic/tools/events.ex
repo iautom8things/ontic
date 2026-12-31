@@ -209,7 +209,8 @@ defmodule Ontic.Tools.Events do
       status: subscription.status,
       muted_until: if(Events.muted?(subscription), do: subscription.muted_until),
       ends_at: subscription.expires_at,
-      ended_because: subscription.end_reason,
+      ended_because: if(subscription.status == :ended, do: subscription.end_reason),
+      paused_because: if(subscription.status == :paused, do: subscription.end_reason),
       source_error: source.error
     }
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
