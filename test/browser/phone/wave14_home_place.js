@@ -66,8 +66,10 @@ async page => {
       await tab.waitForSelector("#" + row, {state: "detached", timeout: 15000})
       await tab.waitForTimeout(400)
     }
-    const row = action => tab.evaluate(action =>
-      document.querySelector("#waiting-index > li [id$='" + action + "']").closest("li").id, action)
+    const rows = action => tab.evaluate(action =>
+      [...document.querySelectorAll("#waiting-index > li [id$='" + action + "']")].map(el => el.closest("li").id), action)
+    const row = async action => (await rows(action))[0]
+    const middle = async () => { const all = await rows("-thumbs"); return all[all.length >> 1] }
     const open = async path => {
       await tab.goto(new URL(path, page.url()).href)
       const ready = path === "/" ? ["#waiting-index > li"] : ["#entries[data-thread-ready=true] > *", "#show-earlier"]
@@ -86,20 +88,20 @@ async page => {
         check(after.top === 0 && after.entries === 0 && after.home === before.home, {before, after})
       })
 
-      for (const [action, times] of [["-thumbs", 3], ["-mark", 4]]) {
+      for (const times of [3, 4]) {
         await open("/")
-        await step("settle at the top " + action.slice(1), async check => {
+        await step("settle " + times + " at the top", async check => {
           let grew = 0
           for (let n = 0; n < times; n++) {
             const before = await look()
             await away()
-            await press(await row(action), action)
+            await press(await row("-thumbs"), "-thumbs")
             const after = await look()
             grew = Math.max(grew, after.home - before.home)
             check(after.top === 0, {before, after})
           }
-          // The rows below the first ones are short on the desk, so a tall note comes with the marks.
-          if (action === "-mark") check(grew > 100, "no tall note took a free place")
+          // The rows below the first ones are short on the desk, so a tall note comes only now.
+          if (times === 4) check(grew > 100, "no tall note took a free place")
         })
       }
 
@@ -117,7 +119,8 @@ async page => {
       await step("settle above the reader", async check => {
         // Not the row right above them: that row would take over its group label and grow.
         const gone = await row("-thumbs")
-        await scrollTo(await row("-mark"), 60)
+        // Far down, so that the page still has room to scroll once a row above is gone.
+        await scrollTo((await rows("-thumbs")).at(-1), 60)
         await tab.waitForTimeout(100)
         const reading = await first("#waiting-index > li")
         const before = await at(reading)
@@ -129,12 +132,12 @@ async page => {
 
       await open("/")
       await step("click a row in the middle", async check => {
-        const gone = await row("-mark")
+        const gone = await middle()
         await scrollTo(gone, 300)
         await tab.waitForTimeout(100)
         const reading = await first("#waiting-index > li")
         const before = await at(reading)
-        await tab.locator("#" + gone + "-mark").click()
+        await tab.locator("#" + gone + "-thumbs").click()
         await tab.waitForSelector("#" + gone, {state: "detached", timeout: 15000})
         await tab.waitForTimeout(400)
         const after = await at(reading)
@@ -187,7 +190,7 @@ async page => {
         const cdp = process.env.ONTIC_BROWSER === "webkit" ? null : await tab.context().newCDPSession(tab)
         await cdp?.send("Emulation.setCPUThrottlingRate", {rate: 12})
         await tab.evaluate(() => { document.querySelector("#thread-body").probe = true })
-        await scrollTo(await row("-mark"), 100)
+        await scrollTo(await middle(), 100)
         await tab.waitForTimeout(100)
         await go("/chat/chief-of-staff")
         const opened = await gap()

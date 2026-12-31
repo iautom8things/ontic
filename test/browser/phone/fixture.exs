@@ -559,7 +559,7 @@ defmodule Ontic.PhoneProbes do
   defp seed_wave14(%{seeds: seeds, board: board}) do
     now = DateTime.utc_now()
 
-    for n <- 1..11 do
+    for n <- 1..23 do
       waiting_item!(seeds, "Batch #{n} finished.", %{}, DateTime.add(now, n - 60, :minute))
     end
 
