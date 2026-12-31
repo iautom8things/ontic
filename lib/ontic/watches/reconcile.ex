@@ -34,6 +34,8 @@ defmodule Ontic.Watches.Reconcile do
     "Ontic.Jobs.EventPoll",
     "Ontic.Jobs.EventLead",
     "Ontic.Jobs.EventWake",
+    "Ontic.Jobs.SentryClock",
+    "Ontic.Jobs.SentryNames",
     "Ontic.Holds.Notify"
   ]
 

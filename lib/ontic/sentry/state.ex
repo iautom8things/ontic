@@ -22,6 +22,11 @@ defmodule Ontic.Sentry.State do
     * `:gap`, the quiet time was not watched without a break
     * `:over_limit`, noise beyond its limit
     * `:close`, `by` hand
+    * `:overslept`, its Home was away when its time came
+    * `:activated`, the watch begins to ask in earnest
+
+  While a watch only writes down what it would ask, `by` is "shadow". `:activated` takes those lines
+  back out, since none of it happened.
 
   An input that means nothing in a state gives `:ignore`.
   """
@@ -51,6 +56,10 @@ defmodule Ontic.Sentry.State do
   @between_bad 5 * 60
   # The clocks of the two machines and of Sentry may differ.
   @skew 2 * 60
+  @shadow "shadow"
+  # What a deadline gets that passed while Home slept, and how old an issue may be at the start.
+  @after_sleep_minutes 60
+  @recent_hours 24
 
   @open [:new, :asked, :being_fixed, :fix_deployed, :watching, :known_noise]
 
@@ -124,11 +133,32 @@ defmodule Ontic.Sentry.State do
     {fields, [:follow]}
   end
 
+  @doc "Whether an issue without a row would get one if the floor were lower."
+  @spec small?(Place.t(), map(), map()) :: boolean()
+  def small?(place, facts, settings) do
+    any = Map.merge(settings, %{min_events: 0, min_users: 0})
+    opens?(place, facts, any) and not opens?(place, facts, settings)
+  end
+
   defp fatal?(facts), do: facts["level"] == "fatal"
 
   @doc "What `input` changes in `row`, and what to do then."
   @spec next(Incident.t(), input(), map()) :: {map(), [effect()]} | :ignore
-  def next(row, {name, %{at: at} = input}, settings \\ @defaults) do
+  def next(row, input, settings \\ @defaults)
+
+  # A ticket that is there already is a real one, and hears how its incident stands.
+  def next(row, {:activated, %{at: at}}, _settings) do
+    begun = if row.state in [:new, :asked], do: begun(row, at), else: %{}
+    real = Enum.reject(row.log, &(&1["actor"] == @shadow))
+    log = if begun == %{}, do: real, else: real ++ [line(at, nil, :new, begun.state)]
+    kept = %{log: log, ticket_want: row.ticket_id && row.ticket_want}
+
+    if begun == %{} and Map.take(row, [:log, :ticket_want]) == kept,
+      do: :ignore,
+      else: {Map.merge(begun, kept), if(row.ticket_id, do: [:ticket], else: [])}
+  end
+
+  def next(row, {name, %{at: at} = input}, settings) do
     with {changes, effects} <- step(row.state, name, row, input, settings) do
       to = Map.get(changes, :state, row.state)
 
@@ -136,6 +166,12 @@ defmodule Ontic.Sentry.State do
         do: {changes, effects},
         else: {Map.put(changes, :log, logged(row, line(at, input[:by], row.state, to))), effects}
     end
+  end
+
+  defp begun(row, at) do
+    if DateTime.diff(at, row.last_seen, :hour) < @recent_hours,
+      do: Map.merge(@question, %{state: :new, urgent: false, due_at: at}),
+      else: :shadow |> closed(at) |> Map.put(:snapshot, row.proof)
   end
 
   defp logged(row, line), do: Enum.take(row.log ++ [line], -@log)
@@ -173,6 +209,13 @@ defmodule Ontic.Sentry.State do
 
   defp step(state, :close, row, %{at: at}, _settings) when state in @open do
     {closed(:by_hand, at) |> Map.merge(%{quiet_from: at, snapshot: row.proof}), [:ticket]}
+  end
+
+  # Sleep proves no quiet, so only the deadline moves.
+  defp step(state, :overslept, row, %{at: at}, _settings) when state in [:asked, :being_fixed] do
+    if passed?(row.due_at, at),
+      do: {%{due_at: later(at, @after_sleep_minutes, :minute)}, []},
+      else: :ignore
   end
 
   # The question and its answer.

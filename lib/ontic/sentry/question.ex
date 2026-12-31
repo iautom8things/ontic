@@ -16,6 +16,7 @@ defmodule Ontic.Sentry.Question do
     field :to_ref, :map, default: %{}
     field :assign, :map, default: %{}
     field :incidents, {:array, :map}, default: []
+    field :about, :map, default: %{}
     field :sent_at, :utc_datetime_usec
     field :remind_at, :utc_datetime_usec
     field :ticket_at, :utc_datetime_usec

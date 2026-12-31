@@ -29,6 +29,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     PmHandoffSweep,
     PromiseWake,
     PrWatchPoll,
+    SentryClock,
     SnoozeWake
   }
 
@@ -76,7 +77,8 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     * queued workers that no freed place started, which report nothing here;
     * idle workers whose starter has not heard of their last turn, the same;
     * threads whose move to another machine was lost on the way, the same;
-    * eval runs of linked machines that nobody fetched in time, the same.
+    * eval runs of linked machines that nobody fetched in time, the same;
+    * watched Sentry projects whose clock was lost, the same.
   """
   @spec run(DateTime.t()) :: %{
           watches: map(),
@@ -114,6 +116,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     Ontic.Workers.notify_waiting()
     Ontic.Threads.Away.settle(now)
     Ontic.Evals.Guests.sweep(now)
+    SentryClock.reconcile()
 
     report = %{
       watches: watches,

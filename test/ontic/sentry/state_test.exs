@@ -113,6 +113,10 @@ defmodule Ontic.Sentry.StateTest do
     {:new, :worker_found} => :being_fixed,
     {:asked, :answer} => :being_fixed,
     {:asked, :due} => :asked,
+    {:asked, :overslept} => :asked,
+    {:being_fixed, :overslept} => :being_fixed,
+    {:new, :activated} => :closed,
+    {:asked, :activated} => :closed,
     {:asked, :deployed} => :fix_deployed,
     {:being_fixed, :fix_stopped} => :new,
     {:being_fixed, :deployed} => :fix_deployed,
@@ -139,6 +143,8 @@ defmodule Ontic.Sentry.StateTest do
       {:worker_found, late, worker_ref: "w1"},
       {:answer, late, answer: :have_it, by: "owner", pr_number: 1},
       {:due, late, []},
+      {:overslept, late, []},
+      {:activated, late, []},
       {:release, late, version: "0.313.0"},
       {:fix_stopped, late, what: :pr},
       {:deployed, late, proof: :told},
@@ -182,6 +188,61 @@ defmodule Ontic.Sentry.StateTest do
       to ->
         assert {state, name, row.state} == {state, name, to}
         assert List.last(row.log)["to"] == to_string(to)
+    end
+  end
+
+  describe "after a sleep" do
+    test "a deadline that passed gets an hour, and one that did not stays" do
+      for state <- [:asked, :being_fixed] do
+        before = in_state(state)
+        assert {before, :ignore} == go(before, [{:overslept, 2, []}])
+        after_sleep = row(before, [{:overslept, 90, []}])
+        assert after_sleep.due_at == at(91)
+        assert Map.drop(after_sleep, [:due_at, :log]) == Map.drop(before, [:due_at, :log])
+        assert {after_sleep, :ignore} == go(after_sleep, [{:due, 90.5, []}])
+      end
+    end
+
+    test "a pause that somebody asked for keeps its end, and no quiet time moves" do
+      paused = row(in_state(:asked), [{:answer, 1, answer: :later, by: "pm", hours: 24}])
+      after_sleep = row(paused, [{:overslept, 90, []}])
+      assert {after_sleep.snoozed_until, after_sleep.due_at} == {at(25), at(91)}
+      watching = in_state(:watching)
+      assert {watching, :ignore} == go(watching, [{:overslept, 90, []}])
+    end
+  end
+
+  describe "the end of the shadow" do
+    defp shadow, do: [{:asked, 0.1, ask_id: "q1", by: "shadow"}, {:due, 4.1, by: "shadow"}]
+
+    test "takes back what was only written down, and keeps what happened" do
+      row = row(opened(), shadow() ++ [{:due, 6.1, by: "shadow"}, seen(20, 40)])
+      assert {row.state, row.asked_count} == {:asked, 3}
+
+      begun = row(%{row | ticket_want: :open}, [{:activated, 30, []}])
+      assert %{state: :new, asked_count: 0, ask_id: nil, asked_at: nil, ticket_want: nil} = begun
+      assert {begun.urgent, begun.due_at} == {false, at(30)}
+      assert {begun.count, begun.last_seen, begun.first_seen} == {40, at(20), at(0)}
+      assert Enum.map(begun.log, & &1["to"]) == ["new", "new"]
+      refute inspect(begun.log) =~ "shadow"
+    end
+
+    test "closes one without an event in the last day" do
+      row = row(opened(), shadow() ++ [seen(5)])
+      closed = row(row, [{:activated, 30, []}])
+      assert {closed.state, closed.closed_reason} == {:closed, :shadow}
+    end
+
+    test "leaves one alone that a real worker is on" do
+      row = row(opened(), [{:worker_found, 1, worker_ref: "w1"}])
+      assert {row, :ignore} == go(row, [{:activated, 30, []}])
+      wished = row(%{row | ticket_want: :open}, [{:activated, 30, []}])
+      assert {wished.state, wished.ticket_want, wished.log} == {:being_fixed, nil, row.log}
+    end
+
+    test "tells a ticket from an earlier watch how its incident stands" do
+      row = %{row(opened(), [asked()]) | ticket_id: "chk-9", ticket_want: :open}
+      assert {%{state: :closed, ticket_want: :open}, [:ticket]} = go(row, [{:activated, 30, []}])
     end
   end
 

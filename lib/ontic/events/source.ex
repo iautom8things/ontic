@@ -43,6 +43,7 @@ defmodule Ontic.Events.Source do
     field :obs, :integer, default: 0
     field :principal_id, :string
     field :places, :map, default: %{}
+    field :days, :map, default: %{}
     field :home, :string, default: ""
     field :given, :boolean, default: false
     field :reader, :string, default: ""

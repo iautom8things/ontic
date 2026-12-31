@@ -1,0 +1,62 @@
+defmodule Ontic.Sentry.Effects do
+  @moduledoc """
+  What a change of an incident brings along (ontic.sentry.effects). It is written in the
+  transaction of the change, so a crash loses none of it. The work itself is a job's, after the
+  commit.
+
+  In shadow nothing leaves this machine. A reminder and a ticket are counted, and the row says what
+  its ticket would be.
+  """
+  import Ecto.Query
+
+  alias Ontic.{Repo, Sentry}
+  alias Ontic.Sentry.{Days, Incident, Link, State}
+
+  @doc "Notes `effects` of the incident `id`, inside `Ontic.Sentry.write/3`."
+  @spec put!(Link.t(), String.t(), [State.effect()], DateTime.t()) :: :ok
+  def put!(link, id, effects, at) do
+    for effect <- effects, do: put(effect, link, id, at)
+    :ok
+  end
+
+  defp put(:remind, link, _id, at),
+    do: Sentry.count!(link, &Days.add(&1, at, %{"reminders" => 1}))
+
+  # A ticket that several incidents share is closed only when all of them are.
+  defp put(:ticket, link, id, at) do
+    row = Repo.get!(Incident, id)
+    owner = if row.same_as_id, do: Repo.get!(Incident, row.same_as_id), else: row
+    others = Repo.all(from i in Incident, where: i.same_as_id == ^owner.id, select: i.state)
+    want = if Enum.all?([owner.state | others], &(&1 == :closed)), do: :closed, else: :open
+
+    cond do
+      want == owner.ticket_want -> :ok
+      want == :closed and owner.ticket_want == nil and owner.ticket_id == nil -> :ok
+      true -> want!(link, owner, want, at)
+    end
+  end
+
+  # An issue is followed, and a worker started, by the parts that come with the PM's answer.
+  defp put(effect, _link, _id, _at) when effect in [:follow, :worker], do: :ok
+
+  defp want!(link, owner, want, at) do
+    if want == :open and owner.ticket_id == nil,
+      do: Sentry.count!(link, &Days.add(&1, at, %{"tickets" => 1}))
+
+    ticket =
+      if link.status == :shadow do
+        %{ticket_want: want}
+      else
+        %{
+          ticket_want: want,
+          ticket_key: owner.ticket_key || Ecto.UUID.generate(),
+          ticket_board: owner.ticket_board || link.board,
+          ticket_gen: owner.ticket_gen + 1
+        }
+      end
+
+    owner
+    |> Ecto.Changeset.change(Map.put(ticket, :revision, owner.revision + 1))
+    |> Repo.update!()
+  end
+end

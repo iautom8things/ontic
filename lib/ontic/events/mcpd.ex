@@ -110,6 +110,8 @@ defmodule Ontic.Events.Mcpd do
           | {:error | :sign_in, String.t()}
           | {:wait, pos_integer(), String.t()}
   def ask(service, %{workspace: workspace, login: mount} = account, operation, params) do
+    count(account, 1)
+
     case Client.events_read(%{"mount" => mount, "operation" => operation, "params" => params}) do
       {:ok, %{"tenant_id" => ^workspace, "items" => items} = page} when is_list(items) ->
         same_person(service, account, page)
@@ -122,6 +124,7 @@ defmodule Ontic.Events.Mcpd do
         {:error, "mcpd gave an answer Ontic does not understand."}
 
       {:error, {:wait, seconds, _words}} ->
+        count(account, 2)
         {:wait, seconds, "#{name(service)} asked for a pause."}
 
       {:error, {:refused, code, words}} when code in @sign_in ->
@@ -134,6 +137,22 @@ defmodule Ontic.Events.Mcpd do
         {:error, words}
     end
   end
+
+  @doc """
+  `account` with a count of its requests, and what `fun` answers with it. The count comes as
+  `{requests, pauses}`, also when a request failed.
+  """
+  @spec counted(Provider.account(), (Provider.account() -> answer)) ::
+          {answer, {non_neg_integer(), non_neg_integer()}}
+        when answer: term()
+  def counted(account, fun) do
+    asked = :counters.new(2, [])
+    answer = fun.(Map.put(account, :asked, asked))
+    {answer, {:counters.get(asked, 1), :counters.get(asked, 2)}}
+  end
+
+  defp count(%{asked: asked}, which), do: :counters.add(asked, which, 1)
+  defp count(_account, _which), do: :ok
 
   defp same_person(service, %{principal: principal}, page) do
     case page["principal_id"] do
