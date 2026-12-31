@@ -1395,6 +1395,28 @@ defmodule OnticWeb.WorkerComponents do
         >
           <span class="text-graphite">Last error</span> {@error}
         </p>
+        <%!-- What it asks, above the link that covers the row on the phone. --%>
+        <div
+          :if={@row? && @worker[:waits] not in [nil, []]}
+          id={@id <> "-holds"}
+          class="relative flex min-w-0 items-center gap-2 rounded-md border border-line bg-canvas px-3 py-2 text-meta"
+        >
+          <ul class="grid min-w-0 flex-1 gap-1">
+            <li :for={title <- @worker.waits} class="font-semibold text-ink wrap-anywhere">
+              {title || Ontic.Agents.Presence.word(:waiting)}
+            </li>
+          </ul>
+          <.button
+            :if={!@worker.down}
+            id={@id <> "-review"}
+            type="button"
+            size="sm"
+            aria-haspopup="dialog"
+            phx-click={OnticWeb.QuickAct.open_tokens(["peer:" <> @worker.key], @id <> "-review")}
+          >
+            Review
+          </.button>
+        </div>
         <p :if={@worker.down} id={@id <> "-down"} class="text-meta text-graphite">
           {Ontic.Fleet.Reach.away(@worker.instance)} This is how it last looked.
         </p>

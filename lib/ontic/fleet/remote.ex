@@ -93,7 +93,7 @@ defmodule Ontic.Fleet.Remote do
 
   # The decisions a peer takes for each kind of row.
   @decisions %{
-    ask: ~w(allow_once allow_session deny),
+    ask: ~w(allow_once allow_session raise_limit deny),
     cross_domain: ~w(allow_once allow_session deny),
     tool_hold: ~w(approve allow_session deny),
     field_change: ~w(approve deny),
@@ -210,7 +210,8 @@ defmodule Ontic.Fleet.Remote do
   def decisions(kind), do: Map.get(@decisions, kind, [])
 
   @doc """
-  The decisions a peer's row offers now: none of Mark handled, Settle and
+  The decisions a peer's row offers now: Raise permanently only on a limit that offers it, from a
+  peer whose snapshot says `raise_limit`, none of Mark handled, Settle and
   Restore from a peer whose snapshot does not say `home_actions`, Restart its sessions and
   Confirm on a digest only where its detail says so, Remove flag and
   Ask for the question on a ticket where its snapshot says `flags`, else Mark
@@ -230,6 +231,8 @@ defmodule Ontic.Fleet.Remote do
           data.hold.payload["crosses_project"] == false,
         kind != :ask or decision != "allow_session" or
           "allow_session" in (data.hold.payload["offers"] || []),
+        decision != "raise_limit" or
+          (data.raises? and "raise_limit" in (data.hold.payload["offers"] || [])),
         kind != :tool_hold or decision != "allow_session" or
           Ontic.Holds.thread_server(data.hold) != nil,
         decision not in @home_decisions or data.home_actions?,
@@ -591,10 +594,13 @@ defmodule Ontic.Fleet.Remote do
             remote_id: id,
             session_id: string(item["session_id"]),
             thread: thread(peer, item, threads),
+            # The thread that started the worker which asks.
+            under: threads.starters[item["thread"]] || threads.starters[item["session_id"]],
             down: down?(peer),
             domain: domain(peer, item),
             mcpd?: mcpd_cards?(peer),
             home_actions?: home_actions?(peer),
+            raises?: match?(%{"capabilities" => %{"raise_limit" => true}}, peer.snapshot),
             flags?: match?(%{"capabilities" => %{"flags" => true}}, peer.snapshot),
             own_words?: own_words?(peer),
             asks?: card_asks?(peer),
@@ -640,6 +646,15 @@ defmodule Ontic.Fleet.Remote do
           %{"session_id" => id} = a when is_binary(id) <- agents,
           into: %{},
           do: {id, a["slug"]}
+        ),
+      # The thread that started each worker, by the worker's slug and by its session.
+      starters:
+        for(
+          %{"slug" => slug, "parent_thread_slug" => "" <> _ = parent} = a <- agents,
+          is_map_key(workers, slug),
+          key when is_binary(key) <- [slug, a["session_id"]],
+          into: %{},
+          do: {key, parent}
         )
     }
   end
@@ -1338,7 +1353,8 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   The workers each peer's snapshot lists, for /workers: `%{key, instance,
   ref, title, state, stage, cap, last_action, project, session_id,
-  harness, mark, failure, at, down, domain}`, newest first per peer. A live
+  harness, mark, failure, waits, at, down, domain}`, newest first per peer. `waits` has the
+  titles of what it asks and can be answered from here. A live
   worker whose agent has items waiting on the owner reads `"waiting"`, as
   the rail reads it (`agents/1`). A worker the peer sent no pick for
   wears the one its agent carries in the same snapshot, so its card
@@ -1347,7 +1363,7 @@ defmodule Ontic.Fleet.Remote do
   @spec workers([map()]) :: [item()]
   def workers(peers \\ Store.list()) do
     for {peer, snapshot} <- with_snapshot(peers),
-        waiting = waiting_refs(snapshot),
+        waiting = thread_items(snapshot),
         marks = agent_marks(snapshot),
         %{"ref" => ref} = worker <- List.wrap(snapshot["workers"]),
         is_binary(ref) do
@@ -1358,7 +1374,8 @@ defmodule Ontic.Fleet.Remote do
         ticket_id: worker["ticket_id"] || ref,
         board_key: worker["board_key"],
         title: worker["title"] || ref,
-        state: worker_state(worker, MapSet.member?(waiting, ref)),
+        state: worker_state(worker, is_map_key(waiting, ref)),
+        waits: for({_id, true, item} <- Map.get(waiting, ref, []), do: present(item["title"])),
         failure: failure(worker),
         plan: if(worker["state"] == "idle", do: present(worker["plan"])),
         stage: atom(worker["stage"], @stages),
@@ -1385,11 +1402,6 @@ defmodule Ontic.Fleet.Remote do
     else
       _ -> nil
     end
-  end
-
-  # The refs of the workers whose agent has items waiting on the owner.
-  defp waiting_refs(snapshot) do
-    snapshot |> thread_items() |> Map.keys() |> MapSet.new()
   end
 
   # A live worker whose agent waits on the owner reads waiting, as the rail

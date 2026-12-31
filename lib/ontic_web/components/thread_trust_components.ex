@@ -164,6 +164,48 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     """
   end
 
+  @doc """
+  `delegations_bar/1` of a thread on another machine: what the workers it started ask, from
+  that machine's snapshot. Review opens the answer dialog on all of it.
+  """
+  attr :rows, :list, required: true, doc: "the waiting rows (`Ontic.Fleet.Remote.rows/1`)"
+
+  def linked_delegations(assigns) do
+    assigns =
+      assign(assigns,
+        tokens:
+          assigns.rows
+          |> Enum.map(&("peer:" <> Remote.key(&1.data.instance, &1.data.thread.slug)))
+          |> Enum.uniq(),
+        one: match?([_], assigns.rows) && hd(assigns.rows)
+      )
+
+    ~H"""
+    <div
+      :if={@rows != []}
+      id="delegations-bar"
+      class="mx-auto mb-2 flex w-full min-w-0 max-w-(--o-layout-column) items-center gap-2 rounded-lg border border-line bg-raised px-3 py-2 text-meta shadow-hairline offline:hidden max-desk:py-0 max-desk:pr-1"
+    >
+      <span id="delegations-bar-summary" class="min-w-0 flex-1 truncate text-ink">
+        <span :if={!@one}>{length(@rows)} waiting on you</span>
+        <span :if={@one}>
+          <b class="font-semibold">{@one.data.thread.name || @one.who[:name]}</b> {@one.title}
+        </span>
+      </span>
+      <.button
+        id="delegations-bar-toggle"
+        type="button"
+        size="xs"
+        intent={:tertiary}
+        aria-haspopup="dialog"
+        phx-click={OnticWeb.QuickAct.open_tokens(@tokens, "delegations-bar-toggle")}
+      >
+        Review
+      </.button>
+    </div>
+    """
+  end
+
   # Who asks for what, when exactly one delegated hold waits and its worker
   # has a title.
   defp asker([hold], workers) do
@@ -1520,6 +1562,10 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     default: nil,
     doc: "the machine that runs the thread, when not this one: links go there"
 
+  attr :answers, :map,
+    default: %{},
+    doc: "what names a linked hold to the answer dialog (`QuickAct.open_tokens/2`), by its ref"
+
   attr :now, :any, required: true
 
   def inspector_ledger(assigns) do
@@ -1656,6 +1702,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
               worker={@hold_workers[hold.session_id]}
               who={who_name(@thread)}
               linked={@linked}
+              token={@answers[hold.ref]}
             />
           </div>
           <div :for={prop <- @l.proposals} id={"ledger-proposal-" <> prop.id} class="min-w-0">
@@ -1931,8 +1978,10 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   attr :worker, :map, default: nil
   attr :who, :string, default: "The agent", doc: "the thread's agent, by name"
   attr :linked, :string, default: nil
+  attr :token, :string, default: nil
 
-  # Home decides a linked machine's waiting items, with its own check of what was read.
+  # The answer dialog decides a linked machine's waiting items, with its own check of what was
+  # read. Home has those that this machine was not sent whole.
   defp ledger_hold_card(%{linked: "" <> _} = assigns) do
     hold = assigns.hold
     title = if hold.kind in [:decision_ask, :routine_proposal], do: hold_row_title(hold)
@@ -1986,7 +2035,20 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           full_max_h="max-h-48"
         />
       </:body>
-      <:actions id={"ledger-hold-home-" <> @hold.id} intent={:tertiary} navigate="/">
+      <:actions
+        :if={@token}
+        id={"ledger-hold-answer-" <> @hold.id}
+        aria-haspopup="dialog"
+        phx-click={OnticWeb.QuickAct.open_tokens([@token], "ledger-hold-answer-" <> @hold.id)}
+      >
+        Review
+      </:actions>
+      <:actions
+        :if={!@token}
+        id={"ledger-hold-home-" <> @hold.id}
+        intent={:tertiary}
+        navigate="/"
+      >
         Review on Home
       </:actions>
     </.object_card>

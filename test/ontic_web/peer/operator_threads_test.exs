@@ -1397,7 +1397,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     end
 
     assert length(rows.()) == 2
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
   end
 
   @tag spec: "ontic.web.threads.req.linked_owner_words"

@@ -153,12 +153,7 @@ defmodule OnticWeb.QuickAct do
           size="xs"
           aria-label={"Answer " <> question.name}
           aria-haspopup="dialog"
-          phx-click={
-            JS.push("open",
-              target: "##{id()}",
-              value: %{rows: ["item:" <> question.id], from: "composer-input"}
-            )
-          }
+          phx-click={open_tokens(["item:" <> question.id], "composer-input")}
         >
           Answer
         </.button>
@@ -262,10 +257,15 @@ defmodule OnticWeb.QuickAct do
     JS.push("open", target: "##{id()}", value: %{rows: [token(row)], from: "composer-input"})
   end
 
+  @doc "Opens the dialog on what the `tokens` name (`token/1`), for the button with the DOM id `from`."
+  @spec open_tokens([String.t()], String.t()) :: JS.t()
+  def open_tokens(tokens, from),
+    do: JS.push("open", target: "##{id()}", value: %{rows: tokens, from: from})
+
   @doc "Opens the dialog on the snoozed row `id`, for the button with the DOM id `from`."
   @spec open_snoozed(String.t(), String.t()) :: JS.t()
   def open_snoozed(id, from),
-    do: JS.push("open", target: "##{id()}", value: %{rows: ["snoozed:" <> id], from: from})
+    do: open_tokens(["snoozed:" <> id], from)
 
   @doc "What names a row to the dialog, from the row the lists draw."
   @spec token(map()) :: String.t()

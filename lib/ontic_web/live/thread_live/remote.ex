@@ -5444,6 +5444,28 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def holds(_attention, _remote), do: []
 
+  # What the workers that this thread started ask. An older Ontic does not say who started a
+  # worker, so there this is empty. It reads the page's own rows alone, as `derive/3` needs.
+  defp delegated(%{rows: rows}, %{instance: instance, slug: "" <> _ = slug, offline: false}) do
+    for %Row{source: :peer, data: %{instance: ^instance, under: ^slug, hold: %Ontic.Holds.Hold{}}} =
+          row <-
+          rows,
+        not row.data.down,
+        do: row
+  end
+
+  defp delegated(_attention, _remote), do: []
+
+  # What names each of that machine's waiting holds to the answer dialog, by the hold's ref.
+  defp answers(%{rows: rows, snoozed: snoozed}, instance) do
+    for {kind, rows} <- [{"snoozed:", snoozed}, {"item:", rows}],
+        %Row{source: :peer, id: id, data: %{instance: ^instance, hold: %{ref: ref}}} <- rows,
+        into: %{},
+        do: {ref, kind <> id}
+  end
+
+  defp answers(_attention, _instance), do: %{}
+
   # An ask to move this thread, whose card stands among the messages.
   defp move_asked?(%{rows: rows}, %{instance: instance, slug: slug}) do
     Enum.any?(
@@ -5541,14 +5563,19 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp worked_out(%{remote: remote} = assigns) do
     holds = holds(assigns.attention, remote)
     briefs = briefs(holds)
+    delegated = delegated(assigns.attention, remote)
+
+    drawn = Enum.map(holds ++ delegated, & &1.id)
 
     %{
+      delegated: delegated,
+      answers: if(remote.tab, do: answers(assigns.attention, remote.instance), else: %{}),
       holds: holds,
       briefs: briefs,
       asks: Enum.count(briefs, & &1.asks?),
       shows: shown_briefs(remote, assigns.domain_focus),
       widgets?: widget_briefs(remote.shown, assigns.domain_focus) != [],
-      asked_elsewhere: QuickAct.questions(assigns.attention, nil, Enum.map(holds, & &1.id)),
+      asked_elsewhere: QuickAct.questions(assigns.attention, nil, drawn),
       down: for(row <- holds, Attention.down?(assigns.attention, row), do: row.id),
       voice: voice(remote.thread),
       # Not `presence`: the page holds that for a thread of this machine, and a value
@@ -5670,7 +5697,11 @@ defmodule OnticWeb.ThreadLive.Remote do
           links={OnticWeb.Entities.linked(@remote.instance)}
         />
         <TicketComponents.ticket_drawer :if={@ticket} drawer={@ticket} focus={@domain_focus} />
-        <.remote_tab :if={@remote.tab && @remote.tab.name != "artifacts"} remote={@remote} />
+        <.remote_tab
+          :if={@remote.tab && @remote.tab.name != "artifacts"}
+          remote={@remote}
+          answers={@answers}
+        />
         <.live_component
           :if={@artifacts?}
           module={ArtifactsDrawer}
@@ -6132,6 +6163,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   :if={@remote.offer != [] && !@remote.offline}
                   members={for name <- @remote.offer, do: %{name: name}}
                 />
+                <ThreadTrustComponents.linked_delegations rows={@delegated} />
               </:above_card>
               <:controls :if={@remote.thread[:switch] || place?(@remote)}>
                 <.remote_switch
@@ -6830,6 +6862,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   attr :remote, :map, required: true
+  attr :answers, :map, required: true
 
   # Ledger or Context, drawn as on a thread of this machine from what that one sent.
   defp remote_tab(assigns) do
@@ -6855,13 +6888,19 @@ defmodule OnticWeb.ThreadLive.Remote do
         <.spinner :if={@remote.tab.state == :loading} size="sm" />
         {if(@remote.tab.state == :loading, do: "Loading", else: @remote.tab.error)}
       </p>
-      <.tab_body :if={@remote.tab.data} remote={@remote} data={@remote.tab.data} />
+      <.tab_body
+        :if={@remote.tab.data}
+        remote={@remote}
+        data={@remote.tab.data}
+        answers={@answers}
+      />
     </.sheet>
     """
   end
 
   attr :remote, :map, required: true
   attr :data, :any, required: true
+  attr :answers, :map, required: true
 
   defp tab_body(%{remote: %{tab: %{name: "ledger"}}, data: {ledger, guard}} = assigns) do
     assigns = assign(assigns, ledger: ledger, guard: guard, now: DateTime.utc_now())
@@ -6873,6 +6912,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       thread={@remote.thread}
       pr_detail_id={@remote.tab.pr_id}
       linked={@remote.instance}
+      answers={@answers}
       now={@now}
     />
     """

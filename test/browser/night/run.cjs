@@ -2877,6 +2877,48 @@ const checks = [
     await page.reload()
     await until(async () => await composer.inputValue() === "Before I choose", "The draft is gone")
   }},
+  ...["desk", "phone"].map(size => ({name: size + " answers a linked worker where it asks", ...(size === "phone" && {size}), async run({page, go, open}) {
+    const ref = size === "desk" ? "paint-1" : "paint-2"
+    const sheet = page.locator("#shell-quick-act-sheet")
+    const shot = name => page.screenshot({path: path.join(proof, size + "-linked-" + name + ".png")})
+    await go("/workers")
+    const card = page.locator("#worker-buildbox--" + ref)
+    await card.locator("[id$=-holds]").waitFor()
+    await card.scrollIntoViewIfNeeded()
+    await shot("worker-asks")
+    await card.getByRole("button", {name: "Review"}).click()
+    await sheet.getByRole("button", {name: "Raise to 40 permanently"}).waitFor()
+    await page.locator("#shell-quick-act-close").click()
+    await sheet.waitFor({state: "detached"})
+    must(page.url().endsWith("/workers"), "Review on the card left the page")
+
+    await open("Paint for the " + size)
+    const bar = page.locator("#delegations-bar", {hasText: "2 waiting on you"})
+    await bar.waitFor()
+    await shot("delegations")
+    await bar.getByRole("button", {name: "Review"}).click()
+    await sheet.getByRole("button", {name: "Raise to 40 permanently"}).waitFor()
+    await wait(400)
+    await shot("raise-limit")
+    await sheet.getByRole("button", {name: "Raise to 40 permanently"}).click()
+    await sheet.getByText("rm -rf /srv/paint").first().waitFor()
+    await page.locator("#shell-quick-act-close").click()
+    await sheet.waitFor({state: "detached"})
+    await page.locator("#delegations-bar", {hasText: "Order the paint"}).waitFor()
+
+    if (size === "phone") {
+      await page.locator("#thread-more-toggle").click()
+      await page.locator("#thread-more-activity").click()
+    } else await page.locator("#inspector-toggle").click()
+    await page.locator("[data-value=ledger]").first().click()
+    const review = page.locator("#inspector-ledger [id^=ledger-hold-answer-]")
+    await review.first().waitFor()
+    await shot("ledger")
+    await review.first().click()
+    await sheet.getByRole("button", {name: "Deny"}).click()
+    await sheet.waitFor({state: "detached"})
+    await page.locator("#delegations-bar").waitFor({state: "detached"})
+  }})),
   ...["desk", "phone"].map(size => ({name: size + " opens a linked council in place", ...(size === "phone" && {size}), async run({page, open}) {
     await open("A pump for the depot")
     const card = page.locator("[data-entry=council]")

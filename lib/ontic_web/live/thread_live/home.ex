@@ -2678,6 +2678,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   def remote_text("deny", instance), do: "Denied on #{instance}."
   def remote_text("allow_once", instance), do: "Allowed once on #{instance}."
+  def remote_text("raise_limit", instance), do: "Allowed, and raised the limit on #{instance}."
   def remote_text("thumbs_up", instance), do: "Thumbs up on #{instance}."
   def remote_text("remove_flag", instance), do: "Flag removed on #{instance}."
   def remote_text("ask_question", instance), do: "Asked the PM on #{instance} for the question."

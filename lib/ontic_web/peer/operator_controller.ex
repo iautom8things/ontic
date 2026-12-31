@@ -2381,6 +2381,10 @@ defmodule OnticWeb.Peer.OperatorController do
       %{"hold" => %{"payload" => %{"own_server" => _}}} = detail ->
         update_in(detail, ["hold", "payload"], &Map.delete(&1, "own_server"))
 
+      # A limit counts for the whole machine, so it is raised there alone.
+      %{"hold" => %{"payload" => %{"soft_limit" => _, "offers" => [_ | _]}}} = detail ->
+        update_in(detail, ["hold", "payload", "offers"], &List.delete(&1, "raise_limit"))
+
       # Its text changes on this machine alone.
       %{"signoff" => %{"edits" => true}} = detail ->
         put_in(detail, ["signoff", "edits"], false)
@@ -2517,6 +2521,7 @@ defmodule OnticWeb.Peer.OperatorController do
       "deny" -> Holds.deny(actor, hold.ref, params["note"])
       "allow_session" -> Holds.approve(actor, hold.ref, scope: :session, note: params["note"])
       "allow_once" -> Holds.approve(actor, hold.ref, scope: :once, note: params["note"])
+      "raise_limit" -> Holds.approve(actor, hold.ref, scope: :permanent, note: params["note"])
     end
   end
 

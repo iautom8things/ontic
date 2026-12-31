@@ -278,6 +278,7 @@ defmodule OnticWeb.ObjectComponents do
     doc: "the Waiting on you row id of a peer's hold, whose decisions go to that peer"
 
   attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
+  attr :raises?, :boolean, default: true, doc: "its machine takes a raised limit from here"
   attr :thread, :map, default: nil, doc: "the thread it came from, by name and path"
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
@@ -298,7 +299,7 @@ defmodule OnticWeb.ObjectComponents do
         asks?: Hold.asking?(hold),
         session?: "allow_session" in offers,
         limit: limit,
-        permanent?: "raise_limit" in offers,
+        permanent?: "raise_limit" in offers and assigns.raises?,
         id: assigns.prefix <> "ask-" <> hold.ref,
         cwd: hold.payload["cwd"],
         command: command,
@@ -398,7 +399,7 @@ defmodule OnticWeb.ObjectComponents do
           </details>
         </div>
         <p :if={@cwd} class="text-meta text-graphite wrap-anywhere">In {@cwd}.</p>
-        <p :if={@permanent? && !@remote} class="text-meta text-graphite">
+        <p :if={@permanent?} class="text-meta text-graphite">
           Raising the limit changes it for every session.
         </p>
         <dl
@@ -456,13 +457,12 @@ defmodule OnticWeb.ObjectComponents do
               Allow for this session
             </.button>
             <.button
-              :if={@limit && @permanent? && !@remote}
+              :if={@limit && @permanent?}
               id={@id <> "-raise-limit"}
               type="button"
               safe
-              phx-click="raise_limit"
               phx-target={@events_to}
-              phx-value-hold={@hold.id}
+              {click(@remote, "raise_limit", %{"phx-click" => "raise_limit", "phx-value-hold" => @hold.id})}
               disabled={@down}
               class="min-w-0 max-desk:whitespace-normal"
             >
@@ -5441,6 +5441,7 @@ defmodule OnticWeb.ObjectComponents do
     <.ask_object
       chat={@chat}
       hold={@row.data.hold}
+      raises?={"raise_limit" in Remote.offered(@row)}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
       prefix={@prefix}
