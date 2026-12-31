@@ -20,7 +20,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   @shares [
     {"messages", "Threads and messages", nil},
     {"files", "Also changed files and council rooms",
-     "Not what an agent did step by step, its files or its tickets."}
+     "Not what an agent did step by step, its tickets, or files it did not show you."}
   ]
 
   @impl Phoenix.LiveComponent
@@ -143,13 +143,18 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
       "Save makes three keys here: the shared one, and one each for agents in Work and Personal."
 
   defp keys_line(domains, had, other, local) do
-    there = &"#{&1} it in the Ontic on #{other} too, in its link to #{local}."
+    # What the owner sees goes by this machine alone, what agents may by the ticks of both.
+    seen =
+      "You see it on #{other} right away. " <>
+        "Agents need it ticked in the Ontic on #{other} too, in its link to #{local}."
+
     {gone, added} = {had -- domains, domains -- had}
 
     [
       gone != [] &&
-        "Save takes the agent key for #{named(gone)} away on this machine. #{there.("Untick")}",
-      added != [] && "Save makes an agent key for #{named(added)} here. #{there.("Tick")}",
+        "Save takes the agent key for #{named(gone)} away on this machine. " <>
+          "Untick it in the Ontic on #{other} too, in its link to #{local}.",
+      added != [] && "Save makes an agent key for #{named(added)} here. #{seen}",
       gone == added &&
         "A new shared key also makes a new agent key for #{named(domains)}, and for nothing else."
     ]
