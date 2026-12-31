@@ -12,7 +12,7 @@ defmodule Ontic.Tools.ForLink do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Domains, HostCatalog, Memory, Projects, Repo}
+  alias Ontic.{Bw, Domains, HostCatalog, Memory, Projects, Repo}
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.HostCatalog.Mcp
   alias Ontic.Memory.Linked
@@ -22,7 +22,11 @@ defmodule Ontic.Tools.ForLink do
   alias Ontic.Tools.{Render, Schema, Status}
   alias OnticWeb.DomainFocus
 
-  @tools ~w(projects.list status.project status.agents agents.get recall)
+  @tools ~w(projects.list status.project status.agents agents.get recall
+             bw.list bw.show bw.history)
+
+  # A query carries them as words.
+  @flags ~w(all include_unopened_repos)
 
   @recall_limit 8
   @recall_max 30
@@ -43,8 +47,11 @@ defmodule Ontic.Tools.ForLink do
       marks: opts[:link] && Domains.snapshot(nil)
     }
 
-    answer(tool, args, seen)
+    answer(tool, Map.new(args, &flag/1), seen)
   end
+
+  defp flag({key, "true"}) when key in @flags, do: {key, true}
+  defp flag(pair), do: pair
 
   defp answer("projects.list", args, seen) do
     projects = projects(seen)
@@ -52,7 +59,7 @@ defmodule Ontic.Tools.ForLink do
     named = for p <- projects, do: if(p.lead_agent_id in closed, do: unled(p), else: p)
 
     unopened =
-      if args["include_unopened_repos"] in [true, "true"], do: repos(seen), else: []
+      if args["include_unopened_repos"] == true, do: repos(seen), else: []
 
     {:ok,
      Tools.Projects.page(
@@ -119,6 +126,83 @@ defmodule Ontic.Tools.ForLink do
        |> put_if(:more, length(lines) > limit || nil)}
     end
   end
+
+  defp answer("bw.list", args, seen) do
+    case Schema.optional(args, "board") do
+      nil ->
+        {:ok, %{boards: boards(seen)}}
+
+      path ->
+        with {:ok, board} <- board(path, seen), do: Tools.Bw.page(:owner, board, args, seen.scope)
+    end
+  end
+
+  defp answer("bw.show", args, seen) do
+    with {:ok, _board, ticket} <- ticket(args, seen), do: {:ok, %{ticket: ticket}}
+  end
+
+  defp answer("bw.history", args, seen) do
+    with {:ok, board, %{"id" => id}} <- ticket(args, seen),
+         {:ok, history} <- Bw.history(:owner, board, id, limit: Schema.integer(args, "limit")),
+         do: {:ok, %{history: history}}
+  end
+
+  ## Boards
+
+  defp boards(%{link: nil, scope: scope}), do: Bw.boards(scope)
+
+  defp boards(%{link: link, scope: scope}) do
+    its = for %{path: path, domain: ^link} <- Bw.Boards.entries(), into: MapSet.new(), do: path
+    Enum.filter(Bw.boards(scope), &(&1 in its))
+  end
+
+  defp board(path, seen) do
+    if path in boards(seen),
+      do: {:ok, path},
+      else:
+        {:error,
+         "You can read no board #{path} there. bw.list without a board names those you can."}
+  end
+
+  # Without a board, the one there that has the ticket. A board that cannot be read
+  # is told, since the ticket may be on it.
+  defp ticket(args, seen) do
+    with {:ok, id} <- Schema.required(args, "id"),
+         {:ok, boards} <- searched(Schema.optional(args, "board"), id, seen) do
+      none = {:error, "You can read no ticket #{id} there."}
+
+      Enum.reduce_while(boards, none, fn board, answer ->
+        case Bw.show(:owner, board, id, scope: seen.scope) do
+          {:ok, ticket} ->
+            {:halt, {:ok, board, ticket}}
+
+          {:error, reason} ->
+            if Bw.no_ticket?(reason) or reason =~ "is not a ticket id",
+              do: {:cont, answer},
+              else: {:cont, {:error, unread(id, board, reason, seen)}}
+        end
+      end)
+    end
+  end
+
+  defp unread(id, _board, _reason, %{link: link}) when link != nil,
+    do: "A board there could not be read, so ticket #{id} may exist. Try again."
+
+  defp unread(id, board, reason, _seen),
+    do: "Board #{board} there could not be read, so ticket #{id} may exist. #{reason}"
+
+  defp searched(nil, id, seen) do
+    boards = boards(seen)
+
+    case Enum.filter(boards, &Bw.Store.get_summary(&1, id)) do
+      [] -> {:ok, boards}
+      known -> {:ok, known}
+    end
+  end
+
+  defp searched(path, _id, seen), do: with({:ok, board} <- board(path, seen), do: {:ok, [board]})
+
+  ## Recall
 
   defp asked_project(all, _seen) when all in [nil, "all"], do: {:ok, nil}
 

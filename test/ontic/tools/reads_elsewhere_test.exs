@@ -12,6 +12,48 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
   alias Ontic.{Agents, Domains, FleetStub, Instances, Memory, Projects, Tools}
   alias Ontic.Fleet.{AgentRpc, Line}
 
+  defmodule Board do
+    # A bw with one ticket on each board.
+    @behaviour Ontic.Bw
+
+    @impl Ontic.Bw
+    def run(["-C", path, "list" | args]) do
+      all? = "--all" in args
+      closed = if all?, do: [Map.put(ticket(path), "status", "closed")], else: []
+      {:ok, Jason.encode!([ticket(path) | closed])}
+    end
+
+    def run(["-C", path, "show", id | _]) do
+      cond do
+        Path.basename(path) == "stuck" ->
+          {:error, "bw did not finish within 10 ms."}
+
+        ticket(path)["id"] == id ->
+          {:ok, Jason.encode!(ticket(path))}
+
+        true ->
+          {:error, ~s|bw show failed (exit 1): error: no issue found matching "#{id}"|}
+      end
+    end
+
+    def run(["-C", path, "history" | _]),
+      do: {:ok, Jason.encode!([%{"intent" => "Opened " <> ticket(path)["id"]}])}
+
+    @impl Ontic.Bw
+    def url(_path, _id), do: :bare
+
+    defp ticket(path) do
+      name = Path.basename(path)
+
+      %{
+        "id" => name <> "-1",
+        "title" => "Sharpen " <> name,
+        "status" => "open",
+        "description" => name
+      }
+    end
+  end
+
   @tools ~w(projects.list status.project status.agents agents.get)
 
   setup do
@@ -280,6 +322,82 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
     eval = put_in(ctx.session.kind, :eval)
     assert {:ok, said} = Tools.Memory.call("recall", Map.put(ask, "instance", "annex"), eval)
     refute Map.has_key?(said, "instance")
+  end
+
+  test "tickets there read as here, and a board of the other domain as none", c do
+    dir = Ontic.TestTmp.dir!("boards-there")
+    [oak, quill] = for name <- ~w(oak quill), do: Ontic.TestTmp.board!(Path.join(dir, name))
+    Ontic.ToolsHelpers.put_env(Ontic.Bw, boards: [{oak, :work}, quill], impl: Board)
+    link!([:work, :personal])
+
+    asks = [
+      {"bw.list", %{}},
+      {"bw.list", %{"board" => oak, "all" => true, "limit" => 5}},
+      {"bw.show", %{"board" => oak, "id" => "oak-1"}},
+      {"bw.history", %{"board" => oak, "id" => "oak-1", "limit" => 3}}
+    ]
+
+    for domain <- [:work, :personal], {tool, args} <- asks do
+      ctx = caller(c.s, domain)
+      assert {:ok, here} = here(ctx, tool, args)
+      assert {:ok, there} = there(ctx, tool, args)
+      assert Map.drop(there, ~w(instance read_at)) == here
+      assert there["instance"] == "annex"
+    end
+
+    # It finds the board that has the ticket.
+    assert {:ok, %{"ticket" => %{"title" => "Sharpen quill"}}} =
+             there(caller(c.s, :personal), "bw.show", %{"id" => "quill-1"})
+
+    for {only, seen, closed} <- [{:work, oak, quill}, {:personal, quill, oak}] do
+      link!([only])
+      ctx = caller(c.s, only)
+      assert {:ok, %{"boards" => [^seen]}} = there(ctx, "bw.list", %{})
+      name = Path.basename(closed)
+
+      for {tool, key, value, extra} <- [
+            {"bw.list", "board", closed, %{}},
+            {"bw.show", "id", name <> "-1", %{}},
+            {"bw.show", "board", closed, %{"id" => name <> "-1"}},
+            {"bw.history", "id", name <> "-1", %{}}
+          ] do
+        assert {:error, said} = there(ctx, tool, Map.put(extra, key, value))
+        assert {:error, none} = there(ctx, tool, Map.put(extra, key, "no-such"))
+        assert said == String.replace(none, "no-such", value)
+      end
+    end
+  end
+
+  test "a board there that cannot be read is not taken for one without the ticket", c do
+    dir = Ontic.TestTmp.dir!("boards-stuck")
+    [oak, stuck] = for name <- ~w(oak stuck), do: Ontic.TestTmp.board!(Path.join(dir, name))
+    Ontic.ToolsHelpers.put_env(Ontic.Bw, boards: [{stuck, :work}, {oak, :work}], impl: Board)
+    ctx = caller(c.s, :work)
+
+    link!([:work, :personal])
+    assert {:ok, %{"ticket" => %{"id" => "oak-1"}}} = there(ctx, "bw.show", %{"id" => "oak-1"})
+
+    assert {:error, "You can read no ticket" <> _} =
+             there(ctx, "bw.show", %{"id" => "elm-1", "board" => oak})
+
+    for tool <- ~w(bw.show bw.history), args <- [%{}, %{"board" => stuck}] do
+      assert {:error, said} = there(ctx, tool, Map.put(args, "id", "elm-1"))
+      assert said =~ "elm-1 may exist. bw did not finish within 10 ms."
+      assert said =~ stuck
+    end
+
+    assert {:error, "You can read no ticket" <> _} = there(ctx, "bw.show", %{"id" => "two words"})
+
+    # A link for one domain gets no path and none of bw's words.
+    link!([:work])
+    assert {:error, said} = there(ctx, "bw.show", %{"id" => "elm-1"})
+    assert said =~ "could not be read, so ticket elm-1 may exist"
+    refute said =~ dir
+    refute said =~ "bw did"
+
+    # A board of the other domain that cannot be read gives no hint.
+    Ontic.ToolsHelpers.put_env(Ontic.Bw, boards: [stuck, {oak, :work}], impl: Board)
+    assert {:error, "You can read no ticket" <> _} = there(ctx, "bw.show", %{"id" => "elm-1"})
   end
 
   test "an older Ontic there and a machine that may not be asked answer in words", c do

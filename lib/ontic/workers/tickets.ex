@@ -161,8 +161,7 @@ defmodule Ontic.Workers.Tickets do
 
   defp checked?({:ok, {_, {:ok, %{"id" => ref}}}}, ref), do: true
 
-  defp checked?({:ok, {_, {:error, message}}}, ref),
-    do: message == ~s|bw show failed (exit 1): error: no issue found matching "#{ref}"|
+  defp checked?({:ok, {_, {:error, message}}}, _ref), do: Ontic.Bw.no_ticket?(message)
 
   defp checked?(_, _), do: false
 
