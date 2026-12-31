@@ -186,24 +186,31 @@ defmodule OnticWeb.Peer.SharedTurnFilesTest do
       assert activity(c, "/calls/c-0").body =~ "File written."
       assert activity(c, "/work/w-1?kind=job").status == 200
 
-      for rest <- ["/lineage", "/info", "/ledger", "/context", "/artifacts", "/sources/r-1/0"],
+      for rest <- ["/ledger", "/context", "/artifacts", "/sources/r-1/0"],
           do: assert(activity(c, rest).status == 403, rest)
     end
 
-    test "names no helper, whose page opens nowhere there", c do
-      helper =
-        session!(Agents.get("helper"), %{
-          kind: :helper,
-          parent_session_id: c.session.id,
-          title: "Quillfeather helper",
-          domain: :personal
-        })
+    test "names the helpers that work, and none for a closed project", c do
+      {:ok, closed} =
+        Projects.create(:owner, %{name: "Quillfeather", slug: "quillfeather", domain: :personal})
 
-      watched = Ontic.Helpers.Watcher.key(helper.id)
-      {:ok, _} = Registry.register(Ontic.Runtime.Registry, watched, nil)
+      for {title, project} <- [{"Measures the wall", c.opened}, {"Quillfeather helper", closed}] do
+        helper =
+          session!(Agents.get("helper"), %{
+            kind: :helper,
+            parent_session_id: c.session.id,
+            project_id: project.id,
+            title: title,
+            domain: :personal
+          })
+
+        watched = Ontic.Helpers.Watcher.key(helper.id)
+        {:ok, _} = Registry.register(Ontic.Runtime.Registry, watched, nil)
+      end
+
       assert %{status: 200, body: body} = activity(c, "/activity")
       refute body =~ "Quillfeather"
-      assert %{"helpers" => []} = Jason.decode!(body)
+      assert %{"helpers" => [%{"title" => "Measures the wall"}]} = Jason.decode!(body)
     end
 
     test "opens nothing of a thread that was in a closed project", c do

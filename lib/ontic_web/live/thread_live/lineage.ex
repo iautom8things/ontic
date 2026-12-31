@@ -10,6 +10,7 @@ defmodule OnticWeb.ThreadLive.Lineage do
   alias Ontic.Workers.Server
   alias OnticWeb.{DomainFocus, RailList, RailPeers}
   alias OnticWeb.Live.Shell
+  alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.RemoteActivity
 
   @active ~w(starting running waiting)
@@ -187,8 +188,8 @@ defmodule OnticWeb.ThreadLive.Lineage do
 
   def stop(_member, _place), do: nil
 
-  @doc "What `doing/1` answers a link that serves `only` one domain, or all with nil."
-  @spec doing_json([String.t()], atom() | nil) :: map()
+  @doc "What `doing/1` answers a link that reads by `only`."
+  @spec doing_json([String.t()], Scope.reach()) :: map()
   def doing_json(keys, only),
     do: %{"doing" => keys |> Enum.take(@doing_max) |> Lineage.doing(only)}
 
@@ -337,15 +338,15 @@ defmodule OnticWeb.ThreadLive.Lineage do
   ## Over a link
 
   @doc """
-  What this machine's record says of a thread, as JSON for a link that serves `only` one domain,
-  or all with nil. `native` are what its last turn's own subagents left. `skip` leaves out so many
+  What this machine's record says of a thread, as JSON for a link that reads by `reach`
+  (`OnticWeb.Peer.Scope.reach/1`). `native` are what its last turn's own subagents left. `skip` leaves out so many
   of the newest that are over, which the link has.
   """
-  @spec to_json(String.t(), pos_integer(), atom() | nil, [map()], non_neg_integer()) :: map()
-  def to_json(key, limit, only, native, skip \\ 0) do
+  @spec to_json(String.t(), pos_integer(), Scope.reach(), [map()], non_neg_integer()) :: map()
+  def to_json(key, limit, reach, native, skip \\ 0) do
     skip = min(skip, @linked_back)
     limit = min(limit, @linked_max)
-    record = Lineage.record(key, linked: true, only: only || :all, limit: skip + limit)
+    record = Lineage.record(key, linked: true, only: reach || :all, limit: skip + limit)
 
     %{
       "parent" => record.parent && member_json(record.parent),

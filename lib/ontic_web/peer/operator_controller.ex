@@ -635,7 +635,8 @@ defmodule OnticWeb.Peer.OperatorController do
           agents: params["agents"] == "1",
           at: turn_at(params),
           only: Scope.one(conn),
-          opened: opened?(conn)
+          opened: opened?(conn),
+          reach: reads_by(conn)
         )
 
       {entries, _known} = known_entries(conn, page, thread)
@@ -666,7 +667,8 @@ defmodule OnticWeb.Peer.OperatorController do
         RemoteThread.page(thread,
           limit: limit(params["limit"]),
           only: Scope.one(conn),
-          opened: opened?(conn)
+          opened: opened?(conn),
+          reach: reads_by(conn)
         )
 
       {entries, facts} = known_entries(conn, page, thread)
@@ -1058,7 +1060,10 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp put_waits(conn, s, ended \\ nil),
-    do: %{s | waits: RemoteActivity.waits(s.id, Scope.one(conn), ended)}
+    do: %{s | waits: RemoteActivity.waits(s.id, reads_by(conn), ended)}
+
+  # A link that gets no steps reads an opened thread as one that is not its own.
+  defp reads_by(conn), do: if(steps?(conn), do: Scope.reach(conn), else: Scope.one(conn))
 
   # Whether the event ends a call that asked a helper or a council, which runs from then on.
   defp asked_helper?(state, %{event: {:tool_updated, %{call_id: id, result: %{status: status}}}})
@@ -1781,7 +1786,7 @@ defmodule OnticWeb.Peer.OperatorController do
             "turn" => turn,
             "next" => next,
             "helpers" =>
-              RemoteActivity.helpers(thread, &Scope.sessions(conn, &1), Scope.one(conn)),
+              RemoteActivity.helpers(thread, &Scope.sessions(conn, &1), Scope.reach(conn)),
             "swarm" => RemoteSwarm.of_thread(thread, Scope.one(conn)),
             # An Ontic of before the workbench's Lineage lists them in Activity.
             "started" => RemoteActivity.started(thread, Scope.one(conn))
@@ -1803,15 +1808,15 @@ defmodule OnticWeb.Peer.OperatorController do
   # Who started the thread and what it started that is over. The rows of the snapshot say the rest.
   def thread_lineage(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- allowed_thread(conn, slug) do
-      only = Scope.one(conn)
-      turn = RemoteActivity.turn(thread, nil, only)
+      reach = Scope.reach(conn)
+      turn = RemoteActivity.turn(thread, nil, reach)
 
       native =
         for %{status: status} = item when status != :running <- (turn && turn["subagents"]) || [],
             do: item
 
       limit = page_size(params["limit"])
-      json(conn, Lineage.to_json(lineage_key(thread), limit, only, native, skip(params["skip"])))
+      json(conn, Lineage.to_json(lineage_key(thread), limit, reach, native, skip(params["skip"])))
     end
   end
 
@@ -1819,14 +1824,14 @@ defmodule OnticWeb.Peer.OperatorController do
   def thread_info(conn, %{"slug" => slug}) do
     with %Thread{} = thread <- allowed_thread(conn, slug) do
       session = RemoteThread.session(thread, Runtime.lookup(thread.key))
-      json(conn, Info.to_json(lineage_key(thread), thread, session, Scope.one(conn)))
+      json(conn, Info.to_json(lineage_key(thread), thread, session, Scope.reach(conn)))
     end
   end
 
   # The tool each of some running conversations is in, only of those the link may know.
   def doing(conn, params) do
     keys = String.split(text(params["keys"]) || "", ",", trim: true)
-    json(conn, Lineage.doing_json(keys, Scope.one(conn)))
+    json(conn, Lineage.doing_json(keys, Scope.wide_reach(conn)))
   end
 
   defp lineage_key(%Thread{key: {:session, id}}), do: "helper:" <> id
