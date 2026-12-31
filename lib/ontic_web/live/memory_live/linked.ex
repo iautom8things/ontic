@@ -1,0 +1,343 @@
+defmodule OnticWeb.MemoryLive.Linked do
+  @moduledoc """
+  The facts or decisions of one linked machine on /memory (ontic.web.shell.req.linked_memory).
+  It asks that machine through `OnticWeb.LinkedMemory` when it opens, when a filter changes and
+  after each tap. A row opens in its place with Confirm, Correct and Retract. One that this
+  machine has too opens here, since both keep it the same.
+  """
+  use OnticWeb, :live_component
+
+  import OnticWeb.FactComponents, only: [fact_lamps: 1, fact_row: 1, marks: 1]
+
+  alias Ontic.Fleet.Remote
+  alias Ontic.Stamp
+  alias OnticWeb.{Glyphs, LinkedMemory}
+
+  @impl Phoenix.LiveComponent
+  def mount(socket) do
+    {:ok,
+     assign(socket,
+       wanted: nil,
+       rows: nil,
+       next: nil,
+       error: nil,
+       open: nil,
+       correcting: nil,
+       busy?: false,
+       said: nil
+     )}
+  end
+
+  @impl Phoenix.LiveComponent
+  def update(assigns, socket) do
+    wanted = {assigns.machine, Map.take(assigns, [:tab, :q, :domain, :review])}
+    changed? = wanted != socket.assigns.wanted
+    socket = assign(socket, Map.take(assigns, [:id, :machine, :tab, :glyphs]))
+
+    if changed?,
+      do:
+        {:ok,
+         socket
+         |> assign(wanted: wanted, rows: nil, next: nil, open: nil, correcting: nil, said: nil)
+         |> read()},
+      else: {:ok, socket}
+  end
+
+  defp read(socket, from \\ nil) do
+    {machine, params} = socket.assigns.wanted
+
+    socket
+    |> assign(busy?: true, error: nil)
+    |> start_async(:read, fn ->
+      {from, LinkedMemory.read(machine, Map.put(params, :after, from))}
+    end)
+  end
+
+  @impl Phoenix.LiveComponent
+  def handle_async(:read, {:ok, {from, {:ok, page}}}, socket) do
+    before = if from, do: socket.assigns.rows, else: []
+    {:noreply, assign(socket, rows: before ++ page.rows, next: page.next, busy?: false)}
+  end
+
+  def handle_async(:read, {:ok, {_from, {:error, why}}}, socket),
+    do: {:noreply, assign(socket, error: why, busy?: false)}
+
+  def handle_async(:act, {:ok, {id, done, {:ok, change}}}, socket) do
+    said = %{
+      text: "#{done} on #{socket.assigns.machine}.",
+      undo: change && %{id: id, change: change}
+    }
+
+    {:noreply, socket |> assign(said: said, open: nil, correcting: nil) |> read()}
+  end
+
+  def handle_async(:act, {:ok, {_id, _done, {:error, why}}}, socket),
+    do: {:noreply, socket |> assign(said: %{text: why, undo: nil}, correcting: nil) |> read()}
+
+  def handle_async(name, {:exit, _reason}, socket) when name in [:read, :act],
+    do: {:noreply, assign(socket, busy?: false, error: "That did not work. Try again.")}
+
+  @impl Phoenix.LiveComponent
+  def handle_event("open", %{"id" => id}, socket) do
+    open = if socket.assigns.open != id, do: id
+    {:noreply, assign(socket, open: open, correcting: nil)}
+  end
+
+  def handle_event("more", _params, %{assigns: %{next: next}} = socket),
+    do: {:noreply, if(next, do: read(socket, next), else: socket)}
+
+  def handle_event("retry", _params, socket), do: {:noreply, read(socket)}
+
+  def handle_event("correct", _params, socket) do
+    case open_row(socket) do
+      nil -> {:noreply, socket}
+      row -> {:noreply, assign(socket, correcting: to_form(%{"value" => row.value}, as: :linked))}
+    end
+  end
+
+  def handle_event("cancel", _params, socket), do: {:noreply, assign(socket, correcting: nil)}
+
+  def handle_event("save", %{"linked" => %{"value" => value}}, socket),
+    do: {:noreply, act(socket, open_row(socket), "Corrected", %{ask: "correct", value: value})}
+
+  def handle_event("confirm", _params, socket),
+    do: {:noreply, act(socket, open_row(socket), "Confirmed", %{ask: "confirm"})}
+
+  def handle_event("retire", _params, socket) do
+    row = open_row(socket)
+    {:noreply, act(socket, row, row && ended(row.fact), %{ask: "retire"})}
+  end
+
+  def handle_event("undo", _params, %{assigns: %{said: %{undo: %{} = undo}}} = socket) do
+    row = %{fact: %{id: undo.id}, seen: nil}
+    {:noreply, act(socket, row, "Undone", %{ask: "undo", change: undo.change})}
+  end
+
+  def handle_event("undo", _params, socket), do: {:noreply, socket}
+
+  defp open_row(%{assigns: %{rows: rows, open: id}}),
+    do: Enum.find(rows || [], &(&1.fact.id == id))
+
+  defp act(socket, nil, _done, _params), do: socket
+
+  # One tap goes out at a time, and none twice.
+  defp act(%{assigns: %{busy?: true}} = socket, _row, _done, _params), do: socket
+
+  defp act(%{assigns: %{machine: machine}} = socket, row, done, params) do
+    params = Map.merge(params, %{id: row.fact.id, seen: row.seen})
+    # What was undone once has no Undo of its own.
+    kept = &if(params.ask == "undo", do: with({:ok, _change} <- &1, do: {:ok, nil}), else: &1)
+
+    socket
+    |> assign(busy?: true, said: nil)
+    |> start_async(:act, fn ->
+      {row.fact.id, done, machine |> LinkedMemory.act(params) |> kept.()}
+    end)
+  end
+
+  defp ended(%{predicate: "agreement"}), do: "Retired"
+  defp ended(_fact), do: "Retracted"
+
+  @impl Phoenix.LiveComponent
+  def render(assigns) do
+    ~H"""
+    <div id={@id} class="min-w-0">
+      <div
+        :if={@said}
+        id="linked-memory-said"
+        role="status"
+        class="mb-3 flex flex-wrap items-center gap-3 rounded-lg bg-well px-3 py-2 text-body-sm text-ink"
+      >
+        <span class="min-w-0 flex-1 wrap-anywhere">{@said.text}</span>
+        <.button
+          :if={@said.undo}
+          id="linked-memory-undo"
+          intent={:recovery}
+          size="sm"
+          phx-click="undo"
+          phx-target={@myself}
+        >
+          Undo
+        </.button>
+      </div>
+
+      <%= cond do %>
+        <% @error -> %>
+          <.empty_state id="linked-memory-away" icon="hero-server-stack">
+            {@error}
+            <:action>
+              <.button
+                id="linked-memory-retry"
+                intent={:secondary}
+                phx-click="retry"
+                phx-target={@myself}
+              >
+                Try again
+              </.button>
+            </:action>
+          </.empty_state>
+        <% @rows == nil -> %>
+          <div
+            id="linked-memory-loading"
+            class="flex items-center gap-2 py-8 text-body-sm text-graphite"
+          >
+            <.spinner size="sm" /> Asking {@machine}
+          </div>
+        <% @rows == [] -> %>
+          <.empty_state
+            id="linked-memory-empty"
+            icon={if(@tab == "decisions", do: "hero-scale", else: "hero-book-open")}
+          >
+            {@machine} has no {@tab} that match.
+          </.empty_state>
+        <% true -> %>
+          <ul
+            id="linked-memory-rows"
+            class="flex flex-col gap-0.5 rounded-xl border border-line bg-raised p-1.5 shadow-hairline"
+          >
+            <li :for={row <- @rows}>
+              <.fact_row
+                :if={row.here}
+                fact={%{row.fact | ref: row.here}}
+                statement={row.statement}
+                glyph={glyph(row, @glyphs)}
+                sub={sub(row) <> " · Also on this machine"}
+                href={~p"/memory?#{%{"fact" => row.here}}"}
+                changed_by={row.changed_by}
+              />
+              <.row
+                :if={!row.here}
+                row={row}
+                id={"linked-fact-" <> Remote.key(@machine, row.fact.id)}
+                glyph={glyph(row, @glyphs)}
+                machine={@machine}
+                open={@open == row.fact.id}
+                correcting={@open == row.fact.id && @correcting}
+                busy?={@busy?}
+                target={@myself}
+              />
+            </li>
+          </ul>
+          <.button
+            :if={@next}
+            id="linked-memory-more"
+            intent={:secondary}
+            phx-click="more"
+            phx-target={@myself}
+            disabled={@busy?}
+            class="mt-3"
+          >
+            Show more
+          </.button>
+      <% end %>
+    </div>
+    """
+  end
+
+  attr :row, :map, required: true
+  attr :id, :string, required: true
+  attr :glyph, :atom, required: true
+  attr :machine, :string, required: true
+  attr :open, :boolean, required: true
+  attr :correcting, :any, required: true
+  attr :busy?, :boolean, required: true
+  attr :target, :any, required: true
+
+  defp row(assigns) do
+    ~H"""
+    <button
+      id={@id}
+      type="button"
+      phx-click="open"
+      phx-value-id={@row.fact.id}
+      phx-target={@target}
+      aria-expanded={to_string(@open)}
+      class="flex min-h-(--o-row) w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors duration-(--o-dur-fast) hover:bg-hover"
+    >
+      <span class="grid size-7 shrink-0 place-items-center rounded-md bg-well" aria-hidden="true">
+        <Glyphs.kind_glyph kind={@glyph} marks={marks(@row.fact)} class="size-3.5" />
+      </span>
+      <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span class="text-body-sm leading-body-sm wrap-anywhere text-ink">{@row.statement}</span>
+        <span class="truncate text-meta text-graphite">{sub(@row)}</span>
+      </span>
+      <span class="hidden shrink-0 items-center gap-3 sm:flex">
+        <.fact_lamps fact={@row.fact} changed_by={@row.changed_by} />
+      </span>
+      <.icon
+        name={if(@open, do: "hero-chevron-up-mini", else: "hero-chevron-down-mini")}
+        class="size-4 shrink-0 text-icon"
+      />
+    </button>
+    <div :if={@open} id={@id <> "-open"} class="grid gap-3 px-3 pt-1 pb-3 sm:pl-13">
+      <span class="flex flex-wrap items-center gap-3 sm:hidden">
+        <.fact_lamps fact={@row.fact} changed_by={@row.changed_by} />
+      </span>
+      <.form
+        :if={@correcting}
+        for={@correcting}
+        id="linked-correct"
+        phx-submit="save"
+        phx-target={@target}
+        class="grid gap-2"
+      >
+        <label for="linked-correct-value" class="text-meta font-semibold text-graphite">
+          {if @row.fact.predicate == "agreement", do: "Change decision", else: "Correct the value"}
+        </label>
+        <.input
+          bare
+          field={@correcting[:value]}
+          id="linked-correct-value"
+          autocomplete="off"
+          phx-mounted={JS.focus()}
+        />
+        <p class="text-meta text-graphite">
+          The old value stays in the history on {@machine}, and agents there stop reading it.
+        </p>
+        <span class="flex flex-wrap gap-2">
+          <.button id="linked-correct-save" type="submit" size="sm" disabled={@busy?}>Save</.button>
+          <.button
+            id="linked-correct-cancel"
+            type="button"
+            intent={:tertiary}
+            size="sm"
+            phx-click="cancel"
+            phx-target={@target}
+          >
+            Cancel
+          </.button>
+        </span>
+      </.form>
+      <span :if={!@correcting && @row.acts != []} class="flex flex-wrap gap-2">
+        <.button
+          :for={act <- @row.acts}
+          id={"linked-fact-" <> to_string(act)}
+          intent={if(act == :confirm, do: :primary, else: :tertiary)}
+          size="sm"
+          phx-click={to_string(act)}
+          phx-target={@target}
+          disabled={@busy?}
+        >
+          {act_words(act, @row.fact)}
+        </.button>
+      </span>
+      <p :if={@row.fact.status == :conflict} class="text-meta text-graphite">
+        Two values disagree. Its card on Home settles that.
+      </p>
+    </div>
+    """
+  end
+
+  defp act_words(:confirm, _fact), do: "Confirm"
+  defp act_words(:correct, %{predicate: "agreement"}), do: "Change"
+  defp act_words(:correct, _fact), do: "Correct"
+  defp act_words(:retire, %{predicate: "agreement"}), do: "Retire"
+  defp act_words(:retire, _fact), do: "Retract"
+
+  defp glyph(row, glyphs), do: Map.get(glyphs, row.kind, :note)
+
+  defp sub(%{fact: fact} = row) do
+    at = row.superseded || (fact.inserted_at && Stamp.stamp(fact.inserted_at))
+    [row.project || "Global", at] |> Enum.reject(&is_nil/1) |> Enum.join(" · ")
+  end
+end

@@ -274,6 +274,15 @@ defmodule OnticWeb.AgentRouter do
     post "/", SchedulesController, :act
   end
 
+  # The facts here for the owner's Memory page on another machine
+  # (ontic.web.shell.req.linked_memory). They stay out of the request log.
+  scope "/peer/v1/operator/memory", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", MemoryController, :index, log: false
+    post "/", MemoryController, :act, log: false
+  end
+
   # What sessions here spent, for the owner's Usage page on another machine
   # (ontic.web.shell.req.linked_usage).
   scope "/peer/v1/operator/usage", OnticWeb.Peer do
