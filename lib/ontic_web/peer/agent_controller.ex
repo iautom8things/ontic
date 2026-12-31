@@ -439,10 +439,22 @@ defmodule OnticWeb.Peer.AgentController do
   defp open_once(conn, key, params, id) do
     case key && Ontic.Fleet.Store.idem_get(key) do
       nil ->
-        opened(conn, key, conn |> caller(id, params) |> Open.open(params) |> known(conn, params))
+        opened(conn, key, conn |> caller(id, params) |> start_thread(conn, params))
 
       answer ->
         json(conn, answer)
+    end
+  end
+
+  # A project that the owner opened to the link with all of it counts as one of the link's domain.
+  defp start_thread(from, conn, params) do
+    case Scope.opened_project(conn, params["project"]) do
+      nil ->
+        from |> Open.open(params) |> known(conn, params)
+
+      %{id: id} ->
+        opened? = &if(&1.id == id, do: :ok, else: {:error, Open.unknown(&1.slug)})
+        from |> Map.put(:link, Scope.one(conn)) |> Open.open(params, opened?)
     end
   end
 
@@ -461,7 +473,8 @@ defmodule OnticWeb.Peer.AgentController do
         instance: conn.assigns.peer_name,
         session_id: session,
         conversation: text(params["opener"]),
-        domains: if(only, do: Enum.filter(reached, &(&1 == only)), else: reached)
+        domains: if(only, do: Enum.filter(reached, &(&1 == only)), else: reached),
+        reach: Scope.wide_reach(conn)
       }
 
       json(conn, Opened.change(from, params["action"], keys, Map.take(params, ["title"])))

@@ -153,6 +153,10 @@ defmodule OnticWeb.Peer.ReadController do
     key_focus = key_focus(conn.assigns[:peer_domains])
     # An older Ontic would draw what is shared with buttons that are refused here.
     shared? = params["shared"] == "1"
+
+    shared? =
+      if shared? and match?({:opened, _}, Scope.wide_reach(conn)), do: :full, else: shared?
+
     {focus(params["domains"]), key_focus, shared?, Scope.manages?(conn), projects_now(key_focus)}
   end
 
@@ -240,7 +244,7 @@ defmodule OnticWeb.Peer.ReadController do
           DateTime.t(),
           DomainFocus.focus(),
           DomainFocus.focus() | :none,
-          boolean(),
+          boolean() | :full,
           boolean() | nil
         ) :: map()
   def build_snapshot(
@@ -269,7 +273,7 @@ defmodule OnticWeb.Peer.ReadController do
     seen? = key_focus != :none
 
     # The projects of the other domain that the owner opened to it (ontic.access.req.shared_project).
-    opened = Shared.with_link(if shared? and focus in [:all, other(one)], do: one)
+    opened = Shared.with_link(if shared? != false and focus in [:all, other(one)], do: one)
 
     # What waits here and is not listed there does not read Waiting on you there either.
     unseen = if one, do: Scope.unseen(one), else: MapSet.new()
@@ -480,6 +484,8 @@ defmodule OnticWeb.Peer.ReadController do
         "owner_edits" => true,
         # A shared project's threads take the owner's files (ontic.access.req.shared_project).
         "shared_files" => true,
+        # Whether the owner and agents there start threads in the projects opened to this link.
+        "shared_starts" => shared? == :full and opened.projects != %{},
         "fact_sync" => FactSync.on?(),
         # Whether the reading machine may approve and run them.
         "updates" => may_update?,

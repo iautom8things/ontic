@@ -396,6 +396,27 @@ defmodule OnticWeb.Peer.Scope do
   end
 
   @doc """
+  The project `slug` when it is one that the owner opened to the link of `conn` with all of it
+  (`:full`), or nil. Work can start in it from there, on a login of the link's domain.
+  """
+  @spec opened_project(Plug.Conn.t(), term()) :: Project.t() | nil
+  def opened_project(conn, slug) when is_binary(slug) do
+    with {:opened, only} <- wide_reach(conn) do
+      slug = String.trim(slug)
+
+      only
+      |> Shared.with_link()
+      |> Map.get(:projects)
+      |> Map.values()
+      |> Enum.find(&(&1.slug == slug))
+    else
+      _own_alone -> nil
+    end
+  end
+
+  def opened_project(_conn, _none), do: nil
+
+  @doc """
   Whether a login's `domain` lets a controller go on. For a link with one domain this plug has
   asked already, and by the project, which counts before the login.
   """

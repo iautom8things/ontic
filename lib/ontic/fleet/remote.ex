@@ -3267,6 +3267,38 @@ defmodule Ontic.Fleet.Remote do
         do: peer.name
   end
 
+  @doc """
+  `thread_machines/1` with those that take a thread in a project of the other domain, which their
+  owner opened to this machine with all of it (ontic.access.req.shared_project).
+  """
+  @spec start_machines(atom() | {:space, String.t()}) :: [String.t()]
+  def start_machines(focus) do
+    for peer <- Shown.list(),
+        not Store.reads_only?(peer),
+        thread_domains(peer, focus) != [] or opened_in(peer, focus) != [],
+        do: peer.name
+  end
+
+  @doc "Whether a thread can start from here in a project that the owner opened on `instance`."
+  @spec starts_opened?(String.t()) :: boolean()
+  def starts_opened?(instance) do
+    with %{} = peer <- Shown.get(instance),
+         do: not Store.reads_only?(peer) and opened_in(peer, :all) != [],
+         else: (_gone -> false)
+  end
+
+  # The domain of the projects opened there, when a thread can start in them from here.
+  defp opened_in(%{enabled: true, status: :online, allowed_domains: [only]} = peer, focus) do
+    other = if only == :work, do: :personal, else: :work
+
+    if get_in(peer, [:snapshot, "capabilities", "shared_starts"]) == true and
+         in_focus?(other, focus),
+       do: [other],
+       else: []
+  end
+
+  defp opened_in(_both_or_away, _focus), do: []
+
   defp thread_domains(%{enabled: true, status: :online, allowed_domains: domains}, focus),
     do: Enum.filter(domains, &in_focus?(&1, focus))
 
@@ -3275,9 +3307,13 @@ defmodule Ontic.Fleet.Remote do
   defp thread_access(instance, focus) do
     case Shown.get(instance) do
       %{enabled: true, status: :online} = peer ->
-        case thread_domains(peer, focus) do
-          [] -> domain_refusal()
-          domains -> {:ok, %{standalone: peer.allowed_domains, project: domains}}
+        case {thread_domains(peer, focus), opened_in(peer, focus)} do
+          {[], []} ->
+            domain_refusal()
+
+          {domains, opened} ->
+            standalone = if domains == [], do: [], else: peer.allowed_domains
+            {:ok, %{standalone: standalone, project: domains ++ opened, opened: opened}}
         end
 
       _ ->
@@ -3292,7 +3328,8 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   Read the peer's available standalone and project threads on demand. With `leadless: true`
-  the projects without a lead agent come too.
+  the projects without a lead agent come too, for a thread that moves there. None moves to a
+  project that is only opened to this machine, so those are left out then.
   """
   def thread_choices(instance, focus, opts \\ []) do
     with {:ok, access} <- thread_access(instance, focus),
@@ -3303,7 +3340,10 @@ defmodule Ontic.Fleet.Remote do
                url: @threads,
                params:
                  [domains: Enum.join(access.project, ",")] ++
-                   if(opts[:leadless], do: [leadless: 1], else: []),
+                   if(opts[:leadless],
+                     do: [leadless: 1],
+                     else: if(access.opened == [], do: [], else: [shared: 1])
+                   ),
                redirect: false,
                receive_timeout: @decide_ms
              )

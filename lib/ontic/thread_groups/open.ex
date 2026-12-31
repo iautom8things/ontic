@@ -26,7 +26,7 @@ defmodule Ontic.ThreadGroups.Open do
   require Logger
 
   alias Ontic.{Projects, Repo, Runtime, Threads}
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{Project, Shared}
   alias Ontic.Runtime.Inbox.Row
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Starter
@@ -35,7 +35,8 @@ defmodule Ontic.ThreadGroups.Open do
 
   @typedoc """
   The caller: its session id, its name, its machine when it is not this
-  one, and the domain it may open threads in.
+  one, and the domain it may open threads in. `link` is the domain of its machine's link when the
+  owner opened all of the project to that link (`Ontic.Threads.create/3`).
   """
   @type from :: %{
           required(:session_id) => String.t(),
@@ -43,7 +44,8 @@ defmodule Ontic.ThreadGroups.Open do
           optional(:name) => String.t(),
           optional(:session) => Session.t(),
           optional(:instance) => String.t() | nil,
-          optional(:opener) => String.t() | nil
+          optional(:opener) => String.t() | nil,
+          optional(:link) => :work | :personal
         }
 
   @doc "The `via` a thread.open brief carries."
@@ -253,10 +255,11 @@ defmodule Ontic.ThreadGroups.Open do
            by: :agent,
            session: from[:session],
            account: args["account"],
+           link: from[:link],
            bind: starter(from)
          ) do
       {:ok, thread} ->
-        link_login(thread, from[:instance])
+        with {:ok, thread} <- link_login(thread, from[:instance]), do: seen(thread, project, from)
 
       {:error, :no_pm} ->
         {:error, "#{project.slug} has no PM to run a thread."}
@@ -290,6 +293,18 @@ defmodule Ontic.ThreadGroups.Open do
         {:error, why}
     end
   end
+
+  # Its PM can lead a closed project too, and then the link would not see the thread.
+  defp seen(thread, project, %{link: link}) when link != nil do
+    if link |> Shared.with_link() |> Shared.open?(:thread, thread.id) do
+      {:ok, thread}
+    else
+      cleanup_failed_open(thread, nil)
+      {:error, unknown(project.slug)}
+    end
+  end
+
+  defp seen(thread, _project, _from), do: {:ok, thread}
 
   defp starter(%{instance: instance} = from) when is_binary(instance),
     do: Starter.agent(from[:name], from[:opener], instance)

@@ -117,7 +117,10 @@ defmodule OnticWeb.SharedProjectLiveTest do
               receive do: (:close_stream -> Plug.Conn.send_resp(conn, 200, ""))
 
             _read ->
-              Req.Test.json(conn, page())
+              project = %{"slug" => "larkspur", "domain" => "personal", "shared" => true}
+              project = Map.merge(project, %{"boards" => [], "workers" => []})
+              project? = String.ends_with?(conn.request_path, "/projects/larkspur")
+              Req.Test.json(conn, if(project?, do: project, else: page()))
           end
 
         {"GET", 1} ->
@@ -160,6 +163,26 @@ defmodule OnticWeb.SharedProjectLiveTest do
     refute has_element?(view, "#remote-new-thread")
     assert has_element?(view, "#worker-annex--ls-1", "Trim the hedge")
     refute has_element?(view, "#worker-annex--ls-1-stop")
+  end
+
+  test "a machine that shares all of it takes a new thread there", %{conn: conn} do
+    annex!()
+    Store.update("annex", &%{&1 | allowed_domains: [:work]})
+    # Under a work focus alone the project is not in sight.
+    assert "annex" not in Remote.start_machines(:personal)
+    assert {:error, {:refused, _}} = Remote.thread_choices("annex", :personal)
+
+    Store.update("annex", &put_in(&1, [:snapshot, "capabilities", "shared_starts"], true))
+    assert "annex" in Remote.start_machines(:personal)
+    assert "annex" not in Remote.thread_machines(:personal)
+
+    [row] = Remote.agents()
+    assert LinkedRows.menu(row, false) == %{new_here: %{machine: "annex", there: "larkspur"}}
+
+    {:ok, view, _html} = live(conn, "/instances/annex/projects/larkspur")
+    view |> element("#remote-new-thread") |> render_click()
+    assert_receive {:posted, "/peer/v1/operator/threads", asked}
+    assert %{"project" => "larkspur", "domains" => "personal"} = asked
   end
 
   test "its rows have no menu of acts, and Send to another agent lists its lead" do

@@ -534,6 +534,32 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert read.(c.asker).status == 404
     end
 
+    test "New thread there offers the project and starts one on a login of the link", c do
+      {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "work"}, :work)
+      {:ok, _} = Projects.update(:owner, c.opened, %{lead_agent_id: c.pm.id})
+      {:ok, _} = Projects.update(:owner, c.closed, %{lead_agent_id: c.clerk.id})
+      path = "/peer/v1/operator/threads"
+      names = &for(%{"project" => name} <- json_response(&1, 200)["choices"], do: name)
+      offered = names.(call(:get, path, %{"domains" => "work", "shared" => "1"}))
+      assert "larkspur" in offered
+      refute "quillfeather" in offered
+      refute "larkspur" in names.(call(:get, path, %{"domains" => "work"}))
+
+      start = &call(:post, path, %{"project" => &1, "domains" => "personal"})
+      assert %{"slug" => id} = json_response(start.("larkspur"), 200)
+      assert %{project_id: project, profile: "work"} = Threads.get(id)
+      assert project == c.opened.id
+      assert call(:get, thread_path(id)).status == 200
+      assert start.("quillfeather").status == 403
+
+      told = &(call(:get, "/peer/v1/snapshot", %{"shared" => "1"}) |> json_response(200) |> &1.())
+      assert told.(& &1["capabilities"]["shared_starts"])
+
+      allow!(["work"], %{shared_projects: "files"})
+      assert start.("larkspur").status == 403
+      refute told.(& &1["capabilities"]["shared_starts"])
+    end
+
     test "opens the thread of a helper, and none that works for a closed project", c do
       open = helper!(c, "Measures the wall", c.opened)
       closed = helper!(c, "Quillfeather helper", c.closed)

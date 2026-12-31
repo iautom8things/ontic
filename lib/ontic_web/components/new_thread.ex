@@ -26,7 +26,7 @@ defmodule OnticWeb.NewThread do
 
   def machines(%{"project_id" => id}) when is_binary(id) and id != "", do: []
   def machines(%{"agent" => slug}) when is_binary(slug) and slug != "", do: []
-  def machines(_params), do: Remote.thread_machines(DomainFocus.get())
+  def machines(_params), do: Remote.start_machines(DomainFocus.get())
 
   @impl Phoenix.LiveComponent
   # `machine` is the one picked at a new thread's message field already.
@@ -183,7 +183,7 @@ defmodule OnticWeb.NewThread do
           Remote.in_focus?(p.domain, focus),
           do: Map.take(p, [:id, :name, :domain])
 
-    %{projects: projects, machines: Remote.thread_machines(focus)}
+    %{projects: projects, machines: Remote.start_machines(focus)}
   end
 
   def places(_thread), do: nil
