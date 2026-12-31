@@ -2727,24 +2727,17 @@ a:has(> .md-url-icon):focus-visible::before {
     gap: var(--o-sp-2);
   }
 
-  /* The project's words give way first, then the model's name, then its login's. Each switch
-     keeps the room of its icons, so none lies over the next. */
+  /* The effort's word and the quota's bar give way first, since their icon and share say the
+     same. Then the project's words shorten to a share of the row that still reads, and then the
+     model's name and its login's together. Each switch keeps the room of its icons, so none
+     lies over the next. */
   #composer-place {
     flex-shrink: 9999;
-    min-width: calc(var(--o-spacing) * 14);
+    min-width: clamp(calc(var(--o-spacing) * 14), 30%, calc(var(--o-spacing) * 32));
   }
 
   #composer-model-picker {
     min-width: calc(var(--o-spacing) * 24);
-  }
-
-  #composer-model-picker-button > [data-switch-word] {
-    flex-shrink: 9999;
-  }
-
-  /* An account's name is long, so both names shorten. */
-  #composer-model-picker-button:has(> [data-account]) > [data-switch-word] {
-    flex-shrink: 1;
   }
 
   #composer-model-picker-button > [data-profile] {
@@ -2757,28 +2750,29 @@ a:has(> .md-url-icon):focus-visible::before {
     text-overflow: ellipsis;
   }
 
-  @container composer-row (width < 36rem) {
-    #composer-switch :is(#composer-place, #composer-effort-picker) [data-switch-word] {
+  @container composer-row (width < 52rem) {
+    #composer-effort-picker-button > [data-switch-word],
+    #composer-quota [data-quota-meter] > :first-child {
       display: none;
     }
 
     #composer-effort-picker-button > [data-effort-glyph] {
       display: block;
     }
+  }
 
-    #composer-place {
-      flex: none;
-      min-width: 0;
+  @container composer-row (width < 40rem) {
+    #composer-switch > :is([data-kind=menu], #composer-place) > button > [class*=hero-chevron] {
+      display: none;
     }
   }
 
   @container composer-row (width < 28rem) {
-    #composer-switch :is([data-switch-word], #composer-model-picker-button > [data-profile]),
-    #composer-quota [data-quota-meter] > :first-child {
+    #composer-switch :is([data-switch-word], #composer-model-picker-button > [data-profile]) {
       display: none;
     }
 
-    #composer-switch > [data-kind=menu] {
+    #composer-switch > :is([data-kind=menu], #composer-place) {
       flex: none;
       min-width: 0;
     }
