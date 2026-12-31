@@ -45,8 +45,11 @@ defmodule OnticWeb.ThreadLive.Lineage do
     found = Lineage.for_thread(key, rows)
     {away, over} = away(key, workers, found, focus)
 
+    {busy, rest} = Enum.split_with(away, &(&1.presence in [:working, :waiting, :queued]))
+
     found
-    |> Map.update!(:running, &put_tools(&1 ++ away, workers))
+    |> Map.update!(:running, &put_tools(&1 ++ busy, workers))
+    |> Map.update!(:idle, &(&1 ++ rest))
     |> Map.merge(%{key: key, over: over})
   end
 
@@ -164,17 +167,17 @@ defmodule OnticWeb.ThreadLive.Lineage do
   def id(%{host: host, key: key}), do: {host, String.replace_prefix(key, host <> ":", "")}
 
   @doc """
-  What Stop on a row of `place` ends: a worker by its machine and its ref there, or a flow by its
-  id. A flow runs where its thread does, so one of another machine has none. Nil too for one that
+  What the button on a row of `place` does: "stop" or, for a stuck one, "dismiss" to a worker, by
+  its machine and its ref there, or Cancel to a flow, by its id. A flow runs where its thread does, so one of another machine has none. Nil too for one that
   is over, that is out of reach, or that Ontic there cannot cancel from here.
   """
   @spec stop(map(), place()) ::
-          {:worker, String.t() | nil, String.t()} | {:flow, String.t()} | nil
+          {String.t(), String.t() | nil, String.t()} | {:flow, String.t()} | nil
   def stop(%{outcome: nil, presence: presence} = member, place) when presence != :off do
     machine = with {machine, _slug} <- place, do: machine, else: (_key -> nil)
 
     case id(member) do
-      {host, "worker:" <> ref} -> {:worker, host, ref}
+      {host, "worker:" <> ref} -> {if(presence == :stuck, do: "dismiss", else: "stop"), host, ref}
       {^machine, "flow:" <> id} -> if member[:stop?] != false, do: {:flow, id}
       _another -> nil
     end

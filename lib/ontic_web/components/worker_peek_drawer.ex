@@ -136,11 +136,6 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
   attr :now, :any, default: nil
   attr :close, :any, default: "close_worker_peek"
 
-  attr :pushed, :boolean,
-    default: false,
-    doc:
-      "opened from the open Inspector: on the phone it pushes inside that sheet with Back, and its Close closes both"
-
   def drawer(assigns) do
     peek = assigns.peek
     view = peek.view
@@ -181,29 +176,11 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
       id="worker-peek-drawer"
       desk={:drawer}
       pad={false}
-      detents={if @pushed, do: [:medium, :large], else: [:large]}
-      stacked={@pushed}
+      detents={[:large]}
       close={@close}
       role="dialog"
       aria-label={"Worker peek: #{@w.title || @peek.ref}"}
     >
-      <%!-- Pushed inside the Inspector on the phone (docs/design/STYLE.md,
-           Phone sheets): Back returns to it, Close closes both. --%>
-      <div
-        :if={@pushed}
-        id="worker-peek-back-row"
-        class="flex shrink-0 items-center justify-between px-1 desk:hidden"
-      >
-        <.button id="worker-peek-back" intent={:tertiary} size="sm" phx-click={@close}>
-          <.icon name="hero-chevron-left" class="size-4" /> Back
-        </.button>
-        <.icon_button
-          id="worker-peek-close-all"
-          label="Close"
-          icon="hero-x-mark"
-          phx-click={JS.push(@close) |> JS.push("close_inspector")}
-        />
-      </div>
       <header class="flex shrink-0 items-start gap-2.5 border-b border-line px-4 py-3">
         <.agent_mark
           id={"worker-peek-mark-" <> @peek.ref}
@@ -227,7 +204,6 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
           icon="hero-x-mark"
           phx-click={@close}
           data-overlay-close
-          class={@pushed && "max-desk:hidden"}
         />
       </header>
 

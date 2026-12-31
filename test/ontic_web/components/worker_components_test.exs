@@ -65,35 +65,6 @@ defmodule OnticWeb.WorkerComponentsTest do
              "Merged"
   end
 
-  @tag spec: "ontic.web.threads.req.activity_runs_on"
-  test "Activity names its Idle section even when no worker is active" do
-    view = %{
-      worker: %{
-        ticket_ref: "ont-1",
-        title: "Count active workers",
-        stage: :pr_open,
-        pr_number: 446
-      },
-      state: :idle,
-      mark: :template,
-      runs_on: %{harness: :claude, model: "claude-opus-5-5"}
-    }
-
-    doc =
-      render_component(&OnticWeb.Components.ThreadTrustComponents.inspector_work/1,
-        workers: [view]
-      )
-      |> doc()
-
-    assert ids(doc, "#inspector-workers") == []
-
-    assert ids(doc, "#inspector-idle-workers[aria-labelledby=inspector-idle-workers-title]") ==
-             ["inspector-idle-workers"]
-
-    assert doc |> LazyHTML.query("#inspector-idle-workers-title") |> LazyHTML.text() =~ "Idle"
-    assert doc |> LazyHTML.query("#insp-worker-ont-1") |> LazyHTML.text() =~ "PR open"
-  end
-
   @tag spec: ["ontic.workers.worker_object", "ontic.workers.federated_list"]
   test "a peer's card wears its mark, reads Working and draws its Last action in ink" do
     track_doc = render_component(&WorkerComponents.track/1, id: "t", stage: :checks) |> doc()

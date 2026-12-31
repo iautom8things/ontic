@@ -3170,25 +3170,17 @@ defmodule OnticWeb.ThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.evidence_fold"
-  test "with work in the thread, Work comes back to the turn or the list it left for Usage",
+  test "with a helper at work, Activity comes back to the turn or the list it left for Usage",
        %{conn: conn, s: s} do
-    {:ok, _} =
-      Ledger.transact({:system, :test}, "Queue a worker for the PM", fn _ ->
-        Repo.insert(%Ontic.Workers.Worker{
-          ticket_ref: "ont-wv#{System.unique_integer([:positive])}",
-          title: "Check the import",
-          board: "local",
-          repo: "/tmp/work-view",
-          domain: :work,
-          harness: :claude,
-          status: :queued,
-          project_id: s.triage.id,
-          started_by_agent_id: s.pm.id
-        })
-      end)
-
     id = start!(s.pm)
     await_event(id, {:session_started, _})
+
+    asked = %{kind: :helper, parent_session_id: id, title: "Reads the import", status: :running}
+    helper = Ontic.ToolsHelpers.session!(s.pm, asked)
+
+    {:ok, _} =
+      Registry.register(Ontic.Runtime.Registry, Ontic.Helpers.Watcher.key(helper.id), nil)
+
     fixture = Path.join(Ontic.TestTmp.dir!("uxq"), "turn1.jsonl")
     File.write!(fixture, UxqTurn.fake_lines(1))
     view = page(conn, ~p"/chat/triage-pm")
@@ -3210,11 +3202,11 @@ defmodule OnticWeb.ThreadLiveTest do
     view |> element("#inspector-tabs-evidence") |> render_click()
     assert_patch(view, "/chat/triage-pm")
     render_async(view)
-    assert has_element?(view, "#inspector-workers")
+    assert has_element?(view, "#insp-helper-#{helper.id}")
     view |> element("#inspector-tabs-usage") |> render_click()
     view |> element("#inspector-tabs-evidence") |> render_click()
     render_async(view)
-    assert has_element?(view, "#inspector-workers")
+    assert has_element?(view, "#insp-helper-#{helper.id}")
     refute has_element?(view, "#evidence-drawer")
   end
 

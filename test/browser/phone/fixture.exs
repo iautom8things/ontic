@@ -304,6 +304,13 @@ defmodule Ontic.PhoneProbes do
         ended_at: ~U[2026-12-09 08:00:00.000000Z]
       })
 
+    # As an agent's own start does, each worker names the session it came from.
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Name who started the workers", fn _ ->
+        from = [started_by_session_id: session.id]
+        {:ok, Ontic.Repo.update_all(Ontic.Workers.Worker, set: from)}
+      end)
+
     Ontic.Repo.insert!(%Ontic.Sessions.Turn{
       session_id: session.id,
       seq: 11,

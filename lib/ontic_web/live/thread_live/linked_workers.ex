@@ -1,6 +1,6 @@
 defmodule OnticWeb.ThreadLive.LinkedWorkers do
   @moduledoc """
-  The workers that a thread here started on linked machines, for its Activity
+  The workers that a thread here started on linked machines, for the number in its Activity
   (ontic.web.threads.req.activity_linked_workers). It reads the lists those machines sent
   last, as the sidebar does, so nothing goes over the network.
   """
@@ -34,14 +34,6 @@ defmodule OnticWeb.ThreadLive.LinkedWorkers do
   end
 
   def of_thread(_none), do: []
-
-  @doc "Those of `refs` on the machine of `peer` that are not over, the active ones first."
-  @spec among(map(), [String.t()]) :: [t()]
-  def among(peer, refs) do
-    heard = %{peer.name => Remote.heard_at(peer)}
-    rows = for w <- Remote.workers([peer]), w.state in @listed, w.ref in refs, do: row(w, heard)
-    Enum.sort_by(rows, &(&1.group != :active))
-  end
 
   defp row(w, heard) do
     Map.merge(w, %{

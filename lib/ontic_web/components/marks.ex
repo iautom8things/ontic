@@ -507,18 +507,6 @@ defmodule OnticWeb.Components.Marks do
     end
   end
 
-  @doc """
-  A model's one word for a tight row beside its harness's mark
-  (`Models.short/1`: "Opus", "Astra", "Neon"). A model the harness names
-  by number keeps its whole name ("Grok 4.7"), as `model_words/4` does,
-  since the one word would only repeat the harness.
-  """
-  @spec model_word(atom() | nil, String.t()) :: String.t()
-  def model_word(harness, model) do
-    word = Models.short(model)
-    if harness && word == Harness.label(harness), do: Models.label(model), else: word
-  end
-
   @doc ~s(A permission in words: "Ask me" or "Run free".)
   @spec permission_word(:ask | :run_free) :: String.t()
   def permission_word(:ask), do: "Ask me"
