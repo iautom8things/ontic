@@ -842,6 +842,9 @@ defmodule OnticWeb.DomainFocus do
   def domain_of(%Row{data: %{ticket: %{board: board}}}, lookup) when is_binary(board),
     do: lookup.boards[Path.expand(board)]
 
+  def domain_of(%Row{data: %{session: %Session{kind: :worker} = session}}, lookup),
+    do: session_of(session, lookup)
+
   def domain_of(%Row{data: %{agent: %{slug: slug}}}, _lookup) when slug in @own_agents, do: nil
 
   def domain_of(%Row{data: %{session: session, agent: agent}}, lookup),

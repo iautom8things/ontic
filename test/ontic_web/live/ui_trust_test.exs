@@ -279,7 +279,7 @@ defmodule OnticWeb.UITrustTest do
         at: now,
         data: %{
           session: %{id: "ses1", updated_at: now},
-          reason: "Process exited unexpectedly",
+          error: "Process exited unexpectedly",
           path: "/chat/cedar-pm"
         }
       }

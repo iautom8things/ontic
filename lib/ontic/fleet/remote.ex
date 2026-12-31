@@ -212,6 +212,13 @@ defmodule Ontic.Fleet.Remote do
   @spec command_fields() :: {[atom()], [atom()]}
   def command_fields, do: {@routine_fields, @run_fields}
 
+  @doc "Whether Start it again fits the stopped session of a linked machine's row."
+  @spec startable?(map()) :: boolean()
+  def startable?(data) do
+    data[:start?] == true and is_binary(data[:thread][:slug]) and
+      not Store.reads_only?(data.instance)
+  end
+
   @doc "The decisions the owner can send for a row of `kind`."
   @spec decisions(atom()) :: [String.t()]
   def decisions(kind), do: Map.get(@decisions, kind, [])
@@ -783,9 +790,18 @@ defmodule Ontic.Fleet.Remote do
   defp detail(:proposal, %{"note" => note}) when is_binary(note) and note != "",
     do: %{note: note}
 
+  # An older Ontic there sends chats alone, and does not say whether Retry takes one.
+  defp detail(:stuck_session, %{"error" => error} = detail) do
+    %{
+      error: present(error),
+      start?: detail["start"] != false,
+      worker?: detail["worker"] == true
+    }
+  end
+
   # What stopped, and why.
   defp detail(kind, %{"error" => error} = detail)
-       when kind in [:stuck_session, :failed_routine, :failed_commitment, :errored_pr_watch],
+       when kind in [:failed_routine, :failed_commitment, :errored_pr_watch],
        do: %{error: present(error), link: url(detail["link"])}
 
   # A failure carries the run whose text waits too. A result is that run.
@@ -1010,7 +1026,7 @@ defmodule Ontic.Fleet.Remote do
   defp present(text) when is_binary(text) and text != "", do: text
   defp present(_other), do: nil
 
-  # A stuck session's action opens its thread, where Mark handled clears it too.
+  # A stuck session's action starts it again, which is no decision about its row.
   # A routine is approved on its card, which shows its instructions. An older release
   # still sends the shortcut.
   defp action_decision(:routine_proposal, :approve), do: nil

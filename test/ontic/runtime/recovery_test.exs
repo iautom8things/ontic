@@ -404,25 +404,85 @@ defmodule Ontic.Runtime.RecoveryTest do
   end
 
   @tag spec: "ontic.runtime.session.req.recovery_report"
-  test "the owner hears once how many agents a restart stopped, and the thread knows why", %{
+  test "an agent that a restart stopped stands on Home until it goes on, and nobody else does", %{
     seeded: s,
     log: log
   } do
     put_env(Recovery, ready: true)
-    off = s.pm |> row!(%{}) |> mid_turn!("h-off")
-    {:ok, _} = Domains.set_profile_disabled(:owner, {:claude, off.profile}, true)
+
+    {:ok, thread} =
+      Ontic.Threads.create(Repo.reload!(s.triage), %{title: "Late parcels"}, by: :owner)
+
+    chat = s.pm |> row!(%{thread_id: thread.id}) |> mid_turn!("h-chat")
+    worker = "worker" |> Agents.get() |> row!(%{kind: :worker, ticket_ref: "adhoc-crane-1"})
+    worker = mid_turn!(worker, "h-worker")
+
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "A worker", fn _change ->
+        {:ok,
+         Repo.insert!(%Ontic.Workers.Worker{
+           ticket_ref: "adhoc-crane-1",
+           title: "Oil the crane",
+           repo: "/srv/crane",
+           status: :started,
+           domain: :work,
+           project_id: s.triage.id,
+           session_id: worker.id
+         })}
+      end)
+
+    for profile <- Enum.uniq([chat.profile, worker.profile]),
+        do: {:ok, _} = Domains.set_profile_disabled(:owner, {:claude, profile}, true)
+
+    # An older Ontic left a report, which only Thumbs up took away.
+    {:ok, old} =
+      Ontic.Ledger.transact({:system, :runtime}, "Agents stopped at a restart", fn _change ->
+        refs = %{"stopped_sessions" => [chat.id]}
+        report = %{kind: :report, summary: "1 of 1 agents did not go on.", refs: refs}
+        {:ok, Ontic.Pending.open!({:system, :runtime}, report)}
+      end)
 
     Recovery.boot()
-    assert %{worked: 1, going: 0, stopped: 1} = Report.status()
-    assert Report.why(off.id) =~ "is disabled. Enable it in Settings"
-
+    assert %{worked: 2, going: 0, stopped: 2} = Report.status()
+    assert Report.why(chat.id) =~ "is disabled. Enable it in Settings"
     Report.watch(settle_ms: 0, limit_ms: 0)
-    :ok = Report.tell()
-
-    told = fn -> Repo.all(from i in Ontic.Pending.Item, where: i.kind == :report) end
-    assert [%{summary: summary}] = Enum.filter(told.(), &(&1.summary =~ "after Ontic restarted"))
-    assert summary == "1 of 1 agents did not go on after Ontic restarted: #{s.pm.name}."
     assert FakeHarness.starts(log) == []
+
+    here = fn ->
+      for %{kind: kind} = row when kind in [:stuck_session, :report] <-
+            Ontic.Attention.state(cards: [], fleet: false).rows,
+          do: row
+    end
+
+    # What a linked machine draws.
+    there = fn ->
+      for %{"kind" => :stuck_session} = row <-
+            OnticWeb.Peer.ReadController.build_snapshot()["waiting"],
+          do: {row["title"], row["detail"]["chat_slug"]}
+    end
+
+    parcels = "Late parcels: did not go on after a restart"
+    crane = "Oil the crane: did not go on after a restart"
+    assert here.() |> Enum.map(& &1.title) |> Enum.sort() == [parcels, crane]
+    assert Enum.sort(there.()) == [{parcels, thread.id}, {crane, "adhoc-crane-1"}]
+    assert Enum.all?(here.(), &(&1.data.error =~ "is disabled" and &1.data.start?))
+    assert %{status: :settled} = Repo.get!(Ontic.Pending.Item, elem(old, 1).id)
+
+    # The next restart forgets neither.
+    Report.begin([])
+    :ok = Report.tell()
+    assert length(here.()) == 2
+    assert Report.why(chat.id) =~ "is disabled"
+
+    # One that goes on in a new session leaves, and so does one that goes on in its own.
+    row!(s.pm, %{thread_id: thread.id})
+    assert [%{title: ^crane}] = here.()
+    assert there.() == [{crane, "adhoc-crane-1"}]
+
+    worker = Repo.reload!(worker)
+    worker |> Ecto.Changeset.change(status: :running, end_reason: nil) |> Repo.update!()
+    assert here.() == []
+    assert there.() == []
   end
 
   @tag spec: "ontic.platform.restart_storm"

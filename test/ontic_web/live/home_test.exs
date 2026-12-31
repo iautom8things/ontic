@@ -2246,6 +2246,27 @@ defmodule OnticWeb.HomeTest do
 
   ## Retry
 
+  @tag spec: "ontic.attention.stopped_agent"
+  test "Start it again runs a stopped thread again from its row, and the row leaves", %{
+    conn: conn,
+    log: log
+  } do
+    usage!([{"claude", "personal", 10}])
+    %{agent: env} = env_pm!()
+    crashed = %{status: :ended, end_reason: :crashed, ended_at: DateTime.utc_now()}
+    id = "stuck-" <> session!(env, crashed).id
+    mcpd!(fn -> [] end)
+    view = home(conn)
+    open_row(view, id)
+    assert has_element?(view, "#object-#{id}", "Its program ended in the middle of the work.")
+    refute has_element?(view, "#object-#{id}", "Thumbs up")
+    view |> element("#object-#{id}-start", "Start it again") |> render_click()
+    render_async(view)
+    wait(fn -> length(FakeHarness.starts(log)) == 1 end)
+    refute has_element?(view, "#object-" <> id)
+    assert row(:stuck_session) == nil
+  end
+
   @tag spec: "ontic.attention.quota_retry"
   test "Mark handled clears a quota turn, with or without a profile to retry on", %{conn: conn} do
     %{agent: env} = env_pm!()

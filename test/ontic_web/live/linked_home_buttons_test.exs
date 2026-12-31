@@ -82,6 +82,45 @@ defmodule OnticWeb.LinkedHomeButtonsTest do
     assert ["thread", "triage-pm"] in body["failure"]["records"]
   end
 
+  @tag spec: "ontic.attention.remote_stopped"
+  test "Start it again runs the stopped thread there, on the session the row shows", %{conn: conn} do
+    stuck = waits("stuck_session", %{"error" => "It did not go on.", "chat_slug" => "triage-pm"})
+    annex!([Map.merge(stuck, %{"id" => "stuck-s-9", "action" => "retry"})])
+    {:ok, view, _html} = live(conn, "/")
+
+    view
+    |> element("#waiting-row-peer-annex--stuck-s-9-start", "Start it again")
+    |> render_click()
+
+    render_async(view)
+
+    assert_receive {:posted, "/peer/v1/operator/threads/triage-pm/act/retry",
+                    %{"session_id" => "s-9"}}
+
+    # A machine that is only read takes no act.
+    Ontic.Fleet.Store.update("annex", &Map.put(&1, :line, true))
+    {:ok, view, _html} = live(conn, "/")
+    assert has_element?(view, "#waiting-row-peer-annex--stuck-s-9")
+    refute has_element?(view, "[id$=stuck-s-9-start]")
+    refute has_element?(view, "button", "Start it again")
+  end
+
+  @tag spec: "ontic.attention.remote_stopped"
+  test "Start it again on a stopped worker there goes to its worker", %{conn: conn} do
+    detail = %{"error" => "It did not go on.", "chat_slug" => "qy-7", "worker" => true}
+    stuck = Map.merge(waits("stuck_session", detail), %{"id" => "stuck-s-8", "action" => "retry"})
+    annex!([stuck])
+    {:ok, view, _html} = live(conn, "/")
+
+    view
+    |> element("#waiting-row-peer-annex--stuck-s-8-start", "Start it again")
+    |> render_click()
+
+    render_async(view)
+    assert_receive {:posted, "/peer/v1/operator/workers/" <> _, %{"session_id" => "s-8"} = body}
+    assert body["ticket_ref"] == "qy-7"
+  end
+
   test "Skip stands in the list as on the card, only where that machine takes it", %{conn: conn} do
     skips = Map.put(waits("handover", %{"skip" => true}), "action", "skip")
     plain = Map.merge(waits("handover", %{}), %{"action" => "skip", "id" => "item-plain"})
