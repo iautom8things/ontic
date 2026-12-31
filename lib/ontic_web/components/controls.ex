@@ -1064,6 +1064,7 @@ defmodule OnticWeb.Components.Controls do
   attr :form, Phoenix.HTML.Form, required: true
   attr :source, :boolean, default: true, doc: "whether the list has anything to filter"
   attr :search, :string, default: nil, doc: "names the search field, the form's :q; nil for none"
+  attr :pause, :integer, default: 150, doc: "how many ms the search waits for the next key"
   attr :clear, :any, required: true, doc: "the event or JS Clear filters runs"
   attr :class, :any, default: "mb-4"
   attr :rest, :global
@@ -1129,7 +1130,7 @@ defmodule OnticWeb.Components.Controls do
           size="sm"
           aria-label={@search}
           placeholder={@search}
-          phx-debounce="150"
+          phx-debounce={@pause}
           autocomplete="off"
         />
       </div>

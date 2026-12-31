@@ -239,12 +239,15 @@ defmodule OnticWeb.BwWorkbench do
 
   ## State
 
-  # An answer to an earlier question is dropped, since each question has the same name.
+  # A new question ends the one before.
   defp ask_there(%{assigns: %{there: nil}} = socket), do: socket
 
   defp ask_there(%{assigns: %{there: there, refs: refs, filters: filters}} = socket) do
     if connected?(socket),
-      do: start_async(socket, :there, fn -> There.read(there, refs, filters["q"]) end),
+      do:
+        socket
+        |> cancel_async(:there)
+        |> start_async(:there, fn -> There.read(there, refs, filters["q"]) end),
       else: socket
   end
 
@@ -529,6 +532,7 @@ defmodule OnticWeb.BwWorkbench do
         form={@form}
         source={@source?}
         search="Search tickets"
+        pause={if(@there, do: 400, else: 150)}
         clear={JS.push("bww-clear", target: @myself)}
         phx-change="bww-filter"
         phx-submit="bww-filter"

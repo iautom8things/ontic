@@ -69,11 +69,9 @@ defmodule OnticWeb.BwWorkbench.There do
   defp ids(rows), do: Enum.map(rows, & &1.ticket["id"])
 
   defp pages(asks, q) do
-    Ontic.Search.Tasks
-    |> Task.Supervisor.async_stream_nolink(asks, &page(&1, q),
-      timeout: @wait_ms,
-      on_timeout: :kill_task
-    )
+    # Linked, so a question that the page takes back ends on its way too.
+    asks
+    |> Task.async_stream(&page(&1, q), timeout: @wait_ms, on_timeout: :kill_task)
     |> Enum.zip_with(asks, fn
       {:ok, page}, _ask -> page
       {:exit, _late}, {machine, _domain, _board} -> {:error, Tickets.words(machine.name, :late)}

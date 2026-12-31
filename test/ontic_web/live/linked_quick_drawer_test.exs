@@ -62,6 +62,7 @@ defmodule OnticWeb.LinkedQuickDrawerTest do
   end
 
   defp annex!(project \\ %{"boards" => [@quay]}) do
+    test = self()
     entry = %{"slug" => "harbour", "name" => "Harbour", "domain" => "work"}
 
     snapshot =
@@ -77,6 +78,11 @@ defmodule OnticWeb.LinkedQuickDrawerTest do
           Req.Test.json(conn, entry |> Map.put("workers", []) |> Map.merge(project))
 
         "/peer/v1/operator/tickets" ->
+          if conn.query_params["q"] == "slow" do
+            send(test, {:asked, self()})
+            receive do: (:never_sent -> :ok)
+          end
+
           Req.Test.json(conn, page(conn.query_params))
 
         "/peer/v1/operator/tickets/one" ->
@@ -176,6 +182,17 @@ defmodule OnticWeb.LinkedQuickDrawerTest do
     render_async(view)
     assert shown?(view, "qy-2")
     refute shown?(view, "qy-1")
+  end
+
+  test "a new search ends the question before it, on its way too", %{conn: conn} do
+    annex!()
+    view = open!(conn, "/instances/annex/projects/harbour", [])
+    search = &(view |> form("#bwq-filters", %{"bww" => %{"q" => &1}}) |> render_change())
+    search.("slow")
+    assert_receive {:asked, pid}
+    ref = Process.monitor(pid)
+    search.("berth")
+    assert_receive {:DOWN, ^ref, _, _, _}
   end
 
   test "a page of this machine keeps its own tickets first and has the others under All boards",
