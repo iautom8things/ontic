@@ -65,6 +65,17 @@ defmodule Ontic.Ops.DiskWatchTest do
   end
 
   @tag spec: "ontic.platform.low_disk"
+  test "the disks that are low are kept for who asks" do
+    assert DiskWatch.low() == []
+    {:ok, state} = DiskWatch.init(nil)
+    # One that no reading names stays as it was last seen.
+    state = %{state | seen: %{"/gone" => :low, "/fine" => :well}}
+    assert {:noreply, _state} = DiskWatch.handle_info(:read, state)
+    assert "/gone" in DiskWatch.low()
+    refute "/fine" in DiskWatch.low()
+  end
+
+  @tag spec: "ontic.platform.low_disk"
   test "a worktree that is gone still shows the disk it was on, beside the others" do
     dir = Ontic.TestTmp.dir!("disks")
     [disk] = [dir] |> Readings.df(5_000) |> DiskWatch.parse()

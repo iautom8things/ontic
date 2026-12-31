@@ -79,6 +79,20 @@ defmodule Ontic.Workers.AdmissionTest do
     assert eventually(fn -> worker!("bw-9k1").status == :started end)
   end
 
+  test "nothing comes by itself while a disk of Ontic is almost full, and a start by name does" do
+    put_env(Admission, low_disks: fn -> ["/data"] end)
+    link!(%{"spillover_here" => true})
+
+    for opts <- [[], [place: "host"], [place: "spread", work: "light"]] do
+      assert {:ok, %{admission: "busy", message: why}} = start("bw-9k1", opts)
+      assert why == "A disk of #{Instances.name()} is almost full."
+    end
+
+    assert Repo.aggregate(Worker, :count) == 0
+    assert {:ok, %{ticket: "bw-9k1"}} = start("bw-9k1", place: nil)
+    assert eventually(fn -> worker!("bw-9k1").status == :started end)
+  end
+
   test "it says why it cannot run the work" do
     assert {:ok, %{admission: "ineligible", message: _}} = start("bw-none")
     assert {:error, _} = start("bw-none", place: nil)

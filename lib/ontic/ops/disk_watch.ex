@@ -12,6 +12,9 @@ defmodule Ontic.Ops.DiskWatch do
   and needs no file on the disk that is full. Once the disk is well again the notice
   gets `"over"`, and a new fall raises a new one.
 
+  `low/0` names the disks that are low now, so this machine takes no work from a linked one
+  meanwhile (`Ontic.Workers.Admission`).
+
   Nothing waits for this process. A reading that fails or takes too long says
   nothing, and one that breaks is tried again a minute later.
   """
@@ -41,7 +44,8 @@ defmodule Ontic.Ops.DiskWatch do
   @impl GenServer
   def init(_opts) do
     Process.send_after(self(), :read, @interval)
-    {:ok, %{seen: %{}, broken?: false}}
+    table = :ets.new(__MODULE__, [:named_table, read_concurrency: true])
+    {:ok, %{seen: %{}, broken?: false, table: table}}
   end
 
   @impl GenServer
@@ -58,11 +62,23 @@ defmodule Ontic.Ops.DiskWatch do
           %{state | broken?: true}
       end
 
+    if table = state[:table],
+      do: :ets.insert(table, {:low, for({mount, :low} <- state.seen, do: mount)})
+
     Process.send_after(self(), :read, @interval)
     {:noreply, state}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  @doc "Where the disks are mounted that the last reading found low. It reads memory alone."
+  @spec low() :: [String.t()]
+  def low do
+    case :ets.whereis(__MODULE__) != :undefined and :ets.lookup(__MODULE__, :low) do
+      [{:low, mounts}] -> mounts
+      _none -> []
+    end
+  end
 
   @doc "Raises a notice for each of `disks` that fell low, and gives what is known of them now."
   @spec check(seen(), [disk()]) :: seen()

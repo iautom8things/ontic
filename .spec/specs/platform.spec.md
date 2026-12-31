@@ -1120,7 +1120,8 @@ decisions:
     raises a new one. Volumes of one macOS container are one disk. For a
     worktree that is gone it reads the nearest folder above it. A reading
     that fails or gives no answer in 5 seconds says nothing, stops nothing and
-    is tried again a minute later.
+    is tried again a minute later. While one is low, the machine answers busy to
+    work from a linked one that did not name it (ontic.workers.admission).
   priority: must
   stability: evolving
 - id: ontic.platform.fleet_reason
