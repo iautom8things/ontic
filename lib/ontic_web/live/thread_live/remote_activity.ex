@@ -15,6 +15,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   alias Ontic.{Activity, Helpers, Runtime}
   alias Ontic.Runtime.Session, as: Live
   alias Ontic.Sessions.Session
+  alias OnticWeb.Peer.Scope
+  alias OnticWeb.{ThreadGuard, WorkerCards}
   alias OnticWeb.ThreadLive.{Entries, Remote, Thread}
 
   # How many pages of a thread's history a turn is looked for in.
@@ -86,6 +88,53 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     |> Enum.take(-@helpers)
     |> Enum.reverse()
     |> Enum.map(&helper_json/1)
+  end
+
+  @doc """
+  The workers and running flows that `thread` started, as its own Activity picks them, by ref
+  and id. The rest of each is in this machine's snapshot. A link that serves `only` one domain
+  hears of no other.
+  """
+  @spec started(Thread.t(), atom()) :: map()
+  def started(%Thread{} = thread, only) do
+    active = Ontic.Flows.Run.active_statuses()
+
+    %{
+      "workers" =>
+        for(
+          view <- ThreadGuard.delegated_workers(thread),
+          only == nil or WorkerCards.worker_domain(view) == only,
+          do: view.worker.ticket_ref
+        ),
+      "flows" =>
+        for(
+          run <- ThreadGuard.thread_flows(thread, session_id: Runtime.lookup(thread.key)),
+          run.status in active and Scope.flow?(only, run),
+          do: run.id
+        )
+    }
+  end
+
+  @doc """
+  The helpers and council seats that session `id` waits on, as JSON. `ended` just answered, and
+  its watcher can be there for a moment yet. A link that serves `only` one domain hears of no
+  other.
+  """
+  @spec waits(String.t() | nil, atom(), String.t() | nil) :: [map()]
+  def waits(id, only, ended \\ nil)
+  def waits(nil, _only, _ended), do: []
+
+  def waits(id, only, ended) do
+    for helper <- Helpers.answering(id),
+        helper.id != ended,
+        Scope.session?(only, helper.id) do
+      %{
+        "id" => helper.id,
+        "label" => Helpers.label(helper),
+        "harness" => helper.harness,
+        "since" => helper.started_at || helper.inserted_at
+      }
+    end
   end
 
   defp helper_json(%Session{} = helper) do
@@ -276,6 +325,22 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   end
 
   def asked(_older), do: nil
+
+  @doc "What `waits/3` said on the machine `instance`, as the rows of the page."
+  @spec waiting(term(), String.t()) :: [map()]
+  def waiting(json, instance) do
+    for %{"id" => id, "label" => label} = row <- list(json),
+        {:ok, id} <- [Ecto.UUID.cast(id)],
+        is_binary(label) do
+      %{
+        id: id,
+        label: label,
+        harness: Enum.find(@harnesses, &(Atom.to_string(&1) == row["harness"])),
+        since: time(row["since"]),
+        path: Ontic.Fleet.Remote.thread_path(instance, id)
+      }
+    end
+  end
 
   @doc "What the other machine says goes on by itself, as the thread's strip draws it."
   @spec rows(term()) :: [map()]

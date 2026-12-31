@@ -27,7 +27,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   alias Ontic.Ledger.Change
   alias Ontic.Workers.{Commitment, Worker}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
-  alias OnticWeb.ThreadLive.RemoteUsage
+  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
 
   setup do
@@ -186,7 +186,8 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert json_response(gone, 200) == %{"state" => "gone"}
 
     none = call("operator-key", :get, path <> "/activity", %{"run" => "run-x"})
-    assert json_response(none, 200) == %{"turn" => nil, "helpers" => []}
+    empty = %{"workers" => [], "flows" => []}
+    assert json_response(none, 200) == %{"turn" => nil, "helpers" => [], "started" => empty}
   end
 
   @tag spec: "ontic.web.threads.req.remote_activity"
@@ -223,6 +224,78 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     assert %{"state" => "failed", "council" => "Which ledger?"} =
              Enum.find(rows, &(&1["id"] == failed.id))
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_started"
+  test "activity names the workers and running flows of the thread, only of a domain the link serves",
+       %{s: s} do
+    grant!([:work, :personal])
+    asker = session!(s.pm, %{status: :idle})
+
+    worker = fn ref, session ->
+      live = Ontic.WorkersHelpers.worker_session!(ref, %{project_id: s.triage.id})
+
+      Ontic.WorkersHelpers.insert_worker!(%{
+        ticket_ref: ref,
+        board: "/tmp/board",
+        repo: "/tmp/board",
+        project_id: s.triage.id,
+        started_by_agent_id: s.pm.id,
+        started_by_session_id: session,
+        status: :started,
+        session_id: live.id
+      })
+    end
+
+    worker.("bw-own", asker.id)
+    worker.("bw-other", session!(Agents.get("helper"), %{status: :idle}).id)
+
+    steps = [%{name: "reader", role: "reviewer", stage_index: 0, prompt: "Read the gauge"}]
+
+    {:ok, run} =
+      Ontic.Flows.start_run(%{
+        title: "Read the gauges",
+        mode: :sequential,
+        domain: s.triage.domain,
+        steps: steps,
+        project_id: s.triage.id,
+        parent_session_id: asker.id
+      })
+
+    path = "/peer/v1/operator/threads/triage-pm/activity"
+    started = (call("operator-key", :get, path) |> json_response(200))["started"]
+    assert started == %{"workers" => ["bw-own"], "flows" => [run.id]}
+
+    thread = Thread.load("triage-pm")
+    none = if s.triage.domain == :work, do: :personal, else: :work
+    assert RemoteActivity.started(thread, none) == %{"workers" => [], "flows" => []}
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_started"
+  test "the stream names each helper the thread waits on, and takes it back when it ends",
+       %{s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+
+    {:ok, %{session_id: helper}} =
+      Ontic.Helpers.ask(Repo.get!(Ontic.Sessions.Session, id), %{
+        brief: "!hang",
+        harness: "claude"
+      })
+
+    open_stream("triage-pm")
+    page = await_sse("page", "Triage PM")
+
+    assert %{"works" => true, "waits" => [%{"id" => ^helper, "label" => "Claude" <> _}]} =
+             page["live"]
+
+    # A link for the other domain hears of no helper.
+    none = if s.triage.domain == :work, do: :personal, else: :work
+    assert RemoteActivity.waits(id, none) == []
+
+    :ok = Runtime.end_session(helper)
+    told = events_until(fn name, data -> name == "status" and data["live"]["waits"] == [] end)
+    assert {"status", %{"status" => _}} = List.last(told)
   end
 
   @tag spec: "ontic.web.threads.req.remote_files"

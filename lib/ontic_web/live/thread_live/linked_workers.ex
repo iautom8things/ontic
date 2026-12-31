@@ -30,16 +30,26 @@ defmodule OnticWeb.ThreadLive.LinkedWorkers do
     heard = Map.new(peers, &{&1.name, Remote.heard_at(&1)})
     key = Tree.key(key)
 
-    for w <- workers, starters[{w.instance, w.ref}] == key do
-      Map.merge(w, %{
-        group: group(w),
-        path: Remote.thread_path(w.instance, w.ref),
-        heard_at: heard[w.instance]
-      })
-    end
+    for w <- workers, starters[{w.instance, w.ref}] == key, do: row(w, heard)
   end
 
   def of_thread(_none), do: []
+
+  @doc "Those of `refs` on the machine of `peer` that are not over, the active ones first."
+  @spec among(map(), [String.t()]) :: [t()]
+  def among(peer, refs) do
+    heard = %{peer.name => Remote.heard_at(peer)}
+    rows = for w <- Remote.workers([peer]), w.state in @listed, w.ref in refs, do: row(w, heard)
+    Enum.sort_by(rows, &(&1.group != :active))
+  end
+
+  defp row(w, heard) do
+    Map.merge(w, %{
+      group: group(w),
+      path: Remote.thread_path(w.instance, w.ref),
+      heard_at: heard[w.instance]
+    })
+  end
 
   defp group(%{down: true}), do: :offline
   defp group(%{state: state}) when state in @active, do: :active

@@ -1664,7 +1664,48 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     """
   end
 
+  @doc """
+  What a thread of a linked machine started there and still has: its workers and running
+  flows, each with a link and Stop (ontic.web.threads.req.linked_started). `started` comes
+  from `OnticWeb.ThreadLive.Remote`, `cancelling` are the flows whose cancel has no answer yet.
+  """
+  attr :started, :map, required: true
+  attr :cancelling, :any, required: true
+
+  def linked_started(assigns) do
+    ~H"""
+    <section
+      :if={@started.workers != []}
+      id="linked-workers"
+      class="grid min-w-0 grid-cols-1 gap-1"
+    >
+      <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
+        Workers
+        <.badge tone={:quiet}>{length(@started.workers)}</.badge>
+      </h3>
+      <div class="grid min-w-0 grid-cols-1 divide-y divide-line">
+        <.linked_worker_row :for={worker <- @started.workers} worker={worker} stop />
+      </div>
+    </section>
+    <section :if={@started.flows != []} id="linked-flows" class="grid min-w-0 grid-cols-1 gap-2.5">
+      <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
+        Flows
+        <.badge tone={:quiet}>{length(@started.flows)}</.badge>
+      </h3>
+      <FlowComponents.flow_stage_pipeline
+        :for={flow <- @started.flows}
+        id={"linked-flow-" <> flow.id}
+        flow={flow}
+        cancelling?={flow.id in @cancelling}
+        on_cancel="cancel_flow"
+        compact
+      />
+    </section>
+    """
+  end
+
   attr :worker, :map, required: true
+  attr :stop, :boolean, default: false, doc: "whether the row stops it"
 
   # A worker on a linked machine: the row and Go open its thread there. Peek reads a session
   # of this machine, so it has none.
@@ -1688,8 +1729,23 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         </span>
         <.harness_slot harness={@worker.harness} />
       </.link>
-      <%!-- The place of Peek, so the marks stay in one column. --%>
-      <span aria-hidden="true" class="size-(--o-control-sm) shrink-0 max-desk:size-(--o-hit)"></span>
+      <.icon_button
+        :if={@stop and @worker.group != :offline}
+        id={"insp-worker-" <> @worker.key <> "-stop"}
+        icon="hero-stop-micro"
+        label={"Stop " <> @worker.title}
+        title="Stop"
+        size="sm"
+        phx-click="stop_linked_worker"
+        phx-value-ticket={@worker.ref}
+      />
+      <%!-- The place of Peek or Stop, so the marks stay in one column. --%>
+      <span
+        :if={!@stop or @worker.group == :offline}
+        aria-hidden="true"
+        class="size-(--o-control-sm) shrink-0 max-desk:size-(--o-hit)"
+      >
+      </span>
       <.icon_button
         id={"insp-worker-" <> @worker.key <> "-go"}
         icon="hero-arrow-right-micro"

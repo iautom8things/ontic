@@ -1295,6 +1295,7 @@ defmodule Ontic.Fleet.Remote do
         title: worker["title"] || ref,
         state: worker_state(worker, MapSet.member?(waiting, ref)),
         failure: failure(worker),
+        plan: if(worker["state"] == "idle", do: present(worker["plan"])),
         stage: atom(worker["stage"], @stages),
         cap: get_in(snapshot, ["capabilities", "worker_cap"]),
         last_action: worker["last_action"],

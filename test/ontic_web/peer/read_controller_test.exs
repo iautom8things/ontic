@@ -995,6 +995,56 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert full_snap["outbox_summary"]["failed"] >= 1
   end
 
+  @tag spec: "ontic.workers.worker_object"
+  test "an idle worker says how far its last turn got, in words, and its card shows them" do
+    alias Ontic.{Repo, WorkersHelpers}
+
+    steps = for s <- ~w(completed pending), do: %{"content" => "It is #{s}", "status" => s}
+
+    for {ref, status} <- [{"bw-idle", :idle}, {"bw-busy", :running}] do
+      session = WorkersHelpers.worker_session!(ref, %{status: status, domain: :work})
+      now = DateTime.utc_now()
+
+      Repo.insert!(%Ontic.Sessions.Turn{
+        session_id: session.id,
+        seq: 1,
+        by: :owner,
+        started_at: now,
+        ended_at: now,
+        plan: steps
+      })
+
+      WorkersHelpers.insert_worker!(%{
+        ticket_ref: ref,
+        domain: :work,
+        repo: "/tmp/" <> ref,
+        status: :started,
+        session_id: session.id
+      })
+    end
+
+    allow!(["work"])
+    snapshot = json_response(read("/peer/v1/snapshot"), 200)
+
+    plans =
+      for %{"ref" => "bw-" <> _ = ref} = w <- snapshot["workers"], into: %{}, do: {ref, w["plan"]}
+
+    assert plans == %{"bw-idle" => "Stopped at step 2 of 2", "bw-busy" => nil}
+    refute inspect(snapshot) =~ "It is completed"
+
+    Ontic.FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+    worker = Enum.find(Ontic.Fleet.Remote.workers(), &(&1.ref == "bw-idle"))
+
+    card =
+      Phoenix.LiveViewTest.render_component(&OnticWeb.WorkerComponents.remote_worker_object/1,
+        worker: worker
+      )
+
+    link = card |> LazyHTML.from_fragment() |> LazyHTML.query("#worker-#{worker.key}-plan a")
+    assert LazyHTML.text(link) =~ "Stopped at step 2 of 2"
+    assert LazyHTML.attribute(link, "href") == ["/instances/annex/chat/bw-idle"]
+  end
+
   @tag spec: "ontic.web.shell.req.prs_federation"
   test "a watched pull request names its owner with a mark and what its link needs, or says it is gone" do
     alias Ontic.{Agents, Repo}

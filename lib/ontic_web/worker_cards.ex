@@ -34,7 +34,7 @@ defmodule OnticWeb.WorkerCards do
       |> Enum.filter(&(&1.board && Store.board(&1.board)))
       |> TicketKey.current_ids()
 
-    plans = cards |> Enum.filter(&idle?/1) |> Enum.map(& &1.session.id) |> last_plans()
+    plans = last_plans(cards)
 
     cards
     |> OnticWeb.ThreadGuard.attach_worker_holds()
@@ -64,11 +64,20 @@ defmodule OnticWeb.WorkerCards do
   defp idle?(%{state: :idle, session: %{id: _}}), do: true
   defp idle?(_view), do: false
 
-  # The step list of each session's newest turn, by session. One that kept none has none
-  # here, also when a turn before it did.
-  defp last_plans([]), do: %{}
+  @doc """
+  The step list that the newest turn of each idle worker of `views` ended with, as
+  `%{turn: seq, steps: steps}` by session. One that kept none has none here, also when a turn
+  before it did.
+  """
+  @spec last_plans([map()]) :: %{String.t() => map()}
+  def last_plans(views) do
+    case for(view <- views, idle?(view), do: view.session.id) do
+      [] -> %{}
+      ids -> plans(ids)
+    end
+  end
 
-  defp last_plans(ids) do
+  defp plans(ids) do
     newest =
       from t in Turn,
         where: t.session_id in ^ids,

@@ -4244,35 +4244,6 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  attr :helper, :map, required: true
-
-  # While a helper runs, its parent's work row: what the thread waits on,
-  # opening the helper's thread, and how long it has run.
-  defp helper_wait(assigns) do
-    ~H"""
-    <.link
-      id={"waiting-" <> @helper.id}
-      patch={@helper.path}
-      data-helper-wait
-      class="o-row o-row-link flex min-w-0 items-center gap-2 rounded-md text-body-sm text-graphite transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink offline:hidden"
-    >
-      <span class="o-row-glyph grid size-4 shrink-0 place-items-center" aria-hidden="true">
-        <span class="o-live-dot size-2 rounded-round bg-live shadow-glow-live"></span>
-      </span>
-      <span class="min-w-0 truncate">
-        Waiting on <span class="font-semibold text-ink">{@helper.label}</span>
-      </span>
-      <.harness_mark harness={@helper.harness} />
-      <.clock
-        id={"waiting-" <> @helper.id <> "-clock"}
-        since={@helper.since}
-        class="shrink-0 text-caption font-semibold text-live-ink"
-      />
-      <.icon name="hero-chevron-right-micro" class="ml-auto size-3.5 shrink-0 text-icon" />
-    </.link>
-    """
-  end
-
   attr :entry, :map, required: true
 
   # A helper's end in its parent's thread: what happened and a link to the
