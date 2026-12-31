@@ -57,7 +57,8 @@ defmodule Ontic.Ontology.DecisionAsk do
         # What Ontic does itself on this answer (`Ontic.Cards.Act.offer/2`).
         if map["does"] in [nil, ""],
           do: base,
-          else: Map.put(base, "act", %{"do" => map["does"], "machines" => map["machines"]})
+          else:
+            Map.put(base, "act", Map.put(Map.take(map, ~w(machines board)), "do", map["does"]))
 
       _ ->
         nil
