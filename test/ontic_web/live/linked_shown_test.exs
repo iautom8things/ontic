@@ -431,6 +431,35 @@ defmodule OnticWeb.LinkedShownTest do
     refute render(view) =~ "plan.md"
   end
 
+  @tag spec: "ontic.web.threads.req.linked_panels"
+  test "a workbench that stands open leaves nothing of a thread that annex no longer shows", c do
+    annex!(c.thread)
+    {view, stream} = open!(c)
+    render_hook(view, "workbench_room", %{"room" => "both"})
+    near(view, ["entry-files-c-file"])
+    stands = "#thread-workbench[data-state=open][data-stands]"
+    assert has_element?(view, "#{stands} #workbench-list", "plan.md")
+    [_, file] = Regex.run(~r/data-marker="(files-c-file[^"]*)"/, render(view))
+    render_hook(view, "open_workbench", %{"id" => file})
+    settle(view)
+    assert has_element?(view, "#{stands} #workbench-file code", "Ship on Friday")
+
+    send(stream.owner, {:remote_thread, stream.ref, {:closed, {:status, 403}}})
+    settle(view)
+    assert has_element?(view, "#remote-closed")
+
+    # Nor does it come again: not with the window, not by its address, not by a press.
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    render_patch(view, c.path <> "?workbench=all")
+    render_hook(view, "open_workbench", %{"id" => file})
+    settle(view)
+    refute has_element?(view, "#thread-workbench")
+    refute has_element?(view, "#workbench-toggle")
+    refute has_element?(view, "#thread[data-workbench]")
+    refute render(view) =~ "Ship on Friday"
+    refute render(view) =~ "plan.md"
+  end
+
   test "an older Ontic only names what it showed, and one line says so", c do
     old = %{"id" => "images-c-9", "type" => "shown", "what" => "a picture", "at" => nil}
     annex!(c.thread, %{"entries" => [old]})

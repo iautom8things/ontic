@@ -104,6 +104,7 @@ defmodule OnticWeb.ThreadComponents do
     doc: "how many holds wait here, for the workbench's button"
 
   attr :workbench, :boolean, default: false, doc: "whether the workbench is open"
+  attr :stands, :boolean, default: false, doc: "whether it has room beside the text"
   attr :inspecting, :boolean, default: false
   attr :inspector_tab, :string, default: nil
   attr :guard, :map, default: nil
@@ -429,7 +430,12 @@ defmodule OnticWeb.ThreadComponents do
         class="max-desk:hidden @max-sm:hidden"
       />
       <.last_sent :if={@thread} />
-      <OnticWeb.ThreadPanel.toggle :if={@thread} count={@asks_open} open={@workbench} />
+      <OnticWeb.ThreadPanel.toggle
+        :if={@thread}
+        count={@asks_open}
+        open={@workbench}
+        stands={@stands}
+      />
       <.button
         :if={@thread}
         id="inspector-toggle"

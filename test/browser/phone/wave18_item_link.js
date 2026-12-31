@@ -26,7 +26,7 @@ async page => {
       await tab.waitForSelector(".phx-connected #entries[data-thread-ready=true] > *", {state: "attached"})
       await tab.waitForTimeout(1500)
       // What waits opens in the workbench. Its place in the thread is what this looks at.
-      if (await tab.locator("#thread-workbench[data-state=open]").count()) {
+      if (await tab.locator("#workbench-close:visible").count()) {
         await tab.locator("#workbench-close").click()
         await tab.waitForTimeout(700)
       }

@@ -1996,6 +1996,8 @@ const checks = [
         const linked = machine === other
         const workbench = page.locator("#thread-workbench[data-state=open]")
         const shut = async () => {
+          // Beside the text it stays open.
+          if (!await page.locator("#workbench-close").count()) return
           await page.locator("#workbench-close").click()
           await page.locator("#thread-workbench[data-state=closed]").waitFor({state: "attached"})
           await wait(700)

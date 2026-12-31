@@ -168,7 +168,7 @@ defmodule OnticWeb.ThreadPanelTest do
   test "with room for both they stand beside each other", %{conn: conn, at: at} do
     decision!(at, "The bridge")
     view = thread!(conn)
-    render_hook(view, "workbench_room", %{"both" => true})
+    render_hook(view, "workbench_room", %{"room" => "both"})
     press(view, "#inspector-toggle")
     press(view, "#workbench-toggle")
     assert has_element?(view, "#thread-inspector")
@@ -177,21 +177,88 @@ defmodule OnticWeb.ThreadPanelTest do
     refute has_element?(view, "#workbench-return")
 
     # A narrower window leaves the Inspector there.
-    render_hook(view, "workbench_room", %{"both" => false})
+    render_hook(view, "workbench_room", %{"room" => "one"})
     assert has_element?(view, "#thread-inspector")
     assert has_element?(view, @under)
   end
 
   @tag spec: "ontic.web.threads.req.workbench_place"
-  test "a thread with something for it says so from its first paint", %{conn: conn, at: at} do
-    refute conn |> get(~p"/chat/triage-pm") |> html_response(200) |> track?()
-    decision!(at, "The bridge")
-    assert conn |> get(~p"/chat/triage-pm") |> html_response(200) |> track?()
+  test "every thread has it open in its place from the first paint, and Home has none",
+       %{conn: conn} do
+    for {path, place?} <- [{~p"/chat/triage-pm", true}, {~p"/", false}] do
+      page = conn |> get(path) |> html_response(200) |> LazyHTML.from_document()
+      assert page |> LazyHTML.query("#thread[data-workbench]") |> Enum.any?() == place?
+      assert page |> LazyHTML.query(@open <> "[data-itself]") |> Enum.any?() == place?
+    end
+
+    # The browser says with the socket how much room there is.
+    for {room, open?} <- [{"both", true}, {"one", true}, {"over", false}] do
+      {:ok, view, _html} =
+        conn |> put_connect_params(%{"workbench_room" => room}) |> live(~p"/chat/triage-pm")
+
+      assert has_element?(view, @open) == open?
+    end
   end
 
-  defp track?(html),
-    do:
-      html |> LazyHTML.from_document() |> LazyHTML.query("#thread[data-workbench]") |> Enum.any?()
+  @stands @open <> "[data-stands]"
+
+  @tag spec: "ontic.web.threads.req.workbench_place"
+  test "beside the text it is open on every thread, and nothing closes it",
+       %{conn: conn, at: at} do
+    view = thread!(conn)
+    refute has_element?(view, @open)
+
+    # It opens by itself, on the info of the thread, and says that nobody asked for the keys.
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    assert has_element?(view, "#{@stands}[data-itself]:not([inert]) #workbench-list")
+    refute has_element?(view, "#workbench-close")
+    render_hook(view, "close_workbench", %{})
+    assert has_element?(view, @stands)
+
+    # The header's button leads to what waits, and never closes it.
+    hold = decision!(at, "The bridge")
+    press(view, "#workbench-toggle")
+
+    assert has_element?(
+             view,
+             "#{@stands}:not([data-itself]) #{@shown} #wb-decision-ask-#{hold.ref}"
+           )
+
+    # The next thread has it at once.
+    {:ok, next} = Ontic.Threads.create_standalone(%{}, by: :owner)
+    render_patch(view, "/chat/" <> next.id)
+    assert has_element?(view, "#{@stands}[data-itself]")
+    refute has_element?(view, "#wb-decision-ask-#{hold.ref}")
+  end
+
+  @tag spec: "ontic.web.threads.req.workbench_place"
+  test "a narrower window closes it, but not over an open item", %{conn: conn, at: at} do
+    hold = decision!(at, "The bridge")
+    decision!(at, "The road")
+    view = thread!(conn)
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    render_hook(view, "workbench_room", %{"room" => "over", "item" => false})
+    refute has_element?(view, @open)
+
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    open_item(view, "#decision-ask-#{hold.ref}")
+    render_hook(view, "workbench_room", %{"room" => "over", "item" => true})
+    assert has_element?(view, "#{@open} #{@shown} #wb-decision-ask-#{hold.ref}")
+    # There it has its Close again.
+    press(view, "#workbench-close")
+    refute has_element?(view, @open)
+  end
+
+  @tag spec: "ontic.web.threads.req.workbench_place"
+  test "it opens under an Inspector that is there, which stays", %{conn: conn} do
+    view = thread!(conn)
+    press(view, "#inspector-toggle")
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    assert has_element?(view, "#thread-inspector")
+    assert has_element?(view, @under)
+    press(view, "#inspector-close")
+    assert has_element?(view, "#{@stands}:not([inert])")
+  end
 
   test "a link opens its list", %{conn: conn, at: at} do
     decision!(at, "The bridge")
@@ -295,7 +362,7 @@ defmodule OnticWeb.ThreadPanelTest do
 
   test "a linked thread keeps the row of what was answered on its machine", %{conn: conn} do
     slug = "0193a0a0-0000-7000-8000-0000000000c3"
-    FleetStub.use_stub!(thread_backoff: [20])
+    FleetStub.use_stub!(thread_backoff: [5_000])
 
     items =
       for {n, topic} <- [{31, "Old backups"}, {32, "The bridge"}] do

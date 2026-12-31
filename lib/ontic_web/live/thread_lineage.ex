@@ -19,6 +19,8 @@ defmodule OnticWeb.ThreadLineage do
   import OnticWeb.ThreadComponents, only: [clock: 1]
 
   @every 5_000
+  # While nothing runs, since a thread that starts or ends says so by itself (`threads`).
+  @quiet 30_000
   # The record is read again after so many looks, also when no row says that something ended.
   @looks 6
   @live [:working, :waiting]
@@ -38,6 +40,7 @@ defmodule OnticWeb.ThreadLineage do
        unfolded: MapSet.new(),
        turned: MapSet.new(),
        timer: nil,
+       quiet?: false,
        below?: false
      )}
   end
@@ -72,9 +75,15 @@ defmodule OnticWeb.ThreadLineage do
 
   defp wait(socket) do
     timer = make_ref()
-    send_update_after(socket.assigns.myself, [look: timer], @every)
-    assign(socket, timer: timer)
+    quiet? = quiet?(socket.assigns)
+    send_update_after(socket.assigns.myself, [look: timer], if(quiet?, do: @quiet, else: @every))
+    assign(socket, timer: timer, quiet?: quiet?)
   end
+
+  defp quiet?(%{now: nil}), do: false
+
+  defp quiet?(%{now: now, record: record}),
+    do: now.running == [] and (record == nil or record.waiting == [])
 
   defp look(socket) do
     asked = Map.take(socket.assigns, [:place, :threads, :focus])
@@ -92,8 +101,11 @@ defmodule OnticWeb.ThreadLineage do
   def handle_async(:now, {:ok, now}, %{assigns: %{now: before, record: record}} = socket) do
     looks = socket.assigns.looks + 1
     flows? = record != nil and Enum.any?(record.waiting, &(&1.kind == :flow))
-    read? = record == nil or flows? or looks >= @looks or keys(now) != keys(before)
+    quiet? = socket.assigns.quiet?
+    read? = record == nil or flows? or quiet? or looks >= @looks or keys(now) != keys(before)
     socket = assign(socket, now: now, looks: if(read?, do: 0, else: looks))
+    # Something runs again, so the long pause is over.
+    socket = if quiet? and not quiet?(socket.assigns), do: wait(socket), else: socket
     {:noreply, socket |> ask() |> then(&if(read?, do: read(&1), else: &1))}
   end
 

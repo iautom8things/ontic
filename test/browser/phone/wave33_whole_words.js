@@ -61,7 +61,7 @@ async (page, {act}) => {
     const cards = ["decision-ask-", "routine-proposal-"].map(kind => tab.locator("#thread-workbench section[data-status][id^=wb-" + kind + "]"))
     await checked("thread", ...cards, async id => {
       if (await tab.locator("#workbench-back:visible").count()) await tab.locator("#workbench-back").click()
-      else await tab.locator("#workbench-toggle").click()
+      else if (!await tab.locator("#workbench-list:visible").count()) await tab.locator("#workbench-toggle").click()
       await tab.locator("#workbench-rows [data-item]").nth(id.startsWith("decision-") ? 0 : 1).click()
       await tab.waitForTimeout(500)
     })

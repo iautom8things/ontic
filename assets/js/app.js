@@ -17,6 +17,7 @@ import {PushAside} from "./push_aside.js"
 import {openTrees, Trees} from "./open_trees.js"
 import {keptQuestions} from "./ask_kept.js"
 import {readDraft} from "./stored_drafts.js"
+import {workbenchRoom} from "./workbench_room.js"
 
 const root = document.documentElement
 const token = name => getComputedStyle(root).getPropertyValue(`--o-${name}`).trim()
@@ -785,7 +786,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     zone: localStorage.getItem("ontic-zone"),
     clock: localStorage.getItem("ontic-clock"),
     // Phoenix also asks with no page, for the socket's address, where a long list would not fit.
-    ...(page && {open_trees: openTrees(), kept: keptQuestions()}),
+    ...(page && {open_trees: openTrees(), kept: keptQuestions(), workbench_room: workbenchRoom()}),
   }),
   hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, Ink, TopLayer, Comeback, Annotator, PushAside, Trees},
   sessionStorage: tabStorage,

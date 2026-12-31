@@ -36,27 +36,34 @@ async (page, {act}) => {
     await tab.waitForTimeout(500)
   }
 
-  // A thread with nothing for it reserves nothing, and the first item moves nothing.
+  // A thread with nothing for it has its workbench open on the info of the thread, and the first
+  // item moves nothing. It takes no keys, and no key and no button closes it.
   {
     const want = (ok, what) => { if (!ok) misses.push("first item: " + what) }
     const tab = await start({viewport: {width: 1440, height: 900}})
-    await up(tab)
     const room = () => tab.locator("#thread").evaluate(el => parseFloat(getComputedStyle(el).marginInlineEnd))
-    want(await room() === 0, "a track without an item")
+    await tab.locator(open + " #workbench-list #thread-meters").waitFor()
+    want(await room() === 444, "its track is " + await room())
+    want(!await tab.locator("#workbench-close").count(), "it has a Close")
+    want(!await tab.evaluate(() => document.getElementById("thread-workbench").contains(document.activeElement)), "it took the keys")
+    await tab.screenshot({path: proof + "/place-0-info.png"})
+    await up(tab)
     const before = await text(tab)
     await act("ask-workbench")
-    await tab.waitForSelector("#thread[data-workbench]")
+    await tab.locator("#workbench-rows [data-item]").first().waitFor()
     await tab.waitForTimeout(500)
     const after = await text(tab)
-    want(after.width === before.width && await room() === 0, "it took room while they read")
-    want(Math.abs(after.top - before.top) <= 1, "it moved the text by " + (after.top - before.top))
+    want(after.width === before.width && Math.abs(after.top - before.top) <= 1, "it moved the text " + JSON.stringify([before, after]))
+    await tab.locator("#thread-workbench").focus()
+    await tab.keyboard.press("Escape")
     await tab.locator("#workbench-toggle").click()
+    await tab.waitForTimeout(400)
+    want(await visible(tab, open), "it closed")
+    // A window made narrower closes it, and a wider one opens it.
+    await tab.setViewportSize({width: 1200, height: 900})
+    await tab.waitForSelector("#thread-workbench[data-state=closed]", {state: "attached"})
+    await tab.setViewportSize({width: 1440, height: 900})
     await tab.locator(open).waitFor()
-    await tab.waitForTimeout(400)
-    want(await room() === 444, "the open workbench has a track of " + await room())
-    await tab.locator("#workbench-close").click()
-    await tab.waitForTimeout(400)
-    want(await room() === 444, "the track went with the workbench")
     await tab.close()
   }
 
@@ -131,7 +138,7 @@ async (page, {act}) => {
       await fits("the Inspector")
       if (width === 1728) {
         const both = await box(tab, open)
-        want(await visible(tab, open) && both.right === inspector.left - 12 && both.width === 404, "side by side " + JSON.stringify([both, inspector]))
+        want(await visible(tab, open) && both.right === inspector.left - 12 && both.width === 360, "side by side " + JSON.stringify([both, inspector]))
         want(!await tab.locator("#workbench-return").count(), "Return with both in sight")
         want(beside.width >= 540, "the text has " + beside.width + " px")
         want(near(beside.top, opened.top), "the text moved by " + (beside.top - opened.top))
@@ -206,10 +213,8 @@ async (page, {act}) => {
       await tab.waitForTimeout(700)
       const room = () => tab.locator("#thread").evaluate(el => parseFloat(getComputedStyle(el).marginInlineEnd))
       want(await room() === 444, "its track is " + await room())
-      await tab.locator("#workbench-toggle").click()
       await tab.locator(open).waitFor()
-      await tab.waitForTimeout(400)
-      want((await box(tab, open)).width === 420 && await room() === 444, "opening changed its track to " + await room())
+      want((await box(tab, open)).width === 420 && await room() === 444, "it is not open beside the text")
       // That machine sends no activity and no logins here, so this asks for Usage itself.
       await tab.evaluate(() => liveSocket.execJS(document.getElementById("thread"), JSON.stringify([["push", {event: "inspect_tab", value: {tab: "usage", profile: "work"}}]])))
       await tab.locator("#workbench-return").waitFor()
@@ -225,6 +230,47 @@ async (page, {act}) => {
       await tab.close()
     }
   }
+  // Beside the text it is there from the first paint, at its place, also before the page is
+  // connected, and nothing slides or moves after it. Else none of it shows.
+  for (const path of ["/chat/sail-loft", "/instances/sparebox/chat/triage-pm"])
+    for (const width of [1966, 1728, 1440, 1248, 390]) for (const side of width > 760 ? [null, 480] : [null]) for (const linked of [true, false]) {
+      const at = path.split("/").pop() + " " + width + (side ? " with a wide sidebar" : "") + (linked ? "" : " with no socket"), want = (ok, what) => { if (!ok) misses.push(at + ": " + what) }
+      const tab = await page.context().browser().newPage({storageState, viewport: {width, height: 900}, hasTouch: width === 390})
+      tab.setDefaultTimeout(10000)
+      try {
+        // A socket that never answers leaves the page as the server drew it.
+        if (!linked) await tab.routeWebSocket(/\/live\/websocket/, () => {})
+        if (side) await tab.addInitScript(side => localStorage.setItem("ontic:rail-width", side), side)
+        await tab.addInitScript(() => {
+          window.places = []
+          const look = () => {
+            const sheet = document.getElementById("thread-workbench"), thread = document.getElementById("thread-body")
+            if (sheet && thread && document.readyState !== "loading") {
+              const {left, right, width} = sheet.getBoundingClientRect(), style = getComputedStyle(sheet), text = thread.getBoundingClientRect()
+              const shows = style.visibility === "visible" && width > 0 && left < innerWidth
+              const now = JSON.stringify({bench: shows ? [left, right].map(Math.round) : null, text: [text.left, text.right].map(Math.round)})
+              if (window.places.at(-1) !== now) window.places.push(now)
+            }
+            requestAnimationFrame(look)
+          }
+          requestAnimationFrame(look)
+        })
+        await tab.goto(new URL(path, page.url()).href)
+        await tab.waitForSelector((linked ? ".phx-connected " : "") + "#thread-workbench", {state: "attached"})
+        await tab.waitForTimeout(1500)
+        const places = await tab.evaluate(() => window.places), room = await tab.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--o-wb-left")) >= 359)
+        want(places.length === 1, "it moved " + places.join(" then "))
+        const last = JSON.parse(places.at(-1))
+        want(room ? last.bench?.[1] === width - 12 : !last.bench, "it stands at " + places.at(-1))
+        want(!await tab.evaluate(() => document.getElementById("thread-workbench").contains(document.activeElement)), "it has the keys")
+        if (width === 1440 && !side) await tab.screenshot({path: proof + "/place-6-first-" + at.replaceAll(" ", "-") + ".png"})
+      } catch (error) {
+        misses.push(at + ": " + error.message.slice(0, 300))
+      } finally {
+        await tab.close()
+      }
+    }
+
   // On the track, open or not, the marks of the turns stand left of the text wherever its least
   // width leaves them room.
   {
@@ -248,11 +294,7 @@ async (page, {act}) => {
             return {track: parseFloat(getComputedStyle(document.getElementById("thread")).marginInlineEnd), main: main.width, left: left - main.left, text: right - left, marks: !document.querySelector("#thread-rail [data-rail]").hidden}
           })
           const shut = await look()
-          await tab.locator("#workbench-toggle").click()
-          await tab.locator(open).waitFor()
-          await tab.waitForTimeout(500)
-          const now = await look()
-          want(JSON.stringify(now) === JSON.stringify(shut), "opening changed " + JSON.stringify([shut, now]))
+          want(!!shut.track === (await tab.locator(open).count() === 1), "with a track of " + shut.track + " px it is " + (await tab.locator(open).count() ? "open" : "closed"))
           if (shut.track) {
             const room = shut.main - shut.track, fits = room >= least
             want((shut.left >= 68) === fits, "the margin " + JSON.stringify(shut))
@@ -260,9 +302,6 @@ async (page, {act}) => {
             if (path === "/chat/sail-loft") want(shut.marks === fits, "the marks " + JSON.stringify(shut))
             want(shut.text >= Math.min(540, room - 48), "the text has " + shut.text + " px")
           }
-          await tab.locator("#workbench-close").click()
-          await tab.waitForTimeout(400)
-          want(JSON.stringify(await look()) === JSON.stringify(shut), "closing changed it")
           await tab.screenshot({path: proof + "/place-5-marks-" + at.replaceAll(" ", "-") + ".png"})
         } catch (error) {
           misses.push(at + ": " + error.message.slice(0, 300))

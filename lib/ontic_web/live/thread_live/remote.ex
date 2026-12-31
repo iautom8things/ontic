@@ -1667,6 +1667,20 @@ defmodule OnticWeb.ThreadLive.Remote do
   def find_waiting(socket, _view), do: socket
 
   @doc """
+  Opens the workbench by itself, where it has room beside the text. A thread that its machine no
+  longer shows here has none.
+  """
+  @spec stand(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def stand(%{assigns: %{stands?: true, remote: %{workbench: nil, closed: false}}} = socket),
+    do: put(socket, workbench: %{at: nil, turn: System.unique_integer(), itself?: true})
+
+  def stand(socket), do: socket
+
+  @doc "Closes the workbench, where it would cover the thread."
+  @spec shut_workbench(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def shut_workbench(socket), do: put(socket, workbench: nil)
+
+  @doc """
   Lands on the waiting item `id` (h-42), which stands after the newest message here, as
   `?item=` does on a thread of this machine (ontic.web.threads.req.deep_links).
   """
@@ -2396,7 +2410,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           )
 
         remote.closed and listed?(remote) ->
-          socket |> put(closed: false, loaded: false, attempt: 0) |> connect()
+          socket |> put(closed: false, loaded: false, attempt: 0) |> stand() |> connect()
 
         # Its stream reads no database and may have lasted, and then nothing else says that
         # the thread answers again.
@@ -4338,6 +4352,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("close_inspector", _, socket),
     do: {:noreply, put(socket, usage: false, tab: nil)}
 
+  def handle_event("open_workbench", _params, %{assigns: %{remote: %{closed: true}}} = socket),
+    do: {:reply, %{open: false}, socket}
+
   def handle_event("open_workbench", params, %{assigns: %{remote: remote}} = socket) do
     briefs = briefs(holds(socket.assigns[:attention], remote))
     id = params["id"]
@@ -4360,8 +4377,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  # Beside the text it stays.
   def handle_event("close_workbench", _params, socket),
-    do: {:noreply, put(socket, workbench: nil)}
+    do: {:noreply, if(socket.assigns.stands?, do: socket, else: shut_workbench(socket))}
 
   def handle_event("place_stay", _params, socket), do: {:noreply, act(socket, "place_stay")}
 
@@ -5699,7 +5717,6 @@ defmodule OnticWeb.ThreadLive.Remote do
       briefs: briefs,
       asks: Enum.count(briefs, & &1.asks?),
       shows: shown_briefs(remote, assigns.domain_focus),
-      widgets?: widget_briefs(remote.shown, assigns.domain_focus) != [],
       asked_elsewhere: QuickAct.questions(assigns.attention, nil, drawn),
       down: for(row <- holds, Attention.down?(assigns.attention, row), do: row.id),
       voice: voice(remote.thread),
@@ -5738,11 +5755,11 @@ defmodule OnticWeb.ThreadLive.Remote do
       <:overlays>
         <%!-- First, so no sheet that comes or goes moves it: a frame that moves loads again. --%>
         <.live_component
+          :if={!@remote.closed}
           module={ThreadPanel}
           id="workbench-linked"
           owner={@remote.instance <> "/" <> @remote.slug}
           open={@remote.workbench != nil}
-          hidden?={@remote.closed}
           under={
             ThreadPanel.under?(
               @remote.workbench,
@@ -5754,6 +5771,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           at={@remote.workbench[:at]}
           turn={@remote.workbench[:turn]}
           full={@remote.workbench[:full?]}
+          itself={@remote.workbench[:itself?]}
+          stands={@stands?}
           agent={@voice.name}
           briefs={@briefs ++ @shows}
           thread={nil}
@@ -5894,7 +5913,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         id="thread"
         data-instance={@remote.instance}
         data-inspector-open={@remote.usage or @remote.activity != nil or @remote.tab != nil}
-        data-workbench={@briefs != [] or @widgets?}
+        data-workbench={!@remote.closed}
         data-workbench-open={@remote.workbench != nil}
         data-diff-beside={@diff? and @diff_beside?}
         class="flex min-h-full flex-col"
@@ -5913,6 +5932,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         </script>
         <div id="thread-top" data-band="top" class="sticky top-0 layer-header">
           <.remote_header
+            stands?={@stands?}
             remote={@remote}
             presence={@linked_presence}
             permission?={@permission?}
@@ -6361,6 +6381,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   attr :permission?, :boolean, required: true
   attr :diff?, :boolean, required: true
   attr :asks, :integer, required: true, doc: "how many holds wait here"
+  attr :stands?, :boolean, required: true, doc: "the workbench stays open beside the text"
 
   defp remote_header(assigns) do
     helper_label = assigns.remote.thread[:helper_label]
@@ -6561,7 +6582,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       <.last_sent />
       <%!-- On the phone the machine's name needs room too, so while something waits this
       stands in Activity's place, and More has Activity. --%>
-      <ThreadPanel.toggle count={@asks} open={@remote.workbench != nil} tight />
+      <ThreadPanel.toggle
+        :if={!@remote.closed}
+        count={@asks}
+        open={@remote.workbench != nil}
+        stands={@stands?}
+        tight
+      />
       <.button
         :if={activity?(@remote)}
         id="inspector-toggle"

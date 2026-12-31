@@ -33,6 +33,10 @@ defmodule OnticWeb.ThreadInfoTest do
     %{thread: thread, folder: folder}
   end
 
+  # An older Ontic has the thread and its stream, and answers 404 to what it does not know.
+  defp older(call),
+    do: Plug.Conn.send_resp(call, if(call.request_path =~ ~r{/stream\z}, do: 503, else: 404), "")
+
   defp open!(conn, path) do
     {:ok, view, _html} = live(conn, path)
     view |> element("#workbench-toggle") |> render_click()
@@ -223,7 +227,7 @@ defmodule OnticWeb.ThreadInfoTest do
     end
 
     test "on an older Ontic has fewer sections and no zero", %{conn: conn, id: id} = c do
-      FleetStub.online!("annex", c.snapshot, &Plug.Conn.send_resp(&1, 404, ""))
+      FleetStub.online!("annex", c.snapshot, &older/1)
       view = open!(conn, "/instances/annex/chat/" <> id)
       wait_for(view, "#thread-workbench[data-state=open]")
       render_async(view)
