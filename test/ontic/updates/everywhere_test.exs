@@ -166,6 +166,30 @@ defmodule Ontic.Updates.EverywhereTest do
     shows!(&(&1.show == :done))
   end
 
+  test "a machine that is off keeps its update when a card updates another one to a newer build",
+       c do
+    link!("annex", there("0.2.50"))
+    is!("annex", :offline)
+    UpdaterStub.everywhere!()
+    UpdaterStub.says!(c.dir, "approve", ran())
+    tap!()
+    shows!(&(&1.show == :stopped))
+
+    ready = %{waiting: %{why: "ready", text: "0.2.52 is ready to install."}}
+    link!("shed", there("0.2.51", ready))
+    changed("shed")
+    seen = shows!(&(&1.show == :offer and &1.version == "0.2.52"))
+
+    # A card hands over only the machines it names (`Ontic.Cards.Act.UpdateMachines`).
+    card = %{seen | machines: Enum.filter(seen.machines, &(&1.name == "shed"))}
+    assert {:ok, _state} = Everywhere.update_all(card)
+    assert_receive {:asked, "shed", %{"ask" => "update", "version" => "0.2.52"}}, 2_000
+
+    is!("annex", :online)
+    assert_receive {:asked, "annex", %{"ask" => "update", "version" => "0.2.52"} = asked}, 2_000
+    assert [%{"files" => @files}] = asked["changes"]
+  end
+
   test "a machine that looks online and does not answer is asked again after a pause", c do
     test = self()
 

@@ -349,7 +349,9 @@ defmodule Ontic.Updates.Everywhere do
         {:error, "There is nothing to update."}
 
       true ->
-        machines = Map.new(names, &{&1, fresh(&1)})
+        # A card can name fewer machines than wait for the tap before it.
+        machines = Map.merge(unfinished(wish), Map.new(names, &{&1, fresh(&1)}))
+        changes = together(if(wish, do: wish.changes, else: []), changes)
         Wish.put(:owner, wish, %{version: seen.version, changes: changes, machines: machines})
     end
   end
@@ -445,8 +447,9 @@ defmodule Ontic.Updates.Everywhere do
   defp unfinished(nil), do: %{}
 
   defp unfinished(wish) do
-    for {name, %{"stage" => stage} = entry} <- wish.machines,
-        stage != "done" and entry["theirs"] != true,
+    # One that was off at the tap has no stage yet.
+    for {name, entry} <- wish.machines,
+        entry["stage"] != "done" and entry["theirs"] != true,
         into: %{},
         do: {name, fresh(name)}
   end
