@@ -9,7 +9,7 @@ async (page, {act}) => {
   for (const look of ["dark", "light", "tokyo-night"]) {
     if (look === "tokyo-night") await act("look-tokyo-night")
     // The sidebar from its narrowest to its widest, then two phones.
-    for (const [width, phone] of [[260, false], [320, false], [400, false], [480, false], [390, true], [320, true]]) {
+    for (const [width, phone] of [[260, false], [320, false], [360, false], [400, false], [480, false], [390, true], [320, true]]) {
       const at = (phone ? "phone-" : "") + width + "-" + look
       const list = phone ? "#main" : "#rail"
       const tab = await page.context().browser().newPage({
@@ -69,6 +69,15 @@ async (page, {act}) => {
             if (row.hasAttribute("data-one-line")) for (const [, r] of all(row, "[data-meta]")) put("block end", r.right, name)
             const first = document.createRange(); first.selectNodeContents(words)
             const line = [...first.getClientRects()].filter(r => r.width > 1 && r.height > 1).sort((a, b) => a.height - b.height || a.top - b.top)[0]
+            // The size follows the words before it.
+            for (const [size, r] of all(row, "[data-meta] > [data-tokens]:last-child")) {
+              let before = size.previousElementSibling
+              while (before && !box(before)) before = before.previousElementSibling
+              if (!before) continue
+              const range = document.createRange(); range.selectNodeContents(before)
+              const gap = r.left - Math.min(range.getBoundingClientRect().right, before.getBoundingClientRect().right)
+              if (Math.abs(before.getBoundingClientRect().top - r.top) < 4 && gap > 1.5) wrong.push(name + " has its size " + gap + " px from its text")
+            }
             const level = (kind, r) => Math.abs((r.top + r.bottom) / 2 - (line.top + line.bottom) / 2) > 1.5 && wrong.push(name + " has its " + kind + " off the line by " + ((r.top + r.bottom) / 2 - (line.top + line.bottom) / 2))
             const turns = [...all(row, ":scope > [data-tone=turn]"), ...all(beside, ":scope > .o-row-count button")]
             for (const [, r] of turns) { put("orange", r.right, name); level("orange count", r) }

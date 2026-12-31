@@ -753,7 +753,7 @@ defmodule OnticWeb.ShellComponents do
       phx-no-format
     ><.token_size :if={@tokens && @alone} tokens={@tokens} before class="@max-sm:sr-only" /><span class={if(@hidden?, do: "sr-only", else: ["shrink-0", @said? && "max-desk:sr-only"])} data-word>{@word}</span><span
         :if={@why}
-        class={if(@hidden?, do: "sr-only", else: [@beside == :shrink && "w-0 grow", "min-w-0 truncate"])}
+        class={if(@hidden?, do: "sr-only", else: [@beside == :shrink && "w-0 grow", @tokens && @beside != :shrink && "w-12 grow-99", "max-w-max min-w-0 truncate"])}
         data-why
       >, {@why}</span><span
         :if={@ask}
@@ -770,7 +770,8 @@ defmodule OnticWeb.ShellComponents do
           @beside in [:shrink, :wrap] && "w-0 grow",
           (@beside == :wrap or (@tokens && @beside == :shrink)) && "desk:w-12",
           @whole? && "w-12 grow",
-          "min-w-0 truncate whitespace-pre",
+          # No wider than its words, so the size follows them.
+          "max-w-max min-w-0 truncate whitespace-pre",
           @tight
         ]}
       ><span :if={@at || !@hidden?} aria-hidden="true">{" · "}</span><span data-project>{@project}</span></span><span
