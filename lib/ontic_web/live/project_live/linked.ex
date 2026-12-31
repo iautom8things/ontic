@@ -25,7 +25,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   import Phoenix.LiveView,
     only: [connected?: 1, push_navigate: 2, push_patch: 2, put_flash: 3, start_async: 3]
 
-  alias Ontic.Fleet.{Reach, Remote, Store}
+  alias Ontic.Fleet.{Pins, Reach, Remote, Store}
   alias Ontic.Projects
   alias Ontic.Projects.Repository
   alias OnticWeb.Components.{LinkedProjectSheet, WorkerMenu}
@@ -202,6 +202,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       # Not `threads`, where the Shell hook puts this machine's rows when one changes.
       linked_threads: threads(agents),
       workers: workers(peer, slug, project),
+      pinned?: Pins.pinned?({instance, slug}),
       start?: domain != nil and instance in Remote.thread_machines(domain)
     )
   end
@@ -269,6 +270,19 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def handle_event("remote-reload", _params, socket),
     do: {:noreply, socket |> assign(reloading?: true) |> read()}
+
+  # The pin is this machine's own, so it takes no answer from there.
+  def handle_event("remote-pin", %{"pin" => pin}, socket) when pin in ~w(true false) do
+    %{instance: instance, slug: slug, name: name} = socket.assigns
+    pin? = pin == "true"
+    :ok = Pins.pin({instance, slug}, pin?)
+
+    text =
+      if pin?, do: "Pinned #{name} to the sidebar.", else: "Unpinned #{name} from the sidebar."
+
+    undo = %{text: text, undo: "remote-pin", undo_value: %{pin: to_string(not pin?)}}
+    {:noreply, socket |> assign(pinned?: pin?) |> put_flash(:info, undo)}
+  end
 
   def handle_event("remote-archive", _params, socket), do: {:noreply, archive(socket, true)}
   def handle_event("remote-restore", _params, socket), do: {:noreply, archive(socket, false)}
@@ -601,41 +615,47 @@ defmodule OnticWeb.ProjectLive.Linked do
           >
             Restore
           </.button>
-          <.menu
-            :if={@project}
-            id="remote-project-more"
-            label="Project actions"
-            class="max-desk:ml-auto"
-          >
-            <:trigger icon="hero-ellipsis-horizontal" label="More actions" />
-            <:item
-              :if={@own?}
-              id="remote-edit-project"
-              icon="hero-pencil-mini"
-              on_pick="remote-edit"
-            >
-              Edit project
-            </:item>
-            <:item id="remote-menu-reload" icon="hero-arrow-path-mini" on_pick="remote-reload">
-              Reload project
-            </:item>
-            <:item
-              :if={@own? and !@archived?}
-              id="remote-menu-archive"
-              icon="hero-archive-box-mini"
-              on_pick="remote-archive"
-            >
-              Archive project
-            </:item>
-            <:item
-              :if={@own? and @archived?}
-              id="remote-menu-restore"
-              icon="hero-arrow-uturn-left-mini"
-              on_pick="remote-restore"
-            >
-              Restore project
-            </:item>
-          </.menu>
+          <div :if={@project} class="flex items-center gap-0.5 max-desk:ml-auto">
+            <.icon_button
+              :if={!@archived?}
+              id="remote-head-pin"
+              icon={if @pinned?, do: "hero-bookmark-solid", else: "hero-bookmark"}
+              label={if @pinned?, do: "Unpin from sidebar", else: "Pin to sidebar"}
+              title={if @pinned?, do: "Unpin from sidebar", else: "Pin to sidebar"}
+              phx-click="remote-pin"
+              phx-value-pin={to_string(!@pinned?)}
+            />
+            <.menu id="remote-project-more" label="Project actions">
+              <:trigger icon="hero-ellipsis-horizontal" label="More actions" />
+              <:item
+                :if={@own?}
+                id="remote-edit-project"
+                icon="hero-pencil-mini"
+                on_pick="remote-edit"
+              >
+                Edit project
+              </:item>
+              <:item id="remote-menu-reload" icon="hero-arrow-path-mini" on_pick="remote-reload">
+                Reload project
+              </:item>
+              <:item
+                :if={@own? and !@archived?}
+                id="remote-menu-archive"
+                icon="hero-archive-box-mini"
+                on_pick="remote-archive"
+              >
+                Archive project
+              </:item>
+              <:item
+                :if={@own? and @archived?}
+                id="remote-menu-restore"
+                icon="hero-arrow-uturn-left-mini"
+                on_pick="remote-restore"
+              >
+                Restore project
+              </:item>
+            </.menu>
+          </div>
         </:actions>
       </.page_head>
       <.live_component

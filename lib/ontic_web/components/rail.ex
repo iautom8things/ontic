@@ -691,7 +691,10 @@ defmodule OnticWeb.Rail do
   # What the render reads beside the assigns it is worked out from.
   defp work_out(%{assigns: assigns} = socket) do
     peer_projects =
-      Enum.filter(assigns.peer_projects, &Remote.in_focus?(&1.domain, assigns.focus))
+      Enum.filter(
+        assigns.peer_projects,
+        &(&1.pinned? and Remote.in_focus?(&1.domain, assigns.focus))
+      )
 
     peer_keys = Enum.map(peer_projects, & &1.key)
     wall = DomainFocus.wall(assigns.focus)

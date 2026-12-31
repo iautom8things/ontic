@@ -12,6 +12,7 @@ defmodule OnticWeb.LinkedProjectEditTest do
   import Ontic.WorktreeFixtures
 
   alias Ontic.{FleetStub, Projects, Repo}
+  alias Ontic.Fleet.Pins
   alias OnticWeb.LinkedProjectEdit
 
   setup :register_and_log_in_owner
@@ -206,6 +207,31 @@ defmodule OnticWeb.LinkedProjectEditTest do
     assert render(view) =~ "Reloaded."
     click(view, "#remote-head-restore")
     assert Repo.reload!(c.project).archived_at == nil
+  end
+
+  @tag spec: "ontic.web.project.req.linked_pin"
+  test "Pin and its Undo stay on this machine", c do
+    annex!(c.project)
+    key = {"annex", c.project.slug}
+    view = there!(c.conn, c.project)
+    assert has_element?(view, "#remote-head-pin[aria-label='Unpin from sidebar']")
+    click(view, "#remote-head-pin")
+    refute Pins.pinned?(key)
+    assert has_element?(view, "#remote-head-pin[aria-label='Pin to sidebar']")
+    click(view, "#toast-info-undo")
+    assert Pins.pinned?(key)
+    assert has_element?(view, "#remote-head-pin[aria-label='Unpin from sidebar']")
+
+    :ok = Pins.pin(key, false)
+    assert Pins.pinned?({"other", c.project.slug})
+    :ok = Pins.pin(key, false)
+
+    assert has_element?(
+             there!(c.conn, c.project),
+             "#remote-head-pin[aria-label='Pin to sidebar']"
+           )
+
+    refute_received {:sent, _json}
   end
 
   test "an older Ontic is named, and nothing is sent to it", c do

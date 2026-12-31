@@ -5,19 +5,24 @@ defmodule OnticWeb.RailPeers do
   as rows like this machine's. It reads their last snapshots, so nothing goes over the network.
   """
   alias Ontic.Agents.Presence
-  alias Ontic.Fleet.{Remote, Starters}
+  alias Ontic.Fleet.{Pins, Remote, Starters}
   alias OnticWeb.{DomainFocus, InstancesComponents, LinkedRows}
   alias OnticWeb.Live.Shell
 
   import OnticWeb.ShellComponents, only: [instance_name: 0]
 
   @doc """
-  Each with `here?`: whether its page leads to the page of the same slug on this machine.
+  Each with `here?`: whether its page leads to the page of the same slug on this machine, and
+  `pinned?`: whether the owner has it in this sidebar (`Ontic.Fleet.Pins`).
   """
   def peer_projects(peers) do
     projects = Remote.projects(peers)
     here = projects |> Enum.map(&{&1.instance, &1.slug}) |> OnticWeb.ProjectLive.Linked.here()
-    for p <- projects, do: Map.put(p, :here?, here[{p.instance, p.slug}] == p.slug)
+    unpinned = if projects == [], do: MapSet.new(), else: Pins.unpinned()
+
+    for p <- projects, key = {p.instance, p.slug} do
+      Map.merge(p, %{here?: here[key] == p.slug, pinned?: key not in unpinned})
+    end
   end
 
   @doc """

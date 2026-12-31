@@ -46,6 +46,7 @@ surface:
   - "lib/ontic_web/live/project_live/linked_work.ex"
   - "lib/ontic_web/linked_projects.ex"
   - "lib/ontic_web/linked_project_edit.ex"
+  - "lib/ontic/fleet/pins.ex"
   - "lib/ontic_web/components/linked_project_sheet.ex"
   - "lib/ontic_web/live/project_live/fields.ex"
   - "lib/ontic_web/linked_worktrees.ex"
@@ -225,6 +226,9 @@ decisions:
 - id: ontic.web.project.req.linked_edit
   priority: must
   statement: "The page of a project on a linked machine shows its description and has More actions with Edit project, Reload project, Archive project or Restore project; an archived one says Archived and has Restore in its head. Edit project (?edit=true, also from its row in the sidebar) opens `OnticWeb.Components.LinkedProjectSheet`, with the fields of the project form (`OnticWeb.ProjectLive.Fields`) but the machine its PM runs on. GET and POST /peer/v1/operator/projects/:slug/edit (`OnticWeb.LinkedProjectEdit`) answer with the form and save, archive or restore as the owner, with the owner's key alone, for a project of a domain the link serves. A save sends only the changed fields, each with what it was. When one of them changed there meanwhile, nothing is saved, the sheet names it and what was typed stays until the owner loads the new one. A refusal keeps the text too, and the page reads the project again, so one that is gone clears the page and its sheet. A close with an edit that is not saved asks first, and a new short name opens the page under it. A link for one domain reads that domain's projects, PMs and folders alone: a PM, a parent project or a folder outside it reads as none and stays as it is until another is picked, and none of them can be picked by its id. An older Ontic is named in one sentence, and a project that is only shared (ontic.access.req.shared_project) has Reload alone."
+- id: ontic.web.project.req.linked_pin
+  priority: must
+  statement: "A project of a linked machine stands in the sidebar until the owner unpins it, with the bookmark in the head of its page or Unpin from sidebar in its row's menu. The bookmark pins it again, and its toast has Undo. The pin is this machine's own (`Ontic.Fleet.Pins`, a row for each unpinned one) and nothing of it crosses the link. Every open page draws its sidebar again. Projects goes on listing an unpinned one."
 - id: ontic.web.project.req.linked_handover
   priority: must
   statement: "The Handover tab of a project on a linked machine (`OnticWeb.ProjectLive.LinkedHandover`) does the owner's steps there: the questions, the archive from the .jsonl files in Downloads there, approving the proposed sources, and the acceptance runs. `Ontic.Fleet.Handover` reads them when the tab opens and sends one step per click to /peer/v1/operator/projects/:slug/handover (`OnticWeb.Peer.HandoverController`), which takes the operator key, refuses a domain the link does not serve, does what the tab there does, starts the backfill when nothing is missing and answers the new state. It imports only files Downloads lists there, by name, and sends no path. The questions stay out of the request log. A step that is refused or gets no answer says why, and what was typed stays. Step 6, Acceptance, is there when that machine sends its runs (`OnticWeb.ProjectLive.Acceptance.report/1`, worded there as on its own tab, without the rehearsal): a row per harness with Run, Retry or Run again, its answers with their text and what they cite, and Wrong and Right for each, which marks only an answer of that project. An answer the harness gives no text for in 4 seconds reads as still being read. While a run asks its questions the tab reads again every 10 seconds, and that read holds no button back. Step 5, Review what it added, is there when that machine sends the digest of its backfill (`OnticWeb.ProjectLive.Handover.report/1`): its counts by state and by source, at most 8 sources named, the merges it proposes and what it left out, as on that machine's own tab but as plain text. It says the digest's card on Home has the thumbs up, or that they gave it, and before the backfill is done that the digest comes later. The backfill and its merges stay on that machine, and so do the review and the acceptance run of an older Ontic, and the tab says so. ?tab=handover opens this page also when this machine has the project too. GET /peer/v1/projects/:slug says whether the project has a handover, and without that word there is no such tab."
@@ -264,6 +268,7 @@ decisions:
     - ontic.web.project.req.linked_accounts
     - ontic.web.project.req.linked_worktrees
     - ontic.web.project.req.linked_edit
+    - ontic.web.project.req.linked_pin
     - ontic.web.project.req.linked_handover
   given:
     - "Support triage with its PM and no project thread"

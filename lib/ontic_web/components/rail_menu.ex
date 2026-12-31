@@ -14,7 +14,7 @@ defmodule OnticWeb.RailMenu do
   import Phoenix.LiveView, only: [push_event: 3, start_async: 3]
 
   alias Ontic.Agents.Presence
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{Pins, Remote}
   alias Ontic.ThreadGroups
   alias OnticWeb.{Glyphs, LinkedRows, Nav, Rail, RailTriage}
   alias OnticWeb.Live.Shell
@@ -385,6 +385,11 @@ defmodule OnticWeb.RailMenu do
     end
   end
 
+  defp ctx_pick("unpin_project", _params, %{kind: :peer_project} = ctx, socket) do
+    Pins.pin({ctx.instance, ctx.handle}, false)
+    flash(socket, :info, "Unpinned #{ctx.label} from the sidebar.")
+  end
+
   defp ctx_pick(act, params, %{kind: :peer, pin: %{}} = ctx, socket) when act in ~w(pin unpin) do
     {:ok, body} = LinkedRows.body(act, params, ctx)
     RailTriage.linked({ctx.instance, ctx.slug}, act, body, socket)
@@ -696,6 +701,14 @@ defmodule OnticWeb.RailMenu do
         on_pick={JS.push("shell_copied", value: %{what: "slug"})}
       >
         Copy slug
+      </:item>
+      <:item
+        id="rail-ctx-project-unpin"
+        group={:danger}
+        icon="hero-bookmark-slash-mini"
+        on_pick={pick("unpin_project", @target)}
+      >
+        Unpin from sidebar
       </:item>
     </.context_menu>
     """
