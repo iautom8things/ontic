@@ -2703,7 +2703,7 @@ defmodule OnticWeb.PrWatchView do
           %{
             remote?: first.remote?,
             instance: first.instance,
-            machines: Enum.map(several, & &1.instance),
+            machines: Enum.map(several, &(&1.instance || Instances.name())),
             down: Enum.all?(several, & &1.down),
             domain: first.domain,
             project_slug: named.project_slug,

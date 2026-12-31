@@ -1718,7 +1718,7 @@ defmodule OnticWeb.Components.PrComponents do
         <div class="flex items-center justify-between gap-2">
           <h4 class="text-meta font-semibold text-graphite">Watching</h4>
           <.button
-            :if={@on_add_watcher && not (@group[:remote?] == true)}
+            :if={@on_add_watcher && @group[:down] != true}
             id={"#{@id_prefix}-add-watcher-#{@group.id}"}
             type="button"
             intent={:tertiary}
@@ -1726,6 +1726,7 @@ defmodule OnticWeb.Components.PrComponents do
             phx-click={@on_add_watcher}
             phx-value-repo={@group.repo_slug}
             phx-value-number={@group.pr_number}
+            phx-value-machine={if(@group[:remote?], do: @group.instance)}
           >
             Add watcher
           </.button>
@@ -2116,6 +2117,12 @@ defmodule OnticWeb.Components.PrComponents do
           <% end %>
 
           <div class="grid gap-2 border-t border-line pt-3">
+            <OnticWeb.Components.ScheduleComponents.machine_pick
+              :if={@sheet[:machines]}
+              id="watch"
+              value={@sheet.machine}
+              machines={@sheet.machines}
+            />
             <p :if={@sheet[:note]} id="watch-pr-note" class="text-caption text-graphite">
               {@sheet.note}
             </p>
@@ -2140,7 +2147,7 @@ defmodule OnticWeb.Components.PrComponents do
                 </:option>
               </.picker>
             <% else %>
-              <p class="text-meta text-graphite">
+              <p :if={!@sheet[:note]} class="text-meta text-graphite">
                 No agent, thread or worker is available for this repository yet.
               </p>
             <% end %>

@@ -22,7 +22,8 @@ defmodule OnticWeb.PrsLive do
   alias Ontic.Fleet.Remote
   alias Ontic.PrWatcher.Watch
   alias OnticWeb.Components.WatchPrSheet
-  alias OnticWeb.{AskPage, DomainFocus, LeftOut, LinkedPullRequests, PrWatchView}
+  alias OnticWeb.{AskPage, DomainFocus, LeftOut, LinkedAsk, LinkedPullRequests}
+  alias OnticWeb.PrWatchView
   alias Phoenix.LiveView.AsyncResult
 
   @page_limit 30
@@ -58,6 +59,7 @@ defmodule OnticWeb.PrsLive do
         ended_next_cursor: nil,
         loading_more?: false,
         watch_sheet: nil,
+        watch_there: nil,
         watch_anchor: "#pr-watch-new",
         wake_sheet: nil,
         ctx: nil,
@@ -848,47 +850,37 @@ defmodule OnticWeb.PrsLive do
   ## Watch PR sheet (options loaded lazily ONLY on open_watch_sheet / open_add_watcher)
 
   def handle_event("open_watch_sheet", _params, socket) do
-    focus = Map.get(socket.assigns, :domain_focus, :all)
-    repos = WatchPrSheet.load_repos(focus)
-    selected_project = socket.assigns.filters["project"]
-
-    default_repo =
-      case Enum.find(repos, &(&1.project_slug == selected_project)) do
-        %{slug: slug} -> slug
-        nil -> ""
-      end
-
-    sheet = WatchPrSheet.init_sheet(focus: focus, repos: repos, default_repo: default_repo)
-
     {:noreply,
-     assign(socket,
-       watch_sheet: sheet,
-       watch_anchor: "#pr-watch-new",
-       wake_sheet: nil,
-       ctx: nil
-     )}
+     socket
+     |> assign(watch_there: nil, watch_anchor: "#pr-watch-new", wake_sheet: nil, ctx: nil)
+     |> watch_here()}
   end
 
-  def handle_event("open_add_watcher", %{"repo" => repo, "number" => number}, socket) do
-    focus = Map.get(socket.assigns, :domain_focus, :all)
-    repos = WatchPrSheet.load_repos(focus)
+  def handle_event("open_add_watcher", %{"repo" => repo, "number" => number} = params, socket) do
+    socket = assign(socket, watch_there: nil, watch_anchor: nil, wake_sheet: nil, ctx: nil)
 
-    sheet =
-      WatchPrSheet.init_sheet(
-        focus: focus,
-        repos: repos,
-        default_repo: repo,
-        pr_number: number,
-        locked_pr?: true
-      )
+    case params["machine"] do
+      name when name in [nil, ""] ->
+        {:noreply, watch_here(socket, default_repo: repo, pr_number: number, locked_pr?: true)}
 
-    {:noreply,
-     assign(socket,
-       watch_sheet: sheet,
-       watch_anchor: nil,
-       wake_sheet: nil,
-       ctx: nil
-     )}
+      name ->
+        last =
+          case find_watcher(socket, params["ended"]) do
+            {_group, watcher} ->
+              %{
+                target: "#{watcher.target_kind}:#{watcher.target_ref}",
+                name: watcher.name,
+                mark: watcher.mark,
+                kind: watcher.target_kind
+              }
+
+            nil ->
+              %{}
+          end
+
+        pr = %{repo: repo, number: number}
+        {:noreply, watch_there(socket, name, Map.put(last, :pr, pr))}
+    end
   end
 
   def handle_event("close_watch_sheet", _params, socket),
@@ -904,18 +896,21 @@ defmodule OnticWeb.PrsLive do
     end
   end
 
+  def handle_event(
+        "validate_watch",
+        %{"watch" => %{"machine" => "" <> _ = name} = incoming},
+        %{assigns: %{watch_sheet: %{locked_pr?: locked?, params: params} = sheet}} = socket
+      )
+      when name != "" do
+    pr = if locked?, do: %{repo: params["repo"], number: params["number"]}
+    typed = WatchPrSheet.typed(sheet, incoming)
+    {:noreply, watch_there(socket, name, Map.put(typed, :pr, pr))}
+  end
+
   def handle_event("validate_watch", %{"watch" => incoming}, socket) do
     case socket.assigns.watch_sheet do
       %{} = sheet ->
-        focus = Map.get(socket.assigns, :domain_focus, :all)
-
-        next_sheet =
-          WatchPrSheet.validate_sheet(sheet, incoming,
-            focus: focus,
-            find_existing: &find_existing_active_watch(socket, &1, &2, &3)
-          )
-
-        {:noreply, assign(socket, watch_sheet: next_sheet)}
+        {:noreply, assign(socket, watch_sheet: validate_here(socket, sheet, incoming))}
 
       nil ->
         {:noreply, socket}
@@ -1100,13 +1095,11 @@ defmodule OnticWeb.PrsLive do
                     on_pick: JS.push("check_now_watch", value: %{id: check_watch.watch_id})
                   }
                 ] ++
-                  if(single_active && single_active.can_edit_wake?,
-                    do: [edit_triggers(single_active)],
-                    else: []
-                  )
-
-              group[:remote?] ->
-                []
+                  cond do
+                    !single_active -> [manage_watchers(group)]
+                    single_active.can_edit_wake? -> [edit_triggers(single_active)]
+                    true -> []
+                  end ++ [add_watcher("Add watcher", group)]
 
               active_watchers != [] ->
                 check_watch = reachable(active_watchers)
@@ -1120,36 +1113,13 @@ defmodule OnticWeb.PrsLive do
                   },
                   if(single_active && PrWatchView.editable?(single_active),
                     do: edit_triggers(single_active),
-                    else: %{
-                      label: "Manage watchers",
-                      icon: "hero-users-mini",
-                      group: :act,
-                      on_pick: JS.push("open_details", value: %{id: group.id})
-                    }
+                    else: manage_watchers(group)
                   ),
-                  %{
-                    label: "Add watcher",
-                    icon: "hero-plus-mini",
-                    group: :act,
-                    on_pick:
-                      JS.push("open_add_watcher",
-                        value: %{repo: group.repo_slug, number: group.pr_number}
-                      )
-                  }
+                  add_watcher("Add watcher", group)
                 ]
 
               true ->
-                [
-                  %{
-                    label: "Watch again",
-                    icon: "hero-plus-mini",
-                    group: :act,
-                    on_pick:
-                      JS.push("open_add_watcher",
-                        value: %{repo: group.repo_slug, number: group.pr_number}
-                      )
-                  }
-                ]
+                [add_watcher("Watch again", group)]
             end
 
           copy_items = [
@@ -1200,6 +1170,36 @@ defmodule OnticWeb.PrsLive do
 
   def handle_info({:pr_watch_polled, _account, _at}, socket) do
     {:noreply, socket |> assign(checking?: false) |> coalesce_refresh()}
+  end
+
+  # From the sheet of a linked machine: they picked another one, closed it, or it watches now.
+  def handle_info({:watch_pr_machine, "", typed}, %{assigns: %{watch_there: %{}}} = socket) do
+    pr = socket.assigns.watch_there[:pr]
+    opts = if pr, do: [default_repo: pr.repo, pr_number: pr.number, locked_pr?: true], else: []
+    socket = socket |> assign(watch_there: nil) |> watch_here(opts)
+
+    link =
+      if pr || typed.draft == "", do: %{}, else: %{"mode" => "link", "pr_url" => typed.draft}
+
+    kept = Map.merge(link, %{"wake_on_present" => "1", "wake_on" => typed.wake_on})
+    sheet = validate_here(socket, socket.assigns.watch_sheet, kept)
+    {:noreply, assign(socket, watch_sheet: sheet)}
+  end
+
+  def handle_info({:watch_pr_machine, name, typed}, %{assigns: %{watch_there: %{}}} = socket) do
+    pr = socket.assigns.watch_there[:pr]
+    {:noreply, watch_there(socket, name, Map.put(typed, :pr, pr))}
+  end
+
+  def handle_info(:watch_pr_closed, socket), do: {:noreply, assign(socket, watch_there: nil)}
+
+  def handle_info({:watch_pr_started, watch, renew?}, %{assigns: %{watch_there: %{}}} = socket) do
+    verb = if renew?, do: "Renewed watch on", else: "Watching"
+
+    said =
+      "#{verb} #{watch.repo_slug} ##{watch.pr_number} on #{socket.assigns.watch_there.instance}."
+
+    {:noreply, socket |> assign(watch_there: nil) |> load() |> put_flash(:info, said)}
   end
 
   def handle_info(:fleet_refreshed, socket) do
@@ -1351,6 +1351,36 @@ defmodule OnticWeb.PrsLive do
     if query == "", do: "/prs", else: "/prs?" <> query
   end
 
+  defp manage_watchers(group) do
+    %{
+      label: "Manage watchers",
+      icon: "hero-users-mini",
+      group: :act,
+      on_pick: JS.push("open_details", value: %{id: group.id})
+    }
+  end
+
+  # On the machine that watches it. A watch that ended there starts with the one it woke.
+  defp add_watcher(label, group) do
+    at =
+      if group[:remote?] do
+        ended = if group.band == :ended, do: group.primary_watcher.watch_id
+        %{machine: group.instance, ended: ended}
+      else
+        %{}
+      end
+
+    %{
+      label: label,
+      icon: "hero-plus-mini",
+      group: :act,
+      on_pick:
+        JS.push("open_add_watcher",
+          value: Map.merge(at, %{repo: group.repo_slug, number: group.pr_number})
+        )
+    }
+  end
+
   # Of several machines, one that answers now.
   defp reachable(watchers), do: Enum.find(watchers, hd(watchers), &(&1[:down] != true))
 
@@ -1489,6 +1519,53 @@ defmodule OnticWeb.PrsLive do
   defp remote_pr_error(_instance, :gone), do: "That pull request watch is already gone."
   defp remote_pr_error(_instance, {:refused, msg}) when is_binary(msg), do: msg
   defp remote_pr_error(instance, _reason), do: "Could not reach #{instance}. Try again."
+
+  defp validate_here(socket, sheet, incoming) do
+    WatchPrSheet.validate_sheet(sheet, incoming,
+      focus: Map.get(socket.assigns, :domain_focus, :all),
+      find_existing: &find_existing_active_watch(socket, &1, &2, &3)
+    )
+  end
+
+  defp watch_here(socket, opts \\ []) do
+    focus = Map.get(socket.assigns, :domain_focus, :all)
+    repos = WatchPrSheet.load_repos(focus)
+    selected_project = socket.assigns.filters["project"]
+
+    default_repo =
+      case Enum.find(repos, &(&1.project_slug == selected_project)) do
+        %{slug: slug} -> slug
+        nil -> ""
+      end
+
+    sheet =
+      [focus: focus, repos: repos, default_repo: default_repo]
+      |> Keyword.merge(opts)
+      |> WatchPrSheet.init_sheet()
+      |> Map.merge(%{machine: "", machines: watch_machines()})
+
+    assign(socket, watch_sheet: sheet)
+  end
+
+  # The sheet of the machine `name`, which says who can wake there.
+  defp watch_there(socket, name, linked) do
+    linked =
+      Map.merge(
+        %{
+          instance: name,
+          machines: watch_machines(),
+          target: "",
+          name: nil,
+          mark: nil,
+          kind: nil
+        },
+        linked
+      )
+
+    assign(socket, watch_sheet: nil, watch_there: linked)
+  end
+
+  defp watch_machines, do: LinkedAsk.machines("pr_watch_form", "agents", "agents")
 
   defp find_existing_active_watch(_socket, "", _num, _target), do: nil
   defp find_existing_active_watch(_socket, _repo, nil, _target), do: nil
@@ -1990,7 +2067,21 @@ defmodule OnticWeb.PrsLive do
         account_exhausted={@drawer_exhausted}
         asked={@asked}
       />
-      <.watch_pr_sheet :if={@watch_sheet} sheet={@watch_sheet} anchor={@watch_anchor} />
+      <.watch_pr_sheet
+        :if={@watch_sheet}
+        sheet={@watch_sheet}
+        anchor={@watch_anchor}
+        desk={if(@watch_anchor, do: :popover, else: :dialog)}
+      />
+      <.live_component
+        :if={@watch_there}
+        module={WatchPrSheet}
+        id={"watch-pr-on-" <> @watch_there.instance}
+        show_trigger={false}
+        anchor={@watch_anchor}
+        desk={if(@watch_anchor, do: :popover, else: :dialog)}
+        linked={@watch_there}
+      />
       <.wake_on_sheet
         :if={@wake_sheet}
         sheet={@wake_sheet}

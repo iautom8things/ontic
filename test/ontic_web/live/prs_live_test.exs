@@ -1057,10 +1057,12 @@ defmodule OnticWeb.PrsLiveTest do
     @describetag spec: "ontic.web.shell.req.linked_pull_requests"
     alias Ontic.FleetStub
 
+    @pm_there "0197a000-0000-7000-8000-000000000006"
+
     # annex watches billing #1 and #2. It tells their titles once it is asked.
     defp annex!(capabilities, fields \\ %{}) do
       test = self()
-      pm = owner("agent", Ecto.UUID.generate(), "Annex PM")
+      pm = owner("agent", @pm_there, "Annex PM")
 
       failing = %{
         "checks_state" => "failure",
@@ -1094,9 +1096,23 @@ defmodule OnticWeb.PrsLiveTest do
       FleetStub.online!("annex", snapshot, fn conn ->
         send(test, {:asked, conn.method, conn.request_path})
 
-        case Agent.get(answer, & &1) do
-          200 -> Req.Test.json(conn, %{"pull_requests" => [told]})
-          status -> Plug.Conn.send_resp(conn, status, "")
+        case {Agent.get(answer, & &1), conn.request_path} do
+          {200, "/peer/v1/operator/pr_watches/form"} ->
+            repo = %{"slug" => "northwind/billing", "domain" => "work", "project" => "Billing"}
+            pm = %{"kind" => "agent", "ref" => @pm_there, "name" => "Annex PM", "of" => "PM"}
+            Req.Test.json(conn, %{"repos" => [repo], "targets" => [pm]})
+
+          {200, "/peer/v1/operator/pr_watches/watch"} ->
+            {:ok, body, conn} = Plug.Conn.read_body(conn)
+            body = Jason.decode!(body)
+            send(test, {:watch, body})
+            Req.Test.json(conn, %{"repo_slug" => "northwind/billing", "pr_number" => 1})
+
+          {200, _told} ->
+            Req.Test.json(conn, %{"pull_requests" => [told]})
+
+          {status, _path} ->
+            conn |> Plug.Conn.put_status(status) |> Req.Test.json(%{"error" => "Not for you."})
         end
       end)
 
@@ -1176,7 +1192,7 @@ defmodule OnticWeb.PrsLiveTest do
       news.(403, String.duplicate("b", 40))
       refute has_element?(view, row, "Round the totals")
       assert has_element?(view, row, "northwind/billing #1")
-      assert has_element?(view, "#prs-unsaid-annex", "did not allow")
+      assert has_element?(view, "#prs-unsaid-annex", "Not for you.")
     end
 
     test "an agent's board has no title and no check names of it" do
@@ -1252,6 +1268,119 @@ defmodule OnticWeb.PrsLiveTest do
       render_click(view, "stop_pr_watch", %{"id" => "annex--pw-1"})
       assert_receive {:asked, "POST", "/peer/v1/operator/pr_watches/stop"}
       assert Repo.get(Watch, here.id).status == :active
+    end
+
+    test "the Work tab of a project of both machines has it once too", %{conn: conn} do
+      FleetStub.use_stub!()
+      annex!(%{"pull_requests" => true})
+      %{pm: pm, project: project} = project_with_repo!("northwind/billing", :work)
+      lead = %{"slug" => project.slug, "name" => project.name, "domain" => "work"}
+      lead = Map.merge(lead, %{"repo" => "northwind/billing", "lead" => nil})
+      Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["leads"], [lead]))
+      insert_watch!(%{repo_slug: "northwind/billing", pr_number: 1, target_ref: pm.id})
+
+      {:ok, view, _html} = live(conn, "/projects/#{project.slug}?tab=work")
+      for _read <- 1..3, do: render_async(view)
+      html = view |> element("#project-prs") |> render()
+      # That one, and the other one that annex watches.
+      assert length(Regex.scan(~r/data-pr-row/, html)) == 2
+    end
+
+    @edits %{"pull_requests" => true, "pr_watch_form" => true}
+
+    test "a new watch wakes an agent of the machine that is picked", %{conn: conn} do
+      FleetStub.use_stub!()
+      answer = annex!(@edits)
+      view = open_prs(conn)
+      view |> element("#pr-watch-new") |> render_click()
+      url = "https://github.com/northwind/billing/pull/9"
+
+      view
+      |> element("#watch-pr-form")
+      |> render_change(%{"watch" => %{"machine" => "annex", "pr_url" => url}})
+
+      render_async(view)
+
+      assert has_element?(view, "#watch-pr-url[value='#{url}']")
+      assert has_element?(view, "#watch-pr-target", "Annex PM")
+      refute has_element?(view, "#watch-pr-target", "Triage PM")
+
+      sent = %{"machine" => "annex", "pr_url" => url, "target" => "agent:" <> @pm_there}
+      sent = Map.put(sent, "wake_on", ["checks_failed"])
+
+      # What that machine refuses stands in the sheet, with what was typed.
+      Agent.update(answer, fn _was -> 422 end)
+      view |> element("#watch-pr-form") |> render_submit(%{"watch" => sent})
+      render_async(view)
+      assert has_element?(view, "#watch-pr-refusal", "Not for you.")
+      assert has_element?(view, "#watch-pr-url[value='#{url}']")
+
+      Agent.update(answer, fn _was -> 200 end)
+      view |> element("#watch-pr-form") |> render_submit(%{"watch" => sent})
+      assert_receive {:watch, %{"repo" => ^url, "target_kind" => "agent"} = body}
+      assert %{"target_ref" => @pm_there, "wake_on" => ["checks_failed"]} = body
+      render_async(view)
+      assert has_element?(view, "#toast-info-text", "Watching northwind/billing #1 on annex.")
+      refute has_element?(view, "#watch-pr-form")
+      refute Repo.exists?(Watch)
+    end
+
+    test "one that ended there is watched again there, for the same agent", %{conn: conn} do
+      FleetStub.use_stub!()
+      annex!(@edits, %{"status" => "stopped"})
+      {:ok, view, _html} = live(conn, ~p"/prs?state=ended")
+      for _read <- 1..3, do: render_async(view)
+      render_hook(view, "ctx_open", %{"row" => "pr-row-annex--pw-1"})
+      view |> element("#prs-ctx [role=menuitem]", "Watch again") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#watch-pr-form", "northwind/billing #1")
+      assert has_element?(view, "#watch-pr-target", "Annex PM")
+
+      view |> element("#watch-pr-form") |> render_submit()
+      assert_receive {:watch, %{"repo" => "northwind/billing", "number" => 1} = body}
+      assert body["target_ref"] == @pm_there
+    end
+
+    test "a repository with a number and the ticks go along to another machine and back",
+         %{conn: conn} do
+      FleetStub.use_stub!()
+      annex!(@edits)
+      view = open_prs(conn)
+      view |> element("#pr-watch-new") |> render_click()
+      view |> element("#watch-pr-mode-repo") |> render_click()
+      typed = %{"mode" => "repo", "repo" => "northwind/billing", "number" => "9"}
+      ticks = %{"wake_on_present" => "1", "wake_on" => ["checks_failed"]}
+      form = element(view, "#watch-pr-form")
+      render_change(form, %{"watch" => typed |> Map.merge(ticks) |> Map.put("machine", "annex")})
+      render_async(view)
+
+      kept = fn ->
+        url = "https://github.com/northwind/billing/pull/9"
+        assert has_element?(view, "#watch-pr-url[value='#{url}']")
+        assert has_element?(view, "#watch-pr-form input[value=checks_failed][checked]")
+        refute has_element?(view, "#watch-pr-form input[value=checks_passed][checked]")
+      end
+
+      kept.()
+      assert has_element?(view, "#watch-pr-target", "Annex PM")
+
+      render_change(form, %{"watch" => %{"machine" => ""}})
+      kept.()
+    end
+
+    test "back to this machine, its own agents can be picked", %{conn: conn} do
+      FleetStub.use_stub!()
+      annex!(@edits)
+      view = open_prs(conn)
+      view |> element("#pr-watch-new") |> render_click()
+      form = element(view, "#watch-pr-form")
+      render_change(form, %{"watch" => %{"machine" => "annex"}})
+      render_async(view)
+      url = "https://github.com/northwind/billing/pull/9"
+      render_change(form, %{"watch" => %{"machine" => "", "pr_url" => url}})
+      assert has_element?(view, "#watch-pr-target", "Triage PM")
+      refute has_element?(view, "#watch-pr-target", "Annex PM")
+      assert has_element?(view, "#watch-pr-url[value='#{url}']")
     end
 
     test "one that ended on both machines counts once", %{conn: conn} do
