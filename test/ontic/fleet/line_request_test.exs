@@ -55,7 +55,10 @@ defmodule Ontic.Fleet.LineRequestTest do
       case conn.request_path do
         "/peer/v1/events" ->
           {owner, gen} = conn.private.req_private.ontic_fleet
-          endpoint(FleetStreamAdapter.wrap(conn, owner, gen))
+          conn = endpoint(FleetStreamAdapter.wrap(conn, owner, gen))
+          # Req reads the end of the stream from its own adapter.
+          {FleetStreamAdapter, %{mod: mod, state: state}} = conn.adapter
+          %{conn | adapter: {mod, state}}
 
         "/peer/v1/snapshot" ->
           Plug.Conn.send_resp(conn, 503, "")
@@ -67,6 +70,22 @@ defmodule Ontic.Fleet.LineRequestTest do
 
     start_supervised!({Peer, name: "desk", callers: [self()]})
     assert eventually(fn -> Line.open?("laptop") end)
+  end
+
+  # Laptop's connection ends. Each of its processes ends by itself first, since a kill in the middle
+  # of a query ends the database of the whole test on Postgres.
+  defp hang_up! do
+    desk = Peer.whereis("desk")
+    :ok = :sys.suspend(desk)
+    %{requests: requests, listener: listener} = :sys.get_state(desk)
+
+    for {pid, kind} <- Map.to_list(requests) ++ [{listener, :stream}] do
+      ref = Process.monitor(pid)
+      if kind == :stream, do: send(pid, {:EXIT, self(), :shutdown})
+      assert_receive {:DOWN, ^ref, :process, ^pid, _why}, 5_000
+    end
+
+    :ok = stop_supervised({Peer, "desk"})
   end
 
   defp follow! do
@@ -156,6 +175,8 @@ defmodule Ontic.Fleet.LineRequestTest do
   end
 
   test "a live thread comes piece by piece, and ends there once nobody reads it here" do
+    # The next heartbeat is what finds that nobody reads any more.
+    TestEnv.put(Ontic.Fleet, Keyword.put(Ontic.Env.fetch!(Ontic.Fleet), :heartbeat_ms, 50))
     connect!()
     follow!()
     {:ok, _ref, reader} = Remote.stream_thread("laptop", "triage-pm")
@@ -263,7 +284,7 @@ defmodule Ontic.Fleet.LineRequestTest do
     follow!()
 
     for gen <- 2..3 do
-      :ok = stop_supervised({Peer, "desk"})
+      hang_up!()
       assert eventually(fn -> not Line.open?("laptop") end)
       assert %{status: :online, snapshot: %{}} = Store.get("laptop")
       connect!()
@@ -273,7 +294,7 @@ defmodule Ontic.Fleet.LineRequestTest do
 
     # The time in which a line may come back is over.
     laptop = Peer.whereis("laptop")
-    :ok = stop_supervised({Peer, "desk"})
+    hang_up!()
     assert eventually(fn -> :sys.get_state(laptop).grace != nil end)
     send(laptop, :grace_over)
     assert eventually(fn -> Store.get("laptop").status == :offline end)
