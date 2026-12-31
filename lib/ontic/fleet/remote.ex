@@ -561,7 +561,9 @@ defmodule Ontic.Fleet.Remote do
        when is_binary(id) do
     with kind when kind != nil <- row_kind(item),
          group when group != nil <- atom(group, @groups) || if(kind == :other, do: :decide) do
-      action = atom(item["action"], [:approve, :thumbs_up, :retry, :dismiss, :got_it])
+      action = atom(item["action"], [:approve, :thumbs_up, :retry, :dismiss, :got_it, :skip])
+      # Skip stands on a row only where its card has it.
+      action = if action != :skip or meta(kind, item["detail"])[:skip?] == true, do: action
 
       detail =
         kind
@@ -948,7 +950,7 @@ defmodule Ontic.Fleet.Remote do
   defp action_decision(:failed_commitment, :retry), do: "retry"
   defp action_decision(_kind, :retry), do: "run"
   defp action_decision(_kind, :dismiss), do: "dismiss"
-  defp action_decision(_kind, :got_it), do: "settle"
+  defp action_decision(_kind, action) when action in [:got_it, :skip], do: "settle"
 
   # An item names its agent; a row from an older release, or one whose
   # agent the peer sent no pick for, takes the pick the snapshot's agents
@@ -3147,7 +3149,7 @@ defmodule Ontic.Fleet.Remote do
 
   # Archive waits for the session to end there, a name comes from a model, and Retry reads
   # what each login has left and starts a session.
-  @slow_acts ~w(archive suggest_name retry retry_list side_ask stop_started)
+  @slow_acts ~w(archive suggest_name retry retry_list side_ask stop_started diagnose)
 
   @doc """
   Runs act `name` of `OnticWeb.ThreadLive.Act` on the peer's thread and answers what it

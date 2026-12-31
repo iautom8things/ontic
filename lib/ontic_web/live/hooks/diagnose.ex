@@ -6,7 +6,8 @@ defmodule OnticWeb.Live.Diagnose do
   failure, adds the page it showed on, and navigates to the Operator's
   thread with it. `OnticWeb.ThreadLive` sends it there as the
   thread's message, starting the session when none is live, so the owner lands
-  with the agent at work. Any other event passes on to the page.
+  with the agent at work. A failure of a linked machine (`:there`) goes to the
+  Operator there in the same way. Any other event passes on to the page.
 
   It also leads the Operator's old address, `diagnose`, to today's: its chat and its
   page here, and its chat on a linked machine that has it under the new one.
@@ -61,6 +62,29 @@ defmodule OnticWeb.Live.Diagnose do
   defp today(_path), do: nil
 
   defp handle_event("diagnose", %{"failure" => token}, socket) do
+    case verify(token) do
+      {:ok, %{there: machine} = failure} -> {:halt, ask_there(socket, machine, failure)}
+      _here -> ask_here(socket, token)
+    end
+  end
+
+  defp handle_event(_event, _params, socket), do: {:cont, socket}
+
+  # What failed on a linked machine goes to the Operator there, on its own thread's page
+  # (`OnticWeb.ThreadLive.Remote`).
+  defp ask_there(socket, machine, failure) do
+    case Operator.asked_from_here?(machine) && Operator.handle(machine) do
+      "" <> _ = handle ->
+        slug = String.replace_prefix(handle, machine <> "/", "")
+        query = URI.encode_query(diagnose: sign(failure))
+        push_navigate(socket, to: Remote.thread_path(machine, slug) <> "?" <> query)
+
+      _none ->
+        put_flash(socket, :error, "The Operator on #{machine} cannot be asked from here now.")
+    end
+  end
+
+  defp ask_here(socket, token) do
     with {:ok, failure} <- verify(token),
          %{} <- Operator.agent() || first_agents() do
       failure = Map.put(failure, :page, failure[:page] || socket.assigns[:current_path])
@@ -77,8 +101,6 @@ defmodule OnticWeb.Live.Diagnose do
         {:halt, put_flash(socket, :error, "The Operator is missing. Restart Ontic to add it.")}
     end
   end
-
-  defp handle_event(_event, _params, socket), do: {:cont, socket}
 
   # A new install makes its agents with the first thread, the Operator with them.
   defp first_agents do

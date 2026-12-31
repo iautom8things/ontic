@@ -44,9 +44,9 @@ defmodule OnticWeb.RailTriage do
   def for_row(%{ref: ref, presence: :stuck} = row) when is_binary(ref),
     do: if(row[:dismiss?] == false, do: [:retry], else: [:dismiss, :retry])
 
-  # Another machine's chat runs again only from its own page.
+  # A chat there takes both or neither.
   def for_row(%{instance: name, ref: nil, presence: :stuck} = row) when is_binary(name),
-    do: if(row[:dismiss?] == true, do: [:dismiss], else: [])
+    do: if(row[:dismiss?] == true, do: [:dismiss, :retry], else: [])
 
   def for_row(%{presence: :stuck}), do: [:dismiss, :retry]
   def for_row(_row), do: []
@@ -594,8 +594,11 @@ defmodule OnticWeb.RailTriage do
       else: operate_worker(:dismiss, slug, instance, session)
   end
 
-  def run(:retry, ref, instance, session) when is_binary(instance),
-    do: operate_worker(:retry, ref, instance, session)
+  def run(:retry, slug, instance, session) when is_binary(instance) do
+    if LinkedRows.chat?(instance, slug),
+      do: LinkedRows.retry(instance, slug, session),
+      else: operate_worker(:retry, slug, instance, session)
+  end
 
   def run(action, slug, instance, _session)
       when is_binary(instance) and action in [:settle, :unsettle, :wake],

@@ -14,6 +14,8 @@ defmodule Ontic.Diagnose do
     * `:page` - the path it showed on, which the Diagnose hook fills in
     * `:host` - the machine it happened on, when that is a peer and not
       this one (a peer Ontic cannot reach)
+    * `:there` - the linked machine whose own Operator is asked, since the
+      records are there. `to_json/1` and `from_json/1` carry the failure to it
 
   `brief/2` writes Ontic's first message to the agent from it: what failed,
   the error, when, the records, the recent activity before it (only the
@@ -56,7 +58,8 @@ defmodule Ontic.Diagnose do
           optional(:records) => [{String.t(), String.t()}],
           optional(:modules) => [String.t()],
           optional(:page) => String.t() | nil,
-          optional(:host) => String.t() | nil
+          optional(:host) => String.t() | nil,
+          optional(:there) => String.t()
         }
 
   @doc """
@@ -84,7 +87,45 @@ defmodule Ontic.Diagnose do
       page: text(attrs[:page]),
       host: text(attrs[:host])
     }
+    |> then(&if there = text(attrs[:there]), do: Map.put(&1, :there, there), else: &1)
   end
+
+  @doc "The failure as the linked machine it happened on takes it."
+  @spec to_json(map()) :: map()
+  def to_json(failure) do
+    f = failure(failure)
+
+    %{
+      "what" => f.what,
+      "error" => f.error,
+      "at" => f.at && DateTime.to_iso8601(f.at),
+      "records" => for({label, id} <- f.records, do: [label, id]),
+      "modules" => f.modules,
+      "page" => f.page
+    }
+  end
+
+  @doc "What `to_json/1` said, or nil for anything else."
+  @spec from_json(term()) :: failure() | nil
+  def from_json(%{"what" => "" <> _ = what} = json) do
+    at =
+      with "" <> _ = at <- json["at"], {:ok, at, _offset} <- DateTime.from_iso8601(at) do
+        at
+      else
+        _none -> nil
+      end
+
+    failure(
+      what: String.slice(what, 0, 300),
+      error: json["error"],
+      at: at,
+      records: for([label, id] <- Enum.take(List.wrap(json["records"]), 10), do: {label, id}),
+      modules: json["modules"] |> List.wrap() |> Enum.take(10),
+      page: json["page"]
+    )
+  end
+
+  def from_json(_other), do: nil
 
   @doc """
   The message id a failure sends under: the same what, error, records and

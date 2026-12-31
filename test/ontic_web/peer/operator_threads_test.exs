@@ -1650,6 +1650,36 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     FleetStreamAdapter.stop(stream)
   end
 
+  @tag spec: "ontic.web.shell.req.diagnose_thread"
+  test "a failure shown on a linked machine goes to the Operator here once" do
+    grant!([:personal, :work])
+    ask = &call("operator-key", :post, "/peer/v1/operator/threads/#{&1}/act/diagnose", &2)
+
+    failure =
+      Ontic.Diagnose.to_json(
+        what: "Fix login's turn that ended early",
+        error: "Claude exited mid-turn",
+        at: ~U[2026-12-09 09:00:00Z],
+        records: [{"session", Ecto.UUID.generate()}, {"end reason", "crashed"}],
+        modules: ["Ontic.Runtime.Session"],
+        there: "homebox"
+      )
+
+    for _tap <- 1..2,
+        do: assert(json_response(ask.("operator", %{"failure" => failure}), 200)["outcome"])
+
+    sent = from r in Ontic.Runtime.Inbox.Row, where: like(r.message_id, "diagnose-%")
+    assert [_one] = Repo.all(sent)
+    brief = failure |> Ontic.Diagnose.from_json() |> Ontic.Diagnose.brief()
+    assert brief =~ "What failed: Fix login's turn that ended early"
+    assert brief =~ "Error: Claude exited mid-turn"
+    assert brief =~ "end reason crashed"
+
+    assert ask.("operator", %{"failure" => "x"}).status == 422
+    # Only the Operator takes one.
+    assert ask.("triage-pm", %{"failure" => failure}).status == 404
+  end
+
   @tag spec: "ontic.web.threads.req.thread_section"
   test "a linked machine settles and snoozes an agent's own chat, and its stream says so", %{s: s} do
     grant!([:personal, :work])

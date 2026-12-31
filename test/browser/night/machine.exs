@@ -634,6 +634,8 @@ defmodule Ontic.Night.Seed do
     if !Repo.get_by(Threads.Thread, title: title),
       do: crash!(past!(project, title, 0, [{"Start.", "Started."}], root))
 
+    # The linked machine hears of it too.
+    Ontic.Attention.broadcast()
     %{}
   end
 

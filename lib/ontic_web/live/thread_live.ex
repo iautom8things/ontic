@@ -435,6 +435,7 @@ defmodule OnticWeb.ThreadLive do
      |> Remote.find_item(params["item"])
      |> Remote.activity(params)
      |> Remote.council(params)
+     |> Remote.diagnose(params["diagnose"])
      |> Remote.find_waiting(params["workbench"])
      |> stand()
      |> assign(linked_snap: params["snap"])

@@ -113,6 +113,19 @@ defmodule OnticWeb.LinkedRows do
     end
   end
 
+  @doc """
+  Runs the turn of the stuck thread `slug` of `instance` again on its own login, as Retry on a
+  row here does. `session` is the end the row showed, so a later one is never retried. An
+  older Ontic takes it from the thread's page alone, where a login is picked.
+  """
+  @spec retry(String.t(), String.t(), String.t() | nil) :: RailTriage.toast()
+  def retry(instance, slug, session) do
+    case Remote.thread_act(instance, slug, "retry", %{"session_id" => session}) do
+      {:ok, done} -> {:info, "Running it again on #{done["on"]}, on #{instance}."}
+      {:error, reason} -> {:error, refusal(reason, instance)}
+    end
+  end
+
   # One that was put away. Its row leaves the fold at once, but for a new name or a pin.
   defp run_away(%{instance: instance} = agent, act, body) do
     change = if act in ~w(rename pin unpin), do: change(act, body)

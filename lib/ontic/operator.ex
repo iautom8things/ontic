@@ -136,6 +136,15 @@ defmodule Ontic.Operator do
     if slug in [@slug, @old_slug], do: machine <> "/" <> slug
   end
 
+  @doc "Whether the Operator of the linked `machine` takes a failure there from here (Ask Operator)."
+  @spec asked_from_here?(String.t()) :: boolean()
+  def asked_from_here?(machine) do
+    match?(
+      %{status: :online, snapshot: %{"capabilities" => %{"diagnose" => true}}},
+      Store.get(machine)
+    ) and handle(machine) != nil
+  end
+
   @doc "Where the Operator's thread lives."
   @spec path() :: String.t()
   def path, do: "/chat/" <> slug()

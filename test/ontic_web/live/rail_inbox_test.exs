@@ -1300,7 +1300,11 @@ defmodule OnticWeb.RailInboxTest do
       assert RailTriage.for_row(row("a", :off, tuck: :settled)) == [:unsettle]
       assert RailTriage.for_row(row("a", :off, tuck: :snoozed)) == [:wake]
       assert RailTriage.for_row(row("a", :stuck, instance: "annex", dismiss?: false)) == []
-      assert RailTriage.for_row(row("a", :stuck, instance: "annex", dismiss?: true)) == [:dismiss]
+
+      assert RailTriage.for_row(row("a", :stuck, instance: "annex", dismiss?: true)) == [
+               :dismiss,
+               :retry
+             ]
 
       assert RailTriage.for_row(row("w", :stuck, ref: "w", instance: "annex")) == [
                :dismiss,

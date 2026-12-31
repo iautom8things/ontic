@@ -2921,6 +2921,35 @@ const checks = [
     await sheet.waitFor({state: "detached"})
     await page.locator("#delegations-bar").waitFor({state: "detached"})
   }})),
+  ...["desk", "phone"].map(size => ({name: size + " asks the Operator of a linked machine and retries there", ...(size === "phone" && {size}), async run({page, other, go, open}) {
+    const title = "Mast lights, " + size
+    await other({stuck: title})
+    await go(size === "phone" ? "/threads" : "/")
+    const row = page.locator(".o-triage-row:visible", {has: page.locator("a[data-presence=stuck]", {hasText: title})}).first()
+    // Those that stopped for one reason can stand folded under one line.
+    const unfold = async () => {
+      const fold = page.locator("[data-failures] [aria-expanded=false][aria-controls$=-rows]:visible")
+      await row.or(fold).first().waitFor()
+      if (await fold.count()) await fold.first().click()
+      await row.getByRole("button", {name: "Retry: " + title}).waitFor()
+    }
+    await unfold()
+    await page.screenshot({path: path.join(proof, size + "-linked-retry.png")})
+    await open(title)
+    const button = page.locator("[data-entry=object]").getByRole("button", {name: "Ask Operator"})
+    await button.waitFor()
+    await button.scrollIntoViewIfNeeded()
+    await page.screenshot({path: path.join(proof, size + "-linked-ask-operator.png")})
+    await button.click()
+    await page.waitForURL(/\/instances\/buildbox\/chat\/operator$/)
+    await page.getByText(title + "'s turn that ended early").first().waitFor()
+    await page.screenshot({path: path.join(proof, size + "-linked-operator.png")})
+    await go(size === "phone" ? "/threads" : "/")
+    await unfold()
+    await row.getByRole("button", {name: "Retry: " + title}).click()
+    // The thread runs on its work login, so Retry stays there.
+    await page.getByText("Running it again on Claude, work, on buildbox.").first().waitFor()
+  }})),
   ...["desk", "phone"].map(size => ({name: size + " opens a linked council in place", ...(size === "phone" && {size}), async run({page, open}) {
     await open("A pump for the depot")
     const card = page.locator("[data-entry=council]")

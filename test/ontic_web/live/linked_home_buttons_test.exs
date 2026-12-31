@@ -58,6 +58,42 @@ defmodule OnticWeb.LinkedHomeButtonsTest do
     end)
   end
 
+  @tag spec: "ontic.web.shell.req.diagnose_thread"
+  test "Ask Operator on a linked failure leads to the Operator there, with the failure once",
+       %{conn: conn} do
+    failed = waits("failed_routine", %{"error" => "The clock is gone."})
+    annex!([Map.put(failed, "thread", "triage-pm")])
+    card = "#object-peer-annex--item-failed_routine"
+    {:ok, view, _html} = live(conn, "/")
+    refute has_element?(view, card <> "-diagnose")
+
+    said = %{"home_actions" => true, "diagnose" => true, "operator" => "operator"}
+    Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["capabilities"], said))
+    {:ok, view, _html} = live(conn, "/")
+
+    assert {:error, {:live_redirect, %{to: "/instances/annex/chat/operator?diagnose=" <> _ = to}}} =
+             view |> element(card <> "-diagnose", "Ask Operator") |> render_click()
+
+    {:ok, _page, _html} = live(conn, to)
+    assert_receive {:posted, "/peer/v1/operator/threads/operator/act/diagnose", body}
+
+    assert %{"what" => "Sending routine Waits", "error" => "The clock is gone."} = body["failure"]
+    assert ["thread", "triage-pm"] in body["failure"]["records"]
+  end
+
+  test "Skip stands in the list as on the card, only where that machine takes it", %{conn: conn} do
+    skips = Map.put(waits("handover", %{"skip" => true}), "action", "skip")
+    plain = Map.merge(waits("handover", %{}), %{"action" => "skip", "id" => "item-plain"})
+    annex!([skips, plain])
+    {:ok, view, _html} = live(conn, "/")
+    refute has_element?(view, "#waiting-row-peer-annex--item-plain-skip")
+    view |> element("#waiting-row-peer-annex--item-handover-skip") |> render_click()
+    render_async(view)
+
+    assert_receive {:posted, "/peer/v1/operator/approvals/handover/item-handover",
+                    %{"decision" => "settle"}}
+  end
+
   test "both buttons stand on the linked cards, and the cards stay after them", %{conn: conn} do
     annex!([
       waits("agent_changed", %{"restore" => true, "restart" => true}),
