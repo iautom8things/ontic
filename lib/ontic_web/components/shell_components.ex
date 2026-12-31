@@ -2344,6 +2344,27 @@ defmodule OnticWeb.ShellComponents do
     """
   end
 
+  @doc "A card of a settings page, under the heading `title`."
+  attr :id, :string, required: true
+  attr :title, :string, required: true
+  slot :help
+  slot :inner_block, required: true
+
+  def settings_section(assigns) do
+    ~H"""
+    <section
+      aria-labelledby={@id}
+      class="grid min-w-0 gap-4 border-line max-desk:border-b max-desk:pb-6 desk:rounded-xl desk:border desk:bg-raised desk:p-5"
+    >
+      <div class="grid gap-1">
+        <h2 id={@id} class="text-lead font-semibold text-ink">{@title}</h2>
+        <p :if={@help != []} class="text-meta text-graphite">{render_slot(@help)}</p>
+      </div>
+      {render_slot(@inner_block)}
+    </section>
+    """
+  end
+
   @doc """
   Where the side nav has no room, /settings lists the other settings pages
   above Preferences, each with the id #settings-list-<key>.

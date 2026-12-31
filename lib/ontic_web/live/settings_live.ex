@@ -9,13 +9,17 @@ defmodule OnticWeb.SettingsLive do
   use OnticWeb, :live_view
 
   import OnticWeb.ShellComponents,
-    only: [lamp: 1, page_head: 1, settings_list: 1, settings_logout: 1, settings_page: 1]
+    only: [
+      page_head: 1,
+      settings_list: 1,
+      settings_logout: 1,
+      settings_page: 1,
+      settings_section: 1
+    ]
 
-  alias Ontic.{Events, Settings}
+  alias Ontic.Settings
   alias Ontic.Settings.Schema
   alias Ontic.Watches.Governance
-  alias OnticWeb.Components.EventComponents
-  alias OnticWeb.Nav
   alias Phoenix.LiveView.AsyncResult
 
   @groups [
@@ -49,23 +53,10 @@ defmodule OnticWeb.SettingsLive do
      |> assign(
        zone_form: to_form(%{"zone" => Ontic.Stamp.preferences().choice || ""}),
        form_error: nil,
-       services: AsyncResult.loading(),
-       told: [],
        kept: AsyncResult.loading(),
        deletes: Ontic.HostCatalog.snapshot().transcripts
      )
-     |> read_services()
      |> read_kept()}
-  end
-
-  # An adapter may ask another program for its logins, so the page does not wait for them.
-  defp read_services(socket) do
-    if connected?(socket) and Events.shown?(),
-      do:
-        socket
-        |> assign(told: Events.told_here())
-        |> assign_async(:services, fn -> {:ok, %{services: Events.services()}} end),
-      else: socket
   end
 
   defp read_kept(socket) do
@@ -83,43 +74,6 @@ defmodule OnticWeb.SettingsLive do
     else
       {:noreply, assign(socket, form_error: "Choose a valid IANA time zone.")}
     end
-  end
-
-  # The logins stand as they were read, so one tap asks no service again.
-  def handle_event("toggle_service", %{"provider" => provider, "at" => at}, socket) do
-    with %{ok?: true, result: services} <- socket.assigns.services,
-         %{logins: logins} <- Enum.find(services, &(&1.provider == provider)),
-         {at, ""} <- Integer.parse(at),
-         %{workspace: "" <> _} = login <- Enum.at(logins, at) do
-      login = toggle(provider, login)
-
-      services =
-        for service <- services do
-          if service.provider == provider,
-            do: %{service | logins: List.replace_at(logins, at, login)},
-            else: service
-        end
-
-      {:noreply, assign(socket, services: AsyncResult.ok(services), told: Events.told_here())}
-    else
-      _none -> {:noreply, socket}
-    end
-  end
-
-  def handle_event("toggle_direct", %{"id" => id}, socket) do
-    source = Enum.find(socket.assigns.told, &(&1.id == id))
-
-    if source && Events.direct?(source),
-      do: :ok = Events.include_direct(id, not source.include_direct)
-
-    {:noreply, assign(socket, told: Events.told_here())}
-  end
-
-  def handle_event("toggle_outside_text", %{"id" => id}, socket) do
-    if source = Enum.find(socket.assigns.told, &(&1.id == id)),
-      do: :ok = Events.tell_outside_text(id, not source.outside_text)
-
-    {:noreply, assign(socket, told: Events.told_here())}
   end
 
   def handle_event("set_limits", %{"limits" => inputs}, socket) when is_map(inputs) do
@@ -143,16 +97,6 @@ defmodule OnticWeb.SettingsLive do
       _ ->
         {:noreply, assign(socket, limit_error: "Enter whole numbers within the limits shown.")}
     end
-  end
-
-  defp toggle(provider, %{source_id: nil} = login) do
-    {:ok, source} = Events.connect(provider, login, login.domain)
-    %{login | source_id: source.id}
-  end
-
-  defp toggle(_provider, login) do
-    :ok = Events.disconnect(login.source_id)
-    %{login | source_id: nil}
   end
 
   # A limit's range in words, never its raw integer bounds: "Up to 500",
@@ -329,121 +273,6 @@ defmodule OnticWeb.SettingsLive do
               </.button>
             </div>
           </.settings_section>
-          <.settings_section :if={Events.shown?()} id="services-h" title="Services">
-            <:help>
-              What happens in a connected service can wake an agent, such as a new issue. Off, Ontic
-              reads nothing there and its subscriptions wait.
-            </:help>
-            <.async_result :let={services} assign={@services}>
-              <:loading>
-                <p class="flex items-center gap-2 text-body-sm text-graphite">
-                  <.spinner /> Looking for logins
-                </p>
-              </:loading>
-              <:failed>
-                <p id="services-failed" class="text-body-sm text-graphite">
-                  Could not read the logins on this machine. Open Settings again to retry.
-                </p>
-              </:failed>
-              <ul id="services" class="grid gap-3">
-                <li
-                  :for={service <- services}
-                  id={"service-" <> service.provider}
-                  class="grid min-w-0 gap-1"
-                >
-                  <span class="font-semibold text-ink">{EventComponents.service(service)}</span>
-                  <span
-                    :for={{login, i} <- Enum.with_index(service.logins)}
-                    class="flex min-w-0 items-center gap-3"
-                  >
-                    <span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm text-ink-2">
-                      <span :if={login.workspace} class="min-w-0 wrap-anywhere">
-                        {login.workspace}, as {login.login}
-                      </span>
-                      <.domain_tag domain={login.domain} />
-                      <.lamp
-                        :if={login.error}
-                        kind="stuck"
-                        variant={:text}
-                        class="min-w-0 shrink! whitespace-normal!"
-                      >
-                        {login.error}
-                      </.lamp>
-                    </span>
-                    <.switch
-                      :if={login.workspace}
-                      id={"service-switch-#{service.provider}-#{i}"}
-                      on={login.source_id != nil}
-                      label={"Connect #{EventComponents.service(service)}, #{login.workspace}"}
-                      phx-click="toggle_service"
-                      phx-value-provider={service.provider}
-                      phx-value-at={i}
-                    />
-                  </span>
-                  <span :if={service.logins == []} class="text-body-sm text-graphite">
-                    No login on this machine yet.
-                  </span>
-                </li>
-              </ul>
-            </.async_result>
-            <div
-              :if={Enum.any?(@told, &Events.direct?/1)}
-              id="include-direct"
-              class="grid gap-2 border-t border-line pt-4"
-            >
-              <h3 class="text-body-sm font-semibold text-ink">Include DMs</h3>
-              <p class="text-meta text-graphite">
-                On, a watch that you make may follow all your direct and group messages, also for an
-                agent on a linked machine. The ten that spoke last
-                are read each minute and the others in turns, so with 200 of them news can take 20
-                minutes. Off, nothing new is read and what waits
-                on this machine is dropped.
-              </p>
-              <span
-                :for={source <- Enum.filter(@told, &Events.direct?/1)}
-                class="flex min-w-0 items-center gap-3"
-              >
-                <span class="min-w-0 flex-1 text-body-sm text-ink-2 wrap-anywhere">
-                  {EventComponents.service(source)}, {source.workspace}, as {source.login}
-                </span>
-                <.switch
-                  id={"include-direct-" <> source.id}
-                  on={source.include_direct}
-                  label={"Include DMs of #{EventComponents.service(source)}, #{source.workspace}, as #{source.login}"}
-                  phx-click="toggle_direct"
-                  phx-value-id={source.id}
-                />
-              </span>
-            </div>
-            <div :if={@told != []} id="outside-text" class="grid gap-2 border-t border-line pt-4">
-              <h3 class="text-body-sm font-semibold text-ink">Text from outside authors</h3>
-              <p class="text-meta text-graphite">
-                Off, an agent gets the facts and the link of what somebody outside your organization
-                wrote. On, it also gets the text, marked as data. Sentry titles count as such text.
-              </p>
-              <span :for={source <- @told} class="flex min-w-0 items-center gap-3">
-                <span class="min-w-0 flex-1 text-body-sm text-ink-2 wrap-anywhere">
-                  {EventComponents.service(source)}, {source.workspace}, as {source.login}
-                </span>
-                <.switch
-                  id={"outside-text-" <> source.id}
-                  on={source.outside_text}
-                  label={"Text from outside authors of #{EventComponents.service(source)}, #{source.workspace}, as #{source.login}"}
-                  phx-click="toggle_outside_text"
-                  phx-value-id={source.id}
-                />
-              </span>
-            </div>
-            <.button
-              id="settings-watches"
-              navigate={~p"/watches"}
-              intent={:secondary}
-              size="sm"
-              class="justify-self-start"
-            >
-              Open {Nav.watches()}
-            </.button>
-          </.settings_section>
           <.settings_section id="kept-h" title="Kept on this disk">
             <:help>
               Ontic never shortens, rewrites or deletes what your agents wrote.
@@ -479,26 +308,6 @@ defmodule OnticWeb.SettingsLive do
         </div>
       </.settings_page>
     </Layouts.app>
-    """
-  end
-
-  attr :id, :string, required: true
-  attr :title, :string, required: true
-  slot :help
-  slot :inner_block, required: true
-
-  defp settings_section(assigns) do
-    ~H"""
-    <section
-      aria-labelledby={@id}
-      class="grid min-w-0 gap-4 border-line max-desk:border-b max-desk:pb-6 desk:rounded-xl desk:border desk:bg-raised desk:p-5"
-    >
-      <div class="grid gap-1">
-        <h2 id={@id} class="text-lead font-semibold text-ink">{@title}</h2>
-        <p :if={@help != []} class="text-meta text-graphite">{render_slot(@help)}</p>
-      </div>
-      {render_slot(@inner_block)}
-    </section>
     """
   end
 end

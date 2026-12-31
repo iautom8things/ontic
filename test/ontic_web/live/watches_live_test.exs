@@ -64,13 +64,18 @@ defmodule OnticWeb.WatchesLiveTest do
     assert has_element?(view, "#watches-empty", "not connected to another service")
     refute has_element?(view, "#watches-tabs, #watches-connect")
 
-    {:ok, view, _html} = live(conn, ~p"/settings")
-    refute has_element?(view, "#services-h, a[href='/watches']")
+    {:ok, view, _html} = live(conn, ~p"/settings/services")
+    refute has_element?(view, "a[href='/watches']")
   end
 
   @tag :not_connected
   test "a service that can be connected brings the name and the tabs, and one button leads to it",
        %{conn: conn} do
+    Ontic.TestEnv.put(:events_stub_accounts, %{
+      work: [%{workspace: "northstar", login: "robin", error: "Harbor needs a sign-in."}],
+      personal: [%{workspace: "home", login: "robin", error: "Harbor needs a sign-in."}]
+    })
+
     view = schedules(conn)
     assert has_element?(view, "h1", "Watches")
     assert has_element?(view, "a#nav-schedules[href='/watches']")
@@ -85,7 +90,7 @@ defmodule OnticWeb.WatchesLiveTest do
       view |> element("#watches-connect") |> render_click() |> follow_redirect(conn)
 
     render_async(view)
-    assert has_element?(view, "#services-h", "Services")
+    assert has_element?(view, "#page-head h1", "Services")
     assert has_element?(view, "#service-harbor", "northstar, as robin")
     assert has_element?(view, "#service-harbor", "home, as robin")
     assert has_element?(view, "#settings-watches[href='/watches']", "Open Watches")
@@ -95,8 +100,8 @@ defmodule OnticWeb.WatchesLiveTest do
   test "a switch in Settings connects a login, and turned off its subscriptions wait",
        %{conn: conn, pm: pm} do
     watches = open(conn)
-    refute has_element?(watches, "#watches-subscribe")
-    {:ok, settings, _html} = live(conn, ~p"/settings")
+    assert has_element?(watches, "#watches-off", "northstar, as robin")
+    {:ok, settings, _html} = live(conn, ~p"/settings/services")
     render_async(settings)
     switch = "#service-switch-harbor-0"
     assert has_element?(settings, switch <> "[aria-checked=false]")
@@ -104,20 +109,87 @@ defmodule OnticWeb.WatchesLiveTest do
     settings |> element(switch) |> render_click()
     assert has_element?(settings, switch <> "[aria-checked=true]")
     assert [%{workspace: "northstar", domain: :work}] = Events.connected()
-    assert eventually(fn -> has_element?(watches, "#watches-subscribe") end)
+    assert eventually(fn -> not has_element?(watches, "#watches-off", "northstar") end)
+    assert has_element?(watches, "#watches-off", "home, as robin")
 
     s = subscribe!(pm, %{})
     settings |> element(switch) |> render_click()
     assert has_element?(settings, switch <> "[aria-checked=false]")
     view = open(conn)
     assert has_element?(view, "#subscription-" <> s.id, "Harbor is not connected")
-    refute has_element?(view, "#watches-subscribe, #event-sources")
+    assert has_element?(view, "#watches-off", "northstar, as robin")
+    refute has_element?(view, "#event-sources")
+  end
+
+  @tag :not_connected
+  test "a login that is off is turned on where they look for it",
+       %{conn: conn} do
+    view = open(conn)
+    assert has_element?(view, "#watches-off li", "northstar, as robin")
+    assert Events.connected() == []
+
+    view |> element("#watches-turn-on-0") |> render_click()
+    render_async(view)
+    assert [%{provider: "harbor", workspace: "northstar", domain: :work}] = Events.connected()
+    assert has_element?(view, "#watches-toast", "Harbor, northstar is on.")
+    refute has_element?(view, "#watches-off", "northstar")
+  end
+
+  @tag :not_connected
+  @tag spec: "ontic.web.shell.req.subscribe_sheet"
+  test "the drawer offers a login that is off, and subscribing turns it on", %{conn: conn, pm: pm} do
+    view = open(conn)
+    view |> element("#watches-subscribe") |> render_click()
+    [work | _] = Events.off_here()
+    assert work.domain == :work
+    view |> element("#subscribe-form") |> render_change(%{subscribe: %{source_id: work.id}})
+    render_async(view)
+    assert has_element?(view, "#subscribe-off", "Subscribe turns it on")
+    assert Events.connected() == []
+
+    view |> element("#subscribe-agent-" <> pm.slug) |> render_click()
+
+    view
+    |> element("#subscribe-form")
+    |> render_submit(%{subscribe: %{source_id: work.id, resources: ["release-ops"]}})
+
+    render_async(view)
+    assert [%{workspace: "northstar"}] = Events.connected()
+    assert [%{target_id: id, status: :starting}] = Events.list()
+    assert id == pm.id
+    assert has_element?(view, "#watches-toast", "Subscribed")
+  end
+
+  @tag spec: "ontic.web.shell.req.services_page"
+  test "Services names the linked machines, whose logins are turned on there", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/settings/services")
+    refute has_element?(view, "#services-linked")
+
+    Ontic.FleetStub.use_stub!()
+    peer = %{"name" => "annex", "ssh_target" => "me@annex", "remote_port" => 4849}
+    path = Ontic.Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+
+    File.write!(
+      path,
+      Jason.encode!([
+        Map.merge(peer, %{"ssh_key_path" => "/dev/null", "allowed_domains" => ["work"]})
+      ])
+    )
+
+    {:ok, view, _html} = live(conn, ~p"/settings/services")
+
+    assert has_element?(
+             view,
+             "#services-linked a[href='/instances#peer-instance-annex']",
+             "annex"
+           )
   end
 
   test "Include DMs in Settings offers all direct messages in the drawer, and off a watch waits",
        %{conn: conn, pm: pm} do
     work = Enum.find(Events.connected(), &(&1.domain == :work))
-    {:ok, settings, _html} = live(conn, ~p"/settings")
+    {:ok, settings, _html} = live(conn, ~p"/settings/services")
     render_async(settings)
     switch = "#include-direct-" <> work.id
     assert has_element?(settings, switch <> "[aria-checked=false]")
@@ -143,7 +215,7 @@ defmodule OnticWeb.WatchesLiveTest do
   test "a switch in Settings lets the text of outside authors through, for one login",
        %{conn: conn, pm: pm} do
     s = subscribe!(pm, %{})
-    {:ok, settings, _html} = live(conn, ~p"/settings")
+    {:ok, settings, _html} = live(conn, ~p"/settings/services")
     render_async(settings)
     switch = "#outside-text-" <> s.source_id
     assert has_element?(settings, switch <> "[aria-checked=false]")

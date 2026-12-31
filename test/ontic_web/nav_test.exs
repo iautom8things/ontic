@@ -182,6 +182,7 @@ defmodule OnticWeb.NavTest do
                "/sessions",
                "/sessions/:id",
                "/settings",
+               "/settings/services",
                "/threads",
                "/tickets",
                "/tickets/:board/:id",
