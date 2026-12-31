@@ -14,6 +14,9 @@ defmodule OnticWeb.ArchiveLive do
   scroll and up with Show earlier. A followed #r-<uuid> loads the page
   around that record and scrolls to it.
 
+  /instances/:instance/projects/:slug/archive reads the archive of a project on a linked machine
+  the same way, a page at a time over the link (`OnticWeb.LinkedArchive`), and keeps none of it.
+
   It is routed only inside the signed-in live_session on the browser
   endpoint (ontic.handover.archive_reader_owner_only), and no agent route or
   tool serves it. A file missing from the archive dir, at mount or when a
@@ -28,9 +31,9 @@ defmodule OnticWeb.ArchiveLive do
   alias Ontic.{Archive, Projects}
   alias Ontic.Archive.{ArchiveFile, IndexCache}
   alias Ontic.Ontology.Source
+  alias OnticWeb.{ArchiveReader, LinkedArchive}
 
-  @page 100
-  @fold 1_500
+  @page ArchiveReader.page()
 
   @doc """
   Open on an archive_turn source: the reader at the first record of the
@@ -49,6 +52,14 @@ defmodule OnticWeb.ArchiveLive do
   def source_href(_project, _source), do: nil
 
   @impl Phoenix.LiveView
+  def mount(%{"instance" => instance, "slug" => slug}, _session, socket) do
+    {:ok,
+     socket
+     |> blank()
+     |> assign(there: {instance, slug}, project: nil, archive: nil, title: "Archive")
+     |> open()}
+  end
+
   def mount(%{"slug" => slug}, _session, socket) do
     case Projects.get_by_slug(slug, as: :owner) do
       nil ->
@@ -58,106 +69,69 @@ defmodule OnticWeb.ArchiveLive do
          |> push_navigate(to: ~p"/projects")}
 
       project ->
-        archive = Archive.for_project(project)
-
-        socket =
-          socket
-          |> assign(
-            project: project,
-            archive: archive,
-            total: 0,
-            first: 0,
-            last: 0,
-            slice_pending?: false
-          )
-          |> assign(index: nil, expanded: %{})
-          |> stream_configure(:records, dom_id: &("r-" <> &1.uuid))
-          |> stream(:records, [])
-
-        {:ok, open(socket, archive)}
+        {:ok,
+         socket
+         |> blank()
+         |> assign(
+           project: project,
+           archive: Archive.for_project(project),
+           title: Ontic.Backfill.archive_label(project)
+         )
+         |> open()}
     end
   end
 
-  defp open(socket, nil), do: assign(socket, state: :empty)
+  defp blank(socket) do
+    socket
+    |> assign(there: nil, index: nil, total: 0, first: 0, last: 0)
+    |> assign(expanded: %{}, slice_pending?: false)
+    |> stream_configure(:records, dom_id: &("r-" <> &1.uuid))
+    |> stream(:records, [])
+  end
 
-  defp open(socket, archive) do
-    files = Enum.sort_by(archive.files, & &1.name)
+  defp open(%{assigns: %{there: {instance, slug}}} = socket),
+    do: index(socket, fn -> LinkedArchive.open(instance, slug) end)
 
-    case Enum.reject(files, &File.regular?(&1.path)) do
+  defp open(%{assigns: %{archive: nil}} = socket), do: assign(socket, state: :empty)
+
+  defp open(%{assigns: %{archive: archive}} = socket) do
+    case ArchiveReader.missing(archive) do
       [] ->
-        socket = assign(socket, state: :loading)
-
-        if connected?(socket) do
-          start_async(socket, :index, fn ->
-            with {:ok, index} <- IndexCache.open(archive.id, files, &index/1),
-                 last = min(@page, index.count),
-                 {:ok, page_records} <- read_records_slice(index, archive, 0, last) do
-              {:ok, %{index: index, last: last, records: page_records}}
-            end
-          end)
-        else
-          socket
-        end
+        index(socket, fn ->
+          with {:ok, index} <- ArchiveReader.open(archive),
+               last = min(@page, index.count),
+               {:ok, records} <- ArchiveReader.slice(index, archive, 0, last) do
+            {:ok, %{index: index, total: index.count, last: last, records: records}}
+          end
+        end)
 
       missing ->
-        assign(socket, state: {:missing, Enum.map(missing, & &1.name)})
+        assign(socket, state: {:missing, missing})
     end
   end
 
-  ## The index
-
-  # Each record as {file, offset, bytes, uuid}, in file order, a uuid kept
-  # once. Lines decode in parallel batches; no record text is kept.
-  defp index(files) do
-    with {:ok, groups} <- map_ok(files, &file_entries/1) do
-      groups |> Enum.concat() |> Enum.uniq_by(&elem(&1, 3))
-    end
+  defp index(socket, read) do
+    socket = assign(socket, state: :loading)
+    if connected?(socket), do: start_async(socket, :index, read), else: socket
   end
 
-  defp file_entries(file) do
-    ArchiveFile.open(file, fn io -> {:ok, entries(io, file.path)} end)
-  end
+  # The records from `from` up to `last`, for a task beside the page.
+  defp reader(%{there: {instance, slug}}, from, last),
+    do: fn -> LinkedArchive.slice(instance, slug, from, last) end
 
-  defp entries(io, path) do
-    ArchiveFile.lines(io)
-    |> Stream.transform(0, fn line, offset -> {[{offset, line}], offset + byte_size(line)} end)
-    |> Stream.chunk_every(1_000)
-    |> Task.async_stream(fn batch -> Enum.flat_map(batch, &entry(path, &1)) end,
-      ordered: true,
-      timeout: :infinity
-    )
-    |> Enum.flat_map(fn {:ok, entries} -> entries end)
-  end
-
-  # The uuid is copied out of the line, so the index holds no record text.
-  defp entry(path, {offset, line}) do
-    case Jason.decode(line) do
-      {:ok, %{"uuid" => uuid}} when is_binary(uuid) and uuid != "" ->
-        [{path, offset, byte_size(line), :binary.copy(uuid)}]
-
-      _ ->
-        []
-    end
-  end
+  defp reader(%{index: index, archive: archive}, from, last),
+    do: fn -> ArchiveReader.slice(index, archive, from, last) end
 
   @impl Phoenix.LiveView
-  def handle_async(
-        :index,
-        {:ok, {:ok, %{index: index, last: last, records: page_records}}},
-        socket
-      ) do
+  def handle_async(:index, {:ok, {:ok, %{archive: nil}}}, socket),
+    do: {:noreply, assign(socket, state: :empty)}
+
+  def handle_async(:index, {:ok, {:ok, %{records: records} = found}}, socket) do
     {:noreply,
      socket
-     |> assign(
-       state: :ready,
-       index: index,
-       total: index.count,
-       first: 0,
-       last: last,
-       expanded: %{},
-       slice_pending?: false
-     )
-     |> stream(:records, page_records, reset: true)}
+     |> assign(Map.take(found, [:index, :archive, :title, :total, :last]))
+     |> assign(state: :ready, first: 0, expanded: %{}, slice_pending?: false)
+     |> stream(:records, records, reset: true)}
   end
 
   def handle_async(:index, {:ok, {:error, reason}}, socket),
@@ -191,23 +165,56 @@ defmodule OnticWeb.ArchiveLive do
   def handle_async(:archive_slice, {:exit, reason}, socket),
     do: {:noreply, socket |> assign(slice_pending?: false) |> unreadable(reason)}
 
+  # The page around a record of a linked machine, and a record of it with other blocks open.
+  def handle_async(:archive_page, {:ok, {:ok, %{records: records} = found}}, socket) do
+    {:noreply,
+     socket
+     |> assign(Map.take(found, [:first, :last, :total]))
+     |> assign(expanded: %{})
+     |> stream(:records, records, reset: true)}
+  end
+
+  def handle_async(:archive_page, {:ok, :none}, socket), do: {:noreply, not_in(socket)}
+
+  def handle_async({:archive_block, uuid}, {:ok, {:ok, {open, record}}}, socket) do
+    {:noreply,
+     socket
+     |> assign(expanded: expanded(socket.assigns.expanded, uuid, open))
+     |> stream_insert(:records, record)}
+  end
+
+  # What stands there stays.
+  def handle_async(_page_or_block, answer, socket) do
+    why =
+      with {:ok, {:error, why}} when is_binary(why) <- answer,
+           do: why,
+           else: (_ -> ArchiveReader.why(nil))
+
+    {:noreply, put_flash(socket, :error, why)}
+  end
+
   # A read that failed: the file-missing state when a file has left the
   # archive dir, else the error, in place of the records.
+  defp unreadable(%{assigns: %{there: {_instance, _slug}}} = socket, reason) do
+    why = if is_binary(reason), do: reason, else: ArchiveReader.why(nil)
+    socket |> stream(:records, [], reset: true) |> assign(state: {:error, why})
+  end
+
   defp unreadable(socket, reason) do
     if socket.assigns.index, do: IndexCache.invalidate(socket.assigns.index.token)
     socket = stream(socket, :records, [], reset: true)
 
-    case Enum.reject(socket.assigns.archive.files, &File.regular?(&1.path)) do
-      [] -> assign(socket, state: {:error, read_error(reason)})
-      missing -> assign(socket, state: {:missing, Enum.map(missing, & &1.name)})
+    case ArchiveReader.missing(socket.assigns.archive) do
+      [] -> assign(socket, state: {:error, ArchiveReader.why(reason)})
+      missing -> assign(socket, state: {:missing, missing})
     end
   end
 
   # Resets the stream to the page that starts at index `from`.
-  defp page_at(socket, from) do
+  defp page_at(%{assigns: %{index: index, archive: archive}} = socket, from) do
     last = min(from + @page, socket.assigns.total)
 
-    case records(socket, from, last) do
+    case ArchiveReader.slice(index, archive, from, last) do
       {:ok, records} ->
         socket
         |> assign(first: from, last: last, expanded: %{})
@@ -218,185 +225,7 @@ defmodule OnticWeb.ArchiveLive do
     end
   end
 
-  # The records from index `from` up to `last`, read at their indexed
-  # offsets, or {:error, reason} when a file vanished or changed since.
-  defp records(_socket, from, last) when from >= last, do: {:ok, []}
-
-  defp records(%{assigns: %{index: index, archive: archive}}, from, last),
-    do: read_records_slice(index, archive, from, last)
-
-  defp read_records_slice(_index, _archive, from, last) when from >= last, do: {:ok, []}
-
-  defp read_records_slice(index, archive, from, last) do
-    with {:ok, token} <- cache_token_for(index, archive),
-         {:ok, rows} <- map_ok(from..(last - 1), &indexed_row(token, &1)) do
-      rows
-      |> Enum.chunk_by(fn {_i, {path, _offset, _bytes, _uuid}} -> path end)
-      |> map_ok(&read_group(&1, archive, %{}))
-      |> case do
-        {:ok, groups} -> {:ok, Enum.concat(groups)}
-        error -> error
-      end
-    end
-  end
-
-  defp cache_token(%{assigns: %{index: index, archive: archive}}),
-    do: cache_token_for(index, archive)
-
-  defp cache_token_for(index, archive) do
-    if IndexCache.present?(index.token) do
-      {:ok, index.token}
-    else
-      files = Enum.sort_by(archive.files, & &1.name)
-
-      with {:ok, fresh} <- IndexCache.open(archive.id, files, &index/1) do
-        if fresh.fingerprint == index.fingerprint,
-          do: {:ok, fresh.token},
-          else: {:error, :changed}
-      end
-    end
-  end
-
-  defp indexed_row(token, i) do
-    case IndexCache.row(token, i) do
-      {:ok, row} -> {:ok, {i, row}}
-      :error -> {:error, :changed}
-    end
-  end
-
-  defp read_group([{_i, {path, _o, _b, _u}} | _] = group, archive, expanded) do
-    file = Enum.find(archive.files, &(&1.path == path))
-
-    ArchiveFile.open(file, fn fd ->
-      map_ok(group, fn {i, {_path, offset, bytes, uuid}} ->
-        with {:ok, map} <- read_record(fd, offset, bytes, uuid),
-             do:
-               {:ok,
-                record(i, uuid, map, archive.handover_from, Map.get(expanded, uuid, MapSet.new()))}
-      end)
-    end)
-  end
-
-  defp read_record(fd, offset, bytes, uuid) do
-    case :file.pread(fd, offset, bytes) do
-      {:ok, line} when byte_size(line) == bytes ->
-        case Jason.decode(line) do
-          {:ok, %{"uuid" => ^uuid} = map} -> {:ok, map}
-          _other -> {:error, :changed}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-
-      _short ->
-        {:error, :changed}
-    end
-  end
-
-  # Maps `fun` over `list` in order, stopping at the first error.
-  defp map_ok(list, fun) do
-    list
-    |> Enum.reduce_while({:ok, []}, fn x, {:ok, acc} ->
-      case fun.(x) do
-        {:ok, y} -> {:cont, {:ok, [y | acc]}}
-        error -> {:halt, error}
-      end
-    end)
-    |> case do
-      {:ok, acc} -> {:ok, Enum.reverse(acc)}
-      error -> error
-    end
-  end
-
-  ## Records
-
-  defp record(i, uuid, map, from, expanded) do
-    blocks = blocks(map)
-
-    %{
-      uuid: uuid,
-      n: i + 1,
-      at: Ontic.Backfill.Records.parse_time(map["timestamp"]),
-      who: who(map, blocks, from),
-      blocks: Enum.with_index(blocks, &fold(&1, &2, expanded))
-    }
-  end
-
-  defp fold(block, i, expanded) do
-    count = String.length(block.text)
-    folded? = block.kind == :thinking or count > @fold
-    open? = MapSet.member?(expanded, i)
-
-    text =
-      cond do
-        not folded? or open? -> block.text
-        block.kind == :thinking -> ""
-        true -> block.text |> String.slice(0, 180) |> :binary.copy()
-      end
-
-    Map.merge(block, %{text: text, count: count, index: i, folded?: folded?, open?: open?})
-  end
-
-  defp who(%{"type" => "assistant"}, _blocks, from), do: from || "Claude"
-
-  defp who(%{"type" => "user"}, blocks, _from) do
-    if blocks != [] and Enum.all?(blocks, &(&1.kind == :result)), do: "Tool result", else: "You"
-  end
-
-  defp who(%{"type" => type}, _blocks, _from) when is_binary(type), do: String.capitalize(type)
-  defp who(_map, _blocks, _from), do: "Record"
-
-  defp blocks(%{"message" => %{"content" => content}}), do: content_blocks(content)
-  defp blocks(%{"summary" => text}) when is_binary(text), do: [text(text)]
-  defp blocks(%{"content" => text}) when is_binary(text), do: [text(text)]
-  defp blocks(%{"text" => text}) when is_binary(text), do: [text(text)]
-
-  defp blocks(map) do
-    rest =
-      Map.drop(
-        map,
-        ~w(uuid parentUuid timestamp type sessionId cwd version gitBranch userType isSidechain)
-      )
-
-    [%{kind: :raw, title: nil, text: Jason.encode!(rest, pretty: true)}]
-  end
-
-  defp text(text), do: %{kind: :text, title: nil, text: text}
-
-  defp content_blocks(text) when is_binary(text), do: [text(text)]
-  defp content_blocks(list) when is_list(list), do: Enum.flat_map(list, &block/1)
-
-  defp content_blocks(other),
-    do: [%{kind: :raw, title: nil, text: Jason.encode!(other, pretty: true)}]
-
-  # A block whose text or name is not a string (a null thinking, say) falls
-  # through to the raw block, so it shows as the file holds it.
-  defp block(%{"type" => "text", "text" => text}) when is_binary(text), do: [text(text)]
-
-  defp block(%{"type" => "thinking", "thinking" => text}) when is_binary(text),
-    do: [%{kind: :thinking, title: "Thinking", text: text}]
-
-  defp block(%{"type" => "tool_use", "name" => name} = b) when is_binary(name),
-    do: [%{kind: :tool, title: name, text: Jason.encode!(b["input"] || %{}, pretty: true)}]
-
-  defp block(%{"type" => "tool_result"} = b),
-    do: [%{kind: :result, title: "Result", text: result_text(b["content"])}]
-
-  defp block(%{"type" => "image"}), do: [%{kind: :raw, title: nil, text: "[an image]"}]
-  defp block(other), do: [%{kind: :raw, title: nil, text: Jason.encode!(other, pretty: true)}]
-
-  defp result_text(nil), do: ""
-  defp result_text(text) when is_binary(text), do: text
-
-  defp result_text(list) when is_list(list) do
-    Enum.map_join(list, "\n", fn
-      %{"type" => "text", "text" => text} when is_binary(text) -> text
-      %{"type" => "image"} -> "[an image]"
-      other -> Jason.encode!(other)
-    end)
-  end
-
-  defp result_text(other), do: Jason.encode!(other)
+  defp not_in(socket), do: put_flash(socket, :error, "That message is not in this archive.")
 
   ## Events
 
@@ -406,21 +235,12 @@ defmodule OnticWeb.ArchiveLive do
         _params,
         %{assigns: %{state: :ready, slice_pending?: false}} = socket
       ) do
-    %{last: last, total: total, index: index, archive: archive} = socket.assigns
+    %{last: last, total: total} = socket.assigns
     next = min(last + @page, total)
 
-    if next > last do
-      {:noreply,
-       socket
-       |> assign(slice_pending?: true)
-       |> start_async(:archive_slice, fn ->
-         with {:ok, page_records} <- read_records_slice(index, archive, last, next) do
-           {:ok, {:more, next, page_records}}
-         end
-       end)}
-    else
-      {:noreply, socket}
-    end
+    if next > last,
+      do: {:noreply, slice(socket, last, next, {:more, next})},
+      else: {:noreply, socket}
   end
 
   def handle_event(
@@ -428,35 +248,36 @@ defmodule OnticWeb.ArchiveLive do
         _params,
         %{assigns: %{state: :ready, slice_pending?: false}} = socket
       ) do
-    %{first: first, index: index, archive: archive} = socket.assigns
+    %{first: first} = socket.assigns
     from = max(first - @page, 0)
 
-    if from < first do
-      {:noreply,
-       socket
-       |> assign(slice_pending?: true)
-       |> start_async(:archive_slice, fn ->
-         with {:ok, page_records} <- read_records_slice(index, archive, from, first) do
-           {:ok, {:earlier, from, page_records}}
-         end
-       end)}
-    else
-      {:noreply, socket}
-    end
+    if from < first,
+      do: {:noreply, slice(socket, from, first, {:earlier, from})},
+      else: {:noreply, socket}
+  end
+
+  # The hook scrolls to the record once the page around it is there.
+  def handle_event(
+        "jump",
+        %{"uuid" => uuid},
+        %{assigns: %{state: :ready, there: {name, slug}}} = socket
+      ) do
+    {:reply, %{found: true},
+     start_async(socket, :archive_page, fn -> LinkedArchive.around(name, slug, uuid) end)}
   end
 
   def handle_event("jump", %{"uuid" => uuid}, %{assigns: %{state: :ready}} = socket) do
-    %{first: first, last: last} = socket.assigns
+    %{first: first, last: last, index: index, archive: archive} = socket.assigns
 
-    with {:ok, token} <- cache_token(socket),
-         {:ok, i} <- IndexCache.position(token, uuid) do
-      if i >= first and i < last,
-        do: {:reply, %{found: true}, socket},
-        else: {:reply, %{found: true}, page_at(socket, max(i - 10, 0))}
-    else
+    case ArchiveReader.position(index, archive, uuid) do
+      {:ok, i} when i >= first and i < last ->
+        {:reply, %{found: true}, socket}
+
+      {:ok, i} ->
+        {:reply, %{found: true}, page_at(socket, max(i - 10, 0))}
+
       :error ->
-        {:reply, %{found: false},
-         put_flash(socket, :error, "That message is not in this archive.")}
+        {:reply, %{found: false}, not_in(socket)}
 
       {:error, reason} ->
         {:reply, %{found: false}, unreadable(socket, reason)}
@@ -465,41 +286,61 @@ defmodule OnticWeb.ArchiveLive do
 
   def handle_event("toggle-block", %{"uuid" => uuid, "block" => block}, socket)
       when socket.assigns.state == :ready do
-    %{first: first, last: last, archive: archive, expanded: expanded} = socket.assigns
+    case Integer.parse(block) do
+      {block, ""} when block >= 0 ->
+        open = Map.get(socket.assigns.expanded, uuid, MapSet.new())
 
-    with {block, ""} when block >= 0 <- Integer.parse(block),
-         {:ok, token} <- cache_token(socket),
-         {:ok, i} when i >= first and i < last <- IndexCache.position(token, uuid),
-         {:ok, row} <- indexed_row(token, i) do
-      open = Map.get(expanded, uuid, MapSet.new())
+        open =
+          if MapSet.member?(open, block),
+            do: MapSet.delete(open, block),
+            else: MapSet.put(open, block)
 
-      open =
-        if MapSet.member?(open, block),
-          do: MapSet.delete(open, block),
-          else: MapSet.put(open, block)
+        {:noreply, block(socket, uuid, open)}
 
-      expanded =
-        if MapSet.size(open) == 0,
-          do: Map.delete(expanded, uuid),
-          else: Map.put(expanded, uuid, open)
-
-      case read_group([row], archive, expanded) do
-        {:ok, [record]} ->
-          {:noreply, socket |> assign(expanded: expanded) |> stream_insert(:records, record)}
-
-        {:error, reason} ->
-          {:noreply, unreadable(socket, reason)}
-      end
-    else
-      {:error, reason} when is_atom(reason) and reason != :error ->
-        {:noreply, unreadable(socket, reason)}
-
-      _ ->
+      _other ->
         {:noreply, socket}
     end
   end
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  defp slice(socket, from, last, {way, at}) do
+    read = reader(socket.assigns, from, last)
+
+    socket
+    |> assign(slice_pending?: true)
+    |> start_async(:archive_slice, fn ->
+      with {:ok, records} <- read.(), do: {:ok, {way, at, records}}
+    end)
+  end
+
+  defp block(%{assigns: %{there: {instance, slug}}} = socket, uuid, open) do
+    start_async(socket, {:archive_block, uuid}, fn ->
+      with {:ok, record} <- LinkedArchive.record(instance, slug, uuid, open),
+           do: {:ok, {open, record}}
+    end)
+  end
+
+  defp block(socket, uuid, open) do
+    %{first: first, last: last, index: index, archive: archive} = socket.assigns
+
+    with {:ok, i} when i >= first and i < last <- ArchiveReader.position(index, archive, uuid),
+         {:ok, record} <- ArchiveReader.record(index, archive, i, open) do
+      socket
+      |> assign(expanded: expanded(socket.assigns.expanded, uuid, open))
+      |> stream_insert(:records, record)
+    else
+      {:error, reason} -> unreadable(socket, reason)
+      _elsewhere -> socket
+    end
+  end
+
+  defp expanded(expanded, uuid, open),
+    do:
+      if(MapSet.size(open) == 0,
+        do: Map.delete(expanded, uuid),
+        else: Map.put(expanded, uuid, open)
+      )
 
   ## Render
 
@@ -517,13 +358,13 @@ defmodule OnticWeb.ArchiveLive do
       <.page width={:work}>
         <.page_head
           crumbs={@crumbs}
-          title={Ontic.Backfill.archive_label(@project)}
+          title={@title}
         >
           <:description :if={@archive}>
             <%= if @archive.first_at do %>
-              {days(@archive.first_at, @archive.last_at)}. Read only.
+              {days(@archive.first_at, @archive.last_at)}. {read_only(@there)}
             <% else %>
-              Read only.
+              {read_only(@there)}
             <% end %>
           </:description>
         </.page_head>
@@ -535,6 +376,7 @@ defmodule OnticWeb.ArchiveLive do
                 <.empty_state id="archive-empty" icon="hero-archive-box">
                   No archive imported yet.
                   <.link
+                    :if={@project}
                     navigate={
                       "/projects/#{@project.slug}?tab=" <>
                         if(@project.handover_from, do: "handover", else: "backfill")
@@ -579,13 +421,16 @@ defmodule OnticWeb.ArchiveLive do
               <% {:error, message} -> %>
                 <.failure
                   id="archive-read-error"
+                  linked={@there != nil}
                   failure={
-                    %{
-                      what: "Reading #{@project.name}'s archive",
-                      error: message,
-                      records: [{"project", @project.id}],
-                      modules: ["OnticWeb.ArchiveLive", "Ontic.Archive"]
-                    }
+                    if @project,
+                      do: %{
+                        what: "Reading #{@project.name}'s archive",
+                        error: message,
+                        records: [{"project", @project.id}],
+                        modules: ["OnticWeb.ArchiveLive", "Ontic.Archive"]
+                      },
+                      else: %{}
                   }
                 >
                   {message}
@@ -664,7 +509,7 @@ defmodule OnticWeb.ArchiveLive do
           >
             <h2 class="mb-2 text-body-sm font-semibold">Archive</h2>
             <dl class="grid gap-1.5 text-meta">
-              <div class="flex gap-3">
+              <div :if={@there == nil} class="flex gap-3">
                 <dt class="w-16 shrink-0 text-graphite">From</dt>
                 <dd class="text-ink-2">{Ontic.Identity.archive_source()}</dd>
               </div>
@@ -673,7 +518,9 @@ defmodule OnticWeb.ArchiveLive do
                 <dd class="grid min-w-0 gap-0.5 text-ink-2">
                   <span :for={f <- @archive.files} class="break-all">
                     {f.name}, <span class="whitespace-nowrap">{size(f.size)}</span>
-                    <span class="whitespace-nowrap">{ArchiveFile.protection(f)}</span>
+                    <span class="whitespace-nowrap">
+                      {protection(f)}
+                    </span>
                   </span>
                 </dd>
               </div>
@@ -753,6 +600,9 @@ defmodule OnticWeb.ArchiveLive do
     """
   end
 
+  defp read_only({instance, _slug}), do: "Read only, on #{instance}."
+  defp read_only(nil), do: "Read only."
+
   attr :block, :map, required: true
   attr :uuid, :string, required: true
   attr :speaker, :string, required: true
@@ -828,15 +678,9 @@ defmodule OnticWeb.ArchiveLive do
   defp block_title(%{kind: :thinking}), do: "Thinking"
   defp block_title(_block), do: "Record"
 
-  # Why the records could not be read, in words: :changed means a file no
-  # longer matches the index this page built when it opened.
-  defp read_error(:changed),
-    do: "An archive file changed. Check the copy against the original before using it."
-
-  defp read_error(reason) when is_atom(reason),
-    do: "Could not read the archive: #{:file.format_error(reason)}. Reload the page."
-
-  defp read_error(_reason), do: "Could not read the archive. Reload the page."
+  # A linked machine says how it protects its own files.
+  defp protection(%{protection: words}), do: words
+  defp protection(file), do: ArchiveFile.protection(file)
 
   defp archive_folder(%{files: [file | _]}), do: Path.dirname(file.path)
   defp archive_folder(_archive), do: "the project's archive folder"

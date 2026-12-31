@@ -1290,7 +1290,11 @@ defmodule OnticWeb.ProjectComponents do
   attr :source, :map, required: true
   attr :label, :string, required: true
   attr :count, :integer, required: true
-  attr :href, :string, required: true
+  attr :href, :string, default: nil, doc: "the facts that cite it"
+
+  attr :open, :any,
+    default: nil,
+    doc: "where a source of a linked machine opens, as {:file | :archive | :link, href}"
 
   def source_row(assigns) do
     ~H"""
@@ -1309,7 +1313,23 @@ defmodule OnticWeb.ProjectComponents do
         <span class="truncate text-body-sm text-ink">{@label}</span>
         <span class="truncate text-meta text-graphite">{source_kind(@source.kind)}</span>
       </span>
-      <%= if @count > 0 do %>
+      <.button
+        :if={@open}
+        id={"source-open-" <> @source.id}
+        size="sm"
+        intent={:tertiary}
+        aria-label={"Open " <> @label}
+        {opens(@open)}
+      >
+        Open
+      </.button>
+      <span
+        :if={@count > 0 and @href == nil}
+        class="shrink-0 px-2 text-meta text-graphite tabular-nums"
+      >
+        {@count} {if(@count == 1, do: "fact", else: "facts")}
+      </span>
+      <%= if @count > 0 and @href != nil do %>
         <.link
           patch={@href}
           id={"source-count-" <> @source.id}
@@ -1318,11 +1338,19 @@ defmodule OnticWeb.ProjectComponents do
           {@count} {if(@count == 1, do: "fact", else: "facts")}
         </.link>
       <% else %>
-        <span class="shrink-0 px-2 text-meta text-graphite">No facts yet</span>
+        <span
+          :if={@count == 0}
+          class={["shrink-0 px-2 text-meta text-graphite", @open && "max-desk:hidden"]}
+        >
+          No facts yet
+        </span>
       <% end %>
     </div>
     """
   end
+
+  defp opens({:archive, href}), do: [navigate: href]
+  defp opens({_file_or_link, href}), do: [href: href, target: "_blank", rel: "noopener"]
 
   defp source_kind(:slack_message), do: "Slack message"
   defp source_kind(:slack_thread), do: "Slack thread"

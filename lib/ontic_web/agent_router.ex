@@ -354,13 +354,18 @@ defmodule OnticWeb.AgentRouter do
     post "/", ProjectController, :act, log: false
   end
 
-  # Its facts and archived threads, for the same page. What the owner searches for stays out of
+  # Its facts, archived threads, archive, sources and accounts, for the same page. What the owner searches for stays out of
   # the request log.
   scope "/peer/v1/operator/projects/:slug", OnticWeb.Peer do
     pipe_through :peer_operator
 
     get "/facts", ProjectController, :facts, log: false
     get "/archived", ProjectController, :archived, log: false
+    get "/archive", ProjectController, :archive, log: false
+    get "/sources", ProjectController, :sources, log: false
+    get "/sources/:id", ProjectController, :source, log: false
+    get "/accounts", ProjectController, :accounts, log: false
+    post "/accounts", ProjectController, :link_account, log: false
   end
 
   # The worktrees of a project here, for the same page.

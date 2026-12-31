@@ -132,6 +132,7 @@ defmodule OnticWeb.NavTest do
     pages = %{
       "/evals/:id" => "/evals/#{id}",
       "/instances/:instance/settings" => "/instances/annex/settings",
+      "/instances/:instance/projects/:slug" => "/instances/annex/projects/harbour",
       "/instances/:instance/evals" => "/instances/annex/evals",
       "/instances/:instance/evals/:id" => "/instances/annex/evals/#{id}"
     }
@@ -144,6 +145,7 @@ defmodule OnticWeb.NavTest do
     snapshot =
       Map.put(Ontic.FleetStub.snapshot(), "capabilities", %{
         "experiments" => true,
+        "project_sources" => true,
         "settings" => true
       })
 
@@ -152,6 +154,14 @@ defmodule OnticWeb.NavTest do
         params = Plug.Conn.fetch_query_params(conn).query_params
         {:ok, page} = OnticWeb.LinkedEvals.answer(params, [:work, :personal])
         Req.Test.json(conn, page)
+
+      # A project there gives its page the link to its archive.
+      %{request_path: "/peer/v1/projects/harbour"} = conn ->
+        Req.Test.json(conn, %{"slug" => "harbour", "name" => "Harbour", "domain" => "work"})
+
+      %{request_path: "/peer/v1/operator/projects/harbour/sources"} = conn ->
+        row = %{"id" => Ecto.UUID.generate(), "label" => "Archive", "open" => ["archive", ""]}
+        Req.Test.json(conn, %{"rows" => [row], "total" => 1})
 
       %{request_path: "/peer/v1/operator/agents"} = conn ->
         row = %{"slug" => "triage-pm", "name" => "Triage PM", "kind" => "chat"}
@@ -199,6 +209,7 @@ defmodule OnticWeb.NavTest do
                "/instances/:instance/evals/:id",
                "/instances/:instance/evals/:id/:task/:n",
                "/instances/:instance/projects/:slug",
+               "/instances/:instance/projects/:slug/archive",
                "/instances/:instance/schedules/commands/:id",
                "/instances/:instance/sessions/:id",
                "/instances/:instance/settings",

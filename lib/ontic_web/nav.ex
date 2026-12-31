@@ -425,6 +425,11 @@ defmodule OnticWeb.Nav do
     # worker's card on /workers. The nav test seeds a peer's snapshot.
     "/instances/:instance/agents/:slug" => %{place: :agents, via: "linked-agent-:key"},
     "/instances/:instance/projects/:slug" => %{place: :projects, via: "peer-project-:key"},
+    "/instances/:instance/projects/:slug/archive" => %{
+      place: :projects,
+      from: "/instances/:instance/projects/:slug",
+      via: "source-open-:source_id"
+    },
     # A peer's live thread (ontic.web.threads.req.remote_thread), from its
     # agent's row on /threads and in the rail.
     "/instances/:instance/chat/:slug" => %{place: :threads, via: "peer-thread-:key"},
@@ -465,6 +470,11 @@ defmodule OnticWeb.Nav do
   # Routes outside the live session that a page links to: /files opens from
   # a source's Open link in the fact panel (#source-open-<source id>).
   @linked %{
+    "/instances/:instance/projects/:slug/files/:source_id" => %{
+      place: :projects,
+      from: "/instances/:instance/projects/:slug",
+      via: "source-open-:source_id"
+    },
     "/files/:source_id" => %{
       place: :projects,
       from: "/projects/:slug?fact=:ref",
@@ -916,6 +926,11 @@ defmodule OnticWeb.Nav do
       project_crumb(slug),
       %{label: "Archive", path: "/projects/#{slug}/archive"}
     ]
+
+  def crumbs(ArchiveLive, :remote, %{"instance" => instance, "slug" => slug} = params) do
+    page = Ontic.Fleet.Remote.project_path(instance, slug)
+    crumbs(ProjectLive, :remote, params) ++ [%{label: "Archive", path: page <> "/archive"}]
+  end
 
   def crumbs(ServicesLive, _action, _params),
     do: setting_crumbs(setting(:settings, "services"))

@@ -46,6 +46,11 @@ surface:
   - "lib/ontic_web/live/project_live/linked_work.ex"
   - "lib/ontic_web/linked_projects.ex"
   - "lib/ontic_web/linked_worktrees.ex"
+  - "lib/ontic_web/linked_sources.ex"
+  - "lib/ontic_web/linked_archive.ex"
+  - "lib/ontic_web/linked_accounts.ex"
+  - "lib/ontic_web/live/project_live/linked_sources.ex"
+  - "lib/ontic_web/live/project_live/linked_accounts.ex"
   - "lib/ontic_web/live/project_live/linked_worktrees.ex"
   - "lib/ontic_web/peer/project_controller.ex"
   - "lib/ontic_web/live/project_live/linked_handover.ex"
@@ -204,6 +209,12 @@ decisions:
 - id: ontic.web.project.req.linked_facts
   priority: must
   statement: "The page of a project on a linked machine has the project's facts on Overview, below its threads, and its decisions on the Decisions tab (?tab=truth), each with a search. `OnticWeb.MemoryLive.Linked` draws them as /memory does for a linked machine (ontic.web.shell.req.linked_memory), with the same taps, and asks GET /peer/v1/operator/projects/:slug/facts, which answers one project of a domain the link serves. Show N archived lists the project's archived threads from GET /peer/v1/operator/projects/:slug/archived, each opening there. An Ontic that does not say it can answer for one project is never asked for the facts of all of them. The page names it in one sentence. A project that is only shared (ontic.access.req.shared_project) shows and asks nothing of this. Another project reads as one that is not here."
+- id: ontic.web.project.req.linked_sources
+  priority: must
+  statement: "Overview of a project on a linked machine lists its sources below its facts (`OnticWeb.ProjectLive.LinkedSources`), a page at a time, read when Overview opens and not with every change there. Open shows a file, the archive or the source's own address. GET /instances/:instance/projects/:slug/files/:source_id reads the file from that machine in pieces, keeps no copy and serves it as /files/:source_id serves one of this machine, with the same headers (`Ontic.Files.page/1`). A file over 16 MB is not read, and the answer says to open it on that machine. /instances/:instance/projects/:slug/archive is the archive reader (`OnticWeb.ArchiveLive`), a page of records at a time. `OnticWeb.LinkedSources` and `OnticWeb.LinkedArchive` answer at /peer/v1/operator/projects/:slug/sources, /sources/:id and /archive for a project of a domain the link serves. A link for one domain gets no source and no file of a project of the other domain, also when this project cites it, and no file in a folder it may not read. No path crosses the link. An older Ontic is named in one sentence, and a project that is only shared (ontic.access.req.shared_project) shows and asks nothing of this."
+- id: ontic.web.project.req.linked_accounts
+  priority: must
+  statement: "The Accounts tab of a project on a linked machine (`OnticWeb.ProjectLive.LinkedAccounts`) is the tab of ontic.web.project.req.account_linking, drawn by the same part, and links an account there to a person the tab offers or to a new one, as the owner. GET and POST /peer/v1/operator/projects/:slug/accounts (`OnticWeb.LinkedAccounts`) answer for a project of a domain the link serves. A link for one domain gets no person of the other domain. An account that also wrote in the other domain is refused with a sentence that does not say so. A tap is sent once, and a second one meanwhile does nothing. A machine out of reach keeps what it said last, an older Ontic is named in one sentence, and a project that is only shared (ontic.access.req.shared_project) has no such tab."
 - id: ontic.web.project.req.linked_worktrees
   priority: must
   statement: "The Worktrees tab of a project on a linked machine (`OnticWeb.ProjectLive.LinkedWorktrees`) is the tab of ontic.worktrees.project_tab, drawn by the same part, and does there what that tab does: New thread here, New worktree, Remove, End session and remove, Remove and lose its changes, and Archive thread for a setup that failed. A thread it opens is on that machine and opens at once. GET and POST /peer/v1/operator/projects/:slug/worktrees (`OnticWeb.LinkedWorktrees`) answer and act for a project of a domain the link serves, when the link may read the repo's folder. No path crosses the link: a worktree goes by an id and by its folder beside the main checkout. A worker of another domain is left out with its pull requests, and a worktree where a session of another domain runs has no Remove. A thread whose login the link may not use is not made. A tap is sent once, and a second one meanwhile does nothing. The tab asks again when that machine sends something new, and every 3 seconds while it sets up a worktree. A machine out of reach keeps what it said last, an older Ontic is named in one sentence, and a project that is only shared (ontic.access.req.shared_project) has no such tab."
@@ -238,6 +249,8 @@ decisions:
     - ontic.web.project.req.linked_board
     - ontic.web.project.req.linked_project_work
     - ontic.web.project.req.linked_facts
+    - ontic.web.project.req.linked_sources
+    - ontic.web.project.req.linked_accounts
     - ontic.web.project.req.linked_worktrees
     - ontic.web.project.req.linked_handover
   given:
