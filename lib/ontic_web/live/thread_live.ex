@@ -6104,8 +6104,8 @@ defmodule OnticWeb.ThreadLive do
         (socket.assigns.session && socket.assigns.session.status != :ended &&
            socket.assigns.session.id)
 
-    case target_id && Runtime.rotate_session(target_id, trigger: :rotate) do
-      {:ok, _result} ->
+    case Act.fresh(target_id) do
+      :ok ->
         socket =
           socket
           |> assign(info_open: false, running_version: nil)
@@ -6120,7 +6120,10 @@ defmodule OnticWeb.ThreadLive do
 
         {:noreply, socket}
 
-      _ ->
+      {:error, words} ->
+        {:noreply, socket |> assign(info_open: false) |> put_flash(:error, words)}
+
+      :idle ->
         {:noreply,
          socket
          |> assign(info_open: false)

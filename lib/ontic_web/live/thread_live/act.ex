@@ -35,6 +35,23 @@ defmodule OnticWeb.ThreadLive.Act do
   @type answer :: {:ok, Record.t() | Agent.t() | map()} | {:error, String.t()} | :unknown
 
   @doc """
+  Ends session `id` so that a fresh one goes on with its memory. `:idle` says that it had ended
+  already, and words that it still runs.
+  """
+  @spec fresh(String.t() | nil | false) :: :ok | :idle | {:error, String.t()}
+  def fresh(none) when none in [nil, false], do: :idle
+
+  def fresh(id) do
+    with {:error, _why} <- Runtime.rotate_session(id, trigger: :rotate) do
+      if Runtime.whereis(id),
+        do: {:error, "The session did not end, so no fresh one started. Try again."},
+        else: :idle
+    else
+      {:ok, _rotated} -> :ok
+    end
+  end
+
+  @doc """
   Runs act `name` on `thread`. `domains` holds what the asking machine may see, and
   `:all` is the owner on this one.
   """
@@ -226,11 +243,10 @@ defmodule OnticWeb.ThreadLive.Act do
   def run(thread, "fresh", _params, _domains) do
     session = OnticWeb.ThreadLive.Remote.session(thread, live(thread))
 
-    with %{status: status, id: id} when status != :ended <- session,
-         {:ok, _rotated} <- Runtime.rotate_session(id, trigger: :rotate) do
-      {:ok, %{"outcome" => "fresh"}}
-    else
-      _none -> {:ok, %{"outcome" => "idle"}}
+    case fresh(session && session.status != :ended && session.id) do
+      :ok -> {:ok, %{"outcome" => "fresh"}}
+      :idle -> {:ok, %{"outcome" => "idle"}}
+      {:error, words} -> {:error, words}
     end
   end
 

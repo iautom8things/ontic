@@ -4578,7 +4578,7 @@ defmodule OnticWeb.ThreadComponents do
           }
 
         block ->
-          block
+          %{block | id: "wb-" <> block.id}
       end)
 
     ~H"<.file_block block={@block} />"
