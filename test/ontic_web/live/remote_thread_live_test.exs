@@ -2163,6 +2163,132 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute render(view) =~ "Running mix test"
   end
 
+  describe "the evidence of a turn on annex" do
+    @describetag spec: "ontic.web.threads.req.linked_evidence"
+
+    test "the line marks what it cited and the drawer names the facts", %{conn: conn} do
+      fact = &%{"text" => &1, "state" => "current", "marks" => []}
+
+      receipt = %{
+        "cited" => 1,
+        "decisions" => 1,
+        "changed" => 1,
+        "cited_refs" => ["f-aaaaaaa"],
+        "context_refs" => ["f-ccccccc"],
+        "changed_cited_refs" => ["f-aaaaaaa"],
+        "changed_context_refs" => [],
+        "brief" => 2,
+        "read" => 0,
+        "retained" => 0
+      }
+
+      call = %{"call_id" => "w1", "verb" => "Recorded", "status" => "completed"}
+
+      turn = %{
+        "id" => "run-a-0",
+        "done" => true,
+        "calls" => [Map.put(call, "refs", ["f-bbbbbbb"])],
+        "receipt" => receipt,
+        "facts" => %{
+          "f-aaaaaaa" => fact.("Pier: Closed"),
+          "f-bbbbbbb" => fact.("Crane: Rented"),
+          "f-ccccccc" => fact.("Quay: Open")
+        }
+      }
+
+      page =
+        page()
+        |> put_in(["thread", "takes"], ["files", "activity"])
+        |> update_in(["entries", Access.at(2)], &Map.put(&1, "receipt", receipt))
+
+      FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+        case conn.request_path do
+          "/peer/v1/operator/threads/triage-pm/activity" ->
+            Req.Test.json(conn, %{"turn" => turn})
+
+          "/peer/v1/operator/threads/triage-pm/stream" ->
+            {owner, ref} = conn.private.req_private.ontic_thread
+            send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+
+            receive do
+              :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+            end
+        end
+      end)
+
+      {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm")
+      words = "1 fact cited (1 decision) · 1 changed since"
+      assert has_element?(view, "#run-a-0-evidence [data-citation-receipt]", words)
+      view |> element("#run-a-0-evidence a") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#citation-receipt h3", words)
+      assert has_element?(view, "#cited-facts", "Pier: Closed")
+      assert has_element?(view, "#context-facts", "Quay: Open")
+      assert has_element?(view, "#citation-context [data-brief]", "2")
+      assert has_element?(view, "#evidence-facts", "Crane: Rented")
+    end
+
+    test "the work row counts the steps, and an older Ontic sends none", %{conn: conn} do
+      last = %{"verb" => "Ran", "target" => "mix test", "status" => "completed"}
+      live = %{"text" => "Thinking", "done" => 3, "last" => last}
+
+      running(%{"live" => live})
+      |> page()
+      |> put_in(["thread", "takes"], ["files", "activity"])
+      |> annex!()
+
+      {view, stream} = open!(conn)
+      assert has_element?(view, "#work-row", "Last · Ran mix test")
+      assert has_element?(view, "#work-evidence[href$='?evidence=latest']", "3 steps")
+
+      emit(stream, "status", running(%{"live" => %{"text" => "Thinking"}}))
+      refute has_element?(view, "#work-evidence")
+      assert has_element?(view, "#work-row", "Thinking")
+    end
+
+    test "a line of what it thinks shows, and a tap reads all of it", %{conn: conn} do
+      test = self()
+      thought = &%{"id" => "thought-1", "live" => true, "line" => &1}
+      page = page(running(%{"thought" => thought.("Is the tide in?")}))
+
+      FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+        case conn.request_path do
+          "/peer/v1/operator/threads/triage-pm/work/thought-1" ->
+            send(test, {:asked, conn.query_string})
+
+            Req.Test.json(conn, %{
+              "state" => "ok",
+              "output" => "The pier is wet.\nIs the tide in?"
+            })
+
+          "/peer/v1/operator/threads/triage-pm/stream" ->
+            {owner, ref} = conn.private.req_private.ontic_thread
+            send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+            send(test, {:stream, self(), owner, ref, "limit=50&visits=page"})
+
+            receive do
+              :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+            end
+        end
+      end)
+
+      {view, stream} = open!(conn)
+      assert has_element?(view, "#linked-thought-preview", "Is the tide in?")
+      refute_received {:asked, _query}
+      assert has_element?(view, "#linked-thought-body.hidden")
+
+      view |> element("#linked-thought-toggle") |> render_click()
+      render_async(view)
+      assert_received {:asked, "kind=thought"}
+      assert has_element?(view, "#linked-thought-body:not(.hidden)", "The pier is wet.")
+
+      emit(stream, "thought", %{"thought" => %{thought.("Yes.") | "live" => false}})
+      assert has_element?(view, "#linked-thought-toggle[aria-expanded=true]", "Thoughts")
+      emit(stream, "thought", %{"thought" => nil})
+      refute has_element?(view, "#linked-thought")
+    end
+  end
+
   describe "the plan of a turn on annex" do
     @plan_bar "#thread-plan-bar"
 

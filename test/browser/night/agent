@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """The fake harness, with an answer that streams like an agent's. No model call.
 
-A message with "until I say stop" keeps its turn running. Every other one gets
+A message with "until I say stop" keeps its turn running, and one with "Think
+until I say stop" thinks meanwhile, a line each half second. Every other one gets
 a short answer. Directives ("!approval Bash") work as in the fake harness, and
 "!ontic NAME JSON" calls one of Ontic's own tools. A message with "Reply with: TEXT"
 gets TEXT back through messages_reply, as an agent answers another one.
@@ -117,6 +118,13 @@ class Agent(fake_harness.Fake):
                                        "!reply The first half stands, now the second.\n!tool Bash k6 run load.js\n!hang"))
         if cmd.get("type") != "prompt" or text.lstrip().startswith("!"):
             return super().handle(cmd)
+        if "Think until I say stop" in text:
+            self.turn += 1
+            self.running = True
+            self.stop = threading.Event()
+            fake_harness.out({"event": "turn_started", "turn": self.turn})
+            threading.Thread(target=self.think, args=(self.stop,), daemon=True).start()
+            return
         if "until I say stop" in text:
             return super().handle(dict(cmd, text="!reply The load test runs.\n!tool Bash k6 run load.js\n!hang"))
         self.turn += 1
@@ -124,6 +132,17 @@ class Agent(fake_harness.Fake):
         self.stop = threading.Event()
         fake_harness.out({"event": "turn_started", "turn": self.turn})
         threading.Thread(target=self.answer, args=(self.stop, text), daemon=True).start()
+
+    def think(self, stop):
+        for n, command in enumerate(["cat tides.csv", "wc -l tides.csv"], 1):
+            call = {"call_id": "think-%s-%d" % (self.run_id, n)}
+            fake_harness.out(dict(call, event="tool_started", name="Bash", summary=command, input={"command": command}))
+            fake_harness.out(dict(call, event="tool_updated", status="completed", summary="ok"))
+        for n in range(1, 600):
+            if stop.wait(0.5):
+                return
+            fake_harness.out({"event": "thinking_delta", "message_id": "thought-1",
+                              "text": "High water comes %d minutes later than the day before.\n" % n})
 
     def answer(self, stop, text):
         asked = re.search(r"Reply with: (.+)", text)

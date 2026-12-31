@@ -3824,32 +3824,7 @@ defmodule OnticWeb.ThreadComponents do
     assigns = assign(assigns, :preview, preview)
 
     ~H"""
-    <div id={@entry.id} data-entry="thought" class="min-w-0">
-      <.disclosure_button
-        id={@entry.id <> "-toggle"}
-        controls={@entry.id <> "-body"}
-        class="group min-h-(--o-hit) max-w-full gap-1.5 text-graphite"
-      >
-        <.icon
-          name="hero-chevron-right-micro"
-          class="size-4 shrink-0 text-icon group-aria-expanded:rotate-90"
-        />
-        <span class="shrink-0">{if @entry.live?, do: "Thinking", else: "Thoughts"}</span>
-        <span
-          :if={@preview && @preview != ""}
-          id={@entry.id <> "-preview"}
-          class="min-w-0 truncate text-caption font-normal text-graphite group-aria-expanded:hidden"
-        >
-          · {@preview}
-        </span>
-      </.disclosure_button>
-      <div
-        id={@entry.id <> "-body"}
-        class="hidden max-h-64 overflow-y-auto pb-3 text-meta wrap-anywhere text-graphite"
-      >
-        <span class="whitespace-pre-wrap">{@entry.text}</span>
-      </div>
-    </div>
+    <.thought_line id={@entry.id} live?={@entry.live?} preview={@preview} text={@entry.text} />
     """
   end
 
@@ -5855,19 +5830,7 @@ defmodule OnticWeb.ThreadComponents do
       class="flex min-h-(--o-control-sm) min-w-0 max-w-(--o-measure) items-center gap-2 rounded-md text-prose max-desk:min-h-(--o-hit) text-graphite underline-offset-4 hover:underline aria-expanded:underline [[data-activity=zen]_&]:hidden"
     >
       <span :if={@command} class="text-meta">{"Ran /#{@command} · "}</span>
-      <span
-        :if={receipt?(@receipt)}
-        data-citation-receipt
-        class="inline-flex items-center gap-1 text-caption"
-      >
-        <span class="sr-only">
-          {receipt_label(@receipt)}<span :if={@receipt.changed_context_refs != []}> · {length(@receipt.changed_context_refs)} changed in context</span>
-        </span>
-        <.icon :if={@receipt.cited > 0} name="hero-bookmark-micro" class="size-4" />
-        {if @receipt.cited > 0, do: @receipt.cited}
-        <.icon :if={@receipt.changed > 0} name="hero-arrow-path-micro" class="size-4" />
-        {if @receipt.changed > 0, do: @receipt.changed}
-      </span>
+      <.citation_mark receipt={@receipt} />
       <span class="sr-only">{evidence_label(@tally)}</span>
       <span
         :for={
@@ -5893,8 +5856,100 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  defp receipt?(nil), do: false
-  defp receipt?(receipt), do: receipt.cited > 0 or receipt.changed > 0
+  attr :id, :string, required: true
+  attr :live?, :boolean, required: true
+  attr :preview, :string, default: nil
+  attr :text, :string, default: nil
+
+  attr :open, :boolean,
+    default: nil,
+    doc: "whether it is open, where the page fetches the text on a tap; nil opens in the browser"
+
+  @doc "What the running turn thinks: its last line, and all of it once opened."
+  def thought_line(assigns) do
+    ~H"""
+    <div id={@id} data-entry="thought" class="min-w-0">
+      <.disclosure_button
+        :if={@open == nil}
+        id={@id <> "-toggle"}
+        controls={@id <> "-body"}
+        class="group min-h-(--o-hit) max-w-full gap-1.5 text-graphite"
+      >
+        <.thought_words id={@id} live?={@live?} preview={@preview} />
+      </.disclosure_button>
+      <.button
+        :if={@open != nil}
+        id={@id <> "-toggle"}
+        type="button"
+        intent={:tertiary}
+        size="xs"
+        aria-expanded={to_string(@open)}
+        aria-controls={@id <> "-body"}
+        phx-click="toggle_thought"
+        class="group min-h-(--o-hit) max-w-full gap-1.5"
+      >
+        <.thought_words id={@id} live?={@live?} preview={@preview} />
+      </.button>
+      <div
+        id={@id <> "-body"}
+        class={[
+          "max-h-64 overflow-y-auto pb-3 text-meta wrap-anywhere text-graphite",
+          !@open && "hidden"
+        ]}
+      >
+        <span :if={@text || @open == nil} class="whitespace-pre-wrap">{@text}</span>
+        <span :if={@open && !@text} role="status">Loading</span>
+      </div>
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :live?, :boolean, required: true
+  attr :preview, :string, required: true
+
+  defp thought_words(assigns) do
+    ~H"""
+    <.icon
+      name="hero-chevron-right-micro"
+      class="size-4 shrink-0 text-icon group-aria-expanded:rotate-90"
+    />
+    <span class="shrink-0 text-graphite">{if @live?, do: "Thinking", else: "Thoughts"}</span>
+    <span
+      :if={@live? && @preview not in [nil, ""]}
+      id={@id <> "-preview"}
+      class="min-w-0 truncate text-caption font-normal text-graphite group-aria-expanded:hidden"
+    >
+      · {@preview}
+    </span>
+    """
+  end
+
+  attr :receipt, :map, required: true
+
+  @doc "How many facts a turn cited and how many of them changed since, on its evidence line."
+  def citation_mark(assigns) do
+    ~H"""
+    <span
+      :if={receipt?(@receipt)}
+      data-citation-receipt
+      class="inline-flex shrink-0 items-center gap-1 text-caption"
+    >
+      <span class="sr-only">
+        {receipt_label(@receipt)}<span :if={@receipt.changed_context_refs != []}> · {length(@receipt.changed_context_refs)} changed in context</span>
+      </span>
+      <.icon :if={@receipt.cited > 0} name="hero-bookmark-micro" class="size-4" />
+      {if @receipt.cited > 0, do: @receipt.cited}
+      <.icon :if={@receipt.changed > 0} name="hero-arrow-path-micro" class="size-4" />
+      {if @receipt.changed > 0, do: @receipt.changed}
+    </span>
+    """
+  end
+
+  @doc "Whether a turn's receipt has anything to mark on its evidence line."
+  @spec receipt?(map() | nil) :: boolean()
+  def receipt?(nil), do: false
+  def receipt?(receipt), do: receipt.cited > 0 or receipt.changed > 0
 
   defp receipt_label(receipt) do
     count = length(receipt.changed_cited_refs)
@@ -7102,6 +7157,9 @@ defmodule OnticWeb.ThreadComponents do
   defp target_words(_call), do: ""
 
   @doc false
+  # A linked machine sends the words of its fact.
+  def fact_label(%{fact: %{state: _}, text: text}), do: text
+
   def fact_label(%{fact: %{subject: %{name: subject}} = fact}) when is_binary(subject),
     do: "#{subject}: #{fact_value(fact)}"
 

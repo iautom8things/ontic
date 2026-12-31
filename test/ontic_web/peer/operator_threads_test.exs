@@ -438,6 +438,185 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert lives == Enum.dedup(lives)
   end
 
+  # Has the thread's fake harness play `events`, then answer `reply`.
+  defp replay!(mid, events, reply) do
+    file = Path.join(Ontic.TestTmp.dir!("linked-replay"), "turn.jsonl")
+    File.write!(file, Enum.map_join(events, &(Jason.encode!(&1) <> "\n")))
+    send = %{"text" => "!replay #{file}\n!reply #{reply}", "message_id" => mid}
+    call("operator-key", :post, "/peer/v1/operator/threads/triage-pm/send", send)
+  end
+
+  defp fact!(project, name) do
+    node = %{kind: :decision, name: name, project_id: project.id}
+    {:ok, node} = Ontic.Ontology.create_node(:owner, node)
+
+    {:ok, %{fact: fact}} =
+      Ontic.Ontology.assert(:owner, %{
+        subject_id: node.id,
+        predicate: "status",
+        value: "Daily",
+        project_id: project.id,
+        valid_from: DateTime.utc_now()
+      })
+
+    fact
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_evidence"
+  test "a turn goes out with the facts it wrote and cited, only those the key may read", %{s: s} do
+    {:ok, garden} =
+      Ontic.Projects.create(:owner, %{name: "Garden", slug: "garden-facts", domain: :personal})
+
+    wrote = fact!(s.triage, "Import plan")
+    other = fact!(garden, "Garden plan")
+
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    grant!([:work])
+    stream = open_stream("triage-pm")
+    await_sse("page", "Triage PM")
+
+    writes =
+      for {fact, n} <- [{wrote, 1}, {other, 2}],
+          event <- [
+            %{
+              "event" => "tool_started",
+              "call_id" => "w#{n}",
+              "name" => "mcp__ontic__ontology_assert",
+              "input" => %{"subject_name" => "Plan #{n}"}
+            },
+            %{
+              "event" => "tool_updated",
+              "call_id" => "w#{n}",
+              "status" => "completed",
+              "output" => Jason.encode!(%{fact: %{ref: fact.ref, value: "Daily"}})
+            }
+          ],
+          do: event
+
+    replay!("m-facts", writes ++ [%{"sleep" => 50}], "Daily [[#{wrote.ref}]]")
+    told = events_until(&match?({"entries", %{"entries" => [%{"receipt" => _}]}}, {&1, &2}))
+
+    assert %{"entries" => [%{"id" => run, "receipt" => %{"cited" => 1, "decisions" => 1}}]} =
+             told |> List.last() |> elem(1)
+
+    # What wrote a fact is counted, and its words stay: they can name a fact of the other domain.
+    lives = for {_name, %{"live" => %{"done" => _} = live}} <- told, do: live
+    assert Enum.any?(lives, &(&1["done"] == 2))
+    refute Enum.any?(lives, &is_map_key(&1, "last"))
+
+    # From here on the turn is read from what the program stored.
+    :ok = Runtime.end_session(id)
+    await_status(id, :ended)
+    FleetStreamAdapter.stop(stream)
+    row = Repo.get_by!(Ontic.Sessions.Turn, session_id: id, seq: 1)
+
+    tools =
+      for {fact, n} <- [{wrote, 1}, {other, 2}] do
+        %{
+          call_id: "w#{n}",
+          name: "mcp__ontic__ontology_assert",
+          input: %{"subject_name" => "Plan #{n}"},
+          output: Jason.encode!(%{fact: %{ref: fact.ref, value: "Daily"}})
+        }
+      end
+
+    said = fn id, role, text, tools, at ->
+      %{message_id: id, role: role, text: text, tools: tools, at: DateTime.to_iso8601(at)}
+    end
+
+    FakeHarness.put_env(FakeHarness,
+      history: [
+        said.("q", :user, "Write both", [], row.started_at),
+        said.("a", :assistant, "Daily [[#{wrote.ref}]]", tools, row.ended_at)
+      ]
+    )
+
+    path = "/peer/v1/operator/threads/triage-pm"
+    activity = "operator-key" |> call(:get, path <> "/activity", %{"run" => run})
+    json = json_response(activity, 200)["turn"]
+    assert for(call <- json["calls"], do: call["call_id"]) == ["w1"]
+    refute Jason.encode!(json) =~ "Garden"
+    refute Jason.encode!(json) =~ other.ref
+
+    turn = RemoteActivity.run(json)
+    assert OnticWeb.ThreadLive.Entries.run_refs(turn) == [wrote.ref]
+    assert turn.facts[wrote.ref].text == "Import plan: Daily"
+    assert %{cited: 1, cited_refs: [ref], changed: 0} = turn.receipt
+    assert ref == wrote.ref
+
+    # The page read later marks the line the same.
+    page = "operator-key" |> call(:get, path) |> json_response(200)
+    assert line = Enum.find(page["entries"], &(&1["id"] == run))
+    assert line["receipt"]["cited"] == 1
+    refute is_map_key(line, "turn")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_evidence"
+  test "the stream counts the steps of a turn and names the last one", %{s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    grant!([:work])
+    stream = open_stream("triage-pm")
+    await_sse("page", "Triage PM")
+
+    replay!(
+      "m-steps",
+      [
+        %{
+          "event" => "tool_started",
+          "call_id" => "c1",
+          "name" => "Bash",
+          "input" => %{"command" => "mix test"}
+        },
+        %{
+          "event" => "tool_updated",
+          "call_id" => "c1",
+          "status" => "completed",
+          "output" => "ok"
+        },
+        %{"sleep" => 50}
+      ],
+      "Done"
+    )
+
+    %{"live" => live} = await_sse("status", ~s("done":1))
+    said = live["last"] |> RemoteActivity.step() |> Ontic.Activity.words()
+    assert said == Ontic.Activity.words(Ontic.Activity.call("Bash", %{"command" => "mix test"}))
+    assert byte_size(Jason.encode!(live["last"])) < 400
+    FleetStreamAdapter.stop(stream)
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_evidence"
+  test "a line of what a turn thinks goes out once a second, and all of it when asked", %{s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    grant!([:work])
+    stream = open_stream("triage-pm")
+    assert %{"thought" => nil} = await_sse("page", "Triage PM")
+    long = String.duplicate("é", 150)
+
+    thinks = &%{"event" => "thinking_delta", "message_id" => "h1", "text" => &1}
+    lines = for n <- 1..30, step <- [thinks.("Line #{n}\n"), %{"sleep" => 10}], do: step
+    replay!("m-think", lines ++ [thinks.(long), %{"sleep" => 1_500}], "Done")
+
+    told = events_until(&match?({"thought", %{"thought" => %{"line" => "é" <> _}}}, {&1, &2}))
+    lines = for {"thought", %{"thought" => %{"line" => line}}} <- told, do: line
+    assert length(lines) in 2..4
+    assert Enum.all?(lines, &(byte_size(&1) <= 200 and String.valid?(&1)))
+    refute Enum.any?(told, fn {_name, data} -> Jason.encode!(data) =~ "Line 1\\nLine 2" end)
+
+    path = "/peer/v1/operator/threads/triage-pm/work/thought"
+    all = "operator-key" |> call(:get, path, %{"kind" => "thought"}) |> json_response(200)
+    assert all["output"] =~ "Line 1\nLine 2"
+    assert String.ends_with?(all["output"], long)
+
+    events_until(&(&1 == "thought" and &2["thought"] == nil))
+    gone = "operator-key" |> call(:get, path, %{"kind" => "thought"}) |> json_response(200)
+    assert gone["state"] == "gone"
+    FleetStreamAdapter.stop(stream)
+  end
+
   # Every event the stream sends up to the first that last?/2 names, with it.
   defp events_until(last?, seen \\ []) do
     receive do

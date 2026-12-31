@@ -15,6 +15,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   alias Ontic.{Activity, Helpers, Runtime}
   alias Ontic.Runtime.Session, as: Live
   alias Ontic.Sessions.Session
+  alias Ontic.Turns.Evidence
   alias OnticWeb.Peer.Scope
   alias OnticWeb.{ThreadGuard, WorkerCards}
   alias OnticWeb.ThreadLive.{Entries, Remote, Thread}
@@ -35,6 +36,11 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   @flags ~w(shell? script? write? mono? created? plumbing? made? called_off?)a
   @statuses ~w(queued running completed failed denied stopped waiting held)a
 
+  # What `Ontic.Activity.words/1` reads.
+  @step ~w(verb running target prep called_off? made? status)a
+  @receipt_numbers ~w(retained brief read cited decisions changed)a
+  @receipt_refs ~w(cited_refs context_refs changed_cited_refs changed_context_refs)a
+
   @work_texts ~w(work_id name agent_type call_id summary command every last_action model effort)a
   @work_numbers ~w(tool_uses tokens duration_ms rounds)a
   @work_times ~w(started_at ended_at next_at last_at)a
@@ -47,10 +53,16 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   @doc """
   The turn `run_id` of `thread`, or the running or newest one of its conversation for nil, as
   JSON. A link that serves `only` one domain finds none in what `Remote.page/2` keeps from it.
+  The facts the turn wrote and cited go along as far as `focus` reaches, what the asking key
+  serves, and a call that wrote one outside it stays here.
   """
-  @spec turn(Thread.t(), String.t() | nil, atom()) :: map() | nil
-  def turn(%Thread{} = thread, run_id, only) do
-    find(thread, Runtime.lookup(thread.key), run_id, nil, only, @windows)
+  @spec turn(Thread.t(), String.t() | nil, atom(), OnticWeb.DomainFocus.focus() | :none) ::
+          map() | nil
+  def turn(%Thread{} = thread, run_id, only, focus \\ :none) do
+    id = Runtime.lookup(thread.key)
+
+    with %{} = run <- find(thread, id, run_id, nil, only, @windows),
+         do: run |> scoped(thread, id, focus) |> cited(focus) |> run_json()
   end
 
   defp find(_thread, _id, _run_id, _window, _only, 0), do: nil
@@ -66,10 +78,40 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
         else: runs |> Enum.reverse() |> Enum.find(&Entries.tally/1)
 
     cond do
-      run -> run |> Entries.with_live(state, run == newest) |> run_json()
+      run -> Entries.with_live(run, state, run == newest)
       cursor -> find(thread, id, run_id, cursor, only, left - 1)
       true -> nil
     end
+  end
+
+  # The facts its calls wrote that the link may read, as the turn's own page scopes them.
+  defp scoped(run, thread, id, focus) do
+    case for(%{detail_refs: refs} <- run.calls, do: refs) do
+      [] ->
+        run
+
+      refs ->
+        refs = refs |> List.flatten() |> Enum.uniq()
+        session = writer(run) || id || (Remote.session(thread, id) || %{})[:id]
+        visible = for ref <- refs, session != nil, focus != :none, do: {session, ref}
+        visible = Evidence.visible_writes(visible, focus)
+        allowed = Enum.filter(refs, &MapSet.member?(visible, {session, &1}))
+        Map.put(run, :write_scope, %{visible: allowed, focus: focus, refs: refs})
+    end
+  end
+
+  defp writer(%{turn_key: {session, _seq}}), do: session
+  defp writer(_run), do: nil
+
+  # What it cited and had in its context, with the words of each fact.
+  defp cited(run, focus) do
+    key = run[:turn_key]
+    receipt = if key && focus != :none, do: Evidence.receipts([key], focus)[key]
+    read = if receipt, do: receipt.cited_refs ++ receipt.context_refs, else: []
+    refs = Enum.uniq(Entries.run_refs(run) ++ read)
+    facts = if focus == :none, do: %{}, else: Thread.facts(refs, nil, focus)
+    facts = Map.new(facts, fn {ref, fact} -> {ref, Remote.fact_json(fact)} end)
+    Map.merge(run, %{receipt: receipt, facts: facts})
   end
 
   @doc """
@@ -160,9 +202,24 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
 
   @doc """
   What `id`, a piece of the program's own work in `thread`, holds, as JSON:
-  the end of what a `"job"` printed, or an agent's transcript.
+  the end of what a `"job"` printed, or an agent's transcript. A `"thought"` is all the running
+  turn has thought so far.
   """
   @spec work(Thread.t(), String.t(), String.t() | nil) :: map()
+  def work(%Thread{} = thread, _id, "thought") do
+    live = Runtime.lookup(thread.key)
+
+    case live && Remote.join(live) do
+      {%{thought: %{text: text}}, _entries, _status, _late?} ->
+        size = byte_size(text)
+        output = String.byte_slice(text, max(size - @output_max, 0), @output_max)
+        %{"state" => "ok", "output" => output, "truncated" => size > @output_max}
+
+      _over ->
+        %{"state" => "gone"}
+    end
+  end
+
   def work(%Thread{} = thread, id, kind) do
     session = Remote.session(thread, Runtime.lookup(thread.key))
 
@@ -239,27 +296,43 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     }
   end
 
+  @doc "A finished step of the running turn, as the work row says it."
+  @spec step_json(map()) :: map()
+  def step_json(call),
+    do: call |> Map.take(@step) |> Map.reject(fn {_key, value} -> value in [nil, false] end)
+
+  @doc "How many facts a turn cited, and which of them changed since, as JSON."
+  @spec receipt_json(map()) :: map()
+  def receipt_json(receipt),
+    do:
+      Map.take(receipt, [:cited, :decisions, :changed, :changed_cited_refs, :changed_context_refs])
+
   @doc false
   def run_json(run) do
+    shown = Entries.run_refs(run)
+
     %{
       "id" => run.id,
       "at" => run.at,
       "since" => run[:since],
       "done" => run[:done?] != false,
-      "calls" => run |> Entries.visible_calls() |> Enum.map(&call_json/1),
+      "calls" => run |> Entries.visible_calls() |> Enum.map(&call_json(&1, shown)),
       "subagents" => for(item <- run[:subagents] || [], do: work_json(item)),
       "jobs" => for(item <- run[:jobs] || [], do: work_json(item)),
       "sources" => for(item <- run[:evidence] || [], do: Map.take(item, [:ref, :what])),
-      "plan" => run[:plan] || []
+      "plan" => run[:plan] || [],
+      "facts" => run[:facts] || %{},
+      "receipt" => run[:receipt] && Map.take(run.receipt, @receipt_numbers ++ @receipt_refs)
     }
   end
 
-  defp call_json(call) do
+  defp call_json(call, shown) do
     call
     |> Map.take(
       @texts ++ @numbers ++ @flags ++ [:family, :status, :started_at, :ended_at, :paths]
     )
     |> Map.put(:key, :erlang.phash2(call.key))
+    |> Map.put(:refs, for(ref <- Map.get(call, :refs, []), ref in shown, do: ref))
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
 
@@ -297,6 +370,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       subagents: rows(json["subagents"]),
       jobs: rows(json["jobs"]),
       plan: Activity.plan_steps(%{"plan" => json["plan"]}) || [],
+      facts: Remote.cited_facts(json["facts"]),
+      receipt: receipt(json["receipt"]),
       evidence:
         for(
           %{"ref" => ref} = item when is_binary(ref) <- list(json["sources"]),
@@ -304,6 +379,20 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
         )
     }
   end
+
+  @doc "What a turn cited, as another machine sent it whole or as its evidence line marks it."
+  @spec receipt(term()) :: map() | nil
+  def receipt(%{} = json) do
+    numbers = Map.new(@receipt_numbers, &{&1, number(json[Atom.to_string(&1)]) || 0})
+    Map.merge(numbers, Map.new(@receipt_refs, &{&1, texts(json[Atom.to_string(&1)])}))
+  end
+
+  def receipt(_none), do: nil
+
+  @doc "The step another machine finished last, for `Ontic.Activity.words/1`."
+  @spec step(term()) :: map() | nil
+  def step(%{} = json), do: call_words(json)
+  def step(_none), do: nil
 
   @doc "The helpers another machine sent, or nil from one on an older Ontic that names none."
   @spec asked(map()) :: [map()] | nil
@@ -419,13 +508,14 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     |> Map.merge(fields(json, @numbers, &number/1))
     |> Map.merge(Map.new(@flags, &{&1, json[Atom.to_string(&1)] == true}))
     |> Map.merge(
-      case for(path <- list(json["paths"]), is_binary(path), do: path) do
+      case texts(json["paths"]) do
         [] -> %{}
         paths -> %{paths: paths}
       end
     )
     |> Map.merge(%{
       key: json["key"],
+      refs: texts(json["refs"]),
       family: family(json["family"]),
       icon: icon(json["icon"]),
       status: status(json["status"]),
@@ -466,6 +556,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   defp icon(_none), do: "hero-wrench-micro"
 
   defp list(value), do: if(is_list(value), do: value, else: [])
+  defp texts(value), do: for(text <- list(value), is_binary(text), do: text)
   defp text(value), do: if(is_binary(value), do: value)
   defp number(value), do: if(is_integer(value), do: value)
 
