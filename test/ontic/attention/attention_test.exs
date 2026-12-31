@@ -216,6 +216,40 @@ defmodule Ontic.AttentionTest do
     end
   end
 
+  describe "a ticket for later" do
+    @tag spec: "ontic.attention.flagged_list"
+    @tag spec: "ontic.attention.scn.flagged_for_later"
+    test "a deferred or blocked ticket leaves the list until its day or its blocker comes" do
+      %{"triage" => triage} = boards(["triage"])
+      mcpd!(fn -> [] end)
+      flagged = &Map.merge(ticket(&1, &1, ["needs-owner"]), &2)
+      question = %{"comments" => [%{"text" => "Decision request: Keep both?"}]}
+      on = &%{"status" => "deferred", "defer_until" => &1}
+
+      tickets = [
+        flagged.("bw-now", %{}),
+        flagged.("bw-later", Map.merge(on.("2999-01-15"), question)),
+        flagged.("bw-came", on.("2026-01-15")),
+        flagged.("bw-no-day", %{"status" => "deferred"}),
+        flagged.("bw-blocked", %{"blocked_by" => ["bw-first"]}),
+        flagged.("bw-asks", Map.put(question, "blocked_by", ["bw-first"]))
+      ]
+
+      first = ticket("bw-first", "comes first", [])
+      fake_bw!(%{triage => [first | tickets]})
+      shown = fn -> Enum.sort(for r <- Attention.refresh().flagged, do: r.data.ticket.id) end
+
+      assert shown.() == ["bw-asks", "bw-came", "bw-no-day", "bw-now"]
+      # The tickets page and the source keep them all.
+      assert {:ok, all} = Bw.read()
+      assert length(all) == 6
+
+      put_tickets(triage, [%{first | "status" => "closed"} | tickets])
+      assert "bw-blocked" in shown.()
+      refute "bw-later" in shown.()
+    end
+  end
+
   describe "refresh" do
     @tag spec: "ontic.attention.refresh_cadence"
     @tag spec: "ontic.attention.scn.cron_and_mount"

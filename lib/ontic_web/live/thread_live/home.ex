@@ -76,7 +76,6 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.Sessions.Session
   alias Ontic.Workers.Commitment
   alias OnticWeb.AgentLive.Grid
-  alias OnticWeb.TicketComponents
   alias OnticWeb.Components.{CardChat, HomeOpsComponents}
   alias OnticWeb.InstancesComponents
   alias OnticWeb.{DomainFocus, ObjectComponents, SnoozeMenu, ThreadComponents, ThreadLive}
@@ -635,10 +634,10 @@ defmodule OnticWeb.ThreadLive.Home do
     socket =
       case result do
         {:ok, {:ok, _ack}} when what == "remove_flag" ->
-          socket |> settled() |> toast("Flag removed.", "flag:" <> key)
+          socket |> settled() |> toast("Your label is off.", "flag:" <> key)
 
         {:ok, {:ok, pm}} ->
-          socket |> settled() |> put_flash(:info, "Asked #{pm.name} for the question.")
+          socket |> settled() |> put_flash(:info, "Asked #{pm.name} what it needs.")
 
         {:ok, {:error, reason}} ->
           put_flash(socket, :error, message(reason))
@@ -647,7 +646,7 @@ defmodule OnticWeb.ThreadLive.Home do
           put_flash(
             socket,
             :error,
-            "That did not finish. The ticket is still flagged. Try again."
+            "That did not finish. The ticket still has your label. Try again."
           )
       end
 
@@ -2053,7 +2052,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp tap(_event, _params, socket), do: socket
 
-  defp undone("flag:" <> _key), do: "Undone. The ticket is flagged again."
+  defp undone("flag:" <> _key), do: "Undone. The ticket has your label again."
   defp undone(_change_id), do: "Undone. It's back under Waiting on you."
 
   # No ledger change records a commitment, so its toast names the commitment.
@@ -2945,8 +2944,8 @@ defmodule OnticWeb.ThreadLive.Home do
   def remote_text("allow_once", instance), do: "Allowed once on #{instance}."
   def remote_text("raise_limit", instance), do: "Allowed, and raised the limit on #{instance}."
   def remote_text("thumbs_up", instance), do: "Thumbs up on #{instance}."
-  def remote_text("remove_flag", instance), do: "Flag removed on #{instance}."
-  def remote_text("ask_question", instance), do: "Asked the PM on #{instance} for the question."
+  def remote_text("remove_flag", instance), do: "Your label is off on #{instance}."
+  def remote_text("ask_question", instance), do: "Asked the agent on #{instance} what it needs."
   def remote_text("mark_handled", instance), do: "Marked handled on #{instance}."
   def remote_text("clear", instance), do: "Cleared on #{instance}."
   def remote_text("settle", instance), do: "Settled on #{instance}."
@@ -3892,6 +3891,8 @@ defmodule OnticWeb.ThreadLive.Home do
   attr :busy, :list, required: true, doc: "the rows whose tap still runs"
 
   defp flagged(assigns) do
+    assigns = assign(assigns, count: length(assigns.attention.flagged))
+
     ~H"""
     <details
       id="waiting-flagged"
@@ -3901,8 +3902,8 @@ defmodule OnticWeb.ThreadLive.Home do
       <summary class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 px-4 font-semibold text-graphite hover:text-ink max-desk:px-0 desk:min-h-(--o-control-sm)">
         <.icon name="hero-flag-micro" class="size-4 shrink-0 text-icon" />
         <span>
-          <span id="waiting-flagged-count">{length(@attention.flagged)}</span>
-          {if(length(@attention.flagged) == 1, do: "ticket", else: "tickets")} flagged for you
+          <span id="waiting-flagged-count">{@count}</span>
+          {if(@count == 1, do: "ticket", else: "tickets")} {flagged_words(@attention.flagged)}
         </span>
         <.icon
           name="hero-chevron-right-micro"
@@ -3920,6 +3921,24 @@ defmodule OnticWeb.ThreadLive.Home do
     </details>
     """
   end
+
+  # What the tickets of the line have. An older release there does not say whether one holds a
+  # question, so of that the line claims nothing.
+  defp flagged_words(rows) do
+    questions = Enum.map(rows, &question/1)
+    asking = Enum.count(questions, &(&1 not in [nil, ""]))
+    have = if length(rows) == 1, do: "has", else: "have"
+
+    cond do
+      asking == length(rows) -> "#{have} a question for you"
+      asking > 0 -> "have your label, #{asking} with a question"
+      nil in questions -> "#{have} your label"
+      true -> "#{have} your label but no question"
+    end
+  end
+
+  defp question(%Row{source: :peer, data: %{meta: meta}}), do: meta[:question]
+  defp question(%Row{data: %{ticket: ticket}}), do: ticket.question || ""
 
   attr :row, Row, required: true
   attr :decision, :any, required: true, doc: "what became of a tap for a linked machine"
@@ -3939,9 +3958,9 @@ defmodule OnticWeb.ThreadLive.Home do
           <p class="wrap-anywhere text-body-sm text-ink">
             {index_title(@row)} <.ref_after :if={@ref} ref={@ref} />
           </p>
-          <p :if={@asked} class="wrap-anywhere text-meta text-ink-2">{@asked}</p>
+          <p :if={@asked not in [nil, ""]} class="wrap-anywhere text-meta text-ink-2">{@asked}</p>
           <p :if={@asked_at} id={"flagged-" <> @row.id <> "-asked"} class="text-graphite">
-            You asked for the question {Stamp.at(@asked_at)}.
+            You asked its agent {Stamp.at(@asked_at)}.
           </p>
           <p :if={is_binary(@decision)} class="text-meta text-ink">{@decision}</p>
           <.instance_tag
@@ -3958,7 +3977,7 @@ defmodule OnticWeb.ThreadLive.Home do
             class="max-desk:px-2"
             {@open}
           >
-            Open
+            Open ticket
           </.button>
           <.button
             :for={{what, label} <- @acts}
@@ -3981,8 +4000,8 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   @flag_acts [
-    {"ask_question", "Ask for the question"},
-    {"remove_flag", "Remove flag"}
+    {"ask_question", "Ask its agent what it needs"},
+    {"remove_flag", "Take my label off"}
   ]
 
   # What a flagged ticket's row reads and offers, for one of this machine and for a linked one.
@@ -3991,21 +4010,20 @@ defmodule OnticWeb.ThreadLive.Home do
 
     %{
       ref: meta[:ref],
-      asked: nil,
+      asked: question(row),
       asked_at: meta[:asked_at],
       open: if(meta[:link], do: %{href: meta.link, target: "_blank", rel: "noopener noreferrer"}),
       acts: Enum.filter(@flag_acts, fn {what, _label} -> what in offered end)
     }
   end
 
-  defp flag_of(%Row{data: %{ticket: ticket} = data}) do
+  defp flag_of(%Row{data: %{ticket: ticket} = data} = row) do
     board = Ontic.Bw.Store.board(ticket.board)
-    detail = if board, do: Ontic.Bw.Store.get_detail(ticket.board, ticket.id)
     ask? = data.ask? and data.asked_at == nil
 
     %{
       ref: ticket.id,
-      asked: detail && TicketComponents.asked(detail),
+      asked: question(row),
       asked_at: data.asked_at,
       open: if(board, do: %{navigate: ~p"/tickets/#{board.slug}/#{ticket.id}"}),
       acts:

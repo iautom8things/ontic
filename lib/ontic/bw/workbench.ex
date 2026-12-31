@@ -233,7 +233,8 @@ defmodule Ontic.Bw.Workbench do
   defp status?(_row, "all"), do: true
   defp status?(%{ticket: ticket}, status), do: ticket["status"] == status
 
-  defp deferred?(ticket, today) do
+  @doc "Deferred to a day after `today`."
+  def deferred?(ticket, today) do
     case ticket["defer_until"] do
       value when is_binary(value) and value != "" ->
         case Date.from_iso8601(String.slice(value, 0, 10)) do

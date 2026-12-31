@@ -660,7 +660,7 @@ defmodule OnticWeb.HomeTest do
   end
 
   @tag spec: "ontic.attention.flagged_list"
-  test "a ticket of a project that another machine leads has no Ask for the question", %{
+  test "a ticket of a project that another machine leads cannot ask its agent", %{
     conn: conn
   } do
     config = Ontic.TestTmp.dir!("fleet-config")
@@ -685,7 +685,7 @@ defmodule OnticWeb.HomeTest do
     Attention.refresh()
     view = home(conn)
     row = "#flagged-" <> flag().id
-    assert has_element?(view, row <> "-remove_flag", "Remove flag")
+    assert has_element?(view, row <> "-remove_flag", "Take my label off")
     refute has_element?(view, row <> "-ask_question")
     assert {:error, :no_pm} = Attention.ask_question(flag())
   end
@@ -723,15 +723,15 @@ defmodule OnticWeb.HomeTest do
     refute has_element?(view, "#home-lead")
     refute has_element?(view, "[id^='waiting-row-']")
 
-    assert has_element?(view, "#waiting-flagged summary", ~r/1\s+ticket flagged for you/)
+    assert has_element?(view, "#waiting-flagged summary", ~r/1\s+ticket\s+has a question for you/)
     assert has_element?(view, "#waiting-flagged-count", "1")
     assert has_element?(view, row, "breaker thresholds")
     assert has_element?(view, row, "bw-2x8")
     assert has_element?(view, row, "Is 5% right?")
-    assert has_element?(view, row <> "-open[href$='/bw-2x8']", "Open")
+    assert has_element?(view, row <> "-open[href$='/bw-2x8']", "Open ticket")
     refute has_element?(view, row, "Mark handled")
 
-    view |> element(row <> "-ask_question", "Ask for the question") |> render_click()
+    view |> element(row <> "-ask_question", "Ask its agent what it needs") |> render_click()
     render_async(view)
 
     pm = Ontic.Agents.get("triage-pm")
@@ -739,11 +739,12 @@ defmodule OnticWeb.HomeTest do
     [prompt] = prompts(log, pm)
     assert prompt["text"] =~ "Ticket bw-2x8 on the board #{triage} is flagged"
     assert prompt["text"] =~ "decisions.ask"
+    assert prompt["text"] =~ "defer it with bw.update"
     refute prompt["text"] =~ "breaker thresholds"
     refute_received {:mcpd, :tools_call, _call}
 
     # It stays in the list, says so, and no tap asks again, from an old page either.
-    assert has_element?(view, row <> "-asked", "You asked for the question")
+    assert has_element?(view, row <> "-asked", "You asked its agent")
     refute has_element?(view, row <> "-ask_question")
     before = put_in(flag().data.asked_at, nil)
     assert {:ok, _pm} = Attention.ask_question(before)
@@ -755,11 +756,17 @@ defmodule OnticWeb.HomeTest do
     history!(triage, "bw-2x8", "label bw-2x8 +needs-owner", "2026-12-05T09:20:00Z")
     Attention.refresh()
     assert flag().data.asked_at == nil
+
+    assert has_element?(
+             home(conn),
+             "#waiting-flagged summary",
+             ~r/ticket\s+has your label but no question/
+           )
   end
 
   @tag spec: "ontic.attention.flagged_list"
   @tag spec: "ontic.attention.scn.flag_removed"
-  test "Remove flag takes the label off the ticket, with Undo, and a refusal keeps it in the list",
+  test "Take my label off takes it off the ticket, with Undo, and a refusal keeps it in the list",
        %{conn: conn} do
     triage = board()
     labels = ["bug", "needs-owner"]

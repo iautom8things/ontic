@@ -1780,55 +1780,6 @@ defmodule OnticWeb.TicketComponents do
 
   defp word(value), do: value |> String.replace("_", " ") |> String.capitalize()
 
-  @doc """
-  The question an agent wrote in a comment when it flagged the ticket for the owner, or nil:
-  the newest comment line marked as one, such as "Decision request: ...".
-  """
-  @spec asked(map()) :: String.t() | nil
-  def asked(ticket) do
-    labels = Enum.map_join(Ontic.Identity.board_labels(), "|", &Regex.escape/1)
-
-    marker =
-      ~r/^[-#*>\x60 ]*(?:decision request|decision needed|ask|question|#{labels})[*\x60 ]*[:–—-]\s*[* ]*(.+)/imu
-
-    (ticket["comments"] || [])
-    |> Enum.reverse()
-    |> Enum.sort_by(&comment_time/1, :desc)
-    |> Enum.find_value(fn comment ->
-      with [ask] <-
-             Regex.run(marker, comment["text"] || comment["body"] || "", capture: :all_but_first),
-           excerpt when excerpt != "" <- plain_excerpt(ask) do
-        if String.length(excerpt) > 280, do: String.slice(excerpt, 0, 279) <> "…", else: excerpt
-      else
-        _ -> nil
-      end
-    end)
-  end
-
-  defp plain_excerpt(text) when is_binary(text) and text != "" do
-    with {:ok, document} <- MDEx.parse_document(text) do
-      nodes =
-        case Enum.find(document, &match?(%MDEx.Paragraph{}, &1)) do
-          nil -> document
-          paragraph -> %MDEx.Document{nodes: [paragraph]}
-        end
-
-      nodes
-      |> Enum.map_join(fn
-        %MDEx.Text{literal: text} -> text
-        %MDEx.Code{literal: text} -> text
-        %MDEx.SoftBreak{} -> " "
-        %MDEx.LineBreak{} -> " "
-        _ -> ""
-      end)
-      |> String.trim()
-    else
-      _ -> ""
-    end
-  end
-
-  defp plain_excerpt(_text), do: ""
-
   defp description_preview(text, false) when byte_size(text) > @description_cap do
     case :unicode.characters_to_binary(binary_part(text, 0, @description_cap)) do
       {:incomplete, valid, _tail} -> valid
