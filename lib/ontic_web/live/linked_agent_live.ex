@@ -8,15 +8,18 @@ defmodule OnticWeb.LinkedAgentLive do
   """
   use OnticWeb, :live_view
 
-  import OnticWeb.AgentComponents, only: [card: 1, held_tools: 2]
+  import OnticWeb.AgentComponents,
+    only: [card: 1, held_tools: 2, standing_loop_sheet: 1, standing_loops_card: 1]
+
+  import OnticWeb.AgentLive.Loops, only: [is_draft: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1, page: 1, page_head: 1]
 
-  alias Ontic.Agents.Icon
+  alias Ontic.Agents.{Blueprints, Icon}
   alias Ontic.Fleet.Remote
   alias Ontic.Harness.Models
-  alias OnticWeb.AgentLive.Diff
+  alias OnticWeb.AgentLive.{Diff, Loops}
   alias OnticWeb.Components.LinkedAgentSheet
-  alias OnticWeb.LinkedAgents
+  alias OnticWeb.{LinkedAgents, LinkedScheduleEdits, LinkedSchedules}
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.RemoteAgent
 
@@ -31,7 +34,8 @@ defmodule OnticWeb.LinkedAgentLive do
          error: nil,
          open: %{},
          editing: false,
-         restoring: nil
+         restoring: nil,
+         loop_sheet: nil
        )}
 
   @impl Phoenix.LiveView
@@ -39,7 +43,7 @@ defmodule OnticWeb.LinkedAgentLive do
     {:noreply,
      socket
      |> assign(instance: instance, slug: slug, agent: nil, error: nil, open: %{}, said: nil)
-     |> assign(editing: false, restoring: nil)
+     |> assign(editing: false, restoring: nil, loop_sheet: nil)
      |> read()}
   end
 
@@ -112,7 +116,63 @@ defmodule OnticWeb.LinkedAgentLive do
     end
   end
 
+  def handle_event(event, params, %{assigns: %{agent: %{loops: %{role: role}}} = now} = socket)
+      when is_draft(event),
+      do: {:noreply, assign(socket, loop_sheet: Loops.draft(event, params, now.loop_sheet, role))}
+
+  def handle_event("save_loop", %{"loop" => params}, %{assigns: %{loop_sheet: %{}}} = socket),
+    do: {:noreply, save_loop(socket, params, [])}
+
+  def handle_event("save_loop_anyway", _params, %{assigns: %{loop_sheet: %{}}} = socket),
+    do: {:noreply, save_loop(socket, %{}, allow_secret: true)}
+
+  def handle_event("toggle_routine", %{"id" => id}, %{assigns: %{agent: %{loops: %{}}}} = socket) do
+    case Enum.find(socket.assigns.agent.loops.routines, &(&1.id == id)) do
+      nil ->
+        {:noreply, socket}
+
+      %{enabled: true, name: name} ->
+        {:noreply, tap_loop(socket, "routine", id, "off", "Paused #{name}")}
+
+      %{name: name} ->
+        {:noreply, tap_loop(socket, "routine", id, "on", "Resumed #{name}")}
+    end
+  end
+
+  def handle_event("stop_watch", %{"id" => id}, %{assigns: %{agent: %{loops: %{}}}} = socket) do
+    case Enum.find(socket.assigns.agent.loops.watches, &(&1.id == id)) do
+      nil ->
+        {:noreply, socket}
+
+      %{label: label} ->
+        {:noreply, tap_loop(socket, "watch", id, "stop", "Stopped watch #{label}")}
+    end
+  end
+
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  # Sent once: a second Save waits for the answer to the first.
+  defp save_loop(%{assigns: %{loop_sheet: %{saving?: true}}} = socket, _params, _opts), do: socket
+
+  defp save_loop(socket, params, opts) do
+    %{instance: instance, slug: slug, agent: %{loops: %{agent_id: id}}} = socket.assigns
+    sheet = Loops.fill(socket.assigns.loop_sheet, params)
+
+    socket
+    |> assign(loop_sheet: %{sheet | saving?: true})
+    |> start_async({:loop_saved, instance, slug, sheet.ref}, fn ->
+      LinkedScheduleEdits.save(instance, "routine", {nil, Loops.attrs(sheet, id)}, opts)
+    end)
+  end
+
+  defp tap_loop(socket, kind, id, action, said) do
+    %{instance: instance, slug: slug} = socket.assigns
+    ask = %{"kind" => kind, "id" => id, "action" => action}
+
+    start_async(socket, {:loop_tapped, instance, slug, said}, fn ->
+      LinkedSchedules.act(%{instance: instance}, ask)
+    end)
+  end
 
   # The sheet is closed, and what it saved is on the page then.
   @impl Phoenix.LiveView
@@ -140,7 +200,15 @@ defmodule OnticWeb.LinkedAgentLive do
   # What was read stays when a later read fails, but not when that machine shows it no more.
   defp answered({:agent, _instance, _slug}, {:error, why}, socket) do
     if socket.assigns.agent == nil or LinkedAgents.gone?(why),
-      do: assign(socket, agent: nil, error: why, open: %{}, said: nil, editing: false),
+      do:
+        assign(socket,
+          agent: nil,
+          error: why,
+          open: %{},
+          said: nil,
+          editing: false,
+          loop_sheet: nil
+        ),
       else: unread(socket, why, "what it is now is")
   end
 
@@ -155,6 +223,43 @@ defmodule OnticWeb.LinkedAgentLive do
       end
 
     socket |> assign(said: said, restoring: nil) |> read()
+  end
+
+  # Only the sheet that saved closes. They can have opened it anew since.
+  defp answered({:loop_saved, instance, _slug, ref}, answer, socket) do
+    asked? = match?(%{ref: ^ref}, socket.assigns.loop_sheet)
+
+    socket =
+      case answer do
+        {:ok, routine} ->
+          socket
+          |> assign(loop_sheet: if(!asked?, do: socket.assigns.loop_sheet))
+          |> put_flash(:info, "Added routine #{routine.name} on #{instance}.")
+
+        {:refused, why} when asked? ->
+          update(socket, :loop_sheet, &Loops.refused(&1, why))
+
+        {:error, why} when asked? ->
+          update(socket, :loop_sheet, &Loops.refused(&1, loop_words(why, instance)))
+
+        {:refused, _why} ->
+          put_flash(socket, :error, "#{instance} did not add the routine.")
+
+        {:error, why} ->
+          put_flash(socket, :error, loop_words(why, instance))
+      end
+
+    read(socket)
+  end
+
+  defp answered({:loop_tapped, instance, _slug, said}, answer, socket) do
+    socket =
+      case answer do
+        :ok -> put_flash(socket, :info, "#{said} on #{instance}.")
+        {:error, why} -> put_flash(socket, :error, loop_words(why, instance))
+      end
+
+    read(socket)
   end
 
   defp answered({:versions, _instance, _slug, from}, {:ok, more}, socket) do
@@ -178,6 +283,11 @@ defmodule OnticWeb.LinkedAgentLive do
 
   defp unread(socket, why, what),
     do: assign(socket, said: LinkedAgents.why(why, socket.assigns.instance, what))
+
+  defp loop_words(why, _instance) when is_binary(why), do: why
+
+  defp loop_words(_no_answer, instance),
+    do: "#{instance} did not answer. Look before you try again."
 
   defp no_more(socket),
     do: "#{socket.assigns.instance} lets this agent be changed only there now. Nothing was saved."
@@ -253,6 +363,12 @@ defmodule OnticWeb.LinkedAgentLive do
         </.empty_state>
         <.body :if={@agent} agent={@agent} instance={@instance} open={@open} said={@said} />
       </.page>
+      <.standing_loop_sheet
+        :if={@loop_sheet && @agent && @agent.loops}
+        agent={@agent}
+        sheet={@loop_sheet}
+        suggested={Blueprints.suggested_loops(@agent.loops.role)}
+      />
       <.live_component
         :if={@editing}
         module={LinkedAgentSheet}
@@ -350,8 +466,19 @@ defmodule OnticWeb.LinkedAgentLive do
             <li :for={line <- lines}>{line}</li>
           </ul>
         </.card>
+        <.standing_loops_card
+          :if={@agent.loops}
+          agent={@agent}
+          routines={@agent.loops.routines}
+          watches={@agent.loops.watches}
+        />
         <p id="linked-agent-rest" class="px-1 text-meta text-graphite">
-          Its standing loops, what it was sent and your own MCP servers for it are on {@instance}.
+          {if @agent.edits?,
+            do: "What it was sent is on",
+            else: "What it was sent and your own MCP servers for it are on"} {@instance}.
+          <span :if={!@agent.loops and @agent.edits? != nil}>
+            To see its standing loops, update Ontic on {@instance}.
+          </span>
           <span :if={@agent.edits? == nil}>
             To change it from here, update Ontic on {@instance}.
           </span>

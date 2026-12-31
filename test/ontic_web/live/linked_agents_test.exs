@@ -3,15 +3,18 @@ defmodule OnticWeb.LinkedAgentsTest do
   # its own peer routes, so both ends run.
   use OnticWeb.ConnCase, async: true
 
+  import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
   alias Ontic.Fleet.Remote
   alias Ontic.Agents.Version
   alias Ontic.Mcp.Mounts
   alias Ontic.Projects.Project
+  alias Ontic.Schedules.Schedule
+  alias Ontic.Watches.Watch
   alias Ontic.{Agents, Domains, FleetStub, HostCatalog, Instances, OwnServers, Projects}
   alias Ontic.{Repo, TestEnv, Threads, ToolsHelpers}
-  alias OnticWeb.AgentLive
+  alias OnticWeb.{AgentLive, LinkedScheduleEdits}
 
   @moduletag :web_pages
   @moduletag spec: "ontic.agents.linked_pages"
@@ -229,6 +232,179 @@ defmodule OnticWeb.LinkedAgentsTest do
       assert has_element?(page, "#linked-agent-away", unquote(words))
       refute page |> element("#main") |> render() =~ c.work.name
       assert %{version: 1} = Agents.get(c.work.agent.slug)
+    end
+  end
+
+  describe "standing loops" do
+    @describetag spec: "ontic.agents.linked_loops"
+
+    # Two agents alike, one for the page here and one for the page over the link.
+    setup c do
+      {:ok, _} = Agents.update(:owner, c.work.agent, %{blueprint_role: "project_pm"}, 1)
+      watch!(c.work, "Check the tide")
+      watch!(c.personal, "Check the garden")
+      :ok
+    end
+
+    defp watch!(%{agent: agent, project: project}, label) do
+      version = Agents.current_version(Agents.get(agent.slug))
+
+      session =
+        Repo.insert!(%Ontic.Sessions.Session{
+          agent_id: agent.id,
+          agent_version_id: version.id,
+          kind: :chat,
+          harness: version.harness,
+          model: version.model,
+          profile: version.profile,
+          domain: project.domain,
+          project_id: project.id,
+          status: :running
+        })
+
+      asked = %{"kind" => "interval", "label" => label, "interval_seconds" => 600}
+      {:ok, watch} = Ontic.Watches.create(session, asked)
+      watch
+    end
+
+    defp attach(view, fields) do
+      view |> form("#standing-loop-form", %{"loop" => fields}) |> render_submit()
+      settle(view)
+    end
+
+    # A tap is asked there, and then the page reads again.
+    defp settle(view) do
+      render_async(view, 5_000)
+      render_async(view, 5_000)
+    end
+
+    defp routine(agent, name), do: Repo.get_by(Schedule, agent_id: agent.id, name: name)
+
+    test "are added, paused and stopped the same here and on annex", c do
+      annex!()
+      agent = c.work.agent
+      [watch] = Repo.all(from w in Watch, where: w.created_by_agent_id == ^agent.id)
+      here = open(c.conn, "/agents/" <> agent.slug)
+      there = open(c.conn, "/instances/annex/agents/" <> agent.slug)
+
+      made =
+        for {view, name} <- [{here, "Morning sweep"}, {there, "Evening sweep"}] do
+          assert has_element?(view, "#agent-watch-" <> watch.id, "Check the tide")
+          view |> element("#add-standing-loop") |> render_click()
+          view |> element("#loop-preset-0", "Weekday morning project brief") |> render_click()
+
+          view
+          |> element("#standing-loop-form")
+          |> render_change(%{"loop" => %{"cadence" => "weekly"}})
+
+          attach(view, %{"name" => name, "weekday" => "3", "time" => "08:30"})
+          refute has_element?(view, "#standing-loop-sheet")
+
+          routine = routine(agent, name)
+          assert has_element?(view, "#agent-routine-" <> routine.id, name)
+          assert has_element?(view, "#toggle-routine-#{routine.id}[aria-checked=true]")
+          view |> element("#toggle-routine-" <> routine.id) |> render_click()
+          settle(view)
+          assert has_element?(view, "#toggle-routine-#{routine.id}[aria-checked=false]")
+          Map.take(Repo.reload!(routine), [:cron, :prompt, :delivery, :domain, :enabled])
+        end
+
+      assert [%{cron: "30 8 * * 3", enabled: false} = one, one] = made
+
+      there |> element("#stop-watch-" <> watch.id) |> render_click()
+      settle(there)
+      refute has_element?(there, "#agent-watch-" <> watch.id)
+      assert Repo.reload!(watch).status == :cancelled
+    end
+
+    test "keep what they typed when annex refuses, and close when it answers a form left since",
+         c do
+      test = self()
+
+      annex!([:work, :personal], fn
+        %{method: "POST"} = conn ->
+          send(test, {:saving, self()})
+          assert_receive answer, 5_000
+
+          if answer == :go,
+            do: there(conn),
+            else: Req.Test.json(conn, %{"refused" => %{"text" => "Not now."}})
+
+        conn ->
+          there(conn)
+      end)
+
+      page = open(c.conn, "/instances/annex/agents/" <> c.work.agent.slug)
+      page |> element("#add-standing-loop") |> render_click()
+      fields = %{"name" => "Sweep", "prompt" => "Look at the tide."}
+      page |> form("#standing-loop-form", %{"loop" => fields}) |> render_submit()
+      assert_receive {:saving, saving}, 5_000
+      assert has_element?(page, "#standing-loop-submit[disabled]", "Saving")
+      send(saving, :no)
+      settle(page)
+      assert has_element?(page, "#standing-loop-error", "Not now.")
+      assert has_element?(page, "#loop-prompt", "Look at the tide.")
+
+      # The answer to a sheet they closed leaves the next one alone.
+      page |> element("#standing-loop-form") |> render_submit()
+      assert_receive {:saving, saving}, 5_000
+      page |> element("#standing-loop-close") |> render_click()
+      page |> element("#add-standing-loop") |> render_click()
+      page |> element("#standing-loop-form") |> render_change(%{"loop" => %{"name" => "Next"}})
+      send(saving, :go)
+      settle(page)
+      assert has_element?(page, "#loop-name[value=Next]")
+      assert %{prompt: "Look at the tide."} = routine = routine(c.work.agent, "Sweep")
+      assert has_element?(page, "#agent-routine-" <> routine.id)
+    end
+
+    for {only, other} <- [work: :personal, personal: :work] do
+      test "a link for #{only} alone reads and changes only those of its own agents", c do
+        annex!([unquote(only)])
+        seen = c[unquote(only)]
+        shut = c[unquote(other)].agent
+
+        [label, hidden] =
+          if unquote(only) == :work,
+            do: ["Check the tide", "Check the garden"],
+            else: ["Check the garden", "Check the tide"]
+
+        # One it made that wakes a thread of the other domain.
+        [mine] = Repo.all(from w in Watch, where: w.created_by_agent_id == ^seen.agent.id)
+        strange = c[unquote(other)].thread.id
+
+        mine
+        |> Map.take([:kind, :status, :interval_seconds, :next_run_at, :expires_at, :domain])
+        |> Map.merge(%{label: "Over the fence", target_type: :thread, target_id: strange})
+        |> Map.merge(%{created_by_agent_id: seen.agent.id, id: Ecto.UUID.generate()})
+        |> then(&Repo.insert!(struct!(Watch, &1)))
+
+        {:ok, json} = Remote.get_agent("annex", seen.agent.slug)
+        assert [%{"label" => ^label}] = json["loops"]["watches"]
+        refute Jason.encode!(json) =~ hidden
+
+        attrs = %{"name" => "Sweep", "prompt" => "Look.", "cron" => "0 9 * * *"}
+
+        save =
+          &LinkedScheduleEdits.save("annex", "routine", {nil, Map.put(attrs, "agent_id", &1)})
+
+        assert {:ok, _routine} = save.(seen.agent.id)
+        assert {:error, "That agent is not there any more."} = save.(shut.id)
+        refute routine(shut, "Sweep")
+      end
+    end
+
+    test "an Ontic that does not send them says to update it", c do
+      annex!([:work, :personal], fn conn ->
+        conn = there(conn)
+        old = conn.resp_body |> Jason.decode!() |> Map.delete("loops")
+        %{conn | resp_body: Jason.encode!(old)}
+      end)
+
+      page = open(c.conn, "/instances/annex/agents/" <> c.work.agent.slug)
+      refute has_element?(page, "#standing-loops")
+      words = "To see its standing loops, update Ontic on annex."
+      assert has_element?(page, "#linked-agent-rest", words)
     end
   end
 

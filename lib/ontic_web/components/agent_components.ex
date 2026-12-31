@@ -1086,8 +1086,9 @@ defmodule OnticWeb.AgentComponents do
           form="standing-loop-form"
           intent={:primary}
           phx-disable-with="Saving"
+          disabled={@sheet.saving?}
         >
-          Attach loop
+          {if @sheet.saving?, do: "Saving", else: "Attach loop"}
         </.button>
       </footer>
     </.sheet>
