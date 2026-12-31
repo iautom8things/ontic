@@ -91,6 +91,8 @@ defmodule Ontic.Jobs.HelperDeliver do
     |> maybe_put("message_id", from[:message_id] || from["message_id"])
     |> maybe_put("council_id", from[:council_id] || from["council_id"])
     |> maybe_put("labels", from[:labels] || from["labels"])
+    |> maybe_put("instance", from[:instance] || from["instance"])
+    |> maybe_put("name", from[:name] || from["name"])
   end
 
   defp decode_from(raw) when is_map(raw) do
@@ -100,6 +102,8 @@ defmodule Ontic.Jobs.HelperDeliver do
     |> maybe_put(:message_id, raw["message_id"])
     |> maybe_put(:council_id, raw["council_id"])
     |> maybe_put(:labels, raw["labels"])
+    |> maybe_put(:instance, raw["instance"])
+    |> maybe_put(:name, raw["name"])
   end
 
   defp maybe_put(map, _key, nil), do: map

@@ -65,7 +65,7 @@ defmodule Ontic.Helpers do
   alias Ontic.{Agents, Domains, Ledger, Pending, Repo, Runtime, Workers}
   alias Ontic.Agents.Version
   alias Ontic.Harness.Models
-  alias Ontic.Helpers.{Guest, Open, Watcher}
+  alias Ontic.Helpers.{Away, Guest, Open, Watcher}
   alias Ontic.Projects.Project
   alias Ontic.Runtime.{Inbox, Places, Profiles, Records}
   alias Ontic.Sessions.{Session, Turn}
@@ -310,7 +310,7 @@ defmodule Ontic.Helpers do
   def max_helpers, do: Ontic.Settings.limit(:helper_max)
 
   defp room(parent, tool, wanted, _args) do
-    running = length(answering(parent.id))
+    running = length(answering(parent.id)) + length(Away.open([parent.id]))
     needed = running + wanted
     limit = cap()
     hard_cap = max_helpers()
@@ -330,6 +330,18 @@ defmodule Ontic.Helpers do
 
         :ok
     end
+  end
+
+  @doc """
+  Runs `fun`, which keeps the place, when session `parent` may have one helper more. One on
+  another machine counts as one here.
+  """
+  @spec reserve(Session.t(), (-> result)) :: {:ok, result} | {:error, String.t()}
+        when result: term()
+  def reserve(parent, fun) do
+    locked(parent, fn ->
+      with :ok <- room(parent, "helpers.ask", 1, %{}), do: {:ok, fun.()}
+    end)
   end
 
   @doc "Ends a direct helper of the calling session without deleting its transcript."
@@ -665,6 +677,30 @@ defmodule Ontic.Helpers do
   end
 
   def settle_completed(_row), do: :pending
+
+  @doc """
+  How helper `row` ended, in the words an agent on another machine reads
+  (`Ontic.Helpers.Guest`), or nil while it goes on.
+  """
+  @spec guest_end(Session.t()) :: String.t() | nil
+  def guest_end(%Session{id: id} = row) do
+    turn = Records.last_turn(id)
+
+    outcome =
+      cond do
+        match?(%{ended_at: %DateTime{}}, turn) and Records.open_turn(id) == nil and
+          Inbox.waiting(id) == [] and (row.status == :ended or Open.list(id) == []) ->
+          recovered_outcome(row, turn)
+
+        row.status == :ended ->
+          {:ended, row.end_reason}
+
+        true ->
+          nil
+      end
+
+    if outcome, do: guest_words("#{label(row)} on #{Ontic.Instances.name()}", outcome)
+  end
 
   defp recovered_outcome(%Session{end_reason: :finished}, %{stop_reason: "finished"}),
     do: {:ended, :finished}
@@ -2138,7 +2174,8 @@ defmodule Ontic.Helpers do
     Pending.undelivered(
       from.message_id,
       String.trim_trailing(said, ".") <> ". The thread that asked could not take it.",
-      from[:session_id] || parent_id
+      # A helper on another machine has no thread here to open.
+      if(from[:instance], do: parent_id, else: from[:session_id] || parent_id)
     )
   end
 

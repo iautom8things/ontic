@@ -23,6 +23,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
   alias Ontic.Fleet.{RemoteNotify, Store}
 
   alias Ontic.Jobs.{
+    AwayHelpers,
     DecisionAnswer,
     EventPoll,
     HoldDeliveryReconcile,
@@ -82,7 +83,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     * threads whose move to another machine was lost on the way, the same;
     * eval runs of linked machines that nobody fetched in time, the same;
     * watched Sentry projects whose clock was lost, the same;
-    * helpers on other machines that did not answer within a day, the same.
+    * helpers on other machines that sessions here wait for (`AwayHelpers`), the same.
   """
   @spec run(DateTime.t()) :: %{
           watches: map(),
@@ -124,7 +125,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     Ontic.Evals.Guests.sweep(now)
     SentryClock.reconcile()
     SentryTicket.reconcile()
-    Ontic.Helpers.Away.give_up(now)
+    AwayHelpers.reconcile(now)
 
     report = %{
       watches: watches,

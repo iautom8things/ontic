@@ -294,7 +294,11 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   def running(nil, _only), do: []
 
   def running(id, only),
-    do: id |> Family.below(see: &Scope.member?(only, &1)) |> Enum.map(& &1.name)
+    do: id |> Family.below(see: &Scope.member?(only, &1)) |> Enum.map(&member_name(&1, only))
+
+  # A link for one domain hears of no third machine.
+  defp member_name(%{label: label}, only) when only != nil, do: label
+  defp member_name(member, _only), do: member.name
 
   @doc """
   Stops what `running/2` names, or with `kind` "helper" its helpers and what those started, and
@@ -306,7 +310,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   def stop_started(id, kind, only) do
     helpers = if kind == "helper", do: [only: :helper], else: []
     {count, left} = Family.stop(id, [see: &Scope.member?(only, &1)] ++ helpers)
-    %{"stopped" => count, "started" => Enum.map(left, & &1.name)}
+    %{"stopped" => count, "started" => Enum.map(left, &member_name(&1, only))}
   end
 
   @doc """
