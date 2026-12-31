@@ -43,10 +43,10 @@ defmodule OnticWeb.Peer.MoveController do
       {:ok, path} ->
         File.mkdir_p!(Path.dirname(path))
         Away.sweep_arriving()
-        File.rm(path)
 
-        {:ok, conn} = File.open(path, [:write, :binary, :exclusive], &save(conn, &1))
-        json(conn, %{"kept" => true})
+        conn
+        |> save(path, "#{path}.#{System.unique_integer([:positive])}")
+        |> json(%{"kept" => true})
 
       :error ->
         refuse(conn, 422, "This move has no id.")
@@ -101,11 +101,20 @@ defmodule OnticWeb.Peer.MoveController do
     conn
   end
 
-  defp save(conn, device) do
+  # The same move can be sent twice at once, so each is written to a file of its own first.
+  defp save(conn, path, part) do
+    {:ok, conn} = File.open(part, [:write, :binary], &write(conn, &1))
+    File.rename!(part, path)
+    conn
+  after
+    File.rm(part)
+  end
+
+  defp write(conn, device) do
     case read_body(conn, length: 1_000_000) do
       {:more, bytes, conn} ->
         :ok = IO.binwrite(device, bytes)
-        save(conn, device)
+        write(conn, device)
 
       {:ok, bytes, conn} ->
         :ok = IO.binwrite(device, bytes)

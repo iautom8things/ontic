@@ -112,6 +112,22 @@ defmodule OnticWeb.Peer.MoveControllerTest do
   end
 
   @tag spec: "ontic.runtime.session.req.thread_away"
+  test "a conversation sent many times at once is kept once and whole" do
+    move = ThreadAway.id()
+    path = Ontic.Threads.Away.arriving(move)
+    words = String.duplicate("zebra", 500_000)
+
+    sent =
+      1..40
+      |> Task.async_stream(fn _ -> keep(move, words).status end, max_concurrency: 40)
+      |> Enum.uniq()
+
+    assert sent == [ok: 200]
+    assert File.read!(path) == words
+    assert Path.wildcard(path <> "*") == [path]
+  end
+
+  @tag spec: "ontic.runtime.session.req.thread_away"
   test "the steps the other machine asks for link the old thread to the new one" do
     {:ok, thread} =
       Threads.create_standalone(
