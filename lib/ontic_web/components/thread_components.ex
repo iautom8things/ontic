@@ -10564,6 +10564,14 @@ defmodule OnticWeb.ThreadComponents do
               />
             </div>
             <.composer_send id="composer-send" />
+            <.icon_button
+              id="composer-stop"
+              icon="hero-stop-mini"
+              label="Stop"
+              tone={:secondary}
+              phx-click="stop"
+            />
+            <%!-- .Composer checks the way that Send takes now. --%>
             <.menu :if={@new_thread} id="composer-more" label="How to send" up class="-ml-1.5">
               <:trigger
                 label="More ways to send"
@@ -10575,6 +10583,7 @@ defmodule OnticWeb.ThreadComponents do
               <:item
                 id="composer-send-here"
                 shortcut="↵"
+                checked
                 on_pick={JS.dispatch("composer:send", to: "#composer")}
               >
                 <span class="min-w-0 flex-1">Send</span>
@@ -10582,6 +10591,7 @@ defmodule OnticWeb.ThreadComponents do
               <:item
                 id="composer-send-new"
                 shortcut="⌘⌥↵"
+                checked
                 on_pick={JS.dispatch("composer:send", to: "#composer", detail: %{new: true})}
               >
                 <span class="grid min-w-0 flex-1">
@@ -10592,13 +10602,6 @@ defmodule OnticWeb.ThreadComponents do
                 </span>
               </:item>
             </.menu>
-            <.icon_button
-              id="composer-stop"
-              icon="hero-stop-mini"
-              label="Stop"
-              tone={:secondary}
-              phx-click="stop"
-            />
           </.composer_card>
         </div>
         <div :if={@harness == :claude} class="desk:hidden">
@@ -10633,7 +10636,8 @@ defmodule OnticWeb.ThreadComponents do
           id="composer-running-hint"
           class="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-caption text-graphite offline:hidden phone-keys:hidden"
         >
-          <span>
+          <span class="hidden in-data-[armed=true]:inline">Enter sends it in a new thread.</span>
+          <span class="in-data-[armed=true]:hidden">
             {if @harness && Ontic.Harness.steers(@harness),
               do: "Enter sends it for the agent's next step, ⌥↑ edits it before then.",
               else: "Enter queues for when this turn finishes, ⌥↑ edits queued."}
@@ -10654,7 +10658,10 @@ defmodule OnticWeb.ThreadComponents do
           id="composer-hint"
           class="px-1 text-caption text-graphite max-desk:hidden offline:hidden phone-keys:hidden"
         >
-          Enter sends, Shift Enter adds a line.
+          <span class="in-data-[armed=true]:hidden">Enter sends, Shift Enter adds a line.</span>
+          <span class="hidden in-data-[armed=true]:inline">
+            Enter sends in a new thread, Shift Enter adds a line.
+          </span>
         </p>
       </form>
       <.button
@@ -10865,7 +10872,7 @@ defmodule OnticWeb.ThreadComponents do
               }
               if (e.key === "Enter" && mod && e.altKey && !e.shiftKey && this.el.dataset.newThread) {
                 e.preventDefault()
-                this.sendNew()
+                this.pickNew()
                 return
               }
               if (e.key !== "Enter" || e.altKey) return
@@ -10877,13 +10884,18 @@ defmodule OnticWeb.ThreadComponents do
               }
               if (!mod && (e.shiftKey || phoneKeys())) return
               e.preventDefault()
-              this.send()
+              this.submit()
             })
-            this.el.addEventListener("submit", e => { e.preventDefault(); this.send() })
+            this.el.addEventListener("submit", e => { e.preventDefault(); this.submit() })
             this.el.addEventListener("composer:send", e => {
-              e.detail?.new ? this.sendNew() : this.send()
+              const typeNext = !this.syncButtons().sendable
+              if (e.detail?.new) this.pickNew()
+              else {
+                this.arm(false)
+                this.send()
+              }
               // The menu gives the focus back to its arrow first.
-              if (!touch()) setTimeout(() => this.input.focus({preventScroll: true}))
+              if (typeNext || !touch()) setTimeout(() => this.input.focus({preventScroll: true}))
             })
             this.handleEvent("composer:sent", ({message_id}) => this.accept(message_id))
             this.handleEvent("composer:refused", ({message_id}) => {
@@ -10947,10 +10959,6 @@ defmodule OnticWeb.ThreadComponents do
               this.save()
               this.load()
               this.take()
-            }
-            else if (this.input.placeholder !== this.el.dataset.placeholder) {
-              this.input.placeholder = this.el.dataset.placeholder
-              this.input.setAttribute("aria-label", this.el.dataset.placeholder)
             }
             const error = this.el.querySelector("#composer-error")?.textContent
             this.syncButtons()
@@ -11314,6 +11322,7 @@ defmodule OnticWeb.ThreadComponents do
             this.stopAfter = 0
             this.inFlight = null
             this.opening = null
+            this.armed = false
             this.thread = this.el.dataset.thread
             this.edit = null
             this.historyIdx = -1
@@ -11329,8 +11338,6 @@ defmodule OnticWeb.ThreadComponents do
             // Before anything below stores what this page holds.
             this.loadHeld()
             this.showRecovery()
-            this.input.placeholder = this.el.dataset.placeholder
-            this.input.setAttribute("aria-label", this.el.dataset.placeholder)
             const saved = readDraft(this.key())
             this.draft = saved?.id ? saved : {text: "", id: newId()}
             this.loaded = saved?.id
@@ -11485,8 +11492,36 @@ defmodule OnticWeb.ThreadComponents do
             this.el.dataset.sendable = String(sendable)
             this.el.dataset.uploading = String(uploading)
             this.sendButton.disabled = uploading
+            this.syncArmed()
             return {attached, uploading, sendable}
           },
+          // Armed, the next message goes to a new thread. Only this page knows it, so each
+          // patch of the server takes these marks off and updated() puts them back.
+          syncArmed() {
+            const armed = this.goesNew()
+            this.el.dataset.armed = String(armed)
+            const label = armed ? "Send in a new thread" : "Send"
+            this.sendButton.setAttribute("aria-label", label)
+            this.sendButton.title = label
+            const icon = this.sendButton.firstElementChild
+            icon.classList.toggle("hero-arrow-up-mini", !armed)
+            icon.classList.toggle("hero-arrow-turn-down-right-mini", armed)
+            this.el.querySelector("#composer-send-here")?.setAttribute("aria-checked", String(!armed))
+            this.el.querySelector("#composer-send-new")?.setAttribute("aria-checked", String(armed))
+            // Stop stands in place of Send while a turn runs, so the empty field says it too.
+            const words = armed ? "Message in a new thread" : this.el.dataset.placeholder
+            if (this.input.placeholder === words) return
+            this.input.placeholder = words
+            this.input.setAttribute("aria-label", words)
+          },
+          goesNew() { return this.armed && this.el.dataset.newThread === "true" },
+          arm(armed) {
+            this.armed = armed
+            this.syncArmed()
+          },
+          submit() { this.goesNew() ? this.sendNew() : this.send() },
+          // With nothing to send yet, the choice waits for what they type.
+          pickNew() { this.syncButtons().sendable ? this.sendNew() : this.arm(true) },
           recover(item) {
             const {attached, uploading} = this.syncButtons()
             if (!this.input.value && !attached && !uploading && !this.inFlight && !this.pending.size) {
@@ -11539,6 +11574,8 @@ defmodule OnticWeb.ThreadComponents do
             return Array.isArray(held) ? held : []
           },
           accept(id) {
+            // The new thread has its message, so the next one goes here again.
+            if (this.sentNew === id) this.arm(false)
             if (this.draft.id === id) this.clear()
             this.finish(id)
             this.opened(id)
@@ -11709,7 +11746,7 @@ defmodule OnticWeb.ThreadComponents do
             this.open("send_new", {text, message_id: id})
           },
           open(event, payload) {
-            const id = this.opening = payload.message_id
+            const id = this.opening = this.sentNew = payload.message_id
             this.pushEvent(event, payload, reply => { if (!reply?.wait) this.opened(id) })
           },
           // A linked machine takes as long as its files do, and answers with draft:sent or
