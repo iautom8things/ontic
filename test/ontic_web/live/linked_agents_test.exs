@@ -645,6 +645,116 @@ defmodule OnticWeb.LinkedAgentsTest do
     assert "local.lantern_find" in one.tools
   end
 
+  describe "the Host" do
+    @describetag spec: "ontic.agents.linked_host"
+
+    defp host(agent), do: Agents.current_version(Agents.get(agent.slug)).default_instance
+
+    defp sheet(conn, agent) do
+      page = open(conn, "/instances/annex/agents/" <> agent.slug)
+      page |> element("#linked-agent-edit") |> render_click()
+      render_async(page, 5_000)
+      page
+    end
+
+    defp pick_host(page, host) do
+      page |> element("#edit-agent-form") |> render_change(%{"host" => host})
+      page |> element("#edit-agent-form") |> render_submit()
+      render_async(page, 5_000)
+    end
+
+    test "is picked the same here and over the link", c do
+      annex!()
+      agent = c.work.agent
+      here = open(c.conn, "/agents/" <> agent.slug)
+      here |> element("#host-affinity-form") |> render_change(%{"default_instance" => "annex"})
+      assert host(agent) == "annex"
+
+      page = sheet(c.conn, agent)
+      assert has_element?(page, "#linked-agent-settings", "annex")
+      assert has_element?(page, "#edit-agent-host-button [data-current]", "annex")
+      assert has_element?(page, "#edit-agent-host-says", "New chats start on annex when it has")
+      pick_host(page, "")
+      assert has_element?(page, "#edit-agent-saved", "Saved as v3.")
+      assert host(agent) == nil
+      refute has_element?(page, "#edit-agent-host-says")
+    end
+
+    test "is said of workers for the Worker template", c do
+      annex!()
+      page = sheet(c.conn, %{slug: "worker"})
+      page |> element("#edit-agent-form") |> render_change(%{"host" => "annex"})
+      assert has_element?(page, "#edit-agent-host-says", "New workers start on annex when it")
+    end
+
+    test "is set for a new agent", c do
+      annex!()
+      page = new_there(c.conn)
+
+      fields = %{"name" => "Tide watcher", "instructions" => "Watch.", "login" => "claude:work"}
+      fill(page, Map.put(fields, "host", "annex"))
+      assert has_element?(page, "#new-linked-agent-host-says", "New chats start on annex")
+      create(page)
+      assert_redirect(page, "/instances/annex/agents/tide-watcher", 5_000)
+      assert host(%{slug: "tide-watcher"}) == "annex"
+    end
+
+    for only <- [:work, :personal] do
+      test "is another machine over a link for #{only} alone, unless it is one of the two", c do
+        annex!([unquote(only)])
+        agent = c[unquote(only)].agent
+        {:ok, _} = Agents.update(:owner, agent, %{default_instance: "attic"}, 1)
+        page = sheet(c.conn, agent)
+        assert has_element?(page, "#linked-agent-settings", "another machine")
+        assert has_element?(page, "#edit-agent-host-button [data-current]", "Another machine")
+        assert has_element?(page, "#edit-agent-host-says", "New chats start on another machine")
+        page |> element("#version-2-toggle") |> render_click()
+        assert render_async(page, 5_000) =~ "Preferred host: another machine"
+        refute render(page) =~ "attic"
+
+        # A save of something else keeps it.
+        page |> element("#edit-agent-form") |> render_change(%{"instructions" => "Mine."})
+        page |> element("#edit-agent-form") |> render_submit()
+        render_async(page, 5_000)
+        assert host(agent) == "attic"
+
+        # The names that this link was not offered read alike, known there or not.
+        {:ok, edit} = Remote.get_agent_edit("annex", agent.slug)
+        body = Map.take(edit, ~w(instructions login model effort permission version))
+
+        [known, unknown] =
+          for name <- ["attic", "nowhere"],
+              do: Remote.save_agent("annex", agent.slug, Map.put(body, "host", name))
+
+        assert {:error, {:refused, "Nothing saved." <> _}} = known
+        assert known == unknown
+
+        pick_host(page, "homebox")
+        assert host(agent) == "homebox"
+        assert has_element?(page, "#edit-agent-host-button [data-current]", "homebox")
+        refute has_element?(page, "#edit-agent-host", "Another machine")
+      end
+    end
+
+    test "is not shown from an older Ontic, and stays", c do
+      annex!([:work, :personal], fn conn ->
+        conn = there(conn)
+        json = Jason.decode!(conn.resp_body)
+        old = if is_map(json), do: Map.drop(json, ["host", "hosts"]), else: json
+        %{conn | resp_body: Jason.encode!(old)}
+      end)
+
+      {:ok, _} = Agents.update(:owner, c.work.agent, %{default_instance: "attic"}, 1)
+      page = sheet(c.conn, c.work.agent)
+      refute has_element?(page, "#edit-agent-host-button")
+      page |> element("#edit-agent-form") |> render_change(%{"instructions" => "Mine."})
+      page |> element("#edit-agent-form") |> render_submit()
+      render_async(page, 5_000)
+      assert has_element?(page, "#edit-agent-saved", "Saved as v3.")
+      assert host(c.work.agent) == "attic"
+    end
+  end
+
   @tag spec: "ontic.agents.new_agent_inline_project"
   test "a new project is made with its agent the same here and on annex", c do
     annex!()
@@ -1040,7 +1150,7 @@ defmodule OnticWeb.LinkedAgentsTest do
       seen = c[unquote(only)]
       annex!([unquote(only)])
       slug = seen.agent.slug
-      # The sheet does not show the preferred host, and a save leaves it.
+      # An older page here sends no Host, and a save leaves it.
       {:ok, _} = Agents.update(:owner, seen.agent, %{default_instance: "attic"}, 1)
       {:ok, edit} = Remote.get_agent_edit("annex", slug)
       refute Jason.encode!(edit) =~ "attic"

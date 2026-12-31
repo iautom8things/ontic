@@ -23,7 +23,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   alias Ontic.Mcp.Mounts
   alias Ontic.Projects.Project
   alias Ontic.Tools.ForLink
-  alias OnticWeb.{AgentComponents, AgentLive, LinkedAgents}
+  alias OnticWeb.{AgentComponents, AgentHosts, AgentLive, LinkedAgents}
   alias OnticWeb.AgentLive.NewProject
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Remote, Thread}
@@ -48,6 +48,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
         }
   @typedoc "What an agent may hold there: the tool switches, and its machine as a `HostCatalog` snapshot."
   @type offers :: %{groups: [{String.t(), [{String.t(), String.t(), String.t()}]}], host: map()}
+  @typedoc "The machines that can be its Host, and the name that its own machine has there."
+  @type hosts :: %{options: [{String.t(), String.t()}], here: String.t()}
   @type agent :: %{
           name: String.t(),
           slug: String.t() | nil,
@@ -69,6 +71,9 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
           autonomy: map() | nil,
           inherits: map(),
           own_servers: map() | nil,
+          host: String.t(),
+          hosts: hosts() | nil,
+          kind: :chat | :worker_template | :system | nil,
           archived?: boolean() | nil,
           threads_left: non_neg_integer()
         }
@@ -86,9 +91,12 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
 
   def agent(_thread, _only), do: nil
 
-  @doc "What the sheet shows of `agent`, with the logins of this machine a link for `only` may name."
-  @spec read_json(Agent.t(), Scope.domain() | nil) :: map()
-  def read_json(agent, only) do
+  @doc """
+  What the sheet on the machine `asker` shows of `agent`, with the logins of this machine that a
+  link for `only` may name.
+  """
+  @spec read_json(Agent.t(), Scope.domain() | nil, String.t() | nil) :: map()
+  def read_json(agent, only, asker \\ nil) do
     version = Agents.current_version(agent)
     logins = logins(agent, version, only)
     [current | _others] = Enum.filter(logins, &(&1.pair == pair(version)))
@@ -96,6 +104,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
     %{
       "slug" => agent.slug,
       "name" => agent.name,
+      "kind" => agent.kind,
       "version" => version.n,
       "instructions" => version.instructions,
       "login" => current.value,
@@ -107,6 +116,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       "logins" => Enum.map(logins, &Map.delete(&1, :pair))
     }
     |> Map.merge(holds_json(version, only))
+    |> Map.merge(AgentHosts.json(version.default_instance, only, asker))
     |> Map.merge(%{
       "inherits" => Autonomy.effective(project(agent), nil),
       "own_servers" => own_servers(agent)
@@ -190,7 +200,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
     done = if archive?, do: Agents.archive(actor, agent), else: Agents.unarchive(actor, agent)
 
     case done do
-      {:ok, agent} -> {:ok, agent |> read_json(only) |> put_left(agent, archive?)}
+      {:ok, agent} -> {:ok, agent |> read_json(only, asker(actor)) |> put_left(agent, archive?)}
       {:error, :protected} -> {:error, "Core system agents cannot be archived."}
       {:error, _reason} -> {:error, "Ontic could not save that. Try again."}
     end
@@ -200,7 +210,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
     value = %{"on" => true, "off" => false, "default" => nil}[pick]
 
     case OwnServers.set(actor, {:agent, agent.id}, value) do
-      :ok -> {:ok, read_json(agent, only)}
+      :ok -> {:ok, read_json(agent, only, asker(actor))}
       {:error, _reason} -> {:error, "Ontic could not save the switch. Pick again."}
     end
   end
@@ -211,10 +221,10 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
     case write(agent, before, params, only, actor) do
       {:ok, %{agent: agent, version: version}} ->
         live_permission(agent, before, version)
-        {:ok, agent |> read_json(only) |> Map.put("saved", version.n)}
+        {:ok, agent |> read_json(only, asker(actor)) |> Map.put("saved", version.n)}
 
       {:error, :no_change} ->
-        {:ok, read_json(agent, only)}
+        {:ok, read_json(agent, only, asker(actor))}
 
       {:error, {:stale, n}} ->
         {:ok, %{"stale" => n}}
@@ -231,6 +241,9 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   end
 
   def save_json(_agent, _params, _only, _actor), do: {:error, "Name the version you changed."}
+
+  defp asker({:owner, "peer:" <> name}), do: name
+  defp asker(_here), do: nil
 
   defp put_left(json, agent, true),
     do: Map.put(json, "threads_left", Presence.thread_count(agent))
@@ -259,6 +272,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   defp write(agent, before, %{"version" => n} = params, only, actor) do
     with :ok <- Agents.check_version(%{agent | version: before.n}, n, nil),
          {:ok, attrs} <- attrs(agent, before, params, only),
+         {:ok, host} <- AgentHosts.picked(params, before.default_instance, only, asker(actor)),
+         attrs = Map.merge(attrs, host),
          do: Agents.update(actor, agent, attrs, n)
   end
 
@@ -272,8 +287,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   What New agent there offers a link that serves `only` one domain: the projects and logins of
   that domain, and the login, model and permission it starts with, as /agents/new here does.
   """
-  @spec new_json(Scope.domain() | nil) :: map()
-  def new_json(only) do
+  @spec new_json(Scope.domain() | nil, String.t() | nil) :: map()
+  def new_json(only, asker \\ nil) do
     logins = new_logins(only)
     agent = Ontic.Threads.default_agent()
     version = agent && Agents.current_version(agent)
@@ -296,6 +311,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       "new_project" => if(only, do: [only], else: [:work, :personal])
     }
     |> Map.merge(holds_json(@start, only))
+    |> Map.merge(AgentHosts.json(nil, only, asker))
   end
 
   # A link for one domain gets a blueprint without the servers that it may not hear of.
@@ -353,13 +369,15 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
          {:ok, role} <- role(params["blueprint"]),
          {:ok, holds} <- holds(@start, params, login, true, only),
          {:ok, autonomy} <- autonomy(params),
+         {:ok, host} <- AgentHosts.picked(params, nil, only, asker(actor)),
          attrs =
            [
              picked,
              role,
              Map.take(@start, ~w(tools tools_off skills mcpd_mounts builtin_tools)a),
              holds,
-             autonomy
+             autonomy,
+             host
            ]
            |> Enum.reduce(basics, &Map.merge(&2, &1))
            |> Map.merge(%{
@@ -804,6 +822,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
            name: name,
            # nil from an older Ontic, and then nothing leads to the agent's own page.
            slug: if(is_binary(json["slug"]), do: json["slug"]),
+           kind: atom(json["kind"], [:chat, :worker_template, :system]),
            version: version,
            instructions: instructions,
            login: login,
@@ -831,9 +850,25 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       mounts: texts(json["mounts"]),
       autonomy: if(is_map(json["inherits"]), do: Autonomy.normalize(json["autonomy"])),
       inherits: Autonomy.normalize(json["inherits"]),
-      own_servers: if(is_map(json["own_servers"]), do: json["own_servers"])
+      own_servers: if(is_map(json["own_servers"]), do: json["own_servers"]),
+      host: if(is_binary(json["host"]), do: json["host"], else: ""),
+      hosts: read_hosts(json["hosts"])
     }
   end
+
+  # nil from an Ontic that does not change the Host from here.
+  defp read_hosts(%{"options" => [_ | _] = options, "here" => "" <> _ = here}) do
+    %{
+      options:
+        for(
+          %{"value" => "" <> _ = value, "label" => "" <> _ = label} <- options,
+          do: {label, value}
+        ),
+      here: here
+    }
+  end
+
+  defp read_hosts(_older), do: nil
 
   defp read_offers(%{"groups" => groups, "skills" => skills, "mounts" => mounts} = json, instance)
        when is_list(groups) and is_list(skills) and is_list(mounts) do

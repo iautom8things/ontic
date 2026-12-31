@@ -48,9 +48,8 @@ defmodule OnticWeb.Components.LinkedAgentFields do
         },
         else: %{}
 
-    if agent.autonomy,
-      do: Map.put(tools, "autonomy", agent.autonomy),
-      else: tools
+    tools = if agent.autonomy, do: Map.put(tools, "autonomy", agent.autonomy), else: tools
+    if agent.hosts, do: Map.put(tools, "host", agent.host), else: tools
   end
 
   @doc "What a tap on a switch or a chip changes of `form`."
@@ -119,6 +118,7 @@ defmodule OnticWeb.Components.LinkedAgentFields do
   attr :form, :map, required: true
   attr :choices, :map, required: true, doc: "the logins, each with its models and efforts"
   attr :saved, :map, default: nil, doc: "the agent as it is saved, whose changed fields show it"
+  attr :starts, :atom, default: nil, doc: "what its Host takes: :chats, :workers or nothing"
   attr :target, :any, required: true, doc: "takes pick_permission"
 
   def definition_fields(assigns) do
@@ -176,6 +176,26 @@ defmodule OnticWeb.Components.LinkedAgentFields do
         class=""
         label_class="mb-1 block text-meta font-semibold text-ink"
       />
+      <div :if={@choices.hosts} class="col-span-full">
+        <.picker
+          id={@id <> "-host"}
+          name="host"
+          label="Host"
+          value={@form["host"]}
+          saved={@saved && @saved.host}
+          options={@choices.hosts.options}
+          dirty={@saved != nil and @form["host"] != @saved.host}
+          class=""
+          label_class="mb-1 block text-meta font-semibold text-ink"
+        />
+        <p
+          :if={words = host_words(@starts, @form["host"], @choices.hosts)}
+          id={@id <> "-host-says"}
+          class="mt-1 text-caption text-pretty text-graphite"
+        >
+          {words}
+        </p>
+      </div>
     </div>
     <div class="flex items-center justify-between gap-4">
       <div class="min-w-0">
@@ -201,6 +221,22 @@ defmodule OnticWeb.Components.LinkedAgentFields do
       />
     </div>
     """
+  end
+
+  # As on the agent's own page, in the words of the machine that has it.
+  defp host_words(starts, host, %{here: here}) when starts == nil or host in ["", here], do: nil
+
+  defp host_words(starts, host, %{here: here, options: options}) do
+    # A Host that the link may not name stands under a label of its own.
+    host = if List.keymember?(options, host, 0), do: host, else: "another machine"
+
+    case starts do
+      :chats ->
+        "New chats start on #{host} when it has this agent too. Else they start on #{here}. Its routines and watches stay on #{here}."
+
+      :workers ->
+        "New workers start on #{host} when it has the repository and room. The others start on #{here}."
+    end
   end
 
   attr :id, :string, required: true
