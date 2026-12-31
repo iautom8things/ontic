@@ -113,50 +113,54 @@ defmodule Ontic.Holds.DraftReviseTest do
   defp listed(inbox),
     do: Agent.get(inbox, &if(&1.hide, do: [], else: Enum.map(&1.cards, fn e -> e.card end)))
 
-  defp decide(inbox, body) do
+  # In one step, as mcpd decides: of two taps on one card the second finds none.
+  defp decide(inbox, body), do: Agent.get_and_update(inbox, &decide_in(&1, body))
+
+  defp decide_in(state, body) do
     entry =
-      Agent.get(inbox, fn %{cards: cards} ->
-        Enum.find(cards, &(&1.card["id"] == body["card"] or &1.card["hold"] == body["hold"]))
-      end)
+      Enum.find(
+        state.cards,
+        &(&1.card["id"] == body["card"] or &1.card["hold"] == body["hold"])
+      )
 
     cond do
       entry == nil ->
-        {404, %{"error" => "No card is waiting for that.", "refusal" => "not_found"}}
+        {{404, %{"error" => "No card is waiting for that.", "refusal" => "not_found"}}, state}
 
       entry.card["digest"] != body["digest"] ->
-        {409, %{"error" => "The card changed.", "refusal" => "digest"}}
+        {{409, %{"error" => "The card changed.", "refusal" => "digest"}}, state}
 
       true ->
-        close(inbox, entry, body["decision"])
-        {200, %{"ok" => true, "hold" => entry.card["hold"], "decision" => body["decision"]}}
+        answer = %{"ok" => true, "hold" => entry.card["hold"], "decision" => body["decision"]}
+        {{200, answer}, closed(state, entry, body["decision"])}
     end
   end
 
-  defp close(inbox, entry, decision) do
+  defp close(inbox, entry, decision),
+    do: Agent.update(inbox, &closed(&1, entry, decision))
+
+  defp closed(state, entry, decision) do
     {decided, outcome, result} =
       case decision do
         "approve" -> {"approved", "ok", ScratchMcpd.result("(Approved)\n\nposted")}
         "withdraw" -> {"withdrawn", "not_run", ScratchMcpd.result("Withdrawn by Ontic.", true)}
       end
 
-    Agent.update(inbox, fn state ->
-      closed = %{
-        "hold" => entry.card["hold"],
-        "state" => "closed",
-        "card" => entry.card["id"],
-        "decision" => decided,
-        "outcome" => outcome,
-        "via" => "ontic",
-        "modified" => false,
-        "at" => "2026-12-04T09:13:00.000000Z"
-      }
-
-      sent = if decision == "approve", do: state.sent ++ [entry.arguments], else: state.sent
-      closed = Map.put(state.closed, entry.card["hold"], closed)
-      %{state | cards: state.cards -- [entry], closed: closed, sent: sent}
-    end)
+    closed = %{
+      "hold" => entry.card["hold"],
+      "state" => "closed",
+      "card" => entry.card["id"],
+      "decision" => decided,
+      "outcome" => outcome,
+      "via" => "ontic",
+      "modified" => false,
+      "at" => "2026-12-04T09:13:00.000000Z"
+    }
 
     send(entry.pid, {:release, result})
+    sent = if decision == "approve", do: state.sent ++ [entry.arguments], else: state.sent
+    closed = Map.put(state.closed, entry.card["hold"], closed)
+    %{state | cards: state.cards -- [entry], closed: closed, sent: sent}
   end
 
   defp outcome(inbox, ref) do
@@ -349,6 +353,46 @@ defmodule Ontic.Holds.DraftReviseTest do
     assert sent(mcpd) == []
     refute_received {:card, _}
     assert %{revision: 2, status: :pending} = Repo.reload!(hold)
+  end
+
+  test "a change between the tap's claim and its card sends nothing", %{
+    session: session,
+    mcpd: mcpd
+  } do
+    # Its first card expired, and the hold keeps how that card looked.
+    {hold, card} = live!(session, mcpd)
+    expire!(mcpd, card)
+    assert eventually(fn -> Repo.reload!(hold).card_state == :expired end)
+    hold = set!(hold, digest: card["digest"])
+
+    # The tap has claimed the draft, and the call with its fresh card cannot start yet.
+    :ok = :sys.suspend(Sender)
+
+    {tap, revised} =
+      try do
+        tap = Task.async(fn -> approve(hold, 0, mcpd) end)
+        assert eventually(fn -> Repo.reload!(hold).card_state == :live end)
+        {tap, revise(hold, 0, %{"body" => @friday}, mcpd)}
+      after
+        :sys.resume(Sender)
+      end
+
+    assert {:ok, %Hold{revision: 1}} = revised
+    assert {:error, _} = Task.await(tap, 15_000)
+    refute_receive {:card, _}, 300
+    assert sent(mcpd) == []
+    assert %{revision: 1, status: :pending} = Repo.reload!(hold)
+  end
+
+  # mcpd drops the card, as it does after its hours.
+  defp expire!(mcpd, card) do
+    pid =
+      Agent.get_and_update(mcpd.inbox, fn state ->
+        entry = Enum.find(state.cards, &(&1.card["id"] == card["id"]))
+        {entry.pid, %{state | cards: state.cards -- [entry]}}
+      end)
+
+    send(pid, {:release, ScratchMcpd.result("Approval expired", true)})
   end
 
   # Runs `fun` once, when this process has read `hold`.
