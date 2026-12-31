@@ -1047,6 +1047,20 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert page.()["turn_at"] == began
   end
 
+  @tag spec: "ontic.web.shell.req.diagnose_thread"
+  test "a message that starts no session answers what broke" do
+    {:ok, thread} = Ontic.Threads.create_standalone(%{title: "Fix the tunnel"}, by: :owner)
+    Repo.update!(Ecto.Changeset.change(thread, folder: "/srv/trees/none"))
+
+    assert %{"error" => "This thread's folder is not there." <> _, "broke" => "folder_gone"} =
+             "operator-key"
+             |> call(:post, "/peer/v1/operator/threads/#{thread.id}/send", %{
+               "text" => "Dig on.",
+               "message_id" => "m-broke"
+             })
+             |> json_response(422)
+  end
+
   @tag spec: "ontic.web.threads.req.linked_plan"
   test "the stream says each step list and what the agent does during a run of calls, once",
        %{s: s} do

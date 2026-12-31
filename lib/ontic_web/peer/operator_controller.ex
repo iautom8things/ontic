@@ -1607,14 +1607,15 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp deliver(conn, thread, {mid, text, files, starter}, owner?) do
-    case Delivery.send(thread, mid, text, files, starter: starter) do
+    case Delivery.attempt(thread, mid, text, files, starter: starter) do
       {:ok, outcome, id} ->
         if starter == nil, do: visited(thread)
         saved = if owner? and outcome == :ok, do: decided(conn, thread, id, mid, text), else: %{}
         json(conn, Map.merge(saved, %{"session_id" => id, "outcome" => to_string(outcome)}))
 
-      {:error, words} ->
-        reply(conn, 422, %{error: RemoteThread.told(words, thread, Scope.one(conn))})
+      {:error, words, broke} ->
+        words = RemoteThread.told(words, thread, Scope.one(conn))
+        reply(conn, 422, %{error: words, broke: broke})
     end
   end
 

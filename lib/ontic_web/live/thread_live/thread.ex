@@ -1445,6 +1445,16 @@ defmodule OnticWeb.ThreadLive.Thread do
   def reason_word(_reason), do: "unexpected"
 
   @doc """
+  What broke when a session did not start for `reason`, in a word for Ask Operator, or nil
+  for a refusal that the owner reads in words and a race that the next try settles.
+  """
+  @spec broke(term()) :: String.t() | nil
+  def broke({:refused, _text}), do: nil
+  def broke({:unknown_profile, _harness, _name}), do: nil
+  def broke(reason) when reason in [:live, :not_resumable, :not_running, :quiet], do: nil
+  def broke(reason), do: reason_word(reason)
+
+  @doc """
   Why a session of `thread` did not start and what to do about it, for its own
   page and for a linked machine's page. The linked page names this machine with
   `on`, since "this machine" would read there as the wrong one.
