@@ -56,11 +56,17 @@ defmodule OnticWeb.LinkedReposTest do
     File.chmod!(Instances.peers_path(), 0o600)
   end
 
-  defp annex!(domains \\ [:work, :personal], caps \\ %{"repos" => true}) do
+  defp annex!(
+         domains \\ [:work, :personal],
+         caps \\ %{"repos" => true},
+         wait \\ fn _conn -> :ok end
+       ) do
     link!(domains)
     snapshot = Map.merge(FleetStub.snapshot(), %{"leads" => [], "capabilities" => caps})
 
     FleetStub.online!("annex", snapshot, fn conn ->
+      wait.(conn)
+
       conn
       |> Plug.Conn.put_req_header("x-ontic-peer", "homebox")
       |> AgentEndpoint.call(AgentEndpoint.init([]))
@@ -107,6 +113,54 @@ defmodule OnticWeb.LinkedReposTest do
     assert %{"info" => "Created pier-tools on annex."} = flash
     assert Lead.lead(project)
     assert names() == []
+  end
+
+  test "a sheet that was closed stays closed when its answer comes late", c do
+    repo!(c, "pier-tools", :personal)
+    repo!(c, "quay-tools", :personal)
+    test = self()
+
+    # Each sheet waits until the test lets its answer go.
+    annex!([:work, :personal], %{"repos" => true}, fn
+      %{path_info: ["peer", "v1", "operator", "repos", id]} ->
+        send(test, {:asked, id, self()})
+
+        receive do
+          :answer -> :ok
+        end
+
+      _other ->
+        :ok
+    end)
+
+    {:ok, repos} = LinkedRepos.read("annex")
+
+    [pier, quay] =
+      for name <- ~w(pier-tools quay-tools), do: Enum.find(repos, &(&1.name == name)).id
+
+    view = open!(c.conn)
+
+    view |> element("#peer-repo-row-annex-#{pier}") |> render_click()
+    assert has_element?(view, "#repo-sheet-reading")
+    assert_receive {:asked, ^pier, late}, 5_000
+    view |> element("#repo-sheet-close") |> render_click()
+    refute has_element?(view, "#repo-sheet")
+
+    # A late answer of the first is none for the second either.
+    view |> element("#peer-repo-row-annex-#{quay}") |> render_click()
+    assert_receive {:asked, ^quay, second}, 5_000
+    send(late, :answer)
+    send(second, :answer)
+    render_async(view, 5_000)
+    assert has_element?(view, "#repo-sheet-title", "quay-tools")
+
+    view |> element("#repo-sheet-close") |> render_click()
+    view |> element("#peer-repo-row-annex-#{pier}") |> render_click()
+    assert_receive {:asked, ^pier, late}, 5_000
+    view |> element("#repo-sheet-close") |> render_click()
+    send(late, :answer)
+    render_async(view, 5_000)
+    refute has_element?(view, "#repo-sheet")
   end
 
   test "Chat makes the project and opens its PM there", c do

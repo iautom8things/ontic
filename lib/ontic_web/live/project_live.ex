@@ -425,8 +425,12 @@ defmodule OnticWeb.ProjectLive do
     key = params["repo"]
 
     case is_binary(key) && Enum.find(socket.assigns.projects, &(&1.repo_key == key)) do
-      %Project{slug: slug} -> {:noreply, push_navigate(socket, to: ~p"/projects/#{slug}")}
-      _untracked -> {:noreply, assign(socket, repo_sheet: open_repo(key), starter: nil)}
+      %Project{slug: slug} ->
+        {:noreply, push_navigate(socket, to: ~p"/projects/#{slug}")}
+
+      _untracked ->
+        socket = ReposThere.close(socket)
+        {:noreply, assign(socket, repo_sheet: open_repo(key), starter: nil)}
     end
   end
 

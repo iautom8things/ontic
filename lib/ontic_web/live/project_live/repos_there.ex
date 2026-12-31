@@ -17,7 +17,7 @@ defmodule OnticWeb.ProjectLive.ReposThere do
 
   @cap 15
 
-  def new, do: %{found: %{}, silent: %{}, busy: nil, all?: false}
+  def new, do: %{found: %{}, silent: %{}, busy: nil, all?: false, sheet: nil}
 
   @doc "Asks every linked machine for its repositories. What it said before stays until it answers."
   def read(socket) do
@@ -57,7 +57,7 @@ defmodule OnticWeb.ProjectLive.ReposThere do
     entry = Enum.find(socket.assigns.repos_there.found[machine] || [], &(&1.id == id))
     sheet = entry && %{entry: entry, there: machine, facts: nil, more: 0}
 
-    socket = assign(socket, repo_sheet: sheet, starter: nil)
+    socket = socket |> change(sheet: {machine, id}) |> assign(repo_sheet: sheet, starter: nil)
 
     if connected?(socket),
       do:
@@ -66,6 +66,9 @@ defmodule OnticWeb.ProjectLive.ReposThere do
         end),
       else: socket
   end
+
+  @doc "Forgets the sheet that was asked for, so a late answer opens none."
+  def close(socket), do: change(socket, sheet: nil)
 
   def handle_event("show-all-repos-there", _params, socket), do: change(socket, all?: true)
 
@@ -100,12 +103,11 @@ defmodule OnticWeb.ProjectLive.ReposThere do
     end
   end
 
-  def answered(socket, {:repos_there, {:sheet, machine, _id}}, {:ok, {:ok, sheet}}),
-    do: assign(socket, repo_sheet: Map.put(sheet, :there, machine))
-
-  def answered(socket, {:repos_there, {:sheet, _machine, _id}}, result) do
-    why = with {:ok, {_kind, why}} <- result, do: why, else: (_exit -> "That stopped. Try again.")
-    socket |> assign(repo_sheet: nil) |> put_flash(:error, why)
+  # Only the sheet that is open takes its answer. One that was closed since stays closed.
+  def answered(socket, {:repos_there, {:sheet, machine, id}}, result) do
+    if socket.assigns.repos_there.sheet == {machine, id},
+      do: sheet(socket, machine, result),
+      else: socket
   end
 
   def answered(socket, {:repos_there, {:act, what, machine}}, result) do
@@ -131,6 +133,14 @@ defmodule OnticWeb.ProjectLive.ReposThere do
       {:exit, _reason} ->
         put_flash(socket, :error, "That stopped. Try again.")
     end
+  end
+
+  defp sheet(socket, machine, {:ok, {:ok, sheet}}),
+    do: assign(socket, repo_sheet: Map.put(sheet, :there, machine))
+
+  defp sheet(socket, _machine, result) do
+    why = with {:ok, {_kind, why}} <- result, do: why, else: (_exit -> "That stopped. Try again.")
+    socket |> close() |> assign(repo_sheet: nil) |> put_flash(:error, why)
   end
 
   defp change(socket, changes), do: update(socket, :repos_there, &Map.merge(&1, Map.new(changes)))
