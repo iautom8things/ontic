@@ -10237,8 +10237,8 @@ defmodule OnticWeb.ThreadComponents do
                 const btn = document.querySelector("#composer-effort-picker-button, #composer-effort-picker button")
                 btn?.click()
               } else if (action === "permission") {
-                const btn = document.querySelector("#permission-switch [role=switch], #permission-switch button, #permission-switch-phone [role=switch]")
-                if (btn) btn.click()
+                const drawn = [...document.querySelectorAll("#permission-switch, #permission-switch-phone")]
+                drawn.find(button => button.offsetParent)?.click()
               }
             }
             window.addEventListener("ontic:composer-action", this.onComposerAction)

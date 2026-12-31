@@ -127,6 +127,9 @@ decisions:
 - id: ontic.web.threads.req.linked_lines
   priority: must
   statement: "The page of a thread on another of the owner's machines shows the lines its own page shows between the messages (OnticWeb.ThreadLive.RemoteLines). The machine of the thread writes the words and sends each as a system entry: that a helper or a council answered, a worker that stopped early or did not start and then why, a swarm with its goal and how many agents it has, a fresh session with what it carried, and a deploy. A line about a helper or a worker that had a session names it in open, and the page there links to its thread on that machine. A worker or a swarm of a domain the link does not serve gets no line. A line with inner true never goes to a link that sees an opened project alone. Where the harness compacted the context a compact entry carries the tokens before and after; its summary stays on the machine of the thread. When the harness takes a reply back and tries again, the stream sends the event dropped with the ids of the entries that go, and the page takes them off. An older Ontic there sends none of this, and an older one here leaves out what it does not know."
+- id: ontic.web.threads.req.linked_states
+  priority: must
+  statement: "The page of a thread on another of the owner's machines says in place what it waits for and what failed, as the thread's own page does. While a session starts there it says Starting a session on the harness. The work row shows the orange lamp when the owner's answer is waited for, also while the session still runs. A page of earlier or newer messages that did not come leaves one line with Retry where its button was, until it comes. A thread that machine does not have shows that it has none by this name, and nothing asks again until that machine lists it. After three failed tries to load a thread the page says so with Retry and goes on trying. A pick by the composer that is not taken says why by the pickers until the next pick (composer_refusal). A message to a session that lives there does not say that a session starts. Cmd+Shift+A presses the Run free switch that is drawn, here and on a linked thread."
 - id: ontic.web.threads.req.linked_owner_words
   priority: must
   statement: "The owner's plain words from a linked machine do what they do on the thread's own page. A start, hold or other instruction to a project's PM is recorded there and is no message to the PM: the answer has no session, its receipt says what was recorded, the stream shows the owner's words and the page there shows the receipt. The same message id again records nothing and answers duplicate with the receipt. A plain sentence that decides, in a project's thread, is sent and saved as a decision once, and the answer's saved gives the linked page the receipt with its Undo. Words of an agent (starter), words with files and words over a link that sees one opened project are messages alone. An older Ontic on the asking side reads each answer as sent."
@@ -1714,6 +1717,7 @@ decisions:
     - ontic.web.threads.req.remote_thread_api
     - ontic.web.threads.req.thread_acts
     - ontic.web.threads.req.linked_lines
+    - ontic.web.threads.req.linked_states
     - ontic.web.threads.req.linked_owner_words
     - ontic.web.threads.req.linked_commands
     - ontic.web.threads.req.linked_find

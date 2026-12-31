@@ -298,7 +298,8 @@ defmodule OnticWeb.SwarmComponents do
       <div class="mx-auto grid w-full max-w-(--o-layout-column) min-w-0 grid-cols-1 content-start gap-5">
         <div id="swarm-home" class="flex flex-wrap items-center gap-x-3 gap-y-2 text-body-sm">
           <p class="min-w-0 grow basis-56 text-pretty wrap-anywhere">
-            The board is on {@home.machine}. Read it, write on it and stop the swarm there.
+            The board is on {@home.machine}. To read it, write on it or stop the swarm, open Ontic
+            on {@home.machine} itself.
           </p>
           <.button :if={@home.path} id="swarm-home-open" size="sm" navigate={@home.path}>
             Open thread on {@home.machine}

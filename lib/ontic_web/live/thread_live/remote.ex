@@ -1293,6 +1293,14 @@ defmodule OnticWeb.ThreadLive.Remote do
       offline: Fleet.down?(Store.get(instance) || %{}),
       # Whether its machine does not show this thread here, or not any more.
       closed: false,
+      # Whether that machine has no thread by this name.
+      gone: false,
+      # The cursors whose page of earlier or newer messages did not come. Each stands until its
+      # cursor moves on or the owner tries again.
+      earlier_failed: nil,
+      newer_failed: nil,
+      # Why a pick by the composer was not taken, until the next pick.
+      refusal: nil,
       # Why, in words, once something failed. Kept here so the page follows a new reason.
       offline_why: Reach.why(Store.get(instance)),
       database_down?: database_down?(Store.get(instance)),
@@ -1980,17 +1988,19 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, Enum.reduce(events, socket, &on_event/2)}
   end
 
-  # Its machine does not show it here, so nothing of it stays and nothing asks again until
-  # that machine lists it.
+  # Its machine does not show it here or has none by this name, so nothing of it stays and
+  # nothing asks again until that machine lists it.
   def handle_info(
-        {:remote_thread, ref, {:closed, {:status, 403}}},
+        {:remote_thread, ref, {:closed, {:status, status}}},
         %{assigns: %{remote: %{ref: ref} = remote}} = socket
-      ) do
+      )
+      when status in [403, 404] do
     Store.drop_page(remote.instance, remote.slug)
 
     {:noreply,
      socket
-     |> put(ref: nil, pid: nil, closed: true, loaded: true, cursor: nil, search: nil, side: nil)
+     |> put(ref: nil, pid: nil, closed: true, gone: status == 404, loaded: true)
+     |> put(cursor: nil, search: nil, side: nil)
      |> put(newer: nil, newer_loading: false)
      |> put(status: nil, presence: :off, live: nil, work: [], ended: nil, info: false)
      |> assign(msg_ctx: nil, forward_msg: nil)
@@ -3438,13 +3448,13 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("pick_model", %{"pick" => pick}, socket),
-    do: {:noreply, action(socket, :switch, %{"pick" => pick})}
+    do: {:noreply, switch(socket, %{"pick" => pick})}
 
   def handle_event("pick_effort", %{"effort" => level}, socket),
-    do: {:noreply, action(socket, :switch, %{"effort" => level})}
+    do: {:noreply, switch(socket, %{"effort" => level})}
 
   def handle_event("pick_tier", %{"tier" => tier}, socket),
-    do: {:noreply, action(socket, :switch, %{"tier" => tier})}
+    do: {:noreply, switch(socket, %{"tier" => tier})}
 
   def handle_event("show_earlier", _params, %{assigns: %{remote: %{cursor: cursor}}} = socket) do
     # A second tap may come after the last page.
@@ -3481,7 +3491,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       %{newer: "" <> _ = newer, newer_loading: false, instance: instance, slug: slug, key: key} ->
         {:noreply,
          socket
-         |> put(newer_loading: true)
+         |> put(newer_loading: true, newer_failed: nil)
          |> start_async({:remote, :newer, {key, newer}}, fn ->
            Fleet.get_thread(instance, slug, after: newer)
          end)}
@@ -3855,7 +3865,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{instance: instance, slug: slug, cursor: cursor, key: key} = remote
 
     socket
-    |> put(earlier: true)
+    |> put(earlier: true, earlier_failed: nil)
     |> start_async({:remote, :earlier, {key, cursor}}, fn ->
       Fleet.get_thread(instance, slug, before: cursor, limit: limit)
     end)
@@ -3865,6 +3875,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     stop_stream(remote)
     socket |> put(ref: nil, pid: nil) |> connect()
   end
+
+  # A pick that is not taken says so by the pickers (ontic.web.threads.req.composer_refusal).
+  defp switch(%{assigns: %{remote: %{offline: true, instance: instance}}} = socket, _pick),
+    do: put(socket, refusal: offline_line(instance))
+
+  defp switch(socket, pick), do: socket |> put(refusal: nil) |> action(:switch, pick)
 
   defp action(%{assigns: %{remote: %{offline: true} = remote}} = socket, _action, _body),
     do: put_flash(socket, :error, offline_line(remote.instance))
@@ -4116,16 +4132,9 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> look(entries)}
   end
 
-  def handle_async({:remote, :earlier, _cursor}, result, socket) do
-    socket = put(socket, earlier: false, find: nil)
-
-    case result do
-      {:ok, {:ok, _stale}} ->
-        {:noreply, socket}
-
-      _failed ->
-        {:noreply, put_flash(socket, :error, refused(result, socket.assigns.remote.instance))}
-    end
+  def handle_async({:remote, :earlier, {_key, cursor}}, result, socket) do
+    failed = if match?({:ok, {:ok, _stale}}, result), do: nil, else: cursor
+    {:noreply, put(socket, earlier: false, find: nil, earlier_failed: failed)}
   end
 
   # An older Ontic answers with its newest page and names no turn. Then the page reads back to
@@ -4168,16 +4177,14 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> catch_up()}
   end
 
-  def handle_async({:remote, :newer, {_key, newer}}, result, socket) do
-    case socket.assigns.remote do
-      %{newer: ^newer, instance: instance} ->
-        {:noreply,
-         socket |> put(newer_loading: false) |> put_flash(:error, refused(result, instance))}
+  def handle_async(
+        {:remote, :newer, {_key, newer}},
+        _failed,
+        %{assigns: %{remote: %{newer: newer}}} = socket
+      ),
+      do: {:noreply, put(socket, newer_loading: false, newer_failed: newer)}
 
-      _left ->
-        {:noreply, socket}
-    end
-  end
+  def handle_async({:remote, :newer, _left}, _result, socket), do: {:noreply, socket}
 
   def handle_async(
         {:remote, :cancel, {key, mid}},
@@ -4376,6 +4383,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, action, _}, {:ok, {:ok, _answer}}, socket)
       when action in [:stop, :end, :switch],
       do: {:noreply, socket}
+
+  def handle_async({:remote, :switch, _}, result, socket),
+    do: {:noreply, put(socket, refusal: refused(result, socket.assigns.remote.instance))}
 
   def handle_async({:remote, _action, _}, result, socket),
     do: {:noreply, put_flash(socket, :error, refused(result, socket.assigns.remote.instance))}
@@ -4892,8 +4902,22 @@ defmodule OnticWeb.ThreadLive.Remote do
               class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-8 desk:px-6"
             >
               <div id="thread-space" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
+              <%!-- It goes on trying. After a few tries it says that nothing came. --%>
+              <.failure
+                :if={!@remote.loaded && !@remote.offline && @remote.attempt >= 3}
+                id="history-failure"
+                failure={%{}}
+                linked
+              >
+                Could not load messages from {@remote.instance}.
+                <:retry>
+                  <.button id="retry-history" type="button" size="sm" phx-click="remote_retry">
+                    Retry
+                  </.button>
+                </:retry>
+              </.failure>
               <p
-                :if={!@remote.loaded && !@remote.offline}
+                :if={!@remote.loaded && !@remote.offline && @remote.attempt < 3}
                 id="loading-history"
                 role="status"
                 class="o-loading-delayed flex items-center gap-2 text-meta text-graphite"
@@ -4901,7 +4925,14 @@ defmodule OnticWeb.ThreadLive.Remote do
                 <.spinner size="sm" /> Loading messages from {@remote.instance}
               </p>
               <.empty_state
-                :if={@remote.closed}
+                :if={@remote.closed and @remote.gone}
+                id="remote-gone"
+                icon="hero-chat-bubble-left-right"
+              >
+                {@remote.instance} has no thread called {@remote.slug}.
+              </.empty_state>
+              <.empty_state
+                :if={@remote.closed and !@remote.gone}
                 id="remote-closed"
                 icon="hero-lock-closed"
               >
@@ -4910,7 +4941,23 @@ defmodule OnticWeb.ThreadLive.Remote do
               <%!-- Always here, so nothing beside #entries comes or goes. LiveView would then take
               #entries out and put it back, and the words they selected would be lost. --%>
               <div id="thread-earlier">
-                <div :if={@remote.cursor} class="flex justify-center pb-3">
+                <.failure
+                  :if={earlier_failed?(@remote)}
+                  id="earlier-failure"
+                  failure={%{}}
+                  linked
+                >
+                  Could not load earlier messages from {@remote.instance}.
+                  <:retry>
+                    <.button id="retry-earlier" type="button" size="sm" phx-click="show_earlier">
+                      Retry
+                    </.button>
+                  </:retry>
+                </.failure>
+                <div
+                  :if={@remote.cursor && !earlier_failed?(@remote)}
+                  class="flex justify-center pb-3"
+                >
                   <ThreadComponents.earlier_button
                     busy={@remote.earlier}
                     disabled={not @remote.fresh}
@@ -4959,7 +5006,23 @@ defmodule OnticWeb.ThreadLive.Remote do
                   />
                 </div>
               </div>
-              <div :if={is_binary(@remote.newer)} class="flex justify-center pt-3">
+              <.failure
+                :if={newer_failed?(@remote)}
+                id="newer-failure"
+                failure={%{}}
+                linked
+              >
+                Could not load newer messages from {@remote.instance}.
+                <:retry>
+                  <.button id="retry-newer" type="button" size="sm" phx-click="show_newer">
+                    Retry
+                  </.button>
+                </:retry>
+              </.failure>
+              <div
+                :if={is_binary(@remote.newer) && !newer_failed?(@remote)}
+                class="flex justify-center pt-3"
+              >
                 <.button
                   id="show-newer"
                   type="button"
@@ -5000,11 +5063,25 @@ defmodule OnticWeb.ThreadLive.Remote do
                 :if={@remote.thread.record && @remote.thread.record.archived_at}
                 record={@remote.thread.record}
               />
+              <p
+                :if={@remote.status == :starting and @remote.loaded and not @remote.offline}
+                id="starting"
+                class="flex items-center gap-2 py-2 pl-9 text-meta text-graphite"
+              >
+                <.spinner /> Starting a session on
+                <.harness_name
+                  :if={@remote.thread.runs[:harness]}
+                  harness={@remote.thread.runs.harness}
+                />
+              </p>
               <.plan_bar :if={@remote.loaded} id="thread-plan-bar" steps={plan(@remote)} />
               <.work_row
                 :if={@running && @remote.loaded}
                 live={work_line(@remote)}
-                waiting={@remote.status == :waiting and @linked_presence == :waiting}
+                waiting={
+                  @linked_presence == :waiting and
+                    (@remote.status == :waiting or work_line(@remote).waiting?)
+                }
                 since={if !@remote.offline, do: @remote.turn_at}
               />
               <.subagent_strip
@@ -5023,6 +5100,8 @@ defmodule OnticWeb.ThreadLive.Remote do
               running={@running}
               placeholder={placeholder(@remote.thread)}
               error={@remote.error}
+              refusal={@remote.refusal}
+              live={!@remote.fresh or live?(@remote)}
               waiting={@waiting}
               images={if @files?, do: Map.get(@image_drafts, "peer:" <> @remote.key, []), else: []}
               image_upload={@files? && @uploads.images}
@@ -5564,6 +5643,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     </.sheet>
     """
   end
+
+  # A cursor that moved on since asks for another page.
+  defp earlier_failed?(remote),
+    do: remote.cursor != nil and remote.earlier_failed == remote.cursor
+
+  defp newer_failed?(remote),
+    do: is_binary(remote.newer) and remote.newer_failed == remote.newer
 
   defp live?(%{status: status}), do: status in [:starting, :idle, :running, :waiting]
 

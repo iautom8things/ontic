@@ -1111,6 +1111,43 @@ const checks = [
     await until(async () => !await page.getByText("Sends when buildbox is back").count(), "The message still waits", 60000)
     must(await page.locator("[data-entry=you]", {hasText: text}).count() === 1, "The message is not in its thread once")
   }},
+  {name: "a linked thread says what did not come, and Retry reads it", async run({page, open, go, key, freeze}) {
+    const shot = async name => {
+      for (const [width, height] of [[1280, 900], [390, 844]]) {
+        await page.setViewportSize({width, height})
+        await wait(400)
+        await page.screenshot({path: path.join(proof, "linked-" + name + "-" + width + ".png")})
+      }
+      await page.setViewportSize({width: 1280, height: 900})
+    }
+    await open("Count the spring stock")
+    const earlier = page.locator("#show-earlier"), run = page.locator("#permission-switch")
+    const on = await run.getAttribute("aria-checked")
+    await key("ControlOrMeta+Shift+a")
+    await until(async () => await run.getAttribute("aria-checked") !== on, "The shortcut does not switch Run free")
+    await key("ControlOrMeta+Shift+a")
+    await until(async () => await run.getAttribute("aria-checked") === on, "The shortcut does not switch it back")
+    freeze(true)
+    try {
+      await earlier.click()
+      const line = page.getByText("Could not load earlier messages from buildbox.")
+      await line.waitFor({timeout: 30000}).catch(() => {})
+      await page.locator("#main").evaluate(el => el.scrollTo(0, 0))
+      await wait(3000)
+      await shot("earlier-failed")
+      await page.getByText("Could not load earlier messages from buildbox.").waitFor({timeout: 5000})
+    } finally { freeze(false) }
+    const rows = await page.locator("[data-entry]").count()
+    await until(async () => {
+      if (await page.locator("#retry-earlier").count()) await page.locator("#retry-earlier").click({timeout: 1000}).catch(() => {})
+      return await page.locator("[data-entry]").count() > rows
+    }, "Retry reads nothing", 30000)
+
+    await go("/instances/buildbox/chat/no-such-thread")
+    await wait(3000)
+    await shot("gone")
+    await page.getByText("buildbox has no thread called no-such-thread.").waitFor({timeout: 5000})
+  }},
   {name: "a machine filter shows only that machine", async run({page, go, threads}) {
     await go("/")
     await page.locator("#rail button", {hasText: "buildbox"}).first().click()
