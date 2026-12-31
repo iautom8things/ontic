@@ -87,6 +87,21 @@ defmodule OnticWeb.SetupPageLiveTest do
     assert has_element?(rest, "#settings-machine [aria-checked=true]", "annex")
   end
 
+  test "the page around the frame follows it, and Back leads to the settings there", %{conn: conn} do
+    annex!()
+    {:ok, view, _html} = live(conn, @page)
+    told(view, %{"at" => "/domains"})
+    assert_patch(view, "/instances/annex/setup/domains")
+    assert page_title(view) =~ "Domains and spaces"
+    assert has_element?(view, "#page-bar a[href='#{@page}']", "Settings")
+
+    # An older Ontic there has no such page.
+    {:ok, view, _html} = live(conn, "/instances/annex/setup/domains")
+    assert has_element?(view, "iframe[src='/peer-ui/annex/domains']")
+    view |> element("[id^=setup-frame-][phx-hook]") |> render_hook("frame", %{"empty" => true})
+    assert_redirect(view, @page)
+  end
+
   test "a refusal gets words in place of the frame, until annex shows it again", %{conn: conn} do
     status = start_supervised!({Agent, fn -> 403 end})
     annex!(fn -> Agent.get(status, & &1) end)

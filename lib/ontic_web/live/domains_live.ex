@@ -283,7 +283,7 @@ defmodule OnticWeb.DomainsLive do
       <.settings_page id="domains-page" active={@nav_active} class="relative">
         <.page_head crumbs={@crumbs} show_current_crumb={false} />
         <.this_machine id="domains-this-machine" />
-        <div class="grid gap-5">
+        <div class="grid grid-cols-1 gap-5">
           <.wall
             :for={wall <- @walls}
             wall={wall}
@@ -336,12 +336,12 @@ defmodule OnticWeb.DomainsLive do
         </.link>
       </p>
 
-      <div class="grid gap-1 border-t border-line px-5 py-3">
+      <div class="grid grid-cols-1 gap-1 border-t border-line px-5 py-3">
         <p class="text-meta font-semibold text-graphite">Spaces</p>
         <p :if={@spaces == []} id={"wall-" <> @key <> "-empty"} class="text-body-sm text-graphite">
           No spaces yet. A space groups some of these projects so you can focus on just them.
         </p>
-        <div :for={space <- @spaces} id={"space-" <> space.slug} class="grid gap-2 py-1">
+        <div :for={space <- @spaces} id={"space-" <> space.slug} class="grid grid-cols-1 gap-2 py-1">
           <div class="flex min-h-(--o-row) items-center gap-2.5">
             <span
               aria-hidden="true"
@@ -408,7 +408,10 @@ defmodule OnticWeb.DomainsLive do
         </div>
       </div>
 
-      <div :if={@projects != [] and @spaces != []} class="grid gap-1 border-t border-line px-5 py-3">
+      <div
+        :if={@projects != [] and @spaces != []}
+        class="grid grid-cols-1 gap-1 border-t border-line px-5 py-3"
+      >
         <p class="text-meta font-semibold text-graphite">Projects</p>
         <div
           :for={project <- @projects}

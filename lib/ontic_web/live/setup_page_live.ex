@@ -18,7 +18,7 @@ defmodule OnticWeb.SetupPageLive do
   @again_ms to_timeout(second: 5)
 
   @impl Phoenix.LiveView
-  def mount(%{"instance" => name, "page" => page}, _session, socket) do
+  def mount(%{"instance" => name}, _session, socket) do
     {:ok,
      socket
      |> assign(
@@ -26,11 +26,7 @@ defmodule OnticWeb.SetupPageLive do
        machines: LinkedSettings.machines(),
        more?: name |> Store.get() |> Remote.can?("settings"),
        frame: 0,
-       timer: nil,
-       page_title: "Settings"
-     )
-     |> assign(
-       src: "/peer-ui/" <> URI.encode(name) <> "/" <> Enum.map_join(page, "/", &URI.encode/1)
+       timer: nil
      )
      |> look()}
   end
@@ -45,7 +41,11 @@ defmodule OnticWeb.SetupPageLive do
   end
 
   @impl Phoenix.LiveView
-  def handle_params(_params, _uri, socket), do: {:noreply, socket}
+  # The frame moves by itself and this page follows, so a new `src` counts for the next frame alone.
+  def handle_params(%{"page" => page}, _uri, %{assigns: %{machine: name}} = socket) do
+    src = "/peer-ui/" <> URI.encode(name) <> "/" <> Enum.map_join(page, "/", &URI.encode/1)
+    {:noreply, assign(socket, src: src, settings?: page == ["settings"])}
+  end
 
   @impl Phoenix.LiveView
   def handle_event("pick-machine", %{"machine" => machine}, socket),
@@ -95,6 +95,10 @@ defmodule OnticWeb.SetupPageLive do
   def handle_async(:ask, _here_or_away, %{assigns: %{shown?: true}} = socket),
     do: {:noreply, socket}
 
+  # It shows its pages and not this one, which its Ontic may not have yet. Its settings lead on.
+  def handle_async(:ask, {:ok, :ok}, %{assigns: %{machine: name, settings?: false}} = socket),
+    do: {:noreply, push_navigate(socket, to: ~p"/instances/#{name}/setup/settings")}
+
   def handle_async(:ask, _here_or_away, socket), do: {:noreply, later(socket)}
 
   # Its answer counts for more than its last snapshot.
@@ -122,6 +126,8 @@ defmodule OnticWeb.SetupPageLive do
   defp open(socket),
     do: socket |> update(:frame, &(&1 + 1)) |> assign(known: nil, why: nil, shown?: true)
 
+  defp title(crumbs), do: List.last(crumbs).label
+
   @impl Phoenix.LiveView
   def render(assigns) do
     ~H"""
@@ -135,16 +141,16 @@ defmodule OnticWeb.SetupPageLive do
     >
       <div id="setup-page" class="flex h-full flex-col">
         <.page_bar
-          title="Settings"
-          crumbs={[]}
-          back={%{label: "Settings", path: ~p"/settings"}}
+          title={title(@crumbs)}
+          crumbs={@crumbs}
+          back={if @settings?, do: %{label: "Settings", path: ~p"/settings"}}
           pull={false}
         />
         <div class="shrink-0 px-4 pt-4 desk:px-14 desk:pt-6">
           <LinkedSettingsLive.machine_choice machines={@machines} machine={@machine} />
           <%!-- These are tabs of Instances there and not in the frame yet. --%>
           <.link
-            :if={@more?}
+            :if={@settings? and @more?}
             id="setup-page-more"
             navigate={~p"/instances/#{@machine}/settings"}
             class="mb-3 inline-flex min-h-(--o-hit) items-center gap-1 text-body-sm font-semibold text-ink hover:underline"
@@ -175,7 +181,8 @@ defmodule OnticWeb.SetupPageLive do
           class={["min-h-0 flex-1 transition-opacity", @why == :away && "opacity-50"]}
         >
           <div id={"setup-frame-#{@frame}-kept"} phx-update="ignore" class="h-full">
-            <iframe src={@src} title={"Settings of #{@machine}"} class="size-full border-0"></iframe>
+            <iframe src={@src} title={"#{title(@crumbs)} of #{@machine}"} class="size-full border-0">
+            </iframe>
           </div>
         </div>
       </div>

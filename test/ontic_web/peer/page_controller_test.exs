@@ -69,7 +69,7 @@ defmodule OnticWeb.Peer.PageControllerTest do
     assert Enum.count(LazyHTML.query(html, "#limits")) == 1
 
     for gone <-
-          ~w(#rail #tabbar #shell-ask-pill #shell-ask #settings-machine #display-zone #settings-list) ++
+          ~w(#rail #tabbar #shell-ask-pill #shell-ask #settings-machine #display-zone) ++
             ["[href='/logout']"],
         do: assert(Enum.count(LazyHTML.query(html, gone)) == 0, gone)
 
@@ -78,6 +78,31 @@ defmodule OnticWeb.Peer.PageControllerTest do
 
     assert %{path: ^prefix, http_only: true, same_site: "Lax"} = pass(conn)
     assert Map.keys(conn.resp_cookies) == ["_ontic_page"]
+  end
+
+  test "the other setup pages stand in its lists, and show no linked machine" do
+    FleetStub.peer!("attic", %{status: :online})
+    prefix = "/peer-ui/" <> Instances.name()
+    html = ask() |> html_response(200) |> LazyHTML.from_document()
+    links = html |> LazyHTML.query("#settings-list a") |> LazyHTML.attribute("href")
+    assert links == ~w(/settings/services /domains)
+
+    for {path, page} <- [{"/settings/services", "#services-page"}, {"/domains", "#domains-page"}] do
+      {:ok, view, html} = live(ask(build_conn(), "/peer/v1/page" <> path))
+      assert has_element?(view, page)
+      assert html =~ prefix <> "/assets/"
+      refute has_element?(view, "#services-linked")
+      refute has_element?(view, "#settings-watches")
+      refute has_element?(view, "#domains-this-machine")
+    end
+  end
+
+  test "a space made in the frame is made here" do
+    {:ok, view, _html} = live(ask(build_conn(), "/peer/v1/page/domains"))
+    view |> element("#wall-work-new-space") |> render_click()
+    view |> form("#space-form", space: %{label: "Harbour"}) |> render_submit()
+    assert has_element?(view, "#space-harbour")
+    assert Enum.any?(Ontic.Spaces.list(), &(&1.label == "Harbour"))
   end
 
   test "a save in the frame counts here" do

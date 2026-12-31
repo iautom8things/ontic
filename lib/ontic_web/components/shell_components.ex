@@ -1054,7 +1054,11 @@ defmodule OnticWeb.ShellComponents do
 
   def this_machine(assigns) do
     ~H"""
-    <p :if={linked_machines() != []} id={@id} class="mb-4 text-meta text-graphite">
+    <p
+      :if={linked_machines() != [] and not Paths.framed?()}
+      id={@id}
+      class="mb-4 text-meta text-graphite"
+    >
       This machine, {Ontic.Instances.name()}. Each linked machine has its own.
     </p>
     """
@@ -2375,11 +2379,16 @@ defmodule OnticWeb.ShellComponents do
     """
   end
 
-  # A frame on another machine shows only what can open in it.
+  # A frame on another machine shows only what can open in it. What Preferences has there is not
+  # about the browser, so it goes by another name.
   defp settings_pages do
-    if Paths.framed?(),
-      do: Enum.filter(Nav.settings(), &OnticWeb.PageRouter.page?(&1.path)),
-      else: Nav.settings()
+    if Paths.framed?() do
+      for page <- Nav.settings(), OnticWeb.PageRouter.page?(page.path) do
+        if page.key == :preferences, do: %{page | label: "General"}, else: page
+      end
+    else
+      Nav.settings()
+    end
   end
 
   @doc "Log out at the end of the Settings side nav or the narrow Settings page."
