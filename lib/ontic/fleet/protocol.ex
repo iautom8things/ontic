@@ -34,17 +34,11 @@ defmodule Ontic.Fleet.Protocol do
 
   @doc """
   Whether `peer`, one of `Ontic.Fleet.Store`'s, has to be updated before this Ontic can work with
-  it: it sends no number, and not the last capability that was needed before there was one. This is
-  the one check for such a machine. One whose snapshot has not come yet is not among them, and
-  neither is one that is only read: its snapshot is kept without `start_host`, as without all that
-  stands for an act.
+  it: it sends no number. This is the one check for such a machine. One whose snapshot has not come
+  yet is not among them.
   """
   @spec too_old?(map() | nil) :: boolean()
-  def too_old?(%{snapshot: %{} = snapshot} = peer) do
-    not is_integer(snapshot["protocol_version"]) and not capable?(snapshot, "start_host") and
-      not Store.reads_only?(peer)
-  end
-
+  def too_old?(%{snapshot: %{} = snapshot}), do: not is_integer(snapshot["protocol_version"])
   def too_old?(_unknown), do: false
 
   @doc """
@@ -53,20 +47,6 @@ defmodule Ontic.Fleet.Protocol do
   """
   @spec takes_acts?(map() | nil) :: boolean()
   def takes_acts?(peer), do: not Store.reads_only?(peer) and not too_old?(peer)
-
-  @doc """
-  Whether `peer` has what `capability` said, for the two that came between those that every
-  machine has and the number: `project_autonomy` and `repos`. It goes when all send the number.
-  """
-  @spec had?(map() | nil, String.t()) :: boolean()
-  def had?(%{snapshot: %{} = snapshot} = peer, capability)
-      when capability in ~w(project_autonomy repos),
-      do: knows?(peer, :one_number) or capable?(snapshot, capability)
-
-  def had?(_unknown, _capability), do: false
-
-  defp capable?(snapshot, capability),
-    do: get_in(snapshot, ["capabilities", capability]) == true
 
   @doc """
   Whether `peer`, one of `Ontic.Fleet.Store`'s, has the step `name`. One that sends no number is

@@ -56,13 +56,9 @@ defmodule OnticWeb.LinkedReposTest do
     File.chmod!(Instances.peers_path(), 0o600)
   end
 
-  defp annex!(
-         domains \\ [:work, :personal],
-         caps \\ %{"repos" => true},
-         wait \\ fn _conn -> :ok end
-       ) do
+  defp annex!(domains \\ [:work, :personal], wait \\ fn _conn -> :ok end) do
     link!(domains)
-    snapshot = Map.merge(FleetStub.snapshot(), %{"leads" => [], "capabilities" => caps})
+    snapshot = Map.merge(FleetStub.snapshot(), %{"leads" => []})
 
     FleetStub.online!("annex", snapshot, fn conn ->
       wait.(conn)
@@ -121,7 +117,7 @@ defmodule OnticWeb.LinkedReposTest do
     test = self()
 
     # Each sheet waits until the test lets its answer go.
-    annex!([:work, :personal], %{"repos" => true}, fn
+    annex!([:work, :personal], fn
       %{path_info: ["peer", "v1", "operator", "repos", id]} ->
         send(test, {:asked, id, self()})
 
@@ -271,7 +267,7 @@ defmodule OnticWeb.LinkedReposTest do
 
   test "an older Ontic there has one line", c do
     repo!(c, "pier-tools", :personal)
-    annex!([:work, :personal], %{})
+    annex!()
     FleetStub.older!("annex")
     view = open!(c.conn)
     line = "annex runs an older Ontic, so its repos are not shown. Update it there."

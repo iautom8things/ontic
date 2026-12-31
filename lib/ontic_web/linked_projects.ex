@@ -284,9 +284,7 @@ defmodule OnticWeb.LinkedProjects do
     why
   end
 
-  defp older("autonomy"),
-    do: &(not (Protocol.takes_acts?(&1) and Protocol.had?(&1, "project_autonomy")))
-
+  defp older("autonomy"), do: &(not Protocol.takes_acts?(&1))
   defp older(_part), do: &Protocol.too_old?/1
 
   @doc "Sends the owner's tap to the machine `name`, once. Answers what to say."
