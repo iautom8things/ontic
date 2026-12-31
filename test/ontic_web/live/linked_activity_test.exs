@@ -6,7 +6,7 @@ defmodule OnticWeb.LinkedActivityTest do
   import Ontic.RuntimeCase, only: [await_event: 2, eventually: 1, eventually: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime, ToolsHelpers}
+  alias Ontic.{FakeHarness, FleetStreamAdapter, FleetStub, Helpers, Repo, Runtime, ToolsHelpers}
   alias Ontic.Workers.Promise
 
   @moduletag :web_threads
@@ -210,6 +210,45 @@ defmodule OnticWeb.LinkedActivityTest do
     render_patch(here, "/chat/triage-pm?evidence=latest&call=#{second}")
     render_patch(there, @path <> "?evidence=latest&call=#{second}")
     both.("#call-detail-caption", "Running")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_started"
+  test "Activity lists the running helpers alone, here and over the link", %{conn: conn, s: s} do
+    both_ends!()
+    {:ok, id} = Runtime.start_session(s.pm, kind: :chat)
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
+    await_event(id, {:session_started, _})
+    asker = Repo.get!(Ontic.Sessions.Session, id)
+
+    [answered, running] =
+      for brief <- ["Count the till.", "!hang"] do
+        {:ok, %{session_id: helper}} = Helpers.ask(asker, %{brief: brief, harness: "claude"})
+        helper
+      end
+
+    assert eventually(fn -> not Helpers.answering?(answered) end, 8_000)
+
+    pages =
+      for {path, row} <- [
+            {"/chat/triage-pm", "#insp-helper-"},
+            {@path <> "?evidence=overview", "#linked-helper-"}
+          ] do
+        {:ok, view, _html} = live(conn, path)
+        render_async(view, 5_000)
+        if row == "#insp-helper-", do: render_hook(view, "inspect_tab", %{"tab" => "work"})
+        assert eventually(fn -> has_element?(view, row <> running, "Claude") end, 8_000)
+        refute has_element?(view, row <> answered)
+        {view, row}
+      end
+
+    [_here, {there, row}] = pages
+    there |> element("#linked-helper-stop-#{running}") |> render_click()
+
+    for {view, row} <- pages,
+        do: assert(eventually(fn -> not has_element?(view, row <> running) end, 8_000))
+
+    assert has_element?(there, "#inspector-work")
+    refute has_element?(there, row <> answered)
   end
 
   @tag spec: "ontic.web.threads.req.linked_tabs"
@@ -495,7 +534,7 @@ defmodule OnticWeb.LinkedActivityTest do
 
       Agent.update(state, fn _ -> "answered" end)
       emit(stream, "counts", %{"active" => 1})
-      shows(view, row, "Answered")
+      assert eventually(fn -> not has_element?(view, row) end)
       assert has_element?(view, shown)
       refute has_element?(view, "#call-c-9")
       assert_received {:asked, params} when params == %{}
@@ -660,7 +699,7 @@ defmodule OnticWeb.LinkedActivityTest do
       refute_receive {:read, "/activity"}, 1_500
     end
 
-    test "says that a helper answered, and lists one that started since", %{
+    test "lists a helper no more once it answered, and one that started since", %{
       conn: conn,
       there: there
     } do
@@ -675,7 +714,7 @@ defmodule OnticWeb.LinkedActivityTest do
 
       says(there, "/activity", %{"turn" => over, "helpers" => [helper.(first, "answered")]})
       emit(stream, "status", %{"status" => "idle", "live" => waits.([])})
-      shows(view, "#linked-helper-#{first}", "Answered")
+      assert eventually(fn -> not has_element?(view, "#linked-helper-#{first}") end)
 
       # Nothing on the page runs now, and the thread asks one more.
       says(there, "/activity", %{

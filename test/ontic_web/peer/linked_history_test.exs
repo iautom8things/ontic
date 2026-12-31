@@ -425,14 +425,19 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
       for {session, k} <- [{oldest, 1}, {before, 2}] do
         for kind <- [:question, :ask], do: waits!(session, kind, "Quillfeather #{k}")
 
-        ToolsHelpers.session!(c.agent, %{
-          kind: :helper,
-          parent_session_id: session.id,
-          title: "Quillfeather helper #{k}",
-          domain: :personal,
-          status: :ended,
-          started_at: session.started_at
-        })
+        helper =
+          ToolsHelpers.session!(c.agent, %{
+            kind: :helper,
+            parent_session_id: session.id,
+            title: "Quillfeather helper #{k}",
+            domain: :personal,
+            status: :ended,
+            started_at: session.started_at
+          })
+
+        # It still owes its answer, so Activity has it too.
+        watched = Ontic.Helpers.Watcher.key(helper.id)
+        {:ok, _} = Registry.register(Ontic.Runtime.Registry, watched, nil)
       end
 
       # Nothing in any answer changes, so no text, no id and no count goes out.
