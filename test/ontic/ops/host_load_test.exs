@@ -22,8 +22,8 @@ defmodule Ontic.Ops.HostLoadTest do
   test "bands the load by its share of the cores" do
     band = fn load -> HostLoad.snapshot({load, 0.0, 0.0}, 10).band end
 
-    assert Enum.map([0.0, 6.99, 7.0, 9.99, 10.0, 42.0], band) ==
-             [:calm, :calm, :warm, :warm, :hot, :hot]
+    assert Enum.map([0.0, 15.0, 19.99, 20.0, 29.99, 30.0, 42.0], band) ==
+             [:calm, :calm, :calm, :warm, :warm, :hot, :hot]
 
     assert HostLoad.snapshot(nil, 10) ==
              %{load1: nil, load5: nil, load15: nil, cores: 10, ratio: nil, band: :unknown}
@@ -38,11 +38,14 @@ defmodule Ontic.Ops.HostLoadTest do
            [
              fn -> {6.91, 5.0, 4.0} end,
              fn -> {6.94, 5.0, 4.0} end,
-             fn -> {7.02, 5.0, 4.0} end,
+             fn -> {20.12, 5.0, 4.0} end,
+             fn -> {20.14, 5.0, 4.0} end,
+             fn -> {19.94, 5.0, 4.0} end,
+             fn -> {34.0, 5.0, 4.0} end,
              fn -> nil end,
              fn -> raise "no sysctl" end,
              fn -> exit(:timeout) end,
-             fn -> {12.0, 5.0, 4.0} end
+             fn -> {32.0, 5.0, 4.0} end
            ]
          end}
       )
@@ -67,8 +70,15 @@ defmodule Ontic.Ops.HostLoadTest do
     refute_received {:host_load_changed, _}
     assert HostLoad.current(:host_load_test).load1 == 6.94
 
+    # A new band stands once two readings in a row say so.
+    assert %{load1: 20.12, band: :calm} = HostLoad.tick(server)
+    assert_received {:host_load_changed, %{band: :calm}}
     HostLoad.tick(server)
     assert_received {:host_load_changed, %{band: :warm}}
+    assert %{load1: 19.94, band: :warm} = HostLoad.tick(server)
+    assert HostLoad.tick(server).band == :warm
+    assert_received {:host_load_changed, %{load1: 34.0}}
+    assert_received {:host_load_changed, %{load1: 19.94}}
 
     HostLoad.tick(server)
     assert_received {:host_load_changed, %{band: :unknown, load1: nil}}
@@ -84,7 +94,7 @@ defmodule Ontic.Ops.HostLoadTest do
   @tag spec: "ontic.platform.host_load"
   test "a peer's load survives JSON, and an older or odd peer reads as nil" do
     peer = fn load -> %{snapshot: %{"host_load" => load}} end
-    sent = HostLoad.snapshot({8.0, 4.5, 2.0}, 10)
+    sent = HostLoad.snapshot({25.0, 4.5, 2.0}, 10)
 
     assert sent
            |> HostLoad.to_json()
@@ -99,6 +109,14 @@ defmodule Ontic.Ops.HostLoadTest do
 
     assert %{load1: 3.0, load5: nil, band: :calm} =
              Remote.host_load(peer.(%{"load1" => 3, "load5" => "x", "cores" => 10}))
+
+    # The machine held its state, and its word counts. One of an older Ontic has another rule,
+    # red from 1 time the cores, so there the figure does.
+    held = %{"load1" => 20.5, "cores" => 10, "state" => "calm"}
+    assert %{band: :calm} = Remote.host_load(peer.(held))
+    assert %{band: :warm} = Remote.host_load(peer.(%{held | "state" => "melting"}))
+    older = %{"load1" => 15.0, "cores" => 10, "band" => "hot"}
+    assert %{band: :calm} = Remote.host_load(peer.(older))
 
     for odd <-
           [nil, "busy", %{}, %{"load1" => 1.0}, %{"load1" => 1.0, "cores" => 0}] ++
@@ -145,10 +163,10 @@ defmodule Ontic.Ops.HostLoadTest do
 
   @tag spec: "ontic.platform.host_load"
   test "the rail keeps an online peer's load and drops one out of reach" do
-    peer = online(%{"load1" => 9.0, "cores" => 10})
+    peer = online(%{"load1" => 21.0, "cores" => 10})
 
     state = &OnticWeb.RailPeers.peer_state(&1, %{sha: "99283b6b", version: "0.1.0"})
-    assert %{host_load: %{load1: 9.0, band: :warm}} = state.(peer)
+    assert %{host_load: %{load1: 21.0, band: :warm}} = state.(peer)
     assert %{host_load: nil} = state.(%{peer | snapshot: %{}})
     assert %{host_load: nil} = state.(%{peer | status: :offline})
   end

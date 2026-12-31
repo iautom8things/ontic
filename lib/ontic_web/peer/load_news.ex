@@ -24,12 +24,11 @@ defmodule OnticWeb.Peer.LoadNews do
   def new(load, capacity, reading) do
     # The mean of the last minute, where it is known: one reading jumps with every command.
     cpu = if capacity.cpu_free, do: 1.0 - capacity.cpu_free, else: reading.cpu
-    waits? = HostTelemetry.tone(%{reading | cpu: cpu}, :cpu, load.band) == :stuck
     tones = for part <- [:memory, :swap, :disk], do: HostTelemetry.tone(reading, part)
     fixed = Map.take(capacity, [:cores, :speed, :weight, :memory_total, :memory_level])
 
     %{
-      words: [load.band, load.cores, waits?, fixed | tones],
+      words: [load.band, load.cores, fixed | tones],
       cpu: cpu,
       load: load.ratio,
       full: [

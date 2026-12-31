@@ -272,9 +272,9 @@ defmodule Ontic.Ops.HostTelemetryTest do
       full = %{cpu: 0.95, memory_total: 100, memory_free: 50, memory_stall: 12.0}
 
       history =
-        History.add(History.new(), 1, reading(full), nil, 15_000, %{ratio: 1.4, band: :hot})
+        History.add(History.new(), 1, reading(full), nil, 15_000, %{ratio: 3.4, band: :hot})
 
-      assert %{columns: [%{load: 1.4, tones: %{cpu: :stuck, memory: :stuck}}]} = history
+      assert %{columns: [%{load: 3.4, tones: %{cpu: :stuck, memory: :stuck}}]} = history
     end
   end
 
@@ -282,11 +282,11 @@ defmodule Ontic.Ops.HostTelemetryTest do
     defp tone(values, part, band \\ :unknown),
       do: HostTelemetry.tone(Map.merge(HostTelemetry.unknown(), values), part, band)
 
-    test "a busy CPU is red only when more wants to run than it has cores" do
-      assert tone(%{cpu: 0.5}, :cpu, :hot) == :quiet
-      assert tone(%{cpu: 0.95}, :cpu, :warm) == :ink
-      assert tone(%{cpu: 0.95}, :cpu, :hot) == :stuck
-      assert tone(%{}, :cpu, :hot) == :quiet
+    test "the CPU goes by the state of the load alone" do
+      assert tone(%{cpu: 0.99}, :cpu, :calm) == :quiet
+      assert tone(%{cpu: 0.99}, :cpu) == :quiet
+      assert tone(%{cpu: 0.4}, :cpu, :warm) == :ink
+      assert tone(%{}, :cpu, :hot) == :stuck
     end
 
     test "memory goes by the pressure the system names, and by its fill without one" do

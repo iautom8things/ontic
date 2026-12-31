@@ -1909,7 +1909,8 @@ defmodule Ontic.Fleet.Remote do
   The CPU load a peer's snapshot reports, as `Ontic.Ops.HostLoad.current/0`
   gives this machine's, or nil when an older release sent none or its 1 minute
   load or core count makes no sense. A bad 5 or 15 minute load is nil alone.
-  The ratio and band are worked out here, never read from the peer.
+  The ratio is worked out here. The band is the state the peer names, and for an older release
+  it is worked out here from the ratio.
   """
   @spec host_load(map() | nil) :: Ontic.Ops.HostLoad.t() | nil
   def host_load(%{snapshot: %{"host_load" => %{"cores" => cores} = load}})
@@ -1923,7 +1924,10 @@ defmodule Ontic.Fleet.Remote do
 
       {_sent, load1} ->
         loads = {load1, average(load["load5"]), average(load["load15"])}
-        Ontic.Ops.HostLoad.snapshot(loads, cores)
+
+        loads
+        |> Ontic.Ops.HostLoad.snapshot(cores)
+        |> Ontic.Ops.HostLoad.put_state(load["state"])
     end
   end
 

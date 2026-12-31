@@ -51,12 +51,13 @@ defmodule OnticWeb.HostMeters do
     :ok
   end
 
-  @doc "Hands the line of the linked `machine` on the page in `pid` what that machine told last."
+  @doc """
+  Has every place on the page in `pid` read `machine` again, as its load moved. So the word there
+  changes with the sidebar's gauge.
+  """
   @spec follow(pid(), String.t()) :: :ok
   def follow(pid, machine) do
-    if reading = HostTelemetry.linked(machine),
-      do: send_update(pid, __MODULE__, id: id("thread", machine), reading: reading)
-
+    for place <- @places, do: send_update(pid, __MODULE__, id: id(place, machine), follow: true)
     :ok
   end
 
@@ -83,6 +84,13 @@ defmodule OnticWeb.HostMeters do
 
   # Out of sight it keeps what it drew, and reads anew when it shows.
   @impl Phoenix.LiveComponent
+  def update(%{follow: true}, %{assigns: %{here?: here?, machine: machine}} = socket) do
+    case (socket.assigns.looks? or socket.assigns.line) && last(here?, machine) do
+      %{} = reading -> update(%{reading: reading}, socket)
+      _unseen_or_unread -> {:ok, socket}
+    end
+  end
+
   def update(%{reading: reading}, %{assigns: %{looks?: true}} = socket),
     do: {:ok, socket |> hear(reading) |> draw() |> tell()}
 
@@ -154,7 +162,8 @@ defmodule OnticWeb.HostMeters do
 
     history =
       cond do
-        kept.columns != [] -> kept
+        kept.columns != [] and assigns.away? -> kept
+        kept.columns != [] -> History.put_load(kept, load(assigns))
         assigns.away? and assigns.heard != nil -> assigns.heard
         true -> from_readings(assigns, reading)
       end
@@ -163,8 +172,7 @@ defmodule OnticWeb.HostMeters do
   end
 
   # A machine out of reach was last read when it was last heard of.
-  defp from_readings(%{here?: here?, machine: machine, heard: heard} = assigns, reading) do
-    load = if here?, do: HostLoad.current(), else: machine |> Store.get() |> Remote.host_load()
+  defp from_readings(%{heard: heard} = assigns, reading) do
     at = heard_at(assigns) || DateTime.utc_now()
 
     History.add(
@@ -173,10 +181,14 @@ defmodule OnticWeb.HostMeters do
       reading,
       reading.working,
       @asked_ms,
-      load || %{}
+      load(assigns) || %{}
     )
     |> Map.put(:domains, domains(assigns))
   end
+
+  # What the sidebar's gauge shows.
+  defp load(%{here?: true}), do: HostLoad.current()
+  defp load(%{machine: machine}), do: machine |> Store.get() |> Remote.host_load()
 
   # An older Ontic does not say of which domains its agents are.
   defp domains(%{here?: true}), do: [:work, :personal]

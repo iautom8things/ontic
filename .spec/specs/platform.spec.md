@@ -1422,13 +1422,17 @@ decisions:
     every 10 seconds where background work runs, from /proc/loadavg on Linux
     with no subprocess and from sysctl on macOS under a one second deadline,
     and never in the test environment. current/0 answers from ETS with the
-    loads, the online logical cores, their ratio and a band: calm under 0.70,
-    warm under 1.0, hot from 1.0, and unknown when the load could not be read.
+    loads, the online logical cores, their ratio and a band: calm under 2.0,
+    warm under 3.0, hot from 3.0, and unknown when the load could not be read.
+    The band is the one rule for how busy the CPU is, for the sidebar's gauge
+    and the Machine section alike. It changes as far as two readings in a row
+    agree, so a load near a limit does not flicker.
     A failed read leaves the process running. host_load_changed goes out on
     its topic only when the 1 minute load, to one decimal, or the band
     changes. A peer's snapshot carries host_load, which
-    Ontic.Fleet.Remote.host_load/1 checks and bands again here; an older
-    peer, or a 1 minute load or core count that is negative, not a number or
+    Ontic.Fleet.Remote.host_load/1 checks, with the band as its state, so both
+    machines say the same. An older Ontic sends no state, and its band is worked
+    out here from its figures. One that sends no load, or a 1 minute load or core count that is negative, not a number or
     past a sane bound, reads as nil, so no peer can break the rail.
 - id: ontic.platform.load_news
   priority: must
@@ -1436,8 +1440,7 @@ decisions:
   statement: >-
     The event stream of a linked machine tells the load at most every 30
     seconds, and only when it reads otherwise there than the last one that went
-    out (OnticWeb.Peer.LoadNews): another band, work that begins
-    or ends to wait, a figure that comes or goes, the CPU's mean of a minute
+    out (OnticWeb.Peer.LoadNews): another band, a figure that comes or goes, the CPU's mean of a minute
     that moved by a tenth, the load by a fifth, or memory, swap or disk by a
     twentieth of its size. A new band goes out at once. Each load that goes out wakes every
     open page there, so one that says the same is left out. A page that shows

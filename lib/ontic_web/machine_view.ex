@@ -12,7 +12,7 @@ defmodule OnticWeb.MachineView do
   The history of a link for one domain says nothing of other agents, so what they take is in
   "the rest". There an agent takes the most only when it takes more than the rest does.
   """
-  alias Ontic.Ops.HostTelemetry
+  alias Ontic.Ops.{HostLoad, HostTelemetry}
   alias Ontic.Ops.HostTelemetry.History
   alias Ontic.Stamp
 
@@ -138,14 +138,16 @@ defmodule OnticWeb.MachineView do
 
   ## How it is, and since when
 
-  # A new word needs a full column and the one that runs, so a figure near its limit does not
-  # make the word flicker.
+  # A new word of memory or disk needs a full column and the one that runs, so a figure near its
+  # limit does not make the word flicker. The machine held the state of its load itself
+  # (`Ontic.Ops.HostLoad`), and the sidebar shows it, so it counts as it is.
   defp state(columns) do
     states =
       columns
       |> Enum.reverse()
       |> Enum.map_reduce(nil, fn column, before ->
-        raw = @rank[worst(column.tones)]
+        {cpu, others} = Map.pop!(column.tones, :cpu)
+        raw = @rank[worst(others)]
 
         rank =
           case before do
@@ -156,7 +158,8 @@ defmodule OnticWeb.MachineView do
               raw
           end
 
-        {%{slot: column.slot, raw: raw, rank: rank}, {column.slot, raw, rank}}
+        shown = %{slot: column.slot, raw: max(raw, @rank[cpu]), rank: max(rank, @rank[cpu])}
+        {shown, {column.slot, raw, rank}}
       end)
       |> elem(0)
       |> Enum.reverse()
@@ -272,7 +275,7 @@ defmodule OnticWeb.MachineView do
     }
   end
 
-  def verdict(%{tone: :quiet, columns: [%{reading: reading, tones: tones} | _older]} = view) do
+  def verdict(%{tone: :quiet, columns: [%{reading: reading, tones: tones} = now | _older]} = view) do
     calm? = Enum.all?(Map.values(tones), &(&1 == :quiet))
 
     says =
@@ -293,12 +296,12 @@ defmodule OnticWeb.MachineView do
         says.("Memory unknown", "CPU and disk are calm.")
 
       _known ->
-        %{mark: nil, word: "Calm", for: nil, says: ["Nothing is near its limit."]}
+        %{mark: nil, word: "Calm", for: nil, says: [calm(now)]}
     end
   end
 
   def verdict(%{tone: :ink} = view),
-    do: %{mark: nil, word: "Busy", for: lasted(view), says: ["Nothing waits. " | most(view)]}
+    do: %{mark: nil, word: "Busy", for: lasted(view), says: why(view) ++ most(view)}
 
   def verdict(%{tone: :stuck, part: part} = view) do
     word =
@@ -308,8 +311,30 @@ defmodule OnticWeb.MachineView do
         :disk -> "The disk is almost full"
       end
 
-    %{mark: :waits, word: word, for: lasted(view), says: grown(view) || most(view)}
+    %{mark: :waits, word: word, for: lasted(view), says: grown(view) || why(view) ++ most(view)}
   end
+
+  # A full CPU or a load over the cores stands right below, so the word says why it is no trouble.
+  defp calm(%{load: load, reading: %{cpu: cpu}})
+       when is_float(load) and (load >= 1 or cpu >= 0.9) do
+    {busy, _waits} = HostLoad.limits()
+    "The load is #{times(load)}. Below #{round(busy)}× nothing waits long."
+  end
+
+  defp calm(_far_from_any), do: "Nothing is near its limit."
+
+  # What makes it so. The words for trouble with memory or the disk say it themselves.
+  defp why(%{part: :cpu, columns: [%{load: load} | _older]}) when is_number(load),
+    do: ["The load is #{times(load)}. "]
+
+  defp why(%{tone: :ink, part: :memory, columns: [%{reading: reading} | _older]}) do
+    case used(reading) do
+      nil -> []
+      used -> ["Memory is #{percent(used / reading.memory_total)} full. "]
+    end
+  end
+
+  defp why(_said), do: []
 
   defp most(%{part: :disk, columns: [%{reading: %{disk_free: free}} | _older]}),
     do: ["#{size(free, @gb)} GB of the disk are free."]
@@ -323,9 +348,6 @@ defmodule OnticWeb.MachineView do
   # Nobody to name, but work waits.
   defp most(%{tone: :stuck, by: :memory, columns: [%{reading: reading} | _older]}),
     do: ["#{of(used(reading), reading.memory_total, @gib)} GB are in use."]
-
-  defp most(%{tone: :stuck, columns: [%{load: load} | _older]}) when is_number(load),
-    do: ["The machine is at #{times(load)}."]
 
   defp most(_nobody), do: []
 
@@ -383,7 +405,7 @@ defmodule OnticWeb.MachineView do
     %{
       cpu: %{
         share: reading.cpu,
-        words: words([load && times(load), reading.cores && cores(reading.cores)])
+        words: words([load && times(load) <> " load", reading.cores && cores(reading.cores)])
       },
       memory: %{
         share: used && used / reading.memory_total,
@@ -421,10 +443,11 @@ defmodule OnticWeb.MachineView do
   defp cores(1), do: "1 core"
   defp cores(n), do: "#{n} cores"
 
-  # Cut, not rounded, as the gauge has it.
-  defp times(ratio) do
+  @doc ~s(A load against the cores as "1.50×". Cut, not rounded, as the gauge has it.)
+  @spec times(float()) :: String.t()
+  def times(ratio) do
     cut = trunc(Float.round(ratio * 100, 6)) / 100
-    :erlang.float_to_binary(cut, decimals: 2) <> "× load"
+    :erlang.float_to_binary(cut, decimals: 2) <> "×"
   end
 
   defp words(parts) do

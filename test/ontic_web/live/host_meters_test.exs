@@ -130,6 +130,37 @@ defmodule OnticWeb.HostMetersTest do
     refute has_element?(view, "##{id} [data-meters]")
   end
 
+  test "the section and the sidebar's gauge always say the same of a load", %{conn: conn} do
+    snapshot = fn load ->
+      %{"host_load" => load, "telemetry" => HostTelemetry.to_json(reading(%{cpu: 0.95}))}
+    end
+
+    FleetStub.online!("annex", snapshot.(%{"load1" => 4.0, "cores" => 8}))
+    view = page(conn, "/workers")
+    id = MachineStrip.dom_id("rail-machines", :meters, "annex")
+    gauge = "#" <> MachineStrip.dom_id("rail-machines", :load, "annex")
+    look(view, id)
+
+    for {load1, sent, band, figure, tone, says} <- [
+          {12.0, %{"state" => "calm"}, "calm", "1.50×", "quiet", "Below 2× nothing waits long."},
+          # An older Ontic names another rule's word.
+          {12.0, %{"band" => "hot"}, "calm", "1.50×", "quiet", "Below 2× nothing waits long."},
+          {20.0, %{"state" => "warm"}, "warm", "2.50×", "ink", "The load is 2.50×."},
+          {20.0, %{"band" => "hot"}, "warm", "2.50×", "ink", "The load is 2.50×."},
+          {27.2, %{"state" => "hot"}, "hot", "3.40×", "stuck", "Work waits for the CPU"},
+          # It holds a state until two readings agree.
+          {27.2, %{"state" => "warm"}, "warm", "3.40×", "ink", "The load is 3.40×."}
+        ] do
+      load = Map.merge(%{"load1" => load1, "cores" => 8}, sent)
+      Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["host_load"], load))
+      send(view.pid, {:fleet_changed, "annex", :load})
+      _ = render(view)
+      assert has_element?(view, "#{gauge} [data-load=#{band}]", figure)
+      assert has_element?(view, "##{id} [data-pressure=#{tone}]")
+      assert has_element?(view, "##{id}", says)
+    end
+  end
+
   test "a linked machine's own history shows all its agents, and stays when it is out of reach",
        %{conn: conn} do
     name = :"meters_#{System.unique_integer([:positive])}"
