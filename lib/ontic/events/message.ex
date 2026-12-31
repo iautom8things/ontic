@@ -34,7 +34,22 @@ defmodule Ontic.Events.Message do
   def quoted_event(record, outside_text? \\ false),
     do: record |> allowed(outside_text?) |> block(@text_bytes)
 
-  defp allowed(%Record{outside: true} = record, false), do: %{record | text: nil}
+  @doc """
+  What stands in place of a text that its service shows to fewer people, so that nobody takes the
+  event for one whose words fit.
+  """
+  # copy: agent
+  @spec unread(:note | :comment) :: String.t()
+  def unread(:note), do: "internal note, text not read"
+  def unread(:comment), do: "restricted comment, text not read"
+
+  @doc "Whether `text` is one of `unread/1`, which are Ontic's words and nobody's from outside."
+  @spec unread?(String.t() | nil) :: boolean()
+  def unread?(text), do: text in [unread(:note), unread(:comment)]
+
+  defp allowed(%Record{outside: true} = record, false),
+    do: if(unread?(record.text), do: record, else: %{record | text: nil})
+
   defp allowed(record, _outside_text?), do: record
 
   # copy: agent

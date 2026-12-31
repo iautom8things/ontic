@@ -26,7 +26,7 @@ defmodule Ontic.Events.Linked do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Events, Instances, Repo}
-  alias Ontic.Events.{Filter, Home, Outgoing, Source, Subscription, Wish}
+  alias Ontic.Events.{Filter, Home, Message, Outgoing, Source, Subscription, Wish}
   alias Ontic.Fleet.{AgentRpc, Served}
   alias Ontic.Jobs.EventPoll
   alias Ontic.Runtime.Profiles
@@ -232,6 +232,7 @@ defmodule Ontic.Events.Linked do
         direct?: row["direct"] == true,
         echo?: row["echo"] == true,
         asked_only?: row["asked_only"] == true,
+        withheld?: row["withheld"] == true,
         places: List.wrap(row["places"]),
         text: row["text"]
       }
@@ -774,9 +775,10 @@ defmodule Ontic.Events.Linked do
   defp row(%Outgoing{id: id, event: event}, texts) do
     event = Map.put(event, "id", id)
 
-    if event["outside"] == true and not Enum.any?(event["wishes"], &(&1 in texts)),
-      do: Map.delete(event, "text"),
-      else: event
+    if event["outside"] == true and not Message.unread?(event["text"]) and
+         not Enum.any?(event["wishes"], &(&1 in texts)),
+       do: Map.delete(event, "text"),
+       else: event
   end
 
   defp of(source_id, name),
@@ -841,6 +843,7 @@ defmodule Ontic.Events.Linked do
             "key" => event.key,
             "at" => DateTime.to_iso8601(event.at),
             "direct" => event[:direct?] == true,
+            "withheld" => event[:withheld?] == true,
             "places" => event[:places] || [],
             "wishes" => Enum.map(wishes, & &1.wish)
           })

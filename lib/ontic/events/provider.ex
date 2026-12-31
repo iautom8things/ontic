@@ -31,7 +31,8 @@ defmodule Ontic.Events.Provider do
   `direct?` says that it came as a direct message, for who follows all of them. `echo?` says that
   the login itself wrote it for an agent, so it wakes nobody and is only counted. With
   `asked_only?` it is only for a filter that names its kind. `places` names every place it is in,
-  where that can be more than `resource`.
+  where that can be more than `resource`. `withheld?` says that the adapter keeps a text back that
+  fewer people may read, so a filter that looks for words cannot rule the event out.
   """
   @type event :: %{
           required(:key) => String.t(),
@@ -44,6 +45,7 @@ defmodule Ontic.Events.Provider do
           optional(:direct?) => boolean(),
           optional(:echo?) => boolean(),
           optional(:asked_only?) => boolean(),
+          optional(:withheld?) => boolean(),
           optional(:places) => [String.t()],
           optional(:text) => String.t() | nil,
           optional(:url) => String.t() | nil

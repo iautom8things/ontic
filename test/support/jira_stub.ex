@@ -25,7 +25,7 @@ defmodule Ontic.JiraStub do
   Puts it in place of mcpd. `issues` holds those of `issue/3`, `filters` the keys each saved
   filter finds, by its number. `late` names keys that a filter's search does not show yet, but one
   that asks for them by id does. `old?`
-  is an mcpd from before the marks, `limit` how many reads it answers before a pause.
+  is an mcpd from before the marks, `nobody?` one that does not say who is signed in, `limit` how many reads it answers before a pause.
   """
   def put!(state) do
     Ontic.TestEnv.put(Ontic.Mcpd.Client, impl: __MODULE__)
@@ -82,7 +82,7 @@ defmodule Ontic.JiraStub do
       "provider" => "jira",
       "state" => "ready",
       "tenant_id" => @site,
-      "principal_id" => @me,
+      "principal_id" => if(state[:nobody?], do: nil, else: @me),
       "capabilities" => if(state[:old?], do: reads, else: reads ++ ~w(project_get filter_get))
     }
 
