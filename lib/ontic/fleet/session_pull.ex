@@ -52,7 +52,7 @@ defmodule Ontic.Fleet.SessionPull do
   def scan(%Project{} = project) do
     local = local(project)
 
-    enabled = Enum.filter(Store.list(), & &1.enabled)
+    enabled = Enum.filter(Store.list(), &Store.opens?/1)
 
     peers =
       enabled

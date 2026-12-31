@@ -23,13 +23,10 @@ defmodule OnticWeb.Peer.OutboxController do
   def pending(conn, _params) do
     peer = conn.assigns.peer_name
 
-    case Store.get(peer) do
-      %{status: :online} ->
-        json(conn, %{messages: []})
-
-      _none_or_away ->
-        json(conn, %{messages: Outbox.pending_for(peer), files: Outbox.files_for(peer)})
-    end
+    # Over a link that this machine opens too, it delivers them itself.
+    if match?(%{status: :online}, Store.get(peer)) and Store.opens?(Store.get(peer)),
+      do: json(conn, %{messages: []}),
+      else: json(conn, %{messages: Outbox.pending_for(peer), files: Outbox.files_for(peer)})
   end
 
   def file(conn, %{"message_id" => id, "sha256" => sha256} = params) do

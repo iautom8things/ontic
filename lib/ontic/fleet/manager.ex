@@ -13,7 +13,7 @@ defmodule Ontic.Fleet.Manager do
 
   require Logger
 
-  alias Ontic.Fleet.{Peer, Store}
+  alias Ontic.Fleet.{Line, Peer, Store}
 
   @sup Ontic.Fleet.PeerSupervisor
 
@@ -38,6 +38,12 @@ defmodule Ontic.Fleet.Manager do
   """
   @spec sync(GenServer.server()) :: :ok
   def sync(sup \\ @sup) do
+    # One can be connected already when its entry is written.
+    for %{they_connect: true, name: name} <- Store.list(),
+        answers? <- [Line.answers?(name, "reads")],
+        answers? != nil,
+        do: Store.update(name, &Store.on_line(&1, answers?))
+
     wanted = for peer <- Store.list(), peer.enabled, into: MapSet.new(), do: peer.name
     running = MapSet.new(Peer.running())
     callers = [self() | Process.get(:"$callers", [])]
@@ -48,6 +54,21 @@ defmodule Ontic.Fleet.Manager do
 
     for name <- MapSet.difference(wanted, running),
         do: DynamicSupervisor.start_child(sup, {Peer, name: name, callers: callers})
+
+    :ok
+  end
+
+  @doc """
+  The machine `name` opened its event stream here and answers `groups` over it. When this
+  machine cannot connect to it, its peer process reads it over that stream from now on
+  (`Ontic.Fleet.Transport.Line`). An Ontic that names no group is left as it was.
+  """
+  @spec line_opened(String.t(), [String.t()]) :: :ok
+  def line_opened(name, groups) do
+    with %{they_connect: true} <- Store.get(name) do
+      Store.update(name, &Store.on_line(&1, "reads" in groups))
+      if Peer.retry(name) == :not_running and Process.whereis(__MODULE__) != nil, do: sync()
+    end
 
     :ok
   end

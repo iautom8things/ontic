@@ -37,7 +37,7 @@ defmodule OnticWeb.ProjectLive.Leading do
     {held, gone} = Map.split_with(away, fn {machine, _at} -> Line.open?(machine) end)
 
     # Where only the other side opens the link (`Instances.connects?/1`), nothing is broken.
-    shut = for %{name: name, enabled: true} <- peers, is_map_key(held, name), do: name
+    shut = for %{name: name} = peer <- peers, Store.opens?(peer), is_map_key(held, name), do: name
 
     assign(socket,
       lead_pins: Remote.lead_pins(project, peers),

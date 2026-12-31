@@ -370,6 +370,7 @@ defmodule Ontic.Fleet.FactSync do
   defp links(state) do
     online =
       for %{status: :online} = peer <- Store.list(),
+          Store.opens?(peer),
           takes?(peer),
           into: MapSet.new(),
           do: peer.name

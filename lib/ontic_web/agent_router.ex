@@ -452,6 +452,7 @@ defmodule OnticWeb.AgentRouter do
     pipe_through :peer_operator
 
     post "/answers/:id", AnswerController, :create, log: false
+    post "/line/:id", LineController, :create, log: false
   end
 
   # A repo backfill on another of the owner's machines lists this one's Claude

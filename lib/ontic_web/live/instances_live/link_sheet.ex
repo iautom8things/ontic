@@ -157,7 +157,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
 
   defp allow_command(name) do
     case Store.get(name) do
-      %{enabled: true} = peer -> Links.allow_command(peer)
+      %{enabled: true, ssh_target: "" <> _} = peer -> Links.allow_command(peer)
       _off_or_gone -> nil
     end
   end

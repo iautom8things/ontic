@@ -6,7 +6,8 @@ defmodule Ontic.Fleet.Line do
   (`GET /peer/v1/events`), and the other one sends the answer to
   `POST /peer/v1/answers/:id`.
 
-  It carries reads and nothing else: `kinds/0` names them all. One that asks for events says
+  Its questions are reads and nothing else: `kinds/0` names them all. The owner's pages send
+  whole requests over the same stream (`Ontic.Fleet.Transport.Line`). One that asks for events says
   with it what it wants to hear (`Ontic.Events.Linked`). An agent's call becomes one
   through `question/3`. The owner's /tickets asks for the tickets itself
   (`Ontic.Fleet.Tickets`), Cmd+K for what was said (`Ontic.Fleet.Remote.search_messages/4`),
@@ -128,6 +129,36 @@ defmodule Ontic.Fleet.Line do
 
           true ->
             put(peer, stream, id, text, wait_ms)
+        end
+    end
+  end
+
+  @doc """
+  Writes the request `text` on the stream of `peer`, which has to have named `group`
+  (`Ontic.Fleet.Transport.Line`). `register` gets the reference that pieces of the answer come
+  with, and answers the function that waits for them. A stream that ends sends `:DOWN` with it.
+  """
+  @spec request(String.t(), String.t(), String.t(), (reference() -> (-> answer))) ::
+          answer | {:error, :offline | :outdated}
+        when answer: term()
+  def request(peer, group, text, register) do
+    case newest(peer) do
+      nil ->
+        {:error, :offline}
+
+      {stream, %{kinds: kinds}} ->
+        if group in kinds do
+          ref = Process.monitor(stream, alias: :demonitor)
+          wait = register.(ref)
+          send(stream, {:line_request, text})
+
+          try do
+            wait.()
+          after
+            Process.demonitor(ref, [:flush])
+          end
+        else
+          {:error, :outdated}
         end
     end
   end
