@@ -1572,6 +1572,16 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   @doc "Lands on the message whose entry is `id`, where Copy reference points (`?message=`)."
   @spec find_message(Phoenix.LiveView.Socket.t(), String.t() | nil) :: Phoenix.LiveView.Socket.t()
+  def find_message(socket, "you-s-" <> _ = id), do: find_entry(socket, id, nil)
+
+  # A message goes by the id it was sent with while the page that saw it go is open. Later
+  # its machine says which entry it is, an older one does not and the pages are read for it.
+  def find_message(%{assigns: %{remote: remote}} = socket, "you-" <> mid = id) do
+    if connected?(socket) and not is_map_key(remote.said, "entry-" <> id) and not remote.offline,
+      do: act(socket, "message", %{"message_id" => mid}, id),
+      else: find_entry(socket, id, nil)
+  end
+
   def find_message(socket, "" <> _ = id), do: find_entry(socket, id, nil)
   def find_message(socket, _none), do: socket
 
@@ -1737,6 +1747,31 @@ defmodule OnticWeb.ThreadLive.Remote do
   # What the thread shows of a message, without what Ontic sent along with a question.
   defp said(%{type: :you, text: text}), do: Asked.words(text)
   defp said(%{text: text}), do: text
+
+  # That machine names a prompt by its stored id. One that was sent while this page was open
+  # stands here by the id it was sent with, so the newest of each belong together.
+  defp drawn(%{assigns: %{remote: remote}} = socket, ids, query) do
+    words = Words.new(query)
+
+    sent =
+      for "entry-" <> id = row <- Enum.reverse(remote.rows),
+          String.starts_with?(id, "you-") and not String.starts_with?(id, "you-s-"),
+          row not in ids,
+          {text, _at} when is_binary(text) <- [said_of(socket, id)],
+          Words.match(Asked.words(text), words),
+          do: row
+
+    {ids, _rest} =
+      Enum.map_reduce(ids, sent, fn
+        "entry-you-s-" <> _ = id, [here | rest] = sent ->
+          if is_map_key(remote.said, id), do: {id, sent}, else: {here, rest}
+
+        id, sent ->
+          {id, sent}
+      end)
+
+    ids
+  end
 
   # Lands on a match of Find: in place when this page drew it, else once the older pages
   # that lead to it are here.
@@ -2938,7 +2973,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp presence(:running, _was), do: :working
   defp presence(:waiting, _was), do: :waiting
   defp presence(:idle, _was), do: :idle
-  defp presence(:ended, :working), do: :off
+  defp presence(:ended, was) when was in [:working, :waiting, :idle], do: :off
   defp presence(_status, was), do: was
 
   defp thread(%{} = json, was) do
@@ -4995,6 +5030,16 @@ defmodule OnticWeb.ThreadLive.Remote do
        |> put(decision: saved)
        |> then(&if(mid, do: push_event(&1, "composer:sent", %{message_id: mid}), else: &1))}
 
+  def handle_async({:remote, :act, {_key, "message", id}}, result, socket) do
+    case result do
+      {:ok, {:ok, %{"entry" => "" <> _ = entry, "turn" => seq, "session" => session}}} ->
+        {:noreply, find_entry(socket, entry, {seq, session})}
+
+      _older_or_away ->
+        {:noreply, find_entry(socket, id, nil)}
+    end
+  end
+
   def handle_async({:remote, :act, {_key, "find", ref}}, result, socket) do
     search = socket.assigns.remote.search
 
@@ -5003,6 +5048,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         {:noreply, socket}
 
       {:ok, {:ok, %{"ids" => ids, "more" => more?}}} ->
+        ids = drawn(socket, ids, search.query)
         socket = put(socket, search: %{search | matches: ids, more?: more?, searching: nil})
         {:noreply, if(ids == [], do: socket, else: land(socket, 0))}
 

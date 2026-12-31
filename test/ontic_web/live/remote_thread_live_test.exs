@@ -108,8 +108,18 @@ defmodule OnticWeb.RemoteThreadLiveTest do
               Req.Test.json(conn, %{"outcome" => "cancelled", "text" => "Edit me"})
 
             "/peer/v1/operator/threads/triage-pm/act/find" ->
-              ids = if body["query"] == "tunnel", do: ~w(entry-msg-a-0 entry-you-m-old), else: []
+              ids =
+                case body["query"] do
+                  "tunnel" -> ~w(entry-msg-a-0 entry-you-m-old)
+                  "passkeys" -> ~w(entry-you-s-u-9 entry-you-s-u-8 entry-you-s-u-1)
+                  _other -> []
+                end
+
               Req.Test.json(conn, %{"ids" => ids, "more" => false})
+
+            "/peer/v1/operator/threads/triage-pm/act/message" when mid == "m-gone" ->
+              answer = %{"entry" => "you-m-old", "turn" => 3, "session" => "s-1"}
+              Req.Test.json(conn, answer)
 
             "/peer/v1/operator/threads/triage-pm/permission" ->
               Req.Test.json(conn, %{"permission" => body["permission"], "mode" => "gate_answered"})
@@ -604,6 +614,57 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     view |> element("#thread-find-phone") |> render_click()
     assert has_element?(view, "#thread-find")
     refute has_element?(view, "#session-info")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_find"
+  test "Find lands on what the owner wrote while the page was open", %{conn: conn} do
+    annex!()
+    {view, stream} = open!(conn)
+
+    for {text, mid} <- [{"Use passkeys", "m-1"}, {"And tests", "m-2"}, {"Passkeys only", "m-3"}] do
+      render_hook(view, "send", %{"text" => text, "message_id" => mid})
+      render_async(view)
+      said = %{"id" => "you-" <> mid, "type" => "you", "message_id" => mid, "text" => text}
+      emit(stream, "entries", %{"entries" => [said]})
+    end
+
+    view |> element("#thread-find-toggle") |> render_click()
+    view |> element("#thread-find-form") |> render_change(%{"find" => %{"q" => "passkeys"}})
+    render_async(view)
+    assert has_element?(view, "#thread-find-count", "1 of 3")
+    assert_push_event(view, "thread-find:reveal", %{id: "entry-you-m-3"})
+    view |> element("#thread-find-older") |> render_click()
+    assert_push_event(view, "thread-find:reveal", %{id: "entry-you-m-1"})
+    refute_received {:read, _query}
+    refute render(view) =~ "Could not find that message here."
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_messages"
+  test "a reference to a message by the id it was sent with asks annex where it is", %{conn: conn} do
+    annex!()
+    {view, _stream} = open!(conn, "/instances/annex/chat/triage-pm?message=you-m-gone")
+    path = "/peer/v1/operator/threads/triage-pm/act/message"
+    assert_receive {:posted, ^path, %{"message_id" => "m-gone"}}
+    render_async(view)
+    assert_receive {:read, query}
+    assert query =~ "seq=3"
+    render_async(view)
+    assert has_element?(view, "#entry-you-m-old")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_states"
+  test "a session that ended by a switch reads Off at once", %{conn: conn} do
+    annex_thread!(fn _act -> {200, "{}"} end)
+    {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+    emit(stream, "status", %{"status" => "idle"})
+    assert has_element?(view, "#thread-state[data-presence=idle]")
+
+    text = "This session ended at 9:35 PM when you switched."
+    line = %{"id" => "sys-end-s-1", "type" => "system", "text" => text}
+    emit(stream, "entries", %{"entries" => [line]})
+    emit(stream, "status", %{"status" => "ended"})
+    assert has_element?(view, "#thread-state[data-presence=off]")
+    assert has_element?(view, "#entry-sys-end-s-1", text)
   end
 
   @tag spec: "ontic.web.threads.req.linked_info"

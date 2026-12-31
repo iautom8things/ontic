@@ -119,6 +119,69 @@ defmodule OnticWeb.ThreadLive.TurnEnd do
 
   def next_words(_thread, _session, chat), do: chat
 
+  @doc """
+  The line a turn leaves that ended while its session stayed live: Stop's, the hang timer's,
+  or that it said nothing. nil for any other end, and for no turn.
+  """
+  @spec line(map() | nil, String.t()) :: map() | nil
+  def line(%{stop_reason: "cancelled", seq: seq, ended_at: at}, _harness) do
+    text = "You stopped the turn #{Stamp.at(at)}. Send a message to redirect it."
+    system("stop-#{seq}", text, "hero-stop-circle-micro", at)
+  end
+
+  def line(%{stop_reason: "hung", seq: seq, ended_at: at}, harness) do
+    text =
+      "#{named(harness)} showed no activity for #{hang_minutes()}, so Ontic stopped the turn " <>
+        "#{Stamp.at(at)}. Send a message to continue."
+
+    system("hang-#{seq}", text, "hero-pause-circle-micro", at)
+  end
+
+  def line(%{stop_reason: "no_text", seq: seq, ended_at: at}, harness) do
+    text =
+      "#{named(harness)} ended the turn without an answer #{Stamp.at(at)}. " <>
+        "Ontic does not know why. Send a message to continue."
+
+    system("silent-#{seq}", text, "hero-chat-bubble-oval-left-ellipsis-micro", at)
+  end
+
+  def line(_turn, _harness), do: nil
+
+  @doc "The line of a `session` that ended as the owner switched, or moved the thread `record`."
+  @spec switched(Session.t(), map() | nil) :: map()
+  def switched(session, record) do
+    did = if moved?(record, session), do: "moved the thread", else: "switched"
+    text = "This session ended #{Stamp.at(session.ended_at)} when you #{did}."
+    system("end-" <> session.id, text, "hero-arrows-right-left-micro", session.ended_at)
+  end
+
+  # The end can reach a page before the move itself does, so this reads the thread.
+  defp moved?(%{id: id}, session) do
+    record = Ontic.Threads.get(id)
+
+    Ontic.Threads.Place.moved?(record, session) or
+      match?(%{away: %{"state" => state}} when state in ~w(moving gone), record)
+  end
+
+  defp moved?(nil, _session), do: false
+
+  defp system(key, text, icon, at),
+    do: %{id: "sys-" <> key, type: :system, text: text, icon: icon, at: at}
+
+  defp named("its harness"), do: "The harness"
+  defp named(harness), do: harness
+
+  defp hang_minutes do
+    ms =
+      Ontic.Env.get(Ontic.Runtime.Session, [])
+      |> Keyword.get(:hang_ms, Ontic.Runtime.Session.Core.defaults().hang_ms)
+
+    case max(div(ms, 60_000), 1) do
+      1 -> "1 minute"
+      n -> "#{n} minutes"
+    end
+  end
+
   # What the turn-end object's Diagnose sends.
   defp failure(thread, session, failure) do
     harness = harness_text(session.harness)

@@ -263,7 +263,6 @@ defmodule OnticWeb.ThreadLive do
   @max_private_cache 24
   # Ontic.Usage answers from a failed read for a minute.
   @quota_again_ms to_timeout(second: 65)
-  @silent_icon "hero-chat-bubble-oval-left-ellipsis-micro"
   @child_toast to_timeout(second: 8)
 
   # What a page holds about one thread's live session.
@@ -2996,15 +2995,7 @@ defmodule OnticWeb.ThreadLive do
 
   defp marked(entries, _thread, _from, _cursor), do: entries
 
-  defp marked_line(%{stop_reason: "no_text", seq: seq, ended_at: at}, harness) do
-    %{
-      id: "sys-silent-#{seq}",
-      type: :system,
-      icon: @silent_icon,
-      text: silent_text(harness, at),
-      at: at
-    }
-  end
+  defp marked_line(%{stop_reason: "no_text"} = turn, harness), do: TurnEnd.line(turn, harness)
 
   defp marked_line(%{seq: seq, ended_at: at}, _harness) do
     %{
@@ -9954,54 +9945,16 @@ defmodule OnticWeb.ThreadLive do
     socket = assign(socket, quiet_stop: false)
 
     case Thread.ended_turn(socket.assigns.session_id) do
-      %{stop_reason: "cancelled"} when quiet? ->
-        socket
-
-      %{stop_reason: "cancelled", seq: seq, ended_at: at} ->
-        line(
-          socket,
-          "stop-#{seq}",
-          "You stopped the turn #{Stamp.at(at)}. Send a message to redirect it.",
-          "hero-stop-circle-micro"
-        )
-
-      %{stop_reason: "hung", seq: seq, ended_at: at} ->
-        line(
-          socket,
-          "hang-#{seq}",
-          "#{hang_harness(socket)} showed no activity for #{hang_minutes()}, so Ontic stopped the turn #{Stamp.at(at)}. Send a message to continue.",
-          "hero-pause-circle-micro"
-        )
-
-      %{stop_reason: "no_text", seq: seq, ended_at: at} ->
-        line(
-          socket,
-          "silent-#{seq}",
-          silent_text(Thread.harness(socket.assigns.thread), at),
-          @silent_icon
-        )
-
-      _ ->
-        socket
+      %{stop_reason: "cancelled"} when quiet? -> socket
+      turn -> put_line(socket, TurnEnd.line(turn, Thread.harness(socket.assigns.thread)))
     end
   end
 
   defp turn_line(socket, _prev), do: socket
 
-  defp silent_text(harness, at) do
-    "#{named_harness(harness)} ended the turn without an answer #{Stamp.at(at)}. Ontic does not know why. Send a message to continue."
-  end
-
-  defp hang_minutes do
-    ms =
-      Ontic.Env.get(Ontic.Runtime.Session, [])
-      |> Keyword.get(:hang_ms, Ontic.Runtime.Session.Core.defaults().hang_ms)
-
-    case max(div(ms, 60_000), 1) do
-      1 -> "1 minute"
-      n -> "#{n} minutes"
-    end
-  end
+  # It stands at the end, where it is said.
+  defp put_line(socket, nil), do: socket
+  defp put_line(socket, line), do: put_entries(socket, [%{line | at: DateTime.utc_now()}])
 
   defp line(socket, key, text, icon) do
     put_entries(socket, [
@@ -10140,24 +10093,10 @@ defmodule OnticWeb.ThreadLive do
     |> put_entries(for {_mid, entry} <- sent, do: %{entry | queued: false})
   end
 
-  defp switch_line(socket, id, at) do
-    line(
-      socket,
-      "end-" <> id,
-      "This session ended #{Stamp.at(at)} when you #{if moved_from?(socket), do: "moved the thread", else: "switched"}.",
-      "hero-arrows-right-left-micro"
-    )
+  defp switch_line(%{assigns: %{thread: thread, session: session}} = socket, id, at) do
+    ended = Map.merge(session || %Session{}, %{id: id, ended_at: at})
+    put_line(socket, TurnEnd.switched(ended, thread.record))
   end
-
-  # The end can reach the page before the move itself does, so this reads the thread.
-  defp moved_from?(%{assigns: %{thread: %Thread{record: %{id: id}}, session: session}}) do
-    record = Threads.get(id)
-
-    Ontic.Threads.Place.moved?(record, session) or
-      match?(%{away: %{"state" => state}} when state in ~w(moving gone), record)
-  end
-
-  defp moved_from?(_socket), do: false
 
   # Where a moved thread goes on, under its ended session, until its next one
   # starts there (ontic.web.threads.req.place_button). A move to yet another
@@ -10221,11 +10160,6 @@ defmodule OnticWeb.ThreadLive do
   defp fresh_usage(socket), do: socket
 
   # Who went quiet when the hang timer stopped a turn: the thread's harness.
-  defp hang_harness(socket), do: named_harness(Thread.harness(socket.assigns.thread))
-
-  defp named_harness("its harness"), do: "The harness"
-  defp named_harness(harness), do: harness
-
   # The turn-end object (ontic.web.threads.req.turn_end_lines,
   # req.retry_allowed_profiles); the Retry list loads off the page's process.
   defp put_ended(socket, session) do
@@ -13804,10 +13738,13 @@ defmodule OnticWeb.ThreadLive do
               this.landTop()
             }
             if (nextSeq !== this.historySeq) {
+              // A linked thread opens with the page kept here, then its machine's own comes. On a
+              // first visit nothing in that one is new to them: both are the same visit.
+              const same = this.unvisited && this.historySeq === "1" && this.follows()
               this.historySeq = nextSeq
               this.earlier = revision
               if (!nextLoading) {
-                this.open(stay)
+                this.open(stay || same)
               } else {
                 this.setReady(false)
               }
@@ -13912,6 +13849,7 @@ defmodule OnticWeb.ThreadLive do
             this.height = this.readingHeight()
             this.dropSeek()
             if (this.el.dataset.rejoining !== "true") this.returning = false
+            this.unvisited = !this.loadScroll()
             this.restoreOrLand(back, stay)
             this.setReady(!this.seeking)
             const mode = this.mode

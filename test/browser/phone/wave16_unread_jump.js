@@ -125,6 +125,9 @@ async page => {
       await step("the count falls as they read", async check => {
         const before = parseInt((await look()).words)
         await wheel(500)
+        // WebKit can count a moment after the scroll has ended.
+        await tab.waitForFunction(n => parseInt(document.querySelector("#thread-return").innerText) < n, before, {timeout: 5000}).catch(() => {})
+        await tab.waitForTimeout(300)
         const read = parseInt((await look()).words)
         await wheel(-500)
         const back = parseInt((await look()).words)

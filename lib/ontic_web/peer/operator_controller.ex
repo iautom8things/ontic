@@ -688,6 +688,7 @@ defmodule OnticWeb.Peer.OperatorController do
             asked: page["late"] && ask_later(thread, id, 0),
             usage: read_usage(conn, thread),
             starts: [],
+            quiet_stop: false,
             limit: limit(params["limit"]),
             reroutes: reroutes(conn, id),
             moves: RemoteMove.open(page["entries"]),
@@ -825,8 +826,8 @@ defmodule OnticWeb.Peer.OperatorController do
             do: RemoteLines.settle(s.starts, Scope.one(conn)),
             else: {[], s.starts}
 
-        changed = changed ++ lines
-        s = %{s | state: state, status: status, starts: starts}
+        changed = changed ++ lines ++ end_line(s, status)
+        s = %{s | state: state, status: status, starts: starts, quiet_stop: false}
         if status in [:idle, :ended] and s.visits == :stream, do: visited(s.thread)
         send(self(), :thread_counts)
 
@@ -899,6 +900,10 @@ defmodule OnticWeb.Peer.OperatorController do
 
       {:thread, _topic, {:unsaid, mid}} ->
         emit(conn, %{s | queued: Map.delete(s.queued, mid)}, "unsaid", %{"message_id" => mid})
+
+      # Stop and send: the message that follows says why the turn stopped.
+      {:thread, _topic, :send_now} ->
+        follow(conn, %{s | quiet_stop: true})
 
       # A session started on this thread: its events follow from its start.
       {:thread, _topic, {:session, new}} when new != id ->
@@ -1224,6 +1229,30 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp told_live(conn, live),
     do: if(opened?(conn), do: live && Map.take(live, ["works"]), else: live)
+
+  # The line under a turn that stopped, or a session that a switch ended, as on the thread's
+  # own page (ontic.web.threads.req.turn_end_lines).
+  defp end_line(%{status: was, thread: thread} = s, :idle) when was in [:running, :waiting] do
+    case Thread.ended_turn(s.id) do
+      %{stop_reason: "cancelled"} when s.quiet_stop -> []
+      turn -> turn |> TurnEnd.line(Thread.harness(thread)) |> line_json()
+    end
+  end
+
+  defp end_line(%{thread: thread} = s, :ended) do
+    case Thread.session(s.id) do
+      %Session{end_reason: :harness_switched} = session ->
+        session |> TurnEnd.switched(thread.record) |> line_json()
+
+      _other ->
+        []
+    end
+  end
+
+  defp end_line(_s, _status), do: []
+
+  defp line_json(nil), do: []
+  defp line_json(line), do: RemoteThread.entry_json(line)
 
   defp say_status(conn, s) do
     json = status_json(conn, s, nil)

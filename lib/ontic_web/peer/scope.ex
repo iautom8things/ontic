@@ -170,7 +170,7 @@ defmodule OnticWeb.Peer.Scope do
   @opened for action <-
                 ~w(thread thread_stream thread_send thread_file thread_cancel thread_stop)a,
               do: {OperatorController, action}
-  @opened_acts ~w(read send_now take_back find)
+  @opened_acts ~w(read send_now take_back find message)
   # The kinds of hold that go along with it (`opened_rows/2`).
   @asked ~w(ask tool question decision_ask routine_proposal draft)a
 
