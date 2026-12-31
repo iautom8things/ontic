@@ -97,21 +97,24 @@ defmodule Ontic.Harness.Probe do
   Runs `probe` for the program `exe`, or answers `:waiting` without a start while the
   wait after its last failed starts runs. `started?` says of the probe's result
   whether the program answered at all. `now` is in microseconds, so two probes in a row
-  never fall together.
+  never fall together. A test passes one, and the probe then takes no time.
   """
-  @spec background(Path.t(), (-> result), (result -> boolean()), integer()) :: result | :waiting
+  @spec background(Path.t(), (-> result), (result -> boolean()), integer() | nil) ::
+          result | :waiting
         when result: term()
-  def background(exe, probe, started?, now \\ System.monotonic_time(:microsecond)) do
-    if waiting?(waits()[exe], exe, now) do
+  def background(exe, probe, started?, now \\ nil) do
+    began = now || clock()
+
+    if waiting?(waits()[exe], exe, began) do
       :waiting
     else
-      begun = System.monotonic_time(:microsecond)
       result = probe.()
-      ended = now + System.monotonic_time(:microsecond) - begun
-      if started?.(result), do: passed(exe), else: failed(exe, now, ended)
+      if started?.(result), do: passed(exe), else: failed(exe, began, now || clock())
       result
     end
   end
+
+  defp clock, do: System.monotonic_time(:microsecond)
 
   @doc "Ends every wait, so the next probe asks at once: the owner tapped a check."
   @spec retry() :: :ok
