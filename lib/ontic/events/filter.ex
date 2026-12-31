@@ -2,8 +2,9 @@ defmodule Ontic.Events.Filter do
   @moduledoc """
   What a subscription wants (ontic.events.filter): a map of field to a list of values. An event
   matches when every field that is set holds one of its values. `text_any` looks for its words
-  anywhere in the text, and `actors` for a whole name, both in any letter case. There are no
-  patterns. An event can be in several places, and one of them is enough. The resource `@direct`
+  anywhere in the text, and fits every event whose text the service may not pass on (`withheld?`),
+  since nobody can look there. `actors` looks for a whole name. Both take any letter case, and
+  there are no patterns. An event can be in several places, and one of them is enough. The resource `@direct`
   stands for all direct messages, whatever their conversation.
   """
 
@@ -59,6 +60,9 @@ defmodule Ontic.Events.Filter do
     (event[:asked_only?] != true or is_map_key(filter, "kinds")) and
       Enum.all?(filter, &holds?(&1, event))
   end
+
+  # Nobody can look for words in a text that stays with the service, so the event is told.
+  defp holds?({"text_any", _words}, %{withheld?: true}), do: true
 
   defp holds?({"text_any", words}, event) do
     text = fold(event[:text] || "")

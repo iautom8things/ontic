@@ -21,7 +21,7 @@ defmodule Ontic.Events.Jira do
   """
   @behaviour Ontic.Events.Provider
 
-  alias Ontic.Events.{Adf, Mcpd}
+  alias Ontic.Events.{Adf, Mcpd, Message}
 
   @service "jira"
   @changed "issue.changed"
@@ -261,7 +261,8 @@ defmodule Ontic.Events.Jira do
       |> Map.take(~w(me said))
       |> Map.put("places", cursor["before"] || cursor["places"] || %{})
 
-  defp me(_account, %{"me" => me}), do: {:ok, me}
+  # Until mcpd names who is signed in, each read asks again.
+  defp me(_account, %{"me" => "" <> _ = me}), do: {:ok, me}
   defp me(account, _cursor), do: Mcpd.principal(account)
 
   defp step(_account, %{"queue" => []} = cursor), do: {:ok, page([], cursor)}
@@ -520,14 +521,21 @@ defmodule Ontic.Events.Jira do
     end
   end
 
-  # Fewer people may read a restricted comment than read what the agent writes, so its text stays.
+  # Fewer people may read a restricted comment than read what the agent writes, so its text stays,
+  # and the event says so.
   defp comment(%{"id" => id} = comment, about, me) do
-    restricted? = comment["visibility"] != nil or comment["jsdPublic"] == false
-    words = if not restricted?, do: Adf.text(comment["body"])
+    kept_back =
+      cond do
+        comment["jsdPublic"] == false -> :note
+        comment["visibility"] != nil -> :comment
+        true -> nil
+      end
+
+    words = if kept_back, do: Message.unread(kept_back), else: Adf.text(comment["body"])
     by = comment["author"]
     event = event(about, "comment:#{id}", "comment.created", comment["created"], by, words)
     url = event.url && "#{event.url}?focusedCommentId=#{id}"
-    Map.merge(event, %{url: url, echo?: ours?(comment, by, me)})
+    Map.merge(event, %{url: url, echo?: ours?(comment, by, me), withheld?: kept_back != nil})
   end
 
   defp event(about, what, kind, at, author, words) do
@@ -551,9 +559,11 @@ defmodule Ontic.Events.Jira do
   end
 
   # Agents write with the owner's login, and must not wake themselves. mcpd marks what it wrote.
-  # Without the mark, as from an older mcpd, all of the own login counts as an agent's.
-  defp ours?(item, author, me),
-    do: item["from_mcpd"] != false and (me == nil or author["accountId"] == me)
+  # Without the mark, as from an older mcpd, all of the own login counts as an agent's. While nobody
+  # knows whose login it is only the mark counts, so that what other people write is told.
+  defp ours?(%{"from_mcpd" => false}, _author, _me), do: false
+  defp ours?(item, _author, nil), do: item["from_mcpd"] == true
+  defp ours?(_item, author, me), do: author["accountId"] == me
 
   defp words(%{"field" => field} = item) do
     {first, rest} = String.split_at(field, 1)

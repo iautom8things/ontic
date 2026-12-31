@@ -247,6 +247,33 @@ defmodule Ontic.Events.JiraTest do
     assert [%{logins: [%{note: nil}]}] = Events.services()
   end
 
+  test "without a name for the login only what mcpd marks is an echo, and a name that comes counts",
+       ctx do
+    comments = fn marks ->
+      for {{by, sent?}, n} <- Enum.with_index(marks, 1),
+          do: comment("#{n}", at(100 * n), by: by, sent?: sent?)
+    end
+
+    harb = &issue("HARB-1", at(0), comments: comments.(&1))
+    put!(issues: [harb.([])], nobody?: true)
+    subscription = active!(ctx.session)
+
+    said = [{"sam", false}, {"robin", true}, {"gale", false}, {"robin", false}]
+    told = for n <- [1, 3, 4], do: {"comment.created", "HARB-1", 100 * n}
+    assert heard(subscription, [harb.(said)], nobody?: true) == told
+
+    # An older mcpd marks nothing either, and still nobody's comment is lost.
+    said = said ++ [{"sam", false}]
+    told = told ++ [{"comment.created", "HARB-1", 500}]
+    assert heard(subscription, [harb.(said)], nobody?: true, old?: true) == told
+
+    # Once mcpd says who is signed in, the next read knows it.
+    said = said ++ [{"robin", false}, {"sam", false}]
+    told = told ++ [{"comment.created", "HARB-1", 700}]
+    assert heard(subscription, [harb.(said)], old?: true) == told
+    assert Repo.reload!(ctx.source).cursor["me"] == "acct-robin"
+  end
+
   test "a restricted comment and an internal note bring no text, and a customer is outside",
        ctx do
     put!(issues: [issue("HARB-1", at(0))])
@@ -261,15 +288,28 @@ defmodule Ontic.Events.JiraTest do
     ]
 
     assert length(heard(subscription, [issue("HARB-1", at(0), comments: comments)])) == 3
-    assert heard(words) == []
+    # Nobody can look for words in a text that stays in Jira, so those two are told.
+    assert heard(words) == [
+             {"comment.created", "HARB-1", 300},
+             {"comment.created", "HARB-1", 310}
+           ]
 
-    assert [{nil, false}, {nil, false}, {"it is broken", true}] =
+    note = "internal note, text not read"
+
+    assert [{"restricted comment, text not read", false}, {^note, false}, {"it is broken", true}] =
              Repo.all(
                from r in Record,
                  where: not is_nil(r.kind),
                  order_by: r.at,
                  select: {r.text, r.outside}
              )
+
+    # The message says so, also of an author from outside, whose own words stay out.
+    record = Repo.one!(from r in Record, where: r.text == ^note)
+    message = &Ontic.Events.Message.text("s", :wake, [&1])
+    assert message.(record) =~ "> " <> note
+    assert message.(%{record | outside: true}) =~ "> " <> note
+    refute message.(%{record | outside: true, text: "it is broken"}) =~ "broken"
   end
 
   test "an issue in a project and in a filter is one event, and both hear it", ctx do

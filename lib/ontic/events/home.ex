@@ -17,7 +17,8 @@ defmodule Ontic.Events.Home do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Events, Instances, Repo, Watches}
-  alias Ontic.Events.{Filter, Lead, Linked, Outgoing, Reader, Record, Source, Subscription, Wish}
+  alias Ontic.Events.{Filter, Lead, Linked, Message, Outgoing, Reader, Record}
+  alias Ontic.Events.{Source, Subscription, Wish}
   alias Ontic.Jobs.{EventLead, EventPoll}
 
   @open [:starting, :active, :paused]
@@ -604,11 +605,13 @@ defmodule Ontic.Events.Home do
         "direct" => event[:direct?] == true,
         "echo" => event[:echo?] == true,
         "asked_only" => event[:asked_only?] == true,
+        "withheld" => event[:withheld?] == true,
         "places" => event[:places] || []
       }
 
       row = row |> Map.merge(named) |> Map.merge(marks)
-      if row["outside"] and not text?, do: Map.delete(row, "text"), else: row
+      own? = text? or Message.unread?(row["text"])
+      if row["outside"] and not own?, do: Map.delete(row, "text"), else: row
     else
       named
     end
