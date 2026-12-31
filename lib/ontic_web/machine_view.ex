@@ -282,7 +282,11 @@ defmodule OnticWeb.MachineView do
       {nil, nil} ->
         %{mark: :unknown, word: "No reading yet", for: nil, says: []}
 
-      {nil, _used} when length(view.columns) > 1 ->
+      # The CPU is counted between two readings, so the first one has no figure.
+      {nil, _used} when length(view.columns) == 1 ->
+        says.("No CPU figure yet", "Memory and disk are calm.")
+
+      {nil, _used} ->
         says.("CPU unknown", "Memory and disk are calm.")
 
       {_cpu, nil} ->
@@ -498,7 +502,7 @@ defmodule OnticWeb.MachineView do
       memory: rounded(figures.memory.share),
       total: column.reading.memory_total && div(column.reading.memory_total, @mib),
       tones: Enum.map([:cpu, :memory, :disk], &@rank[column.tones[&1]]),
-      says: says_then(worst(column.tones)),
+      says: says_then(worst(column.tones), column.reading.cpu),
       words: [figures.cpu.words, figures.memory.words, figures.disk.words, figures.disk.free],
       disk: rounded(figures.disk.share),
       agents: column.agents && Map.new(column.agents, fn {id, took} -> {id, took_json(took)} end),
@@ -507,9 +511,10 @@ defmodule OnticWeb.MachineView do
     }
   end
 
-  defp says_then(:quiet), do: "Calm then."
-  defp says_then(:ink), do: "Busy then."
-  defp says_then(:stuck), do: "Work waited then."
+  defp says_then(:quiet, nil), do: "No CPU figure then."
+  defp says_then(:quiet, _cpu), do: "Calm then."
+  defp says_then(:ink, _cpu), do: "Busy then."
+  defp says_then(:stuck, _cpu), do: "Work waited then."
 
   defp took_json(took), do: [rounded(took.cpu || 0.0), round(took.rss / @mib)]
 
