@@ -1,35 +1,21 @@
 defmodule OnticWeb.Peer.BoardPageTest do
-  # The Board tab of a project of this machine in a frame on a linked one: the tab alone, with all
-  # that it can do.
+  # The Board and the Backfill of a project of this machine in a frame on a linked one: each tab
+  # alone, with all that it can do.
   use OnticWeb.ConnCase, async: true
 
   @moduletag :web_pages
   @moduletag spec: "ontic.web.project.req.framed_board"
 
+  import OnticWeb.FramedPage
   import Phoenix.LiveViewTest
 
-  alias Ontic.{FleetStub, Instances, Projects}
+  alias Ontic.{Instances, Ledger, Projects, Repo, Sources, TestTmp}
+  alias Ontic.Backfill.Run
   alias Ontic.Bw.Store
-  alias Ontic.Fleet.Peer
   alias Ontic.Projects.BoardLinks
 
   setup do
-    FleetStub.use_stub!()
-    FleetStub.write_key!("annex", Ecto.UUID.generate(), :operator)
-    # One more linked machine, which no page in a frame names.
-    FleetStub.peer!("attic", %{status: :online, snapshot: FleetStub.snapshot()})
-
-    entry = %{
-      name: "annex",
-      ssh_target: "me@annex",
-      allowed_domains: ~w(work personal),
-      whole_machine: true
-    }
-
-    path = Instances.peers_path()
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, Jason.encode!([entry]))
-    File.chmod!(path, 0o600)
+    link!()
 
     u = System.unique_integer([:positive])
     root = "/framed-board/#{u}"
@@ -51,23 +37,6 @@ defmodule OnticWeb.Peer.BoardPageTest do
 
     %{project: project, shed: root <> "/shed"}
   end
-
-  defp open(path) do
-    {:ok, view, _html} =
-      build_conn()
-      |> put_req_header("x-ontic-peer", "annex")
-      |> put_req_header(
-        "authorization",
-        "Bearer " <> File.read!(Peer.key_path("annex", :operator))
-      )
-      |> put_req_header("x-ontic-domains", "work,personal")
-      |> dispatch(OnticWeb.AgentEndpoint, :get, "/peer/v1/page" <> path)
-      |> live()
-
-    view
-  end
-
-  defp prefix, do: "/peer-ui/" <> Instances.name()
 
   test "it has the boards and their tickets and nothing else of the project", %{project: project} do
     view = open("/projects/#{project.slug}/board")
@@ -127,5 +96,61 @@ defmodule OnticWeb.Peer.BoardPageTest do
 
     assert has_element?(view, "#project-tab-back[href='#{prefix()}/projects']")
     refute has_element?(view, "#project-tickets")
+  end
+
+  @framed_backfill "ontic.web.project.req.framed_backfill"
+
+  @tag spec: @framed_backfill
+  test "the Backfill has its steps, and a start names this machine", %{project: project} do
+    Ontic.ToolsHelpers.seed!()
+    view = open("/projects/#{project.slug}/backfill")
+    render_async(view)
+
+    for step <- ~w(#hs-sources #hs-backfill #hs-digest), do: assert(has_element?(view, step))
+
+    for left_out <- ["#project-tabs", "#backfill-elsewhere", "#project-more", "#rail"],
+        do: refute(has_element?(view, left_out))
+
+    refute render(view) =~ "attic"
+
+    folder = TestTmp.dir!("framed-notes")
+    view |> element("#bf-kind-artifacts") |> render_click()
+    assert has_element?(view, "#bf-source-value[placeholder$='on #{Instances.name()}']")
+    view |> form("#bf-source-form", source: %{value: folder}) |> render_submit()
+    render_async(view)
+    assert has_element?(view, "#bf-source-0", Path.basename(folder))
+    assert has_element?(view, "#bf-start", "Start backfill on #{Instances.name()}")
+
+    view |> element("#bf-start") |> render_click()
+    assert %Run{status: :starting} = Repo.get_by(Run, project_id: project.id)
+    assert [%{"name" => ^folder}] = Sources.approved_list(project).sources
+    assert has_element?(view, "#backfill-reading")
+  end
+
+  @tag spec: @framed_backfill
+  test "a run that starts elsewhere is there by itself", %{project: project} do
+    view = open("/projects/#{project.slug}/backfill?step=digest")
+    assert has_element?(view, "#hs-digest[data-target]")
+    refute has_element?(view, "#hs-backfill-lamp", "Running")
+
+    {:ok, _run} =
+      Ledger.transact({:system, :test}, "A run for the test", fn _change ->
+        run = %Run{project_id: project.id, status: :running, started_at: DateTime.utc_now()}
+        {:ok, Repo.insert!(run)}
+      end)
+
+    send(view.pid, {:ledger_changed, %{change_id: "c-1", tables: ["backfill_runs"]}})
+    send(view.pid, :refresh)
+    assert has_element?(view, "#hs-backfill-lamp", "Running")
+    assert has_element?(view, "#hs-digest[data-target]")
+  end
+
+  @tag spec: @framed_backfill
+  test "a project with a handover leads to that tab", %{project: project} do
+    {:ok, project} = Projects.update(:owner, project, %{handover_from: "the old desk"})
+    view = open("/projects/#{project.slug}/backfill")
+    refute has_element?(view, "#hs-backfill")
+    way = "#{prefix()}/projects/#{project.slug}?tab=handover"
+    assert has_element?(view, "#project-tab-handover-open[href='#{way}']")
   end
 end

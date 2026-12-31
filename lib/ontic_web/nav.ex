@@ -994,17 +994,18 @@ defmodule OnticWeb.Nav do
     end
   end
 
-  # The Board of a project of a linked machine in the frame.
+  # The Board or the Backfill of a project of a linked machine in the frame.
   def crumbs(
         SetupPageLive,
         _action,
-        %{"instance" => instance, "page" => ["projects", slug, "board"]}
-      ) do
+        %{"instance" => instance, "page" => ["projects", slug, tab]}
+      )
+      when tab in ~w(board backfill) do
     crumbs(ProjectLive, :remote, %{"instance" => instance, "slug" => slug}) ++
       [
         %{
-          label: "Board on #{instance}",
-          path: "/instances/#{instance}/setup/projects/#{slug}/board"
+          label: "#{String.capitalize(tab)} on #{instance}",
+          path: "/instances/#{instance}/setup/projects/#{slug}/#{tab}"
         }
       ]
   end

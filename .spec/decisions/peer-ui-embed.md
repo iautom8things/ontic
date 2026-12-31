@@ -13,7 +13,7 @@ affects:
 
 # A setup page of a linked machine opens inside Ontic here
 
-Settings, Services, Domains and spaces, Updates, the tabs of Instances, Evals and the Board of a project run this way. The rest of the order below does not yet.
+Settings, Services, Domains and spaces, Updates, the tabs of Instances, Evals, and the Board and the Backfill of a project run this way. The rest of the order below does not yet.
 
 ## Context
 
@@ -82,21 +82,23 @@ The command that starts a saved MCP server can hold a key, and none crosses a li
 
 One function in `app.js` decides this, for a tap and for a move the server asks for. Inside a frame this Ontic never answers with one of its own pages, so a missed link cannot show this machine's thread as one of annex.
 
-A framed page shows no third machine. The parts that list linked machines are left out. That holds for the links of annex too and for its messages to others that did not arrive. They stay on the page here that has them, and a link above the frame leads to it. One stays, since it is a choice annex makes for itself: on which machine the runs of an experiment go.
+A framed page shows no third machine. The parts that list linked machines are left out. That holds for the links of annex too and for its messages to others that did not arrive. They stay on the page here that has them, and a link above the frame leads to it. Two stay, since annex makes the choice for itself: on which machine the runs of an experiment go, and which old sessions a backfill reads, also those on machines linked to annex.
 
 The address of the page around the frame has the query of the page in it, so a view or an open sheet is there after a reload.
 
 Text typed in the frame is asked about before it is lost, also when the owner taps beside the frame or goes back. The guard of the page around the frame looks into it.
 
-The page around the frame takes its title from the page in it. When the Ontic of annex does not have a page yet, its Settings open. Evals and the Board still have their copies here, so those open instead.
+The page around the frame takes its title from the page in it. When the Ontic of annex does not have a page yet, its Settings open. Evals, the Board and the Backfill still have their copies here, so those open instead.
 
 ### A tab of a project
 
 A tab has no address of its own on annex, so the frame gets one, such as `/projects/garden/board`. That page draws the tab and nothing else of the project, with the parts the project's page draws it with. This Ontic draws the name of the project, the machine and the tabs around it. The other tabs lead to the page of the project here.
 
-A project can be on both machines. The page around the frame then says whose board it shows and leads to the one here. It has no tabs, since they would open the project of this machine.
+A project can be on both machines. The page around the frame then says whose board or backfill it shows and leads to the one here. It has no tabs, since they would open the project of this machine.
 
-A project that annex does not have gets one sentence and the way to the projects.
+A project that annex does not have gets one sentence and the way to the projects. One with a handover has its backfill on the Handover tab, so the frame leads to that tab here.
+
+A backfill reads much. Each button that starts one, or an import, names annex.
 
 Neither the Board nor Backfill has an upload. Upload files is in the menu of the project's page and stays there.
 

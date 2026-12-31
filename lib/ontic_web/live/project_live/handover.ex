@@ -74,6 +74,12 @@ defmodule OnticWeb.ProjectLive.Handover do
   def steps,
     do: ~w(hs-questions hs-archive hs-sources hs-backfill hs-digest hs-acceptance hs-missed)
 
+  @tables ~w(backfill_runs backfill_chunks fact_candidates source_lists archives archive_files eval_questions eval_runs eval_answers eval_rehearsal_questions eval_slides)
+
+  @doc "The tables that the tab and the Backfill tab read again after a change."
+  @spec tables() :: [String.t()]
+  def tables, do: @tables
+
   ## The page's state
 
   @doc "The tab's assigns before the first load, all prefixed hs_."

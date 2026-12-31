@@ -6,50 +6,18 @@ defmodule OnticWeb.Peer.EvalsPageTest do
   @moduletag :web_pages
   @moduletag spec: "ontic.studio.framed"
 
+  import OnticWeb.FramedPage
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, FleetStub, Instances, TestTmp}
+  alias Ontic.{Agents, Instances, TestTmp}
   alias Ontic.Evals.Sweeps
-  alias Ontic.Fleet.Peer
   alias OnticWeb.StudioExample
 
   setup do
     Ontic.TestEnv.put(:studio_source, StudioExample)
-    FleetStub.use_stub!()
-    FleetStub.write_key!("annex", Ecto.UUID.generate(), :operator)
-    # One more linked machine, which no page in a frame names.
-    FleetStub.peer!("attic", %{status: :online, snapshot: FleetStub.snapshot()})
-
-    entry = %{
-      name: "annex",
-      ssh_target: "me@annex",
-      allowed_domains: ~w(work personal),
-      whole_machine: true
-    }
-
-    path = Instances.peers_path()
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, Jason.encode!([entry]))
-    File.chmod!(path, 0o600)
+    link!()
     :ok
   end
-
-  defp open(path) do
-    {:ok, view, _html} =
-      build_conn()
-      |> put_req_header("x-ontic-peer", "annex")
-      |> put_req_header(
-        "authorization",
-        "Bearer " <> File.read!(Peer.key_path("annex", :operator))
-      )
-      |> put_req_header("x-ontic-domains", "work,personal")
-      |> dispatch(OnticWeb.AgentEndpoint, :get, "/peer/v1/page" <> path)
-      |> live()
-
-    view
-  end
-
-  defp prefix, do: "/peer-ui/" <> Instances.name()
 
   test "the list chooses no machine, and its links and questions keep the prefix" do
     view = open("/evals")

@@ -95,7 +95,6 @@ defmodule OnticWeb.ProjectLive do
   @timeline_page_size 40
   @work_pr_limit 25
   @fact_tables ~w(facts fact_derivations fact_sources sources conflicts nodes projects pending_items project_boards)
-  @handover_tables ~w(backfill_runs backfill_chunks fact_candidates source_lists archives archive_files eval_questions eval_runs eval_answers eval_rehearsal_questions eval_slides)
 
   @impl Phoenix.LiveView
   def mount(params, _session, socket) do
@@ -3072,7 +3071,7 @@ defmodule OnticWeb.ProjectLive do
     relevant =
       (mine? and Enum.any?(tables, &(&1 in @fact_tables))) or
         (mine? and socket.assigns.tab in ["handover", "backfill"] and
-           Enum.any?(tables, &(&1 in @handover_tables))) or
+           Enum.any?(tables, &(&1 in HandoverTab.tables()))) or
         (mine? and socket.assigns.tab == "work" and
            Enum.any?(
              tables,

@@ -16,6 +16,7 @@
 # serve these alone, and with "host" this machine too. {"private": true} adds the personal projects
 # Larkspur and Quillfeather, and {"share": true} opens the first one to the link.
 # {"boards": [SLUG]} gives each of these projects a ticket board.
+# {"backfill": SLUG} makes a project whose repo has past sessions of the agents, answered with its `folder`.
 [dir, name, port, agent_port, other, other_port] = System.argv()
 [port, agent_port, other_port] = Enum.map([port, agent_port, other_port], &String.to_integer/1)
 root = Path.join(dir, name)
@@ -93,6 +94,46 @@ defmodule Ontic.Night.Bw do
 
   @impl true
   defdelegate url(board, id), to: CompatibilityBwStub
+end
+
+defmodule Ontic.Night.Extractor do
+  @moduledoc "Reads a part of a backfill in about a second and keeps one note of it."
+  @behaviour Ontic.Backfill.Extractor
+  alias Ontic.Backfill.Candidates
+  alias Ontic.ToolsHelpers
+
+  @impl true
+  def start(agent, chunk) do
+    {:ok, ToolsHelpers.session!(agent, %{kind: :extractor, project_id: chunk.project_id}).id}
+  end
+
+  @impl true
+  def run(session_id, _prompt, _opts) do
+    Process.sleep(900)
+    chunk = Candidates.chunk_for_session(session_id)
+    project = Ontic.Projects.get(chunk.project_id, as: :owner)
+
+    note = %{
+      "subject" => project.name,
+      "subject_kind" => "project",
+      "predicate" => "note",
+      "value" => "Row #{chunk.n + 1} was pruned",
+      "from" => hd(chunk.items)["id"]
+    }
+
+    Ontic.Sessions.Session
+    |> Ontic.Repo.get!(session_id)
+    |> ToolsHelpers.ctx()
+    |> Ontic.Tools.call("candidates.propose", note)
+
+    :ok
+  end
+
+  @impl true
+  def close(_session_id), do: :ok
+
+  # This machine's logins always have room.
+  def check(_harness, _profile), do: :ok
 end
 
 defmodule Ontic.Night.Previews do
@@ -220,6 +261,13 @@ put.(:start_background, true)
 put.(:home_answered_ms, 2_000)
 put.(Ontic.CommandRoutines, [])
 put.(Ontic.Worktrees.Diff, [])
+
+put.(Ontic.Backfill,
+  extractor: Ontic.Night.Extractor,
+  headroom: Ontic.Night.Extractor,
+  limits: %{chunk_tokens: 400}
+)
+
 put.(Ontic.Bw, impl: Ontic.Night.Bw)
 put.(:change_listener, Ontic.Ledger.Listener)
 Application.delete_env(:ontic, Oban)
@@ -231,7 +279,7 @@ put.(Oban,
   prefix: false,
   repo: Ontic.Repo,
   plugins: [],
-  queues: [default: 5, delivery: 8, orchestration: 2, fleet: 4, watches: 2]
+  queues: [default: 5, delivery: 8, orchestration: 2, fleet: 4, watches: 2, backfill: 1]
 )
 
 merge.(OnticWeb.Endpoint,
@@ -979,6 +1027,68 @@ defmodule Ontic.Night.Seed do
     end
 
     %{}
+  end
+
+  # Two sessions of the last week in the folder of the project.
+  def run(%{"backfill" => slug}) do
+    root = Path.dirname(Ontic.Repo.config()[:database])
+    folder = Path.join(root, slug)
+    key = "acme/" <> slug
+
+    if Projects.get_by_slug(slug, as: :owner) == nil do
+      File.mkdir_p!(folder)
+      File.write!(Path.join(folder, "notes.md"), "The rows run from north to south.\n")
+      {_, 0} = System.cmd("git", ["init", "-q", folder])
+      project!(String.capitalize(slug), slug)
+
+      home = Path.join([root, "homes", "claude-work", "projects"])
+      dir = Path.join(home, Ontic.Harness.History.Claude.project_dir(folder))
+      File.mkdir_p!(dir)
+
+      for days <- [2, 4] do
+        id = Ecto.UUID.generate()
+
+        at =
+          &(DateTime.utc_now()
+            |> DateTime.add(&1 - days * 1440, :minute)
+            |> DateTime.to_iso8601())
+
+        records =
+          for n <- 1..6 do
+            asks =
+              "Which row is next after row #{n}? " <> String.duplicate("The rows are long. ", 20)
+
+            [
+              prompt(asks, at.(2 * n)),
+              said("m#{n}-#{id}", "Row #{n + 1} is next.", at.(2 * n + 1))
+            ]
+          end
+
+        lines =
+          for record <- List.flatten(records),
+              do: [Jason.encode!(Map.put(record, "cwd", folder)), "\n"]
+
+        path = Path.join(dir, id <> ".jsonl")
+        File.write!(path, lines)
+        File.touch!(path, System.os_time(:second) - days * 86_400)
+      end
+    end
+
+    :ok =
+      Ontic.Repos.Catalog.put_for_test(%{
+        repo_key: key,
+        remote_owner: "acme",
+        basename: slug,
+        display_name: slug,
+        path: folder,
+        alternate_paths: [],
+        domain: :work,
+        domain_source: :domain_rule,
+        bw_listed?: false,
+        last_activity_at: DateTime.utc_now()
+      })
+
+    %{folder: folder}
   end
 
   def run(%{"private" => true}) do

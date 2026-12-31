@@ -876,6 +876,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   attr :target, :string, default: nil
   attr :harness, :string, default: "all"
   attr :pending, :map, default: nil
+  attr :on, :string, default: nil, doc: "this machine's name, for its tab in a frame elsewhere"
 
   def tab(assigns) do
     assigns =
@@ -900,6 +901,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
           queued={@queued}
           base={@base}
           harness={@harness}
+          there={@on}
         />
         <.sources_step
           project={@project}
@@ -915,6 +917,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
           no_board={@no_board}
           pending={@pending}
           target={@target == "hs-sources"}
+          there={@on}
         />
         <.run_step
           project={@project}
@@ -926,12 +929,13 @@ defmodule OnticWeb.ProjectLive.Backfill do
           no_board={@no_board}
           pending={@pending}
           now={@now}
+          on={@on}
         />
         <HandoverTab.digest_step
           n={4}
           digest={@digest}
           stats={@stats}
-          base={@base}
+          base={if !@on, do: @base}
           pm={@pm}
           target={@target == "hs-digest"}
         />
@@ -1074,7 +1078,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
           <.icon name="hero-arrow-down-tray-mini" class="size-4" />
           {if(@picked == 0,
             do: "Import sessions",
-            else: "Import #{@picked} #{plural(@picked, "session")}"
+            else: "Import #{@picked} #{plural(@picked, "session")}#{on(@there)}"
           )}
         </.button>
       </:foot>
@@ -1106,6 +1110,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   defp host_kind(_host), do: "quiet"
 
   defp host_word(%{status: :one_way}, "" <> _ = there), do: "#{there} takes nothing from it"
+  defp host_word(%{status: :repo_not_on_host}, "" <> _), do: "Does not have the repo"
   defp host_word(host, _there), do: host_word(host)
 
   defp host_word(%{status: :ok, sessions: sessions}),
@@ -1578,6 +1583,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   attr :n, :integer, default: 3
   attr :there, :string, default: nil, doc: "the linked machine that has the project"
   attr :login, :string, default: nil, doc: "the login the run reads with there"
+  attr :on, :string, default: nil, doc: "the machine a start names, `there` unless told"
 
   @doc "The Backfill step, also of a project on a linked machine."
   def run_step(assigns) do
@@ -1591,6 +1597,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
     assigns =
       assign(assigns,
         missing: missing,
+        on: on(assigns.on || assigns.there),
         status: assigns.run[:status],
         stalled:
           match?(%{reading: %{stalled_at: _}}, assigns.run) and
@@ -1659,7 +1666,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
           class="mt-2"
         >
           <.icon name="hero-arrow-path-mini" class="size-4" />
-          Check {length(@refresh)} {plural(length(@refresh), "source")}
+          Check {length(@refresh)} {plural(length(@refresh), "source")}{@on}
         </.button>
       </:receipt>
       <%= cond do %>
@@ -1737,7 +1744,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
           class="ml-auto max-w-full text-left"
         >
           <.icon name="hero-play-mini" class="size-4 shrink-0" />
-          <span class="whitespace-normal">{continue_label(@pending)}</span>
+          <span class="whitespace-normal">{continue_label(@pending)}{@on}</span>
         </.button>
       </:foot>
 
@@ -1748,7 +1755,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
           phx-click="bf-start"
           class="ml-auto"
         >
-          <.icon name="hero-play-mini" class="size-4" /> Start backfill
+          <.icon name="hero-play-mini" class="size-4" /> Start backfill{@on}
         </.button>
       </:foot>
     </.hs_step>
@@ -1787,6 +1794,10 @@ defmodule OnticWeb.ProjectLive.Backfill do
   end
 
   defp big_run, do: @big_run
+
+  # What a start reads is much, so it names the machine that does the work.
+  defp on(nil), do: ""
+  defp on(machine), do: " on " <> machine
 
   defp fresh?(%{files: files, sources: sources}), do: files != [] or sources != []
   defp fresh?(_pending), do: false

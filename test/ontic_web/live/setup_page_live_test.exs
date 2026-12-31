@@ -177,7 +177,7 @@ defmodule OnticWeb.SetupPageLiveTest do
   @board "/instances/annex/setup/projects/garden/board"
 
   # Annex with the project Garden, which this machine has too when both know the same repo.
-  defp garden!(repo \\ "example.com/me/garden") do
+  defp garden!(repo \\ "example.com/me/garden", handover? \\ false) do
     lead = %{"slug" => "garden", "name" => "Garden", "domain" => "work", "repo" => repo}
     can = %{"setup_pages" => true, "settings" => true}
     snapshot = %{"capabilities" => can, "leads" => [lead]}
@@ -191,6 +191,7 @@ defmodule OnticWeb.SetupPageLiveTest do
           "slug" => "garden",
           "name" => "Garden",
           "domain" => "work",
+          "handover" => handover?,
           "boards" => [%{"slug" => "garden", "name" => "garden", "domain" => "work"}]
         })
 
@@ -237,6 +238,43 @@ defmodule OnticWeb.SetupPageLiveTest do
     refute has_element?(view, "iframe")
   end
 
+  @backfill "/instances/annex/setup/projects/garden/backfill"
+
+  @tag spec: "ontic.web.project.req.framed_backfill"
+  test "the Backfill of a project of annex stands in a frame, and an old link leads there", %{
+    conn: conn
+  } do
+    garden!()
+    {:ok, old, _html} = live(conn, "/instances/annex/projects/garden?tab=backfill&step=digest")
+    assert {to, _flash} = assert_redirect(old, 5_000)
+    assert to == @backfill <> "?step=digest"
+
+    {:ok, view, _html} = live(conn, to)
+    render_async(view)
+    assert has_element?(view, "iframe[src='/peer-ui/annex/projects/garden/backfill?step=digest']")
+    assert has_element?(view, "iframe[title='Backfill of Garden on annex']")
+    assert has_element?(view, "#setup-page-project", "This is the backfill on annex")
+    assert has_element?(view, "#page-bar", "Backfill on annex")
+    assert has_element?(view, "#tab-backfill[aria-selected=true][href='#{@backfill}']")
+
+    # An annex without the page keeps the tab here, at the same step.
+    view |> element("[id^=setup-frame-][phx-hook]") |> render_hook("frame", %{"empty" => true})
+    {copy, _flash} = assert_redirect(view)
+    {:ok, view, _html} = live(conn, copy)
+    for _read <- 1..3, do: render_async(view)
+    assert has_element?(view, "#tab-backfill[aria-selected=true]")
+    refute has_element?(view, "iframe")
+  end
+
+  @tag spec: "ontic.web.project.req.framed_backfill"
+  test "a link to the Backfill of a project with a handover opens that tab", %{conn: conn} do
+    garden!("example.com/me/garden", true)
+    {:ok, view, _html} = live(conn, "/instances/annex/projects/garden?tab=backfill")
+    for _read <- 1..3, do: render_async(view)
+    assert has_element?(view, "#tab-handover[aria-selected=true]")
+    refute has_element?(view, "#tab-backfill")
+  end
+
   test "the Board of a project that this machine has too says whose it is", %{conn: conn} do
     root = Ontic.TestTmp.dir!("own-garden")
     {_, 0} = System.cmd("git", ["init", "-q", root])
@@ -261,6 +299,11 @@ defmodule OnticWeb.SetupPageLiveTest do
     # Its tabs would open the page here.
     refute has_element?(view, "#project-tabs")
     assert has_element?(view, "#setup-page-own[href='/projects/garden-here?tab=tickets']")
+
+    {:ok, backfill, _html} = live(conn, @backfill)
+    render_async(backfill)
+    assert has_element?(backfill, "#setup-page-own[href='/projects/garden-here?tab=backfill']")
+    refute has_element?(backfill, "#project-tabs")
 
     {:ok, here, _html} = live(conn, "/projects/garden-here?tab=tickets")
     render_async(here)
