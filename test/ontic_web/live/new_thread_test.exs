@@ -1,5 +1,5 @@
 defmodule OnticWeb.NewThreadTest do
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
   @moduletag :web_threads
   import Phoenix.LiveViewTest
   alias Ontic.Fleet.{Remote, Store}

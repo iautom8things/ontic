@@ -2,7 +2,7 @@ defmodule Ontic.Runtime.RuntimeTest do
   # start_session/2 and live sessions on the fake harness under erlexec:
   # launch order, registry keys, messages, Stop and Send now, records,
   # end cleanup, crash isolation and the context block on the first prompt.
-  use Ontic.RuntimeCase, async: true
+  use Ontic.RuntimeCase, async: true, group: :logins
 
   @moduletag :runtime
 

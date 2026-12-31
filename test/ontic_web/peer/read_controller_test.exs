@@ -4,7 +4,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
   # What /peer/v1 tells a peer: the snapshot's 256 KiB ceiling, the event
   # stream's ready, heartbeat and coalesced ticks, and a ticket read that
   # opens nothing.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_platform
 

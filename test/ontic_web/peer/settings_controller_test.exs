@@ -1,7 +1,7 @@
 defmodule OnticWeb.Peer.SettingsControllerTest do
   # The settings of this machine over a link: what the owner on the other one sees and changes,
   # and that an agent's key and a link for a part of this machine get nothing.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_platform
   @moduletag spec: "ontic.web.shell.req.linked_settings"

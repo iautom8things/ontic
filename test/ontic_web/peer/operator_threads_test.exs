@@ -6,7 +6,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   # most `limit` entries before its cursor, the stream sends the newest
   # page then each change, and a send, a stop, a permission pick and an
   # end act here as the owner on the sending machine.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_threads
 

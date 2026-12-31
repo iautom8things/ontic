@@ -1,7 +1,7 @@
 defmodule Ontic.Helpers.ElsewhereTest do
   # A helper on a linked machine (ontic.helpers.elsewhere). The other machine is this one: the
   # call and the answer both go through its own agent endpoint.
-  use Ontic.RuntimeCase, async: true
+  use Ontic.RuntimeCase, async: true, group: :logins
 
   import OnticWeb.ConnCase, only: [build_conn: 0]
   import Phoenix.ConnTest, only: [dispatch: 5]

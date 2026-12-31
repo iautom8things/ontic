@@ -1,5 +1,5 @@
 defmodule OnticWeb.Studio.SourceTest do
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   import Phoenix.LiveViewTest
 

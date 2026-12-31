@@ -1,7 +1,7 @@
 defmodule Ontic.Threads.OwnDomainTest do
   # A chat with no project that was personal stays personal when its login turns to work, for each
   # read that names threads, a link for work included.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :domains
   @moduletag spec: "ontic.domains.req.thread_domain_now"

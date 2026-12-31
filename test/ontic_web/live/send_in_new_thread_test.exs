@@ -2,7 +2,7 @@ Code.require_file("../../ontic/worktrees/fixtures.exs", __DIR__)
 
 defmodule OnticWeb.SendInNewThreadTest do
   # "Send in a new thread" beside Send, on the fake harness.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
   use Oban.Testing, repo: Ontic.Repo
 
   @moduletag :web_threads

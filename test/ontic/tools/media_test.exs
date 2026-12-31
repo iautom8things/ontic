@@ -3,7 +3,7 @@ defmodule Ontic.Tools.MediaTest do
   # thread.show_image's grant, is listed only while the thread has an image
   # backend, checks reference images with show_image's secret rule, keeps
   # the image in the thread's attachments and shows it once.
-  use Ontic.DataCase, async: true
+  use Ontic.DataCase, async: true, group: :logins
 
   @moduletag :tools
 

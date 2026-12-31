@@ -1,7 +1,7 @@
 defmodule OnticWeb.Peer.WorkLinkPrivacyTest do
   # What another machine learns over a link for one domain of a thread that was in a project of the
   # other one, that an agent of the other one runs, and of the folders here.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_platform
   @moduletag spec: "ontic.access.req.one_domain_link"

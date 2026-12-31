@@ -1,7 +1,7 @@
 defmodule Ontic.Instances.HarnessesTest do
   # Which programs are on: installed is on, the owner's off wins, and one that a scan found
   # comes last wherever a program is picked by itself.
-  use Ontic.DataCase, async: true
+  use Ontic.DataCase, async: true, group: :logins
 
   @moduletag :domains
   @moduletag spec: "ontic.platform.enabled_harnesses"

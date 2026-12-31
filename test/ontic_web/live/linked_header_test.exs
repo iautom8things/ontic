@@ -1,7 +1,7 @@
 defmodule OnticWeb.LinkedHeaderTest do
   # What the header, Session info and the switches of a thread on another machine say. annex
   # sends what this machine tells of a thread of its own, so both ends are read together.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_threads
   @moduletag spec: "ontic.web.threads.req.linked_header"

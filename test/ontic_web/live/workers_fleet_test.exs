@@ -6,7 +6,7 @@ defmodule OnticWeb.WorkersFleetTest do
   # the peer, Stop, Start now anyway and Retry on a peer's cards, their
   # off state while it is out of reach, and the duplicate warning. Each
   # test's fleet and Req stub are its own.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_pages
 

@@ -1,6 +1,6 @@
 defmodule OnticWeb.ThreadComposerChipsTest do
   # The composer's chips, reply quoting and file attachments on the fake harness.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_threads
 

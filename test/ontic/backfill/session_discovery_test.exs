@@ -4,7 +4,7 @@ defmodule Ontic.Backfill.SessionDiscoveryTest do
   # Finding a repo's Claude sessions on this host: the cwd decides, never a
   # folder name; symlinks, subagents and Ontic's own sessions stay out; and
   # the domain comes from explicit profile rows and the catalog entry.
-  use Ontic.DataCase, async: true
+  use Ontic.DataCase, async: true, group: :logins
 
   @moduletag :backfill
 

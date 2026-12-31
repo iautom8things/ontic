@@ -3,7 +3,7 @@ Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
 defmodule OnticWeb.Peer.OneDomainAgentsTest do
   # What agents on a linked machine read here with their key, over a link for work alone, for
   # personal alone and for both.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_platform
   @moduletag spec: "ontic.access.req.one_domain_link"
