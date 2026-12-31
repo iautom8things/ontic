@@ -934,6 +934,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp permission(_thread), do: nil
 
   defp mark_json(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
+  # A plain thread wears the mark of its program.
+  defp mark_json(:harness), do: "harness"
   defp mark_json(_tile), do: nil
 
   @doc """
@@ -5726,6 +5728,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         id="thread-mark"
         mark={header_mark(@remote)}
         size={32}
+        harness={if @remote.thread.mark == :harness, do: @remote.thread.runs[:harness]}
         presence={if @remote.offline, do: :off, else: @presence}
         label={@remote.thread.name}
         class="max-desk:-ml-2.5"

@@ -3859,7 +3859,10 @@ defmodule Ontic.Fleet.Remote do
   @shapes length(Icon.shape_ids())
   @hues length(Icon.hue_names())
 
-  @doc "A peer's stored pick (`shape` and `hue`) as the mark helper draws it, or nil."
+  @doc """
+  A peer's stored pick (`shape` and `hue`) as the mark helper draws it, `:harness` for a plain
+  thread, or nil.
+  """
   @spec mark_of(term()) :: term()
   def mark_of(pick), do: mark(pick)
 
@@ -3869,6 +3872,7 @@ defmodule Ontic.Fleet.Remote do
               hue >= 0 and hue < @hues,
        do: Icon.mark_for(%{shape: shape, hue: hue})
 
+  defp mark("harness"), do: :harness
   defp mark(_none), do: nil
 
   # A thread with no pick is the plain agent's, which wears its harness's mark.
