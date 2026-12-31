@@ -27,7 +27,7 @@ defmodule OnticWeb.UsageLive do
   import OnticWeb.ShellComponents, only: [lamp: 1, page_head: 1, settings_page: 1]
 
   alias Ontic.{Activity, Diagnose, Logins, Stamp, Usage}
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Protocol, Remote, Store}
   alias Ontic.Usage.{Pace, Summary}
   alias OnticWeb.{Glyphs, InstancesComponents, LinkedUsage}
   alias Phoenix.LiveView.AsyncResult
@@ -116,7 +116,7 @@ defmodule OnticWeb.UsageLive do
   # what came of it by name: `:asked`, `:done` or why there are no new numbers.
   defp measure_linked(socket) do
     peers = for %{enabled: true} = peer <- Store.list(), do: peer
-    {able, old} = Enum.split_with(peers, &Remote.can?(&1, "measure_limits"))
+    {able, old} = Enum.split_with(peers, &Protocol.takes_acts?/1)
 
     notes =
       for %{status: :online, name: name} <- old, into: %{} do

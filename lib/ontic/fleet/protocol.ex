@@ -11,6 +11,8 @@ defmodule Ontic.Fleet.Protocol do
   link may do and how a machine is set up are no steps. They stay capabilities of the snapshot.
   """
 
+  alias Ontic.Fleet.Store
+
   # {number, name, what came with it}
   @steps [
     {1, :one_number, "The number itself, and all that a capability told before it."},
@@ -27,6 +29,42 @@ defmodule Ontic.Fleet.Protocol do
   @doc "Every step as its number, its name and what came with it, the oldest first."
   @spec steps() :: [{pos_integer(), atom(), String.t()}]
   def steps, do: @steps
+
+  @doc """
+  Whether `peer`, one of `Ontic.Fleet.Store`'s, has to be updated before this Ontic can work with
+  it: it sends no number, and not the last capability that was needed before there was one. This is
+  the one check for such a machine. One whose snapshot has not come yet is not among them, and
+  neither is one that is only read: its snapshot is kept without `start_host`, as without all that
+  stands for an act.
+  """
+  @spec too_old?(map() | nil) :: boolean()
+  def too_old?(%{snapshot: %{} = snapshot} = peer) do
+    not is_integer(snapshot["protocol_version"]) and not capable?(snapshot, "start_host") and
+      not Store.reads_only?(peer)
+  end
+
+  def too_old?(_unknown), do: false
+
+  @doc """
+  Whether a page here may offer what changes something on `peer`. One that is only read takes no
+  act, however new it is. `Ontic.Fleet.Reach.no_acts/2` says why not.
+  """
+  @spec takes_acts?(map() | nil) :: boolean()
+  def takes_acts?(peer), do: not Store.reads_only?(peer) and not too_old?(peer)
+
+  @doc """
+  Whether `peer` has what `capability` said, for the two that came between those that every
+  machine has and the number: `project_autonomy` and `repos`. It goes when all send the number.
+  """
+  @spec had?(map() | nil, String.t()) :: boolean()
+  def had?(%{snapshot: %{} = snapshot} = peer, capability)
+      when capability in ~w(project_autonomy repos),
+      do: knows?(peer, :one_number) or capable?(snapshot, capability)
+
+  def had?(_unknown, _capability), do: false
+
+  defp capable?(snapshot, capability),
+    do: get_in(snapshot, ["capabilities", capability]) == true
 
   @doc """
   Whether `peer`, one of `Ontic.Fleet.Store`'s, has the step `name`. One that sends no number is

@@ -272,6 +272,7 @@ defmodule OnticWeb.ProjectThereTest do
     test "of a machine that is older or away have a line that says so", c do
       mine = own!(c.project, "New plan", 1)
       cedar!(c.repo, %{}, %{"tickets" => true})
+      FleetStub.older!("cedar")
       view = pane(c.conn, c.project)
       assert rows(view) == [mine]
       assert has_element?(view, "#artifacts-linked-cedar", "cedar runs an older Ontic")

@@ -188,6 +188,7 @@ defmodule OnticWeb.LinkedProjectTimelineTest do
 
   test "an older Ontic is named and not asked", %{conn: conn} do
     annex!(caps: [], answer: fn _count -> %{} end)
+    FleetStub.older!("annex")
     view = open!(conn, @page <> "?tab=timeline")
     assert has_element?(view, "#linked-timeline-silent", "so its Timeline entries are not shown.")
     refute_received {:asked, _count}

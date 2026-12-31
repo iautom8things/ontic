@@ -215,7 +215,7 @@ defmodule OnticWeb.LinkedTruth do
 
   # A machine that cannot list the decisions either is named by that list.
   defp lists?(name),
-    do: match?({_name, nil}, List.keyfind(LinkedAsk.machines("project_facts", "", ""), name, 0))
+    do: match?({_name, nil}, List.keyfind(LinkedAsk.machines("facts"), name, 0))
 
   defp links(links) do
     links =

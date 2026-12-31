@@ -258,6 +258,7 @@ defmodule OnticWeb.LinkedProjectWorkTest do
 
   test "an older Ontic is named, and its page goes on working", c do
     annex!(caps: ~w(schedules tickets))
+    FleetStub.older!("annex")
     view = open!(c.conn, "work")
     assert has_element?(view, "#linked-silent-0", "annex runs an older Ontic")
     assert has_element?(view, "#proj-pr-annex--pw-1")

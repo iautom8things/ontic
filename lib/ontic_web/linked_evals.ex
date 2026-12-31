@@ -201,7 +201,7 @@ defmodule OnticWeb.LinkedEvals do
 
   @doc "Every linked machine, with nil when it can be asked now, else why its experiments are not here."
   @spec machines() :: [{String.t(), String.t() | nil}]
-  def machines, do: LinkedAsk.machines("experiments", "experiments", "experiments")
+  def machines, do: LinkedAsk.machines("experiments")
 
   @doc "Whether the machine `name` lets this one try a change on its agents."
   @spec changes?(String.t()) :: boolean()

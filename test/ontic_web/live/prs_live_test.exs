@@ -983,13 +983,17 @@ defmodule OnticWeb.PrsLiveTest do
       "capabilities" => %{"owner_edits" => true}
     }
 
-    FleetStub.online!("annex", snapshot, fn conn ->
-      send(test, {:asked, self(), Path.basename(conn.request_path)})
+    FleetStub.online!("annex", snapshot, fn
+      %{method: "GET"} = conn ->
+        Req.Test.json(conn, %{"pull_requests" => []})
 
-      receive do
-        {:answer, answer} -> Req.Test.json(conn, answer)
-        :time_out -> Req.Test.transport_error(conn, :timeout)
-      end
+      conn ->
+        send(test, {:asked, self(), Path.basename(conn.request_path)})
+
+        receive do
+          {:answer, answer} -> Req.Test.json(conn, answer)
+          :time_out -> Req.Test.transport_error(conn, :timeout)
+        end
     end)
 
     {:ok, view, _html} = live(conn, ~p"/prs")
@@ -1224,6 +1228,7 @@ defmodule OnticWeb.PrsLiveTest do
     test "an older Ontic there says that it needs an update, and its rows stand", %{conn: conn} do
       FleetStub.use_stub!()
       annex!(%{})
+      FleetStub.older!("annex")
       view = open_prs(conn)
       assert has_element?(view, "#pr-row-annex--pw-1", "northwind/billing #1")
       assert has_element?(view, "#prs-unsaid-annex", "annex runs an older Ontic")

@@ -181,10 +181,11 @@ defmodule OnticWeb.LinkedMemoryTest do
 
   test "an older Ontic and one out of reach say so", %{conn: conn} do
     FleetStub.peer!("annex", %{status: :online, snapshot: %{"capabilities" => %{}}})
+    FleetStub.older!("annex")
     FleetStub.peer!("birch", %{status: :offline, snapshot: %{}})
 
     older =
-      "annex runs an older Ontic, so its facts and decisions are not shown. Update it there."
+      "annex runs an older Ontic, so its facts are not shown. Update it there."
 
     assert conn |> open("/memory?instance=annex") |> has_element?("#linked-memory-away", older)
     away = "birch is out of reach, so its facts are not shown."

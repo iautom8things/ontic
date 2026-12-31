@@ -342,7 +342,7 @@ defmodule OnticWeb.LinkedSettings do
   """
   @spec machines() :: [{String.t(), String.t() | nil}]
   def machines do
-    for {name, why} <- LinkedAsk.machines("settings", "settings", "settings"),
+    for {name, why} <- LinkedAsk.machines("settings"),
         not shut?(name),
         do: {name, why}
   end

@@ -42,10 +42,14 @@ defmodule OnticWeb.LinkedEditsTest do
       ])
       |> Map.update("capabilities", %{}, &Map.put(&1, "owner_edits", edits?))
 
-    FleetStub.online!("annex", snapshot, fn conn ->
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-      send(test, {:sent, conn.request_path, Jason.decode!(body)})
-      answer.(conn)
+    FleetStub.online!("annex", snapshot, fn
+      %{method: "GET"} = conn ->
+        Req.Test.json(conn, %{"pull_requests" => []})
+
+      conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test, {:sent, conn.request_path, Jason.decode!(body)})
+        answer.(conn)
     end)
   end
 

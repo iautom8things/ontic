@@ -311,6 +311,7 @@ defmodule OnticWeb.LinkedProjectWorktreesTest do
 
   test "an older Ontic is named", c do
     its = annex!(c.project, caps: [])
+    FleetStub.older!("annex")
     view = there!(c.conn, c.project)
 
     assert has_element?(

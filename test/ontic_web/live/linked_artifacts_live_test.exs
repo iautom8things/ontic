@@ -329,6 +329,7 @@ defmodule OnticWeb.LinkedArtifactsLiveTest do
   test "an older Ontic is not asked", %{conn: conn} do
     own = own!("Newest", 1)
     annex!(fn nil -> %{rows: [], next: nil} end, %{})
+    FleetStub.older!("annex")
     view = open!(conn)
     assert order(view) == [own]
     assert has_element?(view, "#library-linked-annex", "annex runs an older Ontic")

@@ -235,6 +235,7 @@ defmodule OnticWeb.LinkedCommandTest do
 
   test "an older Ontic there and one out of reach say so", %{conn: conn} do
     annex!(page(%{}), capabilities: %{"schedules" => true})
+    FleetStub.older!("annex")
     assert conn |> open() |> has_element?("#command-note", "annex runs an older Ontic")
 
     path = "/instances/nowhere/schedules/commands/" <> @command

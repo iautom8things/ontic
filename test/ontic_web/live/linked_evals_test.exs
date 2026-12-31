@@ -120,6 +120,7 @@ defmodule OnticWeb.LinkedEvalsTest do
     assert conn |> open("/instances/annex/evals") |> has_element?("#studio-away-why", other)
 
     FleetStub.peer!("annex", %{status: :online, snapshot: %{"capabilities" => %{}}})
+    FleetStub.older!("annex")
     older = "annex runs an older Ontic, so its experiments are not shown."
     assert conn |> open("/instances/annex/evals") |> has_element?("#studio-away-why", older)
     FleetStub.peer!("annex", %{status: :offline, snapshot: %{}})

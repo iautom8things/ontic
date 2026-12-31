@@ -9,7 +9,7 @@ defmodule OnticWeb.LinkedProjects do
   """
   alias Ontic.{Bw, Projects, Repos}
   alias Ontic.Bw.Boards
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{Protocol, Remote}
   alias Ontic.Projects.{BoardLinks, Lead, Project}
   alias Ontic.Repos.Domain
   alias Ontic.Workers.{Commitment, Proposal}
@@ -229,14 +229,13 @@ defmodule OnticWeb.LinkedProjects do
     do: Enum.find([:claude, :codex, :antigravity, :grok], &(to_string(&1) == name))
 
   @doc """
-  Asks the machine `name` for one `part` of project `slug`, when it says that it can answer
-  (`project_<part>`). `what` is missing without the answer. `params` and
+  Asks the machine `name` for one `part` of project `slug`, unless its Ontic is too old. `what` is missing without the answer. `params` and
   `opts` are those of `OnticWeb.LinkedAsk.get/4`.
   """
   @spec ask(String.t(), String.t(), String.t(), String.t(), keyword(), keyword()) ::
           {:ok, map()} | {:gone, String.t()} | {:error, String.t()}
   def ask(name, slug, part, what, params \\ [], opts \\ []) do
-    with nil <- silent(name, "project_" <> part, what),
+    with nil <- silent(name, part, what),
          {:ok, json} <- LinkedAsk.get(name, path(slug, part), params, opts) do
       {:ok, json}
     else
@@ -247,11 +246,16 @@ defmodule OnticWeb.LinkedProjects do
   end
 
   # A machine that is not in the list is as good as away.
-  defp silent(name, capability, what) do
-    machines = LinkedAsk.machines(capability, what, what)
+  defp silent(name, part, what) do
+    machines = LinkedAsk.machines(what, older(part))
     {_name, why} = List.keyfind(machines, name, 0, {name, LinkedAsk.away(name, what)})
     why
   end
+
+  defp older("autonomy"),
+    do: &(not (Protocol.takes_acts?(&1) and Protocol.had?(&1, "project_autonomy")))
+
+  defp older(_part), do: &Protocol.too_old?/1
 
   @doc "Sends the owner's tap to the machine `name`, once. Answers what to say."
   @spec act(String.t(), String.t(), String.t(), String.t()) ::

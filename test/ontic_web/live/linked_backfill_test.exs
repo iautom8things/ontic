@@ -386,6 +386,7 @@ defmodule OnticWeb.LinkedBackfillTest do
 
   test "an older Ontic there has no Backfill tab", %{conn: conn, pier: pier} do
     annex!(pier, [:work, :personal], %{})
+    FleetStub.older!("annex")
     view = open!(conn, pier)
     refute has_element?(view, "#tab-backfill")
     refute has_element?(view, "#backfill")

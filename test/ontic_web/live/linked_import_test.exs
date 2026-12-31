@@ -267,6 +267,7 @@ defmodule OnticWeb.LinkedImportTest do
   test "an older Ontic there says that it needs an update, and is not asked", %{conn: conn} = c do
     cli!(c, :work, "harbour", "Paint the crane")
     annex!([:work, :personal], %{})
+    FleetStub.older!("annex")
     view = on_annex!(conn)
     assert has_element?(view, "#import-cli-note", "annex runs an older Ontic")
     assert has_element?(view, "#import-cli-search-there[disabled]")

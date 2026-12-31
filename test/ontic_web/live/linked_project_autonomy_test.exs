@@ -175,6 +175,7 @@ defmodule OnticWeb.LinkedProjectAutonomyTest do
 
   test "an older Ontic is named", c do
     annex!(c.project, caps: ["project_edit"])
+    FleetStub.older!("annex")
     view = there!(c.conn, c.project)
     assert has_element?(view, "#linked-autonomy-silent", "annex runs an older Ontic")
     refute has_element?(view, "#project-autonomy")

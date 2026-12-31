@@ -144,6 +144,7 @@ defmodule OnticWeb.LinkedUsageTest do
 
     # An older Ontic cannot do it, and one that is away is not asked.
     FleetStub.peer!("shed", %{status: :online, snapshot: %{"logins" => []}})
+    FleetStub.older!("shed")
     FleetStub.peer!("birch", %{status: :offline, snapshot: %{"logins" => [login.(3)]}})
     view = open(conn, "/usage")
     row = "#" <> InstancesComponents.usage_anchor(:codex, "ci") <> "-on-" <> @on <> "-7d"
@@ -271,6 +272,7 @@ defmodule OnticWeb.LinkedUsageTest do
 
   test "an older Ontic is not asked, and the page says so", %{conn: conn} do
     annex!(%{})
+    FleetStub.older!("annex")
     view = open(conn, "/usage?tab=activity")
     assert has_element?(view, @part, "annex runs an older Ontic, so its activity is not shown.")
     refute has_element?(view, @pre <> "-total-cost")

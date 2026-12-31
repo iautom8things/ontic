@@ -200,7 +200,7 @@ defmodule OnticWeb.LinkedCliSessions do
 
   @doc "Every linked machine, with nil when its CLI sessions can come now, else why not."
   @spec machines() :: [{String.t(), String.t() | nil}]
-  def machines, do: LinkedAsk.machines("cli_sessions", @what, @what)
+  def machines, do: LinkedAsk.machines(@what)
 
   @typedoc "What `ask_search/2` and `ask_find/3` bring: entries as the sheet draws them, and projects."
   @type found :: %{entries: [map()], projects: [%{id: String.t(), name: String.t()}]}

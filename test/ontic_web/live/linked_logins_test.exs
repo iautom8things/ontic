@@ -92,16 +92,9 @@ defmodule OnticWeb.LinkedLoginsTest do
   test "each login there has its state and a switch, and the tap goes there", %{conn: conn} do
     # What the link does not serve here stays out, whatever the other side sends.
     diary = login(%{"workspace" => "diary", "domain" => "personal"})
-    annex!([login(%{"direct" => false}), diary])
+    annex!([login(%{}), diary])
     view = open(conn)
     assert has_element?(view, "#services-on-annex", "southgate, as robin")
-    # This annex takes no tap on Include DMs yet, so it is told alone.
-    assert has_element?(
-             view,
-             "#services-on-annex",
-             "Include DMs is off. annex runs an older Ontic"
-           )
-
     refute has_element?(view, "#services-on-annex [phx-click=toggle_direct_there]")
     refute render(view) =~ "diary"
 
@@ -189,8 +182,43 @@ defmodule OnticWeb.LinkedLoginsTest do
     assert view |> switch(false) |> has_element?()
   end
 
+  test "a machine that is only read shows what is on, and no switch", %{conn: conn} do
+    own = %{"id" => "s1", "provider" => "harbor", "workspace" => "southgate", "login" => "robin"}
+    own = Map.merge(own, %{"domain" => "work", "on" => false})
+    annex!([login(%{"on" => true, "direct" => false})], told: [own])
+    only_read!()
+    view = open(conn)
+    assert has_element?(view, "#services-on-annex", "southgate, as robin")
+    assert has_element?(view, "#services-reads-only-annex", "annex only connects to this machine")
+    assert has_element?(view, "#services-on-annex span", ~r/^\s*On\s*$/)
+    assert has_element?(view, "#outside-text-on-annex span", ~r/^\s*Off\s*$/)
+    refute has_element?(view, "#services-on-annex [role=switch]")
+  end
+
+  test "a machine that is only read answers the pages that read, and none that change something",
+       %{conn: conn} do
+    annex!([])
+    only_read!()
+    assert {"annex", nil} in OnticWeb.LinkedSchedules.machines()
+    assert {"annex", nil} in OnticWeb.LinkedSubscriptions.machines()
+
+    why = "annex only connects to this machine. Do that there."
+    assert {"annex", why} in OnticWeb.LinkedScheduleEdits.machines()
+    assert OnticWeb.ProjectLive.LinkedUploads.refusal("annex") == why
+    assert {:error, ^why} = OnticWeb.LinkedProjectEdit.read("annex", "harbor")
+    assert {:error, ^why} = OnticWeb.LinkedAutonomy.read("annex", "harbor")
+
+    {:ok, view, _html} = live(conn, ~p"/usage")
+    render_click(view, "refresh")
+    assert Ontic.RuntimeCase.eventually(fn -> render(view) =~ why end)
+  end
+
+  defp only_read!,
+    do: Ontic.Fleet.Store.update("annex", &Map.merge(&1, %{line: true, enabled: true}))
+
   test "an older Ontic there is named", %{conn: conn} do
     annex!([], capabilities: %{"subscriptions" => true})
+    FleetStub.older!("annex")
     view = open(conn)
     assert has_element?(view, "#services-note-annex", "annex runs an older Ontic")
     assert has_element?(view, "#services-on-annex a[href='/instances#peer-instance-annex']")

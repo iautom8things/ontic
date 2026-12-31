@@ -160,7 +160,7 @@ defmodule OnticWeb.LinkedSearch do
   @spec read([String.t()], String.t(), focus()) :: {[row()], [String.t()]}
   def read(names, query, focus) do
     machines =
-      for {name, why} <- LinkedAsk.machines("search", @what, @what),
+      for {name, why} <- LinkedAsk.machines(@what),
           name in names,
           do: {name, why}
 

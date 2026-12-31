@@ -358,10 +358,10 @@ defmodule OnticWeb.LinkedBackfill do
 
   @doc "Whether the machine `name` sends its backfills. An older Ontic does not."
   @spec sends?(String.t()) :: boolean()
-  def sends?(name),
-    do:
-      get_in(Ontic.Fleet.Store.get(name) || %{}, [:snapshot, "capabilities", "project_backfill"]) ==
-        true
+  def sends?(name) do
+    peer = Ontic.Fleet.Store.get(name)
+    match?(%{snapshot: %{}}, peer) and not Ontic.Fleet.Protocol.too_old?(peer)
+  end
 
   @typedoc "`:closed` when the machine refuses the link or the project, so nothing of it stays."
   @type refusal :: {:closed | :error, String.t()}

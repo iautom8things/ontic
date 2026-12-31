@@ -52,6 +52,9 @@ defmodule Ontic.FleetStub do
 
   @doc "Puts the peer `name` in this test's fleet and writes its key."
   def peer!(name, fields \\ %{}) do
+    fields =
+      with %{snapshot: %{} = snapshot} <- fields, do: %{fields | snapshot: numbered(snapshot)}
+
     peer =
       Map.merge(
         %{
@@ -71,6 +74,13 @@ defmodule Ontic.FleetStub do
     Ontic.Fleet.Served.forget(name)
     write_key!(name, "key-for-" <> name)
     peer
+  end
+
+  @doc "Makes the peer `name` one whose Ontic is too old to send its number."
+  def older!(name) do
+    Ontic.Fleet.Store.update(name, fn peer ->
+      put_in(peer, [:snapshot, Access.key("protocol_version")], nil)
+    end)
   end
 
   @doc """
@@ -362,9 +372,16 @@ defmodule Ontic.FleetStub do
   def snapshot_json(conn, fields \\ %{}) do
     Req.Test.json(
       conn,
-      Map.merge(%{"instance" => "peer", "waiting" => [], "agents" => [], "workers" => []}, fields)
+      Map.merge(
+        %{"instance" => "peer", "waiting" => [], "agents" => [], "workers" => []},
+        numbered(fields)
+      )
     )
   end
+
+  # A peer runs this Ontic, unless its test gives it another number, or nil for one from before.
+  defp numbered(snapshot),
+    do: Map.put_new(snapshot, "protocol_version", Ontic.Fleet.Protocol.version())
 
   # The stream stays open until the peer drops it, as a quiet one would.
   defp hold_open(conn) do

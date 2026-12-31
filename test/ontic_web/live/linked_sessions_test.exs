@@ -322,6 +322,7 @@ defmodule OnticWeb.LinkedSessionsTest do
   test "a machine that is older, away or late has a line that says so", c do
     session!(c.pm, 10)
     FleetStub.peer!("cedar", %{status: :online, snapshot: FleetStub.snapshot()})
+    FleetStub.older!("cedar")
     FleetStub.peer!("birch", %{status: :offline, snapshot: FleetStub.snapshot()})
     box!(&(&1 |> Plug.Conn.put_status(500) |> Req.Test.json(%{})))
     view = open(c.conn)

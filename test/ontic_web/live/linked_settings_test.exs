@@ -316,6 +316,7 @@ defmodule OnticWeb.LinkedSettingsTest do
 
   test "an older Ontic and one out of reach say why", %{conn: conn} do
     annex!(%{})
+    FleetStub.older!("annex")
     assert conn |> open() |> has_element?("#linked-settings-away", "annex")
 
     FleetStub.peer!("annex", %{

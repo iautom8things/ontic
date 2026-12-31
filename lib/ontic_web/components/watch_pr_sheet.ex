@@ -12,7 +12,7 @@ defmodule OnticWeb.Components.WatchPrSheet do
 
   import OnticWeb.Components.PrComponents, only: [watch_pr_sheet: 1]
 
-  alias Ontic.Fleet.{Reach, Remote, Store}
+  alias Ontic.Fleet.{Protocol, Reach, Remote, Store}
   alias Ontic.PrWatcher
   alias OnticWeb.{DomainFocus, PrWatchView}
 
@@ -21,7 +21,7 @@ defmodule OnticWeb.Components.WatchPrSheet do
   defp linked(nil), do: nil
 
   defp linked(%{instance: instance} = linked),
-    do: Map.put(linked, :form?, Remote.can?(Store.get(instance), "pr_watch_form"))
+    do: Map.put(linked, :form?, Protocol.takes_acts?(Store.get(instance)))
 
   # Its machine watches the pull request and says which repositories it has and who can wake.
   # Until it did, and on an older Ontic, a link and that one alone stand.
@@ -76,7 +76,10 @@ defmodule OnticWeb.Components.WatchPrSheet do
 
   defp older(name),
     do:
-      "#{name} runs an older Ontic, which takes a link alone. Update it there to pick a repository or somebody else."
+      Reach.no_acts(
+        name,
+        "#{name} runs an older Ontic, which takes a link alone. Update it there to pick a repository or somebody else."
+      )
 
   defp validate_there(socket, incoming, targets \\ nil) do
     %{sheet: sheet, linked: linked} = socket.assigns

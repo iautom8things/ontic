@@ -440,24 +440,20 @@ defmodule OnticWeb.LinkedProjectTruthTest do
   end
 
   test "an older Ontic is named once and not asked", c do
-    annex!(&said(c.project, &1, &2), caps: ["project_facts"])
-    view = open!(c.conn, @page <> "?tab=truth&view=attention")
-    assert has_element?(view, "#linked-memory-away", "annex runs an older Ontic")
+    annex!(&said(c.project, &1, &2))
+    FleetStub.older!("annex")
+
+    for tab <- ["truth", "truth&view=attention"] do
+      view = open!(c.conn, @page <> "?tab=" <> tab)
+      refute has_element?(view, "#linked-truth-silent")
+      assert has_element?(view, "#linked-memory-away", "annex runs an older Ontic")
+    end
+
     view = open!(c.conn, @page <> "?tab=truth")
-    assert has_element?(view, "#linked-truth-silent", "annex runs an older Ontic")
-    assert has_element?(view, "#linked-facts")
 
     render_patch(view, @page <> "?tab=timeline&fact=f-1")
     settle(view)
     assert has_element?(view, "#fact-unread", "annex runs an older Ontic")
-    refute_received {:asked, _part, _params}
-  end
-
-  test "one that cannot list the decisions either is named by that list alone", c do
-    annex!(&said(c.project, &1, &2), caps: ["memory"])
-    view = open!(c.conn, @page <> "?tab=truth")
-    refute has_element?(view, "#linked-truth-silent")
-    assert has_element?(view, "#linked-memory-away", "annex runs an older Ontic")
     refute_received {:asked, _part, _params}
   end
 

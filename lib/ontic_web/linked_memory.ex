@@ -281,7 +281,7 @@ defmodule OnticWeb.LinkedMemory do
 
   @doc "Every linked machine, with nil when it can be asked now, else why its facts are not here."
   @spec machines() :: [{String.t(), String.t() | nil}]
-  def machines, do: LinkedAsk.machines("memory", "facts", "facts and decisions")
+  def machines, do: LinkedAsk.machines("facts")
 
   @doc """
   One page of the facts of the machine `name`, or why there are none. With a `project` in `params`,

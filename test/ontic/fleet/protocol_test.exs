@@ -32,6 +32,37 @@ defmodule Ontic.Fleet.ProtocolTest do
         do: refute(Protocol.knows?(older, :one_number))
   end
 
+  test "a machine is too old with no number and without the last capability that was needed" do
+    assert Protocol.too_old?(peer(%{"capabilities" => %{"usage" => true}}))
+    assert Protocol.too_old?(peer(%{}))
+    refute Protocol.too_old?(peer(%{"capabilities" => %{"start_host" => true}}))
+    refute Protocol.too_old?(peer(%{"protocol_version" => 1}))
+    # Nothing is known of these yet.
+    refute Protocol.too_old?(peer(nil))
+    refute Protocol.too_old?(nil)
+  end
+
+  test "a machine that is only read is never too old, and takes no act however new it is" do
+    old = peer(%{"capabilities" => %{}})
+    new = peer(%{"protocol_version" => Protocol.version()})
+    refute Protocol.takes_acts?(old)
+    assert Protocol.takes_acts?(new)
+
+    for peer <- [old, new], read = Map.put(peer, :line, true) do
+      refute Protocol.too_old?(read)
+      refute Protocol.takes_acts?(read)
+    end
+  end
+
+  test "the two capabilities from just before the number count until all send it" do
+    for capability <- ~w(project_autonomy repos) do
+      between = %{"capabilities" => %{"start_host" => true}}
+      refute Protocol.had?(peer(between), capability)
+      assert Protocol.had?(peer(put_in(between, ["capabilities", capability], true)), capability)
+      assert Protocol.had?(peer(%{"protocol_version" => 1}), capability)
+    end
+  end
+
   test "a name that is no step raises, so a misspelled one cannot read as an older machine" do
     assert_raise KeyError, fn ->
       Protocol.knows?(peer(%{"protocol_version" => 1}), :one_nubmer)
