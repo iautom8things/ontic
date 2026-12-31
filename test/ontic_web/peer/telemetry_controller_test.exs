@@ -149,7 +149,8 @@ defmodule OnticWeb.Peer.TelemetryControllerTest do
       agent =
         &%{
           session_id: &1,
-          slug: &1,
+          # A thread opens under an id of its own, not its session's.
+          slug: "thread-" <> &1,
           name: &1,
           harness: :claude,
           model: nil,
