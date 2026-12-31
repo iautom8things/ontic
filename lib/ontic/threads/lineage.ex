@@ -148,7 +148,7 @@ defmodule Ontic.Threads.Lineage do
   What the record of this machine holds of `key`: its `parent`, those `waiting` for their start
   or until a time with the flows that run, and the newest `completed` of `total`.
 
-  `only` keeps one domain. What has no domain shows as well, unless the reader is `linked`: a link
+  `only` keeps one domain, or for a link what it reads by (`Scope.reach/1`). What has no domain shows as well, unless the reader is `linked`: a link
   hears of nothing that is not of its domain, not even as a count.
   """
   @spec record(String.t(), keyword()) :: %{
@@ -203,9 +203,9 @@ defmodule Ontic.Threads.Lineage do
   @doc """
   What the conversations of `keys` on this machine do now, in the words of
   `Ontic.Ops.HostTelemetry.Working.step/2`. Only those whose turn runs answer, and with `only`
-  only those of that domain.
+  only those that a link which reads by it may know of (`Scope.known/3`).
   """
-  @spec doing([String.t()], atom() | nil) :: %{String.t() => String.t()}
+  @spec doing([String.t()], Scope.reach()) :: %{String.t() => String.t()}
   def doing(keys, only \\ nil) do
     ids = &for key <- keys, [&1, id] <- [String.split(key, ":", parts: 2)], uuid?(id), do: id
     {chats, threads, helpers} = {ids.("chat"), ids.("thread"), ids.("helper")}
@@ -220,7 +220,7 @@ defmodule Ontic.Threads.Lineage do
               (s.kind == :helper and one_of(s.id, ^helpers))
       )
 
-    sessions = if only, do: Scope.of_domain(sessions, only), else: sessions
+    sessions = if only, do: Scope.known(:session, sessions, only), else: sessions
     doing = Working.doing(sessions)
 
     for s <- sessions,
@@ -246,6 +246,12 @@ defmodule Ontic.Threads.Lineage do
     do: from(s in Session, where: s.agent_id == ^id and s.kind == :chat and is_nil(s.thread_id))
 
   defp sessions(_elsewhere), do: from(s in Session, where: false)
+
+  # In an opened thread each session counts that belongs to opened projects alone.
+  defp askers(key, {{:opened, _only} = reach, true}) do
+    ids = for s <- Scope.known(:session, key |> sessions() |> Repo.all(), reach), do: s.id
+    from s in Session, where: one_of(s.id, ^ids), select: s.id
+  end
 
   # A link hears of nothing that a session of the other domain asked for.
   defp askers(key, {only, true}) when only != :all do
@@ -279,11 +285,20 @@ defmodule Ontic.Threads.Lineage do
 
   defp in_project(_none, here), do: here
 
-  defp of_domain(query, {:all, _linked?}), do: query
+  # What of `query`, whose first binding is of `kind`, the reader may know of. It comes after the
+  # conditions, since an opened thread asks for each row that they leave.
+  defp of_domain(query, _kind, {:all, _linked?}), do: query
 
-  defp of_domain(query, {only, true}), do: from([domain: d] in query, where: d.domain == ^only)
+  defp of_domain(query, kind, {{:opened, _only} = reach, true}) do
+    rows = query |> exclude(:select) |> exclude(:order_by) |> Repo.all()
+    ids = for row <- Scope.known(kind, rows, reach), do: row.id
+    from row in query, where: one_of(row.id, ^ids)
+  end
 
-  defp of_domain(query, {only, false}),
+  defp of_domain(query, _kind, {only, true}),
+    do: from([domain: d] in query, where: d.domain == ^only)
+
+  defp of_domain(query, _kind, {only, false}),
     do: from([domain: d] in query, where: is_nil(d.domain) or d.domain == ^only)
 
   ### Workers
@@ -320,7 +335,10 @@ defmodule Ontic.Threads.Lineage do
   # A worker that a helper started belongs to the conversation the helper works for.
   defp started_workers(key, wall) do
     askers = askers(key, wall)
-    wall |> any_worker() |> where(^by_starter(key, askers, helpers_of(askers)))
+
+    any_worker()
+    |> where(^by_starter(key, askers, helpers_of(askers)))
+    |> of_domain(:worker, wall)
   end
 
   defp helpers_of(askers) do
@@ -330,7 +348,7 @@ defmodule Ontic.Threads.Lineage do
       select: h.id
   end
 
-  defp any_worker(wall) do
+  defp any_worker do
     domains =
       from w in Worker,
         left_join: p in Project,
@@ -346,7 +364,6 @@ defmodule Ontic.Threads.Lineage do
       as: :session,
       on: s.id == w.session_id
     )
-    |> of_domain(wall)
   end
 
   defp by_starter(key, askers, helpers) do
@@ -406,8 +423,7 @@ defmodule Ontic.Threads.Lineage do
   ### Threads
 
   defp started_threads(key, wall) do
-    from([thread: t] in threads_of_domain(wall))
-    |> where(^opened_from(key))
+    threads_with_domain() |> where(^opened_from(key)) |> of_domain(:thread, wall)
   end
 
   defp opened_from("thread:" <> id = key),
@@ -416,7 +432,7 @@ defmodule Ontic.Threads.Lineage do
   defp opened_from(key), do: dynamic([thread: t], t.opener == ^key)
 
   # The domain as Ontic.Threads.domain/3 has it.
-  defp threads_of_domain(wall) do
+  defp threads_with_domain do
     domains =
       from t in Thread,
         left_join: p in Project,
@@ -438,7 +454,6 @@ defmodule Ontic.Threads.Lineage do
         }
 
     from(t in Thread, as: :thread, join: d in subquery(domains), as: :domain, on: d.id == t.id)
-    |> of_domain(wall)
   end
 
   defp threads(key, wall) do
@@ -483,7 +498,7 @@ defmodule Ontic.Threads.Lineage do
       order_by: [desc: coalesce(h.ended_at, h.updated_at)],
       select: %{row: h, total: over(count(h.id))}
     )
-    |> of_domain(wall)
+    |> of_domain(:session, wall)
   end
 
   defp helper(%Session{} = h) do
@@ -513,7 +528,7 @@ defmodule Ontic.Threads.Lineage do
         r.parent_session_id in subquery(askers(key, wall)) or r.project_id in subquery(led(key)),
       order_by: [asc: r.inserted_at]
     )
-    |> of_domain(wall)
+    |> of_domain(:flow, wall)
     |> Repo.all()
     |> with_phases()
   end
@@ -596,7 +611,7 @@ defmodule Ontic.Threads.Lineage do
 
   defp started_flows(key, wall) do
     from(r in Run, as: :domain, where: r.parent_session_id in subquery(askers(key, wall)))
-    |> of_domain(wall)
+    |> of_domain(:flow, wall)
   end
 
   # A flow has no page of its own to open.
@@ -664,23 +679,24 @@ defmodule Ontic.Threads.Lineage do
   end
 
   defp found("thread:" <> id, wall) do
-    row = Repo.one(from [thread: t] in threads_of_domain(wall), where: t.id == ^id)
+    found = from [thread: t] in threads_with_domain(), where: t.id == ^id
+    row = found |> of_domain(:thread, wall) |> Repo.one()
     row && starter_of(thread(row))
   end
 
   defp found("worker:" <> ref, wall) do
-    row =
-      Repo.one(
-        from [worker: w, session: s] in any_worker(wall),
-          where: w.ticket_ref == ^ref,
-          select: {w, s}
-      )
+    found =
+      from [worker: w, session: s] in any_worker(), where: w.ticket_ref == ^ref, select: {w, s}
+
+    row = found |> of_domain(:worker, wall) |> Repo.one()
 
     row && starter_of(worker(row))
   end
 
   defp found("helper:" <> id, wall) do
-    row = Repo.one(from(h in Session, as: :domain, where: h.id == ^id) |> of_domain(wall))
+    row =
+      Repo.one(from(h in Session, as: :domain, where: h.id == ^id) |> of_domain(:session, wall))
+
     row && starter_of(helper(row))
   end
 
