@@ -123,6 +123,74 @@ defmodule OnticWeb.StudioStartTest do
     assert {:error, _} = Experiments.place(Experiments.get(id), "annex")
   end
 
+  # The linked machine is this Ontic, so what the page starts there runs here.
+  defp annex! do
+    FleetStub.use_stub!()
+    there = &(&1 |> Plug.Conn.put_req_header("x-ontic-peer", "homebox") |> endpoint())
+    FleetStub.online!("annex", %{"capabilities" => %{"experiments" => true}}, there)
+    FleetStub.link!("homebox")
+    # The page asks with the key it has for annex, and annex knows it as homebox's.
+    FleetStub.write_key!("homebox", "key-for-annex")
+  end
+
+  defp endpoint(conn), do: OnticWeb.AgentEndpoint.call(conn, OnticWeb.AgentEndpoint.init([]))
+
+  defp settle(view) do
+    render_async(view, 5_000)
+    render_async(view, 5_000)
+    view
+  end
+
+  defp press(view, id) do
+    view |> element(id) |> render_click()
+    settle(view)
+  end
+
+  @tag spec: "ontic.studio.linked_runs"
+  test "runs start, stop and go on from the page of a linked machine", c do
+    annex!()
+    task = Enum.find(Source.start_from(c.agent.slug).tasks, &(&1.title == "plain"))
+    plan = %{today: "Keep the notes.", text: "End with quillfeather.", task: task.id}
+    {:ok, id} = Source.plan(c.agent.slug, plan)
+    login = Source.login(id)
+
+    {:ok, view, _html} = live(c.conn, "/instances/annex/evals/#{id}?start=1")
+    settle(view)
+    {:ok, late, _html} = live(c.conn, "/instances/annex/evals/#{id}?start=1")
+    settle(late)
+
+    # The answer about the line that goes stays the owner's own.
+    refute has_element?(view, "#studio-start-go")
+
+    for page <- [view, late],
+        do: page |> element("#studio-asks-form") |> render_change(%{answer: "no"})
+
+    assert has_element?(view, "#studio-start-go", "runs on annex with #{login}")
+    press(view, "#studio-start-go")
+    assert %{status: :waiting, started_by: "owner"} = Experiments.get(id)
+    refute has_element?(view, "#studio-start")
+    assert has_element?(view, "#studio-standing", "The known cases run first")
+
+    # The same tap again starts nothing more.
+    count = length(Experiments.list())
+    press(late, "#studio-start-go")
+    assert has_element?(late, "#studio-refusal", "It is waiting already.")
+    assert length(Experiments.list()) == count
+
+    press(view, "#studio-step")
+    assert %{status: :stopped} = Experiments.get(id)
+    assert has_element?(view, "#studio-step", "Continue on annex with #{login}")
+    press(view, "#studio-step")
+    assert %{status: :waiting} = Experiments.get(id)
+
+    # What ran meanwhile shows when the page looks again.
+    drain()
+    send(view.pid, {:again, id})
+    settle(view)
+    assert has_element?(view, "#studio-result [data-verdict=helps]")
+    assert has_element?(view, "#studio-open-start")
+  end
+
   @tag spec: "ontic.studio.start"
   test "a folder without safety tasks says before the start that no second round follows", c do
     folder = Ontic.TestTmp.dir!("studio-wild")

@@ -131,6 +131,7 @@ defmodule OnticWeb.StudioExample do
   def start_from(_agent), do: nil
 
   def step(_id, _step, _protected), do: :ok
+  def login(_id), do: "Claude acme"
   def place("elsewhere", _name), do: {:error, "This is an example."}
   def plan("helper", %{today: _, text: _, task: _}), do: {:ok, "planned-first"}
 

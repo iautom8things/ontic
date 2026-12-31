@@ -548,6 +548,13 @@ defmodule OnticWeb.Studio.Source do
     end
   end
 
+  @doc "The login that the runs of an experiment spend, in words."
+  @spec login(String.t()) :: String.t()
+  def login(id) do
+    %{harness: harness, profile: profile} = Experiments.get(id)
+    "#{OnticWeb.Components.Marks.harness_text(harness)} #{profile}"
+  end
+
   @doc """
   Takes the owner's step: :start, :confirm, :continue or :stop. `protected` is the owner's
   own answer to the question of a start that takes a line away, and nil without one.
