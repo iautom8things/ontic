@@ -21,8 +21,10 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   alias Ontic.Harness.Models
   alias Ontic.HostCatalog.Mcp
   alias Ontic.Mcp.Mounts
+  alias Ontic.Projects.Project
   alias Ontic.Tools.ForLink
   alias OnticWeb.{AgentComponents, AgentLive, LinkedAgents}
+  alias OnticWeb.AgentLive.NewProject
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
@@ -41,6 +43,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
           label: String.t(),
           models: [%{id: String.t(), label: String.t()}],
           efforts: [String.t()],
+          domain: :work | :personal | nil,
           reads: [%{server: String.t(), tool: String.t(), grant: String.t()}]
         }
   @typedoc "What an agent may hold there: the tool switches, and its machine as a `HostCatalog` snapshot."
@@ -257,7 +260,9 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       "login" => login && login.value,
       "model" => Enum.find(models, List.first(models), &(version != nil and &1 == version.model)),
       "permission" => if(native?, do: :ask, else: :run_free),
-      "blueprints" => blueprints(only)
+      "blueprints" => blueprints(only),
+      # The domains that a new project can have, from an Ontic that makes one with the agent.
+      "new_project" => if(only, do: [only], else: [:work, :personal])
     }
     |> Map.merge(holds_json(@start, only))
   end
@@ -309,8 +314,9 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   end
 
   defp create(basics, project, params, only, actor) do
-    with {:ok, login, picked} <- picks(new_logins(only), params),
-         true <- project != nil or marked?(only, pair(picked)),
+    with {:ok, wanted} <- wanted(params["new_project"], only),
+         {:ok, login, picked} <- picks(new_logins(only), params),
+         true <- project != nil or wanted != nil or marked?(only, pair(picked)),
          {:ok, role} <- role(params["blueprint"]),
          {:ok, holds} <- holds(@start, params, login, true, only),
          attrs =
@@ -325,15 +331,63 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
              slug: AgentLive.slugify(basics.name),
              project_id: project && project.id
            }),
-         {:ok, %{agent: agent}} <- Agents.create(actor, attrs) do
-      {:ok, %{"slug" => agent.slug, "name" => agent.name}}
+         {:ok, json} <- make(actor, attrs, wanted) do
+      {:ok, json}
     else
       false -> {:error, "Pick a project, or a login that is marked #{only}."}
       {:error, %Ecto.Changeset{} = changeset} -> {:error, not_made(changeset, only)}
+      {:error, {:no_project, words}} -> {:error, no_project(params["new_project"], words, only)}
       {:error, {why, words}} when why in [:refused, :domain_rule] -> {:error, words}
       {:error, words} when is_binary(words) -> {:error, words}
       {:error, _reason} -> {:error, "Ontic could not make that agent. Try again."}
     end
+  end
+
+  defp make(actor, attrs, nil) do
+    with {:ok, %{agent: agent}} <- Agents.create(actor, attrs),
+         do: {:ok, %{"slug" => agent.slug, "name" => agent.name}}
+  end
+
+  # Of a project that was made without all of its agent, the page here says so and goes on there.
+  defp make(actor, attrs, wanted) do
+    case NewProject.create(actor, attrs, wanted) do
+      {:ok, _project, agent, words} ->
+        {:ok, %{"slug" => agent.slug, "name" => agent.name, "said" => words}}
+
+      {:partly, project, words} ->
+        {:ok, %{"project" => project.slug, "partly" => words}}
+
+      {:refused, of, words} when of in [:name, :project] ->
+        {:error, {:no_project, words}}
+
+      {:refused, _agent_or_login, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp wanted(nil, _only), do: {:ok, nil}
+
+  defp wanted(%{"name" => "" <> _ = name} = project, only) do
+    case atom(project["domain"], [:work, :personal]) do
+      nil ->
+        {:error, "Pick Work or Personal for the new project."}
+
+      domain when only not in [nil, domain] ->
+        {:error, "This machine takes a new project for #{only} alone from yours."}
+
+      domain ->
+        lead? = project["lead"] == true
+        {:ok, %{name: name, domain: domain, lead?: lead?, closed?: only != nil}}
+    end
+  end
+
+  defp wanted(_unreadable, _only), do: {:error, "Name the new project."}
+
+  # Whoever has the name may be of the other domain.
+  defp no_project(%{"name" => name}, words, only) do
+    if only == nil or Project.slugify(name) in [nil, ""],
+      do: words,
+      else: "A project on #{Ontic.Instances.name()} cannot take that name. Pick another one."
   end
 
   # What only a blueprint says of an agent. The rest of it stands in the form.
@@ -494,7 +548,10 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
           offered
 
       true ->
-        [%{login(own, @kept, Models.name(version.harness), version) | reads: []} | offered]
+        [
+          %{login(own, @kept, Models.name(version.harness), version) | reads: [], domain: nil}
+          | offered
+        ]
     end
   end
 
@@ -516,6 +573,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       value: value,
       harness: harness,
       label: label,
+      domain: Domains.domain_of(pair),
       models: for(entry <- own ++ entries, do: %{id: entry.id, label: entry.label}),
       efforts: Models.efforts(harness),
       # The approved reads of the domain it is of, by server and tool alone.
@@ -604,6 +662,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
        login: login.value,
        model: Enum.find(models, List.first(models) || "", &(&1 == json["model"])),
        permission: atom(json["permission"], @permissions) || :ask,
+       new_project: for(d <- texts(json["new_project"]), d = atom(d, [:work, :personal]), do: d),
        blueprints: json["blueprints"] |> List.wrap() |> Enum.flat_map(&read_blueprint/1),
        projects:
          for(
@@ -636,12 +695,22 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
 
   defp read_blueprint(_unreadable), do: []
 
-  @doc "Makes an agent on `instance` (`create_json/3`), and answers its slug there."
-  @spec create(String.t(), map()) :: {:ok, String.t()} | :gone | {:error, String.t()}
+  @doc """
+  Makes an agent on `instance` (`create_json/3`), and answers its slug there with what that
+  machine said of a new project, or the slug of a project that was made without all of the agent.
+  """
+  @spec create(String.t(), map()) ::
+          {:ok, String.t(), String.t() | nil}
+          | {:partly, String.t(), String.t()}
+          | :gone
+          | {:error, String.t()}
   def create(instance, body) do
     case Fleet.create_agent(instance, body) do
-      {:ok, %{"slug" => "" <> _ = slug}} ->
-        {:ok, slug}
+      {:ok, %{"slug" => "" <> _ = slug} = json} ->
+        {:ok, slug, json["said"]}
+
+      {:ok, %{"project" => "" <> _ = project, "partly" => "" <> _ = words}} ->
+        {:partly, project, words}
 
       {:ok, _unreadable} ->
         {:error, @unreadable}
@@ -757,6 +826,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
         value: value,
         harness: atom(json["harness"], @harnesses),
         label: label,
+        domain: atom(json["domain"], [:work, :personal]),
         models: for(%{"id" => id, "label" => label} <- models, do: %{id: id, label: label}),
         efforts: for("" <> _ = level <- List.wrap(json["efforts"]), do: level),
         reads:

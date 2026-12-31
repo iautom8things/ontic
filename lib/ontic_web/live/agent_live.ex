@@ -66,7 +66,7 @@ defmodule OnticWeb.AgentLive do
   }
 
   require Logger
-  alias Ontic.Agents.{Agent, Blueprints, Presence, Rest, Version}
+  alias Ontic.Agents.{Blueprints, Presence, Rest, Version}
   alias Ontic.Evals.Sweeps
   alias Ontic.Fleet.Store, as: FleetStore
   alias Ontic.Harness.Models
@@ -77,7 +77,7 @@ defmodule OnticWeb.AgentLive do
   alias OnticWeb.{AgentComponents, ChiefRest, DomainFocus}
   alias OnticWeb.Components.LinkedNewAgent
   alias OnticWeb.Live.Shell
-  alias OnticWeb.AgentLive.{Diff, Grid, History, Linked, Sent}
+  alias OnticWeb.AgentLive.{Diff, Grid, History, Linked, NewProject, Sent}
 
   @actor :owner
   @toast_ms 30_000
@@ -1169,154 +1169,37 @@ defmodule OnticWeb.AgentLive do
   defp agent_attrs(draft),
     do: draft |> Map.drop(@form_keys) |> Map.put(:slug, slugify(draft.name))
 
-  # Create agent with a new project: the project's name and the agent are
-  # checked first, so a refusal writes nothing. Then three writes, each its own change: the
-  # project, the agent in it, and the agent as its lead. A write that fails
-  # after the project exists lands on the project and says what was made.
+  # A project that was made without all of its agent is where they go on.
   defp create_with_project(socket, draft) do
-    attrs = agent_attrs(draft)
+    wanted = %{
+      name: draft.new_project_name,
+      domain: draft.new_project_domain,
+      lead?: draft.make_lead?
+    }
 
-    with nil <- new_project_error(draft, :submit),
-         :ok <- check_agent(attrs),
-         {:ok, project} <- create_project(draft) do
-      made(socket, project, attrs, draft)
-    else
-      message when is_binary(message) ->
-        assign(socket, new_project_error: message)
+    case NewProject.create(@actor, agent_attrs(draft), wanted) do
+      {:ok, _project, agent, words} ->
+        socket |> put_flash(:info, words) |> push_navigate(to: ~p"/agents/#{agent.slug}")
 
-      {:error, card, reason} ->
-        refuse(socket, card, reason)
+      {:partly, project, words} ->
+        socket |> put_flash(:error, words) |> push_navigate(to: ~p"/projects/#{project.slug}")
+
+      {:refused, :name, words} ->
+        assign(socket, new_project_error: words)
+
+      {:refused, :project, words} ->
+        refuse(socket, "agent-new-project", {:refused, words})
+
+      {:refused, :agent, reason} ->
+        refuse(socket, "agent-basics", reason)
+
+      {:refused, :login, reason} ->
+        refuse(socket, "runs-on", reason)
     end
   end
 
-  defp check_agent(attrs) do
-    agent_cs = Agent.changeset(%Agent{version: 1}, attrs)
-    version_cs = Version.changeset(%Version{n: 1}, attrs)
-
-    refusal =
-      if attrs.kind != :worker_template,
-        do: Domains.refusal({attrs.harness, attrs.profile})
-
-    cond do
-      not agent_cs.valid? -> {:error, "agent-basics", agent_cs}
-      not version_cs.valid? -> {:error, "agent-basics", version_cs}
-      Agents.get(attrs.slug) -> {:error, "agent-basics", taken(agent_cs)}
-      refusal -> {:error, "runs-on", {:domain_rule, refusal}}
-      true -> :ok
-    end
-  end
-
-  defp taken(changeset),
-    do: Ecto.Changeset.add_error(changeset, :slug, "has already been taken")
-
-  defp create_project(draft) do
-    name = String.trim(draft.new_project_name)
-
-    case Projects.create(@actor, %{name: name, domain: draft.new_project_domain}) do
-      {:ok, project} -> {:ok, project}
-      {:error, reason} -> {:error, "agent-new-project", {:refused, project_reason(reason)}}
-    end
-  end
-
-  defp made(socket, project, attrs, draft) do
-    with {:ok, %{agent: agent}} <- Agents.create(@actor, Map.put(attrs, :project_id, project.id)),
-         {:ok, lead} <- make_lead(project, agent, draft) do
-      receipt =
-        if lead == true,
-          do: "Created #{project.name} with #{agent.name} as its PM.",
-          else: "Created #{project.name} and #{agent.name}. For #{project.name}: #{lead}"
-
-      socket |> put_flash(:info, receipt) |> push_navigate(to: ~p"/agents/#{agent.slug}")
-    else
-      {:error, reason} ->
-        Logger.warning("new agent: #{project.slug} made, agent failed: #{inspect(reason)}")
-
-        late(
-          socket,
-          project,
-          "Created #{project.name}, but not #{attrs.name}. #{late_reason(reason)}"
-        )
-
-      {:error, agent, reason} ->
-        Logger.warning("new agent: #{agent.slug} made, lead failed: #{inspect(reason)}")
-
-        late(
-          socket,
-          project,
-          "Created #{project.name} and #{agent.name}, but #{agent.name} is not its PM yet. " <>
-            "Pick it with Edit project."
-        )
-    end
-  end
-
-  defp make_lead(project, %{kind: :chat} = agent, %{make_lead?: true}) do
-    case Projects.update(@actor, project, %{lead_agent_id: agent.id}) do
-      {:ok, _project} -> {:ok, true}
-      {:error, reason} -> {:error, agent, reason}
-    end
-  end
-
-  # Every project has a PM, so one that this agent is not gets its own.
-  defp make_lead(project, _agent, _draft),
-    do: {:ok, Lead.outcome(Lead.ensure(@actor, project))}
-
-  defp late(socket, project, message),
-    do: socket |> put_flash(:error, message) |> push_navigate(to: ~p"/projects/#{project.slug}")
-
-  defp late_reason({:domain_rule, reason}), do: reason
-  defp late_reason(%Ecto.Changeset{} = changeset), do: changeset_words(changeset)
-  defp late_reason(_reason), do: "Create the agent again from New agent."
-
-  defp project_reason(%Ecto.Changeset{errors: errors} = changeset) do
-    cond do
-      Keyword.has_key?(errors, :slug) ->
-        slug_taken(Ecto.Changeset.get_field(changeset, :slug))
-
-      Keyword.has_key?(errors, :name) ->
-        "A project named #{Ecto.Changeset.get_field(changeset, :name)} already exists. Pick another name."
-
-      true ->
-        "The project did not save. Check its name and domain."
-    end
-  end
-
-  defp project_reason({:domain_rule, reason}), do: reason
-  defp project_reason(_reason), do: "The project did not save. Try again."
-
-  # What stands in the way of the new project, or nil. While they type, an
-  # empty name says nothing; a submit says it is missing.
-  defp new_project_error(%{new_project?: false}, _when), do: nil
-
-  defp new_project_error(%{new_project_name: name}, moment) do
-    name = String.trim(name)
-    slug = Project.slugify(name)
-
-    cond do
-      name == "" and moment == :submit ->
-        "Name the new project."
-
-      name == "" ->
-        nil
-
-      slug in [nil, ""] ->
-        "Add a letter or a digit to the project's name."
-
-      Projects.get_by_slug(slug, as: :owner) ->
-        slug_taken(slug)
-
-      true ->
-        nil
-    end
-  end
-
-  # The form has no short name field, so a taken one names the project that
-  # holds it and the address they would share.
-  defp slug_taken(slug) do
-    case Projects.get_by_slug(slug, as: :owner) do
-      nil -> "Another project already uses /projects/#{slug}. Pick another name."
-      project -> "#{project.name} already uses /projects/#{slug}. Pick another name."
-    end
-  end
+  defp new_project_error(%{new_project?: false}), do: nil
+  defp new_project_error(%{new_project_name: name}), do: NewProject.name_error(name, :typing)
 
   # On /agents/new nothing saves until Create agent, so a harness pick goes
   # into the draft with that harness's first allowed profile and a model it
@@ -1376,7 +1259,7 @@ defmodule OnticWeb.AgentLive do
           end
     }
 
-    socket = assign(socket, draft: draft, new_project_error: new_project_error(draft, :typing))
+    socket = assign(socket, draft: draft, new_project_error: new_project_error(draft))
 
     if Map.take(draft, [:project_id, :new_project?, :new_project_domain]) ==
          Map.take(before, [:project_id, :new_project?, :new_project_domain]),
@@ -1739,10 +1622,16 @@ defmodule OnticWeb.AgentLive do
               </div>
               <.new_project_fields
                 :if={@draft.new_project?}
-                draft={@draft}
+                id="agent-new-project"
+                fields={{"agent[new_project_name]", "agent[new_project_domain]", "agent[make_lead]"}}
+                name={@draft.new_project_name}
+                domain={@draft.new_project_domain}
+                lead?={if @draft.kind == :chat, do: @draft.make_lead?}
                 error={@new_project_error}
-                refusal={@refusal}
-              />
+                class="-mt-2"
+              >
+                <.card_refusal refusal={@refusal} card="agent-new-project" />
+              </.new_project_fields>
               <fieldset>
                 <legend class={label_class()}>Kind</legend>
                 <div class="grid gap-2 desk:grid-cols-2">
@@ -2471,54 +2360,6 @@ defmodule OnticWeb.AgentLive do
     """
   end
 
-  # The new project's name, domain and lead box, under the Project select
-  # while it picks a new project.
-  attr :draft, :map, required: true
-  attr :error, :string, default: nil
-  attr :refusal, :any, required: true
-
-  defp new_project_fields(assigns) do
-    ~H"""
-    <fieldset id="agent-new-project" class="-mt-2 rounded-lg border border-line px-4 pt-2 pb-2">
-      <legend class="px-1 text-meta font-semibold text-graphite">New project</legend>
-      <.card_refusal refusal={@refusal} card="agent-new-project" />
-      <div class="grid gap-x-3 desk:grid-cols-3">
-        <div class="desk:col-span-2">
-          <.input
-            id="agent-new-project-name"
-            name="agent[new_project_name]"
-            label="Project name"
-            value={@draft.new_project_name}
-            errors={List.wrap(@error)}
-            autocomplete="off"
-            phx-debounce="150"
-          />
-        </div>
-        <div>
-          <.picker
-            id="agent-new-project-domain"
-            name="agent[new_project_domain]"
-            label="Domain"
-            options={[{"Work", "work"}, {"Personal", "personal"}]}
-            value={@draft.new_project_domain}
-          />
-          <p id="agent-new-project-domain-note" class="-mt-1 mb-2 text-meta text-graphite">
-            {domain_note(@draft.new_project_domain)}
-          </p>
-        </div>
-      </div>
-      <.input
-        :if={@draft.kind == :chat}
-        type="checkbox"
-        id="agent-new-project-lead"
-        name="agent[make_lead]"
-        label="Make this agent the project's PM"
-        checked={@draft.make_lead?}
-      />
-    </fieldset>
-    """
-  end
-
   # A refused change, inside the card whose control was refused
   # (docs/design/STYLE.md, Placement): `refusal` is {card, why}, and only
   # that card draws it.
@@ -2624,9 +2465,6 @@ defmodule OnticWeb.AgentLive do
       project -> "#{kind} for #{project.name}, a #{project.domain} project."
     end
   end
-
-  defp domain_note(domain),
-    do: "Starts on a #{domain} profile by default. Any profile can run it."
 
   @external_autonomy_keys ~w(slack_reply slack_post slack_react_mark jira_comment jira_transition jira_edit)
 

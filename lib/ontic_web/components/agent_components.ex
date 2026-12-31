@@ -422,6 +422,70 @@ defmodule OnticWeb.AgentComponents do
   end
 
   @doc """
+  The name and domain of a project that is made with a new agent, and whether the agent becomes
+  its PM, under the pick of its project.
+  """
+  attr :id, :string, required: true
+  attr :fields, :any, required: true, doc: "the names of its fields: name, domain, PM"
+  attr :name, :string, required: true
+  attr :domain, :atom, required: true
+  attr :domains, :list, default: [:work, :personal]
+  attr :lead?, :any, required: true, doc: "nil for one that is no chat agent"
+  attr :error, :string, default: nil
+  attr :class, :any, default: nil
+  attr :stacked, :boolean, default: false, doc: "in a narrow sheet, also on the desk"
+  slot :inner_block
+
+  def new_project_fields(assigns) do
+    ~H"""
+    <fieldset id={@id} class={["rounded-lg border border-line px-4 pt-2 pb-2", @class]}>
+      <legend class="px-1 text-meta font-semibold text-graphite">New project</legend>
+      {render_slot(@inner_block)}
+      <div class={["grid gap-x-3", !@stacked && "desk:grid-cols-3"]}>
+        <div class={!@stacked && "desk:col-span-2"}>
+          <.input
+            id={@id <> "-name"}
+            name={elem(@fields, 0)}
+            label="Project name"
+            value={@name}
+            errors={List.wrap(@error)}
+            autocomplete="off"
+            phx-debounce="150"
+          />
+        </div>
+        <div>
+          <.picker
+            id={@id <> "-domain"}
+            name={elem(@fields, 1)}
+            label="Domain"
+            options={
+              for d <- @domains, do: {OnticWeb.Components.Marks.domain_word(d), Atom.to_string(d)}
+            }
+            value={@domain}
+          />
+          <p id={@id <> "-domain-note"} class="-mt-1 mb-2 text-meta text-graphite">
+            {domain_note(@domain)}
+          </p>
+        </div>
+      </div>
+      <.input
+        :if={@lead? != nil}
+        type="checkbox"
+        id={@id <> "-lead"}
+        name={elem(@fields, 2)}
+        label="Make this agent the project's PM"
+        checked={@lead?}
+      />
+    </fieldset>
+    """
+  end
+
+  @doc "Which login an agent of a project in `domain` starts on."
+  @spec domain_note(:work | :personal) :: String.t()
+  def domain_note(domain),
+    do: "Starts on a #{domain} profile by default. Any profile can run it."
+
+  @doc """
   The role blueprints a new agent can start from. A pick sends pick_blueprint and prefills the
   draft's kind, instructions, tools, mounts and permission, and every field stays editable.
   """
