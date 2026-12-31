@@ -12,6 +12,7 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
   import Phoenix.LiveView, only: [start_async: 3]
 
   alias Ontic.Fleet.Tickets
+  alias OnticWeb.ProjectLive.LinkedWork
   alias OnticWeb.TicketComponents
 
   @page 50
@@ -31,6 +32,8 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
           domain = domain(domain),
           do: %{
             slug: Tickets.slug(name, slug),
+            there: slug,
+            changes?: machine != nil and machine.changes?,
             name: title,
             domain: domain,
             page: page(machine, name, domain, %{"board" => slug, "limit" => board.limit})
@@ -65,10 +68,13 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
 
   attr :board, :map, required: true
   attr :instance, :string, required: true
+  attr :work, :map, required: true, doc: "`OnticWeb.ProjectLive.LinkedWork`"
 
   def tab(assigns) do
     ~H"""
     <section id="project-tickets" class="grid min-w-0 gap-6">
+      <LinkedWork.board_actions work={@work} />
+      <LinkedWork.silent work={@work} />
       <p :if={@board.pages == nil} class="flex items-center gap-2 text-body-sm text-graphite">
         <.spinner size="sm" /> Asking {@instance} for the tickets.
       </p>
@@ -88,14 +94,25 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
           <span :if={there.found} class="text-meta text-graphite tabular-nums">
             {there.found.total} open, {there.found.closed} closed
           </span>
-          <.button
-            id={"linked-board-all-" <> there.slug}
-            size="sm"
-            class="ml-auto"
-            navigate={"/tickets?" <> URI.encode_query(board: there.slug)}
-          >
-            Search and filter
-          </.button>
+          <span class="ml-auto flex flex-wrap items-center gap-1">
+            <.button
+              :if={there.changes?}
+              id={"linked-board-new-" <> there.slug}
+              size="sm"
+              navigate={~p"/tickets/new?#{[board: there.slug]}"}
+            >
+              New ticket
+            </.button>
+            <.button
+              id={"linked-board-all-" <> there.slug}
+              size="sm"
+              intent={:tertiary}
+              navigate={"/tickets?" <> URI.encode_query(board: there.slug)}
+            >
+              Search and filter
+            </.button>
+            <LinkedWork.board_buttons work={@work} board={there.there} />
+          </span>
         </div>
         <p :if={there.failed} id={"linked-board-failed-" <> there.slug} class="text-body-sm text-ink">
           {there.failed}

@@ -6,7 +6,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   A project that this machine has too opens its own page, which shows the leads and threads of
   every machine, so no link needs to know which it is.
 
-  Overview has its threads, Work its workers, Board its tickets and Handover the
+  Overview has its threads, Work what runs and waits for it, Board its tickets and Handover the
   owner's steps of its handover. Its lead and threads come from what that
   machine last sent, so they stand there at once and while it is out of reach. Its workers come from the same and from one read of the project
   (`Ontic.Fleet.Remote.get_project/2`), which also has the ones that ended long ago. The read
@@ -28,7 +28,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   alias Ontic.Fleet.{Reach, Remote, Store}
   alias Ontic.Projects
   alias Ontic.Projects.Repository
-  alias OnticWeb.ProjectLive.{LinkedBoard, LinkedHandover, Tabs}
+  alias OnticWeb.ProjectLive.{LinkedBoard, LinkedHandover, LinkedWork, Tabs}
   alias OnticWeb.WorkerCards
 
   @read_again_ms 3_000
@@ -57,6 +57,8 @@ defmodule OnticWeb.ProjectLive.Linked do
        tab: "overview",
        board: LinkedBoard.new(),
        handover: LinkedHandover.new(),
+       work: LinkedWork.new(),
+       repo: "",
        read_soon?: false,
        starting?: false,
        show_all_threads: false,
@@ -103,8 +105,15 @@ defmodule OnticWeb.ProjectLive.Linked do
   def pick_tab(socket, params) do
     tab = if params["tab"] in ~w(work tickets handover), do: params["tab"], else: "overview"
     handover = %{socket.assigns.handover | step: params["step"]}
-    socket |> assign(tab: tab, handover: handover) |> read_board() |> read_handover()
+    socket |> assign(tab: tab, handover: handover) |> read_tab()
   end
+
+  defp read_tab(socket), do: socket |> read_work() |> read_board() |> read_handover()
+
+  defp read_work(%{assigns: %{tab: tab}} = socket) when tab in ~w(work tickets),
+    do: LinkedWork.read(socket)
+
+  defp read_work(socket), do: socket
 
   defp read_handover(%{assigns: %{tab: "handover", project: %{"handover" => true}}} = socket),
     do:
@@ -135,6 +144,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       name: (project || entry || %{})["name"] || slug,
       domain: domain,
       lead: lead(agents, entry, instance),
+      repo: (entry || %{})["repo"] || "",
       # Not `threads`, where the Shell hook puts this machine's rows when one changes.
       linked_threads: threads(agents),
       workers: workers(peer, slug, project),
@@ -158,8 +168,8 @@ defmodule OnticWeb.ProjectLive.Linked do
   # The list also names a lead whose thread is settled, which has no row.
   defp lead(agents, entry, instance) do
     case {Enum.find(agents, & &1.lead?), entry} do
-      {%{name: name, path: path}, _entry} ->
-        %{name: name, path: path}
+      {%{name: name, path: path} = row, _entry} ->
+        %{name: name, path: path, mark: row[:mark]}
 
       {nil, %{"lead" => %{"slug" => slug, "name" => name}}} when is_binary(slug) ->
         %{name: name, path: Remote.thread_path(instance, slug)}
@@ -221,6 +231,14 @@ defmodule OnticWeb.ProjectLive.Linked do
                   acc-run acc-mark acc-toggle),
       do: {:noreply, LinkedHandover.handle_event(event, params, socket)}
 
+  # /prs has the buttons for one that a linked machine watches.
+  def handle_event("open_pr_details", %{"id" => id}, socket),
+    do: {:noreply, push_navigate(socket, to: ~p"/prs?#{[item: id]}")}
+
+  def handle_event(event, params, socket)
+      when event in ~w(watch-linked-pr linked-board pm-undo retry_commitment resolve_commitment),
+      do: {:noreply, LinkedWork.handle_event(event, params, socket)}
+
   def handle_event("more_linked_tickets", _params, socket),
     do: {:noreply, LinkedBoard.more(socket)}
 
@@ -238,9 +256,14 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
   def handle_async(:linked_project, {:ok, {:ok, %{} = project}}, socket),
-    do:
-      {:noreply,
-       socket |> assign(read: :ok, project: project) |> put() |> read_board() |> read_handover()}
+    do: {:noreply, socket |> assign(read: :ok, project: project) |> put() |> read_tab()}
+
+  def handle_async(:linked_work, answer, socket),
+    do: {:noreply, LinkedWork.answered(socket, answer)}
+
+  # The project names its boards, so it is read again too.
+  def handle_async(:linked_act, answer, socket),
+    do: {:noreply, socket |> LinkedWork.done(answer) |> read()}
 
   def handle_async(:linked_handover, answer, socket),
     do: {:noreply, LinkedHandover.answered(socket, answer)}
@@ -275,6 +298,11 @@ defmodule OnticWeb.ProjectLive.Linked do
 
     {:noreply, socket |> assign(read_soon?: true) |> put()}
   end
+
+  def handle_info(:watch_pr_closed, socket), do: {:noreply, LinkedWork.not_watching(socket)}
+
+  def handle_info({:watch_pr_started, watch, _renewed?}, socket),
+    do: {:noreply, LinkedWork.watched(socket, watch)}
 
   def handle_info(:read_linked_handover, socket),
     do: {:noreply, LinkedHandover.read_again(socket)}
@@ -381,14 +409,14 @@ defmodule OnticWeb.ProjectLive.Linked do
         No open threads in this project on {@instance}{if @lead, do: " beside its PM's"}.
       </.empty_state>
       <LinkedHandover.tab :if={@tab == "handover"} handover={@handover} instance={@instance} />
-      <LinkedBoard.tab :if={@tab == "tickets"} board={@board} instance={@instance} />
+      <LinkedBoard.tab :if={@tab == "tickets"} board={@board} instance={@instance} work={@work} />
       <section
         :if={@tab == "work" and !@nothing?}
         id="remote-project-workers"
         aria-labelledby="remote-project-workers-h"
         class="grid min-w-0 grid-cols-1 gap-2"
       >
-        <h2 id="remote-project-workers-h" class="px-2 text-meta font-semibold text-graphite">
+        <h2 id="remote-project-workers-h" class="px-1 text-meta font-semibold text-graphite">
           Workers
         </h2>
         <.empty_state :if={@workers == {[], []}} id="remote-project-no-workers" icon="hero-cpu-chip">
@@ -409,6 +437,15 @@ defmodule OnticWeb.ProjectLive.Linked do
           {if @show_ended, do: "Show fewer", else: "Show #{@more} more"}
         </.button>
       </section>
+      <LinkedWork.tab
+        :if={@tab == "work" and @project != nil and @project["shared"] != true}
+        work={@work}
+        instance={@instance}
+        slug={@slug}
+        name={@name}
+        repo={@repo}
+        lead={@lead}
+      />
     </.page>
     """
   end

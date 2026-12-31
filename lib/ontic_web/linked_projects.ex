@@ -1,0 +1,258 @@
+defmodule OnticWeb.LinkedProjects do
+  @moduledoc """
+  What the page of a project on a linked machine shows beside its workers and threads
+  (ontic.web.project.req.linked_project_work): the open commitments and proposals, and the boards
+  with what the owner can do with them.
+
+  `OnticWeb.Peer.ProjectController` answers with `answer/2` and `run/3`, in the domains the link
+  serves. `read/2` and `act/4` ask it from the other side.
+  """
+  alias Ontic.{Bw, Projects, Repos}
+  alias Ontic.Bw.Boards
+  alias Ontic.Fleet.Remote
+  alias Ontic.Projects.{BoardLinks, Lead, Project}
+  alias Ontic.Repos.Domain
+  alias Ontic.Workers.{Commitment, Proposal}
+  alias OnticWeb.{LinkedAsk, ThreadGuard}
+  alias OnticWeb.Peer.Scope
+  alias OnticWeb.ThreadLive.RemoteTabs
+
+  # As many as the Work tab of a project here shows.
+  @most 25
+  @proposal ~w(id ticket title outcome)a
+  # What is missing when the other machine does not say it.
+  @what "commitments, proposals and board buttons"
+
+  @type domains :: [:work | :personal]
+  @type board :: %{slug: String.t(), name: String.t(), linked?: boolean()}
+  @type found :: %{
+          commitments: [map()],
+          proposals: [map()],
+          boards: [board()],
+          linkable: [%{slug: String.t(), name: String.t(), domain: :work | :personal | nil}],
+          unlisted: [String.t()],
+          watcher: String.t() | nil
+        }
+
+  ## The machine that answers
+
+  @doc "The project `slug` here for a link that serves `domains`. One it may not see is `:none`."
+  @spec answer(String.t(), domains()) :: {:ok, map()} | :none
+  def answer(slug, domains) do
+    with {:ok, project} <- shared(slug, domains) do
+      boards = boards(project, domains)
+      lead = Lead.lead(project)
+
+      {:ok,
+       %{
+         "commitments" => project |> commitments() |> RemoteTabs.commitments_json(project.domain),
+         "proposals" => for(row <- proposals(project), do: proposal_json(row)),
+         "boards" => for(b <- boards, do: Map.put(named(b), "linked", b.explicit?)),
+         "linkable" => for(b <- linkable(project, domains), do: named(b)),
+         "unlisted" => for(b <- unlisted(project, domains), do: b.name),
+         # Whom a pull request can wake, as OnticWeb.Components.WatchPrSheet names it.
+         "watcher" => lead && "agent:" <> lead.id
+       }}
+    end
+  end
+
+  defp shared(slug, domains) do
+    case Projects.get_by_slug(slug, as: :owner) do
+      %Project{domain: domain} = project ->
+        if domain in domains, do: {:ok, project}, else: :none
+
+      _missing ->
+        :none
+    end
+  end
+
+  defp commitments(project),
+    do: nil |> ThreadGuard.open_commitments(project) |> Enum.take(@most)
+
+  defp proposals(%{lead_agent_id: nil}), do: []
+  defp proposals(project), do: project |> Proposal.pending() |> Enum.take(@most)
+
+  defp proposal_json(row) do
+    thread = with "/chat/" <> thread <- row.source, do: thread
+    row |> Map.take(@proposal) |> Map.put(:thread, thread)
+  end
+
+  defp named(%{slug: slug, name: name, domain: domain}),
+    do: %{"slug" => slug, "name" => name, "domain" => domain}
+
+  defp boards(project, domains),
+    do: for(board <- BoardLinks.for_project(project), board.domain in domains, do: board)
+
+  # A board that the link may not see is left out with no word about it.
+  defp linkable(project, domains) do
+    for %{allowed?: true, board: board} <- BoardLinks.available_to_link(project),
+        board.domain in domains,
+        do: board
+  end
+
+  # Boards in the project's folder that the list there does not have, each with its domain.
+  defp unlisted(project, domains) do
+    only = if match?([_one], Enum.uniq(domains)), do: hd(domains)
+
+    for %{path: path} = found <- BoardLinks.unlisted_for_project(project),
+        %{has_bw_board?: true} = entry <- [Repos.by_path(path)],
+        {domain, _source} = Domain.classify(path, entry[:remote_owner], Boards.entries()),
+        domain in domains and Scope.folder?(only, path),
+        do: Map.put(found, :domain, domain)
+  end
+
+  @doc """
+  Does what the owner tapped on another machine: `act` on the commitment or the board `id` of
+  project `slug`. Answers what the owner reads, or `:none` for a project the link may not see.
+  """
+  @spec run(String.t(), map(), domains()) :: {:ok, String.t()} | {:error, String.t()} | :none
+  def run(slug, %{"act" => act, "id" => id}, domains) when is_binary(id) do
+    with {:ok, project} <- shared(slug, domains), do: do_it(act, id, project, domains)
+  end
+
+  def run(_slug, _params, _domains), do: {:error, "Name what to do, and with what."}
+
+  defp do_it("undo", id, project, _domains) do
+    case Commitment.undo(project, id) do
+      {:ok, row} ->
+        Commitment.broadcast(row.project_id)
+        {:ok, Commitment.receipt(row)}
+
+      _changed ->
+        {:error, "The instruction changed. Check the ticket before trying again."}
+    end
+  end
+
+  defp do_it(act, id, project, _domains) when act in ~w(retry done) do
+    if Enum.any?(ThreadGuard.open_commitments(nil, project), &(&1.id == id)),
+      do: settle(act, id),
+      else: {:error, "That is no longer open."}
+  end
+
+  defp do_it("sync_board", slug, project, domains) do
+    with %{name: name, path: path} <- find(boards(project, domains), slug) do
+      case Bw.sync(:owner, path, links: false) do
+        {:ok, _done} -> {:ok, "Synced #{name}."}
+        _failed -> {:error, "Could not sync #{name}."}
+      end
+    end
+  end
+
+  defp do_it("link_board", slug, project, domains) do
+    with %{name: name, path: path} <- find(linkable(project, domains), slug) do
+      case BoardLinks.link(project, path, by: :owner) do
+        {:ok, _link} -> {:ok, "Linked #{name}."}
+        {:error, _why} -> {:error, "Could not link #{name}. Try again."}
+      end
+    end
+  end
+
+  defp do_it("unlink_board", slug, project, domains) do
+    with %{name: name, path: path} <-
+           project |> boards(domains) |> Enum.filter(& &1.explicit?) |> find(slug) do
+      BoardLinks.unlink(project, path, by: :owner)
+      {:ok, "Unlinked #{name}."}
+    end
+  end
+
+  defp do_it("add_board", name, project, domains) do
+    with %{path: path, domain: domain} <-
+           Enum.find(unlisted(project, domains), &(&1.name == name)),
+         {:ok, _board} <- Bw.add_board_path(:owner, path, domain, watch_on_home: false) do
+      {:ok, "Added #{name}. Its tickets stay off Home until you watch it."}
+    else
+      _gone ->
+        {:error, "That board is no longer in this project's folder, so nothing was added."}
+    end
+  end
+
+  defp do_it(_act, _id, _project, _domains),
+    do: {:error, "This machine does not know that action."}
+
+  defp find(boards, slug),
+    do: Enum.find(boards, {:error, "That board is not there any more."}, &(&1.slug == slug))
+
+  defp settle("retry", id) do
+    case ThreadGuard.retry_commitment(id) do
+      {:ok, _row} -> {:ok, "Retrying commitment."}
+      _failed -> {:error, "That did not work. Look again."}
+    end
+  end
+
+  defp settle("done", id) do
+    case ThreadGuard.resolve_commitment(id, :done) do
+      {:ok, _row} -> {:ok, "Marked done."}
+      _failed -> {:error, "That did not work. Look again."}
+    end
+  end
+
+  ## The machine that asks
+
+  @doc "What project `slug` of the machine `name` has, or why it is not shown."
+  @spec read(String.t(), String.t()) :: {:ok, found()} | {:error, String.t()}
+  def read(name, slug) do
+    with nil <- silent(name),
+         {:ok, json} <- LinkedAsk.get(name, path(slug)) do
+      {:ok, found(json, name)}
+    else
+      {:error, why} -> {:error, LinkedAsk.unread(name, why, @what)}
+      why -> {:error, why}
+    end
+  end
+
+  defp silent(name) do
+    machines = LinkedAsk.machines("project_work", @what, @what)
+    with {^name, why} <- List.keyfind(machines, name, 0, LinkedAsk.away(name, @what)), do: why
+  end
+
+  @doc "Sends the owner's tap to the machine `name`, once. Answers what to say."
+  @spec act(String.t(), String.t(), String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def act(name, slug, act, id) do
+    # A sync talks to the board's remote.
+    case LinkedAsk.post(name, path(slug), %{"act" => act, "id" => id}, wait: :long) do
+      {:ok, %{"said" => said}} when is_binary(said) -> {:ok, said}
+      {:ok, _unreadable} -> {:error, LinkedAsk.undone(name, :late)}
+      {:error, why} -> {:error, LinkedAsk.undone(name, why)}
+    end
+  end
+
+  defp path(slug),
+    do: "/peer/v1/operator/projects/#{URI.encode(slug, &URI.char_unreserved?/1)}/work"
+
+  defp found(json, name) do
+    %{
+      commitments: RemoteTabs.commitments(json["commitments"]),
+      proposals:
+        for(%{"id" => "" <> _} = row <- list(json["proposals"]), do: proposal(row, name)),
+      boards: boards_of(json["boards"]),
+      linkable: boards_of(json["linkable"]),
+      unlisted: Enum.filter(list(json["unlisted"]), &is_binary/1),
+      watcher: with(watcher when not is_binary(watcher) <- json["watcher"], do: nil)
+    }
+  end
+
+  defp proposal(row, name) do
+    %{
+      id: row["id"],
+      ticket: text(row["ticket"]),
+      title: text(row["title"]),
+      outcome: text(row["outcome"]),
+      source: with("" <> _ = thread <- row["thread"], do: Remote.thread_path(name, thread))
+    }
+  end
+
+  defp boards_of(json) do
+    for %{"slug" => "" <> _ = slug, "name" => "" <> _ = name} = board <- list(json) do
+      %{
+        slug: slug,
+        name: name,
+        domain: Enum.find([:work, :personal], &(to_string(&1) == board["domain"])),
+        linked?: board["linked"] == true
+      }
+    end
+  end
+
+  defp list(value), do: if(is_list(value), do: value, else: [])
+  defp text(value), do: if(is_binary(value), do: value)
+end

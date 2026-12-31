@@ -2744,7 +2744,6 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
     pr_groups = PrWatchView.in_order(pr_groups ++ assigns.linked.pr_groups)
     active_n = length(w.active_workers) + length(assigns.linked.workers)
-    {prs_lead, prs_more} = Enum.split(pr_groups, 3)
 
     assigns =
       assign(assigns,
@@ -2762,8 +2761,6 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         recent: w.recent_workers,
         watches: w.watches,
         pr_groups: pr_groups,
-        prs_lead: prs_lead,
-        prs_more: prs_more,
         routines: w.routines,
         commitments: w.commitments,
         proposals: w.proposals
@@ -2813,85 +2810,36 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         </div>
       </section>
 
-      <%!-- Pull requests (promoted out of Watches and routines) --%>
-      <section id="project-prs" class="grid gap-2">
-        <div class="flex items-center justify-between gap-2 px-1">
-          <h2 class="flex items-center gap-2 text-meta font-semibold text-graphite">
-            Pull requests
-            <.badge :if={@pr_groups != []} tone={:quiet}>{length(@pr_groups)}</.badge>
-          </h2>
-          <div class="flex flex-wrap items-center gap-2">
-            <.button
-              id="project-work-open-prs"
-              size="xs"
-              intent={:tertiary}
-              navigate={"/prs?project=" <> @project.slug}
-            >
-              View all
-            </.button>
-            <.live_component
-              module={WatchPrSheet}
-              id={"project-work-watch-pr-sheet-" <> @project.slug}
-              trigger_id="project-work-watch-pr"
-              trigger_label="Watch PR"
-              trigger_size="xs"
-              trigger_intent={:tertiary}
-              desk={:dialog}
-              default_repo={@project.repo_key || ""}
-              default_target={
-                if(@project.lead_agent_id, do: "agent:" <> @project.lead_agent_id, else: "")
-              }
-              focus={@project.domain || :all}
-            />
-          </div>
-        </div>
-        <.empty_state
-          :if={@pr_groups == []}
-          id="project-prs-empty"
-          icon="hero-code-bracket-square"
-        >
-          No pull requests are being watched for {@project.name}.
-        </.empty_state>
-        <div :if={@pr_groups != []} class="grid gap-1.5">
-          <div class="rounded-xl border border-line bg-raised">
-            <ul class="divide-y divide-line">
-              <PrComponents.pr_row
-                :for={group <- @prs_lead}
-                group={group}
-                variant={:project}
-                on_open="open_pr_details"
-                on_check_now="check_now_pr_watch"
-                id_prefix="proj-pr"
-                page={"/projects/" <> @project.slug}
-              />
-            </ul>
-            <ul
-              :if={@prs_more != []}
-              id="project-prs-more"
-              class="hidden divide-y divide-line border-t border-line"
-            >
-              <PrComponents.pr_row
-                :for={group <- @prs_more}
-                group={group}
-                variant={:project}
-                on_open="open_pr_details"
-                on_check_now="check_now_pr_watch"
-                id_prefix="proj-pr"
-                page={"/projects/" <> @project.slug}
-              />
-            </ul>
-          </div>
-          <.disclosure_button
-            :if={@prs_more != []}
-            id="project-prs-more-toggle"
-            controls="project-prs-more"
-            show={"View #{length(@prs_more)} more"}
-            hide="Show fewer"
-            display="block"
-            class="-ml-2 justify-start"
+      <.work_pull_requests
+        groups={@pr_groups}
+        project={@project.name}
+        page={"/projects/" <> @project.slug}
+      >
+        <:actions>
+          <.button
+            id="project-work-open-prs"
+            size="xs"
+            intent={:tertiary}
+            navigate={"/prs?project=" <> @project.slug}
+          >
+            View all
+          </.button>
+          <.live_component
+            module={WatchPrSheet}
+            id={"project-work-watch-pr-sheet-" <> @project.slug}
+            trigger_id="project-work-watch-pr"
+            trigger_label="Watch PR"
+            trigger_size="xs"
+            trigger_intent={:tertiary}
+            desk={:dialog}
+            default_repo={@project.repo_key || ""}
+            default_target={
+              if(@project.lead_agent_id, do: "agent:" <> @project.lead_agent_id, else: "")
+            }
+            focus={@project.domain || :all}
           />
-        </div>
-      </section>
+        </:actions>
+      </.work_pull_requests>
 
       <.not_listed
         id="project-work-not-listed"
@@ -2899,90 +2847,13 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         machines={@linked.machines}
       />
 
-      <%!-- Open Commitments & Proposals --%>
-      <section
-        :if={@commitments != [] or @proposals != []}
-        id="project-commitments"
-        class="grid gap-2"
-      >
-        <h2 class="flex items-center gap-2 px-1 text-meta font-semibold text-graphite">
-          Commitments
-          <.badge tone={:quiet}>{length(@commitments) + length(@proposals)}</.badge>
-        </h2>
-        <div class="grid gap-2">
-          <div :for={prop <- @proposals} id={"proj-prop-" <> prop.id}>
-            <.object_card id={"proj-prop-card-" <> prop.id} raised>
-              <:title><span class="font-semibold">Start {prop.ticket}?</span></:title>
-              <:lamp>
-                <.lamp kind="turn" variant={:text}>Proposal</.lamp>
-              </:lamp>
-              <:body>
-                <p class="text-body-sm text-ink-2 wrap-anywhere">{prop.outcome || prop.title}</p>
-              </:body>
-              <:actions
-                id={"proj-prop-open-" <> prop.id}
-                intent={:secondary}
-                navigate={prop.source || "/projects/" <> @project.slug}
-              >
-                Open thread
-              </:actions>
-            </.object_card>
-          </div>
-          <.commitment_card :for={c <- @commitments} commitment={c} />
-        </div>
-      </section>
+      <.work_commitments
+        commitments={@commitments}
+        proposals={@proposals}
+        page={"/projects/" <> @project.slug}
+      />
 
-      <%!-- Watches & Routines --%>
-      <section id="project-guards" class="grid gap-2">
-        <div class="flex items-center justify-between gap-2 px-1">
-          <h2 class="flex items-center gap-2 text-meta font-semibold text-graphite">
-            Watches and routines
-            <.badge :if={@watches != [] or @routines != []} tone={:quiet}>
-              {length(@watches) + length(@routines)}
-            </.badge>
-          </h2>
-          <.button size="xs" intent={:tertiary} navigate="/schedules">
-            Open Schedules
-          </.button>
-        </div>
-        <.empty_state
-          :if={@watches == [] and @routines == []}
-          id="project-guards-empty"
-          icon="hero-clock"
-        >
-          No watches or routines for {@project.name}.
-        </.empty_state>
-        <ul
-          :if={@watches != [] or @routines != []}
-          class="divide-y divide-line rounded-xl border border-line bg-raised"
-        >
-          <li :for={w <- @watches} id={"proj-watch-" <> w.id} class="grid gap-1 px-4 py-3 text-meta">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-semibold text-ink wrap-anywhere">{w.label}</span>
-              <.lamp :if={w.status == :paused} kind="turn" variant={:text}>Paused</.lamp>
-            </div>
-            <p class="text-ink-2">
-              {ScheduleComponents.watch_when(w)}<span
-                :if={w.status == :active && w.next_run_at}
-                class="ml-1 text-caption text-graphite"
-              >(<ThreadComponents.clock id={"proj-w-cd-" <> w.id} until={w.next_run_at} />)</span>
-            </p>
-          </li>
-          <li
-            :for={r <- @routines}
-            id={"proj-routine-" <> r.schedule.id}
-            class="grid gap-1 px-4 py-3 text-meta"
-          >
-            <span class="font-semibold text-ink wrap-anywhere">{r.schedule.name}</span>
-            <p class="text-ink-2">
-              {ScheduleComponents.schedule_phrase(r.schedule.cron)}
-              <span :if={r.schedule.enabled && r.schedule.next_run_at}>
-                · Next {Stamp.at(r.schedule.next_run_at, @now)}
-              </span>
-            </p>
-          </li>
-        </ul>
-      </section>
+      <.work_guards watches={@watches} routines={@routines} project={@project.name} now={@now} />
 
       <%!-- Recent finished workers --%>
       <section :if={@recent != []} id="project-recent-workers" class="grid min-w-0 grid-cols-1 gap-2">
@@ -3002,6 +2873,178 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         </div>
       </section>
     </div>
+    """
+  end
+
+  attr :groups, :list, required: true, doc: "`OnticWeb.PrWatchView` groups in their order"
+  attr :project, :string, required: true, doc: "its name"
+  attr :page, :string, required: true
+  slot :actions
+
+  @doc "The pull requests of a project, here or on a linked machine: three, and the others on a tap."
+  def work_pull_requests(assigns) do
+    {lead, more} = Enum.split(assigns.groups, 3)
+    assigns = assign(assigns, prs_lead: lead, prs_more: more)
+
+    ~H"""
+    <section id="project-prs" class="grid gap-2">
+      <div class="flex items-center justify-between gap-2 px-1">
+        <h2 class="flex items-center gap-2 text-meta font-semibold text-graphite">
+          Pull requests
+          <.badge :if={@groups != []} tone={:quiet}>{length(@groups)}</.badge>
+        </h2>
+        <div class="flex flex-wrap items-center gap-2">{render_slot(@actions)}</div>
+      </div>
+      <.empty_state
+        :if={@groups == []}
+        id="project-prs-empty"
+        icon="hero-code-bracket-square"
+      >
+        No pull requests are being watched for {@project}.
+      </.empty_state>
+      <div :if={@groups != []} class="grid gap-1.5">
+        <div class="rounded-xl border border-line bg-raised">
+          <ul class="divide-y divide-line">
+            <PrComponents.pr_row
+              :for={group <- @prs_lead}
+              group={group}
+              variant={:project}
+              on_open="open_pr_details"
+              on_check_now="check_now_pr_watch"
+              id_prefix="proj-pr"
+              page={@page}
+            />
+          </ul>
+          <ul
+            :if={@prs_more != []}
+            id="project-prs-more"
+            class="hidden divide-y divide-line border-t border-line"
+          >
+            <PrComponents.pr_row
+              :for={group <- @prs_more}
+              group={group}
+              variant={:project}
+              on_open="open_pr_details"
+              on_check_now="check_now_pr_watch"
+              id_prefix="proj-pr"
+              page={@page}
+            />
+          </ul>
+        </div>
+        <.disclosure_button
+          :if={@prs_more != []}
+          id="project-prs-more-toggle"
+          controls="project-prs-more"
+          show={"View #{length(@prs_more)} more"}
+          hide="Show fewer"
+          display="block"
+          class="-ml-2 justify-start"
+        />
+      </div>
+    </section>
+    """
+  end
+
+  attr :commitments, :list, required: true
+  attr :proposals, :list, required: true
+  attr :page, :string, required: true
+  attr :linked, :string, default: nil, doc: "the machine that has them, when it is another one"
+
+  @doc "The open commitments of a project and what its PM proposes to start."
+  def work_commitments(assigns) do
+    ~H"""
+    <section
+      :if={@commitments != [] or @proposals != []}
+      id="project-commitments"
+      class="grid gap-2"
+    >
+      <h2 class="flex items-center gap-2 px-1 text-meta font-semibold text-graphite">
+        Commitments
+        <.badge tone={:quiet}>{length(@commitments) + length(@proposals)}</.badge>
+      </h2>
+      <div class="grid gap-2">
+        <div :for={prop <- @proposals} id={"proj-prop-" <> prop.id}>
+          <.object_card id={"proj-prop-card-" <> prop.id} raised>
+            <:title><span class="font-semibold">Start {prop.ticket}?</span></:title>
+            <:lamp>
+              <.lamp kind="turn" variant={:text}>Proposal</.lamp>
+            </:lamp>
+            <:body>
+              <p class="text-body-sm text-ink-2 wrap-anywhere">{prop.outcome || prop.title}</p>
+            </:body>
+            <:actions
+              id={"proj-prop-open-" <> prop.id}
+              intent={:secondary}
+              navigate={prop.source || @page}
+            >
+              Open thread
+            </:actions>
+          </.object_card>
+        </div>
+        <.commitment_card :for={c <- @commitments} commitment={c} linked={@linked} />
+      </div>
+    </section>
+    """
+  end
+
+  attr :watches, :list, required: true
+  attr :routines, :list, required: true
+  attr :project, :string, required: true, doc: "its name"
+  attr :now, :any, required: true
+
+  @doc "The watches and routines of a project."
+  def work_guards(assigns) do
+    ~H"""
+    <section id="project-guards" class="grid gap-2">
+      <div class="flex items-center justify-between gap-2 px-1">
+        <h2 class="flex items-center gap-2 text-meta font-semibold text-graphite">
+          Watches and routines
+          <.badge :if={@watches != [] or @routines != []} tone={:quiet}>
+            {length(@watches) + length(@routines)}
+          </.badge>
+        </h2>
+        <.button size="xs" intent={:tertiary} navigate="/schedules">
+          Open Schedules
+        </.button>
+      </div>
+      <.empty_state
+        :if={@watches == [] and @routines == []}
+        id="project-guards-empty"
+        icon="hero-clock"
+      >
+        No watches or routines for {@project}.
+      </.empty_state>
+      <ul
+        :if={@watches != [] or @routines != []}
+        class="divide-y divide-line rounded-xl border border-line bg-raised"
+      >
+        <li :for={w <- @watches} id={"proj-watch-" <> w.id} class="grid gap-1 px-4 py-3 text-meta">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-ink wrap-anywhere">{w.label}</span>
+            <.lamp :if={w.status == :paused} kind="turn" variant={:text}>Paused</.lamp>
+          </div>
+          <p class="text-ink-2">
+            {ScheduleComponents.watch_when(w)}<span
+              :if={w.status == :active && w.next_run_at}
+              class="ml-1 text-caption text-graphite"
+            >(<ThreadComponents.clock id={"proj-w-cd-" <> w.id} until={w.next_run_at} />)</span>
+          </p>
+        </li>
+        <li
+          :for={r <- @routines}
+          id={"proj-routine-" <> r.schedule.id}
+          class="grid gap-1 px-4 py-3 text-meta"
+        >
+          <span class="font-semibold text-ink wrap-anywhere">{r.schedule.name}</span>
+          <p class="text-ink-2">
+            {ScheduleComponents.schedule_phrase(r.schedule.cron)}
+            <span :if={r.schedule.enabled && r.schedule.next_run_at}>
+              · Next {Stamp.at(r.schedule.next_run_at, @now)}
+            </span>
+          </p>
+        </li>
+      </ul>
+    </section>
     """
   end
 end
