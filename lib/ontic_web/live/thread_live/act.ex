@@ -24,7 +24,7 @@ defmodule OnticWeb.ThreadLive.Act do
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.{Delivery, PlaceAct, Remote, RemoteActivity, RemoteHealth, RemoteMove}
-  alias OnticWeb.ThreadLive.{RemoteTabs, Thread}
+  alias OnticWeb.ThreadLive.{RemotePreview, RemoteTabs, Thread}
 
   @record_acts ~w(rename suggest_name restore_name settle unsettle snooze wake archive unarchive)
   # What an agent's own chat can do too, as its row on the left rail.
@@ -349,6 +349,10 @@ defmodule OnticWeb.ThreadLive.Act do
 
   def run(%Thread{} = thread, "stop_started", params, domains),
     do: {:ok, thread |> newest() |> RemoteActivity.stop_started(params["kind"], only(domains))}
+
+  # Stop preview on a linked page (ontic.worktrees.linked_preview).
+  def run(%Thread{} = thread, "stop_preview", _params, domains),
+    do: RemotePreview.stop(thread, only(domains))
 
   # Ask Operator on a linked page, about something that failed here
   # (ontic.web.shell.req.diagnose_thread). The same failure is sent once.

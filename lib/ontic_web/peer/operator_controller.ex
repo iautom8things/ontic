@@ -135,6 +135,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Threads.{Provenance, Tree}
   alias Ontic.Updates.{Everywhere, Machine, Updater, Wish}
   alias OnticWeb.Components.ThreadTrustComponents
+  alias OnticWeb.DiffDrawer
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
   alias OnticWeb.Peer.{Body, Piece, ReadController, Scope, ScribeNote}
@@ -645,6 +646,7 @@ defmodule OnticWeb.Peer.OperatorController do
     with %Thread{} = thread <- load_thread(conn, slug) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Thread.topic(thread))
       Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
+      if not opened?(conn), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Previews.topic())
 
       if thread.record,
         do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Threads.topic(thread.record.id))
@@ -1021,6 +1023,11 @@ defmodule OnticWeb.Peer.OperatorController do
         if opened?(conn) and not still?(conn, Thread.load(s.thread.slug)),
           do: conn,
           else: follow(conn, s)
+
+      # The preview of its branch started or stopped, and the counts say how it stands.
+      {:preview, path} ->
+        if DiffDrawer.worktree(s.thread) == path, do: send(self(), :thread_counts)
+        follow(conn, s)
 
       # The numbers of its header and how its session does, asked again with each heartbeat, turn
       # end and helper.

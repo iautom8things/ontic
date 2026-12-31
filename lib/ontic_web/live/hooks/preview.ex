@@ -46,6 +46,10 @@ defmodule OnticWeb.Live.Preview do
 
   def here?(_socket), do: false
 
+  # A thread of another machine, which stops its own.
+  defp handle_event("preview_stop", _params, %{assigns: %{remote: %{}}} = socket),
+    do: {:cont, socket}
+
   defp handle_event(
          "preview_stop",
          _params,

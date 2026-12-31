@@ -24,7 +24,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
   alias Ontic.Workers.{Commitment, Proposal, Server}
   alias OnticWeb.{DomainFocus, ThreadGuard, ThreadLive, WorkerCards}
   alias OnticWeb.Peer.{ReadController, Scope}
-  alias OnticWeb.ThreadLive.{Remote, Thread}
+  alias OnticWeb.ThreadLive.{Remote, RemotePreview, Thread}
 
   @names ~w(ledger context)
 
@@ -179,7 +179,8 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
       "waiting" => waiting,
       "failed" => failed + if(guard, do: failed_guards(guard, focus), else: 0),
       "guard" => guard && line_json(guard, focus),
-      "autonomy" => ThreadLive.autonomy(seen)
+      "autonomy" => ThreadLive.autonomy(seen),
+      "preview" => RemotePreview.json(thread, only)
     }
   end
 
@@ -488,12 +489,16 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
     |> Map.put(:next_run_at, time(json["next_run_at"]))
   end
 
-  @doc "What guards a thread there and how free its agent is, each nil from an older Ontic."
-  @spec header(map()) :: %{guard: map() | nil, autonomy: map() | nil}
+  @doc """
+  What guards a thread there, how free its agent is and how its branch's preview stands, each nil
+  from an older Ontic.
+  """
+  @spec header(map()) :: %{guard: map() | nil, autonomy: map() | nil, preview: atom()}
   def header(json) do
     %{
       guard: with(%{} = guard <- json["guard"], do: counts(guard), else: (_none -> nil)),
-      autonomy: with(%{} = autonomy <- json["autonomy"], do: autonomy, else: (_none -> nil))
+      autonomy: with(%{} = autonomy <- json["autonomy"], do: autonomy, else: (_none -> nil)),
+      preview: RemotePreview.state(json["preview"])
     }
   end
 
