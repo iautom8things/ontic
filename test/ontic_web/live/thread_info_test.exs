@@ -115,6 +115,26 @@ defmodule OnticWeb.ThreadInfoTest do
     wait_for(view, "#diff-drawer")
   end
 
+  test "at rest a thread still opens the diff of its last session, and a watch names it", c do
+    {:ok, thread} = Threads.create_standalone(%{title: "Tide table"}, by: :owner)
+    folder = TestTmp.dir!("rest")
+    File.mkdir_p!(Path.join(folder, ".git"))
+    ended = %{thread_id: thread.id, cwd: folder, status: :ended, ended_at: DateTime.utc_now()}
+    ToolsHelpers.session!(Thread.load(thread.id).agent, ended)
+    watch!(thread, 38, :success, "Read the moon")
+    files = [%{path: "tides.txt", added: 3}]
+    TestEnv.put(Diff, impl: Diff.Stub, answers: %{folder => %{uncommitted: files}})
+
+    view = open!(c.conn, "/chat/" <> thread.id)
+    wait_for(view, "#workbench-changes button", "+3")
+    view |> element("#workbench-changes button") |> render_click()
+    wait_for(view, "#diff-drawer", "tides.txt")
+
+    view |> element("#workbench-pulls button", "#38") |> render_click()
+    wait_for(view, "[id*='-watchers-']", "Tide table")
+    refute render(view) =~ "This thread is gone"
+  end
+
   test "a quiet thread has no empty section, and a shut workbench reads nothing",
        %{conn: conn} = c do
     TestEnv.put(Diff, impl: Diff.Stub, notify: self(), answers: %{c.folder => %{}})
