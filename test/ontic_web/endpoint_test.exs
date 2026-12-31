@@ -19,7 +19,7 @@ defmodule OnticWeb.EndpointTest do
              Enum.find(OnticWeb.Endpoint.__sockets__(), &match?({"/live/uploads", _, _}, &1))
 
     assert opts[:websocket][:compress] == false
-    assert File.read!("assets/js/app.js") =~ ~s|new Socket("/live/uploads"|
+    assert File.read!("assets/js/app.js") =~ ~s|new Socket(prefix + "/live/uploads"|
     refute OnticWeb.Endpoint.config(:http)[:websocket_options]
   end
 end

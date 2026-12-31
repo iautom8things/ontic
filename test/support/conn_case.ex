@@ -21,10 +21,10 @@ defmodule OnticWeb.ConnCase do
 
   using do
     quote do
-      # The default endpoint for testing
-      @endpoint OnticWeb.Endpoint
-
       use OnticWeb, :verified_routes
+
+      # The default endpoint for testing. After the routes, which set it to OnticWeb.Paths.
+      @endpoint OnticWeb.Endpoint
 
       # Import conveniences for testing with connections
       import Plug.Conn

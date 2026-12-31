@@ -553,7 +553,7 @@ const Reconnect = {
     }, GRACE))
     this.timers.push(setTimeout(async () => {
       if (!["database", "restarting"].includes(this.banner.dataset.state)) this.show("still")
-      const why = await fetch("/up", {cache: "no-store", signal: AbortSignal.timeout(5000)})
+      const why = await fetch(prefix + "/up", {cache: "no-store", signal: AbortSignal.timeout(5000)})
         .then(answer => answer.text(), () => "")
       if (!this.down) return
       if (why.startsWith("database")) this.databaseGone(why.endsWith("hand"))
@@ -781,8 +781,10 @@ document.addEventListener("click", async event => {
   copied.set(label, {was, timer})
 }, true)
 
+// What each path of this page starts with (OnticWeb.Paths).
+const prefix = document.querySelector("meta[name='prefix']")?.content || ""
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
-const liveSocket = new LiveSocket("/live", Socket, {
+const liveSocket = new LiveSocket(prefix + "/live", Socket, {
   params: page => ({
     _csrf_token: csrfToken,
     usage_domain: tabStorage.getItem(usageKey),
@@ -827,7 +829,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
 
 // Files cross their own socket, opened on the first one, so a chunk is never
 // compressed and never holds up the page's events (OnticWeb.Endpoint).
-const uploadSocket = new Socket("/live/uploads", {params: {_csrf_token: csrfToken}})
+const uploadSocket = new Socket(prefix + "/live/uploads", {params: {_csrf_token: csrfToken}})
 const pageChannel = liveSocket.channel.bind(liveSocket)
 liveSocket.channel = (topic, params) => {
   if (!topic.startsWith("lvu:")) return pageChannel(topic, params)
