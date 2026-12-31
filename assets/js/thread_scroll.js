@@ -76,8 +76,11 @@ export const ThreadScroll = {
     this.hunt = null
     this.seen = new Set()
     this.ro = new ResizeObserver(entries => this.changed(entries))
-    this.tall = new Map()
     this.rowSizes = new ResizeObserver(() => this.holdAbove())
+    this.sized = new Set()
+    // Where the rows stood that must not move, and the paragraphs of the message the header cuts.
+    this.stood = null
+    this.cut = null
     this.owed = 0
     this.finger = 0
     this.swipedAt = 0
@@ -107,6 +110,7 @@ export const ThreadScroll = {
       })
       this.sent = undefined
       this.markRows()
+      this.watchRows()
       this.watch()
       this.watchEarlier()
       this.drawPill()
@@ -157,17 +161,24 @@ export const ThreadScroll = {
         if (this.gap() <= 1) this.stopGlide()
         else this.armSettle()
       }
-      if (!this.follows() && !this.restoring) {
-        this.colAnchor = this.visibleAnchor()
-        this.saveScroll()
+      // What grew above since the last look moves the page first. This runs ahead of the
+      // observer, and to note the new places here would hide the growth from it.
+      this.holdAbove()
+      // One look at the page serves all that keep a place.
+      const place = !this.follows() && !this.restoring && this.measure()
+      if (place) {
+        this.colAnchor = place.anchor
+        this.saveScroll(place)
       }
-      if (this.readingEarlier) this.earlierAnchor = this.visibleAnchor()
+      if (this.readingEarlier) this.earlierAnchor = place ? place.anchor : this.visibleAnchor()
       if (down && this.mode !== "end" && (this.dragging || this.down > Date.now()) && this.gap() <= NEAR) this.follow()
     }
     const upward = () => {
       this.userScrolledUp = true
       this.paused = null
-      this.release()
+      // Each turn of the wheel comes here. The scroll after it keeps the place.
+      if (this.mode === "end") this.release()
+      else this.down = 0
       this.upwardAt = this.pushedAt = Date.now()
       if (!this.owed && this.blank(this.lead) !== this.above()) this.awaitStand()
       this.readEarlier()
@@ -308,6 +319,7 @@ export const ThreadScroll = {
     } else {
       this.open()
     }
+    this.watchRows()
     this.noteRows()
   },
   setReady(ready) {
@@ -459,25 +471,45 @@ export const ThreadScroll = {
   entryAnchor(edge) {
     const entries = this.el.querySelector("#entries")
     if (!entries || entries.children.length === 0) return null
-    let low = 0, high = entries.children.length
-    while (low < high) {
-      const mid = (low + high) >> 1
-      if (entries.children[mid].getBoundingClientRect().bottom <= edge) low = mid + 1
-      else high = mid
-    }
-    let row = entries.children[low] || entries.firstElementChild
+    let row = this.rowUnder(entries, edge) || entries.firstElementChild
     if (row?.id.startsWith("entry-day-") && row.nextElementSibling) row = row.nextElementSibling
     if (!row) return null
     const box = row.getBoundingClientRect()
     // A long message can wrap anew above the paragraph they read, so that one stays.
-    // The header can end between two of them.
-    const at = y => document.elementFromPoint(box.left + box.width / 2, edge + y)?.closest(BLOCK)
-    const block = box.top < edge && (at(8) || at(24) || at(40))
-    const part = block && row.contains(block) ? block : null
+    const part = box.top < edge ? this.partUnder(row, box, edge) : null
     return {
       row, id: row.id, top: box.top, part, partTop: part?.getBoundingClientRect().top,
       whole: box.top < edge ? this.wholeUnder(part || row, row, edge) : null
     }
+  },
+  // The first row that ends under `line`.
+  rowUnder(entries, line) {
+    const rows = entries.children
+    let low = 0, high = rows.length
+    while (low < high) {
+      const mid = (low + high) >> 1
+      if (rows[mid].getBoundingClientRect().bottom <= line) low = mid + 1
+      else high = mid
+    }
+    return rows[low]
+  },
+  // The paragraph right under the header, which can also end between two of them. Where each
+  // one stands in its row is read once, and again when the row gets another size.
+  partUnder(row, {top, width, height}, edge) {
+    const cut = this.cut
+    if (cut?.row !== row || cut.width !== width || cut.height !== height || !cut.parts.every(({el}) => el.isConnected)) {
+      const parts = [...row.querySelectorAll(BLOCK)].map(el => {
+        const box = el.getBoundingClientRect()
+        return {el, from: box.top - top, to: box.bottom - top}
+      })
+      this.cut = {row, width, height, parts}
+    }
+    for (const px of [8, 24, 40]) {
+      const at = edge + px - top
+      const part = this.cut.parts.findLast(({from, to}) => from <= at && at < to)
+      if (part) return part.el
+    }
+    return null
   },
   // What begins first under the one the header cuts, in the upper half of the view.
   wholeUnder(cut, row, edge) {
@@ -1102,36 +1134,50 @@ export const ThreadScroll = {
     }
     for (const el of this.seen) if (!el.isConnected) { this.ro.unobserve(el); this.seen.delete(el) }
   },
-  // Every row and its height, with the ones that came or went.
+  // Tells of each row that gets another height.
+  watchRows() {
+    const rows = new Set(this.el.querySelector("#entries")?.children)
+    for (const row of rows) if (!this.sized.has(row)) this.rowSizes.observe(row)
+    for (const row of this.sized) if (!rows.has(row)) this.rowSizes.unobserve(row)
+    this.sized = rows
+  },
+  // Keeps how far below the first row the ones stand that must not move: the row under the
+  // header, the one in the middle of the view and the one with the held card.
   noteRows() {
-    const rows = this.el.querySelector("#entries")?.children || []
-    const before = this.tall
-    this.tall = new Map()
-    for (const row of rows) {
-      if (!before.delete(row)) this.rowSizes.observe(row)
-      this.tall.set(row, row.getBoundingClientRect().height)
+    const entries = this.el.querySelector("#entries")
+    this.stood = null
+    if (!entries?.firstElementChild) return
+    const edge = this.edge(), card = this.heldCard()
+    const stands = row => ({row, px: this.below(entries, row)})
+    this.stood = {
+      read: stands(this.rowUnder(entries, edge)),
+      middle: stands(this.rowUnder(entries, edge + this.readingHeight() / 2)),
+      card: card && {id: card.id, ...stands(this.rowOf(entries, card))}
     }
-    for (const row of before.keys()) this.rowSizes.unobserve(row)
+  },
+  // The row that holds `card`, else the first one after it.
+  rowOf(entries, card) {
+    return card.closest("#entries > *") || [...entries.children].find(row =>
+      row.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_PRECEDING)
+  },
+  // With no row it is the end of the last one.
+  below(entries, row) {
+    const {top, bottom} = entries.getBoundingClientRect()
+    return (row ? row.getBoundingClientRect().top : bottom) - top
   },
   // A widget or a picture above the reader that gets another height moves the page by as
   // much, so what they read stays. On their way up they come from below, so all from the
   // middle of the view down stays. A page that comes in has its own way (restore).
   holdAbove() {
-    const up = Date.now() - (this.upwardAt || 0) < UPWARD_MS
-    const edge = up ? this.edge() + this.readingHeight() / 2 : this.edge()
-    const card = this.heldCard()
-    const above = card
-      ? row => row.compareDocumentPosition(card) === Node.DOCUMENT_POSITION_FOLLOWING
-      : (row, bottom) => bottom <= edge
-    let moved = 0
-    for (const [row, was] of this.tall) {
-      if (!row.isConnected) continue
-      const {top, height} = row.getBoundingClientRect()
-      if (above(row, top - moved + was)) moved += height - was
-      this.tall.set(row, height)
+    const entries = this.el.querySelector("#entries"), stood = this.stood
+    if (entries && stood) {
+      const up = Date.now() - (this.upwardAt || 0) < UPWARD_MS
+      const card = this.heldCard()
+      const {row, px} = card && stood.card?.id === card.id ? stood.card : up ? stood.middle : stood.read
+      const moved = !row || row.isConnected ? this.below(entries, row) - px : 0
+      if (Math.abs(moved) >= 0.5 && this.mode === "free" && !this.restoring && !this.seeking) this.shift(moved)
     }
-    if (Math.abs(moved) < 0.5 || this.mode !== "free" || this.restoring || this.seeking) return
-    this.shift(moved)
+    this.noteRows()
   },
   // An older page can land after the push and before the first scroll event.
   moving() {
