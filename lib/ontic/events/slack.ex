@@ -51,6 +51,9 @@ defmodule Ontic.Events.Slack do
   def here?, do: Mcpd.here?(@service)
 
   @impl true
+  def missing, do: Mcpd.missing(@service)
+
+  @impl true
   def fields, do: ~w(kinds resources subjects actors text_any)
 
   @impl true

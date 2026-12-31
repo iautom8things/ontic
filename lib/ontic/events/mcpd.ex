@@ -8,8 +8,10 @@ defmodule Ontic.Events.Mcpd do
   alias Ontic.Runtime.Profiles
 
   @ask_again_seconds 600
+  # Without an answer nothing is known, as while mcpd starts.
+  @no_answer_seconds 60
 
-  @doc "The mounts of `service`, each as a login. None when mcpd does not answer."
+  @doc "The mounts of `service`, each as a login. None when mcpd does not answer, as `missing/1` says."
   @spec accounts(String.t()) :: [Provider.account()]
   def accounts(service),
     do: for(%{"provider" => ^service} = mount <- mounts(), do: account(mount))
@@ -19,9 +21,26 @@ defmodule Ontic.Events.Mcpd do
        do: %{workspace: tenant, login: mount}
 
   defp account(%{"mount" => mount} = status) do
-    code = if status["state"] == "needs_sign_in", do: "needs_sign_in", else: status["error_code"]
-    words = words(status["provider"], code, "mcpd cannot read it right now.")
-    %{workspace: nil, login: mount, error: words}
+    code = status["error_code"] || status["state"]
+    %{workspace: nil, login: mount, error: helps(status["provider"], code, mount)}
+  end
+
+  @doc """
+  Why mcpd names no login of `service`, and the step that helps, for a person. nil when it names
+  one.
+  """
+  @spec missing(String.t()) :: Provider.missing() | nil
+  def missing(service) do
+    case Client.events_probe() do
+      {:ok, %{"mounts" => mounts}} ->
+        if Enum.all?(mounts, &(&1["provider"] != service)),
+          do:
+            {:absent,
+             "mcpd has no mount for #{name(service)} on this machine. Add one to its config first."}
+
+      _no_answer ->
+        {:failing, "mcpd does not answer on this machine. Check that it runs, then ask again."}
+    end
   end
 
   @doc "Who `account` is at its service, by the id the service gives. nil when it does not say."
@@ -43,6 +62,9 @@ defmodule Ontic.Events.Mcpd do
         mounts
 
       _no_answer ->
+        {services, _asked} = :persistent_term.get(key(), {MapSet.new(), nil})
+        soon = now() - @ask_again_seconds + @no_answer_seconds
+        :persistent_term.put(key(), {services, soon})
         []
     end
   end
@@ -76,10 +98,10 @@ defmodule Ontic.Events.Mcpd do
         {:error, "mcpd gave an answer Ontic does not understand."}
 
       {:error, {:wait, seconds, _words}} ->
-        {:wait, seconds, "#{String.capitalize(service)} asked for a pause."}
+        {:wait, seconds, "#{name(service)} asked for a pause."}
 
       {:error, {:refused, code, words}} ->
-        {:refused, code, words(service, code, words)}
+        {:refused, code, words(service, code, words, mount)}
 
       {:error, {_kind, words}} ->
         {:error, words}
@@ -87,14 +109,44 @@ defmodule Ontic.Events.Mcpd do
   end
 
   # mcpd's other sentences are its own and hold nothing of the service.
-  defp words(service, code, _words) when code in ["needs_sign_in", "auth_failed"],
-    do: "#{String.capitalize(service)} needs a sign-in on this machine."
+  defp words(service, code, _words, mount) when code in ["needs_sign_in", "auth_failed"],
+    do: helps(service, code, mount)
 
-  defp words(_service, _code, words), do: words
+  defp words(_service, _code, words, _mount), do: words
+
+  # What is wrong with a mount, and the one step that helps.
+  defp helps(service, "needs_sign_in", mount),
+    do: "#{name(service)} needs a sign-in on this machine. #{warm(mount)}"
+
+  defp helps(service, "auth_failed", mount),
+    do: "#{name(service)} refused this login. Renew its token in 1Password first. #{warm(mount)}"
+
+  defp helps(service, "credential_unavailable", mount),
+    do: "mcpd could not get the login of #{name(service)} from 1Password. #{warm(mount)}"
+
+  defp helps(service, "mount_disabled", _mount),
+    do: "The mount for #{name(service)} is turned off in mcpd. Turn it on there, then ask again."
+
+  defp helps(service, "not_configured", _mount),
+    do: "The mount for #{name(service)} lacks a setting. Complete it in mcpd's config first."
+
+  defp helps(service, "upstream_unavailable", _mount),
+    do: "#{name(service)} did not answer. Ask again in a minute."
+
+  defp helps(service, _code, _mount),
+    do: "mcpd cannot read #{name(service)} right now. Ask again in a minute."
+
+  # mcpd keeps a failure for a while, so a retry clears it first.
+  defp warm(mount),
+    do:
+      "Unlock 1Password there, then run mcpd-ctl creds retry #{mount} && mcpd-ctl creds warm #{mount} in a terminal. If that does not help, see docs/new-machine.md in mcpd."
+
+  defp name(service), do: String.capitalize(service)
 
   @doc """
   Whether mcpd has shown a mount of `service`. While it has not, asking looks again in the
-  background, at most every ten minutes, and answers false until then.
+  background, at most every ten minutes, or every minute while mcpd does not answer, and answers
+  false until then.
   """
   @spec here?(String.t()) :: boolean()
   def here?(service) do

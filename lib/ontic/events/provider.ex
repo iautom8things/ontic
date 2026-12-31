@@ -16,6 +16,9 @@ defmodule Ontic.Events.Provider do
           optional(:error) => String.t()
         }
 
+  @typedoc "Why there is no login: the machine never had the service, or something does not work."
+  @type missing :: {:absent | :failing, String.t()}
+
   @typedoc """
   One thing that happened. `key` names the object, the action and the change, so the same
   event read twice has the same key and two changes of one object have two. `subject` is what
@@ -78,6 +81,12 @@ defmodule Ontic.Events.Provider do
   @callback here?() :: boolean()
 
   @doc """
+  Why `accounts/1` names no login at all, and the step that helps, in a sentence or two for a
+  person. nil when it cannot say. It may ask another program.
+  """
+  @callback missing() :: missing() | nil
+
+  @doc """
   The filter as it is kept, for an adapter that cannot take every one, or why it refuses it. `by`
   is a session's id or the owner. It may ask over the network.
   """
@@ -108,6 +117,7 @@ defmodule Ontic.Events.Provider do
                       kinds: 0,
                       resources: 1,
                       here?: 0,
+                      missing: 0,
                       check: 3,
                       places_help: 0,
                       tidy: 1

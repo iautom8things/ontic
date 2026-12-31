@@ -29,6 +29,9 @@ defmodule Ontic.Events.Sentry do
   def here?, do: Mcpd.here?(@service)
 
   @impl true
+  def missing, do: Mcpd.missing(@service)
+
+  @impl true
   def fields, do: ~w(kinds resources subjects text_any)
 
   @impl true

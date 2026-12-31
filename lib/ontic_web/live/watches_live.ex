@@ -26,6 +26,8 @@ defmodule OnticWeb.WatchesLive do
   @ask_buttons ~w(watches-ask watches-ask-phone)
   @coalesce_ms 150
   @again_ms 30_000
+  # So many logins that are off stand in one line.
+  @many_off 3
 
   @impl Phoenix.LiveView
   def mount(_params, _session, socket) do
@@ -37,7 +39,9 @@ defmodule OnticWeb.WatchesLive do
         subscribing?: false,
         changing: nil,
         linked: %{sources: [], away: []},
-        off: [],
+        services: nil,
+        shown?: Events.shown?(),
+        all_off?: false,
         ctx: nil,
         toast: nil,
         refresh: nil
@@ -52,7 +56,7 @@ defmodule OnticWeb.WatchesLive do
        socket
        |> load()
        |> start_async(:linked, &Events.linked_sources/0)
-       |> start_async(:off, &Events.off_here/0)}
+       |> start_async(:services, &Events.services/0)}
     else
       {:ok, socket}
     end
@@ -106,10 +110,13 @@ defmodule OnticWeb.WatchesLive do
     do: {:noreply, assign(socket, page: AsyncResult.failed(socket.assigns.page, reason))}
 
   def handle_async(:linked, {:ok, linked}, socket), do: {:noreply, assign(socket, linked: linked)}
-  def handle_async(:off, {:ok, off}, socket), do: {:noreply, assign(socket, off: off)}
+  # Asking can be what shows this Ontic that there is a service at all.
+  def handle_async(:services, {:ok, services}, socket),
+    do: {:noreply, assign(socket, services: services, shown?: Events.shown?())}
 
-  def handle_async(name, {:exit, _why}, socket) when name in [:linked, :off],
-    do: {:noreply, socket}
+  def handle_async(:services, {:exit, _why}, socket), do: {:noreply, assign(socket, services: [])}
+
+  def handle_async(:linked, {:exit, _why}, socket), do: {:noreply, socket}
 
   # What the drawer shows is as new as the page, unless they opened another one meanwhile.
   defp reopen(%{assigns: %{open: nil}} = socket), do: socket
@@ -143,8 +150,14 @@ defmodule OnticWeb.WatchesLive do
       {:noreply,
        assign(socket, subscribing?: true, changing: nil, open: nil, ctx: nil, toast: nil)}
 
+  def handle_event("show_off", _params, socket),
+    do: {:noreply, update(socket, :all_off?, &(not &1))}
+
+  def handle_event("ask_again", _params, socket),
+    do: {:noreply, socket |> assign(services: nil) |> start_async(:services, &Events.services/0)}
+
   def handle_event("turn_on", %{"id" => id}, socket) do
-    case Enum.find(socket.assigns.off, &(&1.id == id)) do
+    case Enum.find(Events.off_here(socket.assigns.services || []), &(&1.id == id)) do
       nil ->
         {:noreply, socket}
 
@@ -337,14 +350,39 @@ defmodule OnticWeb.WatchesLive do
     ]
 
   # The services were asked as the page opened, and one can be turned on since.
-  defp off(%{off: off, domain_focus: focus}, connected) do
+  defp off(%{services: services, domain_focus: focus}, connected) do
     login = &Map.take(&1, [:provider, :workspace, :login, :domain])
     on = Enum.map(connected, login)
 
-    for source <- off,
+    for source <- Events.off_here(services || []),
         DomainFocus.matches?(source.domain, focus),
         login.(source) not in on,
         do: source
+  end
+
+  # What keeps a service from being turned on, each reason once with the services it is about.
+  # That a machine has no login at all says nothing to who has subscriptions already.
+  defp unready(%{services: services, domain_focus: focus}, rows) do
+    none =
+      for %{logins: [], missing: {_kind, why}} = s <- services || [], rows == [], do: {why, s}
+
+    logins =
+      for %{logins: logins} = s <- services || [],
+          %{source_id: nil, error: "" <> why, domain: domain} <- logins,
+          DomainFocus.matches?(domain, focus),
+          do: {why, s}
+
+    (none ++ logins)
+    |> Enum.group_by(&elem(&1, 0), &service(elem(&1, 1)))
+    |> Enum.map(fn {why, names} -> {names |> Enum.uniq() |> Enum.join(" and "), why} end)
+    |> Enum.sort()
+  end
+
+  # The services whose logins the domain focus hides.
+  defp hidden(%{services: services, domain_focus: focus}) do
+    for %{logins: [_ | _] = logins} = s <- services || [],
+        Enum.all?(logins, &(not DomainFocus.matches?(&1.domain, focus))),
+        do: service(s)
   end
 
   ## Render
@@ -359,6 +397,8 @@ defmodule OnticWeb.WatchesLive do
       assign(assigns,
         now: DateTime.utc_now(),
         off: off,
+        unready: unready(assigns, rows),
+        hidden: hidden(assigns),
         offered:
           here ++
             off ++
@@ -394,7 +434,7 @@ defmodule OnticWeb.WatchesLive do
           </:bar>
         </.page_head>
         <.watches_tabs
-          :if={Events.shown?()}
+          :if={@shown?}
           tab={:subscriptions}
           count={Events.used?() && @page.ok? && @page.result.count}
         />
@@ -424,8 +464,22 @@ defmodule OnticWeb.WatchesLive do
             focus={@domain_focus}
             now={@now}
           />
-          <.off_logins :if={@off != []} logins={@off} />
-          <.nothing :if={page.rows == []} connected?={@offered != []} />
+          <.off_logins :if={@off != []} logins={@off} all?={@all_off?} />
+          <.unready :if={@unready != []} unready={@unready} />
+          <p
+            :if={page.rows == [] and @services == nil}
+            id="watches-asking"
+            class="flex items-center gap-2 px-1 pb-4 text-body-sm text-graphite"
+          >
+            <.spinner /> Asking the services of this machine
+          </p>
+          <.nothing
+            :if={page.rows == [] and @services != nil and (@offered != [] or @unready == [])}
+            offered?={@offered != []}
+            services={@services}
+            hidden={@hidden}
+            focus={@domain_focus}
+          />
           <div :if={page.rows != []}>
             <.filter_bar
               id="watches-filters"
@@ -523,17 +577,34 @@ defmodule OnticWeb.WatchesLive do
   end
 
   attr :logins, :list, required: true
+  attr :all?, :boolean, required: true
 
   # What Ontic could read here and does not yet, so a watch can start where they look for it.
   defp off_logins(assigns) do
+    assigns = assign(assigns, many?: length(assigns.logins) >= @many_off)
+
     ~H"""
     <ul
       id="watches-off"
       aria-label="Logins that are off"
       class="mb-4 divide-y divide-line rounded-xl border border-line bg-raised"
     >
+      <li :if={@many?} class="flex min-w-0 items-center gap-3 py-2 pr-3 pl-4">
+        <span class="min-w-0 flex-1 text-body-sm text-ink-2">{length(@logins)} logins are off</span>
+        <.button
+          id="watches-show-off"
+          intent={:tertiary}
+          size="sm"
+          phx-click="show_off"
+          aria-expanded={to_string(@all?)}
+          aria-controls="watches-off"
+        >
+          {if @all?, do: "Show less", else: "Show all"}
+        </.button>
+      </li>
       <li
         :for={{source, i} <- Enum.with_index(@logins)}
+        :if={@all? or not @many?}
         class="flex min-w-0 items-center gap-3 py-3 pr-3 pl-4"
       >
         <div class="grid min-w-0 flex-1 gap-0.5">
@@ -564,19 +635,48 @@ defmodule OnticWeb.WatchesLive do
     """
   end
 
-  attr :connected?, :boolean, required: true
+  attr :unready, :list, required: true
+
+  # Each says what is missing and the step that helps, so asking again is all that is left.
+  defp unready(assigns) do
+    ~H"""
+    <div id="watches-unready" class="mb-4 rounded-xl border border-line bg-raised p-4">
+      <ul class="grid gap-3">
+        <li :for={{names, why} <- @unready} class="grid min-w-0 gap-0.5">
+          <span class="text-body-sm font-semibold text-ink">{names}</span>
+          <span class="text-body-sm text-ink-2 wrap-anywhere">{why}</span>
+        </li>
+      </ul>
+      <.button
+        id="watches-ask-again"
+        intent={:secondary}
+        size="sm"
+        class="mt-3"
+        phx-click="ask_again"
+      >
+        Ask again
+      </.button>
+    </div>
+    """
+  end
+
+  attr :offered?, :boolean, required: true
+  attr :services, :list, required: true
+  attr :hidden, :list, required: true
+  attr :focus, :any, required: true
 
   # What to do next: connect a service, then subscribe an agent.
   defp nothing(assigns) do
-    assigns = assign(assigns, offered?: Events.offered_here?())
-
     ~H"""
     <.empty_state id="watches-empty" icon="hero-signal">
       {cond do
-        @connected? ->
+        @offered? ->
           "No agent waits for an event yet. Subscribe one, or ask it to subscribe itself."
 
-        @offered? ->
+        @hidden != [] ->
+          "The sidebar shows #{focus_word(@focus)} alone, and the logins of #{Enum.join(@hidden, " and ")} belong to the other domain."
+
+        @services != [] ->
           "Connect a service, and what happens there can wake an agent."
 
         true ->
@@ -584,7 +684,7 @@ defmodule OnticWeb.WatchesLive do
       end}
       <:action>
         <%= cond do %>
-          <% @connected? -> %>
+          <% @offered? -> %>
             <.button
               id="watches-subscribe-first"
               intent={:secondary}
@@ -594,7 +694,17 @@ defmodule OnticWeb.WatchesLive do
             >
               Subscribe an agent
             </.button>
-          <% @offered? -> %>
+          <% @hidden != [] -> %>
+            <.button
+              id="watches-all-domains"
+              intent={:primary}
+              size="sm"
+              phx-click="set_domain_focus"
+              phx-value-focus="all"
+            >
+              Show all domains
+            </.button>
+          <% @services != [] -> %>
             <.button
               id="watches-connect"
               intent={:primary}
@@ -610,6 +720,9 @@ defmodule OnticWeb.WatchesLive do
     </.empty_state>
     """
   end
+
+  defp focus_word(focus),
+    do: if(DomainFocus.wall(focus) == :personal, do: "Personal", else: "Work")
 
   defp problem(reason) do
     Ontic.Diagnose.failure(

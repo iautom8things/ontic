@@ -171,12 +171,13 @@ defmodule Ontic.Events do
   @doc """
   Every service of this Ontic by name, with the logins it has on this machine and whether each is
   connected. One that cannot be read now has an `error` for a person. Without a workspace nobody
-  can connect it yet. A connected login stays on the list while its service does not name it. An
+  can connect it yet. With no login `missing` says why and what helps. A connected login stays on the list while its service does not name it. An
   adapter may ask another program, so this can take seconds.
   """
   @spec services() :: [
           %{
             provider: String.t(),
+            missing: Ontic.Events.Provider.missing() | nil,
             logins: [
               %{
                 workspace: String.t() | nil,
@@ -197,13 +198,22 @@ defmodule Ontic.Events do
             account <- provider.accounts(domain),
             do: Map.merge(%{error: nil, domain: domain}, account)
 
-      %{provider: name, logins: logins(named, connected[name] || [])}
+      missing = if named == [], do: missing(provider)
+      %{provider: name, missing: missing, logins: logins(named, connected[name] || [], missing)}
     end
   end
 
+  defp missing(provider) do
+    if Code.ensure_loaded?(provider) and function_exported?(provider, :missing, 0),
+      do: provider.missing()
+  end
+
+  defp missing_words({_kind, words}), do: words
+  defp missing_words(nil), do: nil
+
   # A login that needs a sign-in may come without its workspace. Its error then stands at the
   # connected one, which is known.
-  defp logins(named, connected) do
+  defp logins(named, connected, missing) do
     full = &{&1.workspace, &1.login, &1.domain}
     short = &{&1.login, &1.domain}
     {unknown, known} = Enum.split_with(named, &is_nil(&1.workspace))
@@ -213,7 +223,10 @@ defmodule Ontic.Events do
     new = Enum.reject(unknown, &(short.(&1) in Enum.map(away, short)))
 
     Enum.map(known, &login(&1, ids[full.(&1)], &1.error)) ++
-      Enum.map(away, &login(&1, &1.id, errors[short.(&1)] || "This login is not here now.")) ++
+      Enum.map(away, fn login ->
+        why = errors[short.(login)] || missing_words(missing) || "This login is not here now."
+        login(login, login.id, why)
+      end) ++
       Enum.map(new, &login(&1, nil, &1.error))
   end
 
@@ -293,12 +306,12 @@ defmodule Ontic.Events do
   ## Connect
 
   @doc """
-  The logins of this machine that can be read and are not connected, as sources that are not
-  saved. It asks each service, as `services/0` does.
+  The logins among `services`, the answer of `services/0`, that can be read and are not connected,
+  as sources that are not saved.
   """
-  @spec off_here() :: [Source.t()]
-  def off_here do
-    for %{provider: name, logins: logins} <- services(),
+  @spec off_here([map()]) :: [Source.t()]
+  def off_here(services) do
+    for %{provider: name, logins: logins} <- services,
         %{workspace: "" <> _, source_id: nil, error: nil} = login <- logins do
       id = Enum.join(["off", name, login.domain, login.workspace, login.login], "/")
       struct!(Source, [id: id] ++ key(name, login, login.domain))
