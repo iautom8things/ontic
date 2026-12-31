@@ -613,7 +613,9 @@ decisions:
     unmerge/2 raise it, and merges from before this release count 1. Machines that share the
     project send each other all of these, and the higher count wins. At one count the project's
     own thing stays, else the one whose name comes first, and in a circle the first name stays
-    and its own merge counts as undone. A machine takes apart before the facts come and merges
+    and its own merge counts as undone. A project's own thing can have another name on each
+    machine. A merge into it is in no circle, and where its name is the one that goes, both are one
+    already, so that machine does nothing and passes the merge on with its count. A machine takes apart before the facts come and merges
     after them, by itself, without an item. The thing that goes is found among standing ones by its
     own name only. A project's own thing never ends by this, which is one line in the log
     without a name. When the thing that stays is not here, the merge waits for it, but not when it is
