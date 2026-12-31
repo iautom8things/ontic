@@ -415,7 +415,9 @@ defmodule Ontic.Holds.About do
   defp source(session, name, only) do
     with path when is_binary(path) <- Thread.resolve(name, Thread.workdir(session)),
          {:ok, real} <- Disk.realpath(path),
-         false <- only != nil and Enum.any?([path, real], &Shared.closed_path?(only, &1)),
+         false <-
+           only != nil and not own?(session, real) and
+             Enum.any?([path, real], &Shared.closed_path?(only, &1)),
          :ok <- allowed(session, path, real),
          {:ok, _stat} <- Disk.stat(real) do
       {:ok, real}

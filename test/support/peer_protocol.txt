@@ -171,6 +171,7 @@
 1 GET /peer/v1/operator/threads/:slug/facts/:ref
 1 POST /peer/v1/operator/threads/:slug/files
 1 GET /peer/v1/operator/threads/:slug/holds/:ref
+2 GET /peer/v1/operator/threads/:slug/holds/:ref/about/:n
 1 GET /peer/v1/operator/threads/:slug/info
 1 POST /peer/v1/operator/threads/:slug/lead
 1 GET /peer/v1/operator/threads/:slug/ledger

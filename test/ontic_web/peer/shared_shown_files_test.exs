@@ -312,6 +312,13 @@ defmodule OnticWeb.Peer.SharedShownFilesTest do
     assert open(c.opened, hold, 0).status == 403
   end
 
+  test "what came to the same thread opens that way too", c do
+    hold = old!(c.opened, [c.opened.shown.path])
+    answer = open(c.opened, hold, 0)
+    assert %{"kind" => "image", "id" => id} = Jason.decode!(answer.body)["item"]
+    assert %{status: 200, body: @png} = file(id)
+  end
+
   test "what lies in a closed project or a personal chat does not open that way", c do
     private = private!(c)
     link = Path.join(c.dir, "link.md")
