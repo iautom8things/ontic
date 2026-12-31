@@ -98,7 +98,7 @@ defmodule Ontic.Messages.Files do
   """
   @spec personal?(Path.t(), tuple()) :: boolean()
   def personal?(path, scope),
-    do: Bw.allow_path(path, scope) != :ok or (work?(scope) and personal_copy?(path))
+    do: Bw.allow_real_path(path, scope) != :ok or (work?(scope) and personal_copy?(path))
 
   @doc """
   Whether the file at `path`, which may be a link, is closed to `session`: its copy would count
