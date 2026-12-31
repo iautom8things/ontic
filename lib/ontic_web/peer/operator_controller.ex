@@ -720,6 +720,7 @@ defmodule OnticWeb.Peer.OperatorController do
             usage: read_usage(conn, thread),
             starts: [],
             quiet_stop: false,
+            turn_over: nil,
             limit: limit(params["limit"]),
             reroutes: reroutes(conn, id),
             moves: RemoteMove.open(page["entries"]),
@@ -824,7 +825,8 @@ defmodule OnticWeb.Peer.OperatorController do
         {state, changed} = RemoteThread.step(s.state, stamped, id, Scope.one(conn))
         started = RemoteLines.start(state, stamped, id)
         {lines, starts} = started |> List.wrap() |> RemoteLines.settle(Scope.one(conn))
-        s = %{s | state: state, starts: starts ++ s.starts}
+        over = Thread.turn_over(stamped, s.turn_over)
+        s = %{s | state: state, starts: starts ++ s.starts, turn_over: over}
         s = if asked_helper?(state, stamped), do: put_waits(conn, s), else: s
         asked = RemoteMove.start(state, stamped, id)
         council = RemoteCouncil.start(state, stamped, id)
@@ -1379,7 +1381,7 @@ defmodule OnticWeb.Peer.OperatorController do
   # The line under a turn that stopped, or a session that a switch ended, as on the thread's
   # own page (ontic.web.threads.req.turn_end_lines).
   defp end_line(%{status: was, thread: thread} = s, :idle) when was in [:running, :waiting] do
-    case Thread.ended_turn(s.id) do
+    case Thread.ended_turn(s.id, s.turn_over) do
       %{stop_reason: "cancelled"} when s.quiet_stop -> []
       turn -> turn |> TurnEnd.line(Thread.harness(thread)) |> line_json()
     end

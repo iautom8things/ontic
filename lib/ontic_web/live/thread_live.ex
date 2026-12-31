@@ -336,6 +336,7 @@ defmodule OnticWeb.ThreadLive do
       turn_at: nil,
       starting: false,
       quiet_stop: false,
+      turn_over: nil,
       composer_error: nil,
       composer_failure: nil,
       composer_refusal: nil,
@@ -9561,6 +9562,7 @@ defmodule OnticWeb.ThreadLive do
       |> Enum.map(&(&1 |> fresh() |> hand_off(stamped)))
 
     socket
+    |> assign(turn_over: Thread.turn_over(stamped, socket.assigns.turn_over))
     |> helper_link(stamped)
     |> put_state(state)
     |> council_card(stamped)
@@ -9798,14 +9800,14 @@ defmodule OnticWeb.ThreadLive do
 
   # The line a turn that ended with the session still live leaves: Stop's,
   # or the hang timer's (ontic.web.threads.req.stop_redirects, req.turn_end_lines).
-  # The turn that ended is the newest ended one: a queued message starts
-  # the next turn in the same step, before the page hears the idle. Send
-  # now's quiet covers only the one turn it stopped.
+  # A queued message starts the next turn in the same step, and that one can be
+  # over too before the page hears the idle, so the turn's own end names it.
+  # Send now's quiet covers only the one turn it stopped.
   defp turn_line(socket, prev) when prev in [:running, :waiting] do
     quiet? = socket.assigns.quiet_stop
     socket = assign(socket, quiet_stop: false)
 
-    case Thread.ended_turn(socket.assigns.session_id) do
+    case Thread.ended_turn(socket.assigns.session_id, socket.assigns.turn_over) do
       %{stop_reason: "cancelled"} when quiet? -> socket
       turn -> put_line(socket, TurnEnd.line(turn, Thread.harness(socket.assigns.thread)))
     end

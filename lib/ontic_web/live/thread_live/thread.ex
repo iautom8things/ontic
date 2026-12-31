@@ -1583,9 +1583,15 @@ defmodule OnticWeb.ThreadLive.Thread do
     end
   end
 
-  @doc "The newest turn of a session that has ended, or nil."
-  @spec ended_turn(String.t()) :: Turn.t() | nil
-  def ended_turn(session_id) do
+  @doc """
+  The turn `over` of a session (`turn_over/2`), or its newest ended one when `over` names none
+  of it. The newest can be a later one: what waited behind a turn starts the next at once.
+  """
+  @spec ended_turn(String.t(), {String.t(), pos_integer()} | nil) :: Turn.t() | nil
+  def ended_turn(session_id, {session_id, seq}),
+    do: Repo.one(from t in Turn, where: t.session_id == ^session_id and t.seq == ^seq)
+
+  def ended_turn(session_id, _none) do
     Repo.one(
       from t in Turn,
         where: t.session_id == ^session_id and not is_nil(t.ended_at),
@@ -1593,6 +1599,14 @@ defmodule OnticWeb.ThreadLive.Thread do
         limit: 1
     )
   end
+
+  @doc "The session and number of the turn that the event `stamped` ends, else `was`."
+  @spec turn_over(map(), {String.t(), pos_integer()} | nil) :: {String.t(), pos_integer()} | nil
+  def turn_over(%{event: {kind, _info}, session_id: id, turn_seq: seq}, _was)
+      when kind in [:turn_done, :turn_failed],
+      do: {id, seq}
+
+  def turn_over(_stamped, was), do: was
 
   @doc "Whether a restart stopped the newest turn of a session, and no other turn began since."
   @spec cut?(String.t()) :: boolean()

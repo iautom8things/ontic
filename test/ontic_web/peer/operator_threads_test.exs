@@ -2366,6 +2366,45 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     FleetStreamAdapter.stop(stream)
   end
 
+  @tag spec: "ontic.web.threads.req.stop_redirects"
+  test "a linked page hears of a stopped turn also when the next one is over before it looks" do
+    grant!([:personal, :work])
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+    stream = open_stream(env_slug())
+    await_sse("page", env_slug())
+    :ok = Runtime.send_message(id, "m-1", "!approval Bash")
+    await_event(id, {:approval_requested, _})
+    :ok = Runtime.send_message(id, "m-2", "Also check Jira")
+
+    # The stream is busy while the stopped turn ends and the waiting message is answered. It
+    # stops where it waits for news, since in a query it would hold the test's connection.
+    assert eventually(fn ->
+             :erlang.suspend_process(stream.pid)
+             at = Process.info(stream.pid, [:current_function, :message_queue_len])
+
+             match?(
+               [current_function: {OnticWeb.Peer.OperatorController, _, _}, message_queue_len: 0],
+               at
+             ) or
+               not :erlang.resume_process(stream.pid)
+           end)
+
+    :ok = Runtime.stop_turn(id)
+    second = [session_id: id, seq: 2]
+
+    assert eventually(fn ->
+             match?(%{ended_at: %DateTime{}}, Ontic.Repo.get_by(Ontic.Sessions.Turn, second))
+           end)
+
+    :erlang.resume_process(stream.pid)
+
+    assert %{"entries" => entries} = await_sse("entries", "You stopped the turn")
+    assert Enum.any?(entries, &(&1["id"] == "sys-stop-1"))
+    FleetStreamAdapter.stop(stream)
+  end
+
   @tag spec: "ontic.web.threads.req.linked_messages"
   test "a linked page hears which entry a sent message became" do
     grant!([:personal, :work])
