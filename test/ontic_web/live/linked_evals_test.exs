@@ -1,5 +1,5 @@
 defmodule OnticWeb.LinkedEvalsTest do
-  # The Studio's pages about a linked machine: the same ones, to read.
+  # The Studio's pages about a linked machine: the same ones, to read and to start runs there.
   # async: false -- the example stands in for stored trials through the application environment
   use OnticWeb.ConnCase, async: false
 
@@ -22,7 +22,7 @@ defmodule OnticWeb.LinkedEvalsTest do
   @snapshot %{"capabilities" => %{"experiments" => true}}
 
   # The other machine answers as this Ontic would, over JSON and back.
-  defp annex!, do: FleetStub.online!("annex", @snapshot, answers(& &1))
+  defp annex!(change \\ & &1), do: FleetStub.online!("annex", @snapshot, answers(change))
 
   # From now on it answers with a page that `change` made another.
   defp annex_sends!(change),
@@ -46,10 +46,10 @@ defmodule OnticWeb.LinkedEvalsTest do
     view
   end
 
-  test "the list, one experiment and a pair read as here, and nothing can be started", %{
+  test "the list, one experiment and a pair read as here, and an older Ontic starts nothing", %{
     conn: conn
   } do
-    annex!()
+    annex!(&Map.delete(&1, "acts"))
     view = open(conn, ~p"/evals")
     refute has_element?(view, "#studio-not-listed")
     view |> element("#studio-machine-annex") |> render_click()
@@ -64,7 +64,7 @@ defmodule OnticWeb.LinkedEvalsTest do
 
     view = open(conn, "/instances/annex/evals/planned?start=1")
     assert has_element?(view, "#studio-standing", "Planned. No run has started.")
-    assert has_element?(view, "#studio-stays", "These runs are on annex.")
+    assert has_element?(view, "#studio-stays", "Start, stop and change them there.")
     assert has_element?(view, "#studio-stays a[href='/instances?item=annex']")
 
     for id <- ~w(studio-open-start studio-step studio-start),
@@ -83,6 +83,24 @@ defmodule OnticWeb.LinkedEvalsTest do
     refute has_element?(view, "#pair-judges button")
     # A tap that is made up starts nothing here either.
     assert render_click(view, "ask", %{}) =~ "pair-judges"
+  end
+
+  @tag spec: "ontic.studio.linked_runs"
+  test "the button names the machine that runs go to and the login there", %{conn: conn} do
+    annex!()
+    view = open(conn, "/instances/annex/evals/planned")
+    refute has_element?(view, "#studio-stays", "there")
+    view |> element("#studio-open-start") |> render_click()
+    assert_patch(view, "/instances/annex/evals/planned?start=1")
+    render_async(view)
+    label = "Start up to 40 runs on annex with Claude acme"
+    assert has_element?(view, "#studio-start-go", label)
+    view |> element("#studio-start-close") |> render_click()
+    assert_patch(view, "/instances/annex/evals/planned")
+
+    view = open(conn, "/instances/annex/evals/elsewhere?start=1")
+    assert has_element?(view, "#studio-start-go", "on buildbox with Claude acme")
+    refute has_element?(view, "#studio-machines", "This machine")
   end
 
   defp text(view, id),

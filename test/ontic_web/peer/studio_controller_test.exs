@@ -79,11 +79,11 @@ defmodule OnticWeb.Peer.StudioControllerTest do
     File.chmod!(path, 0o600)
   end
 
-  defp ask(params, key \\ "operator") do
+  defp ask(params, key \\ "operator", method \\ :get) do
     build_conn()
     |> put_req_header("x-ontic-peer", "annex")
     |> put_req_header("authorization", "Bearer #{key}")
-    |> dispatch(OnticWeb.AgentEndpoint, :get, @path, params)
+    |> dispatch(OnticWeb.AgentEndpoint, method, @path, params)
   end
 
   defp listed do
@@ -125,5 +125,35 @@ defmodule OnticWeb.Peer.StudioControllerTest do
     link!(nil)
     assert ask(%{page: "index"}).status == 403
     assert show(c.ours) == 403
+  end
+
+  @tag spec: "ontic.studio.linked_runs"
+  test "a run is for the owner's key alone, over a link that sees the whole machine", c do
+    page = %{page: "show", id: c.ours.id}
+    place = %{id: c.ours.id, ask: "place", name: Instances.name()}
+    step = %{id: c.ours.id, ask: "step", step: "stop"}
+    link!(["work", "personal"])
+
+    for tap <- [place, step], do: assert(ask(tap, "agent_work", :post).status in [401, 403])
+
+    for domains <- [["work"], ["personal"], nil] do
+      link!(domains)
+      for tap <- [place, step], do: assert(ask(tap, "operator", :post).status in [403, 404])
+    end
+
+    # Such a link does not hear of a login either.
+    link!(["work"])
+    refute page |> ask() |> json_response(200) |> Map.has_key?("acts")
+
+    link!(["work", "personal"])
+    assert %{"acts" => %{"login" => "Claude" <> _}} = page |> ask() |> json_response(200)
+    assert Repo.reload!(c.ours).status == :done
+
+    moved = Map.merge(step, %{step: "start", on: "cedar"})
+    said = &(&1 |> ask("operator", :post) |> json_response(422) |> Map.fetch!("error"))
+    assert said.(moved) == "Its runs go to another machine now. Look at it again."
+    assert said.(%{step | step: "drop"}) =~ "Name an experiment"
+    assert said.(%{step | id: "none-such"}) == "That is not there any more."
+    assert said.(%{}) =~ "Name an experiment"
   end
 end

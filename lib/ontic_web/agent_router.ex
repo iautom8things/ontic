@@ -341,6 +341,7 @@ defmodule OnticWeb.AgentRouter do
     pipe_through :peer_operator
 
     get "/", StudioController, :show, log: false
+    post "/", StudioController, :act, log: false
   end
 
   # What sessions here spent, for the owner's Usage page on another machine

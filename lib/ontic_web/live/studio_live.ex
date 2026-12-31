@@ -9,8 +9,8 @@ defmodule OnticWeb.StudioLive do
   An experiment shows its verdict with what could still hide, then every run as a
   mark. A pair opens on its own address, so Back returns to the matrix.
 
-  Under /instances/:instance/evals the same pages show what a linked machine has, to read
-  (`OnticWeb.LinkedEvals`).
+  Under /instances/:instance/evals the same pages show what a linked machine has
+  (`OnticWeb.LinkedEvals`), and start and stop runs there when it lets this one.
   """
   use OnticWeb, :live_view
 
@@ -43,6 +43,9 @@ defmodule OnticWeb.StudioLive do
   # Runs end several times a second, and the list reads every experiment again.
   @list_ms 500
 
+  # While runs go on on a linked machine, its page is read again.
+  @linked_ms 5_000
+
   @impl Phoenix.LiveView
   def mount(_params, _session, socket),
     do:
@@ -53,6 +56,9 @@ defmodule OnticWeb.StudioLive do
          asking: nil,
          list_due?: false,
          ready: nil,
+         acts: nil,
+         busy?: false,
+         again: nil,
          machines: []
        )}
 
@@ -105,17 +111,17 @@ defmodule OnticWeb.StudioLive do
     )
   end
 
-  defp show(socket, :show, params, %{experiment: experiment}) do
+  defp show(socket, :show, params, %{experiment: experiment} = page) do
     socket
     |> follow(experiment.id)
     |> assign(
       ready: :show,
       page_title: experiment.title,
-      experiment: experiment,
-      starting: params["start"] == "1" and sheet?(experiment),
+      starting: params["start"] == "1",
       protected: nil,
       refusal: nil
     )
+    |> now(page)
   end
 
   defp show(socket, :pair, params, %{experiment: experiment, task: task} = page) do
@@ -130,6 +136,22 @@ defmodule OnticWeb.StudioLive do
       views: views,
       view: pick(views, params["view"]),
       params: Map.take(params, ~w(left right view))
+    )
+  end
+
+  # An experiment as it stands, with what may be done to it on a linked machine.
+  defp now(
+         %{assigns: %{machine: machine, again: again}} = socket,
+         %{experiment: experiment} = page
+       ) do
+    if again, do: Process.cancel_timer(again)
+    runs? = machine != nil and experiment[:status] in [:waiting, :running]
+
+    assign(socket,
+      experiment: experiment,
+      acts: page[:acts],
+      starting: socket.assigns.starting and may?(machine, page[:acts]) and sheet?(experiment),
+      again: if(runs?, do: Process.send_after(self(), {:again, experiment.id}, @linked_ms))
     )
   end
 
@@ -200,9 +222,20 @@ defmodule OnticWeb.StudioLive do
   def handle_event("pick_machine", %{"machine" => name}, socket),
     do: {:noreply, push_navigate(socket, to: LinkedEvals.base(if(name != "", do: name)))}
 
-  # What another machine has is read here and changed there.
-  def handle_event(event, _params, %{assigns: %{machine: "" <> _}} = socket)
-      when event not in ~w(by view program file),
+  # What a linked machine lets this one do goes there.
+  def handle_event("machine", %{"machine" => name}, %{assigns: %{acts: %{}}} = socket),
+    do: {:noreply, act(socket, %{ask: "place", name: name})}
+
+  def handle_event(
+        "step",
+        _params,
+        %{assigns: %{acts: %{}, experiment: %{next: {step, _}}}} = socket
+      ),
+      do: {:noreply, act(socket, %{ask: "step", step: step, protected: socket.assigns.protected})}
+
+  def handle_event(event, _params, %{assigns: %{machine: "" <> _, acts: acts}} = socket)
+      when event not in ~w(by view program file close_start) and
+             (event != "protected" or acts == nil),
       do: {:noreply, socket}
 
   def handle_event("change", %{"text" => text} = params, socket) do
@@ -264,7 +297,7 @@ defmodule OnticWeb.StudioLive do
   end
 
   def handle_event("close_start", _params, socket),
-    do: {:noreply, push_patch(socket, to: ~p"/evals/#{socket.assigns.experiment.id}")}
+    do: {:noreply, push_patch(socket, to: path(socket.assigns))}
 
   def handle_event("ask", _params, %{assigns: %{asking: nil}} = socket) do
     %{experiment: %{id: id}, task: task, n: n} = socket.assigns
@@ -296,6 +329,17 @@ defmodule OnticWeb.StudioLive do
     {:noreply, assign(socket, :open, toggled)}
   end
 
+  # One tap goes there at a time, and none twice.
+  defp act(%{assigns: %{busy?: true}} = socket, _params), do: socket
+
+  defp act(%{assigns: %{machine: machine, experiment: experiment}} = socket, params) do
+    params = Map.merge(params, %{id: experiment.id, on: experiment[:machine]})
+
+    socket
+    |> assign(busy?: true, refusal: nil)
+    |> start_async(:act, fn -> {params.ask, LinkedEvals.act(machine, params)} end)
+  end
+
   # Judges are models and take their time, so the page goes on meanwhile.
   defp judge(socket, who, fun),
     do: socket |> assign(asking: who, refusal: nil) |> start_async(:judges, fun)
@@ -309,6 +353,38 @@ defmodule OnticWeb.StudioLive do
 
   def handle_async(:linked, {:exit, _reason}, socket),
     do: {:noreply, assign(socket, away: "That did not work. Open the page again.")}
+
+  def handle_async(:act, {:ok, {ask, {:ok, page}}}, %{assigns: %{live_action: :show}} = socket) do
+    socket = socket |> assign(busy?: false) |> now(page)
+    {:noreply, if(ask == "step", do: push_patch(socket, to: path(socket.assigns)), else: socket)}
+  end
+
+  # The page looks again at once, since the experiment stands in another way than it showed, or
+  # nobody knows if the tap arrived.
+  def handle_async(:act, {:ok, {_ask, {:error, why}}}, socket) do
+    with %{live_action: :show, experiment: %{id: id}} <- socket.assigns,
+         do: send(self(), {:again, id})
+
+    {:noreply, assign(socket, busy?: false, refusal: why)}
+  end
+
+  def handle_async(:act, _elsewhere, socket), do: {:noreply, assign(socket, busy?: false)}
+
+  # A machine that is away for a moment leaves what the page shows.
+  def handle_async(:again, {:ok, {id, answer}}, socket) do
+    case {socket.assigns, answer} do
+      {%{live_action: :show, experiment: %{id: ^id}}, {:ok, page}} ->
+        {:noreply, now(socket, page)}
+
+      {%{live_action: :show, experiment: %{id: ^id}} = assigns, {:error, _why}} ->
+        {:noreply, now(socket, Map.take(assigns, [:experiment, :acts]))}
+
+      _elsewhere ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async(:again, {:exit, _reason}, socket), do: {:noreply, socket}
 
   def handle_async(:judges, result, socket) do
     refusal =
@@ -348,6 +424,15 @@ defmodule OnticWeb.StudioLive do
   def handle_info(:list, %{assigns: %{live_action: :index}} = socket) do
     socket = assign(socket, :list_due?, false)
     {:noreply, load(socket, :index, %{"of" => socket.assigns.question})}
+  end
+
+  def handle_info(
+        {:again, id},
+        %{assigns: %{live_action: :show, machine: "" <> _ = machine, experiment: %{id: id}}} =
+          socket
+      ) do
+    {:noreply,
+     start_async(socket, :again, fn -> {id, LinkedEvals.read(machine, :show, %{"id" => id})} end)}
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
@@ -434,12 +519,13 @@ defmodule OnticWeb.StudioLive do
   end
 
   attr :machine, :string, required: true
+  attr :acts, :map, required: true
 
-  # Said on what a linked machine alone can start, stop or change.
+  # Said on what a linked machine has, and when it alone can start, stop or change that.
   defp stays(assigns) do
     ~H"""
     <p :if={@machine} id="studio-stays" class="mb-4 text-meta text-graphite">
-      These runs are on {@machine}. Start, stop and change them there.
+      These runs are on {@machine}. {if !@acts, do: "Start, stop and change them there."}
       <.link
         navigate={~p"/instances?#{%{item: @machine}}"}
         class="underline underline-offset-2 hover:text-ink"
@@ -587,6 +673,8 @@ defmodule OnticWeb.StudioLive do
 
   defp sheet?(%{next: {step, %{}}}) when step in [:start, :confirm], do: true
   defp sheet?(_experiment), do: false
+
+  defp may?(machine, acts), do: machine == nil or acts != nil
 
   defp new(assigns) do
     assigns =
@@ -771,20 +859,26 @@ defmodule OnticWeb.StudioLive do
           </p>
         </div>
         <.button
-          :if={!@machine && sheet?(@experiment)}
+          :if={@may? && sheet?(@experiment)}
           id="studio-open-start"
           intent={:primary}
-          patch={~p"/evals/#{@experiment.id}?start=1"}
+          patch={@path <> "?start=1"}
         >
           {if @step == :start, do: "Look and start", else: "Look and go on"}
         </.button>
         <.button
-          :if={!@machine && !sheet?(@experiment)}
+          :if={@may? && !sheet?(@experiment)}
           id="studio-step"
           intent={:secondary}
           phx-click="step"
+          disabled={@busy?}
+          class="min-w-0 shrink! py-1.5 whitespace-normal!"
         >
-          {if @step == :stop, do: "Stop", else: "Go on"}
+          {cond do
+            @step == :stop -> "Stop"
+            @spends -> "Continue #{@spends}"
+            true -> "Go on"
+          end}
         </.button>
       </div>
       <.refusal :if={@refusal} id="studio-refusal">{@refusal}</.refusal>
@@ -901,7 +995,7 @@ defmodule OnticWeb.StudioLive do
               name="machine"
               value={machine.name}
               label={machine.name}
-              description={machine.here && "This machine"}
+              description={machine.here && !@machine && "This machine"}
               checked={machine.picked}
               in_list
             />
@@ -973,9 +1067,10 @@ defmodule OnticWeb.StudioLive do
           id="studio-start-go"
           intent={:primary}
           phx-click="step"
-          class="w-full"
+          disabled={@busy?}
+          class="w-full min-w-0 py-1.5 whitespace-normal!"
         >
-          Start up to {@start.known_cases + @start.runs} runs
+          Start up to {@start.known_cases + @start.runs} runs {@spends}
         </.button>
       </footer>
     </.sheet>
@@ -1008,6 +1103,12 @@ defmodule OnticWeb.StudioLive do
   defp of_kind(experiment, kind), do: Enum.filter(experiment.tasks, &(&1.kind == kind))
   defp path(%{base: base, experiment: experiment}), do: "#{base}/#{experiment.id}"
 
+  # Where runs that start from another machine go, and the login there that they spend.
+  defp spends(%{acts: %{login: login}, experiment: experiment, machine: machine}),
+    do: "on #{experiment[:machine] || machine} with #{login}"
+
+  defp spends(_here), do: nil
+
   defp experiment(assigns) do
     ~H"""
     <.page id="studio-experiment" width={:work}>
@@ -1021,13 +1122,23 @@ defmodule OnticWeb.StudioLive do
 
       <.result :if={@experiment.verdict} experiment={@experiment} />
 
-      <.stays machine={@machine} />
-      <.standing experiment={@experiment} machine={@machine} refusal={!@starting && @refusal} />
+      <.stays machine={@machine} acts={@acts} />
+      <.standing
+        experiment={@experiment}
+        may?={may?(@machine, @acts)}
+        spends={spends(assigns)}
+        busy?={@busy?}
+        path={path(assigns)}
+        refusal={!@starting && @refusal}
+      />
       <.start_sheet
         :if={@starting}
         experiment={@experiment}
         protected={@protected}
         refusal={@refusal}
+        machine={@machine}
+        spends={spends(assigns)}
+        busy?={@busy?}
       />
 
       <div

@@ -255,6 +255,7 @@ defmodule OnticWeb.Peer.Scope do
     {MemoryController, :thing} => :machine,
     {MemoryController, :preview} => :machine,
     {MemoryController, :merge_act} => :machine,
+    {StudioController, :act} => :machine,
     {StudioController, :show} => :narrowed
   }
 
