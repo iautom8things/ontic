@@ -2,7 +2,7 @@
 // picker, the picture and where it goes. Ontic.app takes the picture of the
 // page as it stands; for any other browser the server draws the copy of the
 // page this one sends (page_copy.js). A widget's Snap and draw comes here too.
-import {pageCopy} from "./page_copy.js"
+import {pageCopy, roomAbove} from "./page_copy.js"
 import * as drawings from "./drawings.js"
 import {selectionBar} from "./selection_bar.js"
 import {copyImages, imageAt} from "./images.js"
@@ -154,7 +154,7 @@ export const PageSnap = {
       tag: el => name(el) + (el.id ? ` #${el.id}` : ""),
       onPick: (picked, el) => {
         this.stop()
-        if (picked) this.begin({element: {...picked, source: source(el), top: main()?.contains(el) ? main().scrollTop : 0}})
+        if (picked) this.begin({element: {...picked, source: source(el), top: main()?.contains(el) ? main().scrollTop - roomAbove() : 0}})
       },
     })
   },
@@ -261,8 +261,9 @@ export const PageSnap = {
   // for the moment it takes; null anywhere else, or when it fails.
   async native(full) {
     if (!nativeSnap()) return null
-    const m = main(), top = m?.scrollTop
-    root.dataset.snapping = ""
+    const m = main(), top = m?.scrollTop, space = full && document.getElementById("thread-space"), room = space?.style?.height
+    root.dataset.snapping = full ? "full" : ""
+    if (room) space.style.height = "0px"
     try {
       await frames()
       const height = full && m ? innerHeight + m.scrollHeight - m.clientHeight : innerHeight
@@ -271,6 +272,7 @@ export const PageSnap = {
       return null
     } finally {
       delete root.dataset.snapping
+      if (room) space.style.height = room
       if (m) m.scrollTop = top
     }
   },

@@ -32,6 +32,9 @@ function drawn(el, copy) {
   copy.replaceWith(image)
 }
 
+// The blank room a thread keeps over its messages while older ones are to come. No picture has it.
+export const roomAbove = () => parseFloat(document.getElementById("thread-space")?.style.height) || 0
+
 // Reads the whole page in one go, so nothing moves between two parts of it.
 export async function pageCopy() {
   const root = document.documentElement, page = root.cloneNode(true)
@@ -40,9 +43,10 @@ export async function pageCopy() {
   from.forEach((el, i) => {
     const copy = to[i]
     for (const name of session) copy.removeAttribute(name)
-    const {scrollTop: top, scrollLeft: left} = el
+    const top = el.id === "main" ? Math.max(0, el.scrollTop - roomAbove()) : el.scrollTop, left = el.scrollLeft
+    if (el.id === "thread-space") copy.style.height = "0px"
     if (top || left) {
-      const end = top + el.clientHeight >= el.scrollHeight - 4
+      const end = el.scrollTop + el.clientHeight >= el.scrollHeight - 4
       copy.setAttribute("data-copy-scroll", Math.round(left) + " " + (end ? "end" : Math.round(top)))
     }
     for (const name of ["src", "href"]) {

@@ -272,6 +272,41 @@ async function ride(page, x) {
   }
 }
 
+// Each move of the page and each place a script sets, from now on.
+async function watchMoves(page) {
+  await page.evaluate(() => {
+    const main = document.querySelector("#main"), own = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")
+    const col = document.querySelector("#thread-col"), rows = () => document.querySelector("#entries").childElementCount
+    window.moves_ = {top: own.get.call(main), way: 0, set: [], log: [], rows: rows()}
+    const step = why => {
+      const top = own.get.call(main)
+      moves_.log.push([Math.round(performance.now()), why, Math.round(moves_.top), Math.round(top), col.style.marginTop, rows()])
+      if (why === "scroll") moves_.way += moves_.top - top
+      moves_.top = top
+    }
+    main.addEventListener("scroll", () => step("scroll"), {capture: true, passive: true})
+    Object.defineProperty(main, "scrollTop", {
+      configurable: true,
+      get() { return own.get.call(this) },
+      set(to) {
+        if (Math.abs(own.get.call(this) - to) < 1) return own.set.call(this, to)
+        step("scroll")
+        own.set.call(this, to)
+        moves_.set.push(Math.round(own.get.call(this) - moves_.top))
+        step("set")
+      }
+    })
+  })
+  return () => page.evaluate(() => ({
+    way: Math.round(moves_.way), set: moves_.set, log: moves_.log,
+    more: document.querySelector("#entries").childElementCount - moves_.rows,
+    seen: [...document.querySelectorAll("#entries > *")].some(row => {
+      const box = row.getBoundingClientRect()
+      return box.bottom > 100 && box.top < innerHeight / 2
+    })
+  }))
+}
+
 // From here on localStorage drops every write and throws nothing, as WebKit does over a
 // stuck file. What it held before stays.
 const loseWrites = async page => {
@@ -1604,7 +1639,8 @@ const checks = [
     for (const time of ["once", "twice"]) await more(async () => {
       await page.mouse.move(900, 450)
       const main = page.locator("#main")
-      await main.evaluate(el => { el.scrollTop = 600 })
+      // 600 px below the first row, which has blank room over it while older messages are to come.
+      await main.evaluate(el => { el.scrollTop = 600 + (parseFloat(document.querySelector("#thread-space").style.height) || 0) })
       await page.mouse.wheel(0, -500)
     }, "Scrolling up does not load older messages " + time)
     while (await page.locator("#show-earlier").count()) await more(() => count.click(), "The number loads no older turn")
@@ -2199,6 +2235,103 @@ const checks = [
     must([landed, twice, both].every(way => way.back >= -1), "The text stepped back by " + [landed, twice, both].map(way => way.back).join(", "))
     return note
   }},
+  {name: "a row of quick turns of the wheel runs on while older messages load", async run({page, open}) {
+    const notes = []
+    // The second one is on the other machine.
+    for (const title of ["Read the yard diary", "Read the pier diary"]) {
+      await open(title)
+      await wait(1500)
+      const {moved, settled} = await ride(page, 900)
+      await page.mouse.move(900, 400)
+      const moves = await watchMoves(page)
+      await moved()
+      for (let n = 0; n < 60; n++) { await page.mouse.wheel(0, -300); await wait(40) }
+      await wait(250)
+      const {way, set, more, log} = await moves(), {back} = await moved()
+      fs.writeFileSync(path.join(proof, "moves-" + title.replace(/\W+/g, "-") + ".json"), JSON.stringify(log))
+      const note = title + ": " + way + " of 18000 px, " + more + " rows came in, places set in the middle: " + (set.join(" ") || "none")
+      notes.push(note)
+      must(more > 0, "Nothing loaded, so this shows nothing. " + note)
+      must(Math.abs(way - 18000) <= 20 && !set.length, note)
+      must(back >= -1, "The text stepped back by " + back + " px. " + note)
+      await wait(1500)
+      await settled()
+      must((await moves()).seen, "It ends beside the messages. " + note)
+      // A jump to a loaded turn, with the room still over the first row.
+      const jump = await page.evaluate(async () => {
+        const turn = document.querySelectorAll("#entries > :has([data-entry=you])")[4]
+        window.dispatchEvent(new CustomEvent("phx:rail:reveal", {detail: {id: turn.id}}))
+        await new Promise(done => setTimeout(done, 1500))
+        return {room: parseFloat(document.querySelector("#thread-space").style.height) || 0,
+          gap: Math.round(turn.getBoundingClientRect().top - document.querySelector("#scrollback-provenance").getBoundingClientRect().bottom)}
+      })
+      must(jump.room > 0 && jump.gap >= 0 && jump.gap < 60, "With " + jump.room + " px of room a jump lands " + jump.gap + " px below the pill. " + note)
+    }
+    return notes.join(". ")
+  }},
+  {name: "a row of quick flicks runs on while older messages load", size: "phone", async run({page, open}) {
+    if (webkit) return "only Chromium can flick here"
+    const notes = []
+    for (const title of ["Read the yard diary", "Read the pier diary"]) {
+      await open(title)
+      await wait(1500)
+      const {moved, settled} = await ride(page, 190)
+      const moves = await watchMoves(page), finger = await page.context().newCDPSession(page)
+      await moved()
+      for (let k = 0; k < 9; k++) {
+        const sent = [], touch = (type, y) => sent.push(finger.send("Input.dispatchTouchEvent",
+          {type, touchPoints: y ? [{x: 190, y}] : [], timestamp: Date.now() / 1000}))
+        touch("touchStart", 200)
+        for (let n = 1; n <= 8; n++) { await wait(8); touch("touchMove", 200 + n * 45) }
+        touch("touchEnd")
+        await Promise.all(sent)
+        await wait(330)
+      }
+      const {way, set, more, log} = await moves(), {back} = await moved()
+      fs.writeFileSync(path.join(proof, "flicks-" + title.replace(/\W+/g, "-") + ".json"), JSON.stringify(log))
+      const note = title + ": " + way + " px, " + more + " rows came in, places set in the middle: " + (set.join(" ") || "none")
+      notes.push(note)
+      must(more > 0, "Nothing loaded, so this shows nothing. " + note)
+      must(way > 10000 && !set.length, note)
+      must(back >= -1, "The text stepped back by " + back + " px. " + note)
+      await wait(4000)
+      await settled()
+      must((await moves()).seen, "It ends beside the messages. " + note)
+    }
+    return notes.join(". ")
+  }},
+  {name: "ahead of the messages that load a swipe ends at the first row, and at the start of the thread", async run({page, open, freeze}) {
+    await open("Read the pier diary")
+    await wait(1500)
+    await page.mouse.move(900, 400)
+    const main = page.locator("#main"), first = () => page.locator("#entries > *").first().evaluate(el =>
+      Math.round(el.getBoundingClientRect().top - document.querySelector("#thread-top").getBoundingClientRect().bottom))
+    const up = async times => { for (let n = 0; n < times; n++) { await page.mouse.wheel(0, -900); await wait(40) } }
+    const rows = () => page.locator("#entries > *").count()
+    // The other machine answers nothing meanwhile.
+    freeze(true)
+    try {
+      await up(100)
+      must(await first() > 900, "It never got ahead, so this shows nothing")
+      must(await page.locator("#show-earlier").evaluate(el => {
+        const box = el.getBoundingClientRect()
+        return box.top > 0 && box.bottom < document.querySelector("#composer-dock").getBoundingClientRect().top
+      }), "Nothing in view says that more is to come")
+      await page.screenshot({path: path.join(proof, "ahead.png")})
+      await until(async () => { const top = await first(); return top >= 0 && top < 120 }, "The first row does not come to them, it stands at " + await first())
+    } finally {
+      freeze(false)
+    }
+    const before = await rows()
+    await up(3)
+    await until(async () => await rows() > before, "Nothing loads after the wait", 20000)
+    for (let n = 0; n < 60 && !await page.locator("#thread-start").count(); n++) { await up(20); await wait(100) }
+    await up(40)
+    await wait(1200)
+    const end = await main.evaluate(el => [el.scrollTop, document.querySelector("#thread-space").style.height, document.querySelector("#thread-col").style.marginTop])
+    must(end[0] === 0 && parseFloat(end[1] || 0) === 0 && !end[2], "The start of the thread stands at " + end.join(", "))
+    must(await page.locator("#thread-start").count() && await first() < 120, "The start is not in view")
+  }},
   {name: "going up reads on to the start of the thread", async run({page, open}) {
     // So high that the first page of the linked thread does not fill it, and nothing scrolls.
     await page.setViewportSize({width: 1440, height: 3000})
@@ -2283,7 +2416,8 @@ const checks = [
     must(!await page.locator("#thread-start").count(), "It calls that the start")
 
     // What stands under their eyes stays there while older messages come in above.
-    await page.locator("#main").evaluate(el => { el.scrollTop = 0 })
+    // Two frames, since position 0 lies in the blank room and the page brings its first row back.
+    await page.locator("#main").evaluate(el => new Promise(done => { el.scrollTop = 0; requestAnimationFrame(() => requestAnimationFrame(done)) }))
     const top = () => page.locator("#entries > *", {hasText: "Question 5 about"}).evaluate(el => Math.round(el.getBoundingClientRect().top))
     const before = await top()
     await page.locator("#show-earlier").click()
