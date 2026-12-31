@@ -195,6 +195,94 @@ defmodule OnticWeb.LinkedActivityTest do
     both.("#call-detail-caption", "Running")
   end
 
+  @tag spec: "ontic.web.threads.req.linked_output"
+  test "all of a long output can be read here and over the link", %{conn: conn, s: s} do
+    both_ends!()
+    # It is over the 256 KB of one piece twice, with letters of two bytes and an odd start.
+    output = "x" <> Enum.map_join(1..80_000, "\n", &"é#{&1}")
+    assert byte_size(output) > 2 * 256 * 1024
+    now = DateTime.utc_now()
+    ran = %{call_id: "c-long", name: "Bash", input: %{"command" => "seq"}, output: output}
+
+    FakeHarness.put_env(FakeHarness,
+      history: [
+        %{message_id: "q1", role: :user, text: "Count", tools: [], at: DateTime.to_iso8601(now)},
+        %{
+          message_id: "a1",
+          role: :assistant,
+          text: "Done.",
+          tools: [ran],
+          at: DateTime.to_iso8601(now)
+        }
+      ]
+    )
+
+    ToolsHelpers.session!(s.pm, %{
+      status: :ended,
+      harness: :claude,
+      domain: :work,
+      pointer: %{"id" => "old"},
+      started_at: DateTime.add(now, -60),
+      ended_at: now
+    })
+
+    [here, there] =
+      for path <- ["/chat/triage-pm", @path] do
+        {:ok, view, _html} = live(conn, path <> "?evidence=run-c-long&call=c-long")
+        assert eventually(fn -> has_element?(view, "#call-detail-returned") end, 8_000)
+        view
+      end
+
+    assert has_element?(there, "#call-detail-cut", "This is the first 256 KB of")
+    assert has_element?(there, "#call-detail-copy", "Copy this part")
+    refute has_element?(there, "#call-detail-raw", "é80000")
+
+    here |> element("#call-detail-show-output") |> render_click()
+    there |> element("#call-detail-rest") |> render_click()
+
+    for view <- [here, there] do
+      render_async(view, 5_000)
+      assert has_element?(view, "#call-detail-raw", "é80000")
+      raw = view |> element("#call-detail-raw") |> render() |> LazyHTML.from_fragment()
+      assert LazyHTML.text(raw) == output
+      assert has_element?(view, "#call-detail-copy", "Copy output")
+    end
+
+    refute has_element?(there, "#call-detail-cut")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_output"
+  test "a part of an output says so when annex has no more, and when the rest fails", %{
+    conn: conn,
+    there: there
+  } do
+    says(there, "/activity", %{"turn" => turn("run-1", true, [call("c1", "completed")])})
+    # As an older Ontic answers.
+    old = Map.put(record("completed", "the start"), "truncated", true)
+    says(there, "/calls/c1", old)
+    {view, _stream} = open!(conn, there, "idle", "?evidence=run-1&call=c1")
+    assert has_element?(view, "#call-detail-cut", "This is only a part of the output.")
+    refute has_element?(view, "#call-detail-rest")
+    assert has_element?(view, "#call-detail-copy", "Copy this part")
+
+    says(there, "/activity", %{"turn" => turn("run-1", true, [call("c2", "completed")])})
+    says(there, "/calls/c2", Map.merge(old, %{"size" => 1_258_291, "next" => 9}))
+    render_patch(view, @path <> "?evidence=run-1&call=c2")
+    render_async(view)
+    assert has_element?(view, "#call-detail-cut", "This is the first 9 B of 1.2 MB.")
+    says(there, "/calls/c2", {503, %{}})
+    view |> element("#call-detail-rest") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#call-detail-cut", "annex did not answer.")
+    assert has_element?(view, "#call-detail-body", "the start")
+
+    says(there, "/calls/c2", record("completed", " and the end"))
+    view |> element("#call-detail-rest") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#call-detail-raw", "the start and the end")
+    refute has_element?(view, "#call-detail-cut")
+  end
+
   describe "an open call" do
     test "that ran when it opened shows its answer once it is over", %{conn: conn, there: there} do
       says(there, "/activity", %{"turn" => turn("run-1", false, [call("c1", "running")])})

@@ -3705,11 +3705,16 @@ defmodule Ontic.Fleet.Remote do
         receive_timeout: @update_ms
       )
 
-  @doc "Reads one call of a peer's thread, what it was asked and what came back."
-  @spec get_call(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
-  def get_call(instance, slug, id),
+  @doc """
+  Reads one call of a peer's thread, what it was asked and what came back, a long output `from`
+  a byte on. An older Ontic answers its start and says that there is no more.
+  """
+  @spec get_call(String.t(), String.t(), String.t(), non_neg_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def get_call(instance, slug, id, from \\ 0),
     do:
       get(instance, thread_url(slug) <> "/calls/" <> URI.encode(id, &URI.char_unreserved?/1),
+        params: if(from > 0, do: [from: from], else: []),
         receive_timeout: @update_ms
       )
 
