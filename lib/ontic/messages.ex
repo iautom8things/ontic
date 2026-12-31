@@ -181,7 +181,7 @@ defmodule Ontic.Messages do
         :global.trans(
           {{__MODULE__, sender}, self()},
           fn ->
-            with {:ok, requested, guessed} <- find(to, Context.read_scope(caller)),
+            with {:ok, requested} <- find(to, Context.read_scope(caller)),
                  nil <- moved(requested, to) do
               from = %{session_id: sender, via: via}
 
@@ -192,9 +192,7 @@ defmodule Ontic.Messages do
 
               text = Files.with_paths(text, files)
 
-              from
-              |> deliver(requested, text, new_message_id(), titles(caller), caller, authorize)
-              |> noted(guessed)
+              deliver(from, requested, text, new_message_id(), titles(caller), caller, authorize)
             else
               {:gone, machine, id} -> {:passed_on, go_on(caller, machine, id, text, via, files)}
               {:moving, machine} -> {:error, moving(machine)}
@@ -480,10 +478,10 @@ defmodule Ontic.Messages do
   end
 
   # Says beside the answer why a message went where it went.
-  defp noted({:ok, answer}, "" <> note),
+  defp noted({:ok, answer}, note),
     do: {:ok, Map.update(answer, :note, note, &(note <> " " <> &1))}
 
-  defp noted(answer, _note), do: answer
+  defp noted(error, _note), do: error
 
   defp askers(turn, own) do
     read = Map.get(turn, :senders, [])
@@ -1450,16 +1448,10 @@ defmodule Ontic.Messages do
     if Rest.machine(agent), do: {:error, Rest.answer(agent)}, else: {:ok, target}
   end
 
-  # As `resolve/2` for a sender here, and then a name that nearly fits, with a line
-  # that says whom it found (ontic.tools.near_names).
+  # As `resolve/2` for a sender here. A name that nobody has goes nowhere, and the refusal
+  # lists the nearest ones (ontic.tools.near_names).
   defp find(to, scope) do
-    with {:error, :no_one} <- resolve(to, scope),
-         {:ok, target, one} <- near(to, scope) do
-      {:ok, target, "No one goes by #{to}, so this went to #{one.words} (#{one.to})."}
-    else
-      {:ok, target} -> {:ok, target, nil}
-      {:error, _why} = error -> error
-    end
+    with {:error, :no_one} <- resolve(to, scope), do: {:error, no_one(to) <> near(to, scope)}
   end
 
   # What an id, a ticket or an agent's slug names, or nil.
@@ -1659,22 +1651,13 @@ defmodule Ontic.Messages do
   end
 
   # What the sender sees that has the words of `to` in its name, or an id that starts
-  # with it. Only one goes: two are listed, and so are the names most like `to`.
+  # with it, else the names most like `to`.
   defp near(to, titles) do
     known = Enum.filter(chat_agents() ++ open_threads(true), &seen?(&1, titles))
 
     case Enum.filter(known, &fits?(&1, to)) do
-      [one] ->
-        case target(one) do
-          {:ok, target} -> {:ok, target, %{one | words: one.title || one.words}}
-          _gone -> {:error, no_one(to)}
-        end
-
-      [] ->
-        {:error, no_one(to) <> nearest(Enum.filter(known, &(alike(&1, to) >= @alike)), to)}
-
-      several ->
-        {:error, no_one(to) <> nearest(several, to)}
+      [] -> known |> Enum.filter(&(alike(&1, to) >= @alike)) |> nearest(to)
+      fitting -> nearest(fitting, to)
     end
   end
 

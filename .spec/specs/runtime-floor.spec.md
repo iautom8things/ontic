@@ -97,6 +97,9 @@ decisions:
 - id: ontic.runtime.floor.decision_via_inbox
   priority: must
   statement: "the owner's decision on a tool hold reaches its session as one system message in the session's inbox, delivered at the next turn boundary and kept across Ontic restarts. An approval reads \"Hold h-31 approved. Run it now.\" and quotes the exact command; a denial reads \"Hold h-31 denied: <their note>.\" A patch decision goes only to the original worker. Ontic checks the session and receipt at approval. When claiming the queued notice, it checks again under lock before and after recording the turn. It skips delivery if the session ended or the receipt expired. For other tool holds, when the session has ended, Ontic resumes it by id where the harness can, or else starts a new session through `Runtime.start_session/2` with the handoff, and that session receives the message. The decision that goes to the harness as a prompt gets the system header \"[Ontic: hold decision]\" (or \"[Ontic: draft decision]\" for a draft)."
+- id: ontic.runtime.floor.decision_notice_kept
+  priority: must
+  statement: "The agent hears the owner's decision on a hold also when Ontic stops right after it was saved. The transaction that saves the decision also writes an `Ontic.Jobs.HoldDecided` job for two minutes later. The notice itself goes out after the commit, because it can start an agent or wait for one, and no write transaction waits for that. Once it is out the job is deleted. When Ontic stopped or the notice failed, the job gives it again. The inbox message of a tool hold has the id `hold-decision:<hold id>`, so it is read once. A command that Approve and run now started is not started again."
 - id: ontic.runtime.floor.hold_lifecycle
   priority: must
   statement: "A hold for a message crossing a personal project boundary refuses session-wide approval. The owner can approve that message once or deny it. Holds.get returns pending for a local draft awaiting approval even when the rollback-compatible row keeps it out of the previous sender. A real withdrawal stays withdrawn. A patch hold refuses approval after its ten-minute deadline or the end of its worker session. The owner can still deny it. A tool hold stays pending until the owner decides it: no elapsed time, idle timeout, session end or restart changes its status, and an expired mcpd or relay card leaves it pending. Automated withdrawal of superseded ship `:decision_ask` holds (`Ontic.Runtime.Asks.withdraw_superseded_ship_holds/1`) leaves tool holds opened via `Ontic.Holds.open_tool/4` pending. Approve or Deny decides it once, and a later decision from any place is refused and changes nothing. An approved hold shows its allowance unspent until the gated call uses it, then spent. Only the owner decides: `Holds.approve` or `Holds.deny` with an agent actor is refused and writes nothing, and the decision records where it came from (Ontic, the mcpd inbox or Slack)."
@@ -565,6 +568,7 @@ decisions:
     - ontic.runtime.floor.one_time_allowance
     - ontic.runtime.floor.allowance_owner
     - ontic.runtime.floor.decision_via_inbox
+    - ontic.runtime.floor.decision_notice_kept
     - ontic.runtime.floor.hold_lifecycle
     - ontic.runtime.floor.ask_once_only
     - ontic.runtime.floor.ask_settles_on_end

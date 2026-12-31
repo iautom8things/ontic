@@ -4,12 +4,14 @@ defmodule Ontic.Holds.HoldsTest do
   # a decision that starts a fresh session, the lifecycle (never expires,
   # decided once, only by the owner), and field_change holds from B1.
   use Ontic.RuntimeCase, async: true
+  use Oban.Testing, repo: Ontic.Repo
 
   @moduletag :holds
 
   alias Ontic.{Domains, FakeHarness, Holds, Ledger, Pending, Projects, Repo, Runtime}
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Holds.Hold
+  alias Ontic.Jobs.HoldDecided
   alias Ontic.Ledger.Change
   alias Ontic.Ontology.Node
   alias Ontic.Runtime.{Gate, Inbox, Records, Recovery}
@@ -198,6 +200,34 @@ defmodule Ontic.Holds.HoldsTest do
 
       assert List.last(prompts(log, id)) =~
                "Hold #{denied_hold.ref} denied: Run the load test locally."
+    end
+
+    @tag spec: "ontic.runtime.floor.decision_notice_kept"
+    test "a stop right after the decision loses nothing, and the agent hears it once", %{
+      seeded: s,
+      log: log
+    } do
+      {id, w} = worker!(s)
+      hold = held!(id, "rm -rf #{@tmp}", w)
+
+      # The decision is saved, and Ontic stops while the notice waits for the session.
+      :ok = :sys.suspend(Runtime.whereis(id))
+      approval = Task.async(fn -> Holds.approve(:owner, hold) end)
+      assert eventually(fn -> Repo.reload!(hold).status == :approved end)
+      assert [job] = all_enqueued(worker: HoldDecided)
+      Task.shutdown(approval, :brutal_kill)
+      :ok = :sys.resume(Runtime.whereis(id))
+
+      for _twice <- 1..2, do: assert(:ok = perform_job(HoldDecided, job.args))
+      assert eventually(fn -> prompts(log, id) != [] end)
+      assert eventually(fn -> Inbox.waiting(id) == [] end)
+      assert [text] = prompts(log, id)
+      assert text =~ "Hold #{hold.ref} approved. Run it now."
+
+      # Without a stop, no job is left.
+      Repo.delete_all(Oban.Job)
+      {:ok, _} = Holds.deny(:owner, held!(id, "rm -rf #{@tmp}/b", w))
+      assert all_enqueued(worker: HoldDecided) == []
     end
 
     @tag spec: "ontic.runtime.floor.decision_via_inbox"
