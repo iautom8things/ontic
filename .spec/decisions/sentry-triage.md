@@ -1,6 +1,7 @@
 ---
 id: ontic.decision.sentry_triage
-status: accepted
+status: superseded
+superseded_by: ontic.decision.sentry_triage_on_board
 date: 2026-12-31
 affects:
   - ontic.sentry
@@ -9,7 +10,7 @@ affects:
 
 # One row for each Sentry issue, one Home, held by a ticket on a board
 
-The specs describe what runs today. Each step of this decision changes them when it lands.
+ontic.decision.sentry_triage_on_board supersedes this record. The specs describe the code of this one until it is removed.
 
 ## Context
 
