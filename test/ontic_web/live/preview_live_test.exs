@@ -10,7 +10,8 @@ defmodule OnticWeb.PreviewLiveTest do
   import Phoenix.LiveViewTest
   import Ontic.WorktreeFixtures
 
-  alias Ontic.{FleetStub, Previews, Threads, Worktrees}
+  alias Ontic.{FleetStub, Previews, Projects, Threads, Worktrees}
+  alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Act, Remote, RemotePreview, RemoteTabs, Thread}
 
   defmodule Host do
@@ -192,10 +193,10 @@ defmodule OnticWeb.PreviewLiveTest do
     port
   end
 
-  defp grant!(domains) do
+  defp grant!(domains, more \\ %{}) do
     path = Ontic.Instances.peers_path()
     peer = %{name: "homebox", ssh_target: "me@homebox", allowed_domains: domains}
-    File.write!(path, Jason.encode!([peer]))
+    File.write!(path, Jason.encode!([Map.merge(peer, more)]))
     File.chmod!(path, 0o600)
   end
 
@@ -289,6 +290,29 @@ defmodule OnticWeb.PreviewLiveTest do
     assert shut?(open!(ctx).port)
   end
 
+  @tag spec: ["ontic.worktrees.linked_preview_open", "ontic.access.req.shared_project"]
+  test "a link that gets all of the opened project opens its preview, and with less no more",
+       ctx do
+    {:ok, _} = Projects.update_autonomy(:owner, ctx.project, %{"linked_messages" => true})
+    other = if ctx.project.domain == :work, do: :personal, else: :work
+    wire!(ctx, [other])
+    grant!([other], %{shared_projects: "full"})
+    thread = Thread.load(ctx.thread.id)
+    assert %{"preview" => "ready"} = RemoteTabs.counts(thread, {:opened, other})
+    assert {:ok, %{"state" => "ready"}} = Act.run(thread, "look_preview", %{}, [other])
+    url = open!(ctx)
+    assert all(ask(url.port, "#{url.host}:#{url.port}")) =~ "host "
+
+    link = %{
+      assigns: %{opened: true, peer_domains: [other], peer_name: "homebox", peer_shares: :full}
+    }
+
+    assert Scope.still?(link, thread)
+    grant!([other], %{shared_projects: "files"})
+    refute Scope.still?(link, thread)
+    assert all(ask(url.port, "#{url.host}:#{url.port}")) == ""
+  end
+
   defp shut?(port) do
     Ontic.RuntimeCase.eventually(fn ->
       # A connection that waited while the door shut is reset, and the next one refused.
@@ -306,9 +330,6 @@ defmodule OnticWeb.PreviewLiveTest do
     mine = ctx.project.domain
     wire!(ctx, [mine])
     url = open!(ctx)
-    assert RemotePreview.still?(ctx.thread.id, mine)
-    refute RemotePreview.still?(ctx.thread.id, if(mine == :work, do: :personal, else: :work))
-
     grant!([if(mine == :work, do: :personal, else: :work)])
     assert all(ask(url.port, "#{url.host}:#{url.port}")) == ""
     assert shut?(url.port)

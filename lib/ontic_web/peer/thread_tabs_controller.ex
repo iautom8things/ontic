@@ -87,13 +87,13 @@ defmodule OnticWeb.Peer.ThreadTabsController do
   end
 
   def swarm(conn, %{"id" => id} = params),
-    do: of_swarm(conn, params, &RemoteSwarm.board_json(&1, id, params, Scope.one(conn)))
+    do: of_swarm(conn, params, &RemoteSwarm.board_json(&1, id, params, Scope.reach(conn)))
 
   def swarm_found(conn, %{"id" => id} = params),
-    do: of_swarm(conn, params, &RemoteSwarm.found_json(&1, id, Scope.one(conn)))
+    do: of_swarm(conn, params, &RemoteSwarm.found_json(&1, id, Scope.reach(conn)))
 
   def swarm_lines(conn, %{"id" => id} = params),
-    do: of_swarm(conn, params, &RemoteSwarm.lines_json(&1, id, params, Scope.one(conn)))
+    do: of_swarm(conn, params, &RemoteSwarm.lines_json(&1, id, params, Scope.reach(conn)))
 
   defp of_swarm(conn, params, read) do
     with_thread(conn, params, fn thread ->
@@ -105,18 +105,24 @@ defmodule OnticWeb.Peer.ThreadTabsController do
   end
 
   def preview(conn, %{"slug" => slug} = params) do
-    only = Scope.one(conn)
+    only = Scope.reach(conn)
 
     with_thread(conn, params, fn thread ->
       with {:port, port} when port != nil <- {:port, RemotePreview.port(thread, only)},
            :ok <- WebSockAdapter.UpgradeValidation.validate_upgrade(conn) do
-        state = %{port: port, still?: fn -> RemotePreview.still?(slug, only) end}
+        link = %{assigns: Map.take(conn.assigns, ~w(opened peer_domains peer_name peer_shares)a)}
+        state = %{port: port, still?: fn -> still?(link, slug, only) end}
         conn |> WebSockAdapter.upgrade(PreviewSocket, state, timeout: :infinity) |> halt()
       else
         {:port, nil} -> refuse(conn, 404, "This thread has no preview.")
         {:error, _words} -> refuse(conn, 400, "This address takes a WebSocket.")
       end
     end)
+  end
+
+  defp still?(link, slug, only) do
+    thread = Thread.load(slug)
+    thread != nil and Scope.still?(link, thread) and RemotePreview.open?(thread, only)
   end
 
   defp tab(conn, params, name),

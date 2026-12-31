@@ -414,7 +414,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     entries =
       read.entries
       |> Enum.map(&asked(&1, id))
-      |> RemoteLines.with_started(only)
+      |> RemoteLines.with_started(reach(only, opened?))
       # A session that runs can have stored nothing yet.
       |> SentCalls.for_link(Enum.uniq(read.store ++ List.wrap(id)), only)
       |> RemoteActivity.scoped(id || (read.session && read.session.id), only || :all)
@@ -959,8 +959,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   @opened_takes %{
     messages: ["files"],
     files: ~w(files diff turn_diff councils),
-    full: ~w(files activity work diff turn_diff councils ledger commands)
+    full: ~w(files activity work diff turn_diff councils ledger commands stop_started swarms
+             swarm_acts)
   }
+  @started_line ~w(id type at text icon inner swarm worker open)
   @opened_run %{
     messages: [],
     files: ["edited"],
@@ -1029,7 +1031,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   def opened_json("health", data, _files, :full), do: Map.take(data, ["health"])
   def opened_json("usage", data, _files, :full), do: data
   def opened_json("side", data, _files, :full), do: data
-  def opened_json("counts", data, _files, :full), do: Map.take(data, ~w(waiting failed guard))
+
+  def opened_json("counts", data, _files, :full),
+    do: Map.take(data, ~w(active waiting failed guard preview))
 
   def opened_json("unsaid", data, _files, _shares), do: Map.take(data, ["message_id"])
   def opened_json("dropped", data, _files, _shares), do: Map.take(data, ["ids"])
@@ -1046,14 +1050,20 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp opened_entries(data, files, shares) do
     entries =
       for %{"type" => type} = entry <- data["entries"],
-          entry["inner"] != true,
-          fields = opened_fields(type, shares) do
+          fields = opened_fields(entry, type, shares) do
         words = if entry["fresh"] || entry["kept"], do: "Attached", else: only_here()
         entry |> Map.take(fields) |> opened_entry(files, words)
       end
 
     %{"entries" => entries, "live" => opened_live(data["live"], shares)}
   end
+
+  # The card of a swarm, or of a worker that failed, that the thread started. No other line inside a
+  # turn goes along.
+  defp opened_fields(%{"inner" => true} = entry, _type, shares),
+    do: if(shares == :full and (entry["swarm"] || entry["worker"]), do: @started_line)
+
+  defp opened_fields(_entry, type, shares), do: opened_fields(type, shares)
 
   defp opened_fields("run", shares), do: @opened_entry["run"] ++ @opened_run[shares]
 

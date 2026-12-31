@@ -316,12 +316,12 @@ defmodule OnticWeb.Peer.Scope do
     {ChildController, :show} => :closed,
     {ThreadTabsController, :ledger} => :full,
     {ThreadTabsController, :compaction} => :full,
-    {ThreadTabsController, :swarm} => :closed,
-    {ThreadTabsController, :swarm_found} => :closed,
-    {ThreadTabsController, :swarm_lines} => :closed,
+    {ThreadTabsController, :swarm} => :full,
+    {ThreadTabsController, :swarm_found} => :full,
+    {ThreadTabsController, :swarm_lines} => :full,
     {ThreadTabsController, :fact} => :closed,
     {ThreadTabsController, :context} => :closed,
-    {ThreadTabsController, :preview} => :closed,
+    {ThreadTabsController, :preview} => :full,
     {ThreadFilesController, :marks} => :full,
     {ThreadFilesController, :artifacts} => :closed,
     {ThreadFilesController, :artifact} => :closed,
@@ -340,7 +340,8 @@ defmodule OnticWeb.Peer.Scope do
                ~w(unread rename suggest_name restore_name settle unsettle snooze wake archive
                   unarchive chat_settle chat_unsettle chat_snooze chat_wake retry_list retry fresh
                   refresh_models refresh_mcp whole_usage inspector decide remember undo_saved
-                  side_ask side_close)
+                  side_ask side_close started stop_started start_preview look_preview
+                  stop_preview swarm_post swarm_stop swarm_delete)
   @more %{messages: 0, files: 1, full: 2}
   # The kinds of hold that go along with it (`opened_rows/2`).
   @asked ~w(ask tool question decision_ask routine_proposal draft)a
@@ -895,6 +896,18 @@ defmodule OnticWeb.Peer.Scope do
     only |> Shared.with_link() |> Shared.open?(kind, id)
   end
 
+  @doc """
+  Whether the link of `conn` may still see `thread`, asked again while a stream or a preview is open:
+  the owner can close the project, tie it to a closed one, or change what the link gets of it.
+  """
+  @spec still?(Plug.Conn.t(), Thread.t() | nil) :: boolean()
+  def still?(%{assigns: %{opened: true} = assigns} = conn, thread) do
+    assigns.peer_shares == Instances.shared_projects(assigns.peer_name) and
+      opened?(thread, one(conn))
+  end
+
+  def still?(conn, thread), do: one(conn) in [nil, thread_domain(thread)]
+
   @doc "The domain of a session, a helper's from the one that asked for it."
   @spec session_domain(Session.t() | nil) :: domain() | nil
   def session_domain(nil), do: nil
@@ -1065,7 +1078,17 @@ defmodule OnticWeb.Peer.Scope do
   @spec member?(reach(), Ontic.Family.member()) :: boolean()
   def member?(nil, _member), do: true
   def member?(only, %{kind: :helper, id: id}), do: session?(only, id)
+  # Another machine runs it, and nothing here says that its project is opened.
+  def member?({:opened, only}, %{kind: :away, domain: domain}), do: domain == only
   def member?(only, %{kind: :away, domain: domain}), do: domain == only
+
+  def member?({:opened, only}, %{kind: :worker, id: ref}),
+    do:
+      target_domain(:worker, ref) == only or
+        only |> Shared.with_link() |> Shared.open?(:worker, ref)
+
+  def member?({:opened, only}, %{kind: :thread, id: id}),
+    do: target_domain(:thread, id) == only or opened?(Thread.load(id), only)
 
   def member?(only, %{kind: kind, id: id}) when kind in [:worker, :thread],
     do: target_domain(kind, id) == only
