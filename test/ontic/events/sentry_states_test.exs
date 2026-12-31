@@ -427,9 +427,12 @@ defmodule Ontic.Events.SentryStatesTest do
       assert ["1", "2", "3"] -- subjects() == []
     end
 
+    @tag :capture_log
     @tag spec: "ontic.events.sentry_states"
     test "issues whose first time Sentry leaves out are named as the source's error", ctx do
-      words = "Sentry does not say when some issues began, so they are left out."
+      words =
+        "Sentry sent some issues without a time or a number that Ontic can read. They are left out."
+
       lost = %{"lifetime" => nil}
       error = fn -> Repo.reload!(ctx.source).error end
       ask([place()])
@@ -450,6 +453,37 @@ defmodule Ontic.Events.SentryStatesTest do
       later!(ctx.source, 601)
       read(ctx.source, [issue(1, @at), issue(2, at(600))])
       assert error.() == nil
+    end
+
+    @tag spec: "ontic.events.sentry_states"
+    test "one number or time that is none leaves out its issue and stops no other read", ctx do
+      {:ok, subscription} = Events.subscribe(ctx.session, %{"provider" => "sentry"})
+      ask([place()])
+      read(ctx.source, [issue(1, @at)])
+
+      for {bad, n} <-
+            Enum.with_index([
+              %{"count" => "many"},
+              %{"count" => nil},
+              %{"userCount" => "1.5"},
+              %{"filtered" => %{"count" => "", "userCount" => 1, "lastSeen" => iso(0)}}
+            ]) do
+        last = at(600 * (n + 1))
+        issues = [issue(1, @at), issue(20 + n, last, bad), issue(30 + n, last)]
+        log = ExUnit.CaptureLog.capture_log(fn -> read(ctx.source, issues) end)
+        assert log =~ "Left out 1 Sentry issues"
+        refute log =~ "CHECKOUT-#{20 + n}"
+        refute log =~ "Timeout for card"
+        assert Repo.reload!(ctx.source).error =~ "without a time or a number"
+        refute "#{20 + n}" in subjects()
+        assert "#{30 + n}" in subjects()
+      end
+
+      # The new issues woke the subscription as always, also those the watch left out.
+      assert Repo.aggregate(
+               from(m in Match, where: m.subscription_id == ^subscription.id),
+               :count
+             ) == 8
     end
 
     @tag spec: "ontic.events.states"
@@ -542,6 +576,23 @@ defmodule Ontic.Events.SentryStatesTest do
       later!(ctx.source, 3_601)
       read(ctx.source, [issue(1, @at)], values: %{"1" => [value.(5, nil), value.(9, "0.1")]})
       assert %{"complete" => false, "no_release" => %{"count" => 1}} = state("1")["facts"]
+    end
+
+    @tag spec: "ontic.events.sentry_states"
+    test "is not sent when a release has no time or number that can be read", ctx do
+      put!(issues: [issue(1, @at)])
+      ask([proof(1)])
+      [good | _] = @values
+
+      for bad <- [%{"lastSeen" => nil}, %{"lastSeen" => "soon"}, %{"count" => "many"}] do
+        read(ctx.source, [issue(1, @at)], values: %{"1" => [good, Map.merge(good, bad)]})
+        assert waiting() == []
+        assert Repo.reload!(ctx.source).error =~ "The issue has no proof now."
+      end
+
+      read(ctx.source, [issue(1, @at)], values: %{"1" => @values})
+      assert %{"facts" => %{"complete" => true}} = state("1")
+      assert Repo.reload!(ctx.source).error == nil
     end
 
     @tag spec: "ontic.events.sentry_states"

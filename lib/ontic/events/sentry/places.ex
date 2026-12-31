@@ -19,6 +19,8 @@ defmodule Ontic.Events.Sentry.Places do
   event, down to two minutes before the newest one of the last read, 5 pages in one read. What is
   left goes on in the next.
   """
+  require Logger
+
   alias Ontic.Events.Mcpd
   alias Ontic.Instances
 
@@ -263,6 +265,11 @@ defmodule Ontic.Events.Sentry.Places do
 
       facts = for {issue, _at} <- new, facts = facts(issue, project, account), do: facts
 
+      left_out = items |> told_of(new) |> Enum.count(&blind?(&1, project))
+
+      if left_out > 0,
+        do: Logger.warning("Left out #{left_out} Sentry issues without a time or number to read.")
+
       # An issue of the last two minutes is read again, and told only when it changed.
       told = had["told"] || %{}
       states = for one <- facts, told[one["id"]] != mark(one), do: state(resource, one)
@@ -275,7 +282,10 @@ defmodule Ontic.Events.Sentry.Places do
         had
         |> Map.put("last_seen", text(last_seen))
         |> Map.put("telling", Map.merge(had["telling"] || %{}, now_told))
-        |> Map.put("blind", had["blind"] == true or Enum.any?(new, &blind?(elem(&1, 0), project)))
+        |> Map.put(
+          "blind",
+          had["blind"] == true or left_out > 0
+        )
         |> scanned(over?, page["next_cursor"], text(top))
 
       moved = moved(cursor["proofs"], resource, facts)
@@ -382,10 +392,22 @@ defmodule Ontic.Events.Sentry.Places do
     if ours != [] and firsts == [], do: {:error, blind()}, else: {:ok, firsts}
   end
 
-  defp blind?(issue, project),
-    do: in_project?(issue, project) and time(issue["lifetime"]["firstSeen"]) == nil
+  # Those of this read, and those that are in none since their last event has no time.
+  defp told_of(items, new),
+    do: Enum.map(new, &elem(&1, 0)) ++ Enum.filter(items, &(time(&1["lastSeen"]) == nil))
 
-  defp blind, do: "Sentry does not say when some issues began, so they are left out."
+  defp blind?(issue, project) do
+    in_project?(issue, project) and
+      (time(issue["lifetime"]["firstSeen"]) == nil or not counted?(issue["filtered"] || issue) or
+         number(issue["filtered"]["userCount"] || issue["userCount"]) == nil)
+  end
+
+  defp blind,
+    do:
+      "Sentry sent some issues without a time or a number that Ontic can read. They are left out."
+
+  # What has events says how many and when the last one came.
+  defp counted?(one), do: number(one["count"]) != nil and time(one["lastSeen"]) != nil
 
   # A reader has to see that some are missing, or it takes a missing release for none.
   defp fitting(facts, releases, more?) do
@@ -417,20 +439,19 @@ defmodule Ontic.Events.Sentry.Places do
 
   defp facts(issue, project, account) do
     counted = issue["filtered"] || issue
-    first_seen = time(issue["lifetime"]["firstSeen"])
     short = fits(issue["shortId"], @short)
 
-    if in_project?(issue, project) and first_seen != nil and short != nil do
+    if in_project?(issue, project) and not blind?(issue, project) and short != nil do
       %{
         "id" => issue["id"],
         "short_id" => short,
         "project_id" => project,
         "count" => number(counted["count"]),
-        "users" => number(counted["userCount"]),
+        "users" => number(counted["userCount"] || issue["userCount"]),
         "level" => fits(issue["level"], @word),
         "status" => fits(issue["status"], @word),
         "regressed" => issue["substatus"] == "regressed",
-        "first_seen" => text(first_seen),
+        "first_seen" => time_text(issue["lifetime"]["firstSeen"]),
         "last_seen" => time_text(issue["lastSeen"]),
         "url" => url(issue["permalink"], account.workspace),
         "exception_type" => fits(issue["exceptionType"], @type_name),
@@ -441,9 +462,17 @@ defmodule Ontic.Events.Sentry.Places do
 
   defp in_project?(issue, project), do: to_string(issue["project"]["id"]) == project
 
-  defp number(text) when is_binary(text), do: String.to_integer(text)
+  # One number that is none leaves out its issue. It must not stop the reads of the whole login.
   defp number(number) when is_integer(number), do: number
-  defp number(nil), do: 0
+
+  defp number(text) when is_binary(text) do
+    case Integer.parse(text) do
+      {number, ""} -> number
+      _no_number -> nil
+    end
+  end
+
+  defp number(_other), do: nil
 
   # On the host of the organization or below it, and of an issue.
   defp url("" <> url, workspace) do
@@ -529,10 +558,10 @@ defmodule Ontic.Events.Sentry.Places do
     query = %{"query" => "issue:#{base["short_id"]} !has:release", "sort" => "date"}
 
     with {:ok, %{"items" => values} = page} <- ask(account, "issue_releases", asked),
-         {:ok, %{"items" => without}} <- issues(account, place, query, nil) do
-      whole = issue["filtered"] || issue
-      without = for %{"id" => ^id} = one <- without, do: one["filtered"] || one
-
+         {:ok, %{"items" => without}} <- issues(account, place, query, nil),
+         whole = issue["filtered"] || issue,
+         without = for(%{"id" => ^id} = one <- without, do: one["filtered"] || one),
+         :ok <- readable([whole | without] ++ Enum.take(values, @releases)) do
       {named, unnamed} =
         values |> Enum.take(@releases) |> Enum.split_with(&fits(&1["value"], @release))
 
@@ -554,6 +583,15 @@ defmodule Ontic.Events.Sentry.Places do
          "complete" => unnamed == []
        })}
     end
+  end
+
+  # A release without its time would look quiet, so then there is no proof at all.
+  defp readable(counted) do
+    if Enum.all?(counted, &counted?/1),
+      do: :ok,
+      else:
+        {:error,
+         "Sentry sent a release without a time or a number that Ontic can read. The issue has no proof now."}
   end
 
   defp by_release(values), do: Map.new(values, &{&1["value"], summed([&1])})
@@ -608,15 +646,15 @@ defmodule Ontic.Events.Sentry.Places do
   def latest(times), do: times |> Enum.reject(&is_nil/1) |> Enum.max(DateTime, fn -> nil end)
 
   @doc "The time that Sentry or a cursor wrote, or nil."
-  @spec time(String.t() | nil) :: DateTime.t() | nil
-  def time(nil), do: nil
-
-  def time(text) do
+  @spec time(term()) :: DateTime.t() | nil
+  def time(text) when is_binary(text) do
     case DateTime.from_iso8601(text) do
       {:ok, at, _offset} -> %{at | microsecond: {elem(at.microsecond, 0), 6}}
       _no_time -> nil
     end
   end
+
+  def time(_other), do: nil
 
   @doc "`at` as a cursor keeps it."
   @spec text(DateTime.t() | nil) :: String.t() | nil
