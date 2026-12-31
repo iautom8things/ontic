@@ -79,6 +79,9 @@ defmodule OnticWeb.LinkedAsk do
       {status, _none} when status >= 500 ->
         {:error, Answer.words(response)}
 
+      {status, _none} when status in [401, 403, 404] ->
+        {:error, {:refused, "It did not allow this."}}
+
       _other ->
         {:error, "It answered in a way Ontic could not read."}
     end

@@ -143,6 +143,8 @@ defmodule OnticWeb.PrWatchView do
     * `:cursor` — opaque cursor from a previous page's `next_cursor`.
     * `:keep` — the id of a watch whose pull request shows under every focus,
       as the owner opened the page on it.
+    * `:said` — what `OnticWeb.LinkedPullRequests` read for the owner's page. Without it, as for
+      an agent, a linked pull request has no title, no branch and no names of its checks.
   """
   @spec load_board(DomainFocus.focus(), map(), DateTime.t() | keyword(), keyword()) :: map()
   def load_board(
@@ -288,9 +290,14 @@ defmodule OnticWeb.PrWatchView do
       |> Enum.filter(fn group ->
         Remote.in_focus?(group.domain, focus) or Enum.any?(group.watches, &(&1.id == keep))
       end)
-      |> Enum.map(&(&1 |> from_remote_group(now) |> Map.put(:details_loaded?, true)))
+      |> Enum.map(
+        &(&1
+          |> from_remote_group(now, opts[:said] || %{})
+          |> Map.put(:details_loaded?, true))
+      )
 
-    all_groups = (local_groups ++ remote_groups) |> Enum.sort_by(&sort_key/1)
+    all_groups =
+      (local_groups ++ remote_groups) |> join_machines(now) |> Enum.sort_by(&sort_key/1)
 
     {ended_all, live_all} = Enum.split_with(all_groups, &(&1.band == :ended))
 
@@ -2075,18 +2082,26 @@ defmodule OnticWeb.PrWatchView do
         "Project: " <> (group.project_name || group.project_slug || "none")
       ] ++
         Enum.reject(ask_facts(group), &String.starts_with?(&1, "Commit: ")) ++
-        [owner && "Owner: " <> owner.name, "Machine: " <> (group[:instance] || Instances.name())]
+        [owner && "Owner: " <> owner.name, "Machine: " <> machines(group)]
     )
   end
 
-  @doc "What `OnticWeb.AskSheet` asks the owner of the pull request about."
+  @doc "The machines that watch it, by name."
+  @spec machines(map()) :: String.t()
+  def machines(%{machines: [_ | _] = names}), do: Enum.join(names, ", ")
+  def machines(_group), do: Instances.name()
+
+  @doc """
+  What `OnticWeb.AskSheet` asks the owner of the pull request about. A title that only a linked
+  machine told is for the page alone, so no agent gets it.
+  """
   @spec ask_subject(map()) :: map()
   def ask_subject(group) do
     owner = group.primary_watcher
 
     %{
       about: "pull request " <> group.ref,
-      title: if(group.has_title?, do: group.title),
+      title: if(group.has_title? and not group.title_there?, do: group.title),
       link: group.href,
       hint: ask_hint(group.lamp.code),
       facts: ask_facts(group),
@@ -2266,7 +2281,7 @@ defmodule OnticWeb.PrWatchView do
       what: "Polling pull request #{watch.repo_slug} ##{watch.pr_number}",
       error: raw_error_for_diagnose(watch),
       at: watch.last_checked_at || watch.updated_at || DateTime.utc_now(),
-      records: [{"pr_watch", watch.id}],
+      records: [{"pr_watch", Map.get(watch, :remote_id) || watch.id}],
       modules: ["Ontic.PrWatcher", "Ontic.PrWatcher.Poller", "Ontic.Jobs.PrWatchPoll"],
       page: page
     )
@@ -2574,31 +2589,8 @@ defmodule OnticWeb.PrWatchView do
   end
 
   defp build_group(watches, ctx, now, instance) do
+    watchers = watches |> Enum.map(&build_watcher(&1, ctx)) |> by_need()
     snapshot = pick_snapshot(watches)
-
-    watchers =
-      watches
-      |> Enum.map(&build_watcher(&1, ctx))
-      |> Enum.sort_by(fn w ->
-        {watcher_severity(w.watch), String.downcase(w.name)}
-      end)
-
-    primary = hd(watchers)
-    primary_watch = primary.watch
-    d = details(snapshot)
-    succeeded_at = newest_datetime(Enum.map(watches, &last_succeeded_at/1))
-    checks = build_checks(snapshot, succeeded_at)
-
-    failing_watchers = Enum.filter(watchers, &errored?(&1.watch))
-    band = compute_band(snapshot, watchers, checks, d)
-    lamp = primary_lamp(snapshot, watchers, checks, d, band)
-    severity = group_severity(band, lamp.code)
-
-    changed_at =
-      watches
-      |> Enum.map(&state_changed_at/1)
-      |> newest_datetime() || ~U[1970-01-01 00:00:00Z]
-
     repo_project = ctx.projects_by_repo[String.downcase(snapshot.repo_slug)]
 
     project_slugs =
@@ -2606,54 +2598,169 @@ defmodule OnticWeb.PrWatchView do
          Enum.flat_map(watchers, &List.wrap(&1.project_slug)))
       |> Enum.uniq()
 
-    review = build_review(snapshot, d)
-    merge = build_merge(snapshot, d)
+    assemble(
+      watchers,
+      %{
+        remote?: false,
+        instance: instance,
+        machines: List.wrap(instance),
+        down: false,
+        domain: snapshot.domain,
+        project_slug: (repo_project && repo_project.slug) || List.first(project_slugs),
+        project_name: repo_project && repo_project.name,
+        project_slugs: project_slugs
+      },
+      now
+    )
+  end
 
-    group = %{
-      id: primary_watch.id,
-      remote?: false,
-      instance: instance,
-      down: false,
-      key: {String.downcase(snapshot.repo_slug), snapshot.pr_number},
-      repo_slug: snapshot.repo_slug,
-      pr_number: snapshot.pr_number,
-      domain: snapshot.domain,
-      project_slug: (repo_project && repo_project.slug) || List.first(project_slugs),
-      project_name: repo_project && repo_project.name,
-      project_slugs: project_slugs,
-      title: pr_title(snapshot),
-      has_title?: has_title?(snapshot),
-      ref: pr_ref(snapshot),
-      href: pr_href(snapshot),
-      head_ref: non_empty(d["head_ref"]),
-      is_draft?: d["is_draft"] == true,
-      auto_merge?: d["auto_merge"] == true,
-      snapshot: snapshot,
-      primary_watch: primary_watch,
-      primary_watcher: primary,
-      extra_watchers_count: max(length(watchers) - 1, 0),
-      watchers: watchers,
-      watch_ids: Enum.map(watches, & &1.id),
-      failing_watchers: failing_watchers,
-      band: band,
-      severity: severity,
-      state_changed_at: changed_at,
-      lamp: lamp,
-      checks: checks,
-      review: review,
-      merge: merge,
-      last_succeeded_at: succeeded_at,
-      last_checked_at: newest_datetime(Enum.map(watches, & &1.last_checked_at)),
-      next_check_at:
-        earliest_datetime(for w <- watches, w.status == :active, do: w.next_check_at),
-      expires_at: newest_datetime(for w <- watches, w.status == :active, do: w.expires_at),
-      stale?: poll_overdue?(watches, now)
-    }
+  defp by_need(watchers),
+    do: Enum.sort_by(watchers, &{watcher_severity(&1.watch), String.downcase(&1.name)})
+
+  # One pull request as the pages draw it, from those who watch it, what needs a hand first.
+  # `place` says on which machines and of which project it is.
+  defp assemble([primary | _] = watchers, place, now) do
+    watches = Enum.map(watchers, & &1.watch)
+    snapshot = pick_snapshot(watches)
+    # The machine that read it last may not have sent the title yet.
+    titled = Enum.find([snapshot | watches], snapshot, &has_title?/1)
+    d = details(snapshot)
+    succeeded_at = newest_datetime(Enum.map(watches, &last_succeeded_at/1))
+    checks = build_checks(snapshot, succeeded_at)
+    band = compute_band(snapshot, watchers, checks, d)
+    lamp = primary_lamp(snapshot, watchers, checks, d, band)
+    active = Enum.filter(watches, &(&1.status == :active))
+
+    changed_at =
+      watches
+      |> Enum.map(&state_changed_at/1)
+      |> newest_datetime() || ~U[1970-01-01 00:00:00Z]
+
+    group =
+      Map.merge(place, %{
+        id: primary.watch_id,
+        key: {String.downcase(snapshot.repo_slug), snapshot.pr_number},
+        repo_slug: snapshot.repo_slug,
+        pr_number: snapshot.pr_number,
+        title: pr_title(titled),
+        has_title?: has_title?(titled),
+        ref: pr_ref(snapshot),
+        href: pr_href(snapshot),
+        title_there?: is_map_key(titled, :remote_id),
+        head_ref: non_empty(details(titled)["head_ref"]),
+        is_draft?: d["is_draft"] == true,
+        auto_merge?: d["auto_merge"] == true,
+        snapshot: snapshot,
+        primary_watch: primary.watch,
+        primary_watcher: primary,
+        extra_watchers_count: length(watchers) - 1,
+        watchers: watchers,
+        watch_ids: Enum.map(watches, & &1.id),
+        failing_watchers: Enum.filter(watchers, &errored?(&1.watch)),
+        band: band,
+        severity: group_severity(band, lamp.code),
+        state_changed_at: changed_at,
+        lamp: lamp,
+        checks: checks,
+        review: build_review(snapshot, d),
+        merge: build_merge(snapshot, d),
+        last_succeeded_at: succeeded_at,
+        last_checked_at: newest_datetime(Enum.map(watches, & &1.last_checked_at)),
+        next_check_at: earliest_datetime(Enum.map(active, & &1.next_check_at)),
+        expires_at: newest_datetime(Enum.map(active, & &1.expires_at)),
+        stale?: poll_overdue?(watches, now)
+      })
 
     Map.put(group, :flow, flow(group))
   end
 
-  defp from_remote_group(remote, now) do
+  @doc """
+  One group for each pull request, also when several machines watch it. As on one machine, those
+  who still watch it count before those whose watch ended.
+  """
+  @spec join_machines([map()], DateTime.t()) :: [map()]
+  def join_machines(groups, now) do
+    groups |> Enum.group_by(& &1.key) |> Enum.map(fn {_key, same} -> join(same, now) end)
+  end
+
+  defp join([one], _now), do: one
+
+  defp join(same, now) do
+    {ended, live} = Enum.split_with(same, &(&1.band == :ended))
+
+    case Enum.sort_by(if(live == [], do: ended, else: live), &{&1.remote?, &1.instance}) do
+      [one] ->
+        one
+
+      # This machine's own row comes first, and says what the project is called here.
+      [first | _] = several ->
+        named = Enum.find(several, first, & &1.project_slug)
+
+        several
+        |> Enum.flat_map(& &1.watchers)
+        |> by_need()
+        |> assemble(
+          %{
+            remote?: first.remote?,
+            instance: first.instance,
+            machines: Enum.map(several, & &1.instance),
+            down: Enum.all?(several, & &1.down),
+            domain: first.domain,
+            project_slug: named.project_slug,
+            project_name: named.project_name,
+            project_slugs: several |> Enum.flat_map(& &1.project_slugs) |> Enum.uniq()
+          },
+          now
+        )
+        |> Map.put(:details_loaded?, Enum.all?(several, &(&1[:details_loaded?] == true)))
+    end
+  end
+
+  @doc "Whether the owner can change from here what wakes the `watcher`."
+  @spec editable?(map()) :: boolean()
+  def editable?(watcher), do: watcher[:remote?] != true or watcher.can_edit_wake?
+
+  @doc """
+  The `group` of the board with every check of this machine's watches. A linked machine sent all
+  that it tells already.
+  """
+  @spec whole(map(), DateTime.t()) :: map()
+  def whole(group, now \\ DateTime.utc_now()) do
+    {there, here} = Enum.split_with(group.watchers, &(&1[:remote?] == true))
+
+    with false <- group[:details_loaded?] == true,
+         [%{watch_id: id} | _] <- here,
+         {:ok, %{group: full}} <- load_detail(id, now: now) do
+      join_there(full, group, there, now)
+    else
+      _whole_or_gone -> group
+    end
+  end
+
+  defp join_there(full, _group, [], _now), do: full
+
+  defp join_there(full, group, there, now) do
+    machines = group.machines -- [Instances.name()]
+
+    assemble(
+      by_need(full.watchers ++ there),
+      %{
+        remote?: false,
+        instance: group.instance,
+        machines: [Instances.name() | machines],
+        down: false,
+        domain: group.domain,
+        project_slug: group.project_slug,
+        project_name: group.project_name,
+        project_slugs: group.project_slugs
+      },
+      now
+    )
+    |> Map.put(:details_loaded?, true)
+  end
+
+  # `said` holds what the page asked that machine for, by the id of a watch here.
+  defp from_remote_group(remote, now, said \\ %{}) do
     synthetic_watches =
       Enum.map(remote.watches, fn w ->
         %{
@@ -2678,22 +2785,27 @@ defmodule OnticWeb.PrWatchView do
           head_sha: w.head_sha,
           wake_on: w.wake_on,
           can_edit_wake?: w.can_edit_wake?,
-          error: if(w.has_error, do: "Remote watch reported an error.", else: nil),
-          details: %{
-            "is_draft" => w.is_draft,
-            "merge_state" => w.merge_state,
-            "required_failed" => w.required_failed,
-            "required_pending" => w.required_pending,
-            "required_passed" => w.required_passed,
-            "advisory_total" => w.advisory_total,
-            "advisory_failed" => w.advisory_failed,
-            "unresolved_threads" => w.unresolved_threads,
-            "checks_total" => w.checks_total,
-            "checks_shown" => w.checks_shown,
-            "checks_truncated" => w.checks_truncated,
-            "checks_capped" => w.checks_capped,
-            "review_threads_truncated" => w.review_threads_truncated
-          },
+          error:
+            if(w.has_error,
+              do: said[w.id][:error] || "Remote watch reported an error.",
+              else: nil
+            ),
+          details:
+            Map.merge(told(said[w.id], w), %{
+              "is_draft" => w.is_draft,
+              "merge_state" => w.merge_state,
+              "required_failed" => w.required_failed,
+              "required_pending" => w.required_pending,
+              "required_passed" => w.required_passed,
+              "advisory_total" => w.advisory_total,
+              "advisory_failed" => w.advisory_failed,
+              "unresolved_threads" => w.unresolved_threads,
+              "checks_total" => w.checks_total,
+              "checks_shown" => w.checks_shown,
+              "checks_truncated" => w.checks_truncated,
+              "checks_capped" => w.checks_capped,
+              "review_threads_truncated" => w.review_threads_truncated
+            }),
           last_checked_at: w.last_checked_at,
           last_succeeded_at: w.last_succeeded_at,
           state_changed_at: w.state_changed_at,
@@ -2703,8 +2815,6 @@ defmodule OnticWeb.PrWatchView do
           updated_at: w.updated_at
         }
       end)
-
-    snapshot = pick_snapshot(synthetic_watches)
 
     watchers =
       synthetic_watches
@@ -2735,73 +2845,38 @@ defmodule OnticWeb.PrWatchView do
           error_words: if(errored?(w), do: pr_error_words(w), else: nil)
         }
       end)
-      |> Enum.sort_by(fn w -> {watcher_severity(w.watch), String.downcase(w.name)} end)
-
-    primary = hd(watchers)
-    primary_watch = primary.watch
-    d = details(snapshot)
-    succeeded_at = newest_datetime(Enum.map(synthetic_watches, &last_succeeded_at/1))
-    checks = build_checks(snapshot, succeeded_at)
-    failing_watchers = Enum.filter(watchers, &errored?(&1.watch))
-    band = compute_band(snapshot, watchers, checks, d)
-    lamp = primary_lamp(snapshot, watchers, checks, d, band)
-    severity = group_severity(band, lamp.code)
-
-    changed_at =
-      synthetic_watches
-      |> Enum.map(&state_changed_at/1)
-      |> newest_datetime() || ~U[1970-01-01 00:00:00Z]
+      |> by_need()
 
     project_slugs =
       (List.wrap(remote.project) ++ Enum.flat_map(watchers, &List.wrap(&1.project_slug)))
       |> Enum.uniq()
 
-    review = build_review(snapshot, d)
-    merge = build_merge(snapshot, d)
+    assemble(
+      watchers,
+      %{
+        remote?: true,
+        instance: remote.instance,
+        machines: [remote.instance],
+        down: remote.down,
+        domain: remote.domain,
+        project_slug: remote.project || List.first(project_slugs),
+        project_name: remote.project,
+        project_slugs: project_slugs
+      },
+      now
+    )
+  end
 
-    group = %{
-      id: primary_watch.id,
-      remote?: true,
-      instance: remote.instance,
-      down: remote.down,
-      key: {String.downcase(snapshot.repo_slug), snapshot.pr_number},
-      repo_slug: snapshot.repo_slug,
-      pr_number: snapshot.pr_number,
-      domain: remote.domain,
-      project_slug: remote.project || List.first(project_slugs),
-      project_name: remote.project,
-      project_slugs: project_slugs,
-      title: pr_ref(snapshot),
-      has_title?: false,
-      ref: pr_ref(snapshot),
-      href: pr_href(snapshot),
-      head_ref: nil,
-      is_draft?: d["is_draft"] == true,
-      auto_merge?: false,
-      snapshot: snapshot,
-      primary_watch: primary_watch,
-      primary_watcher: primary,
-      extra_watchers_count: max(length(watchers) - 1, 0),
-      watchers: watchers,
-      watch_ids: Enum.map(synthetic_watches, & &1.id),
-      failing_watchers: failing_watchers,
-      band: band,
-      severity: severity,
-      state_changed_at: changed_at,
-      lamp: lamp,
-      checks: checks,
-      review: review,
-      merge: merge,
-      last_succeeded_at: succeeded_at,
-      last_checked_at: newest_datetime(Enum.map(synthetic_watches, & &1.last_checked_at)),
-      next_check_at:
-        earliest_datetime(for w <- synthetic_watches, w.status == :active, do: w.next_check_at),
-      expires_at:
-        newest_datetime(for w <- synthetic_watches, w.status == :active, do: w.expires_at),
-      stale?: poll_overdue?(synthetic_watches, now)
-    }
+  # Failed checks count only for the commit and the result that its row shows now.
+  defp told(nil, _watch), do: %{}
 
-    Map.put(group, :flow, flow(group))
+  defp told(said, watch) do
+    failed =
+      if {said.head_sha, said.checks_state} == {watch.head_sha, watch.checks_state},
+        do: said.failed,
+        else: []
+
+    Map.merge(said.details, %{"checks" => failed})
   end
 
   defp pick_snapshot(watches) do
@@ -3092,7 +3167,7 @@ defmodule OnticWeb.PrWatchView do
         v when v in ["", "all", nil] -> true
         "local" -> not Map.get(group, :remote?, false)
         ^local_instance -> not Map.get(group, :remote?, false)
-        peer -> Map.get(group, :remote?, false) and group[:instance] == peer
+        peer -> peer in group.machines
       end
 
     project_ok? =

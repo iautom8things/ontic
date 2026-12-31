@@ -1165,7 +1165,7 @@ defmodule OnticWeb.Components.PrComponents do
 
           <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-graphite">
             <span class="truncate font-mono">{@group.ref}</span>
-            <.instance_tag :if={@group[:remote?]} name={@group.instance} />
+            <.instance_tag :for={name <- tagged(@group)} name={name} />
             <.lamp :if={@group[:down]} kind="quiet" variant={:text}>Offline</.lamp>
             <.domain_tag :if={@show_domain && @group.domain} domain={@group.domain} />
           </div>
@@ -1221,6 +1221,7 @@ defmodule OnticWeb.Components.PrComponents do
           :for={fw <- @hard_failures}
           id={"pr-row-failure-" <> fw.watch_id}
           failure={PrWatchView.pr_failure(fw.watch, @page)}
+          there={fw[:instance]}
         >
           <:title :if={length(@group.watchers) > 1}>{fw.name}</:title>
           {fw.error_words}
@@ -1308,7 +1309,7 @@ defmodule OnticWeb.Components.PrComponents do
           <.title_link group={@group} class="text-body" />
           <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-graphite">
             <span class="truncate font-mono">{@group.ref}</span>
-            <.instance_tag :if={@group[:remote?]} name={@group.instance} />
+            <.instance_tag :for={name <- tagged(@group)} name={name} />
             <.lamp :if={@group[:down]} kind="quiet" variant={:text}>Offline</.lamp>
             <.lamp
               :if={@group.lamp.code not in [:running, :passing, :watching]}
@@ -1494,7 +1495,8 @@ defmodule OnticWeb.Components.PrComponents do
 
   def check_details_body(assigns) do
     checks = assigns.group.checks
-    active_watch = Enum.find(assigns.group.watchers, &(&1.watch.status == :active))
+    active = Enum.filter(assigns.group.watchers, &(&1.watch.status == :active))
+    active_watch = Enum.find(active, List.first(active), &(&1[:down] != true))
 
     exhausted_at =
       case assigns.account_exhausted,
@@ -1530,7 +1532,7 @@ defmodule OnticWeb.Components.PrComponents do
       <div class="grid min-w-0 gap-1">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="text-body font-semibold text-ink wrap-anywhere">{@group.title}</h3>
-          <.instance_tag :if={@group[:remote?]} name={@group.instance} />
+          <.instance_tag :for={name <- tagged(@group)} name={name} />
           <.lamp :if={@group[:down]} kind="quiet" variant={:text}>Offline</.lamp>
         </div>
         <p class="truncate font-mono text-caption text-graphite">{@group.ref}</p>
@@ -1586,6 +1588,7 @@ defmodule OnticWeb.Components.PrComponents do
             <.failure
               id={"#{@id_prefix}-failure-#{fw.watch_id}"}
               failure={PrWatchView.pr_failure(fw.watch, @page)}
+              there={fw[:instance]}
             >
               <:title :if={length(@group.watchers) > 1}>{fw.name}</:title>
               {fw.error_words}
@@ -1731,8 +1734,9 @@ defmodule OnticWeb.Components.PrComponents do
           <.watcher_row
             :for={w <- @group.watchers}
             watcher={w}
-            on_edit_wake={if(!@group[:remote?] || w.can_edit_wake?, do: @on_edit_wake)}
-            on_stop={if(@group[:down], do: nil, else: @on_stop)}
+            instance={if(match?([_, _ | _], tagged(@group)), do: w[:instance] || @group.instance)}
+            on_edit_wake={if(PrWatchView.editable?(w), do: @on_edit_wake)}
+            on_stop={if(w[:down] != true, do: @on_stop)}
             stopping?={{w.watch_id, :stop} in @asked}
             id_prefix={@id_prefix}
           />
@@ -1767,6 +1771,7 @@ defmodule OnticWeb.Components.PrComponents do
   unavailable), trigger summary, and per-watch `Edit triggers` and `Stop watching`.
   """
   attr :watcher, :map, required: true
+  attr :instance, :string, default: nil, doc: "its machine, when others watch it too"
   attr :on_edit_wake, :any, default: nil
   attr :on_stop, :any, default: nil
   attr :stopping?, :boolean, default: false
@@ -1780,6 +1785,7 @@ defmodule OnticWeb.Components.PrComponents do
     <li id={"#{@id_prefix}-watcher-#{@watcher.watch_id}"} class="grid min-w-0 grid-cols-1 gap-1">
       <div class="flex min-w-0 items-center justify-between gap-2">
         <.watcher_link watcher={@watcher} show_ref />
+        <.instance_tag :if={@instance} name={@instance} />
         <.icon
           :if={@watcher.path}
           name="hero-chevron-right-micro"
@@ -1821,6 +1827,11 @@ defmodule OnticWeb.Components.PrComponents do
     </li>
     """
   end
+
+  # The machines a row names: none for one of this machine alone.
+  defp tagged(%{remote?: true, machines: names}), do: names
+  defp tagged(%{machines: [_, _ | _] = names}), do: names
+  defp tagged(_here), do: []
 
   attr :watcher, :map, required: true
   attr :show_ref, :boolean, default: false
