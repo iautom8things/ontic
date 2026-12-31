@@ -558,6 +558,17 @@ decisions:
     replaces the file the link names, and the link stays.
   priority: must
   stability: evolving
+- id: ontic.platform.sqlite_shrink
+  statement: >-
+    Ontic.Repo.Shrink.run/2 shall make the database file of a SQLite build smaller with one
+    VACUUM when at least a quarter of it is free, none ran in the last 7 days, no agent
+    works, no update is under way, Ontic runs for an hour, and the disks of the file and of temporary files have
+    twice its size free. Ontic.Jobs.DatabaseShrink asks at 05:15, 05:45, 06:15 and 06:45
+    host local time, after the hour of the nightly backup. Reads go on meanwhile and writes
+    wait, so it ends itself after 55 seconds, before a write is refused, and SQLite leaves
+    the file as it was. The log then says how large the file is, and it asks again the next night. A Postgres build does nothing.
+  priority: must
+  stability: evolving
 - id: ontic.platform.starter_sqlite
   statement: >-
     The starter launcher shall read from share/release.json which database a release
@@ -2158,6 +2169,7 @@ decisions:
     - ontic.platform.sqlite_snapshot
     - ontic.platform.finished_rows
     - ontic.platform.sqlite_restore
+    - ontic.platform.sqlite_shrink
     - ontic.platform.starter_sqlite
     - ontic.platform.sqlite_writer_health
     - ontic.platform.quiet_boot

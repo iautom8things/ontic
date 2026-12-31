@@ -11,3 +11,4 @@
 1 lib/ontic/repo/pool.ex
 7 lib/ontic/search/postgres.ex
 2 lib/ontic/search/index.ex
+3 lib/ontic/repo/shrink.ex
