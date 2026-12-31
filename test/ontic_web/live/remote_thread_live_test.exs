@@ -561,8 +561,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     render_async(view)
     assert_push_event(view, "composer:sent", %{message_id: "m-3"})
     assert has_element?(view, "#decision-receipt", "Use passkeys")
-    # The linked page of a project lists no decisions, so nothing offers to show one.
-    refute has_element?(view, "#decision-effects")
+    effects = "#decision-effects[href='/instances/annex/projects/triage?tab=truth']"
+    assert has_element?(view, effects, "See effects")
     view |> element("#decision-undo") |> render_click()
     assert_receive {:act, "undo_saved", %{"change" => "c-1"}}
     render_async(view)

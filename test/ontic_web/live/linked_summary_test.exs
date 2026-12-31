@@ -132,6 +132,36 @@ defmodule OnticWeb.LinkedSummaryTest do
   end
 
   @tag spec: "ontic.web.threads.req.linked_lines"
+  test "a fresh session there says what it carried and leads to Context", %{conn: conn} do
+    annex!(&[fresh(%{"carried" => "Carried 3 facts"}) | &1])
+    {:ok, view, _html} = live(conn, @path)
+    divider = "#entries [data-row=other] [id^=continuity-divider]"
+    assert has_element?(view, divider, "Carried 3 facts")
+    view |> element(divider <> " button", "View memory") |> render_click()
+    assert has_element?(view, "#inspector-tabs [aria-checked=true]", "Context")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_lines"
+  test "an older Ontic's line of a fresh session is its words alone", %{conn: conn} do
+    annex!(&[fresh(%{}) | &1])
+    {:ok, view, _html} = live(conn, @path)
+    assert has_element?(view, "#entries [data-entry=system]", "Fresh session. Carried 3 facts.")
+    refute has_element?(view, "#entries [id^=continuity-divider]")
+  end
+
+  defp fresh(more) do
+    Map.merge(
+      %{
+        "id" => "continuity-s-1",
+        "type" => "system",
+        "text" => "Fresh session. Carried 3 facts.",
+        "at" => DateTime.utc_now()
+      },
+      more
+    )
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_lines"
   test "a helper that answered there has its program's mark and counts as a message", c do
     annex!()
     {:ok, view, _html} = live(c.conn, @path)

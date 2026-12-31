@@ -13,6 +13,7 @@ defmodule OnticWeb.LinkedFilesTest do
 
   alias Ontic.{Agents, FleetStub, Repo, Threads, ToolsHelpers, Turns}
   alias Ontic.Artifacts.Exoterm
+  alias Ontic.Fleet.Store
   alias Ontic.Sessions.Session
   alias Ontic.Worktrees.Diff
   alias OnticWeb.LinkedArtifacts
@@ -572,6 +573,12 @@ defmodule OnticWeb.LinkedFilesTest do
     assert has_element?(view, "#diff-scope", "Branch vs origin/")
     refute has_element?(view, "#diff-editor-menu, [id^=diff-open-editor-], #diff-scope-turn")
 
+    # VS Code opens the folder there over SSH, and a file by the line and column after it.
+    {:ok, %{"root" => root}} = RemoteDiff.files_json(Thread.load(c.thread.id), %{})
+    there = "vscode://vscode-remote/ssh-remote+" <> Store.get("annex").ssh_target <> root
+    assert has_element?(view, "#diff-vscode[href='#{there}']")
+    assert has_element?(view, "#diff-vscode-0[href='#{there}/lib/a.ex:1:1']")
+
     view |> element("#diff-file-0") |> render_click()
     render_async(view)
     assert has_element?(view, "#diff-lines-0-2[data-kind=del]", "old")
@@ -669,7 +676,8 @@ defmodule OnticWeb.LinkedFilesTest do
     other = if mine == :work, do: :personal, else: :work
 
     assert "diff" in Remote.thread_json(thread, nil, mine)["takes"]
-    assert {:ok, %{"files" => [_ | _]}} = RemoteDiff.files_json(thread, %{}, mine)
+    # It hears what changed, and not where the folder is.
+    assert {:ok, %{"files" => [_ | _], "root" => nil}} = RemoteDiff.files_json(thread, %{}, mine)
 
     # As for a thread of `other` that works in this folder. Its name stays here too.
     assert Remote.thread_json(thread, nil, mine)["folder"] == "app-feat-x"

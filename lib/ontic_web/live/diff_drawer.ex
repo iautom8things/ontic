@@ -16,7 +16,8 @@ defmodule OnticWeb.DiffDrawer do
   hunks via an `IntersectionObserver` (`600px` margin).
 
   With `linked`, the name of another machine, the thread runs there and that machine reads its
-  git (`OnticWeb.ThreadLive.RemoteDiff`). Its files open in no editor here.
+  git (`OnticWeb.ThreadLive.RemoteDiff`). VS Code opens its folder and files over SSH by `ssh`,
+  the name this machine has for that one. Without that name nothing opens them here.
   """
   use OnticWeb, :live_component
 
@@ -26,7 +27,7 @@ defmodule OnticWeb.DiffDrawer do
   alias Ontic.Repos.Catalog
   alias Ontic.Workers.Worker
   alias Ontic.Worktrees.Diff
-  alias OnticWeb.DiffComponents
+  alias OnticWeb.{DiffComponents, ThreadComponents}
   alias OnticWeb.ThreadLive.{RemoteDiff, Thread}
   alias Phoenix.LiveView.AsyncResult
 
@@ -177,7 +178,9 @@ defmodule OnticWeb.DiffDrawer do
 
   @impl Phoenix.LiveComponent
   def mount(socket),
-    do: {:ok, assign(socket, open: false, session: nil, linked: nil, latest_turn_files: [])}
+    do:
+      {:ok,
+       assign(socket, open: false, session: nil, linked: nil, ssh: nil, latest_turn_files: [])}
 
   @impl Phoenix.LiveComponent
   def update(%{toggle: true}, socket) do
@@ -213,6 +216,7 @@ defmodule OnticWeb.DiffDrawer do
        id: assigns.id,
        thread: thread,
        linked: linked,
+       ssh: assigns[:ssh],
        session: Map.get(assigns, :session, socket.assigns[:session]),
        latest_turn_files: latest_turn_files
      )}
@@ -753,6 +757,17 @@ defmodule OnticWeb.DiffDrawer do
             {ed.label}
           </:item>
         </.menu>
+        <.button
+          :if={folder = there(@ssh, @listing)}
+          id="diff-vscode"
+          intent={:tertiary}
+          size="sm"
+          href={ThreadComponents.vscode(@ssh, folder)}
+          class="max-desk:hidden"
+        >
+          <.icon name="hero-arrow-top-right-on-square-mini" class="size-4 text-icon" />
+          Open in VS Code
+        </.button>
         <.segmented
           :if={@phone}
           id="diff-mode"
@@ -941,6 +956,14 @@ defmodule OnticWeb.DiffDrawer do
                   label={"Open #{file.path} in editor"}
                   phx-click="open_in_editor"
                   phx-value-path={Path.join(@root, file.path)}
+                />
+                <.icon_button
+                  :if={folder = file.status != :deleted && there(@ssh, @listing)}
+                  id={"diff-vscode-#{i}"}
+                  icon="hero-arrow-top-right-on-square-mini"
+                  label={"Open #{file.path} in VS Code"}
+                  href={ThreadComponents.vscode(@ssh, Path.join(folder, file.path), :file)}
+                  class="max-desk:hidden"
                 />
                 <div :if={is_open && file_result && file_result.ok?} class="flex shrink-0">
                   <.icon_button
@@ -1251,6 +1274,10 @@ defmodule OnticWeb.DiffDrawer do
         nil
     end
   end
+
+  # The folder of a linked thread on its machine, when VS Code can open it there over SSH.
+  defp there("" <> _, %{result: %{root: "/" <> _ = folder}}), do: folder
+  defp there(_ssh, _listing), do: nil
 
   defp editor_icon(:terminal), do: "hero-command-line-micro"
   defp editor_icon(:finder), do: "hero-folder-open-micro"

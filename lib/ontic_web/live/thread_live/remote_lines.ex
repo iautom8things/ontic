@@ -143,10 +143,14 @@ defmodule OnticWeb.ThreadLive.RemoteLines do
         carried =
           with %{carried_stats: %{} = stats} <- Checkpoint.latest_for_session(from), do: stats
 
-        words = "Fresh session. #{ThreadComponents.continuity_summary(carried)}."
+        summary = ThreadComponents.continuity_summary(carried)
 
+        # A page that knows `carried` draws the divider of a thread here, with View memory.
         [
-          line("continuity-" <> id, words, at, %{"inner" => true})
+          line("continuity-" <> id, "Fresh session. #{summary}.", at, %{
+            "inner" => true,
+            "carried" => summary
+          })
         ]
 
       _own_start ->

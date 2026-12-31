@@ -205,6 +205,8 @@ defmodule OnticWeb.LinkedArtifactsLiveTest do
 
     Agent.update(made, fn _ -> {1, "Two rows"} end)
     changed!(view)
+    # The tiles whose picture never came ask once more.
+    assert_push_event(view, "linked-pictures", %{name: "annex"})
     assert has_element?(view, "#artifact-inside", "Two rows")
     assert order(view) == [@key, own]
   end

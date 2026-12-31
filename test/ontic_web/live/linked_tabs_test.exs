@@ -98,10 +98,12 @@ defmodule OnticWeb.LinkedTabsTest do
   # annex with this machine's own Triage PM. `tabs` answers a tab, or the real one.
   defp annex!(
          tabs \\ fn name -> RemoteTabs.json(Thread.load("triage-pm"), name, :all) end,
-         snapshot \\ %{}
+         snapshot \\ %{},
+         fields \\ %{}
        ) do
     test = self()
     thread = OnticWeb.ThreadLive.Remote.thread_json(Thread.load("triage-pm"), nil)
+    thread = Map.merge(thread, fields)
     page = %{"thread" => thread, "entries" => [], "cursor" => nil, "status" => "idle"}
 
     FleetStub.online!("annex", Map.merge(FleetStub.snapshot(), snapshot), fn conn ->
@@ -285,6 +287,15 @@ defmodule OnticWeb.LinkedTabsTest do
     view |> element("#context-pr-open-#{c.pr.id}") |> render_click()
     render_async(view)
     assert has_element?(view, "#ledger-pr-detail-#{c.pr.id}", "Dig the tunnel")
+  end
+
+  test "Context of an agent's own chat with no project leads to its page of annex", c do
+    context = fn name -> RemoteTabs.json(Thread.load("triage-pm"), name, :all) end
+    annex!(context, %{}, %{"project" => nil})
+    {:ok, view, _html} = live(c.conn, @path)
+    tab!(view, "context")
+    settings = "#context-autonomy-settings[href='/instances/annex/agents/triage-pm']"
+    assert has_element?(view, settings, "Agent settings")
   end
 
   @tag spec: "ontic.web.threads.req.edge_commands"

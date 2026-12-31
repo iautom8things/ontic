@@ -664,6 +664,9 @@ defmodule OnticWeb.Components.ThreadContextComponents do
        when is_binary(slug) and slug != "plain",
        do: %{label: "Agent settings", href: "/agents/#{slug}"}
 
+  defp settings_link(instance, %{agent_slug: "" <> _ = slug}) when is_binary(instance),
+    do: %{label: "Agent settings", href: Remote.agent_path(instance, slug)}
+
   defp settings_link(_instance, _thread), do: nil
 
   defp project_truth_href(%{project: %{slug: slug}}) when is_binary(slug),
