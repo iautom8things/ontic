@@ -241,6 +241,8 @@ defmodule OnticWeb.Peer.Scope do
     {SearchController, :index} => :narrowed,
     {MemoryController, :index} => :narrowed,
     {MemoryController, :act} => :narrowed,
+    {MemoryController, :kinds} => :machine,
+    {MemoryController, :kind_act} => :machine,
     {StudioController, :show} => :narrowed
   }
 

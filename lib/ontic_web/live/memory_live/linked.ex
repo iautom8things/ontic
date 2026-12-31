@@ -143,47 +143,13 @@ defmodule OnticWeb.MemoryLive.Linked do
   def render(assigns) do
     ~H"""
     <div id={@id} class="min-w-0">
-      <div
-        :if={@said}
-        id="linked-memory-said"
-        role="status"
-        class="mb-3 flex flex-wrap items-center gap-3 rounded-lg bg-well px-3 py-2 text-body-sm text-ink"
-      >
-        <span class="min-w-0 flex-1 wrap-anywhere">{@said.text}</span>
-        <.button
-          :if={@said.undo}
-          id="linked-memory-undo"
-          intent={:recovery}
-          size="sm"
-          phx-click="undo"
-          phx-target={@myself}
-        >
-          Undo
-        </.button>
-      </div>
+      <.said said={@said} target={@myself} />
 
       <%= cond do %>
         <% @error -> %>
-          <.empty_state id="linked-memory-away" icon="hero-server-stack">
-            {@error}
-            <:action>
-              <.button
-                id="linked-memory-retry"
-                intent={:secondary}
-                phx-click="retry"
-                phx-target={@myself}
-              >
-                Try again
-              </.button>
-            </:action>
-          </.empty_state>
+          <.away why={@error} target={@myself} />
         <% @rows == nil -> %>
-          <div
-            id="linked-memory-loading"
-            class="flex items-center gap-2 py-8 text-body-sm text-graphite"
-          >
-            <.spinner size="sm" /> Asking {@machine}
-          </div>
+          <.asking machine={@machine} />
         <% @rows == [] -> %>
           <.empty_state
             id="linked-memory-empty"
@@ -231,6 +197,68 @@ defmodule OnticWeb.MemoryLive.Linked do
             Show more
           </.button>
       <% end %>
+    </div>
+    """
+  end
+
+  attr :said, :map,
+    default: nil,
+    doc: "what a tap did there as `text`, with `undo` when it can be"
+
+  attr :target, :any, required: true
+
+  @doc "What the last tap did on the other machine. `undo` takes it back."
+  def said(assigns) do
+    ~H"""
+    <div
+      :if={@said}
+      id="linked-memory-said"
+      role="status"
+      class="mb-3 flex flex-wrap items-center gap-3 rounded-lg bg-well px-3 py-2 text-body-sm text-ink"
+    >
+      <span class="min-w-0 flex-1 wrap-anywhere">{@said.text}</span>
+      <.button
+        :if={@said.undo}
+        id="linked-memory-undo"
+        intent={:recovery}
+        size="sm"
+        phx-click="undo"
+        phx-target={@target}
+      >
+        Undo
+      </.button>
+    </div>
+    """
+  end
+
+  attr :why, :string, required: true
+  attr :target, :any, required: true
+
+  @doc "Why the other machine shows nothing. `retry` asks it again."
+  def away(assigns) do
+    ~H"""
+    <.empty_state id="linked-memory-away" icon="hero-server-stack">
+      {@why}
+      <:action>
+        <.button
+          id="linked-memory-retry"
+          intent={:secondary}
+          phx-click="retry"
+          phx-target={@target}
+        >
+          Try again
+        </.button>
+      </:action>
+    </.empty_state>
+    """
+  end
+
+  attr :machine, :string, required: true
+
+  def asking(assigns) do
+    ~H"""
+    <div id="linked-memory-loading" class="flex items-center gap-2 py-8 text-body-sm text-graphite">
+      <.spinner size="sm" /> Asking {@machine}
     </div>
     """
   end
