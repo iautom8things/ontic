@@ -94,6 +94,11 @@ defmodule Ontic.PhoneProbes do
       "seed-card-chat" => &seed_card_chat/0,
       "seed-workbench-place" => fn -> seed_wave21("sail-loft", %{pace: true}) end,
       "seed-machine-section" => fn -> seed_wave21("lamp-room") end,
+      "machine-calm" => fn -> seed_meters(:calm) end,
+      "machine-busy" => fn -> seed_meters(:busy) end,
+      "machine-trouble" => fn -> seed_meters(:trouble) end,
+      "machine-missing" => fn -> seed_meters(:missing) end,
+      "machine-first" => fn -> seed_meters(:first) end,
       # Two checks look at this crew, and the second one finds it.
       "seed-lineage" => fn -> Agents.get("harbor-crew") || seed_wave39() end,
       "seed-thread-info" => fn -> seed_wave42(tmp) end,
@@ -2983,48 +2988,135 @@ defmodule Ontic.PhoneProbes do
     Phoenix.PubSub.broadcast(Ontic.PubSub, Ontic.Flows.live_topic(), {:flow_activity, run.id})
   end
 
-  # This machine is calm and moves a little with each look. Real readings, on demand as ever,
-  # would show the machine the check runs on.
-  defp seed_meters do
-    looks = :counters.new(1, [])
-    gib = 2 ** 30
+  # The last 10 minutes of a made-up machine, at rest unless a check asks for another one. Real
+  # readings would show the machine the check runs on. The clock runs from 10 minutes ago
+  # through every column and goes on from now.
+  defp seed_meters(kind \\ :calm) do
+    stop_supervised(HostTelemetry)
+    ran = start_supervised!({Agent, fn -> {0, 0} end}, id: make_ref())
+    shift = :atomics.new(1, signed: true)
+    slot = to_timeout(second: 15)
+    began = System.os_time(:millisecond) - 39 * slot
+    clock = fn -> System.os_time(:millisecond) + :atomics.get(shift, 1) end
+    now = fn -> machine_at(kind, div(clock.() - began, slot)) end
+    :atomics.put(shift, 1, -39 * slot)
 
     read = %{
+      now: clock,
+      clock: clock,
+      load: fn -> Ontic.Ops.HostLoad.snapshot({now.().load * 16, 6.0, 5.0}, 16) end,
       kinds: fn -> %{cores: 16, fast_cores: 6, slow_cores: 10} end,
       cpu: fn ->
-        :counters.add(looks, 1, 1)
-        n = :counters.get(looks, 1)
-        {n * 50 + rem(n, 2) * 4, n * 100}
+        Agent.get_and_update(ran, fn {busy, all} ->
+          next = {busy + round(now.().cpu * 10_000), all + 10_000}
+          {next, next}
+        end)
       end,
-      memory: fn ->
-        %{
-          memory_total: 32 * gib,
-          memory_free: round(9.2 * gib),
-          memory_app: round(14.2 * gib),
-          memory_wired: round(4.8 * gib),
-          memory_compressed: round(3.8 * gib),
-          memory_level: :normal,
-          swap_total: 4 * gib,
-          swap_used: round(1.4 * gib)
-        }
-      end,
-      disk: fn -> %{disk_total: 256_000_000_000, disk_free: 108_000_000_000} end,
-      trees: fn -> %{} end,
-      name: fn _used, _doing? ->
-        for agent <- Enum.take(working(), 3),
-            do:
-              Map.new(agent, fn {k, v} -> {String.to_atom(k), v} end)
-              |> Map.merge(%{
-                session_id: agent["slug"],
-                harness: String.to_atom(agent["harness"]),
-                domain: :work
-              })
-      end
+      memory: fn -> now.().memory end,
+      disk: fn -> %{disk_total: 256_000_000_000, disk_free: now.().free} end,
+      trees: fn -> now.().agents && %{} end,
+      name: fn _used, _doing? -> now.().agents end
     }
 
     TestEnv.put(HostTelemetry, name: :fixture_meters)
     options = [name: :fixture_meters, read: read, topic: HostTelemetry.topic()]
     start_supervised!({HostTelemetry, options})
+
+    for i <- 0..39, kind != :first or i > 19 do
+      :atomics.put(shift, 1, (i - 39) * slot)
+      HostTelemetry.tick(:fixture_meters)
+    end
+  end
+
+  # The machine in its column `i` of 40.
+  defp machine_at(kind, i) do
+    gib = 2 ** 30
+    grown = fn from, to, at, over -> from + (to - from) * min(max((i - at) / over, 0), 1) end
+    # The same wobble in each run.
+    wobble = :math.sin(i * 2.4) * 0.02
+
+    memory = fn used, app ->
+      %{memory_total: 64 * gib, memory_free: round((64 - used) * gib)}
+      |> Map.merge(%{memory_app: round(app * gib), memory_cached: round(30.4 * gib)})
+      |> Map.merge(%{swap_total: 8 * gib, swap_used: gib})
+    end
+
+    calm = %{
+      cpu: 0.3 + wobble,
+      load: 0.28,
+      memory: memory.(14.1, 9.8),
+      free: 108_000_000_000,
+      agents: at_work([{0, 0.16 + wobble, 1.4}, {1, 0.05, 0.6}, {2, 0.02, 0.4}])
+    }
+
+    busy_agents =
+      [
+        i > 14 && {0, grown.(0.17, 0.26, 15, 2) + wobble, grown.(0.4, 1.4, 15, 14)},
+        {1, grown.(0.04, 0.19, 14, 3), grown.(1.2, 3.1, 13, 18)},
+        {2, 0.14 - wobble, 0.5},
+        {3, 0.06, 2.1},
+        {4, 0.03, 0.3},
+        {5, 0.01, 1.2},
+        {6, 0.01, 0.4}
+      ]
+      |> Enum.filter(& &1)
+
+    busy = %{
+      calm
+      | cpu: 0.09 + wobble + (busy_agents |> Enum.map(&elem(&1, 1)) |> Enum.sum()),
+        load: grown.(0.41, 0.87, 15, 22),
+        memory: memory.(grown.(19.6, 23.4, 13, 20), grown.(13.6, 17.3, 13, 20)),
+        agents: at_work(busy_agents)
+    }
+
+    case kind do
+      :calm ->
+        calm
+
+      :busy ->
+        busy
+
+      :first ->
+        %{busy | agents: if(i > 34, do: busy.agents)}
+
+      :missing ->
+        %{calm | memory: %{}}
+
+      :trouble ->
+        held = grown.(3.2, 38.2, 8, 30)
+        short = %{memory_stall: if(i > 27, do: 24.0, else: if(i > 21, do: 3.0, else: 0.0))}
+        swap = %{swap_used: round(grown.(0.4, 6.4, 18, 21) * gib)}
+
+        %{
+          calm
+          | cpu: 0.52 + wobble,
+            load: 0.94,
+            free: 9_000_000_000,
+            memory:
+              grown.(23.4, 61.8, 8, 30)
+              |> memory.(grown.(15, 52, 8, 30))
+              |> Map.merge(short)
+              |> Map.merge(swap),
+            agents:
+              at_work([{1, 0.31 + wobble, held}, {0, 0.05, 3.4}, {3, 0.05, 1.9}, {4, 0.02, 1.1}])
+        }
+    end
+  end
+
+  defp at_work(took) do
+    all = working()
+
+    for {n, cpu, gigabytes} <- took do
+      agent = Map.new(Enum.at(all, n), fn {key, value} -> {String.to_atom(key), value} end)
+
+      Map.merge(agent, %{
+        session_id: agent.slug,
+        harness: String.to_atom(agent.harness),
+        domain: :work,
+        cpu: cpu,
+        rss: round(gigabytes * 2 ** 30)
+      })
+    end
   end
 
   defp working do
@@ -3038,7 +3130,9 @@ defmodule Ontic.PhoneProbes do
           {"w3", "Tide table", "claude", "claude-opus-5-6", "Thinking", false, 0.02, 0.4 * gib},
           {"w4", "Lamp check", "antigravity", "gemini-4-neon", "Reading lamps.ex", false, 0.01,
            0.3 * gib},
-          {"w5", "Rope stock", "grok", nil, nil, false, 0.0, 0.2 * gib}
+          {"w5", "Rope stock", "grok", nil, nil, false, 0.0, 0.2 * gib},
+          {"w6", "Buoy numbers", "claude", "claude-opus-5-6", "Thinking", false, 0.0, 0.2 * gib},
+          {"w7", "Gull watch", "codex", "gpt-6.3-astra", nil, false, 0.0, 0.1 * gib}
         ] do
       %{"slug" => slug, "name" => name, "harness" => harness, "model" => model, "doing" => doing}
       |> Map.merge(%{
@@ -3116,7 +3210,7 @@ defmodule Ontic.PhoneProbes do
       %{request_path: "/peer/v1/operator/telemetry"} = conn ->
         Req.Test.json(conn, %{
           "telemetry" => HostTelemetry.to_json(busy_machine()),
-          "working" => working(),
+          "working" => Enum.take(working(), 5),
           "working_count" => 7
         })
 

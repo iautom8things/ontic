@@ -178,6 +178,10 @@ defmodule Ontic.Look.Pairs do
            # The machine strip's load gauge: its fills on the track. Its tick
            # stands past the track, where edge holds on every surface.
            for(fg <- ~w(graphite ink stuck-ink), do: {:non_text, fg, "line-strong"}),
+           # The columns of a machine: the agent that takes the most, and the bar over those in
+           # which work waited. The other agents are edge, which holds on every surface. The rest
+           # is quieter on purpose, with its figure in the key.
+           for(fg <- ~w(chart-series-1 stuck), do: {:non_text, fg, "raised"}),
            # Floating fills, opaque.
            for(fill <- ~w(canvas shelf raised safe-ink), do: {:opaque, fill}),
            # Hue gaps.

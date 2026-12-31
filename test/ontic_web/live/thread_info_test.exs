@@ -256,7 +256,7 @@ defmodule OnticWeb.ThreadInfoTest do
 
       view = open!(conn, "/instances/annex/chat/" <> id)
       wait_for(view, "#workbench-tickets a", "Copy it")
-      wait_for(view, "#thread-meters [data-pressure=stuck]", "High pressure")
+      wait_for(view, "#thread-meters [data-pressure=stuck]", "Work waits for the CPU")
 
       Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
       message = {:fleet_changed, "annex", :status}
@@ -265,7 +265,7 @@ defmodule OnticWeb.ThreadInfoTest do
       wait_for(view, "#workbench-away", "Last heard")
       assert has_element?(view, "#workbench-tickets a", "Copy it")
       assert has_element?(view, "#thread-meters", "99%")
-      refute has_element?(view, "#thread-meters [data-pressure]")
+      assert has_element?(view, "#thread-meters [data-pressure=quiet]", "Offline")
       refute has_element?(view, "#thread-meters", "Work waits")
     end
 

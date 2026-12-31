@@ -13,7 +13,7 @@ defmodule Ontic.Ops.HostTelemetry do
   process asks it every 5 seconds, which makes this machine a viewer there.
 
   `{:host_telemetry_changed, machine, reading}` goes out on `topic/0` only when a figure on
-  the page would change. Every value stands alone, and one that cannot be read is nil.
+  the page would change, or when a page looks and a column of the history begins. Every value stands alone, and one that cannot be read is nil.
 
   A viewer that ends is dropped at once, and one that says nothing for a while is too. Tests
   start their own with `:read` functions and call `tick/1`.
@@ -421,11 +421,11 @@ defmodule Ontic.Ops.HostTelemetry do
 
     # A page that shows another machine comes by more often than this one needs.
     if looks? or slot != state.slot,
-      do: read(%{state | slot: slot}, looks?),
+      do: read(%{state | slot: slot}, looks?, slot != state.slot),
       else: state
   end
 
-  defp read(state, looks?) do
+  defp read(state, looks?, begins?) do
     now = state.read.now.()
     state = %{state | kinds: state.kinds || safely(state.read.kinds) || %{}}
     state = disk(state, now)
@@ -440,7 +440,8 @@ defmodule Ontic.Ops.HostTelemetry do
       |> Map.merge(%{cpu: share(state.cpu, cpu && {now, cpu}, now)})
 
     remember(state, reading, working, now)
-    put(state, :here, %{reading | working: if(looks?, do: working || [])})
+    # A page that looks draws a column for each slot, also where no figure moved.
+    put(state, :here, %{reading | working: if(looks?, do: working || [])}, looks? and begins?)
     %{state | at: now, trees_at: trees && now, cpu: cpu && {now, cpu}, trees: trees}
   end
 
@@ -486,12 +487,12 @@ defmodule Ontic.Ops.HostTelemetry do
     end
   end
 
-  defp put(state, machine, reading) do
+  defp put(state, machine, reading, tell? \\ false) do
     key = if machine == :here, do: :current, else: {:linked, machine}
     before = stored(state.table, key)
     :ets.insert(state.table, {key, reading})
 
-    if before == nil or shown(before) != shown(reading),
+    if tell? or before == nil or shown(before) != shown(reading),
       do:
         Phoenix.PubSub.broadcast(
           Ontic.PubSub,

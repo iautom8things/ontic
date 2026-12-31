@@ -3095,6 +3095,272 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
   }
 }
 
+/* The last 10 minutes of a machine (OnticWeb.HostMeters). */
+.o-load {
+  container-type: inline-size;
+  --load-lead: var(--o-chart-series-1);
+  --load-others: var(--o-edge);
+  --load-rest: color-mix(in oklab, var(--o-edge) 40%, var(--o-raised));
+}
+
+/* Out of reach, so no figure is news. */
+.o-load[data-off] {
+  --load-lead: var(--o-graphite);
+  --load-others: color-mix(in oklab, var(--o-edge) 60%, var(--o-raised));
+}
+
+.o-load:not([data-past]) .o-load-then,
+.o-load[data-past] .o-load-now,
+.o-load:not([data-past], [data-lit]) .o-load-key-then,
+.o-load:is([data-past], [data-lit]) .o-load-key-now { display: none; }
+
+/* A verdict of two lines has its place at each width that can need it, so none moves the
+   charts. */
+.o-load-verdict { min-block-size: calc(var(--o-lh-lead) + var(--o-lh-meta) + var(--spacing) * 1); }
+@container (inline-size < 36rem) {
+  .o-load-verdict { min-block-size: calc(var(--o-lh-lead) + var(--o-lh-meta) * 2 + var(--spacing) * 1); }
+}
+.o-load-name {
+  flex: 1 1 18ch;
+  max-inline-size: max-content;
+  min-inline-size: 0;
+}
+
+.o-load-columns {
+  position: relative;
+  block-size: calc(var(--spacing) * 11);
+  padding-block-start: calc(var(--spacing) * 1.25);
+  overflow: hidden;
+  transition: block-size var(--o-dur-settle) var(--o-ease-out);
+}
+.o-load-columns[data-tall] { block-size: calc(var(--spacing) * 23); }
+.o-load-mini, .o-load-mini[data-tall] {
+  flex: none;
+  inline-size: calc(var(--spacing) * 30);
+  block-size: calc(var(--spacing) * 10);
+}
+
+.o-load-run {
+  display: flex;
+  gap: 2px;
+  block-size: 100%;
+}
+.o-load-mini .o-load-run { gap: 1px; }
+
+.o-load-run > div {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column-reverse;
+  gap: 1px;
+  min-inline-size: 0;
+  overflow: hidden;
+  border-radius: var(--o-radius-2xs);
+  background: color-mix(in oklab, var(--o-ink) 5%, transparent);
+  transition: opacity var(--o-dur-fast) var(--o-ease-out);
+}
+.o-load-mini .o-load-run > div { gap: 0; }
+.o-load[data-at] .o-load-run > div:not([data-at]) { opacity: .35; }
+
+.o-load-run > [data-none] { background: none; }
+.o-load-run > [data-none]::after {
+  content: "";
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: calc(50% - 1px);
+  inline-size: 2px;
+  block-size: 2px;
+  border-radius: var(--o-radius-round);
+  background: var(--o-edge);
+}
+
+.o-load-run i {
+  flex: none;
+  transition: block-size var(--o-dur-settle) var(--o-ease-out), background-color var(--o-dur-fast);
+}
+.o-load-run i:last-child {
+  border-start-start-radius: var(--o-radius-2xs);
+  border-start-end-radius: var(--o-radius-2xs);
+}
+
+.o-load i[data-of=lead] { background: var(--load-lead); }
+.o-load i[data-of=others] { background: var(--load-others); }
+.o-load i[data-of=rest] { background: var(--load-rest); }
+.o-load i[data-of=total] { box-shadow: inset 0 0 0 1px var(--load-others); }
+
+.o-load-waits {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+}
+.o-load-waits u, .o-load-axis u {
+  position: absolute;
+  inset-block-start: 0;
+  block-size: 3px;
+  border-radius: var(--o-radius-2xs);
+  background: var(--o-stuck);
+}
+
+.o-load-axis {
+  position: relative;
+  block-size: calc(var(--spacing) * 6.5);
+  margin-block-start: calc(var(--spacing) * 1.5);
+  color: var(--o-graphite);
+  font-size: var(--o-fs-caption);
+  line-height: var(--o-lh-caption);
+}
+.o-load-axis u:first-child {
+  inset-block-start: 1px;
+  inline-size: 100%;
+  block-size: 1px;
+  background: var(--o-line-strong);
+}
+.o-load-axis u[data-tone=ink] { background: var(--o-ink); }
+.o-load-axis span {
+  position: absolute;
+  inset-block-start: calc(var(--spacing) * 2);
+  white-space: nowrap;
+}
+.o-load-axis [data-of=now] { inset-inline-end: 0; }
+.o-load-axis [data-of^=since] { color: var(--o-ink-2); }
+.o-load-axis [data-tone=stuck][data-of] { color: var(--o-stuck-ink); }
+.o-load-axis [data-of=since-end] { transform: translateX(-100%); }
+.o-load-axis [data-of=at] {
+  inset-block-start: calc(var(--spacing) * 1.5);
+  padding: 2px calc(var(--spacing) * 1.5);
+  border-radius: var(--o-radius-xs);
+  background: var(--o-ink);
+  color: var(--o-canvas);
+  font-weight: var(--o-weight-semibold);
+  transform: translateX(-50%);
+}
+
+/* A figure of then has the color of then. */
+.o-load-then[data-tone=quiet] {
+  color: var(--o-ink-2);
+  font-weight: var(--o-weight-regular);
+}
+.o-load-then[data-tone=ink] {
+  color: var(--o-ink);
+  font-weight: var(--o-weight-bold);
+}
+.o-load-then[data-tone=stuck] {
+  color: var(--o-stuck-ink);
+  font-weight: var(--o-weight-bold);
+}
+.o-load-then[data-then$=words] { font-weight: inherit; }
+.o-load-then[data-then$=words]:not([data-tone=stuck]) { color: var(--o-graphite); }
+
+.o-load-then > strong {
+  display: block;
+  color: var(--o-ink);
+  font-size: var(--o-fs-lead);
+  font-weight: var(--o-weight-bold);
+  line-height: var(--o-lh-lead);
+}
+.o-load-then > strong[data-tone=stuck] { color: var(--o-stuck-ink); }
+.o-load-then > strong span {
+  color: var(--o-graphite);
+  font-weight: var(--o-weight-regular);
+}
+.o-load-then > p {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: calc(var(--spacing) * 1);
+  color: var(--o-ink-2);
+  font-size: var(--o-fs-meta);
+  line-height: var(--o-lh-meta);
+}
+.o-load-then > p > .o-load-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.o-load-key {
+  display: flex;
+  gap: calc(var(--spacing) * 3.5);
+  min-inline-size: 0;
+  white-space: nowrap;
+}
+.o-load-key > span {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(var(--spacing) * 1.5);
+}
+.o-load-key > span:first-child {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+}
+.o-load-key > span > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.o-load-key i {
+  flex: none;
+  inline-size: calc(var(--spacing) * 2);
+  block-size: calc(var(--spacing) * 2);
+  border-radius: var(--o-radius-2xs);
+}
+.o-load-key b {
+  color: var(--o-ink-2);
+  font-weight: var(--o-weight-semibold);
+}
+
+.o-load-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) calc(var(--spacing) * 14) calc(var(--spacing) * 16) calc(var(--spacing) * 4);
+  align-items: center;
+  column-gap: calc(var(--spacing) * 2.5);
+  min-block-size: var(--o-hit);
+  padding-block: calc(var(--spacing) * 1);
+}
+.o-load-row b, .o-load-row b + span {
+  display: block;
+  white-space: nowrap;
+}
+.o-load-row b {
+  color: var(--o-ink);
+  font-size: var(--o-fs-meta);
+  font-weight: var(--o-weight-semibold);
+  line-height: var(--o-lh-meta);
+}
+.o-load[data-off] .o-load-row b { color: var(--o-graphite); }
+
+.o-load-row [data-line] svg {
+  display: block;
+  inline-size: calc(var(--spacing) * 14);
+  block-size: calc(var(--spacing) * 6.5);
+  overflow: visible;
+  color: var(--o-edge);
+}
+.o-load-row[data-lead] [data-line] svg { color: var(--load-lead); }
+.o-load-row [data-line] path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.o-load-row [data-line] path[data-fill] {
+  fill: currentColor;
+  stroke: none;
+  opacity: .18;
+}
+.o-load-row [data-line] circle {
+  fill: var(--o-ink);
+  stroke: var(--o-raised);
+  stroke-width: 1.5;
+}
+.o-load-row [data-line] line {
+  stroke: var(--o-line-strong);
+  stroke-width: 1.5;
+  stroke-dasharray: 1.5 3.5;
+  stroke-linecap: round;
+}
+
 .o-chart {
   min-inline-size: 0;
   padding: calc(var(--spacing) * 3);
