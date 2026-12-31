@@ -27,7 +27,7 @@ defmodule Ontic.Events.Linked do
 
   alias Ontic.{Events, Instances, Repo}
   alias Ontic.Events.{Filter, Message, Outgoing, Source, Subscription, Wish}
-  alias Ontic.Fleet.{AgentRpc, Served}
+  alias Ontic.Fleet.{AgentRpc, Served, Store}
   alias Ontic.Jobs.EventPoll
   alias Ontic.Runtime.Profiles
 
@@ -312,13 +312,15 @@ defmodule Ontic.Events.Linked do
 
   @doc """
   Whether a linked machine has shown a login to subscribe to. It answers from memory and looks
-  again in the background, at most every ten minutes.
+  again in the background, at most every ten minutes. It looks once a link is open, which at a
+  start comes last, so no look is spent on machines that nobody could ask yet.
   """
   @spec offered?() :: boolean()
   def offered? do
     {offered?, asked} = :persistent_term.get(memory(), {false, nil})
 
-    if not Profiles.native?() and (asked == nil or seconds() - asked >= @look_again_seconds) do
+    if not Profiles.native?() and (asked == nil or seconds() - asked >= @look_again_seconds) and
+         Enum.any?(Store.list(), &(&1.status == :online)) do
       :persistent_term.put(memory(), {offered?, seconds()})
       {:ok, _pid} = Task.start(fn -> look() end)
     end
