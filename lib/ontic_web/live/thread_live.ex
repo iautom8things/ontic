@@ -13369,14 +13369,33 @@ defmodule OnticWeb.ThreadLive do
             const at = y => document.elementFromPoint(box.left + box.width / 2, edge + y)?.closest(BLOCK)
             const block = box.top < edge && (at(8) || at(24) || at(40))
             const part = block && row.contains(block) ? block : null
-            return {row, id: row.id, top: box.top, part, partTop: part?.getBoundingClientRect().top}
+            return {
+              row, id: row.id, top: box.top, part, partTop: part?.getBoundingClientRect().top,
+              whole: box.top < edge ? this.wholeUnder(part || row, row, edge) : null
+            }
+          },
+          // What begins first under the one the header cuts, in the upper half of the view.
+          wholeUnder(cut, row, edge) {
+            let el = cut
+            for (let n = 0; n < 8 && el; n++) {
+              while (el !== row && !el.nextElementSibling) el = el.parentElement
+              el = el.nextElementSibling
+              if (!el || !el.getClientRects().length) continue
+              const {top} = el.getBoundingClientRect()
+              if (top > edge + this.readingHeight() / 2) return null
+              if (top >= edge) return {el, top}
+            }
+            return null
           },
           // Puts an anchor's row back where it was and returns what it held. A
           // Home row they settled is gone, so the next one takes its place, under
           // the header when the settled row began above it. After the page's
           // last row that is the one pulled in from beyond it, or the last left.
-          restore(anchor) {
+          // In a column of another width what the header cuts has other lines, so `wrapped` keeps
+          // what begins under it. All they read from there on then stays.
+          restore(anchor, wrapped = false) {
             if (!anchor) return null
+            const whole = wrapped && anchor.whole?.el.isConnected && anchor.whole
             let row = anchor.row.isConnected ? anchor.row : document.getElementById(anchor.id)
             let top = anchor.top
             if (!row && anchor.index >= 0) {
@@ -13386,7 +13405,9 @@ defmodule OnticWeb.ThreadLive do
             }
             if (!row && anchor.after) this.card = {id: anchor.after.id, seen: false}
             if (!row) return this.restore(anchor.after || anchor.under)
-            const delta = anchor.part?.isConnected
+            const delta = whole
+              ? whole.el.getBoundingClientRect().top - whole.top
+              : anchor.part?.isConnected
               ? anchor.part.getBoundingClientRect().top - anchor.partTop
               : row.getBoundingClientRect().top - top
             // The browser can have pulled the page to this very place. Then that is no pull to take back.
@@ -14034,7 +14055,7 @@ defmodule OnticWeb.ThreadLive do
               if (this.follows()) {
                 this.toEnd(false)
               } else if (this.held <= Date.now()) {
-                this.restore(this.colAnchor)
+                this.restore(this.colAnchor, true)
               }
               this.noteRows()
               this.drawPill()
