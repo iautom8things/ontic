@@ -1,11 +1,12 @@
-// The Machine section of a thread's workbench (ontic.web.shell.req.machine_section), here and on
-// a linked machine: one line while something waits, the last 10 minutes otherwise. Looking back
-// moves nothing and asks the server nothing. It follows the machine in sight, and asks for nothing
-// once the workbench is closed or an item is open.
+// The last 10 minutes of a machine on /instances and in a linked machine's sheet there
+// (ontic.web.shell.req.machine_section), and the one line a thread's workbench has on it. Looking
+// back moves nothing and asks the server nothing. The line asks for no reading.
 async (page, {act}) => {
   const misses = [], storageState = await page.context().storageState()
   const dir = await page.evaluate(() => window.__onticProofDir || ".")
-  const base = page.url(), section = "#thread-workbench[data-state=open] #thread-meters"
+  const base = page.url(), line = "#thread-workbench[data-state=open] #thread-meters-line"
+  const mine = "#instance-meters", theirs = "#peer-sheet-meters-sparebox"
+  let section = mine
 
   await act("seed-machine-section")
   for (const look of ["light", "dark", "tokyo-night"]) {
@@ -36,17 +37,41 @@ async (page, {act}) => {
         } else await tab.locator("#workbench-toggle").click()
         await tab.locator("#thread-workbench[data-state=open]").waitFor()
       }
+      // The page with the chart of this machine, or of the linked one.
+      const chart = async which => {
+        section = which
+        await tab.goto(new URL(which === mine ? "/instances" : "/instances?tab=machines&item=sparebox", base).href)
+        await tab.locator(".phx-connected " + which + " [data-lanes]").waitFor()
+        await tab.waitForTimeout(400)
+      }
       const heights = () => tab.locator(section + " [data-columns=cpu] [data-run]").evaluate(run => [...run.children].map(el => el.childElementCount))
       const newest = () => tab.locator(section + " [data-lanes]").evaluate(el => el.closest(".o-load").querySelector("[data-columns=cpu] [data-run]").lastChild.innerHTML)
-      const fits = async () => want(await tab.locator("#workbench-list").evaluate(el => el.scrollWidth <= el.clientWidth), "the list scrolls sideways")
+      const fits = async () => want(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways")
+      // One line, whole, with no chart and no reading asked for.
+      const calm = async name => {
+        const one = tab.locator(line)
+        await one.locator("[data-instance=" + name + "]").waitFor()
+        want(!await tab.locator("#thread-workbench [data-columns]").count(), "the workbench has a chart of " + name)
+        want(await one.evaluate(el => [...el.querySelectorAll("*")].every(e => e.scrollWidth <= e.clientWidth || getComputedStyle(e).overflow === "visible")), "the line cuts a word of " + name)
+        want(await tab.locator("#workbench-list").evaluate(el => el.scrollWidth <= el.clientWidth), "the list scrolls sideways")
+        want(!looks.includes(true), "the line of " + name + " asked for readings")
+        return one
+      }
       try {
         await go("/chat/lamp-room")
         if (stands) await tab.locator("#thread-workbench[data-state=open]").waitFor()
-        else {
-          want(!looks.includes(true), "the closed workbench asked for readings")
-          await open()
-        }
-        await tab.locator(section + " [data-instance=homebox]").waitFor()
+        else await open()
+        const one = await calm("homebox")
+        await one.getByText("Calm", {exact: true}).waitFor()
+        want((await one.boundingBox()).height < 60, "it takes more than a line: " + (await one.boundingBox()).height)
+        // The phone's menu, which opened the workbench, slides away first.
+        await one.scrollIntoViewIfNeeded()
+        await tab.waitForTimeout(700)
+        await shot("line")
+        await one.click()
+        await tab.waitForURL(/\/instances$/)
+
+        await chart(mine)
         await tab.locator(section + " [data-agent]").first().waitFor()
         await tab.locator(section).getByText("Calm", {exact: true}).waitFor()
         await tab.waitForFunction(at => document.querySelector(at + " [data-columns=cpu] [data-run] i"), section)
@@ -82,68 +107,44 @@ async (page, {act}) => {
         want(/^Now/.test(await said()), "End does not come back to now")
         want(sent === before, "looking back asked the server " + (sent - before) + " times")
         await lanes.blur()
-        // From the top, since a shorter list cannot stay scrolled as far.
-        await tab.locator("#workbench-list").evaluate(el => { for (let up = el; up; up = up.parentElement) up.scrollTop = 0 })
-        const button = await tab.locator("#thread-meters-compact").boundingBox()
-        await tab.locator("#thread-meters-compact").click()
-        await tab.locator("#thread-meters-line").waitFor()
-        want(!await tab.locator(section + " [data-meters]").count(), "Compact left the meters")
-        want(button.y === (await tab.locator("#thread-meters-compact").boundingBox()).y, "Compact moved under the pointer")
-        await shot("compact")
-        await tab.locator("#thread-meters-compact").click()
-        await tab.locator(section + " [data-meters]").waitFor()
-
         if (width === 1440 && look === "light") {
           // A long verdict keeps the agent's name and moves nothing below it.
           const top = async () => (await lanes.boundingBox()).y - (await tab.locator(section).boundingBox()).y, calm = await top()
           await act("machine-trouble")
-          await go("/chat/lamp-room")
+          await chart(mine)
           const name = tab.locator(section + " .o-load-says .o-load-name").first()
           await tab.locator(section).getByText("Work waits for memory").waitFor()
           want(await name.evaluate(el => el.clientWidth) >= 130, "the verdict cuts the agent's name short")
           want(Math.abs(await top() - calm) < 1, "a long verdict moves the charts")
           await shot("trouble")
-          await act("machine-calm")
           await go("/chat/lamp-room")
+          await tab.locator(line).getByText("Waits for memory").waitFor()
+          await shot("line-trouble")
+          await act("machine-calm")
+          await chart(mine)
           await tab.locator(section + " [data-agent]").first().waitFor()
 
           const first = await newest()
-          await tab.waitForFunction(was => document.querySelector("#thread-meters [data-columns=cpu] [data-run]").lastChild.innerHTML !== was, first, {timeout: 20000})
-          await tab.locator("#inspector-toggle").click()
-          await tab.waitForTimeout(900)
-          want(looks.at(-1) === false, "under the Inspector it still asks for readings")
+          await tab.waitForFunction(was => document.querySelector("#instance-meters [data-columns=cpu] [data-run]").lastChild.innerHTML !== was, first, {timeout: 20000})
         }
 
         looks.length = 0
         await go("/instances/sparebox/chat/triage-pm?workbench=all")
-        // The one thing that waits opens by itself, and the hidden list asks for nothing.
-        await tab.locator("#workbench-back").waitFor()
-        want(!looks.includes(true), "a hidden section asked for readings")
         await tab.locator("#workbench-back").click()
-        await tab.locator(section + " [data-instance=sparebox]").waitFor()
-        await tab.locator("#thread-meters-line").waitFor()
+        const far = await calm("sparebox")
         want(await tab.locator("#workbench-rows").isVisible(), "what waits is not there")
-        await tab.locator(section + " [data-pressure=stuck]").getByText("Waits for memory").waitFor()
-        want(await tab.locator(section + " h3").evaluate(el => [...el.parentElement.querySelectorAll("*")].every(e => e.scrollWidth <= e.clientWidth || getComputedStyle(e).overflow === "visible")), "the machine's name or state is cut")
-        await fits()
+        await far.getByText("Waits for memory").waitFor()
         await tab.waitForTimeout(400)
-        await shot("waits")
-        await tab.locator("#thread-meters-compact").click()
+        await shot("line-linked")
+        await chart(theirs)
         await tab.locator(section + " [data-agent]").first().waitFor()
-        await tab.locator("#thread-meters").scrollIntoViewIfNeeded()
         await fits()
         await shot("linked")
-        await tab.locator("#workbench-rows [phx-click=show]").first().click()
-        await tab.locator("#workbench-back").waitFor()
-        await tab.waitForTimeout(600)
-        want(looks.at(-1) === false, "an open item leaves the hidden section asking")
 
         if (look === "light") for (const when of ["early", "late"]) {
           // The words under the charts keep apart, also where the mark stands at an end.
           await act("machine-busy-" + when)
-          await go("/chat/lamp-room?workbench=all")
-          if (await tab.locator("#workbench-back").isVisible()) await tab.locator("#workbench-back").click()
-          if (await tab.locator("#thread-meters-compact").innerText() === "Expand") await tab.locator("#thread-meters-compact").click()
+          await chart(mine)
           const axis = tab.locator(section + " [data-axis]")
           await axis.getByText(/^busy since/).waitFor()
           const spans = await axis.locator("span").evaluateAll(all => all.map(el => [el.textContent, el.getBoundingClientRect().left, el.getBoundingClientRect().right]).sort((a, b) => a[1] - b[1]))
@@ -157,16 +158,13 @@ async (page, {act}) => {
           // One that sends its history has it at once, and keeps it out of reach.
           const there = async ways => {
             await act("sparebox-history" + ways)
-            await go("/instances/sparebox/chat/triage-pm?workbench=all")
-            if (await tab.locator("#workbench-back").isVisible()) await tab.locator("#workbench-back").click()
-            await tab.locator(section + " [data-instance=sparebox]").waitFor()
-            if (await tab.locator("#thread-meters-compact").innerText() === "Expand") await tab.locator("#thread-meters-compact").click()
+            await chart(theirs)
             await tab.waitForFunction(at => document.querySelectorAll(at + " [data-columns=cpu] [data-run] > :not([data-none])").length === 40, section)
           }
           const key = () => tab.locator(section + " .o-load-key-now").innerText()
           await there("")
           want(/3 others/.test(await key()), "the key does not count the others: " + await key())
-          await tab.locator("#thread-meters-lanes").scrollIntoViewIfNeeded()
+          await tab.locator(section + "-lanes").scrollIntoViewIfNeeded()
           await shot("there")
           await act("sparebox-away")
           await tab.locator(section).getByText("Offline").waitFor()

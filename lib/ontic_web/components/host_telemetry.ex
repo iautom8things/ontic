@@ -1,7 +1,7 @@
 defmodule OnticWeb.Components.HostTelemetry do
   @moduledoc """
-  The last 10 minutes of a machine and who works on it, drawn the same in a thread's workbench,
-  a machine's sheet and on /instances (ontic.web.shell.req.machine_section).
+  The last 10 minutes of a machine and who works on it, drawn the same in a machine's sheet and on
+  /instances (ontic.web.shell.req.machine_section), and one line on it in a thread's workbench.
   `OnticWeb.HostMeters` keeps it current and `OnticWeb.MachineView` has the words.
 
   The server writes how it is now. The page draws the columns, and what stands in `data-then`
@@ -21,43 +21,11 @@ defmodule OnticWeb.Components.HostTelemetry do
 
   attr :id, :string, required: true
   attr :machine, :string, required: true
-  attr :view, :map, required: true
-  attr :compact?, :boolean, required: true
-  attr :target, :any, required: true
-
-  @doc "The head of a thread's Machine section: the machine, and Compact or its verdict and Expand."
-  def section_head(assigns) do
-    ~H"""
-    <div class="flex min-h-(--o-hit) min-w-0 items-center gap-2 desk:min-h-(--o-row)">
-      <%!-- In a narrow workbench the verdict goes under the name, so neither is cut. --%>
-      <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
-        <h3 class="shrink-0 text-meta font-semibold text-ink-2">Machine</h3>
-        <.instance_tag name={@machine} variant={:pill} />
-        <.word :if={@compact?} said={MachineView.brief(@view)} tone={@view.tone} small />
-      </div>
-      <.button
-        id={@id <> "-compact"}
-        type="button"
-        intent={:tertiary}
-        size="xs"
-        phx-click="compact"
-        phx-value-on={to_string(!@compact?)}
-        phx-target={@target}
-        class="-mr-2 shrink-0"
-      >
-        {if @compact?, do: "Expand", else: "Compact"}
-      </.button>
-    </div>
-    """
-  end
-
-  attr :id, :string, required: true
-  attr :machine, :string, required: true
   attr :here?, :boolean, required: true
   attr :view, :map, required: true
 
-  @doc "The section in one line of figures beside the chart of what limits the machine."
-  def brief(assigns) do
+  @doc "How the machine of a thread is, in one line that opens the machine with its chart."
+  def line(assigns) do
     assigns =
       assign(assigns,
         said: MachineView.brief(assigns.view),
@@ -66,21 +34,26 @@ defmodule OnticWeb.Components.HostTelemetry do
       )
 
     ~H"""
-    <div id={@id <> "-line"} class="flex items-center justify-between gap-4 pb-2">
-      <div class="grid min-w-0 grid-cols-1 gap-0.5 text-meta">
-        <.says said={@said} view={@view} here?={@here?} machine={@machine} class="text-ink-2" />
-        <p class="flex flex-wrap gap-x-3 text-graphite tabular-nums">
-          <span
-            :for={{key, label} <- [cpu: "CPU", memory: "Memory", disk: "Disk"]}
-            class={!@view.away? && brief_tone(@tones[key])}
-            data-part={key}
-          >
-            {label} {MachineView.percent(@figures[key].share)}
-          </span>
-        </p>
-      </div>
-      <.columns id={@id <> "-mini"} part={@view.by} mini />
-    </div>
+    <.link
+      id={@id <> "-line"}
+      navigate={if @here?, do: "/instances", else: Remote.thread_path(@machine)}
+      title={"The last 10 minutes of #{@machine}"}
+      class="-mx-2 flex min-h-(--o-hit) min-w-0 flex-wrap items-center gap-x-2 rounded-md px-2 text-meta hover:bg-hover desk:min-h-(--o-row)"
+    >
+      <h3 class="shrink-0 font-semibold text-ink-2">Machine</h3>
+      <.instance_tag name={@machine} variant={:pill} />
+      <.word said={@said} tone={@view.tone} small />
+      <span class="ml-auto flex gap-x-3 text-graphite tabular-nums">
+        <span
+          :for={{key, label} <- [cpu: "CPU", memory: "Memory", disk: "Disk"]}
+          :if={key != :disk or @tones.disk != :quiet}
+          class={!@view.away? && brief_tone(@tones[key])}
+          data-part={key}
+        >
+          {label} {MachineView.percent(@figures[key].share)}
+        </span>
+      </span>
+    </.link>
     """
   end
 
@@ -265,7 +238,6 @@ defmodule OnticWeb.Components.HostTelemetry do
 
   attr :id, :string, required: true
   attr :part, :atom, required: true
-  attr :mini, :boolean, default: false
 
   defp columns(assigns) do
     ~H"""
@@ -273,7 +245,7 @@ defmodule OnticWeb.Components.HostTelemetry do
       id={"#{@id}-#{@part}"}
       phx-update="ignore"
       aria-hidden="true"
-      class={["o-load-columns", @mini && "o-load-mini"]}
+      class="o-load-columns"
       data-columns={@part}
     >
     </div>

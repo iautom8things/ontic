@@ -928,6 +928,7 @@ defmodule OnticWeb.Live.Shell do
   defp handle_info({:fleet_changed, name, :load}, socket) do
     strip = if socket.view == ThreadsLive, do: "threads-machines", else: "rail-machines"
     MachineGauge.reload(self(), strip, name, name |> Store.get() |> Remote.host_load())
+    OnticWeb.HostMeters.follow(self(), name)
     if socket.view == OnticWeb.InstancesLive, do: {:cont, socket}, else: {:halt, socket}
   end
 

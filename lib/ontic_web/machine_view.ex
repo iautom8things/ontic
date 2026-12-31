@@ -343,13 +343,8 @@ defmodule OnticWeb.MachineView do
 
   defp grown(_other), do: nil
 
-  @doc "The verdict in the few words of the compact section."
-  @spec brief(t()) :: %{mark: atom() | nil, word: String.t(), for: String.t() | nil, says: list()}
-  def brief(%{away?: true} = view),
-    do: %{verdict(view) | for: nil, says: ["Last heard #{Stamp.at(view.heard)}."]}
-
-  def brief(%{tone: :quiet} = view), do: verdict(view)
-
+  @doc "The verdict in the few words of a thread's line."
+  @spec brief(t()) :: %{mark: atom() | nil, word: String.t(), for: String.t() | nil}
   def brief(view) do
     verdict = verdict(view)
 
@@ -361,16 +356,7 @@ defmodule OnticWeb.MachineView do
         _busy -> verdict.word
       end
 
-    says =
-      case view do
-        %{part: :disk} -> most(view)
-        %{leads?: true, by: :cpu} -> [:lead, " takes #{percent(view.lead.took.cpu || 0.0)}"]
-        %{leads?: true, by: :memory} -> [:lead, " holds #{memory(view.lead.took.rss)}"]
-        %{tone: :stuck} -> most(view)
-        _nobody -> ["Nothing waits."]
-      end
-
-    %{verdict | word: word, for: if(view.tone == :ink, do: verdict.for), says: says}
+    %{mark: verdict.mark, word: word, for: if(view.tone == :ink, do: verdict.for)}
   end
 
   defp lasted(%{since: nil}), do: nil
