@@ -37,6 +37,9 @@ defmodule OnticWeb.FlowView do
   }
   @known_domains %{"work" => :work, "personal" => :personal}
 
+  # The room for the small picture in a card on the phone.
+  @mini_width 288
+
   @doc """
   Normalizes a local `%Ontic.Flows.Run{}` or remote peer flow map into a
   complete view model including grouped stages and precomputed mini-SVG
@@ -278,25 +281,23 @@ defmodule OnticWeb.FlowView do
 
     pill_h = 16
 
-    pill_w =
-      cond do
-        stage_count <= 1 -> 74
-        stage_count == 2 -> 60
-        true -> 48
-      end
-
     fork_span = if stage_count <= 2, do: 24, else: 18
     straight_span = if stage_count <= 2, do: 14, else: 10
     x_origin = 9
 
+    spans =
+      for lanes <- stage_lanes, do: if(length(lanes) > 1, do: fork_span, else: straight_span)
+
+    # What the pills may take together, so that a phone shows the picture at its whole size.
+    room = @mini_width - (x_origin + 4) - 2 * Enum.sum(spans) - 4 * (stage_count - 1) - 32
+    pill_widths = stage_lanes |> Enum.map(&mini_pill_width/1) |> fit(room)
+
     {columns, cursor_x} =
       visible
-      |> Enum.zip(stage_lanes)
+      |> Enum.zip([stage_lanes, spans, pill_widths] |> Enum.zip())
       |> Enum.with_index()
-      |> Enum.map_reduce(x_origin + 4, fn {{stage, lanes}, idx}, x_start ->
+      |> Enum.map_reduce(x_origin + 4, fn {{stage, {lanes, span, pill_w}}, idx}, x_start ->
         m = length(lanes)
-        parallel? = m > 1
-        span = if parallel?, do: fork_span, else: straight_span
         x_pill_l = x_start + span
         x_pill_r = x_pill_l + pill_w
         x_end = x_pill_r + span
@@ -683,7 +684,7 @@ defmodule OnticWeb.FlowView do
 
   defp mini_lanes_for_stage(%{steps: steps}) when length(steps) <= 3 do
     Enum.map(steps, fn step ->
-      mini_lane_spec(step.status, short_step_label(step.name))
+      mini_lane_spec(step.status, String.trim(step.name))
     end)
   end
 
@@ -775,14 +776,26 @@ defmodule OnticWeb.FlowView do
     }
   end
 
-  defp short_step_label(name) when is_binary(name) do
-    clean = String.trim(name)
+  # The glyph, the longest name in the stage and the round end. The page cuts a name that a
+  # wider font makes longer than this.
+  defp mini_pill_width(lanes) do
+    longest = lanes |> Enum.map(&String.length(&1.label)) |> Enum.max()
+    ceil(24 + longest * 6.4)
+  end
 
-    if String.length(clean) <= 7 do
-      clean
+  # The widest pills give way first, all to the same width.
+  defp fit(widths, room) do
+    if Enum.sum(widths) <= room do
+      widths
     else
-      String.slice(clean, 0, 6) <> "…"
+      cap = widths |> Enum.sort() |> cap(room)
+      Enum.map(widths, &min(&1, cap))
     end
+  end
+
+  defp cap([least | more] = widths, room) do
+    even = div(room, length(widths))
+    if least < even, do: cap(more, room - least), else: even
   end
 
   defp derive_stage_status(steps) do
@@ -885,11 +898,19 @@ defmodule OnticWeb.FlowView do
         if(c.failed > 0, do: "#{c.failed} failed"),
         if(c.running > 0, do: "#{c.running} running"),
         if(c.completed > 0, do: "#{c.completed} done"),
-        if(c.pending > 0, do: "#{c.pending} pending")
+        if(c.pending > 0, do: "#{c.pending} pending"),
+        step_names(view.stages)
       ]
       |> Enum.reject(&is_nil/1)
 
     Enum.join(parts, ", ")
+  end
+
+  defp step_names(stages) do
+    case for stage <- stages, step <- stage.steps, do: step.name do
+      [] -> nil
+      names -> "steps: " <> Enum.join(names, ", ")
+    end
   end
 
   defp sort_key(view) do

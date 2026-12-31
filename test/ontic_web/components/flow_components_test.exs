@@ -246,7 +246,45 @@ defmodule OnticWeb.Components.FlowComponentsTest do
 
     view = FlowView.present(run)
     assert length(view.mini.columns) == 3
-    assert view.mini.width <= 340
+    assert view.mini.width <= 288
+  end
+
+  @tag spec: "ontic.web.threads.req.cockpit_flows_and_peek"
+  test "flow_mini_svg/1 gives each pill its name's width while a phone has the room, and says every name" do
+    steps =
+      for {name, stage} <- [
+            {"Plan", 0},
+            {"Compare every old and new shelf list", 1},
+            {"Compare the harbour books", 1},
+            {"Go", 2}
+          ],
+          do: %Step{id: name, stage_index: stage, name: name, status: :pending, attempt: 1}
+
+    run = %Run{
+      id: "run-names",
+      title: "Shelves",
+      mode: :fan_out_join,
+      status: :running,
+      steps: steps
+    }
+
+    mini = FlowView.present(run).mini
+    [plan, compare, go] = Enum.map(mini.columns, & &1.pill_w)
+
+    assert mini.width in 280..288
+    assert go < plan and plan < compare
+
+    assert mini.aria_label =~
+             "Plan, Compare every old and new shelf list, Compare the harbour books"
+
+    titles =
+      (&FlowComponents.flow_mini_svg/1)
+      |> render_component(%{flow: run})
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("[data-flow-lane] title")
+      |> Enum.map(&LazyHTML.text/1)
+
+    assert Enum.map(steps, & &1.name) == titles
   end
 
   defp text(html, selector),

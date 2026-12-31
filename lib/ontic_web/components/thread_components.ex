@@ -214,17 +214,7 @@ defmodule OnticWeb.ThreadComponents do
           :if={@thread}
           class="flex min-w-0 items-center gap-x-1.5 overflow-x-clip text-meta text-graphite desk:order-last desk:basis-full @3xl:desk:pl-10 @max-3xl:desk:gap-x-1 @max-3xl:desk:text-caption max-desk:overflow-hidden max-desk:text-caption"
         >
-          <span
-            :if={@state?}
-            id="thread-state"
-            data-presence={@presence}
-            class={[
-              "shrink-0 font-semibold max-desk:shrink max-desk:truncate",
-              presence_ink(@presence)
-            ]}
-          >
-            {Presence.word(@presence)}
-          </span>
+          <.head_state :if={@state?} presence={@presence} class="max-desk:shrink max-desk:truncate" />
           <span
             :if={@state? && (@thread.record || @thread.helper_title)}
             aria-hidden="true"
@@ -1498,6 +1488,34 @@ defmodule OnticWeb.ThreadComponents do
   defp mode_pill(:ask), do: :ask
   defp mode_pill(mode) when mode in [:run_free, :gate_answered], do: :run_free
   defp mode_pill(_none), do: nil
+
+  @doc """
+  The presence word in a thread's header, here and on the page of a linked machine's thread. On
+  the phone and where its column is narrow it is the short word, as the count beside it says on
+  whom it waits, and its mark alone where that has no room either. A screen reader always has
+  the whole word.
+  """
+  attr :presence, :atom, required: true
+  attr :offline, :boolean, default: false, doc: "a machine out of reach colors no state"
+  attr :class, :any, default: nil
+
+  def head_state(assigns) do
+    [short | rest] = assigns.presence |> Presence.word() |> String.split(" ", parts: 2)
+    assigns = assign(assigns, short: short, rest: rest)
+
+    ~H"""
+    <span
+      id="thread-state"
+      data-presence={@presence}
+      class={["shrink-0 font-semibold", presence_ink(if !@offline, do: @presence), @class]}
+      phx-no-format
+    ><i aria-hidden="true" class={["hidden size-2 border border-current @max-[4rem]:inline-block", state_mark(@presence)]}></i><span class="@max-[4rem]:sr-only">{@short}<span :for={words <- @rest} class="max-desk:sr-only @max-[9rem]:sr-only"> {words}</span></span></span>
+    """
+  end
+
+  defp state_mark(:waiting), do: "rotate-45 rounded-2xs"
+  defp state_mark(presence) when presence in [:working, :stuck], do: "rounded-round bg-current"
+  defp state_mark(_quiet), do: "rounded-round"
 
   defp presence_ink(:working), do: "text-live-ink"
   defp presence_ink(:waiting), do: "text-turn-ink"
