@@ -12,6 +12,7 @@ defmodule Ontic.Tools.Watches do
 
   alias Ontic.{Agents, Messages, Operator, Watches}
   alias Ontic.Tools.Context
+  alias Ontic.Tools.Status.Elsewhere
   alias Ontic.Watches.Watch
 
   @impl Ontic.Tools
@@ -54,8 +55,8 @@ defmodule Ontic.Tools.Watches do
       ),
       tool(
         "watches.list",
-        "The active watches, soonest first: label, kind, runs so far, the next run, when each expires, and whether it is yours. A read: it changes nothing.",
-        %{}
+        "The active watches, soonest first: label, kind, runs so far, the next run, when each expires, and whether it is yours. A read: it changes nothing. Name instance for those on another of #{Ontic.Identity.display_name()}'s machines.",
+        %{"instance" => Elsewhere.instance()}
       ),
       tool(
         "watches.check_in",
@@ -98,9 +99,11 @@ defmodule Ontic.Tools.Watches do
   end
 
   # A work session reads no personal watch (ontic.domains.req.scoped_reads).
-  def call("watches.list", _args, %Context{} = ctx) do
-    mine = mine(ctx)
-    {:ok, %{watches: Enum.map(listed(ctx), &Watches.describe(&1, mine))}}
+  def call("watches.list", args, %Context{} = ctx) do
+    Elsewhere.read("watches.list", args, ctx, "watches", fn ->
+      mine = mine(ctx)
+      {:ok, %{watches: Enum.map(listed(ctx), &Watches.describe(&1, mine))}}
+    end)
   end
 
   def call("watches.check_in", args, %Context{} = ctx) do

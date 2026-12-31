@@ -33,11 +33,11 @@ defmodule Ontic.Tools.Routines.Saved do
 
   ## List
 
-  @doc "Every routine the session may see, prompts first."
-  @spec list(Context.t()) :: answer()
-  def list(%Context{} = ctx) do
-    prompts = Enum.filter(Schedules.list(), &visible?(&1, ctx))
-    commands = Enum.filter(CommandRoutines.list(), &visible?(&1, ctx))
+  @doc "Every routine the session may see, prompts first, and of those the ones that `seen?` lets through."
+  @spec list(Context.t(), (struct() -> boolean())) :: answer()
+  def list(%Context{} = ctx, seen? \\ &any/1) do
+    prompts = Enum.filter(Schedules.list(), &(visible?(&1, ctx) and seen?.(&1)))
+    commands = Enum.filter(CommandRoutines.list(), &(visible?(&1, ctx) and seen?.(&1)))
     sent = prompts |> Enum.map(& &1.id) |> Schedules.latest_runs()
     ran = commands |> Enum.map(& &1.id) |> CommandRoutines.latest_runs()
     slugs = Map.new(Agents.list(include_archived: true), &{&1.id, &1.slug})
@@ -98,17 +98,17 @@ defmodule Ontic.Tools.Routines.Saved do
   ## Read
 
   @doc "One command routine with its last runs, or one run with what it said and the end of its log."
-  @spec read(map(), Context.t()) :: answer()
-  def read(args, %Context{} = ctx) do
+  @spec read(map(), Context.t(), (struct() -> boolean())) :: answer()
+  def read(args, %Context{} = ctx, seen? \\ &any/1) do
     case {optional(args, "run_id"), optional(args, "routine_id")} do
       {nil, nil} ->
         {:error, "Pass routine_id or run_id."}
 
       {nil, id} ->
-        with {:ok, routine} <- command(id, ctx), do: {:ok, routine_page(routine)}
+        with {:ok, routine} <- command(id, ctx, seen?), do: {:ok, routine_page(routine)}
 
       {id, _routine_id} ->
-        with {:ok, run} <- run(id, ctx), do: {:ok, run_page(run, args)}
+        with {:ok, run} <- run(id, ctx, seen?), do: {:ok, run_page(run, args)}
     end
   end
 
@@ -336,18 +336,20 @@ defmodule Ontic.Tools.Routines.Saved do
   ## Which routine
 
   # A routine the session may not see reads like one that is not there.
-  defp command(id, ctx) do
+  defp command(id, ctx, seen? \\ &any/1) do
     with %Routine{deleted_at: nil} = routine <- CommandRoutines.get(id),
-         true <- visible?(routine, ctx) do
+         true <- visible?(routine, ctx) and seen?.(routine) do
       {:ok, routine}
     else
-      _hidden -> {:error, no_routine(id, ctx)}
+      _hidden -> {:error, no_routine(id, ctx, seen?)}
     end
   end
 
-  defp no_routine(id, ctx) do
+  defp any(_thing), do: true
+
+  defp no_routine(id, ctx, seen?) do
     with %Schedule{deleted_at: nil} = schedule <- Schedules.get(id),
-         true <- visible?(schedule, ctx) do
+         true <- visible?(schedule, ctx) and seen?.(schedule) do
       "\"#{schedule.name}\" sends a prompt. Only a command has a script, runs to read and controls here."
     else
       _hidden -> "No routine has that id."
@@ -355,10 +357,10 @@ defmodule Ontic.Tools.Routines.Saved do
   end
 
   # The test of a draft never saved belongs to no routine, and to the owner alone.
-  defp run(id, ctx) do
+  defp run(id, ctx, seen?) do
     with %Run{routine_id: routine_id} = run when is_binary(routine_id) <-
            CommandRoutines.get_run(id),
-         {:ok, _routine} <- command(routine_id, ctx) do
+         {:ok, _routine} <- command(routine_id, ctx, seen?) do
       {:ok, run}
     else
       _hidden -> {:error, "No routine has a run with that id."}

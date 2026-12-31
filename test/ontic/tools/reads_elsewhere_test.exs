@@ -9,7 +9,8 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
 
   import Ontic.ToolsHelpers, only: [session!: 2, ctx: 1]
 
-  alias Ontic.{Agents, Domains, FleetStub, Instances, Memory, Projects, Tools}
+  alias Ontic.{Agents, CommandRoutines, Domains, FleetStub, Flows, Instances, Memory, Projects}
+  alias Ontic.{PrWatcher, Repo, Schedules, Tools, Watches}
   alias Ontic.Fleet.{AgentRpc, Line}
 
   defmodule Board do
@@ -399,6 +400,167 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
     Ontic.ToolsHelpers.put_env(Ontic.Bw, boards: [stuck, {oak, :work}], impl: Board)
     assert {:error, "You can read no ticket" <> _} = there(ctx, "bw.show", %{"id" => "elm-1"})
   end
+
+  # What runs for a world's PM: a PR watch, a flow, a timer, a prompt and a command.
+  defp busy!(%{name: name, project: project, agent: agent}, domain) do
+    later = DateTime.add(DateTime.utc_now(), 3600)
+    at = DateTime.utc_now()
+
+    pr =
+      Repo.insert!(%PrWatcher.Watch{
+        repo_slug: "northwind/" <> String.downcase(name),
+        pr_number: 7,
+        domain: domain,
+        target_kind: :agent,
+        target_ref: agent.id,
+        status: :active,
+        checks_state: :failure,
+        details: %{
+          "checks" => [
+            %{
+              "name" => name <> " lint",
+              "state" => "failure",
+              "url" => "https://github.com/n/w/1"
+            }
+          ]
+        },
+        last_checked_at: at,
+        next_check_at: later,
+        expires_at: later
+      })
+
+    {:ok, flow} =
+      Flows.start_run(%{
+        title: name <> " audit",
+        mode: :sequential,
+        domain: domain,
+        project_id: project.id,
+        steps: [%{name: "read", prompt: "Read it."}]
+      })
+
+    timer =
+      Repo.insert!(%Watches.Watch{
+        kind: :interval,
+        status: :active,
+        domain: domain,
+        target_type: :agent,
+        target_id: agent.id,
+        project_id: project.id,
+        label: name <> " deploy",
+        prompt: "The words of the prompt.",
+        interval_seconds: 3600,
+        next_run_at: later
+      })
+
+    {:ok, prompt} =
+      Schedules.create(%{
+        "name" => name <> " brief",
+        "prompt" => "The words of the prompt.",
+        "agent_id" => agent.id,
+        "cron" => "30 8 * * 1-5"
+      })
+
+    {:ok, command} =
+      CommandRoutines.create(%{
+        "name" => name <> " nightly",
+        "script" => "make the-script",
+        "cron" => "47 4 * * *",
+        "domain" => to_string(domain),
+        "agent_id" => agent.id
+      })
+
+    run =
+      Repo.insert!(%CommandRoutines.Run{
+        routine_id: command.id,
+        trigger: "scheduled",
+        name: command.name,
+        script: command.script,
+        folder: "~",
+        time_limit_minutes: 10,
+        started_at: at,
+        finished_at: at,
+        outcome: "ok",
+        result: "All green"
+      })
+
+    %{
+      pr: pr.id,
+      flow: flow.id,
+      timer: timer.id,
+      prompt: prompt.id,
+      command: command.id,
+      run: run.id
+    }
+  end
+
+  @kept ~w(script left_out folder environment_names instruction log_path prompt mine)
+
+  test "what runs there reads as here, and only what is of the link's domain", c do
+    Ontic.TestEnv.put(Ontic.Watches, ready: true)
+    work = busy!(c.work, :work)
+    personal = busy!(c.personal, :personal)
+
+    asks = fn its ->
+      [
+        {"pr.status", %{"number" => 7}},
+        {"flows.status", %{"run_id" => its.flow}},
+        {"flows.status", %{"status" => "all"}},
+        {"watches.list", %{}},
+        {"routines.list", %{}},
+        {"routines.read", %{"routine_id" => its.command}},
+        {"routines.read", %{"run_id" => its.run}}
+      ]
+    end
+
+    link!([:work, :personal])
+
+    for domain <- [:work, :personal],
+        {tool, args} <- asks.(if(domain == :work, do: work, else: personal)) do
+      ctx = caller(c.s, domain)
+      assert {:ok, here} = here(ctx, tool, args)
+      assert {:ok, there} = there(ctx, tool, args)
+      assert %{"instance" => "annex"} = there
+      assert there |> Map.drop(~w(instance read_at)) |> without(@kept) == without(here, @kept)
+      refute inspect(there, printable_limit: :infinity) =~ ~r/words of the prompt|the-script/
+    end
+
+    assert {:ok, %{"prs" => [%{"failing_checks" => [%{"name" => "Oakfield lint"}]}]}} =
+             there(caller(c.s, :work), "pr.status", %{"repo" => "northwind/oakfield"})
+
+    for {only, seen, its, closed, hidden} <- [
+          {:work, c.work, work, c.personal, personal},
+          {:personal, c.personal, personal, c.work, work}
+        ] do
+      link!([only])
+      ctx = caller(c.s, only)
+
+      for {tool, args} <- asks.(its) do
+        assert {:ok, answer} = there(ctx, tool, args)
+        said = inspect(answer, limit: :infinity, printable_limit: :infinity)
+        assert said =~ ~r/#{seen.name}/i
+        refute said =~ ~r/#{closed.name}/i
+      end
+
+      for {tool, key, id} <- [
+            {"flows.status", "run_id", hidden.flow},
+            {"routines.read", "routine_id", hidden.command},
+            {"routines.read", "routine_id", hidden.prompt},
+            {"routines.read", "run_id", hidden.run}
+          ] do
+        none = Ecto.UUID.generate()
+        assert {:error, said} = there(ctx, tool, %{key => id})
+        assert {:error, nothing} = there(ctx, tool, %{key => none})
+        assert said == String.replace(nothing, none, id)
+      end
+    end
+  end
+
+  defp without(%{} = map, keys) do
+    for {key, value} <- map, key not in keys, into: %{}, do: {key, without(value, keys)}
+  end
+
+  defp without(rows, keys) when is_list(rows), do: Enum.map(rows, &without(&1, keys))
+  defp without(value, _keys), do: value
 
   test "an older Ontic there and a machine that may not be asked answer in words", c do
     link!([:work])

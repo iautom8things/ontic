@@ -15,6 +15,7 @@ defmodule Ontic.Tools.Flows do
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Harness.Models
   alias Ontic.Tools.Context
+  alias Ontic.Tools.Status.Elsewhere
 
   @max_preview 600
 
@@ -73,8 +74,9 @@ defmodule Ontic.Tools.Flows do
       ),
       tool(
         "flows.status",
-        "Inspect the live status, stage progress, and secret-screened step results of a flow run by run_id, or list active flow runs for your current thread or project when run_id is omitted.",
+        "Inspect the live status, stage progress, and secret-screened step results of a flow run by run_id, or list active flow runs for your current thread or project when run_id is omitted. Name instance for a flow on another of #{Ontic.Identity.display_name()}'s machines, or without run_id for all of them there in your domain.",
         %{
+          "instance" => Elsewhere.instance(),
           "run_id" =>
             str("Optional flow run UUID. Omit to list active runs for your thread or project."),
           "status" =>
@@ -138,7 +140,26 @@ defmodule Ontic.Tools.Flows do
     end
   end
 
-  def call("flows.status", args, %Context{} = ctx) do
+  def call("flows.status", args, %Context{} = ctx),
+    do: Elsewhere.read("flows.status", args, ctx, "flows", fn -> flows(args, ctx) end)
+
+  def call("flows.cancel", args, %Context{} = ctx) do
+    with {:ok, run_id} <- required(args, "run_id") do
+      case Flows.get_run(run_id) do
+        %Run{} = run ->
+          if visible?(run, ctx) do
+            do_cancel(run_id, optional(args, "reason"))
+          else
+            {:error, "Unknown flow run #{run_id}."}
+          end
+
+        nil ->
+          {:error, "Unknown flow run #{run_id}."}
+      end
+    end
+  end
+
+  defp flows(args, ctx) do
     case optional(args, "run_id") do
       run_id when is_binary(run_id) ->
         case Flows.get_run(run_id) do
@@ -154,13 +175,6 @@ defmodule Ontic.Tools.Flows do
         end
 
       nil ->
-        status_filter =
-          case optional(args, "status") do
-            "all" -> nil
-            nil -> :active
-            other -> other
-          end
-
         limit =
           case integer(args, "limit") do
             n when is_integer(n) and n >= 1 -> min(n, 50)
@@ -168,7 +182,7 @@ defmodule Ontic.Tools.Flows do
           end
 
         filters =
-          [status: status_filter, limit: limit]
+          [status: status(args), limit: limit]
           |> maybe_put_scope(ctx)
           |> maybe_put_domain(ctx)
 
@@ -182,22 +196,6 @@ defmodule Ontic.Tools.Flows do
            runs: Enum.map(runs, &render_run/1),
            total: length(runs)
          }}
-    end
-  end
-
-  def call("flows.cancel", args, %Context{} = ctx) do
-    with {:ok, run_id} <- required(args, "run_id") do
-      case Flows.get_run(run_id) do
-        %Run{} = run ->
-          if visible?(run, ctx) do
-            do_cancel(run_id, optional(args, "reason"))
-          else
-            {:error, "Unknown flow run #{run_id}."}
-          end
-
-        nil ->
-          {:error, "Unknown flow run #{run_id}."}
-      end
     end
   end
 
@@ -250,6 +248,20 @@ defmodule Ontic.Tools.Flows do
   end
 
   defp maybe_put_domain(filters, _ctx), do: filters
+
+  @doc "The `status` of `args` as `Ontic.Flows.list_runs/1` takes it."
+  @spec status(map()) :: :active | String.t() | nil
+  def status(args) do
+    case optional(args, "status") do
+      "all" -> nil
+      nil -> :active
+      other -> other
+    end
+  end
+
+  @doc "A flow run as `flows.status` tells of it."
+  @spec shown(Run.t()) :: map()
+  def shown(run), do: render_run(run)
 
   defp render_run(%Run{} = run) do
     steps = if is_list(run.steps), do: run.steps, else: []
