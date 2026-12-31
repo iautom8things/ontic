@@ -1536,7 +1536,12 @@ defmodule OnticWeb.Peer.OperatorController do
   defp key_focus(conn), do: ReadController.key_focus(conn.assigns[:peer_domains])
 
   defp known_entries(conn, page, thread),
-    do: RemoteThread.with_facts(page["entries"], key_focus(conn), RemoteThread.known(thread))
+    do:
+      RemoteThread.with_facts(
+        page["entries"],
+        key_focus(conn),
+        RemoteThread.known(thread, if(opened?(conn) and steps?(conn), do: Scope.reach(conn)))
+      )
 
   # The last line of what the turn thinks, once a second at most, and nil once the turn is over.
   defp maybe_thought(conn, s) do
@@ -1658,9 +1663,11 @@ defmodule OnticWeb.Peer.OperatorController do
           starter = text(params["starter"])
           files = files ++ picture(thread, params["picture"])
 
-          owner? = starter == nil and files == [] and not opened?(conn)
+          own? = starter == nil and files == []
+          # An opened thread starts no work for these words, and saves what they decide at full.
+          owner? = own? and (not opened?(conn) or steps?(conn))
 
-          case (owner? && instruct(conn, thread, mid, text)) || :conversation do
+          case (own? && not opened?(conn) && instruct(conn, thread, mid, text)) || :conversation do
             :conversation ->
               deliver(conn, thread, {mid, text, files, starter}, owner?)
 

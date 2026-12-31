@@ -1401,10 +1401,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp base(entry, type), do: %{"id" => entry.id, "type" => type, "at" => entry[:at]}
 
-  @doc "What `with_facts/3` starts from in `thread`: the repo that a pull request's number means."
-  @spec known(Thread.t()) :: map()
-  def known(%{project: %{repo_key: repo}}), do: %{repo: repo}
-  def known(_thread), do: %{}
+  @doc """
+  What `with_facts/3` starts from in `thread`: the repo that a pull request's number means, and
+  `reach` for a thread of an opened project whose link gets all of it, which the facts then go by.
+  """
+  @spec known(Thread.t(), Scope.reach()) :: map()
+  def known(thread, reach \\ nil)
+  def known(%{project: %{repo_key: repo}}, reach), do: %{repo: repo, reach: reach}
+  def known(_thread, reach), do: %{reach: reach}
 
   @doc """
   `entries` as JSON, each agent message with the facts it cites and the tickets it names, as
@@ -1432,7 +1436,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           uniq: true,
           do: ref
 
-    found = if focus == :none, do: %{}, else: Thread.facts(refs, nil, focus)
+    found = if focus == :none, do: %{}, else: Thread.facts(refs, nil, known[:reach] || focus)
     known = Map.merge(known, Map.new(refs, &{&1, fact_json(found[&1])}))
 
     keys =
