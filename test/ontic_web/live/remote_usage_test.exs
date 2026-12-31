@@ -83,7 +83,8 @@ defmodule OnticWeb.RemoteUsageTest do
     render_async(view)
 
     emit = fn event, data ->
-      send(owner, {:remote_thread, ref, {:data, sse(event, data)}})
+      told = if event == :closed, do: {:closed, {:status, data}}, else: {:data, sse(event, data)}
+      send(owner, {:remote_thread, ref, told})
       # The strip's own update follows the page's.
       render(view)
     end
@@ -244,13 +245,42 @@ defmodule OnticWeb.RemoteUsageTest do
   test "an open linked thread whose machine names no logins shows the one it sends", %{conn: conn} do
     here!([row("claude", "default", 91)])
     {view, emit} = open!(conn)
-    refute has_element?(view, "#toolbar-usage")
     assert rings(view) == []
+    # With no ring to tap, the icon opens the thread's Inspector and not this machine's page.
+    refute has_element?(view, "#toolbar-usage[href]")
+    view |> element("#toolbar-usage") |> render_click()
+    assert has_element?(view, "#thread-inspector")
 
     emit.("usage", usage("default", 13))
     assert [own] = rings(view)
     assert own =~ "on annex, 7d 13%"
     assert has_element?(view, "#toolbar-machine", "1 login")
+    refute has_element?(view, "#toolbar-usage")
+  end
+
+  @tag spec: ["ontic.web.shell.req.ring_machine", "ontic.web.threads.req.linked_first_line"]
+  test "when access ends the thread's page holds no login of that machine", %{conn: conn} do
+    here!([row("claude", "default", 91)])
+
+    {view, emit} = open!(conn)
+    logins!([usage("default", 12)])
+    emit.("usage", usage("default", 13))
+    assert [_own] = rings(view)
+    render_click(view, "inspect_tab", %{"tab" => "usage"})
+    assert view |> element("#thread-inspector") |> render() =~ "13%"
+
+    emit.(:closed, 403)
+    assert rings(view) == []
+    refute has_element?(view, "#toolbar-usage")
+    refute has_element?(view, "#thread-inspector")
+
+    # The next word of that machine's logins brings none back.
+    OnticWeb.Rail.refresh_fleet(view.pid)
+    Ontic.Fleet.Store.update("annex", & &1)
+    render_async(view)
+    assert rings(view) == []
+    render_click(view, "inspect_tab", %{"tab" => "usage"})
+    refute view |> element("#thread-inspector") |> render() =~ "%"
   end
 
   @tag spec: "ontic.web.shell.req.ring_machine"

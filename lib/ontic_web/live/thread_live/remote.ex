@@ -59,7 +59,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       folder_row: 1,
       permission_toggle: 1,
       edit_agent: 1,
+      empty_thread: 1,
       evidence_drawer: 1,
+      subagent_drawer: 1,
       helper_wait: 1,
       citation_mark: 1,
       call_line: 1,
@@ -763,6 +765,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "switching" => if(named?, do: switching(thread, session)),
       "next_switch" => login_for(ThreadLive.next_switch(thread, session), only),
       "new" => session == nil and match?(%Thread{record: %{title: nil}}, thread),
+      "plain" => Thread.plain?(thread),
       "may_lead" => OnticWeb.ThreadComponents.may_lead?(thread),
       "rests" => rests(thread, only),
       # Where a new thread opened from it would work, or nil (req.send_in_new_thread).
@@ -1296,6 +1299,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def fact_json(%{fact: fact} = loaded) do
     %{
       "text" => ThreadComponents.fact_label(loaded),
+      "value" => ThreadComponents.fact_value(fact),
       "now" => loaded.replacement,
       "state" => FactComponents.chip_state(fact),
       "marks" => FactComponents.marks(fact)
@@ -1494,12 +1498,15 @@ defmodule OnticWeb.ThreadLive.Remote do
       # Find in this thread while it is open, and what each entry this page drew says.
       search: nil,
       said: %{},
+      # The prompts of the owner that are cut or folded, whole, by id.
+      prompts: %{},
       # The cards of pull requests among them, by id (`RemotePullRequests`).
       cards: %{},
       # The turns that asked the owner something, by id (`open_questions/2`).
       asking: %{},
-      # The rows of those entries, oldest first.
+      # The rows of those entries, oldest first, and the newest turn among them that used a tool.
       rows: [],
+      last_run: nil,
       # The pictures, charts, widgets and files among them by id, as {state, entry}: :far from
       # the screen, {:waiting, order}, :reading, :failed or :ready. A page that is read again
       # asks for none twice.
@@ -1564,12 +1571,17 @@ defmodule OnticWeb.ThreadLive.Remote do
       usage: false,
       workbench: nil,
       activity: nil,
+      # The query of what Activity showed last, and of the last turn it showed.
+      left_on: nil,
+      left_turn: nil,
       # Ledger, Context or Artifacts while it is open, and whether Watch PR or Edit agent is.
       tab: nil,
       watching: false,
       editing: false,
       limits: nil,
       logins: [],
+      # Those of them that Usage lists, by the domain picked there.
+      picked: [],
       profiles: [],
       quota: nil,
       selected_profile: nil,
@@ -1876,11 +1888,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{said: said, newest: newest, rows: rows} = socket.assigns.remote
     times = for %{type: :agent, at: %DateTime{} = at} <- entries, do: at
     new = for entry <- entries, id = "entry-" <> entry.id, not is_map_key(said, id), do: id
+    rows = if where == :above, do: new ++ rows, else: rows ++ new
 
     socket
     |> keep_open(Enum.find(entries, &open?/1))
     |> put(
-      rows: if(where == :above, do: new ++ rows, else: rows ++ new),
+      rows: rows,
+      last_run: last_run(entries, rows, socket.assigns.remote.last_run),
       said:
         Enum.into(entries, said, &{"entry-" <> &1.id, {if(!open?(&1), do: &1[:text]), &1[:at]}}),
       newest: Enum.max(List.wrap(newest) ++ times, DateTime, fn -> nil end),
@@ -1890,11 +1904,27 @@ defmodule OnticWeb.ThreadLive.Remote do
           %{asked: [_ | _]} = run <- entries,
           into: socket.assigns.remote.asking,
           do: {run.id, run}
+        ),
+      prompts:
+        for(
+          %{clipped: true} = entry <- entries,
+          into: socket.assigns.remote.prompts,
+          do: {entry.id, entry}
         )
     )
     |> put_edited(entries, where)
     |> put_councils(entries)
     |> place_shown(entries)
+  end
+
+  # The newest turn on the page that used a tool, for Latest turn. An older one can change late.
+  defp last_run(entries, rows, run) do
+    runs = for %{type: :remote_run, label: "" <> _, id: id} <- entries, do: id
+
+    (runs ++ List.wrap(run))
+    |> Enum.max_by(fn id -> Enum.find_index(rows, &(&1 == "entry-" <> id)) || -1 end, fn ->
+      nil
+    end)
   end
 
   # What Diff offers as Last turn: the files of the newest turn, not of one further up.
@@ -2089,7 +2119,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     socket
-    |> put(rows: [], said: %{}, cards: %{}, asking: %{}, first_day: first, last_day: last)
+    |> put(rows: [], last_run: nil, said: %{}, cards: %{}, asking: %{})
+    |> put(first_day: first, last_day: last)
     |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"], earlier: false)
     |> put(newer: page["newer"] || :end, newer_loading: false, find: nil)
     |> put(jumps: socket.assigns.remote.jumps + 1)
@@ -2112,7 +2143,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp to_the_end(%{assigns: %{remote: remote}} = socket) do
     socket
-    |> put(rows: [], said: %{}, cards: %{}, asking: %{})
+    |> put(rows: [], last_run: nil, said: %{}, cards: %{}, asking: %{})
     |> put(newer: nil, newer_loading: false, earlier: false)
     |> put(jumps: remote.jumps + 1, returning: true)
     |> draw_kept(Store.page(remote.instance, remote.slug))
@@ -2332,11 +2363,29 @@ defmodule OnticWeb.ThreadLive.Remote do
   # The toolbar's strip and the panel draw that machine's logins, the thread's
   # first. The ring and the gauge draw the thread's alone, or none: this
   # machine's numbers are another account's.
+  # Once access ended there are none, also when that machine's next snapshot comes.
+  defp put_limits(%{assigns: %{remote: %{closed: true, instance: instance}}} = socket) do
+    link_strip(socket, %{machine: instance, profiles: [], active: nil})
+
+    put(socket,
+      limits: nil,
+      logins: [],
+      picked: [],
+      profiles: [],
+      quota: nil,
+      selected_profile: nil,
+      usage: false
+    )
+  end
+
   defp put_limits(%{assigns: %{remote: remote}} = socket) do
     %{instance: instance, thread: %{runs: runs}} = remote
     wall = OnticWeb.DomainFocus.wall(socket.assigns.domain_focus)
     logins = RemoteUsage.profiles(remote.limits, runs, instance, wall)
     own = RemoteUsage.own(logins, runs)
+    pin = socket.assigns[:usage_pin] || "auto"
+    thread = Map.put_new(remote.thread, :project, nil)
+    picked = own ++ (Quota.visible(logins, thread, pin) -- own)
 
     link_strip(socket, %{
       machine: instance,
@@ -2344,7 +2393,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       active: {runs[:harness], runs[:profile]}
     })
 
-    put(socket, logins: logins, profiles: own, quota: quota(own, logins, runs))
+    put(socket, logins: logins, picked: picked, profiles: own, quota: quota(own, logins, runs))
   end
 
   # The composer's gauge, by the numbers of the login the thread runs on there, with what the
@@ -2416,16 +2465,19 @@ defmodule OnticWeb.ThreadLive.Remote do
        cards: %{},
        asking: %{},
        councils: %{},
-       rows: []
+       rows: [],
+       last_run: nil
      )
      |> put(answered: %{})
      |> put(named: nil, started: nil, plan: [], thought: nil, offer: [], find: nil)
      |> put(counts: @no_counts, watching: false, editing: false)
      |> put(cursor: nil, search: nil, side: nil)
      |> put(health: nil, commands: [], mcp_refreshing: false)
-     |> put(whole_usage: nil, watches: nil, picker: nil)
+     |> put(whole_usage: nil, watches: nil, picker: nil, prompts: %{})
+     |> put(left_on: nil, left_turn: nil)
      |> put(thread: Map.merge(remote.thread, %{switch: nil, record: nil, cwd: nil, project: nil}))
      |> put(projects: nil)
+     |> put_limits()
      |> put_slash()
      |> put(newer: nil, newer_loading: false)
      |> put(status: nil, presence: :off, live: nil, work: [], waits: [], ended: nil, info: false)
@@ -3040,6 +3092,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           cards: %{},
           asking: %{},
           rows: [],
+          last_run: nil,
           newest: nil
         )
         |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"])
@@ -3299,6 +3352,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       # nil from a machine whose Ontic cannot edit it from here yet.
       agent_name: word(json["agent"]),
       new: json["new"] == true,
+      plain?: json["plain"] == true,
       may_lead: json["may_lead"] == true,
       new_thread: atom(json["new_thread"], [:folder, :worktree]),
       leads?: json["leads"] == true,
@@ -3429,7 +3483,13 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     entries =
       for entry <- decoded(entries, remote.instance) do
-        entry = entry |> filled(remote) |> seated(remote)
+        entry =
+          entry
+          |> filled(remote)
+          |> seated(remote)
+          |> Map.merge(shown_whole(remote, entry.id))
+          |> ThreadLive.shown_prompt()
+
         if entry.id in in_blocks, do: %{entry | render_blocks: true}, else: entry
       end
 
@@ -3454,6 +3514,14 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
     else
       entries
+    end
+  end
+
+  # A long prompt they opened stays whole when its row is drawn again.
+  defp shown_whole(%{prompts: prompts}, id) do
+    case prompts do
+      %{^id => %{expanded: true}} -> %{expanded: true}
+      _cut -> %{}
     end
   end
 
@@ -3489,8 +3557,15 @@ defmodule OnticWeb.ThreadLive.Remote do
     for {ref, %{"text" => text, "state" => state} = fact} <- facts, into: %{} do
       marks = for m <- fact["marks"] || [], mark = atom(m, @fact_marks), do: mark
 
-      {ref,
-       %{fact: %{state: state, marks: marks}, href: nil, text: text, replacement: fact["now"]}}
+      cited = %{
+        fact: %{state: state, marks: marks},
+        href: nil,
+        text: text,
+        replacement: fact["now"]
+      }
+
+      # What it says alone, which an older Ontic does not send.
+      {ref, if(value = word(fact["value"]), do: Map.put(cited, :value, value), else: cited)}
     end
   end
 
@@ -3897,7 +3972,16 @@ defmodule OnticWeb.ThreadLive.Remote do
           )
           |> read_turn()
 
-    socket |> open_call(params["call"]) |> open_work(params["work"])
+    left_on =
+      for key <- ~w(evidence call work)a,
+          "" <> _ = value <- [params[to_string(key)]],
+          do: {key, value}
+
+    socket
+    |> put(left_on: left_on)
+    |> then(&if(asked == "overview", do: &1, else: put(&1, left_turn: left_on)))
+    |> open_call(params["call"])
+    |> open_work(params["work"])
   end
 
   def activity(socket, _params), do: put(socket, activity: nil)
@@ -4493,10 +4577,17 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # Activity again turns from the evidence to the thread's work and back, as on a thread here.
+  # From another tab it comes back on what it was left on: the work, or a turn with what was
+  # open in it.
   def handle_event("inspect_tab", %{"tab" => "evidence"}, %{assigns: %{remote: remote}} = socket) do
-    overview? = match?(%{activity: %{asked: asked}} when asked != "overview", remote)
-    to = activity_path(remote, if(overview?, do: "overview", else: "latest"))
-    {:noreply, push_patch(socket, to: to)}
+    query =
+      case remote.activity do
+        nil -> remote.left_on
+        %{asked: "overview"} -> remote.left_turn
+        _turn -> [evidence: "overview"]
+      end
+
+    {:noreply, push_patch(socket, to: page_path(remote, query || [evidence: "latest"]))}
   end
 
   def handle_event("inspect_tab", %{"tab" => "usage"} = params, socket)
@@ -4518,6 +4609,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("inspect_tab", %{"tab" => tab}, socket) when tab in ["ledger", "context"],
     do:
       {:noreply, if(tab in tabs(socket.assigns.remote), do: open_tab(socket, tab), else: socket)}
+
+  def handle_event("usage_domain", %{"pin" => pin}, socket)
+      when pin in ~w(auto personal work all),
+      do:
+        {:noreply,
+         socket |> ThreadLive.usage_pin(pin) |> put(selected_profile: nil) |> put_limits()}
 
   def handle_event("open_pr_details", %{"id" => id}, socket),
     do: {:noreply, open_tab(socket, "ledger", %{pr_id: id})}
@@ -4548,18 +4645,15 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event(event, %{"id" => id}, socket) when is_map_key(@tab_acts, event),
     do: {:noreply, act(socket, "inspector", %{"do" => @tab_acts[event], "id" => id})}
 
-  def handle_event("toggle_inspector", _params, %{assigns: %{remote: %{tab: %{}}}} = socket),
-    do: {:noreply, put(socket, tab: nil)}
+  # It closes whatever stands there, and else opens Activity.
+  def handle_event("toggle_inspector", _params, %{assigns: %{remote: remote}} = socket) do
+    shut = put(socket, tab: nil, info: false, usage: false)
 
-  def handle_event("toggle_inspector", _params, socket) do
-    %{remote: remote} = socket.assigns
-
-    to =
-      if remote.activity,
-        do: Fleet.thread_path(remote.instance, remote.slug),
-        else: activity_path(remote, "latest")
-
-    {:noreply, push_patch(socket, to: to)}
+    cond do
+      remote.activity -> {:noreply, push_patch(shut, to: home(remote))}
+      inspecting?(remote) -> {:noreply, shut}
+      true -> {:noreply, push_patch(socket, to: activity_path(remote, "latest"))}
+    end
   end
 
   def handle_event("toggle_diff", _params, socket) do
@@ -4944,6 +5038,19 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   ## A message's menu (ontic.web.threads.req.linked_messages)
+
+  def handle_event("show_prompt", %{"id" => id}, socket) do
+    case socket.assigns.remote.prompts do
+      %{^id => entry} ->
+        cut = [:annotation, :prose, :clipped]
+        whole = entry |> Map.drop(cut) |> Map.put(:expanded, true) |> ThreadLive.shown_prompt()
+        prompts = Map.put(socket.assigns.remote.prompts, id, whole)
+        {:noreply, socket |> put(prompts: prompts) |> put_row(whole)}
+
+      _gone ->
+        {:noreply, socket}
+    end
+  end
 
   def handle_event("copy_reply", %{"id" => id}, socket) do
     case said_of(socket, id) do
@@ -6358,17 +6465,46 @@ defmodule OnticWeb.ThreadLive.Remote do
           </div>
           <OnticWeb.Inspector.usage
             now={@usage_now}
-            profiles={@remote.logins}
+            profiles={@remote.picked}
+            pin={assigns[:usage_pin] || "auto"}
             active={{@remote.thread.runs[:harness], @remote.thread.runs[:profile]}}
             selected={@remote.selected_profile}
             reveal={@remote.usage_reveal}
           />
         </.sheet>
-        <.remote_activity
-          :if={@remote.activity}
-          remote={@remote}
-          links={OnticWeb.Entities.linked(@remote.instance)}
-        />
+        <%!-- It keeps the place and the open folds of each turn, as on a thread here. --%>
+        <div
+          id="evidence-memory"
+          class="contents"
+          phx-hook="OnticWeb.ThreadLive.EvidenceMemory"
+          data-thread={@remote.instance <> "/" <> @remote.slug}
+          data-run={
+            @remote.activity &&
+              ((@remote.activity.run && @remote.activity.run.id) || @remote.activity.asked)
+          }
+          data-view={activity_view(@remote.activity)}
+        >
+          <.remote_activity
+            :if={@remote.activity}
+            remote={@remote}
+            links={OnticWeb.Entities.linked(@remote.instance)}
+          />
+          <.portal
+            :if={newer_turn?(@remote)}
+            id="latest-evidence-portal"
+            target="#evidence-jump"
+          >
+            <.button
+              id="latest-evidence"
+              size="sm"
+              intent={:tertiary}
+              phx-click={JS.focus(to: "#evidence-drawer")}
+              patch={activity_path(@remote, "latest")}
+            >
+              Latest turn
+            </.button>
+          </.portal>
+        </div>
         <.remote_council
           :if={@remote.council}
           remote={@remote}
@@ -6455,15 +6591,21 @@ defmodule OnticWeb.ThreadLive.Remote do
       <div
         id="thread"
         data-instance={@remote.instance}
-        data-inspector-open={
-          @remote.usage or @remote.info or @remote.activity != nil or @remote.tab != nil
-        }
+        data-inspector-open={inspecting?(@remote)}
         data-workbench={!@remote.closed}
         data-workbench-open={@remote.workbench != nil}
         data-diff-beside={@diff? and @diff_beside?}
         class="flex min-h-full flex-col"
       >
         <span id={"thread-seen-" <> @remote.key} phx-hook=".InView" hidden></span>
+        <%!-- A new thread lands in its composer, as on a thread here. --%>
+        <span
+          :if={@remote.thread[:new]}
+          id={"thread-focus-" <> @remote.key}
+          phx-mounted={JS.focus(to: "#composer-input")}
+          hidden
+        >
+        </span>
         <script :type={Phoenix.LiveView.ColocatedHook} name=".InView">
           export default {
             mounted() {
@@ -6483,6 +6625,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             permission?={@permission?}
             diff?={@diff?}
             asks={@asks}
+            waiting={@waiting}
           />
           <OnticWeb.WorkerComponents.thread_worker :if={@remote.worker} identity={@remote.worker.key}>
             <OnticWeb.WorkerComponents.remote_worker_object worker={@remote.worker} in_thread />
@@ -6629,6 +6772,13 @@ defmodule OnticWeb.ThreadLive.Remote do
                     @remote.earlier_turns == 0 and @remote.rows != []
                 } />
               </div>
+              <.empty_thread
+                :if={@holds == [] and !@running and empty?(@remote)}
+                mark={@remote.thread.mark}
+                name={if @remote.thread[:plain?], do: @remote.thread.name, else: @voice.name}
+                runs={@remote.thread.runs[:harness] && @remote.thread.runs}
+                line={first_line(@remote.thread)}
+              />
               <%!-- A message's menu is one listener on the page, as on a thread here. --%>
               <div
                 id="entries"
@@ -6834,6 +6984,8 @@ defmodule OnticWeb.ThreadLive.Remote do
               session={context(@remote)}
               slash={!@remote.thread[:shared?]}
               keep_row={!@remote.thread[:new]}
+              hint={@remote.said == %{}}
+              collapse_on_scroll
               new_thread={NewChild.note(@remote.thread[:new_thread])}
             >
               <:return>
@@ -6946,6 +7098,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   attr :diff?, :boolean, required: true
   attr :asks, :integer, required: true, doc: "how many holds wait here"
   attr :stands?, :boolean, required: true, doc: "the workbench stays open beside the text"
+  attr :waiting, :integer, required: true, doc: "what waits on the owner across threads"
 
   defp remote_header(assigns) do
     helper_label = assigns.remote.thread[:helper_label]
@@ -6969,9 +7122,15 @@ defmodule OnticWeb.ThreadLive.Remote do
       <.link
         navigate="/threads"
         id="thread-back"
+        aria-label={OnticWeb.ShellComponents.composer_threads_label(@waiting)}
         class="-ml-1 flex min-h-(--o-hit) min-w-(--o-hit) shrink-0 items-center rounded-md text-ink desk:hidden"
       >
         <.icon name="hero-chevron-left" class="size-5" /><span class="sr-only">Threads</span>
+        <span :if={@waiting > 0} class="mr-3 ml-1 inline-flex">
+          <OnticWeb.ShellComponents.badge id="thread-back-count">
+            {@waiting}
+          </OnticWeb.ShellComponents.badge>
+        </span>
       </.link>
       <.agent_mark
         id="thread-mark"
@@ -7156,12 +7315,8 @@ defmodule OnticWeb.ThreadLive.Remote do
         intent={:tertiary}
         size="sm"
         aria-label={"Activity, #{@active} active"}
-        aria-expanded={to_string(@remote.activity != nil)}
-        patch={
-          if @remote.activity,
-            do: Fleet.thread_path(@remote.instance, @remote.slug),
-            else: activity_path(@remote, "latest")
-        }
+        aria-expanded={to_string(inspecting?(@remote))}
+        phx-click="toggle_inspector"
         class={[
           "desk:@max-lg:-mx-1",
           (@asks > 0 or @ledger?) && "max-desk:hidden",
@@ -7511,6 +7666,39 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp ends?(remote), do: live?(remote) and not (remote.thread[:shared?] == true)
 
+  # Whether that machine's own page came and no conversation was ever held in the thread.
+  defp empty?(%{fresh: true, closed: false, offline: false, rows: [], cursor: nil} = remote) do
+    remote.newer == nil and remote.status == nil and not remote.late and
+      not remote.begins and remote.sending == %{} and remote.kept == %{}
+  end
+
+  defp empty?(_remote), do: false
+
+  # As `ThreadComponents.first_line/2` says it of a thread here.
+  defp first_line(%{plain?: true, project: nil}),
+    do: "Ask anything. If it turns into project work, it can move into that project."
+
+  defp first_line(%{record: %{title: nil}, project: nil}),
+    do: "Start a conversation. Your first message names this thread."
+
+  defp first_line(%{record: %{}} = thread), do: "Start a conversation with #{the(thread)}."
+
+  defp first_line(thread),
+    do: "No sessions with #{voice(thread).name} yet. Your first message starts one."
+
+  # Whether a turn after the one Activity shows is known here.
+  defp newer_turn?(%{activity: %{asked: asked, run: %{} = run}} = remote)
+       when asked not in ["latest", "overview"] do
+    is_binary(remote.newer) or (remote.last_run != nil and remote.last_run != run.id) or
+      (remote.status == :running and run[:done?] != false)
+  end
+
+  defp newer_turn?(_remote), do: false
+
+  # Whether something stands in the Inspector's place.
+  defp inspecting?(remote),
+    do: remote.usage or remote.info or remote.activity != nil or remote.tab != nil
+
   # Whether its Ledger holds something that waits or failed.
   defp ledger?(%{thread: thread, counts: counts}),
     do: "ledger" in (thread[:takes] || []) and counts.waiting + counts.failed > 0
@@ -7605,6 +7793,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     />
     """
   end
+
+  # What of a turn is open, for the place it keeps.
+  defp activity_view(%{detail: %{id: id}}), do: "call:" <> id
+  defp activity_view(%{work: %{work_id: id}}), do: "subagent:" <> id
+  defp activity_view(_list), do: "list"
 
   attr :remote, :map, required: true
   attr :links, :map, required: true
@@ -7707,6 +7900,18 @@ defmodule OnticWeb.ThreadLive.Remote do
       href={&activity_path(@remote, @remote.activity.run.id, &1)}
       back={activity_path(@remote, @remote.activity.run.id)}
       close={Fleet.thread_path(@remote.instance, @remote.slug)}
+    />
+    """
+  end
+
+  # Its program's own work on its own, when no turn there has steps to list it under.
+  defp remote_activity(%{remote: %{activity: %{work: %{}, state: state}}} = assigns)
+       when state != :loading do
+    ~H"""
+    <.subagent_drawer
+      drawer={work_view(@remote)}
+      close={Fleet.thread_path(@remote.instance, @remote.slug)}
+      href={work?(@remote) && (&work_path(@remote, @remote.activity.asked, &1))}
     />
     """
   end

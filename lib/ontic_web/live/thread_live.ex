@@ -1048,7 +1048,9 @@ defmodule OnticWeb.ThreadLive do
     |> read_quota(thread)
   end
 
-  defp usage_pin(socket, requested) do
+  @doc "Keeps the domain picked in Usage, as far as the focus shows it."
+  @spec usage_pin(Phoenix.LiveView.Socket.t(), String.t()) :: Phoenix.LiveView.Socket.t()
+  def usage_pin(socket, requested) do
     pin = Quota.pin(requested, OnticWeb.DomainFocus.wall(socket.assigns.domain_focus))
     previous = socket.assigns[:usage_pin] || "auto"
 
@@ -10745,19 +10747,11 @@ defmodule OnticWeb.ThreadLive do
           socket = remember_reply_text(socket, entry.id, entry[:text])
           {entry, socket}
 
-        %{type: :you, text: text} = entry, socket ->
-          {context, prose} =
-            text |> Asked.question() |> Composer.split_context(entry[:attachments] || [])
-
-          clipped = byte_size(prose) > 4096 and !entry[:expanded] and !Diagnose.fold(text)
-
+        %{type: :you} = entry, socket ->
           # Copy and Quote need the original prompt whenever the bubble differs.
-          if context || clipped || ThreadComponents.tight(prose) != prose do
-            preview = if clipped, do: String.byte_slice(prose, 0, 4096) <> "…", else: prose
-            shown = Map.merge(entry, %{annotation: context, prose: preview, clipped: clipped})
-            {shown, update(socket, :long_prompts, &Map.put(&1, entry.id, entry))}
-          else
-            {entry, socket}
+          case shown_prompt(entry) do
+            ^entry -> {entry, socket}
+            shown -> {shown, update(socket, :long_prompts, &Map.put(&1, entry.id, entry))}
           end
 
         entry, socket ->
@@ -10775,6 +10769,27 @@ defmodule OnticWeb.ThreadLive do
 
     {entries, socket}
   end
+
+  @doc """
+  A prompt as its bubble shows it: with what Ontic wrote of a page annotation apart, and one over
+  4 KB cut until it is `expanded`. Any other entry, and a prompt that shows whole, stays as it is.
+  """
+  @spec shown_prompt(map()) :: map()
+  def shown_prompt(%{type: :you, text: text} = entry) do
+    {context, prose} =
+      text |> Asked.question() |> Composer.split_context(entry[:attachments] || [])
+
+    clipped = byte_size(prose) > 4096 and !entry[:expanded] and !Diagnose.fold(text)
+
+    if context || clipped || ThreadComponents.tight(prose) != prose do
+      preview = if clipped, do: String.byte_slice(prose, 0, 4096) <> "…", else: prose
+      Map.merge(entry, %{annotation: context, prose: preview, clipped: clipped})
+    else
+      entry
+    end
+  end
+
+  def shown_prompt(entry), do: entry
 
   # Some harness transcripts only timestamp calls. A resumed session shares
   # the transcript, so use the latest session that had started at that time.
