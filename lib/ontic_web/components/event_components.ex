@@ -194,7 +194,9 @@ defmodule OnticWeb.Components.EventComponents do
         </div>
         <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-meta text-ink-2">
           <.domain_tag :if={@focus == :all} domain={@s.source.domain} />
-          <span class="min-w-0 wrap-anywhere">Wakes {@row.title}</span>
+          <span class="min-w-0 wrap-anywhere">
+            Wakes {@row.title}{if @s.crossing, do: ", which is personal"}
+          </span>
           <span class="min-w-0 text-graphite wrap-anywhere">
             {service(@s.source)}, {@s.source.workspace}
           </span>
@@ -260,6 +262,10 @@ defmodule OnticWeb.Components.EventComponents do
 
   defp end_words("unsubscribed"), do: "Unsubscribed"
   defp end_words("domain_changed"), do: "Ended, its place moved to the other domain"
+
+  defp end_words("crossing_closed"),
+    do: "Ended, work may not reach a personal place here any more"
+
   defp end_words("expired"), do: "Ended at its time"
   defp end_words("moved_away"), do: "Ended, its thread moved to another machine"
   defp end_words(reason), do: "Ended, " <> String.replace(reason || "no reason kept", "_", " ")
@@ -379,6 +385,10 @@ defmodule OnticWeb.Components.EventComponents do
               {service(@s.source)}, {@s.source.workspace}, as {@s.source.login}
             </span>
             <.domain_tag domain={@s.source.domain} />
+          </dd>
+          <dt :if={@s.crossing} class="text-graphite">Crosses</dt>
+          <dd :if={@s.crossing} id="subscription-crossing" class="text-ink">
+            Work messages reach a personal agent
           </dd>
           <dt class="text-graphite">Outside text</dt>
           <dd id="subscription-outside-text" class="text-ink">

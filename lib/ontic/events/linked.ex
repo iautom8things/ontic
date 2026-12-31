@@ -150,6 +150,7 @@ defmodule Ontic.Events.Linked do
       "id" => subscription.wish_id,
       "filter" => Map.take(subscription.filter, @spoken),
       "owner" => subscription.created_by_session_id == nil,
+      "crossing" => subscription.crossing,
       "text" => outside_text? or Map.has_key?(subscription.filter, "text_any")
     }
   end
@@ -180,6 +181,15 @@ defmodule Ontic.Events.Linked do
   end
 
   defp event(_row), do: []
+
+  @doc "Whether the link to the machine `name` serves work and personal, as this machine lists it."
+  @spec serves_both?(String.t()) :: boolean()
+  def serves_both?(name) do
+    case AgentRpc.peer(name) do
+      {:ok, %{allowed_domains: domains}} -> [:work, :personal] -- domains == []
+      {:error, _not_linked} -> false
+    end
+  end
 
   @doc "The name under which the source of a linked machine's login is kept here."
   @spec kept_login(String.t(), String.t()) :: String.t()
@@ -303,6 +313,7 @@ defmodule Ontic.Events.Linked do
   def tell(name, domain, params) do
     with {:ok, source} <- source(domain, params),
          {:ok, wishes} <- wishes(params["wishes"]) do
+      {wishes, closed} = open_to(name, wishes)
       {new, refused} = new(source, name, wishes)
       have = for id <- List.wrap(params["have"]), {:ok, id} <- [Ecto.UUID.cast(id)], do: id
 
@@ -311,7 +322,7 @@ defmodule Ontic.Events.Linked do
           Events.lock!()
           keep!(source, name, wishes, new)
           Repo.delete_all(from o in waiting(source.id, name), where: o.id in ^have)
-          answer(source, name, refused)
+          answer(source, name, refused || closed)
         end)
 
       {:ok, answer}
@@ -340,7 +351,8 @@ defmodule Ontic.Events.Linked do
             wish: id,
             filter: filter,
             text: wish["text"] == true,
-            owner?: wish["owner"] == true
+            owner?: wish["owner"] == true,
+            crossing?: wish["crossing"] == true
           }
 
     if length(wishes) == length(list),
@@ -349,6 +361,17 @@ defmodule Ontic.Events.Linked do
   end
 
   defp wishes(_other), do: {:error, "Send the wishes as a list of at most #{@most_wishes}."}
+
+  # Work for a personal place there goes only over a link that serves both, on this side too.
+  defp open_to(name, wishes) do
+    {crossing, others} = Enum.split_with(wishes, & &1.crossing?)
+
+    if crossing == [] or serves_both?(name),
+      do: {wishes, nil},
+      else:
+        {others,
+         "The link from #{Instances.name()} is for work alone, so no personal place hears it."}
+  end
 
   # An adapter may ask its service, so this comes before the transaction.
   defp new(source, name, wishes) do
@@ -378,7 +401,7 @@ defmodule Ontic.Events.Linked do
       )
     end
 
-    for wish <- new, wish = Map.delete(wish, :owner?) do
+    for wish <- new, wish = Map.drop(wish, [:owner?, :crossing?]) do
       Repo.insert!(
         struct!(Wish, Map.merge(wish, %{source_id: source.id, machine: name, asked_at: now})),
         on_conflict: :nothing

@@ -463,6 +463,9 @@ defmodule Ontic.Events do
   provider, workspace, login and filter, with string keys, and `machine` for a login of a
   linked one (`Ontic.Events.Linked`). The same wish again answers the
   subscription there is, a paused one too. Nothing that happened before counts.
+
+  With `crossing` true the owner, who was warned, points a work login at a personal place
+  (ontic.events.crossing). The other way round there is no such wish.
   """
   @spec subscribe(Watches.target(), String.t() | :owner, map()) ::
           {:ok, Subscription.t()} | {:error, String.t()}
@@ -474,7 +477,7 @@ defmodule Ontic.Events do
 
   def subscribe(target, by, args) do
     with :ok <- reachable(target),
-         domain = domain(target),
+         {:ok, domain} <- heard_domain(target, by, args, ""),
          {:ok, name, provider} <- provider(args["provider"]),
          {:ok, account} <- account(provider, domain, args),
          {:ok, filter} <- Filter.new(args["filter"] || %{}, provider.fields()),
@@ -486,15 +489,49 @@ defmodule Ontic.Events do
 
         source = Repo.get_by(Source, key) || Repo.rollback(not_connected(name))
         if not included?(source, filter), do: Repo.rollback(direct_off(name))
-        same(source, target, filter) || start!(source, target, filter, by)
+
+        same(source, target, filter) ||
+          start!(source, target, filter, by, args["crossing"] == true)
       end)
     end
+  end
+
+  # Whose logins `target` may hear: those of its own domain, or work for a personal place when the
+  # owner said so.
+  # copy: agent
+  defp heard_domain(target, by, %{"crossing" => true}, machine) do
+    cond do
+      by != :owner ->
+        {:error,
+         "An agent cannot point a work login at a personal place. #{Identity.display_name()} can do it on the Watches page."}
+
+      domain(target) != :personal ->
+        {:error, "This place is not personal, so nothing crosses."}
+
+      not crossable?(machine) ->
+        {:error, why(:crossing_closed)}
+
+      true ->
+        {:ok, :work}
+    end
+  end
+
+  defp heard_domain(target, _by, _args, _machine), do: {:ok, domain(target)}
+
+  @doc """
+  Whether work events of a login on `machine`, "" for this one, may reach a personal place here:
+  only while this machine serves both domains, and so does the link.
+  """
+  @spec crossable?(String.t()) :: boolean()
+  def crossable?(machine) do
+    [:work, :personal] -- Ontic.Instances.local_domains() == [] and
+      (machine == "" or Linked.serves_both?(machine))
   end
 
   # The login is of another machine, which says what it has and takes the wish.
   defp subscribe_there(target, by, machine, args) do
     with :ok <- reachable(target),
-         domain = domain(target),
+         {:ok, domain} <- heard_domain(target, by, args, machine),
          {:ok, logins} <- Linked.logins(machine, domain),
          {:ok, login} <- one_of(logins, machine, args),
          {:ok, filter} <- Filter.new(args["filter"] || %{}, login.filters),
@@ -509,7 +546,9 @@ defmodule Ontic.Events do
         source = Repo.get_by(Source, key) || struct!(Source, key)
         source = Repo.insert_or_update!(Ecto.Changeset.change(source, connected: true))
         Repo.after_commit(&used!/0)
-        same(source, target, filter) || start!(source, target, filter, by)
+
+        same(source, target, filter) ||
+          start!(source, target, filter, by, args["crossing"] == true)
       end)
     end
   end
@@ -706,7 +745,7 @@ defmodule Ontic.Events do
     |> Enum.find(&(&1.filter == filter))
   end
 
-  defp start!(source, {type, id}, filter, by) do
+  defp start!(source, {type, id}, filter, by, crossing?) do
     subscription =
       Repo.insert!(%Subscription{
         source_id: source.id,
@@ -714,6 +753,7 @@ defmodule Ontic.Events do
         target_id: id,
         created_by_session_id: if(by != :owner, do: by),
         wish_id: Ecto.UUID.generate(),
+        crossing: crossing?,
         filter: filter
       })
 
@@ -740,7 +780,12 @@ defmodule Ontic.Events do
     with {:ok, subscription} <- own(target, id),
          true <- subscription.status != :ended || {:error, "This subscription has ended."},
          source = Repo.get!(Source, subscription.source_id),
-         true <- !misfit(target, source) || {:error, "Its place cannot hear this service now."},
+         true <-
+           !misfit(subscription, source) || {:error, "Its place cannot hear this service now."},
+         true <-
+           (not subscription.crossing or by == :owner or (changes[:filter] || %{}) == %{}) ||
+             {:error,
+              "It brings work to a personal place, so only #{Identity.display_name()} can change what it hears."},
          {:ok, filter} <- changed_filter(subscription, source, changes[:filter] || %{}, by) do
       times = Map.take(changes, [:muted_until, :expires_at])
 
@@ -834,7 +879,7 @@ defmodule Ontic.Events do
   def resume(target, id) do
     with {:ok, subscription} <- own(target, id),
          source = Repo.get!(Source, subscription.source_id),
-         reason when is_nil(reason) <- misfit(target, source) do
+         reason when is_nil(reason) <- misfit(subscription, source) do
       change(target, id, [:paused], :starting, &EventPoll.now(&1.source_id))
     else
       {:error, _none} = error ->
@@ -1076,7 +1121,7 @@ defmodule Ontic.Events do
   @doc "Why the place of `subscription` may not hear its source any more, which ends it, or nil."
   @spec unfit(Subscription.t()) :: atom() | nil
   def unfit(%Subscription{} = subscription) do
-    reason = misfit({subscription.target_type, subscription.target_id}, subscription.source)
+    reason = misfit(subscription, subscription.source)
     if reason, do: finish([subscription], reason)
     reason
   end
@@ -1085,8 +1130,18 @@ defmodule Ontic.Events do
   @spec lock!() :: term()
   def lock!, do: Repo.advisory_lock!(@lock)
 
-  defp misfit(target, source),
-    do: gone(target) || if(domain(target) != source.domain, do: :domain_changed)
+  defp misfit(%{target_type: type, target_id: id, crossing: crossing?}, source) do
+    target = {type, id}
+    gone = gone(target)
+
+    cond do
+      gone -> gone
+      domain(target) == source.domain -> nil
+      not crossing? or source.domain != :work -> :domain_changed
+      crossable?(source.machine) -> nil
+      true -> :crossing_closed
+    end
+  end
 
   # The screening runs a program, so it comes before the transaction.
   defp save(%{error: error} = source, page, started, lapsed \\ []) do
@@ -1263,6 +1318,10 @@ defmodule Ontic.Events do
   end
 
   defp why(:moved_away), do: "this thread moved to another machine"
+
+  defp why(:crossing_closed),
+    do: "work reaches a personal place only where this machine, and the link, serve both domains"
+
   defp why(:domain_changed), do: "this place moved to the other domain"
   defp why(reason), do: Watches.why(reason)
 

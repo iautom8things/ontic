@@ -32,6 +32,7 @@ defmodule OnticWeb.SubscribeSheet do
     "text_any" => "",
     "subjects" => "",
     "actors" => "",
+    "crossing" => "",
     "mute" => "",
     "ends" => ""
   }
@@ -90,16 +91,16 @@ defmodule OnticWeb.SubscribeSheet do
     %{params | "resources" => Enum.uniq(params["resources"] ++ known), "more_resources" => more}
   end
 
-  # The agents of the login's domain, since no event crosses to the other one. An agent of a
-  # linked machine hears a login of this one alone.
+  # The agents of the login's domain, then for a work login the personal ones of this machine,
+  # when it serves both. An agent of a linked machine hears a login of this one alone.
   defp pick(socket, source) do
-    agents =
-      for agent <- socket.assigns.all,
-          agent.serves == source.domain,
-          source.machine == "" or not is_map_key(agent, :there),
-          do: agent
+    {own, others} = Enum.split_with(socket.assigns.all, &(&1.serves == source.domain))
+    own = for a <- own, source.machine == "" or not is_map_key(a, :there), do: a
+    crossing? = source.domain == :work and Events.crossable?(source.machine)
+    others = for a <- others, crossing?, not is_map_key(a, :there), do: %{a | domain: a.serves}
+    agents = own ++ others
 
-    default = Enum.find(agents, & &1.default?) || List.first(agents)
+    default = Enum.find(own, & &1.default?) || List.first(own)
 
     socket
     |> assign(
@@ -221,7 +222,9 @@ defmodule OnticWeb.SubscribeSheet do
   end
 
   def handle_event("pick_agent", %{"agent_id" => id}, socket),
-    do: {:noreply, assign(socket, agent_id: id, refusal: nil)}
+    do:
+      {:noreply,
+       socket |> assign(agent_id: id, refusal: nil) |> update(:params, &%{&1 | "crossing" => ""})}
 
   def handle_event("close", _params, socket) do
     send(self(), {:subscribe_sheet, :closed})
@@ -249,29 +252,46 @@ defmodule OnticWeb.SubscribeSheet do
 
   def handle_event("save", params, socket) do
     socket = assign(socket, params: read(params["subscribe"] || %{}))
-    %{source: source, agent_id: agent_id} = socket.assigns
+    source = socket.assigns.source
 
-    if agent = agent(socket.assigns) do
-      wish = %{
-        "provider" => source.provider,
-        "workspace" => source.workspace,
-        "login" => Events.Linked.login(source),
-        "machine" => source.machine,
-        "filter" => filter(socket.assigns)
-      }
+    agent = agent(socket.assigns)
 
-      {:noreply,
-       socket
-       |> assign(saving?: true, refusal: nil)
-       |> start_async(:subscribe, fn ->
-         case agent do
-           %{there: {machine, slug}} -> Remote.subscribe(machine, slug, source, wish["filter"])
-           _here -> Events.subscribe({:agent, agent_id}, :owner, wish)
-         end
-       end)}
-    else
-      {:noreply, assign(socket, refusal: "Pick the agent that these events wake.")}
+    cond do
+      agent == nil ->
+        {:noreply, assign(socket, refusal: "Pick the agent that these events wake.")}
+
+      crosses?(agent, source) and socket.assigns.params["crossing"] != "true" ->
+        {:noreply,
+         assign(socket, refusal: "Confirm that work messages will reach a personal agent.")}
+
+      true ->
+        subscribe(socket, agent)
     end
+  end
+
+  # The owner, warned, wants work to reach a personal agent.
+  defp crosses?(nil, _source), do: false
+  defp crosses?(agent, source), do: agent.serves != source.domain
+
+  defp subscribe(%{assigns: %{source: source, agent_id: agent_id}} = socket, agent) do
+    wish = %{
+      "provider" => source.provider,
+      "workspace" => source.workspace,
+      "login" => Events.Linked.login(source),
+      "machine" => source.machine,
+      "crossing" => crosses?(agent, source),
+      "filter" => filter(socket.assigns)
+    }
+
+    {:noreply,
+     socket
+     |> assign(saving?: true, refusal: nil)
+     |> start_async(:subscribe, fn ->
+       case agent do
+         %{there: {machine, slug}} -> Remote.subscribe(machine, slug, source, wish["filter"])
+         _here -> Events.subscribe({:agent, agent_id}, :owner, wish)
+       end
+     end)}
   end
 
   defp in_hours(typed, field) do
@@ -399,6 +419,28 @@ defmodule OnticWeb.SubscribeSheet do
               </p>
             </div>
 
+            <div
+              :if={crosses?(@agent, @source)}
+              id="subscribe-crossing"
+              class="grid min-w-0 gap-2 rounded-xl border border-line bg-well p-3"
+            >
+              <p class="text-body-sm text-ink">
+                Work messages will reach a personal agent. What {@agent.name} hears goes to the
+                service its login runs on and stays in its personal conversation on this machine.
+              </p>
+              <.choice_list id="subscribe-crossing-confirm" multiple>
+                <.radio_card
+                  id="subscribe-crossing-yes"
+                  name="subscribe[crossing]"
+                  value="true"
+                  label="Let work messages reach it"
+                  checked={@params["crossing"] == "true"}
+                  multiple
+                  in_list
+                />
+              </.choice_list>
+            </div>
+
             <.async_result :let={choices} assign={@choices}>
               <:loading>
                 <p
@@ -419,7 +461,7 @@ defmodule OnticWeb.SubscribeSheet do
 
             <p id="subscribe-headline" class="text-body-sm text-ink-2 wrap-anywhere">
               Listens for:
-              <span class="font-semibold text-ink">{@headline}</span><span :if={@agent}>, and wakes {@agent.name}, {if @source.domain == :work, do: "Work", else: "Personal"}</span>
+              <span class="font-semibold text-ink">{@headline}</span><span :if={@agent}>, and wakes {@agent.name}, {if @agent.serves == :work, do: "Work", else: "Personal"}</span>
             </p>
             <.refusal :if={@refusal} id="subscribe-refusal">{@refusal}</.refusal>
           </div>

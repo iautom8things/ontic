@@ -50,6 +50,8 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 
 **The text waits with the event.** A place looks for words, so it needs the text once. Asking the service again for each event would cost a second request, and an event that is gone there by then would be lost. So a copy with its secrets taken out waits until the other machine has it, 14 days at most.
 
+**Work may wake a personal place, when the owner says so.** Both are the owner's, and some want one agent for all of it. So it takes the owner, a warning and a machine that serves both. An agent cannot do it, since a public channel could then talk one into it. Personal never wakes work.
+
 **PR watches stay as they are.** They have their own table and their own way to wake.
 
 ## Decided against
