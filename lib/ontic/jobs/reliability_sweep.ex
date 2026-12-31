@@ -24,6 +24,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
 
   alias Ontic.Jobs.{
     DecisionAnswer,
+    EventPoll,
     HoldDeliveryReconcile,
     PeerOutboxDrain,
     PmHandoffSweep,
@@ -65,6 +66,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     * command runs nobody follows, their unsent messages and routines without a tick,
       which report nothing here (`Ontic.CommandRoutines.Reconcile.sweep/1`);
     * GitHub accounts with active PR watches missing a live `PrWatchPoll`;
+    * event sources that somebody listens to missing a live `EventPoll`;
     * non-archived snoozed threads missing a live `SnoozeWake`;
     * answers to decisions that are past their time (`DecisionAnswer`);
     * stale interrupted `House.Run` placeholder rows;
@@ -87,6 +89,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
           schedules: map(),
           pr_accounts: [String.t()],
           pr_merged: [String.t()],
+          event_sources: [String.t()],
           snoozes: [String.t()],
           house: map(),
           ship_holds: [String.t()],
@@ -103,6 +106,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     Ontic.CommandRoutines.Reconcile.sweep(now)
     pr_accounts = sweep_pr_watches(now)
     pr_merged = PrWatcher.reconcile_pending_merges(now)
+    event_sources = EventPoll.reconcile()
     snoozes = SnoozeWake.reconcile_boot(now: now).inserted
     DecisionAnswer.reconcile_boot(now: now)
     house = House.reconcile_interrupted(now: now, stale_seconds: 300)
@@ -127,6 +131,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
       schedules: schedules,
       pr_accounts: pr_accounts,
       pr_merged: pr_merged,
+      event_sources: event_sources,
       snoozes: snoozes,
       house: house,
       ship_holds: ship_holds,
@@ -178,6 +183,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
          schedules: s,
          pr_accounts: pr,
          pr_merged: pr_merged,
+         event_sources: event_sources,
          snoozes: sn,
          house: h,
          ship_holds: ship_holds,
@@ -190,7 +196,8 @@ defmodule Ontic.Jobs.ReliabilitySweep do
        }) do
     w.expired > 0 or w.inserted != [] or w.released != [] or
       s.reclaimed != [] or s.caught_up != [] or s.missed != [] or s.scheduled != [] or
-      pr != [] or pr_merged != [] or sn != [] or h.reconciled_runs > 0 or h.requeued_jobs != [] or
+      pr != [] or pr_merged != [] or event_sources != [] or sn != [] or h.reconciled_runs > 0 or
+      h.requeued_jobs != [] or
       ship_holds != [] or pm_handoffs or promises != [] or hold_deliveries or
       outbox.expired > 0 or outbox.scheduled != [] or remote_watches != [] or
       flows.harvested != [] or flows.enqueued != []
