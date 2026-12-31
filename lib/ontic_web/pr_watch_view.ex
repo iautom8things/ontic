@@ -348,6 +348,7 @@ defmodule OnticWeb.PrWatchView do
     target_scope_label =
       case filters["target"] do
         "" -> nil
+        "peer:" <> _ = key -> linked_target_label(key, watcher_options)
         key -> target_label_for_key(key, ctx)
       end
 
@@ -2915,6 +2916,15 @@ defmodule OnticWeb.PrWatchView do
     from s in Ontic.Sessions.Session,
       where: s.kind == :worker and s.status != :ended and not is_nil(s.ticket_ref),
       select: s.ticket_ref
+  end
+
+  # A thread of a linked machine goes by the name its watches came with.
+  defp linked_target_label(key, options) do
+    case {List.keyfind(options, key, 1), String.split(key, ":", parts: 4)} do
+      {{name, _key}, _parts} -> name
+      {nil, ["peer", instance, _kind, _ref]} -> "a thread on #{instance}"
+      _other -> nil
+    end
   end
 
   defp target_label_for_key("agent:" <> id, ctx), do: resolve_target({:agent, id}, ctx).name

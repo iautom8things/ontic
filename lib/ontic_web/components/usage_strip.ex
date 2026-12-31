@@ -8,8 +8,8 @@ defmodule OnticWeb.UsageStrip do
   one. An open linked thread pushes the same logins with its own first (`linked`).
   The two are kept apart, so neither undoes the other. While linked machines exist
   (`cap?`) a cap names the machine above the rings, and `away` says in its tooltip
-  when one out of reach was last heard. A linked machine with no rings shows no Usage
-  icon, since that opens this machine's page. An account signed in under two profiles
+  when one out of reach was last heard. With no rings an open linked thread's Usage icon
+  opens Inspector Usage, and a picked machine has none, since /usage is this machine's. An account signed in under two profiles
   is one ring and one login in the count (`Ontic.Logins.one_reading_each/2`).
 
   The rings keep one order, by program and then account, whatever order the readings
@@ -89,6 +89,16 @@ defmodule OnticWeb.UsageStrip do
           navigate="/usage"
           tone={if @current, do: :primary, else: :quiet}
         />
+        <.icon_button
+          :if={@rings == [] and @machine != nil and @opens == :thread}
+          id="toolbar-usage"
+          label={"Usage on #{@machine}"}
+          title={"Usage on #{@machine}"}
+          icon={OnticWeb.Nav.place(:usage).icon}
+          phx-click="inspect_tab"
+          phx-value-tab="usage"
+          tone={:quiet}
+        />
         <OnticWeb.Inspector.rings
           profiles={@rings}
           placement={@opens}
@@ -116,6 +126,10 @@ defmodule OnticWeb.UsageStrip do
     do: {assigns.profiles, :thread, assigns.active}
 
   defp whose(%{machine: nil} = assigns), do: {assigns.profiles, assigns.placement, nil}
+
+  # A linked thread whose machine shares it no more: no ring, and no Usage to open.
+  defp whose(%{machine: machine, linked: %{machine: machine, active: nil}}),
+    do: {[], :linked, nil}
 
   defp whose(%{machine: machine, linked: %{machine: machine} = linked}),
     do: {linked.profiles, :thread, linked.active}

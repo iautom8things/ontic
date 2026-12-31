@@ -873,6 +873,18 @@ defmodule OnticWeb.PrsLiveTest do
     refute has_element?(view, "#pr-row-#{local_watch.id}")
     assert has_element?(view, "#pr-row-annex--remote-pw-1")
 
+    # From a thread of annex: what it watches, under its name, and nothing for another one.
+    for {ref, name, there?} <- [
+          {"remote-pm", "Billing PM", true},
+          {"none", "a thread on annex", false}
+        ] do
+      query = URI.encode_query(instance: "annex", target: "peer:annex:agent:" <> ref)
+      {:ok, narrowed, _html} = live(conn, "/prs?" <> query)
+      render_async(narrowed)
+      assert has_element?(narrowed, "#prs-target-scope", name)
+      assert has_element?(narrowed, "#pr-row-annex--remote-pw-1") == there?
+    end
+
     # Remote check_now and stop route to peer operator RPC!
     render_click(view, "check_now_watch", %{"id" => "annex--remote-pw-1"})
 

@@ -205,7 +205,9 @@ defmodule OnticWeb.LinkedTabsTest do
     assert has_element?(view, "#ledger-commitment-#{c.promise.id}", "Tell the crew")
     assert has_element?(view, "#ledger-watch-#{c.watch.id}", "Look at the tunnel")
     assert has_element?(view, "#ledger-pr-watches", "Dig the tunnel")
-    assert has_element?(view, "#ledger-pr-all[href='/prs?instance=annex']")
+    # All of them, narrowed to what annex watches for this thread.
+    mine = URI.encode_www_form("peer:annex:agent:#{c.s.pm.id}")
+    assert has_element?(view, "#ledger-pr-all[href='/prs?instance=annex&target=#{mine}']")
     refute render(view) =~ "secret"
 
     view |> element("#ledger-watch-keep-#{c.watch.id}") |> render_click()

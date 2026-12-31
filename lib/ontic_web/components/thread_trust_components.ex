@@ -1620,7 +1620,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         {:thread, id} -> "/prs?target=thread:" <> id
         {:agent, id} -> "/prs?target=agent:" <> id
         {:worker, ref} -> "/prs?target=worker:" <> ref
-        false -> "/prs?" <> URI.encode_query(instance: assigns.linked)
+        false -> linked_prs_href(assigns.linked, assigns.thread[:watch])
         _ -> "/prs"
       end
 
@@ -1966,6 +1966,12 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <% end %>
     </div>
     """
+  end
+
+  # That machine's pull requests, and of those the ones it watches for this thread.
+  defp linked_prs_href(instance, watch) do
+    target = if watch, do: [target: "peer:#{instance}:#{watch}"], else: []
+    "/prs?" <> URI.encode_query([instance: instance] ++ target)
   end
 
   # This machine does not know a linked thread, which alone watches its pull requests.

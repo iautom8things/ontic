@@ -2319,6 +2319,8 @@ defmodule OnticWeb.ThreadComponents do
     refusals ++ if(live, do: ["Switching ends this session after its turn."], else: [])
   end
 
+  defp and_list([name]), do: name
+
   defp and_list(names) do
     {init, [last]} = Enum.split(names, -1)
     Enum.join(init, ", ") <> " and " <> last
@@ -4270,17 +4272,18 @@ defmodule OnticWeb.ThreadComponents do
   its value cut at 28 characters.
   """
   @spec prose_label(map() | nil) :: String.t() | nil
-  # Another machine's fact, whose source opens nothing here, reads its text.
+  # Another machine's fact, whose source opens nothing here, reads its value, or all of its
+  # words from an older Ontic.
+  def prose_label(%{value: "" <> _ = value, text: _}), do: short_value(value)
   def prose_label(%{text: text}), do: text
   def prose_label(%{source: %{label: label, at: %DateTime{} = at}}), do: "#{label}, #{day(at)}"
   def prose_label(%{agent: agent, at: at}) when is_binary(agent), do: "#{agent}, #{day(at)}"
 
-  def prose_label(%{fact: fact}) when is_map(fact) do
-    value = fact_value(fact)
-    if String.length(value) > 28, do: String.slice(value, 0, 27) <> "…", else: value
-  end
-
+  def prose_label(%{fact: fact}) when is_map(fact), do: fact |> fact_value() |> short_value()
   def prose_label(_fact), do: nil
+
+  defp short_value(value),
+    do: if(String.length(value) > 28, do: String.slice(value, 0, 27) <> "…", else: value)
 
   defp day(%DateTime{} = at), do: Calendar.strftime(Ontic.Stamp.local(at), "%b %-d")
   defp day(%NaiveDateTime{} = at), do: Calendar.strftime(Ontic.Stamp.local(at), "%b %-d")
@@ -7367,11 +7370,13 @@ defmodule OnticWeb.ThreadComponents do
   defp replacement_value(%{replacement: value}), do: value
   defp replacement_value(_), do: nil
 
-  defp fact_value(%{value_text: text}) when is_binary(text) and text != "", do: text
+  @doc "What a fact says, without what it is about."
+  @spec fact_value(map()) :: String.t()
+  def fact_value(%{value_text: text}) when is_binary(text) and text != "", do: text
 
-  defp fact_value(%{object_node: %{name: name}}) when is_binary(name), do: name
-  defp fact_value(%{value: value}) when is_binary(value), do: value
-  defp fact_value(%{ref: ref}), do: ref
+  def fact_value(%{object_node: %{name: name}}) when is_binary(name), do: name
+  def fact_value(%{value: value}) when is_binary(value), do: value
+  def fact_value(%{ref: ref}), do: ref
 
   @doc false
   def fact_glyph(%{fact: %{subject: %{kind_key: key}}}) when is_binary(key) do
@@ -9374,8 +9379,20 @@ defmodule OnticWeb.ThreadComponents do
       )
 
     if empty_since?(assigns.since),
-      do: empty_thread(assigns),
+      do: empty_here(assigns),
       else: since_box(assigns)
+  end
+
+  defp empty_here(%{thread: thread} = assigns) do
+    assigns =
+      assign(assigns,
+        mark: thread.mark,
+        name: if(Thread.plain?(thread), do: Thread.title(thread), else: thread.name),
+        runs: thread.runs && Map.put(thread.runs, :effort, runs_effort(thread)),
+        line: first_line(thread, assigns.since.project)
+      )
+
+    empty_thread(assigns)
   end
 
   @doc """
@@ -9385,35 +9402,32 @@ defmodule OnticWeb.ThreadComponents do
   @spec empty_since?(map()) :: boolean()
   def empty_since?(since), do: is_nil(since.last) and since_items(since.list) == []
 
-  defp empty_thread(assigns) do
+  @doc "A thread with no message yet: whose it is, what it runs on and a first `line`."
+  attr :mark, :any, required: true
+  attr :name, :string, required: true
+  attr :runs, :map, default: nil
+  attr :line, :string, required: true
+
+  def empty_thread(assigns) do
     ~H"""
     <section
       id="thread-empty"
       aria-label="New conversation"
       class="flex flex-1 flex-col items-center justify-center gap-1.5 px-4 py-10 text-center"
     >
-      <.agent_mark
-        mark={@thread.mark}
-        size={56}
-        harness={@thread.runs && @thread.runs.harness}
-        class="mb-2"
-      />
-      <p class="text-body font-semibold text-ink">
-        {if Thread.plain?(@thread), do: Thread.title(@thread), else: @thread.name}
-      </p>
+      <.agent_mark mark={@mark} size={56} harness={@runs && @runs.harness} class="mb-2" />
+      <p class="text-body font-semibold text-ink">{@name}</p>
       <.runs_on
-        :if={@thread.runs}
+        :if={@runs}
         id="thread-empty-runs"
-        harness={@thread.runs.harness}
-        model={@thread.runs.model}
-        effort={runs_effort(@thread)}
-        profile={@thread.runs.profile}
-        domain={@thread.runs.domain}
+        harness={@runs.harness}
+        model={@runs.model}
+        effort={@runs[:effort]}
+        profile={@runs.profile}
+        domain={@runs.domain}
         class="text-meta text-graphite"
       />
-      <p id="since-first" class="mt-2 max-w-(--o-measure) text-body-sm text-ink-2">
-        {first_line(@thread, @since.project)}
-      </p>
+      <p id="since-first" class="mt-2 max-w-(--o-measure) text-body-sm text-ink-2">{@line}</p>
     </section>
     """
   end
@@ -12343,6 +12357,7 @@ defmodule OnticWeb.ThreadComponents do
           for (const el of [this.main, this.body, this.top]) if (el) this.ro.observe(el)
           this.mo = new MutationObserver(this.rebuild)
           this.mo.observe(this.entries, {childList: true})
+          if (this.entries.parentElement !== this.body) this.mo.observe(this.entries.parentElement, {childList: true})
           this.mo.observe(this.body, {childList: true, attributes: true, attributeFilter: ["data-earlier-turns", "data-loading"]})
           this.held = new MutationObserver(this.rebuild)
           this.state = new MutationObserver(() => this.index())
@@ -12461,7 +12476,13 @@ defmodule OnticWeb.ThreadComponents do
         },
         landmarks() {
           const marks = []
-          for (const row of this.entries.children) {
+          // What waits in a linked thread stands under its messages.
+          const holds = document.getElementById("remote-holds")
+          if (holds !== this.waits) {
+            this.waits = holds
+            if (holds) this.mo.observe(holds, {childList: true})
+          }
+          for (const row of [...this.entries.children, ...(holds ? [holds] : [])]) {
             for (const el of row.querySelectorAll(LANDMARK)) {
               const entry = el.dataset.entry
               if (entry === "you") {
