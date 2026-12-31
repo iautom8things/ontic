@@ -94,10 +94,6 @@ defmodule OnticWeb.ThreadPanel do
     """
   end
 
-  @doc "Whether the Inspector or the diff stands in the workbench's place, with no room for both."
-  @spec under?(map() | nil, boolean(), boolean()) :: boolean()
-  def under?(workbench, both?, beside?), do: workbench != nil and beside? and not both?
-
   @doc "The key of what waits longest, or nil."
   @spec oldest([map()]) :: String.t() | nil
   def oldest(briefs) do

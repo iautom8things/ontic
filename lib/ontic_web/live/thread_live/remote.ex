@@ -152,6 +152,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     Kept,
     Marks,
     NewChild,
+    Panel,
     Quota,
     RemoteActivity,
     RemoteAgent,
@@ -1926,7 +1927,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   """
   @spec stand(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def stand(%{assigns: %{stands?: true, remote: %{workbench: nil, closed: false}}} = socket),
-    do: put(socket, workbench: %{at: nil, turn: System.unique_integer(), itself?: true})
+    do: put(socket, workbench: Panel.by_itself())
 
   def stand(socket), do: socket
 
@@ -5335,7 +5336,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     cond do
       remote.activity -> {:noreply, push_patch(shut, to: home(remote))}
-      inspecting?(remote) -> {:noreply, shut}
+      Panel.inspecting?(socket.assigns) -> {:noreply, shut}
       true -> {:noreply, push_patch(socket, to: activity_path(remote, "overview"))}
     end
   end
@@ -5492,7 +5493,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     cond do
       # One that waits under the Inspector comes back as they left it.
-      id == nil and ThreadPanel.under?(remote.workbench, socket.assigns.both?, beside?(socket)) ->
+      id == nil and Panel.under?(socket.assigns) ->
         {:reply, %{open: true}, leave_activity(clear_side(socket), remote)}
 
       id == "oldest" and at == nil ->
@@ -7151,17 +7152,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp open_workbench(socket, at, full? \\ nil) do
     socket = if socket.assigns.both?, do: socket, else: clear_side(socket)
-    put(socket, workbench: %{at: at, turn: System.unique_integer(), full?: full?})
+    put(socket, workbench: Panel.opened(at, full?))
   end
 
-  # Whether the Inspector or the diff stands beside the thread.
-  defp beside?(%{assigns: %{remote: remote, diff_beside?: diff?}}),
-    do: !!(remote.usage || remote.activity || remote.tab || remote.info || diff?)
-
-  defp clear_side(socket) do
-    if socket.assigns.diff_beside?, do: send_update(DiffDrawer, id: "diff-drawer", toggle: true)
-    put(socket, usage: false, info: false, activity: nil, tab: nil)
-  end
+  defp clear_side(socket),
+    do: socket |> Panel.close_diff() |> put(usage: false, info: false, activity: nil, tab: nil)
 
   # The address holds the activity that was open.
   defp leave_activity(socket, %{activity: nil}), do: socket
@@ -7258,7 +7253,13 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   @doc "The remote thread's page."
   def render(assigns) do
-    assigns = ThreadLive.derive(assigns, [:attention, :remote, :domain_focus], &worked_out/1)
+    assigns =
+      assigns
+      |> ThreadLive.derive([:attention, :remote, :domain_focus], &worked_out/1)
+      |> ThreadLive.derive(
+        [:remote, :both?, :diff_beside?],
+        &%{inspecting?: Panel.inspecting?(&1), under?: Panel.under?(&1)}
+      )
 
     ~H"""
     <Layouts.app
@@ -7271,15 +7272,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       waiting={@waiting}
       thread={@remote.thread}
       dock={:composer}
-      bench={
-        !@remote.closed and @remote.workbench != nil and
-          not ThreadPanel.under?(
-            @remote.workbench,
-            @both?,
-            !!(@remote.usage || @remote.activity || @remote.tab || @remote.info ||
-                 (@diff? && @diff_beside?))
-          )
-      }
+      bench={!@remote.closed and @remote.workbench != nil and not @under?}
     >
       <:toast><ThreadLive.opened_toast toast={@home_toast} /></:toast>
       <:overlays>
@@ -7290,14 +7283,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           id="workbench-linked"
           owner={@remote.instance <> "/" <> @remote.slug}
           open={@remote.workbench != nil}
-          under={
-            ThreadPanel.under?(
-              @remote.workbench,
-              @both?,
-              !!(@remote.usage || @remote.activity || @remote.tab || @remote.info ||
-                   (@diff? && @diff_beside?))
-            )
-          }
+          under={@under?}
           at={@remote.workbench[:at]}
           turn={@remote.workbench[:turn]}
           full={@remote.workbench[:full?]}
@@ -7516,7 +7502,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       <div
         id="thread"
         data-instance={@remote.instance}
-        data-inspector-open={inspecting?(@remote)}
+        data-inspector-open={@inspecting?}
         data-workbench={!@remote.closed}
         data-workbench-open={@remote.workbench != nil}
         data-diff-beside={@diff? and @diff_beside?}
@@ -7545,6 +7531,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         <div id="thread-top" data-band="top" class="sticky top-0 layer-header">
           <.remote_header
             stands?={@stands?}
+            inspecting?={@inspecting?}
             remote={@remote}
             presence={@linked_presence}
             permission?={@permission?}
@@ -8069,6 +8056,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   attr :preview, :map, default: nil, doc: "how its branch's preview stands, or nil without one"
   attr :asks, :integer, required: true, doc: "how many holds wait here"
   attr :stands?, :boolean, required: true, doc: "the workbench stays open beside the text"
+  attr :inspecting?, :boolean, required: true, doc: "whether the Inspector is open"
   attr :waiting, :integer, required: true, doc: "what waits on the owner across threads"
 
   defp remote_header(assigns) do
@@ -8306,7 +8294,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         intent={:tertiary}
         size="sm"
         aria-label={"Activity, #{@active} active"}
-        aria-expanded={to_string(inspecting?(@remote))}
+        aria-expanded={to_string(@inspecting?)}
         phx-click="toggle_inspector"
         class={[
           "desk:@max-lg:-mx-1",
@@ -8693,10 +8681,6 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp newer_turn?(_remote), do: false
-
-  # Whether something stands in the Inspector's place.
-  defp inspecting?(remote),
-    do: remote.usage or remote.info or remote.activity != nil or remote.tab != nil
 
   # How its branch's preview stands (ontic.worktrees.linked_preview). It opens in a browser on this
   # machine alone, as one from here does.
