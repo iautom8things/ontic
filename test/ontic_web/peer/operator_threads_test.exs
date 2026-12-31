@@ -43,6 +43,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     FleetStub.use_stub!()
     FleetStub.write_key!("homebox", "operator-key")
+    FleetStub.link!("homebox")
     FleetStub.write_key!("homebox", "work-key", :agent_work)
     FleetStub.write_key!("homebox", "personal-key", :agent_personal)
     %{s: seeded, log: fake.log}
@@ -181,6 +182,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     await_status(id, :ended)
 
     path = "/peer/v1/operator/threads/triage-pm"
+    grant!([:personal])
     assert call("operator-key", :get, path <> "/activity").status == 403
     assert call("operator-key", :get, path <> "/calls/c-1").status == 403
     assert call("operator-key", :get, path <> "/work/b-1", %{"kind" => "job"}).status == 403
@@ -230,6 +232,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     helper.(%{parent_session_id: other.id, title: "Asked by another thread"})
 
     path = "/peer/v1/operator/threads/triage-pm/activity"
+    grant!([:personal])
     assert call("operator-key", :get, path).status == 403
 
     grant!([:work, :personal])

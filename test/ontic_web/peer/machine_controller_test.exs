@@ -66,7 +66,7 @@ defmodule OnticWeb.Peer.MachineControllerTest do
     end
 
     File.write!(Instances.peers_path(), "[]")
-    assert @check |> ask() |> json_response(403) == @outside
+    assert (@check |> ask() |> json_response(403))["error"] =~ "no domain is ticked"
 
     link!(["work", "personal"])
     for path <- [@check, @measure], do: assert(ask(path, "agent_work").status in [401, 403])
@@ -87,6 +87,6 @@ defmodule OnticWeb.Peer.MachineControllerTest do
     end
 
     File.write!(Instances.peers_path(), "[]")
-    assert %{"logins" => []} = @measure |> ask() |> json_response(200)
+    assert @measure |> ask() |> json_response(403)
   end
 end

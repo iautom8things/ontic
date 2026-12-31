@@ -27,6 +27,7 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
     on_exit(fn -> Catalog.reset_owner!(owner) end)
     FleetStub.use_stub!()
     FleetStub.write_key!("homebox", "operator-key")
+    FleetStub.link!("homebox")
     FleetStub.write_key!("homebox", "work-key", :agent_work)
     FleetStub.write_key!("homebox", "personal-key", :agent_personal)
     t = boards!(%{"triage" => [project: "triage", tickets: ~w(bw-5t1 bw-ev4)]})

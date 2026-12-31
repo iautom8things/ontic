@@ -19,6 +19,7 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
   setup do
     FleetStub.use_stub!()
     FleetStub.write_key!("homebox", "operator-key")
+    FleetStub.link!("homebox")
     FleetStub.write_key!("homebox", "work-key", :agent_work)
     FleetStub.write_key!("homebox", "personal-key", :agent_personal)
 

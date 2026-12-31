@@ -216,7 +216,7 @@ defmodule OnticWeb.Peer.ScopeTest do
       %{pipe_through: pipes} = Phoenix.Router.route_info(AgentRouter, method, path, "")
       assert :peer_operator in pipes, "#{path} is open"
 
-      assert Scope.rule(plug, action) in ([:open, :narrowed] ++ @looked_up),
+      assert Scope.rule(plug, action) in ([:open, :narrowed, :snapshot] ++ @looked_up),
              "#{verb} #{path} has no rule in OnticWeb.Peer.Scope"
     end
   end

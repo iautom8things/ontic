@@ -123,7 +123,7 @@ defmodule OnticWeb.Peer.StudioControllerTest do
     link!(["work", "personal"])
     assert ask(%{page: "index"}, "agent_work").status in [401, 403]
     link!(nil)
-    assert listed() == %{experiments: [], trends: []}
-    assert show(c.ours) == 404
+    assert ask(%{page: "index"}).status == 403
+    assert show(c.ours) == 403
   end
 end

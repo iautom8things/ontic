@@ -55,6 +55,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
   setup do
     FleetStub.use_stub!(heartbeat_ms: 40)
     FleetStub.write_key!("annex", "operator-key-for-tests")
+    FleetStub.link!("annex")
     :ok
   end
 
@@ -405,11 +406,12 @@ defmodule OnticWeb.Peer.ReadControllerTest do
   end
 
   @tag spec: "ontic.access.req.peer_catalog"
-  test "a key peers.json does not place learns no mount names" do
+  test "a key peers.json does not place learns no skill or mount names" do
     catalog!(["implement"], @mounts)
+    File.rm!(Ontic.Instances.peers_path())
 
     caps = read("/peer/v1/snapshot") |> json_response(200) |> Map.fetch!("capabilities")
-    assert caps["skills"] == ["implement"]
+    assert caps["skills"] == nil
     assert caps["mounts"] == nil
   end
 
@@ -486,7 +488,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
     # A key that peers.json does not place serves no domain.
     File.rm!(Ontic.Instances.peers_path())
-    assert read(path) |> json_response(404) == absent
+    refute (read(path) |> json_response(403))["error"] =~ slug
   end
 
   @tag spec: "ontic.access.req.peer_read_api"
@@ -531,7 +533,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert %{"project" => nil} = read("/peer/v1/tickets/bw-7") |> json_response(200)
 
     File.rm!(Ontic.Instances.peers_path())
-    assert read("/peer/v1/tickets/bw-7") |> json_response(404)
+    assert read("/peer/v1/tickets/bw-7") |> json_response(403)
   end
 
   @tag spec: "ontic.access.req.peer_read_api"

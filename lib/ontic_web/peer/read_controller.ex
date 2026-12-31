@@ -224,6 +224,8 @@ defmodule OnticWeb.Peer.ReadController do
 
     # A link with one domain gets nothing that has none (`OnticWeb.Peer.Scope`).
     one = if key_focus in [:work, :personal], do: key_focus
+    # One with no domain learns that this machine is there and what its Ontic can do.
+    seen? = key_focus != :none
 
     # The projects of the other domain that the owner opened to it (ontic.access.req.shared_project).
     opened = Shared.with_link(if shared? and focus in [:all, other(one)], do: one)
@@ -235,10 +237,12 @@ defmodule OnticWeb.Peer.ReadController do
 
     keep = fn json ->
       domain = domain_atom(json["domain"])
-      DomainFocus.matches?(domain, focus) and one in [nil, domain]
+      seen? and DomainFocus.matches?(domain, focus) and one in [nil, domain]
     end
 
     listed = fn rows ->
+      rows = if seen?, do: rows, else: []
+
       {rows, others} =
         if one,
           do: Enum.split_with(rows, &(Scope.row_domain(&1, lookup) == one)),
@@ -262,8 +266,8 @@ defmodule OnticWeb.Peer.ReadController do
     HostCatalog.ensure_fresh()
     host = HostCatalog.snapshot()
     domains = Ontic.Domains.snapshot(nil)
-    may_update? = Scope.updates?(one)
-    whole? = key_focus != :none and may_update?
+    may_update? = seen? and Scope.updates?(one)
+    whole? = may_update?
 
     on = Instances.enabled_harnesses()
 
@@ -272,6 +276,7 @@ defmodule OnticWeb.Peer.ReadController do
         {harness,
          for(
            name <- names,
+           seen?,
            harness in on,
            not Ontic.Domains.disabled?(domains, {harness, name}),
            one in [nil, Ontic.Domains.mapped_domain(domains, {harness, name}) || :work],
@@ -310,10 +315,7 @@ defmodule OnticWeb.Peer.ReadController do
       "silent" => silent_json(attention, key_focus),
       "agents" => for(a <- agents, a["shared"] == true or keep.(a), do: bare(a)),
       # A machine Ontic cannot place learns of none, whatever it asks for.
-      "put_away" =>
-        PutAway.counts(
-          if(key_focus == :none, do: :none, else: effective_domain_filter(focus, key_focus))
-        ),
+      "put_away" => PutAway.counts(effective_domain_filter(focus, key_focus)),
       "leads" => (key_focus |> leads_json() |> Enum.filter(keep)) ++ opened_leads(opened),
       "workers" => Enum.map(workers, &bare/1),
       # The list can be cut, and a start must not go to a machine that only looks free.
@@ -329,7 +331,7 @@ defmodule OnticWeb.Peer.ReadController do
       "mcpd" => if(whole?, do: mcpd_json()),
       "truncated" => %{"workers" => 0, "agents" => 0, "pr_watches" => 0, "flows" => 0},
       "follower" => follower(),
-      "updates" => updates(one && not may_update?),
+      "updates" => updates(not may_update?),
       "capabilities" => %{
         "schedules" => true,
         "memory" => true,
@@ -351,9 +353,10 @@ defmodule OnticWeb.Peer.ReadController do
         "artifacts" => true,
         "harnesses" => Instances.enabled_harnesses(),
         "profiles" => profiles,
-        "skills" => if(scanned?(host, :skills_error), do: Enum.map(host.skills, & &1.name)),
+        "skills" =>
+          if(seen? and scanned?(host, :skills_error), do: Enum.map(host.skills, & &1.name)),
         "mounts" => if(scanned?(host, :mounts_error), do: mount_names(host.mounts, key_focus)),
-        "boards" => if(one, do: Ontic.Bw.boards({:domain, one}), else: Ontic.Bw.boards()),
+        "boards" => boards(key_focus),
         "mcpd_cards" => match?(:ok, Poller.status()),
         "worker_cap" => Workers.cap(),
         # The runs of an eval it takes at once from a linked machine.
@@ -386,7 +389,7 @@ defmodule OnticWeb.Peer.ReadController do
         # Whether a chief of staff works here, so the owner can use it in place of the one there.
         "chief_here" => Ontic.Agents.Rest.here?(),
         # The Operator's slug, when an agent's message over this link gets to it.
-        "operator" => if(key_focus != :none, do: Ontic.Messages.operator_for(one)),
+        "operator" => if(seen?, do: Ontic.Messages.operator_for(one)),
         "thread_tree" => true,
         "start_ids" => true,
         "swarms" => true,
@@ -420,6 +423,10 @@ defmodule OnticWeb.Peer.ReadController do
     }
     |> Map.merge(load_json())
   end
+
+  defp boards(:none), do: []
+  defp boards(:all), do: Ontic.Bw.boards()
+  defp boards(one), do: Ontic.Bw.boards({:domain, one})
 
   # The sources that this machine cannot read, so that Home there does not say All clear.
   defp silent_json(_attention, :none), do: []
@@ -550,9 +557,9 @@ defmodule OnticWeb.Peer.ReadController do
 
   # How many agents work here counts those of the other domain too, and so do the updater's
   # own words while it waits for them. A link that may update has no other domain here.
-  @doc "What a linked machine reads of the updates here, over a link for `one` domain or nil."
-  @spec updates_json(Scope.domain() | nil) :: map() | nil
-  def updates_json(one), do: updates(one && not Scope.updates?(one))
+  @doc "What a linked machine reads of the updates here, over a link for `domains`."
+  @spec updates_json([Scope.domain()]) :: map() | nil
+  def updates_json(domains), do: updates(not Scope.whole_machine?(domains))
 
   defp updates(uncounted?) do
     status = Ontic.Updates.Machine.status()
@@ -1319,7 +1326,7 @@ defmodule OnticWeb.Peer.ReadController do
   defp newest_first(workers), do: Enum.sort_by(workers, & &1["at"], {:desc, DateTime})
 
   defp effective_domain_filter(focus, :all), do: focus
-  defp effective_domain_filter(focus, :none), do: focus
+  defp effective_domain_filter(_focus, :none), do: :none
   defp effective_domain_filter(:all, key_focus), do: key_focus
   defp effective_domain_filter(focus, key_focus) when focus == key_focus, do: focus
   defp effective_domain_filter(_focus, _key_focus), do: :none

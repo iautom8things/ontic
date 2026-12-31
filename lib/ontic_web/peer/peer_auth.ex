@@ -145,7 +145,7 @@ defmodule OnticWeb.Peer.PeerAuth do
   end
 
   # A file that broke after the key was checked must not read as a machine it does not list,
-  # which has no domains and is held to none.
+  # which has no domains and gets nothing.
   defp domains(name, scope) do
     with {:ok, %{peers: peers, refused: refused}} <- Ontic.Instances.read_peers(),
          false <- List.keymember?(refused, name, 0) do
@@ -170,7 +170,7 @@ defmodule OnticWeb.Peer.PeerAuth do
       :persistent_term.put(told, true)
 
       Logger.warning(
-        "#{name} calls with an operator key, but peers.json does not list it, so its link has no domains and is held to none"
+        "#{name} calls with an operator key, but peers.json does not list it, so its link has no domains and gets nothing here"
       )
     end
   end
