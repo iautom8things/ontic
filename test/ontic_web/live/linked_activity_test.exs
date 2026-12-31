@@ -6,7 +6,8 @@ defmodule OnticWeb.LinkedActivityTest do
   import Ontic.RuntimeCase, only: [await_event: 2, eventually: 1, eventually: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{FakeHarness, FleetStreamAdapter, FleetStub, Runtime, ToolsHelpers}
+  alias Ontic.{FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime, ToolsHelpers}
+  alias Ontic.Workers.Promise
 
   @moduletag :web_threads
   @moduletag spec: "ontic.web.threads.req.linked_activity_current"
@@ -209,6 +210,69 @@ defmodule OnticWeb.LinkedActivityTest do
     render_patch(here, "/chat/triage-pm?evidence=latest&call=#{second}")
     render_patch(there, @path <> "?evidence=latest&call=#{second}")
     both.("#call-detail-caption", "Running")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_tabs"
+  test "an open Ledger follows a change on annex", %{conn: conn, s: s} do
+    FleetStub.use_stub!(thread_backoff: [20], tab_ms: 100)
+    both_ends!()
+    {:ok, view, _html} = live(conn, @path)
+    render_async(view, 5_000)
+    assert eventually(fn -> has_element?(view, "#inspector-toggle") end, 5_000)
+    render_hook(view, "inspect_tab", %{"tab" => "ledger"})
+    render_async(view, 5_000)
+    refute has_element?(view, "#thread-inspector", "Tell the crew")
+
+    promise =
+      Repo.insert!(%Promise{
+        agent_id: s.pm.id,
+        domain: :work,
+        summary: "Tell the crew",
+        status: :open,
+        wake_trigger: :manual
+      })
+
+    row = "#ledger-commitment-#{promise.id}"
+    assert eventually(fn -> has_element?(view, row, "Tell the crew") end, 6_000)
+  end
+
+  test "Activity turns from the evidence to the thread's work and back", %{
+    conn: conn,
+    there: there
+  } do
+    now = DateTime.utc_now()
+    helper = %{"id" => Ecto.UUID.generate(), "label" => "Codex", "state" => "running"}
+    turn = turn("run-1", true, [call("c1", "completed")])
+    says(there, "/activity", %{"turn" => turn, "helpers" => [Map.put(helper, "since", now)]})
+    page = put_in(page("idle"), ["thread", "takes"], ["activity", "artifacts"])
+    annex!(there, page)
+    {:ok, view, _html} = live(conn, @path <> "?evidence=run-1")
+    render_async(view)
+    tab = "#evidence-drawer [data-value=evidence]"
+    assert has_element?(view, "#evidence-drawer #call-c1")
+
+    view |> element(tab) |> render_click()
+    assert_patch(view, @path <> "?evidence=overview")
+    render_async(view)
+    refute has_element?(view, "#call-c1")
+    assert has_element?(view, "#inspector-work #linked-helper-#{helper["id"]}", "Codex")
+
+    view |> element("#inspector-open-evidence") |> render_click()
+    assert_patch(view, @path <> "?evidence=latest")
+    render_async(view)
+    assert has_element?(view, "#evidence-drawer #call-c1")
+
+    render_patch(view, @path <> "?evidence=overview")
+    render_patch(view, @path <> "?evidence=run-1")
+    render_async(view)
+    assert has_element?(view, "#evidence-drawer #call-c1")
+
+    view |> element(tab) |> render_click()
+    render_async(view)
+    view |> element("#inspector-open-artifacts") |> render_click()
+    assert_patch(view, @path)
+    refute has_element?(view, "#evidence-drawer")
+    assert has_element?(view, "#artifacts-drawer")
   end
 
   @tag spec: "ontic.web.threads.req.linked_output"

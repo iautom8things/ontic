@@ -359,6 +359,36 @@ defmodule OnticWeb.LinkedShownTest do
   end
 
   @tag spec: "ontic.web.threads.req.linked_panels"
+  test "a file that did not come near the screen is in the workbench, and opens there", c do
+    path = Path.join(c.session.pointer["dir"], "plan.md")
+    down = :counters.new(1, [])
+    annex!(c.thread, %{}, fn _id -> if :counters.get(down, 1) == 1, do: 503 end)
+    {view, _stream} = open!(c)
+    render_hook(view, "open_workbench", %{})
+    assert has_element?(view, "#workbench-row-files-c-file-0", "plan.md")
+    assert reads() == []
+
+    # It says why it cannot be read, and reads again when they open it again.
+    :counters.add(down, 1, 1)
+    view |> element("#workbench-row-files-c-file-0") |> render_click()
+    settle(view)
+    assert has_element?(view, "#workbench-file", "Could not show plan.md")
+    view |> element("#workbench-back") |> render_click()
+
+    :counters.sub(down, 1, 1)
+    view |> element("#workbench-row-files-c-file-0") |> render_click()
+    settle(view)
+    assert has_element?(view, "#workbench-file code", "Ship on Friday")
+    assert has_element?(view, "#entry-files-c-file code", "Ship on Friday")
+
+    # One that is gone there stays open with why.
+    File.rm!(path)
+    {view, _stream} = open!(c)
+    render_hook(view, "open_workbench", %{"id" => "files-c-file-0"})
+    settle(view)
+    assert has_element?(view, "#workbench-file", "no such file")
+  end
+
   test "a file that is opened again shows what it holds now, here and over the link", c do
     path = Path.join(c.session.pointer["dir"], "plan.md")
     down = :counters.new(1, [])

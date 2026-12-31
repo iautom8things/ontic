@@ -1481,51 +1481,69 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         </ul>
       </section>
 
-      <section :if={@councils != []} id="inspector-councils" class="grid min-w-0 grid-cols-1 gap-2">
-        <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
-          Councils
-          <.badge tone={:quiet}>{length(@councils)}</.badge>
-        </h3>
-        <ul class="grid min-w-0 grid-cols-1 gap-2">
-          <li
-            :for={council <- @councils}
-            id={"insp-council-" <> council.council_id}
-            class="flex items-center justify-between gap-2 rounded-lg border border-line bg-raised px-3 py-2 text-meta"
-          >
-            <span class="min-w-0 flex-1 truncate font-semibold text-ink">
-              {council[:topic] || "Council"}
-            </span>
-            <.button size="xs" intent={:secondary} patch={council.href}>
-              Open room
-            </.button>
-          </li>
-        </ul>
-      </section>
+      <.work_councils councils={@councils} />
+      <.work_links latest_evidence_path={@latest_evidence_path} has_artifacts={@has_artifacts} />
+    </div>
+    """
+  end
 
-      <div
-        :if={@latest_evidence_path || @has_artifacts}
-        class="flex flex-wrap gap-2 border-t border-line pt-3"
+  attr :councils, :list, required: true, doc: "each with its council_id, topic and href"
+
+  @doc "The councils of a thread in Activity's overview."
+  def work_councils(assigns) do
+    ~H"""
+    <section :if={@councils != []} id="inspector-councils" class="grid min-w-0 grid-cols-1 gap-2">
+      <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
+        Councils
+        <.badge tone={:quiet}>{length(@councils)}</.badge>
+      </h3>
+      <ul class="grid min-w-0 grid-cols-1 gap-2">
+        <li
+          :for={council <- @councils}
+          id={"insp-council-" <> council.council_id}
+          class="flex items-center justify-between gap-2 rounded-lg border border-line bg-raised px-3 py-2 text-meta"
+        >
+          <span class="min-w-0 flex-1 truncate font-semibold text-ink">
+            {council[:topic] || "Council"}
+          </span>
+          <.button size="xs" intent={:secondary} patch={council.href}>
+            Open room
+          </.button>
+        </li>
+      </ul>
+    </section>
+    """
+  end
+
+  attr :latest_evidence_path, :string, default: nil
+  attr :has_artifacts, :boolean, default: false
+
+  @doc "The ways on from Activity's overview: the newest turn's evidence and Artifacts."
+  def work_links(assigns) do
+    ~H"""
+    <div
+      :if={@latest_evidence_path || @has_artifacts}
+      class="flex flex-wrap gap-2 border-t border-line pt-3"
+    >
+      <.button
+        :if={@latest_evidence_path}
+        id="inspector-open-evidence"
+        size="sm"
+        intent={:secondary}
+        patch={@latest_evidence_path}
       >
-        <.button
-          :if={@latest_evidence_path}
-          id="inspector-open-evidence"
-          size="sm"
-          intent={:secondary}
-          patch={@latest_evidence_path}
-        >
-          Open turn evidence
-        </.button>
-        <.button
-          :if={@has_artifacts}
-          id="inspector-open-artifacts"
-          size="sm"
-          intent={:tertiary}
-          phx-click="inspect_tab"
-          phx-value-tab="artifacts"
-        >
-          Artifacts
-        </.button>
-      </div>
+        Open turn evidence
+      </.button>
+      <.button
+        :if={@has_artifacts}
+        id="inspector-open-artifacts"
+        size="sm"
+        intent={:tertiary}
+        phx-click="inspect_tab"
+        phx-value-tab="artifacts"
+      >
+        Artifacts
+      </.button>
     </div>
     """
   end

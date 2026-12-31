@@ -19,6 +19,8 @@ defmodule OnticWeb.ThreadLive.Lineage do
   @modes ~w(sequential parallel fan_out_join)a
   @phases ~w(pending running completed failed cancelled)a
   @linked_max 100
+  # How far back a machine reads for a link.
+  @linked_back 2_000
   @doing_max 50
 
   @typedoc "The open thread: its key here, or its machine and slug there."
@@ -190,29 +192,117 @@ defmodule OnticWeb.ThreadLive.Lineage do
   def doing_json(keys, only),
     do: %{"doing" => keys |> Enum.take(@doing_max) |> Lineage.doing(only)}
 
+  @typedoc "What is over here and on the linked thread's machine, and both together for the section."
+  @type record :: map()
+
   @doc """
-  What is over, of `place` with `key` (`now/1`): the newest `limit` of `total`, with who started
-  it when no row says so. A linked thread's machine adds what it has, and one on an older Ontic
-  or out of reach adds nothing.
+  The newest page of what is over, of `place` with `key` (`now/1`), with who started it when no
+  row says so. A linked thread's machine adds what it has, and one on an older Ontic or out of
+  reach adds nothing. `put/2` takes it.
   """
-  @spec record(map(), keyword()) :: map()
-  def record(%{place: place, key: key, focus: focus}, limit: limit) do
-    here = Lineage.record(key, only: DomainFocus.wall(focus), limit: limit)
+  @spec newest(map()) :: {:newest, map()}
+  def newest(%{place: place} = asked),
+    do: {:newest, %{here: here(asked, 0), there: there(place, 0)}}
 
-    with {machine, slug} <- place,
-         {:ok, json} <- Remote.get_lineage(machine, slug, limit) do
-      there = from_json(json, machine)
+  @doc "The page after what `record` holds, here and there."
+  @spec further(map(), record()) :: {:further, map()}
+  def further(%{place: place} = asked, record),
+    do:
+      {:further, %{here: here(asked, held(record.here)), there: there(place, held(record.there))}}
 
-      %{
-        parent: there.parent || here.parent,
-        waiting: here.waiting ++ put_stops(there.waiting, machine),
-        completed: here.completed ++ put_stops(there.completed, machine),
-        total: here.total + there.total,
-        native: there.native
-      }
+  defp held(nil), do: 0
+  defp held(part), do: length(part.completed)
+
+  defp here(%{key: key, focus: focus}, skip) do
+    key
+    |> Lineage.record(only: DomainFocus.wall(focus), limit: skip + Lineage.page())
+    |> Map.update!(:completed, &Enum.drop(&1, skip))
+    |> Map.merge(%{native: [], end?: false})
+  end
+
+  # An older Ontic skips none, so the first #{@linked_max} are asked for from the newest on.
+  defp there({machine, slug}, skip) do
+    {limit, skip} =
+      if skip + Lineage.page() <= @linked_max,
+        do: {skip + Lineage.page(), 0},
+        else: {Lineage.page(), skip}
+
+    with {:ok, json} <- Remote.get_lineage(machine, slug, limit, skip) do
+      json
+      |> from_json(machine)
+      |> Map.update!(:waiting, &put_stops(&1, machine))
+      |> Map.update!(:completed, &put_stops(&1, machine))
+      |> Map.put(:end?, false)
     else
-      _local_or_silent -> Map.put(here, :native, [])
+      _older_or_away -> nil
     end
+  end
+
+  defp there(_local, _skip), do: nil
+
+  @doc """
+  `record` with a page that `newest/1` or `further/2` read. The rows below the newest page stay as
+  they were read, so a look at what is new asks for one page however many are open.
+  """
+  @spec put(record() | nil, {:newest | :further, map()}) :: record()
+  def put(nil, {_page, parts}), do: joined(parts)
+
+  def put(record, {page, parts}) do
+    take = if page == :newest, do: &put_newest/2, else: &put_further/2
+    joined(Map.new([:here, :there], &{&1, take.(record[&1], parts[&1])}))
+  end
+
+  # A machine that gave no answer keeps what it said before.
+  defp put_newest(was, nil), do: was
+  defp put_newest(nil, now), do: now
+
+  defp put_newest(was, now) do
+    %{
+      now
+      | completed: now.completed ++ below(was.completed, now.completed),
+        end?: was.end? and was.total == now.total
+    }
+  end
+
+  defp put_further(was, nil), do: was
+  defp put_further(nil, now), do: now
+
+  # Where no new row comes there is no more.
+  defp put_further(was, now) do
+    keys = MapSet.new(was.completed, & &1.key)
+    new = Enum.reject(now.completed, &(&1.key in keys))
+    %{was | completed: was.completed ++ new, total: now.total, end?: new == []}
+  end
+
+  # The rows older than the newest page. After more than a page ended at once there would be a
+  # hole between them, so they are read again with More.
+  defp below(was, newest) do
+    keys = MapSet.new(newest, & &1.key)
+
+    if length(newest) >= Lineage.page() and Enum.any?(was, &(&1.key in keys)) do
+      last = List.last(newest)
+      Enum.filter(was, &(&1.key not in keys and unix(&1.at) <= unix(last.at)))
+    else
+      []
+    end
+  end
+
+  defp unix(nil), do: 0
+  defp unix(at), do: DateTime.to_unix(at, :microsecond)
+
+  defp joined(%{here: here, there: there}) do
+    parts = Enum.reject([there, here], &is_nil/1)
+
+    %{
+      here: here,
+      there: there,
+      parent: Enum.find_value(parts, & &1.parent),
+      waiting: Enum.flat_map(parts, & &1.waiting),
+      completed: Enum.flat_map(parts, & &1.completed),
+      native: Enum.flat_map(parts, & &1.native),
+      total: parts |> Enum.map(& &1.total) |> Enum.sum(),
+      more?: Enum.any?(parts, &(not &1.end? and &1.total > length(&1.completed)))
+    }
   end
 
   # An older Ontic there takes no Cancel from here.
@@ -248,17 +338,19 @@ defmodule OnticWeb.ThreadLive.Lineage do
 
   @doc """
   What this machine's record says of a thread, as JSON for a link that serves `only` one domain,
-  or all with nil. `native` are what its last turn's own subagents left.
+  or all with nil. `native` are what its last turn's own subagents left. `skip` leaves out so many
+  of the newest that are over, which the link has.
   """
-  @spec to_json(String.t(), pos_integer(), atom() | nil, [map()]) :: map()
-  def to_json(key, limit, only, native) do
-    opts = [linked: true, only: only || :all, limit: min(limit, @linked_max)]
-    record = Lineage.record(key, opts)
+  @spec to_json(String.t(), pos_integer(), atom() | nil, [map()], non_neg_integer()) :: map()
+  def to_json(key, limit, only, native, skip \\ 0) do
+    skip = min(skip, @linked_back)
+    limit = min(limit, @linked_max)
+    record = Lineage.record(key, linked: true, only: only || :all, limit: skip + limit)
 
     %{
       "parent" => record.parent && member_json(record.parent),
       "waiting" => Enum.map(record.waiting, &member_json/1),
-      "completed" => Enum.map(record.completed, &member_json/1),
+      "completed" => record.completed |> Enum.drop(skip) |> Enum.map(&member_json/1),
       "total" => record.total,
       "native" => native
     }

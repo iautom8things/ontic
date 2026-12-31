@@ -184,7 +184,7 @@ defmodule OnticWeb.ThreadPanel do
     {:ok,
      cond do
        # The file that is open came again from its machine.
-       not turned? and read_again?(socket) -> assign(socket, file: now[socket.assigns.at].block)
+       not turned? and read_again?(socket) -> assign(socket, file: block(now[socket.assigns.at]))
        turned? -> socket |> assign(full?: assigns[:full] == true) |> show(first(asked, socket))
        wanted && is_map_key(socket.assigns.known, wanted) -> show(socket, wanted)
        true -> socket
@@ -192,10 +192,14 @@ defmodule OnticWeb.ThreadPanel do
   end
 
   defp read_again?(%{assigns: %{known: known, at: at, file: file}}),
-    do: linked_file?(known[at]) and known[at].block != file
+    do: linked_file?(known[at]) and block(known[at]) != file
 
   defp linked_file?(%{part: :file, entry: %{linked?: true}}), do: true
   defp linked_file?(_brief), do: false
+
+  # Nothing of it yet while its machine still has to send it.
+  defp block(%{block: %{unread?: true}}), do: nil
+  defp block(%{block: block}), do: block
 
   # A new look at the thread: a new order, and of the cards only those that can hold their words.
   defp reopen(socket, briefs) do
@@ -258,9 +262,9 @@ defmodule OnticWeb.ThreadPanel do
 
   # A linked machine's file came whole, and the page asks for it again, as it can have changed
   # since. One of this machine is read where it lies.
-  defp read_file(socket, %{entry: %{linked?: true} = entry, block: block}) do
+  defp read_file(socket, %{entry: %{linked?: true} = entry} = brief) do
     send(self(), {:read_shown_again, entry.id})
-    assign(socket, file: block)
+    assign(socket, file: block(brief))
   end
 
   defp read_file(socket, %{key: key, entry: entry}) do

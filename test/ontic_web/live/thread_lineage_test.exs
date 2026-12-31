@@ -50,6 +50,14 @@ defmodule OnticWeb.ThreadLineageTest do
   defp wait_for(view, selector, text \\ nil),
     do: assert(eventually(fn -> has_element?(view, selector, text) end, 5_000), selector)
 
+  defp drain_limits do
+    receive do
+      {:limit, limit} -> [limit | drain_limits()]
+    after
+      0 -> []
+    end
+  end
+
   defp row(thread), do: "[data-lineage='thread:#{thread.id}']"
 
   test "a running thread says its tool, and a flow shows its stages in place",
@@ -373,6 +381,88 @@ defmodule OnticWeb.ThreadLineageTest do
       |> render_click(%{"id" => "annex:flow:f-2"})
 
       refute_receive {:posted, _path, _body}, 100
+    end
+
+    test "has all that is over, a page at a time, and no More at the end", %{id: id} = c do
+      now = DateTime.utc_now()
+
+      for n <- 1..125 do
+        c.work
+        |> thread!("Task #{n}", c.top)
+        |> Ecto.Changeset.change(settled_at: DateTime.add(now, -n, :minute))
+        |> Repo.update!()
+      end
+
+      knows_skip? = :counters.new(1, [])
+      test = self()
+
+      FleetStub.online!("annex", c.snapshot, fn call ->
+        if call.request_path =~ ~r{/lineage\z} do
+          params = Plug.Conn.fetch_query_params(call).query_params
+          limit = String.to_integer(params["limit"])
+          send(test, {:limit, limit})
+          # An older Ontic answers with the newest again.
+          skip = if :counters.get(knows_skip?, 1) == 0, do: params["skip"] || "0", else: "0"
+          key = "thread:" <> c.top.id
+          Req.Test.json(call, Lineage.to_json(key, limit, nil, [], String.to_integer(skip)))
+        else
+          older(call)
+        end
+      end)
+
+      rows = fn ->
+        view = open!(c.conn, "/instances/annex/chat/#{id}1")
+        wait_for(view, "#lineage-completed-toggle", "Show 125 completed")
+        view |> element("#lineage-completed-toggle") |> render_click()
+
+        for _page <- 1..20, has_element?(view, "#lineage-more") do
+          view |> element("#lineage-more") |> render_click()
+          render_async(view, 5_000)
+        end
+
+        refute has_element?(view, "#lineage-more")
+
+        view
+        |> render()
+        |> LazyHTML.from_document()
+        |> LazyHTML.query("#lineage-completed [data-lineage]")
+        |> LazyHTML.attribute("data-lineage")
+      end
+
+      all = rows.()
+      assert length(all) == 125
+      # The first hundred come from the newest on, as an older Ontic needs it.
+      limits = drain_limits()
+      assert Enum.max(limits) == 100
+      assert Enum.count(limits, &(&1 > 20)) == 4
+      assert Enum.uniq(all) == all
+
+      :counters.add(knows_skip?, 1, 1)
+      assert length(rows.()) == 100
+    end
+
+    test "a new look reads one page, and the rows below it stay" do
+      at = ~U[2026-12-09 09:00:00Z]
+      row = &%{key: "annex:thread:#{&1}", at: DateTime.add(at, -&1, :minute)}
+      part = &%{parent: nil, waiting: [], native: [], completed: &1, total: &2, end?: false}
+      here = part.([], 0)
+      page = &{&1, %{here: here, there: &2 && part.(Enum.map(&2, row), &3)}}
+      keys = fn record -> Enum.map(record.completed, & &1.key) end
+
+      first = Lineage.put(nil, page.(:newest, 1..20, 50))
+      all = Lineage.put(first, page.(:further, 21..50, 50))
+      assert {length(all.completed), all.more?} == {50, false}
+
+      # One more ended, and 5 was opened again.
+      now = Lineage.put(all, page.(:newest, [0, 1, 2, 3, 4] ++ Enum.to_list(6..20), 50))
+      assert length(now.completed) == 50
+      assert "annex:thread:50" in keys.(now)
+      refute "annex:thread:5" in keys.(now)
+
+      # A machine that gave no answer keeps what it said, and a hole is never drawn.
+      assert keys.(Lineage.put(now, page.(:newest, nil, nil))) == keys.(now)
+      far = Lineage.put(now, page.(:newest, Enum.to_list(-40..-21), 91))
+      assert {length(far.completed), far.more?} == {20, true}
     end
 
     test "on an older Ontic still has what runs", %{conn: conn, id: id} = c do

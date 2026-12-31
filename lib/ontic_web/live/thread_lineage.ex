@@ -90,10 +90,13 @@ defmodule OnticWeb.ThreadLineage do
     start_async(socket, :now, fn -> Lineage.now(asked) end)
   end
 
-  defp read(%{assigns: %{now: now, limit: limit} = assigns} = socket) do
-    asked = assigns |> Map.take([:place, :focus]) |> Map.put(:key, now.key)
-    start_async(socket, :record, fn -> Lineage.record(asked, limit: limit) end)
+  defp read(%{assigns: assigns} = socket) do
+    asked = asked(assigns)
+    start_async(socket, :record, fn -> {asked, Lineage.newest(asked)} end)
   end
+
+  defp asked(%{now: now} = assigns),
+    do: assigns |> Map.take([:place, :focus]) |> Map.put(:key, now.key)
 
   @impl Phoenix.LiveComponent
   # One that ended or was put away has no row any more, and then the record has it. The record
@@ -111,7 +114,13 @@ defmodule OnticWeb.ThreadLineage do
 
   def handle_async(:doing, {:ok, doing}, socket), do: {:noreply, assign(socket, doing: doing)}
 
-  def handle_async(:record, {:ok, record}, socket), do: {:noreply, assign(socket, record: record)}
+  # A page of the thread or the focus before is dropped.
+  def handle_async(page, {:ok, {asked, read}}, %{assigns: assigns} = socket)
+      when page in [:record, :further] do
+    if assigns.now != nil and asked(assigns) == asked,
+      do: {:noreply, assign(socket, record: Lineage.put(assigns.record, read))},
+      else: {:noreply, socket}
+  end
 
   # What stands there stays until the next look.
   def handle_async(_read, {:exit, _reason}, socket), do: {:noreply, socket}
@@ -132,8 +141,16 @@ defmodule OnticWeb.ThreadLineage do
   def handle_event("completed", _params, socket),
     do: {:noreply, update(socket, :completed?, &(!&1))}
 
-  def handle_event("more", _params, socket),
-    do: {:noreply, socket |> update(:limit, &(&1 + Record.page())) |> read()}
+  def handle_event("more", _params, %{assigns: %{record: %{} = record} = assigns} = socket) do
+    asked = asked(assigns)
+
+    {:noreply,
+     socket
+     |> update(:limit, &(&1 + Record.page()))
+     |> start_async(:further, fn -> {asked, Lineage.further(asked, record)} end)}
+  end
+
+  def handle_event("more", _params, socket), do: {:noreply, socket}
 
   def handle_event("native", %{"id" => id}, socket),
     do: {:noreply, update(socket, :unfolded, &turn(&1, id))}
@@ -224,7 +241,7 @@ defmodule OnticWeb.ThreadLineage do
               place={@place}
             />
             <.button
-              :if={@total > length(@completed)}
+              :if={@more?}
               id="lineage-more"
               type="button"
               intent={:tertiary}
@@ -261,7 +278,10 @@ defmodule OnticWeb.ThreadLineage do
   # The rows and the record can name one twice for a moment, as when it ends. What runs counts.
   defp shown(%{now: now, record: record, native: native, limit: limit, doing: doing}) do
     now = now || %{parent: nil, running: [], idle: [], over: []}
-    record = record || %{parent: nil, waiting: [], completed: [], total: 0, native: []}
+
+    record =
+      record || %{parent: nil, waiting: [], completed: [], total: 0, native: [], more?: false}
+
     {queued, snoozed} = Enum.split_with(record.waiting, &(&1.presence != :snoozed))
     # A flow's step is a helper too, and stands under its flow.
     in_flows = MapSet.new(Enum.flat_map(queued, &steps/1), &Lineage.id/1)
@@ -296,6 +316,7 @@ defmodule OnticWeb.ThreadLineage do
       natives: natives,
       live: Enum.count(running, &(&1.presence in @live)),
       completed: completed |> Enum.sort_by(&at/1, {:desc, DateTime}) |> Enum.take(limit),
+      more?: record.more? or length(completed) > limit,
       total: length(now.over) + record.total - (length(all) - length(completed)),
       any?: parent != nil or running != [] or idle != [] or natives != [] or completed != []
     }
