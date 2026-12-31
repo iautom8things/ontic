@@ -232,6 +232,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       "earlier_turns" => earlier_turns(read, cursor, Enum.take(entries, from)),
       "session_id" => id || (read.session && read.session.id),
       "status" => read.status && to_string(read.status),
+      # What the live session holds is not in it, since that did not answer yet.
+      "late" => read.late?,
       "mode" => read.mode && to_string(read.mode),
       "turn_at" => if(window == nil, do: read.turn_at),
       "live" => if(window == nil and id != nil, do: live(read.state)),
@@ -457,16 +459,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     {session, at, earlier} = conversation(newest, window, told)
     sessions = Enum.drop_while(sessions, &(session == nil or &1.id != session.id))
 
-    info =
-      with true <- window == nil and is_binary(id) and session != nil,
-           true <- session.status != :ended,
-           %{} = info <- Runtime.info(id) do
-        info
-      else
-        _none -> nil
-      end
+    answer =
+      if window == nil and is_binary(id) and session != nil and session.status != :ended,
+        do: Runtime.info(id)
 
+    info = if is_map(answer), do: answer
     live? = is_map(info)
+    late? = Runtime.late?(answer, id)
 
     page =
       case at do
@@ -551,7 +550,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       all?: all?,
       before: before,
       state: if(live?, do: %{state | seq: max(state.seq, info.seq)}, else: state),
-      status: if(live?, do: info.status, else: newest && newest.status == :ended && :ended),
+      late?: late?,
+      status:
+        cond do
+          live? -> info.status
+          late? -> newest.status
+          true -> newest && newest.status == :ended && :ended
+        end,
       turn_at: if(working, do: ThreadLive.turn_start(ring)),
       mode: live? && Map.get(info, :mode)
     }
@@ -730,7 +735,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   }
 
   # What goes over by name. A field or an event that is added later stays here until it is listed.
-  @opened_page ~w(cursor session_id status turn_at)
+  @opened_page ~w(cursor session_id status turn_at late)
   @opened_thread ~w(slug kind name helper_label ref mark harness model profile domain next_step
                     new project)
   @opened_ended ~w(id at session_id reason title detail next)
@@ -769,7 +774,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def opened_json("status", data, _files),
     do:
       data
-      |> Map.take(~w(status session_id))
+      |> Map.take(~w(status session_id late))
       |> opened_status()
       |> Map.put("live", opened_live(data["live"]))
 
@@ -1151,8 +1156,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
   end
 
-  @doc "The live session `id` as a stream joins it: its running turn so far, as JSON, and its status."
-  @spec join(String.t()) :: {Entries.t(), [map()], atom()}
+  @doc """
+  The live session `id` as a stream joins it: its running turn so far, as JSON, its status, and
+  whether it gave no answer in time (`Ontic.Runtime.late?/2`).
+  """
+  @spec join(String.t()) :: {Entries.t(), [map()], atom(), boolean()}
   def join(id) do
     case Runtime.info(id) do
       %{ring: ring, seq: seq, status: status} = info ->
@@ -1160,10 +1168,12 @@ defmodule OnticWeb.ThreadLive.Remote do
         {entries, state} = Entries.reattach([], ring, nil, [], 0, work)
         state = if status in [:running, :waiting], do: Entries.open_turn(state), else: state
         entries = entries |> Enum.map(&asked(&1, id)) |> Enum.flat_map(&entry_json/1)
-        {%{state | seq: max(state.seq, seq)}, entries, status}
+        {%{state | seq: max(state.seq, seq)}, entries, status, false}
 
-      _ended ->
-        {Entries.new(), [], :starting}
+      none ->
+        late? = Runtime.late?(none, id)
+        session = if late?, do: Thread.session(id)
+        {Entries.new(), [], (session && session.status) || :starting, late?}
     end
   end
 
@@ -1262,6 +1272,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       fresh: false,
       # When, by that machine's clock, the newest page or turn's end came, for the visit.
       shown_at: nil,
+      # Whether that page lacks what the session there holds, since it did not answer yet.
+      late: false,
       # Whether it ever did. The page then finds the reader's place again, once.
       landed: false,
       earlier: false,
@@ -2559,6 +2571,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       mode: mode,
       live: if(running?, do: data["live"] || remote.live),
       turn_at: if(running?, do: turn_at),
+      late: data["late"] == true,
       presence: presence(status, remote.presence)
     )
     |> beside(data)
@@ -5073,7 +5086,10 @@ defmodule OnticWeb.ThreadLive.Remote do
                 record={@remote.thread.record}
               />
               <p
-                :if={@remote.status == :starting and @remote.loaded and not @remote.offline}
+                :if={
+                  @remote.status == :starting and @remote.loaded and not @remote.offline and
+                    not @remote.late
+                }
                 id="starting"
                 class="flex items-center gap-2 py-2 pl-9 text-meta text-graphite"
               >
@@ -5082,6 +5098,13 @@ defmodule OnticWeb.ThreadLive.Remote do
                   :if={@remote.thread.runs[:harness]}
                   harness={@remote.thread.runs.harness}
                 />
+              </p>
+              <p
+                :if={@remote.late and not @remote.offline}
+                id="reads-late"
+                class="py-2 pl-9 text-meta text-graphite offline:hidden"
+              >
+                What is new here is still loading.
               </p>
               <.plan_bar :if={@remote.loaded} id="thread-plan-bar" steps={plan(@remote)} />
               <.work_row

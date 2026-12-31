@@ -255,9 +255,6 @@ defmodule OnticWeb.ThreadLive do
   # From here on a read is slow: the page says so, and the log does once it is over.
   @late_ms 2_000
   @slow_ms 5_000
-  # The pauses between two questions to a session that does not answer.
-  @ask_ms 2_000
-  @ask_max_ms 60_000
   # How many of the owner's turns the history strip gets at once.
   @marks 30
   # What the page keeps once they read back, or more when they loaded more.
@@ -2482,9 +2479,7 @@ defmodule OnticWeb.ThreadLive do
     page = socket.assigns.history_page
     unanswered = socket.assigns.unanswered
 
-    # It runs, and gave no answer in time.
-    unanswered? =
-      match?({:error, _}, info) and session_id != nil and Runtime.whereis(session_id) != nil
+    unanswered? = Runtime.late?(info, session_id)
 
     log_read(socket, unanswered?)
 
@@ -2670,8 +2665,7 @@ defmodule OnticWeb.ThreadLive do
   # question at a time and with longer and longer pauses, until the session answers or ends.
   defp ask_later(socket, tries) do
     ref = make_ref()
-    pause = min(@ask_ms * Integer.pow(2, min(tries, 5)), @ask_max_ms)
-    Process.send_after(self(), {:ask_again, ref}, pause)
+    Process.send_after(self(), {:ask_again, ref}, Runtime.ask_pause(tries))
     assign(socket, unanswered: %{ref: ref, tries: tries})
   end
 

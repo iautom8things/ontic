@@ -671,6 +671,7 @@ defmodule OnticWeb.Peer.OperatorController do
             facts: facts,
             ended: page["ended"],
             place: page["thread"]["place"],
+            asked: page["late"] && ask_later(thread, id, 0),
             usage: read_usage(conn, thread),
             starts: []
           }
@@ -698,9 +699,43 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
+  # A session that did not answer in time is asked again, beside the stream and with longer and
+  # longer pauses. Once it answers the stream ends, and the reading machine comes back for a
+  # fresh page, an older one too.
+  defp ask_later(thread, id, tries) do
+    if tries == 0,
+      do:
+        Logger.warning(
+          "thread #{thread.slug}: session #{id} gave no answer to a linked page, so its stream asks again"
+        )
+
+    ref = make_ref()
+    Process.send_after(self(), {:ask_again, ref}, Runtime.ask_pause(tries))
+    {ref, tries}
+  end
+
   # One live thread's events, until the reading machine hangs up.
-  defp follow(conn, %{id: id, usage: usage} = s) do
+  defp follow(conn, %{id: id, usage: usage, asked: asked} = s) do
     receive do
+      # It speaks again, so all it has is there for the next page.
+      {:session, ^id, _payload} when is_tuple(asked) ->
+        conn
+
+      {:ask_again, ref} when is_tuple(asked) and ref == elem(asked, 0) ->
+        task = Task.Supervisor.async_nolink(Ontic.Usage.Tasks, fn -> Runtime.info(id) end)
+        follow(conn, %{s | asked: {task.ref, elem(asked, 1)}})
+
+      # No answer from one that is gone brings a fresh page too, which says so.
+      {ref, answer} when is_tuple(asked) and ref == elem(asked, 0) ->
+        Process.demonitor(ref, [:flush])
+
+        if Runtime.late?(answer, id),
+          do: follow(conn, %{s | asked: ask_later(s.thread, id, elem(asked, 1) + 1)}),
+          else: conn
+
+      {:DOWN, ref, :process, _pid, _reason} when is_tuple(asked) and ref == elem(asked, 0) ->
+        conn
+
       # The web server stops, as in `ReadController`'s event stream.
       {:EXIT, _server, :shutdown} = stop ->
         send(self(), stop)
@@ -935,7 +970,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp join_session(conn, s, new) do
     Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(new))
-    {state, changed, status} = RemoteThread.join(new)
+    {state, changed, status, late?} = RemoteThread.join(new)
     waiting = MapSet.new(Inbox.waiting(new), & &1.message_id)
 
     {queued, sent} =
@@ -946,7 +981,8 @@ defmodule OnticWeb.Peer.OperatorController do
     switch = if new in s.seen, do: [], else: RemoteThread.took_over(new, Scope.one(conn), s.since)
     seen = MapSet.put(s.seen, new)
 
-    s = %{s | id: new, seen: seen, state: state, status: status, queued: queued}
+    asked = if late?, do: ask_later(s.thread, new, 0)
+    s = %{s | id: new, seen: seen, state: state, status: status, queued: queued, asked: asked}
     sent = for {_mid, entry} <- sent, do: %{entry | "queued" => false}
 
     with {:ok, conn, s} <- maybe_entries(conn, s, switch ++ sent ++ changed),
@@ -1085,6 +1121,7 @@ defmodule OnticWeb.Peer.OperatorController do
       %{
         "status" => s.status && to_string(s.status),
         "session_id" => s.id,
+        "late" => is_tuple(s.asked),
         "mode" => mode && to_string(mode),
         "live" => RemoteThread.live(s.state)
       }

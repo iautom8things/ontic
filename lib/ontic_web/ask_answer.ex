@@ -329,7 +329,7 @@ defmodule OnticWeb.AskAnswer do
   defp join(feed, id) do
     if feed[:id], do: Phoenix.PubSub.unsubscribe(Ontic.PubSub, Runtime.topic(feed.id))
     Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
-    {state, entries, status} = Remote.join(id)
+    {state, entries, status, _late?} = Remote.join(id)
     feed = Map.merge(feed, %{id: id, entries: state})
 
     read(
