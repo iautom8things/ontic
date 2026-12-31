@@ -174,12 +174,18 @@ defmodule OnticWeb.LinkedServersTest do
 
   defp press(view, id) do
     view |> element(id) |> render_click()
-    render_async(view)
+    settled(view)
+  end
+
+  # The answer to a tap, then the settings that the page reads after it.
+  defp settled(view) do
+    render_async(view, 2_000)
+    render_async(view, 2_000)
   end
 
   defp send_form(view, params) do
     view |> form("#mcp-server-form", server: params) |> render_submit()
-    render_async(view, 2_000)
+    settled(view)
   end
 
   test "the owner adds one from here, and what they typed is sent once and gone", c do
@@ -226,9 +232,7 @@ defmodule OnticWeb.LinkedServersTest do
     assert has_element?(view, "#toast-info-text", "Removed notes from annex.")
     refute has_element?(view, "#mcp-server-notes")
     render_click(view, "undo-mcp-server", %{"name" => "notes"})
-    # Its answer, then the settings after it.
-    render_async(view)
-    render_async(view)
+    settled(view)
     assert has_element?(view, "#mcp-server-notes")
   end
 
