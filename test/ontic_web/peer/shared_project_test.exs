@@ -567,7 +567,6 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     end
 
     test "New thread there offers the project and starts one on a login of the link", c do
-      {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "work"}, :work)
       {:ok, _} = Projects.update(:owner, c.opened, %{lead_agent_id: c.pm.id})
       {:ok, _} = Projects.update(:owner, c.closed, %{lead_agent_id: c.clerk.id})
       path = "/peer/v1/operator/threads"

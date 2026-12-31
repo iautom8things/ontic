@@ -171,7 +171,7 @@ defmodule OnticWeb.SharedProjectLiveTest do
     assert "annex" not in Remote.start_machines(:personal)
     assert {:error, {:refused, _}} = Remote.thread_choices("annex", :personal)
 
-    Store.update("annex", &put_in(&1, [:snapshot, "capabilities", "shared_starts"], true))
+    Store.update("annex", &put_in(&1, [:snapshot, "capabilities"], %{"shared_starts" => true}))
     assert "annex" in Remote.start_machines(:personal)
     assert "annex" not in Remote.thread_machines(:personal)
 
