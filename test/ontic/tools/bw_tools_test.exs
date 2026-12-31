@@ -295,6 +295,11 @@ defmodule Ontic.Tools.BwToolsTest do
   @tag spec: "ontic.tools.bw_configured_boards"
   @tag spec: "ontic.tools.argument_aliases"
   test "without a board a ticket is on the project's own, also by another name", ctx do
+    assert {:tool_error, none} = call_tool(ctx.bearer, "bw.show", %{"id" => "app-3k2"})
+    assert none =~ "no project with a linked board"
+    assert none =~ "Board tab, Link board"
+    assert none =~ ctx.ontic_board
+
     project = Repo.get_by!(Ontic.Projects.Project, slug: "triage")
     {:ok, _} = Ontic.Projects.BoardLinks.link(project, ctx.ontic_board)
 
