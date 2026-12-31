@@ -182,7 +182,6 @@ defmodule OnticWeb.ProjectLive.Leading do
          true <- machine in can and not is_map_key(assigns.lead_away, machine) do
       socket
       |> assign(lead_busy: true)
-      |> FactsLine.await(machine)
       |> start_async({:make_lead, machine}, fn -> Remote.take_lead(machine, project) end)
     else
       _not_offered -> socket
@@ -190,8 +189,15 @@ defmodule OnticWeb.ProjectLive.Leading do
   end
 
   @doc "Keeps the answer of the machine that was made the lead."
-  def given(socket, machine, {:ok, {:ok, project}}),
-    do: socket |> assign(project: project, lead_busy: false) |> tell(machine)
+  def given(socket, machine, {:ok, {:ok, project}}) do
+    # The run that brings its facts was asked for after its answer, so one that ended before
+    # is another one.
+    socket
+    |> FactsLine.await(machine)
+    |> FactsLine.put(project)
+    |> assign(project: project, lead_busy: false)
+    |> tell(machine)
+  end
 
   def given(socket, machine, result) do
     reason = with {:ok, {:error, reason}} <- result, do: reason

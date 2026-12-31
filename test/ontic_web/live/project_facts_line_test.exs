@@ -206,6 +206,51 @@ defmodule OnticWeb.ProjectFactsLineTest do
     refute render(view) =~ "Bringing facts up to date"
   end
 
+  test "a run that ends before the machine has answered is not the one that was asked for", %{
+    conn: conn,
+    project: project
+  } do
+    sync!()
+    {:ok, _pm} = Projects.Lead.ensure(:owner, project)
+    test = self()
+
+    lead = %{
+      "slug" => project.slug,
+      "name" => project.name,
+      "domain" => "work",
+      "no_repo" => true,
+      "lead" => %{"slug" => "kite-pm", "name" => "Kite PM"},
+      "lead_pin" => nil
+    }
+
+    FleetStub.online!("annex", Map.put(FleetStub.snapshot(), "leads", [lead]), fn conn ->
+      send(test, {:asked, self()})
+
+      receive do
+        {:answer, answer} -> Req.Test.json(conn, answer)
+      end
+    end)
+
+    FleetStub.write_key!("annex", "a-key-for-tests")
+    view = open(conn, project)
+    view |> element("#make-lead-annex--kite-pm") |> render_click()
+    assert_receive {:asked, peer}
+
+    # One that goes on by itself ends meanwhile.
+    run!("annex", view)
+    refute render(view) =~ "Bringing facts up to date"
+    :sys.replace_state(FactSync, &%{&1 | wanted: []})
+    FactSync.heard("annex", %{project.id => {:same, %{}}})
+    FactSync.standing(project.id)
+    assert render(view) =~ "Facts up to date with annex"
+
+    pin = %{"number" => 1, "machine" => "annex", "at" => "2026-12-20T10:00:00Z"}
+    send(peer, {:answer, %{pin: pin}})
+    render_async(view)
+    run!("annex", view)
+    assert has_element?(view, "#facts-line summary", "Bringing facts up to date with annex")
+  end
+
   # The run waits for its turn, so that no other machine is called.
   defp run!(machine, view) do
     :sys.replace_state(FactSync, &%{&1 | wanted: [machine]})
