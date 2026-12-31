@@ -288,6 +288,66 @@ defmodule Ontic.Events.HomeTest do
       assert %{home: "annex", given: true, error: nil} = mine()
     end
 
+    test "takes it back with all that happened meanwhile, once", ctx do
+      says([event("old")])
+      subscription = active!(ctx.session)
+      %{"wishes" => [%{"wish" => wish}]} = give!()
+
+      answers!(fn "events-offer", %{"back" => true, "login" => "robin"} ->
+        %{"returns" => true}
+      end)
+
+      assert :returns = Home.take_back(mine().id)
+      assert %{given: true} = mine()
+
+      returned =
+        offer(%{
+          "returns" => true,
+          "cursor" => %{"at" => 12},
+          "keys" => [["there", "2026-12-29T09:00:00.000000Z"]]
+        })
+
+      assert {:ok, %{"login" => "robin"}} = Home.take("annex", :work, returned)
+      assert %{home: "", given: false, reader: "", cursor: %{"at" => 12}} = mine()
+      assert Repo.all(Reader) == []
+      assert %{status: :active, wish_id: ^wish, source_id: id} = Repo.reload!(subscription)
+      assert id == mine().id
+
+      # The same offer again finds nothing to give back.
+      assert {:error, "homebox gave no such login away."} = Home.take("annex", :work, returned)
+      says([event("there"), event("new")])
+      assert :ok = Events.read(id)
+      assert "new" in heard(subscription)
+      refute "there" in heard(subscription)
+    end
+
+    test "takes it back while another machine reads on for the one that keeps it", ctx do
+      says([])
+      subscription = active!(ctx.session)
+      give!()
+      answers!(fn "events-offer", %{"back" => true} -> %{"stays" => true} end)
+      assert :stays = Home.take_back(mine().id)
+      assert %{home: "", given: false, connected: true} = mine()
+      assert %{machine: "annex"} = Repo.get!(Source, Repo.reload!(subscription).source_id)
+    end
+
+    test "can be turned off while the machine that keeps it is away", ctx do
+      says([])
+      subscription = active!(ctx.session)
+      give!()
+      assert {:error, "annex is away." <> _} = Home.take_back(mine().id)
+      id = mine().id
+      assert :ok = Events.disconnect(id)
+      assert %{connected: false, home: "", given: false} = mine()
+      assert %{status: :starting, source_id: ^id} = Repo.reload!(subscription)
+
+      assert {:ok, %{id: ^id}} =
+               Events.connect("harbor", %{workspace: "northstar", login: "robin"}, :work)
+
+      assert :ok = Events.read(id)
+      assert %{status: :active} = Repo.reload!(subscription)
+    end
+
     test "does not give one away that has to stay" do
       says([])
       id = mine().id

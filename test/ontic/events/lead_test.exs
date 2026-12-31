@@ -206,6 +206,54 @@ defmodule Ontic.Events.LeadTest do
     assert %{reader: "ridge"} = source()
   end
 
+  defp back(fields \\ %{}) do
+    Map.merge(
+      Map.take(offer(), ~w(provider workspace login)),
+      Map.merge(%{"back" => true}, fields)
+    )
+  end
+
+  test "a machine that takes its login back leaves it to the other one", ctx do
+    standby!()
+    assert {:ok, %{"stays" => true}} = Home.take("pine", :work, back())
+    assert %{reader: "ridge", preferred: "ridge", home: ""} = source()
+    assert [%{machine: "ridge"}] = Lead.readers(source().id)
+    assert %{status: :active} = Repo.reload!(ctx.subscription)
+    # Asked again, there is nothing of it here.
+    assert {:ok, %{"gone" => true}} = Home.take("pine", :work, back())
+  end
+
+  test "the last one gets its login with all that is known, and the places here listen there",
+       ctx do
+    assert {:ok, %{"returns" => true}} = Home.take("pine", :work, back())
+
+    answers!("pine", fn
+      "events-offer", _ -> %{"login" => "robin"}
+      kind, params -> fine(kind, params)
+    end)
+
+    id = source().id
+    assert :ok = perform_job(EventPoll, %{source_id: id})
+    assert_received {:asked, "pine", "events-offer", "work", %{"returns" => true} = offer}
+    assert %{"cursor" => %{"at" => 1}, "wishes" => [%{"status" => "active"}]} = offer
+    assert Lead.readers(id) == []
+    there = Repo.get!(Source, Repo.reload!(ctx.subscription).source_id)
+    assert %{machine: "pine", login: "robin on pine"} = there
+    assert %{status: :active} = Repo.reload!(ctx.subscription)
+    assert Events.told_here() == [there]
+
+    # It can come here once more.
+    assert {:ok, _} = Home.take("pine", :work, offer(%{"cursor" => %{"at" => 5}}))
+    assert %{id: ^id, reader: "pine", home: "", given: false, cursor: %{"at" => 5}} = source()
+    assert Repo.reload!(ctx.subscription).source_id == id
+  end
+
+  test "a login that is turned off there is off here too when no other machine has it", ctx do
+    assert {:ok, %{"gone" => true}} = Home.take("pine", :work, back(%{"off" => true}))
+    refute source().connected
+    assert %{status: :starting} = Repo.reload!(ctx.subscription)
+  end
+
   test "a machine that cannot read what is wanted does not take over, and is asked once a minute" do
     standby!(fn
       "events-ready", %{"probe" => true} -> %{"unfit" => "Harbor shows no channel release-ops."}

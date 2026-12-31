@@ -8,10 +8,9 @@ defmodule OnticWeb.Components.EventComponents do
   import OnticWeb.AskSheet, only: [ask_button: 1]
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
-  alias Ontic.Events
-  alias Ontic.Events.{Delivery, Filter, Subscription}
+  alias Ontic.{Events, Instances, Stamp}
+  alias Ontic.Events.{Delivery, Filter, Lead, Subscription}
   alias Ontic.Fleet.Remote
-  alias Ontic.Stamp
   alias OnticWeb.{AskOperator, AskSheet, LinkedSubscriptions}
 
   ## Tabs
@@ -65,10 +64,15 @@ defmodule OnticWeb.Components.EventComponents do
   attr :now, DateTime, required: true
   attr :listeners, :map, default: %{}, doc: "per source id, machines that listen with how many"
 
+  attr :readers, :map,
+    default: %{},
+    doc: "per source id, the machines that can read it for this one"
+
   @doc """
   The logins that Ontic reads now, side by side, each with when it was read or why it cannot be.
   One that a linked machine reads says so, and one read for a linked machine says for which. More
-  this machine does not know of who listens there.
+  this machine does not know of who listens there. One that is kept here for other machines names
+  the one that reads and those that stand by. A tap on the name opens its drawer.
   """
   def source_strip(assigns) do
     ~H"""
@@ -85,11 +89,29 @@ defmodule OnticWeb.Components.EventComponents do
         <div class="grid min-w-0 flex-1 gap-0.5">
           <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
             <.icon name="hero-signal-mini" class="size-4 shrink-0 text-icon" />
-            <span class="min-w-0 truncate font-semibold text-ink">{service(source)}</span>
+            <button
+              type="button"
+              id={"event-source-open-" <> source.id}
+              data-control
+              phx-click="open_source"
+              phx-value-id={source.id}
+              aria-haspopup="dialog"
+              aria-label={"Who reads #{service(source)}, #{source.workspace}"}
+              class="-my-2 flex min-h-(--o-hit) min-w-0 cursor-pointer items-center font-semibold text-ink hover:underline"
+            >
+              <span class="min-w-0 truncate">{service(source)}</span>
+            </button>
             <.domain_tag :if={@focus == :all} domain={source.domain} />
           </div>
           <span class="min-w-0 text-meta text-ink-2 wrap-anywhere">
-            {source.workspace}{if source.machine != "", do: ", read by #{source.machine}"}
+            {source.workspace}{if source.machine != "", do: ", #{there(source)}"}
+          </span>
+          <span
+            :if={@readers[source.id]}
+            id={"event-source-readers-" <> source.id}
+            class="min-w-0 text-meta text-ink-2 wrap-anywhere"
+          >
+            {who_reads(source, @readers[source.id])}
           </span>
           <span
             :for={{machine, count} <- @listeners[source.id] || []}
@@ -97,16 +119,12 @@ defmodule OnticWeb.Components.EventComponents do
           >
             {count} private {if count == 1, do: "listener", else: "listeners"} on {machine}
           </span>
-          <.lamp
-            :if={source.error}
-            kind="stuck"
-            variant={:text}
-            class="min-w-0 shrink! whitespace-normal!"
+          <.source_state source={source} readers={@readers[source.id] || []} />
+          <span
+            :if={state_of(source, @readers[source.id] || []) == nil}
+            class="text-meta text-graphite"
             data-ink-fact
           >
-            {source.error}
-          </.lamp>
-          <span :if={!source.error} class="text-meta text-graphite" data-ink-fact>
             {read_words(source, @now)}
           </span>
           <span :if={gap = Events.gap(source)} class="text-meta text-ink-2" data-ink-fact>
@@ -123,6 +141,68 @@ defmodule OnticWeb.Components.EventComponents do
     </ul>
     """
   end
+
+  attr :source, :map, required: true
+  attr :readers, :list, required: true
+
+  # A machine that sleeps is no fault, and what happens meanwhile is read later.
+  defp source_state(assigns) do
+    assigns = assign(assigns, :state, state_of(assigns.source, assigns.readers))
+
+    ~H"""
+    <.lamp
+      :if={@state}
+      kind={elem(@state, 0)}
+      variant={:text}
+      class="min-w-0 shrink! whitespace-normal!"
+      data-ink-fact
+    >
+      {elem(@state, 1)}
+    </.lamp>
+    """
+  end
+
+  defp state_of(source, readers) do
+    leader = Enum.find(readers, &(&1.machine == source.reader))
+    far = if source.reader == "", do: source.machine, else: source.reader
+
+    cond do
+      leader && Lead.standing(leader) == :away -> {"quiet", "Waiting on #{named(leader.machine)}"}
+      source.error == nil -> nil
+      far != "" and Events.Linked.away?(far, source.error) -> {"quiet", "Waiting on #{far}"}
+      true -> {"stuck", source.error}
+    end
+  end
+
+  defp there(source) do
+    if Events.Home.given_here?(source),
+      do: "kept by #{source.machine}",
+      else: "read by #{source.machine}"
+  end
+
+  @hows ["on standby", "away", "signed out", "cannot read"]
+
+  @doc "Which machine reads `source`, and how the others stand, in one line."
+  @spec who_reads(map(), [map()]) :: String.t()
+  def who_reads(source, readers) do
+    # The one that reads now, when it can. Otherwise it stands with the others.
+    {reads, others} =
+      Enum.split_with(readers, &(&1.machine == source.reader and Lead.standing(&1) == :there))
+
+    by = Enum.group_by(others, &how(Lead.standing(&1)))
+    rest = for how <- @hows, there = by[how], do: "#{names(there)} #{how}"
+
+    Enum.join(if(reads == [], do: rest, else: ["#{names(reads)} reads" | rest]), ", ")
+  end
+
+  defp how(:there), do: "on standby"
+  defp how(:away), do: "away"
+  defp how({:signed_out, _why}), do: "signed out"
+  defp how({:unfit, _why}), do: "cannot read"
+
+  defp names(readers), do: Enum.map_join(readers, " and ", &named(&1.machine))
+  defp named(""), do: Instances.name()
+  defp named(machine), do: machine
 
   @doc "The name of a source's service, as people write it."
   @spec service(%{provider: String.t()}) :: String.t()
@@ -158,6 +238,181 @@ defmodule OnticWeb.Components.EventComponents do
       to: AskOperator.receiver()
     }
   end
+
+  attr :open, :map,
+    required: true,
+    doc: "the `source`, its `readers`, `moves`, an `error` and the machine it is `asking`"
+
+  attr :now, DateTime, required: true
+
+  @doc """
+  The drawer of a source: who reads it, when it was read last, and for one with several machines
+  how each stands, a button that lets another one read, and who read before.
+  """
+  def source_sheet(assigns) do
+    assigns = assign(assigns, s: assigns.open.source, readers: assigns.open.readers)
+
+    ~H"""
+    <.sheet
+      id="source-sheet"
+      close="close_source"
+      desk={:drawer}
+      detents={[:large]}
+      pad={false}
+      role="dialog"
+      aria-labelledby="source-title"
+    >
+      <header class="flex shrink-0 items-start gap-3 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
+        <.icon name="hero-signal" class="mt-0.5 size-5 shrink-0 text-icon" />
+        <div class="min-w-0 flex-1">
+          <h2 id="source-title" class="text-body font-semibold text-ink wrap-anywhere">
+            {service(@s)}, {@s.workspace}
+          </h2>
+          <p class="text-meta text-ink-2 wrap-anywhere">
+            {if @readers == [], do: reads_alone(@s), else: who_reads(@s, @readers)}
+          </p>
+        </div>
+        <.icon_button
+          id="source-close"
+          icon="hero-x-mark"
+          label="Close"
+          phx-click="close_source"
+          class="-my-2 -mr-2"
+        />
+      </header>
+      <div class="grid min-h-0 flex-1 grid-cols-1 content-start gap-5 overflow-y-auto overscroll-contain px-4 py-4">
+        <.source_state source={@s} readers={@readers} />
+        <dl class="grid grid-cols-rows items-baseline gap-x-4 gap-y-2 text-meta">
+          <dt class="text-graphite">Login</dt>
+          <dd class="flex min-w-0 flex-wrap items-center gap-2 text-ink">
+            <span class="min-w-0 wrap-anywhere">{@s.login}</span>
+            <.domain_tag domain={@s.domain} />
+          </dd>
+          <dt class="text-graphite">Last read</dt>
+          <dd id="source-read" class="text-ink">
+            {if @s.read_at, do: Stamp.ago(@s.read_at, @now), else: "Not yet"}
+          </dd>
+          <dt :if={Events.gap(@s)} class="text-graphite">Gap</dt>
+          <dd :if={gap = Events.gap(@s)} id="source-gap" class="text-ink">{gap_words(gap, @now)}</dd>
+        </dl>
+        <section
+          :if={@readers != []}
+          aria-labelledby="source-machines-title"
+          class="grid grid-cols-1 gap-2"
+        >
+          <h3 id="source-machines-title" class="text-meta font-semibold text-ink">Machines</h3>
+          <p :if={@open.error} id="source-error" class="text-meta text-stuck-ink wrap-anywhere">
+            {@open.error}
+          </p>
+          <ul id="source-machines" class="divide-y divide-line rounded-xl border border-line">
+            <li
+              :for={reader <- @readers}
+              id={"source-machine-" <> named(reader.machine)}
+              class="flex min-w-0 items-start gap-3 py-2 pr-2 pl-4"
+            >
+              <.icon name="hero-computer-desktop-mini" class="mt-1.5 size-4 shrink-0 text-icon" />
+              <div class="grid min-w-0 flex-1 gap-0.5 py-1">
+                <span class="min-w-0 text-body-sm font-semibold text-ink wrap-anywhere">
+                  {named(reader.machine)}
+                </span>
+                <span class="min-w-0 text-meta text-ink-2 wrap-anywhere">
+                  {stands(reader, @s, @now)}
+                </span>
+              </div>
+              <.button
+                :if={reader.machine != @s.reader}
+                id={"source-move-" <> named(reader.machine)}
+                intent={:secondary}
+                size="sm"
+                aria-label={
+                  if @open.asking != reader.machine,
+                    do: "Move here: let #{named(reader.machine)} read #{service(@s)}, #{@s.workspace}"
+                }
+                phx-click="move_source"
+                phx-value-machine={reader.machine}
+                disabled={@open.asking != nil}
+              >
+                {if @open.asking == reader.machine,
+                  do: "Asking #{named(reader.machine)}",
+                  else: "Move here"}
+              </.button>
+            </li>
+          </ul>
+          <p class="text-meta text-graphite">
+            {if match?([_, _ | _], @readers),
+              do:
+                "When the machine that reads sleeps, another one goes on after about a minute. #{named(@s.preferred)} reads again after it has answered for ten minutes.",
+              else:
+                "Only one machine has this login so far. Turn it on on a second one too and pick #{Instances.name()} there. That one then reads while #{named(@s.reader)} sleeps."}
+          </p>
+        </section>
+        <section
+          :if={@open.moves != []}
+          aria-labelledby="source-moves-title"
+          class="grid grid-cols-1 gap-2"
+        >
+          <h3 id="source-moves-title" class="text-meta font-semibold text-ink">History</h3>
+          <ol id="source-moves" class="grid gap-2">
+            <li :for={{move, next} <- with_next(@open.moves)} class="grid gap-0.5 text-meta">
+              <span class="text-ink wrap-anywhere">{move_words(move)}</span>
+              <span class="text-graphite">{move_time(move, next, @now)}</span>
+            </li>
+          </ol>
+          <p :if={Enum.any?(@open.moves, &(&1.to == nil))} class="text-meta text-graphite">
+            What happened while nobody could read is read afterwards.
+          </p>
+        </section>
+      </div>
+      <footer class="flex shrink-0 items-center border-t border-line px-4 pt-3 pb-safe-sheet">
+        <.ask_button id="source-sheet-ask" subject={ask_source(@s, @now)} />
+      </footer>
+    </.sheet>
+    """
+  end
+
+  defp reads_alone(%{machine: ""}), do: "#{Instances.name()} reads"
+  defp reads_alone(source), do: String.capitalize(there(source))
+
+  defp stands(reader, source, now) do
+    reads? = reader.machine == source.reader
+
+    case Lead.standing(reader) do
+      {_kind, why} ->
+        why
+
+      :away ->
+        if reads?, do: "Away, and no other machine can read", else: "Away"
+
+      :there when reads? ->
+        "Reads"
+
+      :there ->
+        if reader.machine == source.preferred && Lead.back_at(reader),
+          do: "Back, reads again #{Stamp.at(Lead.back_at(reader), now)}",
+          else: "On standby"
+    end
+  end
+
+  # The newest first, so the one before it in the list ended it.
+  defp with_next(moves), do: Enum.zip(moves, [nil | moves])
+
+  defp move_words(%{to: nil, reason: :signed_out}),
+    do: "Nobody could read, every login needed a sign-in"
+
+  defp move_words(%{to: nil} = m), do: "Nobody could read, #{named(m.from)} did not answer"
+  defp move_words(%{reason: :back} = m), do: "#{named(m.to)} reads again"
+  defp move_words(%{reason: :owner} = m), do: "Moved to #{named(m.to)}"
+
+  defp move_words(%{reason: :signed_out} = m),
+    do: "#{named(m.to)} took over, #{named(m.from)} needed a sign-in"
+
+  defp move_words(m), do: "#{named(m.to)} took over, #{named(m.from)} did not answer"
+
+  defp move_time(%{to: nil, inserted_at: from}, %{inserted_at: to}, now),
+    do: "#{Stamp.stamp(from, now)} to #{Stamp.stamp(to, now)}"
+
+  defp move_time(%{to: nil, inserted_at: from}, nil, now), do: "Since #{Stamp.stamp(from, now)}"
+  defp move_time(%{inserted_at: at}, _next, now), do: Stamp.stamp(at, now)
 
   ## A subscription
 
@@ -268,8 +523,12 @@ defmodule OnticWeb.Components.EventComponents do
   def state_words(%{subscription: %{source: %{connected: false} = source}}, _now),
     do: {"quiet", "#{service(source)} is not connected"}
 
-  def state_words(%{subscription: %{source: %{error: "" <> _}}}, _now),
-    do: {"stuck", "Its source cannot be read"}
+  def state_words(%{subscription: %{source: %{error: "" <> _} = source}}, _now) do
+    case state_of(source, []) do
+      {"quiet", words} -> {"quiet", words}
+      _broken -> {"stuck", "Its source cannot be read"}
+    end
+  end
 
   def state_words(%{heard: %{delivery: %Delivery{kind: :digest, status: :waiting} = d}}, now),
     do: {"turn", "Over 12 this hour, the rest comes in a digest #{Stamp.at(d.due_at, now)}"}
