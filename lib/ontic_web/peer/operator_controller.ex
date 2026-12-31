@@ -1958,13 +1958,14 @@ defmodule OnticWeb.Peer.OperatorController do
       before = with 0 <- skip(params["before"]), do: nil
 
       cards =
-        cond do
-          key_focus(conn) == :none -> fn _holds -> [] end
-          opened?(conn) and not steps?(conn) -> &RemoteHolds.opened_cards(&1, Scope.one(conn))
-          true -> &RemoteHolds.cards(&1, thread, Scope.reach(conn))
-        end
+        if opened?(conn) and not steps?(conn),
+          do: &RemoteHolds.opened_cards(&1, Scope.one(conn)),
+          else: &RemoteHolds.cards(&1, thread, Scope.reach(conn))
 
-      json(conn, Answered.to_json(thread, before, cards))
+      # A link that serves no domain sees no card, so none is read for it.
+      if key_focus(conn) == :none,
+        do: json(conn, %{"entries" => [], "next" => nil}),
+        else: json(conn, Answered.to_json(thread, before, cards))
     end
   end
 
