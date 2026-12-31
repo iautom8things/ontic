@@ -9032,7 +9032,7 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_info({:pr_watch, target}, %{assigns: %{thread: thread}} = socket)
       when thread != nil do
-    socket = coalesce_thread_info(socket, :pulls, true)
+    socket = coalesce_thread_info(socket, :states, true)
 
     socket =
       if watch_target(thread) == target do
@@ -9267,7 +9267,7 @@ defmodule OnticWeb.ThreadLive do
           socket
       end
 
-    socket = if dirty[:pulls], do: refresh_pulls(socket), else: socket
+    socket = if dirty[:states], do: refresh_states(socket), else: socket
 
     socket =
       case {dirty[:pr_changed] || dirty[:pr_watch_polled], socket.assigns[:thread],
@@ -9306,16 +9306,16 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  # Draws the messages again that name a pull request whose state changed, and no other. While a
-  # turn runs nothing moves above what it writes, and the next change or the turn's end catches up.
-  defp refresh_pulls(%{assigns: %{working: true}} = socket), do: put_private(socket, :pulls, true)
+  # Draws the messages again that name a pull request or a decision card whose state changed, and
+  # no other. While a turn runs nothing moves above what it writes, and the next change or the
+  # turn's end catches up.
+  defp refresh_states(%{assigns: %{working: true}} = socket),
+    do: put_private(socket, :states, true)
 
-  defp refresh_pulls(%{assigns: %{links: links}} = socket) do
-    fresh = Entities.refresh_pulls(links)
-    socket = put_private(socket, :pulls, false)
-
-    changed =
-      for {{:pull, _} = key, pull} <- fresh.known, links.known[key] != pull, do: key
+  defp refresh_states(%{assigns: %{links: links}} = socket) do
+    fresh = Entities.refresh(links)
+    socket = put_private(socket, :states, false)
+    changed = for {key, now} <- fresh.known, links.known[key] != now, do: key
 
     if changed == [] do
       socket
@@ -9356,6 +9356,8 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp apply_ledger_tables(socket, tables) do
+    socket = if "holds" in tables, do: refresh_states(socket), else: socket
+
     socket =
       if Enum.any?(tables, &(&1 in ~w(projects threads profile_domains spaces))),
         do: relink_messages(socket),
@@ -9674,7 +9676,7 @@ defmodule OnticWeb.ThreadLive do
       :idle ->
         socket
         |> assign(working: false, starting: false, turn_at: nil, followed: false)
-        |> then(&if &1.private[:pulls], do: refresh_pulls(&1), else: &1)
+        |> then(&if &1.private[:states], do: refresh_states(&1), else: &1)
         |> finish_turn()
         |> turn_line(prev)
         |> read_answers()

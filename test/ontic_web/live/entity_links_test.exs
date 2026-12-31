@@ -10,7 +10,7 @@ defmodule OnticWeb.EntityLinksTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [await_event: 2, eventually: 2]
 
-  alias Ontic.{FakeHarness, PrWatcher, Repo, Runtime, Spaces, Threads}
+  alias Ontic.{FakeHarness, Holds, PrWatcher, Repo, Runtime, Spaces, Threads}
   alias Ontic.PrWatcher.Watch
   alias OnticWeb.Entities
 
@@ -264,7 +264,7 @@ defmodule OnticWeb.EntityLinksTest do
           |> LazyHTML.query("#entries a[data-entity=pull]"),
         do:
           {LazyHTML.text(LazyHTML.query(a, ".md-entity-title")),
-           LazyHTML.text(LazyHTML.query(a, ".md-entity-meta"))}
+           String.trim(LazyHTML.text(LazyHTML.query(a, ".md-entity-meta")))}
   end
 
   @tag spec: "ontic.web.threads.req.pull_links"
@@ -312,5 +312,45 @@ defmodule OnticWeb.EntityLinksTest do
     assert eventually(fn -> pulls(view) == [] end, 2_000)
     refute view |> element("#entries .md-prose") |> render() =~ "Lock the refund row"
     assert has_element?(view, "#entries a[href='https://github.com/northwind/api/pull/412']")
+  end
+
+  @tag spec: "ontic.web.threads.req.card_links"
+  test "a decision card says its title and the answer, and opens on Home", %{conn: conn, s: s} do
+    session = Ontic.ToolsHelpers.session!(s.pm, %{status: :idle})
+    row = %{agent_id: s.pm.id, session_id: session.id, project_id: s.triage.id, turn: 1}
+
+    {:ok, card} =
+      Holds.open_decision_ask(row, %{
+        topic: "Refund amount",
+        question: "Pay it back in full?",
+        options: [%{"label" => "In full"}, %{"label" => "Half"}]
+      })
+
+    {view, _run} = replied(conn, s, "It waits on #{card.ref}, not on h-999999. See #{card.ref}.")
+
+    cards = fn ->
+      for a <-
+            view
+            |> render()
+            |> LazyHTML.from_fragment()
+            |> LazyHTML.query("#entries a[data-entity=card]"),
+          do:
+            {LazyHTML.text(LazyHTML.query(a, ".md-entity-title")),
+             String.trim(LazyHTML.text(LazyHTML.query(a, ".md-entity-meta")))}
+    end
+
+    assert cards.() == [{"Refund amount", "#{card.ref}, waits for you"}, {card.ref, ""}]
+    assert has_element?(view, "#entries a[href='/?item=#{card.ref}'][data-phx-link=redirect]")
+    assert view |> element("#entries .md-prose") |> render() =~ "not on h-999999"
+
+    {:ok, _hold} = Holds.answer_decision(card.id, "Half")
+    # What a committed change sends. The sandbox commits none.
+    send(view.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: ["holds"]}})
+    assert eventually(fn -> {"Refund amount", "#{card.ref}, Half"} in cards.() end, 2_000)
+
+    # A page of the other domain says nothing of it.
+    OnticWeb.DomainFocus.set(:personal)
+    assert eventually(fn -> cards.() == [] end, 2_000)
+    refute view |> element("#entries .md-prose") |> render() =~ "Refund amount"
   end
 end

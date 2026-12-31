@@ -25,6 +25,7 @@ defmodule OnticWeb.ThreadComponents do
   alias Ontic.Threads.Asked
 
   alias OnticWeb.{
+    CardLinks,
     Entities,
     EvidenceSource,
     FactComponents,
@@ -5356,6 +5357,21 @@ defmodule OnticWeb.ThreadComponents do
     end
   end
 
+  defp prose_part(%{part: {:card_ref, ref, form, i}} = assigns) do
+    case Entities.lookup(assigns.links, :card, ref) do
+      %{} = card ->
+        assigns = assign(assigns, i: i, card: card, form: form, ref: ref)
+
+        ~H"""
+        <.card_ref id={"#{@id}-card-#{@i}"} card={@card} form={@form} ref={@ref} />
+        """
+
+      _hidden_or_unknown ->
+        assigns = assign(assigns, :ref, ref)
+        ~H"{@ref}"
+    end
+  end
+
   # Names before ids: a project or agent written as its bare slug reads as
   # its name; words the agent chose for a link read as written.
   defp entity_label(%{name: name}, key, key), do: name
@@ -5451,7 +5467,40 @@ defmodule OnticWeb.ThreadComponents do
       data-entity-name={@pull.name}
       title={@pull.title || nil}
       phx-no-format
-    ><.icon name="hero-code-bracket-square-micro" class="size-3.5 text-graphite" /><span class="md-entity-title">{@words}</span>{@says && " "}<span :if={@says} class="md-entity-meta ml-(--o-sp-0_5)! text-graphite">{@says}</span></.link>
+    ><.icon name="hero-code-bracket-square-micro" class="size-3.5 text-graphite" /><span class="md-entity-title">{@words}</span><span :if={@says} class="md-entity-meta ml-(--o-sp-0_5)! whitespace-normal! text-graphite"> {@says}</span></.link>
+    """
+  end
+
+  @doc """
+  A decision card named in prose (ontic.web.threads.req.card_links): its title, then its ref and
+  their answer in gray (`OnticWeb.CardLinks.says/2`). It opens the card on Home. A ref that the
+  reply named before (`form` :again) reads as it was written.
+  """
+  attr :id, :string, required: true
+  attr :card, :map, required: true, doc: "what `OnticWeb.CardLinks.find/1` knows"
+  attr :form, :atom, required: true
+  attr :ref, :string, required: true
+
+  def card_ref(assigns) do
+    %{card: card, form: form, ref: ref} = assigns
+    again? = form == :again
+
+    assigns =
+      assign(assigns,
+        words: if(again?, do: ref, else: card.name),
+        says: if(!again?, do: CardLinks.says(card, ref))
+      )
+
+    ~H"""
+    <.link
+      navigate={@card.href}
+      id={@id}
+      class="o-chip relative text-ink"
+      data-entity="card"
+      data-entity-name={@card.name}
+      title={@card.title}
+      phx-no-format
+    ><.icon name="hero-check-circle-micro" class="size-3.5 text-graphite" /><span class="md-entity-title">{@words}</span><span :if={@says} class="md-entity-meta ml-(--o-sp-0_5)! whitespace-normal! text-graphite"> {@says}</span></.link>
     """
   end
 

@@ -125,10 +125,11 @@ defmodule OnticWeb.PullLinks do
     }
   end
 
-  # A long title would push the rest of its sentence lines away. The link's own title has it all.
-  defp cut(title) do
-    if String.length(title) > @most,
-      do: String.replace(String.slice(title, 0, @most), ~r/(?<=\S)\s+\S*\z/u, "") <> "…",
+  @doc "A title short enough that the rest of its sentence stays near. The link's own title has it all."
+  @spec cut(String.t(), pos_integer()) :: String.t()
+  def cut(title, most \\ @most) do
+    if String.length(title) > most,
+      do: String.replace(String.slice(title, 0, most), ~r/(?<=\S)\s+\S*\z/u, "") <> "…",
       else: title
   end
 
