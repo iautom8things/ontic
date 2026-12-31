@@ -3667,6 +3667,7 @@ defmodule OnticWeb.ThreadComponents do
   def row_kind(%{type: :agent}), do: "agent"
   def row_kind(%{type: type}) when type in [:day, :new], do: "divider"
   def row_kind(%{type: :switch}), do: "switch-divider"
+  def row_kind(%{type: :thought}), do: "thought"
   def row_kind(_entry), do: "other"
 
   @doc """
@@ -6098,7 +6099,7 @@ defmodule OnticWeb.ThreadComponents do
         :if={@open == nil}
         id={@id <> "-toggle"}
         controls={@id <> "-body"}
-        class="group min-h-(--o-hit) max-w-full gap-1.5 text-graphite"
+        class="group -ml-2.5 max-w-full gap-1.5 text-graphite desk:min-h-(--o-control-sm)"
       >
         <.thought_words id={@id} live?={@live?} preview={@preview} />
       </.disclosure_button>
@@ -6111,7 +6112,7 @@ defmodule OnticWeb.ThreadComponents do
         aria-expanded={to_string(@open)}
         aria-controls={@id <> "-body"}
         phx-click="toggle_thought"
-        class="group min-h-(--o-hit) max-w-full gap-1.5"
+        class="group -ml-2.5 max-w-full gap-1.5 desk:min-h-(--o-control-sm)"
       >
         <.thought_words id={@id} live?={@live?} preview={@preview} />
       </.button>

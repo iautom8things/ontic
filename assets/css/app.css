@@ -1897,6 +1897,12 @@ a:has(> .md-url-icon):focus-visible::before {
   margin-top: var(--o-gap-para);
 }
 
+/* A turn's Thoughts line belongs to the message under it. Its own height
+   adds to the gap on both sides. */
+#entries > [data-row=thought] + [data-row|=agent] {
+  margin-top: var(--o-gap-item);
+}
+
 /* A switch divider (ontic.web.threads.req.switch_dividers) is a turn
    boundary: a turn's gap above it, a block's gap under it. */
 #entries > * + [data-row=switch-divider] {

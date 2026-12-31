@@ -3939,7 +3939,7 @@ defmodule OnticWeb.ThreadLive do
       cond do
         Map.delete(view || %{}, :now) == Map.delete(entry.worker_view || %{}, :now) -> socket
         view -> insert(socket, updated, update_only: not is_nil(entry.worker_view))
-        true -> stream_delete(socket, :entries, entry)
+        true -> delete_row(socket, entry.id)
       end
     end)
   end
@@ -10427,10 +10427,15 @@ defmodule OnticWeb.ThreadLive do
           else: socket |> day(entry) |> update(:seen, &MapSet.put(&1, entry.id))
 
       if needs_content?(entry),
-        do: socket |> show(entry.id, []) |> stream_insert(:entries, placeholder_content(entry)),
+        do: put_placeholder(socket, entry),
         else: insert(socket, entry, Keyword.take(opts, [:update_only]))
     end)
     |> drop_empty_since()
+  end
+
+  defp put_placeholder(socket, entry) do
+    opts = above_waiting(socket, entry, [])
+    socket |> show(entry.id, opts) |> stream_insert(:entries, placeholder_content(entry), opts)
   end
 
   # The switch that was to come happens with this message.
@@ -10947,12 +10952,44 @@ defmodule OnticWeb.ThreadLive do
 
   defp put_row(socket, entry, opts) do
     :telemetry.execute([:ontic, :thread, :insert], %{count: 1}, %{type: entry.type})
-    drawn_at = Map.put(socket.private.drawn_at, entry.id, %{type: entry.type, at: entry[:at]})
+    opts = above_waiting(socket, entry, opts)
+
+    drawn = %{type: entry.type, at: entry[:at], queued: entry[:queued] == true}
+    drawn_at = Map.put(socket.private.drawn_at, entry.id, drawn)
 
     socket
     |> put_private(:drawn_at, drawn_at)
     |> show(entry.id, opts)
     |> stream_insert(:entries, entry, opts)
+  end
+
+  # What the running turn adds stands above the owner's messages that wait for it to end, as it
+  # does after a reload (ontic.web.threads.req.queued_mid_turn). A message sent ahead of the
+  # others stands below them, and so does what its turn adds.
+  defp above_waiting(_socket, %{type: :you}, opts), do: opts
+
+  defp above_waiting(socket, entry, opts) do
+    if opts[:at] || opts[:update_only] || shown?(socket, entry.id) do
+      opts
+    else
+      case first_waiting(socket.private) do
+        nil -> opts
+        at -> Keyword.put(opts, :at, at)
+      end
+    end
+  end
+
+  # The place of the first bubble that waits, below the last one the agent took.
+  defp first_waiting(%{shown: shown, drawn_at: drawn_at}) do
+    shown
+    |> Enum.with_index()
+    |> Enum.reduce(nil, fn {id, at}, first ->
+      case drawn_at do
+        %{^id => %{type: :you, queued: true}} -> first || at
+        %{^id => %{type: :you}} -> nil
+        _ -> first
+      end
+    end)
   end
 
   # A window around a turn stays whole, or the turn it was loaded for would be the first to
