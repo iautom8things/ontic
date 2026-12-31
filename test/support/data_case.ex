@@ -40,6 +40,17 @@ defmodule Ontic.DataCase do
   """
   def only(db), do: if(db == @db, do: false, else: "needs a #{db} build")
 
+  @doc """
+  `name` with a number of the running test, the same each time the test asks. Two async tests
+  that insert the same two unique names in opposite order end in a Postgres deadlock.
+  """
+  @spec own(String.t()) :: String.t()
+  def own(name) do
+    n = Process.get({__MODULE__, :own}) || System.unique_integer([:positive])
+    Process.put({__MODULE__, :own}, n)
+    "#{name} #{n}"
+  end
+
   @doc "Runs `fun` in the calling process on a database of its own, apart from its test's."
   if @db == :sqlite do
     def isolated(fun) do

@@ -784,7 +784,9 @@ defmodule Ontic.Workers.TruthChecksTest do
     enforce()
 
     assert {:ok, %{fact: protection}} =
-             Ontology.capture_agreement(:owner, s.triage, "Freeze", "protect:frozen", %{})
+             Ontology.capture_agreement(:owner, s.triage, "Freeze", "protect:frozen", %{
+               "where" => "a held patch"
+             })
 
     assert {:held, check, hold} = Publish.submit(id, @patch, nil)
     binding = Ontic.Ontology.RuntimeBinding.get!(:hold, Holds.get(hold).id)

@@ -41,7 +41,8 @@ defmodule OnticWeb.Peer.CardAsksControllerTest do
   end
 
   defp card!(name, domain, linked? \\ false) do
-    slug = String.downcase(name)
+    name = own(name)
+    slug = name |> String.downcase() |> String.replace(" ", "-")
     {:ok, project} = Projects.create(:owner, %{name: name, slug: slug, domain: domain})
 
     if linked?,

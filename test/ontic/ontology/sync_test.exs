@@ -113,7 +113,7 @@ defmodule Ontic.Ontology.SyncTest do
 
   # A project with one fact of each shape. Answers the facts by a name.
   defp stock(project) do
-    kite = node(project, "person", "Robin Vale")
+    kite = node(project, "person", "Robin Reed")
     shop = node(project, "ticket", "Repair the spools")
 
     slack = %{
@@ -181,7 +181,7 @@ defmodule Ontic.Ontology.SyncTest do
 
     test "go up with an undo too" do
       project = project()
-      robin = node(project, "person", "Robin Vale")
+      robin = node(project, "person", "Robin Reed")
       fact = fact(project, robin, "note", "flies on Sundays")
       {:ok, %{change_id: change}} = retracted(fact)
       assert counters(fact.id) == {2, 1}
@@ -192,7 +192,7 @@ defmodule Ontic.Ontology.SyncTest do
 
     test "leave one history row for each write" do
       project = project()
-      robin = node(project, "person", "Robin Vale")
+      robin = node(project, "person", "Robin Reed")
       fact = fact(project, robin, "note", "flies on Sundays")
       {:ok, _} = Ontology.confirm(:owner, fact.id)
 
@@ -307,7 +307,7 @@ defmodule Ontic.Ontology.SyncTest do
     test "each machine changed the same fact: both ends say the same" do
       {id, first} =
         elsewhere(fn project ->
-          fact = fact(project, node(project, "person", "Robin Vale"), "note", "flies on Sundays")
+          fact = fact(project, node(project, "person", "Robin Reed"), "note", "flies on Sundays")
           {fact.id, all(project)}
         end)
 
@@ -345,7 +345,7 @@ defmodule Ontic.Ontology.SyncTest do
     test "both machines wrote the same statement: the older id stays, with both sources" do
       say = fn project, ts ->
         source = %{kind: :slack_message, locator: %{"channel" => "C1", "ts" => ts}}
-        robin = node(project, "person", "Robin Vale")
+        robin = node(project, "person", "Robin Reed")
         fact(project, robin, "note", "flies on Sundays", sources: [source]).id
       end
 
@@ -417,7 +417,7 @@ defmodule Ontic.Ontology.SyncTest do
   test "a link to the corrected fact that was lost on the way comes back by itself" do
     {rows, right, wrong} =
       elsewhere(fn project ->
-        kite = node(project, "person", "Robin Vale")
+        kite = node(project, "person", "Robin Reed")
         right = fact(project, kite, "note", "loves wind")
         wrong = fact(project, kite, "note", "hates wind")
         before = all(project)
@@ -510,8 +510,8 @@ defmodule Ontic.Ontology.SyncTest do
           {:ok, robin} =
             Ontology.create_node(:owner, %{
               kind: "person",
-              name: "Robin Vale",
-              aliases: ["Robin", "R. Vale"],
+              name: "Robin Reed",
+              aliases: ["Robin", "R. Reed"],
               project_id: project.id
             })
 
@@ -525,7 +525,7 @@ defmodule Ontic.Ontology.SyncTest do
           for row <- rows, do: take!(project, [row])
 
           assert things(project) == %{
-                   "flies on Sundays" => "Robin Vale",
+                   "flies on Sundays" => "Robin Reed",
                    "sells boats" => "Robin"
                  }
         end)
@@ -536,13 +536,13 @@ defmodule Ontic.Ontology.SyncTest do
         {:ok, _robin} =
           Ontology.create_node(:owner, %{
             kind: "person",
-            name: "Robin Vale",
+            name: "Robin Reed",
             aliases: ["Robin"],
             project_id: project.id
           })
 
         take!(project, rows)
-        assert things(project) == %{"flies on Sundays" => "Robin Vale", "sells boats" => "Robin"}
+        assert things(project) == %{"flies on Sundays" => "Robin Reed", "sells boats" => "Robin"}
       end)
     end
 
@@ -581,8 +581,8 @@ defmodule Ontic.Ontology.SyncTest do
           {:ok, robin} =
             Ontology.create_node(:owner, %{
               kind: "person",
-              name: "Robin Vale",
-              aliases: ["R. Vale"],
+              name: "Robin Reed",
+              aliases: ["R. Reed"],
               project_id: project.id
             })
 
@@ -594,20 +594,20 @@ defmodule Ontic.Ontology.SyncTest do
         end)
 
       elsewhere(fn project ->
-        node(project, "person", "R. Vale")
+        node(project, "person", "R. Reed")
         kim = node(project, "person", "Kim")
-        sands = node(project, "person", "Kim Sands")
+        sands = node(project, "person", "Kim Marsh")
         {:ok, _} = Ontology.merge_nodes(:owner, sands.id, kim.id)
         take!(project, [free, plain])
 
-        assert things(project) == %{"flies on Sundays" => "R. Vale", "sells boats" => "Kim Sands"}
+        assert things(project) == %{"flies on Sundays" => "R. Reed", "sells boats" => "Kim Marsh"}
       end)
 
       # An earlier release does not say which names are free.
       elsewhere(fn project ->
-        node(project, "person", "R. Vale")
+        node(project, "person", "R. Reed")
         take!(project, [update_in(free["subject"], &Map.delete(&1, "free"))])
-        assert things(project) == %{"flies on Sundays" => "Robin Vale"}
+        assert things(project) == %{"flies on Sundays" => "Robin Reed"}
       end)
     end
   end
@@ -619,7 +619,7 @@ defmodule Ontic.Ontology.SyncTest do
     second =
       elsewhere(fn project ->
         take!(project, first)
-        robin = node(project, "person", "robin  vale")
+        robin = node(project, "person", "robin  reed")
         fact(project, robin, "note", "flies on Mondays")
         all(project)
       end)
@@ -646,7 +646,7 @@ defmodule Ontic.Ontology.SyncTest do
   describe "what stays home" do
     test "a fact about a node of another domain is counted and in no digest" do
       project = project()
-      robin = node(project, "person", "Robin Vale")
+      robin = node(project, "person", "Robin Reed")
       goes = fact(project, robin, "note", "flies on Sundays")
       {:ok, sam} = Ontology.create_node(:owner, %{kind: "person", name: "Sam", domain: :personal})
 
@@ -675,7 +675,7 @@ defmodule Ontic.Ontology.SyncTest do
 
     test "a fact with a secret is held, remembered, and scanned again only when it changed" do
       project = project()
-      robin = node(project, "person", "Robin Vale")
+      robin = node(project, "person", "Robin Reed")
       goes = fact(project, robin, "note", "flies on Sundays")
       stays = fact(project, robin, "note", "signs in with ghp_made_up")
 
@@ -730,7 +730,7 @@ defmodule Ontic.Ontology.SyncTest do
 
     test "a scan that never ends holds the facts for this run only" do
       project = project()
-      fact = fact(project, node(project, "person", "Robin Vale"), "note", "flies on Sundays")
+      fact = fact(project, node(project, "person", "Robin Reed"), "note", "flies on Sundays")
       Ontic.SecretsProbe.use!(fn _text -> {:error, {:unfinished, "slow"}} end)
       assert %{rows: [], held: %{"unscreened" => 1}} = Sync.export(project, [fact.id])
       assert Map.keys(marks(project)) == [fact.id]
@@ -757,7 +757,7 @@ defmodule Ontic.Ontology.SyncTest do
   test "a fact whose ref another fact has here comes in with a new one" do
     rows = elsewhere(&(stock(&1) && all(&1)))
     project = project()
-    robin = node(project, "person", "Robin Vale")
+    robin = node(project, "person", "Robin Reed")
     mine = fact(project, robin, "note", "was here first")
     [a, b, c | _rest] = Enum.reject(rows, & &1["corrected_from"])
 
@@ -791,7 +791,7 @@ defmodule Ontic.Ontology.SyncTest do
   describe "a statement that stands here in another project" do
     defp say(project, value \\ "flies on Sundays") do
       source = %{kind: :slack_message, locator: %{"channel" => project.slug, "ts" => "1"}}
-      robin = node(project, "person", "Robin Vale")
+      robin = node(project, "person", "Robin Reed")
       fact(project, robin, "note", value, sources: [source])
     end
 

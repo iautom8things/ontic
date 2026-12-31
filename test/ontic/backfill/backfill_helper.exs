@@ -264,7 +264,7 @@ defmodule Ontic.BackfillHelper do
 
     locator =
       if chunk.source == :archive,
-        do: %{"archive_id" => chunk.archive_id || "a-test", "uuid" => from},
+        do: %{"archive_id" => chunk.archive_id || Ontic.DataCase.own("a-test"), "uuid" => from},
         else: item["locator"]
 
     system!(fn ->

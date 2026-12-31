@@ -482,7 +482,7 @@ defmodule OnticWeb.ArtifactsDrawerTest do
         png_key =
         made!(session, 1, "mcp__ontic__media_generate_image", %{"prompt" => "chart"}, %{
           path: png_path,
-          caption: "Poller chart"
+          caption: "Drawer chart"
         })
 
       gif_key =
@@ -517,7 +517,7 @@ defmodule OnticWeb.ArtifactsDrawerTest do
 
       assert has_element?(
                view,
-               "#artifact-image-#{png_key}[src='#{expected_src}'][decoding='async'][phx-hook='OnticWeb.ArtifactComponents.ArtifactImage'][alt='Poller chart']"
+               "#artifact-image-#{png_key}[src='#{expected_src}'][decoding='async'][phx-hook='OnticWeb.ArtifactComponents.ArtifactImage'][alt='Drawer chart']"
              )
 
       assert has_element?(view, "#artifact-image-size-#{png_key}", "2 × 2 px")
