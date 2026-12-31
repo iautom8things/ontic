@@ -42,6 +42,8 @@ A thread could bind only to a worktree Ontic made, because ending its session ki
 
 Putting a worktree away freed no space, since `wt` moves it on the same disk with its build of several hundred MB and keeps it for days. One day of many agents left 46 GB there. On Linux Ontic now empties that folder itself after 12 hours, and earlier when it holds over 10 GB or the disk has less than 20 percent free. On a Mac it takes only the builds there, and only in that second case. An ignored file such as .env could not come back, and the owner said yes to whole folders for the Linux machine alone. It takes only what origin or a merged pull request also has. So a worktree with work of its own still comes back with every file, and any other comes back from its branch, without its build.
 
+Ontic knew a merged pull request only for the worktree of a worker, and agents make most worktrees themselves. It now looks at every linked worktree: the merged pull request has to end on its commit, or be of its branch with the commit in the default branch. That a commit is in the default branch is not enough, since a new worktree starts there. A stopped worker's worktree goes after 12 hours instead of 3 days when its commits are on origin.
+
 ## Consequences
 
 The tab and Cmd K cost no fork, and a terminal-made worktree shows on the next read. Two threads in one worktree take turns rather than running side by side. Workers now check out an existing ticket branch instead of failing on it.

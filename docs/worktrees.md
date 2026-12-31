@@ -30,8 +30,9 @@ in `~/.cache/wt/trash` out of a project's worktrees.
 With `wt`, Ontic puts away unused worktrees every day at 04:40 local time, in
 every repo it lists, including worktrees you made yourself. It skips one with
 changes, with a process or a live session inside, or used in the last 3 days.
-A worker's worktree goes sooner, about 2 hours after its pull request merged, if
-it is still at the commit that merged and has no changed or untracked file.
+A worktree goes sooner, about 2 hours after its pull request merged, if it is still at
+the commit that merged, or at one the default branch has, and has no changed or untracked
+file. A stopped worker's goes after 12 hours, if origin has its commits.
 The branch always stays.
 
 Every 15 minutes Ontic also empties the folders `wt` keeps put-away worktrees in,

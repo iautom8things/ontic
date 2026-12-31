@@ -224,67 +224,144 @@ defmodule Ontic.Worktrees.ReliabilityTest do
            ]
   end
 
-  describe "the sweep of merged worktrees" do
+  describe "the sweep of finished worktrees" do
     setup do
       Ontic.TestEnv.put(Worktrees.Status, impl: Worktrees.Status)
-      %{repo: "merged" |> Ontic.TestTmp.dir!() |> Path.join("app") |> init_git_repo!()}
+      repo = "finished" |> Ontic.TestTmp.dir!() |> Path.join("app") |> init_git_repo!()
+      git!(repo, ~w(update-ref refs/remotes/origin/main main))
+
+      :ok =
+        Catalog.put_for_test(%{
+          repo_key: "me/app",
+          display_name: "app",
+          domain: :personal,
+          path: repo
+        })
+
+      %{repo: repo}
     end
 
-    @tag spec: "ontic.worktrees.put_away_merged"
-    test "puts away only a worktree that holds nothing but what merged", %{repo: repo} do
-      gone = finished!(repo, "gone")
+    defp sweep_finished do
+      send(self(), {:repos_catalog_updated, 1})
+      perform_job(WorktreeSweep, %{only: "merged"})
+    end
+
+    @tag spec: "ontic.worktrees.put_away_finished"
+    test "puts away each worktree whose pull request merged, whoever made it", %{repo: repo} do
+      # Its pull request may be a worker's, a thread's or an agent's.
+      merged = tree!(repo, "merged")
+      watch!(merged)
+      File.mkdir_p!(Path.join(merged, "_build/test"))
+      File.write!(Path.join(repo, ".git/info/exclude"), "_build/\n")
+
+      # A later commit that main has, as after a rebase.
+      in_main = tree!(repo, "in-main")
+      watch!(in_main, head_sha: String.duplicate("c", 40), details: %{"head_ref" => "in-main"})
+      git!(in_main, ~w(reset -q --hard main))
 
       # Each of these misses one thing, and wt would let all of them go.
-      kept = [
-        finished!(repo, "just-merged", merged_ago: 119),
-        finished!(repo, "never-merged", merged_ago: nil),
-        finished!(repo, "no-pr", pr: nil),
-        finished!(repo, "no-watch", watch: nil),
-        finished!(repo, "open-pr", watch: %{status: :active}),
-        finished!(repo, "closed-pr", watch: %{status: :closed}),
-        finished!(repo, "other-pr", watch: %{pr_number: 8}),
-        finished!(repo, "thread-pr", watch: %{target_kind: :thread}),
-        finished!(repo, "unknown-commit", watch: %{head_sha: nil}),
-        finished!(repo, "other-commit", watch: %{head_sha: String.duplicate("c", 40)})
-      ]
+      new = Path.join(Path.dirname(repo), "app-new")
+      git!(repo, ["worktree", "add", "-q", "-b", "new", new])
+      just_merged = tree!(repo, "just-merged")
+      watch!(just_merged, state_changed_at: ago(119))
+      no_watch = tree!(repo, "no-watch")
+      open = tree!(repo, "open")
+      watch!(open, status: :active)
+      closed = tree!(repo, "closed")
+      watch!(closed, status: :closed)
+      other_commit = tree!(repo, "other-commit")
 
-      more_work = finished!(repo, "more-work")
+      watch!(other_commit,
+        head_sha: String.duplicate("c", 40),
+        details: %{"head_ref" => "other-commit"}
+      )
+
+      more_work = tree!(repo, "more-work")
+      watch!(more_work)
       git!(more_work, ~w(commit -q --allow-empty -m more))
 
-      changed = finished!(repo, "changed")
+      changed = tree!(repo, "changed")
+      watch!(changed)
       File.write!(Path.join(changed, "README.md"), "changed\n")
 
       # Also where git is told not to mention them.
-      untracked = finished!(repo, "untracked")
+      untracked = tree!(repo, "untracked")
+      watch!(untracked)
       git!(repo, ~w(config status.showUntrackedFiles no))
       File.write!(Path.join(untracked, "notes.txt"), "mine\n")
 
-      unreadable = finished!(repo, "unreadable")
+      unreadable = tree!(repo, "unreadable")
+      watch!(unreadable)
       File.write!(Path.join(repo, ".git/worktrees/app-unreadable/index"), "broken")
 
       %{project: project, pm: pm} = project!(repo)
-      threads = made!(project, finished!(repo, "threads"))
+      threads = made!(project, tree!(repo, "threads"))
+      watch!(threads)
 
-      idle = finished!(repo, "idle")
+      idle = tree!(repo, "idle")
+      watch!(idle)
       session!(pm, %{cwd: idle, status: :idle})
 
-      kept = kept ++ [more_work, changed, untracked, unreadable, threads, idle]
-      unlisted = finished!(repo, "unlisted")
-      log = fake_wt!(%{"sweep" => names([gone | kept]), "rm" => "echo '[]'"})
+      kept =
+        [new, just_merged, no_watch, open, closed, other_commit, more_work] ++
+          [changed, untracked, unreadable, threads, idle]
 
-      assert :ok = perform_job(WorktreeSweep, %{only: "merged"})
-      assert git_calls(log) == ["sweep --days 0.0834 --json", "rm #{gone} --json"]
-      assert File.dir?(unlisted)
+      # wt does not name one that is locked, in use or used in the last 2 hours.
+      unnamed = tree!(repo, "unnamed")
+      watch!(unnamed)
+
+      log = fake_wt!(%{"sweep" => names([merged, in_main | kept]), "rm" => "echo '[]'"})
+      assert :ok = sweep_finished()
+
+      assert git_calls(log) == [
+               "sweep --days 0.0834 --json",
+               "rm #{merged} --json",
+               "rm #{in_main} --json"
+             ]
+
+      refute File.exists?(Path.join(merged, "_build"))
     end
 
-    @tag spec: "ontic.worktrees.put_away_merged"
+    @tag spec: "ontic.worktrees.put_away_finished"
+    test "puts away a stopped worker's after 12 hours, unless its work is only there",
+         %{repo: repo} do
+      gone = tree!(repo, "gone")
+      worker!(repo, gone, stopped_at: ago(12 * 60))
+      git!(repo, ~w(update-ref refs/remotes/origin/gone gone))
+
+      young = tree!(repo, "young")
+      worker!(repo, young, stopped_at: ago(12 * 60 - 1))
+      git!(repo, ~w(update-ref refs/remotes/origin/young young))
+
+      going = tree!(repo, "going")
+      worker!(repo, going, stopped_at: nil)
+      git!(repo, ~w(update-ref refs/remotes/origin/going going))
+
+      unpushed = tree!(repo, "unpushed")
+      worker!(repo, unpushed, stopped_at: ago(48 * 60))
+
+      changed = tree!(repo, "changed")
+      worker!(repo, changed, stopped_at: ago(48 * 60))
+      git!(repo, ~w(update-ref refs/remotes/origin/changed changed))
+      File.write!(Path.join(changed, "notes.txt"), "mine\n")
+
+      log =
+        fake_wt!(%{
+          "sweep" => names([gone, young, going, unpushed, changed]),
+          "rm" => "echo '[]'"
+        })
+
+      assert :ok = sweep_finished()
+      assert git_calls(log) == ["sweep --days 0.0834 --json", "rm #{gone} --json"]
+    end
+
+    @tag spec: "ontic.worktrees.put_away_finished"
     test "leaves a worktree whose session starts after wt looked", %{repo: repo} do
-      path = finished!(repo, "late")
+      path = tree!(repo, "late")
+      watch!(path)
       %{pm: pm} = project!(repo)
       log = fake_wt!(%{"sweep" => names([path]), "rm" => "echo '[]'"})
-
-      job =
-        Task.async(fn -> receive(do: (:go -> perform_job(WorktreeSweep, %{only: "merged"}))) end)
+      job = Task.async(fn -> receive(do: (:go -> sweep_finished())) end)
 
       # A start holds the lock until its session is in the record.
       Worktrees.locked(path, fn ->
@@ -297,70 +374,69 @@ defmodule Ontic.Worktrees.ReliabilityTest do
       assert git_calls(log) == ["sweep --days 0.0834 --json"]
     end
 
-    @tag spec: "ontic.worktrees.put_away_merged"
-    test "runs nothing without wt or with nothing merged, and removes nothing when wt fails",
+    @tag spec: "ontic.worktrees.put_away_finished"
+    test "runs nothing without wt or a linked worktree, and removes nothing when wt fails",
          %{repo: repo} do
       log = fake_wt!(%{"sweep" => "exit 1"})
-      assert :ok = perform_job(WorktreeSweep, %{only: "merged"})
+      assert :ok = sweep_finished()
       assert git_calls(log) == []
 
-      finished!(repo, "gone")
+      repo |> tree!("gone") |> watch!()
 
-      assert capture_log(fn -> assert :ok = perform_job(WorktreeSweep, %{only: "merged"}) end) =~
-               "sweep of merged worktrees"
+      assert capture_log(fn -> assert :ok = sweep_finished() end) =~
+               "sweep of finished worktrees"
 
       assert git_calls(log) == ["sweep --days 0.0834 --json"]
 
       log = fake_git!()
-      assert :ok = perform_job(WorktreeSweep, %{only: "merged"})
+      assert :ok = sweep_finished()
       assert git_calls(log) == []
     end
   end
 
-  # A worktree of a worker whose pull request 7 merged 2 hours ago at the commit it is on.
-  # `opts` changes one of these: `:merged_ago` in minutes, `:pr`, or fields of the `:watch`.
-  defp finished!(repo, name, opts \\ []) do
+  # A worktree on its own branch with one commit that is nowhere else.
+  defp tree!(repo, name) do
     path = Path.join(Path.dirname(repo), "app-" <> name)
     git!(repo, ["worktree", "add", "-q", "-b", name, path])
     git!(path, ["commit", "-q", "--allow-empty", "-m", name])
-
-    ref = "#{name}-#{System.unique_integer([:positive])}"
-    now = DateTime.utc_now()
-    ago = Keyword.get(opts, :merged_ago, 120)
-
-    {:ok, _change} =
-      Ontic.Ledger.transact({:system, :test}, "A finished worker", fn _change ->
-        {:ok,
-         Repo.insert!(%Worker{
-           ticket_ref: ref,
-           title: name,
-           board: "/boards/app",
-           repo: repo,
-           status: :started,
-           domain: :personal,
-           worktree: path,
-           pr_number: Keyword.get(opts, :pr, 7),
-           merged_at: ago && DateTime.add(now, -ago, :minute)
-         })}
-      end)
-
-    if watch = Keyword.get(opts, :watch, %{}) do
-      %Watch{
-        repo_slug: "me/app",
-        pr_number: 7,
-        domain: :personal,
-        target_kind: :worker,
-        target_ref: ref,
-        status: :merged,
-        head_sha: git!(path, ~w(rev-parse HEAD)),
-        expires_at: now
-      }
-      |> struct!(watch)
-      |> Repo.insert!()
-    end
-
     path
   end
+
+  # The watch of a pull request that merged 2 hours ago at the commit `path` is on.
+  defp watch!(path, changes \\ []) do
+    %Watch{
+      repo_slug: "me/app",
+      pr_number: System.unique_integer([:positive]),
+      domain: :personal,
+      target_kind: :thread,
+      target_ref: Ecto.UUID.generate(),
+      status: :merged,
+      head_sha: git!(path, ~w(rev-parse HEAD)),
+      state_changed_at: ago(120),
+      expires_at: DateTime.utc_now()
+    }
+    |> struct!(changes)
+    |> Repo.insert!()
+  end
+
+  defp worker!(repo, path, changes) do
+    {:ok, _change} =
+      Ontic.Ledger.transact({:system, :test}, "A worker", fn _change ->
+        worker = %Worker{
+          ticket_ref: "app-#{System.unique_integer([:positive])}",
+          title: "A worker",
+          board: "/boards/app",
+          repo: repo,
+          status: :started,
+          domain: :personal,
+          worktree: path
+        }
+
+        {:ok, worker |> struct!(changes) |> Repo.insert!()}
+      end)
+  end
+
+  defp ago(minutes), do: DateTime.add(DateTime.utc_now(), -minutes, :minute)
 
   defp names(paths) do
     json = Jason.encode!(for path <- paths, do: %{path: path, state: "idle"})

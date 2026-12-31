@@ -4,8 +4,9 @@ defmodule Ontic.Jobs.WorktreeSweep do
   local time, in each repo Ontic lists (ontic.worktrees.put_away). It loads
   that list first, since nothing else may have since a restart.
 
-  With `only: "merged"`, every 30 minutes, it puts away the workers' worktrees
-  whose pull request merged over 2 hours ago (ontic.worktrees.put_away_merged).
+  With `only: "merged"`, every 30 minutes, it puts away those whose pull request
+  merged over 2 hours ago and those of workers that were stopped over 12 hours ago
+  (ontic.worktrees.put_away_finished).
 
   With `only: "trash"`, every 15 minutes, it empties what was put away over 12 hours ago,
   and more when that takes over 10 GB or the disk is short (ontic.worktrees.trash).
@@ -25,7 +26,8 @@ defmodule Ontic.Jobs.WorktreeSweep do
     if Worktrees.wt?(), do: sweep(args), else: :ok
   end
 
-  defp sweep(%{"only" => "merged"}), do: Worktrees.sweep_merged()
+  defp sweep(%{"only" => "merged"}),
+    do: with({:ok, repos} <- repos(), do: Worktrees.sweep_finished(repos))
 
   defp sweep(%{"only" => "trash"}),
     do: with({:ok, repos} <- repos(), do: Worktrees.Trash.empty(repos))
