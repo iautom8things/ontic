@@ -16,14 +16,14 @@ defmodule OnticWeb.Entities do
   alias Ontic.{Helpers, Repo, Threads}
   alias Ontic.Agents.Version
   alias Ontic.Domains.ProfileDomain
-  alias OnticWeb.{DomainFocus, Markdown, PageLinks}
+  alias OnticWeb.{DomainFocus, Markdown, PageLinks, PullLinks}
   alias Ontic.Agents.{Agent, Icon, Presence}
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
 
-  @type key :: {:project | :agent | :chat | :session | :uuid, String.t()}
+  @type key :: {:project | :agent | :chat | :session | :uuid | :pull, String.t()}
 
   @type entity :: %{
           required(:kind) => :project | :agent | :thread | :session | :page,
@@ -41,6 +41,7 @@ defmodule OnticWeb.Entities do
           optional(:focus) => DomainFocus.focus(),
           optional(:instance) => String.t(),
           optional(:named) => true,
+          optional(:repo) => String.t() | nil,
           vocab: %{String.t() => :project | :agent},
           known: %{key() => entity() | nil}
         }
@@ -150,9 +151,31 @@ defmodule OnticWeb.Entities do
   def resolve(links, keys) do
     case Enum.reject(Enum.uniq(keys), &Map.has_key?(links.known, &1)) do
       [] -> links
-      new -> %{links | known: Map.merge(links.known, find(new))}
+      new -> %{links | known: Map.merge(links.known, find(new, links[:repo]))}
     end
   end
+
+  @doc "`links` for prose in which the number of a pull request alone means `repo`, or nothing."
+  @spec in_repo(links(), String.t() | nil) :: links()
+  def in_repo(links, repo) do
+    if links[:repo] == repo,
+      do: links,
+      else:
+        %{links | known: Map.reject(links.known, &match?({{:pull, _key}, _}, &1))}
+        |> Map.put(:repo, repo)
+  end
+
+  @doc "`links` with the state that each pull request in it has now."
+  @spec refresh_pulls(links()) :: links()
+  def refresh_pulls(links) do
+    case for({:pull, key} <- Map.keys(links.known), do: key) do
+      [] -> links
+      keys -> %{links | known: Map.merge(links.known, pulls(keys, links[:repo]))}
+    end
+  end
+
+  defp pulls(keys, repo),
+    do: for({key, pull} <- PullLinks.find(keys, repo), into: %{}, do: {{:pull, key}, pull})
 
   @doc "`resolve/2` for every key `text` names (`OnticWeb.Markdown.entity_keys/1`)."
   @spec resolve_text(links(), String.t() | nil) :: links()
@@ -218,9 +241,15 @@ defmodule OnticWeb.Entities do
   # a time, so a reply that names twenty sessions costs a few reads, not
   # twenty times as many. A slug reads on its own: only a link by hand
   # names one the vocabulary lacks.
-  defp find(keys) do
+  defp find(keys, repo) do
+    {pulls, keys} = Enum.split_with(keys, &match?({:pull, _key}, &1))
     {by_id, by_slug} = Enum.split_with(keys, &(id_of(&1) != nil))
-    Map.merge(find_ids(by_id), Map.new(by_slug, &{&1, find_slug(&1)}))
+
+    pulls
+    |> Enum.map(&elem(&1, 1))
+    |> pulls(repo)
+    |> Map.merge(find_ids(by_id))
+    |> Map.merge(Map.new(by_slug, &{&1, find_slug(&1)}))
   end
 
   defp id_of({kind, key}) when kind in [:uuid, :session, :chat] do

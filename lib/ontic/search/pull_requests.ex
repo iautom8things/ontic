@@ -110,14 +110,16 @@ defmodule Ontic.Search.PullRequests do
     ref = "#{pull_request.repo_slug} #{number}"
     names = [ref, number, Integer.to_string(pull_request.pr_number)]
     named = Map.merge(pull_request, %{ref: ref, names: names})
-    Map.put(named, :path, path(named))
+    Map.put(named, :path, path(named.status, ref, named.id))
   end
 
+  @doc "The address of /prs that shows the watch `id` of the pull request `ref`."
+  @spec path(atom(), String.t(), String.t()) :: String.t()
   # /prs lists one that ended for a week. After that only its filter for ended ones shows it.
-  defp path(%{status: status} = named) when status in @ended,
-    do: "/prs?" <> URI.encode_query(state: "ended", q: named.ref, item: named.id)
+  def path(status, ref, id) when status in @ended,
+    do: "/prs?" <> URI.encode_query(state: "ended", q: ref, item: id)
 
-  defp path(named), do: "/prs?" <> URI.encode_query(item: named.id)
+  def path(_status, _ref, id), do: "/prs?" <> URI.encode_query(item: id)
 
   defp text(%{project: project} = named) do
     Enum.join(

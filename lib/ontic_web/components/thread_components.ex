@@ -33,6 +33,7 @@ defmodule OnticWeb.ThreadComponents do
     Nav,
     ObjectComponents,
     OwnWorkComponents,
+    PullLinks,
     SessionComponents,
     ShellComponents
   }
@@ -5340,6 +5341,21 @@ defmodule OnticWeb.ThreadComponents do
     end
   end
 
+  defp prose_part(%{part: {:pull_ref, key, form, label, i}} = assigns) do
+    case Entities.lookup(assigns.links, :pull, key) do
+      %{} = pull ->
+        assigns = assign(assigns, i: i, pull: pull, form: form, label: label)
+
+        ~H"""
+        <.pull_ref id={"#{@id}-pull-#{@i}"} pull={@pull} form={@form} label={@label} />
+        """
+
+      _hidden_or_unknown ->
+        assigns = assign(assigns, :html, Markdown.pull_html(key, form, label))
+        ~H"{raw(@html)}"
+    end
+  end
+
   # Names before ids: a project or agent written as its bare slug reads as
   # its name; words the agent chose for a link read as written.
   defp entity_label(%{name: name}, key, key), do: name
@@ -5406,6 +5422,36 @@ defmodule OnticWeb.ThreadComponents do
       data-entity-id={@entity.id}
       phx-no-format
     ><.agent_mark mark={@entity.mark} size={14} presence={@entity[:presence]} harness={@entity[:harness]} /><span class="md-entity-title">{@entity.name}</span><ShellComponents.lamp :if={@lamp} kind={elem(@lamp, 0)} variant={:text} class="md-entity-meta">{elem(@lamp, 1)}</ShellComponents.lamp><span :if={@ended_at} class="md-entity-meta text-graphite">ended {Stamp.at(@ended_at)}</span></.link>
+    """
+  end
+
+  @doc """
+  A pull request named in prose (ontic.web.threads.req.pull_links): the words the agent wrote for
+  it, or its title where they wrote its number or address alone, then its number and its state in
+  gray (`OnticWeb.PullLinks.says/2`). It opens on the PRs page. A number that the reply linked
+  before (`form` :again) reads as it was written.
+  """
+  attr :id, :string, required: true
+  attr :pull, :map, required: true, doc: "what `OnticWeb.PullLinks.find/2` knows"
+  attr :form, :atom, required: true
+  attr :label, :string, required: true
+
+  def pull_ref(assigns) do
+    %{pull: pull, form: form, label: label} = assigns
+    words = if form in [:link, :again], do: label, else: pull.name
+    says = if form != :again, do: PullLinks.says(pull, words)
+    assigns = assign(assigns, words: words, says: says)
+
+    ~H"""
+    <.link
+      navigate={@pull.href}
+      id={@id}
+      class="o-chip relative text-ink"
+      data-entity="pull"
+      data-entity-name={@pull.name}
+      title={@pull.title || nil}
+      phx-no-format
+    ><.icon name="hero-code-bracket-square-micro" class="size-3.5 text-graphite" /><span class="md-entity-title">{@words}</span><span :if={@says} class="md-entity-meta text-graphite">{@says}</span></.link>
     """
   end
 

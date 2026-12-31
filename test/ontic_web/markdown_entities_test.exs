@@ -52,6 +52,48 @@ defmodule OnticWeb.MarkdownEntitiesTest do
              for(p <- parts("`#{@known}`"), elem(p, 0) == :uuid_ref, do: p)
   end
 
+  @tag spec: "ontic.web.threads.req.pull_links"
+  test "a pull request is named by its address, its repo and number, or its number alone" do
+    pulls = fn text ->
+      for {:pull_ref, key, form, label, _i} <- parts(text), do: {key, form, label}
+    end
+
+    url = "https://github.com/octo/api/pull/12"
+
+    for {text, want} <- [
+          {"[The fix](#{url}) is in.", [{"octo/api#12", :link, "The fix"}]},
+          {"See #{url}.", [{"octo/api#12", :address, "octo/api#12"}]},
+          {"See octo/api#12.", [{"octo/api#12", :text, "octo/api#12"}]},
+          {"#12, PR 13 and PR #14",
+           [{"#12", :text, "#12"}, {"#13", :text, "PR 13"}, {"#14", :text, "PR #14"}]},
+          {"`#12` then #12", [{"#12", :code, "#12"}, {"#12", :again, "#12"}]},
+          {"[The fix](#{url}), so #12",
+           [{"octo/api#12", :link, "The fix"}, {"#12", :again, "#12"}]}
+        ] do
+      assert pulls.(text) == want, text
+    end
+
+    for text <- [
+          "[files](#{url}/files) [old](http://github.com/octo/api/pull/12)",
+          "[x](https://github.com.evil.test/octo/api/pull/12)",
+          "color #123abc, a#12, /x#12, #0, #12-3, `x #12`, item &#12;",
+          "```\n#12\n```",
+          "# About #12"
+        ] do
+      assert pulls.(text) == [], text
+    end
+
+    # What the page does not know reads as before.
+    html = &Markdown.to_html(&1, entities: @vocab)
+    assert html.("[The **fix**](#{url})") =~ ~r{<a href="#{url}" target="_blank"[^>]*>The fix<}
+    assert html.(url) =~ ~s(class="md-url")
+    assert html.("#12 and `#13`") =~ "#12 and <code>#13</code>"
+    assert html.("octo/api#12") =~ ~s(<a href="#{url}")
+
+    assert Markdown.to_html("[a](#{url}) #12") ==
+             Markdown.to_html("[a](#{url}) #12", chips: false)
+  end
+
   @tag spec: "ontic.web.threads.req.entity_links"
   test "a main page with its filters is a link, one Ontic does not have shows its path" do
     for {url, href} <- [
