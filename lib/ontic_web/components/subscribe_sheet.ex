@@ -38,6 +38,8 @@ defmodule OnticWeb.SubscribeSheet do
     "ends" => ""
   }
   @hour 3600
+  # From so many names on, a field narrows the list.
+  @many 10
 
   @doc "The component's id. A page shows one at a time."
   @spec id() :: String.t()
@@ -119,6 +121,7 @@ defmodule OnticWeb.SubscribeSheet do
       agents: agents,
       agent_id: (default && default.id) || "",
       params: @nothing,
+      find: "",
       refusal: nil,
       choices: AsyncResult.loading()
     )
@@ -235,6 +238,9 @@ defmodule OnticWeb.SubscribeSheet do
       _same -> {:noreply, assign(socket, params: read(params), refusal: nil)}
     end
   end
+
+  def handle_event("find", %{"find" => typed}, socket),
+    do: {:noreply, assign(socket, find: typed)}
 
   def handle_event("pick_agent", %{"agent_id" => id}, socket),
     do:
@@ -475,7 +481,7 @@ defmodule OnticWeb.SubscribeSheet do
                   Could not read what there is to choose from. Without a filter the agent hears everything.
                 </p>
               </:failed>
-              <.filters choices={choices} params={@params} source={@source} />
+              <.filters choices={choices} params={@params} source={@source} find={@find} />
             </.async_result>
             <.times :if={@changing} s={@changing.subscription} params={@params} />
 
@@ -511,6 +517,9 @@ defmodule OnticWeb.SubscribeSheet do
             </.button>
           </footer>
         </.form>
+        <%!-- Its field stands among the filters. Enter there must not subscribe. --%>
+        <form id="subscribe-find-form" phx-change="find" phx-submit="find" phx-target={@myself}>
+        </form>
       </.sheet>
     </div>
     """
@@ -566,8 +575,21 @@ defmodule OnticWeb.SubscribeSheet do
   attr :choices, :map, required: true
   attr :params, :map, required: true
   attr :source, :any, required: true
+  attr :find, :string, required: true
 
   defp filters(assigns) do
+    %{choices: %{resources: names}, params: %{"resources" => picked}} = assigns
+    found = found(names, assigns.find)
+
+    assigns =
+      assign(assigns,
+        many?: length(names) > @many,
+        found: length(found),
+        # One that is picked stays, since the form sends what it shows.
+        shown:
+          for({name, i} <- Enum.with_index(names), name in found or name in picked, do: {name, i})
+      )
+
     ~H"""
     <fieldset :if={@choices.kinds != []} class="grid min-w-0 gap-1.5">
       <legend class="mb-1.5 text-meta font-semibold text-ink-2">What happened</legend>
@@ -608,10 +630,29 @@ defmodule OnticWeb.SubscribeSheet do
         Group messages too, as a watch of their own. News in a quiet conversation can take minutes,
         up to 20 when there are 200.
       </p>
-      <div :if={@choices.resources != []} class="max-h-combobox overflow-y-auto">
+      <.input
+        :if={@many?}
+        bare
+        id="subscribe-find"
+        form="subscribe-find-form"
+        name="find"
+        type="search"
+        value={@find}
+        aria-label="Find a name in this list"
+        aria-controls="subscribe-resources"
+        placeholder="Find a name"
+        autocomplete="off"
+        autocapitalize="none"
+        spellcheck="false"
+        phx-debounce="150"
+      />
+      <p :if={@many?} id="subscribe-found" role="status" class="text-meta text-graphite">
+        {found_words(@find, @found)}
+      </p>
+      <div :if={@shown != []} class="max-h-combobox overflow-y-auto">
         <.choice_list id="subscribe-resources" multiple>
           <.radio_card
-            :for={{name, i} <- Enum.with_index(@choices.resources)}
+            :for={{name, i} <- @shown}
             id={"subscribe-resource-#{i}"}
             name="subscribe[resources][]"
             value={name}
@@ -652,6 +693,28 @@ defmodule OnticWeb.SubscribeSheet do
       value={@params[field]}
     />
     """
+  end
+
+  defp found(names, typed) do
+    case typed |> String.downcase() |> String.split() do
+      [] ->
+        names
+
+      words ->
+        for n <- names,
+            low = String.downcase(n),
+            Enum.all?(words, &String.contains?(low, &1)),
+            do: n
+    end
+  end
+
+  defp found_words(typed, found) do
+    cond do
+      String.trim(typed) == "" -> "#{found} names."
+      found == 0 -> "No name here fits. Type it under Others."
+      found == 1 -> "1 name fits."
+      true -> "#{found} names fit."
+    end
   end
 
   attr :field, :string, required: true
