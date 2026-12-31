@@ -28,6 +28,7 @@ surface:
   - lib/ontic/sentry/setup.ex
 decisions:
   - ontic.decision.sentry_triage
+  - ontic.decision.sentry_triage_on_board
   - ontic.decision.test_tiers
 ```
 
