@@ -26,7 +26,10 @@ defmodule OnticWeb.Markdown do
   a tap opens a sheet with the full path and Copy. The sheet's markup
   goes after the block the path sits in, and on the desk it opens right
   under the path, or above it when the room under it is short. A bare
-  path in the text stays text. An id, in inline code or
+  path in the text reads the same when it ends in a file name with an
+  extension or starts at a place on disk, so and/or, a branch and a page's
+  address stay words. A link to a file keeps its words and opens that sheet
+  with the file's path. An id, in inline code or
   bare in the text (a UUID, 12 or more hex digits with a digit and a
   letter, or an opaque token, `opaque?/1`), shows cut to its first and
   last four characters, and a tap copies it whole with a Copied tip. Other
@@ -538,9 +541,7 @@ defmodule OnticWeb.Markdown do
   defp render_doc(doc, markers, open_fence?, items, opts) do
     links? = Keyword.has_key?(opts, :entities)
     seen = Keyword.get(opts, :seen) || MapSet.new()
-    {doc, refs, entities, seen} = walk(doc, markers, Keyword.get(opts, :entities), seen)
-    sheet = Keyword.get(opts, :ref_sheet)
-    prefixes = Store.prefixes() ++ Keyword.get(opts, :tickets, [])
+    {doc, acc} = walk(doc, markers, Keyword.get(opts, :entities), seen)
 
     {html, uuids} =
       doc
@@ -553,18 +554,24 @@ defmodule OnticWeb.Markdown do
       |> code_blocks(open_fence?)
       |> tables()
       |> links_out()
-      |> references(sheet_prefix(Keyword.fetch!(opts, :id), ""), sheet, links?, prefixes)
+      |> references(%{
+        id: sheet_prefix(Keyword.fetch!(opts, :id), ""),
+        sheet: Keyword.get(opts, :ref_sheet),
+        files: acc.files,
+        prefixes: Store.prefixes() ++ Keyword.get(opts, :tickets, []),
+        uuids: if(links?, do: [])
+      })
 
-    {fold, refs} = evidence_html(items, refs)
+    {fold, refs} = evidence_html(items, acc.refs)
 
     parts =
       html
       |> literal(markers)
       |> Kernel.<>(fold)
       |> alone()
-      |> split(refs, entities, uuids)
+      |> split(refs, acc.entities, uuids)
 
-    {parts, seen}
+    {parts, acc.seen}
   end
 
   defp sheet_prefix(nil, text), do: "md-" <> Integer.to_string(:erlang.phash2(text), 36)
@@ -704,9 +711,15 @@ defmodule OnticWeb.Markdown do
   # entity becomes a slot too (`parts/2`).
   defp walk(doc, markers, entities, seen) do
     ctx = %{markers: markers, vocab: entities || %{}, scan?: entities != nil}
-    acc = %{refs: [], entities: [], n: 0, seen: seen}
+    acc = %{refs: [], entities: [], files: [], n: 0, seen: seen}
     {doc, acc} = node(doc, ctx, acc)
-    {doc, Enum.reverse(acc.refs), Enum.reverse(acc.entities), acc.seen}
+    last_first = &Enum.reverse/1
+
+    {doc,
+     acc
+     |> Map.update!(:refs, last_first)
+     |> Map.update!(:entities, last_first)
+     |> Map.update!(:files, last_first)}
   end
 
   defp node(%{nodes: nodes} = node, ctx, acc) do
@@ -770,14 +783,20 @@ defmodule OnticWeb.Markdown do
         {[raw], acc}
 
       _other ->
-        if safe?(url) do
-          {link, acc} = node(link, %{ctx | markers: nil, scan?: false}, acc)
-          {[link], acc}
-        else
-          {nodes, acc} =
-            Enum.flat_map_reduce(link.nodes, acc, &inline(&1, %{ctx | scan?: false}, &2))
+        cond do
+          safe?(url) ->
+            {link, acc} = node(link, %{ctx | markers: nil, scan?: false}, acc)
+            {[link], acc}
 
-          {nodes ++ beside(link, ctx), acc}
+          path = linked_path(url) ->
+            words = link.nodes |> text_of_nodes() |> literal(ctx.markers) |> String.trim()
+            file_slot(path, words, acc)
+
+          true ->
+            {nodes, acc} =
+              Enum.flat_map_reduce(link.nodes, acc, &inline(&1, %{ctx | scan?: false}, &2))
+
+            {nodes ++ beside(link, ctx), acc}
         end
     end
   end
@@ -796,6 +815,12 @@ defmodule OnticWeb.Markdown do
   end
 
   defp beside(_link, _ctx), do: []
+
+  # A link to a file on disk keeps the agent's words and opens the file's reference.
+  defp file_slot(path, words, acc) do
+    raw = %MDEx.Raw{literal: ~s(<span class="ontic-file-#{length(acc.files)}"></span>)}
+    {[raw], %{acc | files: [{path, words} | acc.files]}}
+  end
 
   defp page_part("#" <> name), do: if(name =~ ~r/\Aa\d{1,6}\z/, do: {:part, name})
   defp page_part(_url), do: nil
@@ -1328,39 +1353,108 @@ defmodule OnticWeb.Markdown do
     end
   end
 
+  # A path in the text, with all it could go on with. What it holds decides `bare_path/1`.
+  @bare_word ~r"(?<![\w.@+\-/~:%#?=*$}\x80-\xff])[\w.@+\-~]*+/[\w.@+\-/~:]++(?![%#?=*{\x80-\xff])"
+  @extension_end ~r/\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d+(?:-\d+)?)?\z/
+  # A first folder with a dot in it is the name of a host, such as github.com/acme/x.ex.
+  @host ~r"\A[^./][^/]*\.[^/]*/"
+
+  # The paths in `text`, as {start, length}.
+  defp bare_paths(text) do
+    if String.contains?(text, "/") do
+      for [{at, size}] <- Regex.scan(@bare_word, text, return: :index),
+          path = bare_path(binary_part(text, at, size)),
+          do: {at, byte_size(path)}
+    else
+      []
+    end
+  end
+
+  # The path that `word` starts with, less the mark that ends its sentence and a column
+  # behind its line, or nil. In a sentence a word with a slash is a path only when it ends in
+  # a file name or starts at a place on disk, so and/or and a page's address stay words.
+  defp bare_path(word) do
+    word = Regex.replace(~r/[.:\-]+\z/, word, "")
+    path = Regex.replace(~r/(:\d+):\d+\z/, word, "\\1")
+
+    if path?(path) and on_disk?(path), do: path
+  end
+
+  defp on_disk?("/" <> _ = path), do: not PageLinks.like_a_page?(path)
+  defp on_disk?("~" <> _), do: true
+  defp on_disk?("./" <> _), do: true
+  defp on_disk?("../" <> _), do: true
+  defp on_disk?(path), do: Regex.match?(@extension_end, path) and not Regex.match?(@host, path)
+
+  # The file that a link leads to, with its line as a reference has it, or nil for a page or
+  # anything else. A name with no folder can be a host, so it is none.
+  defp linked_path(url) when is_binary(url) do
+    url = Regex.replace(~r{\Afile://(?:localhost)?(?=/)}i, url, "")
+    [path | lines] = String.split(url, "#", parts: 2)
+    path = decoded(path) <> line(lines)
+    bare = Regex.replace(@line_suffix, path, "")
+
+    if String.contains?(bare, "/") and String.printable?(bare) and
+         not String.contains?(bare, [":", "?", "\n"]) and
+         not String.starts_with?(bare, "//") and not PageLinks.like_a_page?(bare) and
+         not Regex.match?(@host, bare) and Path.basename(bare) != "",
+       do: path
+  end
+
+  defp linked_path(_url), do: nil
+
+  defp decoded(path) do
+    URI.decode(path)
+  rescue
+    ArgumentError -> path
+  end
+
+  defp line([anchor]) do
+    case Regex.run(~r/\AL(\d+)(?:-L?(\d+))?\z/, anchor, capture: :all_but_first) do
+      [from, to] -> ":#{from}-#{to}"
+      [from] -> ":#{from}"
+      nil -> ""
+    end
+  end
+
+  defp line([]), do: ""
+
   # Inline code outside fences and links that is a path or an id becomes a
-  # reference, and bare ids in text do too; the rest of the inline code
+  # reference, and bare ids and paths in text do too; the rest of the inline code
   # gets a break after each / . _ and ::. A path's sheet goes after the
   # block it sits in (after a paragraph or heading, at the end of a list
   # item, or after a table's box), since a paragraph cannot hold it, and
-  # follows its reference on the desk.
+  # follows its reference on the desk. `files` are the links to files, by their slot.
   # Answers the HTML and, when `links?`, each UUID's shortened reference by
   # its slot: a UUID reads as a slot the page draws as a chip for a thread
   # or session it knows, and as that reference for one it does not.
-  defp references(html, id, sheet, links?, prefixes) do
+  defp references(html, opts) do
     pieces = String.split(html, ~r/(<[^>]+>)/, include_captures: true)
+    state = Map.merge(opts, %{paths: paths(html), n: 0, pre: 0, a: 0, table: false, pending: []})
 
-    paths =
+    {html, st} = walk(pieces, state, [])
+    {IO.iodata_to_binary(html), Enum.reverse(st.uuids || [])}
+  end
+
+  # Every path that the reply names outside its fences and links.
+  defp paths(html) do
+    html = Regex.replace(~r"<(pre|a)\b.*?</\1>"s, html, " ")
+
+    codes =
       for [_, code] <- Regex.scan(~r{<code>([^<]*)</code>}, html),
           text = unescape(code),
           ref_kind(text) == :path,
           do: text
 
-    state = %{
-      id: id,
-      paths: paths,
-      sheet: sheet,
-      n: 0,
-      pre: 0,
-      a: 0,
-      table: false,
-      pending: [],
-      prefixes: prefixes,
-      uuids: if(links?, do: [])
-    }
+    html = Regex.replace(~r{<code>[^<]*</code>|<[^>]*>}, html, " ")
+    codes ++ for {at, size} <- bare_paths(html), do: binary_part(html, at, size)
+  end
 
-    {html, st} = walk(pieces, state, [])
-    {IO.iodata_to_binary(html), Enum.reverse(st.uuids || [])}
+  defp walk([~s(<span class="ontic-file-) <> i, "", "</span>" | rest], st, acc) do
+    {i, _tag} = Integer.parse(i)
+    {path, words} = Enum.at(st.files, i)
+    {html, st} = linked_ref(path, words, st)
+    walk(rest, st, [html | acc])
   end
 
   defp walk(["<code>", code, "</code>" | rest], %{pre: 0, a: 0} = st, acc) do
@@ -1394,21 +1488,34 @@ defmodule OnticWeb.Markdown do
   end
 
   defp walk([text | rest], %{pre: 0, a: 0} = st, acc) do
-    {html, st} =
-      @word
-      |> Regex.split(text, include_captures: true)
-      |> Enum.with_index()
-      |> Enum.map_reduce(st, fn {word, i}, st ->
-        if rem(i, 2) == 1 and id?(word),
-          do: id_reference(word, st),
-          else: {tickets(word, st.prefixes), st}
+    {html, {at, st}} =
+      text
+      |> bare_paths()
+      |> Enum.map_reduce({0, st}, fn {start, size}, {at, st} ->
+        {words, st} = words(binary_part(text, at, start - at), st)
+        {ref, st} = path_ref(binary_part(text, start, size), st)
+        {[words, ref], {start + size, st}}
       end)
 
-    walk(rest, st, [html | acc])
+    {words, st} = words(binary_part(text, at, byte_size(text) - at), st)
+    walk(rest, st, [[html, words] | acc])
   end
 
   defp walk([text | rest], st, acc), do: walk(rest, st, [text | acc])
   defp walk([], st, acc), do: {Enum.reverse([sheets(st.pending) | acc]), st}
+
+  defp words("", st), do: {[], st}
+
+  defp words(text, st) do
+    @word
+    |> Regex.split(text, include_captures: true)
+    |> Enum.with_index()
+    |> Enum.map_reduce(st, fn {word, i}, st ->
+      if rem(i, 2) == 1 and id?(word),
+        do: id_reference(word, st),
+        else: {tickets(word, st.prefixes), st}
+    end)
+  end
 
   defp id_reference(id, %{uuids: uuids} = st) when is_list(uuids) do
     {html, st} = reference(id, cut(id), :id, st)
@@ -1476,13 +1583,27 @@ defmodule OnticWeb.Markdown do
 
   defp path_ref(path, st), do: reference(path, short_path(path, st.paths), :path, st)
 
+  # The words of a link stay as the agent wrote them, unless they are a path themselves.
+  defp linked_ref(path, "", st), do: path_ref(path, st)
+
+  defp linked_ref(path, words, st) do
+    shown = if path?(words), do: words |> short_path(st.paths) |> cut_name(), else: words
+    reference(path, shown, :words, st)
+  end
+
   defp reference(value, shown, kind, %{sheet: sheet} = st) when is_binary(sheet) do
     ref = "#{st.id}-ref-#{st.n}"
-    label = cut_name(shown)
-    path = if kind == :path, do: path_data(value), else: ""
+    label = if kind == :words, do: shown, else: cut_name(shown)
+
+    path =
+      case kind do
+        :path -> path_data(value)
+        :words -> " data-ref-path"
+        :id -> ""
+      end
 
     html =
-      ~s(<button type="button" id="#{ref}" class="md-ref" aria-haspopup="dialog" ) <>
+      ~s(<button type="button" id="#{ref}" class="#{ref_class(kind)}" aria-haspopup="dialog" ) <>
         ~s(aria-expanded="false" aria-controls="#{sheet}" data-prose-ref="#{escape(value)}"#{path}>) <>
         escape(label) <> "</button>"
 
@@ -1491,19 +1612,22 @@ defmodule OnticWeb.Markdown do
 
   defp reference(id, _shown, :id, st), do: {id_ref(id), st}
 
-  defp reference(path, shown, :path, st) do
+  defp reference(path, shown, kind, st) do
     ref = "#{st.id}-ref-#{st.n}"
     sheet = ref <> "-full"
-    label = cut_name(shown)
+    label = if kind == :words, do: shown, else: cut_name(shown)
     aria = if label == shown, do: "", else: ~s( aria-label="#{escape(shown)}")
 
     html =
-      ~s(<button type="button" id="#{ref}" class="md-ref"#{aria} aria-haspopup="dialog" ) <>
+      ~s(<button type="button" id="#{ref}" class="#{ref_class(kind)}"#{aria} aria-haspopup="dialog" ) <>
         ~s(aria-expanded="false" aria-controls="#{sheet}" phx-click="#{open_js(sheet)}">) <>
         escape(label) <> "</button>"
 
     {html, %{st | n: st.n + 1, pending: st.pending ++ [{sheet, ref, path}]}}
   end
+
+  defp ref_class(:words), do: "md-ref md-ref-words"
+  defp ref_class(_kind), do: "md-ref"
 
   defp path_data(path) do
     short = cut_name(short_path(path))

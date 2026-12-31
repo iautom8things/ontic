@@ -174,12 +174,19 @@ defmodule OnticWeb.MarkdownEntitiesTest do
     for {text, words} <- [
           {"[The list](/reports?q=late)", "The list" <> Markdown.aside(Markdown.nowhere())},
           {"[Set it](/settings/none)", "Set it" <> Markdown.aside(Markdown.nowhere())},
-          {"[core.ex](/srv/app/lib/core.ex)", "core.ex"},
-          {"[mix.exs](/mix.exs)", "mix.exs"},
           {"[a](//evil.com/artifacts)", "a"}
         ] do
       assert entities(text) == [], text
       assert html(text) =~ "<p>#{words}</p>", text
+    end
+
+    # A file on disk is no page. Its words open its path.
+    for {link, path} <- [
+          {"[core.ex](/srv/app/lib/core.ex)", "/srv/app/lib/core.ex"},
+          {"[mix.exs](/mix.exs)", "/mix.exs"}
+        ] do
+      assert entities(link) == [], link
+      assert html(link) =~ ~s(data-prose-ref="#{path}"), link
     end
 
     for url <- ["/artifacts?q=%00", "/artifacts/../login", "/artifacts#x"],
