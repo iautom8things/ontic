@@ -314,7 +314,10 @@ defmodule OnticWeb.Peer.ReadController do
 
     # What waits here and is not listed there does not read Waiting on you there either.
     unseen = if one, do: Scope.unseen(one), else: MapSet.new()
-    workers = views |> workers_json(one, unseen) |> put_starters(views, key_focus)
+    # Whether it gets all of them.
+    full? = shared? == :full and opened.projects != %{}
+    reach = if full?, do: {:opened, one}, else: one
+    workers = views |> workers_json(reach, unseen) |> put_starters(views, key_focus)
     by_ref = Map.new(workers, &{&1["ref"], &1["domain"]})
 
     keep = fn json ->
@@ -387,7 +390,7 @@ defmodule OnticWeb.Peer.ReadController do
 
     flows = one |> flows_json() |> Enum.filter(pr_keep)
     outbox_summary = outbox_summary_json(pr_filter)
-    workers = newest_first(Enum.filter(workers, keep) ++ opened_workers(opened, workers))
+    workers = newest_first(Enum.filter(workers, keep) ++ opened_workers(opened, workers, full?))
 
     %{
       "instance" => Instances.name(),
@@ -527,9 +530,9 @@ defmodule OnticWeb.Peer.ReadController do
         # A shared project's threads take the owner's files (ontic.access.req.shared_project).
         "shared_files" => true,
         # Whether the owner and agents there start threads in the projects opened to this link.
-        "shared_starts" => shared? == :full and opened.projects != %{},
+        "shared_starts" => full?,
         # Whether the owner there reads and changes the tickets of those projects.
-        "shared_tickets" => shared? == :full and opened.projects != %{},
+        "shared_tickets" => full?,
         "fact_sync" => FactSync.on?(),
         # Whether the reading machine may approve and run them.
         "updates" => may_update?,
@@ -778,14 +781,18 @@ defmodule OnticWeb.Peer.ReadController do
   defp unasked(%Session{status: :waiting} = session), do: %{session | status: :running}
   defp unasked(session), do: session
 
-  # A worker with what a row shows and no button: not what it does now, nor why it stopped.
-  defp opened_workers(opened, workers) do
+  # A worker with what a row shows and no button: not what it does now, nor why it stopped. A link
+  # that gets all of the project has the whole row and the buttons.
+  defp opened_workers(opened, workers, whole?) do
     open = Shared.open(opened, :worker, Enum.map(workers, & &1["ref"]))
 
     for %{"ref" => ref} = json <- workers, ref in open do
-      json
-      |> Map.take(~w(key domain ref ticket_id title state project harness mark at))
-      |> Map.put("shared", true)
+      if whole?,
+        do: Map.merge(json, %{"shared" => true, "whole" => true}),
+        else:
+          json
+          |> Map.take(~w(key domain ref ticket_id title state project harness mark at))
+          |> Map.put("shared", true)
     end
   end
 
@@ -1429,7 +1436,9 @@ defmodule OnticWeb.Peer.ReadController do
   defp pick_json(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
   defp pick_json(_tile), do: nil
 
-  defp workers_json(views, one, unseen \\ nil) do
+  defp workers_json(views, reach, unseen \\ nil) do
+    one = with({:opened, only} <- reach, do: only)
+    boards = opened_boards(reach)
     unseen = unseen || if(one, do: Scope.unseen(one), else: MapSet.new())
 
     views =
@@ -1447,13 +1456,13 @@ defmodule OnticWeb.Peer.ReadController do
     plans = OnticWeb.WorkerCards.last_plans(views)
     starters = for %{worker: %{started_by_agent_id: "" <> _ = id}} <- views, do: id
     closed = Shared.unnamed(one, starters)
-    diffs = with_diff(views, one)
+    diffs = with_diff(views, reach)
     marks = marks(views)
 
     for view <- views do
       view
       |> worker_json(keys, crashes, working)
-      |> Map.merge(card_json(view, one, closed, marks))
+      |> Map.merge(card_json(view, one, closed, marks, boards))
       |> then(&if(view.id in diffs, do: Map.put(&1, "diff", true), else: &1))
       |> put_plan(view.session && plans[view.session.id])
       |> unnamed(view.session || view.worker, one, marks)
@@ -1477,24 +1486,28 @@ defmodule OnticWeb.Peer.ReadController do
 
   # The workers whose Diff the link may open, as their thread's page says it: their worktree is
   # still there. A repository is looked up once for all its workers.
-  defp with_diff(views, one) do
+  defp with_diff(views, reach) do
     roots =
       for %{session: %{}, worker: %{worktree: "" <> root, worktree_removed_at: nil}} = view <-
             views,
           do: {view.id, root}
 
-    repos = Enum.group_by(roots, fn {_id, root} -> one && Worktrees.common_dir(root) end)
+    repos = Enum.group_by(roots, fn {_id, root} -> reach && Worktrees.common_dir(root) end)
 
     for {_repo, [{_id, root} | _] = workers} <- repos,
-        Scope.folder?(one, root),
+        Scope.folder?(reach, root),
         {id, _root} <- workers,
         into: MapSet.new(),
         do: id
   end
 
+  # The boards that the link gets with the projects opened to it, by their path.
+  defp opened_boards({:opened, only}), do: Shared.board_paths(only)
+  defp opened_boards(_reach), do: []
+
   # What the card of a worker says under its title, and its ticket. A login, a starter and a
-  # board of the other domain stay out.
-  defp card_json(%{worker: worker} = view, one, closed, marks) do
+  # board of the other domain stay out, but for the `boards` of opened projects.
+  defp card_json(%{worker: worker} = view, one, closed, marks, boards) do
     runs = WorkerComponents.worker_runs(view)
     login = {runs.harness, runs.profile}
 
@@ -1522,7 +1535,8 @@ defmodule OnticWeb.Peer.ReadController do
         "position" => view.position
       },
       "pr" => worker.pr_number,
-      "board" => if(board && one in [nil, board[:domain]], do: board.slug)
+      "board" =>
+        if(board && (one in [nil, board[:domain]] or board.path in boards), do: board.slug)
     }
   end
 
@@ -2421,7 +2435,9 @@ defmodule OnticWeb.Peer.ReadController do
 
     case Enum.find(Map.values(opened.projects), &(&1.slug == slug)) do
       %{} = project ->
-        workers = project.id |> Workers.list() |> workers_json(Scope.one(conn))
+        reach = Scope.wide_reach(conn)
+        whole? = match?({:opened, _only}, reach)
+        workers = project.id |> Workers.list() |> workers_json(reach)
 
         json(
           conn,
@@ -2433,9 +2449,9 @@ defmodule OnticWeb.Peer.ReadController do
             "shared" => true,
             "boards" => [],
             "handover" => false,
-            "workers" => opened |> opened_workers(workers) |> newest_first()
+            "workers" => opened |> opened_workers(workers, whole?) |> newest_first()
           }
-          |> Map.merge(whole_project(project, Scope.wide_reach(conn)))
+          |> Map.merge(whole_project(project, reach))
         )
 
       nil ->
@@ -2471,8 +2487,17 @@ defmodule OnticWeb.Peer.ReadController do
 
   def ticket(conn, %{"ref" => ref} = params) do
     key_focus = key_focus(conn.assigns[:peer_domains])
+    opened = Scope.opened_ticket(conn, ref, params)
 
-    case lookup_ticket(key_focus, ref, params["board_key"]) do
+    # Which domain it reads is the one whose login a worker takes, so an opened project says the
+    # link's own too.
+    named? = fn %{domain: domain} ->
+      match?({:ok, _ticket}, opened) or login_visible?(domain, key_focus)
+    end
+
+    found = with :none <- opened, do: lookup_ticket(key_focus, ref, params["board_key"])
+
+    case found do
       {:ok, ticket} ->
         key = Ontic.Bw.Identity.peer_key(ticket.board)
         # A link with one domain hears that one, also where a project of the other has the ticket.
@@ -2488,10 +2513,7 @@ defmodule OnticWeb.Peer.ReadController do
             "board" => ticket.board,
             "board_key" => key,
             "domain" => domain,
-            "project" =>
-              if(ticket.project && login_visible?(ticket.project.domain, key_focus),
-                do: ticket.project.slug
-              )
+            "project" => if(ticket.project && named?.(ticket.project), do: ticket.project.slug)
           })
         end
 

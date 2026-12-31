@@ -430,6 +430,57 @@ defmodule OnticWeb.Peer.Scope do
   def opened_project(_conn, _none), do: nil
 
   @doc """
+  The ticket `ref` on a board of a project that the owner opened to the link of `conn` with all of
+  it, with that project, for the `board` and `board_key` of `params`. Without a board it is the one
+  of these boards that has the ticket.
+  """
+  @spec opened_ticket(Plug.Conn.t(), String.t(), map()) ::
+          {:ok, map()} | {:error, :ambiguous | :unreadable, String.t()} | :none
+  def opened_ticket(conn, ref, params) do
+    with {:opened, only} <- wide_reach(conn) do
+      named = params["board"]
+      projects = Shared.with_link(only).projects
+
+      boards =
+        for {id, boards} <- Shared.boards(only),
+            %{domain: domain, path: path} <- boards,
+            domain != only and (named in [nil, ""] or Path.expand(named) == path),
+            uniq: true,
+            do: {path, projects[id]}
+
+      boards
+      |> Enum.map(fn {path, project} -> on_board(ref, path, project, params["board_key"]) end)
+      |> one_ticket(ref)
+    else
+      _own_alone -> :none
+    end
+  end
+
+  # The board leads to a project by itself, or to none, and then it is of the one that has it.
+  defp on_board(ref, path, project, key) do
+    opts = [scope: {:domain, project.domain}, board: path, board_key: key]
+
+    with {:ok, ticket} <- Tickets.lookup_result(:owner, ref, project, opts),
+         do: {:ok, %{ticket | project: project}}
+  end
+
+  defp one_ticket(answers, ref) do
+    case for({:ok, ticket} <- answers, do: ticket) do
+      [ticket] -> {:ok, ticket}
+      [] -> Enum.find(answers, :none, &match?({:error, _why, _message}, &1))
+      [_ | _] -> {:error, :ambiguous, "Ambiguous ticket #{ref}. Pass its board."}
+    end
+  end
+
+  @doc "Whether the worker `ref` is of a project that the link of `conn` gets all of."
+  @spec opened_worker?(Plug.Conn.t(), String.t()) :: boolean()
+  def opened_worker?(conn, ref) do
+    with {:opened, only} <- wide_reach(conn),
+         do: only |> Shared.with_link() |> Shared.open?(:worker, ref),
+         else: (_own_alone -> false)
+  end
+
+  @doc """
   Whether a login's `domain` lets a controller go on. For a link with one domain this plug has
   asked already, and by the project, which counts before the login.
   """
@@ -621,10 +672,15 @@ defmodule OnticWeb.Peer.Scope do
       :ok -> conn
       :opened -> assign(conn, :opened, true)
       {:ok, board} -> assign(conn, :ticket_board, board)
+      {:opened, board, project} -> start_in(conn, board, project)
       {status, words} -> refuse(conn, status, words)
       false -> refuse(conn, 403, @outside)
     end
   end
+
+  # A start in an opened project. A board there can lead to no project by itself.
+  defp start_in(conn, board, project),
+    do: conn |> assign(:opened, true) |> assign(:ticket_board, board) |> assign(:project, project)
 
   defp route(conn) do
     case Phoenix.Router.route_info(
@@ -654,8 +710,13 @@ defmodule OnticWeb.Peer.Scope do
     end
   end
 
-  defp check(:worker, %{"ticket_ref" => ref}, domain, _conn) when is_binary(ref),
-    do: ref |> Workers.get() |> worker_domain() |> only(domain)
+  defp check(:worker, %{"ticket_ref" => ref}, domain, conn) when is_binary(ref) do
+    cond do
+      ref |> Workers.get() |> worker_domain() == domain -> :ok
+      opened_worker?(conn, ref) -> :opened
+      true -> false
+    end
+  end
 
   # A session of an opened project can be read there, and goes on from here alone.
   defp check(:session, %{"id" => id}, domain, conn) do
@@ -705,10 +766,39 @@ defmodule OnticWeb.Peer.Scope do
   defp check(:watch, %{"target_kind" => kind, "target_ref" => ref}, domain, _conn),
     do: kind |> target_domain(ref) |> only(domain)
 
-  # The ticket is looked up on the boards of the domain alone, and the controller starts it from
-  # the board it was found on, so it never asks another.
-  defp check(:start, %{"ticket_ref" => ref} = params, domain, _conn)
+  # The ticket is looked up on the boards of the domain and those of the projects opened with all of
+  # them, and the controller starts it from the board it was found on, so it never asks another.
+  defp check(:start, %{"ticket_ref" => ref} = params, domain, conn)
        when is_binary(ref) and ref != "" do
+    case opened_ticket(conn, ref, params) do
+      {:ok, ticket} -> {:opened, ticket.board, ticket.project}
+      {:error, :ambiguous, message} -> {422, message}
+      {:error, :unreadable, _message} -> {422, "Could not check every shared board."}
+      :none -> check_start(ref, params, domain)
+    end
+  end
+
+  defp check(:start, params, domain, conn) do
+    if project = opened_project(conn, params["project"]),
+      do: check_brief(project, params),
+      else: check_brief(domain, params, conn)
+  end
+
+  # What belongs to the machine as a whole, and what holds both domains in one list.
+  defp check(:machine, _params, _domain, conn), do: if(manages?(conn), do: :ok, else: false)
+  defp check(:all, _params, _domain, conn), do: if(manages_all?(conn), do: :ok, else: false)
+
+  # The owner's one tap for all machines names a build and the release files they read. The
+  # updater here still finds and proves the build, so this link opens nothing else.
+  defp check(:update, %{"ask" => "update"}, _domain, _conn), do: :ok
+
+  defp check(:update, _params, _domain, conn),
+    do: if(manages?(conn), do: :ok, else: {403, "Approve updates on #{Instances.name()}."})
+
+  # No rule, or a request that names nothing.
+  defp check(_rule, _params, _domain, _conn), do: false
+
+  defp check_start(ref, params, domain) do
     opts = [
       scope: if(domain == :work, do: {:agent, :work}, else: {:domain, :personal}),
       board: params["board"],
@@ -725,7 +815,17 @@ defmodule OnticWeb.Peer.Scope do
     end
   end
 
-  defp check(:start, params, domain, conn) do
+  # A repo named beside an opened project has to be its own.
+  defp check_brief(%Project{id: id, slug: slug}, params) do
+    caller = %{actor: :owner, agent_id: nil, session_id: nil, project: nil}
+
+    case Workers.brief_target(caller, project: slug, repo: params["repo"]) do
+      {:ok, %{project: %{id: ^id}}} -> :opened
+      _elsewhere_or_none -> false
+    end
+  end
+
+  defp check_brief(domain, params, conn) do
     caller = Workers.remote_caller({:remote_agent, conn.assigns.peer_name, nil, nil, domain})
 
     case Workers.brief_target(caller, project: params["project"], repo: params["repo"]) do
@@ -733,20 +833,6 @@ defmodule OnticWeb.Peer.Scope do
       _elsewhere_or_none -> false
     end
   end
-
-  # What belongs to the machine as a whole, and what holds both domains in one list.
-  defp check(:machine, _params, _domain, conn), do: if(manages?(conn), do: :ok, else: false)
-  defp check(:all, _params, _domain, conn), do: if(manages_all?(conn), do: :ok, else: false)
-
-  # The owner's one tap for all machines names a build and the release files they read. The
-  # updater here still finds and proves the build, so this link opens nothing else.
-  defp check(:update, %{"ask" => "update"}, _domain, _conn), do: :ok
-
-  defp check(:update, _params, _domain, conn),
-    do: if(manages?(conn), do: :ok, else: {403, "Approve updates on #{Instances.name()}."})
-
-  # No rule, or a request that names nothing.
-  defp check(_rule, _params, _domain, _conn), do: false
 
   defp whole_server?(%Row{data: %{hold: %Hold{kind: :tool}}}, params),
     do: params["decision"] == "allow_session"

@@ -12,6 +12,7 @@ defmodule OnticWeb.SharedProjectLiveTest do
 
   alias Ontic.{FleetStub, ToolsHelpers}
   alias Ontic.Fleet.{Remote, Store, Tickets}
+  alias OnticWeb.Components.WorkerMenu
   alias OnticWeb.LinkedRows
   alias OnticWeb.ThreadLive.{ContextMenu, Kept}
 
@@ -203,6 +204,20 @@ defmodule OnticWeb.SharedProjectLiveTest do
     [row] = Remote.agents()
     assert row.shared? and row.domain == :personal
     assert LinkedRows.menu(row, false) == %{}
+
+    # A worker's row has Stop only when the project is shared as a whole.
+    stop = fn ->
+      [worker] = Remote.workers()
+      WorkerMenu.linked([worker], "worker-" <> worker.key).stop
+    end
+
+    assert stop.() == nil
+
+    whole =
+      &update_in(&1, [:snapshot, "workers", Access.all()], fn w -> Map.put(w, "whole", true) end)
+
+    Store.update("annex", whole)
+    assert stop.() == "remote_stop"
 
     targets = ContextMenu.linked_targets(nil, Store.list())
     assert Enum.map(targets, & &1.label) == ["A plan", "Larkspur lead"]
