@@ -27,7 +27,7 @@ defmodule Ontic.Events.Linked do
 
   alias Ontic.{Events, Instances, Repo}
   alias Ontic.Events.{Filter, Home, Outgoing, Source, Subscription, Wish}
-  alias Ontic.Fleet.AgentRpc
+  alias Ontic.Fleet.{AgentRpc, Served}
   alias Ontic.Jobs.EventPoll
   alias Ontic.Runtime.Profiles
 
@@ -275,7 +275,7 @@ defmodule Ontic.Events.Linked do
     case Instances.read_peers() do
       {:ok, %{peers: peers}} ->
         for peer <- peers,
-            domain in peer.allowed_domains,
+            domain in Served.both(peer.name, peer.allowed_domains),
             peer.enabled or Instances.connects?(peer),
             do: peer
 

@@ -85,6 +85,15 @@ defmodule Ontic.Fleet.Store do
     end
   end
 
+  @doc "The domains that the entry of the peer named `name` has here, without its snapshot, or nil."
+  @spec domains(String.t()) :: [:work | :personal] | nil
+  def domains(name) do
+    case safe_match(@fleet, {{scope(), name}, %{allowed_domains: :"$1"}}) do
+      [[domains]] -> domains
+      [] -> nil
+    end
+  end
+
   @doc "Writes one peer, keyed by its name."
   @spec put(peer()) :: :ok
   def put(%{name: name} = peer) do
@@ -310,6 +319,8 @@ defmodule Ontic.Fleet.Store do
   def init(opts) do
     :ets.new(@fleet, [:named_table, :public, :set, read_concurrency: true])
     :ets.new(@idem, [:named_table, :public, :set])
+    # What `Ontic.Fleet.Served` keeps. Only that module reads and writes it.
+    :ets.new(:ontic_fleet_served, [:named_table, :public, :set, read_concurrency: true])
     :ets.new(@pages, [:named_table, :public, :set, read_concurrency: true])
     schedule_sweep()
 

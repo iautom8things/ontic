@@ -279,7 +279,7 @@ defmodule Ontic.ThreadGroups.Open do
   defp link_login(thread, nil), do: {:ok, thread}
 
   defp link_login(thread, instance) do
-    domain = Ontic.Instances.only_domain(instance)
+    domain = Ontic.Fleet.Served.only_domain(instance)
 
     case Ontic.Domains.link_refusal(domain, {thread.harness, thread.profile}) do
       nil ->

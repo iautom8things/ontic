@@ -11,7 +11,8 @@ defmodule OnticWeb.Peer.PeerAuth do
   A match binds `peer_name`, `peer_scope` and `peer_domains` (the
   allowed domains peers.json gives that machine, none when it lists it
   not, which is logged once), and `peer_shares`, what its link gets of the projects that the
-  owner shared (`Ontic.Instances.shared_projects/1`). While peers.json cannot be read, nobody passes. What a link
+  owner shared (`Ontic.Instances.shared_projects/1`). For an agent key the domains are those that
+  the entry of the calling machine has too (`Ontic.Fleet.Served`). While peers.json cannot be read, nobody passes. What a link
   with one domain reaches is `OnticWeb.Peer.Scope`'s.
 
   A missing or wrong name or key, the ops key and the browser
@@ -34,7 +35,7 @@ defmodule OnticWeb.Peer.PeerAuth do
 
   require Logger
 
-  alias Ontic.Fleet.{Answer, Peer}
+  alias Ontic.Fleet.{Answer, Peer, Served}
 
   @scopes [:operator, :agent_work, :agent_personal]
   @peer_name ~r/\A[a-z0-9][a-z0-9-]*\z/
@@ -53,13 +54,22 @@ defmodule OnticWeb.Peer.PeerAuth do
     with {:ok, name} <- peer_name(conn),
          {:ok, presented} <- bearer(conn),
          {:ok, scope} <- scope(name, presented),
-         {:ok, domains, shares} <- domains(name, scope) do
+         {:ok, own, shares} <- domains(name, scope) do
+      # From here on that machine is who it says it is.
+      :ok = Served.learn(name, get_req_header(conn, "x-ontic-serves"))
+      # Read as the answer leaves, since the owner can change the entry while it is made.
+      conn = register_before_send(conn, &merge_resp_headers(&1, Served.headers(name)))
+      domains = reached(scope, name, own)
+
       cond do
         scope not in allow ->
           refuse(conn, 403, "this key may not read #{conn.request_path}")
 
-        unticked?(scope, domains) ->
+        own != [] and unticked?(scope, own) ->
           refuse(conn, 422, unticked(name, scope))
+
+        own != [] and unticked?(scope, domains) ->
+          refuse(conn, 422, uneven(name, scope))
 
         # The event stream needs no database, and says when it is back.
         conn.path_info != ["peer", "v1", "events"] and Ontic.Repo.Watch.gone_since() != nil ->
@@ -80,9 +90,13 @@ defmodule OnticWeb.Peer.PeerAuth do
     end
   end
 
+  # The owner's pages there see what the entry here allows. Agents get the domains that both
+  # machines give the link (ontic.domains.req.uneven_link).
+  defp reached(:operator, _name, own), do: own
+  defp reached(_agents, name, own), do: Served.both(name, own)
+
   # A machine peers.json does not list has no domains and passes.
   defp unticked?(:operator, _domains), do: false
-  defp unticked?(_scope, []), do: false
   defp unticked?(scope, domains), do: domain(scope) not in domains
 
   defp domain(:agent_work), do: :work
@@ -93,6 +107,10 @@ defmodule OnticWeb.Peer.PeerAuth do
 
     "#{here} does not let #{name} see anything #{domain(scope)}. The owner can tick it in #{here}'s link to #{name}."
   end
+
+  defp uneven(name, scope),
+    do:
+      "#{name} does not let #{Ontic.Instances.name()} see anything #{domain(scope)}, so agents get nothing #{domain(scope)} over this link."
 
   defp peer_name(conn) do
     case get_req_header(conn, "x-ontic-peer") do

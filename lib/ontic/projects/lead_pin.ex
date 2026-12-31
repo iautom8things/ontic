@@ -20,7 +20,7 @@ defmodule Ontic.Projects.LeadPin do
 
   alias Ontic.{Instances, Ledger, Messages, Projects, Repo}
   alias Ontic.Agents.Presence
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{Remote, Shown}
   alias Ontic.Projects.{Lead, Project}
   alias Ontic.Watches.Deliver
 
@@ -305,7 +305,8 @@ defmodule Ontic.Projects.LeadPin do
     end
   end
 
-  # What the linked machines last said of it.
+  # What the linked machines last said of it, also of a project that agents have no link for: the
+  # number of a lead that the owner takes has to be above every one that counts anywhere.
   defp heard(project) do
     for %{pin: %{} = sent} <- Remote.lead_pins(project), pin = parse(sent), do: pin
   end
@@ -322,8 +323,15 @@ defmodule Ontic.Projects.LeadPin do
     now = System.monotonic_time(:millisecond)
     sent = Map.reject(sent, fn {_pin, at} -> now - at >= @again_ms end)
 
+    # The list there can hold projects that only the owner's pages see over this link. Agents here
+    # could not write to a lead of those, so none stands down for it. One that the owner shares
+    # there is open to them.
+    domains = Shown.agents(instance)
+
     for project <- Projects.list(as: :owner),
-        %{machine: ^instance, pin: theirs} when theirs != :older <- Remote.lead_pins(project),
+        %{machine: ^instance, pin: theirs} = there when theirs != :older <-
+          Remote.lead_pins(project),
+        project.domain in domains or there.opened?,
         reduce: sent do
       sent ->
         {:ok, project} = learn(project, theirs, instance)

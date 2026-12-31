@@ -12,7 +12,7 @@ defmodule OnticWeb.LinkedArtifacts do
 
   alias Ontic.{Artifacts, Instances, Projects}
   alias Ontic.Artifacts.Thumbs
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Remote, Shown}
   alias OnticWeb.Components.Marks
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.Remote, as: Page
@@ -187,7 +187,7 @@ defmodule OnticWeb.LinkedArtifacts do
   """
   @spec machines(Artifacts.focus()) :: [{String.t(), String.t() | nil}]
   def machines(focus) do
-    for peer <- Store.list(),
+    for peer <- Shown.list(),
         peer.enabled or Instances.connects?(peer),
         shows?(peer.allowed_domains, focus),
         do: {peer.name, silent(peer)}
@@ -264,7 +264,7 @@ defmodule OnticWeb.LinkedArtifacts do
     params =
       opts |> Keyword.take([:cursor | @filters]) |> Enum.reject(&(elem(&1, 1) in [nil, ""]))
 
-    with %{allowed_domains: allowed} <- Store.get(name),
+    with %{allowed_domains: allowed} <- Shown.get(name),
          domains = narrowed(allowed, focus),
          {:ok, %{"rows" => rows} = json} when is_list(rows) <-
            Remote.list_library(name, params ++ domain_param(domains), @wait_ms) do
@@ -310,7 +310,7 @@ defmodule OnticWeb.LinkedArtifacts do
   @spec open(String.t()) ::
           {:ok, Artifacts.row(), {:ok, map()} | {:error, String.t()}} | {:error, String.t()} | nil
   def open(key) do
-    with {name, sent} <- split(key), %{allowed_domains: domains} <- Store.get(name) do
+    with {name, sent} <- split(key), %{allowed_domains: domains} <- Shown.get(name) do
       with {:ok, json} <- Remote.read_library(name, sent, domain_param(domains)),
            %{} = row <- row(json["row"], name, domains) do
         {:ok, row, shown(json, row)}

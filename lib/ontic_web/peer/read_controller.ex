@@ -534,8 +534,13 @@ defmodule OnticWeb.Peer.ReadController do
         "lead_pin" => LeadPin.wire(project, domains)
       }
       |> Map.merge(repository_json(repositories[project.id]))
+      |> Map.merge(opened_json(project))
     end
   end
+
+  # Agents reach its lead from there also when the other side of the link lacks its domain.
+  defp opened_json(project),
+    do: if(Ontic.Autonomy.linked_messages?(project), do: %{"opened" => true}, else: %{})
 
   # An agent whose own project the link may not see can run a thread of one that it sees. With no
   # title that thread goes by the agent's name, so there it goes by its project's.

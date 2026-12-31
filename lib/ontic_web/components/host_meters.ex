@@ -19,7 +19,7 @@ defmodule OnticWeb.HostMeters do
   """
   use OnticWeb, :live_component
 
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Remote, Shown, Store}
   alias Ontic.Ops.{HostLoad, HostTelemetry}
   alias Ontic.Ops.HostTelemetry.History
   alias OnticWeb.Components.HostTelemetry, as: Meters
@@ -170,7 +170,7 @@ defmodule OnticWeb.HostMeters do
   defp domains(%{here?: true}), do: [:work, :personal]
 
   defp domains(%{machine: machine}),
-    do: with(%{allowed_domains: domains} <- Store.get(machine), do: domains) || []
+    do: with(%{allowed_domains: domains} <- Shown.get(machine), do: domains) || []
 
   defp draw(%{assigns: %{reading: nil}} = socket), do: assign(socket, view: nil)
 

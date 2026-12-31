@@ -27,7 +27,7 @@ defmodule Ontic.Projects.Lead do
   alias Ontic.{Agents, Bw, Domains, HostCatalog, Instances, Ledger, Projects, Repo}
   alias Ontic.Agents.{Agent, Presence}
   alias Ontic.Bw.Boards
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{Remote, Shown}
   alias Ontic.Instances.Config
   alias Ontic.Projects.{LeadPin, Project, Shared}
   alias Ontic.Repos.{Catalog, Domain}
@@ -711,7 +711,7 @@ defmodule Ontic.Projects.Lead do
     %{leads: leads, threads: threads} = Remote.of_project(project)
 
     (leads ++ threads)
-    |> Enum.filter(&(&1.domain == domain))
+    |> Enum.filter(&(&1.domain == domain and seen?(&1)))
     |> Enum.group_by(&{&1.instance, &1.project_slug})
     |> Enum.sort()
     |> Enum.map(fn {{machine, slug}, rows} ->
@@ -725,6 +725,10 @@ defmodule Ontic.Projects.Lead do
       }
     end)
   end
+
+  # The list here is the owner's and can hold more than agents may read over the link.
+  defp seen?(row),
+    do: row.shared? or row[:opened?] == true or row.domain in Shown.agents(row.instance)
 
   @doc """
   Makes `thread`, with the conversation it holds, the lead of its project

@@ -300,7 +300,9 @@ defmodule Ontic.ThreadGroups do
   @spec listed_there(keyword()) :: MapSet.t(String.t())
   def listed_there(opts \\ []) do
     for %{peer_key: key} = row when is_binary(key) <- Ontic.Fleet.Remote.agents(),
-        not hidden?(row.domain, opts[:work] == true) or row.shared?,
+        row.shared? or
+          (not hidden?(row.domain, opts[:work] == true) and
+             (row.domain == nil or row.domain in Ontic.Fleet.Shown.agents(row.instance))),
         into: MapSet.new(),
         do: "#{row.instance}:#{key}"
   end

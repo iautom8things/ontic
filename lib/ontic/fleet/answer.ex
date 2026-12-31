@@ -14,11 +14,14 @@ defmodule Ontic.Fleet.Answer do
   refuses, which can be its host name, so `named/2` puts the right one in.
   """
 
-  @doc "Marks what `req` answers with the machine `name` it goes to, for `from/1`."
+  alias Ontic.Fleet.Served
+
+  @doc "Marks what `req` answers with the machine `name` it goes to, for `from/1`, and keeps what that machine serves."
   @spec to(Req.Request.t(), String.t()) :: Req.Request.t()
   def to(req, name) do
     Req.Request.append_response_steps(req,
       ontic_answer: fn {req, response} ->
+        Served.learn(name, Req.Response.get_header(response, "x-ontic-serves"))
         {req, Req.Response.put_private(response, :ontic_answer, {name, req.method != :get})}
       end
     )

@@ -10,7 +10,7 @@ defmodule OnticWeb.LinkedLogins do
   """
   alias Ontic.{Events, Instances}
   alias Ontic.Events.{Filter, Linked, Source}
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Remote, Shown, Store}
   alias OnticWeb.LinkedAsk
 
   @path "/peer/v1/operator/event_logins"
@@ -167,7 +167,7 @@ defmodule OnticWeb.LinkedLogins do
   @spec read(String.t()) ::
           {:ok, %{services: [map()], told: [told()] | nil}} | {:error, String.t()}
   def read(name) do
-    with %{allowed_domains: domains} <- Store.get(name),
+    with %{allowed_domains: domains} <- Shown.get(name),
          {:ok, body} <- LinkedAsk.get(name, @path, [], wait: :long) do
       services =
         for %{"provider" => "" <> _ = provider} = json <- List.wrap(body["services"]) do

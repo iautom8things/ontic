@@ -12,7 +12,7 @@ defmodule OnticWeb.LinkedTelemetry do
   took is only in the machine's totals, as all else that runs there. An older Ontic asks
   without, and gets none.
   """
-  alias Ontic.Fleet.{Peer, Store}
+  alias Ontic.Fleet.{Peer, Shown}
   alias Ontic.Ops.HostTelemetry
   alias Ontic.Ops.HostTelemetry.History
 
@@ -115,7 +115,7 @@ defmodule OnticWeb.LinkedTelemetry do
   """
   @spec read(String.t(), integer()) :: {HostTelemetry.t(), History.t() | nil} | nil
   def read(name, since \\ 0) do
-    with %{allowed_domains: allowed} <- Store.get(name),
+    with %{allowed_domains: allowed} <- Shown.get(name),
          {:ok, req} <- Peer.rpc(name),
          {:ok, %Req.Response{status: 200, body: body}} <-
            Req.get(req,

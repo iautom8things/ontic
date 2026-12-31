@@ -9,7 +9,7 @@ defmodule OnticWeb.AskArtifact do
   never gets it, and neither does a machine whose link does not serve that domain.
   """
   alias Ontic.{Artifacts, Projects, Stamp}
-  alias Ontic.Fleet.Store
+  alias Ontic.Fleet.Shown
   alias OnticWeb.AskSheet
   alias OnticWeb.ThreadLive.Thread
 
@@ -111,7 +111,7 @@ defmodule OnticWeb.AskArtifact do
 
   # One without a domain is of that machine's own agents, which only a link for both serves.
   defp served?(machine, domain) do
-    domains = with %{allowed_domains: domains} <- Store.get(machine), do: domains
+    domains = with %{allowed_domains: domains} <- Shown.get(machine), do: domains
     domains = Enum.map(domains || [], &to_string/1)
     if domain, do: domain in domains, else: length(domains) > 1
   end

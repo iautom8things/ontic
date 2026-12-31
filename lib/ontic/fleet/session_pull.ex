@@ -32,7 +32,7 @@ defmodule Ontic.Fleet.SessionPull do
   its fetch reads as before, and the whole file is checked and cut here.
   """
   alias Ontic.Backfill.{SessionDiscovery, Tail}
-  alias Ontic.Fleet.{Answer, Peer, Store}
+  alias Ontic.Fleet.{Answer, Peer, Served, Store}
   alias Ontic.Projects.Project
 
   @type host :: %{
@@ -52,7 +52,7 @@ defmodule Ontic.Fleet.SessionPull do
   def scan(%Project{} = project) do
     here = here(project)
 
-    enabled = Enum.filter(Store.list(), &Store.opens?/1)
+    enabled = for(peer <- Store.list(), Store.opens?(peer), do: Served.for_agents(peer))
 
     peers =
       enabled

@@ -21,7 +21,7 @@ defmodule Ontic.Fleet.AgentRpc do
   the key alone.
   """
 
-  alias Ontic.Fleet.{Answer, Line, SshWords}
+  alias Ontic.Fleet.{Answer, Line, Served, SshWords}
   alias Ontic.Messages.{Chief, ToOperator}
 
   @scopes %{work: :agent_work, personal: :agent_personal}
@@ -33,7 +33,8 @@ defmodule Ontic.Fleet.AgentRpc do
 
   @doc """
   The peer `name` from peers.json, when it is on or connects to this machine by itself, or
-  why there is none.
+  why there is none. Its domains are those that agents have on both sides
+  (`Ontic.Fleet.Served`).
   """
   @spec peer(String.t()) :: {:ok, map()} | {:error, String.t()}
   def peer(name) do
@@ -41,11 +42,11 @@ defmodule Ontic.Fleet.AgentRpc do
       {:ok, %{peers: peers}} ->
         case Enum.find(peers, &(&1.name == name)) do
           %{enabled: true} = peer ->
-            {:ok, peer}
+            shared(peer)
 
           %{} = peer ->
             if Ontic.Instances.connects?(peer),
-              do: {:ok, peer},
+              do: shared(peer),
               else: {:error, "#{name} is turned off in peers.json on this machine."}
 
           nil ->
@@ -54,6 +55,17 @@ defmodule Ontic.Fleet.AgentRpc do
 
       {:error, why} ->
         {:error, "This machine's peers.json #{why}."}
+    end
+  end
+
+  defp shared(peer) do
+    case Served.for_agents(peer) do
+      %{allowed_domains: []} ->
+        {:error,
+         "This machine and #{peer.name} share no domain, so no agent gets through. The owner can change it in their links."}
+
+      peer ->
+        {:ok, peer}
     end
   end
 
@@ -266,7 +278,7 @@ defmodule Ontic.Fleet.AgentRpc do
          {:ok, socket} <- find_live_socket(transport, peer) do
       response =
         transport
-        |> req(%{socket: socket}, key, from, wait_ms)
+        |> req(peer.name, %{socket: socket}, key, from, wait_ms)
         |> send_request(method, "/peer/v1/agent" <> path, params)
 
       if connect_refused?(response), do: :closed, else: {:ok, response}
@@ -374,7 +386,7 @@ defmodule Ontic.Fleet.AgentRpc do
             try do
               response =
                 transport
-                |> req(handle, key, from, receive_ms())
+                |> req(peer.name, handle, key, from, receive_ms())
                 |> send_request(method, "/peer/v1/agent" <> path, params)
 
               {:ok, response}
@@ -462,7 +474,7 @@ defmodule Ontic.Fleet.AgentRpc do
     end
   end
 
-  defp req(transport, handle, key, from, wait_ms) do
+  defp req(transport, name, handle, key, from, wait_ms) do
     [
       base_url: "http://127.0.0.1",
       retry: false,
@@ -472,12 +484,14 @@ defmodule Ontic.Fleet.AgentRpc do
         {"x-ontic-peer", Ontic.Instances.name()},
         {"x-ontic-agent", from.agent},
         {"x-ontic-session", from.session_id}
+        | Served.headers(name)
       ]
     ]
     |> Keyword.merge(transport.req_options(handle, :rpc))
     |> Keyword.put(:receive_timeout, wait_ms)
     |> Keyword.merge(Ontic.Env.get(:req_options, []))
     |> Req.new()
+    |> Answer.to(name)
   end
 
   defp send_request(req, :get, url, params), do: Req.get(req, url: url, params: params)

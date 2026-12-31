@@ -90,7 +90,7 @@ defmodule Ontic.Agents.Rest do
 
     # The other machine decides, by the rule of ontic.domains.req.chief_messages.
     only =
-      if Instances.only_domain(there) == :work,
+      if Ontic.Fleet.Served.only_domain(there) == :work,
         do: " That link is for work, so it takes a message there only from an agent it wrote to.",
         else: ""
 

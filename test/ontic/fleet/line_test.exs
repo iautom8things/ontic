@@ -215,6 +215,8 @@ defmodule Ontic.Fleet.LineTest do
     assert path == hit.path
     refute_received {:called, "GET", "/peer/v1/messages"}
 
+    # It has not said yet that it gives work alone, so it says so when it is asked.
+    Ontic.Fleet.Served.forget("annex")
     both = %{peer | allowed_domains: [:personal, :work]}
     assert {:error, {:refused, why}} = Remote.search_messages(both, "wombat", :personal)
     assert why =~ "anything personal"

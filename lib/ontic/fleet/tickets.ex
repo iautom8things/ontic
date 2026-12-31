@@ -10,7 +10,7 @@ defmodule Ontic.Fleet.Tickets do
   holds is dropped here too.
   """
   alias Ontic.{Bw, Instances}
-  alias Ontic.Fleet.{Answer, Line, Peer, Store}
+  alias Ontic.Fleet.{Answer, Line, Peer, Shown, Store}
 
   @paths %{
     "tickets" => "/peer/v1/operator/tickets",
@@ -52,7 +52,7 @@ defmodule Ontic.Fleet.Tickets do
   @doc "Every machine the owner linked for at least one domain."
   @spec machines() :: [machine()]
   def machines do
-    for peer <- Store.list(),
+    for peer <- Shown.list(),
         peer.enabled or Instances.connects?(peer),
         peer.allowed_domains != [],
         do: %{

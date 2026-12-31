@@ -936,7 +936,7 @@ defmodule Ontic.Tools.Thread do
     with "" <> _ = slug <- Schema.optional(args, "project"),
          %{domain: ^own} = project <- Ontic.Projects.get_by_slug(String.trim(slug), as: :owner),
          {:there, host, {:project, there, _domain}} <-
-           project |> Host.talks() |> Host.find(project) do
+           project |> Host.talks() |> Host.find(project, :agent) do
       {:there, host, there}
     else
       {:here, why} -> {:here, why}

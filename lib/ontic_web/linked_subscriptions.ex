@@ -11,7 +11,7 @@ defmodule OnticWeb.LinkedSubscriptions do
   """
   alias Ontic.{Events, Instances, Repo, Threads}
   alias Ontic.Events.{Delivery, Filter, Match, Record, Source, Subscription}
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Remote, Shown}
   alias Ontic.Projects.Shared
   alias Ontic.Watches.Watch
   alias OnticWeb.{LinkedAsk, LinkedSchedules, WakePlaces}
@@ -196,7 +196,7 @@ defmodule OnticWeb.LinkedSubscriptions do
   @doc "The subscriptions of the machine `name`, with what came since `today`, or why there are none."
   @spec read(String.t(), DateTime.t()) :: {:ok, [map()]} | {:error, String.t()}
   def read(name, today) do
-    with %{allowed_domains: domains} <- Store.get(name),
+    with %{allowed_domains: domains} <- Shown.get(name),
          {:ok, body} <- LinkedAsk.get(name, @path, since: DateTime.to_iso8601(today)) do
       {:ok,
        for(json <- List.wrap(body["subscriptions"]), row <- row(name, domains, json), do: row)}

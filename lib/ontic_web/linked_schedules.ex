@@ -19,7 +19,7 @@ defmodule OnticWeb.LinkedSchedules do
 
   alias Ontic.{Agents, CommandRoutines, Instances, Repo, Schedules, Threads, Watches}
   alias Ontic.CommandRoutines.{Environment, Routine, Run}
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Remote, Shown}
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Schedules.Schedule
   alias Ontic.Watches.Watch
@@ -447,7 +447,7 @@ defmodule OnticWeb.LinkedSchedules do
   @doc "The routines and watches of the machine `name`, or why there are none."
   @spec read(String.t()) :: {:ok, rows()} | {:error, String.t()}
   def read(name) do
-    with %{allowed_domains: domains} <- Store.get(name),
+    with %{allowed_domains: domains} <- Shown.get(name),
          {:ok, body} <- LinkedAsk.get(name, @path) do
       {:ok, rows(name, domains, body)}
     else
@@ -485,7 +485,7 @@ defmodule OnticWeb.LinkedSchedules do
     params = [{:earlier, earlier?} | if(run, do: [run: run], else: [])]
 
     with {:ok, body} <- detail(name, "commands", id, params),
-         %{allowed_domains: domains} <- Store.get(name),
+         %{allowed_domains: domains} <- Shown.get(name),
          %{domain: domain, script: "" <> _} = routine <-
            struct_of(%Routine{}, body["routine"] || %{}, @command_page),
          true <- domain in domains do

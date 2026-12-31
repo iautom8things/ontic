@@ -72,7 +72,7 @@ defmodule Ontic.Fleet.LineRequest do
       sent =
         for [name, value] <- List.wrap(asked["headers"]),
             is_binary(value),
-            name in ~w(accept if-none-match),
+            name in ~w(accept if-none-match x-ontic-serves),
             do: {name, value}
 
       %Plug.Conn{

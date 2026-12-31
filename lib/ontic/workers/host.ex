@@ -8,7 +8,7 @@ defmodule Ontic.Workers.Host do
   without a Host, and the answer says why.
   """
   alias Ontic.{Agents, Threads}
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Remote, Shown, Store}
   alias Ontic.Workers.Machines
 
   @template "worker"
@@ -29,7 +29,7 @@ defmodule Ontic.Workers.Host do
           String.t() | nil
   def away(host, domain, from, begins \\ nil, effort \\ nil) do
     cond do
-      why = Threads.Host.away(host, domain) ->
+      why = Threads.Host.away(host, domain, from) ->
         why
 
       Remote.start_host?(Store.get(host)) != true ->
@@ -48,7 +48,7 @@ defmodule Ontic.Workers.Host do
   @doc "Why `host` takes no worker of any domain now, or nil."
   @spec away(String.t()) :: String.t() | nil
   def away(host) do
-    domain = with %{allowed_domains: [first | _]} <- Store.get(host), do: first
+    domain = with %{allowed_domains: [first | _]} <- Shown.get(host), do: first
     away(host, domain, :page)
   end
 

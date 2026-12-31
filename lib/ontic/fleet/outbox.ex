@@ -29,7 +29,7 @@ defmodule Ontic.Fleet.Outbox do
   require Logger
 
   alias Ontic.{Messages, Repo}
-  alias Ontic.Fleet.{AgentRpc, Answer}
+  alias Ontic.Fleet.{AgentRpc, Answer, Served}
   alias Ontic.Holds.Notify
   alias Ontic.Jobs.PeerOutboxDrain
   alias Ontic.Messages.{Chief, Files, OneDomain, Relay, ToOperator}
@@ -940,7 +940,7 @@ defmodule Ontic.Fleet.Outbox do
   def refuses_personal(name) do
     with {:ok, %{peers: peers}} <- Ontic.Instances.read_peers(),
          %{allowed_domains: allowed} <- Enum.find(peers, &(&1.name == name)),
-         false <- :personal in allowed do
+         false <- :personal in Served.both(name, allowed) do
       takes_none(name, :personal)
     else
       _ -> nil
@@ -1101,6 +1101,8 @@ defmodule Ontic.Fleet.Outbox do
       {:ok, %{peers: peers, refused: refused}} ->
         case Enum.find(peers, &(&1.name == instance)) do
           %{allowed_domains: domains} = peer ->
+            domains = Served.both(instance, domains)
+
             if peer.enabled or Ontic.Instances.connects?(peer),
               do: {:configured, domains},
               else: {:disabled, []}

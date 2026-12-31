@@ -517,7 +517,8 @@ defmodule Ontic.Instances do
   Merges live `Ontic.Fleet.Store` state with configured `peers.json` entries
   and strips transport/SSH fields (`ssh_target`, `ssh_key_path`, `remote_port`,
   `snapshot`, `error`) so callers outside the fleet layer never handle operator
-  connection details. A peer that only connects to this machine counts as on, and as
+  connection details. Its domains are those that agents have on both sides
+  (`Ontic.Fleet.Served`). A peer that only connects to this machine counts as on, and as
   online while its event stream is open.
   """
   @spec peer_statuses() :: [
@@ -564,7 +565,7 @@ defmodule Ontic.Instances do
     %{
       name: peer.name,
       enabled: Map.get(peer, :enabled, true) or connects?,
-      allowed_domains: Map.get(peer, :allowed_domains, []),
+      allowed_domains: Ontic.Fleet.Served.both(peer.name, Map.get(peer, :allowed_domains, [])),
       status:
         if(connects? and Ontic.Fleet.Line.open?(peer.name),
           do: :online,
