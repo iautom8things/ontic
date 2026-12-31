@@ -304,30 +304,7 @@ defmodule OnticWeb.ThreadComponents do
           >
             ·
           </span>
-          <button
-            :if={@guard_words && @guard_words != ""}
-            id="thread-guard"
-            type="button"
-            phx-click="inspect_tab"
-            phx-value-tab="ledger"
-            title={
-              if @guard.next_run_at,
-                do: "Guarded · #{@guard_words} · next #{Stamp.stamp(@guard.next_run_at)}",
-                else: "Guarded · #{@guard_words}"
-            }
-            class="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-sm whitespace-nowrap text-ink-2 hover:text-ink hover:underline max-desk:hidden"
-          >
-            <.icon name="hero-clock-micro" class="size-3.5 shrink-0 text-icon" />
-            <span class="min-w-0 truncate @max-lg:sr-only">
-              <span class="@max-5xl:sr-only">Guarded · </span>{@guard_words}<span
-                :if={@guard.next_run_at}
-                class="@max-2xl:sr-only panel:@max-3xl:sr-only"
-              > · <span class="sr-only">next </span>{Stamp.stamp(@guard.next_run_at)}</span>
-            </span>
-            <span :if={@guard.next_run_at} class="sr-only">
-              (<.clock id="thread-guard-countdown" until={@guard.next_run_at} />)
-            </span>
-          </button>
+          <.guard_line guard={@guard} />
           <span
             :if={@autonomy_pill && @thread && @thread.kind in [:chat, :helper]}
             data-pill-dot
@@ -336,27 +313,11 @@ defmodule OnticWeb.ThreadComponents do
           >
             ·
           </span>
-          <button
+          <.autonomy_button
             :if={@autonomy_pill && @thread && @thread.kind in [:chat, :helper]}
-            id="thread-autonomy-pill"
-            title={@autonomy_pill.label}
-            type="button"
-            aria-expanded={to_string(@inspector_tab == "context")}
-            aria-label={"Autonomy: #{@autonomy_pill.label}. Open Context inspector"}
-            phx-click="inspect_tab"
-            phx-value-tab="context"
-            class="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full bg-well px-2 py-0.5 text-caption font-medium text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink max-desk:hidden"
-          >
-            <.icon
-              name={
-                if @autonomy_pill.run_free?,
-                  do: "hero-bolt-micro",
-                  else: "hero-shield-check-micro"
-              }
-              class="size-3.5 shrink-0 text-icon"
-            />
-            <span class="truncate @max-lg:sr-only">{@autonomy_pill.label}</span>
-          </button>
+            pill={@autonomy_pill}
+            open={@inspector_tab == "context"}
+          />
           <%!-- The folder yields first when the column narrows. Session info
                carries the machine and the whole path at every width. --%>
           <span :if={@thread && @instance} aria-hidden="true" class="max-panel:hidden @max-3xl:hidden">
@@ -748,6 +709,69 @@ defmodule OnticWeb.ThreadComponents do
         <span class="max-desk:hidden @max-2xl:hidden">Last turn</span>
       </.button>
     </div>
+    """
+  end
+
+  @doc "What guards the thread, in the header's line, which opens the Ledger. Nothing without a guard."
+  attr :guard, :map, required: true
+
+  def guard_line(assigns) do
+    assigns = assign(assigns, :guard_words, guard_words(assigns.guard))
+
+    ~H"""
+    <button
+      :if={@guard_words}
+      id="thread-guard"
+      type="button"
+      phx-click="inspect_tab"
+      phx-value-tab="ledger"
+      title={
+        if @guard.next_run_at,
+          do: "Guarded · #{@guard_words} · next #{Stamp.stamp(@guard.next_run_at)}",
+          else: "Guarded · #{@guard_words}"
+      }
+      class="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-sm whitespace-nowrap text-ink-2 hover:text-ink hover:underline max-desk:hidden"
+    >
+      <.icon name="hero-clock-micro" class="size-3.5 shrink-0 text-icon" />
+      <span class="min-w-0 truncate @max-lg:sr-only">
+        <span class="@max-5xl:sr-only">Guarded · </span>{@guard_words}<span
+          :if={@guard.next_run_at}
+          class="@max-2xl:sr-only panel:@max-3xl:sr-only"
+        > · <span class="sr-only">next </span>{Stamp.stamp(@guard.next_run_at)}</span>
+      </span>
+      <span :if={@guard.next_run_at} class="sr-only">
+        (<.clock id="thread-guard-countdown" until={@guard.next_run_at} />)
+      </span>
+    </button>
+    """
+  end
+
+  @doc "How free the agent is (`ThreadGuard.autonomy_pill/2`), in the header's line. It opens Context."
+  attr :pill, :map, required: true
+  attr :open, :boolean, required: true
+
+  def autonomy_button(assigns) do
+    ~H"""
+    <button
+      id="thread-autonomy-pill"
+      title={@pill.label}
+      type="button"
+      aria-expanded={to_string(@open)}
+      aria-label={"Autonomy: #{@pill.label}. Open Context inspector"}
+      phx-click="inspect_tab"
+      phx-value-tab="context"
+      class="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full bg-well px-2 py-0.5 text-caption font-medium text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink max-desk:hidden"
+    >
+      <.icon
+        name={
+          if @pill.run_free?,
+            do: "hero-bolt-micro",
+            else: "hero-shield-check-micro"
+        }
+        class="size-3.5 shrink-0 text-icon"
+      />
+      <span class="truncate @max-lg:sr-only">{@pill.label}</span>
+    </button>
     """
   end
 
@@ -1548,35 +1572,44 @@ defmodule OnticWeb.ThreadComponents do
   def harness_picker(assigns) do
     %{harness: harness, profile: profile} = assigns.thread.version
 
+    rows =
+      for p <- assigns.pairs do
+        pair = "#{p.harness}:#{p.profile}"
+
+        Map.merge(p, %{
+          value: pair,
+          own?: pair == "#{harness}:#{profile}",
+          domain: assigns.profile_domains[{p.harness, p.profile}],
+          pick: JS.push("pick_harness", value: %{pair: pair})
+        })
+      end
+
     assigns =
       assign(assigns,
+        name: assigns.thread.name,
         harness: harness,
         profile: profile,
-        current: "#{harness}:#{profile}"
+        domain: assigns.profile_domains[{harness, profile}],
+        rows: rows
       )
 
+    login_menu(assigns)
+  end
+
+  defp login_menu(assigns) do
     ~H"""
-    <.menu id={@id} label={"Run #{@thread.name} on"} title up={@up} class={@class}>
+    <.menu id={@id} label={"Run #{@name} on"} title up={@up} class={@class}>
       <:trigger
         label={"Runs on #{Thread.pair_label(@harness, @profile)}. Switch harness"}
         class="flex h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md border border-line-strong bg-raised pr-2 pl-3 text-meta shadow-xs transition-colors duration-(--o-dur-fast) hover:bg-hover aria-expanded:bg-hover max-desk:h-(--o-hit)"
       >
-        <.pair
-          harness={@harness}
-          profile={@profile}
-          domain={Map.get(@profile_domains, {@harness, @profile}, :work)}
-        />
+        <.pair harness={@harness} profile={@profile} domain={@domain || :work} />
       </:trigger>
-      <:item
-        :for={p <- @pairs}
-        value={"#{p.harness}:#{p.profile}"}
-        checked={"#{p.harness}:#{p.profile}" == @current}
-        on_pick={JS.push("pick_harness", value: %{pair: "#{p.harness}:#{p.profile}"})}
-      >
+      <:item :for={p <- @rows} value={p.value} checked={p.own?} on_pick={p.pick}>
         <.pair
           harness={p.harness}
           profile={p.profile}
-          domain={Map.get(@profile_domains, {p.harness, p.profile}, :work)}
+          domain={p.domain || :work}
           account={p.account}
         />
       </:item>
@@ -1674,7 +1707,12 @@ defmodule OnticWeb.ThreadComponents do
     antigravity? = runs.harness == :antigravity
 
     profiles =
-      if antigravity?, do: [], else: profile_choices(runs, assigns.pairs, assigns.headroom)
+      if antigravity?,
+        do: [],
+        else:
+          runs
+          |> profile_choices(assigns.pairs, assigns.headroom)
+          |> marked(runs.harness, runs.profile, assigns.profile_domains)
 
     refused =
       if antigravity?,
@@ -1691,6 +1729,10 @@ defmodule OnticWeb.ThreadComponents do
         note: model_note(refused, assigns.live)
       )
 
+    model_menu(assigns)
+  end
+
+  defp model_menu(assigns) do
     ~H"""
     <.menu
       id={@id}
@@ -1781,13 +1823,13 @@ defmodule OnticWeb.ThreadComponents do
         :for={{choice, i} <- Enum.with_index(@profiles)}
         value={choice.value}
         heading={i == 0 && "Profile"}
-        checked={Profiles.same_login?(@runs.harness, choice.profile, @runs.profile)}
+        checked={choice.own?}
         on_pick={pick_option("pick_model", value: %{pick: choice.value})}
       >
         <.profile_tag
           profile={choice.profile}
           account={choice.account}
-          domain={Map.get(@profile_domains, {@runs.harness, choice.profile})}
+          domain={choice.domain}
           class={
             if(choice.account,
               do: "[&>span]:whitespace-normal [&>span]:wrap-anywhere",
@@ -1852,6 +1894,10 @@ defmodule OnticWeb.ThreadComponents do
         levels: Models.efforts(runs.harness, runs.profile, runs.model)
       )
 
+    effort_menu(assigns)
+  end
+
+  defp effort_menu(assigns) do
     ~H"""
     <.menu
       :if={@levels != []}
@@ -1911,7 +1957,12 @@ defmodule OnticWeb.ThreadComponents do
     selected = if active? and Profiles.same_login?(harness, runs.profile, profile), do: runs.model
     {current, older} = choice_entries(%{harness: harness, profile: profile, model: selected})
     tabs = Enum.map(assigns.harnesses, &%{value: &1, label: Models.name(&1), harness: &1})
-    profiles = profile_choices(%{runs | harness: harness}, assigns.pairs, assigns.headroom)
+
+    profiles =
+      %{runs | harness: harness}
+      |> profile_choices(assigns.pairs, assigns.headroom)
+      |> marked(harness, profile, assigns.profile_domains)
+
     refused = for {^harness, profile, reason} <- assigns.refused, do: {profile, reason}
 
     assigns =
@@ -1921,11 +1972,17 @@ defmodule OnticWeb.ThreadComponents do
         selected: selected,
         current: current,
         older: older,
-        older_id: "composer-older-#{harness}-#{Base.encode16(profile || "", case: :lower)}",
         profiles:
           if(harness != :antigravity and worth_listing?(profiles), do: profiles, else: []),
         note: model_note(refused, assigns.live)
       )
+
+    model_choices(assigns)
+  end
+
+  defp model_choices(%{harness: harness, profile: profile} = assigns) do
+    older_id = "composer-older-#{harness}-#{Base.encode16(profile || "", case: :lower)}"
+    assigns = assign(assigns, :older_id, older_id)
 
     ~H"""
     <.composer_picker_sheet id="composer-model-sheet" picker="model" title="Model">
@@ -1956,7 +2013,7 @@ defmodule OnticWeb.ThreadComponents do
           :for={choice <- @profiles}
           id={"composer-profile-" <> choice.profile}
           value={choice.value}
-          checked={Profiles.same_login?(@harness, choice.profile, @profile)}
+          checked={choice.own?}
           on_pick={
             if(@active?,
               do: pick_option("pick_model", value: %{pick: choice.value}),
@@ -1968,7 +2025,7 @@ defmodule OnticWeb.ThreadComponents do
             <.profile_tag
               profile={choice.profile}
               account={choice.account}
-              domain={Map.get(@profile_domains, {@harness, choice.profile})}
+              domain={choice.domain}
               class="min-w-0 shrink! [&>span]:whitespace-normal [&>span]:wrap-anywhere"
             />
           </span>
@@ -2049,6 +2106,10 @@ defmodule OnticWeb.ThreadComponents do
         levels: Models.efforts(runs.harness, runs.profile, runs.model)
       )
 
+    effort_levels(assigns)
+  end
+
+  defp effort_levels(assigns) do
     ~H"""
     <.composer_picker_sheet id="composer-effort-sheet" picker="effort" title="Effort">
       <div id="composer-effort-levels">
@@ -2288,10 +2349,11 @@ defmodule OnticWeb.ThreadComponents do
   The quick switches' rows for another machine's page, from this machine's
   catalogs and logins: the models of the thread's harness and profile, then
   each other profile and harness the thread may run on, by the value a tap
-  sends back, and the efforts the model takes.
+  sends back, and the efforts the model takes. `logins` holds every login of `pairs`
+  with its account, its domain and its models, and those of `refused` with the reason.
   """
-  @spec switch_json(map(), [map()], [atom()]) :: map()
-  def switch_json(thread, pairs, harnesses) do
+  @spec switch_json(map(), {[map()], [tuple()], map()}, [atom()]) :: map()
+  def switch_json(thread, {pairs, refused, domains}, harnesses) do
     runs = current_runs(thread)
 
     pair? =
@@ -2335,6 +2397,7 @@ defmodule OnticWeb.ThreadComponents do
       "label" => model_words(runs),
       "models" => models,
       "others" => profiles ++ others,
+      "logins" => logins_json(runs, pairs, domains) ++ refused_json(refused),
       "tier" => runs.service_tier,
       "tiers" => for(t <- thread_tiers(thread, runs), do: %{"id" => t.id, "name" => t.name}),
       "effort" => runs.effort && to_string(runs.effort),
@@ -2343,130 +2406,90 @@ defmodule OnticWeb.ThreadComponents do
     }
   end
 
+  defp logins_json(runs, pairs, domains) do
+    for harness <- pairs |> Enum.map(& &1.harness) |> Enum.uniq(),
+        choice <- harness |> moved(runs) |> profile_choices(pairs, nil),
+        choice <- marked([choice], harness, runs.profile, domains) do
+      own? = harness == runs.harness and choice.own?
+      kept = if own?, do: runs.model
+      {current, older} = choice_entries(%{harness: harness, profile: choice.profile, model: kept})
+
+      %{
+        "harness" => harness,
+        "profile" => choice.profile,
+        "value" => choice.value,
+        "account" => choice.account,
+        "domain" => choice.domain,
+        "own" => own?,
+        "models" =>
+          for {entries, older?} <- [{current, false}, {older, true}], entry <- entries do
+            %{"id" => entry.id, "label" => entry.label, "older" => older?}
+          end
+      }
+    end
+  end
+
+  # A move to another harness takes that one's default model.
+  defp moved(harness, %{harness: harness} = runs), do: runs
+
+  defp moved(harness, runs),
+    do: %{runs | harness: harness, model: Models.default_model(harness)}
+
+  # The words are read on another machine, so they name this one.
+  defp refused_json(refused) do
+    for {harness, profile, reason} <- refused do
+      reason = String.replace(reason, "this machine", Ontic.Instances.name())
+      %{"harness" => harness, "profile" => profile, "reason" => reason}
+    end
+  end
+
   @doc """
   The quick switches of a thread on another machine
-  (ontic.web.threads.req.remote_thread): the menus of `model_switch/1` and
-  `effort_switch/1`, drawn from the rows that machine sent
-  (`switch_json/3`), with the same events.
+  (ontic.web.threads.req.remote_thread): `model_switch/1` and `effort_switch/1`, drawn
+  from the rows that machine sent (`switch_json/3`), with the same events. `headroom` is
+  what this machine knows each login has left, by harness and profile.
   """
-  attr :harness, :atom, required: true
+  attr :runs, :map, required: true
   attr :switch, :map, required: true
+  attr :headroom, :map, default: %{}
+  attr :live, :boolean, default: false
 
   def remote_switch(assigns) do
-    {older, current} = Enum.split_with(assigns.switch.models, & &1.older)
-    assigns = assign(assigns, id: "composer-model-picker", current: current, older: older)
+    %{runs: runs, switch: switch} = assigns
+    {older, current} = Enum.split_with(switch.models, & &1.older)
+    profiles = linked_choices(switch, runs.harness, assigns.headroom)
+
+    assigns =
+      assign(assigns,
+        id: "composer-model-picker",
+        runs: linked_runs(runs, switch),
+        current: current,
+        older: older,
+        profiles: if(current == [] or worth_listing?(profiles), do: profiles, else: []),
+        others: Enum.reject(switch.others, &(&1.harness == runs.harness)),
+        note: linked_note(switch, runs.harness, assigns.live)
+      )
 
     ~H"""
-    <.menu
-      :if={@switch.models != [] or @switch.others != []}
+    <.model_menu
+      :if={@current != [] or @profiles != [] or @others != []}
       id={@id}
-      label="Model"
-      up
-      class="min-w-0"
-    >
-      <:trigger
-        label={"Runs on #{@switch.label}. Switch model"}
-        class={switch_trigger()}
-        chevron="hero-chevron-down-micro"
-      >
-        <.harness_mark :if={@harness} harness={@harness} />
-        <span
-          data-switch-word={@harness != nil}
-          class="min-w-0 truncate whitespace-nowrap max-desk:hidden"
-        >
-          {@switch.label}
-        </span>
-        <span data-model-word class="min-w-0 truncate whitespace-nowrap desk:hidden">
-          {short_words(@switch.label)}
-        </span>
-      </:trigger>
-      <:item
-        :for={model <- @current}
-        value={model.value}
-        checked={model.current}
-        on_pick={pick_option("pick_model", value: %{pick: model.value})}
-      >
-        <span class="whitespace-nowrap">{model.label}</span>
-      </:item>
-      <:item
-        :if={@older != []}
-        id={@id <> "-older"}
-        value="older"
-        stay
-        on_pick={menu_page(@id, "older")}
-      >
-        <span class="flex w-full items-center gap-2 whitespace-nowrap">
-          Older versions
-          <ShellComponents.badge tone={:quiet}>{length(@older)}</ShellComponents.badge>
-          <.icon name="hero-chevron-right-micro" class="ml-auto size-4 shrink-0 text-icon" />
-        </span>
-      </:item>
-      <:item
-        :if={@older != []}
-        id={@id <> "-back"}
-        value="back"
-        page="older"
-        stay
-        icon="hero-chevron-left-micro"
-        on_pick={menu_page(@id, "main")}
-      >
-        <span class="whitespace-nowrap">Back to current models</span>
-      </:item>
-      <:item
-        :for={model <- @older}
-        value={model.value}
-        page="older"
-        checked={false}
-        on_pick={pick_option("pick_model", value: %{pick: model.value})}
-      >
-        <span class="whitespace-nowrap">{model.label}</span>
-      </:item>
-      <:item
-        :for={{other, i} <- Enum.with_index(@switch.others)}
-        value={other.value}
-        heading={i == 0 && "Other profiles and harnesses"}
-        on_pick={pick_option("pick_model", value: %{pick: other.value})}
-      >
-        <.harness_mark :if={other.harness} harness={other.harness} />
-        <span class="whitespace-nowrap">{other.label}</span>
-        <span :if={other.note} class="min-w-0 truncate text-graphite">{other.note}</span>
-      </:item>
-    </.menu>
-    <.menu
-      :if={@switch.efforts != []}
+      runs={@runs}
+      current={@current}
+      older={@older}
+      profiles={@profiles}
+      others={@others}
+      note={@note}
+    />
+    <.effort_menu
       id="composer-effort-picker"
-      label="Effort"
-      up
-      class="shrink-0"
-    >
-      <:trigger
-        label={"Effort #{Models.effort_label(@switch.effort, @switch.default_effort)}. Change effort"}
-        class={switch_trigger()}
-        chevron="hero-chevron-down-micro"
-      >
-        <%!-- The barbell stands alone where the card has no room for the word (app.css). --%>
-        <.effort_glyph
-          level={@switch.effort || @switch.default_effort}
-          class="hidden size-3.5 text-icon"
-        />
-        <span data-effort-word data-switch-word class="whitespace-nowrap">
-          {Models.effort_label(@switch.effort)}
-        </span>
-      </:trigger>
-      <:item
-        :for={level <- [nil | @switch.efforts]}
-        value={level || "default"}
-        checked={level == @switch.effort}
-        on_pick={pick_option("pick_effort", value: %{effort: level || ""})}
-        class="whitespace-nowrap"
-      >
-        <.effort_glyph level={level || @switch.default_effort} class="size-3.5 text-icon" />
-        {Models.effort_label(level, @switch.default_effort)}
-      </:item>
-    </.menu>
+      current={@switch.effort}
+      default={@switch.default_effort}
+      levels={@switch.efforts}
+    />
     <.tier_switch
       id="composer-fast"
-      harness={@harness}
+      harness={@runs.harness}
       tiers={@switch.tiers}
       tier={@switch.tier}
       linked
@@ -2475,46 +2498,151 @@ defmodule OnticWeb.ThreadComponents do
   end
 
   @doc """
-  Session info's login picker for a thread of a linked machine: `harness_picker/1` drawn
-  from the rows that machine sent (`switch_json/3`). A pick runs the thread there on that
-  login's model.
+  The phone sheets of `remote_switch/1`: `model_sheet/1` on the login that `picker` names, or
+  `effort_sheet/1`.
+  """
+  attr :picker, :any, required: true, doc: "the harness and profile it browses, or :effort"
+  attr :runs, :map, required: true
+  attr :switch, :map, required: true
+  attr :headroom, :map, default: %{}
+  attr :live, :boolean, default: false
+
+  def remote_sheet(%{picker: :effort} = assigns) do
+    ~H"""
+    <.effort_levels
+      current={@switch.effort}
+      default={@switch.default_effort}
+      levels={@switch.efforts}
+    />
+    """
+  end
+
+  def remote_sheet(assigns) do
+    %{picker: %{harness: harness, profile: profile}, runs: runs, switch: switch} = assigns
+    choices = linked_choices(switch, harness, assigns.headroom)
+    login = Enum.find(choices, %{models: []}, &(&1.profile == profile))
+    {older, current} = Enum.split_with(login.models, & &1.older)
+
+    assigns =
+      assign(assigns,
+        tabs:
+          for(h <- linked_harnesses(switch), do: %{value: h, label: Models.name(h), harness: h}),
+        harness: harness,
+        profile: profile,
+        active?: harness == runs.harness,
+        selected: if(login[:own?], do: linked_runs(runs, switch).model),
+        current: current,
+        older: older,
+        profiles:
+          if(harness != :antigravity and worth_listing?(choices),
+            do: Enum.map(choices, &%{&1 | own?: &1.profile == profile}),
+            else: []
+          ),
+        note: linked_note(switch, harness, assigns.live)
+      )
+
+    ~H"""
+    <.model_choices
+      tabs={@tabs}
+      harness={@harness}
+      profile={@profile}
+      active?={@active?}
+      selected={@selected}
+      current={@current}
+      older={@older}
+      profiles={@profiles}
+      note={@note}
+    />
+    """
+  end
+
+  @doc "The harnesses a linked thread can move to, in the order of a thread here."
+  @spec linked_harnesses(map()) :: [atom()]
+  def linked_harnesses(switch) do
+    can = for %{reason: nil, harness: harness} <- switch.logins, do: harness
+    Enum.filter(Models.harnesses(), &(&1 in can))
+  end
+
+  defp linked_runs(runs, switch) do
+    own = Enum.find(switch.logins, %{}, & &1.own?)
+    model = Enum.find_value(switch.models, runs[:model], &(&1.current && &1.id))
+
+    %{
+      harness: runs.harness,
+      profile: runs[:profile],
+      domain: runs[:domain],
+      account: own[:account],
+      model: model,
+      told: switch.label
+    }
+  end
+
+  defp linked_choices(switch, harness, headroom) do
+    left = headroom[harness] || %{}
+
+    choices =
+      for %{harness: ^harness, reason: nil} = login <- switch.logins,
+          do: Map.put(login, :left, left[login.profile])
+
+    if left == %{}, do: choices, else: Enum.sort_by(choices, &(&1.left || -1), :desc)
+  end
+
+  defp linked_note(switch, harness, live) do
+    refused =
+      for %{harness: ^harness, reason: "" <> _ = why, profile: name} <- switch.logins,
+          do: {name, why}
+
+    model_note(refused, live)
+  end
+
+  @doc """
+  Session info's login picker for a thread of a linked machine: `harness_picker/1` with every
+  login that machine sent (`switch_json/3`). A pick runs the thread there on that login's
+  model.
   """
   attr :runs, :map, required: true
   attr :name, :string, required: true
   attr :switch, :map, required: true
 
   def remote_harness_picker(assigns) do
+    rows =
+      for %{reason: nil} = login <- assigns.switch.logins,
+          do: Map.put(login, :pick, JS.push("pick_model", value: %{pick: login.value}))
+
+    assigns =
+      assign(assigns,
+        id: "harness-select-phone",
+        up: true,
+        class: "desk:mr-auto",
+        harness: assigns.runs.harness,
+        profile: assigns.runs[:profile],
+        domain: assigns.runs[:domain],
+        rows: rows
+      )
+
     ~H"""
-    <.menu
-      :if={@switch.others != []}
-      id="harness-select-phone"
-      label={"Run #{@name} on"}
-      title
-      up
-      class="desk:mr-auto"
-    >
-      <:trigger
-        label={"Runs on #{Thread.pair_label(@runs.harness, @runs.profile)}. Switch harness"}
-        class="flex h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md border border-line-strong bg-raised pr-2 pl-3 text-meta shadow-xs transition-colors duration-(--o-dur-fast) hover:bg-hover aria-expanded:bg-hover max-desk:h-(--o-hit)"
-      >
-        <.pair harness={@runs.harness} profile={@runs.profile} domain={@runs[:domain] || :work} />
-      </:trigger>
-      <:item value="current" checked on_pick={%JS{}}>
-        <.pair harness={@runs.harness} profile={@runs.profile} domain={@runs[:domain] || :work} />
-      </:item>
-      <:item
-        :for={other <- @switch.others}
-        value={other.value}
-        checked={false}
-        on_pick={JS.push("pick_model", value: %{pick: other.value})}
-      >
-        <.harness_mark :if={other.harness} harness={other.harness} />
-        <span class="whitespace-nowrap">{other.label}</span>
-        <span :if={other.note} class="min-w-0 truncate text-graphite">{other.note}</span>
-      </:item>
-      <:note>Switching ends the live session.</:note>
-    </.menu>
+    <.login_menu
+      :if={@rows != []}
+      id={@id}
+      name={@name}
+      up={@up}
+      class={@class}
+      harness={@harness}
+      profile={@profile}
+      domain={@domain}
+      rows={@rows}
+    />
     """
+  end
+
+  # Each of `choices` with its domain, and whether it is the login `profile`.
+  defp marked(choices, harness, profile, domains) do
+    for choice <- choices do
+      Map.merge(choice, %{
+        domain: domains[{harness, choice.profile}],
+        own?: Profiles.same_login?(harness, choice.profile, profile)
+      })
+    end
   end
 
   # One profile is worth a line only for the account it runs on.
@@ -2575,6 +2703,8 @@ defmodule OnticWeb.ThreadComponents do
     Enum.find(names, &Profiles.same_login?(harness, &1, runs.profile)) || List.first(names)
   end
 
+  # Another machine names the model of its thread itself.
+  defp model_words(%{told: "" <> _ = words}), do: words
   defp model_words(%{model: nil, harness: harness}), do: harness_text(harness)
 
   defp model_words(%{model: model} = runs),
@@ -2910,18 +3040,11 @@ defmodule OnticWeb.ThreadComponents do
   def session_info(assigns) do
     thread = assigns.thread
 
-    worktree_name =
-      case thread.record do
-        %{worktree_branch: "" <> branch} -> branch
-        %{worktree: "" <> dir} -> Path.basename(dir)
-        _none -> nil
-      end
-
     assigns =
       assign(assigns,
         pins: (thread.version.skills || []) -- Launch.hidden_skills(),
         runs: Map.put_new(thread.runs, :effort, effort_of(thread)),
-        worktree_name: worktree_name,
+        worktree_name: worktree_name(thread),
         description:
           case thread.record do
             %{description: "" <> description} -> description
@@ -3010,45 +3133,13 @@ defmodule OnticWeb.ThreadComponents do
           >
             Claude Code {@session.binary_version} has no step list on this model, so no plan shows here.
           </dd>
-          <dt :if={@session} class="text-graphite">Usage</dt>
-          <dd
+          <.session_usage
             :if={@session}
-            id="session-info-usage"
-            class="grid min-w-0 justify-items-start gap-1 text-ink"
-          >
-            <span id="session-info-usage-line">{usage_line(@session)}</span>
-            <span class="-ml-2.5 flex flex-wrap items-center gap-x-1">
-              <.disclosure_button
-                :if={breakdown?(@session.usage)}
-                id="session-info-usage-toggle"
-                controls="session-info-usage-breakdown"
-                display="grid"
-              />
-              <.button
-                :if={continued?(@session) && !@whole_usage}
-                id="session-info-whole"
-                type="button"
-                intent={:tertiary}
-                size="xs"
-                phx-click="whole_usage"
-              >
-                Whole thread
-              </.button>
-            </span>
-            <dl
-              :if={breakdown?(@session.usage)}
-              id="session-info-usage-breakdown"
-              class="hidden grid-cols-rows gap-x-3 gap-y-0.5 tabular-nums"
-            >
-              <%= for {label, value} <- breakdown(@session.usage) do %>
-                <dt class="text-graphite">{label}</dt>
-                <dd class="text-ink">{value}</dd>
-              <% end %>
-            </dl>
-            <span :if={@whole_usage} id="session-info-whole-line">
-              Whole thread, {sessions_words(@whole_usage.sessions)}: {usage_line(@whole_usage.usage)}
-            </span>
-          </dd>
+            words={usage_line(@session)}
+            usage={@session.usage}
+            continued?={continued?(@session)}
+            whole={@whole_usage}
+          />
           <dt class="col-span-full mt-1 text-graphite">Your MCP servers</dt>
           <dd class="col-span-full min-w-0">
             <.live_component
@@ -3085,7 +3176,7 @@ defmodule OnticWeb.ThreadComponents do
           </dd>
           <dt :if={@thread.kind in [:chat, :worker]} class="text-graphite">Active watches</dt>
           <dd :if={@thread.kind in [:chat, :worker]} class="min-w-0">
-            <.watches id="session-info-watches" watches={@watches} thread={@thread} />
+            <.watches id="session-info-watches" watches={@watches} ask={Thread.the(@thread)} />
           </dd>
         </dl>
         <.permission_toggle
@@ -3202,11 +3293,67 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  # "412k in, 38k out, $1.24", or the words for no usage yet.
-  defp usage_line(%Ontic.Sessions.Session{usage: usage} = session),
+  @doc "The branch or the folder's name of the worktree `thread` works in, or nil."
+  @spec worktree_name(map()) :: String.t() | nil
+  def worktree_name(%{record: %{worktree_branch: "" <> branch}}), do: branch
+  def worktree_name(%{record: %{worktree: "" <> dir}}), do: Path.basename(dir)
+  def worktree_name(_thread), do: nil
+
+  @doc "The usage of a session in Session info, with its parts and, on a tap, the whole thread's."
+  attr :words, :string, required: true
+  attr :usage, :map, required: true
+  attr :continued?, :boolean, required: true
+  attr :whole, :map, required: true
+
+  def session_usage(assigns) do
+    ~H"""
+    <dt class="text-graphite">Usage</dt>
+    <dd
+      id="session-info-usage"
+      class="grid min-w-0 justify-items-start gap-1 text-ink"
+    >
+      <span id="session-info-usage-line">{@words}</span>
+      <span class="-ml-2.5 flex flex-wrap items-center gap-x-1">
+        <.disclosure_button
+          :if={breakdown?(@usage)}
+          id="session-info-usage-toggle"
+          controls="session-info-usage-breakdown"
+          display="grid"
+        />
+        <.button
+          :if={@continued? && !@whole}
+          id="session-info-whole"
+          type="button"
+          intent={:tertiary}
+          size="xs"
+          phx-click="whole_usage"
+        >
+          Whole thread
+        </.button>
+      </span>
+      <dl
+        :if={breakdown?(@usage)}
+        id="session-info-usage-breakdown"
+        class="hidden grid-cols-rows gap-x-3 gap-y-0.5 tabular-nums"
+      >
+        <%= for {label, value} <- breakdown(@usage) do %>
+          <dt class="text-graphite">{label}</dt>
+          <dd class="text-ink">{value}</dd>
+        <% end %>
+      </dl>
+      <span :if={@whole} id="session-info-whole-line">
+        Whole thread, {sessions_words(@whole.sessions)}: {usage_line(@whole.usage)}
+      </span>
+    </dd>
+    """
+  end
+
+  @doc ~s(A session's usage in words: "412k in, 38k out, $1.24", or those for no usage yet.)
+  @spec usage_line(map()) :: String.t()
+  def usage_line(%Ontic.Sessions.Session{usage: usage} = session),
     do: with_cost(SessionComponents.usage(session), usage)
 
-  defp usage_line(usage), do: with_cost(SessionComponents.usage(usage), usage)
+  def usage_line(usage), do: with_cost(SessionComponents.usage(usage), usage)
 
   defp with_cost(words, usage) do
     case SessionComponents.cost(usage) do
@@ -3231,7 +3378,9 @@ defmodule OnticWeb.ThreadComponents do
   defp sessions_words(1), do: "1 session"
   defp sessions_words(n), do: "#{n} sessions"
 
-  defp continued?(session), do: session.handoff_from_id != nil or session.parent_session_id != nil
+  @doc "Whether `session` went on from an earlier one."
+  @spec continued?(Ontic.Sessions.Session.t()) :: boolean()
+  def continued?(session), do: session.handoff_from_id != nil or session.parent_session_id != nil
 
   @doc """
   The thread's project in Session info (ontic.web.threads.req.project_picker),
@@ -3341,13 +3490,13 @@ defmodule OnticWeb.ThreadComponents do
   """
   attr :id, :string, required: true
   attr :watches, :list, required: true
-  attr :thread, :map, required: true
+  attr :ask, :string, required: true, doc: "whom to ask for one, such as \"the Triage PM\""
 
   def watches(assigns) do
     ~H"""
     <div id={@id} class="grid min-w-0 gap-2">
       <p :if={@watches == []} class="text-ink">
-        None. Ask {ask(@thread)} to check back on something.
+        None. Ask {@ask} to check back on something.
       </p>
       <div :for={watch <- @watches} id={@id <> "-" <> watch.id} class="grid min-w-0 gap-0.5">
         <p class="min-w-0 font-semibold text-ink wrap-anywhere">{watch.label}</p>
@@ -3361,8 +3510,6 @@ defmodule OnticWeb.ThreadComponents do
     </div>
     """
   end
-
-  defp ask(thread), do: Thread.the(thread)
 
   @doc """
   Reads the page before. Its words and width stay the same while it reads, and
@@ -9511,7 +9658,7 @@ defmodule OnticWeb.ThreadComponents do
     required: true,
     doc: "`OnticWeb.ThreadLive.Quota.read/3`'s map with the `pair` it was read for"
 
-  attr :thread, :map, default: nil, doc: "nil for a linked machine's, which offers no switch here"
+  attr :thread, :map, default: nil, doc: "nil for a linked machine's"
   attr :pairs, :list, required: true
   attr :profile_domains, :map, default: %{}
 
@@ -9529,9 +9676,7 @@ defmodule OnticWeb.ThreadComponents do
               runs.profile,
               assigns.quota.headroom
             ) do
-        models = Models.models(runs.harness, choice.profile)
-        model = if runs.model in models, do: runs.model, else: List.first(models) || runs.model
-        Map.put(choice, :value, "#{runs.harness}:#{choice.profile}:#{model}")
+        Map.put(choice, :value, room_pick(assigns.pairs, runs, choice.profile))
       end
 
     assigns = assign(assigns, runs: runs, roomier: roomier)
@@ -9593,6 +9738,19 @@ defmodule OnticWeb.ThreadComponents do
       </.link>
     </.sheet>
     """
+  end
+
+  # A linked machine says itself what a move to one of its logins takes.
+  defp room_pick(pairs, %{harness: harness} = runs, profile) do
+    case Enum.find(pairs, &({&1.harness, &1.profile} == {harness, profile})) do
+      %{value: value} ->
+        value
+
+      _here ->
+        models = Models.models(harness, profile)
+        model = if runs.model in models, do: runs.model, else: List.first(models) || runs.model
+        "#{harness}:#{profile}:#{model}"
+    end
   end
 
   ## The composer

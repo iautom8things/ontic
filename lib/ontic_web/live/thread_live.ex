@@ -1787,11 +1787,7 @@ defmodule OnticWeb.ThreadLive do
   @doc "What the Context tab shows of `thread` and its `session`: what carries over, and its grants."
   @spec load_context_snapshot_data(Thread.t() | nil, Session.t() | nil) :: {map() | nil, map()}
   def load_context_snapshot_data(thread, session) do
-    project =
-      case thread && thread.project do
-        %{id: pid} -> Repo.get(Ontic.Projects.Project, pid) || thread.project
-        _ -> nil
-      end
+    project = saved_project(thread)
 
     snapshot =
       cond do
@@ -1817,9 +1813,17 @@ defmodule OnticWeb.ThreadLive do
           nil
       end
 
-    autonomy = Autonomy.effective(project, thread && thread.version)
-    {snapshot, autonomy}
+    {snapshot, Autonomy.effective(project, thread && thread.version)}
   end
+
+  @doc "How free the agent of `thread` is, by its project's and its own settings."
+  @spec autonomy(Thread.t()) :: map()
+  def autonomy(thread), do: thread |> saved_project() |> Autonomy.effective(thread.version)
+
+  defp saved_project(%{project: %{id: id} = project}),
+    do: Repo.get(Ontic.Projects.Project, id) || project
+
+  defp saved_project(_thread), do: nil
 
   defp maybe_load_inspector_tab_async(socket, tab) when tab in ["work", "ledger", "context"] do
     thread = socket.assigns[:thread]

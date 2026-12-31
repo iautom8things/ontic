@@ -23,7 +23,8 @@ defmodule OnticWeb.ThreadLive.Act do
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
-  alias OnticWeb.ThreadLive.{Delivery, PlaceAct, RemoteActivity, RemoteMove, RemoteTabs, Thread}
+  alias OnticWeb.ThreadLive.{Delivery, PlaceAct, Remote, RemoteActivity, RemoteHealth, RemoteMove}
+  alias OnticWeb.ThreadLive.{RemoteTabs, Thread}
 
   @record_acts ~w(rename suggest_name restore_name settle unsettle snooze wake archive unarchive)
   # What an agent's own chat can do too, as its row on the left rail.
@@ -259,6 +260,14 @@ defmodule OnticWeb.ThreadLive.Act do
   def run(thread, "refresh_mcp", _params, _domains) do
     if id = live(thread), do: Runtime.Session.refresh_mcp(id)
     {:ok, %{"outcome" => "asked"}}
+  end
+
+  # The usage of the whole thread, which Session info asks for on a tap.
+  def run(thread, "whole_usage", _params, _domains) do
+    case thread |> Remote.session(live(thread)) |> RemoteHealth.whole_json() do
+      nil -> {:error, "This thread has no session yet."}
+      whole -> {:ok, whole}
+    end
   end
 
   # Reads again which models the thread's login offers.

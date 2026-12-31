@@ -65,7 +65,7 @@ defmodule OnticWeb.Components.ThreadContextComponents do
     can_rotate? =
       assigns.live or (assigns.session != nil and assigns.session.status != :ended)
 
-    settings_link = !assigns.linked && autonomy_settings_link(assigns.thread)
+    settings_link = settings_link(assigns.linked, assigns.thread)
     truth_href = !assigns.linked && project_truth_href(assigns.thread)
 
     assigns =
@@ -653,14 +653,18 @@ defmodule OnticWeb.Components.ThreadContextComponents do
   defp scope_label(list) when is_list(list), do: Enum.join(list, ", ")
   defp scope_label(_), do: nil
 
-  defp autonomy_settings_link(%{project: %{slug: slug}}) when is_binary(slug),
-    do: %{label: "Project settings", href: "/projects/#{slug}"}
+  # A linked thread's project can be on this machine too, whose own page does more.
+  defp settings_link(instance, %{project: %{slug: "" <> _ = slug} = project}) do
+    here? = instance == nil or project[:here?] == true
+    href = if here?, do: "/projects/#{slug}", else: Remote.project_path(instance, slug)
+    %{label: "Project settings", href: href}
+  end
 
-  defp autonomy_settings_link(%{agent: %{slug: slug}})
+  defp settings_link(nil, %{agent: %{slug: slug}})
        when is_binary(slug) and slug != "plain",
        do: %{label: "Agent settings", href: "/agents/#{slug}"}
 
-  defp autonomy_settings_link(_), do: nil
+  defp settings_link(_instance, _thread), do: nil
 
   defp project_truth_href(%{project: %{slug: slug}}) when is_binary(slug),
     do: "/projects/#{slug}?tab=truth"
