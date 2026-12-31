@@ -110,6 +110,9 @@ defmodule Ontic.Events.Provider do
   """
   @callback places_help() :: String.t()
 
+  @doc "What a person reads below a list of places that is not whole: what it leaves out."
+  @callback left_out() :: String.t()
+
   @doc """
   The filter with people and threads written as the service writes them, for an adapter that takes
   them in more than one way, or why it refuses them. It asks nobody, since the login can be on
@@ -136,6 +139,7 @@ defmodule Ontic.Events.Provider do
                       missing: 0,
                       check: 3,
                       places_help: 0,
+                      left_out: 0,
                       tidy: 1
 
   @doc """

@@ -58,7 +58,8 @@ defmodule Ontic.EventsStub do
   def kinds, do: ~w(message.created message.edited)
 
   @impl true
-  def resources(_account), do: {:ok, ~w(release-ops deploy-log)}
+  def resources(_account),
+    do: {:ok, Ontic.Env.get(:events_stub_resources, ~w(release-ops deploy-log))}
 
   @impl true
   def direct?(filter), do: Ontic.Events.Filter.all_direct?(filter)

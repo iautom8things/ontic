@@ -314,6 +314,43 @@ defmodule OnticWeb.WatchesLiveTest do
   end
 
   @tag spec: "ontic.web.shell.req.subscribe_sheet"
+  test "a field finds a name in a long list and keeps what is picked", %{conn: conn} do
+    names = for area <- ~w(billing checkout Search), n <- 1..5, do: "#{area}-#{n}"
+    Ontic.TestEnv.put(:events_stub_resources, names)
+    work = Enum.find(Events.connected(), &(&1.domain == :work))
+    view = open(conn)
+    view |> element("#watches-subscribe") |> render_click()
+    view |> element("#subscribe-form") |> render_change(%{subscribe: %{source_id: work.id}})
+    render_async(view)
+
+    view |> element("#subscribe-form") |> render_change(%{subscribe: %{resources: ["billing-2"]}})
+    view |> element("#subscribe-find-form") |> render_change(%{find: "3 SEARCH"})
+    assert has_element?(view, "#subscribe-found", "1 name fits.")
+    assert has_element?(view, "#subscribe-resources", "Search-3")
+    assert has_element?(view, "#subscribe-resources input[value=billing-2][checked]")
+    refute has_element?(view, "#subscribe-resources input[value=checkout-3]")
+
+    # Enter in the field subscribes nobody.
+    view |> element("#subscribe-find-form") |> render_submit(%{find: "zebra"})
+    assert has_element?(view, "#subscribe-found", "No name here fits.")
+    assert has_element?(view, "#subscribe-headline", "billing-2")
+    assert Events.list() == []
+
+    view |> element("#subscribe-find-form") |> render_change(%{find: ""})
+    assert has_element?(view, "#subscribe-resources input[value=checkout-3]")
+  end
+
+  test "a short list has no such field", %{conn: conn} do
+    work = Enum.find(Events.connected(), &(&1.domain == :work))
+    view = open(conn)
+    view |> element("#watches-subscribe") |> render_click()
+    view |> element("#subscribe-form") |> render_change(%{subscribe: %{source_id: work.id}})
+    render_async(view)
+    assert has_element?(view, "#subscribe-resources")
+    refute has_element?(view, "#subscribe-find")
+  end
+
+  @tag spec: "ontic.web.shell.req.subscribe_sheet"
   test "the drawer subscribes an agent with what they picked and typed", %{conn: conn, pm: pm} do
     view = open(conn)
     view |> element("#watches-subscribe") |> render_click()

@@ -253,7 +253,8 @@ defmodule Ontic.Events do
           asked_kinds: %{String.t() => String.t()},
           resources: [String.t()],
           direct?: boolean(),
-          places_help: String.t()
+          places_help: String.t(),
+          left_out: String.t() | nil
         }
   def choices(%Source{} = source) do
     provider = Map.fetch!(providers(), source.provider)
@@ -278,7 +279,8 @@ defmodule Ontic.Events do
         if(has?.(:places_help, 0),
           do: provider.places_help(),
           else: "With none, every place counts."
-        )
+        ),
+      left_out: if(resources != [] and has?.(:left_out, 0), do: provider.left_out())
     }
   end
 
