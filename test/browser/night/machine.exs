@@ -143,6 +143,14 @@ for harness <- ~w(claude codex grok) do
   File.write!(path, Jason.encode!(%{"profiles" => profiles}))
 end
 
+# The shared skills this machine offers its agents.
+File.mkdir_p!(Path.join([dirs.registry, "skills", "tides"]))
+
+File.write!(
+  Path.join([dirs.registry, "skills", "tides", "SKILL.md"]),
+  "---\nname: tides\ndescription: Read the tide table.\n---\n"
+)
+
 merge.(Ontic.Runtime.Launch, shim_dir: dirs.shims, grok: Path.join(dirs.shims, "grok"))
 merge.(Ontic.Runtime.Profiles, root: dirs.registry)
 

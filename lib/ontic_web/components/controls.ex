@@ -1767,6 +1767,37 @@ defmodule OnticWeb.Components.Controls do
   end
 
   @doc """
+  A part of a form that folds under its label. `detail` says what it holds while it is closed.
+  """
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  attr :detail, :string, default: nil, doc: "what it holds, while it is closed"
+  attr :open, :boolean, default: false, doc: "how it starts; the browser holds it after that"
+  slot :inner_block, required: true
+
+  def fold(assigns) do
+    ~H"""
+    <details id={@id} open={@open} phx-mounted={JS.ignore_attributes("open")} class="min-w-0">
+      <summary class="flex min-h-(--o-hit) min-w-0 cursor-pointer list-none items-center gap-1.5 text-meta font-semibold text-ink-2 hover:text-ink desk:min-h-(--o-control-sm) [&::-webkit-details-marker]:hidden">
+        <.icon
+          name="hero-chevron-right-micro"
+          class="-ml-1 size-4 shrink-0 text-icon transition-transform duration-(--o-dur-fast) [details[open]>summary>&]:rotate-90"
+        />
+        <span class="shrink-0">{@label}</span>
+        <span
+          :if={@detail}
+          data-detail
+          class="min-w-0 truncate font-regular text-graphite [details[open]>summary>&]:hidden"
+        >
+          {@detail}
+        </span>
+      </summary>
+      <div class="pt-2 pb-3">{render_slot(@inner_block)}</div>
+    </details>
+    """
+  end
+
+  @doc """
   A tap disclosure: a tertiary button that shows and hides the element
   `controls` names, with aria-expanded and aria-controls, its words
   flipping from `show` to `hide` unless a slot supplies a fixed label. The
