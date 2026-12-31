@@ -483,7 +483,7 @@ defmodule Ontic.Threads.Lineage do
 
   defp helper(%Session{} = h) do
     %{
-      blank("helper:" <> h.id, :helper, h.title || Helpers.label(h))
+      blank("helper:" <> h.id, :helper, Helpers.title(h) || Helpers.label(h))
       | harness: h.harness,
         model: Models.with_effort(h.model, h.effort),
         outcome: if(h.status == :ended, do: ended(h), else: "Answered"),

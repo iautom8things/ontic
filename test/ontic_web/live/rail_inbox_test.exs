@@ -1088,6 +1088,33 @@ defmodule OnticWeb.RailInboxTest do
     end
 
     @tag spec: "ontic.web.shell.req.machine_strip"
+    test "helpers count beside the row they hang under, and a question of one counts once" do
+      helpers =
+        &Enum.map(&1, fn presence -> %{slug: "h", label: "Helper", presence: presence} end)
+
+      counts = fn rows, agents ->
+        machines = MachineStrip.machines(rows, agents, [peer("annex", :online)], nil)
+        for m <- machines.online, do: {m.running, m.blocked, m.stuck}
+      end
+
+      # An agent of another machine reads as at work while its helpers owe an answer.
+      idle = [helpers: helpers.([:working, :working]), own_presence: :idle]
+      older = peer_agent("annex", "older", :working, [])
+      agents = [peer_agent("annex", "x", :working, idle), older]
+
+      assert counts.([row("t", :idle, helpers: helpers.([:working, :idle]))], agents) ==
+               [{1, 0, 0}, {3, 0, 0}]
+
+      # Its thread waits for the same question, unless it has one of its own.
+      asks = helpers.([:waiting, :working])
+      one = row("t", :waiting, count: 1, helpers: asks)
+      two = row("t", :waiting, count: 2, helpers: asks)
+      there = peer_agent("annex", "x", :waiting, waiting: 1, helpers: asks)
+      assert counts.([one], [there]) == [{1, 1, 0}, {1, 1, 0}]
+      assert [{1, 2, 0}, _annex] = counts.([two], [])
+    end
+
+    @tag spec: "ontic.web.shell.req.machine_strip"
     test "/threads folds the machines into one line that says what needs a look" do
       folded = fn rows, peers ->
         (&MachineStrip.folded/1)

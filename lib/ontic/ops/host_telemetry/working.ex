@@ -6,7 +6,7 @@ defmodule Ontic.Ops.HostTelemetry.Working do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Activity, Repo}
+  alias Ontic.{Activity, Helpers, Repo}
   alias Ontic.Agents.{Agent, Presence}
   alias Ontic.Runtime.Session, as: Live
   alias Ontic.Sessions.Session
@@ -140,7 +140,8 @@ defmodule Ontic.Ops.HostTelemetry.Working do
     end
   end
 
-  defp working?(%{status: status, id: id}), do: status == :running or Presence.own_work?(id)
+  # As its row in the sidebar says it, so that its machine counts the same ones there.
+  defp working?(session), do: Presence.of(session) == :working
 
   defp names(sessions) do
     threads =
@@ -175,7 +176,7 @@ defmodule Ontic.Ops.HostTelemetry.Working do
           %{kind: :chat, thread_id: "" <> _ = id} -> {id, threads[id] || agent}
           %{kind: :chat} -> {agent_slug, agent}
           %{kind: :worker, ticket_ref: "" <> _ = ref} -> {ref, workers[ref] || ref}
-          %{kind: :helper} -> {session.id, session.title || agent}
+          %{kind: :helper} -> {session.id, Helpers.title(session) || Helpers.label(session)}
           _no_thread -> {nil, session.title || agent}
         end
 
