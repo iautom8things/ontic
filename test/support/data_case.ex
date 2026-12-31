@@ -115,6 +115,7 @@ defmodule Ontic.DataCase do
       end
 
       stop_db(db_owner)
+      Ontic.TestTmp.remove_dirs(owner)
     end)
   end
 

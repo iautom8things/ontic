@@ -2,6 +2,9 @@
 # and no configured URL on mcpd's port 7425 (Ontic.TestTripwire).
 Ontic.TestTripwire.check!()
 
+# What killed runs left in the tmp directory.
+Ontic.TestTmp.sweep()
+
 # Process-scoped config overrides for async tests (Ontic.Env reads this table).
 Ontic.TestEnv.init()
 
@@ -73,4 +76,4 @@ else
 end
 
 test_root = Ontic.TestTmp.run_root()
-ExUnit.after_suite(fn _ -> File.rm_rf(test_root) end)
+ExUnit.after_suite(fn _ -> Ontic.TestTmp.remove(test_root) end)

@@ -104,6 +104,21 @@ defmodule Ontic.TestEnv do
     :ok
   end
 
+  @doc "Notes that the calling process asked for the scratch directory `dir`."
+  def own_dir(dir) do
+    ensure_table()
+    :ets.insert(@table, {{:dir, self(), dir}, true})
+    :ok
+  end
+
+  @doc "The scratch directories `owner` asked for, which are forgotten."
+  def take_dirs(owner) do
+    ensure_table()
+    dirs = :ets.select(@table, [{{{:dir, owner, :"$1"}, :_}, [], [:"$1"]}])
+    :ets.match_delete(@table, {{:dir, owner, :_}, :_})
+    dirs
+  end
+
   @doc "Records the `$callers` chain that launched `session_id` so out-of-band callbacks can adopt it."
   def register_session(session_id, callers) when is_binary(session_id) and is_list(callers) do
     ensure_table()

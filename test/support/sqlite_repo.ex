@@ -49,6 +49,10 @@ defmodule Ontic.SqliteRepo do
 
   @doc "Starts `repo` on the file at `path` under the test's supervisor."
   def open!(repo, path) do
+    # Such a test may use no `Ontic.DataCase`, and each keeps 3 MB or more.
+    owner = self()
+    ExUnit.Callbacks.on_exit(fn -> Ontic.TestTmp.remove_dirs(owner) end)
+
     ExUnit.Callbacks.start_supervised!(
       {repo, database: path, pool: Ontic.Repo.Pool, pool_size: 5, busy_timeout: 5_000, log: false}
     )
