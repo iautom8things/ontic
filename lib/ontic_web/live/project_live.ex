@@ -646,6 +646,9 @@ defmodule OnticWeb.ProjectLive do
   # Where Chat with the lead goes, which the list of threads leaves out.
   defp lead_path(chat), do: chat && "/chat/" <> chat.slug
 
+  # The chats of the PMs, here and on the linked machines. Each stands at the head of the page.
+  defp lead_paths(chat, peer_leads), do: [lead_path(chat) | Enum.map(peer_leads, & &1.path)]
+
   # The project's lead agent, the conversation that leads here, and the machine that leads it
   # instead. While there is one, nothing on the page opens the lead here as the lead.
   defp leads(project) do
@@ -4401,7 +4404,7 @@ defmodule OnticWeb.ProjectLive do
           rows={
             @open_threads
             |> thread_rows(@threads, @peer_threads, @lead, @domain_focus)
-            |> Enum.reject(&(&1.path == lead_path(@lead_chat)))
+            |> Enum.reject(&(&1.path in lead_paths(@lead_chat, @peer_leads)))
           }
           archived={@archived_threads}
           show_archived={@show_archived}
