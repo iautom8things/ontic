@@ -162,6 +162,13 @@ defmodule Ontic.Fleet.Store do
   def opens?(peer), do: peer.enabled and peer[:line] != true
 
   @doc """
+  Whether `peer` takes what the owner does from here: over a link that this machine opens, or over
+  the stream of an Ontic that names it.
+  """
+  @spec acts?(peer()) :: boolean()
+  def acts?(peer), do: opens?(peer) or Ontic.Fleet.Line.answers?(peer.name, "acts") == true
+
+  @doc """
   `peer`, which only connects to this machine, as one that answers requests over the stream it
   holds open here (`Ontic.Fleet.Transport.Line`), or as one that does not. While it answers it
   counts as on, so the pages treat it as every linked machine.

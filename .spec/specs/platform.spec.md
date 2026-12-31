@@ -1164,26 +1164,33 @@ decisions:
   stability: evolving
 - id: ontic.platform.line_requests
   statement: >-
-    The owner's pages shall read a machine that only connects to this one as they read every
+    The owner's pages shall read and act on a machine that only connects to this one as on every
     linked machine, over the event stream it holds open here. Its peer process names the groups
-    of routes it answers beside the questions in ?asks= (OnticWeb.Peer.LineRoutes: reads, which are
-    the GET routes of the owner's pages as the router has them), and none while its entry for this machine has may_call_here false. Ontic.Fleet.Manager.line_opened/2
+    of routes it answers beside the questions in ?asks= (OnticWeb.Peer.LineRoutes: reads and
+    acts, which are the GET and POST routes of the owner's pages as the router has them, without
+    those that carry files or conversations), and none while its entry for this machine has may_call_here false. Ontic.Fleet.Manager.line_opened/2
     then counts it as on in the store (enabled and line true) and starts its Ontic.Fleet.Peer with
     the transport Ontic.Fleet.Transport.Line, and Manager.sync/1 does so for one that was connected
     before its entry was written. A request goes out as a request event with an id, the
-    method, the path, the query, the operator key and two headers. The other machine runs it through
+    method, the path, the query, the operator key, four headers and for an act its JSON body. The other machine runs it through
     its own agent endpoint (Ontic.Fleet.LineRequest) under the name of the machine whose stream it
     came on, whatever the event says, so the key, may_call_here and the domains of the link are
     checked at each request by the code of a direct one, and the answers are the same. Only a listed
     route goes out and only a listed route runs. The answer comes to POST /peer/v1/line/:id in pieces
     of at most 256 KiB, numbered from 0, packed from 1 KiB on, and only from the machine that was
     asked. What is written while a piece is on its way goes with the next one. A missing piece, a
-    broken one and a stream that ends fail the request as a closed connection, and nothing is sent
-    again. When nobody waits any more the answer gets 404 and the request ends there. At most 16
-    reads and 32 live streams run at once, and past that the answer is 503 in words. That machine
+    broken one and a stream that ends fail a read as a closed connection, and it is
+    not sent again. When nobody waits any more the answer gets 404 and the read ends there. An act
+    goes on to its end when the stream ends, and its answer stays in memory under the id of the
+    request for two minutes, 32 MB for all together (Ontic.Fleet.Once.private/3). The database holds
+    the id for a day and never a part of the answer, so after a restart a repeat runs nothing and
+    hears that it may have been done. What goes over the line stands in no log and no crash report. The
+    machine that asked sends it once more with that id when the other one is
+    back within 10 seconds, so an act is done once and its answer is not lost. At most 16 reads,
+    16 acts and 32 live streams run at once, and past that the answer is 503 in words. That machine
     fetches its messages, agrees on leads and syncs facts itself, so none of that runs over the line (Ontic.Fleet.Store.opens?/1),
-    and a route that is not listed answers in words that it does not work from here yet. No worker is
-    placed there and no old session is copied from there. An older Ontic names no group and stays as
+    and a route that is not listed answers in words that it does not work from here yet. No agent here
+    places a worker there, no thread moves there and no old session is copied from there. An older Ontic names no group and stays as
     in ontic.platform.open_line. When a reader comes back with an Ontic that names none, its
     snapshot goes and it counts as switched off again.
   priority: must

@@ -64,14 +64,16 @@ defmodule Ontic.Fleet.Tickets do
         }
   end
 
-  # The open line carries reads only, so a machine that only connects here takes none.
+  # A question on the open line is a read, so a machine that is asked that way takes none.
   defp takes?(peer, capability),
     do: way(peer) == :direct and get_in(peer, [:snapshot, "capabilities", capability]) == true
 
-  defp way(%{line: true} = peer), do: if(Line.open?(peer.name), do: :line, else: :offline)
-
   defp way(%{enabled: true, status: :online} = peer) do
-    if get_in(peer, [:snapshot, "capabilities", "tickets"]) == true, do: :direct, else: :outdated
+    cond do
+      not Store.acts?(peer) -> :line
+      get_in(peer, [:snapshot, "capabilities", "tickets"]) == true -> :direct
+      true -> :outdated
+    end
   end
 
   defp way(peer), do: if(Line.open?(peer.name), do: :line, else: :offline)
