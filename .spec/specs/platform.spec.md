@@ -875,7 +875,9 @@ decisions:
     machine connects to it, its SSH address,
     key file and port, and what it may see. While its agents may start workers
     here, one more box, off by default, lets its work come here by itself
-    (spillover_here, ontic.workers.admission). Ontic.Fleet.Links writes
+    (spillover_here, ontic.workers.admission). A link for one domain also
+    says how much it sees of the projects that the owner shares with it
+    (shared_projects, ontic.access.req.shared_project). Ontic.Fleet.Links writes
     peers.json and the operator key, derives an agent key from the shared key
     for each domain that machine may see and for no other, so one key typed on
     both machines makes them match, makes

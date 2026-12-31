@@ -17,6 +17,11 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   @text ~w(name ssh_target remote_port ssh_key_path)
   @flags ~w(enabled may_call_here spillover_here)
   @acts ~w(write ask start)
+  @shares [
+    {"messages", "Threads and messages", nil},
+    {"files", "Also changed files and council rooms",
+     "Not what an agent did step by step, its files or its tickets."}
+  ]
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
@@ -51,6 +56,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
       may_ask_here: "ask" in form["agents"],
       may_start_here: "start" in form["agents"],
       spillover_here: form["spillover_here"] == "true",
+      shared_projects: form["shared_projects"],
       ssh_target: form["ssh_target"],
       remote_port: form["remote_port"],
       ssh_key_path: form["ssh_key_path"],
@@ -107,10 +113,12 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
     domains = for d <- List.wrap(params["domains"]), d in ["work", "personal"], do: d
 
     agents = for act <- List.wrap(params["agents"]), act in @acts, do: act
+    shares = for {value, _, _} <- @shares, value == params["shared_projects"], do: value
 
     form
     |> Map.merge(typed)
     |> Map.merge(%{"domains" => domains, "agents" => agents})
+    |> Map.merge(Map.new(shares, &{"shared_projects", &1}))
   end
 
   # Which keys Save makes or takes away here, and what is left to do on the other machine.
@@ -159,6 +167,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
     assigns =
       assign(assigns,
         enabled?: assigns.form["enabled"] == "true",
+        shares: @shares,
         other: if(assigns.form["name"] == "", do: "the other machine", else: assigns.form["name"])
       )
 
@@ -379,6 +388,25 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
               class="mt-1.5 text-meta text-pretty text-graphite"
             >
               {keys_line(@form["domains"], @had, @other, @local_name)}
+            </p>
+          </div>
+
+          <%!-- A link with both domains sees every project. --%>
+          <div :if={length(@form["domains"]) == 1} class="grid grid-cols-1">
+            <.radio_list id="link-shared" legend={"What #{@other} sees of projects you share"}>
+              <.radio_card
+                :for={{value, label, description} <- @shares}
+                id={"link-shared-" <> value}
+                name="link[shared_projects]"
+                value={value}
+                label={label}
+                description={description}
+                checked={value == @form["shared_projects"]}
+                in_list
+              />
+            </.radio_list>
+            <p class="mt-1.5 text-meta text-pretty text-graphite">
+              You share a project on its own page, under Autonomy. A project you do not share stays hidden.
             </p>
           </div>
 

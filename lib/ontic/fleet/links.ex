@@ -15,6 +15,7 @@ defmodule Ontic.Fleet.Links do
   has no such file to compare with.
   """
 
+  alias Ontic.Agents.Presence
   alias Ontic.Fleet.{Manager, Peer}
   alias Ontic.{HostFiles, Instances}
 
@@ -33,6 +34,7 @@ defmodule Ontic.Fleet.Links do
           may_ask_here: boolean(),
           may_start_here: boolean(),
           spillover_here: boolean(),
+          shared_projects: String.t(),
           ssh_target: String.t(),
           remote_port: String.t(),
           ssh_key_path: String.t(),
@@ -57,6 +59,8 @@ defmodule Ontic.Fleet.Links do
          :ok <- drop_keys(old || link.name, @scopes -- scopes(link.domains)),
          :ok <- drop_keys(link.name, @scopes -- scopes(link.domains)),
          :ok <- write_keys(link, String.trim(link.key), added) do
+      # A stream that is open there asks again what its link may see.
+      Phoenix.PubSub.broadcast(Ontic.PubSub, Presence.topic(), {:thread_changed, :lead})
       Manager.check_now(link.name)
     else
       {:error, text} when is_binary(text) -> {:error, %{base: text}}
@@ -184,7 +188,8 @@ defmodule Ontic.Fleet.Links do
       "may_write_here" => link.may_write_here,
       "may_ask_here" => link.may_ask_here,
       "may_start_here" => link.may_start_here,
-      "spillover_here" => link.spillover_here
+      "spillover_here" => link.spillover_here,
+      "shared_projects" => link.shared_projects
     })
   end
 
@@ -293,6 +298,7 @@ defmodule Ontic.Fleet.Links do
       "may_call_here" => "true",
       "agents" => ~w(write ask start),
       "spillover_here" => "false",
+      "shared_projects" => "messages",
       "ssh_target" => "",
       "remote_port" => "#{@port}",
       "ssh_key_path" => "",
@@ -320,6 +326,7 @@ defmodule Ontic.Fleet.Links do
               do: act
             ),
           "spillover_here" => to_string(peer[:spillover_here] == true),
+          "shared_projects" => to_string(peer[:shared_projects] || :messages),
           "ssh_target" => peer.ssh_target || "",
           "remote_port" => to_string(peer.remote_port),
           "ssh_key_path" => peer.ssh_key_path || "",

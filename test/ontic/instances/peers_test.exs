@@ -56,7 +56,8 @@ defmodule Ontic.Instances.PeersTest do
           "name" => a,
           "ssh_target" => "me@" <> a,
           "allowed_domains" => ["personal", "work"],
-          "ssh_key_path" => "~/.ssh/ontic-peer"
+          "ssh_key_path" => "~/.ssh/ontic-peer",
+          "shared_projects" => "a word of a newer Ontic"
         },
         %{
           "name" => b,
@@ -81,7 +82,8 @@ defmodule Ontic.Instances.PeersTest do
                enabled: true,
                may_call_here: true,
                may_start_here: true,
-               spillover_here: false
+               spillover_here: false,
+               shared_projects: :messages
              } = fleet_a,
              # Its entry says nothing about starts, so they follow may_call_here.
              %{
@@ -91,7 +93,8 @@ defmodule Ontic.Instances.PeersTest do
                may_call_here: false,
                may_write_here: false,
                may_ask_here: false,
-               may_start_here: false
+               may_start_here: false,
+               shared_projects: :messages
              }
            ] = Store.list()
 

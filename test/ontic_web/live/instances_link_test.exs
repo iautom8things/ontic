@@ -226,6 +226,23 @@ defmodule OnticWeb.InstancesLinkTest do
     assert [%{"may_start_here" => true, "spillover_here" => false}] = entries()
   end
 
+  @tag spec: "ontic.access.req.shared_project"
+  test "a link for one domain says what it sees of shared projects", %{conn: conn, name: name} do
+    view = open(conn)
+    view |> element("#link-machine") |> render_click()
+    refute has_element?(view, "#link-shared")
+
+    link = %{name: name, enabled: "false", domains: ["work"]}
+    view |> form("#link-form", link: link) |> render_change()
+    assert has_element?(view, "#link-shared-messages [checked]")
+    view |> form("#link-form", link: %{shared_projects: "files"}) |> render_change()
+    assert has_element?(view, "#link-shared-files [checked]")
+    view |> form("#link-form", link: %{key_token: random_key()}) |> render_submit()
+    assert [%{"shared_projects" => "files"}] = entries()
+    assert Instances.shared_projects(name) == :files
+    assert Instances.shared_projects("nobody") == :messages
+  end
+
   @tag spec: "ontic.platform.peer_links"
   test "a link for one domain gets that domain's agent key only", %{conn: conn, name: name} do
     scopes = [:operator, :agent_work, :agent_personal]
@@ -348,6 +365,7 @@ defmodule OnticWeb.InstancesLinkTest do
       may_ask_here: true,
       may_start_here: true,
       spillover_here: false,
+      shared_projects: "messages",
       ssh_target: "",
       remote_port: "4849",
       ssh_key_path: "",

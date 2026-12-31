@@ -10,8 +10,11 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
   The machine the owner looks from turns both back into what `OnticWeb.ThreadComponents` draws
   for a council of its own (`decode/2`, `panes/1`, `answer/3`).
 
-  A link that serves one domain hears of no member of the other one.
+  A link that serves one domain hears of no member of the other one. In a thread of a project that
+  the owner opened to it, it hears how the members stand and what they answered, and not what they
+  do (`opened_json/1`).
   """
+  alias Ontic.Agents.Presence
   alias Ontic.{Domains, Runtime, UUID}
   alias OnticWeb.{DomainFocus, Entities, Markdown, ThreadComponents}
   alias OnticWeb.ThreadLive.{Council, CouncilRoom, Entries, Remote, RemoteFact, Thread}
@@ -99,6 +102,36 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
     else
       [] -> nil
     end
+  end
+
+  # What an opened thread says of a council, by name. A field that is added later stays here.
+  @opened ~w(id type at council topic members)
+  @opened_member ~w(id role label harness model effort profile domain outcome presence since why
+                    failed)
+
+  @doc """
+  A council's card, or `json/3` of it, for a link that the owner opened the thread's project to
+  (ontic.access.req.shared_project). Of a member at work it says that it works, and no step. Its
+  own thread is a helper's, which such a link does not open.
+  """
+  @spec opened_json(map()) :: map()
+  def opened_json(%{"members" => members} = json) do
+    members =
+      for member <- members do
+        member
+        |> Map.take(@opened_member)
+        |> Map.update!("presence", &if(&1 == :waiting, do: :working, else: &1))
+        |> Map.put("opens", false)
+      end
+
+    works = %{"text" => Presence.word(:working), "steps" => []}
+
+    panes =
+      for %{"outcome" => "running", "presence" => :working, "id" => id} <- members,
+          into: %{},
+          do: {id, works}
+
+    json |> Map.take(@opened) |> Map.merge(%{"members" => members, "panes" => panes})
   end
 
   @doc """
@@ -225,7 +258,8 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
         why: why,
         # Diagnose asks the Operator of this machine, which knows nothing of it.
         failure: if(json["failed"] == true and why != nil, do: %{}),
-        linked: instance
+        linked: instance,
+        opens?: json["opens"] != false
       }
     else
       _unreadable -> nil

@@ -30,6 +30,7 @@ But one personal project can be about work on both machines. Its lead is on one 
 - **The page goes over by name.** The fields and events of an opened thread stand in a list. What somebody adds later stays on its machine until it is listed.
 - **Its questions go along.** What its threads ask the owner can be seen and answered on the other machine, since the thread there would say that it waits and nobody could answer. The list, the count and the answer follow one rule.
 - **What was not asked for stays closed.** Starting and stopping, tickets, memory, settings and the files of agents do not open, and the other machine draws no button for them.
+- **A link says how much.** Since 2026-12-31 the owner can let one link also see the changed files and the council rooms of the projects they share. It is set on the machine that has the projects, for each link by itself, and a link starts with messages alone. The switch of a project stays one switch.
 - **The owner's own files go along.** The owner asked for it on the day of this decision. A picture or file they attach to a message in such a thread is part of what they wrote, so it can be opened on both machines. Any other file of the thread stays closed.
 
 ## Decided against

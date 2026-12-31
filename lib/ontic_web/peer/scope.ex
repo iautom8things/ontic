@@ -246,13 +246,59 @@ defmodule OnticWeb.Peer.Scope do
     {StudioController, :show} => :narrowed
   }
 
-  # What the owner does with a thread of a project they opened to such a link
-  # (ontic.access.req.shared_project): reads it, follows it, writes, attaches files and takes it
-  # back. An act is named by itself, since one route carries them all.
-  @opened for action <-
-                ~w(thread thread_stream thread_send thread_file thread_cancel thread_stop)a,
-              do: {OperatorController, action}
+  # How much of a project the owner opened to such a link each route about a thread needs
+  # (ontic.access.req.shared_project), by what the link's entry in peers.json says of it
+  # (`Ontic.Instances.shared_projects/1`). `:messages` is to read a thread, follow it, write,
+  # attach files and take that back. `:files` is its changed files and council rooms too. What no
+  # link gets is `:closed`. A route without a line is closed as well, and a test asks for its line.
+  @shares %{
+    {OperatorController, :thread} => :messages,
+    {OperatorController, :thread_stream} => :messages,
+    {OperatorController, :thread_send} => :messages,
+    {OperatorController, :thread_file} => :messages,
+    {OperatorController, :thread_cancel} => :messages,
+    {OperatorController, :thread_stop} => :messages,
+    # By the act, in `@opened_acts`.
+    {OperatorController, :thread_act} => :messages,
+    {ThreadFilesController, :diff} => :files,
+    {ThreadFilesController, :diff_file} => :files,
+    {ThreadTabsController, :council} => :files,
+    {ThreadTabsController, :council_answer} => :files,
+    {OperatorController, :thread_activity} => :closed,
+    {OperatorController, :thread_lineage} => :closed,
+    {OperatorController, :thread_info} => :closed,
+    {OperatorController, :thread_call} => :closed,
+    {OperatorController, :thread_work} => :closed,
+    {OperatorController, :thread_hold} => :closed,
+    {OperatorController, :thread_turn} => :closed,
+    {OperatorController, :thread_source} => :closed,
+    {OperatorController, :thread_permission} => :closed,
+    {OperatorController, :thread_switch} => :closed,
+    {OperatorController, :thread_lead} => :closed,
+    {OperatorController, :thread_end} => :closed,
+    {RowController, :act} => :closed,
+    {ChildController, :create} => :closed,
+    {ChildController, :show} => :closed,
+    {ThreadTabsController, :ledger} => :closed,
+    {ThreadTabsController, :compaction} => :closed,
+    {ThreadTabsController, :swarm} => :closed,
+    {ThreadTabsController, :swarm_found} => :closed,
+    {ThreadTabsController, :swarm_lines} => :closed,
+    {ThreadTabsController, :fact} => :closed,
+    {ThreadTabsController, :context} => :closed,
+    {ThreadFilesController, :marks} => :closed,
+    {ThreadFilesController, :artifacts} => :closed,
+    {ThreadFilesController, :artifact} => :closed,
+    {ThreadFilesController, :artifact_image} => :closed,
+    {ThreadFilesController, :shown} => :closed,
+    {ThreadFilesController, :shown_content} => :closed,
+    {MoveController, :conversation} => :closed,
+    {EventsController, :subscribe} => :closed,
+    {EditController, :agent} => :closed,
+    {EditController, :save_agent} => :closed
+  }
   @opened_acts ~w(read send_now take_back find message)
+  @more %{messages: 0, files: 1}
   # The kinds of hold that go along with it (`opened_rows/2`).
   @asked ~w(ask tool question decision_ask routine_proposal draft)a
 
@@ -264,6 +310,29 @@ defmodule OnticWeb.Peer.Scope do
   @doc "The rule of a route, or nil for one that nobody wrote down."
   @spec rule(module(), atom()) :: atom() | nil
   def rule(controller, action), do: @rules[{controller, action}]
+
+  @doc """
+  What a link has to get of an opened project before the route answers it for a thread there:
+  `:messages`, `:files`, or `:closed` for no link. Nil for a route that nobody wrote down.
+  """
+  @spec shares(module(), atom()) :: Instances.shares() | :closed | nil
+  def shares(controller, action), do: @shares[{controller, action}]
+
+  @doc """
+  Whether the request may have what takes a link of the level `needs`. Only a thing of a project
+  that the owner opened asks for one. All else is the link's own. No link of an opened project has
+  `:all`.
+  """
+  @spec opens?(Plug.Conn.t(), Instances.shares() | :all) :: boolean()
+  def opens?(%{assigns: %{opened: true}} = conn, needs), do: reaches?(conn, needs)
+  def opens?(_conn, _needs), do: true
+
+  defp reaches?(%{assigns: assigns}, needs) do
+    case @more do
+      %{^needs => least} -> @more[assigns[:peer_shares] || :messages] >= least
+      _closed -> false
+    end
+  end
 
   @doc "The one domain a link serves, or nil for a link with both or with none known."
   @spec one(Plug.Conn.t()) :: domain() | nil
@@ -364,20 +433,44 @@ defmodule OnticWeb.Peer.Scope do
   Whether a link that serves `only` one domain, or both for nil, may read the checkout `root`. A
   thread of one domain can work in a folder that a project of the other one has. One that the
   owner opened (`Ontic.Projects.Shared`) counts as the link's own.
+
+  For a thread of an opened project this is not enough, see `thread_folder?/3`.
   """
   @spec folder?(domain() | nil, Path.t()) :: boolean()
   def folder?(nil, _root), do: true
 
   def folder?(only, root) do
+    case folder_projects(root) do
+      none when none in [:error, []] -> true
+      projects -> Enum.any?(projects, &reads?(&1, only))
+    end
+  end
+
+  @doc """
+  `folder?/2` for the folder of `thread`. When the thread is of an opened project, somebody has to
+  have opened every project that has the folder, and one has to: such a thread can work anywhere.
+  """
+  @spec thread_folder?(Thread.t(), domain() | nil, Path.t()) :: boolean()
+  def thread_folder?(_thread, nil, _root), do: true
+
+  def thread_folder?(thread, only, root) do
+    if thread_domain(thread) == only do
+      folder?(only, root)
+    else
+      projects = folder_projects(root)
+      projects not in [:error, []] and Enum.all?(projects, &reads?(&1, only))
+    end
+  end
+
+  defp reads?(project, only), do: project.domain == only or Autonomy.linked_messages?(project)
+
+  defp folder_projects(root) do
     with {:ok, common} <- Worktrees.common_dir(root) do
       checkout = Path.dirname(common)
       key = with %{repo_key: key} <- Catalog.by_path(checkout), do: key
       its = dynamic([p], p.workdir == ^checkout)
       its = if key, do: dynamic([p], ^its or p.repo_key == ^key), else: its
-      projects = Repo.all(from p in Project, where: ^its)
-      projects == [] or Enum.any?(projects, &(&1.domain == only or Autonomy.linked_messages?(&1)))
-    else
-      :error -> true
+      Repo.all(from p in Project, where: ^its)
     end
   end
 
@@ -438,15 +531,15 @@ defmodule OnticWeb.Peer.Scope do
 
   defp check(rule, _params, _domain, _conn) when rule in [:open, :narrowed, :snapshot], do: :ok
 
-  # A thread of an opened project passes for what `@opened` names. Its page is there, so what
-  # stays closed says where to do it.
+  # A thread of an opened project passes for what `@shares` gives the link. Its page is there, so
+  # what stays closed says where to do it.
   defp check(:thread, %{"slug" => slug} = params, domain, conn) do
     thread = Thread.load(slug)
 
     cond do
       thread_domain(thread) == domain -> :ok
       not opened?(thread, domain) -> false
-      opens?(conn, params) -> :opened
+      passes?(conn, params) -> :opened
       true -> {403, "Do that on #{Instances.name()}."}
     end
   end
@@ -545,11 +638,11 @@ defmodule OnticWeb.Peer.Scope do
 
   defp whole_server?(_row, _params), do: false
 
-  defp opens?(conn, params) do
-    case route(conn) do
-      {OperatorController, :thread_act} -> params["act"] in @opened_acts
-      route -> route in @opened
-    end
+  defp passes?(conn, params) do
+    route = route(conn)
+
+    reaches?(conn, @shares[route]) and
+      (route != {OperatorController, :thread_act} or params["act"] in @opened_acts)
   end
 
   defp only(domain, domain), do: :ok
@@ -607,6 +700,22 @@ defmodule OnticWeb.Peer.Scope do
       domains = session_domains(chunk)
       Enum.filter(chunk, &(domains[&1.id] == domain))
     end)
+  end
+
+  @doc """
+  Those of the council `seats` in `thread` that a link for `only` may see: the ones of its domain,
+  or in a thread of an opened project those that are of opened ones alone.
+  """
+  @spec seats([Session.t()], Thread.t(), domain()) :: [Session.t()]
+  def seats([], _thread, _only), do: []
+
+  def seats(seats, thread, only) do
+    if thread_domain(thread) == only do
+      of_domain(seats, only)
+    else
+      open = only |> Shared.with_link() |> Shared.open(:session, Enum.map(seats, & &1.id))
+      Enum.filter(seats, &(&1.id in open))
+    end
   end
 
   @doc """

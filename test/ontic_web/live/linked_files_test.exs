@@ -711,8 +711,10 @@ defmodule OnticWeb.LinkedFilesTest do
     thread = Thread.load(c.thread.id)
     loose = repo!("loose")
     thread = %{thread | record: %{thread.record | worktree: loose}}
-    assert "diff" in Remote.thread_json(thread, nil, :work)["takes"]
-    assert "diff" in Remote.thread_json(thread, nil, :personal)["takes"]
+    other = if thread.project.domain == :work, do: :personal, else: :work
+    assert "diff" in Remote.thread_json(thread, nil, thread.project.domain)["takes"]
+    # A thread that is only shared with it shows folders of shared projects alone.
+    refute "diff" in Remote.thread_json(thread, nil, other)["takes"]
   end
 
   @tag spec: "ontic.web.threads.req.linked_diff"

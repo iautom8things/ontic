@@ -44,8 +44,12 @@ defmodule OnticWeb.Peer.ThreadTabsController do
   def council(conn, %{"id" => id} = params) do
     with_thread(conn, params, fn thread ->
       case RemoteCouncil.json(thread, id, Scope.one(conn)) do
-        nil -> refuse(conn, 404, "The thread has no such council.")
-        json -> json(conn, json)
+        nil ->
+          refuse(conn, 404, "The thread has no such council.")
+
+        json ->
+          json = if Scope.opens?(conn, :all), do: json, else: RemoteCouncil.opened_json(json)
+          json(conn, json)
       end
     end)
   end
