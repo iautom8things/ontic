@@ -769,7 +769,7 @@ defmodule OnticWeb.Peer.OperatorController do
         follow(conn, %{s | usage: usage || read_usage(conn, s.thread)})
 
       {:session, ^id, {:event, stamped}} when is_binary(id) ->
-        {state, changed} = RemoteThread.step(s.state, stamped, id)
+        {state, changed} = RemoteThread.step(s.state, stamped, id, Scope.one(conn))
         started = RemoteLines.start(state, stamped, id)
         {lines, starts} = started |> List.wrap() |> RemoteLines.settle(Scope.one(conn))
         s = %{s | state: state, starts: starts ++ s.starts}
@@ -792,9 +792,14 @@ defmodule OnticWeb.Peer.OperatorController do
       {:session, ^id, {:status, status}} when is_binary(id) ->
         {state, changed} =
           case status do
-            :running -> {Entries.open_turn(s.state), []}
-            ended when ended in [:idle, :ended] -> RemoteThread.finish(s.state, id)
-            _other -> {s.state, []}
+            :running ->
+              {Entries.open_turn(s.state), []}
+
+            ended when ended in [:idle, :ended] ->
+              RemoteThread.finish(s.state, id, Scope.one(conn))
+
+            _other ->
+              {s.state, []}
           end
 
         # A worker the turn started can have failed since.
@@ -1016,7 +1021,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp join_session(conn, s, new) do
     Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(new))
-    {state, changed, status, late?} = RemoteThread.join(new)
+    {state, changed, status, late?} = RemoteThread.join(new, Scope.one(conn))
     waiting = MapSet.new(Inbox.waiting(new), & &1.message_id)
 
     {queued, sent} =

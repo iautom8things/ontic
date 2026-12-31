@@ -323,6 +323,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       read.entries
       |> Enum.map(&asked(&1, id))
       |> RemoteLines.with_started(only)
+      |> RemoteActivity.scoped(id || (read.session && read.session.id), only || :all)
       |> Enum.flat_map(&json(&1, id))
 
     # A conversation that a fresh session began opens with the line that says so.
@@ -1231,14 +1232,15 @@ defmodule OnticWeb.ThreadLive.Remote do
   The live session `id` as a stream joins it: its running turn so far, as JSON, its status, and
   whether it gave no answer in time (`Ontic.Runtime.late?/2`).
   """
-  @spec join(String.t()) :: {Entries.t(), [map()], atom(), boolean()}
-  def join(id) do
+  @spec join(String.t(), atom()) :: {Entries.t(), [map()], atom(), boolean()}
+  def join(id, only \\ nil) do
     case Runtime.info(id) do
       %{ring: ring, seq: seq, status: status} = info ->
         work = Entries.work_snapshot(info)
         {entries, state} = Entries.reattach([], ring, nil, [], 0, work)
         state = if status in [:running, :waiting], do: Entries.open_turn(state), else: state
-        entries = entries |> Enum.map(&asked(&1, id)) |> Enum.flat_map(&entry_json/1)
+        entries = entries |> Enum.map(&asked(&1, id)) |> RemoteActivity.scoped(id, only || :all)
+        entries = Enum.flat_map(entries, &entry_json/1)
         {%{state | seq: max(state.seq, seq)}, entries, status, false}
 
       none ->
@@ -1249,10 +1251,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   @doc "Folds one stamped session event into `state`: the entries it adds or changes, as JSON."
-  @spec step(Entries.t(), map(), String.t() | nil) :: {Entries.t(), [map()]}
-  def step(state, stamped, id \\ nil) do
+  @spec step(Entries.t(), map(), String.t() | nil, atom()) :: {Entries.t(), [map()]}
+  def step(state, stamped, id \\ nil, only \\ nil) do
     {state, changed} = Entries.step(state, stamped)
-    {state, changed |> Enum.map(&asked(&1, id)) |> Enum.flat_map(&json(&1, id))}
+    {state, changed |> Enum.map(&asked(&1, id)) |> told_of(id, only)}
   end
 
   @doc "An entry of the session `id` as JSON, with the pull requests whose card stands after it."
@@ -1279,10 +1281,15 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp asked(entry, _id), do: entry
 
   @doc "Ends the open turn in `state` as the session goes idle: its run and closed messages."
-  @spec finish(Entries.t(), String.t() | nil) :: {Entries.t(), [map()]}
-  def finish(state, id \\ nil) do
+  @spec finish(Entries.t(), String.t() | nil, atom()) :: {Entries.t(), [map()]}
+  def finish(state, id \\ nil, only \\ nil) do
     {state, changed} = Entries.finish(state, DateTime.utc_now())
-    {state, Enum.flat_map(changed, &json(&1, id))}
+    {state, told_of(changed, id, only)}
+  end
+
+  # What a link that serves `only` one domain, or every one for nil, hears of `entries`.
+  defp told_of(entries, id, only) do
+    entries |> RemoteActivity.scoped(id, only || :all) |> Enum.flat_map(&json(&1, id))
   end
 
   @doc """

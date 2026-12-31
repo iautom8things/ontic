@@ -514,6 +514,12 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert %{"entries" => [%{"id" => run, "receipt" => %{"cited" => 1, "decisions" => 1}}]} =
              told |> List.last() |> elem(1)
 
+    # The line counts what Activity lists.
+    labels =
+      for {"entries", %{"entries" => all}} <- told, %{"id" => ^run} = e <- all, do: e["label"]
+
+    assert Enum.uniq(labels) == ["Evidence · 1 command · 1 fact"]
+
     # What wrote a fact is counted, and its words stay: they can name a fact of the other domain.
     lives = for {_name, %{"live" => %{"done" => _} = live}} <- told, do: live
     assert Enum.any?(lives, &(&1["done"] == 2))
@@ -563,6 +569,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     page = "operator-key" |> call(:get, path) |> json_response(200)
     assert line = Enum.find(page["entries"], &(&1["id"] == run))
     assert line["receipt"]["cited"] == 1
+    assert line["label"] == "Evidence · 1 command · 1 fact"
     refute is_map_key(line, "turn")
   end
 

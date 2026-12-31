@@ -61,8 +61,11 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   def turn(%Thread{} = thread, run_id, only, focus \\ :none) do
     id = Runtime.lookup(thread.key)
 
-    with %{} = run <- find(thread, id, run_id, nil, only, @windows),
-         do: run |> scoped(thread, id, focus) |> cited(focus) |> run_json()
+    with %{} = run <- find(thread, id, run_id, nil, only, @windows) do
+      session = Remote.session(thread, id)
+      [run] = scoped([run], id || (session && session.id), focus)
+      run |> cited(focus) |> run_json()
+    end
   end
 
   defp find(_thread, _id, _run_id, _window, _only, 0), do: nil
@@ -84,19 +87,34 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     end
   end
 
-  # The facts its calls wrote that the link may read, as the turn's own page scopes them.
-  defp scoped(run, thread, id, focus) do
-    case for(%{detail_refs: refs} <- run.calls, do: refs) do
-      [] ->
-        run
+  @doc """
+  The turns among `entries` with the facts their calls wrote that `focus` may read, as a thread's
+  own page scopes them, so its evidence line counts what its Activity lists. `session` wrote those
+  that name no session.
+  """
+  @spec scoped([map()], String.t() | nil, OnticWeb.DomainFocus.focus() | :none) :: [map()]
+  def scoped(entries, session, focus) do
+    writes =
+      for %{type: :run, calls: calls} = run <- entries,
+          refs = for(%{detail_refs: refs} <- calls, do: refs),
+          refs != [],
+          into: %{},
+          do: {run.id, {writer(run) || session, refs |> List.flatten() |> Enum.uniq()}}
 
-      refs ->
-        refs = refs |> List.flatten() |> Enum.uniq()
-        session = writer(run) || id || (Remote.session(thread, id) || %{})[:id]
-        visible = for ref <- refs, session != nil, focus != :none, do: {session, ref}
-        visible = Evidence.visible_writes(visible, focus)
-        allowed = Enum.filter(refs, &MapSet.member?(visible, {session, &1}))
-        Map.put(run, :write_scope, %{visible: allowed, focus: focus, refs: refs})
+    pairs =
+      for {_run, {id, refs}} <- writes, id != nil, focus != :none, ref <- refs, do: {id, ref}
+
+    visible = Evidence.visible_writes(pairs, focus)
+
+    for entry <- entries do
+      case writes[entry.id] do
+        {id, refs} ->
+          allowed = Enum.filter(refs, &MapSet.member?(visible, {id, &1}))
+          Map.put(entry, :write_scope, %{visible: allowed, focus: focus, refs: refs})
+
+        nil ->
+          entry
+      end
     end
   end
 
