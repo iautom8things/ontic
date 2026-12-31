@@ -8,6 +8,7 @@
 # {"ask": TITLE, "question": TEXT} (and "topic", "impact" and "options" when it has them),
 # {"withdraw": TITLE, "hold": REF}, {"answer": REF}, {"holds": true}, {"lead": PROJECT_SLUG} (and "thread") or
 # {"worker": TITLE, "ref": REF} (and "quota"),
+# {"helper": TITLE}, a helper that this thread asked, answered with its `id`,
 # {"say": TITLE, "text": TEXT}, {"hang_up": true} or {"stuck": TITLE}, a new thread whose session crashed, or
 # {"long": TITLE}, a thread whose agent keeps its history and works on, or
 # {"end": TITLE}, whose session ends, and answers each with a JSON line. {"link": DOMAINS} makes the link
@@ -700,6 +701,24 @@ defmodule Ontic.Night.Seed do
     context = Ontic.Tools.Context.for_session(session)
     {:ok, answer} = Ontic.Tools.call(context, "decisions.withdraw", %{"hold" => ref})
     answer
+  end
+
+  def run(%{"helper" => title}) do
+    from = asker(title)
+
+    helper =
+      Ontic.ToolsHelpers.session!(Agents.get("worker"), %{
+        kind: :helper,
+        title: "Weigh the lists",
+        parent_session_id: from.session_id,
+        project_id: from.project_id,
+        domain: :work,
+        profile: "work",
+        status: :ended,
+        ended_at: DateTime.utc_now()
+      })
+
+    %{id: helper.id}
   end
 
   # A worker with a watched pull request, or with "quota" one that used up its login.

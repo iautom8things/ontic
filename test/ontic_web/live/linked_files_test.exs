@@ -716,6 +716,19 @@ defmodule OnticWeb.LinkedFilesTest do
   end
 
   @tag spec: "ontic.web.threads.req.linked_diff"
+  test "a file of very many short lines shows to its end", c do
+    long = "@@ -0,0 +1,100100 @@\n" <> Enum.map_join(1..100_100, "\n", fn _n -> "+a" end)
+    config = Application.get_env(:ontic, Diff, [])
+    [{root, answer}] = Map.to_list(Ontic.Env.get(Diff, config)[:answers])
+    answer = put_in(answer.patches["lib/a.ex"], long)
+    Ontic.TestEnv.put(Diff, impl: Diff.Stub, answers: %{root => answer})
+    thread = Thread.load(c.thread.id)
+    ask = &RemoteDiff.lines_json(thread, %{"path" => "lib/a.ex", "limit" => &1})
+    assert {:ok, %{"cut" => 101}} = ask.("100000")
+    assert {:ok, %{"cut" => 0}} = ask.("101500")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_diff"
   test "a long file comes in parts, and a failed read says why", c do
     long = "@@ -0,0 +1,1600 @@\n" <> Enum.map_join(1..1600, "\n", &"+line #{&1}")
     config = Application.get_env(:ontic, Diff, [])

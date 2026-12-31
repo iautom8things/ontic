@@ -790,6 +790,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "speaker" => if(not unnamed?(thread, only), do: thread.name),
       "placeholder" => if(not unnamed?(thread, only), do: ThreadLive.placeholder(thread)),
       "helper_label" => if(thread.kind == :helper, do: thread.name),
+      "parent" => parent_json(thread, only),
       "ref" => thread.ref,
       "mark" => mark_json(thread.mark),
       "harness" => runs[:harness] && to_string(runs[:harness]),
@@ -840,6 +841,15 @@ defmodule OnticWeb.ThreadLive.Remote do
       "chat" => Act.chat_json(thread)
     }
   end
+
+  # The thread that asked this helper, or nil for one that the link may not see.
+  defp parent_json(%Thread{parent: %{path: "/chat/" <> slug, name: name}}, only) do
+    if only == nil or
+         (Scope.target_domain(:thread, slug) == only and not unnamed?(Thread.load(slug), only)),
+       do: %{"slug" => slug, "name" => name}
+  end
+
+  defp parent_json(_thread, _only), do: nil
 
   # The machine whose chief of staff is used in place of this one, or this one's name for a link
   # that may not hear of it.
@@ -1411,8 +1421,15 @@ defmodule OnticWeb.ThreadLive.Remote do
   @spec step(Entries.t(), map(), String.t() | nil, atom()) :: {Entries.t(), [map()]}
   def step(state, stamped, id \\ nil, only \\ nil) do
     {state, changed} = Entries.step(state, stamped)
-    {state, changed |> Enum.map(&asked(&1, id)) |> told_of(id, only)}
+    changed = changed |> Enum.map(&asked(&1, id)) |> told_of(id, only)
+    {state, Enum.map(changed, &hand_off(&1, stamped))}
   end
+
+  # A page that knows `hand_off` has the button under the words.
+  defp hand_off(%{"type" => "system"} = line, %{event: {:notice, %{hand_off?: true}}}),
+    do: Map.put(line, "hand_off", true)
+
+  defp hand_off(entry, _stamped), do: entry
 
   @doc "An entry of the session `id` as JSON, with the pull requests whose card stands after it."
   @spec json(map(), String.t() | nil) :: [map()]
@@ -3581,6 +3598,12 @@ defmodule OnticWeb.ThreadLive.Remote do
       name:
         if(json["name"], do: Nav.remote_name(json["name"], json["slug"] || ""), else: was.name),
       helper_label: json["helper_label"],
+      parent:
+        with(
+          %{"slug" => "" <> slug, "name" => "" <> name} <- json["parent"],
+          do: %{slug: slug, name: name},
+          else: (_none -> nil)
+        ),
       speaker: word(json["speaker"]),
       placeholder: word(json["placeholder"]),
       kind: atom(json["kind"], [:chat, :worker, :helper]) || was.kind,
@@ -3951,7 +3974,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       open: if(is_binary(open), do: Fleet.thread_path(instance, open)),
       council_id: if(is_binary(json["council"]), do: json["council"]),
       worker_ref: if(is_binary(json["worker"]), do: json["worker"]),
-      worker: nil
+      worker: nil,
+      hand_off?: json["hand_off"] == true
     }
   end
 
@@ -5398,7 +5422,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("attach_project", %{"id" => id}, socket),
     do: {:noreply, act(socket, "attach_project", %{"id" => id})}
 
-  def handle_event("rotate_session", _params, socket),
+  # Fresh session in Session info, and the offer under a turn that went bad.
+  def handle_event(event, _params, socket) when event in ["rotate_session", "hand_off"],
     do: {:noreply, socket |> put(info: false) |> act("fresh")}
 
   def handle_event("preview_stop", _params, socket),
@@ -7838,6 +7863,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     assigns =
       assign(assigns,
         helper_label: helper_label,
+        parent:
+          with(
+            %{slug: slug} = parent <- assigns.remote.thread[:parent],
+            do: Map.put(parent, :path, Fleet.thread_path(assigns.remote.instance, slug))
+          ),
         active: active_count(assigns.remote),
         ledger?: ledger?(assigns.remote),
         pill: pill(assigns.remote, assigns.remote.counts.autonomy),
@@ -7851,7 +7881,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       id="thread-header"
       class="@container flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-1 py-1 backdrop-blur-lg desk:flex-wrap desk:gap-x-2 desk:pr-4 desk:pl-14 phone-side:pl-6 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
     >
+      <ThreadComponents.parent_back :if={@parent} parent={@parent} />
       <.link
+        :if={!@parent}
         navigate="/threads"
         id="thread-back"
         aria-label={OnticWeb.ShellComponents.composer_threads_label(@waiting)}
@@ -7921,6 +7953,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           @helper_model? && "max-desk:max-w-1/2"
         ]}>
           <.head_state presence={@presence} offline={@remote.offline} />
+          <span :if={@parent} aria-hidden="true" class="max-desk:hidden">·</span>
+          <ThreadComponents.parent_link :if={@parent} parent={@parent} />
           <span
             :if={@remote.thread[:agent_name] && @remote.thread.record}
             class="flex min-w-0 max-w-1/4 shrink-0 items-center gap-0.5 panel:@max-3xl:max-w-1/5 max-desk:hidden"

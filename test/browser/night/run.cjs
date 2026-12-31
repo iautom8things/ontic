@@ -3011,6 +3011,21 @@ const checks = [
       must(wide <= 0, "The sheet scrolls sideways " + at + " by " + wide)
     }
   }})),
+  // A helper's thread leads back to the one that asked it, here and there.
+  ...["desk", "phone"].map(size => ({name: size + " goes back from a helper to the thread that asked it", ...(size === "phone" && {size}), async run({page, ask, other, go}) {
+    for (const [machine, title, at] of [[ask, "Refund report off by one cent", "/chat/"], [other, "Compare the price lists", "/instances/buildbox/chat/"]]) {
+      const {id} = await machine({helper: title})
+      await go(at + id)
+      const back = page.locator(size === "phone" ? "#thread-back" : "#thread-parent")
+      await back.getByText(size === "phone" ? "Payments API PM" : "Helper of Payments API PM").waitFor()
+      await page.screenshot({path: path.join(proof, size + "-helper" + at.replaceAll("/", "-") + ".png")})
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      must(wide <= 0, "The helper's page scrolls sideways by " + wide)
+      await back.click()
+      await page.waitForURL(url => url.pathname.startsWith(at) && !url.pathname.endsWith(id))
+      await page.locator("#thread-title", {hasText: title}).waitFor()
+    }
+  }})),
   // The same worker here and there: its card says and does the same on both.
   ...["desk", "phone"].map(size => ({name: size + " reads the card of a linked worker as one here", ...(size === "phone" && {size}), async run({page, ask, other, go}) {
     const cards = [[ask, "roof-" + size, "/chat/"], [other, "mast-" + size, "/instances/buildbox/chat/"]]

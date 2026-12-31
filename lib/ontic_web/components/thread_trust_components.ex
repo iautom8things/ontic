@@ -1848,12 +1848,16 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             >
               <p class="font-semibold text-ink wrap-anywhere">{decision_title(item)}</p>
               <p :if={sub = decision_detail(item)} class="text-ink-2 wrap-anywhere">{sub}</p>
-              <div :if={!@linked && @thread && @thread.project}>
+              <div :if={@thread && @thread.project}>
                 <.button
                   size="xs"
                   intent={:tertiary}
                   class="-ml-2"
-                  navigate={"/projects/#{@thread.project.slug}?tab=truth&view=attention"}
+                  navigate={
+                    if @linked,
+                      do: Remote.project_path(@linked, @thread.project.slug) <> "?tab=truth",
+                      else: "/projects/#{@thread.project.slug}?tab=truth&view=attention"
+                  }
                 >
                   Review decision
                 </.button>
@@ -1958,7 +1962,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
                 >
                   Run now
                 </.button>
-                <.button :if={!@linked} size="xs" intent={:tertiary} navigate="/schedules">
+                <.button size="xs" intent={:tertiary} navigate="/schedules">
                   Open schedules
                 </.button>
               </div>
