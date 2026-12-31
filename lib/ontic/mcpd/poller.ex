@@ -330,18 +330,10 @@ defmodule Ontic.Mcpd.Poller do
   end
 
   defp next_poll({:error, error}, state) do
-    {message, delay, failures} =
-      case error do
-        {:unreachable, message} ->
-          delay = min(state.interval * Integer.pow(2, state.poll_failures), @poll_backoff_max)
-          {message, delay, min(state.poll_failures + 1, 3)}
-
-        {:failing, message} ->
-          {message, state.interval, 0}
-
-        {:refused, _code, message} ->
-          {message, state.interval, 0}
-      end
+    # Every kind of failure ends with its words.
+    message = error |> Tuple.to_list() |> List.last()
+    delay = min(state.interval * Integer.pow(2, state.poll_failures), @poll_backoff_max)
+    failures = min(state.poll_failures + 1, 3)
 
     :ets.insert(@table, {:next_retry_at, DateTime.add(state.now.(), delay, :millisecond)})
     {{cards(), {:failing, message}, draining?()}, delay, %{state | poll_failures: failures}}

@@ -123,3 +123,14 @@ test("a full store stops no alert", () => {
   it.server.alerts_attention({items: [{id: "row:1", kind: "waiting", title: "One", body: "", path: "/"}]})
   assert.deepEqual(it.sent, [{id: "row:1", title: "One"}])
 })
+
+test("what holds up an agent is never folded into notes", () => {
+  const it = page()
+  const item = (id, holds_up) => ({id, kind: "waiting", title: id, body: "", path: "/", holds_up})
+  it.server.alerts_attention({items: []})
+  it.focused = false
+  it.server.alerts_attention({items: [item("a", false), item("b", false), item("c", false), item("ask", true)]})
+  assert.deepEqual(it.sent.map(({title}) => title), ["ask", "3 things wait on you"])
+  it.server.alerts_attention({items: [item("d", true), item("e", true)]})
+  assert.equal(it.sent.at(-1).title, "3 things hold up your agents")
+})

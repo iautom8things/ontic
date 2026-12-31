@@ -3154,7 +3154,7 @@ defmodule OnticWeb.ThreadLive.Home do
       assign(assigns,
         focus: focus,
         hidden: if(focus, do: MapSet.size(focus.agents), else: 0),
-        waits: length(rows),
+        waits: Enum.count(rows, &Attention.counts?/1),
         agents:
           if(focus,
             do: Enum.reject(state.agents, &MapSet.member?(focus.agents, &1.slug)),

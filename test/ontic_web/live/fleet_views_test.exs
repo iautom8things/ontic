@@ -11,7 +11,7 @@ defmodule OnticWeb.FleetViewsTest do
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{FleetStub, Ledger, Repo, ToolsHelpers}
+  alias Ontic.{Attention, FleetStub, Ledger, Repo, ToolsHelpers}
   alias Ontic.Fleet.Peer
   alias Ontic.Holds.Hold
   alias Ontic.Workers.Worker
@@ -81,6 +81,41 @@ defmodule OnticWeb.FleetViewsTest do
     |> LazyHTML.attribute("id")
     |> Enum.frequencies()
     |> Enum.filter(fn {_id, n} -> n > 1 end)
+  end
+
+  @tag spec: "ontic.attention.title_count"
+  test "what waits on a machine that is away counts again when it is back", %{conn: conn, s: s} do
+    local_hold!(s)
+    cached!(:online)
+    all = Attention.state()
+    assert all.count == length(all.rows)
+
+    cached!(:offline)
+    away = Attention.state()
+    assert length(away.rows) == length(all.rows)
+    assert away.count == Enum.count(away.rows, &(&1.source != :peer))
+    assert %{everywhere: _} = by = OnticWeb.Live.Shell.waiting_by(away)
+    assert Enum.max(Map.values(by)) <= away.count
+
+    {:ok, view, _html} = live(conn, "/")
+    assert has_element?(view, "#home-count", ~r/^\s*#{away.count}\s*$/)
+    assert has_element?(view, "#waiting-row-peer-annex--item-r1")
+  end
+
+  @tag spec: "ontic.web.shell.req.alerts"
+  test "an alert says whether an agent waits for the answer" do
+    row = fn id, shelf ->
+      %Attention.Row{id: id, group: :decide, kind: :note, source: :ontic, title: id, shelf: shelf}
+    end
+
+    state = %Attention{rows: [row.("ask", :agents), row.("note", nil)]}
+
+    assert [
+             %{title: "ask", holds_up: true, body: "An agent waits for you"},
+             %{title: "note", holds_up: false, body: waiting}
+           ] = OnticWeb.Live.Shell.alert_items(state, [])
+
+    assert waiting == Ontic.Agents.Presence.word(:waiting)
   end
 
   @tag spec: "ontic.attention.federated_home"

@@ -780,7 +780,8 @@ defmodule OnticWeb.QuickAct do
 
     home = for %Row{kind: kind} = row <- local, kind in @home_kinds, do: home_item(row)
     items = hold_items(holds) ++ home ++ peer
-    {items, max(state.count - length(items), 0)}
+    counted = Enum.count(items, &(&1[:row] == nil or Attention.counts?(&1.row)))
+    {items, max(state.count - counted, 0)}
   end
 
   # One question, from the line above the message field: its answer closes the dialog.
