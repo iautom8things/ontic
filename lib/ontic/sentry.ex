@@ -121,7 +121,7 @@ defmodule Ontic.Sentry do
     end
   end
 
-  # The part that sends a question to the PM sets this. Before it nobody would get one.
+  # Set in the config by the build that sends a question to the PM and starts its worker.
   defp sends?, do: Keyword.get(Ontic.Env.get(__MODULE__, []), :sends, false)
 
   @doc """

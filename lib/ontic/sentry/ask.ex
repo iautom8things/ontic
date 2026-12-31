@@ -37,6 +37,7 @@ defmodule Ontic.Sentry.Ask do
       "count" => row.count,
       "users" => row.users,
       "first_seen" => DateTime.to_iso8601(row.first_seen),
+      "failed" => (row.answer || %{})["failed"],
       "closed_at" => row.history |> List.last() |> Kernel.||(%{}) |> Map.get("closed_at"),
       "pulls" => for(p <- match.pulls, do: Map.take(p, ~w(number state why))),
       "tickets" => for(t <- match.tickets, do: Map.take(t, ~w(id status))),
@@ -138,6 +139,7 @@ defmodule Ontic.Sentry.Ask do
 
     lines = [
       reason(one, ref),
+      one["failed"] && "No worker could be started for it. #{one["failed"]}",
       "#{count(one["count"], "event")}, #{count(one["users"], "user")} since #{Stamp.stamp(Places.time(one["first_seen"]), ref)}",
       known(one, about["missing"] || []),
       url(one["url"], link)

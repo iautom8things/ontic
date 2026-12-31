@@ -9,7 +9,7 @@ defmodule Ontic.Sentry.Effects do
   """
   import Ecto.Query
 
-  alias Ontic.Jobs.{SentryAsk, SentryTicket}
+  alias Ontic.Jobs.{SentryAsk, SentryStart, SentryTicket}
   alias Ontic.{Repo, Sentry}
   alias Ontic.Sentry.{Days, Incident, Link, Question, State}
 
@@ -44,8 +44,10 @@ defmodule Ontic.Sentry.Effects do
     end
   end
 
-  # An issue is followed, and a worker started, by the parts that come with the PM's answer.
-  defp put(effect, _link, _id, _at) when effect in [:follow, :worker], do: :ok
+  defp put(:worker, _link, id, _at), do: SentryStart.start!(Repo.get!(Incident, id).start_id)
+
+  # An issue is followed by the part that watches a fix.
+  defp put(:follow, _link, _id, _at), do: :ok
 
   @doc "Has the ticket of `owner_id` name every incident that shares it, inside `write/3`."
   @spec name!(Link.t(), String.t()) :: :ok

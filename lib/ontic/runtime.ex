@@ -1466,7 +1466,11 @@ defmodule Ontic.Runtime do
         version =
           if stand_ins,
             do: StandIns.narrow(version),
-            else: kind |> narrow(version) |> inherit_helper_mounts(kind, opts)
+            else:
+              kind
+              |> narrow(version)
+              |> inherit_helper_mounts(kind, opts)
+              |> of_sentry(kind, opts)
 
         opts = opts |> Keyword.put(:effort, effort) |> Keyword.put(:service_tier, tier)
 
@@ -1622,6 +1626,21 @@ defmodule Ontic.Runtime do
   defp narrow(:side_chat, version), do: Ontic.Tools.Context.side_chat(version)
 
   defp narrow(_kind, version), do: version
+
+  # A worker on a ticket from Sentry, and its helper (`Ontic.Sentry.Narrow`).
+  defp of_sentry(version, kind, opts) do
+    resume = opts[:resume] || %{}
+
+    session = %{
+      kind: kind,
+      ticket_ref: opts[:ticket_ref] || Map.get(resume, :ticket_ref),
+      parent_session_id: opts[:parent_session_id] || Map.get(resume, :parent_session_id)
+    }
+
+    if Ontic.Sentry.Narrow.session?(session),
+      do: Ontic.Sentry.Narrow.version(version),
+      else: version
+  end
 
   # A helper inherits its parent session's mcpd mounts when it runs in the
   # parent's domain on a non-native harness whose profile mcpd serves those

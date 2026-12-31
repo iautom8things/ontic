@@ -147,6 +147,7 @@ defmodule Ontic.Sentry.StateTest do
       {:overslept, late, []},
       {:activated, late, []},
       {:asks_anew, late, []},
+      {:start_failed, late, why: "No room."},
       {:release, late, version: "0.313.0"},
       {:fix_stopped, late, what: :pr},
       {:deployed, late, proof: :told},
@@ -191,6 +192,14 @@ defmodule Ontic.Sentry.StateTest do
         assert {state, name, row.state} == {state, name, to}
         assert List.last(row.log)["to"] == to_string(to)
     end
+  end
+
+  test "a worker that could not be started brings the question back, with the reason" do
+    fixing = row(in_state(:asked), [{:answer, 1, answer: :start_agent, by: "pm", start_id: "s1"}])
+    {row, []} = go(fixing, [{:start_failed, 2, why: "No room."}])
+    assert %{state: :new, start_id: nil, due_at: due, answer: %{"failed" => "No room."}} = row
+    assert due == at(2)
+    assert row.reason == fixing.reason
   end
 
   describe "after a sleep" do

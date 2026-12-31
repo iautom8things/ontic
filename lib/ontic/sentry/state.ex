@@ -22,6 +22,7 @@ defmodule Ontic.Sentry.State do
     * `:gap`, the quiet time was not watched without a break
     * `:over_limit`, noise beyond its limit
     * `:close`, `by` hand
+    * `:start_failed`, no worker could be started for it, and `why`
     * `:asks_anew`, its question was taken back, since somebody else leads the project now
     * `:overslept`, its Home was away when its time came
     * `:activated`, the watch begins to ask in earnest
@@ -286,6 +287,13 @@ defmodule Ontic.Sentry.State do
       left.pr_number || left.worker_ref -> {gone, []}
       true -> stalled(row, gone, at)
     end
+  end
+
+  # It is asked about again at once, and the question says why.
+  defp step(:being_fixed, :start_failed, %{worker_ref: nil} = row, %{at: at, why: why}, _settings)
+       when row.start_id != nil do
+    changes = %{start_id: nil, answer: Map.put(row.answer, "failed", why)}
+    {row.reason |> asks_again(at) |> Map.delete(:urgent) |> Map.merge(changes), []}
   end
 
   defp step(state, :deployed, _row, input, settings) when state in [:asked, :being_fixed],

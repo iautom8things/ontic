@@ -292,8 +292,13 @@ defmodule Ontic.Tools do
   @spec list(Version.t(), atom()) :: [map()]
   def list(%Version{} = version, kind), do: version |> granted_to(kind) |> wire()
 
-  defp context_granted(%Context{} = ctx),
-    do: granted_to(ctx.version, StandIns.plays(ctx.session)) ++ triage(ctx.session)
+  defp context_granted(%Context{} = ctx) do
+    granted = granted_to(ctx.version, StandIns.plays(ctx.session)) ++ triage(ctx.session)
+
+    if ctx.narrow?,
+      do: Enum.reject(granted, &(&1.name in Ontic.Sentry.Narrow.barred())),
+      else: granted
+  end
 
   defp triage(session) do
     if not StandIns.trial?(session) and Ontic.Sentry.Assignment.links(session) != [],

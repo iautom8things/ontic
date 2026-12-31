@@ -26,6 +26,7 @@ defmodule Ontic.OwnServers do
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Launch
   alias Ontic.Runtime.Profiles
+  alias Ontic.Sentry.Narrow
   alias Ontic.Sessions.Session
 
   @type thing :: :all | {:agent | :thread | :worker | :helper, String.t()}
@@ -56,24 +57,31 @@ defmodule Ontic.OwnServers do
   @spec local?(term()) :: boolean()
   def local?(source), do: source in @local
 
-  @doc "The thing the switch of `session` stands for, then what it falls back on, nearest first."
+  @doc """
+  The thing the switch of `session` stands for, then what it falls back on, nearest first. Empty
+  for a session that never loads them, such as a worker on a ticket from Sentry
+  (`Ontic.Sentry.Narrow`).
+  """
   @spec chain(map()) :: [thing()]
   def chain(%{kind: :chat, thread_id: "" <> thread} = session),
     do: [{:thread, thread}, {:agent, session.agent_id}, :all]
 
   def chain(%{kind: :chat} = session), do: [{:agent, session.agent_id}, :all]
 
-  def chain(%{kind: :helper} = session),
+  def chain(%{kind: kind} = session) when kind in [:helper, :worker],
+    do: if(Narrow.session?(session), do: [], else: task_chain(session))
+
+  def chain(_eval_extractor_or_side_chat), do: []
+
+  defp task_chain(%{kind: :helper} = session),
     do: [{:helper, session.id}, {:agent, session.agent_id}, :all]
 
-  def chain(%{kind: :worker} = session) do
+  defp task_chain(session) do
     case Workers.get(session.ticket_ref) do
       nil -> [{:agent, session.agent_id}, :all]
       worker -> [{:worker, worker.id}, {:agent, session.agent_id}, :all]
     end
   end
-
-  def chain(_eval_extractor_or_side_chat), do: []
 
   @doc """
   The switch of the first thing in `chain`: its own `pick`, the `default` it has

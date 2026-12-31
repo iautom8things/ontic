@@ -1278,7 +1278,9 @@ defmodule Ontic.Workers do
       end
 
     "Your bw ticket is #{ticket_id}#{title_part}, on the board #{worker.board}. " <>
-      where(worker) <> Team.intro(worker) <> "Start on it now." <> excerpt
+      where(worker) <>
+      Team.intro(worker) <>
+      Ontic.Sentry.Narrow.brief(worker.ticket_ref) <> "Start on it now." <> excerpt
   end
 
   defp ticket_description(_worker, %{description: desc}) when is_binary(desc) and desc != "",

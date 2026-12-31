@@ -19,10 +19,21 @@ defmodule Ontic.Tools.Context do
   alias Ontic.{Agents, Domains, Repo}
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.Evals.StandIns
+  alias Ontic.Sentry.Narrow
   alias Ontic.Sessions.{Session, Turn}
 
   @enforce_keys [:session, :agent, :version, :turn, :actor, :scope, :now]
-  defstruct [:shared_project_id, :session, :agent, :version, :turn, :actor, :scope, :now]
+  defstruct [
+    :shared_project_id,
+    :session,
+    :agent,
+    :version,
+    :turn,
+    :actor,
+    :scope,
+    :now,
+    narrow?: false
+  ]
 
   @type t :: %__MODULE__{
           shared_project_id: String.t() | nil,
@@ -32,7 +43,8 @@ defmodule Ontic.Tools.Context do
           turn: pos_integer(),
           actor: Ontic.Ledger.actor(),
           scope: {:agent, :work | :personal},
-          now: DateTime.t()
+          now: DateTime.t(),
+          narrow?: boolean()
         }
 
   @doc "The context of a call from `session`, answered as of `now`."
@@ -57,6 +69,10 @@ defmodule Ontic.Tools.Context do
         true -> version
       end
 
+    # The saved version is that of every worker, so it is narrowed here again.
+    narrow? = Narrow.session?(session)
+    version = if narrow?, do: Narrow.version(version), else: version
+
     turn =
       Repo.one(from t in Turn, where: t.session_id == ^session.id, select: max(t.seq)) || 1
 
@@ -70,7 +86,8 @@ defmodule Ontic.Tools.Context do
       turn: turn,
       actor: {:agent, agent.id, session.id, turn},
       scope: {:agent, domain},
-      now: now
+      now: now,
+      narrow?: narrow?
     }
   end
 

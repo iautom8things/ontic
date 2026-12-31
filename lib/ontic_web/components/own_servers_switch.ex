@@ -44,8 +44,10 @@ defmodule OnticWeb.OwnServersSwitch do
   @doc "A thread's switch as a linked machine draws it, or nil where there is none."
   @spec json(map()) :: map() | nil
   def json(%{version: %{}} = thread) do
-    chain = chain(thread)
-    chain |> OwnServers.state() |> encode() |> Map.put("allowed", Allowances.allowed(hd(chain)))
+    with [own | _] = chain <- chain(thread),
+         do:
+           chain |> OwnServers.state() |> encode() |> Map.put("allowed", Allowances.allowed(own)),
+         else: ([] -> nil)
   end
 
   def json(_thread), do: nil
@@ -56,11 +58,11 @@ defmodule OnticWeb.OwnServersSwitch do
   @doc "Saves `pick` (on, off or default) for `thread`, as a linked machine asked."
   @spec act(map(), term()) :: {:ok, map()} | {:error, String.t()}
   def act(%{version: %{}} = thread, pick) when pick in ~w(on off default) do
-    chain = chain(thread)
-
-    case OwnServers.set({:owner, "a linked machine"}, hd(chain), value(pick)) do
-      :ok -> {:ok, json(thread)}
-      {:error, _reason} -> {:error, not_saved()}
+    with [own | _] <- chain(thread),
+         :ok <- OwnServers.set({:owner, "a linked machine"}, own, value(pick)) do
+      {:ok, json(thread)}
+    else
+      _none_or_error -> {:error, not_saved()}
     end
   end
 
@@ -69,9 +71,11 @@ defmodule OnticWeb.OwnServersSwitch do
   @doc "Takes back Allow in this thread for `server`, as a linked machine asked."
   @spec ask_again(map(), term()) :: {:ok, map()} | {:error, String.t()}
   def ask_again(%{version: %{}} = thread, server) when is_binary(server) do
-    case Allowances.ask_again({:owner, "a linked machine"}, hd(chain(thread)), server) do
-      :ok -> {:ok, json(thread)}
-      {:error, _reason} -> {:error, not_saved()}
+    with [own | _] <- chain(thread),
+         :ok <- Allowances.ask_again({:owner, "a linked machine"}, own, server) do
+      {:ok, json(thread)}
+    else
+      _none_or_error -> {:error, not_saved()}
     end
   end
 
@@ -181,6 +185,12 @@ defmodule OnticWeb.OwnServersSwitch do
 
   defp listed(socket), do: assign(socket, allowed: allowed(socket.assigns))
 
+  # A worker on a ticket from Sentry (`Ontic.Sentry.Narrow`).
+  defp why_not(%{remote: nil, chain: []}),
+    do: "This ticket comes from Sentry, so its worker loads none of your MCP servers."
+
+  defp why_not(%{harness: harness}), do: harness && OwnServers.why_not(harness)
+
   @impl Phoenix.LiveComponent
   def render(assigns) do
     own =
@@ -189,7 +199,7 @@ defmodule OnticWeb.OwnServersSwitch do
 
     assigns =
       assign(assigns,
-        why_not: assigns.harness && OwnServers.why_not(assigns.harness),
+        why_not: why_not(assigns),
         setting?: assigns.chain == [:all],
         count: length(own)
       )

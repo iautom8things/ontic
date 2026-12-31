@@ -8,7 +8,7 @@ defmodule Ontic.Sentry.ClockTest do
 
   import Ontic.SentryRows
 
-  alias Ontic.Jobs.SentryClock
+  alias Ontic.Jobs.{SentryClock, SentryStart, SentryTicket}
   alias Ontic.{Sentry, SharedBoards}
   alias Ontic.Sentry.{Clock, Incident, Question}
 
@@ -106,6 +106,17 @@ defmodule Ontic.Sentry.ClockTest do
     assert Sentry.tally(again(link), at(900)) =~ "A day: 1.0 questions, 1.0 tickets, 0.0 issues"
   end
 
+  @tag spec: "ontic.sentry.worker"
+  test "no answer to the question and its reminder brings a ticket and never a worker" do
+    link = active()
+    row = incident!(link, 1)
+    for minutes <- [0, 240, 360, 720], do: run(link, minutes)
+
+    assert %{state: :asked, asked_count: 3, start_id: nil, ticket_want: :open} = again(row)
+    assert [_ticket] = all_enqueued(worker: SentryTicket)
+    assert all_enqueued(worker: SentryStart) == []
+  end
+
   test "after a sleep every deadline that passed gets an hour" do
     link = active()
     for n <- 1..3, do: incident!(link, n)
@@ -157,6 +168,7 @@ defmodule Ontic.Sentry.ClockTest do
 
     @tag spec: "ontic.sentry.active"
     test "it ends after three days, once, at the Home and with a part that sends" do
+      Ontic.TestEnv.put(Sentry, sends: false)
       link = link!(%{shadow_at: at(60)})
       day = 24 * 60
       assert {:ok, {:error, "It tries out until" <> _}} = Sentry.activate(link.id, 1, at(3 * day))

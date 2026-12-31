@@ -25,6 +25,8 @@ surface:
   - lib/ontic/sentry/answer.ex
   - lib/ontic/sentry/answers.ex
   - lib/ontic/jobs/sentry_ask.ex
+  - lib/ontic/jobs/sentry_start.ex
+  - lib/ontic/sentry/narrow.ex
   - lib/ontic/jobs/sentry_ticket.ex
   - lib/ontic/jobs/sentry_names.ex
   - lib/ontic/jobs/sentry_clock.ex
@@ -66,6 +68,12 @@ decisions:
 - id: ontic.sentry.answered
   priority: must
   statement: "`Answers.take/4` takes one answer for each incident of a question: `have_it`, `start_agent`, `noise` or `later`. It checks the assignment and writes everything in one transaction under the link's lock. A question is used once. The same answer again gets the same outcome, and another one gets it with a line that says so. What was left out or was wrong stands in a new question with the same deadlines, and an answer with nothing right uses nothing up. An unknown field, or one of another answer, is refused with a sentence. An incident that changed since is left alone. Incidents with one cause share the ticket of one owner, named by `same_as` or the same ticket. Itself, a member, one without a ticket and a ticket of another watch are refused, and entries that go together are written together or not at all. The shared ticket has a line for each incident, also for one that joins later. The owner's answer counts the same and needs no assignment."
+- id: ontic.sentry.worker
+  priority: must
+  statement: "`start_agent` starts one worker on the ticket of the incident, or of the owner that it shares a ticket with, here at the Home. `Ontic.Jobs.SentryStart` waits until the ticket is on the board and the board answers. The worker starts as the conversation that answered, with every rule for its starts, and that conversation hears when it is done. Without an answer there is a ticket and no worker. The start id is the same for the same answer, so a second try starts nothing. After three failures the ticket stays and the incident is asked about again, with the reason. The sweep makes a lost job again."
+- id: ontic.sentry.narrow
+  priority: must
+  statement: "A worker on the ticket of an incident is narrow, however it was started, and so are its retry, its resume and a helper of it. It is told by the ticket and stored nowhere. It has no Sentry mount and no local read of a Sentry server, none of the owner's own servers whatever their switch says, and no tool that starts another agent or subscribes to events. That holds for its launch and for each call to Ontic's tools, whose saved version is that of every worker. Its brief says branch and pull request only, no merge, no deploy, and that strangers wrote what stands behind the link. Another worker keeps all of it. A shell on this machine is not walled off."
 - id: ontic.sentry.active
   priority: must
   statement: "`Sentry.can_activate/2` says whether the shadow of a watch can end now, or why not in one sentence: it runs in shadow for three days, this machine is its Home, and this Ontic has the part that sends its questions. `Sentry.activate/3` refuses for the same reasons. Only the owner calls it, no job and no tool of an agent."
@@ -102,6 +110,8 @@ decisions:
     - ontic.sentry.assigned
     - ontic.sentry.sent
     - ontic.sentry.answered
+    - ontic.sentry.worker
+    - ontic.sentry.narrow
     - ontic.sentry.active
     - ontic.sentry.clock
     - ontic.sentry.question

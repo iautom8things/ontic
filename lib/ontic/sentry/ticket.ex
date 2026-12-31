@@ -145,7 +145,7 @@ defmodule Ontic.Sentry.Ticket do
     attrs = %{
       title: "Sentry issue #{row.short_id}",
       description: """
-      #{Ask.about(row, link)}
+      #{Ask.about(row, link)}#{note(row)}
 
       Ontic opened this ticket, since the issue has nobody yet. It closes it when the issue was fixed and stayed quiet.
 
@@ -190,6 +190,9 @@ defmodule Ontic.Sentry.Ticket do
 
     for issue <- [row.sentry_issue_id | issues], do: Facts.marker(link, issue)
   end
+
+  defp note(%{answer: %{"note" => "" <> _ = note}}), do: "\n\nThe PM's note: #{note}"
+  defp note(_none), do: ""
 
   defp toward(link, %{ticket_want: :open} = row, %{"status" => "closed"}, saved),
     do: ran(Bw.reopen(@actor, row.ticket_board, row.ticket_id, links: false), link, saved)

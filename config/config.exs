@@ -109,6 +109,10 @@ config :ontic, Ontic.Events,
     "slack" => Ontic.Events.Slack
   }
 
+# This Ontic sends the questions of a Sentry watch, so its owner can end the shadow
+# (ontic.sentry.active).
+config :ontic, Ontic.Sentry, sends: true
+
 # Configure esbuild (the version is required)
 config :esbuild,
   version: "0.25.4",
