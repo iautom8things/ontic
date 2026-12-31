@@ -8,6 +8,19 @@ enum MenuBuilder {
   private static let undo = item("Undo", Selector(("undo:")), key: "z")
   private static let redo = item("Redo", Selector(("redo:")), key: "z", modifiers: [.command, .shift])
 
+  private static let annotate = item(
+    "Annotate Page", #selector(MainWindowController.snapPage(_:)), key: Core.annotateKey.key,
+    modifiers: [.command, .shift])
+
+  /// The owner can change this key on the page, which then says which one it is.
+  static func setAnnotateKey(_ key: Core.MenuKey) {
+    var modifiers: NSEvent.ModifierFlags = [.command]
+    if key.shift { modifiers.insert(.shift) }
+    if key.option { modifiers.insert(.option) }
+    annotate.keyEquivalent = key.key
+    annotate.keyEquivalentModifierMask = modifiers
+  }
+
   // AppKit disables actions targeting the parent of a modal sheet. Give
   // the sheet the standard selectors so its field editor validates them.
   static func routeEditsToPage(_ active: Bool) {
@@ -68,9 +81,7 @@ enum MenuBuilder {
         [
           item("Reload Page", #selector(MainWindowController.reloadPage(_:)), key: "r"),
           .separator(),
-          item(
-            "Annotate Page", #selector(MainWindowController.snapPage(_:)), key: "s",
-            modifiers: [.command, .shift]),
+          annotate,
           item(
             "Comment on a Part", #selector(MainWindowController.commentOnPart(_:)), key: ""),
           .separator(),

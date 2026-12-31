@@ -11,7 +11,7 @@ defmodule OnticWeb.PageSnap do
   dispatches: Annotate page at the end of every context menu, a right click
   anywhere else (#page-ctx-menu, which leads with Open in a new tab and Copy
   link on a link and with Copy image, Open and Download on an image, and in an open thread has its Settle, Snooze and Archive),
-  Cmd+Shift+S, and Cmd K, the phone's More sheet and Ontic.app's View menu. With `part` it turns on the picker first
+  its shortcut (Cmd+Shift+S until the owner changes it), and Cmd K, the phone's More sheet and Ontic.app's View menu. With `part` it turns on the picker first
   (priv/parts/picker.js, ontic.web.shell.req.page_picker), and the part they
   tap comes back named in the annotator, boxed in the picture.
 
@@ -434,9 +434,10 @@ defmodule OnticWeb.PageSnap do
           group={:page}
           separated={@menu.href != nil or @menu.image != nil or @acts != []}
           icon="hero-camera-mini"
+          action="annotate"
           on_pick={snap_page()}
         >
-          Annotate page
+          <span class="min-w-0 flex-1">Annotate page</span>
         </:item>
         <:item
           id="page-ctx-part"

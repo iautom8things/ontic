@@ -569,6 +569,9 @@ defmodule OnticWeb.PartComponents do
             this.comment(e.target)
           }, {signal})
           window.addEventListener("click", e => this.link(e), {signal, capture: true})
+          // Annotate page and the shortcuts end a pick in the widget.
+          for (const type of ["ontic:snap", "ontic:stop-picking"])
+            window.addEventListener(type, () => { if ("picking" in this.el.dataset) this.picking(false) }, {signal})
           this.handleEvent("widget:focus", ({wall}) => this.focus(wall))
           this.owner = this.el.dataset.owner
           this.sync()

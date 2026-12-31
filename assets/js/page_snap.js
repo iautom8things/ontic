@@ -84,13 +84,7 @@ export const PageSnap = {
     })
     // They closed it. What they drew stays, to bring back from the next one.
     this.handleEvent("annotator:closed", () => drawings.opened.set(null))
-    // The shell leaves every key to an expanded widget, which has no use for
-    // this one.
-    window.addEventListener("keydown", e => {
-      if (!root.dataset.picking || e.repeat || e.altKey || !e.shiftKey || !(e.metaKey || e.ctrlKey) || e.code !== "KeyS") return
-      e.preventDefault()
-      this.begin()
-    }, options)
+    window.addEventListener("ontic:stop-picking", () => { if (this.stopPick) this.stop() }, options)
     // After every list's own listener has had the click: one that
     // opened its menu prevented the browser's, and ends with
     // Annotate page itself. A text field, selected text and Shift
@@ -193,7 +187,9 @@ export const PageSnap = {
     await frames()
   },
   async begin({element = null, widget = null, quote = null} = {}) {
-    if (this.busy || this.stopPick || document.getElementById("annotator")) return
+    if (this.busy || document.getElementById("annotator")) return
+    // Annotate page while they pick ends the pick and takes the whole page.
+    if (this.stopPick) this.stop()
     this.busy = true
     try {
       await this.settled()

@@ -45,6 +45,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
   }
 
   private static let menuHandlerName = "onticMenu"
+  // Its presence tells the page that the menu follows the key of Annotate page.
+  private static let shortcutsHandlerName = "onticShortcuts"
   private var menuState: [String: Bool] = [:]
 
   let baseURL: URL
@@ -104,6 +106,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     let handler = WeakScriptMessageHandler(self)
     configuration.userContentController.add(handler, name: Core.recoveryHandlerName)
     configuration.userContentController.add(handler, name: Self.menuHandlerName)
+    configuration.userContentController.add(handler, name: Self.shortcutsHandlerName)
     for name in [Self.snapHandlerName, Self.notifyHandlerName] {
       configuration.userContentController.addScriptMessageHandler(
         handler, contentWorld: .page, name: name)
@@ -390,6 +393,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     menuState = [:]
+    // A page from before the setting says nothing, and its key is the first one.
+    MenuBuilder.setAnnotateKey(Core.annotateKey)
     guard let url = webView.url, url.absoluteString != "about:blank" else { return }
     recovery = nil
     retryAttempt = 0
@@ -510,6 +515,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let state = message.body as? [String: Bool]
       else { return }
       menuState = state
+      return
+    }
+
+    if message.name == Self.shortcutsHandlerName {
+      guard message.frameInfo.isMainFrame, recovery == nil,
+        case .allow = Core.navigationDecision(for: webView.url, base: baseURL),
+        let keys = message.body as? [String: String],
+        let annotate = keys["annotate"].flatMap(Core.menuKey)
+      else { return }
+      MenuBuilder.setAnnotateKey(annotate)
       return
     }
 

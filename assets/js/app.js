@@ -11,6 +11,7 @@ import topbar from "../vendor/topbar"
 import {observeCode} from "./highlight.js"
 import {Annotator} from "./annotator.js"
 import {Ink} from "./ink.js"
+import {ShortcutKeys} from "./shortcuts.js"
 import {PageSnap, TopLayer} from "./page_snap.js"
 import {Comeback} from "./comeback.js"
 import {PushAside} from "./push_aside.js"
@@ -791,7 +792,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     // Phoenix also asks with no page, for the socket's address, where a long list would not fit.
     ...(page && {open_trees: openTrees(), kept: keptQuestions(), workbench_room: workbenchRoom()}),
   }),
-  hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, Ink, TopLayer, Comeback, Annotator, PushAside, Trees},
+  hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, ShortcutKeys, Ink, TopLayer, Comeback, Annotator, PushAside, Trees},
   sessionStorage: tabStorage,
   // Show all is theirs: a patch to a streaming reply keeps the fence open.
   // Keep viewport-gated animation play-state across morphdom updates.

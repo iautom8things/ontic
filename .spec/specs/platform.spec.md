@@ -1695,7 +1695,8 @@ decisions:
     Read helper_limit as helper_cap, including batch edits. Keep helper_limit on disk.
     Store other explicit limits in private.limits so release 7074a0bac can still edit
     settings after rollback. That release ignores these limits and preserves them
-    for the next upgrade. Carry unknown stored keys through edits but reject new unknown inputs.
+    for the next upgrade. Changed keyboard shortcuts lie there too, and any map of them is
+    accepted, since the shell reads past a key it does not know. Carry unknown stored keys through edits but reject new unknown inputs.
     A permanent approval commits the decision and any increase together.
     It preserves a higher limit and all unrelated settings.
     Settings shall validate typed workspace and project edits, serialize writes

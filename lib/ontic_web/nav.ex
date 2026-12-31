@@ -69,6 +69,7 @@ defmodule OnticWeb.Nav do
     ProjectLive,
     SessionComponents,
     SessionLive,
+    ShortcutsLive,
     UpdatesLive,
     UsageLive
   }
@@ -312,6 +313,15 @@ defmodule OnticWeb.Nav do
       icon_mini: "hero-adjustments-horizontal-mini"
     },
     %{
+      key: :shortcuts,
+      place: :settings,
+      tab: "shortcuts",
+      label: "Keyboard shortcuts",
+      path: "/settings/shortcuts",
+      icon: "hero-command-line",
+      icon_mini: "hero-command-line-mini"
+    },
+    %{
       key: :services,
       place: :settings,
       tab: "services",
@@ -468,6 +478,7 @@ defmodule OnticWeb.Nav do
       via: "matrix-first-:n"
     },
     "/settings/services" => %{place: :settings, via: "settings-nav-services"},
+    "/settings/shortcuts" => %{place: :settings, via: "settings-nav-shortcuts"},
     "/schedules/commands/:id" => %{place: :schedules, via: "command-open-:id"},
     # A linked machine's command, from its row on /schedules.
     "/instances/:instance/schedules/commands/:id" => %{
@@ -802,6 +813,7 @@ defmodule OnticWeb.Nav do
   def active(UpdatesLive, _action, _params), do: :updates
   def active(SettingsLive, _action, _params), do: :settings
   def active(ServicesLive, _action, _params), do: :settings
+  def active(ShortcutsLive, _action, _params), do: :settings
   def active(LinkedSettingsLive, _action, _params), do: :settings
   def active(DomainsLive, _action, _params), do: :domains
   def active(AgentLive, _action, _params), do: :agents
@@ -945,6 +957,9 @@ defmodule OnticWeb.Nav do
 
   def crumbs(ServicesLive, _action, _params),
     do: setting_crumbs(setting(:settings, "services"))
+
+  def crumbs(ShortcutsLive, _action, _params),
+    do: setting_crumbs(setting(:settings, "shortcuts"))
 
   def crumbs(view, action, params) do
     case active(view, action, params) do

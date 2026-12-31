@@ -8159,7 +8159,8 @@ defmodule OnticWeb.ThreadLive.Remote do
         id="header-diff-toggle"
         icon="hero-code-bracket-square"
         label="Diff"
-        title="Diff (⌘⇧D)"
+        title="Diff"
+        data-key-hint="diff"
         phx-click="toggle_diff"
         class="max-desk:hidden @max-sm:hidden"
       />

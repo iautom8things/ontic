@@ -193,6 +193,7 @@ defmodule OnticWeb.Live.Shell do
         Phoenix.PubSub.subscribe(Ontic.PubSub, HostTelemetry.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Repo.Watch.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, OnticWeb.Restarting.topic())
+        Ontic.Settings.Resolve.subscribe_shortcuts()
 
         socket =
           if static_changed?(socket), do: push_event(socket, "static:changed", %{}), else: socket
@@ -551,6 +552,11 @@ defmodule OnticWeb.Live.Shell do
   defp handle_info({:update_everywhere, state}, socket) do
     OnticWeb.UpdateButton.put(state)
     {:halt, socket}
+  end
+
+  defp handle_info(:shortcuts_changed, socket) do
+    OnticWeb.ShortcutsSheet.refresh()
+    {if(socket.view == OnticWeb.ShortcutsLive, do: :cont, else: :halt), socket}
   end
 
   # The banner says it, and reads nothing.

@@ -318,6 +318,7 @@ UI copy is prose to the owner. Write it the way they would say it.
 - Option labels stay short; the rule goes in the help line.
 - Back buttons name where they go.
 - Never put information only in a hover title. Phones have no hover.
+- The key of an action comes from `OnticWeb.Shortcuts`. Draw it with `<.shortcut_key action="annotate" hint />`, or `action="annotate"` on a menu item, and give a tooltip `data-key-hint="diff"` beside its label. Never write such a key by hand: the owner can change it, and off a Mac it reads Ctrl.
 - A hint that names keys (Enter, Shift Enter, ⌘, ⌥) follows the test that makes Return add a line: it carries `phone-keys:hidden`, the variant for html's `data-phone-keys`, which app.js sets on a touch phone in either orientation and the composer hooks read. An iPad sends on Enter, so it keeps its hints.
 - A count after text sits in its own badge: `<.badge>`, orange for what waits on them, `tone={:quiet}` (well) for the rest, such as a digest filter chip's count. A label that ends in a time never runs into its count.
 - Prose reads in the page's sans: an agent's instructions are prose, not code. Mono is for commands, paths, ids and diffs.

@@ -516,11 +516,17 @@ defmodule OnticWeb.ShellComponentsTest do
 
     keys = OnticWeb.HookSource.read!("lib/ontic_web/components/shell_components.ex", ".Keys")
     assert keys =~ ~s|document.documentElement.dataset.cmdHeld = "true"|
-    assert keys =~ ~s|window.dispatchEvent(new CustomEvent("ontic:toggle-diff"))|
-    assert keys =~ ~s|window.dispatchEvent(new CustomEvent("ontic:toggle-sidebar"))|
+    # Each changeable action has something to do.
+    for %{id: id} <- OnticWeb.Shortcuts.actions(),
+        not String.starts_with?(id, ["go_", "focus_", "row_", "search"]) do
+      assert keys =~ ~s|case "#{id}":|
+    end
+
+    assert keys =~ ~s|say("ontic:toggle-diff")|
+    assert keys =~ ~s|say("ontic:toggle-sidebar")|
     assert keys =~ ~s|dispatchEvent(new CustomEvent("ontic:toggle-draft"))|
-    assert keys =~ ~s|window.dispatchEvent(new CustomEvent("ontic:toggle-inspector"))|
-    assert keys =~ ~s|new CustomEvent("ontic:composer-action"|
+    assert keys =~ ~s|say("ontic:toggle-inspector")|
+    assert keys =~ ~s|say("ontic:composer-action"|
     assert keys =~ ~s|new CustomEvent("ontic:open-import-cli", {cancelable: true})|
     # Holding Cmd numbers the rows the digits open, and nothing else counts them.
     assert keys =~ "const rows = this.visibleRailRows().slice(0, 9)"

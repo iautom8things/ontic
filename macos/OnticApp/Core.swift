@@ -98,6 +98,32 @@ enum Core {
     cli ?? validURL(environment["ONTIC_URL"]) ?? validURL(defaultsValue) ?? defaultURL
   }
 
+  // MARK: The key of Annotate Page
+
+  struct MenuKey: Equatable, Sendable {
+    var key: String
+    var shift = false
+    var option = false
+  }
+
+  static let annotateKey = MenuKey(key: "s", shift: true)
+
+  /// A key as the page writes it, "mod+shift+s", or nil when no menu item can hold it. A sign
+  /// carries its Shift already, as Zoom In's + does.
+  static func menuKey(_ text: String) -> MenuKey? {
+    var parts = text.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+    guard parts.first == "mod", let last = parts.popLast() else { return nil }
+    let held = parts.dropFirst()
+    guard held.allSatisfy({ $0 == "alt" || $0 == "shift" }) else { return nil }
+
+    let named = [
+      "plus": "+", "arrowup": "\u{F700}", "arrowdown": "\u{F701}",
+      "arrowleft": "\u{F702}", "arrowright": "\u{F703}",
+    ]
+    guard let key = named[last] ?? (last.count == 1 ? last : nil) else { return nil }
+    return MenuKey(key: key, shift: held.contains("shift"), option: held.contains("alt"))
+  }
+
   // MARK: Origins and navigation
 
   static func effectivePort(_ url: URL) -> Int? {
