@@ -299,10 +299,10 @@ defmodule Ontic.Workers.StartTest do
 
     assert ref == right["ticket"]
 
-    assert OnticWeb.TicketComponents.live_worker("bw-11", t.boards["left"]).ticket_ref ==
+    assert OnticWeb.TicketComponents.live_worker("bw-11", %{path: t.boards["left"]}).ticket_ref ==
              left["ticket"]
 
-    assert OnticWeb.TicketComponents.live_worker("bw-11", t.boards["right"]).ticket_ref ==
+    assert OnticWeb.TicketComponents.live_worker("bw-11", %{path: t.boards["right"]}).ticket_ref ==
              right["ticket"]
 
     assert {:error, "Ambiguous" <> _} = Workers.start(Workers.owner(), "bw-11")

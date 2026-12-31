@@ -526,11 +526,13 @@ defmodule OnticWeb.Peer.ReadControllerTest do
         workdir: home
       })
 
-    assert %{"project" => "board-" <> _} =
+    assert %{"project" => "board-" <> _, "domain" => "personal"} =
              read("/peer/v1/tickets/bw-7?board_key=#{key.(home)}") |> json_response(200)
 
     allow!(["personal"])
-    assert %{"project" => nil} = read("/peer/v1/tickets/bw-7") |> json_response(200)
+
+    assert %{"project" => nil, "domain" => "personal"} =
+             read("/peer/v1/tickets/bw-7") |> json_response(200)
 
     File.rm!(Ontic.Instances.peers_path())
     assert read("/peer/v1/tickets/bw-7") |> json_response(403)

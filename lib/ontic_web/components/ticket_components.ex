@@ -6,6 +6,7 @@ defmodule OnticWeb.TicketComponents do
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
   alias Ontic.Bw.Store
+  alias Ontic.Fleet.{Remote, Tickets}
   alias Ontic.Repos.{Catalog, GitMeta}
   alias Ontic.Stamp
   alias OnticWeb.{AskTicket, DomainFocus, Glyphs, Markdown}
@@ -1180,11 +1181,23 @@ defmodule OnticWeb.TicketComponents do
   def label_options(labels), do: [{"Any label", ""} | Enum.map(labels, &{&1, &1})]
 
   @doc """
-  The worker running on a ticket on `board_path`: queued, starting or with
-  a live session, else nil. A ticket's detail and its row's menu read it.
+  The worker running on a ticket of `board`: queued, starting or with
+  a live session, else nil. A ticket's detail and its row's menu read it. For a board of a
+  linked machine it is the one there, as that machine's last snapshot has it.
   """
-  @spec live_worker(String.t(), String.t()) :: Ontic.Workers.Worker.t() | nil
-  def live_worker(ref, board_path) do
+  @spec live_worker(String.t(), map()) :: Ontic.Workers.Worker.t() | Remote.item() | nil
+  def live_worker(ref, %{machine: name, slug: slug}) do
+    {^name, board} = Tickets.split(slug)
+
+    with %{board: on} = worker when on in [nil, board] <-
+           Remote.live_worker(ref, peers: List.wrap(Ontic.Fleet.Store.get(name))) do
+      worker
+    else
+      _none -> nil
+    end
+  end
+
+  def live_worker(ref, %{path: board_path}) do
     with %{status: status, ticket_ref: handle} = worker <-
            Ontic.Bw.TicketKey.worker(board_path, ref),
          true <- status in [:queued, :starting] || Ontic.Runtime.live?({:worker, handle}) do
@@ -1212,8 +1225,8 @@ defmodule OnticWeb.TicketComponents do
       ref: ref,
       path: path,
       start:
-        if !board[:machine] and ticket["status"] != "closed" and
-             live_worker(ref, board.path) == nil do
+        if board[:way] in [nil, :direct] and ticket["status"] != "closed" and
+             live_worker(ref, board) == nil do
           "/workers?" <> URI.encode_query(start: "worker", ticket: ref, board: board.slug)
         end
     }
@@ -1428,11 +1441,11 @@ defmodule OnticWeb.TicketComponents do
         show_ref={@panel}
       />
       <div
-        :if={@panel || !@board[:machine] || github_url(@github)}
+        :if={@panel || @worker || @board[:way] in [nil, :direct] || github_url(@github)}
         class="flex flex-wrap items-center gap-2"
       >
         <.button
-          :if={!@worker && !@board[:machine]}
+          :if={!@worker && @board[:way] in [nil, :direct]}
           id="ticket-start-worker"
           navigate={~p"/workers?#{%{start: "worker", ticket: @ticket["id"], board: @board.slug}}"}
           size="sm"
@@ -1442,7 +1455,7 @@ defmodule OnticWeb.TicketComponents do
         <.button
           :if={@worker && !worker_waiting?(@worker)}
           id="ticket-worker"
-          navigate={~p"/chat/#{@worker.ticket_ref}"}
+          navigate={worker_thread(@worker)}
           size="sm"
         >
           Open worker thread
@@ -1452,7 +1465,7 @@ defmodule OnticWeb.TicketComponents do
         <.button
           :if={@worker && worker_waiting?(@worker)}
           id="ticket-worker"
-          navigate={"/workers#worker-" <> @worker.ticket_ref}
+          navigate={"/workers#worker-" <> worker_card(@worker)}
           size="sm"
         >
           Open worker
@@ -1460,10 +1473,10 @@ defmodule OnticWeb.TicketComponents do
         <.lamp
           :if={@worker && worker_waiting?(@worker)}
           id="ticket-worker-state"
-          kind={if(@worker.status == :starting, do: "live", else: "quiet")}
+          kind={if(worker_status(@worker) == :starting, do: "live", else: "quiet")}
           variant={:text}
         >
-          {worker_state_text(@worker)}
+          {worker_state_text(worker_status(@worker), @worker)}
         </.lamp>
         <.button
           :if={@panel}
@@ -1627,10 +1640,29 @@ defmodule OnticWeb.TicketComponents do
     """
   end
 
-  defp worker_waiting?(worker), do: worker.status in [:queued, :starting]
+  defp worker_waiting?(worker), do: worker_status(worker) in [:queued, :starting]
 
-  defp worker_state_text(%{status: :starting}), do: "Worker starting"
-  defp worker_state_text(_queued), do: "Worker queued, all #{Ontic.Workers.cap()} slots busy"
+  # A worker here, or an item of `Ontic.Fleet.Remote.workers/1`.
+  defp worker_status(%{instance: _name, state: "queued"}), do: :queued
+  defp worker_status(%{instance: _name, state: "starting"}), do: :starting
+  defp worker_status(%{instance: _name}), do: :live
+  defp worker_status(%{status: status}), do: status
+
+  defp worker_thread(%{instance: name, ref: ref}), do: Remote.thread_path(name, ref)
+  defp worker_thread(%{ticket_ref: ref}), do: ~p"/chat/#{ref}"
+
+  defp worker_card(%{instance: _name, key: key}), do: key
+  defp worker_card(%{ticket_ref: ref}), do: ref
+
+  defp worker_state_text(:starting, _worker), do: "Worker starting"
+
+  defp worker_state_text(:queued, %{instance: _name, cap: cap}) when not is_integer(cap),
+    do: "Worker queued"
+
+  defp worker_state_text(:queued, worker) do
+    cap = if is_map_key(worker, :instance), do: worker.cap, else: Ontic.Workers.cap()
+    "Worker queued, all #{cap} slots busy"
+  end
 
   @doc "A ticket status as a word, such as \"In progress\"."
   def status_word(status), do: status |> status() |> elem(1)

@@ -1722,7 +1722,12 @@ defmodule OnticWeb.WorkersLive do
     Ontic.HostCatalog.look()
     template = Agents.current_version(Agents.get("worker"))
     ref = if is_binary(params["ticket"]), do: String.trim(params["ticket"]), else: ""
-    slug = params["board"]
+    # A board of a linked machine names that machine, where the lookup and the start go.
+    {machine, slug} =
+      case Ontic.Fleet.Tickets.split(params["board"]) do
+        {name, _board} -> {name, nil}
+        nil -> {socket.assigns.local, params["board"]}
+      end
 
     repos = Catalog.list()
 
@@ -1744,7 +1749,7 @@ defmodule OnticWeb.WorkersLive do
       title: "",
       brief: "",
       local: socket.assigns.local,
-      machine: socket.assigns.local,
+      machine: machine,
       auto?: false,
       sent: nil,
       suggest: nil,
@@ -1844,7 +1849,8 @@ defmodule OnticWeb.WorkersLive do
             project: nil,
             project_slug: ticket["project"],
             board_key: ticket["board_key"],
-            board: ticket["board"]
+            board: ticket["board"],
+            domain: Enum.find([:work, :personal], &(Atom.to_string(&1) == ticket["domain"]))
           }
         else
           {:failed, @wrong_board}
@@ -1923,7 +1929,7 @@ defmodule OnticWeb.WorkersLive do
   defp setup_picker(%{machine: machine, local: local} = setup, _filter) when machine != local do
     setup_form(%{setup | rows: remote_rows(setup)})
     |> then(fn setup ->
-      setup_form(%{setup | pick: default_pick(setup, setup.rows, nil)})
+      setup_form(%{setup | pick: default_pick(setup, setup.rows, domain_there(setup.found))})
     end)
   end
 
@@ -1939,6 +1945,10 @@ defmodule OnticWeb.WorkersLive do
     pick = default_pick(setup, rows, project)
     setup_form(%{setup | rows: rows, pick: pick})
   end
+
+  # The domain of a ticket on another machine. An older Ontic there does not say it.
+  defp domain_there(%{domain: domain}), do: domain
+  defp domain_there(_found), do: nil
 
   # The owner's own pick stays while the rows offer it. Until they make one, the
   # template's login gives way to one that fits the work's domain.

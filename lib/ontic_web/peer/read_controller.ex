@@ -2202,6 +2202,8 @@ defmodule OnticWeb.Peer.ReadController do
     case lookup_ticket(key_focus, ref, params["board_key"]) do
       {:ok, ticket} ->
         key = Ontic.Bw.Identity.peer_key(ticket.board)
+        # A link with one domain hears that one, also where a project of the other has the ticket.
+        domain = if key_focus == :all, do: Workers.ticket_domain(ticket), else: key_focus
 
         if is_nil(key) or (params["board_key"] != nil and params["board_key"] != key) do
           conn |> put_status(503) |> json(%{error: "Could not verify the selected board."})
@@ -2212,6 +2214,7 @@ defmodule OnticWeb.Peer.ReadController do
             "description" => ticket.description,
             "board" => ticket.board,
             "board_key" => key,
+            "domain" => domain,
             "project" =>
               if(ticket.project && login_visible?(ticket.project.domain, key_focus),
                 do: ticket.project.slug
