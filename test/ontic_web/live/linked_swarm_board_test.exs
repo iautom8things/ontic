@@ -400,8 +400,9 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
 
     view |> element("#swarm-stop") |> render_click()
     view |> element("#swarm-stop-now") |> render_click()
+    # The board is read every few seconds. A read during the stop shows Delete before the answer.
+    assert eventually(fn -> render(view) =~ "Stopped the swarm on annex." end, 5_000)
     shown?(view, "#swarm-delete")
-    assert render(view) =~ "Stopped the swarm on annex."
     assert Repo.get(Swarm, c.swarm.id).status == :stopped
     refute has_element?(view, "#swarm-input")
 
