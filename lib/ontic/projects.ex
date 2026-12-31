@@ -243,9 +243,13 @@ defmodule Ontic.Projects do
       {:write, changeset, held?} ->
         autonomy_changed? = Map.has_key?(changeset.changes, :autonomy)
 
-        # What a linked machine sees of the project can depend on these (Ontic.Projects.Shared).
+        # What a linked machine sees of the project can depend on these (Ontic.Projects.Shared),
+        # and its lists show the name and whether it is pinned.
         told? =
-          Enum.any?([:autonomy, :lead_agent_id, :domain], &is_map_key(changeset.changes, &1))
+          Enum.any?(
+            [:autonomy, :lead_agent_id, :domain, :name, :rail_pinned],
+            &is_map_key(changeset.changes, &1)
+          )
 
         result =
           Ledger.transact(

@@ -775,7 +775,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
              ] =
                shared(snapshot, "leads")
 
-      assert Map.keys(lead) == ~w(domain lead name shared slug)
+      assert Map.keys(lead) == ~w(domain lead name rail_pinned shared slug)
       rows = shared(snapshot, "agents")
       assert c.thread.id in Enum.map(rows, & &1["slug"])
 

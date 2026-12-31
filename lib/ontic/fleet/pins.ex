@@ -1,8 +1,8 @@
 defmodule Ontic.Fleet.Pins do
   @moduledoc """
   Which projects of linked machines stand in this machine's sidebar
-  (ontic.web.project.req.linked_pin). Each does until the owner unpins it here, so only those
-  have a row. Nothing of it goes to the other machine.
+  (ontic.web.project.req.linked_pin): those pinned on their own machine, until the owner pins or
+  unpins one here. Only such a one has a row, and nothing of it goes to the other machine.
   """
   use Ontic, :schema
 
@@ -16,34 +16,36 @@ defmodule Ontic.Fleet.Pins do
   schema "unpinned_linked_projects" do
     field :instance, :string
     field :slug, :string
+    field :pinned, :boolean, default: false
     timestamps(updated_at: false)
   end
 
-  @doc "The projects that the owner unpinned."
-  @spec unpinned() :: MapSet.t(project())
-  def unpinned, do: MapSet.new(Repo.all(from p in __MODULE__, select: {p.instance, p.slug}))
+  @doc "The projects that the owner pinned or unpinned here, each with whether it is pinned."
+  @spec chosen() :: %{project() => boolean()}
+  def chosen,
+    do: Map.new(Repo.all(from p in __MODULE__, select: {{p.instance, p.slug}, p.pinned}))
 
-  @spec pinned?(project()) :: boolean()
-  def pinned?({instance, slug}),
-    do: not Repo.exists?(from p in __MODULE__, where: p.instance == ^instance and p.slug == ^slug)
+  @doc "Whether a project stands in the sidebar here. `there?` says whether it is pinned on its machine."
+  @spec pinned?(project(), boolean()) :: boolean()
+  def pinned?({instance, slug}, there?) do
+    here =
+      Repo.one(
+        from p in __MODULE__,
+          where: p.instance == ^instance and p.slug == ^slug,
+          select: p.pinned
+      )
 
-  @doc "Pins or unpins a project. Every open page draws its sidebar again."
-  @spec pin(project(), boolean()) :: :ok
-  def pin({instance, slug}, true) do
-    Repo.delete_all(from p in __MODULE__, where: p.instance == ^instance and p.slug == ^slug)
-    tell(instance)
+    if here == nil, do: there?, else: here
   end
 
-  def pin({instance, slug}, false) do
-    Repo.insert!(%__MODULE__{instance: instance, slug: slug},
-      on_conflict: :nothing,
+  @doc "Pins or unpins a project here. Every open page draws its sidebar again."
+  @spec pin(project(), boolean()) :: :ok
+  def pin({instance, slug}, pinned?) do
+    Repo.insert!(%__MODULE__{instance: instance, slug: slug, pinned: pinned?},
+      on_conflict: {:replace, [:pinned]},
       conflict_target: [:instance, :slug]
     )
 
-    tell(instance)
-  end
-
-  defp tell(instance) do
     Phoenix.PubSub.broadcast(Ontic.PubSub, Peer.topic(), {:fleet_changed, instance, :snapshot})
   end
 end

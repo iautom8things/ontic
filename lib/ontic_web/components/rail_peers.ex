@@ -18,10 +18,10 @@ defmodule OnticWeb.RailPeers do
   def peer_projects(peers) do
     projects = Remote.projects(peers)
     here = projects |> Enum.map(&{&1.instance, &1.slug}) |> OnticWeb.ProjectLive.Linked.here()
-    unpinned = if projects == [], do: MapSet.new(), else: Pins.unpinned()
+    chosen = if projects == [], do: %{}, else: Pins.chosen()
 
     for p <- projects, key = {p.instance, p.slug} do
-      Map.merge(p, %{here?: here[key] == p.slug, pinned?: key not in unpinned})
+      Map.merge(p, %{here?: here[key] == p.slug, pinned?: Map.get(chosen, key, p.pinned_there?)})
     end
   end
 

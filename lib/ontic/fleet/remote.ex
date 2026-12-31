@@ -2037,10 +2037,12 @@ defmodule Ontic.Fleet.Remote do
   end
 
   @doc """
-  The projects a peer's snapshot names — from its workers, explicit `projects`
-  list, agents, waiting items and the projects it shares — one each, for the rail and /projects:
-  `%{key, instance, slug, name, pm, opened?, path, down, domain}`, where `opened?` says that the
-  owner opened it for a link that has not its domain.
+  The projects of the linked machines, one each, for the rail and /projects:
+  `%{key, instance, slug, name, pm, opened?, pinned_there?, path, down, domain}`, where `opened?`
+  says that the owner opened it for a link that has not its domain. The snapshot's `leads` list
+  every one that the link may see and whether that machine's own sidebar has it. An older Ontic
+  does not say the latter, and there a project is listed once a worker, an agent or a waiting
+  item names it, as pinned.
   """
   @spec projects([map()]) :: [item()]
   def projects(peers \\ Store.list()) do
@@ -2060,8 +2062,8 @@ defmodule Ontic.Fleet.Remote do
   end
 
   @doc """
-  The project `slug` of the machine `instance`, or nil. `projects/1` holds only those with a
-  worker, a waiting item or an agent that names it, and the list of leads has them all.
+  The project `slug` of the machine `instance`, or nil. The list of leads has them all, and
+  `projects/1` holds of an older Ontic only those that something there names.
   """
   @spec project(String.t(), String.t()) ::
           %{name: String.t(), domain: :work | :personal | nil} | nil
@@ -2092,7 +2094,8 @@ defmodule Ontic.Fleet.Remote do
       Map.merge(project, %{
         name: present(entry["name"]) || project.slug,
         pm: pm,
-        opened?: entry["shared"] == true
+        opened?: entry["shared"] == true,
+        pinned_there?: entry["rail_pinned"] != false
       })
     end
   end
@@ -2119,12 +2122,13 @@ defmodule Ontic.Fleet.Remote do
         project_item(peer.name, slug, down, domain(peer, item))
       end
 
-    # What a machine shares over a link for one domain is in its list of leads.
-    shared =
-      for %{"shared" => true, "slug" => "" <> _ = slug} = entry <- List.wrap(snapshot["leads"]),
+    # What a machine shares over a link for one domain is there with an older Ontic too.
+    from_leads =
+      for %{"slug" => "" <> _ = slug} = entry <- List.wrap(snapshot["leads"]),
+          entry["shared"] == true or is_map_key(entry, "rail_pinned"),
           do: project_item(peer.name, slug, down, domain(peer, entry))
 
-    explicit ++ from_agents ++ from_waiting ++ shared
+    explicit ++ from_agents ++ from_waiting ++ from_leads
   end
 
   defp project_entry(peer, %{"slug" => slug} = entry) when is_binary(slug),

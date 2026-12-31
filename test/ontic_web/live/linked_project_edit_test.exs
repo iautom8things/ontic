@@ -37,7 +37,7 @@ defmodule OnticWeb.LinkedProjectEditTest do
 
     snapshot =
       Map.merge(FleetStub.snapshot(), %{
-        "leads" => [Map.put(entry, "lead", nil)],
+        "leads" => [entry |> Map.put("lead", nil) |> Map.merge(opts[:listed] || %{})],
         "capabilities" => Map.new(caps, &{&1, true})
       })
 
@@ -229,20 +229,31 @@ defmodule OnticWeb.LinkedProjectEditTest do
   end
 
   @tag spec: "ontic.web.project.req.linked_pin"
+  test "one that is not pinned there can be pinned here", c do
+    annex!(c.project, listed: %{"rail_pinned" => false})
+    view = there!(c.conn, c.project)
+    assert has_element?(view, "#remote-head-pin[aria-label='Pin to sidebar']")
+    click(view, "#remote-head-pin")
+    assert has_element?(view, "#remote-head-pin[aria-label='Unpin from sidebar']")
+    assert Pins.pinned?({"annex", c.project.slug}, false)
+  end
+
+  @tag spec: "ontic.web.project.req.linked_pin"
   test "Pin and its Undo stay on this machine", c do
     annex!(c.project)
     key = {"annex", c.project.slug}
     view = there!(c.conn, c.project)
     assert has_element?(view, "#remote-head-pin[aria-label='Unpin from sidebar']")
     click(view, "#remote-head-pin")
-    refute Pins.pinned?(key)
+    refute Pins.pinned?(key, true)
     assert has_element?(view, "#remote-head-pin[aria-label='Pin to sidebar']")
     click(view, "#toast-info-undo")
-    assert Pins.pinned?(key)
+    assert Pins.pinned?(key, true)
     assert has_element?(view, "#remote-head-pin[aria-label='Unpin from sidebar']")
 
     :ok = Pins.pin(key, false)
-    assert Pins.pinned?({"other", c.project.slug})
+    assert Pins.pinned?({"other", c.project.slug}, true)
+    refute Pins.pinned?({"other", c.project.slug}, false)
     :ok = Pins.pin(key, false)
 
     assert has_element?(
