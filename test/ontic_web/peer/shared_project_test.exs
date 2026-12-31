@@ -375,7 +375,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
     test "gets the councils and the changed files of a turn, each by its name", c do
       alias OnticWeb.ThreadLive.{Remote, RemoteDiff}
-      edited = %{files: ["#{c.folder}/plan.md", "/srv/other/x"], count: 2, adds: 1, dels: 0}
+      edited = %{files: ["shared/plan.md"], count: 1, adds: 1, dels: 0}
 
       entries = [
         %{
@@ -383,6 +383,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
           "type" => "run",
           "label" => "Read",
           "edited" => edited,
+          "edited_paths" => ["#{c.folder}/plan.md"],
           "command" => "ls"
         },
         %{

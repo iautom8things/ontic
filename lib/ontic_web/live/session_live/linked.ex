@@ -10,7 +10,7 @@ defmodule OnticWeb.SessionLive.Linked do
 
   alias OnticWeb.Markdown
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
-  alias OnticWeb.ThreadLive.{RemoteFact, Thread}
+  alias OnticWeb.ThreadLive.{RemoteDiff, RemoteFact, Thread}
 
   @by %{"owner" => :owner, "agent" => :agent, "peer" => :peer, "system" => :system}
 
@@ -87,7 +87,7 @@ defmodule OnticWeb.SessionLive.Linked do
       "command" => turn.command?,
       "replied" => turn.replied?,
       "reply_at" => turn.reply_at,
-      "entries" => entries
+      "entries" => RemoteDiff.without_paths(entries)
     })
   end
 

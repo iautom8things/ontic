@@ -93,13 +93,23 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
   @doc """
   The JSON `entries` with only the changed files that are in `root`, each by its path there, and none
   without a `root`. A turn can edit anywhere on the machine, and its diff shows that folder alone.
+
+  It goes by the whole path alone. The names a page shows are cut to two parts, so `plans/x.md` can
+  be in any project. A file with no whole path, or a turn with one, is left out. The lines are of
+  all files of the turn, so they go only when all of them do.
   """
   @spec within([map()], Path.t() | nil) :: [map()]
   def within(entries, root) do
     Enum.map(entries, fn
-      %{"edited" => %{files: files} = edited} = entry ->
-        files = for file <- files, path = root && relative(file, root), do: path
-        edited = if files != [], do: %{edited | files: files, count: length(files)}
+      %{"edited" => %{} = edited} = entry ->
+        all = entry["edited_paths"] || []
+        files = for file <- all, path = root && relative(file, root), do: path
+        lines = if length(files) == length(all), do: %{}, else: %{adds: 0, dels: 0}
+
+        edited =
+          if files != [],
+            do: edited |> Map.merge(%{files: files, count: length(files)}) |> Map.merge(lines)
+
         %{entry | "edited" => edited}
 
       entry ->
@@ -107,9 +117,19 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
     end)
   end
 
+  @doc """
+  The JSON `entries` as a link gets them. The whole paths of a turn's files name folders of this
+  machine, so they are for `within/2` alone and never leave it.
+  """
+  @spec without_paths([map()]) :: [map()]
+  def without_paths(entries), do: Enum.map(entries, &Map.delete(&1, "edited_paths"))
+
   defp relative(file, root) do
-    path = file |> Path.expand(root) |> Path.relative_to(root)
-    if Path.type(path) == :relative, do: path
+    with :absolute <- Path.type(file),
+         path = file |> Path.expand() |> Path.relative_to(root),
+         :relative <- Path.type(path),
+         do: path,
+         else: (_outside_or_unknown -> nil)
   end
 
   @doc "The folder of `thread` that a link which serves `only` one domain may read, or nil."

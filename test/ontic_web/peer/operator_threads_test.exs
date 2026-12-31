@@ -419,6 +419,34 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     FleetStreamAdapter.stop(stream)
   end
 
+  for domains <- [[:work], [:work, :personal]] do
+    @tag spec: "ontic.access.req.shared_project"
+    test "the stream of a link for #{inspect(domains)} names a changed file without its folder",
+         %{s: s} do
+      FleetStub.link!("homebox", unquote(domains))
+      id = start!(s.pm)
+      await_event(id, {:session_started, _})
+      stream = open_stream("triage-pm")
+      await_sse("page", "Triage PM")
+
+      input = %{file_path: "/srv/trees/harbor/plans/beds.md", content: "one\n"}
+
+      events = [
+        %{event: "tool_started", call_id: "c-beds", name: "Write", input: input},
+        %{event: "tool_updated", call_id: "c-beds", status: "completed", output: "Written."}
+      ]
+
+      file = Path.join(Ontic.TestTmp.dir!("beds-replay"), "beds.jsonl")
+      File.write!(file, Enum.map_join(events, "\n", &Jason.encode!/1))
+      :ok = Runtime.send_message(id, "m-beds", "!replay #{file}\n!reply Done.")
+
+      sent = "entries" |> await_sse(~s("files":["plans/beds.md"])) |> Jason.encode!()
+      refute sent =~ "edited_paths"
+      refute sent =~ "/srv/trees/harbor"
+      FleetStreamAdapter.stop(stream)
+    end
+  end
+
   @tag spec: "ontic.web.threads.req.linked_since"
   test "the page says when they last saw the thread and what happened since", %{s: s} do
     visit = ~U[2026-12-09 08:00:00.000000Z]

@@ -910,7 +910,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     "agent" => ~w(id type at text head answer done reply facts),
     "sent" => ~w(id type at text sender),
     "system" => ~w(id type at text),
-    "run" => ~w(id type at head answer label),
+    "run" => ~w(id type at head answer evidence tests),
     "shown" => ~w(id type at what)
   }
   # What of `takes` and of a finished run a link gets besides that sees changed files and councils.
@@ -920,7 +920,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   @doc """
   What event `name` of a thread's stream says to a link with one domain that the owner opened
   the thread's project to (ontic.access.req.shared_project): what people and agents wrote, and
-  whether a turn runs, with the owner's files, those `files` names. The calls, the work of
+  whether a turn runs, with the owner's files, those `files` names. The line of a turn does not say that it changed files. The calls, the work of
   subagents, the side chat, other files and the login stay on this machine, and so does an
   event that is not named here (nil). A link whose `shares` are `:files` also gets the councils
   and the files that a turn changed.
@@ -1003,6 +1003,20 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp opened_entry(%{"type" => "council"} = entry, _files, _words),
     do: entry |> RemoteCouncil.opened_json() |> Map.delete("panes")
+
+  # The line of a turn counts the files alone that go along with it.
+  defp opened_entry(%{"type" => "run"} = entry, _files, _words) do
+    tests = tests(entry["tests"])
+
+    label =
+      joined([
+        entry["evidence"],
+        tests && ThreadComponents.tests_words(tests),
+        entry["edited"] && ThreadComponents.edited_words(entry["edited"])
+      ])
+
+    entry |> Map.drop(~w(evidence tests)) |> Map.put("label", label)
+  end
 
   defp opened_entry(entry, _files, _words), do: entry
 
@@ -1173,7 +1187,9 @@ defmodule OnticWeb.ThreadLive.Remote do
           "asked" => asked,
           "bare" => bare?,
           "tests" => tests_json(ThreadComponents.turn_tests(run)),
-          "edited" => ThreadComponents.turn_diff_stats(run)
+          "edited" => ThreadComponents.turn_diff_stats(run),
+          # For `RemoteDiff.within/2`. `RemoteDiff.without_paths/1` takes it out for every link.
+          "edited_paths" => Ontic.Activity.edited_paths(run[:calls] || [])
         })
         |> Map.merge(turn_json(run))
       ],

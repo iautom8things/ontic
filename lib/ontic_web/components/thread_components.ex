@@ -6222,15 +6222,19 @@ defmodule OnticWeb.ThreadComponents do
     end
   end
 
-  defp edited_words(%{count: count}), do: "Edited #{count} #{plural("file", count)}"
+  @doc "How many files `turn_diff_stats/1` counted, in words."
+  @spec edited_words(%{count: pos_integer()}) :: String.t()
+  def edited_words(%{count: count}), do: "Edited #{count} #{plural("file", count)}"
 
   defp tests_kind({:passed, false}), do: "done"
   defp tests_kind({:failed, _edited?}), do: "stuck"
   defp tests_kind(_tests), do: "quiet"
 
-  defp tests_words({:unread, _edited?}), do: "Tests ran, result not seen"
-  defp tests_words({verdict, false}), do: "Last tests #{verdict}"
-  defp tests_words({verdict, true}), do: "Last tests #{verdict}, files edited since"
+  @doc "What `turn_tests/1` found, in words."
+  @spec tests_words({Ontic.Activity.Tests.verdict(), boolean()}) :: String.t()
+  def tests_words({:unread, _edited?}), do: "Tests ran, result not seen"
+  def tests_words({verdict, false}), do: "Last tests #{verdict}"
+  def tests_words({verdict, true}), do: "Last tests #{verdict}, files edited since"
 
   @doc """
   What a finished turn came to, on its evidence line, here and on the page of a linked machine's
