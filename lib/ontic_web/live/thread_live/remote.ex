@@ -7051,8 +7051,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   def refused?({:ok, {_asked, _text, {:error, reason}}}), do: reason not in @away
   def refused?({:exit, _reason}), do: true
 
-  defp refused({:ok, {:error, reason}}, instance), do: refused_text(reason, instance)
-  defp refused(_exit, instance), do: refused_text(:timeout, instance)
+  @doc "Why `instance` did not do what an async call asked, in words."
+  @spec refused(term(), String.t()) :: String.t()
+  def refused({:ok, {:error, reason}}, instance), do: refused_text(reason, instance)
+  def refused(_exit, instance), do: refused_text(:timeout, instance)
 
   defp refused_text(reason, instance) when reason in [:offline, :timeout],
     do: "#{instance} did not answer. Try again once it is back."
@@ -7886,6 +7888,9 @@ defmodule OnticWeb.ThreadLive.Remote do
                     close={home(@remote)}
                     call_href={activity?(@remote) && (&activity_path(@remote, entry.id, &1))}
                     diff={@diff?}
+                    there={
+                      %{instance: @remote.instance, slug: @remote.slug, reads?: activity?(@remote)}
+                    }
                   />
                   <PrComponents.inline_receipt
                     :if={entry.type == :pull_request and entry.group != nil}
@@ -9277,6 +9282,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   attr :close, :string, required: true, doc: "closes Activity, from the line of the open turn"
   attr :call_href, :any, default: nil, doc: "opens one call of it there"
   attr :diff, :boolean, required: true
+  attr :there, :map, required: true, doc: "where the text of a message it sent is read"
 
   # A finished turn on the other machine, drawn as on that machine's own page: whom it wrote to,
   # the failed call that ended it, what its evidence holds and what it came to.
@@ -9304,7 +9310,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           · {@entry.answer.note}
         </span>
       </p>
-      <.call_line :for={call <- @entry.sent} call={call} />
+      <.call_line :for={call <- @entry.sent} call={call} there={@there} />
       <.call_line :if={@entry.pinned} call={@entry.pinned} href={@call_href} pinned />
       <div
         :if={@entry.label || @tally || @entry.edited || @entry.tests || @entry.questions > 0}

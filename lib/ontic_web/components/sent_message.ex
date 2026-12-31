@@ -2,13 +2,16 @@ defmodule OnticWeb.SentMessage do
   @moduledoc """
   The line of one outgoing message. Closed it says to whom, and whether it was read. A tap opens
   it: Open thread first, then when it was read, then the text, which is read from the sender's
-  call only now. A linked thread sends no text, so its line says so.
+  call only now. The line of a linked thread asks that machine for the one call, over a link
+  that may see the calls of the thread.
   """
   use OnticWeb, :live_component
 
   alias Ontic.{Messages, Repo}
   alias Ontic.Stamp
-  alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.ThreadLive.{Remote, Thread}
+
+  @unread "The text cannot be read from here."
 
   @impl true
   def update(assigns, socket) do
@@ -22,15 +25,53 @@ defmodule OnticWeb.SentMessage do
 
   @impl true
   def handle_event("toggle", _, socket) do
-    a = socket.assigns
-    body = if !a.open, do: read(a.call)
-    {:noreply, assign(socket, open: !a.open, full: false, body: body)}
+    socket = assign(socket, open: !socket.assigns.open, full: false, body: nil)
+    {:noreply, if(socket.assigns.open, do: read_text(socket), else: socket)}
   end
+
+  # The text of a linked thread is here already. One of this machine is read again.
+  def handle_event("more", _, %{assigns: %{there: %{}, body: %{}}} = socket),
+    do: {:noreply, assign(socket, full: !socket.assigns.full)}
 
   def handle_event("more", _, socket) do
     a = socket.assigns
     body = if a.open, do: read(a.call)
     {:noreply, assign(socket, body: body, full: !a.full && body != nil)}
+  end
+
+  # The words of a line that was closed meanwhile are not kept.
+  @impl true
+  def handle_async(:text, _result, %{assigns: %{open: false}} = socket), do: {:noreply, socket}
+
+  def handle_async(:text, result, socket) do
+    body =
+      case result do
+        {:ok, {:ok, %{"input" => %{"text" => "" <> _ = text}} = call}} when text != "" ->
+          if call["input_truncated"] != true, do: body(text)
+
+        {:ok, {:ok, _call}} ->
+          nil
+
+        {:ok, {:error, why}} when why in [:gone, :not_found] ->
+          nil
+
+        failed ->
+          Remote.refused(failed, socket.assigns.there.instance)
+      end
+
+    {:noreply, assign(socket, body: body)}
+  end
+
+  defp read_text(%{assigns: %{there: nil, call: call}} = socket),
+    do: assign(socket, body: read(call))
+
+  defp read_text(%{assigns: %{there: %{reads?: false} = there}} = socket),
+    do: assign(socket, body: "The text stays on #{there.instance}.")
+
+  defp read_text(%{assigns: %{there: %{instance: instance, slug: slug}, call: call}} = socket) do
+    socket
+    |> assign(body: :reading)
+    |> start_async(:text, fn -> Ontic.Fleet.Remote.get_call(instance, slug, call.call_id) end)
   end
 
   @doc false
@@ -54,14 +95,18 @@ defmodule OnticWeb.SentMessage do
          true <- is_binary(text) and text != "" and raw[:truncated?] != true,
          ^id <- Messages.result_id(output),
          %{tool: ^tool} <- Ontic.Activity.call(name, input) do
-      {preview, rest} = String.split_at(text, 280)
-      %{preview: preview, rest: rest}
+      body(text)
     else
       _ -> nil
     end
   end
 
   defp read(_), do: nil
+
+  defp body(text) do
+    {preview, rest} = String.split_at(text, 280)
+    %{preview: preview, rest: rest}
+  end
 
   defp complete_call(session, call_id) do
     case Ontic.Runtime.Session.call_detail(session.id, call_id) do
@@ -75,6 +120,11 @@ defmodule OnticWeb.SentMessage do
   defp read_words(%{read_at: at}), do: "Read #{Stamp.stamp(at)}"
   defp read_words(_call), do: nil
 
+  # An agent that the link may not know comes without its session and its machine, and its line
+  # has nothing to open.
+  defp asks(%{reads?: true}, call), do: call.recipient_id || call.recipient_instance
+  defp asks(_there, _call), do: nil
+
   @impl true
   def render(assigns) do
     call = assigns.call
@@ -83,7 +133,9 @@ defmodule OnticWeb.SentMessage do
     assigns =
       assign(assigns,
         read: read,
-        opens?: (call[:send_source] || assigns.path || read) != nil
+        opens?: (call[:send_source] || assigns.path || read || asks(assigns.there, call)) != nil,
+        text: if(is_map(assigns.body), do: assigns.body),
+        words: if(assigns.body == nil, do: @unread, else: is_binary(assigns.body) && assigns.body)
       )
 
     ~H"""
@@ -122,10 +174,13 @@ defmodule OnticWeb.SentMessage do
           Open thread
         </.button>
         <p :if={@read} class="text-graphite">{@read}</p>
-        <p :if={!@body} class="text-graphite">The text cannot be read from here.</p>
-        <p :if={@body} class="whitespace-pre-wrap wrap-anywhere" phx-no-format>{@body.preview}{if @full, do: @body.rest, else: if(@body.rest != "", do: "…")}</p>
+        <p :if={@body == :reading} role="status" class="flex items-center gap-2 text-graphite">
+          <.spinner size="sm" /> Reading the text from {@there.instance}
+        </p>
+        <p :if={@words} class="text-graphite">{@words}</p>
+        <p :if={@text} class="whitespace-pre-wrap wrap-anywhere" phx-no-format>{@text.preview}{if @full, do: @text.rest, else: if(@text.rest != "", do: "…")}</p>
         <.button
-          :if={@body && @body.rest != ""}
+          :if={@text && @text.rest != ""}
           size="xs"
           intent={:tertiary}
           phx-click="more"

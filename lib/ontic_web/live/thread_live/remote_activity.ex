@@ -442,7 +442,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     end
 
     live = id && Live.call_detail(id, call_id)
-    whole? = live != nil and (live[:truncated?] != true or live.status in [:running, :waiting])
+    cut? = live != nil and (live[:truncated?] == true or live[:input_truncated?] == true)
+    whole? = live != nil and (!cut? or live.status in [:running, :waiting])
 
     case if(whole?, do: nil, else: stored.()) do
       %{} = tool -> tool |> Entries.stored_raw() |> raw_json(from)
@@ -460,6 +461,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     %{
       "name" => raw.name,
       "input" => raw[:input],
+      "input_truncated" => raw[:input_truncated?] == true,
       "output" => piece,
       "truncated" => raw[:truncated?] == true or next != nil,
       "size" => size,

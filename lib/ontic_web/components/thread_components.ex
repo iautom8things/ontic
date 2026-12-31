@@ -7646,6 +7646,10 @@ defmodule OnticWeb.ThreadComponents do
   attr :run_line, :boolean, default: false
   attr :hold, :map, default: nil
 
+  attr :there, :map,
+    default: nil,
+    doc: "the linked thread a message stands in: `instance`, `slug`, and `reads?` for its calls"
+
   attr :fold, :boolean,
     default: false,
     doc: "a routine call folds under Quiet and Zen while its list is closed (`activity_fold/1`)"
@@ -7677,7 +7681,13 @@ defmodule OnticWeb.ThreadComponents do
       data-outbox={@call[:recipient_state] && @call.recipient_state.kind}
       class="min-w-0 break-words"
     >
-      <.live_component module={OnticWeb.SentMessage} id={@id <> "-message"} call={@call} path={@path}>
+      <.live_component
+        module={OnticWeb.SentMessage}
+        id={@id <> "-message"}
+        call={@call}
+        path={@path}
+        there={@there}
+      >
         <%= if @instance || @call[:recipient_state] do %>
           <.remote_sent call={@call} instance={@instance} />
         <% else %>
