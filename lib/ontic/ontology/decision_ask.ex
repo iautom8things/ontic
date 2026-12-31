@@ -58,7 +58,11 @@ defmodule Ontic.Ontology.DecisionAsk do
         if map["does"] in [nil, ""],
           do: base,
           else:
-            Map.put(base, "act", Map.put(Map.take(map, ~w(machines board)), "do", map["does"]))
+            Map.put(
+              base,
+              "act",
+              Map.put(Map.take(map, ~w(machines board thread)), "do", map["does"])
+            )
 
       _ ->
         nil

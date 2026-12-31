@@ -183,7 +183,9 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
     end
   end
 
-  defp away(record) do
+  @doc "What of the conversation a move to another machine takes along, in words."
+  @spec away(Thread.t()) :: String.t()
+  def away(record) do
     case Away.comes(record) do
       :all ->
         "The whole conversation comes along."
@@ -198,6 +200,15 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
         "No conversation comes along."
     end
   end
+
+  @doc """
+  What a move to another machine changes for the thread's timers and for a project it leads,
+  `name` being its project there.
+  """
+  @spec changes(Thread.t(), String.t() | nil) :: [String.t()]
+  def changes(record, name),
+    do:
+      Enum.filter([watches(Away.watches(record)), away_caution(record, name, nil)], &is_binary/1)
 
   defp watches(0), do: nil
   defp watches(1), do: "Its timer stays here with the old thread."
