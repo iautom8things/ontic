@@ -3,7 +3,8 @@ import {answerLostTaps} from "./lost_tap.js"
 
 // Runs in the head before the first paint, so the rail draws with the width
 // (ontic.web.shell.req.rail_width), the split and the fold this browser keeps
-// (ontic.web.shell.req.rail_split). The rail's hooks write all three.
+// (ontic.web.shell.req.rail_split), and the machines' fold
+// (ontic.web.shell.req.machine_strip). The rail's hooks write all four.
 try {
   const root = document.documentElement
   const width = Number(localStorage.getItem("ontic:rail-width"))
@@ -21,6 +22,7 @@ try {
   const share = Number(localStorage.getItem("ontic:rail-projects"))
   if (share > 0 && share <= 100) root.style.setProperty("--o-rail-projects", share + "%")
   if (localStorage.getItem("ontic:rail-projects-fold") === "folded") root.dataset.railProjects = "folded"
+  if (localStorage.getItem("ontic:rail-machines-fold") === "folded") root.dataset.railMachines = "folded"
 } catch { /* storage blocked */ }
 
 // Update and Retry answer first, and keep their tap for themselves.
