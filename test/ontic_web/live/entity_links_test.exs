@@ -264,7 +264,7 @@ defmodule OnticWeb.EntityLinksTest do
           |> LazyHTML.query("#entries a[data-entity=pull]"),
         do:
           {LazyHTML.text(LazyHTML.query(a, ".md-entity-title")),
-           LazyHTML.text(LazyHTML.query(a, ".md-entity-meta"))}
+           String.trim(LazyHTML.text(LazyHTML.query(a, ".md-entity-meta")))}
   end
 
   @tag spec: "ontic.web.threads.req.pull_links"
@@ -336,7 +336,7 @@ defmodule OnticWeb.EntityLinksTest do
             |> LazyHTML.query("#entries a[data-entity=card]"),
           do:
             {LazyHTML.text(LazyHTML.query(a, ".md-entity-title")),
-             LazyHTML.text(LazyHTML.query(a, ".md-entity-meta"))}
+             String.trim(LazyHTML.text(LazyHTML.query(a, ".md-entity-meta")))}
     end
 
     assert cards.() == [{"Refund amount", "#{card.ref}, waits for you"}, {card.ref, ""}]
