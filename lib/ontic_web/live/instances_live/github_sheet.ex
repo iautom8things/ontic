@@ -165,6 +165,7 @@ defmodule OnticWeb.InstancesLive.GithubSheet do
         desk={:drawer}
         close={JS.push("close", target: @myself)}
         pad={false}
+        class="max-desk:max-h-sheet"
         role="dialog"
         aria-labelledby="github-sheet-title"
       >

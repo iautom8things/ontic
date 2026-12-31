@@ -230,6 +230,7 @@ defmodule OnticWeb.ProjectComponents do
       desk={:drawer}
       key={if @there, do: @there <> @entry.id, else: @entry.repo_key}
       pad={false}
+      class="max-desk:max-h-sheet"
       role="dialog"
       aria-labelledby="repo-sheet-title"
     >
