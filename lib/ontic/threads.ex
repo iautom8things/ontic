@@ -971,17 +971,18 @@ defmodule Ontic.Threads do
   @doc """
   Tells every rail and list to read thread `id`'s rows again, and its open
   pages to read the thread, after a write they did not make, such as Ontic's
-  model naming it.
+  model naming it. Inside a transaction the word waits for the commit: who read
+  before it would see the old row and hear nothing more.
   """
-  @spec changed(String.t()) :: :ok | {:error, term()}
+  @spec changed(String.t()) :: :ok
   def changed(id) do
-    Phoenix.PubSub.broadcast(
-      Ontic.PubSub,
-      Ontic.Agents.Presence.topic(),
-      {:thread_changed, {:thread, id}}
-    )
+    rows = Ontic.Agents.Presence.topic()
+    page = topic(id)
 
-    tucked(id)
+    Repo.after_commit(fn ->
+      Phoenix.PubSub.broadcast(Ontic.PubSub, rows, {:thread_changed, {:thread, id}})
+      Phoenix.PubSub.broadcast(Ontic.PubSub, page, {:thread_tucked, id})
+    end)
   end
 
   @doc "The topic where a thread that got another project goes out as `{:thread_moved, id}`."
