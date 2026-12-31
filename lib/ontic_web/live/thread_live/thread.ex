@@ -34,7 +34,7 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   require Logger
 
-  alias Ontic.{Agents, Context, Domains, Harness, Holds, Logins, Repo, Runtime, Usage}
+  alias Ontic.{Activity, Agents, Context, Domains, Harness, Holds, Logins, Repo, Runtime, Usage}
   alias Ontic.Agents.{Agent, Icon, Presence, Version}
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.Grok.Store, as: GrokStore
@@ -1839,7 +1839,7 @@ defmodule OnticWeb.ThreadLive.Thread do
       from t in Turn,
         where: t.session_id in ^ids,
         order_by: [asc: t.started_at],
-        select: map(t, [:session_id, :seq, :by, :started_at, :ended_at])
+        select: map(t, [:session_id, :seq, :by, :started_at, :ended_at, :plan])
 
     turns =
       case bounds do
@@ -1853,6 +1853,77 @@ defmodule OnticWeb.ThreadLive.Thread do
 
     Repo.all(turns)
   end
+
+  @doc """
+  The runs of a page's `entries` with the step list their turn ended with, from `turns`
+  (`message_turns/2`). A run that has one keeps it.
+  """
+  @spec put_plans([map()], [map()]) :: [map()]
+  def put_plans(entries, turns) do
+    if Enum.any?(turns, & &1.plan) do
+      Enum.map(entries, fn
+        %{type: :run, plan: []} = run ->
+          turn = recorded_turn(run, turns)
+          steps = turn && Activity.plan_steps(%{"plan" => turn.plan})
+          %{run | plan: steps || []}
+
+        entry ->
+          entry
+      end)
+    else
+      entries
+    end
+  end
+
+  @doc "The one of `turns`, a thread's oldest first, that `run` came from, or nil."
+  @spec recorded_turn(map(), [map()]) :: map() | nil
+  def recorded_turn(%{turn_key: {id, seq}}, turns),
+    do: Enum.find(turns, &(&1.session_id == id and &1.seq == seq))
+
+  def recorded_turn(%{session_id: id, turn_seq: seq}, turns)
+      when is_binary(id) and is_integer(seq),
+      do: Enum.find(turns, &(&1.session_id == id and &1.seq == seq))
+
+  def recorded_turn(%{turn_seq: seq} = run, turns) when is_integer(seq) do
+    case Enum.filter(turns, &(&1.seq == seq)) do
+      [turn] -> turn
+      matches -> turn_at(run, matches)
+    end
+  end
+
+  def recorded_turn(run, turns), do: turn_at(run, turns)
+
+  defp turn_at(run, turns) do
+    case run.at do
+      %DateTime{microsecond: {_, precision}} = at ->
+        # A queued turn starts at the preceding reply's end. The end
+        # stamp belongs to the reply, even if we render it after dequeue.
+        unit = timestamp_unit(precision)
+
+        Enum.find(turns, fn turn ->
+          turn.ended_at && DateTime.compare(DateTime.truncate(turn.ended_at, unit), at) == :eq
+        end) ||
+          Enum.find(Enum.reverse(turns), fn turn ->
+            start = DateTime.truncate(turn.started_at, unit)
+            finish = turn.ended_at && DateTime.truncate(turn.ended_at, unit)
+
+            DateTime.compare(start, at) != :gt and
+              (is_nil(finish) or DateTime.compare(finish, at) != :lt)
+          end)
+
+      nil when is_integer(run.turn) and run.turn > 0 ->
+        turns
+        |> Enum.filter(&(&1.by in [:owner, :system, :peer]))
+        |> Enum.at(run.turn - 1)
+
+      nil ->
+        nil
+    end
+  end
+
+  defp timestamp_unit(0), do: :second
+  defp timestamp_unit(precision) when precision <= 3, do: :millisecond
+  defp timestamp_unit(_precision), do: :microsecond
 
   @doc "Whether live session `session_id` has taken message id `message_id` already."
   @spec taken?(String.t(), String.t()) :: boolean()

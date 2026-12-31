@@ -1458,6 +1458,15 @@ defmodule Ontic.Runtime.Session.Core do
 
   defp stop_detail(_s, _stop), do: nil
 
+  # The last step list of the turn, newest first in the ring.
+  defp last_plan(%{ring: ring}) do
+    Enum.find_value(ring, fn
+      %{event: {:plan, %{steps: steps}}} -> steps
+      %{event: {:tool_started, %{call: call}}} -> call[:plan_steps]
+      _event -> nil
+    end)
+  end
+
   defp helper_text?(%{event: {:text_delta, %{text: text}}}) when is_binary(text),
     do: String.trim(text) != ""
 
@@ -1493,6 +1502,7 @@ defmodule Ontic.Runtime.Session.Core do
          seq: turn.seq,
          stop_reason: to_string(stop),
          stop_detail: stop_detail(s, stop),
+         plan: last_plan(s),
          ended_at: now,
          usage: turn.usage,
          tools: turn.counts
@@ -1962,6 +1972,7 @@ defmodule Ontic.Runtime.Session.Core do
            %{
              seq: s.turn.seq,
              stop_reason: to_string(reason),
+             plan: last_plan(s),
              ended_at: now,
              usage: s.turn.usage,
              tools: s.turn.counts

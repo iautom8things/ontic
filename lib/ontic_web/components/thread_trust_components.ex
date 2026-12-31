@@ -954,28 +954,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         phx-hook=".PlanSteps"
         class="relative mt-1.5 hidden max-h-72 gap-1 overflow-y-auto overscroll-contain border-t border-line pt-2 pb-1"
       >
-        <li
+        <.plan_step
           :for={{step, idx} <- Enum.with_index(@steps)}
           id={"#{@id}-step-#{idx}"}
-          data-status={step.status}
-          class="flex min-w-0 items-start gap-2 text-meta"
-        >
-          <span
-            :if={step.status == :in_progress}
-            class="mt-0.5 grid size-4 shrink-0 place-items-center"
-          >
-            <.spinner size="sm" />
-          </span>
-          <.icon
-            :if={step.status != :in_progress}
-            name={step_icon(step.status)}
-            class={["mt-0.5 size-4 shrink-0", step_icon_tone(step.status)]}
-          />
-          <span class={["min-w-0 flex-1 wrap-anywhere", step_text(step.status)]}>{step.content}</span>
-          <span :if={step.status in [:failed, :skipped]} class="shrink-0 text-ink-2">
-            {if step.status == :failed, do: "Failed", else: "Skipped"}
-          </span>
-        </li>
+          step={step}
+        />
       </ol>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".PlanSteps">
         // The step the agent is on comes into view when the list opens and when the agent
@@ -996,6 +979,71 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         }
       </script>
     </div>
+    """
+  end
+
+  @doc """
+  The step list a finished turn ended with, on top of its Activity
+  (ontic.web.threads.req.kept_plan). A step that was open stays open and does not turn.
+  """
+  attr :steps, :list, required: true
+  attr :id, :string, required: true
+
+  def plan_kept(assigns) do
+    ~H"""
+    <section id={@id} class="grid min-w-0 gap-1">
+      <h3 class="text-meta font-semibold text-ink">{plan_end(@steps)}</h3>
+      <ol class="grid gap-1">
+        <.plan_step
+          :for={{step, idx} <- Enum.with_index(@steps)}
+          id={"#{@id}-step-#{idx}"}
+          step={step}
+          over
+        />
+      </ol>
+    </section>
+    """
+  end
+
+  @doc ~s(How far a finished turn got: "Plan 4 of 4", or "Stopped at step 3 of 5".)
+  @spec plan_end([Ontic.Activity.plan_step()]) :: String.t()
+  def plan_end(steps) do
+    total = length(steps)
+
+    if Enum.any?(steps, &(&1.status in [:in_progress, :pending])) do
+      at =
+        Enum.find_index(steps, &(&1.status == :in_progress)) ||
+          Enum.find_index(steps, &(&1.status in [:failed, :pending]))
+
+      "Stopped at step #{at + 1} of #{total}"
+    else
+      "Plan #{Enum.count(steps, &(&1.status == :done))} of #{total}"
+    end
+  end
+
+  attr :id, :string, required: true
+  attr :step, :map, required: true
+  attr :over, :boolean, default: false, doc: "its turn is over, so nothing turns"
+
+  defp plan_step(assigns) do
+    ~H"""
+    <li id={@id} data-status={@step.status} class="flex min-w-0 items-start gap-2 text-meta">
+      <span
+        :if={@step.status == :in_progress and not @over}
+        class="mt-0.5 grid size-4 shrink-0 place-items-center"
+      >
+        <.spinner size="sm" />
+      </span>
+      <.icon
+        :if={@step.status != :in_progress or @over}
+        name={step_icon(@step.status)}
+        class={["mt-0.5 size-4 shrink-0", step_icon_tone(@step.status)]}
+      />
+      <span class={["min-w-0 flex-1 wrap-anywhere", step_text(@step.status)]}>{@step.content}</span>
+      <span :if={@step.status in [:failed, :skipped]} class="shrink-0 text-ink-2">
+        {if @step.status == :failed, do: "Failed", else: "Skipped"}
+      </span>
+    </li>
     """
   end
 
@@ -1025,7 +1073,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   defp step_icon(:done), do: "hero-check-circle-mini"
   defp step_icon(:failed), do: "hero-x-circle-mini"
   defp step_icon(:skipped), do: "hero-minus-circle-mini"
-  defp step_icon(:pending), do: "hero-ellipsis-horizontal-circle-mini"
+  defp step_icon(_open), do: "hero-ellipsis-horizontal-circle-mini"
 
   defp step_icon_tone(:done), do: "text-live-ink"
   defp step_icon_tone(:failed), do: "text-ink"

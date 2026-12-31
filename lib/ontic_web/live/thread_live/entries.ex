@@ -506,14 +506,16 @@ defmodule OnticWeb.ThreadLive.Entries do
   the facts those calls wrote, with `subagents: n` only when it ran any,
   or nil when it holds none of them. A call that started one of the
   turn's subagents counts as the subagent, not as a command, and a Code
-  Mode script counts by the calls it ran (`Ontic.Activity.named/1`).
+  Mode script counts by the calls it ran (`Ontic.Activity.named/1`). `plan` is
+  the step list the turn ended with, when it kept one.
   """
   @spec tally(map()) ::
           %{
             required(:refs) => non_neg_integer(),
             required(:commands) => non_neg_integer(),
             required(:facts) => non_neg_integer(),
-            optional(:subagents) => pos_integer()
+            optional(:subagents) => pos_integer(),
+            optional(:plan) => [Activity.plan_step()]
           }
           | nil
   def tally(%{type: :run} = run) do
@@ -530,7 +532,13 @@ defmodule OnticWeb.ThreadLive.Entries do
     }
 
     counts = if subagents > 0, do: Map.put(counts, :subagents, subagents), else: counts
-    if counts.refs + counts.commands + counts.facts + subagents > 0, do: counts
+    plan = Map.get(run, :plan, [])
+
+    cond do
+      plan != [] -> Map.put(counts, :plan, plan)
+      counts.refs + counts.commands + counts.facts + subagents > 0 -> counts
+      true -> nil
+    end
   end
 
   @doc "Calls the thread can show on its work row, pinned line and evidence list."
@@ -1650,7 +1658,8 @@ defmodule OnticWeb.ThreadLive.Entries do
         reply: reply && Map.take(reply, [:id]),
         command: turn[:command],
         subagents: Map.get(turn, :subagents, []),
-        jobs: Map.get(turn, :jobs, [])
+        jobs: Map.get(turn, :jobs, []),
+        plan: Map.get(turn, :plan, [])
       }
       |> Map.merge(Map.take(turn, [:session_id, :turn_seq]))
     end
@@ -2030,7 +2039,8 @@ defmodule OnticWeb.ThreadLive.Entries do
       turn: state.turn,
       command: state.command,
       subagents: Enum.filter(state.turn_work, &agents?/1),
-      jobs: Enum.reject(state.turn_work, &agents?/1)
+      jobs: Enum.reject(state.turn_work, &agents?/1),
+      plan: state.plan
     }
 
     run = ended(turn, at, [:running, :waiting])
