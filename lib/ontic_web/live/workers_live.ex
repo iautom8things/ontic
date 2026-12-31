@@ -122,6 +122,7 @@ defmodule OnticWeb.WorkersLive do
        active_flows: [],
        finished_flows: [],
        expanded_flows: MapSet.new(),
+       shown_flow: nil,
        cancelling_flows: MapSet.new(),
        hidden: 0,
        clock_targets: [],
@@ -154,10 +155,22 @@ defmodule OnticWeb.WorkersLive do
      socket
      |> assign(:instance, instance_param(params["instance"], socket))
      |> assign(:status, OnticWeb.WorkerComponents.status_key(params["status"]))
+     |> show_flow(params["flow"])
      |> reset_index(project)
      |> hold_again()
      |> scope_remote()
      |> then(&if(connected?(&1), do: load_async(&1), else: &1))}
+  end
+
+  # ?flow= opens one flow's card and brings it into view, also when it is not among the newest.
+  defp show_flow(socket, id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} ->
+        socket |> assign(:shown_flow, id) |> update(:expanded_flows, &MapSet.put(&1, id))
+
+      :error ->
+        assign(socket, :shown_flow, nil)
+    end
   end
 
   # ?instance= names this machine or a peer; anything else reads All.
@@ -277,6 +290,7 @@ defmodule OnticWeb.WorkersLive do
     mode = if cursor, do: :refresh, else: :initial
     domain = DomainFocus.wall(socket.assigns.domain_focus)
     status = socket.assigns.status
+    shown = socket.assigns.shown_flow
     loading = make_ref()
 
     socket
@@ -286,7 +300,7 @@ defmodule OnticWeb.WorkersLive do
         Repo.read_many([
           fn -> Workers.index(project_id, cursor, @finished_limit, mode, domain, status) end,
           fn -> Workers.index_counts(project_id) end,
-          fn -> fetch_local_flows(project_id, domain) end
+          fn -> fetch_local_flows(project_id, domain, shown) end
         ])
 
       {loading, {views, raw_counts, local_flows, cursor, domain, status}}
@@ -308,7 +322,7 @@ defmodule OnticWeb.WorkersLive do
       Repo.read_many([
         fn -> Workers.index(project_id, cursor, @finished_limit, mode, domain, status) end,
         fn -> Workers.index_counts(project_id) end,
-        fn -> fetch_local_flows(project_id, domain) end
+        fn -> fetch_local_flows(project_id, domain, socket.assigns.shown_flow) end
       ])
 
     apply_loaded(socket, views, raw_counts, local_flows, cursor, domain, status)
@@ -436,8 +450,9 @@ defmodule OnticWeb.WorkersLive do
 
   defp in_place(_socket, early, stuck, cards), do: {early, stuck, cards, []}
 
-  defp fetch_local_flows(project_id, domain) do
-    runs = Flows.list_runs(project_id: project_id, domain: domain, limit: 20)
+  defp fetch_local_flows(project_id, domain, shown) do
+    newest = Flows.list_runs(project_id: project_id, domain: domain, limit: 20)
+    runs = newest ++ older(shown, newest, domain)
 
     pids =
       runs
@@ -458,6 +473,13 @@ defmodule OnticWeb.WorkersLive do
       end
 
     FlowView.present_list(runs, projects: projects_map)
+  end
+
+  defp older(nil, _newest, _domain), do: []
+
+  defp older(id, newest, domain) do
+    run = if Enum.all?(newest, &(&1.id != id)), do: Flows.get_run(id)
+    if run && domain in [nil, :all, run.domain], do: [run], else: []
   end
 
   # New flows show with the last tick's activity, and the next tick brings theirs.
@@ -483,7 +505,7 @@ defmodule OnticWeb.WorkersLive do
 
   defp load_flows(socket) do
     domain = DomainFocus.wall(socket.assigns.domain_focus)
-    local_flows = fetch_local_flows(project_id(socket), domain)
+    local_flows = fetch_local_flows(project_id(socket), domain, socket.assigns.shown_flow)
 
     socket
     |> assign(local_flows: local_flows)
@@ -555,6 +577,11 @@ defmodule OnticWeb.WorkersLive do
       finished_flows: assigns.finished_flows,
       new_flows: []
     }
+
+  defp shown_card(nil, _machine, _flows), do: nil
+
+  defp shown_card(id, machine, flows),
+    do: Enum.find(flows, &(&1.run_id == id and &1.instance in [nil, machine]))
 
   defp project_id(socket), do: socket.assigns.project && socket.assigns.project.id
 
@@ -2553,6 +2580,12 @@ defmodule OnticWeb.WorkersLive do
           </section>
         </div>
       </.page>
+      <.reveal
+        :if={card = shown_card(@shown_flow, @instance || @local, @active_flows ++ @finished_flows)}
+        id="workers-flow-reveal"
+        target={"workers-flow-" <> card.id}
+        key={card.id}
+      />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".WorkerDraft">
         import {pushAside} from "@/js/push_aside.js"
         export default {

@@ -1314,12 +1314,16 @@ defmodule OnticWeb.ThreadGuard do
   def thread_flows(nil, _opts), do: []
   def thread_flows(%{kind: :worker}, _opts), do: []
 
-  def thread_flows(%{record: %{id: thread_id}}, opts) when is_binary(thread_id) do
+  def thread_flows(%{record: %{id: thread_id}} = thread, opts) when is_binary(thread_id) do
     session_ids = opts |> Keyword.get(:session_id) |> List.wrap() |> Enum.filter(&is_binary/1)
+    project = Map.get(thread, :project)
+    led = if project && project.lead_thread_id == thread_id, do: project.id
 
     Flows.for_thread(
       thread_id,
-      opts |> Keyword.put_new(:limit, 12) |> Keyword.put(:session_ids, session_ids)
+      opts
+      |> Keyword.put_new(:limit, 12)
+      |> Keyword.merge(session_ids: session_ids, project_id: led)
     )
   end
 

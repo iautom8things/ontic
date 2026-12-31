@@ -499,13 +499,33 @@ defmodule Ontic.Threads.Lineage do
       select: %{row: r, total: over(count(r.id))}
   end
 
+  # The one that leads a project hears of every flow that runs in it, whoever started it.
   defp running_flows(key, wall) do
-    from([domain: r] in started_flows(key, wall),
+    from(r in Run,
+      as: :domain,
       where: r.status in ^Run.active_statuses(),
+      where:
+        r.parent_session_id in subquery(askers(key, wall)) or r.project_id in subquery(led(key)),
       order_by: [asc: r.inserted_at]
     )
+    |> of_domain(wall)
     |> Repo.all()
     |> with_phases()
+  end
+
+  # The projects that conversation leads, as `Ontic.Projects.Lead.chat/2` has it.
+  defp led(key) do
+    projects =
+      from p in Project,
+        left_join: t in Thread,
+        on: t.id == p.lead_thread_id and t.project_id == p.id and is_nil(t.archived_at),
+        select: p.id
+
+    case key do
+      "thread:" <> id -> from [p, t] in projects, where: t.id == ^id
+      "chat:" <> id -> from [p, t] in projects, where: p.lead_agent_id == ^id and is_nil(t.id)
+      _worker_or_helper -> from p in projects, where: false
+    end
   end
 
   # A flow with the steps of each stage, which run together.
