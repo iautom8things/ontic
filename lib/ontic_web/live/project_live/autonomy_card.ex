@@ -110,8 +110,8 @@ defmodule OnticWeb.ProjectLive.AutonomyCard do
                   People and agents there read these threads and write to them.
                   You can answer its questions and approvals there.
                   Pictures and files you attach to a message can be opened on both machines.
-                  Starting workers, tickets, memory and all other files stay closed.
-                  In the link to a machine you choose if it also sees changed files and council rooms.
+                  How much a machine gets, you choose in its link: messages alone, also changed files and council rooms, or all of the project and work in it.
+                  With messages alone, starting workers, tickets, memory and all other files stay closed.
                   Everything written in these threads can be read there, also what it says about other projects.
                 </span>
               </span>

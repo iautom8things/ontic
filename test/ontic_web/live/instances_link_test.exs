@@ -267,24 +267,35 @@ defmodule OnticWeb.InstancesLinkTest do
   end
 
   @tag spec: "ontic.access.req.shared_project"
-  test "the sheet does not offer the steps of a turn, and keeps them when the entry has them",
-       %{conn: conn, name: name} do
+  test "the owner lets a link work in shared projects, and takes it back", %{
+    conn: conn,
+    name: name
+  } do
     Ontic.FleetStub.write_key!(name, random_key())
-    entry = %{name: name, enabled: false, allowed_domains: ["work"], shared_projects: "full"}
+    entry = %{name: name, enabled: false, allowed_domains: ["work"]}
     File.write!(Instances.peers_path(), Jason.encode!([entry]))
     File.chmod!(Instances.peers_path(), 0o600)
     {:ok, _peers} = Instances.load_peers()
 
     view = open(conn)
+    change_link(view, name, %{shared_projects: "full"})
+    assert [%{"shared_projects" => "full"}] = entries()
+    assert Instances.shared_projects(name) == :full
+
+    # Another change of the link leaves it.
     change_link(view, name, %{may_call_here: "false"})
     assert [%{"may_call_here" => false, "shared_projects" => "full"}] = entries()
-    assert Instances.shared_projects(name) == :full
 
     view |> element("#peer-instance-#{name}") |> render_click()
     view |> element("#peer-sheet-link") |> render_click()
-    assert has_element?(view, "#link-shared-files")
-    refute has_element?(view, "#link-shared-full")
-    refute has_element?(view, "#link-shared [checked]")
+    assert has_element?(view, "#link-shared-full [checked]")
+
+    assert view |> element("#link-shared-full") |> render() =~
+             "For a project whose work is public."
+
+    view |> form("#link-form", link: %{shared_projects: "messages"}) |> render_change()
+    view |> form("#link-form") |> render_submit()
+    assert Instances.shared_projects(name) == :messages
   end
 
   @tag spec: "ontic.access.req.manages_machine"
