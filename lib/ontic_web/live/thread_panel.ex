@@ -45,7 +45,7 @@ defmodule OnticWeb.ThreadPanel do
   """
   attr :count, :integer, required: true
   attr :open, :boolean, required: true
-  attr :class, :string, default: nil
+  attr :tight, :boolean, default: false, doc: "a header that also names the machine"
 
   def toggle(assigns) do
     ~H"""
@@ -57,13 +57,16 @@ defmodule OnticWeb.ThreadPanel do
       title={words(@count)}
       aria-expanded={to_string(@open)}
       phx-click={if @open, do: close(), else: open(nil)}
-      class={["relative desk:@max-lg:-mx-1", @count == 0 && "max-desk:hidden @max-sm:hidden", @class]}
+      class={["relative desk:@max-lg:-mx-1", @count == 0 && "max-desk:hidden @max-sm:hidden"]}
     >
       <.icon name="hero-inbox-arrow-down" class="size-5 shrink-0" />
-      <%!-- At half a screen it stands on the glyph's corner, so the title keeps its room. --%>
+      <%!-- Where room is short it stands on the glyph's corner, so the title keeps its own. --%>
       <span
         :if={@count > 0}
-        class="inline-flex desk:@max-sm:absolute desk:@max-sm:top-0.5 desk:@max-sm:right-0"
+        class={[
+          "inline-flex desk:@max-sm:absolute desk:@max-sm:top-0.5 desk:@max-sm:right-0",
+          @tight && "max-desk:absolute max-desk:top-0.5 max-desk:right-0"
+        ]}
       >
         <OnticWeb.ShellComponents.badge>{@count}</OnticWeb.ShellComponents.badge>
       </span>

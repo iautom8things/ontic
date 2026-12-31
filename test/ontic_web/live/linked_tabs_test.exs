@@ -80,12 +80,15 @@ defmodule OnticWeb.LinkedTabsTest do
   defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
 
   # annex with this machine's own Triage PM. `tabs` answers a tab, or the real one.
-  defp annex!(tabs \\ fn name -> RemoteTabs.json(Thread.load("triage-pm"), name, :all) end) do
+  defp annex!(
+         tabs \\ fn name -> RemoteTabs.json(Thread.load("triage-pm"), name, :all) end,
+         snapshot \\ %{}
+       ) do
     test = self()
     thread = OnticWeb.ThreadLive.Remote.thread_json(Thread.load("triage-pm"), nil)
     page = %{"thread" => thread, "entries" => [], "cursor" => nil, "status" => "idle"}
 
-    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+    FleetStub.online!("annex", Map.merge(FleetStub.snapshot(), snapshot), fn conn ->
       case {conn.method, String.replace_prefix(conn.request_path, @base, "")} do
         {"GET", "/stream"} ->
           {owner, ref} = conn.private.req_private.ontic_thread
@@ -132,6 +135,35 @@ defmodule OnticWeb.LinkedTabsTest do
   defp tab!(view, name) do
     render_hook(view, "inspect_tab", %{"tab" => name})
     render_async(view)
+  end
+
+  @tag spec: "ontic.web.threads.req.workbench_place"
+  test "on the phone the Workbench button takes Activity's place while something waits", c do
+    off_phone = "[class*='max-desk:hidden']"
+    annex!(fn _name -> 503 end, %{"waiting" => []})
+    {:ok, view, _html} = live(c.conn, @path)
+    assert has_element?(view, "#workbench-toggle#{off_phone}")
+    refute has_element?(view, "#inspector-toggle#{off_phone}")
+    refute has_element?(view, "#thread-more-activity")
+
+    item = %{
+      "id" => "decision-h-31",
+      "kind" => "decision_ask",
+      "group" => "decide",
+      "title" => "Waits",
+      "who" => "Triage PM",
+      "thread" => "triage-pm"
+    }
+
+    Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["waiting"], [item]))
+    {:ok, view, _html} = live(c.conn, @path)
+    assert has_element?(view, "#workbench-toggle[aria-label='Workbench, 1 waiting']")
+    refute has_element?(view, "#workbench-toggle#{off_phone}")
+    assert has_element?(view, "#inspector-toggle#{off_phone}")
+
+    assert has_element?(view, "#thread-more-activity", "Activity")
+    render_hook(view, "inspect_tab", %{"tab" => "evidence"})
+    assert_patch(view, @path <> "?evidence=latest")
   end
 
   test "Ledger shows what annex's thread has, and its buttons run there", c do

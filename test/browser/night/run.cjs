@@ -1449,6 +1449,57 @@ const checks = [
     }
     await page.evaluate(() => localStorage.removeItem("ontic:rail-width"))
   }},
+  // The button with its count takes Activity's place, and More has Activity until nothing waits.
+  // The machine's name gives way first, and never the presence word.
+  {name: "the phone header of a linked thread shows what waits in it", async run({page, open, other, go}) {
+    const title = "Restore test of the backup"
+    await other({say: title, text: "Which shelf is next? Look at every box of the store."})
+    await wait(1500)
+    await open(title, {bare: true})
+    const place = new URL(page.url()).pathname, seen = id => page.locator(id).isVisible()
+    await page.setViewportSize({width: 390, height: 844})
+    await wait(300)
+    must(!await seen("#workbench-toggle") && await seen("#inspector-toggle"), "With nothing waiting the header is not as it was")
+    await other({ask: title, topic: "The crane", question: "Who looks after it from May?"})
+    await page.locator("#workbench-toggle[aria-label='Workbench, 1 waiting']").waitFor({state: "attached"})
+    const wrong = []
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({colorScheme})
+      for (const long of [false, true]) for (const width of [390, 360]) {
+        await page.setViewportSize({width, height: 844})
+        await go(place)
+        await page.locator("#entries[data-thread-ready=true]").waitFor({state: "attached"})
+        if (long) await page.evaluate(() => {
+          document.getElementById("thread-title").textContent = "Restore every copy of the harbour's old ledgers before the spring count"
+          const walk = document.createTreeWalker(document.getElementById("thread-instance"), NodeFilter.SHOW_TEXT)
+          while (walk.nextNode()) if (walk.currentNode.data.includes("buildbox")) walk.currentNode.data = "harbour-workshop-build-machine-two"
+        })
+        await wait(400)
+        const at = [width, colorScheme, long ? "long" : "short"].join("-")
+        await page.locator("#thread-header").screenshot({path: path.join(proof, "waits-header-" + at + ".png")})
+        if (!long) await page.screenshot({path: path.join(proof, "waits-" + at + ".png")})
+        const miss = await page.locator("#thread-header").evaluate(head => {
+          const box = el => el.getBoundingClientRect(), all = ["thread-back", "jump-last-sent", "workbench-toggle", "thread-more-toggle"].map(id => document.getElementById(id))
+          const covered = all.filter(el => { const r = box(el); return !r.width || r.right > innerWidth || !el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) }).map(el => el.id)
+          const state = box(document.getElementById("thread-state")), line = box(document.getElementById("thread-state").parentElement)
+          if (state.right > line.right + 1 || state.right > box(all[1]).left + 1) covered.push("the presence word is cut")
+          if (box(document.getElementById("inspector-toggle")).width) covered.push("Activity is still there")
+          if (document.documentElement.scrollWidth > innerWidth || head.scrollWidth > head.clientWidth) covered.push("it is wider than the phone")
+          return covered.join(", ")
+        })
+        if (miss) wrong.push(at + ": " + miss)
+      }
+    }
+    must(!wrong.length, wrong.join(" | "))
+    await page.locator("#thread-more-toggle").click()
+    await page.locator("#thread-more-activity").click()
+    await page.waitForURL(/evidence=latest/)
+    await page.locator(".o-inspector:visible").first().waitFor()
+    await go(place)
+    await page.locator("#workbench-toggle").click()
+    await page.locator("#thread-workbench[data-state=open]", {hasText: "The crane"}).waitFor()
+    await page.emulateMedia({colorScheme: "light"})
+  }},
   {name: "nothing in the head of a thread lies over its buttons", async run({page, open}) {
     for (const title of ["Read the old books", "Read the bank's books"]) {
       await open(title)
