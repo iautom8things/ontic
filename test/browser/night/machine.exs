@@ -676,6 +676,23 @@ defmodule Ontic.Night.Seed do
     %{}
   end
 
+  # Nothing waits for the owner in this thread any more, whatever the checks before left.
+  def run(%{"quiet" => title}) do
+    id = asker(title).session_id
+
+    for hold <-
+          Repo.all(from h in Holds.Hold, where: h.status == :pending and h.session_id == ^id) do
+      if hold.kind == :decision do
+        context = Ontic.Tools.Context.for_session(Repo.get!(Session, id))
+        {:ok, _} = Ontic.Tools.call(context, "decisions.withdraw", %{"hold" => hold.ref})
+      else
+        {:ok, _} = Holds.deny(:owner, hold)
+      end
+    end
+
+    %{}
+  end
+
   def run(%{"stuck" => title}) do
     project = Projects.get_by_slug("payments-api", as: :owner)
     root = Path.dirname(Ontic.Repo.config()[:database])

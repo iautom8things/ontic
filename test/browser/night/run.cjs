@@ -164,7 +164,16 @@ function hand(page, base) {
     })
   }, text)
   const threads = page.locator("a[data-thread-row]:visible")
-  return {go, rows, key, palette, open, paletteOnTop, fromEnd, inView, threads, composer: page.locator("#composer-input")}
+  // The row of a thread in the sidebar. Others can push it under Show more.
+  const rowOf = async title => {
+    const row = threads.filter({hasText: title}).first(), more = page.locator("#rail-more[aria-expanded=false]")
+    await until(async () => {
+      if (await row.isVisible()) return true
+      if (await more.isVisible()) await more.click()
+    }, "The sidebar has no row " + title)
+    return row
+  }
+  return {go, rows, key, palette, open, paletteOnTop, fromEnd, inView, threads, rowOf, composer: page.locator("#composer-input")}
 }
 
 // A row that needs the owner cuts neither its machine's name nor its state,
@@ -1207,8 +1216,11 @@ const checks = [
     await page.locator("[id^=msg-][id$=-more]").first().click()
     await page.getByText("Send to another agent").first().click()
     await page.getByPlaceholder("Find an agent or thread").filter({visible: true}).fill("Garden lead")
-    const lead = page.locator("[role=dialog]:visible, dialog:visible").getByText("Garden lead").first()
-    await lead.click()
+    // A press while the list still filters would meet a row that moves away.
+    const found = page.locator("#forward-message-targets [role=option]")
+    await until(async () => await found.count() === 1, "The list does not filter")
+    await found.click()
+    await page.locator("#forward-message-targets [aria-selected=true]").waitFor().catch(() => must(false, "The press picked nobody"))
     await page.getByRole("button", {name: "Open Garden lead"}).click()
     await page.waitForURL(/\/instances\/buildbox\/chat\//)
     await page.locator("#composer").getByText("Batch 1 is done.").waitFor()
@@ -1453,13 +1465,16 @@ const checks = [
   // The machine's name gives way first, and never the presence word.
   {name: "the phone header of a linked thread shows what waits in it", async run({page, open, other, go}) {
     const title = "Restore test of the backup"
+    await other({quiet: title})
     await other({say: title, text: "Which shelf is next? Look at every box of the store."})
     await wait(1500)
     await open(title, {bare: true})
     const place = new URL(page.url()).pathname, seen = id => page.locator(id).isVisible()
     await page.setViewportSize({width: 390, height: 844})
     await wait(300)
-    must(!await seen("#workbench-toggle") && await seen("#inspector-toggle"), "With nothing waiting the header is not as it was")
+    // What waits in its project has a count in Activity's place.
+    must(!await seen("#workbench-toggle"), "With nothing waiting the header has the workbench's button")
+    must(await seen("#inspector-toggle") !== await seen("#ledger-attention"), "The header has not one of Activity and the Ledger's count")
     await other({ask: title, topic: "The crane", question: "Who looks after it from May?"})
     await page.locator("#workbench-toggle[aria-label='Workbench, 1 waiting']").waitFor({state: "attached"})
     const wrong = []
@@ -3257,7 +3272,7 @@ const checks = [
     await page.setViewportSize({width: 1000, height: 800})
     await tour()
   }},
-  {name: "drafts outlive a browser that loses them, and it says so once", async run({page, open, go, composer, key, threads}) {
+  {name: "drafts outlive a browser that loses them, and it says so once", async run({page, open, go, composer, key, rowOf}) {
     const title = "Refund report off by one cent"
     const note = page.locator("#composer-stash-note")
     const says = page.locator("#drafts-failing", {hasText: "This app cannot save right now. Copy unsent text, then quit and reopen it."})
@@ -3275,16 +3290,10 @@ const checks = [
     await says.waitFor({timeout: 70000})
     must(JSON.stringify(await main()) === JSON.stringify(before), "The line moved the page")
     await page.screenshot({path: path.join(proof, "drafts-failing.png")})
-    await threads.filter({hasText: "Store money as cents"}).first().click()
+    await (await rowOf("Store money as cents")).click()
     await until(async () => await composer.inputValue() === "", "The text followed into another thread")
     must(await says.count() === 1 && await says.isVisible(), "The line left with the page")
-    // Other threads can push its row under Show more.
-    const row = threads.filter({hasText: title}).first()
-    await until(async () => {
-      if (await row.locator("[data-draft]").isVisible()) return true
-      const more = page.locator("#rail-more[aria-expanded=false]")
-      if (!await row.isVisible() && await more.isVisible()) await more.click()
-    }, "Its row does not say Draft")
+    await (await rowOf(title)).locator("[data-draft]").waitFor()
     await page.locator("#drafts-failing-toast-dismiss").click()
     await says.waitFor({state: "hidden"})
     await go(at)
@@ -3464,7 +3473,7 @@ const checks = [
     await go(at)
     must(await composer.inputValue() === "", "The draft that was sent came back")
   }},
-  {name: "a draft is shared once they pause or leave, and never after it was sent", async run({page, open, go, composer, threads}) {
+  {name: "a draft is shared once they pause or leave, and never after it was sent", async run({page, open, go, composer, rowOf}) {
     const title = "Checkout on narrow screens"
     await open(title, {bare: true})
     const at = new URL(page.url()).pathname
@@ -3487,13 +3496,13 @@ const checks = [
     })), {kept: true, before: 0, after: 1, field: "Weigh them twice", shared: "Weigh them twice"}, "Hiding the page")
 
     // A click by script leaves the focus where it is, so the thread alone changes.
-    const next = await threads.filter({hasText: "Store money as cents"}).first().getAttribute("id")
+    const next = await (await rowOf("Store money as cents")).getAttribute("id")
     same(await page.evaluate(id => window.typed("Load the barge", () => document.getElementById(id).click()), next),
       {kept: true, before: 0, after: 0, field: "Load the barge", shared: "Weigh them twice"}, "Opening another thread")
     await page.waitForURL(url => url.pathname !== at)
     await until(async () => await composer.inputValue() === "", "The text followed into another thread")
     must(await page.evaluate(() => window.shared()) === "Load the barge", "Another thread did not share the draft")
-    await threads.filter({hasText: title}).first().locator("[data-draft]").waitFor()
+    await (await rowOf(title)).locator("[data-draft]").waitFor()
 
     await go(at)
     must(await composer.inputValue() === "Load the barge", "The draft is gone")
@@ -3629,7 +3638,14 @@ const checks = [
     await page.getByRole("button", {name: "All", exact: true}).or(page.locator("#threads-filter").getByText("All", {exact: true})).first().tap()
     await threads.filter({hasText: "Disk space"}).first().tap()
     await page.waitForURL(/\/instances\/buildbox\/chat\//)
-    await page.locator("#inspector-toggle").tap()
+    // While something waits in its project the count stands in Activity's place, and More has it.
+    await page.locator("#inspector-toggle:visible, #ledger-attention:visible").first().waitFor()
+    await wait(800)
+    if (await page.locator("#inspector-toggle").isVisible()) await page.locator("#inspector-toggle").tap()
+    else {
+      await page.locator("#thread-more-toggle").tap()
+      await page.locator("#thread-more-activity").tap()
+    }
     const drawer = page.locator("#evidence-drawer")
     await drawer.locator("[data-activity-row]").first().waitFor()
     await page.screenshot({path: path.join(proof, "linked-activity.png")})
