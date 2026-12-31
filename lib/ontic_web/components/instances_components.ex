@@ -60,6 +60,10 @@ defmodule OnticWeb.InstancesComponents do
   attr :problem, :string, default: nil, doc: "the failing peer whose popover is open"
   attr :now, :any, default: nil
 
+  attr :checking, :any,
+    default: MapSet.new(),
+    doc: "the linked machines that check themselves now"
+
   def machines(assigns) do
     assigns =
       assign(assigns,
@@ -374,7 +378,13 @@ defmodule OnticWeb.InstancesComponents do
       now={@now}
     />
     <.peer_problem :if={@problem_peer} peer={@problem_peer} />
-    <.peer_sheet :if={@open && !@linking?} peer={@open} local_build={@local_build} now={@now} />
+    <.peer_sheet
+      :if={@open && !@linking?}
+      peer={@open}
+      local_build={@local_build}
+      now={@now}
+      checking={@checking}
+    />
     """
   end
 
@@ -869,11 +879,16 @@ defmodule OnticWeb.InstancesComponents do
   attr :peer, :map, required: true
   attr :local_build, :map, default: nil
   attr :now, :any, required: true
+  attr :checking, :any, required: true, doc: "the names of the machines that check themselves now"
 
   defp peer_sheet(assigns) do
     assigns =
       assign(assigns,
         peer_build: Remote.peer_build(assigns.peer),
+        mcpd: Remote.mcpd(assigns.peer),
+        mounts: mount_names(assigns.peer),
+        check?: Remote.can?(assigns.peer, "machine_check"),
+        checking?: assigns.peer.name in assigns.checking,
         transcripts: Transcripts.from_snapshot(assigns.peer[:snapshot]),
         kept: Kept.from_json(assigns.peer[:snapshot]["kept"]),
         target: if(unreachable_a_day?(assigns.peer, assigns.now), do: assigns.peer.ssh_target)
@@ -955,6 +970,37 @@ defmodule OnticWeb.InstancesComponents do
           <h3 class="text-meta font-semibold text-graphite">Kept on its disk</h3>
           <OnticWeb.KeptComponents.kept id="peer-sheet-kept" kept={@kept} />
         </section>
+        <section
+          :if={@mcpd || @check?}
+          id="peer-sheet-mcp"
+          class="grid grid-cols-1 gap-1.5"
+        >
+          <h3 class="text-meta font-semibold text-graphite">MCP servers</h3>
+          <div :if={@mcpd} class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span class="text-body-sm text-ink">mcpd</span>
+            <.lamp id="peer-sheet-mcpd" kind={mcpd_kind(@mcpd.state)} variant={:text}>
+              {mcpd_words(@mcpd.state)}
+            </.lamp>
+            <span :if={@mcpd.checked_at} class="text-meta text-graphite">
+              Last answered {Stamp.at(@mcpd.checked_at, @now)}
+            </span>
+          </div>
+          <p :if={@mounts != []} id="peer-sheet-mounts" class="text-body-sm text-ink-2 wrap-anywhere">
+            {Enum.join(@mounts, ", ")}
+          </p>
+          <.button
+            :if={@check?}
+            id="peer-sheet-check"
+            intent={:secondary}
+            size="sm"
+            phx-click="check-peer"
+            phx-value-name={@peer.name}
+            disabled={@checking? or Remote.down?(@peer)}
+            class="justify-self-start"
+          >
+            {if @checking?, do: "Checking", else: "Check now"}
+          </.button>
+        </section>
         <section :if={@transcripts != []} class="grid grid-cols-1 gap-1.5">
           <h3 class="text-meta font-semibold text-graphite">Transcripts</h3>
           <.transcripts findings={@transcripts} id="peer-sheet-transcripts" />
@@ -1001,6 +1047,22 @@ defmodule OnticWeb.InstancesComponents do
     </.sheet>
     """
   end
+
+  defp mount_names(peer) do
+    case Remote.catalog(peer, :mounts) do
+      {:reporting, names} -> names
+      _unknown -> []
+    end
+  end
+
+  defp mcpd_kind(:connected), do: "live"
+  defp mcpd_kind(:unreachable), do: "stuck"
+  defp mcpd_kind(_off_or_checking), do: "quiet"
+
+  defp mcpd_words(:connected), do: "Connected"
+  defp mcpd_words(:off), do: "Switched off"
+  defp mcpd_words(:checking), do: "Checking"
+  defp mcpd_words(:unreachable), do: "Not answering"
 
   defp keyless?(peer), do: peer[:keyless] not in [nil, []]
 

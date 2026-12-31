@@ -116,7 +116,7 @@ defmodule OnticWeb.Live.Shell do
 
   # The pages that list peers' things and redraw on :fleet_refreshed.
   @fleet_pages [ThreadLive, ThreadsLive, WorkersLive, ProjectLive, PrsLive, TicketsLive] ++
-                 [SchedulesLive]
+                 [SchedulesLive, OnticWeb.UpdatesLive]
 
   # How many recent change ids the page remembers to drop a repeat.
   @seen_changes 16

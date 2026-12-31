@@ -27,6 +27,7 @@ defmodule OnticWeb.UsageLive do
   import OnticWeb.ShellComponents, only: [lamp: 1, page_head: 1, settings_page: 1]
 
   alias Ontic.{Activity, Diagnose, Logins, Stamp, Usage}
+  alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Usage.{Pace, Summary}
   alias OnticWeb.{Glyphs, InstancesComponents, LinkedUsage}
   alias Phoenix.LiveView.AsyncResult
@@ -43,7 +44,8 @@ defmodule OnticWeb.UsageLive do
         ctx: nil,
         selected: params["profile"],
         linked: %{},
-        linked_for: nil
+        linked_for: nil,
+        measured: %{}
       )
 
     socket =
@@ -93,7 +95,7 @@ defmodule OnticWeb.UsageLive do
   end
 
   def handle_event("refresh", _params, socket),
-    do: {:noreply, load_windows(socket, force: true)}
+    do: {:noreply, socket |> load_windows(force: true) |> measure_linked()}
 
   def handle_event("ctx_open", %{"row" => row} = params, socket) do
     {:noreply, assign(socket, :ctx, usage_context(row, params, socket.assigns))}
@@ -109,6 +111,25 @@ defmodule OnticWeb.UsageLive do
   end
 
   ## Linked machines
+
+  # Refresh limits asks every linked machine to measure its own logins too. `measured` holds
+  # what came of it by name: `:asked`, `:done` or why there are no new numbers.
+  defp measure_linked(socket) do
+    peers = for %{enabled: true} = peer <- Store.list(), do: peer
+    {able, old} = Enum.split_with(peers, &Remote.can?(&1, "measure_limits"))
+
+    notes =
+      for %{status: :online, name: name} <- old, into: %{} do
+        {name, "#{name} needs an update before its limits can be refreshed from here."}
+      end
+
+    for %{status: :online, name: name} <- able, reduce: assign(socket, :measured, notes) do
+      socket ->
+        socket
+        |> update(:measured, &Map.put(&1, name, :asked))
+        |> start_async({:measured, name}, fn -> Remote.measure_limits(name) end)
+    end
+  end
 
   # Each linked machine's part, by name: its `summary` for the range it names, whether it is
   # being `asked`, and in `note` why there are no numbers. Asked once per range and focus.
@@ -149,6 +170,18 @@ defmodule OnticWeb.UsageLive do
       update(socket, :linked, &Map.replace_lazy(&1, name, fn part -> Map.merge(part, fields) end))
 
   @impl Phoenix.LiveView
+  def handle_async({:measured, name}, answer, socket) do
+    outcome =
+      case answer do
+        {:ok, :ok} -> :done
+        {:ok, {:error, :offline}} -> "#{name} is out of reach. Its limits are the last it sent."
+        {:ok, {:error, {:refused, words}}} -> "#{name}: #{words}"
+        _late -> "#{name} did not answer in time. Its limits are the last it sent."
+      end
+
+    {:noreply, update(socket, :measured, &Map.put(&1, name, outcome))}
+  end
+
   def handle_async({:linked, name}, {:ok, {:ok, summary}}, socket),
     do: {:noreply, put_linked(socket, name, %{summary: summary, asked: false, note: nil})}
 
@@ -333,7 +366,12 @@ defmodule OnticWeb.UsageLive do
               ]}
             />
           </div>
-          <.limits :if={@tab == :limits} windows={@windows} selected={@selected} />
+          <.limits
+            :if={@tab == :limits}
+            windows={@windows}
+            selected={@selected}
+            measured={@measured}
+          />
           <.activity
             :if={@tab == :activity}
             summary={@summary}
@@ -358,15 +396,20 @@ defmodule OnticWeb.UsageLive do
   end
 
   defp unknown_limits?(harnesses) do
-    Enum.all?(
-      harnesses,
-      &(&1.error == "agent-usage is not on PATH" or (&1.error == nil and &1.profiles == []))
-    )
+    Enum.all?(harnesses, fn entry ->
+      if no_reader?(entry),
+        do: Enum.all?(entry.profiles, &(&1.windows == [])),
+        else: entry.error == nil and entry.profiles == []
+    end)
   end
+
+  # Without agent-usage this machine reads no limits, but a linked one can still send its own.
+  defp no_reader?(entry), do: entry.error == "agent-usage is not on PATH"
 
   attr :windows, AsyncResult, required: true
 
   attr :selected, :string, default: nil
+  attr :measured, :map, required: true, doc: "what the linked machines answered to Refresh limits"
 
   defp limits(assigns) do
     ~H"""
@@ -401,7 +444,7 @@ defmodule OnticWeb.UsageLive do
         id="usage-unknown"
         class="mt-6 text-meta text-graphite"
       >
-        Limits unknown. Session activity comes from Ontic. Limits require reports from agent-usage.
+        {if unknown_limits?(harnesses), do: "Limits unknown", else: "Limits unknown on this machine"}. Session activity comes from Ontic. Limits require reports from agent-usage.
       </p>
       <.closest harnesses={harnesses} />
       <section
@@ -414,7 +457,7 @@ defmodule OnticWeb.UsageLive do
         <ul id="usage-limits" class="divide-y divide-line rounded-xl border border-line bg-raised">
           <%= for entry <- harnesses do %>
             <li
-              :if={entry.error}
+              :if={entry.error && not no_reader?(entry)}
               id={"usage-" <> Atom.to_string(entry.harness)}
               class="px-4 py-3"
             >
@@ -436,7 +479,7 @@ defmodule OnticWeb.UsageLive do
         <.signed_out_line profiles={Enum.flat_map(harnesses, &signed_out(&1.profiles))} />
       </section>
       <p
-        :for={{name, note} <- LinkedUsage.limit_notes()}
+        :for={{name, note} <- limit_notes(@measured)}
         id={"usage-limits-note-" <> machine_key(name)}
         class="mt-2 px-1 text-body-sm text-graphite"
       >
@@ -444,6 +487,17 @@ defmodule OnticWeb.UsageLive do
       </p>
     </.async_result>
     """
+  end
+
+  # What a machine answered to the last refresh says more than what its snapshot leaves out.
+  defp limit_notes(measured) do
+    said = for {name, note} when is_binary(note) <- measured, do: {name, note}
+    asks = for {name, :asked} <- measured, do: {name, "Checking the limits on #{name}."}
+
+    (said ++ asks)
+    |> Enum.concat(LinkedUsage.limit_notes())
+    |> Enum.uniq_by(&elem(&1, 0))
+    |> Enum.sort()
   end
 
   attr :id, :string, required: true

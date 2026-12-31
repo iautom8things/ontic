@@ -6,6 +6,7 @@ defmodule OnticWeb.UpdatesLive do
 
   require Logger
   alias Ontic.{Stamp, Updates}
+  alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Updates.Nightlies
   alias OnticWeb.UpdateComponents
 
@@ -24,6 +25,7 @@ defmodule OnticWeb.UpdatesLive do
 
     {:ok,
      socket
+     |> assign(linked: linked())
      |> assign(machine_update: machine, builds: [], builds_error: nil, reading_builds: false)
      |> put_snapshot(snapshot)
      |> put_builds(machine && Nightlies.known())
@@ -58,6 +60,8 @@ defmodule OnticWeb.UpdatesLive do
   def handle_info({:restarting, true}, %{assigns: %{update: %{phase: :building}}} = socket),
     do: {:noreply, put_snapshot(socket, %{socket.assigns.update | phase: :restarting})}
 
+  def handle_info(:fleet_refreshed, socket), do: {:noreply, assign(socket, linked: linked())}
+
   # Home's list changed, which the shell has drawn already.
   def handle_info(_message, socket), do: {:noreply, socket}
 
@@ -73,6 +77,16 @@ defmodule OnticWeb.UpdatesLive do
   def handle_async(:builds, {:exit, reason}, socket) do
     Logger.error("Reading what the builds changed stopped: " <> Exception.format_exit(reason))
     {:noreply, assign(socket, builds_error: :stopped, reading_builds: false)}
+  end
+
+  # The linked machines whose updater says how it stands, each with the builds that wait there or
+  # came last, as far as this machine has read about them.
+  defp linked do
+    known = Nightlies.known()
+
+    for peer <- Store.list(), status = Remote.updates(peer) do
+      %{peer: peer, status: status, builds: Nightlies.shown(known, status)}
+    end
   end
 
   defp read_builds(%{assigns: %{machine_update: status}} = socket) do
@@ -110,14 +124,6 @@ defmodule OnticWeb.UpdatesLive do
     >
       <.settings_page id="updates-page" active={@nav_active}>
         <.page_head crumbs={@crumbs} show_current_crumb={false} />
-        <.not_listed
-          id="updates-not-listed"
-          what="Updates"
-          machines={linked_machines()}
-          class="mb-4"
-        >
-          <.link navigate={~p"/instances?tab=machines"} class="underline">Open Instances</.link>
-        </.not_listed>
         <div class="grid min-w-0 max-w-(--o-layout-object) gap-5">
           <section
             :if={@machine_update}
@@ -209,6 +215,47 @@ defmodule OnticWeb.UpdatesLive do
             </li>
           </ol>
 
+          <section
+            :if={@linked != []}
+            id="linked-updates"
+            aria-labelledby="linked-updates-title"
+            class="grid min-w-0 gap-2"
+          >
+            <h2 id="linked-updates-title" class="px-1 text-meta font-semibold text-graphite">
+              Linked machines
+            </h2>
+            <div class="divide-y divide-line rounded-xl border border-line bg-raised">
+              <div :for={%{peer: peer} = row <- @linked}>
+                <UpdateComponents.update_row
+                  id={"peer-update-" <> peer.name}
+                  name={peer.name}
+                  machine={peer.name}
+                  down={Remote.down?(peer)}
+                  here={Remote.updates_from_here?(peer)}
+                  status={row.status}
+                />
+                <details
+                  :if={row.builds != []}
+                  id={"peer-builds-" <> peer.name}
+                  class="border-t border-line px-4 py-1"
+                >
+                  <summary class="min-h-(--o-hit) cursor-pointer py-3 text-meta font-semibold text-ink-2">
+                    What changed on {peer.name}
+                  </summary>
+                  <div class="grid gap-4 pb-3">
+                    <.build :for={{place, build} <- row.builds} place={place} build={build} />
+                  </div>
+                </details>
+              </div>
+            </div>
+          </section>
+
+          <.not_listed
+            id="updates-not-listed"
+            what="Updates"
+            machines={linked_machines() -- Enum.map(@linked, & &1.peer.name)}
+          />
+
           <section id="changelog" class="grid min-w-0 gap-3">
             <h2 class="text-lead font-semibold text-ink">Changelog</h2>
             <div
@@ -245,26 +292,7 @@ defmodule OnticWeb.UpdatesLive do
               id={"build-" <> String.replace(build.version, ".", "-")}
               class="grid min-w-0 gap-3 rounded-xl border border-line bg-raised p-4 desk:p-5"
             >
-              <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <h3 class="text-body font-semibold text-ink">{build.version}</h3>
-                <span :if={build.at} class="text-meta text-graphite">{Stamp.stamp(build.at)}</span>
-                <.lamp :if={place == :waiting} kind="quiet" variant={:text}>Not installed yet</.lamp>
-              </div>
-              <div :for={{title, changes} <- grouped(build.changes)} class="grid gap-2">
-                <h4 class="text-meta font-semibold text-graphite">{title}</h4>
-                <ul class="grid list-disc gap-2 pl-5 text-body-sm wrap-anywhere text-ink-2 marker:text-graphite">
-                  <li :for={change <- changes}>
-                    <a
-                      href={change.url}
-                      target="_blank"
-                      rel="noopener"
-                      class="underline decoration-line-strong underline-offset-2 hover:text-ink"
-                    >
-                      {change.text}
-                    </a>
-                  </li>
-                </ul>
-              </div>
+              <.build place={place} build={build} />
             </article>
             <article
               :for={section <- @history}
@@ -375,4 +403,35 @@ defmodule OnticWeb.UpdatesLive do
 
   defp message(_),
     do: "Ontic couldn’t confirm the update. Check the deployment log before trying again."
+
+  attr :place, :atom, required: true
+  attr :build, :map, required: true
+
+  # One build with what it changed.
+  defp build(assigns) do
+    ~H"""
+    <div class="grid min-w-0 gap-3">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h3 class="text-body font-semibold text-ink">{@build.version}</h3>
+        <span :if={@build.at} class="text-meta text-graphite">{Stamp.stamp(@build.at)}</span>
+        <.lamp :if={@place == :waiting} kind="quiet" variant={:text}>Not installed yet</.lamp>
+      </div>
+      <div :for={{title, changes} <- grouped(@build.changes)} class="grid gap-2">
+        <h4 class="text-meta font-semibold text-graphite">{title}</h4>
+        <ul class="grid list-disc gap-2 pl-5 text-body-sm wrap-anywhere text-ink-2 marker:text-graphite">
+          <li :for={change <- changes}>
+            <a
+              href={change.url}
+              target="_blank"
+              rel="noopener"
+              class="underline decoration-line-strong underline-offset-2 hover:text-ink"
+            >
+              {change.text}
+            </a>
+          </li>
+        </ul>
+      </div>
+    </div>
+    """
+  end
 end

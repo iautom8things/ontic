@@ -58,7 +58,14 @@ defmodule OnticWeb.Peer.Scope do
     HandoverController
   }
 
-  alias OnticWeb.Peer.{MoveController, OperatorController, OutboxController, ReadController}
+  alias OnticWeb.Peer.{
+    MachineController,
+    MoveController,
+    OperatorController,
+    OutboxController,
+    ReadController
+  }
+
   alias OnticWeb.Peer.{RowController, SchedulesController, SessionController}
   alias OnticWeb.Peer.{ThreadFilesController, ThreadTabsController, TicketsController}
   alias OnticWeb.Peer.{TelemetryController, UsageController}
@@ -154,6 +161,8 @@ defmodule OnticWeb.Peer.Scope do
     {SchedulesController, :index} => :narrowed,
     {SchedulesController, :act} => :narrowed,
     {UsageController, :index} => :narrowed,
+    {UsageController, :measure} => :narrowed,
+    {MachineController, :check} => :machine,
     {TelemetryController, :show} => :narrowed,
     {TicketsController, :index} => :narrowed,
     {TicketsController, :show} => :narrowed,
@@ -217,6 +226,20 @@ defmodule OnticWeb.Peer.Scope do
   def updates?(only) do
     other = if only == :work, do: :personal, else: :work
     Instances.local_domains() == [only] and not holds?(other)
+  end
+
+  @doc """
+  Whether a link for `domains` sees and changes what belongs to this machine as a whole, such as
+  its programs: a link with both domains, or one that may update it (`updates?/1`). A link that
+  Ontic cannot place has no domain and does not.
+  """
+  @spec whole_machine?([domain()] | nil) :: boolean()
+  def whole_machine?(domains) do
+    case Enum.uniq(domains || []) do
+      [] -> false
+      [only] -> updates?(only)
+      _both -> true
+    end
   end
 
   # A saved board counts also when its folder is gone or cannot be read.
@@ -410,6 +433,9 @@ defmodule OnticWeb.Peer.Scope do
       _elsewhere_or_none -> false
     end
   end
+
+  # What belongs to the machine as a whole (`whole_machine?/1`).
+  defp check(:machine, _params, domain, _conn), do: if(updates?(domain), do: :ok, else: false)
 
   # The owner's one tap for all machines names a build and the release files they read. The
   # updater here still finds and proves the build, so this link opens nothing else.

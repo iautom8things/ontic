@@ -49,6 +49,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Watches.Watch
 
   @decide_ms to_timeout(second: 5)
+  @look_ms to_timeout(second: 45)
   # A Scribe note is read again at its source before it is saved.
   @note_ms to_timeout(second: 20)
   # The conversation that led before is told first, which can start its session.
@@ -2785,6 +2786,60 @@ defmodule Ontic.Fleet.Remote do
   @update_ms to_timeout(second: 15)
   # What an older Ontic answers a link with one domain, whatever it holds.
   @not_from_here "Nothing by that name is shared with your machine."
+
+  @doc """
+  Asks the peer `instance` to measure the limits of its logins again, as
+  `POST /peer/v1/operator/usage/measure`. What it answers takes the place of the logins in its
+  last snapshot. An Ontic that does not know the route gives `{:error, :updating}`.
+  """
+  @spec measure_limits(String.t()) :: :ok | {:error, term()}
+  def measure_limits(instance) do
+    with {:ok, %{"logins" => logins}} when is_list(logins) <-
+           ask_machine(instance, "/peer/v1/operator/usage/measure") do
+      put_snapshot(instance, "logins", logins)
+    end
+  end
+
+  @doc """
+  Asks the peer `instance` to look at its programs and MCP servers again, as
+  `POST /peer/v1/operator/machine/check`.
+  """
+  @spec check_machine(String.t()) :: :ok | {:error, term()}
+  def check_machine(instance) do
+    with {:ok, answer} <- ask_machine(instance, "/peer/v1/operator/machine/check"),
+         do: put_snapshot(instance, "mcpd", answer["mcpd"])
+  end
+
+  # Both look at services outside, which take their time.
+  defp ask_machine(instance, path) do
+    with {:ok, req} <- Peer.rpc(instance),
+         do: req |> Req.post(url: path, json: %{}, receive_timeout: @look_ms) |> answer()
+  end
+
+  defp put_snapshot(instance, field, value) do
+    Store.update(instance, fn peer ->
+      Map.update(peer, :snapshot, nil, &(&1 && Map.put(&1, field, value)))
+    end)
+
+    :ok
+  end
+
+  @doc """
+  The state of mcpd on `peer`: `%{state, checked_at}`, or nil when it has none, is older or shows
+  this machine only a part of itself.
+  """
+  @spec mcpd(map()) :: %{state: atom(), checked_at: DateTime.t() | nil} | nil
+  def mcpd(%{enabled: true, snapshot: %{"mcpd" => %{"state" => state} = mcpd}}) do
+    if state = atom(state, [:connected, :off, :unreachable, :checking]),
+      do: %{state: state, checked_at: time(mcpd["checked_at"])}
+  end
+
+  def mcpd(_peer), do: nil
+
+  @doc "Whether `peer` says in its snapshot that it can do `capability`."
+  @spec can?(map(), String.t()) :: boolean()
+  def can?(%{snapshot: %{"capabilities" => %{} = can}}, capability), do: can[capability] == true
+  def can?(_peer, _capability), do: false
 
   @doc """
   Asks the updater of the peer `instance` for one of the owner's actions, as

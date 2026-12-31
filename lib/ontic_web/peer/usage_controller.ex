@@ -7,11 +7,22 @@ defmodule OnticWeb.Peer.UsageController do
       `range` (day, week or month), of the domains the link serves, or of the one `domain`
       names.
 
+    * `POST /peer/v1/operator/usage/measure` - asks the services for the limits of the logins
+      here once more, as Refresh limits does, and answers `logins` as the snapshot has them:
+      those of the domains the link serves.
+
   `OnticWeb.LinkedUsage` reads and asks.
   """
   use OnticWeb, :controller
 
+  alias Ontic.Logins
   alias OnticWeb.LinkedUsage
+  alias OnticWeb.Peer.ReadController
+
+  def measure(conn, _params) do
+    _measured = Logins.windows(force: true)
+    json(conn, %{"logins" => ReadController.logins_json(conn.assigns.peer_domains)})
+  end
 
   def index(conn, params) do
     case LinkedUsage.answer(params, conn.assigns.peer_domains) do

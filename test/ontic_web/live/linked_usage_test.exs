@@ -103,6 +103,71 @@ defmodule OnticWeb.LinkedUsageTest do
     refute_received {:asked, _params}
   end
 
+  test "a machine that cannot read limits still shows those of a linked one", %{conn: conn} do
+    Ontic.TestEnv.put(Ontic.Usage, bin: "/nowhere/agent-usage")
+    window = %{"window" => "7d", "state" => "ok", "used" => 57, "elapsed" => 48}
+    login = %{"harness" => "codex", "profile" => "ci", "domain" => "work", "windows" => [window]}
+    FleetStub.peer!("annex", %{status: :online, snapshot: %{"logins" => [login]}})
+
+    view = open(conn, "/usage")
+    assert has_element?(view, "#usage-unknown", "Limits unknown on this machine.")
+    row = "#" <> InstancesComponents.usage_anchor(:codex, "ci") <> "-on-" <> @on <> "-7d"
+    assert has_element?(view, row, "57% used")
+    refute has_element?(view, "#usage-codex-failed")
+  end
+
+  test "Refresh limits has each linked machine measure too, and says who did not", %{conn: conn} do
+    test = self()
+    window = &%{"window" => "7d", "state" => "ok", "used" => &1, "elapsed" => 48}
+
+    login =
+      &%{
+        "harness" => "codex",
+        "profile" => "ci",
+        "domain" => "work",
+        "fetched_at" => DateTime.utc_now(),
+        "windows" => [window.(&1)],
+        "extra" => []
+      }
+
+    snapshot = %{"capabilities" => %{"measure_limits" => true}, "logins" => [login.(57)]}
+
+    FleetStub.online!("annex", snapshot, fn
+      %{method: "POST", request_path: "/peer/v1/operator/usage/measure"} = conn ->
+        send(test, {:measures, self()})
+
+        receive do
+          :answer -> Req.Test.json(conn, %{"logins" => [login.(91)]})
+          :time_out -> Req.Test.transport_error(conn, :timeout)
+        end
+    end)
+
+    # An older Ontic cannot do it, and one that is away is not asked.
+    FleetStub.peer!("shed", %{status: :online, snapshot: %{"logins" => []}})
+    FleetStub.peer!("birch", %{status: :offline, snapshot: %{"logins" => [login.(3)]}})
+    view = open(conn, "/usage")
+    row = "#" <> InstancesComponents.usage_anchor(:codex, "ci") <> "-on-" <> @on <> "-7d"
+    note = &("#usage-limits-note-" <> Base.encode16(&1, case: :lower))
+    assert has_element?(view, row, "57% used")
+
+    view |> element("#usage-refresh") |> render_click()
+    assert_receive {:measures, peer}
+    assert has_element?(view, note.("annex"), "Checking the limits on annex.")
+    send(peer, :answer)
+    render_async(view)
+    assert has_element?(view, row, "91% used")
+    refute has_element?(view, note.("annex"))
+    assert has_element?(view, note.("shed"), "shed needs an update before its limits")
+    assert has_element?(view, note.("birch"), "birch is out of reach.")
+
+    view |> element("#usage-refresh") |> render_click()
+    assert_receive {:measures, peer}
+    send(peer, :time_out)
+    render_async(view)
+    assert has_element?(view, row, "91% used")
+    assert has_element?(view, note.("annex"), "annex did not answer in time.")
+  end
+
   test "Activity shows that machine's sums after the ones here, the rest behind a tap",
        %{conn: conn} do
     annex!(%{"usage" => true})
