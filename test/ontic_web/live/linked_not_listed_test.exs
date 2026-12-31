@@ -10,7 +10,6 @@ defmodule OnticWeb.LinkedNotListedTest do
   alias Ontic.{FleetStub, Projects, ToolsHelpers}
 
   @pages [
-    {"/sessions", "sessions", "Sessions"},
     {"/memory?tab=people", "memory", "People and kinds"},
     # A machine that says how its updater stands has its own row.
     {"/updates", "updates", "Updates"},

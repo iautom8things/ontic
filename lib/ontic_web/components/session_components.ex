@@ -195,7 +195,12 @@ defmodule OnticWeb.SessionComponents do
   usage); on a phone-width page it is a card.
   """
   attr :id, :string, required: true
-  attr :row, :map, required: true, doc: "session, agent, version (n), pick, title and next"
+
+  attr :row, :map,
+    required: true,
+    doc:
+      "session, agent, version (n), pick, title and next, and of a linked machine's its instance, path and after"
+
   attr :now, :any, required: true
 
   def session_row(assigns) do
@@ -213,13 +218,14 @@ defmodule OnticWeb.SessionComponents do
             definition(assigns.row.agent, assigns.row.version),
         lamp_kind: kind,
         lamp_label: label,
-        follow: recovery(s, assigns.row.next),
-        ran: ran(s, assigns.now)
+        follow: assigns.row[:after] || recovery(s, assigns.row.next),
+        ran: ran(s, assigns.now),
+        instance: assigns.row[:instance]
       )
 
     ~H"""
     <.link
-      navigate={"/sessions/" <> @s.id}
+      navigate={@row[:path] || "/sessions/" <> @s.id}
       id={@id}
       class="group block rounded-xl border border-line bg-raised px-3.5 py-3 shadow-hairline transition-colors duration-(--o-dur-fast) hover:bg-hover desk:grid desk:grid-cols-12 desk:items-center desk:gap-4 desk:rounded-none desk:border-0 desk:border-t desk:px-4 desk:py-2.5 desk:shadow-none desk:first:border-t-0"
     >
@@ -231,7 +237,10 @@ defmodule OnticWeb.SessionComponents do
             <b class="min-w-0 truncate text-body-sm font-semibold">{@who}</b>
             <.session_ref :if={@ref} ref={@ref} />
           </span>
-          <span class="block truncate text-meta text-graphite">{@definition}</span>
+          <span class="flex min-w-0 items-center gap-1.5 text-meta text-graphite">
+            <.instance_tag :if={@instance} name={@instance} variant={:pill} class="shrink-0" />
+            <span :if={!@instance or @row[:parent]} class="truncate">{@definition}</span>
+          </span>
         </span>
       </span>
       <span class="hidden min-w-0 desk:col-span-3 desk:block">
@@ -277,6 +286,12 @@ defmodule OnticWeb.SessionComponents do
           </span>
           <span :if={@row[:parent]} class="truncate text-meta text-graphite">{@definition}</span>
           <.runs_on {runs(@s)} class="truncate text-meta text-ink-2" />
+          <.instance_tag
+            :if={@instance}
+            name={@instance}
+            variant={:pill}
+            class="justify-self-start self-start"
+          />
           <span class="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
             <.lamp kind={@lamp_kind}>{@lamp_label}</.lamp>
             <.follow :if={@follow} text={@follow} />

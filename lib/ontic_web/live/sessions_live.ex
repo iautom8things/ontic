@@ -14,6 +14,11 @@ defmodule OnticWeb.SessionsLive do
   extractor, the empty state counts the hidden ones and links to them. The
   page reads records only and writes nothing.
 
+  The sessions of linked machines stand in the same list (`OnticWeb.LinkedSessions`), each with its
+  machine's name, and open there. This machine's come first onto the page, each other machine's
+  once it answers. A machine that cannot answer has a line that says why, and the filter Machine
+  picks one.
+
   Under a domain focus other than All (`OnticWeb.DomainFocus`) the list
   keeps the focus's sessions, those with no stored domain and those of
   the chief of staff or Diagnose outside a project, in the same query, and a quiet line offers Show all. A session's reader opens from
@@ -27,17 +32,21 @@ defmodule OnticWeb.SessionsLive do
   import OnticWeb.SessionComponents, only: [reasons: 0, session_row: 1]
 
   import OnticWeb.ShellComponents,
-    only: [focus_note: 1, linked_machines: 0, not_listed: 1, page_head: 1, settings_page: 1]
+    only: [focus_note: 1, page_head: 1, settings_page: 1]
 
-  alias Ontic.{Agents, ExternalSessions, Projects, Repo, Stamp, Workers}
+  import OnticWeb.Components.ScheduleComponents, only: [linked_note: 1]
+
+  alias Ontic.{Agents, ExternalSessions, Instances, Projects, Repo, Stamp, Workers}
   alias Ontic.Ontology.JSON
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.Compat.LegacyOwner
   alias Ontic.ExternalSessions.Attach
   alias Ontic.Sessions.Session
-  alias OnticWeb.DomainFocus
+  alias OnticWeb.{DomainFocus, LinkedSessions}
 
   @page_size 30
+  # How often the page asks a machine again by itself for a full page.
+  @asks 3
 
   @kinds [
     {"", "Threads"},
@@ -49,7 +58,7 @@ defmodule OnticWeb.SessionsLive do
     {"all", "Every kind"}
   ]
   @harnesses ~w(claude codex antigravity grok)a
-  @filters ~w(agent harness why kind)
+  @filters ~w(agent harness why kind machine)
   @hidden_kinds [:extractor, :eval]
 
   @impl Phoenix.LiveView
@@ -67,9 +76,12 @@ defmodule OnticWeb.SessionsLive do
        filtered?: false,
        count: 0,
        hidden: [],
-       cursor: nil,
+       more?: false,
        loaded?: loaded?,
        loading?: loaded?,
+       notes: %{},
+       asking: MapSet.new(),
+       machines: [],
        any?: false,
        now: DateTime.utc_now(),
        import_sheet: nil
@@ -133,9 +145,19 @@ defmodule OnticWeb.SessionsLive do
     need_agents? = not socket.assigns.agent_options_loaded?
     key = {filters, focus}
 
+    # What a linked machine still answers for the filters before these is dropped by its key.
+    linked = LinkedSessions.machines()
+    here? = filters["machine"] in ["", Instances.name()]
+
     socket
     |> put_private(:sessions_key, key)
+    |> put_private(:sessions_of, %{})
+    |> put_private(:sessions_shown, @page_size)
+    |> put_private(:sessions_asks, %{})
     |> assign(
+      machines: Enum.map(linked, &elem(&1, 0)),
+      notes: for({name, "" <> why} <- linked, asked?(filters, name), into: %{}, do: {name, why}),
+      asking: MapSet.new(),
       filters: filters,
       form: to_form(filters),
       filtered?: Enum.any?(filters, fn {_key, value} -> value != "" end),
@@ -150,11 +172,11 @@ defmodule OnticWeb.SessionsLive do
               do: [{"Every agent", ""} | Enum.map(Agents.list(), &{&1.name, &1.slug})],
               else: nil
           end,
-          fn -> page(scoped, nil) end
+          fn -> if here?, do: page(scoped, nil), else: {[], nil} end
         ])
 
-      hidden = if rows == [], do: hidden(scoped), else: []
-      any? = rows != [] or hidden != [] or Repo.exists?(Session)
+      hidden = if here? and rows == [], do: hidden(scoped), else: []
+      any? = linked != [] or rows != [] or hidden != [] or Repo.exists?(Session)
 
       {key,
        %{
@@ -166,6 +188,93 @@ defmodule OnticWeb.SessionsLive do
          now: DateTime.utc_now()
        }}
     end)
+    |> then(fn socket ->
+      for {name, nil} <- linked, asked?(filters, name), reduce: socket do
+        socket -> ask(socket, name, nil)
+      end
+    end)
+  end
+
+  defp asked?(%{"machine" => picked}, name), do: picked in ["", name]
+
+  # A page of the machine `name`, off the page's process.
+  defp ask(socket, name, cursor) do
+    {filters, focus} = key = socket.private.sessions_key
+    scoped = Map.put(filters, :focus, focus)
+
+    socket
+    |> update(:asking, &MapSet.put(&1, name))
+    |> start_async({:there, name}, fn -> {key, LinkedSessions.read(name, scoped, cursor)} end)
+  end
+
+  # Each machine's pages so far, with the cursor of its next one.
+  defp came(socket, name, {rows, cursor}) do
+    {was, _cursor} = Map.get(socket.private.sessions_of, name, {[], nil})
+    rows = Enum.uniq_by(was ++ rows, & &1.id)
+
+    socket
+    |> put_private(:sessions_of, Map.put(socket.private.sessions_of, name, {rows, cursor}))
+    |> update(:notes, &Map.delete(&1, name))
+    |> again(name)
+    |> show()
+  end
+
+  # A link for one domain can leave a linked machine's page short.
+  defp again(socket, name) do
+    %{sessions_of: %{^name => {rows, cursor}}, sessions_shown: shown, sessions_asks: asks} =
+      socket.private
+
+    if name != :here and cursor != nil and length(rows) < shown and (asks[name] || 0) < @asks do
+      socket
+      |> put_private(:sessions_asks, Map.update(asks, name, 1, &(&1 + 1)))
+      |> ask(name, cursor)
+    else
+      socket
+    end
+  end
+
+  # What a machine refuses leaves the page.
+  defp gone(socket, name) do
+    socket |> put_private(:sessions_of, Map.delete(socket.private.sessions_of, name)) |> show()
+  end
+
+  # The newest of all of them, as many as the page shows.
+  defp show(socket) do
+    %{sessions_of: of, sessions_shown: shown} = socket.private
+    rows = Enum.flat_map(of, fn {_name, {rows, _cursor}} -> rows end)
+    down_to = down_to(socket)
+
+    list =
+      rows
+      |> Enum.filter(&(newest(&1) >= down_to))
+      |> Enum.sort_by(&newest/1, :desc)
+      |> Enum.take(shown)
+
+    socket
+    |> assign(
+      count: length(list),
+      more?:
+        length(rows) > length(list) or
+          Enum.any?(of, fn {_name, {_rows, cursor}} -> cursor != nil end)
+    )
+    |> stream(:sessions, list, reset: true)
+  end
+
+  # A machine that has more than it sent can have some that belong above older rows of the others.
+  # So the list ends at its last row, unless a line says that it is asked or away.
+  defp down_to(%{private: %{sessions_of: of, sessions_shown: shown}, assigns: assigns}) do
+    for {name, {[_ | _] = rows, cursor}} <- of,
+        cursor != nil and length(rows) < shown,
+        name not in assigns.asking and not is_map_key(assigns.notes, name),
+        reduce: {0, 0} do
+      down_to -> rows |> List.last() |> newest() |> max(down_to)
+    end
+  end
+
+  # By start, one with none last, as `page/2` orders them.
+  defp newest(%{session: session}) do
+    unix = &if(&1, do: DateTime.to_unix(&1, :microsecond), else: 0)
+    {unix.(session.started_at), unix.(session.inserted_at)}
   end
 
   @impl Phoenix.LiveView
@@ -180,17 +289,32 @@ defmodule OnticWeb.SessionsLive do
 
       {:noreply,
        socket
-       |> assign(
-         loading?: false,
-         count: length(data.rows),
-         hidden: data.hidden,
-         cursor: data.cursor,
-         any?: data.any?,
-         now: data.now
-       )
-       |> stream(:sessions, data.rows, reset: true)}
+       |> assign(loading?: false, hidden: data.hidden, any?: data.any?, now: data.now)
+       |> came(:here, {data.rows, data.cursor})}
     else
       {:noreply, socket}
+    end
+  end
+
+  def handle_async({:there, name}, result, socket) do
+    key = socket.private[:sessions_key]
+
+    case result do
+      {:ok, {^key, answer}} ->
+        socket = update(socket, :asking, &MapSet.delete(&1, name))
+
+        case answer do
+          {:ok, page} -> {:noreply, came(socket, name, page)}
+          {:refused, why} -> {:noreply, socket |> gone(name) |> note(name, why)}
+          {:error, why} -> {:noreply, note(socket, name, why)}
+        end
+
+      {:ok, _older_filters} ->
+        {:noreply, socket}
+
+      {:exit, _reason} ->
+        socket = update(socket, :asking, &MapSet.delete(&1, name))
+        {:noreply, note(socket, name, "#{name} did not answer.")}
     end
   end
 
@@ -247,6 +371,8 @@ defmodule OnticWeb.SessionsLive do
 
   def handle_async(:discover_cli_sessions, _result, socket), do: {:noreply, socket}
 
+  defp note(socket, name, why), do: update(socket, :notes, &Map.put(&1, name, why))
+
   # The URL filters plus the domain focus, which narrows the query but is
   # no filter of the page's own.
   defp scoped(filters, socket),
@@ -258,16 +384,29 @@ defmodule OnticWeb.SessionsLive do
     {:noreply, push_patch(socket, to: ~p"/sessions?#{query}")}
   end
 
-  def handle_event("show_sessions", _params, %{assigns: %{cursor: nil}} = socket),
+  def handle_event("show_sessions", _params, %{assigns: %{more?: false}} = socket),
     do: {:noreply, socket}
 
   def handle_event("show_sessions", _params, socket) do
-    {rows, cursor} = page(scoped(socket.assigns.filters, socket), socket.assigns.cursor)
+    shown = socket.private.sessions_shown + @page_size
+
+    short =
+      for {name, {rows, cursor}} <- socket.private.sessions_of,
+          cursor != nil and length(rows) < shown,
+          do: {name, cursor}
+
+    socket = socket |> put_private(:sessions_shown, shown) |> put_private(:sessions_asks, %{})
 
     {:noreply,
-     socket
-     |> assign(cursor: cursor, count: socket.assigns.count + length(rows))
-     |> stream(:sessions, rows)}
+     short
+     |> Enum.reduce(socket, fn
+       {:here, cursor}, socket ->
+         came(socket, :here, page(scoped(socket.assigns.filters, socket), cursor))
+
+       {name, cursor}, socket ->
+         if name in socket.assigns.asking, do: socket, else: ask(socket, name, cursor)
+     end)
+     |> show()}
   end
 
   def handle_event("open_import_sheet", _params, socket) do
@@ -507,7 +646,9 @@ defmodule OnticWeb.SessionsLive do
   @spec records(map()) :: [map()]
   def records(filters), do: filters |> page(nil) |> elem(0)
 
-  defp page(filters, cursor) do
+  @doc "A page of rows for the filters after `cursor`, and the cursor of the next one or nil."
+  @spec page(map(), tuple() | nil) :: {[map()], tuple() | nil}
+  def page(filters, cursor) do
     query =
       from [s, a] in filtered(filters),
         left_join: v in Version,
@@ -808,12 +949,6 @@ defmodule OnticWeb.SessionsLive do
             </.button>
           </:actions>
         </.page_head>
-        <.not_listed
-          id="sessions-not-listed"
-          what="Sessions"
-          machines={linked_machines()}
-          class="mb-3"
-        />
         <.focus_note id="sessions-focus" focus={@domain_focus} class="mb-3" />
 
         <.filter_bar
@@ -850,12 +985,34 @@ defmodule OnticWeb.SessionsLive do
             ]}
           />
           <:filter
+            :if={@machines != []}
+            field={:machine}
+            label="Machine"
+            options={[
+              {"Every machine", ""} | for(name <- [Instances.name() | @machines], do: {name, name})
+            ]}
+          />
+          <:filter
             field={:kind}
             label="Kind"
             options={for {value, label} <- kinds(), do: {label, value}}
             show_default
           />
         </.filter_bar>
+
+        <.linked_note
+          :for={{name, why} <- @notes}
+          name={name}
+          id={"sessions-linked-" <> name}
+          text={why}
+        />
+        <p
+          :if={not @loading? and MapSet.size(@asking) > 0}
+          id="sessions-asking"
+          class="flex items-center gap-2 px-1 pb-3 text-meta text-graphite"
+        >
+          <.spinner size="sm" /> Asking {@asking |> Enum.sort() |> Enum.join(" and ")}
+        </p>
 
         <div
           :if={@loaded? and @loading?}
@@ -874,7 +1031,7 @@ defmodule OnticWeb.SessionsLive do
         </.empty_state>
 
         <.empty_state
-          :if={not @loading? and @any? and @count == 0}
+          :if={not @loading? and @any? and @count == 0 and MapSet.size(@asking) == 0}
           id="sessions-none"
           icon="hero-funnel"
         >
@@ -933,7 +1090,7 @@ defmodule OnticWeb.SessionsLive do
         </div>
 
         <.button
-          :if={not @loading? and @cursor != nil}
+          :if={not @loading? and @more?}
           id="sessions-more"
           intent={:secondary}
           phx-click="show_sessions"

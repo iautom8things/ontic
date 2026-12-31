@@ -19,7 +19,7 @@ defmodule OnticWeb.Peer.SessionController do
   alias Ontic.Projects.Shared
   alias Ontic.Sessions.{Session, Turn}
   alias OnticWeb.Peer.{ReadController, Scope}
-  alias OnticWeb.{SessionComponents, SessionLive}
+  alias OnticWeb.{LinkedSessions, SessionComponents, SessionLive}
   alias OnticWeb.SessionLive.Linked
 
   @unnamed "Another agent"
@@ -45,6 +45,9 @@ defmodule OnticWeb.Peer.SessionController do
       _missing_or_outside -> conn |> put_status(404) |> json(%{error: "no session #{id}"})
     end
   end
+
+  @doc "A page of the sessions here (`OnticWeb.LinkedSessions.answer/2`)."
+  def index(conn, params), do: json(conn, LinkedSessions.answer(conn, params))
 
   @doc "Starts the session again and answers its thread, or 409 with the reason."
   def continue(conn, %{"id" => id}) do

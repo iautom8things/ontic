@@ -101,6 +101,7 @@ defmodule Ontic.PhoneProbes do
       "seed-linked-menu" => &seed_wave45/0,
       "seed-project-there" => &seed_wave48/0,
       "seed-ask-there" => &seed_wave50/0,
+      "seed-linked-sessions" => &seed_wave47/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -2336,6 +2337,53 @@ defmodule Ontic.PhoneProbes do
 
   defp far_station(conn, _rest), do: Plug.Conn.send_resp(conn, 404, "")
 
+  # sparebox lists its sessions, as `OnticWeb.LinkedSessions` answers.
+  defp seed_wave47 do
+    seed_wave45()
+    Store.update("sparebox", &put_in(&1.snapshot["capabilities"]["sessions"], true))
+    changed("sparebox")
+  end
+
+  # 40 sessions there, two pages of them. The newest is the one `linked_session/1` opens.
+  defp linked_sessions(%{query_params: asked}) do
+    names = ["Harbor desk", "Plan the quay rota", "Check the crane log", "Order rope and paint"]
+    first = String.to_integer(asked["cursor"] || "1")
+
+    rows =
+      for n <- first..min(first + 29, 40) do
+        at = DateTime.add(DateTime.utc_now(), -(3 + n * 47), :minute)
+        why = Enum.at(~w(idle crashed handoff idle), rem(n, 4))
+        running? = n == 1
+
+        %{
+          "id" => if(running?, do: "rota", else: "rota-#{n}"),
+          "session" => %{
+            "kind" => "chat",
+            "harness" => Enum.at(~w(claude codex), rem(n, 2)),
+            "model" => Enum.at(~w(claude-opus-5-5 gpt-6), rem(n, 2)),
+            "effort" => "high",
+            "status" => if(running?, do: "running", else: "ended"),
+            "end_reason" => if(running?, do: nil, else: why),
+            "domain" => "work",
+            "started_at" => at,
+            "inserted_at" => at,
+            "ended_at" => if(running?, do: nil, else: DateTime.add(at, 21, :minute))
+          },
+          "usage" => %{"input" => 9_000 * n, "output" => 700 * n},
+          "agent" => %{
+            "slug" => "far-#{rem(n, 4)}",
+            "name" => Enum.at(names, rem(n - 1, 4)),
+            "kind" => "chat"
+          },
+          "version" => 2,
+          "after" => if(why == "handoff" and not running?, do: "Handed off")
+        }
+      end
+
+    rows = for row <- rows, asked["why"] in [nil, row["session"]["end_reason"]], do: row
+    %{"sessions" => rows, "cursor" => if(first == 1, do: "31")}
+  end
+
   # A long session of sparebox that runs, asked for as `OnticWeb.Peer.SessionController` answers.
   defp linked_session(%{query_params: asked}) do
     number = &(asked[&1] && String.to_integer(asked[&1]))
@@ -2789,6 +2837,9 @@ defmodule Ontic.PhoneProbes do
       %{path_info: ~w(peer v1 operator sessions rota-busy continue)} = conn ->
         words = "This agent has a live session now. Open its thread to go on."
         conn |> Plug.Conn.put_status(409) |> Req.Test.json(%{"error" => words})
+
+      %{request_path: "/peer/v1/operator/sessions"} = conn ->
+        Req.Test.json(conn, conn |> Plug.Conn.fetch_query_params() |> linked_sessions())
 
       %{path_info: ~w(peer v1 sessions rota)} = conn ->
         Req.Test.json(conn, conn |> Plug.Conn.fetch_query_params() |> linked_session())
