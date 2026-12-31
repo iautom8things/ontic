@@ -1041,6 +1041,8 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     test "the project's page there has no board, no handover and no login", c do
       page = call(:get, "/peer/v1/projects/larkspur") |> json_response(200)
       assert %{"shared" => true, "boards" => [], "handover" => false, "workers" => []} = page
+      for key <- ~w(description archived), do: refute(is_map_key(page, key))
+      assert call(:get, "/peer/v1/operator/projects/larkspur/edit").status in [403, 404]
       assert call(:get, "/peer/v1/projects/#{c.closed.slug}").status == 404
     end
   end

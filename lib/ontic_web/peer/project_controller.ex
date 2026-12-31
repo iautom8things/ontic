@@ -7,6 +7,9 @@ defmodule OnticWeb.Peer.ProjectController do
       boards with what can be linked or added.
     * `POST /peer/v1/operator/projects/:slug/work` - one tap of the owner: `act` and `id`.
 
+    * `GET` and `POST /peer/v1/operator/projects/:slug/edit` - its form, and the owner's save,
+      Archive or Restore (ontic.web.project.req.linked_edit).
+
     * `GET /peer/v1/operator/projects/:slug/worktrees` - the worktrees of its repo, each with what
       runs in it (ontic.web.project.req.linked_worktrees).
     * `POST /peer/v1/operator/projects/:slug/worktrees` - one tap of the owner there.
@@ -23,13 +26,19 @@ defmodule OnticWeb.Peer.ProjectController do
       sources, and one link of the owner (ontic.web.project.req.linked_accounts).
 
   A project that the link may not see reads as one that is not here.
-  `OnticWeb.LinkedProjects` and `OnticWeb.LinkedWorktrees` answer.
+  `OnticWeb.LinkedProjects`, `OnticWeb.LinkedProjectEdit` and `OnticWeb.LinkedWorktrees` answer.
   """
   use OnticWeb, :controller
 
-  alias OnticWeb.{LinkedAccounts, LinkedArchive, LinkedMemory, LinkedProjects}
-  alias OnticWeb.{LinkedSources, LinkedWorktrees}
+  alias OnticWeb.{LinkedAccounts, LinkedArchive, LinkedMemory, LinkedProjectEdit}
+  alias OnticWeb.{LinkedProjects, LinkedSources, LinkedWorktrees}
   alias OnticWeb.Peer.Piece
+
+  def edit(conn, %{"slug" => slug}),
+    do: answer(conn, slug, LinkedProjectEdit.answer(slug, conn.assigns.peer_domains))
+
+  def save(conn, %{"slug" => slug} = params),
+    do: answer(conn, slug, LinkedProjectEdit.run(slug, params, conn.assigns.peer_domains))
 
   def work(conn, %{"slug" => slug}),
     do: answer(conn, slug, LinkedProjects.answer(slug, conn.assigns.peer_domains))

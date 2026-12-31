@@ -169,6 +169,18 @@ defmodule OnticWeb.Peer.ProjectControllerTest do
     call(:get, c.own.slug, %{}, 404, "archived")
   end
 
+  @tag spec: "ontic.web.project.req.linked_edit"
+  test "the owner edits a project in the link's domain, and one of the other is not here", c do
+    assert %{"domains" => ["work"], "archived" => false} =
+             call(:get, c.work.slug, %{}, 200, "edit")
+
+    renamed = %{"changes" => %{"name" => %{"was" => c.work.name, "now" => "Quay"}}}
+    assert %{"project" => %{"name" => "Quay"}} = call(:post, c.work.slug, renamed, 200, "edit")
+    call(:get, c.own.slug, %{}, 404, "edit")
+    call(:post, c.own.slug, %{"archive" => true}, 404, "edit")
+    assert Repo.reload!(c.own).archived_at == nil
+  end
+
   test "the owner links and unlinks a board, and settles a commitment", c do
     slug = Enum.find(call(:get, c.work.slug)["linkable"], &(&1["name"] == "crane"))["slug"]
     assert tap(c.work, "link_board", slug) == %{"said" => "Linked crane."}

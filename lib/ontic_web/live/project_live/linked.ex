@@ -19,16 +19,17 @@ defmodule OnticWeb.ProjectLive.Linked do
   import OnticWeb.ProjectComponents,
     only: [domain_label: 1, project_threads: 1, thread_rows: 4]
 
-  import OnticWeb.ShellComponents, only: [page: 1, page_head: 1, peer_unreachable: 1]
+  import OnticWeb.ShellComponents, only: [lamp: 1, page: 1, page_head: 1, peer_unreachable: 1]
   import OnticWeb.WorkerComponents, only: [remote_worker_object: 1]
 
   import Phoenix.LiveView,
-    only: [connected?: 1, push_navigate: 2, put_flash: 3, start_async: 3]
+    only: [connected?: 1, push_navigate: 2, push_patch: 2, put_flash: 3, start_async: 3]
 
   alias Ontic.Fleet.{Reach, Remote, Store}
   alias Ontic.Projects
   alias Ontic.Projects.Repository
-  alias OnticWeb.Components.WorkerMenu
+  alias OnticWeb.Components.{LinkedProjectSheet, WorkerMenu}
+  alias OnticWeb.LinkedProjectEdit
   alias OnticWeb.ProjectLive.{LinkedBoard, LinkedHandover, LinkedWork, LinkedWorktrees, Tabs}
   alias OnticWeb.ProjectLive.{Facts, LinkedAccounts, LinkedSources}
   alias OnticWeb.{LinkedProjects, WorkerCards}
@@ -71,6 +72,9 @@ defmodule OnticWeb.ProjectLive.Linked do
        repo: "",
        read_soon?: false,
        starting?: false,
+       edit?: false,
+       archiving?: false,
+       reloading?: false,
        show_all_threads: false,
        show_ended: false,
        ctx: nil
@@ -121,9 +125,10 @@ defmodule OnticWeb.ProjectLive.Linked do
 
     handover = %{socket.assigns.handover | step: params["step"]}
     q = if tab == socket.assigns.tab, do: socket.assigns.facts_q, else: ""
+    edit? = params["edit"] == "true"
 
     socket
-    |> assign(tab: tab, handover: handover, facts_q: q, archived_read?: false)
+    |> assign(tab: tab, handover: handover, facts_q: q, archived_read?: false, edit?: edit?)
     |> LinkedSources.opened()
     |> read_tab()
   end
@@ -259,6 +264,15 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_event("remote-retry", _params, socket),
     do: {:noreply, socket |> assign(read: :loading) |> read()}
 
+  def handle_event("remote-edit", _params, socket),
+    do: {:noreply, push_patch(socket, to: page_path(socket, %{edit: "true"}))}
+
+  def handle_event("remote-reload", _params, socket),
+    do: {:noreply, socket |> assign(reloading?: true) |> read()}
+
+  def handle_event("remote-archive", _params, socket), do: {:noreply, archive(socket, true)}
+  def handle_event("remote-restore", _params, socket), do: {:noreply, archive(socket, false)}
+
   # One thread for one click. A click while it starts does nothing.
   def handle_event(
         "remote-new-thread",
@@ -327,8 +341,36 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
-  def handle_async(:linked_project, {:ok, {:ok, %{} = project}}, socket),
-    do: {:noreply, socket |> assign(read: :ok, project: project) |> put() |> read_tab()}
+  def handle_async(:linked_project, {:ok, {:ok, %{} = project}}, socket) do
+    socket = if socket.assigns.reloading?, do: put_flash(socket, :info, "Reloaded."), else: socket
+
+    {:noreply,
+     socket
+     |> assign(read: :ok, project: project, reloading?: false)
+     |> put()
+     |> read_tab()}
+  end
+
+  def handle_async(:linked_archive, answer, socket) do
+    name = socket.assigns.name
+
+    socket =
+      case answer do
+        {:ok, {true, {:ok, _found}}} ->
+          put_flash(socket, :info, %{text: "Archived #{name}.", undo: "remote-restore"})
+
+        {:ok, {false, {:ok, _found}}} ->
+          put_flash(socket, :info, "Restored #{name}.")
+
+        {:ok, {_archive?, {:error, why}}} ->
+          put_flash(socket, :error, why)
+
+        {:exit, _reason} ->
+          put_flash(socket, :error, "That did not work. Try again.")
+      end
+
+    {:noreply, socket |> assign(archiving?: false) |> read()}
+  end
 
   def handle_async(:linked_work, answer, socket),
     do: {:noreply, LinkedWork.answered(socket, answer)}
@@ -373,6 +415,7 @@ defmodule OnticWeb.ProjectLive.Linked do
      socket
      |> assign(
        read: {:error, :not_found},
+       reloading?: false,
        project: nil,
        board: LinkedBoard.new(),
        handover: LinkedHandover.new(),
@@ -388,7 +431,7 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def handle_async(:linked_project, result, socket) do
     reason = with {:ok, {:error, reason}} <- result, do: reason
-    {:noreply, socket |> assign(read: {:error, reason}) |> put()}
+    {:noreply, socket |> assign(read: {:error, reason}, reloading?: false) |> put()}
   end
 
   def handle_async(:linked_thread, {:ok, {:ok, path}}, socket),
@@ -414,6 +457,21 @@ defmodule OnticWeb.ProjectLive.Linked do
     {:noreply, socket |> assign(read_soon?: true) |> put()}
   end
 
+  # A project that is not there any more takes its open form with it (the read after a refusal).
+  def handle_info({:linked_project_edit, :refused}, socket), do: {:noreply, read(socket)}
+
+  def handle_info({:linked_project_edit, :closed}, socket),
+    do: {:noreply, push_patch(socket, to: page_path(socket, %{}))}
+
+  def handle_info({:linked_project_edit, {:saved, slug}}, socket) do
+    socket = put_flash(socket, :info, "Saved.")
+
+    if slug == socket.assigns.slug,
+      do: {:noreply, socket |> push_patch(to: page_path(socket, %{})) |> read()},
+      else:
+        {:noreply, push_navigate(socket, to: Remote.project_path(socket.assigns.instance, slug))}
+  end
+
   def handle_info(:watch_pr_closed, socket), do: {:noreply, LinkedWork.not_watching(socket)}
 
   def handle_info({:watch_pr_started, watch, _renewed?}, socket),
@@ -429,6 +487,26 @@ defmodule OnticWeb.ProjectLive.Linked do
     do: {:noreply, socket |> assign(read_soon?: false) |> read()}
 
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # One at a time. A second tap does nothing.
+  defp archive(%{assigns: %{archiving?: false} = assigns} = socket, archive?) do
+    %{instance: instance, slug: slug} = assigns
+
+    socket
+    |> assign(archiving?: true)
+    |> start_async(:linked_archive, fn ->
+      {archive?, LinkedProjectEdit.archive(instance, slug, archive?)}
+    end)
+  end
+
+  defp archive(socket, _archive?), do: socket
+
+  # This page on the tab that is open.
+  defp page_path(%{assigns: %{instance: instance, slug: slug, tab: tab}}, query) do
+    query = if tab == "overview", do: query, else: Map.put(query, :tab, tab)
+    base = Remote.project_path(instance, slug)
+    if query == %{}, do: base, else: base <> "?" <> URI.encode_query(query)
+  end
 
   @doc "Why no thread started on `instance`, in one sentence."
   def not_started({:refused, text}, _instance), do: text
@@ -470,6 +548,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         more: length(ended) - @ended_shown,
         tabs: tabs(assigns, shown?),
         own?: own?,
+        archived?: project["archived"] == true,
         nothing?:
           assigns.project == nil and assigns.linked_threads == [] and assigns.workers == {[], []}
       )
@@ -478,9 +557,19 @@ defmodule OnticWeb.ProjectLive.Linked do
     <.page width={:work}>
       <.page_head crumbs={@crumbs} title={@name}>
         <:description>
+          <span
+            :if={is_binary(@project["description"])}
+            id="remote-project-description"
+            class="mb-1.5 block text-pretty wrap-anywhere text-ink-2"
+          >
+            {@project["description"]}
+          </span>
           <span id="remote-project" class="flex flex-wrap items-center gap-2">
             <.instance_tag id="remote-project-instance" name={@instance} />
             <span :if={about = about(@project, @domain, @lead)}>{about}</span>
+            <.lamp :if={@archived?} id="remote-project-archived" kind="quiet" variant={:text}>
+              Archived
+            </.lamp>
           </span>
         </:description>
         <:actions>
@@ -502,8 +591,61 @@ defmodule OnticWeb.ProjectLive.Linked do
             <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0" />
             Chat with {@lead.name}
           </.button>
+          <.button
+            :if={@archived?}
+            id="remote-head-restore"
+            type="button"
+            intent={:recovery}
+            phx-click="remote-restore"
+            disabled={@archiving?}
+          >
+            Restore
+          </.button>
+          <.menu
+            :if={@project}
+            id="remote-project-more"
+            label="Project actions"
+            class="max-desk:ml-auto"
+          >
+            <:trigger icon="hero-ellipsis-horizontal" label="More actions" />
+            <:item
+              :if={@own?}
+              id="remote-edit-project"
+              icon="hero-pencil-mini"
+              on_pick="remote-edit"
+            >
+              Edit project
+            </:item>
+            <:item id="remote-menu-reload" icon="hero-arrow-path-mini" on_pick="remote-reload">
+              Reload project
+            </:item>
+            <:item
+              :if={@own? and !@archived?}
+              id="remote-menu-archive"
+              icon="hero-archive-box-mini"
+              on_pick="remote-archive"
+            >
+              Archive project
+            </:item>
+            <:item
+              :if={@own? and @archived?}
+              id="remote-menu-restore"
+              icon="hero-arrow-uturn-left-mini"
+              on_pick="remote-restore"
+            >
+              Restore project
+            </:item>
+          </.menu>
         </:actions>
       </.page_head>
+      <.live_component
+        :if={@edit? and @own?}
+        module={LinkedProjectSheet}
+        id="linked-project-edit"
+        instance={@instance}
+        slug={@slug}
+        name={@name}
+      />
       <p
         :if={@read == :loading and @nothing?}
         id="remote-project-loading"

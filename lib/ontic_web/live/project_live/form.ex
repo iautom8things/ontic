@@ -17,8 +17,8 @@ defmodule OnticWeb.ProjectLive.Form do
   """
   import Ecto.Changeset
 
-  alias Ontic.Repos
-  alias Ontic.Projects.Project
+  alias Ontic.{Agents, Projects, Repos}
+  alias Ontic.Projects.{Lead, Project}
 
   @types %{
     name: :string,
@@ -61,6 +61,23 @@ defmodule OnticWeb.ProjectLive.Form do
       new_pm: false
     }
   end
+
+  @doc """
+  The chat agents that can lead `project`. The one that does goes by its leading thread, as on
+  the project's page.
+  """
+  @spec leads(Project.t() | nil) :: [Agents.Agent.t()]
+  def leads(project), do: for(a <- Agents.list(), a.kind == :chat, do: lead_named(a, project))
+
+  defp lead_named(%{id: id} = agent, %{lead_agent_id: id} = project),
+    do: %{agent | name: Lead.names([project], %{id => agent})[project.id]}
+
+  defp lead_named(agent, _project), do: agent
+
+  @doc "The projects that `project` can be a part of."
+  @spec parents(Project.t() | nil) :: [Project.t()]
+  def parents(project),
+    do: for(p <- Projects.list(as: :owner), is_nil(project) or p.id != project.id, do: p)
 
   @doc "The Lead agent option that makes a new project manager, offered on create only."
   @spec new_pm_option() :: {String.t(), String.t()}

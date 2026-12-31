@@ -227,6 +227,7 @@ defmodule OnticWeb.RailMenu do
         instance: project.instance,
         path: project.path,
         tickets?: not project.opened?,
+        edit?: not project.opened?,
         # One opened by hand for the link lies outside the domains it may start things in.
         new?:
           not project.opened? and project.domain != nil and
@@ -679,6 +680,14 @@ defmodule OnticWeb.RailMenu do
         navigate={@ctx.path <> "?tab=tickets"}
       >
         Tickets
+      </:item>
+      <:item
+        :if={@ctx.edit?}
+        id="rail-ctx-project-edit"
+        icon="hero-pencil-mini"
+        navigate={@ctx.path <> "?edit=true"}
+      >
+        Edit project
       </:item>
       <:item
         id="rail-ctx-copy-slug"

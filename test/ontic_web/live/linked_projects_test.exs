@@ -98,6 +98,8 @@ defmodule OnticWeb.LinkedProjectsTest do
     assert has_element?(view, "#rail-ctx-copy-slug[data-copy-menu='larch']")
     board = "/instances/annex/projects/larch?tab=tickets"
     assert has_element?(view, "#rail-ctx-project-tickets[href='#{board}']")
+    edit = "/instances/annex/projects/larch?edit=true"
+    assert has_element?(view, "#rail-ctx-project-edit[href='#{edit}']")
 
     for id <- ~w(worktrees backfill unpin),
         do: refute(has_element?(view, "#rail-ctx-project-#{id}"))
@@ -127,6 +129,7 @@ defmodule OnticWeb.LinkedProjectsTest do
     assert has_element?(view, "#rail-ctx-copy-slug")
     refute has_element?(view, "#rail-ctx-project-new")
     refute has_element?(view, "#rail-ctx-project-tickets")
+    refute has_element?(view, "#rail-ctx-project-edit")
   end
 
   @tag spec: "ontic.web.threads.req.new_thread"
