@@ -189,6 +189,7 @@ defmodule Ontic.FakeHarness do
     {:job_done, present(info)}
   end
 
+  defp event("usage", %{"model" => model}), do: {:usage, %{model: model, model_confirmed: true}}
   defp event("usage", d), do: {:usage, %{input: d["input"], output: d["output"]}}
   defp event("turn_done", d), do: {:turn_done, %{turn: d["turn"], stop: stop(d["stop"])}}
 

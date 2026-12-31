@@ -2435,6 +2435,42 @@ const checks = [
       }), "Their message is not in view")
     }
   }},
+  {name: "a switch of the model shows as the turn ends, and a jump lands on it, here and linked", async run({page, open, ask, other, composer, key}) {
+    for (const [machine, title] of [[ask, "Weigh the crates here"], [other, "Weigh the crates there"]]) {
+      await machine({long: title, as: "grok-4.5"})
+      await page.setViewportSize({width: 1440, height: 900})
+      await open(title)
+      const line = page.locator("#entries [data-entry=switch-divider]")
+      const rows = () => page.locator("#entries").evaluate(el =>
+        [...el.querySelectorAll("[data-entry=you], [data-entry=switch-divider]")].slice(-3).map(row => row.dataset.entry).join(" "))
+      const models = () => page.locator("#entries [data-entry=agent] [data-slot=model]").evaluateAll(all => all.map(el => el.textContent))
+      await until(async () => (await models()).length >= 10, "Its turns do not show")
+      must(!await line.count() && !(await models()).join(""), "It names a switch before there is one")
+
+      await composer.click()
+      await page.keyboard.type("Which crate is the last? Answer as grok-4.7")
+      await key("Enter")
+      await until(async () => await line.count() === 1, "The switch does not show in " + title, 15000)
+      must(await rows() === "you switch-divider you", "The rows end in " + await rows())
+      await until(async () => /4\.5/.test((await models())[0]) && !(await models()).at(-1), "The turns name " + await models())
+      await page.screenshot({path: path.join(proof, "switch-at-once-" + (machine === ask ? "here" : "linked") + ".png")})
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({width, height: 900})
+        await wait(500)
+        await page.locator("#main").evaluate(el => { el.scrollTop = el.scrollHeight })
+        // From the end the pill does not show yet, and the turn before the switch stands far up.
+        await page.evaluate(() => {
+          const turn = [...document.querySelectorAll("#entries > :has([data-entry=you])")].at(-8)
+          window.dispatchEvent(new CustomEvent("phx:rail:reveal", {detail: {id: turn.id}}))
+          window.jumpedTo = turn.id
+        })
+        await wait(1500)
+        const gap = await page.evaluate(() => document.getElementById(window.jumpedTo).getBoundingClientRect().top
+          - document.getElementById("scrollback-provenance").getBoundingClientRect().bottom)
+        must(gap >= 0 && gap < 60, "A jump lands " + Math.round(gap) + " px below the pill at " + width + " px in " + title)
+      }
+    }
+  }},
   {name: "Show earlier takes a press at the top of a thread, here and linked", run: pressesEarlier},
   {name: "phone takes a press on Show earlier at the top of a thread, here and linked", size: "phone", run: pressesEarlier},
   {name: "a click far up goes to that turn, however long the thread", async run({page, open}) {

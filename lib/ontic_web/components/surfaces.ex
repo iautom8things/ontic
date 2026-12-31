@@ -3630,9 +3630,13 @@ defmodule OnticWeb.Components.Surfaces do
           const scroller = scope || this.scroller(target)
           // A turn goes to the top, so what followed its prompt shows too.
           const first = ["thread-turn-reveal", "rail-reveal"].includes(this.el.id)
+          // Nor does the switch that a turn began with stay hidden above it.
+          const over = target.previousElementSibling
+          const lead = first && over?.dataset.row === "switch-divider" ? over : target
           const away = () => {
             const band = scope ? scope.getBoundingClientRect() : this.band(target, scroller)
-            const box = target.getBoundingClientRect()
+            const {bottom, height} = target.getBoundingClientRect()
+            const box = {top: lead.getBoundingClientRect().top, bottom, height}
             if (!top && box.top >= band.top && box.bottom <= band.bottom) return 0
             return first || box.height > band.bottom - band.top - 2 * GAP || box.top < band.top
               ? box.top - band.top - GAP

@@ -4733,13 +4733,12 @@ defmodule OnticWeb.ThreadComponents do
       <time :if={@at} class="shrink-0 text-caption text-graphite tabular-nums">
         {Stamp.stamp(@at)}
       </time>
+      <%!-- Empty until the thread runs on another model. "turn-models" writes here too. --%>
       <span
-        :if={@answer[:note]}
         data-slot="model"
-        class="-ml-1 min-w-0 truncate text-caption text-graphite"
-      >
-        · {@answer.note}
-      </span>
+        class="-ml-1 min-w-0 truncate text-caption text-graphite empty:hidden"
+        phx-no-format
+      >{@answer[:note] && "· #{@answer.note}"}</span>
       <.reply_actions :if={@run} id={@reply} run={@run} />
     </div>
     """
@@ -11919,15 +11918,16 @@ defmodule OnticWeb.ThreadComponents do
           </div>
         </div>
       </div>
-      <%!-- Which model answered the turn in view, while they read back. --%>
+      <%!-- Which model answered the turn in view, while they read back. It keeps its place while
+      it is not shown, so a jump lands clear of it before it comes. --%>
       <.button
         id="scrollback-provenance"
         data-reveal-clear
         type="button"
         size="xs"
         floating
-        hidden
-        class="pointer-events-auto absolute top-2 left-1/2 w-max max-w-11/12 -translate-x-1/2 gap-1.5 rounded-full! px-3 text-caption shadow-xs hidden:hidden data-under:invisible desk:h-7"
+        inert
+        class="pointer-events-auto absolute top-2 left-1/2 w-max max-w-11/12 -translate-x-1/2 gap-1.5 rounded-full! px-3 text-caption shadow-xs inert:invisible data-under:invisible desk:h-7"
       >
         <span data-slot="mark" class="flex shrink-0 items-center"></span>
         <b data-slot="harness" class="shrink-0 font-semibold text-ink empty:hidden max-desk:hidden">
@@ -12045,6 +12045,15 @@ defmodule OnticWeb.ThreadComponents do
           for (const el of [this.track, this.roll]) el.addEventListener("wheel", this.wheel, {passive: false})
           this.handleEvent("turn-marks", page => this.learn(page))
           this.handleEvent("turn-elsewhere", asked => this.readBack(asked))
+          this.handleEvent("turn-models", ({rows}) => {
+            for (const {id, note} of rows) {
+              const slot = document.getElementById(id)?.querySelector("[data-slot=model]")
+              const text = note ? "· " + note : ""
+              if (slot && slot.textContent !== text) slot.textContent = text
+            }
+            this.asked.clear()
+            this.queue()
+          })
           this.build()
         },
         // What it asked for when the line broke gets no answer, so it asks again.
@@ -12336,7 +12345,7 @@ defmodule OnticWeb.ThreadComponents do
         },
         // On a low window the open roll reaches the pill, which then steps aside.
         apart() {
-          if (this.pill.hidden || this.pill.hasAttribute("data-under")) return
+          if (this.pill.inert || this.pill.hasAttribute("data-under")) return
           const a = this.roll.getBoundingClientRect(), b = this.pill.getBoundingClientRect()
           this.pill.toggleAttribute("data-under", a.top < b.bottom + 4 && a.left < b.right && a.right > b.left)
         },
@@ -12413,8 +12422,9 @@ defmodule OnticWeb.ThreadComponents do
         tell() {
           const m = this.back ? this.marks[this.current] : null, n = m ? this.turnOf(m) : 0
           const answer = m && this.said.get(n)?.answer
-          if (m && !this.said.has(n)) this.ask(this.current)
-          if (this.pill.hidden === !!answer) this.pill.hidden = !answer
+          // Once for each page of turns, and again after a switch.
+          if (m) this.ask(this.current)
+          if (this.pill.inert === !!answer) this.pill.inert = !answer
           const key = answer ? [answer.words, n, answer.earlier].join() : null
           if (!answer || this.pill.dataset.said === key) return
           this.pill.dataset.said = key

@@ -368,6 +368,8 @@ defmodule OnticWeb.ThreadLive do
     |> put_private(:pr_owners, %{})
     |> put_private(:swarm_entries, %{})
     |> put_private(:shown, [])
+    |> put_private(:drawn_at, %{})
+    |> put_private(:noted, nil)
     |> put_private(:owners, MapSet.new())
     |> put_private(:stream_limit, @stream_limit)
   end
@@ -596,6 +598,51 @@ defmodule OnticWeb.ThreadLive do
     thread = socket.assigns.thread
     newest = List.first(socket.assigns.resume_chain)
     fn -> Marks.page(thread, Thread.session(newest), from, count) end
+  end
+
+  # A program says which model answered only as the turn ends, so then the page reads it.
+  defp read_answers(
+         %{assigns: %{thread: %{}, slug: slug, resume_chain: [_ | _] = chain}} = socket
+       ),
+       do: start_async(socket, {:answers, slug}, fn -> Provenance.read(chain) end)
+
+  defp read_answers(socket), do: socket
+
+  # Draws the switches the rows lack above the messages that began their turns, and has the
+  # browser name the model of each older turn in its head line, for the page keeps no words
+  # of a row to draw it again with (ontic.web.threads.req.turn_provenance).
+  defp put_answers(%{assigns: %{thread: thread, history_page: %{} = page}} = socket, answers) do
+    socket = put_private(socket, :last_answer, List.last(answers))
+    %{shown: shown, drawn_at: drawn_at} = socket.private
+
+    rows =
+      for id <- shown, do: Map.get(drawn_at, id, %{type: :other, at: nil}) |> Map.put(:id, id)
+
+    here = Enum.filter(answers, &(&1.session_id in socket.assigns.store_chain))
+
+    notes =
+      for %{id: id, answer: answer} <-
+            Entries.answered(rows, answers, runs_now(socket), thread.mark),
+          do: %{id: "entry-" <> id, note: answer.note}
+
+    rows
+    |> Entries.place_reroutes(here, page.cursor == nil)
+    |> Enum.with_index()
+    |> Enum.reject(fn {row, _at} -> row.type != :switch or row.id in shown end)
+    |> Enum.reduce(socket, fn {divider, at}, socket ->
+      socket |> update(:seen, &MapSet.put(&1, divider.id)) |> insert(divider, at: at)
+    end)
+    |> note_models(notes)
+  end
+
+  defp put_answers(socket, _answers), do: socket
+
+  defp note_models(socket, notes) do
+    noted = Enum.filter(notes, & &1.note)
+
+    if noted == socket.private.noted,
+      do: socket,
+      else: socket |> put_private(:noted, noted) |> push_event("turn-models", %{rows: notes})
   end
 
   defp uuid(id) when is_binary(id) do
@@ -4846,6 +4893,12 @@ defmodule OnticWeb.ThreadLive do
         %{assigns: %{slug: slug}} = socket
       ),
       do: {:noreply, push_event(socket, "turn-marks", Marks.told(page, path))}
+
+  def handle_async({:answers, slug}, {:ok, answers}, %{assigns: %{slug: slug}} = socket),
+    do: {:noreply, put_answers(socket, answers)}
+
+  # The next turn's end, or the next load, reads them again.
+  def handle_async({:answers, _slug}, _result, socket), do: {:noreply, socket}
 
   # A failed read leaves the strip with what the page holds.
   def handle_async({:turn_marks, _slug, _from, _path}, _result, socket), do: {:noreply, socket}
@@ -9869,6 +9922,7 @@ defmodule OnticWeb.ThreadLive do
         |> assign(working: false, starting: false, turn_at: nil, followed: false)
         |> finish_turn()
         |> turn_line(prev)
+        |> read_answers()
         |> refresh_settled()
         |> refresh_threads()
         |> fresh_usage()
@@ -11211,7 +11265,12 @@ defmodule OnticWeb.ThreadLive do
 
   defp put_row(socket, entry, opts) do
     :telemetry.execute([:ontic, :thread, :insert], %{count: 1}, %{type: entry.type})
-    socket |> show(entry.id, opts) |> stream_insert(:entries, entry, opts)
+    drawn_at = Map.put(socket.private.drawn_at, entry.id, %{type: entry.type, at: entry[:at]})
+
+    socket
+    |> put_private(:drawn_at, drawn_at)
+    |> show(entry.id, opts)
+    |> stream_insert(:entries, entry, opts)
   end
 
   # A window around a turn stays whole, or the turn it was loaded for would be the first to
@@ -11232,9 +11291,10 @@ defmodule OnticWeb.ThreadLive do
         put_private(socket, :shown, [id | ids])
 
       true ->
-        ids = ids ++ [id]
+        ids = List.insert_at(ids, opts[:at] || -1, id)
         {gone, kept} = if limit = opts[:limit], do: Enum.split(ids, limit), else: {[], ids}
-        socket = put_private(socket, :shown, kept)
+        drawn_at = Map.drop(socket.private.drawn_at, gone)
+        socket = socket |> put_private(:shown, kept) |> put_private(:drawn_at, drawn_at)
         if gone == [], do: socket, else: first_rows_gone(socket, gone)
     end
   end
@@ -11251,6 +11311,7 @@ defmodule OnticWeb.ThreadLive do
   defp delete_row(socket, id) do
     socket
     |> put_private(:shown, List.delete(socket.private.shown, id))
+    |> put_private(:drawn_at, Map.delete(socket.private.drawn_at, id))
     |> stream_delete_by_dom_id(:entries, "entry-" <> id)
   end
 

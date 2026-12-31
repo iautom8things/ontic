@@ -566,6 +566,78 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     refute is_map_key(line, "turn")
   end
 
+  @tag spec: ["ontic.web.threads.req.turn_provenance", "ontic.web.threads.req.linked_evidence"]
+  test "a turn that cited a fact and ended on another model shows both", %{s: s} do
+    fact = fact!(s.triage, "Import plan")
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    grant!([:work])
+    usage = &%{"event" => "usage", "model" => &1}
+    replay!("m-1", [usage.("claude-opus-5-5")], "One")
+    assert eventually(fn -> match?(%{status: :idle, turn_seq: 1}, Runtime.info(id)) end)
+    stream = open_stream("triage-pm")
+    await_sse("page", "Triage PM")
+
+    # A turn's line comes with its first call.
+    calls = [
+      %{
+        "event" => "tool_started",
+        "call_id" => "c1",
+        "name" => "Bash",
+        "input" => %{"command" => "mix test"}
+      },
+      %{"event" => "tool_updated", "call_id" => "c1", "status" => "completed", "output" => "ok"}
+    ]
+
+    ends = [%{"sleep" => 1_000}, usage.("claude-sonnet-5-6")]
+    replay!("m-2", calls ++ ends, "Daily [[#{fact.ref}]]")
+    turn = &Repo.get_by(Ontic.Sessions.Turn, session_id: id, seq: &1)
+    assert eventually(fn -> turn.(2) end)
+
+    # What the program stores by the time the turn ends.
+    said = fn id, role, text, at ->
+      %{message_id: id, role: role, text: text, tools: [], at: DateTime.to_iso8601(at)}
+    end
+
+    call = %{call_id: "c1", name: "Bash", input: %{"command" => "mix test"}, output: "ok"}
+    began = turn.(2).started_at
+
+    FakeHarness.put_env(FakeHarness,
+      history: [
+        said.("q1", :user, "First", turn.(1).started_at),
+        said.("a1", :assistant, "One", turn.(1).ended_at),
+        said.("q2", :user, "Second", began),
+        %{
+          said.("a2", :assistant, "Daily [[#{fact.ref}]]", DateTime.add(began, 1))
+          | tools: [call]
+        }
+      ]
+    )
+
+    {"page", page} = List.last(events_until(&(&1 == "page" and is_map(&2))))
+    line = "switch-turn-#{id}-2"
+
+    told =
+      for %{"type" => type} = row <- page["entries"], type != "run", do: row["text"] || row["id"]
+
+    assert ["First", "One", ^line, "Second", "Daily" <> _] = told
+
+    # The bookmark is on its row of that page, or comes for that very row.
+    run = page["entries"] |> Enum.filter(&(&1["type"] == "run")) |> List.last()
+    refute is_map_key(run, "turn")
+
+    receipt =
+      run["receipt"] ||
+        with {"entries", %{"entries" => [row]}} <-
+               List.last(events_until(&(&1 == "entries" and hd(&2["entries"])["receipt"] != nil))) do
+          assert row["id"] == run["id"]
+          row["receipt"]
+        end
+
+    assert receipt["cited"] == 1
+    FleetStreamAdapter.stop(stream)
+  end
+
   @tag spec: "ontic.web.threads.req.linked_evidence"
   test "the stream counts the steps of a turn and names the last one", %{s: s} do
     id = start!(s.pm)
@@ -1518,6 +1590,33 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert await_sse("entries", "msg-")
     assert Runtime.lookup({:chat, agent.id}) != id
 
+    FleetStreamAdapter.stop(stream)
+  end
+
+  @tag spec: "ontic.web.threads.req.turn_provenance"
+  test "the stream sends its page again when another model answered the turn that ended" do
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+
+    for n <- 1..2 do
+      :ok = Runtime.send_message(id, "m-#{n}", "!reply Tide #{n}")
+      assert eventually(fn -> match?(%{status: :idle, turn_seq: ^n}, Runtime.info(id)) end)
+    end
+
+    stream = open_stream(env_slug())
+    await_sse("page", env_slug())
+
+    for {model, n} <- [{"claude-opus-5-5", 1}, {"claude-sonnet-5-6", 2}] do
+      Ontic.Sessions.Turn
+      |> Ontic.Repo.get_by!(session_id: id, seq: n)
+      |> Ecto.Changeset.change(usage: %{"model" => model, "model_confirmed" => true})
+      |> Ontic.Repo.update!()
+    end
+
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Runtime.topic(id), {:session, id, {:status, :idle}})
+    # The fake program stores nothing, so a page would take the answers from the reader.
+    refute_receive {:fleet_stream, 1, "event: page" <> _}, 500
     FleetStreamAdapter.stop(stream)
   end
 

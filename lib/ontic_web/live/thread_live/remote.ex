@@ -374,6 +374,22 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   @doc """
+  From when on the thread's head lines name which model, the oldest first, nil for none
+  (ontic.web.threads.req.turn_provenance). A reader can have read further back than the page
+  that is sent again, and their rows need the names alone.
+  """
+  @spec models(Thread.t(), String.t() | nil, atom()) :: [map()]
+  def models(thread, id, only) do
+    answers = thread |> reached(session(thread, id), only) |> Provenance.read()
+    turns = for %{at: %DateTime{} = at} <- answers, do: %{type: :agent, at: at}
+
+    turns
+    |> Entries.answered(answers, Provenance.current(answers, thread.runs), thread.mark)
+    |> Enum.map(&%{"at" => &1.at, "note" => &1.answer.note})
+    |> Enum.dedup_by(& &1["note"])
+  end
+
+  @doc """
   The sessions that end the conversations `page/2` reads, the newest first, for a link that
   serves `only` one domain. Each is read as it is asked for.
   """
@@ -2344,6 +2360,19 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp on_event({"unsaid", %{"message_id" => mid}}, socket),
     do: socket |> unsay(mid) |> begins(false)
 
+  # The model of each older turn, once the thread runs on another one.
+  defp on_event({"models", %{"from" => from}}, socket) when is_list(from) do
+    from = for %{"at" => at} = one <- from, at = time(at), do: {at, word(one["note"])}
+    newest_first = Enum.reverse(from)
+
+    rows =
+      for {id, {_text, %DateTime{} = at}} <- socket.assigns.remote.said,
+          {_from, note} <- [Enum.find(newest_first, &(not DateTime.after?(elem(&1, 0), at)))],
+          do: %{id: id, note: note}
+
+    push_event(socket, "turn-models", %{rows: rows})
+  end
+
   # The program there took a reply back and tries again.
   defp on_event({"dropped", %{"ids" => ids}}, socket) when is_list(ids) do
     socket = put(socket, rows: socket.assigns.remote.rows -- ids)
@@ -2610,7 +2639,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp meet_page(%{assigns: %{remote: %{said: said} = remote}} = socket, {above, below}, told) do
-    gone = below -- Enum.map(told, &("entry-" <> &1.id))
+    # A row that is new among those drawn, as the switch above a turn that ended, has the rows
+    # after it drawn again below it.
+    later = Enum.drop_while(told, &is_map_key(said, "entry-" <> &1.id))
+    again = for %{id: id} <- later, is_map_key(said, "entry-" <> id), do: "entry-" <> id
+    said = Map.drop(said, again)
+    gone = (below -- Enum.map(told, &("entry-" <> &1.id))) ++ again
     ended = for %{id: id} <- [remote.ended], do: "entry-" <> id
 
     socket =
