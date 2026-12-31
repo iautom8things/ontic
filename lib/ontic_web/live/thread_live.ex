@@ -436,6 +436,7 @@ defmodule OnticWeb.ThreadLive do
      |> Remote.activity(params)
      |> Remote.council(params)
      |> Remote.compaction(params["compact"])
+     |> OnticWeb.ThreadLive.RemoteBoard.open(params)
      |> Remote.diagnose(params["diagnose"])
      |> Remote.edit(params)
      |> Remote.diff(params["diff"])

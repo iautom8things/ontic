@@ -18,6 +18,14 @@ defmodule OnticWeb.Peer.ThreadTabsController do
   `GET /peer/v1/operator/threads/:slug/compactions/:id` answers the summary that the harness wrote
   when it compacted the thread's context (req.linked_summary).
 
+  The board of a swarm that the thread coordinates is `OnticWeb.ThreadLive.RemoteSwarm`
+  (req.linked_swarm_board):
+
+    * `GET /peer/v1/operator/threads/:slug/swarms/:id` answers the swarm and a page of posts,
+      the newest or those `before` or `after` one.
+    * `.../swarms/:id/found` answers what its members changed and the pictures they made, and
+      `.../swarms/:id/lines` the lines of the file `path` of the member `by`.
+
   A thread outside the domains the calling
   machine may see gets 403.
   """
@@ -25,7 +33,7 @@ defmodule OnticWeb.Peer.ThreadTabsController do
 
   alias OnticWeb.Peer.{ReadController, Scope}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
-  alias OnticWeb.ThreadLive.{RemoteCouncil, RemoteTabs, Thread}
+  alias OnticWeb.ThreadLive.{RemoteCouncil, RemoteSwarm, RemoteTabs, Thread}
 
   def ledger(conn, params), do: tab(conn, params, "ledger")
   def context(conn, params), do: tab(conn, params, "context")
@@ -53,6 +61,24 @@ defmodule OnticWeb.Peer.ThreadTabsController do
     with_thread(conn, params, fn thread ->
       case RemoteThread.compaction_json(thread, id, Scope.one(conn)) do
         nil -> refuse(conn, 404, "The thread keeps no such summary.")
+        json -> json(conn, json)
+      end
+    end)
+  end
+
+  def swarm(conn, %{"id" => id} = params),
+    do: of_swarm(conn, params, &RemoteSwarm.board_json(&1, id, params, Scope.one(conn)))
+
+  def swarm_found(conn, %{"id" => id} = params),
+    do: of_swarm(conn, params, &RemoteSwarm.found_json(&1, id, Scope.one(conn)))
+
+  def swarm_lines(conn, %{"id" => id} = params),
+    do: of_swarm(conn, params, &RemoteSwarm.lines_json(&1, id, params, Scope.one(conn)))
+
+  defp of_swarm(conn, params, read) do
+    with_thread(conn, params, fn thread ->
+      case read.(thread) do
+        nil -> refuse(conn, 404, "The thread has no such swarm.")
         json -> json(conn, json)
       end
     end)

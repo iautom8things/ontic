@@ -112,6 +112,16 @@ defmodule Ontic.Swarms do
     )
   end
 
+  @doc "Whether `target` coordinates the swarm `id`, or did."
+  @spec coordinates?(Watches.target(), String.t()) :: boolean()
+  def coordinates?({type, target}, id) do
+    Repo.exists?(
+      from m in Member,
+        where: m.swarm_id == ^id and m.role == :coordinator,
+        where: m.target_type == ^type and m.target_id == ^target
+    )
+  end
+
   @doc "The swarm `id`, or nil."
   @spec get(String.t()) :: Swarm.t() | nil
   def get(id), do: Repo.get(Swarm, id)

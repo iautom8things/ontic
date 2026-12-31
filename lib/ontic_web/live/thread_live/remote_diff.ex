@@ -149,7 +149,9 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
   defp unread({:error, words}), do: {:error, words}
   defp unread({:ok, _other}), do: {:error, @unreadable}
 
-  defp file(%{"path" => "" <> _ = path} = json) do
+  @doc "The changed file that a machine sent, as a list of one, or none when it is unreadable."
+  @spec file(term()) :: [map()]
+  def file(%{"path" => "" <> _ = path} = json) do
     [
       %{
         path: path,
@@ -163,16 +165,18 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
     ]
   end
 
-  defp file(_unreadable), do: []
+  def file(_unreadable), do: []
 
-  defp line([kind, old, new, "" <> _ = text]) do
+  @doc "The line of a file that a machine sent, as a list of one, or none when it is unreadable."
+  @spec line(term()) :: [map()]
+  def line([kind, old, new, "" <> _ = text]) do
     case atom(kind, @kinds) do
       nil -> []
       kind -> [%{kind: kind, text: text, old: number(old), new: number(new)}]
     end
   end
 
-  defp line(_unreadable), do: []
+  def line(_unreadable), do: []
 
   defp atom(value, allowed), do: Enum.find(allowed, &(to_string(&1) == value))
   defp number(value), do: if(is_integer(value) and value >= 0, do: value)

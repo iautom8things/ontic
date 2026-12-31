@@ -156,6 +156,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemoteActivity,
     RemoteAgent,
     RemoteArtifacts,
+    RemoteBoard,
     RemoteLines,
     RemoteCouncil,
     RemoteHealth,
@@ -804,7 +805,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "made_by" => made_by(thread, only),
       # What this machine takes and answers, for one that asks (req.remote_activity).
       "takes" =>
-        ~w(files activity work place stop_started turn_diff councils take_back names) ++
+        ~w(files activity work place stop_started turn_diff councils swarms take_back names) ++
           RemoteTabs.names() ++ files(thread, session, only),
       "own_servers" => OnticWeb.OwnServersSwitch.json(thread),
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.
@@ -1605,6 +1606,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       # The councils whose card this page drew, by id, and the one that is open.
       councils: %{},
       council: nil,
+      # The board of a swarm that is open (RemoteBoard).
+      board: nil,
       # The swarms whose card this page drew, by id, and those that list all their members.
       swarms: %{},
       unfolded: MapSet.new(),
@@ -2555,12 +2558,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       )
       when status in [403, 404] do
     Store.drop_page(remote.instance, remote.slug)
-    opened? = remote.activity != nil or remote.council != nil
+    opened? = remote.activity != nil or remote.council != nil or remote.board != nil
 
     {:noreply,
      socket
      |> close_council()
      |> close_peek()
+     |> RemoteBoard.close()
      |> clear_side()
      |> put(ref: nil, pid: nil, closed: true, gone: status == 404, loaded: true)
      # A read on its way finds none of these and is dropped.
@@ -2619,6 +2623,11 @@ defmodule OnticWeb.ThreadLive.Remote do
         {:noreply, socket}
     end
   end
+
+  def handle_info({:remote_board, key, id}, %{assigns: %{remote: %{key: key}}} = socket),
+    do: {:noreply, RemoteBoard.again(socket, id)}
+
+  def handle_info({:remote_board, _key, _id}, socket), do: {:noreply, socket}
 
   def handle_info({:remote_council, key, id}, socket) do
     case socket.assigns.remote do
@@ -5160,6 +5169,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  def handle_event("swarm_" <> _ = event, params, socket),
+    do: {:noreply, RemoteBoard.event(event, params, socket)}
+
   # The history strip asks for the owner's turns that the page lacks, as on a thread here.
   def handle_event("turn_marks", params, %{assigns: %{remote: remote}} = socket) do
     %{key: key, instance: instance, slug: slug} = remote
@@ -5894,6 +5906,9 @@ defmodule OnticWeb.ThreadLive.Remote do
         {:noreply, socket}
     end
   end
+
+  def handle_async({:remote, :board, asked}, result, socket),
+    do: {:noreply, RemoteBoard.answered(socket, asked, result)}
 
   def handle_async({:remote, :council, {key, id}}, result, socket) do
     case socket.assigns.remote do
@@ -7058,6 +7073,13 @@ defmodule OnticWeb.ThreadLive.Remote do
             </.button>
           </.portal>
         </div>
+        <SwarmComponents.board
+          :if={@remote.board}
+          swarm={@remote.board.swarm}
+          board={@remote.board}
+          close={Fleet.thread_path(@remote.instance, @remote.slug)}
+          linked={@remote.instance}
+        />
         <.remote_council
           :if={@remote.council}
           remote={@remote}
@@ -7411,6 +7433,8 @@ defmodule OnticWeb.ThreadLive.Remote do
                     :if={entry.type == :swarm}
                     swarm={entry.swarm}
                     all?={entry.all?}
+                    href={RemoteBoard.path(@remote, entry.swarm.id)}
+                    linked={@remote.instance}
                   />
                   <.waiting :if={waits?(entry)} entry={entry} thread={@voice} />
                   <.entry

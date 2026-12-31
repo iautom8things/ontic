@@ -7,16 +7,24 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
   (`OnticWeb.ThreadLive.RemoteLines`), and again when a member's state, a post or the swarm's
   status changes. An older page there reads the line alone. The machine the owner looks from
   turns it back into what `OnticWeb.SwarmComponents.card/1` draws.
+
+  The board (ontic.web.threads.req.linked_swarm_board) is read only while it is open there
+  (`OnticWeb.ThreadLive.RemoteBoard`): `board_json/4`, `found_json/3` and `lines_json/4`.
   """
-  alias Ontic.{Fleet, Instances, Workers}
+  alias Ontic.{Fleet, Instances, Swarms, UUID, Workers}
+  alias Ontic.Agents.Icon
+  alias Ontic.Workers.Worker
   alias OnticWeb.Peer.Scope
-  alias OnticWeb.ThreadLive.Swarm
+  alias OnticWeb.ThreadGuard
+  alias OnticWeb.ThreadLive.{RemoteDiff, Swarm, Thread}
 
   @harnesses ~w(claude codex antigravity grok)a
   @presences ~w(waiting stuck working idle off unknown)a
   @statuses Ecto.Enum.values(Ontic.Swarms.Swarm, :status)
   # The card shows two lines of the newest post.
   @newest_max 500
+  # The posts of one page of the board, as on the thread's own page.
+  @page 50
 
   ## The machine that runs the thread
 
@@ -37,7 +45,8 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
         "goal" => view.goal,
         "status" => view.status,
         "members" => for(m <- view.members, do: member_json(m, m.handle in closed)),
-        "newest" => newest && newest_json(newest)
+        "newest" => newest && newest_json(newest),
+        "home" => view.home && %{"machine" => view.home.machine, "thread" => view.home.thread}
       }
     end
   end
@@ -81,9 +90,119 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
 
   # A member can have the handle "owner", so who wrote a post is not told by a word alone.
   defp newest_json(%{from: from, text: text}) do
-    by = if is_atom(from), do: %{"by" => from}, else: %{"handle" => from}
-    Map.put(by, "text", String.slice(text, 0, @newest_max))
+    from |> by_json() |> Map.put("text", String.slice(text, 0, @newest_max))
   end
+
+  defp by_json(from), do: if(is_atom(from), do: %{"by" => from}, else: %{"handle" => from})
+
+  @doc """
+  The swarm `id` that `thread` coordinates with a page of its board, the newest or the one
+  `before` or `after` the post those name. Nil when it coordinates none by that id that a link
+  for `only` may know.
+  """
+  @spec board_json(Thread.t(), String.t(), map(), atom()) :: map() | nil
+  def board_json(thread, id, params, only) do
+    with %{id: id} <- of(thread, id, only), %{} = view <- Swarm.view(id) do
+      closed = closed(view, only)
+      bounds = for key <- [:before, :after], n = count(params[to_string(key)]), do: {key, n}
+      read = Swarms.posts(id, [limit: @page] ++ bounds)
+
+      # The numbers read, so that a post which stays here does not look like one that got lost.
+      Map.merge(json(id, only), %{
+        "posts" => for(post <- read, post.from not in closed, do: post_json(post)),
+        "first" => read != [] && hd(read).n,
+        "last" => read != [] && List.last(read).n
+      })
+    end
+  end
+
+  defp of(thread, id, only) do
+    with {:ok, id} <- UUID.cast_text(id),
+         {_type, _id} = target <- ThreadGuard.watch_target(thread),
+         %{} = swarm <- Swarms.get(id),
+         true <- only in [nil, swarm.domain] and Swarms.coordinates?(target, id) do
+      swarm
+    else
+      _none -> nil
+    end
+  end
+
+  defp count(text) do
+    case Integer.parse(to_string(text)) do
+      {n, ""} when n >= 0 -> n
+      _other -> nil
+    end
+  end
+
+  defp post_json(post) do
+    post.from
+    |> by_json()
+    |> Map.merge(%{
+      "n" => post.n,
+      "to" => post.to,
+      "text" => post.text,
+      "at" => post.at,
+      "shows" => post.shows
+    })
+  end
+
+  @doc "What the members changed and the pictures they made, as `board_json/4` finds the swarm."
+  @spec found_json(Thread.t(), String.t(), atom()) :: map() | nil
+  def found_json(thread, id, only) do
+    with %{id: id} <- of(thread, id, only), %{} = view <- Swarm.view(id) do
+      closed = closed(view, only)
+      found = Swarm.found(view)
+
+      %{
+        "changes" =>
+          for change <- found.changes, change.handle not in closed do
+            files = Enum.filter(change.files, &String.valid?(&1.path))
+            keys = [:path, :old, :status, :added, :deleted, :hold]
+
+            %{
+              "handle" => change.handle,
+              "branch" => change.branch,
+              "files" => Enum.map(files, &Map.take(&1, keys))
+            }
+          end,
+        "unread" =>
+          for member <- found.unread, member.handle not in closed do
+            %{"handle" => member.handle, "machine" => member.unread}
+          end,
+        "failed" =>
+          for member <- found.failed, member.handle not in closed do
+            %{"handle" => member.handle, "why" => member.why}
+          end,
+        "images" =>
+          for {handle, %{shown: shown, made: made}} <- found.images, handle not in closed do
+            made = Enum.map(made, &%{"key" => Path.basename(&1.href), "name" => &1.name})
+            %{"handle" => handle, "shown" => Enum.map(shown, &image_json/1), "made" => made}
+          end
+      }
+    end
+  end
+
+  defp image_json(image), do: Map.take(image, ~w(kind id name mime width height machine)a)
+
+  @doc "The lines of a file that a member changed, or `words` that say why they do not show."
+  @spec lines_json(Thread.t(), String.t(), map(), atom()) :: map() | nil
+  def lines_json(thread, id, %{"by" => "" <> _ = by, "path" => "" <> _ = path}, only) do
+    with %{id: id} <- of(thread, id, only),
+         %{} = view <- Swarm.view(id),
+         false <- by in closed(view, only) do
+      case Swarm.lines(id, by, path) do
+        %{lines: lines, cut: cut} ->
+          %{"lines" => for(l <- lines, do: [l.kind, l.old, l.new, l.text]), "cut" => cut}
+
+        words ->
+          %{"words" => words}
+      end
+    else
+      _none -> nil
+    end
+  end
+
+  def lines_json(_thread, _id, _params, _only), do: nil
 
   @doc "The JSON entries among `entries` that carry a swarm, by its id."
   @spec cards([map()]) :: %{String.t() => map()}
@@ -120,7 +239,8 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
         goal: goal,
         status: status,
         members: for(%{"handle" => "" <> _} = m <- members, do: member(m, instance)),
-        newest: newest(json["newest"])
+        newest: newest(json["newest"]),
+        home: home(json["home"], instance)
       }
     else
       _unreadable -> nil
@@ -135,6 +255,7 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
 
     %{
       handle: json["handle"],
+      # One that only starts is sent as such, and one without a title is not for this link.
       title: text(json["title"]) || ref || "Another agent",
       path: path(ref, machine || instance, instance),
       harness: atom(json["harness"], @harnesses),
@@ -152,7 +273,7 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
       machine == Instances.name() ->
         "/chat/" <> ref
 
-      machine == instance or match?(%{enabled: true}, Fleet.Store.get(machine)) ->
+      machine == instance or linked?(machine) ->
         Fleet.Remote.thread_path(machine, ref)
 
       true ->
@@ -160,12 +281,151 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
     end
   end
 
+  # The board of a swarm that began on yet another machine is there.
+  defp home(%{"machine" => "" <> _ = machine} = json, instance),
+    do: %{machine: machine, path: path(text(json["thread"]), machine, instance)}
+
+  defp home(_here, _instance), do: nil
+
   defp newest(%{"text" => text} = json) when is_binary(text) do
-    from = atom(json["by"], [:owner, :ontic]) || text(json["handle"])
+    from = from(json)
     from && %{from: from, text: text}
   end
 
   defp newest(_none), do: nil
+
+  defp from(json), do: atom(json["by"], [:owner, :ontic]) || text(json["handle"])
+
+  @doc "`swarm` with what `instance` says of its workers in this list: their marks and whether Peek reads them."
+  @spec with_workers(map() | nil, String.t(), atom()) :: map() | nil
+  def with_workers(nil, _instance, _focus), do: nil
+
+  def with_workers(swarm, instance, focus) do
+    members =
+      for m <- swarm.members do
+        worker = m.ref && Fleet.Remote.worker(m.machine || instance, m.ref)
+        worker = if worker && Fleet.Remote.in_focus?(worker.domain, focus), do: worker
+
+        Map.merge(m, %{
+          mark: (worker && worker.mark) || Icon.mark_for(%Worker{}),
+          peek?: m.machine == nil and worker != nil and worker[:peek?] == true and !worker.down
+        })
+      end
+
+    %{swarm | members: members}
+  end
+
+  @doc "The first and the last number among the posts that `board_json/4` read, or nil for none."
+  @spec read(map()) :: {pos_integer(), pos_integer()} | nil
+  def read(%{"first" => first, "last" => last}) when is_integer(first) and is_integer(last),
+    do: {first, last}
+
+  def read(_none), do: nil
+
+  @doc "The posts that `instance` sent, as the board draws them."
+  @spec posts(term(), String.t()) :: [map()]
+  def posts(json, instance) do
+    for %{"n" => n, "text" => text} = post <- List.wrap(json),
+        is_integer(n) and is_binary(text),
+        from = from(post) do
+      Swarm.parts(%{
+        n: n,
+        from: from,
+        to: post["to"] |> List.wrap() |> Enum.filter(&is_binary/1),
+        text: text,
+        at: time(post["at"]) || DateTime.utc_now(),
+        shows: post["shows"] |> List.wrap() |> Enum.flat_map(&show(&1, instance))
+      })
+    end
+  end
+
+  defp show(%{"kind" => "image"} = json, instance), do: image(json, instance)
+
+  defp show(%{"kind" => "change"} = json, _instance),
+    do: for(file <- RemoteDiff.file(json), do: Map.put(file, :kind, :change))
+
+  defp show(_unreadable, _instance), do: []
+
+  # A picture comes through the machine that has it, so one on a machine unknown here is left out.
+  defp image(%{"id" => "" <> _ = id, "mime" => "image/" <> _ = mime} = json, instance) do
+    machine = text(json["machine"]) || instance
+    here? = machine == Instances.name()
+
+    if id =~ ~r/\A[\w.-]+\z/ and (here? or machine == instance or linked?(machine)) do
+      [
+        %{
+          kind: :image,
+          id: id,
+          name: text(json["name"]) || "picture",
+          mime: mime,
+          width: size(json["width"]),
+          height: size(json["height"]),
+          machine: if(!here?, do: machine)
+        }
+      ]
+    else
+      []
+    end
+  end
+
+  defp image(_unreadable, _instance), do: []
+
+  defp size(n), do: if(is_integer(n) and n > 0, do: n)
+  defp linked?(machine), do: match?(%{enabled: true}, Fleet.Store.get(machine))
+
+  @doc "What `found_json/3` of `instance` said, as `OnticWeb.ThreadLive.Swarm.found/1` has it."
+  @spec found(map(), String.t()) :: map()
+  def found(json, instance) do
+    rows = fn key -> for %{"handle" => "" <> _} = row <- List.wrap(json[key]), do: row end
+
+    %{
+      changes:
+        for row <- rows.("changes") do
+          files = row["files"] |> List.wrap() |> Enum.flat_map(&RemoteDiff.file/1)
+          %{handle: row["handle"], branch: text(row["branch"]), files: files}
+        end,
+      unread:
+        for(row <- rows.("unread"), do: %{handle: row["handle"], unread: text(row["machine"])}),
+      failed:
+        for row <- rows.("failed") do
+          why = atom(row["why"], [:slow, :crash]) || text(row["why"]) || :crash
+          # Ask Operator would ask the one of this machine, which knows nothing of it.
+          %{handle: row["handle"], why: why, failure: nil}
+        end,
+      images:
+        for row <- rows.("images") do
+          shown =
+            for json <- List.wrap(row["shown"]),
+                image <- image(json, instance),
+                do: Map.put(image, :instance, image.machine)
+
+          {row["handle"], %{shown: shown, made: made(row["made"], instance)}}
+        end
+    }
+  end
+
+  defp made(json, instance) do
+    for %{"key" => "n-" <> _ = key} = image <- List.wrap(json), key =~ ~r/\A[\w-]+\z/ do
+      name = URI.encode(instance, &URI.char_unreserved?/1)
+      %{href: "/instances/#{name}/files/artifacts/#{key}", name: text(image["name"]) || "Picture"}
+    end
+  end
+
+  @doc "What `lines_json/4` said: the lines, or one sentence."
+  @spec lines(map()) :: map() | String.t()
+  def lines(%{"lines" => lines} = json) when is_list(lines),
+    do: %{lines: Enum.flat_map(lines, &RemoteDiff.line/1), cut: size(json["cut"]) || 0}
+
+  def lines(json), do: text(json["words"]) || "Ontic could not read what it sent."
+
+  defp time(word) when is_binary(word) do
+    case DateTime.from_iso8601(word) do
+      {:ok, at, _offset} -> at
+      _other -> nil
+    end
+  end
+
+  defp time(_none), do: nil
 
   defp atom(word, known), do: Enum.find(known, &(Atom.to_string(&1) == word))
 
