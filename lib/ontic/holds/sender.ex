@@ -246,12 +246,23 @@ defmodule Ontic.Holds.Sender do
 
   # Runs in the task: registers the hold as in flight, makes the blocking
   # tools/call and settles the hold from its answer. A hold another call
-  # still holds sends nothing.
+  # still holds sends nothing, and so does a claim that a change of the text
+  # took back before this ran. The claim is read after the hold is registered,
+  # and `take_back/3` ends it before it looks for a call, so one of the two
+  # always sees the other.
   defp call(hold, opts) do
     case Registry.register(@calls, hold.id, nil) do
-      {:ok, _owner} -> submit(hold, opts)
+      {:ok, _owner} -> if claimed?(hold), do: submit(hold, opts)
       {:error, {:already_registered, _pid}} -> :ok
     end
+  end
+
+  defp claimed?(hold) do
+    Repo.exists?(
+      from h in Hold,
+        where: h.id == ^hold.id and h.revision == ^hold.revision,
+        where: h.status == :pending and h.card_state == :live
+    )
   end
 
   defp submit(hold, opts) do
@@ -692,6 +703,9 @@ defmodule Ontic.Holds.Sender do
   # mcpd refused the card, or the owner decided it elsewhere.
   defp lost_card(hold) do
     case Repo.get!(Hold, hold.id) do
+      %Hold{status: :pending, revision: n} when n != hold.revision ->
+        {:error, :changed}
+
       %Hold{status: :pending, card_state: :live} ->
         nil
 
