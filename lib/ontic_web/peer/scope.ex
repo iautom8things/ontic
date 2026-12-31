@@ -234,6 +234,8 @@ defmodule OnticWeb.Peer.Scope do
     {ProjectController, :impact} => :narrowed,
     {ProjectController, :decide} => :narrowed,
     {ProjectController, :fact} => :narrowed,
+    {ProjectController, :backfill} => :narrowed,
+    {ProjectController, :backfill_step} => :narrowed,
     {ProjectController, :worktrees} => :narrowed,
     {ProjectController, :worktree_act} => :narrowed,
     {HandoverController, :show} => :narrowed,

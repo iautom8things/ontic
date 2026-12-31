@@ -40,6 +40,9 @@ defmodule OnticWeb.Peer.ProjectController do
     * `GET` and `POST /peer/v1/operator/projects/:slug/accounts` - the accounts that wrote its
       sources, and one link of the owner (ontic.web.project.req.linked_accounts).
 
+    * `GET` and `POST /peer/v1/operator/projects/:slug/backfill` - its backfill run and digest, and
+      one step of the owner (ontic.web.project.req.linked_backfill).
+
   A project that the link may not see reads as one that is not here.
   `OnticWeb.LinkedProjects`, `OnticWeb.LinkedProjectEdit`, `OnticWeb.LinkedTruth` and
   `OnticWeb.LinkedWorktrees` answer.
@@ -49,7 +52,7 @@ defmodule OnticWeb.Peer.ProjectController do
   import OnticWeb.ProjectComponents, only: [not_saved: 2, uploaded: 1]
 
   alias Ontic.Uploads
-  alias OnticWeb.{LinkedAccounts, LinkedArchive, LinkedMemory, LinkedProjectEdit}
+  alias OnticWeb.{LinkedAccounts, LinkedArchive, LinkedBackfill, LinkedMemory, LinkedProjectEdit}
   alias OnticWeb.{LinkedProjects, LinkedSources, LinkedTimeline, LinkedTruth, LinkedWorktrees}
   alias OnticWeb.Peer.{Body, Piece}
 
@@ -140,6 +143,12 @@ defmodule OnticWeb.Peer.ProjectController do
 
     answer(conn, slug, result)
   end
+
+  def backfill(conn, %{"slug" => slug} = params),
+    do: answer(conn, slug, LinkedBackfill.answer(slug, params, conn.assigns.peer_domains))
+
+  def backfill_step(conn, %{"slug" => slug} = params),
+    do: answer(conn, slug, LinkedBackfill.step(slug, params, conn.assigns.peer_domains))
 
   def timeline(conn, %{"slug" => slug} = params),
     do:

@@ -188,11 +188,13 @@ defmodule OnticWeb.HandoverComponents do
   """
   attr :project, :map, required: true
   attr :run, :map, required: true
+  attr :there, :string, default: nil
 
   def merge_failure(assigns) do
     ~H"""
     <.failure
       id="backfill-error"
+      there={@there}
       failure={
         %{
           what: "Adding the backfill's facts to #{@project.name}",
@@ -350,6 +352,7 @@ defmodule OnticWeb.HandoverComponents do
   attr :sources, :list, default: [], doc: "the approved list's sources, to name a failed one"
   attr :from, :string, default: nil, doc: "whose conversation the archive holds"
   attr :archive, :string, default: nil, doc: "the archive row's own name, in place of from's"
+  attr :there, :string, default: nil, doc: "the linked machine that has the project"
 
   def backfill_lines(assigns) do
     assigns =
@@ -388,6 +391,7 @@ defmodule OnticWeb.HandoverComponents do
       >
         <.failure
           id={"failed-" <> f.chunk_id <> "-failure"}
+          there={@there}
           failure={job_failure(f, @project, @status, @failed_at, @sources, @from)}
         >
           <:title>{failed_name(f, @sources, @from)}</:title>
@@ -502,9 +506,10 @@ defmodule OnticWeb.HandoverComponents do
   @doc """
   The digest's counts by review state and by source, each a link to the
   project's filter for it, the merges it proposes and what it left out. Without a
-  `base`, for a project on a linked machine, it only shows them.
+  `base`, for a project on a linked machine, the counts link nowhere.
   """
   attr :base, :string, default: nil
+  attr :acts, :boolean, default: false, doc: "whether its merges have their buttons"
   attr :stats, :map, required: true
   attr :digest, :map, required: true
 
@@ -570,7 +575,7 @@ defmodule OnticWeb.HandoverComponents do
             <span class="text-meta text-graphite tabular-nums">{m.why}</span>
           </span>
           <span
-            :if={@base && m[:a_id]}
+            :if={@acts && m[:a_id]}
             class="flex shrink-0 items-center gap-2 self-end desk:self-auto"
           >
             <.button
@@ -599,6 +604,13 @@ defmodule OnticWeb.HandoverComponents do
         </li>
       </ul>
     </div>
+    <p
+      :if={@digest[:merges_note]}
+      id="digest-merges-note"
+      class="mt-3 text-meta text-graphite"
+    >
+      {@digest.merges_note}
+    </p>
     <p class="mt-3 flex items-start gap-1.5 text-meta text-graphite">
       <.icon name="hero-shield-check-micro" class="mt-0.5 size-3.5 shrink-0" />
       <span>

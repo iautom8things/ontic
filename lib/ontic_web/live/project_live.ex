@@ -4196,6 +4196,9 @@ defmodule OnticWeb.ProjectLive do
       waiting={@waiting}
     >
       <Linked.page_body {assigns} />
+      <:toast>
+        <OnticWeb.HandoverComponents.hs_toast toast={@backfill.toast} />
+      </:toast>
     </Layouts.app>
     """
   end
@@ -4475,6 +4478,7 @@ defmodule OnticWeb.ProjectLive do
           <% @tab == "accounts" -> %>
             <OnticWeb.ProjectLive.People.tab ppl={@ppl} project={@project} />
           <% @tab == "backfill" -> %>
+            <OnticWeb.ProjectLive.LinkedBackfill.elsewhere project={@project} />
             <BackfillTab.tab
               project={@project}
               pm={AskThere.pm(assigns)}

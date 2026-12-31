@@ -145,18 +145,22 @@ defmodule OnticWeb.ProjectLive.Handover do
       |> cancel_async(:bw_check)
       |> assign(hs_unlisted: %{}, hs_no_board: MapSet.new())
     else
-      start_async(socket, :bw_check, fn ->
-        listed = MapSet.new(Boards.entries(), & &1.path)
-
-        Enum.reduce(boards, {%{}, MapSet.new()}, fn {path, id}, {unlisted, missing} ->
-          cond do
-            not Bw.board?(path) -> {unlisted, MapSet.put(missing, path)}
-            MapSet.member?(listed, Path.expand(path)) -> {unlisted, missing}
-            true -> {Map.put(unlisted, path, id), missing}
-          end
-        end)
-      end)
+      start_async(socket, :bw_check, fn -> boards(boards) end)
     end
+  end
+
+  @doc "Of failed jobs by their board: those off the board list, and the paths that are no board."
+  @spec boards(%{String.t() => String.t()}) :: {%{String.t() => String.t()}, MapSet.t()}
+  def boards(failed) do
+    listed = MapSet.new(Boards.entries(), & &1.path)
+
+    Enum.reduce(failed, {%{}, MapSet.new()}, fn {path, id}, {unlisted, missing} ->
+      cond do
+        not Bw.board?(path) -> {unlisted, MapSet.put(missing, path)}
+        MapSet.member?(listed, Path.expand(path)) -> {unlisted, missing}
+        true -> {Map.put(unlisted, path, id), missing}
+      end
+    end)
   end
 
   defp missed_count(project),
@@ -187,6 +191,10 @@ defmodule OnticWeb.ProjectLive.Handover do
 
   defp digest(_previous, _run, _project), do: nil
 
+  @doc "The digest of the project's finished backfill as its step draws it, or nil before there is one."
+  @spec digest(Ontic.Projects.Project.t()) :: map() | nil
+  def digest(project), do: digest(nil, Backfill.status(project), project)
+
   # How many sources the tab on a linked machine names, as the digest here does.
   @report_sources 8
 
@@ -194,9 +202,9 @@ defmodule OnticWeb.ProjectLive.Handover do
   The digest of the project's finished backfill as the Handover tab on a linked machine draws
   it (ontic.web.project.req.linked_handover): plain data, or nil before there is one.
   """
-  @spec report(Ontic.Projects.Project.t()) :: map() | nil
-  def report(project) do
-    with %{item: item} = digest <- digest(nil, Backfill.status(project), project) do
+  @spec report(Ontic.Projects.Project.t(), map() | nil) :: map() | nil
+  def report(project, digest \\ nil) do
+    with %{item: item} = digest <- digest || digest(project) do
       %{
         "facts" => digest.facts,
         "secrets" => digest.secrets,
@@ -204,7 +212,7 @@ defmodule OnticWeb.ProjectLive.Handover do
         "states" => Map.take(Facts.stats(project), ~w(unreviewed conflict changed gone)),
         "source_count" => length(digest.by_source),
         "sources" => Enum.take(digest.by_source, @report_sources),
-        "merges" => Enum.map(digest.merges, &Map.take(&1, [:a_id, :b_id, :a, :b, :why])),
+        "merges" => Enum.map(digest.merges, &Map.take(&1, [:kind, :a_id, :b_id, :a, :b, :why])),
         "settled_at" => if(item.status == :settled, do: item.settled_at)
       }
     end
@@ -372,23 +380,32 @@ defmodule OnticWeb.ProjectLive.Handover do
   """
   @spec start_backfill(Phoenix.LiveView.Socket.t(), keyword()) :: Phoenix.LiveView.Socket.t()
   def start_backfill(%{assigns: %{project: project}} = socket, opts \\ []) do
+    case start(project, opts) do
+      :ok -> socket
+      {:error, why} -> put_flash(socket, :error, why)
+    end
+  end
+
+  @doc "Starts the project's backfill as `start_backfill/2` does, or says why it did not start."
+  @spec start(Ontic.Projects.Project.t(), keyword()) :: :ok | {:error, String.t()}
+  def start(project, opts) do
     case Backfill.start(project, opts) do
       {:ok, %{status: :done}} ->
         # A list approved after a pass is read by the next one.
         _run_or_nothing_new = Backfill.continue(project)
-        socket
+        :ok
 
       {:ok, _run} ->
-        socket
+        :ok
 
       {:error, {:missing, _steps}} ->
-        socket
+        :ok
 
       {:error, :no_claude} ->
-        put_flash(socket, :error, no_claude())
+        {:error, no_claude()}
 
       {:error, reason} ->
-        put_flash(socket, :error, failed("The backfill did not start", reason))
+        {:error, failed("The backfill did not start", reason)}
     end
   end
 
@@ -438,135 +455,18 @@ defmodule OnticWeb.ProjectLive.Handover do
 
   # A retry replaces the digest when the run finishes again, so the thumbs
   # up's Undo goes with it.
-  def handle_event("hs-retry", %{"chunk" => chunk_id}, socket) do
+  def handle_event("hs-" <> act, params, socket)
+      when act in ~w(retry retry-merge add-board thumbs-up undo merge not-same undo-merge) do
     socket = assign(socket, hs_toast: nil)
 
-    case Backfill.retry(chunk_id) do
-      {:ok, _chunk} ->
-        {:noreply, socket |> put_flash(:info, "Reading it again.") |> reload()}
-
-      {:error, :not_failed} ->
-        {:noreply, socket |> put_flash(:error, "It is already running again.") |> reload()}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, failed("Could not retry", reason))}
-    end
-  end
-
-  def handle_event("hs-retry-merge", _params, %{assigns: %{project: project}} = socket) do
-    message =
-      case Backfill.retry_merge(project) do
-        {:ok, _run} -> "Adding the rest of the facts."
-        {:error, :not_stopped} -> "It is already running again."
+    socket =
+      case act(act, socket.assigns.project, params) do
+        {:ok, text} -> put_flash(socket, :info, text)
+        {:toast, text, change_id, undo} -> toast(socket, text, change_id, undo)
+        {:error, text} -> put_flash(socket, :error, text)
       end
 
-    {:noreply, socket |> put_flash(:info, message) |> reload()}
-  end
-
-  # Add board and retry: the owner adds the board a bw job failed on, then
-  # every failed job of the run on that board runs again.
-  def handle_event("hs-add-board", %{"chunk" => chunk_id}, socket) do
-    socket = assign(socket, hs_toast: nil)
-
-    with {:ok, %Chunk{source: :bw, target: board} = chunk} <- failed_chunk(chunk_id),
-         {:ok, board} <- Bw.add_board_path(:owner, board) do
-      retry_board!(chunk)
-
-      {:noreply,
-       socket
-       |> put_flash(:info, "Added #{board} to the board list and reading it again.")
-       |> reload()}
-    else
-      {:error, reason} ->
-        {:noreply,
-         socket
-         |> put_flash(:error, failed("Could not add the board", reason))
-         |> reload()}
-    end
-  end
-
-  def handle_event("hs-thumbs-up", %{"item" => item_id}, socket) do
-    case Pending.settle(:owner, item_id, @thumbs_receipt) do
-      {:ok, item} ->
-        {:noreply,
-         socket
-         |> toast("Thumbs up on the digest.", item.settled_change_id)
-         |> reload()}
-
-      {:error, :settled} ->
-        {:noreply, socket |> put_flash(:error, "Already settled.") |> reload()}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, failed("Could not settle the digest", reason))}
-    end
-  end
-
-  def handle_event("hs-undo", %{"change" => change_id}, socket) do
-    socket = assign(socket, hs_toast: nil)
-
-    case reopen(change_id, socket.assigns.project) do
-      :ok ->
-        {:noreply,
-         socket
-         |> put_flash(:info, "Undone. The digest needs your thumbs up again.")
-         |> reload()}
-
-      {:error, _reason} ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "The digest changed after your thumbs up, so Undo did nothing."
-         )}
-    end
-  end
-
-  # A merge the digest proposes (ontic.web.project.req.digest_merges):
-  # Merge folds the second side into the first, and its toast's Undo
-  # unmerges a node merge or undoes a fact merge. Keep separate keeps two nodes
-  # apart for good.
-  def handle_event("hs-merge", %{"kind" => kind, "a" => a, "b" => b}, socket) do
-    case merge(kind, a, b) do
-      {:ok, text, change_id} ->
-        {:noreply, socket |> toast(text, change_id, "hs-undo-merge") |> reload()}
-
-      {:error, reason} ->
-        {:noreply, socket |> put_flash(:error, merge_refusal(reason)) |> reload()}
-    end
-  end
-
-  def handle_event("hs-not-same", %{"a" => a, "b" => b}, socket) do
-    case Ontology.reject_merge(:owner, a, b) do
-      {:ok, _rejection} ->
-        names = Enum.map_join([a, b], " and ", &node_name/1)
-
-        {:noreply,
-         socket
-         |> toast("#{names} stay apart. Ontic won't offer this merge again.", nil, nil)
-         |> reload()}
-
-      {:error, reason} ->
-        {:noreply, socket |> put_flash(:error, merge_refusal(reason)) |> reload()}
-    end
-  end
-
-  def handle_event("hs-undo-merge", %{"change" => change_id}, socket) do
-    socket = assign(socket, hs_toast: nil)
-
-    result =
-      case Ontology.undo(:owner, change_id) do
-        {:error, :merge_change} -> Ontology.unmerge(:owner, change_id)
-        other -> other
-      end
-
-    case result do
-      {:ok, _} ->
-        {:noreply, socket |> put_flash(:info, "Undone. Both are back as they were.") |> reload()}
-
-      {:error, _reason} ->
-        {:noreply,
-         put_flash(socket, :error, "Something changed them since the merge, so Undo did nothing.")}
-    end
+    {:noreply, reload(socket)}
   end
 
   def handle_event("hs-dismiss-toast", _params, socket),
@@ -631,6 +531,94 @@ defmodule OnticWeb.ProjectLive.Handover do
     end
   end
 
+  @doc """
+  One act of the owner on the run or its digest, as their button names it: `{:ok, text}`, with a
+  toast `{:toast, text, change_id, undo}`, where `undo` is the event that takes it back, or
+  `{:error, text}`.
+
+  Add board and retry adds the board a bw job failed on, then every failed job of the run on that
+  board runs again. A merge the digest proposes (ontic.web.project.req.digest_merges) folds the
+  second side into the first, and its Undo unmerges a node merge or undoes a fact merge. Keep
+  separate keeps two nodes apart for good.
+  """
+  @spec act(String.t(), Ontic.Projects.Project.t(), map()) ::
+          {:ok, String.t()}
+          | {:toast, String.t(), String.t() | nil, String.t() | nil}
+          | {:error, String.t()}
+  def act("retry", _project, %{"chunk" => chunk_id}) do
+    case Backfill.retry(chunk_id) do
+      {:ok, _chunk} -> {:ok, "Reading it again."}
+      {:error, :not_failed} -> {:error, "It is already running again."}
+      {:error, reason} -> {:error, failed("Could not retry", reason)}
+    end
+  end
+
+  def act("retry-merge", project, _params) do
+    case Backfill.retry_merge(project) do
+      {:ok, _run} -> {:ok, "Adding the rest of the facts."}
+      {:error, :not_stopped} -> {:ok, "It is already running again."}
+    end
+  end
+
+  def act("add-board", _project, %{"chunk" => chunk_id}) do
+    with {:ok, %Chunk{source: :bw, target: board} = chunk} <- failed_chunk(chunk_id),
+         {:ok, board} <- Bw.add_board_path(:owner, board) do
+      retry_board!(chunk)
+      {:ok, "Added #{board} to the board list and reading it again."}
+    else
+      {:error, reason} -> {:error, failed("Could not add the board", reason)}
+    end
+  end
+
+  def act("thumbs-up", _project, %{"item" => item_id}) do
+    case Pending.settle(:owner, item_id, @thumbs_receipt) do
+      {:ok, item} -> {:toast, "Thumbs up on the digest.", item.settled_change_id, "hs-undo"}
+      {:error, :settled} -> {:error, "Already settled."}
+      {:error, reason} -> {:error, failed("Could not settle the digest", reason)}
+    end
+  end
+
+  def act("undo", project, %{"change" => change_id}) do
+    case reopen(change_id, project) do
+      :ok -> {:ok, "Undone. The digest needs your thumbs up again."}
+      {:error, _why} -> {:error, "The digest changed after your thumbs up, so Undo did nothing."}
+    end
+  end
+
+  def act("merge", _project, %{"kind" => kind, "a" => a, "b" => b}) do
+    case merge(kind, a, b) do
+      {:ok, text, change_id} -> {:toast, text, change_id, "hs-undo-merge"}
+      {:error, reason} -> {:error, merge_refusal(reason)}
+    end
+  end
+
+  def act("not-same", _project, %{"a" => a, "b" => b}) do
+    case Ontology.reject_merge(:owner, a, b) do
+      {:ok, _rejection} ->
+        names = Enum.map_join([a, b], " and ", &node_name/1)
+        {:toast, "#{names} stay apart. Ontic won't offer this merge again.", nil, nil}
+
+      {:error, reason} ->
+        {:error, merge_refusal(reason)}
+    end
+  end
+
+  def act("undo-merge", _project, %{"change" => change_id}) do
+    result =
+      case Ontology.undo(:owner, change_id) do
+        {:error, :merge_change} -> Ontology.unmerge(:owner, change_id)
+        other -> other
+      end
+
+    case result do
+      {:ok, _} ->
+        {:ok, "Undone. Both are back as they were."}
+
+      {:error, _reason} ->
+        {:error, "Something changed them since the merge, so Undo did nothing."}
+    end
+  end
+
   @doc "The tab's messages: the lamp's tick and the toast's end."
   @spec handle_info(term(), Phoenix.LiveView.Socket.t()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
@@ -670,7 +658,7 @@ defmodule OnticWeb.ProjectLive.Handover do
     Enum.each(ids, &Backfill.retry/1)
   end
 
-  defp toast(socket, text, change_id, undo \\ "hs-undo") do
+  defp toast(socket, text, change_id, undo) do
     id = System.unique_integer([:positive])
     Process.send_after(self(), {:handover, {:toast_expired, id}}, @toast_ms)
 
@@ -1357,8 +1345,11 @@ defmodule OnticWeb.ProjectLive.Handover do
   attr :now, DateTime, required: true
   attr :from, :string, required: true
   attr :target, :boolean, required: true
+  attr :there, :string, default: nil, doc: "the linked machine that has the project"
+  attr :login, :string, default: nil, doc: "the login the run reads with there"
 
-  defp backfill_step(assigns) do
+  @doc "The Backfill step, also of a project on a linked machine."
+  def backfill_step(assigns) do
     assigns =
       assign(assigns,
         status: assigns.run[:status],
@@ -1430,7 +1421,7 @@ defmodule OnticWeb.ProjectLive.Handover do
             </span>
           </p>
         <% @status in [:starting, :start_failed] -> %>
-          <.failure id="backfill-error" failure={start_failure(@project, @run)}>
+          <.failure id="backfill-error" there={@there} failure={start_failure(@project, @run)}>
             The backfill did not start. {start_reason(@run)}
             <:retry>
               <.button
@@ -1482,7 +1473,7 @@ defmodule OnticWeb.ProjectLive.Handover do
           </.button>
         <% @status == :waiting -> %>
           <p id="backfill-waiting" class="mb-3 text-body-sm text-ink-2">
-            The {Ontic.Identity.backfill_profile()} profile has hit its usage limit. The backfill resumes on its own {Stamp.at(
+            The {@login || Ontic.Identity.backfill_profile()} profile has hit its usage limit. The backfill resumes on its own {Stamp.at(
               @run.wait_until,
               @now
             )}.
@@ -1495,9 +1486,15 @@ defmodule OnticWeb.ProjectLive.Handover do
             no_board={@no_board}
             sources={(@list && @list.sources) || []}
             from={@from}
+            there={@there}
           />
         <% true -> %>
-          <.merge_failure :if={@run.merge_stopped} project={@project} run={@run} />
+          <.merge_failure
+            :if={@run.merge_stopped}
+            project={@project}
+            run={@run}
+            there={@there}
+          />
           <.queued_line run={@run} />
           <.backfill_lines
             project={@project}
@@ -1507,6 +1504,7 @@ defmodule OnticWeb.ProjectLive.Handover do
             no_board={@no_board}
             sources={(@list && @list.sources) || []}
             from={@from}
+            there={@there}
           />
           <p
             :if={@status in [:running, :merging] and not @run.merge_stopped}
@@ -1562,13 +1560,15 @@ defmodule OnticWeb.ProjectLive.Handover do
     [questions, sources | extractor]
   end
 
+  attr :n, :integer, default: 5
   attr :digest, :any, required: true
   attr :stats, :map, required: true
-  attr :base, :string, required: true
+  attr :base, :string, default: nil, doc: "nil for a project on a linked machine"
   attr :pm, :any, required: true
   attr :target, :boolean, required: true
 
-  defp digest_step(assigns) do
+  @doc "The Digest step, also of the Backfill tab and of a project on a linked machine."
+  def digest_step(assigns) do
     assigns =
       assign(assigns,
         open?: match?(%{item: %Item{status: :open}}, assigns.digest),
@@ -1578,7 +1578,7 @@ defmodule OnticWeb.ProjectLive.Handover do
     ~H"""
     <.hs_step
       id="hs-digest"
-      n={5}
+      n={@n}
       title="Review what it added"
       state={
         cond do
@@ -1607,7 +1607,7 @@ defmodule OnticWeb.ProjectLive.Handover do
         </p>
       </:receipt>
       <%= if @digest do %>
-        <.digest_body base={@base} stats={@stats} digest={@digest} />
+        <.digest_body base={@base} acts stats={@stats} digest={@digest} />
       <% else %>
         <p class="text-body-sm text-graphite">The digest shows here when the backfill is done.</p>
       <% end %>
