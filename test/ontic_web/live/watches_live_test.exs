@@ -408,6 +408,32 @@ defmodule OnticWeb.WatchesLiveTest do
     assert Events.list() == []
   end
 
+  @tag spec: ["ontic.events.echoes", "ontic.events.gap"]
+  test "the drawer counts own posts, and the source names the time it may have missed",
+       %{conn: conn, pm: pm} do
+    s = subscribe!(pm, %{})
+    says([event("a", echo?: true)])
+    :ok = Events.read(s.source_id)
+    now = DateTime.utc_now()
+
+    Repo.update_all(from(x in Events.Source, where: x.id == ^s.source_id),
+      set: [gap_since: DateTime.add(now, -3, :hour), gap_until: DateTime.add(now, -1, :hour)]
+    )
+
+    view = open(conn)
+
+    assert has_element?(
+             view,
+             "#event-source-" <> s.source_id,
+             "May have missed what happened from"
+           )
+
+    view |> element("#subscription-open-" <> s.id) |> render_click()
+    assert has_element?(view, "#subscription-echoes", "1 post by this login itself")
+    assert has_element?(view, "#subscription-gap", "May have missed")
+    assert has_element?(view, "#subscription-matches-empty")
+  end
+
   test "a watch is changed in the drawer: its filter, silence and an end", %{conn: conn, pm: pm} do
     s = subscribe!(pm, %{"resources" => ["release-ops", "elsewhere"], "text_any" => ["slow"]})
     view = open(conn)

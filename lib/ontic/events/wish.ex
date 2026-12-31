@@ -15,6 +15,7 @@ defmodule Ontic.Events.Wish do
     field :wish, :string
     field :filter, :map
     field :text, :boolean, default: false
+    field :echoes, :integer, default: 0
     field :status, Ecto.Enum, values: [:starting, :active], default: :starting
     field :asked_at, :utc_datetime_usec
     timestamps()

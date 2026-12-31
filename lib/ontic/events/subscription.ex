@@ -7,7 +7,8 @@ defmodule Ontic.Events.Subscription do
   Without `created_by_session_id` the owner made it. `wish_id` is all that a linked machine that
   reads for it knows of it, and a new one each time it starts. Until `muted_until` it stays and
   tells nothing. At `expires_at` it ends, once what it heard before is told. With `crossing` the
-  owner, warned, lets a work login wake a personal place.
+  owner, warned, lets a work login wake a personal place. `echoes` counts the posts of the login
+  itself since the last start, which woke nobody.
   """
   use Ontic, :schema
 
@@ -26,6 +27,7 @@ defmodule Ontic.Events.Subscription do
     field :muted_until, :utc_datetime_usec
     field :expires_at, :utc_datetime_usec
     field :crossing, :boolean, default: false
+    field :echoes, :integer, default: 0
     timestamps()
   end
 end

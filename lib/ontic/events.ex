@@ -857,7 +857,7 @@ defmodule Ontic.Events do
 
   defp anew(subscription, filter) do
     status = if subscription.status == :paused, do: :paused, else: :starting
-    %{filter: filter, status: status, wish_id: Ecto.UUID.generate()}
+    %{filter: filter, status: status, wish_id: Ecto.UUID.generate(), echoes: 0}
   end
 
   defp changed_filter(%{filter: filter}, _source, changes, _by) when changes == %{},
@@ -947,7 +947,8 @@ defmodule Ontic.Events do
       Repo.transaction(fn ->
         Repo.advisory_lock!(@lock)
         now = DateTime.utc_now()
-        set = [status: status, end_reason: nil, wish_id: Ecto.UUID.generate(), updated_at: now]
+        wish = Ecto.UUID.generate()
+        set = [status: status, end_reason: nil, wish_id: wish, echoes: 0, updated_at: now]
         change = from s in Subscription, where: s.id == ^id and s.status in ^from
 
         if Repo.update_all(change, set: set) == {1, nil} do
@@ -1233,8 +1234,16 @@ defmodule Ontic.Events do
     trouble = page[:trouble]
     trouble = if trouble == error, do: error, else: screened(trouble, 500)
 
+    {posts, events} = source |> unseen(page.events) |> Enum.split_with(&(&1[:echo?] == true))
+
+    echoes =
+      for s <- active,
+          n = Enum.count(posts, &(for_it?(&1, s, started) and Filter.match?(s.filter, &1))),
+          n > 0,
+          do: {s.id, n}
+
     found =
-      for event <- unseen(source, page.events) do
+      for event <- events do
         readers =
           for s <- active, for_it?(event, s, started), Filter.match?(s.filter, event), do: s.id
 
@@ -1244,13 +1253,17 @@ defmodule Ontic.Events do
 
     Repo.transaction(fn ->
       Repo.advisory_lock!(@lock)
+      before = source.read_at
       source = move!(source, page.cursor, trouble)
       # The machine that reads for them forgot them, so they start anew.
       turned? = turn_to!(lapsed, :active, :starting, :wish_id)
       # A linked machine sends what is for them together with the word that they started.
       begun? = turn_to!(started.subscriptions, :starting, :active, :id)
       Linked.start!(started.wishes)
-      insert!(found)
+      insert!(found ++ for(post <- posts, do: {record(source, post, false), [], []}))
+      Linked.echoed!(wishes, posts)
+      count!(echoes, page[:echoes] || %{}, active)
+      gap!(source, before, turned?, begun?)
       Linked.put!(source.id, Enum.flat_map(found, &elem(&1, 2)))
 
       if turned? or begun? or error != trouble or
@@ -1259,6 +1272,51 @@ defmodule Ontic.Events do
 
       source
     end)
+  end
+
+  # A linked machine knows its count since the wish began. It never sees a filter's words.
+  defp count!(echoes, there, active) do
+    for {id, n} <- echoes,
+        do: Repo.update_all(from(s in Subscription, where: s.id == ^id), inc: [echoes: n])
+
+    for s <- active,
+        n = there[s.wish_id],
+        is_integer(n) and n != s.echoes,
+        Linked.spoken?(s.filter),
+        do:
+          Repo.update_all(
+            from(x in Subscription, where: x.id == ^s.id and x.wish_id == ^s.wish_id),
+            set: [echoes: n]
+          )
+  end
+
+  # The other machine forgot who listens, so what happened since the last answer may be lost. It
+  # is over once somebody hears it again.
+  defp gap!(%{id: id} = source, before, true, _begun?) do
+    open? = source.gap_since != nil and source.gap_until == nil
+    since = if open?, do: source.gap_since, else: before || DateTime.utc_now()
+
+    Repo.update_all(from(s in Source, where: s.id == ^id),
+      set: [gap_since: since, gap_until: nil]
+    )
+  end
+
+  defp gap!(%{id: id}, _before, _turned?, true) do
+    Repo.update_all(
+      from(s in Source, where: s.id == ^id and not is_nil(s.gap_since) and is_nil(s.gap_until)),
+      set: [gap_until: DateTime.utc_now()]
+    )
+  end
+
+  defp gap!(_source, _before, _turned?, _begun?), do: :ok
+
+  @doc "The time in which `source` may have missed something, for a week after it. nil without one."
+  @spec gap(Source.t()) :: {DateTime.t(), DateTime.t() | nil} | nil
+  def gap(%Source{gap_since: nil}), do: nil
+
+  def gap(%Source{gap_since: since, gap_until: until}) do
+    week = DateTime.add(DateTime.utc_now(), -@keep_days, :day)
+    if until == nil or DateTime.after?(until, week), do: {since, until}
   end
 
   # An event from a linked machine names the wishes it is for. One read here is for those that

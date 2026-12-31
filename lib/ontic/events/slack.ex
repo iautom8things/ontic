@@ -360,12 +360,15 @@ defmodule Ontic.Events.Slack do
     cursor = newest(cursor, now, messages)
     floor = floor(cursor, now)
     new = Enum.filter(messages, &(us(&1["ts"]) > floor))
-    told = Enum.filter(new, &(&1["subtype"] in @told and not own_post?(&1, cursor["me"])))
-    authors = for %{"user" => user} when is_binary(user) <- told, uniq: true, do: user
+    told = Enum.filter(new, &(&1["subtype"] in @told))
+    {own, others} = Enum.split_with(told, &own_post?(&1, cursor["me"]))
+    authors = for %{"user" => user} when is_binary(user) <- others, uniq: true, do: user
 
     case authors -- Map.keys(cursor["people"]) do
       [] ->
-        events = Enum.map(told, &event(&1, account, now, cursor["people"]))
+        people = cursor["people"]
+        echoes = for post <- own, do: post |> event(account, now, people) |> Map.put(:echo?, true)
+        events = echoes ++ Enum.map(others, &event(&1, account, now, people))
         {older, cursor} = follow(cursor, now, messages)
         next = next(now, page, length(new) == length(messages))
         more = threads(now, messages, floor) ++ older ++ next

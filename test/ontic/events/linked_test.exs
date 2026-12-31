@@ -383,6 +383,33 @@ defmodule Ontic.Events.LinkedTest do
     Events.read(there().id)
     assert %{status: :active} = Repo.reload!(subscription)
     assert heard(subscription) == []
+
+    # Between its last answer and the new start something can be lost, and the source says so.
+    assert {since, until} = Events.gap(there())
+    assert DateTime.after?(until, since)
+    assert Events.gap(here()) == nil
+    old = DateTime.add(until, -8, :day)
+    assert Events.gap(%{there() | gap_since: old, gap_until: old}) == nil
+  end
+
+  @tag spec: "ontic.events.echoes"
+  test "own posts are counted for the place here, unless its filter looks for more", ctx do
+    connect!()
+    all = active!(ctx.session)
+    says([event("mine", echo?: true), event("two", echo?: true), event("news")])
+    :ok = Events.read(here().id)
+    :ok = Events.read(here().id)
+    :ok = Events.read(there().id)
+    assert heard(all) == ["news"]
+    assert Repo.reload!(all).echoes == 2
+
+    {:ok, %{id: id}} =
+      Events.update({:agent, ctx.pm.id}, :owner, all.id, %{filter: %{"text_any" => ["slow"]}})
+
+    for source <- [there(), here(), there()], do: Events.read(source.id)
+    says([event("three", echo?: true)])
+    for source <- [here(), there()], do: Events.read(source.id)
+    assert Repo.get!(Ontic.Events.Subscription, id).echoes == 0
   end
 
   @tag spec: "ontic.events.linked"
