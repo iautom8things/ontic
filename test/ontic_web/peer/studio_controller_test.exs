@@ -1,0 +1,129 @@
+defmodule OnticWeb.Peer.StudioControllerTest do
+  # The experiments here for a linked machine: which ones each link reads.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_platform
+  @moduletag spec: "ontic.studio.linked"
+
+  alias Ontic.Evals.{Experiment, Side, Suite, Task}
+  alias Ontic.{Agents, FleetStub, Instances, Projects, Repo}
+
+  @path "/peer/v1/operator/experiments"
+
+  setup do
+    Ontic.ToolsHelpers.clean_secrets(%{})
+    FleetStub.use_stub!()
+    for scope <- [:operator, :agent_work], do: FleetStub.write_key!("annex", "#{scope}", scope)
+    suite = Repo.insert!(%Suite{name: "Harbor", folder: "harbor", digest: "s"})
+    task = Repo.insert!(%Task{suite_id: suite.id, name: "Tide", path: "tide.md", digest: "t"})
+    {home, agent} = agent!("Quillfeather", :personal)
+    {_work, ours} = agent!("Oakfield", :work)
+
+    {:ok,
+     home: home,
+     ours: experiment!(task, ours, "Oak first"),
+     theirs: experiment!(task, agent, "Feather first"),
+     nobodys: experiment!(task, nil, "Loose first")}
+  end
+
+  # No two tests give a project the same name, since two that run at once would wait for each other.
+  defp agent!(name, domain) do
+    name = "#{name} #{System.unique_integer([:positive])}"
+    slug = name |> String.downcase() |> String.replace(" ", "-")
+    {:ok, project} = Projects.create(:owner, %{name: name, slug: slug, domain: domain})
+
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: slug <> "-pm",
+        name: name <> " PM",
+        kind: :chat,
+        project_id: project.id,
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask
+      })
+
+    {project, agent}
+  end
+
+  defp experiment!(task, agent, title) do
+    experiment =
+      Repo.insert!(%Experiment{
+        title: title,
+        task_id: task.id,
+        agent_id: agent && agent.id,
+        main_check: "asks first",
+        harness: :claude,
+        profile: "work",
+        status: :done
+      })
+
+    for name <- [:today, :changed] do
+      Repo.insert!(%Side{
+        experiment_id: experiment.id,
+        name: name,
+        text_path: "#{name}.md",
+        text_digest: "#{name}"
+      })
+    end
+
+    experiment
+  end
+
+  defp link!(domains) do
+    path = Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+    entries = if domains, do: [%{name: "annex", ssh_target: "me@annex", allowed_domains: domains}]
+    File.write!(path, Jason.encode!(entries || []))
+    File.chmod!(path, 0o600)
+  end
+
+  defp ask(params, key \\ "operator") do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "annex")
+    |> put_req_header("authorization", "Bearer #{key}")
+    |> dispatch(OnticWeb.AgentEndpoint, :get, @path, params)
+  end
+
+  defp listed do
+    %{"page" => page} = %{page: "index"} |> ask() |> json_response(200)
+    page |> Base.decode64!() |> :erlang.binary_to_term([:safe])
+  end
+
+  defp ids, do: Enum.sort(Enum.map(listed().experiments, & &1.id))
+  defp show(experiment), do: ask(%{page: "show", id: experiment.id}).status
+
+  test "a link with both domains reads every experiment", c do
+    link!(["work", "personal"])
+    assert ids() == Enum.sort([c.ours.id, c.theirs.id, c.nobodys.id])
+    for experiment <- [c.ours, c.theirs, c.nobodys], do: assert(show(experiment) == 200)
+    assert ask(%{page: "show", id: "none-such"}).status == 404
+    assert ask(%{page: "start", id: c.ours.id}).status == 404
+  end
+
+  test "a link for one domain reads those of its agents alone, also with a project opened", c do
+    link!(["work"])
+    assert ids() == [c.ours.id]
+    refute inspect(listed()) =~ ~r/feather|loose/i
+    for hidden <- [c.theirs, c.nobodys], do: assert(show(hidden) == 404)
+    pair = %{page: "pair", id: c.theirs.id, task: "first", n: 1}
+    assert ask(pair).status == 404
+
+    {:ok, _} = Projects.update_autonomy(:owner, c.home, %{"linked_messages" => true})
+    assert ids() == [c.ours.id]
+    for asked <- [%{pair | page: "show"}, pair], do: assert(ask(asked).status == 404)
+
+    # One of this domain's agent for a project of the other one stays home as well.
+    c.ours |> Ecto.Changeset.change(project_id: c.home.id) |> Repo.update!()
+    assert ids() == []
+  end
+
+  test "a link with no domain and an agent's key read none", c do
+    link!(["work", "personal"])
+    assert ask(%{page: "index"}, "agent_work").status in [401, 403]
+    link!(nil)
+    assert listed() == %{experiments: [], trends: []}
+    assert show(c.ours) == 404
+  end
+end

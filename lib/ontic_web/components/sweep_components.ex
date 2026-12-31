@@ -58,6 +58,7 @@ defmodule OnticWeb.SweepComponents do
   @doc "The part that would go and the counts without it, also for the card of a linked machine."
   attr :id, :string, required: true
   attr :w, :map, required: true
+  attr :base, :string, default: "/evals", doc: "the address its experiments stand under"
 
   def counts(assigns) do
     ~H"""
@@ -77,7 +78,16 @@ defmodule OnticWeb.SweepComponents do
       </thead>
       <tbody>
         <tr :for={task <- @w.tasks} class="border-t border-line">
-          <th class="py-1.5 pr-3 text-left font-normal">{task.name}</th>
+          <th class="py-1.5 pr-3 text-left font-normal">
+            <.link
+              :if={id = Map.get(task.verdict, :experiment_id)}
+              navigate={"#{@base}/#{id}"}
+              class="underline decoration-line-strong underline-offset-2 hover:text-ink"
+            >
+              {task.name}
+            </.link>
+            <span :if={!Map.get(task.verdict, :experiment_id)}>{task.name}</span>
+          </th>
           <td class="px-3 py-1.5 text-right whitespace-nowrap">
             {task.verdict.today_passed} of {task.verdict.today_runs}
           </td>

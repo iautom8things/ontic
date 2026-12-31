@@ -8,6 +8,7 @@ defmodule OnticWeb.Studio.Source do
 
   alias Ontic.Agents
   alias Ontic.Agents.Agent
+  alias Ontic.Domains
   alias Ontic.Evals.{Carried, Elsewhere, Experiments, Folders, Judge, Room, Side, TaskFile}
   alias Ontic.Evals.{Trial, Verdict}
   alias Ontic.Harness.Models
@@ -402,6 +403,7 @@ defmodule OnticWeb.Studio.Source do
           key: "#{judge.harness}",
           label: Models.label(judge.harness, judge.profile, judge.model),
           harness: judge.harness,
+          domain: Domains.domain_of({judge.harness, judge.profile}),
           known: exam && exam.right,
           passed: Judge.Exam.passed?(exam),
           lean: opinion && opinion.lean,

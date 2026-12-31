@@ -8,19 +8,23 @@ defmodule OnticWeb.StudioLive do
 
   An experiment shows its verdict with what could still hide, then every run as a
   mark. A pair opens on its own address, so Back returns to the matrix.
+
+  Under /instances/:instance/evals the same pages show what a linked machine has, to read
+  (`OnticWeb.LinkedEvals`).
   """
   use OnticWeb, :live_view
 
   import OnticWeb.ShellComponents,
-    only: [lamp: 1, linked_machines: 0, not_listed: 1, page: 1, page_head: 1]
+    only: [lamp: 1, page: 1, page_head: 1]
 
   import OnticWeb.StudioComponents
   import OnticWeb.StudioTrends
   import OnticWeb.ThreadComponents, only: [folder: 1]
 
   alias Ontic.Evals.Experiments
-  alias Ontic.{Paths, Stamp}
-  alias OnticWeb.Studio
+  alias Ontic.{Instances, Paths, Stamp}
+  alias OnticWeb.{LinkedEvals, Studio}
+  alias OnticWeb.Studio.Pages
 
   @questions [
     %{value: "setup", label: "In your setup"},
@@ -41,15 +45,46 @@ defmodule OnticWeb.StudioLive do
 
   @impl Phoenix.LiveView
   def mount(_params, _session, socket),
-    do: {:ok, assign(socket, by: :score, open: MapSet.new(), asking: nil, list_due?: false)}
+    do:
+      {:ok,
+       assign(socket,
+         by: :score,
+         open: MapSet.new(),
+         asking: nil,
+         list_due?: false,
+         ready: nil,
+         machines: []
+       )}
 
   @impl Phoenix.LiveView
-  def handle_params(params, _uri, socket),
-    do: {:noreply, load(socket, socket.assigns.live_action, params)}
+  def handle_params(params, _uri, %{assigns: %{live_action: action}} = socket) do
+    machine = params["instance"]
+    socket = assign(socket, machine: machine, base: LinkedEvals.base(machine), away: nil)
 
-  defp load(socket, :index, params) do
-    {experiments, trends} = {source().experiments(), source().trends()}
+    cond do
+      action == :new -> {:noreply, start_from(socket, params)}
+      machine == nil -> {:noreply, load(socket, action, params)}
+      connected?(socket) -> {:noreply, ask(socket, action, params)}
+      true -> {:noreply, assign(socket, page_title: "Evals")}
+    end
+  end
 
+  # Another machine answers in its own time, so the page before stays until then.
+  defp ask(%{assigns: %{machine: machine}} = socket, action, params) do
+    socket
+    |> assign(page_title: "Evals")
+    |> start_async(:linked, fn -> {action, params, LinkedEvals.read(machine, action, params)} end)
+  end
+
+  defp load(socket, action, params) do
+    case Pages.read(action, params) do
+      nil when action == :pair -> push_navigate(socket, to: ~p"/evals/#{params["id"]}")
+      nil -> push_navigate(socket, to: ~p"/evals")
+      page -> show(socket, action, params, page)
+    end
+  end
+
+  defp show(socket, :index, params, %{experiments: experiments, trends: trends}) do
     # A question with nothing to show has no tab yet. With nothing at all, setup is where
     # the owner starts.
     found = Enum.map(experiments, & &1.question) ++ if(trends == [], do: [], else: ["time"])
@@ -60,7 +95,9 @@ defmodule OnticWeb.StudioLive do
     socket
     |> follow(:all)
     |> assign(
+      ready: :index,
       page_title: "Evals",
+      machines: LinkedEvals.machines(),
       questions: questions,
       question: question,
       experiments: Enum.filter(experiments, &(&1.question == question)),
@@ -68,70 +105,51 @@ defmodule OnticWeb.StudioLive do
     )
   end
 
-  defp load(socket, :new, params) do
-    case source().start_from(params["agent"] || "") do
+  defp show(socket, :show, params, %{experiment: experiment}) do
+    socket
+    |> follow(experiment.id)
+    |> assign(
+      ready: :show,
+      page_title: experiment.title,
+      experiment: experiment,
+      starting: params["start"] == "1" and sheet?(experiment),
+      protected: nil,
+      refusal: nil
+    )
+  end
+
+  defp show(socket, :pair, params, %{experiment: experiment, task: task} = page) do
+    views = views(experiment, page.judges)
+
+    socket
+    |> assign(page)
+    |> assign(
+      ready: :pair,
+      page_title: task.title,
+      refusal: nil,
+      views: views,
+      view: pick(views, params["view"]),
+      params: Map.take(params, ~w(left right view))
+    )
+  end
+
+  defp start_from(socket, params) do
+    case Pages.source().start_from(params["agent"] || "") do
       nil ->
         push_navigate(socket, to: ~p"/evals")
 
       from ->
         socket
-        |> assign(page_title: "Try a change", from: from, refusal: nil, folder: nil)
+        |> assign(ready: :new, page_title: "Try a change")
+        |> assign(from: from, refusal: nil, folder: nil)
         |> fill(List.first(from.tasks))
-    end
-  end
-
-  defp load(socket, :show, %{"id" => id} = params) do
-    case source().experiment(id) do
-      nil ->
-        push_navigate(socket, to: ~p"/evals")
-
-      experiment ->
-        socket
-        |> follow(id)
-        |> assign(
-          page_title: experiment.title,
-          experiment: experiment,
-          starting: params["start"] == "1" and sheet?(experiment),
-          protected: nil,
-          refusal: nil
-        )
-    end
-  end
-
-  defp load(socket, :pair, %{"id" => id, "task" => task_id, "n" => n} = params) do
-    with %{} = experiment <- source().experiment(id),
-         %{} = task <- Enum.find(experiment.tasks, &(&1.id == task_id)),
-         {n, ""} <- Integer.parse(n),
-         [_, _] = sides <- sides(experiment.sides, params),
-         [%{steps: _}, %{steps: _}] = runs <-
-           Enum.map(sides, &source().run(id, task_id, &1.key, n)) do
-      judges =
-        if experiment.question == "setup" and task.kind == :main,
-          do: source().judges(id, task_id, n),
-          else: []
-
-      assign(socket,
-        page_title: task.title,
-        experiment: experiment,
-        task: task,
-        n: n,
-        sides: sides,
-        runs: runs,
-        judges: judges,
-        refusal: nil,
-        views: views(experiment, judges),
-        view: pick(views(experiment, judges), params["view"]),
-        params: Map.take(params, ~w(left right view))
-      )
-    else
-      _ -> push_navigate(socket, to: ~p"/evals/#{id}")
     end
   end
 
   # The tasks after the list of folders changed, with `task_id` picked while it is there.
   defp list_again(socket, task_id) do
     # The agent's text stays the one this page was opened with.
-    now = source().start_from(socket.assigns.from.slug)
+    now = Pages.source().start_from(socket.assigns.from.slug)
     from = %{socket.assigns.from | tasks: now.tasks, folders: now.folders}
     picked = Enum.find(from.tasks, List.first(from.tasks), &(&1.id == task_id))
     socket = assign(socket, :from, from)
@@ -157,12 +175,12 @@ defmodule OnticWeb.StudioLive do
   # The matrix fills while trials run.
   defp follow(%{assigns: %{following: id}} = socket, id), do: socket
 
+  defp follow(%{assigns: %{machine: "" <> _}} = socket, _id), do: socket
+
   defp follow(socket, id) do
     if connected?(socket), do: Experiments.subscribe(id)
     assign(socket, :following, id)
   end
-
-  defp source, do: Application.get_env(:ontic, :studio_source, OnticWeb.Studio.Source)
 
   defp pick(options, value),
     do: if(Enum.any?(options, &(&1.value == value)), do: value, else: hd(options).value)
@@ -175,19 +193,17 @@ defmodule OnticWeb.StudioLive do
     end)
   end
 
-  # Two sides of the owner's setup are always both. Of several programs, the
-  # address names two.
-  defp sides([_, _] = sides, _params), do: sides
-
-  defp sides(sides, params) do
-    left = Enum.find(sides, hd(sides), &(&1.key == params["left"]))
-    others = List.delete(sides, left)
-    [left, Enum.find(others, hd(others), &(&1.key == params["right"]))]
-  end
-
   @impl Phoenix.LiveView
   def handle_event("question", %{"question" => of}, socket),
-    do: {:noreply, push_patch(socket, to: ~p"/evals?#{%{of: of}}")}
+    do: {:noreply, push_patch(socket, to: socket.assigns.base <> "?of=" <> URI.encode(of))}
+
+  def handle_event("pick_machine", %{"machine" => name}, socket),
+    do: {:noreply, push_navigate(socket, to: LinkedEvals.base(if(name != "", do: name)))}
+
+  # What another machine has is read here and changed there.
+  def handle_event(event, _params, %{assigns: %{machine: "" <> _}} = socket)
+      when event not in ~w(by view program file),
+      do: {:noreply, socket}
 
   def handle_event("change", %{"text" => text} = params, socket) do
     # Browsers send a line break as CRLF. The texts keep LF.
@@ -201,7 +217,7 @@ defmodule OnticWeb.StudioLive do
   def handle_event("plan", _params, socket) do
     %{from: from, today: today, text: text, task: task} = socket.assigns
 
-    case source().plan(from.slug, %{today: today, text: text, task: task.id}) do
+    case Pages.source().plan(from.slug, %{today: today, text: text, task: task.id}) do
       {:ok, id} -> {:noreply, push_navigate(socket, to: ~p"/evals/#{id}?start=1")}
       {:error, words} -> {:noreply, assign(socket, :refusal, words)}
     end
@@ -214,14 +230,14 @@ defmodule OnticWeb.StudioLive do
     do: {:noreply, assign(socket, :folder, nil)}
 
   def handle_event("add_folder", %{"path" => path}, socket) do
-    case source().add_folder(socket.assigns.from.slug, path) do
+    case Pages.source().add_folder(socket.assigns.from.slug, path) do
       {:ok, task_id} -> {:noreply, socket |> assign(:folder, nil) |> list_again(task_id)}
       {:error, words} -> {:noreply, assign(socket, :folder, %{path: path, refusal: words})}
     end
   end
 
   def handle_event("remove_folder", %{"id" => id}, socket) do
-    source().remove_folder(socket.assigns.from.slug, id)
+    Pages.source().remove_folder(socket.assigns.from.slug, id)
     {:noreply, list_again(socket, socket.assigns.task && socket.assigns.task.id)}
   end
 
@@ -233,15 +249,15 @@ defmodule OnticWeb.StudioLive do
     %{id: id} = socket.assigns.experiment
 
     refusal =
-      with(:ok <- source().place(id, name), do: nil, else: ({:error, words} -> words))
+      with(:ok <- Pages.source().place(id, name), do: nil, else: ({:error, words} -> words))
 
-    {:noreply, assign(socket, experiment: source().experiment(id), refusal: refusal)}
+    {:noreply, assign(socket, experiment: Pages.source().experiment(id), refusal: refusal)}
   end
 
   def handle_event("step", _params, socket) do
     %{id: id, next: {step, _takes}} = socket.assigns.experiment
 
-    case source().step(id, step, socket.assigns.protected) do
+    case Pages.source().step(id, step, socket.assigns.protected) do
       :ok -> {:noreply, push_patch(socket, to: ~p"/evals/#{id}")}
       {:error, words} -> {:noreply, assign(socket, :refusal, words)}
     end
@@ -252,13 +268,13 @@ defmodule OnticWeb.StudioLive do
 
   def handle_event("ask", _params, %{assigns: %{asking: nil}} = socket) do
     %{experiment: %{id: id}, task: task, n: n} = socket.assigns
-    source = source()
+    source = Pages.source()
     {:noreply, judge(socket, :all, fn -> source.ask(id, task.id, n) end)}
   end
 
   def handle_event("examine", %{"judge" => key}, %{assigns: %{asking: nil}} = socket) do
     %{experiment: %{id: id}} = socket.assigns
-    source = source()
+    source = Pages.source()
     {:noreply, judge(socket, key, fn -> source.examine(id, key) end)}
   end
 
@@ -285,6 +301,15 @@ defmodule OnticWeb.StudioLive do
     do: socket |> assign(asking: who, refusal: nil) |> start_async(:judges, fun)
 
   @impl Phoenix.LiveView
+  def handle_async(:linked, {:ok, {action, params, {:ok, page}}}, socket),
+    do: {:noreply, show(socket, action, params, page)}
+
+  def handle_async(:linked, {:ok, {_action, _params, {:error, why}}}, socket),
+    do: {:noreply, assign(socket, away: why, machines: LinkedEvals.machines())}
+
+  def handle_async(:linked, {:exit, _reason}, socket),
+    do: {:noreply, assign(socket, away: "That did not work. Open the page again.")}
+
   def handle_async(:judges, result, socket) do
     refusal =
       case result do
@@ -297,7 +322,8 @@ defmodule OnticWeb.StudioLive do
 
     case socket.assigns do
       %{live_action: :pair, experiment: %{id: id}, task: task, n: n} ->
-        {:noreply, assign(socket, judges: source().judges(id, task.id, n), refusal: refusal)}
+        {:noreply,
+         assign(socket, judges: Pages.source().judges(id, task.id, n), refusal: refusal)}
 
       _elsewhere ->
         {:noreply, socket}
@@ -328,7 +354,8 @@ defmodule OnticWeb.StudioLive do
 
   defp pair_path(assigns, change, n \\ nil) do
     query = Map.merge(assigns.params, change)
-    ~p"/evals/#{assigns.experiment.id}/#{assigns.task.id}/#{n || assigns.n}?#{query}"
+    path = "#{path(assigns)}/#{assigns.task.id}/#{n || assigns.n}"
+    if query == %{}, do: path, else: path <> "?" <> URI.encode_query(query)
   end
 
   @impl Phoenix.LiveView
@@ -342,26 +369,92 @@ defmodule OnticWeb.StudioLive do
       current_path={@current_path}
       waiting={@waiting}
     >
-      <.index :if={@live_action == :index} {assigns} />
-      <.new :if={@live_action == :new} {assigns} />
-      <.experiment :if={@live_action == :show} {assigns} />
-      <.pair :if={@live_action == :pair} {assigns} />
+      <%= cond do %>
+        <% @away -> %>
+          <.away {assigns} />
+        <% @ready != @live_action -> %>
+          <.page id="studio-loading" width={:work}>
+            <.page_head crumbs={[crumb(@base)]} />
+            <p class="flex items-center gap-2 text-body-sm text-graphite">
+              <.spinner size="sm" /> Asking {@machine}
+            </p>
+          </.page>
+        <% @live_action == :index -> %>
+          <.index {assigns} />
+        <% @live_action == :new -> %>
+          <.new {assigns} />
+        <% @live_action == :show -> %>
+          <.experiment {assigns} />
+        <% @live_action == :pair -> %>
+          <.pair {assigns} />
+      <% end %>
     </Layouts.app>
     """
   end
 
-  defp crumb, do: %{label: "Evals", path: "/evals"}
+  defp crumb(base), do: %{label: "Evals", path: base}
+
+  defp away(assigns) do
+    ~H"""
+    <.page id="studio-away" width={:work}>
+      <.page_head crumbs={[crumb(@base)]} />
+      <.machines machines={@machines} machine={@machine} />
+      <.empty_state id="studio-away-why" icon="hero-server-stack">
+        {@away}
+        <:action>
+          <.button id="studio-away-here" navigate={~p"/evals"}>Open Evals here</.button>
+        </:action>
+      </.empty_state>
+    </.page>
+    """
+  end
+
+  attr :machines, :list, required: true
+  attr :machine, :string, required: true
+
+  # Whose experiments the page shows. Without a linked machine there is nothing to choose.
+  defp machines(assigns) do
+    ~H"""
+    <.segmented
+      :if={@machines != []}
+      id="studio-machine"
+      label="Machine"
+      size="sm"
+      wrap
+      value={@machine || ""}
+      name="machine"
+      on_pick="pick_machine"
+      options={[
+        %{value: "", label: Instances.name()}
+        | Enum.map(@machines, fn {name, _why} -> %{value: name, label: name} end)
+      ]}
+      class="mb-4"
+    />
+    """
+  end
+
+  attr :machine, :string, required: true
+
+  # Said on what a linked machine alone can start, stop or change.
+  defp stays(assigns) do
+    ~H"""
+    <p :if={@machine} id="studio-stays" class="mb-4 text-meta text-graphite">
+      These runs are on {@machine}. Start, stop and change them there.
+      <.link
+        navigate={~p"/instances?#{%{item: @machine}}"}
+        class="underline underline-offset-2 hover:text-ink"
+      >
+        Open {@machine}
+      </.link>
+    </p>
+    """
+  end
 
   defp index(assigns) do
     ~H"""
     <.page id="studio" width={:work}>
-      <.page_head crumbs={[crumb()]} />
-      <.not_listed
-        id="studio-not-listed"
-        what="Experiments and sweeps"
-        machines={linked_machines()}
-        class="mb-4"
-      />
+      <.page_head crumbs={[crumb(@base)]} />
+      <.machines machines={@machines} machine={@machine} />
       <.segmented
         :if={length(@questions) > 1}
         id="studio-question"
@@ -384,27 +477,30 @@ defmodule OnticWeb.StudioLive do
       </p>
 
       <ul :if={@experiments != []} id="studio-experiments" class="border-t border-line">
-        <.row :for={experiment <- @experiments} experiment={experiment} />
+        <.row :for={experiment <- @experiments} experiment={experiment} base={@base} />
       </ul>
       <.empty_state
         :if={@question != "time" and @experiments == []}
         id="studio-empty"
         icon="hero-beaker"
       >
-        Choose an agent to try a change.
-        <:action>
+        {if @machine,
+          do: "#{@machine} has no experiments to show.",
+          else: "Choose an agent to try a change."}
+        <:action :if={!@machine}>
           <.button id="studio-empty-agents" navigate={~p"/agents"}>Open agents</.button>
         </:action>
       </.empty_state>
 
       <div :if={@question == "time"} id="studio-trends" class="grid gap-4 desk:grid-cols-2">
-        <.trend :for={trend <- @trends} id={"trend-#{trend.id}"} trend={trend} />
+        <.trend :for={trend <- @trends} id={"trend-#{trend.id}"} trend={trend} base={@base} />
       </div>
     </.page>
     """
   end
 
   attr :experiment, :map, required: true
+  attr :base, :string, required: true
 
   # A second round runs while the verdict of the first one stands, so the row says both.
   # Each side and the verdict keep a column of their own, so counts compare down the list.
@@ -428,7 +524,7 @@ defmodule OnticWeb.StudioLive do
     <li class="border-b border-line">
       <.link
         id={"experiment-#{@experiment.id}"}
-        navigate={~p"/evals/#{@experiment.id}"}
+        navigate={"#{@base}/#{@experiment.id}"}
         class="flex items-center gap-3 py-3.5 hover:bg-hover desk:px-3"
       >
         <span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-6 gap-y-2">
@@ -675,7 +771,7 @@ defmodule OnticWeb.StudioLive do
           </p>
         </div>
         <.button
-          :if={sheet?(@experiment)}
+          :if={!@machine && sheet?(@experiment)}
           id="studio-open-start"
           intent={:primary}
           patch={~p"/evals/#{@experiment.id}?start=1"}
@@ -683,7 +779,7 @@ defmodule OnticWeb.StudioLive do
           {if @step == :start, do: "Look and start", else: "Look and go on"}
         </.button>
         <.button
-          :if={!sheet?(@experiment)}
+          :if={!@machine && !sheet?(@experiment)}
           id="studio-step"
           intent={:secondary}
           phx-click="step"
@@ -910,13 +1006,13 @@ defmodule OnticWeb.StudioLive do
   end
 
   defp of_kind(experiment, kind), do: Enum.filter(experiment.tasks, &(&1.kind == kind))
-  defp path(experiment), do: "/evals/#{experiment.id}"
+  defp path(%{base: base, experiment: experiment}), do: "#{base}/#{experiment.id}"
 
   defp experiment(assigns) do
     ~H"""
     <.page id="studio-experiment" width={:work}>
       <.page_head
-        crumbs={[crumb(), %{label: @experiment.title, path: path(@experiment)}]}
+        crumbs={[crumb(@base), %{label: @experiment.title, path: path(assigns)}]}
         show_current_crumb={false}
         object_title
       >
@@ -925,7 +1021,8 @@ defmodule OnticWeb.StudioLive do
 
       <.result :if={@experiment.verdict} experiment={@experiment} />
 
-      <.standing experiment={@experiment} refusal={!@starting && @refusal} />
+      <.stays machine={@machine} />
+      <.standing experiment={@experiment} machine={@machine} refusal={!@starting && @refusal} />
       <.start_sheet
         :if={@starting}
         experiment={@experiment}
@@ -958,7 +1055,7 @@ defmodule OnticWeb.StudioLive do
         id="matrix"
         experiment={@experiment}
         by={@by}
-        path={path(@experiment)}
+        path={path(assigns)}
       />
       <div :if={@experiment.question == "setup"} id="matrix">
         <.group
@@ -1003,7 +1100,7 @@ defmodule OnticWeb.StudioLive do
           task={task}
           sides={@experiment.sides}
           by={@by}
-          path={path(@experiment)}
+          path={path(assigns)}
         />
       </div>
     </section>
@@ -1098,8 +1195,8 @@ defmodule OnticWeb.StudioLive do
     <.page id="studio-pair" width={:wide}>
       <.page_head
         crumbs={[
-          crumb(),
-          %{label: @experiment.title, path: path(@experiment)},
+          crumb(@base),
+          %{label: @experiment.title, path: path(assigns)},
           %{label: @task.title, path: pair_path(assigns, %{})}
         ]}
         show_current_crumb={false}
@@ -1131,7 +1228,7 @@ defmodule OnticWeb.StudioLive do
           task={@task}
           sides={@sides}
           by={:score}
-          path={path(@experiment)}
+          path={path(assigns)}
           current={@n}
         />
       </div>
@@ -1223,6 +1320,7 @@ defmodule OnticWeb.StudioLive do
         :if={@view == "judges"}
         id="pair-judges"
         judges={@judges}
+        read_only={@machine != nil}
         asking={@asking}
         refusal={@refusal}
         sides={@sides}

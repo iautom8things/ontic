@@ -67,7 +67,7 @@ defmodule OnticWeb.Peer.Scope do
     ReadController
   }
 
-  alias OnticWeb.Peer.{RowController, SchedulesController, SessionController}
+  alias OnticWeb.Peer.{RowController, SchedulesController, SessionController, StudioController}
   alias OnticWeb.Peer.{ThreadFilesController, ThreadTabsController, TicketsController}
   alias OnticWeb.Peer.{TelemetryController, UsageController}
   alias OnticWeb.ThreadLive.Thread
@@ -180,7 +180,8 @@ defmodule OnticWeb.Peer.Scope do
     {FactsController, :push} => :narrowed,
     {FactsController, :things} => :narrowed,
     {MemoryController, :index} => :narrowed,
-    {MemoryController, :act} => :narrowed
+    {MemoryController, :act} => :narrowed,
+    {StudioController, :show} => :narrowed
   }
 
   # What the owner does with a thread of a project they opened to such a link

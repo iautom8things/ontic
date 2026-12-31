@@ -117,6 +117,9 @@ defmodule OnticWeb.Router do
       live "/instances/:instance/chat/:slug", ThreadLive, :remote_show
       live "/instances/:instance/projects/:slug", ProjectLive, :remote
       live "/instances/:instance/sessions/:id", SessionLive, :remote
+      live "/instances/:instance/evals", StudioLive, :index
+      live "/instances/:instance/evals/:id", StudioLive, :show
+      live "/instances/:instance/evals/:id/:task/:n", StudioLive, :pair
       live "/workers", WorkersLive, :index
       live "/watches", WatchesLive, :index
       live "/schedules", SchedulesLive, :index

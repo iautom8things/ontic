@@ -518,6 +518,7 @@ defmodule OnticWeb.StudioComponents do
   attr :sides, :list, required: true
   attr :asking, :any, default: nil, doc: "nil, :all or the key of the judge that takes its test"
   attr :refusal, :string, default: nil
+  attr :read_only, :boolean, default: false, doc: "they are asked on their own machine alone"
 
   def judges(assigns) do
     leans = for %{lean: lean} when lean != nil <- assigns.judges, uniq: true, do: lean
@@ -556,7 +557,7 @@ defmodule OnticWeb.StudioComponents do
               do: ", and it takes 18 to be asked"}
           </p>
           <.button
-            :if={!judge.passed and @asking == nil}
+            :if={!@read_only and !judge.passed and @asking == nil}
             id={"#{@id}-#{judge.key}-test"}
             intent={:secondary}
             size="sm"
@@ -572,7 +573,7 @@ defmodule OnticWeb.StudioComponents do
         </section>
       </div>
       <.button
-        :if={@ready > 0 and @asking == nil}
+        :if={!@read_only and @ready > 0 and @asking == nil}
         id={"#{@id}-ask"}
         intent={:secondary}
         phx-click="ask"

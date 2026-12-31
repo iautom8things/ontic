@@ -6040,7 +6040,11 @@ defmodule OnticWeb.ObjectComponents do
 
   defp stopped_body(%{kind: :eval_change} = assigns) do
     ~H"""
-    <OnticWeb.SweepComponents.counts id={@id} w={@data.waiting} />
+    <OnticWeb.SweepComponents.counts
+      id={@id}
+      w={@data.waiting}
+      base={OnticWeb.LinkedEvals.base(@data[:instance])}
+    />
     """
   end
 
