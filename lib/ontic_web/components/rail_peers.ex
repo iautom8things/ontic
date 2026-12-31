@@ -202,6 +202,7 @@ defmodule OnticWeb.RailPeers do
     for agent <- agents, into: %{} do
       agents? = agent[:started_by] == :agent
       slug = agent[:project_slug]
+      parent = by_slug[{agent.instance, agent[:parent_slug]}]
 
       {agent.key,
        %{
@@ -211,16 +212,18 @@ defmodule OnticWeb.RailPeers do
              [
                from_here(away(agent[:opener])),
                agent[:starter],
-               by_slug[{agent.instance, agent[:parent_slug]}]
+               parent
              ],
              & &1
            ),
          moved_to: from_here(agent[:moved_to]),
          lead?: leads[{agent.instance, slug}] == peer_key(agent),
          by_agent?: agents?,
-         opened_by: from_here(away(agent[:opener])) || agent[:starter] || named(by_name, agent),
+         opened_by:
+           from_here(away(agent[:opener])) || agent[:starter] ||
+             if(agent[:parent_started?], do: parent) || named(by_name, agent),
          # One the owner opened stands under what they opened it from, never under a lead.
-         source: if(!agents?, do: by_slug[{agent.instance, agent[:parent_slug]}]),
+         source: if(!agents?, do: parent),
          leads: List.wrap(leads[{agent.instance, slug}]),
          home:
            if(agents? and slug != nil,
@@ -231,8 +234,8 @@ defmodule OnticWeb.RailPeers do
     end
   end
 
-  # Its parent there may be no more than its project's lead, so only the name of who started
-  # it tells.
+  # An older Ontic does not say whether its parent there began it or is no more than its
+  # project's lead, so only the name of who started it tells.
   defp named(by_name, agent),
     do: by_name[{agent.instance, agent[:parent_slug], agent[:starter_name]}]
 

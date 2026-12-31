@@ -51,6 +51,18 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
     end
   end
 
+  @doc "The `json/2` of the swarm that `thread` coordinates now or did last, or nil."
+  @spec of_thread(Thread.t(), atom()) :: map() | nil
+  def of_thread(thread, only) do
+    with {_type, _id} = target <- ThreadGuard.watch_target(thread),
+         %{} = swarm <- Swarms.of_coordinator(target),
+         true <- only in [nil, swarm.domain] do
+      json(swarm.id, only)
+    else
+      _none -> nil
+    end
+  end
+
   defp member_json(m, true), do: %{"handle" => m.handle, "presence" => m.presence}
 
   defp member_json(m, false) do

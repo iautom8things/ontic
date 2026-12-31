@@ -3148,7 +3148,7 @@ const checks = [
     await page.waitForURL(/\/instances\/buildbox\/chat\//)
     await page.getByText("Buy the small one. It costs half.").first().waitFor()
   }})),
-  ...["desk", "phone"].map(size => ({name: size + " opens the board of a linked swarm", ...(size === "phone" && {size}), async run({page, open}) {
+  ...["desk", "phone"].map(size => ({name: size + " opens the board of a linked swarm", ...(size === "phone" && {size}), async run({page, open, go}) {
     await open("Compare the price lists")
     const card = page.locator("#entries [data-entry=swarm]")
     await card.getByRole("link", {name: "Swarm on one price list for all shops"}).click()
@@ -3177,6 +3177,13 @@ const checks = [
     await peek.waitFor({state: "detached"})
     await board.getByText("Artifacts", {exact: true}).click()
     await board.locator("#swarm-artifacts-none").waitFor()
+    await page.locator("#swarm-close").click()
+    await go(page.url().replace(/^https?:\/\/[^/]+|\?.*$/g, "") + "?evidence=overview")
+    await page.locator("#inspector-work").waitFor()
+    await wait(600)
+    await page.screenshot({path: path.join(proof, size + "-linked-swarm-activity.png")})
+    await page.locator("#inspector-swarm", {hasText: "One price list for all shops"}).getByRole("link", {name: "Open board"}).click()
+    await board.waitFor()
     await page.locator("#swarm-close").click()
     await board.waitFor({state: "detached"})
   }})),

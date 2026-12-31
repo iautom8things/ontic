@@ -211,7 +211,13 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     empty = %{"workers" => [], "flows" => []}
 
     assert json_response(none, 200) ==
-             %{"turn" => nil, "next" => nil, "helpers" => [], "started" => empty}
+             %{
+               "turn" => nil,
+               "next" => nil,
+               "helpers" => [],
+               "started" => empty,
+               "swarm" => nil
+             }
   end
 
   @tag spec: "ontic.web.threads.req.remote_activity"
@@ -2692,10 +2698,12 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
       assert {orphan.started_by, orphan.starter_name} == {:agent, "Nightly bot"}
       assert orphan.parent_thread_id == nil and orphan.owner_last_wrote_at == nil
       assert row(orphan, :all)["parent_thread_slug"] == c.lead.id
+      refute Map.has_key?(row(orphan, :all), "parent_started")
 
       child = named |> Map.put("parent_thread_id", orphan.id) |> create!() |> said!()
       assert child.parent_thread_id == orphan.id
       assert row(child, :all)["parent_thread_slug"] == orphan.id
+      assert row(child, :all)["parent_started"] == true
 
       {:ok, garden} = Ontic.Projects.create(:owner, %{name: "Garden", domain: :personal})
       {:ok, _} = Ontic.Projects.Lead.ensure(:owner, garden)

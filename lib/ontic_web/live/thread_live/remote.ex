@@ -4959,7 +4959,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         helpers: RemoteActivity.asked(json)
     }
 
-    now = Map.put(now, :at, json["at"])
+    now = now |> Map.put(:at, json["at"]) |> put_swarm(json, instance)
 
     socket
     |> put(activity: now)
@@ -4971,11 +4971,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # The turn it has is over, or was nowhere, so only the helpers are new.
   defp put_turn(socket, activity, {:ok, {:ok, %{"turn" => :kept} = json}}),
-    do: put(socket, activity: %{activity | helpers: RemoteActivity.asked(json)})
+    do: put(socket, activity: news(activity, json, socket))
 
   defp put_turn(socket, activity, {:ok, {:ok, none}}) do
     state = if activity.run, do: :ok, else: :none
-    put(socket, activity: %{activity | state: state, helpers: RemoteActivity.asked(none)})
+    put(socket, activity: news(%{activity | state: state}, none, socket))
   end
 
   # A turn already on the page stays when one more read of it fails.
@@ -4985,6 +4985,16 @@ defmodule OnticWeb.ThreadLive.Remote do
     words = refused(failed, socket.assigns.remote.instance)
     put(socket, activity: Map.merge(activity, %{state: :error, error: words}))
   end
+
+  defp news(activity, json, %{assigns: %{remote: %{instance: instance}}}),
+    do: put_swarm(%{activity | helpers: RemoteActivity.asked(json)}, json, instance)
+
+  # The swarm it coordinates, whose card can stand far up in the thread. A read that looked on
+  # for a turn says nothing of it.
+  defp put_swarm(activity, %{"swarm" => json}, instance),
+    do: Map.put(activity, :swarm, RemoteSwarm.decode(json, instance))
+
+  defp put_swarm(activity, _json, _instance), do: activity
 
   # What is open reads once its kind is known, and once more when it ends.
   defp work_changed(
@@ -8661,6 +8671,16 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp listed(%{activity: %{helpers: helpers}, councils: cards}),
     do: Enum.reject(helpers || [], &Map.has_key?(cards, &1.council_id))
 
+  # Those whose card the page drew, and the one it coordinates.
+  defp listed_swarms(%{activity: activity, swarms: cards} = remote) do
+    own = with %{id: id} = swarm <- activity[:swarm], do: %{id => swarm}
+    drawn = Map.new(cards, fn {id, %{swarm: swarm}} -> {id, swarm} end)
+
+    for {id, swarm} <- Map.merge(own || %{}, drawn), href = RemoteBoard.path(remote, id) do
+      Map.put(swarm, :href, href)
+    end
+  end
+
   # The thread's work without a turn, as `ThreadTrustComponents.inspector_work/1` has it.
   defp remote_activity(%{remote: %{activity: %{asked: "overview"} = activity} = remote} = assigns) do
     councils =
@@ -8670,6 +8690,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     assigns =
       assign(assigns,
         plan: plan(remote),
+        swarms: listed_swarms(remote),
         councils: Enum.sort_by(councils, & &1.council_id),
         work: Enum.filter(remote.work, &(&1.status == :running)),
         helpers: listed(remote),
@@ -8700,6 +8721,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         class="grid min-h-0 min-w-0 flex-1 grid-cols-1 content-start gap-4 overflow-y-auto px-4 pt-2 pb-safe-sheet"
       >
         <.started_row count={@remote.counts.active} />
+        <OnticWeb.SwarmComponents.activity :if={@swarms != []} swarms={@swarms} />
         <OnticWeb.OwnWorkComponents.section
           id="inspector-job"
           items={@work}
@@ -8717,7 +8739,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         <.empty_state
           :if={
             @remote.activity.state in [:ok, :none] and @plan == [] and @work == [] and
-              @helpers == [] and @councils == [] and @evidence == nil
+              @helpers == [] and @swarms == [] and @councils == [] and @evidence == nil
           }
           id="no-evidence"
           icon="hero-cpu-chip"
