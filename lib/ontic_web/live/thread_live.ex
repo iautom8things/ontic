@@ -4728,7 +4728,9 @@ defmodule OnticWeb.ThreadLive do
     socket =
       if Remote.refused?(result), do: socket, else: drop_sent_chips(socket, "peer:" <> key, mid)
 
-    Remote.handle_async(name, result, socket)
+    answered = Remote.handle_async(name, result, socket)
+    Kept.answered(key)
+    answered
   end
 
   def handle_async({:remote, _action, _key} = name, result, socket),

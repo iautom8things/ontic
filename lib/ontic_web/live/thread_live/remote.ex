@@ -3425,7 +3425,8 @@ defmodule OnticWeb.ThreadLive.Remote do
         socket
 
       # Files take their time, so they go as a message this machine keeps until that
-      # one has it all.
+      # one has it all. So does one behind a message that has no answer yet, or it could
+      # arrive first.
       refs != [] or remote.offline or Kept.waiting?({remote.instance, remote.slug}) ->
         socket |> to_the_end() |> keep(mid, text, refs)
 
@@ -3442,7 +3443,10 @@ defmodule OnticWeb.ThreadLive.Remote do
 
         asked =
           Map.take(remote, [:instance, :slug])
-          |> Map.put(:name, remote.thread.name || "that thread")
+          |> Map.merge(%{name: remote.thread.name || "that thread", at: entry.at})
+
+        # The next ones go behind it, as jobs that outlive this page.
+        Kept.on_its_way({remote.instance, remote.slug})
 
         socket
         |> to_the_end()
@@ -4826,9 +4830,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: {:noreply, socket |> recorded(answer) |> push_event("composer:sent", %{message_id: mid})}
 
   # The machine is out of reach or restarting, so the message waits for it.
-  def handle_async({:remote, :send, {_key, mid}}, {:ok, {_asked, text, {:error, reason}}}, socket)
+  def handle_async({:remote, :send, {_key, mid}}, {:ok, {asked, text, {:error, reason}}}, socket)
       when reason in @away,
-      do: {:noreply, keep(socket, mid, text, [])}
+      do: {:noreply, keep(socket, mid, text, [], asked.at)}
 
   def handle_async({:remote, :send, {_key, mid}}, result, socket) do
     result = with {:ok, {_asked, _text, answer}} <- result, do: {:ok, answer}
@@ -5170,7 +5174,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp left(:send, thread, mid, {:ok, {asked, text, {:error, reason}}}, socket)
        when reason in @away do
-    Kept.keep({asked.instance, asked.slug}, mid, text, [])
+    Kept.keep({asked.instance, asked.slug}, mid, text, [], at: asked.at)
     push_event(socket, "draft:sent", %{thread: thread, message_id: mid})
   end
 
@@ -5246,10 +5250,16 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def act_words(reason, instance), do: refused_text(reason, instance)
 
-  defp keep(%{assigns: %{remote: %{instance: instance, slug: slug}}} = socket, mid, text, refs) do
+  defp keep(
+         %{assigns: %{remote: %{instance: instance, slug: slug}}} = socket,
+         mid,
+         text,
+         refs,
+         at \\ nil
+       ) do
     socket
     |> put(error: nil, sending: Map.delete(socket.assigns.remote.sending, mid))
-    |> add(Kept.keep({instance, slug}, mid, text, refs))
+    |> add(Kept.keep({instance, slug}, mid, text, refs, at: at))
     |> push_event("composer:sent", %{message_id: mid})
   end
 
