@@ -9,6 +9,10 @@ Ontic.TestEnv.init()
 # would drop the made-up personal logins. A test about such a machine sets this itself.
 System.put_env("AGENTIC_PROFILELESS", "0")
 
+# Run from inside a session of a real Ontic, every program a test starts would carry that
+# session's id, and the reaper would leave it alone as another session's.
+System.delete_env("ONTIC_SESSION")
+
 # Runtime sessions use the fixture even on hosts with mcpd installed.
 Application.put_env(:ontic, Ontic.Mcpd.Policy,
   tools_path: Path.expand("fixtures/mcpd-policy/tools.json", __DIR__)
