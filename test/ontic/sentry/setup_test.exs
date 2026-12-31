@@ -173,7 +173,7 @@ defmodule Ontic.Sentry.SetupTest do
       sentry!([new(2, 60), old(1)])
       assert :ok = Events.read(c.source.id)
       assert rows() == []
-      assert subscription(link) == nil
+      assert %{status: :paused, end_reason: "domain_changed"} = subscription(link)
     end
   end
 

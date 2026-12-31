@@ -23,7 +23,7 @@ defmodule Ontic.Repo.Sqlite.Migrations.CreateSentryWatch do
       "wish_gen" INTEGER NOT NULL DEFAULT 1,
       "last_obs" INTEGER NOT NULL DEFAULT 0,
       "baseline_at" TEXT,
-      "baseline_ids" JSON_TEXT_LIST NOT NULL DEFAULT '[]',
+      "baseline_ids" JSON_TEXT NOT NULL DEFAULT '[]',
       "baseline_obs" INTEGER,
       "settings" JSON_TEXT NOT NULL DEFAULT '{}',
       "noise" JSON_TEXT_LIST NOT NULL DEFAULT '[]',
