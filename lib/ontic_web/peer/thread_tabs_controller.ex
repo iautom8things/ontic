@@ -15,12 +15,16 @@ defmodule OnticWeb.Peer.ThreadTabsController do
       those at work do.
     * `GET /peer/v1/operator/threads/:slug/councils/:id/answers/:member` answers what one said.
 
+  `GET /peer/v1/operator/threads/:slug/compactions/:id` answers the summary that the harness wrote
+  when it compacted the thread's context (req.linked_summary).
+
   A thread outside the domains the calling
   machine may see gets 403.
   """
   use OnticWeb, :controller
 
   alias OnticWeb.Peer.{ReadController, Scope}
+  alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.{RemoteCouncil, RemoteTabs, Thread}
 
   def ledger(conn, params), do: tab(conn, params, "ledger")
@@ -41,6 +45,15 @@ defmodule OnticWeb.Peer.ThreadTabsController do
         nil -> refuse(conn, 404, "The council has no such answer.")
         {:ok, json} -> json(conn, json)
         {:error, words} -> refuse(conn, 422, words)
+      end
+    end)
+  end
+
+  def compaction(conn, %{"id" => id} = params) do
+    with_thread(conn, params, fn thread ->
+      case RemoteThread.compaction_json(thread, id, Scope.one(conn)) do
+        nil -> refuse(conn, 404, "The thread keeps no such summary.")
+        json -> json(conn, json)
       end
     end)
   end

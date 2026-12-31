@@ -4262,6 +4262,43 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
+  @doc """
+  A helper's end in its parent's thread, here or on a linked machine: what happened and a link to
+  the helper's own thread. A council's has its room.
+  """
+  attr :entry, :map, required: true
+
+  def helper_line(assigns) do
+    ~H"""
+    <p
+      id={"line-" <> @entry.id}
+      data-entry="system"
+      data-helper={@entry.outcome}
+      data-author={if @entry.outcome == :council, do: "Council", else: "Helper"}
+      data-stamp={Stamp.stamp(@entry.at)}
+      data-preview={
+        if @entry.outcome == :council,
+          do: String.replace_prefix(@entry.text, "Council on ", ""),
+          else: @entry.text
+      }
+      class="flex items-start gap-2 text-meta text-graphite"
+    >
+      <.who actor={@entry.mark} />
+      <span class="min-w-0 wrap-anywhere">
+        <.harness_mark :if={@entry[:harness]} harness={@entry.harness} class="mr-1 inline size-3.5" />
+        {@entry.text}
+        <.link
+          :if={@entry.href}
+          patch={@entry.href}
+          class="font-semibold text-ink underline underline-offset-2"
+        >
+          {if @entry.outcome == :council, do: "Open Council Room", else: "Open its thread"}
+        </.link>
+      </span>
+    </p>
+    """
+  end
+
   @doc "What the owner typed or spoke, with several empty lines in a row drawn as one."
   @spec tight(String.t()) :: String.t()
   def tight(text), do: String.replace(text, ~r/\n(?:[ \t\r]*\n){2,}/, "\n\n")
@@ -5868,6 +5905,8 @@ defmodule OnticWeb.ThreadComponents do
             <div id="compact-summary" class="md-prose text-body text-ink">
               {raw(Markdown.to_html(@drawer.summary))}
             </div>
+          <% :error -> %>
+            <p id="compact-error" class="text-meta text-graphite">{@drawer.error}</p>
           <% _gone -> %>
             <p id="compact-gone" class="text-meta text-graphite">
               The summary is no longer saved for this session.

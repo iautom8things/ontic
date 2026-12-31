@@ -146,6 +146,7 @@ defmodule OnticWeb.Peer.Scope do
     {ThreadTabsController, :ledger} => :thread,
     {ThreadTabsController, :council} => :thread,
     {ThreadTabsController, :council_answer} => :thread,
+    {ThreadTabsController, :compaction} => :thread,
     {ThreadTabsController, :context} => :thread,
     {ThreadFilesController, :marks} => :thread,
     {ThreadFilesController, :artifacts} => :thread,

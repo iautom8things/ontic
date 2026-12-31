@@ -267,6 +267,28 @@ defmodule Ontic.Night.Seed do
     Projects.get_by_slug("garden", as: :owner)
   end
 
+  # Where Claude compacted the context, with the summary it wrote.
+  defp compacted(summary, at) do
+    stamp = DateTime.to_iso8601(at)
+
+    [
+      %{
+        "type" => "system",
+        "subtype" => "compact_boundary",
+        "uuid" => Ecto.UUID.generate(),
+        "timestamp" => stamp,
+        "compactMetadata" => %{"trigger" => "auto", "preTokens" => 182_400}
+      },
+      %{
+        "type" => "user",
+        "uuid" => Ecto.UUID.generate(),
+        "isCompactSummary" => true,
+        "timestamp" => stamp,
+        "message" => %{"content" => summary}
+      }
+    ]
+  end
+
   # A thread whose session ended: `turns` as {question, answer}, begun `days` ago and `:step`
   # minutes apart, one unless given. Several answers stand with a call before each. With
   # `:into` it is one more session of that thread.
@@ -280,7 +302,7 @@ defmodule Ontic.Night.Seed do
           Threads.create(
             project,
             %{title: title, harness: "claude"},
-            Keyword.drop(opts, [:calls, :step])
+            Keyword.drop(opts, [:calls, :step, :compacted])
           )
 
         true ->
@@ -309,6 +331,11 @@ defmodule Ontic.Night.Seed do
 
         [prompt(question, stamp), ran, said]
       end
+
+    records = [
+      records
+      | if(opts[:compacted], do: compacted(opts[:compacted], at.(length(turns))), else: [])
+    ]
 
     home = Path.join([root, "homes", "claude-#{thread.profile}"])
     path = Path.join([home, "projects", "night", id <> ".jsonl"])
@@ -422,7 +449,8 @@ defmodule Ontic.Night.Seed do
       {answer, "Now I share the work out."}
     ]
 
-    past!(project, title, 0, talk, root, into: thread, calls: calls)
+    summary = "They compare **three price lists**. The one for the garden store is still open."
+    past!(project, title, 0, talk, root, into: thread, calls: calls, compacted: summary)
 
     Repo.update_all(
       from(s in Session, where: s.thread_id == ^thread.id and s.id != ^before.id),

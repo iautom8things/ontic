@@ -1083,11 +1083,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     [Map.merge(base(entry, "system"), Map.reject(more, fn {_key, value} -> value == nil end))]
   end
 
-  # Its summary stays on this machine.
+  # Its summary goes over when the page there opens it (`compaction_json/3`).
   def entry_json(%{type: :compact} = entry),
     do: [
       base(entry, "compact")
       |> Map.merge(%{"pre_tokens" => entry.pre_tokens, "post_tokens" => entry.post_tokens})
+      |> Map.put("summary", entry.summary? && entry.compact_id)
     ]
 
   def entry_json(%{type: type} = entry) when type in [:worker_start, :swarm],
@@ -1585,6 +1586,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       # The swarms whose card this page drew, by id, and those that list all their members.
       swarms: %{},
       unfolded: MapSet.new(),
+      # The open summary of a compaction.
+      compact: nil,
       # Whether the place menu is open.
       place: false,
       ref: nil,
@@ -2535,6 +2538,7 @@ defmodule OnticWeb.ThreadLive.Remote do
        lines: %{},
        councils: %{},
        swarms: %{},
+       compact: nil,
        rows: [],
        last_run: nil,
        since: nil,
@@ -3785,6 +3789,25 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  # What a helper or a council told the thread, drawn as on its own page. An older Ontic there
+  # sends the words alone.
+  defp decode("system", %{"helper" => helper} = json, instance)
+       when helper in ~w(answered ended council) do
+    open = json["open"]
+
+    %{
+      id: json["id"],
+      type: :helper,
+      text: json["text"] || "",
+      at: time(json["at"]) || DateTime.utc_now(),
+      outcome: atom(helper, [:answered, :ended, :council]),
+      harness: atom(json["harness"], @harnesses),
+      mark: :system,
+      href: if(is_binary(open), do: Fleet.thread_path(instance, open)),
+      council_id: if(is_binary(json["council"]), do: json["council"])
+    }
+  end
+
   defp decode("system", json, instance) do
     icon = json["icon"]
     open = json["open"]
@@ -3808,10 +3831,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{
       id: json["id"],
       type: :compact,
-      compact_id: json["id"],
+      compact_id: word(json["summary"]) || json["id"],
       pre_tokens: tokens.("pre_tokens"),
       post_tokens: tokens.("post_tokens"),
-      summary?: false,
+      summary?: word(json["summary"]) != nil,
       at: time(json["at"])
     }
   end
@@ -4192,6 +4215,69 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp open_asked_diff(socket), do: socket
 
+  ## The compaction summary (ontic.web.threads.req.linked_summary)
+
+  @doc """
+  The summary that `thread` keeps of the compaction `id`, as JSON, or nil for one it does not
+  keep. It looks in the conversations that `page/2` reads for a link that serves `only`.
+  """
+  @spec compaction_json(Thread.t(), String.t(), atom()) :: map() | nil
+  def compaction_json(thread, id, only) do
+    session = session(thread, Runtime.lookup(thread.key))
+
+    thread
+    |> reached(session, only)
+    |> Enum.find_value(fn session ->
+      case session |> Thread.session() |> Thread.compaction(id) do
+        {:ok, found} -> Map.take(found, [:trigger, :pre_tokens, :post_tokens, :at, :summary])
+        _elsewhere -> nil
+      end
+    end)
+  end
+
+  @doc "Opens the summary `?compact=` names, read from the thread's machine, or closes it."
+  @spec compaction(Phoenix.LiveView.Socket.t(), String.t() | nil) :: Phoenix.LiveView.Socket.t()
+  def compaction(%{assigns: %{remote: %{compact: %{id: id}}}} = socket, id), do: socket
+
+  def compaction(%{assigns: %{remote: remote}} = socket, "" <> _ = id) do
+    %{instance: instance, slug: slug, key: key} = remote
+    none = Map.from_keys([:trigger, :pre_tokens, :post_tokens, :at, :summary, :error], nil)
+    socket = put(socket, compact: Map.merge(none, %{id: id, state: :loading}))
+
+    if connected?(socket),
+      do:
+        start_async(socket, {:remote, :compaction, {key, id}}, fn ->
+          Fleet.read_thread(instance, slug, ["compactions", id])
+        end),
+      else: socket
+  end
+
+  def compaction(%{assigns: %{remote: %{compact: nil}}} = socket, _none), do: socket
+  def compaction(socket, _none), do: put(socket, compact: nil)
+
+  defp put_compaction(drawer, {:ok, {:ok, %{"summary" => "" <> _ = summary} = json}}, _instance) do
+    tokens = &if(is_integer(json[&1]), do: json[&1])
+
+    %{
+      drawer
+      | state: :ok,
+        summary: summary,
+        trigger: atom(json["trigger"], [:auto, :manual]),
+        pre_tokens: tokens.("pre_tokens"),
+        post_tokens: tokens.("post_tokens"),
+        at: time(json["at"])
+    }
+  end
+
+  defp put_compaction(drawer, {:ok, {:error, :not_found}}, _instance),
+    do: %{drawer | state: :gone}
+
+  defp put_compaction(drawer, {:ok, {:error, reason}}, instance),
+    do: %{drawer | state: :error, error: act_words(reason, instance)}
+
+  defp put_compaction(drawer, failed, instance),
+    do: %{drawer | state: :error, error: refused(failed, instance)}
+
   ## Councils (ontic.web.threads.req.linked_council)
 
   # How often the members at work are read while their council is open.
@@ -4344,8 +4430,14 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: %{card | all?: id in remote.unfolded}
 
   # The line of a council that answered opens its room.
-  defp seated(%{type: :system, council_id: "" <> _ = id} = line, remote),
-    do: %{line | open: council_path(remote, id, nil)}
+  defp seated(%{type: type, council_id: "" <> _ = id} = line, remote)
+       when type in [:system, :helper],
+       do:
+         Map.put(line, if(type == :helper, do: :href, else: :open), council_path(remote, id, nil))
+
+  # A helper wears the mark of the thread that asked it.
+  defp seated(%{type: :helper, outcome: outcome} = line, remote) when outcome != :council,
+    do: %{line | mark: remote.thread[:mark] || :unknown}
 
   defp seated(entry, _remote), do: entry
 
@@ -5677,6 +5769,16 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  def handle_async({:remote, :compaction, {key, id}}, result, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, compact: %{id: ^id} = drawer, instance: instance} ->
+        {:noreply, put(socket, compact: put_compaction(drawer, result, instance))}
+
+      _closed ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_async({:remote, :council_answer, {key, id, member}}, result, socket) do
     case socket.assigns.remote do
       %{key: ^key, council: %{id: ^id}} ->
@@ -6792,6 +6894,11 @@ defmodule OnticWeb.ThreadLive.Remote do
           remote={@remote}
           domain_focus={@domain_focus}
         />
+        <ThreadComponents.compact_drawer
+          :if={@remote.compact}
+          drawer={@remote.compact}
+          close={Fleet.thread_path(@remote.instance, @remote.slug)}
+        />
         <TicketComponents.ticket_drawer :if={@ticket} drawer={@ticket} focus={@domain_focus} />
         <.remote_tab
           :if={@remote.tab && @remote.tab.name != "artifacts"}
@@ -7120,6 +7227,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                     entry={entry}
                     href={&council_path(@remote, entry.council_id, &1)}
                   />
+                  <ThreadComponents.helper_line :if={entry.type == :helper} entry={entry} />
                   <SwarmComponents.card
                     :if={entry.type == :swarm}
                     swarm={entry.swarm}
@@ -7128,13 +7236,14 @@ defmodule OnticWeb.ThreadLive.Remote do
                   <.waiting :if={waits?(entry)} entry={entry} thread={@voice} />
                   <.entry
                     :if={
-                      entry.type not in ~w(remote_run pull_request not_shown proposal council swarm)a and
+                      entry.type not in ~w(remote_run pull_request not_shown proposal council swarm helper)a and
                         not waits?(entry) and entry[:worker] == nil
                     }
                     entry={entry}
                     facts={entry[:facts] || %{}}
                     links={links(@remote.instance, entry, @domain_focus)}
                     thread={@voice}
+                    compact={&page_path(@remote, compact: &1)}
                     next_step={@remote.thread[:next_step] == true}
                   />
                 </div>
