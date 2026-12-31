@@ -70,14 +70,13 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
           {map() | nil, String.t() | nil}
   def look(%Thread{} = thread, run_id, cursor, only, focus) do
     id = Runtime.lookup(thread.key)
-    windows = Ontic.Env.get(:activity_windows, @windows)
 
-    case find(thread, id, run_id, Remote.window(cursor), {only, focus}, windows) do
+    case find(thread, id, run_id, Remote.window(cursor), {only, focus}, windows()) do
       %{} = run ->
         session = Remote.session(thread, id)
         run = Entries.attach_holds(run, Thread.call_holds(thread, run.calls))
         [run] = scoped([run], id || (session && session.id), focus)
-        run = run |> cited(focus) |> put_helpers(thread, only)
+        run = run |> cited(thread.project, focus) |> put_helpers(thread, only)
 
         json =
           run
@@ -92,6 +91,46 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
 
       nil ->
         {nil, nil}
+    end
+  end
+
+  defp windows, do: Ontic.Env.get(:activity_windows, @windows)
+
+  # A source with the number the drawer names it by, and the name of its file where one opens.
+  defp shown(item, i, project, focus) do
+    item = Map.put(item, :source_index, i)
+    if file = file(item, project, focus), do: Map.put(item, :file, file.name), else: item
+  end
+
+  defp file(_item, _project, :none), do: nil
+
+  defp file(item, project, focus),
+    do:
+      EvidenceSource.preview(
+        %{remote: nil, thread: %{project: project}, domain_focus: focus},
+        item
+      )
+
+  @doc """
+  The lines of the file that the source `index` of the turn `run_id` cites, as JSON, under the
+  checks a thread's own Activity makes. The turn is looked for from the page before `cursor` on.
+  Nil for a source that shows no file, so no other file of the project can be asked for.
+  """
+  @spec source(Thread.t(), String.t(), String.t(), String.t() | nil, atom(), term()) ::
+          map() | nil
+  def source(%Thread{project: project} = thread, run_id, index, cursor, only, focus) do
+    id = Runtime.lookup(thread.key)
+
+    with %{evidence: items} <-
+           find(thread, id, run_id, Remote.window(cursor), {only, focus}, windows()),
+         %{} = item <- EvidenceSource.at(items, index),
+         %{} = file <- file(item, project, focus) do
+      case EvidenceSource.excerpt(file, project) do
+        {:ok, excerpt} -> Map.put(excerpt, :name, file.name)
+        {:error, why} -> %{name: file.name, error: why}
+      end
+    else
+      _none -> nil
     end
   end
 
@@ -171,7 +210,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   defp writer(_run), do: nil
 
   # What it cited and had in its context, with the words of each fact.
-  defp cited(run, focus) do
+  defp cited(run, project, focus) do
     key = run[:turn_key]
     receipt = if key && focus != :none, do: Evidence.receipts([key], focus)[key]
     read = if receipt, do: receipt.cited_refs ++ receipt.context_refs, else: []
@@ -181,6 +220,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     sources = run[:evidence] || []
 
     Map.merge(run, %{
+      evidence:
+        for({item, i} <- EvidenceSource.counted(sources), do: shown(item, i, project, focus)),
       receipt: receipt,
       facts: facts,
       names: sources |> EvidenceSource.names() |> RemoteNames.of(focus),
@@ -438,7 +479,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       "calls" => run |> Entries.visible_calls() |> Enum.map(&call_json(&1, shown)),
       "subagents" => for(item <- run[:subagents] || [], do: work_json(item)),
       "jobs" => for(item <- run[:jobs] || [], do: work_json(item)),
-      "sources" => for(item <- run[:evidence] || [], do: Map.take(item, [:ref, :what])),
+      "sources" =>
+        for(item <- run[:evidence] || [], do: Map.take(item, [:ref, :what, :source_index, :file])),
       "plan" => run[:plan] || [],
       "facts" => run[:facts] || %{},
       "names" => run[:names] || [],
@@ -567,13 +609,36 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       evidence:
         for(
           %{"ref" => ref} = item when is_binary(ref) <- list(json["sources"]),
-          do: %{ref: ref, what: text(item["what"])}
+          do: source_words(%{ref: ref, what: text(item["what"])}, item)
         )
     }
   end
 
   defp owned?(%{hold: %{kind: kind}}), do: kind != :decision_ask
   defp owned?(_none), do: false
+
+  # An older Ontic numbers no source and opens no file.
+  defp source_words(source, item) do
+    given = %{source_index: number(item["source_index"]), file: text(item["file"])}
+    Map.merge(source, Map.reject(given, fn {_key, value} -> value == nil end))
+  end
+
+  @doc "A file's lines that `instance` sent, as `OnticWeb.EvidenceSource.excerpt/2` answers them."
+  @spec excerpt(term(), String.t()) :: {:ok, map()} | {:error, String.t()}
+  def excerpt(
+        {:ok, {:ok, %{"lines" => lines, "from" => from, "to" => to, "total" => total}}},
+        _on
+      )
+      when is_list(lines) and is_integer(from) and is_integer(to) and is_integer(total),
+      do: {:ok, %{lines: texts(lines), from: from, to: to, total: total}}
+
+  def excerpt({:ok, {:ok, %{"error" => "" <> why}}}, _on), do: {:error, why}
+
+  def excerpt({:ok, {:error, why}}, _on)
+      when why == :not_found or elem(why, 0) in [:refused, :closed],
+      do: {:error, "Preview unavailable."}
+
+  def excerpt(_failed, instance), do: {:error, "#{instance} did not answer. Open it again."}
 
   defp place(%{"session" => session, "turn" => turn}) when is_integer(turn) do
     with {:ok, id} <- Ecto.UUID.cast(session), do: {id, turn}, else: (_none -> nil)
