@@ -10,7 +10,7 @@ defmodule Ontic.Jobs.WorktreeSweep do
   (ontic.worktrees.put_away_finished).
 
   With `only: "trash"`, every 15 minutes, it empties what was put away over 12 hours ago,
-  and more when that takes over 10 GB or the disk is short (ontic.worktrees.trash).
+  and more when the disk is short (ontic.worktrees.trash).
 
   Without a `wt` command on the tool path it does nothing, since a worktree
   that git removes does not come back with its files.
