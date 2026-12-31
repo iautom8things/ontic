@@ -260,11 +260,12 @@ defmodule OnticWeb.InstancesLive.GithubSheet do
                 </div>
               <% %{state: :done} -> %>
                 <.lamp kind="live" variant={:text}>GitHub took the sign-in</.lamp>
+                <.field_error :if={@sign_in.why}>{@sign_in.why}</.field_error>
               <% %{state: :failed} -> %>
                 <.field_error>{@sign_in.why || "The sign-in did not work. Try again."}</.field_error>
               <% nil -> %>
                 <p class="text-meta text-graphite">
-                  You get a link and a code for your browser. The accounts gh has now stay, and gh uses the new one until it is told otherwise.
+                  You get a link and a code for your browser. The accounts gh has now stay, and agents keep the one they use now.
                 </p>
             <% end %>
             <div class="flex flex-wrap gap-2">

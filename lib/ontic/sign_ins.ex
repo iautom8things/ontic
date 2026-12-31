@@ -10,6 +10,7 @@ defmodule Ontic.SignIns do
   """
   use GenServer
 
+  alias Ontic.GithubAccounts
   alias Ontic.Ops.Cmd
 
   require Logger
@@ -62,9 +63,19 @@ defmodule Ontic.SignIns do
     cond do
       Ontic.Application.quiet?() -> {:error, "Ontic is on trial and signs in to nothing."}
       command == nil -> {:error, "#{name} is not installed, so nothing can sign in to #{label}."}
-      true -> GenServer.call(server(), {:start, program, command})
+      true -> begin(program, command)
     end
   end
+
+  # A sign-in makes the new account the one of plain gh commands, so the old one is asked first.
+  defp begin(program, [gh | _args] = command) do
+    case GithubAccounts.active(gh, env(program)) do
+      {:ok, before} -> GenServer.call(server(), {:start, program, command, before})
+      :error -> {:error, "Ontic could not see which account gh uses now. Try again."}
+    end
+  end
+
+  defp env(program), do: for(name <- @programs[program].unset, do: {name, false})
 
   @doc "Ends the sign-in `id`. One that is over stays as it ended."
   @spec cancel(String.t()) :: :ok
@@ -92,22 +103,20 @@ defmodule Ontic.SignIns do
   @impl GenServer
   def handle_call(:current, _from, state), do: {:reply, state.now, state}
 
-  def handle_call({:start, program, _command}, _from, %{run: %{}, now: now} = state) do
+  def handle_call({:start, program, _command, _before}, _from, %{run: %{}, now: now} = state) do
     if now.program == program,
       do: {:reply, {:ok, now}, state},
       else: {:reply, {:error, "A sign-in to #{label(now)} is open. End it first."}, state}
   end
 
-  def handle_call({:start, program, command}, _from, state) do
-    unset = for name <- @programs[program].unset, do: {name, false}
-
+  def handle_call({:start, program, [gh | _args] = command, before}, _from, state) do
     options = [
       {:group, 0},
       :kill_group,
       {:kill_timeout, 1},
       :stdout,
       :stderr,
-      {:env, unset}
+      {:env, env(program)}
     ]
 
     case run(command, options) do
@@ -126,7 +135,8 @@ defmodule Ontic.SignIns do
           ends_at: DateTime.add(DateTime.utc_now(:second), @ends_ms, :millisecond)
         }
 
-        {:reply, {:ok, now}, %{state | now: now, run: %{pid: pid, os_pid: os_pid, wrote: ""}}}
+        run = %{pid: pid, os_pid: os_pid, wrote: "", gh: gh, before: before, last: nil}
+        {:reply, {:ok, now}, %{state | now: now, run: run}}
 
       _error ->
         Logger.warning("the sign-in to #{@programs[program].label} did not start")
@@ -154,13 +164,35 @@ defmodule Ontic.SignIns do
     {:noreply, read(%{state | run: %{run | wrote: wrote}})}
   end
 
-  def handle_info({:EXIT, pid, reason}, %{run: %{pid: pid}} = state) do
-    ended =
-      if reason == :normal,
-        do: %{state: :done, why: nil},
-        else: %{state: :failed, why: not_done(state.now)}
+  # It is done once agents run gh as before, which takes gh a moment.
+  def handle_info({:EXIT, pid, :normal}, %{run: %{pid: pid} = run, now: now} = state) do
+    env = env(now.program)
+    last = Task.async(fn -> GithubAccounts.put_back(run.gh, env, run.before) end)
+    {:noreply, %{state | run: %{run | last: last.ref}}}
+  end
 
-    {:noreply, over(state, ended)}
+  def handle_info({:EXIT, pid, _reason}, %{run: %{pid: pid}} = state),
+    do: {:noreply, over(state, %{state: :failed, why: not_done(state.now)})}
+
+  def handle_info({ref, put_back}, %{run: %{last: ref}} = state) when is_reference(ref) do
+    Process.demonitor(ref, [:flush])
+
+    why =
+      case put_back do
+        :ok -> nil
+        {:error, text} -> text
+      end
+
+    {:noreply, over(state, %{state: :done, why: why})}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, _why},
+        %{run: %{last: ref, before: before}} = state
+      )
+      when is_reference(ref) do
+    why = "Ontic could not see that gh uses #{before} again for agents that run it."
+    {:noreply, over(state, %{state: :done, why: why})}
   end
 
   def handle_info({:late, id}, %{run: %{}, now: %{id: id}} = state),

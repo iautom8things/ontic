@@ -864,7 +864,11 @@ decisions:
     and nothing else of what the program writes. The link shows only when it is
     https and leads to a host on the program's list, checked on both sides, else
     the sign-in ends and the page says that Ontic could not read the link. No
-    log, snapshot or crash report holds what the program writes. No tool of an
+    log, snapshot or crash report holds what the program writes. gh gives the
+    place of its plain commands to the account that signs in, so Ontic reads
+    which one had it before and switches back to it after a sign-in that
+    worked, since agents run gh. Without one before, the new one stays. A switch
+    back that fails is said on the page with both names. No tool of an
     agent starts one.
   priority: must
   stability: evolving

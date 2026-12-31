@@ -8,6 +8,8 @@ defmodule Ontic.SignInsTest do
 
   alias Ontic.{SignIns, SignInsHelpers}
 
+  @link "https://github.com/login/device"
+
   test "the link and the code show, and it is done when the program is", %{tmp_dir: dir} do
     program = SignInsHelpers.put!(dir)
     assert SignIns.current() == nil
@@ -61,6 +63,28 @@ defmodule Ontic.SignInsTest do
     {:ok, _started} = SignIns.start(:github)
     assert %{why: "Ontic could not read the link."} = SignInsHelpers.wait_for(:failed)
     SignInsHelpers.until(fn -> not program.runs?.() end)
+  end
+
+  test "agents that run gh keep the account they used before", %{tmp_dir: dir} do
+    program = SignInsHelpers.put!(dir)
+    {:ok, _started} = SignIns.start(:github)
+    program.finish.(0)
+    assert %{why: nil} = SignInsHelpers.wait_for(:done)
+    assert program.active.() == "octocat"
+
+    # The first account of a machine stays the one in use.
+    program = SignInsHelpers.put!(dir, @link, active: nil)
+    {:ok, _started} = SignIns.start(:github)
+    program.finish.(0)
+    assert %{why: nil} = SignInsHelpers.wait_for(:done)
+    assert program.active.() == "hubber"
+
+    program = SignInsHelpers.put!(dir, @link, switches?: false)
+    {:ok, _started} = SignIns.start(:github)
+    program.finish.(0)
+    assert %{why: why} = SignInsHelpers.wait_for(:done)
+    assert why =~ "gh now uses hubber"
+    assert why =~ "could not switch it back to octocat"
   end
 
   test "without the program nothing starts" do

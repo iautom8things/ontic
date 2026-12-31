@@ -10,6 +10,9 @@ defmodule Ontic.SignInsHelpers do
   @doc """
   Puts a program that writes `url` and a code, then waits, in the place of gh. `finish` ends it with
   a code, `runs?` says whether it lives, and `wrote` is what it says and no page may show.
+
+  `active` answers the account of its plain commands, `octocat` or the one in `opts`. A sign-in
+  makes it `hubber`, and with `switches?: false` it can't be switched back.
   """
   def put!(dir, url \\ @link, opts \\ []) do
     dir = Path.join(dir, "sign-in-#{System.unique_integer([:positive])}")
@@ -19,13 +22,22 @@ defmodule Ontic.SignInsHelpers do
 
     link = if url, do: "printf 'Open this URL to continue in your web browser: #{url}\\n' >&2"
 
+    {active, opts} = Keyword.pop(opts, :active, "octocat")
+    {switches?, opts} = Keyword.pop(opts, :switches?, true)
+    if active, do: File.write!(Path.join(dir, "active"), active)
+
     File.write!(path, """
     #!/bin/sh
+    case "$1 $2" in
+      "config get") cat '#{dir}/active' 2>/dev/null; exit;;
+      "auth switch") #{switches?} && printf %s "$6" > '#{dir}/active'; exit;;
+    esac
     echo $$ > '#{dir}/pid'
     echo '#{wrote}'
     printf '\\n! First copy your one-time code: \\033[1mAB12-CD34\\033[0m\\n' >&2
     #{link}
     while [ ! -s '#{dir}/finish' ]; do sleep 0.02; done
+    [ "$(cat '#{dir}/finish')" = 0 ] && printf hubber > '#{dir}/active'
     exit "$(cat '#{dir}/finish')"
     """)
 
@@ -36,6 +48,7 @@ defmodule Ontic.SignInsHelpers do
 
     %{
       wrote: wrote,
+      active: fn -> File.read!(Path.join(dir, "active")) end,
       runs?: fn -> runs?(dir) end,
       # A rename, so the program never reads half of it.
       finish: fn code ->
