@@ -138,9 +138,9 @@ defmodule OnticWeb.Peer.AgentThreadsTest do
 
   describe "a personal project that the owner opened to a link for work" do
     setup do
-      for {name, domain} <- [{"work", :work}, {"home", :personal}],
-          do: {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, name}, domain)
-
+      # The login "work" has no mark, which fits a link for work. To mark it would hold up each
+      # other test that does.
+      {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "home"}, :personal)
       opened = opened!("Larkspur", %{"linked_messages" => true})
       shares!("full")
       {:ok, opened: opened, closed: opened!("Quillfeather", %{})}
