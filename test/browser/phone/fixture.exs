@@ -129,6 +129,7 @@ defmodule Ontic.PhoneProbes do
       "ask-workbench" => &ask_wave35/0,
       "seed-pictures" => &seed_wave58/0,
       "seed-skyline" => &seed_wave57/0,
+      "seed-move-there" => &seed_wave59/0,
       "seed-skyline-project" => &seed_wave57_project/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
@@ -2066,6 +2067,36 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
+  # A thread in Cedar, which sparebox has too. One linked machine has other projects only, one is
+  # linked for personal things, and one is away.
+  @crane_thread "01a2cd00-0000-7000-8000-000000000059"
+  defp seed_wave59 do
+    seed_wave44()
+    project = Ontic.Projects.get_by_slug("cedar", as: :owner)
+
+    {:ok, thread} =
+      Ontic.Threads.create(
+        project,
+        %{title: "Check the crane", harness: :claude, profile: "work", model: "opus"},
+        by: :owner,
+        bind: %{id: @crane_thread}
+      )
+
+    ToolsHelpers.session!(Agents.get(thread.agent_id), %{
+      thread_id: thread.id,
+      project_id: project.id,
+      status: :ended,
+      end_reason: :idle,
+      harness_session_id: Ecto.UUID.generate()
+    })
+
+    quay = %{"slug" => "quay", "name" => "Quay", "domain" => "work", "no_repo" => true}
+    snapshot = %{"waiting" => [], "agents" => [], "workers" => [], "leads" => [quay]}
+    on = %{status: :online, last_seen_at: DateTime.utc_now(), snapshot: snapshot}
+    FleetStub.peer!("boathouse", on)
+    FleetStub.peer!("lighthouse", Map.put(on, :allowed_domains, [:personal]))
+  end
+
   # Cedar, which sparebox has too, with artifacts and tickets on both.
   defp seed_wave48 do
     seed_wave44()
@@ -3712,6 +3743,21 @@ defmodule Ontic.PhoneProbes do
       # The weather station of this machine, as another machine sends it.
       %{path_info: ~w(peer v1 operator threads weather-far) ++ rest} = conn ->
         far_station(conn, rest)
+
+      # A thread of this machine, as sparebox sends it, with the acts of the place menu.
+      %{path_info: ~w(peer v1 operator threads crane-far act) ++ [act]} = conn ->
+        thread = ThreadLive.Thread.load(@crane_thread)
+        {:ok, params, _conn} = Plug.Conn.read_body(conn)
+        params = if params == "", do: %{}, else: Jason.decode!(params)
+        {:ok, answer} = ThreadLive.Act.run(thread, act, params)
+
+        answer =
+          with %Ontic.Threads.Thread{away: away} <- answer, do: %{"record" => %{"away" => away}}
+
+        Req.Test.json(conn, answer)
+
+      %{path_info: ~w(peer v1 operator threads crane-far) ++ rest} = conn ->
+        far_station(conn, rest, @crane_thread)
 
       # A settled card names the thread as its own machine does.
       %{path_info: ~w(peer v1 operator threads invoice-desk holds) ++ [ref]} = conn ->

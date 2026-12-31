@@ -169,4 +169,58 @@ defmodule Ontic.Projects.RepositoryTest do
     assert Repository.shared?("owner/elm")
     assert Repository.of(%Projects.Project{id: "x", repo_key: "/srv/elm"}) == :none
   end
+
+  @tag spec: "ontic.agents.project_repository"
+  test "the same project is found from any machine, by its repository and not by its name", %{
+    u: u
+  } do
+    here = Ontic.Instances.name()
+    oak = project!(%{name: "Oak #{u}", repo_key: "owner/oak-#{u}"})
+    fir = project!(%{name: "Fir #{u}"})
+
+    row = fn slug, more ->
+      Map.merge(%{"slug" => slug, "name" => slug, "domain" => "personal"}, more)
+    end
+
+    peer = fn name, snapshot ->
+      domains = [:work, :personal]
+      %{enabled: true, name: name, status: :online, allowed_domains: domains, snapshot: snapshot}
+    end
+
+    peers = [
+      peer.("cedar", %{
+        "leads" => [
+          row.("tree", %{"repo" => "Owner/Oak-#{u}"}),
+          row.(oak.slug, %{"repo" => "owner/other"}),
+          row.(fir.slug, %{"no_repo" => true})
+        ]
+      }),
+      peer.("birch", %{
+        "leads" => [
+          row.(oak.slug, %{"repo" => "owner/oak-#{u}", "domain" => "work"}),
+          row.(fir.slug, %{"repo" => "owner/fir"}),
+          row.("odd", %{})
+        ]
+      }),
+      peer.("alder", %{"agents" => []})
+    ]
+
+    assert %{
+             ^here => {:ok, _own},
+             "cedar" => {:ok, %{slug: "tree", name: "tree"}},
+             "birch" => :none,
+             "alder" => :older
+           } = Remote.same_project(here, oak.slug, peers)
+
+    # From the other machine, to this one.
+    assert %{^here => {:ok, %{slug: slug}}} = Remote.same_project("cedar", "tree", peers)
+    assert slug == oak.slug
+
+    # Without a repository on both sides the slug counts, in the same domain.
+    assert %{"cedar" => {:ok, %{slug: _same}}, "birch" => :none} =
+             Remote.same_project(here, fir.slug, peers)
+
+    # Nobody can say which repository that one is of.
+    assert %{^here => :unknown} = Remote.same_project("birch", "odd", peers)
+  end
 end

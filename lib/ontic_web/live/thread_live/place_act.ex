@@ -40,6 +40,7 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
      %{
        "projects" => projects,
        "project" => record.project_id,
+       "domain" => to_string(Ontic.Threads.domain(record)),
        "path" => path,
        "name" => Place.name(path),
        "own" => path != nil and Place.own?(path),
@@ -194,7 +195,8 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
       Place.leads?(record) ->
         "This thread is the PM of #{led(record)}. With no project there it is the PM of none."
 
-      is_binary(name) and domain != nil and login != nil and domain != login ->
+      is_binary(name) and domain not in [nil, Ontic.Threads.domain(record), login] and
+          login != nil ->
         "#{name} is #{domain_word(domain)}, but this login is #{domain_word(login)}."
 
       true ->

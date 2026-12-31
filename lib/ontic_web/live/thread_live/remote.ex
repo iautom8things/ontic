@@ -7594,6 +7594,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           slug={@remote.slug}
           instance={@remote.instance}
           machine={@remote.instance}
+          project={@remote.thread.project}
           away={@remote.thread.record && @remote.thread.record.away}
           running={@running}
         />

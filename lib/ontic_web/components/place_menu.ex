@@ -211,9 +211,7 @@ defmodule OnticWeb.PlaceMenu do
          target: nil,
          repo: false,
          folders: [],
-         machines: machines(socket.assigns.machine),
-         there: nil,
-         choices: [],
+         machines: [],
          pick: nil,
          notes: [],
          error: nil,
@@ -233,24 +231,23 @@ defmodule OnticWeb.PlaceMenu do
   def handle_event("folders", _params, socket),
     do: {:noreply, open_folders(socket, project(socket.assigns.place))}
 
+  # One pick: the thread goes on in the same project there, or in none.
   def handle_event("machine", %{"name" => name}, socket) do
-    if name != socket.assigns.machine and
-         Enum.any?(socket.assigns.machines, &(&1.name == name and &1.reached?)),
-       do: {:noreply, socket |> assign(there: name, error: nil, busy: true) |> choices(name)},
-       else: {:noreply, socket}
-  end
+    case Enum.find(socket.assigns.machines, &(&1.name == name and &1.takes?)) do
+      nil ->
+        {:noreply, socket}
 
-  def handle_event("away", %{"at" => at}, %{assigns: %{there: there}} = socket) do
-    choice = Enum.at(socket.assigns.choices, String.to_integer(at))
+      %{project: project} ->
+        pick = %{
+          "machine" => name,
+          "project" => project && project.slug,
+          "name" => project && project.name,
+          "domain" => socket.assigns.place["domain"]
+        }
 
-    pick = %{
-      "machine" => there,
-      "project" => choice.project,
-      "name" => choice.project && choice.name,
-      "domain" => to_string(choice.domain)
-    }
-
-    {:noreply, socket |> assign(pick: pick, busy: true, error: nil) |> ask("place_left", pick)}
+        {:noreply,
+         socket |> assign(pick: pick, busy: true, error: nil) |> ask("place_left", pick)}
+    end
   end
 
   def handle_event("folder", %{"pick" => pick}, socket) when pick in ~w(new own),
@@ -267,7 +264,7 @@ defmodule OnticWeb.PlaceMenu do
   end
 
   def handle_event("back", _params, socket),
-    do: {:noreply, assign(socket, page: :main, there: nil, error: nil, busy: false)}
+    do: {:noreply, assign(socket, page: :main, pick: nil, error: nil, busy: false)}
 
   def handle_event("move", _params, %{assigns: %{pick: %{}}} = socket),
     do: {:noreply, socket |> assign(busy: true) |> go()}
@@ -279,42 +276,45 @@ defmodule OnticWeb.PlaceMenu do
 
   defp go(%{assigns: %{pick: pick}} = socket), do: ask(socket, "place_go", pick)
 
-  # Every linked machine, the thread's own first. One out of reach says so, and so does one that
-  # only connects to this machine: a move goes over a link that this machine opens.
-  defp machines(own) do
-    here = %{name: Ontic.Instances.name(), reached?: true, connects?: false}
+  # Every linked machine, the thread's own first, each with the project the thread would go on
+  # in there, or why it cannot go. One that only connects to this machine cannot take it either:
+  # a move goes over a link that this machine opens.
+  defp machines(%{machine: own, project: project}, domain) do
+    projects = if project, do: Fleet.same_project(own, project.slug), else: %{}
 
     peers =
       for peer <- Store.list(),
           connects? <- [Ontic.Instances.connects?(peer)],
           connects? or Store.opens?(peer),
-          do: %{
-            name: peer.name,
-            reached?: not connects? and not Fleet.down?(peer),
-            connects?: connects?
-          }
+          do: {peer.name, connects?, if(not connects?, do: closed(peer, domain))}
 
-    Enum.sort_by([here | peers], &(&1.name != own))
+    for {name, connects?, why} <- [{Ontic.Instances.name(), false, nil} | peers] do
+      there = if project, do: Map.get(projects, name, :older), else: {:ok, nil}
+      why = if name != own and not connects?, do: why || refused(there, project)
+
+      %{
+        name: name,
+        connects?: connects?,
+        why: why,
+        takes?: name != own and not connects? and why == nil,
+        project: with({:ok, project} <- there, do: project, else: (_none -> nil))
+      }
+    end
+    |> Enum.sort_by(&(&1.name != own))
   end
 
-  # The projects a thread can go on in there: those a new thread can start in.
-  defp choices(socket, name) do
-    if name == Ontic.Instances.name(),
-      do: answered("choices", {:ok, here()}, socket),
-      else:
-        start_async(socket, "choices", fn ->
-          with {:error, reason} <- Fleet.thread_choices(name, :all, leadless: true),
-               do: {:error, OnticWeb.ThreadLive.Remote.act_words(reason, name)}
-        end)
+  defp closed(peer, domain) do
+    cond do
+      Fleet.down?(peer) -> "Cannot be reached now"
+      domain in ["" | Enum.map(peer.allowed_domains, &to_string/1)] -> nil
+      true -> "Takes no #{domain} threads"
+    end
   end
 
-  defp here do
-    projects =
-      for p <- Ontic.Projects.list(as: :owner),
-          do: %{project: p.slug, name: p.name, domain: p.domain}
-
-    [%{project: nil, name: nil, domain: Ontic.Threads.standalone_domain()} | projects]
-  end
+  defp refused({:ok, _project}, _own), do: nil
+  defp refused(:none, own), do: "Does not have #{own.name}"
+  defp refused(:older, _own), do: "Needs a newer Ontic to say which projects it has"
+  defp refused(:unknown, own), do: "Ontic could not read which repo #{own.name} is of"
 
   defp open_folders(socket, target),
     do:
@@ -359,7 +359,14 @@ defmodule OnticWeb.PlaceMenu do
   def handle_async(name, _exit, socket),
     do: {:noreply, answered(name, {:error, "That took too long. Try again."}, socket)}
 
-  defp answered("place", {:ok, place}, socket), do: assign(socket, place: place, busy: false)
+  defp answered("place", {:ok, place}, socket),
+    do:
+      assign(socket,
+        place: place,
+        # An older Ontic does not say the domain, and refuses what the link is not for.
+        machines: machines(socket.assigns, place["domain"] || ""),
+        busy: false
+      )
 
   defp answered("place_folders", {:ok, %{"repo" => repo?, "folders" => folders}}, socket) do
     %{target: target, place: place} = socket.assigns
@@ -368,17 +375,6 @@ defmodule OnticWeb.PlaceMenu do
       do: pick(socket, %{"folder" => "keep"}),
       else: assign(socket, page: :folders, repo: repo?, folders: folders, busy: false)
   end
-
-  # They went back while that machine answered.
-  defp answered("choices", _answer, %{assigns: %{there: nil}} = socket), do: socket
-
-  defp answered("choices", {:ok, choices}, socket),
-    do:
-      assign(socket,
-        page: :machine,
-        choices: Enum.sort_by(choices, &(&1.project != nil)),
-        busy: false
-      )
 
   # The move goes on from this machine, which reaches both.
   defp answered("place_leave", {:ok, moved}, socket) do
@@ -414,8 +410,8 @@ defmodule OnticWeb.PlaceMenu do
   defp answered(_name, {:error, words}, socket) do
     page =
       case socket.assigns do
-        %{page: :confirm, there: nil} -> :folders
-        %{page: :confirm} -> :machine
+        %{page: :confirm, pick: %{"machine" => _}} -> :main
+        %{page: :confirm} -> :folders
         %{page: page} -> page
       end
 
@@ -463,13 +459,6 @@ defmodule OnticWeb.PlaceMenu do
             busy={@busy}
             target={@myself}
           />
-          <.machine_page
-            :if={@page == :machine}
-            machine={@there}
-            choices={@choices}
-            busy={@busy}
-            target={@myself}
-          />
           <.folder_page
             :if={@page == :folders}
             repo={@repo}
@@ -504,7 +493,9 @@ defmodule OnticWeb.PlaceMenu do
           id="place-note"
           class="border-t border-line px-2.5 pt-2 text-meta text-pretty text-graphite"
         >
-          {if @running, do: "Moves after this turn. "}{@place[if(@there, do: "away", else: "comes")]}
+          {if @running, do: "Moves after this turn. "}{@place[
+            if(@pick["machine"], do: "away", else: "comes")
+          ]}
         </p>
       </.sheet>
     </div>
@@ -560,29 +551,35 @@ defmodule OnticWeb.PlaceMenu do
       <.icon name="hero-chevron-right-micro" class="ml-auto size-4 shrink-0 text-icon" />
     </.choice>
     <.heading :if={match?([_, _ | _], @machines)}>Machine</.heading>
-    <.choice
-      :for={machine <- if(match?([_, _ | _], @machines), do: @machines, else: [])}
-      id={"place-machine-" <> machine.name}
-      checked={machine.name == @machine}
-      busy={@busy or not machine.reached?}
-      phx-click="machine"
-      phx-value-name={machine.name}
-      phx-target={@target}
-    >
-      <.icon name="hero-server-stack-mini" class="size-4 shrink-0 text-icon" />
-      <span class="min-w-0 truncate">{machine.name}</span>
-      <span
-        :if={not machine.reached? and not machine.connects?}
-        class="shrink-0 font-normal text-graphite"
+    <div :for={machine <- if(match?([_, _ | _], @machines), do: @machines, else: [])}>
+      <.choice
+        id={"place-machine-" <> machine.name}
+        checked={machine.name == @machine}
+        busy={@busy or (machine.name != @machine and not machine.takes?)}
+        aria-describedby={machine.why && "place-why-" <> machine.name}
+        phx-click="machine"
+        phx-value-name={machine.name}
+        phx-target={@target}
       >
-        Cannot be reached now
-      </span>
-      <.icon
-        :if={machine.reached? and machine.name != @machine}
-        name="hero-chevron-right-micro"
-        class="ml-auto size-4 shrink-0 text-icon"
-      />
-    </.choice>
+        <.icon name="hero-server-stack-mini" class="size-4 shrink-0 text-icon" />
+        <span class="min-w-0 truncate">{machine.name}</span>
+      </.choice>
+      <p
+        :if={machine.why}
+        id={"place-why-" <> machine.name}
+        class="pr-2.5 pb-1 pl-8.5 text-meta text-pretty text-graphite"
+      >
+        {machine.why}
+      </p>
+    </div>
+    <%!-- What comes along can be less than on this machine. --%>
+    <p
+      :if={match?([_, _ | _], @machines) and @place["away"] != @place["comes"]}
+      id="place-away-note"
+      class="px-2.5 pb-1 text-meta text-pretty text-graphite"
+    >
+      On another machine: {@place["away"]}
+    </p>
     <p
       :for={machine <- @machines}
       :if={machine.connects?}
@@ -591,45 +588,6 @@ defmodule OnticWeb.PlaceMenu do
     >
       {machine.name} connects to this machine, not the other way round. To move a thread to or from it, open the thread in the Ontic of {machine.name}.
     </p>
-    """
-  end
-
-  attr :machine, :string, required: true
-  attr :choices, :list, required: true
-  attr :busy, :boolean, required: true
-  attr :target, :any, required: true
-
-  defp machine_page(assigns) do
-    ~H"""
-    <div class="flex">
-      <.button
-        id="place-back"
-        type="button"
-        intent={:tertiary}
-        size="xs"
-        phx-click="back"
-        phx-target={@target}
-      >
-        <.icon name="hero-chevron-left-mini" class="size-4" /> {@machine}
-      </.button>
-    </div>
-    <.choice
-      :for={{choice, i} <- Enum.with_index(@choices)}
-      id={"place-away-#{i}"}
-      checked={false}
-      busy={@busy}
-      phx-click="away"
-      phx-value-at={i}
-      phx-target={@target}
-    >
-      <Glyphs.kind_glyph :if={choice.project} kind={:project} class="size-4 shrink-0" />
-      <span class="min-w-0 truncate">{if choice.project, do: choice.name, else: "No project"}</span>
-      <.domain_tag
-        :if={choice.project != nil and choice.domain != nil}
-        domain={choice.domain}
-        class="shrink-0"
-      />
-    </.choice>
     """
   end
 

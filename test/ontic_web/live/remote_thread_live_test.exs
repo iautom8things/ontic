@@ -428,6 +428,14 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_received {:act, "place_go", %{"project" => "p-2", "path" => "/src/billing"}}
     refute has_element?(view, "#place-sheet")
 
+    # This machine has no project of that repo.
+    view |> element("#composer-place-button") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#place-machine-annex[aria-current=true]")
+    here = "#place-machine-" <> Ontic.Instances.name()
+    assert has_element?(view, here <> "[disabled]")
+    render_click(view, "close_composer_picker")
+
     # What waits for the turn there says so here, and only while it runs.
     words = "Moves to Billing, folder billing after this turn."
     waits = %{"kind" => "after_turn", "words" => words}
