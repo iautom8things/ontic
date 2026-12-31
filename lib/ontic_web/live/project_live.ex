@@ -34,7 +34,7 @@ defmodule OnticWeb.ProjectLive do
   import OnticWeb.FactComponents
 
   import OnticWeb.ShellComponents,
-    only: [badge: 1, lamp: 1, page: 1, page_head: 1]
+    only: [badge: 1, lamp: 1, not_listed: 1, page: 1, page_head: 1]
 
   alias Ontic.{
     Agents,
@@ -105,6 +105,7 @@ defmodule OnticWeb.ProjectLive do
         archive_toast: nil,
         peer_leads: [],
         peer_threads: [],
+        linked_work: %{workers: [], pr_groups: [], machines: []},
         set_up_places: %{},
         set_up_online: [],
         set_up_key: nil,
@@ -601,11 +602,29 @@ defmodule OnticWeb.ProjectLive do
 
     assign(socket,
       peer_leads: peers.leads,
-      peer_threads: OnticWeb.RailPeers.peer_rows(peers.threads, [], :all)
+      peer_threads: OnticWeb.RailPeers.peer_rows(peers.threads, [], :all),
+      linked_work: linked_work(project)
     )
     |> Leading.put(project)
     |> SetUp.ask(project)
     |> FactsLine.put(project)
+  end
+
+  # What runs for this project on linked machines, for the Work tab.
+  defp linked_work(project) do
+    places = Remote.places(project)
+
+    %{
+      machines: for({machine, _slug} <- places, uniq: true, do: machine),
+      workers:
+        for(
+          worker <- Remote.workers(),
+          {worker.instance, worker.project} in places,
+          worker.state in ~w(queued starting running waiting),
+          do: worker
+        ),
+      pr_groups: OnticWeb.PrWatchView.linked_project(places, project.repo_key)
+    }
   end
 
   # The project page says which thread to pick when none leads yet.
@@ -2839,12 +2858,24 @@ defmodule OnticWeb.ProjectLive do
     {:noreply, load_tab_with_stats(socket, :reload)}
   end
 
+  # /prs has the buttons for one that a linked machine watches.
   def handle_event("open_pr_details", %{"id" => id}, socket) do
-    group =
-      OnticWeb.PrWatchView.load_detail(id) ||
-        find_project_pr_group(socket.assigns[:project_work], id)
+    if Enum.any?(socket.assigns.linked_work.pr_groups, &(&1.id == id)) do
+      {:noreply, push_navigate(socket, to: ~p"/prs?#{[item: id]}")}
+    else
+      group =
+        OnticWeb.PrWatchView.load_detail(id) ||
+          find_project_pr_group(socket.assigns[:project_work], id)
 
-    {:noreply, assign(socket, pr_detail_id: id, pr_detail_group: group)}
+      {:noreply, assign(socket, pr_detail_id: id, pr_detail_group: group)}
+    end
+  end
+
+  def handle_event("remote_" <> action, %{"instance" => name, "ticket" => ref}, socket)
+      when action in ~w(stop start_now) do
+    if name in socket.assigns.linked_work.machines,
+      do: {:noreply, OnticWeb.WorkerCards.operate(socket, name, action, ref)},
+      else: {:noreply, socket}
   end
 
   def handle_event("close_pr_details", _params, socket) do
@@ -2917,6 +2948,9 @@ defmodule OnticWeb.ProjectLive do
   @impl Phoenix.LiveView
   def handle_async(key, result, %{assigns: %{live_action: :remote}} = socket),
     do: Linked.handle_async(key, result, socket)
+
+  def handle_async({:remote, _action, _instance, _ref} = asked, answer, socket),
+    do: OnticWeb.WorkerCards.result(asked, answer, socket)
 
   def handle_async({:load_tab, token}, {:ok, {tab_key, payload}}, socket) do
     view = socket.private.project_view
@@ -4495,6 +4529,7 @@ defmodule OnticWeb.ProjectLive do
               :if={assigns[:project_work]}
               project={@project}
               work={@project_work}
+              linked={@linked_work}
               now={DateTime.utc_now()}
             />
           <% @tab == "tickets" -> %>
@@ -4507,8 +4542,22 @@ defmodule OnticWeb.ProjectLive do
             >
               <.starter_board starter={@starter} />
             </div>
+            <.not_listed
+              id="project-boards-not-listed"
+              what="Boards"
+              machines={@linked_work.machines}
+              class="mb-3"
+            >
+              <.link navigate={~p"/tickets"} class="underline">Open Tickets</.link>
+            </.not_listed>
             <OnticWeb.ProjectLive.Tickets.tab bwt={@bwt} project={@project} />
           <% @tab == "worktrees" -> %>
+            <.not_listed
+              id="project-worktrees-not-listed"
+              what="Worktrees"
+              machines={@linked_work.machines}
+              class="mb-3"
+            />
             <OnticWeb.ProjectLive.Worktrees.tab wt={@wt} project={@project} lead={@lead} />
           <% @tab == "accounts" -> %>
             <OnticWeb.ProjectLive.People.tab ppl={@ppl} project={@project} />
@@ -4567,6 +4616,14 @@ defmodule OnticWeb.ProjectLive do
               target={@hs_target}
             />
           <% true -> %>
+            <%!-- With the sync on, the line about the facts in the head says how they stand. --%>
+            <.not_listed
+              :if={!FactSync.on?()}
+              id="project-facts-not-listed"
+              what="Facts and decisions"
+              machines={@linked_work.machines}
+              class="mb-3"
+            />
             <.project_columns single={@reviewing? and is_nil(@panel)}>
               <%= cond do %>
                 <% @tab == "truth" and not is_nil(@truth) -> %>

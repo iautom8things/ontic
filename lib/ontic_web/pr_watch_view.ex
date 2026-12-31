@@ -627,6 +627,31 @@ defmodule OnticWeb.PrWatchView do
   end
 
   @doc """
+  The pull requests that linked machines watch for a project, from their snapshots, without the
+  ended ones. `places` says what the project is called there (`Remote.places/2`), and a watch
+  with no project counts by the project's repository.
+  """
+  @spec linked_project([{String.t(), String.t()}], String.t() | nil) :: [map()]
+  def linked_project([], _repo), do: []
+
+  def linked_project(places, repo) do
+    now = DateTime.utc_now()
+    machines = for {machine, _slug} <- places, do: machine
+    repo = String.downcase(repo || "")
+
+    for group <- Remote.pr_watches(),
+        {group.instance, group.project} in places or
+          (group.project == nil and group.instance in machines and
+             String.downcase(group.repo_slug) == repo),
+        %{band: band} = group when band != :ended <- [from_remote_group(group, now)],
+        do: group
+  end
+
+  @doc "Groups of pull requests as /prs orders them: what needs the owner first."
+  @spec in_order([map()]) :: [map()]
+  def in_order(groups), do: Enum.sort_by(groups, &sort_key/1)
+
+  @doc """
   Loads unified active/paused/errored PR watch rows for a single project:
   watches on the project's repository, its lead agent, its open threads,
   and its workers, grouped and deduplicated by unique PR.

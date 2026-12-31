@@ -11,7 +11,9 @@ defmodule OnticWeb.StudioLive do
   """
   use OnticWeb, :live_view
 
-  import OnticWeb.ShellComponents, only: [lamp: 1, page: 1, page_head: 1]
+  import OnticWeb.ShellComponents,
+    only: [lamp: 1, linked_machines: 0, not_listed: 1, page: 1, page_head: 1]
+
   import OnticWeb.StudioComponents
   import OnticWeb.StudioTrends
   import OnticWeb.ThreadComponents, only: [folder: 1]
@@ -354,6 +356,12 @@ defmodule OnticWeb.StudioLive do
     ~H"""
     <.page id="studio" width={:work}>
       <.page_head crumbs={[crumb()]} />
+      <.not_listed
+        id="studio-not-listed"
+        what="Experiments and sweeps"
+        machines={linked_machines()}
+        class="mb-4"
+      />
       <.segmented
         :if={length(@questions) > 1}
         id="studio-question"

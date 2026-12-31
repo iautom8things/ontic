@@ -43,7 +43,16 @@ defmodule OnticWeb.AgentLive do
   import OnticWeb.AgentComponents, except: [agent_row: 1]
 
   import OnticWeb.ShellComponents,
-    only: [archived_agent: 2, badge: 1, focus_note: 1, lamp: 1, page: 1, page_head: 1]
+    only: [
+      archived_agent: 2,
+      badge: 1,
+      focus_note: 1,
+      lamp: 1,
+      linked_machines: 0,
+      not_listed: 1,
+      page: 1,
+      page_head: 1
+    ]
 
   alias Ontic.{
     Agents,
@@ -1644,6 +1653,12 @@ defmodule OnticWeb.AgentLive do
           </:actions>
         </.page_head>
 
+        <.not_listed
+          id="agents-not-listed"
+          what="Agents"
+          machines={linked_machines()}
+          class="mb-4"
+        />
         <.focus_note
           id="agents-focus"
           focus={@domain_focus}

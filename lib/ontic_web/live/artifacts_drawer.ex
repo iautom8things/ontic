@@ -170,6 +170,12 @@ defmodule OnticWeb.ArtifactsDrawer do
     end
   end
 
+  # The linked machines that have the project too, whose artifacts for it are on /artifacts only.
+  defp machines({:project, project}),
+    do: for({machine, _slug} <- Ontic.Fleet.Remote.places(project), uniq: true, do: machine)
+
+  defp machines(_of), do: []
+
   defp count_of({:linked, of}) do
     with rows when is_list(rows) <- RemoteArtifacts.list(of), do: length(rows)
   end
@@ -472,6 +478,7 @@ defmodule OnticWeb.ArtifactsDrawer do
         all: rows,
         found: found,
         scopes: scopes(assigns.of),
+        machines: machines(assigns.of),
         filtered?: assigns.query != "" or assigns.filter != "all",
         # A pick the search or a filter hides leaves the preview with its row.
         row: assigns.picked && Artifacts.find(found, assigns.picked)
@@ -588,6 +595,15 @@ defmodule OnticWeb.ArtifactsDrawer do
           @row && "max-desk:hidden [.o-inspector_&]:hidden"
         ]}
       >
+        <OnticWeb.ShellComponents.not_listed
+          :if={match?({:project, _project}, @of)}
+          id="artifacts-not-listed"
+          what="Artifacts"
+          machines={@machines}
+          class="px-4 pt-3"
+        >
+          <.link navigate={~p"/artifacts"} class="underline">Open Artifacts</.link>
+        </OnticWeb.ShellComponents.not_listed>
         <.async_result :if={@rows} assign={@rows}>
           <:loading>
             <p

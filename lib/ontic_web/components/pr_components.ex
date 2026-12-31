@@ -1308,6 +1308,8 @@ defmodule OnticWeb.Components.PrComponents do
           <.title_link group={@group} class="text-body" />
           <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-graphite">
             <span class="truncate font-mono">{@group.ref}</span>
+            <.instance_tag :if={@group[:remote?]} name={@group.instance} />
+            <.lamp :if={@group[:down]} kind="quiet" variant={:text}>Offline</.lamp>
             <.lamp
               :if={@group.lamp.code not in [:running, :passing, :watching]}
               kind={@group.lamp.kind}

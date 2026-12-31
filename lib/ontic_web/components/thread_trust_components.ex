@@ -10,7 +10,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   use OnticWeb, :html
 
   import OnticWeb.Components.HoldWords, only: [agent_words: 1, exact_words: 1]
-  import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
+  import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1, not_listed: 1]
 
   import OnticWeb.ObjectComponents,
     only: [
@@ -2655,8 +2655,16 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   ## 9. Project Work Tab (/projects/:slug?tab=work)
 
+  defp counted(1, what), do: "1 #{what}"
+  defp counted(n, what), do: "#{n} #{what}s"
+
   attr :project, :map, required: true
   attr :work, :map, required: true
+
+  attr :linked, :map,
+    default: %{workers: [], pr_groups: [], machines: []},
+    doc: "the workers and pull requests linked machines have for it"
+
   attr :now, :any, required: true
 
   def project_work_tab(assigns) do
@@ -2670,11 +2678,23 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           now: assigns.now
         )
 
+    pr_groups = PrWatchView.in_order(pr_groups ++ assigns.linked.pr_groups)
+    active_n = length(w.active_workers) + length(assigns.linked.workers)
     {prs_lead, prs_more} = Enum.split(pr_groups, 3)
 
     assigns =
       assign(assigns,
         active: w.active_workers,
+        active_n: active_n,
+        counts:
+          Enum.join(
+            [
+              counted(active_n, "active worker"),
+              counted(length(pr_groups), "pull request"),
+              counted(length(w.commitments), "open commitment")
+            ],
+            " · "
+          ),
         recent: w.recent_workers,
         watches: w.watches,
         pr_groups: pr_groups,
@@ -2689,11 +2709,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     <div id="project-work" class="grid min-w-0 grid-cols-1 gap-6">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <p class="text-meta text-graphite tabular-nums">
-          {length(@active)} active {if length(@active) == 1, do: "worker", else: "workers"} · {length(
-            @pr_groups
-          )} {if length(@pr_groups) == 1, do: "pull request", else: "pull requests"} · {length(
-            @commitments
-          )} open {if length(@commitments) == 1, do: "commitment", else: "commitments"}
+          {@counts}
         </p>
         <.button
           id="project-work-all-workers"
@@ -2709,12 +2725,16 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <section id="project-active-workers" class="grid min-w-0 grid-cols-1 gap-2">
         <h2 class="flex items-center gap-2 px-1 text-meta font-semibold text-graphite">
           Active workers
-          <.badge :if={@active != []} tone={:quiet}>{length(@active)}</.badge>
+          <.badge :if={@active_n > 0} tone={:quiet}>{@active_n}</.badge>
         </h2>
-        <.empty_state :if={@active == []} id="project-workers-empty" icon="hero-cpu-chip">
+        <.empty_state :if={@active_n == 0} id="project-workers-empty" icon="hero-cpu-chip">
           No worker is running for {@project.name} right now.
         </.empty_state>
-        <div :if={@active != []} class="grid min-w-0 grid-cols-1 gap-2">
+        <div :if={@active_n > 0} class="grid min-w-0 grid-cols-1 gap-2">
+          <WorkerComponents.remote_worker_object
+            :for={worker <- @linked.workers}
+            worker={worker}
+          />
           <.worker_entry_card
             :for={view <- @active}
             show_peek={false}
@@ -2808,6 +2828,12 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           />
         </div>
       </section>
+
+      <.not_listed
+        id="project-work-not-listed"
+        what="Watches, routines and commitments"
+        machines={@linked.machines}
+      />
 
       <%!-- Open Commitments & Proposals --%>
       <section

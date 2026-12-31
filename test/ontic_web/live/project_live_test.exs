@@ -75,6 +75,94 @@ defmodule OnticWeb.ProjectLiveTest do
     assert has_element?(view, "#new-thread")
   end
 
+  @tag spec: "ontic.web.project.req.linked_work"
+  test "the Work tab has the workers and pull requests a linked machine runs for the project",
+       %{conn: conn} do
+    u = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: "Orchard #{u}", domain: :work, repo_key: "owner/tree-#{u}"})
+
+    path = ~p"/projects/#{project.slug}?tab=work"
+    {:ok, view, _} = live(conn, path)
+    render_async(view)
+    assert has_element?(view, "#project-workers-empty")
+    refute has_element?(view, "#project-work-not-listed")
+
+    worker = &%{"ref" => &1, "title" => &2, "state" => &3, "project" => &4, "domain" => "work"}
+
+    pr =
+      &%{
+        "id" => &1,
+        "repo_slug" => &2,
+        "pr_number" => 7,
+        "domain" => "work",
+        "project" => &3,
+        "status" => &4,
+        "target_kind" => "agent",
+        "target_ref" => "tree-pm"
+      }
+
+    # The project has another slug there.
+    entry = %{
+      "slug" => "trees",
+      "name" => "Trees",
+      "domain" => "work",
+      "repo" => project.repo_key,
+      "lead" => nil
+    }
+
+    snapshot = %{
+      "leads" => [entry],
+      "workers" => [
+        worker.("tr-1", "Prune the oak", "running", "trees"),
+        worker.("tr-2", "Done already", "merged", "trees"),
+        worker.("tr-3", "Not ours", "running", project.slug)
+      ],
+      "pr_watches" => [
+        pr.("pw-1", "owner/other", "trees", "active"),
+        pr.("pw-2", project.repo_key, nil, "active"),
+        pr.("pw-3", "owner/ended", "trees", "merged"),
+        pr.("pw-4", "owner/far", "else", "active")
+      ]
+    }
+
+    test = self()
+    Ontic.FleetStub.use_stub!()
+
+    Ontic.FleetStub.online!("cedar", snapshot, fn conn ->
+      send(test, {:posted, conn.request_path})
+      Req.Test.json(conn, %{"status" => "stopping"})
+    end)
+
+    {:ok, view, _} = live(conn, path)
+    render_async(view)
+    work = view |> element("#project-work") |> render()
+    assert work =~ "1 active worker ·" and work =~ "2 pull requests"
+    refute has_element?(view, "#project-workers-empty")
+    assert has_element?(view, "#worker-cedar--tr-1[data-instance=cedar]", "Prune the oak")
+    refute work =~ "Done already" or work =~ "Not ours"
+    assert has_element?(view, "#proj-pr-cedar--pw-1 [data-instance=cedar]", "cedar")
+    assert has_element?(view, "#proj-pr-cedar--pw-2")
+    refute work =~ "owner/ended" or work =~ "owner/far"
+
+    assert has_element?(
+             view,
+             "#project-work-not-listed",
+             "Watches, routines and commitments on cedar are not listed here."
+           )
+
+    view
+    |> element("#worker-cedar--tr-1 [phx-click=remote_stop]")
+    |> render_click()
+
+    assert_receive {:posted, "/peer/v1/operator/workers/stop"}
+
+    # /prs has the buttons for a watch there.
+    render_click(view, "open_pr_details", %{"id" => "cedar--pw-1"})
+    assert_redirect(view, "/prs?item=cedar--pw-1")
+  end
+
   @tag spec: ["ontic.agents.lead_chat", "ontic.web.project.req.lead_place"]
   test "the page offers the thread that leads, or says which to pick", %{conn: conn} do
     plain = Agents.get("plain")

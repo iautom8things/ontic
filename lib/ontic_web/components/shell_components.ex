@@ -1018,6 +1018,35 @@ defmodule OnticWeb.ShellComponents do
   defp focus_words(focus), do: Atom.to_string(focus)
 
   @doc """
+  The one line under a list that has this machine's rows only: what it leaves out, and on which
+  linked machines. With no such machine it draws nothing.
+  """
+  attr :id, :string, required: true
+  attr :what, :string, required: true, doc: ~s(the rows, as a sentence starts: "Agents")
+  attr :machines, :list, required: true, doc: "the names of the linked machines"
+  attr :class, :string, default: nil
+  slot :inner_block, doc: "a link to the page that has them"
+
+  def not_listed(assigns) do
+    ~H"""
+    <p :if={@machines != []} id={@id} class={["text-meta text-graphite", @class]}>
+      {@what} on {names(@machines)} are not listed here. {render_slot(@inner_block)}
+    </p>
+    """
+  end
+
+  @doc "The names of the linked machines that are switched on, for `not_listed/1`."
+  @spec linked_machines() :: [String.t()]
+  def linked_machines, do: for(%{enabled: true, name: name} <- Ontic.Fleet.Store.list(), do: name)
+
+  defp names([one]), do: one
+
+  defp names(machines) do
+    {most, [last]} = Enum.split(machines, -1)
+    "#{Enum.join(most, ", ")} and #{last}"
+  end
+
+  @doc """
   What a read-only page about another of the owner's machines shows while
   that machine is out of reach (ontic.web.shell.req.federated_views): an
   Offline lamp, one line saying what cannot load and when to retry, Retry
