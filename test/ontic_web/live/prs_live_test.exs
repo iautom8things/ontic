@@ -1041,6 +1041,221 @@ defmodule OnticWeb.PrsLiveTest do
   defp owner(kind, ref, name),
     do: %{"target_kind" => kind, "target_ref" => ref, "target_name" => name}
 
+  describe "what a linked machine tells of its pull requests" do
+    @describetag spec: "ontic.web.shell.req.linked_pull_requests"
+    alias Ontic.FleetStub
+
+    # annex watches billing #1 and #2. It tells their titles once it is asked.
+    defp annex!(capabilities, fields \\ %{}) do
+      test = self()
+      pm = owner("agent", Ecto.UUID.generate(), "Annex PM")
+
+      failing = %{
+        "checks_state" => "failure",
+        "required_failed" => 1,
+        "head_sha" => "0123456789abcdef0123456789abcdef01234567"
+      }
+
+      first = 1 |> peer_watch(Map.merge(pm, failing)) |> Map.merge(fields)
+
+      snapshot =
+        Map.merge(FleetStub.snapshot(), %{
+          "pr_watches" => [first, peer_watch(2, pm)],
+          "capabilities" => capabilities
+        })
+
+      told = %{
+        "id" => "pw-1",
+        "title" => "Round the totals",
+        "head_ref" => "fix/totals",
+        "head_sha" => "0123456789abcdef0123456789abcdef01234567",
+        "checks_state" => "failure",
+        "failed" => [
+          %{"name" => "lint-there", "url" => "https://github.com/northwind/billing/x"},
+          %{"name" => "odd-there", "url" => "javascript:alert(1)"}
+        ],
+        "error" => "GitHub didn't answer. Ontic will try again."
+      }
+
+      {:ok, answer} = Agent.start_link(fn -> 200 end)
+
+      FleetStub.online!("annex", snapshot, fn conn ->
+        send(test, {:asked, conn.method, conn.request_path})
+
+        case Agent.get(answer, & &1) do
+          200 -> Req.Test.json(conn, %{"pull_requests" => [told]})
+          status -> Plug.Conn.send_resp(conn, status, "")
+        end
+      end)
+
+      answer
+    end
+
+    defp open_prs(conn) do
+      FleetStub.use_stub!()
+      {:ok, view, _html} = live(conn, ~p"/prs")
+      for _read <- 1..3, do: render_async(view)
+      view
+    end
+
+    test "its rows have their title, branch, failed checks and the reason of an error", ctx do
+      FleetStub.use_stub!()
+      said = %{"pull_requests" => true, "diagnose" => true, "operator" => "operator"}
+      annex!(said, %{"has_error" => true})
+      view = open_prs(ctx.conn)
+
+      assert_received {:asked, "GET", "/peer/v1/operator/pr_watches"}
+      assert has_element?(view, "#pr-row-annex--pw-1", "Round the totals")
+      assert has_element?(view, "#pr-row-annex--pw-2", "northwind/billing #2")
+
+      render_click(view, "open_details", %{"id" => "annex--pw-1"})
+      drawer = "#pr-detail-annex--pw-1"
+      assert has_element?(view, drawer <> " [data-head-ref]", "fix/totals")
+      assert has_element?(view, drawer <> " a[href='https://github.com/northwind/billing/x']")
+      assert has_element?(view, drawer, "lint-there")
+      assert has_element?(view, drawer, "odd-there")
+      refute render(view) =~ "javascript:alert"
+      assert has_element?(view, drawer, "GitHub didn't answer.")
+
+      # The one here has no records of it.
+      assert {:error, {:live_redirect, %{to: "/instances/annex/chat/operator?diagnose=" <> _}}} =
+               view |> element("#pr-detail-failure-annex--pw-1-diagnose") |> render_click()
+    end
+
+    test "a machine is not asked again for what it told already", %{conn: conn} do
+      FleetStub.use_stub!()
+      annex!(%{"pull_requests" => true})
+      view = open_prs(conn)
+      assert_received {:asked, "GET", "/peer/v1/operator/pr_watches"}
+
+      send(view.pid, :fleet_refreshed)
+      render_async(view)
+      refute_received {:asked, "GET", _path}
+    end
+
+    test "a machine that refuses takes its titles off the page, and one that fails keeps them",
+         %{conn: conn} do
+      FleetStub.use_stub!()
+      answer = annex!(%{"pull_requests" => true})
+      view = open_prs(conn)
+      row = "#pr-row-annex--pw-1"
+      assert has_element?(view, row, "Round the totals")
+
+      # Something new there, so the page asks again.
+      news = fn status, sha ->
+        Agent.update(answer, fn _was -> status end)
+        head = ["pr_watches", Access.at(0), "head_sha"]
+        change = &%{&1 | snapshot: put_in(&1.snapshot, head, sha)}
+        Ontic.Fleet.Store.update("annex", change)
+        send(view.pid, {:domain_focus_changed, :all})
+        for _read <- 1..4, do: render_async(view)
+      end
+
+      news.(503, String.duplicate("a", 40))
+      assert has_element?(view, row, "Round the totals")
+      assert has_element?(view, "#prs-unsaid-annex")
+
+      # It is not asked at every load after that.
+      for _asked <- 1..2, do: assert_received({:asked, "GET", _path})
+      send(view.pid, {:domain_focus_changed, :all})
+      render_async(view)
+      refute_received {:asked, "GET", _path}
+
+      news.(403, String.duplicate("b", 40))
+      refute has_element?(view, row, "Round the totals")
+      assert has_element?(view, row, "northwind/billing #1")
+      assert has_element?(view, "#prs-unsaid-annex", "did not allow")
+    end
+
+    test "an agent's board has no title and no check names of it" do
+      FleetStub.use_stub!()
+      annex!(%{"pull_requests" => true})
+      board = OnticWeb.PrWatchView.load_board(:all, OnticWeb.PrWatchView.default_filters())
+      assert [%{has_title?: false, title: "northwind/billing #1"}] = board.bands.attention
+
+      said = %{details: %{"title" => "Round the totals"}, failed: [], error: nil}
+
+      said =
+        Map.merge(said, %{
+          head_sha: "0123456789abcdef0123456789abcdef01234567",
+          checks_state: :failure
+        })
+
+      board =
+        OnticWeb.PrWatchView.load_board(
+          :all,
+          OnticWeb.PrWatchView.default_filters(),
+          DateTime.utc_now(),
+          said: %{"annex--pw-1" => said}
+        )
+
+      assert [%{title: "Round the totals"} = group] = board.bands.attention
+      assert OnticWeb.PrWatchView.ask_subject(group).title == nil
+    end
+
+    test "an older Ontic there says that it needs an update, and its rows stand", %{conn: conn} do
+      FleetStub.use_stub!()
+      annex!(%{})
+      view = open_prs(conn)
+      assert has_element?(view, "#pr-row-annex--pw-1", "northwind/billing #1")
+      assert has_element?(view, "#prs-unsaid-annex", "annex runs an older Ontic")
+      refute_received {:asked, _method, _path}
+    end
+
+    test "one pull request of two machines is one row, and each watch is acted on where it is",
+         %{conn: conn} do
+      FleetStub.use_stub!()
+      annex!(%{"pull_requests" => true})
+      %{pm: pm} = project_with_repo!("northwind/billing", :work)
+
+      here =
+        insert_watch!(%{
+          repo_slug: "Northwind/billing",
+          pr_number: 1,
+          target_ref: pm.id,
+          details: %{
+            "title" => "Round the totals",
+            "checks" => [%{"name" => "lint-here", "state" => "pending"}]
+          }
+        })
+
+      view = open_prs(conn)
+      html = render(view)
+      assert length(Regex.scan(~r/data-pr-key="[^"]*billing#1"/i, html)) == 1
+      row = ~s([data-pr-row][data-pr-key$="billing#1"])
+      assert has_element?(view, row <> " [data-instance=annex]")
+      assert has_element?(view, row <> " [data-instance='#{Ontic.Instances.name()}']")
+
+      # It stands under either machine.
+      for name <- ["local", "annex"] do
+        view |> element("#prs-instance-filter-#{name}") |> render_click()
+        render_async(view)
+        assert has_element?(view, row)
+      end
+
+      render_click(view, "open_details", %{"id" => here.id})
+      assert has_element?(view, "[id^=pr-detail-watcher-#{here.id}]", pm.name)
+      assert has_element?(view, "[id^=pr-detail-watcher-annex--pw-1] [data-instance=annex]")
+
+      render_click(view, "stop_pr_watch", %{"id" => "annex--pw-1"})
+      assert_receive {:asked, "POST", "/peer/v1/operator/pr_watches/stop"}
+      assert Repo.get(Watch, here.id).status == :active
+    end
+
+    test "one that ended on both machines counts once", %{conn: conn} do
+      FleetStub.use_stub!()
+      annex!(%{"pull_requests" => true}, %{"status" => "merged"})
+      insert_watch!(%{repo_slug: "northwind/billing", pr_number: 1, status: :merged})
+      # annex still watches this one, so it is not an ended one.
+      insert_watch!(%{repo_slug: "northwind/billing", pr_number: 2, status: :stopped})
+      view = open_prs(conn)
+      assert has_element?(view, "#prs-ended-toggle", ~r/\b1\b/)
+      view |> element("#prs-ended-toggle") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#prs-ended-list > li:only-child")
+    end
+  end
+
   @tag spec: "ontic.web.shell.req.prs_federation"
   test "the owner of a linked machine's watch is a link with a mark, and one that is gone says so",
        %{conn: conn} do

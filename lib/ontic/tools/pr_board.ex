@@ -47,7 +47,7 @@ defmodule Ontic.Tools.PrBoard do
     %{
       pr: "#{group.repo_slug}##{group.pr_number}",
       url: group.href,
-      machine: group.instance,
+      machine: PrWatchView.machines(group),
       project: group.project_slug,
       state: group.lamp.words,
       merged: merged(group.snapshot),

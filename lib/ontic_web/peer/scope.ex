@@ -66,6 +66,7 @@ defmodule OnticWeb.Peer.Scope do
     MoveController,
     OperatorController,
     OutboxController,
+    PullRequestsController,
     ReadController
   }
 
@@ -167,6 +168,7 @@ defmodule OnticWeb.Peer.Scope do
     {OutboxController, :file} => :open,
     {OutboxController, :ack} => :open,
     {AnswerController, :create} => :open,
+    {PullRequestsController, :index} => :narrowed,
     {SchedulesController, :index} => :narrowed,
     {SchedulesController, :choices} => :narrowed,
     {SchedulesController, :routine} => :narrowed,

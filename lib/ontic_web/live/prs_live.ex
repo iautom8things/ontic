@@ -19,14 +19,15 @@ defmodule OnticWeb.PrsLive do
   import OnticWeb.Components.PrComponents
 
   alias Ontic.{PrWatcher, Repo, Stamp}
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.Remote
   alias Ontic.PrWatcher.Watch
   alias OnticWeb.Components.WatchPrSheet
-  alias OnticWeb.{AskPage, DomainFocus, LeftOut, PrWatchView}
+  alias OnticWeb.{AskPage, DomainFocus, LeftOut, LinkedPullRequests, PrWatchView}
   alias Phoenix.LiveView.AsyncResult
 
   @page_limit 30
   @coalesce_ms 150
+  @ask_again_ms to_timeout(second: 30)
   @ended_window_seconds 7 * 86_400
 
   @band_streams %{
@@ -50,6 +51,7 @@ defmodule OnticWeb.PrsLive do
         reveal_key: 0,
         checking?: false,
         asked: MapSet.new(),
+        unsaid: %{},
         ended_open?: false,
         ended_loading?: false,
         ended_has_more?: false,
@@ -65,6 +67,11 @@ defmodule OnticWeb.PrsLive do
       |> put_private(:pr_by_watch_id, %{})
       |> put_private(:pr_refresh_timer, nil)
       |> put_private(:pr_skip_broadcast, nil)
+      # What each linked machine told of its pull requests, which ones did not answer and when,
+      # and which ones are asked now.
+      |> put_private(:pr_said, %{})
+      |> put_private(:pr_unsaid, %{})
+      |> put_private(:pr_asking, MapSet.new())
       |> configure_pr_streams()
 
     if connected?(socket) do
@@ -124,6 +131,7 @@ defmodule OnticWeb.PrsLive do
     reveal_item = socket.assigns.reveal_item
     selected_id = socket.assigns.selected_id
     selected_watch_id = selected_watch_id(socket)
+    said = said(socket)
 
     start_async(socket, :load_board, fn ->
       now = DateTime.utc_now()
@@ -134,11 +142,12 @@ defmodule OnticWeb.PrsLive do
           include_details: false,
           include_ended: all_ended_filter?,
           keep: reveal_item,
-          limit: @page_limit
+          limit: @page_limit,
+          said: said
         )
 
       {ended_groups, ended_has_more?, ended_next_cursor, ended_count, auto_open_ended?} =
-        load_ended_summary(focus, filters, now, board, ended_open?, reveal_item)
+        load_ended_summary(focus, filters, now, board, ended_open?, {reveal_item, said})
 
       refreshed_selected =
         refresh_selected_detail(selected_id, selected_watch_id, board, ended_groups, now)
@@ -150,16 +159,17 @@ defmodule OnticWeb.PrsLive do
         ended_next_cursor: ended_next_cursor,
         ended_count: ended_count,
         auto_open_ended?: auto_open_ended?,
-        refreshed_selected: refreshed_selected
+        refreshed_selected: refreshed_selected,
+        seen: LinkedPullRequests.seen(focus)
       }
     end)
   end
 
-  defp load_ended_summary(_focus, %{"state" => "ended"}, _now, board, _ended_open?, _reveal_item) do
+  defp load_ended_summary(_focus, %{"state" => "ended"}, _now, board, _ended_open?, _shown) do
     {board.ended, board.has_more?, board.next_cursor, length(board.ended), true}
   end
 
-  defp load_ended_summary(focus, filters, now, board, ended_open?, reveal_item) do
+  defp load_ended_summary(focus, filters, now, board, ended_open?, {reveal_item, said}) do
     reveal_in_live? =
       is_binary(reveal_item) and Map.has_key?(board.by_watch_id, reveal_item)
 
@@ -171,7 +181,8 @@ defmodule OnticWeb.PrsLive do
           include_details: false,
           include_ended: true,
           keep: reveal_item,
-          limit: @page_limit
+          limit: @page_limit,
+          said: said
         )
 
       recent_ended = filter_recent_ended(ended_board.ended, now)
@@ -184,10 +195,10 @@ defmodule OnticWeb.PrsLive do
 
       {recent_ended, ended_board.has_more? and length(recent_ended) == @page_limit,
        ended_board.next_cursor,
-       max(length(recent_ended), count_recent_ended(focus, filters, now)),
+       max(length(recent_ended), count_recent_ended(focus, filters, now, board)),
        ended_open? or reveal_in_ended?}
     else
-      count = count_recent_ended(focus, filters, now)
+      count = count_recent_ended(focus, filters, now, board)
       {[], false, nil, count, false}
     end
   end
@@ -199,14 +210,15 @@ defmodule OnticWeb.PrsLive do
     end)
   end
 
-  defp count_recent_ended(focus, filters, now) do
+  # A pull request of several machines counts once, and not while one of them still watches it.
+  defp count_recent_ended(focus, filters, now, board) do
     cutoff = DateTime.add(now, -@ended_window_seconds, :second)
     domain_wall = DomainFocus.wall(focus)
     instance = filters["instance"] || ""
 
-    local_count =
+    here =
       if instance not in ["", "all", "local"] and instance != Ontic.Instances.name() do
-        0
+        []
       else
         base =
           from w in Watch,
@@ -221,23 +233,22 @@ defmodule OnticWeb.PrsLive do
             _ -> base
           end
 
-        Repo.one(from pr in subquery(base), select: count())
+        Repo.all(from pr in subquery(base), select: {pr.repo, pr.number})
       end
 
-    remote_count =
+    there =
       if instance == "local" do
-        0
+        []
       else
-        Store.list()
-        |> Remote.pr_watches()
-        |> Enum.count(fn rw ->
-          Remote.in_focus?(rw.domain, focus) and
-            rw.status in [:merged, :closed, :stopped] and
-            (instance in ["", "all"] or rw.instance == instance)
-        end)
+        for rw <- Remote.pr_watches(),
+            Remote.in_focus?(rw.domain, focus),
+            rw.status in [:merged, :closed, :stopped],
+            instance in ["", "all"] or rw.instance == instance,
+            do: {String.downcase(rw.repo_slug), rw.pr_number}
       end
 
-    local_count + remote_count
+    live = for %{band: band, key: key} when band != :ended <- board.all_groups, do: key
+    (here ++ there) |> Enum.uniq() |> Kernel.--(live) |> length()
   end
 
   defp refresh_selected_detail(nil, _watch_id, _board, _ended_groups, _now), do: nil
@@ -248,19 +259,19 @@ defmodule OnticWeb.PrsLive do
         Enum.find(ended_groups, &(&1.id == selected_id))
 
     cond do
-      in_loaded && in_loaded[:remote?] ->
-        in_loaded
+      in_loaded ->
+        PrWatchView.whole(in_loaded, now)
 
       is_binary(watch_id) ->
         case PrWatchView.load_detail(watch_id, now: now) do
           {:ok, %{group: full_group}} -> full_group
-          _ -> in_loaded
+          _ -> nil
         end
 
       true ->
         case PrWatchView.load_detail(selected_id, now: now) do
           {:ok, %{group: full_group}} -> full_group
-          _ -> in_loaded
+          _ -> nil
         end
     end
   end
@@ -286,7 +297,8 @@ defmodule OnticWeb.PrsLive do
       ended_next_cursor: ended_next_cursor,
       ended_count: ended_count,
       auto_open_ended?: auto_open_ended?,
-      refreshed_selected: refreshed_selected
+      refreshed_selected: refreshed_selected,
+      seen: seen
     } = payload
 
     band_counts = %{
@@ -370,12 +382,34 @@ defmodule OnticWeb.PrsLive do
       |> stream(:pr_ready, board.bands.ready, reset: true)
       |> stream(:pr_draft, board.bands.draft, reset: true)
       |> stream(:pr_ended, ended_groups, reset: true)
+      |> ask_said(seen)
 
     {:noreply, socket}
   end
 
   def handle_async(:load_board, {:exit, reason}, socket) do
     {:noreply, assign(socket, page: AsyncResult.failed(socket.assigns.page, reason))}
+  end
+
+  # The rows stand already. What the machine tells of them comes in with the next read.
+  def handle_async({:said, name, mark}, result, socket) do
+    socket = put_private(socket, :pr_asking, MapSet.delete(socket.private.pr_asking, name))
+
+    case result do
+      {:ok, {:ok, said}} ->
+        told = Map.put(socket.private.pr_said, name, {mark, said})
+        {:noreply, socket |> put_private(:pr_said, told) |> note(name, nil) |> load()}
+
+      {:ok, {:gone, why}} ->
+        told = Map.delete(socket.private.pr_said, name)
+        {:noreply, socket |> put_private(:pr_said, told) |> unsaid(name, mark, why) |> load()}
+
+      {:ok, {:error, why}} ->
+        {:noreply, unsaid(socket, name, mark, why)}
+
+      {:exit, _reason} ->
+        {:noreply, unsaid(socket, name, mark, "Ontic could not ask #{name}.")}
+    end
   end
 
   def handle_async({:asked, id, instance, action}, result, socket) do
@@ -580,6 +614,7 @@ defmodule OnticWeb.PrsLive do
   def handle_event("load_more", _params, socket) do
     with %{has_more?: true, next_cursor: cursor} when not is_nil(cursor) <- loaded(socket),
          false <- socket.assigns.loading_more? do
+      said = said(socket)
       focus = Map.get(socket.assigns, :domain_focus, :all)
       filters = socket.assigns.filters
 
@@ -591,7 +626,8 @@ defmodule OnticWeb.PrsLive do
             include_details: false,
             include_ended: false,
             limit: @page_limit,
-            cursor: cursor
+            cursor: cursor,
+            said: said
           )
         end)
 
@@ -608,6 +644,7 @@ defmodule OnticWeb.PrsLive do
       focus = Map.get(socket.assigns, :domain_focus, :all)
       filters = socket.assigns.filters
       all_ended? = filters["state"] == "ended"
+      said = said(socket)
 
       socket =
         socket
@@ -619,7 +656,8 @@ defmodule OnticWeb.PrsLive do
             PrWatchView.load_board(focus, Map.put(filters, "state", "ended"), now,
               include_details: false,
               include_ended: true,
-              limit: @page_limit
+              limit: @page_limit,
+              said: said
             )
 
           groups = if all_ended?, do: board.ended, else: filter_recent_ended(board.ended, now)
@@ -638,6 +676,7 @@ defmodule OnticWeb.PrsLive do
       focus = Map.get(socket.assigns, :domain_focus, :all)
       filters = socket.assigns.filters
       all_ended? = filters["state"] == "ended"
+      said = said(socket)
 
       socket =
         socket
@@ -650,7 +689,8 @@ defmodule OnticWeb.PrsLive do
               include_details: false,
               include_ended: true,
               limit: @page_limit,
-              cursor: cursor
+              cursor: cursor,
+              said: said
             )
 
           groups = if all_ended?, do: board.ended, else: filter_recent_ended(board.ended, now)
@@ -1050,7 +1090,7 @@ defmodule OnticWeb.PrsLive do
                 []
 
               group[:remote?] and active_watchers != [] ->
-                check_watch = hd(active_watchers)
+                check_watch = reachable(active_watchers)
 
                 [
                   %{
@@ -1069,7 +1109,7 @@ defmodule OnticWeb.PrsLive do
                 []
 
               active_watchers != [] ->
-                check_watch = hd(active_watchers)
+                check_watch = reachable(active_watchers)
 
                 [
                   %{
@@ -1078,7 +1118,7 @@ defmodule OnticWeb.PrsLive do
                     group: :act,
                     on_pick: JS.push("check_now_watch", value: %{id: check_watch.watch_id})
                   },
-                  if(single_active,
+                  if(single_active && PrWatchView.editable?(single_active),
                     do: edit_triggers(single_active),
                     else: %{
                       label: "Manage watchers",
@@ -1122,7 +1162,7 @@ defmodule OnticWeb.PrsLive do
           ]
 
           danger_items =
-            if single_active && not (group[:down] == true) do
+            if single_active && not (single_active[:down] == true) do
               [
                 %{
                   label: "Stop watching",
@@ -1253,21 +1293,54 @@ defmodule OnticWeb.PrsLive do
   end
 
   defp resolve_detail_group(socket, id) do
-    group = find_group(socket, id)
+    case find_group(socket, id) do
+      %{} = group ->
+        PrWatchView.whole(group)
 
-    cond do
-      group && (group[:remote?] == true or group[:details_loaded?] == true) ->
-        group
-
-      true ->
-        watch_id = (group && group.primary_watch.id) || id
-
-        case PrWatchView.load_detail(watch_id) do
-          {:ok, %{group: full_group}} -> full_group
-          _ -> group
+      nil ->
+        case PrWatchView.load_detail(id) do
+          {:ok, %{group: group}} -> group
+          _gone -> nil
         end
     end
   end
+
+  ## What linked machines tell of their pull requests
+
+  defp said(socket),
+    do: for({_name, {_mark, said}} <- socket.private.pr_said, watch <- said, into: %{}, do: watch)
+
+  # A machine is asked again when what it watches changed since. One that did not answer is asked
+  # again after a while too, as the board loads.
+  defp ask_said(socket, seen) do
+    %{pr_said: told, pr_unsaid: unsaid, pr_asking: asking} = socket.private
+    now = System.monotonic_time(:millisecond)
+    waits? = fn name, mark -> match?({^mark, at} when now - at < @ask_again_ms, unsaid[name]) end
+
+    names =
+      for {name, mark} <- seen,
+          name not in asking,
+          not match?({^mark, _said}, told[name]),
+          not waits?.(name, mark),
+          do: name
+
+    for name <- names,
+        reduce: put_private(socket, :pr_asking, MapSet.union(asking, MapSet.new(names))) do
+      socket ->
+        start_async(socket, {:said, name, seen[name]}, fn -> LinkedPullRequests.read(name) end)
+    end
+  end
+
+  defp unsaid(socket, name, mark, why) do
+    at = {mark, System.monotonic_time(:millisecond)}
+
+    socket
+    |> put_private(:pr_unsaid, Map.put(socket.private.pr_unsaid, name, at))
+    |> note(name, why)
+  end
+
+  defp note(socket, name, nil), do: update(socket, :unsaid, &Map.delete(&1, name))
+  defp note(socket, name, why), do: update(socket, :unsaid, &Map.put(&1, name, why))
 
   defp filter_path(filters) do
     query =
@@ -1277,6 +1350,9 @@ defmodule OnticWeb.PrsLive do
 
     if query == "", do: "/prs", else: "/prs?" <> query
   end
+
+  # Of several machines, one that answers now.
+  defp reachable(watchers), do: Enum.find(watchers, hd(watchers), &(&1[:down] != true))
 
   defp edit_triggers(watcher) do
     %{
@@ -1880,6 +1956,16 @@ defmodule OnticWeb.PrsLive do
                 </section>
               </.row_menus>
           <% end %>
+
+          <p
+            :for={{name, why} <- Enum.sort(@unsaid)}
+            :if={@filters["instance"] in ["", "all", name]}
+            id={"prs-unsaid-" <> name}
+            role="status"
+            class="mt-4 px-1 text-body-sm text-graphite"
+          >
+            {why}
+          </p>
 
           <LeftOut.left_out
             :if={@filters["instance"] != "local"}
