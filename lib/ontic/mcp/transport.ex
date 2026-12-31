@@ -101,8 +101,11 @@ defmodule Ontic.Mcp.Transport do
   defp run({:http, _} = transport, grace, work),
     do: within(@timeout, fn -> exchange(transport, @timeout, grace, work) end)
 
-  defp run(transport, grace, work), do: exchange(transport, @timeout, grace, work)
+  defp run(transport, grace, work),
+    do: within(:infinity, fn -> exchange(transport, @timeout, grace, work) end)
 
+  # The work has a process of its own. The port of a stdio server is linked to it, and a server
+  # that quits before it read a request ends that port with `:epipe`.
   defp within(timeout, work) do
     task = Task.async(work)
 
@@ -179,6 +182,8 @@ defmodule Ontic.Mcp.Transport do
   end
 
   defp connect({:stdio, executable, args}, timeout, grace) do
+    Process.flag(:trap_exit, true)
+
     unset =
       for {name, _} <- System.get_env(),
           name not in ~w(PATH HOME LANG),
@@ -304,6 +309,8 @@ defmodule Ontic.Mcp.Transport do
         {^port, {:data, {:eol, line}}} -> result(Jason.decode!(line), id, conn)
         {^port, {:data, {:noeol, _part}}} -> {:error, :too_long}
         {^port, _} -> :error
+        # The server quit, or whoever asked is gone.
+        {:EXIT, _port_or_caller, _reason} -> :error
       after
         timeout -> :error
       end
