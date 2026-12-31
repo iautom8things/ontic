@@ -42,7 +42,7 @@ defmodule Ontic.Tools.Thread do
   alias Ontic.Domains.Crossing
   alias Ontic.Fleet.AgentRpc
   alias Ontic.ThreadGroups.Open
-  alias Ontic.Threads.{Lifecycle, Tidy}
+  alias Ontic.Threads.{Host, Lifecycle, Tidy}
   alias Ontic.Tools.{Context, Schema}
   alias Ontic.Tools.Thread.There
   alias Ontic.Parts.Chart
@@ -197,7 +197,7 @@ defmodule Ontic.Tools.Thread do
           "profile" => str("Default: the PM's profile."),
           "instance" =>
             str(
-              "Another of #{Ontic.Identity.display_name()}'s machines to open it on, by its peers.json name. Default: this one."
+              "Another of #{Ontic.Identity.display_name()}'s machines to open it on, by its peers.json name. Default: the Host saved for the project's PM, else this one."
             ),
           "group" => str("A group's id or name to put it in, or the name for a new group.")
         }
@@ -318,12 +318,12 @@ defmodule Ontic.Tools.Thread do
   def call("thread.open", args, ctx) do
     case Schema.optional(args, "instance") do
       nil ->
-        open_here(args, ctx)
+        open_unnamed(args, ctx)
 
       instance ->
         if instance == Ontic.Instances.name(),
           do: open_here(args, ctx),
-          else: open_there(instance, args, ctx)
+          else: with({:unsure, why} <- open_there(instance, args, ctx), do: {:error, why})
     end
   end
 
@@ -907,6 +907,48 @@ defmodule Ontic.Tools.Thread do
   ## thread.open (ontic.tools.thread_open). A brief leaving a personal
   ## project requires its own approval before any thread starts.
 
+  # Nobody named a machine, so the Host of the project's PM is asked first
+  # (ontic.agents.host). A refusal opens it here. No answer does not, since it may run there.
+  defp open_unnamed(args, ctx) do
+    case host(args, ctx) do
+      {:there, host, slug} ->
+        case open_there(host, %{args | "project" => slug}, ctx) do
+          {:unsure, why} ->
+            {:error,
+             "#{why} The thread may have opened on #{host}, so none was opened here. Look with status_threads(instance: \"#{host}\") before you open it again."}
+
+          {:error, why} ->
+            args |> open_here(ctx) |> here_since(why)
+
+          {:ok, %{message: message} = answer} ->
+            {:ok, %{answer | message: "#{message} #{host} is the Host saved for its PM."}}
+        end
+
+      {:here, why} ->
+        args |> open_here(ctx) |> here_since(why)
+    end
+  end
+
+  # What crosses between work and personal asks here, on the machine its owner agreed on.
+  defp host(args, ctx) do
+    own = domain(ctx)
+
+    with "" <> _ = slug <- Schema.optional(args, "project"),
+         %{domain: ^own} = project <- Ontic.Projects.get_by_slug(String.trim(slug), as: :owner),
+         {:there, host, {:project, there, _domain}} <-
+           project |> Host.talks() |> Host.find(project) do
+      {:there, host, there}
+    else
+      {:here, why} -> {:here, why}
+      _none_or_crossing -> {:here, nil}
+    end
+  end
+
+  defp here_since({:ok, %{message: message} = answer}, "" <> _ = why),
+    do: {:ok, %{answer | message: "#{message} #{Host.said(why)}"}}
+
+  defp here_since(answer, _why), do: answer
+
   defp open_here(args, ctx) do
     from = %{session_id: ctx.session.id, session: ctx.session, domain: domain(ctx)}
 
@@ -966,7 +1008,7 @@ defmodule Ontic.Tools.Thread do
       with :ok <- crossing(ctx, key, args, peer.name) do
         # Not into the idempotency key: what is remembered changes, the start does not.
         params = Map.replace_lazy(params, "brief", &LinkedBrief.add(&1, params, peer, key))
-        AgentRpc.request(peer, key, :post, "/threads", params, sender(ctx))
+        AgentRpc.ask(peer, key, :post, "/threads", params, sender(ctx))
       end
 
     case result do
@@ -991,7 +1033,8 @@ defmodule Ontic.Tools.Thread do
     Base.url_encode64(hash, padding: false)
   end
 
-  defp opened({:error, _} = error, _instance, _args, _ctx), do: error
+  defp opened({kind, _why} = error, _instance, _args, _ctx) when kind in [:error, :unsure],
+    do: error
 
   defp opened({:ok, thread}, instance, args, ctx) do
     thread = Map.new(thread, fn {k, v} -> {to_string(k), v} end)

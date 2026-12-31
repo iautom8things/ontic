@@ -134,6 +134,72 @@ defmodule Ontic.Tools.ThreadOpenTest do
              Tools.call(work, "thread.archive", %{"thread" => "nowhere/" <> one})
   end
 
+  @tag spec: "ontic.agents.host"
+  test "a thread with no machine named opens on the Host of the project's PM", %{seeded: s} do
+    peers!(["work"])
+    work = ctx(s.pm, "work")
+    lead = Ontic.Agents.get(s.triage.lead_agent_id)
+    {:ok, _} = Ontic.Agents.update(:owner, lead, %{default_instance: "annex"}, lead.version)
+
+    entry = %{
+      "slug" => "triage-there",
+      "name" => s.triage.name,
+      "domain" => "work",
+      "no_repo" => true,
+      "repo" => nil,
+      "lead" => nil
+    }
+
+    # It has the project under another name for the address.
+    leads = fn rows ->
+      FleetStub.peer!("annex", %{status: :online, snapshot: %{"leads" => rows}})
+    end
+
+    id = Ecto.UUID.generate()
+
+    opened = %{
+      "thread_id" => id,
+      "session_id" => "s-1",
+      "key" => "thread:" <> id,
+      "title" => "Check retries",
+      "project" => "triage"
+    }
+
+    leads.([Map.put(entry, "slug", s.triage.slug)])
+    serve(fn conn, _request -> Req.Test.json(conn, opened) end)
+    assert {:ok, %{message: message, thread: %{instance: "annex"}}} = open(work, args())
+    assert message =~ "annex is the Host saved for its PM."
+
+    assert_received {:peer_request,
+                     %{path: "/peer/v1/agent/threads", body: %{"project" => "triage"}}}
+
+    # A machine named by hand wins, this one too.
+    assert {:ok, %{thread: %{instance: nil}}} = open(work, args(%{"instance" => "homebox"}))
+    refute_received {:peer_request, _}
+
+    # A refusal opens it here and says so.
+    serve(fn conn, _request ->
+      conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{"error" => "No room there."})
+    end)
+
+    assert {:ok, %{message: message, thread: %{instance: nil}}} =
+             open(work, args(%{"title" => "Two"}))
+
+    assert message =~ "Started on this machine."
+    assert message =~ "No room there."
+
+    # With no answer it may run there, so none opens here.
+    before = Repo.aggregate(Threads.Thread, :count)
+    serve(fn conn, _request -> Req.Test.transport_error(conn, :timeout) end)
+    assert {:error, why} = open(work, args(%{"title" => "Three"}))
+    assert why =~ "may have opened on annex"
+    assert Repo.aggregate(Threads.Thread, :count) == before
+
+    leads.([])
+    assert {:ok, %{message: message}} = open(work, args(%{"title" => "Four"}))
+    assert message =~ "annex does not have"
+  end
+
   defp conflict(domain),
     do: fn conn, _request ->
       conn |> Plug.Conn.put_status(409) |> Req.Test.json(%{"domain" => domain})

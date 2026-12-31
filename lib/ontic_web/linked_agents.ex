@@ -197,7 +197,9 @@ defmodule OnticWeb.LinkedAgents do
   end
 
   defp tag(nil), do: nil
-  defp tag(project), do: %{"name" => project.name, "domain" => project.domain}
+
+  defp tag(project),
+    do: %{"slug" => project.slug, "name" => project.name, "domain" => project.domain}
 
   # As /agents there puts it under a domain.
   defp domain(_agent, %Project{domain: domain}, _runs), do: domain

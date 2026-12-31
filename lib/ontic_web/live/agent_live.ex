@@ -1629,6 +1629,13 @@ defmodule OnticWeb.AgentLive do
               effort={@draft.effort}
             />
             <.host_affinity_picker default_instance={@draft.default_instance} hosts={@hosts} />
+            <p
+              :if={@draft.kind == :chat and @draft.default_instance not in [nil, Instances.name()]}
+              id="new-agent-host-says"
+              class="mt-2 max-w-(--o-measure) text-meta text-pretty text-graphite"
+            >
+              New chats start on {@draft.default_instance} when it has this agent too. Else they start on this machine. Its routines and watches stay on this machine.
+            </p>
           </.card>
 
           <.card id="permission" title="Permission">
@@ -1968,6 +1975,12 @@ defmodule OnticWeb.AgentLive do
                 <.host_affinity_picker
                   default_instance={@version.default_instance}
                   hosts={@hosts}
+                />
+                <.live_component
+                  :if={@agent.kind == :chat}
+                  module={OnticWeb.HostSays}
+                  id="agent-host-says"
+                  agent={@agent}
                 />
                 <:note>
                   The agent uses the saved settings in its next session.

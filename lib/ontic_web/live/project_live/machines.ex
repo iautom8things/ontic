@@ -10,6 +10,7 @@ defmodule OnticWeb.ProjectLive.Machines do
   alias Ontic.Agents.Presence
   alias Ontic.{Instances, Stamp}
   alias Ontic.Projects.LeadPin
+  alias Ontic.Threads.Host
   alias OnticWeb.ProjectLive.{Leading, SetUp}
 
   @typedoc "One machine that has the project, or that was picked to host its PM."
@@ -93,7 +94,7 @@ defmodule OnticWeb.ProjectLive.Machines do
       machines: if(places == [] and match?([_only], machines), do: [], else: machines),
       places: places,
       notice: if(!archived?, do: notice(machines, known, chat)),
-      new_thread: new_thread(machines, logins(assigns)),
+      new_thread: new_thread(machines, logins(assigns), Host.saved(lead)),
       busy?: leading != nil and leading.busy?,
       starting: Enum.to_list(assigns.starting)
     }
@@ -254,11 +255,13 @@ defmodule OnticWeb.ProjectLive.Machines do
 
   ## New thread
 
-  defp new_thread(machines, logins) do
+  defp new_thread(machines, logins, saved) do
     host = Enum.find(machines, & &1.host?)
     here = List.last(machines)
-    # With no host picked, the PM here is the one that Chat opens.
-    first = host || if(here.thread?, do: here)
+    # With no host picked, the PM here is the one that Chat opens. The Host saved for that agent
+    # comes before this machine while it can take a thread (ontic.agents.host).
+    saved = Enum.find(machines, &(&1.name == saved and &1.thread?))
+    first = host_picked(host) || saved || host || if(here.thread?, do: here)
     main = if first && first.thread?, do: first
     others = Enum.filter(machines, &(&1.thread? and &1 != main))
 
@@ -272,6 +275,10 @@ defmodule OnticWeb.ProjectLive.Machines do
       }
     end
   end
+
+  # This machine is the PM's own place also when nobody picked it.
+  defp host_picked(%{here?: false} = host), do: host
+  defp host_picked(_here_or_none), do: nil
 
   # Every login of this machine, those of the project's domain first. With one of those there is
   # nothing to choose. The thread's own menu still switches to any other.
