@@ -87,6 +87,20 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     end
   end
 
+  @tag spec: "ontic.web.threads.req.linked_states"
+  test "a session that only started says whether a message waits for its first turn", %{s: s} do
+    id = start!(s.pm)
+
+    read = fn ->
+      json_response(call("operator-key", :get, "/peer/v1/operator/threads/triage-pm"), 200)
+    end
+
+    assert %{"status" => "starting", "begins" => false} = read.()
+
+    {:ok, _row} = Ontic.Runtime.Inbox.put(id, %{message_id: "o", by: :owner, text: "Hi"})
+    assert %{"status" => "starting", "begins" => true} = read.()
+  end
+
   # Every entry the stream sends up to one that holds `text`.
   defp entries_until(text, seen \\ []) do
     %{"entries" => entries} = await_sse("entries", "")

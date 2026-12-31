@@ -244,6 +244,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "status" => read.status && to_string(read.status),
       # What the live session holds is not in it, since that did not answer yet.
       "late" => read.late?,
+      "begins" => window == nil and begins?(id, read.status),
       "mode" => read.mode && to_string(read.mode),
       "turn_at" => if(window == nil, do: read.turn_at),
       "live" =>
@@ -261,6 +262,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     {Map.merge(json, onward(window, read, asked)), read.state, id}
   end
+
+  @doc "Whether session `id` has only started and holds a message for its first turn."
+  @spec begins?(String.t() | nil, atom()) :: boolean()
+  def begins?(id, :starting) when is_binary(id), do: Inbox.waiting?([id])
+  def begins?(_id, _status), do: false
 
   # Where the page goes on below, and the entry that opens the turn it was asked for.
   defp onward(window, read, turn) do
@@ -762,7 +768,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   }
 
   # What goes over by name. A field or an event that is added later stays here until it is listed.
-  @opened_page ~w(cursor session_id status turn_at late)
+  @opened_page ~w(cursor session_id status turn_at late begins)
   @opened_thread ~w(slug kind name helper_label ref mark harness model profile domain next_step
                     new project)
   @opened_ended ~w(id at session_id reason title detail next)
@@ -801,7 +807,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def opened_json("status", data, _files),
     do:
       data
-      |> Map.take(~w(status session_id late))
+      |> Map.take(~w(status session_id late begins))
       |> opened_status()
       |> Map.put("live", opened_live(data["live"]))
 
@@ -1447,6 +1453,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       pending_switch: nil,
       # What was sent from here, by its message id, until that machine says it back.
       sending: %{},
+      # Whether a message is on its way to the first turn of a session there.
+      begins: false,
       # The drawer of a `/btw` side chat there, the last saved decision and sentence.
       side: nil,
       decision: nil,
@@ -2285,6 +2293,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_title()
     |> put_limits()
     |> refresh_worker()
+    |> put(begins: sending != %{})
     |> status(page, time(page["turn_at"]))
     |> put(plan: [])
     |> put_plan(page)
@@ -2311,6 +2320,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     {socket, entries} = take_over(socket, decode_entries(entries, socket))
     said = for %{type: :you, message_id: mid} <- entries, do: mid
     socket = put(socket, sending: Map.drop(socket.assigns.remote.sending, said))
+    socket = if said != [], do: begins(socket, true), else: socket
     entries = if apart?(socket), do: Enum.filter(entries, &on_page?(socket, &1)), else: entries
     entries |> Enum.reduce(drew(socket, entries), &add(&2, &1)) |> follow_turn()
   end
@@ -2331,7 +2341,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp on_event({"thought", data}, socket), do: put_thought(socket, data["thought"])
 
-  defp on_event({"unsaid", %{"message_id" => mid}}, socket), do: unsay(socket, mid)
+  defp on_event({"unsaid", %{"message_id" => mid}}, socket),
+    do: socket |> unsay(mid) |> begins(false)
 
   # The program there took a reply back and tries again.
   defp on_event({"dropped", %{"ids" => ids}}, socket) when is_list(ids) do
@@ -2693,8 +2704,24 @@ defmodule OnticWeb.ThreadLive.Remote do
       late: data["late"] == true,
       presence: presence(status, remote.presence)
     )
+    |> begins(status == :starting and (remote.begins or data["begins"] == true))
     |> beside(data)
   end
+
+  # A session that only started waits as an idle one does, until a message is on its way to it,
+  # as on its own page. A worker and a helper start with one.
+  defp begins(%{assigns: %{remote: remote}} = socket, begins?) do
+    socket = put(socket, begins: begins?)
+
+    if remote.status == :starting,
+      do: put(socket, presence: if(starts?(socket.assigns.remote), do: :working, else: :idle)),
+      else: socket
+  end
+
+  defp starts?(%{status: :starting, begins: begins?, thread: thread}),
+    do: begins? or thread.kind in [:worker, :helper]
+
+  defp starts?(_remote), do: false
 
   # A list that cannot be read changes nothing.
   defp put_plan(socket, data) do
@@ -2753,8 +2780,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{status: status, presence: presence} = socket.assigns.remote
     works? = live["works"] == true and status != :ended
 
-    presence =
-      if status == :idle, do: if(works?, do: :working, else: :idle), else: presence
+    rests? = status == :idle or (status == :starting and not starts?(socket.assigns.remote))
+    presence = if rests?, do: if(works?, do: :working, else: :idle), else: presence
 
     waits =
       if status == :ended,
@@ -2773,7 +2800,6 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp beside(socket, _data), do: socket
 
   defp presence(:running, _was), do: :working
-  defp presence(:starting, _was), do: :working
   defp presence(:waiting, _was), do: :waiting
   defp presence(:idle, _was), do: :idle
   defp presence(:ended, :working), do: :off
@@ -3265,6 +3291,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         socket
         |> to_the_end()
         |> put(error: nil, sending: Map.put(remote.sending, mid, entry))
+        |> begins(true)
         |> add(entry)
         |> start_async({:remote, :send, {remote.key, mid}}, fn ->
           body = %{"text" => text, "message_id" => mid}
@@ -4419,6 +4446,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply,
      socket
      |> unsay(mid)
+     |> begins(false)
      |> push_event("composer:refused", %{message_id: mid})
      |> put(
        error: refused(result, socket.assigns.remote.instance),
@@ -5398,7 +5426,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               />
               <p
                 :if={
-                  @remote.status == :starting and @remote.loaded and not @remote.offline and
+                  starts?(@remote) and @remote.loaded and not @remote.offline and
                     not @remote.late
                 }
                 id="starting"
