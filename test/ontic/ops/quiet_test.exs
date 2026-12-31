@@ -126,9 +126,8 @@ defmodule Ontic.Ops.QuietTest do
   @tag spec: "ontic.deploy.req.ship_waits_for_quiet"
   test "GET /ops/quiet answers the report behind the ops bearer and excludes the caller session",
        %{s: s} do
-    File.mkdir_p!(Ontic.Paths.config_dir())
+    Ontic.TestTmp.own_root!(:config)
     File.write!(Ontic.Ops.Key.path(), "ops-key-for-tests")
-    on_exit(fn -> File.rm(Ontic.Ops.Key.path()) end)
     worker = live!(session!(s.worker, %{kind: :worker, ticket_ref: "app-q02.815"}))
 
     assert %{quiet: false} = Quiet.report()
