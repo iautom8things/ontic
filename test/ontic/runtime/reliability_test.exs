@@ -205,7 +205,8 @@ defmodule Ontic.Runtime.ReliabilityTest do
     } do
       id = start!(s.pm)
       say!(id, "m-1", "!hang")
-      await_status(id, :running)
+      # The harness writes this line last. Later it would end up in the middle of the partial one.
+      await_event(id, {:turn_started, _})
 
       pid = Runtime.whereis(id)
       ref = Process.monitor(pid)
