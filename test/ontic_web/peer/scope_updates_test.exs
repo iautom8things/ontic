@@ -8,9 +8,11 @@ defmodule OnticWeb.Peer.ScopeUpdatesTest do
 
   import Ontic.ToolsHelpers, only: [put_env: 2]
 
-  alias Ontic.{Agents, Domains, Ledger, Repo}
+  alias Ontic.{Agents, Domains, Ledger, Projects, Repo}
+  alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
+  alias OnticWeb.LinkedAutonomy
   alias OnticWeb.Peer.Scope
 
   setup do
@@ -68,6 +70,31 @@ defmodule OnticWeb.Peer.ScopeUpdatesTest do
         fields
       )
     )
+  end
+
+  @tag spec: "ontic.web.project.req.linked_autonomy"
+  test "a link that sees the whole machine changes a project's autonomy, but nothing of the other domain" do
+    serves!(:personal)
+    # The kinds went with the seeds, so the project goes in without its node.
+    project =
+      insert!(%Project{
+        slug: "garden",
+        name: "Garden",
+        domain: :personal,
+        home_instance_id: Ontic.Instances.reconcile!().id
+      })
+
+    {:ok, project} = Projects.update_autonomy(:owner, project, %{"cross_domain" => true})
+    change = %{"was" => false, "now" => true}
+    run = &LinkedAutonomy.run(project.slug, %{"changes" => &1}, [:personal])
+
+    assert {:ok, %{"writes" => true, "settings" => settings}} = run.(%{"jira_edit" => change})
+    assert settings["jira_edit"]
+    refute is_map_key(settings, "cross_domain") or is_map_key(settings, "linked_messages")
+    assert {:error, _why} = run.(%{"linked_messages" => change})
+    # What the link does not hear of stays as it was.
+    assert %{"cross_domain" => true, "jira_edit" => true} = kept = Repo.reload!(project).autonomy
+    refute kept["linked_messages"]
   end
 
   test "a thread on an unmarked login is work" do

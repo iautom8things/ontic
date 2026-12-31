@@ -412,6 +412,8 @@ defmodule OnticWeb.AgentRouter do
     get "/sources/:id", ProjectController, :source, log: false
     get "/accounts", ProjectController, :accounts, log: false
     post "/accounts", ProjectController, :link_account, log: false
+    get "/autonomy", ProjectController, :autonomy, log: false
+    post "/autonomy", ProjectController, :save_autonomy, log: false
     get "/timeline", ProjectController, :timeline, log: false
     get "/truth", ProjectController, :truth, log: false
     get "/list", ProjectController, :list, log: false

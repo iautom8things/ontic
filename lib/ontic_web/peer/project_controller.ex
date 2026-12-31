@@ -10,6 +10,9 @@ defmodule OnticWeb.Peer.ProjectController do
     * `GET` and `POST /peer/v1/operator/projects/:slug/edit` - its form, and the owner's save,
       Archive or Restore (ontic.web.project.req.linked_edit).
 
+    * `GET` and `POST /peer/v1/operator/projects/:slug/autonomy` - its autonomy settings, and what
+      the owner changed of them (ontic.web.project.req.linked_autonomy).
+
     * `POST /peer/v1/operator/projects/:slug/uploads?name=` - a file of the owner for the project,
       as the body (ontic.web.project.req.linked_upload).
 
@@ -52,7 +55,8 @@ defmodule OnticWeb.Peer.ProjectController do
   import OnticWeb.ProjectComponents, only: [not_saved: 2, uploaded: 1]
 
   alias Ontic.Uploads
-  alias OnticWeb.{LinkedAccounts, LinkedArchive, LinkedBackfill, LinkedMemory, LinkedProjectEdit}
+  alias OnticWeb.{LinkedAccounts, LinkedArchive, LinkedAutonomy, LinkedBackfill, LinkedMemory}
+  alias OnticWeb.LinkedProjectEdit
   alias OnticWeb.{LinkedProjects, LinkedSources, LinkedTimeline, LinkedTruth, LinkedWorktrees}
   alias OnticWeb.Peer.{Body, Piece}
 
@@ -61,6 +65,12 @@ defmodule OnticWeb.Peer.ProjectController do
 
   def save(conn, %{"slug" => slug} = params),
     do: answer(conn, slug, LinkedProjectEdit.run(slug, params, conn.assigns.peer_domains))
+
+  def autonomy(conn, %{"slug" => slug}),
+    do: answer(conn, slug, LinkedAutonomy.answer(slug, conn.assigns.peer_domains))
+
+  def save_autonomy(conn, %{"slug" => slug} = params),
+    do: answer(conn, slug, LinkedAutonomy.run(slug, params, conn.assigns.peer_domains))
 
   def upload(conn, %{"slug" => slug, "name" => name}) when is_binary(name) do
     result =

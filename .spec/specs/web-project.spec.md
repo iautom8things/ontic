@@ -46,6 +46,7 @@ surface:
   - "lib/ontic_web/live/project_live/linked_work.ex"
   - "lib/ontic_web/linked_projects.ex"
   - "lib/ontic_web/linked_project_edit.ex"
+  - "lib/ontic_web/linked_autonomy.ex"
   - "lib/ontic/fleet/pins.ex"
   - "lib/ontic_web/live/project_live/linked_uploads.ex"
   - "lib/ontic_web/peer/body.ex"
@@ -244,6 +245,9 @@ decisions:
 - id: ontic.web.project.req.linked_edit
   priority: must
   statement: "The page of a project on a linked machine shows its description and has More actions with Edit project, Reload project, Archive project or Restore project; an archived one says Archived and has Restore in its head. Edit project (?edit=true, also from its row in the sidebar) opens `OnticWeb.Components.LinkedProjectSheet`, with the fields of the project form (`OnticWeb.ProjectLive.Fields`) but the machine its PM runs on. GET and POST /peer/v1/operator/projects/:slug/edit (`OnticWeb.LinkedProjectEdit`) answer with the form and save, archive or restore as the owner, with the owner's key alone, for a project of a domain the link serves. A save sends only the changed fields, each with what it was. When one of them changed there meanwhile, nothing is saved, the sheet names it and what was typed stays until the owner loads the new one. A refusal keeps the text too, and the page reads the project again, so one that is gone clears the page and its sheet. A close with an edit that is not saved asks first, and a new short name opens the page under it. A link for one domain reads that domain's projects, PMs and folders alone: a PM, a parent project or a folder outside it reads as none and stays as it is until another is picked, and none of them can be picked by its id. An older Ontic is named in one sentence, and a project that is only shared (ontic.access.req.shared_project) has Reload alone."
+- id: ontic.web.project.req.linked_autonomy
+  priority: must
+  statement: "The Overview of a project on a linked machine has its autonomy settings, in the card of a project here (`OnticWeb.ProjectLive.AutonomyCard`): the switches for Slack, Jira and coordination, Share with work-only or personal-only machines among them, and the two allowlists. GET and POST /peer/v1/operator/projects/:slug/autonomy (`OnticWeb.LinkedAutonomy`) answer with them and save as the owner, with the owner's key alone, for a project of a domain the link serves. The page asks with the Overview. A tap sends that one setting with what it was and is saved there, one at a time. One that is something else by then saves nothing, and the card says so and shows what holds. What was typed into an allowlist stays in its field until it is saved, also when the save fails, with what the other machine has under it. Only a link that sees the whole machine (`OnticWeb.Peer.Scope.whole_machine?/1`) changes them. Over another one the card is there to read, and says so. Over a link for one domain nothing tells of the other: Cross domains without asking and Share with machines of the other domain are left out and cannot be changed by name. An older Ontic is named in one sentence, and a project that is only shared (ontic.access.req.shared_project) has no such card."
 - id: ontic.web.project.req.linked_pin
   priority: must
   statement: "A project of a linked machine stands in the sidebar until the owner unpins it, with the bookmark in the head of its page or Unpin from sidebar in its row's menu. The bookmark pins it again, and its toast has Undo. The pin is this machine's own (`Ontic.Fleet.Pins`, a row for each unpinned one) and nothing of it crosses the link. Every open page draws its sidebar again. Projects goes on listing an unpinned one."
@@ -303,6 +307,7 @@ decisions:
     - ontic.web.project.req.linked_worktrees
     - ontic.web.project.req.linked_edit
     - ontic.web.project.req.linked_pin
+    - ontic.web.project.req.linked_autonomy
     - ontic.web.project.req.linked_upload
     - ontic.web.project.req.linked_handover
     - ontic.web.project.req.linked_backfill

@@ -6,7 +6,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   A project that this machine has too opens its own page, which shows the leads and threads of
   every machine, so no link needs to know which it is.
 
-  Overview has its threads, the archived ones too, and its facts, Decisions its decisions, Timeline what changed in them, Work what runs and waits for it, Board its tickets, Worktrees the
+  Overview has its threads, the archived ones too, its autonomy settings and its facts, Decisions its decisions, Timeline what changed in them, Work what runs and waits for it, Board its tickets, Worktrees the
   checkouts of its repo and Handover the owner's steps of its handover. Its lead and threads come from what that
   machine last sent, so they stand there at once and while it is out of reach. Its workers come from the same and from one read of the project
   (`Ontic.Fleet.Remote.get_project/2`), which also has the ones that ended long ago. The read
@@ -41,6 +41,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   alias OnticWeb.ProjectLive.{
     Facts,
     LinkedAccounts,
+    LinkedAutonomy,
     LinkedBackfill,
     LinkedBoard,
     LinkedHandover,
@@ -89,6 +90,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        work: LinkedWork.new(),
        worktrees: LinkedWorktrees.new(),
        accounts: LinkedAccounts.new(),
+       autonomy: LinkedAutonomy.new(),
        sources: LinkedSources.new(),
        timeline: LinkedTimeline.new(),
        truth: LinkedTruth.new(),
@@ -190,7 +192,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   defp read_shown(%{assigns: %{tab: "backfill"}} = socket), do: LinkedBackfill.read(socket)
 
   defp read_shown(%{assigns: %{tab: "overview"}} = socket),
-    do: socket |> glyphs() |> read_archived() |> LinkedSources.read()
+    do: socket |> glyphs() |> read_archived() |> LinkedAutonomy.read() |> LinkedSources.read()
 
   defp read_shown(%{assigns: %{tab: "truth"}} = socket),
     do: socket |> glyphs() |> LinkedTruth.read()
@@ -386,6 +388,10 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_event("ppl-" <> _ = event, params, socket),
     do: {:noreply, LinkedAccounts.handle_event(event, params, socket)}
 
+  def handle_event(event, params, socket)
+      when event in ~w(toggle-project-autonomy save-project-autonomy-allowlists),
+      do: {:noreply, LinkedAutonomy.handle_event(event, params, socket)}
+
   def handle_event("linked-sources-more", _params, socket),
     do: {:noreply, LinkedSources.more(socket)}
 
@@ -501,6 +507,12 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_async(:linked_account, answer, socket),
     do: {:noreply, LinkedAccounts.done(socket, answer)}
 
+  def handle_async(:linked_autonomy, answer, socket),
+    do: {:noreply, LinkedAutonomy.answered(socket, answer)}
+
+  def handle_async(:linked_autonomy_saved, answer, socket),
+    do: {:noreply, LinkedAutonomy.saved(socket, answer)}
+
   def handle_async(:linked_timeline, answer, socket),
     do: {:noreply, LinkedTimeline.answered(socket, answer)}
 
@@ -548,6 +560,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        work: LinkedWork.new(),
        worktrees: LinkedWorktrees.new(),
        accounts: LinkedAccounts.new(),
+       autonomy: LinkedAutonomy.new(),
        sources: LinkedSources.new(),
        timeline: LinkedTimeline.new(),
        truth: LinkedTruth.new(),
@@ -851,6 +864,12 @@ defmodule OnticWeb.ProjectLive.Linked do
       >
         No open threads in this project on {@instance}{if @lead, do: " beside its PM's"}.
       </.empty_state>
+      <LinkedAutonomy.card
+        :if={@own? and @tab == "overview" and @review == nil}
+        autonomy={@autonomy}
+        domain={@domain}
+        instance={@instance}
+      />
       <LinkedTruth.tab
         :if={@tab == "truth"}
         truth={@truth}

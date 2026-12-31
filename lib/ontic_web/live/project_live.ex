@@ -67,6 +67,7 @@ defmodule OnticWeb.ProjectLive do
 
   alias OnticWeb.ProjectLive.{
     AskThere,
+    AutonomyCard,
     Facts,
     FactsLine,
     Fields,
@@ -2600,12 +2601,7 @@ defmodule OnticWeb.ProjectLive do
       ) do
     current = Autonomy.normalize(project.autonomy)
 
-    next =
-      current
-      |> Map.put("slack_channels", parse_allowlist(params["slack_channels"]))
-      |> Map.put("jira_projects", parse_allowlist(params["jira_projects"]))
-
-    save_project_autonomy(socket, project, next)
+    save_project_autonomy(socket, project, Map.merge(current, AutonomyCard.allowlists(params)))
   end
 
   def handle_event("validate-upload", _params, socket), do: {:noreply, socket}
@@ -3865,16 +3861,6 @@ defmodule OnticWeb.ProjectLive do
     end
   end
 
-  defp parse_allowlist(raw) when is_binary(raw) do
-    raw
-    |> String.split(~r/[\s,]+/, trim: true)
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.uniq()
-  end
-
-  defp parse_allowlist(_other), do: []
-
   defp refused(socket, {:error, reason}), do: put_flash(socket, :error, message(reason))
   defp refused(socket, other), do: put_flash(socket, :error, message(other))
 
@@ -4816,7 +4802,11 @@ defmodule OnticWeb.ProjectLive do
         Move project and PM to personal
       </.button>
     </div>
-    <.project_autonomy_card project={@project} error={@autonomy_error} />
+    <AutonomyCard.card
+      settings={Autonomy.effective(@project, nil)}
+      domain={@project.domain}
+      error={@autonomy_error}
+    />
     <.empty_state
       :if={@count == 0}
       id="overview-empty"
@@ -4898,145 +4888,6 @@ defmodule OnticWeb.ProjectLive do
         </.button>
       </.section>
     </.row_menus>
-    """
-  end
-
-  @autonomy_boolean_keys Autonomy.boolean_keys()
-
-  @autonomy_groups [
-    {"Slack",
-     [
-       {"slack_reply", "Reply in Slack threads"},
-       {"slack_post", "Post top-level Slack messages"},
-       {"slack_react_mark", "Add reactions and mark read"}
-     ]},
-    {"Jira",
-     [
-       {"jira_comment", "Comment on Jira issues"},
-       {"jira_transition", "Transition Jira issues"},
-       {"jira_edit", "Create and edit Jira issues"}
-     ]},
-    {"Coordination",
-     [
-       {"cross_domain", "Cross domains without asking"},
-       {"linked_messages", nil},
-       {"routines_auto", "Start routines and commands without asking"},
-       {"outside_agents", "Run outside agent CLIs in guarded mode"}
-     ]}
-  ]
-
-  attr :project, :map, required: true
-  attr :error, :string, default: nil
-
-  defp project_autonomy_card(assigns) do
-    eff = Autonomy.effective(assigns.project, nil)
-    active_autonomy = Enum.count(@autonomy_boolean_keys, &(eff[&1] == true))
-
-    allowlist_form =
-      to_form(
-        %{
-          "slack_channels" => Enum.join(eff["slack_channels"], ", "),
-          "jira_projects" => Enum.join(eff["jira_projects"], ", ")
-        },
-        as: :autonomy
-      )
-
-    assigns =
-      assign(assigns,
-        eff: eff,
-        active_autonomy: active_autonomy,
-        # The domain of the links that keep this project out.
-        other: if(assigns.project.domain == :work, do: :personal, else: :work),
-        groups: @autonomy_groups,
-        allowlist_form: allowlist_form
-      )
-
-    ~H"""
-    <section
-      id="project-autonomy"
-      aria-labelledby="project-autonomy-h"
-      class="mb-6 scroll-mt-16 rounded-xl border border-line bg-raised px-5 pt-4.5 pb-5 shadow-hairline"
-    >
-      <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 id="project-autonomy-h" class="text-body font-semibold tracking-snug text-ink">
-          Autonomy
-        </h2>
-        <div class="flex items-center gap-2">
-          <%= if @active_autonomy > 0 do %>
-            <.lamp id="project-autonomy-active" kind="live" variant={:pill}>
-              Autonomy active
-            </.lamp>
-            <.badge id="project-autonomy-count" tone={:quiet}>{@active_autonomy}</.badge>
-          <% else %>
-            <.lamp id="project-autonomy-quiet" kind="quiet" variant={:text}>Drafts only</.lamp>
-          <% end %>
-        </div>
-      </div>
-
-      <.refusal :if={@error} id="project-autonomy-error" class="mb-3">{@error}</.refusal>
-
-      <div class="grid gap-5">
-        <div :for={{group_title, items} <- @groups}>
-          <h3 class="mb-1.5 text-meta font-semibold text-graphite">{group_title}</h3>
-          <ul class="divide-y divide-line">
-            <li :for={{key, label} <- items} class="flex items-center justify-between gap-4 py-2">
-              <span class="min-w-0 flex-1 text-body-sm text-ink">
-                {label || Autonomy.link_label(@other)}
-                <span :if={key == "linked_messages"} class="block text-meta text-graphite">
-                  A linked machine that is only for {@other} then shows this project, its PM, its threads and its workers.
-                  People and agents there read these threads and write to them.
-                  You can answer its questions and approvals there.
-                  Pictures and files you attach to a message can be opened on both machines.
-                  Starting workers, tickets, memory and all other files stay closed.
-                  In the link to a machine you choose if it also sees changed files and council rooms.
-                  Everything written in these threads can be read there, also what it says about other projects.
-                </span>
-              </span>
-              <.switch
-                id={"project-autonomy-" <> key}
-                on={@eff[key] == true}
-                label={label || Autonomy.link_label(@other)}
-                phx-click="toggle-project-autonomy"
-                phx-value-key={key}
-              />
-            </li>
-          </ul>
-        </div>
-      </div>
-
-      <.form
-        for={@allowlist_form}
-        id="project-autonomy-allowlists"
-        phx-submit="save-project-autonomy-allowlists"
-        class="mt-4 grid gap-3 border-t border-line pt-4 sm:grid-cols-2"
-      >
-        <.input
-          id="project-autonomy-slack-channels"
-          field={@allowlist_form[:slack_channels]}
-          label="Slack channel IDs"
-          placeholder="Blank allows any channel"
-          autocomplete="off"
-        />
-        <.input
-          id="project-autonomy-jira-projects"
-          field={@allowlist_form[:jira_projects]}
-          label="Jira project keys"
-          placeholder="Blank allows any project"
-          autocomplete="off"
-        />
-        <div class="flex items-center justify-end sm:col-span-2">
-          <.button
-            id="project-autonomy-save-allowlists"
-            type="submit"
-            intent={:secondary}
-            size="sm"
-            phx-disable-with="Saving"
-          >
-            Save allowlists
-          </.button>
-        </div>
-      </.form>
-    </section>
     """
   end
 
