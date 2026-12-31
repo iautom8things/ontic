@@ -613,8 +613,7 @@ defmodule OnticWeb.ThreadPanel do
               id={HostMeters.id("thread", machine(@thread_key))}
               dom_id="thread-meters"
               machine={machine(@thread_key)}
-              section
-              waits?={@waits != []}
+              line
               away?={@away != nil}
               class={[
                 "border-line pb-2",

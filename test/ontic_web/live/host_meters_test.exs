@@ -1,5 +1,5 @@
 defmodule OnticWeb.HostMetersTest do
-  # The Machine section in a machine's sheet, on /instances and in a thread, and who works there.
+  # The last 10 minutes in a machine's sheet and on /instances, and the line on it in a thread.
   use OnticWeb.ConnCase, async: true
 
   @moduletag :web_pages
@@ -198,7 +198,6 @@ defmodule OnticWeb.HostMetersTest do
         id={OnticWeb.HostMeters.id("thread", "annex")}
         dom_id="thread-meters"
         machine="annex"
-        section
         away?={@away?}
       />
       """
@@ -224,74 +223,91 @@ defmodule OnticWeb.HostMetersTest do
     assert [_cpu, 1024] = column.hidden
   end
 
-  describe "a thread's Machine section" do
-    # A page of its own, since the section is a live component.
-    defmodule Page do
-      use OnticWeb, :live_view
+  describe "a thread's line" do
+    test "says how its machine is and opens it, and asks for no reading", %{conn: conn} do
+      view = line(conn, Instances.name())
+      tell(view, :here, reading(%{working: nil}))
+      assert has_element?(view, "a#thread-meters-line[href='/instances']", "Memory 69%")
+      assert has_element?(view, "#thread-meters [data-pressure=quiet]", "Calm")
+      refute has_element?(view, "#thread-meters-line [data-part=disk]")
+      refute has_element?(view, "#thread-meters [data-columns], #thread-meters [phx-hook]")
 
-      def mount(_params, %{"waits" => waits?}, socket), do: {:ok, assign(socket, waits?: waits?)}
-      def handle_info({:waits, waits?}, socket), do: {:noreply, assign(socket, waits?: waits?)}
-
-      def handle_info({:host_telemetry_changed, machine, reading}, socket) do
-        OnticWeb.HostMeters.reload(self(), machine, reading)
-        {:noreply, socket}
-      end
-
-      def render(assigns) do
-        ~H"""
-        <.live_component
-          module={OnticWeb.HostMeters}
-          id={OnticWeb.HostMeters.id("thread", Ontic.Instances.name())}
-          dom_id="thread-meters"
-          machine={Ontic.Instances.name()}
-          section
-          waits?={@waits?}
-        />
-        """
-      end
+      short = reading(%{memory_free: @gib, memory_stall: 20.0, disk_free: 1_000_000_000})
+      view = line(conn, Instances.name())
+      tell(view, :here, short)
+      assert has_element?(view, "#thread-meters [data-pressure=stuck]", "Waits for memory")
+      assert has_element?(view, "#thread-meters-line [data-part=disk]", "100%")
+      refute render(view) =~ "bg-turn"
     end
 
-    defp section(conn, waits?) do
-      {:ok, view, _html} = live_isolated(conn, Page, session: %{"waits" => waits?})
-      look(view, "thread-meters")
-      tell(view, :here, reading(%{working: [agent("Planner")]}))
+    test "of a linked machine follows the load that one tells", %{conn: conn} do
+      told = fn values ->
+        %{
+          "capabilities" => %{"telemetry" => true},
+          "telemetry" => HostTelemetry.to_json(reading(values))
+        }
+      end
+
+      FleetStub.online!("annex", told.(%{}))
+      view = line(conn, "annex")
+      path = "/instances?tab=machines&item=annex"
+      assert has_element?(view, "a#thread-meters-line[href='#{path}']", "CPU 54%")
+
+      Ontic.Fleet.Store.update("annex", &%{&1 | snapshot: told.(%{memory_free: 24 * @gib})})
+      OnticWeb.HostMeters.follow(view.pid, "annex")
+      assert has_element?(view, "#thread-meters-line", "Memory 25%")
+    end
+
+    defp line(conn, machine) do
+      session = %{"machine" => machine, "line" => true}
+      {:ok, view, _html} = live_isolated(conn, OnticWeb.HostMetersTest.Page, session: session)
       view
     end
+  end
 
-    test "is one line while something waits, until they pick", %{conn: conn} do
-      view = section(conn, true)
-      assert has_element?(view, "#thread-meters-line", "Memory 69%")
-      refute has_element?(view, "#thread-meters [data-meters]")
+  # A page of its own, since the meters are a live component.
+  defmodule Page do
+    use OnticWeb, :live_view
 
-      view |> element("#thread-meters-compact", "Expand") |> render_click()
-      assert has_element?(view, "#thread-meters [data-meters]")
-      assert has_element?(view, "#thread-meters-working", "Planner")
-
-      # What comes to wait later leaves their pick alone.
-      send(view.pid, {:waits, false})
-      send(view.pid, {:waits, true})
-      assert has_element?(view, "#thread-meters-compact", "Compact")
+    def mount(_params, session, socket) do
+      machine = session["machine"] || Ontic.Instances.name()
+      {:ok, assign(socket, machine: machine, line: session["line"] == true, class: nil)}
     end
 
-    test "says how the machine is, and what is short in the compact line too", %{conn: conn} do
-      view = section(conn, false)
-      assert has_element?(view, "#thread-meters [data-pressure=quiet]", "Calm")
-      assert has_element?(view, "#thread-meters [data-meters]")
+    def handle_info({:class, class}, socket), do: {:noreply, assign(socket, class: class)}
 
-      {:ok, view, _html} = live_isolated(conn, Page, session: %{"waits" => false})
+    def handle_info({:host_telemetry_changed, machine, reading}, socket) do
+      OnticWeb.HostMeters.reload(self(), machine, reading)
+      {:noreply, socket}
+    end
+
+    def render(assigns) do
+      ~H"""
+      <.live_component
+        module={OnticWeb.HostMeters}
+        id={OnticWeb.HostMeters.id("thread", @machine)}
+        dom_id="thread-meters"
+        machine={@machine}
+        line={@line}
+        class={@class}
+      />
+      """
+    end
+  end
+
+  describe "the meters" do
+    test "say what work waits for", %{conn: conn} do
+      {:ok, view, _html} = live_isolated(conn, Page)
       look(view, "thread-meters")
       short = reading(%{memory_free: @gib, memory_stall: 20.0, working: [agent("Planner")]})
       tell(view, :here, short)
       assert has_element?(view, "#thread-meters [data-pressure=stuck]", "Work waits for memory")
       assert has_element?(view, "#thread-meters [data-part=memory][data-tone=stuck]", "97%")
-      view |> element("#thread-meters-compact", "Compact") |> render_click()
-      assert has_element?(view, "#thread-meters [data-pressure=stuck]", "Waits for memory")
-      assert has_element?(view, "#thread-meters-line a[href='/chat/planner']", "Planner")
       refute render(view) =~ "bg-turn"
     end
 
     test "names three agents, and all of them after a tap", %{conn: conn} do
-      {:ok, view, _html} = live_isolated(conn, Page, session: %{"waits" => false})
+      {:ok, view, _html} = live_isolated(conn, Page)
       look(view, "thread-meters")
       # The first has no thread of its own, so it opens nothing.
       working =
@@ -310,7 +326,7 @@ defmodule OnticWeb.HostMetersTest do
     end
 
     test "gets the columns once, then the one that runs", %{conn: conn} do
-      {:ok, view, _html} = live_isolated(conn, Page, session: %{"waits" => false})
+      {:ok, view, _html} = live_isolated(conn, Page)
       look(view, "thread-meters")
       assert_push_event(view, "machine:thread-meters", %{all: true})
       tell(view, :here, reading(%{working: [agent("Planner")]}))
@@ -327,7 +343,7 @@ defmodule OnticWeb.HostMetersTest do
       assert names == %{}
 
       # The page around it drew anew, which says nothing of the machine.
-      send(view.pid, {:waits, true})
+      send(view.pid, {:class, "mt-2"})
       render(view)
       refute_push_event(view, "machine:thread-meters", %{}, 50)
     end

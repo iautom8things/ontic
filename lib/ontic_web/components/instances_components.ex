@@ -942,18 +942,30 @@ defmodule OnticWeb.InstancesComponents do
           </p>
         </section>
         <section
-          :if={@peer[:status] == :online and is_map(@peer[:snapshot])}
+          :if={
+            is_map(@peer[:snapshot]) and (@peer[:status] == :online or HostMeters.any?(@peer.name))
+          }
           class="grid grid-cols-1 gap-1.5"
         >
-          <h3 class="text-meta font-semibold text-graphite">Now</h3>
+          <h3 class="text-meta font-semibold text-graphite">
+            {if @peer[:status] == :online, do: "Now", else: "Before it went"}
+          </h3>
           <.live_component
             module={HostMeters}
             id={HostMeters.id("peer-sheet", @peer.name)}
             dom_id={OnticWeb.MachineStrip.dom_id("peer-sheet", :meters, @peer.name)}
             machine={@peer.name}
+            away?={@peer[:status] != :online}
           />
-          <.peer_activity peer={@peer} id="peer-sheet-activity" />
-          <div class="flex flex-wrap items-center justify-between gap-2">
+          <.peer_activity
+            :if={@peer[:status] == :online}
+            peer={@peer}
+            id="peer-sheet-activity"
+          />
+          <div
+            :if={@peer[:status] == :online}
+            class="flex flex-wrap items-center justify-between gap-2"
+          >
             <span id="peer-sheet-counts" class="text-meta text-graphite tabular-nums">
               {peer_counts_line(@peer)}
             </span>
@@ -967,7 +979,9 @@ defmodule OnticWeb.InstancesComponents do
             </.button>
           </div>
           <p
-            :if={outbox_summary_line(@peer[:snapshot]["outbox_summary"])}
+            :if={
+              @peer[:status] == :online and outbox_summary_line(@peer[:snapshot]["outbox_summary"])
+            }
             id="peer-sheet-outbox"
             class="text-meta text-graphite"
           >

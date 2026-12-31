@@ -84,8 +84,7 @@ defmodule OnticWeb.MachineViewTest do
       said = MachineView.verdict(view)
       assert %{mark: :waits, word: "Work waits for memory", for: "for 1 min"} = said
       assert says(said) == "LEAD holds 14.2 GB, 11 GB more than at #{clock(0)}."
-      assert %{word: "Waits for memory", for: nil} = brief = MachineView.brief(view)
-      assert says(brief) == "LEAD holds 14.2 GB"
+      assert MachineView.brief(view) == %{mark: :waits, word: "Waits for memory", for: nil}
     end
 
     test "knows a machine at rest, one that cannot be read in full and one out of reach" do
@@ -115,7 +114,7 @@ defmodule OnticWeb.MachineViewTest do
         view = MachineView.new(history([%{}]), away?: true, slot: slot, heard: heard)
         assert %{for: ^lasted, says: [says]} = MachineView.verdict(view)
         assert says == "Last heard #{Stamp.at(heard)}. The figures are from then."
-        assert MachineView.brief(view).says == ["Last heard #{Stamp.at(heard)}."]
+        assert MachineView.brief(view) == %{mark: :gone, word: "Offline", for: nil}
         assert %{since: %{says: axis}} = MachineView.json(view, nil, MapSet.new())
         assert axis == "last heard #{Stamp.stamp(heard)}"
       end
@@ -151,7 +150,6 @@ defmodule OnticWeb.MachineViewTest do
     short = Map.merge(both, %{memory_free: 2 * @gib, memory_stall: 20.0})
     short = MachineView.new(history([%{}] ++ times(short, 3)), opts)
     assert says(MachineView.verdict(short)) == "62 of 64 GB are in use."
-    assert says(MachineView.brief(short)) == "62 of 64 GB are in use."
 
     json = MachineView.json(view, nil, MapSet.new())
     assert json.names == %{"seen" => "SEEN"}
@@ -179,7 +177,6 @@ defmodule OnticWeb.MachineViewTest do
     assert says(MachineView.verdict(view.(0.4, 1))) == "Nothing waits. LEAD takes the most, 40%."
     below = view.(0.2, 1)
     assert says(MachineView.verdict(below)) == "Nothing waits. "
-    assert says(MachineView.brief(below)) == "Nothing waits."
     assert_in_delta below.rest, 0.5, 0.001
     assert_in_delta below.others.took, 0.1, 0.001
 

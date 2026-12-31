@@ -492,7 +492,7 @@ defmodule OnticWeb.ThreadLineageTest do
       view = open!(conn, "/instances/annex/chat/#{id}1")
       wait_for(view, "#lineage-running [data-lineage='annex:thread:#{id}3']", "Checks the copy")
       refute has_element?(view, "#lineage-completed-toggle")
-      refute has_element?(view, "#thread-meters-look")
+      refute has_element?(view, "#thread-meters-line")
     end
 
     test "on an older Ontic says that nothing waits, with no machine",
@@ -510,7 +510,7 @@ defmodule OnticWeb.ThreadLineageTest do
       FleetStub.online!("annex", snapshot, &older/1)
       view = open!(conn, "/instances/annex/chat/#{id}1")
       wait_for(view, "#workbench-empty", "Nothing waits")
-      refute has_element?(view, "#thread-meters-look")
+      refute has_element?(view, "#thread-meters-line")
     end
 
     test "names the machine it runs on, not this one", %{conn: conn, id: id} = c do

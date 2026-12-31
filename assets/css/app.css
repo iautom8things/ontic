@@ -3150,18 +3150,12 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
   transition: block-size var(--o-dur-settle) var(--o-ease-out);
 }
 .o-load-columns[data-tall] { block-size: calc(var(--spacing) * 23); }
-.o-load-mini, .o-load-mini[data-tall] {
-  flex: none;
-  inline-size: calc(var(--spacing) * 30);
-  block-size: calc(var(--spacing) * 10);
-}
 
 .o-load-run {
   display: flex;
   gap: 2px;
   block-size: 100%;
 }
-.o-load-mini .o-load-run { gap: 1px; }
 
 .o-load-run > div {
   position: relative;
@@ -3175,7 +3169,6 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
   background: color-mix(in oklab, var(--o-ink) 5%, transparent);
   transition: opacity var(--o-dur-fast) var(--o-ease-out);
 }
-.o-load-mini .o-load-run > div { gap: 0; }
 .o-load[data-at] .o-load-run > div:not([data-at]) { opacity: .35; }
 
 .o-load-run > [data-none] { background: none; }

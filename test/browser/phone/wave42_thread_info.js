@@ -44,7 +44,7 @@ async (page, {act}) => {
       await shot("4-linked")
       await act("sparebox-away")
       await tab.locator("#workbench-away", {hasText: "Last heard"}).waitFor()
-      want(!await tab.locator("#thread-meters", {hasText: "Work waits"}).count(), "a machine out of reach alarms")
+      want(!await tab.locator("#thread-meters", {hasText: "Waits for"}).count(), "a machine out of reach alarms")
       await list.evaluate(el => el.scrollTo(0, 0))
       want(await tab.locator("#workbench-tickets a").count() === 3, "the tickets went away with the machine")
       await shot("5-linked-open-as-it-went")
