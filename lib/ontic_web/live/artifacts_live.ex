@@ -470,7 +470,11 @@ defmodule OnticWeb.ArtifactsLive do
     if is_map_key(socket.assigns.linked, name) do
       opts = query(socket)
       read = fn -> LinkedArtifacts.read(name, opts[:focus], opts) end
-      {:noreply, start_async(socket, {:linked_again, name}, read)}
+
+      {:noreply,
+       socket
+       |> push_event("linked-pictures", %{name: name})
+       |> start_async({:linked_again, name}, read)}
     else
       {:noreply, socket}
     end
@@ -1240,7 +1244,8 @@ defmodule OnticWeb.ArtifactsLive do
         // A linked machine draws a picture once it is asked for it, and cannot say when it is
         // done. So its tile asks again after these seconds, while it is on screen, and then
         // stays in words. WebKit gives back the failure it has for an address, so each try has
-        // an address of its own (&r=1 to 4). data-src keeps the one the server gave.
+        // an address of its own (&r=1 and up). data-src keeps the one the server gave.
+        // Once that machine is back, or made something, a tile that gave up asks once more.
         const waits = [5, 15, 45, 120]
         export default {
           mounted() {
@@ -1257,6 +1262,10 @@ defmodule OnticWeb.ArtifactsLive do
             }
             this.el.addEventListener("error", this.failed)
             this.el.addEventListener("load", this.loaded)
+            this.handleEvent("linked-pictures", ({name}) => {
+              const theirs = this.src.startsWith("/instances/" + encodeURIComponent(name) + "/")
+              if (theirs && this.failedSrc === this.src && this.tries >= waits.length) this.look()
+            })
             // It may have failed before this hook was here to hear it.
             if (this.el.currentSrc && this.el.complete && this.el.naturalWidth === 0) this.failed()
           },
@@ -1279,19 +1288,22 @@ defmodule OnticWeb.ArtifactsLive do
           },
           again() {
             this.stop()
-            if (!this.src.startsWith("/instances/") || this.tries === waits.length) return
-            this.timer = setTimeout(() => {
-              // It says at once whether the tile is on screen, and later when it comes back.
-              this.observer = new IntersectionObserver(entries => {
-                if (!entries.at(-1).isIntersecting) return
-                this.stop()
-                // A hidden image that is lazy never loads.
-                this.el.loading = "eager"
-                this.el.dataset.src = this.src
-                this.el.src = this.src + "&r=" + this.tries
-              })
-              this.observer.observe(this.el.parentElement)
-            }, waits[this.tries++] * 1000)
+            if (!this.src.startsWith("/instances/") || this.tries >= waits.length) return
+            this.timer = setTimeout(() => this.look(), waits[this.tries] * 1000)
+          },
+          look() {
+            this.stop()
+            this.tries++
+            // It says at once whether the tile is on screen, and later when it comes back.
+            this.observer = new IntersectionObserver(entries => {
+              if (!entries.at(-1).isIntersecting) return
+              this.stop()
+              // A hidden image that is lazy never loads.
+              this.el.loading = "eager"
+              this.el.dataset.src = this.src
+              this.el.src = this.src + "&r=" + this.tries
+            })
+            this.observer.observe(this.el.parentElement)
           },
           stop() {
             clearTimeout(this.timer)

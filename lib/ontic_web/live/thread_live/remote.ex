@@ -801,6 +801,9 @@ defmodule OnticWeb.ThreadLive.Remote do
         if(cwd && Scope.folder?(only, DiffDrawer.git_root(cwd) || cwd), do: Place.name(cwd)),
       # The agent that Edit agent opens from there, by name, or nil (req.linked_agent).
       "agent" => with(%{name: name} <- RemoteAgent.agent(thread, only), do: name),
+      # Its page here is the one of the linked machine's agents.
+      "agent_slug" =>
+        with(%{slug: slug} <- RemoteAgent.agent(thread, only), do: slug != "plain" && slug),
       # Whose artifacts the pane there offers beside the thread's own (req.linked_artifacts).
       "made_by" => made_by(thread, only),
       # What this machine takes and answers, for one that asks (req.remote_activity).
@@ -3594,6 +3597,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       watch: watch_target(json["watch"]),
       # nil from a machine whose Ontic cannot edit it from here yet.
       agent_name: word(json["agent"]),
+      agent_slug: word(json["agent_slug"]),
       made_by: made_by(json),
       new: json["new"] == true,
       plain?: json["plain"] == true,
@@ -3899,6 +3903,9 @@ defmodule OnticWeb.ThreadLive.Remote do
         %{id: json["id"], type: :swarm, swarm: swarm, all?: false, at: time(json["at"])}
     end
   end
+
+  defp decode("system", %{"carried" => "" <> _ = summary} = json, _instance),
+    do: %{id: json["id"], type: :carried, summary: summary, at: time(json["at"])}
 
   # What a helper or a council told the thread, drawn as on its own page. An older Ontic there
   # sends the words alone.
@@ -7003,6 +7010,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           module={DiffDrawer}
           id="diff-drawer"
           linked={@remote.instance}
+          ssh={ssh_name(@remote.instance)}
           thread={@remote.thread}
           turn_files={@remote.turn_files}
         />
@@ -7429,6 +7437,12 @@ defmodule OnticWeb.ThreadLive.Remote do
                     href={&council_path(@remote, entry.council_id, &1)}
                   />
                   <ThreadComponents.helper_line :if={entry.type == :helper} entry={entry} />
+                  <ThreadComponents.carried
+                    :if={entry.type == :carried}
+                    id={entry.id}
+                    summary={entry.summary}
+                    memory?={"context" in (@remote.thread[:takes] || [])}
+                  />
                   <SwarmComponents.card
                     :if={entry.type == :swarm}
                     swarm={entry.swarm}
@@ -7439,7 +7453,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   <.waiting :if={waits?(entry)} entry={entry} thread={@voice} />
                   <.entry
                     :if={
-                      entry.type not in ~w(remote_run pull_request not_shown proposal council swarm helper held)a and
+                      entry.type not in ~w(remote_run pull_request not_shown proposal council swarm helper held carried)a and
                         not waits?(entry) and entry[:worker] == nil
                     }
                     entry={entry}
@@ -7484,6 +7498,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                 :if={@remote.decision}
                 value={@remote.decision["value"]}
                 change={@remote.decision["change"]}
+                effects={effects_path(@remote)}
               />
               <.memory_receipt
                 :if={@remote.memory}
@@ -8687,6 +8702,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     />
     """
   end
+
+  # The decisions of the thread's project there. A project that is only shared shows none here.
+  defp effects_path(%{instance: instance, thread: %{project: %{slug: "" <> _ = slug}} = thread}),
+    do: if(!thread[:shared?], do: Fleet.project_path(instance, slug) <> "?tab=truth")
+
+  defp effects_path(_remote), do: nil
 
   # How free its agent is, in words, for a chat or a helper.
   defp pill(%{thread: %{kind: kind} = thread} = remote, %{} = autonomy)

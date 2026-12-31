@@ -560,7 +560,7 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
     lines = fn -> for %{"type" => "system"} = line <- ask(c, "")["entries"], do: line end
 
     assert [
-             %{"text" => "Fresh session. Carried 3 facts."},
+             %{"text" => "Fresh session. Carried 3 facts.", "carried" => "Carried 3 facts"},
              %{"text" => "The worker Read the slots did not start. The folder is gone."} = none,
              %{"text" => "The worker Count the slots stopped early.", "open" => "crane-3"} = early,
              %{"text" => "Started a swarm of 2 agents on prices in francs"},

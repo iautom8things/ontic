@@ -2999,9 +2999,15 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  defp vscode(ssh, path) do
+  @doc """
+  The address at which VS Code opens `path` of the machine `ssh` names. It takes a path for a
+  folder, unless a line and a column follow it, so a file opens at its start.
+  """
+  @spec vscode(String.t(), String.t(), :folder | :file) :: {:vscode, String.t()}
+  def vscode(ssh, path, kind \\ :folder) do
     escape = &URI.encode(&1, fn char -> URI.char_unreserved?(char) or char in ~c"/@" end)
-    {:vscode, "//vscode-remote/ssh-remote+" <> escape.(ssh) <> escape.(path)}
+    place = escape.(path) <> if(kind == :file, do: ":1:1", else: "")
+    {:vscode, "//vscode-remote/ssh-remote+" <> escape.(ssh) <> place}
   end
 
   defp editor_icon(:terminal), do: "hero-command-line-micro"
@@ -3577,25 +3583,39 @@ defmodule OnticWeb.ThreadComponents do
   attr :stats, :map, default: %{}
 
   def continuity_divider(assigns) do
-    summary = continuity_summary(assigns.stats)
-    assigns = assign(assigns, :summary, summary)
+    ~H"""
+    <.carried
+      :if={@session && @session.handoff_from_id}
+      id={@session.id}
+      from={@session.handoff_from_id}
+      summary={continuity_summary(@stats)}
+    />
+    """
+  end
 
+  @doc "The divider's own row, also for a thread of a linked machine, which sends the words."
+  attr :id, :string, required: true
+  attr :from, :string, default: nil
+  attr :summary, :string, required: true
+  attr :memory?, :boolean, default: true, doc: "whether Context can be opened"
+
+  def carried(assigns) do
     ~H"""
     <div
-      :if={@session && @session.handoff_from_id}
-      id={"continuity-divider-" <> @session.id}
-      data-continuity-from={@session.handoff_from_id}
+      id={"continuity-divider-" <> @id}
+      data-continuity-from={@from}
       role="region"
       aria-label="Session continuity"
       class="flex items-center gap-2 py-2 text-graphite"
     >
       <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-line"></span>
       <span class="flex min-w-0 flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-meta text-ink-2">
-        <span id={"continuity-summary-" <> @session.id} class="min-w-0 truncate tabular-nums">
+        <span id={"continuity-summary-" <> @id} class="min-w-0 truncate tabular-nums">
           {@summary}
         </span>
         <.button
-          id={"continuity-view-memory-" <> @session.id}
+          :if={@memory?}
+          id={"continuity-view-memory-" <> @id}
           type="button"
           intent={:tertiary}
           size="xs"
@@ -9596,7 +9616,10 @@ defmodule OnticWeb.ThreadComponents do
   @doc "The line a saved decision leaves above the composer, with its effects and Undo."
   attr :value, :string, required: true
   attr :change, :string, required: true
-  attr :effects, :string, default: nil, doc: "the project's decisions, or nil on a linked thread"
+
+  attr :effects, :string,
+    default: nil,
+    doc: "the project's decisions, or nil when its page shows none"
 
   def decision_receipt(assigns) do
     ~H"""

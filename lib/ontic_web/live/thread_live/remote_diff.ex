@@ -41,6 +41,8 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
          "more" => listing.more,
          "capped" => listing.capped?,
          "folder" => Path.basename(root),
+         # Where it is goes over a link with both domains alone, as the thread's folder does.
+         "root" => if(only == nil, do: root),
          "head" => listing.head,
          "base" => listing.base
        }}
@@ -111,6 +113,7 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
            more: number(json["more"]) || 0,
            capped?: json["capped"] == true,
            folder: text(json["folder"]),
+           root: with("/" <> _ = root <- text(json["root"]), do: root, else: (_none -> nil)),
            head: text(json["head"]),
            base: text(json["base"]),
            git: []

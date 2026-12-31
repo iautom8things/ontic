@@ -1115,10 +1115,10 @@ const checks = [
       await page.screenshot({path: path.join(proof, "linked-lines-" + width + ".png")})
     }
     await page.setViewportSize({width: 1280, height: 900})
-    const lines = page.locator("#entries [data-system-body]")
-    for (const words of [
-      "Fresh session. Carried",
-    ]) await lines.filter({hasText: words}).first().waitFor({timeout: 10000})
+    const fresh = page.locator("#entries [id^=continuity-divider]", {hasText: "Carried"})
+    await fresh.getByRole("button", {name: "View memory"}).waitFor({timeout: 10000})
+    await fresh.scrollIntoViewIfNeeded()
+    await page.screenshot({path: path.join(proof, "linked-fresh.png")})
     // One that answered wears its mark and counts as a message.
     await page.locator("#entries [data-helper=answered]", {hasText: "Claude Opus answered."}).waitFor({timeout: 10000})
     await page.locator("[data-entry=compact-divider] a").click()
@@ -3162,6 +3162,8 @@ const checks = [
     await sheet.locator("#diff-file-0").click()
     await sheet.getByText("Open it by hand once a month.").waitFor()
     must(!await sheet.getByText("tide.md").count(), "Another file of the folder is in the turn's diff")
+    // VS Code opens the folder and the file there over SSH, from the desk alone.
+    must(await sheet.locator("#diff-vscode, #diff-vscode-0").filter({visible: true}).count() === (size === "phone" ? 0 : 2), "The links to VS Code are not as they should be")
     await page.screenshot({path: path.join(proof, size + "-linked-turn-diff.png")})
     await sheet.locator("#diff-scope-uncommitted").click()
     await sheet.getByText("tide.md").first().waitFor()
