@@ -46,6 +46,7 @@ defmodule OnticWeb.PageRouter do
       live "/updates", UpdatesLive, :index
       live "/instances", InstancesLive, :index
       live "/projects/:slug/board", ProjectTabLive, :board
+      live "/projects/:slug/backfill", ProjectTabLive, :backfill
       live "/evals", StudioLive, :index
       live "/evals/new", StudioLive, :new
       live "/evals/sweeps/:agent", SweepLive, :edit

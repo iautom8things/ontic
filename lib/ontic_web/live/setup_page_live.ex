@@ -72,6 +72,13 @@ defmodule OnticWeb.SetupPageLive do
   defp copy(name, ["projects", slug, "board"], _path),
     do: Remote.project_path(name, slug) <> "?tab=tickets&copy=true"
 
+  defp copy(name, ["projects", slug, "backfill"], path) do
+    step = with %{query: "" <> query} <- URI.parse(path), do: URI.decode_query(query)["step"]
+    query = if step, do: %{step: step}, else: %{}
+    query = Map.merge(query, %{tab: "backfill", copy: "true"})
+    Remote.project_path(name, slug) <> "?" <> URI.encode_query(query)
+  end
+
   defp copy(_name, _page, _path), do: nil
 
   defp turned_away(%{assigns: %{copy: nil}} = socket), do: assign(socket, shown?: false)
@@ -79,7 +86,9 @@ defmodule OnticWeb.SetupPageLive do
 
   # The Board of a project that this machine has too leads to the page here, which looks like
   # nothing happened.
-  defp to_copy(%{assigns: %{project: %{here: own}, why: why, machine: name}} = socket)
+  defp to_copy(
+         %{assigns: %{project: %{tab: "tickets", here: own}, why: why, machine: name}} = socket
+       )
        when own != nil do
     words = if is_binary(why), do: why, else: "Update #{name} to open its board here."
     socket |> put_flash(:error, words) |> push_navigate(to: socket.assigns.copy)
@@ -89,12 +98,21 @@ defmodule OnticWeb.SetupPageLive do
 
   # What stands above a tab of a project there: its name, whose it is and its other tabs. Those of
   # a project that this machine has too open the page here, so it gets no tabs.
-  defp project(%{assigns: %{machine: name}} = socket, ["projects", slug, _tab]) do
+  defp project(%{assigns: %{machine: name}} = socket, ["projects", slug, page]) do
     here = Linked.here([{name, slug}])[{name, slug}]
+    tab = if page == "backfill", do: "backfill", else: "tickets"
 
     socket
     |> assign(
-      project: %{slug: slug, name: Linked.name(name, slug), here: here, tabs: [], gone?: false}
+      project: %{
+        slug: slug,
+        name: Linked.name(name, slug),
+        tab: tab,
+        word: if(tab == "backfill", do: "backfill", else: "board"),
+        here: here,
+        tabs: [],
+        gone?: false
+      }
     )
     |> read_project()
   end
@@ -212,8 +230,8 @@ defmodule OnticWeb.SetupPageLive do
 
   defp title(crumbs), do: List.last(crumbs).label
 
-  defp frame_title(%{project: %{name: name}, machine: machine}),
-    do: "Board of #{name} on #{machine}"
+  defp frame_title(%{project: %{name: name, word: word}, machine: machine}),
+    do: "#{String.capitalize(word)} of #{name} on #{machine}"
 
   defp frame_title(%{crumbs: crumbs, machine: machine}), do: "#{title(crumbs)} of #{machine}"
 
@@ -251,21 +269,21 @@ defmodule OnticWeb.SetupPageLive do
               {@project.name} on {@machine}
             </h1>
             <p id="setup-page-project" class="mb-2 text-body-sm text-graphite wrap-anywhere">
-              This is the board on {@machine}, and what you change here changes {@machine}.
+              This is the {@project.word} on {@machine}, and what you change here changes {@machine}.
               <span :if={@project.here}>
                 This machine has the project too.
                 <.link
                   id="setup-page-own"
-                  navigate={~p"/projects/#{@project.here}?tab=tickets"}
+                  navigate={~p"/projects/#{@project.here}?#{%{tab: @project.tab}}"}
                   class="underline underline-offset-2 hover:text-ink"
                 >
-                  Open the board here
+                  Open the {@project.word} here
                 </.link>
               </span>
             </p>
             <Tabs.strip
               :if={@project.tabs != []}
-              tab="tickets"
+              tab={@project.tab}
               tabs={for {key, label, icon, path} <- @project.tabs, do: {key, label, icon, page(path)}}
             />
           </div>

@@ -4621,6 +4621,92 @@ const checks = [
       await page.screenshot({path: path.join(proof, picture + ".png")})
     }
   }},
+  {name: "the Backfill of a project on a linked machine opens in the frame", async run({page, other, ask, go}) {
+    const {folder} = await other({backfill: "vineyard"})
+    await other({backfill: "meadow"})
+    await ask({backfill: "meadow"})
+    const frame = page.frameLocator("#setup-page iframe"), backfill = "/instances/buildbox/setup/projects/vineyard/backfill"
+    const shot = async name => { await wait(700); await page.screenshot({path: path.join(proof, "backfill-" + name + ".png")}) }
+    await go("/instances/buildbox/projects/vineyard")
+    await page.locator("#tab-backfill").click()
+    await page.waitForURL("**" + backfill)
+    await frame.locator(".phx-connected #bf-scan").waitFor({timeout: 20000})
+    await page.locator("#setup-page-head h1", {hasText: "Vineyard on buildbox"}).waitFor()
+    await page.locator("#tab-backfill[aria-selected=true]").waitFor()
+    await page.goBack()
+    await page.locator("#tab-overview[aria-selected=true]").waitFor()
+    // An older link to the tab leads there too, and Back does not lead into it again.
+    await go("/instances/buildbox/projects/vineyard?tab=backfill&step=digest")
+    await page.waitForURL("**" + backfill + "?step=digest")
+    await go(backfill)
+    await frame.locator(".phx-connected #bf-scan").waitFor({timeout: 20000})
+
+    await frame.locator("#bf-scan").click()
+    await frame.locator("#bf-host-buildbox", {hasText: "2 sessions"}).waitFor({timeout: 20000})
+    await frame.locator("#bf-import", {hasText: "Import 2 sessions on buildbox"}).waitFor()
+    await shot("sessions")
+    await frame.locator("#bf-import").click()
+    await frame.locator("#bf-import-status", {hasText: "Imported 2 sessions."}).waitFor({timeout: 20000})
+    await frame.locator("#bf-kind-artifacts").click()
+    await frame.locator("#bf-source-value").fill(folder)
+    await frame.locator("#bf-add").click()
+    await frame.locator("#bf-source-0").waitFor()
+    await frame.locator("#bf-remove-0").click()
+    await frame.locator("#bf-source-0").waitFor({state: "detached"})
+    await frame.locator("#bf-start", {hasText: "Start backfill on buildbox"}).scrollIntoViewIfNeeded()
+    must(!/this machine/i.test(await frame.locator("#backfill").innerText()), "The frame says this machine of the other one")
+    await shot("start")
+
+    // It goes on while the page is open.
+    await frame.locator("#bf-start").click()
+    const seen = new Set()
+    await until(async () => {
+      const count = await frame.locator("#backfill-count-archive").innerText({timeout: 500}).catch(() => "")
+      if (count && !seen.has(count)) { seen.add(count); if (seen.size === 3) await shot("running") }
+      return await frame.locator("#backfill-done").count()
+    }, "The run does not end", 60000)
+    must(seen.size > 3, "The run did not move on the open page: " + [...seen].join(", "))
+    await frame.locator("#digest-thumbs-up").scrollIntoViewIfNeeded()
+    await shot("done")
+    await frame.locator("#digest-thumbs-up").click()
+    await frame.locator("#digest-settled").waitFor()
+    await frame.getByRole("button", {name: "Undo"}).click()
+    await frame.locator("#digest-thumbs-up").waitFor()
+    await frame.locator("#open-archive").click()
+    await page.waitForURL("**/instances/buildbox/projects/vineyard/archive")
+    await go(backfill)
+    await frame.locator(".phx-connected #bf-scan").click()
+    await frame.locator("[id^=bf-open-thread-]").first().click()
+    await page.waitForURL(/\/instances\/buildbox\/chat\//, {timeout: 20000})
+
+    // Both machines have Meadow.
+    await go("/projects/meadow?tab=backfill")
+    await page.locator("#backfill-on-buildbox").click()
+    await page.locator("#setup-page-head h1", {hasText: "Meadow on buildbox"}).waitFor({timeout: 20000})
+    await frame.locator(".phx-connected #bf-scan").waitFor({timeout: 20000})
+    must(await page.locator("#project-tabs").count() === 0, "The tabs beside it would open the page here")
+    await shot("both")
+    await page.goBack()
+    await page.locator("#backfill-on-buildbox").waitFor()
+    await page.goForward()
+    await page.locator("#setup-page-own").click()
+    await page.waitForURL("**/projects/meadow?tab=backfill")
+
+    // A link without the frame has the tab here.
+    await go("/instances/buildbox/projects/vineyard?tab=backfill&copy=true")
+    await page.locator("#backfill #bf-scan").waitFor({timeout: 20000})
+    await shot("copy")
+  }},
+  {name: "phone shows the Backfill of a project on a linked machine", size: "phone", async run({page, other, go}) {
+    await other({backfill: "vineyard"})
+    const frame = page.frameLocator("#setup-page iframe")
+    await go("/instances/buildbox/setup/projects/vineyard/backfill")
+    await frame.locator(".phx-connected #bf-scan").click({timeout: 20000})
+    await frame.locator("#bf-list").waitFor({timeout: 20000})
+    const wide = await frame.locator("html").evaluate(el => el.scrollWidth - el.clientWidth)
+    must(wide <= 0, "The backfill is " + wide + " px too wide")
+    await page.screenshot({path: path.join(proof, "phone-backfill.png")})
+  }},
   {name: "stuck row shows its name and state whole in the sidebar", async run(hands) {
     await stuckRows(hands, "/", "desk")
   }},

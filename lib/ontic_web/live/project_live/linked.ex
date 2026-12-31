@@ -93,6 +93,13 @@ defmodule OnticWeb.ProjectLive.Linked do
   def board_path(instance, slug),
     do: SetupPages.path(instance, "/projects/#{URI.encode(slug)}/board")
 
+  @doc "The same for its Backfill, at the `step` that a link names."
+  @spec backfill_path(String.t(), String.t(), String.t() | nil) :: String.t() | nil
+  def backfill_path(instance, slug, step \\ nil) do
+    query = if step, do: "?" <> URI.encode_query(step: step), else: ""
+    SetupPages.path(instance, "/projects/#{URI.encode(slug)}/backfill" <> query)
+  end
+
   defp open(instance, slug, socket) do
     {:ok,
      socket
@@ -102,6 +109,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        read: :loading,
        project: nil,
        tab: "overview",
+       copy?: false,
        board: LinkedBoard.new(),
        handover: LinkedHandover.new(),
        backfill: LinkedBackfill.new(),
@@ -186,7 +194,7 @@ defmodule OnticWeb.ProjectLive.Linked do
     edit? = params["edit"] == "true"
 
     socket
-    |> assign(tab: tab, handover: handover, facts_q: q)
+    |> assign(tab: tab, handover: handover, facts_q: q, copy?: params["copy"] == "true")
     |> assign(archived_read?: false, edit?: edit?, decide?: false)
     |> LinkedSources.opened()
     |> assign(fact: with("" <- params["fact"], do: nil))
@@ -198,12 +206,19 @@ defmodule OnticWeb.ProjectLive.Linked do
   end
 
   # A link to one of these two tabs can come from a page that does not know which of them the
-  # project there has.
+  # project there has. The Backfill of that machine opens in a frame where the link allows it.
   defp read_tab(%{assigns: %{tab: tab, project: %{"handover" => handover?}}} = socket)
        when tab in ~w(handover backfill) and is_boolean(handover?) do
-    socket
-    |> assign(tab: if(handover?, do: "handover", else: "backfill"))
-    |> read_shown()
+    %{instance: instance, slug: slug, copy?: copy?, handover: %{step: step}} = socket.assigns
+    framed = if not handover? and not copy?, do: backfill_path(instance, slug, step)
+
+    if framed do
+      push_navigate(socket, to: framed, replace: true)
+    else
+      socket
+      |> assign(tab: if(handover?, do: "handover", else: "backfill"))
+      |> read_shown()
+    end
   end
 
   defp read_tab(socket), do: read_shown(socket)
@@ -1121,6 +1136,7 @@ defmodule OnticWeb.ProjectLive.Linked do
     }
 
     board = if framed = board_path(instance, slug), do: {:page, framed}
+    backfill = if framed = backfill_path(instance, slug), do: {:page, framed}
 
     [
       {"overview", "Overview", "hero-squares-2x2-mini", base},
@@ -1130,7 +1146,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       {"timeline", "Timeline", Ontic.Icons.of(:time, :mini), base <> "?tab=timeline"},
       {"worktrees", "Worktrees", "hero-share-mini", base <> "?tab=worktrees"},
       {"accounts", "Accounts", "hero-user-group-mini", base <> "?tab=accounts"},
-      {"backfill", "Backfill", "hero-arrow-down-tray-mini", base <> "?tab=backfill"},
+      {"backfill", "Backfill", "hero-arrow-down-tray-mini", backfill || base <> "?tab=backfill"},
       {"handover", "Handover", "hero-arrows-right-left-mini", base <> "?tab=handover"}
     ]
     |> Enum.filter(fn {tab, _label, _icon, _path} -> Map.get(shown?, tab, true) end)
