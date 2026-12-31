@@ -761,6 +761,126 @@ defmodule OnticWeb.Peer.ReadControllerTest do
   end
 
   @tag spec: "ontic.access.req.peer_snapshot_reads"
+  test "a checked pull request that is as before is a 304 with its time, and new for an older reader" do
+    allow!(["work"])
+    id = Ecto.UUID.generate()
+
+    watch =
+      Ontic.Repo.insert!(%Ontic.PrWatcher.Watch{
+        id: id,
+        repo_slug: "acme/kiln",
+        pr_number: 7,
+        target_kind: :agent,
+        target_ref: Ecto.UUID.generate(),
+        domain: :work,
+        status: :active,
+        checks_state: :pending,
+        expires_at: ~U[2027-12-30 12:00:00.000000Z],
+        last_checked_at: ~U[2026-12-30 12:00:00.000000Z]
+      })
+
+    first = read("/peer/v1/snapshot?polls=1")
+    assert [%{"id" => ^id}] = json_response(first, 200)["pr_watches"]
+    [etag] = get_resp_header(first, "etag")
+    [older] = get_resp_header(read("/peer/v1/snapshot"), "etag")
+
+    at = ~U[2026-12-30 12:01:00.000000Z]
+    watch = Ontic.Repo.update!(Ecto.Changeset.change(watch, last_checked_at: at, checks_count: 2))
+    same = read("/peer/v1/snapshot?polls=1", etag)
+    assert same.status == 304
+    [now] = get_resp_header(same, "x-ontic-now")
+    unix = DateTime.to_unix(at, :microsecond)
+    assert %{"polls" => %{"prs" => %{^id => [^unix, _, _, _, 2]}}} = Jason.decode!(now)
+    assert read("/peer/v1/snapshot", older).status == 200
+
+    Ontic.Repo.update!(Ecto.Changeset.change(watch, checks_state: :failure))
+    assert read("/peer/v1/snapshot?polls=1", etag).status == 200
+  end
+
+  @tag spec: "ontic.access.req.peer_snapshot_reads"
+  test "what leaves the domain of a link, or is put away, ends the build at once" do
+    name = :"snapshots-#{System.unique_integer([:positive])}"
+    put_env(OnticWeb.Peer.SnapshotCache, name: name)
+    start_supervised!({OnticWeb.Peer.SnapshotCache, name: name, callers: [self()]})
+    Ontic.TestEnv.put(:change_listener, self())
+    allow!(["work"])
+    u = System.unique_integer([:positive])
+    Ontic.ToolsHelpers.seed!()
+
+    [yard, plan, home] =
+      for {slug, domain} <- [yard: :work, plan: :work, home: :personal] do
+        {:ok, project} =
+          Ontic.Projects.create(:owner, %{slug: "#{slug}-#{u}", name: "#{slug}", domain: domain})
+
+        {:ok, _lead} = Ontic.Projects.Lead.ensure(:owner, project)
+        Ontic.Projects.get(project.id, as: :owner)
+      end
+
+    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "work"}, :work)
+    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "home"}, :personal)
+
+    thread! = fn
+      nil ->
+        attrs = %{title: "Loose", harness: :claude, profile: "work", model: "opus"}
+        {:ok, thread} = Ontic.Threads.create_standalone(attrs, by: :owner)
+        thread
+
+      project ->
+        {:ok, thread} = Ontic.Threads.create(project, %{title: "In #{project.name}"})
+        thread
+    end
+
+    listed? = fn thread ->
+      agents = json_response(read("/peer/v1/snapshot?shared=1"), 200)["agents"]
+      Enum.any?(agents, &(&1["slug"] == thread.id))
+    end
+
+    # What the listener sends after a commit.
+    told = fn ->
+      for _ <- Stream.repeatedly(fn -> :ok end) |> Stream.take_while(fn _ -> tell_change() end),
+          do: :ok
+    end
+
+    changes = [
+      {"a thread that is archived", yard, &Ontic.Threads.archive/1},
+      {"a thread that moves to a personal project", yard,
+       &Ontic.Threads.attach_project(&1, home)},
+      {"a thread that goes to a personal login", nil,
+       &Ontic.Threads.update(&1, %{profile: "home", model: "opus"}, by: :owner)},
+      {"a project that becomes personal", plan,
+       fn _ -> Ontic.Projects.update(:owner, plan, %{domain: :personal}) end},
+      {"a login that is marked personal", nil,
+       fn _ -> Ontic.Domains.set_profile_domain(:owner, {:claude, "work"}, :personal) end}
+    ]
+
+    for {what, project, change} <- changes do
+      thread = thread!.(project)
+      told.()
+      :ok = Ontic.Threads.changed(thread.id)
+      assert listed?.(thread), "before: #{what}"
+      assert {:ok, _} = change.(thread)
+      told.()
+      refute listed?.(thread), what
+    end
+
+    # The owner opens a personal project to the link, and closes it again.
+    thread = thread!.(home)
+    refute listed?.(thread)
+    {:ok, open} = Ontic.Projects.update_autonomy(:owner, home, %{"linked_messages" => true})
+    assert listed?.(thread)
+    {:ok, _} = Ontic.Projects.update_autonomy(:owner, open, %{"linked_messages" => false})
+    refute listed?.(thread)
+  end
+
+  defp tell_change do
+    receive do
+      {:change, id} -> id |> Ontic.Ledger.notice() |> Ontic.Ledger.Listener.publish()
+    after
+      0 -> nil
+    end
+  end
+
+  @tag spec: "ontic.access.req.peer_snapshot_reads"
   test "a shared build crosses no domain, and a closed project is gone with no event" do
     name = :"snapshots-#{System.unique_integer([:positive])}"
     put_env(OnticWeb.Peer.SnapshotCache, name: name)

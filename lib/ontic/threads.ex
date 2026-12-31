@@ -989,10 +989,15 @@ defmodule Ontic.Threads do
   @spec moves_topic() :: String.t()
   def moves_topic, do: Ontic.Env.test_topic("threads:moves")
 
-  @doc "Tells every open thread page that `thread` has another project now."
+  @doc """
+  Tells every open thread page that `thread` has another project now, and every list, since a list
+  can be for one domain alone.
+  """
   @spec moved(Thread.t()) :: :ok | {:error, term()}
-  def moved(%Thread{id: id}),
-    do: Phoenix.PubSub.broadcast(Ontic.PubSub, moves_topic(), {:thread_moved, id})
+  def moved(%Thread{id: id}) do
+    changed(id)
+    Phoenix.PubSub.broadcast(Ontic.PubSub, moves_topic(), {:thread_moved, id})
+  end
 
   defp tucked(id) do
     Phoenix.PubSub.broadcast(Ontic.PubSub, topic(id), {:thread_tucked, id})
@@ -1317,6 +1322,7 @@ defmodule Ontic.Threads do
       |> Thread.changeset(%{picks | service_tier: tier(picks, model)})
       |> sources(opts[:by])
       |> persist(opts[:by])
+      |> tap(&other_login(&1, thread))
     else
       {:harness, nil} ->
         {:error, "Pick Claude, Codex, Antigravity or Grok."}
@@ -1328,6 +1334,14 @@ defmodule Ontic.Threads do
         error
     end
   end
+
+  # A thread in no project can be of the other domain on another login, and then the lists here
+  # and on linked machines have to read it again.
+  defp other_login({:ok, %Thread{id: id} = saved}, %Thread{id: id} = before) do
+    if {saved.harness, saved.profile} != {before.harness, before.profile}, do: changed(id)
+  end
+
+  defp other_login(_new_or_refused, _thread), do: :ok
 
   defp metadata_only?(thread, picks) do
     fields = @picks -- [:title, :description]
@@ -1437,7 +1451,11 @@ defmodule Ontic.Threads do
   end
 
   defp set_archived(thread, at) do
-    thread |> Ecto.Changeset.change(archived_at: at) |> Repo.update()
+    with {:ok, thread} <- thread |> Ecto.Changeset.change(archived_at: at) |> Repo.update() do
+      # Without a live session nothing else says so.
+      changed(thread.id)
+      {:ok, thread}
+    end
   end
 
   # Ends the thread's live session and waits for its process to go, then

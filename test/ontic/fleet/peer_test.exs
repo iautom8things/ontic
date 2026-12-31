@@ -92,11 +92,15 @@ defmodule Ontic.Fleet.PeerTest do
 
       if asked == [~s("one")] do
         conn
-        |> Plug.Conn.put_resp_header("x-ontic-now", ~s({"at":"2026-12-09T12:00:09Z"}))
+        |> Plug.Conn.put_resp_header(
+          "x-ontic-now",
+          ~s({"at":"2026-12-09T12:00:09Z","polls":{"mcpd":1765281609000000,"prs":{}}})
+        )
         |> Plug.Conn.send_resp(304, "")
       else
         FleetStub.snapshot_json(conn, %{
           "at" => "2026-12-09T12:00:00Z",
+          "mcpd" => %{"state" => "connected", "checked_at" => "2026-12-09T12:00:00Z"},
           "waiting" => [%{"id" => "w1"}]
         })
       end
@@ -115,6 +119,8 @@ defmodule Ontic.Fleet.PeerTest do
 
     assert %{status: :online, snapshot: %{"waiting" => [_], "at" => "2026-12-09T12:00:09Z"}} =
              Store.get(name)
+
+    assert Store.get(name).snapshot["mcpd"]["checked_at"] == "2025-12-09T12:00:09.000000Z"
 
     # A tap here took the card away, and there it still waits.
     Store.update(name, &put_in(&1.snapshot["waiting"], []))

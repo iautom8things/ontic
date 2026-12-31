@@ -60,7 +60,19 @@ defmodule OnticWeb.Peer.ReadController do
 
   alias Ontic.{Attention, HostCatalog, Instances, Projects, PrWatcher, Repo, Workers, Worktrees}
   alias Ontic.Agents.{Agent, Icon, Presence}
-  alias Ontic.Fleet.{FactSync, Line, Manager, Outbox, Peer, Remote, SnapshotRest, Store}
+
+  alias Ontic.Fleet.{
+    FactSync,
+    Line,
+    Manager,
+    Outbox,
+    Peer,
+    Remote,
+    SnapshotPolls,
+    SnapshotRest,
+    Store
+  }
+
   alias Ontic.Flows.{Gist, Run, Step}
   alias Ontic.Harness.Models
   alias Ontic.Holds.Hold
@@ -78,6 +90,9 @@ defmodule OnticWeb.Peer.ReadController do
   @artifacts_ms 500
   @heartbeat_ms to_timeout(second: 15)
   @load_ms to_timeout(second: 30)
+  # It can travel inside another header (`Ontic.Fleet.LineRequest`), which holds 10 KB in Base64. A
+  # machine with more to say sends its whole snapshot.
+  @now_bytes 6_000
   # What a worker does now moves with each of its steps.
   @activity_ms 1_500
   @off_threads 200
@@ -93,13 +108,30 @@ defmodule OnticWeb.Peer.ReadController do
   ## Snapshot
 
   def snapshot(conn, params) do
-    {etag, now, body, _pages} = conn |> whose(params) |> shared_build()
+    {hash, polls, still, _pages} = conn |> whose(params) |> shared_build()
+    now = Map.put(load_json(), "at", DateTime.utc_now())
+
+    # An older Ontic does not know the polls, so for it they are a change like any other.
+    {tag, said} =
+      if params["polls"] == "1",
+        do: {hash, Map.put(now, "polls", polls)},
+        else: {hash <> "-" <> digest(polls), now}
+
+    # A weak tag, as the web server compresses no answer with a strong one.
+    etag = ~s(W/"#{tag}")
+    said = Jason.encode!(said)
     conn = put_resp_header(conn, "etag", etag)
 
     # What moves by the second is no part of the tag, so an answer with no body says it.
-    if etag in get_req_header(conn, "if-none-match"),
-      do: conn |> put_resp_header("x-ontic-now", now) |> send_resp(304, ""),
-      else: conn |> put_resp_content_type("application/json") |> send_resp(200, body)
+    if etag in get_req_header(conn, "if-none-match") and byte_size(said) <= @now_bytes,
+      do: conn |> put_resp_header("x-ontic-now", said) |> send_resp(304, ""),
+      else: conn |> put_resp_content_type("application/json") |> send_resp(200, whole(now, still))
+  end
+
+  # The build can be older than its answer, and what moves is as of now.
+  defp whole(now, "{" <> still) do
+    now = now |> Jason.encode!() |> String.trim_trailing("}")
+    [now, ",", still]
   end
 
   @doc "A page of what a snapshot for this key left out."
@@ -112,7 +144,7 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   defp built_page(whose, name) do
-    {_etag, _now, _body, pages} = shared_build(whose)
+    {_hash, _polls, _still, pages} = shared_build(whose)
     with {_name, json} <- List.keyfind(pages, name, 0), do: json
   end
 
@@ -125,7 +157,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp shared_build({focus, key_focus, shared?, _projects} = whose) do
     SnapshotCache.fetch(whose, fn ->
-      {_etag, _now, _body, pages} =
+      {_hash, _polls, _still, pages} =
         built =
         DateTime.utc_now()
         |> build_snapshot(focus, key_focus, shared?)
@@ -143,13 +175,13 @@ defmodule OnticWeb.Peer.ReadController do
     snapshot =
       if pages == [], do: snapshot, else: Map.put(snapshot, "rest", Enum.map(pages, &elem(&1, 0)))
 
-    {now, still} = Map.split(snapshot, Peer.moving())
-    hash = :crypto.hash(:sha256, Jason.encode_to_iodata!(still))
-
-    # A weak tag, as the web server compresses no answer with a strong one.
-    {~s(W/"#{Base.encode16(hash, case: :lower)}"), Jason.encode!(now), Jason.encode!(snapshot),
-     pages}
+    still = Map.drop(snapshot, Peer.moving())
+    {polls, settled} = SnapshotPolls.split(still)
+    {digest(settled), polls, Jason.encode!(still), pages}
   end
+
+  defp digest(term),
+    do: :sha256 |> :crypto.hash(Jason.encode_to_iodata!(term)) |> Base.encode16(case: :lower)
 
   # Which projects are open and what the owner shares, read for each request. So what was
   # closed is in no shared build, whether an event told of it or not.
