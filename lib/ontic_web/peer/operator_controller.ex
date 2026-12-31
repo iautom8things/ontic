@@ -790,7 +790,7 @@ defmodule OnticWeb.Peer.OperatorController do
   defp read_usage(conn, thread) do
     domains = conn.assigns[:peer_domains] || []
 
-    if not opened?(conn) do
+    if steps?(conn) do
       Task.Supervisor.async_nolink(Ontic.Usage.Tasks, fn ->
         RemoteUsage.json(thread, domains)
       end).ref
@@ -1300,14 +1300,12 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # What an opened thread does not say (`RemoteThread.opened_json/3`).
   defp how_it_does(conn, thread, id) do
-    if opened?(conn) do
-      %{"health" => nil, "commands" => nil}
-    else
-      %{
-        "health" => RemoteHealth.json(thread, RemoteThread.session(thread, id), Scope.one(conn)),
-        "commands" => RemoteHealth.commands_json(thread, id)
-      }
-    end
+    health =
+      if steps?(conn),
+        do: RemoteHealth.json(thread, RemoteThread.session(thread, id), Scope.reach(conn))
+
+    commands = if not opened?(conn), do: RemoteHealth.commands_json(thread, id)
+    %{"health" => health, "commands" => commands}
   end
 
   defp maybe_health(conn, s) do
@@ -2078,11 +2076,9 @@ defmodule OnticWeb.Peer.OperatorController do
       case Act.run(thread, act, params, conn.assigns.peer_domains) do
         {:ok, %Ontic.Threads.Thread{} = record} ->
           one = Scope.one(conn)
-
-          json(
-            conn,
-            Map.merge(%{"record" => Act.json(record, one)}, was(act, thread.record, one))
-          )
+          saved = Act.json(record, one)
+          saved = if opened?(conn), do: RemoteThread.opened_record(saved, :full), else: saved
+          json(conn, Map.merge(%{"record" => saved}, was(act, thread.record, one)))
 
         {:ok, %Ontic.Agents.Agent{} = agent} ->
           json(conn, %{"chat" => Act.chat_json(agent)})

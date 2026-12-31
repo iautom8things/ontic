@@ -26,7 +26,15 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
   alias Ontic.Worktrees.Diff
   alias OnticWeb.AgentRouter
-  alias OnticWeb.Peer.{OperatorController, Scope, ThreadFilesController, ThreadTabsController}
+
+  alias OnticWeb.Peer.{
+    OperatorController,
+    RowController,
+    Scope,
+    ThreadFilesController,
+    ThreadTabsController
+  }
+
   alias OnticWeb.ThreadLive.Remote
 
   setup do
@@ -207,8 +215,12 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
     steps = [{ThreadTabsController, :compaction}, {ThreadFilesController, :marks} | steps]
 
+    acts =
+      for action <- ~w(thread_permission thread_switch thread_end)a,
+          do: {OperatorController, action}
+
     assert passed([thread.id, c.pm.slug], [other.id, c.clerk.slug], :full) ==
-             Enum.sort(messages ++ files ++ steps)
+             Enum.sort(messages ++ files ++ steps ++ [{RowController, :act} | acts])
   end
 
   defp passed(open, closed, shares) do
@@ -226,7 +238,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
   end
 
   # The plug alone, so nothing that passes runs.
-  defp passes?(verb, path, slug, parts, shares \\ :messages) do
+  defp passes?(verb, path, slug, parts, shares) do
     path =
       Regex.replace(~r/:(\w+)/, path, fn _all, part ->
         Map.get(Map.put(parts, "slug", slug), part, "x-1")
@@ -252,13 +264,19 @@ defmodule OnticWeb.Peer.SharedProjectTest do
               attach_project rename suggest_name restore_name settle unsettle snooze wake archive
               unarchive chat_settle chat_snooze something_new)
 
-    open =
-      Enum.filter(
-        acts,
-        &passes?(:post, thread_path(":slug", "/act/:act"), thread.id, %{"act" => &1})
-      )
+    path = thread_path(":slug", "/act/:act")
 
-    assert open == ~w(read send_now take_back find)
+    open = fn level ->
+      Enum.filter(acts, &passes?(:post, path, thread.id, %{"act" => &1}, level))
+    end
+
+    assert open.(:messages) == ~w(read send_now take_back find)
+    assert open.(:files) == open.(:messages)
+
+    # Nothing moves it to a project or a folder, and its memory and side chat stay here.
+    assert acts -- open.(:full) ==
+             ~w(inspector decide remember undo_saved side_ask side_close place place_pick
+                projects attach_project something_new)
 
     refused = call(:post, thread_path(thread.id, "/act/projects"))
     assert %{"error" => "Do that on " <> _} = json_response(refused, 403)
@@ -591,6 +609,78 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       refute told.(& &1["capabilities"]["shared_starts"])
     end
 
+    test "names, shelves, pins and ends a thread, and moves it nowhere", c do
+      act = &call(:post, thread_path(c.thread.id, "/act/#{&1}"), &2)
+      page = call(:get, thread_path(c.thread.id)) |> json_response(200)
+      assert %{"whole" => true, "permission" => "run_free", "record" => record} = page["thread"]
+      refute Map.has_key?(record, "folder") or Map.has_key?(record, "project_id")
+
+      renamed = json_response(act.("rename", %{"title" => "Beds"}), 200)["record"]
+      assert %{"title" => "Beds", "title_source" => _, "description" => nil} = renamed
+      refute Map.has_key?(renamed, "folder") or Map.has_key?(renamed, "project_id")
+
+      for {name, field} <- [settle: "settled_at", archive: "archived_at"] do
+        assert json_response(act.(name, %{}), 200)["record"][field]
+        refute json_response(act.("un#{name}", %{}), 200)["record"][field]
+      end
+
+      assert call(:post, "/peer/v1/operator/rows/#{c.thread.id}/pin").status == 200
+      assert Threads.get(c.thread.id).pinned_at
+
+      assert %{"outcome" => "idle"} =
+               json_response(call(:post, thread_path(c.thread.id, "/end")), 200)
+
+      assert %{"sessions" => 1} = json_response(act.("whole_usage", %{}), 200)
+
+      for name <- ~w(projects attach_project place),
+          do: assert(act.(name, %{}).status == 403, name)
+
+      closed = thread!(c.closed, c.clerk, "Another plan")
+
+      assert call(:post, thread_path(closed.id, "/act/rename"), %{"title" => "Beds"}).status ==
+               403
+
+      allow!(["work"], %{shared_projects: "files"})
+      assert act.("rename", %{"title" => "Beds"}).status == 403
+      assert call(:post, "/peer/v1/operator/rows/#{c.thread.id}/pin").status == 403
+    end
+
+    test "sets how free the agent is, and switches to logins of the link alone", c do
+      {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "alder"}, :personal)
+      ask = call(:post, thread_path(c.thread.id, "/permission"), %{"permission" => "ask"})
+      assert %{"permission" => "ask"} = json_response(ask, 200)
+      assert Threads.get(c.thread.id).permission == :ask
+
+      switch =
+        &call(:post, thread_path(c.thread.id, "/switch"), %{"pick" => "claude:#{&1}:sonnet"})
+
+      assert json_response(switch.("alder"), 422)["error"] =~ "This link is for Work only"
+      assert %{"outcome" => "switched"} = json_response(switch.("work"), 200)
+      assert %{profile: "work", model: "sonnet"} = Threads.get(c.thread.id)
+
+      # What the owner picked here on a login of the other domain is not named there.
+      {:ok, _} = Threads.update(Threads.get(c.thread.id), %{profile: "alder"}, by: :owner)
+      page = call(:get, thread_path(c.thread.id))
+      assert %{"profile" => nil, "switch" => %{}} = json_response(page, 200)["thread"]
+      refute page.resp_body =~ "alder"
+    end
+
+    test "runs a turn that ended early again, on a login of the link", c do
+      {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "alder"}, :personal)
+
+      c.asker
+      |> Ecto.Changeset.change(status: :ended, end_reason: :crashed, ended_at: DateTime.utc_now())
+      |> Repo.update!()
+
+      page = call(:get, thread_path(c.thread.id)) |> json_response(200)
+      assert %{"reason" => "crashed", "retryable" => true} = page["ended"]
+      act = &call(:post, thread_path(c.thread.id, "/act/#{&1}"), &2)
+      answer = act.("retry_list", %{})
+      assert is_list(json_response(answer, 200)["allowed"])
+      refute answer.resp_body =~ "alder"
+      assert act.("retry", %{"pair" => "claude:alder"}).status == 422
+    end
+
     test "opens the thread of a helper, and none that works for a closed project", c do
       open = helper!(c, "Measures the wall", c.opened)
       closed = helper!(c, "Quillfeather helper", c.closed)
@@ -676,7 +766,11 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     allow!(["work"], %{shared_projects: "full"})
     id = start!(c.pm)
     stream = stream!(c.pm.slug)
-    assert sent_until("event: page") =~ ~s("shared":true)
+    page = sent_until("event: page")
+    assert page =~ ~s("shared":true)
+    assert page =~ ~s("mode":)
+    assert page =~ ~s("health":{)
+    refute page =~ ~s("commands")
 
     work = %{work_id: "w-1", kind: :subagent, name: "Beds import", summary: "It says so"}
     stamped = %{seq: 1_000, at: DateTime.utc_now(), event: {:work_started, work}}
