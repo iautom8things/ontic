@@ -6,7 +6,7 @@ defmodule OnticWeb.LinkedWorktrees do
   serves. `read/2` and `act/4` ask it from the other side. No path of this machine crosses the
   link: a worktree goes by an id made from its path, and by its folder beside the main checkout.
   """
-  alias Ontic.{Domains, Projects, Repo, Threads, Worktrees}
+  alias Ontic.{Domains, Instances, Projects, Repo, Threads, Worktrees}
   alias Ontic.Agents.Icon
   alias Ontic.Fleet.Remote
   alias Ontic.Worktrees.{Inventory, Status}
@@ -127,8 +127,13 @@ defmodule OnticWeb.LinkedWorktrees do
     end
   end
 
-  # What git says names folders in full.
-  defp plain(text, repo), do: String.replace(text, Path.dirname(repo) <> "/", "")
+  # What git or a setup script says names folders in full, also ones outside the repo, such as a
+  # home folder. Beside the main checkout a folder keeps its place, any other path its last name.
+  defp plain(text, repo) do
+    text = String.replace(text, ["file://", Path.dirname(repo) <> "/"], "")
+    text = Regex.replace(~r{(?<=['"“])~?/[^'"”\n]+(?=['"”])}u, text, &Path.basename/1)
+    Regex.replace(~r{(?<![\w./])~?(?:/[^\s/'"“”:,;]+)+/?}u, text, &Path.basename/1)
+  end
 
   @doc """
   Does what the owner tapped on another machine. `thread` opens a thread in the worktree `id`,
@@ -198,7 +203,7 @@ defmodule OnticWeb.LinkedWorktrees do
              nil <- Domains.link_refusal(only, {thread.harness, thread.profile}) do
           {:ok, thread}
         else
-          words when is_binary(words) -> {:error, words}
+          words when is_binary(words) -> {:error, login()}
           error -> error
         end
       end)
@@ -220,6 +225,12 @@ defmodule OnticWeb.LinkedWorktrees do
       {:error, reason} ->
         {:error, Shell.thread_error(reason)}
     end
+  end
+
+  # Nobody can pick a login here, and its name stays on this machine.
+  defp login do
+    "This project starts its threads with a login that this link may not use. " <>
+      "Change that login, or start the thread, on #{Instances.name()}."
   end
 
   ## The machine that asks

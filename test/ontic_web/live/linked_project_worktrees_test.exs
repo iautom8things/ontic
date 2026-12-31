@@ -175,11 +175,18 @@ defmodule OnticWeb.LinkedProjectWorktreesTest do
     assert has_element?(view, "#worktree-pending-#{thread.id}", "Setting up")
 
     # That machine does not tell this page, which asks again by itself.
-    failed = "Ontic could not make #{Path.dirname(c.repo)}/app-feat-new."
+    failed =
+      "Ontic could not make #{Path.dirname(c.repo)}/app-feat-new. /opt/far away/x said: " <>
+        "no '/opt/far away/tools', PATH=/opt/far/bin:~/.far/lib, see https://example.com/a/b"
+
     {:ok, _} = Threads.worktree_made(thread, {:error, failed})
     send(view.pid, :read_linked_worktrees)
     settle(view)
     assert has_element?(view, "#worktree-failed-#{thread.id}", "could not make app-feat-new.")
+    words = view |> element("#worktree-failed-#{thread.id}") |> render()
+    assert words =~ "PATH=bin:lib, see https://example.com/a/b"
+    assert words =~ "tools"
+    refute words =~ "/opt"
     refute has_element?(view, "#worktree-failed-#{thread.id}-diagnose")
     press(view, "#worktree-archive-#{thread.id}")
     refute has_element?(view, "#worktree-failed-#{thread.id}")
@@ -244,6 +251,20 @@ defmodule OnticWeb.LinkedProjectWorktreesTest do
     assert Repo.reload!(hidden).status == :idle
     assert git_calls(log) == []
     assert {:error, _gone} = LinkedWorktrees.run(slug, %{remove | "id" => c.feat}, only)
+  end
+
+  test "a thread on a login the link may not use is not made, and the page says what to do", c do
+    annex!(c.project)
+    view = there!(c.conn, c.project)
+    {:ok, _pm} = Ontic.Agents.update(:owner, c.pm, %{profile: "work"}, c.pm.version)
+    before = length(Threads.list_for_project(c.project))
+
+    view |> form("#worktree-new", worktree: %{branch: "feat/new"}) |> render_submit()
+    settle(view)
+    said = view |> element("#worktree-new-refused") |> render()
+    assert said =~ "starts its threads with a login that this link may not use"
+    refute said =~ "Name a"
+    assert length(Threads.list_for_project(c.project)) == before
   end
 
   test "what that machine does not show any more leaves the tab", c do
