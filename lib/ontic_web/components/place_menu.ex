@@ -16,10 +16,9 @@ defmodule OnticWeb.PlaceMenu do
   import OnticWeb.ThreadComponents, only: [switch_trigger: 0]
 
   alias Ontic.Fleet.Remote, as: Fleet
-  alias Ontic.Fleet.Store
   alias Ontic.Jobs.ThreadAway
   alias Ontic.Projects.{AddThere, Clones}
-  alias Ontic.Threads.{Away, Place}
+  alias Ontic.Threads.{Away, Place, There}
   alias OnticWeb.Glyphs
   alias OnticWeb.ThreadLive.{Act, Entries, PlaceAct, Thread}
 
@@ -296,51 +295,6 @@ defmodule OnticWeb.PlaceMenu do
 
   defp go(%{assigns: %{pick: pick}} = socket), do: ask(socket, "place_go", pick)
 
-  # Every linked machine, the thread's own first, each with the project the thread would go on
-  # in there, or why it cannot go. One that only connects to this machine cannot take it either:
-  # a move goes over a link that this machine opens.
-  defp machines(%{machine: own, project: project}, domain) do
-    projects = if project, do: Fleet.same_project(own, project.slug), else: %{}
-
-    peers =
-      for peer <- Store.list(),
-          connects? <- [Ontic.Instances.connects?(peer)],
-          connects? or Store.opens?(peer),
-          do: {peer.name, connects?, if(not connects?, do: closed(peer, domain))}
-
-    shut = for {name, connects?, why} <- peers, connects? or why != nil, do: name
-
-    for {name, connects?, why} <- [{Ontic.Instances.name(), false, nil} | peers] do
-      there = if project, do: Map.get(projects, name, :older), else: {:ok, nil}
-      why = if name != own and not connects?, do: why || refused(there, project)
-
-      %{
-        name: name,
-        connects?: connects?,
-        why: why,
-        add: nil,
-        notes: [],
-        asks?: why != nil and there == :none and name not in shut,
-        takes?: name != own and not connects? and why == nil,
-        project: with({:ok, project} <- there, do: project, else: (_none -> nil))
-      }
-    end
-    |> Enum.sort_by(&(&1.name != own))
-  end
-
-  defp closed(peer, domain) do
-    cond do
-      Fleet.down?(peer) -> "Cannot be reached now"
-      domain in ["" | Enum.map(peer.allowed_domains, &to_string/1)] -> nil
-      true -> "Takes no #{domain} threads"
-    end
-  end
-
-  defp refused({:ok, _project}, _own), do: nil
-  defp refused(:none, own), do: "Does not have #{own.name}"
-  defp refused(:older, _own), do: "Needs a newer Ontic to say which projects it has"
-  defp refused(:unknown, own), do: "Ontic could not read which repo #{own.name} is of"
-
   defp open_folders(socket, target),
     do:
       socket
@@ -411,7 +365,9 @@ defmodule OnticWeb.PlaceMenu do
 
   defp answered("place", {:ok, place}, socket) do
     # An older Ontic does not say the domain, and refuses what the link is not for.
-    machines = machines(socket.assigns, place["domain"] || "")
+    machines =
+      There.machines(socket.assigns.machine, socket.assigns.project, place["domain"] || "")
+
     asked = Map.take(socket.assigns, [:machine, :instance, :slug, :project])
 
     for %{asks?: true, name: to} <- machines, reduce: socket do
