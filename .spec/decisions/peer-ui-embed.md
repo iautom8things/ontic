@@ -1,0 +1,128 @@
+---
+id: ontic.decision.peer_ui_embed
+status: accepted
+date: 2026-12-31
+affects:
+  - ontic.access
+  - ontic.platform
+  - ontic.web.shell
+  - ontic.web.project
+  - ontic.studio
+  - ontic.backfill
+---
+
+# A setup page of a linked machine opens inside Ontic here
+
+Nothing of this runs yet. A trial with two linked installs did, in Chromium and in WebKit: the page, a save, links, and a restart of the other machine.
+
+## Context
+
+ontic.decision.linked_views_tier1 says which pages are the setup of one machine, and that a link for the whole machine reaches them through one embed. This record says how the embed works and which links get it.
+
+The examples call the machine in front of the owner "here" and the one whose page is shown "annex".
+
+## Decision
+
+### Which links
+
+annex shows its pages here only when all of this holds:
+
+- Its entry for this machine in `peers.json` has `whole_machine` (ontic.decision.one_shared_project).
+- The link hides nothing of annex. A setup page names every login and project, and nothing in it is filtered. A link for one domain can manage annex while annex holds things of the other one, and such a link does not get the page.
+- annex is not a machine for work alone, unless this machine is one too. Each request says which domains this machine serves.
+
+annex checks this on every request, and every 15 seconds for an open socket. A link with the share level `full` and no flag gets nothing. This machine does not offer what annex would refuse.
+
+### The way
+
+1. The owner opens `/instances/annex/setup/settings`. It is a page of this Ontic with its rail, the name of the machine and one frame.
+2. The frame loads `/peer-ui/annex/settings` from this Ontic. So it has the same address and the same sign-in here, on the phone too.
+3. This Ontic checks the owner's sign-in and passes the request to `/peer/v1/page/settings` on annex, through the tunnel of the link and with its operator key.
+4. annex answers with the page it has for itself, without rail, tab bar, search and the sheets of the shell. Toasts stay.
+
+annex has an endpoint of its own for this, with a router that knows the setup pages and nothing else. It opens no port. The agent endpoint hands requests to it after the check of the key. That endpoint tells a page that it is in a frame, so no `?embed=1` has to follow each link.
+
+`/peer-ui` opened outside a frame leads to the page around it.
+
+### Prefix
+
+In Phoenix a prefix belongs to an endpoint, and `~p` takes the endpoint it was compiled with. A prefix for one request does not reach the links of a page. So:
+
+- The new endpoint has `/peer-ui/<name of annex>` as its path. LiveView then finds its routes under it.
+- `~p` asks one small module for paths. It answers with the prefix in a process that serves the new endpoint, and as today in every other one.
+- `app.js` reads the prefix from the page for its sockets and for `/up`.
+
+A path written as a plain string gets no prefix there. The function for links below adds it.
+
+### Live socket and uploads
+
+A page has two sockets, `/live` and `/live/uploads`. This Ontic accepts each one under the prefix, checks its origin and the owner's sign-in, and opens a second one to annex. It passes frame by frame and reads the next one only when the last one is written. So a slow tunnel slows an upload and fills no memory. When annex closes a socket, the browser gets the code that annex sent, and 1012 when the way there broke. On 1000 LiveView loads the page again, and what was typed would be lost. A file goes to annex and is never stored here.
+
+They use connections of their own and do not wait behind the calls of the link.
+
+### Assets
+
+Styles, scripts and pictures come from annex under the prefix, so a page always runs with the script of its own release. Their names hold a digest, and the browser keeps them.
+
+### Links in the page
+
+- A link to another setup page of annex stays in the frame, and the address of the page around it follows. Reload and Back work.
+- A link to a daily view, such as a thread, opens the built-in page of this Ontic for annex.
+- A link to anything else of annex says that it opens on annex.
+- A link to a website opens a new tab.
+
+One function in `app.js` decides this, for a tap and for a move the server asks for. Inside a frame this Ontic never answers with one of its own pages, so a missed link cannot show this machine's thread as one of annex.
+
+A framed page shows no third machine. The parts that list linked machines are left out.
+
+### Token
+
+annex signs a token that names the link and the time. The browser holds it as a cookie that no script can read, only for `/peer-ui/annex`. It is also the session of the framed page.
+
+- **Start.** The first page gets it. The request needs the operator key, the three conditions above and the owner's sign-in here.
+- **Life.** 15 minutes. The page around the frame renews it every five minutes and before the frame connects again.
+- **End.** It is worth nothing without the operator key of the same link. Sign-out here closes the sockets at once. When annex takes the flag away or removes the link, the next request is refused and an open socket closes within 15 seconds.
+
+This Ontic passes no other cookie to annex and takes no other one from it. annex makes no sign-in of the owner for it.
+
+### When annex goes away
+
+The page around the frame says what happened, since it still runs. The frame tells it when its socket goes and comes, as the state of the link follows only later. The frame shows no banner of its own.
+
+- **Asleep or no network.** "annex does not answer. It opens again by itself." The frame stays, dimmed and closed to taps, with what was typed. When annex is back, it connects again.
+- **annex restarts.** "annex is restarting." The rest is the same.
+- **Away from the start.** The same line and Try again, with no frame.
+- **The flag is gone.** "This machine does not manage annex any more." The frame goes.
+- **An older Ontic there.** "Update annex to open its settings here." `Ontic.Fleet.Protocol` gets a step for it.
+
+### A machine that only connects in
+
+It does not work there. What annex holds open to this machine carries single reads, and a page needs a socket in both directions. The page says "annex only connects to this machine, so its setup pages do not open here. Open them on annex."
+
+### Order
+
+1. Settings. A copy of it exists here to compare with.
+2. Its neighbours: logins of services, updates and domains.
+3. Studio.
+4. GitHub accounts and the forms that sign in a command line login. They are sheets today and first need an address of their own.
+5. Backfill and the board mirror. They are tabs of a project and need one too. Backfill brings the first upload.
+
+Look and shortcuts stay out. They are about the screen in front of the owner.
+
+## Decided against
+
+- **An address of its own for the frame**, as Open preview has. It needs no prefix. But it works only at localhost, so never on the phone, and Safari and the Mac app keep no cookies for a frame of another address.
+- **Changing the links in the answer on the way.** This Ontic would have to read the HTML and every message of the socket, for each release of annex.
+- **The browser port of annex.** The key of the link opens only the agent port, and annex would need a sign-in of the owner.
+- **The embed for every link, with parts hidden.** Every setup page would need a filter, and one that is missing shows a login of the other domain.
+- **Carrying a socket over the connection that annex opened.** It is a second transport with its own flow control, for pages that somebody opens once a month.
+
+## Consequences
+
+The page looks as in the release of annex, and not as in the one here.
+
+The Mac app was not part of the trial. WebKit is its engine, but the app itself still has to show such a page.
+
+The script of annex runs with the address of this Ontic, so it could do here what the owner can. The owner's machines trust each other. This record adds no wall between them.
+
+A machine for work alone that is managed from a mixed one gets no embed. Its copies of setup pages here stay, and get no new fields.
