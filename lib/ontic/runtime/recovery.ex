@@ -66,9 +66,10 @@ defmodule Ontic.Runtime.Recovery do
 
   require Logger
 
-  alias Ontic.{Harness, Helpers, Repo, Runtime}
+  alias Ontic.{Context, Domains, Harness, Helpers, Repo, Runtime}
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.{Health, ShipReceipt}
+  alias Ontic.Projects.Project
   alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Records}
   alias Ontic.Runtime.Recovery.{Background, Report}
   alias Ontic.Runtime.Session.Core
@@ -78,6 +79,8 @@ defmodule Ontic.Runtime.Recovery do
   @continue "Ontic restarted during your last turn. Continue where you left off."
   @boot_retries 5
   @boot_backoff_ms 200
+  # No start waits longer than this for the facts, but for the one read that is under way.
+  @facts_ms 10_000
 
   @doc false
   def child_spec(_arg) do
@@ -192,6 +195,7 @@ defmodule Ontic.Runtime.Recovery do
     # Ended seats need delivery only. Never reap their old workdirs again.
     {ended, live} = Enum.split_with(rows, &Session.ended?/1)
     run_phase(:report, fn -> live |> Enum.filter(&worked?/1) |> Report.begin() end)
+    run_phase(:read_facts, fn -> read_facts(live) end)
     recovered = run(live, launcher, isolate?: true)
 
     settled =
@@ -220,6 +224,23 @@ defmodule Ontic.Runtime.Recovery do
     run_phase(:watches_reconcile, fn -> Ontic.Watches.Reconcile.boot(reconcile_opts) end)
     run_phase(:poller_mark_dirty, fn -> Poller.mark_sessions_dirty() end)
     recovered ++ settled ++ answers
+  end
+
+  # Each agent that goes on reads the facts of its project for its first turn. After a restart
+  # those pages are on the disk alone, and all agents together keep the disk busy for many
+  # seconds. So Ontic reads them once before the first one starts.
+  defp read_facts(rows) do
+    until = System.monotonic_time(:millisecond) + @facts_ms
+    now = DateTime.utc_now()
+
+    places = for %{project_id: "" <> id} = row <- rows, uniq: true, do: {id, Domains.reads(row)}
+
+    for {id, domain} <- places,
+        System.monotonic_time(:millisecond) < until,
+        project = Repo.get(Project, id),
+        do: Context.claims(project, domain, now)
+
+    :ok
   end
 
   defp run_phase(name, fun, default \\ :ok) do
