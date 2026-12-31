@@ -182,6 +182,30 @@ defmodule OnticWeb.LinkedAnsweredCardsTest do
     refute has_element?(there, "#item-missing")
   end
 
+  @tag spec: "ontic.web.threads.req.linked_refs"
+  test "a card that a message names says its answer over the link and opens in its thread there",
+       %{conn: conn, id: id, row: row} do
+    hold = row |> decision!("Rounding") |> decide!("Only the total")
+    now = DateTime.to_iso8601(DateTime.utc_now())
+
+    FakeHarness.put_env(FakeHarness,
+      history: [
+        %{message_id: "q1", role: :user, text: "Which one?", tools: [], at: now},
+        %{message_id: "a1", role: :assistant, text: "See #{hold.ref}.", tools: [], at: now}
+      ]
+    )
+
+    Runtime.end_session(id)
+
+    {:ok, there, _html} = live(conn, @path)
+    link = "#entries a[data-entity=card][href='#{@path}?item=#{hold.ref}']"
+    shows(there, link <> " .md-entity-title", "Rounding")
+    shows(there, link <> " .md-entity-meta", "#{hold.ref}, Only the total")
+
+    {:ok, opened, _html} = live(conn, "#{@path}?item=#{hold.ref}")
+    shows(opened, marker(hold), "Only the total")
+  end
+
   @tag spec: "ontic.web.threads.req.settled_decision"
   test "it shows what was asked and chosen, here and over the link, and opens its picture there",
        %{conn: conn, id: id, row: row} do

@@ -28,21 +28,59 @@ defmodule OnticWeb.CardLinks do
           state: String.t()
         }
 
-  @doc "The refs in a text, as {start, length, key}."
-  @spec scan(String.t()) :: [{non_neg_integer(), pos_integer(), key()}]
-  def scan(text) do
-    if String.contains?(text, "h-"),
-      do:
-        for(
-          [{at, size}] <- Regex.scan(@ref, text, return: :index),
-          do: {at, size, binary_part(text, at, size)}
-        ),
-      else: []
-  end
+  # Every machine counts its own cards, so one named beside a ref says whose card it is.
+  @before ~r/([\w-]+)(?:['’]s|:)?\s+\z/u
+  @behind ~r/\A\s+(?:on|at)\s+(?:([\w-]+)|\z)/
+
+  @doc """
+  The refs in a text that mean a card of this machine, as {start, length, key}. `machines` holds
+  the names of the others as `{:machine, name}` keys. A ref with one of them right before it, or
+  behind it after "on" or "at", is left out. So is one whose "on" ends the text, since what
+  follows in bold or in code can be such a name.
+  """
+  @spec scan(String.t(), map()) :: [{non_neg_integer(), pos_integer(), key()}]
+  def scan(text, machines \\ %{}),
+    do: for({at, size, key, false} <- refs(text, machines), do: {at, size, key})
 
   @doc "Every ref that `text` may name."
   @spec keys(String.t()) :: [key()]
-  def keys(text), do: Enum.uniq(for {_at, _size, key} <- scan(text), do: key)
+  def keys(text), do: Enum.uniq(for {_at, _size, key, _away?} <- refs(text, %{}), do: key)
+
+  @doc "The refs that `text` gives to another machine at least once."
+  @spec away(String.t(), map()) :: [key()]
+  def away(text, machines),
+    do: Enum.uniq(for {_at, _size, key, true} <- refs(text, machines), do: key)
+
+  defp refs(text, machines) do
+    if String.contains?(text, "h-") do
+      for [{at, size}] <- Regex.scan(@ref, text, return: :index) do
+        ends = at + size
+        behind = binary_part(text, ends, byte_size(text) - ends)
+        {at, size, binary_part(text, at, size), away?(binary_part(text, 0, at), behind, machines)}
+      end
+    else
+      []
+    end
+  end
+
+  defp away?(_before, _behind, machines) when machines == %{}, do: false
+
+  defp away?(before, behind, machines) do
+    case Regex.run(@behind, behind) do
+      [_on] -> true
+      [_on, name] -> machine?(name, machines) or named_before?(before, machines)
+      nil -> named_before?(before, machines)
+    end
+  end
+
+  defp named_before?(before, machines) do
+    case Regex.run(@before, before) do
+      [_all, name] -> machine?(name, machines)
+      nil -> false
+    end
+  end
+
+  defp machine?(name, machines), do: is_map_key(machines, {:machine, String.downcase(name)})
 
   @doc "The decision card of each of `keys`, nil for a ref that names none."
   @spec find([key()]) :: %{key() => card() | nil}

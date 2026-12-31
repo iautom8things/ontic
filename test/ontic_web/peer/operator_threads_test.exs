@@ -29,7 +29,16 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   alias Ontic.Threads.Move
   alias Ontic.Workers.{Commitment, Worker}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
-  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteFact, RemoteTabs, RemoteUsage, SentCalls}
+
+  alias OnticWeb.ThreadLive.{
+    RemoteActivity,
+    RemoteFact,
+    RemoteHolds,
+    RemoteTabs,
+    RemoteUsage,
+    SentCalls
+  }
+
   alias OnticWeb.ThreadLive.Thread
 
   @threads "/peer/v1/operator/threads/"
@@ -1703,6 +1712,95 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     keys = for id <- [work.id, personal.id], do: {:uuid, id}
     assert [%{"name" => "Release notes"}] = OnticWeb.ThreadLive.RemoteNames.of(keys, :work)
     assert OnticWeb.ThreadLive.RemoteNames.of(keys, :none) == []
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_refs"
+  @tag spec: "ontic.access.req.shared_project"
+  test "a message goes out with the cards and pull requests the link may see", %{s: s} do
+    garden = Ontic.ToolsHelpers.env_project!()
+    {:ok, garden} = Ontic.Projects.update(:owner, garden, %{repo_key: "larkspur/beds"})
+
+    {:ok, %{agent: pm}} =
+      Agents.create(:owner, %{
+        slug: "beds-pm",
+        name: "Beds PM",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :ask,
+        project_id: garden.id
+      })
+
+    ask = fn agent, project, topic ->
+      row = %{
+        agent_id: agent.id,
+        session_id: session!(agent, %{project_id: project.id}).id,
+        project_id: project.id,
+        turn: 1
+      }
+
+      {:ok, hold} =
+        Ontic.Holds.open_decision_ask(row, %{
+          topic: topic,
+          question: "Shall I?",
+          options: [%{"label" => "Yes"}]
+        })
+
+      hold
+    end
+
+    work = ask.(s.pm, s.triage, "Refund amount")
+    personal = ask.(pm, garden, "Seed list")
+
+    Repo.insert!(%Ontic.PrWatcher.Watch{
+      repo_slug: "larkspur/beds",
+      pr_number: 7,
+      domain: :personal,
+      target_kind: :agent,
+      target_ref: pm.id,
+      status: :merged,
+      details: %{"title" => "Dig the beds"},
+      expires_at: DateTime.add(DateTime.utc_now(), 7, :day)
+    })
+
+    text = "#{work.ref}, #{personal.ref} and #7"
+    page = %{"type" => "agent", "text" => text, "done" => true}
+
+    read = fn focus ->
+      {[entry], _known} = RemoteThread.with_facts([page], focus, %{repo: garden.repo_key})
+      Map.new(entry["names"], &{&1["name"], {&1["state"], &1["thread"], &1["domain"]}})
+    end
+
+    works = %{"Refund amount" => {"waits for you", "triage-pm", :work}}
+
+    personals = %{
+      "Seed list" => {"waits for you", "beds-pm", :personal},
+      "Dig the beds" => {"merged", nil, :personal}
+    }
+
+    assert read.(:work) == works
+    assert read.(:personal) == personals
+    assert read.(:all) == Map.merge(works, personals)
+    assert read.(:none) == %{}
+    assert RemoteHolds.opened_card(Thread.load("beds-pm"), personal.ref, :work) == nil
+
+    # Once the owner opens the project to the link, they show as its thread does.
+    {:ok, _} = Ontic.Projects.update_autonomy(:owner, garden, %{"linked_messages" => true})
+
+    assert read.(:work) ==
+             Map.merge(works, %{
+               "Seed list" => {"waits for you", "beds-pm", nil},
+               "Dig the beds" => {"merged", nil, nil}
+             })
+
+    assert %{"item" => %{}} =
+             RemoteHolds.opened_card(Thread.load("beds-pm"), personal.ref, :work)
+
+    names = [%{"kind" => :project, "name" => "Beds"}, %{"kind" => :card, "name" => "Seed list"}]
+    entry = Map.merge(page, %{"id" => "a", "names" => names})
+    assert %{"entries" => [told]} = RemoteThread.opened_json("entries", %{"entries" => [entry]})
+    assert [%{"name" => "Seed list"}] = told["names"]
   end
 
   @tag spec: "ontic.web.shell.req.annotation_send"

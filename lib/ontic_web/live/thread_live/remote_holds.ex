@@ -15,6 +15,7 @@ defmodule OnticWeb.ThreadLive.RemoteHolds do
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Holds.Hold
+  alias Ontic.Projects.Shared
   alias Ontic.{Repo, Runtime}
   alias Ontic.Sessions.Session
   alias OnticWeb.DomainFocus
@@ -58,6 +59,18 @@ defmodule OnticWeb.ThreadLive.RemoteHolds do
   @spec card(Thread.t(), String.t(), atom()) :: map() | nil
   def card(thread, ref, only) do
     thread |> Thread.hold(ref) |> List.wrap() |> cards(thread, only) |> List.first()
+  end
+
+  @doc """
+  The decision card `ref` of a `thread` whose project the owner opened to a link for `only`, answered
+  or not, or nil when it stays here (`OnticWeb.Peer.Scope.opened_rows/2`).
+  """
+  @spec opened_card(Thread.t(), String.t(), atom()) :: map() | nil
+  def opened_card(thread, ref, only) do
+    with %Hold{kind: :decision_ask, id: id} = hold <- Thread.hold(thread, ref),
+         %{^id => item} <- ReadController.holds_json([hold], only, Shared.with_link(only)),
+         do: held_json(hold, item),
+         else: (_stays_here -> nil)
   end
 
   @doc "What waits in `thread` now, by id, for `changed/3`."
@@ -122,10 +135,12 @@ defmodule OnticWeb.ThreadLive.RemoteHolds do
   defp cards(holds, thread, only) do
     items = items(holds, thread, only)
 
-    for hold <- holds, item = items[hold.id] do
-      entry = Entries.hold_entry(hold)
-      %{"id" => entry.id, "type" => "held", "at" => entry.at, "item" => item}
-    end
+    for hold <- holds, item = items[hold.id], do: held_json(hold, item)
+  end
+
+  defp held_json(hold, item) do
+    entry = Entries.hold_entry(hold)
+    %{"id" => entry.id, "type" => "held", "at" => entry.at, "item" => item}
   end
 
   ## The machine the owner looks from

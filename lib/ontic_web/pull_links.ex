@@ -29,6 +29,7 @@ defmodule OnticWeb.PullLinks do
           name: String.t(),
           title: String.t() | nil,
           number: pos_integer(),
+          repo: String.t(),
           href: String.t(),
           scope: atom(),
           state: String.t() | nil
@@ -119,6 +120,7 @@ defmodule OnticWeb.PullLinks do
       name: cut(title || group.ref),
       title: title,
       number: group.pr_number,
+      repo: group.repo_slug,
       href: Search.PullRequests.path(group.snapshot.status, group.ref, group.id),
       scope: group.domain,
       state: state(group.lamp)

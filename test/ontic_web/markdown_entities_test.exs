@@ -114,6 +114,19 @@ defmodule OnticWeb.MarkdownEntitiesTest do
         ],
         do: assert(cards.(text) == [], text)
 
+    # Every machine counts its own cards.
+    there = Map.put(@vocab, {:machine, "annex"}, :machine)
+
+    for {text, want} <- [
+          {"h-7 on annex, h-8 here", ["h-8"]},
+          {"h-7 at Annex and h-8 on December 9", ["h-8"]},
+          {"annex h-7, annex's h-9, h-8", ["h-8"]},
+          {"h-7 on **annex** and h-8", ["h-8"]},
+          {"on annex I saw h-8", ["h-8"]}
+        ] do
+      assert want == for({:card_ref, ref, _, _} <- Markdown.parts(text, entities: there), do: ref)
+    end
+
     assert Markdown.to_html("Yes in h-157.", entities: @vocab) =~ "Yes in h-157."
     assert CardLinks.says(%{state: "Pay it"}, "h-157") == "h-157, Pay it"
   end

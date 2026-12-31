@@ -43,7 +43,7 @@ defmodule OnticWeb.Entities do
           optional(:instance) => String.t(),
           optional(:named) => true,
           optional(:repo) => String.t() | nil,
-          vocab: %{String.t() => :project | :agent},
+          vocab: %{(String.t() | {:machine, String.t()}) => :project | :agent | :machine},
           known: %{key() => entity() | nil}
         }
 
@@ -61,13 +61,23 @@ defmodule OnticWeb.Entities do
   """
   @spec linked(String.t(), map() | nil) :: links()
   def linked(instance, names \\ nil),
-    do: none() |> Map.merge(names || %{}) |> Map.put(:instance, instance)
+    do:
+      none()
+      |> Map.merge(names || %{})
+      |> Map.put(:instance, instance)
+      |> Map.update!(:vocab, &Map.merge(&1, machines(instance)))
+
+  # The names of the machines but `own`, whose prose it is, for the refs of their cards.
+  defp machines(own) do
+    names = [Ontic.Instances.name() | Enum.map(Ontic.Fleet.Store.list(), & &1.name)]
+    for name <- names, name != own, into: %{}, do: {{:machine, String.downcase(name)}, :machine}
+  end
 
   @doc """
   The slugs prose may link: every project and every chat agent but the
   plain one, a project winning when both hold a slug.
   """
-  @spec vocabulary() :: %{String.t() => :project | :agent}
+  @spec vocabulary() :: map()
   def vocabulary, do: load().vocab
 
   @doc """
@@ -95,7 +105,9 @@ defmodule OnticWeb.Entities do
     # Agents first, so a project that shares a slug wins.
     rows = Enum.sort_by(Repo.all(union_all(agents, ^projects)), &(&1.kind == "project"))
 
-    Enum.reduce(rows, none(), fn
+    none = %{none() | vocab: machines(Ontic.Instances.name())}
+
+    Enum.reduce(rows, none, fn
       %{kind: "agent"} = a, links ->
         agent = Map.put(a, :kind, :chat)
 

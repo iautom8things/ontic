@@ -637,7 +637,7 @@ defmodule OnticWeb.Peer.OperatorController do
           opened: opened?(conn)
         )
 
-      {entries, _known} = RemoteThread.with_facts(page["entries"], key_focus(conn))
+      {entries, _known} = known_entries(conn, page, thread)
       json(conn, told(conn, "page", %{page | "entries" => entries}))
     end
   end
@@ -668,7 +668,7 @@ defmodule OnticWeb.Peer.OperatorController do
           opened: opened?(conn)
         )
 
-      {entries, facts} = RemoteThread.with_facts(page["entries"], key_focus(conn))
+      {entries, facts} = known_entries(conn, page, thread)
       page = Map.merge(page, %{"entries" => entries, "side" => side})
       page = Map.merge(page, how_it_does(conn, thread, id))
       if id && id != before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
@@ -1420,7 +1420,7 @@ defmodule OnticWeb.Peer.OperatorController do
       # What the turn cited comes next, for the row as this page draws it.
       same_turn? = &(s.run != nil and &1["turn"] == s.run["turn"])
       run = Enum.find(page["entries"], s.run, same_turn?)
-      {entries, facts} = RemoteThread.with_facts(page["entries"], key_focus(conn))
+      {entries, facts} = known_entries(conn, page, s.thread)
       page = Map.merge(page, %{"entries" => entries, "side" => side_chat(s.thread)})
 
       s = %{
@@ -1478,6 +1478,9 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp key_focus(conn), do: ReadController.key_focus(conn.assigns[:peer_domains])
+
+  defp known_entries(conn, page, thread),
+    do: RemoteThread.with_facts(page["entries"], key_focus(conn), RemoteThread.known(thread))
 
   # The last line of what the turn thinks, once a second at most, and nil once the turn is over.
   # An opened thread sends none.
@@ -1890,7 +1893,9 @@ defmodule OnticWeb.Peer.OperatorController do
   # What the link may not see is gone there, as what never was.
   def thread_hold(conn, %{"slug" => slug, "ref" => ref}) do
     with %Thread{} = thread <- allowed_thread(conn, slug) do
-      case key_focus(conn) != :none && RemoteHolds.card(thread, ref, Scope.one(conn)) do
+      card = if opened?(conn), do: &RemoteHolds.opened_card/3, else: &RemoteHolds.card/3
+
+      case key_focus(conn) != :none && card.(thread, ref, Scope.one(conn)) do
         %{} = card -> json(conn, %{"entry" => card})
         _none -> reply(conn, 410, %{error: "gone"})
       end

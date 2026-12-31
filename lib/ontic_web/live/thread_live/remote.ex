@@ -908,7 +908,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   @opened_ended ~w(id at session_id reason title detail next)
   @opened_entry %{
     "you" => ~w(id type at text queued read_at kept message_id attachments),
-    "agent" => ~w(id type at text head answer done reply facts),
+    "agent" => ~w(id type at text head answer done reply facts names),
     "sent" => ~w(id type at text sender),
     "system" => ~w(id type at text),
     "run" => ~w(id type at head answer evidence tests),
@@ -983,6 +983,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp opened_fields("run", shares), do: @opened_entry["run"] ++ @opened_run[shares]
   defp opened_fields("council", :files), do: ~w(id type at council topic members)
   defp opened_fields(type, _shares), do: @opened_entry[type]
+
+  # The projects and agents that a message names stay here, its pull requests and cards go along.
+  defp opened_entry(%{"type" => "agent", "names" => names} = entry, _files, _words),
+    do: %{entry | "names" => RemoteNames.opened_names(names)}
 
   # What does not open there says so, or is only named while its message is not stored yet.
   defp opened_entry(%{"attachments" => [_ | _] = all} = entry, files, words) do
@@ -1299,6 +1303,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp base(entry, type), do: %{"id" => entry.id, "type" => type, "at" => entry[:at]}
 
+  @doc "What `with_facts/3` starts from in `thread`: the repo that a pull request's number means."
+  @spec known(Thread.t()) :: map()
+  def known(%{project: %{repo_key: repo}}), do: %{repo: repo}
+  def known(_thread), do: %{}
+
   @doc """
   `entries` as JSON, each agent message with the facts it cites and the tickets it names, as
   their chips read on this machine. `focus` is what the asking machine's key
@@ -1306,7 +1315,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   an unknown one there. So is the name of an agent of the other domain that wrote into the
   thread, and what a turn cited counts only what `focus` serves.
   `known` holds the facts and tickets read so far, so a message
-  that grows word by word reads each once, and again when it is done.
+  that grows word by word reads each once, and again when it is done. It starts as `known/1`.
   """
   @spec with_facts([map()], DomainFocus.focus() | :none, map()) :: {[map()], map()}
   def with_facts(entries, focus, known \\ %{}) do

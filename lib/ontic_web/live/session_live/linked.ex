@@ -21,9 +21,11 @@ defmodule OnticWeb.SessionLive.Linked do
   """
   @spec json(map(), map(), atom()) :: map()
   def json(page, rows, focus) do
+    known = %{repo: page[:repo]}
+
     %{
       "said" => "ok",
-      "turns" => Enum.map(page.turns, &turn_json(&1, rows[&1.seq], focus)),
+      "turns" => Enum.map(page.turns, &turn_json(&1, rows[&1.seq], focus, known)),
       "before" => if(page.first > page.source.first, do: page.first),
       "next" => if(page.last < page.source.last, do: page.last)
     }
@@ -75,9 +77,11 @@ defmodule OnticWeb.SessionLive.Linked do
   def slug("/chat/" <> slug), do: if(Thread.load(slug), do: slug)
   def slug(_none), do: nil
 
-  defp turn_json(turn, row, focus) do
+  defp turn_json(turn, row, focus, known) do
     {entries, _known} =
-      turn.entries |> Enum.flat_map(&RemoteThread.entry_json/1) |> RemoteThread.with_facts(focus)
+      turn.entries
+      |> Enum.flat_map(&RemoteThread.entry_json/1)
+      |> RemoteThread.with_facts(focus, known)
 
     (row || %{"seq" => turn.seq, "started_at" => nil})
     |> Map.merge(%{

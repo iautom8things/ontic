@@ -297,7 +297,8 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :thread_info} => :closed,
     {OperatorController, :thread_call} => :closed,
     {OperatorController, :thread_work} => :closed,
-    {OperatorController, :thread_hold} => :closed,
+    # A decision card alone, by the rule of the ones that wait (`opened_rows/2`).
+    {OperatorController, :thread_hold} => :messages,
     {OperatorController, :thread_hold_about} => :messages,
     {OperatorController, :thread_turn} => :closed,
     {OperatorController, :thread_source} => :closed,
