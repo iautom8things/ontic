@@ -8,13 +8,14 @@ defmodule OnticWeb.LinkedAgentsTest do
 
   alias Ontic.Fleet.Remote
   alias Ontic.Agents.Version
+  alias Ontic.Evals.Layers
   alias Ontic.Mcp.Mounts
   alias Ontic.Projects.Project
   alias Ontic.Schedules.Schedule
   alias Ontic.Watches.Watch
   alias Ontic.{Agents, Domains, FleetStub, HostCatalog, Instances, OwnServers, Projects}
   alias Ontic.{Repo, TestEnv, Threads, ToolsHelpers}
-  alias OnticWeb.{AgentLive, LinkedScheduleEdits}
+  alias OnticWeb.{AgentLive, LinkedAgents, LinkedScheduleEdits}
 
   @moduletag :web_pages
   @moduletag spec: "ontic.agents.linked_pages"
@@ -397,14 +398,105 @@ defmodule OnticWeb.LinkedAgentsTest do
     test "an Ontic that does not send them says to update it", c do
       annex!([:work, :personal], fn conn ->
         conn = there(conn)
-        old = conn.resp_body |> Jason.decode!() |> Map.delete("loops")
+        old = conn.resp_body |> Jason.decode!() |> Map.drop(["loops", "sent"])
         %{conn | resp_body: Jason.encode!(old)}
       end)
 
       page = open(c.conn, "/instances/annex/agents/" <> c.work.agent.slug)
       refute has_element?(page, "#standing-loops")
-      words = "To see its standing loops, update Ontic on annex."
+      words = "To see its standing loops and what it was sent, update Ontic on annex."
       assert has_element?(page, "#linked-agent-rest", words)
+    end
+  end
+
+  describe "what it was sent" do
+    @describetag spec: "ontic.agents.linked_sent"
+
+    setup do
+      TestEnv.put(:save_sent_layers, true)
+      :ok
+    end
+
+    # A session of `agent` that began `ago` minutes ago, with what Ontic sent it.
+    defp sent!(agent, ago, text, fields \\ %{}) do
+      at = DateTime.add(DateTime.utc_now(), -ago, :minute)
+      agent = Agents.get(agent.slug)
+      session = ToolsHelpers.session!(agent, Map.merge(%{started_at: at}, fields))
+      own = [agent: text, house_lines: "One line.", context: "Said in private."]
+      Layers.Sent.save(session.id, 1, for({name, text} <- own, do: Layers.layer(name, text)))
+
+      tools = [
+        %{"name" => "recall", "description" => "Ask the memory."},
+        %{"name" => "local_shed_find", "description" => "Look in the shed."}
+      ]
+
+      Layers.Sent.save(session.id, 1, Layers.Sent.tools(tools))
+      session
+    end
+
+    defp card(view), do: view |> element("#sent") |> render()
+
+    test "reads the same here and over the link", c do
+      annex!()
+      agent = c.work.agent
+      there = "/instances/annex/agents/" <> agent.slug
+      refute has_element?(open(c.conn, there), "#sent")
+
+      sent!(agent, 5, "First text.")
+      sent!(agent, 1, "Second text.")
+      page = open(c.conn, there)
+      assert card(page) == c.conn |> open("/agents/" <> agent.slug) |> card()
+      assert has_element?(page, "#sent-agent", "Second text.")
+      assert has_element?(page, "#sent-agent-diff [data-diff=removed]", "First text.")
+      assert has_element?(page, "#sent-tools", "recall: Ask the memory.")
+      assert has_element?(page, "#sent-house_lines", "One line.")
+      assert has_element?(page, "#sent-context")
+      refute render(page) =~ "Said in private."
+      refute has_element?(page, "#linked-agent-rest")
+    end
+
+    for {only, other, login} <- [{:work, :personal, "home"}, {:personal, :work, "work"}] do
+      test "a link for #{only} alone reads only what a session of #{only} was sent", c do
+        annex!([unquote(only)])
+        %{agent: agent, project: project} = c[unquote(only)]
+        mine = %{project_id: project.id}
+
+        # The newest ran in a project of the other domain.
+        sent!(agent, 9, "Of its domain.", mine)
+        sent!(agent, 1, "Of the other.", %{project_id: c[unquote(other)].project.id})
+        read = fn -> LinkedAgents.read_page("annex", agent.slug) end
+        assert {:ok, %{sent: sent}} = read.()
+        said = inspect(sent)
+        assert said =~ "Of its domain."
+        assert said =~ "local_shed_find"
+        refute said =~ "Of the other."
+
+        # Ontic's own lines quote a project of that machine's settings.
+        assert %{lines: [], diff: nil, tokens: 3} =
+                 Enum.find(sent.parts, &(&1.name == :house_lines))
+
+        page = open(c.conn, "/instances/annex/agents/" <> agent.slug)
+        assert has_element?(page, "#sent-house_lines", "Their words stay on that machine")
+
+        # What only a login of the other domain reaches is not named.
+        sent!(agent, 0, "On another login.", Map.put(mine, :profile, unquote(login)))
+        assert {:ok, %{sent: sent}} = read.()
+        tools = Enum.find(sent.parts, &(&1.name == :tools))
+        assert tools.lines == ["recall: Ask the memory."]
+      end
+
+      test "a link for #{only} alone reads nothing from before the agent was #{only}", c do
+        annex!([unquote(only)])
+        agent = c[unquote(other)].agent
+        sent!(agent, 5, "Of its old project.")
+        moved = %{project_id: c[unquote(only)].project.id}
+        {:ok, _} = Agents.update(:owner, agent, moved, 1)
+        assert {:ok, %{sent: nil, sent?: true}} = LinkedAgents.read_page("annex", agent.slug)
+
+        sent!(agent, 1, "Of its new project.", moved)
+        assert {:ok, %{sent: sent}} = LinkedAgents.read_page("annex", agent.slug)
+        refute inspect(sent) =~ "Of its old project."
+      end
     end
   end
 

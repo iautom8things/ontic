@@ -17,7 +17,7 @@ defmodule OnticWeb.LinkedAgentLive do
   alias Ontic.Agents.{Blueprints, Icon}
   alias Ontic.Fleet.Remote
   alias Ontic.Harness.Models
-  alias OnticWeb.AgentLive.{Diff, Loops}
+  alias OnticWeb.AgentLive.{Diff, Loops, Sent}
   alias OnticWeb.Components.LinkedAgentSheet
   alias OnticWeb.{LinkedAgents, LinkedScheduleEdits, LinkedSchedules}
   alias OnticWeb.Live.Shell
@@ -414,6 +414,7 @@ defmodule OnticWeb.LinkedAgentLive do
             No instructions.
           </p>
         </.card>
+        <Sent.sent_card :if={@agent.sent} sent={@agent.sent} />
         <.card id="linked-agent-threads" title="Threads">
           <p :if={@agent.threads.rows == []} class="text-body-sm text-graphite">
             No open threads run this agent.
@@ -472,12 +473,14 @@ defmodule OnticWeb.LinkedAgentLive do
           routines={@agent.loops.routines}
           watches={@agent.loops.watches}
         />
-        <p id="linked-agent-rest" class="px-1 text-meta text-graphite">
-          {if @agent.edits?,
-            do: "What it was sent is on",
-            else: "What it was sent and your own MCP servers for it are on"} {@instance}.
-          <span :if={!@agent.loops and @agent.edits? != nil}>
-            To see its standing loops, update Ontic on {@instance}.
+        <p
+          :if={!@agent.edits? or !@agent.loops or !@agent.sent?}
+          id="linked-agent-rest"
+          class="px-1 text-meta text-graphite"
+        >
+          <span :if={!@agent.edits?}>Your own MCP servers for it are on {@instance}.</span>
+          <span :if={!@agent.loops or !@agent.sent?}>
+            {older(@agent)}, update Ontic on {@instance}.
           </span>
           <span :if={@agent.edits? == nil}>
             To change it from here, update Ontic on {@instance}.
@@ -540,6 +543,10 @@ defmodule OnticWeb.LinkedAgentLive do
     </div>
     """
   end
+
+  defp older(%{loops: nil, sent?: false}), do: "To see its standing loops and what it was sent"
+  defp older(%{loops: nil}), do: "To see its standing loops"
+  defp older(_agent), do: "To see what it was sent"
 
   defp chats?(agent), do: agent.kind == :chat and not agent.archived?
 

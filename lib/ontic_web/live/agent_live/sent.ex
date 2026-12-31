@@ -5,12 +5,17 @@ defmodule OnticWeb.AgentLive.Sent do
   """
   use OnticWeb, :html
 
+  import Ecto.Query, only: [from: 2]
+
   import OnticWeb.AgentComponents, only: [card: 1]
   import OnticWeb.SessionComponents, only: [token_count: 1]
 
+  alias Ontic.Agents.{Agent, Version}
+  alias Ontic.{Domains, Repo}
   alias Ontic.Evals.Layers
   alias Ontic.Evals.Layers.Sent
   alias OnticWeb.AgentLive.Diff
+  alias OnticWeb.Peer.Scope
 
   @labels %{
     agent: "Instructions",
@@ -22,8 +27,104 @@ defmodule OnticWeb.AgentLive.Sent do
 
   @doc "The parts of an agent's last start, nil when none is saved."
   @spec load(String.t()) :: map() | nil
-  def load(agent_id) do
-    case Sent.starts(agent_id, 2) do
+  def load(agent_id), do: agent_id |> Sent.starts(2) |> parts()
+
+  @doc """
+  The same for a link that serves `only` one domain: of the sessions of that domain, on a version
+  from `first` on (`OnticWeb.LinkedAgents.first_version/2`). Such a session was sent these texts
+  itself. What it read through a login of the other domain is left out, and Ontic's own lines
+  keep their size alone, since they quote a project of the machine's settings as an example.
+  """
+  @spec load(Agent.t(), :work | :personal | nil, pos_integer()) :: map() | nil
+  def load(agent, nil, _first), do: load(agent.id)
+
+  def load(agent, only, first) do
+    agent.id
+    |> Sent.starts(2, &(&1 |> Scope.of_domain(only) |> since(first)))
+    |> Enum.map(&shown(&1, only))
+    |> parts()
+    |> without_house_lines()
+  end
+
+  defp without_house_lines(nil), do: nil
+
+  defp without_house_lines(%{parts: parts} = sent) do
+    parts =
+      for part <- parts,
+          do: if(part.name == :house_lines, do: %{part | lines: [], diff: nil}, else: part)
+
+    %{sent | parts: parts}
+  end
+
+  defp since(sessions, first) do
+    ids = Enum.map(sessions, & &1.agent_version_id)
+    seen = Repo.all(from v in Version, where: v.id in ^ids and v.n >= ^first, select: v.id)
+    Enum.filter(sessions, &(&1.agent_version_id in seen))
+  end
+
+  defp shown(%{session: session, layers: layers} = start, only) do
+    if Domains.shown?(only, {session.harness, session.profile}),
+      do: start,
+      else: %{start | layers: Enum.map(layers, &without_local/1)}
+  end
+
+  defp without_local(%{name: :tools, text: text} = layer) do
+    left = for %{"name" => name} = tool <- Jason.decode!(text), not local?(name), do: tool
+    text = Jason.encode!(left)
+    %{layer | text: text, bytes: byte_size(text)}
+  end
+
+  defp without_local(layer), do: layer
+  defp local?(name), do: String.starts_with?(name, ["local_", "local."])
+
+  @doc "What `load/3` found, for the machine the owner looks from."
+  @spec json(map() | nil) :: map() | nil
+  def json(nil), do: nil
+
+  def json(%{at: at, parts: parts}) do
+    %{
+      "at" => at,
+      "parts" =>
+        for part <- parts do
+          diff = part.diff && for {kind, line} <- part.diff, do: [kind, line]
+          %{"name" => part.name, "tokens" => part.tokens, "lines" => part.lines, "diff" => diff}
+        end
+    }
+  end
+
+  @doc "What another machine sent as `json/1`. A part that this Ontic does not know is left out."
+  @spec read(term()) :: map() | nil
+  def read(%{"at" => "" <> _ = at, "parts" => [_ | _] = parts}) do
+    with {:ok, at, _offset} <- DateTime.from_iso8601(at),
+         [_ | _] = parts <- Enum.flat_map(parts, &read_part/1) do
+      %{at: at, parts: parts, tokens: parts |> Enum.map(& &1.tokens) |> Enum.sum()}
+    else
+      _unreadable -> nil
+    end
+  end
+
+  def read(_none), do: nil
+
+  defp read_part(%{"name" => name, "tokens" => tokens} = part)
+       when is_integer(tokens) and tokens >= 0 do
+    for key <- Map.keys(@labels), to_string(key) == name do
+      %{
+        name: key,
+        tokens: tokens,
+        lines: for("" <> _ = line <- List.wrap(part["lines"]), do: line),
+        diff: if(is_list(part["diff"]), do: Enum.flat_map(part["diff"], &read_line/1))
+      }
+    end
+  end
+
+  defp read_part(_unknown), do: []
+
+  defp read_line(["removed", "" <> _ = line]), do: [{:removed, line}]
+  defp read_line(["added", "" <> _ = line]), do: [{:added, line}]
+  defp read_line(_unknown), do: []
+
+  defp parts(starts) do
+    case starts do
       [] -> nil
       [last] -> sent(last, nil)
       [last, before] -> sent(last, before)
@@ -106,6 +207,21 @@ defmodule OnticWeb.AgentLive.Sent do
       <span class="min-w-0 flex-1">
         Context
         <span class="text-meta text-graphite max-desk:block">Its words stay in the session</span>
+      </span>
+      <.size tokens={@part.tokens} />
+    </div>
+    """
+  end
+
+  defp part(%{part: %{name: :house_lines, lines: []}} = assigns) do
+    ~H"""
+    <div
+      id="sent-house_lines"
+      class="flex min-h-(--o-hit) items-center gap-2 py-2 pl-5.5 text-body-sm"
+    >
+      <span class="min-w-0 flex-1">
+        Ontic's own lines
+        <span class="text-meta text-graphite max-desk:block">Their words stay on that machine</span>
       </span>
       <.size tokens={@part.tokens} />
     </div>
