@@ -25,11 +25,14 @@ The examples call the machine in front of the owner "here" and the one whose pag
 
 ### Which links
 
-annex shows its pages here only when all of this holds:
+annex shows its pages here only when both of these hold:
 
 - Its entry for this machine in `peers.json` has `whole_machine` (ontic.decision.one_shared_project).
 - The link hides nothing of annex. A setup page names every login and project, and nothing in it is filtered. A link for one domain can manage annex while annex holds things of the other one, and such a link does not get the page.
-- annex is not a machine for work alone, unless this machine is one too. Each request says which domains this machine serves.
+
+A page of a personal or mixed machine never opens on a machine for work alone. The second condition covers that for a link with one domain. A link can have both domains ticked, so each request also says which domains this machine serves. annex refuses when that is work alone and annex serves more.
+
+The other direction is open. The owner can change the settings of a machine for work alone from a personal or mixed one.
 
 annex checks this on every request, and every 15 seconds for an open socket. A link with the share level `full` and no flag gets nothing. This machine does not offer what annex would refuse.
 
@@ -75,15 +78,19 @@ One function in `app.js` decides this, for a tap and for a move the server asks 
 
 A framed page shows no third machine. The parts that list linked machines are left out.
 
+### What the page tells annex
+
+The frame has the address of this Ontic, so the script of annex could read what this browser keeps for it: questions the owner asked, open threads, the project of the sidebar. A page sends some of that when it connects. On a machine for work alone, something personal could land that way. So a page with a prefix sends only the time zone, the clock and the size of the window, and reads no kept drafts.
+
 ### Token
 
 annex signs a token that names the link and the time. The browser holds it as a cookie that no script can read, only for `/peer-ui/annex`. It is also the session of the framed page.
 
-- **Start.** The first page gets it. The request needs the operator key, the three conditions above and the owner's sign-in here.
+- **Start.** The first page gets it. The request needs the operator key, the conditions above and the owner's sign-in here.
 - **Life.** 15 minutes. The page around the frame renews it every five minutes and before the frame connects again.
 - **End.** It is worth nothing without the operator key of the same link. Sign-out here closes the sockets at once. When annex takes the flag away or removes the link, the next request is refused and an open socket closes within 15 seconds.
 
-This Ontic passes no other cookie to annex and takes no other one from it. annex makes no sign-in of the owner for it.
+Beside it this Ontic passes only the choice of the theme to annex, and takes no other cookie from it. annex makes no sign-in of the owner for it.
 
 ### When annex goes away
 
@@ -124,5 +131,3 @@ The page looks as in the release of annex, and not as in the one here.
 The Mac app was not part of the trial. WebKit is its engine, but the app itself still has to show such a page.
 
 The script of annex runs with the address of this Ontic, so it could do here what the owner can. The owner's machines trust each other. This record adds no wall between them.
-
-A machine for work alone that is managed from a mixed one gets no embed. Its copies of setup pages here stay, and get no new fields.
