@@ -11,8 +11,6 @@ defmodule OnticWeb.MemoryLive do
   use OnticWeb, :live_view
   require Logger
 
-  import Ecto.Query, only: [from: 2, where: 3, order_by: 3, limit: 2]
-  import Ontic.Repo.Dialect, only: [matches: 2]
   import OnticWeb.FactComponents
   import OnticWeb.ProjectComponents, only: [day: 1]
 
@@ -26,21 +24,28 @@ defmodule OnticWeb.MemoryLive do
     Instances,
     Ledger,
     Ontology,
-    People,
     Projects,
     Repo,
     Stamp
   }
 
   alias Ontic.Ontology.{Fact, Node, Resolver}
-  alias OnticWeb.{FactComponents, LinkedMemory, MemoryFacts, MemoryKinds}
+
+  alias OnticWeb.{
+    FactComponents,
+    LinkedMemory,
+    MemoryFacts,
+    MemoryKinds,
+    MemoryPeople,
+    MemoryThings
+  }
+
   alias OnticWeb.Components.{FactAuthorSheet, MergeSheet}
-  alias OnticWeb.MemoryLive.{Kinds, LinkedKinds}
+  alias OnticWeb.MemoryLive.{Kinds, LinkedKinds, LinkedPeople}
   alias OnticWeb.ProjectLive.Facts
 
   @tabs ~w(facts decisions people schema)
   @reviews ~w(confirmed needs_review conflict put_away)
-  @page_size 50
   @toast_ms 30_000
   @ledger_coalesce_ms 150
   @relevant_tables ~w(facts fact_derivations fact_sources sources conflicts nodes kinds link_kinds projects pending_items accounts)
@@ -67,6 +72,7 @@ defmodule OnticWeb.MemoryLive do
        subject_filter: nil,
        subject_label: nil,
        merging?: false,
+       linked_writes: 0,
        fact_ref: nil,
        projects: [],
        projects_by_id: %{},
@@ -130,13 +136,17 @@ defmodule OnticWeb.MemoryLive do
     project_filter = if is_binary(params["project"]), do: params["project"], else: ""
     kind_filter = if is_binary(params["kind"]), do: params["kind"], else: ""
     review_filter = if params["review"] in @reviews, do: params["review"], else: ""
-    subject_filter = parse_uuid(params["subject"])
     fact_ref = if is_binary(params["fact"]) and params["fact"] != "", do: params["fact"]
 
     # Another machine answers for its facts and decisions alone, and its list reads them.
     machines = LinkedMemory.machines()
     machine = if List.keymember?(machines, params["instance"], 0), do: params["instance"]
     tab = if machine && tab not in linked_tabs(machine), do: "facts", else: tab
+
+    subject_filter =
+      if machine == nil or MemoryThings.shown?(machine), do: parse_uuid(params["subject"])
+
+    same? = {machine, subject_filter} == {socket.assigns.machine, socket.assigns.subject_filter}
 
     tab_key = {tab, q, domain, project_filter, kind_filter, review_filter, subject_filter}
     panel_key = fact_ref
@@ -179,6 +189,8 @@ defmodule OnticWeb.MemoryLive do
           socket
           |> put_private(:memory_view, %{state | tab_key: nil, panel_key: nil, ref_loaded?: false})
           |> assign(loaded?: true, loading?: false, panel: nil, glyphs: Facts.glyphs())
+          # The list from that machine brings the name.
+          |> assign(subject_label: if(same?, do: socket.assigns.subject_label))
 
         tab_key != state.tab_key ->
           socket
@@ -376,10 +388,16 @@ defmodule OnticWeb.MemoryLive do
     {:noreply, assign(socket, ctx: ctx)}
   end
 
+  # The page has no more than the id of a person of another machine.
+  def handle_event("ctx_open", %{"row" => "person-row-" <> id} = params, socket)
+      when socket.assigns.machine != nil do
+    ctx = build_row_ctx(params, "Person", [merge_item(id, socket.assigns.machine)])
+    {:noreply, assign(socket, ctx: ctx)}
+  end
+
   def handle_event("ctx_open", %{"row" => "person-row-" <> id} = params, socket) do
     ctx =
-      with %{person: person, href: path} <-
-             Enum.find(socket.assigns.people, &(&1.person.id == id)) do
+      with %{href: path} = person <- Enum.find(socket.assigns.people, &(&1.id == id)) do
         build_row_ctx(params, person.name, [
           %{label: "Show facts", icon: "hero-arrow-right-mini", patch: path},
           %{label: "Copy name", icon: "hero-document-duplicate-mini", copy: person.name},
@@ -600,12 +618,19 @@ defmodule OnticWeb.MemoryLive do
     end
   end
 
+  def handle_event("undo-merge", %{"change" => change_id, "machine" => machine}, socket) do
+    {:noreply,
+     socket
+     |> assign(fact_toast: nil)
+     |> start_async(:undo_merge, fn -> MemoryThings.take_back(machine, change_id) end)}
+  end
+
   def handle_event("undo-merge", %{"change" => change_id}, socket) do
     socket = socket |> mark_own_write() |> assign(fact_toast: nil)
 
-    case Ontology.unmerge(:owner, change_id) do
-      {:ok, _merge} -> {:noreply, socket |> put_flash(:info, "Taken back.") |> reload_all()}
-      {:error, _changed} -> {:noreply, put_flash(socket, :error, MergeSheet.too_late())}
+    case MemoryThings.take_back(nil, change_id) do
+      :ok -> {:noreply, socket |> put_flash(:info, "Taken back.") |> reload_all()}
+      {:error, why} -> {:noreply, put_flash(socket, :error, why)}
     end
   end
 
@@ -645,17 +670,23 @@ defmodule OnticWeb.MemoryLive do
   def handle_info({:merge_sheet, :close}, socket),
     do: {:noreply, push_patch(socket, to: memory_href(socket.assigns, %{}))}
 
-  def handle_info({:merge_sheet, {:merged, merge}}, socket) do
+  def handle_info({:merge_sheet, {:merged, done}}, socket) do
+    machine = socket.assigns.machine
+
     {:noreply,
      socket
-     |> mark_own_write()
-     |> toast("Merged #{merge.loser.name} into #{merge.survivor.name}.", merge.change_id, :merge)
-     |> patch_after_write(%{"subject" => merge.survivor.id, "fact" => nil})}
+     |> toast(done.text, done.change, if(machine, do: {:merge, machine}, else: :merge))
+     |> after_merge(%{"subject" => done.stays, "fact" => nil})}
   end
 
-  def handle_info({:merge_sheet, :taken_back}, socket) do
-    {:noreply,
-     socket |> mark_own_write() |> put_flash(:info, "Taken back.") |> patch_after_write(%{})}
+  def handle_info({:merge_sheet, :taken_back}, socket),
+    do: {:noreply, socket |> put_flash(:info, "Taken back.") |> after_merge(%{})}
+
+  # What a list from another machine is about, in that machine's words.
+  def handle_info({:linked_subject, machine, id, name}, socket) do
+    if {machine, id} == {socket.assigns.machine, socket.assigns.subject_filter},
+      do: {:noreply, assign(socket, subject_label: name)},
+      else: {:noreply, socket}
   end
 
   def handle_info({:fact_toast_expired, id}, socket) do
@@ -725,6 +756,15 @@ defmodule OnticWeb.MemoryLive do
   def handle_info(_message, socket), do: {:noreply, socket}
 
   @impl Phoenix.LiveView
+  def handle_async(:undo_merge, {:ok, :ok}, socket),
+    do: {:noreply, socket |> put_flash(:info, "Taken back.") |> linked_write()}
+
+  def handle_async(:undo_merge, {:ok, {:error, why}}, socket),
+    do: {:noreply, put_flash(socket, :error, why)}
+
+  def handle_async(:undo_merge, {:exit, _reason}, socket),
+    do: {:noreply, put_flash(socket, :error, "That did not work. Try again.")}
+
   def handle_async(:load_memory, {:ok, {tab_key, ref_data, payload}}, socket) do
     state = socket.private.memory_view
 
@@ -810,6 +850,15 @@ defmodule OnticWeb.MemoryLive do
 
     put_private(socket, :skip_ledger_broadcast, true)
   end
+
+  defp after_merge(%{assigns: %{machine: nil}} = socket, changes),
+    do: socket |> mark_own_write() |> patch_after_write(changes)
+
+  defp after_merge(socket, changes),
+    do: socket |> linked_write() |> push_patch(to: memory_href(socket.assigns, changes))
+
+  # The list from another machine reads again.
+  defp linked_write(socket), do: update(socket, :linked_writes, &(&1 + 1))
 
   defp patch_after_write(socket, changes) do
     state = socket.private.memory_view
@@ -1023,100 +1072,13 @@ defmodule OnticWeb.MemoryLive do
   end
 
   defp fetch_people_page(ctx, cursor) do
-    %{q: q, domain: domain, project_filter: project_filter, projects_by_id: projects_by_id} = ctx
-
-    fetched =
-      from(n in Node,
-        as: :node,
-        left_join: p in Ontic.Projects.Project,
-        as: :project,
-        on: p.id == n.project_id,
-        where: n.kind_key == "person" and is_nil(n.retired_at)
-      )
-      |> filter_node_domain(domain)
-      |> filter_node_project(project_filter)
-      |> filter_node_search(q)
-      |> apply_people_cursor(cursor)
-      |> order_by([node: n], asc: n.name, asc: n.inserted_at)
-      |> limit(^(@page_size + 1))
-      |> Repo.all()
-
-    more? = length(fetched) > @page_size
-    nodes = Enum.take(fetched, @page_size)
-    node_ids = Enum.map(nodes, & &1.id)
-
-    {accounts, fact_counts} =
-      if node_ids == [] do
-        {%{}, %{}}
-      else
-        {accounts, sub_counts, obj_counts} =
-          Repo.read_many([
-            fn -> People.accounts_by_node(node_ids) end,
-            fn ->
-              from(f in Fact,
-                where:
-                  is_nil(f.retired_at) and f.status != :replaced and f.subject_id in ^node_ids,
-                group_by: f.subject_id,
-                select: {f.subject_id, count(f.id)}
-              )
-              |> Repo.all()
-              |> Map.new()
-            end,
-            fn ->
-              from(f in Fact,
-                where:
-                  is_nil(f.retired_at) and f.status != :replaced and
-                    f.object_node_id in ^node_ids and f.object_node_id != f.subject_id,
-                group_by: f.object_node_id,
-                select: {f.object_node_id, count(f.id)}
-              )
-              |> Repo.all()
-              |> Map.new()
-            end
-          ])
-
-        {accounts, Map.merge(sub_counts, obj_counts, fn _k, a, b -> a + b end)}
-      end
-
-    people =
-      for person <- nodes do
-        project = person.project_id && projects_by_id[person.project_id]
-        linked = Map.get(accounts, person.id, [])
-
-        %{
-          person: person,
-          project: project,
-          accounts:
-            Enum.map(linked, fn a ->
-              "#{People.system_name(a.system)} #{a.external_id}"
-            end),
-          fact_count: Map.get(fact_counts, person.id, 0),
-          href:
-            memory_href(ctx, %{
-              "tab" => "facts",
-              "subject" => person.id,
-              "fact" => nil
-            })
-        }
-      end
-
-    next_cursor =
-      case List.last(nodes) do
-        nil -> nil
-        last -> {last.name, last.inserted_at}
-      end
-
-    %{people: people, cursor: next_cursor, more?: more?}
+    page = MemoryPeople.page(ctx, cursor)
+    %{page | people: Enum.map(page.people, &person_entry(&1, ctx))}
   end
 
-  defp apply_people_cursor(query, nil), do: query
-
-  defp apply_people_cursor(query, {name, inserted_at}) do
-    where(
-      query,
-      [node: n],
-      n.name > ^name or (n.name == ^name and n.inserted_at > ^inserted_at)
-    )
+  defp person_entry(person, place) do
+    changes = %{"tab" => "facts", "subject" => person.id, "fact" => nil}
+    Map.put(person, :href, memory_href(place, changes))
   end
 
   defp apply_memory_payload(socket, {:facts, data}) do
@@ -1301,48 +1263,6 @@ defmodule OnticWeb.MemoryLive do
 
   ## Query helpers
 
-  defp filter_node_domain(query, "work"),
-    do:
-      where(
-        query,
-        [node: n, project: p],
-        p.domain == :work or (is_nil(p.id) and n.domain == :work)
-      )
-
-  defp filter_node_domain(query, "personal"),
-    do:
-      where(
-        query,
-        [node: n, project: p],
-        p.domain == :personal or (is_nil(p.id) and n.domain == :personal)
-      )
-
-  defp filter_node_domain(query, _other), do: query
-
-  defp filter_node_project(query, "global"), do: where(query, [node: n], is_nil(n.project_id))
-
-  defp filter_node_project(query, id) when is_binary(id) and id != "" do
-    case Ecto.UUID.cast(id) do
-      {:ok, uuid} -> where(query, [node: n], n.project_id == ^uuid)
-      :error -> query
-    end
-  end
-
-  defp filter_node_project(query, _other), do: query
-
-  defp filter_node_search(query, q) when is_binary(q) do
-    trimmed = String.trim(q)
-
-    if trimmed == "" do
-      query
-    else
-      pattern = "%" <> MemoryFacts.escape_like(trimmed) <> "%"
-      where(query, [node: n], matches(n.name, ^pattern))
-    end
-  end
-
-  defp filter_node_search(query, _q), do: query
-
   ## Helpers
 
   defp fetch_fact(ref) do
@@ -1508,33 +1428,43 @@ defmodule OnticWeb.MemoryLive do
 
   defp filter_form(params), do: to_form(params, as: :filters)
 
-  # What another machine shows here. Its kinds only when it sends them over this link.
+  # What another machine shows here. Its people and kinds only when it sends them over this link.
   defp linked_tabs(machine),
-    do: ~w(facts decisions) ++ if(MemoryKinds.shown?(machine), do: ~w(schema), else: [])
+    do: for(tab <- @tabs, shown?(machine, tab), do: tab)
+
+  defp shown?(machine, "people"), do: MemoryThings.shown?(machine)
+  defp shown?(machine, "schema"), do: MemoryKinds.shown?(machine)
+  defp shown?(_machine, _tab), do: true
 
   defp tabs(nil), do: @tabs
   defp tabs(machine), do: linked_tabs(machine)
 
   # The views of memory that stand on another machine alone, and on which.
-  defp left_out(nil, "people"), do: {"People", linked_machines()}
-
-  defp left_out(nil, "schema"),
-    do: {"Kinds", Enum.reject(linked_machines(), &MemoryKinds.shown?/1)}
+  defp left_out(nil, tab) when tab in ["people", "schema"],
+    do: {left_words([tab]), Enum.reject(linked_machines(), &shown?(&1, tab))}
 
   defp left_out(nil, _tab), do: {"", []}
 
-  defp left_out(machine, _tab),
-    do: {if(MemoryKinds.shown?(machine), do: "People", else: "People and kinds"), [machine]}
+  defp left_out(machine, _tab) do
+    case Enum.reject(["people", "schema"], &shown?(machine, &1)) do
+      [] -> {"", []}
+      tabs -> {left_words(tabs), [machine]}
+    end
+  end
+
+  defp left_words(["people"]), do: "People"
+  defp left_words(["schema"]), do: "Kinds"
+  defp left_words(_both), do: "People and kinds"
 
   defp search_placeholder("decisions"), do: "Search decisions"
   defp search_placeholder("people"), do: "Search people"
   defp search_placeholder(_), do: "Search facts"
 
-  defp merge_item(id) do
+  defp merge_item(id, machine \\ nil) do
     %{
       label: "Merge with another",
       icon: "hero-arrows-pointing-in-mini",
-      patch: "/memory?" <> URI.encode_query(%{"subject" => id, "merge" => "1"})
+      patch: MemoryThings.merge_path(id, machine)
     }
   end
 
@@ -1583,6 +1513,7 @@ defmodule OnticWeb.MemoryLive do
           module={MergeSheet}
           id="merge-sheet-view"
           node_id={@subject_filter}
+          machine={@machine}
         />
       </:overlays>
 
@@ -1748,6 +1679,15 @@ defmodule OnticWeb.MemoryLive do
                     machine={@machine}
                     glyphs={@glyphs}
                   />
+                <% @machine && @tab == "people" -> %>
+                  <.live_component
+                    module={LinkedPeople}
+                    id="linked-people"
+                    machine={@machine}
+                    q={@q}
+                    domain={@domain}
+                    writes={@linked_writes}
+                  />
                 <% @machine -> %>
                   <.live_component
                     module={OnticWeb.MemoryLive.Linked}
@@ -1757,6 +1697,9 @@ defmodule OnticWeb.MemoryLive do
                     q={@q}
                     domain={@domain}
                     review={@review_filter}
+                    subject={@subject_filter}
+                    writes={@linked_writes}
+                    merge?={MemoryThings.shown?(@machine)}
                     glyphs={@glyphs}
                   />
                 <% @loading? -> %>
@@ -1779,10 +1722,16 @@ defmodule OnticWeb.MemoryLive do
                     hidden={hidden(assigns)}
                   />
                 <% @tab == "people" -> %>
-                  <.people_list
+                  <OnticWeb.MemoryLive.People.view
                     people={@people}
                     more?={@people_more?}
-                    hidden={hidden(assigns)}
+                    empty={
+                      if hidden(assigns) > 0,
+                        do:
+                          "No people match these filters. " <>
+                            hidden_words(hidden(assigns), "person", "people"),
+                        else: "No people recorded yet."
+                    }
                   />
                 <% @tab == "schema" -> %>
                   <Kinds.view schema={@schema} glyphs={@glyphs} />
@@ -1829,15 +1778,17 @@ defmodule OnticWeb.MemoryLive do
               case @fact_toast.undo_mode do
                 :retract -> "undo-authored-fact"
                 :merge -> "undo-merge"
+                {:merge, _machine} -> "undo-merge"
                 :change -> "undo-fact"
               end
             end
           }
           undo_value={
-            if(@fact_toast.undo_mode == :retract,
-              do: %{fact_id: @fact_toast.target_id},
-              else: %{change: @fact_toast.target_id}
-            )
+            case @fact_toast.undo_mode do
+              :retract -> %{fact_id: @fact_toast.target_id}
+              {:merge, machine} -> %{change: @fact_toast.target_id, machine: machine}
+              _change -> %{change: @fact_toast.target_id}
+            end
           }
           dismiss="dismiss-fact-toast"
         >
@@ -1907,58 +1858,6 @@ defmodule OnticWeb.MemoryLive do
     <.button
       :if={@more?}
       id="memory-load-more"
-      intent={:secondary}
-      phx-click="load-more"
-      class="mt-3"
-    >
-      Show more
-    </.button>
-    """
-  end
-
-  attr :people, :list, required: true
-  attr :more?, :boolean, default: false
-  attr :hidden, :integer, required: true
-
-  defp people_list(assigns) do
-    ~H"""
-    <.empty_state :if={@people == []} id="memory-people-empty" icon="hero-users">
-      {if @hidden > 0,
-        do: "No people match these filters. " <> hidden_words(@hidden, "person", "people"),
-        else: "No people recorded yet."}
-    </.empty_state>
-
-    <.row_menus
-      :if={@people != []}
-      id="memory-people-menus"
-      rows="[id^=person-row-]"
-      class="flex flex-col divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised shadow-hairline"
-    >
-      <.link
-        :for={entry <- @people}
-        id={"person-row-" <> entry.person.id}
-        patch={entry.href}
-        class="flex min-h-(--o-row-lg) items-center gap-3 px-4 py-2.5 transition-colors duration-(--o-dur-fast) hover:bg-hover"
-      >
-        <.who actor={%{kind: :person, name: entry.person.name}} />
-        <span class="min-w-0 flex-1">
-          <span class="block truncate text-body-sm font-semibold text-ink">{entry.person.name}</span>
-          <span class="block truncate text-meta text-graphite">
-            {if entry.project, do: entry.project.name, else: "Global"}
-            <span :if={entry.accounts != []}>
-              {" · " <> Enum.join(entry.accounts, ", ")}
-            </span>
-          </span>
-        </span>
-        <.domain_tag domain={entry.person.domain} class="shrink-0 max-desk:hidden" />
-        <.badge :if={entry.fact_count > 0} tone={:quiet}>{entry.fact_count}</.badge>
-        <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
-      </.link>
-    </.row_menus>
-
-    <.button
-      :if={@more?}
-      id="memory-people-more"
       intent={:secondary}
       phx-click="load-more"
       class="mt-3"

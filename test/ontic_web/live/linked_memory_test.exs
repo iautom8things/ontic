@@ -41,10 +41,10 @@ defmodule OnticWeb.LinkedMemoryTest do
   end
 
   # Answers each read with the rows, and gives each request to the test.
-  defp annex!(rows, tap \\ {200, %{"change" => "c-1"}}) do
+  defp annex!(rows, tap \\ {200, %{"change" => "c-1"}}, can \\ %{}) do
     test = self()
 
-    FleetStub.online!("annex", %{"capabilities" => %{"memory" => true}}, fn
+    FleetStub.online!("annex", %{"capabilities" => Map.put(can, "memory", true)}, fn
       %{method: "GET", request_path: "/peer/v1/operator/memory"} = conn ->
         conn = Plug.Conn.fetch_query_params(conn)
         send(test, {:asked, conn.query_params})
@@ -126,6 +126,15 @@ defmodule OnticWeb.LinkedMemoryTest do
     press(view, "#linked-fact-retire")
     assert_receive {:tapped, %{"ask" => "retire", "seen" => @seen}}
     assert has_element?(view, "#linked-memory-said", "Retracted on annex.")
+  end
+
+  test "an open row merges its thing with another where that machine takes it", %{conn: conn} do
+    ok = {200, %{"change" => "c-1"}}
+    annex!([row(%{"subject" => @id})], ok, %{"memory_things" => true})
+    view = open(conn, "/memory?instance=annex")
+    press(view, "#linked-memory-rows button")
+    to = "/memory?instance=annex&subject=#{@id}&merge=1"
+    assert has_element?(view, "#linked-fact-merge[href='#{to}']", "Merge with another")
   end
 
   test "a refusal is said in its words, and the list is read again", %{conn: conn} do

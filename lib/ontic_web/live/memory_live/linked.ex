@@ -13,13 +13,15 @@ defmodule OnticWeb.MemoryLive.Linked do
 
   alias Ontic.Fleet.Remote
   alias Ontic.Stamp
-  alias OnticWeb.{Glyphs, LinkedMemory}
+  alias OnticWeb.{Glyphs, LinkedMemory, MemoryThings}
 
   @impl Phoenix.LiveComponent
   def mount(socket) do
     {:ok,
      assign(socket,
        wanted: nil,
+       writes: 0,
+       merge?: false,
        rows: nil,
        next: nil,
        error: nil,
@@ -36,9 +38,11 @@ defmodule OnticWeb.MemoryLive.Linked do
     do: {:ok, socket |> assign(said: said, open: nil, correcting: nil) |> read()}
 
   def update(assigns, socket) do
-    wanted = {assigns.machine, Map.take(assigns, [:tab, :q, :domain, :review, :project, :list])}
-    changed? = wanted != socket.assigns.wanted
-    socket = assign(socket, Map.take(assigns, [:id, :machine, :tab, :glyphs]))
+    params = Map.take(assigns, [:tab, :q, :domain, :review, :project, :list, :subject])
+    wanted = {assigns.machine, params}
+    writes = assigns[:writes] || 0
+    changed? = {wanted, writes} != {socket.assigns.wanted, socket.assigns.writes}
+    socket = assign(socket, Map.take(assigns, [:id, :machine, :tab, :glyphs, :writes, :merge?]))
 
     if changed?,
       do:
@@ -62,6 +66,8 @@ defmodule OnticWeb.MemoryLive.Linked do
   @impl Phoenix.LiveComponent
   def handle_async(:read, {:ok, {from, {:ok, page}}}, socket) do
     before = if from, do: socket.assigns.rows, else: []
+    {machine, params} = socket.assigns.wanted
+    if page.about, do: send(self(), {:linked_subject, machine, params.subject, page.about})
     {:noreply, assign(socket, rows: before ++ page.rows, next: page.next, busy?: false)}
   end
 
@@ -191,6 +197,7 @@ defmodule OnticWeb.MemoryLive.Linked do
                 open={@open == row.fact.id}
                 correcting={@open == row.fact.id && @correcting}
                 busy?={@busy?}
+                merge={@merge? && row.subject && MemoryThings.merge_path(row.subject, @machine)}
                 target={@myself}
               />
             </li>
@@ -280,6 +287,7 @@ defmodule OnticWeb.MemoryLive.Linked do
   attr :open, :boolean, required: true
   attr :correcting, :any, required: true
   attr :busy?, :boolean, required: true
+  attr :merge, :any, required: true, doc: "where its thing is merged with another, or nothing"
   attr :target, :any, required: true
 
   defp row(assigns) do
@@ -347,7 +355,7 @@ defmodule OnticWeb.MemoryLive.Linked do
           </.button>
         </span>
       </.form>
-      <span :if={!@correcting && @row.acts != []} class="flex flex-wrap gap-2">
+      <span :if={!@correcting && (@row.acts != [] or @merge)} class="flex flex-wrap gap-2">
         <.button
           :for={act <- @row.acts}
           id={"linked-fact-" <> to_string(act)}
@@ -358,6 +366,9 @@ defmodule OnticWeb.MemoryLive.Linked do
           disabled={@busy?}
         >
           {act_words(act, @row.fact)}
+        </.button>
+        <.button :if={@merge} id="linked-fact-merge" intent={:tertiary} size="sm" patch={@merge}>
+          Merge with another
         </.button>
       </span>
       <p :if={@row.fact.status == :conflict} class="text-meta text-graphite">

@@ -10,9 +10,10 @@ defmodule OnticWeb.LinkedMemory do
   """
   alias Ontic.{Instances, Ontology, Repo}
   alias Ontic.Fleet.Store
-  alias Ontic.Ontology.Fact
+  alias Ontic.Ontology.{Fact, Node}
   alias Ontic.Projects.Project
   alias OnticWeb.{FactComponents, LinkedAsk, LinkedProjects, MemoryFacts}
+  alias OnticWeb.Peer.Scope
   alias OnticWeb.ProjectLive.{Facts, Truth}
 
   import Ecto.Query, only: [from: 2]
@@ -26,13 +27,15 @@ defmodule OnticWeb.LinkedMemory do
 
   @typedoc """
   A fact of a linked machine as a row draws it. `seen` is the version it had, `acts` what the
-  owner can do with it there, and `here` its ref on this machine, when both have it.
+  owner can do with it there, `subject` the id of its thing where that can be merged, and `here` its
+  ref on this machine, when both have it.
   """
   @type row :: %{
           fact: Fact.t(),
           statement: String.t(),
           value: String.t(),
           kind: String.t() | nil,
+          subject: String.t() | nil,
           project: String.t() | nil,
           superseded: String.t() | nil,
           changed_by: String.t() | nil,
@@ -54,23 +57,30 @@ defmodule OnticWeb.LinkedMemory do
         %{"rows" => [], "next" => nil}
 
       domains ->
+        whole? = project == nil and Scope.whole_machine?(domains)
+
         wanted = %{
-          wanted(params, one(domains))
+          wanted(params, one(domains), whole?)
           | project_filter: if(project, do: project.id, else: "")
         }
 
-        page_json(wanted, params)
+        page = page_json(wanted, params, whole?)
+        if whole?, do: Map.put(page, "about", about(wanted)), else: page
     end
   end
 
-  defp page_json(wanted, params) do
+  defp page_json(wanted, params, whole? \\ false) do
     page = MemoryFacts.page(wanted, cursor(params["after"]), Facts.labels())
-    %{"rows" => rows_json(page.rows), "next" => if(page.more?, do: next(page.cursor))}
+    %{"rows" => rows_json(page.rows, whole?), "next" => if(page.more?, do: next(page.cursor))}
   end
 
-  defp rows_json(rows) do
+  defp rows_json(rows, whole? \\ false) do
     projects = projects(rows)
-    Enum.map(rows, &row_json(&1, projects[&1.fact.project_id]))
+
+    for row <- rows do
+      json = row_json(row, projects[row.fact.project_id])
+      if whole?, do: Map.put(json, :subject, row.fact.subject_id), else: json
+    end
   end
 
   @doc """
@@ -85,7 +95,9 @@ defmodule OnticWeb.LinkedMemory do
     cond do
       list in Facts.reviews() ->
         ids = Facts.review_ids(project, list, only)
-        {:ok, %{"q" => params["q"]} |> wanted(only) |> Map.put(:ids, ids) |> page_json(params)}
+
+        {:ok,
+         %{"q" => params["q"]} |> wanted(only, false) |> Map.put(:ids, ids) |> page_json(params)}
 
       list in ["attention", "history"] ->
         {:ok, decisions_json(project, list, params, only)}
@@ -131,7 +143,7 @@ defmodule OnticWeb.LinkedMemory do
   defp one([only]), do: only
   defp one(_both), do: nil
 
-  defp wanted(params, only) do
+  defp wanted(params, only, whole?) do
     %{
       tab: if(params["tab"] == "decisions", do: "decisions", else: "facts"),
       q: text(params["q"]),
@@ -139,10 +151,24 @@ defmodule OnticWeb.LinkedMemory do
       review_filter: if(params["review"] in @reviews, do: params["review"], else: ""),
       project_filter: "",
       kind_filter: "",
-      subject_filter: nil,
+      subject_filter: if(whole?, do: thing(params["subject"])),
       only: only
     }
   end
+
+  # A thing can hold facts of both domains, so only a link that sees the whole machine names one
+  # (ontic.web.shell.req.linked_merge).
+  defp thing(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> id
+      :error -> nil
+    end
+  end
+
+  defp about(%{subject_filter: nil}), do: nil
+
+  defp about(%{subject_filter: id}),
+    do: Repo.one(from n in Node, where: n.id == ^id, select: n.name)
 
   defp text(value, most \\ 200)
   defp text(value, most) when is_binary(value), do: String.slice(value, 0, most)
@@ -262,7 +288,8 @@ defmodule OnticWeb.LinkedMemory do
   its short name there, they are that project's, and with a `list` those of `answer_list/3`.
   """
   @spec read(String.t(), map()) ::
-          {:ok, %{rows: [row()], next: String.t() | nil}} | {:error, String.t()}
+          {:ok, %{rows: [row()], next: String.t() | nil, about: String.t() | nil}}
+          | {:error, String.t()}
   def read(name, params) do
     {project, params} = Map.pop(params, :project)
     params = Enum.reject(params, &(elem(&1, 1) in [nil, ""]))
@@ -270,7 +297,7 @@ defmodule OnticWeb.LinkedMemory do
 
     with %{allowed_domains: domains} <- Store.get(name),
          {:ok, body} <- ask(name, project, params) do
-      {:ok, %{rows: rows(body["rows"], domains), next: body["next"]}}
+      {:ok, %{rows: rows(body["rows"], domains), next: body["next"], about: word(body["about"])}}
     else
       nil -> {:error, LinkedAsk.away(name, "facts")}
       {_gone, why} -> {:error, why}
@@ -323,6 +350,7 @@ defmodule OnticWeb.LinkedMemory do
           statement: statement,
           value: text(row["value"], 10_000),
           kind: word(row["kind"]),
+          subject: word(row["subject"]),
           project: word(row["project"]),
           superseded: word(row["superseded"]),
           changed_by: word(row["changed_by"]),
