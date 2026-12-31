@@ -19,6 +19,8 @@ defmodule Ontic.Holds.AboutTest do
       end
     end
 
+    def history(%{"id" => "stopped"}), do: Process.exit(self(), :kill)
+
     def history(%{"id" => "path", "path" => path}) do
       input = %{"kind" => "html", "spec" => %{"title" => "Page", "path" => path}}
       sha256 = Base.encode16(:crypto.hash(:sha256, File.read!(path)), case: :lower)
@@ -329,10 +331,15 @@ defmodule Ontic.Holds.AboutTest do
 
   @tag spec: "ontic.attention.question_shows"
   test "what is not read in time is left out, and the rest shows", %{pm: pm, cwd: cwd} do
-    slow = %{harness: :claude, cwd: cwd, pointer: %{"id" => "slow"}}
-    session = ToolsHelpers.session!(pm, slow)
+    session = &ToolsHelpers.session!(pm, %{harness: :claude, cwd: cwd, pointer: %{"id" => &1}})
+    late = "p-aaaaaaaaaaaaaaaa"
 
-    assert {[%{"kind" => "image"}, %{"kind" => "gone"}], ["p-aaaaaaaaaaaaaaaa: " <> _]} =
-             About.attach(session, ["home.png", "p-aaaaaaaaaaaaaaaa"], 2_000)
+    assert {[%{"kind" => "gone", "why" => "it took too long to read"} = gone], [_]} =
+             About.attach(session.("slow"), [late], 50)
+
+    # The picture has no clock, since a busy machine can need long for it. The other read is
+    # stopped from the start, as the clock stops a slow one.
+    assert {[%{"kind" => "image"}, ^gone], [^late <> ": " <> _]} =
+             About.attach(session.("stopped"), ["home.png", late], :infinity)
   end
 end
