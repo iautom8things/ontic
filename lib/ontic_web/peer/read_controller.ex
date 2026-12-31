@@ -337,6 +337,7 @@ defmodule OnticWeb.Peer.ReadController do
         "handover_grade" => true,
         "handover_digest" => true,
         "start_branch" => true,
+        "worker_sessions" => true,
         "start_effort" => true,
         "page_places" => true,
         "pr_watches" => true,

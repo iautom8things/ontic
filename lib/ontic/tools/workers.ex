@@ -311,38 +311,50 @@ defmodule Ontic.Tools.Workers do
 
   # `machine/ref` is a worker's full name, as the answer to its start gives it.
   defp named(args) do
-    args = by_session(args)
-
     with nil <- optional(args, "instance"),
          [machine, ref] when machine != "" and ref != "" <-
            String.split(optional(args, "ticket_ref") || "", "/", parts: 2) do
-      Map.merge(args, %{"instance" => machine, "ticket_ref" => ref})
+      by_session(Map.merge(args, %{"instance" => machine, "ticket_ref" => ref}))
     else
-      _plain -> args
+      _plain -> by_session(args)
     end
   end
 
-  # A worker's session id stands for its ticket.
+  # A worker's session id stands for its run on the machine that has the session. Another
+  # machine can run the same ticket, so an id from here never becomes a ticket there.
   defp by_session(args) do
-    with {:ok, id} <- Ontic.UUID.cast_text(optional(args, "ticket_ref")),
-         %{ticket_ref: "" <> _ = ref} <- Ontic.Repo.get(Ontic.Sessions.Session, id) do
-      Map.put(args, "ticket_ref", ref)
+    here = Ontic.Instances.name()
+    id = optional(args, "ticket_ref")
+
+    with true <- optional(args, "instance") in [nil, here],
+         "" <> _ = ref <- Workers.ref_of(id) do
+      Map.merge(args, %{"ticket_ref" => ref, "instance" => here, "run_session" => id})
     else
-      _ticket -> args
+      _ticket_or_there -> args
     end
   end
+
+  defp session_id?(ref), do: match?({:ok, _id}, Ontic.UUID.cast_text(ref))
 
   # No machine named: a worker that runs here, else the last start of the two, here or
   # by this chat on a linked machine.
   defp elsewhere(tool, args, ctx) do
     ref = optional(args, "ticket_ref")
-    peer = ref && linked(ref, ctx.session)
+    peer = ref && (with_session(ref, ctx) || linked(ref, ctx.session))
 
     case peer && remote(tool, args, ctx, peer) do
       nil -> local(tool, args, ctx)
       {:ok, %{} = body} -> {:ok, Map.put_new(body, "instance", peer)}
       answer -> answer
     end
+  end
+
+  defp with_session(ref, ctx) do
+    with {name, _worker} <- run_of(ref, ctx), do: name
+  end
+
+  defp run_of(ref, ctx) do
+    if session_id?(ref), do: Workers.with_session_there(ref, Context.work?(ctx))
   end
 
   defp linked(ref, session) do
@@ -428,13 +440,14 @@ defmodule Ontic.Tools.Workers do
   end
 
   defp local("workers.stop", args, ctx) do
-    with {:ok, ref} <- required(args, "ticket_ref"), do: Workers.stop(caller(ctx), ref)
+    with {:ok, ref} <- required(args, "ticket_ref"),
+         do: Workers.stop(caller(ctx), ref, session: args["run_session"])
   end
 
   defp local("workers.message", args, ctx) do
     with {:ok, ref} <- required(args, "ticket_ref"),
          {:ok, text} <- required(args, "text") do
-      Workers.message(caller(ctx), ref, text)
+      Workers.message(caller(ctx), ref, text, session: args["run_session"])
     end
   end
 
@@ -446,6 +459,7 @@ defmodule Ontic.Tools.Workers do
     with {:ok, method, path, params, carried} <- remote_request(tool, args),
          {:ok, peer} <- AgentRpc.peer(instance),
          :ok <- begins_there(params["from"], peer.name),
+         :ok <- session_there(params["ticket_ref"], peer.name),
          nil <- Workers.effort_refusal(peer.name, params["effort"]),
          {:ok, from} <- key_domain(ctx, peer) do
       params =
@@ -459,6 +473,16 @@ defmodule Ontic.Tools.Workers do
     else
       "" <> why -> {:error, why}
       error -> error
+    end
+  end
+
+  # An older Ontic takes the id for a ticket it does not have, and says only that.
+  defp session_there(ref, name) do
+    if session_id?(ref) and Workers.finds_by_session?(name) == false do
+      {:error,
+       "#{name} runs an older Ontic that finds a worker only by its ticket, so nothing was done. Name the ticket, or update Ontic on #{name}."}
+    else
+      :ok
     end
   end
 
@@ -485,7 +509,17 @@ defmodule Ontic.Tools.Workers do
   # That machine connects here, so the message waits for its next fetch.
   defp remote_call("workers.message", ctx, %{enabled: false} = peer, _from, request) do
     {_method, _path, %{"ticket_ref" => ref, "text" => text}, _carried} = request
-    Messages.send(ctx, "#{peer.name}/#{ref}", text, "messages.send")
+    name = peer.name
+
+    case run_of(ref, ctx) do
+      {^name, worker} ->
+        Messages.send(ctx, "#{name}/#{worker["ref"]}", text, "messages.send")
+
+      _none ->
+        if session_id?(ref),
+          do: {:error, "#{ref} has no worker."},
+          else: Messages.send(ctx, "#{name}/#{ref}", text, "messages.send")
+    end
   end
 
   defp remote_call("workers.message" = tool, ctx, peer, :personal, request) do
@@ -511,18 +545,21 @@ defmodule Ontic.Tools.Workers do
     do: remote_send(ctx, peer, from, request, tool)
 
   # What a call means for the watch of the worker it was about.
-  defp followed({:ok, _body} = answer, "workers.message", peer, params, ctx) do
-    RemoteNotify.expect_round(peer.name, params["ticket_ref"], ctx.session)
+  defp followed({:ok, body} = answer, "workers.message", peer, params, ctx) do
+    RemoteNotify.expect_round(peer.name, body["ticket"] || params["ticket_ref"], ctx.session)
     answer
   end
 
-  defp followed({:ok, _body} = answer, "workers.stop", peer, params, ctx) do
-    RemoteNotify.stopped(peer.name, params["ticket_ref"], ctx.session)
+  defp followed({:ok, body} = answer, "workers.stop", peer, params, ctx) do
+    RemoteNotify.stopped(peer.name, body["ticket"] || params["ticket_ref"], ctx.session)
     answer
   end
 
-  defp followed(answer, "workers.stop", peer, %{"ticket_ref" => ref}, ctx) do
-    if RemoteNotify.no_answer?(answer) and RemoteNotify.keep_stop(peer.name, ref, ctx.session) do
+  defp followed(answer, "workers.stop", peer, %{"ticket_ref" => named}, ctx) do
+    {ref, run} = run_there(named, peer.name, ctx)
+
+    if RemoteNotify.no_answer?(answer) and
+         RemoteNotify.keep_stop(peer.name, ref, ctx.session, run) do
       {:ok,
        %{
          "ticket" => ref,
@@ -536,6 +573,14 @@ defmodule Ontic.Tools.Workers do
   end
 
   defp followed(answer, _tool, _peer, _params, _ctx), do: answer
+
+  # The ticket of a session there and the starts of its run, as that machine last said.
+  defp run_there(named, name, ctx) do
+    case run_of(named, ctx) do
+      {^name, worker} -> {worker["ref"], List.wrap(worker["start_ids"])}
+      _ticket_or_unknown -> {named, nil}
+    end
+  end
 
   # A start gets an id before it leaves, so the machine that gets it twice runs it
   # once and can say later what became of it (ontic.workers.start_once). An older

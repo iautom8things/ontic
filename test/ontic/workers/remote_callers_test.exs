@@ -386,6 +386,97 @@ defmodule Ontic.Workers.RemoteCallersTest do
            )
   end
 
+  # The same call here, by an agent on this machine, and over the link.
+  @tag spec: "ontic.workers.session_names_run"
+  test "a session names one run of its ticket, here as from a linked machine", %{seeded: s} do
+    ctx = s.pm |> Ontic.ToolsHelpers.session!() |> Ontic.ToolsHelpers.ctx()
+
+    link = fn action, params ->
+      conn = call("work-key", :post, "/peer/v1/agent/workers/#{action}", params)
+      body = Jason.decode!(conn.resp_body)
+      if conn.status == 200, do: {:ok, body}, else: {:error, body["error"]}
+    end
+
+    here = fn action, params ->
+      with {:ok, answer} <- Ontic.Tools.Workers.call("workers.#{action}", params, ctx),
+           do: {:ok, answer |> Jason.encode!() |> Jason.decode!()}
+    end
+
+    for {ask, n} <- Enum.with_index([here, link]) do
+      ref = "adhoc-run-000#{n}"
+      at = &DateTime.add(DateTime.utc_now(), &1)
+      earlier = worker_session!(ref, %{status: :ended, inserted_at: at.(-60)})
+      first = worker_session!(ref, %{status: :ended, inserted_at: at.(-40)})
+      now = worker_session!(ref, %{status: :idle, inserted_at: at.(-20)})
+
+      insert_worker!(%{
+        ticket_ref: ref,
+        mode: :prompt,
+        repo: "/tmp/#{ref}",
+        domain: :work,
+        status: :started,
+        session_id: first.id,
+        session_ids: [earlier.id, first.id, now.id]
+      })
+
+      for {action, more} <- [{"stop", %{}}, {"message", %{"text" => "Hi."}}] do
+        assert {:error, why} = ask.(action, Map.put(more, "ticket_ref", earlier.id))
+        assert why =~ "an earlier run of #{ref}, which was started again since"
+        unknown = Ecto.UUID.generate()
+        assert {:error, no} = ask.(action, Map.put(more, "ticket_ref", unknown))
+        assert no =~ unknown
+      end
+
+      assert Repo.reload!(now).status == :idle
+      assert worker!(ref).stopped_at == nil
+
+      # What resumed the run belongs to it, and so does its first session.
+      named = if n == 0, do: first.id, else: now.id
+      assert {:ok, %{"ticket" => ^ref}} = ask.("stop", %{"ticket_ref" => named})
+      assert Repo.reload!(now).status == :ended
+    end
+  end
+
+  @tag spec: "ontic.workers.session_names_run"
+  test "a run that is being set up again is not the one of an earlier session" do
+    old = worker_session!("adhoc-run-0009", %{status: :ended})
+
+    insert_worker!(%{
+      ticket_ref: "adhoc-run-0009",
+      mode: :prompt,
+      repo: "/tmp/run",
+      domain: :work,
+      status: :queued,
+      session_ids: [old.id]
+    })
+
+    assert %{"error" => "That session is of an earlier run" <> _} =
+             call("work-key", :post, "/peer/v1/agent/workers/stop", %{"ticket_ref" => old.id})
+             |> json_response(422)
+
+    assert worker!("adhoc-run-0009").status == :queued
+  end
+
+  @tag spec: "ontic.workers.session_names_run"
+  @tag spec: "ontic.domains.req.remote_agent_scope"
+  test "a work key learns nothing of a personal worker from its session" do
+    session = worker_session!("adhoc-home-0003", %{status: :idle})
+    worker_on!("adhoc-home-0003", :personal)
+
+    for {method, path} <- [post: "stop", post: "message", get: "read"] do
+      params = %{"ticket_ref" => session.id, "text" => "Hi."}
+      answer = call("work-key", method, "/peer/v1/agent/workers/#{path}", params)
+      assert json_response(answer, 422) == %{"error" => "#{session.id} has no worker."}
+    end
+
+    status = "/peer/v1/agent/workers/status"
+    asked = %{"ticket_ref" => session.id}
+    assert %{"workers" => []} = call("work-key", :get, status, asked) |> json_response(200)
+
+    assert %{"workers" => [%{"ticket" => "adhoc-home-0003"}]} =
+             call("personal-key", :get, status, asked) |> json_response(200)
+  end
+
   defp start(params, status \\ 200),
     do: call("work-key", :post, "/peer/v1/agent/workers/start", params) |> json_response(status)
 
