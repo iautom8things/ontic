@@ -11,7 +11,7 @@ async (page, {act}) => {
   for (const look of ["light", "dark", "tokyo-night"]) {
     if (look === "tokyo-night") await act("look-tokyo-night")
     for (const [width, height] of [[1728, 1000], [1440, 900], [1324, 860], [390, 844]]) {
-      const phone = width === 390, at = width + "-" + look
+      const phone = width === 390, stands = width >= 1440, at = width + "-" + look
       const want = (ok, what) => { if (!ok) misses.push(at + " " + what) }
       const tab = await page.context().browser().newPage({storageState, viewport: {width, height}, colorScheme: look === "light" ? "light" : "dark", hasTouch: phone})
       tab.setDefaultTimeout(10000)
@@ -38,9 +38,11 @@ async (page, {act}) => {
       const fits = async () => want(await tab.locator("#workbench-list").evaluate(el => el.scrollWidth <= el.clientWidth), "the list scrolls sideways")
       try {
         await go("/chat/lamp-room")
-        want(await tab.locator("#thread").evaluate(el => parseFloat(getComputedStyle(el).marginInlineEnd)) === 0, "Machine alone took room from the text")
-        want(!looks.includes(true), "the closed workbench asked for readings")
-        await open()
+        if (stands) await tab.locator("#thread-workbench[data-state=open]").waitFor()
+        else {
+          want(!looks.includes(true), "the closed workbench asked for readings")
+          await open()
+        }
         await tab.locator(section + " [data-instance=homebox]").waitFor()
         await tab.locator(section + " details li").first().waitFor()
         await tab.locator(section).getByText("Calm").waitFor()
@@ -59,9 +61,9 @@ async (page, {act}) => {
         if (width === 1440 && look === "light") {
           const first = await cpu()
           await tab.waitForFunction(was => document.querySelector("#thread-meters [data-part=cpu] [role=meter]").ariaValueNow !== was, first, {timeout: 12000})
-          await tab.locator("#workbench-close").click()
-          await tab.waitForTimeout(600)
-          want(looks.at(-1) === false, "the closed workbench still asks for readings")
+          await tab.locator("#inspector-toggle").click()
+          await tab.waitForTimeout(900)
+          want(looks.at(-1) === false, "under the Inspector it still asks for readings")
         }
 
         looks.length = 0

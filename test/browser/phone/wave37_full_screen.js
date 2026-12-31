@@ -116,7 +116,7 @@ async (page, {act}) => {
       const work = act("long-code")
       await tab.waitForFunction(() => /^Live|new turn/.test(document.getElementById("workbench-live-words")?.textContent))
       await still("an answer on its way")
-      want(await tab.locator("#workbench-close").evaluate(b => b.getBoundingClientRect().right <= innerWidth), "the words push Close out")
+      want(await tab.locator("#workbench-full").evaluate(b => b.getBoundingClientRect().right <= innerWidth), "the words push Close out")
       await shot("3-live")
       await tab.keyboard.press("Escape")
       await beside.waitFor()

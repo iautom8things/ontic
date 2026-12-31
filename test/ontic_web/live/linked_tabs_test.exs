@@ -393,7 +393,7 @@ defmodule OnticWeb.LinkedTabsTest do
     "msg_ctx_open" => %{"kind" => "you", "id" => "m-hook"},
     "palette-scope" => %{"all" => false},
     "shown_near" => %{"id" => "part-hook"},
-    "workbench_room" => %{"both" => true}
+    "workbench_room" => %{"room" => "both"}
   }
 
   @tag spec: "ontic.web.threads.req.thread_acts"

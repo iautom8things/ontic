@@ -15,8 +15,10 @@ defmodule OnticWeb.ThreadPanel do
   In full screen with room for it the same list stands at the left of the item, as a rail
   (ontic.web.threads.req.workbench_rail).
 
-  The page holds whether it is open (`at`, with a new `turn` for each time something opens
-  it) and sends the `briefs`. The order is taken once, so an answered row stays where it was.
+  Beside the text (`stands`) it is always open, on every thread, and has no Close. Where it would
+  cover the text it opens and closes. The page holds whether it is open (`at`, with a new `turn`
+  for each time something opens it, and `itself` when nobody asked) and sends the `briefs`. The
+  order is taken once, so an answered row stays where it was until they open it anew.
   """
   use OnticWeb, :live_component
 
@@ -46,6 +48,7 @@ defmodule OnticWeb.ThreadPanel do
   attr :count, :integer, required: true
   attr :open, :boolean, required: true
   attr :tight, :boolean, default: false, doc: "a header that also names the machine"
+  attr :stands, :boolean, default: false, doc: "whether it stands beside the text and stays open"
 
   def toggle(assigns) do
     ~H"""
@@ -56,7 +59,7 @@ defmodule OnticWeb.ThreadPanel do
       aria-label={words(@count)}
       title={words(@count)}
       aria-expanded={to_string(@open)}
-      phx-click={if @open, do: close(), else: open(nil)}
+      phx-click={if @open and !@stands, do: close(), else: open(nil)}
       class={["relative desk:@max-lg:-mx-1", @count == 0 && "max-desk:hidden @max-sm:hidden"]}
     >
       <.icon name="hero-inbox-arrow-down" class="size-5 shrink-0" />
@@ -118,6 +121,10 @@ defmodule OnticWeb.ThreadPanel do
        open: false,
        under: false,
        full?: false,
+       stands: false,
+       itself: false,
+       seen?: true,
+       owner: nil,
        agent: nil,
        at: nil,
        turn: nil,
@@ -142,21 +149,21 @@ defmodule OnticWeb.ThreadPanel do
   end
 
   @impl Phoenix.LiveComponent
-  # Closed, it keeps all it shows, but nothing that an agent showed in a thread this machine may
-  # no longer see.
-  def update(%{open: false} = assigns, socket) do
-    socket = if assigns[:hidden?], do: without_shown(socket), else: socket
-
-    {:ok,
-     socket
-     |> assign(Map.take(assigns, [:id, :open, :under, :thread, :owner, :agent]))
-     |> assign(full?: false)}
-  end
+  # Closed, it keeps all it shows.
+  def update(%{open: false} = assigns, socket),
+    do:
+      {:ok,
+       socket
+       |> assign(Map.take(assigns, [:id, :open, :under, :thread, :owner, :agent, :stands]))
+       |> assign(full?: false)}
 
   def update(%{briefs: briefs} = assigns, socket) do
-    socket = if socket.assigns.open, do: socket, else: reopen(socket, briefs)
     {asked, assigns} = Map.pop(assigns, :at)
-    turned? = assigns.turn != socket.assigns.turn
+    before = socket.assigns
+    turned? = assigns.turn != before.turn
+    # Beside the text it stays open from one thread to the next.
+    anew? = !before.open or (turned? and asked == nil) or assigns.owner != before.owner
+    socket = if anew?, do: reopen(socket, briefs), else: socket
     now = Map.new(briefs, &{&1.key, &1})
 
     # A linked one that is gone was answered on its machine. Its row stays while this is open.
@@ -182,12 +189,6 @@ defmodule OnticWeb.ThreadPanel do
        wanted && is_map_key(socket.assigns.known, wanted) -> show(socket, wanted)
        true -> socket
      end}
-  end
-
-  defp without_shown(%{assigns: %{known: known}} = socket) do
-    kept = for {key, brief} <- known, not is_map_key(brief, :part), into: %{}, do: {key, brief}
-    at = if is_map_key(kept, socket.assigns.at), do: socket.assigns.at
-    assign(socket, known: kept, shows: [], file: nil, wanted: nil, at: at)
   end
 
   defp read_again?(%{assigns: %{known: known, at: at, file: file}}),
@@ -290,6 +291,10 @@ defmodule OnticWeb.ThreadPanel do
   def handle_event("show", %{"key" => key}, socket), do: {:noreply, show(socket, key)}
   def handle_event("list", _params, socket), do: {:noreply, assign(socket, at: nil, wanted: nil)}
 
+  # In a window nobody looks at nothing here reads on.
+  def handle_event("seen", %{"on" => on?}, socket) when is_boolean(on?),
+    do: {:noreply, assign(socket, seen?: on?)}
+
   # From the list full screen starts on an item, so it is no wide page with a few rows.
   def handle_event("full", _params, %{assigns: %{full?: false, at: nil} = now} = socket) do
     socket = assign(socket, full?: true)
@@ -356,6 +361,8 @@ defmodule OnticWeb.ThreadPanel do
         role="dialog"
         aria-labelledby="workbench-title"
         data-fullscreen={@full? && !@under && "true"}
+        data-stands={@stands}
+        data-itself={@itself}
         data-steps
       >
         <.resize_handle
@@ -374,6 +381,8 @@ defmodule OnticWeb.ThreadPanel do
           phx-hook=".Workbench"
           phx-target={@myself}
           data-open={@open}
+          data-turn={@turn}
+          data-itself={@itself}
           data-under={@under}
           data-place={@owner}
           data-full={@full? && !@under}
@@ -480,6 +489,7 @@ defmodule OnticWeb.ThreadPanel do
               phx-target={@myself}
             />
             <.icon_button
+              :if={!@stands}
               id="workbench-close"
               icon="hero-x-mark"
               label="Close"
@@ -574,7 +584,7 @@ defmodule OnticWeb.ThreadPanel do
             <.live_component
               module={ThreadLineage}
               id={@id <> "-lineage"}
-              open={@open and @list?}
+              open={@open and @seen? and !@under and @list?}
               alone={@order == [] and @earlier == [] and @shows == []}
               below?={HostMeters.any?(machine(@thread_key))}
               place={@thread_key}
@@ -587,7 +597,7 @@ defmodule OnticWeb.ThreadPanel do
               module={ThreadInfo}
               id={@id <> "-info"}
               alone={@order == [] and @earlier == [] and @shows == []}
-              open={@open and @list?}
+              open={@open and @seen? and !@under and @list?}
               place={@thread_key}
               thread={@info.thread}
               session={@info.session}
@@ -720,6 +730,8 @@ defmodule OnticWeb.ThreadPanel do
         <span :if={@waits != []} class="font-normal text-graphite">({length(@waits)} waiting)</span>
       </button>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Workbench">
+        import {workbenchRoom} from "@/js/workbench_room.js"
+
         // The thread keeps its place while the width beside it changes. on: true goes out with
         // the tap, before the patch, and always ends, also when no patch comes.
         const LONGEST = 1200, SETTLED = 250
@@ -735,9 +747,7 @@ defmodule OnticWeb.ThreadPanel do
           if (detail?.reason === "workbench" && detail.on) release(LONGEST)
         })
         const FIELD = "textarea, select, [contenteditable=true], input:not([type=radio]):not([type=checkbox])"
-        // The room the thread leaves beside its least text width, in px, as app.css reckons it.
-        // With 359 the workbench stands beside the text, with 719 the Inspector does too.
-        const ONE = 359, BOTH = 719, root = document.documentElement
+        const root = document.documentElement
         // The panel's width in full screen is the window's without 12 px at each side. From 900 px
         // the rail has its place, and from 1180 the questions about a card have theirs too.
         const TWO = "(min-width: 924px)", THREE = "(min-width: 1204px)", RAIL = "ontic:workbench-rail"
@@ -774,24 +784,22 @@ defmodule OnticWeb.ThreadPanel do
             this.stand()
             this.shape("open" in this.el.dataset)
           },
-          // Where it stands. A thread that has something for it keeps the track from its first
-          // paint, by the mark of the server alone. From then on the mark here decides, so what
-          // comes while they read moves nothing: the track comes when they open the workbench.
+          // Where it stands. Every thread keeps the track from its first paint, by the mark of the
+          // server, and has it from then on by the one here, so nothing that comes moves the text.
           stand() {
             const overlays = document.getElementById("page-overlays")
             this.js().ignoreAttributes(overlays, ["style"])
             const top = document.getElementById("thread-top"), dock = document.getElementById("composer-dock")
             const measure = () => {
-              const left = parseFloat(getComputedStyle(root).getPropertyValue("--o-wb-left"))
+              const room = workbenchRoom()
               const from = top?.getBoundingClientRect().bottom, to = dock && innerHeight - dock.getBoundingClientRect().top
               return () => {
-                const room = left >= BOTH ? "both" : left >= ONE ? "one" : "over"
                 if (root.dataset.room !== room) root.dataset.room = room
                 if (top && dock) {
                   overlays.style.setProperty("--o-wb-top", from + "px")
                   overlays.style.setProperty("--o-wb-bottom", to + "px")
                 }
-                if ((room === "both") !== (this.room === "both")) this.pushEvent("workbench_room", {both: room === "both"})
+                if (room !== this.room) this.tell(room)
                 this.room = room
               }
             }
@@ -803,21 +811,16 @@ defmodule OnticWeb.ThreadPanel do
             this.resized = () => { measure()(); this.rail() }
             window.addEventListener("resize", this.resized)
             this.resized()
-            this.settle()
-            this.marks = new MutationObserver(() => this.settle())
-            this.marks.observe(document.getElementById("main"), {subtree: true, attributes: true, attributeFilter: ["data-thread-ready"]})
+            root.dataset.track = "on"
+            this.looks = () => this.pushEventTo(this.el, "seen", {on: !document.hidden})
+            document.addEventListener("visibilitychange", this.looks)
+            if (document.hidden) this.looks()
             this.sides = new MutationObserver(() => this.beside())
             this.sides.observe(document.getElementById("thread"), {attributes: true, attributeFilter: ["data-workbench-open", "data-inspector-open", "data-diff-beside"]})
             this.beside()
           },
-          settle() {
-            const place = this.el.dataset.place
-            if (this.place !== place) delete root.dataset.track
-            this.place = place
-            if ("open" in this.el.dataset) root.dataset.track = "on"
-            else if (!root.dataset.track && document.querySelector("#entries[data-thread-ready=true]"))
-              root.dataset.track = "workbench" in document.getElementById("thread").dataset ? "on" : "off"
-          },
+          // The server opens it where it has room beside the text.
+          tell(room) { this.pushEvent("workbench_room", {room, item: !!this.el.dataset.at || "full" in this.el.dataset}) },
           // What stands at the thread's right, for all that is no part of the thread.
           beside() {
             const {workbenchOpen, inspectorOpen, diffBeside} = document.getElementById("thread").dataset
@@ -837,24 +840,28 @@ defmodule OnticWeb.ThreadPanel do
             this.lost = "open" in this.el.dataset ? {id: this.el.dataset.at || null, full: "full" in this.el.dataset} : null
           },
           reconnected() {
-            this.pushEvent("workbench_room", {both: this.room === "both"})
-            if (this.lost) this.pushEvent("open_workbench", this.lost)
+            this.tell(this.room)
+            if (document.hidden) this.looks()
+            // Beside the text it opens by itself, so only an item or full screen is asked for.
+            if (this.lost && (this.lost.id || this.lost.full || this.room === "over")) this.pushEvent("open_workbench", this.lost)
             this.lost = null
           },
           beforeUpdate() {
             this.inside = this.sheet.contains(document.activeElement)
             this.was = "open" in this.el.dataset
             this.under = "under" in this.el.dataset
+            this.turn = this.el.dataset.turn
           },
           updated() {
-            const now = "open" in this.el.dataset, under = "under" in this.el.dataset
-            this.settle()
+            const now = "open" in this.el.dataset, under = "under" in this.el.dataset, itself = "itself" in this.el.dataset
             this.beside()
             this.shape(now)
             // An artifact beside the thread goes back to its place for it.
-            if (now && !this.was) window.dispatchEvent(new CustomEvent("ontic:side-open"))
+            if (now && !this.was && !itself) window.dispatchEvent(new CustomEvent("ontic:side-open"))
+            // It is open already where it stands, so the keys go in with what they opened there.
+            if (now && this.was && !itself && this.turn !== this.el.dataset.turn && !this.inside) this.sheet.focus({preventScroll: true})
             // Back from under the Inspector the keys are its own again.
-            if (now && this.under && !under) this.sheet.focus({preventScroll: true})
+            if (now && this.under && !under && !itself) this.sheet.focus({preventScroll: true})
             if (now !== this.was && timer) release(SETTLED)
             // The button they pressed can go with its answer. Focus stays here, or the next key
             // would be the page's.
@@ -866,12 +873,12 @@ defmodule OnticWeb.ThreadPanel do
           destroyed() {
             this.asks.disconnect()
             this.sizes.disconnect()
-            this.marks.disconnect()
             this.sides.disconnect()
             window.removeEventListener("resize", this.resized)
-            delete root.dataset.track
-            delete root.dataset.room
-            delete root.dataset.bench
+            document.removeEventListener("visibilitychange", this.looks)
+            // The next thread's is here already when one page turns to another.
+            const next = document.getElementById("workbench-body")
+            if (!next || next === this.el) for (const mark of ["track", "room", "bench"]) delete root.dataset[mark]
             clearInterval(this.watch)
             this.free()
             for (const el of document.querySelectorAll("[data-marker] > button[aria-current]"))

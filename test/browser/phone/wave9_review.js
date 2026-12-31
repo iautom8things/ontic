@@ -77,7 +77,11 @@ async page => {
       const card = tab.locator("#entries section[data-marker^=part-]").first()
       const frames = "#workbench-frames [data-frame]:not([data-parked]) iframe"
       const open = "#thread-workbench[data-state=open]"
-      const closed = () => tab.waitForSelector("#thread-workbench[data-state=closed]", {state: "attached"})
+      // Beside the text it stays open, and its list takes the widget's place.
+      const closed = async () => await tab.locator("#workbench-close").count()
+        ? tab.waitForSelector("#thread-workbench[data-state=closed]", {state: "attached"})
+        : tab.locator("#workbench-list:visible").waitFor()
+      const shut = async () => await tab.locator("#workbench-close").count() ? tab.locator("#workbench-close").click() : tab.locator("#workbench-back").click()
       const field = tab.frameLocator(frames).locator('input[type="text"]')
       const slider = tab.frameLocator(frames).locator('input[type="range"]')
       await card.scrollIntoViewIfNeeded()
@@ -96,25 +100,25 @@ async page => {
       for (const escape of [true, false]) {
         if (escape) {
           await tab.locator("#thread-workbench").focus()
-          for (let n = 0; n < 3 && await tab.locator(open).count(); n++) {
+          for (let n = 0; n < 3 && await tab.locator(open + (phone ? "" : " #workbench-widget")).count(); n++) {
             await tab.keyboard.press("Escape")
             await settle()
           }
-        } else await tab.locator("#workbench-close").click()
+        } else await shut()
         await closed()
         await card.locator("button").click()
         await tab.locator(open + " #workbench-widget").waitFor()
         check(await field.inputValue() === "Weekdays" && await slider.inputValue() === "26" &&
           await tab.evaluate(() => window.reviewLoads === 0), "the widget began again")
       }
-      await tab.locator("#workbench-close").click()
+      await shut()
       await closed()
 
       // A file opens beside the chat, whole.
       await tab.locator("#entries figure.md-code[data-file] [aria-controls=thread-workbench]").first().click()
       await tab.locator(open + " #workbench-file code").waitFor()
       await shot("file-open")
-      await tab.locator("#workbench-close").click()
+      await shut()
       await closed()
 
       await tab.goto(new URL("?artifacts=1", url).href)
@@ -124,7 +128,7 @@ async page => {
       await tab.locator(open + " #workbench-widget").waitFor()
       await field.fill("Weekends")
       check(!await drawer.isVisible(), "the list stands beside the workbench")
-      await tab.locator("#workbench-close").click()
+      await shut()
       await closed()
     } finally { await tab.close() }
   }

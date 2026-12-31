@@ -33,9 +33,13 @@ async (page, {act}) => {
       await tab.waitForSelector(open + ' [data-frame="part-' + id + '"]:not([data-parked])')
       await tab.waitForTimeout(400)
     }
+    // Beside the text it stays open, and its list takes the widget's place.
     const close = async () => {
-      await tab.locator("#workbench-close").click()
-      await tab.waitForSelector("#thread-workbench[data-state=closed]", {state: "attached"})
+      if (width >= 1440) await tab.locator("#workbench-back").click()
+      else {
+        await tab.locator("#workbench-close").click()
+        await tab.waitForSelector("#thread-workbench[data-state=closed]", {state: "attached"})
+      }
       await tab.waitForTimeout(300)
     }
     try {

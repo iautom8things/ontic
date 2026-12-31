@@ -33,8 +33,6 @@ async (page, {act}) => {
       await tab.waitForTimeout(500)
       await act("lineage-turn")
       await tab.locator("#entries article").first().waitFor({state: "attached"})
-      const alone = await tab.locator("#thread").evaluate(el => parseFloat(getComputedStyle(el).marginInlineEnd))
-      want(alone === 0, "Lineage alone took " + alone + " px of the text")
       await open()
       const row = tab.locator("#lineage-native button", {hasText: "Compare both rotas"})
       await row.waitFor()

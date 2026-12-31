@@ -166,6 +166,9 @@ defmodule OnticWeb.ThreadLive do
   def mount(_params, _session, socket) do
     params = get_connect_params(socket) || %{}
     rejoining? = connected?(socket) and params["_mounts"] not in [nil, 0]
+    # The first paint has the workbench open, and the page's styles hide it where it has no room.
+    # With the socket the browser says how much there is.
+    room = if connected?(socket), do: params["workbench_room"], else: "one"
 
     pin =
       if params["usage_domain"] in ~w(personal work all), do: params["usage_domain"], else: "auto"
@@ -226,7 +229,9 @@ defmodule OnticWeb.ThreadLive do
        switching: false,
        composer_picker: nil,
        diff_beside?: false,
-       both?: false,
+       both?: room == "both",
+       # Whether the workbench has room beside the text, where it is always open.
+       stands?: room in ["both", "one"],
        composer_headroom: %{},
        call_query: %{},
        path: "/",
@@ -431,6 +436,7 @@ defmodule OnticWeb.ThreadLive do
      |> Remote.activity(params)
      |> Remote.council(params)
      |> Remote.find_waiting(params["workbench"])
+     |> stand()
      |> assign(linked_snap: params["snap"])
      |> take_linked_snap()}
   end
@@ -496,6 +502,7 @@ defmodule OnticWeb.ThreadLive do
      |> open_find(params["find"])
      |> open_diff(params["diff"])
      |> open_waiting(params["workbench"])
+     |> stand()
      |> open_artifacts(params["artifacts"])
      |> open_turn(params["turn"], params["session"])
      |> assign_presence()}
@@ -5631,9 +5638,20 @@ defmodule OnticWeb.ThreadLive do
              pick in ["forward", "diagnose"],
       do: pick_message(pick, socket)
 
-  # Whether the thread has room for the workbench and the Inspector beside each other.
-  def handle_event("workbench_room", %{"both" => both?}, socket) when is_boolean(both?),
-    do: {:noreply, assign(socket, both?: both?)}
+  # What the window has room for: the workbench beside the text, the Inspector too, or neither.
+  # A workbench that stood beside the text would cover it in a window made narrower, so it
+  # closes then, unless they have an item open in it.
+  def handle_event("workbench_room", %{"room" => room} = params, socket)
+      when room in ~w(both one over) do
+    stood? = socket.assigns.stands?
+    socket = assign(socket, both?: room == "both", stands?: room != "over")
+
+    {:noreply,
+     if(stood? and room == "over" and params["item"] != true,
+       do: shut_workbench(socket),
+       else: stand(socket)
+     )}
+  end
 
   def handle_event(event, params, %{assigns: %{remote: %{}}} = socket)
       when event not in @composer_events and event not in @message_events and
@@ -6217,8 +6235,9 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  # Beside the text it stays.
   def handle_event("close_workbench", _params, socket),
-    do: {:noreply, assign(socket, workbench: nil)}
+    do: {:noreply, if(socket.assigns.stands?, do: socket, else: shut_workbench(socket))}
 
   def handle_event("close_inspector", _, socket),
     do: {:noreply, socket |> assign(inspector_loading: nil) |> inspect_tab(nil)}
@@ -10415,6 +10434,20 @@ defmodule OnticWeb.ThreadLive do
          |> assign(workbench: %{at: at, turn: System.unique_integer()})}
   end
 
+  # Where it has room beside the text it is open on every thread, by itself and without the keys.
+  defp stand(%{assigns: %{remote: %{}}} = socket), do: Remote.stand(socket)
+
+  defp stand(%{assigns: %{stands?: true, thread: %{}, workbench: nil}} = socket) do
+    socket
+    |> load_waits()
+    |> assign(workbench: %{at: nil, turn: System.unique_integer(), itself?: true})
+  end
+
+  defp stand(socket), do: socket
+
+  defp shut_workbench(%{assigns: %{remote: %{}}} = socket), do: Remote.shut_workbench(socket)
+  defp shut_workbench(socket), do: assign(socket, workbench: nil)
+
   # Whether the Inspector or the diff stands beside the thread.
   defp beside?(a) do
     inspecting?(a[:inspector], a.info_open, evidence_run(a.evidence, a.runs, a.progress)) or
@@ -12153,6 +12186,8 @@ defmodule OnticWeb.ThreadLive do
           at={@workbench[:at]}
           turn={@workbench[:turn]}
           full={@workbench[:full?]}
+          itself={@workbench[:itself?]}
+          stands={@stands?}
           agent={@thread.name}
           briefs={
             if @workbench,
@@ -12363,9 +12398,7 @@ defmodule OnticWeb.ThreadLive do
         data-inspector-open={
           inspecting?(@inspector, @info_open, evidence_run(@evidence, @runs, @progress))
         }
-        data-workbench={
-          @held_here > 0 or map_size(@asks) > 0 or widget_briefs(@parts, @domain_focus) != []
-        }
+        data-workbench={@thread != nil and !@room?}
         data-workbench-open={@workbench != nil}
         data-diff-beside={@diff_available and @diff_beside?}
         class="flex min-h-full flex-col"
@@ -12415,6 +12448,7 @@ defmodule OnticWeb.ThreadLive do
             find_open={@find != nil}
             asks_open={@held_here}
             workbench={@workbench != nil}
+            stands={@stands?}
             waiting={@waiting}
             home={@live_action == :home}
             chief={@home_chief && !@home_chief.archived_at && @home_chief}

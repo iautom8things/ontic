@@ -3894,7 +3894,9 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 }
 
 :root {
-  --o-wb-left: calc(100vw - var(--o-sp-14) - var(--o-sidebar-shown) - var(--o-layout-text-min) - 2 * var(--o-sp-6) - 2 * var(--o-sp-3));
+  /* Left of the text on the track: 36px for an agent's mark and the 32px .ThreadRail asks for. */
+  --o-turns-margin: calc(var(--spacing) * 17);
+  --o-wb-left: calc(100vw - var(--o-sp-14) - var(--o-sidebar-shown) - var(--o-turns-margin) - var(--o-layout-text-min) - var(--o-sp-6) - 2 * var(--o-sp-3));
   --o-wb-most: var(--o-wb-want, var(--o-layout-panel));
 }
 
@@ -3938,11 +3940,9 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     margin-inline-end: var(--o-wb-track);
   }
 
-  /* On the track the text gives the turn marks their margin: 68px from the edge of the thread, the 36px of an
-     agent's mark and the 32px .ThreadRail asks for. It goes back once the text would have less than its
-     least width. */
+  /* On the track the text gives the turn marks their margin, but beside the Inspector it keeps
+     its least width first. */
   :root:not([data-side]) #thread-body {
-    --o-turns-margin: calc(var(--spacing) * 17);
     padding-inline-start: max(
       var(--o-sp-6),
       min(
@@ -3965,6 +3965,12 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     border: 1px solid var(--o-line-strong);
     border-radius: var(--o-radius-xl);
     box-shadow: var(--o-shadow-raise);
+  }
+
+  /* The server opens it on every thread before it knows the window. Until the hook has said how
+     much room there is, one without room beside the text stands off screen. */
+  :root:not([data-room]) .o-sheet.o-workbench[data-itself] {
+    translate: clamp(0px, (var(--o-layout-drawer) - 1px - var(--o-wb-left)) * 9999, 200vw);
   }
 
   /* With no room beside the text it floats over the thread, which stays as it is, and leaves the
@@ -3991,7 +3997,9 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 }
 
 @media (width < 47.5625rem) {
-  .o-workbench-return {
+  .o-workbench-return,
+  .o-sheet.o-workbench[data-itself],
+  .o-scrim:has(+ .o-workbench[data-itself]) {
     display: none;
   }
 }
@@ -4023,8 +4031,12 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 /* The closed workbench stays in the page, so what it holds goes on where it was. It stands off
    screen, where a browser draws no frame inside it, and visibility keeps the keys out. */
 .o-sheet.o-workbench {
-  animation: none;
   transition-property: transform, translate, height, visibility;
+}
+
+/* Beside the text it is there with the page and does not come in. */
+.o-sheet.o-workbench:not([data-keys-dialog]) {
+  animation: none;
 }
 
 .o-sheet.o-workbench[data-state=closed],

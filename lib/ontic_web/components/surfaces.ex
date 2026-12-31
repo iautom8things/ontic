@@ -821,12 +821,14 @@ defmodule OnticWeb.Components.Surfaces do
         e.stopPropagation()
         if (e.repeat) return
         // The workbench goes one step at a time: out of the field, whose words stay, back to
-        // an earlier view, and then it closes.
+        // an earlier view, and then it closes. Beside the text it stays, and only the keys leave it.
         const steps = "steps" in top.el.dataset
         if (steps && document.activeElement?.matches(TEXT) && top.el.contains(document.activeElement))
           return top.el.focus({preventScroll: true})
         const back = steps && top.el.querySelector("[data-escape]")
-        back ? back.click() : top.close()
+        if (back) back.click()
+        else if ("stands" in top.el.dataset) document.activeElement.blur()
+        else top.close()
       }, true)
       export default {
         mounted() {
@@ -1055,7 +1057,8 @@ defmodule OnticWeb.Components.Surfaces do
           this.layout()
           this.reveal()
           // The layer shows on the next frame, and a hidden element takes no focus.
-          if (!this.combo()) requestAnimationFrame(() => { if (this.isOpen) this.focusIn() })
+          // What opens by itself (the workbench beside a thread) leaves them where they type.
+          if (!this.combo() && !("itself" in this.el.dataset)) requestAnimationFrame(() => { if (this.isOpen) this.focusIn() })
           announce()
         },
         leave() {

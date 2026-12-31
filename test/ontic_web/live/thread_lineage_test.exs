@@ -37,6 +37,10 @@ defmodule OnticWeb.ThreadLineageTest do
     thread
   end
 
+  # An older Ontic has the thread and its stream, and answers 404 to what it does not know.
+  defp older(call),
+    do: Plug.Conn.send_resp(call, if(call.request_path =~ ~r{/stream\z}, do: 503, else: 404), "")
+
   defp open!(conn, path) do
     {:ok, view, _html} = live(conn, path)
     view |> element("#workbench-toggle") |> render_click()
@@ -176,7 +180,8 @@ defmodule OnticWeb.ThreadLineageTest do
     assert Lineage.stop(%{worker | presence: :stuck}, "thread:t-1") == {"dismiss", nil, "app-1"}
   end
 
-  test "it leads up and down with one tap each, and reserves no room", %{conn: conn} = c do
+  test "it leads up and down with one tap each, in the place every thread has",
+       %{conn: conn} = c do
     child = thread!(c.work, "Crane slots", c.top)
     ToolsHelpers.session!(c.pm, %{thread_id: child.id, domain: :work})
     idle = thread!(c.work, "Tide table", c.top)
@@ -186,7 +191,6 @@ defmodule OnticWeb.ThreadLineageTest do
 
     {:ok, view, _html} = live(conn, "/chat/" <> c.top.id)
     assert has_element?(view, "#workbench-toggle[aria-label=Workbench][aria-expanded=false]")
-    refute has_element?(view, "#thread[data-workbench]")
     view |> element("#workbench-toggle") |> render_click()
 
     wait_for(view, "#{@section} #lineage-running #{row(child)}", "Crane slots")
@@ -217,19 +221,29 @@ defmodule OnticWeb.ThreadLineageTest do
     assert eventually(fn -> not has_element?(view, row(theirs)) end, 5_000)
   end
 
-  test "a thread with none of it has its machine alone, which reserves no room",
-       %{conn: conn} = c do
+  test "a thread with none of it has its machine alone", %{conn: conn} = c do
     view = open!(conn, "/chat/" <> c.top.id)
     wait_for(view, "#workbench-list #thread-meters", Ontic.Instances.name())
     render_async(view)
     refute has_element?(view, "#workbench-lineage")
     refute has_element?(view, "#workbench-empty")
-    refute has_element?(view, "#thread[data-workbench]")
+  end
+
+  test "in a window nobody looks at it reads nothing", %{conn: conn} = c do
+    child = thread!(c.work, "Crane slots", c.top)
+    ToolsHelpers.session!(c.pm, %{thread_id: child.id, status: :running})
+    {:ok, view, _html} = live(conn, "/chat/" <> c.top.id)
+    seen = &(view |> element("#workbench-body") |> render_hook("seen", %{"on" => &1}))
+    seen.(false)
+    view |> element("#workbench-toggle") |> render_click()
+    refute eventually(fn -> has_element?(view, row(child)) end, 700)
+    seen.(true)
+    wait_for(view, row(child), "Crane slots")
   end
 
   describe "a linked thread" do
     setup do
-      FleetStub.use_stub!(thread_backoff: [20])
+      FleetStub.use_stub!(thread_backoff: [5_000])
       on = %{"presence" => "working", "open" => true, "harness" => "claude", "domain" => "work"}
       id = "0193a0a0-0000-7000-8000-00000000000"
 
@@ -362,7 +376,7 @@ defmodule OnticWeb.ThreadLineageTest do
     end
 
     test "on an older Ontic still has what runs", %{conn: conn, id: id} = c do
-      FleetStub.online!("annex", c.snapshot, &Plug.Conn.send_resp(&1, 404, ""))
+      FleetStub.online!("annex", c.snapshot, &older/1)
       view = open!(conn, "/instances/annex/chat/#{id}1")
       wait_for(view, "#lineage-running [data-lineage='annex:thread:#{id}3']", "Checks the copy")
       refute has_element?(view, "#lineage-completed-toggle")
@@ -381,7 +395,7 @@ defmodule OnticWeb.ThreadLineageTest do
           }
         ])
 
-      FleetStub.online!("annex", snapshot, &Plug.Conn.send_resp(&1, 404, ""))
+      FleetStub.online!("annex", snapshot, &older/1)
       view = open!(conn, "/instances/annex/chat/#{id}1")
       wait_for(view, "#workbench-empty", "Nothing waits")
       refute has_element?(view, "#thread-meters-look")
@@ -392,7 +406,7 @@ defmodule OnticWeb.ThreadLineageTest do
       caps = Map.put(c.snapshot["capabilities"], "telemetry", true)
       told = %{"capabilities" => caps, "telemetry" => Ontic.Ops.HostTelemetry.to_json(figures)}
       snapshot = Map.merge(c.snapshot, told)
-      FleetStub.online!("annex", snapshot, &Plug.Conn.send_resp(&1, 404, ""))
+      FleetStub.online!("annex", snapshot, &older/1)
       view = open!(conn, "/instances/annex/chat/#{id}1")
       wait_for(view, "#thread-meters [data-instance=annex]")
       wait_for(view, "#thread-meters", "31%")

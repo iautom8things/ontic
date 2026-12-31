@@ -8,7 +8,8 @@ async (page, {act}) => {
   const chat = new URL("/chat/paint-shop", page.url()).href
   const views = [[1728, 1080], [1440, 900], [1248, 800], [390, 844]]
   for (const colorScheme of ["dark", "light"]) for (const [width, height] of views) {
-    const phone = width === 390, at = width + "-" + colorScheme
+    // Beside the text it is open all the time, and only over it, or as a sheet, does it close.
+    const phone = width === 390, stands = width >= 1440, at = width + "-" + colorScheme
     const want = (ok, what) => { if (!ok) misses.push(at + " " + what) }
     const tab = await page.context().browser().newPage({
       viewport: {width, height}, storageState, colorScheme, hasTouch: phone
@@ -50,9 +51,18 @@ async (page, {act}) => {
         await tab.mouse.wheel(0, by)
         await tab.waitForTimeout(500)
       }
-      if (!await pill.count()) await scroll(9000)
-      if (!await pill.count()) await scroll(-9000)
-      if (await pill.count()) {
+      if (stands) {
+        await opened()
+        want(await tab.locator("#thread-workbench #workbench-rows [data-item]").count() === 4, "what came is not in its list")
+        want(!await tab.locator("#workbench-close").count(), "a Close beside the text")
+        want(await tab.evaluate(() => !document.getElementById("thread-workbench").contains(document.activeElement)), "it took the keys")
+        await scroll(-9000)
+        want(!await pill.count(), "a pill beside the open workbench")
+      }
+      if (!stands && !await pill.count()) await scroll(9000)
+      if (!stands && !await pill.count()) await scroll(-9000)
+      if (stands) {}
+      else if (await pill.count()) {
         await shot("1-pill")
         await pill.click()
         await opened()
@@ -93,7 +103,8 @@ async (page, {act}) => {
       else await tab.mouse.click(box.x + box.width - 6, box.y + 6)
       await opened()
       await tab.waitForTimeout(400)
-      if (!phone) await still("opening", before, true)
+      if (!phone) await still("opening", before)
+      if (stands) want(await tab.evaluate(() => document.getElementById("thread-workbench").contains(document.activeElement)), "the keys stayed in the thread")
       const buttons = await tab.locator(shown + " [id$='-controls'] button:visible").evaluateAll(all => all.map(b => {
         const r = b.getBoundingClientRect(), y = r.top + r.height / 2
         return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && b.contains(document.elementFromPoint(r.left + r.width / 2, y))
@@ -113,8 +124,8 @@ async (page, {act}) => {
       await tab.locator("#workbench-before").click()
       await card(0)
       want(await field.inputValue() === "As on the old map.", "words lost to another item")
-      await tab.locator("#workbench-close").click()
-      await closed()
+      await tab.locator(stands ? "#workbench-back" : "#workbench-close").click()
+      if (!stands) await closed()
       await tab.locator("#" + ids[0] + "-marker").click()
       await opened()
       await card(0)
@@ -172,14 +183,15 @@ async (page, {act}) => {
       await shot("6-list")
       want(await wide() <= 0, "the list scrolls sideways")
       await press("Escape")
-      await closed()
+      if (stands) await opened()
+      else await closed()
       await tab.waitForTimeout(400)
       const back = await focus()
-      want(/-marker$|workbench-toggle/.test(back), "focus went to " + back)
+      want(stands ? back === "" : /-marker$|workbench-toggle/.test(back), "focus went to " + back)
       if (/-marker$/.test(back)) await press("Escape")
       want(await running() === 1, "a key stopped the agent")
       want(await tab.inputValue("#composer-input") === "", "a key reached the message field")
-      if (!phone) await still("closing", start, true)
+      if (!phone) await still("closing", start)
       await work
       await tab.waitForTimeout(1200)
       const locks = await tab.evaluate(() => window.locks)
