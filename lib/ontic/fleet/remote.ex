@@ -3650,6 +3650,11 @@ defmodule Ontic.Fleet.Remote do
         receive_timeout: @update_ms
       )
 
+  @doc "Reads the tickets and the facts of a peer's thread. An older Ontic has no such page."
+  @spec get_info(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_info(instance, slug),
+    do: get(instance, thread_url(slug) <> "/info", receive_timeout: @update_ms)
+
   @doc """
   Asks a peer what the conversations of `keys` do now, by key. An older Ontic has no such page.
   """

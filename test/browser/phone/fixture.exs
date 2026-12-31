@@ -92,6 +92,9 @@ defmodule Ontic.PhoneProbes do
       "seed-workbench-place" => fn -> seed_wave21("sail-loft", %{pace: true}) end,
       "seed-machine-section" => fn -> seed_wave21("lamp-room") end,
       "seed-lineage" => &seed_wave39/0,
+      "seed-thread-info" => fn -> seed_wave42(tmp) end,
+      "sparebox-away" => fn -> reach("sparebox", :offline) end,
+      "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
       "seed-side-by-side" => fn -> seed_wave21("print-room", %{pace: true}) end,
       "ask-workbench" => &ask_wave35/0,
@@ -1565,6 +1568,147 @@ defmodule Ontic.PhoneProbes do
     ])
   end
 
+  # A thread with tickets, pull requests and a changed folder.
+  defp seed_wave42(tmp) do
+    crew = Agents.get("harbor-crew")
+    bind = Ontic.Threads.Starter.agent("Harbor crew", "chat:" <> crew.id)
+
+    {:ok, thread} =
+      Ontic.Threads.create_standalone(%{title: "Rebuild the quay scheduler"},
+        by: :owner,
+        bind: bind
+      )
+
+    # Its login makes it a thread of work.
+    thread
+    |> Ecto.Changeset.change(harness: :claude, profile: "work", model: "claude-opus-5-5")
+    |> Ontic.Repo.update!()
+
+    {:ok, _quiet} =
+      Ontic.Threads.create_standalone(%{title: "Weekly crane rota"}, by: :owner, bind: bind)
+
+    folder = Path.join(tmp, "quay-scheduler")
+    File.mkdir_p!(Path.join(folder, "lib/quay"))
+    git = &({_out, 0} = System.cmd("git", ["-C", folder | &1], stderr_to_stdout: true))
+    git.(~w(init --quiet --initial-branch feat/tide-aware-slots))
+    lines = &Enum.map_join(&1, "\n", fn n -> "slot #{n}" end)
+    File.write!(Path.join(folder, "lib/quay/slots.ex"), lines.(1..40))
+    File.write!(Path.join(folder, "lib/quay/tides.ex"), lines.(1..20))
+    git.(~w(add --all))
+
+    git.(~w(-c user.name=Ontic -c user.email=test@ontic.invalid commit --quiet --message init))
+    File.write!(Path.join(folder, "lib/quay/slots.ex"), lines.(8..96))
+    File.write!(Path.join(folder, "lib/quay/tides.ex"), lines.(1..24))
+    File.write!(Path.join(folder, "lib/quay/moon.ex"), lines.(1..12))
+    diff = Ontic.Worktrees.Diff
+    {:ok, listing} = diff.list(folder, :uncommitted, "origin/main", diff.max_files())
+    stub = Ontic.Env.get(diff, [])
+    answers = Map.put(stub[:answers] || %{}, folder, %{uncommitted: listing.files})
+    TestEnv.put(diff, Keyword.put(stub, :answers, answers))
+
+    asker =
+      ToolsHelpers.session!(Agents.get(Ontic.Threads.plain_slug()), %{
+        harness: :claude,
+        model: "claude-opus-5-5",
+        effort: :high,
+        profile: "work",
+        domain: :work,
+        thread_id: thread.id,
+        cwd: folder,
+        usage: %{"context_tokens" => 76_000, "context_window" => 200_000}
+      })
+
+    tickets = [
+      {"quay-4f", "Slots follow the tide table", "in_progress"},
+      {"quay-7c", "Warn before a berth runs dry", "open"},
+      {"quay-2a", "Read the moon phases once a day", "closed"},
+      {"quay-9d", "Show the next low water", "open"}
+    ]
+
+    Ontic.Bw.Store.put_for_test(
+      %{path: folder, slug: "quay", name: "Quay", domain: :work},
+      for {id, title, status} <- tickets do
+        %{
+          "id" => id,
+          "title" => title,
+          "status" => status,
+          "updated_at" => "2026-12-08T10:00:00Z"
+        }
+      end
+    )
+
+    # One of the other domain, which a link for work alone never hears of.
+    Ontic.Bw.Store.put_for_test(
+      %{path: folder <> "-garden", slug: "garden", name: "Garden", domain: :personal},
+      [
+        %{
+          "id" => "rose-1a",
+          "title" => "Prune the roses",
+          "status" => "open",
+          "updated_at" => "2026-12-08T10:00:00Z"
+        }
+      ]
+    )
+
+    Ontic.Repo.insert!(%Ontic.Bw.Opened{session_id: asker.id, ticket_id: "rose-1a"})
+
+    for {id, title, _status} <- tickets do
+      Ontic.WorkersHelpers.insert_worker!(%{
+        ticket_ref: id,
+        title: title,
+        repo: folder,
+        domain: :work,
+        started_by_session_id: asker.id,
+        status: :started,
+        stopped_at: DateTime.utc_now()
+      })
+    end
+
+    now = DateTime.utc_now()
+
+    for {number, title, checks, status} <- [
+          {41, "feat: slots follow the tide table", :failure, :active},
+          {38, "feat: read the moon phases", :success, :active}
+        ] do
+      Ontic.Repo.insert!(%Ontic.PrWatcher.Watch{
+        repo_slug: "harbor/quay",
+        pr_number: number,
+        domain: :work,
+        target_kind: :thread,
+        target_ref: thread.id,
+        status: status,
+        checks_state: checks,
+        review_state: :review_required,
+        mergeable: :mergeable,
+        details: %{"title" => title},
+        last_checked_at: now,
+        last_succeeded_at: now,
+        state_changed_at: now,
+        next_check_at: DateTime.add(now, 1, :hour),
+        expires_at: DateTime.add(now, 30, :day)
+      })
+    end
+
+    # sparebox runs the same thread, as its snapshot tells it.
+    watches =
+      for {number, checks} <- [{38, "success"}, {41, "failure"}] do
+        %{
+          "id" => "far-#{number}",
+          "repo_slug" => "harbor/quay",
+          "pr_number" => number,
+          "domain" => "work",
+          "target_kind" => "thread",
+          "target_ref" => thread.id,
+          "status" => "active",
+          "checks_state" => checks,
+          "last_succeeded_at" => DateTime.to_iso8601(now)
+        }
+      end
+
+    Store.update("sparebox", &put_in(&1.snapshot["pr_watches"], watches))
+    changed("sparebox")
+  end
+
   # A flow at its second of three stages. Two of its steps have run or run now.
   defp flow_wave39(asker, own, ago) do
     run =
@@ -1743,6 +1887,11 @@ defmodule Ontic.PhoneProbes do
   defp there(version) do
     Store.update("sparebox", &put_in(&1.snapshot["updates"], runs(version)))
     changed("sparebox")
+  end
+
+  defp reach(name, status) do
+    Store.update(name, &%{&1 | status: status})
+    changed(name)
   end
 
   defp runs(version) do
@@ -2391,13 +2540,32 @@ defmodule Ontic.PhoneProbes do
       when slug == "new-threads" or byte_size(slug) == 36 ->
         Req.Test.json(conn, %{"rows" => []})
 
+      # A link that serves work alone.
+      %{path_info: ["peer", "v1", "operator", "threads", slug, "info"]} = conn
+      when byte_size(slug) == 36 ->
+        thread = ThreadLive.Thread.load(slug)
+        session = ThreadLive.Remote.session(thread, nil)
+        json = ThreadLive.Info.to_json("thread:" <> slug, thread, session, :work)
+        Req.Test.json(conn, json)
+
+      %{path_info: ["peer", "v1", "operator", "threads", slug, "diff"]} = conn
+      when byte_size(slug) == 36 ->
+        params = Plug.Conn.fetch_query_params(conn).query_params
+
+        {:ok, json} =
+          slug |> ThreadLive.Thread.load() |> ThreadLive.RemoteDiff.files_json(params, :work)
+
+        Req.Test.json(conn, json)
+
       %{path_info: ["peer", "v1", "operator", "threads", slug, "stream"]} = conn
       when slug == "new-threads" or byte_size(slug) == 36 ->
         {owner, ref} = conn.private.req_private.ontic_thread
         local = if slug == "new-threads", do: "triage-pm", else: slug
+        thread = ThreadLive.Thread.load(local)
+        session = if slug == local, do: ThreadLive.Remote.session(thread, nil)
 
         page = %{
-          "thread" => local |> ThreadLive.Thread.load() |> ThreadLive.Remote.thread_json(nil),
+          "thread" => ThreadLive.Remote.thread_json(thread, session),
           "status" => "idle",
           "entries" => if(slug == local, do: replies(), else: linked_log(1, 8))
         }

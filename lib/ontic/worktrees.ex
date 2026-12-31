@@ -581,6 +581,23 @@ defmodule Ontic.Worktrees do
     end
   end
 
+  @doc "The branch that the checkout `root` is on, read from disk, or nil on none."
+  @spec branch(Path.t()) :: String.t() | nil
+  def branch(root) do
+    dot_git = Path.join(root, ".git")
+
+    dir =
+      case File.read(dot_git) do
+        {:ok, "gitdir: " <> dir} -> dir |> String.trim() |> Path.expand(root)
+        _a_folder -> dot_git
+      end
+
+    case File.read(Path.join(dir, "HEAD")) do
+      {:ok, "ref: refs/heads/" <> branch} -> String.trim(branch)
+      _detached -> nil
+    end
+  end
+
   @doc """
   The repo's common git dir: .git itself in a primary checkout, or the
   one a linked checkout's .git file points at, read from disk.

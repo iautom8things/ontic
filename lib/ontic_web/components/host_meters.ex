@@ -10,6 +10,7 @@ defmodule OnticWeb.HostMeters do
 
   With `section` it is the Machine section of a thread's workbench, under a heading of its
   own. It starts as one line while something waits there (`waits?`), until they pick.
+  With `away?` the machine is out of reach, and its last figures are grey and alarm nobody.
   """
   use OnticWeb, :live_component
 
@@ -46,6 +47,7 @@ defmodule OnticWeb.HostMeters do
          looks?: false,
          section: false,
          waits?: false,
+         away?: false,
          compact?: nil,
          class: nil
        )}
@@ -115,6 +117,7 @@ defmodule OnticWeb.HostMeters do
           machine={@machine}
           reading={@reading}
           load={@load}
+          away?={@away?}
           compact?={compact?(assigns)}
           target={@myself}
         />
@@ -125,6 +128,7 @@ defmodule OnticWeb.HostMeters do
           here?={@here?}
           reading={@reading}
           load={@load}
+          away?={@away?}
         />
       </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Look">

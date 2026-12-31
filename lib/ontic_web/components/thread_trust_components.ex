@@ -1322,7 +1322,9 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     """
   end
 
-  defp context_usage(%{usage: %{} = usage} = session) do
+  @doc "How much of its context window `session` uses, in tokens and percent, or nil before it says so."
+  @spec context_usage(map() | nil) :: map() | nil
+  def context_usage(%{usage: %{} = usage} = session) do
     used =
       Map.get(usage, "context_tokens") ||
         Map.get(usage, :context_tokens) ||
@@ -1347,7 +1349,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     end
   end
 
-  defp context_usage(_), do: nil
+  def context_usage(_), do: nil
 
   defp default_window(model) when is_binary(model) do
     cond do

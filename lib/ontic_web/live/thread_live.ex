@@ -12360,6 +12360,7 @@ defmodule OnticWeb.ThreadLive do
           threads={@threads}
           focus={@domain_focus}
           native={@own_agents}
+          info={%{thread: @thread, session: @session}}
         />
         <.live_component
           module={OnticWeb.ExternalSessionSheet}

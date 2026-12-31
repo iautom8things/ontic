@@ -21,6 +21,7 @@ defmodule OnticWeb.Components.HostTelemetry do
   attr :here?, :boolean, required: true, doc: "whether it is the machine this page comes from"
   attr :reading, :map, required: true, doc: "Ontic.Ops.HostTelemetry's"
   attr :load, :map, default: nil, doc: "Ontic.Ops.HostLoad's, for what the CPU's pressure means"
+  attr :away?, :boolean, default: false, doc: "its last figures, so none of them alarms"
 
   def telemetry(assigns) do
     working = assigns.reading.working || []
@@ -28,7 +29,7 @@ defmodule OnticWeb.Components.HostTelemetry do
 
     assigns =
       assign(assigns,
-        parts: parts(assigns.reading, assigns.load),
+        parts: parts(assigns.reading, assigns.load, assigns.away?),
         named: named,
         more: length(rest) + assigns.reading.more,
         count: length(working) + assigns.reading.more
@@ -53,7 +54,10 @@ defmodule OnticWeb.Components.HostTelemetry do
             class="h-1.5 min-w-0 flex-1 rounded-full bg-well"
           >
           </span>
-          <span class={["min-w-28 shrink-0 text-end tabular-nums", figure_tone(part.tone)]}>
+          <span class={[
+            "min-w-28 shrink-0 text-end tabular-nums",
+            if(@away?, do: "text-graphite", else: figure_tone(part.tone))
+          ]}>
             {part.figure}
           </span>
         </div>
@@ -109,16 +113,19 @@ defmodule OnticWeb.Components.HostTelemetry do
   attr :machine, :string, required: true
   attr :reading, :map, required: true
   attr :load, :map, default: nil
+  attr :away?, :boolean, default: false
   attr :compact?, :boolean, required: true
   attr :target, :any, required: true
 
   @doc """
   The head of a thread's Machine section: the machine, how it is in a word, and Compact, which
-  folds the meters into one line of figures.
+  folds the meters into one line of figures. Nobody knows how a machine out of reach is, so its
+  word is left out.
   """
   def section_head(assigns) do
     tone = HostTelemetry.pressure(assigns.reading, assigns.load[:band] || :unknown)
-    assigns = assign(assigns, tone: tone, parts: parts(assigns.reading, assigns.load))
+    parts = parts(assigns.reading, assigns.load, assigns.away?)
+    assigns = assign(assigns, tone: tone, parts: parts)
 
     ~H"""
     <div class="flex min-h-(--o-hit) min-w-0 items-center gap-2 desk:min-h-(--o-row)">
@@ -126,7 +133,11 @@ defmodule OnticWeb.Components.HostTelemetry do
       <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
         <h3 class="shrink-0 text-meta font-semibold text-ink-2">Machine</h3>
         <.instance_tag name={@machine} variant={:pill} />
-        <span class={["shrink-0 text-meta", state_tone(@tone)]} data-pressure={@tone}>
+        <span
+          :if={!@away?}
+          class={["shrink-0 text-meta", state_tone(@tone)]}
+          data-pressure={@tone}
+        >
           {state_word(@tone)}
         </span>
       </div>
@@ -146,7 +157,10 @@ defmodule OnticWeb.Components.HostTelemetry do
     <p
       :if={@compact?}
       id={@id <> "-line"}
-      class="flex flex-wrap gap-x-3 gap-y-1 pb-2 text-meta text-ink-2 tabular-nums"
+      class={[
+        "flex flex-wrap gap-x-3 gap-y-1 pb-2 text-meta tabular-nums",
+        if(@away?, do: "text-graphite", else: "text-ink-2")
+      ]}
     >
       <span :for={part <- @parts} class={part.tone == :stuck && "font-semibold text-stuck-ink"}>
         {part.label} {part.figure}
@@ -204,15 +218,25 @@ defmodule OnticWeb.Components.HostTelemetry do
 
   ## The rows
 
-  defp parts(reading, load) do
-    for part <- [cpu(reading, load), memory_part(reading), swap(reading), disk(reading)],
+  defp parts(reading, load, away?) do
+    tone = if away?, do: fn _key -> :quiet end, else: &tone(reading, load, &1)
+
+    for part <- [
+          cpu(reading, load, tone.(:cpu)),
+          memory_part(reading, tone.(:memory)),
+          swap(reading, tone.(:swap)),
+          disk(reading, tone.(:disk))
+        ],
         part,
         do: Map.merge(%{left: nil, right: nil}, part)
   end
 
-  defp cpu(reading, load) do
-    tone = HostTelemetry.tone(reading, :cpu, load[:band] || :unknown)
+  defp tone(reading, load, :cpu),
+    do: HostTelemetry.tone(reading, :cpu, load[:band] || :unknown)
 
+  defp tone(reading, _load, key), do: HostTelemetry.tone(reading, key)
+
+  defp cpu(reading, load, tone) do
     %{
       key: :cpu,
       label: "CPU",
@@ -224,9 +248,8 @@ defmodule OnticWeb.Components.HostTelemetry do
     }
   end
 
-  defp memory_part(%{memory_total: total, memory_free: free} = reading) do
+  defp memory_part(%{memory_total: total, memory_free: free} = reading, tone) do
     used = total && free && total - free
-    tone = HostTelemetry.tone(reading, :memory)
 
     %{
       key: :memory,
@@ -250,22 +273,21 @@ defmodule OnticWeb.Components.HostTelemetry do
   end
 
   # A machine without swap has no row for it.
-  defp swap(%{swap_total: total, swap_used: used} = reading)
+  defp swap(%{swap_total: total, swap_used: used}, tone)
        when is_integer(total) and total > 0 and is_integer(used) do
     %{
       key: :swap,
       label: "Swap",
       share: used / total,
-      tone: HostTelemetry.tone(reading, :swap),
+      tone: tone,
       figure: of(used, total, @gib)
     }
   end
 
-  defp swap(_none), do: nil
+  defp swap(_none, _tone), do: nil
 
-  defp disk(%{disk_total: total, disk_free: free} = reading) do
+  defp disk(%{disk_total: total, disk_free: free}, tone) do
     used = total && free && total - free
-    tone = HostTelemetry.tone(reading, :disk)
 
     %{
       key: :disk,
