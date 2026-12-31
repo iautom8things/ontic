@@ -112,6 +112,13 @@ defmodule Ontic.Domains do
   @spec mapped?(profile()) :: boolean()
   def mapped?(profile), do: mapping(profile).domain != nil
 
+  @doc """
+  Whether Ontic knows the domain of a login and does not guess it: the owner marked it, or this
+  machine is for work alone.
+  """
+  @spec known?(profile()) :: boolean()
+  def known?(profile), do: Instances.work_default?() or mapped?(profile)
+
   @doc "Reads the current domains for one grid or form evaluation."
   @spec snapshot(Project.t() | domain() | nil) :: snapshot()
   def snapshot(project), do: build_snapshot(domain(project))

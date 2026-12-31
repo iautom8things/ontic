@@ -50,6 +50,7 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.Workers.{Tickets, Worker}
   alias OnticWeb.{DomainFocus, LinkedSchedules}
   alias OnticWeb.Peer.{AnswerController, ArtifactsController, BackfillController}
+  alias OnticWeb.Peer.CliSessionController
 
   alias OnticWeb.Peer.{
     AgentsController,
@@ -96,6 +97,8 @@ defmodule OnticWeb.Peer.Scope do
     {SessionController, :show} => :session,
     {SessionController, :continue} => :session,
     {SessionController, :index} => :narrowed,
+    {CliSessionController, :index} => :narrowed,
+    {CliSessionController, :attach} => :narrowed,
     {ReadController, :ticket} => :narrowed,
     {ReadController, :messages} => :narrowed,
     {OperatorController, :approve} => :approval,
