@@ -83,7 +83,6 @@ defmodule Ontic.Ledger.Triggers do
     "source_lists" => [],
     "sources" => [],
     "spaces" => [],
-    "update_wishes" => [],
     "uploads" => [],
     "workers" => []
   }
