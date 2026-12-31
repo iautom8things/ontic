@@ -12,6 +12,7 @@ defmodule OnticWeb.LinkedBackfill do
 
   alias Ontic.{Archive, Backfill, Handover, Paths, Pending, Projects, Repo, Sources}
   alias Ontic.Backfill.{Chunk, Run}
+  alias Ontic.Ontology
   alias Ontic.Ontology.{Fact, Node}
   alias Ontic.Projects.Project
   alias OnticWeb.{LinkedAsk, LinkedProjects}
@@ -258,40 +259,76 @@ defmodule OnticWeb.LinkedBackfill do
     }
   end
 
-  defp digest(project, domains) do
+  @doc """
+  The digest of the project's finished backfill for a link that serves `domains`, or nil. For one
+  domain it says always that other merges can wait there, so the line tells nothing.
+  """
+  @spec digest(Project.t(), domains()) :: map() | nil
+  def digest(project, domains) do
     with %{} = digest <- HandoverTab.digest(project) do
       project
       |> HandoverTab.report(%{digest | merges: merges(digest, domains)})
-      |> Map.put("item", digest.item.id)
+      |> Map.merge(%{"item" => digest.item.id, "one_domain" => match?([_], Enum.uniq(domains))})
     end
   end
 
-  # A merge is a pair, so one side that the link may not see hides it whole.
+  # A link for one domain gets a pair of facts when it may see both, and a pair of things when it
+  # may also see every fact that names one of them, since a merge moves those facts.
   defp merges(nil, _domains), do: []
 
   defp merges(%{merges: merges}, domains) do
+    case Enum.uniq(domains) do
+      [only] -> shown(merges, only)
+      _both -> merges
+    end
+  end
+
+  defp shown(merges, only) do
     {nodes, facts} = Enum.split_with(merges, &(&1.kind == "node"))
     ids = fn pairs -> Enum.flat_map(pairs, &[&1.a_id, &1.b_id]) end
+    {node_ids, fact_ids} = {ids.(nodes), ids.(facts)}
 
-    open =
-      from n in Node,
-        left_join: p in Project,
-        on: p.id == n.project_id,
-        where: n.domain in ^domains and (is_nil(p.id) or p.domain in ^domains)
-
-    seen_nodes = Repo.all(from n in open, where: n.id in ^ids.(nodes), select: n.id)
-
-    seen_facts =
+    open_nodes =
       Repo.all(
-        from f in Fact,
-          join: s in subquery(open),
-          on: s.id == f.subject_id,
-          where: f.id in ^ids.(facts),
+        from n in Node,
+          left_join: p in Project,
+          on: p.id == n.project_id,
+          where: n.id in ^node_ids and n.domain == ^only,
+          where: is_nil(p.id) or p.domain == ^only,
+          select: n.id
+      )
+
+    named = from f in facts(), where: f.subject_id in ^node_ids or f.object_node_id in ^node_ids
+    named = from f in named, where: is_nil(f.retired_at)
+    open = from f in Ontology.of_domain(named, only), select: f.id
+
+    shut_nodes =
+      Repo.all(
+        from f in named,
+          where: f.id not in subquery(open),
+          select: [f.subject_id, f.object_node_id]
+      )
+
+    open_facts =
+      Repo.all(
+        from f in Ontology.of_domain(from(f in facts(), where: f.id in ^fact_ids), only),
           select: f.id
       )
 
-    seen = MapSet.new(seen_nodes ++ seen_facts)
+    seen = MapSet.new((open_nodes -- List.flatten(shut_nodes)) ++ open_facts)
     Enum.filter(merges, &(&1.a_id in seen and &1.b_id in seen))
+  end
+
+  # A fact with the things it names, as `Ontic.Ontology.of_domain/2` asks for them.
+  defp facts do
+    from f in Fact,
+      as: :fact,
+      join: s in Node,
+      as: :subject,
+      on: s.id == f.subject_id,
+      left_join: o in Node,
+      as: :object,
+      on: o.id == f.object_node_id
   end
 
   ## The machine the owner looks from
@@ -336,7 +373,7 @@ defmodule OnticWeb.LinkedBackfill do
 
   defp found({:ok, %{"refused" => "" <> _ = why}}, _name), do: {:error, why}
 
-  defp found({:ok, %{"run" => %{} = run} = body}, _name) do
+  defp found({:ok, %{"run" => %{} = run} = body}, name) do
     {:ok,
      %{
        now: time(body["now"]) || DateTime.utc_now(),
@@ -358,7 +395,7 @@ defmodule OnticWeb.LinkedBackfill do
            do: f["target"]
          ),
        pending: pending(body["pending"]),
-       digest: digest(body["digest"]),
+       digest: digest_of(body["digest"], name),
        states: (body["digest"] || %{})["states"] || %{},
        said: body["said"]
      }}
@@ -439,7 +476,7 @@ defmodule OnticWeb.LinkedBackfill do
 
   defp pending(_none), do: nil
 
-  defp digest(%{"item" => "" <> _ = id, "coverage" => %{} = coverage} = json) do
+  defp digest_of(%{"item" => "" <> _ = id, "coverage" => %{} = coverage} = json, name) do
     at = time(json["settled_at"])
 
     %{
@@ -456,11 +493,12 @@ defmodule OnticWeb.LinkedBackfill do
         for %{"kind" => kind, "a_id" => a_id, "b_id" => b_id, "a" => a, "b" => b, "why" => why} <-
               list(json["merges"]) do
           %{kind: kind, a_id: a_id, b_id: b_id, a: a, b: b, why: why}
-        end
+        end,
+      merges_note: if(json["one_domain"], do: "Some merges can only be reviewed on #{name}.")
     }
   end
 
-  defp digest(_none), do: nil
+  defp digest_of(_none, _name), do: nil
 
   defp source(name), do: Enum.find(@sources, &(to_string(&1) == name))
   defp list(list) when is_list(list), do: list

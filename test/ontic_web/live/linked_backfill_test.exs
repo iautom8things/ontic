@@ -60,7 +60,7 @@ defmodule OnticWeb.LinkedBackfillTest do
   defp insert!(row) do
     {:ok, {_change, row}} =
       Ledger.transact({:system, :test}, "A row for the test", fn _change ->
-        {:ok, Repo.insert!(row)}
+        {:ok, row |> Ecto.Changeset.change() |> Repo.insert_or_update!()}
       end)
 
     row
@@ -285,6 +285,65 @@ defmodule OnticWeb.LinkedBackfillTest do
     other = project!("Quay", :work)
     assert LinkedBackfill.act("annex", other.slug, %{"step" => "undo", "undo" => undo}) == gone
     assert {:closed, _not_there} = LinkedBackfill.read("annex", garden.slug)
+  end
+
+  test "a link for one domain gets a pair of facts only when all they name is of that domain",
+       %{pier: pier} do
+    garden = project!("Garden", :personal)
+    zuri = person!("Zuri", pier)
+    seen = for value <- ["Opens at 7", "Opens at seven"], do: note!(zuri, value, pier)
+    theirs = for value <- ["Sleeps at 9", "Sleeps at nine"], do: note!(zuri, value, garden)
+
+    rose = person!("Rose", garden, :personal)
+    named = for n <- [1, 2], do: insert!(link(note!(zuri, "Knows #{n}", pier), rose))
+
+    pairs = for pair <- [seen, theirs, named], do: Enum.map(pair, & &1.id) ++ [0.9]
+    done!(pier, %{"near_duplicates" => pairs})
+    annex!(pier, [:work])
+
+    assert {:ok, %{digest: digest}} = LinkedBackfill.read("annex", pier.slug)
+    assert [%{kind: "fact", b: "Opens at seven"}] = digest.merges
+    assert digest.merges_note == "Some merges can only be reviewed on annex."
+
+    [a, b] = theirs
+    act = %{"step" => "merge", "a" => a.id, "b" => b.id}
+
+    assert {:error, "That is not in this backfill" <> _} =
+             LinkedBackfill.act("annex", pier.slug, act)
+
+    link!([:work, :personal])
+    assert {:ok, %{digest: digest}} = LinkedBackfill.read("annex", pier.slug)
+    assert length(digest.merges) == 3
+    assert digest.merges_note == nil
+  end
+
+  test "a link for one domain gets no pair of things when one has a fact it may not see",
+       %{conn: conn, pier: pier} do
+    garden = project!("Garden", :personal)
+    zuri = person!("Zuri", pier)
+    same = person!("Zuri K", pier)
+    note!(same, "Pays the pilot", pier)
+    done!(pier, %{"node_merges" => [[zuri.id, same.id, 0.9]]})
+    annex!(pier, [:work])
+    assert {:ok, %{digest: %{merges: [_pair]}}} = LinkedBackfill.read("annex", pier.slug)
+
+    note!(same, "Waters the roses", garden)
+    assert {:ok, %{digest: %{merges: []}}} = LinkedBackfill.read("annex", pier.slug)
+    act = %{"step" => "merge", "a" => zuri.id, "b" => same.id}
+
+    assert {:error, "That is not in this backfill" <> _} =
+             LinkedBackfill.act("annex", pier.slug, act)
+
+    assert Repo.reload!(same).merged_into_id == nil
+
+    view = open!(conn, pier)
+    assert has_element?(view, "#digest-merges-note", "Some merges can only be reviewed on annex.")
+    refute render(view) =~ "Zuri K"
+  end
+
+  # The fact with the thing `other` in place of its text.
+  defp link(fact, other) do
+    Ecto.Changeset.change(fact, object_node_id: other.id, value: nil)
   end
 
   test "a run that waits behind a project of the other domain does not name it", %{pier: pier} do

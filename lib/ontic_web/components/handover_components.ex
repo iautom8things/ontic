@@ -604,6 +604,13 @@ defmodule OnticWeb.HandoverComponents do
         </li>
       </ul>
     </div>
+    <p
+      :if={@digest[:merges_note]}
+      id="digest-merges-note"
+      class="mt-3 text-meta text-graphite"
+    >
+      {@digest.merges_note}
+    </p>
     <p class="mt-3 flex items-start gap-1.5 text-meta text-graphite">
       <.icon name="hero-shield-check-micro" class="mt-0.5 size-3.5 shrink-0" />
       <span>
