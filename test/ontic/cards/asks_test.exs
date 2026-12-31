@@ -11,7 +11,7 @@ defmodule Ontic.Cards.AsksTest do
   alias Ontic.Cards.{Ask, Asks, Place}
   alias Ontic.{Agents, Attention, Domains, Holds, Projects, Repo, Retention, TestEnv, TestTmp}
   alias Ontic.Fleet.Remote
-  alias OnticWeb.Peer.OperatorController
+  alias OnticWeb.Peer.{OperatorController, ReadController}
 
   @moduletag :attention
   @moduletag spec: "ontic.attention.card_asks"
@@ -112,6 +112,16 @@ defmodule Ontic.Cards.AsksTest do
 
       assert {:error, words} = Place.of(card)
       assert words =~ "no personal login"
+
+      # Known before anybody types, for all cards of a page at once.
+      office = decision!(session!(project!("Office", :work).agent, %{}))
+      nobodys = %Row{id: "card-7", group: :sign_off, kind: :card, source: :mcpd, title: "Send it"}
+      assert Place.nobody([card, office, nobodys]) == %{card.id => words}
+
+      # A linked machine hears it with the card.
+      waiting = Map.new(ReadController.build_snapshot()["waiting"], &{&1["id"], &1})
+      assert waiting[card.id]["asks_off"] == words
+      refute is_map_key(waiting[office.id], "asks_off")
       assert Asks.ask(card, "Why?") == {:error, words}
       assert Asks.list(card.id) == []
     end

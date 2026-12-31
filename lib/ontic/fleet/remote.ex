@@ -645,6 +645,8 @@ defmodule Ontic.Fleet.Remote do
             flags?: acts?(peer),
             own_words?: acts?(peer),
             asks?: acts?(peer),
+            # Why nobody there may answer a question. An older release does not say it.
+            asks_off: present(item["asks_off"]),
             draft_asks?: acts?(peer),
             snoozes?: acts?(peer),
             meta: meta(kind, item["detail"]),

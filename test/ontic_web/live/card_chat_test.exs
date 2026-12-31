@@ -58,6 +58,12 @@ defmodule OnticWeb.CardChatTest do
     )
   end
 
+  defp logins_off! do
+    for harness <- [:claude, :codex],
+        name <- Ontic.Domains.names(harness),
+        do: {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, {harness, name}, true)
+  end
+
   defp reply(text), do: {:ok, %{text: Jason.encode!(%{reply: text}), usage: %{}}}
 
   defp home(conn, card) do
@@ -113,6 +119,24 @@ defmodule OnticWeb.CardChatTest do
     assert has_element?(view, "#object-#{card} [data-own-words] [data-send-words]")
     refute has_element?(view, "[data-own-words] [data-card-chat]")
     refute has_element?(view, "[data-card-chat] [data-own-words]")
+  end
+
+  @tag spec: "ontic.attention.card_ask_domain"
+  test "where no login may answer there is no Ask, and the question goes to the agent", c do
+    logins_off!()
+    {:ok, view, _html} = live(c.conn, "/")
+    card = "#act-decision-ask-" <> c.hold.ref <> "-chat"
+
+    view
+    |> with_target("#shell-quick-act")
+    |> render_click("open", %{rows: ["chat:triage-pm"], from: "x", at: c.hold.id})
+
+    assert has_element?(view, card <> "-open", "Ask the agent")
+    view |> element(card <> "-open") |> render_click()
+    refute has_element?(view, card <> "-ask")
+    assert has_element?(view, card <> "-send[data-send]", "Ask the agent")
+    assert has_element?(view, card <> "-off", "This machine has no")
+    assert has_element?(view, card <> "-off", "which answers in its thread")
   end
 
   test "one that failed says so in plain words, with the program's own below", c do
@@ -198,6 +222,12 @@ defmodule OnticWeb.CardChatTest do
       title: "T"
     }
 
+    # What it says of itself is said here with its name.
+    off = "This machine has no personal login of Claude or Codex that could answer this."
+    data = %{asks?: true, thread: %{slug: "s"}, instance: "annex", asks_off: off}
+    chat = CardChat.for_row(%{row | data: data})
+    assert chat.off == "annex has no personal login of Claude or Codex that could answer this."
+
     refute CardChat.for_row(%{row | data: %{asks?: false}})
     assert CardChat.for_row(%{row | data: %{asks?: true, thread: nil}})
   end
@@ -276,12 +306,14 @@ defmodule OnticWeb.CardChatTest do
       refute has_element?(view, chat <> button <> "[disabled]")
     end
 
-    # One that it refuses stays with the owner.
+    # One that it refuses stays with the owner, and says which machine it means.
     view |> element(chat <> "-talk") |> render_hook("ask", %{question: "And now?"})
     assert_receive {:posted, _path, late}
-    send(late, {:answer, 422, %{"error" => "This card no longer waits."}})
+    words = "This machine has no personal login of Claude or Codex that could answer this."
+    send(late, {:answer, 422, %{"error" => words}})
     render_async(view)
-    assert has_element?(view, chat <> "-problem", "This card no longer waits.")
+    assert has_element?(view, chat <> "-problem", "annex has no personal login")
+    refute has_element?(view, chat, "This machine")
     refute has_element?(view, chat <> ~s(-talk[data-went="And now?"]))
   end
 end

@@ -24,6 +24,8 @@ defmodule Ontic.Cards.Place do
   alias OnticWeb.DomainFocus
   alias OnticWeb.Peer.Scope
 
+  import Ecto.Query, only: [from: 2]
+
   @enforce_keys [:domain, :harness, :profile, :model]
   defstruct [:domain, :harness, :profile, :model, :session, folders: []]
 
@@ -46,7 +48,7 @@ defmodule Ontic.Cards.Place do
   def of(%Row{} = row, picked \\ nil) do
     session = session(row)
 
-    with {:ok, domain, own?} <- domain(row, session, picked),
+    with {:ok, domain, own?} <- domain(row, session, lookup([row]), picked),
          {:ok, {harness, profile, model}} <- login(domain, session) do
       {:ok,
        %__MODULE__{
@@ -60,28 +62,73 @@ defmodule Ontic.Cards.Place do
     end
   end
 
-  defp session(%Row{data: data}) do
-    id =
-      case data do
-        %{hold: %{session_id: id}} -> id
-        %{item: %{refs: refs}} -> refs["session_id"]
-        %{proposal: %{session_id: id}} -> id
-        _none -> nil
+  @doc """
+  Which of the waiting `rows` nobody may answer a question about, as the id of each with why. A
+  card says so before the owner types. All rows are looked at in one go.
+  """
+  @spec nobody([Row.t()]) :: %{String.t() => String.t()}
+  def nobody([]), do: %{}
+
+  def nobody(rows) do
+    ids = for row <- rows, id = session_id(row), uniq: true, do: id
+    sessions = Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
+    lookup = lookup(rows)
+
+    asked =
+      for row <- rows do
+        session = sessions[session_id(row)]
+        {row.id, session, domain(row, session, lookup, nil)}
       end
 
-    id && Repo.get(Session, id)
+    domains =
+      Enum.flat_map(asked, fn
+        {_id, _session, {:ok, domain, _own?}} -> [domain]
+        {_id, _session, {:pick, domains}} -> domains
+        _unknown -> []
+      end)
+
+    logins = Map.new(Enum.uniq(domains), &{&1, default(&1)})
+
+    for {id, session, domain} <- asked, why = nobody(domain, session, logins), into: %{} do
+      {id, why}
+    end
   end
 
-  defp domain(%Row{data: %{hold: %{kind: :cross_domain, payload: payload}}}, session, _picked) do
+  defp nobody({:error, why}, _session, _logins), do: why
+
+  defp nobody({:ok, domain, _own?}, session, logins),
+    do: if(logins[domain] == nil and raised_on(domain, session) == nil, do: no_login(domain))
+
+  defp nobody({:pick, domains}, _session, logins),
+    do: if(Enum.all?(domains, &(logins[&1] == nil)), do: no_login(nil))
+
+  defp session(%Row{} = row), do: with("" <> _ = id <- session_id(row), do: Repo.get(Session, id))
+
+  defp session_id(%Row{data: data}) do
+    case data do
+      %{hold: %{session_id: id}} -> id
+      %{item: %{refs: refs}} -> refs["session_id"]
+      %{proposal: %{session_id: id}} -> id
+      _none -> nil
+    end
+  end
+
+  defp lookup(rows),
+    do: DomainFocus.lookup(sessions: DomainFocus.row_sessions(rows), boards: false)
+
+  defp domain(
+         %Row{data: %{hold: %{kind: :cross_domain, payload: payload}}},
+         session,
+         _lookup,
+         _picked
+       ) do
     case Enum.find([:work, :personal], &(to_string(&1) == payload["sender_domain"])) do
       domain when domain != nil and session != nil -> {:ok, domain, false}
       _unknown -> unknown()
     end
   end
 
-  defp domain(row, session, picked) do
-    lookup = DomainFocus.lookup(sessions: DomainFocus.row_sessions([row]), boards: false)
-
+  defp domain(row, session, lookup, picked) do
     cond do
       domain = Scope.row_domain(row, lookup) -> {:ok, domain, false}
       own_agent?(row, lookup) and session != nil -> {:ok, login_domain(session), true}
@@ -120,16 +167,19 @@ defmodule Ontic.Cards.Place do
   end
 
   defp login(domain, session) do
-    marks = Domains.snapshot(domain)
-
-    case raised_on(domain, session) || default(marks, domain, :claude) ||
-           default(marks, domain, :codex) do
-      nil ->
-        {:error, "This machine has no #{domain} login of Claude or Codex that could answer this."}
-
-      login ->
-        {:ok, login}
+    case raised_on(domain, session) || default(domain) do
+      nil -> {:error, no_login(domain)}
+      login -> {:ok, login}
     end
+  end
+
+  defp no_login(domain),
+    do:
+      "This machine has no #{domain && "#{domain} "}login of Claude or Codex that could answer this."
+
+  defp default(domain) do
+    marks = Domains.snapshot(domain)
+    default(marks, domain, :claude) || default(marks, domain, :codex)
   end
 
   defp raised_on(domain, %Session{harness: harness, profile: profile, model: model}) do
