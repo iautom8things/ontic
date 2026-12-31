@@ -72,6 +72,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   alias Ontic.Sources.Fetch
   alias Ontic.Jobs.Backfill.ImportSessions
   alias Ontic.Stamp
+  alias OnticWeb.ProjectLive.AskThere
   alias OnticWeb.ProjectLive.Handover, as: HandoverTab
 
   @big_run 300
@@ -357,6 +358,12 @@ defmodule OnticWeb.ProjectLive.Backfill do
     else
       _ -> {:noreply, socket}
     end
+  end
+
+  def handle_event("bf-ask-pm", _params, %{assigns: %{led_there: %{machine: machine}}} = socket) do
+    pm = AskThere.pm(socket.assigns)
+    said = pm && "Asked #{pm.name} on #{machine}. It answers in its thread there."
+    {:noreply, AskThere.ask(socket, sources_there(socket.assigns.project), said || "", "")}
   end
 
   def handle_event("bf-ask-pm", _params, %{assigns: %{project: project}} = socket) do
@@ -660,6 +667,14 @@ defmodule OnticWeb.ProjectLive.Backfill do
     """
   end
 
+  @doc "The same for a lead on another machine, whose list would not reach the backfill here."
+  @spec sources_there(Ontic.Projects.Project.t()) :: String.t()
+  def sources_there(project) do
+    """
+    I am backfilling #{project.name} on #{Ontic.Instances.name()} from the agents' sessions there. Which Slack channels, Jira filters, bw boards and file folders did the work happen in? Answer here with each one and why you picked it. I add them to the backfill on #{Ontic.Instances.name()} myself, so propose no list.\
+    """
+  end
+
   defp tell_lead(%{lead_agent_id: nil}, _text), do: {:error, "this project has no PM."}
 
   defp tell_lead(project, text) do
@@ -801,7 +816,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   ## Render
 
   attr :project, :map, required: true
-  attr :lead, :map, default: nil
+  attr :pm, :map, default: nil, doc: "`OnticWeb.ProjectLive.AskThere.pm/1`"
   attr :stats, :map, required: true
   attr :scan, :any, required: true
   attr :selected, :any, required: true
@@ -850,7 +865,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
         />
         <.sources_step
           project={@project}
-          lead={@lead}
+          pm={@pm}
           list={@list}
           locked={@locked}
           queued={@queued}
@@ -878,7 +893,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
           digest={@digest}
           stats={@stats}
           base={@base}
-          lead={@lead}
+          pm={@pm}
           target={@target == "hs-digest"}
         />
       </ol>
@@ -1303,7 +1318,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   defp short(id), do: String.slice(id, 0, 8)
 
   attr :project, :map, required: true
-  attr :lead, :any, required: true
+  attr :pm, :any, required: true
   attr :list, :any, required: true
   attr :locked, :boolean, required: true
   attr :queued, :boolean, default: false
@@ -1445,10 +1460,13 @@ defmodule OnticWeb.ProjectLive.Backfill do
       <p :if={@kind == "slack"} id="bf-slack-note" class="mt-2 text-meta text-graphite">
         Reads the newest 1,000 messages per channel.
       </p>
-      <:foot :if={@lead != nil}>
+      <p :if={@pm && @pm.machine} id="bf-list-there" class="mt-2 text-body-sm text-graphite">
+        A list that {@pm.name} proposes on {@pm.machine} stays there, so add its sources here.
+      </p>
+      <:foot :if={@pm != nil}>
         <.button
           id="bf-ask-pm"
-          aria-label={"Ask PM for sources, #{@lead.name}"}
+          aria-label={"Ask PM for sources, #{@pm.name}"}
           intent={:tertiary}
           phx-click="bf-ask-pm"
           class="max-w-full text-left"
@@ -1727,7 +1745,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   attr :digest, :any, required: true
   attr :stats, :map, required: true
   attr :base, :string, required: true
-  attr :lead, :any, required: true
+  attr :pm, :any, required: true
   attr :target, :boolean, required: true
 
   defp digest_step(assigns) do
@@ -1774,13 +1792,13 @@ defmodule OnticWeb.ProjectLive.Backfill do
       <% end %>
       <:foot :if={@open?}>
         <.button
-          :if={@lead}
+          :if={@pm}
           id="ask-pm-digest"
-          aria-label={"Ask #{@lead.name} about the digest"}
+          aria-label={"Ask #{@pm.name} about the digest"}
           intent={:tertiary}
-          navigate={"/chat/" <> @lead.slug}
+          navigate={@pm.path}
         >
-          Ask {@lead.name}
+          Ask {@pm.name}
         </.button>
         <.button
           id="digest-thumbs-up"

@@ -57,6 +57,7 @@ surface:
   - "lib/ontic_web/live/project_live/linked_worktrees.ex"
   - "lib/ontic_web/peer/project_controller.ex"
   - "lib/ontic_web/live/project_live/boards_there.ex"
+  - "lib/ontic_web/live/project_live/ask_there.ex"
   - "lib/ontic_web/live/project_live/linked_handover.ex"
   - "lib/ontic_web/live/project_live/truth.ex"
   - "lib/ontic_web/components/project_components.ex"
@@ -246,6 +247,9 @@ decisions:
 - id: ontic.web.project.req.boards_there
   priority: must
   statement: "The Board tab of a project here also has the boards that linked machines have for it (`OnticWeb.ProjectLive.BoardsThere`), below this machine's own and drawn as ontic.web.project.req.linked_board says, each with its machine's name. A line above the own boards leads to them. Each machine that `Ontic.Fleet.Remote.places/2` finds is asked on its own when the tab opens, and again when a machine sends something new, at most once in three seconds. A machine out of reach, on an older Ontic or late has a line that says why its boards are missing, and tickets that came before stay. One that refuses the project or a board has that line too, and what came before goes. A project that is only shared with this machine shows no board there, and nothing says so."
+- id: ontic.web.project.req.ask_pm_there
+  priority: must
+  statement: "While the PM of a project here runs on another machine in reach, Handover and Backfill ask that one (`OnticWeb.ProjectLive.AskThere`). A missed question is saved here and goes into the PM's thread there as the owner's message, once, also after a second click while it is on its way, with the machine that has the question and the archive. Ask PM for sources on Backfill asks for an answer in that thread, since a list proposed there would not reach the backfill here, and one sentence under the sources says so. Ask on a proposed list and on the digest opens its chat there. The page says which machine was asked, or why the PM did not get it, and after a late answer that it may have arrived. An imported archive cannot be searched from there, so Handover says to make this machine the host instead of offering Ask PM for sources. With that machine out of reach nothing is offered, and a missed question is saved and the page says that nobody was told."
 - id: ontic.web.project.req.fact_authoring_and_autonomy
   priority: must
   statement: "Project pages (`/projects/:slug`) and `/memory` share `OnticWeb.Components.FactAuthorSheet` (`<.sheet width={:panel} detents={[:large]}>`) so the owner can author confirmed facts and decisions directly as `:owner` with an Undo toast, including from Overview (`#project-add-fact`, `#project-add-decision`) and the Decisions tab (`#truth-add-decision` in `OnticWeb.ProjectLive.Truth`). A decision without a topic and a note without a subject are kept as one plain sentence (ontic.ontology.req.remember). `OnticWeb.FactComponents.fact_panel/1` displays a quiet `#fact-session-context` provenance cue showing whether a fact is actively carried into fresh sessions, and `OnticWeb.FactComponents.qualifier_rows/1` capitalizes role values such as `Owner`. Project Overview places `#project-autonomy` prominently above the fact sections with `<.switch>` toggles and optional Slack channel ID and Jira project key allowlists wired to `Ontic.Projects.update_autonomy/2`, showing an `Autonomy active` indicator counting both external write and coordination grants."
@@ -273,6 +277,7 @@ decisions:
     - "each pick opens /chat/<thread id> with no session started, the project page lists both threads apart from #chat-lead, and after the archive it lists one and offers Show 1 archived"
 - id: ontic.web.project.scn.routes_render
   covers:
+    - ontic.web.project.req.ask_pm_there
     - ontic.web.project.req.routes
   given:
     - "a signed-in session and the project Support triage with slug triage"
