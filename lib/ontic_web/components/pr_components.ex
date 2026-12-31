@@ -20,7 +20,7 @@ defmodule OnticWeb.Components.PrComponents do
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
 
   alias Ontic.Stamp
-  alias OnticWeb.PrWatchView
+  alias OnticWeb.{PrAge, PrWatchView}
 
   ## Branching Hairline Mini-Flowchart (replaces flat checkmark rows)
 
@@ -1172,6 +1172,7 @@ defmodule OnticWeb.Components.PrComponents do
 
           <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pt-0.5">
             <.lamp kind={@group.lamp.kind} variant={:text} data-ink-fact>{@group.lamp.words}</.lamp>
+            <.state_age id={@row <> "-age"} since={@group.since} />
           </div>
         </div>
 
@@ -1268,6 +1269,7 @@ defmodule OnticWeb.Components.PrComponents do
         class="flex flex-wrap items-center gap-2"
       >
         <.lamp kind={@group.lamp.kind} variant={:text}>{@group.lamp.words}</.lamp>
+        <.state_age id={"#{@id_prefix}-age-#{@group.id}"} since={@group.since} />
       </div>
 
       <.failure
@@ -1318,6 +1320,7 @@ defmodule OnticWeb.Components.PrComponents do
             >
               {@group.lamp.words}
             </.lamp>
+            <.state_age id={"#{@id_prefix}-age-#{@group.id}"} since={@group.since} />
           </div>
         </div>
 
@@ -1360,6 +1363,80 @@ defmodule OnticWeb.Components.PrComponents do
         {fw.error_words}
       </.failure>
     </li>
+    """
+  end
+
+  @doc """
+  How long ago the pull request reached the state beside it, short (`OnticWeb.PrAge`), with the
+  full words in its title and for screen readers. The browser counts on by itself, so nothing is
+  read for it. Nothing stands here where the time is not known.
+  """
+  attr :id, :string, required: true
+  attr :since, :map, required: true
+  attr :class, :any, default: nil
+
+  def state_age(%{since: nil} = assigns), do: ~H""
+
+  def state_age(assigns) do
+    now = DateTime.utc_now()
+
+    assigns =
+      assign(assigns,
+        short: PrAge.short(assigns.since, now),
+        full: PrAge.full(assigns.since, now),
+        exact: PrAge.exact(assigns.since, now),
+        date: PrAge.date(assigns.since.at, now)
+      )
+
+    ~H"""
+    <time
+      id={@id}
+      phx-hook=".StateAge"
+      datetime={DateTime.to_iso8601(@since.at)}
+      title={@full}
+      data-word={@since.word}
+      data-exact={@exact}
+      data-date={@date}
+      class={["shrink-0 whitespace-nowrap text-caption text-graphite tabular-nums", @class]}
+    >
+      <span aria-hidden="true">{@short}</span>
+      <span class="sr-only">{@full}</span>
+    </time>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".StateAge">
+      // The words of OnticWeb.PrAge, counted on while the page is open. One timer for all rows.
+      const rows = new Set()
+      let timer
+      const count = (n, unit) => n + " " + unit + (n === 1 ? "" : "s") + " ago"
+      const said = minutes =>
+        minutes < 1 ? ["now", "just now"]
+          : minutes < 60 ? [minutes + "m", count(minutes, "minute")]
+          : minutes < 1440 ? [Math.floor(minutes / 60) + "h", count(Math.floor(minutes / 60), "hour")]
+          : minutes < 10080 ? [Math.floor(minutes / 1440) + "d", count(Math.floor(minutes / 1440), "day")]
+          : null
+      const draw = el => {
+        const {word, exact, date} = el.dataset
+        const words = said(Math.floor((Date.now() - Date.parse(el.dateTime)) / 60000))
+        const full = words ? word + " " + words[1] + ", " + exact : word + " " + exact
+        const [short, long] = el.children
+        if (short.textContent !== (words ? words[0] : date)) short.textContent = words ? words[0] : date
+        if (el.title !== full) el.title = long.textContent = full
+      }
+
+      export default {
+        mounted() {
+          rows.add(this.el)
+          timer ||= setInterval(() => rows.forEach(draw), 20000)
+          draw(this.el)
+        },
+        updated() { draw(this.el) },
+        destroyed() {
+          rows.delete(this.el)
+          if (rows.size) return
+          clearInterval(timer)
+          timer = null
+        }
+      }
+    </script>
     """
   end
 

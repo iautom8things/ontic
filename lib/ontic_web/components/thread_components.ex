@@ -5514,7 +5514,7 @@ defmodule OnticWeb.ThreadComponents do
       class="o-chip relative text-ink"
       data-entity="pull"
       data-entity-name={@pull.name}
-      title={@pull.title || nil}
+      title={PullLinks.hover(@pull)}
       phx-no-format
     ><.icon name="hero-code-bracket-square-micro" class="size-3.5 text-graphite" /><span class="md-entity-title">{@words}</span><span :if={@says} class="md-entity-meta ml-(--o-sp-0_5)! whitespace-normal! text-graphite"> {@says}</span><span :if={@away?} class="hero-arrow-top-right-on-square-micro md-url-icon" aria-hidden="true"></span></.link>
     """

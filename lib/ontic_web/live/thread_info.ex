@@ -9,7 +9,7 @@ defmodule OnticWeb.ThreadInfo do
   """
   use OnticWeb, :live_component
 
-  alias OnticWeb.Components.Marks
+  alias OnticWeb.Components.{Marks, PrComponents}
   alias OnticWeb.{ShellComponents, TicketComponents}
   alias OnticWeb.ThreadLive.Info
 
@@ -155,6 +155,11 @@ defmodule OnticWeb.ThreadInfo do
               >
                 #{pull.pr_number} {pull.repo_slug}
               </span>
+              <PrComponents.state_age
+                id={"workbench-pull-age-" <> pull.id}
+                since={pull.since}
+                class="ml-auto"
+              />
             </span>
           </span>
         </button>

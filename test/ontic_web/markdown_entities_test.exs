@@ -143,6 +143,15 @@ defmodule OnticWeb.MarkdownEntitiesTest do
         do: assert(PullLinks.says(pull, words) == says)
 
     assert PullLinks.says(%{pull | state: nil}, "PR 12") == nil
+
+    at = ~U[2026-12-09 16:12:00Z]
+    since = %{word: "Merged", at: at}
+
+    assert PullLinks.hover(%{title: "Fix it", since: since}) ==
+             "Fix it\nMerged " <> Ontic.Stamp.exact(at)
+
+    assert PullLinks.hover(%{title: "Fix it"}) == "Fix it"
+    assert PullLinks.hover(%{title: nil, since: nil}) == nil
     assert PullRequests.path(:active, "octo/api #12", "w1") == "/prs?item=w1"
 
     assert PullRequests.path(:merged, "octo/api #12", "w1") ==

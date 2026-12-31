@@ -174,6 +174,8 @@ defmodule OnticWeb.LinkedFailedWorkerTest do
     render_async(view)
     assert has_element?(view, "#worker-peek-prose-text", "Four slots are free.")
 
+    # A thread that annex still lists would be asked for again.
+    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot(%{}, %{"agents" => []})})
     %{socket: %{assigns: %{remote: %{ref: ref, key: key}}}} = :sys.get_state(view.pid)
     send(view.pid, {:remote_thread, ref, {:closed, {:status, 403}}})
     refute has_element?(view, "#worker-peek-drawer")
