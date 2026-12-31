@@ -176,7 +176,7 @@ defmodule OnticWeb.LinkedStatesTest do
     refute header(view) =~ "Stuck"
   end
 
-  test "a linked thread that a watch guards has the clock on its row", %{conn: conn} do
+  test "a linked thread that something will wake has the alarm clock on its row", %{conn: conn} do
     agents =
       for agent <- FleetStub.snapshot()["agents"],
           do: if(agent["slug"] == "triage-pm", do: Map.put(agent, "guard_count", 1), else: agent)
@@ -184,7 +184,7 @@ defmodule OnticWeb.LinkedStatesTest do
     Process.put(:snapshot, Map.put(FleetStub.snapshot(), "agents", agents))
     annex!(page())
     {view, _emit} = open!(conn)
-    assert has_element?(view, "#rail [data-guarded='1']", "Guarded by 1 watch")
+    assert has_element?(view, "#rail [data-guarded='1']", "1 timer, routine or pull request")
   end
 
   test "earlier messages that do not come say so in place, and Retry reads them", %{conn: conn} do

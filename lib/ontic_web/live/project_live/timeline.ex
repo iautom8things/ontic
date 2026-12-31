@@ -56,7 +56,7 @@ defmodule OnticWeb.ProjectLive.Timeline do
 
   def list(assigns) do
     ~H"""
-    <.empty_state :if={@empty} id="timeline-empty" icon="hero-clock">
+    <.empty_state :if={@empty} id="timeline-empty" icon={Ontic.Icons.of(:time, :outline)}>
       No decisions or fact changes yet.
     </.empty_state>
     <%!-- The timeline reads as a transcript; facts and sources have their own menus. --%>
@@ -77,7 +77,7 @@ defmodule OnticWeb.ProjectLive.Timeline do
               id="timeline-visit"
               class="my-2 flex items-center gap-2 border-y border-line py-2 text-meta text-graphite"
             >
-              <.icon name="hero-clock-mini" class="size-4 text-icon" /> You were here
+              <.icon name={Ontic.Icons.of(:time, :mini)} class="size-4 text-icon" /> You were here
             </p>
           <% _change when @base != nil -> %>
             <.link

@@ -80,7 +80,7 @@ defmodule OnticWeb.UITrustTest do
 
     {:ok, view, _html} = live(conn, "/chat/" <> agent.slug)
 
-    assert has_element?(view, "#thread-guard", "Guarded")
+    assert has_element?(view, "#thread-guard", "Wakes")
     assert has_element?(view, "#thread-guard", "1 timer")
     assert has_element?(view, "#thread-guard-countdown[data-until]")
     refute has_element?(view, "#thread-ledger-bar")
@@ -133,7 +133,7 @@ defmodule OnticWeb.UITrustTest do
     assert has_element?(view, "#pr-watch-open-#{pr.id}", "Open thread")
   end
 
-  test "Home renders calm Guarded summary when watches are armed", %{
+  test "Home says in one calm line that agents will wake", %{
     conn: conn,
     project_and_agent: {project, agent}
   } do
@@ -141,7 +141,7 @@ defmodule OnticWeb.UITrustTest do
 
     {:ok, view, _html} = live(conn, "/")
 
-    assert has_element?(view, "#home-guard", "Guarded")
+    assert has_element?(view, "#home-guard", "Wakes agents")
     assert has_element?(view, "#home-guard-countdown[data-until]")
   end
 

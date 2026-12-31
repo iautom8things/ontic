@@ -222,7 +222,7 @@ defmodule OnticWeb.RailSelect do
           </:trigger>
           <:item
             id={@id <> "-hour"}
-            icon="hero-clock-mini"
+            icon={Ontic.Icons.of(:time, :mini)}
             on_pick={tuck(@ask, @target, %{do: "snooze", pick: "hour"})}
           >
             In 1 hour

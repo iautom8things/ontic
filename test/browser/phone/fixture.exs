@@ -132,6 +132,7 @@ defmodule Ontic.PhoneProbes do
       "seed-skyline" => &seed_wave57/0,
       "seed-move-there" => &seed_wave60/0,
       "seed-skyline-project" => &seed_wave57_project/0,
+      "seed-wakes" => &seed_wave61/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
       end,
@@ -623,7 +624,10 @@ defmodule Ontic.PhoneProbes do
           title: "Confirm batch #{n}",
           labels: ["needs-owner"],
           link: nil,
-          marker: "created #{n}"
+          marker: "created #{n}",
+          question: nil,
+          blockers: [],
+          later?: false
         }
       end
 
@@ -1912,7 +1916,36 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
-  # The clock at a row's end.
+  # A row that wakes at a time, a pinned one that wakes for its pull request, and one put away.
+  defp seed_wave61 do
+    now = DateTime.utc_now()
+    owner = Agents.get(Ontic.Threads.plain_slug())
+
+    [night, _lamp, away] =
+      for title <- ["Night round", "Lamp oil", "Paint the buoys"] do
+        {:ok, thread} = Ontic.Threads.create_standalone(%{title: title}, by: :owner)
+        ToolsHelpers.session!(owner, %{thread_id: thread.id, status: :idle})
+        if title != "Paint the buoys", do: watch_wave57(thread, now)
+        if title == "Lamp oil", do: {:ok, _} = Ontic.Threads.pin(thread)
+        thread
+      end
+
+    Ontic.Repo.insert!(%Ontic.Watches.Watch{
+      kind: :interval,
+      domain: :personal,
+      target_type: :thread,
+      target_id: night.id,
+      created_by_agent_id: owner.id,
+      label: "Look at the lights",
+      interval_seconds: 10_800,
+      next_run_at: DateTime.add(now, 3, :hour)
+    })
+
+    {:ok, _} = Ontic.Threads.snooze(away, DateTime.add(now, 1, :day))
+    changed("sparebox")
+  end
+
+  # What will wake a row.
   defp watch_wave57(thread, now) do
     Ontic.Repo.insert!(%Ontic.PrWatcher.Watch{
       repo_slug: "harbor/quay",

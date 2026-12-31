@@ -1389,7 +1389,7 @@ defmodule OnticWeb.Components.Controls do
           class="pr-9 tabular-nums"
         />
         <.icon
-          name="hero-clock-micro"
+          name={Ontic.Icons.of(:time)}
           class="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-icon"
         />
       </div>

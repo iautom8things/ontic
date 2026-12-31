@@ -941,8 +941,8 @@ defmodule OnticWeb.SessionComponents do
     ~H"""
     <div id="reader-loading" aria-busy="true" class="grid gap-3 py-2">
       <p class="flex items-center gap-2 text-meta text-graphite">
-        <.icon name="hero-clock-micro" class="size-4 text-icon" /> Loading the conversation from
-        <.harness_name harness={@harness} />
+        <.icon name={Ontic.Icons.of(:queued)} class="size-4 text-icon" />
+        Loading the conversation from <.harness_name harness={@harness} />
       </p>
       <span :for={_ <- 1..3} class="block h-12 animate-pulse rounded-md bg-well"></span>
     </div>

@@ -2192,6 +2192,7 @@ defmodule Ontic.Attention do
       created_at: t[:created_at],
       finished_at: t[:finished_at],
       guard_count: t[:guard_count] || 0,
+      guard: t[:guard],
       lead?: t[:lead?] == true
     }
   end

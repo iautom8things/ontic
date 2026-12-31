@@ -382,7 +382,7 @@ defmodule Ontic.Agents.Presence do
         |> Map.merge(%{active(session, session, activity) | unread?: false})
         |> with_helpers(Map.get(helpers, key, []))
         |> with_delegated(Map.get(delegated, key, []))
-        |> put_guard(row && row[:guard_count])
+        |> put_guard(row && row.guard)
         |> put_pr(row)
       end
 
@@ -464,7 +464,7 @@ defmodule Ontic.Agents.Presence do
     |> Map.merge(active(newest, agent, counts.activity))
     |> with_helpers(Map.get(counts.helpers, key, []))
     |> with_delegated(Map.get(counts.delegated, key, []))
-    |> put_guard(Map.get(Map.get(counts, :guards, %{}), key, 0))
+    |> put_guard(Map.get(Map.get(counts, :guards, %{}), key))
   end
 
   # The newest sessions of the chats and threads that get a row. An old install holds many
@@ -567,7 +567,7 @@ defmodule Ontic.Agents.Presence do
     |> Map.merge(active(newest, thread, counts.activity))
     |> with_helpers(Map.get(counts.helpers, key, []))
     |> with_delegated(Map.get(counts.delegated, key, []))
-    |> put_guard(Map.get(Map.get(counts, :guards, %{}), key, 0))
+    |> put_guard(Map.get(Map.get(counts, :guards, %{}), key))
   end
 
   defp pin(%{pinned_at: %DateTime{} = at}), do: %{pinned?: true, pinned_at: at}
@@ -1098,10 +1098,35 @@ defmodule Ontic.Agents.Presence do
   # returns empty maps, so a broken projects or threads table never takes
   # the rail down, and one savepoint around both reads keeps an enclosing
   # transaction usable.
-  defp put_guard(thread, count) when is_integer(count) and count > 0,
-    do: Map.put(thread, :guard_count, count)
+  defp put_guard(thread, nil), do: thread
 
-  defp put_guard(thread, _count), do: thread
+  defp put_guard(thread, guard),
+    do:
+      Map.merge(thread, %{
+        guard: guard,
+        guard_count: guard |> Map.values() |> Enum.filter(&is_integer/1) |> Enum.sum()
+      })
+
+  # What will wake a row, as `OnticWeb.Wakes` reads it, or nil when nothing will.
+  defp guard(read) do
+    {fires, counts} = Map.split(read, [:watch_at, :routine_at])
+    counts = Map.new(counts, fn {key, n} -> {key, n || 0} end)
+    next = fires |> Map.values() |> Enum.reject(&is_nil/1) |> Enum.min(DateTime, fn -> nil end)
+    if Enum.any?(counts, fn {_key, n} -> n > 0 end), do: Map.put(counts, :next_run_at, next)
+  end
+
+  # The timers of each target of a type. A paused one has no next run.
+  defp watches_of(type) do
+    from w in Ontic.Watches.Watch,
+      where: w.status in [:active, :paused] and w.target_type == ^type,
+      group_by: w.target_id,
+      select: %{
+        target_id: w.target_id,
+        active: filter(count(w.id), w.status == :active),
+        paused: filter(count(w.id), w.status == :paused),
+        next_run_at: filter(min(w.next_run_at), w.status == :active)
+      }
+  end
 
   defp leads([]), do: {%{}, %{}, %{}, %{}, %{}}
 
@@ -1131,11 +1156,7 @@ defmodule Ontic.Agents.Presence do
 
     project_leads = from p in subquery(led), where: p.place == 1
 
-    agent_watches =
-      from w in Ontic.Watches.Watch,
-        where: w.status in [:active, :paused] and w.target_type == :agent and w.target_id in ^ids,
-        group_by: w.target_id,
-        select: %{target_id: w.target_id, cnt: count(w.id)}
+    agent_watches = from w in watches_of(:agent), where: w.target_id in ^ids
 
     agent_pr_watches =
       from pw in Ontic.PrWatcher.Watch,
@@ -1149,7 +1170,7 @@ defmodule Ontic.Agents.Presence do
           is_nil(sc.deleted_at) and sc.enabled == true and is_nil(sc.thread_id) and
             sc.agent_id in ^ids,
         group_by: sc.agent_id,
-        select: %{agent_id: sc.agent_id, cnt: count(sc.id)}
+        select: %{agent_id: sc.agent_id, cnt: count(sc.id), next_run_at: min(sc.next_run_at)}
 
     projects =
       from pl in subquery(project_leads),
@@ -1163,7 +1184,14 @@ defmodule Ontic.Agents.Presence do
           {pl.lead_agent_id,
            {pl.repo?, pl.pinned?, pl.name, pl.slug,
             map(pl, [:id, :domain, :repo_key, :workdir, :lead_thread_id])},
-           coalesce(aw.cnt, 0) + coalesce(apw.cnt, 0) + coalesce(asc.cnt, 0)}
+           %{
+             active_watches: aw.active,
+             paused_watches: aw.paused,
+             pr_watches: apw.cnt,
+             routines: asc.cnt,
+             watch_at: aw.next_run_at,
+             routine_at: asc.next_run_at
+           }}
 
     # Pre-aggregate thread move asks and per-thread guards in one pass each so
     # open threads join via hash/index scans rather than correlated subqueries.
@@ -1175,11 +1203,7 @@ defmodule Ontic.Agents.Presence do
         group_by: fragment("?->>'thread_id'", i.refs),
         select: %{thread_id: fragment("?->>'thread_id'", i.refs), cnt: count(i.id)}
 
-    thread_watches =
-      from w in Ontic.Watches.Watch,
-        where: w.status in [:active, :paused] and w.target_type == :thread,
-        group_by: w.target_id,
-        select: %{target_id: w.target_id, cnt: count(w.id)}
+    thread_watches = watches_of(:thread)
 
     thread_pr_watches =
       from pw in Ontic.PrWatcher.Watch,
@@ -1191,7 +1215,7 @@ defmodule Ontic.Agents.Presence do
       from sc in Ontic.Schedules.Schedule,
         where: is_nil(sc.deleted_at) and sc.enabled == true and not is_nil(sc.thread_id),
         group_by: sc.thread_id,
-        select: %{thread_id: sc.thread_id, cnt: count(sc.id)}
+        select: %{thread_id: sc.thread_id, cnt: count(sc.id), next_run_at: min(sc.next_run_at)}
 
     threads =
       from t in Thread,
@@ -1209,7 +1233,15 @@ defmodule Ontic.Agents.Presence do
         order_by: [asc: t.inserted_at, asc_nulls_last: t.title],
         select:
           {t, {p.name, p.slug, map(p, [:id, :domain, :repo_key, :workdir, :lead_thread_id])},
-           coalesce(tm.cnt, 0), coalesce(tw.cnt, 0) + coalesce(tpw.cnt, 0) + coalesce(tsc.cnt, 0)}
+           coalesce(tm.cnt, 0),
+           %{
+             active_watches: tw.active,
+             paused_watches: tw.paused,
+             pr_watches: tpw.cnt,
+             routines: tsc.cnt,
+             watch_at: tw.next_run_at,
+             routine_at: tsc.next_run_at
+           }}
 
     read = fn ->
       rows = Repo.all(projects)
@@ -1250,10 +1282,10 @@ defmodule Ontic.Agents.Presence do
         asks = for {t, _project, n, _g} <- open, n > 0, into: %{}, do: {{:thread, t.id}, n}
 
         agent_guards =
-          for {agent_id, _meta, g} <- rows, g > 0, into: %{}, do: {{:chat, agent_id}, g}
+          for {agent_id, _meta, g} <- rows, g = guard(g), into: %{}, do: {{:chat, agent_id}, g}
 
         thread_guards =
-          for {t, _project, _n, g} <- open, g > 0, into: %{}, do: {{:thread, t.id}, g}
+          for {t, _project, _n, g} <- open, g = guard(g), into: %{}, do: {{:thread, t.id}, g}
 
         # The one conversation that leads: the project's lead thread while it is open, else
         # the agent's own chat (Ontic.Projects.Lead.chat/2).
@@ -1832,11 +1864,7 @@ defmodule Ontic.Agents.Presence do
     refs = Enum.map(workers, & &1.ticket_ref)
     sessions_by_ref = Map.new(workers, &{&1.ticket_ref, &1})
 
-    worker_watches =
-      from wa in Ontic.Watches.Watch,
-        where: wa.status in [:active, :paused] and wa.target_type == :worker,
-        group_by: wa.target_id,
-        select: %{target_id: wa.target_id, cnt: count(wa.id)}
+    worker_watches = watches_of(:worker)
 
     worker_pr_watches =
       from pw in Ontic.PrWatcher.Watch,
@@ -1884,7 +1912,12 @@ defmodule Ontic.Agents.Presence do
             starter.agent_id,
             starter.ticket_ref,
             starter.thread_id,
-            coalesce(ww.cnt, 0) + coalesce(wpw.cnt, 0)
+            %{
+              active_watches: ww.active,
+              paused_watches: ww.paused,
+              pr_watches: wpw.cnt,
+              watch_at: ww.next_run_at
+            }
           }
       else
         from [w, p, starter, ww, wpw] in query,
@@ -1897,14 +1930,19 @@ defmodule Ontic.Agents.Presence do
             starter.agent_id,
             starter.ticket_ref,
             starter.thread_id,
-            coalesce(ww.cnt, 0) + coalesce(wpw.cnt, 0)
+            %{
+              active_watches: ww.active,
+              paused_watches: ww.paused,
+              pr_watches: wpw.cnt,
+              watch_at: ww.next_run_at
+            }
           }
       end
 
     fetched = Repo.all(query)
 
     rows =
-      for {worker, {name, slug, domain}, checks, _, _, _, _, _, guard_count} <- fetched,
+      for {worker, {name, slug, domain}, checks, _, _, _, _, _, guard} <- fetched,
           Map.has_key?(sessions_by_ref, worker.ticket_ref),
           into: %{} do
         {worker.ticket_ref,
@@ -1913,12 +1951,12 @@ defmodule Ontic.Agents.Presence do
            project: name,
            of_project: slug && {domain, slug},
            checks: checks,
-           guard_count: guard_count
+           guard: guard(guard)
          }}
       end
 
     delegated =
-      for {w, _, _, sid, skind, said, stref, stid, _guard_count} <- fetched,
+      for {w, _, _, sid, skind, said, stref, stid, _guard} <- fetched,
           is_binary(sid),
           ws = sessions_by_ref[w.ticket_ref],
           w.status in [:queued, :starting] or

@@ -2095,8 +2095,11 @@ defmodule OnticWeb.PaletteComponents do
   end
 
   # `OnticWeb.Rail` says which, from the row of the open thread or worker.
-  defp pin("pin"), do: [%{label: "Pin to top", icon: "hero-pin-mini", action: "pin"}]
-  defp pin("unpin"), do: [%{label: "Unpin", icon: "hero-pin-mini", action: "pin", verbs: "pin"}]
+  defp pin("pin"), do: [%{label: "Pin to top", icon: Ontic.Icons.of(:pin, :mini), action: "pin"}]
+
+  defp pin("unpin"),
+    do: [%{label: "Unpin", icon: Ontic.Icons.of(:unpin, :mini), action: "pin", verbs: "pin"}]
+
   defp pin(_none), do: []
 
   defp last_sent,

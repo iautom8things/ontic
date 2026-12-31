@@ -8,7 +8,7 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
   sweeps its call sites and turns it on; it runs only when asked for.
 
   It reads lib/ontic_web/**/*.ex and lib/ontic_web/**/*.heex, colocated
-  hook scripts included. A rule's `:pattern` matches anywhere in the file;
+  hook scripts included, and lib/ontic/activity.ex, which names icons. A rule's `:pattern` matches anywhere in the file;
   its scope is the whole tag the match sits in, across lines and HEEx
   expressions, or its line outside any tag. `:in` limits a rule to the
   files whose path it matches, as lib/ontic_web/live/ for a page's own
@@ -30,7 +30,7 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
   """
   use Mix.Task
 
-  @globs ["lib/ontic_web/**/*.ex", "lib/ontic_web/**/*.heex"]
+  @globs ["lib/ontic_web/**/*.ex", "lib/ontic_web/**/*.heex", "lib/ontic/activity.ex"]
 
   @controls "lib/ontic_web/components/controls.ex"
   @core "lib/ontic_web/components/core_components.ex"
@@ -136,7 +136,17 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
       use:
         "<.who> for an actor; sparkles means changed by an agent, in ProjectComponents' stats row alone",
       bad: ~s|<.icon name="hero-sparkles-micro" class="size-3.5" />|,
-      good: ~s|<.icon name="hero-clock-micro" class="size-3.5" />|
+      good: ~s|<.icon name="hero-check-micro" class="size-3.5" />|
+    },
+    %{
+      id: :icon_meaning,
+      on: true,
+      pattern: ~r/\bhero-(?:clock|bell|alarm-clock|hourglass|pin|bookmark-slash)\b/,
+      allowed: [],
+      use:
+        "Ontic.Icons.of/2 with the meaning: :wakes, :snooze, :wake_now, :queued, :time, :pin or :unpin. One meaning has one icon",
+      bad: ~s|<.icon name="hero-clock-micro" class="size-3.5" />|,
+      good: ~s|<.icon name={Ontic.Icons.of(:wakes)} class="size-3.5" />|
     },
     %{
       id: :icon_only_button,
