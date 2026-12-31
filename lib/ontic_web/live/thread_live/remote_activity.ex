@@ -12,7 +12,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   its own.
   """
 
-  alias Ontic.{Activity, Helpers, Runtime}
+  alias Ontic.{Activity, Family, Helpers, Runtime}
   alias Ontic.Runtime.Session, as: Live
   alias Ontic.Sessions.Session
   alias Ontic.Turns.Evidence
@@ -173,6 +173,30 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
           do: run.id
         )
     }
+  end
+
+  @doc """
+  What the thread of session `id` started and still runs, by name, for the offer after Stop
+  (ontic.web.threads.req.stop_what_it_started). A link that serves `only` one domain hears of
+  no other.
+  """
+  @spec running(String.t() | nil, atom()) :: [String.t()]
+  def running(nil, _only), do: []
+
+  def running(id, only),
+    do: id |> Family.below(see: &Scope.member?(only, &1)) |> Enum.map(& &1.name)
+
+  @doc """
+  Stops what `running/2` names, or with `kind` "helper" its helpers and what those started, and
+  nothing that the link may not know of. Answers how many stopped and what still runs.
+  """
+  @spec stop_started(String.t() | nil, term(), atom()) :: map()
+  def stop_started(nil, _kind, _only), do: %{"stopped" => 0, "started" => []}
+
+  def stop_started(id, kind, only) do
+    helpers = if kind == "helper", do: [only: :helper], else: []
+    {count, left} = Family.stop(id, [see: &Scope.member?(only, &1)] ++ helpers)
+    %{"stopped" => count, "started" => Enum.map(left, & &1.name)}
   end
 
   @doc """

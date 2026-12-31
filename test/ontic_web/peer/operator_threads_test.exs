@@ -28,7 +28,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   alias Ontic.Threads.Move
   alias Ontic.Workers.{Commitment, Worker}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
-  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteUsage}
+  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteTabs, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
 
   @threads "/peer/v1/operator/threads/"
@@ -313,6 +313,128 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     :ok = Runtime.end_session(helper)
     told = events_until(fn name, data -> name == "status" and data["live"]["waits"] == [] end)
     assert {"status", %{"status" => _}} = List.last(told)
+  end
+
+  describe "what a thread started that still runs" do
+    @describetag spec: "ontic.web.threads.req.stop_what_it_started"
+
+    defp helper!(id) do
+      {:ok, %{session_id: helper}} =
+        Ontic.Helpers.ask(Repo.get!(Ontic.Sessions.Session, id), %{
+          brief: "!hang",
+          harness: "claude"
+        })
+
+      eventually(fn -> match?(%{turn: 1}, Runtime.info(helper)) end)
+      helper
+    end
+
+    defp queued!(ref, project, session),
+      do:
+        Ontic.WorkersHelpers.insert_worker!(%{
+          ticket_ref: ref,
+          board: "/tmp/board",
+          repo: "/tmp/board",
+          project_id: project.id,
+          started_by_session_id: session,
+          status: :queued,
+          queued_at: DateTime.utc_now()
+        })
+
+    defp ended?(id), do: Repo.get!(Ontic.Sessions.Session, id).status == :ended
+
+    test "is named by Stop, and stopped from there, its helpers alone or all of it", %{s: s} do
+      grant!([:work, :personal])
+      id = start!(s.pm)
+      await_event(id, {:session_started, _})
+      :ok = Runtime.send_message(id, "m-hang", "!hang")
+      [one, two] = for _ <- 1..2, do: helper!(id)
+      queued!("bw-own", s.triage, id)
+      stranger = start!(s.chief)
+      await_event(stranger, {:session_started, _})
+      other = helper!(stranger)
+      path = @threads <> "triage-pm"
+
+      assert %{"outcome" => "stopped", "started" => names} =
+               call("operator-key", :post, path <> "/stop") |> json_response(200)
+
+      assert length(names) == 3
+      assert "the worker on bw-own" in names
+
+      body = %{"kind" => "helper"}
+
+      assert %{"stopped" => 2, "started" => []} =
+               call("operator-key", :post, path <> "/act/stop_started", body)
+               |> json_response(200)
+
+      assert eventually(fn -> ended?(one) and ended?(two) end)
+
+      assert %{"started" => ["the worker on bw-own"]} =
+               call("operator-key", :post, path <> "/act/started") |> json_response(200)
+
+      assert %{"stopped" => 1, "started" => []} =
+               call("operator-key", :post, path <> "/act/stop_started") |> json_response(200)
+
+      # What another thread started runs on.
+      refute ended?(other)
+      Runtime.end_session(other)
+    end
+
+    test "is neither named to a link nor stopped by it when it is of the other domain", %{s: s} do
+      own = s.triage.domain
+      grant!([own])
+      id = start!(s.pm)
+      await_event(id, {:session_started, _})
+
+      {:ok, away} =
+        Ontic.Projects.create(:owner, %{
+          name: "Away",
+          slug: "away",
+          domain: if(own == :work, do: :personal, else: :work)
+        })
+
+      queued!("bw-own", s.triage, id)
+      queued!("bw-away", away, id)
+      path = @threads <> "triage-pm"
+
+      assert %{"started" => ["the worker on bw-own"]} =
+               call("operator-key", :post, path <> "/act/started") |> json_response(200)
+
+      assert %{"stopped" => 1, "started" => []} =
+               call("operator-key", :post, path <> "/act/stop_started") |> json_response(200)
+
+      assert Ontic.Workers.get("bw-own").status == :dequeued
+      assert Ontic.Workers.get("bw-away").status == :queued
+    end
+
+    @tag spec: "ontic.web.threads.req.linked_started"
+    test "is counted for the header there, with what failed in the Ledger", %{s: s} do
+      grant!([:work, :personal])
+      id = start!(s.pm)
+      await_event(id, {:session_started, _})
+      stream = open_stream("triage-pm")
+      await_sse("page", "Triage PM")
+
+      assert %{"active" => 0, "waiting" => 0, "failed" => 0} = await_sse("counts", "active")
+
+      own = s.triage.domain
+
+      for domain <- [:work, :personal] do
+        Repo.insert!(%Ontic.Workers.Promise{
+          agent_id: s.pm.id,
+          domain: domain,
+          summary: "Tell the #{domain} crew",
+          status: :blocked,
+          wake_trigger: :manual
+        })
+      end
+
+      send(stream.pid, :thread_counts)
+      assert %{"failed" => 2} = await_sse("counts", ~s("failed":2))
+      thread = Thread.load("triage-pm")
+      assert %{"failed" => 1} = RemoteTabs.counts(thread, own)
+      FleetStreamAdapter.stop(stream)
+    end
   end
 
   describe "an ask to move a thread into a project" do

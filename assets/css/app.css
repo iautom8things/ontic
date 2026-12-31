@@ -4514,6 +4514,58 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   margin-inline-end: calc(-1 * var(--o-sp-1_5));
 }
 
+/* The head of a linked thread keeps the domain: the model goes first, then the program,
+   then the login's name, and the domain's mark stays. What goes is hidden from the eye
+   alone. The row takes only the room the machine's name leaves. */
+.o-keep-domain {
+  container: runs-on / inline-size;
+  flex: 1 1 0;
+  min-width: calc(var(--spacing) * 6);
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.o-keep-domain > [data-slot="model"] {
+  display: block;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.o-keep-domain > [data-slot="profile"],
+.o-keep-domain [data-profile] {
+  flex-shrink: 1;
+  min-width: 0;
+  min-height: 1lh;
+}
+
+.o-keep-domain [data-profile] > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container runs-on (width < 13.25rem) {
+  .o-keep-domain > [data-slot="model"] {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}
+
+@container runs-on (width < 10.75rem) {
+  .o-keep-domain > [data-slot="harness"] {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}
+
+@container runs-on (width < 5rem) {
+  .o-keep-domain [data-profile] > span:last-child {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}
+
 .o-cut-name {
   flex: 1 1 calc(var(--spacing) * 6);
   max-width: max-content;

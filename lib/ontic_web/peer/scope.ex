@@ -584,6 +584,19 @@ defmodule OnticWeb.Peer.Scope do
       (is_nil(run.parent_thread_id) or flow_thread?(only, Threads.get(run.parent_thread_id)))
   end
 
+  @doc "Whether a link for `only` one domain may know of `member`, a row of `Ontic.Family.below/2`."
+  @spec member?(domain() | nil, Ontic.Family.member()) :: boolean()
+  def member?(nil, _member), do: true
+  def member?(only, %{kind: :helper, id: id}), do: session?(only, id)
+
+  def member?(only, %{kind: kind, id: id}) when kind in [:worker, :thread],
+    do: target_domain(kind, id) == only
+
+  def member?(only, %{kind: :flow, id: id}) do
+    run = Repo.get(Run, id)
+    run != nil and flow?(only, run)
+  end
+
   defp flow_thread?(_only, nil), do: false
   defp flow_thread?(only, thread), do: Threads.domain(thread) == only
 

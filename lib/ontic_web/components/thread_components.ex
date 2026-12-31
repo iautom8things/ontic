@@ -445,31 +445,12 @@ defmodule OnticWeb.ThreadComponents do
           {@activity_count}
         </span>
       </.button>
-      <.button
-        :if={@thread && @activity_waiting + @activity_failed > 0}
-        id="ledger-attention"
-        intent={:tertiary}
-        size="sm"
-        aria-label={"Ledger, #{@activity_waiting} waiting, #{@activity_failed} failed"}
-        title={"Ledger, #{@activity_waiting} waiting, #{@activity_failed} failed"}
-        phx-click={
-          JS.push("inspect_tab", value: %{tab: "ledger"}, loading: "#thread-inspector-opening")
-        }
-        class={[
-          "desk:@max-lg:-mx-1",
-          @asks_open > 0 && @activity_failed == 0 && "max-desk:hidden"
-        ]}
-      >
-        <.icon
-          name={
-            if @activity_failed > 0,
-              do: "hero-exclamation-triangle",
-              else: "hero-clipboard-document-check"
-          }
-          class="size-5 shrink-0"
-        />
-        <ShellComponents.badge>{@activity_waiting + @activity_failed}</ShellComponents.badge>
-      </.button>
+      <.ledger_attention
+        :if={@thread}
+        waiting={@activity_waiting}
+        failed={@activity_failed}
+        class={@asks_open > 0 && @activity_failed == 0 && "max-desk:hidden"}
+      />
       <.icon_button
         :if={@thread}
         id="thread-more-toggle"
@@ -6197,7 +6178,12 @@ defmodule OnticWeb.ThreadComponents do
               started={@remote.started}
               cancelling={@remote.cancelling}
             />
-            <.linked_helpers :if={@asked} instance={@remote.instance} helpers={@asked} />
+            <.linked_helpers
+              :if={@asked}
+              instance={@remote.instance}
+              helpers={@asked}
+              stop_all={"stop_started" in (@remote.thread[:takes] || [])}
+            />
             <section :if={@run[:receipt]} id="citation-receipt" class="grid min-w-0 gap-1">
               <% receipt = @run.receipt %>
               <h3 class="text-meta font-semibold text-ink">{receipt_label(receipt)}</h3>
@@ -7518,11 +7504,55 @@ defmodule OnticWeb.ThreadComponents do
   end
 
   @doc """
+  What waits and what failed in the Ledger of a thread, as one button in its header that opens
+  it, here and on the page of a linked machine's thread. None when nothing does.
+  """
+  attr :waiting, :integer, required: true
+  attr :failed, :integer, required: true
+  attr :tight, :boolean, default: false, doc: "a header that also names the machine"
+  attr :class, :any, default: nil
+
+  def ledger_attention(assigns) do
+    ~H"""
+    <.button
+      :if={@waiting + @failed > 0}
+      id="ledger-attention"
+      intent={:tertiary}
+      size="sm"
+      aria-label={"Ledger, #{@waiting} waiting, #{@failed} failed"}
+      title={"Ledger, #{@waiting} waiting, #{@failed} failed"}
+      phx-click={
+        JS.push("inspect_tab", value: %{tab: "ledger"}, loading: "#thread-inspector-opening")
+      }
+      class={["relative desk:@max-lg:-mx-1", @class]}
+    >
+      <.icon
+        name={
+          if @failed > 0,
+            do: "hero-exclamation-triangle",
+            else: "hero-clipboard-document-check"
+        }
+        class="size-5 shrink-0"
+      />
+      <%!-- Where room is short it stands on the glyph's corner, as the workbench's does. --%>
+      <span class={[
+        "inline-flex",
+        @tight &&
+          "max-desk:absolute max-desk:top-0.5 max-desk:right-0 desk:@max-2xl:absolute desk:@max-2xl:top-0.5 desk:@max-2xl:right-0"
+      ]}>
+        <ShellComponents.badge>{@waiting + @failed}</ShellComponents.badge>
+      </span>
+    </.button>
+    """
+  end
+
+  @doc """
   The helpers a thread of the linked machine `instance` asked, from
   `OnticWeb.ThreadLive.RemoteActivity.asked/1`. Each opens its own thread there.
   """
   attr :instance, :string, required: true
   attr :helpers, :list, required: true
+  attr :stop_all, :boolean, default: false, doc: "whether that machine stops them all at once"
 
   def linked_helpers(assigns) do
     ~H"""
@@ -7532,6 +7562,17 @@ defmodule OnticWeb.ThreadComponents do
         <OnticWeb.ShellComponents.badge tone={:quiet}>
           {length(@helpers)}
         </OnticWeb.ShellComponents.badge>
+        <.button
+          :if={@stop_all && Enum.count(@helpers, &(&1.state == :running)) > 1}
+          id="linked-helpers-stop"
+          type="button"
+          size="xs"
+          intent={:tertiary}
+          phx-click="stop_helpers"
+          class="ml-auto"
+        >
+          Stop all
+        </.button>
       </h3>
       <div class="grid min-w-0 grid-cols-1 divide-y divide-line">
         <div :for={helper <- @helpers} class="flex min-w-0 items-center gap-1 max-desk:gap-2">

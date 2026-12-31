@@ -22,7 +22,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Commitment, Proposal, Server}
-  alias OnticWeb.{DomainFocus, ThreadGuard, ThreadLive}
+  alias OnticWeb.{DomainFocus, ThreadGuard, ThreadLive, WorkerCards}
   alias OnticWeb.Peer.{ReadController, Scope}
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
@@ -150,6 +150,53 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
       "watches" => rows_json(snapshot.watches, @carried_watch, focus),
       "workers" => rows_json(snapshot.workers, @worker, focus)
     }
+  end
+
+  @doc """
+  The numbers of the header of `thread`, as its own page counts them: how many workers and flows
+  it started that run, how many rows of its Ledger wait and how many failed. Only of what a
+  machine that may see `focus` reads. Its helpers come with `live`.
+  """
+  @spec counts(Thread.t(), DomainFocus.focus()) :: map()
+  def counts(%Thread{} = thread, focus) do
+    only = if focus in [:work, :personal], do: focus
+    {guard, workers, ledger} = thread |> own_project(focus) |> ThreadGuard.load_all(focus)
+    flows = ThreadGuard.thread_flows(thread, session_id: Runtime.lookup(thread.key))
+    active = Ontic.Flows.Run.active_statuses()
+
+    working =
+      Enum.count(
+        workers,
+        &(ThreadGuard.active_worker?(&1) and
+            (only == nil or WorkerCards.worker_domain(&1) == only))
+      )
+
+    {waiting, failed} = if ledger, do: ledger_counts(ledger, focus), else: {0, 0}
+
+    %{
+      "active" => working + Enum.count(flows, &(&1.status in active and Scope.flow?(only, &1))),
+      "waiting" => waiting,
+      "failed" => failed + if(guard, do: failed_guards(guard, focus), else: 0)
+    }
+  end
+
+  defp ledger_counts(ledger, focus) do
+    commitments = rows_json(ledger.commitments, @commitment, focus)
+    holds = seen_holds(ledger.holds, focus)
+
+    {length(ledger.proposals) + length(holds) + length(ledger.decisions),
+     Enum.count(commitments, &ThreadGuard.commitment_failed?/1)}
+  end
+
+  defp failed_guards(guard, :all), do: guard.failed_routines + guard.errored_pr_watches
+
+  defp failed_guards(guard, focus) do
+    watches = own_watches(guard.pr_watches_list, focus)
+
+    Enum.count(watches, &(&1.status in [:paused, :errored] or &1.error not in [nil, ""])) +
+      Enum.count(guard.routines_list, fn %{schedule: schedule, run: run} ->
+        seen?(schedule.domain, focus) and run != nil and run.status == :failed
+      end)
   end
 
   # A project of a domain the other machine may not see does not exist for it.

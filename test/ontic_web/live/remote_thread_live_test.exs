@@ -1354,6 +1354,82 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     end
   end
 
+  describe "what a thread on annex started" do
+    @describetag spec: "ontic.web.threads.req.stop_what_it_started"
+
+    test "is offered after Stop, and stopped or kept", %{conn: conn} do
+      test = self()
+      left = start_supervised!({Agent, fn -> ["Read the tides", "the worker on pier-4"] end})
+
+      FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+        case conn.request_path do
+          "/peer/v1/operator/threads/triage-pm/stream" ->
+            {owner, ref} = conn.private.req_private.ontic_thread
+            send(test, {:stream, self(), owner, ref, conn.query_string})
+            page = page(%{"status" => "running", "live" => %{"work" => [], "works" => false}})
+            send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+
+            receive do
+              :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+            end
+
+          "/peer/v1/operator/threads/triage-pm/stop" ->
+            names = Agent.get(left, & &1)
+            Req.Test.json(conn, %{"outcome" => "stopped", "started" => names})
+
+          "/peer/v1/operator/threads/triage-pm/act/" <> act ->
+            send(test, {:act, act})
+            names = if act == "started", do: ["the worker on pier-4"], else: []
+            Req.Test.json(conn, %{"stopped" => 1, "started" => names})
+        end
+      end)
+
+      {view, stream} = open!(conn)
+      refute has_element?(view, "#composer-stop-offer")
+      view |> element("#composer-stop") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#composer-stop-offer", "2 agents it started still run")
+      view |> element("#keep-started") |> render_click()
+      refute has_element?(view, "#composer-stop-offer")
+
+      view |> element("#composer-stop") |> render_click()
+      render_async(view)
+
+      # A helper ends there, and the offer follows.
+      waits = [%{"id" => Ecto.UUID.generate(), "label" => "Codex Sol", "harness" => "codex"}]
+      live = %{"text" => "", "work" => [], "works" => true, "waits" => waits}
+      emit(stream, "status", %{"status" => "running", "live" => live})
+      assert_receive {:act, "started"}
+      render_async(view)
+      assert has_element?(view, "#composer-stop-offer", "An agent it started still runs")
+
+      view |> element("#stop-started", "Stop it too") |> render_click()
+      assert_receive {:act, "stop_started"}
+      render_async(view)
+      refute has_element?(view, "#composer-stop-offer")
+      assert render(view) =~ "Stopped 1 agent."
+    end
+
+    @tag spec: "ontic.web.threads.req.linked_started"
+    test "is counted in its header, with what waits and failed in its Ledger", %{conn: conn} do
+      takes = ["activity", "ledger"]
+      annex!(put_in(page(), ["thread", "takes"], takes))
+      {view, stream} = open!(conn)
+      assert has_element?(view, "#inspector-toggle[aria-label='Activity, 0 active']")
+      refute has_element?(view, "#ledger-attention")
+
+      emit(stream, "counts", %{"active" => 2, "waiting" => 1, "failed" => "x"})
+      assert has_element?(view, "#inspector-toggle[aria-label='Activity, 2 active']", "2")
+      assert has_element?(view, "#ledger-attention[aria-label='Ledger, 1 waiting, 0 failed']")
+
+      # Each helper it waits on counts too.
+      waits = [%{"id" => Ecto.UUID.generate(), "label" => "Codex Sol", "harness" => "codex"}]
+      live = %{"text" => "", "work" => [], "works" => true, "waits" => waits}
+      emit(stream, "status", %{"status" => "idle", "live" => live})
+      assert has_element?(view, "#inspector-toggle[aria-label='Activity, 3 active']", "3")
+    end
+  end
+
   describe "an ask to move a thread on annex" do
     @describetag spec: "ontic.web.threads.req.linked_move"
 

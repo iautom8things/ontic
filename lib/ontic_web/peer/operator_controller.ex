@@ -140,7 +140,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, Lineage, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
-  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteLines, RemoteMove, RemoteUsage}
+  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteLines, RemoteMove, RemoteTabs, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.{UpdateComponents, WorkerCards}
 
@@ -689,8 +689,12 @@ defmodule OnticWeb.Peer.OperatorController do
             starts: [],
             limit: limit(params["limit"]),
             reroutes: reroutes(conn, id),
-            moves: RemoteMove.open(page["entries"])
+            moves: RemoteMove.open(page["entries"]),
+            counts: nil
           }
+
+          # The page does not wait for them.
+          send(self(), :thread_counts)
 
           # A write that fails says that the reading machine hung up. The plug still owes a conn.
           case follow(conn, stream) do
@@ -819,6 +823,7 @@ defmodule OnticWeb.Peer.OperatorController do
         changed = changed ++ lines
         s = %{s | state: state, status: status, starts: starts}
         if status in [:idle, :ended] and s.visits == :stream, do: visited(s.thread)
+        send(self(), :thread_counts)
 
         with {:ok, conn, s} <- maybe_entries(conn, s, changed),
              {:ok, conn, s} <- say_status(conn, s),
@@ -830,6 +835,8 @@ defmodule OnticWeb.Peer.OperatorController do
 
       # A helper answered or ended, or a council got a seat or lost one.
       {:session, ^id, {:helper, info}} when is_binary(id) ->
+        send(self(), :thread_counts)
+
         with {:ok, conn, s} <- maybe_live(conn, put_waits(conn, s, info.helper_id)),
              do: follow(conn, s)
 
@@ -935,7 +942,12 @@ defmodule OnticWeb.Peer.OperatorController do
           do: conn,
           else: follow(conn, s)
 
+      # The numbers of its header, asked again with each heartbeat, turn end and helper.
+      :thread_counts ->
+        with {:ok, conn, s} <- maybe_counts(conn, s), do: follow(conn, s)
+
       :thread_heartbeat ->
+        send(self(), :thread_counts)
         beat = Process.send_after(self(), :thread_heartbeat, ReadController.heartbeat_ms())
 
         with true <- not opened?(conn) or still?(conn, Thread.load(s.thread.slug)),
@@ -1137,6 +1149,18 @@ defmodule OnticWeb.Peer.OperatorController do
 
     case event(conn, "entries", %{"entries" => changed, "live" => live}) do
       {:ok, conn} -> {:ok, conn, %{s | facts: facts, live: live}}
+      {:error, _closed} -> conn
+    end
+  end
+
+  defp maybe_counts(conn, s) do
+    counts = if opened?(conn), do: s.counts, else: RemoteTabs.counts(s.thread, key_focus(conn))
+
+    with true <- counts != s.counts,
+         {:ok, conn} <- event(conn, "counts", counts) do
+      {:ok, conn, %{s | counts: counts}}
+    else
+      false -> {:ok, conn, s}
       {:error, _closed} -> conn
     end
   end
@@ -1684,7 +1708,8 @@ defmodule OnticWeb.Peer.OperatorController do
 
         id ->
           _ = Runtime.stop_turn(id)
-          json(conn, %{"outcome" => "stopped"})
+          left = if opened?(conn), do: [], else: RemoteActivity.running(id, Scope.one(conn))
+          json(conn, %{"outcome" => "stopped", "started" => left})
       end
     end
   end
