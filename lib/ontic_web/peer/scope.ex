@@ -49,6 +49,7 @@ defmodule OnticWeb.Peer.Scope do
   alias OnticWeb.Peer.{AnswerController, ArtifactsController, BackfillController}
 
   alias OnticWeb.Peer.{
+    AgentsController,
     CardAsksController,
     ChildController,
     DraftController,
@@ -153,6 +154,10 @@ defmodule OnticWeb.Peer.Scope do
     {EventsController, :logins} => :narrowed,
     {EventsController, :turn} => :narrowed,
     {EventsController, :choices} => :narrowed,
+    {AgentsController, :index} => :narrowed,
+    {AgentsController, :show} => :narrowed,
+    {AgentsController, :versions} => :narrowed,
+    {AgentsController, :changes} => :narrowed,
     {EditController, :agent} => :thread,
     {EditController, :save_agent} => :thread,
     {OutboxController, :pending} => :open,
