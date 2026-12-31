@@ -131,6 +131,7 @@ defmodule OnticWeb.NavTest do
 
     pages = %{
       "/evals/:id" => "/evals/#{id}",
+      "/instances/:instance/settings" => "/instances/annex/settings",
       "/instances/:instance/evals" => "/instances/annex/evals",
       "/instances/:instance/evals/:id" => "/instances/annex/evals/#{id}"
     }
@@ -139,7 +140,12 @@ defmodule OnticWeb.NavTest do
     # live agent's #peer-thread- link and /workers its worker's
     # #peer-session-row- link. Its agents give /agents its #linked-agent- link.
     Ontic.FleetStub.use_stub!()
-    snapshot = Map.put(Ontic.FleetStub.snapshot(), "capabilities", %{"experiments" => true})
+
+    snapshot =
+      Map.put(Ontic.FleetStub.snapshot(), "capabilities", %{
+        "experiments" => true,
+        "settings" => true
+      })
 
     Ontic.FleetStub.online!("annex", snapshot, fn
       %{request_path: "/peer/v1/operator/experiments"} = conn ->
@@ -195,6 +201,7 @@ defmodule OnticWeb.NavTest do
                "/instances/:instance/projects/:slug",
                "/instances/:instance/schedules/commands/:id",
                "/instances/:instance/sessions/:id",
+               "/instances/:instance/settings",
                "/look",
                "/memory",
                "/projects",

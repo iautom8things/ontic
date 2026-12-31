@@ -1035,6 +1035,20 @@ defmodule OnticWeb.ShellComponents do
     """
   end
 
+  @doc """
+  The one line on a page whose settings are of this machine and not of a linked one, while
+  machines are linked.
+  """
+  attr :id, :string, required: true
+
+  def this_machine(assigns) do
+    ~H"""
+    <p :if={linked_machines() != []} id={@id} class="mb-4 text-meta text-graphite">
+      This machine, {Ontic.Instances.name()}. Each linked machine has its own.
+    </p>
+    """
+  end
+
   @doc "The names of the linked machines that are switched on, for `not_listed/1`."
   @spec linked_machines() :: [String.t()]
   def linked_machines, do: for(%{enabled: true, name: name} <- Ontic.Fleet.Store.list(), do: name)

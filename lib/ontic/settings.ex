@@ -7,6 +7,9 @@ defmodule Ontic.Settings do
   alias Ontic.{Ledger, Repo, Secrets}
   alias Ontic.Settings.{Head, Resolve, Revision, Schema, SessionRef}
 
+  # Each limit's name as an atom, made while this compiles. Nothing else may have named it yet.
+  @limit_keys Enum.map(Schema.limits(), fn {name, _range} -> {name, String.to_atom(name)} end)
+
   def current(scope) do
     {name, _} = scope_key(scope)
 
@@ -22,6 +25,18 @@ defmodule Ontic.Settings do
       %{source: "default"} -> default_limit(key)
       %{value: value} -> value
     end
+  end
+
+  @doc "Every workspace limit as it stands now, with the version to change them by."
+  @spec limits() :: {%{String.t() => integer()}, non_neg_integer()}
+  def limits do
+    head = current(:workspace)
+    saved = if head, do: Revision.public_values(head), else: %{}
+
+    values =
+      Map.new(@limit_keys, fn {name, key} -> {name, saved[name] || default_limit(key)} end)
+
+    {values, (head && head.version) || 0}
   end
 
   @doc "A limit nobody saved on the page: the config file's value, else the built-in one."

@@ -12,24 +12,13 @@ defmodule OnticWeb.Peer.MachineController do
 
   alias Ontic.HostCatalog
   alias Ontic.Mcpd.Poller
-  alias OnticWeb.Peer.{ReadController, Scope}
+  alias OnticWeb.Peer.ReadController
 
-  plug :whole_machine
+  plug OnticWeb.Peer.WholeMachine
 
   def check(conn, _params) do
     started = HostCatalog.check_now()
     if Process.whereis(Poller), do: Poller.poll()
     json(conn, %{"mcpd" => ReadController.mcpd_json(), "checking" => started != :cooldown})
-  end
-
-  # The scope lets a link with no domain through, since it narrows a link for one alone.
-  defp whole_machine(conn, _opts) do
-    if Scope.whole_machine?(conn.assigns[:peer_domains]),
-      do: conn,
-      else:
-        conn
-        |> put_status(403)
-        |> json(%{error: "Nothing by that name is shared with your machine."})
-        |> halt()
   end
 end

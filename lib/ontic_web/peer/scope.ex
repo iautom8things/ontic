@@ -69,7 +69,8 @@ defmodule OnticWeb.Peer.Scope do
     ReadController
   }
 
-  alias OnticWeb.Peer.{RowController, SchedulesController, SessionController, StudioController}
+  alias OnticWeb.Peer.{RowController, SchedulesController, SessionController, SettingsController}
+  alias OnticWeb.Peer.StudioController
   alias OnticWeb.Peer.{ThreadFilesController, ThreadTabsController, TicketsController}
   alias OnticWeb.Peer.{TelemetryController, UsageController, WorkerController}
   alias OnticWeb.ThreadLive.Thread
@@ -173,6 +174,8 @@ defmodule OnticWeb.Peer.Scope do
     {UsageController, :index} => :narrowed,
     {UsageController, :measure} => :narrowed,
     {MachineController, :check} => :machine,
+    {SettingsController, :index} => :machine,
+    {SettingsController, :change} => :machine,
     {TelemetryController, :show} => :narrowed,
     {TicketsController, :index} => :narrowed,
     {TicketsController, :show} => :narrowed,

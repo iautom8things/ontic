@@ -315,6 +315,14 @@ defmodule OnticWeb.AgentRouter do
     post "/check", MachineController, :check
   end
 
+  # Its settings, for the owner alone (ontic.web.shell.req.linked_settings).
+  scope "/peer/v1/operator/settings", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", SettingsController, :index, log: false
+    post "/", SettingsController, :change, log: false
+  end
+
   # How full this machine is and who works on it, while the owner looks at it on another one
   # (ontic.web.shell.req.host_telemetry). It names threads, so it stays out of the request log.
   scope "/peer/v1/operator/telemetry", OnticWeb.Peer do

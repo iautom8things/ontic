@@ -18,32 +18,9 @@ defmodule OnticWeb.SettingsLive do
     ]
 
   alias Ontic.Settings
-  alias Ontic.Settings.Schema
   alias Ontic.Watches.Governance
+  alias OnticWeb.{LimitComponents, LinkedSettings, LinkedSettingsLive}
   alias Phoenix.LiveView.AsyncResult
-
-  @groups [
-    {"concurrency", "Concurrency",
-     [
-       {:helper_cap, "Helpers per session before logging"},
-       {:helper_max, "Maximum helpers per session"},
-       {:council_max, "Maximum members per council"},
-       {:thread_open_cap, "Threads opened per session before logging"},
-       {:worker_cap, "Workers running at once"}
-     ]},
-    {"automation", "Automation",
-     [
-       {:watch_per_target_cap, "Watches per chat, thread or worker"},
-       {:watch_daily_cap, "Watch wakes a day per chat, thread or worker"},
-       {:house_daily_cap, "House model runs per day"}
-     ]},
-    {"storage", "Sessions and storage",
-     [
-       {:session_idle_minutes, "End idle sessions after (minutes)"},
-       {:session_hang_minutes, "Stop unresponsive turns after (minutes)"},
-       {:outbox_max_queued, "Queued messages per machine"}
-     ]}
-  ]
 
   @impl Phoenix.LiveView
   def mount(_params, _session, socket) do
@@ -54,7 +31,8 @@ defmodule OnticWeb.SettingsLive do
        zone_form: to_form(%{"zone" => Ontic.Stamp.preferences().choice || ""}),
        form_error: nil,
        kept: AsyncResult.loading(),
-       deletes: Ontic.HostCatalog.snapshot().transcripts
+       deletes: Ontic.HostCatalog.snapshot().transcripts,
+       machines: LinkedSettings.machines()
      )
      |> read_kept()}
   end
@@ -76,13 +54,11 @@ defmodule OnticWeb.SettingsLive do
     end
   end
 
+  def handle_event("pick-machine", %{"machine" => name}, socket),
+    do: {:noreply, push_navigate(socket, to: LinkedSettingsLive.path(name))}
+
   def handle_event("set_limits", %{"limits" => inputs}, socket) when is_map(inputs) do
-    changes =
-      for {key, _} <- Schema.limits(),
-          value <- [parse_limit(inputs[key])],
-          value != socket.assigns.limit_values[key],
-          into: %{},
-          do: {key, value}
+    changes = LimitComponents.changes(inputs, socket.assigns.limit_values)
 
     case Settings.put_limits(:owner, changes, socket.assigns.settings_version) do
       {:ok, _} ->
@@ -99,41 +75,14 @@ defmodule OnticWeb.SettingsLive do
     end
   end
 
-  # A limit's range in words, never its raw integer bounds: "Up to 500",
-  # or "1 or more" where only a machine caps it: Postgres's integer, or the
-  # longest timer Erlang sets, in minutes.
-  @machine_bounds [2_147_483_647, div(4_294_967_295, 60_000)]
-
-  defp range_words(0.._//_), do: "0 is no limit"
-  defp range_words(first..last//_) when last in @machine_bounds, do: "#{first} or more"
-  defp range_words(_first..last//_), do: "Up to #{bound(last)}"
-
-  defp bound(value), do: String.replace(Integer.to_string(value), ~r/\B(?=(\d{3})+$)/, ",")
-
-  defp parse_limit(input) when is_binary(input) do
-    case Integer.parse(input) do
-      {value, ""} -> value
-      _ -> nil
-    end
-  end
-
-  defp parse_limit(_), do: nil
-
   defp limits_form(socket) do
-    head = Settings.current(:workspace)
-    saved = if head, do: Settings.Revision.public_values(head), else: %{}
-
-    values =
-      Map.new(Schema.limits(), fn {key, _range} ->
-        {key, saved[key] || Settings.default_limit(String.to_existing_atom(key))}
-      end)
+    {values, version} = Settings.limits()
 
     assign(socket,
-      groups: @groups,
       limit_values: values,
       most_wakes_today: Governance.most_wakes_today(),
       limit_form: to_form(values, as: :limits),
-      settings_version: (head && head.version) || 0,
+      settings_version: version,
       limit_error: nil
     )
   end
@@ -154,6 +103,7 @@ defmodule OnticWeb.SettingsLive do
     >
       <.settings_page id="settings-page" active={@nav_active}>
         <.page_head title="Settings" />
+        <LinkedSettingsLive.machine_choice machines={@machines} />
         <div class="grid max-w-(--o-layout-object) gap-5">
           <.settings_list />
           <.settings_section id="preferences-h" title="Preferences">
@@ -207,57 +157,12 @@ defmodule OnticWeb.SettingsLive do
           </.settings_section>
           <.settings_section id="limits-h" title="Limits">
             <.form id="limits" for={@limit_form} phx-submit="set_limits" class="@container grid gap-4">
-              <fieldset
-                :for={{id, title, fields} <- @groups}
-                id={"limits-#{id}"}
-                class="min-w-0 border-t border-line"
-              >
-                <legend class="pr-2 text-meta font-semibold text-graphite">{title}</legend>
-                <p :if={id == "concurrency"} class="mt-1 text-meta text-graphite">
-                  Ontic logs extra helpers and threads without stopping the session.
-                  Agents can't exceed the helper or council maximum. Council members count as helpers.
-                  Extra workers wait in the queue.
-                </p>
-                <p :if={id == "automation"} class="mt-1 text-meta text-graphite">
-                  Ontic logs extra watches. Repeating watches pause at the daily wake limit.
-                  They check again within five minutes. The count resets at local midnight.
-                </p>
-                <div class="mt-3 grid items-end gap-3 @sm:grid-cols-2">
-                  <%= for {key, label} <- fields do %>
-                    <% range = Map.fetch!(Schema.limits(), Atom.to_string(key)) %>
-                    <div class="min-w-0">
-                      <.input
-                        field={@limit_form[key]}
-                        label={label}
-                        type="number"
-                        min={range.first}
-                        max={range.last}
-                        aria-describedby={"range-#{key}"}
-                        required
-                      />
-                      <p id={"range-#{key}"} class="text-meta text-graphite">
-                        {range_words(range)}<span
-                          :if={key == :watch_daily_cap}
-                          id="wakes-today"
-                        >. Most today: {@most_wakes_today}</span>
-                      </p>
-                    </div>
-                  <% end %>
-                </div>
-              </fieldset>
-              <div :if={@limit_error} role="alert">
-                <.field_error>{@limit_error}</.field_error>
-              </div>
-              <.button
-                id="save-limits"
-                type="submit"
-                intent={:secondary}
-                size="sm"
-                class="justify-self-start"
-                phx-disable-with="Saving"
-              >
-                Save limits
-              </.button>
+              <LimitComponents.limit_fields
+                form={@limit_form}
+                values={@limit_values}
+                wakes_today={@most_wakes_today}
+                error={@limit_error}
+              />
             </.form>
           </.settings_section>
           <.settings_section id="servers-h" title="Local MCP servers">
