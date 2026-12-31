@@ -171,7 +171,8 @@ defmodule OnticWeb.SwarmComponents do
 
   def board(assigns) do
     {kind, _word} = rollup(assigns.swarm)
-    assigns = assign(assigns, kind: kind, over?: assigns.swarm.status != :running)
+    acts? = assigns.linked == nil or assigns.board.acts?
+    assigns = assign(assigns, kind: kind, over?: assigns.swarm.status != :running, acts?: acts?)
 
     ~H"""
     <.sheet
@@ -245,7 +246,7 @@ defmodule OnticWeb.SwarmComponents do
               board={@board}
               members={@swarm.members}
               over?={@over?}
-              writes?={!@over? and !@linked}
+              writes?={!@over? and @acts?}
             />
             <.members :if={@board.tab == "members"} members={@swarm.members} linked={@linked} />
             <.artifacts
@@ -276,11 +277,19 @@ defmodule OnticWeb.SwarmComponents do
         </script>
       </div>
       <.write
-        :if={@board.tab == "board" and not @over? and !@swarm.home and !@linked}
+        :if={@board.tab == "board" and not @over? and !@swarm.home and @acts?}
         members={@swarm.members}
         say={@board.say}
       />
-      <.foot :if={!@swarm.home and !@linked} swarm={@swarm} board={@board} />
+      <.foot :if={!@swarm.home and @acts?} swarm={@swarm} board={@board} />
+      <p
+        :if={!@swarm.home and !@acts? and @board.loaded?}
+        id="swarm-older"
+        class="shrink-0 border-t border-line px-4 py-3 pb-safe-sheet text-pretty text-body-sm text-graphite"
+      >
+        {@linked} runs an older Ontic. To write on the board, stop the swarm or delete the board,
+        update it or open Ontic there.
+      </p>
     </.sheet>
     """
   end
@@ -310,6 +319,9 @@ defmodule OnticWeb.SwarmComponents do
       assign(assigns,
         does: does,
         asks?: assigns.board.asks == does,
+        # A linked machine takes a moment to answer.
+        doing?: assigns.board[:doing] == does,
+        newest: newest(assigns),
         label: if(does == :stop, do: "Stop swarm", else: "Delete board")
       )
 
@@ -332,7 +344,7 @@ defmodule OnticWeb.SwarmComponents do
           Stop this swarm? {stops(@swarm.members)} Their threads, branches and worktrees stay, and so does the board.
         </p>
         <p :if={@does == :delete} class="text-pretty text-body-sm text-ink">
-          Delete this board for good? {goes(@swarm.newest)} The members' threads, branches and worktrees stay.
+          Delete this board for good? {goes(@newest)} The members' threads, branches and worktrees stay.
         </p>
         <div class="flex flex-wrap justify-end gap-2">
           <.button
@@ -350,14 +362,24 @@ defmodule OnticWeb.SwarmComponents do
             intent={:irreversible}
             phx-click={"swarm_#{@does}_now"}
             phx-disable-with={if @does == :stop, do: "Stopping", else: "Deleting"}
+            disabled={@doing?}
           >
-            {@label}
+            {cond do
+              !@doing? -> @label
+              @does == :stop -> "Stopping"
+              true -> "Deleting"
+            end}
           </.button>
         </div>
       </div>
     </footer>
     """
   end
+
+  # The number of the last post says how many go. A linked machine sends it with each page.
+  defp newest(%{board: %{read: {_first, last}}}), do: %{n: last}
+  defp newest(%{board: %{read: nil}}), do: nil
+  defp newest(%{swarm: swarm}), do: swarm.newest
 
   defp stops([]), do: "It has no members yet."
 
@@ -478,7 +500,12 @@ defmodule OnticWeb.SwarmComponents do
               [form, "submit", () => { if (typed) close(true); write() }, true],
             ]
             for (const [el, name, run, capture] of this.on) el.addEventListener(name, run, capture)
-            this.handleEvent("swarm:posted", () => { picked = new Set(); typed = false; write() })
+            // They may write the next post while a linked machine still takes this one.
+            this.handleEvent("swarm:posted", ({text}) => {
+              const now = field.value.trim()
+              if (text == null || now === "" || now === text) { picked = new Set(); typed = false }
+              write()
+            })
           },
           destroyed() { for (const [el, name, run, capture] of this.on) el.removeEventListener(name, run, capture) }
         }

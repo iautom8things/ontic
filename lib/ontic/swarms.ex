@@ -427,6 +427,7 @@ defmodule Ontic.Swarms do
 
   `:shows` names up to 4 pictures and changed files of the author's own: a picture by
   the id that the tool which showed it answered, a file by its path in `changes/1`.
+  `:id` is the post's own id, so one that is sent again after a lost answer is written once.
   """
   @spec post(Workers.caller(), String.t() | nil, String.t(), [String.t()], keyword()) ::
           {:ok, %{post: pos_integer() | nil, woke: [String.t()], note: String.t() | nil}}
@@ -438,15 +439,15 @@ defmodule Ontic.Swarms do
          {:ok, text, removed} <- text(text, @max_text, "post"),
          {:ok, shows} <- Shows.find(member, opts[:shows] || []),
          depth = if(caller.session_id, do: Board.depth(caller.session_id), else: 0),
-         {:ok, answer} <- to_board(swarm, member, text, handles, shows, depth) do
+         {:ok, answer} <- to_board(swarm, member, text, handles, shows, depth, opts[:id]) do
       {:ok, Map.update!(answer, :note, &join(removed, &1))}
     end
   end
 
-  defp to_board(%Swarm{home: nil} = swarm, member, text, handles, shows, depth),
-    do: Board.write(swarm.id, member, text, handles, depth, shows)
+  defp to_board(%Swarm{home: nil} = swarm, member, text, handles, shows, depth, id),
+    do: Board.write(swarm.id, member, text, handles, depth, shows, id)
 
-  defp to_board(swarm, member, text, handles, shows, depth),
+  defp to_board(swarm, member, text, handles, shows, depth, _id),
     do: Linked.post(swarm, member, text, handles, shows, depth)
 
   # A post of a member on a linked machine, checked for secrets there.
