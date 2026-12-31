@@ -253,15 +253,7 @@ defmodule Ontic.Events.Linked do
 
   @doc "Whether there is a linked machine that could have a login. It reads the list of them alone."
   @spec linked?() :: boolean()
-  def linked?, do: machines() != []
-
-  @doc "The names of the linked machines that could have a login."
-  @spec machines() :: [String.t()]
-  def machines do
-    if Profiles.native?(),
-      do: [],
-      else: Enum.uniq(for domain <- [:work, :personal], peer <- peers(domain), do: peer.name)
-  end
+  def linked?, do: not Profiles.native?() and Enum.any?([:work, :personal], &(peers(&1) != []))
 
   @doc """
   Whether a linked machine has shown a login to subscribe to. It answers from memory and looks

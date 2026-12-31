@@ -7,6 +7,7 @@ defmodule OnticWeb.LinkedAsk do
   alias Ontic.Instances
 
   @wait_ms to_timeout(second: 5)
+  @long_ms to_timeout(second: 20)
 
   @type refusal :: {:error, String.t() | :late | :offline}
 
@@ -36,18 +37,26 @@ defmodule OnticWeb.LinkedAsk do
   @spec away(String.t(), String.t()) :: String.t()
   def away(name, what), do: "#{name} is out of reach, so its #{what} are not shown."
 
-  @doc "Reads `path` of the machine `name`."
-  @spec get(String.t(), String.t(), keyword()) :: {:ok, map()} | refusal()
-  def get(name, path, params \\ []), do: ask(name, &Req.get/2, url: path, params: params)
+  @doc """
+  Reads `path` of the machine `name`. With `wait: :long` that machine may ask a service for the
+  answer, which can take seconds.
+  """
+  @spec get(String.t(), String.t(), keyword(), keyword()) :: {:ok, map()} | refusal()
+  def get(name, path, params \\ [], opts \\ []),
+    do: ask(name, &Req.get/2, [url: path, params: params] ++ wait(opts))
 
-  @doc "Sends `body` to `path` of the machine `name`, once."
-  @spec post(String.t(), String.t(), map()) :: {:ok, map()} | refusal()
-  def post(name, path, body), do: ask(name, &Req.post/2, url: path, json: body)
+  @doc "Sends `body` to `path` of the machine `name`, once. `opts` are those of `get/4`."
+  @spec post(String.t(), String.t(), map(), keyword()) :: {:ok, map()} | refusal()
+  def post(name, path, body, opts \\ []),
+    do: ask(name, &Req.post/2, [url: path, json: body] ++ wait(opts))
+
+  defp wait(wait: :long), do: [receive_timeout: @long_ms]
+  defp wait([]), do: [receive_timeout: @wait_ms]
 
   defp ask(name, method, opts) do
     case Peer.rpc(name) do
       {:ok, req} ->
-        req |> method.([redirect: false, receive_timeout: @wait_ms] ++ opts) |> reply()
+        req |> method.([redirect: false] ++ opts) |> reply()
 
       _offline ->
         {:error, :offline}

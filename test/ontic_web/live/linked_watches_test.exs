@@ -51,7 +51,9 @@ defmodule OnticWeb.LinkedWatchesTest do
 
   defp annex!(rows, opts \\ []) do
     test = self()
-    capabilities = Keyword.get(opts, :capabilities, %{"subscriptions" => true})
+
+    capabilities =
+      Keyword.get(opts, :capabilities, %{"subscriptions" => true, "event_logins" => true})
 
     FleetStub.online!("annex", %{"capabilities" => capabilities}, fn
       %{method: "GET", request_path: "/peer/v1/operator/events"} = conn ->
@@ -79,6 +81,19 @@ defmodule OnticWeb.LinkedWatchesTest do
         send(test, {:tapped, Jason.decode!(body)})
         {status, answer} = Keyword.get(opts, :reply, {200, %{"done" => true}})
         conn |> Plug.Conn.put_status(status) |> Req.Test.json(answer)
+
+      %{method: "GET", request_path: "/peer/v1/operator/event_choices"} = conn ->
+        send(test, {:asked, Plug.Conn.fetch_query_params(conn).query_params})
+
+        Req.Test.json(conn, %{
+          "fields" => ["kinds", "resources", "text_any", "later_field"],
+          "kinds" => ["message.created"],
+          "asked_kinds" => %{},
+          "resources" => ["annex-ops", "release-ops"],
+          "direct?" => false,
+          "places_help" => "With none, every place counts.",
+          "left_out" => nil
+        })
 
       conn ->
         Plug.Conn.send_resp(conn, 404, "")
@@ -117,8 +132,7 @@ defmodule OnticWeb.LinkedWatchesTest do
              "#subscription-matches a[href='/instances/annex/sessions/0197a000-0000-7000-8000-000000000003#t-4']"
            )
 
-    # Its filter is changed on its own machine for now.
-    refute has_element?(view, "#subscription-change")
+    assert has_element?(view, "#subscription-change")
   end
 
   test "a tap goes to that machine, and Undo resumes", %{conn: conn} do
@@ -150,5 +164,46 @@ defmodule OnticWeb.LinkedWatchesTest do
     view = open(conn)
     assert has_element?(view, "#watches-linked-annex", "annex runs an older Ontic")
     assert has_element?(view, "#subscription-" <> here.id)
+  end
+
+  test "Change opens with the names of that machine, and saves there", %{conn: conn} do
+    annex!([json()], reply: {200, %{"done" => true, "filter" => %{"resources" => ["annex-ops"]}}})
+    view = open(conn)
+    render_click(view, "change", %{"id" => @row})
+    render_async(view)
+    assert_receive {:asked, %{"workspace" => "northstar", "login" => "robin", "domain" => "work"}}
+    assert has_element?(view, "#subscribe-sheet", "Wakes Release, on annex")
+    assert has_element?(view, "#subscribe-resources", "annex-ops")
+    assert has_element?(view, "#subscribe-resources input[value=release-ops][checked]")
+
+    view
+    |> element("#subscribe-form")
+    |> render_submit(%{subscribe: %{resources: ["annex-ops"], mute: "1", ends: ""}})
+
+    assert_receive {:tapped, %{"id" => @id, "action" => "change"} = sent}
+    assert %{"filter" => %{"resources" => ["annex-ops"], "kinds" => []}} = sent
+    assert is_binary(sent["muted_until"]) and not is_map_key(sent, "expires_at")
+    render_async(view)
+    assert has_element?(view, "#watches-toast", "Changed to annex-ops")
+  end
+
+  test "a change that the machine refuses stays in the drawer", %{conn: conn} do
+    annex!([json()], reply: {422, %{"error" => "That is not there any more."}})
+    view = open(conn)
+    render_click(view, "change", %{"id" => @row})
+    render_async(view)
+    view |> element("#subscribe-form") |> render_submit(%{subscribe: %{resources: []}})
+    render_async(view)
+    assert has_element?(view, "#subscribe-refusal", "That is not there any more.")
+  end
+
+  test "an older Ontic there still changes one, and says why it lists no names", %{conn: conn} do
+    annex!([json()], capabilities: %{"subscriptions" => true})
+    view = open(conn)
+    render_click(view, "change", %{"id" => @row})
+    render_async(view)
+    assert has_element?(view, "#subscribe-unlisted", "annex runs an older Ontic")
+    refute has_element?(view, "#subscribe-resources")
+    assert has_element?(view, "#subscribe-more-resources[value=release-ops]")
   end
 end

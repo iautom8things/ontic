@@ -179,6 +179,10 @@ defmodule OnticWeb.AgentRouter do
     get "/operator/events", EventsController, :list, log: false
     get "/operator/events/:id", EventsController, :matches, log: false
     post "/operator/events", EventsController, :act, log: false
+    # The logins here with their switches, for the same page (ontic.web.shell.req.linked_logins).
+    get "/operator/event_logins", EventsController, :logins, log: false
+    post "/operator/event_logins", EventsController, :turn, log: false
+    get "/operator/event_choices", EventsController, :choices, log: false
     get "/operator/threads/:slug/agent", EditController, :agent, log: false
     post "/operator/threads/:slug/agent", EditController, :save_agent, log: false
     post "/operator/threads/:slug/end", OperatorController, :thread_end

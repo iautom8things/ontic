@@ -241,31 +241,6 @@ defmodule OnticWeb.WatchesLiveTest do
   end
 
   @tag spec: "ontic.web.shell.req.services_page"
-  test "Services names the linked machines, whose logins are turned on there", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/settings/services")
-    refute has_element?(view, "#services-linked")
-
-    Ontic.FleetStub.use_stub!()
-    peer = %{"name" => "annex", "ssh_target" => "me@annex", "remote_port" => 4849}
-    path = Ontic.Instances.peers_path()
-    File.mkdir_p!(Path.dirname(path))
-
-    File.write!(
-      path,
-      Jason.encode!([
-        Map.merge(peer, %{"ssh_key_path" => "/dev/null", "allowed_domains" => ["work"]})
-      ])
-    )
-
-    {:ok, view, _html} = live(conn, ~p"/settings/services")
-
-    assert has_element?(
-             view,
-             "#services-linked a[href='/instances#peer-instance-annex']",
-             "annex"
-           )
-  end
-
   test "Include DMs in Settings offers all direct messages in the drawer, and off a watch waits",
        %{conn: conn, pm: pm} do
     work = Enum.find(Events.connected(), &(&1.domain == :work))
