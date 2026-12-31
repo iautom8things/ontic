@@ -135,6 +135,20 @@ defmodule Ontic.Tools.RemoteWorkersTest do
   end
 
   @tag spec: "ontic.tools.remote_workers"
+  test "a start there that carries a revision is refused before anything is sent", %{seeded: s} do
+    peers!(["work", "personal"])
+    serve(&ok/2)
+    args = %{"instance" => "annex", "ticket_ref" => "work-1", "pm_revision" => "2"}
+
+    assert {:error, "A pm_revision counts only on the machine that keeps it" <> _} =
+             Tool.call("workers.start", args, ctx(s.pm))
+
+    refute_received {:peer_request, _request}
+    assert {:ok, _} = Tool.call("workers.start", Map.delete(args, "pm_revision"), ctx(s.pm))
+    assert_received {:peer_request, %{path: "/peer/v1/agent/workers/start"}}
+  end
+
+  @tag spec: "ontic.tools.remote_workers"
   test "a worker's notice carries none of the words of a peer that may not call here", %{
     seeded: s,
     log: log

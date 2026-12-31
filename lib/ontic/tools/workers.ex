@@ -67,7 +67,7 @@ defmodule Ontic.Tools.Workers do
             ),
           "pm_revision" =>
             str(
-              "Current owner-accepted PM commitment revision when starting a protected project ticket."
+              "Current owner-accepted PM commitment revision when starting a protected project ticket on this machine. Not with another instance."
             )
         }
         |> Map.merge(Crossing.argument())
@@ -696,6 +696,11 @@ defmodule Ontic.Tools.Workers do
           do: {key, value}
 
     cond do
+      # That machine cannot check it, and it would start the work unasked if it were left out.
+      optional(args, "pm_revision") ->
+        {:error,
+         "A pm_revision counts only on the machine that keeps it, so nothing was started. Start this ticket here, without instance."}
+
       Map.has_key?(params, "ticket_ref") == Map.has_key?(params, "prompt") ->
         {:error, "Pass ticket_ref for a bw ticket, or prompt for an ad-hoc brief, not both."}
 
