@@ -159,6 +159,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemoteBoard,
     RemoteLines,
     RemoteCouncil,
+    RemoteFact,
     RemoteHealth,
     RemoteHolds,
     RemoteMove,
@@ -1376,6 +1377,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "text" => ThreadComponents.fact_label(loaded),
       "value" => ThreadComponents.fact_value(fact),
       "now" => loaded.replacement,
+      "opens" => true,
       "state" => FactComponents.chip_state(fact),
       "marks" => FactComponents.marks(fact)
     }
@@ -1616,6 +1618,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       unfolded: MapSet.new(),
       # The open summary of a compaction.
       compact: nil,
+      # What the messages here name, for the menu of a name, and the cited fact that is open.
+      names: nil,
+      fact: nil,
       # Whether the place menu is open.
       place: false,
       ref: nil,
@@ -2006,6 +2011,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       said:
         Enum.into(entries, said, &{"entry-" <> &1.id, {if(!open?(&1), do: &1[:text]), &1[:at]}}),
       newest: Enum.max(List.wrap(newest) ++ times, DateTime, fn -> nil end),
+      names: RemoteNames.merge([socket.assigns.remote.names | Enum.map(entries, & &1[:names])]),
       cards: RemotePullRequests.keep(socket.assigns.remote.cards, entries),
       runs:
         for(
@@ -2587,7 +2593,7 @@ defmodule OnticWeb.ThreadLive.Remote do
        last_visit: nil,
        new_above?: false
      )
-     |> put(answered: %{}, held: %{})
+     |> put(answered: %{}, held: %{}, names: nil, fact: nil)
      |> put(named: nil, started: nil, plan: [], thought: nil, offer: [], find: nil)
      |> put(counts: @no_counts, watching: false, editing: false)
      |> put(cursor: nil, search: nil, side: nil)
@@ -3737,6 +3743,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     entries =
       for entry <- decoded(entries, remote.instance) do
+        entry = Map.update!(entry, :facts, &RemoteFact.open(&1, remote.instance, remote.slug))
+
         entry =
           entry
           |> filled(remote)
@@ -3834,6 +3842,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       cited = %{
         fact: %{state: state, marks: marks},
         href: nil,
+        patch: true,
+        opens?: fact["opens"] == true,
         text: text,
         replacement: fact["now"]
       }
@@ -4322,6 +4332,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp run_id(%{run: run}), do: run && run.id
 
+  @doc "Opens the cited fact that `?fact=` names (ontic.web.threads.req.linked_facts)."
+  @spec fact(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
+  def fact(%{assigns: %{remote: %{closed: closed}}} = socket, %{"fact" => "" <> _ = ref})
+      when closed != true,
+      do: put(socket, fact: ref, usage: false, tab: nil, info: false)
+
+  def fact(socket, _params), do: put(socket, fact: nil)
+
   @doc "Opens Edit agent for `?edit=agent`, a link of the row's menu, and takes it off the address."
   @spec edit(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
   def edit(%{assigns: %{remote: remote}} = socket, %{"edit" => "agent"}) do
@@ -4540,7 +4558,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_answer(member, :loading)
     |> start_async({:remote, :council_answer, {key, id, member}}, fn ->
       with {:ok, json} <- Fleet.read_thread(instance, slug, ["councils", id, "answers", member]),
-           do: {:ok, RemoteCouncil.answer(json, member, instance)}
+           do: {:ok, RemoteCouncil.answer(json, member, instance, slug)}
     end)
   end
 
@@ -4828,10 +4846,13 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp asked(%{assigns: %{remote: %{waits: waits}}}), do: Enum.map(waits, & &1.id)
 
   defp put_turn(socket, activity, {:ok, {:ok, %{"turn" => %{"id" => _} = turn} = json}}) do
+    %{instance: instance, slug: slug} = socket.assigns.remote
+    run = RemoteActivity.run(turn, instance)
+
     now = %{
       activity
       | state: :ok,
-        run: RemoteActivity.run(turn, socket.assigns.remote.instance),
+        run: %{run | facts: RemoteFact.open(run.facts, instance, slug)},
         helpers: RemoteActivity.asked(json)
     }
 
@@ -5537,14 +5558,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("msg_ctx_open", %{"kind" => kind, "id" => id} = params, socket)
-      when kind in ["you", "run"] and is_binary(id) do
-    %{remote: remote} = socket.assigns
-    {text, at} = said_of(socket, id) || {params["text"], nil}
-
-    reference =
-      Fleet.thread_path(remote.instance, remote.slug) <> "?" <> URI.encode_query(message: id)
-
-    ctx = ContextMenu.linked(params, text, at, voice(remote.thread), reference)
+      when kind in ["you", "run"] and (is_binary(id) or is_nil(id)) do
+    %{remote: remote, domain_focus: focus} = socket.assigns
+    said = (id && said_of(socket, id)) || {params["text"], nil}
+    reference = id && page_path(remote, message: id)
+    drawn = %{links: Entities.linked(remote.instance, remote.names), domain_focus: focus}
+    ctx = ContextMenu.linked(params, said, voice(remote.thread), reference, drawn)
     {:noreply, assign(socket, msg_ctx: ctx)}
   end
 
@@ -7096,6 +7115,15 @@ defmodule OnticWeb.ThreadLive.Remote do
         <ThreadComponents.compact_drawer
           :if={@remote.compact}
           drawer={@remote.compact}
+          close={Fleet.thread_path(@remote.instance, @remote.slug)}
+        />
+        <.live_component
+          :if={@remote.fact}
+          module={RemoteFact}
+          id="linked-fact"
+          ref={@remote.fact}
+          instance={@remote.instance}
+          slug={@remote.slug}
           close={Fleet.thread_path(@remote.instance, @remote.slug)}
         />
         <TicketComponents.ticket_drawer :if={@ticket} drawer={@ticket} focus={@domain_focus} />

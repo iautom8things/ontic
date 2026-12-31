@@ -18,6 +18,9 @@ defmodule OnticWeb.Peer.ThreadTabsController do
   `GET /peer/v1/operator/threads/:slug/compactions/:id` answers the summary that the harness wrote
   when it compacted the thread's context (req.linked_summary).
 
+  A fact that the thread cites is `OnticWeb.ThreadLive.RemoteFact` (req.linked_facts), at
+  `GET /peer/v1/operator/threads/:slug/facts/:ref`.
+
   The board of a swarm that the thread coordinates is `OnticWeb.ThreadLive.RemoteSwarm`
   (req.linked_swarm_board):
 
@@ -33,7 +36,7 @@ defmodule OnticWeb.Peer.ThreadTabsController do
 
   alias OnticWeb.Peer.{ReadController, Scope}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
-  alias OnticWeb.ThreadLive.{RemoteCouncil, RemoteSwarm, RemoteTabs, Thread}
+  alias OnticWeb.ThreadLive.{RemoteCouncil, RemoteFact, RemoteSwarm, RemoteTabs, Thread}
 
   def ledger(conn, params), do: tab(conn, params, "ledger")
   def context(conn, params), do: tab(conn, params, "context")
@@ -61,6 +64,15 @@ defmodule OnticWeb.Peer.ThreadTabsController do
     with_thread(conn, params, fn thread ->
       case RemoteThread.compaction_json(thread, id, Scope.one(conn)) do
         nil -> refuse(conn, 404, "The thread keeps no such summary.")
+        json -> json(conn, json)
+      end
+    end)
+  end
+
+  def fact(conn, %{"ref" => ref} = params) do
+    with_thread(conn, params, fn _thread ->
+      case RemoteFact.json(ref, focus(conn)) do
+        nil -> refuse(conn, 404, "There is no such fact.")
         json -> json(conn, json)
       end
     end)

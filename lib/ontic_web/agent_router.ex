@@ -146,6 +146,7 @@ defmodule OnticWeb.AgentRouter do
     get "/operator/threads/:slug/marks", ThreadFilesController, :marks, log: false
     get "/operator/threads/:slug/ledger", ThreadTabsController, :ledger, log: false
     get "/operator/threads/:slug/context", ThreadTabsController, :context, log: false
+    get "/operator/threads/:slug/facts/:ref", ThreadTabsController, :fact, log: false
     get "/operator/threads/:slug/councils/:id", ThreadTabsController, :council, log: false
     get "/operator/threads/:slug/compactions/:id", ThreadTabsController, :compaction, log: false
 

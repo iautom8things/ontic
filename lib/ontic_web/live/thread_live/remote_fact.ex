@@ -1,0 +1,308 @@
+defmodule OnticWeb.ThreadLive.RemoteFact do
+  @moduledoc """
+  A fact that a thread of a linked machine cites, opened from its chip
+  (ontic.web.threads.req.linked_facts), both ends of it.
+
+  That machine answers with the statement, how it stands and its sources (`json/2`), as far as the
+  link may read them. This component asks it and draws the fact panel of a project's page without
+  what acts on the fact, which is done on Memory.
+  """
+  use OnticWeb, :live_component
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.Agents
+  alias Ontic.Fleet.Remote, as: Fleet
+  alias Ontic.Ledger.Change
+  alias Ontic.Ontology
+  alias Ontic.Ontology.Fact
+  alias Ontic.Projects.Shared
+  alias Ontic.Repo
+  alias OnticWeb.{DomainFocus, FactComponents, LinkedAsk, LinkedMemory, SessionComponents}
+  alias OnticWeb.Peer.Scope
+  alias OnticWeb.ProjectComponents
+  alias OnticWeb.ProjectLive.Facts
+  alias OnticWeb.ThreadLive.Thread
+
+  @fields ~w(ref status review agent_changed retired_at end_reason predicate qualifiers)a
+
+  ## The machine that runs the thread
+
+  @doc "The fact `ref` as JSON, or nil for one that `focus`, what the asking key serves, does not reach."
+  @spec json(String.t(), DomainFocus.focus() | :none) :: map() | nil
+  def json(_ref, :none), do: nil
+
+  def json(ref, focus) do
+    with %{^ref => %{fact: fact}} <- Thread.facts([ref], nil, focus),
+         {:ok, panel} <- Facts.panel(fact.ref, if(focus == :work, do: :work, else: :personal)) do
+      only = if focus in [:work, :personal], do: focus
+
+      panel.fact
+      |> Map.take(@fields)
+      |> Map.merge(%{
+        id: fact.id,
+        kind: panel.fact.subject.kind_key,
+        statement: panel.fact |> told(only) |> statement(),
+        source_gone: panel.fact.source_gone,
+        needs_review: FactComponents.needs_review?(panel.fact),
+        changed_by: changed_by(panel.fact, only),
+        now: now(panel.now, focus, only),
+        sources: panel.sources |> shared(only) |> Enum.map(&source_json(&1, only))
+      })
+    else
+      _unknown -> nil
+    end
+  end
+
+  defp statement(%{subject: %{kind_key: "decision"}} = fact),
+    do: Facts.decision_statement(fact, Facts.labels())
+
+  defp statement(fact), do: Facts.statement(fact, Facts.labels())
+
+  # A conversation goes by its title, which is its session's: over a link that may not know of
+  # that session it has none.
+  defp told(fact, only) do
+    [fact] = Facts.name_conversations([fact])
+    %{fact | subject: veiled(fact.subject, only), object_node: veiled(fact.object_node, only)}
+  end
+
+  defp veiled(%{kind_key: "conversation", props: %{"session_id" => id}} = node, only),
+    do: if(Scope.session?(only, id), do: node, else: %{node | name: "A conversation"})
+
+  defp veiled(node, _only), do: node
+
+  # The name of an agent that the link may not hear of stays here.
+  defp changed_by(fact, only) do
+    with %Change{actor_kind: :agent, actor_id: id} = change <- Facts.agent_change(fact),
+         %{id: agent} <- Agents.get(id),
+         false <- agent in Shared.unnamed(only, [agent]) do
+      Facts.who(change)
+    else
+      # Another machine never reads the name of a third one.
+      %Change{actor_kind: :remote_agent} when only != nil -> nil
+      %Change{} = change -> Facts.who(change)
+      _unknown -> nil
+    end
+  end
+
+  defp now(nil, _focus, _only), do: nil
+
+  defp now(%{ref: ref} = fact, focus, only) do
+    if is_map_key(Thread.facts([ref], nil, focus), ref), do: fact |> told(only) |> Facts.value()
+  end
+
+  # A Personal fact can rest on a source of Work, which a link for Personal alone may not read.
+  defp shared(sources, :personal) do
+    ids = for %{source: source} <- sources, do: source.id
+    work = Repo.all(from s in Ontology.visible_sources(:work), where: s.id in ^ids, select: s.id)
+    Enum.reject(sources, &(&1.source.id in work))
+  end
+
+  defp shared(sources, _only), do: sources
+
+  defp source_json(%{source: source, excerpt: excerpt, gone: gone}, only) do
+    %{
+      id: source.id,
+      label: Facts.source_label(source),
+      at: Facts.source_at(source),
+      excerpt: excerpt,
+      gone: gone,
+      turn: turn(source, only),
+      url: web(source.url)
+    }
+  end
+
+  defp turn(source, only) do
+    with "/sessions/" <> turn <- SessionComponents.turn_href(source),
+         true <- Scope.session?(only, source.locator["session_id"]),
+         do: turn,
+         else: (_none -> nil)
+  end
+
+  ## The machine the owner looks from
+
+  @doc "`facts` for the chips of the thread `slug` of `instance`, where a known one opens."
+  @spec open(map(), String.t(), String.t() | nil) :: map()
+  def open(facts, _instance, nil), do: facts
+
+  def open(facts, instance, slug) do
+    path = Fleet.thread_path(instance, slug)
+
+    Map.new(facts, fn
+      {ref, %{opens?: true} = fact} ->
+        {ref, %{fact | href: path <> "?" <> URI.encode_query(fact: ref)}}
+
+      other ->
+        other
+    end)
+  end
+
+  @impl Phoenix.LiveComponent
+  def mount(socket), do: {:ok, assign(socket, ref: nil, panel: nil, here: nil, error: nil)}
+
+  @impl Phoenix.LiveComponent
+  def update(%{ref: ref} = assigns, socket) do
+    changed? = ref != socket.assigns.ref
+    socket = assign(socket, assigns)
+    {:ok, if(changed?, do: socket |> assign(panel: nil, here: nil) |> read(), else: socket)}
+  end
+
+  @impl Phoenix.LiveComponent
+  def handle_event("retry", _params, socket), do: {:noreply, read(socket)}
+
+  defp read(%{assigns: %{instance: instance, slug: slug, ref: ref}} = socket) do
+    socket
+    |> assign(error: nil)
+    |> start_async({:read, ref}, fn -> Fleet.read_thread(instance, slug, ["facts", ref]) end)
+  end
+
+  @impl Phoenix.LiveComponent
+  def handle_async({:read, ref}, _late, %{assigns: %{ref: other}} = socket) when ref != other,
+    do: {:noreply, socket}
+
+  def handle_async({:read, _ref}, {:ok, {:ok, json}}, socket) do
+    case panel(json, socket.assigns.instance) do
+      nil -> {:noreply, assign(socket, error: :unread)}
+      panel -> {:noreply, assign(socket, panel: panel, here: LinkedMemory.here([json["id"]]))}
+    end
+  end
+
+  # It is not there, or that machine keeps it to itself.
+  def handle_async({:read, _ref}, {:ok, {:error, why}}, socket)
+      when why == :not_found or elem(why, 0) in [:refused, :closed],
+      do: {:noreply, assign(socket, error: :gone)}
+
+  def handle_async({:read, _ref}, _failed, socket),
+    do: {:noreply, assign(socket, error: :unread)}
+
+  @doc "The fact that `instance` sent as `OnticWeb.FactComponents.fact_panel/1` draws it, or nil."
+  @spec panel(map(), String.t()) :: map() | nil
+  def panel(%{"ref" => "" <> _, "statement" => "" <> statement} = json, instance) do
+    fact = LinkedAsk.struct_of(%Fact{id: json["id"]}, json, @fields)
+
+    %{
+      fact: %{
+        fact
+        | source_gone: json["source_gone"] == true,
+          needs_review: json["needs_review"] == true
+      },
+      statement: statement,
+      glyph: Map.get(Facts.glyphs(), json["kind"], :note),
+      changed_by: word(json["changed_by"]),
+      now: word(json["now"]),
+      conflict: nil,
+      links: [],
+      sources:
+        for(
+          %{"id" => "" <> id, "label" => "" <> label} = source <- List.wrap(json["sources"]),
+          do: %{
+            id: id,
+            label: label,
+            at: ProjectComponents.day(time(source["at"])),
+            excerpt: word(source["excerpt"]),
+            gone: source["gone"] == true,
+            href: href(source, instance)
+          }
+        )
+    }
+  end
+
+  def panel(_unreadable, _instance), do: nil
+
+  # A turn opens in its session's page there, and only a web address opens as it is.
+  defp href(%{"turn" => "" <> turn}, instance) do
+    [id | place] = String.split(turn, "#", parts: 2)
+
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         do: Enum.join([Fleet.session_path(instance, id) | place], "#"),
+         else: (:error -> nil)
+  end
+
+  defp href(source, _instance), do: web(source["url"])
+
+  # A file's address stays on its machine, and neither side takes one for a link.
+  defp web("" <> url) do
+    case URI.new(url) do
+      {:ok, %URI{scheme: scheme, host: "" <> _}} when scheme in ["http", "https"] -> url
+      _other -> nil
+    end
+  end
+
+  defp web(_none), do: nil
+
+  defp word("" <> _ = word) when word != "", do: word
+  defp word(_none), do: nil
+
+  defp time("" <> text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, at, _offset} -> at
+      _unreadable -> nil
+    end
+  end
+
+  defp time(_none), do: nil
+
+  @impl Phoenix.LiveComponent
+  def render(assigns) do
+    ~H"""
+    <div id={@id}>
+      <FactComponents.fact_panel
+        :if={@panel}
+        panel={@panel}
+        close={@close}
+        readonly
+        memory={@here[@panel.fact.id] && ~p"/memory?#{[fact: @here[@panel.fact.id]]}"}
+      />
+      <.sheet
+        :if={!@panel}
+        id="fact-panel"
+        close={JS.patch(@close)}
+        desk={:drawer}
+        detents={[:medium, :large]}
+        key={@ref}
+        role="dialog"
+        aria-label="Fact"
+      >
+        <div class="flex min-h-(--o-hit) items-center gap-2">
+          <p
+            :if={!@error}
+            id="fact-loading"
+            role="status"
+            class="flex flex-1 items-center gap-2 text-body-sm text-graphite"
+          >
+            <.spinner size="sm" /> Asking {@instance}
+          </p>
+          <p :if={@error == :gone} id="fact-gone" class="flex-1 text-body-sm text-graphite">
+            {@instance} does not show this fact here.
+          </p>
+          <p
+            :if={@error == :unread}
+            id="fact-unread"
+            role="alert"
+            class="flex-1 text-body-sm text-graphite"
+          >
+            {@instance} did not answer.
+          </p>
+          <.button
+            :if={@error == :unread}
+            id="fact-retry"
+            size="sm"
+            intent={:secondary}
+            phx-click="retry"
+            phx-target={@myself}
+          >
+            Retry
+          </.button>
+          <.icon_button
+            patch={@close}
+            id="fact-close"
+            icon="hero-x-mark-mini"
+            label="Close"
+            size="sm"
+          />
+        </div>
+      </.sheet>
+    </div>
+    """
+  end
+end

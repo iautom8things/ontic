@@ -29,7 +29,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   alias Ontic.Threads.Move
   alias Ontic.Workers.{Commitment, Worker}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
-  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteTabs, RemoteUsage, SentCalls}
+  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteFact, RemoteTabs, RemoteUsage, SentCalls}
   alias OnticWeb.ThreadLive.Thread
 
   @threads "/peer/v1/operator/threads/"
@@ -1509,7 +1509,76 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert read.(:personal) == %{refs.personal => "Garden plan: Daily"}
     assert map_size(read.(:all)) == 2
     assert read.(:none) == %{}
+
+    # One that a chip opens, and a fact of the other domain reads as one that is not there.
+    ask = &call("operator-key", :get, "/peer/v1/operator/threads/triage-pm/facts/" <> &1)
+
+    assert %{"statement" => "Import plan" <> _, "sources" => []} =
+             json_response(ask.(refs.work), 200)
+
+    hidden = ask.(refs.personal)
+    assert hidden.status == 404
+    assert hidden.resp_body == ask.("f-zzzzzzz").resp_body
     FleetStreamAdapter.stop(stream)
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_facts"
+  test "a fact over a link for work names no agent, conversation or file of the other domain",
+       %{s: s} do
+    %{agent: stranger} = env_pm!()
+    project = Ontic.ToolsHelpers.env_project!()
+    {:ok, thread} = Ontic.Threads.create(project, %{title: "Seed list"}, by: :owner)
+
+    session =
+      session!(stranger, %{thread_id: thread.id, project_id: project.id, domain: :personal})
+
+    {:ok, node} =
+      Ontic.Ontology.create_node(:owner, %{
+        kind: :conversation,
+        name: "Conversation #{session.id}",
+        project_id: s.triage.id,
+        props: %{"session_id" => session.id}
+      })
+
+    path = "file:///srv/notes/seeds.md"
+    file = %{kind: :artifact, locator: %{path: "seeds.md"}, title: "Seeds", url: path}
+
+    {:ok, %{fact: fact}} =
+      Ontic.Ontology.assert({:agent, stranger.id, session.id, 1}, %{
+        subject_id: node.id,
+        predicate: "note",
+        value: "Kept short",
+        project_id: s.triage.id,
+        sources: [file]
+      })
+
+    marked = Ecto.Changeset.change(fact, agent_changed: true)
+    mark = fn _change -> {:ok, Repo.update!(marked)} end
+    {:ok, _} = Ontic.Ledger.transact({:system, :fixture}, "Marked", mark)
+    read = &(fact.ref |> RemoteFact.json(&1) |> Jason.encode!())
+
+    whole = read.(:all)
+    assert whole =~ "Seed list" and whole =~ stranger.name
+    refute whole =~ path
+
+    work = read.(:work)
+    assert %{"changed_by" => nil, "statement" => "A conversation" <> _} = Jason.decode!(work)
+    for hidden <- ["Seed list", stranger.name, session.id, path], do: refute(work =~ hidden)
+
+    # Nor an agent of a third machine.
+    {:ok, %{fact: third}} =
+      Ontic.Ontology.assert({:remote_agent, "cellar", "harbor-pm", session.id, :work}, %{
+        subject_id: node.id,
+        predicate: "note",
+        value: "Checked twice",
+        project_id: s.triage.id
+      })
+
+    marked = Ecto.Changeset.change(third, agent_changed: true)
+    mark = fn _change -> {:ok, Repo.update!(marked)} end
+    {:ok, _} = Ontic.Ledger.transact({:system, :fixture}, "Marked", mark)
+    assert %{changed_by: "harbor-pm on cellar"} = RemoteFact.json(third.ref, :all)
+    assert %{changed_by: nil} = RemoteFact.json(third.ref, :work)
   end
 
   @tag spec: "ontic.web.threads.req.ticket_chips"

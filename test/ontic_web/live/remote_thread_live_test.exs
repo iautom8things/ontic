@@ -2980,6 +2980,12 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
     assert has_element?(view, "#entry-msg-a-1 span[data-chip=unreviewed]", "Import plan: Daily")
     assert has_element?(view, "#entry-msg-a-1 [data-chip=unknown]", "f-bbbb222")
+
+    # That one came from an older Ontic, which has no answer for it. A fact that is gone says so.
+    refute has_element?(view, "#entry-msg-a-1 a[data-chip]")
+    render_patch(view, "/instances/annex/chat/triage-pm?fact=f-aaaa111")
+    render_async(view)
+    assert has_element?(view, "#fact-panel #fact-close")
   end
 
   @tag spec: "ontic.web.threads.req.remote_find"
