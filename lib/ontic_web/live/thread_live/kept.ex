@@ -335,12 +335,20 @@ defmodule OnticWeb.ThreadLive.Kept do
       message_id: args["message_id"],
       text: args["text"],
       at: at,
+      written: written_at(args) || at,
       queued: true,
       kept: note(args),
       behind: nil,
       attachments: attachments(args)
     }
   end
+
+  defp written_at(%{"written" => written}) do
+    {:ok, at, _offset} = DateTime.from_iso8601(written)
+    at
+  end
+
+  defp written_at(_older), do: nil
 
   defp note(%{"closed" => words}), do: "Not sent. " <> words
   defp note(%{"refused" => words}), do: "Not sent yet. " <> words
