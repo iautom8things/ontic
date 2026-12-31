@@ -32,12 +32,14 @@ What the owner needs is smaller. A new error that matters should become a ticket
 
 **An issue that comes back opens its ticket again.** This happens by itself when an event arrives more than one hour after the ticket's `closed_at`. In the first hour the old release may still be running somewhere.
 
+**A ticket with the label `sentry-mute` is noise.** It stays closed and never opens again by itself. The seed of the first live day files the issues that already stand in Sentry on such a ticket.
+
 **It proves itself before the old code goes.**
 
 1. For 7 days it runs in shadow. It says what it would file and changes no ticket.
-2. On its first live day it is seeded once with the issues that are already there, so they do not all count as new.
+2. On its first live day it is seeded once with the issues that are already there, on a muted ticket, so they do not count as new.
 3. It runs live for 14 days without a fault.
-4. Then the engine is removed, and the tables `sentry_project_links`, `sentry_incidents` and `sentry_asks` are dropped.
+4. Then the engine is removed. The tables `sentry_project_links`, `sentry_incidents` and `sentry_asks` are dropped only after a check on every machine that `sentry_project_links` is empty.
 
 ## Decided against
 
