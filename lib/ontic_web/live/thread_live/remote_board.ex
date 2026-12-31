@@ -107,6 +107,16 @@ defmodule OnticWeb.ThreadLive.RemoteBoard do
 
   def again(socket, _closed), do: socket
 
+  @doc """
+  Reads a board that opened from a kept copy of the thread, once that machine says it sends boards.
+  The copy can be from before an update there, or from before the owner shared all of the project.
+  """
+  @spec told(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def told(%{assigns: %{remote: %{board: %{loaded?: false, error: "" <> _}} = remote}} = socket),
+    do: if(sends?(remote), do: socket |> put(error: nil) |> read() |> read_found(), else: socket)
+
+  def told(socket), do: socket
+
   defp read(%{assigns: %{remote: %{board: board} = remote}} = socket) do
     if sends?(remote) or remote.thread[:takes] == nil do
       ask(socket, :news, [], if(board.read, do: [after: elem(board.read, 1)], else: []))

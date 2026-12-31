@@ -447,6 +447,17 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
     refute_received {:read, "/act/" <> _}
   end
 
+  test "a page kept from before that machine sent boards does not keep this one shut", c do
+    post!(c, 1, "At six.")
+    annex!(c)
+    old = "triage-pm" |> Thread.load() |> Remote.thread_json(nil) |> Map.put("takes", ["files"])
+    kept = %{"thread" => old, "entries" => [line(c)], "cursor" => nil, "status" => "idle"}
+    Ontic.Fleet.Store.put_page("annex", "triage-pm", kept)
+    {:ok, view, _html} = live(c.conn, @path <> "?swarm=" <> c.swarm.id)
+    shown?(view, "#swarm-post-1", "At six.")
+    refute has_element?(view, "#swarm-failure")
+  end
+
   test "an older Ontic there has a card without a link, and the address says why", c do
     annex!(c, ["files", "activity"])
     {:ok, view, _html} = live(c.conn, @path)
