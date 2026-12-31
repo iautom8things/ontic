@@ -1017,7 +1017,8 @@ defmodule Ontic.Holds do
   `{:error, :decided}`.
 
   A `note` goes with the choice. With a blank choice the note is the answer
-  (`Ontic.Holds.Words`), and `answer` says so with `"own"`.
+  (`Ontic.Holds.Words`), and `answer` says so with `"own"`. `:runs` in `opts` names the tap of a
+  linked machine that does the steps of the answer itself (`Ontic.Jobs.ThreadAway`).
   """
   @spec answer_decision(Hold.t() | String.t(), String.t(), String.t() | nil, keyword()) ::
           {:ok, Hold.t()} | {:error, term()}
@@ -1032,7 +1033,13 @@ defmodule Ontic.Holds do
          :ok <- DecisionAsk.check(hold, choice || "", note),
          by = with({:owner, id} <- actor, do: id, else: (_owner -> nil)),
          answer =
-           compact(%{"choice" => choice, "note" => note, "own" => if(own?, do: true), "by" => by}),
+           compact(%{
+             "choice" => choice,
+             "note" => note,
+             "own" => if(own?, do: true),
+             "by" => by,
+             "runs" => opts[:runs]
+           }),
          :ok <- can_act(actor, hold, answer) do
       open = from h in Hold, where: h.id == ^hold.id, where: ^unanswered(), select: h
 
@@ -1044,7 +1051,7 @@ defmodule Ontic.Holds do
   # (ontic.attention.answer_acts).
   defp can_act(actor, hold, answer) do
     with %{} = act <- Act.of(hold, answer),
-         {:error, why} <- Act.check(act) do
+         {:error, why} <- with(:ok <- Act.tapped(act, answer), do: Act.check(act)) do
       open = from h in Hold, where: h.id == ^hold.id, where: ^unanswered(), select: h
       refuse(actor, hold, open, answer["note"], why)
       {:error, {:refused, why}}

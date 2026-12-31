@@ -2890,7 +2890,11 @@ defmodule OnticWeb.Peer.OperatorController do
 
     # No choice, and the note is the answer.
     if params["choice"] in ["", nil] or Enum.any?(options, &(&1.label == params["choice"])),
-      do: Holds.answer_decision(hold.ref, params["choice"], params["note"], actor: actor),
+      do:
+        Holds.answer_decision(hold.ref, params["choice"], params["note"],
+          actor: actor,
+          runs: text(params["runs"])
+        ),
       else: {:error, :wrong_decision}
   end
 

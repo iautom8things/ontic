@@ -186,7 +186,7 @@ defmodule Ontic.Cards.MoveThreadTest do
           {["annex", "attic"], "Name the one machine"},
           {[Instances.name()], "It runs on #{Instances.name()} already."},
           {["oak"], "oak: no such machine."},
-          {["attic"], "attic only connects to this machine."}
+          {["attic"], "attic: Cannot be reached now."}
         ] do
       assert {:error, "Opened no card. " <> said} = ask(c.session, %{"machines" => machines})
       assert said =~ why

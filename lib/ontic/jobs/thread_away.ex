@@ -8,6 +8,11 @@ defmodule Ontic.Jobs.ThreadAway do
   on here, and another job then moves the thread into it. While a repository is cloned there, the
   job looks every few seconds, and stops the clone once the owner took the move back.
 
+  A card on `from` that was tapped here (`Ontic.Cards.Act.MoveThread`) names its `hold`, and
+  `run` is the id of that tap. Such a job is made before the answer is sent, so it first asks
+  `from` about it each time, and moves only what that answer began there. An answer that was lost,
+  refused or taken back, or is of another tap, ends it without a word.
+
   `from` and `to` name the machines, nil for this one. Each step can run twice: a move that
   arrived already answers the thread it made. A move that cannot be done leaves the thread
   where it is, with the reason on its page.
@@ -15,14 +20,18 @@ defmodule Ontic.Jobs.ThreadAway do
   use Oban.Worker,
     queue: :fleet,
     max_attempts: 5,
-    unique: [period: :infinity, keys: [:move], states: [:available, :scheduled, :retryable]]
+    unique: [period: :infinity, keys: [:move, :run], states: [:available, :scheduled, :retryable]]
 
-  alias Ontic.{Projects, Repo, Threads}
+  alias Ontic.{Holds, Instances, Projects, Repo, Threads}
+  alias Ontic.Cards.Act
   alias Ontic.Fleet.Remote
+  alias Ontic.Holds.Hold
   alias Ontic.Projects.AddThere
-  alias Ontic.Threads.{Away, Place}
+  alias Ontic.Threads.{Away, Place, There}
 
   @wait_s 3
+  # An answer has 5 seconds to arrive, and begins nothing in its first 6.
+  @first_s 7
 
   @doc "The id of a new move, which the thread it makes takes over."
   @spec id() :: String.t()
@@ -38,8 +47,65 @@ defmodule Ontic.Jobs.ThreadAway do
         }) :: {:ok, Oban.Job.t()} | {:error, term()}
   def start(args), do: args |> new() |> Oban.insert()
 
+  @doc """
+  Starts the move of `act`, which a card of the machine `from` offers in `hold`, for a tap here.
+  Answers the id of the tap, which has to go along with the answer.
+  """
+  @spec fetch(String.t(), String.t(), Act.t()) :: String.t()
+  def fetch(from, hold, %{"move" => move, "thread" => slug}) do
+    run = id()
+    args = %{move: move, slug: slug, from: from, to: nil, project: nil, hold: hold, run: run}
+    {:ok, _job} = args |> new(schedule_in: @first_s) |> Oban.insert()
+    run
+  end
+
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"add" => %{} = add} = args} = job) do
+  def perform(%Oban.Job{args: %{"run" => _run} = args} = job) do
+    case at_source(args, "run", Map.take(args, ~w(move hold run))) do
+      {:ok, %{"state" => "soon"}} -> {:snooze, @wait_s}
+      {:ok, %{"state" => "go"} = told} -> go(args, told, job)
+      {:ok, _none} when is_map_key(args, "found") -> taken_back(Instances.name(), args["move"])
+      {:ok, _none} -> {:cancel, "This move was taken back."}
+      {:error, words} when is_binary(words) -> {:cancel, words}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def perform(%Oban.Job{args: args} = job), do: move(args, job)
+
+  # The first go finds the project here, or how this machine gets it, as the menu does.
+  defp go(%{"found" => true} = args, _told, job), do: move(args, job)
+
+  defp go(%{"from" => from} = args, told, _job) do
+    project =
+      with %{"slug" => slug, "name" => name} <- told["project"], do: %{slug: slug, name: name}
+
+    here = Instances.name()
+
+    with {:ok, _machine, project, add} <-
+           There.way(from, project, told["domain"], here, fn -> source(args) end),
+         add = with({_kind, how} <- add, do: how),
+         found = %{
+           "found" => true,
+           "project" => if(!add, do: project && project.slug),
+           "add" => add
+         },
+         {:ok, _job} <- args |> Map.merge(found) |> start() do
+      :ok
+    else
+      {:error, why} when is_binary(why) -> stays(args, why)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp source(%{"from" => from, "slug" => slug}) do
+    case Remote.thread_act(from, slug, "place_repo", %{}) do
+      {:ok, %{"url" => _url} = source} -> source
+      _none -> nil
+    end
+  end
+
+  defp move(%{"add" => %{} = add} = args, job) do
     %{"move" => move} = args
     to = args["to"] || Ontic.Instances.name()
 
@@ -54,7 +120,7 @@ defmodule Ontic.Jobs.ThreadAway do
     end
   end
 
-  def perform(%Oban.Job{args: %{"move" => move} = args} = job) do
+  defp move(%{"move" => move} = args, job) do
     case at_source(args, "pack", %{"move" => move}) do
       {:ok, %{"busy" => true}} -> {:snooze, @wait_s}
       {:ok, %{} = pack} -> bring(args, pack, job)
@@ -168,6 +234,16 @@ defmodule Ontic.Jobs.ThreadAway do
 
   @doc false
   # Also what the linked machine's act runs (OnticWeb.ThreadLive.PlaceAct).
+  # A job elsewhere asks how the answer of its tap stands. Another tap's answer is none of its own.
+  def step(thread, "run", %{"move" => move, "hold" => ref, "run" => run}) when is_binary(run) do
+    with %Hold{status: :pending, answer: %{"runs" => ^run} = answer} = hold <- Holds.get(ref),
+         %{"move" => ^move, "thread" => id} when id == thread.id <- Act.of(hold, answer) do
+      {:ok, run(thread, move, answer["acts"] == true)}
+    else
+      _none -> {:ok, %{"state" => "none"}}
+    end
+  end
+
   def step(thread, "pack", %{"move" => move}), do: Away.pack(thread, move)
 
   def step(thread, "waits", %{"move" => move}),
@@ -181,6 +257,22 @@ defmodule Ontic.Jobs.ThreadAway do
     do: Away.failed(thread, move, String.slice(words, 0, 500))
 
   def step(_thread, _step, _params), do: {:error, "This move is not whole."}
+
+  defp run(_thread, _move, false), do: %{"state" => "soon"}
+
+  defp run(%{away: %{"move" => move, "state" => state}} = thread, move, true)
+       when state in ~w(waiting moving) do
+    Away.heard(thread, move)
+    project = thread.project_id && Projects.get(thread.project_id, as: :owner)
+
+    %{
+      "state" => "go",
+      "project" => project && %{"slug" => project.slug, "name" => project.name},
+      "domain" => to_string(Threads.domain(thread))
+    }
+  end
+
+  defp run(_thread, _move, true), do: %{"state" => "none"}
 
   defp plain({:error, {:refused, words}}) when is_binary(words), do: {:error, words}
   defp plain(other), do: other
