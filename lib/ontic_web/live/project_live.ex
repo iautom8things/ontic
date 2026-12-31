@@ -128,6 +128,7 @@ defmodule OnticWeb.ProjectLive do
         pm_today: nil,
         lead_chat: nil,
         led_there: nil,
+        lead_host: nil,
         fact_standing: [],
         facts_kept: [],
         fact_awaited: FactsLine.awaited(socket)
@@ -653,7 +654,13 @@ defmodule OnticWeb.ProjectLive do
   defp leads(project) do
     agent = project.lead_agent_id && Agents.get(project.lead_agent_id)
     there = Leading.elsewhere(project, agent)
-    [lead: agent, lead_chat: if(!there, do: Lead.chat(project, agent)), led_there: there]
+
+    [
+      lead: agent,
+      lead_chat: if(!there, do: Lead.chat(project, agent)),
+      led_there: there,
+      lead_host: Ontic.Threads.Host.saved(agent)
+    ]
   end
 
   defp login_picked(%{"pair" => pair}) when is_binary(pair) do

@@ -87,7 +87,7 @@ defmodule OnticWeb.Live.Shell do
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.{Peer, Remote, Store}
   alias Ontic.Ops.{HostLoad, HostTelemetry}
-  alias Ontic.Threads.Tree
+  alias Ontic.Threads.{Host, Tree}
   alias OnticWeb.Plugs.RailModeCookie
 
   alias OnticWeb.{
@@ -1008,6 +1008,25 @@ defmodule OnticWeb.Live.Shell do
     end
   end
 
+  defp handle_async(:shell_host, answer, socket) do
+    params = socket.private.ontic_host_start
+    socket = socket |> put_private(:ontic_host_start, nil) |> clear_flash(:info)
+
+    case answer do
+      {:ok, {:there, path}} ->
+        {:halt, push_navigate(socket, to: path)}
+
+      {:ok, {:here, nil}} ->
+        thread_here(params, socket)
+
+      {:ok, {:here, why}} ->
+        thread_here(params, put_flash(socket, :info, Host.said(why)))
+
+      {:exit, _why} ->
+        thread_here(params, put_flash(socket, :info, Host.said("Its Host could not be asked.")))
+    end
+  end
+
   defp handle_async(_name, _result, socket), do: {:cont, socket}
 
   defp put_presence(socket, presence) do
@@ -1351,7 +1370,36 @@ defmodule OnticWeb.Live.Shell do
     end
   end
 
+  # With nobody's pick of a machine, the agent's Host takes it (ontic.agents.host). The page goes
+  # on while it is asked, and a second click does nothing.
   defp local_thread(params, socket) do
+    {agent, project} = talks(params)
+
+    cond do
+      socket.private[:ontic_host_start] ->
+        {:halt, socket}
+
+      host = params["local"] != "true" && Host.saved(agent) ->
+        {:halt,
+         socket
+         |> put_private(:ontic_host_start, params)
+         |> put_flash(:info, "Starting on #{host}.")
+         |> Phoenix.LiveView.start_async(:shell_host, fn -> Host.start(agent, project) end)}
+
+      true ->
+        thread_here(params, socket)
+    end
+  end
+
+  defp talks(%{"project_id" => id}) when is_binary(id) and id != "" do
+    project = Ontic.Projects.get(id, as: :owner)
+    {project && Host.talks(project), project}
+  end
+
+  defp talks(%{"agent" => slug}) when is_binary(slug) and slug != "", do: {Agents.get(slug), nil}
+  defp talks(_standalone), do: {Host.talks(nil), nil}
+
+  defp thread_here(params, socket) do
     made =
       case params do
         %{"project_id" => id} when is_binary(id) and id != "" ->
@@ -1578,9 +1626,9 @@ defmodule OnticWeb.Live.Shell do
   @spec new_thread_event() :: String.t()
   def new_thread_event, do: @new_thread
 
-  @doc "Starts a thread of its own, as New thread does, for Cmd K's New thread here."
-  @spec start_thread(Phoenix.LiveView.Socket.t()) :: {:halt, Phoenix.LiveView.Socket.t()}
-  def start_thread(socket), do: handle_event(@new_thread, %{}, socket)
+  @doc "Starts a thread as New thread does with `params`, for Cmd K's New thread here."
+  @spec start_thread(Phoenix.LiveView.Socket.t(), map()) :: {:halt, Phoenix.LiveView.Socket.t()}
+  def start_thread(socket, params \\ %{}), do: handle_event(@new_thread, params, socket)
 
   defp ledger_changed({:ledger_changed, %{tables: tables}}, socket) do
     socket =

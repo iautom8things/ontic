@@ -223,7 +223,7 @@ defmodule OnticWeb.NewThread do
             :for={project <- @places.projects}
             id={"new-where-project-" <> project.id}
             checked={@project != nil and project.id == @project.id}
-            on_pick={JS.push(new_thread_event(), value: %{project_id: project.id})}
+            on_pick={JS.push(new_thread_event(), value: %{project_id: project.id, local: "true"})}
           >
             <Glyphs.kind_glyph kind={:project} class="size-4 shrink-0" />
             <span class="max-w-48 truncate whitespace-nowrap">{project.name}</span>

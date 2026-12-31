@@ -210,22 +210,10 @@ defmodule OnticWeb.PaletteComponents do
         _elsewhere -> nil
       end
 
-    with %Project{} <- project,
-         {:ok, thread} <- Ontic.Threads.create(project, %{}, by: :owner) do
-      Phoenix.PubSub.broadcast(
-        Ontic.PubSub,
-        Ontic.Agents.Presence.topic(),
-        {:thread_changed, {:thread, thread.id}}
-      )
-
-      {:halt, push_navigate(socket, to: ~p"/chat/#{thread.id}")}
-    else
-      nil ->
-        OnticWeb.Live.Shell.start_thread(socket)
-
-      {:error, reason} ->
-        {:halt, put_flash(socket, :error, OnticWeb.Live.Shell.thread_error(reason))}
-    end
+    OnticWeb.Live.Shell.start_thread(
+      socket,
+      if(project, do: %{"project_id" => project.id}, else: %{})
+    )
   end
 
   # Search only ever opens a request's card. It decides nothing itself: a row
