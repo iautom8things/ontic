@@ -1,0 +1,153 @@
+defmodule OnticWeb.PeerUi do
+  @moduledoc """
+  Carries `/peer-ui/<machine>/...` to a linked machine and back: its setup pages, their assets and
+  both sockets, for the frame of `OnticWeb.SetupPageLive` (ontic.decision.peer_ui_embed).
+
+  That machine checks the link. Whether the owner asks is checked here alone: each request needs
+  their sign-in, and a socket needs an `Origin` of this Ontic. No cookie of this Ontic goes there
+  but the choice of the theme, and only the pass of the page comes back.
+
+  `OnticWeb.Endpoint` calls it after the check of the address, before its own sockets.
+  """
+  import Plug.Conn
+
+  alias Ontic.{Accounts, Fleet}
+  alias OnticWeb.Plugs.ThemeCookie
+  alias OnticWeb.{PageLinks, SetupPages}
+
+  @pass "_ontic_page"
+  @asks ~w(accept accept-encoding accept-language if-none-match user-agent)
+  @answers ~w(cache-control content-encoding content-security-policy content-type etag location
+              referrer-policy vary x-content-type-options x-permitted-cross-domain-policies)
+  @frame_bytes 8_000_000
+  @wait_ms to_timeout(second: 10)
+
+  @doc "Answers a request below /peer-ui, and leaves every other `conn` as it is."
+  @spec call(Plug.Conn.t(), keyword()) :: Plug.Conn.t()
+  def call(%{path_info: ["peer-ui", name | path]} = conn, session) do
+    conn = read(conn, session)
+
+    cond do
+      not signed_in?(conn) -> refuse(conn, 401, "Sign in first.")
+      upgrade?(conn) and not own_origin?(conn) -> refuse(conn, 403, "Forbidden")
+      upgrade?(conn) -> socket(conn, name, path)
+      conn.method not in ~w(GET HEAD) -> refuse(conn, 405, "Not allowed")
+      # Opened by itself, it is the page around the frame.
+      dest(conn) == "document" -> around(conn, name, path)
+      true -> page(conn, name, path)
+    end
+  end
+
+  # A link that was missed in such a frame must not show this machine's page as one of another.
+  # Only files of threads stand in frames else.
+  def call(%{path_info: path} = conn, _session) do
+    if dest(conn) == "iframe" and List.first(path) != "files",
+      do: refuse(conn, 404, "Not found"),
+      else: conn
+  end
+
+  defp read(conn, session) do
+    %{conn | secret_key_base: OnticWeb.Endpoint.config(:secret_key_base)}
+    |> Plug.Session.call(Plug.Session.init(session))
+    |> fetch_session()
+    |> fetch_cookies()
+  end
+
+  defp signed_in?(conn) do
+    token = get_session(conn, :user_token)
+    is_binary(token) and Accounts.get_user_by_session_token(token) != nil
+  end
+
+  defp upgrade?(conn), do: get_req_header(conn, "upgrade") != []
+
+  # The browser names itself. The host was checked before.
+  defp own_origin?(conn) do
+    with [origin] <- get_req_header(conn, "origin"),
+         [host] <- get_req_header(conn, "host"),
+         host = String.replace_suffix(host, ":443", ""),
+         do: origin in ["http://" <> host, "https://" <> host],
+         else: (_none_or_many -> false)
+  end
+
+  defp dest(conn), do: conn |> get_req_header("sec-fetch-dest") |> List.first()
+
+  defp around(conn, name, path) do
+    conn
+    |> put_resp_header("location", PageLinks.there(name, "/setup/" <> encoded(path)))
+    |> send_resp(302, "")
+    |> halt()
+  end
+
+  defp page(conn, name, path) do
+    asks = for({key, _value} = header <- conn.req_headers, key in @asks, do: header)
+
+    with {:ok, req} <- Fleet.Peer.rpc(name),
+         {:ok, answer} <-
+           Req.get(req,
+             url: there(conn, path),
+             headers: asks ++ cookies(conn) ++ SetupPages.serves(),
+             raw: true,
+             redirect: false,
+             receive_timeout: @wait_ms
+           ) do
+      passed =
+        for "_ontic_page=" <> _ = set <- Req.Response.get_header(answer, "set-cookie"),
+            do: {"set-cookie", set}
+
+      said =
+        for {key, values} <- answer.headers, key in @answers, value <- values, do: {key, value}
+
+      %{conn | resp_headers: said ++ passed}
+      |> send_resp(answer.status, if(conn.method == "HEAD", do: "", else: answer.body))
+      |> halt()
+    else
+      _offline -> refuse(conn, 502, "#{name} does not answer.")
+    end
+  end
+
+  # The pass gets new time first, so a page that was open for long goes on with what was typed.
+  defp socket(conn, name, path) do
+    with {:ok, set} <- SetupPages.pass(name, cookies(conn)),
+         headers = passed(conn, set) ++ SetupPages.serves(),
+         {:ok, there} <- Fleet.Dial.open(name, there(conn, path), headers) do
+      state = Map.put(there, :signed_in, get_session(conn, "live_socket_id"))
+
+      conn
+      |> WebSockAdapter.upgrade(OnticWeb.PeerUi.Socket, state,
+        timeout: 90_000,
+        max_frame_size: @frame_bytes
+      )
+      |> halt()
+    else
+      :refused -> refuse(conn, 403, "Forbidden")
+      {:refused, status} -> refuse(conn, status, "Refused")
+      _away -> refuse(conn, 503, "#{name} does not answer.")
+    end
+  end
+
+  defp there(%{query_string: ""}, path), do: "/peer/v1/page/" <> encoded(path)
+  defp there(conn, path), do: there(%{conn | query_string: ""}, path) <> "?" <> conn.query_string
+
+  defp encoded(path),
+    do: Enum.map_join(path, "/", &URI.encode(&1, fn c -> URI.char_unreserved?(c) end))
+
+  defp cookies(conn), do: cookie(Map.take(conn.req_cookies, [@pass, ThemeCookie.cookie()]))
+
+  defp passed(conn, set) do
+    new =
+      for "_ontic_page=" <> rest <- set,
+          into: %{},
+          do: {@pass, rest |> String.split(";", parts: 2) |> hd()}
+
+    conn.req_cookies |> Map.take([@pass]) |> Map.merge(new) |> cookie()
+  end
+
+  defp cookie(kept) when kept == %{}, do: []
+
+  defp cookie(kept),
+    do: [{"cookie", Enum.map_join(kept, "; ", fn {key, value} -> "#{key}=#{value}" end)}]
+
+  defp refuse(conn, status, words) do
+    conn |> put_resp_content_type("text/plain") |> send_resp(status, words) |> halt()
+  end
+end

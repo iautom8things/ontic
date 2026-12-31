@@ -6,15 +6,14 @@ defmodule Ontic.Previews.Pipe do
   It reads the head of the first request, to see the door's name in it, and nothing after that:
   the bytes go through as they come, so the app's pages, uploads and WebSockets work. The way is
   one WebSocket to `/peer/v1/operator/threads/:slug/preview` over the link's own channel
-  (`Ontic.Fleet.Peer.rpc/1`). A side that reads slowly slows the one that writes, since each piece
+  (`Ontic.Fleet.Dial`). A side that reads slowly slows the one that writes, since each piece
   of at most 64 KB is written before the next is read.
   """
 
-  alias Ontic.Fleet.Peer
+  alias Ontic.Fleet.Dial
 
   @piece 64 * 1024
   @head_ms to_timeout(second: 10)
-  @dial_ms to_timeout(second: 5)
   @send_ms to_timeout(second: 30)
   # That machine shows no such preview to this one, or not any more.
   @gone 4404
@@ -27,18 +26,6 @@ defmodule Ontic.Previews.Pipe do
   @doc "The code a WebSocket closes with when the preview is not there for this link."
   @spec gone() :: pos_integer()
   def gone, do: @gone
-
-  @doc """
-  Whether the link to `instance` can carry a preview. This machine has no channel of its own to
-  one that only connects here, and what that one's stream carries is no WebSocket.
-  """
-  @spec carries?(String.t()) :: boolean()
-  def carries?(instance) do
-    case Peer.rpc(instance) do
-      {:ok, req} -> address(req) != nil
-      {:error, :offline} -> true
-    end
-  end
 
   @doc """
   Waits for its socket and carries it until one side closes. `place` returns once the door has a
@@ -60,8 +47,8 @@ defmodule Ontic.Previews.Pipe do
     with {:ok, head} <- head(socket, "", System.monotonic_time(:millisecond) + @head_ms),
          true <- named?(head, host),
          :ok <- place.(),
-         {:ok, conn, websocket, ref} <- dial(target),
-         {:ok, way} <- push(%{socket: socket, conn: conn, websocket: websocket, ref: ref}, head),
+         {:ok, %{} = there} <- dial(target),
+         {:ok, way} <- push(Map.put(there, :socket, socket), head),
          do: carry(way)
   end
 
@@ -97,61 +84,14 @@ defmodule Ontic.Previews.Pipe do
   end
 
   defp dial(%{instance: instance, slug: slug}) do
-    path = "/peer/v1/operator/threads/#{URI.encode(slug, &URI.char_unreserved?/1)}/preview"
+    slug = URI.encode(slug, &URI.char_unreserved?/1)
 
-    with {:ok, req} <- Peer.rpc(instance),
-         {address, port} <- address(req),
-         options = [
-           hostname: "127.0.0.1",
-           protocols: [:http1],
-           # Mint reads into a buffer as big as the socket's own, which is megabytes on loopback.
-           transport_opts: [timeout: @dial_ms, recbuf: @piece, sndbuf: @piece]
-         ],
-         {:ok, conn} <- Mint.HTTP.connect(:http, address, port, options),
-         {:ok, conn, ref} <- Mint.WebSocket.upgrade(:ws, conn, path, headers(req)) do
-      answer(conn, ref, %{})
-    else
-      _offline -> :offline
+    case Dial.open(instance, "/peer/v1/operator/threads/#{slug}/preview") do
+      {:refused, status} when status in [403, 404] -> :gone
+      {:refused, _other} -> :offline
+      opened_or_offline -> opened_or_offline
     end
   end
-
-  defp address(%{options: %{unix_socket: "" <> _ = path}}), do: {{:local, path}, 0}
-
-  # The near end of a link is on this machine. Any other address is a name and no place to dial.
-  defp address(%{options: %{base_url: "http://127.0.0.1" <> _ = url}}),
-    do: {{127, 0, 0, 1}, URI.parse(url).port}
-
-  defp address(_req), do: nil
-
-  defp headers(req), do: for({name, values} <- req.headers, value <- values, do: {name, value})
-
-  defp answer(conn, ref, seen) do
-    receive do
-      message ->
-        case Mint.WebSocket.stream(conn, message) do
-          {:ok, conn, parts} -> answered(conn, ref, Enum.reduce(parts, seen, &seen/2))
-          :unknown -> answer(conn, ref, seen)
-          {:error, conn, _why, _parts} -> closed(conn, :offline)
-        end
-    after
-      @dial_ms -> closed(conn, :offline)
-    end
-  end
-
-  defp seen({:done, _ref}, seen), do: Map.put(seen, :done, true)
-  defp seen({part, _ref, value}, seen), do: Map.put(seen, part, value)
-
-  defp answered(conn, _ref, %{done: true, status: status}) when status in [403, 404],
-    do: closed(conn, :gone)
-
-  defp answered(conn, ref, %{done: true, status: status, headers: headers}) do
-    case Mint.WebSocket.new(conn, ref, status, headers) do
-      {:ok, conn, websocket} -> {:ok, conn, websocket, ref}
-      {:error, conn, _why} -> closed(conn, :offline)
-    end
-  end
-
-  defp answered(conn, ref, seen), do: answer(conn, ref, seen)
 
   defp closed(conn, why) do
     Mint.HTTP.close(conn)

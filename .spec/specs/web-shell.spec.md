@@ -128,6 +128,9 @@ surface:
   - "lib/ontic_web/memory_people.ex"
   - "lib/ontic_web/linked_settings.ex"
   - "lib/ontic_web/live/linked_settings_live.ex"
+  - "lib/ontic_web/live/setup_page_live.ex"
+  - "lib/ontic_web/setup_pages.ex"
+  - "assets/js/frame.js"
   - "lib/ontic_web/components/limit_components.ex"
   - "lib/ontic_web/peer/settings_controller.ex"
   - "lib/ontic_web/peer/whole_machine.ex"
@@ -601,6 +604,10 @@ decisions:
 - id: ontic.web.shell.req.linked_settings
   priority: must
   statement: "/settings has a choice of the machine at its top (#settings-machine) while machines are linked. Another one opens /instances/NAME/settings (OnticWeb.LinkedSettingsLive), which its drawer on /instances leads to as well. The page shows and changes that machine's workspace limits, each program and each login on or off with the login's note, Ontic's own model, image generation and the machine's weight. It also marks a login as work or personal, after one question that says how many sessions are open on it, that they go on and what they read from then on, and that the mark goes with the account (ontic.domains.account_marks). Only a link with both domains marks a login, a machine for work alone offers no choice, and one on an older Ontic tells the mark and that it needs an update. It lists the machines that one is linked to, its messages for them that did not arrive with Retry and Cancel, and the workers elsewhere it watches, as its own page does (OnticWeb.LinkedReach). Unlink asks once, says when it cuts the link the page itself uses, and has Undo for any other. A link for one domain hears of no link, message or watch that the other domain has a part in, and what a message says, a key and an address never cross. OnticWeb.LinkedSettings reads them when the page opens (`GET /peer/v1/operator/settings`), and no snapshot carries a value. Each change is a tap of the owner that goes there once (`POST`) with the operator key and a digest of the value the page showed. That machine refuses it when the value is another by then, and the page shows what stands there now. What they typed or picked in a part stays until that part is saved, also when another one is saved or a change is refused. What changed there meanwhile stands beside it. It makes the change as its own page does, so it stands in its history as the owner's. The settings belong to a machine as a whole, so they cross only a link that manages it (ontic.access.req.manages_machine), and one for a single domain hears of no login of the other one. Any other link and an agent's key get a refusal that names nothing, such a machine is not in the choice, and no tool of an agent holds any of this. One exception is no part of this page: a workspace limit that an ask wants raised is raised with the answer to that ask, over a link of the ask's own domain alone too (ontic.attention.remote_approvals). A machine out of reach and one whose Ontic does not answer this yet (capabilities.settings) say so in one line with Try again. /look and /domains are of this machine alone and say so in one line while machines are linked."
+  stability: evolving
+- id: ontic.web.shell.req.setup_page_frame
+  priority: must
+  statement: "The settings of a linked machine open as that machine shows them, in a frame at /instances/NAME/setup/settings (OnticWeb.SetupPageLive, ontic.decision.peer_ui_embed), when it hands its pages over (capability `setup_pages`). The choice of the machine and its drawer lead there. The page of req.linked_settings stays for a machine that does not. `OnticWeb.SetupPages` says in words why a page does not open: the machine is not linked, only connects to this one, has an older Ontic, or is not managed as a whole from here. While it does not answer, the page around the frame says so and keeps the frame, dimmed and closed to taps, with what was typed, and the frame connects again by itself. When that machine refuses, the words take the place of the frame, with Try again. A page that never came opens once the machine is back. A link in the frame to another setup page stays in it. One to a daily view opens the page here that shows it, a page that lists all machines opens as it is, New agent opens Agents, New project opens Projects and Edit project opens the project. Any other stays in place and says that it opens on that machine, so no link leads to a page that is not there."
   stability: evolving
 - id: ontic.web.shell.req.linked_mcp_servers
   priority: must
@@ -1445,4 +1452,5 @@ decisions:
     - ontic.web.shell.req.quick_act
     - ontic.web.shell.req.snooze_waiting
     - ontic.web.shell.req.question_line
+    - ontic.web.shell.req.setup_page_frame
 ```

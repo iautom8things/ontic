@@ -13,7 +13,7 @@ affects:
 
 # A setup page of a linked machine opens inside Ontic here
 
-Nothing of this runs yet. A trial with two linked installs did, in Chromium and in WebKit: the page, a save, links, and a restart of the other machine.
+The first page, Settings, runs this way. The rest of the order below does not yet.
 
 ## Context
 
@@ -71,7 +71,9 @@ Styles, scripts and pictures come from annex under the prefix, so a page always 
 
 - A link to another setup page of annex stays in the frame, and the address of the page around it follows. Reload and Back work.
 - A link to a daily view, such as a thread, opens the built-in page of this Ontic for annex.
-- A link to anything else of annex says that it opens on annex.
+- A page that lists all machines, such as Agents, opens here as it is.
+- New agent, New project and Edit project open the list or the project they belong to.
+- A link to anything else of annex stays in place and says "This opens on annex."
 - A link to a website opens a new tab.
 
 One function in `app.js` decides this, for a tap and for a move the server asks for. Inside a frame this Ontic never answers with one of its own pages, so a missed link cannot show this machine's thread as one of annex.
@@ -87,7 +89,7 @@ The frame has the address of this Ontic, so the script of annex could read what 
 annex signs a token that names the link and the time. The browser holds it as a cookie that no script can read, only for `/peer-ui/annex`. It is also the session of the framed page.
 
 - **Start.** The first page gets it. The request needs the operator key, the conditions above and the owner's sign-in here.
-- **Life.** 15 minutes. The page around the frame renews it every five minutes and before the frame connects again.
+- **Life.** 15 minutes. This Ontic has it renewed before it opens a socket of the page. So a page that was closed off for longer than that goes on with what was typed, and nothing has to run while it is open. annex renews it only for the link it was made for.
 - **End.** It is worth nothing without the operator key of the same link. Sign-out here closes the sockets at once. When annex takes the flag away or removes the link, the next request is refused and an open socket closes within 15 seconds.
 
 Beside it this Ontic passes only the choice of the theme to annex, and takes no other cookie from it. annex makes no sign-in of the owner for it.
@@ -96,10 +98,9 @@ Beside it this Ontic passes only the choice of the theme to annex, and takes no 
 
 The page around the frame says what happened, since it still runs. The frame tells it when its socket goes and comes, as the state of the link follows only later. The frame shows no banner of its own.
 
-- **Asleep or no network.** "annex does not answer. It opens again by itself." The frame stays, dimmed and closed to taps, with what was typed. When annex is back, it connects again.
-- **annex restarts.** "annex is restarting." The rest is the same.
-- **Away from the start.** The same line and Try again, with no frame.
-- **The flag is gone.** "This machine does not manage annex any more." The frame goes.
+- **Asleep, restarting or no network.** "annex does not answer. It opens again by itself." The frame stays, dimmed and closed to taps, with what was typed. When annex is back, it connects again.
+- **Away from the start.** "annex does not answer." and Try again, with no frame. It opens once annex is back.
+- **The flag is gone.** "This machine does not manage all of annex, so its setup pages open only there." The frame goes.
 - **An older Ontic there.** "Update annex to open its settings here." `Ontic.Fleet.Protocol` gets a step for it.
 
 ### A machine that only connects in

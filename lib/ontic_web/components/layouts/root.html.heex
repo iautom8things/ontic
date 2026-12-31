@@ -8,6 +8,11 @@
     />
     <meta name="theme-color" />
     <meta :if={OnticWeb.Paths.framed?()} name="prefix" content={OnticWeb.Paths.prefix()} />
+    <meta
+      :if={OnticWeb.Paths.framed?()}
+      name="frame-pages"
+      content={Enum.join(OnticWeb.PageRouter.pages(), " ")}
+    />
     <meta name="csrf-token" content={get_csrf_token()} />
     <meta name="apple-mobile-web-app-title" content="Ontic" />
     <.live_title default="Ontic" suffix=" · Ontic">

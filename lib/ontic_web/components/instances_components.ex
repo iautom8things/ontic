@@ -1067,7 +1067,7 @@ defmodule OnticWeb.InstancesComponents do
           id="peer-sheet-settings"
           intent={:secondary}
           size="sm"
-          navigate={~p"/instances/#{@peer.name}/settings"}
+          navigate={OnticWeb.LinkedSettingsLive.path(@peer.name)}
           class="justify-self-start self-start"
         >
           Settings of {@peer.name}

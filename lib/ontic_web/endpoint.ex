@@ -92,6 +92,7 @@ defmodule OnticWeb.Endpoint do
       # Before the sockets too, so an open page waits instead of loading itself again.
       with %{halted: false} = conn <- OnticWeb.Restarting.call(conn),
            %{halted: false} = conn <- ingress(conn),
+           %{halted: false} = conn <- OnticWeb.PeerUi.call(conn, @session_options),
            do: super(conn, opts)
     end
   end

@@ -132,6 +132,7 @@ defmodule OnticWeb.NavTest do
     pages = %{
       "/evals/:id" => "/evals/#{id}",
       "/instances/:instance/settings" => "/instances/annex/settings",
+      "/instances/:instance/setup/*page" => "/instances/annex/setup/settings",
       "/instances/:instance/agents/:slug" => "/instances/annex/agents/triage-pm",
       "/instances/:instance/projects/:slug" => "/instances/annex/projects/harbour",
       "/instances/:instance/evals" => "/instances/annex/evals",
@@ -221,6 +222,7 @@ defmodule OnticWeb.NavTest do
                "/instances/:instance/schedules/commands/:id",
                "/instances/:instance/sessions/:id",
                "/instances/:instance/settings",
+               "/instances/:instance/setup/*page",
                "/look",
                "/memory",
                "/projects",

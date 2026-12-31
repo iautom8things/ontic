@@ -17,6 +17,7 @@ import {Comeback} from "./comeback.js"
 import {PushAside} from "./push_aside.js"
 import {Trees} from "./open_trees.js"
 import {connectParams} from "./connect_params.js"
+import {FrameLink, inFrame} from "./frame.js"
 import {readDraft} from "./stored_drafts.js"
 import {ThreadScroll} from "./thread_scroll.js"
 import {connectionBack, connectionLost, putBack, typedTextOpen} from "./typed_text.js"
@@ -788,7 +789,7 @@ const liveSocket = new LiveSocket(prefix + "/live", Socket, {
     prefix, csrf: csrfToken, page,
     tab: {usage_domain: tabStorage.getItem(usageKey), rail_project: tabStorage.getItem(railProjectKey)},
   }),
-  hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, ShortcutKeys, Ink, TopLayer, Comeback, Annotator, PushAside, ThreadScroll, Trees},
+  hooks: {...colocatedHooks, FrameLink, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, ShortcutKeys, Ink, TopLayer, Comeback, Annotator, PushAside, ThreadScroll, Trees},
   sessionStorage: tabStorage,
   // Show all is theirs: a patch to a streaming reply keeps the fence open.
   // Keep viewport-gated animation play-state across morphdom updates.
@@ -819,6 +820,8 @@ const liveSocket = new LiveSocket(prefix + "/live", Socket, {
     },
   },
 })
+
+if (prefix) inFrame(prefix, liveSocket)
 
 // Files cross their own socket, opened on the first one, so a chunk is never
 // compressed and never holds up the page's events (OnticWeb.Endpoint).

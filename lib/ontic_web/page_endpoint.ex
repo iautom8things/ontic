@@ -52,13 +52,13 @@ defmodule OnticWeb.PageEndpoint do
 
   @doc """
   Answers a request of the linked machine `name`, which serves the domains `serves`. A pass of
-  another link, or one that ran out, is as none: a page gets a new one, and a socket tells its page
-  to load again.
+  another link is as none. One of this link that ran out gets new time with a page, and opens no
+  socket.
   """
   @spec enter(Plug.Conn.t(), String.t(), [PageLink.domain()]) :: Plug.Conn.t()
   def enter(conn, name, serves) do
     conn = conn |> Plug.Conn.assign(:page_link, name) |> Plug.Conn.assign(:page_serves, serves)
-    conn = if passed?(conn, name), do: conn, else: Plug.Conn.delete_req_header(conn, "cookie")
+    conn = if passed?(conn, name), do: conn, else: without_pass(conn)
 
     case OnticWeb.Restarting.call(conn) do
       %{halted: true} = answered -> answered
@@ -67,11 +67,28 @@ defmodule OnticWeb.PageEndpoint do
   end
 
   defp passed?(conn, name) do
-    %{conn | secret_key_base: config(:secret_key_base)}
-    |> Plug.Session.call(@reads)
-    |> Plug.Conn.fetch_session()
-    |> Plug.Conn.get_session()
-    |> PageLink.valid?(name)
+    session =
+      %{conn | secret_key_base: config(:secret_key_base)}
+      |> Plug.Session.call(@reads)
+      |> Plug.Conn.fetch_session()
+      |> Plug.Conn.get_session()
+
+    if Plug.Conn.get_req_header(conn, "upgrade") == [],
+      do: PageLink.of?(session, name),
+      else: PageLink.valid?(session, name)
+  end
+
+  # The choice of the theme comes along with it and stays.
+  defp without_pass(conn) do
+    kept =
+      for header <- Plug.Conn.get_req_header(conn, "cookie"),
+          {name, value} <- Plug.Conn.Cookies.decode(header),
+          name != @session[:key],
+          do: name <> "=" <> value
+
+    if kept == [],
+      do: Plug.Conn.delete_req_header(conn, "cookie"),
+      else: Plug.Conn.put_req_header(conn, "cookie", Enum.join(kept, "; "))
   end
 
   defp session(conn, _opts) do
