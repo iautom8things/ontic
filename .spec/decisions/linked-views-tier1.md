@@ -13,7 +13,7 @@ affects:
 
 # Daily views of linked machines are built in, and setup pages are never built a second time
 
-The daily views below run today. The rest of this decision is not built yet. The specs describe what runs today, and each step changes them when it lands.
+The daily views below run today, and each machine sends its number. The rest of this decision is not built yet. The specs describe what runs today, and each step changes them when it lands.
 
 ## Context
 
