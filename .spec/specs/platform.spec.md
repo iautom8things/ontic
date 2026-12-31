@@ -1164,7 +1164,8 @@ decisions:
     here, over the event stream it holds open (Ontic.Fleet.Line). Its peer process
     names the kinds it answers in GET /peer/v1/events?asks= and its Operator in
     ?operator= (ontic.tools.operator_address), and an agent's call to
-    /threads, /sessions/:id, /waiting, /worker-sessions, /sessions or /usage
+    /threads, /sessions/:id, /waiting, /worker-sessions, /sessions, /usage or
+    /workers/status without a start_id
     (Ontic.Fleet.AgentRpc) then goes out as an ask event with
     an id, a kind, a domain and the parameters. The owner's /tickets asks for tickets the
     same way (ontic.web.shell.req.linked_tickets), Cmd+K for what was said

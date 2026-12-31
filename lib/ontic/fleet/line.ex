@@ -29,7 +29,8 @@ defmodule Ontic.Fleet.Line do
   alias Ontic.Fleet.Served
   alias Ontic.Memory.Linked
   alias Ontic.Tools.{Conversations, ForLink, Status}
-  alias OnticWeb.Peer.AgentMay
+  alias Ontic.Workers
+  alias OnticWeb.Peer.{AgentMay, WorkerStatus}
 
   @registry Ontic.Runtime.Registry
   @tickets Bw.Linked.kinds()
@@ -42,7 +43,7 @@ defmodule Ontic.Fleet.Line do
   }
   # An older Ontic asks these of a machine that keeps a login. They are refused.
   @keeping ~w(events-offer events-page events-ready)
-  @kinds ~w(threads session recall swarm events events-check events-read messages) ++
+  @kinds ~w(threads session worker-status recall swarm events events-check events-read messages) ++
            @keeping ++
            Map.keys(@status) ++ @tickets ++ Map.keys(@reads)
   @max_question 16 * 1024
@@ -59,6 +60,10 @@ defmodule Ontic.Fleet.Line do
   @spec question(:get | :post, String.t(), map()) :: {kind(), map()} | nil
   def question(:get, "/threads", params), do: {"threads", params}
   def question(:get, "/sessions/" <> id, _params), do: {"session", %{"id" => URI.decode(id)}}
+  # What became of a start is no question here, since none goes over the stream.
+  def question(:get, "/workers/status", params) when not is_map_key(params, "start_id"),
+    do: {"worker-status", params}
+
   def question(:get, "/" <> kind, params) when is_map_key(@status, kind), do: {kind, params}
   def question(:get, "/tools/" <> _ = path, params), do: {String.trim_leading(path, "/"), params}
   def question(:get, "/recall", params), do: {"recall", params}
@@ -242,7 +247,7 @@ defmodule Ontic.Fleet.Line do
     domain = String.to_existing_atom(domain)
 
     cond do
-      not Instances.may_ask_here?(peer) ->
+      not (Instances.may_ask_here?(peer) or own?(kind, peer, params)) ->
         leads =
           if kind == "threads" and domain in domains(peer, kind), do: AgentMay.leads(peer, domain)
 
@@ -257,6 +262,12 @@ defmodule Ontic.Fleet.Line do
   end
 
   defp checked(peer, _other), do: {:error, "#{Instances.name()} does not answer that to #{peer}."}
+
+  # As on its route, a machine that may do anything here hears of a worker it started itself.
+  defp own?("worker-status", peer, %{"ticket_ref" => "" <> _ = ref}),
+    do: Instances.agents_may_act_here?(peer) and Workers.started_from?(ref, peer)
+
+  defp own?(_kind, _peer, _params), do: false
 
   # The owner's pages ask for tickets and for what was said, agents for the rest.
   defp domains(peer, kind \\ nil) do
@@ -286,6 +297,12 @@ defmodule Ontic.Fleet.Line do
   defp read(kind, peer, domain, params) when is_map_key(@reads, kind) do
     opts = [work_only: domain == :work, link: only(peer)]
     ForLink.read(@reads[kind], params, DateTime.utc_now(), opts)
+  end
+
+  defp read("worker-status", peer, domain, params) do
+    only = only(peer)
+    whole? = only != nil and Instances.shared_projects(peer) == :full
+    {:ok, WorkerStatus.answer(params, %{domain: domain, only: only, whole?: whole?})}
   end
 
   defp read("session", peer, domain, %{"id" => id}) when is_binary(id) do

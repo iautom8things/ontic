@@ -1,3 +1,5 @@
+Code.require_file("../workers/helpers.exs", __DIR__)
+
 defmodule Ontic.Fleet.LineTest do
   # annex opens the connection, and this machine cannot. Both ends run here: annex's peer
   # process reads the event stream that the real agent endpoint writes, and sends its answers
@@ -234,6 +236,60 @@ defmodule Ontic.Fleet.LineTest do
     assert Remote.search_messages(peer, "wombat", :all) == {:error, :offline}
     stream!(["threads"])
     assert Remote.search_messages(peer, "wombat", :all) == {:error, :updating}
+  end
+
+  @tag spec: ["ontic.platform.open_line", "ontic.workers.remote_callers"]
+  test "workers.status is read over it, and a worker that the asking machine started always is",
+       %{s: s} do
+    worker! = fn ref, fields ->
+      row = %{
+        ticket_ref: ref,
+        title: "Trim",
+        project_id: s.pm.project_id,
+        mode: :prompt,
+        repo: "o/r"
+      }
+
+      Ontic.WorkersHelpers.insert_worker!(Map.merge(Map.put(row, :status, :failed), fields))
+    end
+
+    worker!.("adhoc-own", %{started_by_remote: %{"peer" => "annex", "domain" => "work"}})
+    worker!.("adhoc-other", %{})
+    connect!()
+
+    assert {:ok, %{"ended" => %{"count" => 2}}} = ask(:get, "/workers/status")
+    one = &ask(:get, "/workers/status", %{"ticket_ref" => &1})
+
+    assert {:ok, %{"workers" => [%{"ticket" => "adhoc-other", "title" => "Trim"}]}} =
+             one.("adhoc-other")
+
+    refute_received {:called, "GET", "/peer/v1/agent/workers/status"}
+    assert Line.question(:get, "/workers/status", %{"start_id" => Ecto.UUID.generate()}) == nil
+    assert Line.question(:get, "/workers/read", %{"ticket_ref" => "adhoc-own"}) == nil
+
+    entry!(%{"may_ask_here" => false, "may_write_here" => true})
+    assert {:ok, %{"workers" => [%{"ticket" => "adhoc-own"}]}} = one.("adhoc-own")
+    assert one.("adhoc-other") == {:error, Instances.refusal("annex", :ask)}
+    assert ask(:get, "/workers/status") == {:error, Instances.refusal("annex", :ask)}
+
+    # A link that may do nothing here hears of no worker at all.
+    entry!(%{"may_call_here" => false})
+    params = %{"ticket_ref" => "adhoc-own"}
+    question = %{"kind" => "worker-status", "domain" => "work", "params" => params}
+    assert {422, body} = Line.answer("annex", question)
+    assert Jason.decode!(body)["error"] == Instances.refusal("annex", :ask)
+  end
+
+  @tag spec: ["ontic.platform.open_line", "ontic.tools.remote_workers"]
+  test "workers.status of a machine that is too old for it says to update that one", %{s: s} do
+    ctx = s.pm |> ToolsHelpers.session!(domain: :work) |> Context.for_session()
+    connects!()
+    stream!(["threads", "worker-sessions"])
+
+    assert {:error, why} = WorkerTools.call("workers.status", %{"instance" => "annex"}, ctx)
+    assert why =~ "annex runs an Ontic that cannot answer over the connection it opened."
+    assert why =~ "Update it there."
+    refute_received {:asked, _}
   end
 
   @tag spec: "ontic.platform.open_line"
