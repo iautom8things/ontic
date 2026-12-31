@@ -298,6 +298,38 @@ defmodule OnticWeb.LinkedTabsTest do
     assert has_element?(view, settings, "Agent settings")
   end
 
+  test "a decision to review and the facts lead to the thread's project on annex", c do
+    decision = %{subject: %{id: Ecto.UUID.generate(), name: "Two tubes"}, value_text: "Not one."}
+
+    fact = %{
+      id: Ecto.UUID.generate(),
+      ref: "f-1",
+      subject: "The tunnel",
+      predicate: "has",
+      value_text: "two tubes",
+      review: nil,
+      agent_changed: false
+    }
+
+    annex!(fn name ->
+      json = "triage-pm" |> Thread.load() |> RemoteTabs.json(name, :all)
+
+      if name == "ledger",
+        do: put_in(json, ["ledger", :decisions], [decision]),
+        else: %{json | "facts" => [fact]}
+    end)
+
+    {:ok, view, _html} = live(c.conn, @path)
+    tab!(view, "ledger")
+    row = "#ledger-decision-" <> decision.subject.id
+    there = "/instances/annex/projects/triage"
+    assert has_element?(view, "#{row} a[href='#{there}?tab=truth']", "Review decision")
+
+    tab!(view, "context")
+    assert has_element?(view, "#context-facts", "two tubes")
+    assert has_element?(view, "#context-facts-all[href='#{there}']", "Open memory")
+  end
+
   @tag spec: "ontic.web.threads.req.edge_commands"
   test "a linked thread has the commands at the right edge", c do
     annex!()

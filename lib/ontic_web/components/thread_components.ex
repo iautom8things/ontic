@@ -41,6 +41,37 @@ defmodule OnticWeb.ThreadComponents do
 
   ## Header
 
+  @doc "The way back from a helper's thread to the one that asked it, in the phone's header."
+  attr :parent, :map, required: true, doc: "its `name` and `path`"
+
+  def parent_back(assigns) do
+    ~H"""
+    <.link
+      patch={@parent.path}
+      id="thread-back"
+      class="-ml-1 flex min-h-(--o-hit) max-w-1/3 shrink-0 items-center gap-0.5 rounded-md pr-1.5 text-body font-semibold text-ink desk:hidden"
+    >
+      <.icon name="hero-chevron-left" class="size-5 shrink-0" />
+      <span class="truncate">{@parent.name}</span>
+    </.link>
+    """
+  end
+
+  @doc "Whose helper it is, in the desk's header, as a link to that thread."
+  attr :parent, :map, required: true, doc: "its `name` and `path`"
+
+  def parent_link(assigns) do
+    ~H"""
+    <.link
+      id="thread-parent"
+      patch={@parent.path}
+      class="flex min-w-0 font-semibold text-ink-2 hover:text-ink hover:underline max-desk:hidden"
+    >
+      <span class="truncate">Helper of {@parent.name}</span>
+    </.link>
+    """
+  end
+
   @doc """
   The thread header: on the phone the back link "Threads", or the parent
   agent's name on a helper's thread, which links back there on the desk
@@ -148,15 +179,7 @@ defmodule OnticWeb.ThreadComponents do
         </span>
       </.link>
       <%!-- A helper's thread goes back to its parent's, the way it came. --%>
-      <.link
-        :if={@thread && @thread.parent}
-        patch={@thread.parent.path}
-        id="thread-back"
-        class="-ml-1 flex min-h-(--o-hit) max-w-1/3 shrink-0 items-center gap-0.5 rounded-md pr-1.5 text-body font-semibold text-ink desk:hidden"
-      >
-        <.icon name="hero-chevron-left" class="size-5 shrink-0" />
-        <span class="truncate">{@thread.parent.name}</span>
-      </.link>
+      <.parent_back :if={@thread && @thread.parent} parent={@thread.parent} />
       <.agent_mark
         :if={@thread}
         id="thread-mark"
@@ -248,14 +271,7 @@ defmodule OnticWeb.ThreadComponents do
             />
           </span>
           <span :if={@thread && @thread.parent} aria-hidden="true" class="max-desk:hidden">·</span>
-          <.link
-            :if={@thread && @thread.parent}
-            id="thread-parent"
-            patch={@thread.parent.path}
-            class="flex min-w-0 font-semibold text-ink-2 hover:text-ink hover:underline max-desk:hidden"
-          >
-            <span class="truncate">Helper of {@thread.parent.name}</span>
-          </.link>
+          <.parent_link :if={@thread && @thread.parent} parent={@thread.parent} />
           <%!-- The phone's header has no room for the project: Threads goes back. --%>
           <span
             :if={@thread && @thread.record && @thread.project}

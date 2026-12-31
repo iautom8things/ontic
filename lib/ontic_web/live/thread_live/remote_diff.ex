@@ -54,7 +54,8 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
   def lines_json(thread, params, only \\ nil)
 
   def lines_json(thread, %{"path" => path} = params, only) when is_binary(path) do
-    limit = count(params["limit"], Diff.max_lines())
+    # What git answers is bounded in bytes, so each tap on more lines gets further.
+    limit = count(params["limit"], Diff.max_lines(), :infinity)
 
     with {:ok, root, listing} <-
            listing(thread, params, only, count(params["files"], Diff.max_files())) do
@@ -91,9 +92,9 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
     end
   end
 
-  defp count(text, default) do
+  defp count(text, default, most \\ @most) do
     case Integer.parse(to_string(text)) do
-      {n, ""} when n > 0 -> min(n, @most)
+      {n, ""} when n > 0 -> min(n, most)
       _other -> default
     end
   end

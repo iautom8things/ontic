@@ -66,7 +66,7 @@ defmodule OnticWeb.Components.ThreadContextComponents do
       assigns.live or (assigns.session != nil and assigns.session.status != :ended)
 
     settings_link = settings_link(assigns.linked, assigns.thread)
-    truth_href = !assigns.linked && project_truth_href(assigns.thread)
+    truth_href = project_truth_href(assigns.linked, assigns.thread)
 
     assigns =
       assign(assigns,
@@ -669,10 +669,14 @@ defmodule OnticWeb.Components.ThreadContextComponents do
 
   defp settings_link(_instance, _thread), do: nil
 
-  defp project_truth_href(%{project: %{slug: slug}}) when is_binary(slug),
+  # The page of a linked machine's project lists its facts on the Overview.
+  defp project_truth_href(nil, %{project: %{slug: slug}}) when is_binary(slug),
     do: "/projects/#{slug}?tab=truth"
 
-  defp project_truth_href(_), do: nil
+  defp project_truth_href(instance, %{project: %{slug: "" <> _ = slug}}),
+    do: Remote.project_path(instance, slug)
+
+  defp project_truth_href(_instance, _thread), do: nil
 
   defp commitment_lamp_kind(:failed), do: "stuck"
   defp commitment_lamp_kind(:blocked), do: "turn"

@@ -2271,6 +2271,35 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#thread-runs [data-slot=model]")
   end
 
+  @tag spec: "ontic.web.threads.req.linked_header"
+  test "a helper's thread says whose helper it is, and leads back there", %{conn: conn} do
+    annex!(put_in(page(), ["thread", "parent"], %{"slug" => "tunnel-pm", "name" => "Tunnel PM"}))
+    {view, stream} = open!(conn)
+    there = "/instances/annex/chat/tunnel-pm"
+    assert has_element?(view, "#thread-parent[href='#{there}']", "Helper of Tunnel PM")
+    assert has_element?(view, "#thread-back[href='#{there}']", "Tunnel PM")
+    refute has_element?(view, "#thread-back[href='/threads']")
+
+    # An older Ontic names none.
+    emit(stream, "page", page())
+    refute has_element?(view, "#thread-parent")
+    assert has_element?(view, "#thread-back[href='/threads']")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_lines"
+  test "a notice that a fresh session would help has the button, which goes to annex", c do
+    notice = %{text: "It went bad.", severity: :info, hand_off?: true}
+    stamped = %{seq: 1, at: DateTime.utc_now(), event: {:notice, notice}}
+    {_state, [line]} = ThreadLive.Remote.step(ThreadLive.Entries.new(), stamped)
+    assert line["hand_off"]
+
+    annex!(page())
+    {view, stream} = open!(c.conn)
+    emit(stream, "entries", %{"entries" => [line]})
+    view |> element("#entries button", "Hand off to a fresh session") |> render_click()
+    assert_receive {:posted, "/peer/v1/operator/threads/triage-pm/act/fresh", _body}
+  end
+
   @tag spec: "ontic.web.threads.req.thread_place"
   @tag spec: "ontic.web.threads.req.phone_nav"
   test "the header and Session info show annex and the folder it works in there", %{conn: conn} do

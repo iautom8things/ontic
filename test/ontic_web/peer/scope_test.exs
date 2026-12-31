@@ -1008,6 +1008,19 @@ defmodule OnticWeb.Peer.ScopeTest do
     refute is_map_key(targets, c.work.worker.ticket_ref)
   end
 
+  @tag spec: "ontic.web.threads.req.linked_header"
+  test "a helper's thread names whose it is, and not one that the link may not see", c do
+    path = "/peer/v1/operator/threads/#{c.work.helper.id}"
+    parent = fn -> json_response(call(:get, path), 200)["thread"]["parent"] end
+    allow!(["work"])
+    assert parent.() == %{"slug" => "oakfield-pm", "name" => "Oakfield PM"}
+
+    change!(c.work.session, agent_id: c.personal.agent.id)
+    assert parent.() == nil
+    allow!(["work", "personal"])
+    assert %{"name" => "Quillfeather PM"} = parent.()
+  end
+
   @tag spec: "ontic.workers.linked_card"
   test "the card of a worker tells a link with one domain nothing of the other", c do
     {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "personal"}, :personal)
