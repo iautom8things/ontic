@@ -182,7 +182,8 @@ defmodule OnticWeb.ThreadInfoTest do
 
   describe "a linked thread" do
     setup do
-      FleetStub.use_stub!(thread_backoff: [20])
+      # The stream of these threads never opens, and none of them waits for the next try.
+      FleetStub.use_stub!(thread_backoff: [60_000])
       id = "0193a0a0-0000-7000-8000-000000000001"
       on = %{"presence" => "working", "open" => true, "harness" => "claude", "domain" => "work"}
       row = %{"key" => "thread:" <> id, "slug" => id, "name" => "Restore test"}
