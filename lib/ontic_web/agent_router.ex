@@ -218,6 +218,7 @@ defmodule OnticWeb.AgentRouter do
     # ontic.tools.remote_conversations).
     get "/threads", AgentController, :list_threads, log: false
     post "/threads", AgentController, :open_thread, log: false
+    post "/threads/change", AgentController, :change_threads, log: false
     get "/sessions/:id", AgentController, :session, log: false
 
     # What waits, runs and ended here, and how full each login is

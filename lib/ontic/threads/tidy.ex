@@ -149,10 +149,10 @@ defmodule Ontic.Threads.Tidy do
   defp mine?({%Thread{project_id: "" <> _ = id}, _query}, %{project_id: id}), do: true
   defp mine?(target, session), do: own?(target, session)
 
-  # `look` is nil where nothing holds a settle back.
-  defp free(_target, nil), do: :ok
+  @doc "Whether `target` may be put away by `look/1`, which is nil where nothing holds it back."
+  def free(_target, nil), do: :ok
 
-  defp free(target, look) do
+  def free(target, look) do
     with :ok <- unpinned(row(target)),
          "" <> _ = why <- look.busy[key(target)] do
       {:error, "Left alone. " <> why}
@@ -165,14 +165,20 @@ defmodule Ontic.Threads.Tidy do
   defp row({thread, _query}), do: thread
   defp row(agent), do: agent
 
-  defp unpinned(%{pinned_at: nil}), do: :ok
-  defp unpinned(_row), do: {:error, "Left alone. It is pinned."}
+  @doc "Whether the locked row may be settled: a pin can have come since `look/1`."
+  def unpinned(%{pinned_at: nil}), do: :ok
+  def unpinned(_row), do: {:error, "Left alone. It is pinned."}
 
-  # What holds a settle back: why each busy thread and chat stays, by its key, and which
-  # ones hold a reply the owner has not read. A hold they snoozed still counts.
-  defp look("thread.unsettle"), do: nil
+  @doc "Whether a settle with `look` puts away a reply the owner has not read."
+  def unread?(_thread, nil), do: false
+  def unread?(%Thread{id: id}, look), do: {:thread, id} in look.unread
 
-  defp look("thread.settle") do
+  @doc """
+  What holds a settle back: why each busy thread and chat stays, by its key, and which
+  ones hold a reply the owner has not read. A hold they snoozed still counts. Nil for any
+  other action.
+  """
+  def look("thread.settle") do
     rows = Presence.threads(Agents.list(include_archived: true))
     held = MapSet.new(Presence.pending_holds(:all, Hold.waiting()), &elem(&1, 0))
     own = for %{key: key, presence: at} <- rows, text = why(at), into: %{}, do: {key, text}
@@ -186,6 +192,8 @@ defmodule Ontic.Threads.Tidy do
       unread: for(%{key: key, unread?: true} <- rows, into: MapSet.new(), do: key)
     }
   end
+
+  def look(_action), do: nil
 
   # The threads that started a worker which is not done, read from the worker rows: the
   # sidebar has none for a start that failed, and leaves a starter that asked for no word

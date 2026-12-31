@@ -60,6 +60,9 @@ defmodule OnticWeb.Peer.AgentController do
       The same `idempotency_key` from the same machine within 10 minutes
       answers what the first request did and opens nothing more, also when it
       comes before the first one is answered.
+    * `POST /peer/v1/agent/threads/change` - settles, unsettles, renames, archives or unarchives
+      the `threads` that the calling conversation opened here (ontic.tools.threads_there):
+      `action`, `title` for a rename, and `opener`, the key of its conversation.
     * `GET /peer/v1/agent/threads` - the threads here as `status.threads`
       lists them (ontic.tools.status_threads), filtered by `q`, `status`,
       `project`, `agent` and `limit`, as of now. A work key lists work
@@ -77,6 +80,7 @@ defmodule OnticWeb.Peer.AgentController do
   alias Ontic.Messages.OneDomain
   alias Ontic.Projects.Shared
   alias Ontic.ThreadGroups.Open
+  alias Ontic.Threads.Opened
   alias Ontic.Tools.{Conversations, ForLink}
   alias Ontic.Workers
   alias Ontic.Workers.Admission
@@ -416,6 +420,31 @@ defmodule OnticWeb.Peer.AgentController do
 
       answer ->
         json(conn, answer)
+    end
+  end
+
+  @changes ~w(thread.settle thread.unsettle thread.rename thread.archive thread.unarchive)
+
+  def change_threads(conn, params) do
+    keys = for key <- List.wrap(params["threads"]), is_binary(key), do: key
+    reached = if domain(conn) == :work, do: [:work], else: [:work, :personal]
+    only = Scope.one(conn)
+
+    with true <- params["action"] in @changes and keys != [],
+         [session] <- get_req_header(conn, "x-ontic-session"),
+         {:ok, session} <- Ecto.UUID.cast(session) do
+      from = %{
+        actor: actor(conn),
+        instance: conn.assigns.peer_name,
+        session_id: session,
+        conversation: text(params["opener"]),
+        domains: if(only, do: Enum.filter(reached, &(&1 == only)), else: reached)
+      }
+
+      json(conn, Opened.change(from, params["action"], keys, Map.take(params, ["title"])))
+    else
+      false -> reply(conn, {:error, "Name an action and the threads."})
+      _none -> reply(conn, {:error, "A valid sender session ID is required."})
     end
   end
 
