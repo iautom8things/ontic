@@ -5,8 +5,9 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
   use OnticWeb.ConnCase, async: true
 
   @moduletag :web_platform
-  # It asks some thousand questions.
-  @moduletag timeout: 180_000
+  # They ask some thousand questions. Each part asks some of them, so none keeps its rows from
+  # the other tests for long.
+  @parts 1..6
   @moduletag spec: "ontic.access.req.one_domain_link"
 
   import Ontic.ToolsHelpers, only: [put_env: 2, session!: 2]
@@ -422,9 +423,25 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
     Enum.filter([String.downcase(world.name) | ids], &String.contains?(body, &1))
   end
 
-  test "a list reads the same with a closed project here and without it", c do
+  for part <- @parts do
+    test "a list reads the same with a closed project here and without it, #{part}", c do
+      same_lists!(c, unquote(part))
+    end
+
+    test "to name a closed thing reads as to name nothing, and changes nothing, #{part}" do
+      same_as_nothing!(unquote(part))
+    end
+  end
+
+  # The routes of one of the parts.
+  defp of_part(routes, part) do
+    routes |> Enum.sort() |> Enum.drop(part - 1) |> Enum.take_every(Enum.count(@parts))
+  end
+
+  defp same_lists!(c, part) do
     reads = for {:get, path} <- routes(), do: path
     assert length(reads) > 30
+    reads = of_part(reads, part)
 
     read = fn ->
       for path <- reads,
@@ -451,14 +468,14 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
     assert differ == [], inspect(differ, limit: :infinity, printable_limit: 500, pretty: true)
   end
 
-  test "to name a closed thing reads as to name nothing, and changes nothing", _c do
+  defp same_as_nothing!(part) do
     closed = world!("Quillfeather#{System.unique_integer([:positive])}", :personal)
     n = names(closed)
     kept = fn -> for {_kind, %_{} = row} <- closed, do: Repo.reload!(row) end
     before = kept.()
 
     differ =
-      for {verb, path} <- routes(),
+      for {verb, path} <- of_part(routes(), part),
           {{asked, params}, i} <- path |> asks(n) |> Enum.with_index(),
           none = nowhere(),
           {other, others} = path |> asks(none) |> Enum.at(i),
