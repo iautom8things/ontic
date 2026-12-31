@@ -140,6 +140,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemoteAgent,
     RemoteArtifacts,
     RemoteLines,
+    RemoteMove,
     RemotePullRequests,
     RemoteTabs,
     RemoteUsage,
@@ -324,6 +325,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> Enum.map(&asked(&1, id))
       |> RemoteLines.with_started(only)
       |> RemoteActivity.scoped(id || (read.session && read.session.id), only || :all)
+      |> RemoteMove.with_cards(thread, only)
       |> Enum.flat_map(&json(&1, id))
 
     # A conversation that a fresh session began opens with the line that says so.
@@ -1067,6 +1069,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     what = if part = measures["part"], do: "a #{part}", else: "a chart or a widget"
     [entry |> shown_json("part", what) |> Map.put("ref", entry.ref.id) |> Map.merge(measures)]
   end
+
+  # An ask to move the thread, with its card (`RemoteMove.with_cards/3`).
+  def entry_json(%{type: :proposal, card: %{} = card}), do: [card]
 
   def entry_json(_entry), do: []
 
@@ -3111,6 +3116,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
   end
 
+  defp decode("move", json, instance), do: RemoteMove.decode(json, instance)
   defp decode("shown", json, instance), do: shown(json["kind"], json, instance)
   defp decode(_type, _json, _instance), do: nil
 
@@ -3984,6 +3990,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, socket |> put(info: false) |> act(act_name(socket, @acts[event]), body)}
   end
 
+  # The Move into project card (ontic.web.threads.req.linked_move).
+  def handle_event(event, %{"id" => id} = params, socket)
+      when event in ["accept_move", "decline_move", "retry_move"] do
+    pair = Map.take(params, ["pair"])
+    {:noreply, act(socket, event, Map.put(pair, "item", id))}
+  end
+
   def handle_event("remote_" <> action, %{"instance" => name, "ticket" => ref}, socket)
       when action in ~w(stop retry start_now dismiss) do
     with %{instance: ^name, ref: ^ref, down: false} = worker <- socket.assigns.remote.worker,
@@ -4738,6 +4751,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, socket |> read_tab() |> put_flash(:error, words)}
   end
 
+  # The card as it stands there now, also when the answer changed nothing.
+  def handle_async({:remote, :act, {_key, _name, _}}, {:ok, {:ok, %{"move" => json}}}, socket) do
+    entries = decoded([json], socket.assigns.remote.instance)
+    {:noreply, Enum.reduce(entries, socket, &redraw(&2, &1))}
+  end
+
   def handle_async({:remote, :act, {_key, "send_now", _}}, {:ok, {:ok, _sent}}, socket),
     do: {:noreply, socket}
 
@@ -4938,6 +4957,23 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def holds(_attention, _remote), do: []
 
+  # An ask to move this thread, whose card stands among the messages.
+  defp move_asked?(%{rows: rows}, %{instance: instance, slug: slug}) do
+    Enum.any?(
+      rows,
+      &match?(
+        %Row{
+          kind: :note,
+          source: :peer,
+          data: %{instance: ^instance, thread: %{slug: ^slug}, meta: %{in_thread?: true}}
+        },
+        &1
+      )
+    )
+  end
+
+  defp move_asked?(_attention, _remote), do: false
+
   # In the order they were asked, so a line stays where it is as they answer it.
   defp briefs(rows) do
     rows
@@ -5030,7 +5066,11 @@ defmodule OnticWeb.ThreadLive.Remote do
       voice: voice(remote.thread),
       # Not `presence`: the page holds that for a thread of this machine, and a value
       # equal to it would count as unchanged and never draw.
-      linked_presence: if(Enum.any?(holds, &asks?/1), do: :waiting, else: remote.presence),
+      linked_presence:
+        if(Enum.any?(holds, &asks?/1) or move_asked?(assigns.attention, remote),
+          do: :waiting,
+          else: remote.presence
+        ),
       running: remote.status in [:running, :waiting],
       permission?: remote.thread.permission != nil,
       files?: "files" in (remote.thread[:takes] || []),
@@ -5397,10 +5437,11 @@ defmodule OnticWeb.ThreadLive.Remote do
                     entry={entry}
                     thread={@voice}
                   />
+                  <ObjectComponents.move_card :if={entry.type == :proposal} entry={entry} />
                   <.waiting :if={waits?(entry)} entry={entry} thread={@voice} />
                   <.entry
                     :if={
-                      entry.type not in [:remote_run, :pull_request, :not_shown] and
+                      entry.type not in [:remote_run, :pull_request, :not_shown, :proposal] and
                         not waits?(entry)
                     }
                     entry={entry}

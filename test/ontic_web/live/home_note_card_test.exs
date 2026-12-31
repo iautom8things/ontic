@@ -139,6 +139,36 @@ defmodule OnticWeb.HomeNoteCardTest do
     assert_receive {:asked, "settle"}, 2_000
   end
 
+  @tag spec: "ontic.web.threads.req.linked_move"
+  test "a linked machine's ask to move a thread opens its thread, with no Got it", %{conn: conn} do
+    FleetStub.use_stub!()
+    id = Ecto.UUID.generate()
+
+    ask = %{
+      "id" => "item-2",
+      "group" => "decide",
+      "kind" => "note",
+      "title" => "Move this thread into Shed",
+      "thread" => id,
+      "detail" => %{"in_thread" => true}
+    }
+
+    snapshot = %{
+      "waiting" => [ask],
+      "workers" => [],
+      "projects" => [],
+      "agents" => [],
+      "capabilities" => %{"home_actions" => true}
+    }
+
+    FleetStub.online!("annex", snapshot, fn conn -> Req.Test.json(conn, %{}) end)
+    view = home(conn)
+    card = "#object-peer-annex--item-2"
+    assert has_element?(view, card <> "-open[href='/instances/annex/chat/#{id}']", "Open thread")
+    refute has_element?(view, card <> "-settle")
+    refute has_element?(view, card <> "-note")
+  end
+
   @tag spec: "ontic.attention.flagged_list"
   @tag spec: "ontic.attention.shared_once"
   test "flagged tickets of linked machines stand once in the quiet list, and each takes what its release knows",

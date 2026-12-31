@@ -216,7 +216,7 @@ defmodule Ontic.Fleet.Remote do
   Ask for the question on a ticket where its snapshot says `flags`, else Mark
   handled, Restore
   only on a change it undoes, Settle on a handover row only where its
-  machine takes Skip, Approve there only with the sources it approves, Keep
+  machine takes Skip, nothing on a note that its thread answers, Approve there only with the sources it approves, Keep
   and Combine only on a conflict that came with its two sides, which takes no
   Settle, Settle on a proposal only where its machine takes Skip or a
   Scribe note came with its text, and only Deny on a row that came without the detail its decisions need. A routine without its detail offers none,
@@ -240,6 +240,7 @@ defmodule Ontic.Fleet.Remote do
         decision != "keep_watch" or data.watch.status == :paused,
         decision != "send_again" or match?(%{tell: "failed"}, data.said),
         decision != "save" or not data.waiting.changed?,
+        kind != :note or data.meta[:in_thread?] != true,
         kind != :handover or offers_step?(decision, data.meta),
         kind != :conflict or offers_side?(decision, data.meta[:conflict]),
         kind != :proposal or decision != "settle" or is_binary(data[:note]) or
@@ -738,6 +739,7 @@ defmodule Ontic.Fleet.Remote do
       restart?: detail["restart"] == true,
       routine: routine_facts(detail["routine"]),
       skip?: detail["skip"] == true,
+      in_thread?: detail["in_thread"] == true,
       sources: sources(detail["sources"]),
       conflict: conflict(detail["conflict"]),
       changes: changes(detail["changes"])

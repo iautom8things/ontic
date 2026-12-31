@@ -22,7 +22,7 @@ defmodule OnticWeb.ThreadLive.Act do
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
-  alias OnticWeb.ThreadLive.{PlaceAct, RemoteTabs, Thread}
+  alias OnticWeb.ThreadLive.{PlaceAct, RemoteMove, RemoteTabs, Thread}
 
   @record_acts ~w(rename suggest_name restore_name settle unsettle snooze wake archive unarchive)
   # What an agent's own chat can do too, as its row on the left rail.
@@ -272,6 +272,11 @@ defmodule OnticWeb.ThreadLive.Act do
     end
   end
 
+  # The Move into project card (ontic.web.threads.req.linked_move).
+  def run(%Thread{} = thread, name, params, domains)
+      when name in ["accept_move", "decline_move", "retry_move"],
+      do: RemoteMove.run(thread, name, params, only(domains))
+
   def run(%Thread{record: %Record{id: id}}, name, params, _domains) do
     # The page may hold an older copy than the one another page saved.
     case Threads.get(id) do
@@ -447,6 +452,16 @@ defmodule OnticWeb.ThreadLive.Act do
       # Read on a linked machine, where "this machine" would be another one.
       "reason" => row.reason && String.replace(row.reason, "this machine", Ontic.Instances.name())
     }
+
+  # The one domain a link serves, or nil for one with both.
+  defp only(domains) when is_list(domains) do
+    case Enum.uniq(domains) do
+      [domain] -> domain
+      _both -> nil
+    end
+  end
+
+  defp only(:all), do: nil
 
   defp offered?(_thread, _domain, :all), do: true
   # The login a thread runs on opens nothing more to a link with one domain.

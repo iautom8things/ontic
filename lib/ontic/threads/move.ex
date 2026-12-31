@@ -214,8 +214,13 @@ defmodule Ontic.Threads.Move do
 
   def decline(%Item{kind: @kind, status: :open} = item) do
     case Pending.settle(:owner, item.id, @stayed) do
-      {:ok, item} -> {:ok, item}
-      {:error, _} -> {:error, "This ask was already answered."}
+      {:ok, item} ->
+        # Each open page of the thread draws the card again, on a linked machine too.
+        Threads.changed(item.refs["thread_id"])
+        {:ok, item}
+
+      {:error, _} ->
+        {:error, "This ask was already answered."}
     end
   end
 

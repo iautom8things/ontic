@@ -140,7 +140,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, Lineage, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
-  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteLines, RemoteUsage}
+  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteLines, RemoteMove, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.{UpdateComponents, WorkerCards}
 
@@ -620,6 +620,10 @@ defmodule OnticWeb.Peer.OperatorController do
     with %Thread{} = thread <- load_thread(conn, slug) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Thread.topic(thread))
       Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
+
+      if thread.record,
+        do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Threads.topic(thread.record.id))
+
       side = if not opened?(conn), do: side_chat(thread)
       since = DateTime.utc_now()
       before = Runtime.lookup(thread.key)
@@ -684,7 +688,8 @@ defmodule OnticWeb.Peer.OperatorController do
             usage: read_usage(conn, thread),
             starts: [],
             limit: limit(params["limit"]),
-            reroutes: reroutes(conn, id)
+            reroutes: reroutes(conn, id),
+            moves: RemoteMove.open(page["entries"])
           }
 
           # A write that fails says that the reading machine hung up. The plug still owes a conn.
@@ -774,9 +779,12 @@ defmodule OnticWeb.Peer.OperatorController do
         {lines, starts} = started |> List.wrap() |> RemoteLines.settle(Scope.one(conn))
         s = %{s | state: state, starts: starts ++ s.starts}
         s = if asked_helper?(state, stamped), do: put_waits(conn, s), else: s
+        asked = RemoteMove.start(state, stamped, id)
 
         with {:ok, conn} <- maybe_dropped(conn, Entries.dropped(stamped)),
              {:ok, conn, s} <- maybe_entries(conn, s, changed ++ lines),
+             # A new ask replaces the one before it, whose card says so.
+             {:ok, conn, s} <- if(asked, do: maybe_moves(conn, s, [asked]), else: {:ok, conn, s}),
              {:ok, conn, s} <- maybe_live(conn, s),
              {:ok, conn, s} <- maybe_plan(conn, s),
              {:ok, conn, s} <- maybe_thought(conn, s),
@@ -890,14 +898,20 @@ defmodule OnticWeb.Peer.OperatorController do
         end
 
       {:thread, _topic, :switched} ->
-        case Thread.load(s.thread.slug) do
-          %Thread{} = thread ->
-            s = %{s | usage: read_usage(conn, thread)}
-            emit_thread(conn, s, thread, RemoteThread.session(thread, id))
+        with {:ok, conn, s} <- maybe_moves(conn, s) do
+          case Thread.load(s.thread.slug) do
+            %Thread{} = thread ->
+              s = %{s | usage: read_usage(conn, thread)}
+              emit_thread(conn, s, thread, RemoteThread.session(thread, id))
 
-          nil ->
-            follow(conn, s)
+            nil ->
+              follow(conn, s)
+          end
         end
+
+      # An ask to move the thread was answered, or the worktree of its move is made.
+      {:thread_tucked, _id} ->
+        with {:ok, conn, s} <- maybe_moves(conn, s), do: follow_record(conn, s)
 
       # The owner allowed one of their MCP servers in this thread, or took that back.
       {:session, ^id, :own_servers} when is_binary(id) ->
@@ -1125,6 +1139,20 @@ defmodule OnticWeb.Peer.OperatorController do
       {:ok, conn} -> {:ok, conn, %{s | facts: facts, live: live}}
       {:error, _closed} -> conn
     end
+  end
+
+  # The cards that ask to move the thread, each when it changed, with those of the asks `new`.
+  defp maybe_moves(conn, s, new \\ [])
+  defp maybe_moves(conn, %{moves: moves} = s, []) when moves == %{}, do: {:ok, conn, s}
+
+  defp maybe_moves(conn, %{moves: moves} = s, new) do
+    cards =
+      s.thread.slug
+      |> Thread.load()
+      |> RemoteMove.cards(Map.keys(moves) ++ new, Scope.one(conn))
+
+    changed = Enum.reject(cards, &(&1 == moves[&1["item"]]))
+    maybe_entries(conn, %{s | moves: RemoteMove.open(cards)}, changed)
   end
 
   # The entries of a reply the program took back.
@@ -2213,6 +2241,8 @@ defmodule OnticWeb.Peer.OperatorController do
       "restore" => kind == :agent_changed and not is_binary(item.refs["fact_id"]),
       "restart" => kind == :agent_changed and outdated?(item.refs["agent_id"]),
       "skip" => kind == :handover,
+      # The thread's own card answers it (ontic.web.threads.req.linked_move).
+      "in_thread" => item.kind == :thread_move,
       "sources" => sources_json(item),
       "conflict" => conflict_json(item),
       "changes" => changes_json(item),
