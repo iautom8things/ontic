@@ -13,8 +13,8 @@ defmodule OnticWeb.CommandSheet do
   With `at`, what a linked machine offers (`OnticWeb.LinkedScheduleEdits.choices/1`), the command
   is one there. It is saved and deleted over the link, and the answer is
   `{:saved_there, machine, words}` or `{:deleted_there, machine, routine}`. Its environment holds
-  names alone, since the values stay on that machine, and it has no Test here. A new command can
-  move between the machines in the form.
+  names alone, since the values stay on that machine. A new command can move between the machines
+  in the form. Test runs the draft on that machine, and the form asks once a second how it goes.
 
   Test runs the draft as it stands, saved or not, and shows how it went above the
   buttons, so the command and its error are on the screen together. The finished
@@ -47,6 +47,8 @@ defmodule OnticWeb.CommandSheet do
   @id "command-sheet"
   @new_cron "30 8 * * 1-5"
   @test_lines 20
+  @look_ms 1_000
+  @look_again_ms 5_000
 
   @fields ~w(name script folder environment time_limit_minutes retries retry_minutes
              agent_id instruction delivery domain)
@@ -321,6 +323,24 @@ defmodule OnticWeb.CommandSheet do
 
   ## Test
 
+  def handle_event("test", _params, %{assigns: %{test: {:starting, _left}}} = socket),
+    do: {:noreply, socket}
+
+  def handle_event("test", _params, %{assigns: %{at: %{name: name}} = assigns} = socket) do
+    asked = {assigns.routine && assigns.routine.id, changed(assigns)}
+    # Says to the start that nobody waits for it any more.
+    left = :atomics.new(1, [])
+
+    {:noreply,
+     socket
+     |> assign(test: {:starting, left})
+     |> start_async({:test_there, name, draft(assigns)}, fn ->
+       with {:ok, %{pass: pass}} = started <- LinkedScheduleEdits.test(name, asked) do
+         if :atomics.get(left, 1) == 1, do: LinkedScheduleEdits.stop(name, pass), else: started
+       end
+     end)}
+  end
+
   def handle_event("test", _params, socket) do
     draft = draft(socket.assigns)
     opts = if routine = socket.assigns.routine, do: [routine_id: routine.id], else: []
@@ -345,6 +365,11 @@ defmodule OnticWeb.CommandSheet do
     end
   end
 
+  def handle_event("stop_test", _params, %{assigns: %{test: %{pass: _there}}} = socket) do
+    {:noreply,
+     socket |> stop_test() |> update(:test, &put_in(&1.run.stop_requested_at, DateTime.utc_now()))}
+  end
+
   def handle_event("stop_test", _params, socket), do: {:noreply, stop_test(socket)}
 
   @impl Phoenix.LiveComponent
@@ -365,13 +390,59 @@ defmodule OnticWeb.CommandSheet do
 
   def handle_async({:choices, _name}, _result, socket), do: {:noreply, socket}
 
+  def handle_async({:test_there, name, draft}, result, %{assigns: %{machine: name}} = socket) do
+    case result do
+      {:ok, {:ok, told}} ->
+        test = Map.merge(told, %{at: name, draft: draft, said: nil, path: nil, note: nil})
+        {:noreply, socket |> assign(test: test) |> tested_there(told)}
+
+      {:ok, {:refused, {:fields, errors}}} ->
+        {:noreply,
+         socket |> assign(test: nil) |> refuse(with_errors(socket.assigns.form.source, errors))}
+
+      {:ok, {:refused, {:secret, _field, text}}} ->
+        {:noreply, assign(socket, test: {:refused, text})}
+
+      {:ok, {_refused, why}} when is_binary(why) ->
+        {:noreply, assign(socket, test: {:refused, why})}
+
+      {:ok, {:refused, {:refused, why}}} ->
+        {:noreply, assign(socket, test: {:refused, why})}
+
+      {:exit, _why} ->
+        {:noreply, assign(socket, test: {:refused, "Ontic could not ask #{name}."})}
+    end
+  end
+
+  def handle_async({:test_there, _name, _draft}, _result, socket), do: {:noreply, socket}
+
+  def handle_async({:look_there, pass}, result, %{assigns: %{test: %{pass: pass}}} = socket) do
+    case result do
+      {:ok, {:ok, told}} ->
+        {:noreply, tested_there(socket, told)}
+
+      {:ok, {:gone, why}} ->
+        {:noreply, assign(socket, test: {:refused, why})}
+
+      no_answer ->
+        name = socket.assigns.test.at
+        why = with {:ok, {:error, why}} <- no_answer, do: why, else: (_ -> "It did not answer.")
+
+        look_later(pass, @look_again_ms)
+        note = "#{why} The test can still be running on #{name}. Ontic asks again."
+        {:noreply, update(socket, :test, &%{&1 | note: note})}
+    end
+  end
+
+  def handle_async({:look_there, _pass}, _result, socket), do: {:noreply, socket}
+
   def handle_async({:save_there, name}, result, socket) do
     socket = assign(socket, saving?: false)
 
     case result do
       {:ok, {:ok, saved}} ->
         words = "On #{name}: " <> saved_words(saved, socket.assigns.running? && %Run{})
-        {:noreply, tell(socket, {:saved_there, name, words})}
+        {:noreply, socket |> stop_test() |> tell({:saved_there, name, words})}
 
       {:ok, {:refused, {:fields, errors}}} ->
         {:noreply, refuse(socket, with_errors(socket.assigns.form.source, errors))}
@@ -411,6 +482,8 @@ defmodule OnticWeb.CommandSheet do
 
   defp pick_machine(socket, "") do
     socket
+    |> stop_test()
+    |> assign(test: nil, tests: [])
     |> assign(machine: "", at: nil, note: nil, agents: socket.assigns.here, saving?: false)
     |> assign(both_domains?: both_domains?(nil), starts_with: Environment.base(), folder: nil)
     |> redraft(%{"agent_id" => ""}, :keep)
@@ -424,7 +497,7 @@ defmodule OnticWeb.CommandSheet do
 
     socket
     |> stop_test()
-    |> assign(test: nil, saving?: true)
+    |> assign(test: nil, tests: [], saving?: true)
     |> assign(machine: name, at: at, note: nil, agents: [], refusal: nil)
     |> assign(both_domains?: false, starts_with: [], folder: nil)
     |> redraft(%{"agent_id" => ""}, :keep)
@@ -482,6 +555,7 @@ defmodule OnticWeb.CommandSheet do
 
   # A change makes "It worked" untrue. An error stays while they fix it.
   defp outdated(%{run: run} = test), do: if(Run.state(run) != :ok, do: test)
+  defp outdated({:starting, _left} = test), do: test
   defp outdated(_refused), do: nil
 
   defp change(%{at: nil} = assigns, routine),
@@ -564,13 +638,8 @@ defmodule OnticWeb.CommandSheet do
   # Only what they changed goes there. So the folder and the environment, which can cross
   # shortened, stay as they are unless somebody types in them.
   defp save(%{assigns: %{at: %{name: name}, routine: routine} = assigns} = socket, opts) do
-    attrs = attrs(assigns)
-    was = if routine, do: attrs(%{assigns | params: params(routine)}), else: %{}
-
-    changed =
-      Map.reject(attrs, fn {field, value} ->
-        routine != nil and String.replace(value || "", "\r\n", "\n") == (was[field] || "")
-      end)
+    changed = changed(assigns)
+    opts = [{:tests, assigns.tests} | opts]
 
     socket
     |> assign(saving?: true, refusal: nil, secret: nil)
@@ -592,6 +661,16 @@ defmodule OnticWeb.CommandSheet do
       {:ok, saved} -> socket |> stop_test() |> tell({:saved, saved})
       {:error, reason} -> refuse(socket, reason)
     end
+  end
+
+  defp changed(%{routine: nil} = assigns), do: attrs(assigns)
+
+  defp changed(%{routine: routine} = assigns) do
+    was = attrs(%{assigns | params: params(routine)})
+
+    Map.reject(attrs(assigns), fn {field, value} ->
+      String.replace(value || "", "\r\n", "\n") == (was[field] || "")
+    end)
   end
 
   defp refuse(socket, %Ecto.Changeset{} = changeset) do
@@ -631,6 +710,9 @@ defmodule OnticWeb.CommandSheet do
       else: socket
   end
 
+  defp heard(%{assigns: %{test: %{pass: pass, at: name}}} = socket, {:look_there, pass}),
+    do: start_async(socket, {:look_there, pass}, fn -> LinkedScheduleEdits.look(name, pass) end)
+
   defp heard(socket, _other), do: socket
 
   defp testing?(%{assigns: %{test: %{run: %{id: id}}}}, id), do: true
@@ -648,16 +730,38 @@ defmodule OnticWeb.CommandSheet do
     end
   end
 
+  # A linked machine sends no word of its own, so the form asks again while the run goes on.
+  defp tested_there(%{assigns: %{test: test}} = socket, %{pass: pass, run: run, tail: tail}) do
+    if Run.open?(run), do: look_later(pass, @look_ms)
+    ended = if Run.open?(run), do: [], else: [pass]
+    test = %{test | run: run, tail: tail, said: said(test.draft, run), note: nil}
+    assign(socket, test: test, tests: Enum.uniq(ended ++ socket.assigns.tests))
+  end
+
+  defp look_later(pass, ms),
+    do: send_update_after(__MODULE__, [id: @id, heard: {:look_there, pass}], ms)
+
   # What the run would have told, had it been no test.
   defp said(%Routine{agent_id: nil}, %Run{result: text}), do: if(text not in [nil, ""], do: text)
   defp said(%Routine{} = draft, run), do: if(Run.state(run) == :ok, do: Tell.preview(draft, run))
+
+  defp stop_test(%{assigns: %{test: %{pass: pass, at: name, run: run}}} = socket),
+    do: if(Run.open?(run), do: ask_stop(socket, name, pass), else: socket)
 
   defp stop_test(%{assigns: %{test: %{run: run}}} = socket) do
     if Run.open?(run), do: CommandRoutines.stop(run.id, :owner)
     socket
   end
 
+  defp stop_test(%{assigns: %{test: {:starting, left}}} = socket) do
+    :atomics.put(left, 1, 1)
+    socket
+  end
+
   defp stop_test(socket), do: socket
+
+  defp ask_stop(socket, name, pass),
+    do: start_async(socket, {:look_there, pass}, fn -> LinkedScheduleEdits.stop(name, pass) end)
 
   defp tail(run), do: Log.tail(run, @test_lines)
 
@@ -715,9 +819,15 @@ defmodule OnticWeb.CommandSheet do
               machines={@machines}
               note={@note}
             />
-            <p :if={@routine && @at} id="command-there" class="text-meta text-ink-2">
-              It runs on {@at.name}, in that machine's time. Test works in the Ontic there. Here, save it
-              and use Run now.
+            <p
+              :if={@at && (@routine || @at[:tests?] == false)}
+              id="command-there"
+              class="text-meta text-ink-2"
+            >
+              It runs on {@at.name}, in that machine's time.
+              <span :if={@at[:tests?] == false}>
+                {@at.name} needs an update before Test works from here. Until then, save it and use Run now.
+              </span>
             </p>
 
             <.what_runs
@@ -827,8 +937,9 @@ defmodule OnticWeb.CommandSheet do
           <div id="command-foot" class="shrink-0 border-t border-line">
             <.leave_note :if={@leaving?} target={@myself} />
             <.test_tray
-              :if={!@leaving? && !@blank? && !@at}
+              :if={!@leaving? && !@blank? && tests?(@at)}
               test={@test}
+              there={@at && @at.name}
               agent={@agent}
               target={@myself}
             />
@@ -856,13 +967,16 @@ defmodule OnticWeb.CommandSheet do
                 Cancel
               </.button>
               <.button
-                :if={!@at}
+                :if={tests?(@at)}
                 id="command-test-run"
                 type="button"
                 phx-click="test"
                 phx-target={@myself}
                 phx-disable-with="Starting"
-                disabled={@blank? || match?(%{run: %{finished_at: nil}}, @test)}
+                disabled={
+                  @blank? || match?({:starting, _left}, @test) ||
+                    match?(%{run: %{finished_at: nil}}, @test)
+                }
               >
                 Test
               </.button>
@@ -882,6 +996,9 @@ defmodule OnticWeb.CommandSheet do
     </div>
     """
   end
+
+  defp tests?(nil), do: true
+  defp tests?(at), do: at[:tests?] == true and at.why_not == nil
 
   # A phone would capitalize a command and correct its spelling.
   defp verbatim, do: %{autocapitalize: "off", autocorrect: "off", spellcheck: "false"}
@@ -1125,13 +1242,22 @@ defmodule OnticWeb.CommandSheet do
   ## Test
 
   attr :test, :any, required: true
+  attr :there, :string, default: nil, doc: "the linked machine that it runs on"
   attr :agent, :any, required: true
   attr :target, :any, required: true
 
   defp test_tray(%{test: nil} = assigns) do
     ~H"""
     <p id="command-test" class="px-4 pt-3 text-meta text-graphite">
-      Test really runs it once, now, with the same bare environment as at night.
+      Test really runs it once, now{@there && ", on #{@there}"}, with the same bare environment as at night.
+    </p>
+    """
+  end
+
+  defp test_tray(%{test: {:starting, _left}} = assigns) do
+    ~H"""
+    <p id="command-test" role="status" class="px-4 pt-3 text-body-sm text-ink">
+      <.lamp kind="live" variant={:text} size="body">Starting it on {@there}</.lamp>
     </p>
     """
   end
@@ -1170,18 +1296,19 @@ defmodule OnticWeb.CommandSheet do
           Stop
         </.button>
       </div>
+      <p :if={@test[:note]} id="command-test-note" class="text-body-sm text-ink-2">{@test.note}</p>
       <.said :if={@state == :ok} agent={@agent} text={@test.said} />
       <.missing_program
         :if={@state == :failed && @run.exit_code == 127}
         folders={@run.exit_code |> exit_words(@test.path) |> elem(1)}
       />
-      <.test_log :if={@state != :ok} run={@run} tail={@test.tail} />
+      <.test_log :if={@state != :ok} run={@run} tail={@test.tail} there={@there != nil} />
       <.fold
         :if={@state == :ok && @test.tail.text != ""}
         id="command-test-printed"
         label="What it printed"
       >
-        <.test_log run={@run} tail={@test.tail} />
+        <.test_log run={@run} tail={@test.tail} there={@there != nil} />
       </.fold>
     </section>
     """
@@ -1189,6 +1316,7 @@ defmodule OnticWeb.CommandSheet do
 
   attr :run, Run, required: true
   attr :tail, :map, required: true
+  attr :there, :boolean, default: false
 
   defp test_log(assigns) do
     ~H"""
@@ -1196,6 +1324,7 @@ defmodule OnticWeb.CommandSheet do
       id="command-test-log"
       run={@run}
       tail={@tail}
+      path?={not @there}
       following?={Run.open?(@run)}
       class="[&_[data-log-box]]:max-h-36 desk:[&_[data-log-box]]:max-h-56"
     />
