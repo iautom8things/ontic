@@ -44,7 +44,9 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
 
   @doc """
   The logins of the linked machine `instance`, each account once, as the toolbar's
-  rings and the Usage panel draw them, one with no numbers with an `error` and so without a ring: the one a thread there `runs` on first, whatever
+  rings and the Usage panel draw them, one with no numbers with an `error` and so without a
+  ring. The other logins of a program that gives no numbers at all are left out, as in
+  `Ontic.Logins.windows/1`: the one a thread there `runs` on first, whatever
   its domain, then the others under `wall` (`OnticWeb.DomainFocus.wall/1`). `sent`
   is what `instance` sent on the thread's stream, if anything.
   """
@@ -60,9 +62,11 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
            else: (_other_login -> nil)
 
     all = Enum.reject([stream | Logins.here() ++ linked], &is_nil/1)
+    there = Enum.filter(all, &(&1.machine == instance))
+    measured = for login <- there, login.usage || Logins.newest(login.key, all), do: login.harness
 
-    all
-    |> Enum.filter(&(&1.machine == instance))
+    there
+    |> Enum.filter(&(&1.harness in measured or Logins.pair(&1) == pair))
     |> Enum.uniq_by(&Logins.pair/1)
     |> Enum.filter(&(Logins.pair(&1) == pair or Quota.in_focus?(&1, wall)))
     |> Enum.sort_by(&(Logins.pair(&1) != pair))

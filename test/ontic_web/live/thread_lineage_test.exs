@@ -310,8 +310,13 @@ defmodule OnticWeb.ThreadLineageTest do
         Map.merge(native, %{"kind" => "subagent", "summary" => "Nine rows.", "tool_uses" => 4})
 
       json = %{"completed" => [gone], "total" => 1, "waiting" => [], "native" => [native]}
+      helper = %{"id" => id <> "4", "label" => "Reads the log", "harness" => "codex"}
+      helper = Map.merge(helper, %{"runs" => "GPT-6.3 Astra", "presence" => "working"})
 
-      FleetStub.online!("annex", c.snapshot, fn call ->
+      snapshot =
+        update_in(c.snapshot, ["agents", Access.at(0)], &Map.put(&1, "helpers", [helper]))
+
+      FleetStub.online!("annex", snapshot, fn call ->
         cond do
           call.request_path =~ ~r{/lineage\z} ->
             Req.Test.json(call, json)
@@ -331,7 +336,10 @@ defmodule OnticWeb.ThreadLineageTest do
       child = "#lineage-running [data-lineage='annex:thread:#{id}3']"
       wait_for(view, child, "Opus 5.5 · High")
       wait_for(view, child, "Reading notes.md")
-      assert has_element?(view, "#{child} [data-instance=annex]")
+      # The header names the machine, so a row of the same one does not.
+      refute has_element?(view, "#{child} [data-instance]")
+      helper = "#lineage-running [data-lineage='annex:helper:#{id}4']"
+      wait_for(view, helper, "Reading notes.md")
       wait_for(view, "#lineage-completed-toggle", "Show 1 completed")
 
       refute has_element?(view, "#lineage-native", "Nine rows.")

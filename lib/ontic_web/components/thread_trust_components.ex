@@ -1584,7 +1584,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   attr :answers, :map,
     default: %{},
-    doc: "what names a linked hold to the answer dialog (`QuickAct.open_tokens/2`), by its ref"
+    doc: "how each linked hold is answered from here (`OnticWeb.ThreadLive.Remote`), by its ref"
 
   attr :now, :any, required: true
 
@@ -1593,6 +1593,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       assigns.ledger ||
         %{proposals: [], holds: [], hold_workers: %{}, commitments: [], decisions: []}
 
+    # What they just answered over the link leaves the list as here, before that machine is read again.
+    l = %{l | holds: Enum.reject(l.holds, &(assigns.answers[&1.ref] == :answered))}
     hold_workers = Map.merge(l[:hold_workers] || %{}, assigns.hold_workers || %{})
 
     g =
@@ -1724,7 +1726,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
               worker={@hold_workers[hold.session_id]}
               who={who_name(@thread)}
               linked={@linked}
-              token={@answers[hold.ref]}
+              answer={@answers[hold.ref]}
             />
           </div>
           <div :for={prop <- @l.proposals} id={"ledger-proposal-" <> prop.id} class="min-w-0">
@@ -2011,10 +2013,27 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   attr :worker, :map, default: nil
   attr :who, :string, default: "The agent", doc: "the thread's agent, by name"
   attr :linked, :string, default: nil
-  attr :token, :string, default: nil
+  attr :answer, :map, default: nil
 
-  # The answer dialog decides a linked machine's waiting items, with its own check of what was
-  # read. Home has those that this machine was not sent whole.
+  # A linked machine's item is drawn and answered as one of this machine, from what the snapshot
+  # sent. Home has those that this machine was not sent whole.
+  defp ledger_hold_card(%{linked: "" <> _, answer: %{row: row}} = assigns) do
+    hold = row.data.hold
+
+    assigns
+    |> assign(
+      linked: nil,
+      hold: %{hold | id: assigns.hold.id},
+      ref: OnticWeb.ObjectComponents.hold_ref(hold, assigns.linked),
+      remote: %{
+        id: row.id,
+        instance: assigns.linked,
+        thread: Remote.in_place(row).data[:thread]
+      }
+    )
+    |> ledger_hold_card()
+  end
+
   defp ledger_hold_card(%{linked: "" <> _} = assigns) do
     hold = assigns.hold
     title = if hold.kind in [:decision_ask, :routine_proposal], do: hold_row_title(hold)
@@ -2069,15 +2088,6 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         />
       </:body>
       <:actions
-        :if={@token}
-        id={"ledger-hold-answer-" <> @hold.id}
-        aria-haspopup="dialog"
-        phx-click={OnticWeb.QuickAct.open_tokens([@token], "ledger-hold-answer-" <> @hold.id)}
-      >
-        Review
-      </:actions>
-      <:actions
-        :if={!@token}
         id={"ledger-hold-home-" <> @hold.id}
         intent={:tertiary}
         navigate="/"
@@ -2099,7 +2109,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             non_empty(Map.get(hold, :target)) ||
             non_empty(Map.get(hold, :ref)) ||
             "Decision needed",
-        ref: non_empty(Map.get(hold, :ref)),
+        ref: card_ref(assigns),
         question: About.words(non_empty(payload["question"] || payload[:question]), hold),
         impact: About.words(non_empty(payload["impact"] || payload[:impact]), hold),
         recommendation: non_empty(payload["recommendation"] || payload[:recommendation]),
@@ -2131,7 +2141,13 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           id={"ledger-decision-ask-#{@hold.id}-question"}
           text={@question}
         />
-        <OnticWeb.ObjectComponents.about_tiles id={"ledger-decision-ask-" <> @hold.id} hold={@hold} />
+        <OnticWeb.ObjectComponents.about_tiles
+          id={"ledger-decision-ask-" <> @hold.id}
+          hold={@hold}
+          remote={@answer && @remote.id}
+          instance={@answer && @remote.instance}
+          down={off?(@answer)}
+        />
         <.agent_words
           :if={@impact}
           id={"ledger-decision-ask-#{@hold.id}-impact"}
@@ -2144,14 +2160,15 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         <OnticWeb.Components.OwnWords.own_words
           id={"ledger-dec-" <> @hold.id}
           hold={@hold}
+          remote={@answer && @remote.id}
+          thread={@answer && @remote.thread}
         />
+        <.answer_note answer={@answer} id={@hold.id} />
         <div :if={@options != []} class="mt-1 flex flex-wrap gap-2">
           <.button
             id={"ledger-dec-send-" <> @hold.id}
             size="sm"
-            phx-click="answer_decision_ask"
-            phx-value-id={@hold.id}
-            phx-value-choice=""
+            {choose(assigns, "")}
             data-send-words
           >
             Send as my answer
@@ -2161,9 +2178,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             id={"ledger-dec-opt-#{@hold.id}-#{idx}"}
             size="sm"
             intent={option_intent(@options, @recommendation, opt.label)}
-            phx-click="answer_decision_ask"
-            phx-value-id={@hold.id}
-            phx-value-choice={opt.label}
+            {choose(assigns, opt.label)}
           >
             {opt.label}
           </.button>
@@ -2172,8 +2187,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <:actions
         id={"ledger-dec-deny-" <> @hold.id}
         intent={:tertiary}
-        phx-click="deny_hold"
-        phx-value-id={@hold.id}
+        {tap(assigns, "deny_hold", "dismiss")}
       >
         Dismiss
       </:actions>
@@ -2198,7 +2212,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             non_empty(Map.get(hold, :target)) ||
             non_empty(Map.get(hold, :ref)) ||
             "Proposed routine",
-        ref: non_empty(Map.get(hold, :ref)),
+        ref: card_ref(assigns),
         command?: payload["runs"] == "command",
         proposer:
           if(assigns.worker, do: Ontic.Workers.subject(assigns.worker.ref), else: assigns.who),
@@ -2231,6 +2245,10 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           id={"ledger-command-" <> @hold.id}
           hold={@hold}
           who={@proposer}
+          row={@answer && @remote.id}
+          remote={@answer && @remote.id}
+          thread={@answer && @remote.thread}
+          down={off?(@answer)}
         />
         <p :if={@cadence && !@command?} class="text-meta text-graphite">{@cadence}</p>
         <.exact_words
@@ -2243,15 +2261,17 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           :if={!@command?}
           id={"ledger-rp-" <> @hold.id}
           hold={@hold}
+          remote={@answer && @remote.id}
+          thread={@answer && @remote.thread}
           note_only?
         />
+        <.answer_note answer={@answer} id={@hold.id} />
       </:body>
       <:actions
         :if={!@command?}
         id={"ledger-rp-deny-" <> @hold.id}
         intent={:tertiary}
-        phx-click="deny_hold"
-        phx-value-id={@hold.id}
+        {tap(assigns, "deny_hold", "deny")}
       >
         Dismiss
       </:actions>
@@ -2259,8 +2279,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         :if={!@command?}
         id={"ledger-rp-approve-" <> @hold.id}
         intent={:secondary}
-        phx-click="approve_hold"
-        phx-value-id={@hold.id}
+        {tap(assigns, "approve_hold", "approve")}
       >
         Approve routine
       </:actions>
@@ -2284,7 +2303,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       assign(assigns,
         kind: kind,
         title: title,
-        ref: non_empty(Map.get(hold, :ref)),
+        ref: card_ref(assigns),
         meta: meta,
         detail: detail,
         direct_approve?: direct_approve?,
@@ -2330,16 +2349,18 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           :if={@direct_approve? or @question_dismiss?}
           id={"ledger-hold-" <> @hold.id}
           hold={@hold}
+          remote={@answer && @remote.id}
+          thread={@answer && @remote.thread}
           note_only?
         />
+        <.answer_note answer={@answer} id={@hold.id} />
       </:body>
       <:actions
         :if={@direct_approve?}
         id={"ledger-hold-deny-" <> @hold.id}
         intent={deny_intent(@hold)}
         safe
-        phx-click="deny_hold"
-        phx-value-id={@hold.id}
+        {tap(assigns, "deny_hold", "deny")}
       >
         Deny
       </:actions>
@@ -2347,8 +2368,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         :if={@offers_session?}
         id={"ledger-hold-session-" <> @hold.id}
         safe
-        phx-click="allow_session_hold"
-        phx-value-id={@hold.id}
+        {tap(assigns, "allow_session_hold", "allow_session")}
       >
         {if @kind == :tool, do: "Allow in this thread", else: "Allow for session"}
       </:actions>
@@ -2357,8 +2377,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         id={"ledger-hold-approve-" <> @hold.id}
         intent={approve_intent(@hold)}
         safe
-        phx-click="approve_hold"
-        phx-value-id={@hold.id}
+        {tap(assigns, "approve_hold", if(@kind in [:ask, :cross_domain], do: "allow_once", else: "approve"))}
       >
         {if @kind == :ask or @offers_session?, do: "Allow once", else: "Approve"}
       </:actions>
@@ -2366,13 +2385,22 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         :if={@question_dismiss?}
         id={"ledger-hold-deny-" <> @hold.id}
         intent={:tertiary}
-        phx-click="deny_hold"
-        phx-value-id={@hold.id}
+        {tap(assigns, "deny_hold", "dismiss")}
       >
         Dismiss
       </:actions>
       <:actions
-        :if={@review_on_home?}
+        :if={@review_on_home? and @answer != nil}
+        id={"ledger-hold-answer-" <> @hold.id}
+        aria-haspopup="dialog"
+        phx-click={
+          @answer && OnticWeb.QuickAct.open_tokens([@answer.token], "ledger-hold-answer-" <> @hold.id)
+        }
+      >
+        Review
+      </:actions>
+      <:actions
+        :if={@review_on_home? and @answer == nil}
         id={"ledger-hold-home-" <> @hold.id}
         intent={:tertiary}
         navigate="/"
@@ -2380,6 +2408,59 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         Review on Home
       </:actions>
     </.object_card>
+    """
+  end
+
+  # A button of a card: the event of a hold here, or the decision that Home's taps send to the
+  # machine that waits for it.
+  defp tap(%{answer: nil, hold: hold}, event, _decision),
+    do: %{"phx-click": event, "phx-value-id": hold.id}
+
+  defp tap(%{answer: answer, remote: remote}, _event, decision) do
+    %{
+      "phx-click": "att_remote",
+      "phx-value-row": remote.id,
+      "phx-value-decision": decision,
+      disabled: off?(answer)
+    }
+  end
+
+  defp choose(%{answer: nil, hold: hold}, choice) do
+    %{
+      "phx-click": "answer_decision_ask",
+      "phx-value-id": hold.id,
+      "phx-value-choice": choice
+    }
+  end
+
+  defp choose(%{answer: answer, remote: remote}, choice) do
+    %{
+      "phx-click": "att_decide",
+      "phx-value-row": remote.id,
+      "phx-value-choice": choice,
+      disabled: off?(answer)
+    }
+  end
+
+  defp off?(answer), do: answer != nil and answer.off?
+
+  defp card_ref(%{ref: ref}), do: ref
+  defp card_ref(%{hold: hold}), do: non_empty(hold.ref)
+
+  attr :answer, :map, required: true
+  attr :id, :string, required: true
+
+  # Why a linked machine did not take the answer.
+  defp answer_note(assigns) do
+    ~H"""
+    <p
+      :if={@answer && @answer.note}
+      id={"ledger-hold-note-" <> @id}
+      role="status"
+      class="text-meta text-graphite wrap-anywhere"
+    >
+      {@answer.note}
+    </p>
     """
   end
 

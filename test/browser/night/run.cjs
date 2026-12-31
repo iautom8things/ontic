@@ -2958,13 +2958,13 @@ const checks = [
       await page.locator("#thread-more-activity").click()
     } else await page.locator("#inspector-toggle").click()
     await page.locator("[data-value=ledger]").first().click()
-    const review = page.locator("#inspector-ledger [id^=ledger-hold-answer-]")
-    await review.first().waitFor()
+    const deny = page.locator("#inspector-ledger [id^=ledger-hold-deny-]")
+    await deny.first().waitFor()
+    await wait(400)
     await shot("ledger")
-    // Both threads have the same PM, whose Ledger lists what the workers of either ask.
-    await (size === "desk" ? review.first() : review.last()).click()
-    await sheet.getByRole("button", {name: "Deny"}).click()
-    await sheet.waitFor({state: "detached"})
+    // Both threads have the same PM, whose Ledger lists what the workers of either ask. The card
+    // is answered where it stands.
+    await (size === "desk" ? deny.first() : deny.last()).click()
     await page.locator("#delegations-bar").waitFor({state: "detached"})
   }})),
   // The same sheet for a thread here and one there. It starts no watch, which would ask GitHub.
@@ -3934,8 +3934,10 @@ const checks = [
     // While something waits in its project the count stands in Activity's place, and More has it.
     await page.locator("#inspector-toggle:visible, #ledger-attention:visible").first().waitFor()
     await wait(800)
-    if (await page.locator("#inspector-toggle").isVisible()) await page.locator("#inspector-toggle").tap()
-    else {
+    if (await page.locator("#inspector-toggle").isVisible()) {
+      await page.locator("#inspector-toggle").tap()
+      await page.getByText("Open turn evidence").tap()
+    } else {
       await page.locator("#thread-more-toggle").tap()
       await page.locator("#thread-more-activity").tap()
     }

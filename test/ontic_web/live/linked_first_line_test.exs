@@ -97,6 +97,14 @@ defmodule OnticWeb.LinkedFirstLineTest do
     refute has_element?(there, "#thread-empty")
   end
 
+  for status <- ["idle", "running"] do
+    test "a thread without a word says the same with a session that is #{status}", c do
+      page = %{"status" => unquote(status), "session_id" => Ecto.UUID.generate()}
+      {view, _send} = annex!(c, %{}, page)
+      assert has_element?(view, "#thread-empty #thread-empty-runs")
+    end
+  end
+
   @tag spec: "ontic.web.threads.req.linked_since"
   test "what happened since they were here takes the place of the empty page", c do
     waits = %{"id" => "since-pending", "text" => "2 holds wait on you", "ref" => nil}
@@ -151,7 +159,7 @@ defmodule OnticWeb.LinkedFirstLineTest do
     end
 
     view |> element(toggle) |> render_click()
-    assert_patch(view, @path <> "?evidence=latest")
+    assert_patch(view, @path <> "?evidence=overview")
     view |> element(toggle) |> render_click()
     assert_patch(view, @path)
   end

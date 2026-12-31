@@ -10835,7 +10835,9 @@ defmodule OnticWeb.ThreadComponents do
                 btn?.click()
               } else if (action === "permission") {
                 const drawn = [...document.querySelectorAll("#permission-switch, #permission-switch-phone")]
-                drawn.find(button => button.offsetParent)?.click()
+                // On the desktop it stands in More, which may be closed.
+                const button = drawn.find(button => button.offsetParent) || drawn[0]
+                button?.click()
               }
             }
             window.addEventListener("ontic:composer-action", this.onComposerAction)

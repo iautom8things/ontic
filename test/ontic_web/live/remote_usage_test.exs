@@ -181,6 +181,20 @@ defmodule OnticWeb.RemoteUsageTest do
   end
 
   @tag spec: @spec_id
+  test "the logins of a program without any numbers are left out, as on that machine", %{
+    conn: conn
+  } do
+    bare = &(usage(&1, 0) |> Map.drop(["windows"]) |> Map.put("harness", &2))
+    {view, emit} = open!(conn)
+    logins!([usage("default", 12), bare.("other", "claude"), bare.("spare", "codex")])
+    emit.("usage", usage("default", 13))
+    view |> element("#toolbar-rings [title*='13%']") |> render_click()
+    others = "section[aria-labelledby=usage-others-title]"
+    assert has_element?(view, "#{others} h4", "other")
+    refute has_element?(view, "#{others} h4", "spare")
+  end
+
+  @tag spec: @spec_id
   test "a thread that the linked machine did not list opens beside its logins", %{conn: conn} do
     {_view, _emit} = open!(conn)
     logins!([usage("default", 12)])

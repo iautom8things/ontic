@@ -5228,7 +5228,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     cond do
       remote.activity -> {:noreply, push_patch(shut, to: home(remote))}
       inspecting?(remote) -> {:noreply, shut}
-      true -> {:noreply, push_patch(socket, to: activity_path(remote, "latest"))}
+      true -> {:noreply, push_patch(socket, to: activity_path(remote, "overview"))}
     end
   end
 
@@ -6897,15 +6897,36 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp delegated(_attention, _remote), do: []
 
-  # What names each of that machine's waiting holds to the answer dialog, by the hold's ref.
-  defp answers(%{rows: rows, snoozed: snoozed}, instance) do
-    for {kind, rows} <- [{"snoozed:", snoozed}, {"item:", rows}],
-        %Row{source: :peer, id: id, data: %{instance: ^instance, hold: %{ref: ref}}} <- rows,
-        into: %{},
-        do: {ref, kind <> id}
+  # How each of that machine's waiting holds is answered in Ledger, by the hold's ref: its row,
+  # what names it to the answer dialog, whether its buttons are off, and why its machine did not
+  # take the answer. One that was just answered is :answered until that machine reads Ledger again.
+  defp answers(%{rows: rows, snoozed: snoozed, answered: answered} = attention, remote) do
+    %{instance: instance, decisions: decisions} = remote
+
+    waiting =
+      for {kind, rows} <- [{"snoozed:", snoozed}, {"item:", rows}],
+          %Row{source: :peer, id: id, data: %{instance: ^instance, hold: %{ref: ref}}} = row <-
+            rows,
+          into: %{} do
+        off? = is_reference(decisions[id]) or Attention.down?(attention, row)
+        note = if is_binary(decisions[id]), do: decisions[id]
+        settled? = decisions[id] == :settled
+
+        {ref,
+         if(settled?, do: :answered, else: %{row: row, token: kind <> id, off?: off?, note: note})}
+      end
+
+    for %Row{source: :peer, data: %{instance: ^instance, hold: %{ref: ref}}} <- answered,
+        into: waiting,
+        do: {ref, :answered}
   end
 
-  defp answers(_attention, _instance), do: %{}
+  defp answers(_attention, _remote), do: %{}
+
+  @doc "Whether the owner answers `row` on this page: in the thread, in the workbench or in Ledger."
+  @spec answers?(Attention.t() | nil, map(), Row.t()) :: boolean()
+  def answers?(attention, remote, row),
+    do: row in holds(attention, remote) or row in delegated(attention, remote)
 
   @doc """
   The card `row` after the owner's `decision` on this page, with its receipt, or nil for one
@@ -7083,7 +7104,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     %{
       delegated: delegated,
-      answers: if(remote.tab, do: answers(assigns.attention, remote.instance), else: %{}),
+      answers: if(remote.tab, do: answers(assigns.attention, remote), else: %{}),
       holds: holds,
       briefs: briefs,
       # Those with no place among the messages on this page stand after the newest one.
@@ -7559,7 +7580,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                 } />
               </div>
               <.empty_thread
-                :if={@holds == [] and !@running and empty?(@remote) and !@remote.since}
+                :if={@holds == [] and empty?(@remote) and !@remote.since}
                 mark={@remote.thread.mark}
                 name={if @remote.thread[:plain?], do: @remote.thread.name, else: @voice.name}
                 runs={@remote.thread.runs[:harness] && @remote.thread.runs}
@@ -8511,7 +8532,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # Whether that machine's own page came and no conversation was ever held in the thread.
   defp empty?(%{fresh: true, closed: false, offline: false, rows: [], cursor: nil} = remote) do
-    remote.newer == nil and remote.status == nil and not remote.late and
+    remote.newer == nil and not remote.late and
       not remote.begins and remote.sending == %{} and remote.kept == %{}
   end
 
