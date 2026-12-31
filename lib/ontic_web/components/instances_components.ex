@@ -19,7 +19,7 @@ defmodule OnticWeb.InstancesComponents do
   alias Ontic.Ops.Kept
   alias Phoenix.LiveView.AsyncResult
   alias OnticWeb.AgentLive.Grid
-  alias OnticWeb.{HostMeters, ThreadComponents}
+  alias OnticWeb.{HostMeters, Paths, ThreadComponents}
 
   @harnesses [:claude, :codex, :antigravity, :grok]
   @base "/instances"
@@ -43,6 +43,10 @@ defmodule OnticWeb.InstancesComponents do
   its state and when Ontic last reached it, that opens its drawer with
   `?item=<name>`.
   """
+  attr :framed?, :boolean,
+    default: false,
+    doc: "it stands in a frame on a linked machine, so it is the card alone and says its name"
+
   attr :instance, :map, required: true
   attr :local_build, :map, default: nil
   attr :update, :map, default: nil, doc: "what this machine's updater says, nil without one"
@@ -97,7 +101,11 @@ defmodule OnticWeb.InstancesComponents do
         <div class="min-w-0 grow basis-44">
           <h2 class="text-title font-semibold wrap-anywhere text-ink">{@instance.name}</h2>
           <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span :if={@instance.self} id="instance-local-label" class="text-meta text-graphite">
+            <span
+              :if={@instance.self and not @framed?}
+              id="instance-local-label"
+              class="text-meta text-graphite"
+            >
               This machine
             </span>
             <span
@@ -137,7 +145,7 @@ defmodule OnticWeb.InstancesComponents do
             :if={@host.checked_at != nil and @harness_profiles == []}
             class="text-graphite"
           >
-            None found on this machine
+            None found on {Paths.this_machine()}
           </span>
           <.link
             :if={@harness_profiles != []}
@@ -199,7 +207,7 @@ defmodule OnticWeb.InstancesComponents do
           <div class="grid grid-cols-1 gap-1.5">
             <.segmented
               id="machine-weight"
-              label="Weight of this machine"
+              label={"Weight of " <> Paths.this_machine()}
               name="weight"
               value={@weight || :automatic}
               on_pick="machine-weight"
@@ -231,6 +239,13 @@ defmodule OnticWeb.InstancesComponents do
         <.checked host={@host} />
       </footer>
     </article>
+    <.around :if={not @framed?} {assigns} />
+    """
+  end
+
+  # What stands under the card: the updates, the linked machines and what waits for them.
+  defp around(assigns) do
+    ~H"""
     <section
       :if={@update || @peer_updates != []}
       id="machine-updates"
@@ -1358,7 +1373,7 @@ defmodule OnticWeb.InstancesComponents do
     <p id="host-checked" class="flex items-center gap-2 text-meta text-graphite">
       <%= cond do %>
         <% @host.scanning? or @host.checked_at == nil -> %>
-          <.spinner size="sm" /> Checking this machine.
+          <.spinner size="sm" /> Checking {Paths.this_machine()}.
         <% true -> %>
           Checked {Ontic.Stamp.at(@host.checked_at)}.
       <% end %>
@@ -1368,7 +1383,7 @@ defmodule OnticWeb.InstancesComponents do
       id="host-stalled"
       failure={
         %{
-          what: "Checking this machine",
+          what: "Checking " <> Paths.this_machine(),
           error: "no answer within 2 s reading #{@host.stalled}",
           modules: ["Ontic.HostCatalog"]
         }
@@ -1613,7 +1628,7 @@ defmodule OnticWeb.InstancesComponents do
       class="grid grid-cols-1 gap-3 border-t border-line desk:px-4 py-3"
     >
       <p class="text-body-sm text-ink-2">
-        Not installed on this machine. Ontic uses it once it is installed and signed in.
+        Not installed on {Paths.this_machine()}. Ontic uses it once it is installed and signed in.
       </p>
       <.commands
         id={"program-#{@program.harness}-install"}
@@ -1645,7 +1660,7 @@ defmodule OnticWeb.InstancesComponents do
         :grok -> {"curl -fsSL https://x.ai/cli/install.sh | bash", "grok"}
       end
 
-    [{install, "Install it in a terminal on this machine"}, {sign_in, "Sign in once"}]
+    [{install, "Install it in a terminal on " <> Paths.this_machine()}, {sign_in, "Sign in once"}]
   end
 
   # A link that is on, serves one domain and lets that machine read here.
@@ -1717,7 +1732,13 @@ defmodule OnticWeb.InstancesComponents do
         nil
 
       names ->
-        "#{listed(Enum.map(names, &{&1, true}), "and")} #{plural(length(names), "gets", "get")} " <>
+        # A frame names no third machine.
+        who =
+          if Paths.framed?(),
+            do: plural(length(names), "A linked machine", "Linked machines"),
+            else: listed(Enum.map(names, &{&1, true}), "and")
+
+        "#{who} #{plural(length(names), "gets", "get")} " <>
           if(domain == :work,
             do: "work only, so such a login shows there.",
             else: "personal only, so such a login does not show there."
@@ -2631,13 +2652,13 @@ defmodule OnticWeb.InstancesComponents do
           Grok has one profile, personal.
         </p>
         <div class="grid grid-cols-1 gap-1.5">
-          <p class="text-meta text-graphite">Run these in a terminal on this machine.</p>
+          <p class="text-meta text-graphite">Run these in a terminal on {Paths.this_machine()}.</p>
           <.commands id="add-profile-commands" commands={@commands} />
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p id="add-profile-checked" class="text-meta text-graphite">
             <%= if @host.scanning? do %>
-              Checking this machine.
+              Checking {Paths.this_machine()}.
             <% else %>
               New profiles show here after a check.
             <% end %>
@@ -3126,7 +3147,7 @@ defmodule OnticWeb.InstancesComponents do
           Not connected
         </.lamp>
         <.button
-          :if={is_tuple(@daemon)}
+          :if={is_tuple(@daemon) and not Paths.framed?()}
           id="mcp-daemon-why"
           aria-label="See why on Instances"
           patch={tab_path("machines")}

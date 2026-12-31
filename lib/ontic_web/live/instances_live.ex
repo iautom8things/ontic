@@ -53,7 +53,7 @@ defmodule OnticWeb.InstancesLive do
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.Capacity.Weight
   alias Ontic.Tools.Status
-  alias OnticWeb.UpdateComponents
+  alias OnticWeb.{Paths, UpdateComponents}
   alias Phoenix.LiveView.AsyncResult
 
   require Logger
@@ -68,6 +68,7 @@ defmodule OnticWeb.InstancesLive do
 
     socket =
       assign(socket,
+        framed?: Paths.framed?(),
         tab_request: nil,
         tab_failure: nil,
         editing_note: nil,
@@ -255,6 +256,10 @@ defmodule OnticWeb.InstancesLive do
       uncited: Status.uncited(Status.owner(DateTime.utc_now()))
     }
   end
+
+  # The machines that Skills and MCP compare this one with. A frame shows no third machine.
+  defp compared(%{framed?: true}), do: []
+  defp compared(%{peers: peers}), do: peers
 
   # Each machine with the domains its link has no agent key for. The components read no file.
   defp peers,
@@ -987,7 +992,11 @@ defmodule OnticWeb.InstancesLive do
       waiting={@waiting}
     >
       <.settings_page id="instances-page" active={@nav_active} tab={@tab}>
-        <.page_head crumbs={@crumbs} show_current_crumb={false} />
+        <.page_head
+          crumbs={@crumbs}
+          show_current_crumb={false}
+          title={if @framed? and @tab == "machines", do: @instance.name}
+        />
         <.failure :if={@tab_failure} id="instances-failure" failure={@tab_failure}>
           Could not load {tab_name(@tab)}.
           <:retry>
@@ -1006,6 +1015,7 @@ defmodule OnticWeb.InstancesLive do
         </div>
         <.machines
           :if={@ready_tab == "machines"}
+          framed?={@framed?}
           instance={@instance}
           local_build={@local_build}
           update={@machine_update}
@@ -1062,7 +1072,7 @@ defmodule OnticWeb.InstancesLive do
           pins={@pins.skills}
           q={@q}
           item={@item}
-          peers={@peers}
+          peers={compared(assigns)}
           domains={@domains}
           drift={@drift}
         />
@@ -1076,7 +1086,7 @@ defmodule OnticWeb.InstancesLive do
           pins={@pins.mounts}
           domains={@domains}
           item={@item}
-          peers={@peers}
+          peers={compared(assigns)}
           drift={@drift}
           servers={@servers}
         >

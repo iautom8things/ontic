@@ -154,6 +154,7 @@ defmodule OnticWeb.InstancesLive.GithubSheet do
     assigns =
       assign(assigns,
         accounts: accounts,
+        where: assigns.machine || if(OnticWeb.Paths.framed?(), do: Ontic.Instances.name()),
         sign_in: assigns.github.sign_in,
         sign_in?: assigns.github.sign_in != nil or Enum.any?(accounts, &(&1.signed_in == false))
       )
@@ -181,7 +182,7 @@ defmodule OnticWeb.InstancesLive.GithubSheet do
         >
           <header class="flex items-center justify-between gap-2">
             <h2 id="github-sheet-title" class="text-title font-semibold text-ink">
-              GitHub accounts{if @machine, do: " on " <> @machine}
+              GitHub accounts{if @where, do: " on " <> @where}
             </h2>
             <.icon_button
               id="github-close"
@@ -231,7 +232,7 @@ defmodule OnticWeb.InstancesLive.GithubSheet do
             class="grid grid-cols-1 gap-2 rounded-lg border border-line bg-well p-3"
           >
             <h3 class="text-body-sm font-semibold text-ink">
-              Sign in to GitHub{if @machine, do: " on " <> @machine}
+              Sign in to GitHub{if @where, do: " on " <> @where}
             </h3>
             <%= case @sign_in do %>
               <% %{state: :starting} -> %>

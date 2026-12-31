@@ -991,18 +991,20 @@ defmodule OnticWeb.Nav do
   end
 
   # The setup page of a linked machine that is open in the frame, under the settings there.
-  def crumbs(SetupPageLive, _action, %{"instance" => instance, "page" => page}) do
+  def crumbs(SetupPageLive, _action, %{"instance" => instance, "page" => page} = params) do
     path = "/" <> Enum.join(page, "/")
+    path = if tab = params["tab"], do: path <> "?tab=" <> tab, else: path
     there = "/instances/#{instance}/setup"
 
     case Enum.find(@settings, &(&1.path == path and &1.key != :preferences)) do
       nil ->
         [place_crumb(:settings)]
 
-      %{label: label} ->
+      %{key: key, label: label} ->
         [
           %{place_crumb(:settings) | path: there <> "/settings"},
-          %{label: label, path: there <> path}
+          # The first tab of Instances is the card of that machine there.
+          %{label: if(key == :instances, do: instance, else: label), path: there <> path}
         ]
     end
   end

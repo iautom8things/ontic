@@ -64,7 +64,7 @@ defmodule OnticWeb.SetupPageLiveTest do
     assert has_element?(view, "#setup-frame-0:not([inert]) iframe")
   end
 
-  # The frame has no programs, logins, MCP servers and GitHub accounts yet.
+  # The frame does not show the links of annex, which name other machines.
   test "from Settings and from the drawer one more tap opens the page here for the rest", %{
     conn: conn
   } do
@@ -74,12 +74,13 @@ defmodule OnticWeb.SetupPageLiveTest do
     {picked, _flash} = assert_redirect(settings)
 
     {:ok, instances, _html} = live(conn, "/instances?item=annex")
+    render_async(instances)
     instances |> element("#peer-sheet-settings") |> render_click()
     {from_drawer, _flash} = assert_redirect(instances)
 
     for way <- [picked, from_drawer] do
       {:ok, view, _html} = live(conn, way)
-      view |> element("#setup-page-more", "Programs, logins") |> render_click()
+      view |> element("#setup-page-more", "More settings of annex") |> render_click()
       assert_redirect(view, "/instances/annex/settings")
     end
 
@@ -94,6 +95,15 @@ defmodule OnticWeb.SetupPageLiveTest do
     assert_patch(view, "/instances/annex/setup/domains")
     assert page_title(view) =~ "Domains and spaces"
     assert has_element?(view, "#page-bar a[href='#{@page}']", "Settings")
+
+    # A tab is a page of its own, and the address keeps what is open in it.
+    told(view, %{"at" => "/instances?tab=mcp&item=jira"})
+    assert_patch(view, "/instances/annex/setup/instances?tab=mcp&item=jira")
+    assert page_title(view) =~ "Harnesses and MCP"
+    told(view, %{"at" => "/instances"})
+    assert page_title(view) =~ "annex"
+    {:ok, tab, _html} = live(conn, "/instances/annex/setup/instances?tab=mcp")
+    assert has_element?(tab, "iframe[src='/peer-ui/annex/instances?tab=mcp']")
 
     # An older Ontic there has no such page.
     {:ok, view, _html} = live(conn, "/instances/annex/setup/domains")

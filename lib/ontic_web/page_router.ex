@@ -44,6 +44,7 @@ defmodule OnticWeb.PageRouter do
       live "/settings/services", ServicesLive, :index
       live "/domains", DomainsLive, :index
       live "/updates", UpdatesLive, :index
+      live "/instances", InstancesLive, :index
       live "/evals", StudioLive, :index
       live "/evals/new", StudioLive, :new
       live "/evals/sweeps/:agent", SweepLive, :edit
@@ -63,10 +64,12 @@ defmodule OnticWeb.PageRouter do
   def pages,
     do: for(%{plug: LiveView.Plug, path: path} <- Phoenix.Router.routes(__MODULE__), do: path)
 
-  @doc "Whether the page at `path` can be shown in a frame."
+  @doc "Whether the page at `path`, also with a query, can be shown in a frame."
   @spec page?(String.t()) :: boolean()
-  def page?(path),
-    do: match?(%{plug: LiveView.Plug}, Phoenix.Router.route_info(__MODULE__, "GET", path, ""))
+  def page?(path) do
+    [page | _query] = String.split(path, "?")
+    match?(%{plug: LiveView.Plug}, Phoenix.Router.route_info(__MODULE__, "GET", page, ""))
+  end
 
   defp renew(conn, _opts),
     do: PageLink.renew(conn, conn.assigns.page_link, conn.assigns.page_serves)

@@ -9,6 +9,7 @@ defmodule OnticWeb.InstancesLive.McpServerSheet do
   use OnticWeb, :live_component
 
   alias Ontic.Mcp.Servers
+  alias OnticWeb.Paths
 
   require Logger
 
@@ -29,11 +30,18 @@ defmodule OnticWeb.InstancesLive.McpServerSheet do
   defp form(server, _domains) do
     %{
       name: server.name,
-      run: server.run,
+      # It can hold a key, and none crosses a link (ontic.web.shell.req.linked_mcp_servers).
+      run: if(Paths.framed?(), do: "", else: server.run),
       domains: Enum.map(server.domains, &to_string/1),
       reads: Map.keys(server.reads)
     }
   end
+
+  # What starts it: what was typed, or in a frame the saved one, which the field does not show.
+  defp run(%{form: %{run: ""}, server: %{run: saved}}),
+    do: if(Paths.framed?(), do: saved, else: "")
+
+  defp run(%{form: %{run: run}}), do: run
 
   # Until the server answers, a saved one shows the reads it has.
   defp saved_tools(nil), do: nil
@@ -75,7 +83,7 @@ defmodule OnticWeb.InstancesLive.McpServerSheet do
   end
 
   defp ask(socket) do
-    case Servers.parse(socket.assigns.form.run) do
+    case Servers.parse(run(socket.assigns)) do
       {:ok, transport} ->
         run = socket.assigns.form.run
 
@@ -92,7 +100,9 @@ defmodule OnticWeb.InstancesLive.McpServerSheet do
   defp save(%{assigns: %{form: form, tools: tools, server: server}} = socket) do
     reads = for tool <- tools, tool.name in form.reads, into: %{}, do: {tool.name, tool.schema}
 
-    case Servers.save(server == nil, %{form | reads: reads, name: String.trim(form.name)}) do
+    form = %{form | run: run(socket.assigns), reads: reads, name: String.trim(form.name)}
+
+    case Servers.save(server == nil, form) do
       :ok ->
         send(self(), {:mcp_server, {:saved, String.trim(form.name)}})
         {:noreply, socket}
@@ -196,13 +206,17 @@ defmodule OnticWeb.InstancesLive.McpServerSheet do
               name="server[run]"
               value={@form.run}
               label="Command or address"
-              placeholder="notes-mcp --stdio"
+              placeholder={
+                if @server && Paths.framed?(),
+                  do: "Saved. Type to replace it.",
+                  else: "notes-mcp --stdio"
+              }
               autocapitalize="none"
               spellcheck="false"
               errors={List.wrap(@errors[:run])}
             />
             <p class="text-meta text-graphite">
-              A program on this machine, or an address such as http://127.0.0.1:8000/mcp. This shows here again, so keep keys in a script the command starts.
+              A program on {Paths.this_machine()}, or an address such as http://127.0.0.1:8000/mcp. This shows here again, so keep keys in a script the command starts.
             </p>
           </div>
 

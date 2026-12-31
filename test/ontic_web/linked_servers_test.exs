@@ -93,7 +93,7 @@ defmodule OnticWeb.LinkedServersTest do
   end
 
   test "a command that does not start is not saved, and what is wrong names no folder", c do
-    assert {:error, %{run: "This machine has no such program." <> _}} = ask("notes", "/no/such")
+    assert {:error, %{run: "There is no such program." <> _}} = ask("notes", "/no/such")
     File.write!(Servers.path(), "{")
     assert %{"error" => why} = LinkedServers.answer(nil)
     refute why =~ c.tmp_dir

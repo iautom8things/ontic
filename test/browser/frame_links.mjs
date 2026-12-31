@@ -28,6 +28,11 @@ test("every other page leaves it, as the path that the other machine means", () 
   assert.deepEqual(placeOf("/peer-ui/annex2/settings", frame), {leave: "/peer-ui/annex2/settings"})
 })
 
+test("a tab of a page stays in the frame", () => {
+  const more = {...frame, pages: ["/settings", "/instances"]}
+  assert.deepEqual(placeOf("/instances?tab=mcp&item=jira", more), {here: "/peer-ui/annex/instances?tab=mcp&item=jira"})
+})
+
 test("another site is no place of Ontic", () => {
   assert.deepEqual(placeOf("https://example.com/settings", frame), {away: "https://example.com/settings"})
 })
