@@ -56,7 +56,9 @@ defmodule Ontic.Host.BackupHostTest do
 
     assert :ok = Ontic.Jobs.Backup.perform(%Oban.Job{args: %{"date" => "2026-12-15"}})
 
-    assert restore_list(Path.join(dir, "nightly-2026-12-15.dump")) =~ "TABLE public backup_probe"
+    dump = Path.join(dir, "nightly-2026-12-15.dump")
+    assert restore_list(dump) =~ "TABLE public backup_probe"
+    assert Ontic.Jobs.Backup.check(dump) == :ok
   end
 
   @tag spec: "ontic.deploy.req.backup_before_handoff"

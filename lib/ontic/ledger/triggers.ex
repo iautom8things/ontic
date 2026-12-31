@@ -131,7 +131,7 @@ defmodule Ontic.Ledger.Triggers do
   @spec audited() :: %{String.t() => keyword()}
   def audited, do: @audited
 
-  @doc "The tables that refuse UPDATE and DELETE outright."
+  @doc "The tables that refuse UPDATE and DELETE, but for one UPDATE (`Ontic.Ledger.OldLists`)."
   @spec append_only() :: [String.t()]
   def append_only, do: @append_only
 
@@ -148,7 +148,11 @@ defmodule Ontic.Ledger.Triggers do
 
         for table <- @append_only,
             operation <- ["UPDATE", "DELETE"],
-            do: create!(repo, refuse(table, operation, "ontic_append_only"))
+            do:
+              create!(
+                repo,
+                refuse(table, operation, "ontic_append_only", but(repo, table, operation))
+              )
 
         Enum.each([fact_counters() | grants() ++ former_projects()], &create!(repo, &1))
         Index.refresh!(repo)
@@ -232,9 +236,26 @@ defmodule Ontic.Ledger.Triggers do
     end ++ [refuse(table, "DELETE", "ontic_require_change")]
   end
 
-  defp refuse(table, operation, trigger) do
+  # The one change of a history entry: its list leaves an old entry of an import
+  # (Ontic.Ledger.OldLists).
+  defp but(repo, "change_rows", "UPDATE") do
+    same =
+      for [name, _type] <- columns(repo, "change_rows"),
+          name != "old",
+          do: ~s(NEW."#{name}" IS OLD."#{name}" AND )
+
+    """
+    WHEN NOT (#{same}OLD.table_name = 'backfill_chunks' AND OLD.at < '2026-12-27'
+      AND NEW.old IS json_remove(OLD.old, '$.items'))
+    """
+  end
+
+  defp but(_repo, _table, _operation), do: ""
+
+  defp refuse(table, operation, trigger, but \\ "") do
     """
     CREATE TRIGGER #{name(trigger, table, operation)} BEFORE #{operation} ON "#{table}"
+    #{but}
     BEGIN SELECT RAISE(ABORT, 'ontic: #{table} is append-only, #{operation} refused'); END
     """
   end
