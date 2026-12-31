@@ -394,7 +394,8 @@ defmodule OnticWeb.Peer.ProjectControllerTest do
 
     # One that no longer holds still opens, also when its thing is gone, and takes no tap then.
     fact = &call(:get, own.slug, %{"ref" => &1}, 200, "fact")
-    [lamps] = Repo.all(from f in Ontic.Ontology.Fact, where: f.value_text == "holds", limit: 1)
+    named = from f in Ontic.Ontology.Fact, join: s in assoc(f, :subject), where: s.name == "Lamps"
+    lamps = Repo.one!(named)
     {:ok, _} = Ontic.Ontology.retract(:owner, lamps.id)
 
     for domains <- [["personal"], ["work", "personal"]] do

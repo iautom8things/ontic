@@ -605,6 +605,7 @@ defmodule OnticWeb.ThreadPanel do
               place={@thread_key}
               thread={@info.thread}
               session={@info.session}
+              diff?={@info.diff?}
               threads={@threads}
               focus={@focus}
             />

@@ -7307,7 +7307,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           briefs={@briefs ++ @shows}
           thread={nil}
           thread_key={{@remote.instance, @remote.slug}}
-          info={%{thread: @remote.thread, session: nil}}
+          info={%{thread: @remote.thread, session: nil, diff?: true}}
           away={if @remote.offline, do: %{at: heard_at(@remote.instance)}}
           threads={@threads}
           focus={@domain_focus}
