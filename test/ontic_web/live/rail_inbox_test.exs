@@ -1061,6 +1061,33 @@ defmodule OnticWeb.RailInboxTest do
     end
 
     @tag spec: "ontic.web.shell.req.machine_strip"
+    test "the rail's caret folds the strip, and leaves with its last line", %{conn: conn} do
+      view = page(conn, "/projects")
+      caret = "#rail-head #rail-machines-toggle"
+
+      assert has_element?(
+               view,
+               caret <>
+                 "[aria-expanded=true][aria-controls=rail-machines][aria-label='Hide machines']"
+             )
+
+      assert has_element?(view, "#rail-head #rail-machines")
+
+      caret? = fn machines ->
+        (&MachineStrip.fold_button/1)
+        |> render_component(strip: "m", machines: machines)
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("button#m-toggle")
+        |> Enum.any?()
+      end
+
+      none = %{online: [], offline: [], database: []}
+      assert caret?.(%{none | offline: [{"annex", nil}]})
+      assert caret?.(%{none | database: ["cellar"]})
+      refute caret?.(none)
+    end
+
+    @tag spec: "ontic.web.shell.req.machine_strip"
     test "/threads folds the machines into one line that says what needs a look" do
       folded = fn rows, peers ->
         (&MachineStrip.folded/1)

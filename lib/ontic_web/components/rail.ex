@@ -1116,15 +1116,16 @@ defmodule OnticWeb.Rail do
                 class="shrink-0 @max-2xs:w-6"
               />
             </div>
-            <div class="mt-2 shrink-0">
+            <div class="mt-2 flex shrink-0 items-start gap-0.5">
               <.live_component
                 module={DomainFocus}
                 id="domain-switch"
                 focus={@focus}
                 waiting={@waiting_by}
                 spaces_at={@spaces_at}
-                class="min-w-0 px-0.5 [&:has(#domain-switch_button:nth-child(6))_#domain-switch-caption]:basis-full"
+                class="min-w-0 flex-1 px-0.5 [&:has(#domain-switch_button:nth-child(6))_#domain-switch-caption]:basis-full"
               />
+              <MachineStrip.fold_button strip="rail-machines" machines={@machines} />
             </div>
             <MachineStrip.strip
               id="rail-machines"

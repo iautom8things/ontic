@@ -15,7 +15,7 @@ defmodule OnticWeb.MachineStrip do
   without its database has a line of its own that says so.
 
   On the phone `folded/1` keeps the lines behind one, so the threads start on
-  the first screen.
+  the first screen. In the rail `fold_button/1` puts them all away.
 
   The gauge runs from 0 to 2 times the core count with a tick at 1, on every
   machine alike, so two bars compare at a glance. Load is the run queue against
@@ -130,7 +130,7 @@ defmodule OnticWeb.MachineStrip do
   def strip(assigns) do
     ~H"""
     <div
-      :if={@machines != %{online: [], offline: [], database: []}}
+      :if={any?(@machines)}
       id={@id}
       role="group"
       aria-label="Machines"
@@ -193,6 +193,63 @@ defmodule OnticWeb.MachineStrip do
         <span class="min-w-0 truncate text-graphite">{away(@machines.offline)}</span>
       </.button>
     </div>
+    """
+  end
+
+  defp any?(machines), do: machines != %{online: [], offline: [], database: []}
+
+  attr :strip, :string, required: true, doc: "the strip's id"
+  attr :machines, :map, required: true, doc: "machines/5's"
+
+  @doc """
+  The caret that folds the rail's strip away and brings it back. The browser owns the fold:
+  boot.js puts the kept one on the document root before the first paint, and app.css hides
+  the lines and turns the caret by it. The picked machine's line stays.
+  """
+  def fold_button(assigns) do
+    ~H"""
+    <.button
+      :if={any?(@machines)}
+      id={@strip <> "-toggle"}
+      type="button"
+      intent={:tertiary}
+      size="xs"
+      aria-expanded="true"
+      aria-controls={@strip}
+      aria-label="Hide machines"
+      title="Hide machines"
+      phx-hook=".FoldLines"
+      phx-mounted={JS.ignore_attributes(["aria-expanded", "aria-label", "title"])}
+      class="size-8 shrink-0 px-0!"
+    >
+      <.icon
+        name="hero-chevron-down-mini"
+        class="size-4 text-icon transition-transform duration-(--o-dur-quick) in-data-[rail-machines=folded]:-rotate-90"
+      />
+    </.button>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".FoldLines">
+      const FOLD = "ontic:rail-machines-fold"
+      const root = document.documentElement
+      const folded = () => root.dataset.railMachines === "folded"
+      export default {
+        mounted() {
+          this.show()
+          this.el.addEventListener("click", () => {
+            const on = !folded()
+            if (on) root.dataset.railMachines = "folded"
+            else delete root.dataset.railMachines
+            try { on ? localStorage.setItem(FOLD, "folded") : localStorage.removeItem(FOLD) } catch (_) {}
+            this.show()
+          })
+        },
+        show() {
+          const label = folded() ? "Show machines" : "Hide machines"
+          this.el.setAttribute("aria-expanded", String(!folded()))
+          this.el.setAttribute("aria-label", label)
+          this.el.title = label
+        },
+      }
+    </script>
     """
   end
 

@@ -2572,6 +2572,13 @@ a:has(> .md-url-icon):focus-visible::before {
   #rail-projects { height: auto; }
 }
 
+/* The sidebar's machines, folded (MachineStrip.fold_button/1). The line of the machine that
+   filters the threads stays, so its way out is in sight. With none the strip leaves whole. */
+:root[data-rail-machines="folded"] #rail-machines {
+  &:not(:has([aria-pressed="true"])),
+  & > :not(:has(> [aria-pressed="true"])) { display: none; }
+}
+
 /* The desk's sidebar, away (ontic.web.shell.req.hide_sidebar). The page's column moves over the
    rail, which keeps its place and its width, so nothing in it is laid out again and the handle
    finds the size it had. The toolbar left of it stays. The .Sidebar hook slides the rail,
