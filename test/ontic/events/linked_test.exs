@@ -628,6 +628,39 @@ defmodule Ontic.Events.LinkedTest do
     assert Phoenix.ConnTest.json_response(call.(:post, "/events/read", read), 422)
   end
 
+  @tag spec: "ontic.events.states"
+  test "a project that another machine watches is refused on the routes, whatever name is sent" do
+    Ontic.TestEnv.put(Events, providers: %{"sentry" => Ontic.Events.Sentry})
+    Ontic.SentryStub.put!(issues: [])
+    [account] = Ontic.Events.Sentry.accounts(:work)
+    {:ok, source} = Events.connect("sentry", account, :work)
+    FleetStub.write_key!("annex", "work-key", :agent_work)
+
+    held_by = fn machine ->
+      places = %{"1" => %{"machine" => machine, "home_gen" => 1}}
+      Repo.update_all(from(s in Source, where: s.id == ^source.id), set: [places: places])
+    end
+
+    filter = %{"kinds" => ["issue.state"], "resources" => ["1/production"]}
+    login = %{"provider" => "sentry", "workspace" => account.workspace, "login" => account.login}
+    check = Map.merge(login, %{"filter" => filter, "home_gen" => 1, "machine" => "ridge"})
+    check = Map.merge(check, %{"peer" => "ridge", "peer_name" => "ridge", "name" => "ridge"})
+    wish = %{"id" => Ecto.UUID.generate(), "filter" => filter, "home_gen" => 1, "wish_gen" => 1}
+    read = Map.merge(check, %{"wishes" => [wish], "have" => []})
+    ask = &Phoenix.ConnTest.json_response(call("work-key", :post, &1, &2), &3)
+
+    held_by.("ridge")
+    refused = "ridge watches that project already."
+    assert ask.("/agent/events/check", check, 422) == %{"error" => refused}
+    assert %{"error" => ^refused, "events" => []} = ask.("/agent/events/read", read, 200)
+    assert Repo.all(Wish) == []
+
+    held_by.("annex")
+    assert %{"filter" => ^filter} = ask.("/agent/events/check", check, 200)
+    assert %{"error" => nil} = ask.("/agent/events/read", read, 200)
+    assert [%{machine: "annex"}] = Repo.all(Wish)
+  end
+
   @tag spec: "ontic.events.linked"
   test "the owner there subscribes an agent here, of a domain the link serves alone", ctx do
     connect!()

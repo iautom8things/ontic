@@ -9,13 +9,15 @@ defmodule Ontic.Events.Provider do
   @typedoc """
   A login of the service on this machine. With `error`, a sentence for a person, nothing can be
   read with it now, as while it needs a sign-in. Its workspace can be unknown then. A `note` is a
-  sentence about one that can be read, but not in full.
+  sentence about one that can be read, but not in full. With `principal` an answer read for anybody
+  else is an error.
   """
   @type account :: %{
           required(:workspace) => String.t() | nil,
           required(:login) => String.t(),
           optional(:error) => String.t(),
-          optional(:note) => String.t()
+          optional(:note) => String.t(),
+          optional(:principal) => String.t()
         }
 
   @typedoc "Why there is no login: the machine never had the service, or something does not work."
@@ -48,6 +50,18 @@ defmodule Ontic.Events.Provider do
         }
 
   @typedoc """
+  How something stands now (ontic.events.states). Only the newest one of a `subject` matters, so
+  it takes the place of one that still waits. `resource` is what a wish names. `facts` has text
+  keys and holds listed fields alone, never words of a stranger.
+  """
+  @type state :: %{
+          kind: String.t(),
+          resource: String.t(),
+          subject: String.t(),
+          facts: map()
+        }
+
+  @typedoc """
   `trouble` is a sentence about a part that cannot be read while the rest can, such as a channel
   that is gone. It stands as the source's error until a page comes without it.
   """
@@ -55,6 +69,7 @@ defmodule Ontic.Events.Provider do
           required(:events) => [event()],
           required(:cursor) => map(),
           required(:more?) => boolean(),
+          optional(:states) => [state()],
           optional(:trouble) => String.t() | nil
         }
 
@@ -99,10 +114,19 @@ defmodule Ontic.Events.Provider do
 
   @doc """
   The filter as it is kept, for an adapter that cannot take every one, or why it refuses it. `by`
-  is a session's id or the owner. It may ask over the network.
+  is a session's id or the owner. It may ask over the network. The facts are for who asked, such
+  as the short id of an issue it named by number.
   """
   @callback check(account(), Ontic.Events.Filter.t(), by :: String.t() | :owner) ::
-              {:ok, Ontic.Events.Filter.t()} | {:error, String.t()}
+              {:ok, Ontic.Events.Filter.t()}
+              | {:ok, Ontic.Events.Filter.t(), facts :: map()}
+              | {:error, String.t()}
+
+  @doc "The kinds that are states and no events. No agent can subscribe to them."
+  @callback state_kinds() :: [String.t()]
+
+  @doc "Whose login `account` is, as each page of a state names it, or why it cannot read states."
+  @callback principal(account()) :: {:ok, String.t()} | {:error, String.t()}
 
   @doc """
   What a person reads below the places when they subscribe an agent, for an adapter where a wish
@@ -138,6 +162,8 @@ defmodule Ontic.Events.Provider do
                       here?: 0,
                       missing: 0,
                       check: 3,
+                      state_kinds: 0,
+                      principal: 1,
                       places_help: 0,
                       left_out: 0,
                       tidy: 1
@@ -146,7 +172,8 @@ defmodule Ontic.Events.Provider do
   One page of what happened since `cursor` that a filter of `wanted` may match. The cursor is
   the adapter's own map, `%{}` before the first read and after everybody left. `more?` asks for
   the next page at once. `:wait` is for a service that wants no request for so many seconds:
-  nothing asks it until then.
+  nothing asks it until then. A filter for states also has `readers`, the ids of the wishes it
+  stands for, so that a new one gets a state at once.
   """
   @callback read(account(), wanted :: [Ontic.Events.Filter.t()], cursor :: map()) ::
               {:ok, page()}

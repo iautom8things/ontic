@@ -29,7 +29,9 @@ defmodule OnticWeb.Peer.EventsController do
   alias OnticWeb.ThreadLive.Thread
 
   def index(conn, _params), do: json(conn, Linked.tell_logins(domain(conn)))
-  def check(conn, params), do: answer(conn, Linked.tell_check(domain(conn), params))
+
+  def check(conn, params),
+    do: answer(conn, Linked.tell_check(conn.assigns.peer_name, domain(conn), params))
 
   def read(conn, params),
     do: answer(conn, Linked.tell(conn.assigns.peer_name, domain(conn), params))

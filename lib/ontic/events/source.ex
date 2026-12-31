@@ -9,6 +9,10 @@ defmodule Ontic.Events.Source do
   get what authors from outside wrote, which only the owner turns on.
   With `include_direct` a watch the owner made may follow all direct messages. Between `gap_since`
   and `gap_until` it may have missed something, until now without the second.
+
+  Three fields are for states alone (ontic.events.states). `obs` counts those it gave out.
+  `principal_id` is whose login it was when the first watch of a project began. `places` names
+  for each project the machine that watches it, with the number of its ownership.
   """
   use Ontic, :schema
 
@@ -30,6 +34,9 @@ defmodule Ontic.Events.Source do
     field :include_direct, :boolean, default: false
     field :gap_since, :utc_datetime_usec
     field :gap_until, :utc_datetime_usec
+    field :obs, :integer, default: 0
+    field :principal_id, :string
+    field :places, :map, default: %{}
     timestamps()
   end
 end

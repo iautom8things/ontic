@@ -11,14 +11,19 @@ defmodule Ontic.Events.Sentry do
 
   Every time here is Sentry's own, so a clock that is off changes nothing. An issue has no
   author, and its title can hold what a visitor typed, so all of it counts as from outside.
+
+  While a linked machine watches a whole project, each read ends with its states
+  (`Ontic.Events.Sentry.Places`). Without one nothing more is asked.
   """
   @behaviour Ontic.Events.Provider
 
+  import Ontic.Events.Sentry.Places, only: [latest: 1, overlap: 1, text: 1, time: 1]
+
   alias Ontic.Events.Mcpd
+  alias Ontic.Events.Sentry.Places
 
   @service "sentry"
   @page 100
-  @overlap_seconds 120
 
   # Sentry counts as work, as Jira does (ontic.domains.req.jira_work_only).
   @impl true
@@ -63,8 +68,47 @@ defmodule Ontic.Events.Sentry do
   end
 
   @impl true
-  def read(account, _wanted, %{"step" => "regressed"} = cursor), do: regressed(account, cursor)
-  def read(account, _wanted, cursor), do: created(account, cursor)
+  def state_kinds, do: Places.kinds()
+
+  @impl true
+  def principal(account), do: Places.principal(account)
+
+  @impl true
+  def check(account, filter, _by) do
+    if Enum.any?(filter["kinds"] || [], &(&1 in state_kinds())),
+      do: Places.check(account, filter),
+      else: {:ok, filter}
+  end
+
+  # The states have a cursor of their own beside that of the events.
+  @impl true
+  def read(account, wanted, cursor) do
+    {states, cursor} = Map.pop(cursor, "states")
+
+    cond do
+      not Places.wanted?(wanted) and cursor["step"] == "states" ->
+        {:ok, %{events: [], cursor: Map.delete(cursor, "step"), more?: false}}
+
+      not Places.wanted?(wanted) ->
+        events(account, cursor)
+
+      cursor["step"] == "states" ->
+        with {:ok, page} <- Places.read(account, wanted, states) do
+          cursor = if page.more?, do: cursor, else: Map.delete(cursor, "step")
+          {:ok, Map.merge(page, %{events: [], cursor: Map.put(cursor, "states", page.cursor)})}
+        end
+
+      true ->
+        with {:ok, page} <- events(account, cursor) do
+          cursor = if page.more?, do: page.cursor, else: Map.put(page.cursor, "step", "states")
+          cursor = Map.put(cursor, "states", states)
+          {:ok, Map.merge(page, %{cursor: cursor, more?: true, trouble: states["trouble"]})}
+        end
+    end
+  end
+
+  defp events(account, %{"step" => "regressed"} = cursor), do: regressed(account, cursor)
+  defp events(account, cursor), do: created(account, cursor)
 
   ## New issues
 
@@ -84,9 +128,11 @@ defmodule Ontic.Events.Sentry do
       kept = for {issue, at} <- new, from?(at, overlap(newest)), do: issue["id"]
       kept = (cursor["kept"] || []) ++ kept
 
+      # Sentry cuts the first time of an old issue to the last 90 days, and sorts by that one.
       events =
         for {issue, at} <- new,
             seen != nil and issue["id"] not in seen,
+            from?(time(issue["lifetime"]["firstSeen"]) || at, down_to),
             do: event(issue, "issue.created", at, "created")
 
       cursor =
@@ -108,9 +154,6 @@ defmodule Ontic.Events.Sentry do
       {:ok, %{events: events, cursor: cursor, more?: true}}
     end
   end
-
-  defp overlap(nil), do: nil
-  defp overlap(at), do: DateTime.add(at, -@overlap_seconds)
 
   defp from?(_at, nil), do: true
   defp from?(at, down_to), do: not DateTime.before?(at, down_to)
@@ -160,18 +203,4 @@ defmodule Ontic.Events.Sentry do
   end
 
   defp project(issue), do: get_in(issue, ["project", "slug"])
-
-  defp latest(times), do: times |> Enum.reject(&is_nil/1) |> Enum.max(DateTime, fn -> nil end)
-
-  defp time(nil), do: nil
-
-  defp time(text) do
-    case DateTime.from_iso8601(text) do
-      {:ok, at, _offset} -> %{at | microsecond: {elem(at.microsecond, 0), 6}}
-      _no_time -> nil
-    end
-  end
-
-  defp text(nil), do: nil
-  defp text(at), do: DateTime.to_iso8601(at)
 end

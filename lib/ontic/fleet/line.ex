@@ -258,7 +258,7 @@ defmodule Ontic.Fleet.Line do
 
   defp read("recall", peer, domain, params), do: {:ok, Linked.answer(peer, domain, params)}
   defp read("events", _peer, domain, _params), do: {:ok, Events.tell_logins(domain)}
-  defp read("events-check", _peer, domain, params), do: Events.tell_check(domain, params)
+  defp read("events-check", peer, domain, params), do: Events.tell_check(peer, domain, params)
   defp read("events-read", peer, domain, params), do: Events.tell(peer, domain, params)
   defp read("swarm", peer, domain, params), do: Ontic.Swarms.Linked.board(peer, domain, params)
 

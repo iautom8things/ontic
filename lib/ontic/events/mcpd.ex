@@ -4,6 +4,7 @@ defmodule Ontic.Events.Mcpd do
   this machine, and one mount of it is one login here. Neither call prompts anybody.
   """
   alias Ontic.Events.Provider
+  alias Ontic.Instances
   alias Ontic.Mcpd.Client
   alias Ontic.Runtime.Profiles
 
@@ -87,7 +88,8 @@ defmodule Ontic.Events.Mcpd do
 
   @doc """
   One page of `operation` with `account`'s mount. A mount that belongs to another workspace by
-  now is an error, so nobody hears of a place they did not subscribe to.
+  now is an error, so nobody hears of a place they did not subscribe to. So is one that reads as
+  somebody else than `account`'s `principal`, when it has one.
   """
   @spec read(String.t(), Provider.account(), String.t(), map()) ::
           {:ok, map()} | {:error, String.t()} | {:wait, pos_integer(), String.t()}
@@ -101,10 +103,10 @@ defmodule Ontic.Events.Mcpd do
           | {:refused, String.t(), String.t()}
           | {:error, String.t()}
           | {:wait, pos_integer(), String.t()}
-  def ask(service, %{workspace: workspace, login: mount}, operation, params) do
+  def ask(service, %{workspace: workspace, login: mount} = account, operation, params) do
     case Client.events_read(%{"mount" => mount, "operation" => operation, "params" => params}) do
       {:ok, %{"tenant_id" => ^workspace, "items" => items} = page} when is_list(items) ->
-        {:ok, page}
+        same_person(service, account, page)
 
       {:ok, %{"tenant_id" => other}} ->
         {:error,
@@ -123,6 +125,23 @@ defmodule Ontic.Events.Mcpd do
         {:error, words}
     end
   end
+
+  defp same_person(service, %{principal: principal}, page) do
+    case page["principal_id"] do
+      ^principal ->
+        {:ok, page}
+
+      nil ->
+        {:error, "mcpd on #{Instances.name()} does not say who is signed in. Update it there."}
+
+      _other ->
+        {:error,
+         "#{String.capitalize(service)} on #{Instances.name()} is signed in as somebody else now. " <>
+           "To go on as this person, turn it off and on there in Settings, under Services."}
+    end
+  end
+
+  defp same_person(_service, _account, page), do: {:ok, page}
 
   # mcpd's other sentences are its own and hold nothing of the service.
   defp words(service, code, _words, mount) when code in ["needs_sign_in", "auth_failed"],

@@ -82,6 +82,15 @@ defmodule Ontic.Events.SentryTest do
     assert DateTime.compare(record.at, at(60)) == :eq
   end
 
+  @tag spec: "ontic.events.sentry"
+  test "an old issue is not new when Sentry cuts its first time to the last 90 days", ctx do
+    put!(issues: [issue(1, @at)])
+    subscription = active!(ctx.session)
+    long_ago = %{"lifetime" => %{"firstSeen" => DateTime.to_iso8601(at(-300 * 86_400))}}
+    issues = [issue(3, at(70)), issue(2, at(60), long_ago), issue(1, @at)]
+    assert heard(subscription, issues) == ["issue:3:created"]
+  end
+
   # Whatever Sentry's clock says, only its own times are compared.
   for hours <- [-5, 5] do
     @tag spec: "ontic.events.sentry"
