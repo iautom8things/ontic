@@ -243,8 +243,7 @@ defmodule OnticWeb.ThreadInfoTest do
 
       told = %{
         "telemetry" => Ontic.Ops.HostTelemetry.to_json(figures),
-        "host_load" => load,
-        "capabilities" => %{"telemetry" => true}
+        "host_load" => load
       }
 
       ticket = %{"id" => "app-1", "title" => "Copy it", "status" => "open", "board" => "app"}

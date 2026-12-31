@@ -10,7 +10,7 @@ defmodule Ontic.Fleet.Tickets do
   holds is dropped here too.
   """
   alias Ontic.{Bw, Instances}
-  alias Ontic.Fleet.{Answer, Line, Peer, Reach, Shown, Store}
+  alias Ontic.Fleet.{Answer, Line, Peer, Reach, Remote, Shown, Store}
 
   @paths %{
     "tickets" => "/peer/v1/operator/tickets",
@@ -28,8 +28,7 @@ defmodule Ontic.Fleet.Tickets do
           name: String.t(),
           domains: [Bw.Linked.domain()],
           way: way(),
-          changes?: boolean(),
-          dependencies?: boolean()
+          changes?: boolean()
         }
   @type way :: :direct | :line | :offline | :outdated
 
@@ -40,7 +39,6 @@ defmodule Ontic.Fleet.Tickets do
           domain: Bw.Linked.domain(),
           machine: String.t(),
           changes?: boolean(),
-          dependencies?: boolean(),
           syncs?: boolean(),
           configured?: boolean(),
           domains: [Bw.Linked.domain()],
@@ -55,24 +53,20 @@ defmodule Ontic.Fleet.Tickets do
     for peer <- Shown.list(),
         peer.enabled or Instances.connects?(peer),
         peer.allowed_domains != [],
+        way = way(peer),
+        # The open line carries reads only, so a machine that only connects here takes no change.
         do: %{
           name: peer.name,
           domains: peer.allowed_domains,
-          way: way(peer),
-          changes?: takes?(peer, "ticket_changes"),
-          dependencies?: takes?(peer, "ticket_dependencies")
+          way: way,
+          changes?: way == :direct
         }
   end
 
-  # The open line carries reads only, so a machine that only connects here takes none.
-  defp takes?(peer, capability),
-    do: way(peer) == :direct and get_in(peer, [:snapshot, "capabilities", capability]) == true
-
   defp way(%{line: true} = peer), do: if(Line.open?(peer.name), do: :line, else: :offline)
 
-  defp way(%{enabled: true, status: :online} = peer) do
-    if get_in(peer, [:snapshot, "capabilities", "tickets"]) == true, do: :direct, else: :outdated
-  end
+  defp way(%{enabled: true, status: :online} = peer),
+    do: if(Remote.current?(peer), do: :direct, else: :outdated)
 
   defp way(peer), do: if(Line.open?(peer.name), do: :line, else: :offline)
 
@@ -242,7 +236,6 @@ defmodule Ontic.Fleet.Tickets do
         domain: domain,
         machine: machine.name,
         changes?: machine.changes?,
-        dependencies?: machine.dependencies?,
         # An older Ontic does not say how the board came there, and takes no change of a board.
         syncs?: machine.changes? and is_boolean(json["configured"]),
         configured?: json["configured"] != false,

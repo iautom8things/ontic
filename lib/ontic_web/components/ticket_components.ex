@@ -567,8 +567,6 @@ defmodule OnticWeb.TicketComponents do
         closed?: ticket["status"] == "closed",
         deferred?: ticket["status"] == "deferred" || ticket["defer_until"] not in [nil, ""],
         busy?: not is_nil(assigns.write),
-        links_word:
-          if(dependencies?(assigns.detail.board), do: "labels and dependencies", else: "labels"),
         link_write?: match?(%{kind: kind} when kind in [:label, :dependency], assigns.write),
         comment_form: to_form(%{"text" => assigns.comment}, as: :comment)
       )
@@ -654,7 +652,7 @@ defmodule OnticWeb.TicketComponents do
             aria-controls="ticket-links-sheet"
             disabled={@busy?}
           >
-            {String.capitalize(@links_word)}
+            Labels and dependencies
           </.button>
           <.sheet
             :if={@pick_links?}
@@ -667,16 +665,16 @@ defmodule OnticWeb.TicketComponents do
             follow={!@panel}
             pad={false}
             class="desk:max-w-full overflow-visible!"
-            aria-label={String.capitalize(@links_word)}
+            aria-label="Labels and dependencies"
           >
             <div class="flex items-center justify-between gap-2 border-b border-line px-3">
               <h3 class="text-body-sm font-semibold">
-                {String.capitalize(@links_word)}
+                Labels and dependencies
               </h3>
               <.icon_button
                 id="close-ticket-links"
                 icon="hero-x-mark"
-                label={"Close " <> @links_word}
+                label="Close labels and dependencies"
                 phx-click="close-ticket-links"
               />
             </div>
@@ -967,10 +965,6 @@ defmodule OnticWeb.TicketComponents do
     """
   end
 
-  # A linked machine takes dependencies once its Ontic says so.
-  defp dependencies?(%{machine: _name} = board), do: board.dependencies?
-  defp dependencies?(_here), do: true
-
   attr :detail, :map, required: true
   attr :query, :string, required: true
   attr :found, :any, required: true
@@ -991,7 +985,6 @@ defmodule OnticWeb.TicketComponents do
       assign(assigns,
         added: Enum.sort(attached),
         available: Enum.sort(labels -- attached),
-        dependencies?: dependencies?(board),
         blockers: Enum.map(blockers, &dependency_row(assigns.detail, &1)),
         blocked: Enum.map(blocked, &dependency_row(assigns.detail, &1)),
         candidates: candidates,
@@ -1004,7 +997,7 @@ defmodule OnticWeb.TicketComponents do
     <section id="ticket-link-editor" class="grid min-w-0 gap-4 px-3 pt-3 pb-safe-sheet desk:pb-3">
       {render_slot(@inner_block)}
       <div class="grid gap-2">
-        <h3 :if={@dependencies?} class="font-semibold">Labels</h3>
+        <h3 class="font-semibold">Labels</h3>
         <.form for={@label_form} id="ticket-new-label" phx-submit="add-ticket-label">
           <.input field={@label_form[:name]} label="New label" disabled={@busy} required />
           <.button id="add-ticket-label-name" size="sm" type="submit" disabled={@busy}>
@@ -1036,7 +1029,7 @@ defmodule OnticWeb.TicketComponents do
           </.menu>
         </fieldset>
       </div>
-      <div :if={@dependencies?} class="grid gap-2">
+      <div class="grid gap-2">
         <h3 class="font-semibold">Dependencies</h3>
         <.form
           for={@search}

@@ -792,7 +792,7 @@ defmodule OnticWeb.LinkedActivityTest do
 
     # The Operator there can look at the file, and the one here cannot.
     refute has_element?(view, "#subagent-failure-diagnose")
-    said = %{"diagnose" => true, "operator" => "operator"}
+    said = %{"operator" => "operator"}
     Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["capabilities"], said))
     again.(%{"state" => "error", "reason" => "denied"})
 

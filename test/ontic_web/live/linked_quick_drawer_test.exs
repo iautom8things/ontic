@@ -68,7 +68,6 @@ defmodule OnticWeb.LinkedQuickDrawerTest do
     snapshot =
       FleetStub.snapshot()
       |> Map.put("leads", [entry])
-      |> Map.update("capabilities", %{"tickets" => true}, &Map.put(&1, "tickets", true))
 
     FleetStub.online!("annex", snapshot, fn conn ->
       conn = Plug.Conn.fetch_query_params(conn)

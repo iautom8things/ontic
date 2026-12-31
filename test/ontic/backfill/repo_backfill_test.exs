@@ -230,8 +230,7 @@ defmodule Ontic.Backfill.RepoBackfillTest do
       end
     end
 
-    snapshot = put_in(FleetStub.snapshot(), ["capabilities", "backfill_sessions"], true)
-    FleetStub.online!("annex", snapshot, serve)
+    FleetStub.online!("annex", FleetStub.snapshot(), serve)
 
     # Scan lists each machine with its status; a bad session name is dropped.
     FleetStub.peer!("old-mac", %{status: :online})

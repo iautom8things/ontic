@@ -18,7 +18,7 @@ defmodule Ontic.Operator do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Agents.{Agent, Version}
-  alias Ontic.Fleet.{Line, Store}
+  alias Ontic.Fleet.{Line, Remote, Store}
   alias Ontic.Repo
   alias Ontic.Sessions.Session
 
@@ -139,10 +139,8 @@ defmodule Ontic.Operator do
   @doc "Whether the Operator of the linked `machine` takes a failure there from here (Ask Operator)."
   @spec asked_from_here?(String.t()) :: boolean()
   def asked_from_here?(machine) do
-    match?(
-      %{status: :online, snapshot: %{"capabilities" => %{"diagnose" => true}}},
-      Store.get(machine)
-    ) and handle(machine) != nil
+    peer = Store.get(machine)
+    match?(%{status: :online}, peer) and Remote.acts?(peer) and handle(machine) != nil
   end
 
   @doc "Where the Operator's thread lives."

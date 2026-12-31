@@ -144,7 +144,7 @@ defmodule OnticWeb.LinkedTicketsTest do
   defp cedar(conn), do: Plug.Conn.send_resp(conn, 404, "")
 
   # `board` is what its Ontic says of the board besides.
-  defp online!(capabilities, workers \\ [], board \\ %{}),
+  defp online!(capabilities \\ %{}, workers \\ [], board \\ %{}),
     do:
       FleetStub.online!(
         "cedar",
@@ -182,7 +182,7 @@ defmodule OnticWeb.LinkedTicketsTest do
 
   @tag spec: "ontic.web.shell.req.linked_tickets"
   test "a linked board lists, filters and pages beside the ones here", %{conn: conn} do
-    online!(%{"tickets" => true})
+    online!()
     {:ok, view, _html} = live(conn, "/tickets")
     render_async(view)
 
@@ -207,7 +207,7 @@ defmodule OnticWeb.LinkedTicketsTest do
     render_async(view)
     refute has_element?(view, "#ticket-row-here-tr-500")
     refute has_element?(view, "#sync-ticket-board")
-    assert has_element?(view, ~s|#new-ticket[href="/tickets/new"]|)
+    assert has_element?(view, ~s|#new-ticket[href="/tickets/new?board=cedar--triage"]|)
 
     view |> form("#ticket-filters", %{"filters" => %{"q" => "Case 11"}}) |> render_change()
     render_async(view)
@@ -231,7 +231,6 @@ defmodule OnticWeb.LinkedTicketsTest do
 
   defp asks_again(conn, snapshot, polled) do
     test = self()
-    snapshot = Map.put(snapshot, "capabilities", %{"tickets" => true})
 
     FleetStub.online!("cedar", snapshot, fn conn ->
       conn = Plug.Conn.fetch_query_params(conn)
@@ -266,8 +265,8 @@ defmodule OnticWeb.LinkedTicketsTest do
   end
 
   @tag spec: "ontic.web.shell.req.linked_tickets"
-  test "a linked ticket reads with its body and history and offers no change", %{conn: conn} do
-    online!(%{"tickets" => true})
+  test "a linked ticket reads with its body and history", %{conn: conn} do
+    online!()
 
     for path <- ["/tickets?ticket=cedar--triage:tr-7", "/tickets/cedar--triage/tr-7"] do
       {:ok, view, _html} = live(conn, path)
@@ -283,15 +282,13 @@ defmodule OnticWeb.LinkedTicketsTest do
 
       assert has_element?(view, "#ticket-open-github")
 
-      for id <- ~w(ticket-worker ticket-actions ticket-editor),
-          do: refute(has_element?(view, "#" <> id))
+      refute has_element?(view, "#ticket-worker")
 
       view |> element("#toggle-ticket-history") |> render_click()
       render_async(view)
       assert has_element?(view, "#ticket-history", "Opened it")
 
       # An event that no button sends changes nothing and breaks nothing.
-      render_click(view, "reopen-ticket", %{})
       render_click(view, "retry-ticket", %{})
       assert has_element?(view, "#ticket-detail")
     end
@@ -311,7 +308,6 @@ defmodule OnticWeb.LinkedTicketsTest do
         do: {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, login}, domain)
 
     online!(%{
-      "tickets" => true,
       "harnesses" => ["claude"],
       "profiles" => %{"claude" => ["desk", "home"]}
     })
@@ -345,7 +341,7 @@ defmodule OnticWeb.LinkedTicketsTest do
 
   @tag spec: ["ontic.web.shell.req.linked_tickets", "ontic.web.shell.req.row_menus"]
   test "the menu of a linked row has Start worker until one runs there", %{conn: conn} do
-    online!(%{"tickets" => true})
+    online!()
 
     open = fn workers ->
       Ontic.Fleet.Store.update("cedar", &put_in(&1.snapshot["workers"], workers))
@@ -367,7 +363,7 @@ defmodule OnticWeb.LinkedTicketsTest do
   @tag spec: "ontic.web.shell.req.linked_tickets"
   test "a linked ticket names the worker that runs on it there", %{conn: conn} do
     worker = %{"ref" => "w-7", "ticket_id" => "tr-7", "board" => "triage", "state" => "running"}
-    online!(%{"tickets" => true}, [worker])
+    online!(%{}, [worker])
     {:ok, view, _html} = live(conn, "/tickets/cedar--triage/tr-7")
     render_async(view)
     thread = "/instances/cedar/chat/w-7"
@@ -397,7 +393,7 @@ defmodule OnticWeb.LinkedTicketsTest do
 
   @tag spec: "ontic.web.shell.req.linked_ticket_writes"
   test "a linked ticket changes on its own machine and says what came of it", %{conn: conn} do
-    online!(%{"tickets" => true, "ticket_changes" => true})
+    online!()
     {:ok, view, _html} = live(conn, "/tickets/cedar--triage/tr-7")
     render_async(view)
 
@@ -415,9 +411,7 @@ defmodule OnticWeb.LinkedTicketsTest do
     render_async(view)
     assert_received {:change, %{"act" => "comment", "params" => %{"text" => "Looks fine."}}}
 
-    # Labels change there. An older Ontic takes no dependency, so its picker is not drawn.
-    view |> element("#edit-ticket-links", "Labels") |> render_click()
-    refute has_element?(view, "#ticket-find-dependency")
+    view |> element("#edit-ticket-links", "Labels and dependencies") |> render_click()
     view |> form("#ticket-new-label", %{"label" => %{"name" => "urgent"}}) |> render_submit()
     render_async(view)
     assert_received {:change, %{"act" => "label", "params" => %{"add" => ["urgent"]}}}
@@ -451,7 +445,7 @@ defmodule OnticWeb.LinkedTicketsTest do
 
   @tag spec: "ontic.web.shell.req.linked_ticket_writes"
   test "a dependency is searched and changed on the ticket's own machine", %{conn: conn} do
-    online!(%{"tickets" => true, "ticket_changes" => true, "ticket_dependencies" => true})
+    online!()
     {:ok, view, _html} = live(conn, "/tickets/cedar--triage/tr-7")
     render_async(view)
     view |> element("#edit-ticket-links", "Labels and dependencies") |> render_click()
@@ -517,10 +511,8 @@ defmodule OnticWeb.LinkedTicketsTest do
   describe "a linked board" do
     @describetag spec: "ontic.web.shell.req.linked_ticket_writes"
 
-    @changes %{"tickets" => true, "ticket_changes" => true}
-
     defp cedar_board(conn, configured, domains) do
-      online!(@changes, [], if(configured == nil, do: %{}, else: %{"configured" => configured}))
+      online!(%{}, [], if(configured == nil, do: %{}, else: %{"configured" => configured}))
       Ontic.Fleet.Store.update("cedar", &Map.put(&1, :allowed_domains, domains))
       {:ok, view, _html} = live(conn, "/tickets?board=cedar--triage")
       render_async(view)
@@ -571,7 +563,7 @@ defmodule OnticWeb.LinkedTicketsTest do
 
   @tag spec: "ontic.web.shell.req.linked_ticket_writes"
   test "a new ticket goes on a linked board", %{conn: conn} do
-    online!(%{"tickets" => true, "ticket_changes" => true})
+    online!()
     {:ok, view, _html} = live(conn, "/tickets?board=cedar--triage")
     render_async(view)
     assert has_element?(view, ~s|#new-ticket[href="/tickets/new?board=cedar--triage"]|)
@@ -595,7 +587,8 @@ defmodule OnticWeb.LinkedTicketsTest do
   test "an older Ontic and a machine out of reach say so, and the tickets here stay", %{
     conn: conn
   } do
-    online!(%{})
+    online!()
+    FleetStub.older!("cedar")
     FleetStub.peer!("birch")
     {:ok, view, _html} = live(conn, "/tickets")
     render_async(view)

@@ -109,7 +109,6 @@ defmodule OnticWeb.HostMetersTest do
        %{conn: conn} do
     snapshot = %{
       "host_load" => %{"load1" => 1.0, "cores" => 8},
-      "capabilities" => %{"telemetry" => true},
       "telemetry" => HostTelemetry.to_json(reading())
     }
 
@@ -125,7 +124,7 @@ defmodule OnticWeb.HostMetersTest do
     assert has_element?(view, "##{id}-working a[href='/instances/annex/chat/planner']")
     assert has_element?(view, "##{id}", "2 more on annex")
 
-    Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot, Map.take(snapshot, ["host_load"])))
+    FleetStub.older!("annex")
     view = page(conn, "/workers")
     assert has_element?(view, "#rail-machines-sheet-annex", "Load average")
     refute has_element?(view, "##{id} [data-meters]")
@@ -147,7 +146,6 @@ defmodule OnticWeb.HostMetersTest do
     start_supervised!({HostTelemetry, options})
 
     snapshot = %{
-      "capabilities" => %{"telemetry" => true},
       "telemetry" => HostTelemetry.to_json(reading())
     }
 
@@ -265,19 +263,14 @@ defmodule OnticWeb.HostMetersTest do
     end
 
     test "of a linked machine follows the load that one tells", %{conn: conn} do
-      told = fn values ->
-        %{
-          "capabilities" => %{"telemetry" => true},
-          "telemetry" => HostTelemetry.to_json(reading(values))
-        }
-      end
-
-      FleetStub.online!("annex", told.(%{}))
+      told = &HostTelemetry.to_json(reading(&1))
+      FleetStub.online!("annex", %{"telemetry" => told.(%{})})
       view = line(conn, "annex")
       path = "/instances?tab=machines&item=annex"
       assert has_element?(view, "a#thread-meters-line[href='#{path}']", "CPU 54%")
 
-      Ontic.Fleet.Store.update("annex", &%{&1 | snapshot: told.(%{memory_free: 24 * @gib})})
+      less = told.(%{memory_free: 24 * @gib})
+      Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["telemetry"], less))
       OnticWeb.HostMeters.follow(view.pid, "annex")
       assert has_element?(view, "#thread-meters-line", "Memory 25%")
     end

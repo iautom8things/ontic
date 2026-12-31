@@ -1493,7 +1493,8 @@ decisions:
     processes are its harness (Ontic.Runtime.harness_processes/0), all below it
     and its process group, and only one in a turn or with work of its own
     running counts as working. A snapshot carries the figures under telemetry,
-    never an agent, and capabilities.telemetry says that the machine reads them.
+    never an agent. Those of a machine whose Ontic is too old
+    (Ontic.Fleet.Protocol.too_old?/1) are not shown.
 - id: ontic.platform.host_history
   priority: must
   stability: evolving

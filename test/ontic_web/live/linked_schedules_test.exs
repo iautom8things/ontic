@@ -503,14 +503,14 @@ defmodule OnticWeb.LinkedSchedulesTest do
     assert has_element?(view, "#maintenance-annex--backup", "Last ran")
     refute has_element?(view, "#maintenance-not-listed")
 
-    # An older Ontic there takes no failure from here.
+    # A machine that names no Operator takes no failure from here.
     assert has_element?(view, "#maintenance-annex--protocol", "A login did not answer.")
     refute has_element?(view, "#maintenance-annex--protocol-diagnose")
   end
 
   @tag spec: "ontic.web.shell.req.diagnose_thread"
   test "a failed nightly job there leads to the Operator of that machine", %{conn: conn} do
-    annex!(%{"schedules" => true, "diagnose" => true, "operator" => "operator"})
+    annex!(%{"schedules" => true, "operator" => "operator"})
     view = open(conn)
 
     assert {:error, {:live_redirect, %{to: "/instances/annex/chat/operator?diagnose=" <> _}}} =

@@ -1132,7 +1132,7 @@ defmodule OnticWeb.PrsLiveTest do
 
     test "its rows have their title, branch, failed checks and the reason of an error", ctx do
       FleetStub.use_stub!()
-      said = %{"pull_requests" => true, "diagnose" => true, "operator" => "operator"}
+      said = %{"pull_requests" => true, "operator" => "operator"}
       annex!(said, %{"has_error" => true})
       view = open_prs(ctx.conn)
 

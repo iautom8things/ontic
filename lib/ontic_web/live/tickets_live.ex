@@ -261,7 +261,7 @@ defmodule OnticWeb.TicketsLive do
     socket = assign(socket, dependency_query: query, dependencies_found: nil)
 
     case socket.assigns.detail do
-      %{board: %{dependencies?: true} = board} ->
+      %{board: %{machine: _name, changes?: true} = board} ->
         if String.trim(query) == "",
           do: {:noreply, cancel_async(socket, :dependencies_found)},
           else:

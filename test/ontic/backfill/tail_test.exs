@@ -223,7 +223,7 @@ defmodule Ontic.Backfill.TailTest do
   defp part(path), do: %{offset: 0, size: File.stat!(path).size, path: path}
 
   @tag spec: "ontic.repo_backfill.tail_peer"
-  test "a peer with backfill_tail sends the new part alone, and an older one is cut here",
+  test "a peer that sends its number sends the new part alone, and an older one is cut here",
        %{project: project} do
     {:ok, project} = Projects.update(:owner, project, %{repo_key: "acme/tail-#{project.slug}"})
     FleetStub.use_stub!()
@@ -248,10 +248,9 @@ defmodule Ontic.Backfill.TailTest do
       |> Plug.Conn.send_resp(status, bytes)
     end
 
-    old = put_in(FleetStub.snapshot(), ["capabilities", "backfill_sessions"], true)
-    new = put_in(old, ["capabilities", "backfill_tail"], true)
-    FleetStub.online!("new-peer", new, serve)
-    FleetStub.online!("old-peer", old, serve)
+    FleetStub.online!("new-peer", FleetStub.snapshot(), serve)
+    FleetStub.online!("old-peer", FleetStub.snapshot(), serve)
+    FleetStub.older!("old-peer")
     dir = Ontic.TestTmp.dir!("tail-pull")
     s = fn host -> %{host: host, harness: :claude, profile: "work", session_id: "s1"} end
 
