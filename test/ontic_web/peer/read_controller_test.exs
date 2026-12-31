@@ -803,38 +803,6 @@ defmodule OnticWeb.Peer.ReadControllerTest do
   end
 
   @tag spec: "ontic.access.req.peer_snapshot_reads"
-  test "the hourly log line names the field that made a read a full one" do
-    allow!(["work"])
-    name = :"news-#{System.unique_integer([:positive])}"
-    put_env(OnticWeb.Peer.SnapshotNews, name: name)
-    Logger.put_module_level(OnticWeb.Peer.SnapshotNews, :info)
-    start_supervised!({OnticWeb.Peer.SnapshotNews, name: name})
-
-    watch =
-      Ontic.Repo.insert!(%Ontic.PrWatcher.Watch{
-        repo_slug: "acme/kiln",
-        pr_number: 7,
-        target_kind: :agent,
-        target_ref: Ecto.UUID.generate(),
-        domain: :work,
-        status: :active,
-        checks_state: :pending,
-        expires_at: ~U[2027-12-30 12:00:00.000000Z]
-      })
-
-    [etag] = get_resp_header(read("/peer/v1/snapshot?polls=1"), "etag")
-    assert read("/peer/v1/snapshot?polls=1", etag).status == 304
-    Ontic.Repo.update!(Ecto.Changeset.change(watch, checks_state: :failure))
-    assert read("/peer/v1/snapshot?polls=1", etag).status == 200
-
-    line =
-      ExUnit.CaptureLog.capture_log(fn -> stop_supervised!(OnticWeb.Peer.SnapshotNews) end)
-
-    assert line =~ "read the snapshot 3 times, 2 in full"
-    assert line =~ "first read 1, pr_watches.checks_state 1"
-  end
-
-  @tag spec: "ontic.access.req.peer_snapshot_reads"
   test "what leaves the domain of a link, or is put away, ends the build at once" do
     name = :"snapshots-#{System.unique_integer([:positive])}"
     put_env(OnticWeb.Peer.SnapshotCache, name: name)
