@@ -141,7 +141,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, Info, Lineage, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
-  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteCouncil, RemoteLines, RemoteMove}
+  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteCouncil, RemoteHolds, RemoteLines, RemoteMove}
   alias OnticWeb.ThreadLive.{RemoteHealth, RemoteSwarm, RemoteTabs, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.{UpdateComponents, WorkerCards}
@@ -649,6 +649,10 @@ defmodule OnticWeb.Peer.OperatorController do
       if thread.record,
         do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Threads.topic(thread.record.id))
 
+      # A settle and a new ask, for the cards in their places. An opened thread sends none.
+      if not opened?(conn), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
+      holds = if opened?(conn), do: %{}, else: RemoteHolds.open(thread)
+
       side = if not opened?(conn), do: side_chat(thread)
       since = DateTime.utc_now()
       before = Runtime.lookup(thread.key)
@@ -718,6 +722,7 @@ defmodule OnticWeb.Peer.OperatorController do
             reroutes: reroutes(conn, id),
             moves: RemoteMove.open(page["entries"]),
             councils: RemoteCouncil.open(page["entries"]),
+            holds: holds,
             counts: nil,
             health: page["health"],
             commands: page["commands"],
@@ -979,6 +984,11 @@ defmodule OnticWeb.Peer.OperatorController do
       # An ask to move the thread was answered, or the worktree of its move is made.
       {:thread_tucked, _id} ->
         with {:ok, conn, s} <- maybe_moves(conn, s), do: follow_record(conn, s)
+
+      {:ledger_changed, %{tables: tables}} ->
+        with {:ok, conn, s} <-
+               if("holds" in tables, do: maybe_holds(conn, s), else: {:ok, conn, s}),
+             do: follow(conn, s)
 
       # The owner allowed one of their MCP servers in this thread, or took that back.
       {:session, ^id, :own_servers} when is_binary(id) ->
@@ -1295,6 +1305,16 @@ defmodule OnticWeb.Peer.OperatorController do
 
       _not_here ->
         {:ok, conn, s}
+    end
+  end
+
+  # What the owner answered, and what an agent asks now.
+  defp maybe_holds(conn, s) do
+    if opened?(conn) do
+      {:ok, conn, s}
+    else
+      {holds, changed} = RemoteHolds.changed(s.thread, s.holds, Scope.one(conn))
+      maybe_entries(conn, %{s | holds: holds}, changed)
     end
   end
 
@@ -1818,6 +1838,17 @@ defmodule OnticWeb.Peer.OperatorController do
       case RemoteActivity.call(thread, id, Scope.one(conn), from) do
         nil -> reply(conn, 410, %{error: "gone"})
         call -> json(conn, call)
+      end
+    end
+  end
+
+  # One card of the thread, waiting or settled, for a link to it that the page there does not have.
+  # What the link may not see is gone there, as what never was.
+  def thread_hold(conn, %{"slug" => slug, "ref" => ref}) do
+    with %Thread{} = thread <- allowed_thread(conn, slug) do
+      case key_focus(conn) != :none && RemoteHolds.card(thread, ref, Scope.one(conn)) do
+        %{} = card -> json(conn, %{"entry" => card})
+        _none -> reply(conn, 410, %{error: "gone"})
       end
     end
   end

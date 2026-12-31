@@ -129,6 +129,7 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :doing} => :narrowed,
     {OperatorController, :thread_call} => :thread,
     {OperatorController, :thread_work} => :thread,
+    {OperatorController, :thread_hold} => :thread,
     {OperatorController, :thread_turn} => :thread,
     {OperatorController, :thread_file} => :thread,
     {OperatorController, :file} => :file,

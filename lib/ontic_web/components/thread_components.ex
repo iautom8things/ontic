@@ -7711,6 +7711,7 @@ defmodule OnticWeb.ThreadComponents do
   defp settled(%{status: :denied}, _call), do: "Denied"
   defp settled(%{status: :withdrawn}, _call), do: "Withdrawn"
   defp settled(%{status: :failed}, _call), do: "Failed"
+  defp settled(%{kind: :decision_ask}, _call), do: "Answered"
   defp settled(_hold, call), do: call_duration(call) || "Allowed"
 
   @doc """

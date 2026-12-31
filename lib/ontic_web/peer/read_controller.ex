@@ -62,6 +62,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Fleet.{FactSync, Line, Outbox, Peer, Remote, SnapshotRest, Store}
   alias Ontic.Flows.{Gist, Run, Step}
   alias Ontic.Harness.Models
+  alias Ontic.Holds.Hold
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.{Capacity, HostLoad, HostTelemetry}
   alias Ontic.Projects.{Lead, LeadPin, Project, Repository, Shared}
@@ -899,6 +900,45 @@ defmodule OnticWeb.Peer.ReadController do
   defp off_last(agents, shared, key_focus, theirs) do
     {opened, agents} = Enum.split_with(agents, &is_map_key(theirs, &1.key))
     off_last(for(a <- agents, shared[a.key] == key_focus, do: a)) ++ off_last(opened)
+  end
+
+  @doc """
+  `holds`, waiting or settled, by their id, as the snapshot gives a link for `one` domain, or for
+  both with nil, what waits here. A settled one says how it ended too. One that the link may not
+  see is left out.
+  """
+  @spec holds_json([Hold.t()], Scope.domain() | nil) :: %{String.t() => map()}
+  def holds_json([], _one), do: %{}
+
+  def holds_json(holds, one) do
+    rows = Attention.rows_of(holds)
+    lookup = DomainFocus.lookup(sessions: DomainFocus.row_sessions(rows))
+    rows = if one, do: Enum.filter(rows, &(Scope.row_domain(&1, lookup) == one)), else: rows
+
+    rows
+    |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
+    |> unnamed_askers(rows, one)
+    |> Enum.zip(rows)
+    |> Map.new(fn {json, %{data: %{hold: hold}}} ->
+      {hold.id, Map.merge(json, settled(hold, one))}
+    end)
+  end
+
+  defp settled(%Hold{status: :pending}, _one), do: %{}
+
+  defp settled(%Hold{} = hold, one) do
+    # What went wrong can name a path of this machine.
+    names? = one != nil and hold.status == :failed and is_binary(hold.result)
+
+    %{
+      "settled" => %{
+        "status" => hold.status,
+        "result" => if(names?, do: Ontic.Paths.names_only(hold.result), else: hold.result),
+        "at" => hold.updated_at,
+        "used_at" => hold.used_at,
+        "said" => Map.take(hold.payload || %{}, ~w(answers edited))
+      }
+    }
   end
 
   # Each waiting item carries what its object shows and the digest of it,

@@ -834,6 +834,22 @@ defmodule Ontic.Attention do
 
   ## Holds and items
 
+  @doc """
+  `holds`, waiting or settled, as the rows of `state/1` give those that wait, for a thread's
+  page on a linked machine (`OnticWeb.ThreadLive.RemoteHolds`).
+  """
+  @spec rows_of([Hold.t()]) :: [Row.t()]
+  def rows_of([]), do: []
+
+  def rows_of(holds) do
+    agents = Agents.list()
+    picks = Icon.picks(agents)
+    names = Map.new(agents, &{&1.id, &1})
+    workers = worker_who(Enum.map(holds, & &1.session_id))
+    who = &(workers[&2] || who(&1, names, picks))
+    hold_rows(holds, Poller.cards(), who, DateTime.utc_now())
+  end
+
   defp hold_rows(holds, cards, who, now) do
     by_ref = for %{"client" => "ontic", "hold" => ref} = card <- cards, into: %{}, do: {ref, card}
     asked = asked_in(holds)

@@ -102,6 +102,7 @@ defmodule Ontic.PhoneProbes do
       "seed-project-there" => &seed_wave48/0,
       "seed-ask-there" => &seed_wave50/0,
       "seed-linked-sessions" => &seed_wave47/0,
+      "seed-answered-there" => &seed_wave52/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -1918,6 +1919,104 @@ defmodule Ontic.PhoneProbes do
     changed("sparebox")
   end
 
+  # A thread that asked for two decisions and a push. The first and the push were answered, the
+  # last one waits, and one of an older conversation was answered too.
+  defp seed_wave52 do
+    {:ok, %{agent: desk}} =
+      Agents.create(:owner, %{
+        slug: "invoice-desk",
+        name: "Invoice desk",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask
+      })
+
+    session = ToolsHelpers.session!(desk, %{status: :ended, end_reason: :idle})
+    row = %{agent_id: desk.id, session_id: session.id, project_id: nil, turn: 1}
+
+    ask = fn topic, question, options ->
+      options = for label <- options, do: %{"label" => label}
+      asked = %{topic: topic, question: question, options: options}
+      {:ok, hold} = Ontic.Holds.open_decision_ask(row, asked)
+      hold
+    end
+
+    settle = fn hold, choice ->
+      {:ok, _kept} = Ontic.Holds.answer_decision(hold.id, choice)
+      {:ok, _sent} = Ontic.Holds.send_answer(hold.id, DateTime.add(DateTime.utc_now(), 60))
+    end
+
+    older = ask.("Paper size", "A4 or letter?", ["A4", "Letter"])
+    settle.(older, "A4")
+
+    rounding =
+      ask.("Rounding", "Round each line or only the total?", ["Only the total", "Each line"])
+
+    settle.(rounding, "Only the total")
+
+    call = %Ontic.Runtime.Gate.Call{
+      tool: "Bash",
+      command: "git push -d origin invoices-old",
+      tool_use_id: "toolu_push"
+    }
+
+    {:ok, push} = Ontic.Holds.open_tool(row, call, :remote_delete, "wave52")
+    {:ok, _push} = Ontic.Holds.approve(:owner, push.ref)
+    waits = ask.("Send date", "Send the invoices on Friday or on Monday?", ["Friday", "Monday"])
+
+    at = &DateTime.to_iso8601(DateTime.add(DateTime.utc_now(), &1 - 12, :second))
+    out = &Jason.encode!(%{"hold" => &1.ref})
+    decide = "mcp__ontic__decisions_ask"
+    branch = %{"command" => call.command, "description" => "Delete the old branch"}
+
+    {id, pointer} =
+      List.flatten([
+        prompt("Round the invoices and send them.", at.(1)),
+        said("a-1", "The lines and the total differ by a cent.", at.(2)),
+        thinks_and_calls(
+          "a-2",
+          "I ask.",
+          "toolu_round",
+          decide,
+          %{"topic" => "Rounding"},
+          at.(3)
+        ),
+        result("toolu_round", out.(rounding), at.(3)),
+        thinks_and_calls("a-3", "The old branch goes.", "toolu_push", "Bash", branch, at.(5)),
+        result("toolu_push", "deleted", at.(5)),
+        said("a-4", "Only the total is rounded now, and the old branch is gone.", at.(6)),
+        prompt("When do they go out?", at.(8)),
+        thinks_and_calls(
+          "a-5",
+          "I ask.",
+          "toolu_date",
+          decide,
+          %{"topic" => "Send date"},
+          at.(9)
+        ),
+        result("toolu_date", out.(waits), at.(9)),
+        said("a-6", "All 40 are ready. I check the addresses while you decide.", at.(10))
+      ])
+      |> write!()
+
+    session
+    |> Ecto.Changeset.change(harness_session_id: id, pointer: pointer)
+    |> Ontic.Repo.update!()
+
+    waiting =
+      for %{"session_id" => id} = item <- OnticWeb.Peer.ReadController.build_snapshot()["waiting"],
+          id == session.id,
+          do: item |> Jason.encode!() |> Jason.decode!() |> Map.put("thread", "invoice-far")
+
+    Store.update("sparebox", fn peer ->
+      update_in(peer.snapshot["waiting"], &(waiting ++ List.wrap(&1)))
+    end)
+
+    changed("sparebox")
+  end
+
   defp cedar_tickets(limit) do
     titles = [
       "Repair the crane rail",
@@ -2312,9 +2411,29 @@ defmodule Ontic.PhoneProbes do
     [Map.put(first, "head", true) | rest]
   end
 
-  defp far_station(conn, ["stream"]) do
+  # The invoice desk of this machine, as another machine sends it.
+  defp far_desk(conn, ["activity"]) do
+    run = Plug.Conn.fetch_query_params(conn).query_params["run"]
+    thread = ThreadLive.Thread.load("invoice-desk")
+    {turn, next} = ThreadLive.RemoteActivity.look(thread, run, nil, nil, :all)
+    started = %{"workers" => [], "flows" => []}
+    Req.Test.json(conn, %{"turn" => turn, "next" => next, "helpers" => [], "started" => started})
+  end
+
+  defp far_desk(conn, ["holds", ref]) do
+    case ThreadLive.RemoteHolds.card(ThreadLive.Thread.load("invoice-desk"), ref, nil) do
+      nil -> Plug.Conn.send_resp(conn, 410, "")
+      card -> Req.Test.json(conn, %{"entry" => card})
+    end
+  end
+
+  defp far_desk(conn, rest), do: far_station(conn, rest, "invoice-desk")
+
+  defp far_station(conn, rest, slug \\ "weather-station")
+
+  defp far_station(conn, ["stream"], slug) do
     {owner, ref} = conn.private.req_private.ontic_thread
-    thread = OnticWeb.ThreadLive.Thread.load("weather-station")
+    thread = OnticWeb.ThreadLive.Thread.load(slug)
     {page, _state, _id} = OnticWeb.ThreadLive.Remote.page(thread)
     data = "event: page\ndata: #{Jason.encode!(page)}\n\n"
     send(owner, {:remote_thread, ref, {:data, data}})
@@ -2325,7 +2444,7 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
-  defp far_station(conn, ["shown", id | content]) do
+  defp far_station(conn, ["shown", id | content], _slug) do
     conn = Plug.Conn.fetch_query_params(conn)
 
     %{conn | params: Map.merge(conn.query_params, %{"slug" => "weather-station", "id" => id})}
@@ -2335,7 +2454,7 @@ defmodule Ontic.PhoneProbes do
     )
   end
 
-  defp far_station(conn, _rest), do: Plug.Conn.send_resp(conn, 404, "")
+  defp far_station(conn, _rest, _slug), do: Plug.Conn.send_resp(conn, 404, "")
 
   # sparebox lists its sessions, as `OnticWeb.LinkedSessions` answers.
   defp seed_wave47 do
@@ -2882,6 +3001,9 @@ defmodule Ontic.PhoneProbes do
       # The weather station of this machine, as another machine sends it.
       %{path_info: ~w(peer v1 operator threads weather-far) ++ rest} = conn ->
         far_station(conn, rest)
+
+      %{path_info: ~w(peer v1 operator threads invoice-far) ++ rest} = conn ->
+        far_desk(conn, rest)
 
       %{path_info: ~w(peer v1 operator threads) ++ ["import-" <> name, "stream"]} = conn ->
         {owner, ref} = conn.private.req_private.ontic_thread

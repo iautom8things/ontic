@@ -19,7 +19,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   alias Ontic.Turns.Evidence
   alias OnticWeb.Peer.Scope
   alias OnticWeb.{EvidenceSource, ThreadGuard, WorkerCards}
-  alias OnticWeb.ThreadLive.{Entries, Remote, RemoteNames, Thread}
+  alias OnticWeb.ThreadLive.{Entries, Remote, RemoteHolds, RemoteNames, Thread}
 
   # How many pages of a thread's history one read looks for a turn in, and how many reads in a
   # row look for it.
@@ -75,9 +75,16 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     case find(thread, id, run_id, Remote.window(cursor), {only, focus}, windows) do
       %{} = run ->
         session = Remote.session(thread, id)
+        run = Entries.attach_holds(run, Thread.call_holds(thread, run.calls))
         [run] = scoped([run], id || (session && session.id), focus)
         run = run |> cited(focus) |> put_helpers(thread, only)
-        json = run |> run_json() |> Map.put("reader", reader(run, id, only))
+
+        json =
+          run
+          |> run_json()
+          |> Map.put("reader", reader(run, id, only))
+          |> Map.put("holds", RemoteHolds.of_calls(run, thread, focus, only))
+
         {json, nil}
 
       {:further, window} ->
@@ -533,8 +540,10 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     [names] = RemoteNames.read([json], instance)
     tickets = Remote.named_tickets(json["tickets"], instance)
     helpers = if is_map(json["helpers"]), do: json["helpers"], else: %{}
+    holds = RemoteHolds.by_call(json["holds"], instance)
 
     %{
+      holds: holds,
       names: names,
       tickets: Map.new(tickets, fn {{:ticket, key}, ticket} -> {key, ticket} end),
       helpers:
@@ -545,7 +554,11 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       since: time(json["since"]),
       done?: json["done"] != false,
       reader: place(json["reader"]),
-      calls: for(%{"call_id" => _} = call <- list(json["calls"]), do: call_words(call)),
+      calls:
+        for(
+          %{"call_id" => id} = call <- list(json["calls"]),
+          do: call |> call_words() |> Map.put(:owner?, owned?(holds[id]))
+        ),
       subagents: rows(json["subagents"]),
       jobs: rows(json["jobs"]),
       plan: Activity.plan_steps(%{"plan" => json["plan"]}) || [],
@@ -558,6 +571,9 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
         )
     }
   end
+
+  defp owned?(%{hold: %{kind: kind}}), do: kind != :decision_ask
+  defp owned?(_none), do: false
 
   defp place(%{"session" => session, "turn" => turn}) when is_integer(turn) do
     with {:ok, id} <- Ecto.UUID.cast(session), do: {id, turn}, else: (_none -> nil)

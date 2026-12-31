@@ -1773,11 +1773,9 @@ defmodule OnticWeb.ThreadLive.Thread do
 
     refs =
       for tool <- tools,
-          Ontic.Activity.call(tool.name, nil).tool == "outbox.draft",
-          ref =
-            OnticWeb.ThreadLive.Entries.raw_words(OnticWeb.ThreadLive.Entries.stored_raw(tool))[
-              :hold_ref
-            ],
+          Ontic.Activity.call(tool.name, nil).tool in ["outbox.draft", "decisions.ask"],
+          words = tool |> Entries.stored_raw() |> Entries.raw_words(),
+          ref = words[:hold_ref] || words[:asked_ref],
           do: ref
 
     calls =
@@ -1812,27 +1810,61 @@ defmodule OnticWeb.ThreadLive.Thread do
     end
   end
 
+  @doc """
+  The hold `ref` (h-42) that a session of `thread` or a helper of one opened, waiting or settled,
+  or nil. A thread shows the kinds in `Ontic.Agents.Presence.hold_kinds/0`.
+  """
+  @spec hold(t(), String.t()) :: Hold.t() | nil
+  def hold(%__MODULE__{} = thread, ref),
+    do: thread |> own_holds(dynamic([h], h.ref == ^ref)) |> List.first()
+
+  @doc "The holds of `thread` that own one of `calls`, by its call id or by the ref it answered."
+  @spec call_holds(t(), [map()]) :: [Hold.t()]
+  def call_holds(_thread, []), do: []
+
+  def call_holds(thread, calls) do
+    ids = Enum.map(calls, & &1.call_id)
+    refs = for call <- calls, ref = call[:hold_ref] || call[:asked_ref], do: ref
+
+    own_holds(
+      thread,
+      dynamic([h], h.ref in ^refs or fragment("?->>'tool_use_id'", h.payload) in ^ids)
+    )
+  end
+
+  defp own_holds(thread, which) do
+    Repo.all(
+      from h in Hold,
+        where: h.kind in ^Presence.hold_kinds(),
+        where: ^which,
+        where: ^opened_in(thread),
+        order_by: [asc: h.n]
+    )
+    |> Enum.map(&Hold.current/1)
+  end
+
+  defp opened_in(%__MODULE__{kind: :helper, slug: id}), do: dynamic([h], h.session_id == ^id)
+
+  defp opened_in(thread) do
+    ids = from(s in sessions(thread), select: s.id)
+    dynamic([h], h.session_id in subquery(ids) or h.session_id in subquery(helpers_of(ids)))
+  end
+
+  defp helpers_of(ids) do
+    from(s in Session,
+      where:
+        s.kind == :helper and
+          coalesce(s.root_session_id, s.parent_session_id) in subquery(ids),
+      select: s.id
+    )
+  end
+
   # With `thread:`, the pending holds of all the thread's sessions and of
   # the helpers they started join the chain's, in the same read: what
   # `Ontic.Agents.Presence` counts for the thread, so an ask an earlier
   # session opened stays in the thread while the rail counts it.
   defp elsewhere(own, %__MODULE__{kind: kind} = thread, true) when kind in [:chat, :worker] do
-    ids = from(s in sessions(thread), select: s.id)
-
-    helpers =
-      from(s in Session,
-        where:
-          s.kind == :helper and
-            coalesce(s.root_session_id, s.parent_session_id) in subquery(ids),
-        select: s.id
-      )
-
-    dynamic(
-      [h],
-      ^own or
-        (^Hold.waiting() and
-           (h.session_id in subquery(ids) or h.session_id in subquery(helpers)))
-    )
+    dynamic([h], ^own or (^Hold.waiting() and ^opened_in(thread)))
   end
 
   defp elsewhere(own, _thread, _pending), do: own

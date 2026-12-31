@@ -1497,7 +1497,9 @@ defmodule OnticWeb.ThreadLive.Entries do
           run -> %{run | calls: [call | run.calls]}
         end
 
-      {acc, st} = if objects?, do: object(acc, st, hold), else: {acc, st}
+      # A decision stands where it was asked, and its call goes on by itself.
+      asked = hold || (call[:asked_ref] && Map.get(holds, {:ref, call.asked_ref}))
+      {acc, st} = if objects?, do: object(acc, st, asked), else: {acc, st}
       {acc, st} = stored_shown(acc, st, call, call.ended_at || at(m), Map.get(tool, :input))
       acc = if objects?, do: stored_council(acc, call, call.ended_at || at(m)), else: acc
       acc = if objects?, do: stored_proposal(acc, call, call.ended_at || at(m)), else: acc
@@ -2517,6 +2519,16 @@ defmodule OnticWeb.ThreadLive.Entries do
   def hold_entry(hold),
     do: %{id: "hold-" <> hold.ref, type: :hold, hold: hold, at: hold.inserted_at}
 
+  @doc "Whether `hold` belongs to one of `calls`, by the call id it keeps or the ref the call answered."
+  @spec owned?(Ontic.Holds.Hold.t(), [map()]) :: boolean()
+  def owned?(hold, calls) do
+    id = hold.payload && hold.payload["tool_use_id"]
+
+    Enum.any?(calls, fn call ->
+      (is_binary(id) and call.call_id == id) or hold.ref in [call[:hold_ref], call[:asked_ref]]
+    end)
+  end
+
   defp attach(run, holds) do
     found =
       for call <- run.calls,
@@ -2535,7 +2547,14 @@ defmodule OnticWeb.ThreadLive.Entries do
         end
       end)
 
-    run |> Map.put(:calls, calls) |> Map.put(:holds, found)
+    # A decision's call goes on by itself, so it only says what became of the decision.
+    asked =
+      for %{asked_ref: "" <> _ = ref} = call <- run.calls,
+          hold = holds[{:ref, ref}],
+          into: %{},
+          do: {call.call_id, hold}
+
+    run |> Map.put(:calls, calls) |> Map.put(:holds, Map.merge(asked, found))
   end
 
   # An owner line reads its hold's state, worked out from what the call
