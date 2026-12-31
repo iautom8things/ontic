@@ -415,10 +415,14 @@ if config_env() == :prod do
              {"*/5 * * * *", Ontic.Jobs.SharedSync},
              {"10 4 * * *", Ontic.Jobs.House, args: %{task: "sweep"}},
              {"40 4 * * *", Ontic.Jobs.WorktreeSweep},
-             {"20,50 * * * *", Ontic.Jobs.WorktreeSweep, args: %{only: "merged"}}
+             {"20,50 * * * *", Ontic.Jobs.WorktreeSweep, args: %{only: "merged"}},
+             {"*/15 * * * *", Ontic.Jobs.WorktreeSweep, args: %{only: "trash"}}
            ],
        timezone: Ontic.Ops.LocalZone.name()}
     ]
+
+  # A Mac's .env in a put-away worktree could not come back (ontic.worktrees.trash).
+  config :ontic, Ontic.Worktrees.Trash, whole: linux?
 
   # Every board of host.json, in the domain the owner gave it there, whatever the
   # instance file says. A path starts at the home folder, unless it is absolute.

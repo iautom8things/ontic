@@ -1,0 +1,207 @@
+Code.require_file("fixtures.exs", __DIR__)
+
+defmodule Ontic.Worktrees.TrashTest do
+  # Real git and real folders: what goes here is gone, so nothing stands in for git's answer.
+  use Ontic.DataCase, async: true
+  use Oban.Testing, repo: Ontic.Repo
+
+  @moduletag :ops
+  @moduletag spec: "ontic.worktrees.trash"
+
+  import Ontic.WorktreeFixtures, only: [fake_wt!: 1]
+
+  alias Ontic.Jobs.WorktreeSweep
+  alias Ontic.PrWatcher.Watch
+  alias Ontic.{Repo, Worktrees}
+  alias Ontic.Worktrees.Trash
+
+  setup do
+    Ontic.TestEnv.put(Worktrees.Status, impl: Worktrees.Status)
+    room(1_000_000_000, 0.0)
+    root = Ontic.TestTmp.physical_dir!("trash")
+    origin = Path.join(root, "origin")
+    File.mkdir_p!(origin)
+    git!(origin, ~w(init -q -b main))
+    File.write!(Path.join(origin, ".gitignore"), "_build/\nnode_modules\n")
+    git!(origin, ~w(add .))
+    commit!(origin, "init")
+    git!(root, ~w(clone -q origin app))
+    %{repo: Path.join(root, "app")}
+  end
+
+  # How much the trash may hold, and the part of the disk that must be free.
+  defp room(bytes, free, whole \\ true),
+    do: Ontic.TestEnv.put(Trash, most_bytes: bytes, least_free: free, whole: whole)
+
+  defp git!(dir, args) do
+    {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
+    String.trim(out)
+  end
+
+  defp commit!(dir, message) do
+    author = ~w(-c user.name=Ontic -c user.email=test@ontic.invalid)
+    git!(dir, author ++ ["commit", "-q", "--allow-empty", "-m", message])
+  end
+
+  # A worktree as `wt rm` leaves it: moved to the trash, without its branch, with a build.
+  defp put_away!(repo, name, hours, change \\ fn _path -> :ok end) do
+    home = Path.join(Path.dirname(repo), "app-" <> name)
+    git!(repo, ["worktree", "add", "-q", "-b", name, home])
+    change.(home)
+    git!(home, ~w(checkout -q --detach))
+    File.mkdir_p!(Path.join(home, "_build/test"))
+    File.write!(Path.join(home, "_build/test/app.beam"), String.duplicate("x", 300_000))
+    File.write!(Path.join([repo, ".git/worktrees", "app-" <> name, "wt-path"]), home)
+
+    second = DateTime.utc_now() |> DateTime.add(-hours, :hour) |> DateTime.to_unix()
+    trash = Path.join(Path.dirname(repo), ".wt-trash")
+    File.mkdir_p!(trash)
+    path = Path.join(trash, "app-#{name}.#{second}")
+    git!(repo, ["worktree", "move", home, path])
+    path
+  end
+
+  defp built?(path), do: File.exists?(Path.join(path, "_build/test/app.beam"))
+
+  test "after 12 hours only what is nowhere else stays", %{repo: repo} do
+    gone = put_away!(repo, "gone", 13)
+    young = put_away!(repo, "young", 11)
+
+    # A squashed pull request: its commit is on no branch of origin.
+    squashed = put_away!(repo, "squashed", 13, &commit!(&1, "squashed"))
+    watch!(git!(squashed, ~w(rev-parse HEAD)), :merged)
+
+    unpushed = put_away!(repo, "unpushed", 13, &commit!(&1, "mine"))
+    closed = put_away!(repo, "closed", 13, &commit!(&1, "closed"))
+    watch!(git!(closed, ~w(rev-parse HEAD)), :closed)
+
+    changed =
+      put_away!(repo, "changed", 13, &File.write!(Path.join(&1, ".gitignore"), "_build/\n"))
+
+    untracked = put_away!(repo, "untracked", 13, &File.write!(Path.join(&1, "notes.txt"), "mine"))
+    locked = put_away!(repo, "locked", 13)
+    git!(repo, ["worktree", "lock", locked])
+    used = put_away!(repo, "used", 13)
+    works_in!(Path.join(used, "_build"))
+
+    assert :ok = Trash.empty([repo])
+    refute File.exists?(gone)
+    refute File.exists?(squashed)
+
+    for path <- [young, unpushed, closed, changed, untracked, locked, used],
+        do: assert(built?(path), path)
+
+    # Git has forgotten it, and its branch is still there.
+    refute git!(repo, ~w(worktree list)) =~ "app-gone"
+    assert Worktrees.branch_exists?(repo, "gone")
+
+    # A full disk changes nothing for these.
+    room(0, 1.1)
+    assert :ok = Trash.empty([repo])
+    refute File.exists?(young)
+
+    for path <- [unpushed, closed, changed, untracked, locked, used],
+        do: assert(built?(path), path)
+  end
+
+  test "over the cap the builds go first, then the oldest worktrees", %{repo: repo} do
+    # What git ignores in any other folder stays with the worktree.
+    [older, newer] =
+      for {name, hours} <- [{"older", 5}, {"newer", 2}] do
+        put_away!(repo, name, hours, fn path ->
+          File.mkdir_p!(Path.join(path, "lib/node_modules"))
+          File.write!(Path.join(path, "lib/node_modules/x.bin"), String.duplicate("x", 200_000))
+        end)
+      end
+
+    room(600_000, 0.0)
+    assert :ok = Trash.empty([repo])
+    assert File.dir?(older) and File.dir?(newer)
+    refute built?(older) or built?(newer)
+
+    room(400_000, 0.0)
+    assert :ok = Trash.empty([repo])
+    refute File.exists?(older)
+    assert File.dir?(newer)
+
+    # The disk is short, whatever the folder holds.
+    room(1_000_000_000, 1.1)
+    assert :ok = Trash.empty([repo])
+    refute File.exists?(newer)
+  end
+
+  test "where whole folders stay, as on macOS, only builds go and only for room", %{repo: repo} do
+    old = put_away!(repo, "old", 100)
+    room(1_000_000_000, 0.0, false)
+    assert :ok = Trash.empty([repo])
+    assert built?(old)
+
+    room(0, 1.1, false)
+    assert :ok = Trash.empty([repo])
+    assert File.exists?(Path.join(old, ".gitignore"))
+    refute built?(old)
+  end
+
+  test "a folder that a start is bringing back stays", %{repo: repo} do
+    path = put_away!(repo, "back", 13)
+    home = Path.join(Path.dirname(repo), "app-back")
+
+    job =
+      Worktrees.locked(home, fn ->
+        job = Task.async(fn -> Trash.empty([repo]) end)
+        refute Task.yield(job, 300)
+        git!(repo, ["worktree", "move", path, home])
+        job
+      end)
+
+    assert :ok = Task.await(job, 10_000)
+    assert built?(home)
+  end
+
+  test "the job empties the trash of the listed repos, and runs nothing without wt", %{repo: repo} do
+    home = Path.join(Path.dirname(repo), "app-1798653422")
+    git!(repo, ["worktree", "add", "-q", "-b", "work", home])
+    path = put_away!(repo, "gone", 13)
+
+    :ok =
+      Ontic.Repos.Catalog.put_for_test(%{
+        repo_key: "me/app",
+        display_name: "app",
+        domain: :personal,
+        path: repo
+      })
+
+    Ontic.TestEnv.put(Worktrees, env: [{"PATH", "/usr/bin:/bin"}])
+    assert :ok = perform_job(WorktreeSweep, %{only: "trash"})
+    assert File.dir?(path)
+
+    fake_wt!(%{})
+    room(0, 1.1)
+    send(self(), {:repos_catalog_updated, 1})
+    assert :ok = perform_job(WorktreeSweep, %{only: "trash"})
+    refute File.exists?(path)
+    assert File.dir?(home)
+  end
+
+  defp watch!(commit, status) do
+    Repo.insert!(%Watch{
+      repo_slug: "me/app",
+      pr_number: System.unique_integer([:positive]),
+      domain: :personal,
+      target_kind: :thread,
+      target_ref: Ecto.UUID.generate(),
+      status: status,
+      head_sha: commit,
+      expires_at: DateTime.utc_now()
+    })
+  end
+
+  # A program that works in the folder until the test ends.
+  defp works_in!(dir) do
+    port =
+      Port.open({:spawn_executable, "/bin/sh"}, [:binary, cd: dir, args: ["-c", "echo on; cat"]])
+
+    assert_receive {^port, {:data, "on\n"}}, 5_000
+    on_exit(fn -> if Port.info(port), do: Port.close(port) end)
+  end
+end
