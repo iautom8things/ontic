@@ -1527,6 +1527,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       pending_switch: nil,
       # What was sent from here, by its message id, until that machine says it back.
       sending: %{},
+      # Those that wait here for that machine (Kept), until it says them back.
+      kept: %{},
       # What was taken back while that machine gave no answer, to ask again once it does.
       taking: [],
       # Whether a message is on its way to the first turn of a session there.
@@ -2079,7 +2081,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # The owner's messages that wait on this machine until that one answers.
   defp put_kept(%{assigns: %{remote: %{instance: instance, slug: slug}}} = socket),
-    do: Enum.reduce(Kept.entries({instance, slug}), socket, &add(&2, &1))
+    do:
+      {instance, slug} |> Kept.entries() |> Enum.reduce(put(socket, kept: %{}), &add_kept(&2, &1))
+
+  # One that went out keeps its place among them until that machine says it back.
+  defp add_kept(%{assigns: %{remote: %{kept: kept}}} = socket, %{message_id: mid} = entry) do
+    kept = if entry.kept || is_map_key(kept, mid), do: Map.put(kept, mid, entry), else: kept
+    socket |> put(kept: kept) |> add(entry)
+  end
 
   # The header's facts from the snapshot, until the stream's page names them.
   defp seed(nil, slug),
@@ -2402,8 +2411,12 @@ defmodule OnticWeb.ThreadLive.Remote do
         %{assigns: %{remote: %{instance: instance, slug: slug}}} = socket
       ) do
     case change do
-      {:said, entry} -> {:noreply, add(socket, entry)}
-      {:unsaid, mid} -> {:noreply, unsay(socket, mid)}
+      {:said, entry} ->
+        {:noreply, add_kept(socket, entry)}
+
+      {:unsaid, mid} ->
+        kept = Map.delete(socket.assigns.remote.kept, mid)
+        {:noreply, socket |> put(kept: kept) |> unsay(mid)}
     end
   end
 
@@ -2513,7 +2526,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       attempt: 0,
       error: nil,
       returning: false,
-      sending: sending
+      sending: sending,
+      kept: %{}
     )
     |> put(side: side && SideChatLive.from_json(side))
     |> put(health: RemoteHealth.decode(health), commands: RemoteHealth.commands(commands))
@@ -2529,7 +2543,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> draw_page(page, told)
     |> put_ended(ended)
     |> put_switch()
-    |> then(&Enum.reduce(unsaid(sending), &1, fn entry, socket -> add(socket, entry) end))
+    |> then(&Enum.reduce(unsaid(&1.assigns.remote), &1, fn entry, at -> add(at, entry) end))
     |> put_kept()
     |> look(told)
     |> land_item()
@@ -2550,7 +2564,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     {socket, entries} = take_over(socket, decode_entries(entries, socket))
     said = for %{type: :you, message_id: mid} <- entries, do: mid
-    socket = put(socket, sending: Map.drop(socket.assigns.remote.sending, said))
+    %{sending: sending, kept: kept} = socket.assigns.remote
+    socket = put(socket, sending: Map.drop(sending, said), kept: Map.drop(kept, said))
     socket = if said != [], do: begins(socket, true), else: socket
     entries = if apart?(socket), do: Enum.filter(entries, &on_page?(socket, &1)), else: entries
     entries |> Enum.reduce(drew(socket, entries), &add(&2, &1)) |> follow_turn()
@@ -2674,8 +2689,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         # A message sent before that machine named the pick goes under it.
         if was,
           do: socket,
-          else:
-            remote.sending |> unsaid() |> Enum.reduce(socket, &add(unsay(&2, &1.message_id), &1))
+          else: remote |> unsaid() |> Enum.reduce(socket, &add(unsay(&2, &1.message_id), &1))
 
       was != nil ->
         socket
@@ -2696,7 +2710,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
       {above, [switch | below]} ->
         said = for %{type: :you, message_id: mid} <- below, do: mid
-        below = (remote.sending |> Map.drop(said) |> unsaid()) ++ below
+        below = Enum.reject(unsaid(remote), &(&1.message_id in said)) ++ below
 
         socket =
           for(%{type: :you, message_id: mid} <- below, do: mid)
@@ -2707,7 +2721,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  defp unsaid(sending), do: sending |> Map.values() |> Enum.sort_by(& &1.at, DateTime)
+  # The messages that machine has not said back, in the order they were written.
+  defp unsaid(%{sending: sending, kept: kept}),
+    do:
+      kept
+      |> Map.merge(sending)
+      |> Map.values()
+      |> Enum.sort_by(&(&1[:written] || &1.at), DateTime)
 
   # A session that started runs on the pick.
   defp ran(%{assigns: %{remote: remote}} = socket),
@@ -5561,7 +5581,7 @@ defmodule OnticWeb.ThreadLive.Remote do
        ) do
     socket
     |> put(error: nil, sending: Map.delete(socket.assigns.remote.sending, mid))
-    |> add(Kept.keep({instance, slug}, mid, text, refs, at: at))
+    |> add_kept(Kept.keep({instance, slug}, mid, text, refs, at: at))
     |> push_event("composer:sent", %{message_id: mid})
   end
 

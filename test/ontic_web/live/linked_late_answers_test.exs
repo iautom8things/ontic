@@ -282,6 +282,49 @@ defmodule OnticWeb.LinkedLateAnswersTest do
   end
 
   @tag spec: "ontic.web.threads.req.linked_late_answers"
+  test "all messages that wait go under the divider of a switch, in order", %{conn: conn} do
+    annex!()
+
+    # annex says the switch at once, or it took the first two messages before.
+    for sent? <- [false, true] do
+      view = open!(conn)
+      assert_received {:page, owner, ref}
+      first = write_three(view)
+
+      if sent? do
+        answer(view, first, {:answer, 200, %{"outcome" => "ok"}})
+        run = Task.async(&run_jobs/0)
+        assert_receive {:held, "send", call}, 1_000
+        send(call, {:answer, 200, %{"outcome" => "ok"}})
+        Task.await(run)
+      end
+
+      switch = %{
+        "id" => "switch-s-2",
+        "type" => "switch",
+        "session_id" => "s-2",
+        "harness" => "codex",
+        "model" => "gpt-6-astra",
+        "profile" => "work",
+        "domain" => "work",
+        "at" => DateTime.to_iso8601(DateTime.utc_now())
+      }
+
+      data = "event: entries\ndata: #{Jason.encode!(%{"entries" => [switch]})}\n\n"
+      send(owner, {:remote_thread, ref, {:data, data}})
+
+      assert ["entry-switch-" <> _, "entry-you-m-1", "entry-you-m-2", "entry-you-m-3"] =
+               view
+               |> render()
+               |> then(&Regex.scan(~r/id="(entry-(?:you|switch)-[^"]+)"/, &1))
+               |> Enum.map(&List.last/1)
+
+      for job <- all_enqueued(worker: Kept), do: Ontic.Repo.delete!(job)
+      unless sent?, do: send(first, {:answer, 200, %{"outcome" => "ok"}})
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_late_answers"
   test "messages that wait behind another arrive when the page is gone", %{conn: conn} do
     annex!()
     view = open!(conn)
