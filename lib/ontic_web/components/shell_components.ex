@@ -1663,14 +1663,18 @@ defmodule OnticWeb.ShellComponents do
       </button>
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Keys">
+      import {workbenchRoom} from "@/js/workbench_room.js"
       const visible = el => el && el.getClientRects().length && !el.disabled
       const mac = () => /mac|iphone|ipad|ios/i.test(navigator.userAgentData?.platform || navigator.platform || "")
       const pick = (root, selector) => [...root.querySelectorAll(selector)].filter(visible)
       const overlay = ".o-sheet[data-state=open], [data-kind=menu][data-state=open]"
       const topDialog = layers => layers.findLast(el => el.matches("[data-keys-dialog]"))
       const editable = node => node?.isContentEditable || node?.matches?.("input, textarea, select")
+      // The workbench stands open beside every thread, so there it is part of the page. Over the
+      // text and in full screen it is a sheet like any other.
+      const beside = el => el.id === "thread-workbench" && el.dataset.fullscreen !== "true" && workbenchRoom() !== "over"
       const historyBlocked = () => "picking" in document.documentElement.dataset ||
-        document.querySelector(overlay + ', dialog[open], [role=dialog]:not([data-state=closed], [hidden], [aria-hidden=true])')
+        [...document.querySelectorAll(overlay + ', dialog[open], [role=dialog]:not([data-state=closed], [hidden], [aria-hidden=true])')].some(el => !beside(el))
       // Cmd+[ and Cmd+] mean nothing in a plain text field and under a sheet, so they do there
       // what the buttons do. A rich editor indents with them, and a pick and a drawing stay.
       const historyTaken = path => "picking" in document.documentElement.dataset ||
@@ -2005,7 +2009,8 @@ defmodule OnticWeb.ShellComponents do
             this.open(this.el.dataset.openShortcuts, document.getElementById("shortcuts"))
             return
           }
-          if (pick(document, overlay).some(el => !el.matches(panel))) return
+          // With the focus in the workbench its own keys count.
+          if (pick(document, overlay).some(el => !el.matches(panel) && (!beside(el) || el.contains(target)))) return
 
           if (this.bracketChord) {
             this.bracketChord = false

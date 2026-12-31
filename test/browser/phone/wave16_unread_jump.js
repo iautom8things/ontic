@@ -37,7 +37,7 @@ async page => {
         wide: document.documentElement.scrollWidth > innerWidth || s.scrollWidth > s.clientWidth,
         words: pill.inert ? null : pill.innerText.trim(),
         pill: box(pill),
-        sent: box(sent), sentWords: sent.innerText.trim(),
+        sent: box(sent), sentWords: sent.innerText.trim(), sentName: sent.querySelector("button").getAttribute("aria-label"),
         field: Math.round(document.querySelector("#composer").getBoundingClientRect().top),
         asked: box(document.querySelector("#question-line [data-question]:not([hidden])")),
         later: box(document.querySelector("#question-line [data-question]:not([hidden]) [data-later]")),
@@ -57,14 +57,14 @@ async page => {
       await tab.mouse.move(width / 2, 420)
     }
     // The count stands in the dock, so it lies on no message. Last turn has its place in the
-    // header, on the phone as the arrow alone.
+    // header, as the arrow alone on the phone and in the narrow header beside the workbench.
     const inDock = (check, now) => {
       const {pill, sent, asked} = now, tall = width === 390 ? 44 : 28
       const within = box => box.top >= now.dock && box.bottom <= now.field && box.bottom - box.top >= tall
       const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top
       check(!now.wide && within(pill) && (!asked || apart(pill, asked)), now)
       check(sent.top >= 0 && sent.bottom <= now.edge && sent.right <= width && sent.bottom - sent.top >= tall, now)
-      check(now.sentWords === (width === 390 ? "" : "Last turn"), now)
+      check(now.sentWords === "" && now.sentName === "Last turn", now)
     }
     const add = n => tab.evaluate(n => {
       for (let i = 0; i < n; i++) {

@@ -9823,7 +9823,8 @@ defmodule OnticWeb.ThreadComponents do
         // points toward it; two or more read "n waiting on you". In view means inside the band they read,
         // between the sticky top ([data-band=top]) and the dock
         // ([data-band=bottom]), not behind either. A tap opens it in the workbench
-        // beside the thread, and while that is open there is no pill. While any waiting object
+        // beside the thread, and while that is open only what it does not list has a pill, such
+        // as an ask to move the thread. While any waiting object
         // shows in that band (in the thread, pinned or on Home) the pill
         // stays away, so it never sits on that object's title or its
         // actions. The pill is Surfaces.ask_pill/1, cloned from the
@@ -9890,15 +9891,18 @@ defmodule OnticWeb.ThreadComponents do
             return 0
           },
           draw() {
-            const missing = this.missing(document.querySelectorAll(ROWS).length)
-            if ((!missing && !document.querySelector(PENDING)) || document.querySelector("#thread-workbench[data-state=open]")) {
+            // The open workbench lists what has a marker in the thread, and what has no card here.
+            const bench = !!document.querySelector("#thread-workbench[data-state=open]")
+            const waits = [...document.querySelectorAll(PENDING)].filter(el => !bench || !el.dataset.marker)
+            const missing = bench ? 0 : this.missing(document.querySelectorAll(ROWS).length)
+            if (!missing && !waits.length) {
               this.target = null
               this.el.querySelector("#ask-pill-button")?.remove()
               return
             }
             const {top, bottom} = this.band()
             const seen = el => { const r = el.getBoundingClientRect(); return r.bottom > top && r.top < bottom }
-            const objects = [...document.querySelectorAll(PENDING)].filter(shown)
+            const objects = waits.filter(shown)
             const hidden = objects.filter(el => el.closest("#entries, #remote-holds") && !seen(el))
             const first = objects.some(seen) ? null : hidden[0]
             const show = first || (missing > 0 && !objects.some(seen))
