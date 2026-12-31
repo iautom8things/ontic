@@ -2009,6 +2009,7 @@ defmodule Ontic.Attention do
       pinned_at: t[:pinned_at],
       created_at: t[:created_at],
       finished_at: t[:finished_at],
+      guard_count: t[:guard_count] || 0,
       lead?: t[:lead?] == true
     }
   end

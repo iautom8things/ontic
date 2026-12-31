@@ -158,6 +158,35 @@ defmodule OnticWeb.LinkedStatesTest do
     assert has_element?(view, "#composer [data-session=false], #composer[data-session=false]")
   end
 
+  test "a thread that is stuck as the page opens says so at once, unless they settled it since",
+       %{
+         conn: conn
+       } do
+    nothing_asked!()
+    ended = %{"id" => "ended-s-1", "at" => "2026-12-09T09:00:00Z", "reason" => "crashed"}
+    settled = %{"settled_at" => "2026-12-09T10:00:00Z"}
+    annex!(page(%{"status" => nil, "ended" => Map.put(ended, "title", "Crashed")}))
+    {view, emit} = open!(conn)
+    assert header(view) =~ "Stuck"
+
+    emit.("page", page(%{"status" => "idle"}))
+    assert header(view) =~ "Idle"
+    seen = put_in(page(%{"status" => nil, "ended" => ended}), ["thread", "chat"], settled)
+    emit.("page", seen)
+    refute header(view) =~ "Stuck"
+  end
+
+  test "a linked thread that a watch guards has the clock on its row", %{conn: conn} do
+    agents =
+      for agent <- FleetStub.snapshot()["agents"],
+          do: if(agent["slug"] == "triage-pm", do: Map.put(agent, "guard_count", 1), else: agent)
+
+    Process.put(:snapshot, Map.put(FleetStub.snapshot(), "agents", agents))
+    annex!(page())
+    {view, _emit} = open!(conn)
+    assert has_element?(view, "#rail [data-guarded='1']", "Guarded by 1 watch")
+  end
+
   test "earlier messages that do not come say so in place, and Retry reads them", %{conn: conn} do
     fails = :atomics.new(1, [])
 

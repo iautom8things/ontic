@@ -3085,6 +3085,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#since-card #since-pending", "2 holds wait on you")
     assert has_element?(view, ~s(#since-last-session[href="/instances/annex/sessions/#{last}"]))
     refute has_element?(view, "#since-first")
+    refute has_element?(view, "#thread-empty")
     assert has_element?(view, "#thread-body[data-last-visit]")
 
     # Nothing of it stays once annex no longer shows the thread here.

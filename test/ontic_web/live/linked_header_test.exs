@@ -76,6 +76,9 @@ defmodule OnticWeb.LinkedHeaderTest do
     end)
   end
 
+  # As this machine's own peers file has it.
+  defp ssh_name, do: Ontic.Fleet.Store.get("annex").ssh_target
+
   defp open!(conn) do
     {:ok, view, _html} = live(conn, @path)
     assert_receive {:stream, owner, ref}
@@ -123,6 +126,12 @@ defmodule OnticWeb.LinkedHeaderTest do
     render_async(view)
     assert has_element?(view, "#session-info-description", "Mind the pump")
     assert has_element?(view, "#session-info-folder")
+
+    assert has_element?(
+             view,
+             "#session-info-folder-vscode[href='vscode://vscode-remote/ssh-remote+#{ssh_name()}/srv/pond']"
+           )
+
     assert has_element?(view, "#thread-project")
     assert has_element?(view, "#session-info-back")
     assert has_element?(view, "#session-info-state", "Started ")

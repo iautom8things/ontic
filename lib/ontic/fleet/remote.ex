@@ -985,7 +985,7 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   The agents each peer's snapshot lists, for Home's Your agents, the rail
   and /threads: `%{key, peer_key, instance, slug, name, label, ref,
-  presence, why, dismiss?, own_presence, harness, mark, session_id, last_active_at, created_at, waiting,
+  presence, why, dismiss?, own_presence, harness, mark, session_id, last_active_at, created_at, waiting, guard_count,
   down, open, pinned, pinned_at, pins?, acts?, shared?, project, project_slug, of_project, repo_key, no_repo?, lead?, domain,
   started_by, starter_name, parent_slug, opener, moved_to, owner_last_wrote_at, unread_reply?,
   finished_at, helpers, completed_24h, completed_7d}`, where `acts?` says that its
@@ -1059,6 +1059,7 @@ defmodule Ontic.Fleet.Remote do
         started_by_remote: worker && started_by_remote(worker["started_by_remote"]),
         waiting: length(waiting_ids),
         waiting_ids: waiting_ids,
+        guard_count: if(is_integer(agent["guard_count"]), do: agent["guard_count"], else: 0),
         ask: ask(held),
         down: down?(peer),
         heard_at: heard_at(peer),

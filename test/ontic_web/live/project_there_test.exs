@@ -230,6 +230,10 @@ defmodule OnticWeb.ProjectThereTest do
         "/peer/v1/artifacts/n-#{@id}" => %{
           "row" => row("Grafts", 10),
           "preview" => %{"kind" => "markdown", "source" => "# Grafts of spring"}
+        },
+        "/peer/v1/artifacts/n-#{second}" => %{
+          "row" => row("Pruning", 40, second),
+          "preview" => %{"kind" => "html", "source" => "<h1>Pruning in autumn</h1>"}
         }
       })
 
@@ -246,6 +250,11 @@ defmodule OnticWeb.ProjectThereTest do
       render_async(view, 5_000)
       assert has_element?(view, "#artifacts-preview", "Grafts of spring")
       assert has_element?(view, "#artifacts-preview a[href^='/instances/cedar/chat/trees-pm']")
+
+      # A page of a thread there runs in the frame.
+      view |> element("#artifact-pick-cedar--n-#{second}") |> render_click()
+      render_async(view, 5_000)
+      assert has_element?(view, "#artifacts-preview iframe")
     end
 
     test "are counted by the first page alone while nobody opens the pane", c do

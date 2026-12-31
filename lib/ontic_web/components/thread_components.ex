@@ -2925,11 +2925,13 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc """
   Session info's Folder row: the whole path, which wraps after its slashes,
-  Copy, and an Open in editor picker. An editor here cannot open a linked thread's
-  folder, so that one has no picker. A folder told by its name alone has no Copy.
+  Copy, and an Open in editor picker. A linked thread's folder has no picker. VS Code opens it
+  over SSH by `ssh`, the name this machine's own peers file has for that one, and without such a
+  name there is no link. A folder told by its name alone has no Copy.
   """
   attr :path, :string, required: true
   attr :open_in_editor, :boolean, default: true
+  attr :ssh, :string, default: nil, doc: "the SSH name of the linked machine that has the folder"
 
   def folder_row(assigns) do
     editors = if assigns.open_in_editor, do: Ontic.Host.Editors.available(), else: []
@@ -2941,17 +2943,29 @@ defmodule OnticWeb.ThreadComponents do
     <dt class="text-graphite">Folder</dt>
     <dd id="session-info-folder" class="grid min-w-0 justify-items-start gap-1 text-ink">
       <code class="font-mono wrap-anywhere" phx-no-format><%= for part <- String.split(@path, ~r{(?<=/)}) do %>{part}<wbr /><% end %></code>
-      <div :if={String.starts_with?(@path, "/")} class="flex flex-wrap items-center gap-1">
+      <div
+        :if={String.starts_with?(@path, "/")}
+        class="-ml-2.5 flex flex-wrap items-center gap-x-1"
+      >
         <.button
           id="session-info-folder-copy"
           intent={:tertiary}
           size="xs"
           type="button"
           data-copy={@path}
-          class="-ml-2.5"
         >
           <.icon name="hero-document-duplicate-micro" class="size-3.5" />
           <span data-copy-label>Copy</span>
+        </.button>
+        <.button
+          :if={@ssh}
+          id="session-info-folder-vscode"
+          intent={:tertiary}
+          size="xs"
+          href={vscode(@ssh, @path)}
+          class="max-desk:hidden"
+        >
+          <.icon name="hero-arrow-top-right-on-square-micro" class="size-3.5" /> Open in VS Code
         </.button>
         <.menu
           :if={@open_in_editor && @editors != []}
@@ -2983,6 +2997,11 @@ defmodule OnticWeb.ThreadComponents do
       </div>
     </dd>
     """
+  end
+
+  defp vscode(ssh, path) do
+    escape = &URI.encode(&1, fn char -> URI.char_unreserved?(char) or char in ~c"/@" end)
+    {:vscode, "//vscode-remote/ssh-remote+" <> escape.(ssh) <> escape.(path)}
   end
 
   defp editor_icon(:terminal), do: "hero-command-line-micro"
