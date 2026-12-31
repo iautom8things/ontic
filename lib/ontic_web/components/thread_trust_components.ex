@@ -10,7 +10,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   use OnticWeb, :html
 
   import OnticWeb.Components.HoldWords, only: [agent_words: 1, exact_words: 1]
-  import OnticWeb.ShellComponents, only: [badge: 1, harness_slot: 1, lamp: 1]
+  import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
 
   import OnticWeb.ObjectComponents,
     only: [
@@ -25,8 +25,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Fleet.Remote
   alias Ontic.Holds.{About, Hold}
-  alias OnticWeb.{FlowView, PrWatchView, ThreadComponents, ThreadGuard, WorkerComponents}
-  alias OnticWeb.Components.{FlowComponents, PrComponents, ScheduleComponents, WatchPrSheet}
+  alias OnticWeb.{PrWatchView, ThreadComponents, ThreadGuard, WorkerComponents}
+  alias OnticWeb.Components.{PrComponents, ScheduleComponents, WatchPrSheet}
 
   @doc """
   The line over the message field after Stop, while agents the stopped one started
@@ -230,7 +230,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   @doc """
   Shared compact pending-hold strip rendered inside worker cards (inline in PM
-  threads, in Inspector Work, on Project Work, and on /workers) so blocked
+  threads, on Project Work, and on /workers) so blocked
   workers can be unblocked in place with one click.
   """
   attr :id, :string, required: true
@@ -690,19 +690,17 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   defp hold_row_title(hold), do: hold_title(hold)
 
-  @doc "Worker details for Inspector, Project Work and failed launches."
+  @doc "A worker in the thread that started it, on Project Work and after a failed launch."
   attr :entry, :map, required: true
-  attr :compact, :boolean, default: false
   attr :show_peek, :boolean, default: true
 
   def worker_entry_card(assigns) do
     view = assigns.entry[:worker_view]
     ref = assigns.entry.ticket_ref
-    id = if assigns.compact, do: "insp-worker-card-" <> ref, else: "worker-card-" <> ref
 
     assigns =
       assign(assigns,
-        id: id,
+        id: "worker-card-" <> ref,
         ref: ref,
         view: view
       )
@@ -721,7 +719,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         <.object_card
           id={@id}
           raised={waiting? or failed?}
-          class={if @compact, do: "w-full max-w-full min-w-0", else: "min-w-0"}
+          class="min-w-0"
         >
           <:mark>
             <.agent_mark
@@ -735,13 +733,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             <span class="line-clamp-2 font-semibold wrap-anywhere">
               {w.title || @ref}
             </span>
-            <span
-              :if={@compact}
-              class="block max-w-full truncate font-mono text-caption font-medium text-graphite"
-            >
-              {@ref}
-            </span>
-            <.ref_after :if={!@compact} ref={@ref} />
+            <.ref_after ref={@ref} />
           </:title>
           <:lamp>
             <%= cond do %>
@@ -767,7 +759,6 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
               stage={w.stage || :started}
               live?={live?}
               waiting?={waiting?}
-              compact={@compact}
             />
             <.inline_hold_strip
               :if={pending_holds != []}
@@ -833,18 +824,12 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <% else %>
         <.object_card
           id={@id}
-          class={if @compact, do: "w-full max-w-full min-w-0", else: "min-w-0"}
+          class="min-w-0"
         >
           <:mark><.agent_mark mark={:template} size={24} /></:mark>
           <:title>
             <span class="font-semibold">Started worker</span>
-            <span
-              :if={@compact}
-              class="block max-w-full truncate font-mono text-caption font-medium text-graphite"
-            >
-              {@ref}
-            </span>
-            <.ref_after :if={!@compact} ref={@ref} />
+            <.ref_after ref={@ref} />
           </:title>
           <:actions id={@id <> "-open"} intent={:secondary} navigate={"/chat/" <> @ref}>
             Open thread
@@ -856,7 +841,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   end
 
   @doc """
-  A worker's state in Activity and on its card: an idle worker reads
+  A worker's state on its card and in Peek: an idle worker reads
   `WorkerComponents.idle_word/1` (PR open, Merged or Idle), any other
   state its word (`activity_state/1`).
   """
@@ -1363,17 +1348,9 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   ## 7. Inspector: Work Tab (Active & Recent Flows, Delegated Workers, Helpers, Councils, Plan, Evidence link)
 
-  attr :flows, :list, default: []
-
-  attr :flow_activity, :map,
-    default: %{},
-    doc: "`Ontic.Flows.activity/1` as the page last read it, at most once a second"
-
-  attr :workers, :list, default: []
-
-  attr :linked_workers, :list,
-    default: [],
-    doc: "from `OnticWeb.ThreadLive.LinkedWorkers.of_thread/1`"
+  attr :started, :integer,
+    default: 0,
+    doc: "how many workers and flows it started that run or wait"
 
   attr :helpers, :list, default: []
   attr :councils, :list, default: []
@@ -1381,402 +1358,155 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   attr :plan, :list, default: []
   attr :latest_evidence_path, :string, default: nil
   attr :has_artifacts, :boolean, default: false
-  attr :selected_worker, :string, default: nil
   attr :own_work, :list, default: [], doc: "what the program runs by itself now"
   attr :own_work_href, :any, default: nil
 
   def inspector_work(assigns) do
-    selected = Enum.find(assigns.workers, &(&1.worker.ticket_ref == assigns.selected_worker))
-    flows = assigns.flows || []
-    flow_views = Enum.map(flows, &FlowView.ensure(&1, activity: assigns.flow_activity))
-
-    {active_workers, idle_workers} =
-      Enum.split_with(assigns.workers, &ThreadGuard.active_worker?/1)
-
-    linked = Enum.group_by(assigns.linked_workers, & &1.group)
-
     empty? =
-      flow_views == [] and assigns.workers == [] and linked == %{} and assigns.helpers == [] and
-        assigns.councils == [] and assigns.swarms == [] and assigns.plan == [] and
-        assigns.own_work == [] and
-        is_nil(assigns.latest_evidence_path)
+      assigns.helpers == [] and assigns.councils == [] and assigns.swarms == [] and
+        assigns.plan == [] and assigns.own_work == [] and is_nil(assigns.latest_evidence_path)
 
-    assigns =
-      assign(assigns,
-        selected: selected,
-        flow_views: flow_views,
-        empty?: empty?,
-        active_workers: active_workers,
-        idle_workers: idle_workers,
-        linked_active: linked[:active] || [],
-        linked_idle: linked[:idle] || [],
-        linked_offline: linked[:offline] || []
-      )
+    assigns = assign(assigns, empty?: empty?)
 
     ~H"""
     <div
       id="inspector-work"
       class="grid min-h-0 min-w-0 flex-1 grid-cols-1 content-start gap-4 overflow-y-auto px-4 pt-2 pb-safe-sheet"
     >
-      <%= if @selected do %>
-        <%!-- On the phone the sheet's Back row (Inspector.tabs) leads instead. --%>
-        <.button
-          id="activity-back"
-          intent={:tertiary}
-          size="sm"
-          phx-click="activity_back"
-          class="max-desk:hidden"
-        >
-          <.icon name="hero-chevron-left" class="size-4" /> Back to activity
-        </.button>
-        <.worker_entry_card
-          compact
-          entry={
-            %{
-              id: "insp-wc-" <> @selected_worker,
-              ticket_ref: @selected_worker,
-              worker_view: @selected
-            }
-          }
-        />
-      <% else %>
-        <OnticWeb.SwarmComponents.activity :if={@swarms != []} swarms={@swarms} />
-        <section
-          :if={@active_workers != [] or @linked_active != []}
-          id="inspector-workers"
-          class="grid min-w-0 grid-cols-1 divide-y divide-line"
-        >
-          <.activity_worker_row :for={view <- @active_workers} view={view} />
-          <.linked_worker_row :for={worker <- @linked_active} worker={worker} />
-        </section>
-        <section
-          :if={@idle_workers != [] or @linked_idle != []}
-          id="inspector-idle-workers"
-          aria-labelledby="inspector-idle-workers-title"
-          class="grid min-w-0 grid-cols-1"
-        >
-          <h3
-            id="inspector-idle-workers-title"
-            class="flex items-center gap-2 px-1 pb-1 text-meta font-semibold text-graphite"
-          >
-            Idle
-            <.badge tone={:quiet}>{length(@idle_workers) + length(@linked_idle)}</.badge>
-          </h3>
-          <div class="grid min-w-0 grid-cols-1 divide-y divide-line">
-            <.activity_worker_row :for={view <- @idle_workers} view={view} />
-            <.linked_worker_row :for={worker <- @linked_idle} worker={worker} />
-          </div>
-        </section>
-        <section
-          :if={@linked_offline != []}
-          id="inspector-offline-workers"
-          aria-labelledby="inspector-offline-workers-title"
-          class="grid min-w-0 grid-cols-1"
-        >
-          <h3
-            id="inspector-offline-workers-title"
-            class="flex items-center gap-2 px-1 pb-1 text-meta font-semibold text-graphite"
-          >
-            Offline
-            <.badge tone={:quiet}>{length(@linked_offline)}</.badge>
-          </h3>
-          <div class="grid min-w-0 grid-cols-1 divide-y divide-line">
-            <.linked_worker_row :for={worker <- @linked_offline} worker={worker} />
-          </div>
-        </section>
-        <OnticWeb.OwnWorkComponents.section
-          id="inspector-job"
-          items={@own_work}
-          href={@own_work_href}
-        />
-        <.empty_state :if={@empty?} id="no-evidence" icon="hero-cpu-chip">
-          No active flows, workers, helpers or turn evidence yet.
-        </.empty_state>
+      <.started_row count={@started} />
+      <OnticWeb.SwarmComponents.activity :if={@swarms != []} swarms={@swarms} />
+      <OnticWeb.OwnWorkComponents.section
+        id="inspector-job"
+        items={@own_work}
+        href={@own_work_href}
+      />
+      <.empty_state :if={@empty?} id="no-evidence" icon="hero-cpu-chip">
+        No helpers or turn evidence yet.
+      </.empty_state>
 
-        <section :if={@plan != []} id="inspector-plan" class="grid min-w-0 grid-cols-1 gap-1.5">
-          <h3 class="text-meta font-semibold text-graphite">Current plan</h3>
-          <.plan_bar id="inspector-plan-bar" steps={@plan} />
-        </section>
+      <section :if={@plan != []} id="inspector-plan" class="grid min-w-0 grid-cols-1 gap-1.5">
+        <h3 class="text-meta font-semibold text-graphite">Current plan</h3>
+        <.plan_bar id="inspector-plan-bar" steps={@plan} />
+      </section>
 
-        <section :if={@flow_views != []} id="inspector-flows" class="grid min-w-0 grid-cols-1 gap-2.5">
-          <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
-            Flows
-            <.badge tone={:quiet}>{length(@flow_views)}</.badge>
-          </h3>
-          <div
-            :for={flow <- @flow_views}
-            id={"insp-flow-" <> flow.id}
-            class="grid min-w-0 grid-cols-1"
-          >
-            <FlowComponents.flow_stage_pipeline
-              id={"insp-flow-pipeline-" <> flow.id}
-              flow={flow}
-              on_cancel="cancel_flow"
-              compact={true}
-              page="/workers"
-            />
-          </div>
-        </section>
-
-        <section :if={@helpers != []} id="inspector-helpers" class="grid min-w-0 grid-cols-1 gap-2">
-          <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
-            Running helpers
-            <.badge tone={:quiet}>{length(@helpers)}</.badge>
-            <.button
-              :if={match?([_, _ | _], @helpers)}
-              id="insp-helpers-stop"
-              size="xs"
-              intent={:tertiary}
-              phx-click="stop_helpers"
-              class="ml-auto"
-            >
-              Stop all
-            </.button>
-          </h3>
-          <ul class="grid min-w-0 grid-cols-1 gap-2">
-            <li
-              :for={helper <- @helpers}
-              id={"insp-helper-" <> helper.id}
-              class="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-raised px-3 py-2 text-meta"
-            >
-              <span
-                class="o-live-dot size-2 shrink-0 rounded-round bg-live shadow-glow-live"
-                aria-hidden="true"
-              />
-              <span class="min-w-0 flex-1 truncate font-semibold text-ink">{helper.label}</span>
-              <.harness_mark harness={helper.harness} />
-              <ThreadComponents.clock
-                id={"insp-helper-clock-" <> helper.id}
-                since={helper.since}
-                class="text-caption font-semibold text-live-ink"
-              />
-              <div class="flex w-full items-center gap-2 pt-1">
-                <.button size="xs" intent={:secondary} patch={helper.path}>Open thread</.button>
-                <.button
-                  id={"insp-helper-stop-" <> helper.id}
-                  size="xs"
-                  intent={:tertiary}
-                  phx-click="stop_helper"
-                  phx-value-id={helper.id}
-                >
-                  Stop
-                </.button>
-              </div>
-            </li>
-          </ul>
-        </section>
-
-        <section :if={@councils != []} id="inspector-councils" class="grid min-w-0 grid-cols-1 gap-2">
-          <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
-            Councils
-            <.badge tone={:quiet}>{length(@councils)}</.badge>
-          </h3>
-          <ul class="grid min-w-0 grid-cols-1 gap-2">
-            <li
-              :for={council <- @councils}
-              id={"insp-council-" <> council.council_id}
-              class="flex items-center justify-between gap-2 rounded-lg border border-line bg-raised px-3 py-2 text-meta"
-            >
-              <span class="min-w-0 flex-1 truncate font-semibold text-ink">
-                {council[:topic] || "Council"}
-              </span>
-              <.button size="xs" intent={:secondary} patch={council.href}>
-                Open room
-              </.button>
-            </li>
-          </ul>
-        </section>
-
-        <div
-          :if={@latest_evidence_path || @has_artifacts}
-          class="flex flex-wrap gap-2 border-t border-line pt-3"
-        >
+      <section :if={@helpers != []} id="inspector-helpers" class="grid min-w-0 grid-cols-1 gap-2">
+        <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
+          Running helpers
+          <.badge tone={:quiet}>{length(@helpers)}</.badge>
           <.button
-            :if={@latest_evidence_path}
-            id="inspector-open-evidence"
-            size="sm"
-            intent={:secondary}
-            patch={@latest_evidence_path}
-          >
-            Open turn evidence
-          </.button>
-          <.button
-            :if={@has_artifacts}
-            id="inspector-open-artifacts"
-            size="sm"
+            :if={match?([_, _ | _], @helpers)}
+            id="insp-helpers-stop"
+            size="xs"
             intent={:tertiary}
-            phx-click="inspect_tab"
-            phx-value-tab="artifacts"
+            phx-click="stop_helpers"
+            class="ml-auto"
           >
-            Artifacts
+            Stop all
           </.button>
-        </div>
-      <% end %>
-    </div>
-    """
-  end
+        </h3>
+        <ul class="grid min-w-0 grid-cols-1 gap-2">
+          <li
+            :for={helper <- @helpers}
+            id={"insp-helper-" <> helper.id}
+            class="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-raised px-3 py-2 text-meta"
+          >
+            <span
+              class="o-live-dot size-2 shrink-0 rounded-round bg-live shadow-glow-live"
+              aria-hidden="true"
+            />
+            <span class="min-w-0 flex-1 truncate font-semibold text-ink">{helper.label}</span>
+            <.harness_mark harness={helper.harness} />
+            <ThreadComponents.clock
+              id={"insp-helper-clock-" <> helper.id}
+              since={helper.since}
+              class="text-caption font-semibold text-live-ink"
+            />
+            <div class="flex w-full items-center gap-2 pt-1">
+              <.button size="xs" intent={:secondary} patch={helper.path}>Open thread</.button>
+              <.button
+                id={"insp-helper-stop-" <> helper.id}
+                size="xs"
+                intent={:tertiary}
+                phx-click="stop_helper"
+                phx-value-id={helper.id}
+              >
+                Stop
+              </.button>
+            </div>
+          </li>
+        </ul>
+      </section>
 
-  attr :view, :map, required: true
+      <section :if={@councils != []} id="inspector-councils" class="grid min-w-0 grid-cols-1 gap-2">
+        <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
+          Councils
+          <.badge tone={:quiet}>{length(@councils)}</.badge>
+        </h3>
+        <ul class="grid min-w-0 grid-cols-1 gap-2">
+          <li
+            :for={council <- @councils}
+            id={"insp-council-" <> council.council_id}
+            class="flex items-center justify-between gap-2 rounded-lg border border-line bg-raised px-3 py-2 text-meta"
+          >
+            <span class="min-w-0 flex-1 truncate font-semibold text-ink">
+              {council[:topic] || "Council"}
+            </span>
+            <.button size="xs" intent={:secondary} patch={council.href}>
+              Open room
+            </.button>
+          </li>
+        </ul>
+      </section>
 
-  # One worker in Activity: the row opens its card in place, Peek (an eye)
-  # opens the Peek drawer and Go (an arrow) opens its thread. The harness
-  # slot and both buttons keep fixed widths, so every row's trailing parts
-  # line up.
-  defp activity_worker_row(assigns) do
-    view = assigns.view
-
-    assigns =
-      assign(assigns,
-        ref: view.worker.ticket_ref,
-        title: view.worker.title || view.worker.ticket_ref,
-        runs: WorkerComponents.worker_runs(view)
-      )
-
-    ~H"""
-    <div id={"insp-worker-row-" <> @ref} class="flex min-w-0 items-center gap-1 max-desk:gap-2">
-      <button
-        type="button"
-        id={"insp-worker-" <> @ref}
-        phx-click="activity_worker"
-        phx-value-ticket={@ref}
-        class="flex min-h-(--o-hit) min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1 py-2 text-left text-meta hover:bg-hover"
+      <div
+        :if={@latest_evidence_path || @has_artifacts}
+        class="flex flex-wrap gap-2 border-t border-line pt-3"
       >
-        <.agent_mark mark={@view[:mark] || Icon.mark_for(@view.worker)} size={24} />
-        <span class="grid min-w-0 flex-1 grid-cols-1">
-          <span class="truncate font-medium text-ink">
-            {@title}
-          </span>
-          <span class="truncate text-caption text-graphite" phx-no-format><span class={
-              @view.state == :waiting && "text-turn-ink"
-            }>{worker_word(@view)}</span><span :if={@runs.model not in [nil, ""]} data-model><span aria-hidden="true">{" · "}</span><span class="sr-only">, </span>{model_word(@runs.harness, @runs.model)}</span><span
-              :if={@runs.harness}
-              class="sr-only"
-            >, {harness_text(@runs.harness)}</span></span>
-        </span>
-        <.harness_slot harness={@runs.harness} />
-      </button>
-      <.icon_button
-        id={"insp-worker-" <> @ref <> "-peek"}
-        icon="hero-eye-micro"
-        label={"Peek at " <> @title}
-        title="Peek"
-        size="sm"
-        phx-click="peek_worker"
-        phx-value-ticket={@ref}
-      />
-      <.icon_button
-        id={"insp-worker-" <> @ref <> "-go"}
-        icon="hero-arrow-right-micro"
-        label={"Open the thread of " <> @title}
-        title="Open thread"
-        size="sm"
-        navigate={"/chat/" <> @ref}
-      />
+        <.button
+          :if={@latest_evidence_path}
+          id="inspector-open-evidence"
+          size="sm"
+          intent={:secondary}
+          patch={@latest_evidence_path}
+        >
+          Open turn evidence
+        </.button>
+        <.button
+          :if={@has_artifacts}
+          id="inspector-open-artifacts"
+          size="sm"
+          intent={:tertiary}
+          phx-click="inspect_tab"
+          phx-value-tab="artifacts"
+        >
+          Artifacts
+        </.button>
+      </div>
     </div>
     """
   end
 
   @doc """
-  What a thread of a linked machine started there and still has: its workers and running
-  flows, each with a link and Stop (ontic.web.threads.req.linked_started). `started` comes
-  from `OnticWeb.ThreadLive.Remote`, `cancelling` are the flows whose cancel has no answer yet.
+  The workers and flows that this thread started stand in the workbench's Lineage. On the phone
+  that is a sheet with no button in the header while nothing waits, so Activity leads there.
   """
-  attr :started, :map, required: true
-  attr :cancelling, :any, required: true
+  attr :count, :integer, required: true
 
-  def linked_started(assigns) do
+  def started_row(assigns) do
     ~H"""
-    <section
-      :if={@started.workers != []}
-      id="linked-workers"
-      class="grid min-w-0 grid-cols-1 gap-1"
+    <.button
+      :if={@count > 0}
+      id="activity-started"
+      intent={:secondary}
+      class="w-full justify-start! gap-2 desk:hidden"
+      phx-click={OnticWeb.ThreadPanel.open(nil)}
     >
-      <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
-        Workers
-        <.badge tone={:quiet}>{length(@started.workers)}</.badge>
-      </h3>
-      <div class="grid min-w-0 grid-cols-1 divide-y divide-line">
-        <.linked_worker_row :for={worker <- @started.workers} worker={worker} stop />
-      </div>
-    </section>
-    <section :if={@started.flows != []} id="linked-flows" class="grid min-w-0 grid-cols-1 gap-2.5">
-      <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
-        Flows
-        <.badge tone={:quiet}>{length(@started.flows)}</.badge>
-      </h3>
-      <FlowComponents.flow_stage_pipeline
-        :for={flow <- @started.flows}
-        id={"linked-flow-" <> flow.id}
-        flow={flow}
-        cancelling?={flow.id in @cancelling}
-        on_cancel="cancel_flow"
-        compact
-      />
-    </section>
+      <span class="min-w-0 flex-1 truncate text-left">Workers and flows</span>
+      <.badge tone={:quiet}>{@count}</.badge>
+      <.icon name="hero-chevron-right-micro" class="size-4 shrink-0 text-icon" />
+    </.button>
     """
   end
-
-  attr :worker, :map, required: true
-  attr :stop, :boolean, default: false, doc: "whether the row stops it"
-
-  # A worker on a linked machine: the row and Go open its thread there. Peek reads a session
-  # of this machine, so it has none.
-  defp linked_worker_row(assigns) do
-    ~H"""
-    <div id={"insp-worker-row-" <> @worker.key} class="flex min-w-0 items-center gap-1 max-desk:gap-2">
-      <.link
-        id={"insp-worker-" <> @worker.key}
-        navigate={@worker.path}
-        class="flex min-h-(--o-hit) min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-2 text-left text-meta hover:bg-hover"
-      >
-        <.agent_mark mark={@worker.mark} size={24} />
-        <span class="grid min-w-0 flex-1 grid-cols-1">
-          <span class="truncate font-medium text-ink">{@worker.title}</span>
-          <span class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption text-graphite">
-            <.instance_tag name={@worker.instance} variant={:pill} />
-            <span class={["truncate", linked_waits?(@worker) && "text-turn-ink"]}>
-              {linked_word(@worker)}
-            </span>
-          </span>
-        </span>
-        <.harness_slot harness={@worker.harness} />
-      </.link>
-      <.icon_button
-        :if={@stop and @worker.group != :offline}
-        id={"insp-worker-" <> @worker.key <> "-stop"}
-        icon="hero-stop-micro"
-        label={"Stop " <> @worker.title}
-        title="Stop"
-        size="sm"
-        phx-click="stop_linked_worker"
-        phx-value-ticket={@worker.ref}
-      />
-      <%!-- The place of Peek or Stop, so the marks stay in one column. --%>
-      <span
-        :if={!@stop or @worker.group == :offline}
-        aria-hidden="true"
-        class="size-(--o-control-sm) shrink-0 max-desk:size-(--o-hit)"
-      >
-      </span>
-      <.icon_button
-        id={"insp-worker-" <> @worker.key <> "-go"}
-        icon="hero-arrow-right-micro"
-        label={"Open the thread of " <> @worker.title}
-        title="Open thread"
-        size="sm"
-        navigate={@worker.path}
-      />
-    </div>
-    """
-  end
-
-  defp linked_waits?(worker), do: worker.group == :active and worker.state == "waiting"
-
-  # Its machine stands beside the word, so no word names it again.
-  defp linked_word(%{group: :offline, heard_at: nil}), do: "Offline"
-  defp linked_word(%{group: :offline, heard_at: at}), do: "Last heard " <> Ontic.Stamp.stamp(at)
-  defp linked_word(%{state: "queued"}), do: "Queued"
-  defp linked_word(w), do: WorkerComponents.remote_state_text(w.state, w.cap, w.instance)
 
   ## 8. Inspector: Ledger Tab (Waiting on you, Commitments, Decisions, Guards)
 

@@ -359,7 +359,8 @@ defmodule OnticWeb.ThreadLineage do
 
   # A worker or a flow that is not over has Stop beside its row, where it works at once.
   defp stoppable(assigns) do
-    assigns = assign(assigns, stop: assigns.target && Lineage.stop(assigns.member, assigns.place))
+    stop = assigns.target && Lineage.stop(assigns.member, assigns.place)
+    assigns = assign(assigns, stop: stop, word: stop && word(elem(stop, 0)))
 
     ~H"""
     {if !@stop, do: render_slot(@inner_block)}
@@ -367,11 +368,9 @@ defmodule OnticWeb.ThreadLineage do
       {render_slot(@inner_block)}
       <.icon_button
         id={dom(@member) <> "-stop"}
-        icon="hero-stop-micro"
-        label={
-          if elem(@stop, 0) == :flow, do: "Cancel " <> @member.name, else: "Stop " <> @member.name
-        }
-        title={if elem(@stop, 0) == :flow, do: "Cancel", else: "Stop"}
+        icon={if @word == "Dismiss", do: "hero-x-mark-micro", else: "hero-stop-micro"}
+        label={@word <> " " <> @member.name}
+        title={@word}
         size="sm"
         phx-click="stop_member"
         phx-value-id={@member.key}
@@ -384,6 +383,9 @@ defmodule OnticWeb.ThreadLineage do
   defp phase_word(:running), do: Presence.word(:working)
   defp phase_word(:pending), do: "Queued"
   defp phase_word(state), do: state |> to_string() |> String.capitalize()
+
+  defp word(:flow), do: "Cancel"
+  defp word(act), do: String.capitalize(act)
 
   attr :member, :map, required: true
   attr :parent, :boolean, default: false

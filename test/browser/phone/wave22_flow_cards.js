@@ -69,12 +69,6 @@ async (page, {act}) => {
       for (const [name, one] of [["running", runs], ["done", done], ["failed", failed]])
         await one.screenshot({path: proof + "/wave22-" + name + "-" + colorScheme + "-" + width + ".png"})
 
-      await tab.goto(new URL("/chat/triage-pm?inspector=work", page.url()).href)
-      await tab.waitForSelector(".phx-connected #composer-input")
-      if (!await tab.locator("#inspector-flows").isVisible()) await tab.locator("#inspector-toggle:visible").click()
-      await tab.waitForSelector("#inspector-flows [data-flow-goal]", {state: "visible"})
-      await tab.waitForTimeout(400)
-      await tab.screenshot({path: proof + "/wave22-inspector-" + colorScheme + "-" + width + ".png"})
       await tab.close()
     }
   } finally {

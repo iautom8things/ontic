@@ -531,7 +531,7 @@ defmodule OnticWeb.ThreadSwarmTest do
   end
 
   @tag spec: "ontic.web.threads.req.activity_linked_workers"
-  test "Activity lists the workers it started on a linked machine and counts those at work",
+  test "Lineage has the workers it started on a linked machine, also when that is out of reach",
        %{conn: conn, s: s} do
     Ontic.FleetStub.use_stub!()
     chat = ToolsHelpers.session!(s.pm, %{})
@@ -557,34 +557,31 @@ defmodule OnticWeb.ThreadSwarmTest do
     list.(:online, states)
     {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
     render_async(view, 5_000)
-    active = &"#inspector-toggle[aria-label='Activity, #{&1} active']"
-    assert has_element?(view, active.(2))
-
     render_click(view, "inspect_tab", %{"tab" => "work"})
     render_async(view, 5_000)
-    row = &"#insp-worker-cedar--#{&1}"
-    there = "[href='/instances/cedar/chat/runs']"
-    assert has_element?(view, "#inspector-workers " <> row.("runs") <> there, "Working")
-    assert has_element?(view, row.("runs") <> " [data-instance=cedar]")
-    assert has_element?(view, "#inspector-workers " <> row.("asks"), "Waiting on you")
-    assert has_element?(view, "#inspector-idle-workers " <> row.("rests"), "Idle")
-    # One that is over, and one that somebody else started, have no row.
-    for ref <- ~w(over other), do: refute(has_element?(view, row.(ref)))
+    assert has_element?(view, "#activity-started", "2")
+    view |> element("#activity-started") |> render_click()
 
-    # The number follows the machine's next list, with the rows.
-    list.(:online, Keyword.put(states, :runs, "idle"))
-    send(view.pid, :fleet_refreshed)
-    assert eventually(fn -> has_element?(view, active.(1)) end, 5_000)
-    assert has_element?(view, "#inspector-idle-workers " <> row.("runs"))
+    row =
+      &"#lineage-#{&1} a#lineage-cedar-worker-#{&2}[data-phone-href='/instances/cedar/chat/#{&2}']"
 
-    # Out of reach nothing counts as at work, and every row stays.
+    stop = &"#lineage-cedar-worker-#{&1}-stop"
+    assert eventually(fn -> has_element?(view, row.("running", "runs")) end, 5_000)
+    assert has_element?(view, row.("running", "runs") <> " [data-instance=cedar]")
+    assert has_element?(view, row.("running", "asks"), "Waiting on you")
+    assert has_element?(view, row.("idle", "rests"))
+    for ref <- ~w(runs asks rests), do: assert(has_element?(view, stop.(ref)))
+    # One that is over has no Stop, and one that somebody else started has no row.
+    refute has_element?(view, stop.("over"))
+    refute has_element?(view, "[data-lineage='cedar:worker:other']")
+
+    # Out of reach every row stays, with nothing to stop.
     list.(:offline, states)
     send(view.pid, :fleet_refreshed)
-    assert eventually(fn -> has_element?(view, active.(0)) end, 5_000)
-    refute has_element?(view, "#inspector-workers")
+    assert eventually(fn -> not has_element?(view, stop.("runs")) end, 6_000)
 
     for ref <- ~w(runs asks rests),
-        do: assert(has_element?(view, "#inspector-offline-workers " <> row.(ref)))
+        do: assert(has_element?(view, "a#lineage-cedar-worker-#{ref}"))
   end
 
   @tag spec: "ontic.web.threads.req.swarm_board"

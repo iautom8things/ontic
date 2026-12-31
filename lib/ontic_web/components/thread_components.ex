@@ -6081,6 +6081,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :preview, :map, default: nil
   attr :run, :map, required: true
   attr :plan, :list, default: [], doc: "the step list of a turn that still runs"
+  attr :started, :integer, default: 0, doc: "as `ThreadTrustComponents.inspector_work/1` has it"
   attr :thread, :map, default: nil
   attr :facts, :map, default: %{}
   attr :detail, :map, default: nil
@@ -6196,11 +6197,7 @@ defmodule OnticWeb.ThreadComponents do
             <p :if={@remote} id="activity-elsewhere" class="order-last text-caption text-graphite">
               {elsewhere(@remote, @subagent_href, @asked)}
             </p>
-            <OnticWeb.Components.ThreadTrustComponents.linked_started
-              :if={@remote[:started]}
-              started={@remote.started}
-              cancelling={@remote.cancelling}
-            />
+            <OnticWeb.Components.ThreadTrustComponents.started_row count={@started} />
             <.linked_helpers
               :if={@asked}
               instance={@remote.instance}

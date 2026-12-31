@@ -136,6 +136,11 @@ defmodule OnticWeb.ThreadLineageTest do
     refute Lineage.stop(there, "thread:t-1")
     refute Lineage.stop(there, {"cedar", "t-1"})
     refute Lineage.stop(here, {"annex", "t-1"})
+
+    # A stuck worker is dismissed, as everywhere.
+    worker = %{here | key: "worker:app-1", kind: :worker}
+    assert Lineage.stop(worker, "thread:t-1") == {"stop", nil, "app-1"}
+    assert Lineage.stop(%{worker | presence: :stuck}, "thread:t-1") == {"dismiss", nil, "app-1"}
   end
 
   test "it leads up and down with one tap each, and reserves no room", %{conn: conn} = c do

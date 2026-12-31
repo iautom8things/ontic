@@ -1275,39 +1275,19 @@ defmodule OnticWeb.RemoteThreadLiveTest do
       refute has_element?(view, "#thread-state", "Working")
     end
 
-    test "Activity lists its workers, flows and helpers, each with a link and Stop",
+    test "Activity lists its helpers, each with a link and Stop, and leads to its workers and flows",
          %{conn: conn} do
       helper = Ecto.UUID.generate()
       test = self()
 
-      worker = fn ref, state ->
-        %{"ref" => ref, "title" => "Work on #{ref}", "state" => state, "harness" => "codex"}
-      end
-
-      snapshot =
-        Map.merge(FleetStub.snapshot(), %{
-          "capabilities" => %{"owner_edits" => true},
-          "workers" => [
-            worker.("bw-idle", "idle"),
-            worker.("bw-run", "running"),
-            worker.("bw-over", "merged"),
-            worker.("bw-else", "running")
-          ],
-          "flows" => [
-            %{"id" => "f-own", "title" => "Read the gauges", "status" => "running"},
-            %{"id" => "f-else", "title" => "Another thread's", "status" => "running"}
-          ]
-        })
-
       answer = %{
         "turn" => nil,
-        "helpers" => [%{"id" => helper, "label" => "Claude Opus", "state" => "running"}],
-        "started" => %{"workers" => ~w(bw-idle bw-run bw-over), "flows" => ["f-own"]}
+        "helpers" => [%{"id" => helper, "label" => "Claude Opus", "state" => "running"}]
       }
 
       page = page() |> put_in(["thread", "takes"], ["files", "activity"])
 
-      FleetStub.online!("annex", snapshot, fn conn ->
+      FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
         case {conn.method, conn.request_path} do
           {"GET", "/peer/v1/operator/threads/triage-pm/activity"} ->
             Req.Test.json(conn, answer)
@@ -1315,6 +1295,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
           {"GET", "/peer/v1/operator/threads/triage-pm/stream"} ->
             {owner, ref} = conn.private.req_private.ontic_thread
             send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+            send(owner, {:remote_thread, ref, {:data, sse("counts", %{"active" => 2})}})
             receive do: (:close_stream -> Plug.Conn.send_resp(conn, 200, ""))
 
           {"POST", path} ->
@@ -1327,31 +1308,14 @@ defmodule OnticWeb.RemoteThreadLiveTest do
       {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm?evidence=latest")
       render_async(view)
 
-      rows = view |> element("#linked-workers") |> render() |> LazyHTML.from_fragment()
-
-      assert rows
-             |> LazyHTML.query("a[id^=insp-worker-]")
-             |> LazyHTML.attribute("href")
-             |> Enum.uniq() ==
-               ~w(/instances/annex/chat/bw-run /instances/annex/chat/bw-idle)
-
-      assert has_element?(view, "#linked-flows", "Read the gauges")
-      refute has_element?(view, "#linked-flows", "Another thread's")
-
-      view |> element("#linked-workers button[phx-value-ticket=bw-run]") |> render_click()
-      assert_receive {:posted, "/peer/v1/operator/workers/stop", %{"ticket_ref" => "bw-run"}}
-
-      view |> element("#linked-flow-f-own-cancel") |> render_click()
-      assert_receive {:posted, "/peer/v1/operator/flows/cancel", %{"flow_id" => "f-own"}}
+      assert has_element?(view, "#activity-started", "2")
 
       view |> element("#linked-helper-stop-#{helper}") |> render_click()
       ended = "/peer/v1/operator/threads/#{helper}/end"
       assert_receive {:posted, ^ended, _body}
       render_async(view)
 
-      # A name the lists do not hold is not sent.
-      render_click(view, "stop_linked_worker", %{"ticket" => "bw-else"})
-      render_click(view, "cancel_flow", %{"id" => "f-else"})
+      # A name the list does not hold is not sent.
       render_click(view, "stop_linked_helper", %{"id" => Ecto.UUID.generate()})
       refute_receive {:posted, _path, _body}, 200
     end
@@ -1422,14 +1386,15 @@ defmodule OnticWeb.RemoteThreadLiveTest do
       refute has_element?(view, "#ledger-attention")
 
       emit(stream, "counts", %{"active" => 2, "waiting" => 1, "failed" => "x"})
-      assert has_element?(view, "#inspector-toggle[aria-label='Activity, 2 active']", "2")
+      # What stands in the workbench does not count beside Activity.
+      assert has_element?(view, "#inspector-toggle[aria-label='Activity, 0 active']")
       assert has_element?(view, "#ledger-attention[aria-label='Ledger, 1 waiting, 0 failed']")
 
-      # Each helper it waits on counts too.
+      # Each helper it waits on counts.
       waits = [%{"id" => Ecto.UUID.generate(), "label" => "Codex Sol", "harness" => "codex"}]
       live = %{"text" => "", "work" => [], "works" => true, "waits" => waits}
       emit(stream, "status", %{"status" => "idle", "live" => live})
-      assert has_element?(view, "#inspector-toggle[aria-label='Activity, 3 active']", "3")
+      assert has_element?(view, "#inspector-toggle[aria-label='Activity, 1 active']", "1")
     end
   end
 

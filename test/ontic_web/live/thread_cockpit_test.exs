@@ -155,9 +155,9 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
   end
 
   @tag spec: "ontic.web.threads.req.cockpit_flows_and_peek"
-  test "Activity counts live flows and opens Inspector Work for cancellation",
+  test "a live flow stands in Lineage and not in Activity, whose row leads there",
        %{conn: conn} do
-    {project, _agent} = project_and_pm!()
+    {project, agent} = project_and_pm!()
     {:ok, thread} = Threads.create(project, %{title: "Flow cockpit"}, by: :owner)
 
     {:ok, view, _html} = live(conn, "/chat/" <> thread.id)
@@ -172,6 +172,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
         domain: :work,
         project_id: project.id,
         parent_thread_id: thread.id,
+        parent_session_id: Ontic.ToolsHelpers.session!(agent, %{thread_id: thread.id}).id,
         steps: [
           %{name: "lint", role: "checker", harness: "claude", stage_index: 0, prompt: "Lint"},
           %{name: "bench", role: "perf", harness: "codex", stage_index: 0, prompt: "Bench"},
@@ -179,52 +180,21 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
         ]
       })
 
-    assert eventually(fn -> has_element?(view, "#inspector-toggle", "1") end, 5_000)
-    refute has_element?(view, "#delegations-bar")
-    refute has_element?(view, "#thread-ledger-bar")
     view |> element("#inspector-toggle") |> render_click()
-    render_async(view)
-    assert has_element?(view, "#inspector-work")
-    assert has_element?(view, "#inspector-flows")
-    assert has_element?(view, "#insp-flow-pipeline-#{run.id}", "Verify deploy matrix")
-    assert has_element?(view, "#insp-flow-pipeline-#{run.id}", "Stage 1 · Fan-out (2)")
-    assert has_element?(view, "#insp-flow-pipeline-#{run.id}", "Stage 2 · Join")
+    row = "#inspector-work #activity-started"
+    assert eventually(fn -> has_element?(view, row, "1") end, 5_000)
+    # The number beside Activity counts what it lists.
+    assert has_element?(view, "#inspector-toggle[aria-label='Activity, 0 active']")
+    refute has_element?(view, "#inspector-work", "Verify deploy matrix")
 
-    # A running step's tools show here as they come.
-    step = Enum.find(run.steps, &(&1.name == "lint"))
-    session_id = Ecto.UUID.generate()
+    view |> element(row) |> render_click()
+    flow = "#thread-workbench[data-state=open] #lineage-flow-#{run.id}"
+    assert eventually(fn -> has_element?(view, flow, "Verify deploy matrix") end, 5_000)
+    refute has_element?(view, "#thread-inspector")
 
-    step
-    |> Ecto.Changeset.change(status: :running, session_id: session_id)
-    |> Ontic.Repo.update!()
-
-    {:ok, _} = Registry.register(Ontic.Flows.Live, session_id, %{tool: "Bash", tools: 2})
-    Phoenix.PubSub.broadcast(Ontic.PubSub, Flows.topic(), {:flow_changed, run.id})
-    row = "#insp-flow-pipeline-#{run.id} [data-flow-step=lint] [data-flow-activity]"
-    assert eventually(fn -> has_element?(view, row, "Running a command · 2 tools") end, 5_000)
-
-    Registry.update_value(Ontic.Flows.Live, session_id, &%{&1 | tools: 3})
-    Phoenix.PubSub.broadcast(Ontic.PubSub, Flows.live_topic(), {:flow_activity, run.id})
-    assert eventually(fn -> has_element?(view, row, "3 tools") end, 5_000)
-
-    # A redraw for another reason keeps to the page's last read, which is at most one a second.
-    Registry.update_value(Ontic.Flows.Live, session_id, &%{&1 | tools: 99})
-    activity = %{session_id => %{tool: "Bash", tools: 3}}
-
-    html =
-      render_component(&OnticWeb.Components.ThreadTrustComponents.inspector_work/1,
-        flows: [Flows.get_run(run.id)],
-        flow_activity: activity
-      )
-
-    assert html =~ "3 tools"
-    refute html =~ "99 tools"
-
-    # 1-click Cancel flow cancels in Postgres and hides the active strip.
-    view |> element("#insp-flow-pipeline-#{run.id}-cancel") |> render_click()
+    view |> element("#lineage-flow-#{run.id}-stop") |> render_click()
     assert Flows.get_run(run.id).status == :cancelled
-    refute has_element?(view, "#delegation-flow-#{run.id}")
-    assert has_element?(view, "#insp-flow-pipeline-#{run.id}[data-flow-status=cancelled]")
+    refute has_element?(view, "#delegations-bar")
   end
 
   @tag spec: "ontic.web.threads.req.cockpit_flows_and_peek"
@@ -310,30 +280,13 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
     render_async(view)
     # On the phone Inspector is a sheet at 64 percent that drags to 92.
     assert has_element?(view, "#thread-inspector[data-state=open][data-detents='medium large']")
-    refute has_element?(view, "#insp-worker-card-#{ref}")
-    view |> element("#insp-worker-#{ref}") |> render_click()
-    # The worker pushes inside the sheet, and on the phone its Back takes the tabs' place.
-    assert has_element?(
-             view,
-             "#inspector-back-row[data-sheet-step] #inspector-back[data-sheet-back]",
-             "Activity"
-           )
-
-    assert has_element?(view, "#insp-worker-card-#{ref}-stop:not([data-confirm])")
-    refute has_element?(view, "#insp-worker-card-#{ref}-track")
-    assert has_element?(view, "#insp-worker-card-#{ref}-peek", "Peek")
 
     # Click Peek -> opens 360px overlay drawer with track, live tool calls, prose tail, and pending hold!
-    view |> element("#insp-worker-card-#{ref}-peek") |> render_click()
+    render_click(view, "peek_worker", %{"ticket" => ref})
 
     assert has_element?(view, "#worker-peek-drawer")
     assert has_element?(view, "#worker-peek-title", "Fix webhook retry")
-    # Opened over Inspector, Peek pushes inside it on the phone: Back returns
-    # to the worker, Close closes both, and no second scrim darkens the page.
-    assert has_element?(view, "#worker-peek-back-row #worker-peek-back", "Back")
-    assert has_element?(view, "#worker-peek-close-all")
-    assert has_element?(view, "#worker-peek-drawer-scrim[class*='max-desk:hidden']")
-    assert has_element?(view, "#worker-peek-drawer[data-stacked][data-detents='medium large']")
+    assert has_element?(view, "#worker-peek-drawer[data-detents=large]")
     refute has_element?(view, "#worker-peek-track-#{ref}[data-compact=true]")
     assert has_element?(view, "#worker-peek-calls", "lib/demo.ex")
     assert has_element?(view, "#worker-peek-prose-text", "Running checks now.")
@@ -373,13 +326,9 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
     assert Repo.get!(Hold, hold.id).status == :approved
     refute has_element?(view, "#worker-peek-holds-#{ref}-hold-#{hold.id}")
 
-    # Close drawer cleanly, back to the worker inside Inspector, then to Activity.
     view |> element("#worker-peek-close") |> render_click()
     refute has_element?(view, "#worker-peek-drawer")
-    assert has_element?(view, "#thread-inspector[data-state=open] #inspector-back-row")
-    view |> element("#inspector-back") |> render_click()
-    refute has_element?(view, "#inspector-back-row")
-    assert has_element?(view, "#insp-worker-#{ref}")
+    assert has_element?(view, "#thread-inspector[data-state=open]")
 
     # Direct WorkerPeekDrawer lifecycle & drawer render check.
     peek = WorkerPeekDrawer.open(ref, instance: "local")
@@ -459,16 +408,9 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
 
     {:ok, view, _html} = live(conn, "/chat/" <> agent.slug)
     render_async(view)
-    view |> element("#inspector-toggle") |> render_click()
-    render_async(view)
-    refute has_element?(view, "#insp-worker-card-#{ref}")
-    view |> element("#insp-worker-#{ref}") |> render_click()
-    assert has_element?(view, "#insp-worker-card-#{ref}-stop:not([data-confirm])")
-    refute has_element?(view, "#insp-worker-card-#{ref}-track")
-    assert has_element?(view, "#insp-worker-card-#{ref}-peek", "Peek")
 
     # Clicking Peek on the live idle worker must never raise KeyError(:verb) and must render its calls.
-    view |> element("#insp-worker-card-#{ref}-peek") |> render_click()
+    render_click(view, "peek_worker", %{"ticket" => ref})
     assert has_element?(view, "#worker-peek-drawer")
     assert has_element?(view, "#worker-peek-title", "Check idle peek drawer")
     assert has_element?(view, "#worker-peek-calls li[id^='worker-peek-call-row-']")
@@ -500,7 +442,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
   end
 
   @tag spec: "ontic.web.threads.req.cockpit_flows_and_peek"
-  test "Stop on an idle worker's Activity card ends its session", %{conn: conn} do
+  test "Stop on an idle worker's row in Lineage ends its session", %{conn: conn} do
     {project, agent} = project_and_pm!()
     ref = "idle-stop-#{System.unique_integer([:positive])}"
 
@@ -533,6 +475,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
            stage: :working,
            project_id: project.id,
            started_by_agent_id: agent.id,
+           started_by_session_id: Ontic.ToolsHelpers.session!(agent, %{}).id,
            session_id: sid,
            session_ids: [sid]
          })}
@@ -540,10 +483,10 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
 
     {:ok, view, _html} = live(conn, "/chat/" <> agent.slug)
     render_async(view)
-    view |> element("#inspector-toggle") |> render_click()
-    render_async(view)
-    view |> element("#insp-worker-#{ref}") |> render_click()
-    view |> element("#insp-worker-card-#{ref}-stop") |> render_click()
+    view |> element("#workbench-toggle") |> render_click()
+    stop = "#lineage-idle #lineage-worker-#{ref}-stop"
+    assert eventually(fn -> has_element?(view, stop) end, 5_000)
+    view |> element(stop) |> render_click()
 
     assert render(view) =~ "Stopped #{ref}."
     assert Repo.get_by!(Worker, ticket_ref: ref).stopped_at
@@ -597,7 +540,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
   end
 
   @tag spec: "ontic.web.threads.req.cockpit_flows_and_peek"
-  test "cross-project ad-hoc workers appear on the spawning PM's Activity list",
+  test "cross-project ad-hoc workers appear in the spawning PM's Lineage",
        %{conn: conn} do
     {_project_a, pm_a} = project_and_pm!()
     {project_b, _pm_b} = project_and_pm!()
@@ -617,7 +560,8 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
            status: :starting,
            stage: :started,
            project_id: project_b.id,
-           started_by_agent_id: pm_a.id
+           started_by_agent_id: pm_a.id,
+           started_by_session_id: Ontic.ToolsHelpers.session!(pm_a, %{}).id
          })}
       end)
 
@@ -625,16 +569,13 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
     render_async(view)
 
     refute has_element?(view, "#delegations-bar")
-    view |> element("#inspector-toggle") |> render_click()
-    render_async(view)
-    assert has_element?(view, "#insp-worker-#{ref}", "Fix quarry build script")
-    view |> element("#insp-worker-#{ref}") |> render_click()
-    view |> element("#activity-back") |> render_click()
-    assert has_element?(view, "#inspector-work", "Fix quarry build script")
+    view |> element("#workbench-toggle") |> render_click()
+    row = "#lineage-running #lineage-worker-#{ref}"
+    assert eventually(fn -> has_element?(view, row, "Fix quarry build script") end, 5_000)
   end
 
   @tag spec: "ontic.web.threads.req.activity_runs_on"
-  test "Activity counts active workers and lists idle ones after them, each with Peek and Go",
+  test "Lineage has each worker with a way to its thread, and Activity counts and lists none",
        %{conn: conn} do
     {project, agent} = project_and_pm!()
     worker_agent = Agents.get("worker")
@@ -670,7 +611,8 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
           harness: :claude,
           status: :started,
           project_id: project.id,
-          started_by_agent_id: agent.id
+          started_by_agent_id: agent.id,
+          started_by_session_id: Ontic.ToolsHelpers.session!(agent, %{}).id
         }
 
         {:ok,
@@ -698,29 +640,20 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
     {:ok, view, _html} = live(conn, "/chat/" <> agent.slug)
     render_async(view)
 
-    # The idle worker is listed but counted nowhere.
-    assert has_element?(view, "#inspector-toggle[aria-label='Activity, 1 active']")
-
+    assert has_element?(view, "#inspector-toggle[aria-label='Activity, 0 active']")
     view |> element("#inspector-toggle") |> render_click()
     render_async(view)
+    # The idle one does not count.
+    assert has_element?(view, "#activity-started", "1")
+    refute has_element?(view, "#inspector-work", "Fold the fleet")
 
-    assert has_element?(view, "#inspector-workers #insp-worker-#{busy}", "Working")
-    refute has_element?(view, "#inspector-workers #insp-worker-#{done}")
-    assert has_element?(view, "#inspector-idle-workers-title", "Idle")
-    assert has_element?(view, "#inspector-idle-workers #insp-worker-#{done}", "PR open")
+    view |> element("#activity-started") |> render_click()
+    row = &"#{&1} a#lineage-worker-#{&2}[data-phone-href='/chat/#{&2}']"
+    assert eventually(fn -> has_element?(view, row.("#lineage-running", busy)) end, 5_000)
+    assert has_element?(view, row.("#lineage-idle", done), "Count active workers")
+    for ref <- [busy, done], do: assert(has_element?(view, "#lineage-worker-#{ref}-stop"))
 
-    # Each row ends in Peek (an eye) and Go (an arrow), named and titled.
-    assert has_element?(
-             view,
-             "#insp-worker-#{done}-peek[aria-label='Peek at Count active workers'][title=Peek]"
-           )
-
-    assert has_element?(
-             view,
-             "#insp-worker-#{done}-go[href='/chat/#{done}'][title='Open thread']"
-           )
-
-    view |> element("#insp-worker-#{done}-peek") |> render_click()
+    render_click(view, "peek_worker", %{"ticket" => done})
     assert has_element?(view, "#worker-peek-drawer", "PR open")
 
     # A chat's own worker runs on this machine, so Peek names none.
@@ -729,7 +662,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
   end
 
   @tag spec: "ontic.web.threads.req.activity_runs_on"
-  test "Activity rows say each worker's harness and model and follow Retry onto another harness",
+  test "Peek says a worker's harness and model and follows Retry onto another harness",
        %{conn: conn} do
     {project, agent} = project_and_pm!()
     worker_agent = Agents.get("worker")
@@ -806,26 +739,17 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
 
     {:ok, view, _html} = live(conn, "/chat/" <> agent.slug)
     render_async(view)
-    view |> element("#inspector-toggle") |> render_click()
-    render_async(view)
-
-    row = "#insp-worker-#{ref}"
-    assert has_element?(view, row <> " [data-harness-slot] [data-harness=claude]")
-    assert has_element?(view, row <> " [data-model]", "Opus")
-    assert spoken(view, row) == "Show harness marks Working, Opus, Claude"
-
-    # A first-time queued worker has no session: its row reads its own
-    # pick, and a model the harness names by number keeps its number.
-    grok_row = "#insp-worker-#{grok_ref}"
-    assert has_element?(view, grok_row <> " [data-harness-slot] [data-harness=grok]")
-    assert spoken(view, grok_row) == "Audit Grok retries Queued, Grok 4.7, Grok"
+    render_click(view, "peek_worker", %{"ticket" => ref})
+    peek_runs = "#worker-peek-runs-#{ref} [data-runs-on=line]"
+    assert has_element?(view, peek_runs, "Opus")
 
     # A rotation starts a session the worker's row does not name. While the
     # row says it started, the newest session on the ticket still counts.
     Repo.update!(Ecto.Changeset.change(first, status: :ended, end_reason: :handed_off))
     second = worker_session.(:claude, "claude-sonnet-5-5", "personal", :running)
     activity.()
-    assert has_element?(view, row <> " [data-model]", "Sonnet")
+    render_click(view, "peek_worker", %{"ticket" => ref})
+    assert has_element?(view, peek_runs, "Sonnet")
 
     # Retry on Codex rewrites the row's pick and leaves the ended session
     # in place until the new one starts.
@@ -842,18 +766,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
 
     activity.()
 
-    assert has_element?(view, row <> " [data-harness-slot] [data-harness=codex]")
-    refute has_element?(view, row <> " [data-harness=claude]")
-    assert spoken(view, row) == "Show harness marks Starting, Astra, Codex"
-
-    view |> element(row) |> render_click()
-    card_runs = "#insp-worker-card-#{ref}-runs [data-runs-on=line]"
-    assert has_element?(view, card_runs <> " [data-harness=codex]")
-    assert has_element?(view, card_runs, "Astra")
-    assert has_element?(view, card_runs <> " [data-profile=team]")
-
-    view |> element("#insp-worker-card-#{ref}-peek") |> render_click()
-    peek_runs = "#worker-peek-runs-#{ref} [data-runs-on=line]"
+    render_click(view, "peek_worker", %{"ticket" => ref})
     assert has_element?(view, "#worker-peek-mark-#{ref}[data-harness=codex]")
     assert has_element?(view, peek_runs <> " [data-harness=codex]")
     assert has_element?(view, peek_runs, "Astra")
@@ -867,38 +780,5 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
       assert %{runs_on: %{harness: :codex, model: "gpt-6.3-astra", profile: "team"}} =
                ThreadGuard.worker_view_by_ref(worker.ticket_ref)
     end
-
-    # The retried session starts, then runs. Only Workers.Server's topic
-    # says so, and the row moves from Starting to Working.
-    view |> element("#worker-peek-close") |> render_click()
-    view |> element("#activity-back") |> render_click()
-    third = worker_session.(:codex, "gpt-6.3-astra", "team", :starting)
-    write_worker.(worker, status: :started, session_id: third.id, session_ids: [third.id])
-    assert spoken(view, row) == "Show harness marks Starting, Astra, Codex"
-
-    Repo.update!(Ecto.Changeset.change(third, status: :running))
-    activity.()
-    assert spoken(view, row) == "Show harness marks Working, Astra, Codex"
   end
-
-  # What a screen reader hears from an element: its text without the parts
-  # marked aria-hidden, spaces collapsed.
-  defp spoken(view, selector) do
-    view
-    |> element(selector)
-    |> render()
-    |> LazyHTML.from_fragment()
-    |> LazyHTML.to_tree()
-    |> spoken_text()
-    |> String.split()
-    |> Enum.join(" ")
-  end
-
-  defp spoken_text(nodes) when is_list(nodes), do: Enum.map_join(nodes, &spoken_text/1)
-  defp spoken_text(text) when is_binary(text), do: text
-
-  defp spoken_text({_tag, attrs, children}),
-    do: if({"aria-hidden", "true"} in attrs, do: "", else: spoken_text(children))
-
-  defp spoken_text(_comment), do: ""
 end

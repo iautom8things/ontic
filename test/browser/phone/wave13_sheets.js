@@ -2,11 +2,10 @@
 // fixture: Inspector shows on the tap before the server answers, opens at 64
 // percent and drags to 92, the back gesture closes it and leaves the page,
 // a back, Escape, a tap outside or a drag down while the server is slow
-// cancels it, a worker and its Peek push inside it with Back and an entry
-// each, Peek opens at Inspector's detent and its Close all steps back once,
-// a reload steps back over the sheet's entry, and a picker opens a fit sheet
-// of 44 px rows with a check on the current value that the arrows, Home and
-// End move through. The fixture needs a worker with a Peek in Activity and a
+// cancels it, its row for what the thread started opens the workbench in its
+// place, a reload steps back over the sheet's entry, and a picker opens a fit
+// sheet of 44 px rows with a check on the current value that the arrows, Home
+// and End move through. The fixture needs a worker the thread started and a
 // picker on /agents/new.
 async page => {
   const check = (ok, why) => { if (!ok) throw Error(why) }
@@ -107,48 +106,15 @@ async page => {
   await page.mouse.up()
   await page.waitForFunction(() => document.querySelector("#thread-inspector").getBoundingClientRect().height / 844 > 0.88)
 
-  // A worker pushes inside with Back and an entry, and its Peek over that
-  // with one scrim. Back closes Peek, then the worker, then Inspector.
-  const row = el("#inspector-workers button").first()
-  check(await row.count(), "The fixture has no worker in Activity")
-  await row.click()
-  await el("#inspector-back").waitFor()
-  check(!await el("#inspector-tabs").isVisible(), "Tabs show under a pushed worker")
-  const peek = el("#inspector-work [id$='-peek']").first()
-  check(await peek.count(), "The fixture's worker has no Peek")
-  await peek.click()
-  await opened("#worker-peek-drawer")
-  await el("#worker-peek-back").waitFor()
-  const detents = [await height("#thread-inspector"), await height("#worker-peek-drawer")]
-  check(Math.abs(detents[0] - detents[1]) < 4, "Peek opened at " + detents[1] + " px over Inspector at " + detents[0])
-  const scrims = await page.evaluate(() =>
-    [...document.querySelectorAll(".o-scrim")].filter(s => getComputedStyle(s).display !== "none").length)
-  check(scrims === 1, "Peek stacked a second scrim")
-  await page.evaluate(() => history.back())
-  await gone("#worker-peek-drawer")
-  check(await el("#thread-inspector").isVisible(), "Back closed Inspector with Peek")
-  check(await el("#inspector-back").isVisible(), "Back after Peek left the worker")
-  await page.evaluate(() => history.back())
-  await absent("#inspector-back")
-  check(await el("#thread-inspector").isVisible(), "Back from the worker closed Inspector")
-  check(await el("#inspector-tabs").isVisible(), "Back from the worker hid the tabs")
-  await page.evaluate(() => history.back())
+  // What the thread started stands in the workbench, and Activity leads there in one tap.
+  await el("#inspector-work #activity-started").click()
+  await opened("#thread-workbench")
   await gone("#thread-inspector")
-  check(page.url() === thread, "Back left the thread after Peek")
-
-  // Peek's Close all closes both sheets with one step back.
-  await el("#inspector-toggle").click()
-  await opened("#thread-inspector")
-  await el("#inspector-workers button").first().click()
-  await el("#inspector-back").waitFor()
-  await el("#inspector-work [id$='-peek']").first().click()
-  await opened("#worker-peek-drawer")
-  await el("#worker-peek-close-all").click()
-  await absent("#worker-peek-drawer")
-  await absent("#thread-inspector")
+  await el("#lineage-running a[data-lineage*='worker:']").first().waitFor()
+  await page.evaluate(() => history.back())
+  await page.waitForFunction(() => document.querySelector("#thread-workbench").dataset.state === "closed")
   await page.waitForFunction(() => !history.state?.onticSheet)
-  await page.waitForTimeout(400)
-  check(page.url() === thread && await el("#thread-header").count() === 1, "Close all left the thread")
+  check(page.url() === thread, "Back from the workbench left the thread")
 
   // A reload with Inspector open steps back over its entry.
   await el("#inspector-toggle").click()

@@ -1551,6 +1551,7 @@ defmodule OnticWeb.Peer.OperatorController do
                ),
              "helpers" =>
                RemoteActivity.helpers(thread, &Scope.sessions(conn, &1), Scope.one(conn)),
+             # An Ontic of before the workbench's Lineage lists them in Activity.
              "started" => RemoteActivity.started(thread, Scope.one(conn))
            })
   end

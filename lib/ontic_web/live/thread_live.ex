@@ -112,7 +112,7 @@ defmodule OnticWeb.ThreadLive do
   }
 
   alias OnticWeb.Components.SideChatComponents
-  alias OnticWeb.Live.{FlowTick, Shell}
+  alias OnticWeb.Live.Shell
 
   alias OnticWeb.ThreadLive.{
     ContextMenu,
@@ -352,9 +352,7 @@ defmodule OnticWeb.ThreadLive do
       mcp_asked_at: nil,
       context_snapshot: nil,
       context_autonomy: %{},
-      thread_flows: [],
       active_flows: [],
-      flow_activity: %{},
       worker_peek: nil,
       continuity_stats: %{},
       pending_end_notices: []
@@ -958,7 +956,6 @@ defmodule OnticWeb.ThreadLive do
         delegated_workers: [],
         linked_workers: [],
         delegations_collapsed: true,
-        selected_worker: nil,
         thread_ledger: nil,
         trust_token: nil
       )
@@ -1221,7 +1218,6 @@ defmodule OnticWeb.ThreadLive do
 
     socket =
       assign(socket,
-        selected_worker: nil,
         inspector: tab,
         inspector_pr_id: pr_id,
         info_open: false,
@@ -1571,7 +1567,6 @@ defmodule OnticWeb.ThreadLive do
         guard: summary.guard,
         delegated_workers: [],
         thread_ledger: light_ledger,
-        thread_flows: [],
         active_flows: [],
         trust_token: nil
       )
@@ -1634,7 +1629,6 @@ defmodule OnticWeb.ThreadLive do
       guard: nil,
       delegated_workers: [],
       thread_ledger: nil,
-      thread_flows: [],
       active_flows: []
     )
   end
@@ -1652,10 +1646,8 @@ defmodule OnticWeb.ThreadLive do
         guard: guard,
         delegated_workers: workers,
         thread_ledger: ledger,
-        thread_flows: flows,
         active_flows: active_flows
       )
-      |> tick_flows()
       |> refresh_pr_receipts()
       |> refresh_worker_peek()
 
@@ -1668,28 +1660,26 @@ defmodule OnticWeb.ThreadLive do
 
   defp load_thread_trust(socket), do: socket
 
-  defp reload_thread_flows(%{assigns: %{thread: nil}} = socket) do
+  defp reload_active_flows(%{assigns: %{thread: nil}} = socket) do
     socket
     |> clear_inspector_loading(["work", "ledger"])
-    |> assign(thread_flows: [], active_flows: [])
+    |> assign(active_flows: [])
   end
 
-  defp reload_thread_flows(%{assigns: %{thread: thread}} = socket) do
+  defp reload_active_flows(%{assigns: %{thread: thread}} = socket) do
     flows = ThreadGuard.thread_flows(thread, session_id: socket.assigns[:session_id])
     active_flows = Enum.filter(flows, &(&1.status in [:queued, :running]))
 
     socket
     |> clear_inspector_loading(["work", "ledger"])
-    |> assign(thread_flows: flows, active_flows: active_flows)
-    |> tick_flows()
+    |> assign(active_flows: active_flows)
   end
 
-  # New flows show with the last tick's activity, and the next tick brings theirs.
-  defp tick_flows(%{assigns: %{active_flows: []}} = socket), do: socket
-  defp tick_flows(socket), do: FlowTick.activity(socket, &put_flow_activity/1)
-
-  defp put_flow_activity(socket),
-    do: assign(socket, flow_activity: Ontic.Flows.activity(socket.assigns.active_flows))
+  # What it started that is not idle or out of reach, for the phone's way to the workbench.
+  defp started_count(workers, linked, flows) do
+    Enum.count(workers, &ThreadGuard.active_worker?/1) +
+      Enum.count(linked, &(&1.group == :active)) + length(flows)
+  end
 
   defp clear_inspector_loading(socket, tabs) do
     case socket.assigns[:inspector_loading] do
@@ -5152,10 +5142,8 @@ defmodule OnticWeb.ThreadLive do
         |> assign(
           trust_token: nil,
           delegated_workers: workers,
-          thread_flows: flows,
           active_flows: active_flows
         )
-        |> tick_flows()
         |> then(fn s ->
           if guard == :keep, do: s, else: s |> assign(guard: guard) |> refresh_pr_receipts()
         end)
@@ -5185,10 +5173,8 @@ defmodule OnticWeb.ThreadLive do
        |> assign(
          inspector_loading: nil,
          delegated_workers: workers,
-         thread_flows: flows,
          active_flows: active_flows
-       )
-       |> tick_flows()}
+       )}
     else
       {:noreply, socket}
     end
@@ -5209,10 +5195,8 @@ defmodule OnticWeb.ThreadLive do
          guard: guard,
          delegated_workers: workers,
          thread_ledger: ledger,
-         thread_flows: flows,
          active_flows: active_flows
        )
-       |> tick_flows()
        |> refresh_pr_receipts()
        |> refresh_worker_peek()}
     else
@@ -5255,7 +5239,7 @@ defmodule OnticWeb.ThreadLive do
     {kind, words} = ThreadTrustComponents.stopped_words(count, length(left))
     socket = put_flash(socket, kind, words)
     offer = if left != [], do: %{id: id, members: left}
-    {:noreply, socket |> assign(stop_offer: offer) |> put_helpers() |> reload_thread_flows()}
+    {:noreply, socket |> assign(stop_offer: offer) |> put_helpers() |> reload_active_flows()}
   end
 
   def handle_async({:stop_started, _slug, _id}, {:ok, _done}, socket), do: {:noreply, socket}
@@ -6292,12 +6276,6 @@ defmodule OnticWeb.ThreadLive do
     {:noreply, refocus_usage(socket, pin)}
   end
 
-  def handle_event("activity_worker", %{"ticket" => ref}, socket),
-    do: {:noreply, assign(socket, selected_worker: ref)}
-
-  def handle_event("activity_back", _, socket),
-    do: {:noreply, assign(socket, selected_worker: nil)}
-
   # The keys reach every page of this socket, and Home has no thread to inspect.
   def handle_event("toggle_inspector", _, %{assigns: %{thread: nil}} = socket),
     do: {:noreply, socket}
@@ -6436,9 +6414,7 @@ defmodule OnticWeb.ThreadLive do
     selected = a[:evidence_selection]
 
     has_work? =
-      (a[:active_flows] || []) != [] or (a[:thread_flows] || []) != [] or
-        (a[:delegated_workers] || []) != [] or (a[:linked_workers] || []) != [] or
-        a.helpers != []
+      a.helpers != [] or cards(socket) != %{} or a.own_work_count > 0
 
     # Work shows the work list or a turn's evidence. Work on one switches to
     # the other, and from another tab it returns to the one the owner left.
@@ -6484,11 +6460,11 @@ defmodule OnticWeb.ThreadLive do
   def handle_event("cancel_flow", %{"id" => run_id}, socket) do
     case Ontic.Flows.cancel_run(run_id, Ontic.Flows.owner_reason()) do
       {:ok, _run} ->
-        {:noreply, socket |> reload_thread_flows() |> put_flash(:info, "Flow cancelled.")}
+        {:noreply, socket |> reload_active_flows() |> put_flash(:info, "Flow cancelled.")}
 
       {:error, {:already_finished, _status}} ->
         {:noreply,
-         socket |> reload_thread_flows() |> put_flash(:error, "That flow already finished.")}
+         socket |> reload_active_flows() |> put_flash(:error, "That flow already finished.")}
 
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not cancel that flow.")}
@@ -9066,15 +9042,6 @@ defmodule OnticWeb.ThreadLive do
   def handle_info({:flow_changed, _run_id}, socket),
     do: {:noreply, coalesce_thread_info(socket, :flows, true)}
 
-  def handle_info({:flow_activity, run_id}, socket) do
-    if Enum.any?(socket.assigns[:active_flows] || [], &(&1.id == run_id)),
-      do: {:noreply, tick_flows(socket)},
-      else: {:noreply, socket}
-  end
-
-  def handle_info(:flow_tick, socket),
-    do: {:noreply, FlowTick.tick(socket, &put_flow_activity/1)}
-
   def handle_info({:diff_beside, beside?}, socket),
     do: {:noreply, assign(socket, :diff_beside?, beside?)}
 
@@ -9087,11 +9054,11 @@ defmodule OnticWeb.ThreadLive do
   def handle_info({:stop_one, {:flow, id}}, socket),
     do: handle_event("cancel_flow", %{"id" => id}, socket)
 
-  def handle_info({:stop_one, {:worker, nil, ref}}, socket),
-    do: handle_event("stop_delegated_worker", %{"ticket" => ref}, socket)
+  def handle_info({:stop_one, {act, nil, ref}}, socket),
+    do: handle_event(act <> "_delegated_worker", %{"ticket" => ref}, socket)
 
-  def handle_info({:stop_one, {:worker, machine, ref}}, socket),
-    do: {:noreply, WorkerCards.operate(socket, machine, "stop", ref)}
+  def handle_info({:stop_one, {act, machine, ref}}, socket),
+    do: {:noreply, WorkerCards.operate(socket, machine, act, ref)}
 
   def handle_info({:inspect_artifacts, open?}, socket),
     do: {:noreply, inspect_tab(socket, if(open?, do: "artifacts"))}
@@ -9487,7 +9454,7 @@ defmodule OnticWeb.ThreadLive do
   defp flush_thread_dirty(socket, dirty) do
     socket =
       if dirty[:flows] do
-        reload_thread_flows(socket)
+        reload_active_flows(socket)
       else
         socket
       end
@@ -12238,10 +12205,7 @@ defmodule OnticWeb.ThreadLive do
       |> Map.put_new(:delegated_workers, [])
       |> Map.put_new(:linked_workers, [])
       |> Map.put_new(:delegations_collapsed, true)
-      |> Map.put_new(:selected_worker, nil)
-      |> Map.put_new(:thread_flows, [])
       |> Map.put_new(:active_flows, [])
-      |> Map.put_new(:flow_activity, %{})
       |> Map.put_new(:worker_peek, nil)
       |> Map.put_new(:thread_ledger, nil)
       |> Map.put_new(:whole_usage, nil)
@@ -12415,10 +12379,6 @@ defmodule OnticWeb.ThreadLive do
           <OnticWeb.Inspector.tabs
             tab={@inspector}
             phone_tabs_only
-            back={
-              @selected_worker && @inspector in ["work", "evidence"] &&
-                %{label: "Activity", event: "activity_back"}
-            }
           />
           <div
             :if={@inspector_loading != nil && @inspector in ["work", "ledger", "context"]}
@@ -12455,11 +12415,7 @@ defmodule OnticWeb.ThreadLive do
           />
           <ThreadTrustComponents.inspector_work
             :if={@inspector in ["work", "evidence"]}
-            flows={@thread_flows}
-            flow_activity={@flow_activity}
-            selected_worker={@selected_worker}
-            workers={@delegated_workers}
-            linked_workers={@linked_workers}
+            started={started_count(@delegated_workers, @linked_workers, @active_flows)}
             helpers={@helpers}
             swarms={
               for {id, swarm} <- @swarms,
@@ -12507,7 +12463,6 @@ defmodule OnticWeb.ThreadLive do
         <WorkerPeekDrawer.drawer
           :if={@worker_peek}
           peek={@worker_peek}
-          pushed={@inspector != nil}
           now={DateTime.utc_now()}
         />
         <.thread_more
@@ -12587,10 +12542,7 @@ defmodule OnticWeb.ThreadLive do
         <div id="thread-top" data-band="top" class="sticky top-0 layer-header">
           <.thread_header
             activity_count={
-              Enum.count(@delegated_workers, &ThreadGuard.active_worker?/1) +
-                Enum.count(@linked_workers, &(&1.group == :active)) +
-                length(@active_flows) + length(@helpers) +
-                Enum.count(@councils, &running_council?/1) + @own_work_count
+              length(@helpers) + Enum.count(@councils, &running_council?/1) + @own_work_count
             }
             activity_waiting={(@thread_ledger && @thread_ledger.waiting_count) || 0}
             activity_failed={
@@ -13074,6 +13026,7 @@ defmodule OnticWeb.ThreadLive do
             <.evidence_drawer
               :if={@shown_run}
               run={@shown_run}
+              started={started_count(@delegated_workers, @linked_workers, @active_flows)}
               links={@links}
               tickets={@tickets}
               domain_focus={@domain_focus}

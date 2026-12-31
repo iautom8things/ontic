@@ -96,7 +96,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   import OnticWeb.Components.ThreadContextComponents, only: [inspector_context: 1]
 
   import OnticWeb.Components.ThreadTrustComponents,
-    only: [inspector_ledger: 1, linked_started: 1, plan_bar: 1]
+    only: [inspector_ledger: 1, plan_bar: 1, started_row: 1]
 
   alias Ontic.{Activity, Artifacts, Attention, Domains, Repo, Runtime, Stamp}
   alias Ontic.Agents.Presence
@@ -135,7 +135,6 @@ defmodule OnticWeb.ThreadLive.Remote do
     Act,
     Entries,
     Kept,
-    LinkedWorkers,
     Marks,
     NewChild,
     Quota,
@@ -1466,15 +1465,12 @@ defmodule OnticWeb.ThreadLive.Remote do
       thought: nil,
       # What the program there runs by itself: the strip's rows, and whether it works.
       work: [],
-      # The helpers it waits on, and what it started there: `%{workers: rows, flows: rows}`
-      # once its Activity was read, by the refs and ids it named.
+      # The helpers it waits on.
       waits: [],
       # What its header there counts beside them, and by name what it started that still runs
       # after Stop, until the owner answers the offer.
       counts: %{active: 0, waiting: 0, failed: 0},
       offer: [],
-      named: nil,
-      started: nil,
       # The flows whose cancel that machine did not answer yet.
       cancelling: MapSet.new(),
       works: false,
@@ -2291,7 +2287,6 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply,
      socket
      |> refresh_worker()
-     |> put_started()
      |> put_limits()
      |> refresh_cards()
      |> read_tab_later()}
@@ -2301,11 +2296,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_info({:stop_one, {:flow, id}}, socket),
     do: {:noreply, cancel_flow(socket, id)}
 
-  def handle_info({:stop_one, {:worker, nil, ref}}, socket),
-    do: {:noreply, OnticWeb.WorkerCards.act(socket, "stop", ref, nil)}
+  def handle_info({:stop_one, {act, nil, ref}}, socket),
+    do: {:noreply, OnticWeb.WorkerCards.act(socket, act, ref, nil)}
 
-  def handle_info({:stop_one, {:worker, machine, ref}}, socket),
-    do: {:noreply, OnticWeb.WorkerCards.operate(socket, machine, "stop", ref)}
+  def handle_info({:stop_one, {act, machine, ref}}, socket),
+    do: {:noreply, OnticWeb.WorkerCards.operate(socket, machine, act, ref)}
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
@@ -3578,33 +3573,6 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  # Of what the thread started there, only the refs and ids came with its Activity. What each
-  # does now is in that machine's last snapshot, which holds nothing the link may not see.
-  defp put_started(%{assigns: %{remote: %{named: %{} = named} = remote}} = socket) do
-    focus = socket.assigns.domain_focus
-    shown = fn rows -> Enum.filter(rows, &Fleet.in_focus?(&1.domain, focus)) end
-
-    started =
-      case Store.get(remote.instance) do
-        nil ->
-          %{workers: [], flows: []}
-
-        peer ->
-          flows = for flow <- Fleet.flows(peer), flow.id in named.flows, do: flow
-          %{workers: shown.(LinkedWorkers.among(peer, named.workers)), flows: shown.(flows)}
-      end
-
-    put(socket, started: started)
-  end
-
-  defp put_started(socket), do: socket
-
-  defp put_named(socket, {:ok, {:ok, %{"started" => %{"workers" => refs, "flows" => ids}}}})
-       when is_list(refs) and is_list(ids),
-       do: socket |> put(named: %{workers: refs, flows: ids}) |> put_started()
-
-  defp put_named(socket, _older_or_failed), do: socket
-
   # A running turn in the drawer reads again when that machine says that something changed,
   # once a second at most and one read at a time. What changes during a read asks for one more.
   defp follow_turn(%{assigns: %{remote: %{activity: %{reading: _} = activity}}} = socket),
@@ -4125,22 +4093,6 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # Only what this thread's own lists show, by the names that machine gave.
-  def handle_event("stop_linked_worker", %{"ticket" => ref}, socket) do
-    %{instance: instance, started: started} = socket.assigns.remote
-
-    if started && Enum.any?(started.workers, &(&1.ref == ref and &1.group != :offline)),
-      do: {:noreply, OnticWeb.WorkerCards.operate(socket, instance, "stop", ref)},
-      else: {:noreply, put_flash(socket, :error, "That worker is over on #{instance}.")}
-  end
-
-  def handle_event("cancel_flow", %{"id" => id}, socket) do
-    started = socket.assigns.remote.started
-
-    if started && Enum.any?(started.flows, &(&1.id == id)),
-      do: {:noreply, cancel_flow(socket, id)},
-      else: {:noreply, socket}
-  end
-
   def handle_event("stop_linked_helper", %{"id" => id}, socket) do
     %{instance: instance, key: key, activity: activity} = socket.assigns.remote
 
@@ -4443,7 +4395,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         {reading, activity} = Map.pop(activity, :reading)
 
         socket =
-          socket |> put(activity: activity) |> put_named(result) |> put_turn(activity, result)
+          socket |> put(activity: activity) |> put_turn(activity, result)
 
         {:noreply,
          cond do
@@ -6297,11 +6249,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp ledger?(%{thread: thread, counts: counts}),
     do: "ledger" in (thread[:takes] || []) and counts.waiting + counts.failed > 0
 
-  # What works there now: what it started, its helpers, and its program's own work but a timer.
+  # What its Activity lists that works now: its helpers, and its program's own work but a timer.
   defp active_count(%{offline: true}), do: 0
 
-  defp active_count(%{counts: counts, waits: waits, work: work}),
-    do: counts.active + length(waits) + Enum.count(work, &(&1.kind != :timer))
+  defp active_count(%{waits: waits, work: work}),
+    do: length(waits) + Enum.count(work, &(&1.kind != :timer))
 
   # From a machine whose Ontic does not answer it yet, the page offers none.
   defp activity?(remote), do: "activity" in (remote.thread[:takes] || [])
@@ -6329,6 +6281,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       facts={@remote.activity.run.facts}
       links={@links}
       remote={Map.put(@remote, :tabs, tabs(@remote))}
+      started={@remote.counts.active}
       thread={voice(@remote.thread)}
       detail={@remote.activity.detail}
       subagent={work_view(@remote)}
@@ -6375,11 +6328,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         <% end %>
       </div>
       <div class="grid min-w-0 grid-cols-1 gap-5 px-4 pb-safe-sheet">
-        <.linked_started
-          :if={@remote.started}
-          started={@remote.started}
-          cancelling={@remote.cancelling}
-        />
+        <.started_row count={@remote.counts.active} />
         <.linked_helpers
           instance={@remote.instance}
           helpers={@remote.activity.helpers || []}

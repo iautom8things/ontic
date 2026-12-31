@@ -136,12 +136,4 @@ defmodule OnticWeb.Components.MarksTest do
     assert LazyHTML.attribute(q(picked, "[data-slot]"), "data-slot") == ["model"]
     assert picked |> q("[data-slot=model]") |> text() == "Claude Opus"
   end
-
-  @tag spec: "ontic.web.threads.req.activity_runs_on"
-  test "model_word gives a row the model's one word, keeping a number the harness names it by" do
-    assert Marks.model_word(:claude, "claude-opus-5-5") == "Opus"
-    assert Marks.model_word(:codex, "gpt-6.3-astra") == "Astra"
-    assert Marks.model_word(:antigravity, "gemini-4-neon") == "Neon"
-    assert Marks.model_word(:grok, "grok-4.7") == "Grok 4.7"
-  end
 end

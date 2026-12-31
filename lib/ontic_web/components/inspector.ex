@@ -14,11 +14,6 @@ defmodule OnticWeb.Inspector do
     default: false,
     doc: "on the phone the tabs head the sheet and the title row is for screen readers"
 
-  attr :back, :map,
-    default: nil,
-    doc:
-      "a detail pushed inside the sheet, %{label, event}: on the phone its Back takes the tabs' place"
-
   attr :only, :list,
     default: nil,
     doc: "the values of the tabs to draw, for a linked machine that answers only some"
@@ -49,23 +44,7 @@ defmodule OnticWeb.Inspector do
       <span :if={@tab in ~w(evidence work)} id="evidence-jump" class="ml-auto" />
       <.icon_button id={@close_id} label="Close" icon="hero-x-mark" phx-click={@close} />
     </div>
-    <div
-      :if={@back}
-      id="inspector-back-row"
-      data-sheet-step
-      class="flex shrink-0 items-center px-1 desk:hidden"
-    >
-      <.button
-        id="inspector-back"
-        intent={:tertiary}
-        size="sm"
-        phx-click={@back.event}
-        data-sheet-back
-      >
-        <.icon name="hero-chevron-left" class="size-4" /> {@back.label}
-      </.button>
-    </div>
-    <div class={["shrink-0 p-2", @back && "max-desk:hidden"]}>
+    <div class="shrink-0 p-2">
       <.segmented
         id="inspector-tabs"
         label="Inspector"
