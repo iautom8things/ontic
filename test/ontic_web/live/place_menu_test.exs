@@ -299,7 +299,7 @@ defmodule OnticWeb.PlaceMenuTest do
 
     view |> element("#place-machine-annex:not([disabled])") |> render_click()
     render_async(view)
-    assert has_element?(view, "#composer-place-line", "Moves to Payroll on annex.")
+    assert has_element?(view, "#composer-place-line", "Adds Payroll on annex, then moves there.")
 
     # The project comes first, by itself, and only then the move into it.
     assert [%{args: %{"add" => %{"own" => _slug}, "project" => nil} = args} = job] =
@@ -316,6 +316,61 @@ defmodule OnticWeb.PlaceMenuTest do
            )
 
     assert Threads.get(thread.id).away["state"] == "waiting"
+
+    view |> element("#place-stay") |> render_click()
+    assert Threads.get(thread.id).away == nil
+  end
+
+  @tag spec: ["ontic.web.threads.req.place_button", "ontic.agents.project_clone"]
+  test "a machine that clones the repo says before the tap how big it is and what stays", %{
+    conn: conn
+  } do
+    FleetStub.use_stub!()
+    path = Ontic.TestTmp.board!(Ontic.TestTmp.physical_dir!("payroll"), beadwork: false)
+    url = "https://github.com/acme/payroll.git"
+    {_, 0} = System.cmd("git", ["remote", "add", "origin", url], cd: path)
+
+    {:ok, project} =
+      Projects.create(:owner, %{
+        name: "Payroll",
+        domain: :work,
+        repo_key: "acme/payroll",
+        workdir: path
+      })
+
+    {:ok, thread} =
+      Threads.create(project, %{harness: :claude, profile: "work", model: "opus"}, by: :owner)
+
+    FleetStub.online!("annex", Map.put(FleetStub.snapshot(), "leads", []), fn conn ->
+      conn = Plug.Conn.fetch_query_params(conn)
+      assert conn.query_params["clone_url"] == url
+      Req.Test.json(conn, %{"state" => "clone"})
+    end)
+
+    id = start!(thread, "hello")
+    await_status(id, :idle)
+    File.write!(Path.join(Place.path(Threads.get(thread.id)), "draft.md"), "x")
+    view = page(conn, thread)
+    open(view)
+    render_async(view)
+
+    why = "One tap clones the repo there (1 MB), adds Payroll and moves the thread"
+    assert has_element?(view, "#place-why-annex", why)
+    assert has_element?(view, "#place-why-annex", "not committed or not pushed stays behind.")
+    assert has_element?(view, "#place-why-annex", "1 file stays behind")
+
+    view |> element("#place-machine-annex:not([disabled])") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#place-sheet")
+
+    assert has_element?(
+             view,
+             "#composer-place-line",
+             "Copies the repo to annex, then adds Payroll"
+           )
+
+    assert [%{args: %{"add" => %{"clone" => %{"clone_url" => ^url}}}}] =
+             all_enqueued(worker: Ontic.Jobs.ThreadAway)
 
     view |> element("#place-stay") |> render_click()
     assert Threads.get(thread.id).away == nil

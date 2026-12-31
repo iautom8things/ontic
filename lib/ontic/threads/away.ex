@@ -46,11 +46,12 @@ defmodule Ontic.Threads.Away do
 
   @doc """
   Marks `thread` as moving to `to`: the move's id, the machine's name and the name of the
-  project there, or nil.
+  project there, or nil. `adds` says what that machine gets first: the `"project"`, or the
+  `"repo"` and then the project.
   """
   @spec leave(Thread.t(), %{move: String.t(), instance: String.t(), project: String.t() | nil}) ::
           {:ok, Thread.t()} | {:error, String.t()}
-  def leave(%Thread{} = thread, %{move: move, instance: instance, project: project}) do
+  def leave(%Thread{} = thread, %{move: move, instance: instance, project: project} = to) do
     cond do
       moving?(thread) ->
         {:error, "This thread is moving to #{thread.away["instance"]} already."}
@@ -63,7 +64,8 @@ defmodule Ontic.Threads.Away do
           "move" => move,
           "state" => "waiting",
           "instance" => instance,
-          "project" => project
+          "project" => project,
+          "adds" => to[:adds]
         })
     end
   end
@@ -111,6 +113,10 @@ defmodule Ontic.Threads.Away do
   @spec pack(Thread.t(), String.t()) :: {:ok, map()} | {:error, String.t()}
   def pack(%Thread{away: %{"move" => move, "state" => state}} = thread, move)
       when state in ~w(waiting moving) do
+    # What that machine had to get first is there now.
+    {:ok, thread} =
+      if thread.away["adds"], do: put(thread, %{thread.away | "adds" => nil}), else: {:ok, thread}
+
     if busy?(thread) do
       {:ok, %{"busy" => true}}
     else

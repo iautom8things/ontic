@@ -11,7 +11,8 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
       behind, and at most one line of caution.
     * `place_go` moves the thread (`Ontic.Threads.Place.go/3`).
     * `place_leave` marks it as moving to another machine, and `place_stay` takes that back
-      (`Ontic.Threads.Away`). `place_pack`, `place_gone` and `place_failed` are the steps of
+      (`Ontic.Threads.Away`). `place_repo` answers where the project's repository is cloned from.
+      `place_waits`, `place_pack`, `place_gone` and `place_failed` are the steps of
       that move, which `Ontic.Jobs.ThreadAway` asks for.
 
   A linked machine sees and picks only projects of the domains it may see.
@@ -20,6 +21,7 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
 
   alias Ontic.{Domains, Paths, Projects}
   alias Ontic.Jobs.ThreadAway
+  alias Ontic.Projects.Clones
   alias Ontic.Threads.{Away, Place, Thread}
   alias OnticWeb.Live.Shell
 
@@ -66,11 +68,27 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
 
   def run(record, "place_leave", %{"move" => move, "machine" => machine} = params, _offered?)
       when is_binary(move) and is_binary(machine),
-      do: Away.leave(record, %{move: move, instance: machine, project: params["name"]})
+      do:
+        Away.leave(record, %{
+          move: move,
+          instance: machine,
+          project: params["name"],
+          adds: if(params["adds"] in ~w(repo project), do: params["adds"])
+        })
+
+  # Where another machine can clone the repository of its project from, and how big that is.
+  def run(record, "place_repo", _params, _offered?) do
+    project = record.project_id && Projects.get(record.project_id, as: :owner)
+
+    case Clones.source(project) do
+      nil -> {:ok, %{}}
+      source -> {:ok, %{"url" => source.url, "bytes" => source.bytes}}
+    end
+  end
 
   def run(record, "place_stay", _params, _offered?), do: Away.stay(record)
 
-  def run(record, "place_" <> step, params, _offered?) when step in ~w(pack gone failed),
+  def run(record, "place_" <> step, params, _offered?) when step in ~w(waits pack gone failed),
     do: ThreadAway.step(record, step, params)
 
   def run(record, name, params, offered?) when name in ~w(place_folders place_left place_go) do

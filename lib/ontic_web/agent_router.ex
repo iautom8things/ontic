@@ -123,6 +123,7 @@ defmodule OnticWeb.AgentRouter do
     # A project of that machine, asked for and set up here (ontic.agents.project_setup).
     get "/operator/projects", OperatorController, :project_offer, log: false
     post "/operator/projects", OperatorController, :project_set_up, log: false
+    delete "/operator/projects/clones/:id", OperatorController, :project_clone_stop, log: false
     # Which machine leads it (ontic.agents.lead_pin).
     post "/operator/projects/lead", OperatorController, :project_lead, log: false
 

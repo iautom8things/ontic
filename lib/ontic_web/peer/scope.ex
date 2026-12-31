@@ -125,6 +125,7 @@ defmodule OnticWeb.Peer.Scope do
     {WatchFormController, :show} => :narrowed,
     {OperatorController, :project_offer} => :narrowed,
     {OperatorController, :project_set_up} => :narrowed,
+    {OperatorController, :project_clone_stop} => :narrowed,
     {OperatorController, :project_lead} => :narrowed,
     {OperatorController, :update} => :update,
     {OperatorController, :thread_choices} => :narrowed,

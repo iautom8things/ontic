@@ -2515,19 +2515,20 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   Asks `instance` whether it has `project` or can set it up
   (ontic.agents.project_setup). `{:cannot, why}` holds one sentence to show. An
-  older Ontic answers `{:error, :updating}`.
+  older Ontic answers `{:error, :updating}`. With `clone`, where the repository can be cloned
+  from, `:clone` says that it would be cloned first (ontic.agents.project_clone).
   """
-  @spec project_offer(String.t(), Project.t()) ::
-          {:ok, {:there, there()} | :can | {:cannot, String.t()}}
+  @spec project_offer(String.t(), Project.t(), map()) ::
+          {:ok, {:there, there()} | :can | :clone | {:cannot, String.t()}}
           | {:error, :offline | :timeout | :updating | {:refused, String.t()}}
-  def project_offer(instance, %Project{} = project) do
+  def project_offer(instance, %Project{} = project, clone \\ %{}) do
     with {:ok, wanted} <- wanted(instance, project),
          {:ok, req} <- Peer.rpc(instance),
          {:ok, body} <-
            answer(
              Req.get(req,
                url: @projects,
-               params: Map.reject(wanted, fn {_key, value} -> is_nil(value) end),
+               params: wanted |> Map.merge(clone) |> Map.reject(&is_nil(elem(&1, 1))),
                redirect: false,
                receive_timeout: @decide_ms
              )
@@ -2538,6 +2539,9 @@ defmodule Ontic.Fleet.Remote do
 
         %{"state" => "can"} ->
           {:ok, :can}
+
+        %{"state" => "clone"} ->
+          {:ok, :clone}
 
         %{"state" => "cannot", "why" => why} when is_binary(why) ->
           {:ok, {:cannot, why}}
@@ -2557,11 +2561,15 @@ defmodule Ontic.Fleet.Remote do
   unless no conversation leads the project here or its Ontic knows no pins. It is
   sent once and never retried. After `:timeout` it may still have worked, so ask
   `project_offer/2`. The new lead gets the permission of the lead here.
+
+  With `clone` and its `clone_id` that machine may answer `:cloning`. The same call again then
+  asks how far it is, and `stop_clone/2` ends it.
   """
-  @spec set_up_project(String.t(), Project.t()) ::
+  @spec set_up_project(String.t(), Project.t(), map()) ::
           {:ok, there(), String.t() | nil}
+          | :cloning
           | {:error, :offline | :timeout | :updating | {:refused, String.t()}}
-  def set_up_project(instance, %Project{} = project) do
+  def set_up_project(instance, %Project{} = project, clone \\ %{}) do
     with {:ok, wanted} <- wanted(instance, project),
          {:ok, req} <- Peer.rpc(instance),
          # This machine leads it when none does yet, so the other one makes no second lead.
@@ -2571,7 +2579,9 @@ defmodule Ontic.Fleet.Remote do
              Req.post(req,
                url: @projects,
                json:
-                 Map.merge(wanted, %{
+                 wanted
+                 |> Map.merge(clone)
+                 |> Map.merge(%{
                    permission: lead_permission(project),
                    pin: LeadPin.wire(project, named_there(instance, project))
                  }),
@@ -2584,11 +2594,27 @@ defmodule Ontic.Fleet.Remote do
       FactSync.soon(instance)
       {:ok, there, present(body["note"])}
     else
+      {:ok, %{"state" => "cloning"}} -> :cloning
       {:cannot, why} -> {:error, {:refused, why}}
       {:error, why} when is_binary(why) -> {:error, {:refused, why}}
       {:error, _why} = error -> error
       _unreadable -> invalid_thread_reply()
     end
+  end
+
+  @doc "Stops the clone `id` on `instance`, which deletes what it has of it."
+  @spec stop_clone(String.t(), String.t()) :: :ok | {:error, term()}
+  def stop_clone(instance, id) do
+    with {:ok, req} <- Peer.rpc(instance),
+         {:ok, _stopped} <-
+           answer(
+             Req.delete(req,
+               url: @projects <> "/clones/" <> id,
+               redirect: false,
+               receive_timeout: @set_up_ms
+             )
+           ),
+         do: :ok
   end
 
   @doc """

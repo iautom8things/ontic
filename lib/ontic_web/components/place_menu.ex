@@ -18,12 +18,13 @@ defmodule OnticWeb.PlaceMenu do
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Store
   alias Ontic.Jobs.ThreadAway
-  alias Ontic.Projects.AddThere
+  alias Ontic.Projects.{AddThere, Clones}
   alias Ontic.Threads.{Away, Place}
   alias OnticWeb.Glyphs
   alias OnticWeb.ThreadLive.{Act, Entries, PlaceAct, Thread}
 
   @button "composer-place-button"
+  @left_behind "Work that is not committed or not pushed stays behind."
   @uncounted "Ontic could not count the uncommitted files. They stay where they are."
 
   @doc "The button: the project and the machine the thread runs on."
@@ -111,6 +112,18 @@ defmodule OnticWeb.PlaceMenu do
   being made, it could not be made, or the move waits for the turn that runs.
   """
   @spec line(map(), map() | nil, String.t() | nil, boolean()) :: {atom(), String.t()} | nil
+  def line(%{away: %{"state" => "waiting", "adds" => adds} = away}, _session, _project, _running)
+      when adds in ~w(repo project) do
+    %{"project" => project, "instance" => there} = away
+
+    step =
+      if adds == "repo",
+        do: "Copies the repo to #{there}, then adds #{project} and moves there.",
+        else: "Adds #{project} on #{there}, then moves there."
+
+    {:leaves, step}
+  end
+
   def line(%{away: %{"state" => "waiting"} = away}, _session, _project, running),
     do: {:leaves, "Moves to #{there(away)}#{if running, do: " after this turn"}."}
 
@@ -238,7 +251,7 @@ defmodule OnticWeb.PlaceMenu do
       nil ->
         {:noreply, socket}
 
-      %{project: there, add: add} ->
+      %{project: there, add: add, notes: notes} ->
         # One that is added there takes its name along.
         project = there || (add && Map.put(socket.assigns.project, :slug, nil))
 
@@ -246,11 +259,14 @@ defmodule OnticWeb.PlaceMenu do
           "machine" => name,
           "project" => project && project.slug,
           "name" => project && project.name,
-          "domain" => socket.assigns.place["domain"]
+          "domain" => socket.assigns.place["domain"],
+          "adds" => add && if(notes == [], do: "project", else: "repo")
         }
 
-        {:noreply,
-         socket |> assign(pick: pick, busy: true, error: nil) |> ask("place_left", pick)}
+        socket = assign(socket, pick: pick, busy: true, error: nil)
+
+        # What stays behind stands at a row that clones, so the tap on it is the only one.
+        {:noreply, if(notes == [], do: ask(socket, "place_left", pick), else: go(socket))}
     end
   end
 
@@ -303,6 +319,7 @@ defmodule OnticWeb.PlaceMenu do
         connects?: connects?,
         why: why,
         add: nil,
+        notes: [],
         asks?: why != nil and there == :none and name not in shut,
         takes?: name != own and not connects? and why == nil,
         project: with({:ok, project} <- there, do: project, else: (_none -> nil))
@@ -351,11 +368,36 @@ defmodule OnticWeb.PlaceMenu do
   defp ask(%{assigns: %{instance: nil, slug: slug}} = socket, name, params),
     do: start_async(socket, name, fn -> Act.run(Thread.load(slug), name, params) end)
 
-  defp ask(%{assigns: %{instance: instance, slug: slug}} = socket, name, params) do
-    start_async(socket, name, fn ->
-      with {:error, reason} <- Fleet.thread_act(instance, slug, name, params),
-           do: {:error, OnticWeb.ThreadLive.Remote.act_words(reason, instance)}
-    end)
+  defp ask(%{assigns: %{instance: instance, slug: slug}} = socket, name, params),
+    do: start_async(socket, name, fn -> act(instance, slug, name, params) end)
+
+  defp act(nil, slug, name, params), do: Act.run(Thread.load(slug), name, params)
+
+  defp act(instance, slug, name, params) do
+    with {:error, reason} <- Fleet.thread_act(instance, slug, name, params),
+         do: {:error, OnticWeb.ThreadLive.Remote.act_words(reason, instance)}
+  end
+
+  # Beside the page: whether `to` can get the project, and with a clone also how big it is and
+  # what of the thread's work stays behind.
+  defp add(%{machine: from, instance: instance, slug: slug, project: project}, to, domain) do
+    source =
+      case act(instance, slug, "place_repo", %{}) do
+        {:ok, %{"url" => _url} = source} -> source
+        _none_or_older -> nil
+      end
+
+    with {:clone, how} <- AddThere.offer(from, project.slug, to, source) do
+      pick = %{"machine" => to, "project" => nil, "name" => project.name, "domain" => domain}
+
+      notes =
+        case act(instance, slug, "place_left", pick) do
+          {:ok, %{"notes" => notes}} -> notes
+          _no_answer -> [@uncounted]
+        end
+
+      {:clone, how, Clones.size(source["bytes"]), notes}
+    end
   end
 
   @impl Phoenix.LiveComponent
@@ -370,10 +412,10 @@ defmodule OnticWeb.PlaceMenu do
   defp answered("place", {:ok, place}, socket) do
     # An older Ontic does not say the domain, and refuses what the link is not for.
     machines = machines(socket.assigns, place["domain"] || "")
-    %{machine: from, project: project} = socket.assigns
+    asked = Map.take(socket.assigns, [:machine, :instance, :slug, :project])
 
     for %{asks?: true, name: to} <- machines, reduce: socket do
-      socket -> start_async(socket, {:add, to}, fn -> AddThere.offer(from, project.slug, to) end)
+      socket -> start_async(socket, {:add, to}, fn -> add(asked, to, place["domain"]) end)
     end
     |> assign(place: place, machines: machines, busy: false)
   end
@@ -386,6 +428,10 @@ defmodule OnticWeb.PlaceMenu do
         {:can, how} ->
           why = "One tap adds #{own} there and moves the thread"
           %{add: how, takes?: true, why: why}
+
+        {:clone, how, size, notes} ->
+          why = "One tap clones the repo there (#{size}), adds #{own} and moves the thread."
+          %{add: how, takes?: true, why: why, notes: [@left_behind | notes]}
 
         {:cannot, why} ->
           %{why: "Does not have #{own}. #{why}"}
@@ -603,7 +649,7 @@ defmodule OnticWeb.PlaceMenu do
         id={"place-why-" <> machine.name}
         class="pr-2.5 pb-1 pl-8.5 text-meta text-pretty text-graphite max-desk:-mt-2"
       >
-        {machine.why}
+        {machine.why}<span :for={note <- machine.notes} class="block">{note}</span>
       </p>
     </div>
     <%!-- What comes along can be less than on this machine. --%>

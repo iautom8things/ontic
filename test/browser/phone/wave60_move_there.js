@@ -24,7 +24,7 @@ async (page, {act}) => {
         const machines = tab.locator("[id^=place-machine-]")
         await machines.first().waitFor()
         await machines.last().scrollIntoViewIfNeeded()
-        const adds = tab.locator("#place-machine-boathouse:enabled + p", {hasText: "One tap adds Cedar there and moves the thread"})
+        const adds = tab.locator("#place-machine-boathouse:enabled + p", {hasText: /One tap clones the repo there \(42 MB\), adds Cedar and moves the thread/})
         await adds.waitFor()
         await machines.last().scrollIntoViewIfNeeded()
         await shot(from + "-1-menu")
@@ -34,12 +34,14 @@ async (page, {act}) => {
         want(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways")
         await row.and(tab.locator("#place-machine-" + (from === "here" ? "boathouse" : "homebox"))).click()
         await tab.locator("#composer-place-line, #place-back, #place-confirm").or(tab.locator("body:not(:has(#place-sheet))")).first().waitFor()
-        want(!await tab.locator("#place-sheet").count(), from + ": the pick asks for more")
+        // The row that clones said before what stays behind. A plain move asks first.
+        if (from === "linked") await tab.locator("#place-confirm", {hasText: "1 file stays behind"}).waitFor().then(() => tab.locator("#place-move").click())
+        await tab.locator("#place-sheet").waitFor({state: "detached", timeout: 3000}).catch(() => want(false, from + ": the pick asks for more"))
         // sparebox pushes nothing here, so its page is read again.
         if (from === "linked" && !await tab.locator("#place-sheet").count()) await tab.reload()
         await tab.waitForTimeout(500)
         await shot(from + "-2-picked")
-        want((await tab.locator("#composer-place-line").innerText({timeout: 2000})).startsWith("Moves to Cedar on "), from + ": it does not say where the thread goes")
+        want((await tab.locator("#composer-place-line").innerText({timeout: 2000})).startsWith(from === "here" ? "Copies the repo to boathouse, then adds Cedar and moves there." : "Moves to Cedar on "), from + ": it does not say where the thread goes")
         await tab.locator("#place-stay").click()
         await tab.waitForTimeout(500)
       } catch (error) {

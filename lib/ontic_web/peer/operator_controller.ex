@@ -473,6 +473,7 @@ defmodule OnticWeb.Peer.OperatorController do
     case Setup.offer(params, conn.assigns.peer_domains) do
       {:there, project} -> json(conn, %{state: :there, project: project_json(conn, project)})
       :can -> json(conn, %{state: :can})
+      :clone -> json(conn, %{state: :clone})
       {:cannot, why} -> json(conn, %{state: :cannot, why: why})
     end
   end
@@ -482,8 +483,14 @@ defmodule OnticWeb.Peer.OperatorController do
 
     case Setup.run(params, domains, operator(conn).actor, from) do
       {:ok, project, note} -> json(conn, %{project: project_json(conn, project), note: note})
+      :cloning -> json(conn, %{state: :cloning})
       {:refused, why} -> reply(conn, 422, %{error: why})
     end
+  end
+
+  def project_clone_stop(conn, %{"id" => id}) do
+    Ontic.Projects.Clones.stop(id)
+    json(conn, %{ok: true})
   end
 
   def project_lead(conn, params) do

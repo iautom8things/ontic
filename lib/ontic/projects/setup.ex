@@ -11,7 +11,7 @@ defmodule Ontic.Projects.Setup do
   """
   alias Ontic.{Agents, Bw, Instances, Projects, Repo, Repos}
   alias Ontic.Bw.{Boards, Provision}
-  alias Ontic.Projects.{BoardLinks, Lead, LeadPin, Project, Repository}
+  alias Ontic.Projects.{BoardLinks, Clones, Lead, LeadPin, Project, Repository}
   alias Ontic.Repos.{Catalog, Domain, GitMeta}
 
   @typedoc "The project as the asking machine has it, as JSON gives it."
@@ -20,8 +20,12 @@ defmodule Ontic.Projects.Setup do
   # How old the scan of the repo folders may be before an offer starts another.
   @fresh_ms to_timeout(minute: 1)
 
-  @doc "Whether the project is here, can be set up here, or cannot, with the sentence that says why."
-  @spec offer(request(), [atom()]) :: {:there, Project.t()} | :can | {:cannot, String.t()}
+  @doc """
+  Whether the project is here, can be set up here, or cannot, with the sentence that says why.
+  `:clone` when its repository would be cloned first, for a request that says where from.
+  """
+  @spec offer(request(), [atom()]) ::
+          {:there, Project.t()} | :can | :clone | {:cannot, String.t()}
   def offer(request, domains) do
     with {:ok, wanted} <- read(request),
          {:taken, slug} <- find(wanted, domains),
@@ -34,15 +38,19 @@ defmodule Ontic.Projects.Setup do
 
   With a `pin` from the machine `from` the project learns who leads it first. While another
   machine leads it, no lead is made here (ontic.agents.lead_pin).
+
+  `:cloning` while its repository is on its way (`Ontic.Projects.Clones`). The asking machine
+  then calls again with the same `clone_id`.
   """
   @spec run(request(), [atom()], Ontic.Ledger.actor(), String.t()) ::
-          {:ok, Project.t(), String.t() | nil} | {:refused, String.t()}
+          {:ok, Project.t(), String.t() | nil} | :cloning | {:refused, String.t()}
   def run(request, domains, actor, from) do
     with {:ok, wanted} <- read(request),
          {:ok, project} <- found_or_made(wanted, domains, actor),
          {:ok, project} <- LeadPin.learn(project, request["pin"], from, actor) do
       finish(project, wanted, actor)
     else
+      :cloning -> :cloning
       {:cannot, why} -> {:refused, why}
     end
   end
@@ -59,7 +67,18 @@ defmodule Ontic.Projects.Setup do
     end
   end
 
-  defp found_or_made(wanted, domains, actor) do
+  # A clone that runs comes first, since it takes the room and the folder that a new one needs.
+  defp found_or_made(%{clone: %{id: id}, domain: domain} = wanted, domains, actor) do
+    case if(domain in domains, do: Clones.state(id)) do
+      :cloning -> :cloning
+      {:failed, why} -> {:cannot, why}
+      nil -> find_or_make(wanted, domains, actor)
+    end
+  end
+
+  defp found_or_made(wanted, domains, actor), do: find_or_make(wanted, domains, actor)
+
+  defp find_or_make(wanted, domains, actor) do
     with :can <- find(wanted, domains),
          {:error, _reason} <- create(actor, wanted),
          # Another call may have made it in between.
@@ -68,9 +87,13 @@ defmodule Ontic.Projects.Setup do
     else
       {:there, project} -> {:ok, project}
       {:taken, slug} -> {:cannot, not_free(slug)}
+      :clone -> start_clone(wanted, actor)
       made_or_refused -> made_or_refused
     end
   end
+
+  defp start_clone(%{clone: %{id: id}} = wanted, actor), do: Clones.start(id, wanted, actor)
+  defp start_clone(wanted, _actor), do: no_checkout_here(wanted)
 
   # One short name stands for one project, so a new one cannot take it. This is the one answer
   # that tells a machine of a name in a domain it is not linked for, and it says no more.
@@ -90,12 +113,26 @@ defmodule Ontic.Projects.Setup do
             slug: slug,
             name: name,
             domain: String.to_existing_atom(domain),
-            permission: request["permission"]
+            permission: request["permission"],
+            clone: clone(request)
           }},
        else: unreadable()
   end
 
   defp read(_request), do: unreadable()
+
+  # A query sends the number as text.
+  defp clone(%{"clone_url" => url, "clone_bytes" => bytes} = request) do
+    with url when is_binary(url) <- Clones.address(url),
+         {bytes, ""} when bytes >= 0 <- Integer.parse(to_string(bytes)) do
+      id = request["clone_id"]
+      if is_binary(id), do: %{url: url, bytes: bytes, id: id}, else: %{url: url, bytes: bytes}
+    else
+      _none -> nil
+    end
+  end
+
+  defp clone(_request), do: nil
 
   defp unreadable, do: {:cannot, "#{Instances.name()} could not read which project this is."}
 
@@ -135,7 +172,7 @@ defmodule Ontic.Projects.Setup do
         :can
 
       %{domain: other} ->
-        if other in domains, do: other_domain(repo), else: no_checkout(wanted)
+        if other in domains, do: other_domain(repo), else: no_checkout_here(wanted)
 
       nil ->
         no_checkout(wanted)
@@ -176,12 +213,21 @@ defmodule Ontic.Projects.Setup do
       {:cannot,
        "#{repo} belongs to the other domain on #{Instances.name()}. Change that there first."}
 
-  defp no_checkout(%{repo: repo, domain: domain}) do
-    if Catalog.status().refreshing?,
-      do:
-        {:cannot, "#{Instances.name()} is still looking through its folders. Try again shortly."},
-      else: {:cannot, "#{Instances.name()} has no checkout of #{repo} for #{domain} projects."}
+  defp no_checkout(wanted) do
+    cond do
+      Catalog.status().refreshing? ->
+        {:cannot, "#{Instances.name()} is still looking through its folders. Try again shortly."}
+
+      wanted.clone ->
+        Clones.offer(wanted)
+
+      true ->
+        no_checkout_here(wanted)
+    end
   end
+
+  defp no_checkout_here(%{repo: repo, domain: domain}),
+    do: {:cannot, "#{Instances.name()} has no checkout of #{repo} for #{domain} projects."}
 
   # With no repository it gets no folder, or the two would stop matching.
   defp create(actor, %{repo: nil} = wanted),

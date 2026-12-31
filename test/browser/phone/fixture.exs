@@ -2194,6 +2194,32 @@ defmodule Ontic.PhoneProbes do
     seed_wave44()
     project = Ontic.Projects.get_by_slug("cedar", as: :owner)
 
+    # Its repository is on this machine and on sparebox.
+    path = TestTmp.board!(TestTmp.physical_dir!("cedar"), beadwork: false)
+    File.write!(Path.join(path, "plans.bin"), :binary.copy(<<0>>, 42_000_000))
+    me = ~w(-c user.name=Someone -c user.email=someone@example.com)
+
+    for args <- [
+          ~w(remote add origin https://github.com/made-up/cedar.git),
+          ~w(add plans.bin),
+          me ++ ~w(commit --quiet --message plans)
+        ],
+        do: {_said, 0} = System.cmd("git", ["-C", path | args])
+
+    {:ok, project} = Ontic.Projects.update(:owner, project, %{workdir: path})
+
+    Store.update("sparebox", fn peer ->
+      update_in(peer.snapshot["leads"], fn leads ->
+        for lead <- leads do
+          if lead["slug"] == "cedar",
+            do: lead |> Map.delete("no_repo") |> Map.put("repo", "made-up/cedar"),
+            else: lead
+        end
+      end)
+    end)
+
+    changed("sparebox")
+
     {:ok, thread} =
       Ontic.Threads.create(
         project,
@@ -2209,6 +2235,10 @@ defmodule Ontic.PhoneProbes do
       end_reason: :idle,
       harness_session_id: Ecto.UUID.generate()
     })
+
+    folder = Ontic.Threads.Place.path(thread)
+    File.mkdir_p!(folder)
+    File.write!(Path.join(folder, "crane-notes.md"), "x")
 
     quay = %{"slug" => "quay", "name" => "Quay", "domain" => "work", "no_repo" => true}
     snapshot = %{"waiting" => [], "agents" => [], "workers" => [], "leads" => [quay]}
@@ -3905,9 +3935,10 @@ defmodule Ontic.PhoneProbes do
       %{path_info: ~w(peer v1 operator threads weather-far) ++ rest} = conn ->
         far_station(conn, rest)
 
-      # boathouse can take a project that it does not have.
+      # boathouse can clone a project that it does not have.
       %{method: "GET", request_path: "/peer/v1/operator/projects"} = conn ->
-        Req.Test.json(conn, %{"state" => "can"})
+        clone? = Map.has_key?(Plug.Conn.fetch_query_params(conn).query_params, "clone_url")
+        Req.Test.json(conn, %{"state" => if(clone?, do: "clone", else: "can")})
 
       # A thread of this machine, as sparebox sends it, with the acts of the place menu.
       %{path_info: ~w(peer v1 operator threads crane-far act) ++ [act]} = conn ->
