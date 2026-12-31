@@ -5,7 +5,9 @@ defmodule OnticWeb.Peer.PageControllerTest do
 
   import Phoenix.LiveViewTest
 
-  alias Ontic.{FleetStub, Instances, Settings}
+  import Ontic.RuntimeCase, only: [eventually: 1]
+
+  alias Ontic.{FleetStub, Instances, Settings, UpdaterStub}
   alias Ontic.Fleet.Peer
   alias OnticWeb.{PageEndpoint, PageRouter}
 
@@ -85,7 +87,7 @@ defmodule OnticWeb.Peer.PageControllerTest do
     prefix = "/peer-ui/" <> Instances.name()
     html = ask() |> html_response(200) |> LazyHTML.from_document()
     links = html |> LazyHTML.query("#settings-list a") |> LazyHTML.attribute("href")
-    assert links == ~w(/settings/services /domains)
+    assert links == ~w(/settings/services /domains /updates)
 
     for {path, page} <- [{"/settings/services", "#services-page"}, {"/domains", "#domains-page"}] do
       {:ok, view, html} = live(ask(build_conn(), "/peer/v1/page" <> path))
@@ -95,6 +97,25 @@ defmodule OnticWeb.Peer.PageControllerTest do
       refute has_element?(view, "#settings-watches")
       refute has_element?(view, "#domains-this-machine")
     end
+  end
+
+  test "Updates shows this machine's own row alone, and a tap asks its updater" do
+    FleetStub.peer!("attic", %{status: :online})
+    dir = UpdaterStub.install!(UpdaterStub.approval())
+    Ontic.NightliesStub.github!()
+    assert eventually(fn -> Ontic.Updates.Machine.status() != nil end)
+
+    {:ok, view, _html} = live(ask(build_conn(), "/peer/v1/page/updates"))
+    render_async(view)
+    refute has_element?(view, "#linked-updates")
+    refute has_element?(view, "#updates-not-listed")
+
+    view |> element("#machine-update-approve") |> render_click()
+    assert UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit()]
+
+    # A link to one build keeps its number.
+    {:ok, view, _html} = live(ask(build_conn(), "/peer/v1/page/updates?build=0.1.7"))
+    assert has_element?(view, "#asked-build", "0.1.7")
   end
 
   test "a space made in the frame is made here" do

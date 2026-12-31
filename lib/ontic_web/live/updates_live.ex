@@ -8,7 +8,7 @@ defmodule OnticWeb.UpdatesLive do
   alias Ontic.{Stamp, Updates}
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Updates.Nightlies
-  alias OnticWeb.{BuildLinks, UpdateComponents}
+  alias OnticWeb.{BuildLinks, Paths, UpdateComponents}
 
   @steps [
     waiting_for_quiet: "Wait for quiet",
@@ -93,12 +93,15 @@ defmodule OnticWeb.UpdatesLive do
     {:noreply, assign(socket, builds_error: :stopped, reading_builds: false)}
   end
 
+  # A frame shows no third machine.
+  defp others, do: if(Paths.framed?(), do: [], else: linked_machines())
+
   # The linked machines whose updater says how it stands, each with the builds that wait there or
   # came last, as far as this machine has read about them.
   defp linked do
     known = Nightlies.known()
 
-    for peer <- Store.list(), status = Remote.updates(peer) do
+    for peer <- if(Paths.framed?(), do: [], else: Store.list()), status = Remote.updates(peer) do
       %{peer: peer, status: status, builds: Nightlies.shown(known, status)}
     end
   end
@@ -282,7 +285,7 @@ defmodule OnticWeb.UpdatesLive do
           <.not_listed
             id="updates-not-listed"
             what="Updates"
-            machines={linked_machines() -- Enum.map(@linked, & &1.peer.name)}
+            machines={others() -- Enum.map(@linked, & &1.peer.name)}
           />
 
           <section id="changelog" class="grid min-w-0 gap-3">
