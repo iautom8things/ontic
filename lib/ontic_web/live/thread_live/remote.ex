@@ -6794,8 +6794,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   def refused?({:ok, {_asked, _text, {:error, reason}}}), do: reason not in @away
   def refused?({:exit, _reason}), do: true
 
-  defp refused({:ok, {:error, reason}}, instance), do: refused_text(reason, instance)
-  defp refused(_exit, instance), do: refused_text(:timeout, instance)
+  @doc "Why `instance` did not do what it was asked, from the `handle_async/3` result of the call."
+  @spec refused({:ok, {:error, term()}} | {:exit, term()}, String.t()) :: String.t()
+  def refused({:ok, {:error, reason}}, instance), do: refused_text(reason, instance)
+  def refused(_exit, instance), do: refused_text(:timeout, instance)
 
   defp refused_text(reason, instance) when reason in [:offline, :timeout],
     do: "#{instance} did not answer. Try again once it is back."

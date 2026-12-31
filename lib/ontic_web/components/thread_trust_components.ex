@@ -1438,7 +1438,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           Running helpers
           <.badge tone={:quiet}>{length(@helpers)}</.badge>
           <.button
-            :if={match?([_, _ | _], Enum.reject(@helpers, & &1[:linked]))}
+            :if={match?([_, _ | _], @helpers)}
             id="insp-helpers-stop"
             size="xs"
             intent={:tertiary}
@@ -1474,18 +1474,25 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
               >
                 Open thread
               </.button>
-              <%!-- One on another machine is stopped in its thread there. --%>
               <.button
-                :if={!helper[:linked]}
                 id={"insp-helper-stop-" <> helper.id}
                 size="xs"
                 intent={:tertiary}
                 phx-click="stop_helper"
                 phx-value-id={helper.id}
+                disabled={helper[:stop] == :stopping}
               >
-                Stop
+                {if helper[:stop] == :stopping, do: "Stopping", else: "Stop"}
               </.button>
             </div>
+            <p
+              :if={is_binary(helper[:stop])}
+              id={"insp-helper-kept-" <> helper.id}
+              role="status"
+              class="w-full text-caption text-graphite"
+            >
+              {helper.stop}
+            </p>
           </li>
         </ul>
       </section>

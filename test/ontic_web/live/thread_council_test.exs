@@ -11,10 +11,10 @@ defmodule OnticWeb.ThreadCouncilTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [await_event: 2, eventually: 1, eventually: 2]
 
-  alias Ontic.{FakeHarness, Repo, Runtime, Tools, ToolsHelpers}
+  alias Ontic.{FakeHarness, FleetStub, Repo, Runtime, Tools, ToolsHelpers}
   alias Ontic.Helpers.Away
   alias Ontic.Sessions.Session
-  alias OnticWeb.ThreadLive.CouncilRoom
+  alias OnticWeb.ThreadLive.{Council, CouncilRoom, Thread}
 
   setup :register_and_log_in_owner
 
@@ -29,6 +29,22 @@ defmodule OnticWeb.ThreadCouncilTest do
 
   defp council(parent_id, args),
     do: Tools.call(ToolsHelpers.ctx(Repo.get!(Session, parent_id)), "helpers.council", args)
+
+  # What the conversation `parent_id` asked on the machine annex.
+  defp away!(parent_id, fields) do
+    base = %{
+      id: Ecto.UUID.generate(),
+      instance: "annex",
+      session_id: Ecto.UUID.generate(),
+      parent_session_id: parent_id,
+      domain: Repo.get!(Session, parent_id).domain,
+      status: :running,
+      label: "Claude Opus",
+      harness: "claude"
+    }
+
+    Repo.insert!(struct!(Away, Map.merge(base, fields)))
+  end
 
   @tag spec: "ontic.web.threads.req.council_reader"
   test "a pane deduplicates replay deltas, caps pending tails at 256, and detects gaps vs recovery" do
@@ -184,25 +200,10 @@ defmodule OnticWeb.ThreadCouncilTest do
         "members" => [%{"harness" => "claude"}, %{"harness" => "codex"}]
       })
 
-    away! = fn fields ->
-      base = %{
-        id: Ecto.UUID.generate(),
-        instance: "annex",
-        session_id: Ecto.UUID.generate(),
-        parent_session_id: pm,
-        domain: Repo.get!(Session, pm).domain,
-        status: :running,
-        label: "Claude Opus",
-        harness: "claude"
-      }
-
-      Repo.insert!(struct!(Away, Map.merge(base, fields)))
-    end
-
-    lone = away!.(%{})
+    lone = away!(pm, %{})
 
     seat =
-      away!.(%{
+      away!(pm, %{
         council_id: cid,
         council_topic: "the retry plan",
         council_role: "Judge",
@@ -216,11 +217,11 @@ defmodule OnticWeb.ThreadCouncilTest do
     waits = "#waiting-" <> lone.session_id
     assert has_element?(view, ~s(#{waits}[href="#{there}"]), "Claude Opus on annex")
 
-    # The list of what runs has it with a way there. It is stopped there.
+    # The list of what runs has it with a way there and a Stop.
     render_hook(view, "inspect_tab", %{"tab" => "work"})
     row = "#insp-helper-" <> lone.session_id
     assert has_element?(view, ~s(#{row} a[href="#{there}"]), "Open thread")
-    refute has_element?(view, "#insp-helper-stop-" <> lone.session_id)
+    assert has_element?(view, "#insp-helper-stop-" <> lone.session_id, "Stop")
 
     # Its answer takes the wait off the open page.
     :ok = Away.heard("annex", Away.message_id(lone.id))
@@ -237,5 +238,72 @@ defmodule OnticWeb.ThreadCouncilTest do
 
     :ok = Ontic.Helpers.finish_council_member(cid, seat.id, {:answered, "Retry **twice**."})
     assert eventually(fn -> has_element?(view, "#{pane} strong", "twice") end, 5_000)
+  end
+
+  @tag spec: "ontic.web.threads.req.stop_what_it_started"
+  test "a helper on another machine is stopped there, once, and stays when that machine refuses",
+       %{
+         conn: conn,
+         s: s
+       } do
+    test = self()
+    {:ok, pm} = Runtime.start_session(s.pm, kind: :chat)
+    [one, two] = for _n <- 1..2, do: away!(pm, %{})
+    end_of = &"/peer/v1/operator/threads/#{&1.session_id}/end"
+    refused = end_of.(two)
+
+    FleetStub.use_stub!()
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      send(test, {:posted, conn.request_path})
+
+      if conn.request_path == refused,
+        do: conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{"error" => "Not from there."}),
+        else: Req.Test.json(conn, %{"outcome" => "ended"})
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
+    render_async(view, 5_000)
+    render_hook(view, "inspect_tab", %{"tab" => "work"})
+    view |> element("#insp-helpers-stop") |> render_click()
+    render_click(view, "stop_helper", %{"id" => one.session_id})
+    render_async(view, 5_000)
+
+    ended = end_of.(one)
+    assert_receive {:posted, ^ended}
+    assert_receive {:posted, ^refused}
+    refute_receive {:posted, ^ended}, 50
+
+    # One waits for its end. The other says why it still runs, and can be stopped again.
+    assert has_element?(view, "#insp-helper-stop-#{one.session_id}[disabled]", "Stopping")
+    assert has_element?(view, "#insp-helper-kept-" <> two.session_id, "Not from there.")
+    refute has_element?(view, "#insp-helper-stop-#{two.session_id}[disabled]")
+
+    # What its machine tells of the end takes it off, and the other keeps what it says.
+    :ok = Away.heard("annex", Away.message_id(one.id))
+    assert eventually(fn -> not has_element?(view, "#insp-helper-" <> one.session_id) end)
+    assert has_element?(view, "#insp-helper-kept-" <> two.session_id)
+  end
+
+  @tag spec: ["ontic.web.threads.req.council_card", "ontic.helpers.council_elsewhere"]
+  test "a seat elsewhere says why it ended, and a link for one domain hears of no machine", %{
+    s: s
+  } do
+    asker = ToolsHelpers.session!(s.pm, %{status: :idle, domain: :work})
+    cid = Ecto.UUID.generate()
+    seat = %{council_id: cid, council_topic: "the retry plan", council_outcome: :ended}
+
+    for {why, position} <- [
+          {"annex refused it", 0},
+          {Ontic.Helpers.why(:ended_by_owner), 1}
+        ],
+        do: away!(asker.id, Map.merge(seat, %{why: why, council_position: position}))
+
+    thread = Thread.load("triage-pm")
+    members = &for(m <- Council.members(thread, cid, &1), do: {m.why, m.failure != nil})
+    stopped = {"You stopped it before it answered.", false}
+
+    assert members.(nil) == [{"Annex refused it.", true}, stopped]
+    assert members.(:work) == [{"It ended without an answer.", true}, stopped]
   end
 end

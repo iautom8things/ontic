@@ -4152,6 +4152,26 @@ defmodule OnticWeb.ThreadLive do
     |> start_async({:stop_started, socket.assigns.slug, id}, fn -> Ontic.Family.stop(id, opts) end)
   end
 
+  # Ends a helper on another machine as Stop on that machine's thread does. One that is being
+  # stopped takes no second call.
+  defp stop_away(socket, %{id: id, linked: instance} = helper) do
+    if helper[:stop] == :stopping do
+      socket
+    else
+      socket
+      |> mark_away(id, :stopping)
+      |> start_async({:stop_away, id, instance}, fn -> Fleet.thread_action(instance, id, :end) end)
+    end
+  end
+
+  # `:stopping`, or why its machine did not stop it, on the row of the helper `id`.
+  defp mark_away(socket, id, stop) do
+    assign(socket,
+      helpers:
+        Enum.map(socket.assigns.helpers, &if(&1.id == id, do: Map.put(&1, :stop, stop), else: &1))
+    )
+  end
+
   # The helpers the attached session asked for that still owe it their
   # answer, each with its thread: the work row reads "Waiting on <label>"
   # while any does.
@@ -4160,8 +4180,12 @@ defmodule OnticWeb.ThreadLive do
   defp put_helpers(%{assigns: %{session_id: id}} = socket, ended) when is_binary(id) do
     carded = cards(socket)
 
+    stops = for %{stop: stop} = helper <- socket.assigns.helpers, into: %{}, do: {helper.id, stop}
+
     helpers =
-      Enum.reject(live_helpers(id), &(&1.id == ended or Map.has_key?(carded, &1.council_id)))
+      for helper <- live_helpers(id),
+          helper.id != ended and not Map.has_key?(carded, helper.council_id),
+          do: if(stop = stops[helper.id], do: Map.put(helper, :stop, stop), else: helper)
 
     socket |> assign(helpers: helpers) |> refresh_offer() |> refresh_threads()
   end
@@ -5013,6 +5037,13 @@ defmodule OnticWeb.ThreadLive do
 
   # The page moved on, or the read failed. Stop itself already happened.
   def handle_async({:stop_offer, _slug}, _result, socket), do: {:noreply, socket}
+
+  # It leaves the list once its machine says how it ended.
+  def handle_async({:stop_away, _id, _instance}, {:ok, {:ok, _ended}}, socket),
+    do: {:noreply, socket}
+
+  def handle_async({:stop_away, id, instance}, failed, socket),
+    do: {:noreply, mark_away(socket, id, OnticWeb.ThreadLive.Remote.refused(failed, instance))}
 
   def handle_async(
         {:stop_started, slug, id},
@@ -5943,7 +5974,11 @@ defmodule OnticWeb.ThreadLive do
        socket |> cancel_async({:stop_offer, socket.assigns.slug}) |> assign(stop_offer: nil)}
 
   def handle_event("stop_helpers", _params, socket) do
-    if id = socket.assigns.session_id,
+    {away, here} = Enum.split_with(socket.assigns.helpers, & &1[:linked])
+    socket = Enum.reduce(away, socket, &stop_away(&2, &1))
+    id = socket.assigns.session_id
+
+    if id && (here != [] or away == []),
       do: {:noreply, stop_started(socket, id, only: :helper)},
       else: {:noreply, socket}
   end
@@ -6298,8 +6333,14 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_event("stop_helper", %{"id" => id}, socket) do
-    _ = Runtime.end_session(id)
-    {:noreply, socket |> put_flash(:info, "Stopped helper.") |> offer_stop(id)}
+    case Enum.find(socket.assigns.helpers, &(&1.id == id)) do
+      %{linked: _instance} = away ->
+        {:noreply, stop_away(socket, away)}
+
+      _here ->
+        _ = Runtime.end_session(id)
+        {:noreply, socket |> put_flash(:info, "Stopped helper.") |> offer_stop(id)}
+    end
   end
 
   def handle_event("keep_watch", %{"id" => id}, socket) do

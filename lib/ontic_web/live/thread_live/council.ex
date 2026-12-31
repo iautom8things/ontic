@@ -39,9 +39,10 @@ defmodule OnticWeb.ThreadLive.Council do
   end
 
   # It runs on another machine and opens there. What it does meanwhile stays there. A link for
-  # one domain hears of no third machine.
+  # one domain hears of no third machine, also not in why a seat ended.
   defp away_member(row, only) do
-    why = if row.council_outcome == :ended, do: upcase_first(row.why || "it ended") <> "."
+    stopped? = row.why == Ontic.Helpers.why(:ended_by_owner)
+    why = if row.council_outcome == :ended, do: away_why(row, stopped?, only)
     label = if only, do: row.label || "Helper", else: Away.name(row)
 
     %{
@@ -66,7 +67,7 @@ defmodule OnticWeb.ThreadLive.Council do
       since: row.inserted_at,
       why: why,
       failure:
-        why &&
+        why && !stopped? &&
           %{
             what: "#{label} on the council on #{row.council_topic}",
             error: why,
@@ -76,6 +77,10 @@ defmodule OnticWeb.ThreadLive.Council do
           }
     }
   end
+
+  defp away_why(_row, true, _only), do: ended_why(:ended_by_owner)
+  defp away_why(%{why: "" <> _ = why}, _stopped?, nil), do: upcase_first(why) <> "."
+  defp away_why(_row, _stopped?, _only), do: "It ended without an answer."
 
   defp held_seats([]), do: %{}
 

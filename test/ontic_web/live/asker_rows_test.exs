@@ -12,7 +12,7 @@ defmodule OnticWeb.AskerRowsTest do
   alias Ontic.Helpers.{Away, Guest}
   alias OnticWeb.Live.Shell
   alias OnticWeb.Peer.ReadController
-  alias OnticWeb.{RailList, RailPeers, RailRows}
+  alias OnticWeb.{MachineStrip, RailList, RailPeers, RailRows}
 
   setup do
     ToolsHelpers.clean_secrets(%{})
@@ -128,5 +128,23 @@ defmodule OnticWeb.AskerRowsTest do
 
     # An older Ontic names none.
     assert rows.(%{}) == []
+  end
+
+  @tag spec: "ontic.web.shell.req.machine_strip"
+  test "the line of the machine they run on counts them, here and on a linked machine", c do
+    guest!(c.asker, "Read the ledger")
+    guest!(c.asker, "Check the sums", %{status: :waiting})
+
+    guests =
+      %{"guests" => ReadController.build_snapshot(DateTime.utc_now(), :all, :work)["guests"]}
+      |> Jason.encode!()
+      |> Jason.decode!()
+
+    peer = %{name: "annex", enabled: true, status: :online, snapshot: guests}
+    rows = for {_key, row} <- asker_rows(Shell.threads()), do: row
+    machines = MachineStrip.machines(rows, RailPeers.peer_agents([peer]), [peer], nil)
+
+    assert for(m <- machines.online, do: {m.name, m.running, m.blocked}) ==
+             [{Instances.name(), 1, 1}, {"annex", 1, 1}]
   end
 end
