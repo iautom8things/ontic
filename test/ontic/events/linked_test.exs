@@ -119,6 +119,13 @@ defmodule Ontic.Events.LinkedTest do
   end
 
   @tag spec: "ontic.events.linked"
+  test "a login there is offered as soon as the link is open, also after a look without one" do
+    refute Linked.offered?()
+    connect!()
+    assert eventually(fn -> Linked.offered?() end)
+  end
+
+  @tag spec: "ontic.events.linked"
   test "an event in several places reaches a wish for any of them", ctx do
     connect!()
     subscription = active!(ctx.session, %{"resources" => ["filter:101"]})
