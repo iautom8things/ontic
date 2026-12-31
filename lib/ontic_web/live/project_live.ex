@@ -112,6 +112,8 @@ defmodule OnticWeb.ProjectLive do
         peer_threads: [],
         linked_work: %{workers: [], pr_groups: [], machines: []},
         boards_there: [],
+        sentry: OnticWeb.ProjectLive.SentryTab.new(),
+        sentry_needs: 0,
         set_up_places: %{},
         set_up_online: [],
         set_up_key: nil,
@@ -322,6 +324,7 @@ defmodule OnticWeb.ProjectLive do
         "tickets" -> "tickets"
         "worktrees" -> "worktrees"
         "accounts" -> "accounts"
+        "sentry" when socket.assigns.project.domain == :work -> "sentry"
         "handover" when handover? -> "handover"
         # A project with no handover backfills on its Backfill tab, where
         # a followed sources or digest item (?tab=handover&item=) lands too.
@@ -342,6 +345,7 @@ defmodule OnticWeb.ProjectLive do
         "tickets" -> {"tickets", nil, nil, nil}
         "worktrees" -> {"worktrees", nil, nil, nil}
         "accounts" -> {"accounts", nil, nil, nil}
+        "sentry" -> {"sentry", nil, nil, nil}
         "handover" -> {"handover", nil, nil, params["item"]}
         "backfill" -> {"backfill", nil, nil, params["item"]}
         "overview" -> {"overview", review, source, false}
@@ -352,6 +356,7 @@ defmodule OnticWeb.ProjectLive do
 
     socket =
       assign(socket,
+        sentry_needs: Ontic.Sentry.Chart.needs(socket.assigns.project),
         tab: tab,
         review: review,
         source: source,
@@ -1304,6 +1309,9 @@ defmodule OnticWeb.ProjectLive do
 
   defp load_tab(%{assigns: %{tab: "accounts"}} = socket, _mode),
     do: OnticWeb.ProjectLive.People.load(socket)
+
+  defp load_tab(%{assigns: %{tab: "sentry"}} = socket, _mode),
+    do: OnticWeb.ProjectLive.SentryTab.load(socket)
 
   # A reload reads again as many changes as were shown, from the newest.
   defp load_tab(%{assigns: %{tab: "timeline"}} = socket, _mode) do
@@ -4389,7 +4397,12 @@ defmodule OnticWeb.ProjectLive do
         />
         <.upload_list upload={@uploads.transcript} />
         <%!-- What a tab loads stands under the tabs, so they never move under the pointer. --%>
-        <.project_tabs base={"/projects/" <> @project.slug} tab={@tab} handover={@handover?} />
+        <.project_tabs
+          base={"/projects/" <> @project.slug}
+          tab={@tab}
+          handover={@handover?}
+          sentry={if @project.domain == :work, do: @sentry_needs}
+        />
         <.project_threads
           :if={@tab == "overview" && not @loading?}
           lead={@lead}
@@ -4461,6 +4474,8 @@ defmodule OnticWeb.ProjectLive do
               slug={slug}
               lead={Enum.find(@peer_leads, &(&1.instance == name))}
             />
+          <% @tab == "sentry" -> %>
+            <OnticWeb.ProjectLive.SentryTab.tab sentry={@sentry} pm={@lead && @lead.name} />
           <% @tab == "accounts" -> %>
             <OnticWeb.ProjectLive.People.tab ppl={@ppl} project={@project} />
           <% @tab == "backfill" -> %>
@@ -4631,6 +4646,7 @@ defmodule OnticWeb.ProjectLive do
   attr :base, :string, required: true
   attr :tab, :string, required: true
   attr :handover, :boolean, required: true
+  attr :sentry, :integer, default: nil
 
   defp project_tabs(assigns) do
     assigns =
@@ -4641,6 +4657,8 @@ defmodule OnticWeb.ProjectLive do
           {"overview", "Overview", "hero-squares-2x2-mini", assigns.base},
           {"work", "Work", "hero-cpu-chip-mini", assigns.base <> "?tab=work"},
           {"tickets", "Board", "hero-rectangle-stack-mini", assigns.base <> "?tab=tickets"},
+          assigns.sentry &&
+            {"sentry", "Sentry", "hero-bug-ant-mini", assigns.base <> "?tab=sentry"},
           {"truth", "Decisions", "hero-map-mini", assigns.base <> "?tab=truth"},
           {"timeline", "Timeline", "hero-clock-mini", assigns.base <> "?tab=timeline"},
           {"worktrees", "Worktrees", "hero-share-mini", assigns.base <> "?tab=worktrees"},
@@ -4659,7 +4677,7 @@ defmodule OnticWeb.ProjectLive do
       )
 
     ~H"""
-    <Tabs.strip tabs={@tabs} tab={@tab} />
+    <Tabs.strip tabs={Enum.filter(@tabs, & &1)} tab={@tab} counts={%{"sentry" => @sentry}} />
     """
   end
 

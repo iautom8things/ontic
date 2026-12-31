@@ -28,6 +28,7 @@ defmodule Ontic.Events.Sentry.Places do
   @proof "issue.proof"
   @place_kinds ~w(issue.state place.state)
   @limit 100
+  @title_pages 3
   @pages 5
   @overlap_seconds 120
   @place_seconds 600
@@ -90,6 +91,34 @@ defmodule Ontic.Events.Sentry.Places do
 
       true ->
         {:error, "Name a project and one environment, such as checkout-api/production."}
+    end
+  end
+
+  @doc """
+  The titles of the issues of `project` in `environment`, by their ids, those with the newest
+  events first. Only the owner's page asks (`Ontic.Sentry.Titles`), and nobody keeps them.
+  """
+  @spec titles(map(), String.t(), String.t()) ::
+          {:ok, [{String.t(), String.t()}]} | {:error, String.t()}
+  def titles(account, project, environment),
+    do: titles(account, {nil, project, environment}, nil, @title_pages, [])
+
+  defp titles(_account, _place, _next, 0, all), do: {:ok, all}
+
+  defp titles(account, place, next, pages, all) do
+    query = %{"query" => "", "sort" => "date"}
+
+    with {:ok, %{"items" => issues} = page} <- issues(account, place, query, next) do
+      found =
+        for %{"id" => id, "title" => "" <> title} = issue <- issues,
+            in_project?(issue, elem(place, 1)),
+            do: {id, title}
+
+      if page["next_cursor"],
+        do: titles(account, place, page["next_cursor"], pages - 1, all ++ found),
+        else: {:ok, all ++ found}
+    else
+      failed -> failed(failed)
     end
   end
 

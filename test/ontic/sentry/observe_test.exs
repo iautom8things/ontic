@@ -161,6 +161,24 @@ defmodule Ontic.Sentry.ObserveTest do
     assert [%{state: :watching, quiet_from: nil, quiet_restarts: 1}] = rows(link)
   end
 
+  @tag spec: "ontic.sentry.chart"
+  test "a release that began while it was watched keeps its first event", %{link: link} do
+    releases = fn obs, list, minutes ->
+      list = for {version, last} <- list, do: %{"version" => version, "last_event" => last}
+      state = place(obs, -5, [], %{"initial" => obs == 1})
+      take(link, [put_in(state, ["facts", "releases"], list)], minutes)
+
+      for release <- again(link).place["releases"],
+          do: {release["version"], release["first_event"]}
+    end
+
+    # Nobody saw when 1.0 began. 1.1 has no event yet.
+    assert [{"1.1", nil}, {"1.0", nil}] = releases.(1, [{"1.1", nil}, {"1.0", text(0)}], 0)
+    began = text(7)
+    assert [{"1.1", ^began}, {"1.0", nil}] = releases.(2, [{"1.1", began}, {"1.0", text(1)}], 8)
+    assert [{"1.1", ^began}, _old] = releases.(3, [{"1.1", text(14)}, {"1.0", text(1)}], 15)
+  end
+
   test "only its Home saves, under its number, and not while it is paused", %{link: link} do
     states = [first(1, -5, []), issue(2, "8", 3)]
     assert {:error, :not_home} = Observe.take(link.id, 2, states)

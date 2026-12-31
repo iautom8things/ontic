@@ -360,6 +360,7 @@ defmodule OnticWeb.Peer.ReadController do
         "project_work" => true,
         "project_worktrees" => true,
         "project_facts" => true,
+        "project_sentry" => true,
         "project_archived" => true,
         "project_archive" => true,
         "project_sources" => true,

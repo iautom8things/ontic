@@ -51,6 +51,7 @@ defmodule OnticWeb.ProjectLive.Linked do
     LinkedUploads,
     LinkedWork,
     LinkedWorktrees,
+    SentryTab,
     Tabs,
     Truth
   }
@@ -93,6 +94,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        autonomy: LinkedAutonomy.new(),
        sources: LinkedSources.new(),
        timeline: LinkedTimeline.new(),
+       sentry: SentryTab.new(),
        truth: LinkedTruth.new(),
        archived: [],
        archived_read?: false,
@@ -155,7 +157,7 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def pick_tab(socket, params) do
     tab =
-      if params["tab"] in ~w(work tickets truth timeline handover backfill worktrees accounts),
+      if params["tab"] in ~w(work tickets truth timeline handover backfill worktrees accounts sentry),
         do: params["tab"],
         else: "overview"
 
@@ -190,6 +192,9 @@ defmodule OnticWeb.ProjectLive.Linked do
   defp read_shown(%{assigns: %{tab: "accounts"}} = socket), do: LinkedAccounts.read(socket)
   defp read_shown(%{assigns: %{tab: "timeline"}} = socket), do: LinkedTimeline.read(socket)
   defp read_shown(%{assigns: %{tab: "backfill"}} = socket), do: LinkedBackfill.read(socket)
+
+  defp read_shown(%{assigns: %{tab: "sentry", domain: :work}} = socket),
+    do: SentryTab.load(socket)
 
   defp read_shown(%{assigns: %{tab: "overview"}} = socket),
     do: socket |> glyphs() |> read_archived() |> LinkedAutonomy.read() |> LinkedSources.read()
@@ -563,6 +568,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        autonomy: LinkedAutonomy.new(),
        sources: LinkedSources.new(),
        timeline: LinkedTimeline.new(),
+       sentry: SentryTab.new(),
        truth: LinkedTruth.new(),
        archived: [],
        archived_read?: false
@@ -697,7 +703,8 @@ defmodule OnticWeb.ProjectLive.Linked do
       # An older Ontic sends no backfill, and one with a handover has it on that tab.
       "backfill" => own? and not handover? and OnticWeb.LinkedBackfill.sends?(assigns.instance),
       "worktrees" => own?,
-      "accounts" => own?
+      "accounts" => own?,
+      "sentry" => own? and assigns.domain == :work
     }
 
     assigns =
@@ -937,6 +944,12 @@ defmodule OnticWeb.ProjectLive.Linked do
         instance={@instance}
         there={&page_path(assigns, "timeline", @truth, &1)}
       />
+      <SentryTab.tab
+        :if={@tab == "sentry"}
+        sentry={@sentry}
+        instance={@instance}
+        pm={@lead && @lead.name}
+      />
       <LinkedWorktrees.tab
         :if={@tab == "worktrees"}
         worktrees={@worktrees}
@@ -1091,6 +1104,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       {"overview", "Overview", "hero-squares-2x2-mini", base},
       {"work", "Work", "hero-cpu-chip-mini", base <> "?tab=work"},
       {"tickets", "Board", "hero-rectangle-stack-mini", base <> "?tab=tickets"},
+      {"sentry", "Sentry", "hero-bug-ant-mini", base <> "?tab=sentry"},
       {"truth", "Decisions", "hero-map-mini", base <> "?tab=truth"},
       {"timeline", "Timeline", "hero-clock-mini", base <> "?tab=timeline"},
       {"worktrees", "Worktrees", "hero-share-mini", base <> "?tab=worktrees"},

@@ -4,6 +4,7 @@ defmodule OnticWeb.ProjectLive.Tabs do
 
   attr :tabs, :list, required: true, doc: "each as {key, label, icon, path}"
   attr :tab, :string, required: true
+  attr :counts, :map, default: %{}, doc: "how much waits for the owner in a tab, by its key"
 
   # On the phone it stops under the page's title bar (`OnticWeb.ShellComponents.page_bar/1`).
   def strip(assigns) do
@@ -30,6 +31,13 @@ defmodule OnticWeb.ProjectLive.Tabs do
         ]}
       >
         <.icon name={icon} class="size-4 max-sm:hidden" /> {label}
+        <span
+          :if={(@counts[key] || 0) > 0}
+          data-count
+          class="grid min-w-5 place-items-center rounded-full bg-turn px-1.5 text-caption font-bold text-on-turn tabular-nums"
+        >
+          {@counts[key]}<span class="sr-only"> need you</span>
+        </span>
       </.link>
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".ActiveTab">

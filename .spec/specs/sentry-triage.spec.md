@@ -6,7 +6,7 @@ A work project can watch a Sentry project. Ontic then keeps a row for each issue
 id: ontic.sentry
 kind: module
 status: draft
-summary: "Ontic.Sentry watches Sentry projects for work projects. One machine, the Home of a link, keeps a row for each issue. The machine with the login reads, and sends how things stand (ontic.events.states). A ticket on a shared board says who is Home. There is no page yet, so nothing starts a watch. Without one there is no job, query or request."
+summary: "Ontic.Sentry watches Sentry projects for work projects. One machine, the Home of a link, keeps a row for each issue. The machine with the login reads, and sends how things stand (ontic.events.states). A ticket on a shared board says who is Home. The Sentry tab of a project starts a watch (ontic.web.project.req.sentry_tab). Without one there is no job, query or request."
 surface:
   - lib/ontic/sentry.ex
   - lib/ontic/sentry/link.ex
@@ -30,6 +30,8 @@ surface:
   - lib/ontic/jobs/sentry_clock.ex
   - lib/ontic/sentry/claim.ex
   - lib/ontic/sentry/setup.ex
+  - lib/ontic/sentry/chart.ex
+  - lib/ontic/sentry/titles.ex
 decisions:
   - ontic.decision.sentry_triage
   - ontic.decision.test_tiers
@@ -87,6 +89,12 @@ decisions:
 - id: ontic.sentry.subscribed
   priority: must
   statement: "A link is a target of a subscription (`sentry_link`) that takes states and is never woken. The question to a linked machine carries its `home_gen`, `wish_gen` and last state, and never asks for text. With the login here its states come in the transaction of the read, with the same numbers and the same first state, and the login is bound to who is signed in. The subscription ends with its reason when the link was stopped or is of another machine, and is paused when its project is no longer work. Turned off and on in Services, the login is bound anew, the baseline stays and the time between is a gap. The Watches page shows the link as a row that leads to its project."
+- id: ontic.sentry.chart
+  priority: must
+  statement: "`Chart.read/2` gives what the Sentry tab draws as one map, the same for a project here and over a link: the watches, the releases and at most 100 issues, each with who had it from when on, those that wait for the owner first. It holds everything open and what moved in the last 7 days. An issue waits for the owner once two questions to the PM went by without an answer and the watch is active, so a watch in shadow needs nobody. A release stands at the first event that was seen of it. One that ran before the first read has no such time and is not drawn. It asks nobody, and it has no title."
+- id: ontic.sentry.titles
+  priority: must
+  statement: "`Titles.read/2` reads the titles of a watch from Sentry on the machine with the login, 3 pages of 100 issues at most: when the owner opens the tab, and once a minute at most for an error that is new since then. A reload of the page asks for none. They are in no row, log, message, chart or answer to an agent. The machine with the login gives them only over the key of the owner's pages, for a login that is connected there in a domain the link serves. When it does not answer, each issue goes by its type and file or its short id, and a sentence says why."
 ```
 
 ```spec-verification
@@ -109,4 +117,6 @@ decisions:
     - ontic.sentry.claim
     - ontic.sentry.setup
     - ontic.sentry.subscribed
+    - ontic.sentry.chart
+    - ontic.sentry.titles
 ```

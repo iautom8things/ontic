@@ -57,7 +57,8 @@ defmodule OnticWeb.Peer.ProjectController do
   alias Ontic.Uploads
   alias OnticWeb.{LinkedAccounts, LinkedArchive, LinkedAutonomy, LinkedBackfill, LinkedMemory}
   alias OnticWeb.LinkedProjectEdit
-  alias OnticWeb.{LinkedProjects, LinkedSources, LinkedTimeline, LinkedTruth, LinkedWorktrees}
+  alias OnticWeb.{LinkedProjects, LinkedSentry, LinkedSources, LinkedTimeline, LinkedTruth}
+  alias OnticWeb.LinkedWorktrees
   alias OnticWeb.Peer.{Body, Piece}
 
   def edit(conn, %{"slug" => slug}),
@@ -163,6 +164,15 @@ defmodule OnticWeb.Peer.ProjectController do
   def timeline(conn, %{"slug" => slug} = params),
     do:
       answer(conn, slug, LinkedTimeline.answer(slug, params["count"], conn.assigns.peer_domains))
+
+  def sentry(conn, %{"slug" => slug}),
+    do: answer(conn, slug, LinkedSentry.answer(slug, conn.assigns.peer_domains))
+
+  def sentry_titles(conn, %{"slug" => slug}),
+    do: answer(conn, slug, LinkedSentry.answer_titles(slug, conn.assigns.peer_domains))
+
+  def sentry_login(conn, params),
+    do: answer(conn, nil, LinkedSentry.answer_login(params, conn.assigns.peer_domains))
 
   def truth(conn, %{"slug" => slug} = params),
     do: answer(conn, slug, LinkedTruth.answer(slug, params, conn.assigns.peer_domains))

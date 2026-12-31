@@ -125,8 +125,30 @@ defmodule Ontic.Sentry.Observe do
     })
   end
 
+  # Sentry knows no deploy of most projects. The first event that was seen of a release is a time at
+  # which it ran, later than the deploy and never before it. A release that ran before the first
+  # read has no such time, since nobody saw when it began.
+  defp first_events(%{"releases" => releases} = facts, %{"releases" => before})
+       when is_list(releases) and is_list(before) do
+    known =
+      for %{"version" => version, "last_event" => "" <> _} = release <- before,
+          into: %{},
+          do: {version, release["first_event"]}
+
+    releases =
+      for release <- releases do
+        first = Map.get(known, release["version"], release["last_event"])
+        Map.put(release, "first_event", first)
+      end
+
+    %{facts | "releases" => releases}
+  end
+
+  defp first_events(facts, _before), do: facts
+
   # A time that nobody read is a gap. What was counted as quiet in it proves nothing.
   defp state!("place.state", facts, link, _place, at) do
+    facts = first_events(facts, link.place)
     since = Places.time(facts["since"])
     before = link.last_state_at
     gap? = before != nil and since != nil and DateTime.after?(since, before)

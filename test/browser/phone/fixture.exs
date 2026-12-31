@@ -118,6 +118,7 @@ defmodule Ontic.PhoneProbes do
       "seed-inputs-there" => fn -> seed_wave55(false, false) end,
       "seed-inputs-alone" => fn -> seed_wave55(true, false) end,
       "seed-inputs-handover" => fn -> seed_wave55(false, true) end,
+      "seed-sentry" => &seed_wave56/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -2756,6 +2757,45 @@ defmodule Ontic.PhoneProbes do
     seed_wave45()
     Store.update("sparebox", &put_in(&1.snapshot["capabilities"]["cli_sessions"], true))
     changed("sparebox")
+  end
+
+  # Four projects: one with an error in each place, one where all is well, one in its first three
+  # days and one that watches nothing.
+  defp seed_wave56 do
+    alias Ontic.{SentryChartRows, SentryStub}
+    now = DateTime.utc_now()
+
+    issues =
+      for {id, title} <- SentryChartRows.titles(), project <- ~w(1 2 3) do
+        SentryStub.issue(id, now, %{"title" => title, "project" => %{"id" => project}})
+      end
+
+    SentryStub.put!(issues: issues)
+    TestEnv.put(Ontic.Events, providers: %{"sentry" => Ontic.Events.Sentry})
+    TestEnv.put(Ontic.Bw, impl: Ontic.CompatibilityBwStub, boards: [{"/work/checkout", :work}])
+
+    project = fn name ->
+      slug = String.downcase(name)
+      {:ok, project} = Ontic.Projects.create(:owner, %{name: name, slug: slug, domain: :work})
+      project
+    end
+
+    busy = SentryChartRows.link!(project.("Checkout"), now)
+    SentryChartRows.rows!(busy, now)
+
+    quiet = %{sentry_project_id: "2", sentry_project_slug: "ledger-api"}
+    SentryChartRows.rows!(SentryChartRows.link!(project.("Ledger"), now, quiet), now, [26, 22])
+
+    looks = %{
+      sentry_project_id: "3",
+      sentry_project_slug: "catalog-api",
+      status: :shadow,
+      shadow_at: DateTime.add(now, -26, :hour)
+    }
+
+    SentryChartRows.rows!(SentryChartRows.link!(project.("Catalog"), now, looks), now, [28, 31, 5])
+
+    project.("Shipping")
   end
 
   defp cli_sessions do

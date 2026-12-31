@@ -392,6 +392,13 @@ defmodule OnticWeb.AgentRouter do
     get "/:key/thumb", ArtifactsController, :thumb, log: false
   end
 
+  # A Sentry login of this machine, for the machine that keeps a watch on it.
+  scope "/peer/v1/operator/sentry_titles", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", ProjectController, :sentry_login, log: false
+  end
+
   # The commitments and boards of a project here, for its page on another machine.
   scope "/peer/v1/operator/projects/:slug/work", OnticWeb.Peer do
     pipe_through :peer_operator
@@ -406,6 +413,8 @@ defmodule OnticWeb.AgentRouter do
     pipe_through :peer_operator
 
     get "/facts", ProjectController, :facts, log: false
+    get "/sentry", ProjectController, :sentry, log: false
+    get "/sentry/titles", ProjectController, :sentry_titles, log: false
     get "/archived", ProjectController, :archived, log: false
     get "/archive", ProjectController, :archive, log: false
     get "/sources", ProjectController, :sources, log: false
