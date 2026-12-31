@@ -75,6 +75,7 @@ defmodule OnticWeb.AgentLive do
   alias Ontic.Schedules.{Cadence, Schedule}
   alias Ontic.Watches.Watch
   alias OnticWeb.{AgentComponents, ChiefRest, DomainFocus}
+  alias OnticWeb.Components.LinkedNewAgent
   alias OnticWeb.Live.Shell
   alias OnticWeb.AgentLive.{Diff, Grid, History, Linked, Sent}
 
@@ -129,7 +130,8 @@ defmodule OnticWeb.AgentLive do
        loop_sheet: nil,
        show_archived?: false,
        archive_toast: nil,
-       chief_rest: nil
+       chief_rest: nil,
+       new_on: nil
      )}
   end
 
@@ -606,9 +608,11 @@ defmodule OnticWeb.AgentLive do
     do: assign(socket, refusal: {card, {:refused, text}})
 
   defp refuse(socket, card, %Ecto.Changeset{} = changeset),
-    do: assign(socket, refusal: {card, {:refused, changeset_reason(changeset)}})
+    do: assign(socket, refusal: {card, {:refused, changeset_words(changeset)}})
 
-  defp changeset_reason(changeset) do
+  @doc "Why an agent was not saved, in words."
+  @spec changeset_words(Ecto.Changeset.t()) :: String.t()
+  def changeset_words(changeset) do
     case changeset.errors do
       [{:slug, {"has already been taken", _}} | _] ->
         slug = Ecto.Changeset.get_field(changeset, :slug)
@@ -964,6 +968,13 @@ defmodule OnticWeb.AgentLive do
       ),
       do: {:noreply, Linked.retry(socket, machine)}
 
+  def handle_event(
+        "new_linked_agent",
+        %{"machine" => machine},
+        %{assigns: %{live_action: :index}} = socket
+      ),
+      do: {:noreply, Linked.new(socket, machine)}
+
   def handle_event("toggle_archived", _params, %{assigns: %{live_action: :index}} = socket),
     do: {:noreply, update(socket, :show_archived?, &(!&1))}
 
@@ -1306,7 +1317,7 @@ defmodule OnticWeb.AgentLive do
     do: socket |> put_flash(:error, message) |> push_navigate(to: ~p"/projects/#{project.slug}")
 
   defp late_reason({:domain_rule, reason}), do: reason
-  defp late_reason(%Ecto.Changeset{} = changeset), do: changeset_reason(changeset)
+  defp late_reason(%Ecto.Changeset{} = changeset), do: changeset_words(changeset)
   defp late_reason(_reason), do: "Create the agent again from New agent."
 
   defp project_reason(%Ecto.Changeset{errors: errors} = changeset) do
@@ -1493,6 +1504,9 @@ defmodule OnticWeb.AgentLive do
       ) do
     {:noreply, assign(socket, watches: agent_watches(agent))}
   end
+
+  def handle_info({:new_linked_agent, why, machine}, socket),
+    do: {:noreply, Linked.new_closed(socket, why, machine)}
 
   def handle_info({:archive_toast_expired, id}, socket) do
     case socket.assigns[:archive_toast] do
@@ -1684,6 +1698,12 @@ defmodule OnticWeb.AgentLive do
         <Linked.lists linked={@linked} focus={@domain_focus} archived?={@show_archived?} />
         <.agent_menu :if={@ctx} ctx={@ctx} />
       </.page>
+      <.live_component
+        :if={@live_action == :index and @new_on != nil}
+        module={LinkedNewAgent}
+        id="linked-new-agent"
+        instance={@new_on}
+      />
       <:toast>
         <.toast
           :if={@archive_toast}

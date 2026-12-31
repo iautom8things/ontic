@@ -39,11 +39,15 @@ defmodule OnticWeb.NewThread do
         error: nil,
         starting: nil,
         project: assigns[:project],
+        agent: assigns[:agent],
         anchor: if(assigns[:machine], do: "#new-where", else: "#rail-new-thread")
       )
 
     case assigns do
       %{machine: name, project: %{there: _slugs}} when is_binary(name) ->
+        {:ok, start(socket, name)}
+
+      %{machine: name, agent: %{slug: _slug}} when is_binary(name) ->
         {:ok, start(socket, name)}
 
       %{machine: name} when is_binary(name) ->
@@ -61,6 +65,7 @@ defmodule OnticWeb.NewThread do
        socket
        |> assign(assigns)
        |> assign_new(:machines, fn -> nil end)
+       |> assign_new(:agent, fn -> nil end)
        |> assign_new(:anchor, fn -> "#rail-new-thread" end)}
 
   @impl Phoenix.LiveComponent
@@ -71,6 +76,13 @@ defmodule OnticWeb.NewThread do
 
   def handle_event("machine", %{"name" => name}, %{assigns: %{project: %{there: slugs}}} = socket)
       when is_map_key(slugs, name),
+      do: {:noreply, start(socket, name)}
+
+  def handle_event(
+        "machine",
+        %{"name" => name},
+        %{assigns: %{agent: %{}, machines: [name]}} = socket
+      ),
       do: {:noreply, start(socket, name)}
 
   def handle_event("machine", %{"name" => name}, socket) do
@@ -111,7 +123,13 @@ defmodule OnticWeb.NewThread do
 
   def handle_event("create", _, socket), do: {:noreply, socket}
 
-  # The project is picked already, so its thread opens at once.
+  # The agent or the project is picked already, so its thread opens at once.
+  defp start(%{assigns: %{agent: %{slug: slug}}} = socket, name) do
+    socket
+    |> assign(starting: name, error: nil)
+    |> start_async({:start, name}, fn -> Remote.start_agent_thread(name, slug) end)
+  end
+
   defp start(%{assigns: %{project: %{there: slugs} = project}} = socket, name) do
     choice = %{project: slugs[name], name: project.name, domain: project.domain}
 
@@ -132,6 +150,10 @@ defmodule OnticWeb.NewThread do
     reason = with {:ok, {:error, reason}} <- answer, do: reason
     socket |> assign(starting: nil) |> failed(name, reason)
   end
+
+  defp title(_project, %{name: name}), do: "New thread with " <> name
+  defp title(%{name: name}, _agent), do: "New thread in " <> name
+  defp title(_project, _agent), do: "Machine"
 
   defp refused(socket, text), do: {:noreply, assign(socket, error: {:refused, text})}
   defp failed(socket, _name, {:refused, text}), do: refused(socket, text)
@@ -378,15 +400,15 @@ defmodule OnticWeb.NewThread do
           </script>
         <% else %>
           <h2 class="px-3 py-2 text-body font-semibold wrap-anywhere">
-            {if @project, do: "New thread in " <> @project.name, else: "Machine"}
+            {title(@project, @agent)}
           </h2>
           <div
             id="new-thread-machines"
-            phx-hook={@project && ".Opens"}
+            phx-hook={(@project || @agent) && ".Opens"}
             class="grid min-h-0 grid-cols-1 gap-3 overflow-y-auto"
           >
             <.button
-              :if={@project[:id] || !@project}
+              :if={@project[:id] || !(@project || @agent)}
               type="button"
               intent={:tertiary}
               id="new-thread-local"
@@ -425,7 +447,7 @@ defmodule OnticWeb.NewThread do
               <.machine_load name={name} />
               <.spinner :if={@starting == name} size="sm" class="ml-auto" />
             </.button>
-            <div :if={!@project} class="border-t border-line pt-2">
+            <div :if={!(@project || @agent)} class="border-t border-line pt-2">
               <.button
                 type="button"
                 intent={:tertiary}

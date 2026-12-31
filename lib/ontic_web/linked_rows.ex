@@ -58,7 +58,13 @@ defmodule OnticWeb.LinkedRows do
   def menu(%{instance: instance}, _open?),
     do: %{why: "#{instance} runs an older Ontic. Update it to change this thread from here."}
 
-  # A new thread in its project, where that machine may start one from here.
+  # A new thread in its project, where that machine may start one from here. An agent's own chat
+  # that leads none opens one with the agent.
+  defp new_here(%{peer_key: "chat:" <> _, lead?: false, instance: name} = agent) do
+    if name in Remote.thread_machines(agent.domain || :all),
+      do: %{machine: name, agent: agent.slug, name: agent.name}
+  end
+
   defp new_here(%{project_slug: "" <> _ = slug, instance: name, domain: domain}) do
     if domain && name in Remote.thread_machines(domain), do: %{machine: name, there: slug}
   end

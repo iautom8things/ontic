@@ -19,7 +19,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Harness.Models
   alias Ontic.Mcp.Mounts
-  alias OnticWeb.LinkedAgents
+  alias OnticWeb.{AgentLive, LinkedAgents}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
@@ -28,6 +28,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   # The agent's login while the link may not hear its name.
   @kept "kept"
   @unreadable "Ontic could not read what it sent."
+  @gone_project "That project is not offered there any more. Pick another."
 
   @type login :: %{
           value: String.t(),
@@ -165,8 +166,105 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       Enum.any?(Agents.versions(agent), &(&1.n == k and Domains.shown?(only, pair(&1))))
   end
 
+  @doc """
+  What New agent there offers a link that serves `only` one domain: the projects and logins of
+  that domain, and the login, model and permission it starts with, as /agents/new here does.
+  """
+  @spec new_json(Scope.domain() | nil) :: map()
+  def new_json(only) do
+    logins = new_logins(only)
+    agent = Ontic.Threads.default_agent()
+    version = agent && Agents.current_version(agent)
+    login = Enum.find(logins, List.first(logins), &(version != nil and &1.pair == pair(version)))
+    models = if login, do: Enum.map(login.models, & &1.id), else: []
+    native? = login != nil and Runtime.Profiles.native_policy?(login.harness)
+
+    %{
+      "projects" => for(p <- projects(only), do: %{id: p.id, name: p.name, domain: p.domain}),
+      "logins" => Enum.map(logins, &Map.delete(&1, :pair)),
+      "login" => login && login.value,
+      "model" => Enum.find(models, List.first(models), &(version != nil and &1 == version.model)),
+      "permission" => if(native?, do: :ask, else: :run_free)
+    }
+  end
+
+  @doc """
+  Makes the agent that `params` name at v1, with the tools that /agents/new starts with, and
+  answers its slug. A link that serves `only` one domain makes one that it then sees, and never
+  hears whose a name that is taken is.
+  """
+  @spec create_json(map(), Scope.domain() | nil, Ontic.Ledger.actor()) ::
+          {:ok, map()} | {:error, String.t()}
+  def create_json(params, only, actor) do
+    name = if is_binary(params["name"]), do: String.trim(params["name"]), else: ""
+    kind = atom(params["kind"], [:chat, :worker_template])
+    project = Enum.find(projects(only), &(&1.id == params["project"]))
+
+    cond do
+      name == "" -> {:error, "Give the agent a name."}
+      kind == nil -> {:error, "Pick Chat agent or Worker template."}
+      project == nil and params["project"] not in ["", nil] -> {:error, @gone_project}
+      true -> create(%{name: name, kind: kind}, project, params, only, actor)
+    end
+  end
+
+  defp create(basics, project, params, only, actor) do
+    with {:ok, _login, picked} <- picks(new_logins(only), params),
+         true <- project != nil or marked?(only, pair(picked)),
+         attrs =
+           basics
+           |> Map.merge(picked)
+           |> Map.merge(%{
+             slug: AgentLive.slugify(basics.name),
+             project_id: project && project.id,
+             tools: ["ontology.*", "status.*"],
+             tools_off: [],
+             skills: [],
+             mcpd_mounts: [],
+             builtin_tools: true,
+             autonomy: %{}
+           }),
+         {:ok, %{agent: agent}} <- Agents.create(actor, attrs) do
+      {:ok, %{"slug" => agent.slug, "name" => agent.name}}
+    else
+      false -> {:error, "Pick a project, or a login that is marked #{only}."}
+      {:error, %Ecto.Changeset{} = changeset} -> {:error, not_made(changeset, only)}
+      {:error, {why, words}} when why in [:refused, :domain_rule] -> {:error, words}
+      {:error, words} when is_binary(words) -> {:error, words}
+      {:error, _reason} -> {:error, "Ontic could not make that agent. Try again."}
+    end
+  end
+
+  # An agent without a project is of the domain that its login is marked with.
+  defp marked?(nil, _login), do: true
+  defp marked?(only, login), do: Domains.mapped_domain(Domains.snapshot(nil), login) == only
+
+  # Whoever has the name may be of the other domain, or Ontic's own.
+  defp not_made(%{errors: [{:slug, {"has already been taken", _}} | _]}, only) when only != nil,
+    do: "An agent on #{Ontic.Instances.name()} cannot take that name. Pick another one."
+
+  defp not_made(changeset, _only), do: AgentLive.changeset_words(changeset)
+
+  defp projects(only),
+    do: for(p <- Ontic.Projects.list(as: :owner), only in [nil, p.domain], do: p)
+
+  # No login is the agent's own yet, so each stands as it is.
+  defp new_logins(only) do
+    {pairs, _refused, _domains} = Thread.choices(%Thread{kind: :chat})
+    none = %{harness: nil, profile: nil, model: nil}
+
+    for %{label: label} = login <- pairs,
+        Domains.shown?(only, pair(login)),
+        do: login(pair(login), value(pair(login)), label, none)
+  end
+
   defp attrs(agent, before, params, only) do
-    login = Enum.find(logins(agent, before, only), &(&1.value == params["login"]))
+    with {:ok, login, picked} <- picks(logins(agent, before, only), params),
+         do: {:ok, Map.merge(picked, tools(before, login.pair))}
+  end
+
+  defp picks(logins, params) do
+    login = Enum.find(logins, &(&1.value == params["login"]))
     permission = atom(params["permission"], @permissions)
 
     cond do
@@ -188,7 +286,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       true ->
         {harness, profile} = login.pair
 
-        {:ok,
+        {:ok, login,
          %{
            instructions: params["instructions"],
            harness: harness,
@@ -196,8 +294,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
            model: params["model"],
            effort: if(params["effort"] != "", do: params["effort"]),
            permission: permission
-         }
-         |> Map.merge(tools(before, login.pair))}
+         }}
     end
   end
 
@@ -304,6 +401,58 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
 
   def save(instance, slug, body),
     do: instance |> Fleet.thread_action(slug, :agent, body) |> saved(instance)
+
+  @doc "What a new agent on `instance` can be made from, or why it cannot be read."
+  @spec load_new(String.t()) :: {:ok, map()} | :gone | {:error, String.t()}
+  def load_new(instance) do
+    case Fleet.get_new_agent(instance) do
+      {:ok, %{"projects" => projects, "logins" => logins} = json}
+      when is_list(projects) and is_list(logins) ->
+        read_new(json, Enum.flat_map(logins, &read_login/1), instance)
+
+      {:ok, _unreadable} ->
+        {:error, @unreadable}
+
+      {:error, reason} = answer ->
+        if gone?(answer), do: :gone, else: {:error, Remote.act_words(reason, instance)}
+    end
+  end
+
+  defp read_new(_json, [], instance),
+    do: {:error, "#{instance} has no login that a new agent can run on from here."}
+
+  defp read_new(json, [first | _] = logins, _instance) do
+    login = Enum.find(logins, first, &(&1.value == json["login"]))
+    models = Enum.map(login.models, & &1.id)
+
+    {:ok,
+     %{
+       logins: logins,
+       login: login.value,
+       model: Enum.find(models, List.first(models) || "", &(&1 == json["model"])),
+       permission: atom(json["permission"], @permissions) || :ask,
+       projects:
+         for(
+           %{"id" => "" <> _ = id, "name" => "" <> _ = name} = project <- json["projects"],
+           do: %{id: id, name: name, domain: atom(project["domain"], [:work, :personal])}
+         )
+     }}
+  end
+
+  @doc "Makes an agent on `instance` (`create_json/3`), and answers its slug there."
+  @spec create(String.t(), map()) :: {:ok, String.t()} | :gone | {:error, String.t()}
+  def create(instance, body) do
+    case Fleet.create_agent(instance, body) do
+      {:ok, %{"slug" => "" <> _ = slug}} ->
+        {:ok, slug}
+
+      {:ok, _unreadable} ->
+        {:error, @unreadable}
+
+      {:error, reason} = answer ->
+        if gone?(answer), do: :gone, else: {:error, Remote.act_words(reason, instance)}
+    end
+  end
 
   defp gone?({:error, why}), do: LinkedAgents.gone?(why)
   defp gone?(_answer), do: false

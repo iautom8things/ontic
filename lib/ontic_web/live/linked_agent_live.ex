@@ -17,6 +17,7 @@ defmodule OnticWeb.LinkedAgentLive do
   alias OnticWeb.AgentLive.Diff
   alias OnticWeb.Components.LinkedAgentSheet
   alias OnticWeb.LinkedAgents
+  alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.RemoteAgent
 
   @impl Phoenix.LiveView
@@ -200,7 +201,7 @@ defmodule OnticWeb.LinkedAgentLive do
               <span :if={@agent}>{about(@agent)}</span>
             </span>
           </:description>
-          <:actions :if={@agent && (@agent.edits? || chats?(@agent))}>
+          <:actions :if={@agent && (@agent.edits? || @agent.chats? || chats?(@agent))}>
             <.button
               :if={@agent.edits?}
               id="linked-agent-edit"
@@ -209,6 +210,18 @@ defmodule OnticWeb.LinkedAgentLive do
               aria-haspopup="dialog"
             >
               Edit agent
+            </.button>
+            <.button
+              :if={@agent.chats?}
+              id="linked-agent-new-thread"
+              intent={:secondary}
+              phx-click={
+                JS.push(Shell.new_thread_event(),
+                  value: %{machine: @instance, agent: @slug, name: @agent.name}
+                )
+              }
+            >
+              New thread
             </.button>
             <.button
               :if={chats?(@agent)}

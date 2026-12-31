@@ -85,7 +85,8 @@ defmodule OnticWeb.LinkedAgents do
         "blueprint" => version.blueprint_role && Blueprints.label(version.blueprint_role),
         "instance" => fenced.default_instance,
         "threads" => threads(agent, version, only),
-        "edits" => Scope.edits?(only, agent)
+        "edits" => Scope.edits?(only, agent),
+        "chats" => chat?(agent)
       })
       |> Map.merge(history(agent, nil, view, own))
     end
@@ -110,6 +111,18 @@ defmodule OnticWeb.LinkedAgents do
       if agent.slug == slug and Scope.edits?(only, agent), do: agent
     end)
   end
+
+  @doc "The agent `slug` here when a link that serves `only` one domain may open a thread with it, or nil."
+  @spec chats(String.t(), only()) :: Agents.Agent.t() | nil
+  def chats(slug, only) do
+    {own, _opened} = only |> ForLink.view() |> agents()
+
+    Enum.find_value(own, fn {agent, _v, _p} ->
+      if agent.slug == slug and chat?(agent), do: agent
+    end)
+  end
+
+  defp chat?(agent), do: agent.kind == :chat and agent.archived_at == nil
 
   @doc "What version `n` of the agent `slug` changed, as lines, or nil when the link may not see it."
   @spec changes(String.t(), pos_integer(), only()) :: map() | nil
@@ -346,6 +359,8 @@ defmodule OnticWeb.LinkedAgents do
            blueprint: text(json["blueprint"]),
            instance: text(json["instance"]),
            threads: read_threads(json["threads"]),
+           # false from an Ontic that opens none from here.
+           chats?: json["chats"] == true,
            # nil from an Ontic that is changed only there.
            edits?: if(is_boolean(json["edits"]), do: json["edits"])
          })}

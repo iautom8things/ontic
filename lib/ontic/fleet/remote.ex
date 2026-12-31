@@ -2295,6 +2295,39 @@ defmodule Ontic.Fleet.Remote do
     )
   end
 
+  @doc "Reads what a new agent on a peer can be made from. An older Ontic answers `:updating`."
+  @spec get_new_agent(String.t()) :: {:ok, map()} | {:error, term()}
+  def get_new_agent(instance), do: ask_agents(instance, url: "/peer/v1/operator/new_agent")
+
+  @doc "Makes an agent on a peer."
+  @spec create_agent(String.t(), map()) :: {:ok, map()} | {:error, term()}
+  def create_agent(instance, body),
+    do:
+      ask_agents(instance,
+        method: :post,
+        url: @agents,
+        json: body,
+        receive_timeout: @save_agent_ms
+      )
+
+  @doc "Opens a thread with a peer's agent there, and answers its path here."
+  @spec start_agent_thread(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def start_agent_thread(instance, slug) do
+    opts = [
+      method: :post,
+      url: agent_url(slug) <> "/threads",
+      json: %{},
+      receive_timeout: @save_agent_ms
+    ]
+
+    with {:ok, json} <- ask_agents(instance, opts) do
+      case Ontic.UUID.cast_text(json["slug"]) do
+        {:ok, id} -> {:ok, thread_path(instance, id)}
+        _none -> invalid_thread_reply()
+      end
+    end
+  end
+
   # A machine that no longer lets this one in is closed, which is more than a refused edit.
   defp ask_agents(instance, opts) do
     with {:ok, req} <- Peer.rpc(instance) do
