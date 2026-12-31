@@ -1360,7 +1360,9 @@ defmodule Ontic.Fleet.Remote do
   The workers each peer's snapshot lists, for /workers: `%{key, instance,
   ref, title, state, stage, cap, last_action, project, session_id,
   harness, mark, failure, waits, at, down, domain}`, newest first per peer. `waits` has the
-  titles of what it asks and can be answered from here. A live
+  titles of what it asks and can be answered from here. Its card also reads `runs_on`,
+  `started`, `pr_number`, its pull request `watch`, the slug of its `board`, and `card?`, whether
+  that machine answers `get_worker/2`. A live
   worker whose agent has items waiting on the owner reads `"waiting"`, as
   the rail reads it (`agents/1`). A worker the peer sent no pick for
   wears the one its agent carries in the same snapshot, so its card
@@ -1371,6 +1373,7 @@ defmodule Ontic.Fleet.Remote do
     for {peer, snapshot} <- with_snapshot(peers),
         waiting = thread_items(snapshot),
         marks = agent_marks(snapshot),
+        watches = worker_watches(peer, snapshot),
         %{"ref" => ref} = worker <- List.wrap(snapshot["workers"]),
         is_binary(ref) do
       %{
@@ -1385,6 +1388,12 @@ defmodule Ontic.Fleet.Remote do
         failure: failure(worker),
         plan: if(worker["state"] == "idle", do: present(worker["plan"])),
         stage: atom(worker["stage"], @stages),
+        runs_on: runs_on(worker["runs_on"]),
+        started: started(worker["started"]),
+        pr_number: if(is_integer(worker["pr"]), do: worker["pr"]),
+        watch: watches[ref],
+        board: present(worker["board"]),
+        card?: get_in(snapshot, ["capabilities", "worker_card"]) == true,
         cap: get_in(snapshot, ["capabilities", "worker_cap"]),
         last_action: worker["last_action"],
         project: worker["project"],
@@ -1396,6 +1405,43 @@ defmodule Ontic.Fleet.Remote do
         shared?: worker["shared"] == true,
         domain: domain(peer, worker)
       }
+    end
+  end
+
+  defp runs_on(%{} = runs),
+    do: %{
+      harness: atom(runs["harness"], @harnesses),
+      model: present(runs["model"]),
+      effort: present(runs["effort"]),
+      profile: present(runs["profile"]),
+      account: present(runs["account"]),
+      domain: atom(runs["domain"], [:work, :personal])
+    }
+
+  defp runs_on(_older), do: nil
+
+  defp started(%{"at" => at} = started),
+    do: %{by: present(started["by"]), at: time(at), position: started["position"]}
+
+  defp started(_older), do: nil
+
+  # The pull request watch of each worker there, the active one first, then the newest.
+  defp worker_watches(peer, snapshot) do
+    rows = for %{"target_kind" => "worker"} = row <- List.wrap(snapshot["pr_watches"]), do: row
+
+    if rows == [] do
+      %{}
+    else
+      peer
+      |> parse_peer_pr_watches(%{snapshot | "pr_watches" => rows})
+      |> Enum.group_by(& &1.target_ref)
+      |> Map.new(fn {ref, watches} ->
+        {ref,
+         Enum.max_by(watches, fn watch ->
+           at = watch.inserted_at || ~U[1970-01-01 00:00:00Z]
+           {watch.status == :active, DateTime.to_unix(at, :microsecond)}
+         end)}
+      end)
     end
   end
 
@@ -3851,6 +3897,17 @@ defmodule Ontic.Fleet.Remote do
   @spec get_info(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get_info(instance, slug),
     do: get(instance, thread_url(slug) <> "/info", receive_timeout: @update_ms)
+
+  @doc """
+  Reads what the card of a peer's worker says beyond its row:
+  `GET /peer/v1/operator/workers/:ref`. An older Ontic has no such page.
+  """
+  @spec get_worker(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_worker(instance, ref),
+    do:
+      get(instance, "/peer/v1/operator/workers/" <> URI.encode(ref, &URI.char_unreserved?/1),
+        receive_timeout: @update_ms
+      )
 
   @doc """
   Asks a peer what the conversations of `keys` do now, by key. An older Ontic has no such page.

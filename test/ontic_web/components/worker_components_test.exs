@@ -80,6 +80,7 @@ defmodule OnticWeb.WorkerComponentsTest do
       title: "Fix the tunnel",
       state: "running",
       stage: :working,
+      pr_number: nil,
       cap: 4,
       last_action: "ran mix test",
       project: "support-triage",

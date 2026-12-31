@@ -7,6 +7,7 @@
 # then takes one JSON command per line: {"hold": TITLE, "command": TEXT},
 # {"ask": TITLE, "question": TEXT} (and "topic", "impact" and "options" when it has them),
 # {"withdraw": TITLE, "hold": REF}, {"answer": REF}, {"holds": true}, {"lead": PROJECT_SLUG} (and "thread") or
+# {"worker": TITLE, "ref": REF} (and "quota"),
 # {"say": TITLE, "text": TEXT}, {"hang_up": true} or {"stuck": TITLE}, a new thread whose session crashed, or
 # {"long": TITLE}, a thread whose agent keeps its history and works on, or
 # {"end": TITLE}, whose session ends, and answers each with a JSON line. {"link": DOMAINS} makes the link
@@ -625,6 +626,54 @@ defmodule Ontic.Night.Seed do
     context = Ontic.Tools.Context.for_session(session)
     {:ok, answer} = Ontic.Tools.call(context, "decisions.withdraw", %{"hold" => ref})
     answer
+  end
+
+  # A worker with a watched pull request, or with "quota" one that used up its login.
+  def run(%{"worker" => title, "ref" => ref} = asked) do
+    project = Projects.get_by_slug("payments-api", as: :owner)
+    now = DateTime.utc_now()
+    ended = %{status: :ended, end_reason: :quota, ended_at: now}
+
+    login = %{
+      kind: :worker,
+      ticket_ref: ref,
+      project_id: project.id,
+      profile: "work",
+      domain: :work
+    }
+
+    session =
+      Ontic.ToolsHelpers.session!(
+        Agents.get("worker"),
+        Map.merge(login, if(asked["quota"], do: ended, else: %{status: :idle}))
+      )
+
+    old_worker!(title, ref, 0, %{
+      project_id: project.id,
+      domain: :work,
+      stage: :pr_open,
+      merged_at: nil,
+      pr_number: 41,
+      session_id: session.id,
+      session_ids: [session.id],
+      worktree: "/srv/trees/" <> ref,
+      setup_log: "the lock file is older than the package list"
+    })
+
+    Repo.insert!(%PrWatch{
+      repo_slug: "acme/payments-api",
+      pr_number: 41,
+      domain: :work,
+      target_kind: :worker,
+      target_ref: ref,
+      checks_state: :failure,
+      last_checked_at: now,
+      next_check_at: DateTime.add(now, 1, :day),
+      expires_at: DateTime.add(now, 7, :day)
+    })
+
+    Ontic.Attention.broadcast()
+    %{}
   end
 
   def run(%{"stuck" => title}) do

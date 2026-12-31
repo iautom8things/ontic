@@ -542,7 +542,10 @@ defmodule OnticWeb.WorkerComponents do
               id={@id <> "-details"}
               class="mt-2 grid gap-1 rounded-md bg-well px-3 py-2.5 text-meta"
             >
-              <div :for={{term, value} <- details(@view)} class="flex gap-4">
+              <div
+                :for={{term, value} <- details(facts(@view), @view[:now] || DateTime.utc_now())}
+                class="flex gap-4"
+              >
                 <dt class="w-24 shrink-0 text-graphite">{term}</dt>
                 <dd class="min-w-0 wrap-anywhere text-ink">
                   <%= if url = term == "PR" && pr_url(@view) do %>
@@ -1243,8 +1246,9 @@ defmodule OnticWeb.WorkerComponents do
         error: w[:failure] && w.failure.error,
         tone: Atom.to_string(tone(state)),
         presence: remote_presence(state),
-        remote_live: @remote_live,
-        remote_actionable: @remote_live ++ [:failed, :ended_early],
+        live?: state in @remote_live,
+        started: remote_started(w, state),
+        chip: pr_chip(%{pr: w[:watch]}),
         row?: not assigns.in_thread,
         # The owner shows this machine what such a worker does, and no more.
         acts?: w[:shared?] != true,
@@ -1316,6 +1320,12 @@ defmodule OnticWeb.WorkerComponents do
                 {@worker.ref}
               </span>
             </p>
+            <p
+              :if={@started}
+              id={@id <> "-run"}
+              class={["mt-0.5 text-pretty text-meta text-graphite", @row? && "max-desk:hidden"]}
+              phx-no-format
+            ><.runs_on :if={@worker.runs_on.harness} {@worker.runs_on} period /> {@started}</p>
             <p class={[
               "mt-1 flex flex-wrap items-center gap-2 text-meta text-graphite",
               @row? &&
@@ -1366,6 +1376,22 @@ defmodule OnticWeb.WorkerComponents do
         >
           {@state_text}
         </.lamp>
+        <.track
+          :if={@worker.pr_number}
+          id={@id <> "-track"}
+          stage={@worker.stage}
+          live?={@state in [:starting, :running, :waiting]}
+          waiting?={@state == :waiting}
+          class={@row? && "max-desk:hidden"}
+        />
+        <p
+          :if={@chip}
+          id={@id <> "-pr"}
+          data-pr={@worker.watch.pr_number}
+          class={@row? && "max-desk:hidden"}
+        >
+          <.lamp id={@id <> "-pr-lamp"} kind={@chip.kind} variant={:text}>{@chip.words}</.lamp>
+        </p>
         <p
           :if={@worker.last_action}
           id={@id <> "-last"}
@@ -1420,102 +1446,27 @@ defmodule OnticWeb.WorkerComponents do
         <p :if={@worker.down} id={@id <> "-down"} class="text-meta text-graphite">
           {Ontic.Fleet.Reach.away(@worker.instance)} This is how it last looked.
         </p>
-        <div
-          :if={@worker.session_id || @state in @remote_actionable}
-          id={@id <> "-actions"}
-          class={[
-            "relative flex flex-wrap items-center gap-2",
-            @row? && !(@state in @remote_actionable) && "max-desk:hidden"
-          ]}
-        >
-          <.button
-            :if={@worker.session_id && !@in_thread}
-            id={@id <> "-open"}
-            navigate={@thread_path}
-            size="sm"
-            class="max-desk:hidden"
-          >
-            Open thread
-          </.button>
-          <.button
-            :if={@worker.session_id && !@in_thread}
-            id={"peer-session-row-" <> Ontic.Fleet.Remote.key(@worker.instance, @worker.session_id)}
-            intent={:tertiary}
-            navigate={Ontic.Fleet.Remote.session_path(@worker.instance, @worker.session_id)}
-            size="sm"
-            class="max-desk:hidden"
-          >
-            Open session
-          </.button>
-          <.button
-            :if={@acts? and @state in [:queued, :failed]}
-            id={@id <> "-start-now"}
-            size="sm"
-            phx-click="remote_start_now"
-            phx-value-instance={@worker.instance}
-            phx-value-ticket={@worker.ref}
-            disabled={@worker.down}
-            aria-describedby={@worker.down && @id <> "-down"}
-            class={!@row? && "max-desk:flex-1"}
-          >
-            <.icon name="hero-play-mini" class="size-4" />
-            {if @state == :queued, do: "Start now anyway", else: "Retry"}
-          </.button>
-          <.button
-            :if={@acts? and @state == :ended_early}
-            id={@id <> "-retry"}
-            size="sm"
-            phx-click="remote_retry"
-            phx-value-instance={@worker.instance}
-            phx-value-ticket={@worker.ref}
-            disabled={@worker.down}
-            aria-describedby={@worker.down && @id <> "-down"}
-            class={!@row? && "max-desk:flex-1"}
-          >
-            <.icon name="hero-arrow-path-mini" class="size-4" /> Retry
-          </.button>
-          <.diagnose
-            :if={@acts? and @state in [:failed, :ended_early]}
-            id={@id <> "-diagnose"}
-            failure={remote_failure(@worker, @state)}
-            intent={:tertiary}
-            class={!@row? && "max-desk:flex-1"}
-          />
-          <.button
-            :if={
-              @acts? and (@state == :ended_early or (@worker[:failure] && @worker.failure.dismiss?))
-            }
-            id={@id <> "-dismiss"}
-            intent={:tertiary}
-            size="sm"
-            phx-click="remote_dismiss"
-            phx-value-instance={@worker.instance}
-            phx-value-ticket={@worker.ref}
-            disabled={@worker.down}
-            aria-describedby={@worker.down && @id <> "-down"}
-            class={!@row? && "max-desk:flex-1"}
-          >
-            <.icon name="hero-x-mark-mini" class="size-4" /> Dismiss
-          </.button>
-          <.button
-            :if={@acts? and @state in @remote_live}
-            id={@id <> "-stop"}
-            intent={:tertiary}
-            size="sm"
-            phx-click="remote_stop"
-            phx-value-instance={@worker.instance}
-            phx-value-ticket={@worker.ref}
-            disabled={@worker.down}
-            aria-describedby={@worker.down && @id <> "-down"}
-            class={!@row? && "max-desk:flex-1"}
-          >
-            <.icon name="hero-stop-mini" class="size-4" /> Stop
-          </.button>
-        </div>
+        <.live_component
+          module={OnticWeb.Components.LinkedWorker}
+          id={@id <> "-card"}
+          card={@id}
+          worker={@worker}
+          state={@state}
+          live?={@live?}
+          acts?={@acts?}
+          in_thread={@in_thread}
+          thread_path={@thread_path}
+          failure={@state in [:failed, :ended_early] && remote_failure(@worker, @state)}
+        />
       </div>
     </section>
     """
   end
+
+  defp remote_started(%{started: %{at: at} = started}, state) when at != nil,
+    do: started_words(state, started.by, at, started.position, DateTime.utc_now())
+
+  defp remote_started(_older, _state), do: nil
 
   # Why a peer's worker broke, when its machine says so.
   defp failure_text(%{reason: :crashed}), do: "Crashed"
@@ -1803,18 +1754,22 @@ defmodule OnticWeb.WorkerComponents do
 
   @doc ~s(Who started the worker and when, after its run: "Started by Triage PM at 09:00.")
   @spec started(map()) :: String.t()
-  def started(view) do
-    %{worker: w, session: s} = view
+  def started(view),
+    do: started_words(view.state, view.starter, started_at(view), view.position, view.now)
 
-    case view.state do
-      :queued ->
-        "Added by #{the(view.starter)} #{Stamp.at(w.queued_at, view.now)}, #{ordinal(view.position)} in line."
+  @doc "When the worker started, or when it came into the queue."
+  @spec started_at(map()) :: DateTime.t() | nil
+  def started_at(%{state: :queued, worker: w}), do: w.queued_at
 
-      _other ->
-        at = (s && s.started_at) || w.started_at || w.updated_at
-        "Started by #{the(view.starter)} #{Stamp.at(at, view.now)}."
-    end
-  end
+  def started_at(%{worker: w, session: s}),
+    do: (s && s.started_at) || w.started_at || w.updated_at
+
+  # A linked machine leaves out a starter this one may not know.
+  defp started_words(:queued, by, at, position, now),
+    do: "Added #{by && "by #{by} "}#{Stamp.at(at, now)}, #{ordinal(position)} in line."
+
+  defp started_words(_state, by, at, _position, now),
+    do: "Started #{by && "by #{by} "}#{Stamp.at(at, now)}."
 
   # The worker's presence, which its mark's ring draws: off once it is
   # queued, merged or stopped, stuck when it could not start, else its
@@ -1823,9 +1778,6 @@ defmodule OnticWeb.WorkerComponents do
   defp presence(%{state: :failed}), do: :stuck
   defp presence(%{state: :starting, session: nil}), do: :working
   defp presence(%{session: session, holds: holds}), do: Presence.of(session, length(holds))
-
-  defp the("you"), do: "you"
-  defp the(name), do: name
 
   defp ordinal(1), do: "first"
   defp ordinal(2), do: "second"
@@ -1866,26 +1818,49 @@ defmodule OnticWeb.WorkerComponents do
 
   defp pr_url(_view), do: nil
 
-  defp details(view) do
-    w = view.worker
-    s = view.session
+  @doc "What More details says of a worker, as plain values that a linked machine can send."
+  @spec facts(map()) :: map()
+  def facts(%{worker: w, session: s} = view),
+    do: %{
+      board: w.board,
+      repo: if(w.mode == :prompt, do: w.repo),
+      worktree: w.worktree,
+      branch: w.ticket_ref,
+      stage: w.stage,
+      pr: w.pr_number,
+      watch: watch_facts(view),
+      position: view.position,
+      ended: if(s && s.status == :ended, do: ended_label(s.end_reason)),
+      waiting: Enum.map(view.holds, & &1.ref),
+      worktree_removed_at: w.worktree_removed_at,
+      branch_deleted_at: w.branch_deleted_at,
+      sessions: length(w.session_ids)
+    }
 
+  defp watch_facts(%{pr: %Ontic.PrWatcher.Watch{} = pr}),
+    do: Map.take(pr, [:status, :last_checked_at, :error])
+
+  defp watch_facts(_view), do: nil
+
+  @doc "The lines of More details from `facts/1`, each a name and its value."
+  @spec details(map(), DateTime.t()) :: [{String.t(), String.t()}]
+  def details(facts, now) do
     [
-      w.board && {"Board", w.board},
-      w.mode == :prompt && {"Repo", w.repo},
-      w.worktree && {"Worktree", w.worktree},
-      {"Branch", w.ticket_ref},
-      {"Track", Workers.stage_label(w.stage)},
-      w.pr_number && {"PR", "##{w.pr_number}"},
-      pr_watch_line(view),
-      view.position && {"Queue", "#{ordinal(view.position)} in line"},
-      s && s.status == :ended && {"Why it ended", ended_label(s.end_reason)},
-      view.holds != [] && {"Waiting on", Enum.map_join(view.holds, ", ", & &1.ref)},
-      w.worktree_removed_at &&
-        {"Cleanup", "Worktree removed #{Stamp.at(w.worktree_removed_at, view.now)}"},
-      w.branch_deleted_at &&
-        {"Cleanup", "Branch #{w.ticket_ref} deleted #{Stamp.at(w.branch_deleted_at, view.now)}"},
-      w.session_ids != [] && {"Sessions", "#{length(w.session_ids)}"}
+      facts.board && {"Board", facts.board},
+      facts.repo && {"Repo", facts.repo},
+      facts.worktree && {"Worktree", facts.worktree},
+      {"Branch", facts.branch},
+      {"Track", Workers.stage_label(facts.stage)},
+      facts.pr && {"PR", "##{facts.pr}"},
+      facts.watch && {"PR watch", watch_words(facts.watch, now)},
+      facts.position && {"Queue", "#{ordinal(facts.position)} in line"},
+      facts.ended && {"Why it ended", facts.ended},
+      facts.waiting != [] && {"Waiting on", Enum.join(facts.waiting, ", ")},
+      facts.worktree_removed_at &&
+        {"Cleanup", "Worktree removed #{Stamp.at(facts.worktree_removed_at, now)}"},
+      facts.branch_deleted_at &&
+        {"Cleanup", "Branch #{facts.branch} deleted #{Stamp.at(facts.branch_deleted_at, now)}"},
+      facts.sessions > 0 && {"Sessions", "#{facts.sessions}"}
     ]
     |> Enum.filter(& &1)
   end
@@ -1893,7 +1868,7 @@ defmodule OnticWeb.WorkerComponents do
   # The PR line under the track: GitHub's most urgent state on the
   # watched PR, or nil when nothing is watched, the PR merged or the
   # watch stopped.
-  defp pr_chip(%{pr: %Ontic.PrWatcher.Watch{} = pr}) do
+  defp pr_chip(%{pr: %{status: _} = pr}) do
     case pr do
       %{status: :closed} ->
         %{kind: "quiet", words: "PR closed"}
@@ -1929,29 +1904,29 @@ defmodule OnticWeb.WorkerComponents do
 
   defp pr_chip(_view), do: nil
 
-  defp pr_action(%{worker: %{pr_number: n, stage: stage}} = view) when is_integer(n) do
-    case Map.get(view, :pr) do
+  defp pr_action(%{worker: %{pr_number: n, stage: stage}} = view),
+    do: pr_action(n, stage, Map.get(view, :pr))
+
+  defp pr_action(_view), do: nil
+
+  @doc "Whether a card offers to watch pull request `n` or to stop its `watch`."
+  @spec pr_action(pos_integer() | nil, atom(), map() | nil) :: :watch | :unwatch | nil
+  def pr_action(n, stage, watch) when is_integer(n) do
+    case watch do
       %{status: :active, pr_number: ^n} -> :unwatch
       _none -> if stage != :merged, do: :watch
     end
   end
 
-  defp pr_action(_view), do: nil
+  def pr_action(_none, _stage, _watch), do: nil
 
-  defp pr_watch_line(%{pr: %Ontic.PrWatcher.Watch{} = pr, now: now}) do
-    checked = pr.last_checked_at && " Last checked #{Stamp.at(pr.last_checked_at, now)}."
+  defp watch_words(%{status: :active, last_checked_at: at}, now),
+    do: "On.#{at && " Last checked #{Stamp.at(at, now)}."}"
 
-    {"PR watch",
-     case pr.status do
-       :active -> "On.#{checked}"
-       :merged -> "Ended when the PR merged."
-       :closed -> "Ended when the PR closed."
-       :stopped -> "Off."
-       _refused -> "Paused. #{pr.error}"
-     end}
-  end
-
-  defp pr_watch_line(_view), do: nil
+  defp watch_words(%{status: :merged}, _now), do: "Ended when the PR merged."
+  defp watch_words(%{status: :closed}, _now), do: "Ended when the PR closed."
+  defp watch_words(%{status: :stopped}, _now), do: "Off."
+  defp watch_words(%{error: error}, _now), do: String.trim_trailing("Paused. #{error}")
 
   @doc """
   What a started worker's card says of a worktree whose setup named a
@@ -1969,16 +1944,18 @@ defmodule OnticWeb.WorkerComponents do
   defp reason(:finished), do: "its session closed"
   defp reason(other), do: to_string(other)
 
-  # A worker's state as a text lamp's kind: waiting on the owner is turn,
-  # never stuck; red is for one that broke.
-  defp ticket_line(nil), do: nil
+  @doc "The state and the priority of a worker's ticket in words, or nil without one."
+  @spec ticket_line(map() | nil) :: String.t() | nil
+  def ticket_line(nil), do: nil
 
-  defp ticket_line(fields) do
+  def ticket_line(fields) do
     status = fields["status"] |> TicketComponents.status_word() |> String.downcase()
     priority = TicketComponents.priority(fields)
     "Ticket #{status}" <> if(priority, do: ", P#{priority}", else: "")
   end
 
+  # A worker's state as a text lamp's kind: waiting on the owner is turn,
+  # never stuck; red is for one that broke.
   defp tone(state) when state in [:running, :starting], do: :live
   defp tone(:waiting), do: :turn
   defp tone(state) when state in [:failed, :ended_early], do: :stuck

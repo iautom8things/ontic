@@ -2921,6 +2921,45 @@ const checks = [
     await sheet.waitFor({state: "detached"})
     await page.locator("#delegations-bar").waitFor({state: "detached"})
   }})),
+  // The same worker here and there: its card says and does the same on both.
+  ...["desk", "phone"].map(size => ({name: size + " reads the card of a linked worker as one here", ...(size === "phone" && {size}), async run({page, ask, other, go}) {
+    const cards = [[ask, "roof-" + size, "/chat/"], [other, "mast-" + size, "/instances/buildbox/chat/"]]
+    for (const [machine, ref, at] of cards) {
+      await machine({worker: "Paint " + ref, ref})
+      const key = at === "/chat/" ? ref : "buildbox--" + ref
+      const card = page.locator("#worker-" + key), part = name => page.locator("#worker-" + key + "-" + name)
+      // The other machine tells of the worker a moment later.
+      await until(async () => {
+        await go(at + ref)
+        return page.locator("#thread-worker").first().isVisible()
+      }, "The thread of " + ref + " has no card", 20000)
+      if (!await card.isVisible()) await page.locator("#thread-worker summary").first().click()
+      await card.getByText("Checks failing").waitFor()
+      for (const text of ["Claude", "Started by", "the lock file is older"]) await card.getByText(text).first().waitFor()
+      await part("track").waitFor()
+      await part("more").locator("summary").click()
+      await part("details").getByText("/srv/trees/" + ref).waitFor()
+      must(await part("details").getByRole("link", {name: "#41"}).getAttribute("href") === "https://github.com/acme/payments-api/pull/41", "The pull request of " + ref + " has no link")
+      await part("pr-unwatch").scrollIntoViewIfNeeded()
+      await page.screenshot({path: path.join(proof, size + "-worker-" + key + ".png")})
+      await part("pr-unwatch").click()
+      await part("pr-watch").waitFor()
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      must(wide <= 0, "The page of " + ref + " scrolls sideways by " + wide)
+    }
+
+    const spent = "spent-" + size
+    await other({worker: "Paint " + spent, ref: spent, quota: true})
+    const card = page.locator("#worker-buildbox--" + spent)
+    await go("/workers?instance=buildbox")
+    const rest = page.locator("#workers-more-stuck")
+    await card.or(rest).first().waitFor()
+    if (!await card.isVisible()) await rest.click()
+    await card.getByText("Run it again on").waitFor()
+    await card.scrollIntoViewIfNeeded()
+    await page.screenshot({path: path.join(proof, size + "-worker-logins.png")})
+    must(await card.getByRole("button", {name: /^Retry on /}).count() === 1, "Retry names no login")
+  }})),
   ...["desk", "phone"].map(size => ({name: size + " asks the Operator of a linked machine and retries there", ...(size === "phone" && {size}), async run({page, other, go, open}) {
     const title = "Mast lights, " + size
     await other({stuck: title})

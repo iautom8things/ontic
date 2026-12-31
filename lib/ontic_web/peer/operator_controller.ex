@@ -267,12 +267,22 @@ defmodule OnticWeb.Peer.OperatorController do
           )
 
         {harness, profile} ->
-          worker_reply(
-            conn,
-            Workers.retry(operator(conn), ref, harness: harness, profile: profile, stuck: stuck)
-          )
+          run = [harness: harness, profile: profile, stuck: stuck]
+
+          if login_shown?(Scope.one(conn), harness, profile),
+            do: worker_reply(conn, Workers.retry(operator(conn), ref, run)),
+            else: worker_reply(conn, {:error, "This link has no such login here."})
       end
     end
+  end
+
+  # A link with one domain names a login of the other one no more than it reads it. It names both
+  # parts, since a missing one would come from the settings here.
+  defp login_shown?(nil, _harness, _profile), do: true
+
+  defp login_shown?(one, harness, profile) do
+    harness = Enum.find(Ontic.Instances.enabled_harnesses(), &(to_string(&1) == harness))
+    harness != nil and profile != nil and Ontic.Domains.shown?(one, {harness, profile})
   end
 
   # The owner on the machine that sent the request, with no local session.
@@ -341,6 +351,15 @@ defmodule OnticWeb.Peer.OperatorController do
   def pr_watch_stop(conn, _params),
     do: reply(conn, 422, %{error: "Name the pull request watch to stop."})
 
+  # Watch PR on the card of a worker names no repository: the worker's own is the one.
+  def pr_watch_start(conn, %{"target_kind" => "worker", "target_ref" => ref} = params)
+      when is_binary(ref) and not is_map_key(params, "repo") do
+    case PrWatcher.watch_worker(ref) do
+      {:ok, watch} -> json(conn, watching(watch))
+      {:error, message} -> reply(conn, 422, %{error: message})
+    end
+  end
+
   def pr_watch_start(conn, params) do
     repo = text(params["repo"])
     number = parse_positive_int(params["number"])
@@ -351,12 +370,7 @@ defmodule OnticWeb.Peer.OperatorController do
          {:ok, slug, _url_number} <- PrWatcher.parse_repo(repo),
          :ok <- check_peer_domain(conn, PrWatcher.repo_domain(slug)),
          {:ok, watch} <- PrWatcher.watch_for_target(target, repo, number, wake_on) do
-      json(conn, %{
-        "status" => "watching",
-        "watch_id" => watch.id,
-        "repo_slug" => watch.repo_slug,
-        "pr_number" => watch.pr_number
-      })
+      json(conn, watching(watch))
     else
       %Plug.Conn{} = halted ->
         halted
@@ -394,6 +408,14 @@ defmodule OnticWeb.Peer.OperatorController do
       reply(conn, 403, %{error: "This pull request watch is outside your allowed domains."})
     end
   end
+
+  defp watching(watch),
+    do: %{
+      "status" => "watching",
+      "watch_id" => watch.id,
+      "repo_slug" => watch.repo_slug,
+      "pr_number" => watch.pr_number
+    }
 
   defp parse_pr_target("agent", ref) when is_binary(ref) and ref != "", do: {:ok, {:agent, ref}}
   defp parse_pr_target("thread", ref) when is_binary(ref) and ref != "", do: {:ok, {:thread, ref}}

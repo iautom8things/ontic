@@ -103,6 +103,7 @@ defmodule OnticWeb.AgentRouter do
     post "/operator/workers/dismiss", OperatorController, :dismiss_worker
     post "/operator/workers/start_now", OperatorController, :start_now
     post "/operator/workers/retry", OperatorController, :retry_worker
+    get "/operator/workers/:ticket_ref", WorkerController, :show, log: false
 
     # The owner's PR watch actions from another machine (federated /prs).
     post "/operator/pr_watches/check_now", OperatorController, :pr_watch_check_now

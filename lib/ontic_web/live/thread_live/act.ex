@@ -535,7 +535,9 @@ defmodule OnticWeb.ThreadLive.Act do
   defp still_ended?(_thread, nil), do: true
   defp still_ended?(thread, id), do: match?(%{id: ^id}, ended_early(thread))
 
-  defp retry_json(row),
+  @doc "A login of `Thread.retry/2` as a linked machine reads it."
+  @spec retry_json(map()) :: map()
+  def retry_json(row),
     do: %{
       "harness" => to_string(row.harness),
       "profile" => row.profile,
