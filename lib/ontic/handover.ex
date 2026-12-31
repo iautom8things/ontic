@@ -77,6 +77,9 @@ defmodule Ontic.Handover do
           text != (existing[n] && existing[n].text),
           do: {n, text}
 
+    # By number, so two saves at once take the rows in one order.
+    changed = Enum.sort(changed)
+
     if changed == [] do
       {:ok, %{written: map_size(existing), changed: 0}}
     else

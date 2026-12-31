@@ -29,7 +29,7 @@ defmodule OnticWeb.ConnCase do
       # Import conveniences for testing with connections
       import Plug.Conn
       import Phoenix.ConnTest, except: [build_conn: 0, build_conn: 2, build_conn: 3]
-      import Ontic.DataCase, only: [committed: 1, only: 1, table_texts: 0]
+      import Ontic.DataCase, only: [committed: 1, only: 1, own: 1, table_texts: 0]
       import OnticWeb.ConnCase
     end
   end

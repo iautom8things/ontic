@@ -10,7 +10,7 @@ defmodule Ontic.Ontology.Sync.TrialTest do
   alias Ontic.Ontology.{Conflict, Fact, Sync}
 
   @trials 16
-  @names ["Robin Vale", "robin  vale", "Kim Sands"]
+  @names ["Robin Quill", "robin  quill", "Kim Holt"]
   @words ["flies on Sundays", "likes wind", "sells boats"]
   # What reads the same everywhere. A ref can differ, and a name keeps the spelling it has.
   @same ~w(id mark at predicate value life review premises beside)
@@ -113,7 +113,7 @@ defmodule Ontic.Ontology.Sync.TrialTest do
     do: say(project, "person", Enum.random(@names), "note", Enum.random(@words))
 
   defp work(project, 4),
-    do: say(project, "ticket", "Repair the spools", "status", Enum.random(~w(open done)))
+    do: say(project, "ticket", "Mend the spools", "status", Enum.random(~w(open done)))
 
   defp work(project, n) do
     fact =
@@ -172,7 +172,7 @@ defmodule Ontic.Ontology.Sync.TrialTest do
   end
 
   defp settle(project, fact, nil),
-    do: say(project, "person", "Robin Vale", "note", "is free", %{derived_from: [fact.id]})
+    do: say(project, "person", "Robin Quill", "note", "is free", %{derived_from: [fact.id]})
 
   defp settle(_project, _fact, conflict),
     do: Ontology.resolve_conflict(:owner, conflict.id, Enum.random([:a, :b, :both]))

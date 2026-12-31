@@ -19,7 +19,7 @@ defmodule OnticWeb.ThreadInfoTest do
   setup do
     ToolsHelpers.clean_secrets(%{})
     ToolsHelpers.seed!()
-    {:ok, work} = Projects.create(:owner, %{name: "Harbor", domain: :work})
+    {:ok, work} = Projects.create(:owner, %{name: own("Harbor"), domain: :work})
     {:ok, _} = Projects.Lead.ensure(:owner, work)
     folder = TestTmp.dir!("info")
     bind = %{worktree: folder, worktree_state: :ready, worktree_branch: "slots"}
@@ -146,7 +146,7 @@ defmodule OnticWeb.ThreadInfoTest do
     assert %{folder: "" <> _, branch: "slots"} = about.(:work)
 
     {:ok, garden} =
-      Projects.create(:owner, %{name: "Garden", domain: :personal, workdir: c.folder})
+      Projects.create(:owner, %{name: own("Garden"), domain: :personal, workdir: c.folder})
 
     assert %{folder: nil, branch: nil, began: %DateTime{}} = about.(:work)
     assert {:error, _} = RemoteDiff.files_json(thread, %{}, :work)
