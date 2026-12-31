@@ -20,6 +20,7 @@ Any program that answers these calls, run in the repo, will do:
 | `wt sweep --json` | Names the clean worktrees nobody has used for 3 days, and changes nothing. |
 | `wt sweep --days 0.0834 --json` | The same for 2 hours. |
 | `wt sweep --days 36500 --apply --json` | Empties what `wt` itself no longer keeps. |
+| `wt drop-databases --json` | Drops the test databases of worktrees that are gone, each as an object with `name` and `dropped`. Optional: a `wt` that answers with its usage is not asked for more. |
 
 Each prints one JSON list of objects with a `path`, or `null` for none. `new`
 adds `created` or `restored` when it did either, and can add `problem`, which

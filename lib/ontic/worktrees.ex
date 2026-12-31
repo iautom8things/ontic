@@ -11,7 +11,8 @@ defmodule Ontic.Worktrees do
     * `wt undo <path> --json` brings back what was put away from a path, on
       the branch it had, or on its commit when it had none;
     * `wt sweep --json` lists the clean ones nobody has used for 3 days, or
-      for `--days`.
+      for `--days`;
+    * `wt drop-databases --json` drops the test databases of those that are gone.
 
   Each prints one JSON list of worktrees. Without `wt`, a new worktree is
   `git worktree add` from the remote's default branch, in the folder
@@ -377,6 +378,30 @@ defmodule Ontic.Worktrees do
     do: Ontic.Repo.exists?(from p in merged_watches(), where: p.head_sha == ^commit)
 
   defp merged_watches, do: from(p in Ontic.PrWatcher.Watch, where: p.status == :merged)
+
+  @doc """
+  Has `wt` drop the test databases of the worktrees that `repo` had and has no more. `wt` decides
+  which those are. An older one that does not know the command does nothing, and a failure is a
+  line in the log.
+  """
+  @spec drop_databases(Path.t()) :: :ok
+  def drop_databases(repo) do
+    case wt(["drop-databases"], repo) do
+      {:ok, databases} ->
+        {gone, left} = Enum.split_with(databases, &(&1["dropped"] == true))
+        if gone != [], do: Logger.info("wt dropped #{length(gone)} test databases of #{repo}")
+
+        if left != [],
+          do: Logger.warning("wt could not drop #{length(left)} test databases of #{repo}")
+
+      {:error, failure} ->
+        # An older wt answers what it does know.
+        if not Enum.any?(failure.lines, &(&1 =~ "usage:")),
+          do: Logger.warning(Enum.join(["#{failure.log} in #{repo}." | reason(failure)], " "))
+    end
+
+    :ok
+  end
 
   defp in_main?(path) do
     args = ["merge-base", "--is-ancestor", "HEAD", Ontic.Worktrees.Diff.base(path)]

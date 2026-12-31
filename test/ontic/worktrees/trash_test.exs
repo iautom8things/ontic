@@ -8,7 +8,8 @@ defmodule Ontic.Worktrees.TrashTest do
   @moduletag :ops
   @moduletag spec: "ontic.worktrees.trash"
 
-  import Ontic.WorktreeFixtures, only: [fake_wt!: 1]
+  import ExUnit.CaptureLog
+  import Ontic.WorktreeFixtures, only: [fake_wt!: 1, git_calls: 1]
 
   alias Ontic.Jobs.WorktreeSweep
   alias Ontic.PrWatcher.Watch
@@ -181,6 +182,45 @@ defmodule Ontic.Worktrees.TrashTest do
     assert :ok = perform_job(WorktreeSweep, %{only: "trash"})
     refute File.exists?(path)
     assert File.dir?(home)
+  end
+
+  test "after whole worktrees went, wt drops their test databases, once in each repo", %{
+    repo: repo
+  } do
+    put_away!(repo, "one", 13)
+    put_away!(repo, "two", 14)
+    answer = ~s([{"name":"app_test_wt1","dropped":true},{"name":"app_test_wt2","dropped":false}])
+    log = fake_wt!(%{"drop-databases" => "[ \"$PWD\" = #{repo} ] && echo '#{answer}'"})
+
+    assert capture_log(fn -> assert :ok = Trash.empty([repo]) end) =~ "could not drop 1 test"
+    assert git_calls(log) == ["drop-databases --json"]
+
+    # Nothing went, so there is nothing to drop.
+    kept = put_away!(repo, "kept", 1)
+    assert :ok = Trash.empty([repo])
+    assert File.dir?(kept)
+
+    # Where whole folders stay, as on macOS, no database goes either.
+    room(0, 1.1, false)
+    assert :ok = Trash.empty([repo])
+    assert git_calls(log) == ["drop-databases --json"]
+  end
+
+  test "a wt without the command does no harm, and one that fails is a line in the log", %{
+    repo: repo
+  } do
+    path = put_away!(repo, "old-wt", 13)
+    fake_wt!(%{"drop-databases" => "echo 'wt: usage:' >&2; echo '  wt new BRANCH' >&2; exit 1"})
+    refute capture_log(fn -> assert :ok = Trash.empty([repo]) end) =~ "drop-databases"
+    refute File.exists?(path)
+
+    path = put_away!(repo, "no-postgres", 13)
+    fake_wt!(%{"drop-databases" => "echo 'wt: could not read the databases' >&2; exit 1"})
+
+    assert capture_log(fn -> assert :ok = Trash.empty([repo]) end) =~
+             "could not read the databases"
+
+    refute File.exists?(path)
   end
 
   defp watch!(commit, status) do
