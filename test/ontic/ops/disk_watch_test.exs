@@ -65,14 +65,18 @@ defmodule Ontic.Ops.DiskWatchTest do
   end
 
   @tag spec: "ontic.platform.low_disk"
-  test "the disks that are low are kept for who asks" do
+  test "only a disk that the last reading named and found low is low for who asks" do
+    seen = DiskWatch.check(%{"/gone" => :low}, [disk(2)])
+    assert DiskWatch.low(seen, [disk(2)]) == ["/data"]
+    # Above the limit it stays low until it is well again.
+    assert DiskWatch.low(DiskWatch.check(seen, [disk(5)]), [disk(5)]) == ["/data"]
+    assert DiskWatch.low(DiskWatch.check(seen, [disk(6)]), [disk(6)]) == []
+
     assert DiskWatch.low() == []
     {:ok, state} = DiskWatch.init(nil)
-    # One that no reading names stays as it was last seen.
-    state = %{state | seen: %{"/gone" => :low, "/fine" => :well}}
-    assert {:noreply, _state} = DiskWatch.handle_info(:read, state)
-    assert "/gone" in DiskWatch.low()
-    refute "/fine" in DiskWatch.low()
+    assert {:noreply, state} = DiskWatch.handle_info(:read, %{state | seen: %{"/gone" => :low}})
+    assert state.seen["/gone"] == :low
+    refute "/gone" in DiskWatch.low()
   end
 
   @tag spec: "ontic.platform.low_disk"

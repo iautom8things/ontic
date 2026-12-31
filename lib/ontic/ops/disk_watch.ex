@@ -50,20 +50,20 @@ defmodule Ontic.Ops.DiskWatch do
 
   @impl GenServer
   def handle_info(:read, state) do
-    state =
+    {state, disks} =
       try do
-        %{state | seen: check(state.seen, disks()), broken?: false}
+        disks = disks()
+        {%{state | seen: check(state.seen, disks), broken?: false}, disks}
       catch
         kind, reason ->
           # Once, since a line a minute would fill the disk further.
           state.broken? ||
             Logger.warning("Could not watch the disks: #{Exception.format_banner(kind, reason)}")
 
-          %{state | broken?: true}
+          {%{state | broken?: true}, []}
       end
 
-    if table = state[:table],
-      do: :ets.insert(table, {:low, for({mount, :low} <- state.seen, do: mount)})
+    if table = state[:table], do: :ets.insert(table, {:low, low(state.seen, disks)})
 
     Process.send_after(self(), :read, @interval)
     {:noreply, state}
@@ -79,6 +79,10 @@ defmodule Ontic.Ops.DiskWatch do
       _none -> []
     end
   end
+
+  @doc "Which of `disks` are low by `seen`. One that this reading did not name is unknown, not low."
+  @spec low(seen(), [disk()]) :: [String.t()]
+  def low(seen, disks), do: for(%{mount: mount} <- disks, seen[mount] == :low, do: mount)
 
   @doc "Raises a notice for each of `disks` that fell low, and gives what is known of them now."
   @spec check(seen(), [disk()]) :: seen()
