@@ -12,7 +12,7 @@ defmodule Ontic.EventsTest do
 
   alias Ontic.Events
   alias Ontic.Events.{Delivery, Filter, Match, Record, Source, Subscription}
-  alias Ontic.Jobs.EventPoll
+  alias Ontic.Jobs.{EventPoll, ReliabilitySweep}
   alias Ontic.{Threads, Watches}
 
   setup :clean_secrets
@@ -302,6 +302,30 @@ defmodule Ontic.EventsTest do
     # A job that was already running ends the chain.
     install!(fn _wanted, _cursor -> flunk("nobody wants this") end)
     assert :ok = EventPoll.perform(%Oban.Job{args: %{"source_id" => first.source_id}})
+    assert jobs() == []
+  end
+
+  @tag spec: "ontic.events.off"
+  test "reads that gave up start again with the sweep, and nothing else gets a job", ctx do
+    %{source_id: id} = first = active!(ctx.session)
+    now = DateTime.utc_now()
+    assert [%{id: job}] = jobs()
+    assert %{event_sources: []} = ReliabilitySweep.run(now)
+    assert [%{id: ^job}] = jobs()
+
+    # One that runs puts the next one on the queue itself.
+    set = &Repo.update_all(from(j in Oban.Job, where: j.id == ^job), set: [state: &1])
+    set.("executing")
+    assert %{event_sources: []} = ReliabilitySweep.run(now)
+
+    set.("discarded")
+    assert jobs() == []
+    assert %{event_sources: [^id]} = ReliabilitySweep.run(now)
+    assert [%{state: "available", args: %{"source_id" => ^id}}] = jobs()
+    assert %{event_sources: []} = ReliabilitySweep.run(now)
+
+    {:ok, _ended} = Events.unsubscribe({:thread, ctx.thread.id}, first.id)
+    assert %{event_sources: []} = ReliabilitySweep.run(now)
     assert jobs() == []
   end
 

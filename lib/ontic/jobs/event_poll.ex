@@ -16,6 +16,7 @@ defmodule Ontic.Jobs.EventPoll do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Events, Repo, Watches}
+  alias Ontic.Events.Source
   alias Ontic.Jobs.EventLead
 
   @every 60
@@ -60,6 +61,27 @@ defmodule Ontic.Jobs.EventPoll do
   def stop(id) do
     {:ok, _count} = Oban.cancel_all_jobs(waiting(id))
     :ok
+  end
+
+  @doc """
+  Starts the reads of each source that is wanted and has no job any more, as after one that failed
+  for good before it put the next one on the queue. Answers the sources it started.
+  `Ontic.Jobs.ReliabilitySweep` calls it.
+  """
+  @spec reconcile() :: [String.t()]
+  def reconcile do
+    jobs =
+      from j in Oban.Job,
+        where: j.worker == ^inspect(__MODULE__) and j.state in ^["executing" | @waiting],
+        select: j.args
+
+    live = for %{"source_id" => id} <- Repo.all(jobs), do: id
+
+    for id <- Repo.all(from s in Source, where: s.id not in ^live, select: s.id),
+        Events.wanted?(id) do
+      :ok = now(id)
+      id
+    end
   end
 
   defp waiting(id) do
