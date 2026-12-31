@@ -1395,6 +1395,7 @@ defmodule Ontic.Fleet.Remote do
         pr_number: if(is_integer(worker["pr"]), do: worker["pr"]),
         watch: watches[ref],
         board: present(worker["board"]),
+        diff?: worker["diff"] == true,
         card?: get_in(snapshot, ["capabilities", "worker_card"]) == true,
         cap: get_in(snapshot, ["capabilities", "worker_cap"]),
         last_action: worker["last_action"],

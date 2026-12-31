@@ -2983,11 +2983,23 @@ const checks = [
     must(!more || put.x + put.width <= more.x || put.y >= more.y + more.height, "Dismiss lies under More details")
 
     // Its menu: a right click on the desk, the button of the row on the phone.
-    if (size === "phone") await page.locator("#worker-buildbox--" + spent + "-row-menu").tap()
-    else await card.locator("header").click({button: "right"})
+    const openMenu = async () => {
+      if (size === "phone") await page.locator("#worker-buildbox--" + spent + "-row-menu").tap()
+      else await card.locator("header").click({button: "right"})
+    }
+    await openMenu()
     const menu = page.locator("#workers-ctx-menu")
-    for (const text of ["Open thread", "Open PR", "Retry", "Copy ticket ref", "Dismiss"]) await menu.getByText(text, {exact: true}).waitFor()
+    for (const text of ["Open thread", "Open diff", "Open PR", "Retry", "Copy ticket ref", "Dismiss"]) await menu.getByText(text, {exact: true}).waitFor()
     await page.screenshot({path: path.join(proof, size + "-worker-menu.png")})
+    await menu.getByText("Open diff", {exact: true}).click()
+    await page.locator("#diff-sheet").getByText("mast.txt").first().waitFor()
+    must(!page.url().includes("diff=1"), "The address still asks for the diff")
+    await page.screenshot({path: path.join(proof, size + "-worker-diff.png")})
+    await go("/workers?instance=buildbox")
+    await card.or(rest).first().waitFor()
+    if (!await card.isVisible()) await rest.click()
+    await card.scrollIntoViewIfNeeded()
+    await openMenu()
     await menu.getByText("Dismiss", {exact: true}).click()
     await page.getByText("Dismissed " + spent + " on buildbox.").first().waitFor()
   }})),

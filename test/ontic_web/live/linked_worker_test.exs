@@ -233,6 +233,15 @@ defmodule OnticWeb.LinkedWorkerTest do
     for part <- ~w(retry dismiss stop), do: refute(has_element?(view, "#workers-ctx-" <> part))
   end
 
+  @tag spec: "ontic.web.shell.req.row_menus"
+  test "its menu has Open diff once its machine says its folder is there", %{conn: conn} do
+    annex!(worker(%{"diff" => true}), answer())
+    view = open!(conn)
+    menu(view)
+    to = "/instances/annex/chat/bw-c1?diff=1"
+    assert has_element?(view, "#workers-ctx-diff[href='#{to}']")
+  end
+
   test "PR details opens the watch among the pull requests", %{conn: conn} do
     annex!(worker(%{}), answer(), %{"pr_watches" => [watch()]})
     view = open!(conn)

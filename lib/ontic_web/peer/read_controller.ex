@@ -57,7 +57,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   import Ecto.Query, only: [from: 1, from: 2]
 
-  alias Ontic.{Attention, HostCatalog, Instances, Projects, PrWatcher, Repo, Workers}
+  alias Ontic.{Attention, HostCatalog, Instances, Projects, PrWatcher, Repo, Workers, Worktrees}
   alias Ontic.Agents.{Agent, Icon, Presence}
   alias Ontic.Fleet.{FactSync, Line, Outbox, Peer, Remote, SnapshotRest, Store}
   alias Ontic.Flows.{Gist, Run, Step}
@@ -1149,14 +1149,33 @@ defmodule OnticWeb.Peer.ReadController do
     plans = OnticWeb.WorkerCards.last_plans(views)
     starters = for %{worker: %{started_by_agent_id: "" <> _ = id}} <- views, do: id
     closed = Shared.unnamed(one, starters)
+    diffs = with_diff(views, one)
 
     for view <- views do
       view
       |> worker_json(keys, crashes, working)
       |> Map.merge(card_json(view, one, closed))
+      |> then(&if(view.id in diffs, do: Map.put(&1, "diff", true), else: &1))
       |> put_plan(view.session && plans[view.session.id])
       |> unnamed(view.session || view.worker, one)
     end
+  end
+
+  # The workers whose Diff the link may open, as their thread's page says it: their worktree is
+  # still there. A repository is looked up once for all its workers.
+  defp with_diff(views, one) do
+    roots =
+      for %{session: %{}, worker: %{worktree: "" <> root, worktree_removed_at: nil}} = view <-
+            views,
+          do: {view.id, root}
+
+    repos = Enum.group_by(roots, fn {_id, root} -> one && Worktrees.common_dir(root) end)
+
+    for {_repo, [{_id, root} | _] = workers} <- repos,
+        Scope.folder?(one, root),
+        {id, _root} <- workers,
+        into: MapSet.new(),
+        do: id
   end
 
   # What the card of a worker says under its title, and its ticket. A login, a starter and a
