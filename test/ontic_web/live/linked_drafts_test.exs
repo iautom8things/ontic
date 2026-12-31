@@ -6,6 +6,7 @@ defmodule OnticWeb.LinkedDraftsTest do
   @moduletag :web_pages
   @moduletag spec: "ontic.attention.linked_draft_edit"
 
+  import Ontic.RuntimeCase, only: [eventually: 1]
   import Phoenix.LiveViewTest
 
   alias Ontic.{FleetStub, ToolsHelpers}
@@ -33,7 +34,7 @@ defmodule OnticWeb.LinkedDraftsTest do
   end
 
   # The other machine: its draft's versions, and what it hears.
-  defp annex!(conn, signoff) do
+  defp annex!(conn, signoff, more \\ %{}) do
     test = self()
     {:ok, texts} = Agent.start_link(fn -> ["It ships Thursday."] end)
 
@@ -66,6 +67,7 @@ defmodule OnticWeb.LinkedDraftsTest do
       "open" => true
     }
 
+    item = Map.merge(item, more)
     snapshot = Map.merge(FleetStub.snapshot(), %{"waiting" => [item], "agents" => [agent]})
 
     FleetStub.online!("annex", snapshot, fn conn ->
@@ -105,6 +107,11 @@ defmodule OnticWeb.LinkedDraftsTest do
     {200, %{"hold" => hold(length(texts) - 1, List.last(texts)), "versions" => versions}}
   end
 
+  defp answer("asks/source", _body, _texts),
+    do: {200, %{"card" => "{}", "conversation" => nil, "folders" => []}}
+
+  defp answer("asks", _body, _texts), do: {200, %{"asks" => [], "waiting" => true}}
+
   defp save(view, text) do
     view |> element(@card <> "-text-form") |> render_submit(%{"text" => %{"body" => text}})
     render_async(view)
@@ -138,6 +145,22 @@ defmodule OnticWeb.LinkedDraftsTest do
     assert has_element?(view, @card <> "-body", "From the other machine.")
     save(view, "Mine.")
     assert has_element?(view, @card <> "-body", "Mine.")
+  end
+
+  @tag spec: "ontic.attention.draft_asks"
+  test "a login of this machine changes the text there, where the other has none", %{conn: conn} do
+    ToolsHelpers.clean_secrets(%{})
+    said = %{reply: "It says Friday now.", changes: %{body: "It ships Friday."}}
+    model = fn _pick, _system, _input -> {:ok, %{text: Jason.encode!(said), usage: %{}}} end
+    Ontic.TestEnv.put(Ontic.Cards.Asks, runner: model)
+    off = "This machine has no work login of Claude or Codex that could answer this."
+    more = %{"asks_off" => off, "asks_domain" => "work"}
+    {view, _texts} = annex!(conn, %{"edits" => true}, more)
+
+    assert has_element?(view, @card <> "-ask", "Ask")
+    view |> element(@card <> "-chat-talk") |> render_hook("ask", %{question: "Make it Friday."})
+    assert_receive {:revise, %{"base" => 0, "texts" => %{"body" => "It ships Friday."}}}, 5_000
+    eventually(fn -> has_element?(view, @card <> "-chat", "made version 2") end)
   end
 
   test "a machine that says nothing of changes shows the draft without the buttons", %{conn: conn} do

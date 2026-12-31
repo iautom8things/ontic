@@ -122,6 +122,36 @@ defmodule OnticWeb.Peer.CardAsksControllerTest do
     assert {200, %{"outcome" => "stopped"}} = call(:post, hold, "/stop")
   end
 
+  test "a machine that has the login gets what an answer is read from, and nothing is asked here" do
+    hold = card!("Kites", :work)
+    folder = Ontic.TestTmp.physical_dir!("kites")
+    File.write!(Path.join(folder, "price.txt"), "A kite costs 12.\n")
+
+    Ontic.Sessions.Session
+    |> Ontic.Repo.get!(hold.session_id)
+    |> Ecto.Changeset.change(cwd: folder, worktree: nil)
+    |> Ontic.Repo.update!()
+
+    seen = digest(hold)
+
+    assert {200, %{"card" => card, "folders" => [^folder], "conversation" => _}} =
+             call(:post, hold, "/source", %{digest: seen, read: []})
+
+    assert card =~ "Sell"
+
+    read = [%{read: "price.txt"}, %{read: "/etc/hosts"}]
+
+    assert {200, %{"files" => [%{"text" => price}, %{"text" => hosts}]}} =
+             call(:post, hold, "/source", %{digest: seen, read: read})
+
+    assert price =~ "A kite costs 12."
+    assert hosts == "/etc/hosts is not there, or it is not shown."
+
+    assert {409, _} = call(:post, hold, "/source", %{digest: "old"})
+    assert Asks.list("decision-" <> hold.ref) == []
+    refute_received {:asked, _}
+  end
+
   test "a card that changed or no longer waits takes none" do
     hold = card!("Kites", :work)
 
@@ -149,7 +179,9 @@ defmodule OnticWeb.Peer.CardAsksControllerTest do
     eventually(fn -> match?({200, %{"asks" => [%{"status" => "done"}]}}, call(:get, work)) end)
 
     for {hold, status} <- [{personal, 410}, {opened, 403}] do
-      for {got, body} <- [ask.(hold), call(:get, hold), call(:post, hold, "/stop")] do
+      source = call(:post, hold, "/source", %{digest: digests[hold.ref]})
+
+      for {got, body} <- [ask.(hold), source, call(:get, hold), call(:post, hold, "/stop")] do
         assert got == status
         refute inspect(body) =~ "Garden" or inspect(body) =~ "Larkspur"
       end

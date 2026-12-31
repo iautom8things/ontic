@@ -10,6 +10,10 @@ defmodule Ontic.Cards.Asks do
   (`Ontic.Cards.Reads`), at most three times, and then asks again. `Ontic.Cards.Place` says which
   login may answer.
 
+  A card of a linked machine that has no login for it is answered by one of this machine
+  (ontic.attention.linked_card_asks). The question is kept here. That machine gives what the
+  answer is read from (`source/2`), screened for secrets there.
+
   On a draft whose text can change, the answer can carry "changes", the new text of a field
   (ontic.attention.draft_asks). `Ontic.Holds.Draft.revise/5` saves it as a version, and only on
   the version they asked about. Otherwise the text is kept with the answer, for one tap of theirs.
@@ -29,6 +33,7 @@ defmodule Ontic.Cards.Asks do
   alias Ontic.Holds.Draft
   alias Ontic.House.Runner
   alias Ontic.{Harness, Repo, Secrets}
+  alias OnticWeb.Components.DraftText
   alias OnticWeb.Peer.OperatorController
   alias OnticWeb.ThreadLive.Home
 
@@ -106,7 +111,8 @@ defmodule Ontic.Cards.Asks do
   def list(card), do: Repo.all(from a in Ask, where: a.card == ^card, order_by: a.n)
 
   @doc """
-  Asks `question` about `row`, which has to wait on this machine. The answer comes later, on
+  Asks `question` about `row`, which waits on this machine, or on a linked one that has no login
+  for it. The answer comes later, on
   `topic/1`. `:domain` is what the owner picked for a card that has none
   (`Ontic.Cards.Place.of/2`), and `:by` who asks.
   """
@@ -141,9 +147,9 @@ defmodule Ontic.Cards.Asks do
     %Ask{
       card: row.id,
       n: last + 1,
-      hold_id: row.data[:hold] && row.data.hold.id,
+      hold_id: if(row.source != :peer, do: row.data[:hold] && row.data.hold.id),
       domain: place.domain,
-      digest: Remote.digest(OperatorController.detail(row)),
+      digest: if(row.source == :peer, do: row.data.digest, else: digest(row)),
       question: question,
       status: :thinking,
       harness: place.harness,
@@ -160,6 +166,8 @@ defmodule Ontic.Cards.Asks do
       {:error, _taken} -> {:error, "Another question about this card is still being answered."}
     end
   end
+
+  defp digest(row), do: Remote.digest(OperatorController.detail(row))
 
   defp start(ask, row, place) do
     case Task.Supervisor.start_child(@tasks, fn ->
@@ -213,8 +221,8 @@ defmodule Ontic.Cards.Asks do
 
     result =
       try do
-        with {:ok, input} <- input(ask, row, place),
-             {:ok, answer} <- round(input, Reads.open(place.folders), place, until, @rounds, []),
+        with {:ok, source, look} <- open(row, place),
+             {:ok, answer} <- round(input(ask, row, source), look, place, until, @rounds, []),
              {:ok, changes} <- changes(row, answer.changes),
              do: {:ok, [reply: answer.reply, reads: answer.reads] ++ change(ask, row, changes)}
       rescue
@@ -250,15 +258,18 @@ defmodule Ontic.Cards.Asks do
 
   defp changes(_row, _none), do: {:ok, %{}}
 
+  defp draft?(%Row{kind: :draft, source: :peer, data: data}),
+    do: data[:draft_asks?] == true and data[:signoff][:edits?] == true
+
   defp draft?(%Row{kind: :draft, data: %{hold: hold}}), do: Draft.edits?(hold)
   defp draft?(_row), do: false
 
   # `row` is the card as it was when they asked, so a later change of theirs is never written over.
   defp change(_ask, _row, changes) when changes == %{}, do: []
 
-  defp change(ask, %Row{data: %{hold: hold}}, changes) do
+  defp change(ask, row, changes) do
     if Repo.exists?(from a in Ask, where: a.id == ^ask.id and a.status == :thinking) do
-      case Draft.revise(hold.ref, actor(ask.asked_by), hold.revision, changes, by: :card) do
+      case revise(row, ask, changes) do
         {:ok, revised} ->
           :ok = Attention.broadcast()
           [changes: changes, revision: revised.revision]
@@ -267,12 +278,23 @@ defmodule Ontic.Cards.Asks do
           [changes: changes]
 
         {:error, reason} ->
-          [changes: changes, error: Home.message(reason)]
+          [changes: changes, error: why(row, reason)]
       end
     else
       []
     end
   end
+
+  defp revise(%Row{source: :peer, data: %{hold: hold} = data}, _ask, changes),
+    do: Remote.revise_draft(data.instance, data.remote_id, hold.revision, changes)
+
+  defp revise(%Row{data: %{hold: hold}}, ask, changes),
+    do: Draft.revise(hold.ref, actor(ask.asked_by), hold.revision, changes, by: :card)
+
+  defp why(%Row{source: :peer, data: data}, reason),
+    do: DraftText.why(reason, {data.instance, data.remote_id})
+
+  defp why(_row, reason), do: Home.message(reason)
 
   defp actor("peer:" <> peer), do: "ontic-peer-" <> peer
   defp actor(_owner), do: "ontic-user"
@@ -285,23 +307,88 @@ defmodule Ontic.Cards.Asks do
     told(ask.card)
   end
 
-  defp input(ask, row, place) do
-    with {:ok, card} <-
-           screened(Jason.encode!(card(row)), "Ontic could not check this card for secrets.") do
-      earlier =
-        for a <- list(row.id), a.status == :done, do: %{question: a.question, reply: a.reply}
+  defp input(ask, row, source) do
+    earlier =
+      for a <- list(row.id), a.status == :done, do: %{question: a.question, reply: a.reply}
 
-      {:ok,
-       %{
-         system: if(draft?(row), do: @system <> @draft, else: @system),
-         card: card,
-         conversation: conversation(place),
-         earlier: earlier,
-         question: ask.question,
-         files: []
-       }}
+    Map.merge(source, %{
+      system: if(draft?(row), do: @system <> @draft, else: @system),
+      earlier: earlier,
+      question: ask.question,
+      files: []
+    })
+  end
+
+  @doc """
+  What an answer about `row`, which waits here, is read from, for a linked machine whose login
+  gives it: the card, the end of its conversation and the folders, or the files that `read` names.
+  """
+  @spec source(Row.t(), [term()]) :: {:ok, map()} | {:error, String.t()}
+  def source(%Row{kind: kind}, _read) when kind not in @kinds,
+    do: {:error, "This card takes no questions."}
+
+  def source(%Row{} = row, read) do
+    case Place.source(row) do
+      {:ok, place} when read == [] ->
+        with {:ok, source, look} <- open(row, place),
+             do: {:ok, Map.put(source, :folders, look.folders)}
+
+      {:ok, place} ->
+        {:ok, files} = look(place.folders).run.(Enum.take(read, @reads))
+        {:ok, %{files: files}}
+
+      {:pick, _domains} ->
+        {:error, "Ontic cannot tell whether this is work or personal."}
+
+      error ->
+        error
     end
   end
+
+  # What the model starts from, and how it sees files: here, or on the machine that holds the card.
+  defp open(%Row{source: :peer} = row, _place) do
+    with {:ok, %{"card" => card} = source} when is_binary(card) <- Remote.card_source(row) do
+      folders = for folder <- List.wrap(source["folders"]), is_binary(folder), do: folder
+      talk = if is_binary(source["conversation"]), do: source["conversation"]
+      look = %{folders: folders, run: &there(row, &1)}
+      {:ok, %{card: card, conversation: talk}, look}
+    else
+      other -> {:error, away(row, other)}
+    end
+  end
+
+  defp open(row, place) do
+    with {:ok, card} <-
+           screened(Jason.encode!(card(row)), "Ontic could not check this card for secrets."),
+         do: {:ok, %{card: card, conversation: conversation(place)}, look(place.folders)}
+  end
+
+  defp look(folders) do
+    spaces = Reads.open(folders)
+
+    %{
+      folders: Enum.map(spaces, & &1.root),
+      run: fn read -> {:ok, Enum.map(read, &Reads.run(&1, spaces))} end
+    }
+  end
+
+  defp there(row, read) do
+    with {:ok, %{"files" => files}} when is_list(files) <- Remote.card_source(row, read) do
+      {:ok,
+       for(
+         %{"said" => said, "text" => text} when is_binary(said) and is_binary(text) <- files,
+         do: %{said: said, text: text}
+       )}
+    else
+      other -> {:error, away(row, other)}
+    end
+  end
+
+  defp away(_row, {:error, {:refused, words}}) when is_binary(words), do: words
+  defp away(_row, {:error, :gone}), do: "This card no longer waits."
+
+  defp away(row, _other),
+    do: "#{row.data.instance} did not send what the card is about. Ask again."
 
   # Where a message of the other domain goes is for the owner alone.
   defp card(%Row{kind: :cross_domain, data: %{hold: hold}} = row) do
@@ -316,38 +403,31 @@ defmodule Ontic.Cards.Asks do
     if draft?(row), do: Map.put(card, :texts, Draft.texts(row.data.hold)), else: card
   end
 
-  defp conversation(%Place{session: nil}), do: nil
+  defp conversation(%{session: nil}), do: nil
 
-  defp conversation(%Place{session: session, domain: domain}) do
+  defp conversation(%{session: session, domain: domain}) do
     case Handoff.carry(session, domain, false) do
       nil -> "Ontic could not read the conversation."
       lines -> Enum.join(lines, "\n")
     end
   end
 
-  defp round(input, spaces, place, until, left, said) do
+  defp round(input, look, place, until, left, said) do
     input =
       Map.merge(input, %{
-        folders: Enum.map(spaces, & &1.root),
-        reads_left: if(spaces == [], do: 0, else: left)
+        folders: look.folders,
+        reads_left: if(look.folders == [], do: 0, else: left)
       })
 
     with {:ok, answer} <- run(input, place, until) do
       changes = answer["changes"]
 
       case answer do
-        %{"read" => [_ | _] = wanted} when left > 0 and spaces != [] ->
-          results = wanted |> Enum.take(@reads) |> Enum.map(&Reads.run(&1, spaces))
-          files = fit(input.files ++ results)
-
-          round(
-            %{input | files: files},
-            spaces,
-            place,
-            until,
-            left - 1,
-            said ++ Enum.map(results, & &1.said)
-          )
+        %{"read" => [_ | _] = wanted} when left > 0 and look.folders != [] ->
+          with {:ok, results} <- look.run.(Enum.take(wanted, @reads)) do
+            input = %{input | files: fit(input.files ++ results)}
+            round(input, look, place, until, left - 1, said ++ Enum.map(results, & &1.said))
+          end
 
         %{"reply" => reply}
         when is_binary(reply) and (reply != "" or (is_map(changes) and changes != %{})) ->

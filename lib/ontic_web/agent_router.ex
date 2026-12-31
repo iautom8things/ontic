@@ -93,6 +93,7 @@ defmodule OnticWeb.AgentRouter do
     get "/operator/approvals/:kind/:id/asks", CardAsksController, :index, log: false
     post "/operator/approvals/:kind/:id/asks", CardAsksController, :create, log: false
     post "/operator/approvals/:kind/:id/asks/stop", CardAsksController, :stop, log: false
+    post "/operator/approvals/:kind/:id/asks/source", CardAsksController, :source, log: false
 
     # The owner changes a draft that waits here (ontic.attention.linked_draft_edit).
     get "/operator/approvals/draft/:id/versions", DraftController, :versions, log: false

@@ -14,6 +14,8 @@ defmodule OnticWeb.Components.CardChat do
   It draws the same on Home, in the dialog of a count and beside a thread. A page passes the card
   as `chat`, from `for_row/1` or `for_hold/2`, and handles nothing: the component asks, waits for
   the answer and follows what other pages ask, of a linked machine's card through that machine.
+  When that machine has no login for the card and this one has, the questions stay here
+  (ontic.attention.linked_card_asks).
   """
   use OnticWeb, :live_component
 
@@ -41,6 +43,8 @@ defmodule OnticWeb.Components.CardChat do
           kind: atom(),
           name: String.t() | nil,
           remote: Row.t() | nil,
+          # The linked machine that answers, nil when this one does.
+          there: Row.t() | nil,
           row: Row.t(),
           off: String.t() | nil,
           talks?: boolean(),
@@ -86,6 +90,7 @@ defmodule OnticWeb.Components.CardChat do
       kind: row.kind,
       name: row.who[:name],
       remote: remote,
+      there: remote,
       row: row,
       off: remote && named(remote.data[:asks_off], remote),
       from: remote && remote.data[:instance],
@@ -141,13 +146,23 @@ defmodule OnticWeb.Components.CardChat do
 
   @doc """
   Why nobody may answer a question about each of these chats, by card. A card of this machine is
-  looked at here, all of a page in one go, and a linked machine said it with its card.
+  looked at here, all of a page in one go. A linked machine said it with its card, and then a
+  login of this machine may still answer.
   """
   @spec off([chat()]) :: %{String.t() => String.t() | nil}
   def off(chats) do
     {here, linked} = Enum.split_with(chats, &(&1.remote == nil))
-    Map.merge(Place.nobody(Enum.map(here, & &1.row)), Map.new(linked, &{&1.card, &1.off}))
+
+    answers =
+      Place.answers(for %{off: "" <> _} = chat <- linked, domain = domain(chat), do: domain)
+
+    here = here |> Enum.map(& &1.row) |> Place.nobody()
+
+    here = Map.new(here, fn {card, {why, _domain}} -> {card, why} end)
+    Map.merge(here, Map.new(linked, &{&1.card, if(domain(&1) not in answers, do: &1.off)}))
   end
+
+  defp domain(%{remote: %Row{data: data}}), do: data[:asks_domain]
 
   @impl Phoenix.LiveComponent
   def mount(socket) do
@@ -168,26 +183,32 @@ defmodule OnticWeb.Components.CardChat do
   # The cards of a page come together, so they are looked at together.
   @impl Phoenix.LiveComponent
   def update_many(all) do
-    fresh = for {%{chat: chat}, %{assigns: now}} <- all, not is_map_key(now, :chat), do: chat
-    why = off(fresh)
+    why =
+      off(
+        for {%{chat: chat}, %{assigns: now}} <- all,
+            chat.remote != nil or not is_map_key(now, :chat),
+            do: chat
+      )
 
     for {assigns, socket} <- all do
-      socket =
+      {assigns, socket} =
         case assigns do
-          %{chat: %{remote: nil, card: card}} when is_map_key(why, card) ->
-            assign(socket, off: why[card])
-
-          %{chat: %{remote: %Row{}, off: off}} ->
-            assign(socket, off: off)
+          %{chat: %{remote: remote, card: card} = chat}
+          when remote != nil or is_map_key(why, card) ->
+            {%{assigns | chat: answered(chat, why[card])}, assign(socket, off: why[card])}
 
           _known ->
-            socket
+            {assigns, socket}
         end
 
       {:ok, socket} = change(assigns, socket)
       socket
     end
   end
+
+  # Its own machine has no login for it and this one has, so the questions are asked and kept here.
+  defp answered(%{off: "" <> _} = chat, nil), do: %{chat | there: nil}
+  defp answered(chat, _why), do: %{chat | there: chat.remote}
 
   defp change(%{changed: true}, socket) do
     %{assigns: %{chat: chat, asks: asks}} = socket = read(socket)
@@ -205,17 +226,17 @@ defmodule OnticWeb.Components.CardChat do
     # A draft has no field to open here, so what was asked about it is open from the start.
     case socket.assigns do
       # An answer that another page asked for made this version.
-      %{loaded?: true, chat: %{remote: nil, draft: %{revision: now}}}
+      %{loaded?: true, chat: %{there: nil, draft: %{revision: now}}}
       when now != had.draft.revision ->
         {:ok, read(socket)}
 
       %{loaded?: true} ->
         {:ok, socket}
 
-      %{chat: %{remote: nil, draft: nil}} ->
+      %{chat: %{there: nil, draft: nil}} ->
         {:ok, socket |> assign(loaded?: true) |> read()}
 
-      %{chat: %{remote: nil}} ->
+      %{chat: %{there: nil}} ->
         {:ok, socket |> assign(loaded?: true) |> read() |> open()}
 
       %{chat: %{draft: %{}}} ->
@@ -229,8 +250,10 @@ defmodule OnticWeb.Components.CardChat do
   defp open(socket), do: socket |> assign(open?: true) |> follow()
 
   @impl Phoenix.LiveComponent
-  def handle_event("open", _params, %{assigns: %{chat: chat}} = socket),
-    do: {:noreply, socket |> assign(off: off([chat])[chat.card]) |> open()}
+  def handle_event("open", _params, %{assigns: %{chat: chat}} = socket) do
+    off = off([chat])[chat.card]
+    {:noreply, socket |> assign(off: off, chat: answered(chat, off)) |> open()}
+  end
 
   def handle_event("shut", _params, socket),
     do:
@@ -293,22 +316,23 @@ defmodule OnticWeb.Components.CardChat do
     |> start_async({:act, act}, fn -> {take(chat, act, actor), asks(chat)} end)
   end
 
-  defp act(%{assigns: %{chat: %{remote: nil} = chat}} = socket, act),
-    do: socket |> done(act, run(chat, act)) |> read() |> follow()
+  defp act(%{assigns: %{chat: %{remote: remote, there: nil} = chat}} = socket, act)
+       when remote == nil or act == :stop or elem(act, 0) != :send,
+       do: socket |> done(act, run(chat, act)) |> read() |> follow()
 
-  defp act(%{assigns: %{chat: %{remote: row} = chat}} = socket, act) do
+  defp act(%{assigns: %{chat: chat}} = socket, act) do
     busy = if is_tuple(act), do: elem(act, 0), else: act
 
     socket
     |> assign(busy: busy, problem: nil, sent: nil)
-    |> start_async({:act, act}, fn -> {run(chat, act), remote_asks(row)} end)
+    |> start_async({:act, act}, fn -> {run(chat, act), asks(chat)} end)
   end
 
   defp run(chat, {:ask, question, domain}), do: ask(chat, question, domain)
   defp run(chat, {:send, text}), do: tell(chat, String.trim(text))
-  defp run(%{remote: nil, card: card}, :stop), do: Asks.stop(card)
+  defp run(%{there: nil, card: card}, :stop), do: Asks.stop(card)
 
-  defp run(%{remote: row}, :stop),
+  defp run(%{there: row}, :stop),
     do: with({:error, why} <- Remote.stop_card_ask(row), do: {:error, words(why, row)})
 
   defp done(socket, _act, {:error, words}), do: assign(socket, problem: words, sent: nil)
@@ -332,8 +356,8 @@ defmodule OnticWeb.Components.CardChat do
     end
   end
 
-  defp asks(%{remote: nil, card: card}), do: Asks.list(card)
-  defp asks(%{remote: row}), do: remote_asks(row)
+  defp asks(%{there: nil, card: card}), do: Asks.list(card)
+  defp asks(%{there: row}), do: remote_asks(row)
 
   # The browser lets go of the words once it reads here that they went, and not before.
   defp went(%{assigns: %{went: {n, _before}}} = socket, words),
@@ -341,10 +365,10 @@ defmodule OnticWeb.Components.CardChat do
 
   ## The questions
 
-  defp ask(%{remote: nil, card: card}, question, domain) do
+  defp ask(%{there: nil, remote: remote, card: card}, question, domain) do
     domain = Enum.find([:work, :personal], &(to_string(&1) == domain))
 
-    with %Row{} = row <- Asks.waiting(card),
+    with %Row{} = row <- remote || Asks.waiting(card),
          {:ok, _ask} <- Asks.ask(row, question, domain: domain) do
       :ok
     else
@@ -353,7 +377,7 @@ defmodule OnticWeb.Components.CardChat do
     end
   end
 
-  defp ask(%{remote: row}, question, domain) do
+  defp ask(%{there: row}, question, domain) do
     case Remote.ask_card(row, question, domain) do
       {:ok, _ask} -> :ok
       {:pick, domains} -> {:pick, domains}
@@ -387,7 +411,7 @@ defmodule OnticWeb.Components.CardChat do
 
   # A draft's questions are open on every page that draws it, so those listen only while an
   # answer is on its way.
-  defp follow(%{assigns: %{chat: %{remote: nil} = chat, asks: asks, myself: myself}} = socket) do
+  defp follow(%{assigns: %{chat: %{there: nil} = chat, asks: asks, myself: myself}} = socket) do
     view = self()
     card = chat.card
 
@@ -400,7 +424,7 @@ defmodule OnticWeb.Components.CardChat do
   end
 
   # A linked machine is asked once on opening, and then only while an answer is on its way.
-  defp follow(%{assigns: %{chat: %{remote: row}, asks: asks, loaded?: loaded?}} = socket) do
+  defp follow(%{assigns: %{chat: %{there: row}, asks: asks, loaded?: loaded?}} = socket) do
     if connected?(socket) and (not loaded? or thinking?(asks)) do
       socket
       |> assign(loaded?: true)

@@ -52,6 +52,7 @@
 1 GET /peer/v1/operator/approvals/:kind/:id/asks
 1 POST /peer/v1/operator/approvals/:kind/:id/asks
 1 POST /peer/v1/operator/approvals/:kind/:id/asks/stop
+6 POST /peer/v1/operator/approvals/:kind/:id/asks/source
 1 POST /peer/v1/operator/approvals/draft/:id/revise
 1 GET /peer/v1/operator/approvals/draft/:id/versions
 1 POST /peer/v1/operator/backfill/sessions

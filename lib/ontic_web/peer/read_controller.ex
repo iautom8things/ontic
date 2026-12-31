@@ -1172,8 +1172,13 @@ defmodule OnticWeb.Peer.ReadController do
   defp unanswered(items, rows) do
     why = rows |> Enum.filter(&takes_questions?/1) |> Place.nobody()
 
-    for item <- items,
-        do: if(words = why[item["id"]], do: Map.put(item, "asks_off", words), else: item)
+    for item <- items do
+      case why[item["id"]] do
+        nil -> item
+        {words, nil} -> Map.put(item, "asks_off", words)
+        {words, domain} -> Map.merge(item, %{"asks_off" => words, "asks_domain" => domain})
+      end
+    end
   end
 
   defp takes_questions?(%{data: %{hold: %Hold{status: status}}}) when status != :pending,
