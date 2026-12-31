@@ -353,6 +353,7 @@ defmodule OnticWeb.Peer.ReadController do
         "event_direct" => true,
         "usage" => true,
         "project_edit" => true,
+        "project_autonomy" => true,
         "project_uploads" => true,
         "project_work" => true,
         "project_worktrees" => true,
