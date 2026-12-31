@@ -9,7 +9,7 @@ defmodule OnticWeb.LinkedProjectEdit do
   A save carries the changed fields alone, each with what it was. One that changed there meanwhile
   is `stale`, and then nothing is saved.
   """
-  alias Ontic.Fleet.Store
+  alias Ontic.Fleet.{Reach, Store}
   alias Ontic.{Handover, Projects}
   alias Ontic.Projects.Project
   alias OnticWeb.{LinkedAsk, LinkedProjects}
@@ -256,7 +256,10 @@ defmodule OnticWeb.LinkedProjectEdit do
   defp older(name) do
     with %{status: :online, snapshot: snapshot} <- Store.get(name),
          false <- get_in(snapshot, ["capabilities", "project_edit"]) == true do
-      "#{name} runs an older Ontic, so its projects cannot be changed from here. Update it there."
+      Reach.no_acts(
+        name,
+        "#{name} runs an older Ontic, so its projects cannot be changed from here. Update it there."
+      )
     else
       _new_or_away -> nil
     end

@@ -97,6 +97,16 @@ defmodule Ontic.Fleet.Store do
   defp counted(%{line: true} = peer), do: %{peer | enabled: true}
   defp counted(peer), do: peer
 
+  @doc """
+  Whether the peer named `name`, or `peer` itself, is read over the stream it holds open here and
+  takes no act that way, so the pages offer none (ontic.platform.line_requests).
+  """
+  @spec reads_only?(String.t() | map()) :: boolean()
+  def reads_only?(name) when is_binary(name),
+    do: safe_match(@fleet, {{scope(), name}, %{line: :"$1"}}) == [[true]]
+
+  def reads_only?(peer), do: peer[:line] == true
+
   @doc "The domains that the entry of the peer named `name` has here, without its snapshot, or nil."
   @spec domains(String.t()) :: [:work | :personal] | nil
   def domains(name) do

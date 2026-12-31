@@ -22,6 +22,7 @@ defmodule OnticWeb.RailTriage do
 
   alias Ontic.{Agents, Attention, Threads, Workers}
   alias Ontic.Agents.Agent
+  alias Ontic.Fleet.Store
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
   alias OnticWeb.Live.Shell
@@ -38,18 +39,24 @@ defmodule OnticWeb.RailTriage do
   @doc "What a row offers, from its presence, its kind and where it runs."
   @spec for_row(map()) :: [action()]
   def for_row(%{offline: true}), do: []
-  def for_row(%{tuck: :snoozed}), do: [:wake]
-  def for_row(%{tuck: :settled}), do: [:unsettle]
 
-  def for_row(%{ref: ref, presence: :stuck} = row) when is_binary(ref),
+  def for_row(row) do
+    name = row[:instance]
+    if is_binary(name) and Store.reads_only?(name), do: [], else: acts(row)
+  end
+
+  defp acts(%{tuck: :snoozed}), do: [:wake]
+  defp acts(%{tuck: :settled}), do: [:unsettle]
+
+  defp acts(%{ref: ref, presence: :stuck} = row) when is_binary(ref),
     do: if(row[:dismiss?] == false, do: [:retry], else: [:dismiss, :retry])
 
   # A chat there takes both or neither.
-  def for_row(%{instance: name, ref: nil, presence: :stuck} = row) when is_binary(name),
+  defp acts(%{instance: name, ref: nil, presence: :stuck} = row) when is_binary(name),
     do: if(row[:dismiss?] == true, do: [:dismiss, :retry], else: [])
 
-  def for_row(%{presence: :stuck}), do: [:dismiss, :retry]
-  def for_row(_row), do: []
+  defp acts(%{presence: :stuck}), do: [:dismiss, :retry]
+  defp acts(_row), do: []
 
   attr :row, :map, required: true
   attr :dom, :string, required: true, doc: "the id of the row's link"

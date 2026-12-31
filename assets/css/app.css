@@ -3787,6 +3787,9 @@ a[data-thread-row]:has(.o-skyline) {
 }
 
 html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
+/* A card of a machine that is only read: what cannot be pressed there is not shown. */
+.o-reads-only .o-own-words,
+.o-reads-only:not([data-choices]) button:disabled { display: none; }
 
 @media (width >= 47.5625rem) {
   .o-triage-row:has(> .o-row-actions) { --row-acts: var(--o-sp-6); }
@@ -4470,7 +4473,8 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   container: workbench / size;
 }
 
-.o-workbench-item > section {
+.o-workbench-item > section,
+.o-workbench-item > .o-reads-only > section {
   max-width: none;
   overflow: clip;
   border: 0;
@@ -4489,7 +4493,8 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   background: var(--o-raised);
 }
 
-.o-workbench-item > section > [id$="-controls"] {
+.o-workbench-item > section > [id$="-controls"],
+.o-workbench-item > .o-reads-only > section > [id$="-controls"] {
   margin-inline: 0;
 }
 

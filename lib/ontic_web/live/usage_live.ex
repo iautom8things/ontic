@@ -120,7 +120,8 @@ defmodule OnticWeb.UsageLive do
 
     notes =
       for %{status: :online, name: name} <- old, into: %{} do
-        {name, "#{name} needs an update before its limits can be refreshed from here."}
+        older = "#{name} needs an update before its limits can be refreshed from here."
+        {name, Ontic.Fleet.Reach.no_acts(name, older)}
       end
 
     for %{status: :online, name: name} <- able, reduce: assign(socket, :measured, notes) do

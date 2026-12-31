@@ -3,7 +3,7 @@ defmodule OnticWeb.LinkedAsk do
   A question of the owner's page to one linked machine, and its answer. `OnticWeb.LinkedSchedules`
   and `OnticWeb.LinkedSubscriptions` ask this way, each machine on its own.
   """
-  alias Ontic.Fleet.{Answer, Peer, Shown}
+  alias Ontic.Fleet.{Answer, Peer, Reach, Shown}
   alias Ontic.Instances
 
   @wait_ms to_timeout(second: 5)
@@ -33,7 +33,7 @@ defmodule OnticWeb.LinkedAsk do
 
   defp silent(%{status: :online} = peer, capability, _what, older) do
     if get_in(peer, [:snapshot, "capabilities", capability]) != true,
-      do: older(peer.name, older)
+      do: Reach.no_acts(peer.name, older(peer.name, older))
   end
 
   defp silent(%{name: name}, _capability, what, _older), do: away(name, what)

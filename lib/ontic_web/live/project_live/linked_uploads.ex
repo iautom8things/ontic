@@ -9,7 +9,7 @@ defmodule OnticWeb.ProjectLive.LinkedUploads do
   import Phoenix.Component, only: [assign: 2, update: 3]
   import Phoenix.LiveView
 
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Reach, Remote, Store}
   alias OnticWeb.LinkedAsk
 
   def allow(socket) do
@@ -35,7 +35,10 @@ defmodule OnticWeb.ProjectLive.LinkedUploads do
         nil
 
       %{status: :online} ->
-        "#{name} runs an older Ontic, so it takes no files from here. Update it there."
+        Reach.no_acts(
+          name,
+          "#{name} runs an older Ontic, so it takes no files from here. Update it there."
+        )
 
       _away ->
         LinkedAsk.undone(name, :offline)

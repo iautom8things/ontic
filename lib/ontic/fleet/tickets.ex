@@ -10,7 +10,7 @@ defmodule Ontic.Fleet.Tickets do
   holds is dropped here too.
   """
   alias Ontic.{Bw, Instances}
-  alias Ontic.Fleet.{Answer, Line, Peer, Shown, Store}
+  alias Ontic.Fleet.{Answer, Line, Peer, Reach, Shown, Store}
 
   @paths %{
     "tickets" => "/peer/v1/operator/tickets",
@@ -331,14 +331,22 @@ defmodule Ontic.Fleet.Tickets do
   end
 
   def no_changes(%{machine: name}),
-    do: "#{name} runs an older Ontic, which takes no changes from here. Update it there."
+    do:
+      Reach.no_acts(
+        name,
+        "#{name} runs an older Ontic, which takes no changes from here. Update it there."
+      )
 
   @doc "Why `board` cannot be synced from here, or nil when it can."
   @spec no_sync(board()) :: String.t() | nil
   def no_sync(%{syncs?: true}), do: nil
 
   def no_sync(%{machine: name, way: :direct}),
-    do: "#{name} runs an older Ontic, so sync this board there. Update it to do it from here."
+    do:
+      Reach.no_acts(
+        name,
+        "#{name} runs an older Ontic, so sync this board there. Update it to do it from here."
+      )
 
   def no_sync(%{machine: name}),
     do:

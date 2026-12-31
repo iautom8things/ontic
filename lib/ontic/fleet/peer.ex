@@ -77,6 +77,13 @@ defmodule Ontic.Fleet.Peer do
   # Words for those that are too many. Past these a call hears nothing and runs into its own end.
   @max_refusals 8
   @answer_ms to_timeout(second: 30)
+  # What a machine says it takes from the owner's pages here that changes something there.
+  @acts ~w(row_acts worker_pins owner_edits home_actions clear_stale raise_limit flags draft_asks
+           snooze own_words approval_notes card_asks diagnose schedule_edits project_edit
+           project_autonomy project_uploads project_archive ticket_changes handover
+           handover_grade handover_digest start_ids start_places start_host start_branch
+           start_effort page_places pr_watch_form eval_changes eval_sweeps updates machine_check
+           measure_limits shared_files)
   # A pause between two tries to connect, and the time a slow snapshot may take.
   @away_s 180
   @busy_ms 2_000
@@ -890,8 +897,10 @@ defmodule Ontic.Fleet.Peer do
 
   defp down(why), do: "Its Ontic could not be read: #{Ontic.Reason.connection(why)}."
 
-  defp fetched(state, {:ok, snapshot, etag, rest}),
-    do: fetched(%{state | rest: rest}, snapshot, etag, false)
+  defp fetched(state, {:ok, snapshot, etag, rest}) do
+    snapshot = if line?(state), do: without_acts(snapshot), else: snapshot
+    fetched(%{state | rest: rest}, snapshot, etag, false)
+  end
 
   defp fetched(%{last: {etag, snapshot}} = state, {:same, now}),
     do: fetched(state, Map.merge(snapshot, now), etag, true)
@@ -959,6 +968,12 @@ defmodule Ontic.Fleet.Peer do
     state = %{state | artifacts?: false}
     if state.again?, do: {:noreply, fetch(state)}, else: {:noreply, state}
   end
+
+  # Its line carries reads alone, so no page here offers what it would take from a tap.
+  defp without_acts(%{"capabilities" => %{} = can} = snapshot),
+    do: %{snapshot | "capabilities" => Map.drop(can, @acts)}
+
+  defp without_acts(snapshot), do: snapshot
 
   defp still?(%{status: :online, snapshot: %{} = kept}, snapshot),
     do: Map.drop(kept, moving()) == Map.drop(snapshot, moving())

@@ -496,6 +496,10 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         quote: if(message?, do: quote_params(assigns.ctx)),
         entity: assigns.ctx[:entity],
         message?: message?,
+        reads_only?: Map.get(assigns.thread || %{}, :reads_only?) == true,
+        closed?:
+          Map.get(assigns.thread || %{}, :shared?) == true or
+            Map.get(assigns.thread || %{}, :reads_only?) == true,
         reference: message? && reference_path(assigns.ctx, %{slug: assigns.slug})
       )
 
@@ -543,7 +547,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         Copy id
       </:item>
       <:item
-        :if={@message?}
+        :if={@message? and !@reads_only?}
         id="msg-ctx-quote"
         separated={@entity != nil or @ctx[:image] != nil}
         icon="hero-chat-bubble-bottom-center-text-mini"
@@ -592,7 +596,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         Send to another agent
       </:item>
       <:item
-        :if={@message? and match?(%{kind: :chat}, @thread) and !Map.get(@thread, :shared?)}
+        :if={@message? and match?(%{kind: :chat}, @thread) and !@closed?}
         id="msg-ctx-side"
         icon="hero-chat-bubble-left-right-mini"
         on_pick={
@@ -605,7 +609,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         Ask in side chat
       </:item>
       <:item
-        :if={@message? and match?(%{project: %{}}, @thread) and !Map.get(@thread, :shared?)}
+        :if={@message? and match?(%{project: %{}}, @thread) and !@closed?}
         id="msg-ctx-decision"
         icon="hero-check-circle-mini"
         on_pick={JS.push("msg_ctx_pick", value: %{do: "decision"})}
