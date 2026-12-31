@@ -533,6 +533,48 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
              for(%{"type" => "system"} = l <- page["entries"], do: l)
   end
 
+  @tag spec: "ontic.web.threads.req.linked_pull_requests"
+  test "a page says where the card of a watched pull request stands", c do
+    watch = Ecto.UUID.generate()
+    at = &DateTime.to_iso8601(DateTime.add(@start, 60 + &1, :minute))
+
+    wake = """
+    [Ontic: Triage PM, session #{Ecto.UUID.generate()}, sent this with pr.watch. Not from Owner.]
+
+    PR watch: Acme/Crane#7 (state: open). Checks failed on its latest commit.
+    """
+
+    {harness_id, pointer} =
+      [
+        prompt("Start", at.(0)),
+        thinks_and_calls("t-1", "Go.", "p-1", "mcp__ontic__pr_watch", %{}, at.(1)),
+        result("p-1", Jason.encode!(%{watch: %{id: watch}}), at.(1)),
+        said("a-1", "I watch it.", at.(2)),
+        prompt(wake, at.(3)),
+        said("a-2", "I look.", at.(4))
+      ]
+      |> write!()
+
+    session!(c, 1, ["Start"])
+    |> Ecto.Changeset.change(harness_session_id: harness_id, pointer: pointer)
+    |> Repo.update!()
+
+    entries = ask(c, "")["entries"]
+    after! = fn type -> Enum.at(entries, Enum.find_index(entries, &(&1["type"] == type)) + 1) end
+
+    assert %{"type" => "pull_request", "watch" => ^watch} = after!.("run")
+
+    assert %{"type" => "pull_request", "repo" => "acme/crane", "number" => 7} = after!.("sent")
+
+    # A link that sees an opened project alone hears of neither.
+    {page, _state, _id} =
+      c.thread.id |> Thread.load() |> Remote.page(only: :personal, opened: true)
+
+    page = Remote.opened_json("page", page)
+    assert page["entries"] != []
+    refute Enum.any?(page["entries"], &(&1["type"] == "pull_request"))
+  end
+
   defp waits!(session, kind, words) do
     n = System.unique_integer([:positive])
 

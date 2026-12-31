@@ -773,7 +773,7 @@ defmodule OnticWeb.Peer.OperatorController do
         {state, changed} =
           case status do
             :running -> {Entries.open_turn(s.state), []}
-            ended when ended in [:idle, :ended] -> RemoteThread.finish(s.state)
+            ended when ended in [:idle, :ended] -> RemoteThread.finish(s.state, id)
             _other -> {s.state, []}
           end
 
@@ -815,7 +815,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
         case Entries.sent_prompt(row.message_id, row.text, DateTime.utc_now(), sender) do
           nil -> follow(conn, s)
-          entry -> emit_entries(conn, s, RemoteThread.entry_json(entry))
+          entry -> emit_entries(conn, s, RemoteThread.json(entry, id))
         end
 
       {:thread, _topic, {:said, entry}} ->

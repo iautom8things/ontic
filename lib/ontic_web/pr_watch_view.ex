@@ -609,6 +609,21 @@ defmodule OnticWeb.PrWatchView do
   end
 
   @doc """
+  The pull requests that the linked machine `instance` watches, from its snapshot, as its own
+  threads name them: by that machine's id of the watch.
+  """
+  @spec linked(String.t(), DomainFocus.focus()) :: [map()]
+  def linked(instance, focus) do
+    now = DateTime.utc_now()
+
+    for group <- instance |> Ontic.Fleet.Store.get() |> List.wrap() |> Remote.pr_watches(),
+        Remote.in_focus?(group.domain, focus) do
+      group = from_remote_group(group, now)
+      %{group | id: group.primary_watch.remote_id}
+    end
+  end
+
+  @doc """
   Loads unified active/paused/errored PR watch rows for a single project:
   watches on the project's repository, its lead agent, its open threads,
   and its workers, grouped and deduplicated by unique PR.
