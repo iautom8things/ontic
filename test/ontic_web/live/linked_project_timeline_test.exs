@@ -94,7 +94,7 @@ defmodule OnticWeb.LinkedProjectTimelineTest do
             [
               entry(1, "2026-12-04T12:00:00.000001Z", %{"action" => "confirmed", "by" => "owner"}),
               entry(2, "2026-11-20T12:00:00Z", %{"kind" => "decision"}),
-              %{"id" => "tl-c-9", "kind" => "of-a-newer-ontic", "statement" => "x"}
+              entry(9, "2026-11-19T12:00:00Z", %{"kind" => "of-a-newer-ontic"})
             ] ++ old,
           "visit" => "2026-11-30T12:00:00Z",
           "more" => count == "40"
@@ -113,8 +113,8 @@ defmodule OnticWeb.LinkedProjectTimelineTest do
     assert has_element?(view, "#tl-c-1", "You confirmed")
     assert has_element?(view, "#tl-c-1", "The gate opens at 1")
     assert has_element?(view, "#timeline-visit", "You were here")
-    # No fact of that machine opens a page here.
-    refute has_element?(view, "#timeline a")
+    # A fact that only that machine has opens beside the tab.
+    assert has_element?(view, "#tl-c-1 a[href='#{@page}?tab=timeline&fact=f-annex1']")
 
     view |> element("#timeline-earlier") |> render_click()
     settle(view)
@@ -189,7 +189,7 @@ defmodule OnticWeb.LinkedProjectTimelineTest do
   test "an older Ontic is named and not asked", %{conn: conn} do
     annex!(caps: [], answer: fn _count -> %{} end)
     view = open!(conn, @page <> "?tab=timeline")
-    assert has_element?(view, "#linked-timeline-silent", "annex")
+    assert has_element?(view, "#linked-timeline-silent", "so its Timeline entries are not shown.")
     refute_received {:asked, _count}
   end
 

@@ -48,7 +48,11 @@ defmodule OnticWeb.ProjectLive.Timeline do
   attr :base, :string,
     default: nil,
     doc:
-      "the project's page, where an entry opens its fact. Without it one opens in Memory, when `here` is its ref on this machine."
+      "the project's page, where an entry opens its fact. Without it one opens in Memory when `here` is its ref on this machine."
+
+  attr :there, :any,
+    default: nil,
+    doc: "the page that opens a ref of the linked machine, for an entry that is only there"
 
   def list(assigns) do
     ~H"""
@@ -92,7 +96,14 @@ defmodule OnticWeb.ProjectLive.Timeline do
             >
               <.change entry={entry} />
             </.link>
-            <div :if={!entry.here} class={line()}><.change entry={entry} /></div>
+            <.link
+              :if={!entry.here}
+              patch={@there.(entry.ref)}
+              data-fact-ref={entry.ref}
+              class={[line(), "hover:bg-hover"]}
+            >
+              <.change entry={entry} />
+            </.link>
         <% end %>
       </li>
     </ol>

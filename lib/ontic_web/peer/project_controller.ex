@@ -23,6 +23,10 @@ defmodule OnticWeb.Peer.ProjectController do
     * `GET /peer/v1/operator/projects/:slug/archived` - its archived threads.
     * `GET /peer/v1/operator/projects/:slug/timeline` - the newest `count` changes of its facts
       (ontic.web.project.req.linked_timeline).
+    * `GET /peer/v1/operator/projects/:slug/truth` - its brief and map, and with a `date` its facts
+      of that day or, with `view` changes, what changed since
+      (ontic.web.project.req.linked_truth).
+    * `GET /peer/v1/operator/projects/:slug/fact` - the fact `ref` with its sources.
 
     * `GET /peer/v1/operator/projects/:slug/sources` - one page of its sources, and
       `/sources/:id` the file of one, piece by piece (ontic.web.project.req.linked_sources).
@@ -31,7 +35,8 @@ defmodule OnticWeb.Peer.ProjectController do
       sources, and one link of the owner (ontic.web.project.req.linked_accounts).
 
   A project that the link may not see reads as one that is not here.
-  `OnticWeb.LinkedProjects`, `OnticWeb.LinkedProjectEdit` and `OnticWeb.LinkedWorktrees` answer.
+  `OnticWeb.LinkedProjects`, `OnticWeb.LinkedProjectEdit`, `OnticWeb.LinkedTruth` and
+  `OnticWeb.LinkedWorktrees` answer.
   """
   use OnticWeb, :controller
 
@@ -39,7 +44,7 @@ defmodule OnticWeb.Peer.ProjectController do
 
   alias Ontic.Uploads
   alias OnticWeb.{LinkedAccounts, LinkedArchive, LinkedMemory, LinkedProjectEdit}
-  alias OnticWeb.{LinkedProjects, LinkedSources, LinkedTimeline, LinkedWorktrees}
+  alias OnticWeb.{LinkedProjects, LinkedSources, LinkedTimeline, LinkedTruth, LinkedWorktrees}
   alias OnticWeb.Peer.{Body, Piece}
 
   def edit(conn, %{"slug" => slug}),
@@ -133,6 +138,13 @@ defmodule OnticWeb.Peer.ProjectController do
   def timeline(conn, %{"slug" => slug} = params),
     do:
       answer(conn, slug, LinkedTimeline.answer(slug, params["count"], conn.assigns.peer_domains))
+
+  def truth(conn, %{"slug" => slug} = params),
+    do: answer(conn, slug, LinkedTruth.answer(slug, params, conn.assigns.peer_domains))
+
+  def fact(conn, %{"slug" => slug} = params),
+    do:
+      answer(conn, slug, LinkedTruth.answer_fact(slug, params["ref"], conn.assigns.peer_domains))
 
   defp answer(conn, _slug, {:ok, json}), do: json(conn, json)
 

@@ -3,6 +3,9 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
   A fact that a thread of a linked machine cites, opened from its chip
   (ontic.web.threads.req.linked_facts), both ends of it.
 
+  With `project` in place of `slug` it is a fact that the page of a project there leads to
+  (ontic.web.project.req.linked_truth).
+
   That machine answers with the statement, how it stands and its sources (`json/2`), as far as the
   link may read them. This component asks it and draws the fact panel of a project's page without
   what acts on the fact, which is done on Memory.
@@ -18,10 +21,11 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.Shared
   alias Ontic.Repo
-  alias OnticWeb.{DomainFocus, FactComponents, LinkedAsk, LinkedMemory, SessionComponents}
+  alias OnticWeb.{DomainFocus, FactComponents, LinkedAsk, LinkedMemory, LinkedTruth}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ProjectComponents
   alias OnticWeb.ProjectLive.Facts
+  alias OnticWeb.SessionComponents
   alias OnticWeb.ThreadLive.Thread
 
   @fields ~w(ref status review agent_changed retired_at end_reason predicate qualifiers)a
@@ -150,11 +154,16 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
   @impl Phoenix.LiveComponent
   def handle_event("retry", _params, socket), do: {:noreply, read(socket)}
 
-  defp read(%{assigns: %{instance: instance, slug: slug, ref: ref}} = socket) do
+  defp read(%{assigns: %{instance: instance, ref: ref} = assigns} = socket) do
+    from = Map.take(assigns, [:project, :slug])
+
     socket
     |> assign(error: nil)
-    |> start_async({:read, ref}, fn -> Fleet.read_thread(instance, slug, ["facts", ref]) end)
+    |> start_async({:read, ref}, fn -> ask(instance, from, ref) end)
   end
+
+  defp ask(instance, %{project: slug}, ref), do: LinkedTruth.fact(instance, slug, ref)
+  defp ask(instance, %{slug: slug}, ref), do: Fleet.read_thread(instance, slug, ["facts", ref])
 
   @impl Phoenix.LiveComponent
   def handle_async({:read, ref}, _late, %{assigns: %{ref: other}} = socket) when ref != other,
@@ -166,6 +175,10 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
       panel -> {:noreply, assign(socket, panel: panel, here: LinkedMemory.here([json["id"]]))}
     end
   end
+
+  # Why a project there gives no answer, in words.
+  def handle_async({:read, _ref}, {:ok, {:error, why}}, socket) when is_binary(why),
+    do: {:noreply, assign(socket, error: why)}
 
   # It is not there, or that machine keeps it to itself.
   def handle_async({:read, _ref}, {:ok, {:error, why}}, socket)
@@ -276,15 +289,15 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
             {@instance} does not show this fact here.
           </p>
           <p
-            :if={@error == :unread}
+            :if={@error == :unread or is_binary(@error)}
             id="fact-unread"
             role="alert"
             class="flex-1 text-body-sm text-graphite"
           >
-            {@instance} did not answer.
+            {if is_binary(@error), do: @error, else: "#{@instance} did not answer."}
           </p>
           <.button
-            :if={@error == :unread}
+            :if={@error == :unread or is_binary(@error)}
             id="fact-retry"
             size="sm"
             intent={:secondary}
