@@ -106,7 +106,7 @@ defmodule OnticWeb do
   def verified_routes do
     quote do
       use Phoenix.VerifiedRoutes,
-        endpoint: OnticWeb.Endpoint,
+        endpoint: OnticWeb.Paths,
         router: OnticWeb.Router,
         statics: OnticWeb.static_paths()
     end

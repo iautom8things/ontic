@@ -7,6 +7,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="theme-color" />
+    <meta :if={OnticWeb.Paths.prefix() != ""} name="prefix" content={OnticWeb.Paths.prefix()} />
     <meta name="csrf-token" content={get_csrf_token()} />
     <meta name="apple-mobile-web-app-title" content="Ontic" />
     <.live_title default="Ontic" suffix=" · Ontic">
