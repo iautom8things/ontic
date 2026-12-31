@@ -248,6 +248,26 @@ defmodule Ontic.AttentionTest do
       assert "bw-blocked" in shown.()
       refute "bw-later" in shown.()
     end
+
+    @tag spec: "ontic.attention.refresh_cadence"
+    test "a new day reads the boards once, also with no page open" do
+      %{"triage" => triage} = boards(["triage"])
+      mcpd!(fn -> [] end)
+      fake_bw!(%{triage => [ticket("bw-1", "count the stock", ["needs-owner"])]})
+      Attention.refresh(now: @nine)
+      refute Ontic.Presence.connected?()
+
+      assert :ok = Attention.refresh_stale(DateTime.add(@nine, 120))
+      assert list_reads() == [triage]
+
+      put_tickets(triage, [ticket("bw-1", "count the stock", [])])
+      tomorrow = DateTime.add(@nine, 1, :day)
+      assert :ok = Attention.refresh_stale(tomorrow)
+      assert list_reads() == [triage, triage]
+      assert Attention.state().flagged == []
+      assert :ok = Attention.refresh_stale(DateTime.add(tomorrow, 120))
+      assert list_reads() == [triage, triage]
+    end
   end
 
   describe "refresh" do
