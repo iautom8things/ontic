@@ -128,6 +128,13 @@ defmodule Ontic.Events.Linked do
     end
   end
 
+  @doc "The same for the watch of a project, under the number of its ownership."
+  @spec check_watch(map(), Filter.t(), pos_integer()) :: {:ok, Filter.t()} | {:error, String.t()}
+  def check_watch(login, filter, home_gen) do
+    with {:ok, filter, _facts} <- ask_check(login, :work, filter, :owner, home_gen),
+         do: {:ok, filter}
+  end
+
   @doc """
   What the machine of `source` has for `subscriptions`, as a page of an adapter
   (`c:Ontic.Events.Provider.read/3`). Its events name their `wishes`, and `ready` holds those
@@ -138,11 +145,13 @@ defmodule Ontic.Events.Linked do
   @spec page(Source.t(), [Subscription.t()]) ::
           {:ok, map()} | {:kept, String.t(), String.t()} | {:error, String.t()}
   def page(%Source{} = source, subscriptions) do
+    watches = Ontic.Sentry.watches(subscriptions)
+
     params =
       source
       |> named()
       |> Map.merge(%{
-        "wishes" => for(s <- subscriptions, do: wish(s, source)),
+        "wishes" => for(s <- subscriptions, do: wish(s, watches[s.id], source)),
         "have" => source.cursor["have"] || []
       })
 
@@ -185,14 +194,24 @@ defmodule Ontic.Events.Linked do
   end
 
   # A login that is here is only kept there, so that machine need not know of a crossing.
-  defp wish(subscription, source) do
-    %{
+  defp wish(subscription, watch, source) do
+    wish = %{
       "id" => subscription.wish_id,
       "filter" => Map.take(subscription.filter, @spoken),
       "owner" => subscription.created_by_session_id == nil,
       "crossing" => subscription.crossing and not Home.given_here?(source),
       "text" => source.outside_text or Map.has_key?(subscription.filter, "text_any")
     }
+
+    if watch,
+      do:
+        Map.merge(wish, %{
+          "text" => false,
+          "home_gen" => watch.home_gen,
+          "wish_gen" => watch.wish_gen,
+          "last_obs" => watch.last_obs
+        }),
+      else: wish
   end
 
   @doc """
@@ -385,7 +404,39 @@ defmodule Ontic.Events.Linked do
         |> Map.merge(%{"filters" => Events.fields(source), "direct" => source.include_direct})
       end
 
-    %{"logins" => logins}
+    if domain == :work,
+      do: %{"logins" => logins, "claims" => Ontic.Sentry.claims_boards()},
+      else: %{"logins" => logins}
+  end
+
+  @doc """
+  The claims board that each linked machine for work names for the Sentry organization `tenant`,
+  by its remote and nil when it has none. An Ontic from before the watches has none.
+  """
+  @spec claims_boards(String.t()) :: [
+          {String.t(), {:ok, String.t() | nil} | {:error, String.t()}}
+        ]
+  def claims_boards(tenant) do
+    peers = peers(:work)
+
+    peers
+    |> Enum.map(
+      &Task.Supervisor.async_nolink(Ontic.Search.Tasks, fn ->
+        ask(&1, :work, :get, "/events", %{}, @look_ms)
+      end)
+    )
+    |> Task.yield_many(timeout: @look_ms + 500, on_timeout: :kill_task)
+    |> Enum.zip_with(peers, fn
+      {_task, {:ok, {:ok, %{"logins" => _} = answer}}}, peer ->
+        claims = answer["claims"]
+        {peer.name, {:ok, if(is_map(claims), do: claims[tenant])}}
+
+      {_task, {:ok, {:error, why}}}, peer ->
+        {peer.name, {:error, why}}
+
+      _late, peer ->
+        {peer.name, {:error, "#{peer.name} did not answer."}}
+    end)
   end
 
   @doc """
@@ -555,6 +606,18 @@ defmodule Ontic.Events.Linked do
   end
 
   defp bind(_source, new), do: {new, nil, nil}
+
+  @doc """
+  Notes that this machine itself watches the project of `filter` on its own `source`, whose login
+  is `principal`, in the transaction that saves the watch.
+  """
+  @spec hold_here!(Source.t(), Filter.t(), map(), String.t()) :: :ok | {:error, String.t()}
+  def hold_here!(source, filter, %{home_gen: _, last_obs: _} = numbers, principal) do
+    case hold!(source, Instances.name(), [Map.put(numbers, :filter, filter)], principal) do
+      {[_held], nil} -> :ok
+      {[], why} -> {:error, why}
+    end
+  end
 
   # Which machine watches a project is written here and outlives the wishes. The counter of a
   # reader that came back from a backup goes on where the other machine is.
@@ -806,12 +869,17 @@ defmodule Ontic.Events.Linked do
   subject, which passes on that its issue came back. The first `place.state` of a wish is
   `initial`. Nothing takes its place, so what comes while the other machine sleeps is never
   counted into it.
-  """
-  @spec put_states!(String.t(), [Ontic.Events.Provider.state()]) :: :ok
-  def put_states!(_id, []), do: :ok
 
-  def put_states!(id, states) do
-    wishes = for %{wish_gen: gen} = wish when gen != nil <- wished(id), do: wish
+  `own` are the watches of this machine itself, in the form of a wish. What is for them is not
+  kept but answered, as rows of `page/2`.
+  """
+  @spec put_states!(String.t(), [Ontic.Events.Provider.state()], [map()]) :: [map()]
+  def put_states!(id, states, own \\ [])
+  def put_states!(_id, [], _own), do: []
+
+  def put_states!(id, states, own) do
+    here = Instances.name()
+    wishes = for(%{wish_gen: gen} = wish when gen != nil <- wished(id), do: wish) ++ own
     started = for wish <- wishes, wish.status == :active, into: MapSet.new(), do: wish.id
     obs = Repo.one!(from s in Source, where: s.id == ^id, select: s.obs)
 
@@ -832,6 +900,8 @@ defmodule Ontic.Events.Linked do
           end
       end
 
+    {ours, rows} = Enum.split_with(rows, fn {spot, _event} -> elem(spot, 0) == here end)
+
     if last > obs do
       waiting = waiting_states(id)
       gone = for {spot, _event} <- rows, {row_id, _old} <- waiting[spot] || [], do: row_id
@@ -849,7 +919,7 @@ defmodule Ontic.Events.Linked do
       start!(MapSet.to_list(MapSet.difference(now_started, started)))
     end
 
-    :ok
+    for {_spot, event} <- ours, do: event
   end
 
   # The place comes first. An issue before it is part of that first state.

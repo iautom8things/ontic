@@ -439,6 +439,8 @@ defmodule Ontic.Events.Sentry.Places do
       %{
         "version" => version,
         "created_at" => time_text(release["dateCreated"]),
+        # Sentry often knows no deploy. An event of a release shows that it runs.
+        "last_event" => time_text(release["lastEvent"]),
         "commit" => fits(release["lastCommit"]["id"], @release),
         "deploy" => fits(release["lastDeploy"]["environment"], @release),
         "deployed_at" => time_text(release["lastDeploy"]["dateFinished"])

@@ -16,7 +16,7 @@ defmodule Ontic.Events.LinkedTest do
   import Phoenix.ConnTest, only: [get: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Events, FleetStreamAdapter, FleetStub, Instances, Threads, Watches}
+  alias Ontic.{Events, FleetStub, Instances, Threads, Watches}
   alias Ontic.Events.{Linked, Match, Outgoing, Source, Wish}
   alias Ontic.Fleet.{Line, Peer, Store}
   alias Ontic.Jobs.EventPoll
@@ -41,24 +41,7 @@ defmodule Ontic.Events.LinkedTest do
     File.chmod!(Instances.peers_path(), 0o600)
   end
 
-  defp connect! do
-    FleetStub.peer!("annex")
-
-    Req.Test.stub(Ontic.Req, fn conn ->
-      conn = Plug.Conn.put_req_header(conn, "x-ontic-peer", "annex")
-
-      if conn.request_path == "/peer/v1/events" do
-        {owner, gen} = conn.private.req_private.ontic_fleet
-        endpoint(FleetStreamAdapter.wrap(conn, owner, gen))
-      else
-        endpoint(conn)
-      end
-    end)
-
-    pid = start_supervised!({Peer, name: "annex", callers: [self()]})
-    assert eventually(fn -> Line.open?("annex") end)
-    pid
-  end
+  defp connect!, do: FleetStub.loop!("annex")
 
   # A request of annex under one of its keys.
   defp call(key, method, path, params) do
@@ -67,8 +50,6 @@ defmodule Ontic.Events.LinkedTest do
     |> Plug.Conn.put_req_header("authorization", "Bearer " <> key)
     |> Phoenix.ConnTest.dispatch(OnticWeb.AgentEndpoint, method, "/peer/v1" <> path, params)
   end
-
-  defp endpoint(conn), do: OnticWeb.AgentEndpoint.call(conn, OnticWeb.AgentEndpoint.init([]))
 
   defp says(events),
     do: install!(fn _wanted, _cursor -> {:ok, %{events: events, cursor: %{}, more?: false}} end)

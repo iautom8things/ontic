@@ -9,7 +9,7 @@ defmodule Ontic.Events do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Identity, Repo, Secrets, ThreadGroups, Threads, Watches}
+  alias Ontic.{Identity, Repo, Secrets, Sentry, ThreadGroups, Threads, Watches}
   alias Ontic.Events.{Deliveries, Delivery, Filter, Home, Lead, Linked, Match, Record}
   alias Ontic.Events.{Source, Subscription}
   alias Ontic.Jobs.EventPoll
@@ -712,6 +712,66 @@ defmodule Ontic.Events do
          else: (_none -> {:ok, filter})
   end
 
+  @doc """
+  The place of a watch as the service of `login` names it, for the owner of the number
+  `home_gen`. `login` holds machine ("" for this one), provider, workspace and login. For a login
+  of this machine the answer says also whose it is (`principal`).
+  """
+  @spec check_watch(map(), Filter.t(), pos_integer()) ::
+          {:ok, %{filter: Filter.t(), principal: String.t() | nil}} | {:error, String.t()}
+  def check_watch(%{machine: ""} = login, filter, home_gen) do
+    asker = %{machine: Ontic.Instances.name(), owner?: true, home_gen: home_gen}
+
+    with {:ok, source} <- here(login),
+         {:ok, filter, _facts} <- check_wish(source, filter, fields(source), asker),
+         {:ok, principal} <- bound(source),
+         do: {:ok, %{filter: filter, principal: principal}}
+  end
+
+  def check_watch(login, filter, home_gen) do
+    with {:ok, filter} <- Linked.check_watch(login, filter, home_gen),
+         do: {:ok, %{filter: filter, principal: nil}}
+  end
+
+  @doc """
+  Subscribes `target`, a watch with its `numbers`, to what `check_watch/3` answered. It runs in
+  the transaction that saves the watch, under `lock!/0`, and rolls it back with words when the
+  place was taken meanwhile. `save` gets the source and saves the watch.
+  """
+  @spec watch!(map(), map(), map(), (Source.t() -> Watches.target())) :: Subscription.t()
+  def watch!(%{machine: ""} = login, checked, numbers, save) do
+    source =
+      case here(login) do
+        {:ok, source} -> source
+        {:error, why} -> Repo.rollback(why)
+      end
+
+    with {:error, why} <- Linked.hold_here!(source, checked.filter, numbers, checked.principal),
+         do: Repo.rollback(why)
+
+    start!(source, save.(source), checked.filter, :owner, false)
+  end
+
+  def watch!(login, checked, _numbers, save) do
+    source = source_there!(login.provider, login, login.machine, :work)
+    start!(source, save.(source), checked.filter, :owner, false)
+  end
+
+  # A machine that keeps a login reads it from its own cursor, so a watch begins there.
+  defp here(login) do
+    case Repo.get_by(
+           Source,
+           [connected: true, machine: ""] ++ key(login.provider, login, :work)
+         ) do
+      nil -> {:error, not_connected(login.provider)}
+      %{home: ""} = source -> {:ok, source}
+      %{home: home} -> {:error, "#{home} keeps this login now, so a watch of it starts there."}
+    end
+  end
+
+  defp bound(%{principal_id: "" <> _ = id}), do: {:ok, id}
+  defp bound(source), do: principal(source)
+
   @doc "The filter fields that the service of `source` can answer."
   @spec fields(Source.t()) :: [String.t()]
   def fields(source), do: Map.fetch!(providers(), source.provider).fields()
@@ -1304,8 +1364,10 @@ defmodule Ontic.Events do
   defp read_locked(source) do
     # Before the new events, so that none of them joins a message that nobody sends.
     :ok = Deliveries.give_up_lost()
-    subscriptions = for s <- fit(source), s.status == :starting, do: s.id
-    # A wish for states starts with its first state (`Linked.put_states!/2`).
+    # A watch starts with its first state (`Linked.put_states!/3`).
+    subscriptions =
+      for s <- fit(source), s.status == :starting, s.target_type != :sentry_link, do: s.id
+
     wishes = for w <- Linked.wished(source.id), w.status == :starting, !w.wish_gen, do: w.id
     starting = %{subscriptions: subscriptions, wishes: wishes}
     answer = if waits?(source), do: :ok, else: pages(source, starting)
@@ -1349,10 +1411,14 @@ defmodule Ontic.Events do
   end
 
   defp pages(source, starting) do
-    wishes = Linked.wished(source.id)
+    subscriptions = fit(source)
+    own = watches_here(source, subscriptions)
+    wishes = Linked.wished(source.id) ++ own
+    others = for s <- subscriptions, s.target_type != :sentry_link, do: s
 
-    with [_ | _] = wishing <- fit(source) ++ wishes,
+    with [_ | _] = wishing <- others ++ wishes,
          {:ok, _name, provider} <- provider(source.provider),
+         {:ok, source} <- bind(source, own),
          wanted = wishing |> Enum.map(&wanted/1) |> Enum.uniq(),
          named? = Enum.any?(wishes, & &1.wish_gen) or Lead.shared?(source.id),
          account = account_of(source, named?),
@@ -1456,6 +1522,42 @@ defmodule Ontic.Events do
     :ok
   end
 
+  # The watches of this machine that hold their project, in the form of a linked machine's wish.
+  defp watches_here(source, subscriptions) do
+    watches = Sentry.watches(subscriptions)
+    here = Ontic.Instances.name()
+
+    for %{id: id} = s <- subscriptions,
+        link = watches[id],
+        Linked.held(source.places, s.filter, %{
+          machine: here,
+          owner?: true,
+          home_gen: link.home_gen
+        }) ==
+          :ok,
+        do: %{
+          id: s.wish_id,
+          wish: s.wish_id,
+          machine: here,
+          filter: s.filter,
+          status: s.status,
+          wish_gen: link.wish_gen
+        }
+  end
+
+  # The owner turned the login off and on, and the watch goes on as who is signed in now.
+  defp bind(%{principal_id: nil} = source, [_ | _]) do
+    with {:ok, id} <- principal(source) do
+      Repo.update_all(from(s in Source, where: s.id == ^source.id and s.connected),
+        set: [principal_id: id]
+      )
+
+      {:ok, %{source | principal_id: id}}
+    end
+  end
+
+  defp bind(source, _own), do: {:ok, source}
+
   # Its row is new each time the watch begins, also when another machine takes over.
   defp wanted(%{wish_gen: gen, id: id, filter: filter}) when is_integer(gen),
     do: Map.put(filter, "readers", [id])
@@ -1550,8 +1652,11 @@ defmodule Ontic.Events do
 
   # The screening runs a program, so it comes before the transaction.
   defp save(%{error: error} = source, page, started, lapsed \\ []) do
+    subscriptions = fit(source)
+    watches = Sentry.watches(subscriptions)
+
     active =
-      for s <- fit(source),
+      for s <- subscriptions,
           s.status == :active or s.id in started.subscriptions,
           not muted?(s),
           do: s
@@ -1591,9 +1696,9 @@ defmodule Ontic.Events do
       count!(echoes, page[:echoes] || %{}, active)
       gap!(source, before, turned?, begun?)
       Linked.put!(source.id, Enum.flat_map(found, &elem(&1, 2)))
-      if source.machine == "", do: Linked.put_states!(source.id, page[:states] || [])
+      watched? = take_states!(source, page[:states] || [], subscriptions, watches)
 
-      if turned? or begun? or error != trouble or
+      if turned? or begun? or watched? or error != trouble or
            Enum.any?(found, fn {_record, readers, _outgoing} -> readers != [] end),
          do: changed(source.id)
 
@@ -1644,6 +1749,28 @@ defmodule Ontic.Events do
   def gap(%Source{gap_since: since, gap_until: until}) do
     week = DateTime.add(DateTime.utc_now(), -@keep_days, :day)
     if until == nil or DateTime.after?(until, week), do: {since, until}
+  end
+
+  # What stands in a watched project goes into its rows here, with the page that brought it.
+  defp take_states!(_source, [], _subscriptions, _watches), do: false
+
+  defp take_states!(source, states, subscriptions, watches) do
+    rows =
+      if source.machine == "",
+        do: Linked.put_states!(source.id, states, watches_here(source, subscriptions)),
+        else: states
+
+    taken =
+      for %{wish_id: wish} = s <- subscriptions,
+          link = watches[s.id],
+          mine = for(row <- rows, wish in List.wrap(row["wishes"]), do: row),
+          mine != [] do
+        Sentry.Observe.take(link.id, link.home_gen, mine)
+        s.id
+      end
+
+    turn_to!(taken, :starting, :active, :id)
+    taken != []
   end
 
   # An event from a linked machine names the wishes it is for. One read here is for those that
@@ -1775,6 +1902,8 @@ defmodule Ontic.Events do
   end
 
   # Text from outside goes to a place on this machine only, which knows how to mark it.
+  defp gone({:sentry_link, id}), do: Sentry.gone(id)
+
   defp gone({type, id} = target) do
     Watches.gone(%Watches.Watch{target_type: type, target_id: id}) ||
       if(match?({:gone, _machine, _id}, Onward.where(target)), do: :moved_away)
@@ -1786,10 +1915,13 @@ defmodule Ontic.Events do
     do: "work reaches a personal place only where this machine, and the link, serve both domains"
 
   defp why(:domain_changed), do: "this place moved to the other domain"
+  defp why(:watch_stopped), do: "the watch of this Sentry project was stopped"
+  defp why(:watch_moved), do: "another machine watches this Sentry project"
   defp why(reason), do: Watches.why(reason)
 
   @doc "Where `target` belongs now: its project's domain, and a thread's without one its login's."
   @spec domain(Watches.target()) :: :work | :personal
+  def domain({:sentry_link, id}), do: Sentry.domain(id) || :work
   def domain({:thread, id}), do: id |> Threads.get() |> Threads.domain()
   def domain(target), do: ThreadGroups.domain(target) || :work
 

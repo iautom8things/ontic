@@ -1,0 +1,139 @@
+defmodule Ontic.Sentry.Observe do
+  @moduledoc """
+  Takes the states of a watched Sentry project into its rows (ontic.sentry.observe): the first one
+  as the baseline, then each issue that is new since then and big enough. It runs in the
+  transaction that notes the states as taken, so none is lost and none counts twice.
+  """
+  import Ecto.Query
+
+  require Logger
+
+  alias Ontic.{Repo, Sentry}
+  alias Ontic.Events.Sentry.Places
+  alias Ontic.Sentry.{Incident, Link, Place, State}
+
+  # What both databases and JSON keep exactly.
+  @most 9_007_199_254_740_991
+
+  @doc """
+  Saves what `states` change for the link, as of `at`, and answers for each incident what is to do
+  then. A state that is not whole is left out, and the log says so. A machine that is not its Home
+  under `home_gen` saves nothing.
+  """
+  @spec take(String.t(), pos_integer(), [map()], DateTime.t()) ::
+          {:ok, [{incident_id :: String.t(), [State.effect()]}]} | {:error, :not_home}
+  def take(link_id, home_gen, states, at \\ DateTime.utc_now()) do
+    {whole, broken} = Enum.split_with(states, &whole?/1)
+
+    # Its names stay out of the log, since whoever sends an error can choose them.
+    if broken != [],
+      do: Logger.warning("Left out #{length(broken)} broken states of the Sentry link #{link_id}")
+
+    Sentry.write(link_id, home_gen, fn link ->
+      {place, taken} = Place.take(place(link), whole)
+
+      {link, todo} =
+        Enum.reduce(taken, {link, []}, fn state, {link, todo} ->
+          {link, more} = state!(state["kind"], state["facts"], link, place, at)
+          {link, todo ++ more}
+        end)
+
+      Repo.update!(Ecto.Changeset.change(link, taken(link, place)))
+      for {id, [_ | _] = effects} <- todo, do: {id, effects}
+    end)
+  end
+
+  # Another machine sent it, perhaps with another Ontic. One that could not be saved would keep the
+  # whole page back, and with it every watch on the same login.
+  defp whole?(%{"kind" => kind, "resource" => "" <> _, "facts" => %{} = facts}),
+    do: whole?(kind, facts)
+
+  defp whole?(_state), do: false
+
+  defp whole?("issue.state", facts) do
+    Enum.all?(~w(id short_id), &(text?(facts[&1]) and facts[&1] != "")) and
+      Enum.all?(~w(url level exception_type file), &(facts[&1] == nil or text?(facts[&1]))) and
+      Enum.all?(~w(count users), &(facts[&1] in 0..@most)) and
+      Enum.all?(~w(first_seen last_seen), &time?(facts[&1]))
+  end
+
+  defp whole?("place.state", %{"newest_ids" => ids} = facts) when is_list(ids) do
+    Enum.all?(ids, &text?/1) and
+      Enum.all?(~w(newest_at since), &(facts[&1] == nil or time?(facts[&1])))
+  end
+
+  defp whole?(kind, _facts), do: kind != "place.state"
+
+  defp text?(value), do: is_binary(value) and not String.contains?(value, <<0>>)
+  defp time?(value), do: is_binary(value) and Places.time(value) != nil
+
+  @doc "The link's part of `Ontic.Sentry.Place`."
+  @spec place(Link.t()) :: Place.t()
+  def place(link) do
+    %{
+      resource: link.sentry_project_id <> "/" <> link.environment,
+      wish_gen: link.wish_gen,
+      last_obs: link.last_obs,
+      baseline:
+        link.baseline_obs &&
+          %{at: link.baseline_at, ids: link.baseline_ids, obs: link.baseline_obs}
+    }
+  end
+
+  defp taken(link, %{last_obs: obs, baseline: nil}), do: %{last_obs: obs, status: link.status}
+
+  defp taken(link, %{last_obs: obs, baseline: baseline}) do
+    %{
+      last_obs: obs,
+      baseline_at: baseline.at,
+      baseline_ids: baseline.ids,
+      baseline_obs: baseline.obs,
+      status: if(link.status == :seeding, do: :shadow, else: link.status)
+    }
+  end
+
+  # A time that nobody read is a gap. What was counted as quiet in it proves nothing.
+  defp state!("place.state", facts, link, _place, at) do
+    since = Places.time(facts["since"])
+    before = link.last_state_at
+    gap? = before != nil and since != nil and DateTime.after?(since, before)
+    gap = if gap?, do: %{gap_since: before}, else: %{}
+
+    link =
+      Repo.update!(
+        Ecto.Changeset.change(link, Map.merge(gap, %{place: facts, last_state_at: at}))
+      )
+
+    watching = from i in Incident, where: i.link_id == ^link.id and i.state == :watching
+
+    todo =
+      if gap?,
+        do:
+          for(row <- Repo.all(watching), do: {row.id, Sentry.move!(link, row, {:gap, %{at: at}})}),
+        else: []
+
+    {link, todo}
+  end
+
+  defp state!("issue.state", facts, link, place, at) do
+    row = Repo.get_by(Incident, link_id: link.id, sentry_issue_id: facts["id"])
+    settings = Sentry.settings(link)
+
+    cond do
+      row ->
+        {link, [{row.id, Sentry.move!(link, row, {:seen, %{at: at, facts: facts}})}]}
+
+      State.opens?(place, facts, settings) ->
+        {fields, effects} = State.open(place, facts, at, settings)
+        n = link.last_n + 1
+        row = Repo.insert!(struct!(%Incident{link_id: link.id, n: n}, fields))
+        {Repo.update!(Ecto.Changeset.change(link, last_n: n)), [{row.id, effects}]}
+
+      true ->
+        {link, []}
+    end
+  end
+
+  # What a proof says about a fix is for the part that follows fixes.
+  defp state!(_kind, _facts, link, _place, _at), do: {link, []}
+end

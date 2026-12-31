@@ -72,6 +72,32 @@ defmodule Ontic.FleetStub do
     peer
   end
 
+  @doc """
+  Opens a link from `name` to this machine's own agent endpoint, so that both ends run here. The
+  peer has to be in peers.json.
+  """
+  def loop!(name) do
+    peer!(name)
+
+    Req.Test.stub(Ontic.Req, fn conn ->
+      conn = Plug.Conn.put_req_header(conn, "x-ontic-peer", name)
+
+      if conn.request_path == "/peer/v1/events" do
+        {owner, gen} = conn.private.req_private.ontic_fleet
+        endpoint(Ontic.FleetStreamAdapter.wrap(conn, owner, gen))
+      else
+        endpoint(conn)
+      end
+    end)
+
+    peer = {Ontic.Fleet.Peer, name: name, callers: [self()]}
+    pid = ExUnit.Callbacks.start_supervised!(peer)
+    true = Ontic.RuntimeCase.eventually(fn -> Ontic.Fleet.Line.open?(name) end)
+    pid
+  end
+
+  defp endpoint(conn), do: OnticWeb.AgentEndpoint.call(conn, OnticWeb.AgentEndpoint.init([]))
+
   @doc "Writes `key` as the key for `name`, as Owner would rotate it."
   def write_key!(name, key, scope \\ :operator) do
     path = Ontic.Fleet.Peer.key_path(name, scope)
