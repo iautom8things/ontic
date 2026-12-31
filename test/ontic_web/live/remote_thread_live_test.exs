@@ -2214,14 +2214,14 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert [^bubble, "entry-switch-live-" <> _] = Enum.take(drawn(view), -2)
   end
 
-  @tag spec: "ontic.web.threads.req.switch_dividers"
-  test "a message sent before annex named the pick goes under its divider too", %{conn: conn} do
-    page = page(%{"thread" => picked_thread(nil), "session_id" => "s-1", "status" => "ended"})
-    annex!(page)
-    next = %{"harness" => "codex"}
-
-    # The pick is named first, then the session joins. Or only the session does.
-    for named? <- [true, false] do
+  # The pick is named first, then the session joins. Or only the session does.
+  for named? <- [true, false] do
+    @tag spec: "ontic.web.threads.req.switch_dividers", named?: named?
+    test "a message sent before annex named the pick goes under its divider too, named: #{named?}",
+         %{conn: conn, named?: named?} do
+      page = page(%{"thread" => picked_thread(nil), "session_id" => "s-1", "status" => "ended"})
+      annex!(page)
+      next = %{"harness" => "codex"}
       {view, stream} = open!(conn)
 
       for mid <- ["m-2", "m-1"],

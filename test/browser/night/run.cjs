@@ -3420,6 +3420,38 @@ const checks = [
     await page.locator("#peer-sheet-close").tap()
     await sheet.waitFor({state: "hidden"})
   }},
+  // It only reports: a button that the linked thread lacks stands in the table and fails nothing.
+  {name: "a linked thread has every button of its own page", async run({page, there, open}) {
+    const lacks = []
+    await open("Compare the price lists")
+    const link = new URL(page.url()).pathname.replace("/instances/buildbox", "")
+    // The two installs share the cookies of localhost, so its own page needs a context of its own.
+    const context = await page.context().browser().newContext({viewport: page.viewportSize()})
+    try {
+      const own = await context.newPage()
+      own.setDefaultTimeout(8000)
+      await signIn(own, there)
+      await own.goto(there + link)
+      await own.locator(".phx-connected #composer-input").waitFor()
+      const places = {
+        page: async () => {},
+        more: async tab => { await tab.locator("#thread-more-toggle").click(); await tab.locator("#thread-more").waitFor() }
+      }
+      for (const [place, go] of Object.entries(places)) {
+        for (const tab of [own, page]) await go(tab)
+        let missing
+        await until(async () => {
+          const [has, shows] = [await buttons(own), await buttons(page)]
+          missing = has.filter(name => !shows.includes(name))
+          return has.length > 5 && missing.length === 0
+        }, "waiting", 12000).catch(() => {})
+        await page.screenshot({path: path.join(proof, "linked-buttons-" + place + ".png")})
+        await own.screenshot({path: path.join(proof, "own-buttons-" + place + ".png")})
+        lacks.push(...missing.map(name => name + " (" + place + ")"))
+      }
+      return lacks.length ? "lacks " + lacks.join(", ") : ""
+    } finally { await context.close() }
+  }},
   {name: "what a linked machine says of a time reads in the zone of the browser", async run({page, other, open}) {
     await other({stuck: "Boiler test in the cellar"})
     await open("Boiler test in the cellar")
@@ -4525,6 +4557,11 @@ const checks = [
     await restarts(hands, buildbox, "/instances/buildbox/chat/")
   }}
 ]
+
+// What can be pressed in the thread on the page, by name. A number or a machine in a name may differ.
+const buttons = page => page.evaluate(() => [...new Set([...document.querySelectorAll("#main a[href], #main button, #thread-more a[href], #thread-more button")]
+  .filter(e => e.getClientRects().length && getComputedStyle(e).visibility !== "hidden")
+  .map(e => (e.getAttribute("aria-label") || e.innerText || e.id).replace(/,? ?(on )?\b(buildbox|laptop)\b/g, "").replace(/\d+/g, "#").replace(/\s+/g, " ").trim()))])
 
 async function signIn(page, base) {
   await page.goto(base + "/login")
