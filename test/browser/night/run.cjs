@@ -1079,12 +1079,14 @@ const checks = [
   }},
   {name: "Skip on Home clears a linked machine's card for good", async run({page, go}) {
     await go("/")
-    const card = page.locator("section[id^='object-peer-buildbox--item']").filter({hasText: "Write your 10 questions"})
-    await card.getByRole("button", {name: "Skip"}).click()
-    await until(async () => await card.count() === 0, "The skipped card stays on Home", 15000)
+    // It stands closed among what can wait, and opens in its place.
+    const row = page.locator("#waiting-index > li[id^='waiting-row-peer-buildbox--item']").filter({hasText: "Write your 10 questions"})
+    await row.locator("[id$='-open']").first().click()
+    await row.getByRole("button", {name: "Skip"}).click()
+    await until(async () => await row.count() === 0, "The skipped card stays on Home", 15000)
     await go("/")
     await page.locator("#act-nav-home").waitFor()
-    must(await card.count() === 0, "The skipped card is back after a reload")
+    must(await row.count() === 0, "The skipped card is back after a reload")
   }},
   {name: "Mark replies read reads both machines' replies, and Undo brings them back", async run({page, go}) {
     await go("/projects")
@@ -1104,7 +1106,8 @@ const checks = [
     await chip.scrollIntoViewIfNeeded()
     await page.screenshot({path: path.join(proof, "linked-fact.png")})
     const words = (await chip.innerText()).trim()
-    must(words === "Import plan: daily before the bank opens", "The chip reads " + words)
+    // The sentence names the plan, so the chip says the rest, as in a thread here.
+    must(words === "daily before the bank opens", "The chip reads " + words)
   }},
   {name: "a linked thread shows the lines between its messages", async run({page, open}) {
     await open("Compare the price lists")
@@ -1394,7 +1397,13 @@ const checks = [
     await page.locator("#project-threads a", {hasText: "Garden lead"}).click()
     await page.waitForURL(/\/instances\/buildbox\/chat\//)
     const lead = page.url()
-    await page.locator("#thread-info").click()
+    // Beside the workbench the head is narrow, and Session info stands in More.
+    const info = page.locator("#thread-info")
+    if (await info.isVisible()) await info.click()
+    else {
+      await page.locator("#thread-more-toggle").click()
+      await page.locator("#more-thread-info").click()
+    }
     await page.locator("#thread-lead").waitFor()
     for (const width of [390, 760, 1440]) {
       await page.setViewportSize({width, height: 900})
@@ -2145,6 +2154,8 @@ const checks = [
     }
     for (const [title, machine] of [["Checkout on narrow screens", ask], ["Restore test of the backup", other]]) {
       const topic = "Crates " + (machine === other ? "far" : "near")
+      // The sheet of a narrow window takes a step back in the history once the window is wide.
+      await go("/")
       await page.setViewportSize({width: 1966, height: 1100})
       await machine({say: title, text: "The crates are packed."})
       await machine({ask: title, topic, question: "Which boat takes the crates?", options: [{label: long}, {label: "Wait for the day boat"}, {label: "Keep them"}]})
