@@ -87,7 +87,7 @@ defmodule Ontic.PrWatcher.NewsTest do
   end
 
   @passed "Checks passed on its latest commit, and it can merge"
-  @blocked "Checks passed on its latest commit, but GitHub does not let it merge yet"
+  @blocked "Checks passed on its latest commit, but GitHub still blocks the merge"
   @failed "Checks failed on its latest commit"
 
   # Three sequences from a busy thread, as minutes and what GitHub said. Each of these
