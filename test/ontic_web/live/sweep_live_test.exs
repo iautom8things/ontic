@@ -5,7 +5,7 @@ defmodule OnticWeb.SweepLiveTest do
 
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, Repo, Schedules}
+  alias Ontic.{Agents, FleetStub, Repo, Schedules}
   alias Ontic.Evals.{FolderPath, Suite, Sweeps}
   alias Ontic.Evals.Sweeps.Sweep
 
@@ -92,6 +92,108 @@ defmodule OnticWeb.SweepLiveTest do
     assert has_element?(view, "#sweep-save[disabled]")
     render_click(view, "save", %{})
     assert Repo.all(Sweep) == []
+  end
+
+  # The linked machine is this Ontic, so what the page sets up there stands here.
+  defp annex!(can \\ %{"eval_sweeps" => true}) do
+    FleetStub.use_stub!()
+    FleetStub.online!("annex", %{"capabilities" => can}, &there/1)
+    FleetStub.link!("homebox")
+    # The page asks with the key it has for annex, and annex knows it as homebox's.
+    FleetStub.write_key!("homebox", "key-for-annex")
+  end
+
+  defp there(conn) do
+    conn
+    |> Plug.Conn.put_req_header("x-ontic-peer", "homebox")
+    |> OnticWeb.AgentEndpoint.call(OnticWeb.AgentEndpoint.init([]))
+  end
+
+  defp open(conn, path) do
+    {:ok, view, _html} = live(conn, path)
+    render_async(view, 5_000)
+    view
+  end
+
+  defp mark!(view, c) do
+    view
+    |> element("#sweep-form")
+    |> render_change(%{"folder" => c.folder, "cron" => "0 3 * * *"})
+
+    render_async(view, 5_000)
+    view |> element("#sweep-part-1") |> render_click()
+    view |> element("#sweep-sure") |> render_click()
+    view
+  end
+
+  @tag spec: "ontic.evals_sweeps.linked"
+  test "a sweep is set up and marked again on a linked machine, once", c do
+    annex!()
+    whole!(c.folder)
+    to = "/instances/annex/evals/sweeps/#{c.agent.slug}"
+    page = open(c.conn, "/instances/annex/agents/#{c.agent.slug}")
+    assert has_element?(page, "#linked-agent-sweep[href='#{to}']", "Sweep")
+
+    view = open(c.conn, to)
+    late = open(c.conn, to)
+    for one <- [view, late], do: mark!(one, c)
+    assert has_element?(view, "#sweep-takes", "Up to 260")
+    assert has_element?(view, "#sweep-save", "Set up the sweep on annex with Claude personal")
+    view |> element("#sweep-save") |> render_click()
+    assert_redirect(view, "/schedules", 5_000)
+    assert [%Sweep{} = sweep] = Repo.all(Sweep)
+    assert Sweeps.next(sweep).text =~ "Mumble"
+    assert %{cron: "0 3 * * *", name: "Sweep of Shop"} = Schedules.get(sweep.schedule_id)
+
+    # The page that was open before sets up no second one, and keeps the marks.
+    late |> element("#sweep-save") |> render_click()
+    render_async(late, 5_000)
+    assert has_element?(late, "#sweep-refusal", "changed since")
+    assert has_element?(late, "#sweep-part-1[aria-checked=true]")
+    assert [_one] = Repo.all(Sweep)
+
+    view = open(c.conn, to)
+    assert has_element?(view, "#sweep-part-1[aria-checked=true]")
+    assert has_element?(view, "#sweep-now", Schedules.Cadence.phrase("0 3 * * *"))
+    view |> element("#sweep-part-2") |> render_click()
+    view |> element("#sweep-sure") |> render_click()
+    assert has_element?(view, "#sweep-save", "Save the parts on annex")
+    view |> element("#sweep-save") |> render_click()
+    assert_redirect(view, "/schedules", 5_000)
+    assert length(Repo.reload!(sweep).parts) == 2
+  end
+
+  @tag spec: "ontic.evals_sweeps.linked"
+  test "the typed folder and time come back after a reconnect, also while that machine does not answer",
+       c do
+    annex!()
+    whole!(c.folder)
+    path = "/instances/annex/evals/sweeps/#{c.agent.slug}"
+    no_snapshot = &Plug.Conn.send_resp(&1, 404, "")
+    FleetStub.serve(no_snapshot)
+    {:ok, view, html} = live(c.conn, path)
+    assert html =~ ~s(id="sweep-form" phx-change="change")
+    render_change(view, "change", %{"folder" => c.folder, "cron" => "0 3 * * *"})
+    # The page asks for the last folder first, and for the typed one after it.
+    for _ask <- 1..2, do: render_async(view, 5_000)
+    assert has_element?(view, "#sweep-away")
+    assert has_element?(view, "#sweep-form input[name=folder][value='#{c.folder}']")
+
+    FleetStub.serve(no_snapshot, &there/1)
+
+    view |> element("#sweep-retry") |> render_click()
+    render_async(view, 5_000)
+    assert has_element?(view, ~s(#sweep-folder[value="#{c.folder}"]))
+    assert has_element?(view, "#sweep-form input[type=radio][value='0 3 * * *'][checked]")
+    assert has_element?(view, "#sweep-takes", "Up to 260")
+  end
+
+  @tag spec: "ontic.evals_sweeps.linked"
+  test "an older Ontic has no Sweep on the page of its agent", c do
+    annex!(%{})
+    page = open(c.conn, "/instances/annex/agents/#{c.agent.slug}")
+    assert has_element?(page, "#linked-agent-instructions")
+    refute has_element?(page, "#linked-agent-sweep")
   end
 
   @tag spec: "ontic.evals_sweeps.example_of_the_running_build"

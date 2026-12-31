@@ -15,11 +15,12 @@ defmodule OnticWeb.LinkedAgentLive do
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1, page: 1, page_head: 1]
 
   alias Ontic.Agents.{Blueprints, Icon}
+  alias Ontic.Evals.Sweeps
   alias Ontic.Fleet.Remote
   alias Ontic.Harness.Models
   alias OnticWeb.AgentLive.{Diff, Loops, Sent}
   alias OnticWeb.Components.LinkedAgentSheet
-  alias OnticWeb.{LinkedAgents, LinkedEvals, LinkedScheduleEdits, LinkedSchedules}
+  alias OnticWeb.{LinkedAgents, LinkedEvals, LinkedScheduleEdits, LinkedSchedules, SweepSetup}
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.RemoteAgent
 
@@ -413,13 +414,25 @@ defmodule OnticWeb.LinkedAgentLive do
           <p :if={@agent.instructions == ""} class="text-body-sm text-graphite">
             No instructions.
           </p>
-          <div :if={LinkedEvals.changes?(@instance)} class="mt-3">
+          <div
+            :if={LinkedEvals.changes?(@instance) or sweeps?(@agent, @instance)}
+            class="mt-3 flex flex-wrap items-center gap-2"
+          >
             <.button
+              :if={LinkedEvals.changes?(@instance)}
               id="linked-agent-try"
               intent={:secondary}
               navigate={LinkedEvals.new_path(@instance, @agent.slug)}
             >
               Try a change
+            </.button>
+            <.button
+              :if={sweeps?(@agent, @instance)}
+              id="linked-agent-sweep"
+              intent={:tertiary}
+              navigate={SweepSetup.path(@instance, @agent.slug)}
+            >
+              Sweep
             </.button>
           </div>
         </.card>
@@ -556,6 +569,9 @@ defmodule OnticWeb.LinkedAgentLive do
   defp older(%{loops: nil, sent?: false}), do: "To see its standing loops and what it was sent"
   defp older(%{loops: nil}), do: "To see its standing loops"
   defp older(_agent), do: "To see what it was sent"
+
+  defp sweeps?(agent, instance),
+    do: chats?(agent) and SweepSetup.shown?(instance) and Sweeps.parts(agent.instructions) != []
 
   defp chats?(agent), do: agent.kind == :chat and not agent.archived?
 

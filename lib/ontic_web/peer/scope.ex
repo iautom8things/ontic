@@ -263,6 +263,8 @@ defmodule OnticWeb.Peer.Scope do
     {MemoryController, :preview} => :machine,
     {MemoryController, :merge_act} => :machine,
     {StudioController, :act} => :machine,
+    {StudioController, :sweep} => :machine,
+    {StudioController, :set_sweep} => :machine,
     {StudioController, :show} => :narrowed
   }
 

@@ -3,92 +3,122 @@ defmodule OnticWeb.SweepLive do
   Sets up the timed sweep of an agent (ontic.evals_sweeps.page): which parts of
   its text may be tried without, on which tasks and when, with what one change
   takes. Nothing runs before the first time the owner picked.
+
+  Under /instances/:instance the same page sets one up on a linked machine
+  (ontic.evals_sweeps.linked). `OnticWeb.SweepSetup` reads and saves for both.
   """
   use OnticWeb, :live_view
 
   import OnticWeb.AgentComponents, only: [card: 1]
   import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
 
-  alias Ontic.{Agents, Repo, Schedules}
-  alias Ontic.Evals.{Experiments, Suite, Sweeps}
-  alias OnticWeb.SessionComponents
-
-  @times [{"0 3 * * 1", "Every Monday at "}, {"0 3 * * *", "Every day at "}]
+  alias Ontic.Evals.Experiments
+  alias OnticWeb.{SessionComponents, SweepSetup}
 
   @impl Phoenix.LiveView
-  def mount(%{"agent" => slug}, _session, socket) do
-    case Agents.get(slug) do
-      %{kind: :chat} = agent ->
-        {:ok, load(socket, agent)}
+  def mount(%{"agent" => slug} = params, _session, socket) do
+    socket =
+      assign(socket,
+        page_title: "Set up a sweep",
+        machine: params["instance"],
+        slug: slug,
+        setup: nil,
+        marked: MapSet.new(),
+        sure?: false,
+        cron: "0 3 * * 1",
+        folder: nil,
+        away: nil,
+        busy?: false,
+        refusal: nil
+      )
 
-      _none ->
-        {:ok,
-         socket
-         |> put_flash(:error, "No agent matches that link.")
-         |> push_navigate(to: ~p"/agents")}
-    end
+    {:ok, if(connected?(socket) or socket.assigns.machine == nil, do: read(socket), else: socket)}
   end
 
-  defp load(socket, agent) do
-    version = Agents.current_version(agent)
-    sweep = Sweeps.of_agent(agent.id)
-    parts = Sweeps.parts(version.instructions)
-    there = MapSet.new(parts, & &1.digest)
-    folder = if sweep, do: sweep.suite.folder, else: last_folder()
+  defp read(%{assigns: %{machine: machine, slug: slug, folder: folder}} = socket),
+    do: ask(socket, :read, fn -> SweepSetup.read(machine, slug, folder) end)
 
-    socket
-    |> assign(
-      page_title: "Set up a sweep",
-      agent: agent,
-      parts: Enum.uniq_by(parts, & &1.digest),
-      sweep: sweep,
-      routine: sweep && Schedules.get(sweep.schedule_id),
-      marked: MapSet.intersection(MapSet.new((sweep && sweep.parts) || []), there),
-      sure?: false,
-      cron: "0 3 * * 1",
-      times:
-        for(
-          {value, label} <- @times,
-          do: %{value: value, label: label <> Ontic.Stamp.wall("03:00")}
-        ),
-      refusal: nil
+  # This machine answers at once. The page does not wait for another one.
+  defp ask(%{assigns: %{machine: nil}} = socket, name, ask), do: answered(socket, name, ask.())
+  defp ask(socket, name, ask), do: start_async(socket, name, ask)
+
+  @impl Phoenix.LiveView
+  def handle_async(name, {:ok, answer}, socket), do: {:noreply, answered(socket, name, answer)}
+
+  def handle_async(:read, {:exit, _reason}, socket),
+    do: {:noreply, assign(socket, away: "That did not work.")}
+
+  def handle_async(:save, {:exit, _reason}, socket),
+    do: {:noreply, assign(socket, busy?: false, refusal: "That did not work. Try again.")}
+
+  # What the owner marked stays while they try another folder.
+  defp answered(socket, :read, {:ok, setup}) do
+    first? = socket.assigns.setup == nil
+    there = MapSet.new(setup.parts, & &1.digest)
+    marked = if first?, do: MapSet.new(setup.marked), else: socket.assigns.marked
+
+    assign(socket,
+      setup: setup,
+      folder: setup.folder,
+      marked: MapSet.intersection(marked, there),
+      away: nil
     )
-    |> read(folder)
   end
 
-  defp last_folder do
-    import Ecto.Query, only: [from: 2]
-    Repo.one(from s in Suite, order_by: [desc: s.inserted_at], limit: 1, select: s.folder) || ""
+  defp answered(socket, :read, {:error, :no_agent}) do
+    socket
+    |> put_flash(:error, "No agent matches that link.")
+    |> push_navigate(to: ~p"/agents")
   end
 
-  # What the folder holds and what one change takes there.
-  defp read(socket, folder) do
-    result =
-      with true <- folder != "" || :empty,
-           {:ok, suite} <- Experiments.suite(folder),
-           :ok <- Sweeps.complete(suite) do
-        {:ok, Sweeps.estimate(socket.assigns.agent, suite)}
-      end
+  defp answered(%{assigns: %{setup: nil}} = socket, :read, {:error, why}),
+    do: assign(socket, away: why)
 
-    {estimate, problem} =
-      case result do
-        {:ok, estimate} -> {estimate, nil}
-        {:error, reason} -> {nil, Sweeps.why(reason)}
-        :empty -> {nil, nil}
-      end
+  defp answered(socket, :read, {:error, why}), do: assign(socket, refusal: why)
 
-    assign(socket, folder: folder, estimate: estimate, problem: problem)
+  defp answered(socket, :save, :ok) do
+    said =
+      if socket.assigns.setup.cron,
+        do: "Saved the parts it may try without.",
+        else: "Set up. Nothing has run yet."
+
+    socket |> put_flash(:info, said) |> push_navigate(to: ~p"/schedules")
   end
+
+  defp answered(socket, :save, {:error, why}), do: assign(socket, busy?: false, refusal: why)
 
   @impl Phoenix.LiveView
+  def handle_event("retry", _params, socket),
+    do: {:noreply, socket |> assign(away: nil) |> read()}
+
+  # After a reconnect the browser sends what was typed before the linked machine answers.
+  def handle_event(
+        "change",
+        %{"folder" => "" <> _ = folder} = params,
+        %{assigns: %{setup: nil}} = socket
+      )
+      when folder != "" do
+    typed =
+      assign(socket, folder: String.trim(folder), cron: params["cron"] || socket.assigns.cron)
+
+    {:noreply, typed |> assign(away: nil) |> read()}
+  end
+
+  def handle_event(_event, _params, %{assigns: %{setup: nil}} = socket), do: {:noreply, socket}
+
   def handle_event("mark", %{"part" => digest}, socket) do
     marked = socket.assigns.marked
 
     marked =
       cond do
-        digest in marked -> MapSet.delete(marked, digest)
-        Enum.any?(socket.assigns.parts, &(&1.digest == digest)) -> MapSet.put(marked, digest)
-        true -> marked
+        digest in marked ->
+          MapSet.delete(marked, digest)
+
+        Enum.any?(socket.assigns.setup.parts, &(&1.digest == digest)) ->
+          MapSet.put(marked, digest)
+
+        true ->
+          marked
       end
 
     # The answer was for the parts marked before.
@@ -101,51 +131,39 @@ defmodule OnticWeb.SweepLive do
   def handle_event("change", params, socket) do
     socket = assign(socket, cron: params["cron"] || socket.assigns.cron, refusal: nil)
     folder = String.trim(params["folder"] || socket.assigns.folder)
-    {:noreply, if(folder == socket.assigns.folder, do: socket, else: read(socket, folder))}
-  end
-
-  def handle_event("save", _params, %{assigns: a} = socket) do
-    if a.sure? and ready?(a), do: save(socket), else: {:noreply, socket}
-  end
-
-  defp save(%{assigns: %{sweep: %{} = sweep} = a} = socket) do
-    {:ok, _} = Sweeps.mark(sweep, MapSet.to_list(a.marked))
 
     {:noreply,
-     socket
-     |> put_flash(:info, "Saved the parts it may try without.")
-     |> push_navigate(to: ~p"/schedules")}
+     if(folder == socket.assigns.folder,
+       do: socket,
+       else: socket |> assign(folder: folder) |> read()
+     )}
   end
 
-  defp save(%{assigns: a} = socket) do
+  def handle_event("save", _params, %{assigns: a} = socket),
+    do: {:noreply, if(a.sure? and ready?(a), do: save(socket), else: socket)}
+
+  defp save(%{assigns: %{machine: machine, slug: slug} = a} = socket) do
     setup = %{
-      name: "Sweep of #{a.agent.name}",
-      agent_id: a.agent.id,
-      folder: a.folder,
       parts: MapSet.to_list(a.marked),
-      cron: a.cron
+      folder: a.folder,
+      cron: a.cron,
+      seen: a.setup.seen
     }
 
-    case Sweeps.create(setup) do
-      {:ok, _sweep} ->
-        {:noreply,
-         socket
-         |> put_flash(:info, "Set up. Nothing has run yet.")
-         |> push_navigate(to: ~p"/schedules")}
-
-      {:error, reason} ->
-        {:noreply, assign(socket, :refusal, refused(reason))}
-    end
+    socket
+    |> assign(busy?: true, refusal: nil)
+    |> ask(:save, fn -> SweepSetup.save(machine, slug, setup) end)
   end
 
-  defp refused({:refused, words}), do: words
-  defp refused(reason), do: Sweeps.why(reason)
-
-  defp ready?(a), do: MapSet.size(a.marked) > 0 and (a.sweep != nil or a.estimate != nil)
+  # The numbers are for the folder that was read, so Save waits for them.
+  defp ready?(%{setup: setup} = a) do
+    not a.busy? and MapSet.size(a.marked) > 0 and
+      (setup.cron != nil or (setup.estimate != nil and setup.folder == a.folder))
+  end
 
   @impl Phoenix.LiveView
   def render(assigns) do
-    assigns = assign(assigns, ready?: ready?(assigns))
+    assigns = assign(assigns, ready?: assigns.setup != nil and ready?(assigns))
 
     ~H"""
     <Layouts.app
@@ -159,17 +177,35 @@ defmodule OnticWeb.SweepLive do
       <.page id="sweep-page" width={:read}>
         <.page_head crumbs={[
           %{label: "Agents", path: ~p"/agents"},
-          %{label: @agent.name, path: ~p"/agents/#{@agent.slug}"},
+          %{label: if(@setup, do: @setup.name, else: @slug), path: agent_path(@machine, @slug)},
           %{label: "Sweep"}
         ]} />
-        <div class="grid gap-4">
+        <%!-- A browser sends typed values again only to a form that is in the first draw. --%>
+        <form :if={!@setup} id="sweep-form" phx-change="change" hidden>
+          <input type="hidden" name="folder" value={@folder} />
+          <input type="hidden" name="cron" value={@cron} />
+        </form>
+        <p
+          :if={!@setup && !@away}
+          id="sweep-loading"
+          class="flex items-center gap-2 text-body-sm text-graphite"
+        >
+          <.spinner size="sm" /> Asking {@machine}
+        </p>
+        <.empty_state :if={@away} id="sweep-away" icon="hero-server-stack">
+          {@away}
+          <:action>
+            <.button id="sweep-retry" intent={:secondary} phx-click="retry">Try again</.button>
+          </:action>
+        </.empty_state>
+        <div :if={@setup} class="grid gap-4">
           <.card id="sweep-parts" title="Parts that may go">
             <p class="mb-3 text-body-sm text-ink-2">
               A sweep tries the instructions without one marked part at a time. When two rounds of runs agree, it asks you on Home. Until then nothing changes.
             </p>
             <ul>
               <li
-                :for={{part, n} <- Enum.with_index(@parts)}
+                :for={{part, n} <- Enum.with_index(@setup.parts)}
                 class="flex items-start gap-3 border-t border-line py-2 first:border-t-0"
               >
                 <span
@@ -185,7 +221,7 @@ defmodule OnticWeb.SweepLive do
                 />
               </li>
             </ul>
-            <p :if={@parts == []} class="text-body-sm text-graphite">
+            <p :if={@setup.parts == []} class="text-body-sm text-graphite">
               This agent has no instructions.
             </p>
           </.card>
@@ -210,7 +246,7 @@ defmodule OnticWeb.SweepLive do
 
           <.card id="sweep-when" title="Tasks and time">
             <form
-              :if={!@sweep}
+              :if={!@setup.cron}
               id="sweep-form"
               phx-change="change"
               phx-submit="save"
@@ -224,41 +260,41 @@ defmodule OnticWeb.SweepLive do
                 phx-debounce="600"
                 autocomplete="off"
               />
-              <.picker id="sweep-cron" name="cron" label="When" value={@cron} options={@times} />
+              <.picker id="sweep-cron" name="cron" label="When" value={@cron} options={@setup.times} />
             </form>
-            <p :if={@sweep} id="sweep-now" class="text-body-sm">
-              Tasks from {@folder}. {Schedules.Cadence.phrase(@routine.cron)}. Change the time or delete it under <.link
+            <p :if={@setup.cron} id="sweep-now" class="text-body-sm">
+              Tasks from {@folder}. {@setup.when}. Change the time or delete it under <.link
                 navigate={~p"/schedules"}
                 class="font-semibold underline"
               >Schedules</.link>.
             </p>
-            <p :if={@problem} id="sweep-problem" class="mt-3 text-body-sm text-stuck-ink">
-              {@problem}
+            <p :if={@setup.problem} id="sweep-problem" class="mt-3 text-body-sm text-stuck-ink">
+              {@setup.problem}
             </p>
             <dl
-              :if={@estimate}
+              :if={@setup.estimate}
               id="sweep-takes"
               class="mt-4 grid grid-cols-3 gap-3 border-t border-line pt-3 text-body-sm"
             >
               <div>
                 <dt class="text-meta text-graphite">Runs for one change</dt>
                 <dd class="font-semibold tabular-nums">
-                  Up to {@estimate.runs + @estimate.known_cases}
+                  Up to {@setup.estimate.runs + @setup.estimate.known_cases}
                 </dd>
               </div>
               <div>
                 <dt class="text-meta text-graphite">Time</dt>
-                <dd class="font-semibold tabular-nums">{minutes(@estimate.minutes)}</dd>
+                <dd class="font-semibold tabular-nums">{minutes(@setup.estimate.minutes)}</dd>
               </div>
               <div>
                 <dt class="text-meta text-graphite">Tokens</dt>
-                <dd class="font-semibold tabular-nums">{tokens(@estimate.tokens)}</dd>
+                <dd class="font-semibold tabular-nums">{tokens(@setup.estimate.tokens)}</dd>
               </div>
             </dl>
-            <p :if={@estimate} class="mt-2 text-meta text-graphite">
+            <p :if={@setup.estimate} class="mt-2 text-meta text-graphite">
               Each time it tries at most one part, and it stops early when a round goes wrong.{known(
-                @estimate
-              )}{rough(@estimate)}
+                @setup.estimate
+              )}{rough(@setup.estimate)}
             </p>
           </.card>
 
@@ -270,8 +306,9 @@ defmodule OnticWeb.SweepLive do
               intent={:primary}
               phx-click="save"
               disabled={not (@ready? and @sure?)}
+              class="min-w-0 shrink! py-1.5 whitespace-normal!"
             >
-              {if @sweep, do: "Save the parts", else: "Set up the sweep"}
+              {if @setup.cron, do: "Save the parts", else: "Set up the sweep"} {spends(assigns)}
             </.button>
           </div>
         </div>
@@ -279,6 +316,13 @@ defmodule OnticWeb.SweepLive do
     </Layouts.app>
     """
   end
+
+  defp agent_path(nil, slug), do: ~p"/agents/#{slug}"
+  defp agent_path(machine, slug), do: ~p"/instances/#{machine}/agents/#{slug}"
+
+  # Where a sweep that is set up from another machine runs, and the login there that it spends.
+  defp spends(%{machine: nil}), do: nil
+  defp spends(%{machine: machine, setup: %{login: login}}), do: "on #{machine} with #{login}"
 
   defp minutes(nil), do: "Known after the first runs"
   defp minutes(n) when n < 60, do: "About #{n} min"
