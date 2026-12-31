@@ -33,7 +33,7 @@ defmodule Ontic.Fleet.Transport.SshTunnel do
   @impl Transport
   def open(peer, gen) do
     if Ontic.Application.quiet?(),
-      do: {:error, :offline, "Ontic runs quiet and opens no tunnel"},
+      do: {:error, :offline, "Ontic runs quiet and opens no tunnel."},
       else: open_tunnel(peer, gen)
   end
 

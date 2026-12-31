@@ -83,6 +83,31 @@ defmodule Ontic.Projects.BoardLinksTest do
   end
 
   @tag spec: "ontic.web.project.req.board_links"
+  @tag :tmp_dir
+  test "a folder listed by two paths is offered once, by its real path", %{tmp_dir: dir} = t do
+    {:ok, dir} = Ontic.Ops.Disk.realpath(dir)
+    real = Path.join(dir, "ledger")
+    File.mkdir_p!(real)
+    [first, second] = for name <- ~w(short other), do: Path.join(dir, name)
+    for link <- [first, second], do: File.ln_s!(real, link)
+
+    offered = fn ->
+      for %{board: board} <- BoardLinks.available_to_link(t.project),
+          String.starts_with?(board.path, dir),
+          do: board.path
+    end
+
+    board!(first, :work)
+    board!(second, :work)
+    assert [_one] = offered.()
+    board!(real, :work)
+    assert offered.() == [real]
+
+    {:ok, _} = BoardLinks.link(t.project, first, by: :owner)
+    assert offered.() == []
+  end
+
+  @tag spec: "ontic.web.project.req.board_links"
   test "Unlink stamps the row and Link clears the stamp, with one row throughout", t do
     assert {:error, :unlisted_board} =
              BoardLinks.link(t.project, t.root <> "/nowhere", by: :owner)

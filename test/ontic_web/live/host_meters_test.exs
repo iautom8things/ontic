@@ -182,6 +182,28 @@ defmodule OnticWeb.HostMetersTest do
     assert_push_event(view, "machine:thread-meters", %{off: true, heard: ^slot})
   end
 
+  test "a machine's sheet counts the agents that it lists", %{conn: conn} do
+    snapshot = %{
+      "capabilities" => %{"telemetry" => true},
+      "telemetry" => HostTelemetry.to_json(reading()),
+      "agents" => for(n <- 1..2, do: %{"key" => "a-#{n}", "presence" => "working"})
+    }
+
+    FleetStub.online!("annex", snapshot)
+    view = page(conn, "/instances?tab=machines&item=annex")
+    assert has_element?(view, "#peer-sheet-activity", "2 agents working")
+
+    id = MachineStrip.dom_id("peer-sheet", :meters, "annex")
+    look(view, id)
+    working = Enum.map(~w(Planner Tester Writer), &agent/1)
+    tell(view, "annex", reading(%{working: working}))
+    assert has_element?(view, "##{id}-working", "Writer")
+    assert has_element?(view, "#peer-sheet-activity", "3 agents working")
+    tell(view, "annex", reading(%{working: working, more: 6}))
+    assert has_element?(view, "##{id}", "6 more on annex")
+    assert has_element?(view, "#peer-sheet-activity", "9 agents working")
+  end
+
   defmodule Away do
     use OnticWeb, :live_view
 

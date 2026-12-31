@@ -16,6 +16,7 @@ defmodule Ontic.Projects.BoardLinks do
 
   alias Ontic.{Ledger, Repo, Repos}
   alias Ontic.Bw.{Boards, Store}
+  alias Ontic.Ops.Disk
   alias Ontic.Projects.{BoardLink, Project}
   alias Ontic.Workers.Tickets
 
@@ -73,19 +74,39 @@ defmodule Ontic.Projects.BoardLinks do
   @doc """
   The listed boards the owner can link to `project`: every board not already
   its own, `allowed?` false with the rule's words as `reason` when the
-  domain rule refuses it. `own`, the project's boards when the caller has
-  read them already, saves reading them again.
+  domain rule refuses it. A folder that is listed by two paths, one a link to
+  the other, comes once and by its real path. `own`, the project's boards when
+  the caller has read them already, saves reading them again.
   """
   @spec available_to_link(Project.t(), [board()] | nil) ::
           [%{board: board(), allowed?: boolean(), reason: String.t() | nil}]
   def available_to_link(%Project{} = project, own \\ nil) do
-    own = MapSet.new(own || for_project(project), & &1.path)
+    own = MapSet.new(own || for_project(project), &real_path/1)
 
-    for board <- listed(), not MapSet.member?(own, board.path) do
+    for board <- once(listed()), not MapSet.member?(own, real_path(board)) do
       case refusal(project, board) do
         nil -> %{board: board, allowed?: true, reason: nil}
         reason -> %{board: board, allowed?: false, reason: reason}
       end
+    end
+  end
+
+  defp once(boards) do
+    paths = MapSet.new(boards, & &1.path)
+
+    boards
+    |> Enum.reject(fn board ->
+      real = real_path(board)
+      real != board.path and MapSet.member?(paths, real)
+    end)
+    |> Enum.uniq_by(&real_path/1)
+  end
+
+  # One that cannot be read goes by the path it has.
+  defp real_path(%{path: path}) do
+    case Disk.realpath(path) do
+      {:ok, real} -> real
+      {:error, _why} -> path
     end
   end
 

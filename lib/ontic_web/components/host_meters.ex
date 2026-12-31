@@ -18,6 +18,8 @@ defmodule OnticWeb.HostMeters do
 
   Where the load now stands beside it already, `load?` is false and only the past names it.
   With `away?` the machine is out of reach, and its last figures are grey and alarm nobody.
+  The slot `under` stands below, also with nothing drawn, and gets how many agents the list
+  above it counts, or nil when it has none to show.
   """
   use OnticWeb, :live_component
 
@@ -75,7 +77,8 @@ defmodule OnticWeb.HostMeters do
          ages?: false,
          line: false,
          away?: false,
-         class: nil
+         class: nil,
+         under: []
        )}
 
   # Out of sight it keeps what it drew, and reads anew when it shows.
@@ -242,7 +245,15 @@ defmodule OnticWeb.HostMeters do
 
   def render(assigns) do
     ~H"""
-    <div id={@dom_id} class={["min-w-0", @class, !@view && "hidden"]}>
+    <div
+      id={@dom_id}
+      class={[
+        "min-w-0",
+        @class,
+        @under != [] && "grid grid-cols-1 gap-1.5",
+        !@view && @under == [] && "hidden"
+      ]}
+    >
       <div
         :if={@view}
         id={@dom_id <> "-look"}
@@ -263,6 +274,7 @@ defmodule OnticWeb.HostMeters do
           target={@myself}
         />
       </div>
+      {render_slot(@under, @view && @view.rows && length(@view.rows) + @view.more)}
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Machine">
         // Draws the columns of the last 10 minutes and, while somebody points at one, what stood
         // there then. It holds all it needs, so looking back asks the server nothing.
