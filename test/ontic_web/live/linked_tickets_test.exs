@@ -241,6 +241,8 @@ defmodule OnticWeb.LinkedTicketsTest do
   @tag spec: "ontic.web.shell.req.linked_tickets"
   test "Start worker opens the setup on the machine of the ticket", %{conn: conn} do
     Ontic.ToolsHelpers.seed!()
+    worker = Ontic.Agents.get("worker")
+    {:ok, _} = Ontic.Agents.update(:owner, worker, %{default_instance: "attic"}, worker.version)
 
     for {login, domain} <- [{"home", :personal}, {"desk", :work}],
         do: {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, login}, domain)
@@ -262,6 +264,8 @@ defmodule OnticWeb.LinkedTicketsTest do
     render_async(view)
     assert has_element?(view, "#worker-setup", "Case 7")
     assert has_element?(view, "#worker-setup-machine", "cedar")
+    # The ticket names the machine, so the Host saved for workers does not count.
+    refute has_element?(view, "#worker-setup-machine-note", "Host saved")
     assert has_element?(view, "#worker-setup input[value='claude:desk'][checked]")
 
     # One that is not on GitHub has the button on its page too.
