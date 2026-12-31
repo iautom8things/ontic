@@ -393,6 +393,34 @@ defmodule Ontic.Events.SlackTest do
     assert [first, last] == for({_kind, seconds} <- heard(all), do: message(at(seconds)))
   end
 
+  @tag spec: "ontic.events.slack_direct"
+  test "off and on at once starts silent too, while another watch keeps the login read", ctx do
+    other = active!(ctx.session)
+    quiet = "D0SAMROBIN"
+    slack = &put!(messages: %{quiet => &1}, direct: [quiet])
+    [first, meanwhile, last] = for minutes <- [-2, 10, 20], do: message(from_now(minutes * 60))
+    slack.([first])
+    :ok = Events.include_direct(ctx.source.id, true)
+    {:ok, all} = Events.subscribe(ctx.target, :owner, wish(@direct))
+    :ok = Events.read(all.source_id)
+    assert %{"since" => %{^quiet => _}, "direct" => %{}} = Repo.reload!(ctx.source).cursor
+    # No read comes between the two.
+    :ok = Events.include_direct(ctx.source.id, false)
+    cursor = Repo.reload!(ctx.source).cursor
+    refute cursor["direct"]
+    refute cursor["since"][quiet]
+    assert map_size(cursor["since"]) > 0
+
+    :ok = Events.include_direct(ctx.source.id, true)
+    slack.([meanwhile, first])
+    :ok = Events.read(all.source_id)
+    assert heard(all) == []
+    slack.([last, meanwhile, first])
+    :ok = Events.read(all.source_id)
+    assert [_last] = heard(all)
+    assert Repo.reload!(other).status == :active
+  end
+
   @tag spec: "ontic.events.slack"
   test "a channel that is gone is named, and the others are read on", ctx do
     subscription = active!(ctx.session, %{"resources" => ["billing", "release-ops"]})

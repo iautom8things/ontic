@@ -112,8 +112,12 @@ defmodule Ontic.Events.Provider do
   """
   @callback direct?(Ontic.Events.Filter.t()) :: boolean()
 
+  @doc "The cursor without what it knows of the direct messages that no subscription names."
+  @callback forget_direct(map()) :: map()
+
   @optional_callbacks kind_words: 1,
                       direct?: 1,
+                      forget_direct: 1,
                       kinds: 0,
                       resources: 1,
                       here?: 0,

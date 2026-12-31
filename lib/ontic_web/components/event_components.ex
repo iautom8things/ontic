@@ -232,6 +232,9 @@ defmodule OnticWeb.Components.EventComponents do
   def state_words(%{subscription: %Subscription{status: :ended} = s}, now),
     do: {"quiet", "#{end_words(s.end_reason)}, #{Stamp.ago(s.ended_at, now)}"}
 
+  def state_words(%{subscription: %{status: :paused, end_reason: "domain_changed"}}, _now),
+    do: {"quiet", "Paused, its place moved to the other domain"}
+
   def state_words(%{subscription: %{status: :paused}}, _now), do: {"quiet", "Paused"}
 
   def state_words(%{subscription: %{muted_until: %DateTime{} = until} = s} = row, now) do

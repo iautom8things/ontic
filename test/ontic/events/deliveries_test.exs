@@ -244,7 +244,7 @@ defmodule Ontic.Events.DeliveriesTest do
     hand_over!()
     assert [_first, %{status: :dropped, reason: "domain_changed"}] = deliveries()
     assert inbox(ctx) == []
-    assert %{status: :ended, end_reason: "domain_changed"} = Repo.reload!(ctx.subscription)
+    assert %{status: :paused, end_reason: "domain_changed"} = Repo.reload!(ctx.subscription)
   end
 
   @tag spec: "ontic.events.records"

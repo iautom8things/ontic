@@ -3,6 +3,7 @@ defmodule Ontic.Events.Subscription do
   What one chat, thread or worker wants to hear of a source (ontic.events.subscribe). It is
   `starting` until a whole read has passed, so nothing from before it counts, then `active`.
   `paused` hears nothing and begins again as `starting`. `ended` keeps its reason and stays.
+  One that is paused because its place moved to the other domain has that as its `end_reason`.
   Without `created_by_session_id` the owner made it. `wish_id` is all that a linked machine that
   reads for it knows of it, and a new one each time it starts. Until `muted_until` it stays and
   tells nothing. At `expires_at` it ends, once what it heard before is told. With `crossing` the
