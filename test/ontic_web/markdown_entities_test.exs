@@ -5,7 +5,8 @@ defmodule OnticWeb.MarkdownEntitiesTest do
 
   @moduletag :web_threads
 
-  alias OnticWeb.Markdown
+  alias Ontic.Search.PullRequests
+  alias OnticWeb.{Markdown, PullLinks}
 
   @vocab %{
     "kiln" => :project,
@@ -92,6 +93,24 @@ defmodule OnticWeb.MarkdownEntitiesTest do
 
     assert Markdown.to_html("[a](#{url}) #12") ==
              Markdown.to_html("[a](#{url}) #12", chips: false)
+  end
+
+  @tag spec: "ontic.web.threads.req.pull_links"
+  test "what a link leaves out follows in gray, and it opens an ended one too" do
+    pull = %{number: 12, state: "merged"}
+
+    for {words, says} <- [
+          {"The fix", "#12, merged"},
+          {"Fix #12", "merged"},
+          {"Fix 412", "#12, merged"}
+        ],
+        do: assert(PullLinks.says(pull, words) == says)
+
+    assert PullLinks.says(%{pull | state: nil}, "PR 12") == nil
+    assert PullRequests.path(:active, "octo/api #12", "w1") == "/prs?item=w1"
+
+    assert PullRequests.path(:merged, "octo/api #12", "w1") ==
+             "/prs?state=ended&q=octo%2Fapi+%2312&item=w1"
   end
 
   @tag spec: "ontic.web.threads.req.entity_links"

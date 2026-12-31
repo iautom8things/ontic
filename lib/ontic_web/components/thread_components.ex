@@ -5451,7 +5451,7 @@ defmodule OnticWeb.ThreadComponents do
       data-entity-name={@pull.name}
       title={@pull.title || nil}
       phx-no-format
-    ><.icon name="hero-code-bracket-square-micro" class="size-3.5 text-graphite" /><span class="md-entity-title">{@words}</span>{@says && " "}<span :if={@says} class="md-entity-meta ml-0.5! text-graphite">{@says}</span></.link>
+    ><.icon name="hero-code-bracket-square-micro" class="size-3.5 text-graphite" /><span class="md-entity-title">{@words}</span>{@says && " "}<span :if={@says} class="md-entity-meta ml-(--o-sp-0_5)! text-graphite">{@says}</span></.link>
     """
   end
 
