@@ -4177,6 +4177,56 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* The list as a rail at the left of the item (ontic.web.threads.req.workbench_rail). It is the
+   same list, so what runs in it stands there once. Without the mark it waits behind its button. */
+.o-workbench:not([data-rail]) :is([data-at] > #workbench-list, #workbench-rail-count) {
+  display: none;
+}
+
+.o-workbench[data-rail] {
+  --o-wb-rail: calc(var(--spacing) * 80);
+
+  #workbench-body {
+    padding-inline-start: var(--o-wb-rail);
+
+    > header {
+      margin-inline-start: calc(-1 * var(--o-wb-rail));
+    }
+
+    > #workbench-list {
+      position: absolute;
+      inset-block: calc(var(--o-sp-12) + 1px) 0;
+      inset-inline-start: 0;
+      inline-size: var(--o-wb-rail);
+      border-inline-end: 1px solid var(--o-line);
+      padding-inline: var(--o-sp-3);
+    }
+  }
+
+  :is(#workbench-back, #workbench-count) {
+    display: none;
+  }
+
+  /* A row goes from edge to edge, so the bar of the open one stands at the rail's edge. */
+  [id^="workbench-row-"] {
+    margin-inline: calc(-1 * var(--o-sp-3));
+    padding-inline: var(--o-sp-3);
+    inline-size: calc(100% + 2 * var(--o-sp-3));
+  }
+
+  /* The head above them says so already, and the title needs the room. */
+  [data-state-words="asks"] {
+    @apply sr-only;
+  }
+}
+
+/* With no room for the rail its button would do nothing. */
+@media (width < 924px) {
+  .o-workbench-rail-toggle {
+    display: none;
+  }
+}
+
 /* The sheet of a phone has its height in its style. The least height wins over that. */
 @media (width < 47.5625rem) {
   :root .o-sheet.o-workbench[data-fullscreen="true"] {

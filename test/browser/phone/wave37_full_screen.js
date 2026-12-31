@@ -62,7 +62,10 @@ async (page, {act}) => {
       want(await tab.evaluate(() => !!document.getElementById("composer-input").closest("[inert]") && !document.getElementById("thread-workbench").closest("[inert]")), "the page behind takes keys")
       await still("full screen")
       const card = await tab.locator(shown + " > section").boundingBox()
-      want(card.width <= 721 && Math.abs(card.x + card.width / 2 - width / 2) <= 8, "the card stands at " + JSON.stringify(card))
+      // With the rail beside it the middle is that of the room left.
+      const from = await tab.locator("#workbench-list").evaluate(el => el.getClientRects().length ? el.getBoundingClientRect().right : 0)
+      const middle = from ? (from + width - 12) / 2 : width / 2
+      want(card.width <= 721 && Math.abs(card.x + card.width / 2 - middle) <= 8, "the card stands at " + JSON.stringify(card))
       want(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "scrolls sideways")
       const off = await tab.locator("#workbench-body > header button:visible").evaluateAll(all => all.filter(b => {
         const r = b.getBoundingClientRect()

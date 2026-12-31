@@ -428,6 +428,16 @@ defmodule OnticWeb.ArtifactsDrawerTest do
         Regex.run(~r/data-src="([^"]+)"/, view |> element("#workbench-frames") |> render())
 
       assert ctx.conn |> get(src) |> html_response(200) =~ "queue"
+
+      # In full screen it stands in the list beside itself.
+      view |> element("#workbench-full") |> render_click()
+      assert has_element?(view, "#workbench-list:not([hidden]) #workbench-shows", "Interactive")
+
+      assert has_element?(
+               view,
+               "#workbench-show-rows [aria-current=true]",
+               "Queue layout"
+             )
     end
 
     @tag spec: [

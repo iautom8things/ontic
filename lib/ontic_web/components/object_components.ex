@@ -2075,13 +2075,19 @@ defmodule OnticWeb.ObjectComponents do
       <span class="truncate text-body-sm leading-body-sm font-semibold text-ink">{@brief.title}</span>
       <span :if={@brief.line} class="truncate text-meta text-graphite">{@brief.line}</span>
     </span>
-    <span class={[
-      "max-w-2/5 shrink-0 truncate text-meta font-semibold",
-      if(@brief.asks?, do: "text-turn-ink", else: "text-graphite")
-    ]}>
+    <span
+      data-state-words={if @brief.asks?, do: "asks", else: "done"}
+      class={[
+        "max-w-2/5 shrink-0 truncate text-meta font-semibold",
+        if(@brief.asks?, do: "text-turn-ink", else: "text-graphite")
+      ]}
+    >
       {@brief.state}
     </span>
-    <.icon name="hero-chevron-right-micro" class="size-4 shrink-0 text-icon max-desk:hidden" />
+    <.icon
+      name="hero-chevron-right-micro"
+      class="size-4 shrink-0 text-icon in-data-rail:hidden max-desk:hidden"
+    />
     """
   end
 
