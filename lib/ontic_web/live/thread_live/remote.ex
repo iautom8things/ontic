@@ -3226,6 +3226,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> then(&if(loaded?, do: follow_started(&1), else: &1))
     |> showed(page)
     |> take_again()
+    |> RemoteBoard.told()
   end
 
   defp on_event({"entries", %{"entries" => entries} = data}, socket) do
