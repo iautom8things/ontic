@@ -3245,7 +3245,8 @@ const checks = [
     const [one, two] = ["one", "two"].map(branch => page.locator("#waiting-index > li", {hasText: "origin " + branch}))
     const top = () => two.evaluate(el => Math.round(el.getBoundingClientRect().top))
     const deny = one.getByRole("button", {name: "Deny"})
-    await deny.scrollIntoViewIfNeeded()
+    // Clear of the tab bar. The tap would scroll the page itself to a button behind it.
+    await deny.evaluate(el => el.scrollIntoView({block: "center"}))
     await wait(500)
     const before = await top()
     await deny.tap()
