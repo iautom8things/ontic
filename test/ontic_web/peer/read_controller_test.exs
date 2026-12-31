@@ -16,7 +16,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
   alias Ontic.Fleet.Peer
   alias Ontic.Fleet.Transport.SshTunnel
   alias Ontic.Harness.History.Claude, as: History
-  alias Ontic.Ops.HostLoad
+  alias Ontic.Ops.{HostLoad, HostTelemetry}
   alias Ontic.Sessions.{Session, Turn}
   alias OnticWeb.Peer.ReadController
 
@@ -692,6 +692,9 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     refute_received {:flush_timer, _, _, _}
 
     # A new CPU band goes out at once; a load that only moves waits its turn.
+    fills! = memory!()
+    fills!.(0.4)
+
     load =
       &Phoenix.PubSub.broadcast(
         Ontic.PubSub,
@@ -709,6 +712,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     send(pid, {:outbox_queued, "annex"})
     assert_receive {:fleet_stream, 1, "event: outbox\ndata: {}\n\n"}
     refute_received {:flush_timer, _, _, _}
+    fills!.(0.6)
     send(pid, :peer_load)
     assert_receive {:flush_timer, ^pid, :peer_flush, 200}
     send(pid, :peer_flush)
@@ -794,6 +798,28 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert leads.() == []
   end
 
+  # Fills the memory of this machine to the share it is called with.
+  defp memory! do
+    name = :"telemetry_#{System.unique_integer([:positive])}"
+    put_env(HostTelemetry, name: name)
+    {:ok, filled} = Agent.start_link(fn -> 0.0 end)
+
+    memory = fn ->
+      %{memory_total: 1000, memory_free: Agent.get(filled, &round(1000 - &1 * 1000))}
+    end
+
+    none = fn -> %{} end
+    read = %{kinds: none, cpu: fn -> nil end, memory: memory, disk: none, trees: none}
+    start_supervised!({HostTelemetry, name: name, poll: false, read: read, topic: "#{name}"})
+
+    fn share ->
+      Agent.update(filled, fn _before -> share end)
+      # Within the same 15 seconds it reads again only while somebody looks.
+      HostTelemetry.look("pine", name)
+      HostTelemetry.tick(name)
+    end
+  end
+
   @tag spec: "ontic.access.req.peer_snapshot_reads"
   test "a reader that knows the load reads no snapshot for it, and steps of work wait" do
     test = self()
@@ -821,18 +847,27 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert_receive {:fleet_stream, 1, "event: load\ndata: " <> data}
     assert %{"host_load" => %{"band" => _}, "capacity" => _} = Jason.decode!(data)
 
-    send(pid, {:host_load_changed, HostLoad.snapshot({12.5, 1.0, 1.0}, 10)})
-    send(pid, :peer_load)
-    assert_receive {:fleet_stream, 1, "event: load\ndata: " <> _}
-
     # How full this machine is goes along with the load, and a linked one's stays here.
-    send(pid, {:host_telemetry_changed, "attic", Ontic.Ops.HostTelemetry.unknown()})
+    fills! = memory!()
+    fills!.(0.4)
+    send(pid, {:host_telemetry_changed, "attic", HostTelemetry.unknown()})
     send(pid, :peer_load)
-    send(pid, {:host_telemetry_changed, :here, Ontic.Ops.HostTelemetry.unknown()})
+    send(pid, {:host_telemetry_changed, :here, HostTelemetry.unknown()})
     send(pid, :peer_load)
     assert_receive {:fleet_stream, 1, "event: load\ndata: " <> data}
-    assert %{"telemetry" => nil} = Jason.decode!(data)
+    assert %{"telemetry" => %{"memory_free" => 600}} = Jason.decode!(data)
+
+    # One that reads as before wakes nobody there. The next one that moved goes out.
+    fills!.(0.42)
+    send(pid, {:host_load_changed, HostLoad.snapshot({12.5, 1.0, 1.0}, 10)})
+    send(pid, :peer_load)
+    send(pid, {:outbox_queued, "annex"})
+    assert_receive {:fleet_stream, 1, "event: outbox\ndata: {}\n\n"}
     refute_received {:fleet_stream, 1, "event: load" <> _}
+    fills!.(0.46)
+    send(pid, {:host_telemetry_changed, :here, HostTelemetry.unknown()})
+    send(pid, :peer_load)
+    assert_receive {:fleet_stream, 1, "event: load\ndata: " <> _}
 
     # A worker's step and a checked pull request ask for one read, and later.
     send(pid, {:pr_watch_polled, "me", DateTime.utc_now()})

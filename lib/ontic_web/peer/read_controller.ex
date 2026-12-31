@@ -72,7 +72,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Machines, Worker}
   alias OnticWeb.{DomainFocus, FlowView, ThreadGuard, WorkerComponents}
-  alias OnticWeb.Peer.{OperatorController, PutAway, Scope, ScribeNote, SnapshotCache}
+  alias OnticWeb.Peer.{LoadNews, OperatorController, PutAway, Scope, ScribeNote, SnapshotCache}
 
   @coalesce_ms 200
   @artifacts_ms 500
@@ -1919,6 +1919,8 @@ defmodule OnticWeb.Peer.ReadController do
             # A reader that knows the event `load` reads no snapshot for it.
             load?: params["load"] == "1",
             load: nil,
+            # The load the reader knows. It has none before its first snapshot.
+            told: nil,
             later: nil,
             # Whether the next `invalidate` tells of nothing but these.
             step?: false,
@@ -1994,7 +1996,9 @@ defmodule OnticWeb.Peer.ReadController do
         if timers.load, do: Process.cancel_timer(timers.load)
         with {ref, _due} <- timers.later, do: Process.cancel_timer(ref)
         data = if timers.step?, do: ~s({"step":true}), else: "{}"
-        timers = %{timers | flush: nil, load: nil, later: nil, step?: false}
+        # A reader with no page open leaves out the read for a step.
+        told = if timers.step?, do: timers.told, else: LoadNews.now()
+        timers = %{timers | flush: nil, load: nil, later: nil, step?: false, told: told}
         send_event(conn, "event: invalidate\ndata: #{data}\n\n", timers)
 
       :peer_heartbeat ->
@@ -2057,10 +2061,18 @@ defmodule OnticWeb.Peer.ReadController do
       {:host_telemetry_changed, _linked, _reading} ->
         stream(conn, timers)
 
+      # A load that reads as the last one would wake the pages there for nothing.
       :peer_load when timers.load != nil ->
-        if timers.load?,
-          do: send_load(conn, timers),
-          else: stream(conn, queue_flush(%{timers | load: nil}))
+        cond do
+          timers.told && not LoadNews.news?(timers.told, LoadNews.now()) ->
+            stream(conn, %{timers | load: nil})
+
+          timers.load? ->
+            send_load(conn, timers)
+
+          true ->
+            stream(conn, queue_flush(%{timers | load: nil}))
+        end
 
       # These wait. Whatever else changes brings them along. A flow's step takes its next
       # tool, a pull request was checked and is as before, a worker takes its next step.
@@ -2127,7 +2139,8 @@ defmodule OnticWeb.Peer.ReadController do
   defp send_load(conn, timers) do
     if timers.load, do: Process.cancel_timer(timers.load)
     data = Jason.encode!(load_json())
-    send_event(conn, "event: load\ndata: #{data}\n\n", %{timers | load: nil})
+    timers = %{timers | load: nil, told: LoadNews.now()}
+    send_event(conn, "event: load\ndata: #{data}\n\n", timers)
   end
 
   defp load_json do
