@@ -31,6 +31,7 @@ surface:
   - lib/ontic/previews/systemd.ex
   - lib/ontic_web/live/hooks/preview.ex
   - lib/ontic_web/live/preview_live.ex
+  - lib/ontic_web/live/thread_live/remote_preview.ex
   - lib/ontic_web/components/worktree_components.ex
   - lib/ontic_web/live/project_live/worktrees.ex
 decisions:
@@ -93,6 +94,9 @@ decisions:
 - id: ontic.worktrees.preview_apart
   priority: must
   statement: "`Ontic.Previews.Systemd` runs `bin/preview` with its own empty network, an empty home and `/run`, a clean environment and no new privileges. It sees the system's files, the language tools and the repo's git folder read only, and may write only its worktree. The slot's loopback port is the one way in. When the host cannot give it a network of its own, the preview refuses to start."
+- id: ontic.worktrees.linked_preview
+  priority: must
+  statement: "The page of a linked machine's thread has Stop preview in More while the preview of its branch starts or runs. That machine says how the preview stands (off, starting, ready or failed) with the numbers of the thread's header, asked again with each heartbeat and at once when one starts or stops. Stop is the act stop_preview (`OnticWeb.ThreadLive.RemotePreview`). It answers before the app has ended, and the button goes when the stream says so. A link that serves one domain hears of no preview in a folder it may not read (`OnticWeb.Peer.Scope.folder?/2`) and stops none there. A project that is only shared shows none, and neither does an older Ontic. Open preview stays on the machine of the thread."
 - id: ontic.worktrees.badge
   priority: must
   statement: "`OnticWeb.WorktreeComponents.badge/1` draws a worktree's branch or folder name in mono after the branch glyph, on existing tokens only, wrapping rather than scrolling on the phone; Cmd K's thread and worker results and the Worktrees tab use it."
@@ -152,6 +156,7 @@ decisions:
     - ontic.worktrees.project_tab
     - ontic.worktrees.preview
     - ontic.worktrees.preview_apart
+    - ontic.worktrees.linked_preview
     - ontic.worktrees.badge
     - ontic.worktrees.search
 ```

@@ -3173,6 +3173,23 @@ const checks = [
     await page.locator("#evidence-drawer-title").waitFor()
     must(!await page.locator("#activity-elsewhere").count(), "Activity still says that something is elsewhere")
   }})),
+  {name: "the preview of a linked branch stops from here", async run({page, open}) {
+    await open("Pump installed")
+    const stop = page.locator("#thread-preview-stop")
+    for (const [size, width, height] of [["desk", 1280, 900], ["phone", 390, 844]]) {
+      await page.setViewportSize({width, height})
+      await page.locator("#thread-more-toggle").click()
+      await stop.waitFor()
+      await wait(400)
+      await page.screenshot({path: path.join(proof, "linked-preview-" + size + ".png")})
+      if (size === "desk") await page.keyboard.press("Escape")
+    }
+    await stop.click()
+    await page.getByText("Stopping the preview on buildbox.").waitFor()
+    await page.locator("#thread-more-toggle").click()
+    await page.locator("#thread-more-toggle[aria-expanded=true]").waitFor()
+    await stop.waitFor({state: "detached"})
+  }},
   {name: "phone opens the diff of a branch", size: "phone", async run({page, open}) {
     await open("Store money as cents")
     await page.locator("#thread-more-toggle").tap()

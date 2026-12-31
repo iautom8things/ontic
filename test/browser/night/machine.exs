@@ -58,6 +58,17 @@ defmodule Ontic.Night.Link do
   def handle_message(_message, _handle), do: :unknown
 end
 
+defmodule Ontic.Night.Previews do
+  # A host whose previews run in name alone, so no app starts.
+  @behaviour Ontic.Previews
+
+  def available?, do: true
+  def list, do: Application.get_env(:ontic, __MODULE__, [])
+  def run(_slot, _port, _path, _git), do: {:error, "This one starts none."}
+  def stop(slot), do: put(Enum.reject(list(), &(&1.slot == slot)))
+  def put(previews), do: Application.put_env(:ontic, __MODULE__, previews)
+end
+
 defmodule Ontic.Night.Stored do
   @moduledoc "The fake harness with a store: what the agent wrote is there after a restart."
   @behaviour Ontic.Harness
@@ -1123,11 +1134,20 @@ else
   # The same traps on the other side of the link.
   # Its folder has two files that are not committed, one of them from its last turn, for the
   # diff seen from the other machine.
+  # It is a worktree beside its repository, and the preview of its branch runs.
   pump = Path.join(root, "pump")
-  File.mkdir_p!(pump)
-  {_, 0} = System.cmd("git", ["init", "-q", pump])
+  main = Path.join(root, "pump-main")
+  File.mkdir_p!(main)
+  {_, 0} = System.cmd("git", ["init", "-q", "-b", "main", main])
   sam = ~w(-c user.name=Sam -c user.email=sam@example.com commit -q --allow-empty -m Start)
-  {_, 0} = System.cmd("git", ["-C", pump | sam])
+  {_, 0} = System.cmd("git", ["-C", main | sam])
+  {_, 0} = System.cmd("git", ["-C", main | ~w(worktree add -q -b fix/pump) ++ [pump]])
+  File.write!(Path.join(main, ".git/info/exclude"), "bin/\n")
+  File.mkdir_p!(Path.join(pump, "bin"))
+  File.write!(Path.join(pump, "bin/preview"), "#!/bin/sh\n")
+  File.chmod!(Path.join(pump, "bin/preview"), 0o755)
+  put.(Ontic.Previews, host: Ontic.Night.Previews)
+  Ontic.Night.Previews.put([%{slot: 1, path: pump, state: :ready}])
   valve = Path.join(pump, "valve.md")
   File.write!(valve, "Open it by hand once a month.\n")
   File.write!(Path.join(pump, "tide.md"), "High water is at noon.\n")

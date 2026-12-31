@@ -228,7 +228,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   # A call that is not over.
   @going [:queued, :running, :waiting, :held]
   # What the header says before its machine sent it, and once it shows the thread no more.
-  @no_counts %{active: 0, waiting: 0, failed: 0, guard: nil, autonomy: nil}
+  @no_counts %{active: 0, waiting: 0, failed: 0, guard: nil, autonomy: nil, preview: nil}
   @mcp_ms 5_000
   @harnesses [:claude, :codex, :antigravity, :grok]
 
@@ -5346,6 +5346,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("rotate_session", _params, socket),
     do: {:noreply, socket |> put(info: false) |> act("fresh")}
 
+  def handle_event("preview_stop", _params, socket),
+    do: {:noreply, act(socket, "stop_preview")}
+
   def handle_event("compact_now", _params, socket),
     do: {:noreply, send_message(socket, "/compact", Ecto.UUID.generate(), [])}
 
@@ -6467,6 +6470,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, socket |> read_tab() |> put_flash(:error, words)}
   end
 
+  # The stream says when it has ended.
+  def handle_async({:remote, :act, {_key, "stop_preview", _}}, {:ok, {:ok, _answer}}, socket) do
+    words = "Stopping the preview on #{socket.assigns.remote.instance}."
+    {:noreply, put_flash(socket, :info, words)}
+  end
+
   # It answers a late one too, after the owner said Keep running or wrote on.
   def handle_async({:remote, :act, {_key, "started", _}}, {:ok, {:ok, answer}}, socket) do
     if socket.assigns.remote.offer == [],
@@ -7169,6 +7178,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           profiles={@remote.profiles}
           diff_available={@diff?}
           artifacts={@artifacts?}
+          preview={preview(@remote)}
           mode={@remote.mode}
           info_open={@remote.info}
           find_open={@remote.search != nil}
@@ -8351,6 +8361,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   # Whether something stands in the Inspector's place.
   defp inspecting?(remote),
     do: remote.usage or remote.info or remote.activity != nil or remote.tab != nil
+
+  # What More says of its branch's preview (ontic.worktrees.linked_preview).
+  defp preview(%{offline: false, counts: %{preview: state}}) when state != nil,
+    do: %{running?: state in [:starting, :ready]}
+
+  defp preview(_remote), do: nil
 
   # Whether its Ledger holds something that waits or failed.
   defp ledger?(%{thread: thread, counts: counts}),

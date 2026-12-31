@@ -991,7 +991,7 @@ defmodule OnticWeb.ThreadComponents do
           look={:button}
         />
         <.button
-          :if={@preview}
+          :if={@preview && !@linked}
           id="thread-more-preview"
           href={"/chat/#{@thread.slug}/preview"}
           target="_blank"

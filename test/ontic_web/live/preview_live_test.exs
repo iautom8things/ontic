@@ -10,7 +10,8 @@ defmodule OnticWeb.PreviewLiveTest do
   import Phoenix.LiveViewTest
   import Ontic.WorktreeFixtures
 
-  alias Ontic.{Previews, Threads, Worktrees}
+  alias Ontic.{FleetStub, Previews, Threads, Worktrees}
+  alias OnticWeb.ThreadLive.{Act, Remote, RemotePreview, RemoteTabs, Thread}
 
   defmodule Host do
     @behaviour Ontic.Previews
@@ -48,7 +49,14 @@ defmodule OnticWeb.PreviewLiveTest do
     made!(project, feat)
     {:ok, thread} = Threads.create_in_worktree(project, feat, %{title: "Login fix"}, by: :owner)
 
-    %{conn: %{conn | host: "localhost"}, thread: thread, repo: repo, feat: feat, script: script}
+    %{
+      conn: %{conn | host: "localhost"},
+      thread: thread,
+      project: project,
+      repo: repo,
+      feat: feat,
+      script: script
+    }
   end
 
   @tag spec: "ontic.worktrees.preview"
@@ -75,6 +83,87 @@ defmodule OnticWeb.PreviewLiveTest do
     assert Host.list() == []
     refute has_element?(thread, "#thread-preview-stop")
   end
+
+  @tag spec: "ontic.worktrees.linked_preview"
+  test "a linked thread stops its branch's preview from here, while it runs", ctx do
+    FleetStub.use_stub!(thread_backoff: [20])
+    thread = Thread.load(ctx.thread.id)
+    send! = annex!(ctx.conn, thread)
+    :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, Previews.topic())
+
+    refute has_element?(send!.(), "#thread-preview-stop")
+    :ok = Previews.start(ctx.feat)
+    assert has_element?(send!.(), "#thread-preview-stop", "Stop preview")
+
+    # Open works on that machine alone for now.
+    refute has_element?(send!.(), "#thread-preview, #thread-more-preview")
+
+    send!.() |> element("#thread-preview-stop") |> render_click()
+    assert render_async(send!.()) =~ "Stopping the preview on annex."
+    feat = ctx.feat
+    assert_receive {:preview, ^feat}
+    assert_receive {:preview, ^feat}
+    assert Host.list() == []
+    refute has_element?(send!.(), "#thread-preview-stop")
+  end
+
+  @tag spec: "ontic.worktrees.linked_preview"
+  test "a link hears of no preview in a folder it may not read, and stops none there", ctx do
+    :ok = Previews.start(ctx.feat)
+    thread = Thread.load(ctx.thread.id)
+    mine = ctx.project.domain
+    other = if mine == :work, do: :personal, else: :work
+
+    assert RemotePreview.json(thread, nil) == "starting"
+    assert RemotePreview.json(thread, mine) == "starting"
+    assert RemotePreview.json(thread, other) == nil
+    assert {:error, "This thread has no preview."} = Act.run(thread, "stop_preview", %{}, [other])
+    assert [_still] = Host.list()
+
+    # An older Ontic says nothing of it.
+    assert RemoteTabs.header(%{}).preview == nil
+  end
+
+  # The page here of `thread`, which runs on annex. Each call sends its numbers as they are now.
+  defp annex!(conn, thread) do
+    test = self()
+    path = "/instances/annex/chat/#{thread.slug}"
+
+    page = %{
+      "thread" => Remote.thread_json(thread, nil),
+      "entries" => [],
+      "cursor" => nil,
+      "status" => "idle"
+    }
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      cond do
+        String.ends_with?(conn.request_path, "/stream") ->
+          {owner, ref} = conn.private.req_private.ontic_thread
+          send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+          send(test, {:stream, owner, ref})
+          receive do: (:close_stream -> Plug.Conn.send_resp(conn, 200, ""))
+
+        String.ends_with?(conn.request_path, "/act/stop_preview") ->
+          {:ok, answer} = Act.run(thread, "stop_preview", %{}, [:work, :personal])
+          Req.Test.json(conn, answer)
+
+        true ->
+          Req.Test.json(conn, %{})
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, path)
+    assert_receive {:stream, owner, ref}
+
+    fn ->
+      counts = RemoteTabs.counts(thread, :all)
+      send(owner, {:remote_thread, ref, {:data, sse("counts", counts)}})
+      view
+    end
+  end
+
+  defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
 
   @tag spec: "ontic.worktrees.preview"
   test "a start that failed shows the app's words and starts again only on Try again", ctx do
