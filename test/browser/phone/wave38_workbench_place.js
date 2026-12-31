@@ -129,7 +129,8 @@ async (page, {act}) => {
       await shot("2-open")
       await fits("the open workbench")
 
-      await tab.locator("#inspector-toggle").click()
+      const row = await box(tab, "#panel-tabs-work"), was = await box(tab, open)
+      await tab.locator("#panel-tabs-logs").click()
       const side = ".o-sheet.o-inspector[data-state=open]"
       await tab.locator(side).waitFor()
       await tab.waitForTimeout(700)
@@ -139,7 +140,8 @@ async (page, {act}) => {
       if (width === 1728) {
         const both = await box(tab, open)
         want(await visible(tab, open) && both.right === inspector.left - 12 && both.width === 360, "side by side " + JSON.stringify([both, inspector]))
-        want(!await tab.locator("#workbench-return").count(), "Return with both in sight")
+        want(!await tab.locator("#panel-tabs-logs").count(), "the workbench offers Logs beside Logs")
+        want(await visible(tab, "#inspector-title"), "Logs beside the workbench has no name")
         want(beside.width >= 540, "the text has " + beside.width + " px")
         want(near(beside.top, opened.top), "the text moved by " + (beside.top - opened.top))
         await tab.locator("#inspector-close, #evidence-close").first().click()
@@ -147,11 +149,15 @@ async (page, {act}) => {
         want(!await visible(tab, open) && await tab.locator(open + "[inert]").count() === 1, "the workbench is not away")
         if (width === 1440) {
           want(beside.width === opened.width && near(beside.top, opened.top), "the Inspector moved the text " + JSON.stringify([opened, beside]))
-          want(inspector.width === 444, "the Inspector is " + inspector.width + " px wide")
         }
-        const back = tab.locator("#workbench-return")
-        want(/Return to Workbench\s+\(\d+ waiting\)/.test(await back.innerText()), "Return reads " + await back.innerText())
-        want(near((await box(tab, "#workbench-return")).left, inspector.left), "Return stands beside the Inspector")
+        // One card: Logs has the workbench's place, and the tabs over it stand still.
+        want(["left", "top", "right", "bottom"].every(edge => near(inspector[edge], was[edge])), "Logs stands elsewhere " + JSON.stringify([was, inspector]))
+        const now = await box(tab, "#panel-tabs-work"), close = await box(tab, "#inspector-close, #evidence-close")
+        want(near(now.left, row.left) && near(now.top, row.top), "the tabs moved " + JSON.stringify([row, now]))
+        want(now.top >= inspector.top && close.bottom <= inspector.top + 49 && close.right <= inspector.right, "Close is not in the tab row")
+        want(await tab.locator("#panel-tabs-logs[aria-checked=true]").count() === 1, "Logs is not lit")
+        const back = tab.locator("#panel-tabs-work")
+        want(/^Workbench\s*\d+\s*waiting$/.test((await back.innerText()).trim()), "the tab reads " + await back.innerText())
         await back.click()
       }
       await tab.waitForSelector(side, {state: "detached"})
@@ -217,13 +223,13 @@ async (page, {act}) => {
       want((await box(tab, open)).width === 420 && await room() === 444, "it is not open beside the text")
       // That machine sends no activity and no logins here, so this asks for Usage itself.
       await tab.evaluate(() => liveSocket.execJS(document.getElementById("thread"), JSON.stringify([["push", {event: "inspect_tab", value: {tab: "usage", profile: "work"}}]])))
-      await tab.locator("#workbench-return").waitFor()
+      await tab.locator(".o-panel-bar[data-covers]").waitFor()
       want(await room() === 444 && !await visible(tab, open), "the Inspector is not in its place")
       await tab.screenshot({path: proof + "/place-4-linked.png"})
-      await tab.locator("#workbench-return").click()
-      await tab.waitForSelector("#workbench-return", {state: "detached"})
+      await tab.locator("#panel-tabs-work").click()
+      await tab.waitForSelector(".o-panel-bar[data-covers]", {state: "detached"})
       await tab.waitForTimeout(400)
-      want(await visible(tab, open) && !new URL(tab.url()).search, "Return left " + tab.url())
+      want(await visible(tab, open) && !new URL(tab.url()).search, "the tab left " + tab.url())
     } catch (error) {
       misses.push("linked: " + error.message.slice(0, 300))
     } finally {

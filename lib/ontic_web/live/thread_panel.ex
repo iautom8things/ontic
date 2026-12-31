@@ -12,6 +12,11 @@ defmodule OnticWeb.ThreadPanel do
   they come back to it. The frames of opened widgets stay too, a few at a time
   (`OnticWeb.PartComponents.workbench_frames/1`).
 
+  On the desk its place is one card with a tab row, Workbench and Logs
+  (ontic.web.threads.req.panel_tabs). Logs is the page's Inspector, which takes the same place, and
+  the workbench waits under it. The row belongs to the place and not to a card, so it stands still
+  while they change.
+
   In full screen with room for it the same list stands at the left of the item, as a rail
   (ontic.web.threads.req.workbench_rail).
 
@@ -116,6 +121,9 @@ defmodule OnticWeb.ThreadPanel do
      assign(socket,
        open: false,
        under: false,
+       covers: false,
+       logs: nil,
+       asks: 0,
        full?: false,
        stands: false,
        itself: false,
@@ -150,7 +158,7 @@ defmodule OnticWeb.ThreadPanel do
     do:
       {:ok,
        socket
-       |> assign(Map.take(assigns, [:id, :open, :under, :thread, :owner, :agent, :stands]))
+       |> assign(Map.take(assigns, ~w(id open under covers logs asks thread owner agent stands)a))
        |> assign(full?: false)}
 
   def update(%{briefs: briefs} = assigns, socket) do
@@ -395,7 +403,13 @@ defmodule OnticWeb.ThreadPanel do
           <header
             :if={@turn}
             data-sheet-step={@brief != nil}
-            class="flex min-h-(--o-hit) shrink-0 items-center gap-1 border-b border-line px-3 desk:min-h-(--o-sp-12) desk:bg-tray desk:pl-4"
+            class={[
+              "flex shrink-0 items-center gap-1 border-line px-3 desk:pl-4",
+              if(@brief || @full?,
+                do: "min-h-(--o-hit) border-b desk:min-h-(--o-sp-12) desk:bg-tray",
+                else: "max-desk:min-h-(--o-hit) max-desk:border-b"
+              )
+            ]}
           >
             <.icon_button
               :if={@brief && @full?}
@@ -425,12 +439,17 @@ defmodule OnticWeb.ThreadPanel do
               id="workbench-title"
               class={[
                 "min-w-0 truncate text-body font-semibold text-ink",
-                @brief && if(@full?, do: "max-desk:sr-only", else: "sr-only")
+                @brief && if(@full?, do: "max-desk:sr-only", else: "sr-only"),
+                !@brief && !@full? && "desk:sr-only"
               ]}
             >
               {if @full? && @agent, do: "#{@agent} · Workbench", else: "Workbench"}
             </h2>
-            <span id="workbench-count" class="ml-1 flex items-center">
+            <%!-- Beside the thread the tab row has it. --%>
+            <span
+              id="workbench-count"
+              class={["ml-1 flex items-center", !@full? && "desk:hidden"]}
+            >
               <OnticWeb.ShellComponents.badge :if={@waits != []}>
                 {length(@waits)}
               </OnticWeb.ShellComponents.badge>
@@ -478,24 +497,26 @@ defmodule OnticWeb.ThreadPanel do
                 phx-target={@myself}
               />
             </span>
-            <.icon_button
-              id="workbench-full"
-              data-escape={@full?}
-              icon={if @full?, do: "hero-arrows-pointing-in", else: "hero-arrows-pointing-out"}
-              label="Full screen"
-              title={if @full?, do: "Back beside the thread (F)", else: "Full screen (F)"}
-              pressed={@full?}
-              phx-click="full"
-              phx-target={@myself}
-            />
-            <.icon_button
-              :if={!@stands}
-              id="workbench-close"
-              icon="hero-x-mark"
-              label="Close"
-              phx-click={@close}
-              class="-mr-2"
-            />
+            <span class={["flex items-center gap-1", !@full? && "o-panel-acts"]}>
+              <.icon_button
+                id="workbench-full"
+                data-escape={@full?}
+                icon={if @full?, do: "hero-arrows-pointing-in", else: "hero-arrows-pointing-out"}
+                label="Full screen"
+                title={if @full?, do: "Back beside the thread (F)", else: "Full screen (F)"}
+                pressed={@full?}
+                phx-click="full"
+                phx-target={@myself}
+              />
+              <.icon_button
+                :if={!@stands}
+                id="workbench-close"
+                icon="hero-x-mark"
+                label="Close"
+                phx-click={@close}
+                class="max-desk:-mr-2"
+              />
+            </span>
           </header>
 
           <div
@@ -724,16 +745,34 @@ defmodule OnticWeb.ThreadPanel do
           place={:bench}
         />
       </.sheet>
-      <button
-        :if={@under}
-        id="workbench-return"
-        type="button"
-        phx-click={open(nil)}
-        class="o-workbench-return cursor-pointer items-center gap-1 border-b border-l border-line bg-tray px-3 text-left text-body-sm font-semibold text-ink hover:bg-hover"
+      <div
+        :if={@covers or (@open and !@full?)}
+        class="o-panel-bar"
+        data-covers={@covers}
+        data-itself={@itself && !@covers}
       >
-        <.icon name="hero-chevron-left-mini" class="size-4 shrink-0" /> Return to Workbench
-        <span :if={@waits != []} class="font-normal text-graphite">({length(@waits)} waiting)</span>
-      </button>
+        <.segmented
+          id="panel-tabs"
+          label="Beside the thread"
+          size="sm"
+          name="tab"
+          value={
+            cond do
+              !@covers -> "work"
+              @logs == :open -> "logs"
+              true -> nil
+            end
+          }
+          on_pick={hold() |> JS.push("panel_tab")}
+          options={[
+            %{value: "work", label: "Workbench", count: @asks}
+            | if(@logs && (@covers or @logs == :offer),
+                do: [%{value: "logs", label: "Logs"}],
+                else: []
+              )
+          ]}
+        />
+      </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Workbench">
         import {workbenchRoom} from "@/js/workbench_room.js"
 

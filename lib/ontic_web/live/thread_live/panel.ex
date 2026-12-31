@@ -51,11 +51,20 @@ defmodule OnticWeb.ThreadLive.Panel do
 
   def inspecting?(a), do: !!(a[:inspector] || a.info_open || evidence_run(a))
 
-  @doc "Whether the Inspector or the diff stands where the workbench is, with no room for both."
-  @spec under?(map()) :: boolean()
-  def under?(%{both?: true}), do: false
+  @doc """
+  Whether the Inspector or the diff has the one place at the right, with no room for a second
+  card. The tab row over it leads back to the workbench.
+  """
+  @spec covers?(map()) :: boolean()
+  def covers?(a), do: not a.both? and (inspecting?(a) or diff?(a))
 
-  def under?(a), do: workbench(a) != nil and (inspecting?(a) or diff?(a))
+  @doc "Whether the workbench is open and waits under what has its place."
+  @spec under?(map()) :: boolean()
+  def under?(a), do: workbench(a) != nil and covers?(a)
+
+  @doc "All that a render asks of the panel."
+  @spec shown(map()) :: %{inspecting?: boolean(), covers?: boolean(), under?: boolean()}
+  def shown(a), do: %{inspecting?: inspecting?(a), covers?: covers?(a), under?: under?(a)}
 
   defp workbench(%{remote: %{workbench: workbench}}), do: workbench
   defp workbench(%{workbench: workbench}), do: workbench

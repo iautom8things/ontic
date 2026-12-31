@@ -5508,6 +5508,16 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  # The tabs of the card beside the thread. Logs that stand beside the workbench are open already.
+  def handle_event("panel_tab", %{"tab" => "logs"}, socket) do
+    if Panel.inspecting?(socket.assigns),
+      do: {:noreply, socket},
+      else: handle_event("toggle_inspector", %{}, socket)
+  end
+
+  def handle_event("panel_tab", _params, socket),
+    do: handle_event("open_workbench", %{"id" => nil}, socket)
+
   # Beside the text it stays.
   def handle_event("close_workbench", _params, socket),
     do: {:noreply, if(socket.assigns.stands?, do: socket, else: shut_workbench(socket))}
@@ -7258,7 +7268,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> ThreadLive.derive([:attention, :remote, :domain_focus], &worked_out/1)
       |> ThreadLive.derive(
         [:remote, :both?, :diff_beside?],
-        &%{inspecting?: Panel.inspecting?(&1), under?: Panel.under?(&1)}
+        &Panel.shown/1
       )
 
     ~H"""
@@ -7284,6 +7294,15 @@ defmodule OnticWeb.ThreadLive.Remote do
           owner={@remote.instance <> "/" <> @remote.slug}
           open={@remote.workbench != nil}
           under={@under?}
+          covers={@covers?}
+          logs={
+            cond do
+              @inspecting? -> :open
+              activity?(@remote) -> :offer
+              true -> nil
+            end
+          }
+          asks={Enum.count(@briefs, & &1.asks?)}
           at={@remote.workbench[:at]}
           turn={@remote.workbench[:turn]}
           full={@remote.workbench[:full?]}
@@ -7328,7 +7347,11 @@ defmodule OnticWeb.ThreadLive.Remote do
           aria-label="Inspector"
         >
           <OnticWeb.Inspector.tabs :if={activity?(@remote)} tab="usage" only={tabs(@remote)} />
-          <div :if={!activity?(@remote)} class="flex shrink-0 items-center justify-between px-3">
+          <div
+            :if={!activity?(@remote)}
+            data-panel-head
+            class="flex shrink-0 items-center justify-between px-3"
+          >
             <h2 id="inspector-title" class="text-body font-semibold">
               Usage
             </h2>

@@ -399,7 +399,7 @@ defmodule OnticWeb.Components.Controls do
 
   attr :options, :list,
     required: true,
-    doc: "%{value, label}, with icon, harness, tone, disabled, reason"
+    doc: "%{value, label}, with icon, harness, tone, count (how many wait), disabled, reason"
 
   attr :name, :string, default: "value"
   attr :on_pick, :any, default: nil
@@ -468,6 +468,9 @@ defmodule OnticWeb.Components.Controls do
         <span class={["truncate", opt[:harness] && not opt.lit? && harness_color(opt.harness)]}>
           {opt.label}
         </span>
+        <OnticWeb.ShellComponents.badge :if={(opt[:count] || 0) > 0} size={:sm}>
+          {opt.count}<span class="sr-only"> waiting</span>
+        </OnticWeb.ShellComponents.badge>
       </button>
     </div>
     <p

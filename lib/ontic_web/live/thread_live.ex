@@ -6041,6 +6041,16 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  # The tabs of the card beside the thread. Logs that stand beside the workbench are open already.
+  def handle_event("panel_tab", %{"tab" => "logs"}, socket) do
+    if Panel.inspecting?(socket.assigns),
+      do: {:noreply, socket},
+      else: handle_event("toggle_inspector", %{}, socket)
+  end
+
+  def handle_event("panel_tab", _params, socket),
+    do: handle_event("open_workbench", %{"id" => nil}, socket)
+
   # Beside the text it stays.
   def handle_event("close_workbench", _params, socket),
     do: {:noreply, if(socket.assigns.stands?, do: socket, else: shut_workbench(socket))}
@@ -11968,7 +11978,7 @@ defmodule OnticWeb.ThreadLive do
       |> derive([:attention, :live_action], &%{home_attention: home_attention(&1)})
       |> derive(
         ~w(inspector info_open evidence runs progress workbench both? diff_available diff_beside?)a,
-        &%{inspecting?: Panel.inspecting?(&1), under?: Panel.under?(&1)}
+        &Panel.shown/1
       )
       |> derive([:workbench, :state, :runs], &%{own_agents: own_agents(&1)})
       # The state changes with each piece of a reply, and what the page says of it seldom does.
@@ -12047,6 +12057,9 @@ defmodule OnticWeb.ThreadLive do
           owner={@thread.slug}
           open={@workbench != nil}
           under={@under?}
+          covers={@covers?}
+          logs={if @inspecting?, do: :open, else: :offer}
+          asks={@held_here}
           at={@workbench[:at]}
           turn={@workbench[:turn]}
           full={@workbench[:full?]}
