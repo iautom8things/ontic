@@ -9,8 +9,8 @@ defmodule OnticWeb.LinkedAgentsTest do
   alias Ontic.Agents.Version
   alias Ontic.Mcp.Mounts
   alias Ontic.Projects.Project
-  alias Ontic.{Agents, Domains, FleetStub, HostCatalog, Instances, Projects, Repo, TestEnv}
-  alias Ontic.{Threads, ToolsHelpers}
+  alias Ontic.{Agents, Domains, FleetStub, HostCatalog, Instances, OwnServers, Projects}
+  alias Ontic.{Repo, TestEnv, Threads, ToolsHelpers}
   alias OnticWeb.AgentLive
 
   @moduletag :web_pages
@@ -352,7 +352,15 @@ defmodule OnticWeb.LinkedAgentsTest do
       assert {Agents.get("tide-keeper"), Agents.get("tide-watcher")} == {nil, nil}
     end
 
-    assert has_element?(there, "#new-linked-agent-allows", "Add reactions and mark read")
+    # The blueprint allows this one, and the sheet shows it as /agents/new does.
+    for view <- [here, there] do
+      assert has_element?(view, "#agent-autonomy-slack_react_mark-allow[aria-checked=true]")
+      view |> element("#agent-autonomy-routines_auto-allow") |> render_click()
+      lists = %{"autonomy" => %{"slack_channels" => "C1, C2", "jira_projects" => ""}}
+      view |> element("#agent-autonomy-allowlists") |> render_change(lists)
+    end
+
+    refute has_element?(there, "#new-linked-agent-allows")
     here |> element("#new-agent-form") |> render_submit()
     create(there)
     assert_redirect(there, "/instances/annex/agents/tide-watcher", 5_000)
@@ -363,7 +371,8 @@ defmodule OnticWeb.LinkedAgentsTest do
 
     assert one == other
     assert one.blueprint_role == "slack_jira_monitor"
-    assert one.autonomy["slack_react_mark"]
+    assert %{"slack_react_mark" => true, "routines_auto" => true} = one.autonomy
+    assert one.autonomy["slack_channels"] == ["C1", "C2"]
     assert one.mcpd_mounts == ["slack", "linear"]
     assert "local.lantern_find" in one.tools
   end
@@ -503,13 +512,53 @@ defmodule OnticWeb.LinkedAgentsTest do
     refute "pr.*" in Agents.current_version(Agents.get(slug)).tools
   end
 
+  @tag spec: "ontic.agents.linked_autonomy"
+  test "Edit agent saves autonomy as one version, and Your MCP servers at once", c do
+    {:ok, _} = Projects.update_autonomy(c.work.project, %{"slack_reply" => true})
+    annex!()
+    slug = c.work.agent.slug
+    page = open(c.conn, "/instances/annex/agents/" <> slug)
+    page |> element("#linked-agent-edit") |> render_click()
+    render_async(page, 5_000)
+
+    # What the project gives stands there, as on the agent's own page.
+    assert has_element?(page, "#autonomy-row-slack_reply", "Inherits Allow")
+    assert has_element?(page, "#edit-agent-autonomy", "Reply in Slack threads")
+    page |> element("#agent-autonomy-slack_reply-ask") |> render_click()
+    page |> element("#agent-autonomy-jira_comment-allow") |> render_click()
+    assert %{version: 1} = Agents.get(slug)
+
+    # The switch is no part of a version, and saves by itself beside an edit.
+    page |> element("#edit-agent-own-servers-switch-pick-on") |> render_click()
+    render_async(page, 5_000)
+    assert %{pick: true} = OwnServers.state([{:agent, c.work.agent.id}, :all])
+    assert has_element?(page, "#agent-autonomy-jira_comment-allow[aria-checked=true]")
+    assert %{version: 1} = Agents.get(slug)
+
+    page |> element("#edit-agent-form") |> render_submit()
+    render_async(page, 5_000)
+    assert has_element?(page, "#edit-agent-saved", "Saved as v2.")
+    saved = Agents.current_version(Agents.get(slug))
+    assert saved.autonomy == %{"slack_reply" => false, "jira_comment" => true}
+    assert has_element?(page, "#edit-agent-own-servers-switch-pick-on[aria-checked=true]")
+
+    # Not over a newer version there.
+    {:ok, _} = Agents.update(:owner, Agents.get(slug), %{instructions: "Theirs."}, 2)
+    page |> element("#agent-autonomy-jira_comment-inherit") |> render_click()
+    page |> element("#edit-agent-form") |> render_submit()
+    render_async(page, 5_000)
+    assert has_element?(page, "#edit-agent-stale", "at v3 on annex")
+    assert has_element?(page, "#agent-autonomy-jira_comment-inherit[aria-checked=true]")
+    assert Agents.current_version(Agents.get(slug)).autonomy == saved.autonomy
+  end
+
   @tag spec: "ontic.agents.linked_holds"
   test "an Ontic from before tools could be changed from here keeps them", c do
     annex!([:work, :personal], fn conn ->
       conn = there(conn)
 
       if conn.method == "GET" and String.ends_with?(conn.request_path, "/edit") do
-        old = conn.resp_body |> Jason.decode!() |> Map.drop(~w(tools offers))
+        old = conn.resp_body |> Jason.decode!() |> Map.drop(~w(tools offers inherits own_servers))
         %{conn | resp_body: Jason.encode!(old)}
       else
         conn
@@ -519,7 +568,10 @@ defmodule OnticWeb.LinkedAgentsTest do
     page = open(c.conn, "/instances/annex/agents/" <> c.work.agent.slug)
     page |> element("#linked-agent-edit") |> render_click()
     render_async(page, 5_000)
-    refute has_element?(page, "#edit-agent-tools")
+
+    for id <- ~w(tools autonomy own-servers),
+        do: refute(has_element?(page, "#edit-agent-" <> id))
+
     assert has_element?(page, "#edit-agent-note", "update Ontic on annex")
     page |> element("#edit-agent-form") |> render_change(%{"instructions" => "Mine."})
     page |> element("#edit-agent-form") |> render_submit()
@@ -713,6 +765,39 @@ defmodule OnticWeb.LinkedAgentsTest do
       assert {:ok, _path} = Remote.start_agent_thread("annex", "loose")
       assert Remote.start_agent_thread("annex", closed.agent.slug) == {:error, :not_found}
       assert Remote.start_agent_thread("annex", "chief-of-staff") == {:error, :not_found}
+    end
+
+    @tag spec: "ontic.agents.linked_autonomy"
+    test "a link for #{only} alone changes the autonomy and the switch of its own agents", c do
+      seen = c[unquote(only)]
+      annex!([unquote(only)])
+      slug = seen.agent.slug
+      # The sheet does not show the preferred host, and a save leaves it.
+      {:ok, _} = Agents.update(:owner, seen.agent, %{default_instance: "attic"}, 1)
+      {:ok, edit} = Remote.get_agent_edit("annex", slug)
+      refute Jason.encode!(edit) =~ "attic"
+
+      body =
+        edit
+        |> Map.take(~w(instructions login model permission version))
+        |> Map.put("effort", "")
+
+      save = &Remote.save_agent("annex", slug, Map.merge(body, &1))
+      assert {:error, {:refused, _words}} = save.(%{"autonomy" => %{"no_such" => true}})
+      assert {:ok, %{"saved" => 3}} = save.(%{"autonomy" => %{"jira_comment" => true}})
+      saved = Agents.current_version(Agents.get(slug))
+      assert {saved.default_instance, saved.autonomy} == {"attic", %{"jira_comment" => true}}
+
+      assert {:ok, %{"own_servers" => %{"pick" => true}}} =
+               Remote.save_agent("annex", slug, %{"own_servers" => "on"})
+
+      # The switch of an agent it may not change is not there.
+      shut = c[unquote(other)].agent
+
+      assert Remote.save_agent("annex", shut.slug, %{"own_servers" => "on"}) ==
+               {:error, :not_found}
+
+      assert %{pick: nil} = OwnServers.state([{:agent, shut.id}, :all])
     end
 
     @tag spec: "ontic.agents.linked_holds"

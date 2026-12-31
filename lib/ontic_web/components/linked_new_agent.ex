@@ -13,7 +13,7 @@ defmodule OnticWeb.Components.LinkedNewAgent do
   import OnticWeb.AgentComponents, only: [blueprint_grid: 1, new_project_fields: 1]
 
   import OnticWeb.Components.LinkedAgentFields,
-    only: [definition_fields: 1, holds_fields: 1, is_pick: 1]
+    only: [autonomy_fold: 1, definition_fields: 1, holds_fields: 1, is_pick: 1]
 
   import OnticWeb.Components.Marks, only: [domain_word: 1, instance_tag: 1]
 
@@ -74,7 +74,7 @@ defmodule OnticWeb.Components.LinkedNewAgent do
   def handle_event("pick_blueprint", %{"key" => key}, socket) do
     case blueprint(socket.assigns.choices, key) do
       nil -> {:noreply, socket}
-      bp -> {:noreply, put_form(socket, Map.put(bp.form, "blueprint", key))}
+      bp -> {:noreply, put_form(socket, Map.merge(own(bp.form, socket), %{"blueprint" => key}))}
     end
   end
 
@@ -164,6 +164,9 @@ defmodule OnticWeb.Components.LinkedNewAgent do
     assign(socket, form: form, dirty?: not LinkedAgentFields.same?(form, first), leaving?: false)
   end
 
+  # Only what the form has, since an older Ontic there sends less.
+  defp own(fields, socket), do: Map.take(fields, Map.keys(socket.assigns.form))
+
   defp blueprint(choices, key),
     do: Enum.find((choices && choices.blueprints) || [], &(&1.key == key))
 
@@ -217,6 +220,9 @@ defmodule OnticWeb.Components.LinkedNewAgent do
     [{"No project", ""} | for(p <- projects, do: {named(p), p.id})] ++ new
   end
 
+  defp inherits(%{"project" => id}, choices),
+    do: Enum.find_value(choices.projects, choices.inherits, &(&1.id == id && &1.inherits))
+
   defp ready?(%{"project" => @new, "new_name" => name} = form),
     do: String.trim(name) != "" and String.trim(form["name"]) != ""
 
@@ -227,6 +233,7 @@ defmodule OnticWeb.Components.LinkedNewAgent do
 
   attr :blueprints, :list, required: true
   attr :picked, :any, required: true
+  attr :unseen?, :boolean, required: true, doc: "when the sheet shows no autonomy"
   attr :target, :any, required: true
 
   defp blueprints(assigns) do
@@ -243,9 +250,12 @@ defmodule OnticWeb.Components.LinkedNewAgent do
         class="grid-cols-1"
       />
       <div :if={@picked} class="mt-2 flex items-center justify-between gap-3">
-        <p id="new-linked-agent-allows" class="min-w-0 text-caption text-graphite">
-          {if @picked.allows != [],
-            do: "It also allows, without asking you: #{Enum.join(@picked.allows, ", ")}."}
+        <p
+          :if={@unseen? and @picked.allows != []}
+          id="new-linked-agent-allows"
+          class="min-w-0 text-caption text-graphite"
+        >
+          It also allows, without asking you: {Enum.join(@picked.allows, ", ")}.
         </p>
         <.button
           id="new-linked-agent-blueprint-clear"
@@ -254,7 +264,7 @@ defmodule OnticWeb.Components.LinkedNewAgent do
           size="xs"
           phx-click="clear_blueprint"
           phx-target={@target}
-          class="shrink-0"
+          class="ml-auto shrink-0"
         >
           Clear blueprint
         </.button>
@@ -308,6 +318,7 @@ defmodule OnticWeb.Components.LinkedNewAgent do
               :if={@choices.blueprints != []}
               blueprints={@choices.blueprints}
               picked={blueprint(@choices, @form["blueprint"])}
+              unseen?={@form["autonomy"] == nil}
               target={@myself}
             />
             <form
@@ -380,13 +391,22 @@ defmodule OnticWeb.Components.LinkedNewAgent do
                 target={@myself}
               />
             </form>
-            <.holds_fields
-              :if={@choices.offers}
-              id="new-linked-agent"
-              form={@form}
-              choices={@choices}
-              target={@myself}
-            />
+            <div class="grid grid-cols-1">
+              <.holds_fields
+                :if={@choices.offers}
+                id="new-linked-agent"
+                form={@form}
+                choices={@choices}
+                target={@myself}
+              />
+              <.autonomy_fold
+                :if={@form["autonomy"]}
+                id="new-linked-agent"
+                form={@form}
+                inherits={inherits(@form, @choices)}
+                target={@myself}
+              />
+            </div>
             <p
               :if={!@choices.offers}
               id="new-linked-agent-note"
