@@ -1884,6 +1884,37 @@ defmodule OnticWeb.ThreadLiveTest do
     wait_for(view, "#entry-sys-stop-2", "You stopped the turn at")
   end
 
+  @tag spec: "ontic.web.threads.scenario.stop_then_redirect"
+  test "a stopped turn gets its line when the next one ends before the page looks", %{
+    conn: conn,
+    s: s,
+    log: log
+  } do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "m-1", "!approval Bash")
+    await_event(id, {:approval_requested, _})
+    view = page(conn, ~p"/chat/triage-pm")
+    say(view, "Also check Jira", "m-2")
+    wait_for(view, "#entry-you-m-2 [data-queued]")
+
+    # The page is busy while the stopped turn ends and the waiting message is answered.
+    :sys.suspend(view.pid)
+    :ok = Runtime.stop_turn(id)
+    wait(fn -> Enum.map(prompts(log), & &1["id"]) == ["m-1", "m-2"] end)
+
+    wait(fn ->
+      Repo.exists?(
+        from t in Turn, where: t.session_id == ^id and t.seq == 2 and not is_nil(t.ended_at)
+      )
+    end)
+
+    :sys.resume(view.pid)
+
+    wait_for(view, "#entry-sys-stop-1", "You stopped the turn at")
+    refute has_element?(view, "#entry-sys-stop-2")
+  end
+
   @tag spec: "ontic.web.threads.req.stop_redirects"
   @tag spec: "ontic.web.threads.scenario.stop_then_redirect"
   test "Stop cancels the turn, the thread says so, and the next message redirects in the same session",
