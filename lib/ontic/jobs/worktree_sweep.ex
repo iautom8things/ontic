@@ -7,6 +7,9 @@ defmodule Ontic.Jobs.WorktreeSweep do
   With `only: "merged"`, every 30 minutes, it puts away the workers' worktrees
   whose pull request merged over 2 hours ago (ontic.worktrees.put_away_merged).
 
+  With `only: "trash"`, every 15 minutes, it empties what was put away over 12 hours ago,
+  and more when that takes over 10 GB or the disk is short (ontic.worktrees.trash).
+
   Without a `wt` command on the tool path it does nothing, since a worktree
   that git removes does not come back with its files.
   """
@@ -24,8 +27,13 @@ defmodule Ontic.Jobs.WorktreeSweep do
 
   defp sweep(%{"only" => "merged"}), do: Worktrees.sweep_merged()
 
-  defp sweep(_all) do
+  defp sweep(%{"only" => "trash"}),
+    do: with({:ok, repos} <- repos(), do: Worktrees.Trash.empty(repos))
+
+  defp sweep(_all), do: with({:ok, repos} <- repos(), do: Enum.each(repos, &Worktrees.sweep/1))
+
+  defp repos do
     with :ok <- Repos.Catalog.ensure_loaded(to_timeout(minute: 1)),
-         do: Enum.each(Repos.list(), &Worktrees.sweep(&1.path))
+         do: {:ok, Enum.map(Repos.list(), & &1.path)}
   end
 end

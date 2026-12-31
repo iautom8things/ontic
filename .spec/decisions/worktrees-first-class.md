@@ -38,6 +38,10 @@ A thread could not move to another project when it had a worktree or a project's
 
 A thread could bind only to a worktree Ontic made, because ending its session killed every orphan in the folder. The Reaper no longer does that, so a thread can bind to the main checkout and to any worktree. New worktree opens a branch that exists instead of refusing it, and Remove offers to end the session that runs there.
 
+## Changed on 2026-12-31
+
+Putting a worktree away freed no space, since `wt` moves it on the same disk with its build of several hundred MB and keeps it for days. One day of many agents left 46 GB there. On Linux Ontic now empties that folder itself after 12 hours, and earlier when it holds over 10 GB or the disk has less than 20 percent free. On a Mac it takes only the builds there, and only in that second case. An ignored file such as .env could not come back, and the owner said yes to whole folders for the Linux machine alone. It takes only what origin or a merged pull request also has. So a worktree with work of its own still comes back with every file, and any other comes back from its branch, without its build.
+
 ## Consequences
 
 The tab and Cmd K cost no fork, and a terminal-made worktree shows on the next read. Two threads in one worktree take turns rather than running side by side. Workers now check out an existing ticket branch instead of failing on it.

@@ -19,7 +19,7 @@ Any program that answers these calls, run in the repo, will do:
 | `wt undo PATH --json` | Brings back what was put away from there, on the branch it had, or on its commit when it had none. Fails when there is nothing. |
 | `wt sweep --json` | Names the clean worktrees nobody has used for 3 days, and changes nothing. |
 | `wt sweep --days 0.0834 --json` | The same for 2 hours. |
-| `wt sweep --days 36500 --apply --json` | Empties what was put away over 14 days ago. |
+| `wt sweep --days 36500 --apply --json` | Empties what `wt` itself no longer keeps. |
 
 Each prints one JSON list of objects with a `path`, or `null` for none. `new`
 adds `created` or `restored` when it did either, and can add `problem`, which
@@ -32,5 +32,15 @@ every repo it lists, including worktrees you made yourself. It skips one with
 changes, with a process or a live session inside, or used in the last 3 days.
 A worker's worktree goes sooner, about 2 hours after its pull request merged, if
 it is still at the commit that merged and has no changed or untracked file.
-The branch always stays. To keep a worktree for good, run
+The branch always stays.
+
+Every 15 minutes Ontic also empties the folders `wt` keeps put-away worktrees in,
+`~/.cache/wt/trash` or `.wt-trash` beside the repo. While
+a folder holds over 10 GB, or its disk has less than 20% free, the builds in it go. On
+Linux the oldest worktrees go after them, and one put away over 12 hours ago goes in
+any case. Ontic never empties one with changed or
+untracked files, with a commit that neither origin nor a merged pull request has, with
+a lock, or with a process inside. Files that git ignores there are gone.
+
+To keep a worktree for good, run
 `git worktree lock PATH`. Without `wt`, Ontic puts nothing away.
