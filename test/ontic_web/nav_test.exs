@@ -188,6 +188,7 @@ defmodule OnticWeb.NavTest do
                "/instances/:instance/evals/:id",
                "/instances/:instance/evals/:id/:task/:n",
                "/instances/:instance/projects/:slug",
+               "/instances/:instance/schedules/commands/:id",
                "/instances/:instance/sessions/:id",
                "/look",
                "/memory",

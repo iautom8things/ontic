@@ -131,8 +131,8 @@ defmodule Ontic.Fleet.Remote do
                    budget_count)a
 
   # What the cards of a command routine say of it and of a run.
-  @routine_fields ~w(name failed_runs missed_runs failing_since last_success_at)a
-  @run_fields ~w(started_at finished_at outcome reason last_line result tell tell_note)a
+  @routine_fields ~w(id name failed_runs missed_runs failing_since last_success_at)a
+  @run_fields ~w(id started_at finished_at outcome reason last_line result tell tell_note)a
 
   # The kinds Home settles or opens rather than decides, whose detail says
   # where each opens on its machine.
@@ -2026,6 +2026,13 @@ defmodule Ontic.Fleet.Remote do
   @spec session_path(String.t(), String.t()) :: String.t()
   def session_path(instance, id),
     do: "/instances/#{URI.encode(instance)}/sessions/#{URI.encode(id)}"
+
+  @doc "The page of a peer's command routine, and of one of its runs."
+  @spec command_path(String.t(), String.t(), String.t() | nil) :: String.t()
+  def command_path(instance, id, run \\ nil) do
+    path = "/instances/#{URI.encode(instance)}/schedules/commands/#{URI.encode(id)}"
+    if run, do: path <> "?run=" <> URI.encode_www_form(run), else: path
+  end
 
   @doc "A peer's machine on /instances, where an agent with no thread of its own opens."
   @spec thread_path(String.t()) :: String.t()

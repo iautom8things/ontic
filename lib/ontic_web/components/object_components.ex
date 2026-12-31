@@ -5955,14 +5955,14 @@ defmodule OnticWeb.ObjectComponents do
           {"run", "Run now", :secondary, nil},
           {"send_again", "Send again", :tertiary, nil},
           {"dismiss", "Dismiss", :tertiary, nil},
-          schedules
+          command_page(data, data[:run], "Open the log") || schedules
         ]
 
       :command_result ->
         [
           {"send_again", "Send again", :secondary, nil},
           {"dismiss", "Dismiss", :tertiary, nil},
-          schedules
+          command_page(data, data[:said], "Open run") || schedules
         ]
 
       :errored_pr_watch ->
@@ -5988,6 +5988,14 @@ defmodule OnticWeb.ObjectComponents do
         [{"save", "Save as v#{next}", :primary, nil}, {"skip", "Skip", :secondary, nil}]
     end
   end
+
+  # An older Ontic there does not name the routine.
+  defp command_page(%{instance: name, routine: %{id: id}}, run, label) when is_binary(id) do
+    label = if run, do: label, else: "Open routine"
+    {"log", label, :tertiary, Remote.command_path(name, id, run && run.id)}
+  end
+
+  defp command_page(_data, _run, _label), do: nil
 
   defp stopped_tap(_key, "https://" <> _ = to, _row, _events_to, _off?),
     do: %{href: to, target: "_blank", rel: "noopener noreferrer"}

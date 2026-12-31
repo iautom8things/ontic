@@ -440,6 +440,11 @@ defmodule OnticWeb.Nav do
     },
     "/settings/services" => %{place: :settings, via: "settings-nav-services"},
     "/schedules/commands/:id" => %{place: :schedules, via: "command-open-:id"},
+    # A linked machine's command, from its row on /schedules.
+    "/instances/:instance/schedules/commands/:id" => %{
+      place: :schedules,
+      via: "command-open-:key"
+    },
     "/tickets/new" => %{place: :tickets, via: "new-ticket"},
     "/tickets/:board/:id" => %{place: :tickets, via: "ticket-show-:id"}
   }
@@ -861,6 +866,15 @@ defmodule OnticWeb.Nav do
       %{label: label, path: "/schedules/commands/" <> id}
     ]
   end
+
+  def crumbs(CommandRoutineLive, :remote, %{"instance" => instance, "id" => id}),
+    do: [
+      %{place_crumb(:schedules) | path: "/schedules"},
+      %{
+        label: "A command on #{instance}",
+        path: Ontic.Fleet.Remote.command_path(instance, id)
+      }
+    ]
 
   def crumbs(ProjectLive, :new, _params),
     do: [place_crumb(:projects), %{label: "New project", path: "/projects/new"}]

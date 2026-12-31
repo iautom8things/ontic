@@ -28,11 +28,14 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
     File.chmod!(path, 0o600)
   end
 
-  defp call(method, params \\ %{}, status \\ 200, key \\ "operator") do
+  defp call(method, params \\ %{}, status \\ 200, key \\ "operator"),
+    do: ask(method, "", params, status, key)
+
+  defp ask(method, path, params \\ %{}, status \\ 200, key \\ "operator") do
     build_conn()
     |> put_req_header("x-ontic-peer", "annex")
     |> put_req_header("authorization", "Bearer #{key}")
-    |> dispatch(OnticWeb.AgentEndpoint, method, "/peer/v1/operator/schedules", params)
+    |> dispatch(OnticWeb.AgentEndpoint, method, "/peer/v1/operator/schedules" <> path, params)
     |> json_response(status)
   end
 
@@ -262,5 +265,106 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
     tap("watch", watch.id, "stop", 422)
     assert Repo.reload!(watch).status == :active
     call(:get, %{}, 403, "agent_work")
+  end
+
+  describe "one thing the owner there opens" do
+    test "a routine answers its prompt and its runs", %{pm: pm} do
+      schedule = routine!(pm)
+
+      Repo.insert!(%Schedules.Run{
+        schedule_id: schedule.id,
+        trigger: :manual,
+        status: :sent,
+        message_id: "routine-1",
+        started_at: DateTime.utc_now()
+      })
+
+      assert %{"prompt" => "The words of the prompt.", "runs" => [run]} =
+               ask(:get, "/routines/" <> schedule.id)
+
+      assert %{"status" => "sent", "trigger" => "manual"} = run
+
+      gone = ask(:get, "/routines/" <> Ecto.UUID.generate(), %{}, 422)
+      {_project, home} = lead!("Shedrow", :personal)
+      assert ask(:get, "/routines/" <> routine!(home).id, %{}, 422) == gone
+      ask(:get, "/routines/" <> schedule.id, %{}, 403, "agent_work")
+    end
+
+    test "a command answers its page and its log, with no value of its environment" do
+      command = command!("work")
+      set = [folder: "/home/me/garden", environment: "COLOR=teal-green\nCI=1"]
+      command = command |> Ecto.Changeset.change(set) |> Repo.update!()
+
+      run =
+        Repo.insert!(%Run{
+          routine_id: command.id,
+          trigger: "scheduled",
+          name: command.name,
+          script: command.script,
+          folder: command.folder,
+          environment: command.environment,
+          time_limit_minutes: 10,
+          started_at: DateTime.utc_now()
+        })
+
+      dir = CommandRoutines.Exec.dir(run.id, run.attempt)
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "output.log"), "one\ntwo\n")
+
+      answer = ask(:get, "/commands/" <> command.id)
+      refute inspect(answer) =~ "teal-green"
+      refute inspect(answer) =~ "/home/me"
+      assert %{"script" => "make the-script", "folder" => "garden"} = answer["routine"]
+      assert answer["routine"]["environment"] == "COLOR\nCI"
+      assert answer["run"]["environment"] == "COLOR\nCI"
+      assert %{"text" => "one\ntwo", "more" => false} = answer["log"]
+      assert [%{"id" => id}] = answer["runs"]
+      assert id == run.id
+
+      assert %{"gone" => true} =
+               ask(:get, "/commands/" <> command.id, %{"run" => Ecto.UUID.generate()})
+
+      gone = ask(:get, "/commands/" <> Ecto.UUID.generate(), %{}, 422)
+      private = command!("personal")
+      assert ask(:get, "/commands/" <> private.id, %{}, 422) == gone
+      ask(:get, "/commands/" <> command.id, %{}, 403, "agent_work")
+
+      link!(["work", "personal"])
+
+      assert %{"routine" => %{"folder" => "/home/me/garden", "environment" => "COLOR\nCI"}} =
+               ask(:get, "/commands/" <> command.id)
+    end
+
+    test "an agent of a project the link may not see has no name on it" do
+      {_project, home} = lead!("Shedrow", :personal)
+      command = command!("work")
+
+      Repo.insert!(%Run{
+        routine_id: command.id,
+        trigger: "agent",
+        asked_by_agent_id: home.id,
+        name: command.name,
+        script: command.script,
+        folder: "~",
+        time_limit_minutes: 10,
+        started_at: DateTime.utc_now(),
+        finished_at: DateTime.utc_now(),
+        outcome: "stopped",
+        stopped_by: home.slug,
+        reason: "Stopped by #{home.name}.",
+        tell: "failed",
+        tell_error: "#{home.name} is away.",
+        tell_thread_id: Ecto.UUID.generate()
+      })
+
+      answer = ask(:get, "/commands/" <> command.id)
+      refute inspect(answer) =~ home.name
+      refute inspect(answer) =~ home.slug
+      assert %{"tell_thread_id" => nil, "stopped_by" => "agent"} = answer["run"]
+      assert [%{"name" => "Another agent"}] = answer["people"]
+
+      link!(["work", "personal"])
+      assert inspect(ask(:get, "/commands/" <> command.id)) =~ home.name
+    end
   end
 end

@@ -7,21 +7,25 @@ defmodule OnticWeb.LinkedSchedules do
   domains the link serves. `read/1` and `act/2` ask it from the other side. What comes
   back takes the shape `OnticWeb.SchedulesLive.read/5` gives its own rows, with the
   machine's name as `instance` and an id that names the machine too, so the same
-  components draw both. Only what a row shows crosses: no prompt, no script and no folder.
+  components draw both. Only what a row shows crosses with the rows: no prompt, no script and no
+  folder.
+
+  A prompt with its runs (`routine/2`) and the page of a command with a log (`command/4`) are
+  asked for one at a time, when the owner opens them.
 
   PR watches are in the snapshot already, and `Ontic.Fleet.Remote` stops them.
   """
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Agents, CommandRoutines, Instances, Repo, Schedules, Threads, Watches}
-  alias Ontic.CommandRoutines.{Routine, Run}
+  alias Ontic.CommandRoutines.{Environment, Routine, Run}
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Schedules.Schedule
   alias Ontic.Watches.Watch
   alias Ontic.Workers.Worker
   alias OnticWeb.Components.CommandComponents
-  alias OnticWeb.{DomainFocus, LinkedAsk, LinkedSubscriptions, SchedulesLive}
+  alias OnticWeb.{CommandPage, DomainFocus, LinkedAsk, LinkedSubscriptions, SchedulesLive}
 
   import LinkedAsk, only: [struct_of: 3]
 
@@ -37,6 +41,17 @@ defmodule OnticWeb.LinkedSchedules do
   @watch ~w(id kind status domain label stop_condition next_run_at interval_seconds backoff
             max_interval_seconds runs_count max_runs quiet_streak held budget_until budget_count
             inserted_at)a
+
+  # What the page of a command and the history of a prompt show beyond a row.
+  @command_page @command ++
+                  ~w(paused_by agent_id proposed_by_agent_id failed_runs missed_runs last_success_at
+                     failure_told_at told_at script folder environment time_limit_minutes)a
+  @listed ~w(id routine_id trigger asked_by_agent_id scheduled_for inserted_at attempt retries pid
+             started_at retry_at stop_requested_at stopped_by finished_at outcome exit_code reason)a
+  @picked @listed ++
+            ~w(name script folder environment time_limit_minutes restarts slots_passed last_line
+               result tell tell_note told_at tell_thread_id tell_error seen_at)a
+  @history ~w(id status error thread_id trigger started_at)a
 
   @said 300
 
@@ -238,9 +253,92 @@ defmodule OnticWeb.LinkedSchedules do
   defp pick(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
   defp pick(_mark), do: nil
 
+  @doc "The prompt and the newest runs of the routine `id` here, for a link for `domains`."
+  @spec told_routine(String.t(), [:work | :personal]) :: {:ok, map()} | {:error, String.t()}
+  def told_routine(id, domains) do
+    with {:ok, schedule, _domain} <- shared("routine", id, domains) do
+      runs = Schedules.runs(schedule.id)
+
+      {:ok, %{"prompt" => schedule.prompt, "runs" => Enum.map(runs, &Map.take(&1, @history))}}
+    end
+  end
+
+  @doc """
+  The page of the command `id` here, for a link for `domains`. `params` pick a `run` and `earlier`
+  lines of its log. No value of its environment crosses, only the names. Over a link for one domain
+  a folder goes by its name, and an agent whose own project the link may not see has none.
+  """
+  @spec told_command(String.t(), map(), [:work | :personal]) ::
+          {:ok, map()} | {:error, String.t()}
+  def told_command(id, params, domains) do
+    with {:ok, command, domain} <- shared("command", id, domains),
+         {%{} = page, tail} <- CommandPage.read(id, params["run"], params["earlier"] == "true") do
+      one = if match?([_one], Enum.uniq(domains)), do: hd(domains)
+      row = %{command: command, run: page.run, runs: page.runs, paused_by: page.paused_by}
+      row = without(row, strange(one, [row]))
+      unnamed = Shared.unnamed(one, Map.keys(page.people))
+
+      {:ok,
+       %{
+         "routine" =>
+           %{page.routine | domain: domain} |> Map.take(@command_page) |> crossing(one, true),
+         "run" => row.run && row.run |> unnamed_run(one, unnamed) |> run_page(one),
+         "runs" =>
+           for(run <- row.runs, do: run |> unnamed_run(one, unnamed) |> Map.take(@listed)),
+         "gone" => page.gone?,
+         "usual_ms" => page.usual_ms,
+         "paused_by" => row.paused_by,
+         "updating" => page.updating?,
+         "people" =>
+           for {id, %{name: name, mark: mark}} <- page.people do
+             if id in unnamed,
+               do: %{"id" => id, "name" => "Another agent"},
+               else: %{"id" => id, "name" => name, "mark" => pick(mark)}
+           end,
+         "log" =>
+           tail &&
+             %{"text" => tail.text, "more" => tail.more?, "cut" => tail.cut?}
+             |> Map.merge(%{"bytes" => tail.bytes, "at" => tail.at})
+       }}
+    else
+      nil -> gone()
+      {:error, _why} = error -> error
+    end
+  end
+
+  # What an ended run keeps of its environment are the names already.
+  defp run_page(run, one), do: run |> Map.take(@picked) |> crossing(one, Run.open?(run))
+
+  defp crossing(fields, one, values?) do
+    folder = if one, do: Path.basename(fields.folder), else: fields.folder
+    names = if values?, do: Environment.names(fields.environment), else: fields.environment
+    %{fields | folder: folder, environment: names}
+  end
+
+  # Whom an unnamed agent's run told, and where, says who it is.
+  defp unnamed_run(run, nil, _unnamed), do: run
+
+  defp unnamed_run(run, _one, unnamed) do
+    run = Run.unnamed(run)
+
+    if run.asked_by_agent_id in unnamed,
+      do: %{run | tell_thread_id: nil, tell_error: nil},
+      else: run
+  end
+
+  defp shared(kind, id, domains) do
+    with %{} = row <- found(kind, id),
+         %{} = shared <- domains([row], domains),
+         domain when domain != nil <- shared[row.id] do
+      {:ok, row, domain}
+    else
+      nil -> gone()
+    end
+  end
+
   @doc """
   Does what the owner asked for from a linked machine: `kind` and `id` name the row and
-  `action` is run, on, off, stop or keep. A row the link does not share reads as gone.
+  `action` is run, on, off, stop, send_again or keep. A row the link does not share reads as gone.
   """
   @spec run(map(), [:work | :personal]) :: :ok | {:error, String.t()}
   def run(%{"kind" => kind, "id" => id, "action" => action} = params, domains)
@@ -273,9 +371,11 @@ defmodule OnticWeb.LinkedSchedules do
   defp do_it(%Routine{} = routine, action, _params) when action in ["on", "off"],
     do: done(CommandRoutines.set_enabled(routine, action == "on", by: "owner"))
 
-  defp do_it(%Routine{id: id}, "stop", %{"run" => run}) when is_binary(run) do
+  defp do_it(%Routine{id: id}, action, %{"run" => run})
+       when is_binary(run) and action in ["stop", "send_again"] do
     case CommandRoutines.get_run(run) do
-      %Run{routine_id: ^id} -> done(CommandRoutines.stop(run, :owner))
+      %Run{routine_id: ^id} when action == "stop" -> done(CommandRoutines.stop(run, :owner))
+      %Run{routine_id: ^id} -> done(CommandRoutines.send_again(run))
       _another -> gone()
     end
   end
@@ -309,6 +409,92 @@ defmodule OnticWeb.LinkedSchedules do
     else
       nil -> {:error, LinkedAsk.away(name, "schedules")}
       {:error, why} -> {:error, LinkedAsk.unread(name, why, "schedules")}
+    end
+  end
+
+  @doc "The prompt and the newest runs of the routine `id` on the machine `name`."
+  @spec routine(String.t(), String.t()) ::
+          {:ok, %{prompt: String.t() | nil, runs: [Schedules.Run.t()]}} | {:error, String.t()}
+  def routine(name, id) do
+    case detail(name, "routines", id, []) do
+      {:ok, body} ->
+        runs = for run <- List.wrap(body["runs"]), do: struct_of(%Schedules.Run{}, run, @history)
+        {:ok, %{prompt: if(is_binary(body["prompt"]), do: body["prompt"]), runs: whole(runs)}}
+
+      {_error_or_gone, why} ->
+        {:error, why}
+    end
+  end
+
+  @doc """
+  The page of the command `id` on the machine `name`, as `OnticWeb.CommandPage.read/3` answers one
+  of this machine. `gone` says that the machine has none for this link, so what was shown of it has
+  to go, and `error` that it could not be asked now.
+  """
+  @spec command(String.t(), String.t(), String.t() | nil, boolean()) ::
+          {CommandPage.page(), Ontic.CommandRoutines.Log.tail() | nil}
+          | {:gone | :error, String.t()}
+  def command(name, id, run, earlier?) do
+    params = [{:earlier, earlier?} | if(run, do: [run: run], else: [])]
+
+    with {:ok, body} <- detail(name, "commands", id, params),
+         %{allowed_domains: domains} <- Store.get(name),
+         %{domain: domain, script: "" <> _} = routine <-
+           struct_of(%Routine{}, body["routine"] || %{}, @command_page),
+         true <- domain in domains do
+      run = if is_map(body["run"]), do: struct_of(%Run{}, body["run"], @picked)
+      runs = for run <- List.wrap(body["runs"]), do: struct_of(%Run{}, run, @listed)
+
+      {%{
+         routine: routine,
+         runs: whole(runs),
+         run: run && List.first(whole([run])),
+         gone?: body["gone"] == true,
+         usual_ms: if(is_integer(body["usual_ms"]), do: body["usual_ms"]),
+         people:
+           for(
+             %{"id" => id, "name" => "" <> _ = person} = json <- List.wrap(body["people"]),
+             into: %{},
+             do: {id, %{name: person, mark: Remote.mark_of(json["mark"]) || :unknown}}
+           ),
+         paused_by: if(is_binary(body["paused_by"]), do: body["paused_by"]),
+         updating?: body["updating"] == true
+       }, log(body["log"])}
+    else
+      {kind, why} when kind in [:gone, :error] -> {kind, why}
+      # The link does not serve its domain here, or not any more.
+      _other_domain -> {:gone, "That is not there any more."}
+    end
+  end
+
+  defp whole(runs), do: Enum.filter(runs, & &1.id)
+
+  # An empty log, where the machine sent none.
+  defp log(json) do
+    json = if is_map(json), do: json, else: %{}
+
+    %{
+      text: if(is_binary(json["text"]), do: json["text"], else: ""),
+      more?: json["more"] == true,
+      cut?: json["cut"] == true,
+      bytes: if(is_integer(json["bytes"]), do: json["bytes"], else: 0),
+      at: struct_of(%Run{}, %{"told_at" => json["at"]}, [:told_at]).told_at
+    }
+  end
+
+  # The id can come from the address of a page.
+  defp detail(name, kind, id, params) do
+    what = "prompts, run histories and logs"
+    path = "#{@path}/#{kind}/#{URI.encode(id, &URI.char_unreserved?/1)}"
+
+    with %{^name => nil} <- Map.new(LinkedAsk.machines("schedule_details", what, what)),
+         {:ok, body} <- LinkedAsk.get(name, path, params) do
+      {:ok, body}
+    else
+      %{^name => why} -> {:error, why}
+      %{} -> {:gone, LinkedAsk.away(name, what)}
+      {:error, {:refused, why}} -> {:gone, why}
+      {:error, why} -> {:error, LinkedAsk.unread(name, why, what)}
     end
   end
 

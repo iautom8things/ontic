@@ -112,6 +112,10 @@ defmodule OnticWeb.LinkedSchedulesTest do
       %{method: "GET", request_path: "/peer/v1/operator/schedules"} = conn ->
         Req.Test.json(conn, rows())
 
+      %{method: "GET", request_path: "/peer/v1/operator/schedules/routines/" <> @routine} = conn ->
+        run = %{id: @run, status: "sent", trigger: "manual", started_at: DateTime.utc_now()}
+        Req.Test.json(conn, %{prompt: "Say what is new.", runs: [run, %{status: "sent"}]})
+
       %{method: "POST"} = conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
         send(test, {:tapped, conn.request_path, Jason.decode!(body)})
@@ -171,13 +175,15 @@ defmodule OnticWeb.LinkedSchedulesTest do
     assert has_element?(view, routine <> " a[href='/instances/annex/chat/#{@thread}']", "Sent")
     refute has_element?(view, "#routine-edit-annex--#{@routine}")
     assert has_element?(view, "#schedules-zones", "keeps that machine's time")
-    refute has_element?(view, "#routine-history-annex--#{@routine}")
     refute render(view) =~ "Diary"
 
     command = "#routines-list #command-annex--#{@command}"
     assert has_element?(view, command <> " [data-instance=annex]")
     assert has_element?(view, command, "12 of 40")
-    refute has_element?(view, command <> " a")
+    page = "/instances/annex/schedules/commands/#{@command}"
+    assert has_element?(view, "#command-open-annex--#{@command}[href='#{page}']", "Nightly tests")
+    assert has_element?(view, "#command-strip-annex--#{@command} a[href='#{page}?run=#{@run}']")
+    refute has_element?(view, "#command-edit-annex--#{@command}")
     assert has_element?(view, "#command-stop-annex--#{@command}", "Stop")
 
     watch = "#agent-watches-list #watch-annex--#{@watch}"
@@ -193,8 +199,29 @@ defmodule OnticWeb.LinkedSchedulesTest do
     render_hook(view, "ctx_open", %{"row" => "routine-annex--" <> @routine})
     assert has_element?(view, "#schedules-ctx-menu", "Run now")
 
-    for own <- ["Edit", "history", "Delete"],
+    assert has_element?(view, "#schedules-ctx-menu", "Run history")
+
+    for own <- ["Edit", "Delete"],
         do: refute(has_element?(view, "#schedules-ctx-menu [role=menuitem]", own))
+  end
+
+  test "Run history opens with the prompt and the runs of that machine", %{conn: conn} do
+    annex!(%{"schedules" => true, "schedule_details" => true})
+    view = open(conn)
+    view |> element("#routine-history-annex--#{@routine}") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#schedule-history-sheet", "Morning brief, on annex")
+    assert has_element?(view, "#schedule-history-prompt", "Say what is new.")
+    assert has_element?(view, "#run-#{@run}", "Run now")
+  end
+
+  test "an older Ontic there says that it needs an update to show the history", %{conn: conn} do
+    annex!(%{"schedules" => true})
+    view = open(conn)
+    view |> element("#routine-history-annex--#{@routine}") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#schedule-history-note", "annex runs an older Ontic")
+    assert has_element?(view, "#schedule-history-note", "Update it there.")
   end
 
   test "a row names its project there, and the filter tells it from one here", %{conn: conn} do
