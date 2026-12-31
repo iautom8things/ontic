@@ -64,11 +64,11 @@ defmodule OnticWeb.Peer.MemoryControllerTest do
     fact
   end
 
-  defp ask(method, params, key \\ "operator") do
+  defp ask(method, params, key \\ "operator", path \\ @path) do
     build_conn()
     |> put_req_header("x-ontic-peer", "annex")
     |> put_req_header("authorization", "Bearer #{key}")
-    |> dispatch(OnticWeb.AgentEndpoint, method, @path, params)
+    |> dispatch(OnticWeb.AgentEndpoint, method, path, params)
   end
 
   defp listed(params \\ %{}), do: json_response(ask(:get, params), 200)
@@ -170,5 +170,34 @@ defmodule OnticWeb.Peer.MemoryControllerTest do
     assert [%{"value" => "Use ash", "id" => id}] = listed(%{tab: "decisions"})["rows"]
     assert Fact |> Repo.get(id) |> press("retire") |> json_response(200)
     assert ids(%{tab: "decisions"}) == []
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_kinds"
+  test "the kinds are for the owner's key alone, over a link with both domains" do
+    n = System.unique_integer([:positive])
+    attrs = %{key: "tide_table_#{n}", label: "Tide table", family: :artifacts}
+    {:ok, kind} = Ontology.propose_kind({:system, :test}, attrs)
+    tap = %{ask: "approve-kind", key: kind.key, seen: DateTime.to_iso8601(kind.updated_at)}
+    kinds = &ask(&1, if(&1 == :post, do: tap, else: %{}), &2, @path <> "/kinds")
+
+    for method <- [:get, :post], do: assert(kinds.(method, "agent_work").status in [401, 403])
+
+    for domains <- [["work"], ["personal"], nil], method <- [:get, :post] do
+      link!(domains)
+      answer = kinds.(method, "operator")
+      assert answer.status in [403, 404]
+      refute answer.resp_body =~ ~r/tide|kind/i
+    end
+
+    assert Repo.reload!(kind).status == :proposed
+    link!(["work", "personal"])
+
+    assert kind.key in Enum.map(
+             json_response(kinds.(:get, "operator"), 200)["proposed_kinds"],
+             & &1["key"]
+           )
+
+    assert json_response(kinds.(:post, "operator"), 200)["change"]
+    assert Repo.reload!(kind).status == :approved
   end
 end

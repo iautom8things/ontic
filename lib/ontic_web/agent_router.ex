@@ -314,6 +314,8 @@ defmodule OnticWeb.AgentRouter do
 
     get "/", MemoryController, :index, log: false
     post "/", MemoryController, :act, log: false
+    get "/kinds", MemoryController, :kinds, log: false
+    post "/kinds", MemoryController, :kind_act, log: false
   end
 
   # The experiments here, to read on another machine (ontic.studio.linked). They hold what

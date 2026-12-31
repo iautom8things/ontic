@@ -17,7 +17,7 @@ defmodule OnticWeb.MemoryLive do
   import OnticWeb.ProjectComponents, only: [day: 1]
 
   import OnticWeb.ShellComponents,
-    only: [badge: 1, lamp: 1, linked_machines: 0, not_listed: 1, page: 1, page_head: 1]
+    only: [badge: 1, linked_machines: 0, not_listed: 1, page: 1, page_head: 1]
 
   alias Ontic.{
     Attention,
@@ -26,20 +26,19 @@ defmodule OnticWeb.MemoryLive do
     Instances,
     Ledger,
     Ontology,
-    Pending,
     People,
     Projects,
     Repo,
     Stamp
   }
 
-  alias Ontic.Ontology.{Fact, Kind, LinkKind, Node, Resolver}
-  alias OnticWeb.{FactComponents, Glyphs, LinkedMemory, MemoryFacts, ObjectComponents}
+  alias Ontic.Ontology.{Fact, Node, Resolver}
+  alias OnticWeb.{FactComponents, LinkedMemory, MemoryFacts, MemoryKinds}
   alias OnticWeb.Components.{FactAuthorSheet, MergeSheet}
+  alias OnticWeb.MemoryLive.{Kinds, LinkedKinds}
   alias OnticWeb.ProjectLive.Facts
 
   @tabs ~w(facts decisions people schema)
-  @linked_tabs ~w(facts decisions)
   @reviews ~w(confirmed needs_review conflict put_away)
   @page_size 50
   @toast_ms 30_000
@@ -86,7 +85,7 @@ defmodule OnticWeb.MemoryLive do
        people_total: 0,
        people_cursor: nil,
        people_more?: false,
-       schema: empty_schema(),
+       schema: MemoryKinds.none(),
        panel: nil,
        correcting: nil,
        combining: nil,
@@ -137,7 +136,7 @@ defmodule OnticWeb.MemoryLive do
     # Another machine answers for its facts and decisions alone, and its list reads them.
     machines = LinkedMemory.machines()
     machine = if List.keymember?(machines, params["instance"], 0), do: params["instance"]
-    tab = if machine && tab not in @linked_tabs, do: "facts", else: tab
+    tab = if machine && tab not in linked_tabs(machine), do: "facts", else: tab
 
     tab_key = {tab, q, domain, project_filter, kind_filter, review_filter, subject_filter}
     panel_key = fact_ref
@@ -540,69 +539,25 @@ defmodule OnticWeb.MemoryLive do
 
   ## Schema tab actions
 
-  def handle_event("approve-kind", %{"key" => key}, socket) do
-    case Ontology.approve_kind(:owner, key) do
-      {:ok, kind} ->
-        change_id = last_schema_change("kinds", kind.id)
+  def handle_event(ask, %{"key" => key}, socket)
+      when ask in ~w(approve-kind reject-kind approve-link-kind reject-link-kind) do
+    case MemoryKinds.run(ask, key) do
+      {:ok, %{change: nil, text: text}} ->
+        {:noreply, socket |> mark_own_write() |> put_flash(:info, text) |> load_tab()}
 
+      {:ok, %{change: change, text: text}} ->
         {:noreply,
          socket
          |> mark_own_write()
-         |> toast("Approved kind #{kind.label}.", change_id, :change)
+         |> toast(text, change, :change)
          |> load_reference()
          |> load_tab()}
 
-      error ->
-        {:noreply, refused(socket, error)}
-    end
-  end
-
-  def handle_event("reject-kind", %{"key" => key}, socket) do
-    case Repo.get_by(Kind, key: key, status: :proposed) do
-      nil ->
-        {:noreply, put_flash(socket, :error, "That kind proposal is no longer waiting.")}
-
-      kind ->
-        settle_proposals("kind_key", key, "Declined kind #{kind.label}.")
-
-        {:noreply,
-         socket
-         |> mark_own_write()
-         |> put_flash(:info, "Declined #{kind.label}.")
-         |> load_tab()}
-    end
-  end
-
-  def handle_event("approve-link-kind", %{"key" => key}, socket) do
-    case Ontology.approve_link_kind(:owner, key) do
-      {:ok, link_kind} ->
-        change_id = last_schema_change("link_kinds", link_kind.id)
-
-        {:noreply,
-         socket
-         |> mark_own_write()
-         |> toast("Approved link kind #{link_kind.label}.", change_id, :change)
-         |> load_reference()
-         |> load_tab()}
+      {:error, :not_waiting} ->
+        {:noreply, put_flash(socket, :error, "That proposal is no longer waiting.")}
 
       error ->
         {:noreply, refused(socket, error)}
-    end
-  end
-
-  def handle_event("reject-link-kind", %{"key" => key}, socket) do
-    case Repo.get_by(LinkKind, key: key, status: :proposed) do
-      nil ->
-        {:noreply, put_flash(socket, :error, "That link kind proposal is no longer waiting.")}
-
-      link_kind ->
-        settle_proposals("link_kind_key", key, "Declined link kind #{link_kind.label}.")
-
-        {:noreply,
-         socket
-         |> mark_own_write()
-         |> put_flash(:info, "Declined #{link_kind.label}.")
-         |> load_tab()}
     end
   end
 
@@ -1031,69 +986,7 @@ defmodule OnticWeb.MemoryLive do
      }}
   end
 
-  defp fetch_tab_payload(%{tab: "schema"}) do
-    {kinds, link_kinds, open_proposals, node_counts, fact_counts} =
-      Repo.read_many([
-        &Ontology.kinds/0,
-        &Ontology.link_kinds/0,
-        fn ->
-          Repo.all(
-            from i in Pending.Item,
-              where: i.kind == :proposal and i.status == :open
-          )
-        end,
-        fn ->
-          Repo.all(
-            from n in Node,
-              where: is_nil(n.retired_at),
-              group_by: n.kind_key,
-              select: {n.kind_key, count(n.id)}
-          )
-          |> Map.new()
-        end,
-        fn ->
-          Repo.all(
-            from f in Fact,
-              where: is_nil(f.retired_at) and f.status != :replaced,
-              group_by: f.predicate,
-              select: {f.predicate, count(f.id)}
-          )
-          |> Map.new()
-        end
-      ])
-
-    open_kind_keys =
-      for %Pending.Item{refs: %{"kind_key" => key}} <- open_proposals, into: MapSet.new(), do: key
-
-    open_link_keys =
-      for %Pending.Item{refs: %{"link_kind_key" => key}} <- open_proposals,
-          into: MapSet.new(),
-          do: key
-
-    {approved_kinds, raw_proposed_kinds} = Enum.split_with(kinds, &(&1.status == :approved))
-
-    {proposed_kinds, declined_kinds} =
-      Enum.split_with(raw_proposed_kinds, &MapSet.member?(open_kind_keys, &1.key))
-
-    {approved_links, raw_proposed_links} = Enum.split_with(link_kinds, &(&1.status == :approved))
-
-    {proposed_links, declined_links} =
-      Enum.split_with(raw_proposed_links, &MapSet.member?(open_link_keys, &1.key))
-
-    {:schema,
-     %{
-       schema: %{
-         approved_kinds: approved_kinds,
-         proposed_kinds: proposed_kinds,
-         declined_kinds: declined_kinds,
-         approved_links: approved_links,
-         proposed_links: proposed_links,
-         declined_links: declined_links,
-         node_counts: node_counts,
-         fact_counts: fact_counts
-       }
-     }}
-  end
+  defp fetch_tab_payload(%{tab: "schema"}), do: {:schema, %{schema: MemoryKinds.read()}}
 
   defp fetch_facts_page(ctx, cursor) do
     page = MemoryFacts.page(ctx, cursor, ctx.labels)
@@ -1459,22 +1352,6 @@ defmodule OnticWeb.MemoryLive do
     end
   end
 
-  defp settle_proposals(ref_key, key, receipt) do
-    for item <- Pending.open_for(:proposal, ref_key, key) do
-      Pending.settle(:owner, item.id, receipt)
-    end
-  end
-
-  defp last_schema_change(table, row_id) do
-    Repo.one(
-      from r in "change_rows",
-        where: r.table_name == ^table and r.row_id == ^row_id,
-        order_by: [desc: r.at],
-        limit: 1,
-        select: type(r.change_id, Ecto.UUID)
-    )
-  end
-
   defp author_toast(socket, text, %{undo_mode: :change, change_id: change_id})
        when is_binary(change_id),
        do: toast(socket, text, change_id, :change)
@@ -1631,31 +1508,27 @@ defmodule OnticWeb.MemoryLive do
 
   defp filter_form(params), do: to_form(params, as: :filters)
 
-  defp empty_schema do
-    %{
-      approved_kinds: [],
-      proposed_kinds: [],
-      declined_kinds: [],
-      approved_links: [],
-      proposed_links: [],
-      declined_links: [],
-      node_counts: %{},
-      fact_counts: %{}
-    }
-  end
+  # What another machine shows here. Its kinds only when it sends them over this link.
+  defp linked_tabs(machine),
+    do: ~w(facts decisions) ++ if(MemoryKinds.shown?(machine), do: ~w(schema), else: [])
+
+  defp tabs(nil), do: @tabs
+  defp tabs(machine), do: linked_tabs(machine)
+
+  # The views of memory that stand on another machine alone, and on which.
+  defp left_out(nil, "people"), do: {"People", linked_machines()}
+
+  defp left_out(nil, "schema"),
+    do: {"Kinds", Enum.reject(linked_machines(), &MemoryKinds.shown?/1)}
+
+  defp left_out(nil, _tab), do: {"", []}
+
+  defp left_out(machine, _tab),
+    do: {if(MemoryKinds.shown?(machine), do: "People", else: "People and kinds"), [machine]}
 
   defp search_placeholder("decisions"), do: "Search decisions"
   defp search_placeholder("people"), do: "Search people"
   defp search_placeholder(_), do: "Search facts"
-
-  defp family_label(family),
-    do: family |> to_string() |> String.replace("_", " ") |> String.capitalize()
-
-  defp link_summary(%LinkKind{object: object, cardinality: cardinality}) do
-    target = if object == :node, do: "links items", else: "plain value"
-    card = if cardinality == :one, do: "single value", else: "multiple values"
-    "#{target}, #{card}"
-  end
 
   defp merge_item(id) do
     %{
@@ -1751,13 +1624,8 @@ defmodule OnticWeb.MemoryLive do
           />
         </div>
 
-        <.not_listed
-          :if={@machine || @tab not in ["facts", "decisions"]}
-          id="memory-not-listed"
-          what="People and kinds"
-          machines={if @machine, do: [@machine], else: linked_machines()}
-          class="mb-3"
-        />
+        <% {what, machines} = left_out(@machine, @tab) %>
+        <.not_listed id="memory-not-listed" what={what} machines={machines} class="mb-3" />
 
         <div class="mb-4 flex flex-wrap items-center gap-3">
           <.segmented
@@ -1767,19 +1635,7 @@ defmodule OnticWeb.MemoryLive do
             name="tab"
             on_pick="switch-tab"
             wrap
-            options={
-              [
-                %{value: "facts", label: "Facts"},
-                %{value: "decisions", label: "Decisions"}
-              ] ++
-                if(@machine,
-                  do: [],
-                  else: [
-                    %{value: "people", label: "People"},
-                    %{value: "schema", label: "Schema"}
-                  ]
-                )
-            }
+            options={for tab <- tabs(@machine), do: %{value: tab, label: String.capitalize(tab)}}
           />
           <span
             :if={@subject_label && @tab in ["facts", "decisions"]}
@@ -1807,6 +1663,7 @@ defmodule OnticWeb.MemoryLive do
         </div>
 
         <div
+          :if={@machine == nil or @tab != "schema"}
           id="memory-toolbar"
           class="mb-4 flex min-h-(--o-control-sm) items-center max-desk:min-h-(--o-hit)"
         >
@@ -1855,7 +1712,7 @@ defmodule OnticWeb.MemoryLive do
                   ]}
                 />
               </.filter_bar>
-            <% @loaded? and @tab == "schema" -> %>
+            <% @loaded? and @tab == "schema" and @machine == nil -> %>
               <div
                 id="memory-schema-toolbar"
                 class="flex flex-wrap items-center gap-2 text-meta text-graphite"
@@ -1884,6 +1741,13 @@ defmodule OnticWeb.MemoryLive do
           <div class="panel:flex panel:items-start panel:gap-6">
             <div class="min-w-0 flex-1">
               <%= cond do %>
+                <% @machine && @tab == "schema" -> %>
+                  <.live_component
+                    module={LinkedKinds}
+                    id="linked-kinds"
+                    machine={@machine}
+                    glyphs={@glyphs}
+                  />
                 <% @machine -> %>
                   <.live_component
                     module={OnticWeb.MemoryLive.Linked}
@@ -1921,7 +1785,7 @@ defmodule OnticWeb.MemoryLive do
                     hidden={hidden(assigns)}
                   />
                 <% @tab == "schema" -> %>
-                  <.schema_view schema={@schema} glyphs={@glyphs} />
+                  <Kinds.view schema={@schema} glyphs={@glyphs} />
               <% end %>
             </div>
 
@@ -2101,227 +1965,6 @@ defmodule OnticWeb.MemoryLive do
     >
       Show more
     </.button>
-    """
-  end
-
-  attr :schema, :map, required: true
-  attr :glyphs, :map, required: true
-
-  defp schema_view(assigns) do
-    proposed? = assigns.schema.proposed_kinds != [] or assigns.schema.proposed_links != []
-    declined? = assigns.schema.declined_kinds != [] or assigns.schema.declined_links != []
-    assigns = assign(assigns, proposed?: proposed?, declined?: declined?)
-
-    ~H"""
-    <div id="memory-schema" class="grid gap-5">
-      <section
-        :if={@proposed?}
-        id="schema-proposed"
-        aria-labelledby="schema-proposed-h"
-        class="rounded-xl border border-line bg-raised px-5 pt-4.5 pb-5 shadow-hairline"
-      >
-        <div class="mb-3 flex items-center gap-2">
-          <h2 id="schema-proposed-h" class="text-body font-semibold text-ink">
-            Proposed schema changes
-          </h2>
-          <.badge tone={:turn}>
-            {length(@schema.proposed_kinds) + length(@schema.proposed_links)}
-          </.badge>
-        </div>
-
-        <ul class="divide-y divide-line">
-          <li
-            :for={kind <- @schema.proposed_kinds}
-            id={"proposed-kind-" <> kind.key}
-            class="flex flex-wrap items-center gap-3 py-3"
-          >
-            <span
-              class="grid size-7 shrink-0 place-items-center rounded-md bg-well"
-              aria-hidden="true"
-            >
-              <Glyphs.kind_glyph kind={Map.get(@glyphs, kind.key, :note)} class="size-3.5" />
-            </span>
-            <span class="min-w-0 flex-1">
-              <span class="block text-body-sm font-semibold text-ink">
-                {kind.label} <ObjectComponents.ref_after ref={kind.key} />
-              </span>
-              <span class="block text-meta text-graphite">
-                Kind · {family_label(kind.family)}
-              </span>
-            </span>
-            <.lamp kind="turn" variant={:text}>Needs review</.lamp>
-            <div class="flex items-center gap-2">
-              <.button
-                id={"approve-kind-" <> kind.key}
-                intent={:secondary}
-                size="sm"
-                phx-click="approve-kind"
-                phx-value-key={kind.key}
-              >
-                Approve
-              </.button>
-              <.button
-                id={"reject-kind-" <> kind.key}
-                intent={:tertiary}
-                size="sm"
-                phx-click="reject-kind"
-                phx-value-key={kind.key}
-              >
-                Reject
-              </.button>
-            </div>
-          </li>
-
-          <li
-            :for={link <- @schema.proposed_links}
-            id={"proposed-link-" <> link.key}
-            class="flex flex-wrap items-center gap-3 py-3"
-          >
-            <span class="min-w-0 flex-1">
-              <span class="block text-body-sm font-semibold text-ink">
-                {link.label} <ObjectComponents.ref_after ref={link.key} />
-              </span>
-              <span class="block text-meta text-graphite">
-                Link kind · {link_summary(link)}
-              </span>
-            </span>
-            <.lamp kind="turn" variant={:text}>Needs review</.lamp>
-            <div class="flex items-center gap-2">
-              <.button
-                id={"approve-link-kind-" <> link.key}
-                intent={:secondary}
-                size="sm"
-                phx-click="approve-link-kind"
-                phx-value-key={link.key}
-              >
-                Approve
-              </.button>
-              <.button
-                id={"reject-link-kind-" <> link.key}
-                intent={:tertiary}
-                size="sm"
-                phx-click="reject-link-kind"
-                phx-value-key={link.key}
-              >
-                Reject
-              </.button>
-            </div>
-          </li>
-        </ul>
-      </section>
-
-      <section
-        id="schema-kinds"
-        aria-labelledby="schema-kinds-h"
-        class="rounded-xl border border-line bg-raised px-5 pt-4.5 pb-5 shadow-hairline"
-      >
-        <div class="mb-3 flex items-center gap-2">
-          <h2 id="schema-kinds-h" class="text-body font-semibold text-ink">Approved kinds</h2>
-          <.badge tone={:quiet}>{length(@schema.approved_kinds)}</.badge>
-        </div>
-        <ul class="divide-y divide-line">
-          <li
-            :for={kind <- @schema.approved_kinds}
-            id={"approved-kind-" <> kind.key}
-            class="flex items-center gap-3 py-2.5"
-          >
-            <span
-              class="grid size-7 shrink-0 place-items-center rounded-md bg-well"
-              aria-hidden="true"
-            >
-              <Glyphs.kind_glyph kind={Map.get(@glyphs, kind.key, :note)} class="size-3.5" />
-            </span>
-            <span class="min-w-0 flex-1">
-              <span class="block text-body-sm font-semibold text-ink">
-                {kind.label} <ObjectComponents.ref_after ref={kind.key} />
-              </span>
-              <span class="block text-meta text-graphite">{family_label(kind.family)}</span>
-            </span>
-            <.badge :if={Map.get(@schema.node_counts, kind.key, 0) > 0} tone={:quiet}>
-              {Map.get(@schema.node_counts, kind.key, 0)}
-            </.badge>
-          </li>
-        </ul>
-      </section>
-
-      <section
-        id="schema-link-kinds"
-        aria-labelledby="schema-link-kinds-h"
-        class="rounded-xl border border-line bg-raised px-5 pt-4.5 pb-5 shadow-hairline"
-      >
-        <div class="mb-3 flex items-center gap-2">
-          <h2 id="schema-link-kinds-h" class="text-body font-semibold text-ink">
-            Approved link kinds
-          </h2>
-          <.badge tone={:quiet}>{length(@schema.approved_links)}</.badge>
-        </div>
-        <ul class="divide-y divide-line">
-          <li
-            :for={link <- @schema.approved_links}
-            id={"approved-link-" <> link.key}
-            class="flex items-center gap-3 py-2.5"
-          >
-            <span class="min-w-0 flex-1">
-              <span class="block text-body-sm font-semibold text-ink">
-                {link.label} <ObjectComponents.ref_after ref={link.key} />
-              </span>
-              <span class="block text-meta text-graphite">{link_summary(link)}</span>
-            </span>
-            <.badge :if={Map.get(@schema.fact_counts, link.key, 0) > 0} tone={:quiet}>
-              {Map.get(@schema.fact_counts, link.key, 0)}
-            </.badge>
-          </li>
-        </ul>
-      </section>
-
-      <details
-        :if={@declined?}
-        id="schema-declined"
-        class="rounded-xl border border-line bg-raised px-5 py-3 shadow-hairline"
-      >
-        <summary class="cursor-pointer py-1 text-meta font-semibold text-ink-2">
-          Declined proposals ({length(@schema.declined_kinds) + length(@schema.declined_links)})
-        </summary>
-        <ul class="mt-2 divide-y divide-line">
-          <li
-            :for={kind <- @schema.declined_kinds}
-            id={"declined-kind-" <> kind.key}
-            class="flex items-center gap-3 py-2"
-          >
-            <span class="min-w-0 flex-1 text-body-sm text-ink-2">
-              {kind.label} <ObjectComponents.ref_after ref={kind.key} />
-            </span>
-            <.button
-              id={"approve-declined-kind-" <> kind.key}
-              intent={:tertiary}
-              size="sm"
-              phx-click="approve-kind"
-              phx-value-key={kind.key}
-            >
-              Approve
-            </.button>
-          </li>
-          <li
-            :for={link <- @schema.declined_links}
-            id={"declined-link-" <> link.key}
-            class="flex items-center gap-3 py-2"
-          >
-            <span class="min-w-0 flex-1 text-body-sm text-ink-2">
-              {link.label} <ObjectComponents.ref_after ref={link.key} />
-            </span>
-            <.button
-              id={"approve-declined-link-" <> link.key}
-              intent={:tertiary}
-              size="sm"
-              phx-click="approve-link-kind"
-              phx-value-key={link.key}
-            >
-              Approve
-            </.button>
-          </li>
-        </ul>
-      </details>
-    </div>
     """
   end
 end
