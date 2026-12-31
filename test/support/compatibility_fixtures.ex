@@ -43,11 +43,11 @@ defmodule Ontic.CompatibilityFixtures do
   # contract intentionally changes.
   @expected_look_version 1
   @expected_look_token_count 211
-  @writing_rule_sha256 "7c7f50beca629e9e0e3ff7942160f7bb236256ba9f1a5dd2b5f751f2deb4213f"
+  @writing_rule_sha256 "59a992a1941a71137330173b45e9024dfba30becffb0c85a88bf1d7c57af1485"
   @house_lines_helpers_sha256 "5771413980cd4c78f7a851f288ea99548aff5a1e0430e2a1ee9a03fe37c636af"
 
   @expected_writing_rule """
-                         Be concise and direct so replies read cleanly on both desktop and mobile. Lead with the answer. Link tickets and pull requests inline, and feel free to include inline `file:line` references, short code snippets, and normal Markdown headings when helpful for technical context. A trailing "Evidence" section (`path:line - what it shows`) is optional — use it when listing long diagnostics, raw log lines, or many citations.
+                         Be concise and direct so replies read cleanly on both desktop and mobile. Lead with the answer. Link tickets and pull requests inline, a ticket by its page in Ontic: `[the slow import](/tickets/<board>/<id>)`. Feel free to include inline `file:line` references, short code snippets, and normal Markdown headings when helpful for technical context. A trailing "Evidence" section (`path:line - what it shows`) is optional — use it when listing long diagnostics, raw log lines, or many citations.
                          """
                          |> String.trim()
 
