@@ -4,6 +4,9 @@ defmodule Ontic.Jobs.ThreadAway do
   the owner looks from. It waits for the end of the turn, brings the conversation over and
   links the old thread to the new one.
 
+  With `add` the machine gets the project first (`Ontic.Projects.AddThere`), while the thread goes
+  on here, and another job then moves the thread into it.
+
   `from` and `to` name the machines, nil for this one. Each step can run twice: a move that
   arrived already answers the thread it made. A move that cannot be done leaves the thread
   where it is, with the reason on its page.
@@ -15,6 +18,7 @@ defmodule Ontic.Jobs.ThreadAway do
 
   alias Ontic.{Projects, Repo, Threads}
   alias Ontic.Fleet.Remote
+  alias Ontic.Projects.AddThere
   alias Ontic.Threads.{Away, Place}
 
   @wait_s 3
@@ -28,11 +32,23 @@ defmodule Ontic.Jobs.ThreadAway do
           slug: String.t(),
           from: String.t() | nil,
           to: String.t() | nil,
-          project: String.t() | nil
+          project: String.t() | nil,
+          add: AddThere.how() | nil
         }) :: {:ok, Oban.Job.t()} | {:error, term()}
   def start(args), do: args |> new() |> Oban.insert()
 
   @impl Oban.Worker
+  def perform(%Oban.Job{args: %{"add" => %{} = add} = args} = job) do
+    to = args["to"] || Ontic.Instances.name()
+
+    with {:ok, slug} <- AddThere.run(add, to),
+         {:ok, _job} <- args |> Map.merge(%{"add" => nil, "project" => slug}) |> start() do
+      :ok
+    else
+      {:error, reason} -> not_done(args, reason, job)
+    end
+  end
+
   def perform(%Oban.Job{args: %{"move" => move} = args} = job) do
     case at_source(args, "pack", %{"move" => move}) do
       {:ok, %{"busy" => true}} -> {:snooze, @wait_s}
@@ -55,18 +71,20 @@ defmodule Ontic.Jobs.ThreadAway do
            {:ok, _linked} <- at_source(args, "gone", %{"move" => move, "as" => slug}) do
         :ok
       else
-        {:error, words} when is_binary(words) ->
-          stays(args, words)
-
-        {:error, reason} ->
-          # The answer can be lost after the thread was made, so it asks again first.
-          if job.attempt >= job.max_attempts or reason in [:updating, :not_found],
-            do: stays(args, words(reason, args["to"] || Ontic.Instances.name())),
-            else: {:error, reason}
+        {:error, reason} -> not_done(args, reason, job)
       end
     after
       File.rm(tmp)
     end
+  end
+
+  defp not_done(args, words, _job) when is_binary(words), do: stays(args, words)
+
+  # The answer can be lost after the thread or the project was made, so it asks again first.
+  defp not_done(args, reason, job) do
+    if job.attempt >= job.max_attempts or reason in [:updating, :not_found],
+      do: stays(args, words(reason, args["to"] || Ontic.Instances.name())),
+      else: {:error, reason}
   end
 
   defp stays(args, words) do
