@@ -1236,6 +1236,124 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute has_element?(view, "#evidence-drawer")
   end
 
+  describe "other work of a thread on annex" do
+    @describetag spec: "ontic.web.threads.req.linked_started"
+
+    test "an idle thread reads Working while a helper owes its answer, with a row for it",
+         %{conn: conn} do
+      id = Ecto.UUID.generate()
+
+      waits = [
+        %{"id" => id, "label" => "Codex Sol", "harness" => "codex"},
+        %{"id" => "../x", "label" => "Not an id"}
+      ]
+
+      live = %{"text" => "", "work" => [], "works" => true, "waits" => waits}
+      annex!(page(%{"status" => "idle", "live" => live}))
+      # Nothing of it waits for the owner, which would read before Working.
+      Store.update("annex", &put_in(&1, [:snapshot, "waiting"], []))
+      {view, stream} = open!(conn)
+
+      row = "#helper-waits #waiting-#{id}[href='/instances/annex/chat/#{id}']"
+      assert has_element?(view, row, "Waiting on Codex Sol")
+      refute has_element?(view, "#helper-waits", "Not an id")
+      assert has_element?(view, "#thread-state", "Working")
+
+      # While its own turn runs, the work row says what goes on.
+      emit(stream, "status", %{"status" => "running", "live" => live})
+      refute has_element?(view, "#helper-waits")
+
+      emit(stream, "status", %{
+        "status" => "idle",
+        "live" => %{live | "waits" => [], "works" => false}
+      })
+
+      refute has_element?(view, "#helper-waits")
+      refute has_element?(view, "#thread-state", "Working")
+    end
+
+    test "Activity lists its workers, flows and helpers, each with a link and Stop",
+         %{conn: conn} do
+      helper = Ecto.UUID.generate()
+      test = self()
+
+      worker = fn ref, state ->
+        %{"ref" => ref, "title" => "Work on #{ref}", "state" => state, "harness" => "codex"}
+      end
+
+      snapshot =
+        Map.merge(FleetStub.snapshot(), %{
+          "capabilities" => %{"owner_edits" => true},
+          "workers" => [
+            worker.("bw-idle", "idle"),
+            worker.("bw-run", "running"),
+            worker.("bw-over", "merged"),
+            worker.("bw-else", "running")
+          ],
+          "flows" => [
+            %{"id" => "f-own", "title" => "Read the gauges", "status" => "running"},
+            %{"id" => "f-else", "title" => "Another thread's", "status" => "running"}
+          ]
+        })
+
+      answer = %{
+        "turn" => nil,
+        "helpers" => [%{"id" => helper, "label" => "Claude Opus", "state" => "running"}],
+        "started" => %{"workers" => ~w(bw-idle bw-run bw-over), "flows" => ["f-own"]}
+      }
+
+      page = page() |> put_in(["thread", "takes"], ["files", "activity"])
+
+      FleetStub.online!("annex", snapshot, fn conn ->
+        case {conn.method, conn.request_path} do
+          {"GET", "/peer/v1/operator/threads/triage-pm/activity"} ->
+            Req.Test.json(conn, answer)
+
+          {"GET", "/peer/v1/operator/threads/triage-pm/stream"} ->
+            {owner, ref} = conn.private.req_private.ontic_thread
+            send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+            receive do: (:close_stream -> Plug.Conn.send_resp(conn, 200, ""))
+
+          {"POST", path} ->
+            {:ok, body, conn} = Plug.Conn.read_body(conn)
+            send(test, {:posted, path, Jason.decode!(body)})
+            Req.Test.json(conn, %{"status" => "stopped", "outcome" => "ended"})
+        end
+      end)
+
+      {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm?evidence=latest")
+      render_async(view)
+
+      rows = view |> element("#linked-workers") |> render() |> LazyHTML.from_fragment()
+
+      assert rows
+             |> LazyHTML.query("a[id^=insp-worker-]")
+             |> LazyHTML.attribute("href")
+             |> Enum.uniq() ==
+               ~w(/instances/annex/chat/bw-run /instances/annex/chat/bw-idle)
+
+      assert has_element?(view, "#linked-flows", "Read the gauges")
+      refute has_element?(view, "#linked-flows", "Another thread's")
+
+      view |> element("#linked-workers button[phx-value-ticket=bw-run]") |> render_click()
+      assert_receive {:posted, "/peer/v1/operator/workers/stop", %{"ticket_ref" => "bw-run"}}
+
+      view |> element("#linked-flow-f-own-cancel") |> render_click()
+      assert_receive {:posted, "/peer/v1/operator/flows/cancel", %{"flow_id" => "f-own"}}
+
+      view |> element("#linked-helper-stop-#{helper}") |> render_click()
+      ended = "/peer/v1/operator/threads/#{helper}/end"
+      assert_receive {:posted, ^ended, _body}
+      render_async(view)
+
+      # A name the lists do not hold is not sent.
+      render_click(view, "stop_linked_worker", %{"ticket" => "bw-else"})
+      render_click(view, "cancel_flow", %{"id" => "f-else"})
+      render_click(view, "stop_linked_helper", %{"id" => Ecto.UUID.generate()})
+      refute_receive {:posted, _path, _body}, 200
+    end
+  end
+
   @tag spec: "ontic.web.threads.req.remote_activity"
   test "Activity lists the helpers of annex's thread, with and without a turn", %{conn: conn} do
     [running, answered, failed] = for _ <- 1..3, do: Ecto.UUID.generate()

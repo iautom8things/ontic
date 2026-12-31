@@ -1374,6 +1374,21 @@ defmodule OnticWeb.WorkerComponents do
           <span class="text-graphite">Last action</span> {@worker.last_action}
         </p>
         <p
+          :if={@worker[:plan]}
+          id={@id <> "-plan"}
+          class={["text-body-sm text-graphite", @row? && "max-desk:hidden"]}
+        >
+          Last turn ·
+          <.link
+            :if={@thread_path}
+            navigate={@thread_path}
+            class="text-ink underline-offset-4 hover:underline"
+          >
+            {@worker.plan}
+          </.link>
+          <span :if={!@thread_path} class="text-ink">{@worker.plan}</span>
+        </p>
+        <p
           :if={@error}
           id={@id <> "-error"}
           class="line-clamp-3 text-body-sm break-words text-ink"

@@ -1004,11 +1004,21 @@ defmodule OnticWeb.Peer.ReadController do
     ended = for %{session: %{id: id}, state: s} <- views, to_string(s) in @finished, do: id
     crashes = Workers.crashes(ended)
     working = Workers.still_working(for %{state: :idle, worker: worker} <- views, do: worker)
+    plans = OnticWeb.WorkerCards.last_plans(views)
 
     for view <- views do
-      view |> worker_json(keys, crashes, working) |> unnamed(view.session || view.worker, one)
+      view
+      |> worker_json(keys, crashes, working)
+      |> put_plan(view.session && plans[view.session.id])
+      |> unnamed(view.session || view.worker, one)
     end
   end
+
+  # How far an idle worker's last turn got, in words. The steps stay here, in its thread.
+  defp put_plan(%{"state" => "idle"} = json, %{steps: steps}),
+    do: Map.put(json, "plan", OnticWeb.Components.ThreadTrustComponents.plan_end(steps))
+
+  defp put_plan(json, _none), do: json
 
   # Who started a worker from a linked machine, so a third machine can put its row under that
   # conversation (`Ontic.Fleet.Starters.among/1`). The key the start came with says which

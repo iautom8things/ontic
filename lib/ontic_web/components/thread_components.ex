@@ -6125,6 +6125,11 @@ defmodule OnticWeb.ThreadComponents do
             <p :if={@remote} id="activity-elsewhere" class="order-last text-caption text-graphite">
               {elsewhere(@subagent_href, @asked)} show on {@remote.instance}.
             </p>
+            <OnticWeb.Components.ThreadTrustComponents.linked_started
+              :if={@remote[:started]}
+              started={@remote.started}
+              cancelling={@remote.cancelling}
+            />
             <.linked_helpers :if={@asked} instance={@remote.instance} helpers={@asked} />
             <section :if={@run[:receipt]} id="citation-receipt" class="grid min-w-0 gap-1">
               <% receipt = @run.receipt %>
@@ -7409,6 +7414,40 @@ defmodule OnticWeb.ThreadComponents do
         " and the turn's diff"
 
   @doc """
+  While a helper runs, its parent's work row: what the thread waits on, opening the helper's
+  thread, and how long it has run. `linked` opens it on the machine that runs it.
+  """
+  attr :helper, :map, required: true
+  attr :linked, :boolean, default: false
+
+  def helper_wait(assigns) do
+    ~H"""
+    <.link
+      id={"waiting-" <> @helper.id}
+      patch={if !@linked, do: @helper.path}
+      navigate={if @linked, do: @helper.path}
+      data-helper-wait
+      class="o-row o-row-link flex min-w-0 items-center gap-2 rounded-md text-body-sm text-graphite transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink offline:hidden"
+    >
+      <span class="o-row-glyph grid size-4 shrink-0 place-items-center" aria-hidden="true">
+        <span class="o-live-dot size-2 rounded-round bg-live shadow-glow-live"></span>
+      </span>
+      <span class="min-w-0 truncate">
+        Waiting on <span class="font-semibold text-ink">{@helper.label}</span>
+      </span>
+      <.harness_mark :if={@helper.harness} harness={@helper.harness} />
+      <.clock
+        :if={@helper.since}
+        id={"waiting-" <> @helper.id <> "-clock"}
+        since={@helper.since}
+        class="shrink-0 text-caption font-semibold text-live-ink"
+      />
+      <.icon name="hero-chevron-right-micro" class="ml-auto size-3.5 shrink-0 text-icon" />
+    </.link>
+    """
+  end
+
+  @doc """
   The helpers a thread of the linked machine `instance` asked, from
   `OnticWeb.ThreadLive.RemoteActivity.asked/1`. Each opens its own thread there.
   """
@@ -7425,22 +7464,34 @@ defmodule OnticWeb.ThreadComponents do
         </OnticWeb.ShellComponents.badge>
       </h3>
       <div class="grid min-w-0 grid-cols-1 divide-y divide-line">
-        <.link
-          :for={helper <- @helpers}
-          id={"linked-helper-" <> helper.id}
-          navigate={Ontic.Fleet.Remote.thread_path(@instance, helper.id)}
-          class="flex min-h-(--o-hit) min-w-0 items-center gap-2 rounded-md px-1 py-2 text-meta hover:bg-hover"
-        >
-          <span class="grid min-w-0 flex-1 grid-cols-1">
-            <span class="truncate font-medium text-ink">{helper.title || helper.label}</span>
-            <span class="truncate text-caption text-graphite">
-              {helper.title && "#{helper.label} · "}{helper.council && "Council: #{helper.council} · "}
-              <.helper_state helper={helper} />
+        <div :for={helper <- @helpers} class="flex min-w-0 items-center gap-1 max-desk:gap-2">
+          <.link
+            id={"linked-helper-" <> helper.id}
+            navigate={Ontic.Fleet.Remote.thread_path(@instance, helper.id)}
+            class="flex min-h-(--o-hit) min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-2 text-meta hover:bg-hover"
+          >
+            <span class="grid min-w-0 flex-1 grid-cols-1">
+              <span class="truncate font-medium text-ink">{helper.title || helper.label}</span>
+              <span class="truncate text-caption text-graphite">
+                {helper.title && "#{helper.label} · "}{helper.council &&
+                  "Council: #{helper.council} · "}
+                <.helper_state helper={helper} />
+              </span>
             </span>
-          </span>
-          <.harness_mark :if={helper.harness} harness={helper.harness} />
-          <.icon name="hero-chevron-right-micro" class="size-3.5 shrink-0 text-icon" />
-        </.link>
+            <.harness_mark :if={helper.harness} harness={helper.harness} />
+            <.icon name="hero-chevron-right-micro" class="size-3.5 shrink-0 text-icon" />
+          </.link>
+          <.icon_button
+            :if={helper.state == :running}
+            id={"linked-helper-stop-" <> helper.id}
+            icon="hero-stop-micro"
+            label={"Stop " <> (helper.title || helper.label)}
+            title="Stop"
+            size="sm"
+            phx-click="stop_linked_helper"
+            phx-value-id={helper.id}
+          />
+        </div>
       </div>
     </section>
     """
