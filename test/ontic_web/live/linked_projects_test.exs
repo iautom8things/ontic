@@ -4,6 +4,7 @@ defmodule OnticWeb.LinkedProjectsTest do
 
   @moduletag :web_platform
 
+  import Ontic.RuntimeCase, only: [eventually: 1]
   import Phoenix.LiveViewTest
 
   alias Ontic.{FleetStub, Projects, ToolsHelpers}
@@ -101,12 +102,28 @@ defmodule OnticWeb.LinkedProjectsTest do
     edit = "/instances/annex/projects/larch?edit=true"
     assert has_element?(view, "#rail-ctx-project-edit[href='#{edit}']")
 
-    for id <- ~w(worktrees backfill unpin),
+    for id <- ~w(worktrees backfill),
         do: refute(has_element?(view, "#rail-ctx-project-#{id}"))
 
     view |> element("#rail-ctx-project-new", "New thread in The larch") |> render_click()
     assert_receive {:asked, %{"project" => "larch", "domains" => "work"}}, 5_000
     assert_redirect(view, "/instances/annex/chat/" <> @slug, 5_000)
+  end
+
+  @tag spec: "ontic.web.project.req.linked_pin"
+  test "the owner unpins it from the sidebar and pins it again on its page", c do
+    online!([larch()])
+    {:ok, view, _html} = live(c.conn, "/projects")
+    open(view, "peer-project-annex--larch")
+    view |> element("#rail-ctx-project-unpin") |> render_click()
+    assert eventually(fn -> not has_element?(view, @row) end)
+    assert render(view) =~ "Unpinned The larch from the sidebar."
+    assert has_element?(view, "#peer-project-row-annex--larch")
+
+    # A page opened later has the same sidebar.
+    {:ok, page, _html} = live(c.conn, "/instances/annex/projects/larch")
+    render_async(page)
+    refute has_element?(page, @row)
   end
 
   @tag spec: "ontic.web.threads.req.new_thread"
