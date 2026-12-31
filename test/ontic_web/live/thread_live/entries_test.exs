@@ -391,7 +391,10 @@ defmodule OnticWeb.ThreadLive.EntriesTest do
 
       # A linked machine sends the same call as JSON.
       json = %{id: "r1", type: :run, at: nil, calls: [call]} |> RemoteActivity.run_json()
-      %{calls: [linked]} = json |> Jason.encode!() |> Jason.decode!() |> RemoteActivity.run()
+
+      %{calls: [linked]} =
+        json |> Jason.encode!() |> Jason.decode!() |> RemoteActivity.run("studio")
+
       words = Ontic.Activity.words(call)
       assert Ontic.Activity.words(linked) == words
 

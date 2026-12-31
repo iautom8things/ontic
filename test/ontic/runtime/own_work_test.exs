@@ -238,7 +238,7 @@ defmodule Ontic.Runtime.OwnWorkTest do
     done = replay("workflow")
     [run | _] = Enum.filter(Map.values(done.runs), &(&1.subagents != []))
     [here] = run.subagents
-    assert [there] = RemoteActivity.run(over.(run)).subagents
+    assert [there] = RemoteActivity.run(over.(run), "studio").subagents
     assert show(there) == show(here)
     assert OwnWorkComponents.facts(there) == OwnWorkComponents.facts(here)
 
@@ -247,7 +247,7 @@ defmodule Ontic.Runtime.OwnWorkTest do
       [run | _] = Map.values(acc.runs)
       run = Entries.with_live(run, acc.page, true)
       assert [%{status: :running} = here] = run.jobs
-      assert [there] = RemoteActivity.run(over.(run)).jobs
+      assert [there] = RemoteActivity.run(over.(run), "studio").jobs
       assert {there.kind, there.next_at, there.rounds} == {here.kind, here.next_at, here.rounds}
       assert show(there, "tick 1") == show(here, "tick 1")
     end

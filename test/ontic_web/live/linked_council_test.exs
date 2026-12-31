@@ -16,7 +16,7 @@ defmodule OnticWeb.LinkedCouncilTest do
 
   @base "/peer/v1/operator/threads/triage-pm"
   @path "/instances/annex/chat/triage-pm"
-  @said "Retry **three** times."
+  @said "Retry **three** times, as triage-pm did."
 
   setup :register_and_log_in_owner
 
@@ -121,6 +121,22 @@ defmodule OnticWeb.LinkedCouncilTest do
     %{conn | params: params}
     |> Plug.Conn.assign(:peer_domains, [:work, :personal])
     |> ThreadTabsController.call(action)
+  end
+
+  @tag spec: "ontic.web.threads.req.entity_links"
+  test "the names in its answers open what they name", c do
+    other =
+      c.seat.(3, %{council_outcome: :answered, status: :ended, pointer: %{"id" => "y"}})
+
+    annex!(card(c))
+    {:ok, view, _html} = live(c.conn, @path <> "?council=" <> c.cid)
+    render_async(view)
+    render_async(view)
+
+    for member <- [c.answered, other] do
+      agent = "#pane-#{member.id} a[data-entity=agent][href='/instances/annex/agents/triage-pm']"
+      assert has_element?(view, agent)
+    end
   end
 
   test "its card stands in the thread and opens its room and each answer in place", c do

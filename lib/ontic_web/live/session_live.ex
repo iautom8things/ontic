@@ -1716,6 +1716,7 @@ defmodule OnticWeb.SessionLive do
             next={@next}
             pending?={@remote_pending?}
             instance={@instance}
+            domain_focus={@domain_focus}
           />
         </div>
         <OnticWeb.ThreadComponents.composer
@@ -2161,6 +2162,7 @@ defmodule OnticWeb.SessionLive do
   attr :next, :any, default: nil
   attr :pending?, :boolean, default: false
   attr :instance, :string, required: true
+  attr :domain_focus, :any, required: true
 
   defp remote_session(assigns) do
     assigns =
@@ -2229,7 +2231,7 @@ defmodule OnticWeb.SessionLive do
           :if={turn.said?}
           id={"t-#{turn.seq}"}
           turn={turn}
-          links={Entities.linked(@instance)}
+          links={@instance |> Entities.linked() |> Entities.focused(@domain_focus)}
           by={turn.by}
           from={turn.from}
           mark={Linked.mark(@session["mark"])}

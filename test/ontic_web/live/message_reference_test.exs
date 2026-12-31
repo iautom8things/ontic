@@ -227,7 +227,7 @@ defmodule OnticWeb.MessageReferenceTest do
              for(%{"type" => "run", "label" => label} <- page["entries"], label, do: label)
 
     json = thread |> RemoteActivity.turn(run.id, nil) |> Jason.encode!() |> Jason.decode!()
-    assert RemoteActivity.run(json).plan == run.plan
+    assert RemoteActivity.run(json, "studio").plan == run.plan
   end
 
   defp failed!(session, seq, words) do

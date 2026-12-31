@@ -127,6 +127,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     ArtifactsDrawer,
     DiffDrawer,
     DomainFocus,
+    Entities,
     FactComponents,
     LinkedRows,
     Nav,
@@ -159,6 +160,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemoteCouncil,
     RemoteHealth,
     RemoteMove,
+    RemoteNames,
     RemotePullRequests,
     RemoteTabs,
     RemoteUsage,
@@ -755,7 +757,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "agent" => with(%{name: name} <- RemoteAgent.agent(thread, only), do: name),
       # What this machine takes and answers, for one that asks (req.remote_activity).
       "takes" =>
-        ~w(files activity work place stop_started turn_diff councils take_back) ++
+        ~w(files activity work place stop_started turn_diff councils take_back names) ++
           RemoteTabs.names() ++ files(thread, session, only),
       "own_servers" => OnticWeb.OwnServersSwitch.json(thread),
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.
@@ -1228,7 +1230,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         if tickets == [], do: entry, else: Map.put(entry, "tickets", tickets)
       end
 
-    {entries, known}
+    RemoteNames.put(entries, focus, known)
   end
 
   # What each turn of `entries` cited, by its key (`turn_json/1`).
@@ -1241,6 +1243,15 @@ defmodule OnticWeb.ThreadLive.Remote do
         ThreadComponents.receipt?(receipt),
         into: %{},
         do: {[id, seq], RemoteActivity.receipt_json(receipt)}
+  end
+
+  @doc "The tickets `keys` name on boards that `focus` reaches, as `named_tickets/2` reads them."
+  @spec tickets_json([OnticWeb.Markdown.ticket_key()], DomainFocus.focus() | :none) :: [map()]
+  def tickets_json(keys, focus) when keys == [] or focus == :none, do: []
+
+  def tickets_json(keys, focus) do
+    held = TicketComponents.known_tickets(keys, focus: focus)
+    for key <- keys, ticket = ticket_json(key, held[key]), do: ticket
   end
 
   defp named(%{"type" => "agent", "text" => text}), do: OnticWeb.Markdown.ticket_keys(text)
@@ -3150,7 +3161,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         LiveReply.draw(
           socket,
           entry,
-          fn -> OnticWeb.Entities.linked(remote.instance) end,
+          fn -> links(remote.instance, entry, socket.assigns.domain_focus) end,
           &stream_insert(&1, :entries, entry)
         )
 
@@ -3528,19 +3539,18 @@ defmodule OnticWeb.ThreadLive.Remote do
   @doc "`entries` as `instance` sent them, for the thread's components."
   @spec decoded([map()], String.t()) :: [map()]
   def decoded(entries, instance) do
-    for %{"id" => id, "type" => type} = json <- entries,
+    for {%{"id" => id, "type" => type} = json, names} <-
+          Enum.zip(entries, RemoteNames.read(entries, instance)),
         is_binary(id),
-        entry = decode(type, json, instance),
-        do:
-          Map.put(
-            entry,
-            :facts,
-            Map.merge(cited_facts(json["facts"]), named_tickets(json["tickets"], instance))
-          )
+        entry = decode(type, json, instance) do
+      facts = Map.merge(cited_facts(json["facts"]), named_tickets(json["tickets"], instance))
+      Map.merge(entry, %{facts: facts, names: names})
+    end
   end
 
-  # The tickets a message names, on the boards of `instance`. They ride with its facts.
-  defp named_tickets(tickets, instance) when is_list(tickets) do
+  @doc "The tickets a message or a turn names, on the boards of `instance`. They ride with its facts."
+  @spec named_tickets(term(), String.t()) :: map()
+  def named_tickets(tickets, instance) when is_list(tickets) do
     for %{"id" => id, "board" => board, "title" => title} = ticket <- tickets,
         is_binary(id) and is_binary(board) and is_binary(title),
         into: %{} do
@@ -3549,7 +3559,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  defp named_tickets(_none, _instance), do: %{}
+  def named_tickets(_none, _instance), do: %{}
 
   @doc "The facts another machine sent by ref (`fact_json/1`), for the chips here."
   @spec cited_facts(term()) :: %{String.t() => map()}
@@ -4395,7 +4405,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     now = %{
       activity
       | state: :ok,
-        run: RemoteActivity.run(turn),
+        run: RemoteActivity.run(turn, socket.assigns.remote.instance),
         helpers: RemoteActivity.asked(json)
     }
 
@@ -6487,7 +6497,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           <.remote_activity
             :if={@remote.activity}
             remote={@remote}
-            links={OnticWeb.Entities.linked(@remote.instance)}
+            links={links(@remote.instance, @remote.activity.run, @domain_focus)}
+            domain_focus={@domain_focus}
           />
           <.portal
             :if={newer_turn?(@remote)}
@@ -6508,7 +6519,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         <.remote_council
           :if={@remote.council}
           remote={@remote}
-          links={OnticWeb.Entities.linked(@remote.instance)}
+          domain_focus={@domain_focus}
         />
         <TicketComponents.ticket_drawer :if={@ticket} drawer={@ticket} focus={@domain_focus} />
         <.remote_tab
@@ -6828,7 +6839,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                     }
                     entry={entry}
                     facts={entry[:facts] || %{}}
-                    links={OnticWeb.Entities.linked(@remote.instance)}
+                    links={links(@remote.instance, entry, @domain_focus)}
                     thread={@voice}
                     next_step={@remote.thread[:next_step] == true}
                   />
@@ -7717,6 +7728,12 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp work_path(remote, id, work), do: page_path(remote, evidence: id, work: work)
 
+  # A call that asked a helper leads to the helper's own thread there.
+  defp helper_path(remote, call) do
+    helper = remote.activity.run.helpers[call]
+    helper && Fleet.thread_path(remote.instance, helper)
+  end
+
   defp activity_path(remote, id, call \\ nil),
     do: page_path(remote, if(call, do: [evidence: id, call: call], else: [evidence: id]))
 
@@ -7724,8 +7741,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     Fleet.thread_path(remote.instance, remote.slug) <> "?" <> URI.encode_query(query)
   end
 
+  # What its machine said of the names in `entry`, a message or a turn.
+  defp links(instance, entry, focus),
+    do: instance |> Entities.linked(entry && entry[:names]) |> Entities.focused(focus)
+
   attr :remote, :map, required: true
-  attr :links, :map, required: true
+  attr :domain_focus, :any, required: true
 
   # Before its members are here, and when they did not come.
   defp remote_council(%{remote: %{council: %{members: []}}} = assigns) do
@@ -7767,10 +7788,13 @@ defmodule OnticWeb.ThreadLive.Remote do
           reduce: %{},
           do: (all -> Map.merge(all, facts))
 
+    names = RemoteNames.merge(for {_id, %{names: names}} <- council.answers, do: names)
+
     assigns =
       assign(assigns,
         council: Map.merge(council, %{topic: member.topic, member: member}),
         facts: facts,
+        links: links(assigns.remote.instance, %{names: names}, assigns.domain_focus),
         close: Fleet.thread_path(assigns.remote.instance, assigns.remote.slug)
       )
 
@@ -7801,6 +7825,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   attr :remote, :map, required: true
   attr :links, :map, required: true
+  attr :domain_focus, :any, required: true
 
   # The thread's work without a turn, as `ThreadTrustComponents.inspector_work/1` has it.
   defp remote_activity(%{remote: %{activity: %{asked: "overview"} = activity} = remote} = assigns) do
@@ -7891,13 +7916,15 @@ defmodule OnticWeb.ThreadLive.Remote do
       plan={if @remote.activity.run[:done?] == false, do: plan(@remote), else: []}
       facts={@remote.activity.run.facts}
       links={@links}
+      tickets={@remote.activity.run.tickets}
+      domain_focus={@domain_focus}
       remote={Map.put(@remote, :tabs, tabs(@remote))}
       started={@remote.counts.active}
       thread={voice(@remote.thread)}
       detail={@remote.activity.detail}
       subagent={work_view(@remote)}
       subagent_href={work?(@remote) && (&work_path(@remote, @remote.activity.run.id, &1))}
-      href={&activity_path(@remote, @remote.activity.run.id, &1)}
+      href={&(helper_path(@remote, &1) || activity_path(@remote, @remote.activity.run.id, &1))}
       back={activity_path(@remote, @remote.activity.run.id)}
       close={Fleet.thread_path(@remote.instance, @remote.slug)}
     />
