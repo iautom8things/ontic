@@ -106,6 +106,10 @@ defmodule OnticWeb.ThreadLineage do
     flows? = record != nil and Enum.any?(record.waiting, &(&1.kind == :flow))
     quiet? = socket.assigns.quiet?
     read? = record == nil or flows? or quiet? or looks >= @looks or keys(now) != keys(before)
+    # What a worker on a linked machine does now stands in its row.
+    if Enum.any?(now.running, &(&1.kind == :worker and &1.host != nil)),
+      do: Ontic.Fleet.Peer.look()
+
     socket = assign(socket, now: now, looks: if(read?, do: 0, else: looks))
     # Something runs again, so the long pause is over.
     socket = if quiet? and not quiet?(socket.assigns), do: wait(socket), else: socket

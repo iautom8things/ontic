@@ -100,6 +100,8 @@ defmodule OnticWeb.WorkersLive do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Flows.live_topic())
 
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.PrWatcher.topic())
+      # Its cards show the Last action of the workers on linked machines.
+      Ontic.Fleet.Peer.look()
     end
 
     {:ok,
