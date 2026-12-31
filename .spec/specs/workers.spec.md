@@ -587,7 +587,7 @@ decisions:
     - "the test advances now to 11:00 and runs every Oban cron job and timer Ontic defines, with no event from bw-9k1's session"
   then:
     - "the fake gh recorded no call from Ontic, no request went to GitHub, no PR poll is queued, and bw-9k1's stage is still PR open"
-    - "Only the token source runs gh. The PR watcher uses GraphQL. Scribe reads PR evidence on demand through the pulls endpoint."
+    - "Only the token source runs gh, and the sign-in that the owner starts (ontic.platform.sign_ins). The PR watcher uses GraphQL. Scribe reads PR evidence on demand through the pulls endpoint."
 - id: ontic.workers.scenario.pr_watch_wakes_once
   covers:
     - ontic.workers.pr_watch

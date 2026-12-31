@@ -300,12 +300,12 @@ defmodule Ontic.Workers.TrackTest do
     refute Enum.any?(jobs, &(&1 =~ ~r/Worker|GitHub|PullRequest/)),
            "a job polls for workers: #{inspect(jobs)}"
 
-    # Only the token source runs gh. Scribe reads PR evidence on demand, and the
-    # open Updates page what a new build changed.
+    # Only the token source runs gh, and the sign-in that the owner starts on a page. Scribe
+    # reads PR evidence on demand, and the open Updates page what a new build changed.
     for path <- Path.wildcard("lib/**/*.ex") do
       source = File.read!(path)
 
-      unless path == "lib/ontic/pr_watcher/token/gh.ex" do
+      unless path in ["lib/ontic/pr_watcher/token/gh.ex", "lib/ontic/sign_ins.ex"] do
         refute source =~ ~r/(?:System\.cmd|run(?:_leaf|_group)?|find_executable)\(\s*"gh"/, path
       end
 
