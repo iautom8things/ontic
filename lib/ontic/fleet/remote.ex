@@ -34,6 +34,7 @@ defmodule Ontic.Fleet.Remote do
 
   alias Ecto.Changeset
   alias Ontic.Agents.{Icon, Presence}
+  alias Ontic.Attention
   alias Ontic.Attention.Row
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.{Answer, Contents, FactSync, Line, Peer, Shown, SnapshotRest}
@@ -82,6 +83,7 @@ defmodule Ontic.Fleet.Remote do
   @hold_statuses Ecto.Enum.values(Hold, :status)
   @fact_marks [:unreviewed, :conflict, :gone, :replaced, :changed]
   @hold_classes Ecto.Enum.values(Hold, :class)
+  @hold_ways Ecto.Enum.values(Hold, :decided_via)
   @max_cores 65_536
   @max_load 1_000_000
   @flow_modes [:sequential, :parallel, :fan_out_join]
@@ -596,6 +598,7 @@ defmodule Ontic.Fleet.Remote do
         result: string(settled["result"]),
         updated_at: time(settled["at"]),
         used_at: time(settled["used_at"]),
+        decided_via: atom(settled["via"], @hold_ways),
         payload: Map.merge(data.hold.payload, said)
     }
 
@@ -605,7 +608,16 @@ defmodule Ontic.Fleet.Remote do
 
   defp put_settled(row, _waits), do: row
 
-  defp over(signoff, hold), do: %{signoff | hold: hold, pending?: false}
+  # The sentence with a time is written here, by the clock of who reads it. An older machine
+  # says only the sentence.
+  defp over(signoff, hold) do
+    line =
+      if hold.decided_via == :slack and hold.updated_at,
+        do: Attention.hold_line(hold),
+        else: signoff.line
+
+    %{signoff | hold: hold, pending?: false, line: line}
+  end
 
   defp row(peer, %{"id" => id, "kind" => _, "group" => group} = item, marks, threads)
        when is_binary(id) do

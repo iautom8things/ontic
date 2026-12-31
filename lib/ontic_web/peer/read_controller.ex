@@ -967,6 +967,7 @@ defmodule OnticWeb.Peer.ReadController do
         "result" => words.(hold.result),
         "at" => hold.updated_at,
         "used_at" => hold.used_at,
+        "via" => hold.decided_via,
         "said" => said(hold.payload || %{}, words)
       }
     }

@@ -18,7 +18,7 @@ defmodule OnticWeb.LinkedAnsweredCardsTest do
     Runtime
   }
 
-  alias Ontic.{Agents, Instances, ToolsHelpers}
+  alias Ontic.{Agents, Instances, Sessions, Stamp, Tools, ToolsHelpers}
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Runtime.Gate.Call
   alias OnticWeb.ThreadLive.{RemoteHolds, Thread}
@@ -258,6 +258,50 @@ defmodule OnticWeb.LinkedAnsweredCardsTest do
     {:ok, view, _html} = live(conn, @path <> "?item=" <> elsewhere.ref)
     shows(view, "#remote-item #item-missing", "This was answered already, or it is gone.")
     refute render(view) =~ "Another thread's"
+  end
+
+  @tag spec: "ontic.attention.hold_state_lines"
+  test "a draft decided in Slack says when by the clock of who reads it", %{s: s, id: id} do
+    import Ecto.Query, only: [from: 2]
+
+    {:ok, %{hold: ref}} =
+      Tools.call(Tools.Context.for_session(Repo.get!(Sessions.Session, id)), "outbox.draft", %{
+        "kind" => "slack_reply",
+        "to" => "C0CASETRIAGE",
+        "thread_ts" => "1764838800.000100",
+        "to_label" => "the #support-triage thread",
+        "body" => "The poller fix ships Thursday.",
+        "cites" => []
+      })
+
+    at = ~U[2026-12-04 09:13:00.000000Z]
+    sent = [status: :sent, decided_via: :slack, updated_at: at]
+
+    {:ok, _} =
+      Ledger.transact(:owner, "Set for the test", fn _ ->
+        {:ok, Repo.update_all(from(h in Holds.Hold, where: h.ref == ^ref), set: sent)}
+      end)
+
+    item =
+      s.pm.slug
+      |> Thread.load()
+      |> RemoteHolds.card(ref, nil)
+      |> Jason.encode!()
+      |> Jason.decode!()
+      |> Map.fetch!("item")
+
+    # An older machine here reads only the sentence.
+    there = "Decided in Slack #{Stamp.at(at)}"
+    assert item["detail"]["signoff"]["line"] == there
+
+    Stamp.configure(%{"zone" => "Asia/Tokyo", "clock" => "24"})
+    here = "Decided in Slack #{Stamp.at(at)}"
+    assert here =~ "18:13"
+    assert %{data: %{signoff: %{line: ^here, pending?: false}}} = Fleet.thread_row("annex", item)
+
+    # An older machine there does not say where it was decided, so its sentence stands.
+    {_via, older} = pop_in(item, ["settled", "via"])
+    assert %{data: %{signoff: %{line: ^there}}} = Fleet.thread_row("annex", older)
   end
 
   test "a link for one domain hears nothing of a card of the other", %{s: s, row: row} do
