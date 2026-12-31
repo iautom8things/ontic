@@ -333,6 +333,7 @@ defmodule OnticWeb.Peer.ReadController do
         "schedules" => true,
         "memory" => true,
         "experiments" => true,
+        "schedule_details" => true,
         "subscriptions" => true,
         "event_logins" => true,
         "usage" => true,

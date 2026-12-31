@@ -71,11 +71,10 @@ defmodule OnticWeb.SchedulesLive do
   # What a tap started there shows soon after.
   @look_again_ms 3_000
 
-  # What a linked machine's row does here. Edit, history and Delete stay on its machine.
+  # What a linked machine's row does here. Edit and Delete stay on its machine.
   @linked_events ~w(run_now toggle set_enabled run_command stop_command toggle_command
                     enable_command keep_watch stop_watch stop_pr_watch)
-  @own_picks ["Run history", "Edit schedule", "Delete schedule", "Stop and delete", "Open"] ++
-               ["Copy command"]
+  @own_picks ["Edit schedule", "Delete schedule", "Stop and delete", "Copy command"]
 
   @starters [
     %{
@@ -209,6 +208,29 @@ defmodule OnticWeb.SchedulesLive do
 
   defp linked_notes(linked),
     do: for({name, %{note: note}} when note != nil <- linked, do: {name, note})
+
+  # The prompt and the runs of a linked machine's routine are asked for as the drawer opens.
+  defp linked_event("history", params, socket) do
+    case linked_row("history", params, socket.private.schedules_ctx_data) do
+      %{instance: name, remote_id: id, schedule: %{name: title}} ->
+        history = %{
+          id: {name, id},
+          name: title,
+          instance: name,
+          prompt: nil,
+          runs: nil,
+          note: nil
+        }
+
+        {:halt,
+         socket
+         |> assign(history: history, ctx: nil)
+         |> start_async({:history, history.id}, fn -> LinkedSchedules.routine(name, id) end)}
+
+      _own ->
+        {:cont, socket}
+    end
+  end
 
   # A tap on a linked machine's row goes there, once until it answers.
   defp linked_event(event, params, socket) when event in @linked_events do
@@ -777,6 +799,20 @@ defmodule OnticWeb.SchedulesLive do
     end
   end
 
+  def handle_async({:history, id}, result, %{assigns: %{history: %{id: id}}} = socket) do
+    now =
+      case result do
+        {:ok, {:ok, read}} -> read
+        {:ok, {:error, why}} -> %{note: why}
+        {:exit, _why} -> %{note: "Ontic could not read them."}
+      end
+
+    {:noreply, update(socket, :history, &Map.merge(&1, now))}
+  end
+
+  # They closed it, or opened another one meanwhile.
+  def handle_async({:history, _id}, _result, socket), do: {:noreply, socket}
+
   def handle_async({:linked_tap, name, id, said}, result, socket) do
     toast =
       case result do
@@ -982,7 +1018,8 @@ defmodule OnticWeb.SchedulesLive do
   def handle_event("history", %{"id" => id}, socket) do
     case Schedules.get(id) do
       %Schedule{} = s ->
-        {:noreply, assign(socket, history: %{id: s.id, name: s.name, runs: Schedules.runs(s.id)})}
+        history = %{id: s.id, name: s.name, prompt: s.prompt, runs: Schedules.runs(s.id)}
+        {:noreply, assign(socket, history: history)}
 
       nil ->
         {:noreply, socket}
@@ -1419,7 +1456,11 @@ defmodule OnticWeb.SchedulesLive do
         params,
         r.name,
         [
-          %{label: "Open", icon: "hero-arrow-right-mini", navigate: Routine.path(r)},
+          %{
+            label: "Open",
+            icon: "hero-arrow-right-mini",
+            navigate: linked_path(row) || Routine.path(r)
+          },
           schedule_pick("Edit schedule", "hero-pencil-mini", "edit_command", id, :act),
           run_or_stop
         ] ++

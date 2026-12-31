@@ -232,7 +232,13 @@ defmodule OnticWeb.Components.CommandComponents do
   @spec copy_text(%{:folder => String.t(), :script => String.t(), optional(any()) => any()}) ::
           String.t()
   def copy_text(%{script: "#!" <> _rest = script}), do: script
-  def copy_text(%{folder: folder, script: script}), do: "cd #{quoted(folder)}\n#{script}"
+
+  # A linked machine may tell the name of the folder alone, which leads nowhere.
+  def copy_text(%{folder: <<first, _rest::binary>> = folder, script: script})
+      when first in ~c"/~",
+      do: "cd #{quoted(folder)}\n#{script}"
+
+  def copy_text(%{script: script}), do: script
 
   # The shell only opens a "~" that stands outside the quotes.
   defp quoted("~"), do: "~"
@@ -261,6 +267,7 @@ defmodule OnticWeb.Components.CommandComponents do
   attr :id, :string, default: "command-log"
   attr :run, Run, required: true
   attr :tail, :map, required: true, doc: "what `Ontic.CommandRoutines.Log.tail/2` answers"
+  attr :path?, :boolean, default: true, doc: "false when the file is on another machine"
   attr :following?, :boolean, default: false
   attr :earlier, :any, default: nil
   attr :follow, :string, default: nil
@@ -298,6 +305,7 @@ defmodule OnticWeb.Components.CommandComponents do
           <span data-copy-label>Copy log</span>
         </.button>
         <.button
+          :if={@path?}
           id={@id <> "-copy-path"}
           type="button"
           intent={:tertiary}
@@ -452,6 +460,11 @@ defmodule OnticWeb.Components.CommandComponents do
 
   ## The strip
 
+  @doc "The path of `run` on its routine's page, which is `base` for one of a linked machine."
+  @spec run_path(String.t() | nil, Run.t()) :: String.t()
+  def run_path(nil, run), do: Run.path(run)
+  def run_path(base, %Run{id: id}), do: base <> "?run=" <> id
+
   @doc """
   The last runs as small marks, the oldest left. Colour and shape say the state, and
   each is a link to its run with a title such as "Failed on Thu 24 Dec at 05:20 after
@@ -467,9 +480,9 @@ defmodule OnticWeb.Components.CommandComponents do
   attr :patch, :boolean, default: false, doc: "the page that draws it shows the runs itself"
   attr :open, :any, default: nil
 
-  attr :links, :boolean,
-    default: true,
-    doc: "false for a linked machine's runs, whose page is there"
+  attr :base, :string,
+    default: nil,
+    doc: "the page of a linked machine's routine, for `run_path/2`"
 
   attr :now, DateTime, default: nil
   attr :class, :any, default: nil
@@ -481,7 +494,7 @@ defmodule OnticWeb.Components.CommandComponents do
       for run <- assigns.runs |> Enum.take(assigns.max) |> Enum.reverse(),
           do: %{
             id: run.id,
-            path: Run.path(run),
+            path: run_path(assigns.base, run),
             state: Run.state(run),
             title: run_title(run, now)
           }
@@ -492,17 +505,7 @@ defmodule OnticWeb.Components.CommandComponents do
     <div :if={@marks != []} id={@id} class={@class}>
       <ol aria-label="Last runs" class={["flex h-7 items-end", @open && "max-desk:hidden"]}>
         <li :for={mark <- @marks} class="flex">
-          <span
-            :if={!@links}
-            role="img"
-            title={mark.title}
-            aria-label={mark.title}
-            class="flex h-7 w-2.5 items-end justify-center pb-1.5"
-          >
-            <.run_mark state={mark.state} />
-          </span>
           <.link
-            :if={@links}
             {if(@patch, do: [patch: mark.path], else: [navigate: mark.path])}
             id={@id <> "-" <> mark.id}
             data-state={mark.state}

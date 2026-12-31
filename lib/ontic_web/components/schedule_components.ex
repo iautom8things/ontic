@@ -157,7 +157,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   One routine: its agent's mark, its name with Edit, its domain under All,
   its switch, the cadence and where it lands, its last run and its next.
   `routine` is `%{schedule:, agent:, last:, domain:}`, and one of a linked machine
-  names it as `instance`. Such a row has no Edit and no Run history.
+  names it as `instance`. Such a row has no Edit.
   """
   attr :routine, :map, required: true
   attr :focus, :atom, required: true
@@ -250,7 +250,6 @@ defmodule OnticWeb.Components.ScheduleComponents do
               Run now
             </.button>
             <.button
-              :if={!@instance}
               id={"routine-history-" <> @s.id}
               intent={:tertiary}
               size="sm"
@@ -324,8 +323,8 @@ defmodule OnticWeb.Components.ScheduleComponents do
   `command` is `%{command:, run:, runs:, line:, tells:, paused_by:, domain:}`:
   the routine, its newest run, its last runs, the last line of an open run's
   log, and the names of the agent that hears it (nil for the owner) and of the
-  one that paused it. One of a linked machine names it as `instance`: its page, Edit
-  and Diagnose are there.
+  one that paused it. One of a linked machine names it as `instance` and has its
+  `remote_id`: its name opens its page over the link, and Edit and Diagnose are there.
   """
   attr :command, :map, required: true
   attr :focus, :atom, required: true
@@ -339,6 +338,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
       assign(assigns,
         r: assigns.command.command,
         instance: assigns.command[:instance],
+        base: linked_path(assigns.command),
         run: run,
         open?: run != nil and Run.open?(run),
         failed?: state in [:failed, :timed_out],
@@ -355,13 +355,9 @@ defmodule OnticWeb.Components.ScheduleComponents do
         <div class="flex min-h-(--o-hit) min-w-0 flex-wrap items-center gap-2">
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
             <span class="flex min-w-0 items-center gap-1">
-              <span :if={@instance} class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere">
-                {@r.name}
-              </span>
               <.link
-                :if={!@instance}
                 id={"command-open-" <> @r.id}
-                navigate={Routine.path(@r)}
+                navigate={@base || Routine.path(@r)}
                 class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere hover:underline"
               >
                 {@r.name}
@@ -384,7 +380,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
             id={"command-strip-" <> @r.id}
             runs={@command.runs}
             max={@strip_runs}
-            links={!@instance}
+            base={@base}
             class="max-desk:hidden max-lg:order-last max-lg:basis-full"
           />
           <.ask_button
@@ -445,6 +441,11 @@ defmodule OnticWeb.Components.ScheduleComponents do
     </li>
     """
   end
+
+  @doc "The page of a linked machine's command, or nil for one of this machine."
+  @spec linked_path(map()) :: String.t() | nil
+  def linked_path(%{instance: name, remote_id: id}), do: Remote.command_path(name, id)
+  def linked_path(_here), do: nil
 
   attr :place, :string, default: "", doc: "tells the phone's button from the desk's"
   attr :routine, Routine, required: true
@@ -1493,7 +1494,11 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   ## Run history
 
-  @doc "The run history drawer: a routine's last 10 runs, newest first."
+  @doc """
+  The run history drawer: a routine's prompt and its last 10 runs, newest first. One of a linked
+  machine names it as `instance`. Its `runs` are nil until that machine answered, and `note` says
+  why it did not.
+  """
   attr :history, :map, required: true
   attr :now, DateTime, required: true
 
@@ -1511,7 +1516,9 @@ defmodule OnticWeb.Components.ScheduleComponents do
       <header class="flex shrink-0 items-center gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
         <div class="min-w-0 flex-1">
           <h2 id="schedule-history-title" class="text-body font-semibold text-ink">Run history</h2>
-          <p class="line-clamp-2 wrap-anywhere text-meta text-ink-2">{@history.name}</p>
+          <p class="line-clamp-2 wrap-anywhere text-meta text-ink-2">
+            {@history.name}{if @history[:instance], do: ", on #{@history.instance}"}
+          </p>
         </div>
         <.icon_button
           id="schedule-history-close"
@@ -1522,20 +1529,53 @@ defmodule OnticWeb.Components.ScheduleComponents do
         />
       </header>
       <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-3 pb-safe-sheet">
+        <p
+          :if={@history[:note]}
+          id="schedule-history-note"
+          class="text-body-sm text-graphite wrap-anywhere"
+        >
+          {@history.note}
+        </p>
+        <p
+          :if={@history.runs == nil and !@history[:note]}
+          id="schedule-history-loading"
+          class="flex items-center gap-2 text-body-sm text-graphite"
+        >
+          <.spinner /> Asking {@history.instance}
+        </p>
+        <section :if={@history[:prompt]} class="mb-4 grid gap-1.5">
+          <h3 class="text-meta font-semibold text-graphite">Prompt</h3>
+          <div
+            id="schedule-history-prompt"
+            class="max-h-96 overflow-y-auto rounded-lg border border-line bg-raised px-4 py-3 text-body-sm wrap-anywhere whitespace-pre-wrap text-ink"
+            phx-no-format
+          >{@history.prompt}</div>
+        </section>
         <p :if={@history.runs == []} id="schedule-history-empty" class="text-ink-2">
           No runs yet. Run now sends it at once.
         </p>
-        <ul :if={@history.runs != []} id="schedule-history-runs" class="divide-y divide-line">
+        <ul
+          :if={@history.runs not in [nil, []]}
+          id="schedule-history-runs"
+          class="divide-y divide-line"
+        >
           <li :for={run <- @history.runs} id={"run-" <> run.id} class="grid gap-1 py-3">
             <div class="flex flex-wrap items-baseline justify-between gap-x-3">
-              <.last_run id={"run-lamp-" <> run.id} run={run} now={@now} diagnose={false} at={false} />
+              <.last_run
+                id={"run-lamp-" <> run.id}
+                run={run}
+                now={@now}
+                instance={@history[:instance]}
+                diagnose={false}
+                at={false}
+              />
               <span class="text-meta text-graphite">
                 {Stamp.stamp(run.started_at, @now)} · {if run.trigger == :manual,
                   do: "Run now",
                   else: "On schedule"}
               </span>
             </div>
-            <div :if={run.status == :failed}>
+            <div :if={run.status == :failed and !@history[:instance]}>
               <.diagnose id={"run-diagnose-" <> run.id} failure={run_failure(run)} />
             </div>
           </li>

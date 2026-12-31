@@ -160,6 +160,8 @@ defmodule OnticWeb.Peer.Scope do
     {OutboxController, :ack} => :open,
     {AnswerController, :create} => :open,
     {SchedulesController, :index} => :narrowed,
+    {SchedulesController, :routine} => :narrowed,
+    {SchedulesController, :command} => :narrowed,
     {SchedulesController, :act} => :narrowed,
     {UsageController, :index} => :narrowed,
     {UsageController, :measure} => :narrowed,

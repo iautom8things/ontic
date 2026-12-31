@@ -7,31 +7,35 @@ defmodule OnticWeb.CommandRoutineLive do
   reads it again when the routine or one of its runs changes. While the picked run
   goes on, its Keeper says when the log grew and the page reads the end of the file.
   It stops reading while the owner has scrolled up, so what they read stays.
+
+  /instances/:instance/schedules/commands/:id is the same page for a routine of a linked machine
+  (ontic.web.shell.req.linked_schedules). `OnticWeb.LinkedSchedules` asks that machine for it, and a
+  tap goes there.
   """
   use OnticWeb, :live_view
 
   import OnticWeb.Components.CommandComponents
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1, page: 1, page_head: 1]
 
-  alias Ontic.{Activity, Agents, CommandRoutines, Diagnose, Schedules, Stamp}
-  alias Ontic.Agents.Icon
-  alias Ontic.CommandRoutines.{Limits, Log, Routine, Run}
-  alias Ontic.Ops.Quiet
+  alias Ontic.{Activity, CommandRoutines, Diagnose, Schedules, Stamp}
+  alias Ontic.CommandRoutines.{Limits, Routine, Run}
+  alias Ontic.Fleet.Remote
   alias Ontic.Schedules.Cadence
-  alias OnticWeb.CommandSheet
+  alias OnticWeb.{CommandPage, CommandSheet, LinkedSchedules}
 
-  @shown_runs 50
-  @live_lines 200
-  @ended_lines 500
-  @most_lines 2_000
   @tick_ms 60_000
+  # A linked machine tells nothing by itself, so the page asks again, often while a run goes on.
+  @look_running_ms 5_000
+  @look_ms 30_000
   # The phone's bar cuts a longer name, so the page then shows it in full.
   @bar_characters 22
 
   @impl Phoenix.LiveView
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     if connected?(socket) do
-      Phoenix.PubSub.subscribe(Ontic.PubSub, CommandRoutines.topic())
+      if params["instance"] == nil,
+        do: Phoenix.PubSub.subscribe(Ontic.PubSub, CommandRoutines.topic())
+
       Process.send_after(self(), :tick, @tick_ms)
     end
 
@@ -43,89 +47,81 @@ defmodule OnticWeb.CommandRoutineLive do
        tail: nil,
        now: DateTime.utc_now(),
        toast: nil,
-       editing: nil
-     )}
+       editing: nil,
+       # Of a linked machine: its name, the page's path here, why it does not answer, and
+       # whether a tap is on its way there.
+       instance: nil,
+       base: nil,
+       note: nil,
+       tapping?: false
+     )
+     |> put_private(:command_look, nil)}
   end
 
   @impl Phoenix.LiveView
   def handle_params(%{"id" => id} = params, _uri, socket) do
+    instance = params["instance"]
+
     socket =
-      assign(socket, id: id, run_id: params["run"], earlier?: false, following?: true)
+      assign(socket,
+        id: id,
+        run_id: params["run"],
+        earlier?: false,
+        following?: true,
+        instance: instance,
+        base: instance && Remote.command_path(instance, id)
+      )
 
     {:noreply, if(connected?(socket), do: load(socket), else: socket)}
   end
 
   ## Reading the page
 
-  defp load(%{assigns: %{id: id, run_id: run_id, earlier?: earlier?}} = socket),
-    do: start_async(socket, :page, fn -> read(id, run_id, earlier?) end)
+  defp load(%{assigns: %{run_id: run_id, earlier?: earlier?}} = socket),
+    do: start_async(socket, :page, asked(socket, run_id, earlier?))
 
-  defp read(id, run_id, earlier?) do
-    with %Routine{} = routine <- CommandRoutines.get(id) do
-      runs = Map.get(CommandRoutines.recent_runs([id], @shown_runs), id, [])
-      run = picked(routine, run_id, runs)
+  defp asked(%{assigns: %{instance: nil, id: id}}, run_id, earlier?),
+    do: fn -> CommandPage.read(id, run_id, earlier?) end
 
-      page = %{
-        routine: routine,
-        runs: runs,
-        run: run,
-        # A link in an old message can outlive its run.
-        gone?: run_id != nil and (run == nil or run.id != run_id),
-        usual_ms: CommandRoutines.usual_ms(id),
-        people: people(routine, List.wrap(run) ++ runs),
-        paused_by: paused_by(routine),
-        updating?: Quiet.draining?()
-      }
-
-      {page, run && tail(run, earlier?)}
-    end
-  end
-
-  defp picked(%Routine{id: id}, run_id, runs) do
-    case run_id && CommandRoutines.get_run(run_id) do
-      %Run{routine_id: ^id} = run -> run
-      _none -> if newest = List.first(runs), do: CommandRoutines.get_run(newest.id)
-    end
-  end
-
-  defp people(routine, runs) do
-    ids = [
-      routine.agent_id,
-      routine.proposed_by_agent_id | Enum.map(runs, & &1.asked_by_agent_id)
-    ]
-
-    ids
-    |> Enum.reject(&is_nil/1)
-    |> Agents.by_ids()
-    |> Map.new(fn {id, agent} -> {id, %{name: agent.name, mark: Icon.mark_for(agent)}} end)
-  end
-
-  defp paused_by(%Routine{paused_by: slug}) when slug in [nil, "owner"], do: nil
-
-  defp paused_by(%Routine{paused_by: slug}),
-    do: if(agent = Agents.get(slug), do: agent.name, else: slug)
-
-  defp tail(run, earlier?), do: Log.tail(log_run(run), lines(run, earlier?))
-
-  defp lines(_run, true), do: @most_lines
-  defp lines(run, false), do: if(Run.open?(run), do: @live_lines, else: @ended_lines)
-
-  # A run that waits for its next try has no log of that try yet.
-  defp log_run(run),
-    do: if(Run.state(run) == :waiting, do: %{run | attempt: run.attempt - 1}, else: run)
+  defp asked(%{assigns: %{instance: name, id: id}}, run_id, earlier?),
+    do: fn -> LinkedSchedules.command(name, id, run_id, earlier?) end
 
   # The log stands apart from the page, so a new line sends nothing but that line.
   @impl Phoenix.LiveView
+  # What a linked machine showed before stays, with the reason why it is not new.
+  def handle_async(:page, {:ok, {:error, why}}, socket),
+    do:
+      {:noreply,
+       socket |> assign(note: why, loaded?: true, now: DateTime.utc_now()) |> look_later()}
+
   def handle_async(:page, {:ok, read}, socket) do
     {page, tail} = read || {nil, nil}
     tail = if reading_back?(socket, page), do: socket.assigns.tail, else: tail
+    now = DateTime.utc_now()
 
     {:noreply,
-     assign(socket, page: page, tail: tail, loaded?: true, failed: nil, now: DateTime.utc_now())}
+     socket
+     |> assign(page: page, tail: tail, loaded?: true, failed: nil, note: nil, now: now)
+     |> look_later()}
   end
 
   def handle_async(:page, {:exit, reason}, socket),
-    do: {:noreply, assign(socket, failed: reason, now: DateTime.utc_now())}
+    do: {:noreply, socket |> assign(failed: reason, now: DateTime.utc_now()) |> look_later()}
+
+  # The next read asks again.
+  def handle_async(:log, {:ok, none}, socket) when none == nil or elem(none, 0) == :error,
+    do: {:noreply, socket}
+
+  def handle_async({:tapped, event, said}, answer, socket) do
+    socket = assign(socket, tapping?: false)
+
+    case answer do
+      {:ok, :ok} when event == "run_now" -> {:noreply, socket |> say(said) |> show_newest()}
+      {:ok, :ok} -> {:noreply, socket |> say(said) |> load()}
+      {:ok, {:error, why}} -> {:noreply, socket |> say(why, :error) |> load()}
+      {:exit, _why} -> {:noreply, say(socket, "That did not reach its machine.", :error)}
+    end
+  end
 
   # The owner may have picked another run, or scrolled up, while it was read.
   def handle_async(:log, {:ok, {run_id, earlier?, tail}}, socket) do
@@ -142,6 +138,15 @@ defmodule OnticWeb.CommandRoutineLive do
 
   # The next line of the log asks again.
   def handle_async(:log, {:exit, _reason}, socket), do: {:noreply, socket}
+
+  # One timer at a time, and only from an answer on, so a slow machine is not asked twice.
+  defp look_later(%{assigns: %{instance: nil}} = socket), do: socket
+
+  defp look_later(socket) do
+    if timer = socket.private.command_look, do: Process.cancel_timer(timer)
+    wait = if open_run(socket.assigns.page), do: @look_running_ms, else: @look_ms
+    put_private(socket, :command_look, Process.send_after(self(), :look, wait))
+  end
 
   # They scrolled up in a log that goes on, so what they read must not move.
   defp reading_back?(%{assigns: %{following?: false, page: %{run: %Run{id: id}}}}, %{
@@ -175,6 +180,8 @@ defmodule OnticWeb.CommandRoutineLive do
     end
   end
 
+  def handle_info(:look, socket), do: {:noreply, load(socket)}
+
   # How long the log has been silent is a matter of the clock alone.
   def handle_info(:tick, socket) do
     Process.send_after(self(), :tick, @tick_ms)
@@ -196,14 +203,30 @@ defmodule OnticWeb.CommandRoutineLive do
 
   defp read_log(socket, earlier?) do
     case picked_run(socket) do
-      nil -> socket
-      run -> start_async(socket, :log, fn -> {run.id, earlier?, tail(run, earlier?)} end)
+      nil ->
+        socket
+
+      run when socket.assigns.instance == nil ->
+        start_async(socket, :log, fn -> {run.id, earlier?, CommandPage.tail(run, earlier?)} end)
+
+      run ->
+        # A linked machine answers with the whole page, and the log is all that is wanted.
+        ask = asked(socket, run.id, earlier?)
+
+        start_async(socket, :log, fn ->
+          with {%{run: %Run{id: id}}, tail} <- ask.(), do: {id, earlier?, tail}
+        end)
     end
   end
 
   ## Events
 
+  # A linked machine does it, and its answer says whether it did.
   @impl Phoenix.LiveView
+  def handle_event(event, _params, %{assigns: %{instance: "" <> _}} = socket)
+      when event in ~w(run_now stop toggle send_again),
+      do: {:noreply, tap_there(event, socket)}
+
   def handle_event("run_now", _params, socket) do
     with %{routine: routine} = page <- socket.assigns.page do
       case CommandRoutines.run_now(routine, :owner) do
@@ -272,9 +295,31 @@ defmodule OnticWeb.CommandRoutineLive do
 
   def handle_event("dismiss_toast", _params, socket), do: {:noreply, assign(socket, toast: nil)}
 
+  defp tap_there(_event, %{assigns: %{page: nil}} = socket), do: socket
+  defp tap_there(_event, %{assigns: %{tapping?: true}} = socket), do: socket
+
+  defp tap_there(event, %{assigns: %{instance: name, id: id, page: page}} = socket) do
+    {action, said} =
+      case event do
+        "run_now" -> {"run", "Started on #{name}."}
+        "stop" -> {"stop", nil}
+        "send_again" -> {"send_again", nil}
+        "toggle" -> {if(page.routine.enabled, do: "off", else: "on"), nil}
+      end
+
+    run = if event == "stop", do: open_run(page), else: page.run
+    ask = %{"kind" => "command", "id" => id, "action" => action, "run" => run && run.id}
+
+    socket
+    |> assign(tapping?: true)
+    |> start_async({:tapped, event, said}, fn ->
+      LinkedSchedules.act(%{instance: name}, ask)
+    end)
+  end
+
   # The newest run is the one the page shows without a ?run=.
-  defp show_newest(socket),
-    do: push_patch(socket, to: "/schedules/commands/" <> socket.assigns.id)
+  defp show_newest(%{assigns: %{base: base, id: id}} = socket),
+    do: push_patch(socket, to: base || "/schedules/commands/" <> id)
 
   defp say(socket, text, kind \\ :info),
     do: assign(socket, toast: text && %{text: text, kind: kind})
@@ -317,7 +362,16 @@ defmodule OnticWeb.CommandRoutineLive do
         <.failure :if={@failed} id="command-failed" failure={problem(@failed, @id)} class="mb-5">
           Could not read this routine.
         </.failure>
-        <.empty_state :if={@loaded? && !@page} id="command-gone" icon="hero-command-line">
+        <p
+          :if={@note}
+          id="command-note"
+          role="status"
+          class="mb-5 flex items-start gap-2 text-body-sm text-graphite"
+        >
+          <.icon name="hero-server-stack-mini" class="mt-0.5 size-4 shrink-0" />
+          <span class="min-w-0 wrap-anywhere">{@note}</span>
+        </p>
+        <.empty_state :if={@loaded? && !@page && !@note} id="command-gone" icon="hero-command-line">
           This routine is gone. A deleted one stays for a day.
           <:action>
             <.button navigate="/schedules">Open schedules</.button>
@@ -325,12 +379,21 @@ defmodule OnticWeb.CommandRoutineLive do
         </.empty_state>
 
         <%= if @page do %>
-          <.head page={@page} crumbs={@crumbs} focus={@domain_focus} now={@now} />
+          <.head
+            page={@page}
+            crumbs={@crumbs}
+            focus={@domain_focus}
+            now={@now}
+            instance={@instance}
+            path={@base || Routine.path(@page.routine)}
+            tapping?={@tapping?}
+          />
           <.deleted :if={@page.routine.deleted_at} />
           <.failing
             :if={!@page.routine.deleted_at && @page.routine.failing_since}
             page={@page}
             now={@now}
+            instance={@instance}
           />
         <% end %>
 
@@ -338,27 +401,33 @@ defmodule OnticWeb.CommandRoutineLive do
           <.empty_state id="command-no-runs" icon="hero-command-line">
             No runs yet. Run now starts one.
           </.empty_state>
-          <.what_ran id="command-what-runs" title="What it runs" source={@page.routine} />
+          <.what_ran
+            id="command-what-runs"
+            title="What it runs"
+            source={@page.routine}
+            names_only?={@instance != nil}
+          />
         </div>
 
         <div
           :if={@page && @page.run}
           class="grid min-w-0 grid-cols-1 gap-5 panel:flex panel:items-start panel:gap-8"
         >
-          <.run_list page={@page} now={@now} />
+          <.run_list page={@page} now={@now} base={@base} />
           <section
             id="command-run"
             data-run={@page.run.id}
             aria-label="The picked run"
             class="grid min-w-0 flex-1 grid-cols-1 gap-5"
           >
-            <.run_head page={@page} now={@now} />
-            <.said page={@page} now={@now} />
+            <.run_head page={@page} now={@now} instance={@instance} />
+            <.said page={@page} now={@now} instance={@instance} />
             <.command_log
               :if={@page.run.started_at}
               id={"command-log-" <> @page.run.id}
-              run={log_run(@page.run)}
+              run={CommandPage.log_run(@page.run)}
               tail={@tail}
+              path?={@instance == nil}
               following?={Run.open?(@page.run) and @following?}
               earlier={!@earlier? && "earlier"}
               follow="log_follow"
@@ -368,7 +437,7 @@ defmodule OnticWeb.CommandRoutineLive do
               id="command-what-ran"
               title={if @page.run.started_at, do: "What ran", else: "What it runs"}
               source={@page.run}
-              names_only?={!Run.open?(@page.run)}
+              names_only?={@instance != nil or !Run.open?(@page.run)}
               changed?={@page.run.script != @page.routine.script}
             />
           </section>
@@ -398,6 +467,9 @@ defmodule OnticWeb.CommandRoutineLive do
   attr :crumbs, :list, required: true
   attr :focus, :atom, required: true
   attr :now, DateTime, required: true
+  attr :instance, :string, required: true, doc: "the linked machine that has it, or nil"
+  attr :path, :string, required: true
+  attr :tapping?, :boolean, required: true
 
   defp head(assigns) do
     assigns =
@@ -409,7 +481,7 @@ defmodule OnticWeb.CommandRoutineLive do
 
     ~H"""
     <.page_head
-      crumbs={[hd(@crumbs), %{label: @r.name, path: Routine.path(@r)}]}
+      crumbs={[hd(@crumbs), %{label: @r.name, path: @path}]}
       title={@r.name}
       object_title={String.length(@r.name) > @bar_characters}
     >
@@ -433,11 +505,18 @@ defmodule OnticWeb.CommandRoutineLive do
             · usually {Activity.duration(@page.usual_ms)}
           </span>
           <.domain_tag :if={@focus == :all} domain={@r.domain} class="ml-1 align-text-bottom" />
+          <.instance_tag :if={@instance} name={@instance} variant={:pill} whole />
         </span>
         <span id="command-author" class="block text-meta text-graphite">{author(@page, @now)}</span>
       </:description>
       <:actions :if={!@r.deleted_at}>
-        <.button intent={:tertiary} id="command-edit" type="button" phx-click="edit">
+        <.button
+          :if={!@instance}
+          intent={:tertiary}
+          id="command-edit"
+          type="button"
+          phx-click="edit"
+        >
           <.icon name="hero-pencil-mini" class="size-4" /> Edit
         </.button>
         <.button
@@ -446,6 +525,7 @@ defmodule OnticWeb.CommandRoutineLive do
           type="button"
           phx-click="run_now"
           phx-disable-with="Starting"
+          disabled={@tapping?}
         >
           <.icon name="hero-play-mini" class="size-4" /> Run now
         </.button>
@@ -454,7 +534,7 @@ defmodule OnticWeb.CommandRoutineLive do
           id="command-stop"
           type="button"
           phx-click="stop"
-          disabled={Run.state(@open) == :stopping}
+          disabled={@tapping? or Run.state(@open) == :stopping}
         >
           <.icon name="hero-stop-mini" class="size-4" /> Stop
         </.button>
@@ -517,9 +597,22 @@ defmodule OnticWeb.CommandRoutineLive do
   attr :page, :map, required: true
   attr :now, DateTime, required: true
 
+  attr :instance, :string, required: true
+
+  # Ask Operator reads the records of this machine, so a linked one's failure stands alone.
   defp failing(assigns) do
     ~H"""
+    <p
+      :if={@instance}
+      id="command-failing"
+      class="mb-5 rounded-xl border border-line bg-raised px-4 py-3 text-body-sm"
+    >
+      <.lamp kind="stuck" variant={:text} class="min-w-0 shrink! whitespace-normal!">
+        {failing_words(@page.routine, @now)}
+      </.lamp>
+    </p>
     <.failure
+      :if={!@instance}
       id="command-failing"
       failure={run_failure(broken(@page))}
       class="mb-5 rounded-xl border border-line bg-raised px-4 py-3"
@@ -553,6 +646,7 @@ defmodule OnticWeb.CommandRoutineLive do
 
   attr :page, :map, required: true
   attr :now, DateTime, required: true
+  attr :base, :string, required: true, doc: "the path of a linked routine's page, or nil"
 
   # On the desk the strip stands over the list, and the list stands beside the run. On
   # the phone the strip is the one button that opens the list as a sheet.
@@ -567,6 +661,7 @@ defmodule OnticWeb.CommandRoutineLive do
         runs={@page.runs}
         max={30}
         current={@page.run.id}
+        base={@base}
         patch
         open={open_sheet("command-runs")}
         now={@now}
@@ -599,7 +694,7 @@ defmodule OnticWeb.CommandRoutineLive do
           <li :for={run <- @page.runs}>
             <.link
               id={"command-run-" <> run.id}
-              patch={Run.path(run)}
+              patch={run_path(@base, run)}
               phx-click={close_sheet("command-runs")}
               aria-current={run.id == @page.run.id && "true"}
               data-row-link
@@ -662,9 +757,10 @@ defmodule OnticWeb.CommandRoutineLive do
 
   attr :page, :map, required: true
   attr :now, DateTime, required: true
+  attr :instance, :string, required: true
 
   defp run_head(assigns) do
-    %{page: %{run: run} = page} = assigns
+    %{page: %{run: run} = page, instance: instance} = assigns
     state = Run.state(run)
 
     assigns =
@@ -673,7 +769,7 @@ defmodule OnticWeb.CommandRoutineLive do
         failed?: state == :failed,
         # The strip above the runs offers it for the newest failure.
         diagnose?:
-          state in [:failed, :timed_out] and
+          instance == nil and state in [:failed, :timed_out] and
             (page.routine.failing_since == nil or broken(page).id != run.id)
       )
 
@@ -721,6 +817,7 @@ defmodule OnticWeb.CommandRoutineLive do
 
   attr :page, :map, required: true
   attr :now, DateTime, required: true
+  attr :instance, :string, required: true
 
   defp said(assigns) do
     %{page: %{run: run} = page} = assigns
@@ -747,7 +844,11 @@ defmodule OnticWeb.CommandRoutineLive do
           :if={@run.tell == "sent" && @run.tell_thread_id}
           id="command-run-thread"
           size="sm"
-          navigate={"/chat/" <> @run.tell_thread_id}
+          navigate={
+            if @instance,
+              do: Remote.thread_path(@instance, @run.tell_thread_id),
+              else: "/chat/" <> @run.tell_thread_id
+          }
         >
           Open thread
         </.button>
