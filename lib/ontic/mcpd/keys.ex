@@ -37,6 +37,13 @@ defmodule Ontic.Mcpd.Keys do
   @spec key_path(keyword()) :: Path.t()
   def key_path(opts \\ []), do: Path.join(dir(opts), "ontic.key")
 
+  @doc """
+  Whether mcpd was ever set up for Ontic on this machine. mcpd writes the key and Ontic
+  never does, so with no key there is no mcpd that could stop.
+  """
+  @spec set_up?(keyword()) :: boolean()
+  def set_up?(opts \\ []), do: File.regular?(key_path(opts))
+
   @doc "The client token: `{:ok, token}`, or an error naming the file."
   @spec client_token(keyword()) :: {:ok, String.t()} | {:error, String.t()}
   def client_token(opts \\ []) do

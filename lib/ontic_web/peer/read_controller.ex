@@ -499,14 +499,19 @@ defmodule OnticWeb.Peer.ReadController do
   defp boards(:all), do: Ontic.Bw.boards()
   defp boards(one), do: Ontic.Bw.boards({:domain, one})
 
-  # The sources that this machine cannot read, so that Home there does not say All clear.
+  # The sources that this machine has not read for some time, so that Home there does not say
+  # All clear. An older Ontic sends no `since` and names mcpd also where it never was.
   defp silent_json(_attention, :none), do: []
 
   defp silent_json(attention, key_focus) do
     for {source, _message} <- Attention.failing(attention),
         status = silent_status(source, attention, key_focus),
         status != :ok,
-        do: %{"source" => source, "partial" => status == :partial}
+        do: %{
+          "source" => source,
+          "partial" => status == :partial,
+          "since" => Attention.failing_since(attention, source)
+        }
   end
 
   # A link for one domain hears of that domain's boards only.

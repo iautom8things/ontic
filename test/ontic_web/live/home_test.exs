@@ -901,6 +901,7 @@ defmodule OnticWeb.HomeTest do
   @tag spec: "ontic.attention.scn.one_board_fails"
   test "one failing board costs only its own tickets, and its lamp's sheet names the board",
        %{conn: conn} do
+    put_env(:real_downtime, 0)
     triage = board()
     birch = Path.join(Ontic.TestTmp.dir!("boards"), "birch")
 
@@ -916,7 +917,12 @@ defmodule OnticWeb.HomeTest do
     assert [%Row{data: %{ticket: %{id: "bw-2x8"}}} = bw] = Attention.state().flagged
     assert has_element?(view, "#flagged-#{bw.id}-remove_flag:not([disabled])")
     assert has_element?(view, "button#lamp-bw", "bw board not answering")
-    assert has_element?(view, "#home-bw-missing", "The other boards are up to date.")
+
+    assert has_element?(
+             view,
+             "#home-bw-missing",
+             "Ontic cannot read the board birch, so its tickets"
+           )
 
     view |> element("#lamp-bw") |> render_click()
     assert has_element?(view, "#source-sheet[data-source=bw]", "A bw board is not answering")
@@ -965,6 +971,7 @@ defmodule OnticWeb.HomeTest do
 
   @tag spec: "ontic.attention.no_agent"
   test "the snapshot says what this machine cannot read, and a link hears of its own boards only" do
+    put_env(:real_downtime, 0)
     mcpd!(fn -> [] end)
     [work, own] = for name <- ~w(birch home), do: Path.join(Ontic.TestTmp.dir!("boards"), name)
 
@@ -981,10 +988,84 @@ defmodule OnticWeb.HomeTest do
     assert silent.(:all) == []
     raise_on!(own)
     Attention.refresh(only: :bw)
-    assert silent.(:all) == [%{"source" => :bw, "partial" => true}]
-    assert silent.(:personal) == [%{"source" => :bw, "partial" => false}]
+    assert [%{"source" => :bw, "partial" => true, "since" => %DateTime{}}] = silent.(:all)
+    assert [%{"source" => :bw, "partial" => false}] = silent.(:personal)
     assert silent.(:work) == []
     assert silent.(:none) == []
+
+    # A short gap is nobody's business.
+    put_env(:real_downtime, 600)
+    assert silent.(:all) == []
+  end
+
+  @tag spec: "ontic.attention.real_downtime"
+  test "one line names the linked machines whose mcpd stopped, and none that never had it",
+       %{conn: conn} do
+    Ontic.FleetStub.use_stub!()
+    now = DateTime.utc_now()
+    ago = &(now |> DateTime.add(-&1, :minute) |> DateTime.to_iso8601())
+
+    # What an older Ontic sends: each names mcpd as silent, and only the time tells why.
+    for {name, at} <- [{"annex", ago.(30)}, {"pine", nil}, {"ridge", ago.(1)}] do
+      Ontic.FleetStub.online!(name, %{
+        "waiting" => [],
+        "agents" => [],
+        "workers" => [],
+        "silent" => [%{"source" => "mcpd", "partial" => false}],
+        "mcpd" => %{"state" => "unreachable", "checked_at" => at}
+      })
+    end
+
+    assert Ontic.Fleet.Remote.silent() == [{"annex", [{:mcpd, false}]}]
+    view = home(conn)
+    assert has_element?(view, "#home-silent-mcpd", "mcpd on annex stopped")
+    assert has_element?(view, "#home-silent-mcpd-open[href='/instances']")
+
+    # A newer one says since when, also after a restart in which mcpd never answered.
+    Ontic.Fleet.Store.update("pine", fn peer ->
+      row = %{"source" => "mcpd", "partial" => false, "since" => ago.(30)}
+      %{peer | snapshot: Map.put(peer.snapshot, "silent", [row])}
+    end)
+
+    assert has_element?(home(conn), "#home-silent-mcpd", "mcpd on annex and pine stopped")
+  end
+
+  @tag spec: "ontic.attention.broken_board"
+  test "a board that can never answer names why, and goes by its two buttons", %{conn: conn} do
+    boards = Ontic.TestTmp.dir!("broken-boards")
+    [plain, gone] = for name <- ~w(harbor quay), do: Path.join(boards, name)
+    File.mkdir_p!(plain)
+
+    # A board that was one when it was added.
+    {:ok, _} =
+      Ontic.Ledger.transact(:owner, "Added two boards", fn _change ->
+        {:ok,
+         for(
+           path <- [plain, gone],
+           do: Repo.insert!(%Ontic.Bw.Board{path: path, domain: :personal})
+         )}
+      end)
+
+    view = home(conn)
+    [no_git, missing] = for path <- [plain, gone], do: "#home-board-" <> Row.dom_id([path])
+    assert has_element?(view, no_git, "Its folder is not a Git repository.")
+    assert has_element?(view, missing, "Its folder is gone.")
+    refute has_element?(view, "#home-bw-retry")
+    refute has_element?(view, "#home-lamp", "All clear")
+
+    view |> element(no_git <> "-stop", "Stop watching this board") |> render_click()
+    refute has_element?(view, no_git)
+    refute Repo.get_by!(Ontic.Bw.Board, path: plain).watch_on_home
+
+    view |> element(missing <> "-move", "Choose its new folder") |> render_click()
+    view |> element(missing <> "-form") |> render_submit(%{"folder" => plain})
+    assert has_element?(view, missing <> "-refusal", "it is not a git repository")
+
+    there = Ontic.TestTmp.board!(Path.join(boards, "pier"))
+    view |> element(missing <> "-form") |> render_submit(%{"folder" => there})
+    refute has_element?(view, missing)
+    assert Repo.get_by!(Ontic.Bw.Board, path: there).watch_on_home
+    refute Repo.get_by(Ontic.Bw.Board, path: gone)
   end
 
   @tag spec: "ontic.attention.no_agent"
@@ -1017,7 +1098,7 @@ defmodule OnticWeb.HomeTest do
     view = home(conn)
     assert has_element?(view, "#home-lamp", "Ontic cannot see everything")
     assert has_element?(view, "#home-line", "What waits on annex may be missing.")
-    assert has_element?(view, "#home-silent-annex", "annex cannot read one of its bw boards")
+    assert has_element?(view, "#home-silent-bw", "Tickets from annex may be missing here.")
   end
 
   @tag spec: "ontic.attention.failing_source_lamp"
@@ -1027,6 +1108,7 @@ defmodule OnticWeb.HomeTest do
   @tag spec: "ontic.attention.scn.two_lamps_retry"
   test "each failing lamp opens a sheet that names the error, and Retry reads only that source",
        %{conn: conn} do
+    put_env(:real_downtime, 0)
     triage = board()
     fake_bw!(%{triage => [ticket("bw-2x8", "breaker thresholds", ["needs-owner"])]})
     raise_on!(triage)

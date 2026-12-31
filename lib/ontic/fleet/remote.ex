@@ -487,17 +487,27 @@ defmodule Ontic.Fleet.Remote do
   """
   @spec silent([map()]) :: [{String.t(), [{:mcpd | :bw | :records, boolean()}]}]
   def silent(peers \\ Store.list()) do
-    for {peer, %{"silent" => [_ | _] = rows}} <- with_snapshot(peers),
+    for {peer, %{"silent" => [_ | _] = rows} = snapshot} <- with_snapshot(peers),
         not down?(peer),
         sources =
           for(
             %{"source" => name} = row <- rows,
             source = atom(name, [:mcpd, :bw, :records]),
+            is_binary(row["since"]) or away?(source, snapshot),
             do: {source, row["partial"] == true}
           ),
         sources != [],
         do: {peer.name, sources}
   end
+
+  # An older Ontic names mcpd also where it was never set up, and after one missed read. When
+  # mcpd last answered there tells them apart.
+  defp away?(:mcpd, %{"mcpd" => %{"state" => state} = mcpd}) do
+    at = time(mcpd["checked_at"])
+    state != "off" and at != nil and Ontic.Attention.real_downtime?(at, DateTime.utc_now())
+  end
+
+  defp away?(_source, _snapshot), do: true
 
   @doc """
   The waiting items of every peer with a snapshot, as Waiting on you rows
