@@ -18,12 +18,14 @@ async (page, {act}) => {
       await tab.addStyleTag({content: "#thread-cwd { visibility: hidden }"})
       await tab.screenshot({path: proof + "/lineage-" + name + "-" + at + ".png"})
     }
-    const open = async () => {
-      if (phone) {
+    // A thread with a question opens on that question, and All items leads to its list.
+    const open = async asks => {
+      if (phone && !asks) {
         want(!await tab.locator("#workbench-toggle").isVisible(), "a button in the header with nothing waiting")
         await tab.locator("#thread-more-toggle").tap()
         await tab.locator("#thread-more-workbench").tap()
-      } else await tab.locator("#workbench-toggle").click()
+      } else if (phone || !asks) await tab.locator("#workbench-toggle").click()
+      if (asks) await tab.locator("#thread-workbench[data-state=open] #workbench-back").click()
       await tab.locator(list).waitFor()
     }
     const width_of = what => tab.locator(what).evaluate(el => el.getBoundingClientRect().width)
@@ -50,8 +52,8 @@ async (page, {act}) => {
       if (phone) {
         await tab.waitForTimeout(500)
         want(!await tab.locator("#thread-workbench[data-state=open]").count(), "the sheet covers the thread they went to")
-        await open()
       }
+      await open(true)
       await tab.locator(list + " #lineage-parent a").waitFor()
       await tab.locator("#lineage-running [data-instance=annex]").waitFor()
       await tab.locator("#lineage-running", {hasText: "tides.csv"}).waitFor()
@@ -61,7 +63,10 @@ async (page, {act}) => {
       await shot("2-flow")
       const ends = await tab.locator("#lineage-running time").evaluateAll(all => all.map(el => Math.round(el.getBoundingClientRect().right)))
       want(ends.length > 2 && Math.max(...ends) - Math.min(...ends) <= 1, "the clocks end at " + ends.join(", ") + " px")
+      const waits = tab.locator("#lineage-running a", {hasText: "Compare the rope offers"})
+      want(/Opus 5\.5/.test(await waits.innerText()), "the waiting helper does not name its model")
       const flow = tab.locator("#lineage-running button[data-lineage^='flow:']")
+      await flow.scrollIntoViewIfNeeded()
       const place = (await flow.boundingBox()).y
       const card = new URL(await tab.locator("#lineage-running li a", {hasText: "Open the full card"}).getAttribute("href"), chat).href
       await flow.click()
@@ -69,7 +74,9 @@ async (page, {act}) => {
       want((await flow.boundingBox()).y === place, "the flow moved as it folded")
       await tab.locator("#lineage-completed-toggle").click()
       await tab.locator("#lineage-completed > a").first().waitFor()
-      want(await tab.locator("#lineage-completed > a").count() === 3, "not three completed")
+      want(await tab.locator("#lineage-completed > a").count() === 4, "not four completed")
+      const done = tab.locator("#lineage-completed > a", {hasText: "Paint the crane rails"})
+      want(/Opus 5\.5[^]*Merged/.test(await done.innerText()), "the finished worker does not say its model and Merged")
       for (const id of ["#lineage-parent a", "#lineage-running a >> nth=0"])
         want((await tab.locator(id).boundingBox()).height >= 44, id + " is too low for a finger")
       const stop = tab.locator("#lineage-running [data-lineage^='flow:'] + button[title=Cancel]")
@@ -82,7 +89,7 @@ async (page, {act}) => {
       const text = await width_of("#thread-col")
       await tab.waitForTimeout(6000)
       want(await width_of("#thread-col") === text, "a new look changed the text")
-      want(await tab.locator("#lineage-completed > a").count() === 3, "a new look folded the list")
+      want(await tab.locator("#lineage-completed > a").count() === 4, "a new look folded the list")
 
       await tab.locator("#lineage-parent a").click()
       await tab.waitForURL(url => url.pathname === "/chat/harbor-crew")

@@ -1694,6 +1694,33 @@ defmodule Ontic.PhoneProbes do
     flow_wave39(asker, own, ago)
 
     own.(
+      kind: :helper,
+      title: "Compare the rope offers",
+      status: :waiting,
+      parent_session_id: asker.id,
+      started_at: ago.(260)
+    )
+    |> Ontic.RuntimeCase.ask_hold!(390)
+
+    merged = own.(status: :ended, end_reason: :finished, ended_at: ago.(1500))
+
+    worker = %Ontic.Workers.Worker{
+      ticket_ref: "crane-5",
+      title: "Paint the crane rails",
+      repo: "/made-up/quay",
+      status: :started,
+      domain: :personal,
+      session_id: merged.id,
+      started_by_session_id: asker.id,
+      merged_at: ago.(1500)
+    }
+
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "A worker that is done", fn _change ->
+        {:ok, Ontic.Repo.insert!(worker)}
+      end)
+
+    own.(
       thread_id: opened.("Quay lights", "thread:" <> plan.id).id,
       status: :idle,
       started_at: ago.(4000)
