@@ -918,6 +918,21 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert leads.() == []
   end
 
+  @tag spec: "ontic.access.req.peer_snapshot_reads"
+  test "a machine that knows its own figures still sends a whole snapshot" do
+    allow!(["work"])
+    memory!().(0.4)
+
+    assert %{"telemetry" => %{"memory_free" => 600}, "waiting" => _} =
+             "/peer/v1/snapshot" |> read() |> json_response(200)
+
+    for last <- [%{"disk" => %{"free" => 2}}, %{}, nil, 1] do
+      whole = OnticWeb.Peer.ReadController.whole(%{"at" => 1, "z" => last}, ~s({"waiting":[]}))
+      body = IO.iodata_to_binary(whole)
+      assert Jason.decode!(body) == %{"at" => 1, "z" => last, "waiting" => []}
+    end
+  end
+
   # Fills the memory of this machine to the share it is called with.
   defp memory! do
     name = :"telemetry_#{System.unique_integer([:positive])}"

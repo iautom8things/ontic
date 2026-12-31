@@ -129,9 +129,11 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   # The build can be older than its answer, and what moves is as of now.
-  defp whole(now, "{" <> still) do
-    now = now |> Jason.encode!() |> String.trim_trailing("}")
-    [now, ",", still]
+  @doc false
+  def whole(now, "{" <> still) do
+    now = Jason.encode!(now)
+    # Its own brace alone: the last field can end in one too.
+    [binary_part(now, 0, byte_size(now) - 1), ",", still]
   end
 
   @doc "A page of what a snapshot for this key left out."
