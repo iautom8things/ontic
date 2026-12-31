@@ -9,7 +9,8 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
 
   import Ontic.ToolsHelpers, only: [session!: 2, ctx: 1]
 
-  alias Ontic.{Agents, CommandRoutines, Domains, FleetStub, Flows, Instances, Memory, Projects}
+  alias Ontic.{Agents, CommandRoutines, Domains, FleetStub, Flows, HostCatalog, Instances}
+  alias Ontic.{Memory, Projects}
   alias Ontic.{PrWatcher, Repo, Schedules, Tools, Watches}
   alias Ontic.Fleet.{AgentRpc, Line}
 
@@ -52,6 +53,23 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
         "status" => "open",
         "description" => name
       }
+    end
+  end
+
+  defmodule KeyFinder do
+    # Finds a made-up key that runs from BEGIN to END, over more than one line.
+    @behaviour Ontic.Secrets
+
+    @impl Ontic.Secrets
+    def screen(text, _opts) do
+      case String.split(text, ~r/BEGIN.*END/s, include_captures: true) do
+        [before, key, _rest] ->
+          span = %{kind: "key", start: String.length(before), length: String.length(key)}
+          {:found, [span]}
+
+        _none ->
+          :clean
+      end
     end
   end
 
@@ -124,7 +142,7 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
     ctx =
       s.pm |> session!(%{profile: to_string(domain), harness: :claude, project_id: nil}) |> ctx()
 
-    %{ctx | version: %{ctx.version | tools: ["agents.get" | ctx.version.tools]}}
+    %{ctx | version: %{ctx.version | tools: ["agents.get", "logs.*" | ctx.version.tools]}}
   end
 
   # As JSON, since that is how an agent reads either.
@@ -561,6 +579,90 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
 
   defp without(rows, keys) when is_list(rows), do: Enum.map(rows, &without(&1, keys))
   defp without(value, _keys), do: value
+
+  test "the health there reads as here, and over a link for one domain without its reasons", c do
+    HostCatalog.put_for_test(%{
+      mounts: [
+        %{name: "calendar", profiles: ["claude-personal"]},
+        %{name: "tracker", profiles: ["claude-work"]}
+      ]
+    })
+
+    link!([:work, :personal])
+
+    for {domain, mounts} <- [work: ~w(tracker), personal: ~w(calendar tracker)] do
+      ctx = caller(c.s, domain)
+      assert {:ok, here} = here(ctx, "status.machine", %{})
+      assert {:ok, there} = there(ctx, "status.machine", %{})
+      assert there["runs"] == here["runs"]
+      assert there["health"] |> Map.keys() == here["health"] |> Map.keys()
+      assert Enum.map(there["mcpd"]["mounts"], & &1["name"]) == mounts
+      assert "bw.list" in there["reads"]
+    end
+
+    for {only, mount} <- [work: "tracker", personal: "calendar"] do
+      link!([only])
+      assert {:ok, there} = there(caller(c.s, only), "status.machine", %{})
+      assert Enum.map(there["mcpd"]["mounts"], & &1["name"]) == [mount]
+      assert there["health"]["database"] == "ok"
+      for {_field, value} <- there["health"], is_binary(value), do: refute(value =~ ":")
+    end
+  end
+
+  test "a log there comes without its secrets, and only to who reads both domains", c do
+    Ontic.ToolsHelpers.use_secrets(impl: Ontic.FoundSecrets)
+    dir = Ontic.Paths.logs_dir()
+    File.mkdir_p!(dir)
+    name = "there-#{System.unique_integer([:positive])}.log"
+    path = Path.join(dir, name)
+    on_exit(fn -> File.rm(path) end)
+    File.write!(path, "09:10:00.000 [error] boom\n09:11:00.000 [info] sent ghp_ away\n")
+
+    asks = [{"logs.files", %{}}, {"logs.read", %{"file" => name, "limit" => 5}}]
+    link!([:work, :personal])
+    ctx = caller(c.s, :personal)
+    assert {:ok, %{"files" => files}} = there(ctx, "logs.files", %{})
+    assert name in Enum.map(files, & &1["name"])
+
+    assert {:ok, %{"entries" => [%{"text" => boom}, %{"text" => sent}], "matched" => 2}} =
+             there(ctx, "logs.read", %{"file" => name, "limit" => 5})
+
+    assert boom == "09:10:00.000 [error] boom"
+    assert sent == "09:11:00.000 [info] sent [redacted] away"
+
+    assert {:ok, %{"entries" => [%{"text" => ^boom}]}} =
+             there(ctx, "logs.read", %{"file" => name, "pattern" => "error"})
+
+    assert {:error, _refused} = there(ctx, "logs.read", %{"file" => "../" <> name})
+
+    # A secret that runs over more than one entry is taken out of each.
+    Ontic.ToolsHelpers.use_secrets(impl: KeyFinder)
+    File.write!(path, "09:12:00.000 café\n09:13:00.000 a BEGIN k\n09:14:00.000 k END b\n")
+    assert {:ok, %{"entries" => entries}} = there(ctx, "logs.read", %{"file" => name})
+
+    assert Enum.map(entries, & &1["text"]) ==
+             ["09:12:00.000 café", "09:13:00.000 a [redacted]", "[redacted] b"]
+
+    # Nothing goes out that could not be checked.
+    Ontic.ToolsHelpers.unfinished_secrets()
+
+    assert {:error, "The log could not be checked" <> _} =
+             there(ctx, "logs.read", %{"file" => name})
+
+    refusals =
+      for {domains, domain} <- [
+            {[:work, :personal], :work},
+            {[:work], :work},
+            {[:personal], :personal}
+          ],
+          {tool, args} <- asks do
+        link!(domains)
+        assert {:error, why} = there(caller(c.s, domain), tool, args)
+        why
+      end
+
+    assert ["A log tells of work and personal things alike" <> _] = Enum.uniq(refusals)
+  end
 
   test "an older Ontic there and a machine that may not be asked answer in words", c do
     link!([:work])

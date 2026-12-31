@@ -18,6 +18,10 @@ defmodule Ontic.Tools.Logs do
       reads at most the last 8 MB of a file and answers at most 60,000
       bytes of entries, and says how many matching entries it left out.
 
+  For another machine the secrets are taken out of the answer, not out of what
+  `pattern` searches, so whoever may read the log there can find a whole secret
+  by guessing it bit by bit.
+
   Logger writes local clock times with no date, so an entry's day comes
   from the file's last write, counting a day back each time the clock runs
   more than an hour backwards from one entry to the next. A smaller step
@@ -30,6 +34,7 @@ defmodule Ontic.Tools.Logs do
   import Ontic.Tools.Schema
 
   alias Ontic.Ops.LocalZone
+  alias Ontic.Tools.Status.Elsewhere
 
   @default_file "ontic.log"
   @default_limit 100
@@ -48,13 +53,14 @@ defmodule Ontic.Tools.Logs do
     [
       tool(
         "logs.files",
-        "List Ontic's log files, newest first, with each file's size and last write (local time). Read one with logs.read.",
-        %{}
+        "List Ontic's log files, newest first, with each file's size and last write (local time). Read one with logs.read. Name instance for those of another of #{Ontic.Identity.display_name()}'s machines.",
+        %{"instance" => Elsewhere.instance()}
       ),
       tool(
         "logs.read",
-        "Read one of Ontic's log files, filtered by time and pattern. Returns the newest matching entries oldest first, each with its local time and text (a line with the lines under it, such as a stack trace), and how many matching entries it left out.",
+        "Read one of Ontic's log files, filtered by time and pattern. Returns the newest matching entries oldest first, each with its local time and text (a line with the lines under it, such as a stack trace), and how many matching entries it left out. With instance it reads one on another machine, which takes secrets out first.",
         %{
+          "instance" => Elsewhere.instance(),
           "file" =>
             str(
               "A file name from logs.files. Leave it out for ontic.log, or the newest file when there is none."
@@ -76,7 +82,15 @@ defmodule Ontic.Tools.Logs do
   end
 
   @impl Ontic.Tools
-  def call("logs.files", _args, _ctx) do
+  def call("logs.files", args, ctx),
+    do: Elsewhere.read("logs.files", args, ctx, "logs", &files/0)
+
+  def call("logs.read", args, ctx),
+    do: Elsewhere.read("logs.read", args, ctx, "logs", fn -> read(args) end)
+
+  @doc "What `logs.files` answers here."
+  @spec files() :: {:ok, map()}
+  def files do
     dir = Ontic.Paths.logs_dir()
 
     files =
@@ -97,7 +111,9 @@ defmodule Ontic.Tools.Logs do
     {:ok, %{dir: dir, files: files}}
   end
 
-  def call("logs.read", args, _ctx) do
+  @doc "What `logs.read` answers here."
+  @spec read(map()) :: {:ok, map()} | {:error, String.t()}
+  def read(args) do
     dir = Ontic.Paths.logs_dir()
 
     with {:ok, name} <- file_name(dir, optional(args, "file")),
@@ -148,7 +164,7 @@ defmodule Ontic.Tools.Logs do
     if File.regular?(Path.join(dir, @default_file)) do
       {:ok, @default_file}
     else
-      case call("logs.files", %{}, nil) do
+      case files() do
         {:ok, %{files: [%{name: name} | _]}} -> {:ok, name}
         _none -> {:error, "Ontic's log directory #{dir} holds no log file yet."}
       end

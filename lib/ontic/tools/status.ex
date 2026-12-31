@@ -143,8 +143,9 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.machine",
-        "This machine: the build that runs, the update that waits and why (approval: for the owner's yes, quiet: until no agent works), each health field with what is wrong, and mcpd with its mounts and the logins each one serves (null: all). A work session hears of no personal mount. Another machine's Operator reads its own.",
-        %{}
+        "This machine: the build that runs, the update that waits and why (approval: for the owner's yes, quiet: until no agent works), each health field with what is wrong, and mcpd with its mounts and the logins each one serves (null: all). A work session hears of no personal mount. On another instance reads names the tools that take it as their instance." <>
+          @elsewhere,
+        %{"instance" => Elsewhere.instance()}
       )
     ]
   end
@@ -244,7 +245,11 @@ defmodule Ontic.Tools.Status do
     end
   end
 
-  def call("status.machine", _args, ctx), do: {:ok, Machine.read(Context.work?(ctx))}
+  def call("status.machine", args, ctx) do
+    Elsewhere.read("status.machine", args, ctx, "things", fn ->
+      {:ok, Machine.read(Context.work?(ctx))}
+    end)
+  end
 
   def call("status.instances", _args, ctx) do
     work? = Context.work?(ctx)
