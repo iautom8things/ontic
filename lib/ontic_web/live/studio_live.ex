@@ -57,6 +57,7 @@ defmodule OnticWeb.StudioLive do
          list_due?: false,
          ready: nil,
          acts: nil,
+         typed: nil,
          busy?: false,
          again: nil,
          machines: []
@@ -68,7 +69,7 @@ defmodule OnticWeb.StudioLive do
     socket = assign(socket, machine: machine, base: LinkedEvals.base(machine), away: nil)
 
     cond do
-      action == :new -> {:noreply, start_from(socket, params)}
+      action == :new and machine == nil -> {:noreply, start_from(socket, params)}
       machine == nil -> {:noreply, load(socket, action, params)}
       connected?(socket) -> {:noreply, ask(socket, action, params)}
       true -> {:noreply, assign(socket, page_title: "Evals")}
@@ -78,7 +79,7 @@ defmodule OnticWeb.StudioLive do
   # Another machine answers in its own time, so the page before stays until then.
   defp ask(%{assigns: %{machine: machine}} = socket, action, params) do
     socket
-    |> assign(page_title: "Evals")
+    |> assign(page_title: "Evals", asked: params)
     |> start_async(:linked, fn -> {action, params, LinkedEvals.read(machine, action, params)} end)
   end
 
@@ -109,6 +110,16 @@ defmodule OnticWeb.StudioLive do
       experiments: Enum.filter(experiments, &(&1.question == question)),
       trends: trends
     )
+  end
+
+  defp show(%{assigns: %{typed: typed}} = socket, :new, _params, from) do
+    socket =
+      socket
+      |> assign(ready: :new, page_title: "Try a change")
+      |> assign(from: from, refusal: nil, folder: nil, typed: nil)
+      |> fill(List.first(from.tasks))
+
+    if typed, do: typed(socket, typed), else: socket
   end
 
   defp show(socket, :show, params, %{experiment: experiment} = page) do
@@ -161,22 +172,27 @@ defmodule OnticWeb.StudioLive do
         push_navigate(socket, to: ~p"/evals")
 
       from ->
-        socket
-        |> assign(ready: :new, page_title: "Try a change")
-        |> assign(from: from, refusal: nil, folder: nil)
-        |> fill(List.first(from.tasks))
+        show(socket, :new, params, from)
     end
   end
 
   # The tasks after the list of folders changed, with `task_id` picked while it is there.
-  defp list_again(socket, task_id) do
+  defp list_again(socket, now, task_id) do
     # The agent's text stays the one this page was opened with.
-    now = Pages.source().start_from(socket.assigns.from.slug)
     from = %{socket.assigns.from | tasks: now.tasks, folders: now.folders}
     picked = Enum.find(from.tasks, List.first(from.tasks), &(&1.id == task_id))
     socket = assign(socket, :from, from)
     if picked == socket.assigns.task, do: socket, else: take(socket, picked)
   end
+
+  defp typed(%{assigns: %{from: from, task: task}} = socket, params) do
+    picked = Enum.find(from.tasks, &(&1.id == params["task"]))
+    socket = assign(socket, refusal: nil, text: lines(params["text"]))
+    if picked in [task, nil], do: socket, else: take(socket, picked)
+  end
+
+  # Browsers send a line break as CRLF. The texts keep LF.
+  defp lines(text), do: String.replace(text, "\r\n", "\n")
 
   # Another task keeps the text the owner typed.
   defp take(%{assigns: %{text: text, filled: text}} = socket, task), do: fill(socket, task)
@@ -233,19 +249,41 @@ defmodule OnticWeb.StudioLive do
       ),
       do: {:noreply, act(socket, %{ask: "step", step: step, protected: socket.assigns.protected})}
 
-  def handle_event(event, _params, %{assigns: %{machine: "" <> _, acts: acts}} = socket)
+  def handle_event("plan", _params, %{assigns: %{machine: "" <> _, live_action: :new}} = socket) do
+    %{today: today, text: text, task: task} = socket.assigns
+    {:noreply, change(socket, %{ask: "plan", today: today, text: text, task: task && task.id})}
+  end
+
+  def handle_event(
+        "add_folder",
+        %{"path" => path},
+        %{assigns: %{machine: "" <> _, live_action: :new}} = socket
+      ) do
+    socket = assign(socket, :folder, %{path: path, refusal: nil})
+    {:noreply, change(socket, %{ask: "add_folder", path: path})}
+  end
+
+  def handle_event(
+        "remove_folder",
+        %{"id" => id},
+        %{assigns: %{machine: "" <> _, live_action: :new}} = socket
+      ),
+      do: {:noreply, change(socket, %{ask: "remove_folder", folder: id})}
+
+  def handle_event(event, _params, %{assigns: %{machine: "" <> _, acts: acts} = now} = socket)
       when event not in ~w(by view program file close_start) and
-             (event != "protected" or acts == nil),
+             (event != "protected" or acts == nil) and
+             not (now.live_action == :new and
+                    event in ~w(change open_folder close_folder ask_again)),
       do: {:noreply, socket}
 
-  def handle_event("change", %{"text" => text} = params, socket) do
-    # Browsers send a line break as CRLF. The texts keep LF.
-    text = String.replace(text, "\r\n", "\n")
-    %{from: from, task: task} = socket.assigns
-    picked = Enum.find(from.tasks, &(&1.id == params["task"]))
-    socket = assign(socket, refusal: nil, text: text)
-    {:noreply, if(picked in [task, nil], do: socket, else: take(socket, picked))}
-  end
+  # After a reconnect the browser sends what the form held, before that machine answers.
+  def handle_event("change", params, %{assigns: %{live_action: :new, ready: ready}} = socket)
+      when ready != :new,
+      do: {:noreply, if(params["read"], do: assign(socket, typed: params), else: socket)}
+
+  def handle_event("change", %{"text" => _} = params, socket),
+    do: {:noreply, typed(socket, params)}
 
   def handle_event("plan", _params, socket) do
     %{from: from, today: today, text: text, task: task} = socket.assigns
@@ -256,6 +294,8 @@ defmodule OnticWeb.StudioLive do
     end
   end
 
+  def handle_event("ask_again", _params, socket), do: {:noreply, ask_again(socket)}
+
   def handle_event("open_folder", _params, socket),
     do: {:noreply, assign(socket, :folder, %{path: "", refusal: nil})}
 
@@ -264,14 +304,17 @@ defmodule OnticWeb.StudioLive do
 
   def handle_event("add_folder", %{"path" => path}, socket) do
     case Pages.source().add_folder(socket.assigns.from.slug, path) do
-      {:ok, task_id} -> {:noreply, socket |> assign(:folder, nil) |> list_again(task_id)}
-      {:error, words} -> {:noreply, assign(socket, :folder, %{path: path, refusal: words})}
+      {:ok, task_id} ->
+        {:noreply, socket |> assign(:folder, nil) |> list_again(from_now(socket), task_id)}
+
+      {:error, words} ->
+        {:noreply, assign(socket, :folder, %{path: path, refusal: words})}
     end
   end
 
   def handle_event("remove_folder", %{"id" => id}, socket) do
     Pages.source().remove_folder(socket.assigns.from.slug, id)
-    {:noreply, list_again(socket, socket.assigns.task && socket.assigns.task.id)}
+    {:noreply, list_again(socket, from_now(socket), picked(socket))}
   end
 
   # The owner's own answer. Nothing fills it in and nothing is picked before.
@@ -329,6 +372,24 @@ defmodule OnticWeb.StudioLive do
     {:noreply, assign(socket, :open, toggled)}
   end
 
+  defp from_now(socket), do: Pages.source().start_from(socket.assigns.from.slug)
+  defp picked(%{assigns: %{task: task}}), do: task && task.id
+
+  # Asks for the page again, with what was typed before a reconnect.
+  defp ask_again(%{assigns: %{asked: params}} = socket),
+    do: socket |> assign(away: nil) |> ask(:new, params)
+
+  # The same for a step of a change to the text of an agent there.
+  defp change(%{assigns: %{busy?: true}} = socket, _params), do: socket
+
+  defp change(%{assigns: %{machine: machine, from: %{slug: slug}}} = socket, params) do
+    socket
+    |> assign(busy?: true, refusal: nil)
+    |> start_async(:change, fn ->
+      {params.ask, LinkedEvals.change(machine, Map.put(params, :agent, slug))}
+    end)
+  end
+
   # One tap goes there at a time, and none twice.
   defp act(%{assigns: %{busy?: true}} = socket, _params), do: socket
 
@@ -348,8 +409,18 @@ defmodule OnticWeb.StudioLive do
   def handle_async(:linked, {:ok, {action, params, {:ok, page}}}, socket),
     do: {:noreply, show(socket, action, params, page)}
 
-  def handle_async(:linked, {:ok, {_action, _params, {:error, why}}}, socket),
-    do: {:noreply, assign(socket, away: why, machines: LinkedEvals.machines())}
+  def handle_async(:linked, {:ok, {action, _params, {:error, why}}}, socket) do
+    machines = LinkedEvals.machines()
+    # After a restart the machines are not linked yet, and a text may wait for its page.
+    away? =
+      List.keyfind(machines, socket.assigns.machine, 0) not in [
+        nil,
+        {socket.assigns.machine, nil}
+      ]
+
+    if action == :new and away?, do: Process.send_after(self(), :ask_again, @linked_ms)
+    {:noreply, assign(socket, away: why, machines: machines)}
+  end
 
   def handle_async(:linked, {:exit, _reason}, socket),
     do: {:noreply, assign(socket, away: "That did not work. Open the page again.")}
@@ -369,6 +440,28 @@ defmodule OnticWeb.StudioLive do
   end
 
   def handle_async(:act, _elsewhere, socket), do: {:noreply, assign(socket, busy?: false)}
+
+  # What the owner typed stays through a refusal and through a new list of folders.
+  def handle_async(:change, {:ok, {ask, answer}}, %{assigns: %{live_action: :new}} = socket) do
+    socket = assign(socket, busy?: false)
+
+    case {ask, answer} do
+      {_plan, {:ok, id}} ->
+        {:noreply, push_navigate(socket, to: "#{socket.assigns.base}/#{id}?start=1")}
+
+      {_folder, {:ok, now, task_id}} ->
+        {:noreply, socket |> assign(:folder, nil) |> list_again(now, task_id || picked(socket))}
+
+      {"add_folder", {:error, why}} ->
+        path = with %{path: path} <- socket.assigns.folder, do: path, else: (_closed -> "")
+        {:noreply, assign(socket, :folder, %{path: path, refusal: why})}
+
+      {_ask, {:error, why}} ->
+        {:noreply, assign(socket, :refusal, why)}
+    end
+  end
+
+  def handle_async(:change, _elsewhere, socket), do: {:noreply, assign(socket, busy?: false)}
 
   # A machine that is away for a moment leaves what the page shows.
   def handle_async(:again, {:ok, {id, answer}}, socket) do
@@ -435,6 +528,9 @@ defmodule OnticWeb.StudioLive do
      start_async(socket, :again, fn -> {id, LinkedEvals.read(machine, :show, %{"id" => id})} end)}
   end
 
+  def handle_info(:ask_again, %{assigns: %{live_action: :new, away: "" <> _}} = socket),
+    do: {:noreply, ask_again(socket)}
+
   def handle_info(_message, socket), do: {:noreply, socket}
 
   defp pair_path(assigns, change, n \\ nil) do
@@ -455,6 +551,8 @@ defmodule OnticWeb.StudioLive do
       waiting={@waiting}
     >
       <%= cond do %>
+        <% @live_action == :new and @ready != :new -> %>
+          <.new_waits {assigns} />
         <% @away -> %>
           <.away {assigns} />
         <% @ready != @live_action -> %>
@@ -676,6 +774,49 @@ defmodule OnticWeb.StudioLive do
 
   defp may?(machine, acts), do: machine == nil or acts != nil
 
+  # The form of `new/1` before the linked machine answers. It stands in the first draw, since after
+  # a reconnect a browser sends what was typed only to a form that is there.
+  defp new_waits(assigns) do
+    ~H"""
+    <.page id="studio-new" width={:read}>
+      <.page_head crumbs={[%{label: "Try a change", path: @base}]} />
+      <form
+        id="studio-plan"
+        phx-change="change"
+        phx-hook="LeaveGuard"
+        data-leave="Leave and lose your new text?"
+        class="grid grid-cols-1 gap-6"
+      >
+        <input :if={@typed} type="hidden" name="read" value="1" />
+        <input :if={@typed} type="hidden" name="task" value={@typed["task"]} />
+        <.input
+          type="textarea"
+          id="studio-text"
+          name="text"
+          label="New text"
+          value={@typed && lines(@typed["text"])}
+          data-saved={@typed && ""}
+          rows="10"
+          readonly
+        />
+      </form>
+      <p
+        :if={!@away}
+        id="studio-asking"
+        class="mt-4 flex items-center gap-2 text-body-sm text-graphite"
+      >
+        <.spinner size="sm" /> Asking {@machine}
+      </p>
+      <div :if={@away} id="studio-away-why" class="mt-4 flex flex-wrap items-center gap-3">
+        <p class="text-body-sm text-ink">{@away}</p>
+        <.button id="studio-ask-again" intent={:secondary} size="sm" phx-click="ask_again">
+          Try again
+        </.button>
+      </div>
+    </.page>
+    """
+  end
+
   defp new(assigns) do
     assigns =
       assign(assigns,
@@ -687,13 +828,14 @@ defmodule OnticWeb.StudioLive do
     <.page id="studio-new" width={:read}>
       <.page_head
         crumbs={[
-          %{label: @from.name, path: ~p"/agents/#{@from.slug}"},
-          %{label: "Try a change", path: ~p"/evals/new?agent=#{@from.slug}"}
+          %{label: @from.name, path: agent_path(@machine, @from.slug)},
+          %{label: "Try a change", path: LinkedEvals.new_path(@machine, @from.slug)}
         ]}
         show_current_crumb={false}
       >
         <:description>
-          Test new instructions for {@from.name} before you save them. It is on version {@from.version} now.
+          Test new instructions for {@from.name} before you save them. It is on version {@from.version}{@machine &&
+            " on #{@machine}"} now.
         </:description>
       </.page_head>
       <form
@@ -704,6 +846,7 @@ defmodule OnticWeb.StudioLive do
         data-leave="Leave and lose your new text?"
         class="grid grid-cols-1 gap-6"
       >
+        <input :if={@machine} type="hidden" name="read" value="1" />
         <.input
           type="textarea"
           id="studio-text"
@@ -746,13 +889,18 @@ defmodule OnticWeb.StudioLive do
               do: "Your agent keeps today's text. Nothing runs yet.",
               else: "Change the text to try it."}
           </p>
-          <.button :if={@changed} id="studio-next" type="submit" intent={:primary}>Next</.button>
+          <.button :if={@changed} id="studio-next" type="submit" intent={:primary} disabled={@busy?}>
+            Next
+          </.button>
         </div>
       </form>
       <.folders from={@from} folder={@folder} />
     </.page>
     """
   end
+
+  defp agent_path(nil, slug), do: ~p"/agents/#{slug}"
+  defp agent_path(machine, slug), do: ~p"/instances/#{machine}/agents/#{slug}"
 
   # The owner's own folders of tasks, for agents of this one's domain.
   defp folders(assigns) do

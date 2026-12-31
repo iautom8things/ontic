@@ -446,6 +446,12 @@ defmodule OnticWeb.Nav do
       from: "/evals",
       via: "studio-machine-:instance"
     },
+    # Trying the text of an agent there starts on its page (ontic.studio.linked_change).
+    "/instances/:instance/evals/new" => %{
+      place: :evals,
+      from: "/instances/:instance/agents/:slug",
+      via: "linked-agent-try"
+    },
     "/instances/:instance/evals/:id" => %{
       place: :evals,
       from: "/instances/:instance/evals",

@@ -127,7 +127,13 @@ defmodule OnticWeb.StudioStartTest do
   defp annex! do
     FleetStub.use_stub!()
     there = &(&1 |> Plug.Conn.put_req_header("x-ontic-peer", "homebox") |> endpoint())
-    FleetStub.online!("annex", %{"capabilities" => %{"experiments" => true}}, there)
+
+    FleetStub.online!(
+      "annex",
+      %{"capabilities" => %{"experiments" => true, "eval_changes" => true}},
+      there
+    )
+
     FleetStub.link!("homebox")
     # The page asks with the key it has for annex, and annex knows it as homebox's.
     FleetStub.write_key!("homebox", "key-for-annex")
@@ -189,6 +195,107 @@ defmodule OnticWeb.StudioStartTest do
     settle(view)
     assert has_element?(view, "#studio-result [data-verdict=helps]")
     assert has_element?(view, "#studio-open-start")
+  end
+
+  @tag spec: "ontic.studio.linked_change"
+  test "a change to the text of an agent on a linked machine is written and planned there", c do
+    annex!()
+    {:ok, page, _html} = live(c.conn, "/instances/annex/agents/#{c.agent.slug}")
+    settle(page)
+    to = "/instances/annex/evals/new?agent=#{c.agent.slug}"
+    assert has_element?(page, "#linked-agent-try[href='#{to}']", "Try a change")
+
+    {:ok, view, _html} = live(c.conn, to)
+    settle(view)
+    {:ok, here, _html} = live(c.conn, "/evals/new?agent=#{c.agent.slug}")
+
+    assert view |> element("#studio-text") |> render() ==
+             here |> element("#studio-text") |> render()
+
+    assert render(view) =~ "on annex now."
+
+    text = "End with quillfeather."
+    view |> form("#studio-plan", text: text) |> render_change()
+
+    # A refused folder and one that is added leave the text the owner typed.
+    press(view, "#studio-folder-open")
+    view |> form("#studio-folder-form", path: "/none/such") |> render_submit()
+    settle(view)
+    assert has_element?(view, "#studio-folder-refusal")
+    assert has_element?(view, "#studio-folder-path[value='/none/such']")
+
+    more = Ontic.TestTmp.dir!("studio-more")
+    task!(more, "lantern", nil, nil)
+    view |> form("#studio-folder-form", path: more) |> render_submit()
+    settle(view)
+    refute has_element?(view, "#studio-folder-form")
+    assert has_element?(view, "#studio-folders", Path.basename(more))
+    assert has_element?(view, "#studio-text", text)
+    [added] = for {f, _suite} <- Folders.read(:personal), f.path =~ "studio-more", do: f
+    press(view, "#studio-folder-off-#{added.id}")
+    refute has_element?(view, "#studio-folders", Path.basename(more))
+
+    view |> form("#studio-plan") |> render_submit()
+    {path, _flash} = assert_redirect(view, 5_000)
+    assert "/instances/annex/evals/" <> rest = path
+    [id, ""] = String.split(rest, "?start=1")
+    assert %{status: :planned, agent_id: agent_id} = Experiments.get(id)
+    assert agent_id == c.agent.id
+    {:ok, view, _html} = live(c.conn, path)
+    settle(view)
+    assert has_element?(view, "#studio-start")
+  end
+
+  @tag spec: "ontic.studio.linked_change"
+  test "what was typed comes back after a reconnect, also while that machine is away", c do
+    path = "/instances/annex/evals/new?agent=#{c.agent.slug}"
+    annex!()
+    {:ok, view, _html} = live(c.conn, path)
+    settle(view)
+    text = "Keep the notes.\nEnd with quillfeather."
+    task = Enum.find(Source.start_from(c.agent.slug).tasks, &(&1.title == "plain")).id
+    view |> form("#studio-plan", text: text, task: task) |> render_change()
+    sent = %{"read" => "1", "text" => String.replace(text, "\n", "\r\n"), "task" => task}
+    assert has_element?(view, "#studio-plan input[name=read][value='1']")
+
+    # A browser that connects again sends the form's values right after the first draw, and only
+    # when that draw has the form. Here the machine is not linked again yet.
+    FleetStub.peer!("annex", %{status: :offline})
+    {:ok, again, html} = live(c.conn, path)
+    assert html =~ ~s(id="studio-plan" phx-change="change")
+    # The guard keeps the page from loading itself anew over the text after an update.
+    assert html =~ ~s(phx-hook="LeaveGuard")
+    render_change(again, "change", sent)
+    render_async(again, 5_000)
+    assert has_element?(again, "#studio-away-why", "annex is out of reach")
+    assert again |> element("#studio-text[readonly]") |> render() =~ "End with quillfeather."
+
+    # One more reconnect meanwhile has the same to send.
+    for name <- ["read", "task"],
+        do: assert(has_element?(again, "#studio-plan input[name=#{name}][value='#{sent[name]}']"))
+
+    FleetStub.peer!("annex", %{
+      status: :online,
+      snapshot: %{"capabilities" => %{"experiments" => true, "eval_changes" => true}}
+    })
+
+    send(again.pid, :ask_again)
+    settle(again)
+    refute has_element?(again, "#studio-text[readonly]")
+    assert again |> element("#studio-text") |> render() =~ "End with quillfeather."
+
+    assert has_element?(
+             again,
+             "#studio-plan input[type=radio][name=task][value='#{task}'][checked]"
+           )
+
+    assert has_element?(again, "#studio-changes")
+
+    # Nothing typed, nothing kept: the empty form of the first draw is no text of the owner.
+    {:ok, fresh, _html} = live(c.conn, path)
+    render_change(fresh, "change", %{"text" => ""})
+    settle(fresh)
+    refute has_element?(fresh, "#studio-changes")
   end
 
   @tag spec: "ontic.studio.start"

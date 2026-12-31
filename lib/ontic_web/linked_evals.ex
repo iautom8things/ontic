@@ -16,6 +16,7 @@ defmodule OnticWeb.LinkedEvals do
   """
   alias Ontic.{Agents, Domains, Instances, Repo}
   alias Ontic.Evals.Experiments
+  alias Ontic.Fleet.Store
   alias Ontic.Projects.Project
   alias OnticWeb.LinkedAsk
   alias OnticWeb.Peer.Scope
@@ -36,8 +37,22 @@ defmodule OnticWeb.LinkedEvals do
 
   ## The machine that answers
 
-  @doc "The page `params` name, as a link for `domains` may see it."
+  @doc """
+  The page `params` name, as a link for `domains` may see it. The page new is where a change to
+  the text of an `agent` starts (`OnticWeb.Studio.Source.start_from/1`), for a link that sees the
+  whole machine.
+  """
   @spec answer(map(), [:work | :personal]) :: {:ok, map()} | {:error, String.t()}
+  def answer(%{"page" => "new"} = params, domains) do
+    with true <- Scope.whole_machine?(domains),
+         slug when is_binary(slug) <- params["agent"],
+         %{} = from <- Pages.source().start_from(slug) do
+      {:ok, %{"shape" => @shape, "page" => pack(from)}}
+    else
+      _none -> {:error, @gone}
+    end
+  end
+
   def answer(params, domains) do
     seen = seen(Enum.uniq(domains))
     whole? = Scope.whole_machine?(domains)
@@ -116,8 +131,16 @@ defmodule OnticWeb.LinkedEvals do
   answer `protected`, or place, with the machine `name` for the runs. `on` is where the page said
   they run. A step fits one status alone, so one that comes twice starts nothing more. Answers the
   page of the experiment after it.
+
+  A change to the text of an `agent` there has three more: plan, with the texts `today` and
+  `text` and the `task`, which answers the `id` of the plan, and add_folder with a `path` and
+  remove_folder with a `folder`, which answer the page new.
   """
   @spec run(map(), [:work | :personal]) :: {:ok, map()} | {:error, String.t()}
+  def run(%{"agent" => slug} = params, domains) when is_binary(slug) do
+    if Pages.source().start_from(slug), do: draft(params, domains), else: {:error, @gone}
+  end
+
   def run(%{"id" => id} = params, domains) when is_binary(id) do
     with true <- sees?(seen(Enum.uniq(domains)), id),
          %{} = experiment <- Pages.source().experiment(id),
@@ -130,6 +153,26 @@ defmodule OnticWeb.LinkedEvals do
   end
 
   def run(_params, _domains), do: {:error, "Name an experiment, and what to do."}
+
+  defp draft(%{"ask" => "plan", "today" => today, "text" => text, "task" => task} = params, _)
+       when is_binary(today) and is_binary(text) and is_binary(task) do
+    with {:ok, id} <-
+           Pages.source().plan(params["agent"], %{today: today, text: text, task: task}),
+         do: {:ok, %{"id" => id}}
+  end
+
+  defp draft(%{"ask" => "add_folder", "agent" => slug, "path" => "" <> _ = path}, domains) do
+    with {:ok, task} <- Pages.source().add_folder(slug, path),
+         {:ok, page} <- answer(%{"page" => "new", "agent" => slug}, domains),
+         do: {:ok, Map.put(page, "task", task)}
+  end
+
+  defp draft(%{"ask" => "remove_folder", "agent" => slug, "folder" => "" <> _ = id}, domains) do
+    :ok = Pages.source().remove_folder(slug, id)
+    answer(%{"page" => "new", "agent" => slug}, domains)
+  end
+
+  defp draft(_params, _domains), do: {:error, "Name a change, and what to do."}
 
   # A stop spends nothing, so it goes through wherever the runs are.
   defp take(%{"ask" => "step", "step" => "stop"}, %{id: id}),
@@ -158,11 +201,19 @@ defmodule OnticWeb.LinkedEvals do
   @spec machines() :: [{String.t(), String.t() | nil}]
   def machines, do: LinkedAsk.machines("experiments", "experiments", "experiments")
 
+  @doc "Whether the machine `name` lets this one try a change on its agents."
+  @spec changes?(String.t()) :: boolean()
+  def changes?(name),
+    do: get_in(Store.get(name) || %{}, [:snapshot, "capabilities", "eval_changes"]) == true
+
   @doc "One page of the machine `name`, or why there is none."
-  @spec read(String.t(), Pages.action(), map()) :: {:ok, map()} | {:error, String.t()}
+  @spec read(String.t(), Pages.action() | :new, map()) :: {:ok, map()} | {:error, String.t()}
   def read(name, action, params) do
     asked =
-      params |> Map.take(~w(id task n left right)) |> Map.put("page", action) |> Map.to_list()
+      params
+      |> Map.take(~w(id task n left right agent))
+      |> Map.put("page", action)
+      |> Map.to_list()
 
     with {^name, nil} <- List.keyfind(machines(), name, 0),
          {:ok, body} <- LinkedAsk.get(name, @path, asked),
@@ -204,8 +255,33 @@ defmodule OnticWeb.LinkedEvals do
     end
   end
 
+  @doc """
+  Sends one step of a change to the text of an agent on the machine `name`, once. Answers what
+  `run/2` does: the `id` of a plan, or the page `from` with the `task` to pick.
+  """
+  @spec change(String.t(), map()) ::
+          {:ok, String.t()} | {:ok, map(), String.t() | nil} | {:error, String.t()}
+  def change(name, params) do
+    case LinkedAsk.post(name, @path, params, wait: :long) do
+      {:ok, %{"id" => "" <> _ = id}} ->
+        {:ok, id}
+
+      {:ok, body} ->
+        with {:ok, from} <- unpack(body),
+             do: {:ok, from, body["task"]},
+             else: (_other -> {:error, LinkedAsk.undone(name, :late)})
+
+      {:error, why} ->
+        {:error, LinkedAsk.undone(name, why)}
+    end
+  end
+
   @doc "The address of the Studio's pages about `machine`, or about this one for nil."
   @spec base(String.t() | nil) :: String.t()
   def base(nil), do: "/evals"
   def base(machine), do: "/instances/#{machine}/evals"
+
+  @doc "Where a change to the text of the agent `slug` on `machine`, or here for nil, is written."
+  @spec new_path(String.t() | nil, String.t()) :: String.t()
+  def new_path(machine, slug), do: "#{base(machine)}/new?agent=#{URI.encode_www_form(slug)}"
 end
