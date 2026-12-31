@@ -12,6 +12,7 @@ defmodule OnticWeb.PlaceMenuTest do
     only: [await_event: 2, await_status: 2, eventually: 1, eventually: 2, say!: 3]
 
   alias Ontic.{FakeHarness, FleetStub, Projects, Runtime, Threads, ToolsHelpers}
+  alias Ontic.Fleet.Store
   alias Ontic.Threads.Place
 
   setup :register_and_log_in_owner
@@ -256,6 +257,30 @@ defmodule OnticWeb.PlaceMenuTest do
     assert eventually(fn ->
              has_element?(view, "#place-gone[href='/instances/annex/chat/#{leave.move}']")
            end)
+  end
+
+  @tag spec: "ontic.web.threads.req.place_button"
+  test "a machine that only connects here is named, with where the thread moves from", %{
+    conn: conn,
+    thread: thread
+  } do
+    FleetStub.use_stub!()
+
+    for name <- ~w(annex attic),
+        do: FleetStub.peer!(name, %{they_connect: true, enabled: false})
+
+    Store.update("annex", &Store.on_line(&1, true))
+
+    id = start!(thread, "hello")
+    await_status(id, :idle)
+    view = page(conn, thread)
+    open(view)
+
+    for name <- ~w(annex attic) do
+      assert has_element?(view, "#place-machine-#{name}[disabled]", name)
+      refute has_element?(view, "#place-machine-#{name}", "Cannot be reached now")
+      assert has_element?(view, "#place-connects-#{name}", "in the Ontic of #{name}.")
+    end
   end
 
   # A page that reads the thread before the commit sees the old state, and hears nothing more.

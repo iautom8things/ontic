@@ -279,14 +279,20 @@ defmodule OnticWeb.PlaceMenu do
 
   defp go(%{assigns: %{pick: pick}} = socket), do: ask(socket, "place_go", pick)
 
-  # Every linked machine, the thread's own first. One out of reach says so.
+  # Every linked machine, the thread's own first. One out of reach says so, and so does one that
+  # only connects to this machine: a move goes over a link that this machine opens.
   defp machines(own) do
-    here = %{name: Ontic.Instances.name(), reached?: true}
+    here = %{name: Ontic.Instances.name(), reached?: true, connects?: false}
 
     peers =
       for peer <- Store.list(),
-          Store.opens?(peer),
-          do: %{name: peer.name, reached?: not Fleet.down?(peer)}
+          connects? <- [Ontic.Instances.connects?(peer)],
+          connects? or Store.opens?(peer),
+          do: %{
+            name: peer.name,
+            reached?: not connects? and not Fleet.down?(peer),
+            connects?: connects?
+          }
 
     Enum.sort_by([here | peers], &(&1.name != own))
   end
@@ -565,7 +571,10 @@ defmodule OnticWeb.PlaceMenu do
     >
       <.icon name="hero-server-stack-mini" class="size-4 shrink-0 text-icon" />
       <span class="min-w-0 truncate">{machine.name}</span>
-      <span :if={not machine.reached?} class="shrink-0 font-normal text-graphite">
+      <span
+        :if={not machine.reached? and not machine.connects?}
+        class="shrink-0 font-normal text-graphite"
+      >
         Cannot be reached now
       </span>
       <.icon
@@ -574,6 +583,14 @@ defmodule OnticWeb.PlaceMenu do
         class="ml-auto size-4 shrink-0 text-icon"
       />
     </.choice>
+    <p
+      :for={machine <- @machines}
+      :if={machine.connects?}
+      id={"place-connects-" <> machine.name}
+      class="px-2.5 pb-1 text-meta text-pretty text-graphite"
+    >
+      {machine.name} connects to this machine, not the other way round. To move a thread to or from it, open the thread in the Ontic of {machine.name}.
+    </p>
     """
   end
 
