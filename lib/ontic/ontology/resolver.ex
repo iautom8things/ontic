@@ -362,7 +362,7 @@ defmodule Ontic.Ontology.Resolver do
     end)
   end
 
-  def dependents(project, id) do
+  def dependents(project, id, only \\ nil) do
     ids = Projects.node_ids(project)
 
     from([fact: f, subject: s, object: o] in Ontology.project_history_query(project.domain),
@@ -377,6 +377,7 @@ defmodule Ontic.Ontology.Resolver do
       select: {f.ref, s.name},
       limit: 12
     )
+    |> Ontology.of_domain(only)
     |> Repo.all()
   end
 end

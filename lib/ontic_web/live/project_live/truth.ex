@@ -2,7 +2,8 @@ defmodule OnticWeb.ProjectLive.Truth do
   @moduledoc """
   Project facts at a recorded time, and how they differ from today. The parts that a project on a
   linked machine has too (ontic.web.project.req.linked_truth) are `compare/1`, `health/1`,
-  `filter/1` and `heading/1`.
+  `filter/1`,
+  `impact/1` and `heading/1`.
   """
   use OnticWeb, :html
   import OnticWeb.FactComponents
@@ -216,41 +217,52 @@ defmodule OnticWeb.ProjectLive.Truth do
           </div>
         </.row_menus>
       </section>
-      <section :if={is_nil(@truth.at)} id="decision-impact" class="space-y-2 wrap-anywhere">
-        <.button
-          :for={{ref, name} <- @truth.revisions}
-          id={"impact-" <> ref}
-          intent={:secondary}
-          size="sm"
-          phx-click="scan-impact"
-          phx-value-ref={ref}
-          disabled={@truth.impact == :loading}
-        >
-          Check impact of {name}
-        </.button>
-        <div aria-live="polite" class="space-y-2">
-          <p :if={@truth.impact == :loading}>Checking decisions and sources…</p>
-          <.refusal :if={@truth.impact == :stale} id="impact-stale">
-            Reload the current decisions and try again.
-          </.refusal>
-          <%= if is_map(@truth.impact) do %>
-            <h3 class="text-body font-semibold">Will change</h3>
-            <p :if={@truth.impact.will == []}>No verified changes.</p>
-            <p :for={binding <- @truth.impact.will}>{binding}</p>
-            <h3 class="text-body font-semibold">May need updating</h3>
-            <p :if={@truth.impact.may == []}>No conflicting passages found.</p>
-            <p :if={@truth.impact.may != []}>{@truth.impact.reason}</p>
-            <div :for={{source, line, passage} <- @truth.impact.may}>
-              <p class="text-meta text-ink-2">{source}:{line}</p>
-              <blockquote class="whitespace-pre-wrap">{passage}</blockquote>
-            </div>
-            <h3 class="text-body font-semibold">Could not check</h3>
-            <p :if={@truth.impact.missing == []}>All selected sources were available.</p>
-            <p :for={source <- @truth.impact.missing}>{source}</p>
-          <% end %>
-        </div>
-      </section>
+      <.impact :if={is_nil(@truth.at)} revisions={@truth.revisions} impact={@truth.impact} />
     </div>
+    """
+  end
+
+  attr :revisions, :list, required: true, doc: "the changed decisions, as {ref, name}"
+  attr :impact, :any, required: true, doc: "nil, :loading, :stale, a report, or why there is none"
+
+  @doc "What a changed decision affects, once the owner asks for one."
+  def impact(assigns) do
+    ~H"""
+    <section id="decision-impact" class="space-y-2 wrap-anywhere">
+      <.button
+        :for={{ref, name} <- @revisions}
+        id={"impact-" <> ref}
+        intent={:secondary}
+        size="sm"
+        phx-click="scan-impact"
+        phx-value-ref={ref}
+        disabled={@impact == :loading}
+      >
+        Check impact of {name}
+      </.button>
+      <div aria-live="polite" class="space-y-2">
+        <p :if={@impact == :loading}>Checking decisions and sources…</p>
+        <.refusal :if={@impact == :stale} id="impact-stale">
+          Reload the current decisions and try again.
+        </.refusal>
+        <.refusal :if={is_binary(@impact)} id="impact-silent">{@impact}</.refusal>
+        <%= if is_map(@impact) do %>
+          <h3 class="text-body font-semibold">Will change</h3>
+          <p :if={@impact.will == []}>No verified changes.</p>
+          <p :for={binding <- @impact.will}>{binding}</p>
+          <h3 class="text-body font-semibold">May need updating</h3>
+          <p :if={@impact.may == []}>No conflicting passages found.</p>
+          <p :if={@impact.may != []}>{@impact.reason}</p>
+          <div :for={{source, line, passage} <- @impact.may}>
+            <p class="text-meta text-ink-2">{source}:{line}</p>
+            <blockquote class="whitespace-pre-wrap">{passage}</blockquote>
+          </div>
+          <h3 class="text-body font-semibold">Could not check</h3>
+          <p :if={@impact.missing == []}>All selected sources were available.</p>
+          <p :for={source <- @impact.missing}>{source}</p>
+        <% end %>
+      </div>
+    </section>
     """
   end
 

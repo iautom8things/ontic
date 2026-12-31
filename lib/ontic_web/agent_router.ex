@@ -403,6 +403,8 @@ defmodule OnticWeb.AgentRouter do
     get "/timeline", ProjectController, :timeline, log: false
     get "/truth", ProjectController, :truth, log: false
     get "/list", ProjectController, :list, log: false
+    get "/impact", ProjectController, :impact, log: false
+    post "/decisions", ProjectController, :decide, log: false
     get "/fact", ProjectController, :fact, log: false
   end
 

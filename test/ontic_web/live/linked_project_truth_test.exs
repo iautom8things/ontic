@@ -49,6 +49,27 @@ defmodule OnticWeb.LinkedProjectTruthTest do
     json |> Jason.encode!() |> Jason.decode!() |> elsewhere()
   end
 
+  defp said(project, "impact", params) do
+    case LinkedTruth.answer_impact(project.slug, params["ref"], [:work]) do
+      {:ok, json} -> json |> Jason.encode!() |> Jason.decode!()
+      {:error, why} -> {422, %{"error" => why}}
+    end
+  end
+
+  defp said(project, "decisions", params) do
+    case LinkedTruth.add(project.slug, params, [:work]) do
+      {:ok, json} -> elsewhere(json)
+      {:error, why} -> {422, %{"error" => why}}
+    end
+  end
+
+  defp said(_project, "memory", %{"id" => "f" <> id} = params) do
+    case LinkedMemory.run(%{params | "id" => "0" <> id}, [:work]) do
+      {:ok, %{change: change}} -> %{"change" => change}
+      {:error, why} -> {422, %{"error" => why}}
+    end
+  end
+
   defp said(project, "fact", params) do
     case LinkedTruth.answer_fact(project.slug, params["ref"], [:work]) do
       {:ok, json} -> json |> Jason.encode!() |> Jason.decode!() |> elsewhere()
@@ -56,7 +77,8 @@ defmodule OnticWeb.LinkedProjectTruthTest do
     end
   end
 
-  defp elsewhere(%{"id" => "" <> _} = json), do: %{json | "id" => Ecto.UUID.generate()}
+  # Another id, from which the test finds the fact again when a tap comes in.
+  defp elsewhere(%{"id" => "0" <> id} = json), do: %{json | "id" => "f" <> id}
 
   defp elsewhere(%{"rows" => rows, "links" => links} = json) do
     %{json | "rows" => Enum.map(rows, &elsewhere/1), "links" => Enum.map(links, &elsewhere/1)}
@@ -70,7 +92,10 @@ defmodule OnticWeb.LinkedProjectTruthTest do
     test = self()
     project = %{"slug" => "harbour", "name" => "Harbour", "domain" => "work", "lead" => nil}
     project = Map.merge(project, opts[:project] || %{})
-    caps = opts[:caps] || ~w(project_facts project_truth project_fact project_list)
+
+    caps =
+      opts[:caps] ||
+        ~w(memory project_facts project_truth project_fact project_list project_impact)
 
     snapshot =
       Map.merge(FleetStub.snapshot(), %{
@@ -88,19 +113,27 @@ defmodule OnticWeb.LinkedProjectTruthTest do
         @at <> "facts" ->
           Req.Test.json(conn, %{"rows" => [], "next" => nil})
 
-        @at <> part when part in ~w(truth fact list) ->
+        @at <> part when part in ~w(truth fact list impact) ->
           send(test, {:asked, part, conn.query_params})
+          reply(conn, answer.(part, conn.query_params))
 
-          case answer.(part, conn.query_params) do
-            {status, body} -> conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
-            body -> Req.Test.json(conn, body)
-          end
+        "/peer/v1/operator/" <> path when path in ["memory", "projects/harbour/decisions"] ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+          params = Jason.decode!(body)
+          part = Path.basename(path)
+          send(test, {:asked, part, params})
+          reply(conn, answer.(part, params))
 
         _other ->
           conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"error" => "not found"})
       end
     end)
   end
+
+  defp reply(conn, {status, body}),
+    do: conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
+
+  defp reply(conn, body), do: Req.Test.json(conn, body)
 
   defp settle(view), do: for(_read <- 1..4, do: render_async(view))
 
@@ -259,6 +292,123 @@ defmodule OnticWeb.LinkedProjectTruthTest do
     render_patch(view, @page <> "?tab=timeline&fact=f-none")
     settle(view)
     assert has_element?(view, "#fact-gone", "annex does not show this fact here.")
+  end
+
+  @tag spec: "ontic.web.project.req.linked_decide"
+  test "Confirm and Correct in the panel act there once, and typed text stays", c do
+    {:ok, node} =
+      Ontology.create_node(:owner, %{kind: :note, name: "Tide", project_id: c.project.id})
+
+    about = %{subject_id: node.id, predicate: "note", value: "high", project_id: c.project.id}
+    {:ok, %{fact: tide}} = Ontology.assert(:owner, about)
+    deaf = :atomics.new(1, [])
+
+    annex!(fn part, params ->
+      if part == "memory" and :atomics.get(deaf, 1) == 1,
+        do: {422, %{"error" => "Not now."}},
+        else: said(c.project, part, params)
+    end)
+
+    view = open!(c.conn, @page <> "?tab=timeline&fact=#{tide.ref}")
+    view |> element("#fact-confirm") |> render_click()
+    settle(view)
+    assert_received {:asked, "memory", %{"ask" => "confirm"}}
+    assert has_element?(view, "#fact-said", "Confirmed on annex.")
+    refute has_element?(view, "#fact-confirm")
+    assert Ontic.Repo.reload!(tide).review == :confirmed
+
+    :atomics.put(deaf, 1, 1)
+    view |> element("#fact-correct") |> render_click()
+    view |> form("#correct-form", correction: %{value: "low"}) |> render_submit()
+    settle(view)
+    assert has_element?(view, "#fact-said", "Not now.")
+    assert has_element?(view, "#correct-value[value=low]")
+
+    :atomics.put(deaf, 1, 0)
+    view |> form("#correct-form", correction: %{value: "low"}) |> render_submit()
+    settle(view)
+    assert has_element?(view, "#fact-said", "Corrected on annex.")
+    assert has_element?(view, "#fact-now", "low")
+    refute has_element?(view, "#fact-actions")
+
+    view |> element("#fact-undo") |> render_click()
+    settle(view)
+    assert has_element?(view, "#fact-said", "Undone on annex.")
+    refute has_element?(view, "#fact-now")
+    assert Ontic.Repo.reload!(tide).retired_at == nil
+  end
+
+  @tag spec: "ontic.web.project.req.linked_decide"
+  test "Add decision saves there once, keeps what was typed when refused, and has Undo", c do
+    annex!(&said(c.project, &1, &2))
+    view = open!(c.conn, @page <> "?tab=truth")
+    refute has_element?(view, "#linked-decisions-there")
+    view |> element("#linked-add-decision") |> render_click()
+    typed = %{title: "Lamps", text: "   "}
+    view |> form("#linked-decision-form", decision: typed) |> render_submit()
+    settle(view)
+    assert has_element?(view, "#linked-decision-error", "Write what was decided.")
+    assert has_element?(view, "#linked-decision-topic[value=Lamps]")
+
+    typed = %{title: "Lamps", text: "Lit at dusk"}
+    view |> form("#linked-decision-form", decision: typed) |> render_submit()
+    settle(view)
+    refute has_element?(view, "#linked-decision")
+    assert has_element?(view, "#linked-memory-said", "Added on annex.")
+    current = fn -> for(f <- Ontology.Resolver.agreements(c.project).current, do: f.value) end
+    assert "Lit at dusk" in current.()
+
+    view |> element("#linked-memory-undo") |> render_click()
+    settle(view)
+    refute "Lit at dusk" in current.()
+  end
+
+  @tag :capture_log
+  @tag spec: "ontic.web.project.req.linked_decide"
+  test "a save that breaks off may have been done, so it says where to look first", c do
+    annex!(fn part, params ->
+      answer = said(c.project, part, params)
+      if part in ["decisions", "memory"], do: raise("cut off"), else: answer
+    end)
+
+    view = open!(c.conn, @page <> "?tab=truth")
+    view |> element("#linked-add-decision") |> render_click()
+    typed = %{title: "Lamps", text: "Lit at dusk"}
+    view |> form("#linked-decision-form", decision: typed) |> render_submit()
+    settle(view)
+    assert has_element?(view, "#linked-decision-error", "Look at the list before you try again.")
+    assert has_element?(view, "#linked-decision-topic[value=Lamps]")
+
+    render_patch(view, @page <> "?tab=truth&fact=#{c.gate.ref}")
+    settle(view)
+    view |> element("#fact-retract") |> render_click()
+    settle(view)
+    assert has_element?(view, "#fact-said", "Look at the fact before you try again.")
+  end
+
+  @tag spec: "ontic.web.project.req.linked_decide"
+  test "the check of a change reads as on the project's own page", c do
+    {:ok, _} = Ontology.revise_agreement(:owner, Ontic.Repo.reload!(c.gate), "Opens at seven")
+    annex!(&said(c.project, &1, &2))
+    own = open!(c.conn, "/projects/#{c.project.slug}?tab=truth")
+    view = open!(c.conn, @page <> "?tab=truth")
+
+    for page <- [own, view] do
+      page |> element("#decision-impact button", "Check impact of Gate") |> render_click()
+      settle(page)
+    end
+
+    assert_received {:asked, "impact", _params}
+    assert has_element?(view, "#decision-impact", "Will change")
+    assert words(view, "#decision-impact") == words(own, "#decision-impact")
+  end
+
+  test "an Ontic that takes no decision from here says where they are", c do
+    annex!(fn part, params -> c.project |> said(part, params) |> Map.delete("revisions") end)
+    view = open!(c.conn, @page <> "?tab=truth")
+    refute has_element?(view, "#linked-add-decision")
+    refute has_element?(view, "#decision-impact")
+    assert has_element?(view, "#linked-decisions-there", "are on annex")
   end
 
   test "a refusal clears the page, and silence does not", c do

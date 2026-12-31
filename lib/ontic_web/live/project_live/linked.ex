@@ -23,7 +23,14 @@ defmodule OnticWeb.ProjectLive.Linked do
   import OnticWeb.WorkerComponents, only: [remote_worker_object: 1]
 
   import Phoenix.LiveView,
-    only: [connected?: 1, push_navigate: 2, push_patch: 2, put_flash: 3, start_async: 3]
+    only: [
+      connected?: 1,
+      push_navigate: 2,
+      push_patch: 2,
+      put_flash: 3,
+      send_update: 2,
+      start_async: 3
+    ]
 
   alias Ontic.Fleet.{Pins, Reach, Remote, Store}
   alias Ontic.Projects
@@ -98,6 +105,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        show_ended: false,
        fact: nil,
        review: nil,
+       decide?: false,
        ctx: nil
      )
      |> put()
@@ -150,7 +158,8 @@ defmodule OnticWeb.ProjectLive.Linked do
     edit? = params["edit"] == "true"
 
     socket
-    |> assign(tab: tab, handover: handover, facts_q: q, archived_read?: false, edit?: edit?)
+    |> assign(tab: tab, handover: handover, facts_q: q)
+    |> assign(archived_read?: false, edit?: edit?, decide?: false)
     |> LinkedSources.opened()
     |> assign(fact: with("" <- params["fact"], do: nil))
     |> assign(
@@ -363,6 +372,14 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_event("timeline-earlier", _params, socket),
     do: {:noreply, LinkedTimeline.more(socket)}
 
+  def handle_event("open-decide", _params, socket), do: {:noreply, assign(socket, decide?: true)}
+
+  def handle_event("close-decide", _params, socket),
+    do: {:noreply, assign(socket, decide?: false)}
+
+  def handle_event("scan-impact", %{"ref" => ref}, socket),
+    do: {:noreply, LinkedTruth.scan(socket, ref)}
+
   def handle_event("decision-filter", %{"filter" => view}, socket) do
     truth = LinkedTruth.pick(socket.assigns.truth, %{"view" => view})
     {:noreply, push_patch(socket, to: page_path(socket.assigns, "truth", truth))}
@@ -467,6 +484,9 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_async(:linked_timeline, answer, socket),
     do: {:noreply, LinkedTimeline.answered(socket, answer)}
 
+  def handle_async({:linked_impact, ref}, answer, socket),
+    do: {:noreply, LinkedTruth.scanned(socket, ref, answer)}
+
   def handle_async(:linked_truth, answer, socket),
     do: {:noreply, LinkedTruth.answered(socket, answer)}
 
@@ -557,6 +577,16 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def handle_info({:read_linked_worktrees, _name, kind}, socket),
     do: {:noreply, LinkedWorktrees.read_again(socket, kind)}
+
+  def handle_info({:linked_decision, said}, socket) do
+    send_update(OnticWeb.MemoryLive.Linked, id: "linked-memory", said: said)
+    {:noreply, socket |> assign(decide?: false) |> read_tab()}
+  end
+
+  def handle_info(:linked_fact_changed, socket) do
+    send_update(OnticWeb.MemoryLive.Linked, id: "linked-memory", said: nil)
+    {:noreply, read_tab(socket)}
+  end
 
   def handle_info(:read_linked_project, socket),
     do: {:noreply, socket |> assign(read_soon?: false) |> read()}
@@ -794,10 +824,24 @@ defmodule OnticWeb.ProjectLive.Linked do
         kind={if @tab == "truth", do: "decisions", else: "facts"}
         list={if @tab == "truth", do: @truth.list, else: @review}
         clear={page_path(%{assigns | review: nil}, "overview", @truth)}
+        decides?={LinkedTruth.decides?(@truth)}
         q={@facts_q}
         instance={@instance}
         slug={@slug}
         glyphs={@glyphs}
+      />
+      <Truth.impact
+        :if={@tab == "truth" and @truth.date == nil and LinkedTruth.decides?(@truth)}
+        revisions={LinkedTruth.revisions(@truth)}
+        impact={@truth.impact}
+      />
+      <.live_component
+        :if={@decide? and @own?}
+        module={OnticWeb.ProjectLive.LinkedDecision}
+        id="linked-decide"
+        instance={@instance}
+        slug={@slug}
+        name={@name}
       />
       <LinkedSources.list
         :if={@own? and @tab == "overview" and @review == nil}
@@ -879,6 +923,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   attr :kind, :string, required: true
   attr :list, :string, required: true, doc: "which of them, or nil for all"
   attr :clear, :string, required: true, doc: "the page with all of them"
+  attr :decides?, :boolean, required: true, doc: "whether that machine takes a decision from here"
   attr :q, :string, required: true
   attr :instance, :string, required: true
   attr :slug, :string, required: true
@@ -892,6 +937,15 @@ defmodule OnticWeb.ProjectLive.Linked do
           {title(@kind, @list)}
         </h2>
         <Truth.filter :if={@kind == "decisions"} value={@list} />
+        <.button
+          :if={@kind == "decisions" and @decides?}
+          id="linked-add-decision"
+          intent={:secondary}
+          size="sm"
+          phx-click="open-decide"
+        >
+          <.icon name="hero-plus-mini" class="size-4" /> Add decision
+        </.button>
         <.button
           :if={@kind == "facts" && @list}
           id="linked-facts-all"
@@ -928,7 +982,11 @@ defmodule OnticWeb.ProjectLive.Linked do
         glyphs={@glyphs}
         list={if @list != "current", do: @list}
       />
-      <p :if={@kind == "decisions"} id="linked-decisions-there" class="px-2 text-meta text-graphite">
+      <p
+        :if={@kind == "decisions" and !@decides?}
+        id="linked-decisions-there"
+        class="px-2 text-meta text-graphite"
+      >
         New decisions and the check of what a change affects are on {@instance}.
       </p>
     </section>

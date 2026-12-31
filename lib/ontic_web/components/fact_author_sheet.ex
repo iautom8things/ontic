@@ -172,6 +172,13 @@ defmodule OnticWeb.Components.FactAuthorSheet do
     )
   end
 
+  @doc "Adds a decision of the owner to `project` as the sheet does. An empty `title` is none."
+  @spec decide(Project.t(), String.t(), String.t()) :: {:ok, map()} | {:error, String.t()}
+  def decide(%Project{} = project, title, text) do
+    params = %{"subject_name" => title, "value" => text, "project_id" => project.id}
+    persist(:decision, params, %{projects: [project]})
+  end
+
   defp persist(:decision, params, assigns) do
     title = String.trim(params["subject_name"] || "")
     text = String.trim(params["value"] || "")

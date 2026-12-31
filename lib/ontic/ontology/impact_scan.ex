@@ -4,6 +4,7 @@ defmodule Ontic.Ontology.ImpactScan do
   alias Ontic.{Repo, Secrets}
   alias Ontic.Ontology.{Resolver, RuntimeBinding}
   alias Ontic.Bw.Store
+  alias OnticWeb.Peer.Scope
 
   def changes(%{current: current, history: history}) do
     for old <- history,
@@ -18,8 +19,12 @@ defmodule Ontic.Ontology.ImpactScan do
         do: {new.ref, {old, new}}
   end
 
-  def run(project, ref) do
-    with {old, new} <- changes(Resolver.agreements(project))[ref] do
+  @doc """
+  What the decision `ref` of `project` changes and what still follows the one it replaced. `only`
+  is the one domain of a link: what such a link may not see is left out with no word about it.
+  """
+  def run(project, ref, only \\ nil) do
+    with {old, new} <- changes(Resolver.agreements(project, only))[ref] do
       before = words(old.value)
       now = words(new.value)
       removed = before -- now
@@ -31,7 +36,9 @@ defmodule Ontic.Ontology.ImpactScan do
         |> Enum.sort_by(&String.length/1, :desc)
         |> Enum.take(4)
 
-      sources = documents(project.workdir) ++ tickets(project) ++ threads(project, terms)
+      sources =
+        documents(project.workdir, only) ++ tickets(project) ++ threads(project, terms, only)
+
       {missing, texts} = Enum.split_with(sources, &is_binary/1)
 
       hits =
@@ -52,7 +59,7 @@ defmodule Ontic.Ontology.ImpactScan do
       gaps = if length(hits) > 40, do: ["More than 40 possible matches" | gaps], else: gaps
 
       %{
-        will: bindings(project, old, new),
+        will: bindings(project, old, new, only),
         may: shown,
         missing: Enum.uniq(gaps),
         reason:
@@ -61,7 +68,7 @@ defmodule Ontic.Ontology.ImpactScan do
     end
   end
 
-  defp bindings(project, old, new) do
+  defp bindings(project, old, new, only) do
     bound =
       Repo.all(
         from b in RuntimeBinding,
@@ -72,7 +79,9 @@ defmodule Ontic.Ontology.ImpactScan do
       )
 
     Enum.map(bound, fn {kind, id} -> "#{kind} #{id} is blocked" end) ++
-      Enum.map(Resolver.dependents(project, old.id), fn {_, name} -> "#{name} needs review" end)
+      Enum.map(Resolver.dependents(project, old.id, only), fn {_, name} ->
+        "#{name} needs review"
+      end)
   end
 
   defp words(text) do
@@ -101,6 +110,10 @@ defmodule Ontic.Ontology.ImpactScan do
     |> Enum.chunk_by(fn {line, _} -> String.trim(line) == "" end)
     |> Enum.reject(fn [{line, _} | _] -> String.trim(line) == "" end)
     |> Enum.map(fn [{_, n} | _] = lines -> {n, Enum.map_join(lines, "\n", &elem(&1, 0))} end)
+  end
+
+  defp documents(root, only) do
+    if root == nil or Scope.folder?(only, root), do: documents(root), else: []
   end
 
   defp documents(nil), do: ["No repository folder"]
@@ -178,7 +191,7 @@ defmodule Ontic.Ontology.ImpactScan do
     end
   end
 
-  defp threads(project, terms) do
+  defp threads(project, terms, only) do
     sessions =
       Repo.all(
         from s in Ontic.Sessions.Session,
@@ -188,6 +201,8 @@ defmodule Ontic.Ontology.ImpactScan do
           order_by: [desc: s.inserted_at],
           limit: 21
       )
+
+    sessions = if only, do: Scope.of_domain(sessions, only), else: sessions
 
     skipped = if length(sessions) > 20, do: ["Older conversations"], else: []
     skipped ++ Enum.flat_map(Enum.take(sessions, 20), &search(&1, terms))
