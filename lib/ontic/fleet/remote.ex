@@ -4003,6 +4003,48 @@ defmodule Ontic.Fleet.Remote do
       )
 
   @doc """
+  Reads what the Watch PR sheet offers for a peer: its repositories, and who can wake there for
+  the pull requests of `repo`, `target` among them while it can. A peer that sends
+  `pr_watch_form` among its capabilities has it.
+  """
+  @spec get_watch_form(String.t(), String.t(), String.t()) ::
+          {:ok, %{repos: [map()], targets: [map()]}} | {:error, term()}
+  def get_watch_form(instance, repo, target) do
+    with {:ok, %{"repos" => repos, "targets" => targets}} <-
+           get(instance, "/peer/v1/operator/pr_watches/form",
+             params: [repo: repo, target: target],
+             receive_timeout: @update_ms
+           ) do
+      {:ok,
+       %{
+         repos:
+           for %{"slug" => "" <> slug} = repo <- List.wrap(repos) do
+             %{
+               slug: slug,
+               domain: atom(repo["domain"], [:work, :personal]),
+               project_name: present(repo["project"])
+             }
+           end,
+         targets:
+           for %{"kind" => kind, "ref" => "" <> ref, "name" => "" <> name} = row <-
+                 List.wrap(targets),
+               kind = atom(kind, @pr_target_kinds) do
+             %{
+               value: "#{kind}:#{ref}",
+               label: name,
+               kind_label: present(row["of"]),
+               mark: mark(row["mark"]) || pr_owner_tile(kind),
+               target_kind: kind
+             }
+           end
+       }}
+    else
+      {:ok, _unreadable} -> {:error, :unreadable}
+      error -> error
+    end
+  end
+
+  @doc """
   Asks a peer what the conversations of `keys` do now, by key. An older Ontic has no such page.
   """
   @spec get_doing(String.t(), [String.t()]) :: {:ok, map()} | {:error, term()}

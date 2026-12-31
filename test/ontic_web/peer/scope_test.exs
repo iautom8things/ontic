@@ -970,6 +970,40 @@ defmodule OnticWeb.Peer.ScopeTest do
     end
   end
 
+  @tag spec: "ontic.web.threads.req.linked_watch_form"
+  test "Watch PR offers a link with one domain that domain's repositories and targets", c do
+    {:ok, _} = Projects.update(:owner, c.work.project, %{repo_key: "northwind/oakfield"})
+    # A thread of the work project that goes by the name of the other project's agent.
+    change!(c.work.thread, agent_id: c.personal.agent.id, title: nil)
+
+    read = fn domains, params ->
+      allow!(domains)
+      answer = call(:get, "/peer/v1/operator/pr_watches/form", params)
+      %{"repos" => repos, "targets" => targets} = json_response(answer, 200)
+      {for(r <- repos, do: r["slug"]), Map.new(targets, &{&1["ref"], &1["name"]}), answer}
+    end
+
+    ids = fn world -> [world.agent.id, world.thread.id, world.worker.ticket_ref] end
+    {repos, targets, answer} = read.(["work"], %{})
+    assert repos == ["northwind/oakfield"]
+    for id <- ids.(c.work), do: assert(is_map_key(targets, id))
+    assert targets[c.work.thread.id] == "Thread"
+    refute String.downcase(answer.resp_body) =~ "quillfeather"
+
+    # A repository of the other domain says no more than none.
+    {_repos, _targets, hidden} = read.(["work"], %{"repo" => "owner/quillfeather"})
+    assert hidden.resp_body == answer.resp_body
+
+    {repos, targets, _answer} = read.(["work", "personal"], %{})
+    assert Enum.sort(repos) == ["northwind/oakfield", "owner/quillfeather"]
+    for world <- [c.work, c.personal], id <- ids.(world), do: assert(is_map_key(targets, id))
+    assert targets[c.work.thread.id] == "Quillfeather PM"
+
+    # A worker watches its own project's repository alone.
+    {_repos, targets, _answer} = read.(["work"], %{"repo" => "northwind/other"})
+    refute is_map_key(targets, c.work.worker.ticket_ref)
+  end
+
   @tag spec: "ontic.workers.linked_card"
   test "the card of a worker tells a link with one domain nothing of the other", c do
     {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "personal"}, :personal)

@@ -72,7 +72,14 @@ defmodule OnticWeb.Peer.Scope do
   alias OnticWeb.Peer.{RowController, SchedulesController, SessionController, SettingsController}
   alias OnticWeb.Peer.StudioController
   alias OnticWeb.Peer.{ThreadFilesController, ThreadTabsController, TicketsController}
-  alias OnticWeb.Peer.{TelemetryController, UsageController, WorkerController}
+
+  alias OnticWeb.Peer.{
+    TelemetryController,
+    UsageController,
+    WatchFormController,
+    WorkerController
+  }
+
   alias OnticWeb.ThreadLive.Thread
 
   @outside "Nothing by that name is shared with your machine."
@@ -101,6 +108,7 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :pr_watch_check_now} => :narrowed,
     {OperatorController, :pr_watch_stop} => :narrowed,
     {OperatorController, :pr_watch_start} => :watch,
+    {WatchFormController, :show} => :narrowed,
     {OperatorController, :project_offer} => :narrowed,
     {OperatorController, :project_set_up} => :narrowed,
     {OperatorController, :project_lead} => :narrowed,

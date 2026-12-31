@@ -2033,7 +2033,7 @@ defmodule OnticWeb.Components.PrComponents do
             </p>
           <% else %>
             <.segmented
-              :if={!@sheet[:linked?]}
+              :if={!@sheet[:link_only?]}
               id="watch-pr-mode"
               label="Pull request input"
               value={@mode}
@@ -2105,6 +2105,9 @@ defmodule OnticWeb.Components.PrComponents do
           <% end %>
 
           <div class="grid gap-2 border-t border-line pt-3">
+            <p :if={@sheet[:note]} id="watch-pr-note" class="text-caption text-graphite">
+              {@sheet.note}
+            </p>
             <%= if @sheet.targets != [] do %>
               <.picker
                 id="watch-pr-target"

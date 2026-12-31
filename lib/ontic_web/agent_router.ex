@@ -109,6 +109,7 @@ defmodule OnticWeb.AgentRouter do
     post "/operator/pr_watches/check_now", OperatorController, :pr_watch_check_now
     post "/operator/pr_watches/stop", OperatorController, :pr_watch_stop
     post "/operator/pr_watches/watch", OperatorController, :pr_watch_start, log: false
+    get "/operator/pr_watches/form", WatchFormController, :show, log: false
 
     # Wake triggers and flows of this machine, changed from another one.
     post "/operator/pr_watches/wake_on", EditController, :wake_on

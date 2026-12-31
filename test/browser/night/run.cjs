@@ -2941,6 +2941,37 @@ const checks = [
     await sheet.waitFor({state: "detached"})
     await page.locator("#delegations-bar").waitFor({state: "detached"})
   }})),
+  // The same sheet for a thread here and one there. It starts no watch, which would ask GitHub.
+  ...["desk", "phone"].map(size => ({name: size + " picks a pull request to watch here and on a linked machine", ...(size === "phone" && {size}), async run({page, open}) {
+    for (const [at, title] of [["here", "Refund report off by one cent"], ["there", "Paint for the " + size]]) {
+      await open(title)
+      await page.locator("#thread-more-toggle").click()
+      await page.locator("#thread-watch-pr").click()
+      // A thread here leads to Pull requests, whose button opens the sheet.
+      if (at === "here") {
+        await page.waitForURL(/\/prs/)
+        await page.getByRole("button", {name: "Watch PR", exact: true}).first().click()
+      }
+      await page.locator("#watch-pr-sheet").waitFor()
+      await page.locator("#watch-pr-mode-repo").click()
+      const pick = async (field, text) => {
+        await page.locator("#watch-pr-" + field + "-button").click()
+        const list = page.locator("#watch-pr-" + field + (size === "phone" ? "-sheet" : "-menu"))
+        await list.getByText(text, {exact: true}).first().click()
+        await page.locator("#watch-pr-" + field + "-button").getByText(text, {exact: true}).waitFor()
+      }
+      if (at === "there") must((await page.locator("#watch-pr-target-button").innerText()).includes(title), "This thread is not picked")
+      await pick("repo", "acme/payments-api")
+      await page.locator("#watch-pr-number").fill("52")
+      await page.locator("#watch-pr-note").waitFor({state: "detached"})
+      await pick("target", "Payments API PM")
+      must(await page.locator("#watch-pr-number").inputValue() === "52", "The number is gone " + at)
+      await wait(400)
+      await page.screenshot({path: path.join(proof, size + "-watch-pr-" + at + ".png")})
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      must(wide <= 0, "The sheet scrolls sideways " + at + " by " + wide)
+    }
+  }})),
   // The same worker here and there: its card says and does the same on both.
   ...["desk", "phone"].map(size => ({name: size + " reads the card of a linked worker as one here", ...(size === "phone" && {size}), async run({page, ask, other, go}) {
     const cards = [[ask, "roof-" + size, "/chat/"], [other, "mast-" + size, "/instances/buildbox/chat/"]]
