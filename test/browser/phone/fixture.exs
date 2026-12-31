@@ -94,7 +94,7 @@ defmodule Ontic.PhoneProbes do
       "seed-workbench-rail" => fn -> seed_wave21("rope-walk", %{pace: true}) end,
       "seed-card-chat" => &seed_card_chat/0,
       "seed-workbench-place" => fn -> seed_wave21("sail-loft", %{pace: true}) end,
-      "seed-machine-section" => fn -> seed_wave21("lamp-room") end,
+      "seed-machine-section" => fn -> Agents.get("lamp-room") || seed_wave21("lamp-room") end,
       # sparebox sends its last 10 minutes, over a link for both domains or for work alone.
       "sparebox-history" => fn -> sparebox_link([:work, :personal]) end,
       "sparebox-history-work" => fn -> sparebox_link([:work]) end,
@@ -104,6 +104,15 @@ defmodule Ontic.PhoneProbes do
       "machine-trouble" => fn -> seed_meters(:trouble) end,
       "machine-missing" => fn -> seed_meters(:missing) end,
       "machine-first" => fn -> seed_meters(:first) end,
+      # This machine at a load, in times its cores.
+      "load-1.5" => fn -> seed_load(1.5) end,
+      "load-2.5" => fn -> seed_load(2.5) end,
+      "load-3.4" => fn -> seed_load(3.4) end,
+      "load-back" => fn ->
+        :sys.replace_state(Ontic.Ops.HostLoad, &%{&1 | reader: fn -> nil end})
+        Ontic.Ops.HostLoad.tick()
+        seed_meters(:calm)
+      end,
       # Busy since a column at the left end, and since one at the right end.
       "machine-busy-early" => fn -> seed_meters({:since, 7}) end,
       "machine-busy-late" => fn -> seed_meters({:since, 37}) end,
@@ -3680,6 +3689,14 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
+  # The sidebar reads the load by itself, and a new state stands after two readings.
+  defp seed_load(times) do
+    read = fn -> {times * 16, times * 14, times * 9} end
+    :sys.replace_state(Ontic.Ops.HostLoad, &%{&1 | reader: read, cores: 16})
+    for _twice <- 1..2, do: Ontic.Ops.HostLoad.tick()
+    seed_meters({:load, times})
+  end
+
   # The machine in its column `i` of 40.
   defp machine_at(kind, i) do
     gib = 2 ** 30
@@ -3716,7 +3733,7 @@ defmodule Ontic.PhoneProbes do
     busy = %{
       calm
       | cpu: 0.09 + wobble + (busy_agents |> Enum.map(&elem(&1, 1)) |> Enum.sum()),
-        load: grown.(0.41, 0.87, 15, 22),
+        load: grown.(1.41, 2.62, 15, 22),
         memory: memory.(grown.(19.6, 23.4, 13, 20), grown.(13.6, 17.3, 13, 20)),
         agents: at_work(busy_agents)
     }
@@ -3732,7 +3749,10 @@ defmodule Ontic.PhoneProbes do
         %{busy | agents: if(i > 34, do: busy.agents)}
 
       {:since, first} ->
-        %{calm | cpu: if(i < first, do: 0.3, else: 0.8)}
+        if i < first, do: calm, else: %{calm | cpu: 0.8, load: 2.4}
+
+      {:load, load} ->
+        %{calm | cpu: 0.75 + wobble, load: load}
 
       :missing ->
         %{calm | memory: %{}}

@@ -45,16 +45,29 @@ defmodule OnticWeb.Components.HostTelemetry do
       <.word said={@said} tone={@view.tone} small />
       <span class="ml-auto flex gap-x-3 text-graphite tabular-nums">
         <span
-          :for={{key, label} <- [cpu: "CPU", memory: "Memory", disk: "Disk"]}
-          :if={key != :disk or @tones.disk != :quiet}
+          :for={{key, label, figure} <- brief(@view, @figures, @tones)}
           class={!@view.away? && brief_tone(@tones[key])}
           data-part={key}
         >
-          {label} {MachineView.percent(@figures[key].share)}
+          {label} {figure}
         </span>
       </span>
     </.link>
     """
+  end
+
+  # What makes the machine busy stands there: its load, not how full its CPU is.
+  defp brief(view, figures, tones) do
+    %{load: load} = hd(view.columns)
+    share = &MachineView.percent(figures[&1].share)
+
+    cpu =
+      if tones.cpu != :quiet and load != nil and not view.away?,
+        do: {:cpu, "Load", MachineView.times(load)},
+        else: {:cpu, "CPU", share.(:cpu)}
+
+    disk = if tones.disk != :quiet, do: [{:disk, "Disk", share.(:disk)}], else: []
+    [cpu, {:memory, "Memory", share.(:memory)} | disk]
   end
 
   attr :id, :string, required: true

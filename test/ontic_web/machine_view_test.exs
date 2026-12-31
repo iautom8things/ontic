@@ -5,7 +5,7 @@ defmodule OnticWeb.MachineViewTest do
   @moduletag :web_platform
   @moduletag spec: "ontic.web.shell.req.machine_section"
 
-  alias Ontic.Ops.HostTelemetry
+  alias Ontic.Ops.{HostLoad, HostTelemetry}
   alias Ontic.Ops.HostTelemetry.History
   alias Ontic.Stamp
   alias OnticWeb.MachineView
@@ -22,7 +22,7 @@ defmodule OnticWeb.MachineViewTest do
         {load, values} = Map.pop(values, :load, 0.5)
         base = %{cpu: 0.2, cores: 16, memory_total: 64 * @gib, memory_free: 40 * @gib}
         reading = HostTelemetry.unknown() |> Map.merge(base) |> Map.merge(values)
-        load = %{ratio: load, band: if(load >= 1, do: :hot, else: :calm)}
+        load = %{ratio: load, band: HostLoad.band(load)}
         working = agents && Enum.map(agents, &agent/1)
         History.add(history, @start + i, reading, working, 15_000, load)
     end
@@ -41,12 +41,12 @@ defmodule OnticWeb.MachineViewTest do
 
   describe "the word for the machine" do
     test "is busy since the first raised column, and names who takes the most" do
-      busy = %{cpu: 0.8, agents: [{"a", 0.5, 1}, {"b", 0.1, 2}]}
+      busy = %{cpu: 0.8, load: 2.5, agents: [{"a", 0.5, 1}, {"b", 0.1, 2}]}
       view = MachineView.new(history(times(%{}, 4) ++ times(busy, 9)))
       assert %{tone: :ink, part: :cpu, by: :cpu, since: since} = view
       assert since == @start + 4
       assert %{word: "Busy", for: "for 2 min"} = said = MachineView.verdict(view)
-      assert says(said) == "Nothing waits. LEAD takes the most, 50%."
+      assert says(said) == "The load is 2.50×. LEAD takes the most, 50%."
       assert view.lead.name == "A"
       assert %{since: %{says: "busy since " <> at}} = MachineView.json(view, nil, MapSet.new())
       assert at == clock(4)
@@ -54,7 +54,7 @@ defmodule OnticWeb.MachineViewTest do
 
     test "changes only after a full column, in both directions" do
       tone = &MachineView.new(history(&1)).tone
-      {calm, busy, waits} = {%{}, %{cpu: 0.8}, %{cpu: 0.95, load: 1.5}}
+      {calm, busy, waits} = {%{}, %{memory_free: 8 * @gib}, %{memory_stall: 20.0}}
       assert tone.([calm, calm, busy]) == :quiet
       assert tone.([calm, busy, busy]) == :ink
       assert tone.([busy, busy, calm]) == :ink
@@ -66,10 +66,30 @@ defmodule OnticWeb.MachineViewTest do
       assert tone.([busy, busy, nil, calm]) == :quiet
     end
 
+    test "goes by the load alone, as the sidebar does, and says why" do
+      said = fn load, cpu ->
+        view = MachineView.new(history([%{}, %{load: load, cpu: cpu}]))
+        {view.tone, MachineView.brief(view).word, says(MachineView.verdict(view))}
+      end
+
+      assert said.(0.5, 0.3) == {:quiet, "Calm", "Nothing is near its limit."}
+      fine = &"The load is #{&1}. Below 2× nothing waits long."
+      assert said.(1.5, 0.99) == {:quiet, "Calm", fine.("1.50×")}
+      assert said.(1.996, 0.75) == {:quiet, "Calm", fine.("1.99×")}
+      assert said.(0.9, 0.95) == {:quiet, "Calm", fine.("0.90×")}
+      # The machine held this state itself, so it stands from its first column on.
+      assert said.(2.5, 0.4) == {:ink, "Busy", "The load is 2.50×. "}
+      assert said.(3.4, 0.4) == {:stuck, "Waits for the CPU", "The load is 3.40×. "}
+
+      full = %{memory_free: (6.4 * @gib) |> round()}
+      full = MachineView.new(history([%{}, full, full]))
+      assert %{word: "Busy", says: ["Memory is 90% full. "]} = MachineView.verdict(full)
+    end
+
     test "says for how long only when its begin is known" do
-      assert %{since: nil} = view = MachineView.new(history(times(%{cpu: 0.8}, 5)))
+      assert %{since: nil} = view = MachineView.new(history(times(%{load: 2.5}, 5)))
       assert MachineView.verdict(view).for == nil
-      assert %{since: nil} = MachineView.new(history([%{}, nil] ++ times(%{cpu: 0.8}, 3)))
+      assert %{since: nil} = MachineView.new(history([%{}, nil] ++ times(%{load: 2.5}, 3)))
     end
 
     test "in trouble names what is short, and whose memory grew since when" do
@@ -145,7 +165,7 @@ defmodule OnticWeb.MachineViewTest do
   end
 
   test "who may not be named is in others, with no name, no id and no count" do
-    both = %{cpu: 0.8, agents: [{"seen", 0.1, 1}, {"hidden", 0.4, 3, :personal}]}
+    both = %{cpu: 0.8, load: 2.5, agents: [{"seen", 0.1, 1}, {"hidden", 0.4, 3, :personal}]}
     opts = [shows?: &(&1 == :work), whole?: false]
     view = MachineView.new(history([%{}] ++ times(both, 3)), opts)
 
@@ -153,7 +173,7 @@ defmodule OnticWeb.MachineViewTest do
     assert_in_delta view.others.took, 0.4, 0.001
     assert_in_delta view.rest, 0.3, 0.001
     # Another one takes more, so nobody is said to take the most.
-    assert says(MachineView.verdict(view)) == "Nothing waits. "
+    assert says(MachineView.verdict(view)) == "The load is 2.50×. "
 
     # Where work waits the sentence says so without them.
     short = Map.merge(both, %{memory_free: 2 * @gib, memory_stall: 20.0})
@@ -177,15 +197,17 @@ defmodule OnticWeb.MachineViewTest do
 
   test "over a link for one domain the rest may hide somebody, so one leads only above it" do
     view = fn cpu, memory ->
-      column = %{cpu: 0.8, agents: [{"a", cpu, memory}, {"b", 0.1, 1}]}
+      column = %{cpu: 0.8, load: 2.5, agents: [{"a", cpu, memory}, {"b", 0.1, 1}]}
       one = %{history([%{}] ++ times(column, 3)) | domains: [:work]}
       MachineView.new(one, whole?: false)
     end
 
     # The rest takes 30%, then 50%.
-    assert says(MachineView.verdict(view.(0.4, 1))) == "Nothing waits. LEAD takes the most, 40%."
+    assert says(MachineView.verdict(view.(0.4, 1))) ==
+             "The load is 2.50×. LEAD takes the most, 40%."
+
     below = view.(0.2, 1)
-    assert says(MachineView.verdict(below)) == "Nothing waits. "
+    assert says(MachineView.verdict(below)) == "The load is 2.50×. "
     assert_in_delta below.rest, 0.5, 0.001
     assert_in_delta below.others.took, 0.1, 0.001
 

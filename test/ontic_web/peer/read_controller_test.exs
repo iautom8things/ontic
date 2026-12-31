@@ -705,13 +705,13 @@ defmodule OnticWeb.Peer.ReadControllerTest do
         {:host_load_changed, HostLoad.snapshot({&1, 1.0, 1.0}, 10)}
       )
 
-    load.(12.0)
+    load.(32.0)
     assert_receive {:flush_timer, ^pid, :peer_flush, 200}
     send(pid, :peer_flush)
     assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
 
-    load.(12.5)
-    load.(13.0)
+    load.(32.5)
+    load.(33.0)
     send(pid, {:outbox_queued, "annex"})
     assert_receive {:fleet_stream, 1, "event: outbox\ndata: {}\n\n"}
     refute_received {:flush_timer, _, _, _}
@@ -1015,9 +1015,9 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert_receive {:fleet_stream, 1, "event: ready\ndata: {}\n\n"}
     pid = stream.pid
 
-    send(pid, {:host_load_changed, HostLoad.snapshot({12.0, 1.0, 1.0}, 10)})
+    send(pid, {:host_load_changed, HostLoad.snapshot({32.0, 1.0, 1.0}, 10)})
     assert_receive {:fleet_stream, 1, "event: load\ndata: " <> data}
-    assert %{"host_load" => %{"band" => _}, "capacity" => _} = Jason.decode!(data)
+    assert %{"host_load" => %{"state" => _}, "capacity" => _} = Jason.decode!(data)
 
     # How full this machine is goes along with the load, and a linked one's stays here.
     fills! = memory!()
@@ -1031,7 +1031,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
     # One that reads as before wakes nobody there. The next one that moved goes out.
     fills!.(0.42)
-    send(pid, {:host_load_changed, HostLoad.snapshot({12.5, 1.0, 1.0}, 10)})
+    send(pid, {:host_load_changed, HostLoad.snapshot({32.5, 1.0, 1.0}, 10)})
     send(pid, :peer_load)
     send(pid, {:outbox_queued, "annex"})
     assert_receive {:fleet_stream, 1, "event: outbox\ndata: {}\n\n"}
@@ -1071,7 +1071,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
   @tag spec: "ontic.access.req.peer_read_api"
   test "the snapshot carries this machine's CPU load" do
-    assert %{"load1" => nil, "cores" => cores, "band" => "unknown"} =
+    assert %{"load1" => nil, "cores" => cores, "state" => "unknown"} =
              json_response(read("/peer/v1/snapshot"), 200)["host_load"]
 
     assert cores > 0

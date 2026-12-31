@@ -17,9 +17,10 @@ defmodule OnticWeb.MachineStrip do
   On the phone `folded/1` keeps the lines behind one, so the threads start on
   the first screen. In the rail `fold_button/1` puts them all away.
 
-  The gauge runs from 0 to 2 times the core count with a tick at 1, on every
-  machine alike, so two bars compare at a glance. Load is the run queue against
-  the cores, never a CPU percentage, so it can pass 1.
+  The gauge runs from 0 to 3 times the core count with a tick at 2, on every
+  machine alike, so two bars compare at a glance: past the tick the machine is
+  busy, and a full bar means that work waits (`Ontic.Ops.HostLoad.band/1`). Load
+  is the run queue against the cores, never a CPU percentage, so it can pass 1.
 
   Under a domain focus a machine that serves only the other domain leaves the
   strip, unless it needs a look: one out of reach, without its database, or with an
@@ -481,11 +482,16 @@ defmodule OnticWeb.MachineStrip do
     <span aria-hidden="true" class={["relative block rounded-full bg-line-strong", @class]} data-gauge>
       <span
         class={["absolute inset-y-0 left-0 rounded-full", fill(@load.band)]}
-        style={"width: #{min(Float.round(@load.ratio * 50, 1), 100.0)}%"}
+        style={"width: #{along(@load.ratio)}%"}
         data-fill
       >
       </span>
-      <span class="absolute -inset-y-0.5 left-1/2 w-0.5 -translate-x-1/2 bg-edge" data-one></span>
+      <span
+        class="absolute -inset-y-0.5 w-0.5 -translate-x-1/2 bg-edge"
+        style={"left: #{along(elem(HostLoad.limits(), 0))}%"}
+        data-tick
+      >
+      </span>
     </span>
     """
   end
@@ -544,8 +550,12 @@ defmodule OnticWeb.MachineStrip do
       <.gauge load={@machine.load} class="h-2" />
       <div class="relative flex justify-between text-caption text-graphite tabular-nums">
         <span>0</span>
-        <span class="absolute left-1/2 -translate-x-1/2">1×</span>
-        <span>2×</span>
+        <span
+          class="absolute -translate-x-1/2"
+          style={"left: #{along(elem(HostLoad.limits(), 0))}%"}
+          phx-no-format
+        >{limit(0)}</span>
+        <span>{limit(1)}</span>
       </div>
     </div>
     <div :if={known?(@machine.load)} class="grid gap-2">
@@ -598,6 +608,14 @@ defmodule OnticWeb.MachineStrip do
 
   defp known?(load), do: load != nil and load.load1 != nil
 
+  # How far along the bar a load stands, which is full where work waits.
+  defp along(ratio) do
+    {_busy, waits} = HostLoad.limits()
+    min(Float.round(ratio / waits * 100, 1), 100.0)
+  end
+
+  defp limit(n), do: "#{HostLoad.limits() |> elem(n) |> round()}×"
+
   defp tone(%{band: :hot}), do: "text-stuck-ink"
   defp tone(%{band: :warm}), do: "text-ink"
   defp tone(_calm), do: "text-graphite"
@@ -606,7 +624,7 @@ defmodule OnticWeb.MachineStrip do
   defp fill(:warm), do: "bg-ink"
   defp fill(_calm), do: "bg-graphite"
 
-  # Cut, not rounded: 0.996 reads 0.99 in the warm band, never 1.00.
+  # Cut, not rounded: 1.996 reads 1.99 in the calm band, never 2.00.
   defp times(%{ratio: ratio}), do: decimals(trunc(Float.round(ratio * 100, 6)) / 100)
 
   defp spoken(load) do

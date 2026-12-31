@@ -953,7 +953,7 @@ defmodule OnticWeb.RailInboxTest do
   describe "the machine strip" do
     @tag spec: "ontic.web.shell.req.machine_strip"
     test "counts what each online machine runs, hides zeros and folds the ones out of reach" do
-      load = HostLoad.snapshot({9.0, 1.0, 1.0}, 10)
+      load = HostLoad.snapshot({21.0, 1.0, 1.0}, 10)
 
       rows = [
         row("pm", :idle),
@@ -997,20 +997,21 @@ defmodule OnticWeb.RailInboxTest do
       refute found?.("##{MachineStrip.dom_id("m", :pick, here.name)} [data-blocked]")
       assert text.("#m-pick-annex [data-blocked]") =~ "1 waiting"
       assert found?.("#m-pick-annex[aria-pressed=true]")
-      assert text.("##{MachineStrip.dom_id("m", :load, here.name)} [data-load=warm]") =~ "0.90×"
+      assert text.("##{MachineStrip.dom_id("m", :load, here.name)} [data-load=warm]") =~ "2.10×"
       assert text.("#m-load-annex [data-load=unknown]") =~ "–"
       assert found?.("#m-offline[href='/instances']")
       assert text.("#m-offline") =~ "depot is offline"
     end
 
     @tag spec: "ontic.web.shell.req.machine_strip"
-    test "the gauge runs from 0 to 2 times the cores, and its figure keeps going past that" do
+    test "the gauge runs from 0 to 3 times the cores, and its figure keeps going past that" do
       for {load1, band, figure, width, spoken} <- [
-            {4.2, "calm", "0.42×", "21.0%", "0.42 times core count"},
-            {9.96, "warm", "0.99×", "49.8%", "0.99 times core count"},
-            {10.0, "hot", "1.00×", "50.0%", "1 times core count"},
-            {18.0, "hot", "1.80×", "90.0%", "1.8 times core count"},
-            {24.6, "hot", "2.46×", "100.0%", "2.46 times core count"}
+            {4.2, "calm", "0.42×", "14.0%", "0.42 times core count"},
+            {15.0, "calm", "1.50×", "50.0%", "1.5 times core count"},
+            {19.96, "calm", "1.99×", "66.5%", "1.99 times core count"},
+            {20.0, "warm", "2.00×", "66.7%", "2 times core count"},
+            {30.0, "hot", "3.00×", "100.0%", "3 times core count"},
+            {34.6, "hot", "3.46×", "100.0%", "3.46 times core count"}
           ] do
         doc = strip([], HostLoad.snapshot({load1, 1.0, 1.0}, 10))
         gauge = LazyHTML.query(doc, "##{MachineStrip.dom_id("m", :load, Ontic.Instances.name())}")
@@ -1021,7 +1022,9 @@ defmodule OnticWeb.RailInboxTest do
                  "width: #{width}"
                ]
 
-        assert Enum.count(LazyHTML.query(gauge, "[data-one]")) == 1
+        assert LazyHTML.attribute(LazyHTML.query(gauge, "[data-tick]"), "style") == [
+                 "left: 66.7%"
+               ]
 
         assert LazyHTML.attribute(gauge, "aria-label") ==
                  ["Show #{Ontic.Instances.name()} load, #{spoken}"]
@@ -1260,7 +1263,7 @@ defmodule OnticWeb.RailInboxTest do
       ToolsHelpers.seed!()
       FleetStub.use_stub!()
       FleetStub.online!("annex", FleetStub.snapshot())
-      load = %{"load1" => 12.5, "load5" => 1.0, "load15" => 1.0, "cores" => 10}
+      load = %{"load1" => 32.5, "load5" => 1.0, "load15" => 1.0, "cores" => 10}
 
       for {path, prefix} <- [{"/workers", "rail"}, {"/threads", "threads"}] do
         Ontic.Fleet.Store.update(
@@ -1275,12 +1278,12 @@ defmodule OnticWeb.RailInboxTest do
         Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["host_load"], load))
         send(view.pid, {:fleet_changed, "annex", :load})
         _ = render(view)
-        assert has_element?(view, gauge, "1.25×")
+        assert has_element?(view, gauge, "3.25×")
         refute :sys.get_state(view.pid).socket.private[:ontic_fleet]
 
         # The strip is drawn again from what the page read before.
         view |> element("##{prefix}-machines-pick-annex") |> render_click()
-        assert has_element?(view, gauge, "1.25×")
+        assert has_element?(view, gauge, "3.25×")
       end
     end
 
@@ -1294,19 +1297,19 @@ defmodule OnticWeb.RailInboxTest do
       for {path, prefix} <- [{"/workers", "rail"}, {"/threads", "threads"}] do
         {:ok, view, _html} = live(conn, path)
         render_async(view)
-        send(view.pid, {:host_load_changed, HostLoad.snapshot({12.5, 1.0, 1.0}, 10)})
+        send(view.pid, {:host_load_changed, HostLoad.snapshot({32.5, 1.0, 1.0}, 10)})
         _ = render(view)
 
         assert has_element?(
                  view,
                  "##{MachineStrip.dom_id(prefix <> "-machines", :load, name)} [data-load=hot]",
-                 "1.25×"
+                 "3.25×"
                )
 
         assert has_element?(
                  view,
                  "##{MachineStrip.dom_id(prefix <> "-machines", :sheet, name)}",
-                 "12.50"
+                 "32.50"
                )
 
         # The gauge is a control of its own, which opens its sheet in the browser.

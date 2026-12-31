@@ -106,7 +106,7 @@ defmodule OnticWeb.Peer.TelemetryControllerTest do
 
       assert [%{"agents" => [[id, _cpu, 1_073_741_824]]} = column] = history["columns"]
       assert id == plan.id
-      assert column |> Map.keys() |> Enum.sort() == ~w(agents load slot telemetry)
+      assert column |> Map.keys() |> Enum.sort() == ~w(agents load slot state telemetry)
       refute inspect(answer) =~ "Seed"
       refute inspect(answer) =~ seeds.id
 
@@ -160,7 +160,8 @@ defmodule OnticWeb.Peer.TelemetryControllerTest do
         }
 
       working = [agent.("plan", :work, 0.2, 9), agent.("seeds", :personal, 0.5, 4)]
-      load = %{ratio: 1.5, band: :hot}
+      # Held by that machine, though the figure is just below the limit.
+      load = %{ratio: 2.99, band: :hot}
 
       here =
         History.new()

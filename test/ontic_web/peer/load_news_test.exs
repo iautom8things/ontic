@@ -23,14 +23,13 @@ defmodule OnticWeb.Peer.LoadNewsTest do
     assert LoadNews.news?(told(), told(%{}, 4.5))
     assert LoadNews.news?(told(), told(%{}, 3.0, %{cpu_free: 0.5}))
     # Of a high load the same step says less.
-    refute LoadNews.news?(told(%{}, 20.0), told(%{}, 23.0))
-    assert LoadNews.news?(told(%{}, 20.0), told(%{}, 24.5))
+    refute LoadNews.news?(told(%{}, 40.0), told(%{}, 46.0))
+    assert LoadNews.news?(told(%{}, 40.0), told(%{}, 49.0))
   end
 
   test "another word is news however little moved, and so is a figure that comes or goes" do
-    assert LoadNews.news?(told(%{}, 6.9), told(%{}, 7.0))
-    hot = &told(%{}, 12.0, %{cpu_free: &1})
-    assert LoadNews.news?(hot.(0.11), hot.(0.09))
+    assert LoadNews.news?(told(%{}, 19.9), told(%{}, 20.0))
+    assert LoadNews.news?(told(%{}, 29.9), told(%{}, 30.0))
     assert LoadNews.news?(told(), told(%{memory_level: :critical}))
     assert LoadNews.news?(told(), told(%{memory_total: nil}))
     assert LoadNews.news?(told(), told(%{}, 3.0, %{weight: :beefy}))

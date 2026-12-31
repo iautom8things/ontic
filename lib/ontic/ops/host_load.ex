@@ -8,6 +8,11 @@ defmodule Ontic.Ops.HostLoad do
   waits on a read. A read that fails leaves the loads nil and the band
   `:unknown`.
 
+  The band is the one rule for how busy the CPU is (`band/1`): calm below 2 times the cores,
+  warm from there and hot from 3 times, where work waits. The sidebar's gauge and the Machine
+  section both read it, so they always agree. A new band stands once two readings in a row say
+  so, and it goes to the linked machines as it is.
+
   `{:host_load_changed, snapshot}` goes out on `topic/0` only when the 1
   minute load moves by a tenth or the band changes. Tests start their own
   with a `:reader` and call `tick/1`; config/test.exs turns the poll off.
@@ -18,8 +23,9 @@ defmodule Ontic.Ops.HostLoad do
 
   @interval to_timeout(second: 10)
   @timeout to_timeout(second: 1)
-  @warm 0.70
-  @hot 1.0
+  @warm 2.0
+  @hot 3.0
+  @rank %{calm: 0, warm: 1, hot: 2}
 
   @type loads :: {float(), float() | nil, float() | nil}
   @type band :: :calm | :warm | :hot | :unknown
@@ -68,6 +74,10 @@ defmodule Ontic.Ops.HostLoad do
     %{load1: load1, load5: load5, load15: load15, cores: cores, ratio: ratio, band: band(ratio)}
   end
 
+  @doc "The load against the cores from which a machine is busy, and from which work waits."
+  @spec limits() :: {float(), float()}
+  def limits, do: {@warm, @hot}
+
   @doc "What a load against the cores means."
   @spec band(float() | nil) :: band()
   def band(nil), do: :unknown
@@ -83,9 +93,19 @@ defmodule Ontic.Ops.HostLoad do
       "load5" => snapshot.load5,
       "load15" => snapshot.load15,
       "cores" => snapshot.cores,
-      "band" => Atom.to_string(snapshot.band)
+      # "band" was the word of an older rule, red from 1 time the cores.
+      "state" => Atom.to_string(snapshot.band)
     }
   end
+
+  @doc "The `snapshot` with the state its machine sent, or as it is for an older Ontic, which sends none."
+  @spec put_state(t(), term()) :: t()
+  def put_state(%{band: :unknown} = snapshot, _state), do: snapshot
+  def put_state(snapshot, state), do: %{snapshot | band: state(state) || snapshot.band}
+
+  @doc "The band that a linked machine names, or nil for no such word."
+  @spec state(term()) :: band() | nil
+  def state(word), do: Enum.find([:calm, :warm, :hot], &(Atom.to_string(&1) == word))
 
   @doc """
   The three averages in `text`, as `/proc/loadavg` ("0.42 0.36 0.30 1/512 9")
@@ -120,7 +140,8 @@ defmodule Ontic.Ops.HostLoad do
       cores: cores,
       reader: Keyword.get(opts, :reader, &read/0),
       topic: Keyword.get_lazy(opts, :topic, &topic/0),
-      last: snapshot(nil, cores)
+      last: snapshot(nil, cores),
+      raw: :unknown
     }
 
     if Keyword.get(opts, :poll, true), do: send(self(), :poll)
@@ -142,14 +163,24 @@ defmodule Ontic.Ops.HostLoad do
   def handle_info(_message, state), do: {:noreply, state}
 
   defp refresh(%{last: last} = state) do
-    snapshot = snapshot(safely(state.reader), state.cores)
+    %{band: raw} = snapshot = snapshot(safely(state.reader), state.cores)
+    snapshot = %{snapshot | band: held(last.band, state.raw, raw)}
     :ets.insert(state.table, {:current, snapshot})
 
     if shown(snapshot) != shown(last),
       do: Phoenix.PubSub.broadcast(Ontic.PubSub, state.topic, {:host_load_changed, snapshot})
 
-    %{state | last: snapshot}
+    %{state | last: snapshot, raw: raw}
   end
+
+  # As far as the last two readings agree, so a load near a limit does not flicker.
+  defp held(band, raw, now) when is_map_key(@rank, band) and is_map_key(@rank, now) do
+    [low, high] = Enum.sort([@rank[raw], @rank[now]])
+    rank = @rank[band] |> max(low) |> min(high)
+    Enum.find_value(@rank, fn {band, n} -> n == rank && band end)
+  end
+
+  defp held(_unknown, _raw, now), do: now
 
   defp shown(%{load1: nil, band: band}), do: {nil, band}
   defp shown(%{load1: load1, band: band}), do: {Float.round(load1, 1), band}

@@ -923,6 +923,8 @@ defmodule OnticWeb.Live.Shell do
   # This machine's CPU load moved, for the machine strip. /threads draws its
   # own, and the rail is hidden there.
   defp handle_info({:host_load_changed, load}, socket) do
+    OnticWeb.HostMeters.follow(self(), Ontic.Instances.name())
+
     if socket.view == ThreadsLive do
       {:cont, socket}
     else

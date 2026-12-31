@@ -13,7 +13,7 @@ defmodule OnticWeb.LinkedTelemetry do
   without, and gets none.
   """
   alias Ontic.Fleet.{Peer, Shown}
-  alias Ontic.Ops.HostTelemetry
+  alias Ontic.Ops.{HostLoad, HostTelemetry}
   alias Ontic.Ops.HostTelemetry.History
 
   @path "/peer/v1/operator/telemetry"
@@ -71,6 +71,7 @@ defmodule OnticWeb.LinkedTelemetry do
     json = %{
       "slot" => column.slot,
       "load" => column.load,
+      "state" => Atom.to_string(column.band),
       "telemetry" => HostTelemetry.to_json(column.reading)
     }
 
@@ -181,7 +182,8 @@ defmodule OnticWeb.LinkedTelemetry do
             do: {id, %{cpu: share(cpu), rss: bytes(rss)}}
       end
 
-    History.column(slot, HostTelemetry.from_json(row["telemetry"]), load(row["load"]), agents)
+    reading = HostTelemetry.from_json(row["telemetry"])
+    History.column(slot, reading, load(row["load"]), agents, HostLoad.state(row["state"]))
   end
 
   defp load(n) when is_number(n) and n >= 0 and n < 1_000, do: n / 1

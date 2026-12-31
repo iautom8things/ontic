@@ -285,7 +285,7 @@ defmodule OnticWeb.ThreadInfoTest do
     test "that goes out of reach keeps what stood there, and alarms nobody",
          %{conn: conn, id: id} = c do
       figures = Map.put(Ontic.Ops.HostTelemetry.unknown(), :cpu, 0.99)
-      load = Ontic.Ops.HostLoad.to_json(Ontic.Ops.HostLoad.snapshot({18.0, 14.2, 9.6}, 10))
+      load = Ontic.Ops.HostLoad.to_json(Ontic.Ops.HostLoad.snapshot({34.0, 14.2, 9.6}, 10))
 
       told = %{
         "telemetry" => Ontic.Ops.HostTelemetry.to_json(figures),

@@ -26,6 +26,7 @@ defmodule Ontic.Ops.HostTelemetry.History do
           slot: integer(),
           reading: HostTelemetry.t(),
           load: float() | nil,
+          band: HostLoad.band(),
           tones: %{
             cpu: HostTelemetry.tone(),
             memory: HostTelemetry.tone(),
@@ -66,12 +67,31 @@ defmodule Ontic.Ops.HostTelemetry.History do
   def newest(%{columns: [%{slot: slot} | _older]}), do: slot
   def newest(_empty), do: 0
 
-  @doc "A column of a linked machine, from what it sent."
-  @spec column(integer(), HostTelemetry.t(), float() | nil, map() | nil) :: column()
-  def column(slot, reading, load, agents) do
-    %{slot: slot, reading: reading, load: load, agents: agents}
-    |> Map.put(:tones, tones(reading, HostLoad.band(load)))
+  @doc """
+  A column of a linked machine, from what it sent. `state` is the band of its load then, or nil
+  from an older Ontic, which is worked out here.
+  """
+  @spec column(integer(), HostTelemetry.t(), float() | nil, map() | nil, HostLoad.band() | nil) ::
+          column()
+  def column(slot, reading, load, agents, state \\ nil) do
+    band = state || HostLoad.band(load)
+
+    %{slot: slot, reading: reading, load: load, band: band, agents: agents}
+    |> Map.put(:tones, tones(reading, band))
   end
+
+  @doc """
+  The history with `load`, a reading of `Ontic.Ops.HostLoad`, in its newest column, so that it
+  says now what the sidebar says. The columns are read less often than the load.
+  """
+  @spec put_load(t(), map() | nil) :: t()
+  def put_load(%{columns: [column | older]} = history, %{band: band, ratio: ratio})
+      when band != :unknown do
+    column = %{column | load: ratio, band: band, tones: tones(column.reading, band)}
+    %{history | columns: [column | older]}
+  end
+
+  def put_load(history, _unknown), do: history
 
   @doc """
   The history with the newer columns of `part`. One whose clock was set back, or that now
@@ -122,6 +142,7 @@ defmodule Ontic.Ops.HostTelemetry.History do
       slot: slot,
       reading: reading,
       load: load[:ratio],
+      band: band,
       tones: tones(reading, band),
       agents: working && agents(open, working)
     }

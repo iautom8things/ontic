@@ -170,18 +170,14 @@ defmodule Ontic.Ops.HostTelemetry do
 
   @doc """
   How loud a figure reads: `:quiet` at rest, `:ink` when raised and `:stuck` when work waits
-  for it. `band` is the load's (`Ontic.Ops.HostLoad`): a busy CPU alone is no trouble.
+  for it. The CPU goes by the `band` of the load alone (`Ontic.Ops.HostLoad`), as the sidebar
+  does: a busy CPU is no trouble.
   """
   @spec tone(t(), :cpu | :memory | :swap | :disk, atom()) :: tone()
   def tone(reading, part, band \\ :unknown)
 
-  def tone(%{cpu: cpu}, :cpu, band) when is_float(cpu) do
-    cond do
-      cpu >= 0.9 and band == :hot -> :stuck
-      cpu >= 0.7 -> :ink
-      true -> :quiet
-    end
-  end
+  def tone(_reading, :cpu, :hot), do: :stuck
+  def tone(_reading, :cpu, :warm), do: :ink
 
   def tone(%{memory_total: total, memory_free: free} = reading, :memory, _band)
       when is_integer(total) and is_integer(free) do
