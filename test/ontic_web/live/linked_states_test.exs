@@ -46,7 +46,7 @@ defmodule OnticWeb.LinkedStatesTest do
   defp annex!(page, answer \\ fn _method, _path -> {200, %{"outcome" => "ok"}} end) do
     test = self()
 
-    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+    FleetStub.online!("annex", Process.get(:snapshot, FleetStub.snapshot()), fn conn ->
       if String.ends_with?(conn.request_path, "/stream") do
         {owner, ref} = conn.private.req_private.ontic_thread
         send(test, {:stream, owner, ref})
@@ -66,6 +66,12 @@ defmodule OnticWeb.LinkedStatesTest do
 
   defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
 
+  # Nothing waits for the owner there, since that would win in the header.
+  defp nothing_asked!,
+    do: Process.put(:snapshot, Map.merge(FleetStub.snapshot(), %{"waiting" => [], "holds" => []}))
+
+  defp header(view), do: view |> element("#thread-header") |> render()
+
   defp open!(conn, slug \\ "triage-pm") do
     {:ok, view, _html} = live(conn, "/instances/annex/chat/" <> slug)
     assert_receive {:stream, owner, ref}
@@ -75,7 +81,7 @@ defmodule OnticWeb.LinkedStatesTest do
   test "a session that starts there says so, and a call that waits shows the orange lamp", %{
     conn: conn
   } do
-    annex!(page(%{"status" => "starting"}))
+    annex!(page(%{"status" => "starting", "begins" => true}))
     {view, emit} = open!(conn)
     assert has_element?(view, "#starting", "Starting a session on")
 
@@ -89,6 +95,59 @@ defmodule OnticWeb.LinkedStatesTest do
     # The agent works on beside the ask.
     emit.("status", %{"status" => "running", "live" => %{"text" => "Reading the plan"}})
     assert has_element?(view, "#work-row .o-live-dot")
+  end
+
+  for {who, begins} <- [{"there", %{"begins" => false}}, {"on an older Ontic", %{}}] do
+    @begins begins
+    test "a session that only started #{who} reads Idle until a message is on its way", %{
+      conn: conn
+    } do
+      nothing_asked!()
+      annex!(page(Map.put(@begins, "status", "starting")))
+      {view, emit} = open!(conn)
+      assert header(view) =~ "Idle"
+      refute has_element?(view, "#starting")
+
+      said = %{"id" => "you-m-1", "type" => "you", "text" => "Go on", "message_id" => "m-1"}
+      emit.("entries", %{"entries" => [said]})
+      assert header(view) =~ "Working"
+      assert has_element?(view, "#starting", "Starting a session on")
+
+      # That machine took it back, and later its session starts again with none.
+      emit.("unsaid", %{"message_id" => "m-1"})
+      assert header(view) =~ "Idle"
+      emit.("status", %{"status" => "running"})
+      assert header(view) =~ "Working"
+      emit.("status", Map.put(@begins, "status", "starting"))
+      assert header(view) =~ "Idle"
+    end
+  end
+
+  test "a started session whose program works on reads Working", %{conn: conn} do
+    nothing_asked!()
+    annex!(page(%{"status" => "starting", "begins" => false}))
+    {view, emit} = open!(conn)
+    live = %{"work" => [], "works" => true}
+    emit.("status", %{"status" => "starting", "begins" => false, "live" => live})
+    assert header(view) =~ "Working"
+    refute has_element?(view, "#starting")
+    emit.("status", %{"status" => "starting", "live" => %{live | "works" => false}})
+    assert header(view) =~ "Idle"
+  end
+
+  test "a first message that is refused there leaves the session Idle", %{conn: conn} do
+    nothing_asked!()
+
+    annex!(page(%{"status" => "starting", "begins" => false}), fn
+      "POST", _path -> {422, %{"error" => "That login is not signed in."}}
+      _method, _path -> {200, %{}}
+    end)
+
+    {view, _emit} = open!(conn)
+    render_hook(view, "send", %{"text" => "Go on", "message_id" => "m-2"})
+    render_async(view)
+    assert header(view) =~ "Idle"
+    refute has_element?(view, "#starting")
   end
 
   test "a message to a live session there does not say that one starts", %{conn: conn} do

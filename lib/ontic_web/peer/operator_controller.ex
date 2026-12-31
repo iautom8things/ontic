@@ -1203,6 +1203,7 @@ defmodule OnticWeb.Peer.OperatorController do
         "status" => s.status && to_string(s.status),
         "session_id" => s.id,
         "late" => is_tuple(s.asked),
+        "begins" => RemoteThread.begins?(s.id, s.status),
         "mode" => mode && to_string(mode),
         "live" => RemoteThread.live(s.state, s.waits, Scope.one(conn))
       }
