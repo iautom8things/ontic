@@ -25,10 +25,17 @@ defmodule OnticWeb.Components.WatchPrSheet do
 
   # Its machine watches the pull request and says which repositories it has and who can wake.
   # Until it did, and on an older Ontic, a link and that one alone stand.
+  #
+  # /prs has no `target` yet for a new watch, says the `pr` when a row names it, and lets the
+  # owner pick among `machines`, whose choice goes back to the page.
   defp linked_sheet(linked) do
+    pr = linked[:pr] || %{repo: "", number: ""}
+
     %{
-      mode: "link",
-      locked_pr?: false,
+      mode: if(linked[:pr], do: "repo", else: "link"),
+      locked_pr?: linked[:pr] != nil,
+      machine: linked.instance,
+      machines: linked[:machines],
       linked?: true,
       link_only?: not linked.form?,
       note: if(not linked.form?, do: older(linked.instance)),
@@ -36,21 +43,35 @@ defmodule OnticWeb.Components.WatchPrSheet do
       resolved_ref: nil,
       initial_repo: "",
       initial_target: linked.target,
-      params: %{"pr_url" => "", "repo" => "", "number" => "", "target" => linked.target},
-      wake_on: PrWatchView.default_wake_on(),
+      params: %{
+        "pr_url" => linked[:draft] || "",
+        "repo" => pr.repo,
+        "number" => to_string(pr.number),
+        "target" => linked.target
+      },
+      wake_on: linked[:wake_on] || PrWatchView.default_wake_on(),
       repos: [],
-      targets: [
-        %{
-          value: linked.target,
-          label: linked.name,
-          mark: linked.mark,
-          kind_label: linked.instance,
-          target_kind: linked.kind
-        }
-      ],
+      targets:
+        if(linked.target == "",
+          do: [],
+          else: [
+            %{
+              value: linked.target,
+              label: linked.name,
+              mark: linked.mark,
+              kind_label: linked.instance,
+              target_kind: linked.kind
+            }
+          ]
+        ),
       target_cleared_reason: nil,
       error: nil
     }
+  end
+
+  defp open_there(%{assigns: %{linked: linked}} = socket) do
+    sheet = linked_sheet(linked)
+    socket |> assign(sheet: sheet) |> validate_there(sheet.params) |> ask_form()
   end
 
   defp older(name),
@@ -328,6 +349,26 @@ defmodule OnticWeb.Components.WatchPrSheet do
     end
   end
 
+  @doc """
+  What stays when they pick another machine: the ticks and the pull request, as its link.
+  """
+  @spec typed(map(), map()) :: %{draft: String.t(), wake_on: [String.t()]}
+  def typed(%{params: params} = sheet, incoming) do
+    %{"pr_url" => url, "repo" => repo, "number" => number} = Map.merge(params, incoming)
+
+    link =
+      if sheet.mode == "repo" and String.contains?(repo, "/") and positive(number),
+        do: "https://github.com/#{repo}/pull/#{number}",
+        else: url
+
+    ticks =
+      if incoming["wake_on_present"],
+        do: List.wrap(incoming["wake_on"]),
+        else: sheet.wake_on
+
+    %{draft: link, wake_on: ticks}
+  end
+
   @doc "Loads tracked repositories matching `focus`."
   @spec load_repos(DomainFocus.focus()) :: [map()]
   def load_repos(focus) do
@@ -367,7 +408,7 @@ defmodule OnticWeb.Components.WatchPrSheet do
     # The page draws the one of a linked thread only while it is open.
     socket =
       if socket.assigns.linked && socket.assigns.sheet == nil,
-        do: socket |> assign(sheet: linked_sheet(socket.assigns.linked)) |> ask_form(),
+        do: open_there(socket),
         else: socket
 
     socket =
@@ -405,6 +446,17 @@ defmodule OnticWeb.Components.WatchPrSheet do
       %{} = sheet -> {:noreply, assign(socket, sheet: switch_mode(sheet, mode))}
       nil -> {:noreply, socket}
     end
+  end
+
+  # Another machine opens its own sheet, with what they typed.
+  def handle_event(
+        "validate_watch",
+        %{"watch" => %{"machine" => name} = incoming},
+        %{assigns: %{linked: %{instance: was}}} = socket
+      )
+      when name != was do
+    send(self(), {:watch_pr_machine, name, typed(socket.assigns.sheet, incoming)})
+    {:noreply, socket}
   end
 
   def handle_event("validate_watch", %{"watch" => incoming}, %{assigns: %{linked: %{}}} = socket),

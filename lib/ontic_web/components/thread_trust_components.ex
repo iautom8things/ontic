@@ -2766,7 +2766,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           now: assigns.now
         )
 
-    pr_groups = PrWatchView.in_order(pr_groups ++ assigns.linked.pr_groups)
+    pr_groups =
+      (pr_groups ++ assigns.linked.pr_groups)
+      |> PrWatchView.join_machines(assigns.now)
+      |> PrWatchView.in_order()
+
     active_n = length(w.active_workers) + length(assigns.linked.workers)
 
     assigns =
