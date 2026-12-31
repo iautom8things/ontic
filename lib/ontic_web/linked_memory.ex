@@ -266,8 +266,9 @@ defmodule OnticWeb.LinkedMemory do
   defp word("" <> _ = word) when word != "", do: word
   defp word(_none), do: nil
 
-  # A fact of a project that both machines keep the same has one id on both.
-  defp here(ids) do
+  @doc "The refs on this machine of the facts `ids`: one of a project both keep has one id on both."
+  @spec here([term()]) :: %{String.t() => String.t()}
+  def here(ids) do
     ids = for id <- ids, {:ok, id} <- [Ecto.UUID.cast(id)], do: id
 
     Map.new(

@@ -6,7 +6,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   A project that this machine has too opens its own page, which shows the leads and threads of
   every machine, so no link needs to know which it is.
 
-  Overview has its threads, the archived ones too, and its facts, Decisions its decisions, Work what runs and waits for it, Board its tickets, Worktrees the
+  Overview has its threads, the archived ones too, and its facts, Decisions its decisions, Timeline what changed in them, Work what runs and waits for it, Board its tickets, Worktrees the
   checkouts of its repo and Handover the owner's steps of its handover. Its lead and threads come from what that
   machine last sent, so they stand there at once and while it is out of reach. Its workers come from the same and from one read of the project
   (`Ontic.Fleet.Remote.get_project/2`), which also has the ones that ended long ago. The read
@@ -37,6 +37,7 @@ defmodule OnticWeb.ProjectLive.Linked do
     LinkedBoard,
     LinkedHandover,
     LinkedSources,
+    LinkedTimeline,
     LinkedUploads,
     LinkedWork,
     LinkedWorktrees,
@@ -75,6 +76,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        worktrees: LinkedWorktrees.new(),
        accounts: LinkedAccounts.new(),
        sources: LinkedSources.new(),
+       timeline: LinkedTimeline.new(),
        archived: [],
        archived_read?: false,
        show_archived: false,
@@ -133,7 +135,7 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def pick_tab(socket, params) do
     tab =
-      if params["tab"] in ~w(work tickets truth handover worktrees accounts),
+      if params["tab"] in ~w(work tickets truth timeline handover worktrees accounts),
         do: params["tab"],
         else: "overview"
 
@@ -149,6 +151,7 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   defp read_tab(%{assigns: %{tab: "worktrees"}} = socket), do: LinkedWorktrees.read(socket)
   defp read_tab(%{assigns: %{tab: "accounts"}} = socket), do: LinkedAccounts.read(socket)
+  defp read_tab(%{assigns: %{tab: "timeline"}} = socket), do: LinkedTimeline.read(socket)
 
   defp read_tab(%{assigns: %{tab: "overview"}} = socket),
     do: socket |> glyphs() |> read_archived() |> LinkedSources.read()
@@ -344,6 +347,9 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_event("linked-sources-more", _params, socket),
     do: {:noreply, LinkedSources.more(socket)}
 
+  def handle_event("timeline-earlier", _params, socket),
+    do: {:noreply, LinkedTimeline.more(socket)}
+
   def handle_event("more_linked_tickets", _params, socket),
     do: {:noreply, LinkedBoard.more(socket)}
 
@@ -433,6 +439,9 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_async(:linked_account, answer, socket),
     do: {:noreply, LinkedAccounts.done(socket, answer)}
 
+  def handle_async(:linked_timeline, answer, socket),
+    do: {:noreply, LinkedTimeline.answered(socket, answer)}
+
   def handle_async(:linked_worktrees, answer, socket),
     do: {:noreply, LinkedWorktrees.answered(socket, answer)}
 
@@ -459,6 +468,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        worktrees: LinkedWorktrees.new(),
        accounts: LinkedAccounts.new(),
        sources: LinkedSources.new(),
+       timeline: LinkedTimeline.new(),
        archived: [],
        archived_read?: false
      )
@@ -571,6 +581,7 @@ defmodule OnticWeb.ProjectLive.Linked do
     shown? = %{
       "tickets" => board?,
       "truth" => own?,
+      "timeline" => own?,
       "handover" => handover?,
       "worktrees" => own?,
       "accounts" => own?
@@ -756,6 +767,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         slug={@slug}
       />
       <LinkedHandover.tab :if={@tab == "handover"} handover={@handover} instance={@instance} />
+      <LinkedTimeline.tab :if={@tab == "timeline"} timeline={@timeline} instance={@instance} />
       <LinkedWorktrees.tab
         :if={@tab == "worktrees"}
         worktrees={@worktrees}
@@ -847,7 +859,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         glyphs={@glyphs}
       />
       <p :if={@kind == "decisions"} id="linked-decisions-there" class="px-2 text-meta text-graphite">
-        The map, the changes, the look at an earlier day and the Timeline are on {@instance}.
+        The map, the changes and the look at an earlier day are on {@instance}.
       </p>
     </section>
     """
@@ -861,6 +873,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       {"work", "Work", "hero-cpu-chip-mini", base <> "?tab=work"},
       {"tickets", "Board", "hero-rectangle-stack-mini", base <> "?tab=tickets"},
       {"truth", "Decisions", "hero-map-mini", base <> "?tab=truth"},
+      {"timeline", "Timeline", "hero-clock-mini", base <> "?tab=timeline"},
       {"worktrees", "Worktrees", "hero-share-mini", base <> "?tab=worktrees"},
       {"accounts", "Accounts", "hero-user-group-mini", base <> "?tab=accounts"},
       {"handover", "Handover", "hero-arrows-right-left-mini", base <> "?tab=handover"}

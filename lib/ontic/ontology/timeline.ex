@@ -33,7 +33,8 @@ defmodule Ontic.Ontology.Timeline do
   @doc """
   Returns one page of timeline entries, with month headings and the project
   visit marker mixed in. An explicit :last_visit_at can override the stored
-  visit. Options `:limit` and `:before` as `page/2` takes them.
+  visit. Options `:limit` and `:before` as `page/2` takes them. `:only` is the one domain of a
+  link, for what such a link may see (`Ontic.Ontology.of_domain/2`).
   """
   def list(%Project{} = project, opts \\ []), do: page(project, opts).entries
 
@@ -57,7 +58,7 @@ defmodule Ontic.Ontology.Timeline do
     limit = opts |> Keyword.get(:limit, @page) |> max(1)
     node_ids = Projects.node_ids(project)
 
-    {writes, more?} = load_page_writes(project, node_ids, opts[:before], limit)
+    {writes, more?} = load_page_writes(project, node_ids, opts[:before], limit, opts[:only])
 
     before = if more?, do: writes |> Enum.map(& &1.at) |> Enum.min(DateTime)
 
@@ -89,9 +90,9 @@ defmodule Ontic.Ontology.Timeline do
   # page's fact row_ids, and identifies first decision inserts via ROW_NUMBER()
   # over only the page's inserted decision nodes — eliminating correlated
   # change_rows SubPlans and 4x facts Seq Scans.
-  defp load_page_writes(project, node_ids, before_cursor, limit) do
+  defp load_page_writes(project, node_ids, before_cursor, limit, only) do
     project_facts =
-      from [fact: f, subject: s, object: o] in Ontology.project_history_query(project.domain),
+      from [fact: f, subject: s, object: o] in history(project, only),
         where:
           f.project_id == ^project.id or f.subject_id in ^node_ids or
             f.object_node_id in ^node_ids,
@@ -309,7 +310,12 @@ defmodule Ontic.Ontology.Timeline do
     {writes, more?}
   end
 
-  defp last_visit(project_id) do
+  defp history(project, nil), do: Ontology.project_history_query(project.domain)
+  defp history(project, only), do: project |> history(nil) |> Ontology.of_domain(only)
+
+  @doc "When the owner last looked at a conversation of the project, there or from a linked machine."
+  @spec last_visit(String.t()) :: DateTime.t() | nil
+  def last_visit(project_id) do
     Repo.one(from s in Session, where: s.project_id == ^project_id, select: max(s.last_visit_at))
   end
 
@@ -402,9 +408,14 @@ defmodule Ontic.Ontology.Timeline do
 
   defp actor(_change, _agents), do: {:system, "Ontic"}
 
-  defp decorate([], _visit, _more?), do: []
+  @doc """
+  `entries` in time order, newest first, under their months in this machine's time zone, with the
+  marker at `visit`.
+  """
+  @spec decorate([map()], DateTime.t() | nil, boolean()) :: [map()]
+  def decorate([], _visit, _more?), do: []
 
-  defp decorate(entries, visit, more?) do
+  def decorate(entries, visit, more?) do
     {newer, older} =
       if visit,
         do: Enum.split_while(entries, &(DateTime.compare(&1.at, visit) == :gt)),
