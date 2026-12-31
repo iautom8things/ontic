@@ -124,10 +124,47 @@ defmodule OnticWeb.LinkedSettingsTest do
     press(view, "#linked-weight-beefy")
     assert_receive {:tapped, %{"set" => "weight", "weight" => "beefy"}}
     refute_receive {:tapped, _params}, 20
+  end
 
-    # The domain of a login is told here and has no control.
+  test "a login is marked for work or personal after one question", %{conn: conn} do
+    annex!()
+
+    Ontic.ToolsHelpers.session!(Ontic.Agents.get("plain"), %{
+      harness: :claude,
+      profile: "home",
+      status: :idle
+    })
+
+    view = open(conn)
+    row = "#linked-login-#{@home}"
+    assert has_element?(view, row <> "-domain [aria-checked=true]", "Personal")
+
+    press(view, row <> "-domain button[aria-checked=false]")
+    assert has_element?(view, row <> "-ask", "1 session is open on it and goes on.")
+    assert has_element?(view, row <> "-ask", "read work alone")
+    view |> element(row <> "-ask button", "Cancel") |> render_click()
+    refute has_element?(view, row <> "-ask")
+    refute_receive {:tapped, _params}, 20
+
+    press(view, row <> "-domain button[aria-checked=false]")
+    press(view, row <> "-mark")
+    assert_receive {:tapped, %{"set" => "mark", "profile" => "home", "domain" => "work"}}
+    refute_receive {:tapped, _params}, 20
+    assert has_element?(view, "#toast-info-text", "Saved on annex.")
+    assert has_element?(view, row <> "-domain [aria-checked=true]", "Work")
+    refute has_element?(view, row <> "-ask")
+    assert Domains.domain_of({:claude, "home"}) == :work
+  end
+
+  test "a machine on an older Ontic tells the mark, and says what it needs", %{conn: conn} do
+    FleetStub.online!("annex", %{"capabilities" => %{"settings" => true}}, fn conn ->
+      Req.Test.json(conn, Map.delete(LinkedSettings.answer(), "marks"))
+    end)
+
+    view = open(conn)
     assert has_element?(view, "#linked-login-#{@acme}", "Work")
-    refute has_element?(view, "[id^=linked-login] [phx-click*=domain]")
+    refute has_element?(view, "#linked-login-#{@acme}-domain")
+    assert has_element?(view, "#linked-marks-older", "Update Ontic on annex")
   end
 
   test "a setting that changed there since is not written over", %{conn: conn} do

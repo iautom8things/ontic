@@ -753,11 +753,8 @@ defmodule OnticWeb.InstancesLive do
   defp map_profile(socket, {nil, _name}, _domain, _undo), do: socket
 
   defp map_profile(socket, {harness, name} = profile, domain, undo) do
-    case Domains.set_profile_domain(@actor, profile, domain) do
+    case Domains.AccountMarks.mark(profile, domain) do
       {:ok, _row} ->
-        Domains.AccountMarks.sync()
-        Agents.ProfileMoves.run()
-
         socket
         |> assign(domains: Domains.snapshot(nil))
         |> OnticWeb.Live.Shell.remap_usage(profile, domain)

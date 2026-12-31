@@ -8,16 +8,22 @@ defmodule OnticWeb.LinkedSettings do
 
   Each part has a `seen`, a digest of its value. A change names the one the page showed and is
   refused when the value is another by then. The change goes the way of the machine's own page, so
-  it stands in its history as the owner's. The domain of a login is told and never changed here.
+  it stands in its history as the owner's. Whether a login is work or personal changes only over a
+  link with both domains.
   """
-  alias Ontic.{Domains, HostCatalog, House, ImageGen, Instances, Logins, Settings}
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Domains, HostCatalog, House, ImageGen, Instances, Logins, Repo, Settings}
+  alias Ontic.Domains.AccountMarks
   alias Ontic.Fleet.Store
   alias Ontic.Harness.Models
   alias Ontic.Instances.Harnesses
   alias Ontic.Ops.Capacity.Weight
+  alias Ontic.Sessions.Session
   alias Ontic.Settings.Schema
   alias Ontic.Watches.Governance
   alias OnticWeb.{InstancesComponents, LinkedAsk}
+  alias OnticWeb.Live.Shell
 
   @path "/peer/v1/operator/settings"
   @harnesses [:claude, :codex, :antigravity, :grok]
@@ -33,6 +39,7 @@ defmodule OnticWeb.LinkedSettings do
           on?: boolean(),
           note: String.t() | nil,
           signed_in?: boolean() | nil,
+          running: non_neg_integer(),
           seen: String.t()
         }
   @type choice :: %{
@@ -47,6 +54,7 @@ defmodule OnticWeb.LinkedSettings do
           wakes_today: non_neg_integer(),
           programs: [%{harness: atom(), on?: boolean(), installed?: boolean(), seen: String.t()}],
           logins: [login()],
+          marks?: boolean() | nil,
           model: map(),
           images: map(),
           weight: %{weight: String.t(), seen: String.t()}
@@ -54,9 +62,12 @@ defmodule OnticWeb.LinkedSettings do
 
   ## The machine that answers
 
-  @doc "The settings of this machine, as JSON-ready maps."
-  @spec answer() :: map()
-  def answer do
+  @doc """
+  The settings of this machine, as JSON-ready maps, for a link with `only` one domain or, with nil,
+  both.
+  """
+  @spec answer(Domains.domain() | nil) :: map()
+  def answer(only \\ nil) do
     domains = Domains.snapshot(nil)
     {limits, _version} = Settings.limits()
 
@@ -65,6 +76,7 @@ defmodule OnticWeb.LinkedSettings do
       "wakes_today" => Governance.most_wakes_today(),
       "programs" => programs(),
       "logins" => logins(domains),
+      "marks" => marks?(only),
       "model" => model(domains),
       "images" => images(domains),
       "weight" => seal(%{"weight" => to_string(Weight.saved() || "automatic")})
@@ -88,9 +100,13 @@ defmodule OnticWeb.LinkedSettings do
     end
   end
 
+  # A machine for work alone marks nothing as personal, as on its own page.
+  defp marks?(only), do: only == nil and Instances.local_domains() != [:work]
+
   # A row for each account, as on the machine's own page.
   defp logins(domains) do
     host = HostCatalog.snapshot()
+    running = running()
 
     for harness <- @harnesses,
         %{here?: true} = row <- InstancesComponents.profile_card(harness, host, domains).rows do
@@ -99,15 +115,32 @@ defmodule OnticWeb.LinkedSettings do
           "harness" => harness,
           "profile" => row.name,
           "on" => not row.disabled,
-          "note" => row.note
+          "note" => row.note,
+          "domain" => row.domain || :work
         },
         %{
           "account" => row.account && row.account.name,
           "signed_in" => row.account && row.account.signed_in?,
-          "domain" => row.domain || :work
+          "running" =>
+            {harness, row.name}
+            |> Logins.same()
+            |> Enum.map(&Map.get(running, &1, 0))
+            |> Enum.sum()
         }
       )
     end
+  end
+
+  # How many sessions are open on each profile.
+  defp running do
+    Map.new(
+      Repo.all(
+        from s in Session,
+          where: s.status != :ended,
+          group_by: [s.harness, s.profile],
+          select: {{s.harness, s.profile}, count(s.id)}
+      )
+    )
   end
 
   defp model(domains) do
@@ -153,10 +186,31 @@ defmodule OnticWeb.LinkedSettings do
 
   @doc """
   One change of the owner from a linked machine: `set` names the part, and `seen` is what the page
-  had of it.
+  had of it. `only` is the one domain the link serves, or nil for both.
   """
-  @spec run(map()) :: :ok | {:error, String.t()}
-  def run(%{"set" => "limits", "seen" => seen, "values" => %{} = values}) do
+  @spec run(map(), Domains.domain() | nil) :: :ok | {:error, String.t()}
+  def run(params, only \\ nil)
+
+  def run(%{"set" => "mark", "seen" => seen, "domain" => domain} = params, only)
+      when domain in ["work", "personal"] do
+    with true <- marks?(only) || {:error, "That is changed on #{Instances.name()}."},
+         %{} = login <- login(params),
+         :ok <- same(login, seen) do
+      domain = String.to_existing_atom(domain)
+      saved(mark(pair(login), domain))
+    end
+  end
+
+  def run(params, _only), do: set(params)
+
+  defp mark(login, domain) do
+    with {:ok, _row} = marked <- AccountMarks.mark(login, domain) do
+      Shell.tell_usage(login, domain)
+      marked
+    end
+  end
+
+  defp set(%{"set" => "limits", "seen" => seen, "values" => %{} = values}) do
     {limits, version} = Settings.limits()
     values = Map.take(values, Map.keys(Schema.limits()))
 
@@ -170,7 +224,7 @@ defmodule OnticWeb.LinkedSettings do
     end
   end
 
-  def run(%{"set" => "program", "seen" => seen, "on" => on?} = params) when is_boolean(on?) do
+  defp set(%{"set" => "program", "seen" => seen, "on" => on?} = params) when is_boolean(on?) do
     with %{"harness" => harness} = program <- find(programs(), params, ["harness"]),
          :ok <- same(program, seen) do
       saved(Harnesses.set(:owner, harness, on?))
@@ -178,7 +232,7 @@ defmodule OnticWeb.LinkedSettings do
   end
 
   # The row stands for the account, so for each profile signed in to it.
-  def run(%{"set" => "login", "seen" => seen, "on" => on?} = params) when is_boolean(on?) do
+  defp set(%{"set" => "login", "seen" => seen, "on" => on?} = params) when is_boolean(on?) do
     with %{} = login <- login(params), :ok <- same(login, seen) do
       for one <- Logins.same(pair(login)), reduce: :ok do
         :ok -> saved(Domains.set_profile_disabled(:owner, one, not on?))
@@ -187,21 +241,21 @@ defmodule OnticWeb.LinkedSettings do
     end
   end
 
-  def run(%{"set" => "note", "seen" => seen, "note" => note} = params) when is_binary(note) do
+  defp set(%{"set" => "note", "seen" => seen, "note" => note} = params) when is_binary(note) do
     with %{} = login <- login(params), :ok <- same(login, seen) do
       saved(Domains.set_profile_note(:owner, pair(login), String.slice(note, 0, 500)))
     end
   end
 
-  def run(
-        %{"set" => "model", "seen" => seen, "harness" => harness, "profile" => profile} = params
-      )
-      when is_binary(harness) and is_binary(profile) do
+  defp set(
+         %{"set" => "model", "seen" => seen, "harness" => harness, "profile" => profile} = params
+       )
+       when is_binary(harness) and is_binary(profile) do
     with :ok <- same(model(Domains.snapshot(nil)), seen),
          do: saved(House.save_pick(harness, profile, params["model"]))
   end
 
-  def run(%{"set" => "images", "seen" => seen, "mode" => mode} = params) do
+  defp set(%{"set" => "images", "seen" => seen, "mode" => mode} = params) do
     wanted =
       case {mode, params} do
         {"auto", _params} -> :auto
@@ -215,13 +269,14 @@ defmodule OnticWeb.LinkedSettings do
          do: saved(ImageGen.save(wanted))
   end
 
-  def run(%{"set" => "weight", "seen" => seen, "weight" => weight})
-      when weight in ["automatic" | @weights] do
+  defp set(%{"set" => "weight", "seen" => seen, "weight" => weight})
+       when weight in ["automatic" | @weights] do
     with :ok <- same(seal(%{"weight" => to_string(Weight.saved() || "automatic")}), seen),
          do: saved(Weight.save(Weight.parse(weight)))
   end
 
-  def run(_params), do: {:error, "#{Instances.name()} has no such setting. Update both machines."}
+  defp set(_params),
+    do: {:error, "#{Instances.name()} has no such setting. Update both machines."}
 
   defp login(params), do: find(logins(Domains.snapshot(nil)), params, ["harness", "profile"])
   defp pair(%{"harness" => harness, "profile" => profile}), do: {harness, profile}
@@ -330,9 +385,12 @@ defmodule OnticWeb.LinkedSettings do
                on?: login["on"] == true,
                note: word(login["note"]),
                signed_in?: login["signed_in"],
+               running: if(is_integer(login["running"]), do: login["running"], else: 0),
                seen: seen
              })
          ),
+       # An older Ontic does not say.
+       marks?: if(is_boolean(body["marks"]), do: body["marks"]),
        model: %{
          harness: harness(model),
          profile: word(model["profile"]),
