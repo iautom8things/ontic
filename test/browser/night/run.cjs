@@ -1449,7 +1449,8 @@ const checks = [
     }
     await page.evaluate(() => localStorage.removeItem("ontic:rail-width"))
   }},
-  // The button with its count takes Activity's place, and More has Activity until nothing waits.
+  // Activity's place holds the Ledger's count while the project has some. Once the thread asks
+  // something, the workbench's count takes it. More has Activity all that time.
   // The machine's name gives way first, and never the presence word.
   {name: "the phone header of a linked thread shows what waits in it", async run({page, open, other, go}) {
     const title = "Restore test of the backup"
@@ -1459,7 +1460,7 @@ const checks = [
     const place = new URL(page.url()).pathname, seen = id => page.locator(id).isVisible()
     await page.setViewportSize({width: 390, height: 844})
     await wait(300)
-    must(!await seen("#workbench-toggle") && await seen("#inspector-toggle"), "With nothing waiting the header is not as it was")
+    must(!await seen("#workbench-toggle") && await seen("#ledger-attention"), "With nothing asked in the thread the Ledger's count is not in its place")
     await other({ask: title, topic: "The crane", question: "Who looks after it from May?"})
     await page.locator("#workbench-toggle[aria-label='Workbench, 1 waiting']").waitFor({state: "attached"})
     const wrong = []
@@ -1483,7 +1484,7 @@ const checks = [
           const covered = all.filter(el => { const r = box(el); return !r.width || r.right > innerWidth || !el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) }).map(el => el.id)
           const state = box(document.getElementById("thread-state")), line = box(document.getElementById("thread-state").parentElement)
           if (state.right > line.right + 1 || state.right > box(all[1]).left + 1) covered.push("the presence word is cut")
-          if (box(document.getElementById("inspector-toggle")).width) covered.push("Activity is still there")
+          for (const id of ["inspector-toggle", "ledger-attention"]) if (box(document.getElementById(id)).width) covered.push(id + " is still there")
           if (document.documentElement.scrollWidth > innerWidth || head.scrollWidth > head.clientWidth) covered.push("it is wider than the phone")
           return covered.join(", ")
         })
