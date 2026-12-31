@@ -311,4 +311,48 @@ defmodule OnticWeb.Live.WorkersFlowsTest do
     render_async(view)
     assert has_element?(view, "#toast-info-text", "Flow cancelled on willow.")
   end
+
+  @tag spec: "ontic.workers.req.flows_pubsub_and_ui"
+  test "?flow= opens the card of one flow, also of one that is not among the newest or is on a linked machine",
+       %{conn: conn} do
+    project = fresh_project!(:work)
+    at = DateTime.utc_now()
+
+    flow! = fn title, minutes ->
+      Ontic.Repo.insert!(%Flows.Run{
+        title: title,
+        mode: :parallel,
+        domain: :work,
+        status: :completed,
+        project_id: project.id,
+        inserted_at: DateTime.add(at, -minutes, :minute)
+      })
+    end
+
+    old = flow!.("Weigh the crane plans", 500)
+    for n <- 1..21, do: flow!.("Newer #{n}", n)
+
+    {:ok, view, _} = live(conn, ~p"/workers")
+    render_async(view)
+    refute has_element?(view, "#workers-flow-#{old.id}")
+    refute has_element?(view, "#workers-flow-reveal")
+
+    {:ok, view, _} = live(conn, ~p"/workers?flow=#{old.id}")
+    render_async(view)
+    assert has_element?(view, "#workers-flow-#{old.id}-toggle[aria-expanded=true]")
+    assert has_element?(view, "#workers-flow-reveal[data-reveal='workers-flow-#{old.id}']")
+
+    id = Ecto.UUID.generate()
+    flow = %{"id" => id, "title" => "Read the gauges", "status" => "running", "domain" => "work"}
+    FleetStub.peer!("willow", %{snapshot: Map.put(FleetStub.snapshot(), "flows", [flow])})
+    {:ok, view, _} = live(conn, ~p"/workers?instance=willow&flow=#{id}")
+    render_async(view)
+    card = "workers-flow-remote-willow-#{id}"
+    assert has_element?(view, "##{card}-toggle[aria-expanded=true]")
+    assert has_element?(view, "#workers-flow-reveal[data-reveal='#{card}']")
+
+    {:ok, view, _} = live(conn, ~p"/workers?flow=nothing")
+    render_async(view)
+    refute has_element?(view, "#workers-flow-reveal")
+  end
 end

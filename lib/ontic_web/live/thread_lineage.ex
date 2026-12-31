@@ -345,6 +345,17 @@ defmodule OnticWeb.ThreadLineage do
           </h5>
           <.member :for={member <- phase.members} member={member} />
         </li>
+        <li :if={path = Lineage.card(@member)}>
+          <.button
+            id={dom(@member) <> "-card"}
+            intent={:tertiary}
+            size="sm"
+            navigate={path}
+            class="-ml-2"
+          >
+            Open the full card
+          </.button>
+        </li>
       </ol>
     </div>
     """

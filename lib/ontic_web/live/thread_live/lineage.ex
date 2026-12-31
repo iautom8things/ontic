@@ -206,7 +206,7 @@ defmodule OnticWeb.ThreadLive.Lineage do
       %{
         parent: there.parent || here.parent,
         waiting: here.waiting ++ put_stops(there.waiting, machine),
-        completed: here.completed ++ there.completed,
+        completed: here.completed ++ put_stops(there.completed, machine),
         total: here.total + there.total,
         native: there.native
       }
@@ -218,12 +218,29 @@ defmodule OnticWeb.ThreadLive.Lineage do
   # An older Ontic there takes no Cancel from here.
   defp put_stops(members, machine) do
     flows = if peer = Store.get(machine), do: Remote.flows(peer), else: []
-    ids = for %{can_cancel?: true, id: id} <- flows, into: MapSet.new(), do: "flow:" <> id
+    known = Map.new(flows, &{"flow:" <> &1.id, &1})
 
     for member <- members do
+      flow = known[elem(id(member), 1)]
+
       if member.kind == :flow,
-        do: Map.put(member, :stop?, elem(id(member), 1) in ids),
+        do: Map.merge(member, %{stop?: flow != nil and flow.can_cancel?, card?: flow != nil}),
         else: member
+    end
+  end
+
+  @doc """
+  Where the full card of a flow stands, with the output of each step, or nil. One of another
+  machine has a card here while that machine's list names it.
+  """
+  @spec card(map()) :: String.t() | nil
+  def card(%{kind: :flow} = member) do
+    case id(member) do
+      {nil, "flow:" <> id} ->
+        "/workers?" <> URI.encode_query(flow: id)
+
+      {host, "flow:" <> id} ->
+        if member[:card?], do: "/workers?" <> URI.encode_query(instance: host, flow: id)
     end
   end
 

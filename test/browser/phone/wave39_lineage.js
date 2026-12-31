@@ -59,10 +59,11 @@ async (page, {act}) => {
       await tab.locator("#lineage-running", {hasText: "tides.csv"}).waitFor()
       const step = tab.locator("#lineage-running li a", {hasText: "Check the wind"})
       await step.locator("text=wind.report").waitFor()
-      want(await tab.locator("#lineage-running li").count() === 3, "the flow does not show three stages")
+      want(await tab.locator("#lineage-running li h5").count() === 3, "the flow does not show three stages")
       await shot("2-flow")
       const flow = tab.locator("#lineage-running button[data-lineage^='flow:']")
       const place = (await flow.boundingBox()).y
+      const card = new URL(await tab.locator("#lineage-running li a", {hasText: "Open the full card"}).getAttribute("href"), chat).href
       await flow.click()
       await step.waitFor({state: "detached"})
       want((await flow.boundingBox()).y === place, "the flow moved as it folded")
@@ -87,6 +88,14 @@ async (page, {act}) => {
       await tab.waitForURL(url => url.pathname === "/chat/harbor-crew")
       if (!phone) await tab.locator("#lineage-native").waitFor()
       want(await tab.evaluate(() => window.same === true), "a tap loaded the page again")
+
+      await tab.goto(card)
+      const full = tab.locator("[data-flow-card]", {has: tab.locator("[aria-expanded=true]")})
+      await full.waitFor()
+      await tab.waitForTimeout(800)
+      const {y} = await full.boundingBox()
+      want(y >= 0 && y < height / 2, "the full card of the flow stands at " + Math.round(y) + " px")
+      await shot("4-card")
     } catch (error) {
       misses.push(at + " " + error.message.split("\n").slice(0, 3).join(" "))
       await shot("miss").catch(() => {})

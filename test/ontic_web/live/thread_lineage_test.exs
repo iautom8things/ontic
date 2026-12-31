@@ -124,6 +124,39 @@ defmodule OnticWeb.ThreadLineageTest do
     assert Repo.get!(Run, flow.id).status == :cancelled
   end
 
+  test "who leads a project sees each flow that runs in it, and a flow opens its full card",
+       %{conn: conn} = c do
+    other = thread!(c.work, "Tide table")
+    asker = ToolsHelpers.session!(c.pm, %{thread_id: other.id})
+    base = %{parent_session_id: asker.id, project_id: c.work.id, mode: :parallel, domain: :work}
+    flow! = fn fields -> Repo.insert!(struct!(Run, Map.merge(base, fields))) end
+    runs = flow!.(%{title: "Weigh it", status: :running})
+    over = flow!.(%{title: "Weighed", status: :completed})
+    Repo.insert!(%Step{flow_run_id: runs.id, prompt: "Do it.", name: "Reads", status: :running})
+
+    record = &Ontic.Threads.Lineage.record(&1, only: :all).waiting
+    lead = "chat:" <> c.work.lead_agent_id
+    id = "flow:" <> runs.id
+    assert [%{key: ^id}] = record.(lead)
+    assert record.("thread:" <> c.top.id) == []
+
+    # A thread the owner made the lead has them in place of the agent's own chat.
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Name a lead thread", fn _ ->
+        {:ok, c.work |> Ecto.Changeset.change(lead_thread_id: c.top.id) |> Repo.update!()}
+      end)
+
+    assert [%{key: ^id}] = record.("thread:" <> c.top.id)
+    assert record.(lead) == []
+
+    view = open!(conn, "/chat/#{c.top.id}")
+    card = "#lineage-flow-#{runs.id}-phases #lineage-flow-#{runs.id}-card"
+    wait_for(view, card, "Open the full card")
+    refute has_element?(view, "[data-lineage='flow:#{over.id}']")
+    assert {:error, {:live_redirect, %{to: to}}} = view |> element(card) |> render_click()
+    assert to == "/workers?flow=" <> runs.id
+  end
+
   test "a flow has Stop only on the page of the machine it runs on" do
     flow = fn host, key ->
       %{key: key, kind: :flow, host: host, outcome: nil, presence: :working}
@@ -311,6 +344,10 @@ defmodule OnticWeb.ThreadLineageTest do
       view = open!(conn, "/instances/annex/chat/#{id}1")
       wait_for(view, "#lineage-annex-flow-f-1-stop")
       refute has_element?(view, "#lineage-annex-flow-f-2-stop")
+      # The full card is here only for a flow that machine's list names.
+      card = "#lineage-annex-flow-f-1-card[href='/workers?instance=annex&flow=f-1']"
+      assert has_element?(view, card)
+      refute has_element?(view, "#lineage-annex-flow-f-2-card")
       view |> element("#lineage-annex-flow-f-1-stop") |> render_click()
       assert_receive {:posted, "/peer/v1/operator/flows/cancel", %{"flow_id" => "f-1"}}
       view |> element("#lineage-annex-worker-app-1-stop") |> render_click()
