@@ -23,7 +23,7 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
   alias OnticWeb.Components.LinkedAgentFields
   alias OnticWeb.ThreadLive.RemoteAgent
 
-  @fields ~w(instructions login model effort permission)
+  @fields ~w(instructions login model effort permission host)
 
   @impl Phoenix.LiveComponent
   def mount(socket) do
@@ -189,6 +189,10 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
     socket |> show(agent) |> put_form(typed)
   end
 
+  # What starts on the Host of this agent (ontic.agents.host, ontic.workers.host).
+  defp starts(%{kind: :chat}), do: :chats
+  defp starts(agent), do: if(Ontic.Workers.Host.template?(agent), do: :workers)
+
   # The program it is saved with, which the switch is for.
   defp harness(agent), do: Enum.find(agent.logins, &(&1.value == agent.login)).harness
 
@@ -271,6 +275,7 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
                 form={@form}
                 choices={@agent}
                 saved={@agent}
+                starts={starts(@agent)}
                 target={@myself}
               />
             </form>

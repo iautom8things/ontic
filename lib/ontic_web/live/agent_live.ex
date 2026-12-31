@@ -69,10 +69,9 @@ defmodule OnticWeb.AgentLive do
   require Logger
   alias Ontic.Agents.{Blueprints, Presence, Rest, Version}
   alias Ontic.Evals.Sweeps
-  alias Ontic.Fleet.Store, as: FleetStore
   alias Ontic.Harness.Models
   alias Ontic.Ledger.Change
-  alias Ontic.Projects.{Instance, Lead, Project}
+  alias Ontic.Projects.{Lead, Project}
   alias Ontic.Schedules.Schedule
   alias Ontic.Watches.Watch
   alias OnticWeb.{AgentComponents, ChiefRest, DomainFocus}
@@ -333,23 +332,8 @@ defmodule OnticWeb.AgentLive do
   defp host_options(current_instance) do
     local = Instances.name()
 
-    db_names =
-      Repo.all(from i in Instance, order_by: [desc: i.self, asc: i.name], select: i.name)
-
-    peer_names =
-      FleetStore.list()
-      |> Enum.map(& &1.name)
-
-    names =
-      ([local] ++
-         db_names ++
-         peer_names ++ Ontic.Instances.Config.host().known_hosts() ++ [current_instance])
-      |> Enum.filter(&(is_binary(&1) and String.trim(&1) != ""))
-      |> Enum.uniq()
-
-    Enum.map(names, fn name ->
-      if name == local, do: {"#{name} (this machine)", name}, else: {name, name}
-    end)
+    for name <- OnticWeb.AgentHosts.names(current_instance),
+        do: {if(name == local, do: "#{name} (this machine)", else: name), name}
   end
 
   defp grid_rows(%{assigns: assigns}),

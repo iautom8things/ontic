@@ -14,7 +14,7 @@ defmodule Ontic.Workers.Host do
   @template "worker"
 
   @doc "Whether `agent` is the template that every worker runs on."
-  @spec template?(Agents.Agent.t()) :: boolean()
+  @spec template?(%{optional(atom()) => term(), slug: String.t() | nil}) :: boolean()
   def template?(agent), do: agent.slug == @template
 
   @doc "The linked machine that is the Host for workers, or nil when it is this one or none."

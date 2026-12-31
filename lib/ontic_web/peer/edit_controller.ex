@@ -52,7 +52,7 @@ defmodule OnticWeb.Peer.EditController do
   @doc "The agent of the thread `slug`, with what may be changed of it from there."
   def agent(conn, params) do
     with_agent(conn, params, fn _thread, agent ->
-      {:ok, RemoteAgent.read_json(agent, Scope.one(conn))}
+      {:ok, RemoteAgent.read_json(agent, Scope.one(conn), conn.assigns.peer_name)}
     end)
   end
 

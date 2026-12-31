@@ -24,7 +24,7 @@ defmodule OnticWeb.LinkedAgents do
   alias Ontic.Watches.Watch
   alias OnticWeb.AgentLive.{Diff, History, Loops, Sent}
   alias OnticWeb.Components.Marks
-  alias OnticWeb.{DomainFocus, LinkedSchedules}
+  alias OnticWeb.{AgentHosts, DomainFocus, LinkedSchedules}
   alias OnticWeb.Peer.Scope
 
   @versions 10
@@ -62,9 +62,12 @@ defmodule OnticWeb.LinkedAgents do
     %{"agents" => rows ++ names}
   end
 
-  @doc "The agent `slug` here with its definition, threads and newest versions, or nil."
-  @spec page(String.t(), only()) :: map() | nil
-  def page(slug, only) do
+  @doc """
+  The agent `slug` here with its definition, threads and newest versions, or nil. `asker` is the
+  linked machine that asks (`OnticWeb.AgentHosts`).
+  """
+  @spec page(String.t(), only(), String.t() | nil) :: map() | nil
+  def page(slug, only, asker \\ nil) do
     view = ForLink.view(only)
     {own, _opened} = agents(view)
 
@@ -88,7 +91,7 @@ defmodule OnticWeb.LinkedAgents do
         "mounts" => fenced.mcpd_mounts,
         "autonomy" => version.autonomy,
         "blueprint" => version.blueprint_role && Blueprints.label(version.blueprint_role),
-        "instance" => fenced.default_instance,
+        "instance" => AgentHosts.shown(version.default_instance, only, asker),
         "threads" => threads(agent, version, only),
         "edits" => Scope.edits?(only, agent),
         "chats" => chat?(agent),
@@ -147,8 +150,8 @@ defmodule OnticWeb.LinkedAgents do
   defp chat?(agent), do: agent.kind == :chat and agent.archived_at == nil
 
   @doc "What version `n` of the agent `slug` changed, as lines, or nil when the link may not see it."
-  @spec changes(String.t(), pos_integer(), only()) :: map() | nil
-  def changes(slug, n, only) do
+  @spec changes(String.t(), pos_integer(), only(), String.t() | nil) :: map() | nil
+  def changes(slug, n, only, asker \\ nil) do
     view = ForLink.view(only)
     {own, _opened} = agents(view)
 
@@ -160,7 +163,12 @@ defmodule OnticWeb.LinkedAgents do
                where: v.agent_id == ^agent.id and v.n in ^[n - 1, n],
                order_by: v.n
            ) do
-      lines = Diff.diff(ForLink.fenced(before, view), ForLink.fenced(version, view))
+      read = fn version ->
+        host = AgentHosts.shown(version.default_instance, only, asker)
+        %{ForLink.fenced(version, view) | default_instance: host}
+      end
+
+      lines = Diff.diff(read.(before), read.(version))
       %{"lines" => for({kind, text} <- lines, do: [kind, text])}
     else
       _none -> nil

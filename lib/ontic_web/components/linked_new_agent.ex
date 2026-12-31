@@ -21,7 +21,7 @@ defmodule OnticWeb.Components.LinkedNewAgent do
   alias OnticWeb.Components.LinkedAgentFields
   alias OnticWeb.ThreadLive.RemoteAgent
 
-  @fields ~w(name kind project instructions login model effort permission) ++
+  @fields ~w(name kind project instructions login model effort permission host) ++
             ~w(new_name new_domain new_lead)
   @new "__new__"
 
@@ -388,6 +388,7 @@ defmodule OnticWeb.Components.LinkedNewAgent do
                 id="new-linked-agent"
                 form={@form}
                 choices={@choices}
+                starts={if @form["kind"] == "chat", do: :chats}
                 target={@myself}
               />
             </form>

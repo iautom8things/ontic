@@ -26,7 +26,8 @@ defmodule OnticWeb.Peer.AgentsController do
 
   def index(conn, _params), do: json(conn, LinkedAgents.list(Scope.one(conn)))
 
-  def show(conn, %{"slug" => slug}), do: answer(conn, LinkedAgents.page(slug, Scope.one(conn)))
+  def show(conn, %{"slug" => slug}),
+    do: answer(conn, LinkedAgents.page(slug, Scope.one(conn), conn.assigns.peer_name))
 
   def versions(conn, %{"slug" => slug} = params) do
     with n when is_integer(n) <- number(params["before"]),
@@ -36,14 +37,14 @@ defmodule OnticWeb.Peer.AgentsController do
 
   def changes(conn, %{"slug" => slug, "n" => n}) do
     with n when is_integer(n) <- number(n),
-         do: answer(conn, LinkedAgents.changes(slug, n, Scope.one(conn))),
+         do: answer(conn, LinkedAgents.changes(slug, n, Scope.one(conn), conn.assigns.peer_name)),
          else: (_none -> answer(conn, nil))
   end
 
   def edit(conn, %{"slug" => slug}) do
     only = Scope.one(conn)
     agent = LinkedAgents.edited(slug, only)
-    answer(conn, agent && RemoteAgent.read_json(agent, only))
+    answer(conn, agent && RemoteAgent.read_json(agent, only, conn.assigns.peer_name))
   end
 
   def save(conn, %{"slug" => slug} = params) do
@@ -60,7 +61,8 @@ defmodule OnticWeb.Peer.AgentsController do
     end
   end
 
-  def new(conn, _params), do: json(conn, conn |> Scope.one() |> RemoteAgent.new_json())
+  def new(conn, _params),
+    do: json(conn, conn |> Scope.one() |> RemoteAgent.new_json(conn.assigns.peer_name))
 
   def create(conn, params) do
     case RemoteAgent.create_json(params, Scope.one(conn), actor(conn)) do
