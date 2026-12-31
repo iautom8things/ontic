@@ -32,7 +32,9 @@ tools too, and back up the snapshots. The commands below run in the release's
 own folder.
 
 Every night at 03:30 Ontic writes a checked snapshot to
-`backups/nightly-DATE.db` in the state directory. It keeps the newest 7.
+`backups/nightly-DATE.db` in the state directory. It keeps the newest 7. The same job
+keeps the newest 2 of the copies that updates leave as `pre-SHA.db`, and removes dumps
+of an earlier Postgres build after 14 days. A file of any other name stays.
 To take one by hand, whether Ontic runs or not:
 
 ```sh

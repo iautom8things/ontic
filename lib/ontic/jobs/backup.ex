@@ -9,15 +9,17 @@ defmodule Ontic.Jobs.Backup do
 
   A SQLite build writes a checked copy of its own database file there instead,
   to nightly-<local date>.db (`Ontic.Repo.Snapshot`), and keeps the newest 7 of
-  those. It first renews the counts SQLite plans its queries by. It reads no Postgres option below and leaves the .dump files alone.
+  those. It first renews the counts SQLite plans its queries by. It reads no Postgres option below.
 
-  An update can leave a copy of a SQLite database as pre-<sha>.db or
-  pre-<sha>-<id>.db, to go back to when a migration fails. The job keeps the newest
-  5 of those and all that are younger than a day.
+  An update can leave a copy of the database as pre-<sha>.db or pre-<sha>-<id>.db,
+  or as a .dump on Postgres, to go back to when a migration fails. The job keeps the
+  newest 2 of those. An older .db goes once it is an hour old, so none goes while its
+  update may still need it, and an older .dump after 14 days. A SQLite build cannot use
+  the dumps an earlier Postgres build left, so there all go after 14 days, the nightly
+  ones too.
 
   A failed dump deletes nothing and fails the job. The job never touches a link, a
-  folder or a file of any other name, such as before-first-facts.db and the
-  pre-<sha>.dump files.
+  folder or a file of any other name, such as before-first-facts.db.
 
   pg_dump connects as ontic_owner. Its password goes through a PGPASSFILE
   that lives only for the dump, never through argv or PGPASSWORD.
@@ -40,9 +42,12 @@ defmodule Ontic.Jobs.Backup do
   @extension if Application.compile_env(:ontic, :db, :postgres) == :sqlite, do: "db", else: "dump"
   @nightly ~r/\Anightly-\d{4}-\d{2}-\d{2}\.#{@extension}\z/
   @keep if @extension == "db", do: 7, else: 14
-  @before_update ~r/\Apre-[0-9a-f]{7,40}(-[A-Za-z0-9]+)?\.db\z/
-  @keep_before_update 5
-  @day 86_400
+  @before_update ~r/\Apre-[0-9a-f]{7,40}(-[A-Za-z0-9]+)*\.db\z/
+  @before_update_dump ~r/\Apre-[0-9a-f]{7,40}(-[A-Za-z0-9]+)*\.dump\z/
+  if @extension == "db", do: @nightly_dump(~r/\Anightly-\d{4}-\d{2}-\d{2}\.dump\z/)
+  @keep_before_update 2
+  @hour 3_600
+  @two_weeks 14 * 86_400
   @dump_timeout to_timeout(minute: 20)
 
   @impl Oban.Worker
@@ -232,18 +237,29 @@ defmodule Ontic.Jobs.Backup do
       |> Enum.sort_by(fn {name, _stat} -> name end, :desc)
       |> Enum.drop(keep)
 
-    a_day_ago = System.os_time(:second) - @day
+    before_update = older(files, @before_update, @keep_before_update, @hour)
 
-    before_update =
-      files
-      |> Enum.filter(fn {name, _stat} -> name =~ @before_update end)
-      |> Enum.sort_by(fn {_name, stat} -> stat.mtime end, :desc)
-      |> Enum.drop(@keep_before_update)
-      |> Enum.filter(fn {_name, stat} -> stat.mtime < a_day_ago end)
-
-    for {name, stat} <- nightly ++ before_update do
+    for {name, stat} <- nightly ++ before_update ++ dumps(files) do
       File.rm!(Path.join(dir, name))
       Logger.info("Deleted the old backup #{name}, #{stat.size} bytes")
     end
+  end
+
+  if @extension == "db" do
+    defp dumps(files),
+      do: Enum.flat_map([@nightly_dump, @before_update_dump], &older(files, &1, 0, @two_weeks))
+  else
+    defp dumps(files), do: older(files, @before_update_dump, @keep_before_update, @two_weeks)
+  end
+
+  # The files of a name past the newest `keep` that are older than `seconds`.
+  defp older(files, name, keep, seconds) do
+    since = System.os_time(:second) - seconds
+
+    files
+    |> Enum.filter(fn {file, _stat} -> file =~ name end)
+    |> Enum.sort_by(fn {_file, stat} -> stat.mtime end, :desc)
+    |> Enum.drop(keep)
+    |> Enum.filter(fn {_file, stat} -> stat.mtime < since end)
   end
 end
