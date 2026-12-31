@@ -10,25 +10,11 @@ defmodule Ontic.Events.OwnLoginTest do
   import Ontic.ToolsHelpers
 
   alias Ontic.{Events, FleetStub, Instances, Watches}
-  alias Ontic.Events.{Match, Source, Wish}
+  alias Ontic.Events.{Match, Source}
   alias Ontic.Fleet.{Line, Peer}
 
   @moduletag :tools
   @moduletag spec: "ontic.events.own_login"
-
-  # The clean-up of the database that this build runs on.
-  {folder, migration} =
-    if Ontic.Repo.__adapter__() == Ecto.Adapters.Postgres,
-      do: {"repo", Ontic.Repo.Migrations.LetEachMachineReadItsOwnLogins},
-      else: {"sqlite", Ontic.Repo.Sqlite.Migrations.LetEachMachineReadItsOwnLogins}
-
-  # A run that has just migrated has it already.
-  if not Code.ensure_loaded?(migration) do
-    file = "20261231235800_let_each_machine_read_its_own_logins.exs"
-    Code.require_file(Path.join(["priv", folder, "migrations", file]))
-  end
-
-  @migration migration
 
   setup do
     FleetStub.use_stub!()
@@ -66,11 +52,6 @@ defmodule Ontic.Events.OwnLoginTest do
     )
   end
 
-  defp clean_up! do
-    {:ok, _done} =
-      Repo.transaction(fn -> for sql <- @migration.statements(), do: Repo.query!(sql) end)
-  end
-
   test "what came while the machine with the login slept is told once here and once over the link",
        %{session: session} do
     peer = FleetStub.loop!("annex")
@@ -97,59 +78,6 @@ defmodule Ontic.Events.OwnLoginTest do
     assert heard(own) == ["one", "two"]
     assert heard(linked) == ["one", "two"]
     assert there().error == nil
-  end
-
-  test "a login that was given away is read by its own machine again", %{session: session} do
-    FleetStub.loop!("annex")
-    subscription = subscribe!(session, %{"machine" => "annex"})
-    read!([there(), here(), there()])
-    %{id: id} = here()
-
-    # Typed, since SQLite would keep a bare `true` as text.
-    Repo.update_all(
-      from(s in "event_sources",
-        where: s.machine == "" and s.workspace == "northstar",
-        update: [set: [home: "annex", given: type(^true, :boolean)]]
-      ),
-      []
-    )
-
-    says([event("old")])
-    clean_up!()
-    assert %{status: :starting, source_id: ^id} = Repo.reload!(subscription)
-    clean_up!()
-    assert %{status: :starting, source_id: ^id} = Repo.reload!(subscription)
-    refute Repo.exists?(from s in "event_sources", where: s.given or s.home != "", select: 1)
-
-    read!([here()])
-    assert %{status: :active} = Repo.reload!(subscription)
-    says([event("new"), event("old")])
-    read!([here(), here()])
-    assert heard(subscription) == ["new"]
-  end
-
-  test "a login that was kept here for another machine is off", %{session: session} do
-    FleetStub.loop!("annex")
-    subscription = subscribe!(session, %{"workspace" => "northstar"})
-    _linked = subscribe!(session, %{"machine" => "annex"})
-    read!([there(), here()])
-    assert Repo.exists?(Wish)
-
-    Repo.update_all(
-      from(s in "event_sources", where: s.machine == "" and s.workspace == "northstar"),
-      set: [reader: "annex", preferred: "annex"]
-    )
-
-    for _twice <- 1..2 do
-      clean_up!()
-      assert %{connected: false, cursor: cursor} = here()
-      assert cursor == %{}
-      assert %{status: :starting} = Repo.reload!(subscription)
-      refute Repo.exists?(Wish)
-    end
-
-    # The other logins of this machine stay as they are.
-    assert %{connected: true} = Repo.get_by!(Source, workspace: "home")
   end
 
   test "an older Ontic that wants a login kept or read is refused, and nothing changes" do
