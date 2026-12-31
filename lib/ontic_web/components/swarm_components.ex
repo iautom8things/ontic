@@ -172,7 +172,15 @@ defmodule OnticWeb.SwarmComponents do
   def board(assigns) do
     {kind, _word} = rollup(assigns.swarm)
     acts? = assigns.linked == nil or assigns.board.acts?
-    assigns = assign(assigns, kind: kind, over?: assigns.swarm.status != :running, acts?: acts?)
+    closed? = Enum.any?(assigns.swarm.members, & &1[:closed?])
+
+    assigns =
+      assign(assigns,
+        kind: kind,
+        over?: assigns.swarm.status != :running,
+        acts?: acts?,
+        closed?: closed?
+      )
 
     ~H"""
     <.sheet
@@ -281,7 +289,14 @@ defmodule OnticWeb.SwarmComponents do
         members={@swarm.members}
         say={@board.say}
       />
-      <.foot :if={!@swarm.home and @acts?} swarm={@swarm} board={@board} />
+      <.foot :if={!@swarm.home and @acts? and !@closed?} swarm={@swarm} board={@board} />
+      <p
+        :if={!@swarm.home and @acts? and @closed?}
+        id="swarm-stays"
+        class="shrink-0 border-t border-line px-4 py-3 pb-safe-sheet text-pretty text-body-sm text-graphite"
+      >
+        {if @over?, do: "Delete this board", else: "Stop this swarm"} on {@linked}. It has a member that {@linked} does not share with this machine.
+      </p>
       <p
         :if={!@swarm.home and !@acts? and @board.loaded?}
         id="swarm-older"

@@ -338,6 +338,8 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
       # One that only starts is sent as such, and one without a title is not for this link.
       title: text(json["title"]) || ref || "Another agent",
       path: path(ref, machine || instance, instance),
+      # That machine sends its handle and state alone, and lets nobody here stop it.
+      closed?: not is_map_key(json, "title"),
       harness: atom(json["harness"], @harnesses),
       ref: ref,
       machine: machine,
