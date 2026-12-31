@@ -1108,7 +1108,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     refute Jason.encode!(json) =~ "Garden"
     refute Jason.encode!(json) =~ other.ref
 
-    turn = RemoteActivity.run(json)
+    turn = RemoteActivity.run(json, "studio")
     assert OnticWeb.ThreadLive.Entries.run_refs(turn) == [wrote.ref]
     assert turn.facts[wrote.ref].text == "Import plan: Daily"
     assert %{cited: 1, cited_refs: [ref], changed: 0} = turn.receipt
@@ -1444,6 +1444,35 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert read.(:personal) == %{"ps-34y" => "Ticket for personal"}
     assert read.(:all) |> Map.keys() |> Enum.sort() == ["ps-34y", "wk-12x"]
     assert read.(:none) == %{}
+  end
+
+  @tag spec: "ontic.web.threads.req.entity_links"
+  test "a message goes out with the names the link serves, and any other reads as unknown",
+       %{s: s} do
+    garden = Ontic.ToolsHelpers.env_project!()
+    {:ok, work} = Ontic.Threads.create(s.triage, %{title: "Release notes"}, by: :owner)
+    {:ok, personal} = Ontic.Threads.create(garden, %{title: "Seed list"}, by: :owner)
+
+    text = "#{work.id} and #{personal.id} of triage-pm and #{garden.slug}"
+    page = %{"type" => "agent", "text" => text, "done" => true}
+
+    read = fn focus ->
+      {[entry], _known} = RemoteThread.with_facts([page], focus)
+      for %{"key" => key, "name" => name} <- entry["names"], into: %{}, do: {key, name}
+    end
+
+    works = %{work.id => "Release notes", "triage-pm" => s.pm.name}
+    personals = %{personal.id => "Seed list", garden.slug => garden.name}
+
+    assert read.(:work) == works
+    assert read.(:personal) == personals
+    assert read.(:all) == Map.merge(works, personals)
+    assert read.(:none) == %{}
+
+    # The sources of a turn go the same way.
+    keys = for id <- [work.id, personal.id], do: {:uuid, id}
+    assert [%{"name" => "Release notes"}] = OnticWeb.ThreadLive.RemoteNames.of(keys, :work)
+    assert OnticWeb.ThreadLive.RemoteNames.of(keys, :none) == []
   end
 
   @tag spec: "ontic.web.shell.req.annotation_send"

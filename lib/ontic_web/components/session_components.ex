@@ -765,7 +765,7 @@ defmodule OnticWeb.SessionComponents do
               id={"#{@id}-reply-#{index}"}
               text={entry.text}
               facts={entry[:facts] || @facts}
-              links={@links}
+              links={Map.merge(@links, entry[:names] || %{})}
             />
             <ThreadComponents.shown_images :if={entry.type == :images} entry={entry} />
             <p

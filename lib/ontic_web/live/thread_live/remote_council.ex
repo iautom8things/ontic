@@ -257,12 +257,12 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
   @spec answer(map(), String.t(), String.t()) :: map() | :none
   def answer(%{"answer" => %{} = json}, member, instance) do
     case Remote.decoded([json], instance) do
-      [%{text: text, facts: facts}] when text != "" ->
+      [%{text: text, facts: facts, names: names}] when text != "" ->
         opts =
           [id: "council-answer-" <> member, ref_sheet: "thread-reference", evidence: false] ++
-            ThreadComponents.entities(Entities.linked(instance))
+            ThreadComponents.entities(Entities.linked(instance, names))
 
-        %{text: text, parts: Markdown.parts(text, opts), facts: facts}
+        %{text: text, parts: Markdown.parts(text, opts), facts: facts, names: names}
 
       _unreadable ->
         :none

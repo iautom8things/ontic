@@ -7676,7 +7676,8 @@ defmodule OnticWeb.ThreadComponents do
       !work && "subagent transcripts",
       "councils" not in takes && "council rooms",
       !helpers && "helpers",
-      "turn_diff" not in takes && "the turn's diff"
+      "turn_diff" not in takes && "the turn's diff",
+      "names" not in takes && "names as links"
     ]
     |> Enum.filter(& &1)
   end

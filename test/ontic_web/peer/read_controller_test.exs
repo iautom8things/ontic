@@ -1426,7 +1426,18 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       assert Enum.map(two["entries"], & &1["type"]) == ["agent", "run"]
       refute Jason.encode!(json) =~ "PRIVATE-OUTPUT"
 
-      view = page(conn, fn _query -> json end)
+      # The reply names an agent, which opens on that machine.
+      names =
+        [{:agent, "triage-pm"}] |> OnticWeb.ThreadLive.RemoteNames.of(:all) |> Jason.encode!()
+
+      named =
+        update_in(json, ["turns", Access.at(1), "entries", Access.at(0)], fn entry ->
+          text = entry["text"] <> " Ask triage-pm."
+          Map.merge(entry, %{"text" => text, "names" => Jason.decode!(names)})
+        end)
+
+      view = page(conn, fn _query -> named end)
+      assert has_element?(view, "#t-2 a[href='/instances/box/agents/triage-pm']", s.pm.name)
       assert has_element?(view, "#open-thread[href='/instances/box/chat/triage-pm']")
       assert has_element?(view, "#t-1", "Where are we on the write switch?")
       assert has_element?(view, "#t-1 strong", "one")

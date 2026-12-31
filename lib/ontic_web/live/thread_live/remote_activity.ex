@@ -18,8 +18,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   alias Ontic.Sessions.Session
   alias Ontic.Turns.Evidence
   alias OnticWeb.Peer.Scope
-  alias OnticWeb.{ThreadGuard, WorkerCards}
-  alias OnticWeb.ThreadLive.{Entries, Remote, Thread}
+  alias OnticWeb.{EvidenceSource, ThreadGuard, WorkerCards}
+  alias OnticWeb.ThreadLive.{Entries, Remote, RemoteNames, Thread}
 
   # How many pages of a thread's history one read looks for a turn in, and how many reads in a
   # row look for it.
@@ -80,7 +80,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       %{} = run ->
         session = Remote.session(thread, id)
         [run] = scoped([run], id || (session && session.id), focus)
-        json = run |> cited(focus) |> run_json() |> Map.put("reader", reader(run, id, only))
+        run = run |> cited(focus) |> put_helpers(thread, only)
+        json = run |> run_json() |> Map.put("reader", reader(run, id, only))
         {json, nil}
 
       {:further, window} ->
@@ -174,7 +175,27 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     refs = Enum.uniq(Entries.run_refs(run) ++ read)
     facts = if focus == :none, do: %{}, else: Thread.facts(refs, nil, focus)
     facts = Map.new(facts, fn {ref, fact} -> {ref, Remote.fact_json(fact)} end)
-    Map.merge(run, %{receipt: receipt, facts: facts})
+    sources = run[:evidence] || []
+
+    Map.merge(run, %{
+      receipt: receipt,
+      facts: facts,
+      names: sources |> EvidenceSource.names() |> RemoteNames.of(focus),
+      tickets: sources |> EvidenceSource.tickets() |> Remote.tickets_json(focus)
+    })
+  end
+
+  # The helper each call of the turn asked, by the call, as far as the link may know of it.
+  defp put_helpers(run, thread, only) do
+    helpers =
+      for %{tool: "helpers.ask", call_id: id} <- run[:calls] || [],
+          %{"output" => output} <- [call(thread, id, only)],
+          %{kind: :helper} = helper <- [output |> Helpers.id_in() |> Thread.session()],
+          Scope.member?(only, helper),
+          into: %{},
+          do: {id, helper.id}
+
+    Map.put(run, :helpers, helpers)
   end
 
   @doc """
@@ -429,6 +450,9 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       "sources" => for(item <- run[:evidence] || [], do: Map.take(item, [:ref, :what])),
       "plan" => run[:plan] || [],
       "facts" => run[:facts] || %{},
+      "names" => run[:names] || [],
+      "tickets" => run[:tickets] || [],
+      "helpers" => run[:helpers] || %{},
       "receipt" => run[:receipt] && Map.take(run.receipt, @receipt_numbers ++ @receipt_refs)
     }
   end
@@ -519,10 +543,18 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
 
   ## The machine the owner looks from
 
-  @doc "A turn the other machine sent, as the drawer draws it."
-  @spec run(map()) :: map()
-  def run(%{"id" => id} = json) do
+  @doc "A turn the machine `instance` sent, as the drawer draws it."
+  @spec run(map(), String.t()) :: map()
+  def run(%{"id" => id} = json, instance) do
+    [names] = RemoteNames.read([json], instance)
+    tickets = Remote.named_tickets(json["tickets"], instance)
+    helpers = if is_map(json["helpers"]), do: json["helpers"], else: %{}
+
     %{
+      names: names,
+      tickets: Map.new(tickets, fn {{:ticket, key}, ticket} -> {key, ticket} end),
+      helpers:
+        for({call, id} <- helpers, {:ok, id} <- [Ecto.UUID.cast(id)], into: %{}, do: {call, id}),
       id: id,
       type: :run,
       at: time(json["at"]),

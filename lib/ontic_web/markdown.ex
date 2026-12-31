@@ -169,6 +169,12 @@ defmodule OnticWeb.Markdown do
     Enum.any?(Regex.scan(@slug_word, text), fn [slug] -> Map.has_key?(vocab, slug) end)
   end
 
+  @doc "The words of `text` that `vocab` holds, once each. Which of them link, `parts/2` decides."
+  @spec slugs(String.t(), %{String.t() => term()}) :: [String.t()]
+  def slugs(text, vocab) do
+    for [slug] <- Regex.scan(@slug_word, text), is_map_key(vocab, slug), uniq: true, do: slug
+  end
+
   @doc """
   The ticket id pattern with its word boundaries, as a source string the
   browser's RegExp reads, so the quick drawer's screen scan finds exactly

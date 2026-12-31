@@ -275,6 +275,99 @@ defmodule OnticWeb.LinkedActivityTest do
     assert has_element?(view, "#artifacts-drawer")
   end
 
+  @tag spec: "ontic.web.threads.req.entity_links"
+  test "names, sources and a helper's call open the same thing here and over the link", %{
+    conn: conn,
+    s: s
+  } do
+    both_ends!()
+    now = DateTime.utc_now()
+    {:ok, thread} = Ontic.Threads.create(s.triage, %{title: "Release notes"}, by: :owner)
+
+    session =
+      ToolsHelpers.session!(s.pm, %{
+        status: :ended,
+        harness: :claude,
+        domain: :work,
+        pointer: %{"id" => "old"},
+        started_at: DateTime.add(now, -60),
+        ended_at: now
+      })
+
+    helper =
+      ToolsHelpers.session!(s.pm, %{
+        kind: :helper,
+        parent_session_id: session.id,
+        started_at: DateTime.add(now, -50)
+      })
+
+    asked = %{
+      call_id: "c-ask",
+      name: "mcp__ontic__helpers.ask",
+      input: %{"brief" => "Check it."},
+      output: Jason.encode!(%{session_id: helper.id})
+    }
+
+    text =
+      "Check **triage** with triage-pm. See #{thread.id} and [the run](/sessions/#{session.id})." <>
+        "\n\n## Evidence\n- `#{thread.id}` - The notes\n- `/agents/triage-pm` - Who asked"
+
+    said = %{at: DateTime.to_iso8601(now), tools: []}
+
+    FakeHarness.put_env(FakeHarness,
+      history: [
+        Map.merge(said, %{message_id: "q1", role: :user, text: "Where?"}),
+        Map.merge(said, %{message_id: "a1", role: :assistant, text: text, tools: [asked]})
+      ]
+    )
+
+    [here, there] =
+      for path <- ["/chat/triage-pm", @path] do
+        {:ok, view, _html} = live(conn, path <> "?evidence=run-c-ask")
+
+        # The turn and the messages come each on their own.
+        for part <- ["#evidence-refs", "#entries"] do
+          chip = part <> " [data-entity=thread]"
+          assert eventually(fn -> has_element?(view, chip) end, 8_000)
+        end
+
+        view
+      end
+
+    # Each opens on its own machine. The page of a project that both have goes on to the own one.
+    on = &("/instances/annex" <> &1)
+
+    for {kind, path, name} <- [
+          {"project", "/projects/triage", s.triage.name},
+          {"agent", "/agents/triage-pm", s.pm.name},
+          {"thread", "/chat/#{thread.id}", "Release notes"},
+          {"session", "/sessions/#{session.id}", s.pm.name}
+        ] do
+      assert has_element?(here, "#entries a[data-entity=#{kind}][href='#{path}']", name)
+      assert has_element?(there, "#entries a[data-entity=#{kind}][href='#{on.(path)}']", name)
+    end
+
+    [mark, mark] =
+      for view <- [here, there] do
+        view
+        |> render()
+        |> LazyHTML.from_document()
+        |> LazyHTML.query("#entries a[data-entity=agent] [data-mark]")
+        |> LazyHTML.attribute("data-mark")
+      end
+
+    assert mark != []
+
+    for {kind, path} <- [{"thread", "/chat/#{thread.id}"}, {"agent", "/agents/triage-pm"}] do
+      assert has_element?(here, "#evidence-refs a[data-entity=#{kind}][href='#{path}']")
+      assert has_element?(there, "#evidence-refs a[data-entity=#{kind}][href='#{on.(path)}']")
+    end
+
+    assert has_element?(here, "#evidence-drawer a[href='/chat/#{helper.id}']")
+    assert has_element?(there, "#evidence-drawer a[href='/instances/annex/chat/#{helper.id}']")
+    refute has_element?(there, "#activity-elsewhere", "names as links")
+  end
+
   @tag spec: "ontic.web.threads.req.linked_output"
   test "all of a long output can be read here and over the link", %{conn: conn, s: s} do
     both_ends!()

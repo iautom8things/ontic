@@ -40,6 +40,7 @@ defmodule OnticWeb.Entities do
   @type links :: %{
           optional(:focus) => DomainFocus.focus(),
           optional(:instance) => String.t(),
+          optional(:named) => true,
           vocab: %{String.t() => :project | :agent},
           known: %{key() => entity() | nil}
         }
@@ -52,10 +53,13 @@ defmodule OnticWeb.Entities do
 
   @doc """
   The links of a thread or session that the linked machine `instance` runs. What its agents
-  link by hand is that machine's. This one does not know its names, so no bare slug links.
+  link by hand is that machine's. `names` are what it says of the things a message names
+  (`OnticWeb.ThreadLive.RemoteNames.read/2`). From an older Ontic there are none, and then no bare
+  slug links and a link by hand opens the page it writes.
   """
-  @spec linked(String.t()) :: links()
-  def linked(instance), do: Map.put(none(), :instance, instance)
+  @spec linked(String.t(), map() | nil) :: links()
+  def linked(instance, names \\ nil),
+    do: none() |> Map.merge(names || %{}) |> Map.put(:instance, instance)
 
   @doc """
   The slugs prose may link: every project and every chat agent but the
@@ -168,11 +172,11 @@ defmodule OnticWeb.Entities do
 
   def lookup(nil, _, _, _), do: :unknown
 
+  def lookup(%{instance: instance}, :page, key, _focus), do: page(PageLinks.on(key, instance))
+  def lookup(%{named: true, known: known}, kind, key, focus), do: known(known, kind, key, focus)
+
   def lookup(%{instance: instance}, kind, key, _focus) do
     case kind do
-      :page ->
-        page(PageLinks.on(key, instance))
-
       :project ->
         %{kind: :project, name: key, href: PageLinks.there(instance, "/projects/" <> key)}
 
@@ -188,8 +192,9 @@ defmodule OnticWeb.Entities do
   end
 
   def lookup(_links, :page, href, _focus), do: page(href)
+  def lookup(%{known: known}, kind, key, focus), do: known(known, kind, key, focus)
 
-  def lookup(%{known: known}, kind, key, focus) do
+  defp known(known, kind, key, focus) do
     if entity = known[{kind, key}] do
       domain =
         case entity[:scope] do

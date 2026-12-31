@@ -417,6 +417,8 @@ defmodule OnticWeb.DiffDrawerTest do
 
     run = %{id: "r1", type: :run, at: nil, calls: calls}
     sent = run |> RemoteActivity.run_json() |> Jason.encode!() |> Jason.decode!()
-    assert "Edited 3 files " <> _ = Ontic.Activity.run_text(RemoteActivity.run(sent).calls)
+
+    assert "Edited 3 files " <> _ =
+             Ontic.Activity.run_text(RemoteActivity.run(sent, "studio").calls)
   end
 end

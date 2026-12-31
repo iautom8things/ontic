@@ -27,6 +27,26 @@ defmodule OnticWeb.EvidenceSource do
     |> Enum.split_with(&(&1.action != nil))
   end
 
+  @doc "The things `items` name by a page or an id, as `OnticWeb.Entities.resolve/2` takes them."
+  @spec names([map()]) :: [Entities.key()]
+  def names(items) do
+    for item <- items, {_label, target} = link(item.ref), uniq: true, do: named(target)
+  end
+
+  @doc "The tickets `items` name, as the boards are asked for them."
+  @spec tickets([map()]) :: [Markdown.ticket_key()]
+  def tickets(items) do
+    for item <- items,
+        {_label, target} = link(item.ref),
+        key <- Markdown.ticket_keys(target),
+        key == ticket_key(target),
+        uniq: true,
+        do: key
+  end
+
+  defp named(target), do: Markdown.internal(target) || {:uuid, target}
+  defp ticket_key(target), do: Markdown.issue_key(target) || target
+
   defp link(ref) do
     case Regex.run(~r/^\[([^\]]+)\]\((.+)\)$/, ref) do
       [_, label, target] -> {label, target}
@@ -36,8 +56,8 @@ defmodule OnticWeb.EvidenceSource do
 
   defp action(target, a) do
     refs = Enum.filter(Entries.refs(target), &a.facts[&1])
-    ticket_key = Markdown.issue_key(target) || target
-    {kind, key} = Markdown.internal(target) || {:uuid, target}
+    ticket_key = ticket_key(target)
+    {kind, key} = named(target)
 
     entity = Entities.lookup(a.links, kind, key, a.domain_focus)
 
