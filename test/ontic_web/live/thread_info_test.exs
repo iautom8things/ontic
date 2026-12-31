@@ -130,11 +130,17 @@ defmodule OnticWeb.ThreadInfoTest do
     ended.(25, :merged, 200)
     ended.(29, :merged, 6)
     ended.(30, :closed, 60)
-    watch!(c.thread, 41, :failure, "Slots follow the tide")
+    failed = watch!(c.thread, 41, :failure, "Slots follow the tide")
 
     view = open!(c.conn, "/chat/" <> c.thread.id)
     wait_for(view, "#workbench-pulls button:first-of-type", "Checks failing")
     refute has_element?(view, "#workbench-pulls button:first-of-type time")
+
+    at = DateTime.utc_now() |> DateTime.add(-20, :minute) |> DateTime.to_iso8601()
+    details = Map.put(failed.details, "times", %{"checks_failed" => at})
+    failed |> Ecto.Changeset.change(details: details) |> Repo.update!()
+    view = open!(c.conn, "/chat/" <> c.thread.id)
+    wait_for(view, "#workbench-pulls button:first-of-type time", "20m")
     view |> element("#workbench-pulls-all") |> render_click()
 
     said =
@@ -147,7 +153,12 @@ defmodule OnticWeb.ThreadInfoTest do
         button |> LazyHTML.query("[aria-hidden]") |> LazyHTML.text() |> then(&{&1, title})
       end
 
-    assert [{"6m", "Merged 6 minutes" <> _}, {"1h", "Closed 1 hour" <> _}, {"3h", _}] = said
+    assert [
+             {"20m", "Checks failing for 20 minutes, since" <> _},
+             {"6m", "Merged 6 minutes ago" <> _},
+             {"1h", "Closed 1 hour" <> _},
+             {"3h", _}
+           ] = said
   end
 
   test "at rest a thread still opens the diff of its last session, and a watch names it", c do

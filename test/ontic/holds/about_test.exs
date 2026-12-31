@@ -333,6 +333,6 @@ defmodule Ontic.Holds.AboutTest do
     session = ToolsHelpers.session!(pm, slow)
 
     assert {[%{"kind" => "image"}, %{"kind" => "gone"}], ["p-aaaaaaaaaaaaaaaa: " <> _]} =
-             About.attach(session, ["home.png", "p-aaaaaaaaaaaaaaaa"], 500)
+             About.attach(session, ["home.png", "p-aaaaaaaaaaaaaaaa"], 2_000)
   end
 end

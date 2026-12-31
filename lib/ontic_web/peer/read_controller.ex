@@ -1795,6 +1795,7 @@ defmodule OnticWeb.Peer.ReadController do
       "checks_since" => w.checks_since,
       "last_succeeded_at" => w.last_succeeded_at,
       "state_changed_at" => w.state_changed_at,
+      "times" => PrWatcher.Times.safe(d["times"]),
       "next_check_at" => w.next_check_at,
       "expires_at" => w.expires_at,
       "inserted_at" => w.inserted_at,

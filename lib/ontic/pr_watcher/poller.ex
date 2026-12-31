@@ -43,7 +43,7 @@ defmodule Ontic.PrWatcher.Poller do
   require Logger
 
   alias Ontic.{PrWatcher, Repo, Runtime, Watches, Workers}
-  alias Ontic.PrWatcher.{GitHub, News, RateLimit, Token, Watch}
+  alias Ontic.PrWatcher.{GitHub, News, RateLimit, Times, Token, Watch}
   alias Ontic.Runtime.Inbox.Row, as: InboxRow
   alias Ontic.Sessions.Session
   alias Ontic.Watches.Deliver
@@ -433,9 +433,6 @@ defmodule Ontic.PrWatcher.Poller do
   end
 
   defp defer_stalled_snapshot(watch_id, snap, now) do
-    details = Map.get(snap, :details, %{})
-    d_hash = details_hash(details)
-
     {:ok, result} =
       Repo.transaction(fn ->
         case lock_active(watch_id) do
@@ -446,6 +443,8 @@ defmodule Ontic.PrWatcher.Poller do
             if stale_snapshot?(current, now) do
               :stale
             else
+              details = Times.keep(snap, current, now)
+              d_hash = details_hash(details)
               details_changed? = d_hash != current.details_hash
 
               updated =
@@ -522,7 +521,7 @@ defmodule Ontic.PrWatcher.Poller do
   defp stale_snapshot?(_watch, _now), do: false
 
   defp reconcile_pending_and_claim(current, snap, now, barrier_cleared_pid) do
-    details = Map.get(snap, :details, %{})
+    details = Times.keep(snap, current, now)
     d_hash = details_hash(details)
 
     case current.pending_delivery do

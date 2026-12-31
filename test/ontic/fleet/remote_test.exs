@@ -347,7 +347,8 @@ defmodule Ontic.Fleet.RemoteTest do
           "required_passed" => 4,
           "has_error" => false,
           "last_checked_at" => now,
-          "state_changed_at" => now
+          "state_changed_at" => now,
+          "times" => %{"checks_failed" => now, "running" => "soon"}
         },
         %{
           "id" => "pw-2",
@@ -400,6 +401,8 @@ defmodule Ontic.Fleet.RemoteTest do
     assert group.checks_state == :failure
     assert group.has_error == true
     assert length(group.watches) == 2
+    # The second comes as from an older Ontic, which sends no times.
+    assert Enum.map(group.watches, & &1.times) |> Enum.sort() == [%{}, %{"checks_failed" => now}]
 
     assert %{"annex" => %{queued: 2, parked: 1, failed: 1, expired: 0}} =
              Remote.outbox_summaries()
