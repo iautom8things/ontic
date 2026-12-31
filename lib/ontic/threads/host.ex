@@ -13,7 +13,7 @@ defmodule Ontic.Threads.Host do
   alias Ontic.{Agents, Domains, Instances, Repo, Threads}
   alias Ontic.Agents.Agent
   alias Ontic.Fleet.{Reach, Remote, Store}
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{LeadPin, Project}
 
   # New thread waits no longer than this for the Host, the look for the agent included.
   @wait_ms 4_000
@@ -32,6 +32,11 @@ defmodule Ontic.Threads.Host do
     if host != Instances.name(), do: host
   end
 
+  @doc "Whether the owner picked this machine as the host of `project`'s PM, which wins."
+  @spec picked_here?(Project.t()) :: boolean()
+  def picked_here?(%Project{lead_pin: pin}),
+    do: match?(%{here?: true, tied: nil}, LeadPin.parse(pin))
+
   @doc "The agent that a new thread in `project` talks to, or one with no project."
   @spec talks(Project.t() | nil) :: Agent.t() | nil
   def talks(%Project{lead_agent_id: "" <> _ = id}), do: Agents.get(id) || Threads.default_agent()
@@ -43,9 +48,12 @@ defmodule Ontic.Threads.Host do
   """
   @spec find(Agent.t() | nil, Project.t() | nil) :: found()
   def find(agent, project) do
-    case saved(agent) do
-      nil -> {:here, nil}
-      host -> at(host, Store.get(host), agent, project || led(agent))
+    with "" <> _ = host <- saved(agent),
+         project = project || led(agent),
+         false <- project != nil and picked_here?(project) do
+      at(host, Store.get(host), agent, project)
+    else
+      _none_or_picked -> {:here, nil}
     end
   end
 

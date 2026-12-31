@@ -94,7 +94,8 @@ defmodule OnticWeb.ProjectLive.Machines do
       machines: if(places == [] and match?([_only], machines), do: [], else: machines),
       places: places,
       notice: if(!archived?, do: notice(machines, known, chat)),
-      new_thread: new_thread(machines, logins(assigns), Host.saved(lead)),
+      new_thread:
+        new_thread(machines, logins(assigns), !Host.picked_here?(project) && Host.saved(lead)),
       busy?: leading != nil and leading.busy?,
       starting: Enum.to_list(assigns.starting)
     }

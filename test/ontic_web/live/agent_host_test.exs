@@ -125,6 +125,11 @@ defmodule OnticWeb.AgentHostTest do
     assert ask.(lead) == "annex does not have Oakfield."
     assert Threads.lead_project_id(lead.id) == project.id
 
+    # A PM whose host the owner picked to be this machine stays, and nothing went wrong.
+    pin = %{"number" => 1, "machine" => Instances.name(), "at" => "2026-12-20T10:00:00Z"}
+    {:ok, _} = Projects.LeadPin.learn(project, pin, Instances.name())
+    assert Host.find(lead, nil) == {:here, nil}
+
     Store.update("annex", &%{&1 | status: :offline})
     assert ask.(c.keeper) =~ "annex"
     Store.update("annex", &%{&1 | enabled: false})

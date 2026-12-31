@@ -449,7 +449,7 @@ defmodule OnticWeb.ProjectLiveTest do
   test "New thread starts on the machine with the PM, and its arrow lists the others",
        %{conn: conn} do
     project = place_project!()
-    {:ok, _pm} = Projects.Lead.ensure(:owner, project)
+    {:ok, pm} = Projects.Lead.ensure(:owner, project)
     page = ~p"/projects/#{project.slug}"
     here = Ontic.Instances.name()
 
@@ -464,7 +464,26 @@ defmodule OnticWeb.ProjectLiveTest do
     assert has_element?(view, "#new-thread", here)
     assert has_element?(view, "#new-thread-on-menu #new-thread-on-cedar--tree-pm", "cedar")
 
-    {:ok, _project} = Projects.LeadPin.learn(project, pin(1, "cedar"), "cedar")
+    # The Host saved for the PM comes first while nobody picked another one, and only there.
+    host = fn name ->
+      pm = Agents.get(pm.slug)
+      {:ok, _} = Agents.update(:owner, pm, %{default_instance: name}, pm.version)
+      {:ok, view, _} = live(conn, page)
+      view
+    end
+
+    view = host.("cedar")
+    assert has_element?(view, "#new-thread", "cedar")
+    assert has_element?(view, "#new-thread-on-menu #new-thread-on-here", here)
+    assert has_element?(host.("attic"), "#new-thread", here)
+    host.("cedar")
+
+    {:ok, project} = Projects.LeadPin.learn(project, pin(1, here), here)
+    {:ok, view, _} = live(conn, page)
+    assert has_element?(view, "#new-thread", here)
+    host.(nil)
+
+    {:ok, _project} = Projects.LeadPin.learn(project, pin(2, "cedar"), "cedar")
     {:ok, view, _} = live(conn, page)
     assert has_element?(view, "#new-thread-on-menu #new-thread-on-here", here)
     view |> element("#new-thread", "cedar") |> render_click()
