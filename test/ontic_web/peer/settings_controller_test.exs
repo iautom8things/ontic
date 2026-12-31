@@ -285,6 +285,11 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
 
   test "the owner unlinks a machine here and takes it back" do
     links!(["work"])
+    path = Instances.peers_path()
+    # Undo brings the whole entry back, also what this Ontic does not know of it.
+    [annex, entry] = path |> File.read!() |> Jason.decode!()
+    entry = Map.put(entry, "shared_projects", "files")
+    File.write!(path, Jason.encode!([annex, entry]))
     key = Ontic.Fleet.Peer.key_path("pine")
     pine = &row(&1["reach"]["links"], %{"name" => "pine"})
     assert %{"domains" => ["work"], "you" => false, "seen" => seen} = pine.(settings())
@@ -301,7 +306,7 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
 
     assert :post |> ask(%{"set" => "relink", "name" => "pine"}) |> json_response(200)
     assert File.read!(key) == "key-for-pine"
-    assert File.read!(Instances.peers_path()) =~ "pine"
+    assert path |> File.read!() |> Jason.decode!() |> row(%{"name" => "pine"}) == entry
 
     # It stands again, so there is nothing to take back.
     assert %{"error" => _} =

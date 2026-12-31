@@ -12,7 +12,8 @@ defmodule OnticWeb.LinkedSettingsLive do
 
   alias Ontic.Instances
   alias Ontic.Ops.Capacity.Weight
-  alias OnticWeb.{InstancesComponents, LimitComponents, LinkedSettings}
+  alias OnticWeb.{InstancesComponents, LimitComponents, LinkedServers, LinkedSettings}
+  alias OnticWeb.LinkedSettingsLive.ServerSheet
 
   @doc "The settings page of the linked machine `name`, or of this one for an empty name."
   @spec path(String.t()) :: String.t()
@@ -30,6 +31,7 @@ defmodule OnticWeb.LinkedSettingsLive do
          note: nil,
          mark: nil,
          unlink: nil,
+         server: nil,
          model: nil,
          images: nil,
          typed: %{},
@@ -111,6 +113,13 @@ defmodule OnticWeb.LinkedSettingsLive do
 
   def handle_async({:change, _part}, {:ok, {:error, why}}, socket),
     do: {:noreply, socket |> assign(unlink: nil) |> put_flash(:error, why) |> read()}
+
+  def handle_async(:restore_server, {:ok, :ok}, socket), do: {:noreply, read(socket)}
+
+  def handle_async(:restore_server, {:ok, {:error, errors}}, socket) do
+    why = errors[:base] || "#{socket.assigns.machine} could not do that. Try again."
+    {:noreply, socket |> put_flash(:error, why) |> read()}
+  end
 
   def handle_async(_name, {:exit, _reason}, socket) do
     why = "Asking #{socket.assigns.machine} went wrong. Try again."
@@ -220,6 +229,20 @@ defmodule OnticWeb.LinkedSettingsLive do
   def handle_event("cancel-remote-watch", %{"peer" => peer, "ref" => ref}, socket),
     do: {:noreply, change(socket, %{seen: nil}, %{set: "unwatch", peer: peer, ref: ref})}
 
+  def handle_event("mcp-server", params, %{assigns: %{settings: %{servers: %{}}}} = socket) do
+    server = Enum.find(servers(socket), &(&1.name == params["name"]))
+    {:noreply, assign(socket, server: %{server: server})}
+  end
+
+  def handle_event("undo-mcp-server", %{"name" => name}, %{assigns: %{machine: machine}} = socket) do
+    {:noreply,
+     socket
+     |> clear_flash()
+     |> start_async(:restore_server, fn ->
+       LinkedServers.change(machine, %{set: "restore", name: name})
+     end)}
+  end
+
   def handle_event("edit-note", params, socket) do
     login = login(socket, params)
 
@@ -299,6 +322,32 @@ defmodule OnticWeb.LinkedSettingsLive do
       {:noreply, change(socket, socket.assigns.settings.weight, %{set: "weight", weight: weight})}
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  @impl Phoenix.LiveView
+  def handle_info({:mcp_server, :closed}, socket), do: {:noreply, assign(socket, server: nil)}
+
+  def handle_info({:mcp_server, {:closed, :asked}}, socket),
+    do: {:noreply, socket |> assign(server: nil) |> read()}
+
+  def handle_info({:mcp_server, {:saved, name}}, %{assigns: %{machine: machine}} = socket) do
+    said = "The server #{name} is saved on #{machine}."
+    {:noreply, socket |> assign(server: nil) |> put_flash(:info, said) |> read()}
+  end
+
+  def handle_info({:mcp_server, {:removed, name}}, %{assigns: %{machine: machine}} = socket) do
+    said = %{
+      text: "Removed #{name} from #{machine}.",
+      undo: "undo-mcp-server",
+      undo_value: %{name: name}
+    }
+
+    {:noreply, socket |> assign(server: nil) |> put_flash(:info, said) |> read()}
+  end
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp servers(%{assigns: %{settings: %{servers: %{servers: {:ok, servers}}}}}), do: servers
+  defp servers(_socket), do: []
 
   defp login(socket, params), do: choice(socket.assigns.settings.logins, params)
 
@@ -412,6 +461,10 @@ defmodule OnticWeb.LinkedSettingsLive do
                   class="justify-self-start max-desk:grid max-desk:w-full max-desk:grid-cols-2"
                 />
               </.settings_section>
+              <.settings_section id="servers-h" title="Local MCP servers">
+                <:help>Programs on {@machine} that its agents read with.</:help>
+                <.server_list servers={@settings.servers} machine={@machine} />
+              </.settings_section>
               <.settings_section id="links-h" title="Linked machines">
                 <:help>The machines that {@machine} is linked to.</:help>
                 <p :if={!@settings.reach} id="linked-reach-older" class="text-body-sm text-graphite">
@@ -439,6 +492,14 @@ defmodule OnticWeb.LinkedSettingsLive do
               />
             </div>
         <% end %>
+        <.live_component
+          :if={@server}
+          module={ServerSheet}
+          id="mcp-server-sheet-component"
+          server={@server.server}
+          domains={@settings.servers.domains}
+          machine={@machine}
+        />
       </.settings_page>
     </Layouts.app>
     """
@@ -630,6 +691,61 @@ defmodule OnticWeb.LinkedSettingsLive do
         </.button>
       </.form>
     </li>
+    """
+  end
+
+  attr :servers, :map, default: nil
+  attr :machine, :string, required: true
+
+  defp server_list(%{servers: nil} = assigns) do
+    ~H"""
+    <p id="linked-servers-older" class="text-body-sm text-graphite">
+      Update Ontic on {@machine} to see its MCP servers from here.
+    </p>
+    """
+  end
+
+  defp server_list(%{servers: %{servers: {:error, why}}} = assigns) do
+    assigns = assign(assigns, :why, why)
+
+    ~H"""
+    <.field_error>{@why}</.field_error>
+    """
+  end
+
+  defp server_list(%{servers: %{servers: {:ok, servers}}} = assigns) do
+    assigns = assign(assigns, :list, servers)
+
+    ~H"""
+    <ul :if={@list != []} id="linked-servers" class="divide-y divide-line">
+      <li :for={server <- @list}>
+        <button
+          type="button"
+          id={"mcp-server-" <> server.name}
+          phx-click="mcp-server"
+          phx-value-name={server.name}
+          class="flex min-h-(--o-row-lg) w-full min-w-0 items-center gap-3 rounded-sm py-2.5 text-left hover:bg-hover"
+        >
+          <span class="flex min-w-0 flex-1 flex-col gap-1">
+            <span class="truncate font-mono text-body-sm font-semibold text-ink">{server.name}</span>
+            <span class="flex flex-wrap items-center gap-2 text-meta text-graphite">
+              <.domain_tag :for={domain <- server.domains} domain={domain} />
+              {length(server.reads)} {if length(server.reads) == 1, do: "read", else: "reads"}
+            </span>
+          </span>
+          <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
+        </button>
+      </li>
+    </ul>
+    <.button
+      id="add-mcp-server"
+      intent={:secondary}
+      size="sm"
+      phx-click="mcp-server"
+      class="justify-self-start"
+    >
+      <.icon name="hero-plus-mini" class="size-4" /> Add a server
+    </.button>
     """
   end
 
