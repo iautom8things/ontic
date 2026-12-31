@@ -415,6 +415,7 @@ if config_env() == :prod do
              {"*/5 * * * *", Ontic.Jobs.SharedSync},
              {"10 4 * * *", Ontic.Jobs.House, args: %{task: "sweep"}},
              {"40 4 * * *", Ontic.Jobs.WorktreeSweep},
+             {"15,45 5,6 * * *", Ontic.Jobs.DatabaseShrink},
              {"20,50 * * * *", Ontic.Jobs.WorktreeSweep, args: %{only: "merged"}},
              {"*/15 * * * *", Ontic.Jobs.WorktreeSweep, args: %{only: "trash"}}
            ],
