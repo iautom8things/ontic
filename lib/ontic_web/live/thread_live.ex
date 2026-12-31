@@ -10966,17 +10966,29 @@ defmodule OnticWeb.ThreadLive do
   # What the running turn adds stands above the owner's messages that wait for it to end, as it
   # does after a reload (ontic.web.threads.req.queued_mid_turn). A message sent ahead of the
   # others stands below them, and so does what its turn adds.
-  defp above_waiting(_socket, %{type: :you}, opts), do: opts
-
   defp above_waiting(socket, entry, opts) do
-    if opts[:at] || opts[:update_only] || shown?(socket, entry.id) do
-      opts
-    else
-      case first_waiting(socket.private) do
-        nil -> opts
-        at -> Keyword.put(opts, :at, at)
-      end
+    cond do
+      # A change of a row that stands drops no other, as in `show/3`.
+      shown?(socket, entry.id) ->
+        Keyword.delete(opts, :limit)
+
+      entry.type == :you || opts[:at] || opts[:update_only] ->
+        opts
+
+      at = first_waiting(socket.private) ->
+        opts |> Keyword.put(:at, at) |> keep_placed(length(socket.private.shown))
+
+      true ->
+        opts
     end
+  end
+
+  # The limit drops rows from the top. It waits for the next row where it would take the one
+  # that is placed now.
+  defp keep_placed(opts, count) do
+    if opts[:limit] && count + 1 + opts[:limit] > opts[:at],
+      do: Keyword.delete(opts, :limit),
+      else: opts
   end
 
   # The place of the first bubble that waits, below the last one the agent took.

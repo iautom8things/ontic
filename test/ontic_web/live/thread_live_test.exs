@@ -1717,6 +1717,42 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, "#entry-you-m-2 [data-queued]")
   end
 
+  @tag spec: "ontic.web.threads.req.queued_mid_turn"
+  test "a full page keeps what the running turn adds above the messages that wait", %{
+    conn: conn,
+    s: s
+  } do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "m-1", "!tool Bash ls\n!tool_done ok\n!approval Bash")
+    await_event(id, {:approval_requested, _})
+    view = page(conn, ~p"/chat/triage-pm")
+
+    :sys.replace_state(view.pid, fn state ->
+      put_in(state.socket.private.stream_limit, 2)
+    end)
+
+    say(view, "!approval Bash", "m-2")
+    say(view, "Wait for it", "m-3")
+    wait(fn -> ids(view) == ["entry-you-m-2", "entry-you-m-3"] end)
+
+    view |> element("#composer-stop") |> render_click()
+    await_event(id, {:approval_requested, %{request_id: "req-2"}})
+    wait(fn -> not has_element?(view, "#entry-you-m-2 [data-queued]") end)
+
+    assert "run" in turn_order(view)
+    assert Enum.take(turn_order(view), -2) == ["you-m-2", "you-m-3"]
+    assert ids(view) == shown_ids(view)
+
+    # The next bubble trims the page from the top again.
+    say(view, "And this", "m-4")
+    wait(fn -> ids(view) == ["entry-you-m-3", "entry-you-m-4"] end)
+    assert ids(view) == shown_ids(view)
+  end
+
+  defp shown_ids(view),
+    do: Enum.map(:sys.get_state(view.pid).socket.private.shown, &("entry-" <> &1))
+
   # The rows from the first turn's end on: a bubble by its id, a reply by its words, and the
   # evidence row of a turn without text.
   defp turn_order(view) do
