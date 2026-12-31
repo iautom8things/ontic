@@ -29,8 +29,7 @@ defmodule OnticWeb.LinkedProjectAutonomyTest do
 
     snapshot =
       Map.merge(FleetStub.snapshot(), %{
-        "leads" => [entry],
-        "capabilities" => Map.new(opts[:caps] || ["project_autonomy"], &{&1, true})
+        "leads" => [entry]
       })
 
     FleetStub.online!("annex", snapshot, fn conn ->
@@ -174,7 +173,7 @@ defmodule OnticWeb.LinkedProjectAutonomyTest do
   end
 
   test "an older Ontic is named", c do
-    annex!(c.project, caps: ["project_edit"])
+    annex!(c.project)
     FleetStub.older!("annex")
     view = there!(c.conn, c.project)
     assert has_element?(view, "#linked-autonomy-silent", "annex runs an older Ontic")

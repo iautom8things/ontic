@@ -3130,12 +3130,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     cut = put_in(peer, [:snapshot, "workers"], [])
     assert %{pinned: true, open: true, ref: ^ref} = item(cut, ref)
     # An older Ontic says no time and pins no worker.
-    older =
-      update_in(peer, [:snapshot], fn snapshot ->
-        snapshot
-        |> Map.delete("protocol_version")
-        |> Map.update!("capabilities", &Map.delete(&1, "start_host"))
-      end)
+    older = update_in(peer.snapshot, &Map.delete(&1, "protocol_version"))
 
     assert %{pins?: false} = item(older, ref)
 

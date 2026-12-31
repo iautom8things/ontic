@@ -11,7 +11,7 @@ defmodule OnticWeb.LinkedRepos do
 
   alias Ontic.{Agents, Instances, Ontology, Paths, Projects, Repo, Repos}
   alias Ontic.Bw.Boards
-  alias Ontic.Fleet.{Protocol, Remote}
+  alias Ontic.Fleet.Remote
   alias Ontic.Ontology.{Fact, Node}
   alias Ontic.Projects.{Lead, Project, Repository}
   alias Ontic.Repos.{Catalog, Domain}
@@ -183,7 +183,7 @@ defmodule OnticWeb.LinkedRepos do
 
   @doc "The linked machines, each with nil when it sends its repositories or why it does not."
   @spec machines() :: [{String.t(), String.t() | nil}]
-  def machines, do: LinkedAsk.machines(@what, &(not Protocol.had?(&1, "repos")))
+  def machines, do: LinkedAsk.machines(@what)
 
   @doc "The repositories of the machine `name` that no project there tracks."
   @spec read(String.t()) :: {:ok, [repo()]} | refusal()
