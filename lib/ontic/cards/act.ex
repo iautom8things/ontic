@@ -29,7 +29,7 @@ defmodule Ontic.Cards.Act do
   @callback start(t()) :: :ok | {:error, String.t()}
   @callback stand(t()) :: :going | {:done, String.t(), path :: String.t()} | {:error, String.t()}
 
-  @acts %{"update_machines" => Act.UpdateMachines}
+  @acts %{"link_board" => Act.LinkBoard, "update_machines" => Act.UpdateMachines}
 
   @doc "The names an agent can pick."
   @spec names() :: [String.t()]

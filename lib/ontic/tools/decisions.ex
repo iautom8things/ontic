@@ -45,11 +45,15 @@ defmodule Ontic.Tools.Decisions do
                 "does" =>
                   enum(
                     Act.names(),
-                    "Optional: Ontic does this itself when they pick the choice, so the card asks for no steps by hand. update_machines updates the machines in `machines` to the newest build, for the lead of a project and the Chief of staff. Under the choice Ontic writes what happens. You hear of the answer once it ended."
+                    "Optional: Ontic does this itself when they pick the choice, so the card asks for no steps by hand. update_machines updates the machines in `machines` to the newest build, for the lead of a project and the Chief of staff. link_board links the ticket board `board` to the project of your thread. Under the choice Ontic writes what happens. You hear of the answer once it ended."
                   ),
                 "machines" =>
                   strs(
                     "With update_machines: the names of the machines, as status_instances gives them."
+                  ),
+                "board" =>
+                  str(
+                    "With link_board: the path of the board, as bw.list with no board names it."
                   )
               },
               "Choices to offer the owner (each with label and optional summary).",
