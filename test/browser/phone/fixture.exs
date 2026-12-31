@@ -93,6 +93,7 @@ defmodule Ontic.PhoneProbes do
       "seed-machine-section" => fn -> seed_wave21("lamp-room") end,
       "seed-lineage" => &seed_wave39/0,
       "lineage-turn" => &turn_wave39/0,
+      "seed-side-by-side" => fn -> seed_wave21("print-room", %{pace: true}) end,
       "ask-workbench" => &ask_wave35/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
