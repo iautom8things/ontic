@@ -355,6 +355,7 @@ defmodule Ontic.Activity do
 
     base(:edit, :edit, "Wrote", "Writing", "hero-pencil-square-micro",
       target: short_path(path),
+      full: List.wrap(path),
       mono?: true,
       write?: true,
       file: file(path),
@@ -386,6 +387,7 @@ defmodule Ontic.Activity do
           dels: dels,
           files: n,
           paths: Enum.map(many, &short_path/1),
+          full: many,
           clause: "edited #{n} files #{stat(adds, dels)}",
           many: "edited %n files"
         )
@@ -1231,6 +1233,7 @@ defmodule Ontic.Activity do
   defp edit(path, adds, dels) do
     base(:edit, :edit, "Edited", "Editing", "hero-pencil-square-micro",
       target: short_path(path),
+      full: List.wrap(path),
       mono?: true,
       write?: true,
       file: file(path),
@@ -2397,6 +2400,16 @@ defmodule Ontic.Activity do
 
     if files != [] or adds > 0 or dels > 0,
       do: %{adds: adds, dels: dels, files: files, count: max(length(files), 1)}
+  end
+
+  @doc """
+  The whole path of each file that `edited/1` counts, as the harness named it, since `files` there
+  is cut to two parts and says no longer where a file is. Nil when a call does not say one.
+  """
+  @spec edited_paths([map()]) :: [String.t()] | nil
+  def edited_paths(calls) do
+    edits = for %{family: :edit, status: :completed} = call <- calls, do: call[:full] || []
+    if [] not in edits, do: edits |> Enum.concat() |> Enum.uniq()
   end
 
   defp clause(first, [_one]), do: first.clause
