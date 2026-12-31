@@ -76,24 +76,6 @@ defmodule Ontic.Events.Slack do
       "Name at least one channel. A message you send with a file may not wake the agent. In a thread that began before the newest 200 messages, replies are heard for 7 days after its last one, in the 25 latest of a channel. Edits are heard for the newest 200 messages, not for replies."
 
   @impl true
-  def principal(account) do
-    case Mcpd.principal(account) do
-      {:ok, nil} -> {:error, "mcpd does not say who is signed in to Slack."}
-      answer -> waited(answer)
-    end
-  end
-
-  # Channels and authors are looked up again, so nobody can put others in their place.
-  @impl true
-  def restart(cursor) do
-    kept = Map.take(cursor, ~w(since threads edits))
-
-    if direct = cursor["direct"],
-      do: Map.put(kept, "direct", %{"from" => direct["from"], "listed" => ts(0), "all" => []}),
-      else: kept
-  end
-
-  @impl true
   def resources(account), do: member_of(account, [], nil)
 
   # A page can be shorter than the limit and still not be the last one.
@@ -131,7 +113,7 @@ defmodule Ontic.Events.Slack do
   # copy: agent
   defp check(account, wanted, filter, by) do
     with {:ok, filter} <- tidy(filter),
-         {:ok, places} <- waited(places(account, wanted)) do
+         {:ok, places} <- places(account, wanted) do
       missing = Enum.reject(wanted, &places[&1])
 
       cond do
@@ -205,7 +187,7 @@ defmodule Ontic.Events.Slack do
     params = with_cursor(list(~w(public_channel private_channel mpim)), next)
 
     with {:ok, %{"items" => channels} = page} <-
-           Mcpd.read(@service, account, "conversations_list", params) do
+           waited(Mcpd.read(@service, account, "conversations_list", params)) do
       here =
         for channel <- channels,
             name <- [channel["name"], channel["id"]],
@@ -229,7 +211,6 @@ defmodule Ontic.Events.Slack do
   end
 
   defp waited({:wait, _seconds, words}), do: {:error, words}
-  defp waited({:sign_in, words}), do: {:error, words}
   defp waited(answer), do: answer
 
   defp list(types), do: %{"types" => types, "exclude_archived" => true, "limit" => @channels}

@@ -62,7 +62,7 @@ defmodule Ontic.Events.Sentry do
       {:wait, _seconds, words} ->
         {:error, words}
 
-      {kind, words} when kind in [:error, :sign_in] ->
+      {:error, words} ->
         {:error, words}
     end
   end
@@ -72,15 +72,6 @@ defmodule Ontic.Events.Sentry do
 
   @impl true
   def principal(account), do: Places.principal(account)
-
-  @impl true
-  def restart(cursor) do
-    events = Map.take(cursor, ~w(since seen regressed))
-
-    if states = cursor["states"],
-      do: Map.put(events, "states", Places.restart(states)),
-      else: events
-  end
 
   @impl true
   def check(account, filter, _by) do

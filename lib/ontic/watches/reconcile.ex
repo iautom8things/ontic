@@ -33,7 +33,6 @@ defmodule Ontic.Watches.Reconcile do
     "Ontic.Jobs.SwarmQuiet",
     "Ontic.Jobs.SwarmLinked",
     "Ontic.Jobs.EventPoll",
-    "Ontic.Jobs.EventLead",
     "Ontic.Jobs.EventWake",
     "Ontic.Jobs.SentryClock",
     "Ontic.Jobs.SentryNames",

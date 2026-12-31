@@ -25,7 +25,6 @@ defmodule Ontic.Fleet.Line do
   require Logger
 
   alias Ontic.{Bw, Instances}
-  alias Ontic.Events.Home
   alias Ontic.Events.Linked, as: Events
   alias Ontic.Fleet.Served
   alias Ontic.Memory.Linked
@@ -41,13 +40,12 @@ defmodule Ontic.Fleet.Line do
     "sessions" => :sessions,
     "usage" => :usage
   }
-  @kinds ~w(threads session recall swarm events events-check events-read events-offer
-            events-page events-ready messages) ++
+  # An older Ontic asks these of a machine that keeps a login. They are refused.
+  @keeping ~w(events-offer events-page events-ready)
+  @kinds ~w(threads session recall swarm events events-check events-read messages) ++
+           @keeping ++
            Map.keys(@status) ++ @tickets ++ Map.keys(@reads)
   @max_question 16 * 1024
-  # These carry the cursor of a login, which grows with its channels.
-  @long ~w(events-offer events-page)
-  @max_long 512 * 1024
   @max_answer 512 * 1024
 
   @type kind :: String.t()
@@ -68,9 +66,6 @@ defmodule Ontic.Fleet.Line do
   def question(:get, "/events", params), do: {"events", params}
   def question(:post, "/events/check", params), do: {"events-check", params}
   def question(:post, "/events/read", params), do: {"events-read", params}
-  def question(:post, "/events/offer", params), do: {"events-offer", params}
-  def question(:post, "/events/page", params), do: {"events-page", params}
-  def question(:post, "/events/ready", params), do: {"events-ready", params}
   def question(_method, _path, _params), do: nil
 
   ## The machine that asks
@@ -125,7 +120,7 @@ defmodule Ontic.Fleet.Line do
           kind not in kinds ->
             {:error, :outdated}
 
-          byte_size(text) > if(kind in @long, do: @max_long, else: @max_question) ->
+          byte_size(text) > @max_question ->
             {:ok, 422, %{"error" => "That question is too long."}}
 
           true ->
@@ -303,9 +298,7 @@ defmodule Ontic.Fleet.Line do
   defp read("events", _peer, domain, _params), do: {:ok, Events.tell_logins(domain)}
   defp read("events-check", peer, domain, params), do: Events.tell_check(peer, domain, params)
   defp read("events-read", peer, domain, params), do: Events.tell(peer, domain, params)
-  defp read("events-offer", peer, domain, params), do: Home.take(peer, domain, params)
-  defp read("events-page", peer, domain, params), do: Home.tell_page(peer, domain, params)
-  defp read("events-ready", peer, domain, params), do: Home.tell_ready(peer, domain, params)
+  defp read(kind, _peer, _domain, _params) when kind in @keeping, do: Events.tell_own_login()
   defp read("swarm", peer, domain, params), do: Ontic.Swarms.Linked.board(peer, domain, params)
 
   # A search names its domain in `params`, or means all that the link serves.

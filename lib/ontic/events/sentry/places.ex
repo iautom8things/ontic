@@ -178,17 +178,6 @@ defmodule Ontic.Events.Sentry.Places do
     end
   end
 
-  @doc "The cursor as another login goes on from it: down to the last finished read, once more."
-  @spec restart(map()) :: map()
-  def restart(cursor) do
-    places =
-      Map.new(cursor["places"] || %{}, fn {place, had} ->
-        {place, Map.drop(had, ~w(next top telling))}
-      end)
-
-    cursor |> Map.take(~w(proofs trouble)) |> Map.put("places", places)
-  end
-
   # The places first, since they show which issues moved.
   defp begun(%{"todo" => _} = cursor, _wanted), do: cursor
 
@@ -653,7 +642,6 @@ defmodule Ontic.Events.Sentry.Places do
   defp ask(account, operation, params) do
     case Mcpd.ask(@service, account, operation, params) do
       {:refused, "operation_not_allowed", _words} -> {:error, outdated()}
-      {kind, words} when kind in [:sign_in, :error] -> {:error, words}
       {:refused, code, words} -> {:error, refused(code, words, params)}
       answer -> answer
     end

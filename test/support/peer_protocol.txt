@@ -8,11 +8,9 @@
 1 POST /peer/v1/agent/evals/runs/:id/taken
 1 POST /peer/v1/agent/evals/stop
 1 GET /peer/v1/agent/events
+1 POST /peer/v1/agent/events/:keeping
 1 POST /peer/v1/agent/events/check
-1 POST /peer/v1/agent/events/offer
-1 POST /peer/v1/agent/events/page
 1 POST /peer/v1/agent/events/read
-1 POST /peer/v1/agent/events/ready
 1 POST /peer/v1/agent/messages/deliver
 1 POST /peer/v1/agent/messages/file
 1 POST /peer/v1/agent/messages/from-chief
