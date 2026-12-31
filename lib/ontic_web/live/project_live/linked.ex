@@ -56,7 +56,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   }
 
   alias OnticWeb.ThreadLive.RemoteFact
-  alias OnticWeb.{LinkedProjects, WorkerCards}
+  alias OnticWeb.{LinkedProjects, SetupPages, WorkerCards}
 
   @read_again_ms 3_000
   @backfill_events LinkedBackfill.events()
@@ -69,12 +69,29 @@ defmodule OnticWeb.ProjectLive.Linked do
       when tab in ~w(handover backfill truth),
       do: open(instance, slug, socket)
 
-  def mount(%{"instance" => instance, "slug" => slug}, socket) do
+  # The Board of that machine opens in a frame where the link allows it. `copy` says that it did
+  # not, so nothing leads back and forth.
+  def mount(%{"instance" => instance, "slug" => slug} = params, socket) do
+    tab = params["tab"]
+    board = if tab == "tickets" and params["copy"] != "true", do: board_path(instance, slug)
+
     case here([{instance, slug}]) do
-      %{{^instance, ^slug} => own} -> {:ok, push_navigate(socket, to: ~p"/projects/#{own}")}
-      _none -> open(instance, slug, socket)
+      %{{^instance, ^slug} => own} ->
+        query = if tab, do: %{tab: tab}, else: %{}
+        {:ok, push_navigate(socket, to: ~p"/projects/#{own}?#{query}")}
+
+      _none when board != nil ->
+        {:ok, push_navigate(socket, to: board)}
+
+      _none ->
+        open(instance, slug, socket)
     end
   end
+
+  @doc "The address here of the Board of a project of `instance` in a frame, or nil without one."
+  @spec board_path(String.t(), String.t()) :: String.t() | nil
+  def board_path(instance, slug),
+    do: SetupPages.path(instance, "/projects/#{URI.encode(slug)}/board")
 
   defp open(instance, slug, socket) do
     {:ok,
@@ -144,6 +161,10 @@ defmodule OnticWeb.ProjectLive.Linked do
           do: {key, own.slug}
     end
   end
+
+  @doc "The name of the project `slug` of `instance`, as that machine last sent it."
+  @spec name(String.t(), String.t()) :: String.t()
+  def name(instance, slug), do: (instance |> Store.get() |> entry(slug) || %{})["name"] || slug
 
   defp same?(_project, {:ok, key}, entry), do: entry["repo"] == key
 
@@ -685,35 +706,19 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def page_body(assigns) do
     {active, ended} = assigns.workers
-    # An older Ontic does not say which boards the project has, so it gets no Board tab.
-    # A project that is only shared with this machine shows none here, unless it is as a whole.
     project = assigns.project || %{}
-    board? = is_list(project["boards"]) and LinkedProjects.whole?(project)
-    # The same holds for the Handover tab, which a project without a handover has nowhere.
-    handover? = (assigns.project || %{})["handover"] == true
-
     own? = assigns.project != nil and project["shared"] != true
     # One that its machine shares as a whole has its facts here, and no setting of it.
     whole? = assigns.project != nil and LinkedProjects.whole?(project)
-
-    shown? = %{
-      "tickets" => board?,
-      "truth" => whole?,
-      "timeline" => whole?,
-      "handover" => handover?,
-      # An older Ontic sends no backfill, and one with a handover has it on that tab.
-      "backfill" => own? and not handover? and OnticWeb.LinkedBackfill.sends?(assigns.instance),
-      "worktrees" => own?,
-      "accounts" => own?
-    }
+    tabs = tabs(assigns.instance, assigns.slug, assigns.project)
 
     assigns =
       assign(assigns,
-        tab: if(Map.get(shown?, assigns.tab, true), do: assigns.tab, else: "overview"),
+        tab: if(List.keymember?(tabs, assigns.tab, 0), do: assigns.tab, else: "overview"),
         active: active,
         ended: if(assigns.show_ended, do: ended, else: Enum.take(ended, @ended_shown)),
         more: length(ended) - @ended_shown,
-        tabs: tabs(assigns, shown?),
+        tabs: tabs,
         own?: own?,
         whole?: whole?,
         archived?: project["archived"] == true,
@@ -1092,13 +1097,35 @@ defmodule OnticWeb.ProjectLive.Linked do
     LinkedTruth.path(instance, slug, tab, truth, fact: ref, review: review)
   end
 
-  defp tabs(%{instance: instance, slug: slug}, shown?) do
+  @doc "The tabs of a project of `instance`, which its `project` as last read says, or nil before that."
+  @spec tabs(String.t(), String.t(), map() | nil) :: [tuple()]
+  def tabs(instance, slug, read) do
     base = Remote.project_path(instance, slug)
+    project = read || %{}
+    own? = read != nil and project["shared"] != true
+    whole? = read != nil and LinkedProjects.whole?(project)
+    # A project without a handover has no Handover tab anywhere.
+    handover? = project["handover"] == true
+
+    shown? = %{
+      # An older Ontic does not say which boards the project has, so it gets no Board tab.
+      # A project that is only shared with this machine shows none here, unless it is as a whole.
+      "tickets" => is_list(project["boards"]) and LinkedProjects.whole?(project),
+      "truth" => whole?,
+      "timeline" => whole?,
+      "handover" => handover?,
+      # An older Ontic sends no backfill, and one with a handover has it on that tab.
+      "backfill" => own? and not handover? and OnticWeb.LinkedBackfill.sends?(instance),
+      "worktrees" => own?,
+      "accounts" => own?
+    }
+
+    board = if framed = board_path(instance, slug), do: {:page, framed}
 
     [
       {"overview", "Overview", "hero-squares-2x2-mini", base},
       {"work", "Work", "hero-cpu-chip-mini", base <> "?tab=work"},
-      {"tickets", "Board", "hero-rectangle-stack-mini", base <> "?tab=tickets"},
+      {"tickets", "Board", "hero-rectangle-stack-mini", board || base <> "?tab=tickets"},
       {"truth", "Decisions", "hero-map-mini", base <> "?tab=truth"},
       {"timeline", "Timeline", Ontic.Icons.of(:time, :mini), base <> "?tab=timeline"},
       {"worktrees", "Worktrees", "hero-share-mini", base <> "?tab=worktrees"},

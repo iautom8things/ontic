@@ -2,7 +2,10 @@ defmodule OnticWeb.ProjectLive.Tabs do
   @moduledoc "The strip of tabs on a project's page, here and for one on a linked machine."
   use OnticWeb, :html
 
-  attr :tabs, :list, required: true, doc: "each as {key, label, icon, path}"
+  attr :tabs, :list,
+    required: true,
+    doc: "each as {key, label, icon, path}, with {:page, path} for one that is a page of its own"
+
   attr :tab, :string, required: true
 
   # On the phone it stops under the page's title bar (`OnticWeb.ShellComponents.page_bar/1`).
@@ -17,7 +20,7 @@ defmodule OnticWeb.ProjectLive.Tabs do
     >
       <.link
         :for={{key, label, icon, path} <- @tabs}
-        patch={path}
+        {way(path)}
         role="tab"
         id={"tab-" <> key}
         aria-selected={to_string(@tab == key)}
@@ -51,4 +54,7 @@ defmodule OnticWeb.ProjectLive.Tabs do
     </script>
     """
   end
+
+  defp way({:page, path}), do: %{navigate: path}
+  defp way(path), do: %{patch: path}
 end

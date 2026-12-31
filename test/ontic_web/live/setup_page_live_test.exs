@@ -174,6 +174,105 @@ defmodule OnticWeb.SetupPageLiveTest do
     assert {:error, {:live_redirect, %{to: ^copy}}} = live(conn, @evals <> "/e-1?start=1")
   end
 
+  @board "/instances/annex/setup/projects/garden/board"
+
+  # Annex with the project Garden, which this machine has too when both know the same repo.
+  defp garden!(repo \\ "example.com/me/garden") do
+    lead = %{"slug" => "garden", "name" => "Garden", "domain" => "work", "repo" => repo}
+    can = %{"setup_pages" => true, "settings" => true}
+    snapshot = %{"capabilities" => can, "leads" => [lead]}
+
+    FleetStub.online!("annex", snapshot, fn
+      %{request_path: "/peer/v1/page/pass"} = conn ->
+        Plug.Conn.send_resp(conn, 204, "")
+
+      %{request_path: "/peer/v1/projects/garden"} = conn ->
+        Req.Test.json(conn, %{
+          "slug" => "garden",
+          "name" => "Garden",
+          "domain" => "work",
+          "boards" => [%{"slug" => "garden", "name" => "garden", "domain" => "work"}]
+        })
+
+      conn ->
+        conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"error" => "no project orchard"})
+    end)
+  end
+
+  test "the Board of a project of annex stands in a frame, between its other tabs", %{conn: conn} do
+    garden!()
+
+    # The tab, and each old link to it.
+    old = "/instances/annex/projects/garden?tab=tickets"
+    assert {:error, {:live_redirect, %{to: @board}}} = live(conn, old)
+
+    {:ok, view, _html} = live(conn, @board)
+    render_async(view)
+    assert has_element?(view, "iframe[src='/peer-ui/annex/projects/garden/board']")
+    assert has_element?(view, "#setup-page-head h1", "Garden on annex")
+    refute has_element?(view, "#setup-page-own")
+    assert has_element?(view, "iframe[title='Board of Garden on annex']")
+    assert has_element?(view, "#page-bar", "Board on annex")
+    assert has_element?(view, "#tab-tickets[aria-selected=true]", "Board")
+    view |> element("#tab-work") |> render_click()
+    assert_redirect(view, "/instances/annex/projects/garden?tab=work")
+
+    # A project that annex does not have. Its page says so, and nothing around it says otherwise.
+    {:ok, view, _html} = live(conn, "/instances/annex/setup/projects/orchard/board")
+    render_async(view)
+    assert has_element?(view, "iframe")
+    refute has_element?(view, "#setup-page-head")
+  end
+
+  test "an annex without the page keeps the Board tab here, and nothing leads back and forth", %{
+    conn: conn
+  } do
+    garden!()
+    {:ok, view, _html} = live(conn, @board)
+    view |> element("[id^=setup-frame-][phx-hook]") |> render_hook("frame", %{"empty" => true})
+    {copy, _flash} = assert_redirect(view)
+    {:ok, view, _html} = live(conn, copy)
+    render_async(view)
+    assert has_element?(view, "#tab-tickets[aria-selected=true]")
+    refute has_element?(view, "iframe")
+  end
+
+  test "the Board of a project that this machine has too says whose it is", %{conn: conn} do
+    root = Ontic.TestTmp.dir!("own-garden")
+    {_, 0} = System.cmd("git", ["init", "-q", root])
+
+    {_, 0} =
+      System.cmd("git", ~w(-C #{root} remote add origin https://example.com/me/garden.git))
+
+    {:ok, own} =
+      Ontic.Projects.create(:owner, %{
+        name: "Garden",
+        slug: "garden-here",
+        domain: :work,
+        workdir: root
+      })
+
+    {:ok, repo} = Ontic.Projects.Repository.all([own])[own.id]
+    garden!(repo)
+
+    {:ok, view, _html} = live(conn, @board)
+    render_async(view)
+    assert has_element?(view, "#setup-page-head h1", "Garden on annex")
+    # Its tabs would open the page here.
+    refute has_element?(view, "#project-tabs")
+    assert has_element?(view, "#setup-page-own[href='/projects/garden-here?tab=tickets']")
+
+    {:ok, here, _html} = live(conn, "/projects/garden-here?tab=tickets")
+    render_async(here)
+    assert has_element?(here, "#boards-there-open-annex[href='#{@board}']")
+
+    view |> element("[id^=setup-frame-][phx-hook]") |> render_hook("frame", %{"empty" => true})
+    {copy, flash} = assert_redirect(view)
+    assert inspect(flash) =~ "Update annex to open its board here."
+    assert {:error, {:live_redirect, %{to: to}}} = live(conn, copy)
+    assert to == "/projects/garden-here?tab=tickets"
+  end
+
   test "a refusal gets words in place of the frame, until annex shows it again", %{conn: conn} do
     status = start_supervised!({Agent, fn -> 403 end})
     annex!(fn -> Agent.get(status, & &1) end)

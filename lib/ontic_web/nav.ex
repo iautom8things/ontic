@@ -819,6 +819,10 @@ defmodule OnticWeb.Nav do
   def active(ShortcutsLive, _action, _params), do: :settings
   def active(LinkedSettingsLive, _action, _params), do: :settings
   def active(SetupPageLive, _action, %{"page" => ["evals" | _rest]}), do: :evals
+
+  def active(SetupPageLive, _action, %{"instance" => instance, "page" => ["projects", slug, _tab]}),
+      do: active(ProjectLive, :remote, %{"instance" => instance, "slug" => slug})
+
   def active(SetupPageLive, _action, _params), do: :settings
   def active(DomainsLive, _action, _params), do: :domains
   def active(AgentLive, _action, _params), do: :agents
@@ -988,6 +992,21 @@ defmodule OnticWeb.Nav do
         [list, experiment] ++
           for(n <- Enum.take(pair, -1), do: %{label: "Pair #{n}", path: here})
     end
+  end
+
+  # The Board of a project of a linked machine in the frame.
+  def crumbs(
+        SetupPageLive,
+        _action,
+        %{"instance" => instance, "page" => ["projects", slug, "board"]}
+      ) do
+    crumbs(ProjectLive, :remote, %{"instance" => instance, "slug" => slug}) ++
+      [
+        %{
+          label: "Board on #{instance}",
+          path: "/instances/#{instance}/setup/projects/#{slug}/board"
+        }
+      ]
   end
 
   # The setup page of a linked machine that is open in the frame, under the settings there.

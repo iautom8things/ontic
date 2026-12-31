@@ -18,7 +18,7 @@ defmodule OnticWeb.ProjectLive.BoardsThere do
 
   alias Ontic.Fleet.{Remote, Store}
   alias OnticWeb.LinkedAsk
-  alias OnticWeb.ProjectLive.LinkedBoard
+  alias OnticWeb.ProjectLive.{Linked, LinkedBoard}
 
   @what "boards"
   @read_again_ms 3_000
@@ -157,6 +157,16 @@ defmodule OnticWeb.ProjectLive.BoardsThere do
           name={there.name}
           text={there.note}
         />
+        <p :if={path = Linked.board_path(there.name, there.slug)} class="mb-3">
+          <.link
+            id={"boards-there-open-" <> there.name}
+            navigate={path}
+            class="inline-flex min-h-(--o-hit) items-center gap-1 text-body-sm font-semibold text-ink hover:underline"
+          >
+            Open the board on {there.name}
+            <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
+          </.link>
+        </p>
         <LinkedBoard.boards
           :if={there.board.pages != nil or there.note == nil}
           board={there.board}

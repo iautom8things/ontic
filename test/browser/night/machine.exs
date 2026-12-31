@@ -15,6 +15,7 @@
 # {"end": TITLE}, whose session ends, and answers each with a JSON line. {"link": DOMAINS} makes the link
 # serve these alone, and with "host" this machine too. {"private": true} adds the personal projects
 # Larkspur and Quillfeather, and {"share": true} opens the first one to the link.
+# {"boards": [SLUG]} gives each of these projects a ticket board.
 [dir, name, port, agent_port, other, other_port] = System.argv()
 [port, agent_port, other_port] = Enum.map([port, agent_port, other_port], &String.to_integer/1)
 root = Path.join(dir, name)
@@ -59,6 +60,39 @@ defmodule Ontic.Night.Link do
 
   @impl true
   def handle_message(_message, _handle), do: :unknown
+end
+
+defmodule Ontic.Night.Bw do
+  @moduledoc "The tickets of the boards that a check asks for with `boards`."
+  @behaviour Ontic.Bw
+  alias Ontic.CompatibilityBwStub
+
+  @tickets [
+    %{"id" => "plum-1", "title" => "Prune the plum trees", "status" => "open", "priority" => 1},
+    %{"id" => "plum-2", "title" => "Repair the ladder", "status" => "in_progress"},
+    %{
+      "id" => "plum-3",
+      "title" => "Pick the early plums",
+      "status" => "open",
+      "blocked_by" => ["plum-2"]
+    }
+  ]
+
+  @impl true
+  def run(["-C", board, what | args] = all) do
+    mine = if Path.basename(board) in ~w(orchard garden), do: @tickets, else: []
+
+    case what do
+      "export" -> {:ok, Enum.map_join(mine, "\n", &Jason.encode!/1)}
+      "show" -> {:ok, Jason.encode!(Enum.find(mine, %{}, &(&1["id"] == hd(args))))}
+      _other -> CompatibilityBwStub.run(all)
+    end
+  end
+
+  def run(args), do: CompatibilityBwStub.run(args)
+
+  @impl true
+  defdelegate url(board, id), to: CompatibilityBwStub
 end
 
 defmodule Ontic.Night.Previews do
@@ -186,7 +220,7 @@ put.(:start_background, true)
 put.(:home_answered_ms, 2_000)
 put.(Ontic.CommandRoutines, [])
 put.(Ontic.Worktrees.Diff, [])
-put.(Ontic.Bw, impl: Ontic.CompatibilityBwStub)
+put.(Ontic.Bw, impl: Ontic.Night.Bw)
 put.(:change_listener, Ontic.Ledger.Listener)
 Application.delete_env(:ontic, Oban)
 
@@ -922,6 +956,28 @@ defmodule Ontic.Night.Seed do
     end
 
     Ontic.Fleet.Manager.check_now()
+    %{}
+  end
+
+  # A ticket board in the folder of each project, which is made when it is not there, and one more
+  # board that no project has.
+  def run(%{"boards" => slugs}) do
+    root = Path.dirname(Ontic.Repo.config()[:database])
+
+    for slug <- slugs ++ ["shed"] do
+      folder = Path.join(root, slug)
+      unless Ontic.Bw.board?(folder), do: Ontic.TestTmp.board!(folder)
+
+      if slug != "shed" and Projects.get_by_slug(slug, as: :owner) == nil do
+        name = String.capitalize(slug)
+        project = %{name: name, slug: slug, domain: :work, workdir: folder}
+        {:ok, project} = Projects.create(:owner, project)
+        {:ok, _pm} = Projects.Lead.ensure(:owner, project)
+      end
+
+      {:ok, _board} = Ontic.Bw.add_board_path(:owner, folder, :work)
+    end
+
     %{}
   end
 

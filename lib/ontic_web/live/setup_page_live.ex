@@ -13,6 +13,7 @@ defmodule OnticWeb.SetupPageLive do
 
   alias Ontic.Fleet.{Remote, Store}
   alias OnticWeb.{LinkedEvals, LinkedSettings, LinkedSettingsLive, SetupPages}
+  alias OnticWeb.ProjectLive.{Linked, Tabs}
 
   # How long a page that did not come waits before it asks again.
   @again_ms to_timeout(second: 5)
@@ -51,23 +52,62 @@ defmodule OnticWeb.SetupPageLive do
         src: "/peer-ui/" <> URI.encode(name) <> path,
         settings?: page == ["settings"],
         evals: with(["evals" | rest] <- page, do: rest, else: (_other -> nil)),
+        copy: copy(name, page, path),
         machines: machines(page)
       )
+      |> project(page)
 
     {:noreply, if(is_binary(socket.assigns.why), do: turned_away(socket), else: socket)}
   end
 
   # The machines to choose from, on the pages that have the choice.
   defp machines(["evals"]), do: LinkedEvals.machines()
-  defp machines(["evals" | _rest]), do: []
+  defp machines([place | _rest]) when place in ~w(evals projects), do: []
   defp machines(_setting), do: LinkedSettings.machines()
 
-  # Evals has pages here for a link that gets no frame, and for an Ontic there without this one.
-  defp turned_away(%{assigns: %{evals: nil}} = socket), do: assign(socket, shown?: false)
+  # The page here that shows the same, for a link that gets no frame and for an Ontic there without
+  # this page. Most settings have none.
+  defp copy(name, ["evals" | _rest], "/evals" <> rest), do: LinkedEvals.base(name) <> rest
+
+  defp copy(name, ["projects", slug, "board"], _path),
+    do: Remote.project_path(name, slug) <> "?tab=tickets&copy=true"
+
+  defp copy(_name, _page, _path), do: nil
+
+  defp turned_away(%{assigns: %{copy: nil}} = socket), do: assign(socket, shown?: false)
   defp turned_away(socket), do: to_copy(socket)
 
-  defp to_copy(%{assigns: %{machine: name, path: "/evals" <> rest}} = socket),
-    do: push_navigate(socket, to: LinkedEvals.base(name) <> rest)
+  # The Board of a project that this machine has too leads to the page here, which looks like
+  # nothing happened.
+  defp to_copy(%{assigns: %{project: %{here: own}, why: why, machine: name}} = socket)
+       when own != nil do
+    words = if is_binary(why), do: why, else: "Update #{name} to open its board here."
+    socket |> put_flash(:error, words) |> push_navigate(to: socket.assigns.copy)
+  end
+
+  defp to_copy(socket), do: push_navigate(socket, to: socket.assigns.copy)
+
+  # What stands above a tab of a project there: its name, whose it is and its other tabs. Those of
+  # a project that this machine has too open the page here, so it gets no tabs.
+  defp project(%{assigns: %{machine: name}} = socket, ["projects", slug, _tab]) do
+    here = Linked.here([{name, slug}])[{name, slug}]
+
+    socket
+    |> assign(
+      project: %{slug: slug, name: Linked.name(name, slug), here: here, tabs: [], gone?: false}
+    )
+    |> read_project()
+  end
+
+  defp project(socket, _page), do: assign(socket, project: nil)
+
+  defp read_project(%{assigns: %{machine: name, project: %{slug: slug, here: nil}}} = socket) do
+    if connected?(socket),
+      do: start_async(socket, :project, fn -> Remote.get_project(name, slug) end),
+      else: socket
+  end
+
+  defp read_project(socket), do: socket
 
   @impl Phoenix.LiveView
   def handle_event("pick-machine", %{"machine" => name}, %{assigns: %{evals: []}} = socket),
@@ -117,6 +157,18 @@ defmodule OnticWeb.SetupPageLive do
   end
 
   @impl Phoenix.LiveView
+  def handle_async(:project, {:ok, {:ok, read}}, %{assigns: %{project: %{} = project}} = socket) do
+    %{machine: name} = socket.assigns
+    tabs = Linked.tabs(name, project.slug, read)
+    {:noreply, assign(socket, project: %{project | name: read["name"], tabs: tabs})}
+  end
+
+  # The frame says so.
+  def handle_async(:project, {:ok, {:error, :not_found}}, %{assigns: %{project: %{}}} = socket),
+    do: {:noreply, update(socket, :project, &%{&1 | gone?: true})}
+
+  def handle_async(:project, _none, socket), do: {:noreply, socket}
+
   def handle_async(:ask, {:ok, {:refused, why}}, socket),
     do: {:noreply, socket |> assign(why: why) |> turned_away()}
 
@@ -124,7 +176,7 @@ defmodule OnticWeb.SetupPageLive do
     do: {:noreply, socket}
 
   # It shows its pages and not this one, which its Ontic may not have yet.
-  def handle_async(:ask, {:ok, :ok}, %{assigns: %{evals: rest}} = socket) when is_list(rest),
+  def handle_async(:ask, {:ok, :ok}, %{assigns: %{copy: copy}} = socket) when copy != nil,
     do: {:noreply, to_copy(socket)}
 
   # Its settings lead on.
@@ -160,6 +212,15 @@ defmodule OnticWeb.SetupPageLive do
 
   defp title(crumbs), do: List.last(crumbs).label
 
+  defp frame_title(%{project: %{name: name}, machine: machine}),
+    do: "Board of #{name} on #{machine}"
+
+  defp frame_title(%{crumbs: crumbs, machine: machine}), do: "#{title(crumbs)} of #{machine}"
+
+  # The other tabs of a project are on another page than this one.
+  defp page({:page, _path} = page), do: page
+  defp page(path), do: {:page, path}
+
   @impl Phoenix.LiveView
   def render(assigns) do
     ~H"""
@@ -185,6 +246,29 @@ defmodule OnticWeb.SetupPageLive do
         />
         <div class="shrink-0 px-4 pt-4 desk:px-14 desk:pt-6">
           <LinkedSettingsLive.machine_choice machines={@machines} machine={@machine} />
+          <div :if={@project && !@project.gone?} id="setup-page-head">
+            <h1 class="text-title font-semibold text-ink wrap-anywhere">
+              {@project.name} on {@machine}
+            </h1>
+            <p id="setup-page-project" class="mb-2 text-body-sm text-graphite wrap-anywhere">
+              This is the board on {@machine}, and what you change here changes {@machine}.
+              <span :if={@project.here}>
+                This machine has the project too.
+                <.link
+                  id="setup-page-own"
+                  navigate={~p"/projects/#{@project.here}?tab=tickets"}
+                  class="underline underline-offset-2 hover:text-ink"
+                >
+                  Open the board here
+                </.link>
+              </span>
+            </p>
+            <Tabs.strip
+              :if={@project.tabs != []}
+              tab="tickets"
+              tabs={for {key, label, icon, path} <- @project.tabs, do: {key, label, icon, page(path)}}
+            />
+          </div>
           <p :if={@evals not in [nil, []]} id="setup-page-where" class="mb-3 text-meta text-graphite">
             This is on {@machine}.
             <.link
@@ -227,8 +311,7 @@ defmodule OnticWeb.SetupPageLive do
           class={["min-h-0 flex-1 transition-opacity", @why == :away && "opacity-50"]}
         >
           <div id={"setup-frame-#{@frame}-kept"} phx-update="ignore" class="h-full">
-            <iframe src={@src} title={"#{title(@crumbs)} of #{@machine}"} class="size-full border-0">
-            </iframe>
+            <iframe src={@src} title={frame_title(assigns)} class="size-full border-0"></iframe>
           </div>
         </div>
       </div>
