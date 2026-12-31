@@ -241,10 +241,14 @@ defmodule OnticWeb.RailMenu do
         path: project.path,
         tickets?: not project.opened?,
         edit?: not project.opened?,
-        # One opened by hand for the link lies outside the domains it may start things in.
+        # One opened by hand for the link takes a thread when the link has all of it.
         new?:
-          not project.opened? and project.domain != nil and
-            project.instance in Remote.thread_machines(project.domain)
+          if(project.opened?,
+            do: Remote.starts_opened?(project.instance),
+            else:
+              project.domain != nil and
+                project.instance in Remote.thread_machines(project.domain)
+          )
       }
     end
   end

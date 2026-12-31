@@ -262,7 +262,11 @@ defmodule OnticWeb.ProjectLive.Linked do
       linked_threads: threads(agents),
       workers: workers(peer, slug, project),
       pinned?: Pins.pinned?({instance, slug}, (entry || %{})["rail_pinned"] != false),
-      start?: domain != nil and instance in Remote.thread_machines(domain)
+      start?:
+        if((entry || project || %{})["shared"] == true,
+          do: Remote.starts_opened?(instance),
+          else: domain != nil and instance in Remote.thread_machines(domain)
+        )
     )
   end
 

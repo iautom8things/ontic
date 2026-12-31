@@ -15,16 +15,21 @@ defmodule Ontic.Threads.Opened do
   alias Ontic.Sessions.Session
   alias Ontic.ThreadGroups.Open
   alias Ontic.Threads.{Lifecycle, Thread, Tidy}
+  alias OnticWeb.Peer.Scope
 
   @missing {:error, "No thread in your project has that id."}
 
-  @typedoc "Who asks: its machine by the key, its session and conversation, and the domains it reaches."
+  @typedoc """
+  Who asks: its machine by the key, its session and conversation, and the domains it reaches, with
+  what its link reads by, which can hold projects of the other domain that the owner opened.
+  """
   @type from :: %{
           actor: Ontic.Ledger.actor(),
           instance: String.t(),
           session_id: Ecto.UUID.t(),
           conversation: String.t() | nil,
-          domains: [:work | :personal]
+          domains: [:work | :personal],
+          reach: Scope.reach()
         }
 
   @doc """
@@ -71,8 +76,16 @@ defmodule Ontic.Threads.Opened do
     with :ok <- reached(locked, from), do: if(look, do: Tidy.unpinned(locked), else: :ok)
   end
 
-  defp reached(thread, from),
-    do: if(Threads.domain(thread) in from.domains, do: :ok, else: @missing)
+  defp reached(thread, from) do
+    if Threads.domain(thread) in from.domains or opened?(thread, from.reach),
+      do: :ok,
+      else: @missing
+  end
+
+  defp opened?(thread, {:opened, _domain} = reach),
+    do: Scope.known(:thread, [thread], reach) != []
+
+  defp opened?(_thread, _own), do: false
 
   # It has no project or thread here, so nothing but the opened thread is its own.
   defp session(from),

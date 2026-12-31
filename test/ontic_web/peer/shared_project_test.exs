@@ -480,6 +480,32 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       refute answer.resp_body =~ "uill"
     end
 
+    test "Lineage asks about all helpers and flows at once, however many they are", c do
+      flow! = fn n ->
+        Repo.insert!(%Ontic.Flows.Run{
+          title: "Flow #{n}",
+          project_id: c.opened.id,
+          domain: :personal,
+          mode: :parallel,
+          status: :completed,
+          parent_session_id: c.asker.id,
+          parent_thread_id: c.thread.id,
+          finished_at: DateTime.utc_now()
+        })
+      end
+
+      add = fn range -> for n <- range, do: {helper!(c, "Helper #{n}", c.opened), flow!.(n)} end
+      total = fn -> call(:get, thread_path(c.thread.id, "/lineage")) |> json_response(200) end
+      add.(1..2)
+      assert total.()["total"] == 4
+      {_answer, few} = queries(total)
+      add.(3..12)
+      {answer, many} = queries(total)
+      # Lineage reads in this process here, so the numbers hold its queries.
+      assert few > 30
+      assert {answer["total"], many} == {24, few}
+    end
+
     test "Lineage names the thread that opened this one, never one of a closed project", c do
       parent = fn thread ->
         call(:get, thread_path(thread.id, "/lineage")) |> json_response(200) |> Map.get("parent")
@@ -538,6 +564,31 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
       allow!(["work"], %{shared_projects: "files"})
       assert read.(c.asker).status == 404
+    end
+
+    test "New thread there offers the project and starts one on a login of the link", c do
+      {:ok, _} = Projects.update(:owner, c.opened, %{lead_agent_id: c.pm.id})
+      {:ok, _} = Projects.update(:owner, c.closed, %{lead_agent_id: c.clerk.id})
+      path = "/peer/v1/operator/threads"
+      names = &for(%{"project" => name} <- json_response(&1, 200)["choices"], do: name)
+      offered = names.(call(:get, path, %{"domains" => "work", "shared" => "1"}))
+      assert "larkspur" in offered
+      refute "quillfeather" in offered
+      refute "larkspur" in names.(call(:get, path, %{"domains" => "work"}))
+
+      start = &call(:post, path, %{"project" => &1, "domains" => "personal"})
+      assert %{"slug" => id} = json_response(start.("larkspur"), 200)
+      assert %{project_id: project, profile: "work"} = Threads.get(id)
+      assert project == c.opened.id
+      assert call(:get, thread_path(id)).status == 200
+      assert start.("quillfeather").status == 403
+
+      told = &(call(:get, "/peer/v1/snapshot", %{"shared" => "1"}) |> json_response(200) |> &1.())
+      assert told.(& &1["capabilities"]["shared_starts"])
+
+      allow!(["work"], %{shared_projects: "files"})
+      assert start.("larkspur").status == 403
+      refute told.(& &1["capabilities"]["shared_starts"])
     end
 
     test "opens the thread of a helper, and none that works for a closed project", c do

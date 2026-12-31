@@ -225,6 +225,33 @@ defmodule Ontic.Domains do
   end
 
   @doc """
+  What starts here for a link that serves `domain` alone, when nobody named a login: `profile`
+  when the link may use it, else a login of the same program that it may, else the default of that
+  domain. Nil when this machine has none.
+  """
+  @spec for_link(domain(), profile()) :: profile() | nil
+  def for_link(domain, {harness, _name} = profile) do
+    other = {harness, default_profile(harness, domain)}
+
+    serves? = fn {_harness, name} = login ->
+      name != nil and link_refusal(domain, login) == nil
+    end
+
+    cond do
+      serves?.(profile) -> profile
+      serves?.(other) -> other
+      true -> default_for_link(domain, serves?)
+    end
+  end
+
+  defp default_for_link(domain, serves?) do
+    with {:ok, %{harness: harness, profile: name}} <- default_runtime(domain),
+         true <- serves?.({harness, name}),
+         do: {harness, name},
+         else: (_none -> nil)
+  end
+
+  @doc """
   Whether a link that serves `only` this domain may hear of the login `profile`. A link with
   both domains has no `only` and hears of every one. An unmapped login counts as work.
   """

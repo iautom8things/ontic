@@ -122,7 +122,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Holds.{About, Draft, Hold}
   alias Ontic.Jobs.WatchReaper
   alias Ontic.Mcpd.{Cards, Poller}
-  alias Ontic.Projects.{Lead, LeadPin, Project, Setup}
+  alias Ontic.Projects.{Lead, LeadPin, Project, Setup, Shared}
   alias Ontic.PrWatcher
   alias Ontic.Swarms
   alias Ontic.PrWatcher.Watch, as: PrWatch
@@ -527,19 +527,35 @@ defmodule OnticWeb.Peer.OperatorController do
         projects
       end
 
-    json(conn, %{choices: choices})
+    json(conn, %{choices: choices ++ opened_choices(conn, params)})
   end
+
+  # The projects that the owner opened to the link with all of them. An older Ontic does not ask.
+  defp opened_choices(conn, %{"shared" => "1"}) do
+    with {:opened, only} <- Scope.wide_reach(conn) do
+      shared = Shared.with_link(only)
+
+      for {_id, p} <- Enum.sort_by(shared.projects, fn {_id, p} -> p.name end),
+          p.lead_agent_id != nil and p.lead_agent_id not in shared.strange,
+          do: %{project: p.slug, name: p.name, domain: p.domain}
+    else
+      _own_alone -> []
+    end
+  end
+
+  defp opened_choices(_conn, _older), do: []
 
   def thread_create(conn, params) do
     domains = thread_domains(conn, params)
 
+    opened = Scope.opened_project(conn, params["project"])
+
     result =
       Repo.transact(fn ->
-        with [_ | _] <- domains,
+        with true <- domains != [] or opened != nil,
              {:ok, bind} <- starter(params, domains),
              opts = [by: :owner, account: text(params["account"]), bind: bind],
-             {:ok, thread} <- create_thread(params["project"], domains, opts),
-             true <- Ontic.Threads.domain(thread) in domains,
+             {:ok, thread} <- start_thread(conn, opened, params["project"], domains, opts),
              :ok <- link_login(conn, thread) do
           {:ok, thread}
         else
@@ -564,6 +580,23 @@ defmodule OnticWeb.Peer.OperatorController do
 
       {:error, _} ->
         reply(conn, 422, %{error: "Check the chat agent and its profile on this machine."})
+    end
+  end
+
+  defp start_thread(_conn, nil, slug, domains, opts) do
+    with {:ok, thread} <- create_thread(slug, domains, opts),
+         do:
+           if(Ontic.Threads.domain(thread) in domains, do: {:ok, thread}, else: {:error, :domain})
+  end
+
+  # Its PM can lead a closed project too, and then the link would not see the thread.
+  defp start_thread(conn, opened, _slug, _domains, opts) do
+    only = Scope.one(conn)
+
+    with {:ok, thread} <- Ontic.Threads.create(opened, %{}, [link: only] ++ opts) do
+      if only |> Shared.with_link() |> Shared.open?(:thread, thread.id),
+        do: {:ok, thread},
+        else: {:error, :domain}
     end
   end
 
