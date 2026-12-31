@@ -1613,7 +1613,15 @@ const checks = [
       await page.screenshot({path: path.join(proof, "half-screen-" + title.split(" ")[0] + ".png")})
       const words = (await page.locator("#thread-title").boundingBox())?.width || 0
       must(words >= 90, "The title of " + title + " has " + words + " px")
-      if (title === "Restore test of the backup") must(await waits.isVisible(), "The count of what waits is not in the header")
+      if (title === "Restore test of the backup") {
+        must(await waits.isVisible(), "The count of what waits is not in the header")
+        // The Ledger's count has Activity's place, and More has Activity.
+        must(await page.locator("#ledger-attention").isVisible(), "The Ledger's count is not in the header")
+        must(!await page.locator("#inspector-toggle").isVisible(), "Activity takes the room of the title")
+        await page.locator("#thread-more-toggle").click()
+        await page.locator("#thread-more-activity").waitFor()
+        await page.keyboard.press("Escape")
+      }
     }
     // Diff gave its room to the title. More has it, and it comes back with the room.
     must(!await diff.isVisible(), "Diff takes the room of the title")

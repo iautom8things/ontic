@@ -4515,8 +4515,8 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 }
 
 /* The head of a linked thread keeps the domain: the model goes first, then the program,
-   then the login's name, and the domain's mark stays. What goes is hidden from the eye
-   alone. The row takes only the room the machine's name leaves. */
+   then the login's name, and the domain's mark stays. What goes stands below the row, where
+   it is cut off, so a screen reader still has it. The row takes only the room the machine's name leaves. */
 .o-keep-domain {
   container: runs-on / inline-size;
   flex: 1 1 0;
@@ -4548,21 +4548,21 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 @container runs-on (width < 13.25rem) {
   .o-keep-domain > [data-slot="model"] {
     position: absolute;
-    clip-path: inset(50%);
+    top: 100%;
   }
 }
 
 @container runs-on (width < 10.75rem) {
   .o-keep-domain > [data-slot="harness"] {
     position: absolute;
-    clip-path: inset(50%);
+    top: 100%;
   }
 }
 
 @container runs-on (width < 5rem) {
   .o-keep-domain [data-profile] > span:last-child {
     position: absolute;
-    clip-path: inset(50%);
+    top: 100%;
   }
 }
 
