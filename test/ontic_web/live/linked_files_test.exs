@@ -11,10 +11,11 @@ defmodule OnticWeb.LinkedFilesTest do
   import OnticWeb.Taps
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, FleetStub, Repo, Threads, Turns}
+  alias Ontic.{Agents, FleetStub, Repo, Threads, ToolsHelpers, Turns}
   alias Ontic.Artifacts.Exoterm
   alias Ontic.Sessions.Session
   alias Ontic.Worktrees.Diff
+  alias OnticWeb.LinkedArtifacts
   alias OnticWeb.Peer.ThreadFilesController
   alias OnticWeb.ThreadLive.{Remote, RemoteArtifacts, RemoteDiff, Thread}
 
@@ -163,6 +164,7 @@ defmodule OnticWeb.LinkedFilesTest do
     loaded = Thread.load(thread.id)
     json = Remote.thread_json(loaded, Remote.session(loaded, nil))
     json = if opts[:takes], do: %{json | "takes" => opts[:takes]}, else: json
+    json = json |> Map.drop(opts[:without] || []) |> Map.merge(opts[:put] || %{})
     entries = opts[:entries] || []
     page = %{"thread" => json, "entries" => entries, "cursor" => nil, "status" => "idle"}
 
@@ -178,16 +180,29 @@ defmodule OnticWeb.LinkedFilesTest do
         end
       else
         send(test, {:read, path})
+        library = opts[:library]
 
         older = if conn.query_string =~ "older", do: "?older", else: ""
 
-        case opts[:change] && opts[:change].(path <> older) do
+        case (opts[:change] && opts[:change].(path <> older)) ||
+               (library && library(conn, library)) do
           nil -> ask(conn, String.split(path, "/", trim: true), thread.id)
           status when is_integer(status) -> Plug.Conn.send_resp(conn, status, "")
           answer -> Req.Test.json(conn, answer)
         end
       end
     end)
+  end
+
+  # What annex answers of all its artifacts: a page, or one with what it shows.
+  defp library(conn, page) do
+    params = Plug.Conn.fetch_query_params(conn).query_params
+
+    case conn.request_path do
+      "/peer/v1/artifacts" -> page.(params)
+      "/peer/v1/artifacts/" <> key -> LinkedArtifacts.item_json(key, params, [:work, :personal])
+      _thread -> nil
+    end
   end
 
   # A finished turn as the machine that ran it sends it.
@@ -269,7 +284,7 @@ defmodule OnticWeb.LinkedFilesTest do
     assert has_element?(view, "#artifact-row-p-c-widget[data-provider=widget]", "Queue layout")
     # Its reference finds the widget in the chat, which then opens on the right.
     assert has_element?(view, "#artifact-pick-p-c-widget[data-side-for^=p-cwidget]")
-    refute has_element?(view, "#artifacts-scope, [id^=artifact-turn-], #artifacts-older")
+    refute has_element?(view, "[id^=artifact-turn-], #artifacts-older, #artifacts-older-ontic")
 
     pick!(view, page)
     assert frame(c.conn, view) =~ "Retries by hour"
@@ -306,6 +321,131 @@ defmodule OnticWeb.LinkedFilesTest do
 
     view |> element("#artifacts-close") |> render_click()
     refute has_element?(view, "#artifacts-sheet")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_artifacts"
+  test "Artifacts goes on to all that the agent and the project made on annex", c do
+    mine = exoterm!(c.session, 1, "ex-1", "Retry report")
+    agent = Thread.load(c.thread.id).agent
+
+    beside =
+      ToolsHelpers.session!(agent, %{status: :ended, domain: c.session.domain, project_id: nil})
+
+    other = exoterm!(beside, 1, "ex-2", "Queue report")
+    test = self()
+
+    annex!(c.thread,
+      library: fn params ->
+        send(test, {:asked, Map.take(params, ["agent", "project"])})
+        LinkedArtifacts.page_json(params, [:work, :personal])
+      end
+    )
+
+    # The project is personal, and a link for work alone would leave its rows out.
+    Ontic.Fleet.Store.update("annex", &%{&1 | allowed_domains: [:work, :personal]})
+    view = open!(c)
+    artifacts!(view)
+    assert has_element?(view, "#artifact-row-#{mine}")
+    refute has_element?(view, "#artifact-row-#{other}")
+
+    view
+    |> element("#artifacts-scope [data-value=agent]", "All for #{agent.name}")
+    |> render_click()
+
+    render_async(view)
+    slug = agent.slug
+    assert_receive {:asked, %{"agent" => ^slug}}
+    assert has_element?(view, "#artifact-row-annex--#{other}", "Queue report")
+    # A row says which thread there made it, and what it shows comes from that machine.
+    pick!(view, "annex--" <> other)
+    assert has_element?(view, "#artifacts-preview #artifact-open[href*='ex-2']")
+
+    view |> element("#artifacts-scope [data-value=project]") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#artifact-row-annex--#{mine}", "Retry report")
+    refute has_element?(view, "#artifact-row-annex--#{other}")
+    pick!(view, "annex--" <> mine)
+    assert frame(c.conn, view) =~ "Retries by hour"
+
+    view |> element("#artifacts-scope [data-value=thread]") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#artifact-row-#{mine}")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_artifacts"
+  test "an older Ontic offers this thread's artifacts and says what needs an update", c do
+    annex!(c.thread, without: ["made_by", "project"])
+    view = open!(c)
+    artifacts!(view)
+    refute has_element?(view, "#artifacts-scope")
+    assert has_element?(view, "#artifacts-older-ontic", "annex needs a newer Ontic")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_artifacts"
+  test "a project that comes with its name alone is no choice", c do
+    annex!(c.thread, put: %{"project" => %{"name" => "Harbor", "domain" => "work"}})
+    view = open!(c)
+    artifacts!(view)
+    assert has_element?(view, "#artifacts-scope [data-value=agent]")
+    refute has_element?(view, "#artifacts-scope [data-value=project]")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_artifacts"
+  test "the pane says when it does not have all that the agent made", c do
+    agent = Thread.load(c.thread.id).agent
+    exoterm!(c.session, 1, "ex-1", "Retry report")
+
+    beside =
+      ToolsHelpers.session!(agent, %{status: :ended, domain: c.session.domain, project_id: nil})
+
+    exoterm!(beside, 1, "ex-2", "Retry report")
+    test = self()
+
+    # Every page of annex names a next one, and the project's second page does not come.
+    annex!(c.thread,
+      library: fn params ->
+        send(test, {:page, params["cursor"]})
+
+        if params["project"] && params["cursor"],
+          do: 500,
+          else:
+            params
+            |> Map.delete("cursor")
+            |> LinkedArtifacts.page_json([:work, :personal])
+            |> Map.put("next", "more")
+      end
+    )
+
+    Ontic.Fleet.Store.update("annex", &%{&1 | allowed_domains: [:work, :personal]})
+    view = open!(c)
+    artifacts!(view)
+    refute has_element?(view, "#artifacts-cut")
+
+    for {scope, slug, pages} <- [
+          {"agent", agent.slug, 10},
+          {"project", Thread.load(c.thread.id).project.slug, 2}
+        ] do
+      view |> element("#artifacts-scope [data-value=#{scope}]") |> render_click()
+      # Ten answers take longer than the usual wait.
+      render_async(view, 5_000)
+      for _page <- 1..pages, do: assert_received({:page, _cursor})
+      refute_received {:page, _cursor}
+      link = ~p"/artifacts?#{%{"machine" => "annex", scope => slug}}"
+      assert has_element?(view, "#artifacts-cut a[href='#{link}']", "Open Artifacts")
+      assert has_element?(view, "[id^=artifact-row-annex--]", "Retry report")
+    end
+
+    view |> element("#artifacts-scope [data-value=thread]") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#artifacts-cut")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_artifacts"
+  test "a link that may not hear of the agent has no choice of it, and no word of it", c do
+    annex!(c.thread, put: %{"made_by" => nil, "project" => nil})
+    view = open!(c)
+    artifacts!(view)
+    refute has_element?(view, "#artifacts-scope, #artifacts-older-ontic")
   end
 
   @tag spec: "ontic.web.threads.req.linked_artifacts"

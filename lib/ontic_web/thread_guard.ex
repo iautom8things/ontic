@@ -83,6 +83,49 @@ defmodule OnticWeb.ThreadGuard do
     end
   end
 
+  @doc """
+  How many watches, pull request watches and routines of `domain` guard each of the rail's rows
+  `keys`, as the rail counts them (`Ontic.Agents.Presence`). A row with none is left out. A pull
+  request watch is of the domain of what it wakes, so it counts for any row the reader may see.
+  """
+  @spec counts_of([tuple()], atom()) :: %{tuple() => pos_integer()}
+  def counts_of([], _domain), do: %{}
+
+  def counts_of(keys, domain) do
+    ids = for {_kind, id} <- keys, do: id
+    threads = for {:thread, id} <- keys, do: id
+    agents = for {:chat, id} <- keys, do: id
+
+    watches =
+      from w in Watch,
+        left_join: p in Project,
+        on: p.id == w.project_id,
+        where: w.status in [:active, :paused] and w.target_id in ^ids,
+        where: p.domain == ^domain or (is_nil(p.id) and w.domain == ^domain),
+        select: {w.target_type, w.target_id}
+
+    pr_watches =
+      from w in PrWatch,
+        where: w.status == :active and w.target_ref in ^ids,
+        select: {w.target_kind, w.target_ref}
+
+    routines =
+      from s in Schedule,
+        where: is_nil(s.deleted_at) and s.enabled and s.domain == ^domain,
+        where: s.thread_id in ^threads or (is_nil(s.thread_id) and s.agent_id in ^agents),
+        select: {s.thread_id, s.agent_id}
+
+    targets =
+      for {kind, id} <- Repo.all(watches) ++ Repo.all(pr_watches),
+          do: {if(kind == :agent, do: :chat, else: kind), id}
+
+    owners =
+      for {thread, agent} <- Repo.all(routines),
+          do: if(thread, do: {:thread, thread}, else: {:chat, agent})
+
+    (targets ++ owners) |> Enum.frequencies() |> Map.take(keys)
+  end
+
   # The first fire of `query`'s rows. A subquery's column has no type of its own.
   defmacrop next_run(query) do
     quote do

@@ -69,7 +69,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Threads.{Thread, Tree}
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Machines, Worker}
-  alias OnticWeb.{DomainFocus, FlowView, WorkerComponents}
+  alias OnticWeb.{DomainFocus, FlowView, ThreadGuard, WorkerComponents}
   alias OnticWeb.Peer.{OperatorController, PutAway, Scope, ScribeNote, SnapshotCache}
 
   @coalesce_ms 200
@@ -955,6 +955,7 @@ defmodule OnticWeb.Peer.ReadController do
   # and every archived child, so they hold when the list is cut.
   defp agents_json(agents, lookup, by_ref, key_focus, shared, theirs, now) do
     tree = Tree.read(agents, now)
+    guards = guards(agents, key_focus)
 
     listed =
       for agent <- agents |> parents_first(tree) |> off_last(shared, key_focus, theirs),
@@ -973,9 +974,25 @@ defmodule OnticWeb.Peer.ReadController do
 
       if project = theirs[agent.key],
         do: opened_agent(json, agent, info, project, opened),
-        else: Map.merge(json, tree_json(agent, info, seen, key_focus))
+        else:
+          json
+          |> Map.merge(tree_json(agent, info, seen, key_focus))
+          |> Map.merge(guard_json(guards[agent.key]))
     end
   end
+
+  # How many watches and routines guard each row, for its clock there. A link with one domain
+  # hears only of those of its domain.
+  defp guards(agents, key_focus) do
+    guarded = for %{guard_count: count, key: key} <- agents, count > 0, do: {key, count}
+
+    if key_focus == :all,
+      do: Map.new(guarded),
+      else: guarded |> Enum.map(&elem(&1, 0)) |> ThreadGuard.counts_of(key_focus)
+  end
+
+  defp guard_json(nil), do: %{}
+  defp guard_json(count), do: %{"guard_count" => count}
 
   # Where each agent row belongs for a link with one domain: by the thread's own project, the
   # agent's, and only without one by the login, which `lookup` leaves open for an agent on work.

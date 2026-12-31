@@ -53,11 +53,12 @@ defmodule OnticWeb.ArtifactComponents do
         if drawn[:entry] do
           domain =
             case row.thread do
-              nil ->
-                row.domain
+              %{slug: slug, project_id: project_id} ->
+                OnticWeb.WidgetController.domain(slug, project_id, row.domain)
 
-              thread ->
-                OnticWeb.WidgetController.domain(thread.slug, thread.project_id, row.domain)
+              # None, or one of another machine, whose row says the domain.
+              _other ->
+                row.domain
             end
 
           context = %{scope: :artifact_preview, owner: row[:session_id], domain: domain}

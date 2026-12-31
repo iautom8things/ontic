@@ -268,6 +268,7 @@ defmodule OnticWeb.RailPeers do
       harness: agent.harness,
       runs: agent[:runs],
       count: agent[:waiting] || 0,
+      guard_count: agent[:guard_count] || 0,
       ask: if(presence == :waiting, do: agent[:ask]),
       domain: agent.domain,
       project: if(agent[:project] != label, do: agent[:project]),

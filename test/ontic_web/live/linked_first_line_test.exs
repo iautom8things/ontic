@@ -197,6 +197,37 @@ defmodule OnticWeb.LinkedFirstLineTest do
     assert_patch(view, @path <> "?evidence=latest")
   end
 
+  test "the open turn's line closes Activity", c do
+    rows = [ran!(c.turns, "run-1"), ran!(c.turns, "run-2")]
+    tally = %{"refs" => 0, "commands" => 1, "facts" => 0}
+    rows = for row <- rows, do: Map.put(row, "tally", tally)
+    {view, _send} = annex!(c, %{}, %{"entries" => rows})
+
+    for id <- ["run-1", "run-2"] do
+      view |> element("##{id}-evidence") |> render_click()
+      assert_patch(view, @path <> "?evidence=" <> id)
+      render_async(view)
+      assert has_element?(view, "##{id}-evidence[aria-expanded=true]")
+      assert has_element?(view, "[id$=-evidence][aria-expanded=true]")
+    end
+
+    assert has_element?(view, "#run-1-evidence[aria-expanded=false]")
+    view |> element("#run-2-evidence") |> render_click()
+    assert_patch(view, @path)
+    refute has_element?(view, "#evidence-drawer")
+    assert has_element?(view, "#run-2-evidence[aria-expanded=false]")
+
+    # Latest opens the line of the turn it turns out to be.
+    render_patch(view, @path <> "?evidence=latest")
+    render_async(view)
+    assert has_element?(view, "#run-2-evidence[aria-expanded=true]")
+
+    # The thread's work is no turn, so no line is open.
+    render_patch(view, @path <> "?evidence=overview")
+    render_async(view)
+    refute has_element?(view, "[id$=-evidence][aria-expanded=true]")
+  end
+
   test "an agent's transcript opens on its own when no turn there has steps", c do
     {view, _send} = annex!(c, %{})
     render_patch(view, @path <> "?evidence=latest&work=w-1")

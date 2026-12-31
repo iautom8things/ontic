@@ -1020,6 +1020,41 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert is_integer(n)
     end
 
+    @tag spec: "ontic.web.shell.req.machine_tag"
+    test "a row says how many watches guard it, only of those the link may see" do
+      triage = Repo.get_by!(Projects.Project, slug: "triage")
+      pm = Repo.get_by!(Agents.Agent, slug: "triage-pm")
+      {:ok, _} = Projects.update(:owner, triage, %{lead_agent_id: pm.id})
+
+      [work, _personal] =
+        for domain <- [:work, :personal] do
+          Repo.insert!(%Ontic.Watches.Watch{
+            domain: domain,
+            kind: :interval,
+            status: :active,
+            target_type: :agent,
+            target_id: pm.id,
+            interval_seconds: 300,
+            next_run_at: DateTime.utc_now(),
+            dedupe_key: "guard #{domain}",
+            label: "Watch #{domain}"
+          })
+        end
+
+      count = fn ->
+        rows = json_response(call(:get, "/peer/v1/snapshot"), 200)["agents"]
+        assert row = Enum.find(rows, &(&1["slug"] == "triage-pm"))
+        row["guard_count"]
+      end
+
+      assert count.() == 1
+      Repo.update!(Ecto.Changeset.change(work, status: :cancelled))
+      assert count.() == nil
+
+      allow!(["work", "personal"])
+      assert count.() == 1
+    end
+
     test "a settled lead is still named, though it has no row", c do
       {:ok, _} = Agents.settle(c.pm)
       snapshot = snapshot()

@@ -54,6 +54,8 @@ defmodule OnticWeb.ArtifactsDrawer do
   alias Phoenix.LiveView.AsyncResult
 
   @page_rows 60
+  # How many pages of another machine's library a scope reads after its first.
+  @pages 9
 
   @closed %{
     open: false,
@@ -64,6 +66,7 @@ defmodule OnticWeb.ArtifactsDrawer do
     older?: false,
     # Of each linked machine that has the project: `:asking`, nil once it answered, or why not.
     there: %{},
+    cut?: false,
     shown: @page_rows,
     picked: nil,
     preview: nil,
@@ -133,7 +136,7 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   defp key(nil), do: nil
   defp key({:thread, thread}), do: {:thread, thread.key}
-  defp key({:linked, of}), do: {:linked, of}
+  defp key({:linked, of}), do: {:linked, of.instance, of.slug}
   defp key({kind, %{id: id}}), do: {kind, id}
 
   # A thread's pane sits in its Inspector, wherever the thread runs.
@@ -156,8 +159,36 @@ defmodule OnticWeb.ArtifactsDrawer do
       end
   end
 
-  defp scopes({:linked, _of} = scope),
-    do: [%{value: "thread", label: "This thread", scope: scope}]
+  # All that its agent or its project made comes from that machine's own library, which leaves
+  # out what the link may not see.
+  defp scopes({:linked, %{instance: instance} = of} = scope) do
+    agent =
+      case of.agent do
+        %{slug: "" <> _ = slug, name: name} ->
+          [
+            %{
+              value: "agent",
+              label: "All for #{name}",
+              scope: {:library, instance, agent: slug}
+            }
+          ]
+
+        _none ->
+          []
+      end
+
+    # Without a slug the library would answer with the artifacts of every project.
+    project =
+      case of.project do
+        %{slug: "" <> _ = slug} ->
+          [%{value: "project", label: "Project", scope: {:library, instance, project: slug}}]
+
+        _none ->
+          []
+      end
+
+    [%{value: "thread", label: "This thread", scope: scope}] ++ agent ++ project
+  end
 
   defp scopes({kind, subject}),
     do: [%{value: Atom.to_string(kind), label: "All", scope: {kind, subject}}]
@@ -168,6 +199,7 @@ defmodule OnticWeb.ArtifactsDrawer do
   end
 
   # Nobody opened the pane yet, so a linked machine is asked for one page only.
+  # The first scope is never a library of another machine, which `count_of/1` cannot count.
   defp count(socket) do
     if connected?(socket) do
       scope = hd(scopes(socket.assigns.of)).scope
@@ -192,9 +224,35 @@ defmodule OnticWeb.ArtifactsDrawer do
   defp count_of(scope), do: {Artifacts.count(scope), false}
 
   defp rows_of({:linked, of}), do: RemoteArtifacts.list(of)
+
+  defp rows_of({:library, instance, by}) do
+    with {:ok, page} <- LinkedArtifacts.read(instance, :all, by) do
+      {rows, cut?} = rest(page, instance, by, @pages)
+      # One that was made again between two pages can be on both.
+      rows = Enum.uniq_by(page.rows ++ rows, & &1.key)
+      if cut?, do: {:cut, rows}, else: rows
+    end
+  end
+
   defp rows_of(scope), do: Artifacts.list(scope)
 
+  # The pages after the first, up to `left` of them, and whether more is there than was read.
+  defp rest(%{next_cursor: nil}, _instance, _by, _left), do: {[], false}
+  defp rest(_page, _instance, _by, 0), do: {[], true}
+
+  defp rest(%{next_cursor: cursor}, instance, by, left) do
+    case LinkedArtifacts.read(instance, :all, [cursor: cursor] ++ by) do
+      {:ok, page} ->
+        {rows, cut?} = rest(page, instance, by, left - 1)
+        {page.rows ++ rows, cut?}
+
+      {:error, _words} ->
+        {[], true}
+    end
+  end
+
   defp older_of({:linked, of}, _rows), do: RemoteArtifacts.older(of)
+  defp older_of({:library, _instance, _by}, _rows), do: []
   defp older_of(scope, rows), do: Artifacts.past_parts(scope, rows)
 
   defp show(%{assigns: %{of: nil}} = socket), do: socket
@@ -240,7 +298,7 @@ defmodule OnticWeb.ArtifactsDrawer do
     {:noreply,
      socket
      |> clear_preview()
-     |> assign(scope: scope, rows: nil, shown: @page_rows)
+     |> assign(scope: scope, rows: nil, cut?: false, shown: @page_rows)
      |> load()}
   end
 
@@ -380,21 +438,25 @@ defmodule OnticWeb.ArtifactsDrawer do
     |> start_async(:preview, fn -> {row.key, drawn(row, read(of, row), again: true)} end)
   end
 
-  defp read({:linked, of}, row), do: RemoteArtifacts.preview(of, row)
-
-  defp read(_of, row) do
-    if machine = machine(row) do
-      case LinkedArtifacts.open(row.key) do
-        {:ok, _row, preview} -> preview
-        {:error, words} -> {:error, words}
-        nil -> {:error, "This is no longer on #{machine}."}
-      end
-    else
-      Artifacts.preview(row, &Thread.stored_call/2)
+  # A row of another machine's library is read there. What a linked thread itself made is asked
+  # of that thread.
+  defp read(of, row) do
+    case {machine(row), of} do
+      {nil, {:linked, linked}} -> RemoteArtifacts.preview(linked, row)
+      {nil, _of} -> Artifacts.preview(row, &Thread.stored_call/2)
+      {machine, _of} -> read_there(machine, row)
     end
   end
 
-  # The linked machine that a row of a project's list is on. A version names it in its key alone.
+  defp read_there(machine, row) do
+    case LinkedArtifacts.open(row.key) do
+      {:ok, _row, preview} -> preview
+      {:error, words} -> {:error, words}
+      nil -> {:error, "This is no longer on #{machine}."}
+    end
+  end
+
+  # The linked machine whose library a row is of. A version names it in its key alone.
   defp machine(%{key: key}), do: with({name, _sent} <- LinkedArtifacts.split(key), do: name)
 
   # The own rows are on the page. What a machine in reach sent before stays until it answers again.
@@ -440,7 +502,13 @@ defmodule OnticWeb.ArtifactsDrawer do
       ),
       do: {:noreply, rows_failed(socket, words)}
 
-  def handle_async({:rows, seq}, {:ok, {scope, rows}}, %{assigns: %{load_seq: seq}} = socket) do
+  def handle_async({:rows, seq}, {:ok, {scope, read}}, %{assigns: %{load_seq: seq}} = socket) do
+    {rows, cut?} =
+      case read do
+        {:cut, rows} -> {rows, true}
+        rows -> {rows, false}
+      end
+
     before =
       case socket.assigns do
         %{of: {:project, _project}, rows: %{ok?: true, result: known}} ->
@@ -452,7 +520,7 @@ defmodule OnticWeb.ArtifactsDrawer do
 
     {:noreply,
      socket
-     |> assign(rows: AsyncResult.ok(sort(rows ++ before)))
+     |> assign(rows: AsyncResult.ok(sort(rows ++ before)), cut?: cut?)
      |> ask_there()
      |> drop_hidden_pick()
      |> renew()
@@ -522,7 +590,7 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   defp rows_failed(socket, words) do
     rows = AsyncResult.failed(socket.assigns.rows || AsyncResult.loading(), words)
-    assign(socket, rows: rows, older?: false)
+    assign(socket, rows: rows, older?: false, cut?: false)
   end
 
   @impl Phoenix.LiveComponent
@@ -687,6 +755,17 @@ defmodule OnticWeb.ArtifactsDrawer do
           text={why}
           class="px-4 pt-3"
         />
+        <p
+          :if={match?({:linked, %{agent: :older}}, @of)}
+          id="artifacts-older-ontic"
+          class="px-4 pt-3 text-meta text-graphite"
+        >
+          To see all that its agent made, {elem(@of, 1).instance} needs a newer Ontic. Update it there.
+        </p>
+        <p :if={@cut?} id="artifacts-cut" class="px-4 pt-3 text-meta text-graphite">
+          Not all of them are here.
+          <.link navigate={library_path(@scopes, @scope)} class="underline">Open Artifacts</.link>
+        </p>
         <.async_result :if={@rows} assign={@rows}>
           <:loading>
             <p
@@ -989,6 +1068,12 @@ defmodule OnticWeb.ArtifactsDrawer do
   defp kinds do
     harnesses = %{"claude" => :claude, "codex" => :codex}
     for {value, label} <- Artifacts.filters(), do: {value, label, harnesses[value]}
+  end
+
+  # The page of all artifacts, narrowed to what the picked scope of another machine lists.
+  defp library_path(scopes, picked) do
+    %{scope: {:library, instance, by}} = Enum.find(scopes, &(&1.value == picked))
+    ~p"/artifacts?#{[machine: instance] ++ by}"
   end
 
   defp empty_words([], "thread"),
