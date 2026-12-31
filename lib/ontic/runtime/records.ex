@@ -18,7 +18,7 @@ defmodule Ontic.Runtime.Records do
   alias Ontic.Repo
   alias Ontic.Repo.Dialect
   alias Ontic.Runtime.Gate.Rows
-  alias Ontic.Runtime.{Asks, Launch}
+  alias Ontic.Runtime.{Asks, Launch, SessionTmp}
   alias Ontic.Runtime.Recovery.Background
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Tools.Tokens
@@ -236,7 +236,8 @@ defmodule Ontic.Runtime.Records do
   thread is announced on the threads topic once the row reads ended
   (`Ontic.Agents.Presence.announce/1`), and the Claude MCP config file
   the session may have left in its cwd is deleted. Recovery, a harness
-  switch, a stop from /workers and a failed launch use it.
+  switch, a stop from /workers and a failed launch use it. Its temporary folder goes too
+  (`Ontic.Runtime.SessionTmp`).
   """
   @spec end_row!(Session.t(), atom() | String.t(), DateTime.t()) :: :ok
   def end_row!(%Session{kind: :helper} = session, :crashed, now) do
@@ -297,6 +298,7 @@ defmodule Ontic.Runtime.Records do
     Asks.withdraw_messages(session.id)
     Presence.announce(session)
     Launch.delete_mcp_config(session)
+    SessionTmp.delete(session.id)
     Background.keep(session.id, [])
   end
 

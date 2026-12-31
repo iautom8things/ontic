@@ -64,6 +64,8 @@ config :ontic, Ontic.Mailer, adapter: Swoosh.Adapters.Test
 # Keep scratch files outside the protected /tmp/ontic-* Fleet socket prefix.
 test_root = Path.join(System.tmp_dir!(), "test-ontic-#{System.pid()}")
 
+config :ontic, Ontic.Runtime.SessionTmp, root: System.tmp_dir!()
+
 config :ontic, Ontic.Paths,
   lib: Path.join(test_root, "lib"),
   state: Path.join(test_root, "state"),

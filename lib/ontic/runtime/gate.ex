@@ -145,8 +145,15 @@ defmodule Ontic.Runtime.Gate do
     %{
       cwd: cwd,
       worktree: worktree,
+      # Some programs of macOS use the machine's folder whatever TMPDIR says.
       roots:
-        [home_root, resolve.(tmpdir), resolve.("/tmp"), resolve.(opts[:shared])]
+        [
+          home_root,
+          resolve.(tmpdir),
+          resolve.(tmpdir()),
+          resolve.("/tmp"),
+          resolve.(opts[:shared])
+        ]
         |> Enum.reject(&is_nil/1)
         |> Enum.uniq(),
       ticket: opts[:ticket],

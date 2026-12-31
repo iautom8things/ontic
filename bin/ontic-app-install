@@ -158,7 +158,9 @@ relaunch() {
     sleep 0.2
     tries=$((tries + 1))
   done
-  /usr/bin/open "$APP"
+  # The app outlives an agent's session, whose TMPDIR goes when it ends. Without one macOS
+  # gives the app the machine's folder.
+  env -u TMPDIR /usr/bin/open "$APP"
   say "reopened Ontic"
 }
 

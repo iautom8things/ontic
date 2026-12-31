@@ -35,6 +35,14 @@ defmodule Ontic.Agents.HouseLinesTest do
   end
 
   @tag spec: "ontic.tools.house_lines"
+  test "a session with its program's own tools reads that its temporary folder goes" do
+    assert HouseLines.text([], harness: :codex) =~
+             "- `$TMPDIR` is this session's own folder and is"
+
+    refute HouseLines.text([]) =~ "TMPDIR"
+  end
+
+  @tag spec: "ontic.tools.house_lines"
   test "the first line of a session that may start agents puts Ontic's tools before its program's own" do
     for grants <- [["helpers.*"], ["helpers.council"], ["workers.start"]] do
       [_heading, first | _] = grants |> HouseLines.text() |> String.split("\n")
