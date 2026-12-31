@@ -26,7 +26,7 @@ Ontic may choose a sensible default, but it never refuses what its owner chose. 
 
 - The owner runs any agent, thread, worker or project on any signed-in login, from this machine or a linked one. Nothing asks them to confirm or to mark a login first.
 - The marks pick where something starts: a login of the project's domain, else an unmarked one, else the one that is there.
-- One rule stays, for agents. An agent may not send a personal project to a work login the owner did not pick for it, while the machine has another login of the same tool.
+- One rule stays, for agents. An agent may not send a personal project to a work login the owner did not pick for it, while the machine has another login of the same tool. On a machine with both domains a login that nobody marked is no better for this (2026-12-31). An agent that starts something there asks in the chat first, also when it is the only login.
 - A session on a work login still reads work and its own project, and no other personal one. The chief of staff reads both on any login.
 - A session hears its own wakes and keeps its conversation on any login.
 

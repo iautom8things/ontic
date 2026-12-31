@@ -48,7 +48,13 @@ defmodule Ontic.Domains.DomainsTest do
       domain = if is_atom(target), do: target, else: target.domain
       expected = domain == :work or profile not in @marked_work
       assert Domains.default?(target, profile) == expected
-      assert Domains.agent_refusal(target, profile) == nil == expected
+
+      # An agent takes one without a mark for work, and leaves it to the owner for personal.
+      unsure? = domain == :personal and profile == {:claude, "contractor"}
+      assert Domains.unsure?(target, profile, nil) == unsure?
+      refusal = Domains.agent_refusal(target, profile)
+      assert refusal == nil == (expected and not unsure?)
+      if unsure?, do: assert(refusal =~ "is marked neither work nor personal. Only")
       # A login the calling session runs on itself is always fine.
       assert Domains.agent_refusal(target, profile, profile) == nil
       assert Domains.refusal(profile) == nil

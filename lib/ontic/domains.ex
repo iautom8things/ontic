@@ -13,8 +13,8 @@ defmodule Ontic.Domains do
       project's domain when this machine has one, else an unmarked one, else
       the one that is there.
     * `agent_refusal/3` is the one rule left, and it is for agents. One that
-      saves a definition may not send a personal project to a work login the
-      owner did not pick for it. One that starts something is cautioned instead
+      saves a definition may not send a personal project to a login that is not
+      marked personal and that the owner did not pick for it. One that starts something is cautioned instead
       (`Ontic.Domains.Crossing`). A machine with no other login has nothing to
       keep apart.
     * `reads/1` is the domain a session reads in. A work login reads work and
@@ -233,8 +233,9 @@ defmodule Ontic.Domains do
 
   @doc """
   Why an agent may not pick `profile` for `project` on its own, or nil when it
-  may. The one login it may not pick is a work login for a personal project,
-  while the machine has another of the same tool. `own` is the login the calling session runs
+  may. The one login it may not pick is one marked work, or on a machine with both
+  domains not marked at all, for a personal project, while the machine has
+  another of the same tool that fits. `own` is the login the calling session runs
   on, and what the project's agents run on counts as the owner's pick too.
   The owner's own picks never come here.
   """
@@ -243,11 +244,28 @@ defmodule Ontic.Domains do
   def agent_refusal(project, profile, own \\ nil) do
     cond do
       reason = refusal(profile) -> reason
-      profile == own or default?(project, profile) or picked?(project, profile) -> nil
-      not Enum.any?(logins(), &(same_tool?(&1, profile) and default?(project, &1))) -> nil
+      profile == own or sure?(project, profile) or picked?(project, profile) -> nil
+      not Enum.any?(logins(), &(same_tool?(&1, profile) and sure?(project, &1))) -> nil
       true -> agent_rule(project, profile)
     end
   end
+
+  @doc """
+  Whether nobody said that `profile` may run the personal `project`: it has no mark on a machine
+  with both domains, no agent of the project runs on it, and it is not `own`. An agent asks
+  before it starts something there, also when the machine has no other login.
+  """
+  @spec unsure?(Project.t() | domain() | nil, profile(), profile() | nil) :: boolean()
+  def unsure?(project, profile, own),
+    do: profile != own and unmarked_for?(project, profile) and not picked?(project, profile)
+
+  defp sure?(project, profile),
+    do: default?(project, profile) and not unmarked_for?(project, profile)
+
+  defp unmarked_for?(project, profile),
+    do:
+      domain(project) == :personal and mapping(profile).domain == nil and
+        length(Instances.local_domains()) > 1
 
   defp same_tool?({harness, _}, {harness, _}), do: true
   defp same_tool?(_login, _profile), do: false
@@ -263,15 +281,26 @@ defmodule Ontic.Domains do
   end
 
   defp agent_rule(project, profile) do
+    kind = if unmarked_for?(project, profile), do: "login like that", else: "work login"
+
     "#{work_login(project, profile)}. " <>
-      "Only #{Ontic.Identity.display_name()} can pick a work login for it."
+      "Only #{Ontic.Identity.display_name()} can pick a #{kind} for it."
   end
 
-  @doc "What crosses when `project` runs on `profile`: \"Garden is personal and Claude work is a work login\"."
+  @doc """
+  What crosses when `project` runs on `profile`: "Garden is personal and Claude work is a work
+  login", or that the login has no mark.
+  """
   @spec work_login(Project.t() | domain() | nil, profile()) :: String.t()
   def work_login(project, profile) do
     what = if match?(%Project{}, project), do: project.name, else: "This"
-    "#{what} is personal and #{label_profile(profile)} is a work login"
+
+    login =
+      if unmarked_for?(project, profile),
+        do: "is marked neither work nor personal",
+        else: "is a work login"
+
+    "#{what} is personal and #{label_profile(profile)} #{login}"
   end
 
   # What an agent of the project runs on, its lead included.

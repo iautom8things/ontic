@@ -55,8 +55,8 @@ defmodule Ontic.Domains.Crossing do
 
   @doc """
   Why `session` may not start an agent of `project` on login `profile` yet, or nil.
-  A login that is off is refused, and a work login for a personal project is a
-  caution.
+  A login that is off is refused. For a personal project a work login is a
+  caution, and so is one that nobody marked (`Ontic.Domains.unsure?/3`).
   """
   @spec login(Session.t() | nil, map() | atom() | nil, Domains.profile()) :: String.t() | nil
   def login(session, project, profile) do
@@ -64,11 +64,22 @@ defmodule Ontic.Domains.Crossing do
     rule = Domains.agent_refusal(project, profile, own)
 
     cond do
-      rule == nil or session == nil or Domains.refusal(profile) != nil -> rule
-      allowed?(session, :work) -> nil
-      true -> caution(session, Domains.work_login(project, profile))
+      session == nil or Domains.refusal(profile) != nil ->
+        rule
+
+      rule == nil and not Domains.unsure?(project, profile, own) ->
+        nil
+
+      allowed?(session, :work) ->
+        nil
+
+      true ->
+        caution(session, Domains.work_login(project, profile), crosses(project, profile, own))
     end
   end
+
+  defp crosses(project, profile, own),
+    do: if(Domains.unsure?(project, profile, own), do: "may cross", else: "crosses")
 
   @doc "Whether the owner lets `session` start and reach agents in `into`."
   @spec allowed?(Session.t(), Domains.domain()) :: boolean()
@@ -122,7 +133,7 @@ defmodule Ontic.Domains.Crossing do
       )
   end
 
-  defp caution(session, what) do
+  defp caution(session, what, crosses \\ "crosses") do
     now = DateTime.utc_now()
 
     # An answer to the first caution still counts when a second one follows it.
@@ -138,7 +149,7 @@ defmodule Ontic.Domains.Crossing do
         do: "Only #{owner} can say yes. End your turn and say in your answer that you need it.",
         else: "Ask #{owner} in this chat."
 
-    "#{what}, so this crosses between work and personal. Nothing started. #{ask} " <>
+    "#{what}, so this #{crosses} between work and personal. Nothing started. #{ask} " <>
       "After their yes, call it again with owner_agreed. That yes counts for the whole thread."
   end
 
