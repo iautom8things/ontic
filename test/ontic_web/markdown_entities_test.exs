@@ -6,7 +6,7 @@ defmodule OnticWeb.MarkdownEntitiesTest do
   @moduletag :web_threads
 
   alias Ontic.Search.PullRequests
-  alias OnticWeb.{Markdown, PullLinks}
+  alias OnticWeb.{CardLinks, Markdown, PullLinks}
 
   @vocab %{
     "kiln" => :project,
@@ -93,6 +93,29 @@ defmodule OnticWeb.MarkdownEntitiesTest do
 
     assert Markdown.to_html("[a](#{url}) #12") ==
              Markdown.to_html("[a](#{url}) #12", chips: false)
+  end
+
+  @tag spec: "ontic.web.threads.req.card_links"
+  test "a decision card is named by its ref in the text alone" do
+    cards = fn text -> for {:card_ref, ref, form, _i} <- parts(text), do: {ref, form} end
+
+    assert cards.("You said yes in h-157. So h-157 and #12 are done, h-9 waits.") ==
+             [{"h-157", :text}, {"h-157", :again}, {"h-9", :text}]
+
+    for text <- [
+          "`h-4` tall",
+          "h-0",
+          "oh-15",
+          "h-15px",
+          "h-15-2",
+          "/h-15",
+          "[h-15](/prs)",
+          "# h-15"
+        ],
+        do: assert(cards.(text) == [], text)
+
+    assert Markdown.to_html("Yes in h-157.", entities: @vocab) =~ "Yes in h-157."
+    assert CardLinks.says(%{state: "Pay it"}, "h-157") == "h-157, Pay it"
   end
 
   @tag spec: "ontic.web.threads.req.pull_links"

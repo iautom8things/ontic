@@ -17,14 +17,14 @@ defmodule OnticWeb.Entities do
   alias Ontic.{Helpers, Repo, Threads}
   alias Ontic.Agents.Version
   alias Ontic.Domains.ProfileDomain
-  alias OnticWeb.{DomainFocus, Markdown, PageLinks, PullLinks}
+  alias OnticWeb.{CardLinks, DomainFocus, Markdown, PageLinks, PullLinks}
   alias Ontic.Agents.{Agent, Icon, Presence}
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
 
-  @type key :: {:project | :agent | :chat | :session | :uuid | :pull, String.t()}
+  @type key :: {:project | :agent | :chat | :session | :uuid | :pull | :card, String.t()}
 
   @type entity :: %{
           required(:kind) => :project | :agent | :thread | :session | :page,
@@ -166,17 +166,22 @@ defmodule OnticWeb.Entities do
         |> Map.put(:repo, repo)
   end
 
-  @doc "`links` with the state that each pull request in it has now."
-  @spec refresh_pulls(links()) :: links()
-  def refresh_pulls(links) do
-    case for({:pull, key} <- Map.keys(links.known), do: key) do
+  @doc "`links` with the state that each pull request and decision card in it has now."
+  @spec refresh(links()) :: links()
+  def refresh(links) do
+    case for({kind, _key} = key when kind in [:pull, :card] <- Map.keys(links.known), do: key) do
       [] -> links
-      keys -> %{links | known: Map.merge(links.known, pulls(keys, links[:repo]))}
+      keys -> %{links | known: Map.merge(links.known, find(keys, links[:repo]))}
     end
   end
 
   defp pulls(keys, repo),
     do: for({key, pull} <- PullLinks.find(keys, repo), into: %{}, do: {{:pull, key}, pull})
+
+  defp cards(keys) do
+    found = CardLinks.find(for {:card, ref} <- keys, do: ref)
+    Map.new(found, fn {ref, card} -> {{:card, ref}, card} end)
+  end
 
   @doc "`resolve/2` for every key `text` names (`OnticWeb.Markdown.entity_keys/1`)."
   @spec resolve_text(links(), String.t() | nil) :: links()
@@ -244,11 +249,13 @@ defmodule OnticWeb.Entities do
   # names one the vocabulary lacks.
   defp find(keys, repo) do
     {pulls, keys} = Enum.split_with(keys, &match?({:pull, _key}, &1))
+    {cards, keys} = Enum.split_with(keys, &match?({:card, _ref}, &1))
     {by_id, by_slug} = Enum.split_with(keys, &(id_of(&1) != nil))
 
     pulls
     |> Enum.map(&elem(&1, 1))
     |> pulls(repo)
+    |> Map.merge(cards(cards))
     |> Map.merge(find_ids(by_id))
     |> Map.merge(Map.new(by_slug, &{&1, find_slug(&1)}))
   end

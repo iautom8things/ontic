@@ -52,6 +52,7 @@ surface:
   - lib/ontic_web/markdown.ex
   - lib/ontic_web/entities.ex
   - lib/ontic_web/pull_links.ex
+  - lib/ontic_web/card_links.ex
   - lib/ontic/activity.ex
 decisions:
   - ontic.decision.one_launch_path
@@ -671,6 +672,10 @@ decisions:
 - id: ontic.web.threads.req.pull_links
   priority: must
   statement: "With `entities`, `OnticWeb.Markdown.parts/2` makes a pull request in an agent's prose a `{:pull_ref, key, form, label, i}` part, outside fences and headings: a link whose destination is exactly https://github.com/<owner>/<repo>/pull/<n>, that address alone, and in the text or alone in inline code `owner/repo#n`, `#n`, `PR n` and `PR #n`, with the edges of a ticket id, so a color or an anchor is none. A number alone means the repo of the thread's project and nothing without one. `OnticWeb.PullLinks.find/2` looks the keys up in the pull requests that this machine follows, in one read with the page's other links and before the message draws, and asks GitHub nothing. One it knows reads as the words of the link, or as its title, cut at 60 characters, where the agent wrote its number or address alone, then its number unless the words hold it and its state in the words of the PRs page, in gray (`says/2`, the one place for them). A state that speaks of the watch and not of the pull request is left out. It opens /prs with that pull request, also when it ended. Later numbers of the same one in a reply stay as written and link with no state. When a followed pull request changes, only the messages that name it draw again, and not while a turn runs. One that is not followed, or that the domain focus hides, keeps its words: a link leads to GitHub, whose address Ontic builds from the checked owner, repo and number, and a bare number is text. A thread that a linked machine reads carries nothing of it, so there it reads as one that is not followed."
+  stability: evolving
+- id: ontic.web.threads.req.card_links
+  priority: must
+  statement: "With `entities`, `OnticWeb.Markdown.parts/2` makes the ref of a hold (h-157) in the text of an agent's prose a `{:card_ref, ref, form, i}` part, outside fences, links and headings, with the edges of a ticket id. In inline code it stays code, where h-4 is a height. `OnticWeb.CardLinks.find/1` looks the refs up among this machine's decision cards, in one read with the page's other links and before the message draws. A card reads as its title, cut at 60 characters, then its ref and the owner's answer in gray (`says/2`, the one place for them): the choice or their own words, cut too, 'waits for you' while it is open, 'dismissed' or 'withdrawn'. An answer that can still be taken back reads as given. It opens /?item=<ref>, the card on Home, also an answered one. Later refs of the same card in a reply stay as written and link. When a hold changes, only the messages that name a changed card draw again, and not while a turn runs. The ref of any other hold, one that nobody knows and one that the domain focus hides are plain text. A thread that a linked machine reads carries nothing of it, so a ref there is plain text."
   stability: evolving
 - id: ontic.web.threads.req.remember
   priority: must
@@ -1932,6 +1937,7 @@ decisions:
     - ontic.web.threads.req.message_diagnose
     - ontic.web.threads.req.entity_links
     - ontic.web.threads.req.pull_links
+    - ontic.web.threads.req.card_links
     - ontic.web.threads.req.delegated_holds_queue
     - ontic.web.threads.req.inspector_context_and_continuity
     - ontic.web.threads.req.cockpit_flows_and_peek

@@ -81,7 +81,7 @@ defmodule OnticWeb.Markdown do
 
   alias Ontic.Bw.Store
   alias Ontic.MarkdownBlocks
-  alias OnticWeb.{PageLinks, PullLinks}
+  alias OnticWeb.{CardLinks, PageLinks, PullLinks}
 
   @marker ~r/\[\[(f-\w+)\]\]/
   # The start of a marker still arriving at the end of a streaming prefix.
@@ -115,6 +115,7 @@ defmodule OnticWeb.Markdown do
           | {:entity, entity_kind(), String.t(), String.t(), non_neg_integer()}
           | {:uuid_ref, String.t(), String.t(), non_neg_integer()}
           | {:pull_ref, PullLinks.key(), pull_form(), String.t(), non_neg_integer()}
+          | {:card_ref, CardLinks.key(), :text | :again, non_neg_integer()}
 
   @typedoc """
   How a pull request was named: by a link with words, by its bare address, by its number in the
@@ -232,11 +233,11 @@ defmodule OnticWeb.Markdown do
 
   @doc """
   The pages `text` links by hand and the UUIDs it names, as
-  `{:project | :agent | :chat | :session, key}`, `{:uuid, id}` and `{:pull, key}`, once
-  each: what a page looks up so the reply's links and chips know their
+  `{:project | :agent | :chat | :session, key}`, `{:uuid, id}`, `{:pull, key}` and
+  `{:card, ref}`, once each: what a page looks up so the reply's links and chips know their
   targets (ontic.web.threads.req.entity_links). The scan is pure.
   """
-  @spec entity_keys(String.t() | nil) :: [{entity_kind() | :uuid | :pull, String.t()}]
+  @spec entity_keys(String.t() | nil) :: [{entity_kind() | :uuid | :pull | :card, String.t()}]
   def entity_keys(nil), do: []
 
   def entity_keys(text) do
@@ -247,7 +248,8 @@ defmodule OnticWeb.Markdown do
 
     uuids = for [id] <- Regex.scan(@uuid_word, text), do: {:uuid, id}
     pulls = for key <- PullLinks.keys(text), do: {:pull, key}
-    Enum.uniq(links ++ uuids ++ pulls)
+    cards = for key <- CardLinks.keys(text), do: {:card, key}
+    Enum.uniq(links ++ uuids ++ pulls ++ cards)
   end
 
   @doc """
@@ -303,7 +305,8 @@ defmodule OnticWeb.Markdown do
   reference it reads as when the page knows no thread or session by it.
   A pull request, by its address on GitHub, as `owner/repo#12` or by its number alone, becomes
   `{:pull_ref, key, form, label, i}` (`OnticWeb.PullLinks`), and `pull_html/3` draws one the
-  page does not know.
+  page does not know. The ref of a decision card in the text becomes `{:card_ref, ref, form, i}`
+  (`OnticWeb.CardLinks`). In inline code it stays code, where h-4 is a height.
 
   `tickets: [prefix]` are prefixes of ticket ids that this machine has no board for, such as
   those of a linked machine.
@@ -589,6 +592,7 @@ defmodule OnticWeb.Markdown do
       {:entity, _kind, _key, label, _i} -> escape(label)
       {:uuid_ref, _id, html, _i} -> html
       {:pull_ref, key, form, label, _i} -> pull_html(key, form, label)
+      {:card_ref, ref, _form, _i} -> ref
     end)
   end
 
@@ -716,6 +720,14 @@ defmodule OnticWeb.Markdown do
 
   defp page_pull(url), do: if(key = PullLinks.key(url), do: {:pull, key})
 
+  defp ref_slot("h-" <> _ = ref, label, acc) do
+    form = if {:card, ref} in acc.seen, do: :again, else: :text
+    {raw, acc} = entity_slot({:card, form}, ref, label, acc)
+    {raw, %{acc | seen: MapSet.put(acc.seen, {:card, ref})}}
+  end
+
+  defp ref_slot(key, label, acc), do: pull_slot(key, :text, label, acc)
+
   # The number of a pull request that a reply named before comes with no more words.
   defp pull_slot(key, form, label, acc) do
     seen = {:pull, key |> String.split("#") |> List.last()}
@@ -799,22 +811,22 @@ defmodule OnticWeb.Markdown do
   end
 
   # `text` as `{:text, text}` and `{:slot, raw}` pieces: the slugs first, then the pull
-  # requests in what is left.
+  # requests and the decision cards in what is left.
   defp bare(text, ctx, acc) do
     {pieces, acc} = bare_slugs(text, ctx, acc)
 
     Enum.flat_map_reduce(pieces, acc, fn
-      {:text, text}, acc when ctx.scan? -> bare_pulls(text, acc)
+      {:text, text}, acc when ctx.scan? -> bare_refs(text, acc)
       piece, acc -> {[piece], acc}
     end)
   end
 
-  defp bare_pulls(text, acc) do
+  defp bare_refs(text, acc) do
     {pieces, {at, acc}} =
-      text
-      |> PullLinks.scan()
+      (PullLinks.scan(text) ++ CardLinks.scan(text))
+      |> Enum.sort()
       |> Enum.flat_map_reduce({0, acc}, fn {start, size, key}, {at, acc} ->
-        {raw, acc} = pull_slot(key, :text, binary_part(text, start, size), acc)
+        {raw, acc} = ref_slot(key, binary_part(text, start, size), acc)
         {[{:text, binary_part(text, at, start - at)}, {:slot, raw}], {start + size, acc}}
       end)
 
@@ -1714,6 +1726,9 @@ defmodule OnticWeb.Markdown do
 
               {{:pull, form}, key, label} ->
                 {{:pull_ref, key, form, label, i}, n}
+
+              {{:card, form}, key, _label} ->
+                {{:card_ref, key, form, i}, n}
 
               {kind, key, label} ->
                 {{:entity, kind, key, label, i}, n}
