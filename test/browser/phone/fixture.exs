@@ -2209,6 +2209,90 @@ defmodule Ontic.PhoneProbes do
 
   defp far_station(conn, _rest), do: Plug.Conn.send_resp(conn, 404, "")
 
+  # A long session of sparebox that runs, asked for as `OnticWeb.Peer.SessionController` answers.
+  defp linked_session(%{query_params: asked}) do
+    number = &(asked[&1] && String.to_integer(asked[&1]))
+
+    first =
+      cond do
+        before = number.("before") -> max(before - 25, 1)
+        turn = number.("turn") -> max(min(turn - 12, 36), 1)
+        last = number.("after") -> last + 1
+        asked["at"] == "latest" -> 36
+        # An older page asks for no place and gets the first turns.
+        true -> 1
+      end
+
+    last = if before = number.("before"), do: before - 1, else: min(first + 24, 60)
+
+    %{
+      "id" => "rota",
+      "kind" => "chat",
+      "harness" => "claude",
+      "model" => "claude-opus-5-5",
+      "effort" => "high",
+      "status" => "running",
+      "started_at" => "2026-12-09T07:00:00Z",
+      "usage" => %{"input" => 412_000, "output" => 31_000, "cost_usd" => 2.4},
+      "name" => "Harbor desk",
+      "thread" => "quay-rota",
+      "earlier" => "rota-before",
+      "later" => nil,
+      "asker" => nil,
+      "said" => "ok",
+      "before" => if(first > 1, do: first),
+      "next" => if(last < 60, do: last),
+      "turns" => for(n <- first..last//1, do: linked_turn(n))
+    }
+  end
+
+  defp linked_turn(n) do
+    at = DateTime.add(~U[2026-12-09 07:00:00Z], n * 2, :minute) |> DateTime.to_iso8601()
+    shown = &Map.merge(%{"type" => "shown", "at" => at, "session_id" => "rota"}, &1)
+
+    more =
+      case n do
+        58 ->
+          chart = %{"kind" => "part", "part" => "chart", "mark" => "bar", "rows" => 4}
+          [shown.(Map.merge(chart, %{"id" => "part-hours", "title" => "Crane hours"}))]
+
+        59 ->
+          files = [%{"name" => "rota.yml", "lines" => 6}]
+          [shown.(%{"id" => "files-plan", "kind" => "files", "files" => files})]
+
+        60 ->
+          [
+            shown.(%{
+              "id" => "part-gone",
+              "kind" => "part",
+              "part" => "widget",
+              "title" => "Tides"
+            })
+          ]
+
+        _plain ->
+          []
+      end
+
+    reply = %{
+      "id" => "reply-#{n}",
+      "type" => "agent",
+      "at" => at,
+      "text" => "Shift #{n} is on the rota.",
+      "done" => true
+    }
+
+    %{
+      "seq" => n,
+      "by" => "owner",
+      "started_at" => at,
+      "prompt" => %{"id" => "you-#{n}", "type" => "you", "at" => at, "text" => "Plan shift #{n}."},
+      "replied" => true,
+      "reply_at" => at,
+      "entries" => [reply | more]
+    }
+  end
+
   defp linked_log(first, last) do
     for n <- max(first, 1)..last//1 do
       at = DateTime.add(~U[2026-12-09 07:00:00Z], n, :minute) |> DateTime.to_iso8601()
@@ -2541,6 +2625,30 @@ defmodule Ontic.PhoneProbes do
           "working" => working(),
           "working_count" => 7
         })
+
+      %{path_info: ~w(peer v1 sessions rota)} = conn ->
+        Req.Test.json(conn, conn |> Plug.Conn.fetch_query_params() |> linked_session())
+
+      %{path_info: ~w(peer v1 operator threads quay-rota shown part-hours)} = conn ->
+        points =
+          for {day, n} <- [{"Mon", 6}, {"Tue", 9}, {"Wed", 4}, {"Thu", 11}], do: [day, n, nil]
+
+        Req.Test.json(conn, %{
+          "kind" => "chart",
+          "mark" => "bar",
+          "title" => "Crane hours",
+          "encoding" => %{"x" => "Day", "y" => "Hours"},
+          "points" => points,
+          "domain" => "work"
+        })
+
+      %{path_info: ~w(peer v1 operator threads quay-rota shown part-gone)} = conn ->
+        conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"error" => "It is gone."})
+
+      %{path_info: ~w(peer v1 operator threads quay-rota shown files-plan)} = conn ->
+        lines = for n <- 1..6, do: "crane_#{n}: night"
+        block = %{"name" => "rota.yml", "from" => 1, "range" => "1-6", "lines" => lines}
+        Req.Test.json(conn, %{"kind" => "files", "blocks" => [block], "domain" => "work"})
 
       %{path_info: ~w(peer v1 operator threads quay-rota act projects)} = conn ->
         projects = [

@@ -7395,12 +7395,13 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp waits?(_entry), do: false
 
   attr :entry, :map, required: true
-  attr :thread, :map, required: true
+  attr :thread, :map, default: nil, doc: "who showed it, for an entry with a head"
 
   # The place of what is still on the other machine: drawn as it will be with nothing in it,
   # so it has the right height and nothing moves when it comes. It asks once it is within one
   # screen of what is seen.
-  defp waiting(assigns) do
+  @doc false
+  def waiting(assigns) do
     ~H"""
     <div
       id={"wait-" <> @entry.id}
@@ -7438,7 +7439,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               clearTimeout(this.timer)
               if (seen.isIntersecting) this.timer = setTimeout(() => {
                 this.io.disconnect()
-                this.pushEvent("shown_near", {id: this.el.dataset.id})
+                this.pushEventTo(this.el, "shown_near", {id: this.el.dataset.id})
               }, 150)
             }, {root, rootMargin: "100% 0px"})
             this.io.observe(this.el)
@@ -7536,10 +7537,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   attr :entry, :map, required: true
-  attr :thread, :map, required: true
+  attr :thread, :map, default: nil, doc: "who showed it, for an entry with a head"
+  attr :target, :any, default: nil, doc: "the component that takes Retry, or nil for the page"
 
   # What did not come over, at its place: with Retry, or with the machine that needs an update.
-  defp not_shown(assigns) do
+  @doc false
+  def not_shown(assigns) do
     ~H"""
     <div data-entry="not-shown" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
       <ThreadComponents.agent_head
@@ -7564,6 +7567,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           type="button"
           size="sm"
           phx-click="shown_retry"
+          phx-target={@target}
           phx-value-id={@entry.id}
         >
           Retry

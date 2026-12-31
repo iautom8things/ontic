@@ -706,7 +706,7 @@ defmodule OnticWeb.SessionComponents do
     ~H"""
     <article
       id={@id}
-      class="grid scroll-mt-6 grid-cols-1 desk:grid-cols-12 gap-2 border-t border-l-2 border-t-line border-l-transparent py-3.5 pr-2 transition-colors duration-(--o-dur-settle) first-of-type:border-t-transparent data-hit:border-l-ink-2 data-hit:bg-well max-desk:data-hit:-mx-2 max-desk:data-hit:pl-2 max-desk:data-hit:pr-4 desk:gap-3"
+      class="grid scroll-mt-6 max-desk:scroll-mt-16 grid-cols-1 desk:grid-cols-12 gap-2 border-t border-l-2 border-t-line border-l-transparent py-3.5 pr-2 transition-colors duration-(--o-dur-settle) first-of-type:border-t-transparent data-hit:border-l-ink-2 data-hit:bg-well max-desk:data-hit:-mx-2 max-desk:data-hit:pl-2 max-desk:data-hit:pr-4 desk:gap-3"
     >
       <a
         href={"#t-#{@turn.seq}"}
@@ -775,7 +775,17 @@ defmodule OnticWeb.SessionComponents do
               <.icon name="hero-list-bullet-micro" class="size-4 shrink-0 text-icon" />
               <span class="min-w-0 truncate">{entry.label}</span>
             </p>
-            <%= if entry.type == :part do %>
+            <.live_component
+              :if={entry[:of]}
+              module={OnticWeb.SessionLive.Shown}
+              id={"#{@id}-shown-#{entry.id}"}
+              entry={entry}
+            />
+            <OnticWeb.ThreadLive.Remote.not_shown
+              :if={entry.type == :not_shown}
+              entry={Map.put(entry, :head?, false)}
+            />
+            <%= if entry.type == :part and !entry[:of] do %>
               <%= if entry.input["kind"] == "chart" do %>
                 <.live_component module={OnticWeb.SessionLive.Chart} id={entry.id} entry={entry} />
               <% else %>

@@ -39,8 +39,8 @@ defmodule OnticWeb.SessionLive do
   sent reads as its message, in the parent's name and mark.
 
   A session on another of the owner's machines reads at
-  /instances/:instance/sessions/:id (ontic.web.shell.req.federated_views):
-  its record, what was said a page of turns at a time, and a link that opens
+  /instances/:instance/sessions/:id (ontic.web.shell.req.linked_session):
+  its record, what was said from the newest turns back, and a link that opens
   its thread, asked of that machine after the page connects (`Ontic.Fleet.Remote.get_session/3` in
   `start_async`). A machine out of reach shows a calm offline state with
   Retry.
@@ -57,7 +57,7 @@ defmodule OnticWeb.SessionLive do
 
   import Ecto.Query, only: [from: 2, recursive_ctes: 2, union: 2, with_cte: 3]
   import OnticWeb.SessionComponents
-  import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
+  import OnticWeb.ShellComponents, only: [lamp: 1, page: 1, page_head: 1]
 
   alias Ontic.{Activity, Agents, Harness, Helpers, Repo, Runtime, Threads, Workers}
   alias Ontic.Agents.Version
@@ -74,6 +74,9 @@ defmodule OnticWeb.SessionLive do
 
   @session_page 25
   @call_bytes 64 * 1024
+
+  # How long a change of a linked machine waits before its running session is read again.
+  @follow_ms 3_000
 
   @doc "The session record with `id`, or nil for an id no record has."
   @spec get(String.t()) :: Session.t() | nil
@@ -154,8 +157,8 @@ defmodule OnticWeb.SessionLive do
       ) do
     {:ok,
      socket
-     |> assign(instance: instance, remote_id: id, remote: :loading, turns: [], next: nil)
-     |> read_remote(nil)}
+     |> assign(instance: instance, remote_id: id, remote_pending?: false)
+     |> open_remote()}
   end
 
   def mount(%{"id" => id}, _session, socket) do
@@ -253,11 +256,15 @@ defmodule OnticWeb.SessionLive do
 
   @doc """
   A page of `session` for another of the owner's machines
-  (`OnticWeb.Peer.SessionController`): `:first`, or `{:more, seq}` for what
-  follows a turn, read as this page reads it. `who` names who ran it, their mark
-  and the path of its thread.
+  (`OnticWeb.Peer.SessionController`), read as this page reads it: `:latest`, `:first`,
+  `{:earlier, seq}`, `{:jump, seq}` or `{:more, seq}`. `who` names who ran it, their mark, the
+  path of its thread, the session before and after it and who a helper answers.
   """
-  @spec page(Session.t(), :first | {:more, non_neg_integer()}, atom()) ::
+  @spec page(
+          Session.t(),
+          :latest | :first | {:earlier | :jump | :more, non_neg_integer()},
+          atom()
+        ) ::
           {:ok, map()} | {:error, term(), map()}
   def page(%Session{} = session, request, focus) do
     record = record(session, true)
@@ -265,7 +272,10 @@ defmodule OnticWeb.SessionLive do
     who = %{
       name: who(session, record.agent, record.title),
       mark: record.mark,
-      path: thread_path(session, record.agent)
+      path: thread_path(session, record.agent),
+      earlier: record.parent,
+      later: record.next,
+      asker: record.asker
     }
 
     case read_page(session, Map.put(record, :domain_focus, focus), request) do
@@ -731,21 +741,22 @@ defmodule OnticWeb.SessionLive do
     end
   end
 
-  defp window(%{first: first, last: last}, :latest),
+  @doc false
+  def window(%{first: first, last: last}, :latest),
     do: {max(first, last - @session_page + 1), last, :reset}
 
-  defp window(%{first: min, last: max}, :first),
+  def window(%{first: min, last: max}, :first),
     do: {min, min(max, min + @session_page - 1), :reset}
 
-  defp window(%{first: min, last: max}, {:jump, seq}) do
+  def window(%{first: min, last: max}, {:jump, seq}) do
     first = max(min, min(seq - div(@session_page, 2), max - @session_page + 1))
     {first, min(max, first + @session_page - 1), :reset}
   end
 
-  defp window(%{first: min}, {:earlier, before}),
+  def window(%{first: min}, {:earlier, before}),
     do: {max(min, before - @session_page), before - 1, :prepend}
 
-  defp window(%{last: max}, {:more, after_seq}),
+  def window(%{last: max}, {:more, after_seq}),
     do: {after_seq + 1, min(max, after_seq + @session_page), :append}
 
   defp starter_turn(source, turns, :latest) do
@@ -883,16 +894,42 @@ defmodule OnticWeb.SessionLive do
   end
 
   @impl Phoenix.LiveView
-  def handle_async(:remote_session, {:ok, {:ok, %{} = page}}, socket) do
-    turns = socket.assigns.turns ++ Linked.turns(page, socket.assigns.instance)
-    {:noreply, assign(socket, remote: {:ok, page}, turns: turns, next: page["next"])}
+  def handle_async({:remote_session, way}, {:ok, {:ok, %{} = page}}, socket) do
+    {:noreply,
+     socket |> assign(remote_pending?: false) |> put_remote(way, page) |> waiting_jump()}
   end
 
-  def handle_async(:remote_session, {:ok, {:error, reason}}, socket),
-    do: {:noreply, assign(socket, remote: {:error, reason})}
+  # That machine no longer shows it here, so nothing of it stays.
+  def handle_async({:remote_session, _way}, {:ok, {:error, :closed}}, socket) do
+    {:noreply,
+     socket
+     |> put_private(:jump, nil)
+     |> assign(
+       remote: {:error, :closed},
+       turns: [],
+       before: nil,
+       next: nil,
+       remote_pending?: false
+     )}
+  end
 
-  def handle_async(:remote_session, {:exit, reason}, socket),
-    do: {:noreply, assign(socket, remote: {:error, reason})}
+  def handle_async({:remote_session, way}, result, socket) do
+    reason = with {:ok, {:error, reason}} <- result, do: reason
+    socket = assign(socket, remote_pending?: false)
+
+    {:noreply,
+     cond do
+       way == :open ->
+         assign(socket, remote: {:error, reason})
+
+       # What the page shows stays, and the next change there asks again.
+       way == :follow ->
+         waiting_jump(socket)
+
+       true ->
+         put_flash(socket, :error, "#{socket.assigns.instance} did not answer. Try again.")
+     end}
+  end
 
   def handle_async(:history, {:ok, {ref, way, result}}, socket) do
     socket =
@@ -1217,17 +1254,22 @@ defmodule OnticWeb.SessionLive do
 
   @impl Phoenix.LiveView
   def handle_event("remote-retry", _params, %{assigns: %{live_action: :remote}} = socket),
-    do: {:noreply, socket |> assign(remote: :loading, turns: [], next: nil) |> read_remote(nil)}
+    do: {:noreply, open_remote(socket)}
 
-  def handle_event(
-        "remote-more",
-        _params,
-        %{assigns: %{live_action: :remote, next: next}} = socket
-      )
+  def handle_event("remote-more", _params, %{assigns: %{next: next}} = socket)
       when is_integer(next),
-      do: {:noreply, read_remote(socket, next)}
+      do: {:noreply, read_remote(socket, :more, after: next)}
 
-  def handle_event("remote-more", _params, socket), do: {:noreply, socket}
+  def handle_event("remote-earlier", _params, %{assigns: %{before: before}} = socket)
+      when is_integer(before),
+      do: {:noreply, read_remote(socket, :earlier, before: before)}
+
+  def handle_event(event, _params, socket) when event in ["remote-more", "remote-earlier"],
+    do: {:noreply, socket}
+
+  # A link to a turn that the page does not hold. An older Ontic there knows no turn to open at.
+  def handle_event("jump", %{"seq" => seq}, %{assigns: %{live_action: :remote}} = socket),
+    do: {:noreply, socket |> put_private(:jump, seq) |> waiting_jump()}
 
   def handle_event("jump", %{"seq" => seq}, %{assigns: %{window: window}} = socket) do
     with %{bounds: %{first: first, last: last}} <- window,
@@ -1355,6 +1397,12 @@ defmodule OnticWeb.SessionLive do
   defp refresh_links(socket, _), do: {:noreply, socket}
 
   @impl Phoenix.LiveView
+  def handle_info(:fleet_refreshed, %{assigns: %{live_action: :remote}} = socket),
+    do: {:noreply, follow_remote(socket)}
+
+  def handle_info(:follow_remote, socket),
+    do: {:noreply, socket |> put_private(:follow, nil) |> read_newest()}
+
   def handle_info({:domain_focus_changed, _focus}, socket), do: refresh_links(socket, true)
   def handle_info({:bw_board_state, _, _}, socket), do: refresh_links(socket)
   def handle_info({:bw_tickets_changed, _, _, _}, socket), do: refresh_links(socket)
@@ -1563,8 +1611,15 @@ defmodule OnticWeb.SessionLive do
         <p :if={@remote == :loading} id="remote-session-loading" class="text-body-sm text-graphite">
           <.spinner size="sm" /> Asking {@instance} for this session.
         </p>
+        <p
+          :if={@remote == {:error, :closed}}
+          id="remote-session-closed"
+          class="text-body-sm text-graphite"
+        >
+          {@instance} does not show this session here.
+        </p>
         <OnticWeb.ShellComponents.peer_unreachable
-          :if={match?({:error, _}, @remote)}
+          :if={match?({:error, why} when why != :closed, @remote)}
           id="remote-session-offline"
           instance={@instance}
           what="this session"
@@ -1574,7 +1629,9 @@ defmodule OnticWeb.SessionLive do
           :if={match?({:ok, _}, @remote)}
           session={elem(@remote, 1)}
           turns={@turns}
+          before={@before}
           next={@next}
+          pending?={@remote_pending?}
           instance={@instance}
         />
       </.page>
@@ -1893,12 +1950,10 @@ defmodule OnticWeb.SessionLive do
   defp draft_slug(%Session{thread_id: id}, _agent) when is_binary(id), do: id
   defp draft_slug(_session, agent), do: agent.slug
 
-  defp next_line(session, next) do
-    case recovery(session, next) do
-      "Resumed" -> "Continued in the next session."
-      _handoff -> "Handed off to a fresh session."
-    end
-  end
+  defp next_line(session, next), do: session |> recovery(next) |> next_words()
+
+  defp next_words("Resumed"), do: "Continued in the next session."
+  defp next_words(_handoff), do: "Handed off to a fresh session."
 
   defp read_failed(harness, :no_reader),
     do: "Ontic cannot read #{harness_text(harness)} sessions yet."
@@ -1923,12 +1978,20 @@ defmodule OnticWeb.SessionLive do
 
   defp why_failed(_reason), do: nil
 
-  # A page of a peer's session, off the page's process once it connects.
-  defp read_remote(%{assigns: %{instance: instance, remote_id: id}} = socket, after_seq) do
-    if connected?(socket) do
-      opts = if after_seq, do: [after: after_seq], else: []
+  defp open_remote(socket) do
+    socket
+    |> assign(remote: :loading, turns: [], before: nil, next: nil)
+    |> read_remote(:open, at: "latest")
+  end
 
-      start_async(socket, :remote_session, fn ->
+  # A page of a peer's session, off the page's process once it connects, one at a time.
+  defp read_remote(%{assigns: %{remote_pending?: true}} = socket, _way, _opts), do: socket
+
+  defp read_remote(%{assigns: %{instance: instance, remote_id: id}} = socket, way, opts) do
+    if connected?(socket) do
+      socket
+      |> assign(remote_pending?: true)
+      |> start_async({:remote_session, way}, fn ->
         Ontic.Fleet.Remote.get_session(instance, id, opts)
       end)
     else
@@ -1936,21 +1999,79 @@ defmodule OnticWeb.SessionLive do
     end
   end
 
+  # The turn that a link named last. One that is asked for while the page reads waits for that.
+  defp waiting_jump(%{assigns: %{remote_pending?: true}} = socket), do: socket
+
+  defp waiting_jump(%{private: private, assigns: %{remote: remote, turns: turns}} = socket) do
+    socket = put_private(socket, :jump, nil)
+
+    with {:ok, %{"before" => _}} <- remote,
+         {:ok, seq} <- parse_seq(private[:jump]),
+         false <- Enum.any?(turns, &(&1.seq == seq)) do
+      read_remote(socket, :jump, turn: seq)
+    else
+      _none_here_or_older -> socket
+    end
+  end
+
+  # A turn read again takes the place of the one the page has, as a running one grows.
+  defp put_remote(%{assigns: was} = socket, way, page) do
+    read = Linked.turns(page, was.instance)
+    seqs = MapSet.new(read, & &1.seq)
+    kept = if way in [:open, :jump], do: [], else: Enum.reject(was.turns, &(&1.seq in seqs))
+
+    assign(socket,
+      remote: {:ok, page},
+      turns: Enum.sort_by(kept ++ read, & &1.seq),
+      before: if(way in [:open, :jump, :earlier], do: page["before"], else: was.before),
+      next: if(way == :earlier, do: was.next, else: page["next"])
+    )
+  end
+
+  # A session that runs is read again when its machine tells of a change, at most every
+  # @follow_ms, and only while the page is at its end.
+  defp follow_remote(%{assigns: %{remote: {:ok, page}, next: nil}} = socket) do
+    if page["status"] == "ended" or not is_map_key(page, "before") or socket.private[:follow],
+      do: socket,
+      else: put_private(socket, :follow, Process.send_after(self(), :follow_remote, @follow_ms))
+  end
+
+  defp follow_remote(socket), do: socket
+
+  defp read_newest(%{assigns: %{turns: turns, next: nil}} = socket) do
+    case List.last(turns) do
+      %{seq: seq} when seq > 0 -> read_remote(socket, :follow, after: seq - 1)
+      _none -> read_remote(socket, :follow, at: "latest")
+    end
+  end
+
+  defp read_newest(socket), do: socket
+
   attr :session, :map, required: true
   attr :turns, :list, required: true
+  attr :before, :any, default: nil
   attr :next, :any, default: nil
+  attr :pending?, :boolean, default: false
   attr :instance, :string, required: true
 
   defp remote_session(assigns) do
     assigns =
       assign(assigns,
         started: remote_time(assigns.session["started_at"]),
-        ended: remote_time(assigns.session["ended_at"])
+        ended: remote_time(assigns.session["ended_at"]),
+        why: remote_why(assigns.session),
+        asker: remote_asker(assigns.session["asker"], assigns.instance)
       )
 
     ~H"""
     <section id="remote-session" class="grid gap-4">
       <dl class="grid gap-1.5 text-meta">
+        <div :if={@why} class="flex items-center gap-3">
+          <dt class="w-20 shrink-0 font-semibold text-graphite">Status</dt>
+          <dd id="remote-session-status">
+            <.lamp kind={elem(@why, 0)}>{elem(@why, 1)}</.lamp>
+          </dd>
+        </div>
         <div
           :for={{label, value, mono?} <- remote_facts(@session, @started, @ended)}
           class="flex gap-3"
@@ -1966,11 +2087,35 @@ defmodule OnticWeb.SessionLive do
       >
         {why}
       </p>
+      <.link
+        :if={id = @session["earlier"]}
+        id="remote-session-earlier-session"
+        navigate={~p"/instances/#{@instance}/sessions/#{id}"}
+        class="justify-self-start text-body-sm font-semibold text-ink underline underline-offset-2"
+      >
+        Continues an earlier session.
+      </.link>
       <h2 class="text-meta font-semibold text-graphite">Turns</h2>
+      <.button
+        :if={@before}
+        id="remote-session-earlier"
+        type="button"
+        phx-click="remote-earlier"
+        disabled={@pending?}
+        class="justify-self-start"
+      >
+        Show earlier turns
+      </.button>
       <p :if={@turns == []} id="remote-session-no-turns" class="text-body-sm text-graphite">
         No turns yet.
       </p>
-      <div :if={Enum.any?(@turns, & &1.said?)} id="remote-session-said" data-no-menu>
+      <div
+        :if={Enum.any?(@turns, & &1.said?)}
+        id="remote-session-said"
+        phx-hook=".TurnAnchor"
+        data-first={hd(@turns).seq}
+        data-no-menu
+      >
         <.turn
           :for={turn <- @turns}
           :if={turn.said?}
@@ -2009,10 +2154,23 @@ defmodule OnticWeb.SessionLive do
         id="remote-session-more"
         type="button"
         phx-click="remote-more"
-        class="self-start"
+        disabled={@pending?}
+        class="justify-self-start"
       >
         Show more turns
       </.button>
+      <div :if={@asker} class="flex flex-wrap items-center gap-x-3 gap-y-2 text-body-sm text-ink-2">
+        <span>Helper of {@asker.name}. Its answer goes to that thread.</span>
+        <.go_button id="remote-session-asker" go={{:thread, @asker.path}} size="sm" />
+      </div>
+      <.link
+        :if={later = @session["later"]}
+        id="remote-session-later-session"
+        navigate={~p"/instances/#{@instance}/sessions/#{later["id"]}"}
+        class="justify-self-start text-body-sm font-semibold text-ink underline underline-offset-2"
+      >
+        {next_words(later["how"])}
+      </.link>
     </section>
     """
   end
@@ -2022,10 +2180,35 @@ defmodule OnticWeb.SessionLive do
       {"Ticket", session["ticket_ref"] || "None", session["ticket_ref"] != nil},
       {"Started", if(started, do: Ontic.Stamp.stamp(started), else: "Not yet"), false},
       ended && {"Ended", Ontic.Stamp.stamp(ended), false},
-      session["model"] && {"Model", session["model"], true}
+      session["model"] && {"Model", session["model"], true},
+      session["effort"] && {"Effort", Harness.Models.effort_label(session["effort"]), false},
+      is_map(session["usage"]) && {"Usage", remote_usage(session), false}
     ]
     |> Enum.reject(&(&1 in [nil, false]))
   end
+
+  defp remote_usage(%{"usage" => usage, "status" => status}) do
+    said = if usage == %{} and status == "ended", do: "No usage reported", else: usage(usage)
+    Enum.join([said | List.wrap(cost(usage))], ", ")
+  end
+
+  # As the record of a session here says it. An older Ontic there does not say why one ended.
+  defp remote_why(%{"status" => "ended", "end_reason" => reason}) do
+    reason =
+      Enum.find_value(reasons(), fn {name, _words} -> to_string(name) == reason && name end)
+
+    why(%Session{status: :ended, end_reason: reason})
+  end
+
+  defp remote_why(%{"status" => "ended"}), do: nil
+  defp remote_why(%{"status" => _live}), do: why(%Session{status: :running})
+  defp remote_why(_none), do: nil
+
+  defp remote_asker(%{"name" => name, "thread" => slug}, instance) do
+    if path = Linked.thread_path(instance, slug), do: %{name: name, path: path}
+  end
+
+  defp remote_asker(_none, _instance), do: nil
 
   defp remote_thread({:ok, page}, instance), do: Linked.thread_path(instance, page["thread"])
   defp remote_thread(_reading, _instance), do: nil
