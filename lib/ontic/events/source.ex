@@ -13,6 +13,11 @@ defmodule Ontic.Events.Source do
   Three fields are for states alone (ontic.events.states). `obs` counts those it gave out.
   `principal_id` is whose login it was when the first watch of a project began. `places` names
   for each project the machine that watches it, with the number of its ownership.
+
+  Three more are for a login that another machine keeps (ontic.events.home). Where the login is,
+  `home` names that machine and `given` says that it has it, so nothing is read here by itself. On
+  that machine `reader` names the one it asks for each read, "" for this one, and `principal_id`
+  says whose login it has to be.
   """
   use Ontic, :schema
 
@@ -37,6 +42,9 @@ defmodule Ontic.Events.Source do
     field :obs, :integer, default: 0
     field :principal_id, :string
     field :places, :map, default: %{}
+    field :home, :string, default: ""
+    field :given, :boolean, default: false
+    field :reader, :string, default: ""
     timestamps()
   end
 end

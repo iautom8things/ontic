@@ -74,6 +74,15 @@ defmodule Ontic.Events.Sentry do
   def principal(account), do: Places.principal(account)
 
   @impl true
+  def restart(cursor) do
+    events = Map.take(cursor, ~w(since seen regressed))
+
+    if states = cursor["states"],
+      do: Map.put(events, "states", Places.restart(states)),
+      else: events
+  end
+
+  @impl true
   def check(account, filter, _by) do
     if Enum.any?(filter["kinds"] || [], &(&1 in state_kinds())),
       do: Places.check(account, filter),

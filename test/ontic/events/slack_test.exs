@@ -107,6 +107,29 @@ defmodule Ontic.Events.SlackTest do
     end
   end
 
+  @tag spec: "ontic.events.home"
+  test "another login goes on from a cursor in the middle of a read, with nothing told twice",
+       ctx do
+    old = for n <- 1..5, do: message(at(n))
+    put!(messages: %{@release => old})
+    subscription = active!(ctx.session)
+
+    new = for n <- 101..350, do: message(at(n))
+    put!(messages: %{@release => old ++ new})
+    source = Repo.reload!(ctx.source)
+    wanted = [%{"resources" => ["release-ops"]}]
+
+    assert {:ok, %{cursor: %{"queue" => [_ | _]} = middle}} =
+             Slack.read(ctx.account, wanted, source.cursor)
+
+    again = Slack.restart(middle)
+    # Nothing in it says which channel a name stands for, or who is a member.
+    assert Map.keys(again) == ["edits", "since", "threads"]
+    Repo.update_all(from(s in Source, where: s.id == ^source.id), set: [cursor: again])
+    Events.read(source.id)
+    assert subscription |> heard() |> Enum.map(&elem(&1, 1)) == Enum.to_list(101..350)
+  end
+
   @tag spec: "ontic.events.slack"
   test "a channel that was empty or stayed quiet for weeks tells the next message alone", ctx do
     subscription = active!(ctx.session)
@@ -480,7 +503,7 @@ defmodule Ontic.Events.SlackTest do
     subscription = active!(ctx.session)
     refused = {:error, {:refused, "needs_sign_in", "slack needs a login"}}
     for _minute <- 1..5, do: assert(heard(subscription, [], answer: refused) == [])
-    assert Repo.reload!(ctx.source).error =~ "Slack needs a sign-in on this machine."
+    assert Repo.reload!(ctx.source).error =~ "Slack needs a sign-in on #{Ontic.Instances.name()}."
 
     new = [message(at(3600)), reply(at(7200), at(0)), message(at(0))]
     assert heard(subscription, new) == [{"message.created", 3600}, {"reply.created", 7200}]

@@ -125,8 +125,15 @@ defmodule Ontic.Events.Provider do
   @doc "The kinds that are states and no events. No agent can subscribe to them."
   @callback state_kinds() :: [String.t()]
 
-  @doc "Whose login `account` is, as each page of a state names it, or why it cannot read states."
+  @doc "Whose login `account` is, as each of its pages names it, or why mcpd does not say."
   @callback principal(account()) :: {:ok, String.t()} | {:error, String.t()}
+
+  @doc """
+  `cursor` as another login of the same person can go on from it: without marks for the next page
+  and names that were looked up, and with all that says what was told. The next read begins anew
+  from there (`Ontic.Events.Home`).
+  """
+  @callback restart(cursor :: map()) :: map()
 
   @doc """
   What a person reads below the places when they subscribe an agent, for an adapter where a wish
@@ -164,6 +171,7 @@ defmodule Ontic.Events.Provider do
                       check: 3,
                       state_kinds: 0,
                       principal: 1,
+                      restart: 1,
                       places_help: 0,
                       left_out: 0,
                       tidy: 1

@@ -9,6 +9,9 @@ defmodule OnticWeb.Peer.EventsController do
       `filter`.
     * `POST /peer/v1/agent/events/read` - takes all `wishes` of that machine for one login and
       the events it has (`have`), and answers those that still wait for it.
+    * `POST /peer/v1/agent/events/offer` - takes a login that the owner gave this machine to keep
+      (ontic.events.home).
+    * `POST /peer/v1/agent/events/page` - reads a login here for the machine that keeps it.
     * `POST /peer/v1/operator/threads/:slug/events` - the owner there subscribes that agent or
       thread here to a login of that machine, or with `here` to one of this machine.
 
@@ -24,7 +27,7 @@ defmodule OnticWeb.Peer.EventsController do
   use OnticWeb, :controller
 
   alias Ontic.Events
-  alias Ontic.Events.Linked
+  alias Ontic.Events.{Home, Linked}
   alias OnticWeb.{LinkedLogins, LinkedSubscriptions}
   alias OnticWeb.ThreadLive.Thread
 
@@ -35,6 +38,12 @@ defmodule OnticWeb.Peer.EventsController do
 
   def read(conn, params),
     do: answer(conn, Linked.tell(conn.assigns.peer_name, domain(conn), params))
+
+  def offer(conn, params),
+    do: answer(conn, Home.take(conn.assigns.peer_name, domain(conn), params))
+
+  def page(conn, params),
+    do: answer(conn, Home.tell_page(conn.assigns.peer_name, domain(conn), params))
 
   def subscribe(conn, %{"slug" => slug} = params) do
     machine = if params["here"] == true, do: "", else: conn.assigns.peer_name

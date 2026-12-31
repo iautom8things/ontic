@@ -28,11 +28,17 @@ defmodule Ontic.Jobs.EventPoll do
 
       Events.wanted?(id) ->
         {:ok, _next} = %{source_id: id} |> new(schedule_in: @every) |> Oban.insert()
-        if Events.read(id) == :busy, do: {:snooze, 5}, else: :ok
+        if Events.read(id) == :busy, do: {:snooze, 5}, else: offer(id)
 
       true ->
         Events.leave(id)
     end
+  end
+
+  # A login that was given to another machine and has not arrived there yet.
+  defp offer(id) do
+    _later = Events.Home.offer(id)
+    :ok
   end
 
   @doc "Reads source `id` at once: the job that waits is moved up, or one is made."
