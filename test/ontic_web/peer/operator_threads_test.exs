@@ -29,7 +29,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   alias Ontic.Threads.Move
   alias Ontic.Workers.{Commitment, Worker}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
-  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteTabs, RemoteUsage}
+  alias OnticWeb.ThreadLive.{RemoteActivity, RemoteTabs, RemoteUsage, SentCalls}
   alias OnticWeb.ThreadLive.Thread
 
   @threads "/peer/v1/operator/threads/"
@@ -360,6 +360,119 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert %{"stopped" => 2} = RemoteActivity.stop_started(id, "helper", nil)
     told = events_until(fn name, data -> name == "status" and data["live"]["waits"] == [] end)
     assert {"status", %{"status" => _}} = List.last(told)
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_turn_line"
+  test "the stream says whom a turn wrote to, and when that agent read it", %{s: s} do
+    sender = start!(s.pm)
+    receiver = start!(s.chief)
+    await_event(sender, {:session_started, _})
+    :ok = Runtime.send_message(receiver, "busy", "!approval Bash")
+
+    assert %{event: {:approval_requested, %{request_id: busy}}} =
+             await_event(receiver, {:approval_requested, _})
+
+    open_stream("triage-pm")
+    await_sse("page", "Triage PM")
+    say = "!tool mcp__ontic__messages_send Chief of staff\n!approval Bash\n!tool_done Sent."
+    :ok = Runtime.send_message(sender, "first", say)
+
+    assert %{event: {:approval_requested, %{request_id: request}}} =
+             await_event(sender, {:approval_requested, _})
+
+    context = Ontic.Sessions.Session |> Repo.get!(sender) |> Ontic.Tools.Context.for_session()
+    args = %{"to" => receiver, "text" => "Check the queue."}
+    assert {:ok, %{message_id: mid}} = Ontic.Tools.call(context, "messages_send", args)
+    :ok = Runtime.answer_waiting(sender, request, :allow)
+
+    sent = fn read? ->
+      told =
+        events_until(fn name, data ->
+          name == "entries" and
+            Enum.any?(data["entries"], fn entry ->
+              match?([%{"read_at" => _}], entry["sent"]) and
+                hd(entry["sent"])["read_at"] != nil == read?
+            end)
+        end)
+
+      {"entries", %{"entries" => entries}} = List.last(told)
+      Enum.find_value(entries, &(is_list(&1["sent"]) and &1["sent"] != [] and hd(&1["sent"])))
+    end
+
+    chief = s.chief.name
+    assert %{"name" => ^chief, "session_id" => ^receiver, "tracked" => true} = sent.(false)
+
+    :ok = Runtime.answer_waiting(receiver, busy, :allow)
+    assert %{"session_id" => ^receiver} = sent.(true)
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_turn_line"
+  test "a link for one domain hears whom a turn wrote to in that one alone", %{s: s} do
+    mine = s.triage.domain
+    other = if mine == :work, do: :personal, else: :work
+    scope = %{project_id: s.triage.id, domain: mine, status: :ended}
+    [from, to] = for _ <- 1..2, do: session!(s.pm, scope)
+    context = Ontic.Tools.Context.for_session(from)
+    {:ok, %{message_id: mid}} = Ontic.Messages.send(context, to.id, "Check it.", "messages.send")
+
+    call = %{call_id: "c-1", tool: "messages.send", status: :completed, sent_message_id: mid}
+    run = %{id: "run-1", type: :run, at: DateTime.utc_now(), turn: 1, calls: [call]}
+    sent = &hd(hd(SentCalls.for_link([run], [from.id], &1)).calls)
+
+    for only <- [nil, mine] do
+      assert %{target: name, recipient_id: id} = sent.(only)
+      assert {name, is_binary(id)} == {s.pm.name, true}
+    end
+
+    assert %{target: "Another agent", recipient_id: nil, recipient_mark: nil} = sent.(other)
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_turn_line"
+  test "a link for one domain hears of no machine that another domain's agent is on", %{s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    message = "msg-" <> Ecto.UUID.generate(version: 7)
+
+    call = %{
+      call_id: "c-1",
+      name: "mcp__ontic__messages_send",
+      input: %{"to" => "till-pm", "text" => "Open the till."},
+      output: Jason.encode!(%{"message_id" => message})
+    }
+
+    told = %{message_id: "a-1", role: :assistant, text: "I told them.", tools: [call]}
+    asked = %{message_id: "u-1", role: :user, text: "Tell the till", tools: []}
+    at = &Map.put(&1, :at, ~U[2026-12-09 08:00:00Z])
+    FakeHarness.put_env(FakeHarness, history: Enum.map([asked, told], at))
+
+    Repo.insert!(%Ontic.Fleet.Outbox{
+      message_id: message,
+      sender_session_id: id,
+      sender_name: s.pm.name,
+      sender_domain: s.triage.domain,
+      target_instance: "quayside",
+      target_ref: "till-pm",
+      target_name: "Till PM",
+      via: "messages.send",
+      status: :failed,
+      last_error: "quayside takes no messages from here.",
+      expires_at: DateTime.add(DateTime.utc_now(), 1, :hour)
+    })
+
+    sent = fn domains ->
+      grant!(domains)
+      body = call("operator-key", :get, "/peer/v1/operator/threads/triage-pm").resp_body
+      %{"entries" => entries} = Jason.decode!(body)
+      {body, Enum.find_value(entries, &(&1["sent"] not in [nil, []] and hd(&1["sent"])))}
+    end
+
+    assert {_body, %{"instance" => "quayside", "name" => "Till PM"}} = sent.([:work, :personal])
+
+    {body, message} = sent.([s.triage.domain])
+    assert %{"name" => "Another agent", "instance" => nil, "session_id" => nil} = message
+    assert message["state"] == %{"kind" => "failed", "words" => nil}
+    refute body =~ "quayside"
+    refute body =~ "Till PM"
   end
 
   describe "what a thread started that still runs" do
@@ -1079,6 +1192,20 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     assert receipt["cited"] == 1
     FleetStreamAdapter.stop(stream)
+
+    # One that called nothing has its line when it cited a fact, and none when it did not.
+    bare = &%{id: "run-b", type: :run, at: nil, head?: false, calls: [], turn_key: {id, &1}}
+
+    lines = fn seq ->
+      seq
+      |> bare.()
+      |> RemoteThread.json(nil)
+      |> RemoteThread.with_facts(s.triage.domain)
+      |> elem(0)
+    end
+
+    assert [%{"receipt" => %{cited: 1}}] = lines.(2)
+    assert lines.(1) == []
   end
 
   @tag spec: "ontic.web.threads.req.linked_evidence"

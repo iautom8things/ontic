@@ -76,7 +76,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     id = Runtime.lookup(thread.key)
     windows = Ontic.Env.get(:activity_windows, @windows)
 
-    case find(thread, id, run_id, Remote.window(cursor), only, windows) do
+    case find(thread, id, run_id, Remote.window(cursor), {only, focus}, windows) do
       %{} = run ->
         session = Remote.session(thread, id)
         [run] = scoped([run], id || (session && session.id), focus)
@@ -106,25 +106,31 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
          else: (_none -> nil)
   end
 
-  defp find(_thread, _id, nil, {:session, _before, _cursor}, _only, _left), do: nil
-  defp find(_thread, _id, nil, _window, _only, 0), do: nil
-  defp find(_thread, _id, _run_id, window, _only, 0), do: {:further, window}
+  defp find(_thread, _id, nil, {:session, _before, _cursor}, _served, _left), do: nil
+  defp find(_thread, _id, nil, _window, _served, 0), do: nil
+  defp find(_thread, _id, _run_id, window, _served, 0), do: {:further, window}
 
-  defp find(thread, id, run_id, window, only, left) do
+  defp find(thread, id, run_id, window, {only, focus} = served, left) do
     {runs, cursor, state} = Remote.runs(thread, id, window, only)
     newest = window == nil && List.last(runs)
 
     run =
       if run_id,
         do: Enum.find(runs, &(&1.id == run_id)),
-        else: runs |> Enum.reverse() |> Enum.find(&Entries.tally/1)
+        else: runs |> Enum.reverse() |> Enum.find(&(Entries.tally(&1) || cites?(&1, focus)))
 
     cond do
       run -> Entries.with_live(run, state, run == newest)
-      cursor -> find(thread, id, run_id, cursor, only, left - 1)
+      cursor -> find(thread, id, run_id, cursor, served, left - 1)
       true -> nil
     end
   end
+
+  # A turn that only cited facts has its evidence too.
+  defp cites?(%{turn_key: key}, focus) when focus != :none,
+    do: match?(%{cited: n} when n > 0, Evidence.receipts([key], focus)[key])
+
+  defp cites?(_run, _focus), do: false
 
   @doc """
   The turns among `entries` with the facts their calls wrote that `focus` may read, as a thread's
@@ -427,7 +433,62 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     }
   end
 
-  defp call_json(call, shown) do
+  @doc """
+  Whom `call` wrote to, as JSON: the agent, where it can be opened, and whether it was read or
+  where it stands (`OnticWeb.ThreadLive.SentCalls.for_link/3`).
+  """
+  @spec sent_json(map()) :: map()
+  def sent_json(call) do
+    state = call[:recipient_state]
+
+    %{
+      "call_id" => call.call_id,
+      "name" => call.target,
+      "verb" => call.verb,
+      "mark" => Remote.mark_json(call.recipient_mark),
+      "session_id" => call.recipient_id,
+      "instance" => call[:recipient_instance],
+      "state" => state && %{"kind" => state.kind, "words" => state.words},
+      # Whether anybody knows if it was read, and when it was.
+      "tracked" => is_map_key(call, :read_at),
+      "delivery" => call[:delivery_id],
+      "read_at" => call[:read_at]
+    }
+  end
+
+  @doc "The turns among `entries`, as JSON, with a message that nobody read yet."
+  @spec unread([map()]) :: [map()]
+  def unread(entries),
+    do: for(%{"sent" => sent} = run <- entries, Enum.any?(sent, &unread?/1), do: run)
+
+  @doc "Those of the turns `runs` (`unread/1`) with a message that was read since, with when."
+  @spec read_since([map()]) :: [map()]
+  def read_since(runs) do
+    ids =
+      for %{"sent" => sent} <- runs, message <- sent, unread?(message), do: message["delivery"]
+
+    read = Ontic.Messages.read(ids)
+
+    for %{"sent" => sent} = run <- runs,
+        now =
+          Enum.map(sent, &if(at = read[&1["delivery"]], do: %{&1 | "read_at" => at}, else: &1)),
+        now != sent,
+        do: %{run | "sent" => now}
+  end
+
+  defp unread?(message),
+    do: message["tracked"] and message["read_at"] == nil and message["delivery"] != nil
+
+  @doc "What a turn's evidence holds, in numbers and the states of its plan."
+  @spec tally_json(map()) :: map()
+  def tally_json(tally) do
+    tally
+    |> Map.take([:refs, :commands, :facts, :subagents])
+    |> Map.put(:plan, for(step <- tally[:plan] || [], do: step.status))
+  end
+
+  @doc false
+  def call_json(call, shown) do
     call
     |> Map.take(
       @texts ++ @numbers ++ @flags ++ [:family, :status, :started_at, :ended_at, :paths]
@@ -555,6 +616,75 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   end
 
   def receipt(_none), do: nil
+
+  @doc "What `tally_json/1` said, or nil from an older Ontic."
+  @spec tally(term()) :: map() | nil
+  def tally(%{"refs" => refs, "commands" => commands, "facts" => facts} = json)
+      when is_integer(refs) and is_integer(commands) and is_integer(facts) do
+    plan = for status <- list(json["plan"]), do: %{"content" => "step", "status" => status}
+    steps = Activity.plan_steps(%{"plan" => plan}) || []
+
+    tally = %{
+      refs: refs,
+      commands: commands,
+      facts: facts,
+      subagents: number(json["subagents"]) || 0
+    }
+
+    if steps == [], do: tally, else: Map.put(tally, :plan, steps)
+  end
+
+  def tally(_older), do: nil
+
+  @doc "What `sent_json/1` said on the machine `instance`, for `ThreadComponents.call_line/1`."
+  @spec sent(term(), String.t()) :: [map()]
+  def sent(json, instance) do
+    for %{"call_id" => id, "name" => name} = row <- list(json), is_binary(id), is_binary(name) do
+      session = with "" <> _ = id <- row["session_id"], {:ok, id} <- Ecto.UUID.cast(id), do: id
+      session = if is_binary(session), do: session
+      # An agent on this machine opens here, any other on its own machine.
+      machine = text(row["instance"])
+
+      %{
+        call_id: id,
+        verb: text(row["verb"]) || "Sent to",
+        target: name,
+        icon: "hero-paper-airplane-micro",
+        recipient_id: session,
+        recipient_mark: Ontic.Fleet.Remote.mark_of(row["mark"]) || :unknown,
+        recipient_instance: machine,
+        recipient_state: state(row["state"]),
+        recipient_path: session && sent_path(machine || instance, instance, session)
+      }
+      |> Map.merge(if row["tracked"] == true, do: %{read_at: time(row["read_at"])}, else: %{})
+    end
+  end
+
+  defp sent_path(machine, thread_machine, session) do
+    cond do
+      machine == Ontic.Instances.name() ->
+        "/sessions/" <> session
+
+      machine == thread_machine or match?(%{enabled: true}, Ontic.Fleet.Store.get(machine)) ->
+        Ontic.Fleet.Remote.thread_path(machine, session)
+
+      # No page here reaches a machine that is not linked to this one.
+      true ->
+        nil
+    end
+  end
+
+  # Of an agent that the link may not know, only the kind comes.
+  @states %{queued: "Not sent yet", held: "On hold", denied: "Not allowed", failed: "Failed"}
+
+  defp state(%{"kind" => kind} = json) do
+    case Enum.find(@states, fn {known, _words} -> Atom.to_string(known) == kind end) do
+      {kind, words} -> %{kind: kind, words: text(json["words"]) || words}
+      nil -> nil
+    end
+  end
+
+  defp state(_none), do: nil
 
   @doc "The step another machine finished last, for `Ontic.Activity.words/1`."
   @spec step(term()) :: map() | nil

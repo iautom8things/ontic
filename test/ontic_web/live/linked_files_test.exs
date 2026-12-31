@@ -496,7 +496,7 @@ defmodule OnticWeb.LinkedFilesTest do
 
   @tag spec: "ontic.web.threads.req.linked_diff"
   test "a turn of an older Ontic keeps its files in its line", c do
-    old = Map.drop(turn("run-1", ["lib/a.ex"]), ~w(evidence tests edited))
+    old = Map.drop(turn("run-1", ["lib/a.ex"]), ~w(evidence tests edited tally))
     annex!(c.thread, entries: [old])
     view = open!(c)
     assert has_element?(view, "#run-1-evidence", "Edited 1 file")

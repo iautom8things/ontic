@@ -718,7 +718,8 @@ defmodule OnticWeb.Peer.OperatorController do
             councils: RemoteCouncil.open(page["entries"]),
             counts: nil,
             health: page["health"],
-            commands: page["commands"]
+            commands: page["commands"],
+            unread: Map.new(RemoteActivity.unread(page["entries"]), &{&1["id"], &1})
           }
 
           # The page does not wait for them.
@@ -824,6 +825,13 @@ defmodule OnticWeb.Peer.OperatorController do
              {:ok, conn, s} <- maybe_plan(conn, s),
              {:ok, conn, s} <- maybe_thought(conn, s),
              do: follow(conn, s)
+
+      # An agent read a message this thread sent it.
+      {:session, ^id, :message_read} when is_binary(id) ->
+        case RemoteActivity.read_since(Map.values(s.unread)) do
+          [] -> follow(conn, s)
+          runs -> emit_again(conn, s, runs)
+        end
 
       # What the turn cited is counted once it is over.
       {:session, ^id, {:turn_report, %{seq: seq}}} when is_binary(id) ->
@@ -1193,6 +1201,7 @@ defmodule OnticWeb.Peer.OperatorController do
   defp maybe_entries(conn, s, changed) do
     s = %{s | run: Enum.find(changed, s.run, &is_map_key(&1, "turn"))}
     {changed, facts} = RemoteThread.with_facts(changed, key_focus(conn), s.facts)
+    s = put_unread(s, changed)
 
     live = RemoteThread.live(s.state, s.waits, Scope.one(conn))
 
@@ -1421,18 +1430,27 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # The line of the turn that just ended goes out again with what it cited.
   defp follow_receipt(conn, %{id: id, run: %{"turn" => [id, seq]} = run} = s, seq) do
-    {[run], facts} = RemoteThread.with_facts([run], key_focus(conn), s.facts)
+    {runs, facts} = RemoteThread.with_facts([run], key_focus(conn), s.facts)
     s = %{s | run: nil, facts: facts}
 
-    if run["receipt"] && not opened?(conn) do
-      live = RemoteThread.live(s.state, s.waits, Scope.one(conn))
-      emit(conn, s, "entries", %{"entries" => [run], "live" => live})
-    else
-      follow(conn, s)
-    end
+    if match?([%{"receipt" => _}], runs) and not opened?(conn),
+      do: emit_again(conn, s, runs),
+      else: follow(conn, s)
   end
 
   defp follow_receipt(conn, s, _seq), do: follow(conn, s)
+
+  # Entries that the page has already, with something new in them.
+  defp emit_again(conn, s, entries) do
+    live = RemoteThread.live(s.state, s.waits, Scope.one(conn))
+    emit(conn, put_unread(s, entries), "entries", %{"entries" => entries, "live" => live})
+  end
+
+  # The turns with a message that nobody read yet, until it is.
+  defp put_unread(s, entries) do
+    unread = Map.new(RemoteActivity.unread(entries), &{&1["id"], &1})
+    %{s | unread: s.unread |> Map.drop(Enum.map(entries, & &1["id"])) |> Map.merge(unread)}
+  end
 
   defp status_json(conn, s, mode),
     do:

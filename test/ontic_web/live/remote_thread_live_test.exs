@@ -2703,6 +2703,104 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, card, "Allowed once at")
   end
 
+  defp turn_json(fields) do
+    Map.merge(
+      %{
+        "id" => "run-a-9",
+        "type" => "run",
+        "label" => "Evidence · 2 commands",
+        "evidence" => "Evidence · 2 commands",
+        "tally" => %{"refs" => 0, "commands" => 2, "facts" => 0, "plan" => ["done", "pending"]},
+        "at" => "2026-12-09T09:00:06Z"
+      },
+      fields
+    )
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_turn_line"
+  test "a turn there says whom it wrote to, what failed last and what it holds", %{conn: conn} do
+    reader = Ecto.UUID.generate()
+    sent = %{"call_id" => "c-1", "name" => "Garden PM", "verb" => "Sent to", "tracked" => true}
+    sent = Map.merge(sent, %{"session_id" => reader, "mark" => %{"shape" => 2, "hue" => 3}})
+    state = %{"kind" => "failed", "words" => "Offline 24h"}
+
+    away = %{"call_id" => "c-2", "name" => "Till PM", "verb" => "Not delivered to"}
+    away = Map.merge(away, %{"instance" => "shed", "state" => state})
+
+    failed = %{
+      "call_id" => "c-3",
+      "name" => "Bash",
+      "verb" => "Ran",
+      "target" => "mix test",
+      "family" => "shell",
+      "status" => "failed",
+      "error" => "2 tests failed"
+    }
+
+    # One on a machine that is not linked here has no page here, and one that the link may not
+    # name comes without its machine.
+    far = %{"call_id" => "c-4", "name" => "Pier PM", "instance" => "shed", "session_id" => reader}
+    hidden = %{"call_id" => "c-5", "name" => "Another agent", "verb" => "Not delivered to"}
+    hidden = Map.put(hidden, "state", %{"kind" => "failed", "words" => nil})
+
+    run = turn_json(%{"sent" => [sent, away, far, hidden], "pinned" => failed})
+    page = put_in(page(), ["thread", "takes"], ["activity"])
+    annex!(update_in(page["entries"], &(&1 ++ [run])))
+    {view, stream} = open!(conn)
+
+    assert has_element?(view, "#sent-c-1", "Sent to")
+    assert has_element?(view, "#sent-c-1", "Garden PM")
+    assert has_element?(view, "#sent-c-1", "Not read yet")
+    assert has_element?(view, ~s(#sent-c-1 a[href="/instances/annex/chat/#{reader}"]))
+    # What went on to a third machine says where it stands. Its failure is looked into there.
+    assert has_element?(view, "#sent-c-2", "Offline 24h")
+    assert has_element?(view, "#sent-c-2", "shed")
+    refute has_element?(view, "#sent-c-2 a, #sent-c-2-diagnose")
+    assert has_element?(view, "#sent-c-4", "Pier PM")
+    refute has_element?(view, "#sent-c-4 a")
+    assert has_element?(view, "#sent-c-5", "Failed")
+    refute has_element?(view, "#sent-c-5 a, #sent-c-5 [data-instance]")
+    assert has_element?(view, "#pinned-c-3", "2 tests failed")
+    assert has_element?(view, "#run-a-9-evidence", "Stopped at step 2 of 2")
+
+    # Once it is read there, the same line says when.
+    read = Map.put(sent, "read_at", "2026-12-09T09:05:00Z")
+    emit(stream, "entries", %{"entries" => [turn_json(%{"sent" => [read]})]})
+    assert has_element?(view, "#sent-c-1", "Read ")
+    refute has_element?(view, "#sent-c-1", "Not read yet")
+
+    # The failed call opens in Activity.
+    assert has_element?(view, "#run-a-9-evidence[href*='evidence=run-a-9']")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_turn_line"
+  test "a turn there counts the questions it asked that still wait", %{conn: conn} do
+    [ask | rest] = Ontic.FleetStub.snapshot()["waiting"]
+    detail = put_in(ask["detail"]["hold"]["kind"], "question")["detail"]
+    question = %{"id" => "question-h-7", "kind" => "question", "detail" => detail}
+    question = Map.merge(ask, Map.put(question, "digest", Ontic.Fleet.Remote.digest(detail)))
+    page = put_in(page(), ["thread", "takes"], ["activity"])
+    annex!(Map.put(page, "entries", [turn_json(%{"asked" => ["h-7", "h-6"]})]))
+    Store.update("annex", &put_in(&1.snapshot["waiting"], [question | rest]))
+    {view, _stream} = open!(conn)
+    assert has_element?(view, "#run-a-9-questions", "1 open question")
+
+    Store.update("annex", &put_in(&1.snapshot["waiting"], rest))
+    :ok = Ontic.Attention.broadcast()
+    gone? = fn -> not has_element?(view, "#run-a-9-questions") end
+    assert Ontic.RuntimeCase.eventually(gone?)
+    assert has_element?(view, "#run-a-9-evidence")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_turn_line"
+  test "a turn there that only cited facts has its line", %{conn: conn} do
+    cited = %{"label" => nil, "evidence" => nil, "tally" => nil, "receipt" => %{"cited" => 1}}
+    page = put_in(page(), ["thread", "takes"], ["activity"])
+    annex!(update_in(page["entries"], &(&1 ++ [turn_json(cited)])))
+    {view, _stream} = open!(conn)
+    assert has_element?(view, "#run-a-9-evidence", "1 fact cited")
+  end
+
   @tag spec: ["ontic.web.threads.req.linked_states", "ontic.attention.remote_approvals"]
   test "an ask they denied on annex's thread stays with its answer once annex sends it no more",
        %{conn: conn} do

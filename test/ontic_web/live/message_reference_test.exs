@@ -250,7 +250,9 @@ defmodule OnticWeb.MessageReferenceTest do
   # The entries of every page, as a linked machine reads them.
   defp sent_ids(thread, before) do
     {page, _state, _id} = Remote.page(thread, limit: 7, before: before)
-    ids = Enum.map(page["entries"], & &1["id"])
+    # A turn that called nothing goes out only when it cited a fact.
+    {entries, _facts} = Remote.with_facts(page["entries"], :work)
+    ids = Enum.map(entries, & &1["id"])
     if page["cursor"], do: sent_ids(thread, page["cursor"]) ++ ids, else: ids
   end
 

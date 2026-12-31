@@ -7413,6 +7413,8 @@ defmodule OnticWeb.ThreadComponents do
     path =
       cond do
         !recipient_id -> nil
+        # A linked machine's agent wrote it, and its page says where it opens.
+        is_map_key(call, :recipient_path) -> call.recipient_path
         instance -> remote_session_path(instance, recipient_id)
         true -> ~p"/sessions/#{recipient_id}"
       end
@@ -7428,7 +7430,7 @@ defmodule OnticWeb.ThreadComponents do
       class="min-w-0 break-words"
     >
       <.live_component module={OnticWeb.SentMessage} id={@id <> "-message"} call={@call} path={@path}>
-        <%= if @instance do %>
+        <%= if @instance || @call[:recipient_state] do %>
           <.remote_sent call={@call} instance={@instance} />
         <% else %>
           <.icon name={@call.icon} class="size-4 shrink-0 text-icon" />
@@ -7445,7 +7447,10 @@ defmodule OnticWeb.ThreadComponents do
         <% end %>
       </.live_component>
       <.diagnose
-        :if={@call[:recipient_state] && @call.recipient_state.kind == :failed}
+        :if={
+          @call[:recipient_state] && @call.recipient_state.kind == :failed &&
+            !is_map_key(@call, :recipient_path)
+        }
         id={@id <> "-diagnose"}
         failure={remote_failure(@call, @instance)}
       />
@@ -11765,7 +11770,7 @@ defmodule OnticWeb.ThreadComponents do
   defp sender_link(%{session_id: id}), do: [navigate: ~p"/sessions/#{id}"]
 
   attr :call, :map, required: true
-  attr :instance, :string, required: true
+  attr :instance, :string, required: true, doc: "nil for one that a link may not name"
 
   defp remote_sent(assigns) do
     ~H"""
@@ -11775,7 +11780,8 @@ defmodule OnticWeb.ThreadComponents do
       <span class="inline-flex align-middle">
         <.agent_mark mark={@call.recipient_mark} size={20} />
       </span>
-      {@call.target} on <.instance_tag name={@instance} class="align-middle" />
+      {@call.target}
+      <span :if={@instance}>on <.instance_tag name={@instance} class="align-middle" /></span>
       <ShellComponents.lamp
         :if={@call.recipient_state}
         kind={remote_lamp(@call.recipient_state.kind)}
