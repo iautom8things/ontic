@@ -47,8 +47,9 @@ defmodule Ontic.Fleet.PagesTest do
   end
 
   @tag spec: "ontic.web.threads.req.remote_first_page"
-  test "a page is read once per activity, at rest, and a failed read waits for the next one" do
+  test "a page is read when a turn ended, and a failed read waits for the next one" do
     later = "2026-12-09T10:00:00Z"
+    minutes = &to_timeout(minute: &1)
 
     annex!([
       agent("quiet"),
@@ -57,12 +58,12 @@ defmodule Ontic.Fleet.PagesTest do
       agent("closed", %{"open" => false})
     ])
 
-    read = Pages.read(%{})
+    {read, nil} = Pages.read(%{}, 0)
     assert Enum.sort(reads()) == ["broken", "busy", "quiet"]
     assert %{"entries" => [%{"id" => "msg-quiet"}]} = Store.page("annex", "quiet")
     assert Store.page("annex", "broken") == nil
 
-    assert Pages.read(read) == read
+    assert Pages.read(read, minutes.(3)) == {read, nil}
     assert reads() == []
 
     now_listed([
@@ -70,13 +71,47 @@ defmodule Ontic.Fleet.PagesTest do
       agent("busy", %{"presence" => "working", "last_active_at" => later})
     ])
 
-    read = Pages.read(read)
+    {read, nil} = Pages.read(read, minutes.(3))
     assert reads() == ["quiet"]
 
     now_listed([agent("busy", %{"last_active_at" => later})])
-    Pages.read(read)
+    Pages.read(read, minutes.(6))
     assert reads() == ["busy"]
     assert Store.page("annex", "quiet") == nil
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_first_page"
+  test "a thread with an open card is read when its turn ends, at most once in 2 minutes" do
+    thread = fn active, finished ->
+      agent("lead", %{
+        "presence" => "waiting",
+        "last_active_at" => "2026-12-09T09:#{active}:00Z",
+        "finished_at" => "2026-12-09T09:#{finished}:00Z"
+      })
+    end
+
+    annex!([thread.("00", "00")])
+    {read, nil} = Pages.read(%{}, 0)
+    assert reads() == ["lead"]
+
+    # Its next turn starts, and then two end within the 2 minutes.
+    now_listed([thread.("10", "00")])
+    assert {^read, nil} = Pages.read(read, 200_000)
+
+    now_listed([thread.("11", "11")])
+    {read, nil} = Pages.read(read, 200_000)
+    assert reads() == ["lead"]
+
+    for minute <- ["12", "13"] do
+      now_listed([thread.(minute, minute)])
+      assert {^read, 90_000} = Pages.read(read, 230_000)
+    end
+
+    assert reads() == []
+    {read, nil} = Pages.read(read, 320_000)
+    assert reads() == ["lead"]
+    assert {^read, nil} = Pages.read(read, 999_000)
+    assert reads() == []
   end
 
   @tag spec: "ontic.web.threads.req.remote_first_page"
@@ -90,7 +125,7 @@ defmodule Ontic.Fleet.PagesTest do
     assert reads() == for(n <- 30..19//-1, do: "t#{n}")
 
     Store.update("annex", &%{&1 | status: :offline})
-    assert Pages.read(%{}) == %{}
+    assert Pages.read(%{}) == {%{}, nil}
     assert reads() == []
   end
 end
