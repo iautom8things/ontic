@@ -28,8 +28,9 @@ defmodule OnticWeb.LinkedRows do
 
   def menu(%{ref: ref}, _open?) when is_binary(ref), do: %{}
 
-  # The owner opened its project to this machine for reading and writing, and no more.
-  def menu(%{shared?: true}, _open?), do: %{}
+  # The owner opened its project to this machine. A new thread starts in it when the link has all.
+  def menu(%{shared?: true} = agent, _open?),
+    do: if(new = new_here(agent), do: %{new_here: new}, else: %{})
 
   def menu(%{down: true, instance: instance}, _open?),
     do: %{why: "#{Reach.away(instance)} You can change this thread once it is back."}
@@ -62,6 +63,9 @@ defmodule OnticWeb.LinkedRows do
 
   # A new thread in its project, where that machine may start one from here. An agent's own chat
   # that leads none opens one with the agent.
+  defp new_here(%{shared?: true, project_slug: slug, instance: name}),
+    do: if(is_binary(slug) and Remote.starts_opened?(name), do: %{machine: name, there: slug})
+
   defp new_here(%{peer_key: "chat:" <> _, lead?: false, instance: name} = agent) do
     if name in Remote.thread_machines(agent.domain || :all),
       do: %{machine: name, agent: agent.slug, name: agent.name}

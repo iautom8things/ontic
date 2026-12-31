@@ -136,6 +136,94 @@ defmodule OnticWeb.Peer.AgentThreadsTest do
     assert Repo.aggregate(from(t in Thread, where: t.title == "Check retries"), :count) == 0
   end
 
+  describe "a personal project that the owner opened to a link for work" do
+    setup do
+      for {name, domain} <- [{"work", :work}, {"home", :personal}],
+          do: {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, name}, domain)
+
+      opened = opened!("Larkspur", %{"linked_messages" => true})
+      shares!("full")
+      {:ok, opened: opened, closed: opened!("Quillfeather", %{})}
+    end
+
+    # Its PM runs on a personal login.
+    defp opened!(name, autonomy) do
+      {:ok, project} =
+        Ontic.Projects.create(:owner, %{
+          name: name,
+          slug: String.downcase(name),
+          domain: :personal
+        })
+
+      {:ok, %{agent: pm}} =
+        Ontic.Agents.create(:owner, %{
+          slug: String.downcase(name) <> "-pm",
+          name: name <> " PM",
+          kind: :chat,
+          project_id: project.id,
+          harness: :claude,
+          model: "opus",
+          profile: "home",
+          permission: :ask
+        })
+
+      {:ok, project} = Ontic.Projects.update(:owner, project, %{lead_agent_id: pm.id})
+      {:ok, project} = Ontic.Projects.update_autonomy(:owner, project, autonomy)
+      project
+    end
+
+    defp shares!(level) do
+      FleetStub.link!("annex", [:work])
+      path = Ontic.Instances.peers_path()
+      [entry] = path |> File.read!() |> Jason.decode!()
+      File.write!(path, Jason.encode!([Map.put(entry, "shared_projects", level)]))
+    end
+
+    defp start(slug, more \\ %{}) do
+      params =
+        brief() |> Map.merge(%{"project" => slug, "idempotency_key" => slug}) |> Map.merge(more)
+
+      call("work-key", :post, "/peer/v1/agent/threads", params)
+    end
+
+    @tag spec: "ontic.access.req.shared_project"
+    test "takes a thread over the work key, on a work login and with no caution", c do
+      answer = start("larkspur") |> json_response(200)
+      assert %{"thread_id" => id, "project" => "larkspur"} = answer
+      thread = Repo.get!(Thread, id)
+      assert {thread.project_id, thread.profile} == {c.opened.id, "work"}
+
+      # The conversation that opened it puts it away, too.
+      assert eventually(fn ->
+               match?(%{"done" => [_]}, "thread.archive" |> change([id]) |> changed())
+             end)
+    end
+
+    @tag spec: "ontic.access.req.shared_project"
+    test "refuses a personal login, which it does not name", c do
+      assert %{"error" => "This link is for Work only." <> _} =
+               start("larkspur", %{"profile" => "home"}) |> json_response(422)
+
+      assert Repo.all(from t in Thread, where: t.project_id == ^c.opened.id) == []
+    end
+
+    @tag spec: "ontic.access.req.shared_project"
+    test "answers for a closed one as for one that is not there, and takes none at a lower level",
+         c do
+      missing = &%{"error" => "No project here is named #{&1}. projects.list shows them."}
+      assert start("quillfeather") |> json_response(422) == missing.("quillfeather")
+      assert start("no-such") |> json_response(422) == missing.("no-such")
+
+      # Its PM leads the closed one too, so a thread of it would not be seen there.
+      {:ok, _} = Ontic.Projects.update(:owner, c.closed, %{lead_agent_id: c.opened.lead_agent_id})
+      assert start("larkspur") |> json_response(422) == missing.("larkspur")
+
+      shares!("files")
+      assert %{"domain" => "personal"} = start("larkspur") |> json_response(409)
+      assert Repo.all(from t in Thread, where: t.project_id == ^c.opened.id) == []
+    end
+  end
+
   defp change(action, ids, extra \\ %{}, key \\ "work-key", session \\ @session) do
     params = Map.merge(%{"action" => action, "threads" => ids, "opener" => "thread:t-7"}, extra)
 
