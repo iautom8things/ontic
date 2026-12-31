@@ -116,11 +116,16 @@ defmodule Ontic.Cards.AsksTest do
       # Known before anybody types, for all cards of a page at once.
       office = decision!(session!(project!("Office", :work).agent, %{}))
       nobodys = %Row{id: "card-7", group: :sign_off, kind: :card, source: :mcpd, title: "Send it"}
-      assert Place.nobody([card, office, nobodys]) == %{card.id => words}
+      assert Place.nobody([card, office, nobodys]) == %{card.id => {words, :personal}}
 
-      # A linked machine hears it with the card.
+      # A linked machine hears it with the card, and answers with a login of that domain alone.
       waiting = Map.new(ReadController.build_snapshot()["waiting"], &{&1["id"], &1})
-      assert waiting[card.id]["asks_off"] == words
+      assert %{"asks_off" => ^words, "asks_domain" => :personal} = waiting[card.id]
+      linked = &%{card | source: :peer, data: %{asks_domain: &1}}
+      assert {:error, _} = Place.of(linked.(:personal))
+      assert {:ok, %Place{domain: :work, session: nil, folders: []}} = Place.of(linked.(:work))
+      assert Place.answers([:personal, :work]) == [:work]
+      assert {:error, _} = Place.of(linked.(nil))
       refute is_map_key(waiting[office.id], "asks_off")
       assert Asks.ask(card, "Why?") == {:error, words}
       assert Asks.list(card.id) == []

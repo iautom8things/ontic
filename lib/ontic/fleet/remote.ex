@@ -607,6 +607,8 @@ defmodule Ontic.Fleet.Remote do
             asks?: acts?(peer),
             # Why nobody there may answer a question. An older release does not say it.
             asks_off: present(item["asks_off"]),
+            # What the card is when only a login is missing there, so one here may answer.
+            asks_domain: atom(item["asks_domain"], [:work, :personal]),
             draft_asks?: acts?(peer),
             snoozes?: acts?(peer),
             meta: meta(kind, item["detail"]),
@@ -2964,6 +2966,23 @@ defmodule Ontic.Fleet.Remote do
   def card_asks(%Row{data: %{instance: instance}} = row) do
     with {:ok, req} <- Peer.rpc(instance),
          do: req |> Req.get(url: asks_path(row), receive_timeout: @decide_ms) |> answer()
+  end
+
+  @doc """
+  What an answer about a peer's `row` is read from, for a login of this machine: the `"card"`, the
+  end of its `"conversation"` and the `"folders"`, or the `"files"` that `read` asks for.
+  """
+  @spec card_source(Row.t(), [map()]) :: {:ok, map()} | {:error, term()}
+  def card_source(%Row{data: %{instance: instance, digest: digest}} = row, read \\ []) do
+    with {:ok, req} <- Peer.rpc(instance),
+         do:
+           req
+           |> Req.post(
+             url: asks_path(row) <> "/source",
+             json: %{"digest" => digest, "read" => read},
+             receive_timeout: @note_ms
+           )
+           |> answer()
   end
 
   @doc """

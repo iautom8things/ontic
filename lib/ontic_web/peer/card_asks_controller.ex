@@ -2,13 +2,15 @@ defmodule OnticWeb.Peer.CardAsksController do
   @moduledoc """
   The owner's questions about a card that waits here, asked from another machine
   (ontic.attention.linked_card_asks). This machine picks the login, reads the files and keeps the
-  answer. All three stay under `/peer/v1/operator/approvals/:kind/:id/asks`:
+  answer. All of it stays under `/peer/v1/operator/approvals/:kind/:id/asks`:
 
     * `POST` asks `question` and answers with the row of it at once. It needs the `digest` of the
       card they saw, and `domain` when a card has none. An `idempotency_key` that came before gets
       the same answer again.
     * `GET` answers all questions of the card, whether it still waits, and its detail and digest now.
     * `POST .../stop` stops the question that runs.
+    * `POST .../source` gives what an answer is read from, when this machine has no login for it
+      and the other one has: the card, the conversation and the folders, or with `read` the files.
 
   None of them decides anything. Only a link that serves the card's own domain gets here
   (`OnticWeb.Peer.Scope`).
@@ -58,10 +60,22 @@ defmodule OnticWeb.Peer.CardAsksController do
     answer(conn, status, body)
   end
 
-  defp ask(row, params, peer) do
-    detail = OperatorController.detail(row)
+  def source(conn, params) do
+    {status, body} =
+      with_card(conn, params, fn row ->
+        as_seen(row, params, fn ->
+          case Asks.source(row, List.wrap(params["read"])) do
+            {:ok, source} -> {200, source}
+            {:error, words} -> {422, %{error: words}}
+          end
+        end)
+      end)
 
-    if params["digest"] == Remote.digest(detail) do
+    answer(conn, status, body)
+  end
+
+  defp ask(row, params, peer) do
+    as_seen(row, params, fn ->
       case Asks.ask(row, text(params["question"]),
              domain: domain(params["domain"]),
              by: "peer:" <> peer
@@ -70,9 +84,13 @@ defmodule OnticWeb.Peer.CardAsksController do
         {:pick, domains} -> {409, %{pick: domains}}
         {:error, words} -> {422, %{error: words}}
       end
-    else
-      {409, %{error: "The card changed since you saw it. Read it again, then ask."}}
-    end
+    end)
+  end
+
+  defp as_seen(row, params, fun) do
+    if params["digest"] == Remote.digest(OperatorController.detail(row)),
+      do: fun.(),
+      else: {409, %{error: "The card changed since you saw it. Read it again, then ask."}}
   end
 
   defp seen(row) do

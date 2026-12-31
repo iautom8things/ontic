@@ -13,6 +13,8 @@ defmodule Ontic.Cards.Place do
     * The login is the one that raised the card when it is of that domain, else this machine's
       default Claude and then Codex login of it. A login with no mark counts as a default only on
       a machine with one domain.
+    * A card of a linked machine that has no such login is answered by this machine's default one.
+      The linked machine says which domain the card has.
   """
   alias Ontic.Attention.Row
   alias Ontic.{Domains, Files, HostCatalog, Instances, Projects, Repo}
@@ -45,28 +47,50 @@ defmodule Ontic.Cards.Place do
   """
   @spec of(Row.t(), Domains.domain() | nil) ::
           {:ok, t()} | {:pick, [Domains.domain()]} | {:error, String.t()}
-  def of(%Row{} = row, picked \\ nil) do
-    session = session(row)
+  def of(row, picked \\ nil)
 
-    with {:ok, domain, own?} <- domain(row, session, lookup([row]), picked),
-         {:ok, {harness, profile, model}} <- login(domain, session) do
-      {:ok,
-       %__MODULE__{
-         domain: domain,
-         harness: harness,
-         profile: profile,
-         model: model,
-         session: session,
-         folders: if(own?, do: [], else: folders(row, session, domain))
-       }}
+  def of(%Row{source: :peer, data: data}, _picked) do
+    with domain when domain != nil <- data[:asks_domain],
+         {:ok, {harness, profile, model}} <- login(domain, nil) do
+      {:ok, %__MODULE__{domain: domain, harness: harness, profile: profile, model: model}}
+    else
+      nil -> unknown()
+      error -> error
     end
   end
 
+  def of(%Row{} = row, picked) do
+    with {:ok, source} <- source(row, picked),
+         {:ok, {harness, profile, model}} <- login(source.domain, source.session) do
+      {:ok,
+       struct!(__MODULE__, Map.merge(source, %{harness: harness, profile: profile, model: model}))}
+    end
+  end
+
+  @doc "What an answer about `row` may be read from here, whoever gives it."
+  @spec source(Row.t(), Domains.domain() | nil) ::
+          {:ok, %{domain: Domains.domain(), session: Session.t() | nil, folders: [Path.t()]}}
+          | {:pick, [Domains.domain()]}
+          | {:error, String.t()}
+  def source(%Row{} = row, picked \\ nil) do
+    session = session(row)
+
+    with {:ok, domain, own?} <- domain(row, session, lookup([row]), picked) do
+      folders = if own?, do: [], else: folders(row, session, domain)
+      {:ok, %{domain: domain, session: session, folders: folders}}
+    end
+  end
+
+  @doc "Which of `domains` have a login here that may answer about a linked machine's card."
+  @spec answers([Domains.domain()]) :: [Domains.domain()]
+  def answers(domains), do: for(domain <- Enum.uniq(domains), default(domain), do: domain)
+
   @doc """
-  Which of the waiting `rows` nobody may answer a question about, as the id of each with why. A
-  card says so before the owner types. All rows are looked at in one go.
+  Which of the waiting `rows` nobody here may answer a question about, as the id of each with why,
+  and with its domain when only a login is missing. A card says so before the owner types. All
+  rows are looked at in one go.
   """
-  @spec nobody([Row.t()]) :: %{String.t() => String.t()}
+  @spec nobody([Row.t()]) :: %{String.t() => {String.t(), Domains.domain() | nil}}
   def nobody([]), do: %{}
 
   def nobody(rows) do
@@ -94,13 +118,16 @@ defmodule Ontic.Cards.Place do
     end
   end
 
-  defp nobody({:error, why}, _session, _logins), do: why
+  defp nobody({:error, why}, _session, _logins), do: {why, nil}
 
   defp nobody({:ok, domain, _own?}, session, logins),
-    do: if(logins[domain] == nil and raised_on(domain, session) == nil, do: no_login(domain))
+    do:
+      if(logins[domain] == nil and raised_on(domain, session) == nil,
+        do: {no_login(domain), domain}
+      )
 
   defp nobody({:pick, domains}, _session, logins),
-    do: if(Enum.all?(domains, &(logins[&1] == nil)), do: no_login(nil))
+    do: if(Enum.all?(domains, &(logins[&1] == nil)), do: {no_login(nil), nil})
 
   defp session(%Row{} = row), do: with("" <> _ = id <- session_id(row), do: Repo.get(Session, id))
 

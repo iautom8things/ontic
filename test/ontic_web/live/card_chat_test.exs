@@ -235,19 +235,32 @@ defmodule OnticWeb.CardChatTest do
   # A linked machine whose answer to a question waits until the test gives it.
   defp late_machine! do
     test = self()
+
+    linked!(%{}, fn conn ->
+      if conn.method == "POST" do
+        send(test, {:posted, conn.request_path, self()})
+        receive(do: ({:answer, status, body} -> answer(conn, status, body)))
+      else
+        answer(conn, 200, %{"asks" => [], "waiting" => true, "digest" => "d"})
+      end
+    end)
+  end
+
+  defp linked!(more, answers) do
     detail = %{"hold" => %{"ref" => "h-31", "kind" => "decision_ask", "payload" => @payload}}
 
-    item = %{
-      "id" => "decision-h-31",
-      "kind" => "decision_ask",
-      "group" => "decide",
-      "title" => "Waits",
-      "who" => "Restore test",
-      "session_id" => "s-31",
-      "thread" => @slug,
-      "detail" => detail,
-      "digest" => Remote.digest(detail)
-    }
+    item =
+      Map.merge(more, %{
+        "id" => "decision-h-31",
+        "kind" => "decision_ask",
+        "group" => "decide",
+        "title" => "Waits",
+        "who" => "Restore test",
+        "session_id" => "s-31",
+        "thread" => @slug,
+        "detail" => detail,
+        "digest" => Remote.digest(detail)
+      })
 
     agent = %{
       "slug" => @slug,
@@ -264,18 +277,94 @@ defmodule OnticWeb.CardChatTest do
 
     FleetStub.use_stub!(thread_backoff: [20])
 
-    FleetStub.online!("annex", snapshot, fn conn ->
-      if conn.method == "POST" do
-        send(test, {:posted, conn.request_path, self()})
-        receive(do: ({:answer, status, body} -> answer(conn, status, body)))
-      else
-        answer(conn, 200, %{"asks" => [], "waiting" => true, "digest" => "d"})
-      end
-    end)
+    FleetStub.online!("annex", snapshot, answers)
   end
 
   defp answer(conn, status, body),
     do: conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
+
+  # What annex says of a card it has no login for, and its answers to a machine that has one.
+  defp without_login! do
+    test = self()
+    off = "This machine has no work login of Claude or Codex that could answer this."
+
+    linked!(%{"asks_off" => off, "asks_domain" => "work"}, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:called, conn.method, conn.request_path, body})
+
+      case Path.basename(conn.request_path) do
+        "source" ->
+          case Jason.decode!(body)["read"] do
+            [] ->
+              source = %{"card" => ~s({"title":"Backups"}), "conversation" => "You: 40 GB left."}
+              answer(conn, 200, Map.put(source, "folders", ["/shop"]))
+
+            [%{"read" => "size.txt"}] ->
+              answer(conn, 200, %{"files" => [%{"said" => "size.txt", "text" => "12 GB"}]})
+          end
+
+        _other ->
+          answer(conn, 200, %{"asks" => [], "waiting" => true, "outcome" => "sent"})
+      end
+    end)
+  end
+
+  defp linked_dialog(conn) do
+    {:ok, view, _html} = live(conn, "/settings")
+    view |> element("#act-peer-thread-annex--" <> @slug) |> render_click()
+    {view, "#act-object-peer-annex--decision-ask-h-31-chat"}
+  end
+
+  @tag spec: "ontic.attention.linked_card_asks"
+  test "a login of this machine answers when the linked one has none for the card", c do
+    test = self()
+
+    TestEnv.put(Asks,
+      runner: fn pick, _system, input ->
+        send(test, {:asked, pick, Jason.decode!(input)})
+        files = Jason.decode!(input)["files"]
+        answer = if files == [], do: %{read: [%{read: "size.txt"}]}, else: %{reply: "12 GB."}
+        {:ok, %{text: Jason.encode!(answer), usage: %{}}}
+      end
+    )
+
+    without_login!()
+    {view, chat} = linked_dialog(c.conn)
+    view |> element(chat <> "-open") |> render_click()
+    assert has_element?(view, chat <> "-ask")
+    refute has_element?(view, chat <> "-off")
+
+    ask(view, chat, "How large?")
+    eventually(fn -> has_element?(view, chat <> "-ask-1-reply", "12 GB.") end)
+
+    # The other machine gave the card, the conversation and the file, and was asked nothing.
+    assert_received {:asked, pick, first}
+    assert Ontic.Domains.domain_of({pick.harness, pick.profile}) == :work
+    assert first["card"] =~ "Backups"
+    assert first["conversation"] == "You: 40 GB left."
+    assert first["folders"] == ["/shop"]
+    assert_received {:asked, _pick, %{"files" => [%{"text" => "12 GB"}]}}
+
+    refute_received {:called, "POST",
+                     "/peer/v1/operator/approvals/decision_ask/decision-h-31/asks", _}
+
+    assert [%{domain: :work, hold_id: nil, status: :done, reads: ["size.txt"]}] =
+             Asks.list("peer-annex--decision-h-31")
+
+    # What they send to the agent goes to its machine as before.
+    view |> element(chat <> "-talk") |> render_hook("send", %{question: "Go on"})
+    eventually(fn -> has_element?(view, chat <> "-sent") end)
+  end
+
+  @tag spec: "ontic.attention.card_ask_domain"
+  test "where neither machine has a login there is no Ask", c do
+    logins_off!()
+    without_login!()
+    {view, chat} = linked_dialog(c.conn)
+    view |> element(chat <> "-open") |> render_click()
+    assert has_element?(view, chat <> "-off", "annex has no work login")
+    refute has_element?(view, chat <> "-ask")
+  end
 
   @tag spec: "ontic.attention.linked_card_asks"
   test "a linked machine that answers late holds no page, and the words wait for it", c do

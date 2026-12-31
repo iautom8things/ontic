@@ -12,14 +12,16 @@ defmodule OnticWeb.Components.CardAskButtons do
   def update_many(all) do
     why =
       CardChat.off(
-        for {%{chat: chat}, %{assigns: now}} <- all, not is_map_key(now, :off), do: chat
+        for {%{chat: chat}, %{assigns: now}} <- all,
+            chat.remote != nil or not is_map_key(now, :off),
+            do: chat
       )
 
     for {%{chat: chat} = assigns, socket} <- all do
       socket = assign(socket, assigns)
 
       if chat.remote,
-        do: assign(socket, off: chat.off),
+        do: assign(socket, off: why[chat.card]),
         else: assign_new(socket, :off, fn -> why[chat.card] end)
     end
   end

@@ -109,6 +109,7 @@ defmodule OnticWeb.Peer.Scope do
     {CardAsksController, :index} => :card_asks,
     {CardAsksController, :create} => :card_asks,
     {CardAsksController, :stop} => :card_asks,
+    {CardAsksController, :source} => :card_asks,
     {DraftController, :versions} => :draft_text,
     {DraftController, :revise} => :draft_text,
     {OperatorController, :start_worker} => :start,
