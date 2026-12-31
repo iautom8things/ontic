@@ -171,6 +171,8 @@ defmodule Ontic.Fleet.LineTest do
     rows = for n <- 1..60, do: %{"id" => "tk-#{n}", "title" => "Case #{n}", "status" => "open"}
     Ontic.Bw.Store.put_for_test(board, rows)
     connect!()
+    # Its stream counts as open a moment before it is set up. After an answer it is.
+    assert {:ok, _} = ask(:get, "/threads")
 
     # This machine cannot open a connection there, so no route is called.
     Ontic.Fleet.Store.update("annex", &Map.merge(&1, %{enabled: false, they_connect: true}))

@@ -86,8 +86,9 @@ defmodule Ontic.Holds.SenderTest do
     me = self()
 
     for pid <- Task.Supervisor.children(Ontic.Holds.Sender),
-        match?({:dictionary, dict} when is_list(dict), Process.info(pid, :dictionary)),
-        me in Keyword.get(elem(Process.info(pid, :dictionary), 1), :"$callers", []) do
+        # Read once: the task can end at any time.
+        {:dictionary, dict} <- [Process.info(pid, :dictionary)],
+        me in Keyword.get(dict, :"$callers", []) do
       ref = Process.monitor(pid)
       assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
     end
