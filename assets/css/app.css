@@ -370,6 +370,8 @@
                    a save bar, the Look page's group nav
      layer-header  the page's sticky header, the project's tabs, the phone
                    tab bar
+     layer-fold    the button that hides the sidebar, over the thread's header
+                   and under every menu
      layer-menu    an open menu (Surfaces.menu/1)
      layer-sheet   a sheet and its scrim (Surfaces.sheet/1)
      layer-toast   the toast stack, over every scrim and sheet, and what
@@ -380,6 +382,10 @@
 
 @utility layer-header {
   z-index: 20;
+}
+
+@utility layer-fold {
+  z-index: 25;
 }
 
 @utility layer-menu {

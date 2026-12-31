@@ -1849,7 +1849,12 @@ defmodule OnticWeb.Peer.OperatorController do
            act == "send_now" and not_theirs?(Runtime.lookup(thread.key), params["message_id"]) do
       case Act.run(thread, act, params, conn.assigns.peer_domains) do
         {:ok, %Ontic.Threads.Thread{} = record} ->
-          json(conn, %{"record" => Act.json(record, Scope.one(conn))})
+          one = Scope.one(conn)
+
+          json(
+            conn,
+            Map.merge(%{"record" => Act.json(record, one)}, was(act, thread.record, one))
+          )
 
         {:ok, %Ontic.Agents.Agent{} = agent} ->
           json(conn, %{"chat" => Act.chat_json(agent)})
@@ -1868,6 +1873,12 @@ defmodule OnticWeb.Peer.OperatorController do
       %Plug.Conn{} = conn -> conn
     end
   end
+
+  # A row there does not know the name that Undo puts back.
+  defp was("suggest_name", %{} = record, one),
+    do: %{"was" => record |> Act.json(one) |> Map.take(~w(title title_source))}
+
+  defp was(_act, _record, _one), do: %{}
 
   # Make this the project's lead (ontic.agents.lead_chat), as the thread's own page here has it.
   def thread_lead(conn, %{"slug" => slug}) do

@@ -101,8 +101,10 @@ defmodule OnticWeb.LinkedRowsTest do
           ~w(copy-id copy-link rename pin unread settle hour tomorrow monday snooze-at archive),
         do: assert(has_element?(view, "#rail-ctx-" <> id), id)
 
-    # What only works on this machine is not drawn.
-    for id <- ~w(suggest-name move group new handoff read why),
+    for id <- ~w(suggest-name move group), do: assert(has_element?(view, "#rail-ctx-" <> id), id)
+
+    # No project, no session and no agent of its own, so nothing for those.
+    for id <- ~w(new handoff edit-agent read why),
         do: refute(has_element?(view, "#rail-ctx-" <> id), id)
 
     pick(view, "pin")
@@ -130,6 +132,97 @@ defmodule OnticWeb.LinkedRowsTest do
     view |> element("#toast-info-undo") |> render_click()
     undone = "/peer/v1/operator/threads/#{@id}/act/unsettle"
     assert_receive {:asked, ^undone, _}
+  end
+
+  @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.shell.req.context_menus"]
+  test "it moves to a project of its machine, gets a name and hands off there", %{conn: conn} do
+    projects = [%{"id" => "p1", "name" => "Cedar", "domain" => "work"}]
+    was = %{"title" => "Fix the tunnel", "title_source" => "first_message"}
+
+    answer = %{
+      "projects" => projects,
+      "current" => nil,
+      "record" => %{"title" => "Tunnel to the annex"},
+      "was" => was,
+      "outcome" => "fresh"
+    }
+
+    annex!({200, answer},
+      agent: %{"session_id" => "s1", "project_slug" => "cedar", "project_name" => "Cedar"}
+    )
+
+    view = open!(conn)
+    pick(view, "move")
+    assert has_element?(view, "#rail-ctx-project-none[aria-checked=true]")
+    view |> element("#rail-ctx-project-p1", "Cedar") |> render_click()
+    path = "/peer/v1/operator/threads/#{@id}/act/"
+    attach = path <> "attach_project"
+    assert_receive {:asked, ^attach, body}
+    assert %{"id" => "p1"} = Jason.decode!(body)
+    render_async(view)
+    refute has_element?(view, "#rail-ctx-menu")
+    assert has_element?(view, "#toast-info", "Moved “Fix the tunnel” to Cedar.")
+
+    pick(view, "handoff")
+    fresh = path <> "fresh"
+    assert_received {:asked, ^fresh, _}
+    assert has_element?(view, "#toast-info", "Fresh session ready.")
+
+    pick(view, "suggest-name")
+    assert soon(fn -> has_element?(view, "#toast-info", "Named it “Tunnel to the annex”.") end)
+    assert agent().name == "Tunnel to the annex"
+    view |> element("#toast-info-undo") |> render_click()
+    back = path <> "restore_name"
+    assert_receive {:asked, ^back, body}, 2_000
+    assert %{"title" => "Fix the tunnel", "source" => "first_message"} = Jason.decode!(body)
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_rows"
+  test "no project can be picked before its machine has answered", %{conn: conn} do
+    annex!(:hold)
+    view = conn |> open!() |> menu()
+    view |> element("#rail-ctx-move") |> render_click()
+    assert_receive {:asked, "/peer/v1/operator/threads/" <> _, _}
+    assert has_element?(view, "#rail-ctx-projects-wait", "Asking annex")
+    refute has_element?(view, "#rail-ctx-project-none")
+  end
+
+  @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.shell.req.context_menus"]
+  test "groups are this machine's own, and an older Ontic there says so for a move", %{
+    conn: conn
+  } do
+    annex!({404, %{}})
+    view = open!(conn)
+    pick(view, "move")
+    assert has_element?(view, "#rail-ctx-refusal", "annex runs an older Ontic")
+    refute has_element?(view, "#rail-ctx-project-none")
+
+    target = {:peer, "annex", "thread:" <> @id}
+    {:ok, group} = Ontic.ThreadGroups.create("Tunnels", [])
+    view |> menu() |> element("#rail-ctx-group") |> render_click()
+    view |> element("#rail-ctx-group-" <> group.id) |> render_click()
+    assert Ontic.ThreadGroups.group_of(target) == group.id
+
+    # Also while it is away.
+    Store.update("annex", &%{&1 | status: :offline})
+    view = conn |> open!() |> menu()
+    assert has_element?(view, "#rail-ctx-group", "Change group")
+    view |> element("#rail-ctx-group") |> render_click()
+    view |> element("#rail-ctx-group-leave") |> render_click()
+    assert Ontic.ThreadGroups.group_of(target) == nil
+  end
+
+  @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.threads.req.linked_agent"]
+  test "Edit agent opens an agent's own chat there with its sheet", %{conn: conn} do
+    annex!(@done, agent: %{"key" => "chat:0193a0a0-0000-7000-8000-00000000a002"})
+    path = "/instances/annex/chat/#{@id}"
+    view = conn |> open!() |> menu()
+    assert has_element?(view, "#rail-ctx-edit-agent[href='#{path}?edit=agent']")
+    {:ok, view, _html} = live(conn, path <> "?edit=agent")
+    assert has_element?(view, "#linked-agent")
+    # The address has lost it, so a reload does not open it again.
+    send(view.pid, :edit_agent_closed)
+    refute has_element?(view, "#linked-agent")
   end
 
   @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.shell.req.thread_pins"]

@@ -559,6 +559,9 @@ defmodule OnticWeb.Rail do
   defp arrived({:put_away, instance}, _result, socket),
     do: {:noreply, RailAway.asked_away(socket, instance)}
 
+  defp arrived({:ctx_projects, row}, result, socket),
+    do: {:noreply, RailMenu.arrived(row, result, socket)}
+
   defp arrived({:triage, row}, result, socket),
     do: {:noreply, RailTriage.finished(socket, row, result)}
 

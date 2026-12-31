@@ -15,7 +15,11 @@ defmodule OnticWeb.LinkedRows do
 
   # What `OnticWeb.Peer.RowController` takes. The rest are acts of `OnticWeb.ThreadLive.Act`.
   @row_acts ~w(pin unpin unread)
-  @acts @row_acts ++ ~w(rename settle dismiss unsettle snooze wake archive read)
+  @acts @row_acts ++
+          ~w(rename suggest_name attach_project fresh settle dismiss unsettle snooze wake archive read)
+
+  # The row stays where it is until its machine's next snapshot tells more.
+  @still ~w(suggest_name attach_project fresh)
 
   @doc "The menu's facts of a linked row: what it offers, or `why` it offers nothing."
   @spec menu(Remote.item(), boolean()) :: map()
@@ -41,12 +45,25 @@ defmodule OnticWeb.LinkedRows do
       open?: open?,
       unread?: agent.unread_reply? == true and not open?,
       finished_at: agent.finished_at,
-      live: nil
+      live: if(agent.presence != :off, do: agent.session_id),
+      named?: thread?(agent),
+      edit:
+        if(not thread?(agent),
+          do: Remote.thread_path(agent.instance, agent.slug) <> "?edit=agent"
+        ),
+      new_here: new_here(agent)
     }
   end
 
   def menu(%{instance: instance}, _open?),
     do: %{why: "#{instance} runs an older Ontic. Update it to change this thread from here."}
+
+  # A new thread in its project, where that machine may start one from here.
+  defp new_here(%{project_slug: "" <> _ = slug, instance: name, domain: domain}) do
+    if domain && name in Remote.thread_machines(domain), do: %{machine: name, there: slug}
+  end
+
+  defp new_here(_agent), do: nil
 
   # An older Ontic does not say since when.
   defp pinned(agent),
@@ -78,7 +95,31 @@ defmodule OnticWeb.LinkedRows do
   def body("read", _params, %{finished_at: %DateTime{} = at}),
     do: {:ok, %{"at" => DateTime.to_iso8601(at)}}
 
+  def body("attach_project", %{"id" => id}, ctx) do
+    name = Enum.find_value(ctx[:projects] || [], &(&1.id == id && &1.name))
+    {:ok, %{"id" => id, "name" => name}}
+  end
+
   def body(_act, _params, _ctx), do: {:ok, %{}}
+
+  @doc "The projects of `instance` that its thread `slug` can move to, with the one it is in, or why there are none."
+  @spec projects(String.t(), String.t()) ::
+          {:ok, %{projects: [map()], current: String.t() | nil}} | {:error, String.t()}
+  def projects(instance, slug) do
+    case Remote.thread_act(instance, slug, "projects") do
+      {:ok, %{"projects" => projects} = json} ->
+        projects =
+          for %{"id" => id, "name" => name} = project <- projects,
+              do: %{id: id, name: name, domain: domain(project["domain"])}
+
+        {:ok, %{projects: projects, current: json["current"]}}
+
+      {:error, reason} ->
+        {:error, refusal(reason, instance)}
+    end
+  end
+
+  defp domain(text), do: Enum.find([:work, :personal], &(Atom.to_string(&1) == text))
 
   @doc "Runs `act` on the thread `slug` of `instance`. Answers the toast to put up, or [] for none."
   @spec run(String.t(), String.t(), String.t(), map()) :: RailTriage.toast() | []
@@ -103,8 +144,8 @@ defmodule OnticWeb.LinkedRows do
         was = Remote.move_row(instance, slug, change(act, body))
 
         case send_act(agent, act, body) do
-          {:ok, _done} ->
-            said(act, agent, body)
+          {:ok, done} ->
+            told(act, agent, body, done)
 
           {:error, reason} ->
             Remote.move_row(instance, slug, was)
@@ -128,13 +169,13 @@ defmodule OnticWeb.LinkedRows do
 
   # One that was put away. Its row leaves the fold at once, but for a new name or a pin.
   defp run_away(%{instance: instance} = agent, act, body) do
-    change = if act in ~w(rename pin unpin), do: change(act, body)
+    change = if act in ~w(rename pin unpin) or act in @still, do: change(act, body)
     was = Remote.move_put_away(instance, agent.slug, change)
 
     case send_act(agent, act, body) do
-      {:ok, _done} ->
+      {:ok, done} ->
         for {project, kept} <- was, do: Remote.ask_put_away(instance, kept.count, project)
-        said(act, agent, body)
+        told(act, agent, body, done)
 
       {:error, reason} ->
         Remote.put_away_again(instance, agent.slug, was)
@@ -189,9 +230,39 @@ defmodule OnticWeb.LinkedRows do
   defp change("unpin", _body), do: %{"pinned" => false, "pinned_at" => nil}
   defp change("read", _body), do: %{"unread_reply" => false}
   defp change("unread", _body), do: %{"unread_reply" => true}
+  defp change(act, _body) when act in @still, do: %{}
   # What is stuck always shows, so it leaves only as one that is off.
   defp change("dismiss", _body), do: %{"open" => false, "presence" => "off"}
   defp change(_put_away, _body), do: %{"open" => false}
+
+  # What that machine answered is part of the toast. An older one does not say which name it
+  # took away, so there Undo has nothing to put back.
+  defp told("suggest_name", agent, _body, %{"record" => %{"title" => "" <> title}} = done) do
+    Remote.move_row(agent.instance, agent.slug, %{"name" => title})
+    text = "Named it “#{title}”."
+
+    case done["was"] do
+      %{"title" => was, "title_source" => source} ->
+        undo(text, "restore_name", agent, %{title: was || "", source: source || ""})
+
+      _none ->
+        {:info, text}
+    end
+  end
+
+  defp told("attach_project", agent, %{"name" => "" <> project}, _done),
+    do: {:info, "Moved “#{agent.label}” to #{project}."}
+
+  defp told("attach_project", agent, _body, _done),
+    do: {:info, "Took “#{agent.label}” out of its project."}
+
+  defp told("fresh", _agent, _body, %{"outcome" => "fresh"}),
+    do: {:info, "Fresh session ready. Memory and watches preserved."}
+
+  defp told("fresh", _agent, _body, _done),
+    do: {:info, "That session already ended. The next message starts a new one."}
+
+  defp told(act, agent, body, _done), do: said(act, agent, body)
 
   defp said("settle", agent, _body), do: undo("Settled “#{agent.label}”.", "unsettle", agent)
   defp said("dismiss", agent, _body), do: undo("Dismissed “#{agent.label}”.", "unsettle", agent)

@@ -235,7 +235,7 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
       pattern: ~r/(?<![\w-])z-\d+\b/,
       allowed: [],
       use:
-        "a layer utility from app.css: layer-sticky, layer-header, layer-menu, layer-sheet or layer-toast",
+        "a layer utility from app.css: layer-sticky, layer-header, layer-fold, layer-menu, layer-sheet or layer-toast",
       bad: ~s|class="fixed inset-0 z-40 bg-raised"|,
       good: ~s|class="fixed inset-0 layer-sheet bg-raised"|
     },
