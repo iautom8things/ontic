@@ -484,6 +484,14 @@ defmodule OnticWeb.StudioExample do
 
   def judges(_id, _task, _n), do: []
 
+  def judge_logins(_id),
+    do: %{
+      "a" => "Claude acme",
+      "b" => "Codex acme",
+      "claude" => "Claude acme",
+      "codex" => "Codex acme"
+    }
+
   def ask(_id, _task, _n), do: {:error, "This is an example."}
   def examine(_id, _key), do: {:error, "This is an example."}
 

@@ -216,7 +216,10 @@ defmodule Ontic.Application do
         {Registry, keys: :unique, name: Ontic.CommandRoutines.Registry},
         {DynamicSupervisor, name: Ontic.CommandRoutines.Keepers, strategy: :one_for_one},
         # Each minds the Operator's session of one open ask window.
-        {Task.Supervisor, name: OnticWeb.AskOperator.Tasks}
+        {Task.Supervisor, name: OnticWeb.AskOperator.Tasks},
+        # The judges that the owner asked from a linked machine, one tap at a time.
+        {Task.Supervisor, name: OnticWeb.LinkedJudges.Tasks},
+        OnticWeb.LinkedJudges
       ] ++
       if(background?, do: [Ontic.Fleet.ManagedLinks], else: []) ++
       [

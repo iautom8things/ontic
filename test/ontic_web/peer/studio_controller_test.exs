@@ -71,11 +71,11 @@ defmodule OnticWeb.Peer.StudioControllerTest do
     experiment
   end
 
-  defp link!(domains) do
+  defp link!(domains, more \\ %{}) do
     path = Instances.peers_path()
     File.mkdir_p!(Path.dirname(path))
-    entries = if domains, do: [%{name: "annex", ssh_target: "me@annex", allowed_domains: domains}]
-    File.write!(path, Jason.encode!(entries || []))
+    entry = Map.merge(%{name: "annex", ssh_target: "me@annex", allowed_domains: domains}, more)
+    File.write!(path, Jason.encode!(if(domains, do: [entry], else: [])))
     File.chmod!(path, 0o600)
   end
 
@@ -155,6 +155,29 @@ defmodule OnticWeb.Peer.StudioControllerTest do
     assert said.(%{step | step: "drop"}) =~ "Name an experiment"
     assert said.(%{step | id: "none-such"}) == "That is not there any more."
     assert said.(%{}) =~ "Name an experiment"
+  end
+
+  @tag spec: "ontic.studio.linked_judges"
+  test "judges are for the owner's key alone, over such a link", c do
+    page = %{page: "judges", id: c.ours.id, task: "first", n: 1}
+    tap = %{id: c.ours.id, ask: "judges", task: "first", n: "1", who: "all", logins: []}
+    link!(["work", "personal"])
+    assert ask(tap, "agent_work", :post).status in [401, 403]
+
+    for domains <- [["work"], ["personal"], nil] do
+      link!(domains)
+      assert ask(page).status in [403, 404]
+      assert ask(tap, "operator", :post).status in [403, 404]
+    end
+
+    # One that sees both domains and does not manage this machine.
+    link!(["work", "personal"], %{whole_machine: false})
+    assert ask(page).status == 404
+    assert ask(tap, "operator", :post).status == 403
+
+    # No run stands there yet, so there is nothing to judge.
+    link!(["work", "personal"])
+    assert tap |> ask("operator", :post) |> json_response(422)
   end
 
   @tag spec: "ontic.studio.linked_change"

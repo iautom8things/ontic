@@ -9,7 +9,7 @@ defmodule OnticWeb.LinkedEvalsTest do
   import Phoenix.LiveViewTest
 
   alias Ontic.FleetStub
-  alias OnticWeb.{LinkedEvals, StudioExample}
+  alias OnticWeb.{LinkedEvals, LinkedJudges, StudioExample}
 
   setup :register_and_log_in_owner
 
@@ -19,6 +19,7 @@ defmodule OnticWeb.LinkedEvalsTest do
     :ok
   end
 
+  @both [:work, :personal]
   @snapshot %{"capabilities" => %{"experiments" => true}}
 
   # The other machine answers as this Ontic would, over JSON and back.
@@ -30,10 +31,14 @@ defmodule OnticWeb.LinkedEvalsTest do
 
   defp answers(change) do
     fn conn ->
-      assert %{method: "GET", request_path: "/peer/v1/operator/experiments"} = conn
-      %{query_params: params} = Plug.Conn.fetch_query_params(conn)
+      assert conn.request_path == "/peer/v1/operator/experiments"
 
-      case LinkedEvals.answer(params, [:work, :personal]) do
+      answer =
+        if conn.method == "GET",
+          do: LinkedEvals.answer(Plug.Conn.fetch_query_params(conn).query_params, @both),
+          else: conn |> Req.Test.raw_body() |> Jason.decode!() |> LinkedEvals.run(@both)
+
+      case answer do
         {:ok, page} -> Req.Test.json(conn, change.(page))
         {:error, why} -> conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{error: why})
       end
@@ -101,6 +106,81 @@ defmodule OnticWeb.LinkedEvalsTest do
     view = open(conn, "/instances/annex/evals/elsewhere?start=1")
     assert has_element?(view, "#studio-start-go", "on buildbox with Claude acme")
     refute has_element?(view, "#studio-machines", "This machine")
+  end
+
+  @tag spec: "ontic.studio.linked_judges"
+  test "judges of a pair are asked there, on the logins that the button names", %{conn: conn} do
+    annex!()
+    view = open(conn, "/instances/annex/evals/shorter/first/1?view=judges")
+    refute has_element?(view, "#pair-judges-ask")
+    test_again = "Test again on annex with Codex acme, 40 short runs"
+    assert has_element?(view, "#pair-judges-codex-test", test_again)
+    first = "Test it on annex with Claude acme, 40 short runs"
+    view |> element("#pair-judges-claude-test", first) |> render_click()
+    render_async(view)
+    look(view, {"shorter", "first", 1})
+    assert has_element?(view, "#pair-judges-refusal", "This is an example.")
+    assert has_element?(view, "#pair-judges-claude-test")
+
+    # A judge there that spends another login now is not asked.
+    tap = %{"ask" => "judges", "id" => "asks-first", "task" => "first", "n" => "1"}
+    old = Map.merge(tap, %{"who" => "all", "logins" => ["Claude cedar", "Codex acme"]})
+    assert {:error, "The judges there changed" <> _} = LinkedEvals.run(old, @both)
+    assert {:error, _gone} = LinkedEvals.run(%{old | "logins" => []}, [:work])
+  end
+
+  @tag spec: "ontic.studio.linked_judges"
+  test "a tap that comes twice asks once, and the page waits for the judges there", %{conn: conn} do
+    annex!()
+    path = "/instances/annex/evals/asks-first/first/1?view=judges"
+    early = open(conn, path)
+    test = self()
+    place = {"asks-first", "first", 1}
+
+    :ok =
+      LinkedJudges.start(place, "all", fn ->
+        send(test, {:reads, self()})
+        receive do: (:done -> :ok)
+      end)
+
+    assert_receive {:reads, judges}
+    ask = "Ask again on annex with Claude acme and Codex acme, 4 short runs"
+    early |> element("#pair-judges-ask", ask) |> render_click()
+    render_async(early)
+    late = open(conn, path)
+
+    for view <- [early, late] do
+      assert has_element?(view, "#pair-judges", "The judges read both runs")
+      refute has_element?(view, "#pair-judges-ask")
+    end
+
+    other = open(conn, "/instances/annex/evals/shorter/first/1?view=judges")
+    other |> element("#pair-judges-claude-test") |> render_click()
+    render_async(other)
+    assert has_element?(other, "#pair-judges-refusal", "at work on something else")
+
+    # That machine is away for a moment, and the page keeps what it shows.
+    FleetStub.serve(&Plug.Conn.send_resp(&1, 404, ""))
+    look(late, place)
+    assert has_element?(late, "#pair-judges", "The judges read both runs")
+    annex_sends!(& &1)
+
+    ref = Process.monitor(judges)
+    send(judges, :done)
+    assert_receive {:DOWN, ^ref, :process, _pid, :normal}
+
+    for view <- [early, late] do
+      look(view, place)
+      assert has_element?(view, "#pair-judges-ask")
+      refute has_element?(view, "#pair-judges-refusal")
+    end
+  end
+
+  # What the page does every few seconds while judges are at work.
+  defp look(view, place) do
+    send(view.pid, {:judges, place})
+    render(view)
+    render_async(view)
   end
 
   defp text(view, id),

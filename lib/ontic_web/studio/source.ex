@@ -427,6 +427,15 @@ defmodule OnticWeb.Studio.Source do
     |> Enum.max_by(& &1.attempt, fn -> nil end)
   end
 
+  @doc "The login that each judge for an experiment spends, in words, by the judge's key."
+  @spec judge_logins(String.t()) :: %{String.t() => String.t()}
+  def judge_logins(id) do
+    for judge <- id |> Experiments.get() |> Judge.Trials.judges(), into: %{} do
+      {"#{judge.harness}",
+       "#{OnticWeb.Components.Marks.harness_text(judge.harness)} #{judge.profile}"}
+    end
+  end
+
   @doc "Asks the judges that passed their test about a pair. It waits for the answers."
   @spec ask(String.t(), String.t(), pos_integer()) :: :ok | {:error, String.t()}
   def ask(id, task, n) do

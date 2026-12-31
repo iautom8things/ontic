@@ -384,6 +384,7 @@ defmodule OnticWeb.Studio.SourceTest do
     [judge | _] = Judge.Trials.judges(ctx.experiment)
     assert hd(judges).label == Ontic.Harness.Models.label(:claude, judge.profile, judge.model)
     refute hd(judges).label == judge.model
+    assert Source.judge_logins(id)["claude"] == "Claude #{judge.profile}"
     Judge.Exam.keep(judge, "v1", 19, [])
 
     Repo.insert!(%Judge.Opinion{

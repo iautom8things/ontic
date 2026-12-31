@@ -520,13 +520,17 @@ defmodule OnticWeb.StudioComponents do
   attr :refusal, :string, default: nil
   attr :read_only, :boolean, default: false, doc: "they are asked on their own machine alone"
 
+  attr :there, :map,
+    default: nil,
+    doc: "the linked machine that they run on and the login of each by its key"
+
   def judges(assigns) do
     leans = for %{lean: lean} when lean != nil <- assigns.judges, uniq: true, do: lean
 
     assigns =
       assign(assigns,
         split: length(leans) > 1,
-        ready: Enum.count(assigns.judges, & &1.passed),
+        ready: for(judge <- assigns.judges, judge.passed, do: judge.key),
         said: Enum.any?(assigns.judges, &(&1.lean || &1.silent)),
         names: Map.new(Enum.zip([:a, :b], Enum.map(assigns.sides, & &1.label)))
       )
@@ -563,9 +567,9 @@ defmodule OnticWeb.StudioComponents do
             size="sm"
             phx-click="examine"
             phx-value-judge={judge.key}
-            class="justify-self-start"
+            class="min-w-0 justify-self-start whitespace-normal!"
           >
-            {if judge.known, do: "Test again, 40 short runs", else: "Test it, 40 short runs"}
+            {if judge.known, do: "Test again", else: "Test it"}{spends(@there, [judge.key])}, 40 short runs
           </.button>
           <p :if={@asking == judge.key} class="flex items-center gap-2 text-meta text-ink-2">
             <.spinner size="sm" /> Reads the known pairs
@@ -573,19 +577,27 @@ defmodule OnticWeb.StudioComponents do
         </section>
       </div>
       <.button
-        :if={!@read_only and @ready > 0 and @asking == nil}
+        :if={!@read_only and @ready != [] and @asking == nil}
         id={"#{@id}-ask"}
         intent={:secondary}
         phx-click="ask"
-        class="justify-self-start"
+        class="min-w-0 justify-self-start whitespace-normal!"
       >
-        {if @said, do: "Ask again", else: "Ask"}, {2 * @ready} short runs
+        {if @said, do: "Ask again", else: "Ask"}{spends(@there, @ready)}, {2 * length(@ready)} short runs
       </.button>
       <p :if={@asking == :all} class="flex items-center gap-2 text-body-sm text-ink-2">
         <.spinner size="sm" /> The judges read both runs
       </p>
     </div>
     """
+  end
+
+  # Judges on a linked machine spend its logins.
+  defp spends(nil, _keys), do: nil
+
+  defp spends(%{machine: machine, logins: logins}, keys) do
+    names = keys |> Enum.map(&(logins[&1] || "its login")) |> Enum.uniq()
+    " on #{machine} with #{Enum.join(names, " and ")}"
   end
 
   defp lean(%{silent: :order}, _names), do: "Changed its mind with the order"

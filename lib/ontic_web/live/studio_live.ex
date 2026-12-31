@@ -148,7 +148,23 @@ defmodule OnticWeb.StudioLive do
       view: pick(views, params["view"]),
       params: Map.take(params, ~w(left right view))
     )
+    |> then(&if(&1.assigns.machine, do: judged(&1, page), else: &1))
   end
+
+  # The judges of a pair on a linked machine. The page asks again until they are done.
+  defp judged(%{assigns: %{again: again} = now} = socket, page) do
+    if again, do: Process.cancel_timer(again)
+    asking = page[:acts] && page.acts.asking
+
+    assign(socket,
+      judges: page.judges,
+      acts: page[:acts],
+      asking: if(asking == "all", do: :all, else: asking),
+      again: if(asking, do: Process.send_after(self(), {:judges, place(now)}, @linked_ms))
+    )
+  end
+
+  defp place(%{experiment: experiment, task: task, n: n}), do: {experiment.id, task.id, n}
 
   # An experiment as it stands, with what may be done to it on a linked machine.
   defp now(
@@ -239,15 +255,25 @@ defmodule OnticWeb.StudioLive do
     do: {:noreply, push_navigate(socket, to: LinkedEvals.base(if(name != "", do: name)))}
 
   # What a linked machine lets this one do goes there.
-  def handle_event("machine", %{"machine" => name}, %{assigns: %{acts: %{}}} = socket),
+  def handle_event("machine", %{"machine" => name}, %{assigns: %{acts: %{login: _}}} = socket),
     do: {:noreply, act(socket, %{ask: "place", name: name})}
 
   def handle_event(
         "step",
         _params,
-        %{assigns: %{acts: %{}, experiment: %{next: {step, _}}}} = socket
+        %{assigns: %{acts: %{login: _}, experiment: %{next: {step, _}}}} = socket
       ),
       do: {:noreply, act(socket, %{ask: "step", step: step, protected: socket.assigns.protected})}
+
+  def handle_event("ask", _params, %{assigns: %{acts: %{logins: _}, asking: nil}} = socket),
+    do: {:noreply, judge_there(socket, "all")}
+
+  def handle_event(
+        "examine",
+        %{"judge" => key},
+        %{assigns: %{acts: %{logins: _}, asking: nil}} = socket
+      ),
+      do: {:noreply, judge_there(socket, key)}
 
   def handle_event("plan", _params, %{assigns: %{machine: "" <> _, live_action: :new}} = socket) do
     %{today: today, text: text, task: task} = socket.assigns
@@ -401,6 +427,27 @@ defmodule OnticWeb.StudioLive do
     |> start_async(:act, fn -> {params.ask, LinkedEvals.act(machine, params)} end)
   end
 
+  # The judges of a linked machine start there and answer later.
+  defp judge_there(
+         %{assigns: %{machine: machine, acts: acts, judges: judges} = now} = socket,
+         who
+       ) do
+    params = %{
+      ask: "judges",
+      id: now.experiment.id,
+      task: now.task.id,
+      n: "#{now.n}",
+      who: who,
+      logins: LinkedEvals.logins(judges, who, acts.logins)
+    }
+
+    place = place(now)
+
+    socket
+    |> assign(asking: if(who == "all", do: :all, else: who), refusal: nil)
+    |> start_async(:judges_there, fn -> {place, LinkedEvals.act(machine, params)} end)
+  end
+
   # Judges are models and take their time, so the page goes on meanwhile.
   defp judge(socket, who, fun),
     do: socket |> assign(asking: who, refusal: nil) |> start_async(:judges, fun)
@@ -479,6 +526,42 @@ defmodule OnticWeb.StudioLive do
 
   def handle_async(:again, {:exit, _reason}, socket), do: {:noreply, socket}
 
+  def handle_async(:judges_there, {:ok, {place, answer}}, socket) do
+    case {here?(socket, place), answer} do
+      {true, {:ok, page}} ->
+        {:noreply, socket |> judged(page) |> assign(:refusal, page[:acts] && page.acts.refusal)}
+
+      # Nobody knows if a tap without an answer arrived, so the page looks at once.
+      {true, {:error, why}} ->
+        send(self(), {:judges, place})
+        {:noreply, assign(socket, asking: nil, refusal: why)}
+
+      {false, _answer} ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async(:judges_there, {:exit, _reason}, socket),
+    do: {:noreply, assign(socket, asking: nil, refusal: "That did not work. Ask again.")}
+
+  # A machine that is away for a moment leaves what the page shows.
+  def handle_async(:judges_again, {:ok, {place, answer}}, socket) do
+    case {here?(socket, place), answer} do
+      {true, {:ok, page}} ->
+        refusal = (page[:acts] && page.acts.refusal) || socket.assigns.refusal
+        {:noreply, socket |> judged(page) |> assign(:refusal, refusal)}
+
+      {true, {:error, _why}} when socket.assigns.asking != nil ->
+        Process.send_after(self(), {:judges, place}, @linked_ms)
+        {:noreply, socket}
+
+      _elsewhere ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async(:judges_again, {:exit, _reason}, socket), do: {:noreply, socket}
+
   def handle_async(:judges, result, socket) do
     refusal =
       case result do
@@ -499,7 +582,27 @@ defmodule OnticWeb.StudioLive do
     end
   end
 
+  defp here?(%{assigns: %{live_action: :pair, ready: :pair} = now}, place),
+    do: place(now) == place
+
+  defp here?(_elsewhere, _place), do: false
+
   @impl Phoenix.LiveView
+  def handle_info(
+        {:judges, {id, task, n} = place},
+        %{assigns: %{machine: "" <> _ = machine}} = socket
+      ) do
+    params = %{"id" => id, "task" => task, "n" => "#{n}"}
+
+    if here?(socket, place),
+      do:
+        {:noreply,
+         start_async(socket, :judges_again, fn ->
+           {place, LinkedEvals.read(machine, :judges, params)}
+         end)},
+      else: {:noreply, socket}
+  end
+
   def handle_info(
         {:experiment, id, _what},
         %{assigns: %{live_action: :show, following: id}} = socket
@@ -1579,7 +1682,8 @@ defmodule OnticWeb.StudioLive do
         :if={@view == "judges"}
         id="pair-judges"
         judges={@judges}
-        read_only={@machine != nil}
+        read_only={@machine != nil and @acts == nil}
+        there={@machine && @acts && %{machine: @machine, logins: @acts.logins}}
         asking={@asking}
         refusal={@refusal}
         sides={@sides}
