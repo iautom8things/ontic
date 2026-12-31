@@ -693,7 +693,7 @@ defmodule OnticWeb.Peer.OperatorController do
     with %Thread{} = thread <- load_thread(conn, slug) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Thread.topic(thread))
       Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
-      if not opened?(conn), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Previews.topic())
+      if steps?(conn), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Previews.topic())
 
       if thread.record,
         do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Threads.topic(thread.record.id))
@@ -783,7 +783,7 @@ defmodule OnticWeb.Peer.OperatorController do
             swarms_wait: nil
           }
 
-          stream = if opened?(conn), do: stream, else: put_swarms(stream, page["entries"])
+          stream = if steps?(conn), do: put_swarms(stream, page["entries"]), else: stream
 
           # The page does not wait for them.
           send(self(), :thread_counts)
@@ -872,7 +872,7 @@ defmodule OnticWeb.Peer.OperatorController do
       {:session, ^id, {:event, stamped}} when is_binary(id) ->
         {state, changed} = RemoteThread.step(s.state, stamped, id, Scope.one(conn))
         started = RemoteLines.start(state, stamped, id)
-        {lines, starts} = started |> List.wrap() |> RemoteLines.settle(Scope.one(conn))
+        {lines, starts} = started |> List.wrap() |> RemoteLines.settle(reads_by(conn))
         over = Thread.turn_over(stamped, s.turn_over)
         s = %{s | state: state, starts: starts ++ s.starts, turn_over: over}
         s = if asked_helper?(state, stamped), do: put_waits(conn, s), else: s
@@ -920,7 +920,7 @@ defmodule OnticWeb.Peer.OperatorController do
         # A worker the turn started can have failed since.
         {lines, starts} =
           if status in [:idle, :ended],
-            do: RemoteLines.settle(s.starts, Scope.one(conn)),
+            do: RemoteLines.settle(s.starts, reads_by(conn)),
             else: {[], s.starts}
 
         changed = changed ++ lines ++ end_line(s, status)
@@ -1070,7 +1070,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
       # The owner opened or closed a project to such links, or gave one another lead.
       {:thread_changed, :lead} ->
-        if opened?(conn) and not still?(conn, Thread.load(s.thread.slug)),
+        if opened?(conn) and not Scope.still?(conn, Thread.load(s.thread.slug)),
           do: conn,
           else: follow(conn, s)
 
@@ -1092,7 +1092,7 @@ defmodule OnticWeb.Peer.OperatorController do
         # Members on other machines are as those last said, which tells this stream nothing.
         s = if s.swarms == %{}, do: s, else: swarms_later(s)
 
-        with true <- not opened?(conn) or still?(conn, Thread.load(s.thread.slug)),
+        with true <- not opened?(conn) or Scope.still?(conn, Thread.load(s.thread.slug)),
              {:ok, conn} <- chunk(conn, ": heartbeat\n\n") do
           follow(conn, %{s | beat: beat})
         else
@@ -1187,7 +1187,7 @@ defmodule OnticWeb.Peer.OperatorController do
   # What the session did before the stream joined it comes from its ring, and
   # a message it took already no longer reads queued.
   defp follow_session(conn, s, new) do
-    if opened?(conn) and not still?(conn, Thread.load(s.thread.slug)),
+    if opened?(conn) and not Scope.still?(conn, Thread.load(s.thread.slug)),
       do: conn,
       else: join_session(conn, s, new)
   end
@@ -1255,7 +1255,7 @@ defmodule OnticWeb.Peer.OperatorController do
   # The owner may move the thread to a project of another domain while a machine follows it.
   # Its stream ends there, and a new one is refused.
   defp emit_thread(conn, s, thread, session) do
-    if still?(conn, thread) do
+    if Scope.still?(conn, thread) do
       json = RemoteThread.thread_json(thread, session, Scope.one(conn))
       emit(conn, %{s | thread: thread, place: json["place"]}, "thread", json)
     else
@@ -1293,7 +1293,7 @@ defmodule OnticWeb.Peer.OperatorController do
     s = %{s | run: Enum.find(changed, s.run, &is_map_key(&1, "turn"))}
     {changed, facts} = RemoteThread.with_facts(changed, key_focus(conn), s.facts)
     s = put_unread(s, changed)
-    s = if opened?(conn), do: s, else: put_swarms(s, changed)
+    s = if steps?(conn), do: put_swarms(s, changed), else: s
 
     live = RemoteThread.live(s.state, s.waits, Scope.one(conn))
 
@@ -1404,7 +1404,7 @@ defmodule OnticWeb.Peer.OperatorController do
   # The cards that changed go out again, and those of deleted swarms go.
   defp maybe_swarms(conn, %{swarms: was} = s) do
     {gone, now} =
-      was |> RemoteSwarm.again(Scope.one(conn)) |> Enum.split_with(&(elem(&1, 1) == nil))
+      was |> RemoteSwarm.again(reads_by(conn)) |> Enum.split_with(&(elem(&1, 1) == nil))
 
     s = %{s | swarms: Map.new(now)}
 
@@ -1645,18 +1645,6 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp with_edits(_conn, data, _only), do: data
 
-  # Asked again while a stream is open: the owner can close the project, tie it to a closed one, or
-  # change what the link gets of it. After that the reading machine comes back for a fresh page.
-  defp still?(conn, thread) do
-    only = Scope.one(conn)
-
-    if opened?(conn),
-      do:
-        conn.assigns.peer_shares == Ontic.Instances.shared_projects(conn.assigns.peer_name) and
-          Scope.opened?(thread, only),
-      else: only in [nil, Scope.thread_domain(thread)]
-  end
-
   def thread_send(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- load_thread(conn, slug),
          :ok <- takes(conn, thread, params) do
@@ -1835,7 +1823,7 @@ defmodule OnticWeb.Peer.OperatorController do
             "next" => next,
             "helpers" =>
               RemoteActivity.helpers(thread, &Scope.sessions(conn, &1), Scope.reach(conn)),
-            "swarm" => RemoteSwarm.of_thread(thread, Scope.one(conn)),
+            "swarm" => RemoteSwarm.of_thread(thread, Scope.reach(conn)),
             # An Ontic of before the workbench's Lineage lists them in Activity.
             "started" => RemoteActivity.started(thread, Scope.one(conn))
           })
@@ -2069,7 +2057,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
         id ->
           _ = Runtime.stop_turn(id)
-          left = if opened?(conn), do: [], else: RemoteActivity.running(id, Scope.one(conn))
+          left = if steps?(conn), do: RemoteActivity.running(id, Scope.reach(conn)), else: []
           json(conn, %{"outcome" => "stopped", "started" => left})
       end
     end

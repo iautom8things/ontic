@@ -344,21 +344,23 @@ defmodule OnticWeb.ThreadLive.Act do
   # The offer after Stop on a linked page, and Stop all by its helpers
   # (ontic.web.threads.req.stop_what_it_started). Only what this thread started.
   def run(%Thread{} = thread, "started", _params, domains),
-    do: {:ok, %{"started" => thread |> newest() |> RemoteActivity.running(only(domains))}}
+    do: {:ok, %{"started" => thread |> newest() |> RemoteActivity.running(seen(thread, domains))}}
 
   def run(%Thread{} = thread, "stop_started", params, domains),
-    do: {:ok, thread |> newest() |> RemoteActivity.stop_started(params["kind"], only(domains))}
+    do:
+      {:ok,
+       thread |> newest() |> RemoteActivity.stop_started(params["kind"], seen(thread, domains))}
 
   # Open preview on a linked page (ontic.worktrees.linked_preview_open).
   def run(%Thread{} = thread, "start_preview", params, domains),
-    do: RemotePreview.start(thread, only(domains), params)
+    do: RemotePreview.start(thread, seen(thread, domains), params)
 
   def run(%Thread{} = thread, "look_preview", _params, domains),
-    do: RemotePreview.look(thread, only(domains))
+    do: RemotePreview.look(thread, seen(thread, domains))
 
   # Stop preview on a linked page (ontic.worktrees.linked_preview).
   def run(%Thread{} = thread, "stop_preview", _params, domains),
-    do: RemotePreview.stop(thread, only(domains))
+    do: RemotePreview.stop(thread, seen(thread, domains))
 
   # Ask Operator on a linked page, about something that failed here
   # (ontic.web.shell.req.diagnose_thread). The same failure is sent once.
@@ -377,7 +379,7 @@ defmodule OnticWeb.ThreadLive.Act do
 
   # The field and the foot of the board of a swarm it coordinates (req.linked_swarm_board).
   def run(%Thread{} = thread, "swarm_" <> does, params, domains),
-    do: RemoteSwarm.act(thread, does, params, only(domains))
+    do: RemoteSwarm.act(thread, does, params, seen(thread, domains))
 
   # The Move into project card (ontic.web.threads.req.linked_move).
   def run(%Thread{} = thread, name, params, domains)
@@ -593,6 +595,9 @@ defmodule OnticWeb.ThreadLive.Act do
   # The login a thread runs on opens nothing more to a link with one domain.
   defp offered?(_thread, domain, [only]), do: domain == only
   defp offered?(thread, domain, domains), do: domain in [Thread.domain(thread) | domains]
+
+  # What the link reads this thread by. Its route has checked that it may see it.
+  defp seen(thread, domains), do: domains |> only() |> reach(thread)
 
   # What the owner says in a thread of a project they opened to the link belongs to that project.
   defp saves?(thread, domain, domains),

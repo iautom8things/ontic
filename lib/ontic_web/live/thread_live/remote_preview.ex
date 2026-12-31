@@ -16,7 +16,7 @@ defmodule OnticWeb.ThreadLive.RemotePreview do
   How the preview of `thread` stands, or nil for a thread that can have none and for a folder
   that a link serving `only` one domain may not read.
   """
-  @spec json(Thread.t(), Scope.domain() | nil) :: String.t() | nil
+  @spec json(Thread.t(), Scope.reach()) :: String.t() | nil
   def json(thread, only) do
     if path = path(thread, only) do
       case Previews.get(path) do
@@ -34,7 +34,7 @@ defmodule OnticWeb.ThreadLive.RemotePreview do
   Stops the preview of `thread`, for a link that serves `only`. It answers at once, since an app
   can take ten seconds to end, and the page hears of the end from the thread's stream.
   """
-  @spec stop(Thread.t(), Scope.domain() | nil) :: {:ok, map()} | {:error, String.t()}
+  @spec stop(Thread.t(), Scope.reach()) :: {:ok, map()} | {:error, String.t()}
   def stop(thread, only) do
     if path = path(thread, only) do
       {:ok, _pid} = Task.Supervisor.start_child(Previews.Tasks, Previews, :stop, [path])
@@ -49,7 +49,7 @@ defmodule OnticWeb.ThreadLive.RemotePreview do
   failed starts again only with `"again"`. With every slot taken it answers the preview idle
   longest by name, for a link that may read its folder, and `"replace"` with that name stops it.
   """
-  @spec start(Thread.t(), Scope.domain() | nil, map()) :: {:ok, map()} | {:error, String.t()}
+  @spec start(Thread.t(), Scope.reach(), map()) :: {:ok, map()} | {:error, String.t()}
   def start(thread, only, params) do
     with "/" <> _ = path <- path(thread, only) || {:error, @none},
          :ok <- run(path, only, params) do
@@ -81,7 +81,7 @@ defmodule OnticWeb.ThreadLive.RemotePreview do
   end
 
   @doc "How the preview of `thread` stands, with the last lines of one that starts or failed."
-  @spec look(Thread.t(), Scope.domain() | nil) :: {:ok, map()} | {:error, String.t()}
+  @spec look(Thread.t(), Scope.reach()) :: {:ok, map()} | {:error, String.t()}
   def look(thread, only) do
     if path = path(thread, only), do: {:ok, answer(path)}, else: {:error, @none}
   end
@@ -93,7 +93,7 @@ defmodule OnticWeb.ThreadLive.RemotePreview do
   end
 
   @doc "The port here of the preview of `thread` that runs, or nil for a link that may not open it."
-  @spec port(Thread.t(), Scope.domain() | nil) :: :inet.port_number() | nil
+  @spec port(Thread.t(), Scope.reach()) :: :inet.port_number() | nil
   def port(thread, only) do
     with "/" <> _ = path <- path(thread, only),
          %{state: :ready, slot: slot} <- Previews.get(path) do
@@ -103,17 +103,9 @@ defmodule OnticWeb.ThreadLive.RemotePreview do
     end
   end
 
-  @doc "Whether a link that serves `only` may still see the preview of the thread `slug`."
-  @spec still?(String.t(), Scope.domain() | nil) :: boolean()
-  def still?(slug, only) do
-    case Thread.load(slug) do
-      %Thread{} = thread ->
-        only in [nil, Scope.thread_domain(thread)] and path(thread, only) != nil
-
-      nil ->
-        false
-    end
-  end
+  @doc "Whether a link that reads by `only` may see the folder that the preview of `thread` runs in."
+  @spec open?(Thread.t(), Scope.reach()) :: boolean()
+  def open?(thread, only), do: path(thread, only) != nil
 
   defp path(thread, only) do
     path = DiffDrawer.worktree(thread)

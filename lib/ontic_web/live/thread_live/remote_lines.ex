@@ -46,14 +46,14 @@ defmodule OnticWeb.ThreadLive.RemoteLines do
   `entries` with the swarm on each call that began one, and the worker on each that started one
   which failed. A link that serves `only` one domain hears of none of the other.
   """
-  @spec with_started([map()], atom()) :: [map()]
+  @spec with_started([map()], Scope.reach()) :: [map()]
   def with_started(entries, only) do
     refs = for %{type: :worker_start, ticket_ref: ref} <- entries, do: ref
 
     failed =
       refs
       |> ThreadGuard.failed_starts()
-      |> Map.filter(fn {ref, _view} -> only in [nil, Scope.target_domain(:worker, ref)] end)
+      |> Map.filter(fn {ref, _view} -> Scope.member?(only, %{kind: :worker, id: ref}) end)
 
     Enum.map(entries, fn
       %{type: :worker_start, ticket_ref: ref} = entry when is_map_key(failed, ref) ->
@@ -62,7 +62,7 @@ defmodule OnticWeb.ThreadLive.RemoteLines do
       %{type: :swarm, swarm_id: id} = entry ->
         swarm = Swarms.get(id)
 
-        if swarm && only in [nil, swarm.domain],
+        if swarm && RemoteSwarm.of_domain?(swarm, only),
           do: Map.merge(entry, %{swarm: swarm, card: RemoteSwarm.json(id, only)}),
           else: entry
 
@@ -72,7 +72,7 @@ defmodule OnticWeb.ThreadLive.RemoteLines do
   end
 
   @doc "The lines of the calls `starts` in a live session, and the workers that have not failed."
-  @spec settle([map()], atom()) :: {[map()], [map()]}
+  @spec settle([map()], Scope.reach()) :: {[map()], [map()]}
   def settle([], _only), do: {[], []}
 
   def settle(starts, only) do

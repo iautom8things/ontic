@@ -32,9 +32,10 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
   What the card of the swarm `id` shows now, as JSON, or nil for one that was deleted.
 
   Of a member that a link for `only` may not know (`closed/2`) it has the handle and the state
-  alone, and no newest post that this member wrote.
+  alone, and no newest post that this member wrote. A link that the owner opened the project to
+  does not hear of a home on a third machine either.
   """
-  @spec json(String.t(), atom()) :: map() | nil
+  @spec json(String.t(), Scope.reach()) :: map() | nil
   def json(id, only) do
     with %{} = view <- Swarm.view(id) do
       closed = closed(view, only)
@@ -46,22 +47,33 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
         "status" => view.status,
         "members" => for(m <- view.members, do: member_json(m, m.handle in closed)),
         "newest" => newest && newest_json(newest),
-        "home" => view.home && %{"machine" => view.home.machine, "thread" => view.home.thread}
+        "home" =>
+          if(view.home && not match?({:opened, _only}, only),
+            do: %{"machine" => view.home.machine, "thread" => view.home.thread}
+          )
       }
     end
   end
 
   @doc "The `json/2` of the swarm that `thread` coordinates now or did last, or nil."
-  @spec of_thread(Thread.t(), atom()) :: map() | nil
+  @spec of_thread(Thread.t(), Scope.reach()) :: map() | nil
   def of_thread(thread, only) do
     with {_type, _id} = target <- ThreadGuard.watch_target(thread),
          %{} = swarm <- Swarms.of_coordinator(target),
-         true <- only in [nil, swarm.domain] do
+         true <- of_domain?(swarm, only) do
       json(swarm.id, only)
     else
       _none -> nil
     end
   end
+
+  @doc """
+  Whether a link that reads by `reach` may know of `swarm`. One that the coordinator of an opened
+  thread leads goes along with that thread.
+  """
+  @spec of_domain?(map(), Scope.reach()) :: boolean()
+  def of_domain?(_swarm, {:opened, _only}), do: true
+  def of_domain?(swarm, only), do: only in [nil, swarm.domain]
 
   defp member_json(m, true), do: %{"handle" => m.handle, "presence" => m.presence}
 
@@ -81,9 +93,12 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
   one whose checkout a project of it has, and one on a machine that does not serve `only`. A
   swarm checks this as they join, and a project or a link can change after that.
   """
-  @spec closed(Swarm.t(), atom()) :: [String.t()]
+  @spec closed(Swarm.t(), Scope.reach()) :: [String.t()]
   def closed(_view, nil), do: []
   def closed(view, only), do: for(m <- view.members, not open?(m, only), do: m.handle)
+
+  # What project it works in is known on its own machine alone.
+  defp open?(%{machine: "" <> _}, {:opened, _only}), do: false
 
   defp open?(%{machine: "" <> _ = machine}, only) do
     case Fleet.Outbox.pull_policy(machine) do
@@ -97,7 +112,7 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
 
   defp open?(%{ref: ref}, only) do
     root = with %{worktree: root} <- Workers.get(ref), do: root
-    Scope.target_domain(:worker, ref) == only and (root == nil or Scope.folder?(only, root))
+    Scope.member?(only, %{kind: :worker, id: ref}) and (root == nil or Scope.folder?(only, root))
   end
 
   # A member can have the handle "owner", so who wrote a post is not told by a word alone.
@@ -112,7 +127,7 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
   `before` or `after` the post those name. Nil when it coordinates none by that id that a link
   for `only` may know.
   """
-  @spec board_json(Thread.t(), String.t(), map(), atom()) :: map() | nil
+  @spec board_json(Thread.t(), String.t(), map(), Scope.reach()) :: map() | nil
   def board_json(thread, id, params, only) do
     with %{id: id} <- of(thread, id, only), %{} = view <- Swarm.view(id) do
       closed = closed(view, only)
@@ -132,7 +147,7 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
     with {:ok, id} <- UUID.cast_text(id),
          {_type, _id} = target <- ThreadGuard.watch_target(thread),
          %{} = swarm <- Swarms.get(id),
-         true <- only in [nil, swarm.domain] and Swarms.coordinates?(target, id) do
+         true <- of_domain?(swarm, only) and Swarms.coordinates?(target, id) do
       swarm
     else
       _none -> nil
@@ -159,7 +174,7 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
   end
 
   @doc "What the members changed and the pictures they made, as `board_json/4` finds the swarm."
-  @spec found_json(Thread.t(), String.t(), atom()) :: map() | nil
+  @spec found_json(Thread.t(), String.t(), Scope.reach()) :: map() | nil
   def found_json(thread, id, only) do
     with %{id: id} <- of(thread, id, only), %{} = view <- Swarm.view(id) do
       closed = closed(view, only)
@@ -197,7 +212,7 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
   defp image_json(image), do: Map.take(image, ~w(kind id name mime width height machine)a)
 
   @doc "The lines of a file that a member changed, or `words` that say why they do not show."
-  @spec lines_json(Thread.t(), String.t(), map(), atom()) :: map() | nil
+  @spec lines_json(Thread.t(), String.t(), map(), Scope.reach()) :: map() | nil
   def lines_json(thread, id, %{"by" => "" <> _ = by, "path" => "" <> _ = path}, only) do
     with %{id: id} <- of(thread, id, only),
          %{} = view <- Swarm.view(id),
@@ -223,7 +238,7 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
   The page there may be older than the swarm, so only a running one stops. A link for one
   domain wakes, stops and deletes nothing of a member that it may not know (`closed/2`).
   """
-  @spec act(Thread.t(), String.t(), map(), atom()) ::
+  @spec act(Thread.t(), String.t(), map(), Scope.reach()) ::
           {:ok, map()} | {:error, String.t()} | :unknown
   def act(thread, does, %{"id" => id} = params, only) when does in ~w(post stop delete) do
     with %{} = swarm <- of(thread, id, only),
@@ -275,7 +290,7 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
     do: for(%{"swarm" => %{"id" => id}} = entry <- entries, into: %{}, do: {id, entry})
 
   @doc "The `cards/1` as they are now for a link that serves `only`, those of deleted swarms as nil."
-  @spec again(%{String.t() => map()}, atom()) :: %{String.t() => map() | nil}
+  @spec again(%{String.t() => map()}, Scope.reach()) :: %{String.t() => map() | nil}
   def again(cards, only) do
     Map.new(cards, fn {id, entry} ->
       json = json(id, only)

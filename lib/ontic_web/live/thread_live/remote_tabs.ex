@@ -140,7 +140,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
   @doc "What tab `name` of `thread` holds for a machine that may see `focus`. An opened thread has its Ledger alone."
   @spec json(Thread.t(), String.t(), seen()) :: map()
   def json(%Thread{} = thread, "ledger", {:opened, only}) do
-    {guard, ledger} = opened(thread, only)
+    {guard, _workers, ledger} = opened(thread, only)
 
     %{
       "guard" => guard && guard_json(guard, :all),
@@ -182,14 +182,17 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
   agent is. Only of what a machine that may see `focus` reads. Its helpers come with `live`.
   """
   @spec counts(Thread.t(), seen()) :: map()
-  def counts(%Thread{} = thread, {:opened, only}) do
-    {guard, ledger} = opened(thread, only)
+  def counts(%Thread{} = thread, {:opened, only} = reach) do
+    {guard, workers, ledger} = opened(thread, only)
+    workers = for %{worker: one} = view <- workers, ThreadGuard.active_worker?(view), do: one
     {waiting, failed} = if ledger, do: ledger_counts(ledger, :all), else: {0, 0}
 
     %{
+      "active" => length(Scope.known(:worker, workers, reach)) + active_flows(thread, reach),
       "waiting" => waiting,
       "failed" => failed + if(guard, do: failed_guards(guard, :all), else: 0),
-      "guard" => guard && line_json(guard, :all)
+      "guard" => guard && line_json(guard, :all),
+      "preview" => RemotePreview.json(thread, reach)
     }
   end
 
@@ -197,8 +200,6 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
     only = if focus in [:work, :personal], do: focus
     seen = own_project(thread, focus)
     {guard, workers, ledger} = ThreadGuard.load_all(seen, focus)
-    flows = ThreadGuard.thread_flows(thread, session_id: Runtime.lookup(thread.key))
-    active = Ontic.Flows.Run.active_statuses()
 
     working =
       Enum.count(
@@ -210,7 +211,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
     {waiting, failed} = if ledger, do: ledger_counts(ledger, focus), else: {0, 0}
 
     %{
-      "active" => working + Enum.count(flows, &(&1.status in active and Scope.flow?(only, &1))),
+      "active" => working + active_flows(thread, only),
       "waiting" => waiting,
       "failed" => failed + if(guard, do: failed_guards(guard, focus), else: 0),
       "guard" => guard && line_json(guard, focus),
@@ -219,13 +220,21 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
     }
   end
 
+  defp active_flows(thread, reach) do
+    active = Ontic.Flows.Run.active_statuses()
+
+    thread
+    |> ThreadGuard.thread_flows(session_id: Runtime.lookup(thread.key))
+    |> Enum.count(&(&1.status in active and Scope.flow?(reach, &1)))
+  end
+
   # The guards and the Ledger of a thread in an opened project, without a row that is of a closed
-  # one too, and with counts of what is left.
+  # one too, and with counts of what is left. Its workers come as they are.
   defp opened(thread, only) do
-    {guard, _workers, ledger} = ThreadGuard.load_all(thread, :all)
+    {guard, workers, ledger} = ThreadGuard.load_all(thread, :all)
     shared = Shared.with_link(only)
 
-    {guard && opened_guard(guard, thread, shared, only),
+    {guard && opened_guard(guard, thread, shared, only), workers,
      ledger && opened_ledger(ledger, thread, shared, only)}
   end
 

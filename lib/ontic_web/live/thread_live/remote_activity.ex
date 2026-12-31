@@ -294,7 +294,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   (ontic.web.threads.req.stop_what_it_started). A link that serves `only` one domain hears of
   no other.
   """
-  @spec running(String.t() | nil, atom()) :: [String.t()]
+  @spec running(String.t() | nil, Scope.reach()) :: [String.t()]
   def running(nil, _only), do: []
 
   def running(id, only),
@@ -308,7 +308,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   Stops what `running/2` names, or with `kind` "helper" its helpers and what those started, and
   nothing that the link may not know of. Answers how many stopped and what still runs.
   """
-  @spec stop_started(String.t() | nil, term(), atom()) :: map()
+  @spec stop_started(String.t() | nil, term(), Scope.reach()) :: map()
   def stop_started(nil, _kind, _only), do: %{"stopped" => 0, "started" => []}
 
   def stop_started(id, kind, only) do

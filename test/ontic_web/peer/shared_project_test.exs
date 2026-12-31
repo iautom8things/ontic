@@ -24,6 +24,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     Threads
   }
 
+  alias Ontic.Swarms.{Member, Post, Swarm}
   alias Ontic.Worktrees.Diff
   alias OnticWeb.AgentRouter
 
@@ -213,8 +214,11 @@ defmodule OnticWeb.Peer.SharedProjectTest do
             ~w(thread_activity thread_call thread_work thread_lineage thread_info thread_turn)a,
           do: {OperatorController, action}
 
-    steps = [{ThreadTabsController, :compaction}, {ThreadFilesController, :marks} | steps]
-    steps = [{ThreadTabsController, :ledger} | steps]
+    tabs =
+      for action <- ~w(ledger compaction swarm swarm_found swarm_lines preview)a,
+          do: {ThreadTabsController, action}
+
+    steps = [{ThreadFilesController, :marks} | tabs ++ steps]
 
     acts =
       for action <- ~w(thread_permission thread_switch thread_end)a,
@@ -263,7 +267,8 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     acts = ~w(read send_now take_back find unread inspector retry_list retry decide remember
               undo_saved side_ask side_close fresh refresh_models place place_pick projects
               attach_project rename suggest_name restore_name settle unsettle snooze wake archive
-              unarchive chat_settle chat_snooze something_new)
+              unarchive chat_settle chat_snooze started stop_started start_preview look_preview
+              stop_preview swarm_post swarm_stop swarm_delete something_new)
 
     path = thread_path(":slug", "/act/:act")
 
@@ -495,6 +500,76 @@ defmodule OnticWeb.Peer.SharedProjectTest do
                ["Digs the beds", "Measures the wall", "Paint"]
 
       refute answer.resp_body =~ "uill"
+    end
+
+    @tag spec: "ontic.web.threads.req.stop_what_it_started"
+    test "names what it started and still runs, none of it of a closed project", c do
+      live = &Ecto.Changeset.change(&1, status: :running, ended_at: nil)
+
+      for {title, project} <- [{"Measures", c.opened}, {"Quillfeather helper", c.closed}],
+          do: c |> helper!(title, project) |> live.() |> Repo.update!()
+
+      started = fn -> call(:post, thread_path(c.thread.id, "/act/started")) end
+      assert %{"started" => [_measures]} = json_response(started.(), 200)
+      refute started.().resp_body =~ "uill"
+
+      allow!(["work"], %{shared_projects: "files"})
+      assert started.().status == 403
+    end
+
+    @tag spec: "ontic.web.threads.req.linked_swarm_board"
+    test "reads and writes the board of its swarm, and a member of a closed project by handle alone",
+         c do
+      swarm = Repo.insert!(%Swarm{goal: "A better hedge", domain: :personal})
+      lead = %{handle: "lead", role: :coordinator, target_type: :thread, target_id: c.thread.id}
+      Repo.insert!(struct(Member, Map.put(lead, :swarm_id, swarm.id)))
+
+      for {handle, project, n} <- [{"digger", c.opened, 1}, {"quill", c.closed, 2}] do
+        worker = worker!(c, handle <> "-1", project, "Work of " <> handle)
+
+        member =
+          Repo.insert!(%Member{
+            swarm_id: swarm.id,
+            handle: handle,
+            role: :author,
+            target_type: :worker,
+            target_id: worker.ticket_ref
+          })
+
+        post = %{swarm_id: swarm.id, n: n, by: :member, member_id: member.id}
+        Repo.insert!(struct(Post, Map.put(post, :text, "Said by " <> handle)))
+      end
+
+      board = thread_path(c.thread.id, "/swarms/#{swarm.id}")
+      told = json_response(call(:get, board), 200)
+      assert [%{"text" => "Said by digger"}] = told["posts"]
+      members = Map.new(told["members"], &{&1["handle"], &1})
+      assert members["digger"]["title"] == "Work of digger"
+      assert members["quill"] |> Map.keys() |> Enum.sort() == ~w(handle presence)
+      assert call(:get, board <> "/found").status == 200
+
+      turn = json_response(call(:get, thread_path(c.thread.id, "/activity")), 200)
+      assert turn["swarm"]["id"] == swarm.id
+
+      post = fn to ->
+        body = %{
+          "id" => swarm.id,
+          "text" => "Go on",
+          "to" => to,
+          "message_id" => Ecto.UUID.generate()
+        }
+
+        call(:post, thread_path(c.thread.id, "/act/swarm_post"), body)
+      end
+
+      assert post.(["quill"]).status == 422
+      assert post.([]).status == 200
+      assert Repo.exists?(from p in Post, where: p.swarm_id == ^swarm.id and p.by == :owner)
+
+      other = thread!(c.closed, c.clerk, "Another plan")
+      assert call(:get, thread_path(other.id, "/swarms/#{swarm.id}")).status == 403
+      allow!(["work"], %{shared_projects: "files"})
+      assert call(:get, board).status == 403
     end
 
     test "Lineage asks about all helpers and flows at once, however many they are", c do
@@ -1073,6 +1148,19 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     refute Page.opened_json("status", page) |> inspect() =~ ~r/secret|run_free/
     assert Page.opened_json("usage", %{"profile" => "work"}) == nil
     assert Page.opened_json("later", %{}) == nil
+
+    # The card of a swarm that the thread started goes along with the steps of a turn alone.
+    card = %{"id" => "swarm-1", "type" => "system", "text" => "Started", "inner" => true}
+    card = Map.merge(card, %{"swarm" => %{"id" => "s"}, "secret" => 1})
+
+    entries =
+      &Page.opened_json("entries", %{"entries" => [card], "live" => nil}, [], &1)["entries"]
+
+    assert entries.(:files) == []
+    assert entries.(:full) == [Map.delete(card, "secret")]
+    counts = %{"active" => 1, "preview" => "ready", "autonomy" => %{}, "waiting" => 2}
+    assert Page.opened_json("counts", counts, [], :full) == Map.delete(counts, "autonomy")
+    assert Page.opened_json("counts", counts, [], :files) == nil
   end
 
   test "a file that stays here is named with where it opens, never a broken picture" do
