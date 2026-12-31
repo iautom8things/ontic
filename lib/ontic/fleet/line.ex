@@ -15,7 +15,8 @@ defmodule Ontic.Fleet.Line do
   link is on, agents of the asking machine may ask here, and the link serves the domain.
 
   The reader of a stream says which kinds it answers (`?asks=`). An older Ontic says none,
-  so it is never asked and nobody waits for it.
+  so it is never asked and nobody waits for it. The reader also names its Operator
+  (`?operator=`), as nothing reads the snapshot of a machine that only connects here.
 
   Agents' tools reach this module, so it names no part of the fleet that holds the operator
   key (ontic.tools.agent_key_only).
@@ -61,11 +62,14 @@ defmodule Ontic.Fleet.Line do
 
   ## The machine that asks
 
-  @doc "Notes that this process writes the event stream of `peer`, which answers `kinds`."
-  @spec open(String.t(), [kind()]) :: :ok
-  def open(peer, kinds) do
-    {:ok, _} =
-      Registry.register(@registry, stream_key(peer, self()), {System.monotonic_time(), kinds})
+  @doc """
+  Notes that this process writes the event stream of `peer`, which answers `kinds` and has
+  its Operator at `operator`, or named none.
+  """
+  @spec open(String.t(), [kind()], String.t() | nil) :: :ok
+  def open(peer, kinds, operator \\ nil) do
+    said = %{at: System.monotonic_time(), kinds: kinds, operator: operator}
+    {:ok, _} = Registry.register(@registry, stream_key(peer, self()), said)
 
     :ok
   end
@@ -81,8 +85,12 @@ defmodule Ontic.Fleet.Line do
   @doc "Whether `peer` answers `kind` on its open stream, or nil without one."
   @spec answers?(String.t(), kind()) :: boolean() | nil
   def answers?(peer, kind) do
-    with {_stream, kinds} <- newest(peer), do: kind in kinds
+    with {_stream, %{kinds: kinds}} <- newest(peer), do: kind in kinds
   end
+
+  @doc "The Operator's slug that `peer` named when it opened its stream, or nil."
+  @spec operator(String.t()) :: String.t() | nil
+  def operator(peer), do: with({_stream, %{operator: slug}} <- newest(peer), do: slug)
 
   @doc """
   Asks `peer` and waits at most `wait_ms`. Answers the status and body its agent route would
@@ -99,7 +107,7 @@ defmodule Ontic.Fleet.Line do
       nil ->
         {:error, :offline}
 
-      {stream, kinds} ->
+      {stream, %{kinds: kinds}} ->
         cond do
           kind not in kinds ->
             {:error, :outdated}
@@ -156,10 +164,10 @@ defmodule Ontic.Fleet.Line do
   defp newest(peer) do
     @registry
     |> Registry.select([{{stream_key(peer, :"$1"), :_, :"$2"}, [], [{{:"$2", :"$1"}}]}])
-    |> Enum.max_by(fn {{at, _kinds}, _pid} -> at end, fn -> nil end)
+    |> Enum.max_by(fn {said, _pid} -> said.at end, fn -> nil end)
     |> case do
       nil -> nil
-      {{_at, kinds}, pid} -> {pid, kinds}
+      {said, pid} -> {pid, said}
     end
   end
 

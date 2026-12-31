@@ -532,17 +532,29 @@ defmodule Ontic.Fleet.Peer do
 
   defp start_listener(state) do
     req = request(state, :stream)
+    operator = operator_here(state.name)
     owner = self()
     gen = state.gen
     callers = [owner | Process.get(:"$callers", [])]
 
     spawn_link(fn ->
       Process.put(:"$callers", callers)
-      listen(req, owner, gen)
+      listen(req, owner, gen, operator)
     end)
   end
 
-  defp listen(req, owner, gen) do
+  # The address of the Operator here, for a machine that cannot read the snapshot. Without a
+  # database the stream opens all the same.
+  defp operator_here(name) do
+    if Ontic.Instances.may_write_here?(name),
+      do: name |> Ontic.Instances.only_domain() |> Ontic.Messages.operator_for()
+  rescue
+    error ->
+      Logger.warning("Could not tell #{name} of the Operator here: #{inspect(error)}")
+      nil
+  end
+
+  defp listen(req, owner, gen, operator) do
     into = fn {:data, data}, acc ->
       send(owner, {:fleet_stream, gen, data})
       {:cont, acc}
@@ -552,7 +564,7 @@ defmodule Ontic.Fleet.Peer do
 
     opts = [
       url: "/peer/v1/events",
-      params: [asks: Enum.join(Line.kinds(), ","), load: 1],
+      params: [asks: Enum.join(Line.kinds(), ","), load: 1, operator: operator],
       into: into,
       receive_timeout: silent_ms
     ]

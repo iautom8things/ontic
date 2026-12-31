@@ -60,18 +60,25 @@ defmodule Ontic.Fleet.LineTest do
 
   defp connects!, do: entry!(%{"enabled" => false, "they_connect" => true, "ssh_target" => nil})
 
-  defp connect! do
+  # With `snapshot: false` nothing here reads annex's snapshot, as on a machine that annex
+  # only connects to.
+  defp connect!(opts \\ []) do
     test = self()
 
     Req.Test.stub(Ontic.Req, fn conn ->
       conn = Plug.Conn.put_req_header(conn, "x-ontic-peer", "annex")
       send(test, {:called, conn.method, conn.request_path})
 
-      if conn.request_path == "/peer/v1/events" do
-        {owner, gen} = conn.private.req_private.ontic_fleet
-        endpoint(FleetStreamAdapter.wrap(conn, owner, gen))
-      else
-        endpoint(conn)
+      cond do
+        conn.request_path == "/peer/v1/events" ->
+          {owner, gen} = conn.private.req_private.ontic_fleet
+          endpoint(FleetStreamAdapter.wrap(conn, owner, gen))
+
+        conn.request_path == "/peer/v1/snapshot" and opts[:snapshot] == false ->
+          Plug.Conn.send_resp(conn, 503, "")
+
+        true ->
+          endpoint(conn)
       end
     end)
 
@@ -121,6 +128,39 @@ defmodule Ontic.Fleet.LineTest do
     assert {:error, missing} = ask(:get, "/sessions/" <> Ecto.UUID.generate())
     assert missing =~ "No session has the id"
     assert ask(:get, "/sessions/nope", %{}, open_only: true) == ask(:get, "/sessions/nope")
+  end
+
+  @tag spec: ["ontic.platform.open_line", "ontic.tools.operator_address"]
+  test "a machine that only connects here names its Operator when a message gets there", %{s: s} do
+    pm = ToolsHelpers.session!(s.pm, domain: :work)
+
+    named = fn ->
+      {:ok, %{instances: rows}} =
+        pm |> Context.for_session() |> Ontic.Tools.call("status.instances", %{})
+
+      Enum.find(rows, &(&1.name == "annex"))[:operator]
+    end
+
+    reconnect = fn ->
+      stop_supervised!({Peer, "annex"})
+      assert eventually(fn -> not Line.open?("annex") end)
+      connect!(snapshot: false)
+    end
+
+    # Its Operator is personal and the link serves work, so it says nothing.
+    connect!(snapshot: false)
+    assert named.() == nil
+
+    agent = Ontic.Agents.get("operator")
+    ToolsHelpers.put_env(Instances.Config, name: "homebox", domains: [:work], seed_set: :work)
+    {:ok, _} = Ontic.Agents.update(:owner, agent, %{profile: "work"}, agent.version)
+    reconnect.()
+    assert named.() == "annex/operator"
+
+    # Agents here may not write there.
+    entry!(%{"may_write_here" => false})
+    reconnect.()
+    assert named.() == nil
   end
 
   @tag spec: ["ontic.platform.open_line", "ontic.web.shell.req.linked_tickets"]

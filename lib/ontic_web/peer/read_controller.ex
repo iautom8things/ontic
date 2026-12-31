@@ -34,7 +34,8 @@ defmodule OnticWeb.Peer.ReadController do
       `outbox` at once when an agent
       here queues a message for the reading machine
       (`Ontic.Fleet.Outbox`), `ask` with a question for the reading machine
-      when it named the kind in `?asks=` (`Ontic.Fleet.Line`), `database` when
+      when it named the kind in `?asks=` (`Ontic.Fleet.Line`, which also keeps
+      the reader's `?operator=`), `database` when
       this machine's database is gone or back (`Ontic.Repo.Watch`), and a comment
       heartbeat every 15 s. It
       never listens on `fleet`, so a peer's own updates never come back
@@ -1557,7 +1558,7 @@ defmodule OnticWeb.Peer.ReadController do
         peer = conn.assigns.peer_name
         heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
         retry = unless gone, do: schedule_outbox_retry(nil, Outbox.next_retry_at(peer))
-        :ok = Line.open(peer, asks(params["asks"]))
+        :ok = Line.open(peer, asks(params["asks"]), params["operator"])
         stream_changed(peer)
 
         conn =

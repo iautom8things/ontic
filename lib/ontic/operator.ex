@@ -18,7 +18,7 @@ defmodule Ontic.Operator do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Agents.{Agent, Version}
-  alias Ontic.Fleet.Store
+  alias Ontic.Fleet.{Line, Store}
   alias Ontic.Repo
   alias Ontic.Sessions.Session
 
@@ -113,7 +113,8 @@ defmodule Ontic.Operator do
 
   @doc """
   How `messages.send` takes the Operator, here or on the linked `machine`, or nil where there
-  is none. A linked machine says it in its snapshot only when a message over that link gets to it.
+  is none. A linked machine says it only when a message over that link gets to it: in its
+  snapshot, or on the stream it opened when it only connects here (`Ontic.Fleet.Line`).
   """
   @spec handle(String.t() | nil) :: String.t() | nil
   def handle(machine \\ nil)
@@ -126,13 +127,13 @@ defmodule Ontic.Operator do
   end
 
   def handle(machine) do
-    case Store.get(machine) do
-      %{snapshot: %{"capabilities" => %{"operator" => slug}}} when slug in [@slug, @old_slug] ->
-        machine <> "/" <> slug
+    slug =
+      case Store.get(machine) do
+        %{snapshot: %{"capabilities" => said}} -> said["operator"]
+        _no_snapshot -> Line.operator(machine)
+      end
 
-      _none ->
-        nil
-    end
+    if slug in [@slug, @old_slug], do: machine <> "/" <> slug
   end
 
   @doc "Where the Operator's thread lives."
