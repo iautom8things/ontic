@@ -194,9 +194,10 @@ defmodule Ontic.Fleet.PeerTest do
   end
 
   @tag spec: "ontic.platform.fleet_peer"
-  test "it tells the pages when artifacts there changed, and after each time its stream opens", %{
-    name: name
-  } do
+  test "it tells the pages when artifacts or tickets there changed, and after each time its stream opens",
+       %{
+         name: name
+       } do
     FleetStub.peer!(name)
     test = self()
 
@@ -206,14 +207,22 @@ defmodule Ontic.Fleet.PeerTest do
     end)
 
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Peer.artifacts_topic())
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Peer.tickets_topic())
     pid = start!(name)
     assert_receive {:events_opened, gen}
     assert_receive {:linked_artifacts_changed, ^name}
+    assert_receive {:linked_tickets_changed, ^name}
     assert %{status: :online} = Store.get(name)
     assert_receive :snapshot_read
 
     send(pid, {:fleet_stream, gen, "event: artifacts\ndata: {}\n\n"})
     assert_receive {:linked_artifacts_changed, ^name}
+    refute_received :snapshot_read
+    refute_received {:linked_artifacts_changed, _}
+    refute_received {:linked_tickets_changed, _}
+
+    send(pid, {:fleet_stream, gen, "event: tickets\ndata: {}\n\n"})
+    assert_receive {:linked_tickets_changed, ^name}
     refute_received :snapshot_read
     refute_received {:linked_artifacts_changed, _}
   end

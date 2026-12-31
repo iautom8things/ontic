@@ -16,7 +16,8 @@ defmodule Ontic.Fleet.Protocol do
   # {number, name, what came with it}
   @steps [
     {1, :one_number, "The number itself, and all that a capability told before it."},
-    {2, :card_files, "A file that a card names without a copy is copied when it is opened."}
+    {2, :card_files, "A file that a card names without a copy is copied when it is opened."},
+    {3, :tickets_event, "Its event stream says when a ticket or a board there changed."}
   ]
 
   @version @steps |> List.last() |> elem(0)

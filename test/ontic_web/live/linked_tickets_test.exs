@@ -220,6 +220,52 @@ defmodule OnticWeb.LinkedTicketsTest do
   end
 
   @tag spec: "ontic.web.shell.req.linked_tickets"
+  test "a machine that says when its tickets change is asked only then", %{conn: conn} do
+    asks_again(conn, %{"protocol_version" => 3}, 0)
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_tickets"
+  test "an older Ontic does not say so and is asked every 30 seconds", %{conn: conn} do
+    asks_again(conn, %{"protocol_version" => 2}, 1)
+  end
+
+  defp asks_again(conn, snapshot, polled) do
+    test = self()
+    snapshot = Map.put(snapshot, "capabilities", %{"tickets" => true})
+
+    FleetStub.online!("cedar", snapshot, fn conn ->
+      conn = Plug.Conn.fetch_query_params(conn)
+      if conn.query_params["domain"] != "personal", do: send(test, {:asked, conn.request_path})
+      cedar(conn)
+    end)
+
+    for {path, what} <- [{"/tickets", ""}, {"/tickets/cedar--triage/tr-7", "/one"}] do
+      {:ok, view, _html} = live(conn, path)
+      render_async(view)
+      asked("/peer/v1/operator/tickets" <> what)
+
+      for {message, times} <- [
+            {:ask_linked_again, polled},
+            {{:linked_tickets_changed, "cedar"}, 1},
+            {{:linked_tickets_changed, "birch"}, 0}
+          ] do
+        send(view.pid, message)
+        render_async(view)
+        assert asked("/peer/v1/operator/tickets" <> what) == times
+      end
+    end
+  end
+
+  defp asked(path, times \\ 0) do
+    receive do
+      {:asked, ^path} -> asked(path, times + 1)
+      {:asked, _other} -> asked(path, times)
+    after
+      0 -> times
+    end
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_tickets"
   test "a linked ticket reads with its body and history and offers no change", %{conn: conn} do
     online!(%{"tickets" => true})
 

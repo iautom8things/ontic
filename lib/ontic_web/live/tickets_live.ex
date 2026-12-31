@@ -8,13 +8,14 @@ defmodule OnticWeb.TicketsLive do
 
   alias Ontic.{Bw, Workers}
   alias Ontic.Bw.{Changes, Listing, Normalize, Store}
-  alias Ontic.Fleet.Tickets
+  alias Ontic.Fleet.{Peer, Protocol, Tickets}
   alias OnticWeb.Live.Shell
   alias Phoenix.LiveView.AsyncResult
 
   @page_size 50
   @coalesce_ms 300
-  # A linked machine says nothing when a ticket changes there, so an open page asks again.
+  # A machine on an older Ontic does not say when a ticket changes there, and one that gave no
+  # answer may give one now. An open page asks these again.
   @ask_again_ms to_timeout(second: 30)
   @linked_max 500
 
@@ -44,6 +45,7 @@ defmodule OnticWeb.TicketsLive do
       for topic <- ["bw", "bw:tickets", "workers", Workers.Server.topic()],
           do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic)
 
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Peer.tickets_topic())
       Process.send_after(self(), :ask_linked_again, @ask_again_ms)
     end
 
@@ -394,7 +396,19 @@ defmodule OnticWeb.TicketsLive do
 
   def handle_info(:ask_linked_again, socket) do
     Process.send_after(self(), :ask_linked_again, @ask_again_ms)
-    {:noreply, socket |> ask_linked_again() |> ask_linked_ticket()}
+    silent? = fn name -> not Protocol.knows?(Ontic.Fleet.Store.get(name), :tickets_event) end
+
+    {:noreply,
+     socket
+     |> ask_linked_again(fn name, page -> page.failed != nil or silent?.(name) end)
+     |> ask_linked_ticket(&(socket.assigns.detail == nil or silent?.(&1)))}
+  end
+
+  def handle_info({:linked_tickets_changed, name}, socket) do
+    {:noreply,
+     socket
+     |> ask_linked_again(fn machine, _page -> machine == name end)
+     |> ask_linked_ticket(&(&1 == name))}
   end
 
   def handle_info({:expire_ticket_toast, key}, socket),
@@ -886,15 +900,20 @@ defmodule OnticWeb.TicketsLive do
     if have < min(limit, page.total), do: ask_page(socket, key, have, limit - have), else: socket
   end
 
-  defp ask_linked_again(%{assigns: %{live_action: :index}} = socket) do
-    for {key, %{machine: %{way: way}, rows: rows}} <- socket.assigns.linked,
+  # Asks the machines again for what the page shows of them, or those that `which` picks.
+  defp ask_linked_again(socket, which \\ fn _machine, _page -> true end)
+
+  defp ask_linked_again(%{assigns: %{live_action: :index}} = socket, which) do
+    for {{name, _domain} = key, %{machine: %{way: way}, rows: rows} = page} <-
+          socket.assigns.linked,
         way in [:direct, :line],
+        which.(name, page),
         reduce: socket do
       socket -> ask_page(socket, key, 0, max(length(rows), @page_size))
     end
   end
 
-  defp ask_linked_again(socket), do: socket
+  defp ask_linked_again(socket, _which), do: socket
 
   defp ask_page(socket, {name, domain} = key, offset, limit) do
     %{filters: filters, boards: boards, linked: %{^key => %{machine: machine}}} =
@@ -984,6 +1003,11 @@ defmodule OnticWeb.TicketsLive do
       |> ask_linked_ticket()
     end
   end
+
+  defp ask_linked_ticket(%{assigns: %{source: {:linked, name, _, _}}} = socket, which),
+    do: if(which.(name), do: ask_linked_ticket(socket), else: socket)
+
+  defp ask_linked_ticket(socket, _which), do: socket
 
   defp ask_linked_ticket(%{assigns: %{source: {:linked, name, board, id} = source}} = socket) do
     case Enum.find(Tickets.machines(), &(&1.name == name)) do

@@ -39,7 +39,7 @@ defmodule OnticWeb.Peer.ReadController do
       machine's CPU load when its band changes or at most every 30 s,
       `outbox` at once when an agent
       here queues a message for the reading machine
-      (`Ontic.Fleet.Outbox`), `ask` with a question for the reading machine
+      (`Ontic.Fleet.Outbox`), `artifacts` and `tickets` when some here changed, `ask` with a question for the reading machine
       when it named the kind in `?asks=` (`Ontic.Fleet.Line`, which also keeps
       the reader's `?operator=`), `database` when
       this machine's database is gone or back (`Ontic.Repo.Watch`), and a comment
@@ -88,6 +88,8 @@ defmodule OnticWeb.Peer.ReadController do
 
   @coalesce_ms 200
   @artifacts_ms 500
+  # An agent that files tickets changes many in a row, and a page there reads the list for each.
+  @tickets_ms 2_000
   @heartbeat_ms to_timeout(second: 15)
   @load_ms to_timeout(second: 30)
   # It can travel inside another header (`Ontic.Fleet.LineRequest`), which holds 10 KB in Base64. A
@@ -1933,6 +1935,8 @@ defmodule OnticWeb.Peer.ReadController do
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Outbox.topic())
     Phoenix.PubSub.subscribe(Ontic.PubSub, Watch.topic())
     Phoenix.PubSub.subscribe(Ontic.PubSub, "nodes:global")
+    # No local topic either, as the snapshot holds no ticket.
+    Phoenix.PubSub.subscribe(Ontic.PubSub, "bw:tickets")
     # No local topic, or every reading would make each shared snapshot build again.
     if params["load"] == "1", do: Phoenix.PubSub.subscribe(Ontic.PubSub, HostTelemetry.topic())
 
@@ -1976,6 +1980,7 @@ defmodule OnticWeb.Peer.ReadController do
             # Whether the next `invalidate` tells of nothing but these.
             step?: false,
             artifacts: nil,
+            tickets: nil,
             facts: nil
           })
 
@@ -2070,6 +2075,16 @@ defmodule OnticWeb.Peer.ReadController do
       :peer_artifacts ->
         send_event(conn, "event: artifacts\ndata: {}\n\n", %{timers | artifacts: nil})
 
+      # A ticket or a board here changed. As with artifacts, the event names none.
+      :peer_tickets ->
+        send_event(conn, "event: tickets\ndata: {}\n\n", %{timers | tickets: nil})
+
+      {:bw_tickets_changed, _path, _ids, _sha} ->
+        stream(conn, queue_tickets(timers))
+
+      {:bw_board_state, _path, _state} ->
+        stream(conn, queue_tickets(timers))
+
       # Facts changed here or a page asked. The reading machine opened the link, so it runs the sync.
       :peer_facts ->
         send_event(conn, "event: facts\ndata: {}\n\n", %{timers | facts: nil})
@@ -2158,6 +2173,11 @@ defmodule OnticWeb.Peer.ReadController do
     do: %{timers | artifacts: Process.send_after(self(), :peer_artifacts, @artifacts_ms)}
 
   defp queue_artifacts(timers), do: timers
+
+  defp queue_tickets(%{tickets: nil} = timers),
+    do: %{timers | tickets: Process.send_after(self(), :peer_tickets, @tickets_ms)}
+
+  defp queue_tickets(timers), do: timers
 
   defp queue_facts(%{facts: nil} = timers),
     do: %{timers | facts: Process.send_after(self(), :peer_facts, FactSync.quiet_ms())}
