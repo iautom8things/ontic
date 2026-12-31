@@ -40,6 +40,7 @@ defmodule Ontic.Events.Slack do
   @in_turn 10
   @lively_for 86_400_000_000
   @list_again 600_000_000
+  @edited "message.edited"
   @told [nil, "bot_message", "file_share", "me_message", "thread_broadcast"]
 
   # Slack counts as work, as Jira does (ontic.domains.req.jira_work_only).
@@ -57,16 +58,22 @@ defmodule Ontic.Events.Slack do
   def fields, do: ~w(kinds resources subjects actors text_any)
 
   @impl true
-  def kinds, do: ~w(message.created reply.created)
+  def kinds, do: ~w(message.created reply.created) ++ asked_kinds()
+
+  # Many people correct what they just wrote, so that wakes only who asked for it.
+  @impl true
+  def asked_kinds, do: [@edited]
 
   @impl true
   def kind_words("message.created"), do: "new message"
   def kind_words("reply.created"), do: "reply in a thread"
+  def kind_words(@edited), do: "edited message"
   def kind_words(_kind), do: nil
 
   @impl true
   def places_help,
-    do: "Name at least one channel. A message you send with a file may not wake the agent."
+    do:
+      "Name at least one channel. A message you send with a file may not wake the agent. In a thread that began before the newest 200 messages, replies are heard for 7 days after its last one, in the 25 latest of a channel. Edits are heard for the newest 200 messages, not for replies."
 
   @impl true
   def resources(account), do: member_of(account, [], nil)
@@ -235,6 +242,8 @@ defmodule Ontic.Events.Slack do
         "since" => cursor["since"] || %{},
         "newest" => %{},
         "threads" => cursor["threads"] || %{},
+        "edits" => cursor["edits"] || %{},
+        "edited" => Enum.any?(wanted, &(@edited in (&1["kinds"] || []))),
         "direct" => direct,
         "queue" =>
           for(
@@ -287,6 +296,7 @@ defmodule Ontic.Events.Slack do
     cursor
     |> Map.delete("direct")
     |> Map.update("since", %{}, &Map.take(&1, named))
+    |> Map.update("edits", %{}, &Map.take(&1, named))
     |> Map.update("queue", [], fn queue -> Enum.reject(queue, & &1["from"]) end)
   end
 
@@ -361,7 +371,8 @@ defmodule Ontic.Events.Slack do
     floor = floor(cursor, now)
     new = Enum.filter(messages, &(us(&1["ts"]) > floor))
     told = Enum.filter(new, &(&1["subtype"] in @told))
-    {own, others} = Enum.split_with(told, &own_post?(&1, cursor["me"]))
+    edited = edited(cursor, now, messages)
+    {own, others} = Enum.split_with(told ++ edited, &own_post?(&1, cursor["me"]))
     authors = for %{"user" => user} when is_binary(user) <- others, uniq: true, do: user
 
     case authors -- Map.keys(cursor["people"]) do
@@ -369,7 +380,7 @@ defmodule Ontic.Events.Slack do
         people = cursor["people"]
         echoes = for post <- own, do: post |> event(account, now, people) |> Map.put(:echo?, true)
         events = echoes ++ Enum.map(others, &event(&1, account, now, people))
-        {older, cursor} = follow(cursor, now, messages)
+        {older, cursor} = cursor |> note_edits(now, messages) |> follow(now, messages)
         next = next(now, page, length(new) == length(messages))
         more = threads(now, messages, floor) ++ older ++ next
         {:ok, page(events, %{cursor | "queue" => more ++ tl(cursor["queue"])})}
@@ -378,6 +389,36 @@ defmodule Ontic.Events.Slack do
         learn(account, cursor, strangers)
     end
   end
+
+  # The messages on the newest page of a channel that an earlier read had and that were edited
+  # since. One that is new as well is told as it reads now.
+  defp edited(%{"edited" => true} = cursor, %{"in" => id} = now, messages) do
+    known = cursor["edits"][id]
+    since = us(cursor["since"][id])
+
+    if known && newest_page?(now) do
+      for %{"edited" => %{"ts" => <<_, _::binary>> = at}} = message <- messages,
+          us(at) > us(known) and us(message["ts"]) <= since and message["subtype"] in @told,
+          do: Map.put(message, "edited_at", at)
+    else
+      []
+    end
+  end
+
+  defp edited(_cursor, _now, _messages), do: []
+
+  # Slack's own times alone: the last edit or message on the page is what the next read has seen.
+  defp note_edits(cursor, %{"in" => id} = now, messages) do
+    if newest_page?(now) do
+      edits = cursor["edits"] || %{}
+      times = Enum.flat_map(messages, &[us(&1["ts"]), us(&1["edited"]["ts"])])
+      Map.put(cursor, "edits", Map.put(edits, id, ts(Enum.max([us(edits[id]) | times]))))
+    else
+      cursor
+    end
+  end
+
+  defp newest_page?(now), do: now["thread"] == nil and now["next"] == nil
 
   # Agents post with the owner's login, and must not wake themselves. Slack's apps mark what a
   # person typed there. Without that mark, or from an older mcpd, it counts as an agent's.
@@ -537,12 +578,25 @@ defmodule Ontic.Events.Slack do
         "since" => Map.take(since, ids ++ direct),
         "direct" => cursor["direct"],
         "threads" => Map.take(cursor["threads"], ids),
+        "edits" => Map.take(cursor["edits"] || %{}, ids ++ direct),
         "said" => said
       }
     }
   end
 
   ## Events
+
+  defp event(%{"edited_at" => at} = message, account, now, people) do
+    message
+    |> Map.delete("edited_at")
+    |> event(account, now, people)
+    |> Map.merge(%{
+      key: "message:#{now["in"]}:#{message["ts"]}:edited:#{at}",
+      at: DateTime.from_unix!(us(at), :microsecond),
+      kind: @edited,
+      asked_only?: true
+    })
+  end
 
   defp event(message, account, now, people) do
     %{"ts" => ts} = message

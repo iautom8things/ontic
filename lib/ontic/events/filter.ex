@@ -54,7 +54,10 @@ defmodule Ontic.Events.Filter do
 
   @doc "Whether `event` is one that `filter` wants."
   @spec match?(t(), Provider.event()) :: boolean()
-  def match?(filter, event), do: Enum.all?(filter, &holds?(&1, event))
+  def match?(filter, event) do
+    (event[:asked_only?] != true or is_map_key(filter, "kinds")) and
+      Enum.all?(filter, &holds?(&1, event))
+  end
 
   defp holds?({"text_any", words}, event) do
     text = fold(event[:text] || "")

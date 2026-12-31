@@ -248,6 +248,38 @@ defmodule Ontic.Events.SlackTest do
   end
 
   @tag spec: "ontic.events.slack"
+  test "an edit is told once, and only to who asked for edits", ctx do
+    first = message(at(0))
+    put!(messages: %{@release => [first, message(at(-60))]})
+    all = active!(ctx.session)
+
+    {:ok, edits} =
+      Events.subscribe(
+        ctx.target,
+        :owner,
+        wish(%{"resources" => ["release-ops"], "kinds" => ["message.edited"]})
+      )
+
+    :ok = Events.read(edits.source_id)
+    change = &%{"text" => &1, "edited" => %{"user" => "U0SAM", "ts" => ts(at(&2))}}
+    fixed = Map.merge(first, change.("fixed now", 300))
+    assert heard(edits, [fixed]) == [{"message.edited", 300}]
+    assert heard(all) == []
+    assert %{text: "fixed now", actor: "sam"} = Repo.get_by!(Record, kind: "message.edited")
+
+    # The same edit is known, also once Ontic has forgotten its key. One of a new message is no
+    # event of its own.
+    Repo.delete_all(Record)
+    new = Map.merge(message(at(400)), change.("typo gone", 420))
+    assert heard(edits, [new, fixed]) == []
+    assert heard(all) == [{"message.created", 400}]
+
+    again = Map.merge(first, change.("fixed twice", 500))
+    assert heard(edits, [new, again]) == [{"message.edited", 500}]
+    assert Events.choices(ctx.source).asked_kinds == ["message.edited"]
+  end
+
+  @tag spec: "ontic.events.slack"
   test "a subscription names its channels, by name or by Slack's link", ctx do
     ask = &Events.subscribe(ctx.session, wish(&1))
     assert ask.(%{}) == {:error, "Name the channels to listen to, such as release-ops."}

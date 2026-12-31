@@ -247,6 +247,7 @@ defmodule Ontic.Events do
   @spec choices(Source.t()) :: %{
           fields: [String.t()],
           kinds: [String.t()],
+          asked_kinds: [String.t()],
           resources: [String.t()],
           direct?: boolean(),
           places_help: String.t()
@@ -267,6 +268,7 @@ defmodule Ontic.Events do
     %{
       fields: provider.fields(),
       kinds: if(has?.(:kinds, 0), do: provider.kinds(), else: []),
+      asked_kinds: if(has?.(:asked_kinds, 0), do: provider.asked_kinds(), else: []),
       resources: resources,
       direct?: has_direct?(provider) and source.include_direct,
       places_help:
