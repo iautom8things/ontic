@@ -4,38 +4,46 @@ defmodule OnticWeb.Components.MergeSheet do
   the two stays, read what the merge does and merge. Below stand the things merged into this one
   before, each with Take back.
 
-  `/memory` opens it on the thing `node_id`. It sends `{:merge_sheet, :close}`,
-  `{:merge_sheet, {:merged, merge}}` with what `Ontic.Ontology.merge_nodes/3` answers, and
-  `{:merge_sheet, :taken_back}` to the page.
+  `/memory` opens it on the thing `node_id` of this machine or of a linked `machine`
+  (`OnticWeb.MemoryThings`). It sends `{:merge_sheet, :close}`, `{:merge_sheet, {:merged, merged}}`
+  with what `OnticWeb.MemoryThings.merge/4` answers, and `{:merge_sheet, :taken_back}` to the page.
   """
   use OnticWeb, :live_component
 
-  alias Ontic.Ontology
   alias Ontic.Ontology.Merging
+  alias OnticWeb.MemoryThings
 
   @impl Phoenix.LiveComponent
-  def update(%{node_id: id}, %{assigns: %{node_id: id}} = socket), do: {:ok, socket}
+  def mount(socket), do: {:ok, assign(socket, node_id: nil, machine: nil)}
 
-  def update(%{node_id: id}, socket) do
-    {:ok,
-     socket
-     |> assign(node_id: id, this: Merging.choice(id), words: "", other: nil, stays: nil)
-     |> assign(preview: nil, error: nil, before: Merging.merged_into(id))
-     |> find("")}
+  @impl Phoenix.LiveComponent
+  def update(%{node_id: id} = assigns, socket) do
+    machine = assigns[:machine]
+
+    if {id, machine} == {socket.assigns.node_id, socket.assigns.machine},
+      do: {:ok, socket},
+      else:
+        {:ok,
+         socket
+         |> assign(node_id: id, machine: machine, this: nil, found: nil, before: [], words: "")
+         |> assign(other: nil, stays: nil, preview: nil, error: nil, busy?: false)
+         |> find("")}
   end
 
   @impl Phoenix.LiveComponent
   def handle_event("close", _params, socket), do: {:noreply, tell(socket, :close)}
 
-  def handle_event("find", %{"words" => words}, socket), do: {:noreply, find(socket, words)}
+  def handle_event("find", %{"words" => words}, socket),
+    do: {:noreply, socket |> assign(error: nil) |> find(words)}
 
   def handle_event("pick", %{"id" => id}, %{assigns: %{this: this}} = socket) do
-    case Enum.find(socket.assigns.found, &(&1.id == id)) do
+    case Enum.find(socket.assigns.found || [], &(&1.id == id)) do
       nil ->
         {:noreply, find(socket, socket.assigns.words)}
 
       other ->
-        {stays, _goes} = Merging.order(this.id, id, Merging.own([this.id, id]))
+        own = for %{own?: true, id: id} <- [this, other], into: MapSet.new(), do: id
+        {stays, _goes} = Merging.order(this.id, id, own)
         {:noreply, socket |> assign(other: other, error: nil) |> stays(stays)}
     end
   end
@@ -47,57 +55,69 @@ defmodule OnticWeb.Components.MergeSheet do
       when id in [this.id, other.id],
       do: {:noreply, stays(socket, id)}
 
-  def handle_event("merge", _params, %{assigns: %{other: %{}}} = socket) do
+  # It sends the preview that it shows, so nothing else is merged.
+  def handle_event("merge", _params, %{assigns: %{preview: %{}, busy?: false}} = socket) do
+    %{machine: machine, preview: preview} = socket.assigns
     {stays, goes} = sides(socket.assigns)
 
-    case Ontology.merge_nodes(:owner, stays.id, goes.id) do
-      {:ok, merge} -> {:noreply, tell(socket, {:merged, merge})}
-      {:error, reason} -> {:noreply, assign(socket, error: refused(reason))}
-    end
+    {:noreply,
+     act(socket, :merge, fn -> MemoryThings.merge(machine, stays.id, goes.id, preview) end)}
   end
 
-  def handle_event("take-back", %{"id" => id}, socket) do
-    case Ontology.unmerge(:owner, id) do
-      {:ok, _merge} ->
-        {:noreply, tell(socket, :taken_back)}
-
-      {:error, _changed_or_gone} ->
-        {:noreply, assign(socket, error: too_late())}
-    end
+  def handle_event("take-back", %{"id" => id}, %{assigns: %{busy?: false}} = socket) do
+    machine = socket.assigns.machine
+    {:noreply, act(socket, :take_back, fn -> MemoryThings.take_back(machine, id) end)}
   end
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
-  @doc "Why a merge cannot be taken back any more, in words."
-  @spec too_late() :: String.t()
-  def too_late,
-    do: "Some of these facts changed after the merge, so it can no longer be taken back."
+  defp find(%{assigns: %{machine: machine, node_id: id}} = socket, words) do
+    socket
+    |> assign(words: words)
+    |> ask(:thing, fn -> MemoryThings.thing(machine, id, words) end)
+  end
 
-  defp find(%{assigns: %{this: nil}} = socket, words), do: assign(socket, words: words, found: [])
-
-  defp find(%{assigns: %{this: this}} = socket, words),
-    do: assign(socket, words: words, found: Merging.candidates(this.id, words))
-
-  defp stays(socket, id) do
-    socket = assign(socket, stays: id)
+  defp stays(%{assigns: %{machine: machine}} = socket, id) do
+    socket = assign(socket, stays: id, preview: nil)
     {stays, goes} = sides(socket.assigns)
-    assign(socket, preview: Merging.preview(stays.id, goes.id))
+    ask(socket, :preview, fn -> MemoryThings.preview(machine, stays.id, goes.id) end)
   end
 
   defp sides(%{this: this, other: other, stays: id}),
     do: if(id == this.id, do: {this, other}, else: {other, this})
 
+  # One tap goes out at a time, and none twice.
+  defp act(socket, name, ask), do: socket |> assign(busy?: true, error: nil) |> ask(name, ask)
+
+  # This machine answers at once. The page does not wait for another one.
+  defp ask(%{assigns: %{machine: nil}} = socket, name, ask), do: answered(socket, name, ask.())
+  defp ask(socket, name, ask), do: start_async(socket, name, ask)
+
+  @impl Phoenix.LiveComponent
+  def handle_async(name, {:ok, answer}, socket), do: {:noreply, answered(socket, name, answer)}
+
+  def handle_async(_name, {:exit, _reason}, socket),
+    do: {:noreply, assign(socket, busy?: false, error: "That did not work. Try again.")}
+
+  defp answered(socket, :thing, {:ok, thing}), do: assign(socket, thing)
+  defp answered(socket, :preview, {:ok, preview}), do: assign(socket, preview: preview)
+
+  defp answered(socket, :merge, {:ok, merged}),
+    do: socket |> assign(busy?: false) |> tell({:merged, merged})
+
+  defp answered(socket, :take_back, :ok),
+    do: socket |> assign(busy?: false) |> tell(:taken_back)
+
+  # What a merge would do now is read again, since it can be why this one was refused.
+  defp answered(socket, :merge, {:error, why}),
+    do: socket |> assign(busy?: false, error: why) |> stays(socket.assigns.stays)
+
+  defp answered(socket, _name, {:error, why}), do: assign(socket, busy?: false, error: why)
+
   defp tell(socket, what) do
     send(self(), {:merge_sheet, what})
     socket
   end
-
-  defp refused(:both_projects),
-    do: "Each one belongs to a project, so they stay apart. Archive one project first."
-
-  defp refused(:decision_changed), do: "Both hold a decision, so they stay apart."
-
-  defp refused(_reason), do: "One of them changed just now. Nothing was merged. Pick again."
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
@@ -130,7 +150,15 @@ defmodule OnticWeb.Components.MergeSheet do
         <div class="grid min-h-0 flex-1 content-start gap-5 overflow-y-auto overscroll-contain px-4 pt-4 pb-6">
           <.refusal :if={@error} id="merge-sheet-error">{@error}</.refusal>
 
-          <p :if={!@this} id="merge-sheet-gone" class="text-body-sm text-graphite">
+          <div
+            :if={!@found && !@error}
+            id="merge-loading"
+            class="flex items-center gap-2 py-8 text-body-sm text-graphite"
+          >
+            <.spinner size="sm" /> Asking {@machine}
+          </div>
+
+          <p :if={@found && !@this} id="merge-sheet-gone" class="text-body-sm text-graphite">
             This one is part of another one already.
           </p>
 
@@ -203,7 +231,7 @@ defmodule OnticWeb.Components.MergeSheet do
                 in_list
               />
             </.radio_list>
-            <ul id="merge-preview" class="grid gap-1.5 text-body-sm text-ink-2">
+            <ul :if={@preview} id="merge-preview" class="grid gap-1.5 text-body-sm text-ink-2">
               <li :for={line <- lines(@preview, sides(assigns))}>{line}</li>
             </ul>
           </form>
@@ -225,6 +253,7 @@ defmodule OnticWeb.Components.MergeSheet do
                   phx-value-id={one.id}
                   phx-target={@myself}
                   phx-disable-with="Taking back"
+                  disabled={@busy?}
                   aria-label={"Take back the merge of " <> one.name}
                 >
                   Take back
@@ -253,8 +282,9 @@ defmodule OnticWeb.Components.MergeSheet do
             form="merge-stays"
             intent={:primary}
             phx-disable-with="Merging"
+            disabled={@busy? or !@preview}
           >
-            Merge
+            {if @machine, do: "Merge on #{@machine}", else: "Merge"}
           </.button>
         </footer>
       </.sheet>

@@ -200,4 +200,69 @@ defmodule OnticWeb.Peer.MemoryControllerTest do
     assert json_response(kinds.(:post, "operator"), 200)["change"]
     assert Repo.reload!(kind).status == :approved
   end
+
+  @tag spec: "ontic.web.shell.req.linked_merge"
+  test "people and merges are for the owner's key alone, over a link with both domains", c do
+    [stays, goes] = for name <- ["Ada", "Bo"], do: person!(name, c.work)
+    seen = Ontic.Ontology.Merging.preview(stays.id, goes.id)
+    merge = %{ask: "merge", stays: stays.id, goes: goes.id, seen: seen}
+
+    asks = [
+      {:get, "/people", %{}},
+      {:get, "/thing", %{id: stays.id, words: "Bo"}},
+      {:get, "/merge", %{stays: stays.id, goes: goes.id}},
+      {:post, "/merge", merge},
+      {:post, "/merge", %{ask: "take_back", id: goes.id}}
+    ]
+
+    all = fn key ->
+      for {method, path, params} <- asks, do: ask(method, params, key, @path <> path)
+    end
+
+    for answer <- all.("agent_work"), do: assert(answer.status in [401, 403])
+
+    for domains <- [["work"], ["personal"], nil] do
+      link!(domains)
+
+      for answer <- all.("operator") do
+        assert answer.status in [403, 404]
+        refute answer.resp_body =~ ~r/ada|bo\b/i
+      end
+    end
+
+    # Nor does a list of facts say whose they are, or narrow to one thing.
+    link!(["work"])
+    page = %{"rows" => [row]} = listed(%{subject: stays.id})
+    refute Map.has_key?(page, "about") or Map.has_key?(row, "subject")
+    assert Repo.reload!(goes).merged_into_id == nil
+
+    link!(["work", "personal"])
+    [people, thing, preview, merged, back] = Enum.map(all.("operator"), &json_response(&1, 200))
+    names = Enum.map(people["people"], & &1["name"])
+    assert "Ada" in names and "Bo" in names
+    assert Enum.map(thing["found"], & &1["id"]) == [goes.id]
+    assert preview == Jason.decode!(Jason.encode!(seen))
+    assert merged["text"] == "Merged Bo into Ada."
+    assert back == %{}
+  end
+
+  test "a merge without two ids that stand is refused in words", c do
+    one = person!("Ada", c.work)
+
+    for params <- [
+          %{ask: "merge", stays: one.id, goes: "x", seen: %{}},
+          %{ask: "merge", stays: one.id, goes: Ecto.UUID.generate(), seen: %{}},
+          %{ask: "take_back", id: one.id},
+          %{}
+        ] do
+      answer = ask(:post, params, "operator", @path <> "/merge")
+      assert %{"error" => _why} = json_response(answer, 422)
+    end
+  end
+
+  defp person!(name, project) do
+    attrs = %{kind: "person", name: name, domain: project.domain, project_id: project.id}
+    {:ok, node} = Ontology.create_node(:owner, attrs)
+    node
+  end
 end
