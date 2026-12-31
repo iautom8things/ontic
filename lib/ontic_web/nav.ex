@@ -959,6 +959,23 @@ defmodule OnticWeb.Nav do
     crumbs(ProjectLive, :remote, params) ++ [%{label: "Archive", path: page <> "/archive"}]
   end
 
+  # The setup page of a linked machine that is open in the frame, under the settings there.
+  def crumbs(SetupPageLive, _action, %{"instance" => instance, "page" => page}) do
+    path = "/" <> Enum.join(page, "/")
+    there = "/instances/#{instance}/setup"
+
+    case Enum.find(@settings, &(&1.path == path and &1.key != :preferences)) do
+      nil ->
+        [place_crumb(:settings)]
+
+      %{label: label} ->
+        [
+          %{place_crumb(:settings) | path: there <> "/settings"},
+          %{label: label, path: there <> path}
+        ]
+    end
+  end
+
   def crumbs(ServicesLive, _action, _params),
     do: setting_crumbs(setting(:settings, "services"))
 

@@ -9,9 +9,9 @@ defmodule OnticWeb.ServicesLive do
   import OnticWeb.ShellComponents,
     only: [lamp: 1, page_head: 1, settings_page: 1, settings_section: 1]
 
-  alias Ontic.Events
+  alias Ontic.{Events, Instances}
   alias OnticWeb.Components.EventComponents
-  alias OnticWeb.{LinkedLogins, Nav}
+  alias OnticWeb.{LinkedLogins, Nav, Paths}
   alias Phoenix.LiveView.AsyncResult
 
   @impl Phoenix.LiveView
@@ -22,7 +22,8 @@ defmodule OnticWeb.ServicesLive do
         told: [],
         there: %{},
         taps: MapSet.new(),
-        refused: %{}
+        refused: %{},
+        framed?: Paths.framed?()
       )
 
     if connected?(socket), do: {:ok, read(socket)}, else: {:ok, socket}
@@ -35,6 +36,9 @@ defmodule OnticWeb.ServicesLive do
     |> assign_async(:services, fn -> {:ok, %{services: Events.services()}} end, reset: true)
     |> ask_there()
   end
+
+  # A frame shows no third machine.
+  defp ask_there(%{assigns: %{framed?: true}} = socket), do: socket
 
   # What each linked machine has, by name: its `services` and `told`, or in `note` why there are none.
   defp ask_there(socket) do
@@ -204,7 +208,10 @@ defmodule OnticWeb.ServicesLive do
       <.settings_page id="services-page" active={@nav_active} tab="services">
         <.page_head crumbs={@crumbs} show_current_crumb={false} />
         <div class="grid max-w-(--o-layout-object) gap-5">
-          <.settings_section id="services-h" title="On this machine">
+          <.settings_section
+            id="services-h"
+            title={if @framed?, do: "On #{Instances.name()}", else: "On this machine"}
+          >
             <:help>
               What happens in a connected service can wake an agent, such as a new issue. Off, Ontic
               reads nothing there and its subscriptions wait.
@@ -311,7 +318,7 @@ defmodule OnticWeb.ServicesLive do
               </span>
             </div>
             <.button
-              :if={@services.ok? and @services.result != []}
+              :if={@services.ok? and @services.result != [] and !@framed?}
               id="settings-watches"
               navigate={~p"/watches"}
               intent={:secondary}

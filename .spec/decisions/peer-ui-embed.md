@@ -13,7 +13,7 @@ affects:
 
 # A setup page of a linked machine opens inside Ontic here
 
-The first page, Settings, runs this way. The rest of the order below does not yet.
+Settings, Services, and Domains and spaces run this way. The rest of the order below does not yet.
 
 ## Context
 
@@ -80,6 +80,8 @@ One function in `app.js` decides this, for a tap and for a move the server asks 
 
 A framed page shows no third machine. The parts that list linked machines are left out.
 
+The page around the frame takes its title from the page in it. When the Ontic of annex does not have a page yet, its Settings open.
+
 ### What the page tells annex
 
 The frame has the address of this Ontic, so the script of annex could read what this browser keeps for it: questions the owner asked, open threads, the project of the sidebar. A page sends some of that when it connects. On a machine for work alone, something personal could land that way. So a page with a prefix sends only the time zone, the clock and the size of the window, and reads no kept drafts.
@@ -111,9 +113,13 @@ It does not work there. What annex holds open to this machine carries single rea
 
 1. Settings. A copy of it exists here to compare with.
 2. Its neighbours: logins of services, updates and domains.
-3. Studio.
-4. GitHub accounts and the forms that sign in a command line login. They are sheets today and first need an address of their own.
-5. Backfill and the board mirror. They are tabs of a project and need one too. Backfill brings the first upload.
+3. Profiles and models, Harnesses and MCP, and Skills. They are tabs of Instances, whose own tab lists the links and stays out.
+4. Studio.
+5. GitHub accounts and the forms that sign in a command line login. They are sheets today and first need an address of their own.
+6. The board mirror. It is a tab of a project and needs one too. The frame shows that tab and nothing else of the project.
+7. Backfill, in the same way. It brings the first upload.
+
+A copy of such a page here goes only once the page works in the frame in a real build. A link that does not get the frame keeps the copy.
 
 Look and shortcuts stay out. They are about the screen in front of the owner.
 
