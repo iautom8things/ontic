@@ -2,6 +2,7 @@ defmodule Ontic.Repo.ShrinkTest do
   # Real files, since SQLite makes none smaller inside a test's transaction.
   use ExUnit.Case, async: true
 
+  alias Exqlite.Sqlite3
   alias Ontic.Repo.Shrink
 
   @moduletag :ops
@@ -63,26 +64,25 @@ defmodule Ontic.Repo.ShrinkTest do
   end
 
   test "one that takes too long ends, and the file and its rows stay", c do
-    # SQLite stops while it reads rows, and no more once it copies the new file over the old
-    # one. Many small rows make the first long and the second short.
-    many = """
-    WITH RECURSIVE n(i) AS (SELECT 10000 UNION ALL SELECT i + 1 FROM n WHERE i < 2000000)
-    INSERT INTO t SELECT i, 'x' FROM n
-    """
+    empty!(60)
 
-    Repo.query!(many, [], write: true)
-    Repo.query!("DELETE FROM t WHERE id < 1000000", [], write: true)
+    # Another program holds the write lock, so it cannot be done before its time is over.
+    {:ok, other} = Sqlite3.open(c.path)
+    :ok = Sqlite3.execute(other, "BEGIN IMMEDIATE")
 
     ExUnit.CaptureLog.capture_log(fn ->
-      assert {:error, why} = Shrink.run(Repo, Keyword.put(c.opts, :longest, 10))
+      assert {:error, why} = Shrink.run(Repo, Keyword.put(c.opts, :longest, 50))
       assert why =~ ~r/^\d+ MB, /
     end)
+
+    :ok = Sqlite3.execute(other, "ROLLBACK")
+    :ok = Sqlite3.close(other)
 
     # Not again in the same night, and again in the next one.
     assert Shrink.run(Repo, c.opts) == {:skipped, :lately}
     File.touch!(c.stamp, File.stat!(c.stamp, time: :posix).mtime - 12 * 3600)
     assert {:ok, _sizes} = Shrink.run(Repo, c.opts)
-    assert {1, _} = Repo.insert_all("t", [%{id: 3_000_000, v: "after"}])
+    assert {1, _} = Repo.insert_all("t", [%{id: 99_999, v: "after"}])
     assert %{rows: [["ok"]]} = Repo.query!("PRAGMA integrity_check")
   end
 end
