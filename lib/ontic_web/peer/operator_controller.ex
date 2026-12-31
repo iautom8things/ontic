@@ -846,6 +846,10 @@ defmodule OnticWeb.Peer.OperatorController do
         with {:ok, conn, s} <- maybe_live(conn, put_waits(conn, s, info.helper_id)),
              do: follow(conn, s)
 
+      {:session, ^id, {:helper_stopped, helper}} when is_binary(id) ->
+        send(self(), :thread_counts)
+        with {:ok, conn, s} <- maybe_live(conn, put_waits(conn, s, helper)), do: follow(conn, s)
+
       {:thread, _topic, {:council, id}} ->
         with {:ok, conn, s} <- council_moved(conn, s, id),
              {:ok, conn, s} <- maybe_live(conn, put_waits(conn, s)),

@@ -318,6 +318,23 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert {"status", %{"status" => _}} = List.last(told)
   end
 
+  @tag spec: "ontic.web.threads.req.linked_started"
+  test "the stream waits on no helper once all of them are stopped at once", %{s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    asker = Repo.get!(Ontic.Sessions.Session, id)
+
+    for _ <- 1..2,
+        do: {:ok, _} = Ontic.Helpers.ask(asker, %{brief: "!hang", harness: "claude"})
+
+    open_stream("triage-pm")
+    assert %{"waits" => [_, _]} = await_sse("page", "Triage PM")["live"]
+
+    assert %{"stopped" => 2} = RemoteActivity.stop_started(id, "helper", nil)
+    told = events_until(fn name, data -> name == "status" and data["live"]["waits"] == [] end)
+    assert {"status", %{"status" => _}} = List.last(told)
+  end
+
   describe "what a thread started that still runs" do
     @describetag spec: "ontic.web.threads.req.stop_what_it_started"
 
