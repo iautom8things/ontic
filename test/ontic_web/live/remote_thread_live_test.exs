@@ -2471,6 +2471,19 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     @describetag spec: "ontic.web.threads.req.linked_evidence"
 
     test "the line marks what it cited and the drawer names the facts", %{conn: conn} do
+      view = evidence!(conn, %{})
+      assert has_element?(view, "#context-facts", "Quay: Open")
+      assert has_element?(view, "#citation-context [data-brief]", "2")
+      refute has_element?(view, "#citation-cited-only")
+    end
+
+    test "an old turn shows what it cited and counts nothing else", %{conn: conn} do
+      view = evidence!(conn, %{"cited_only" => true, "context_refs" => []})
+      assert has_element?(view, "#citation-cited-only", "Facts it did not cite are kept")
+      refute has_element?(view, "#citation-context")
+    end
+
+    defp evidence!(conn, changes) do
       fact = &%{"text" => &1, "state" => "current", "marks" => []}
 
       receipt = %{
@@ -2486,6 +2499,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
         "retained" => 0
       }
 
+      receipt = Map.merge(receipt, changes)
       call = %{"call_id" => "w1", "verb" => "Recorded", "status" => "completed"}
 
       turn = %{
@@ -2527,9 +2541,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
       render_async(view)
       assert has_element?(view, "#citation-receipt h3", words)
       assert has_element?(view, "#cited-facts", "Pier: Closed")
-      assert has_element?(view, "#context-facts", "Quay: Open")
-      assert has_element?(view, "#citation-context [data-brief]", "2")
       assert has_element?(view, "#evidence-facts", "Crane: Rented")
+      view
     end
 
     test "the work row counts the steps, and an older Ontic sends none", %{conn: conn} do

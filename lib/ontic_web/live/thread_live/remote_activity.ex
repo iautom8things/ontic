@@ -486,7 +486,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       "names" => run[:names] || [],
       "tickets" => run[:tickets] || [],
       "helpers" => run[:helpers] || %{},
-      "receipt" => run[:receipt] && Map.take(run.receipt, @receipt_numbers ++ @receipt_refs)
+      "receipt" =>
+        run[:receipt] && Map.take(run.receipt, [:cited_only | @receipt_numbers ++ @receipt_refs])
     }
   end
 
@@ -709,7 +710,8 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   @spec receipt(term()) :: map() | nil
   def receipt(%{} = json) do
     numbers = Map.new(@receipt_numbers, &{&1, number(json[Atom.to_string(&1)]) || 0})
-    Map.merge(numbers, Map.new(@receipt_refs, &{&1, texts(json[Atom.to_string(&1)])}))
+    refs = Map.new(@receipt_refs, &{&1, texts(json[Atom.to_string(&1)])})
+    numbers |> Map.merge(refs) |> Map.put(:cited_only, json["cited_only"] == true)
   end
 
   def receipt(_none), do: nil

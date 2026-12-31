@@ -58,13 +58,29 @@ defmodule Ontic.Backfill.Reader do
   The records of `chunk`, in the chunk's order. Only lines that hold one of
   the chunk's uuids are decoded, and the result is cut to exactly the
   chunk's records, so a record stored twice, or a line that names a uuid
-  as its parent, never repeats one.
+  as its parent, never repeats one. A chunk that kept only its first item
+  reads its file from its first record to its last.
   """
   @spec chunk_records(Chunk.t(), Import.t(), keyword()) ::
           {:ok, [Records.record()]} | {:error, String.t()}
   def chunk_records(chunk, archive, opts \\ [])
 
-  def chunk_records(%Chunk{items: items}, %Import{} = archive, opts) do
+  def chunk_records(%Chunk{items: items} = chunk, %Import{} = archive, opts) do
+    if Chunk.short?(chunk),
+      do: range(chunk, archive, opts),
+      else: listed(items, archive, opts)
+  end
+
+  defp range(%Chunk{first_uuid: first, last_uuid: last, items: items}, archive, opts) do
+    with {:ok, records} <- read_files(chunk_files(items, archive), opts) do
+      {before_last, rest} =
+        records |> Enum.drop_while(&(&1.uuid != first)) |> Enum.split_while(&(&1.uuid != last))
+
+      {:ok, before_last ++ Enum.take(rest, 1)}
+    end
+  end
+
+  defp listed(items, archive, opts) do
     case for(%{"id" => id} <- items, is_binary(id), do: id) do
       # An empty file's marker names its file and no record.
       [] -> {:ok, []}

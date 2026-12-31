@@ -339,6 +339,10 @@ defmodule Ontic.Backfill.RepoBackfillTest do
     File.rm!(file_a.path)
     assert {:ok, records} = Reader.chunk_records(second, Archive.for_project(project))
     assert Enum.map(records, & &1.uuid) == Enum.map(4..6, &uuid/1)
+
+    # Weeks later it knows its file and its first and last record alone.
+    short = %{second | items: [hd(second.items)]}
+    assert Reader.chunk_records(short, Archive.for_project(project)) == {:ok, records}
   end
 
   @tag spec: "ontic.repo_backfill.start_without_questions"

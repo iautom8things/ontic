@@ -4,16 +4,15 @@ defmodule Ontic.Fleet.Once do
   (ontic.tools.acts_elsewhere).
 
   The other machine makes one id for each call and sends the same one when it tries again. The id
-  is kept here before the act and its answer after it, for a week. A repeat gets that answer. When
-  this machine stopped in between, nobody knows whether it was done, and a repeat says so.
+  is kept here before the act and its answer after it, for a week (`Ontic.Retention`). A repeat
+  gets that answer. When this machine stopped in between, nobody knows whether it was done, and a
+  repeat says so.
   """
   use Ontic, :schema
 
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Repo
-
-  @kept_days 7
 
   schema "peer_requests" do
     field :instance, :string
@@ -37,17 +36,11 @@ defmodule Ontic.Fleet.Once do
   end
 
   defp once(instance, request, act) do
-    now = DateTime.utc_now()
-
-    Repo.delete_all(
-      from r in __MODULE__, where: r.inserted_at < ^DateTime.add(now, -@kept_days, :day)
-    )
-
     row = %{
       id: Ecto.UUID.generate(version: 7),
       instance: instance,
       request: request,
-      inserted_at: now
+      inserted_at: DateTime.utc_now()
     }
 
     case Repo.insert_all(__MODULE__, [row],
@@ -71,6 +64,10 @@ defmodule Ontic.Fleet.Once do
         end
     end
   end
+
+  @doc "The requests from before `before`. No machine sends one of them again."
+  @spec asked_before(DateTime.t()) :: Ecto.Query.t()
+  def asked_before(before), do: from(r in __MODULE__, where: r.inserted_at < ^before)
 
   defp kept({:ok, answer}), do: %{"ok" => answer |> Jason.encode!() |> Jason.decode!()}
   defp kept({:error, why}), do: %{"error" => why}

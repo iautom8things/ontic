@@ -247,10 +247,5 @@ defmodule Ontic.Tools.ActsElsewhereTest do
     assert {:ok, %{"done" => true}} = Once.run("shed", id, act)
     assert_received :ran
     refute_received :ran
-
-    old = DateTime.add(DateTime.utc_now(), -8, :day)
-    Repo.update_all(Once, set: [inserted_at: old])
-    Once.run("annex", Ecto.UUID.generate(), act)
-    assert Repo.aggregate(Once, :count) == 1
   end
 end

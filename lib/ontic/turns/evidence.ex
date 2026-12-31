@@ -24,6 +24,8 @@ defmodule Ontic.Turns.Evidence do
   # Eight bind parameters a row. SQLite takes 32,766 a statement.
   @chunk 4_000
 
+  @uncited_days 14
+
   def record(session_id, seq, channel, pins) do
     pins
     |> Enum.map(
@@ -53,6 +55,23 @@ defmodule Ontic.Turns.Evidence do
     Enum.filter(markers, &MapSet.member?(delivered, &1))
   end
 
+  @doc "For how many days a turn keeps the facts that it was given and did not cite."
+  @spec uncited_days() :: pos_integer()
+  def uncited_days, do: @uncited_days
+
+  @doc """
+  The rows from before `before` whose fact their turn did not cite. What a turn cited stays, so
+  its receipt keeps it.
+  """
+  @spec uncited_before(DateTime.t()) :: Ecto.Query.t()
+  def uncited_before(before) do
+    from e in __MODULE__,
+      left_join: t in Turn,
+      on: t.session_id == e.session_id and t.seq == e.turn_seq,
+      where: e.id < ^Ontic.UUID.floor(before),
+      where: is_nil(t.id) or is_nil(t.cited_refs) or e.ref not in t.cited_refs
+  end
+
   # Corrections still count as changes to the original claim. Other retired
   # claims stay in the receipt's watch list so Undo can restore their counts.
   defmacrop visible_claim(fact) do
@@ -62,11 +81,17 @@ defmodule Ontic.Turns.Evidence do
     end
   end
 
-  @doc "Count distinct refs per turn, comparing the pinned versions with today's facts."
+  @doc """
+  Count distinct refs per turn, comparing the pinned versions with today's facts. An older turn
+  than `uncited_days/0` has `cited_only`: its other facts are gone or go tonight, so none is
+  listed and its counts of what it was given say nothing.
+  """
   def receipts(keys, focus \\ :all, scope \\ :all)
   def receipts([], _focus, _), do: %{}
 
   def receipts(keys, focus, scope) do
+    young = DateTime.add(DateTime.utc_now(), -@uncited_days, :day)
+
     filter =
       keys
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
@@ -85,14 +110,24 @@ defmodule Ontic.Turns.Evidence do
       join: t in Turn,
       on: t.session_id == e.session_id and t.seq == e.turn_seq,
       where: ^filter,
-      select: %{e: e, cited: t.cited_refs, fact: f, visible: visible_claim(f)}
+      where: t.inserted_at >= ^young or e.ref in t.cited_refs,
+      select: %{
+        e: e,
+        cited: t.cited_refs,
+        cited_only: t.inserted_at < ^young,
+        fact: f,
+        visible: visible_claim(f)
+      }
     )
     |> scoped_facts(focus)
     |> authorized(scope)
     |> Repo.all()
     |> with_needs_review()
-    |> Enum.group_by(fn {e, _, _, _} -> {e.session_id, e.turn_seq} end)
-    |> Map.new(fn {key, rows} -> {key, summary(rows, scope)} end)
+    |> Enum.group_by(fn {{e, _, _, _}, _} -> {e.session_id, e.turn_seq} end)
+    |> Map.new(fn {key, [{_, cited_only} | _] = rows} ->
+      pins = for {pin, _} <- rows, do: pin
+      {key, pins |> summary(scope) |> Map.put(:cited_only, cited_only)}
+    end)
   end
 
   # Many turns carry the same facts, so each fact is looked up once.
@@ -104,7 +139,8 @@ defmodule Ontic.Turns.Evidence do
       |> Ontic.Ontology.attach_needs_review()
       |> Map.new(&{&1.id, &1})
 
-    for row <- rows, do: {row.e, row.cited, facts[row.fact.id], row.visible}
+    for row <- rows,
+        do: {{row.e, row.cited, facts[row.fact.id], row.visible}, row.cited_only}
   end
 
   # A leading `false` would make SQLite read the whole table instead of an index.

@@ -11,7 +11,9 @@ defmodule Ontic.Tools.ServedRef do
     agent_writable: [],
     system_only: [:ref]
 
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [from: 2, subquery: 1]
+
+  alias Ontic.Sessions.Session
 
   @type t :: %__MODULE__{}
 
@@ -43,6 +45,24 @@ defmodule Ontic.Tools.ServedRef do
         inserted_at: now
       }
     end
+  end
+
+  @doc """
+  The rows from before `before`, but for the first of each fact that a session looked up:
+  `Ontic.Ontology.PutAway` never puts such a fact away. A background reader looks nothing up.
+  """
+  @spec over_before(DateTime.t()) :: Ecto.Query.t()
+  def over_before(before) do
+    looked_up =
+      from r in __MODULE__,
+        left_join: s in Session,
+        on: s.id == r.session_id,
+        where: is_nil(s.id) or s.kind != :extractor,
+        windows: [fact: [partition_by: r.ref, order_by: r.inserted_at]],
+        select: %{id: r.id, place: over(row_number(), :fact)}
+
+    first = from l in subquery(looked_up), where: l.place == 1, select: l.id
+    from r in __MODULE__, where: r.inserted_at < ^before and r.id not in subquery(first)
   end
 
   # Five bind parameters a row. SQLite takes 32,766 a statement.
