@@ -17,6 +17,7 @@ import {PushAside} from "./push_aside.js"
 import {openTrees, Trees} from "./open_trees.js"
 import {keptQuestions} from "./ask_kept.js"
 import {readDraft} from "./stored_drafts.js"
+import {connectionBack, connectionLost, putBack, typedTextOpen} from "./typed_text.js"
 import {workbenchRoom} from "./workbench_room.js"
 
 const root = document.documentElement
@@ -532,6 +533,7 @@ const Reconnect = {
     })
   },
   disconnected() {
+    connectionLost()
     delete root.dataset.waking
     const form = document.getElementById("composer")
     if (form && hasAttachments(form)) {
@@ -558,6 +560,7 @@ const Reconnect = {
     }, 5000))
   },
   reconnected() {
+    connectionBack()
     this.down = false
     this.returned()
   },
@@ -799,6 +802,8 @@ const liveSocket = new LiveSocket("/live", Socket, {
       // A component that already left the page patches no container.
       if (container) window.dispatchEvent(new CustomEvent("ontic:patch", {detail: container}))
     },
+    // A join draws first and brings LiveView's own recovery right after it.
+    onPatchEnd() { setTimeout(putBack) },
     onBeforeElUpdated(from, to) {
       if (from.classList?.contains("md-code") && from.hasAttribute("data-all")) to.setAttribute("data-all", "")
       // What .ThreadScroll says of the thread's rows. Without it for one moment, the Copy of every
@@ -1260,7 +1265,7 @@ const hasAttachments = form => {
   return !!upload?.querySelector('.phx-change-loading, [data-phx-active-refs]:not([data-phx-active-refs=""])')
 }
 const canReloadCleanly = () => {
-  if (leaveGuard?.dirty()) return false
+  if (leaveGuard?.dirty() || typedTextOpen()) return false
   const form = document.getElementById("composer")
   if (!form) return true
   if (form.querySelector("#composer-input")?.value.trim() || hasAttachments(form)) return false
