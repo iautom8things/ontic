@@ -71,6 +71,7 @@ defmodule OnticWeb.WorkersLive do
     DomainFocus,
     FlowView,
     HoldStill,
+    LeftOut,
     PrWatchView,
     ThreadComponents,
     ThreadGuard
@@ -192,7 +193,7 @@ defmodule OnticWeb.WorkersLive do
       machines: machine_options(socket.assigns.local, enabled),
       remote: Remote.workers(peers),
       remote_flows: FlowView.remote_flows(peers),
-      truncated: Remote.truncated(peers)
+      left_out: Remote.left_out(peers)
     )
   end
 
@@ -245,9 +246,6 @@ defmodule OnticWeb.WorkersLive do
       end
     end)
   end
-
-  defp more_text(1, name), do: "1 more worker on #{name} isn't shown here."
-  defp more_text(n, name), do: "#{n} more workers on #{name} aren't shown here."
 
   defp finished_flow_text(1), do: "1 finished flow"
   defp finished_flow_text(n), do: "#{n} finished flows"
@@ -2392,7 +2390,7 @@ defmodule OnticWeb.WorkersLive do
           <.empty_state
             :if={
               !@status && !local?(@instance, @local) && @filtered_remote == [] &&
-                not Map.has_key?(@truncated, @instance)
+                not Enum.any?(@left_out, &(&1.instance == @instance and &1.counts["workers"]))
             }
             id="workers-remote-empty"
             icon="hero-wrench"
@@ -2489,7 +2487,7 @@ defmodule OnticWeb.WorkersLive do
                 id="workers-remote"
                 label="Workers on other machines"
                 workers={@remote_rest}
-                truncated={@truncated}
+                left_out={@left_out}
                 instance={@instance}
                 class="mt-3.5 max-desk:mt-0"
               />
@@ -2674,44 +2672,35 @@ defmodule OnticWeb.WorkersLive do
   attr :id, :string, required: true
   attr :label, :string, required: true
   attr :workers, :list, required: true
-  attr :truncated, :map, default: %{}
+  attr :left_out, :list, default: []
   attr :instance, :string, default: nil
   attr :class, :string, default: nil
 
   defp remote_workers(assigns) do
     assigns =
       assign(assigns,
-        more:
-          for(
-            {name, n} <- assigns.truncated,
-            assigns.instance in [nil, name],
-            do: {name, n}
-          )
+        more?:
+          Enum.any?(assigns.left_out, fn %{instance: name, counts: counts} ->
+            assigns.instance in [nil, name] and
+              (is_map_key(counts, "workers") or is_map_key(counts, "flows"))
+          end)
       )
 
     ~H"""
     <section
-      :if={@workers != [] or @more != []}
+      :if={@workers != [] or @more?}
       id={@id}
       class={["grid gap-3.5 max-desk:gap-0", @class]}
       aria-label={@label}
     >
       <.remote_worker_object :for={worker <- @workers} worker={worker} />
-      <p
-        :for={{name, n} <- @more}
-        id={"workers-more-" <> name}
-        class="flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-graphite"
-      >
-        {more_text(n, name)}
-        <.button
-          id={"workers-more-" <> name <> "-open"}
-          navigate={Remote.thread_path(name)}
-          intent={:tertiary}
-          size="sm"
-        >
-          Open {name} <.icon name="hero-chevron-right-mini" class="size-4" />
-        </.button>
-      </p>
+      <LeftOut.left_out
+        id="workers-more"
+        lists={["workers", "flows"]}
+        left_out={@left_out}
+        instance={@instance}
+        class="max-desk:mt-3"
+      />
     </section>
     """
   end

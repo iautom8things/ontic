@@ -50,6 +50,7 @@ defmodule OnticWeb.ThreadsLive do
   alias OnticWeb.{
     DomainFocus,
     HoldStill,
+    LeftOut,
     MachineStrip,
     Rail,
     RailAway,
@@ -105,6 +106,7 @@ defmodule OnticWeb.ThreadsLive do
         rail_mode: Shell.rail_mode(),
         peer_agents: [],
         peers: [],
+        left_out: [],
         list: empty_list(),
         held: nil,
         empty?: false,
@@ -428,6 +430,7 @@ defmodule OnticWeb.ThreadsLive do
 
     socket
     |> assign(peer_agents: RailPeers.put_started(Remote.agents(peers)), peers: states)
+    |> assign(left_out: Remote.left_out(peers))
     |> RailAway.ask_away()
   end
 
@@ -598,6 +601,14 @@ defmodule OnticWeb.ThreadsLive do
               :if={not @threads_loading? and @picked != nil and RailList.list_empty?(@list)}
               id="threads-machine-empty"
               machine={@picked}
+            />
+            <LeftOut.left_out
+              :if={not @threads_loading?}
+              id="threads-left-out"
+              lists={["agents"]}
+              left_out={@left_out}
+              instance={@picked}
+              class="mt-2 ml-1"
             />
             <RailAway.put_away
               :if={not @threads_loading?}

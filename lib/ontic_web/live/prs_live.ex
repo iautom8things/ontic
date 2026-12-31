@@ -22,7 +22,7 @@ defmodule OnticWeb.PrsLive do
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.PrWatcher.Watch
   alias OnticWeb.Components.WatchPrSheet
-  alias OnticWeb.{AskPage, DomainFocus, PrWatchView}
+  alias OnticWeb.{AskPage, DomainFocus, LeftOut, PrWatchView}
   alias Phoenix.LiveView.AsyncResult
 
   @page_limit 30
@@ -325,7 +325,8 @@ defmodule OnticWeb.PrsLive do
       rate_limits: board.rate_limits,
       local_instance: board.local_instance,
       peer_instances: board.peer_instances,
-      machine_options: board.machine_options
+      machine_options: board.machine_options,
+      left_out: board.left_out
     }
 
     reveal_target =
@@ -1879,6 +1880,15 @@ defmodule OnticWeb.PrsLive do
                 </section>
               </.row_menus>
           <% end %>
+
+          <LeftOut.left_out
+            :if={@filters["instance"] != "local"}
+            id="prs-left-out"
+            lists={["pr_watches"]}
+            left_out={page.left_out}
+            instance={if(@filters["instance"] not in ["", "all"], do: @filters["instance"])}
+            class="mt-4 px-1"
+          />
 
           <.github_usage_disclosure rate_limits={page.rate_limits} now={@now} />
         </.async_result>

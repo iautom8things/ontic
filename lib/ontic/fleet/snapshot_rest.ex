@@ -111,12 +111,19 @@ defmodule Ontic.Fleet.SnapshotRest do
   @doc """
   `snapshot`, some of whose pages did not come, with what `before` had in their place: rows of a
   list as far as some are missing, and the parts of an item or a flow that came without them.
+  `late` names the lists that lacked nothing before, since their page can come with the next read.
   """
   @spec keep(map(), map() | nil) :: map()
-  def keep(snapshot, nil), do: snapshot
-
   def keep(snapshot, before) do
+    before = before || %{}
     snapshot = Enum.reduce(@ids, snapshot, &keep_rows(&1, &2, before))
+
+    snapshot =
+      Map.put(
+        snapshot,
+        "late",
+        for(list <- @rows, before["truncated"][list] in [nil, 0], do: list)
+      )
 
     Enum.reduce(@parts, snapshot, fn {list, [first | _] = parts}, snapshot ->
       had =

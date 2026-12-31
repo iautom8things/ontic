@@ -383,6 +383,7 @@ defmodule OnticWeb.PrWatchView do
       local_instance: local_instance,
       peer_instances: peer_instances,
       machine_options: machine_options,
+      left_out: Remote.left_out(enabled_peers),
       not_current: Enum.flat_map(enabled_peers, &not_current(&1, focus))
     }
   end

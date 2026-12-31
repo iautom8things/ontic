@@ -119,6 +119,7 @@ defmodule OnticWeb.Rail do
     DomainFocus,
     HoldStill,
     InstancesComponents,
+    LeftOut,
     Nav,
     Preferences,
     RailAway,
@@ -807,14 +808,16 @@ defmodule OnticWeb.Rail do
         local_build: local_build,
         peers: Enum.map(peers, &RailPeers.peer_state(&1, local_build)),
         peer_agents: RailPeers.put_started(Remote.agents(peers)),
-        peer_projects: RailPeers.peer_projects(peers)
+        peer_projects: RailPeers.peer_projects(peers),
+        left_out: Remote.left_out(peers)
       )
     else
       assign(socket,
         local_build: local_build,
         peers: Enum.map(peers, &RailPeers.peer_state(&1, local_build)),
         peer_agents: [],
-        peer_projects: []
+        peer_projects: [],
+        left_out: []
       )
     end
   end
@@ -1255,6 +1258,15 @@ defmodule OnticWeb.Rail do
                 </.button>
               </:action>
             </.empty_state>
+
+            <LeftOut.left_out
+              :if={@project == nil}
+              id="rail-left-out"
+              lists={["agents"]}
+              left_out={@left_out}
+              instance={@picked}
+              class="mt-3.5 px-2.5"
+            />
 
             <RailAway.put_away
               prefix="rail"

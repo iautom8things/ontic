@@ -126,7 +126,7 @@ defmodule Ontic.Fleet.SnapshotRestTest do
              Enum.to_list(1..30)
 
     assert peer.snapshot["truncated"]["pr_watches"] == 0
-    assert Remote.truncated([peer]) == %{}
+    assert Remote.left_out([peer]) == []
   end
 
   test "a link for work alone gets the pages of its own snapshot", c do
@@ -179,6 +179,15 @@ defmodule Ontic.Fleet.SnapshotRestTest do
     assert length(peer.snapshot["pr_watches"]) == 30
     assert peer.snapshot["truncated"]["pr_watches"] == 2
     refute Enum.any?(waiting_there(peer), fn {_ref, row} -> row.data.blind? end)
+
+    # The pages say so only when the next read lacks them too.
+    assert Remote.left_out([peer]) == []
+    watch!(33)
+    Attention.broadcast()
+    assert_receive {:fleet_changed, "annex", :snapshot}, 10_000
+
+    assert [%{counts: %{"pr_watches" => 3}, outdated?: false}] =
+             Remote.left_out([Store.get("annex")])
   end
 
   test "a change between the snapshot and its first page takes nothing away", c do
