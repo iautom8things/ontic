@@ -6,7 +6,7 @@ defmodule Ontic.Memory.LinkedAskTest do
   @moduletag :ontology
   @moduletag spec: "ontic.ontology.req.recall_beside"
 
-  alias Ontic.{FleetStub, Instances, Memory, Projects, ToolsHelpers}
+  alias Ontic.{FleetStub, Instances, Memory, Projects, Tools, ToolsHelpers}
   alias Ontic.Fleet.Line
   alias Ontic.Memory.Linked
   alias Ontic.Tools.Memory, as: Tool
@@ -98,7 +98,7 @@ defmodule Ontic.Memory.LinkedAskTest do
     refute Map.has_key?(said, :note)
     assert here =~ "north bucket"
     assert [first, second, "3"] = there
-    assert first == "Tarballs also go south. (rule, Robin, 2026-12-01) f-abc1234"
+    assert first == "Tarballs also go south. (rule, Robin, 2026-12-01)"
     assert String.length(second) == 1_200
 
     params = %{"question" => @question, "repo" => s.key}
@@ -109,6 +109,43 @@ defmodule Ontic.Memory.LinkedAskTest do
              recall(s, %{"question" => "Who paints zeppelins?"})
 
     assert note =~ "Nothing on this machine fits"
+  end
+
+  @tag spec: "ontic.tools.served_refs_recorded"
+  test "a ref another machine wrote never counts as a fact read here", s do
+    {:ok, %{fact: mine}} = keep(s.birch, "Zebras are striped.")
+    link!([{"annex", [:work]}])
+    line = "Tarballs also go south, see #{mine.ref} there. (rule, Robin, 2026-12-01)"
+    online!("annex", says([line <> " #{mine.ref} Not confirmed.", line <> " [[#{mine.ref}]]"]))
+
+    ctx = s.pm |> ToolsHelpers.session!() |> ToolsHelpers.ctx()
+    ask = &Tools.call(ctx, "recall", %{"question" => &1, "project" => s.birch.slug})
+    served = fn -> Tools.served_refs(ctx.session.id, ctx.turn) end
+
+    assert {:ok, %{linked_machines: [%{sentences: there}]}} = ask.(@question)
+    assert there == [line <> " Not confirmed.", line]
+    assert [_north] = served.()
+    refute mine.ref in served.()
+
+    # Nor in what a call to that machine answers.
+    FleetStub.write_key!("annex", "work-key", :agent_work)
+    test = self()
+
+    Req.Test.stub(Ontic.Req, fn conn ->
+      send(test, :asked_there)
+      Req.Test.json(conn, %{"threads" => [%{"title" => "About #{mine.ref}"}]})
+    end)
+
+    assert {:ok, %{"threads" => [%{"title" => title}]}} =
+             Tools.call(ctx, "status.threads", %{"instance" => "annex"})
+
+    assert title =~ mine.ref
+    assert_received :asked_there
+    refute mine.ref in served.()
+
+    # The same fact, read here.
+    assert {:ok, %{sentences: [_ | _]}} = ask.("Are zebras striped?")
+    assert mine.ref in served.()
   end
 
   test "a sentence this machine holds is not told again, also when it ended here", s do

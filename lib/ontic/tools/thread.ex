@@ -168,7 +168,7 @@ defmodule Ontic.Tools.Thread do
       ),
       tool(
         "thread.group",
-        "Group related threads under one name in #{Ontic.Identity.display_name()}'s rail and thread list, so they see work that belongs together as one collapsible tree. A thread is named by its key: a chat agent's slug, a project thread's id or a worker's ticket ref, or me for your own thread. A thread on another of #{Ontic.Identity.display_name()}'s machines is <machine>:<key>, with the key threads.open gave you, such as laptop:thread:<id>. A thread sits in one group at a time, so adding it to another moves it. Workers you start join your group by themselves. Helpers show under the thread that asked for them. Actions: create (name, optional threads), rename (group, name), add (group, threads), remove (threads), list, ungroup (group).",
+        "Group related threads under one name in #{Ontic.Identity.display_name()}'s rail and thread list, so they see work that belongs together as one collapsible tree. A thread is named by its key: a chat agent's slug, a project thread's id or a worker's ticket ref, or me for your own thread. A thread on another of #{Ontic.Identity.display_name()}'s machines is <machine>:<key>, with the key thread.open gave you, such as laptop:thread:<id>. A thread that machine does not list now joins with confirmed false, so check its key. A thread sits in one group at a time, so adding it to another moves it. Workers you start join your group by themselves. Helpers show under the thread that asked for them. Actions: create (name, optional threads), rename (group, name), add (group, threads), remove (threads), list, ungroup (group).",
         %{
           "action" =>
             enum(["create", "rename", "add", "remove", "list", "ungroup"], "What to do."),
@@ -1020,10 +1020,10 @@ defmodule Ontic.Tools.Thread do
 
   defp group("create", args, ctx) do
     with {:ok, name} <- Schema.required(args, "name") do
-      {targets, errors} = targets(Schema.strings(args, "threads") || [], ctx)
+      {targets, errors} = joining(Schema.strings(args, "threads") || [], ctx)
 
       case ThreadGroups.create(name, targets) do
-        {:ok, group} -> answer(group.id, "Made the group #{group.name}.", errors, ctx)
+        {:ok, group} -> answer(group.id, "Made the group #{group.name}.", errors, ctx, targets)
         {:error, reason} -> {:error, group_error(reason)}
       end
     end
@@ -1042,9 +1042,10 @@ defmodule Ontic.Tools.Thread do
   defp group("add", args, ctx) do
     with {:ok, id} <- find_group(args, ctx),
          {:ok, keys} <- keys(args) do
-      {targets, errors} = targets(keys, ctx)
-      added = for target <- targets, match?({:ok, _}, ThreadGroups.put_member(id, target)), do: 1
-      answer(id, "Added #{length(added)} #{plural(length(added), "thread")}.", errors, ctx)
+      {targets, errors} = joining(keys, ctx)
+      added = for t <- targets, match?({:ok, _}, ThreadGroups.put_member(id, t)), do: t
+      said = "Added #{length(added)} #{plural(length(added), "thread")}."
+      answer(id, said, errors, ctx, added)
     end
   end
 
@@ -1078,22 +1079,77 @@ defmodule Ontic.Tools.Thread do
     end
   end
 
-  defp groups(ctx), do: ThreadGroups.list(work: Context.work?(ctx)) |> Enum.map(&shown_group/1)
+  defp groups(ctx) do
+    groups = ThreadGroups.list(work: Context.work?(ctx))
+    remote? = Enum.any?(groups, fn group -> Enum.any?(group.members, &(&1.kind == :remote)) end)
 
-  defp shown_group(group),
+    listed =
+      if remote?, do: ThreadGroups.listed_there(work: Context.work?(ctx)), else: MapSet.new()
+
+    Enum.map(groups, &shown_group(&1, listed))
+  end
+
+  defp shown_group(group, listed),
     do: %{
       id: group.id,
       name: group.name,
-      threads: Enum.map(group.members, &%{key: &1.key, name: &1.label})
+      threads: Enum.map(group.members, &shown_member(&1, listed))
     }
 
-  defp answer(id, message, errors, ctx) do
+  defp shown_member(member, listed) do
+    shown = %{key: member.key, name: member.label}
+
+    if member.kind == :remote and member.key not in listed,
+      do: Map.put(shown, :confirmed, false),
+      else: shown
+  end
+
+  defp answer(id, message, errors, ctx, joined \\ []) do
     group = Enum.find(groups(ctx), &(&1.id == id))
-    {:ok, with_errors(%{message: message, group: group}, errors)}
+    said = %{message: message, group: group}
+    asked = for {:peer, machine, key} <- joined, do: "#{machine}:#{key}"
+
+    said =
+      case for %{confirmed: false, key: key} <- (group && group.threads) || [],
+               key in asked,
+               do: key do
+        [] -> said
+        keys -> Map.put(said, :note, unconfirmed(keys))
+      end
+
+    {:ok, with_errors(said, errors)}
+  end
+
+  # A thread that was put away, or opened a moment ago, is not listed either, so it is kept.
+  defp unconfirmed(keys) do
+    "Not confirmed: #{Enum.join(keys, ", ")}. The linked machine lists no such thread now. " <>
+      "Check the key. The group shows the thread once that machine lists it."
   end
 
   defp with_errors(answer, []), do: answer
   defp with_errors(answer, errors), do: Map.put(answer, :errors, errors)
+
+  # The threads that can join a group. One on another machine needs a link to that machine.
+  defp joining(keys, ctx) do
+    {targets, errors} = targets(keys, ctx)
+    machines = linked_machines(ctx)
+    strange = for {:peer, name, _key} = target <- targets, name not in machines, do: target
+
+    {targets -- strange,
+     errors ++
+       for(
+         {:peer, name, key} <- strange,
+         do: "#{name}:#{key}: no linked machine is called #{name}."
+       )}
+  end
+
+  defp linked_machines(ctx) do
+    work? = Context.work?(ctx)
+
+    for peer <- Ontic.Instances.peer_statuses(),
+        not work? or :work in peer.allowed_domains,
+        do: peer.name
+  end
 
   defp targets(keys, ctx) do
     keys

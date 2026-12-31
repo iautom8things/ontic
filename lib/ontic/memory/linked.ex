@@ -128,7 +128,7 @@ defmodule Ontic.Memory.Linked do
 
     for {text, at} <- said |> Enum.take(@limit) |> Enum.with_index(),
         is_binary(text),
-        do: {Enum.at(ids, at), text |> plain() |> short()}
+        do: {Enum.at(ids, at), text |> plain() |> unnamed() |> short()}
   end
 
   defp heard({:ok, {:cross_domain, _domain}}), do: []
@@ -236,6 +236,10 @@ defmodule Ontic.Memory.Linked do
   end
 
   defp plain(text), do: String.replace(text, ~r/\[{2}(f-\w+)\]{2}/, "\\1")
+
+  # The ref it ends on could be that of another fact here, so an agent never reads it.
+  defp unnamed(text),
+    do: String.replace(text, ~r/ f-(?:[0-9a-z]){7}(?=( Not confirmed\.)?\z)/, "")
 
   defp short(text) do
     if String.length(text) > @sentence_max,
