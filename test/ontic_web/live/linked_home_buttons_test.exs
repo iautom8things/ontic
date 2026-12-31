@@ -6,9 +6,10 @@ defmodule OnticWeb.LinkedHomeButtonsTest do
   @moduletag :web_pages
   @moduletag spec: "ontic.attention.remote_home_actions"
 
+  import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{FleetStub, ToolsHelpers}
+  alias Ontic.{FleetStub, Ledger, Pending, Repo, ToolsHelpers}
   alias Ontic.Fleet.Remote
 
   setup :register_and_log_in_owner
@@ -135,5 +136,135 @@ defmodule OnticWeb.LinkedHomeButtonsTest do
     refute has_element?(view, "#object-peer-annex--item-agent_changed-restart")
     assert has_element?(view, "#object-peer-annex--item-digest-thumbs_up")
     refute has_element?(view, "#object-peer-annex--item-digest-routine")
+  end
+
+  describe "one button for all" do
+    @describetag spec: "ontic.attention.linked_batch"
+
+    defp report!(summary, at) do
+      {:ok, {_change, item}} =
+        Ledger.transact({:system, :test}, summary, fn _change ->
+          item = Pending.open!({:system, :test}, %{kind: :report, summary: summary, refs: %{}})
+
+          Repo.update_all(from(i in Pending.Item, where: i.id == ^item.id),
+            set: [inserted_at: at]
+          )
+
+          {:ok, item}
+        end)
+
+      item
+    end
+
+    defp report(id, at) do
+      Map.merge(waits("report", nil), %{
+        "id" => id,
+        "group" => "thumbs_up",
+        "action" => "thumbs_up",
+        "at" => DateTime.to_iso8601(at)
+      })
+    end
+
+    # Annex takes every decision but one on `item-stuck`, and names its change.
+    defp takes!(items, can \\ %{}) do
+      test = self()
+      can = Map.merge(%{"home_actions" => true, "clear_stale" => true}, can)
+      snapshot = Map.merge(FleetStub.snapshot(), %{"waiting" => items, "capabilities" => can})
+
+      FleetStub.online!("annex", snapshot, fn
+        %{method: "POST"} = conn ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+          id = Path.basename(conn.request_path)
+          body = Jason.decode!(body)
+          send(test, {:sent, id, body["decision"], body["change"]})
+
+          if id == "item-stuck",
+            do:
+              conn
+              |> Plug.Conn.put_status(409)
+              |> Req.Test.json(%{"error" => "Its report changed."}),
+            else: Req.Test.json(conn, %{"outcome" => "decided", "change" => "c-" <> id})
+
+        conn ->
+          Plug.Conn.send_resp(conn, 503, "")
+      end)
+    end
+
+    test "Thumbs up all goes to each machine, what fails stays and says why, and one Undo takes all back",
+         %{conn: conn} do
+      now = DateTime.utc_now()
+      here = report!("The week here", now)
+      takes!([report("item-r1", now), report("item-stuck", now)])
+
+      # A machine that is away keeps its rows.
+      away = %{FleetStub.snapshot() | "waiting" => [report("item-away", now)]}
+      FleetStub.peer!("barn", %{status: :offline, snapshot: away})
+
+      {:ok, view, _html} = live(conn, "/")
+      assert has_element?(view, "#waiting-row-peer-barn--item-away")
+      assert has_element?(view, "#att-batch-thumbs", "Thumbs up all 3")
+
+      view |> element("#att-batch-thumbs") |> render_click()
+      assert Pending.get(here.id).status == :settled
+      render_async(view)
+
+      assert_receive {:sent, "item-r1", "thumbs_up", nil}
+      assert_receive {:sent, "item-stuck", "thumbs_up", nil}
+      refute_received {:sent, "item-away", _decision, _change}
+
+      assert has_element?(
+               view,
+               "#att-toast-text",
+               "Thumbs up on 2 items. 1 item stays and says why."
+             )
+
+      assert has_element?(view, "#waiting-row-peer-annex--item-stuck", "Its report changed.")
+
+      view |> element("#att-toast-undo") |> render_click()
+      render_async(view)
+      assert_receive {:sent, "item-r1", "undo", "c-item-r1"}
+      refute_received {:sent, "item-stuck", "undo", _change}
+      assert Pending.get(here.id).status == :open
+    end
+
+    test "Mark handled and Clear stale send each row what its card would, and only what is old",
+         %{conn: conn} do
+      old = DateTime.add(DateTime.utc_now(), -5, :day)
+
+      note =
+        Map.merge(waits("note", %{}), %{"action" => "got_it", "at" => DateTime.to_iso8601(old)})
+
+      stuck = waits("stuck_session", %{"error" => "It stopped."})
+      takes!([note, stuck, report("item-old", old), report("item-new", DateTime.utc_now())])
+
+      {:ok, view, _html} = live(conn, "/")
+      assert has_element?(view, "#att-batch-stale", "Clear 2 stale")
+      refute has_element?(view, "#batch-stale-older")
+      view |> element("#att-batch-stale") |> render_click()
+      render_async(view)
+      assert_receive {:sent, "item-note", "clear", nil}
+      assert_receive {:sent, "item-old", "clear", nil}
+      refute_received {:sent, "item-new", _decision, _change}
+      assert has_element?(view, "#att-toast-text", "Cleared 2 stale items.")
+
+      {:ok, view, _html} = live(conn, "/")
+      view |> element("#att-batch-ack", "Mark 2 handled") |> render_click()
+      render_async(view)
+      assert_receive {:sent, "item-note", "settle", nil}
+      assert_receive {:sent, "item-stuck_session", "mark_handled", nil}
+    end
+
+    test "a machine that can't clear old items yet is named, and its rows are not counted",
+         %{conn: conn} do
+      old = DateTime.add(DateTime.utc_now(), -5, :day)
+      for text <- ["One", "Two"], do: report!(text, old)
+      takes!([report("item-old", old)], %{"clear_stale" => false})
+
+      {:ok, view, _html} = live(conn, "/")
+      assert has_element?(view, "#att-batch-stale", "Clear 2 stale")
+      assert has_element?(view, "#batch-stale-older", "annex needs an update")
+      view |> element("#att-batch-stale") |> render_click()
+      refute_receive {:sent, _id, _decision, _change}, 20
+    end
   end
 end

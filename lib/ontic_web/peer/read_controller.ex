@@ -368,6 +368,8 @@ defmodule OnticWeb.Peer.ReadController do
         "backfill_harnesses" => Enum.map(Ontic.Archive.harnesses(), &Atom.to_string/1),
         "backfill_tail" => true,
         "home_actions" => true,
+        # Clear stale there takes this machine's old reports, digests and notes too.
+        "clear_stale" => true,
         # A flagged ticket here takes Remove flag and Ask for the question.
         "flags" => true,
         "snooze" => true,

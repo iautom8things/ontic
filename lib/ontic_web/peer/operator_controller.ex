@@ -2227,11 +2227,11 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # The change that Undo takes back, for the decisions that show Undo on this machine's own Home.
   defp with_undo({200, body}, _kind, decision, {:ok, %{change_id: id}})
-       when decision in ~w(thumbs_up confirm),
+       when decision in ~w(thumbs_up confirm clear),
        do: {200, Map.put(body, :change, id)}
 
   defp with_undo({200, body}, kind, "settle", {:ok, %{settled_change_id: id}})
-       when kind in [:handover, :proposal, :agent_changed],
+       when kind in [:handover, :proposal, :agent_changed, :note],
        do: {200, Map.put(body, :change, id)}
 
   defp with_undo(reply, _kind, _decision, _done), do: reply
@@ -2756,6 +2756,10 @@ defmodule OnticWeb.Peer.OperatorController do
   defp run(%Row{kind: kind, data: %{item: item}}, "thumbs_up", actor, _peer, _params)
        when kind in [:report, :digest],
        do: Attention.thumbs_up(item.id, actor: actor)
+
+  # The other machine's Clear stale. It confirms no fact, and takes only what is old here.
+  defp run(%Row{} = row, "clear", actor, _peer, _params),
+    do: Attention.batch_clear_stale([row], actor: actor)
 
   defp run(%Row{kind: :digest, data: %{item: item}}, "confirm", actor, _peer, _params),
     do: Attention.confirm_routine(item.id, actor: actor)

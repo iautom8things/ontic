@@ -2410,6 +2410,50 @@ defmodule Ontic.Attention do
     }
   end
 
+  @doc """
+  The rows of linked machines that the same three buttons take, for a machine that is in reach.
+  Each is sent to its own machine as `linked_decision/2`, and that machine decides whether it
+  still fits. `older` names the machines that can't clear an old item from here yet.
+  """
+  @spec linked_batch(t(), DateTime.t()) :: %{
+          thumbs_up: [Row.t()],
+          ack: [Row.t()],
+          stale: [Row.t()],
+          older: [String.t()]
+        }
+  def linked_batch(%__MODULE__{} = state, now) do
+    cutoff = DateTime.add(now, -3, :day)
+    rows = Enum.filter(state.rows, &(&1.source == :peer and not down?(state, &1)))
+    old = Enum.filter(rows, &(linked_note?(&1) and before?(&1.at, cutoff)))
+    {stale, older} = Enum.split_with(old, & &1.data.clears?)
+
+    %{
+      thumbs_up: Enum.filter(rows, &("thumbs_up" in Remote.offered(&1))),
+      ack:
+        Enum.filter(rows, fn row ->
+          row.kind in [:quota, :stuck_session, :note] and
+            linked_decision(:ack, row) in Remote.offered(row)
+        end),
+      stale: stale,
+      older: older |> Enum.map(& &1.data.instance) |> Enum.uniq()
+    }
+  end
+
+  @doc "What a linked machine is asked to do with `row` when one button answers all."
+  @spec linked_decision(:thumbs_up | :ack | :stale, Row.t()) :: String.t()
+  def linked_decision(:thumbs_up, _row), do: "thumbs_up"
+  def linked_decision(:ack, %Row{kind: :note}), do: "settle"
+  def linked_decision(:ack, _row), do: "mark_handled"
+  def linked_decision(:stale, _row), do: "clear"
+
+  # A move is answered in its thread, so its note offers nothing.
+  defp linked_note?(%Row{kind: kind}) when kind in [:report, :digest], do: true
+  defp linked_note?(%Row{kind: :note, action: :got_it}), do: true
+  defp linked_note?(_row), do: false
+
+  defp before?(%DateTime{} = at, cutoff), do: DateTime.before?(at, cutoff)
+  defp before?(_unknown, _cutoff), do: false
+
   defp row_down?(%__MODULE__{} = state, row), do: down?(state, row)
   defp row_down?(_state, _row), do: false
 

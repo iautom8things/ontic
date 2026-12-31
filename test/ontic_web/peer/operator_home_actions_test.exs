@@ -265,12 +265,12 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
     assert ReadController.build_snapshot()["capabilities"]["home_actions"] == true
 
     body = body(id, "settle")
-    assert json_response(send_decision("note", id, body), 200) == %{"outcome" => "decided"}
+    assert %{"outcome" => "decided"} = json_response(send_decision("note", id, body), 200)
     assert %Item{status: :settled} = Pending.get(item.id)
     assert actors("Settled: Bash ran unguarded") == [{:owner, "peer:homebox"}]
 
     # The same key answers from the cache; a new one finds it settled.
-    assert json_response(send_decision("note", id, body), 200) == %{"outcome" => "decided"}
+    assert %{"outcome" => "decided"} = json_response(send_decision("note", id, body), 200)
 
     assert json_response(send_decision("note", id, %{body | "idempotency_key" => "again"}), 200) ==
              %{"outcome" => "already"}
@@ -319,8 +319,9 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
   end
 
   @tag spec: "ontic.attention.remote_undo"
-  test "Skip, Thumbs up and Keep the change name their change, and Undo takes it back once" do
+  test "Skip, Thumbs up, Got it and Keep the change name their change, and Undo takes it back once" do
     attrs = %{project_id: project!().id}
+    note = item!(:unguarded_session, "Bash ran unguarded", %{}, attrs)
     report = item!(:report, "The week in short", %{}, attrs)
     step = item!(:grade_run, "Grade the acceptance run", %{}, attrs)
     changed = item!(:agent_changed, "The model of an agent changed", %{}, attrs)
@@ -328,6 +329,7 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
     for {kind, item, decision} <- [
           {"report", report, "thumbs_up"},
           {"handover", step, "settle"},
+          {"note", note, "settle"},
           {"agent_changed", changed, "settle"}
         ] do
       id = "item-" <> item.id
@@ -349,6 +351,33 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
              json_response(send_decision("handover", id, undo(change)), 200)
 
     assert Pending.get(step.id).status == :settled
+  end
+
+  @tag spec: "ontic.attention.linked_batch"
+  test "Clear stale from another machine clears an old item once, and refuses a new one" do
+    assert ReadController.build_snapshot()["capabilities"]["clear_stale"]
+    attrs = %{project_id: project!().id}
+    [old, new] = for text <- ["Last week", "Today"], do: item!(:report, text, %{}, attrs)
+    past = DateTime.add(DateTime.utc_now(), -4, :day)
+
+    {:ok, _} =
+      Ledger.transact({:system, :test}, "Last week", fn _change ->
+        {:ok, Repo.update_all(from(i in Item, where: i.id == ^old.id), set: [inserted_at: past])}
+      end)
+
+    id = "item-" <> old.id
+
+    assert %{"outcome" => "decided", "change" => change} =
+             json_response(send_decision("report", id, body(id, "clear")), 200)
+
+    assert Pending.get(old.id).receipt == "Cleared stale item."
+    assert [{:owner, "peer:homebox"}] = settled_by(old)
+    assert json_response(send_decision("report", id, undo(change)), 200)
+    assert Pending.get(old.id).status == :open
+
+    id = "item-" <> new.id
+    assert json_response(send_decision("report", id, body(id, "clear")), 409)
+    assert Pending.get(new.id).status == :open
   end
 
   defp undo(change),
