@@ -1244,6 +1244,21 @@ defmodule Ontic.Fleet.Remote do
     Map.new(all, fn {name, rows} -> {name, counterpart(project, rows)} end)
   end
 
+  @doc """
+  The project `slug` of `machine` as `Ontic.Projects.Setup` takes it, from what that machine last
+  sent, or nil when it did not say which repository the project is of.
+  """
+  @spec project_request(String.t(), String.t()) :: map() | nil
+  def project_request(machine, slug) do
+    with %{snapshot: %{"leads" => projects}} when is_list(projects) <- Store.get(machine),
+         %{} = project <- Enum.find(projects, &(is_map(&1) and &1["slug"] == slug)),
+         true <- project["no_repo"] == true or present(project["repo"]) != nil do
+      project |> Map.take(~w(slug name domain repo)) |> Map.put("pin", project["lead_pin"])
+    else
+      _unknown -> nil
+    end
+  end
+
   defp projects(peer, %{"leads" => projects}) when is_list(projects),
     do: for(%{} = entry <- projects, do: project_fields(peer, entry))
 

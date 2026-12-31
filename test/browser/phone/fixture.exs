@@ -130,7 +130,7 @@ defmodule Ontic.PhoneProbes do
       "ask-workbench" => &ask_wave35/0,
       "seed-pictures" => &seed_wave58/0,
       "seed-skyline" => &seed_wave57/0,
-      "seed-move-there" => &seed_wave59/0,
+      "seed-move-there" => &seed_wave60/0,
       "seed-skyline-project" => &seed_wave57_project/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
@@ -2145,7 +2145,7 @@ defmodule Ontic.PhoneProbes do
   # A thread in Cedar, which sparebox has too. One linked machine has other projects only, one is
   # linked for personal things, and one is away.
   @crane_thread "01a2cd00-0000-7000-8000-000000000059"
-  defp seed_wave59 do
+  defp seed_wave60 do
     seed_wave44()
     project = Ontic.Projects.get_by_slug("cedar", as: :owner)
 
@@ -2168,8 +2168,21 @@ defmodule Ontic.PhoneProbes do
     quay = %{"slug" => "quay", "name" => "Quay", "domain" => "work", "no_repo" => true}
     snapshot = %{"waiting" => [], "agents" => [], "workers" => [], "leads" => [quay]}
     on = %{status: :online, last_seen_at: DateTime.utc_now(), snapshot: snapshot}
-    FleetStub.peer!("boathouse", on)
     FleetStub.peer!("lighthouse", Map.put(on, :allowed_domains, [:personal]))
+
+    # It is asked whether it can take Cedar, over a connection of its own.
+    FleetStub.peer!("boathouse")
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Peer.topic())
+    start_supervised!({Ontic.Fleet.Peer, name: "boathouse", callers: [self()]}, id: :boathouse)
+
+    receive do
+      {:fleet_changed, "boathouse", :snapshot} -> :ok
+    after
+      15_000 -> raise "boathouse sent no snapshot"
+    end
+
+    on = put_in(on, [:snapshot, "protocol_version"], Ontic.Fleet.Protocol.version())
+    Store.update("boathouse", &Map.merge(&1, on))
   end
 
   # Cedar, which sparebox has too, with artifacts and tickets on both.
@@ -3846,6 +3859,10 @@ defmodule Ontic.PhoneProbes do
       # The weather station of this machine, as another machine sends it.
       %{path_info: ~w(peer v1 operator threads weather-far) ++ rest} = conn ->
         far_station(conn, rest)
+
+      # boathouse can take a project that it does not have.
+      %{method: "GET", request_path: "/peer/v1/operator/projects"} = conn ->
+        Req.Test.json(conn, %{"state" => "can"})
 
       # A thread of this machine, as sparebox sends it, with the acts of the place menu.
       %{path_info: ~w(peer v1 operator threads crane-far act) ++ [act]} = conn ->

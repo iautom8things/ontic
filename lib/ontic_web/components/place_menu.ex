@@ -18,6 +18,7 @@ defmodule OnticWeb.PlaceMenu do
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Store
   alias Ontic.Jobs.ThreadAway
+  alias Ontic.Projects.AddThere
   alias Ontic.Threads.{Away, Place}
   alias OnticWeb.Glyphs
   alias OnticWeb.ThreadLive.{Act, Entries, PlaceAct, Thread}
@@ -237,7 +238,10 @@ defmodule OnticWeb.PlaceMenu do
       nil ->
         {:noreply, socket}
 
-      %{project: project} ->
+      %{project: there, add: add} ->
+        # One that is added there takes its name along.
+        project = there || (add && Map.put(socket.assigns.project, :slug, nil))
+
         pick = %{
           "machine" => name,
           "project" => project && project.slug,
@@ -288,6 +292,8 @@ defmodule OnticWeb.PlaceMenu do
           connects? or Store.opens?(peer),
           do: {peer.name, connects?, if(not connects?, do: closed(peer, domain))}
 
+    shut = for {name, connects?, why} <- peers, connects? or why != nil, do: name
+
     for {name, connects?, why} <- [{Ontic.Instances.name(), false, nil} | peers] do
       there = if project, do: Map.get(projects, name, :older), else: {:ok, nil}
       why = if name != own and not connects?, do: why || refused(there, project)
@@ -296,6 +302,8 @@ defmodule OnticWeb.PlaceMenu do
         name: name,
         connects?: connects?,
         why: why,
+        add: nil,
+        asks?: why != nil and there == :none and name not in shut,
         takes?: name != own and not connects? and why == nil,
         project: with({:ok, project} <- there, do: project, else: (_none -> nil))
       }
@@ -359,14 +367,39 @@ defmodule OnticWeb.PlaceMenu do
   def handle_async(name, _exit, socket),
     do: {:noreply, answered(name, {:error, "That took too long. Try again."}, socket)}
 
-  defp answered("place", {:ok, place}, socket),
-    do:
-      assign(socket,
-        place: place,
-        # An older Ontic does not say the domain, and refuses what the link is not for.
-        machines: machines(socket.assigns, place["domain"] || ""),
-        busy: false
-      )
+  defp answered("place", {:ok, place}, socket) do
+    # An older Ontic does not say the domain, and refuses what the link is not for.
+    machines = machines(socket.assigns, place["domain"] || "")
+    %{machine: from, project: project} = socket.assigns
+
+    for %{asks?: true, name: to} <- machines, reduce: socket do
+      socket -> start_async(socket, {:add, to}, fn -> AddThere.offer(from, project.slug, to) end)
+    end
+    |> assign(place: place, machines: machines, busy: false)
+  end
+
+  defp answered({:add, name}, offer, socket) do
+    own = socket.assigns.project.name
+
+    fields =
+      case offer do
+        {:can, how} ->
+          why = "One tap adds #{own} there and moves the thread"
+          %{add: how, takes?: true, why: why}
+
+        {:cannot, why} ->
+          %{why: "Does not have #{own}. #{why}"}
+
+        {:error, _too_long} ->
+          %{}
+      end
+
+    machines =
+      for machine <- socket.assigns.machines,
+          do: if(machine.name == name, do: Map.merge(machine, fields), else: machine)
+
+    assign(socket, machines: machines)
+  end
 
   defp answered("place_folders", {:ok, %{"repo" => repo?, "folders" => folders}}, socket) do
     %{target: target, place: place} = socket.assigns
@@ -387,7 +420,8 @@ defmodule OnticWeb.PlaceMenu do
         slug: slug,
         from: instance,
         to: if(pick["machine"] != here, do: pick["machine"]),
-        project: pick["project"]
+        project: pick["project"],
+        add: Enum.find(socket.assigns.machines, &(&1.name == pick["machine"])).add
       })
 
     send(self(), :place_done)
@@ -567,7 +601,7 @@ defmodule OnticWeb.PlaceMenu do
       <p
         :if={machine.why}
         id={"place-why-" <> machine.name}
-        class="pr-2.5 pb-1 pl-8.5 text-meta text-pretty text-graphite"
+        class="pr-2.5 pb-1 pl-8.5 text-meta text-pretty text-graphite max-desk:-mt-2"
       >
         {machine.why}
       </p>

@@ -253,6 +253,74 @@ defmodule OnticWeb.PlaceMenuTest do
     assert Threads.get(thread.id).away == nil
   end
 
+  @tag spec: [
+         "ontic.web.threads.req.place_button",
+         "ontic.runtime.session.req.thread_adds_project"
+       ]
+  test "a machine without the project gets it with the same tap, and one that cannot says why", %{
+    conn: conn
+  } do
+    FleetStub.use_stub!()
+    test = self()
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: "Payroll", domain: :work, repo_key: "acme/payroll"})
+
+    {:ok, thread} =
+      Threads.create(project, %{harness: :claude, profile: "work", model: "opus"}, by: :owner)
+
+    none = Map.put(FleetStub.snapshot(), "leads", [])
+
+    FleetStub.online!("annex", none, fn conn ->
+      send(test, {:asked, conn.method, conn.request_path})
+
+      if conn.method == "GET",
+        do: Req.Test.json(conn, %{"state" => "can"}),
+        else:
+          Req.Test.json(conn, %{
+            "project" => %{"slug" => "pay", "name" => "Payroll"},
+            "note" => nil
+          })
+    end)
+
+    id = start!(thread, "hello")
+    await_status(id, :idle)
+    view = page(conn, thread)
+    open(view)
+    render_async(view)
+
+    assert has_element?(
+             view,
+             "#place-why-annex",
+             "One tap adds Payroll there and moves the thread"
+           )
+
+    refute_received {:asked, "POST", _path}
+
+    view |> element("#place-machine-annex:not([disabled])") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#composer-place-line", "Moves to Payroll on annex.")
+
+    # The project comes first, by itself, and only then the move into it.
+    assert [%{args: %{"add" => %{"own" => _slug}, "project" => nil} = args} = job] =
+             all_enqueued(worker: Ontic.Jobs.ThreadAway)
+
+    job |> Ecto.Changeset.change(state: "executing") |> Ontic.Repo.update!()
+
+    assert :ok = perform_job(Ontic.Jobs.ThreadAway, args)
+    assert_received {:asked, "POST", "/peer/v1/operator/projects"}
+
+    assert Enum.any?(
+             all_enqueued(worker: Ontic.Jobs.ThreadAway),
+             &match?(%{"add" => nil, "project" => "pay", "to" => "annex"}, &1.args)
+           )
+
+    assert Threads.get(thread.id).away["state"] == "waiting"
+
+    view |> element("#place-stay") |> render_click()
+    assert Threads.get(thread.id).away == nil
+  end
+
   @tag spec: "ontic.web.threads.req.place_button"
   test "a thread in no project moves without one, says first what stays, and only once", %{
     conn: conn,
