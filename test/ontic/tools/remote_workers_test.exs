@@ -306,6 +306,29 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     refute List.last(said.()) =~ "mix test"
   end
 
+  @tag spec: "ontic.workers.req.truth_checks"
+  test "a worker there that changed protected files says so to who started it here", %{
+    seeded: s,
+    log: log
+  } do
+    peers!(["work"])
+    {ctx, said} = starter!(s, log)
+
+    worker = %{
+      "ref" => "work-9",
+      "session_id" => Ecto.UUID.generate(),
+      "turn" => 1,
+      "state" => "idle",
+      "changed_protected" => true
+    }
+
+    {:ok, _watch} = RemoteNotify.register("annex", "work-9", ctx.session, "running")
+    for _twice <- 1..2, do: RemoteNotify.on_snapshot("annex", %{"workers" => [worker]})
+    assert eventually(fn -> length(said.()) == 1 end)
+    assert [text] = said.()
+    assert text =~ "It changed files that a project rule there protects. The rule only warns."
+  end
+
   @tag spec: "ontic.workers.no_answer"
   test "a worker there whose turn ended without an answer is told so once", %{seeded: s, log: log} do
     peers!(["work"])

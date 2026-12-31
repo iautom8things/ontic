@@ -678,9 +678,13 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   # What a notice needs of the worker that machine answered with.
   defp run(%{"stopped_answering" => true} = worker),
-    do: Map.take(worker, ["session_id", "turn", "stopped_answering", "last_action"])
+    do:
+      Map.take(
+        worker,
+        ~w(session_id turn stopped_answering last_action changed_protected)
+      )
 
-  defp run(worker), do: Map.take(worker, ["session_id", "turn", "no_answer"])
+  defp run(worker), do: Map.take(worker, ~w(session_id turn no_answer changed_protected))
 
   defp start_answered(watch, %{"start_id" => id}) when id != watch.start_id, do: :ok
 
@@ -1123,7 +1127,7 @@ defmodule Ontic.Fleet.RemoteNotify do
             Repo.update_all(from(w in __MODULE__, where: w.id == ^watch.id), set: [request: nil])
 
         join_ended(watch, state, List.wrap(worker["start_ids"]), mark, now)
-        text = notice_text(watch, state, worker)
+        text = notice_text(watch, state, worker) <> warning(worker)
         id = notice_id(watch, state, mark, now)
         Notify.deliver_or_enqueue(watch.starter_session_id, text, "workers.notify", id)
 
@@ -1249,6 +1253,12 @@ defmodule Ontic.Fleet.RemoteNotify do
     "Remote worker #{watch.ticket_ref} on #{watch.peer} is now #{state}.#{detail} " <>
       check(watch) <> " It names its branch and commit, and whether they are pushed."
   end
+
+  # The worker read it with its patch. Who started it from here has to hear it too.
+  defp warning(%{"changed_protected" => true}),
+    do: " It changed files that a project rule there protects. The rule only warns."
+
+  defp warning(_worker), do: ""
 
   defp check(watch),
     do:

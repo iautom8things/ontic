@@ -106,6 +106,66 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
     assert Repo.get!(Session, id).effort == :high
   end
 
+  @tag spec: ["ontic.workers.remote_operator", "ontic.ontology.req.runtime_impact"]
+  test "a project's rules refuse a start from a linked machine as they refuse one here", %{
+    seeded: s
+  } do
+    rule = &Ontic.Ontology.capture_agreement(:owner, s.triage, Ecto.UUID.generate(), &1, %{})
+    {:ok, _} = rule.("deny model claude/sonnet")
+    {:ok, _} = rule.("deny profile claude/work")
+    {:ok, _} = rule.("protect:lib")
+
+    for {pick, kind} <- [
+          {%{"profile" => "k3", "model" => "sonnet"}, "model"},
+          {%{"profile" => "work"}, "profile"}
+        ] do
+      why = "A project agreement prohibits this #{kind}."
+      params = Map.merge(%{"ticket_ref" => "bw-5t1", "harness" => "claude"}, pick)
+      assert post("operator-key", "start", params) |> json_response(422) == %{"error" => why}
+
+      here = [harness: :claude, profile: pick["profile"], model: pick["model"]]
+      assert Workers.start(Workers.owner(), "bw-5t1", here) == {:error, why}
+    end
+
+    assert Workers.get("bw-5t1") == nil
+
+    # A protected path only warns, here and from there.
+    params = %{"ticket_ref" => "bw-5t1", "harness" => "claude", "profile" => "k3"}
+    params = Map.put(params, "start_id", Ecto.UUID.generate())
+    assert %{"session_id" => id} = post("operator-key", "start", params) |> json_response(200)
+
+    row = fn ->
+      snapshot = OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, :all)
+      workers = snapshot |> Jason.encode!() |> Jason.decode!() |> Map.fetch!("workers")
+      Enum.find(workers, &(&1["session_id"] == id))
+    end
+
+    assert eventually(fn -> row.()["state"] == "idle" end)
+    refute Map.has_key?(row.(), "changed_protected")
+    refute Map.has_key?(hd(Workers.status("bw-5t1")), :changed_protected)
+
+    receipt = fn refs ->
+      Repo.insert!(%Ontic.Workers.TruthCheck{
+        session_id: id,
+        agent_id: Repo.get!(Session, id).agent_id,
+        worktree: "/tmp/x",
+        base: "a",
+        tree: "b",
+        patch_digest: "c",
+        rule_version: "d",
+        refs: refs,
+        mode: :warn,
+        published_at: DateTime.utc_now()
+      })
+    end
+
+    receipt.([])
+    refute Map.has_key?(row.(), "changed_protected")
+    receipt.(["f-1"])
+    assert row.()["changed_protected"]
+    assert hd(Workers.status("bw-5t1")).changed_protected
+  end
+
   @tag spec: ["ontic.workers.remote_operator", "ontic.access.req.one_domain_link"]
   test "a link with one domain starts only a ticket of that domain's boards" do
     boards!(%{

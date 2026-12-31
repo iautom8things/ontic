@@ -1071,6 +1071,7 @@ defmodule OnticWeb.Peer.ReadController do
     |> then(&if(worker.start_ids == [], do: &1, else: Map.put(&1, "start_ids", worker.start_ids)))
     |> then(&if(view.stopped_answering?, do: Map.put(&1, "stopped_answering", true), else: &1))
     |> then(&if(view.no_answer?, do: Map.put(&1, "no_answer", true), else: &1))
+    |> then(&if(view.changed_protected?, do: Map.put(&1, "changed_protected", true), else: &1))
     |> then(
       &if(is_map_key(crashes, session_id),
         do: Map.merge(&1, %{"crashed" => true, "last_error" => crashes[session_id]}),
