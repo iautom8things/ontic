@@ -288,193 +288,205 @@ defmodule OnticWeb.Components.LinkedWorker do
       </div>
       <div
         :if={@worker.session_id || @actionable? || @reads?}
-        id={@card <> "-actions"}
-        class={[
-          "relative flex flex-wrap items-center gap-2",
-          @row? && !@actionable? && "max-desk:hidden"
-        ]}
+        class={["relative", @row? && !@actionable? && "max-desk:hidden"]}
       >
-        <.button
-          :if={@worker.session_id && !@in_thread}
-          id={@card <> "-open"}
-          navigate={@thread_path}
-          size="sm"
-          class="max-desk:hidden"
+        <%!-- The end of the first line is for More details, which opens below all the buttons. --%>
+        <div
+          id={@card <> "-actions"}
+          class={[
+            "flex flex-wrap items-center gap-2",
+            @reads? && "desk:min-h-(--o-control-sm) desk:pr-32"
+          ]}
         >
-          Open thread
-        </.button>
-        <.button
-          :if={@worker.session_id && !@in_thread}
-          id={"peer-session-row-" <> Ontic.Fleet.Remote.key(@worker.instance, @worker.session_id)}
-          intent={:tertiary}
-          navigate={Ontic.Fleet.Remote.session_path(@worker.instance, @worker.session_id)}
-          size="sm"
-          class="max-desk:hidden"
-        >
-          Open session
-        </.button>
-        <.button
-          :if={@ticket_path}
-          id={@card <> "-ticket"}
-          intent={:tertiary}
-          navigate={@ticket_path}
-          size="sm"
-          class={["max-desk:flex-1", @row? && "max-desk:hidden"]}
-        >
-          Open ticket
-        </.button>
-        <.button
-          :if={@acts? and @state in [:queued, :failed]}
-          id={@card <> "-start-now"}
-          size="sm"
-          phx-click="remote_start_now"
-          phx-value-instance={@worker.instance}
-          phx-value-ticket={@worker.ref}
-          disabled={@worker.down}
-          aria-describedby={@worker.down && @card <> "-down"}
-          class={!@row? && "max-desk:flex-1"}
-        >
-          <.icon name="hero-play-mini" class="size-4" />
-          {if @state == :queued, do: "Start now anyway", else: "Retry"}
-        </.button>
-        <.button
-          :if={@picked}
-          id={@card <> "-retry"}
-          size="sm"
-          phx-click="retry"
-          phx-target={@myself}
-          disabled={@worker.down or @busy != nil}
-          aria-describedby={@worker.down && @card <> "-down"}
-        >
-          <.icon name="hero-arrow-path-mini" class="size-4" /> Retry on {@picked.label}
-        </.button>
-        <.button
-          :if={@acts? and @state == :ended_early and !@picked}
-          id={@card <> "-retry"}
-          size="sm"
-          phx-click="remote_retry"
-          phx-value-instance={@worker.instance}
-          phx-value-ticket={@worker.ref}
-          disabled={@worker.down}
-          aria-describedby={@worker.down && @card <> "-down"}
-          class={!@row? && "max-desk:flex-1"}
-        >
-          <.icon name="hero-arrow-path-mini" class="size-4" /> Retry
-        </.button>
-        <.diagnose
-          :if={@acts? and @state in [:failed, :ended_early]}
-          id={@card <> "-diagnose"}
-          failure={@failure}
-          intent={:tertiary}
-          class={!@row? && "max-desk:flex-1"}
-        />
-        <.button
-          :if={@acts? and (@state == :ended_early or (@worker[:failure] && @worker.failure.dismiss?))}
-          id={@card <> "-dismiss"}
-          intent={:tertiary}
-          size="sm"
-          phx-click="remote_dismiss"
-          phx-value-instance={@worker.instance}
-          phx-value-ticket={@worker.ref}
-          disabled={@worker.down}
-          aria-describedby={@worker.down && @card <> "-down"}
-          class={!@row? && "max-desk:flex-1"}
-        >
-          <.icon name="hero-x-mark-mini" class="size-4" /> Dismiss
-        </.button>
-        <.button
-          :if={@acts? and @live?}
-          id={@card <> "-stop"}
-          intent={:tertiary}
-          size="sm"
-          phx-click="remote_stop"
-          phx-value-instance={@worker.instance}
-          phx-value-ticket={@worker.ref}
-          disabled={@worker.down}
-          aria-describedby={@worker.down && @card <> "-down"}
-          class={!@row? && "max-desk:flex-1"}
-        >
-          <.icon name="hero-stop-mini" class="size-4" /> Stop
-        </.button>
-        <%= if @reads? do %>
-          <span
-            aria-hidden="true"
-            class="invisible hidden min-h-(--o-control-sm) items-center gap-1 text-meta font-medium desk:ml-auto desk:flex"
+          <.button
+            :if={@worker.session_id && !@in_thread}
+            id={@card <> "-open"}
+            navigate={@thread_path}
+            size="sm"
+            class="max-desk:hidden"
           >
-            More details <span class="size-3.5"></span>
-          </span>
-          <details
-            id={@card <> "-more"}
-            phx-mounted={JS.ignore_attributes("open")}
-            class={["group/more w-full desk:-mt-2", @row? && "max-desk:hidden"]}
+            Open thread
+          </.button>
+          <.button
+            :if={@worker.session_id && !@in_thread}
+            id={"peer-session-row-" <> Ontic.Fleet.Remote.key(@worker.instance, @worker.session_id)}
+            intent={:tertiary}
+            navigate={Ontic.Fleet.Remote.session_path(@worker.instance, @worker.session_id)}
+            size="sm"
+            class="max-desk:hidden"
           >
-            <summary
-              phx-click="more"
-              phx-target={@myself}
-              class="flex min-h-(--o-control-sm) max-desk:min-h-(--o-hit) cursor-pointer list-none items-center justify-end gap-1 text-meta font-medium text-ink-2 hover:text-ink desk:absolute desk:top-0 desk:right-0 [&::-webkit-details-marker]:hidden"
+            Open session
+          </.button>
+          <.button
+            :if={@ticket_path}
+            id={@card <> "-ticket"}
+            intent={:tertiary}
+            navigate={@ticket_path}
+            size="sm"
+            class={["max-desk:flex-1", @row? && "max-desk:hidden"]}
+          >
+            Open ticket
+          </.button>
+          <.button
+            :if={@acts? and @state in [:queued, :failed]}
+            id={@card <> "-start-now"}
+            size="sm"
+            phx-click="remote_start_now"
+            phx-value-instance={@worker.instance}
+            phx-value-ticket={@worker.ref}
+            disabled={@worker.down}
+            aria-describedby={@worker.down && @card <> "-down"}
+            class={!@row? && "max-desk:flex-1"}
+          >
+            <.icon name="hero-play-mini" class="size-4" />
+            {if @state == :queued, do: "Start now anyway", else: "Retry"}
+          </.button>
+          <.button
+            :if={@picked}
+            id={@card <> "-retry"}
+            size="sm"
+            phx-click="retry"
+            phx-target={@myself}
+            disabled={@worker.down or @busy != nil}
+            aria-describedby={@worker.down && @card <> "-down"}
+          >
+            <.icon name="hero-arrow-path-mini" class="size-4" /> Retry on {@picked.label}
+          </.button>
+          <.button
+            :if={@acts? and @state == :ended_early and !@picked}
+            id={@card <> "-retry"}
+            size="sm"
+            phx-click="remote_retry"
+            phx-value-instance={@worker.instance}
+            phx-value-ticket={@worker.ref}
+            disabled={@worker.down}
+            aria-describedby={@worker.down && @card <> "-down"}
+            class={!@row? && "max-desk:flex-1"}
+          >
+            <.icon name="hero-arrow-path-mini" class="size-4" /> Retry
+          </.button>
+          <.diagnose
+            :if={@acts? and @state in [:failed, :ended_early]}
+            id={@card <> "-diagnose"}
+            failure={@failure}
+            intent={:tertiary}
+            class={!@row? && "max-desk:flex-1"}
+          />
+          <.button
+            :if={
+              @acts? and (@state == :ended_early or (@worker[:failure] && @worker.failure.dismiss?))
+            }
+            id={@card <> "-dismiss"}
+            intent={:tertiary}
+            size="sm"
+            phx-click="remote_dismiss"
+            phx-value-instance={@worker.instance}
+            phx-value-ticket={@worker.ref}
+            disabled={@worker.down}
+            aria-describedby={@worker.down && @card <> "-down"}
+            class={!@row? && "max-desk:flex-1"}
+          >
+            <.icon name="hero-x-mark-mini" class="size-4" /> Dismiss
+          </.button>
+          <.button
+            :if={@acts? and @live?}
+            id={@card <> "-stop"}
+            intent={:tertiary}
+            size="sm"
+            phx-click="remote_stop"
+            phx-value-instance={@worker.instance}
+            phx-value-ticket={@worker.ref}
+            disabled={@worker.down}
+            aria-describedby={@worker.down && @card <> "-down"}
+            class={!@row? && "max-desk:flex-1"}
+          >
+            <.icon name="hero-stop-mini" class="size-4" /> Stop
+          </.button>
+        </div>
+        <details
+          :if={@reads?}
+          id={@card <> "-more"}
+          phx-mounted={JS.ignore_attributes("open")}
+          class={["group/more max-desk:mt-2", @row? && "max-desk:hidden"]}
+        >
+          <summary
+            phx-click="more"
+            phx-target={@myself}
+            class="flex min-h-(--o-control-sm) max-desk:min-h-(--o-hit) cursor-pointer list-none items-center justify-end gap-1 text-meta font-medium text-ink-2 hover:text-ink desk:absolute desk:top-0 desk:right-0 [&::-webkit-details-marker]:hidden"
+          >
+            More details
+            <.icon
+              name="hero-chevron-down-micro"
+              class="size-3.5 transition-transform duration-(--o-dur-fast) group-open/more:rotate-180"
+            />
+          </summary>
+          <p
+            :if={note = note(assigns)}
+            id={@card <> "-details-note"}
+            class="mt-2 text-meta text-graphite"
+          >
+            {note}
+          </p>
+          <dl
+            :if={@read}
+            id={@card <> "-details"}
+            class="mt-2 grid gap-1 rounded-md bg-well px-3 py-2.5 text-meta"
+          >
+            <div
+              :for={{term, value} <- WorkerComponents.details(@read.facts, DateTime.utc_now())}
+              class="flex gap-4"
             >
-              More details
-              <.icon
-                name="hero-chevron-down-micro"
-                class="size-3.5 transition-transform duration-(--o-dur-fast) group-open/more:rotate-180"
-              />
-            </summary>
-            <p
-              :if={note = note(assigns)}
-              id={@card <> "-details-note"}
-              class="mt-2 text-meta text-graphite"
-            >
-              {note}
-            </p>
-            <dl
-              :if={@read}
-              id={@card <> "-details"}
-              class="mt-2 grid gap-1 rounded-md bg-well px-3 py-2.5 text-meta"
-            >
-              <div
-                :for={{term, value} <- WorkerComponents.details(@read.facts, DateTime.utc_now())}
-                class="flex gap-4"
-              >
-                <dt class="w-24 shrink-0 text-graphite">{term}</dt>
-                <dd class="min-w-0 wrap-anywhere text-ink">
-                  <.link
-                    :if={term == "PR" and @worker.watch != nil}
-                    href={PrWatchView.pr_href(@worker.watch)}
-                    class="inline-flex items-center underline max-desk:min-h-(--o-hit) max-desk:min-w-(--o-hit)"
-                  >
-                    {value}
-                  </.link>
-                  <span :if={term != "PR" or @worker.watch == nil}>{value}</span>
-                </dd>
-              </div>
-            </dl>
-            <div :if={@read && @pr_action} class="mt-2 flex flex-wrap items-center justify-end gap-2">
-              <.button
-                :if={@pr_action == :watch}
-                id={@card <> "-pr-watch"}
-                size="sm"
-                class="max-desk:flex-1"
-                phx-click="watch_pr"
-                phx-target={@myself}
-                disabled={@worker.down or @busy != nil}
-              >
-                <.icon name="hero-eye-mini" class="size-4" /> Watch PR {"##{@worker.pr_number}"}
-              </.button>
-              <.button
-                :if={@pr_action == :unwatch}
-                id={@card <> "-pr-unwatch"}
-                aria-label={"Stop watching PR ##{@worker.pr_number}"}
-                size="sm"
-                class="max-desk:flex-1"
-                phx-click="unwatch_pr"
-                phx-target={@myself}
-                disabled={@worker.down or @busy != nil}
-              >
-                <.icon name="hero-eye-slash-mini" class="size-4" /> Stop watching
-              </.button>
+              <dt class="w-24 shrink-0 text-graphite">{term}</dt>
+              <dd class="min-w-0 wrap-anywhere text-ink">
+                <.link
+                  :if={term == "PR" and @worker.watch != nil}
+                  href={PrWatchView.pr_href(@worker.watch)}
+                  class="inline-flex items-center underline max-desk:min-h-(--o-hit) max-desk:min-w-(--o-hit)"
+                >
+                  {value}
+                </.link>
+                <span :if={term != "PR" or @worker.watch == nil}>{value}</span>
+              </dd>
             </div>
-          </details>
-        <% end %>
+          </dl>
+          <div
+            :if={@read && (@pr_action || @worker.watch)}
+            class="mt-2 flex flex-wrap items-center justify-end gap-2"
+          >
+            <.button
+              :if={@worker.watch}
+              id={@card <> "-pr-details"}
+              size="sm"
+              intent={:tertiary}
+              navigate={"/prs?item=" <> @worker.watch.id}
+            >
+              <.icon name="hero-code-bracket-square-mini" class="size-4" /> PR details
+            </.button>
+            <.button
+              :if={@pr_action == :watch}
+              id={@card <> "-pr-watch"}
+              size="sm"
+              class="max-desk:flex-1"
+              phx-click="watch_pr"
+              phx-target={@myself}
+              disabled={@worker.down or @busy != nil}
+            >
+              <.icon name="hero-eye-mini" class="size-4" /> Watch PR {"##{@worker.pr_number}"}
+            </.button>
+            <.button
+              :if={@pr_action == :unwatch}
+              id={@card <> "-pr-unwatch"}
+              aria-label={"Stop watching PR ##{@worker.pr_number}"}
+              size="sm"
+              class="max-desk:flex-1"
+              phx-click="unwatch_pr"
+              phx-target={@myself}
+              disabled={@worker.down or @busy != nil}
+            >
+              <.icon name="hero-eye-slash-mini" class="size-4" /> Stop watching
+            </.button>
+          </div>
+        </details>
       </div>
     </div>
     """

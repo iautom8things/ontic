@@ -596,6 +596,8 @@ defmodule Ontic.Fleet.Remote do
             instance: peer.name,
             remote_id: id,
             session_id: string(item["session_id"]),
+            # Whom a command's message was for, where this link may know.
+            reader: present(item["reader"]),
             thread: thread(peer, item, threads),
             # The thread that started the worker which asks.
             under: threads.starters[item["thread"]] || threads.starters[item["session_id"]],

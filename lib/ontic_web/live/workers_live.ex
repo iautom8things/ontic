@@ -77,7 +77,7 @@ defmodule OnticWeb.WorkersLive do
     ThreadGuard
   }
 
-  alias OnticWeb.Components.FlowComponents
+  alias OnticWeb.Components.{FlowComponents, WorkerMenu}
   alias OnticWeb.Live.FlowTick
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.WorkersLive.Auto
@@ -602,8 +602,12 @@ defmodule OnticWeb.WorkersLive do
 
     %{
       ref: ref,
-      thread?: session != nil,
-      diff?: session != nil and OnticWeb.DiffDrawer.available?(%{kind: :worker, ref: ref}),
+      value: %{ticket: ref},
+      open: if(session, do: "/chat/" <> ref),
+      diff:
+        if(session != nil and OnticWeb.DiffDrawer.available?(%{kind: :worker, ref: ref}),
+          do: "/chat/" <> ref <> "?diff=1"
+        ),
       pr: pr_link(worker),
       retry:
         cond do
@@ -616,8 +620,8 @@ defmodule OnticWeb.WorkersLive do
           true ->
             nil
         end,
-      stop?: state in [:running, :idle, :starting, :waiting, :queued],
-      dismiss?: dismissable?(%{state: state, session: session})
+      stop: if(state in [:running, :idle, :starting, :waiting, :queued], do: "stop"),
+      dismiss: if(dismissable?(%{state: state, session: session}), do: "dismiss")
     }
   end
 
@@ -629,84 +633,6 @@ defmodule OnticWeb.WorkersLive do
   end
 
   defp pr_link(_worker), do: nil
-
-  defp point(n) when is_integer(n), do: n
-  defp point(n) when is_float(n), do: round(n)
-  defp point(_n), do: 0
-
-  attr :ctx, :map, required: true
-
-  defp worker_menu(assigns) do
-    ~H"""
-    <.context_menu
-      id="workers-ctx-menu"
-      label="Worker actions"
-      x={@ctx.x}
-      y={@ctx.y}
-      close="ctx_close"
-      opener={@ctx.dom}
-    >
-      <:item
-        :if={@ctx.thread?}
-        id="workers-ctx-open"
-        icon="hero-chat-bubble-left-mini"
-        navigate={"/chat/" <> @ctx.ref}
-      >
-        Open thread
-      </:item>
-      <:item
-        :if={@ctx.diff?}
-        id="workers-ctx-diff"
-        icon="hero-document-text-mini"
-        navigate={"/chat/" <> @ctx.ref <> "?diff=1"}
-      >
-        Open diff
-      </:item>
-      <:item
-        :if={@ctx.pr}
-        id="workers-ctx-pr"
-        icon="hero-arrow-top-right-on-square-mini"
-        href={@ctx.pr}
-      >
-        Open PR
-      </:item>
-      <:item
-        :if={@ctx.retry}
-        id="workers-ctx-retry"
-        icon="hero-arrow-path-mini"
-        on_pick={JS.push(@ctx.retry, value: %{ticket: @ctx.ref})}
-      >
-        Retry
-      </:item>
-      <:item
-        id="workers-ctx-copy-ref"
-        icon="hero-hashtag-mini"
-        copy={@ctx.ref}
-        on_pick={JS.push("shell_copied", value: %{what: "ref"})}
-      >
-        Copy ticket ref
-      </:item>
-      <:item
-        :if={@ctx.stop?}
-        id="workers-ctx-stop"
-        group={:danger}
-        icon="hero-stop-mini"
-        on_pick={JS.push("stop", value: %{ticket: @ctx.ref})}
-      >
-        Stop
-      </:item>
-      <:item
-        :if={@ctx.dismiss?}
-        id="workers-ctx-dismiss"
-        separated
-        icon="hero-x-mark-mini"
-        on_pick={JS.push("dismiss", value: %{ticket: @ctx.ref})}
-      >
-        Dismiss
-      </:item>
-    </.context_menu>
-    """
-  end
 
   # A worker that broke is over too, but it stays with the stuck ones until it is dismissed.
   defp finished?(view),
@@ -864,18 +790,10 @@ defmodule OnticWeb.WorkersLive do
   # stream keeps no card in the assigns, so the menu reads the worker
   # again when it opens, and only then.
   def handle_event("ctx_open", %{"row" => "worker-" <> ref = dom} = params, socket) do
-    ctx =
-      case Workers.get(ref) do
-        nil ->
-          nil
-
-        worker ->
-          worker
-          |> worker_ctx()
-          |> Map.merge(%{dom: dom, x: point(params["x"]), y: point(params["y"])})
-      end
-
-    {:noreply, assign(socket, :ctx, ctx)}
+    linked = WorkerMenu.linked(socket.assigns.remote, dom)
+    worker = if linked == nil, do: Workers.get(ref)
+    ctx = linked || (worker && worker_ctx(worker))
+    {:noreply, assign(socket, :ctx, WorkerMenu.at(ctx, dom, params))}
   end
 
   def handle_event("ctx_open", _params, socket), do: {:noreply, socket}
@@ -2431,19 +2349,19 @@ defmodule OnticWeb.WorkersLive do
               </div>
             </section>
 
-            <.remote_workers
-              id="workers-remote-stuck"
-              label="Stuck workers on other machines"
-              workers={@remote_stuck}
-              class="mb-3.5 max-desk:mb-0"
-            />
-
-            <ThreadComponents.clock id="workers-clocks" targets={@clock_targets} />
-
             <.row_menus
               id="workers-menus"
-              rows="#workers > [id^=worker-], #workers-stuck > [id^=worker-], #workers-new-rows > [id^=worker-]"
+              rows="#workers > [id^=worker-], #workers-stuck > [id^=worker-], #workers-new-rows > [id^=worker-], #workers-remote > [id^=worker-], #workers-remote-stuck > [id^=worker-]"
             >
+              <.remote_workers
+                id="workers-remote-stuck"
+                label="Stuck workers on other machines"
+                workers={@remote_stuck}
+                class="mb-3.5 max-desk:mb-0"
+              />
+
+              <ThreadComponents.clock id="workers-clocks" targets={@clock_targets} />
+
               <div
                 :if={@shown_stuck != []}
                 id="workers-stuck"
@@ -2514,7 +2432,7 @@ defmodule OnticWeb.WorkersLive do
                       machine={if(@peers != [], do: @local)}
                     />
                   <% end %>
-                  <.remote_worker_object :for={worker <- @new_remote} worker={worker} />
+                  <.remote_worker_object :for={worker <- @new_remote} worker={worker} menu />
                   <FlowComponents.flow_card
                     :for={flow <- @new_flows}
                     id={"workers-flow-" <> flow.id}
@@ -2532,7 +2450,7 @@ defmodule OnticWeb.WorkersLive do
                 </div>
               </section>
             </.row_menus>
-            <.worker_menu :if={@ctx} ctx={@ctx} />
+            <WorkerMenu.worker_menu :if={@ctx} ctx={@ctx} />
           </div>
 
           <.button
@@ -2693,7 +2611,7 @@ defmodule OnticWeb.WorkersLive do
       class={["grid gap-3.5 max-desk:gap-0", @class]}
       aria-label={@label}
     >
-      <.remote_worker_object :for={worker <- @workers} worker={worker} />
+      <.remote_worker_object :for={worker <- @workers} worker={worker} menu />
       <LeftOut.left_out
         id="workers-more"
         lists={["workers", "flows"]}

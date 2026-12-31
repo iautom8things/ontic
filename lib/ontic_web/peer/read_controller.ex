@@ -248,6 +248,7 @@ defmodule OnticWeb.Peer.ReadController do
         rows
         |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
         |> unnamed_askers(rows, one)
+        |> named_readers(rows, one)
         |> Enum.filter(keep)
         |> Enum.map(&ScribeNote.withhold(&1, key_focus))
 
@@ -519,6 +520,22 @@ defmodule OnticWeb.Peer.ReadController do
 
     for {json, row} <- Enum.zip(jsons, rows),
         do: if(asker.(row) in closed, do: %{json | "who" => "Another agent"}, else: json)
+  end
+
+  # Whom a command's message was for. It stands beside the detail, whose digest is the same for
+  # every link, and an agent of the other domain stays unnamed.
+  defp named_readers(jsons, rows, one) do
+    closed = Shared.unnamed(one, for(%{data: %{reader_id: "" <> _ = id}} <- rows, do: id))
+
+    for {json, row} <- Enum.zip(jsons, rows) do
+      case row do
+        %{data: %{reader: "" <> _ = name, reader_id: id}} ->
+          if id in closed, do: json, else: Map.put(json, "reader", name)
+
+        _none ->
+          json
+      end
+    end
   end
 
   # How many agents work here counts those of the other domain too, and so do the updater's

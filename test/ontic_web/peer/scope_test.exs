@@ -1029,4 +1029,53 @@ defmodule OnticWeb.Peer.ScopeTest do
       assert json_response(refused, 422)["error"] == "This link has no such login here."
     end
   end
+
+  @tag spec: "ontic.attention.command_rows"
+  test "a command's message that reached nobody names whom only to a link that may know", c do
+    alias Ontic.CommandRoutines.{Routine, Run}
+    now = DateTime.utc_now()
+
+    # An agent of the other project asked for the second run.
+    said! = fn asked_by ->
+      routine =
+        Repo.insert!(%Routine{
+          name: "Nightly copy",
+          script: "make copy",
+          domain: :work,
+          cron: "47 4 * * *",
+          project_id: c.work.project.id,
+          agent_id: c.work.agent.id
+        })
+
+      Repo.insert!(%Run{
+        routine_id: routine.id,
+        trigger: "scheduled",
+        name: routine.name,
+        script: routine.script,
+        folder: "~",
+        time_limit_minutes: 240,
+        started_at: now,
+        finished_at: now,
+        outcome: "ok",
+        tell: "failed",
+        tell_kind: "asked",
+        asked_by_agent_id: asked_by.id,
+        result: "Copied"
+      })
+    end
+
+    own = said!.(c.work.agent)
+    other = said!.(c.personal.agent)
+
+    readers = fn domains ->
+      allow!(domains)
+      waiting = json_response(call(:get, "/peer/v1/snapshot"), 200)["waiting"]
+      by = Map.new(waiting, &{&1["id"], &1["reader"]})
+      assert is_map_key(by, "command-result-" <> other.id)
+      for run <- [own, other], do: by["command-result-" <> run.id]
+    end
+
+    assert readers.(["work", "personal"]) == ["Oakfield PM", "Quillfeather PM"]
+    assert readers.(["work"]) == ["Oakfield PM", nil]
+  end
 end

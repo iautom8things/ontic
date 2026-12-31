@@ -1233,6 +1233,7 @@ defmodule OnticWeb.WorkerComponents do
   """
   attr :worker, :map, required: true
   attr :in_thread, :boolean, default: false
+  attr :menu, :boolean, default: false, doc: "whether the page opens a menu for the card"
 
   def remote_worker_object(assigns) do
     %{worker: w} = assigns
@@ -1355,6 +1356,11 @@ defmodule OnticWeb.WorkerComponents do
             subject={@ask}
             beside={@id}
             class="relative desk:order-last desk:-my-1.5 desk:-mr-2"
+          />
+          <.row_menu_button
+            :if={@menu}
+            id={@id <> "-row-menu"}
+            class="relative -mr-2.5 desk:hidden"
           />
           <.lamp
             id={@id <> "-state"}
