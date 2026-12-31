@@ -36,7 +36,8 @@ defmodule Ontic.Sentry.Setup do
   def watch(%Project{id: id}, login, named, claims_board) do
     claims_board = Path.expand(claims_board)
 
-    with {:ok, project} <- project(id),
+    with :ok <- name(Instances.name()),
+         {:ok, project} <- project(id),
          {:ok, board} <- board(project),
          {:ok, remote} <- remote(claims_board),
          {:ok, filter, place} <- place(login, named) do
@@ -163,6 +164,15 @@ defmodule Ontic.Sentry.Setup do
   end
 
   ## What has to hold first
+
+  # This machine's own name can be anything its config says.
+  defp name(machine) do
+    if Claim.fits?(machine),
+      do: :ok,
+      else:
+        {:error,
+         "This machine is called \"#{machine}\". To watch Sentry its name needs letters, digits, dots and dashes alone, at most 100."}
+  end
 
   defp project(id) do
     project = Projects.get(id, as: :owner)

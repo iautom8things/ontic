@@ -237,6 +237,10 @@ defmodule Ontic.Sentry.SetupTest do
       personal = project!(nil, %{domain: :personal, repo_key: nil})
       assert refused.(personal, @named, c.claims) =~ "Only a work project"
 
+      put_env(Instances.Config, name: "Robin's laptop")
+      assert refused.(c.project, @named, c.claims) =~ "called \"Robin's laptop\""
+      put_env(Instances.Config, name: "harbor")
+
       two = project!(c.board)
       {:ok, _} = BoardLinks.link(two, c.claims)
       assert refused.(two, @named, c.claims) =~ "more than one board"

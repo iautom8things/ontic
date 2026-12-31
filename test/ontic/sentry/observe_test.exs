@@ -187,4 +187,36 @@ defmodule Ontic.Sentry.ObserveTest do
     assert_raise MatchError, fn -> Sentry.write(link.id, 1, &Sentry.move!(&1, old, ask)) end
     assert [%{state: :asked, revision: 1}] = rows(link)
   end
+
+  @tag :capture_log
+  test "a state that is not whole is left out, and the others of its page count", c do
+    {:ok, _} = take(c.link, [first(1, 0, ["1"])])
+
+    broken =
+      for {facts, n} <-
+            Enum.with_index([
+              %{"first_seen" => nil},
+              %{"last_seen" => nil},
+              %{"last_seen" => 7},
+              %{"count" => "many"},
+              %{"users" => nil},
+              %{"short_id" => nil},
+              %{"level" => %{}},
+              %{"file" => <<0>>}
+            ]),
+          do: issue(n + 2, "9#{n}", 5, facts)
+
+    no_facts = 11 |> issue("80", 5) |> Map.put("facts", nil)
+    no_ids = place(12, 0, nil)
+    # As loud as an issue can get.
+    loud = issue(13, "2", 5, %{"count" => 5_000_000_000})
+
+    assert {:ok, [_one]} = take(c.link, broken ++ [no_facts, no_ids, loud])
+    assert [%{sentry_issue_id: "2", count: 5_000_000_000}] = rows(c.link)
+    assert %{last_obs: 13, baseline_ids: ["1"]} = again(c.link)
+
+    # A known issue that comes broken keeps what it had.
+    assert {:ok, []} = take(c.link, [issue(14, "2", 5, %{"last_seen" => nil, "count" => 1})])
+    assert [%{count: 5_000_000_000}] = rows(c.link)
+  end
 end

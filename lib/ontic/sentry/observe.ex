@@ -6,19 +6,31 @@ defmodule Ontic.Sentry.Observe do
   """
   import Ecto.Query
 
+  require Logger
+
   alias Ontic.{Repo, Sentry}
   alias Ontic.Events.Sentry.Places
   alias Ontic.Sentry.{Incident, Link, Place, State}
 
+  # What both databases and JSON keep exactly.
+  @most 9_007_199_254_740_991
+
   @doc """
   Saves what `states` change for the link, as of `at`, and answers for each incident what is to do
-  then. A machine that is not its Home under `home_gen` saves nothing.
+  then. A state that is not whole is left out, and the log says so. A machine that is not its Home
+  under `home_gen` saves nothing.
   """
   @spec take(String.t(), pos_integer(), [map()], DateTime.t()) ::
           {:ok, [{incident_id :: String.t(), [State.effect()]}]} | {:error, :not_home}
   def take(link_id, home_gen, states, at \\ DateTime.utc_now()) do
+    {whole, broken} = Enum.split_with(states, &whole?/1)
+
+    # Its names stay out of the log, since whoever sends an error can choose them.
+    if broken != [],
+      do: Logger.warning("Left out #{length(broken)} broken states of the Sentry link #{link_id}")
+
     Sentry.write(link_id, home_gen, fn link ->
-      {place, taken} = Place.take(place(link), states)
+      {place, taken} = Place.take(place(link), whole)
 
       {link, todo} =
         Enum.reduce(taken, {link, []}, fn state, {link, todo} ->
@@ -30,6 +42,30 @@ defmodule Ontic.Sentry.Observe do
       for {id, [_ | _] = effects} <- todo, do: {id, effects}
     end)
   end
+
+  # Another machine sent it, perhaps with another Ontic. One that could not be saved would keep the
+  # whole page back, and with it every watch on the same login.
+  defp whole?(%{"kind" => kind, "resource" => "" <> _, "facts" => %{} = facts}),
+    do: whole?(kind, facts)
+
+  defp whole?(_state), do: false
+
+  defp whole?("issue.state", facts) do
+    Enum.all?(~w(id short_id), &(text?(facts[&1]) and facts[&1] != "")) and
+      Enum.all?(~w(url level exception_type file), &(facts[&1] == nil or text?(facts[&1]))) and
+      Enum.all?(~w(count users), &(facts[&1] in 0..@most)) and
+      Enum.all?(~w(first_seen last_seen), &time?(facts[&1]))
+  end
+
+  defp whole?("place.state", %{"newest_ids" => ids} = facts) when is_list(ids) do
+    Enum.all?(ids, &text?/1) and
+      Enum.all?(~w(newest_at since), &(facts[&1] == nil or time?(facts[&1])))
+  end
+
+  defp whole?(kind, _facts), do: kind != "place.state"
+
+  defp text?(value), do: is_binary(value) and not String.contains?(value, <<0>>)
+  defp time?(value), do: is_binary(value) and Places.time(value) != nil
 
   @doc "The link's part of `Ontic.Sentry.Place`."
   @spec place(Link.t()) :: Place.t()

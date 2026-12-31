@@ -59,8 +59,8 @@ defmodule Ontic.Repo.Migrations.CreateSentryWatch do
       add :urgent, :boolean, null: false, default: false
       add :episode, :integer, null: false, default: 1
       add :revision, :integer, null: false, default: 0
-      add :count, :integer, null: false
-      add :users, :integer, null: false
+      add :count, :bigint, null: false
+      add :users, :bigint, null: false
       add :first_seen, :utc_datetime_usec, null: false
       add :last_seen, :utc_datetime_usec, null: false
       add :proof, :map

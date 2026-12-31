@@ -116,6 +116,10 @@ defmodule Ontic.Sentry.Claim do
     sync(board)
   end
 
+  @doc "Whether a claim can name `machine`, so that the line is found again."
+  @spec fits?(String.t()) :: boolean()
+  def fits?(machine), do: machine =~ ~r/\A[A-Za-z0-9._-]{1,100}\z/
+
   @doc "The line in a claim's description that names its Sentry project."
   @spec marker(place()) :: String.t()
   def marker(place), do: "ontic-sentry-watch: #{place.tenant}/#{place.project_id}"
