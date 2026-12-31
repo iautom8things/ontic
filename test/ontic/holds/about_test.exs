@@ -3,7 +3,7 @@ defmodule Ontic.Holds.AboutTest do
 
   @moduletag :runtime
 
-  alias Ontic.{Attachments, Holds, Tools}
+  alias Ontic.{Attachments, Holds, Projects, Tools}
   alias Ontic.Holds.About
   alias Ontic.ToolsHelpers
 
@@ -112,6 +112,50 @@ defmodule Ontic.Holds.AboutTest do
     # The id of a picture shown before names it too.
     assert {_answer, [%{"kind" => "image"} = again]} = ask(ctx, [image["id"]])
     assert again["id"] == image["id"]
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "a page of Ontic is a button with the words of the agent, or the name of the page",
+       %{ctx: ctx, pm: pm} do
+    [chat, hidden] =
+      for {name, domain, title} <- [
+            {"Harbor", :work, "Paint the pier"},
+            {"Garden", :personal, "Plant the beds"}
+          ] do
+        slug = String.downcase(name)
+        {:ok, project} = Projects.create(:owner, %{name: name, slug: slug, domain: domain})
+        {:ok, thread} = Ontic.Threads.create(project, %{title: title}, by: :owner)
+        "/chat/" <> thread.id
+      end
+
+    page = &%{"kind" => "page", "page" => &1, "name" => &2}
+
+    {answer, items} = ask(ctx, ["[Open the machines](/instances)", "/settings", chat])
+    refute Map.has_key?(answer, :not_attached)
+
+    assert items == [
+             page.("/instances", "Open the machines"),
+             page.("/settings", "Open Settings"),
+             page.(chat, "Open Paint the pier")
+           ]
+
+    # What a work thread may not see reads as what is not there.
+    work = ToolsHelpers.session!(pm, %{harness: :claude, domain: :work})
+
+    given = [
+      "[Open it](#{hidden})",
+      "[Open it](/chat/#{Ecto.UUID.generate()})",
+      "[Open it](/instances/nowhere/chat/t-1)"
+    ]
+
+    {gone, missing} = About.attach(work, given)
+    why = "it is no page that opens from here"
+
+    assert for(item <- gone, do: {item["kind"], item["name"], item["why"]}) ==
+             List.duplicate({"gone", "Open it", why}, 3)
+
+    assert length(missing) == 3
+    refute inspect({gone, missing}) =~ "beds"
   end
 
   @tag spec: "ontic.attention.question_shows"

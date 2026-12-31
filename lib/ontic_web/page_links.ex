@@ -23,7 +23,11 @@ defmodule OnticWeb.PageLinks do
     "/sessions" => [],
     "/usage" => [],
     "/memory" => [],
-    "/evals" => []
+    "/evals" => [],
+    "/instances" => [],
+    "/settings" => [],
+    "/settings/services" => [],
+    "/settings/shortcuts" => []
   }
   # The pages that show linked machines' things beside this one's, and the filter for one machine.
   @shared %{
@@ -36,6 +40,8 @@ defmodule OnticWeb.PageLinks do
   }
   @image ~r"\A/files/a/[A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:\.[a-z0-9]{1,8})?\z"
   @linked ~r"\A/instances/[A-Za-z0-9][A-Za-z0-9_-]{0,62}/(?:chat|projects|agents|sessions)/[a-z0-9][a-z0-9-]{0,62}\z"
+  # A linked machine's settings, which this one shows on a page of its own.
+  @settings ~r"\A/instances/[A-Za-z0-9][A-Za-z0-9_-]{0,62}/settings\z"
   @linked_parts ~r"\A/instances/([^/]+)(/.+)\z"
   @own ~r"\A/(?:chat|projects|agents|sessions)/[a-z0-9][a-z0-9-]{0,62}\z"
   # Where a link names a file on disk and no page.
@@ -47,7 +53,7 @@ defmodule OnticWeb.PageLinks do
   @doc "The address of the page `url` names, built from its checked parts, or nil."
   @spec href(String.t()) :: String.t() | nil
   def href("/" <> _ = url) when byte_size(url) <= @max do
-    if url =~ @image or url =~ @linked, do: url, else: page(url)
+    if url =~ @image or url =~ @linked or url =~ @settings, do: url, else: page(url)
   end
 
   def href(_url), do: nil
@@ -110,11 +116,20 @@ defmodule OnticWeb.PageLinks do
   @spec place(String.t(), String.t() | nil) :: {:ok, String.t()} | :away | nil
   def place(url, from) do
     cond do
-      not is_binary(url) or byte_size(url) > @max -> nil
-      url =~ @own -> {:ok, if(from, do: there(from, url), else: url)}
-      url =~ @linked -> @linked_parts |> Regex.run(url, capture: :all_but_first) |> machine(from)
-      href = href(url) -> if(from, do: on(href, from), else: href) |> found()
-      true -> nil
+      not is_binary(url) or byte_size(url) > @max ->
+        nil
+
+      url =~ @own ->
+        {:ok, if(from, do: there(from, url), else: url)}
+
+      url =~ @linked or url =~ @settings ->
+        @linked_parts |> Regex.run(url, capture: :all_but_first) |> machine(from)
+
+      href = href(url) ->
+        if(from, do: on(href, from), else: href) |> found()
+
+      true ->
+        nil
     end
   end
 
@@ -131,6 +146,7 @@ defmodule OnticWeb.PageLinks do
 
   # The page that shows the things of `instance` here, or nil for one that shows this machine's alone.
   defp on("/files/a/" <> _ = href, instance), do: there(instance, href)
+  defp on("/settings" = href, instance), do: there(instance, href)
 
   defp on(href, instance) do
     uri = URI.parse(href)
@@ -153,6 +169,21 @@ defmodule OnticWeb.PageLinks do
   @spec there(String.t(), String.t()) :: String.t()
   def there(instance, path),
     do: "/instances/" <> URI.encode(instance, &URI.char_unreserved?/1) <> path
+
+  @doc "What to call the page `href` of Ontic on a button: \"Settings\", or \"thread on annex\"."
+  @spec title(String.t()) :: String.t()
+  def title("/instances/" <> rest) do
+    case String.split(rest, "/") do
+      [machine, "settings"] -> "the settings of #{URI.decode(machine)}"
+      [machine | _] = parts -> "#{words(Enum.join(parts, "/"))} on #{URI.decode(machine)}"
+    end
+  end
+
+  def title("/prs" <> _), do: "Pull requests"
+  def title("/files/" <> _), do: "the picture"
+
+  def title(href),
+    do: href |> URI.parse() |> Map.fetch!(:path) |> Path.basename() |> String.capitalize()
 
   @doc "What to call the page at `path` where the agent wrote no words for it."
   @spec words(String.t()) :: String.t()

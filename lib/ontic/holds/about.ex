@@ -1,7 +1,7 @@
 defmodule Ontic.Holds.About do
   @moduledoc """
   What a question to the owner is about (ontic.attention.question_shows):
-  the pictures, pages, Markdown and text files, widgets, charts and links an
+  the pictures, pages, Markdown and text files, widgets, charts, links and pages of Ontic an
   agent names with a decision (`decisions.ask`) or in a question of its own harness.
 
   `attach/2` keeps a copy of each as an attachment of the asking thread, so
@@ -13,6 +13,8 @@ defmodule Ontic.Holds.About do
     * `%{"kind" => "chart", "id", "name"}`
     * `%{"kind" => "markdown" | "text", "id", "name"}`
     * `%{"kind" => "link", "url", "name"}`
+    * `%{"kind" => "page", "page", "name"}`, a page of Ontic by the path the agent wrote.
+      `OnticWeb.PageLinks.place/2` says where it opens for whoever reads the card.
     * `%{"kind" => "gone", "name", "why"}`, which could not be copied
 
   One named by a path has it too, as `"path"`. A gone one with a path that may be there after
@@ -31,7 +33,8 @@ defmodule Ontic.Holds.About do
   alias Ontic.Ops.Disk
   alias Ontic.Projects.Shared
   alias Ontic.Sessions.Session
-  alias Ontic.Tools.Thread
+  alias Ontic.Tools.{Context, Thread}
+  alias OnticWeb.{Entities, Markdown, PageLinks}
 
   @max 6
   # A question waits no longer than this for its copies.
@@ -45,6 +48,8 @@ defmodule Ontic.Holds.About do
   # Why a file is missing that may show at the next try. An older Ontic gave no reason for a
   # kind of file it did not know.
   @passing [nil, @slow, @unchecked]
+  # The words an agent gives a page: `[Open the plan](/chat/ID)`.
+  @page_link ~r/\A\[([^\]\n]+)\]\((\/[^\s)]+)\)\z/
   @pictures ~w(.png .jpg .jpeg .gif .webp .svg)
 
   @part ~r/\Ap-[0-9a-f]{16}\z/
@@ -61,8 +66,8 @@ defmodule Ontic.Holds.About do
 
   @doc """
   Copies what `given` names for the thread of `session`: a path, the `part_ref` of a
-  widget or chart shown before, the id of an image shown before, or a link. Answers the
-  items and, for each one that could not be copied, its name and why.
+  widget or chart shown before, the id of an image shown before, a link, or a page of Ontic.
+  Answers the items and, for each one that could not be copied, its name and why.
   """
   @spec attach(map(), term(), timeout()) :: {[item()], [String.t()]}
   def attach(session, given, wait_ms \\ @wait_ms), do: attach(session, given, wait_ms, nil)
@@ -132,6 +137,9 @@ defmodule Ontic.Holds.About do
 
   defp known?(%{"kind" => "link", "url" => url, "name" => name}) when is_binary(url),
     do: is_binary(name) and url =~ ~r{\Ahttps?://}
+
+  defp known?(%{"kind" => "page", "page" => page, "name" => name}),
+    do: is_binary(page) and is_binary(name)
 
   defp known?(%{"kind" => kind, "id" => id, "name" => name})
        when kind in ~w(image html chart markdown text),
@@ -385,7 +393,11 @@ defmodule Ontic.Holds.About do
 
   # The question's own words may hold the whole path (`words/2`).
   defp with_path(item, name),
-    do: if(name =~ "/" and item["kind"] != "link", do: Map.put(item, "path", name), else: item)
+    do:
+      if(name =~ "/" and item["kind"] not in ["link", "page"],
+        do: Map.put(item, "path", name),
+        else: item
+      )
 
   # The agent reads all of why. The owner reads what they can use.
   defp reason(why) do
@@ -396,6 +408,7 @@ defmodule Ontic.Holds.About do
       why =~ ~r/secrets|credentials/ -> "it can hold secrets"
       why =~ "not shared with" -> "it lies in a project or a chat that this link does not share"
       why =~ "is personal" -> "it is personal, and this thread is for work"
+      why =~ "no page of Ontic" -> "it is no page that opens from here"
       why =~ "showed no such" -> "this thread did not show it"
       why =~ ~r/not a text file|Choose a PNG/ -> "Ontic cannot show this kind of file"
       why =~ "is a folder" -> "it is a folder"
@@ -406,9 +419,12 @@ defmodule Ontic.Holds.About do
 
   defp gone(name, why) do
     said =
-      if name =~ @part or name =~ @image or Path.basename(name) == "",
-        do: "Something it showed earlier",
-        else: Path.basename(name)
+      cond do
+        name =~ @page_link -> @page_link |> Regex.run(name) |> Enum.at(1)
+        name =~ @part or name =~ @image -> "Something it showed earlier"
+        Path.basename(name) == "" -> "Something it showed earlier"
+        true -> Path.basename(name)
+      end
 
     away(%{"name" => clip(said)}, why)
   end
@@ -429,6 +445,45 @@ defmodule Ontic.Holds.About do
   end
 
   defp copy(session, name, only) do
+    {words, path} =
+      case Regex.run(@page_link, name, capture: :all_but_first) do
+        [words, path] -> {words, path}
+        nil -> {nil, name}
+      end
+
+    if words || PageLinks.place(path, nil),
+      do: ontic_page(session, path, words),
+      else: thing(session, name, only)
+  end
+
+  # The path stays as it was written, since each machine reads it in its own way. A thing of this
+  # machine that the session may not see reads as one that is not here.
+  defp ontic_page(session, path, words) do
+    no_page = {:error, "it is no page of Ontic that this session can link."}
+
+    with {:ok, href} <- PageLinks.place(path, nil), {:ok, name} <- page_name(session, href) do
+      {:ok, %{"kind" => "page", "page" => path, "name" => clip(words || name)}}
+    else
+      _none -> no_page
+    end
+  end
+
+  defp page_name(session, href) do
+    case Markdown.entity_keys("[page](#{href})") do
+      [{kind, key} = named | _] when kind in [:project, :agent, :chat, :session] ->
+        focus = if Context.work?(Context.for_session(session)), do: :work
+
+        case Entities.none() |> Entities.resolve([named]) |> Entities.lookup(kind, key, focus) do
+          %{name: name} -> {:ok, "Open #{name}"}
+          _hidden_or_unknown -> :error
+        end
+
+      _page ->
+        {:ok, "Open " <> PageLinks.title(href)}
+    end
+  end
+
+  defp thing(session, name, only) do
     cond do
       name =~ @part -> shown_part(session, name)
       name =~ @image -> shown_image(session, name)
