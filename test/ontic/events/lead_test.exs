@@ -18,6 +18,7 @@ defmodule Ontic.Events.LeadTest do
 
   setup do
     seeded = seed!()
+    Process.put(:minute, %{DateTime.utc_now() | second: 0, microsecond: {0, 6}})
     put_env(Ontic.Instances.Config, name: "homebox")
     Ontic.TestEnv.put(Watches, ready: true)
     links!(["pine", "ridge"])
@@ -86,10 +87,8 @@ defmodule Ontic.Events.LeadTest do
   defp moves, do: for(m <- Lead.moves(source().id), do: {m.from, m.to, m.reason})
 
   # The seconds after a full minute that lies ahead, so no question seems to be from before a start.
-  defp at(seconds) do
-    minute = DateTime.utc_now() |> DateTime.truncate(:second) |> Map.put(:second, 0)
-    minute |> Map.put(:microsecond, {0, 6}) |> DateTime.add(60 + seconds)
-  end
+  # One minute for the whole test: a test that runs across a full minute would else jump by one.
+  defp at(seconds), do: DateTime.add(Process.get(:minute), 60 + seconds)
 
   # Asks at each time from `from` to `to`, every 15 seconds.
   defp ask!(from, to), do: for(s <- from..to//15, do: Lead.check(source().id, at(s)))
