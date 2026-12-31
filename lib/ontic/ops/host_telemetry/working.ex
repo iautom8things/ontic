@@ -104,10 +104,11 @@ defmodule Ontic.Ops.HostTelemetry.Working do
 
   @doc """
   The sessions among `used` that work now, with their names and what each does. One that only
-  waits for its next message is left out, whatever memory it holds.
+  waits for its next message is left out, whatever memory it holds. Without `doing?` no
+  session is asked for its step.
   """
-  @spec name([{String.t(), float() | nil, non_neg_integer()}]) :: [t()]
-  def name(used) do
+  @spec name([{String.t(), float() | nil, non_neg_integer()}], boolean()) :: [t()]
+  def name(used, doing? \\ true) do
     ids = for {id, _cpu, _rss} <- used, do: id
     rows = Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
 
@@ -118,7 +119,7 @@ defmodule Ontic.Ops.HostTelemetry.Working do
     sessions = for {row, _cpu, _rss} <- busy, do: row
     names = names(sessions)
     domains = Scope.session_domains(sessions)
-    doing = doing(sessions)
+    doing = if doing?, do: doing(sessions), else: %{}
 
     for {row, cpu, rss} <- busy do
       {slug, name} = names[row.id]

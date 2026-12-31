@@ -19,12 +19,13 @@ defmodule Ontic.Ops.HostTelemetry.Readings do
 
     %{
       now: fn -> System.monotonic_time(:millisecond) end,
+      clock: fn -> System.os_time(:millisecond) end,
       kinds: kinds,
       cpu: fn -> cpu(ticks.()) end,
       memory: fn -> memory(:os.type()) end,
       disk: &disk/0,
-      trees: fn -> Working.trees(Ontic.Runtime.harness_processes(), procs(:os.type())) end,
-      name: &Working.name/1
+      trees: fn -> trees(procs(:os.type())) end,
+      name: &Working.name/2
     }
   end
 
@@ -187,6 +188,10 @@ defmodule Ontic.Ops.HostTelemetry.Readings do
   end
 
   ## The processes
+
+  # No machine runs none, so none at all is a reading that failed.
+  defp trees(procs) when procs == %{}, do: nil
+  defp trees(procs), do: Working.trees(Ontic.Runtime.harness_processes(), procs)
 
   defp procs({:unix, :linux}) do
     page = page_size()
