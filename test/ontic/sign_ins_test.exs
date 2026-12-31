@@ -10,6 +10,9 @@ defmodule Ontic.SignInsTest do
 
   @link "https://github.com/login/device"
 
+  # What a test puts in place counts for that test alone.
+  setup do: Ontic.TestEnv.mark_async()
+
   test "the link and the code show, and it is done when the program is", %{tmp_dir: dir} do
     program = SignInsHelpers.put!(dir)
     assert SignIns.current() == nil
