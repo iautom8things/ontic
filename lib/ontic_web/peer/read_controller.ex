@@ -341,6 +341,7 @@ defmodule OnticWeb.Peer.ReadController do
         "schedule_details" => true,
         "schedule_edits" => true,
         "pull_requests" => true,
+        "sessions" => true,
         "subscriptions" => true,
         "event_logins" => true,
         "usage" => true,
