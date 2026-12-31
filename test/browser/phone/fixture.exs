@@ -1504,7 +1504,10 @@ defmodule Ontic.PhoneProbes do
     own.(
       thread_id: opened.("Check the tide table", "thread:" <> plan.id).id,
       started_at: ago.(188)
-    )
+    ).id
+    |> in_tool("Read", %{"file_path" => "tides.csv"})
+
+    flow_wave39(asker, own, ago)
 
     own.(
       thread_id: opened.("Quay lights", "thread:" <> plan.id).id,
@@ -1559,6 +1562,66 @@ defmodule Ontic.PhoneProbes do
       %{"event" => "text_delta", "message_id" => "crew", "text" => "One agent reads the rules."},
       %{"event" => "message_done", "message_id" => "crew"}
     ])
+  end
+
+  # A flow at its second of three stages. Two of its steps have run or run now.
+  defp flow_wave39(asker, own, ago) do
+    run =
+      Ontic.Repo.insert!(%Ontic.Flows.Run{
+        title: "Weigh the two crane plans",
+        mode: :fan_out_join,
+        status: :running,
+        current_stage: 1,
+        parent_session_id: asker.id,
+        started_at: ago.(420)
+      })
+
+    helper = fn status ->
+      own.(kind: :helper, status: status, parent_session_id: asker.id, started_at: ago.(95)).id
+    end
+
+    wind = helper.(:running)
+    in_tool(wind, "Bash", %{"command" => "mix wind.report"})
+
+    for {stage, name, status, id} <- [
+          {0, "Read both plans", :completed, helper.(:idle)},
+          {1, "Check the wind", :running, wind},
+          {1, "Check the crew", :pending, nil},
+          {2, "Choose one", :pending, nil}
+        ] do
+      Ontic.Repo.insert!(%Ontic.Flows.Step{
+        flow_run_id: run.id,
+        stage_index: stage,
+        name: name,
+        prompt: "Do it.",
+        status: status,
+        session_id: id,
+        started_at: if(id, do: ago.(95)),
+        finished_at: if(status == :completed, do: ago.(100))
+      })
+    end
+  end
+
+  # Stands in for the live session `id` and says only which tool it is in.
+  defp in_tool(id, name, input) do
+    test = self()
+
+    spawn_link(fn ->
+      {:ok, _} = Registry.register(Ontic.Runtime.Registry, {:in_tool, id}, id)
+      send(test, {:in_tool, id})
+      say_tool(%{name: name, input: input})
+    end)
+
+    receive do: ({:in_tool, ^id} -> :ok)
+  end
+
+  defp say_tool(step) do
+    receive do
+      {:"$gen_call", from, :running_step} -> GenServer.reply(from, step)
+      _other -> :ok
+    end
+
+    say_tool(step)
   end
 
   # A turn whose own agent is done when the turn ends.

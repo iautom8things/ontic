@@ -8,6 +8,7 @@ defmodule OnticWeb.ThreadLineageTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [eventually: 2]
 
+  alias Ontic.Flows.{Run, Step}
   alias Ontic.{Agents, FleetStub, Projects, Repo, Threads, ToolsHelpers}
   alias Ontic.Threads.Starter
   alias OnticWeb.DomainFocus
@@ -44,6 +45,37 @@ defmodule OnticWeb.ThreadLineageTest do
     do: assert(eventually(fn -> has_element?(view, selector, text) end, 5_000), selector)
 
   defp row(thread), do: "[data-lineage='thread:#{thread.id}']"
+
+  test "a running thread says its tool, and a flow shows its stages in place",
+       %{conn: conn} = c do
+    child = thread!(c.work, "Crane slots", c.top)
+    ToolsHelpers.session!(c.pm, %{thread_id: child.id, status: :running})
+    asker = ToolsHelpers.session!(c.pm, %{thread_id: c.top.id})
+
+    base = %{parent_session_id: asker.id, status: :running}
+    step = ToolsHelpers.session!(c.pm, Map.put(base, :kind, :helper))
+    flow = Repo.insert!(struct!(Run, Map.merge(base, %{title: "Weigh it", mode: :parallel})))
+
+    fields = %{
+      flow_run_id: flow.id,
+      prompt: "Do it.",
+      name: "Reads the tides",
+      session_id: step.id
+    }
+
+    Repo.insert!(struct!(Step, Map.put(fields, :status, :running)))
+
+    view = open!(conn, "/chat/#{c.top.id}")
+    wait_for(view, "#lineage-running #{row(child)}", "Thinking")
+    member = "#lineage-flow-#{flow.id}-phases a[data-lineage='helper:#{step.id}']"
+    wait_for(view, member, "Reads the tides")
+    # The step is a helper of this thread too, and stands there once.
+    view |> element("#lineage-flow-#{flow.id}", "0 of 1 stages done") |> render_click()
+    refute has_element?(view, "[data-lineage='helper:#{step.id}']")
+    view |> element("#lineage-flow-#{flow.id}") |> render_click()
+    view |> element(member) |> render_click()
+    assert_patch(view, "/chat/#{step.id}?workbench=all")
+  end
 
   test "it leads up and down with one tap each, and reserves no room", %{conn: conn} = c do
     child = thread!(c.work, "Crane slots", c.top)
@@ -145,15 +177,25 @@ defmodule OnticWeb.ThreadLineageTest do
       json = %{"completed" => [gone], "total" => 1, "waiting" => [], "native" => [native]}
 
       FleetStub.online!("annex", c.snapshot, fn call ->
-        if call.request_path =~ ~r{/lineage\z},
-          do: Req.Test.json(call, json),
-          else: Plug.Conn.send_resp(call, 503, "")
+        cond do
+          call.request_path =~ ~r{/lineage\z} ->
+            Req.Test.json(call, json)
+
+          call.request_path =~ ~r{/operator/doing\z} ->
+            %{"keys" => keys} = Plug.Conn.fetch_query_params(call).query_params
+            doing = for key <- String.split(keys, ","), into: %{}, do: {key, "Reading notes.md"}
+            Req.Test.json(call, %{"doing" => doing})
+
+          true ->
+            Plug.Conn.send_resp(call, 503, "")
+        end
       end)
 
       view = open!(conn, "/instances/annex/chat/#{id}1")
       wait_for(view, "#{@section} #lineage-parent [data-lineage]", "Night watch")
       child = "#lineage-running [data-lineage='annex:thread:#{id}3']"
       wait_for(view, child, "Opus 5.5 · High")
+      wait_for(view, child, "Reading notes.md")
       assert has_element?(view, "#{child} [data-instance=annex]")
       wait_for(view, "#lineage-completed-toggle", "Show 1 completed")
 

@@ -3643,6 +3643,17 @@ defmodule Ontic.Fleet.Remote do
       )
 
   @doc """
+  Asks a peer what the conversations of `keys` do now, by key. An older Ontic has no such page.
+  """
+  @spec get_doing(String.t(), [String.t()]) :: {:ok, map()} | {:error, term()}
+  def get_doing(instance, keys),
+    do:
+      get(instance, "/peer/v1/operator/doing",
+        params: [keys: Enum.join(keys, ",")],
+        receive_timeout: @update_ms
+      )
+
+  @doc """
   Asks a peer where turn `seq` of `session` (its thread's own without one) opens in its thread:
   `%{"entry" => id}`, or `%{"session" => id}` when only that session's page has it.
   """

@@ -868,9 +868,11 @@ defmodule OnticWeb.FlowView do
   defp stage_stroke(:cancelled), do: "var(--o-line-strong)"
   defp stage_stroke(_), do: "var(--o-edge)"
 
-  defp mode_label(:fan_out_join), do: "Fan-out join"
-  defp mode_label(:parallel), do: "Parallel"
-  defp mode_label(:sequential), do: "Sequential"
+  @doc "How a flow runs its steps, in words."
+  @spec mode_label(:fan_out_join | :parallel | :sequential) :: String.t()
+  def mode_label(:fan_out_join), do: "Fan-out join"
+  def mode_label(:parallel), do: "Parallel"
+  def mode_label(:sequential), do: "Sequential"
 
   defp build_aria_label(view) do
     c = view.counts

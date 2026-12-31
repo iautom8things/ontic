@@ -102,6 +102,8 @@ async (page, {act}) => {
       await shot("1-thread")
       await tab.locator("#workbench-toggle").click()
       await tab.locator(open).waitFor()
+      // A busy machine starts the slide late, so what counts is where it comes to rest.
+      await tab.waitForFunction(what => Math.abs(innerWidth - 12 - document.querySelector(what).getBoundingClientRect().right) < 1, open).catch(() => {})
       await tab.waitForTimeout(500)
       const opened = await text(tab), bench = await box(tab, open)
       want(opened.width === before.width && near(opened.top, before.top), "opening moved the text " + JSON.stringify([before, opened]))

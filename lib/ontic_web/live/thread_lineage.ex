@@ -12,6 +12,7 @@ defmodule OnticWeb.ThreadLineage do
   alias Ontic.Harness.Models
   alias Ontic.Threads.Lineage, as: Record
   alias OnticWeb.Components.Marks
+  alias OnticWeb.FlowView
   alias OnticWeb.ShellComponents
   alias OnticWeb.ThreadLive.Lineage
 
@@ -30,10 +31,12 @@ defmodule OnticWeb.ThreadLineage do
        place: nil,
        now: nil,
        record: nil,
+       doing: %{},
        looks: 0,
        limit: Record.page(),
        completed?: false,
        unfolded: MapSet.new(),
+       turned: MapSet.new(),
        timer: nil,
        below?: false
      )}
@@ -54,7 +57,7 @@ defmodule OnticWeb.ThreadLineage do
         {:ok, assign(socket, timer: nil)}
 
       now.place != before.place or now.focus != before[:focus] ->
-        {:ok, socket |> assign(now: nil, record: nil) |> look() |> wait()}
+        {:ok, socket |> assign(now: nil, record: nil, doing: %{}) |> look() |> wait()}
 
       before.timer == nil ->
         {:ok, socket |> look() |> wait()}
@@ -84,18 +87,31 @@ defmodule OnticWeb.ThreadLineage do
   end
 
   @impl Phoenix.LiveComponent
-  # One that ended or was put away has no row any more, and then the record has it.
+  # One that ended or was put away has no row any more, and then the record has it. The record
+  # alone says how far a flow is.
   def handle_async(:now, {:ok, now}, %{assigns: %{now: before, record: record}} = socket) do
     looks = socket.assigns.looks + 1
-    read? = record == nil or looks >= @looks or keys(now) != keys(before)
+    flows? = record != nil and Enum.any?(record.waiting, &(&1.kind == :flow))
+    read? = record == nil or flows? or looks >= @looks or keys(now) != keys(before)
     socket = assign(socket, now: now, looks: if(read?, do: 0, else: looks))
-    {:noreply, if(read?, do: read(socket), else: socket)}
+    {:noreply, socket |> ask() |> then(&if(read?, do: read(&1), else: &1))}
   end
+
+  def handle_async(:doing, {:ok, doing}, socket), do: {:noreply, assign(socket, doing: doing)}
 
   def handle_async(:record, {:ok, record}, socket), do: {:noreply, assign(socket, record: record)}
 
   # What stands there stays until the next look.
   def handle_async(_read, {:exit, _reason}, socket), do: {:noreply, socket}
+
+  # After the rows, so a machine that is slow to answer holds none of them up.
+  defp ask(%{assigns: %{now: now, record: record}} = socket) do
+    steps = for flow <- (record && record.waiting) || [], do: steps(flow)
+    members = List.flatten([now.running | steps])
+    start_async(socket, :doing, fn -> Lineage.doing(members) end)
+  end
+
+  defp steps(flow), do: for(phase <- flow[:phases] || [], member <- phase.members, do: member)
 
   defp keys(nil), do: []
   defp keys(now), do: for(member <- now.running ++ now.idle, do: {member.key, member.presence})
@@ -107,12 +123,13 @@ defmodule OnticWeb.ThreadLineage do
   def handle_event("more", _params, socket),
     do: {:noreply, socket |> update(:limit, &(&1 + Record.page())) |> read()}
 
-  def handle_event("native", %{"id" => id}, socket) do
-    {:noreply,
-     update(socket, :unfolded, fn ids ->
-       if id in ids, do: MapSet.delete(ids, id), else: MapSet.put(ids, id)
-     end)}
-  end
+  def handle_event("native", %{"id" => id}, socket),
+    do: {:noreply, update(socket, :unfolded, &turn(&1, id))}
+
+  def handle_event("flow", %{"id" => id}, socket),
+    do: {:noreply, update(socket, :turned, &turn(&1, id))}
+
+  defp turn(ids, id), do: if(id in ids, do: MapSet.delete(ids, id), else: MapSet.put(ids, id))
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
@@ -137,7 +154,7 @@ defmodule OnticWeb.ThreadLineage do
         </div>
         <div :if={@running != []} id="lineage-running">
           <.part_head label="Running" count={length(@running)} />
-          <.member :for={member <- @running} member={member} />
+          <.entry :for={member <- @running} member={member} turned={@turned} target={@myself} />
         </div>
         <div :if={@idle != []} id="lineage-idle">
           <.part_head label={Presence.word(:idle)} count={length(@idle)} />
@@ -168,7 +185,7 @@ defmodule OnticWeb.ThreadLineage do
             {if @completed?, do: "Hide", else: "Show"} {@total} completed
           </.button>
           <div :if={@completed?} id="lineage-completed">
-            <.member :for={member <- @completed} member={member} />
+            <.entry :for={member <- @completed} member={member} turned={@turned} target={@myself} />
             <.button
               :if={@total > length(@completed)}
               id="lineage-more"
@@ -196,11 +213,20 @@ defmodule OnticWeb.ThreadLineage do
   end
 
   # The rows and the record can name one twice for a moment, as when it ends. What runs counts.
-  defp shown(%{now: now, record: record, native: native, limit: limit}) do
+  defp shown(%{now: now, record: record, native: native, limit: limit, doing: doing}) do
     now = now || %{parent: nil, running: [], idle: [], over: []}
     record = record || %{parent: nil, waiting: [], completed: [], total: 0, native: []}
     {queued, snoozed} = Enum.split_with(record.waiting, &(&1.presence != :snoozed))
-    running = Enum.uniq_by(now.running ++ queued, & &1.key)
+    # A flow's step is a helper too, and stands under its flow.
+    in_flows = MapSet.new(Enum.flat_map(queued, &steps/1), &Lineage.id/1)
+
+    running =
+      now.running
+      |> Enum.reject(&(Lineage.id(&1) in in_flows))
+      |> Enum.concat(queued)
+      |> Enum.uniq_by(& &1.key)
+      |> Enum.map(&put_tool(&1, doing))
+
     busy = MapSet.new(running, & &1.key)
 
     all = Enum.uniq_by(now.over ++ record.completed, & &1.key)
@@ -229,6 +255,18 @@ defmodule OnticWeb.ThreadLineage do
     }
   end
 
+  defp put_tool(%{phases: phases} = flow, doing) do
+    put = &Enum.map(&1, fn member -> put_tool(member, doing) end)
+    %{flow | phases: for(phase <- phases, do: %{phase | members: put.(phase.members)})}
+  end
+
+  defp put_tool(member, doing), do: Map.put_new(member, :tool, nil) |> tool(doing)
+
+  defp tool(%{tool: nil, presence: :working} = member, doing),
+    do: %{member | tool: doing[Lineage.id(member)]}
+
+  defp tool(member, _doing), do: member
+
   defp at(member), do: member.at || ~U[1970-01-01 00:00:00Z]
 
   attr :label, :string, required: true
@@ -241,6 +279,56 @@ defmodule OnticWeb.ThreadLineage do
     </h4>
     """
   end
+
+  attr :member, :map, required: true
+  attr :turned, :any, required: true
+  attr :target, :any, required: true
+
+  # A flow has no thread of its own, so its row opens where it stands. One that runs starts open.
+  defp entry(%{member: %{phases: [_ | _]}} = assigns) do
+    assigns =
+      assign(assigns,
+        open?: is_nil(assigns.member.outcome) != assigns.member.key in assigns.turned
+      )
+
+    ~H"""
+    <div>
+      <button
+        id={dom(@member)}
+        type="button"
+        data-control
+        data-item
+        data-lineage={@member.key}
+        aria-expanded={to_string(@open?)}
+        aria-controls={dom(@member) <> "-phases"}
+        phx-click="flow"
+        phx-value-id={@member.key}
+        phx-target={@target}
+        class={[row(), "cursor-pointer rounded-md text-left hover:bg-hover"]}
+      >
+        <.member_words member={@member} parent={false} />
+        <.icon
+          name="hero-chevron-down-micro"
+          class={["size-4 shrink-0 text-icon", @open? && "rotate-180"]}
+        />
+      </button>
+      <ol :if={@open?} id={dom(@member) <> "-phases"} class="mb-2 ml-2 border-l border-line pl-4">
+        <li :for={phase <- @member.phases}>
+          <h5 class="flex min-h-7 items-center justify-between text-caption text-graphite">
+            {phase.name}<span>{phase_word(phase.state)}</span>
+          </h5>
+          <.member :for={member <- phase.members} member={member} />
+        </li>
+      </ol>
+    </div>
+    """
+  end
+
+  defp entry(assigns), do: ~H"<.member member={@member} />"
+
+  defp phase_word(:running), do: Presence.word(:working)
+  defp phase_word(:pending), do: "Queued"
+  defp phase_word(state), do: state |> to_string() |> String.capitalize()
 
   attr :member, :map, required: true
   attr :parent, :boolean, default: false
@@ -344,6 +432,17 @@ defmodule OnticWeb.ThreadLineage do
 
   defp model(%{harness: harness, model: model}),
     do: String.replace_prefix(model, Models.name(harness) <> " ", "")
+
+  defp says(%{phases: [_ | _] = phases, outcome: nil} = flow) do
+    done = Enum.count(phases, &(&1.state == :completed))
+
+    said = [
+      flow.mode && FlowView.mode_label(flow.mode),
+      "#{done} of #{length(phases)} stages done"
+    ]
+
+    said |> Enum.filter(& &1) |> Enum.join(" · ")
+  end
 
   defp says(%{outcome: word, at: at}) when is_binary(word),
     do: if(at, do: word <> " · " <> Ontic.Stamp.stamp(at, DateTime.utc_now()), else: word)
