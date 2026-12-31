@@ -37,7 +37,7 @@ defmodule Ontic.Ontology.Sync.ThingsTest do
 
     pid = task.pid
     assert_receive {:ready, ^pid}, to_timeout(second: 30)
-    on_exit(fn -> Process.exit(pid, :kill) end)
+    on_exit(fn -> end_isolated(pid) end)
     pid
   end
 

@@ -81,7 +81,7 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
     test = self()
     task = Task.async(fn -> isolated(fn -> send(test, :ready) && serve() end) end)
     assert_receive :ready, to_timeout(second: 30)
-    on_exit(fn -> Process.exit(task.pid, :kill) end)
+    on_exit(fn -> end_isolated(task.pid) end)
     task.pid
   end
 

@@ -66,6 +66,8 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
   setup do
     FleetStub.use_stub!()
     put_env(Ontic.Bw, impl: Boards, boards: [])
+    # No test scans the disk for repos, so nothing would come of the wait for a first scan.
+    put_env(Ontic.Backfill.SessionDiscovery, catalog_wait_ms: 0)
     for scope <- [:operator, :agent_work], do: FleetStub.write_key!("annex", key(scope), scope)
     Ontic.ToolsHelpers.clean_secrets(%{})
     Ontic.ToolsHelpers.seed!()

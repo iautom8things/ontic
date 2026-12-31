@@ -91,6 +91,13 @@ defmodule Ontic.TestPool do
     stop(entry)
   end
 
+  @doc "The same for a process that may have been killed while it had a database."
+  @spec drop(pid()) :: :ok
+  def drop(owner) do
+    with [{_, entry}] <- :ets.take(__MODULE__, owner), do: stop(entry)
+    :ok
+  end
+
   defp copy!(template) do
     path = Path.join(Path.dirname(template(template)), "#{System.unique_integer([:positive])}.db")
     File.cp!(template(template), path)

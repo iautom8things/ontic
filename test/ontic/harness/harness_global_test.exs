@@ -643,7 +643,7 @@ defmodule Ontic.Harness.HarnessGlobalTest do
     # A Codex that never answers is asked once, and says nothing of the protocol.
     File.rm(log)
     silent = Path.join(Ontic.TestTmp.dir!("canary-silent"), "codex")
-    File.write!(silent, "#!/bin/sh\necho start >> \"#{log}\"\nexec sleep 30\n")
+    File.write!(silent, "#!/bin/sh\necho start >> \"#{log}\"\nexec cat >/dev/null\n")
     File.chmod!(silent, 0o755)
 
     assert %{status: :no_answer, version: nil, differences: ["no answer within 1 s"]} =
