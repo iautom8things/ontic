@@ -1,10 +1,44 @@
 defmodule Ontic.Tools.Status.Elsewhere do
   @moduledoc """
-  A status tool's question to another of the owner's machines (ontic.tools.status_elsewhere):
-  one GET through `Ontic.Fleet.AgentRpc` with the key of the caller's domain. It only reads.
+  A tool's question to another of the owner's machines (ontic.tools.status_elsewhere,
+  ontic.tools.reads_elsewhere): one GET through `Ontic.Fleet.AgentRpc` with the key of the caller's domain. It only reads.
   """
   alias Ontic.Fleet.AgentRpc
-  alias Ontic.Tools.Context
+  alias Ontic.Tools.{Context, Schema}
+
+  @doc "The argument that names the machine to read."
+  @spec instance() :: map()
+  def instance,
+    do: Schema.str("The machine to read, by its peers.json name, when not this one.")
+
+  @doc """
+  What `tool` answers: `here`, or on the machine that `args` names, which answers it by
+  `Ontic.Tools.ForLink`. A `path` in its answer leads there from here.
+  """
+  @spec read(String.t(), map(), Context.t(), String.t(), (-> result)) :: result
+        when result: {:ok, map()} | {:error, String.t()}
+  def read(tool, args, ctx, what, here) do
+    instance = Schema.optional(args, "instance")
+
+    if instance in [nil, Ontic.Instances.name()] do
+      here.()
+    else
+      params =
+        for {key, value} <- args, key != "instance", value not in [nil, ""], do: {key, value}
+
+      with {:ok, answer} <- ask(instance, "/tools/" <> tool, Map.new(params), ctx, what),
+           do: {:ok, Map.new(answer, fn {key, value} -> {key, there(value, instance)} end)}
+    end
+  end
+
+  # An agent's page is only on its own machine.
+  defp there(%{"path" => "/agents/" <> _} = row, _instance), do: Map.delete(row, "path")
+
+  defp there(%{"path" => "/projects/" <> _ = path} = row, instance),
+    do: Map.put(row, "path", "/instances/" <> instance <> path)
+
+  defp there(rows, instance) when is_list(rows), do: Enum.map(rows, &there(&1, instance))
+  defp there(value, _instance), do: value
 
   @doc """
   What `instance` answers at `path`, with its name and `read_at`, when it was asked, so that

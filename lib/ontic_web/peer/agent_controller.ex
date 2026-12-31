@@ -64,6 +64,8 @@ defmodule OnticWeb.Peer.AgentController do
       lists them (ontic.tools.status_threads), filtered by `q`, `status`,
       `project`, `agent` and `limit`, as of now. A work key lists work
       threads only, and those of an opened project over a link for work alone. The caller's machine names each handle after this one.
+    * `GET /peer/v1/agent/tools/:tool` - what a tool of `Ontic.Tools.ForLink` reads here, with
+      the arguments of the tool as the query (ontic.tools.reads_elsewhere).
     * `GET /peer/v1/agent/sessions/:id` - one session's conversation as
       `conversations.read` reads it here (ontic.tools.remote_conversations).
       A work key reads only work sessions.
@@ -75,7 +77,7 @@ defmodule OnticWeb.Peer.AgentController do
   alias Ontic.Messages.OneDomain
   alias Ontic.Projects.Shared
   alias Ontic.ThreadGroups.Open
-  alias Ontic.Tools.Conversations
+  alias Ontic.Tools.{Conversations, ForLink}
   alias Ontic.Workers
   alias Ontic.Workers.Admission
   alias OnticWeb.Peer.Scope
@@ -361,6 +363,16 @@ defmodule OnticWeb.Peer.AgentController do
     args = Map.take(params, ~w(q status project agent limit))
     opts = [work_only: domain(conn) == :work, link: Scope.one(conn)]
     reply(conn, Ontic.Tools.Status.for_link(tool, args, DateTime.utc_now(), opts))
+  end
+
+  # An older Ontic has no such route, so a tool that is not known here answers as it does.
+  def tool(conn, %{"tool" => tool} = params) do
+    if tool in ForLink.tools() do
+      opts = [work_only: domain(conn) == :work, link: Scope.one(conn)]
+      reply(conn, ForLink.read(tool, Map.delete(params, "tool"), DateTime.utc_now(), opts))
+    else
+      conn |> put_status(404) |> json(%{error: "This Ontic does not read #{tool} for you."})
+    end
   end
 
   def open_thread(

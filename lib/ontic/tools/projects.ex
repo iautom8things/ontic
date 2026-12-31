@@ -16,6 +16,7 @@ defmodule Ontic.Tools.Projects do
   alias Ontic.Pending.Item
   alias Ontic.Projects.Project
   alias Ontic.Tools.{Context, Render}
+  alias Ontic.Tools.Status.Elsewhere
 
   defp fields_text,
     do: %{
@@ -36,8 +37,9 @@ defmodule Ontic.Tools.Projects do
     [
       tool(
         "projects.list",
-        "List the projects you can see, each with its description, repo, working folder and PM (lead agent). With include_unopened_repos, also list local repos no project tracks yet, as materialized false.",
+        "List the projects you can see, each with its description, repo, working folder and PM (lead agent). With include_unopened_repos, also list local repos no project tracks yet, as materialized false. Name instance for the projects on another of #{Ontic.Identity.display_name()}'s machines. One with shared true is of the other domain, and only its name and its lead are told.",
         %{
+          "instance" => Elsewhere.instance(),
           "query" => str("Words to find in a project's name, slug, repo or folder."),
           "include_unopened_repos" =>
             bool("Also list local repos that no project tracks yet. Default false."),
@@ -64,39 +66,16 @@ defmodule Ontic.Tools.Projects do
 
   @impl Ontic.Tools
   def call("projects.list", args, ctx) do
-    query = optional(args, "query")
-    limit = (integer(args, "limit") || @list_limit) |> max(1) |> min(@list_max)
-    projects = Projects.list(as: Context.read_scope(ctx))
-    leads = lead_slugs(projects)
+    Elsewhere.read("projects.list", args, ctx, "projects", fn ->
+      projects = Projects.list(as: Context.read_scope(ctx))
+      folders = MapSet.new(projects, & &1.workdir)
+      domain = if Context.work?(ctx), do: :work
 
-    rows =
-      Enum.map(projects, fn p ->
-        %{
-          slug: p.slug,
-          path: Render.path(:project, p.slug),
-          name: p.name,
-          description: p.description,
-          kind: p.kind,
-          domain: p.domain,
-          repo_key: p.repo_key,
-          workdir: p.workdir,
-          lead_agent_slug: leads[p.lead_agent_id],
-          rail_pinned: p.rail_pinned,
-          materialized: true
-        }
-      end)
+      unopened =
+        if args["include_unopened_repos"] == true, do: unopened(folders, domain), else: []
 
-    rows =
-      if args["include_unopened_repos"] == true, do: rows ++ unopened(projects, ctx), else: rows
-
-    matching = Enum.filter(rows, &matches?(&1, query))
-
-    {:ok,
-     %{
-       projects:
-         Enum.map(Enum.take(matching, limit), &Map.reject(&1, fn {_k, v} -> is_nil(v) end)),
-       more: max(length(matching) - limit, 0)
-     }}
+      {:ok, page(rows(projects) ++ unopened, args)}
+    end)
   end
 
   def call("projects.create", args, ctx) do
@@ -158,18 +137,52 @@ defmodule Ontic.Tools.Projects do
     end
   end
 
+  @doc "The rows of `projects`, as `projects.list` has them."
+  @spec rows([Project.t()]) :: [map()]
+  def rows(projects) do
+    leads = lead_slugs(projects)
+
+    Enum.map(projects, fn p ->
+      %{
+        slug: p.slug,
+        path: Render.path(:project, p.slug),
+        name: p.name,
+        description: p.description,
+        kind: p.kind,
+        domain: p.domain,
+        repo_key: p.repo_key,
+        workdir: p.workdir,
+        lead_agent_slug: leads[p.lead_agent_id],
+        rail_pinned: p.rail_pinned,
+        materialized: true
+      }
+    end)
+  end
+
+  @doc "Those of `rows` that `args` ask for, at most `limit`, and how many more there are."
+  @spec page([map()], map()) :: %{projects: [map()], more: non_neg_integer()}
+  def page(rows, args) do
+    query = optional(args, "query")
+    limit = (integer(args, "limit") || @list_limit) |> max(1) |> min(@list_max)
+    matching = Enum.filter(rows, &matches?(&1, query))
+
+    %{
+      projects:
+        Enum.map(Enum.take(matching, limit), &Map.reject(&1, fn {_k, v} -> is_nil(v) end)),
+      more: max(length(matching) - limit, 0)
+    }
+  end
+
   defp lead_slugs(projects) do
     ids = for p <- projects, p.lead_agent_id, uniq: true, do: p.lead_agent_id
     Map.new(Repo.all(from a in Agent, where: a.id in ^ids, select: {a.id, a.slug}))
   end
 
-  # Catalog repos in the session's domain that no project tracks.
-  defp unopened(projects, ctx) do
+  @doc "Catalog repos of `domain`, or of both for nil, that no project tracks and that are in none of `folders`."
+  @spec unopened(MapSet.t(String.t()), :work | :personal | nil) :: [map()]
+  def unopened(folders, domain) do
     tracked =
       MapSet.new(Repo.all(from p in Project, where: not is_nil(p.repo_key), select: p.repo_key))
-
-    folders = MapSet.new(projects, & &1.workdir)
-    domain = if Context.work?(ctx), do: :work
 
     for entry <- Repos.list(domain: domain),
         not MapSet.member?(tracked, entry.repo_key),
@@ -189,7 +202,7 @@ defmodule Ontic.Tools.Projects do
   defp matches?(row, query) do
     query = String.downcase(query)
 
-    [row[:name], row[:slug], row.repo_key, row.workdir && Path.basename(row.workdir)]
+    [row[:name], row[:slug], row[:repo_key], row[:workdir] && Path.basename(row[:workdir])]
     |> Enum.any?(&(is_binary(&1) and String.contains?(String.downcase(&1), query)))
   end
 
