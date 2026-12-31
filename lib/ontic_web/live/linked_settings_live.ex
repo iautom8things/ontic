@@ -13,6 +13,7 @@ defmodule OnticWeb.LinkedSettingsLive do
   alias Ontic.Instances
   alias Ontic.Ops.Capacity.Weight
   alias OnticWeb.{InstancesComponents, LimitComponents, LinkedServers, LinkedSettings}
+  alias OnticWeb.InstancesLive.GithubSheet
   alias OnticWeb.LinkedSettingsLive.ServerSheet
 
   @doc "The settings page of the linked machine `name`, or of this one for an empty name."
@@ -32,6 +33,7 @@ defmodule OnticWeb.LinkedSettingsLive do
          mark: nil,
          unlink: nil,
          server: nil,
+         github_open?: false,
          model: nil,
          images: nil,
          typed: %{},
@@ -229,6 +231,9 @@ defmodule OnticWeb.LinkedSettingsLive do
   def handle_event("cancel-remote-watch", %{"peer" => peer, "ref" => ref}, socket),
     do: {:noreply, change(socket, %{seen: nil}, %{set: "unwatch", peer: peer, ref: ref})}
 
+  def handle_event("github-accounts", _params, %{assigns: %{settings: %{github: %{}}}} = socket),
+    do: {:noreply, assign(socket, github_open?: true)}
+
   def handle_event("mcp-server", params, %{assigns: %{settings: %{servers: %{}}}} = socket) do
     server = Enum.find(servers(socket), &(&1.name == params["name"]))
     {:noreply, assign(socket, server: %{server: server})}
@@ -343,6 +348,12 @@ defmodule OnticWeb.LinkedSettingsLive do
 
     {:noreply, socket |> assign(server: nil) |> put_flash(:info, said) |> read()}
   end
+
+  def handle_info({:github_accounts, :closed}, socket),
+    do: {:noreply, socket |> assign(github_open?: false) |> read()}
+
+  def handle_info({:github_accounts, :saved}, %{assigns: %{machine: machine}} = socket),
+    do: {:noreply, put_flash(socket, :info, "The GitHub accounts are saved on #{machine}.")}
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
@@ -461,6 +472,10 @@ defmodule OnticWeb.LinkedSettingsLive do
                   class="justify-self-start max-desk:grid max-desk:w-full max-desk:grid-cols-2"
                 />
               </.settings_section>
+              <.settings_section id="github-h" title="GitHub accounts">
+                <:help>With these {@machine} watches pull requests and reads their text.</:help>
+                <.github_accounts github={@settings.github} machine={@machine} />
+              </.settings_section>
               <.settings_section id="servers-h" title="Local MCP servers">
                 <:help>Programs on {@machine} that its agents read with.</:help>
                 <.server_list servers={@settings.servers} machine={@machine} />
@@ -492,6 +507,13 @@ defmodule OnticWeb.LinkedSettingsLive do
               />
             </div>
         <% end %>
+        <.live_component
+          :if={@github_open?}
+          module={GithubSheet}
+          id="github-sheet-component"
+          github={@settings.github}
+          machine={@machine}
+        />
         <.live_component
           :if={@server}
           module={ServerSheet}
@@ -691,6 +713,45 @@ defmodule OnticWeb.LinkedSettingsLive do
         </.button>
       </.form>
     </li>
+    """
+  end
+
+  attr :github, :map, default: nil
+  attr :machine, :string, required: true
+
+  defp github_accounts(%{github: nil} = assigns) do
+    ~H"""
+    <p id="linked-github-older" class="text-body-sm text-graphite">
+      Update Ontic on {@machine} to see its GitHub accounts from here.
+    </p>
+    """
+  end
+
+  defp github_accounts(assigns) do
+    ~H"""
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <ul class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-body-sm">
+        <li
+          :for={account <- @github.accounts}
+          id={"linked-github-#{account.domain}"}
+          class="flex min-w-0 items-center gap-2"
+        >
+          <.domain_tag domain={account.domain} />
+          <span class={["min-w-0 break-words", account.login == nil && "text-graphite"]}>
+            {account.login || "No account"}
+          </span>
+        </li>
+      </ul>
+      <.button
+        id="linked-github-change"
+        intent={:secondary}
+        size="sm"
+        phx-click="github-accounts"
+        aria-label={"Change the GitHub accounts on " <> @machine}
+      >
+        Change
+      </.button>
+    </div>
     """
   end
 

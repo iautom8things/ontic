@@ -119,6 +119,8 @@ defmodule Ontic.Application do
         {Registry, keys: :unique, name: Ontic.Runtime.Registry},
         {Task.Supervisor, name: Ontic.Mcpd.SessionTasks},
         {Task.Supervisor, name: Ontic.Mcp.Tasks},
+        # The one sign-in of a program that the owner runs from a page.
+        Ontic.SignIns,
         {Task.Supervisor, name: Ontic.Holds.AboutTasks},
         # Answers to the owner's questions about a card (Ontic.Cards.Asks).
         {Task.Supervisor, name: Ontic.Cards.Tasks, max_children: 4},

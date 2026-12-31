@@ -366,6 +366,7 @@ defmodule OnticWeb.AgentRouter do
     get "/", SettingsController, :index, log: false
     post "/", SettingsController, :change, log: false
     post "/servers", SettingsController, :servers, log: false
+    post "/github", SettingsController, :github, log: false
   end
 
   # How full this machine is and who works on it, while the owner looks at it on another one

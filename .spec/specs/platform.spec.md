@@ -844,8 +844,28 @@ decisions:
     github_personal_account in the config directory, before the one this
     machine was set up with. It is read on every use, so a change needs no
     restart. The sheet (OnticWeb.InstancesLive.GithubSheet) says whether gh is
-    signed in to each account, saves one that is not, and shows the command
-    that signs in. Ontic never signs in itself and never keeps a token.
+    signed in to each account, saves one that is not, and starts the sign-in
+    (ontic.platform.sign_ins). The token stays with gh. The settings of a linked
+    machine have the same sheet (OnticWeb.LinkedGithub, POST
+    /peer/v1/operator/settings/github), for the operator key alone and for the
+    domains its link serves. A name that changed there since is not written
+    over. One gh at a time is asked for the token of an account, and it has 15
+    seconds, since gh can renew a login meanwhile.
+  priority: must
+  stability: evolving
+- id: ontic.platform.sign_ins
+  statement: >-
+    Ontic.SignIns shall run the sign-in of a program on the machine it is for,
+    when the owner starts it on a page there or over a link. It starts only a
+    command of its own list, and no page and no link sends one. One sign-in runs
+    at a time. It ends when the program is through, when the owner cancels it or
+    after 10 minutes, and goes on when the page closes, which shows where it
+    stands when it opens again. A page gets the program's link and one-time code
+    and nothing else of what the program writes. The link shows only when it is
+    https and leads to a host on the program's list, checked on both sides, else
+    the sign-in ends and the page says that Ontic could not read the link. No
+    log, snapshot or crash report holds what the program writes. No tool of an
+    agent starts one.
   priority: must
   stability: evolving
 - id: ontic.platform.local_mcp_servers
@@ -2105,6 +2125,7 @@ decisions:
     - ontic.platform.host_files
     - ontic.platform.peer_links
     - ontic.platform.github_accounts
+    - ontic.platform.sign_ins
     - ontic.platform.local_mcp_servers
     - ontic.platform.peer_registry
     - ontic.platform.fleet_store

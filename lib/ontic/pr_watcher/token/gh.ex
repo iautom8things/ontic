@@ -3,7 +3,9 @@ defmodule Ontic.PrWatcher.Token.Gh do
   Reads `account`'s token from gh's keyring with
   `gh auth token --user <account>`, so the watcher reads a work repo as the
   work account whichever account gh has active. The token stays in memory
-  for one request and is never logged. `fetch/2` takes the executable, so
+  for one request and is never logged. gh can renew a login while it is asked,
+  and one that is ended in between can be lost. So it has time, and no second
+  gh runs for an account while one does. `fetch/2` takes the executable, so
   a test can point it at one that is not gh.
   """
   @behaviour Ontic.PrWatcher.Token
@@ -15,10 +17,14 @@ defmodule Ontic.PrWatcher.Token.Gh do
   @spec fetch(String.t(), String.t() | nil) :: {:ok, String.t()} | {:error, term()}
   def fetch(_account, nil), do: {:error, :no_gh}
 
-  def fetch(account, gh), do: fetch(account, gh, to_timeout(second: 3))
+  def fetch(account, gh), do: fetch(account, gh, to_timeout(second: 15))
 
   @doc false
   def fetch(account, gh, timeout) do
+    :global.trans({{__MODULE__, account}, self()}, fn -> ask(account, gh, timeout) end, [node()])
+  end
+
+  defp ask(account, gh, timeout) do
     case Ontic.Ops.Cmd.run_group(gh, ["auth", "token", "--user", account],
            timeout: timeout,
            separate_stderr?: true

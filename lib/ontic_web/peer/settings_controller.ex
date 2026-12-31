@@ -9,10 +9,12 @@ defmodule OnticWeb.Peer.SettingsController do
       and what the page had `seen`. Answers the settings after it.
     * `POST /peer/v1/operator/settings/servers` - one change of its MCP servers
       (`OnticWeb.LinkedServers.run/2`). What is wrong comes back as `errors` by field.
+    * `POST /peer/v1/operator/settings/github` - one tap on its GitHub accounts or on the sign-in
+      to one (`OnticWeb.LinkedGithub.run/2`), with `errors` as well.
   """
   use OnticWeb, :controller
 
-  alias OnticWeb.{LinkedServers, LinkedSettings}
+  alias OnticWeb.{LinkedGithub, LinkedServers, LinkedSettings}
   alias OnticWeb.Peer.Scope
 
   plug OnticWeb.Peer.WholeMachine
@@ -26,12 +28,11 @@ defmodule OnticWeb.Peer.SettingsController do
     end
   end
 
-  def servers(conn, params) do
-    case LinkedServers.run(params, Scope.one(conn)) do
-      {:ok, answer} -> json(conn, answer)
-      {:error, errors} -> json(conn, %{errors: errors})
-    end
-  end
+  def servers(conn, params), do: done(conn, LinkedServers.run(params, Scope.one(conn)))
+  def github(conn, params), do: done(conn, LinkedGithub.run(params, Scope.one(conn)))
+
+  defp done(conn, {:ok, answer}), do: json(conn, answer)
+  defp done(conn, {:error, errors}), do: json(conn, %{errors: errors})
 
   defp answer(conn),
     do: json(conn, LinkedSettings.answer(Scope.one(conn), conn.assigns.peer_name))
