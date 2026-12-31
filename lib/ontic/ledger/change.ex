@@ -62,6 +62,20 @@ defmodule Ontic.Ledger.Change do
   def who(%__MODULE__{actor_kind: :owner}), do: "owner"
   def who(%__MODULE__{actor_kind: kind, actor_id: id}), do: "#{kind}:#{id}"
 
+  @doc """
+  An agent on another of the owner's machines in words, by the `actor_id` of its change:
+  "harbor-pm on annex", and "An agent on annex" when that machine named none.
+  """
+  @spec remote_agent(String.t() | nil) :: String.t()
+  def remote_agent(id) do
+    case String.split(id || "", "/", parts: 2) do
+      ["" | _agent] -> "An agent on another machine"
+      [peer, agent] when agent in ["", "agent"] -> "An agent on #{peer}"
+      [peer, agent] -> "#{agent} on #{peer}"
+      _none -> "An agent on another machine"
+    end
+  end
+
   # A caller can name the owner with either spelling, as an atom or a string.
   defp owner_actor({kind, id}) when is_binary(id), do: {LegacyOwner.sender(kind), id}
   defp owner_actor(actor), do: LegacyOwner.sender(actor)

@@ -15,6 +15,33 @@ defmodule OnticWeb.MemoryLiveTest do
 
   defp unique(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
 
+  @tag spec: "ontic.web.project.req.fact_panel"
+  test "a fact that an agent of another machine changed opens here and on its project's page", %{
+    conn: conn
+  } do
+    project = create_project!(:work)
+    {_node, kept} = assert_fact!(project, value: "Once a day", confirm?: true)
+    actor = {:remote_agent, "annex", "harbor-pm", Ecto.UUID.generate(), :work}
+
+    evidence = %{kind: :artifact, locator: %{"path" => "/repo/#{unique("notes")}.md"}}
+    {:ok, %{fact: fact}} = Ontology.replace(actor, kept.id, %{value: "Twice a day"}, evidence)
+    assert %{agent_changed: true} = fact
+
+    for path <- [~p"/memory?fact=#{fact.ref}", ~p"/projects/#{project.slug}?fact=#{fact.ref}"] do
+      {:ok, view, _html} = live(conn, path)
+      render_async(view)
+      assert has_element?(view, "#fact-review", "Changed by harbor-pm on annex")
+      assert has_element?(view, "#fact-changed-note", "harbor-pm on annex changed this")
+      assert has_element?(view, "#fact-history [data-who]", "harbor-pm on annex")
+    end
+
+    entries =
+      for %{fact: %{ref: ref}} = entry <- Ontology.Timeline.list(project), do: {ref, entry}
+
+    {_ref, entry} = List.keyfind(entries, fact.ref, 0)
+    assert %{actor: :remote, actor_name: "harbor-pm on annex"} = entry
+  end
+
   defp create_project!(domain) do
     slug = unique("mem-proj")
     {:ok, project} = Projects.create(:owner, %{name: "Proj #{slug}", slug: slug, domain: domain})

@@ -446,6 +446,9 @@ defmodule Ontic.Pending do
   def who({:system, _name}), do: "Ontic"
   def who({:backfill, _run}), do: "The backfill"
 
+  def who({:remote_agent, peer, agent, _session, _domain}),
+    do: Ledger.Change.remote_agent("#{peer}/#{agent}")
+
   def who({:agent, ref, _session, _turn}) do
     case Agents.get(ref) do
       nil -> "An agent"

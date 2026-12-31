@@ -1089,11 +1089,12 @@ defmodule OnticWeb.ProjectLive.Facts do
     )
   end
 
-  @doc "How a change's actor reads: You, the agent's name, Backfill or Ontic."
+  @doc "How a change's actor reads: You, the agent's name and its other machine, Backfill or Ontic."
   @spec who(Change.t()) :: String.t()
   def who(%Change{actor_kind: :owner}), do: "You"
   def who(%Change{actor_kind: :backfill}), do: "Backfill"
   def who(%Change{actor_kind: :system}), do: "Ontic"
+  def who(%Change{actor_kind: :remote_agent, actor_id: id}), do: Change.remote_agent(id)
 
   def who(%Change{actor_kind: :agent, actor_id: id}) do
     case Agents.get(id) do

@@ -1578,10 +1578,5 @@ defmodule Ontic.Tools.Status do
   defp who(%Change{actor_kind: :backfill}, _names), do: "The backfill"
   defp who(%Change{actor_kind: :agent, actor_id: id}, names), do: Map.get(names, id, "An agent")
 
-  defp who(%Change{actor_kind: :remote_agent, actor_id: id}, _names) do
-    case String.split(id, "/", parts: 2) do
-      [peer, agent] -> "#{agent} on #{peer}"
-      _other -> "An agent on another machine"
-    end
-  end
+  defp who(%Change{actor_kind: :remote_agent, actor_id: id}, _names), do: Change.remote_agent(id)
 end
