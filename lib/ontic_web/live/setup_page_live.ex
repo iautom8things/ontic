@@ -11,6 +11,7 @@ defmodule OnticWeb.SetupPageLive do
 
   import OnticWeb.ShellComponents, only: [page_bar: 1]
 
+  alias Ontic.Fleet.{Remote, Store}
   alias OnticWeb.{LinkedSettings, LinkedSettingsLive, SetupPages}
 
   # How long a page that did not come waits before it asks again.
@@ -23,6 +24,7 @@ defmodule OnticWeb.SetupPageLive do
      |> assign(
        machine: name,
        machines: LinkedSettings.machines(),
+       more?: name |> Store.get() |> Remote.can?("settings"),
        frame: 0,
        timer: nil,
        page_title: "Settings"
@@ -140,6 +142,16 @@ defmodule OnticWeb.SetupPageLive do
         />
         <div class="shrink-0 px-4 pt-4 desk:px-14 desk:pt-6">
           <LinkedSettingsLive.machine_choice machines={@machines} machine={@machine} />
+          <%!-- These are tabs of Instances there and not in the frame yet. --%>
+          <.link
+            :if={@more?}
+            id="setup-page-more"
+            navigate={~p"/instances/#{@machine}/settings"}
+            class="mb-3 inline-flex min-h-(--o-hit) items-center gap-1 text-body-sm font-semibold text-ink hover:underline"
+          >
+            Programs, logins, MCP servers and GitHub accounts
+            <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
+          </.link>
           <p
             :if={@shown? and @why == :away}
             id="setup-page-away"

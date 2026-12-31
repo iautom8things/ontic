@@ -64,6 +64,29 @@ defmodule OnticWeb.SetupPageLiveTest do
     assert has_element?(view, "#setup-frame-0:not([inert]) iframe")
   end
 
+  # The frame has no programs, logins, MCP servers and GitHub accounts yet.
+  test "from Settings and from the drawer one more tap opens the page here for the rest", %{
+    conn: conn
+  } do
+    annex!()
+    {:ok, settings, _html} = live(conn, "/settings")
+    settings |> element("#settings-machine button", "annex") |> render_click()
+    {picked, _flash} = assert_redirect(settings)
+
+    {:ok, instances, _html} = live(conn, "/instances?item=annex")
+    instances |> element("#peer-sheet-settings") |> render_click()
+    {from_drawer, _flash} = assert_redirect(instances)
+
+    for way <- [picked, from_drawer] do
+      {:ok, view, _html} = live(conn, way)
+      view |> element("#setup-page-more", "Programs, logins") |> render_click()
+      assert_redirect(view, "/instances/annex/settings")
+    end
+
+    {:ok, rest, _html} = live(conn, "/instances/annex/settings")
+    assert has_element?(rest, "#settings-machine [aria-checked=true]", "annex")
+  end
+
   test "a refusal gets words in place of the frame, until annex shows it again", %{conn: conn} do
     status = start_supervised!({Agent, fn -> 403 end})
     annex!(fn -> Agent.get(status, & &1) end)
