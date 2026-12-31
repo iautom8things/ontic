@@ -94,6 +94,7 @@ defmodule Ontic.PhoneProbes do
       "seed-lineage" => &seed_wave39/0,
       "seed-thread-info" => fn -> seed_wave42(tmp) end,
       "seed-linked-projects" => &seed_wave44/0,
+      "seed-linked-menu" => &seed_wave45/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -1863,6 +1864,45 @@ defmodule Ontic.PhoneProbes do
     })
   end
 
+  # A thread of sparebox in a project there, with a session, and an agent's own chat.
+  defp seed_wave45 do
+    ago = &(DateTime.utc_now() |> DateTime.add(-&1, :minute) |> DateTime.to_iso8601())
+
+    row = fn key, slug, name, more ->
+      Map.merge(
+        %{
+          "key" => key,
+          "slug" => slug,
+          "name" => name,
+          "presence" => "idle",
+          "harness" => "claude",
+          "open" => true,
+          "session_id" => "far-" <> slug,
+          "last_active_at" => ago.(3),
+          "finished_at" => ago.(3),
+          "domain" => "work"
+        },
+        more
+      )
+    end
+
+    larch = %{"project_slug" => "larch", "project_name" => "The larch"}
+
+    rows = [
+      row.("thread:quay-rota", "quay-rota", "Plan the quay rota", larch),
+      row.("chat:harbor-desk", "harbor-desk", "Harbor desk", %{})
+    ]
+
+    Store.update("sparebox", fn peer ->
+      peer
+      |> put_in([:snapshot, "capabilities", "row_acts"], true)
+      |> update_in([:snapshot, "agents"], &(&1 ++ rows))
+    end)
+
+    {:ok, _} = Ontic.ThreadGroups.create("Harbor works", [])
+    changed("sparebox")
+  end
+
   # One update of all machines, by the real server over a stand-in updater. sparebox takes it,
   # attic is off, and this machine fails first.
   defp update("on") do
@@ -2500,6 +2540,20 @@ defmodule Ontic.PhoneProbes do
           "telemetry" => HostTelemetry.to_json(busy_machine()),
           "working" => working(),
           "working_count" => 7
+        })
+
+      %{path_info: ~w(peer v1 operator threads quay-rota act projects)} = conn ->
+        projects = [
+          %{"id" => "p-larch", "name" => "The larch", "domain" => "work"},
+          %{"id" => "p-quarry", "name" => "Quarry delivery schedule and rota", "domain" => "work"}
+        ]
+
+        Req.Test.json(conn, %{"projects" => projects, "current" => "p-larch"})
+
+      %{path_info: ~w(peer v1 operator threads quay-rota act suggest_name)} = conn ->
+        Req.Test.json(conn, %{
+          "record" => %{"title" => "Quay rota for January"},
+          "was" => %{"title" => "Plan the quay rota", "title_source" => "manual"}
         })
 
       # The weather station of this machine, as another machine sends it.

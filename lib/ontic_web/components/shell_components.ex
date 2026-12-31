@@ -105,7 +105,7 @@ defmodule OnticWeb.ShellComponents do
   (`data-sidebar`), keeps the choice in localStorage (ontic:sidebar), which
   assets/js/boot.js puts back before the first paint, and slides the rail. While the sidebar is
   away the button carries what waits on the owner (`waiting`), the number of the rail's Home row.
-  It stands one layer over a thread's sticky header, which starts after it. `toggle_sidebar/1`
+  It stands one layer over a thread's sticky header, which starts after it, and under the menus. `toggle_sidebar/1`
   and Cmd+S do the same.
   """
   attr :waiting, :integer, default: 0
@@ -119,7 +119,7 @@ defmodule OnticWeb.ShellComponents do
       title="Hide sidebar"
       phx-hook=".Sidebar"
       phx-mounted={JS.ignore_attributes(["aria-label", "title"])}
-      class="absolute top-2.5 left-2.5 layer-menu max-desk:hidden phone-side:hidden"
+      class="absolute top-2.5 left-2.5 layer-fold max-desk:hidden phone-side:hidden"
     >
       <:badge>
         <span

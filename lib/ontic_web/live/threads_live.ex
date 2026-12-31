@@ -189,6 +189,9 @@ defmodule OnticWeb.ThreadsLive do
   def handle_async({:put_away, instance}, _result, socket),
     do: {:noreply, RailAway.asked_away(socket, instance)}
 
+  def handle_async({:ctx_projects, row}, result, socket),
+    do: {:noreply, RailMenu.arrived(row, result, socket)}
+
   def handle_async({:triage, row}, result, socket),
     do: {:noreply, RailTriage.finished(socket, row, result)}
 

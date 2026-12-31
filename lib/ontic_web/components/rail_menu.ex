@@ -11,7 +11,7 @@ defmodule OnticWeb.RailMenu do
   """
   use OnticWeb, :html
 
-  import Phoenix.LiveView, only: [push_event: 3]
+  import Phoenix.LiveView, only: [push_event: 3, start_async: 3]
 
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.Remote
@@ -29,6 +29,9 @@ defmodule OnticWeb.RailMenu do
     do:
       "#nav-home, [id^=thread-row-]:not([data-helper-row]):not([id^=thread-row-council-]), " <>
         "[id^=peer-thread-], [id^=nav-projects-], [id^=peer-project-]:not([id^=peer-project-row-])"
+
+  # What the menu calls an act that another machine knows by a name of its own.
+  @peer_acts %{"handoff" => "fresh", "project" => "attach_project"}
 
   @doc "Handles a `ctx_` event of the menu or its sheets."
   @spec handle(String.t(), map(), Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
@@ -83,6 +86,26 @@ defmodule OnticWeb.RailMenu do
     do: ctx_snooze(until, sheet.ctx, socket)
 
   def handle(_event, _params, socket), do: socket
+
+  @doc "What another machine answered for the open menu's Move to project."
+  @spec arrived({String.t(), String.t()}, term(), Phoenix.LiveView.Socket.t()) ::
+          Phoenix.LiveView.Socket.t()
+  def arrived({instance, slug}, result, socket) do
+    case socket.assigns.ctx_menu do
+      %{kind: :peer, page: :project, instance: ^instance, slug: ^slug} = ctx ->
+        page =
+          case result do
+            {:ok, {:ok, page}} -> page
+            {:ok, {:error, words}} -> %{projects: [], refusal: words}
+            {:exit, _reason} -> %{projects: [], refusal: "#{instance} did not answer."}
+          end
+
+        assign(socket, :ctx_menu, Map.merge(ctx, page))
+
+      _closed ->
+        socket
+    end
+  end
 
   @doc """
   What the pin of the open thread or worker can do now, "pin" or "unpin", or nil where
@@ -219,6 +242,7 @@ defmodule OnticWeb.RailMenu do
 
       peer ->
         open? = Rail.open_thread(assigns.nav_active) == "peer:" <> key
+        target = peer_target(peer)
 
         Map.merge(LinkedRows.menu(peer, open?), %{
           kind: :peer,
@@ -226,7 +250,9 @@ defmodule OnticWeb.RailMenu do
           instance: peer.instance,
           slug: peer.slug,
           handle: peer.instance <> "/" <> peer.slug,
-          link: Remote.thread_path(peer.instance, peer.slug)
+          link: Remote.thread_path(peer.instance, peer.slug),
+          target: target,
+          group: ThreadGroups.group_of(target)
         })
     end
   end
@@ -309,6 +335,11 @@ defmodule OnticWeb.RailMenu do
     })
   end
 
+  # The groups are this machine's own and hold threads of linked ones too, also while theirs is away.
+  defp peer_target(%{peer_key: "chat:" <> _, slug: "plain"}), do: nil
+  defp peer_target(%{peer_key: "" <> key, instance: instance}), do: {:peer, instance, key}
+  defp peer_target(_peer), do: nil
+
   defp chat_agent(slug) do
     case Ontic.Agents.get(slug) do
       %{kind: :chat} = agent -> agent
@@ -327,6 +358,18 @@ defmodule OnticWeb.RailMenu do
     rows = for {_key, rows} <- assigns.threads, row <- rows, do: row
 
     Enum.find(rows ++ (assigns.settled || []), &(&1.slug == slug))
+  end
+
+  # Its machine says which projects the thread can go to.
+  defp ctx_pick("page", %{"page" => "project"}, %{kind: :peer} = ctx, socket) do
+    %{instance: instance, slug: slug} = ctx
+    page = %{page: :project, refusal: nil, projects: nil, current: nil}
+
+    socket
+    |> assign(:ctx_menu, Map.merge(ctx, page))
+    |> start_async({:ctx_projects, {instance, slug}}, fn ->
+      LinkedRows.projects(instance, slug)
+    end)
   end
 
   defp ctx_pick("page", %{"page" => page}, ctx, socket) when page in ~w(main project group) do
@@ -348,10 +391,22 @@ defmodule OnticWeb.RailMenu do
 
   # A linked row's acts go to its machine. Rename and Pick a time open the sheet below.
   defp ctx_pick(act, params, %{kind: :peer, tuck: %{}} = ctx, socket)
-       when act not in ~w(rename snooze_at) do
+       when act not in ~w(rename snooze_at group new_group leave_group) do
+    act = Map.get(@peer_acts, act, act)
+    if act == "suggest_name", do: Shell.flash(:info, "Asking Ontic's model for a name.")
+
     case LinkedRows.body(act, params, ctx) do
-      {:ok, body} -> RailTriage.linked({ctx.instance, ctx.slug}, act, body, socket)
-      {:error, words} -> flash(socket, :error, words)
+      {:ok, body} ->
+        RailTriage.linked(
+          {ctx.instance, ctx.slug},
+          act,
+          body,
+          # The page of projects closes here, and what its machine says comes as a toast.
+          if(act == "attach_project", do: assign(socket, :ctx_menu, nil), else: socket)
+        )
+
+      {:error, words} ->
+        flash(socket, :error, words)
     end
   end
 
@@ -434,12 +489,12 @@ defmodule OnticWeb.RailMenu do
     end
   end
 
-  defp ctx_pick("group", %{"id" => id}, %{target: {_, _} = target}, socket) do
+  defp ctx_pick("group", %{"id" => id}, %{target: target}, socket) when is_tuple(target) do
     _ = ThreadGroups.put_member(id, target)
     socket
   end
 
-  defp ctx_pick("new_group", _params, %{target: {_, _} = target} = ctx, socket) do
+  defp ctx_pick("new_group", _params, %{target: target} = ctx, socket) when is_tuple(target) do
     case ThreadGroups.create(ThreadGroups.Group.fit_name(ctx.label), [target]) do
       {:ok, group} ->
         flash(
@@ -453,7 +508,7 @@ defmodule OnticWeb.RailMenu do
     end
   end
 
-  defp ctx_pick("leave_group", _params, %{target: {_, _} = target}, socket) do
+  defp ctx_pick("leave_group", _params, %{target: target}, socket) when is_tuple(target) do
     _ = ThreadGroups.remove_member(target)
     socket
   end
@@ -481,7 +536,7 @@ defmodule OnticWeb.RailMenu do
   # The lists a page of the menu shows, read when they open that page.
   defp with_page(ctx, :project) do
     projects = for p <- Ontic.Projects.list(as: :owner), do: Map.take(p, [:id, :name, :domain])
-    Map.put(ctx, :projects, projects)
+    Map.merge(ctx, %{projects: projects, current: ctx.record.project_id})
   end
 
   defp with_page(ctx, :group) do
@@ -659,7 +714,6 @@ defmodule OnticWeb.RailMenu do
     ctx = assigns.ctx
     record = ctx[:record]
     tuck = ctx[:tuck]
-    local? = ctx.kind in [:thread, :chat, :worker]
 
     assigns =
       assign(assigns,
@@ -671,8 +725,10 @@ defmodule OnticWeb.RailMenu do
         snoozed?:
           tuck != nil and tuck.snoozed_until != nil and
             DateTime.compare(tuck.snoozed_until, DateTime.utc_now()) == :gt,
-        groupable?: local? and ctx[:target] != nil,
+        groupable?: ctx[:target] != nil,
+        named?: ctx.kind == :thread or ctx[:named?] == true,
         chat?: ctx.kind in [:thread, :chat] or (ctx.kind == :peer and tuck != nil),
+        edit: if(ctx.kind == :chat, do: "/agents/" <> ctx.agent.slug, else: ctx[:edit]),
         snoozes: if(tuck, do: snoozes(assigns.target), else: [])
       )
 
@@ -714,15 +770,20 @@ defmodule OnticWeb.RailMenu do
         Rename
       </:item>
       <:item
-        :if={@ctx.kind == :thread}
+        :if={@named?}
         id="rail-ctx-suggest-name"
         icon="hero-light-bulb-mini"
-        on_pick={JS.push("shell_suggest_name", value: %{id: @record.id})}
+        on_pick={
+          if(@ctx.kind == :peer,
+            do: pick("suggest_name", @target),
+            else: JS.push("shell_suggest_name", value: %{id: @record.id})
+          )
+        }
       >
         Suggest a name
       </:item>
       <:item
-        :if={@ctx.kind == :thread}
+        :if={@named?}
         id="rail-ctx-move"
         stay
         icon="hero-folder-mini"
@@ -746,16 +807,16 @@ defmodule OnticWeb.RailMenu do
         icon="hero-pencil-square-mini"
         on_pick={JS.push(Shell.new_thread_event(), value: @ctx.new_here)}
       >
-        {if(@ctx.new_here[:project_id],
-          do: "New thread in this project",
-          else: "New thread with " <> @ctx.label
+        {if(@ctx.new_here[:agent],
+          do: "New thread with " <> @ctx.label,
+          else: "New thread in this project"
         )}
       </:item>
       <:item
-        :if={@ctx.kind == :chat}
+        :if={@edit}
         id="rail-ctx-edit-agent"
         icon="hero-adjustments-horizontal-mini"
-        navigate={"/agents/" <> @ctx.agent.slug}
+        navigate={@edit}
       >
         Edit agent
       </:item>
@@ -865,18 +926,19 @@ defmodule OnticWeb.RailMenu do
         Move to project
       </:item>
       <:item
+        :if={@ctx.projects && !(@ctx.projects == [] && @ctx.refusal)}
         id="rail-ctx-project-none"
         separated
-        checked={@ctx.record.project_id == nil}
+        checked={@ctx.projects != nil and @ctx.current == nil}
         stay
         on_pick={pick("project", @target, %{id: ""})}
       >
         <span class="min-w-0 truncate">No project</span>
       </:item>
       <:item
-        :for={project <- @ctx.projects}
+        :for={project <- @ctx.projects || []}
         id={"rail-ctx-project-" <> project.id}
-        checked={project.id == @ctx.record.project_id}
+        checked={project.id == @ctx.current}
         stay
         on_pick={pick("project", @target, %{id: project.id})}
       >
@@ -884,6 +946,11 @@ defmodule OnticWeb.RailMenu do
         <span class="min-w-0 flex-1 truncate">{project.name}</span>
         <.domain_tag :if={project.domain} domain={project.domain} class="shrink-0" />
       </:item>
+      <:note :if={!@ctx.projects}>
+        <p id="rail-ctx-projects-wait" class="flex items-center gap-2 px-1.5 text-meta text-graphite">
+          <.spinner /> Asking {@ctx.instance}
+        </p>
+      </:note>
       <:note :if={@ctx.refusal}>
         <.refusal id="rail-ctx-refusal">{@ctx.refusal}</.refusal>
       </:note>

@@ -3720,6 +3720,19 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def activity(socket, _params), do: put(socket, activity: nil)
 
+  @doc "Opens Edit agent for `?edit=agent`, a link of the row's menu, and takes it off the address."
+  @spec edit(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
+  def edit(%{assigns: %{remote: remote}} = socket, %{"edit" => "agent"}) do
+    if connected?(socket),
+      do:
+        socket
+        |> put(editing: true)
+        |> push_patch(to: Fleet.thread_path(remote.instance, remote.slug), replace: true),
+      else: socket
+  end
+
+  def edit(socket, _params), do: socket
+
   ## Councils (ontic.web.threads.req.linked_council)
 
   # How often the members at work are read while their council is open.
