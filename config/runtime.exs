@@ -314,9 +314,9 @@ if config_env() == :prod do
         ]
     end
 
-  config :ontic,
-         Ontic.Repo,
-         store ++ [pool_size: String.to_integer(System.get_env("POOL_SIZE", "20"))]
+  # On SQLite these only read, and each keeps memory of its own (Ontic.Repo.Pool).
+  pool_size = System.get_env("POOL_SIZE", if(sqlite?, do: "4", else: "20"))
+  config :ontic, Ontic.Repo, store ++ [pool_size: String.to_integer(pool_size)]
 
   # bin/ontic-tailnet writes the tailnet node's URL and the owner's tailnet
   # login. Neither is a secret, and both may be missing until it runs. An

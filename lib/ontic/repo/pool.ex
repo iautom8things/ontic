@@ -34,7 +34,13 @@ defmodule Ontic.Repo.Pool do
   # So a REPLACE runs the ledger's DELETE triggers for the rows it removes.
   @writer_pragmas [recursive_triggers: 1]
 
-  # The queue refuses a caller that has waited for twice its target.
+  # In KiB, as SQLite takes a negative size. Each connection has a cache of its own and keeps what
+  # it once took, and the adapter gives each 64 MB. The system caches the file for all of them.
+  @writer_cache -16_000
+  @reader_cache -4_000
+
+  # The queue refuses a caller that has waited for twice its target. Its own target of 50 ms is for
+  # a database that is overloaded. Here a few long reads take every reader for a moment.
   @queue_target to_timeout(second: 30)
   @longest_wait 2 * @queue_target
   # What DBConnection takes when a call names no timeout.
@@ -73,6 +79,7 @@ defmodule Ontic.Repo.Pool do
       opts
       |> Keyword.merge(
         pool_size: 1,
+        cache_size: @writer_cache,
         queue_target: @queue_target,
         journal_mode: :wal,
         default_transaction_mode: :immediate
@@ -83,7 +90,11 @@ defmodule Ontic.Repo.Pool do
     reader =
       opts
       |> Keyword.delete(:journal_mode)
-      |> Keyword.put(:default_transaction_mode, :deferred)
+      |> Keyword.merge(
+        cache_size: @reader_cache,
+        queue_target: @queue_target,
+        default_transaction_mode: :deferred
+      )
       |> Keyword.update(:custom_pragmas, [query_only: 1], &(&1 ++ [query_only: 1]))
 
     children =

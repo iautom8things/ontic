@@ -18,9 +18,13 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
   end
 
   # A SQLite build has one file in the state folder, whatever the Postgres name.
-  if Application.compile_env(:ontic, :db, :postgres) == :sqlite,
-    do: defp(database(home, _name), do: Path.join(home, ".local/state/ontic/ontic.db")),
-    else: defp(database(_home, name), do: name)
+  if Application.compile_env(:ontic, :db, :postgres) == :sqlite do
+    defp database(home, _name), do: Path.join(home, ".local/state/ontic/ontic.db")
+    defp connections, do: 4
+  else
+    defp database(_home, name), do: name
+    defp connections, do: 20
+  end
 
   defp write_starter_home!(dir) do
     config_dir = Path.join(dir, ".config/ontic")
@@ -163,6 +167,7 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
 
     refute Keyword.has_key?(ontic, :setup_mode)
     assert ontic[Ontic.Repo][:database] == database(home, "ontic_prod")
+    assert ontic[Ontic.Repo][:pool_size] == connections()
     assert ontic[Ontic.Jobs.Backup][:database] == "ontic_prod"
     assert ontic[Ontic.Instances.Config][:seed_set] == :starter
     assert ontic[Ontic.Instances.Config][:domains] == [:personal]

@@ -383,8 +383,13 @@ decisions:
     wait its turn for the writer, outside SQLite, while reads go on. It may wait
     about a minute before it is refused, on top of its own timeout. SQL sent
     with Repo.query shall be refused when it writes without `write: true`, and a
-    transaction with `write: false` shall use a reader. Ecto's migrator shall
-    work on this pool, except for schema changes outside a transaction.
+    transaction with `write: false` shall use a reader. A release shall have four
+    readers unless POOL_SIZE names another number. The writer shall cache 16 MB of
+    the file and each reader 4 MB, since each connection keeps a cache of its own
+    and 21 of them with 64 MB each held over a gigabyte. A read shall wait for a
+    busy reader for as long as its own timeout, and the queue shall not refuse it
+    before. Ecto's migrator shall work on this pool, except for schema changes
+    outside a transaction.
   priority: must
   stability: evolving
 - id: ontic.platform.sqlite_locks
