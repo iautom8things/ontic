@@ -501,18 +501,25 @@ defmodule OnticWeb.HandoverComponents do
 
   @doc """
   The digest's counts by review state and by source, each a link to the
-  project's filter for it, the merges it proposes and what it left out.
+  project's filter for it, the merges it proposes and what it left out. Without a
+  `base`, for a project on a linked machine, it only shows them.
   """
-  attr :base, :string, required: true
+  attr :base, :string, default: nil
   attr :stats, :map, required: true
   attr :digest, :map, required: true
 
   def digest_body(assigns) do
+    assigns =
+      assign_new(assigns, :source_count, fn %{digest: digest} ->
+        digest[:source_count] || length(digest.by_source)
+      end)
+
     ~H"""
     <p class="text-body-sm text-ink-2">
-      {ProjectComponents.number(@digest.facts)} {plural(@digest.facts, "fact")} from {length(
-        @digest.by_source
-      )} {plural(length(@digest.by_source), "source")}. A thumbs up clears this digest but confirms none of its facts. Confirm them one by one, or approve a report or draft that cites them.
+      {ProjectComponents.number(@digest.facts)} {plural(@digest.facts, "fact")} from {@source_count} {plural(
+        @source_count,
+        "source"
+      )}. A thumbs up clears this digest but confirms none of its facts. Confirm them one by one, or approve a report or draft that cites them.
     </p>
     <p class="mt-3 mb-1.5 text-caption font-semibold tracking-snug text-graphite">
       By state
@@ -521,7 +528,7 @@ defmodule OnticWeb.HandoverComponents do
       <.chip
         :for={{state, label} <- states(@stats)}
         id={"digest-review-" <> state}
-        href={@base <> "?review=" <> state}
+        href={@base && @base <> "?review=" <> state}
         label={label}
         n={@stats[state]}
       />
@@ -536,12 +543,12 @@ defmodule OnticWeb.HandoverComponents do
       <.chip
         :for={s <- Enum.take(@digest.by_source, 8)}
         id={"digest-source-" <> s.id}
-        href={@base <> "?source=" <> s.id}
+        href={@base && @base <> "?source=" <> s.id}
         label={s.label}
         n={s.count}
       />
-      <span :if={length(@digest.by_source) > 8} class="self-center px-1 text-meta text-graphite">
-        and {length(@digest.by_source) - 8} more under Sources on Overview
+      <span :if={@source_count > 8} class="self-center px-1 text-meta text-graphite">
+        and {@source_count - 8} more{if @base, do: " under Sources on Overview"}
       </span>
     </div>
     <div :if={@digest.merges != []} id="digest-merges" class="mt-3">
@@ -562,7 +569,10 @@ defmodule OnticWeb.HandoverComponents do
             </span>
             <span class="text-meta text-graphite tabular-nums">{m.why}</span>
           </span>
-          <span :if={m[:a_id]} class="flex shrink-0 items-center gap-2 self-end desk:self-auto">
+          <span
+            :if={@base && m[:a_id]}
+            class="flex shrink-0 items-center gap-2 self-end desk:self-auto"
+          >
             <.button
               :if={m.kind == "node"}
               id={"digest-not-same-#{m.a_id}-#{m.b_id}"}
@@ -612,9 +622,21 @@ defmodule OnticWeb.HandoverComponents do
   end
 
   attr :id, :string, required: true
-  attr :href, :string, required: true
+  attr :href, :string, default: nil
   attr :label, :string, required: true
   attr :n, :integer, required: true
+
+  defp chip(%{href: nil} = assigns) do
+    ~H"""
+    <span
+      id={@id}
+      class="inline-flex min-h-(--o-control-sm) items-center gap-1.5 rounded-md bg-well px-2.5 text-meta font-semibold text-ink-2"
+    >
+      <span class="max-w-60 truncate">{@label}</span>
+      <.badge tone={:quiet}>{ProjectComponents.number(@n)}</.badge>
+    </span>
+    """
+  end
 
   defp chip(assigns) do
     ~H"""

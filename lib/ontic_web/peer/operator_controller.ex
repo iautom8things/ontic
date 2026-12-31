@@ -103,6 +103,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.{
     Attachments,
     Attention,
+    Handover,
     Holds,
     Ledger,
     Pending,
@@ -2024,11 +2025,20 @@ defmodule OnticWeb.Peer.OperatorController do
     })
   end
 
-  # A digest with no routine facts has nothing to confirm.
+  # A digest with no routine facts has nothing to confirm, and one of a project without a
+  # handover has no tab that shows it.
   def detail(%Row{kind: :digest, data: %{item: item}}) do
-    with %{facts: [_ | _] = facts, held: held} <- Attention.routine_facts(item),
-         do: %{"routine" => %{"n" => length(facts), "held" => Map.new(held, &named/1)}},
-         else: (_none -> nil)
+    project = item.project_id && Repo.get(Project, item.project_id)
+
+    routine =
+      with %{facts: [_ | _] = facts, held: held} <- Attention.routine_facts(item),
+           do: %{"n" => length(facts), "held" => Map.new(held, &named/1)},
+           else: (_none -> nil)
+
+    compact(%{
+      "project_slug" => if(project && Handover.handover?(project), do: project.slug),
+      "routine" => routine
+    })
   end
 
   def detail(%Row{kind: :proposal, data: %{item: %{refs: %{"scribe_proposal" => _}} = item}}),

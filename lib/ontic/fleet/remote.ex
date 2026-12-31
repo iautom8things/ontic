@@ -403,7 +403,12 @@ defmodule Ontic.Fleet.Remote do
   """
   @spec handover_path(String.t(), String.t() | nil, String.t()) :: String.t() | nil
   def handover_path(instance, slug, step) when is_binary(slug) do
-    takes = if step == "acceptance", do: "handover_grade", else: "handover"
+    takes =
+      case step do
+        "acceptance" -> "handover_grade"
+        "digest" -> "handover_digest"
+        _step -> "handover"
+      end
 
     with %{status: :online, snapshot: %{"capabilities" => %{^takes => true}}} <-
            Store.get(instance),

@@ -187,6 +187,29 @@ defmodule OnticWeb.ProjectLive.Handover do
 
   defp digest(_previous, _run, _project), do: nil
 
+  # How many sources the tab on a linked machine names, as the digest here does.
+  @report_sources 8
+
+  @doc """
+  The digest of the project's finished backfill as the Handover tab on a linked machine draws
+  it (ontic.web.project.req.linked_handover): plain data, or nil before there is one.
+  """
+  @spec report(Ontic.Projects.Project.t()) :: map() | nil
+  def report(project) do
+    with %{item: item} = digest <- digest(nil, Backfill.status(project), project) do
+      %{
+        "facts" => digest.facts,
+        "secrets" => digest.secrets,
+        "coverage" => digest.coverage,
+        "states" => Map.take(Facts.stats(project), ~w(unreviewed conflict changed gone)),
+        "source_count" => length(digest.by_source),
+        "sources" => Enum.take(digest.by_source, @report_sources),
+        "merges" => Enum.map(digest.merges, &Map.take(&1, [:a_id, :b_id, :a, :b, :why])),
+        "settled_at" => if(item.status == :settled, do: item.settled_at)
+      }
+    end
+  end
+
   # The sources the project's facts cite, most facts first. Archive turns
   # read "Archive" with their time, and labels that repeat carry the time too.
   defp by_source(project) do

@@ -7,7 +7,8 @@ defmodule OnticWeb.LinkedHandoverTest do
   import Ontic.ToolsHelpers, only: [put_env: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{FleetStub, Handover, Projects, Sources}
+  alias Ontic.{FleetStub, Handover, Ledger, Ontology, Pending, Projects, Repo, Sources}
+  alias Ontic.Backfill.Run
   alias OnticWeb.Peer.HandoverController
 
   setup do
@@ -182,12 +183,59 @@ defmodule OnticWeb.LinkedHandoverTest do
       assert_received {:step, %{"step" => "mark", "mark" => "wrong"}}
     end
 
+    @digest %{
+      "facts" => 41,
+      "secrets" => 2,
+      "coverage" => %{"done" => 3, "total" => 4},
+      "states" => %{"unreviewed" => 38, "conflict" => 1, "changed" => 0, "gone" => 0},
+      "source_count" => 16,
+      "sources" => [%{"id" => "s1", "label" => "Slack #harbour", "count" => 30}],
+      "merges" => [
+        %{"a_id" => "n1", "b_id" => "n2", "a" => "Zuri", "b" => "Zuri K", "why" => "91% alike"}
+      ],
+      "settled_at" => nil
+    }
+
     @tag spec: "ontic.web.project.req.linked_handover"
-    test "an older Ontic keeps its acceptance run", %{conn: conn} do
+    test "shows the digest, with nothing to press that acts there", %{conn: conn} do
+      annex!(%{"handover" => true}, &{200, &1}, Map.put(@state, "digest", @digest))
+      view = open!(conn, "?tab=handover&step=digest")
+
+      assert has_element?(view, "#hs-digest[data-target]", "41 facts from 16 sources")
+      assert has_element?(view, "#digest-review-unreviewed", "38")
+      assert has_element?(view, "#digest-review-conflict", "1")
+      refute has_element?(view, "#digest-review-changed")
+      assert has_element?(view, "#digest-source-s1", "Slack #harbour")
+      assert has_element?(view, "#hs-digest", "and 8 more")
+      assert has_element?(view, "#digest-merges", "Zuri K")
+      assert has_element?(view, "#hs-digest", "read 3 of 4 parts")
+      assert has_element?(view, "#digest-on-home")
+      refute has_element?(view, "#hs-digest :is(a, button)")
+      refute has_element?(view, "#linked-handover-rest", "review")
+    end
+
+    @tag spec: "ontic.web.project.req.linked_handover"
+    test "a digest with a thumbs up is done", %{conn: conn} do
+      settled = %{@digest | "settled_at" => "2026-12-20T10:00:00Z"}
+      annex!(%{"handover" => true}, &{200, &1}, Map.put(@state, "digest", settled))
+      view = open!(conn)
+      assert has_element?(view, "#hs-digest", "You gave it a thumbs up.")
+      refute has_element?(view, "#digest-on-home")
+    end
+
+    @tag spec: "ontic.web.project.req.linked_handover"
+    test "a digest to come says so", %{conn: conn} do
+      annex!(%{"handover" => true}, &{200, &1}, Map.put(@state, "digest", nil))
+      assert conn |> open!() |> has_element?("#hs-digest", "when the backfill is done")
+    end
+
+    @tag spec: "ontic.web.project.req.linked_handover"
+    test "an older Ontic keeps its digest and its acceptance run", %{conn: conn} do
       annex!()
       view = open!(conn)
+      refute has_element?(view, "#hs-digest")
       refute has_element?(view, "#hs-acceptance")
-      assert has_element?(view, "#linked-handover-rest", "acceptance run")
+      assert has_element?(view, "#linked-handover-rest", "its review and the acceptance run")
     end
 
     @tag spec: "ontic.web.project.req.linked_handover"
@@ -262,6 +310,57 @@ defmodule OnticWeb.LinkedHandoverTest do
                call(:create, project, %{"step" => "sources", "list" => list.id})
 
       assert is_binary(at)
+    end
+
+    @tag spec: "ontic.web.project.req.linked_handover"
+    test "send the digest of a finished backfill", %{project: project} do
+      assert {200, %{"digest" => nil}} = call(:show, project)
+
+      people =
+        for name <- ["Zuri", "Zuri K"] do
+          node = %{kind: :person, name: name, project_id: project.id}
+          {:ok, node} = Ontology.create_node(:owner, node)
+          fact = %{subject_id: node.id, predicate: "note", value: "v", project_id: project.id}
+          {:ok, _written} = Ontology.assert(:owner, fact)
+          node.id
+        end
+
+      refs = %{
+        "facts" => 2,
+        "secrets" => 1,
+        "coverage" => %{"done" => 3, "total" => 4},
+        "node_merges" => [people ++ [0.91]]
+      }
+
+      {:ok, {_change, item}} =
+        Ledger.transact({:system, :test}, "Finish a backfill", fn _change ->
+          item =
+            Pending.open!({:system, :test}, %{
+              kind: :digest,
+              summary: "The backfill wrote 2 facts",
+              refs: refs,
+              project_id: project.id
+            })
+
+          Repo.insert!(%Run{
+            project_id: project.id,
+            started_at: DateTime.utc_now(),
+            status: :done,
+            digest_item_id: item.id
+          })
+
+          {:ok, item}
+        end)
+
+      assert {200, %{"digest" => digest}} = call(:show, project)
+      assert %{"facts" => 2, "secrets" => 1, "settled_at" => nil} = digest
+      assert digest["coverage"] == %{"done" => 3, "total" => 4}
+      assert %{"unreviewed" => _, "conflict" => 0} = digest["states"]
+      assert [%{"a" => "Zuri", "b" => "Zuri K", "why" => _}] = digest["merges"]
+      assert length(digest["sources"]) == digest["source_count"]
+
+      {:ok, _item} = Pending.settle(:owner, item.id)
+      assert {200, %{"digest" => %{"settled_at" => "" <> _}}} = call(:show, project)
     end
 
     @tag spec: "ontic.web.project.req.linked_handover"
