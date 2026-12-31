@@ -199,7 +199,7 @@ defmodule OnticWeb.LinkedProjects do
          {:ok, json} <- LinkedAsk.get(name, path(slug)) do
       {:ok, found(json, name)}
     else
-      {:error, why} when is_binary(why) -> {:gone, why}
+      {:error, {:refused, why}} -> {:gone, why}
       {:error, why} -> {:error, LinkedAsk.unread(name, why, @what)}
       why -> {:error, why}
     end
