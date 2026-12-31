@@ -6,7 +6,8 @@ defmodule OnticWeb.Peer.SnapshotCache do
   An entry counts only until something changes. Each message on the topics that make a
   machine read again (`OnticWeb.Peer.ReadController.local_topics/0`) bumps a number, and an
   entry holds the number from before it was built. So the read after an event never gets what
-  was built before it. After a second an entry is built again anyway, for what no event tells.
+  was built before it, and a read without one costs no build. What no event tells, such as the
+  limits of a login, is read again after a minute.
 
   What a snapshot left out (`Ontic.Fleet.SnapshotRest`) is asked for after it, so its pages are kept
   for half a minute, also when something changes meanwhile.
@@ -17,7 +18,7 @@ defmodule OnticWeb.Peer.SnapshotCache do
   """
   use GenServer
 
-  @keep_ms 1_000
+  @keep_ms to_timeout(minute: 1)
   @wait_ms to_timeout(second: 10)
   @pages_ms to_timeout(second: 30)
 
@@ -153,12 +154,8 @@ defmodule OnticWeb.Peer.SnapshotCache do
     end
   end
 
-  # Each answer says the load anew. The others go out later than an entry is kept, so the read
-  # after them never gets one from before them.
+  # Each answer says the load anew.
   def handle_info({:host_load_changed, _load}, state), do: {:noreply, state}
-  def handle_info({:workers, :activity, _worker}, state), do: {:noreply, state}
-  def handle_info({:pr_watch_polled, _account, _at}, state), do: {:noreply, state}
-  def handle_info({:flow_activity, _run}, state), do: {:noreply, state}
   def handle_info(_change, state), do: {:noreply, %{state | number: state.number + 1}}
 
   # The first one that waits builds in place of the one that did not.

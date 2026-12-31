@@ -55,7 +55,7 @@ defmodule Ontic.Fleet.Peer do
   require Logger
 
   alias Ontic.Fleet.{Answer, FactSync, Line, LineRequest, Outbox, Remote, Served, SnapshotRest}
-  alias Ontic.Fleet.{Store, Transport}
+  alias Ontic.Fleet.{SnapshotPolls, Store, Transport}
   alias Ontic.Projects.{Instance, LeadPin}
   alias Ontic.Repo
   alias OnticWeb.Peer.LineRoutes
@@ -140,7 +140,8 @@ defmodule Ontic.Fleet.Peer do
 
   @doc """
   The parts of a snapshot that move by the second. Its ETag leaves them out, so a 304 says
-  them in the header `x-ontic-now`, and the event `load` says all but `at`.
+  them in the header `x-ontic-now`, and the event `load` says all but `at`. The times of the polls
+  stand in its rows (`Ontic.Fleet.SnapshotPolls`), and that header says them too.
   """
   @spec moving() :: [String.t()]
   def moving, do: ~w(at host_load capacity telemetry)
@@ -856,7 +857,7 @@ defmodule Ontic.Fleet.Peer do
     # This Ontic knows a row of a project shared with it (ontic.access.req.shared_project).
     case Req.get(req,
            url: "/peer/v1/snapshot",
-           params: [shared: 1],
+           params: [shared: 1, polls: 1],
            receive_timeout: @snapshot_ms
          ) do
       {:ok, %Req.Response{status: 200, body: body}} when byte_size(body) > @snapshot_max ->
@@ -871,7 +872,7 @@ defmodule Ontic.Fleet.Peer do
 
       {:ok, %Req.Response{status: 304} = response} when etag != nil ->
         case Jason.decode(header(response, "x-ontic-now") || "{}") do
-          {:ok, %{} = now} -> {:same, Map.take(now, moving())}
+          {:ok, %{} = now} -> {:same, Map.take(now, ["polls" | moving()])}
           _other -> {:same, %{}}
         end
 
@@ -902,8 +903,10 @@ defmodule Ontic.Fleet.Peer do
     fetched(%{state | rest: rest}, snapshot, etag, false)
   end
 
-  defp fetched(%{last: {etag, snapshot}} = state, {:same, now}),
-    do: fetched(state, Map.merge(snapshot, now), etag, true)
+  defp fetched(%{last: {etag, snapshot}} = state, {:same, now}) do
+    {polls, now} = Map.pop(now, "polls")
+    fetched(state, snapshot |> Map.merge(now) |> SnapshotPolls.put(polls), etag, true)
+  end
 
   # Only this read failed. The open stream shows that the machine is there, and says when it
   # is not (`listen/3`), so its rows and its calls stay and the read runs again.
@@ -976,9 +979,11 @@ defmodule Ontic.Fleet.Peer do
   defp without_acts(snapshot), do: snapshot
 
   defp still?(%{status: :online, snapshot: %{} = kept}, snapshot),
-    do: Map.drop(kept, moving()) == Map.drop(snapshot, moving())
+    do: settled(kept) == settled(snapshot)
 
   defp still?(_peer, _snapshot), do: false
+
+  defp settled(snapshot), do: snapshot |> Map.drop(moving()) |> SnapshotPolls.quiet()
 
   # Its load alone. Before the first snapshot there is nothing to put it in.
   defp load(state, %{} = load) do

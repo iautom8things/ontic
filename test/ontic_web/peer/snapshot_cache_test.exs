@@ -65,11 +65,34 @@ defmodule OnticWeb.Peer.SnapshotCacheTest do
     assert SnapshotCache.fetch(:work, fn -> 3 end) == 3
   end
 
+  test "a worker's step, a poll and a flow's tool make it build again, and the load does not", %{
+    cache: cache
+  } do
+    assert SnapshotCache.fetch(:work, fn -> 0 end) == 0
+    send(cache, {:host_load_changed, %{}})
+    _ = :sys.get_state(cache)
+    assert SnapshotCache.fetch(:work, fn -> 1 end) == 0
+
+    steps = [
+      {:workers, :activity, "chk-1"},
+      {:pr_watch_polled, "acme", nil},
+      {:flow_activity, "f"}
+    ]
+
+    for {step, n} <- Enum.with_index(steps, 1) do
+      send(cache, step)
+      _ = :sys.get_state(cache)
+      assert SnapshotCache.fetch(:work, fn -> n end) == n
+    end
+  end
+
   test "an entry that is over is built once, also for two readers", %{cache: cache} do
     assert SnapshotCache.fetch(:work, fn -> 1 end) == 1
-    # As a second later.
+    # As two minutes later.
     :sys.replace_state(cache, fn state ->
-      update_in(state.kept[:work], fn {number, until, value} -> {number, until - 2_000, value} end)
+      update_in(state.kept[:work], fn {number, until, value} ->
+        {number, until - 120_000, value}
+      end)
     end)
 
     one = reader(:work, 2)
