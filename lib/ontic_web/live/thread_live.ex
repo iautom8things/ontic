@@ -2603,6 +2603,8 @@ defmodule OnticWeb.ThreadLive do
         resume_chain: load.chain,
         store_chain: Thread.store_chain(load.sessions),
         session: session,
+        # At rest only the last session knows the folder, and it came with the history.
+        diff_available: OnticWeb.DiffDrawer.available?(socket.assigns.thread, session),
         status: if(live?, do: info.status, else: if(unanswered?, do: socket.assigns.status)),
         switching: socket.assigns.switching or match?(%{switching?: true}, info),
         reads_late?: false,

@@ -1606,7 +1606,9 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       )
 
     pr_groups =
-      if assigns.linked, do: Enum.map(pr_groups, &watched_by(&1, assigns.thread)), else: pr_groups
+      if assigns.thread,
+        do: Enum.map(pr_groups, &watched_by(&1, assigns.thread, assigns.linked)),
+        else: pr_groups
 
     pr_detail =
       if assigns.pr_detail_id do
@@ -1974,11 +1976,10 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     "/prs?" <> URI.encode_query([instance: instance] ++ target)
   end
 
-  # This machine does not know a linked thread, which alone watches its pull requests.
-  defp watched_by(group, thread) do
-    watchers =
-      for w <- group.watchers,
-          do: %{w | name: thread.name, mark: thread.mark, available?: true}
+  # The thread alone watches what stands in its ledger, so nothing has to be read to name it.
+  defp watched_by(group, thread, linked) do
+    name = if linked, do: thread.name, else: OnticWeb.ThreadLive.Thread.title(thread)
+    watchers = for w <- group.watchers, do: %{w | name: name, mark: thread.mark, available?: true}
 
     group = %{group | watchers: watchers, primary_watcher: hd(watchers)}
     %{group | flow: PrWatchView.flow(group)}
