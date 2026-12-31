@@ -25,6 +25,15 @@ defmodule OnticWeb.ThreadLive.Delivery do
   @spec send(Thread.t(), String.t(), String.t(), [map()], keyword()) ::
           {:ok, outcome(), session_id :: String.t() | nil} | {:error, String.t()}
   def send(thread, mid, text, attachments \\ [], opts \\ []) do
+    with {:error, words, _broke} <- attempt(thread, mid, text, attachments, opts),
+         do: {:error, words}
+  end
+
+  @doc "As `send/5`, with what broke when no session started (`Thread.broke/1`)."
+  @spec attempt(Thread.t(), String.t(), String.t(), [map()], keyword()) ::
+          {:ok, outcome(), session_id :: String.t() | nil}
+          | {:error, String.t(), broke :: String.t() | nil}
+  def attempt(thread, mid, text, attachments, opts) do
     cond do
       Kept.known?(mid) ->
         {:ok, :duplicate, Runtime.lookup(thread.key)}
@@ -40,7 +49,9 @@ defmodule OnticWeb.ThreadLive.Delivery do
           {:error, reason} ->
             if Runtime.updating?(reason),
               do: keep(thread, mid, text, attachments, opts),
-              else: {:error, Thread.start_refusal(thread, reason, Ontic.Instances.name())}
+              else:
+                {:error, Thread.start_refusal(thread, reason, Ontic.Instances.name()),
+                 Thread.broke(reason)}
         end
     end
   end
@@ -66,7 +77,7 @@ defmodule OnticWeb.ThreadLive.Delivery do
         {:error, reason} ->
           broadcast(thread, {:unsaid, mid})
           Logger.warning("a message to #{thread.slug} was refused: #{inspect(reason)}")
-          {:error, "The session did not take the message. Send it again."}
+          {:error, "The session did not take the message. Send it again.", nil}
       end
     end
   end

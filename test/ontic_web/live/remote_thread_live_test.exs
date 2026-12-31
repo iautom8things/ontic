@@ -138,6 +138,13 @@ defmodule OnticWeb.RemoteThreadLiveTest do
                 :refuse -> Plug.Conn.send_resp(conn, 409, "")
               end
 
+            "/peer/v1/operator/threads/triage-pm/send" when mid in ["m-broke", "m-off"] ->
+              broke = if mid == "m-broke", do: "enoent"
+
+              conn
+              |> Plug.Conn.put_status(422)
+              |> Req.Test.json(%{"error" => "No session on annex.", "broke" => broke})
+
             "/peer/v1/operator/threads/triage-pm/send" when mid == "m-start" ->
               receipt = "Accepted ced-1. Its PM starts it."
               Req.Test.json(conn, %{"outcome" => "duplicate", "receipt" => receipt})
@@ -2351,6 +2358,38 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
     assert has_element?(view, "#entry-you-m-own", "Dinner at eight")
     refute Ontic.Repo.exists?(Ontic.Fleet.Outbox)
+  end
+
+  @tag spec: "ontic.web.shell.req.diagnose_thread"
+  test "a message that starts no session on annex asks the Operator there", %{conn: conn} do
+    annex!()
+    {view, _stream} = open!(conn)
+
+    say = fn mid ->
+      view
+      |> element("#composer")
+      |> render_hook("send", %{"text" => "Dig on.", "message_id" => mid})
+
+      render_async(view)
+      assert has_element?(view, "#composer-error", "No session on annex.")
+    end
+
+    # An Operator that takes nothing from here is not asked.
+    say.("m-broke")
+    refute has_element?(view, "#composer-error-diagnose")
+
+    said = %{"diagnose" => true, "operator" => "operator"}
+    Store.update("annex", &put_in(&1, [:snapshot, "capabilities"], said))
+    say.("m-off")
+    refute has_element?(view, "#composer-error-diagnose")
+
+    say.("m-broke")
+
+    assert {:error, {:live_redirect, %{to: "/instances/annex/chat/operator?diagnose=" <> token}}} =
+             view |> element("#composer-error-diagnose") |> render_click()
+
+    assert {:ok, %{error: "No session on annex. Reason: enoent", there: "annex"}} =
+             token |> URI.decode_www_form() |> OnticWeb.Live.Diagnose.verify()
   end
 
   @tag spec: "ontic.web.threads.req.linked_owner_words"

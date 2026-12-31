@@ -3099,6 +3099,25 @@ const checks = [
     // The thread runs on its work login, so Retry stays there.
     await page.getByText("Running it again on Claude, work, on buildbox.").first().waitFor()
   }})),
+  // A message that starts no session offers the Operator of the thread's machine, here and there.
+  ...["desk", "phone"].map(size => ({name: size + " asks the Operator about a message that starts no session", ...(size === "phone" && {size}), async run({page, ask, other, go}) {
+    for (const [machine, at] of [[ask, "/chat/"], [other, "/instances/buildbox/chat/"]]) {
+      const {id} = await machine({no_folder: "Paint the gate"})
+      await go(at + id)
+      await page.locator("#composer textarea").fill("Start with the hinges.")
+      await page.locator("#composer-send").click()
+      const error = page.locator("#composer-error")
+      await error.getByText("This thread's folder is not there.").waitFor()
+      const button = error.getByRole("button", {name: "Ask Operator"})
+      await button.waitFor()
+      await page.screenshot({path: path.join(proof, size + "-no-session" + at.replaceAll("/", "-") + ".png")})
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      must(wide <= 0, "The page scrolls sideways by " + wide)
+      await button.click()
+      await page.waitForURL(url => url.pathname === at + "operator" && !url.search)
+      await page.getByText(/Starting (Claude|Paint the gate)'s session on Claude/).filter({visible: true}).last().waitFor()
+    }
+  }})),
   ...["desk", "phone"].map(size => ({name: size + " opens a linked council in place", ...(size === "phone" && {size}), async run({page, open}) {
     await open("A pump for the depot")
     const card = page.locator("[data-entry=council]")

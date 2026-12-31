@@ -3200,6 +3200,7 @@ defmodule Ontic.Fleet.Remote do
 
   @thread_actions %{
     send: "send",
+    say: "send",
     cancel: "cancel",
     stop: "stop",
     permission: "permission",
@@ -3363,7 +3364,7 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   Sends one of the owner's thread actions to the peer `instance`: `:send`
-  (`text`, `message_id`), `:cancel` (`message_id`), `:stop`, `:permission` (`permission`, run_free
+  (`text`, `message_id`), `:say`, the same with `{:broke, text, word}` when no session started there, `:cancel` (`message_id`), `:stop`, `:permission` (`permission`, run_free
   or ask), `:switch` (`pick`, harness:profile:model, or `effort`), `:lead` (Make this the project's lead), `:end` or
   `:agent` (`OnticWeb.ThreadLive.RemoteAgent`), as `POST /peer/v1/operator/threads/:slug/<action>`,
   within 5 seconds, or 30 with a picture, and never retried.
@@ -3371,7 +3372,7 @@ defmodule Ontic.Fleet.Remote do
   @spec thread_action(
           String.t(),
           String.t(),
-          :send | :cancel | :stop | :permission | :switch | :lead | :end | :agent,
+          :send | :say | :cancel | :stop | :permission | :switch | :lead | :end | :agent,
           map()
         ) ::
           {:ok, map()} | {:error, term()}
@@ -3393,11 +3394,19 @@ defmodule Ontic.Fleet.Remote do
   end
 
   # The machine takes no message for that thread from here, also not later.
-  defp taken({:ok, %Req.Response{status: 403, body: body} = response} = answer, :send) do
+  defp taken({:ok, %Req.Response{status: 403, body: body} = response} = answer, action)
+       when action in [:send, :say] do
     case decode(body)["error"] do
       "" <> _ = words -> {:error, {:closed, Answer.named(words, elem(Answer.from(response), 0))}}
       _none -> answer(answer)
     end
+  end
+
+  defp taken({:ok, %Req.Response{status: 422, body: body}} = answer, :say) do
+    with {:error, {:refused, words}} <- answer(answer),
+         "" <> _ = word <- decode(body)["broke"],
+         do: {:error, {:broke, words, word}},
+         else: (_none -> answer(answer))
   end
 
   defp taken(answer, _action), do: answer(answer)

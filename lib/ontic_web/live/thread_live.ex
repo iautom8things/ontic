@@ -5408,17 +5408,15 @@ defmodule OnticWeb.ThreadLive do
     }
   end
 
-  defp start_failure(_socket, {:refused, _text}), do: nil
-  defp start_failure(_socket, :live), do: nil
-  defp start_failure(_socket, :not_resumable), do: nil
-  defp start_failure(_socket, :not_running), do: nil
-  defp start_failure(_socket, :quiet), do: nil
-  defp start_failure(_socket, {:unknown_profile, _harness, _name}), do: nil
+  defp start_failure(socket, reason) do
+    if word = Thread.broke(reason),
+      do: start_failure(socket.assigns.thread, refusal(socket, reason), word)
+  end
 
-  defp start_failure(%{assigns: %{thread: thread}} = socket, reason) do
+  defp start_failure(thread, words, word) do
     %{
       what: "Starting #{thread.name}'s session on #{Thread.harness(thread)}",
-      error: refusal(socket, reason) <> " Reason: " <> Thread.reason_word(reason),
+      error: words <> " Reason: " <> word,
       at: DateTime.utc_now(),
       records: [
         {"agent", thread.slug},

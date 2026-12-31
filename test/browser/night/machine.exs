@@ -11,6 +11,7 @@
 # {"helper": TITLE}, a helper that this thread asked, answered with its `id`,
 # {"say": TITLE, "text": TEXT}, {"hang_up": true} or {"stuck": TITLE}, a new thread whose session crashed, or
 # {"long": TITLE}, a thread whose agent keeps its history and works on, or
+# {"no_folder": TITLE}, whose folder is gone, answered with its `id`, or
 # {"end": TITLE}, whose session ends, and answers each with a JSON line. {"link": DOMAINS} makes the link
 # serve these alone, and with "host" this machine too. {"private": true} adds the personal projects
 # Larkspur and Quillfeather, and {"share": true} opens the first one to the link.
@@ -816,6 +817,13 @@ defmodule Ontic.Night.Seed do
   def run(%{"end" => title}) do
     :ok = Runtime.end_session(asker(title).session_id)
     %{}
+  end
+
+  # A thread whose folder is gone, so no session of it starts.
+  def run(%{"no_folder" => title}) do
+    {:ok, thread} = Threads.create_standalone(%{title: title, profile: "work"}, by: :owner)
+    Repo.update!(Ecto.Changeset.change(thread, folder: "/srv/trees/none"))
+    %{id: thread.id}
   end
 
   # One more thread of the project, at once, with its agent there.

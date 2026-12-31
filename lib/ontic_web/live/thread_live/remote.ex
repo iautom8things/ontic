@@ -1742,7 +1742,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       # Session info's Project picker, from that machine, and Group picker, from this one.
       projects: nil,
       groups: nil,
-      error: nil
+      error: nil,
+      # What Ask Operator beside `error` sends, when no session started there.
+      broke: nil
     }
 
     socket =
@@ -3217,6 +3219,34 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp ended_failure(_remote, _json), do: nil
 
+  # The same for a message that could not start a session there.
+  defp start_failure(%{thread: thread, instance: instance, slug: slug}, {:ok, {:error, why}}) do
+    with {:broke, words, word} <- why,
+         %{harness: harness} when harness != nil <- thread.runs,
+         true <- Ontic.Operator.asked_from_here?(instance) do
+      %{
+        what:
+          "Starting #{thread.name}'s session on #{OnticWeb.Components.Marks.harness_text(harness)}",
+        error: words <> " Reason: " <> word,
+        at: DateTime.utc_now(),
+        records: [{"thread", slug}],
+        modules: ["Ontic.Runtime", "Ontic.Runtime.Launch"],
+        page: "/chat/" <> slug,
+        there: instance
+      }
+    else
+      _refused -> nil
+    end
+  end
+
+  defp start_failure(_remote, _result), do: nil
+
+  # It goes with the words it stands beside.
+  defp broke(%{error: "" <> _ = words, broke: %{error: error} = broke}),
+    do: if(String.starts_with?(error, words), do: broke)
+
+  defp broke(_remote), do: nil
+
   @doc """
   Ask Operator on something that failed on this machine leads to the page of its Operator, which
   sends it the failure once (ontic.web.shell.req.diagnose_thread). The failure leaves the URL,
@@ -4292,7 +4322,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         |> add(entry)
         |> start_async({:remote, :send, {remote.key, mid}}, fn ->
           body = %{"text" => text, "message_id" => mid}
-          {asked, text, Fleet.thread_action(asked.instance, asked.slug, :send, body)}
+          {asked, text, Fleet.thread_action(asked.instance, asked.slug, :say, body)}
         end)
     end
   end
@@ -6239,6 +6269,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_async({:remote, :send, {_key, mid}}, result, socket) do
     result = with {:ok, {_asked, _text, answer}} <- result, do: {:ok, answer}
+    broke = start_failure(socket.assigns.remote, result)
 
     {:noreply,
      socket
@@ -6247,6 +6278,7 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> push_event("composer:refused", %{message_id: mid})
      |> put(
        error: refused(result, socket.assigns.remote.instance),
+       broke: broke,
        sending: Map.delete(socket.assigns.remote.sending, mid)
      )}
   end
@@ -6764,6 +6796,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp refused_text({why, text}, _instance) when why in [:refused, :closed] and is_binary(text),
     do: text
 
+  defp refused_text({:broke, text, _word}, _instance), do: text
   defp refused_text(_reason, instance), do: "#{instance} did not take that. Try again."
 
   @doc "Shows `words` as the composer's error, or takes it away with nil."
@@ -7741,6 +7774,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               running={@running}
               placeholder={placeholder(@remote.thread)}
               error={@remote.error}
+              failure={broke(@remote)}
               refusal={@remote.refusal}
               live={!@remote.fresh or live?(@remote)}
               waiting={@waiting}
