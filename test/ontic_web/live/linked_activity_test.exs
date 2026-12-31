@@ -1,0 +1,362 @@
+defmodule OnticWeb.LinkedActivityTest do
+  # An open Activity on a thread of the machine annex stays as that thread's own page has it: it
+  # follows the running turn, the open call and what the thread started.
+  use OnticWeb.ConnCase, async: true
+
+  import Ontic.RuntimeCase, only: [await_event: 2, eventually: 1, eventually: 2]
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{FakeHarness, FleetStreamAdapter, FleetStub, Runtime, ToolsHelpers}
+
+  @moduletag :web_threads
+  @moduletag spec: "ontic.web.threads.req.linked_activity_current"
+  @base "/peer/v1/operator/threads/triage-pm"
+  @path "/instances/annex/chat/triage-pm"
+
+  setup :register_and_log_in_owner
+
+  setup do
+    FleetStub.use_stub!(thread_backoff: [20])
+    {:ok, s: ToolsHelpers.seed!(), there: start_supervised!({Agent, fn -> %{} end})}
+  end
+
+  defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
+
+  # annex answers what `says` put there last: a map, or a status with a map.
+  defp annex!(there, page) do
+    test = self()
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      case String.replace_prefix(conn.request_path, @base, "") do
+        "/stream" ->
+          {owner, ref} = conn.private.req_private.ontic_thread
+          send(test, {:stream, self(), owner, ref})
+          send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+          receive do: (:close_stream -> Plug.Conn.send_resp(conn, 200, ""))
+
+        path ->
+          send(test, {:read, path})
+
+          case Agent.get(there, & &1[path]) do
+            {status, body} ->
+              conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
+
+            body ->
+              Req.Test.json(conn, body)
+          end
+      end
+    end)
+  end
+
+  defp says(there, path, answer), do: Agent.update(there, &Map.put(&1, path, answer))
+
+  defp page(status) do
+    %{
+      "thread" => %{
+        "slug" => "triage-pm",
+        "kind" => "chat",
+        "name" => "Triage PM",
+        "harness" => "claude",
+        "model" => "opus",
+        "domain" => "work",
+        "takes" => ["activity"]
+      },
+      "entries" => [],
+      "status" => status
+    }
+  end
+
+  defp open!(conn, there, status, query) do
+    annex!(there, page(status))
+    {:ok, view, _html} = live(conn, @path <> query)
+    assert_receive {:stream, stub, owner, ref}
+    render_async(view)
+    {view, %{stub: stub, owner: owner, ref: ref}}
+  end
+
+  defp emit(stream, event, data),
+    do: send(stream.owner, {:remote_thread, stream.ref, {:data, sse(event, data)}})
+
+  defp turn(id, done, calls), do: %{"id" => id, "done" => done, "calls" => calls}
+
+  defp call(id, status),
+    do: %{
+      "call_id" => id,
+      "tool" => "Bash",
+      "verb" => "Ran #{id}",
+      "running" => "Running #{id}",
+      "status" => status
+    }
+
+  defp record(status, output),
+    do: %{
+      "name" => "Bash",
+      "input" => %{"command" => "df -h"},
+      "output" => output,
+      "status" => status
+    }
+
+  defp shows(view, selector, text),
+    do: assert(eventually(fn -> has_element?(view, selector, text) end))
+
+  # annex is this machine behind its own peer routes, so both ends run.
+  defp both_ends! do
+    test = self()
+    ToolsHelpers.clean_secrets(%{})
+    FakeHarness.setup()
+    on_exit(fn -> Ontic.DataCase.stop_sessions_for(test) end)
+    # The page asks with the key it has for annex, and annex knows it as homebox's.
+    FleetStub.write_key!("homebox", "key-for-annex")
+    peers = Ontic.Instances.peers_path()
+    domains = [:work, :personal]
+    entry = %{name: "homebox", ssh_target: "me@homebox", allowed_domains: domains}
+    File.write!(peers, Jason.encode!([entry]))
+    File.chmod!(peers, 0o600)
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      conn = Plug.Conn.put_req_header(conn, "x-ontic-peer", "homebox")
+
+      if String.ends_with?(conn.request_path, "/stream") do
+        {owner, ref} = conn.private.req_private.ontic_thread
+        passes_on = spawn_link(fn -> pass_on(owner, ref) end)
+        conn |> FleetStreamAdapter.wrap(passes_on, 1) |> endpoint()
+      else
+        endpoint(conn)
+      end
+    end)
+  end
+
+  defp endpoint(conn), do: OnticWeb.AgentEndpoint.call(conn, OnticWeb.AgentEndpoint.init([]))
+
+  defp pass_on(owner, ref) do
+    receive do
+      {:fleet_stream, 1, chunk} -> send(owner, {:remote_thread, ref, {:data, chunk}})
+    end
+
+    pass_on(owner, ref)
+  end
+
+  test "a thread reads the same here and over the link while it works", %{conn: conn, s: s} do
+    both_ends!()
+    {:ok, id} = Runtime.start_session(s.pm, kind: :chat)
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
+
+    # The program waits for what the test writes into the pipe.
+    pipe = Path.join(Ontic.TestTmp.dir!("linked-activity"), "pipe")
+    {_, 0} = System.cmd("mkfifo", [pipe])
+    :ok = Runtime.send_message(id, "m-1", "!tool Bash df -h\n!replay #{pipe}")
+    %{event: {_, %{call_id: first}}} = await_event(id, {:tool_started, _})
+
+    pages =
+      for path <- ["/chat/triage-pm", @path] do
+        {:ok, view, _html} = live(conn, path <> "?evidence=latest&call=#{first}")
+        view
+      end
+
+    both = fn selector, text ->
+      for view <- pages,
+          do: assert(eventually(fn -> has_element?(view, selector, text) end, 8_000))
+    end
+
+    both.("#call-detail-caption", "Running")
+
+    over = %{
+      event: "tool_updated",
+      call_id: first,
+      status: "completed",
+      output: "300G free"
+    }
+
+    # What the program stores of the turn by its end.
+    now = DateTime.to_iso8601(DateTime.utc_now())
+    ran = %{call_id: first, name: "Bash", input: %{"command" => "df -h"}, output: "300G free"}
+
+    FakeHarness.put_env(FakeHarness,
+      history: [
+        %{message_id: "q1", role: :user, text: "Space?", tools: [], at: now},
+        %{message_id: "a1", role: :assistant, text: "Enough.", tools: [ran], at: now}
+      ]
+    )
+
+    File.write!(pipe, Jason.encode!(over) <> "\n")
+    both.("#call-detail-body", "300G free")
+    both.("#call-detail-caption", "Done")
+    await_event(id, {:turn_done, _})
+
+    # Latest is the next turn as soon as it uses a tool.
+    [here, there] = pages
+    render_patch(there, @path <> "?evidence=latest")
+    :ok = Runtime.send_message(id, "m-2", "!tool Bash uptime\n!hang")
+    %{event: {_, %{call_id: second}}} = await_event(id, {:tool_started, _})
+    assert eventually(fn -> has_element?(there, "#call-#{second}") end, 8_000)
+    refute has_element?(there, "#call-#{first}")
+    render_patch(here, "/chat/triage-pm?evidence=latest&call=#{second}")
+    render_patch(there, @path <> "?evidence=latest&call=#{second}")
+    both.("#call-detail-caption", "Running")
+  end
+
+  describe "an open call" do
+    test "that ran when it opened shows its answer once it is over", %{conn: conn, there: there} do
+      says(there, "/activity", %{"turn" => turn("run-1", false, [call("c1", "running")])})
+      says(there, "/calls/c1", record("running", ""))
+      {view, stream} = open!(conn, there, "running", "?evidence=latest&call=c1")
+      assert has_element?(view, "#call-detail-caption", "Running")
+
+      says(there, "/activity", %{"turn" => turn("run-1", false, [call("c1", "completed")])})
+      says(there, "/calls/c1", record("completed", "300G free"))
+      emit(stream, "status", %{"status" => "running"})
+
+      shows(view, "#call-detail-body", "300G free")
+      assert has_element?(view, "#call-detail-caption", "Done")
+    end
+
+    test "is read again only when it moved on", %{conn: conn, there: there} do
+      says(there, "/activity", %{"turn" => turn("run-1", false, [call("c1", "completed")])})
+      says(there, "/calls/c1", record("completed", "300G free"))
+      {_view, stream} = open!(conn, there, "running", "?evidence=latest&call=c1")
+      assert_received {:read, "/calls/c1"}
+      assert_received {:read, "/activity"}
+
+      emit(stream, "status", %{"status" => "running"})
+      assert_receive {:read, "/activity"}, 3_000
+      refute_receive {:read, "/calls/c1"}, 200
+    end
+
+    test "whose session ended with it reads Stopped and keeps what it printed", %{
+      conn: conn,
+      there: there
+    } do
+      says(there, "/activity", %{"turn" => turn("run-1", false, [call("c1", "running")])})
+      says(there, "/calls/c1", record("running", "half of it"))
+      {view, stream} = open!(conn, there, "running", "?evidence=latest&call=c1")
+
+      says(there, "/activity", %{"turn" => turn("run-1", true, [call("c1", "stopped")])})
+      says(there, "/calls/c1", {410, %{"error" => "gone"}})
+      emit(stream, "status", %{"status" => "ended"})
+
+      shows(view, "#call-detail-caption", "Stopped")
+      assert has_element?(view, "#call-detail-body", "half of it")
+    end
+
+    test "keeps what was read of it when a later read fails", %{conn: conn, there: there} do
+      says(there, "/activity", %{"turn" => turn("run-1", false, [call("c1", "running")])})
+      says(there, "/calls/c1", record("running", "half of it"))
+      {view, stream} = open!(conn, there, "running", "?evidence=latest&call=c1")
+      assert has_element?(view, "#call-detail-body", "half of it")
+
+      says(there, "/activity", %{"turn" => turn("run-1", false, [call("c1", "completed")])})
+      says(there, "/calls/c1", {503, %{}})
+      emit(stream, "status", %{"status" => "running"})
+      shows(view, "#call-detail-error", "annex did not answer.")
+      assert has_element?(view, "#call-detail-body", "half of it")
+      assert has_element?(view, "#call-detail-caption", "Done")
+
+      says(there, "/calls/c1", record("completed", "all of it"))
+      view |> element("#call-detail-retry") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#call-detail-body", "all of it")
+      refute has_element?(view, "#call-detail-error")
+    end
+
+    test "that could not be read says why and has Retry, and one that is gone says so", %{
+      conn: conn,
+      there: there
+    } do
+      says(there, "/activity", %{"turn" => turn("run-1", true, [call("c1", "completed")])})
+      says(there, "/calls/c1", {503, %{}})
+      {view, _stream} = open!(conn, there, "idle", "?evidence=run-1&call=c1")
+
+      assert has_element?(view, "#call-detail-error", "annex did not answer.")
+      assert has_element?(view, "#call-detail-title", "Ran c1")
+      refute has_element?(view, "#call-detail-gone")
+
+      says(there, "/calls/c1", record("completed", "300G free"))
+      view |> element("#call-detail-retry") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#call-detail-body", "300G free")
+      refute has_element?(view, "#call-detail-error")
+
+      says(there, "/calls/c2", {410, %{"error" => "gone"}})
+      render_patch(view, @path <> "?evidence=run-1&call=c2")
+      render_async(view)
+      assert has_element?(view, "#call-detail-gone")
+    end
+  end
+
+  describe "a turn that is over" do
+    test "gives Latest to the next turn, and stays where it was picked", %{
+      conn: conn,
+      there: there
+    } do
+      says(there, "/activity", %{"turn" => turn("run-1", true, [call("c1", "completed")])})
+      {latest, stream} = open!(conn, there, "idle", "?evidence=latest")
+      assert has_element?(latest, "#evidence-drawer #call-c1")
+
+      # The next turn ran no tool yet, so annex still answers with the one before.
+      emit(stream, "status", %{"status" => "running"})
+      assert_receive {:read, "/activity"}
+      assert_receive {:read, "/activity"}, 3_000
+
+      says(there, "/activity", %{"turn" => turn("run-2", false, [call("c2", "running")])})
+      emit(stream, "status", %{"status" => "running"})
+      shows(latest, "#evidence-drawer #call-c2", "Running c2")
+      refute has_element?(latest, "#call-c1")
+    end
+
+    test "that was picked is not read again for the next one", %{conn: conn, there: there} do
+      says(there, "/activity", %{"turn" => turn("run-1", true, [call("c1", "completed")])})
+      {_view, stream} = open!(conn, there, "idle", "?evidence=run-1")
+      assert_received {:read, "/activity"}
+      emit(stream, "status", %{"status" => "running"})
+      refute_receive {:read, "/activity"}, 1_500
+    end
+
+    test "says that a helper answered, and lists one that started since", %{
+      conn: conn,
+      there: there
+    } do
+      [first, second] = for _ <- 1..2, do: Ecto.UUID.generate()
+      over = turn("run-1", true, [call("c1", "completed")])
+      helper = &%{"id" => &1, "label" => "Codex", "harness" => "codex", "state" => &2}
+      waits = &%{"text" => "", "work" => [], "works" => &1 != [], "waits" => &1}
+
+      says(there, "/activity", %{"turn" => over, "helpers" => [helper.(first, "running")]})
+      {view, stream} = open!(conn, there, "idle", "?evidence=run-1")
+      assert has_element?(view, "#linked-helper-#{first}", "Working")
+
+      says(there, "/activity", %{"turn" => over, "helpers" => [helper.(first, "answered")]})
+      emit(stream, "status", %{"status" => "idle", "live" => waits.([])})
+      shows(view, "#linked-helper-#{first}", "Answered")
+
+      # Nothing on the page runs now, and the thread asks one more.
+      says(there, "/activity", %{
+        "turn" => over,
+        "helpers" => [helper.(second, "running"), helper.(first, "answered")]
+      })
+
+      asked = %{"id" => second, "label" => "Codex", "harness" => "codex"}
+      emit(stream, "status", %{"status" => "idle", "live" => waits.([asked])})
+      shows(view, "#linked-helper-#{second}", "Working")
+    end
+
+    test "lists what the thread started when annex counts it", %{conn: conn, there: there} do
+      says(there, "/activity", %{"turn" => turn("run-1", true, [call("c1", "completed")])})
+      {_view, stream} = open!(conn, there, "idle", "?evidence=run-1")
+      assert_received {:read, "/activity"}
+      emit(stream, "counts", %{"active" => 1, "waiting" => 0, "failed" => 0})
+      assert_receive {:read, "/activity"}, 3_000
+      refute_receive {:read, "/activity"}, 1_500
+    end
+
+    test "while the line was away shows its end", %{conn: conn, there: there} do
+      says(there, "/activity", %{"turn" => turn("run-1", false, [call("c1", "running")])})
+      {view, stream} = open!(conn, there, "idle", "?evidence=latest")
+      assert has_element?(view, "#call-c1", "Running c1")
+
+      says(there, "/activity", %{"turn" => turn("run-1", true, [call("c1", "completed")])})
+      send(stream.stub, :close_stream)
+      assert_receive {:stream, _stub, _owner, _ref}, 3_000
+      shows(view, "#call-c1", "Ran c1")
+    end
+  end
+end
