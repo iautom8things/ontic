@@ -85,6 +85,30 @@ defmodule OnticWeb.Peer.AgentThreadsTest do
   end
 
   @tag spec: "ontic.platform.peer_thread_open"
+  test "retries that overlap open one thread and send its brief once", %{log: log, seeded: s} do
+    ask = fn -> call("work-key", :post, "/peer/v1/agent/threads", brief()) end
+    answers = for _ <- 1..3, do: Task.async(ask)
+    answers = for task <- answers, do: task |> Task.await(30_000) |> json_response(200)
+    assert [%{"thread_id" => id}] = Enum.uniq(answers)
+    assert [%{id: ^id}] = Repo.all(from t in Thread, where: t.title == "Check retries")
+    assert Repo.get!(Thread, id).project_id == s.triage.id
+
+    briefs = fn ->
+      Enum.count(FakeHarness.prompts(log), &(&1["text"] =~ "Read the retry module."))
+    end
+
+    assert eventually(fn -> briefs.() == 1 end)
+
+    # Another request of the same machine is not held up by it, and opens its own.
+    other = Map.put(brief(), "idempotency_key", "idem-2")
+
+    assert %{"thread_id" => two} =
+             call("work-key", :post, "/peer/v1/agent/threads", other) |> json_response(200)
+
+    assert two != id
+  end
+
+  @tag spec: "ontic.platform.peer_thread_open"
   test "the other domain's project answers 409, the operator key 403, the browser port 404, and invalid sessions 422" do
     assert %{"domain" => "work"} =
              call("personal-key", :post, "/peer/v1/agent/threads", brief())
