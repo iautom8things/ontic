@@ -1265,6 +1265,67 @@ defmodule Ontic.Fleet.Remote do
         do: {peer.name, row.project_slug}
   end
 
+  @doc """
+  What each machine has of the project `slug` of `machine`, this one among them, by its name:
+  `{:ok, %{slug: slug, name: name}}` as it is called there, `:none`, `:older` when that Ontic does
+  not list its projects, or `:unknown` when nobody can tell which repository `slug` is of. Two are
+  the same when their domain and repository are, or domain and slug when neither has one.
+  """
+  @spec same_project(String.t(), String.t(), [map()]) :: %{
+          String.t() => {:ok, %{slug: String.t(), name: String.t()}} | :none | :older | :unknown
+        }
+  def same_project(machine, slug, peers \\ Store.list()) do
+    theirs =
+      for {peer, snapshot} <- with_snapshot(peers), do: {peer.name, projects(peer, snapshot)}
+
+    all = Map.new([{Ontic.Instances.name(), own_projects()} | theirs])
+    project = Enum.find(all[machine] || [], &(&1.project_slug == slug))
+    Map.new(all, fn {name, rows} -> {name, counterpart(project, rows)} end)
+  end
+
+  defp projects(peer, %{"leads" => projects}) when is_list(projects),
+    do: for(%{} = entry <- projects, do: project_fields(peer, entry))
+
+  defp projects(_peer, _older), do: nil
+
+  defp own_projects do
+    projects = Ontic.Projects.list(as: :owner)
+    repositories = Repository.all(projects)
+
+    for p <- projects do
+      repository = repositories[p.id]
+
+      %{
+        domain: p.domain,
+        project: p.name,
+        project_slug: p.slug,
+        repo_key: with({:ok, key} <- repository, do: key, else: (_none -> nil)),
+        no_repo?: repository == :none
+      }
+    end
+  end
+
+  defp counterpart(%{repo_key: nil, no_repo?: false}, _rows), do: :unknown
+  defp counterpart(nil, _rows), do: :unknown
+  defp counterpart(_project, nil), do: :older
+
+  defp counterpart(project, rows) do
+    same? = fn row ->
+      row.domain == project.domain and row.project_slug != nil and
+        if(project.repo_key,
+          do:
+            row.repo_key != nil and
+              String.downcase(row.repo_key) == String.downcase(project.repo_key),
+          else: row.no_repo? and row.project_slug == project.project_slug
+        )
+    end
+
+    case Enum.find(rows, same?) do
+      nil -> :none
+      row -> {:ok, %{slug: row.project_slug, name: row.project || row.project_slug}}
+    end
+  end
+
   # Whether a row of another machine is of `project`, by the fields `agents/1` gives it.
   defp same?(%Project{slug: slug, domain: domain} = project) do
     case Repository.of(project) do
@@ -3281,19 +3342,16 @@ defmodule Ontic.Fleet.Remote do
     do: {:error, {:refused, "Ontic could not read the machine's reply. Check its version."}}
 
   @doc """
-  Read the peer's available standalone and project threads on demand. With `leadless: true`
-  the projects without a lead agent come too.
+  Read the peer's available standalone and project threads on demand.
   """
-  def thread_choices(instance, focus, opts \\ []) do
+  def thread_choices(instance, focus) do
     with {:ok, access} <- thread_access(instance, focus),
          {:ok, req} <- Peer.rpc(instance),
          {:ok, %{"choices" => choices}} when is_list(choices) <-
            answer(
              Req.get(req,
                url: @threads,
-               params:
-                 [domains: Enum.join(access.project, ",")] ++
-                   if(opts[:leadless], do: [leadless: 1], else: []),
+               params: [domains: Enum.join(access.project, ",")],
                redirect: false,
                receive_timeout: @decide_ms
              )

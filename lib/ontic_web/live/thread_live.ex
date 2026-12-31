@@ -12281,6 +12281,7 @@ defmodule OnticWeb.ThreadLive do
           slug={@thread.slug}
           instance={nil}
           machine={Ontic.Instances.name()}
+          project={@thread.project}
           away={@thread.record.away}
           running={@status in [:running, :waiting]}
         />
