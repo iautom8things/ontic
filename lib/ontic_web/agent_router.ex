@@ -153,6 +153,9 @@ defmodule OnticWeb.AgentRouter do
         :council_answer,
         log: false
 
+    get "/operator/threads/:slug/swarms/:id", ThreadTabsController, :swarm, log: false
+    get "/operator/threads/:slug/swarms/:id/found", ThreadTabsController, :swarm_found, log: false
+    get "/operator/threads/:slug/swarms/:id/lines", ThreadTabsController, :swarm_lines, log: false
     get "/operator/threads/:slug/artifacts", ThreadFilesController, :artifacts, log: false
     get "/operator/threads/:slug/artifacts/:key", ThreadFilesController, :artifact, log: false
     get "/operator/threads/:slug/shown/:id", ThreadFilesController, :shown, log: false

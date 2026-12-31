@@ -430,14 +430,41 @@ defmodule Ontic.Night.Seed do
     old_worker!("Count the paper lists", "lists-2", 0, Map.merge(own, ended))
     swarm = Repo.insert!(%Swarm{goal: "one price list for all shops", domain: :work})
 
-    for {handle, role} <- [{"lead", :coordinator}, {"rates", :author}, {"shops", :author}] do
-      Repo.insert!(%Member{
-        swarm_id: swarm.id,
-        handle: handle,
-        role: role,
-        target_type: :worker,
-        target_id: "lists-" <> handle
-      })
+    lead = %{handle: "lead", role: :coordinator, target_type: :thread, target_id: thread.id}
+    Repo.insert!(struct!(Member, Map.put(lead, :swarm_id, swarm.id)))
+    merged = %{project_id: project.id, domain: :work}
+
+    [rates, shops] =
+      for {handle, title} <- [{"rates", "Put the rates in one table"}, {"shops", "Ask the shops"}] do
+        old_worker!(title, "lists-" <> handle, 0, merged)
+
+        Repo.insert!(%Member{
+          swarm_id: swarm.id,
+          handle: handle,
+          role: :author,
+          target_type: :worker,
+          target_id: "lists-" <> handle
+        })
+      end
+
+    table =
+      "```diff\n--- a/prices.csv\n+++ b/prices.csv\n@@ -1,2 +1,2 @@\n shop,price\n-Harbor,4.10\n+Harbor,4.20\n```"
+
+    for {{by, text}, n} <-
+          Enum.with_index(
+            [
+              {rates, "The table is ready. Two shops still send **paper**."},
+              {shops, "I called both. They send a file from Monday on."},
+              {:owner, "Good. Keep the old prices until then."},
+              {rates, "One price was wrong:\n\n" <> table}
+            ],
+            1
+          ) do
+      by = if by == :owner, do: %{by: :owner}, else: %{by: :member, member_id: by.id}
+
+      Repo.insert!(
+        struct!(Ontic.Swarms.Post, Map.merge(by, %{swarm_id: swarm.id, n: n, text: text}))
+      )
     end
 
     helper = before.id

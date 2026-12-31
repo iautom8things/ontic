@@ -20,6 +20,7 @@ defmodule OnticWeb.SwarmComponents do
   attr :swarm, :map, required: true
   attr :all?, :boolean, default: false, doc: "whether the members past the fifth show"
   attr :href, :string, default: nil, doc: "opens its board, nil where the page has none"
+  attr :linked, :string, default: nil, doc: "the machine that runs its thread, when not this one"
 
   @doc "The card: who works on it and how, the first five by urgency, and the newest post."
   def card(assigns) do
@@ -54,7 +55,7 @@ defmodule OnticWeb.SwarmComponents do
         </h3>
         <ShellComponents.lamp kind={@kind} variant={:text}>{@word}</ShellComponents.lamp>
       </header>
-      <ul phx-no-format><li :for={m <- @shown} id={@dom <> "-" <> m.handle}><.member_row member={m} to={m.path || (@href && "/workers")} /></li></ul>
+      <ul phx-no-format><li :for={m <- @shown} id={@dom <> "-" <> m.handle}><.member_row member={m} to={m.path || if(!@linked, do: "/workers")} /></li></ul>
       <div :if={@more > 0} class="px-1 pb-1">
         <.button
           id={@dom <> "-more"}
@@ -132,12 +133,42 @@ defmodule OnticWeb.SwarmComponents do
   attr :swarm, :map, required: true
   attr :board, :map, required: true, doc: "from `OnticWeb.ThreadLive.Swarm.open/3`"
   attr :close, :string, required: true
+  attr :linked, :string, default: nil, doc: "the machine that has the board, when not this one"
 
   @doc """
   The opened board: every post, who is in the swarm, and what they changed and made. The
   field writes a post as the owner. `@` in it offers the members, and the ones they pick go to
   the server beside the text.
+
+  The board of a linked machine (`OnticWeb.ThreadLive.RemoteBoard`) is read here, and written on
+  and stopped there. Its `error` says why nothing newer came.
   """
+  def board(%{swarm: nil} = assigns) do
+    ~H"""
+    <.sheet
+      id="swarm-room"
+      close={JS.patch(@close)}
+      desk={:drawer}
+      detents={[:large]}
+      pad={false}
+      role="dialog"
+      aria-label="Swarm"
+    >
+      <div class="p-4">
+        <p
+          :if={!@board.error}
+          id="swarm-loading"
+          role="status"
+          class="flex items-center gap-2 text-graphite"
+        >
+          <.spinner /> Loading the board
+        </p>
+        <.board_error :if={@board.error} words={@board.error} />
+      </div>
+    </.sheet>
+    """
+  end
+
   def board(assigns) do
     {kind, _word} = rollup(assigns.swarm)
     assigns = assign(assigns, kind: kind, over?: assigns.swarm.status != :running)
@@ -149,6 +180,7 @@ defmodule OnticWeb.SwarmComponents do
       desk={:drawer}
       detents={[:large]}
       key={@swarm.id}
+      keep="#worker-peek-drawer"
       pad={false}
       role="dialog"
       aria-labelledby="swarm-title"
@@ -170,7 +202,15 @@ defmodule OnticWeb.SwarmComponents do
           phx-click={JS.patch(@close)}
         />
       </header>
-      <.elsewhere :if={@swarm.home} home={@swarm.home} members={@swarm.members} />
+      <div :if={@board[:error]} class="shrink-0 border-b border-line px-4 py-3">
+        <.board_error words={@board.error} />
+      </div>
+      <.elsewhere
+        :if={@swarm.home}
+        home={@swarm.home}
+        members={@swarm.members}
+        linked={@linked}
+      />
       <div :if={!@swarm.home} class="flex min-h-0 flex-1 flex-col">
         <.segmented
           id="swarm-tabs"
@@ -192,13 +232,21 @@ defmodule OnticWeb.SwarmComponents do
           class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-3 pb-3"
         >
           <div class="mx-auto grid w-full max-w-(--o-layout-column) min-w-0 grid-cols-1 content-start gap-5">
+            <p
+              :if={@board.tab == "board" and @board[:loaded?] == false and !@board.error}
+              id="swarm-loading"
+              role="status"
+              class="flex items-center gap-2 text-body-sm text-graphite"
+            >
+              <.spinner size="sm" /> Loading
+            </p>
             <.posts
-              :if={@board.tab == "board"}
+              :if={@board.tab == "board" and @board[:loaded?] != false}
               board={@board}
               members={@swarm.members}
-              over?={@over?}
+              over?={@over? or @linked != nil}
             />
-            <.members :if={@board.tab == "members"} members={@swarm.members} />
+            <.members :if={@board.tab == "members"} members={@swarm.members} linked={@linked} />
             <.artifacts
               :if={@board.tab == "artifacts"}
               found={@board.found}
@@ -227,12 +275,25 @@ defmodule OnticWeb.SwarmComponents do
         </script>
       </div>
       <.write
-        :if={@board.tab == "board" and not @over? and !@swarm.home}
+        :if={@board.tab == "board" and not @over? and !@swarm.home and !@linked}
         members={@swarm.members}
         say={@board.say}
       />
-      <.foot :if={!@swarm.home} swarm={@swarm} board={@board} />
+      <.foot :if={!@swarm.home and !@linked} swarm={@swarm} board={@board} />
     </.sheet>
+    """
+  end
+
+  attr :words, :string, required: true
+
+  defp board_error(assigns) do
+    ~H"""
+    <.failure id="swarm-failure" failure={%{}} linked>
+      {@words}
+      <:retry>
+        <.button size="sm" type="button" phx-click="swarm_retry">Retry</.button>
+      </:retry>
+    </.failure>
     """
   end
 
@@ -321,6 +382,7 @@ defmodule OnticWeb.SwarmComponents do
 
   attr :home, :map, required: true
   attr :members, :list, required: true
+  attr :linked, :string, default: nil
 
   # The one copy of the board stays on the machine where the swarm began.
   defp elsewhere(assigns) do
@@ -336,7 +398,7 @@ defmodule OnticWeb.SwarmComponents do
             Open thread on {@home.machine}
           </.button>
         </div>
-        <.members members={@members} />
+        <.members members={@members} linked={@linked} />
       </div>
     </div>
     """
@@ -565,6 +627,7 @@ defmodule OnticWeb.SwarmComponents do
   end
 
   attr :members, :list, required: true
+  attr :linked, :string, default: nil
 
   defp members(assigns) do
     assigns =
@@ -592,39 +655,36 @@ defmodule OnticWeb.SwarmComponents do
         >
           <%!-- A member that still starts has no thread, so its row leads to Workers. --%>
           <.link
+            :if={m.path || !@linked}
             navigate={m.path || "/workers"}
             title={if m.path, do: "Open thread", else: "Open workers"}
             class="flex min-h-(--o-hit) min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-2 text-left text-meta hover:bg-hover"
           >
-            <.agent_mark mark={m.mark} size={24} presence={m.presence} />
-            <span class="grid min-w-0 flex-1 grid-cols-1">
-              <span class="line-clamp-2 text-body-sm font-semibold wrap-anywhere text-ink">
-                {m.title}
-              </span>
-              <span class="flex min-w-0 flex-wrap gap-x-2 text-caption text-graphite">
-                <span class="min-w-0 wrap-anywhere">@{m.handle}</span>
-                <span class={["shrink-0", presence_ink(m.presence)]}>{word(m.presence)}</span>
-              </span>
-            </span>
-            <.instance_tag :if={m.machine} name={m.machine} variant={:pill} />
-            <.harness_slot harness={m.harness} />
+            <.member_line member={m} />
             <span aria-hidden="true" class="flex shrink-0 text-icon">
               <.icon name="hero-chevron-right-micro" />
             </span>
           </.link>
+          <%!-- On a linked machine it has no page here before it has a thread. --%>
+          <div
+            :if={!m.path && @linked}
+            class="flex min-h-(--o-hit) min-w-0 flex-1 items-center gap-2 px-1 py-2 text-meta"
+          >
+            <.member_line member={m} />
+          </div>
           <.icon_button
-            :if={m.ref && !m.machine}
+            :if={peeks?(m, @linked)}
             id={"swarm-peek-" <> m.handle}
             icon="hero-eye-micro"
             label={"Peek at " <> m.title}
             title="Peek"
             size="sm"
-            phx-click="peek_worker"
+            phx-click={if @linked, do: "peek_linked_worker", else: "peek_worker"}
             phx-value-ticket={m.ref}
           />
           <%!-- Keeps the chevrons in one column. --%>
           <span
-            :if={!m.ref || m.machine}
+            :if={!peeks?(m, @linked)}
             aria-hidden="true"
             class="w-(--o-control-sm) shrink-0 max-desk:w-(--o-hit)"
           >
@@ -632,6 +692,31 @@ defmodule OnticWeb.SwarmComponents do
         </div>
       </div>
     </section>
+    """
+  end
+
+  # A linked machine answers Peek for its own workers alone, and an older one for none.
+  defp peeks?(%{machine: nil, ref: ref} = member, linked) when ref != nil,
+    do: linked == nil or member[:peek?] == true
+
+  defp peeks?(_member, _linked), do: false
+
+  attr :member, :map, required: true
+
+  defp member_line(assigns) do
+    ~H"""
+    <.agent_mark mark={@member.mark} size={24} presence={@member.presence} />
+    <span class="grid min-w-0 flex-1 grid-cols-1">
+      <span class="line-clamp-2 text-body-sm font-semibold wrap-anywhere text-ink">
+        {@member.title}
+      </span>
+      <span class="flex min-w-0 flex-wrap gap-x-2 text-caption text-graphite">
+        <span class="min-w-0 wrap-anywhere">@{@member.handle}</span>
+        <span class={["shrink-0", presence_ink(@member.presence)]}>{word(@member.presence)}</span>
+      </span>
+    </span>
+    <.instance_tag :if={@member.machine} name={@member.machine} variant={:pill} />
+    <.harness_slot harness={@member.harness} />
     """
   end
 
@@ -648,8 +733,12 @@ defmodule OnticWeb.SwarmComponents do
 
   defp artifacts(%{found: %{failure: _failure}} = assigns) do
     ~H"""
-    <.failure id="swarm-artifacts-failure" failure={@found.failure}>
-      Ontic could not read what the members changed.
+    <.failure
+      id="swarm-artifacts-failure"
+      failure={@found.failure || %{}}
+      linked={@found.failure == nil}
+    >
+      {@found[:words] || "Ontic could not read what the members changed."}
       <:retry><.read_again id="swarm-artifacts-retry" /></:retry>
     </.failure>
     """
@@ -685,7 +774,8 @@ defmodule OnticWeb.SwarmComponents do
     <.failure
       :for={member <- @found.failed}
       id={"swarm-failed-" <> member.handle}
-      failure={member.failure}
+      failure={member.failure || %{}}
+      linked={member.failure == nil}
       class="px-1"
     >
       {failed_words(member)}

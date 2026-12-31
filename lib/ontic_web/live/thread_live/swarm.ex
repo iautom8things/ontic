@@ -34,7 +34,7 @@ defmodule OnticWeb.ThreadLive.Swarm do
           status: Swarms.Swarm.status(),
           members: [member()],
           newest: Swarms.post() | nil,
-          home: %{machine: String.t(), path: String.t() | nil} | nil
+          home: %{machine: String.t(), thread: String.t() | nil, path: String.t() | nil} | nil
         }
 
   @doc "The swarm `id` as its card draws it, or nil."
@@ -75,9 +75,9 @@ defmodule OnticWeb.ThreadLive.Swarm do
   # The board is on another machine, and so is the thread the swarm began in. A chat agent that
   # coordinates has no thread to open there.
   defp home(machine, %{machine: machine, thread_id: id}) when is_binary(id),
-    do: %{machine: machine, path: Remote.thread_path(machine, id)}
+    do: %{machine: machine, thread: id, path: Remote.thread_path(machine, id)}
 
-  defp home(machine, _lead), do: %{machine: machine, path: nil}
+  defp home(machine, _lead), do: %{machine: machine, thread: nil, path: nil}
 
   # What the linked machines last said of their workers. Nothing goes over the network.
   defp linked, do: Map.new(Remote.agents(), &{{&1.instance, &1.slug}, &1})
@@ -280,8 +280,9 @@ defmodule OnticWeb.ThreadLive.Swarm do
         do: %{href: "/files/artifacts/" <> id, name: row.name}
   end
 
-  # A diff in the text shows as a changed file, with its lines.
-  defp parts(post) do
+  @doc "A post of `Ontic.Swarms.posts/2` as the board draws it: a diff in its text is a changed file."
+  @spec parts(map()) :: map()
+  def parts(post) do
     parts =
       ~r/^```(?:diff|patch)[ \t]*\n.*?^```[ \t]*$/ms
       |> Regex.split(post.text, include_captures: true)
