@@ -381,10 +381,10 @@ defmodule OnticWeb.Peer.ReadController do
     domains_of = if one, do: Map.new(Repo.all(from p in Project, select: {p.slug, p.domain}))
 
     pr_watches =
-      for watch <- pr_watches_json(now, one),
-          pr_keep.(watch),
+      for {watch, opened?} <- pr_watches_json(now, reach),
+          opened? or pr_keep.(watch),
           do:
-            if(one in [nil, domains_of[watch["project"]]],
+            if(opened? or one in [nil, domains_of[watch["project"]]],
               do: watch,
               else: %{watch | "project" => nil}
             )
@@ -1591,7 +1591,9 @@ defmodule OnticWeb.Peer.ReadController do
   # Domain-filtered PR watches for peer snapshots: strict safe enums/counts/metadata
   # only (never GitHub-authored title, head_ref, or check names/URLs) so the
   # cross-machine prompt-injection wall stays intact.
-  defp pr_watches_json(now, one) do
+  defp pr_watches_json(now, reach) do
+    one = with({:opened, only} <- reach, do: only)
+
     watches =
       PrWatcher.list()
       |> Enum.filter(fn w ->
@@ -1604,7 +1606,10 @@ defmodule OnticWeb.Peer.ReadController do
       end)
 
     domains = if one, do: Scope.watch_domains(watches)
-    watches = if one, do: Enum.filter(watches, &(domains[&1.id] == one)), else: watches
+    opened = if match?({:opened, _only}, reach), do: Scope.opened_watches(watches, one), else: []
+    opened = MapSet.new(opened, & &1.id)
+    seen? = &(one == nil or domains[&1.id] == one or &1.id in opened)
+    watches = Enum.filter(watches, seen?)
 
     if watches == [] do
       []
@@ -1612,8 +1617,8 @@ defmodule OnticWeb.Peer.ReadController do
       target_ctx = load_pr_target_context(watches, one)
 
       watches
-      |> Enum.map(&pr_watch_json(&1, target_ctx))
-      |> Enum.sort_by(fn row ->
+      |> Enum.map(&{pr_watch_json(&1, target_ctx), &1.id in opened})
+      |> Enum.sort_by(fn {row, _opened?} ->
         {if(row["status"] in ["active", "paused", "errored"], do: 0, else: 1), row["repo_slug"],
          row["pr_number"], row["id"]}
       end)

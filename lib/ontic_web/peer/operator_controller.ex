@@ -372,7 +372,7 @@ defmodule OnticWeb.Peer.OperatorController do
     with {:ok, target} <- parse_pr_target(params["target_kind"], params["target_ref"]),
          true <- is_binary(repo),
          {:ok, slug, _url_number} <- PrWatcher.parse_repo(repo),
-         :ok <- check_peer_domain(conn, PrWatcher.repo_domain(slug)),
+         :ok <- watched_repo(conn, slug),
          {:ok, watch} <- PrWatcher.watch_for_target(target, repo, number, wake_on) do
       json(conn, watching(watch))
     else
@@ -392,6 +392,15 @@ defmodule OnticWeb.Peer.OperatorController do
         reply(conn, 422, %{error: "Could not start watching that pull request."})
     end
   end
+
+  # A thread or worker of an opened project watches a repository of an opened project alone.
+  defp watched_repo(%{assigns: %{opened: true}} = conn, slug) do
+    if slug in Scope.opened_repos(Scope.wide_reach(conn)),
+      do: :ok,
+      else: reply(conn, 403, %{error: "This pull request watch is outside your allowed domains."})
+  end
+
+  defp watched_repo(conn, slug), do: check_peer_domain(conn, PrWatcher.repo_domain(slug))
 
   defp fetch_peer_pr_watch(conn, watch_id) do
     with {:ok, uuid} <- Ecto.UUID.cast(watch_id),

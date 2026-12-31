@@ -22,14 +22,13 @@ defmodule OnticWeb.Peer.WatchFormController do
 
   def show(conn, params) do
     one = Scope.one(conn)
-    focus = one || :all
+    reach = Scope.wide_reach(conn)
+    opened = Scope.opened_repos(reach)
+    # The repositories of opened projects are of the other domain, and so is what they wake.
+    focus = if MapSet.size(opened) > 0, do: :all, else: one || :all
 
-    repos =
-      for repo <- WatchPrSheet.load_repos(focus),
-          one in [nil, PrWatcher.repo_domain(repo.slug)],
-          do: repo
-
-    slug = slug(params["repo"], one)
+    repos = for repo <- WatchPrSheet.load_repos(focus), repo?(repo.slug, one, opened), do: repo
+    slug = slug(params["repo"], one, opened)
 
     domain =
       if slug, do: WatchPrSheet.repo_domain_for(slug, repos)
@@ -37,7 +36,7 @@ defmodule OnticWeb.Peer.WatchFormController do
     targets =
       domain
       |> PrWatchView.load_eligible_targets(focus, slug, selected_target: text(params["target"]))
-      |> seen(one)
+      |> seen(one, reach, slug)
 
     json(conn, %{
       "repos" =>
@@ -49,9 +48,12 @@ defmodule OnticWeb.Peer.WatchFormController do
     })
   end
 
-  defp slug(repo, one) do
+  defp repo?(slug, one, opened),
+    do: one in [nil, PrWatcher.repo_domain(slug)] or String.downcase(slug) in opened
+
+  defp slug(repo, one, opened) do
     with {:ok, slug, _number} <- PrWatcher.parse_repo(repo),
-         true <- one in [nil, PrWatcher.repo_domain(slug)],
+         true <- repo?(slug, one, opened),
          do: slug,
          else: (_none_or_hidden -> nil)
   end
@@ -60,18 +62,19 @@ defmodule OnticWeb.Peer.WatchFormController do
 
   # The sheet here also lists what has no domain. A thread with no title goes by its agent, whose
   # own project the link may not see.
-  defp seen(targets, nil), do: targets
+  defp seen(targets, nil, _reach, _slug), do: targets
 
-  defp seen(targets, one) do
-    domains =
-      Scope.watch_domains(
-        for %{value: value} = target <- targets do
-          [_kind, ref] = String.split(value, ":", parts: 2)
-          %Watch{id: value, target_kind: target.target_kind, target_ref: ref}
-        end
-      )
+  defp seen(targets, one, reach, slug) do
+    watches =
+      for %{value: value} = target <- targets do
+        [_kind, ref] = String.split(value, ":", parts: 2)
+        %Watch{id: value, target_kind: target.target_kind, target_ref: ref, repo_slug: slug || ""}
+      end
 
-    targets = Enum.filter(targets, &(domains[&1.value] == one))
+    domains = Scope.watch_domains(watches)
+    opened = if match?({:opened, _only}, reach), do: Scope.opened_watches(watches, one), else: []
+    opened = MapSet.new(opened, & &1.id)
+    targets = Enum.filter(targets, &(domains[&1.value] == one or &1.value in opened))
     unnamed = unnamed(for(%{value: "thread:" <> id} <- targets, do: id), one)
     for t <- targets, do: if(t.value in unnamed, do: %{t | label: "Thread"}, else: t)
   end

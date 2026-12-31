@@ -29,10 +29,16 @@ defmodule OnticWeb.LinkedPullRequests do
 
   ## The machine that answers
 
-  @doc "What GitHub and Ontic say of each pull request that a link for `domains` shares."
-  @spec answer([:work | :personal]) :: map()
-  def answer(domains),
-    do: %{"pull_requests" => domains |> Enum.uniq() |> shared() |> Enum.map(&json/1)}
+  @doc """
+  What GitHub and Ontic say of each pull request that a link for `domains` shares. `opened` is its
+  one domain when it also gets all of the projects that the owner opened to it.
+  """
+  @spec answer([:work | :personal], :work | :personal | nil) :: map()
+  def answer(domains, opened \\ nil) do
+    watches = domains |> Enum.uniq() |> shared()
+    others = if opened, do: Scope.opened_watches(PrWatcher.list(), opened), else: []
+    %{"pull_requests" => (watches ++ others) |> Enum.uniq_by(& &1.id) |> Enum.map(&json/1)}
+  end
 
   defp shared([]), do: []
 
