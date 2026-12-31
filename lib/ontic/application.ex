@@ -145,6 +145,8 @@ defmodule Ontic.Application do
         # long-lived event streams in another (Ontic.Fleet.Transport.SshTunnel).
         {Finch, name: Ontic.Fleet.Finch, pools: %{default: @fleet_pool}},
         {Finch, name: Ontic.Fleet.StreamFinch, pools: %{default: @fleet_pool}},
+        # What the owner's acts from another machine answered, for two minutes.
+        Ontic.Fleet.Once.Answers,
         # One Ontic.Fleet.Peer per enabled peer, started by Ontic.Fleet.Manager.
         {DynamicSupervisor, name: Ontic.Fleet.PeerSupervisor, strategy: :one_for_one},
         # The outbox's mcpd calls: one task per live card, and the registry

@@ -11,9 +11,14 @@ defmodule Ontic.Fleet.LineRequestTest do
   import Ontic.RuntimeCase, only: [eventually: 1]
   import Phoenix.LiveViewTest
 
+  import ExUnit.CaptureLog, only: [capture_log: 1]
+
   alias Ontic.{FleetStreamAdapter, FleetStub, Instances, TestEnv, ToolsHelpers}
   alias Ontic.Fleet.FactSync.Exchange
-  alias Ontic.Fleet.{Line, Manager, Peer, Remote, Store}
+  alias Ontic.Fleet.{Line, LineRequest, Manager, Once, Peer, Remote, Store}
+  alias Ontic.Fleet.Once.Answers
+  alias Ontic.Repo
+  alias Ontic.Threads.Thread
   alias OnticWeb.{AgentEndpoint, AgentRouter}
   alias OnticWeb.Peer.LineRoutes
 
@@ -78,9 +83,12 @@ defmodule Ontic.Fleet.LineRequestTest do
   defp endpoint(conn), do: AgentEndpoint.call(conn, AgentEndpoint.init([]))
 
   # The same request as laptop gets it from a machine that can connect to it.
-  defp direct(path) do
+  defp direct(path, body \\ nil) do
+    method = if body, do: :post, else: :get
+
     conn =
-      Plug.Test.conn(:get, "http://127.0.0.1" <> path)
+      Plug.Test.conn(method, "http://127.0.0.1" <> path, body && Jason.encode!(body))
+      |> put_req_header("content-type", "application/json")
       |> put_req_header("x-ontic-peer", "desk")
       |> put_req_header("authorization", "Bearer one-key")
       |> endpoint()
@@ -156,6 +164,8 @@ defmodule Ontic.Fleet.LineRequestTest do
   end
 
   test "a live thread comes piece by piece, and ends there once nobody reads it here" do
+    # The next piece finds nobody. On a quiet thread that is its heartbeat.
+    TestEnv.put(Ontic.Fleet, Keyword.put(Ontic.Env.fetch!(Ontic.Fleet), :heartbeat_ms, 50))
     connect!()
     follow!()
     {:ok, _ref, reader} = Remote.stream_thread("laptop", "triage-pm")
@@ -183,10 +193,8 @@ defmodule Ontic.Fleet.LineRequestTest do
       assert eventually(fn -> not has_element?(view, "#loading-history") end)
       refute has_element?(view, "#remote-offline, #history-failure, #remote-gone")
 
-      assert {:error, {:refused, words}} =
-               Remote.thread_action("laptop", "triage-pm", :stop, %{})
-
-      assert words =~ "laptop only connects to this machine"
+      {status, words} = ask("/peer/v1/operator/threads/triage-pm/files", method: :post, body: "x")
+      assert {status, words =~ "laptop only connects to this machine"} == {422, true}
     end
   end
 
@@ -321,18 +329,157 @@ defmodule Ontic.Fleet.LineRequestTest do
     assert %{enabled: false, snapshot: nil, status: :offline} = Store.get("laptop")
   end
 
-  test "the line carries every read of the owner's pages, and nothing that changes something" do
+  test "the line carries the reads and acts of the owner's pages, and nothing else" do
+    files = ~r"/(files|uploads|moves/.*|backfill/.*)$"
+
     for %{verb: verb, path: "/peer/v1/" <> _ = path} <- Phoenix.Router.routes(AgentRouter) do
-      closed? =
-        verb != :get or path =~ ~r"^/peer/v1/(agent|outbox)/" or
-          path =~ ~r"/(conversation|preview)$"
+      group =
+        cond do
+          verb == :get and path =~ ~r"^/peer/v1/(agent|outbox)/|/(conversation|preview)$" -> nil
+          verb == :get -> "reads"
+          path =~ ~r"^/peer/v1/operator/" and not (path =~ files) -> "acts"
+          true -> nil
+        end
 
       method = verb |> to_string() |> String.upcase()
-      assert LineRoutes.group(method, path) == if(closed?, do: nil, else: "reads"), path
+      assert LineRoutes.group(method, path) == group, path
     end
 
     for path <- ["/peer/v1/no_such_page", "/healthz", "/mcp"],
-        do: refute(LineRoutes.group("GET", path))
+        do: refute(LineRoutes.group("GET", path) || LineRoutes.group("POST", path))
+  end
+
+  describe "an act of the owner" do
+    test "is done there once, and says what a direct link says", %{s: s} do
+      connect!()
+      follow!()
+      threads = Repo.aggregate(Thread, :count)
+      assert {:ok, path} = Remote.start_agent_thread("laptop", s.pm.slug)
+      assert Repo.aggregate(Thread, :count) == threads + 1
+      assert Repo.get(Thread, Path.basename(path))
+
+      {status, body} = act("/peer/v1/operator/agents/nobody/threads", %{})
+      assert {status, body} == direct("/peer/v1/operator/agents/nobody/threads", %{})
+      assert status == 404
+
+      link!(["work", "personal"], %{"may_call_here" => false})
+      assert {status, _why} = act("/peer/v1/operator/agents/triage-pm/threads", %{})
+      assert status == 401
+      assert Repo.aggregate(Thread, :count) == threads + 1
+    end
+
+    test "whose answer got lost is asked for again, and never done twice", %{s: s} do
+      threads = Repo.aggregate(Thread, :count)
+      asked = line!(["reads", "acts"])
+      path = "/peer/v1/operator/agents/#{s.pm.slug}/threads"
+      task = Task.async(fn -> act(path, %{}) end)
+      first = asked.()
+      # It is done there, and the line drops before the answer is out.
+      test = self()
+
+      {pid, ref} =
+        spawn_monitor(fn ->
+          Process.put(:"$callers", [test])
+          LineRequest.run(nobody(), "desk", first)
+        end)
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, _why}, 5_000
+      assert Repo.aggregate(Thread, :count) == threads + 1
+      stop_supervised!(:line)
+
+      asked = line!(["reads", "acts"])
+      again = asked.()
+      assert again == first
+      req = Req.new(retry: false, plug: &answer_to(test, &1))
+      :ok = LineRequest.run(req, "desk", again)
+      assert_receive {:piece, head, body}
+      assert %{"status" => 200} = head |> Base.decode64!() |> Jason.decode!()
+      assert %{"slug" => id} = Jason.decode!(body)
+      assert Repo.get(Thread, id)
+      assert Repo.aggregate(Thread, :count) == threads + 1
+
+      assert piece("laptop", first["id"], "n=0&end=done", body, head) == 200
+      assert {200, _same} = Task.await(task)
+
+      # The database knows that it was asked, and nothing of what it answered.
+      assert [%{answer: nil} = row] = Repo.all(Once)
+      refute inspect(row, limit: :infinity) =~ id
+
+      # What was in memory is gone after a restart.
+      send(Answers, {:drop, {"desk", "private:" <> first["id"]}})
+      :ok = LineRequest.run(req, "desk", again)
+      assert_receive {:piece, head, body}
+      assert %{"status" => 409} = head |> Base.decode64!() |> Jason.decode!()
+      assert body =~ "This may have been done. Look before you try again."
+      assert Repo.aggregate(Thread, :count) == threads + 1
+    end
+
+    test "stands in no log when something breaks on the way" do
+      # Any text will do, so it is a new id each time.
+      sent = Ecto.UUID.generate()
+      body = ~s({"code": "#{sent}", "broken)
+      path = "/peer/v1/operator/agents/triage-pm/threads"
+      asked = %{"id" => Ecto.UUID.generate(), "method" => "POST", "path" => path, "body" => body}
+
+      asked =
+        Map.merge(asked, %{
+          "key" => "one-key",
+          "headers" => [["content-type", "application/json"]]
+        })
+
+      test = self()
+      req = Req.new(retry: false, plug: &answer_to(test, &1))
+
+      log = capture_log(fn -> :ok = LineRequest.run(req, "desk", asked) end)
+      assert log =~ "Could not answer #{path} over the line: Plug.Parsers.ParseError"
+      refute log =~ sent
+
+      lost = {%KeyError{key: :code, term: sent}, [{Peer, :serve, [%{}, sent], []}]}
+      state = %{name: "desk", gen: 1, online?: true, attempt: 0, buffer: sent, key: sent}
+      shown = Peer.format_status(%{state: state, message: sent, log: [sent], reason: lost})
+      refute inspect(shown) =~ sent
+      assert %{reason: {KeyError, [{Peer, :serve, 2, []}]}} = shown
+
+      # Nobody is there to keep it, so the caller hears nothing of it.
+      assert Answers.keep(:nobody_there, :key, sent) == :ok
+    end
+
+    test "leaves its id for a day and its answer for a short time, up to a size" do
+      Once.private("desk", "one", fn -> {:ok, %{}} end)
+      Once.run("desk", "two", fn -> {:ok, %{}} end)
+      two_days = DateTime.add(DateTime.utc_now(), -2, :day)
+      Repo.update_all(Once, set: [inserted_at: two_days])
+      Once.private("desk", "three", fn -> {:ok, %{}} end)
+      assert Enum.sort(for row <- Repo.all(Once), do: row.request) == ["private:three", "two"]
+
+      answers = start_supervised!({Answers, name: :small_answers, most: 200, ms: 50})
+      Answers.keep(answers, :small, {:ok, "code"})
+      Answers.keep(answers, :large, {:ok, String.duplicate("x", 200)})
+      assert Answers.get(answers, :small) == {:ok, "code"}
+      assert Answers.get(answers, :large) == nil
+      assert eventually(fn -> Answers.get(answers, :small) == nil end)
+      assert %{bytes: 0} = :sys.get_state(answers)
+    end
+
+    test "goes to no machine that is away, and to none that does not know it" do
+      path = "/peer/v1/operator/agents/triage-pm/threads"
+      assert %Req.TransportError{reason: :econnrefused} = act(path, %{})
+      line!(["reads"])
+      assert {422, why} = act(path, %{})
+      assert why =~ "laptop needs a newer Ontic for that."
+    end
+  end
+
+  defp act(path, body), do: ask(path, method: :post, json: body)
+
+  defp nobody, do: Req.new(retry: false, plug: &Plug.Conn.send_resp(&1, 404, ""))
+
+  defp answer_to(test, conn) do
+    [head] = get_req_header(conn, "x-ontic-head")
+    {:ok, body, conn} = Plug.Conn.read_body(conn)
+    packed? = get_req_header(conn, "x-ontic-packed") == ["gzip"]
+    send(test, {:piece, head, if(packed?, do: :zlib.gunzip(body), else: body)})
+    Plug.Conn.send_resp(conn, 200, "")
   end
 
   # This process's stand-in for laptop's stream: it answers `groups` and says what it was asked.
@@ -364,12 +511,12 @@ defmodule Ontic.Fleet.LineRequestTest do
     pass_on(test)
   end
 
-  defp ask(path) do
+  defp ask(path, more \\ []) do
     options = Ontic.Fleet.Transport.Line.req_options(%{name: "laptop"}, :rpc)
 
-    case Req.get(
+    case Req.request(
            [url: path, retry: false, auth: {:bearer, "one-key"}] ++
-             options
+             options ++ more
          ) do
       {:ok, response} -> {response.status, to_string_body(response.body)}
       {:error, error} -> error

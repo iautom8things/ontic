@@ -73,7 +73,7 @@ defmodule Ontic.Fleet.Peer do
   @max_answers 8
   # Requests of the other machine's pages. A live thread holds its place while it is open, so
   # those cannot take the places of the reads.
-  @max_requests %{read: 16, stream: 32}
+  @max_requests %{read: 16, stream: 32, act: 16}
   @answer_ms to_timeout(second: 30)
   # A pause between two tries to connect, and the time a slow snapshot may take.
   @away_s 180
@@ -444,6 +444,10 @@ defmodule Ontic.Fleet.Peer do
     end
   end
 
+  def handle_info({:DOWN, _ref, :process, pid, _why}, %{requests: requests} = state)
+      when is_map_key(requests, pid),
+      do: {:noreply, %{state | requests: Map.delete(requests, pid)}}
+
   def handle_info({:EXIT, pid, _why}, state),
     do:
       {:noreply,
@@ -477,6 +481,31 @@ defmodule Ontic.Fleet.Peer do
     with %{enabled: false} <- Store.get(state.name),
          do: Store.update(state.name, &Map.merge(&1, %{status: :offline, database_gone: nil}))
   end
+
+  # What came over the stream can hold a key or a sign-in code, and so can a term that an error
+  # quotes. A crash report says where it broke and nothing of it.
+  @impl GenServer
+  def format_status(status) do
+    status
+    |> Map.replace_lazy(:state, &Map.take(&1, [:name, :gen, :online?, :attempt]))
+    |> Map.replace(:message, :left_out)
+    |> Map.replace(:log, [])
+    |> Map.replace_lazy(:reason, &where/1)
+  end
+
+  defp where({why, [{_module, _name, _args, _at} | _] = stack}) do
+    stack =
+      for {module, name, args, at} <- stack,
+          do: {module, name, if(is_list(args), do: length(args), else: args), at}
+
+    {kind_of(why), stack}
+  end
+
+  defp where(why), do: why
+
+  defp kind_of(%{__exception__: true, __struct__: name}), do: name
+  defp kind_of(why) when is_tuple(why) and tuple_size(why) > 0, do: elem(why, 0)
+  defp kind_of(why), do: why
 
   ## Connecting
 
@@ -572,7 +601,8 @@ defmodule Ontic.Fleet.Peer do
     if state.listener, do: Process.unlink(state.listener) && Process.exit(state.listener, :kill)
     if state.fetch, do: Task.shutdown(state.fetch, :brutal_kill)
     # Their answers have no way back.
-    for pid <- state.answers ++ Map.keys(state.requests), do: Process.exit(pid, :kill)
+    {acts, reads} = Map.split_with(state.requests, fn {_pid, kind} -> kind == :act end)
+    for pid <- state.answers ++ Map.keys(reads), do: Process.exit(pid, :kill)
     if state.handle, do: state.transport.close(state.handle)
     # Wait briefly for an in-flight outbox drain to finish its DB queries cleanly
     # instead of killing it mid-checkout (which also kills the test sandbox owner).
@@ -588,7 +618,7 @@ defmodule Ontic.Fleet.Peer do
         handle: nil,
         again?: false,
         answers: [],
-        requests: %{},
+        requests: acts,
         pins: nil
     }
   end
@@ -677,14 +707,18 @@ defmodule Ontic.Fleet.Peer do
   # A request of its owner. A process of its own runs it, and past the limit it hears so at once.
   defp serve(state, %{"id" => id, "path" => path} = asked)
        when is_binary(id) and is_binary(path) do
-    kind = if String.ends_with?(path, ["/stream", "/events"]), do: :stream, else: :read
+    kind = kind(asked["method"], path)
     running = Enum.count(state.requests, fn {_pid, other} -> other == kind end)
     %{name: name} = state
     req = request(state, :rpc)
     callers = [self() | Process.get(:"$callers", [])]
 
+    # An act goes on to its end when the line drops, as over a direct link, so nothing is left half
+    # done. Its answer waits for the next question about it (`Ontic.Fleet.LineRequest`).
+    spawn = if kind == :act, do: &(&1 |> spawn_monitor() |> elem(0)), else: &spawn_link/1
+
     pid =
-      spawn_link(fn ->
+      spawn.(fn ->
         Process.put(:"$callers", callers)
 
         if running < @max_requests[kind],
@@ -702,6 +736,11 @@ defmodule Ontic.Fleet.Peer do
   end
 
   defp serve(state, _unreadable), do: state
+
+  defp kind("GET", path),
+    do: if(String.ends_with?(path, ["/stream", "/events"]), do: :stream, else: :read)
+
+  defp kind(_method, _path), do: :act
 
   defp send_answer(state, id, read) do
     req = request(state, :rpc)

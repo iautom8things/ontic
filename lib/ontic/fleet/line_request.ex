@@ -9,7 +9,11 @@ defmodule Ontic.Fleet.LineRequest do
 
   The answer goes back in numbered pieces on this machine's own channel. What the endpoint
   writes while a piece is on its way goes along with the next one, so a slow line gets fewer and
-  larger pieces. When nobody waits for the answer any more, the request ends here.
+  larger pieces. When nobody waits for the answer any more, a read ends here.
+
+  An act goes on to its end, and its answer stays in memory under its id for two minutes
+  (`Ontic.Fleet.Once.private/3`). The machine that asked can ask with that id again, when the line
+  dropped before the answer, and nothing is done twice.
 
   The process that calls `run/3` is the one that serves the request. It is also the Plug adapter
   that the endpoint writes to.
@@ -18,6 +22,7 @@ defmodule Ontic.Fleet.LineRequest do
 
   require Logger
 
+  alias Ontic.Fleet.Once
   alias OnticWeb.AgentEndpoint
   alias OnticWeb.Peer.LineRoutes
 
@@ -31,7 +36,52 @@ defmodule Ontic.Fleet.LineRequest do
 
   @doc "Runs `asked`, which `peer` wrote on its stream, and sends the answer over `req`."
   @spec run(Req.Request.t(), String.t(), map()) :: :ok
-  def run(req, peer, %{"id" => id} = asked) do
+  def run(req, peer, %{"id" => id, "method" => method, "path" => path} = asked) do
+    act? = LineRoutes.group(to_string(method), path) == "acts"
+    if act?, do: act(req, peer, id, asked), else: read(req, peer, id, asked)
+  end
+
+  def run(req, _peer, asked), do: refuse(req, asked, 404, "Nobody answers that here.")
+
+  defp act(req, peer, id, asked) do
+    answer =
+      Once.private(peer, id, fn ->
+        with %Plug.Conn{} = conn <- conn(peer, asked, self()), do: serve(conn, self())
+        {:ok, whole(%{"status" => 404, "headers" => [], "body" => ""})}
+      end)
+
+    sender = sender(req, id)
+
+    case answer do
+      {:ok, %{"status" => status, "headers" => headers, "body" => body}} ->
+        send(sender, {:head, status, for([name, value] <- headers, do: {name, value})})
+        send(sender, {:data, body})
+
+      {:error, why} ->
+        refuse(sender, 409, why)
+    end
+
+    finish(sender)
+  end
+
+  # What the endpoint wrote to this process.
+  defp whole(answer) do
+    receive do
+      {:head, status, headers} ->
+        headers = for {name, value} <- headers, do: [name, value]
+        whole(%{answer | "status" => status, "headers" => headers})
+
+      {:data, data} ->
+        whole(%{answer | "body" => answer["body"] <> IO.iodata_to_binary(data)})
+
+      :broken ->
+        whole(%{answer | "status" => 500})
+    after
+      0 -> answer
+    end
+  end
+
+  defp read(req, peer, id, asked) do
     sender = sender(req, id)
 
     case conn(peer, asked, sender) do
@@ -59,8 +109,9 @@ defmodule Ontic.Fleet.LineRequest do
     AgentEndpoint.call(conn, AgentEndpoint.init([]))
   rescue
     error ->
+      # The message of an error can quote the body, which can be a secret.
       Logger.warning(
-        "Could not answer #{conn.request_path} over the line: #{Exception.message(error)}"
+        "Could not answer #{conn.request_path} over the line: #{inspect(error.__struct__)}"
       )
 
       send(sender, :broken)
@@ -72,11 +123,11 @@ defmodule Ontic.Fleet.LineRequest do
       sent =
         for [name, value] <- List.wrap(asked["headers"]),
             is_binary(value),
-            name in ~w(accept if-none-match x-ontic-serves),
+            name in ~w(accept if-none-match content-type x-ontic-serves),
             do: {name, value}
 
       %Plug.Conn{
-        adapter: {__MODULE__, %{sender: sender}},
+        adapter: {__MODULE__, %{sender: sender, body: asked["body"] || ""}},
         host: "127.0.0.1",
         method: method,
         owner: self(),
@@ -222,7 +273,7 @@ defmodule Ontic.Fleet.LineRequest do
   end
 
   @impl Plug.Conn.Adapter
-  def read_req_body(state, _opts), do: {:ok, "", state}
+  def read_req_body(%{body: body} = state, _opts), do: {:ok, body, %{state | body: ""}}
 
   @impl Plug.Conn.Adapter
   def inform(_state, _status, _headers), do: {:error, :not_supported}

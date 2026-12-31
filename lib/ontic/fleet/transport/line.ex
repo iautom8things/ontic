@@ -8,8 +8,9 @@ defmodule Ontic.Fleet.Transport.Line do
   as well as a short read, and the callers of `Ontic.Fleet.Peer.rpc/1` notice nothing.
 
   Only the routes of `OnticWeb.Peer.LineRoutes` go out, and only to an Ontic that named their
-  group. A request is sent once. When the stream ends first, it fails as a connection that
-  closed, and nobody sends it again.
+  group. When the stream ends first, a read fails as a connection that closed. An act is asked
+  for once more with the same id when that machine is back within seconds. It does each id once
+  and answers what it did (`Ontic.Fleet.Once`), so nobody has to guess.
   """
   @behaviour Ontic.Fleet.Transport
 
@@ -17,12 +18,17 @@ defmodule Ontic.Fleet.Transport.Line do
   alias OnticWeb.Peer.LineRoutes
 
   @registry Ontic.Runtime.Registry
-  @forwarded ~w(accept if-none-match x-ontic-serves)
+  @forwarded ~w(accept if-none-match content-type x-ontic-serves)
   # An answer takes the way through the other machine's stream first, so a call may take longer
   # than over a tunnel. A live thread sends a heartbeat every 15 seconds.
   @receive_ms %{rpc: to_timeout(second: 5), stream: to_timeout(second: 45)}
   # An answer that is read as a whole. A stream has no end to measure.
   @max_whole 32 * 1024 * 1024
+  # As much as the agent endpoint reads of a body.
+  @max_body 8_000_000
+  # How long an act waits for its machine to come back, looking every @look_ms.
+  @back_ms to_timeout(second: 10)
+  @look_ms 200
 
   @impl Transport
   def open(%{name: name}, _gen) do
@@ -87,6 +93,7 @@ defmodule Ontic.Fleet.Transport.Line do
           id: id,
           query: request.url.query || "",
           key: key_shown(request),
+          body: request.body && IO.iodata_to_binary(request.body),
           headers:
             for(
               name <- @forwarded,
@@ -96,15 +103,48 @@ defmodule Ontic.Fleet.Transport.Line do
         })
       )
 
-    case Line.request(name, group, text, &wait(request, name, id, &1)) do
+    send_it = fn -> Line.request(name, group, text, &wait(request, name, id, &1)) end
+
+    case sent(send_it, name, group, text) do
+      {:error, :too_long} ->
+        {request, refused("That is too long to go over this connection.")}
+
+      # Nothing went out.
       {:error, :offline} ->
-        {request, closed()}
+        {request, %Req.TransportError{reason: :econnrefused}}
 
       {:error, :outdated} ->
         {request, refused("#{name} needs a newer Ontic for that. Update it there.")}
 
       answer ->
         answer
+    end
+  end
+
+  defp sent(_send_it, _name, _group, text) when byte_size(text) > @max_body,
+    do: {:error, :too_long}
+
+  defp sent(send_it, name, "acts", _text) do
+    case send_it.() do
+      {_request, %Req.TransportError{reason: :closed}} = lost ->
+        again = if back?(name, div(@back_ms, @look_ms)), do: send_it.()
+        if again in [nil, {:error, :offline}], do: lost, else: again
+
+      answer ->
+        answer
+    end
+  end
+
+  defp sent(send_it, _name, _group, _text), do: send_it.()
+
+  defp back?(_name, 0), do: false
+
+  defp back?(name, looks) do
+    if Line.answers?(name, "acts") do
+      true
+    else
+      Process.sleep(@look_ms)
+      back?(name, looks - 1)
     end
   end
 

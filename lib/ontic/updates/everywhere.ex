@@ -22,7 +22,7 @@ defmodule Ontic.Updates.Everywhere do
 
   require Logger
 
-  alias Ontic.Fleet.{Peer, Remote, Store}
+  alias Ontic.Fleet.{Line, Peer, Remote, Store}
   alias Ontic.Instances
   alias Ontic.Updates.{FleetPicture, Machine, Nightlies, Updater, Wish}
 
@@ -744,7 +744,7 @@ defmodule Ontic.Updates.Everywhere do
 
     linked =
       for peer <- Store.list(),
-          peer.name != me and Store.opens?(peer),
+          peer.name != me and (Store.opens?(peer) or Line.answers?(peer.name, "acts") != false),
           status = Remote.updates(peer) do
         %{
           name: peer.name,
