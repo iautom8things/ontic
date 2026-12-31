@@ -2979,6 +2979,17 @@ const checks = [
     await card.scrollIntoViewIfNeeded()
     await page.screenshot({path: path.join(proof, size + "-worker-logins.png")})
     must(await card.getByRole("button", {name: /^Retry on /}).count() === 1, "Retry names no login")
+    const [put, more] = [await card.getByRole("button", {name: "Dismiss"}).boundingBox(), await card.getByText("More details").boundingBox()]
+    must(!more || put.x + put.width <= more.x || put.y >= more.y + more.height, "Dismiss lies under More details")
+
+    // Its menu: a right click on the desk, the button of the row on the phone.
+    if (size === "phone") await page.locator("#worker-buildbox--" + spent + "-row-menu").tap()
+    else await card.locator("header").click({button: "right"})
+    const menu = page.locator("#workers-ctx-menu")
+    for (const text of ["Open thread", "Open PR", "Retry", "Copy ticket ref", "Dismiss"]) await menu.getByText(text, {exact: true}).waitFor()
+    await page.screenshot({path: path.join(proof, size + "-worker-menu.png")})
+    await menu.getByText("Dismiss", {exact: true}).click()
+    await page.getByText("Dismissed " + spent + " on buildbox.").first().waitFor()
   }})),
   ...["desk", "phone"].map(size => ({name: size + " asks the Operator of a linked machine and retries there", ...(size === "phone" && {size}), async run({page, other, go, open}) {
     const title = "Mast lights, " + size

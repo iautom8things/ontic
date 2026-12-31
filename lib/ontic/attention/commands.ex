@@ -143,7 +143,8 @@ defmodule Ontic.Attention.Commands do
         run: if(missed?, do: nil, else: run),
         said: said,
         agent: agent(routine.agent_id, names),
-        reader: said && reader(said, routine, names)
+        reader: said && reader(said, routine, names),
+        reader_id: said && reader_id(said, routine)
       }
     }
   end
@@ -160,7 +161,12 @@ defmodule Ontic.Attention.Commands do
       action: :dismiss,
       at: run.finished_at,
       who: %{tile: :command},
-      data: %{routine: routine, run: run, reader: reader(run, routine, names)}
+      data: %{
+        routine: routine,
+        run: run,
+        reader: reader(run, routine, names),
+        reader_id: reader_id(run, routine)
+      }
     }
   end
 
@@ -169,10 +175,10 @@ defmodule Ontic.Attention.Commands do
   defp ended(_state), do: "ended"
 
   # Who a run's message is for: the agent that started it, else the routine's.
-  defp reader(%Run{tell_kind: "asked", asked_by_agent_id: id}, _routine, names),
-    do: agent(id, names)
+  defp reader(run, routine, names), do: run |> reader_id(routine) |> agent(names)
 
-  defp reader(_run, routine, names), do: agent(routine.agent_id, names)
+  defp reader_id(%Run{tell_kind: "asked", asked_by_agent_id: id}, _routine), do: id
+  defp reader_id(_run, routine), do: routine.agent_id
 
   defp agent(nil, _names), do: nil
 

@@ -28,6 +28,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   alias Ontic.Fleet.{Reach, Remote, Store}
   alias Ontic.Projects
   alias Ontic.Projects.Repository
+  alias OnticWeb.Components.WorkerMenu
   alias OnticWeb.ProjectLive.{LinkedBoard, LinkedHandover, LinkedWork, LinkedWorktrees, Tabs}
   alias OnticWeb.WorkerCards
 
@@ -63,7 +64,8 @@ defmodule OnticWeb.ProjectLive.Linked do
        read_soon?: false,
        starting?: false,
        show_all_threads: false,
-       show_ended: false
+       show_ended: false,
+       ctx: nil
      )
      |> put()
      |> read()}
@@ -259,6 +261,14 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_event("remote_" <> action, %{"ticket" => ref}, socket)
       when action in ~w(stop retry start_now dismiss),
       do: {:noreply, WorkerCards.operate(socket, socket.assigns.instance, action, ref)}
+
+  def handle_event("ctx_open", %{"row" => "worker-" <> _ = dom} = params, socket) do
+    {active, ended} = socket.assigns.workers
+    ctx = (active ++ ended) |> WorkerMenu.linked(dom) |> WorkerMenu.at(dom, params)
+    {:noreply, assign(socket, ctx: ctx)}
+  end
+
+  def handle_event("ctx_close", _params, socket), do: {:noreply, assign(socket, ctx: nil)}
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
@@ -461,7 +471,10 @@ defmodule OnticWeb.ProjectLive.Linked do
         <.empty_state :if={@workers == {[], []}} id="remote-project-no-workers" icon="hero-cpu-chip">
           No workers in this project on {@instance} yet.
         </.empty_state>
-        <.remote_worker_object :for={worker <- @active ++ @ended} worker={worker} />
+        <.row_menus id="remote-project-worker-menus" rows="[id^=worker-][data-instance]">
+          <.remote_worker_object :for={worker <- @active ++ @ended} worker={worker} menu />
+        </.row_menus>
+        <WorkerMenu.worker_menu :if={@ctx} ctx={@ctx} />
         <.button
           :if={@more > 0}
           id="remote-project-workers-more"

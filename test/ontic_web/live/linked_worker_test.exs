@@ -188,4 +188,59 @@ defmodule OnticWeb.LinkedWorkerTest do
     more(view)
     assert_receive {"GET", @read, _}
   end
+
+  defp menu(view),
+    do: render_hook(view, "ctx_open", %{"row" => "worker-annex--bw-c1", "x" => 9, "y" => 9})
+
+  @tag spec: "ontic.web.shell.req.row_menus"
+  test "its menu offers what the card can do, and Stop goes to its machine", %{conn: conn} do
+    annex!(worker(%{}), answer(), %{"pr_watches" => [watch()]})
+    view = open!(conn)
+    rows = view |> element("#workers-menus") |> render() |> LazyHTML.from_fragment()
+    assert [selector] = LazyHTML.attribute(rows, "data-rows")
+    assert has_element?(view, "#workers-remote > " <> @card)
+    assert selector =~ "#workers-remote > [id^=worker-]"
+    assert has_element?(view, @card <> "-row-menu[data-row-menu]")
+
+    menu(view)
+    assert has_element?(view, "#workers-ctx-menu[data-opener='worker-annex--bw-c1']")
+    assert has_element?(view, "#workers-ctx-open[href='/instances/annex/chat/bw-c1']")
+    assert has_element?(view, "#workers-ctx-pr[href='https://github.com/acme/parcels/pull/41']")
+    for part <- ~w(retry dismiss diff), do: refute(has_element?(view, "#workers-ctx-" <> part))
+    view |> element("#workers-ctx-stop") |> render_click()
+    assert_receive {"POST", "/peer/v1/operator/workers/stop", %{"ticket_ref" => "bw-c1"}}
+  end
+
+  @tag spec: "ontic.web.shell.req.row_menus"
+  test "the menu of one that broke has Retry and Dismiss, and none of them while its machine is away",
+       %{conn: conn} do
+    ended = worker(%{"state" => "ended_early", "end_reason" => "crashed"})
+    annex!(ended, answer())
+    view = open!(conn)
+    assert has_element?(view, "#workers-menus #workers-remote-stuck > " <> @card)
+    menu(view)
+    for part <- ~w(retry dismiss), do: assert(has_element?(view, "#workers-ctx-" <> part))
+    refute has_element?(view, "#workers-ctx-stop")
+
+    FleetStub.peer!("annex", %{
+      status: :offline,
+      snapshot: Map.merge(FleetStub.snapshot(), %{"workers" => [ended]})
+    })
+
+    view = open!(conn)
+    menu(view)
+    assert has_element?(view, "#workers-ctx-open")
+    for part <- ~w(retry dismiss stop), do: refute(has_element?(view, "#workers-ctx-" <> part))
+  end
+
+  test "PR details opens the watch among the pull requests", %{conn: conn} do
+    annex!(worker(%{}), answer(), %{"pr_watches" => [watch()]})
+    view = open!(conn)
+    more(view)
+    to = "/prs?item=annex--" <> @watch_id
+    assert has_element?(view, @card <> "-pr-details[href='#{to}']")
+    {:ok, prs, _html} = live(conn, to)
+    render_async(prs)
+    assert has_element?(prs, "#prs-reveal[data-reveal*='annex']")
+  end
 end

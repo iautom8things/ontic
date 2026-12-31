@@ -6033,7 +6033,7 @@ defmodule OnticWeb.ObjectComponents do
     <.linked_error id={@id <> "-error"} text={failing_words(@data.routine, @data.run)} />
     <.last_line :if={@data.run && @data.run.last_line} id={@id <> "-line"} text={@data.run.last_line} />
     <.exact_words :if={@data.said && @data.said.result} id={@id <> "-text"} text={@data.said.result} />
-    <.not_told id={@id} run={@data.said} />
+    <.not_told id={@id} run={@data.said} reader={@data[:reader]} />
     """
   end
 
@@ -6043,7 +6043,7 @@ defmodule OnticWeb.ObjectComponents do
 
     ~H"""
     <.result_lines id={@id} name={@data.routine.name} run={@run} headline={@headline} text={@text} />
-    <.not_told id={@id} run={@run} />
+    <.not_told id={@id} run={@run} reader={@data[:reader]} />
     """
   end
 
@@ -6115,11 +6115,15 @@ defmodule OnticWeb.ObjectComponents do
 
   attr :id, :string, required: true
   attr :run, Run, default: nil
+  attr :reader, :string, default: nil, doc: "whom it did not reach, or nil from an older release"
 
-  # The snapshot does not name whom it did not reach.
   defp not_told(assigns) do
     ~H"""
-    <p :if={told = @run && undelivered(@run, nil)} id={@id <> "-told"} class="text-meta text-graphite">
+    <p
+      :if={told = @run && undelivered(@run, @reader)}
+      id={@id <> "-told"}
+      class="text-meta text-graphite"
+    >
       {told}
     </p>
     """
