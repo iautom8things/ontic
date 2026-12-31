@@ -2619,7 +2619,8 @@ defmodule Ontic.Attention do
             linked_decision(:ack, row) in Remote.offered(row)
         end),
       stale: stale,
-      older: older |> Enum.map(& &1.data.instance) |> Enum.uniq()
+      # An update changes nothing for a machine that is only read.
+      older: for(row <- older, not row.data.reads_only?, uniq: true, do: row.data.instance)
     }
   end
 

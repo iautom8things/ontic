@@ -229,7 +229,7 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
     }
 
     Repo.insert!(struct(Member, Map.put(away, :swarm_id, c.swarm.id)))
-    answer = annex!(c, nil, listing([c.rates.target_id, "far-1"], true))
+    answer = annex!(c, nil, listing([c.rates.target_id, "far-1"]))
     {:ok, view, _html} = live(c.conn, @path <> "?swarm=" <> c.swarm.id <> "&part=members")
     shown?(view, "#swarm-peek-rates")
     # One that its snapshot does not hold, and one on a third machine.
@@ -243,13 +243,13 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
   end
 
   test "a member has no Peek when that machine cannot answer one yet", c do
-    annex!(c, nil, listing([c.rates.target_id], false))
+    annex!(c, nil, listing([c.rates.target_id], %{"protocol_version" => nil}))
     {:ok, view, _html} = live(c.conn, @path <> "?swarm=" <> c.swarm.id <> "&part=members")
     shown?(view, "#swarm-member-rates")
     refute has_element?(view, "#swarm-peek-rates")
   end
 
-  defp listing(refs, able) do
+  defp listing(refs, more \\ %{}) do
     workers =
       for ref <- refs do
         %{
@@ -262,8 +262,7 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
         }
       end
 
-    more = %{"workers" => workers, "capabilities" => %{"worker_peek" => able}}
-    Map.merge(FleetStub.snapshot(), more)
+    FleetStub.snapshot() |> Map.put("workers", workers) |> Map.merge(more)
   end
 
   test "new posts come while it is open, and nothing is asked once it is closed", c do

@@ -45,7 +45,7 @@ defmodule OnticWeb.LinkedRowsTest do
       "projects" => [],
       "agents" =>
         for(change <- opts[:agents] || [opts[:agent] || %{}], do: Map.merge(agent, change)),
-      "capabilities" => %{"row_acts" => opts[:acts] != false, "thread_tree" => true}
+      "protocol_version" => if(!opts[:older], do: Ontic.Fleet.Protocol.version())
     }
 
     FleetStub.online!("annex", snapshot, fn conn ->
@@ -250,7 +250,7 @@ defmodule OnticWeb.LinkedRowsTest do
     pin = "/peer/v1/operator/rows/bw-far/pin"
 
     annex!(@done, agent: worker)
-    assert %{pinned: false, pins?: false} = row.()
+    assert %{pinned: false, pins?: true} = row.()
     assert {:info, toast} = OnticWeb.LinkedRows.run("annex", "bw-far", "pin")
     assert %{undo: "shell_linked_undo", undo_value: %{act: "unpin", slug: "bw-far"}} = toast
     assert_received {:asked, ^pin, _}
@@ -450,7 +450,7 @@ defmodule OnticWeb.LinkedRowsTest do
 
   @tag spec: "ontic.web.shell.req.linked_rows"
   test "an older machine and one out of reach say so and offer nothing", %{conn: conn} do
-    annex!(@done, acts: false)
+    annex!(@done, older: true)
     view = conn |> open!() |> menu()
     assert has_element?(view, "#rail-ctx-why", "annex runs an older Ontic.")
     refute has_element?(view, "#rail-ctx-settle")

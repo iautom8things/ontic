@@ -836,7 +836,7 @@ defmodule OnticWeb.QuickActTest do
   @tag spec: "ontic.web.shell.req.snooze_waiting"
   test "a machine on an older release is offered no Snooze", %{conn: conn} do
     FleetStub.use_stub!()
-    FleetStub.online!("annex", FleetStub.snapshot())
+    FleetStub.online!("annex", Map.put(FleetStub.snapshot(), "protocol_version", nil))
     {:ok, view, _html} = live(conn, "/settings")
     view |> element("#act-peer-thread-annex--triage-pm") |> render_click()
     assert has_element?(view, "#act-object-peer-annex--ask-h-7")

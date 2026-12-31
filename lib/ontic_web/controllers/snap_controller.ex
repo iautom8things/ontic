@@ -192,7 +192,7 @@ defmodule OnticWeb.SnapController do
   # message once it is back, as the composer's own do.
   defp send_to({instance, slug} = place, mid, chip, comment, picture, _choice) do
     peer = Store.get(instance)
-    picture = if Remote.pictures?(peer), do: picture
+    picture = if Remote.current?(peer), do: picture
     text = Composer.compose([chip], comment)
 
     with {:ok, refs} <- store({Remote.domain(peer) || :work, Ecto.UUID.generate()}, picture) do

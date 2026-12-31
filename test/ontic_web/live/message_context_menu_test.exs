@@ -318,7 +318,7 @@ defmodule OnticWeb.MessageContextMenuTest do
       allowed_domains: [:work],
       last_seen_at: ~U[2026-12-09 09:00:00Z],
       snapshot: %{
-        "capabilities" => %{"thread_tree" => true},
+        "protocol_version" => Ontic.Fleet.Protocol.version(),
         "agents" => [
           linked_agent("garden-pm", "Garden PM", %{"lead" => true}),
           linked_agent("notes", "Release notes", %{"open" => true}),
@@ -337,7 +337,7 @@ defmodule OnticWeb.MessageContextMenuTest do
     open = "/instances/annex/chat/notes?message=msg-1"
     assert labels.(ContextMenu.linked_targets(open, [peer])) == ["Garden PM"]
 
-    older = %{peer | snapshot: Map.delete(peer.snapshot, "capabilities")}
+    older = %{peer | snapshot: Map.delete(peer.snapshot, "protocol_version")}
 
     assert [%{label: "annex", off: "Runs an older Ontic"}] =
              ContextMenu.linked_targets(nil, [older])

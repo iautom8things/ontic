@@ -349,10 +349,7 @@ defmodule OnticWeb.FleetViewsTest do
         }
       end
 
-    snapshot =
-      FleetStub.snapshot()
-      |> Map.put("waiting", [item | talks])
-      |> Map.put("capabilities", %{"home_actions" => true})
+    snapshot = Map.put(FleetStub.snapshot(), "waiting", [item | talks])
 
     FleetStub.peer!("airbox", %{status: :offline, snapshot: snapshot})
     FleetStub.online!("annex", snapshot, &Req.Test.json(&1, %{"outcome" => "decided"}))
@@ -365,7 +362,7 @@ defmodule OnticWeb.FleetViewsTest do
     {:ok, view, _html} = live(conn, "/")
     refute has_element?(view, "[id^='waiting-row-'][id*='slack']")
 
-    view |> element("#flagged-#{row}-mark_handled") |> render_click()
+    view |> element("#flagged-#{row}-remove_flag") |> render_click()
     render_async(view)
 
     assert from_peers.() == []
@@ -392,19 +389,16 @@ defmodule OnticWeb.FleetViewsTest do
         }
       end
 
-    snapshot =
-      FleetStub.snapshot()
-      |> Map.put("waiting", waiting)
-      |> Map.update(
-        "capabilities",
-        %{},
-        &Map.merge(&1, %{"handover" => true, "home_actions" => true})
-      )
+    snapshot = Map.put(FleetStub.snapshot(), "waiting", waiting)
 
     FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
     {:ok, view, _html} = live(conn, "/")
 
-    for {id, step, label} <- [{"q", "questions", "Write them"}, {"a", "archive", "Import it"}] do
+    for {id, step, label} <- [
+          {"q", "questions", "Write them"},
+          {"a", "archive", "Import it"},
+          {"g", "acceptance", "Grade it"}
+        ] do
       card = "#object-peer-annex--item-" <> id
       href = "/instances/annex/projects/harbour?tab=handover&step=" <> step
       unless has_element?(view, card), do: open_row(view, id)
@@ -413,20 +407,15 @@ defmodule OnticWeb.FleetViewsTest do
       refute has_element?(view, "#{card}-where")
     end
 
+    FleetStub.older!("annex")
+    {:ok, view, _html} = live(conn, "/")
     unless has_element?(view, "#object-peer-annex--item-g"), do: open_row(view, "g")
     refute has_element?(view, "#object-peer-annex--item-g-open")
     assert has_element?(view, "#object-peer-annex--item-g-where", "Grade it on this project's")
-
-    snapshot = put_in(snapshot, ["capabilities", "handover_grade"], true)
-    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
-    {:ok, view, _html} = live(conn, "/")
-    unless has_element?(view, "#object-peer-annex--item-g"), do: open_row(view, "g")
-    href = "/instances/annex/projects/harbour?tab=handover&step=acceptance"
-    assert has_element?(view, "#object-peer-annex--item-g-open[href='#{href}']", "Grade it")
   end
 
   @tag spec: "ontic.attention.remote_home_actions"
-  test "a peer's digest opens on its Handover tab here, when it sends it", %{conn: conn} do
+  test "a peer's digest opens on its Handover tab here, unless its Ontic is older", %{conn: conn} do
     detail = %{"project_slug" => "harbour"}
 
     digest = %{
@@ -445,20 +434,14 @@ defmodule OnticWeb.FleetViewsTest do
     FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
     {:ok, view, _html} = live(conn, "/")
     unless has_element?(view, "#object-peer-annex--item-d"), do: open_row(view, "d")
-    refute has_element?(view, "#object-peer-annex--item-d-open")
+    href = "/instances/annex/projects/harbour?tab=handover&step=digest"
+    open = "#object-peer-annex--item-d-open"
+    assert has_element?(view, open <> "[href='#{href}']", "Open the digest")
 
-    capabilities = Map.put(snapshot["capabilities"] || %{}, "handover_digest", true)
-    snapshot = Map.put(snapshot, "capabilities", capabilities)
-    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+    FleetStub.older!("annex")
     {:ok, view, _html} = live(conn, "/")
     unless has_element?(view, "#object-peer-annex--item-d"), do: open_row(view, "d")
-    href = "/instances/annex/projects/harbour?tab=handover&step=digest"
-
-    assert has_element?(
-             view,
-             "#object-peer-annex--item-d-open[href='#{href}']",
-             "Open the digest"
-           )
+    refute has_element?(view, open)
   end
 
   defp open_row(view, id),

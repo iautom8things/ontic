@@ -60,10 +60,6 @@ defmodule OnticWeb.LinkedAnswersTest do
       FleetStub.snapshot()
       |> Map.put("waiting", [ask])
       |> Map.update!("agents", &Enum.map(&1, started))
-      |> Map.update!(
-        "capabilities",
-        &Map.merge(&1, %{"thread_tree" => true, "raise_limit" => true})
-      )
       |> change.()
 
     thread =
@@ -119,7 +115,7 @@ defmodule OnticWeb.LinkedAnswersTest do
   test "an older Ontic there names no starter and takes no raised limit", %{conn: conn} do
     older = fn snapshot ->
       snapshot
-      |> Map.update!("capabilities", &Map.drop(&1, ["thread_tree", "raise_limit"]))
+      |> Map.put("protocol_version", nil)
       |> Map.update!("agents", fn agents ->
         Enum.map(agents, &Map.delete(&1, "parent_thread_slug"))
       end)

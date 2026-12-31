@@ -36,7 +36,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
   alias Ontic.CommandRoutines.{Routine, Run}
-  alias Ontic.Fleet.{Answer, Contents, FactSync, Line, Peer, Shown, SnapshotRest}
+  alias Ontic.Fleet.{Answer, Contents, FactSync, Line, Peer, Protocol, Shown, SnapshotRest}
   alias Ontic.Fleet.{Starters, Store}
   alias Ontic.Holds.{DraftRevision, Hold}
   alias Ontic.HostCatalog.Mcp
@@ -140,8 +140,7 @@ defmodule Ontic.Fleet.Remote do
   # where each opens on its machine.
   @home_kinds ~w(bw question quota conflict agent_changed note handover digest)a
 
-  # The decisions only a peer that says `home_actions` takes; an older
-  # one answers them 422.
+  # The decisions that an older peer answers with 422.
   @home_decisions ~w(mark_handled settle restore)
 
   @typedoc "A peer's thing as a page draws it."
@@ -225,11 +224,9 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   The decisions a peer's row offers now: Raise permanently only on a limit that offers it, from a
-  peer whose snapshot says `raise_limit`, none of Mark handled, Settle and
-  Restore from a peer whose snapshot does not say `home_actions`, Restart its sessions and
-  Confirm on a digest only where its detail says so, Remove flag and
-  Ask for the question on a ticket where its snapshot says `flags`, else Mark
-  handled, Restore
+  peer that takes the owner's taps (`acts?/1`), as Mark handled, Settle, Restore and Remove
+  flag, Restart its sessions and Confirm on a digest only where its detail says so, Ask for the
+  question on a ticket only while its PM can be asked, Restore
   only on a change it undoes, Settle on a handover row only where its
   machine takes Skip, nothing on a note that its thread answers, Approve there only with the sources it approves, Keep
   and Combine only on a conflict that came with its two sides, which takes no
@@ -272,8 +269,8 @@ defmodule Ontic.Fleet.Remote do
   defp offers_step?("approve", meta), do: is_list(meta[:sources])
   defp offers_step?("settle", meta), do: meta[:skip?] == true
 
-  # An older release takes only Mark handled on a flagged ticket.
-  defp offers_flag?("mark_handled", data), do: not data.flags?
+  # Only an older reader sends Mark handled for a flagged ticket.
+  defp offers_flag?("mark_handled", _data), do: false
   defp offers_flag?("remove_flag", data), do: data.flags?
   defp offers_flag?("ask_question", data), do: data.flags? and data.meta[:ask?] == true
 
@@ -281,7 +278,7 @@ defmodule Ontic.Fleet.Remote do
   defp offers_side?("keep", conflict), do: conflict != nil
   defp offers_side?("combine", conflict), do: is_binary(conflict[:draft])
 
-  @doc "Whether `decision` is one only a peer that says `home_actions` takes."
+  @doc "Whether `decision` is one that an older peer does not take."
   @spec home_decision?(String.t()) :: boolean()
   def home_decision?(decision), do: decision in @home_decisions
 
@@ -301,35 +298,23 @@ defmodule Ontic.Fleet.Remote do
   def mcpd_cards?(%{snapshot: %{"capabilities" => %{"mcpd_cards" => true}}}), do: true
   def mcpd_cards?(_peer), do: false
 
-  @doc "Whether the peer takes the picture with a message; an older release drops it."
-  @spec pictures?(map() | nil) :: boolean()
-  def pictures?(%{snapshot: %{"capabilities" => %{"thread_pictures" => true}}}), do: true
-  def pictures?(_peer), do: false
-
-  @doc "Whether a card of the peer takes the owner's own words as its answer, and a note after it."
-  @spec own_words?(map() | nil) :: boolean()
-  def own_words?(%{snapshot: %{"capabilities" => %{"own_words" => true}}}), do: true
-  def own_words?(_peer), do: false
-
-  @doc "Whether the peer hands a note with a yes, or with any answer to a draft, to its agent."
-  @spec approval_notes?(map() | nil) :: boolean()
-  def approval_notes?(%{snapshot: %{"capabilities" => %{"approval_notes" => true}}}), do: true
-  def approval_notes?(_peer), do: false
-
-  @doc "Whether the owner can ask about a card that waits on that machine."
-  @spec card_asks?(map() | nil) :: boolean()
-  def card_asks?(%{snapshot: %{"capabilities" => %{"card_asks" => true}}}), do: true
-  def card_asks?(_peer), do: false
-
   @doc """
-  Whether a thread of the peer takes files into its message field here. No snapshot says it of
-  a thread the peer does not share, but each Ontic that sends the thread tree does.
+  Whether the owner's taps here on its rows, cards and threads go to the peer: it is new enough
+  and not only read (`Ontic.Fleet.Protocol.takes_acts?/1`). No while nothing is known of it.
   """
-  @spec takes_files?(map() | nil, boolean()) :: boolean()
-  def takes_files?(%{snapshot: %{"capabilities" => %{} = caps}}, shared?),
-    do: caps[if(shared?, do: "shared_files", else: "thread_tree")] == true
+  @spec acts?(map() | nil) :: boolean()
+  def acts?(%{snapshot: %{}} = peer), do: Protocol.takes_acts?(peer)
+  def acts?(_unknown), do: false
 
-  def takes_files?(_peer, _shared?), do: false
+  @doc "Whether the peer takes what goes with a message, such as a picture. An older release drops it."
+  @spec current?(map() | nil) :: boolean()
+  def current?(%{snapshot: %{}} = peer), do: not Protocol.too_old?(peer)
+  def current?(_unknown), do: false
+
+  @doc "Whether a thread of the peer, one it shares or not, takes files into its message field here."
+  @spec takes_files?(map() | nil, boolean()) :: boolean()
+  def takes_files?(peer, true), do: acts?(peer)
+  def takes_files?(peer, false), do: current?(peer)
 
   # A settled lead of a shared project has no row.
   defp all_agents(peer), do: agents([peer]) ++ shared_leads([peer])
@@ -436,17 +421,9 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
-  defp row_acts?(%{snapshot: %{"capabilities" => %{"row_acts" => true}}}), do: true
-  defp row_acts?(_peer), do: false
-
-  # Whether its machine takes a pin for this row. An older Ontic pins no worker.
+  # Whether its machine takes a pin for this row.
   defp pins?(_peer, %{"shared" => true}), do: false
-
-  defp pins?(%{snapshot: snapshot} = peer, agent) do
-    if worker?(agent),
-      do: get_in(snapshot, ["capabilities", "worker_pins"]) == true,
-      else: row_acts?(peer)
-  end
+  defp pins?(peer, _agent), do: acts?(peer)
 
   # The key tells also when a full snapshot left out the worker itself.
   defp worker?(agent), do: match?("worker:" <> _, agent["key"])
@@ -458,29 +435,16 @@ defmodule Ontic.Fleet.Remote do
   """
   @spec handover_path(String.t(), String.t() | nil, String.t()) :: String.t() | nil
   def handover_path(instance, slug, step) when is_binary(slug) do
-    takes =
-      case step do
-        "acceptance" -> "handover_grade"
-        "digest" -> "handover_digest"
-        _step -> "handover"
-      end
+    peer = Store.get(instance)
 
-    with %{status: :online, snapshot: %{"capabilities" => %{^takes => true}}} <-
-           Store.get(instance),
-         do: "#{project_path(instance, slug)}?tab=handover&step=#{step}",
-         else: (_older_or_away -> nil)
+    if not down?(peer) and acts?(peer),
+      do: "#{project_path(instance, slug)}?tab=handover&step=#{step}"
   end
 
   def handover_path(_instance, _no_project, _step), do: nil
 
   # Whether the owner can edit wake triggers and cancel flows there from here.
-  defp owner_edits?(%{snapshot: %{"capabilities" => %{"owner_edits" => true}}} = peer),
-    do: not down?(peer)
-
-  defp owner_edits?(_peer), do: false
-
-  defp home_actions?(%{snapshot: %{"capabilities" => %{"home_actions" => true}}}), do: true
-  defp home_actions?(_peer), do: false
+  defp owner_edits?(peer), do: acts?(peer) and not down?(peer)
 
   defp with_snapshot(peers),
     do: for(%{enabled: true, snapshot: %{} = snapshot} = peer <- peers, do: {peer, snapshot})
@@ -674,15 +638,15 @@ defmodule Ontic.Fleet.Remote do
             down: down?(peer),
             domain: domain(peer, item),
             mcpd?: mcpd_cards?(peer),
-            home_actions?: home_actions?(peer),
+            home_actions?: acts?(peer),
             reads_only?: Store.reads_only?(peer),
-            clears?: match?(%{"capabilities" => %{"clear_stale" => true}}, peer.snapshot),
-            raises?: match?(%{"capabilities" => %{"raise_limit" => true}}, peer.snapshot),
-            flags?: match?(%{"capabilities" => %{"flags" => true}}, peer.snapshot),
-            own_words?: own_words?(peer),
-            asks?: card_asks?(peer),
-            draft_asks?: match?(%{"capabilities" => %{"draft_asks" => true}}, peer.snapshot),
-            snoozes?: match?(%{"capabilities" => %{"snooze" => true}}, peer.snapshot),
+            clears?: acts?(peer),
+            raises?: acts?(peer),
+            flags?: acts?(peer),
+            own_words?: acts?(peer),
+            asks?: acts?(peer),
+            draft_asks?: acts?(peer),
+            snoozes?: acts?(peer),
             meta: meta(kind, item["detail"]),
             high?: kind == :card and action == nil,
             blind?: blind?,
@@ -1129,7 +1093,7 @@ defmodule Ontic.Fleet.Remote do
         pinned: agent["pinned"] == true,
         pinned_at: if(agent["pinned"] == true, do: time(agent["pinned_at"])),
         pins?: pins?(peer, agent),
-        acts?: row_acts?(peer),
+        acts?: acts?(peer),
         shared?: agent["shared"] == true,
         opened?: false,
         project: present(agent["project_name"]),
@@ -1149,7 +1113,7 @@ defmodule Ontic.Fleet.Remote do
         path: thread_path(peer.name, slug)
       }
       |> Map.put(:helpers, helpers(peer, agent))
-      |> Map.merge(tree(agent, get_in(snapshot, ["capabilities", "thread_tree"]) == true))
+      |> Map.merge(tree(agent, current?(peer)))
     end
   end
 
@@ -1496,8 +1460,8 @@ defmodule Ontic.Fleet.Remote do
         watch: watches[ref],
         board: present(worker["board"]),
         diff?: worker["diff"] == true,
-        card?: get_in(snapshot, ["capabilities", "worker_card"]) == true,
-        peek?: get_in(snapshot, ["capabilities", "worker_peek"]) == true,
+        card?: current?(peer),
+        peek?: current?(peer),
         cap: get_in(snapshot, ["capabilities", "worker_cap"]),
         last_action: worker["last_action"],
         project: worker["project"],
@@ -2797,10 +2761,10 @@ defmodule Ontic.Fleet.Remote do
     peer = Store.get(instance)
 
     cond do
-      older != nil and not own_words?(peer) ->
+      older != nil and not acts?(peer) ->
         with {:ok, "decided"} <- post_decision(instance, target, older), do: {:ok, "older"}
 
-      dropped?(kind, opts) and not approval_notes?(peer) ->
+      dropped?(kind, opts) and not acts?(peer) ->
         with {:ok, "decided"} <- post_decision(instance, target, Keyword.delete(opts, :note)),
              do: {:ok, note_after(instance, opts)}
 
@@ -3644,9 +3608,10 @@ defmodule Ontic.Fleet.Remote do
   defp away_rows(peer, snapshot, rows) do
     back = for %{"slug" => slug} <- List.wrap(snapshot["agents"]), into: MapSet.new(), do: slug
     tucks = for %{"slug" => slug} = row <- rows, into: %{}, do: {slug, row}
-    capabilities = Map.get(snapshot, "capabilities", %{})
+    # What says how new the machine is goes along.
+    kept = snapshot |> Map.take(["capabilities", "protocol_version"]) |> Map.put("agents", rows)
 
-    for item <- agents([%{peer | snapshot: %{"capabilities" => capabilities, "agents" => rows}}]),
+    for item <- agents([%{peer | snapshot: kept}]),
         item.slug not in back,
         tuck = atom(tucks[item.slug]["tuck"], [:settled, :snoozed]) do
       Map.merge(item, %{

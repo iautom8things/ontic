@@ -317,7 +317,7 @@ defmodule OnticWeb.PageSnap do
   defp words_only(snap) do
     with "peer:" <> address <- goes_to(snap) do
       instance = hd(String.split(address, "/", parts: 2))
-      if !Remote.pictures?(Store.get(instance)), do: instance
+      if !Remote.current?(Store.get(instance)), do: instance
     else
       _here -> nil
     end

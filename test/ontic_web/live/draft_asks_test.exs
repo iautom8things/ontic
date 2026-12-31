@@ -169,7 +169,7 @@ defmodule OnticWeb.DraftAsksTest do
       :ok
     end
 
-    defp annex!(conn, capabilities) do
+    defp annex!(conn, more \\ %{}) do
       test = self()
 
       hold = %{
@@ -213,7 +213,7 @@ defmodule OnticWeb.DraftAsksTest do
       snapshot =
         FleetStub.snapshot()
         |> Map.merge(%{"waiting" => [item], "agents" => [agent]})
-        |> Map.update("capabilities", capabilities, &Map.merge(&1, capabilities))
+        |> Map.merge(more)
 
       # It was asked there before, and the draft had changed by then.
       asked = %{
@@ -249,7 +249,7 @@ defmodule OnticWeb.DraftAsksTest do
     end
 
     test "keeps the suggested text, and the tap saves it over there", c do
-      {view, card} = annex!(c.conn, %{"card_asks" => true, "draft_asks" => true})
+      {view, card} = annex!(c.conn)
       assert has_element?(view, ~s(#{card} textarea[placeholder="#{@field}"]))
       view |> element(card <> "-chat-ask-1-use", "Use this text") |> render_click()
       render_async(view)
@@ -258,15 +258,8 @@ defmodule OnticWeb.DraftAsksTest do
                        %{"base" => 0, "texts" => %{"body" => "It ships Friday."}}}
     end
 
-    test "on an older Ontic is asked, and offers no change", c do
-      {view, card} = annex!(c.conn, %{"card_asks" => true})
-      refute has_element?(view, ~s(#{card} textarea[placeholder="#{@field}"]))
-      assert has_element?(view, "#{card} [data-ask]", "Ask")
-      refute has_element?(view, card <> "-chat-ask-1-use")
-    end
-
-    test "that takes no questions keeps the note alone", c do
-      {view, card} = annex!(c.conn, %{})
+    test "on an older Ontic keeps the note alone", c do
+      {view, card} = annex!(c.conn, %{"protocol_version" => nil})
       assert has_element?(view, ~s(#{card} textarea[placeholder="Add a note"]))
       refute has_element?(view, "#{card} [data-ask]")
     end
