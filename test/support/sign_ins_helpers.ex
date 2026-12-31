@@ -62,14 +62,22 @@ defmodule Ontic.SignInsHelpers do
     }
   end
 
-  @doc "A login `name` of `program` on this machine, with its home."
+  @doc "One more login `name` of `program` on this machine, with its home."
   def login!(dir, program, name) do
     root = Path.join(dir, "registry")
     home = Path.join(dir, "#{program}-#{name}")
     registry = Path.join(root, "#{program}-profiles")
     Enum.each([home, registry], &File.mkdir_p!/1)
-    profiles = %{name => %{"config_dir" => home}}
-    File.write!(Path.join(registry, "config.json"), Jason.encode!(%{"profiles" => profiles}))
+    config = Path.join(registry, "config.json")
+
+    there =
+      case File.read(config) do
+        {:ok, text} -> Jason.decode!(text)["profiles"]
+        {:error, :enoent} -> %{}
+      end
+
+    profiles = Map.put(there, name, %{"config_dir" => home})
+    File.write!(config, Jason.encode!(%{"profiles" => profiles}))
     TestEnv.put(Ontic.Runtime.Profiles, root: root, check_installed: false)
     home
   end

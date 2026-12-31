@@ -52,12 +52,9 @@ defmodule OnticWeb.InstancesLive.SignInSheet do
     {:noreply, socket |> assign(name: name) |> step(params)}
   end
 
-  def handle_event("start", _params, %{assigns: %{program: program, profile: profile}} = socket) do
-    {program, profile} =
-      case socket.assigns.view do
-        %{sign_in: %{program: program, profile: profile}} -> {program, profile}
-        _none -> {program, profile}
-      end
+  # The login that the sheet shows, never that of another sign-in that ended just now.
+  def handle_event("start", _params, %{assigns: %{view: %{} = view} = assigns} = socket) do
+    %{program: program, profile: profile} = ours(view.sign_in, assigns) || assigns
 
     {:noreply, step(socket, %{"set" => "start", "program" => program, "profile" => profile})}
   end

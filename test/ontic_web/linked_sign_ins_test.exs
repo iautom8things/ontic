@@ -126,6 +126,31 @@ defmodule OnticWeb.LinkedSignInsTest do
     assert SignIns.current() == nil
   end
 
+  test "a sign-in that just ended does not take the place of another login", c do
+    other = c.name <> "b"
+    SignInsHelpers.login!(c.tmp_dir, :claude, other)
+
+    HostCatalog.put_for_test(%{
+      installed: %{claude: true, codex: true, antigravity: false, grok: false},
+      profiles: %{claude: [c.name, other]}
+    })
+
+    program = SignInsHelpers.put!(c.tmp_dir, :claude)
+    {:ok, %{id: id}} = SignIns.start(:claude, c.name)
+    SignInsHelpers.wait_for(:open)
+    :ok = SignIns.send_code(id, fn -> program.right end)
+    SignInsHelpers.wait_for(:done)
+
+    annex!()
+    view = open(c.conn, ~p"/instances/annex/settings")
+    press(view, "#linked-login-#{InstancesComponents.profile_key(:claude, other)}-sign-in")
+    assert has_element?(view, "#sign-in-who", "Profile #{other} on annex")
+    press(view, "#sign-in-start")
+    shows(view, "#sign-in-open")
+    assert has_element?(view, "#sign-in-who", "Profile #{other} on annex")
+    assert %{profile: ^other} = SignIns.current()
+  end
+
   test "what a login counts as is said once it is signed in", c do
     program = SignInsHelpers.put!(c.tmp_dir, :claude)
     {:ok, %{id: id}} = SignIns.start(:claude, c.name)
