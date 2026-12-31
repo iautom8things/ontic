@@ -88,16 +88,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Machines, Worker}
   alias OnticWeb.{DomainFocus, FlowView, ThreadGuard, WorkerComponents}
-
-  alias OnticWeb.Peer.{
-    LoadNews,
-    OperatorController,
-    PutAway,
-    Scope,
-    ScribeNote,
-    SnapshotCache,
-    SnapshotNews
-  }
+  alias OnticWeb.Peer.{LoadNews, OperatorController, PutAway, Scope, ScribeNote, SnapshotCache}
 
   @coalesce_ms 200
   @artifacts_ms 500
@@ -129,7 +120,7 @@ defmodule OnticWeb.Peer.ReadController do
   ## Snapshot
 
   def snapshot(conn, params) do
-    {hash, polls, still, _pages, parts} = conn |> whose(params) |> shared_build()
+    {hash, polls, still, _pages} = conn |> whose(params) |> shared_build()
     now = Map.put(load_json(), "at", DateTime.utc_now())
 
     # An older Ontic does not know the polls, so for it they are a change like any other.
@@ -144,13 +135,9 @@ defmodule OnticWeb.Peer.ReadController do
     conn = put_resp_header(conn, "etag", etag)
 
     # What moves by the second is no part of the tag, so an answer with no body says it.
-    if etag in get_req_header(conn, "if-none-match") and byte_size(said) <= @now_bytes do
-      SnapshotNews.read(conn.assigns[:peer_name], :same)
-      conn |> put_resp_header("x-ontic-now", said) |> send_resp(304, "")
-    else
-      SnapshotNews.read(conn.assigns[:peer_name], {parts, byte_size(still)})
-      conn |> put_resp_content_type("application/json") |> send_resp(200, whole(now, still))
-    end
+    if etag in get_req_header(conn, "if-none-match") and byte_size(said) <= @now_bytes,
+      do: conn |> put_resp_header("x-ontic-now", said) |> send_resp(304, ""),
+      else: conn |> put_resp_content_type("application/json") |> send_resp(200, whole(now, still))
   end
 
   # The build can be older than its answer, and what moves is as of now.
@@ -171,7 +158,7 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   defp built_page(whose, name) do
-    {_hash, _polls, _still, pages, _parts} = shared_build(whose)
+    {_hash, _polls, _still, pages} = shared_build(whose)
     with {_name, json} <- List.keyfind(pages, name, 0), do: json
   end
 
@@ -192,7 +179,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp shared_build({focus, key_focus, shared?, manages?, older?, _now} = whose) do
     SnapshotCache.fetch(whose, fn ->
-      {_hash, _polls, _still, pages, _parts} =
+      {_hash, _polls, _still, pages} =
         built =
         DateTime.utc_now()
         |> build_snapshot(focus, key_focus, shared?, manages?)
@@ -213,7 +200,7 @@ defmodule OnticWeb.Peer.ReadController do
 
     still = Map.drop(snapshot, Peer.moving())
     {polls, settled} = SnapshotPolls.split(still)
-    {digest(settled), polls, Jason.encode!(still), pages, SnapshotNews.parts(settled)}
+    {digest(settled), polls, Jason.encode!(still), pages}
   end
 
   defp digest(term),
