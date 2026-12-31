@@ -34,6 +34,29 @@ defmodule Ontic.StampTest do
   end
 
   @tag spec: "ontic.web.shell.req.stamps"
+  test "a task has the clock of the process that started it, and a job the host's" do
+    clock = fn -> Stamp.preferences() end
+    beside = fn -> Task.await(Task.async(fn -> Task.await(Task.async(clock)) end)) end
+    host = beside.()
+    assert host == %{choice: nil, zone: nil, twelve?: true}
+
+    Stamp.configure(%{"browser_zone" => "Asia/Tokyo", "clock" => "24"})
+    assert %{zone: "Asia/Tokyo", twelve?: false} = beside.()
+
+    # The page can be gone before its read is done.
+    {gone, ref} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^ref, :process, ^gone, _why}
+
+    late =
+      Task.async(fn ->
+        Process.put(:"$callers", [gone])
+        clock.()
+      end)
+
+    assert Task.await(late) == host
+  end
+
+  @tag spec: "ontic.web.shell.req.stamps"
   test "deadlines, labels, sentence phrases and spans format consistently, on 12 hours unless they picked 24" do
     Stamp.configure(%{"zone" => "America/New_York", "clock" => nil})
     t = ~U[2026-12-07 22:59:59Z]

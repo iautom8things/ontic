@@ -219,7 +219,8 @@ defmodule Ontic.Fleet.Peer do
   defp open_request(name, kind) do
     with pid when is_pid(pid) <- whereis(name),
          %Req.Request{} = req <- GenServer.call(pid, {:request, kind}, to_timeout(second: 2)) do
-      {:ok, req}
+      # Here and not in the peer, which has no reader.
+      {:ok, Req.Request.put_headers(req, Ontic.Stamp.headers())}
     else
       _none -> {:error, :offline}
     end

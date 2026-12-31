@@ -17,7 +17,7 @@ defmodule Ontic.Fleet.Transport.Line do
   alias OnticWeb.Peer.LineRoutes
 
   @registry Ontic.Runtime.Registry
-  @forwarded ~w(accept if-none-match x-ontic-serves)
+  @forwarded ~w(accept if-none-match x-ontic-serves) ++ Ontic.Stamp.header_names()
   # An answer takes the way through the other machine's stream first, so a call may take longer
   # than over a tunnel. A live thread sends a heartbeat every 15 seconds.
   @receive_ms %{rpc: to_timeout(second: 5), stream: to_timeout(second: 45)}

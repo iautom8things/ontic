@@ -21,7 +21,6 @@ defmodule Ontic.Ontology.Timeline do
 
   alias Ontic.Ledger.Change
   alias Ontic.Ontology.Fact
-  alias Ontic.Ops.LocalZone
   alias Ontic.Projects.Project
   alias Ontic.{Agents, Ontology, Projects, Repo}
   alias Ontic.Sessions.Session
@@ -409,7 +408,7 @@ defmodule Ontic.Ontology.Timeline do
   defp actor(_change, _agents), do: {:system, "Ontic"}
 
   @doc """
-  `entries` in time order, newest first, under their months in this machine's time zone, with the
+  `entries` in time order, newest first, under their months on the reader's clock, with the
   marker at `visit`.
   """
   @spec decorate([map()], DateTime.t() | nil, boolean()) :: [map()]
@@ -434,7 +433,7 @@ defmodule Ontic.Ontology.Timeline do
         {[row], month}
 
       row, previous ->
-        local = DateTime.shift_zone!(row.at, LocalZone.name(), LocalZone)
+        local = Ontic.Stamp.local(row.at)
         month = {local.year, local.month}
         heading = %{kind: :month, at: local}
         {if(month == previous, do: [row], else: [heading, row]), month}

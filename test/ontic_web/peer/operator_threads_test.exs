@@ -49,8 +49,9 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     %{s: seeded, log: fake.log}
   end
 
-  defp call(key, method, path, params \\ %{}) do
-    build_conn()
+  defp call(key, method, path, params \\ %{}, headers \\ []) do
+    headers
+    |> Enum.reduce(build_conn(), fn {name, value}, conn -> put_req_header(conn, name, value) end)
     |> put_req_header("x-ontic-peer", "homebox")
     |> put_req_header("authorization", "Bearer " <> key)
     |> dispatch(OnticWeb.AgentEndpoint, method, path, params)
@@ -92,6 +93,31 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     after
       5_000 -> flunk("no #{name} event with #{text}")
     end
+  end
+
+  @tag spec: "ontic.web.shell.req.stamps"
+  test "the end of a turn reads in the reader's zone and hours, else on this machine's clock", %{
+    s: s
+  } do
+    at = ~U[2026-01-15 12:02:30.000000Z]
+    ended = %{status: :ended, end_reason: :crashed, started_at: at, ended_at: at}
+    session!(s.pm, Map.put(ended, :harness, :claude))
+
+    read = fn headers ->
+      conn = call("operator-key", :get, @threads <> "triage-pm", %{}, headers)
+      json_response(conn, 200)["ended"]["title"]
+    end
+
+    assert read.([{"x-ontic-zone", "America/New_York"}, {"x-ontic-clock", "12"}]) =~
+             "at 7:02\u00A0AM"
+
+    # One process answers the requests of a connection, so none keeps the clock of the one before.
+    own = read.([])
+    Ontic.Stamp.configure(%{})
+    assert own =~ Ontic.Stamp.clock(at)
+
+    assert read.([{"x-ontic-zone", "Europe/Paris"}, {"x-ontic-clock", "24"}]) =~ "at 13:02"
+    assert read.([{"x-ontic-zone", "Nowhere/Else"}, {"x-ontic-clock", "x"}]) == own
   end
 
   @tag spec: "ontic.web.threads.req.linked_states"

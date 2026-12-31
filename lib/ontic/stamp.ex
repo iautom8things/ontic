@@ -16,6 +16,8 @@ defmodule Ontic.Stamp do
   # No line breaks between the time and its AM or PM.
   @twelve "%-I:%M\u00A0%p"
 
+  @host %{choice: nil, zone: nil, twelve?: true}
+
   # Each LiveView owns its display clock. Jobs keep the host clock.
   def configure(params) do
     choice = zone(params["zone"])
@@ -23,7 +25,57 @@ defmodule Ontic.Stamp do
     Process.put(__MODULE__, %{choice: choice, zone: current, twelve?: params["clock"] != "24"})
   end
 
-  def preferences, do: Process.get(__MODULE__, %{choice: nil, zone: nil, twelve?: true})
+  @doc """
+  The display clock of this process. A task takes the one of the process that started it, so what
+  a page reads beside itself has the times of the page.
+  """
+  @spec preferences() :: %{choice: String.t() | nil, zone: String.t() | nil, twelve?: boolean()}
+  def preferences do
+    with nil <- Process.get(__MODULE__) do
+      preferences = Enum.find_value(Process.get(:"$callers", []), @host, &of/1)
+      Process.put(__MODULE__, preferences)
+      preferences
+    end
+  end
+
+  defp of(pid) do
+    case :erlang.process_info(pid, {:dictionary, __MODULE__}) do
+      {_key, %{} = preferences} -> preferences
+      _none_or_gone -> nil
+    end
+  end
+
+  @zone_header "x-ontic-zone"
+  @clock_header "x-ontic-clock"
+
+  @doc "The names of the headers that `headers/0` gives."
+  @spec header_names() :: [String.t()]
+  def header_names, do: [@zone_header, @clock_header]
+
+  @doc """
+  The headers that tell a linked machine the reader's clock, for the sentences with a time that it
+  answers. None without a reader, as from a job, and then that machine keeps its own clock.
+  """
+  @spec headers() :: [{String.t(), String.t()}]
+  def headers do
+    case preferences() do
+      %{zone: nil, twelve?: true} -> []
+      %{zone: nil} -> [{@clock_header, "24"}]
+      %{zone: zone, twelve?: true} -> [{@zone_header, zone}, {@clock_header, "12"}]
+      %{zone: zone} -> [{@zone_header, zone}, {@clock_header, "24"}]
+    end
+  end
+
+  @doc """
+  Takes the reader's clock from the `headers` of a request, or this machine's when they name none:
+  the process of a connection answers one request after another.
+  """
+  @spec from_headers([{String.t(), String.t()}]) :: :ok
+  def from_headers(headers) do
+    headers = Map.new(headers)
+    configure(%{"zone" => headers[@zone_header], "clock" => headers[@clock_header]})
+    :ok
+  end
 
   def zone(name) when is_binary(name) and byte_size(name) in 1..100 do
     if match?({:ok, _}, DateTime.shift_zone(DateTime.utc_now(), name, Tz.TimeZoneDatabase)),

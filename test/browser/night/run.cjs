@@ -3399,6 +3399,27 @@ const checks = [
     await page.locator("#peer-sheet-close").tap()
     await sheet.waitFor({state: "hidden"})
   }},
+  {name: "what a linked machine says of a time reads in the zone of the browser", async run({page, other, open}) {
+    await other({stuck: "Boiler test in the cellar"})
+    await open("Boiler test in the cellar")
+    const state = await page.context().storageState()
+    // The end of the turn comes as a sentence from the other machine, and each clock is minutes of a day.
+    const read = async (timezoneId, clock) => {
+      const context = await page.context().browser().newContext({viewport: {width: 1440, height: 900}, storageState: state, timezoneId})
+      try {
+        const tab = await context.newPage()
+        tab.setDefaultTimeout(8000)
+        await tab.goto(page.url())
+        const line = tab.getByText(/exited mid-turn .*\d:\d\d/).first()
+        await line.waitFor()
+        await tab.screenshot({path: path.join(proof, "linked-time-" + clock + ".png")})
+        const [, h, m, half] = (await line.innerText()).match(/(\d+):(\d\d)\s([AP]M)/)
+        return (h % 12 + (half === "PM" ? 12 : 0)) * 60 + Number(m)
+      } finally { await context.close() }
+    }
+    const london = await read("Etc/UTC", "utc"), tokyo = await read("Asia/Tokyo", "tokyo")
+    must((tokyo - london + 1440) % 1440 === 9 * 60, "Tokyo reads " + tokyo + " where UTC reads " + london)
+  }},
   {name: "a waiting row shows its machine and its state whole", async run({other, page, go}) {
     await other({ask: "Restore test of the backup", question: "Which copy first?"})
     await go("/")
