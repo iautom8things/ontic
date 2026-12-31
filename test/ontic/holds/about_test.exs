@@ -19,6 +19,14 @@ defmodule Ontic.Holds.AboutTest do
       end
     end
 
+    def history(%{"id" => "path", "path" => path}) do
+      input = %{"kind" => "html", "spec" => %{"title" => "Page", "path" => path}}
+      sha256 = Base.encode16(:crypto.hash(:sha256, File.read!(path)), case: :lower)
+      tool = tool("c-3", input, "p-dddddddddddddddd", %{source: %{path: path, sha256: sha256}})
+      at = DateTime.to_iso8601(DateTime.utc_now())
+      {:ok, [%{role: :assistant, message_id: "m-2", text: "", at: at, tools: [tool]}]}
+    end
+
     def history(_pointer) do
       chart = %{
         "mark" => "bar",
@@ -41,12 +49,12 @@ defmodule Ontic.Holds.AboutTest do
       {:ok, [%{role: :assistant, message_id: "m-1", text: "", at: at, tools: tools}]}
     end
 
-    defp tool(id, input, ref),
+    defp tool(id, input, ref, more \\ %{}),
       do: %{
         call_id: id,
         name: "mcp__ontic__thread_show_part",
         input: input,
-        output: Jason.encode!(%{part_ref: ref})
+        output: Jason.encode!(Map.put(more, :part_ref, ref))
       }
   end
 
@@ -233,6 +241,14 @@ defmodule Ontic.Holds.AboutTest do
 
     for item <- items,
         do: assert(item["why"] == "it is personal, and this thread is for work")
+
+    # Nor a widget that the thread showed from such a file.
+    for {path, copied} <- [{Path.join(cwd, "plan.html"), true}, {List.last(links), false}] do
+      pointer = %{"id" => "path", "path" => path}
+      login = %{harness: :claude, cwd: cwd, domain: :work, pointer: pointer}
+      {[item], _missing} = About.attach(ToolsHelpers.session!(pm, login), ["p-dddddddddddddddd"])
+      if copied, do: assert(item["kind"] == "html"), else: assert(item["why"] =~ "it is personal")
+    end
 
     # What came to this very thread is its own.
     File.write!(temp, "# Mine")

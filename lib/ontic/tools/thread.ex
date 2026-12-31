@@ -327,13 +327,17 @@ defmodule Ontic.Tools.Thread do
     end
   end
 
-  @doc "Copies an image from a session path using the same secret rule as show_file."
+  @doc """
+  Copies an image from a session path using the same secret rule as show_file. A work thread
+  copies nothing personal (`Ontic.Messages.Files.closed?/2`).
+  """
   def image(session, given) do
     with true <- is_binary(given) and given != "",
          path when is_binary(path) <- resolve(given, workdir(session)),
          :ok <- not_secret(path),
          {:ok, real} <- real(path),
          :ok <- not_secret(real),
+         false <- Messages.Files.closed?(session, path),
          {:ok, _stat} <- stat(real),
          {:ok, bytes} <- picture(real),
          {:ok, ref} <- Attachments.put(Attachments.scope(session), bytes, Path.basename(path)) do
@@ -341,6 +345,9 @@ defmodule Ontic.Tools.Thread do
     else
       {:error, reason} ->
         {:error, if(is_binary(reason), do: reason, else: Attachments.message(reason))}
+
+      true ->
+        {:error, "it is personal, and this session works in work."}
 
       _ ->
         {:error, "Give the path to an image."}
