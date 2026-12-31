@@ -364,19 +364,22 @@ defmodule Ontic.Events.SlackTest do
   @tag spec: "ontic.events.slack_direct"
   test "turned off nothing more comes and what waits goes, and on again it starts silent", ctx do
     slack = &put!(messages: %{"D0SAMROBIN" => &1}, direct: ["D0SAMROBIN"])
+    # Each message has one time, however long the test takes. They lie ahead, so that no read of
+    # this test begins after one.
+    [first, meanwhile, last] = for minutes <- [10, 11, 20], do: message(from_now(minutes * 60))
     slack.([])
     :ok = Events.include_direct(ctx.source.id, true)
     {:ok, all} = Events.subscribe(ctx.target, :owner, wish(@direct))
     :ok = Events.read(all.source_id)
-    slack.([message(from_now(2))])
+    slack.([first])
     :ok = Events.read(all.source_id)
-    assert [_one] = heard(all)
+    assert [_first] = heard(all)
     assert [%{status: :waiting}] = Repo.all(Ontic.Events.Delivery)
 
     :ok = Events.include_direct(ctx.source.id, false)
     assert [%{status: :dropped}] = Repo.all(Ontic.Events.Delivery)
     asked("conversations_history")
-    slack.([message(from_now(1)), message(from_now(2))])
+    slack.([meanwhile, first])
     :ok = Events.read(all.source_id)
     assert asked("conversations_history") == []
     assert Repo.reload!(all).status == :starting
@@ -384,10 +387,10 @@ defmodule Ontic.Events.SlackTest do
     :ok = Events.include_direct(ctx.source.id, true)
     :ok = Events.read(all.source_id)
     assert Repo.reload!(all).status == :active
-    assert [_one] = heard(all)
-    slack.([message(from_now(120)), message(from_now(1)), message(from_now(2))])
+    assert [_first] = heard(all)
+    slack.([last, meanwhile, first])
     :ok = Events.read(all.source_id)
-    assert [_one, _new] = heard(all)
+    assert [first, last] == for({_kind, seconds} <- heard(all), do: message(at(seconds)))
   end
 
   @tag spec: "ontic.events.slack"
