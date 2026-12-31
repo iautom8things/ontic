@@ -77,7 +77,8 @@ defmodule OnticWeb.ProjectLive do
     SetUp,
     Tabs,
     Timeline,
-    Truth
+    Truth,
+    WorktreesThere
   }
 
   alias OnticWeb.ProjectLive.Backfill, as: BackfillTab
@@ -3303,8 +3304,22 @@ defmodule OnticWeb.ProjectLive do
   def handle_info(
         :fleet_refreshed,
         %{assigns: %{live_action: :show, project: project}} = socket
-      ),
-      do: {:noreply, put_peers(socket, project)}
+      ) do
+    if socket.assigns.tab == "worktrees", do: WorktreesThere.news(WorktreesThere.places(project))
+    {:noreply, put_peers(socket, project)}
+  end
+
+  # A section of the Worktrees tab asked for this itself.
+  def handle_info(
+        {:read_linked_worktrees, name, kind},
+        %{assigns: %{live_action: :show}} = socket
+      ) do
+    if socket.assigns.tab == "worktrees", do: WorktreesThere.read_again(name, kind)
+    {:noreply, socket}
+  end
+
+  def handle_info({:worktrees_there, kind, words}, socket) when kind in ["info", "error"],
+    do: {:noreply, put_flash(socket, String.to_existing_atom(kind), words)}
 
   def handle_info(
         {:fact_sync, machine},
@@ -4473,13 +4488,15 @@ defmodule OnticWeb.ProjectLive do
             <OnticWeb.ProjectLive.Tickets.tab bwt={@bwt} project={@project} />
             <OnticWeb.ProjectLive.BoardsThere.tab there={@boards_there} />
           <% @tab == "worktrees" -> %>
-            <.not_listed
-              id="project-worktrees-not-listed"
-              what="Worktrees"
-              machines={@linked_work.machines}
-              class="mb-3"
-            />
             <OnticWeb.ProjectLive.Worktrees.tab wt={@wt} project={@project} lead={@lead} />
+            <.live_component
+              :for={{name, slug} <- WorktreesThere.places(@project)}
+              module={WorktreesThere}
+              id={"worktrees-there-" <> name}
+              instance={name}
+              slug={slug}
+              lead={Enum.find(@peer_leads, &(&1.instance == name))}
+            />
           <% @tab == "accounts" -> %>
             <OnticWeb.ProjectLive.People.tab ppl={@ppl} project={@project} />
           <% @tab == "backfill" -> %>

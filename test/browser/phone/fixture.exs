@@ -103,6 +103,7 @@ defmodule Ontic.PhoneProbes do
       "seed-ask-there" => &seed_wave50/0,
       "seed-linked-sessions" => &seed_wave47/0,
       "seed-answered-there" => &seed_wave52/0,
+      "seed-worktrees-there" => &seed_wave51/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -2092,6 +2093,61 @@ defmodule Ontic.PhoneProbes do
   end
 
   # A thread of sparebox in a project there, with a session, and an agent's own chat.
+  # The worktrees that sparebox has for Cedar, as `OnticWeb.LinkedWorktrees` sends them.
+  defp seed_wave51 do
+    seed_wave44()
+
+    Store.update(
+      "sparebox",
+      &put_in(&1, [:snapshot, "capabilities", "project_worktrees"], true)
+    )
+
+    changed("sparebox")
+  end
+
+  defp cedar_worktrees do
+    tree = %{
+      "sha" => "3f9c2ab",
+      "main" => false,
+      "locked" => false,
+      "live" => false,
+      "removable" => true,
+      "status" => %{"dirty" => 0, "ahead" => 0, "behind" => 0},
+      "threads" => [],
+      "workers" => [],
+      "prs" => []
+    }
+
+    main = %{"id" => "tree-main", "name" => "quay", "folder" => "quay", "branch" => "main"}
+
+    crane = %{
+      "id" => "tree-crane",
+      "name" => "quay-crane-rota",
+      "folder" => "quay-crane-rota",
+      "branch" => "feat/crane-rota",
+      "live" => true,
+      "status" => %{"dirty" => 3, "ahead" => 2, "behind" => 1},
+      "threads" => [%{"id" => "crane-thread", "title" => "Crane rota", "harness" => "claude"}]
+    }
+
+    rope = %{
+      "id" => "tree-rope",
+      "name" => "quay-rope-order",
+      "folder" => "quay-rope-order",
+      "branch" => "fix/rope-order"
+    }
+
+    %{
+      "repo" => true,
+      "worktrees" => [
+        Map.merge(tree, Map.merge(main, %{"main" => true, "removable" => false})),
+        Map.merge(tree, crane),
+        Map.merge(tree, rope)
+      ],
+      "pending" => []
+    }
+  end
+
   defp seed_wave45 do
     ago = &(DateTime.utc_now() |> DateTime.add(-&1, :minute) |> DateTime.to_iso8601())
 
@@ -3152,6 +3208,14 @@ defmodule Ontic.PhoneProbes do
       %{path_info: ["peer", "v1", "operator", "threads", pm, "send"]} = conn
       when pm in ~w(cedar-pm harbor-pm) ->
         Req.Test.json(conn, %{"state" => "queued"})
+
+      %{method: "GET", request_path: "/peer/v1/operator/projects/cedar/worktrees"} = conn ->
+        Req.Test.json(conn, cedar_worktrees())
+
+      %{method: "POST", request_path: "/peer/v1/operator/projects/cedar/worktrees"} = conn ->
+        Req.Test.json(conn, %{
+          "refused" => "quay-rope-order holds changes that no commit has."
+        })
 
       %{request_path: "/peer/v1/projects/cedar"} = conn ->
         board = %{"slug" => "quay", "name" => "quay", "domain" => "work"}

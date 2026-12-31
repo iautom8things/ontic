@@ -248,6 +248,9 @@ defmodule OnticWeb.ProjectLive.Worktrees do
     default: nil,
     doc: "the linked machine that has them (OnticWeb.ProjectLive.LinkedWorktrees)"
 
+  attr :at, :string, default: "", doc: "stands before each id, beside the tab of another machine"
+  attr :target, :any, default: nil, doc: "the component that takes the taps, for the page nil"
+
   def tab(assigns) do
     assigns =
       assign(assigns,
@@ -257,32 +260,38 @@ defmodule OnticWeb.ProjectLive.Worktrees do
 
     ~H"""
     <section
-      id="worktrees"
+      id={@at <> "worktrees"}
       aria-labelledby="tab-worktrees"
       class="grid max-w-(--o-layout-column) grid-cols-1 gap-6"
     >
       <p
         :if={@wt.state == :loading}
-        id="worktrees-loading"
+        id={@at <> "worktrees-loading"}
         class="flex items-center gap-2 px-1 text-body-sm text-graphite"
       >
         <.spinner size="sm" /> Reading worktrees
       </p>
 
-      <.empty_state :if={@wt.state == :no_repo} id="worktrees-no-repo" icon="hero-code-bracket">
+      <.empty_state
+        :if={@wt.state == :no_repo}
+        id={@at <> "worktrees-no-repo"}
+        icon="hero-code-bracket"
+      >
         This project has no git repo in its domain yet. Track its repo from Projects, and its worktrees show here.
       </.empty_state>
 
       <%= if @wt.state == :ok do %>
-        <ul id="worktrees-list" class="grid grid-cols-1 divide-y divide-line">
+        <ul id={@at <> "worktrees-list"} class="grid grid-cols-1 divide-y divide-line">
           <li
             :for={row <- @wt.rows}
-            id={"worktree-" <> slug(row.entry)}
+            id={@at <> "worktree-" <> slug(row.entry)}
             data-path={row.entry.path}
             class="grid grid-cols-1 gap-2 py-3"
           >
             <.worktree_row
               row={row}
+              at={@at}
+              target={@target}
               repo={@wt[:repo]}
               instance={@instance}
               busy={@busy}
@@ -294,8 +303,8 @@ defmodule OnticWeb.ProjectLive.Worktrees do
           </li>
         </ul>
 
-        <ul :if={@wt.pending != []} id="worktrees-pending" class="grid grid-cols-1 gap-2">
-          <li :for={thread <- @wt.pending} id={"worktree-pending-" <> thread.id}>
+        <ul :if={@wt.pending != []} id={@at <> "worktrees-pending"} class="grid grid-cols-1 gap-2">
+          <li :for={thread <- @wt.pending} id={@at <> "worktree-pending-" <> thread.id}>
             <p
               :if={thread.worktree_state == :pending}
               class="flex min-h-(--o-hit) items-center gap-2 text-body-sm text-ink-2"
@@ -305,7 +314,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
             </p>
             <.failure
               :if={thread.worktree_state == :failed}
-              id={"worktree-failed-" <> thread.id}
+              id={@at <> "worktree-failed-" <> thread.id}
               failure={if @instance, do: %{}, else: failure(thread, @project)}
               linked={@instance != nil}
             >
@@ -315,10 +324,11 @@ defmodule OnticWeb.ProjectLive.Worktrees do
               {thread.worktree_error}
               <:retry>
                 <.button
-                  id={"worktree-archive-" <> thread.id}
+                  id={@at <> "worktree-archive-" <> thread.id}
                   type="button"
                   size="sm"
                   phx-click="wt-archive"
+                  phx-target={@target}
                   phx-value-thread={thread.id}
                   disabled={@busy}
                 >
@@ -331,26 +341,28 @@ defmodule OnticWeb.ProjectLive.Worktrees do
 
         <.form
           for={@wt.form}
-          id="worktree-new"
+          id={@at <> "worktree-new"}
           phx-change="wt-validate"
           phx-submit="wt-new"
+          phx-target={@target}
           class="grid grid-cols-1 gap-3 rounded-xl border border-line p-4"
         >
           <h2 class="text-body-sm font-semibold text-ink">New worktree</h2>
           <.input
             field={@wt.form[:branch]}
+            id={@at <> "worktree_branch"}
             label="Branch"
             placeholder="feat/my-change"
             autocomplete="off"
             required
           />
-          <.refusal :if={@wt.error} id="worktree-new-refused">{@wt.error}</.refusal>
+          <.refusal :if={@wt.error} id={@at <> "worktree-new-refused"}>{@wt.error}</.refusal>
           <p class="text-meta text-graphite">
             Ontic opens the branch, or makes it when it is new, and starts a thread in it.
           </p>
           <div>
             <.button
-              id="worktree-new-submit"
+              id={@at <> "worktree-new-submit"}
               type="submit"
               phx-disable-with="Setting up"
               disabled={@busy}
@@ -365,6 +377,8 @@ defmodule OnticWeb.ProjectLive.Worktrees do
   end
 
   attr :row, :map, required: true
+  attr :at, :string, required: true
+  attr :target, :any, required: true
   attr :repo, :string, required: true, doc: "nil for a linked machine, which sends the folder"
   attr :instance, :string, required: true
   attr :busy, :boolean, required: true
@@ -379,21 +393,21 @@ defmodule OnticWeb.ProjectLive.Worktrees do
     ~H"""
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
       <WorktreeComponents.badge
-        id={"worktree-name-" <> @id}
+        id={@at <> "worktree-name-" <> @id}
         name={@entry.branch || @entry.sha || @entry.name}
         size="body"
       />
       <.lamp :if={@entry.primary?} variant={:text}>Main checkout</.lamp>
-      <.lamp :if={@entry.branch == nil} id={"worktree-detached-" <> @id} variant={:text}>
+      <.lamp :if={@entry.branch == nil} id={@at <> "worktree-detached-" <> @id} variant={:text}>
         Detached
       </.lamp>
-      <.lamp :if={@entry.locked?} id={"worktree-locked-" <> @id} variant={:text}>Locked</.lamp>
-      <.pr_chip :for={pr <- @row.prs} pr={pr} />
+      <.lamp :if={@entry.locked?} id={@at <> "worktree-locked-" <> @id} variant={:text}>Locked</.lamp>
+      <.pr_chip :for={pr <- @row.prs} pr={pr} at={@at} />
     </div>
     <p class="font-mono text-meta wrap-anywhere text-graphite">
       {@entry[:folder] || relative(@entry.path, @repo)}
     </p>
-    <p id={"worktree-status-" <> @id} class="min-h-5 text-meta text-ink-2">
+    <p id={@at <> "worktree-status-" <> @id} class="min-h-5 text-meta text-ink-2">
       {status_text(@status)}
     </p>
 
@@ -401,7 +415,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
       <li :for={thread <- @row.threads}>
         <.link
           navigate={chat(@instance, thread.id)}
-          id={"worktree-thread-" <> thread.id}
+          id={@at <> "worktree-thread-" <> thread.id}
           class="flex min-h-(--o-hit) items-center gap-2.5 rounded-md px-2 py-1.5 text-body-sm text-ink hover:bg-hover"
         >
           <.agent_mark :if={@mark} mark={@mark} size={24} />
@@ -414,7 +428,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
       <li :for={worker <- @row.workers}>
         <.link
           navigate={chat(@instance, worker.ticket_ref)}
-          id={"worktree-worker-" <> worker.ticket_ref}
+          id={@at <> "worktree-worker-" <> worker.ticket_ref}
           class="flex min-h-(--o-hit) items-center gap-2.5 rounded-md px-2 py-1.5 text-body-sm text-ink hover:bg-hover"
         >
           <.agent_mark mark={worker_mark(worker)} size={24} />
@@ -428,10 +442,11 @@ defmodule OnticWeb.ProjectLive.Worktrees do
 
     <div class="flex flex-wrap items-center gap-2">
       <.button
-        id={"worktree-new-thread-" <> @id}
+        id={@at <> "worktree-new-thread-" <> @id}
         type="button"
         size="sm"
         phx-click="wt-thread"
+        phx-target={@target}
         phx-value-path={@entry.path}
         disabled={@busy}
       >
@@ -439,11 +454,12 @@ defmodule OnticWeb.ProjectLive.Worktrees do
       </.button>
       <.button
         :if={Map.get(@row, :removable?, not @entry.primary?)}
-        id={"worktree-remove-" <> @id}
+        id={@at <> "worktree-remove-" <> @id}
         type="button"
         size="sm"
         intent={:tertiary}
         phx-click="wt-remove"
+        phx-target={@target}
         phx-value-path={@entry.path}
         phx-value-end={@row.live? && "true"}
         disabled={@busy}
@@ -452,15 +468,16 @@ defmodule OnticWeb.ProjectLive.Worktrees do
         {if @row.live?, do: "End session and remove", else: "Remove worktree"}
       </.button>
     </div>
-    <.refusal :if={@refused} id={"worktree-refused-" <> @id}>
+    <.refusal :if={@refused} id={@at <> "worktree-refused-" <> @id}>
       {@refused}
       <span class="mt-2 block">
         <.button
-          id={"worktree-force-" <> @id}
+          id={@at <> "worktree-force-" <> @id}
           type="button"
           size="sm"
           intent={:irreversible}
           phx-click="wt-remove"
+          phx-target={@target}
           phx-value-path={@entry.path}
           phx-value-force="true"
           disabled={@busy}
@@ -473,6 +490,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
   end
 
   attr :pr, :map, required: true
+  attr :at, :string, required: true
 
   defp pr_chip(assigns) do
     ~H"""
@@ -480,7 +498,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
       href={"https://github.com/#{@pr.repo_slug}/pull/#{@pr.pr_number}"}
       target="_blank"
       rel="noopener"
-      id={"worktree-pr-#{@pr.id}"}
+      id={@at <> "worktree-pr-#{@pr.id}"}
       class="inline-flex min-h-(--o-control-sm) items-center gap-1.5 rounded-md px-1.5 text-meta text-ink-2 hover:bg-hover hover:text-ink"
     >
       PR {@pr.pr_number}
