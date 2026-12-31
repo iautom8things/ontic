@@ -288,6 +288,7 @@ defmodule OnticWeb.AgentRouter do
 
     get "/", SchedulesController, :index, log: false
     get "/choices", SchedulesController, :choices, log: false
+    get "/test", SchedulesController, :test, log: false
     get "/routines/:id", SchedulesController, :routine, log: false
     get "/commands/:id", SchedulesController, :command, log: false
     post "/", SchedulesController, :act, log: false

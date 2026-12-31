@@ -5,6 +5,7 @@ defmodule OnticWeb.LinkedSchedulesTest do
   @moduletag :web_pages
   @moduletag spec: "ontic.web.shell.req.linked_schedules"
 
+  import Phoenix.LiveView, only: [send_update: 3]
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [eventually: 2]
 
@@ -110,6 +111,19 @@ defmodule OnticWeb.LinkedSchedulesTest do
     "checks_since" => "2026-12-09T08:00:00.000000Z"
   }
 
+  # What a machine tells of the test of a draft. One with an outcome is over.
+  defp tested(more \\ %{}) do
+    at = DateTime.utc_now()
+    run = Map.merge(%{id: @run, trigger: "test", pid: 7, started_at: at, inserted_at: at}, more)
+    run = if run[:outcome], do: Map.put(run, :finished_at, DateTime.add(at, 12)), else: run
+
+    %{
+      "test" => "pass-1",
+      "run" => run,
+      "log" => %{text: "Compiling 4 files", more: false, cut: false, bytes: 17, at: at}
+    }
+  end
+
   defp annex!(capabilities, reply \\ {200, %{"done" => true}}, leads \\ [], why_not \\ nil) do
     test = self()
     snapshot = %{"capabilities" => capabilities, "pr_watches" => [@pr], "leads" => leads}
@@ -135,8 +149,13 @@ defmodule OnticWeb.LinkedSchedulesTest do
           agents: [agent, private],
           default: @thread,
           why_not: why_not,
-          both_domains: false
+          both_domains: false,
+          tests: capabilities["tests"] != false
         })
+
+      %{method: "GET", request_path: "/peer/v1/operator/schedules/test"} = conn ->
+        send(test, {:looked, Plug.Conn.fetch_query_params(conn).query_params})
+        Req.Test.json(conn, tested(%{outcome: "ok", exit_code: 0, result: "1 test is slow"}))
 
       %{method: "POST"} = conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
@@ -286,6 +305,95 @@ defmodule OnticWeb.LinkedSchedulesTest do
       assert %{"name" => "Water", "prompt" => "Water it.", "agent_id" => @thread} = attrs
       settle(view)
       assert Ontic.Schedules.list() == []
+    end
+
+    defp new_command(view, fields) do
+      view |> element("#schedule-new") |> render_click()
+      view |> element("#schedule-kind-command") |> render_click()
+      change = &(view |> element("#command-form") |> render_change(%{"command" => &1}))
+      change.(%{"machine" => "annex"})
+      render_async(view)
+      change.(Map.merge(%{"machine" => "annex"}, fields))
+    end
+
+    test "Test sends the draft of a command there, shows how it went, and Save keeps the test",
+         %{conn: conn} do
+      annex!(@edits, {200, Map.merge(tested(), elem(saves(%{}), 1))})
+      view = open(conn)
+      new_command(view, %{"script" => "make test", "name" => "Tests"})
+      assert has_element?(view, "#command-test", "on annex")
+
+      view |> element("#command-test-run") |> render_click()
+      assert_receive {:tapped, "/peer/v1/operator/schedules", sent}
+      assert %{"action" => "test", "kind" => "command", "id" => nil} = sent
+      assert %{"script" => "make test", "name" => "Make test"} = sent["attrs"]
+      render_async(view)
+      assert has_element?(view, "#command-test-state [data-lamp=live]", "Testing for")
+      assert has_element?(view, "#command-test-run[disabled]")
+      assert has_element?(view, "#command-test-log", "Compiling 4 files")
+      # The file is on that machine.
+      refute has_element?(view, "#command-test-log-copy-path")
+
+      # The form asks once a second. The test does not wait for it.
+      sheet = OnticWeb.CommandSheet
+      send_update(view.pid, sheet, id: sheet.id(), heard: {:look_there, "pass-1"})
+      render(view)
+      render_async(view)
+      assert_receive {:looked, %{"test" => "pass-1"}}
+      assert has_element?(view, "#command-test-state [data-lamp=done]", "It worked.")
+      assert has_element?(view, "#command-test-said", "1 test is slow")
+
+      view |> element("#command-form") |> render_submit(%{"command" => %{"name" => "Tests"}})
+      assert_receive {:tapped, _path, %{"action" => "save", "tests" => ["pass-1"]}}
+      settle(view)
+      assert Ontic.Repo.all(Ontic.CommandRoutines.Run) == []
+    end
+
+    test "closing the form stops a test that runs there", %{conn: conn} do
+      annex!(@edits, {200, tested()})
+      view = open(conn)
+      new_command(view, %{"script" => "sleep 600"})
+      view |> element("#command-test-run") |> render_click()
+      render_async(view)
+      assert_receive {:tapped, _path, %{"action" => "test"}}
+      view |> element("#command-cancel") |> render_click()
+      assert_receive {:tapped, _path, %{"action" => "stop_test", "test" => "pass-1"}}
+      refute has_element?(view, "#command-form")
+    end
+
+    test "a test that starts there after the form closed is stopped", %{conn: conn} do
+      annex!(@edits, late({200, tested()}))
+      view = open(conn)
+      new_command(view, %{"script" => "sleep 600"})
+      view |> element("#command-test-run") |> render_click()
+      assert has_element?(view, "#command-test", "Starting it on annex")
+      assert_receive {:tapped, _path, %{"action" => "test"}}
+      assert_receive {:waits, there}
+      view |> element("#command-cancel") |> render_click()
+      refute has_element?(view, "#command-form")
+
+      send(there, :answer)
+      assert_receive {:tapped, _path, %{"action" => "stop_test", "test" => "pass-1"}}, 1_000
+      assert_receive {:waits, there}
+      send(there, :answer)
+    end
+
+    test "what that machine refuses to test is said", %{conn: conn} do
+      annex!(@edits, {422, %{"error" => "That agent is not there any more."}})
+      view = open(conn)
+      new_command(view, %{"script" => "make test"})
+      view |> element("#command-test-run") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#command-test-refused", "That agent is not there any more.")
+      view |> element("#command-cancel") |> render_click()
+    end
+
+    test "a machine whose Ontic is older has no Test, and the form says so", %{conn: conn} do
+      annex!(Map.put(@edits, "tests", false))
+      view = open(conn)
+      new_command(view, %{"script" => "make test"})
+      refute has_element?(view, "#command-test-run")
+      assert has_element?(view, "#command-there", "annex needs an update")
     end
 
     # That machine answers with `answer` once the test says so.

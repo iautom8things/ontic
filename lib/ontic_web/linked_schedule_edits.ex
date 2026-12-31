@@ -9,10 +9,14 @@ defmodule OnticWeb.LinkedScheduleEdits do
   A command is a program with the rights of that machine's owner, so only a link that may start work
   there writes one. The values of its environment stay there: a line with a name alone keeps the
   value it has.
+
+  Test runs the draft of a command there once (`try_here/3`), only on the owner's own click in the
+  form. The answer holds a pass, signed there for the machine that asked and the domains of its
+  link, and only with it can that machine read how the run goes or stop it.
   """
   alias Ontic.{CommandRoutines, Instances, Schedules, ThreadGroups}
   alias Ontic.Agents.Icon
-  alias Ontic.CommandRoutines.{Environment, Routine}
+  alias Ontic.CommandRoutines.{Environment, Log, Routine, Run}
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Schedules.Schedule
   alias Ontic.Watches.Watch
@@ -21,18 +25,28 @@ defmodule OnticWeb.LinkedScheduleEdits do
   @path "/peer/v1/operator/schedules"
   @what "agents"
   @domains %{"work" => :work, "personal" => :personal}
+  @pass "command test"
+  @test_lines 20
+  # What a run says of itself. Its script, folder and environment stay there.
+  @tested ~w(id trigger attempt retries pid inserted_at started_at retry_at stop_requested_at
+             stopped_by finished_at outcome exit_code reason last_line result)a
 
   @typedoc """
   What the forms offer for a machine: its agents, whether a command can be written there and else
-  `why_not`, and whether a command that no agent hears can be of either domain.
+  `why_not`, whether a command that no agent hears can be of either domain, and whether Test runs
+  a draft there.
   """
   @type choices :: %{
           name: String.t(),
           agents: [map()],
           default: String.t() | nil,
           why_not: String.t() | nil,
-          both_domains?: boolean()
+          both_domains?: boolean(),
+          tests?: boolean()
         }
+
+  @typedoc "A test on a linked machine: its pass, the run and the end of its log."
+  @type tested :: %{pass: String.t(), run: Run.t(), tail: Log.tail()}
 
   @typedoc "Why a save was refused, in the shape the contexts give it."
   @type refusal ::
@@ -60,7 +74,8 @@ defmodule OnticWeb.LinkedScheduleEdits do
         end,
       "default" => default && default.id,
       "why_not" => why_not(peer),
-      "both_domains" => both?(domains)
+      "both_domains" => both?(domains),
+      "tests" => true
     }
   end
 
@@ -102,6 +117,12 @@ defmodule OnticWeb.LinkedScheduleEdits do
       when kind in ["routine", "command"] do
     opts = [allow_secret: params["allow_secret"] == true]
 
+    # The finished tests of a new command become its first runs, as in the form here.
+    opts =
+      if kind == "command" and params["id"] == nil,
+        do: [{:tests, tests(params["tests"], domains, peer)} | opts],
+        else: opts
+
     with :ok <- may?(kind, peer),
          {:ok, row} <- row(kind, params["id"], domains),
          :ok <- hears?(attrs["agent_id"], domains) do
@@ -110,6 +131,86 @@ defmodule OnticWeb.LinkedScheduleEdits do
   end
 
   def keep(_params, _domains, _peer), do: {:error, "Name a routine, and what to change."}
+
+  @doc """
+  Runs the draft of a command once for the owner on the linked machine `peer`, by the rules of a
+  save. The answer has the `test` pass and the run, or how the draft was `refused`.
+  """
+  @spec try_here(map(), [:work | :personal], String.t()) :: {:ok, map()} | {:error, String.t()}
+  def try_here(%{"kind" => "command", "attrs" => %{} = attrs} = params, domains, peer) do
+    with :ok <- may?("command", peer),
+         {:ok, row} <- row("command", params["id"], domains),
+         :ok <- hears?(attrs["agent_id"], domains) do
+      attrs = placed("command", attrs, domains)
+      attrs = if row.id, do: with_values(attrs, row), else: attrs
+
+      case CommandRoutines.test(attrs, if(row.id, do: [routine_id: row.id], else: [])) do
+        {:ok, run} ->
+          pass = %{run: run.id, peer: peer, domains: Enum.sort(domains)}
+          signed = Phoenix.Token.sign(OnticWeb.Endpoint, @pass, pass)
+          {:ok, run |> told(domains) |> Map.put("test", signed)}
+
+        {:error, {:running, _run}} ->
+          kept({:error, {:refused, "It is running now. Stop it first or wait."}})
+
+        refused ->
+          kept(refused)
+      end
+    end
+  end
+
+  def try_here(_params, _domains, _peer), do: {:error, "Name a command to test."}
+
+  @doc "How the run of the pass `test` goes, for the machine that started it."
+  @spec tell_here(term(), [:work | :personal], String.t()) :: {:ok, map()} | {:error, String.t()}
+  def tell_here(test, domains, peer) do
+    with :ok <- may?("command", peer),
+         {:ok, run} <- tested(test, domains, peer),
+         do: {:ok, told(run, domains)}
+  end
+
+  @doc "Stops the run of the pass `test`. One that ended already stays as it is."
+  @spec stop_here(term(), [:work | :personal], String.t()) :: {:ok, map()} | {:error, String.t()}
+  def stop_here(test, domains, peer) do
+    with {:ok, run} <- tested(test, domains, peer) do
+      _stopped_or_ended = CommandRoutines.stop(run.id, :owner)
+      {:ok, told(CommandRoutines.get_run(run.id) || run, domains)}
+    end
+  end
+
+  defp tested(test, domains, peer) do
+    with "" <> _ <- test,
+         {:ok, %{run: id, peer: ^peer, domains: served}} <-
+           Phoenix.Token.verify(OnticWeb.Endpoint, @pass, test, max_age: :infinity),
+         true <- served == Enum.sort(domains),
+         %Run{} = run <- CommandRoutines.get_run(id) do
+      {:ok, run}
+    else
+      _none -> {:error, "That test is not there any more."}
+    end
+  end
+
+  defp tests(passes, domains, peer) do
+    for pass <- passes |> List.wrap() |> Enum.take(50),
+        {:ok, run} <- [tested(pass, domains, peer)],
+        do: run.id
+  end
+
+  defp told(run, domains) do
+    tail = Log.tail(run, @test_lines)
+    run = if match?([_one], Enum.uniq(domains)), do: Run.unnamed(run), else: run
+
+    %{
+      "run" => Map.take(run, @tested),
+      "log" => %{
+        "text" => tail.text,
+        "more" => tail.more?,
+        "cut" => tail.cut?,
+        "bytes" => tail.bytes,
+        "at" => tail.at
+      }
+    }
+  end
 
   defp may?("command", peer), do: if(why = why_not(peer), do: {:error, why}, else: :ok)
   defp may?("routine", _peer), do: :ok
@@ -204,7 +305,8 @@ defmodule OnticWeb.LinkedScheduleEdits do
          agents: for(json <- List.wrap(body["agents"]), agent <- agent(json, domains), do: agent),
          default: text(body["default"]),
          why_not: text(body["why_not"]),
-         both_domains?: body["both_domains"] == true and length(domains) == 2
+         both_domains?: body["both_domains"] == true and length(domains) == 2,
+         tests?: body["tests"] == true
        }}
     else
       %{^name => why} -> {:error, why}
@@ -246,7 +348,8 @@ defmodule OnticWeb.LinkedScheduleEdits do
       "id" => id,
       "action" => "save",
       "attrs" => attrs,
-      "allow_secret" => opts[:allow_secret] == true
+      "allow_secret" => opts[:allow_secret] == true,
+      "tests" => opts[:tests] || []
     }
 
     # The scan for secrets can take seconds there.
@@ -255,6 +358,48 @@ defmodule OnticWeb.LinkedScheduleEdits do
       {:ok, %{"refused" => %{} = refused}} -> {:refused, refused(refused)}
       {:ok, _older} -> {:error, "#{name} runs an older Ontic. Update it there."}
       {:error, why} -> {:error, LinkedAsk.undone(name, why)}
+    end
+  end
+
+  @doc """
+  Runs the draft of a command once on the machine `name`: the `id` there or nil for a new one, and
+  the `attrs` that change. It is never sent twice.
+  """
+  @spec test(String.t(), {String.t() | nil, map()}) ::
+          {:ok, tested()} | {:refused, refusal()} | {:error, String.t()}
+  def test(name, {id, attrs}) do
+    body = %{"kind" => "command", "id" => id, "action" => "test", "attrs" => attrs}
+
+    case LinkedAsk.post(name, @path, body) do
+      {:ok, %{"refused" => %{} = refused}} -> {:refused, refused(refused)}
+      {:ok, %{"test" => "" <> _ = pass} = body} -> run_of(name, pass, body)
+      {:ok, _older} -> {:error, "#{name} runs an older Ontic. Update it there."}
+      {:error, :late} -> {:error, "#{name} did not answer. The test may have started there."}
+      {:error, why} -> {:error, LinkedAsk.undone(name, why)}
+    end
+  end
+
+  @doc "How the test `pass` goes on the machine `name`. `:gone` says that it never answers again."
+  @spec look(String.t(), String.t()) :: {:ok, tested()} | {:gone | :error, String.t()}
+  def look(name, pass),
+    do: name |> LinkedAsk.get(@path <> "/test", test: pass) |> looked(name, pass)
+
+  @doc "Stops the test `pass` on the machine `name`."
+  @spec stop(String.t(), String.t()) :: {:ok, tested()} | {:gone | :error, String.t()}
+  def stop(name, pass) do
+    name
+    |> LinkedAsk.post(@path, %{"action" => "stop_test", "test" => pass})
+    |> looked(name, pass)
+  end
+
+  defp looked({:ok, body}, name, pass), do: run_of(name, pass, body)
+  defp looked({:error, {:refused, why}}, _name, _pass), do: {:gone, why}
+  defp looked({:error, why}, name, _pass), do: {:error, LinkedAsk.unread(name, why, @what)}
+
+  defp run_of(name, pass, body) do
+    case LinkedAsk.struct_of(%Run{}, body["run"] || %{}, @tested) do
+      %Run{id: nil} -> {:error, "#{name} answered in a way Ontic could not read."}
+      run -> {:ok, %{pass: pass, run: run, tail: LinkedSchedules.log(body["log"])}}
     end
   end
 

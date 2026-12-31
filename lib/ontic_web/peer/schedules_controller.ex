@@ -10,6 +10,8 @@ defmodule OnticWeb.Peer.SchedulesController do
       runs, and the log of the one that `run` picks, with `earlier` a longer one.
     * `GET /peer/v1/operator/schedules/choices` - what the forms there offer for this machine.
     * `POST /peer/v1/operator/schedules` with `action` save - writes a routine, new or changed.
+    * `POST /peer/v1/operator/schedules` with `action` test - runs the draft of a command once, and
+      with stop_test stops that run. `GET /peer/v1/operator/schedules/test` tells how it goes.
     * `POST /peer/v1/operator/schedules` - one tap of the owner on a row: `kind`, `id` and
       `action`, and `run` to stop a run.
 
@@ -32,12 +34,27 @@ defmodule OnticWeb.Peer.SchedulesController do
   def command(conn, %{"id" => id} = params),
     do: answer(conn, LinkedSchedules.told_command(id, params, conn.assigns.peer_domains))
 
+  def test(conn, params) do
+    %{peer_domains: domains, peer_name: peer} = conn.assigns
+    answer(conn, LinkedScheduleEdits.tell_here(params["test"], domains, peer))
+  end
+
   defp answer(conn, {:ok, answer}), do: json(conn, answer)
   defp answer(conn, {:error, why}), do: conn |> put_status(422) |> json(%{error: why})
 
   def act(conn, %{"action" => "save"} = params) do
     %{peer_domains: domains, peer_name: peer} = conn.assigns
     answer(conn, LinkedScheduleEdits.keep(params, domains, peer))
+  end
+
+  def act(conn, %{"action" => "test"} = params) do
+    %{peer_domains: domains, peer_name: peer} = conn.assigns
+    answer(conn, LinkedScheduleEdits.try_here(params, domains, peer))
+  end
+
+  def act(conn, %{"action" => "stop_test"} = params) do
+    %{peer_domains: domains, peer_name: peer} = conn.assigns
+    answer(conn, LinkedScheduleEdits.stop_here(params["test"], domains, peer))
   end
 
   def act(conn, params) do

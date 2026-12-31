@@ -516,8 +516,9 @@ defmodule OnticWeb.LinkedSchedules do
 
   defp whole(runs), do: Enum.filter(runs, & &1.id)
 
-  # An empty log, where the machine sent none.
-  defp log(json) do
+  @doc "The end of a run's log as a machine sent it, and an empty one where it sent none."
+  @spec log(term()) :: Ontic.CommandRoutines.Log.tail()
+  def log(json) do
     json = if is_map(json), do: json, else: %{}
 
     %{

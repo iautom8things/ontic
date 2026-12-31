@@ -480,6 +480,81 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
       assert %{domain: :work, agent_id: nil} = CommandRoutines.get(id)
     end
 
+    defp try_it(id, attrs, status \\ 200) do
+      params = %{"kind" => "command", "id" => id, "action" => "test", "attrs" => attrs}
+      call(:post, params, status)
+    end
+
+    test "Test runs a draft here once, tells and stops it only for who started it" do
+      draft = %{"name" => "Nightly", "script" => "make it", "folder" => "~", "cron" => ""}
+      draft = Map.put(draft, "environment", "COLOR=teal")
+      assert ask(:get, "/choices")["tests"]
+
+      assert %{"refused" => %{"fields" => %{"script" => _why}}} =
+               try_it(nil, %{draft | "script" => ""})
+
+      assert %{"test" => pass, "run" => %{"id" => id} = run} = try_it(nil, draft)
+      assert %Run{trigger: "test", routine_id: nil, script: "make it"} = Repo.get(Run, id)
+      refute inspect(run) =~ "teal"
+      refute Map.has_key?(run, "script")
+      assert CommandRoutines.list() == []
+
+      assert %{"run" => %{"id" => ^id}, "log" => %{"text" => ""}} =
+               ask(:get, "/test", %{"test" => pass})
+
+      # A pass counts for one machine and the domains its link had, and an id is none.
+      ask(:get, "/test", %{"test" => id}, 422)
+      ask(:get, "/test", %{"test" => pass}, 403, "agent_work")
+      link!(["work", "personal"])
+      gone = ask(:get, "/test", %{"test" => pass}, 422)
+      link!(["work"])
+      other = %{run: id, peer: "barn", domains: [:work]}
+      other = Phoenix.Token.sign(OnticWeb.Endpoint, "command test", other)
+      assert ask(:get, "/test", %{"test" => other}, 422) == gone
+
+      call(:post, %{"action" => "stop_test", "test" => other}, 422)
+      refute Repo.get(Run, id).stop_requested_at || Repo.get(Run, id).finished_at
+      assert %{"run" => %{"id" => ^id}} = call(:post, %{"action" => "stop_test", "test" => pass})
+      assert Repo.get(Run, id).stop_requested_at || Repo.get(Run, id).finished_at
+
+      Repo.update!(
+        Ecto.Changeset.change(Repo.get(Run, id), finished_at: DateTime.utc_now(), outcome: "ok")
+      )
+
+      # The finished tests become the first runs of the command that is saved.
+      assert %{"saved" => %{"id" => saved}} =
+               save("command", nil, draft, 200, %{"tests" => [pass, other]})
+
+      assert Repo.get(Run, id).routine_id == saved
+    end
+
+    test "Test of a saved command keeps the values that stay here, and runs once at a time" do
+      {:ok, routine} =
+        CommandRoutines.update(command!("work"), %{"environment" => "COLOR=teal"})
+
+      assert %{"run" => %{"id" => id}} =
+               try_it(routine.id, %{"script" => "make all", "environment" => "COLOR\nCI=1"})
+
+      assert %Run{script: "make all", environment: "COLOR=teal\nCI=1"} = Repo.get(Run, id)
+      assert CommandRoutines.get(routine.id).script == "make the-script"
+
+      assert %{"refused" => %{"text" => "It is running now." <> _}} = try_it(routine.id, %{})
+    end
+
+    test "no Test without the right to start work here, and none of the other domain" do
+      private = command!("personal")
+      gone = try_it(Ecto.UUID.generate(), %{}, 422)
+      assert try_it(private.id, %{}, 422) == gone
+
+      work = command!("work")
+      assert %{"test" => pass} = try_it(work.id, %{})
+      link!(["work"], %{may_start_here: false})
+      assert %{"error" => why} = try_it(work.id, %{}, 422)
+      assert why =~ "lets annex start no work"
+      ask(:get, "/test", %{"test" => pass}, 422)
+      assert [_only] = Repo.all(Run)
+    end
+
     test "a link that may start no work here writes no command, and still a prompt", %{pm: pm} do
       command = command!("work")
       link!(["work"], %{may_start_here: false})
