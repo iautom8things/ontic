@@ -18,7 +18,7 @@ defmodule OnticWeb.DomainsLive do
   """
   use OnticWeb, :live_view
 
-  import OnticWeb.ShellComponents, only: [page_head: 1, settings_page: 1]
+  import OnticWeb.ShellComponents, only: [page_head: 1, settings_page: 1, this_machine: 1]
 
   import Ecto.Query, only: [from: 2]
 
@@ -282,6 +282,7 @@ defmodule OnticWeb.DomainsLive do
     >
       <.settings_page id="domains-page" active={@nav_active} class="relative">
         <.page_head crumbs={@crumbs} show_current_crumb={false} />
+        <.this_machine id="domains-this-machine" />
         <div class="grid gap-5">
           <.wall
             :for={wall <- @walls}

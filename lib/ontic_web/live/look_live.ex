@@ -18,7 +18,8 @@ defmodule OnticWeb.LookLive do
   """
   use OnticWeb, :live_view
 
-  import OnticWeb.ShellComponents, only: [page_head: 1, settings_page: 1, lamp: 1]
+  import OnticWeb.ShellComponents,
+    only: [page_head: 1, settings_page: 1, lamp: 1, this_machine: 1]
 
   alias Ontic.Look
   alias OnticWeb.Components.LookComponents
@@ -203,6 +204,7 @@ defmodule OnticWeb.LookLive do
             </.button>
           </:actions>
         </.page_head>
+        <.this_machine id="look-this-machine" />
 
         <p :if={!@loaded?} role="status" class="flex items-center gap-2 text-meta text-graphite">
           <.spinner size="md" /> Loading themes

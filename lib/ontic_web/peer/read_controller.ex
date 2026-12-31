@@ -400,6 +400,8 @@ defmodule OnticWeb.Peer.ReadController do
         "updates" => may_update?,
         # Whether it checks its programs and MCP servers for the reading machine.
         "machine_check" => whole?,
+        # Whether the owner sees and changes its settings from the reading machine.
+        "settings" => whole?,
         "measure_limits" => true
       }
     }

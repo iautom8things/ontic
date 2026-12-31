@@ -1034,6 +1034,16 @@ defmodule OnticWeb.InstancesComponents do
           <code class="font-mono text-body-sm break-all text-ink">{@target}</code>
         </section>
         <.button
+          :if={Remote.can?(@peer, "settings")}
+          id="peer-sheet-settings"
+          intent={:secondary}
+          size="sm"
+          navigate={~p"/instances/#{@peer.name}/settings"}
+          class="justify-self-start self-start"
+        >
+          Settings of {@peer.name}
+        </.button>
+        <.button
           id="peer-sheet-link"
           intent={:secondary}
           size="sm"

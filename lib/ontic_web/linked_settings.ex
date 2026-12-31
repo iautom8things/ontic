@@ -1,0 +1,397 @@
+defmodule OnticWeb.LinkedSettings do
+  @moduledoc """
+  The settings of a linked machine, to see and change (ontic.web.shell.req.linked_settings).
+
+  `OnticWeb.Peer.SettingsController` answers with `answer/0` and `run/1`, only over a link that
+  sees all of that machine. `read/1` and `change/2` ask it from the other side, for the owner's
+  page alone: no tool of an agent holds any of this.
+
+  Each part has a `seen`, a digest of its value. A change names the one the page showed and is
+  refused when the value is another by then. The change goes the way of the machine's own page, so
+  it stands in its history as the owner's. The domain of a login is told and never changed here.
+  """
+  alias Ontic.{Domains, HostCatalog, House, ImageGen, Instances, Logins, Settings}
+  alias Ontic.Fleet.Store
+  alias Ontic.Harness.Models
+  alias Ontic.Instances.Harnesses
+  alias Ontic.Ops.Capacity.Weight
+  alias Ontic.Settings.Schema
+  alias Ontic.Watches.Governance
+  alias OnticWeb.{InstancesComponents, LinkedAsk}
+
+  @path "/peer/v1/operator/settings"
+  @harnesses [:claude, :codex, :antigravity, :grok]
+  @domains [:work, :personal]
+  @weights Enum.map(Weight.all(), &Atom.to_string/1)
+  @stale "That changed since. Look at it again."
+
+  @type login :: %{
+          harness: atom(),
+          profile: String.t(),
+          account: String.t() | nil,
+          domain: :work | :personal,
+          on?: boolean(),
+          note: String.t() | nil,
+          signed_in?: boolean() | nil,
+          seen: String.t()
+        }
+  @type choice :: %{
+          harness: atom(),
+          profile: String.t(),
+          account: String.t() | nil,
+          domain: :work | :personal,
+          models: [%{id: String.t(), label: String.t()}]
+        }
+  @type t :: %{
+          limits: %{values: %{String.t() => integer()}, seen: String.t()},
+          wakes_today: non_neg_integer(),
+          programs: [%{harness: atom(), on?: boolean(), installed?: boolean(), seen: String.t()}],
+          logins: [login()],
+          model: map(),
+          images: map(),
+          weight: %{weight: String.t(), seen: String.t()}
+        }
+
+  ## The machine that answers
+
+  @doc "The settings of this machine, as JSON-ready maps."
+  @spec answer() :: map()
+  def answer do
+    domains = Domains.snapshot(nil)
+    {limits, _version} = Settings.limits()
+
+    %{
+      "limits" => seal(%{"values" => limits}),
+      "wakes_today" => Governance.most_wakes_today(),
+      "programs" => programs(),
+      "logins" => logins(domains),
+      "model" => model(domains),
+      "images" => images(domains),
+      "weight" => seal(%{"weight" => to_string(Weight.saved() || "automatic")})
+    }
+  end
+
+  defp seal(value, more \\ %{}), do: value |> Map.merge(more) |> Map.put("seen", digest(value))
+
+  defp digest(value) do
+    value
+    |> :erlang.term_to_binary([:deterministic])
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.url_encode64(padding: false)
+  end
+
+  defp programs do
+    for %{harness: harness} = state <- Harnesses.states() do
+      seal(%{"harness" => harness, "on" => state.pick != :off}, %{
+        "installed" => state.installed? != false
+      })
+    end
+  end
+
+  # A row for each account, as on the machine's own page.
+  defp logins(domains) do
+    host = HostCatalog.snapshot()
+
+    for harness <- @harnesses,
+        %{here?: true} = row <- InstancesComponents.profile_card(harness, host, domains).rows do
+      seal(
+        %{
+          "harness" => harness,
+          "profile" => row.name,
+          "on" => not row.disabled,
+          "note" => row.note
+        },
+        %{
+          "account" => row.account && row.account.name,
+          "signed_in" => row.account && row.account.signed_in?,
+          "domain" => row.domain || :work
+        }
+      )
+    end
+  end
+
+  defp model(domains) do
+    pick = House.pick(domains)
+
+    seal(Map.new(~w(harness profile model)a, &{to_string(&1), pick[&1]}), %{
+      "label" => Models.label(pick.harness, pick.profile, pick.model),
+      "account" => account(pick),
+      "saved" => pick.saved?,
+      "choices" =>
+        for choice <- one_each(House.choices(domains), pick) do
+          models = Models.entries(choice.harness, choice.profile)
+          Map.put(choice_json(choice), "models", Enum.map(models, &Map.take(&1, [:id, :label])))
+        end
+    })
+  end
+
+  defp images(domains) do
+    setting = ImageGen.setting()
+    choices = ImageGen.choices(domains)
+    auto = ImageGen.resolve(nil, %{setting | mode: :auto}, choices)
+
+    seal(Map.new(~w(mode harness profile)a, &{to_string(&1), setting[&1]}), %{
+      "account" => account(setting),
+      "auto" => auto && %{"harness" => auto.harness, "name" => account(auto) || auto.profile},
+      "choices" => Enum.map(one_each(choices, setting), &choice_json/1)
+    })
+  end
+
+  defp one_each(choices, %{harness: harness, profile: profile}),
+    do: Logins.one_each(choices, {harness, profile})
+
+  defp choice_json(choice),
+    do: %{
+      "harness" => choice.harness,
+      "profile" => choice.profile,
+      "domain" => choice.domain,
+      "account" => account(choice)
+    }
+
+  defp account(%{profile: nil}), do: nil
+  defp account(%{harness: harness, profile: profile}), do: Logins.name({harness, profile})
+
+  @doc """
+  One change of the owner from a linked machine: `set` names the part, and `seen` is what the page
+  had of it.
+  """
+  @spec run(map()) :: :ok | {:error, String.t()}
+  def run(%{"set" => "limits", "seen" => seen, "values" => %{} = values}) do
+    {limits, version} = Settings.limits()
+    values = Map.take(values, Map.keys(Schema.limits()))
+
+    with :ok <- same(seal(%{"values" => limits}), seen) do
+      case Settings.put_limits(:owner, values, version) do
+        {:ok, _saved} -> :ok
+        {:error, {:stale, _version}} -> {:error, @stale}
+        {:error, :invalid_settings} -> {:error, "Enter whole numbers within the limits shown."}
+        {:error, _why} -> failed()
+      end
+    end
+  end
+
+  def run(%{"set" => "program", "seen" => seen, "on" => on?} = params) when is_boolean(on?) do
+    with %{"harness" => harness} = program <- find(programs(), params, ["harness"]),
+         :ok <- same(program, seen) do
+      saved(Harnesses.set(:owner, harness, on?))
+    end
+  end
+
+  # The row stands for the account, so for each profile signed in to it.
+  def run(%{"set" => "login", "seen" => seen, "on" => on?} = params) when is_boolean(on?) do
+    with %{} = login <- login(params), :ok <- same(login, seen) do
+      for one <- Logins.same(pair(login)), reduce: :ok do
+        :ok -> saved(Domains.set_profile_disabled(:owner, one, not on?))
+        error -> error
+      end
+    end
+  end
+
+  def run(%{"set" => "note", "seen" => seen, "note" => note} = params) when is_binary(note) do
+    with %{} = login <- login(params), :ok <- same(login, seen) do
+      saved(Domains.set_profile_note(:owner, pair(login), String.slice(note, 0, 500)))
+    end
+  end
+
+  def run(
+        %{"set" => "model", "seen" => seen, "harness" => harness, "profile" => profile} = params
+      )
+      when is_binary(harness) and is_binary(profile) do
+    with :ok <- same(model(Domains.snapshot(nil)), seen),
+         do: saved(House.save_pick(harness, profile, params["model"]))
+  end
+
+  def run(%{"set" => "images", "seen" => seen, "mode" => mode} = params) do
+    wanted =
+      case {mode, params} do
+        {"auto", _params} -> :auto
+        {"off", _params} -> :off
+        {"custom", %{"harness" => "" <> _ = h, "profile" => "" <> _ = p}} -> {h, p}
+        _other -> nil
+      end
+
+    with true <- wanted != nil || {:error, "That profile cannot make images here."},
+         :ok <- same(images(Domains.snapshot(nil)), seen),
+         do: saved(ImageGen.save(wanted))
+  end
+
+  def run(%{"set" => "weight", "seen" => seen, "weight" => weight})
+      when weight in ["automatic" | @weights] do
+    with :ok <- same(seal(%{"weight" => to_string(Weight.saved() || "automatic")}), seen),
+         do: saved(Weight.save(Weight.parse(weight)))
+  end
+
+  def run(_params), do: {:error, "#{Instances.name()} has no such setting. Update both machines."}
+
+  defp login(params), do: find(logins(Domains.snapshot(nil)), params, ["harness", "profile"])
+  defp pair(%{"harness" => harness, "profile" => profile}), do: {harness, profile}
+
+  defp find(rows, params, keys) do
+    wanted = Enum.map(keys, &params[&1])
+    found = Enum.find(rows, fn row -> Enum.map(keys, &to_string(row[&1])) == wanted end)
+    found || {:error, "That is not there any more."}
+  end
+
+  defp same(%{"seen" => seen}, seen), do: :ok
+  defp same(_part, _seen), do: {:error, @stale}
+
+  defp saved(:ok), do: :ok
+  defp saved({:ok, _saved}), do: :ok
+  defp saved({:error, why}) when is_binary(why), do: {:error, why}
+  defp saved({:error, _why}), do: failed()
+
+  defp failed, do: {:error, "#{Instances.name()} could not save that. Try again."}
+
+  ## The machine that asks
+
+  @doc """
+  The linked machines whose settings the owner sees from here, each with nil when it can be asked
+  now, else why not. One that shows this machine a part of itself only is not among them.
+  """
+  @spec machines() :: [{String.t(), String.t() | nil}]
+  def machines do
+    for {name, why} <- LinkedAsk.machines("settings", "settings", "settings"),
+        not shut?(name),
+        do: {name, why}
+  end
+
+  defp shut?(name),
+    do: match?(%{snapshot: %{"capabilities" => %{"settings" => false}}}, Store.get(name))
+
+  @doc "The settings of the machine `name`, or why there are none."
+  @spec read(String.t()) :: {:ok, t()} | {:error, String.t()}
+  def read(name) do
+    with {^name, nil} <- List.keyfind(machines(), name, 0),
+         {:ok, body} <- LinkedAsk.get(name, @path),
+         {:ok, settings} <- parsed(body) do
+      {:ok, settings}
+    else
+      nil -> {:error, "The settings of #{name} are changed on #{name}."}
+      {^name, why} -> {:error, why}
+      :error -> {:error, other(name)}
+      {:error, why} -> {:error, LinkedAsk.unread(name, why, "settings")}
+    end
+  end
+
+  @doc "Sends one change of the owner to the machine `name`, once. Answers its settings after it."
+  @spec change(String.t(), map()) :: {:ok, t()} | {:error, String.t()}
+  def change(name, params) do
+    with {:ok, body} <- LinkedAsk.post(name, @path, params),
+         {:ok, settings} <- parsed(body) do
+      {:ok, settings}
+    else
+      :error ->
+        {:error, other(name)}
+
+      {:error, :late} ->
+        {:error, "#{name} did not answer. Look at the setting before you try again."}
+
+      {:error, why} ->
+        {:error, LinkedAsk.undone(name, why)}
+    end
+  end
+
+  defp other(name), do: "#{name} runs another version of Ontic. Update both."
+
+  defp parsed(
+         %{
+           "limits" => %{"values" => %{} = limits, "seen" => limits_seen},
+           "programs" => programs,
+           "logins" => logins,
+           "model" => %{"seen" => _} = model,
+           "images" => %{"seen" => _} = images,
+           "weight" => %{"weight" => weight, "seen" => weight_seen}
+         } = body
+       )
+       when is_list(programs) and is_list(logins) do
+    limits = for {key, n} <- limits, Schema.limit?(key, n), into: %{}, do: {key, n}
+
+    {:ok,
+     %{
+       limits: %{values: limits, seen: limits_seen},
+       wakes_today: if(is_integer(body["wakes_today"]), do: body["wakes_today"], else: 0),
+       programs:
+         for(
+           %{"seen" => seen} = program <- programs,
+           harness = harness(program),
+           do: %{
+             harness: harness,
+             on?: program["on"] == true,
+             installed?: program["installed"] == true,
+             seen: seen
+           }
+         ),
+       logins:
+         for(
+           %{"seen" => seen} = login <- logins,
+           place = place(login),
+           do:
+             Map.merge(place, %{
+               on?: login["on"] == true,
+               note: word(login["note"]),
+               signed_in?: login["signed_in"],
+               seen: seen
+             })
+         ),
+       model: %{
+         harness: harness(model),
+         profile: word(model["profile"]),
+         model: word(model["model"]),
+         label: word(model["label"]),
+         account: word(model["account"]),
+         saved?: model["saved"] == true,
+         choices: choices(model),
+         seen: model["seen"]
+       },
+       images: %{
+         mode: Enum.find(~w(auto custom off), "auto", &(&1 == images["mode"])),
+         harness: harness(images),
+         profile: word(images["profile"]),
+         account: word(images["account"]),
+         auto: auto(images["auto"]),
+         choices: choices(images),
+         seen: images["seen"]
+       },
+       weight: %{
+         weight: Enum.find(["automatic" | @weights], "automatic", &(&1 == weight)),
+         seen: weight_seen
+       }
+     }}
+  end
+
+  defp parsed(_other), do: :error
+
+  defp choices(part) do
+    for choice <- List.wrap(part["choices"]), place = place(choice) do
+      models =
+        for %{"id" => "" <> _ = id, "label" => "" <> _ = label} <- List.wrap(choice["models"]),
+            do: %{id: id, label: label}
+
+      Map.put(place, :models, models)
+    end
+  end
+
+  # A program or a domain that this Ontic does not know stays out.
+  defp place(%{"profile" => "" <> _ = profile} = row) do
+    harness = harness(row)
+    domain = Enum.find(@domains, &(Atom.to_string(&1) == row["domain"]))
+
+    if harness && domain,
+      do: %{harness: harness, profile: profile, domain: domain, account: word(row["account"])}
+  end
+
+  defp place(_row), do: nil
+
+  defp auto(%{"name" => "" <> _ = name} = auto) do
+    harness = harness(auto)
+    harness && %{harness: harness, name: name}
+  end
+
+  defp auto(_none), do: nil
+
+  defp harness(%{"harness" => name}), do: Enum.find(@harnesses, &(Atom.to_string(&1) == name))
+  defp harness(_none), do: nil
+
+  defp word("" <> _ = word) when word != "", do: word
+  defp word(_none), do: nil
+end
