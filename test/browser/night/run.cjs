@@ -1746,6 +1746,27 @@ const checks = [
     await ask({withdraw: "Checkout on narrow screens", hold})
     await other({withdraw: "Restore test of the backup", hold: there})
   }},
+  {name: "the message field keeps model, login and project readable, and gives up the effort's word first", async run({page, open}) {
+    await open("Checkout on narrow screens", {bare: true})
+    const names = {
+      model: ["#composer-model-picker-button > [data-switch-word]", "Claude Opus 5.6"],
+      login: ["#composer-model-picker-button > [data-profile] > span:last-child", "Harbor Works"],
+      project: ["#composer-place-button > [data-switch-word]", "Payments API on buildbox"]
+    }
+    for (let width = 500; width <= 960; width += 20) {
+      const seen = await page.evaluate(([names, width]) => {
+        document.querySelector("#composer-row").style.width = width + "px"
+        const shown = Object.entries(names).map(([name, [at, words]]) => {
+          const el = document.querySelector(at)
+          el.textContent = words
+          return [name, el]
+        }).map(([name, el]) => [name, el.clientWidth || el.getBoundingClientRect().width, el.scrollWidth])
+        return {shown, effort: document.querySelector("#composer-effort-picker-button > [data-switch-word]").getBoundingClientRect().width}
+      }, [names, width])
+      for (const [name, room] of seen.shown) must(room >= 60, "At " + width + " px the " + name + " has " + Math.round(room) + " px")
+      must(!seen.effort || seen.shown.every(([, room, whole]) => room >= whole - 1), "At " + width + " px the effort keeps its word while a name is cut")
+    }
+  }},
   {name: "no switch of the message field lies over the next one", async run({page, open}) {
     await open("Checkout on narrow screens", {bare: true})
     // What the usage gauge, the context ring and Fast take when a thread has them all.
