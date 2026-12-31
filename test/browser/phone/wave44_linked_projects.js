@@ -49,6 +49,16 @@ async (page, {act}) => {
       await tab.locator("#peer-project-row-sparebox--quarry").waitFor({state: "detached"})
       want(await tab.locator("#peer-project-row-sparebox--larch").count() === 1, "the filter lost its match")
       want(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page scrolls sideways")
+      // A project's tabs stop under the phone's title bar. One on a linked machine has the same strip.
+      await tab.goto(new URL("/projects/cedar", page.url()).href)
+      await tab.locator(".phx-connected #project-tabs").waitFor()
+      const [bar, tabs] = await tab.evaluate(() => {
+        document.querySelector("[data-page]").style.minHeight = "300vh"
+        document.querySelector("#main").scrollTop = 900
+        return ["#page-bar", "#project-tabs"].map(id => document.querySelector(id).getBoundingClientRect()).map(b => [b.top, b.bottom])
+      })
+      want(phone ? Math.abs(tabs[0] - bar[1]) <= 1 && bar[1] > 40 : tabs[0] === 0, "tabs at " + tabs + ", title bar at " + bar)
+      await shot("5-tabs")
     } catch (error) {
       misses.push(at + " " + error.message.split("\n").slice(0, 3).join(" "))
       await shot("miss").catch(() => {})

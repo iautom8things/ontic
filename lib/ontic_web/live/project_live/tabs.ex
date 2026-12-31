@@ -5,6 +5,7 @@ defmodule OnticWeb.ProjectLive.Tabs do
   attr :tabs, :list, required: true, doc: "each as {key, label, icon, path}"
   attr :tab, :string, required: true
 
+  # On the phone it stops under the page's title bar (`OnticWeb.ShellComponents.page_bar/1`).
   def strip(assigns) do
     ~H"""
     <div
@@ -12,7 +13,7 @@ defmodule OnticWeb.ProjectLive.Tabs do
       role="tablist"
       aria-label="Project views"
       phx-hook=".ActiveTab"
-      class="o-edge-fade sticky top-0 layer-header -mx-4 mb-5 flex gap-1 overflow-x-auto border-b border-line bg-glass pl-2 backdrop-blur-lg sm:pl-4 desk:mx-0 desk:px-0"
+      class="o-edge-fade sticky max-desk:top-13 desk:top-0 layer-header -mx-4 mb-5 flex gap-1 overflow-x-auto border-b border-line bg-glass pl-2 backdrop-blur-lg sm:pl-4 desk:mx-0 desk:px-0"
     >
       <.link
         :for={{key, label, icon, path} <- @tabs}
