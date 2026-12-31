@@ -1,0 +1,107 @@
+defmodule OnticWeb.LinkedAsk do
+  @moduledoc """
+  A question of the owner's page to one linked machine, and its answer. `OnticWeb.LinkedSchedules`
+  and `OnticWeb.LinkedSubscriptions` ask this way, each machine on its own.
+  """
+  alias Ontic.Fleet.{Answer, Peer, Store}
+  alias Ontic.Instances
+
+  @wait_ms to_timeout(second: 5)
+
+  @type refusal :: {:error, String.t() | :late | :offline}
+
+  @doc """
+  Every linked machine, with nil when it answers questions about `capability` now, else why not.
+  `what` names its rows in the sentence, and `older` those that an older Ontic does not send.
+  """
+  @spec machines(String.t(), String.t(), String.t()) :: [{String.t(), String.t() | nil}]
+  def machines(capability, what, older) do
+    for peer <- Store.list(),
+        peer.enabled or Instances.connects?(peer),
+        peer.allowed_domains != [],
+        do: {peer.name, silent(peer, capability, what, older)}
+  end
+
+  defp silent(%{enabled: false, name: name}, _capability, what, _older),
+    do: "This machine cannot connect to #{name}, so its #{what} are not shown."
+
+  defp silent(%{status: :online} = peer, capability, _what, older) do
+    if get_in(peer, [:snapshot, "capabilities", capability]) != true,
+      do: "#{peer.name} runs an older Ontic, so its #{older} are not shown. Update it there."
+  end
+
+  defp silent(%{name: name}, _capability, what, _older), do: away(name, what)
+
+  @doc "That the machine `name` is away, and `what` is missing for it."
+  @spec away(String.t(), String.t()) :: String.t()
+  def away(name, what), do: "#{name} is out of reach, so its #{what} are not shown."
+
+  @doc "Reads `path` of the machine `name`."
+  @spec get(String.t(), String.t(), keyword()) :: {:ok, map()} | refusal()
+  def get(name, path, params \\ []), do: ask(name, &Req.get/2, url: path, params: params)
+
+  @doc "Sends `body` to `path` of the machine `name`, once."
+  @spec post(String.t(), String.t(), map()) :: {:ok, map()} | refusal()
+  def post(name, path, body), do: ask(name, &Req.post/2, url: path, json: body)
+
+  defp ask(name, method, opts) do
+    case Peer.rpc(name) do
+      {:ok, req} ->
+        req |> method.([redirect: false, receive_timeout: @wait_ms] ++ opts) |> reply()
+
+      _offline ->
+        {:error, :offline}
+    end
+  end
+
+  defp reply({:ok, %Req.Response{status: status, body: body} = response}) do
+    case {status, decoded(body)} do
+      {200, %{} = body} ->
+        {:ok, body}
+
+      {_refused, %{"error" => why}} when is_binary(why) ->
+        {:error, Answer.named(why, elem(Answer.from(response), 0))}
+
+      {status, _none} when status >= 500 ->
+        {:error, Answer.words(response)}
+
+      _other ->
+        {:error, "It answered in a way Ontic could not read."}
+    end
+  end
+
+  defp reply({:error, %{reason: :timeout}}), do: {:error, :late}
+  defp reply({:error, _dropped}), do: {:error, :offline}
+
+  defp decoded(%{} = body), do: body
+
+  defp decoded(body) do
+    case Jason.decode(body) do
+      {:ok, json} -> json
+      {:error, _why} -> nil
+    end
+  end
+
+  @doc "The refusal of a read as a sentence. `what` is missing without it."
+  @spec unread(String.t(), String.t() | :late | :offline, String.t()) :: String.t()
+  def unread(_name, why, _what) when is_binary(why), do: why
+  def unread(name, :late, _what), do: "#{name} did not answer in time."
+  def unread(name, :offline, what), do: away(name, what)
+
+  @doc "The refusal of a tap as a sentence. After a late answer nobody knows if it was done."
+  @spec undone(String.t(), String.t() | :late | :offline) :: String.t()
+  def undone(_name, why) when is_binary(why), do: why
+
+  def undone(name, :late),
+    do: "#{name} did not answer. Look at the row before you try again."
+
+  def undone(name, :offline), do: "#{name} is out of reach right now."
+
+  @doc """
+  `struct` with the `fields` of a row that another machine sent. What this Ontic does not know, such
+  as a status of a newer one, stays out.
+  """
+  @spec struct_of(struct(), map(), [atom()]) :: struct()
+  def struct_of(struct, json, fields),
+    do: struct |> Ecto.Changeset.cast(json, fields) |> Ecto.Changeset.apply_changes()
+end

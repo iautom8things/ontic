@@ -110,6 +110,8 @@ surface:
   - "lib/ontic_web/components/event_components.ex"
   - "lib/ontic_web/wake_places.ex"
   - "lib/ontic_web/linked_schedules.ex"
+  - "lib/ontic_web/linked_subscriptions.ex"
+  - "lib/ontic_web/linked_ask.ex"
   - "lib/ontic_web/linked_usage.ex"
   - "lib/ontic_web/linked_telemetry.ex"
   - "lib/ontic_web/peer/usage_controller.ex"
@@ -431,6 +433,10 @@ decisions:
 - id: ontic.web.shell.req.linked_usage
   priority: must
   statement: "/usage covers the linked machines too. Limits adds the logins that only a linked machine has, from its snapshot, each with that machine's name and when it was checked there. An account known here and there is one row with its newest reading. A login whose account is not known is matched with no other, so two machines' defaults stay two rows. A linked machine out of reach, or on an Ontic that names no logins, says so in one line under the list. Activity asks each linked machine that serves the focus on its own (OnticWeb.LinkedUsage, `GET /peer/v1/operator/usage` with the range and, under Work or Personal, the domain), only while the tab is open, once per range and focus, and no snapshot carries any of it. Its part shows the same three tiles and one row with its sessions, its turns and how long they ran, which opens its logins, projects, tools and quota pauses. The machine answers with sums and names alone: per login, per project, per tool and the paused agents, in the domains its link serves. For a link with one domain a session counts only when its project and its login are both of that domain. A cost or token count that a program did not report is not reported, never zero, and a total that leaves some out reads Reported cost. A machine out of reach and one whose Ontic does not answer this yet (capabilities.usage) say so in one line under their name, and one that failed to answer offers Try again. What this machine shows never waits for another. Open Usage in Inspector stands on a linked thread as well."
+  stability: evolving
+- id: ontic.web.shell.req.linked_watches
+  priority: must
+  statement: "/watches shows the subscriptions of linked machines in the same list as the ones here, each with its machine's name, newest first and those that ended last. The page asks each machine on its own (`OnticWeb.LinkedSubscriptions`, `GET /peer/v1/operator/events`), beside the page and again every 30 seconds and after a tap there. A row reads and filters as one of this machine. Its drawer names the machine and the error of its source, and asks for its newest 50 matches when it opens. A turn that read one opens in the session page of that machine. The switch, Undo and Unsubscribe go there, once each, and a toast says what was done or why not. Its filter is changed on its own machine, so Change is not drawn. The number at the tab counts the open ones of every machine, also on /schedules. A machine answers with what is of a domain its link serves at both ends: the login that speaks, and the place that hears. For a link with one domain, work that wakes a personal place, Ontic's own agents and an agent whose projects differ are left out, and the answer does not say so. A tap on one of these reads as one that is gone. The name of an agent whose own project the link may not see stays out. No snapshot and no tool of an agent holds any of this. A machine out of reach, one this machine cannot connect to and one whose Ontic does not answer this yet (capabilities.subscriptions) each say so in one line, #watches-linked-<name>."
   stability: evolving
 - id: ontic.web.shell.req.linked_schedules
   priority: must
@@ -1229,6 +1235,7 @@ decisions:
     - ontic.web.shell.req.usage_page
     - ontic.web.shell.req.usage_tools
     - ontic.web.shell.req.linked_usage
+    - ontic.web.shell.req.linked_watches
     - ontic.web.shell.req.usage_pace
     - ontic.web.shell.req.watches_page
     - ontic.web.shell.req.services_page

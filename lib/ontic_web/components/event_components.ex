@@ -10,6 +10,7 @@ defmodule OnticWeb.Components.EventComponents do
 
   alias Ontic.Events
   alias Ontic.Events.{Delivery, Filter, Subscription}
+  alias Ontic.Fleet.Remote
   alias Ontic.Stamp
   alias OnticWeb.{AskOperator, AskSheet}
 
@@ -160,7 +161,11 @@ defmodule OnticWeb.Components.EventComponents do
 
   ## A subscription
 
-  attr :row, :map, required: true, doc: "its `subscription` with the source, `heard` and place"
+  attr :row, :map,
+    required: true,
+    doc:
+      "its `subscription` with the source, `heard` and place, and the linked machine it is on as `instance`"
+
   attr :focus, :any, required: true
   attr :now, DateTime, required: true
 
@@ -209,6 +214,7 @@ defmodule OnticWeb.Components.EventComponents do
           <.row_menu_button id={"subscription-more-" <> @s.id} row={"subscription-" <> @s.id} />
         </div>
         <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-meta text-ink-2">
+          <.instance_tag :if={@row[:instance]} name={@row.instance} variant={:pill} whole />
           <.domain_tag :if={@focus == :all} domain={@s.source.domain} />
           <span class="min-w-0 wrap-anywhere">
             Wakes {@row.title}{if @s.crossing, do: ", which is personal"}
@@ -271,13 +277,16 @@ defmodule OnticWeb.Components.EventComponents do
   def state_words(%{heard: %{delivery: %Delivery{status: :failed} = d}}, _now),
     do: {"stuck", "The last one did not arrive: #{d.reason}"}
 
-  def state_words(%{subscription: %{status: :starting} = s}, _now) do
+  def state_words(%{subscription: %{status: :starting} = s} = row, _now) do
     if Events.included?(s.source, s.filter),
       do: {"quiet", "Starting"},
-      else: {"quiet", "Waits, Include DMs is off in Settings"}
+      else: {"quiet", "Waits, Include DMs is off in Settings#{on(row)}"}
   end
 
   def state_words(_listens, _now), do: nil
+
+  defp on(%{instance: name}), do: " on " <> name
+  defp on(_here), do: nil
 
   defp end_words("unsubscribed"), do: "Unsubscribed"
   defp end_words("domain_changed"), do: "Ended, its place moved to the other domain"
@@ -330,6 +339,7 @@ defmodule OnticWeb.Components.EventComponents do
       headline(row),
       "wakes #{row.title}",
       "#{service(s.source)}, #{s.source.workspace}",
+      row[:instance] && "Machine: #{row.instance}",
       activity(row.heard, now),
       state
     ]
@@ -405,6 +415,19 @@ defmodule OnticWeb.Components.EventComponents do
             </span>
             <.domain_tag domain={@s.source.domain} />
           </dd>
+          <dt :if={@row[:instance]} class="text-graphite">Machine</dt>
+          <dd :if={@row[:instance]} id="subscription-instance" class="min-w-0 text-ink">
+            <.instance_tag name={@row.instance} variant={:pill} whole />
+          </dd>
+          <%!-- The strip above the list shows this for the logins of this machine. --%>
+          <dt :if={@row[:instance] && @s.source.error} class="text-graphite">Error</dt>
+          <dd
+            :if={@row[:instance] && @s.source.error}
+            id="subscription-error"
+            class="text-ink wrap-anywhere"
+          >
+            {@s.source.error}
+          </dd>
           <dt :if={@s.crossing} class="text-graphite">Crosses</dt>
           <dd :if={@s.crossing} id="subscription-crossing" class="text-ink">
             Work messages reach a personal agent
@@ -455,17 +478,32 @@ defmodule OnticWeb.Components.EventComponents do
           <h3 id="subscription-matches-title" class="text-meta font-semibold text-ink">
             Recent matches
           </h3>
+          <p
+            :if={@open.matches == :asked}
+            id="subscription-matches-asked"
+            class="flex items-center gap-2 text-body-sm text-graphite"
+          >
+            <.spinner /> Asking {@row.instance}
+          </p>
+          <p
+            :if={match?({:error, _why}, @open.matches)}
+            id="subscription-matches-failed"
+            class="text-body-sm text-ink-2 wrap-anywhere"
+          >
+            {elem(@open.matches, 1)}
+          </p>
           <p :if={@open.matches == []} id="subscription-matches-empty" class="text-body-sm text-ink-2">
             {no_matches(@s)}
           </p>
           <ul
-            :if={@open.matches != []}
+            :if={match?([_ | _], @open.matches)}
             id="subscription-matches"
             class="divide-y divide-line rounded-xl border border-line"
           >
             <.match_row
               :for={found <- @open.matches}
               found={found}
+              instance={@row[:instance]}
               service={@s.source.provider}
               now={@now}
             />
@@ -488,6 +526,7 @@ defmodule OnticWeb.Components.EventComponents do
             Unsubscribe
           </.button>
           <.button
+            :if={!@row[:instance]}
             id="subscription-change"
             intent={:secondary}
             phx-click="change"
@@ -535,6 +574,7 @@ defmodule OnticWeb.Components.EventComponents do
   end
 
   attr :found, :map, required: true
+  attr :instance, :string, required: true, doc: "the linked machine that has it, or nil"
   attr :service, :string, required: true
   attr :now, DateTime, required: true
 
@@ -572,7 +612,7 @@ defmodule OnticWeb.Components.EventComponents do
         </span>
         <.link
           :if={@turn}
-          navigate={"/sessions/#{@turn.session_id}#t-#{@turn.seq}"}
+          navigate={"#{session_path(@instance, @turn.session_id)}#t-#{@turn.seq}"}
           class="font-semibold text-ink underline"
         >
           Turn {@turn.seq}
@@ -582,6 +622,9 @@ defmodule OnticWeb.Components.EventComponents do
     </li>
     """
   end
+
+  defp session_path(nil, id), do: "/sessions/" <> id
+  defp session_path(instance, id), do: Remote.session_path(instance, id)
 
   defp became(%Delivery{status: :woken}, _now), do: "Sent, not read yet"
   defp became(%Delivery{status: :failed, reason: why}, _now), do: "Did not arrive: #{why}"

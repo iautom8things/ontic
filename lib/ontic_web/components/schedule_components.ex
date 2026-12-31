@@ -47,13 +47,14 @@ defmodule OnticWeb.Components.ScheduleComponents do
   end
 
   attr :name, :string, required: true
+  attr :id, :string, default: nil
   attr :text, :string, required: true
 
-  @doc "Why a linked machine's routines and watches are not in the lists."
+  @doc "Why a linked machine's rows are not in the lists."
   def linked_note(assigns) do
     ~H"""
     <p
-      id={"schedules-linked-" <> @name}
+      id={@id || "schedules-linked-" <> @name}
       role="status"
       class="mb-4 flex items-start gap-2 px-1 text-body-sm text-graphite"
     >

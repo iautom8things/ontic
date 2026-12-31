@@ -174,6 +174,10 @@ defmodule OnticWeb.AgentRouter do
     post "/operator/threads/:slug/lead", OperatorController, :thread_lead
     # Subscribes it to events of a login there (ontic.events.linked).
     post "/operator/threads/:slug/events", EventsController, :subscribe, log: false
+    # The subscriptions here, on the owner's page there (ontic.web.shell.req.linked_watches).
+    get "/operator/events", EventsController, :list, log: false
+    get "/operator/events/:id", EventsController, :matches, log: false
+    post "/operator/events", EventsController, :act, log: false
     get "/operator/threads/:slug/agent", EditController, :agent, log: false
     post "/operator/threads/:slug/agent", EditController, :save_agent, log: false
     post "/operator/threads/:slug/end", OperatorController, :thread_end

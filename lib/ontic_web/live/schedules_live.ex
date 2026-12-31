@@ -202,7 +202,8 @@ defmodule OnticWeb.SchedulesLive do
     %{
       routines: Enum.flat_map(rows, & &1.routines),
       watches: Enum.flat_map(rows, & &1.watches),
-      prs: if(linked == %{}, do: [], else: LinkedSchedules.prs())
+      prs: if(linked == %{}, do: [], else: LinkedSchedules.prs()),
+      subscriptions: Enum.flat_map(rows, & &1.subscriptions)
     }
   end
 
@@ -291,7 +292,7 @@ defmodule OnticWeb.SchedulesLive do
 
   ## Reading the page
 
-  @no_rows %{routines: [], watches: [], prs: []}
+  @no_rows %{routines: [], watches: [], prs: [], subscriptions: []}
 
   @doc false
   def read(focus, watch_page \\ 1, filters \\ %{}, pr_page \\ 1, linked \\ @no_rows) do
@@ -308,6 +309,11 @@ defmodule OnticWeb.SchedulesLive do
         &Schedules.maintenance/0,
         fn -> if Events.used?(), do: Events.open_domains() end
       ])
+
+    # nil while nobody, here or on a linked machine, listens to a service.
+    subscriptions =
+      if subscriptions || linked.subscriptions != [],
+        do: (subscriptions || []) ++ linked.subscriptions
 
     linked = as_here(linked, agents, projects)
 
@@ -409,7 +415,9 @@ defmodule OnticWeb.SchedulesLive do
       pms: pms
     }
 
-    Map.new(linked, fn {kind, rows} ->
+    linked
+    |> Map.take([:routines, :watches, :prs])
+    |> Map.new(fn {kind, rows} ->
       {kind, Enum.map(rows, &(&1 |> project_here(own) |> agent_here(own)))}
     end)
   end
