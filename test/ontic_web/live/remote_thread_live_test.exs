@@ -1904,6 +1904,11 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute has_element?(view, "#rail [aria-current=page]:not(#peer-thread-annex--triage-pm)")
     assert page_title(view) =~ "Triage PM"
 
+    # A login that counts for another domain now is read again, on this page too.
+    send(view.pid, {:ledger_changed, %{tables: ["profile_domains"]}})
+    render_async(view)
+    assert has_element?(view, "#thread-instance[data-instance=annex]")
+
     render_patch(view, "/chat/triage-pm")
     refute has_element?(view, "#thread-instance")
     refute has_element?(view, "#entry-msg-a-0")

@@ -340,8 +340,8 @@ defmodule OnticWeb.Live.Shell do
 
   defp include_toolbar_domains?(_view, _action), do: true
 
-  defp load_usage(socket, nil), do: socket
-
+  # A page that reads nothing at first can still ask later, such as a thread of this machine that
+  # turned into one of a linked machine. So each takes the answer.
   defp load_usage(socket, domains) do
     socket
     |> attach_hook(:shell_usage, :handle_async, fn
@@ -359,7 +359,13 @@ defmodule OnticWeb.Live.Shell do
       _, _, socket ->
         {:cont, socket}
     end)
-    |> Phoenix.LiveView.start_async(:shell_usage, fn ->
+    |> read_usage(domains)
+  end
+
+  defp read_usage(socket, nil), do: socket
+
+  defp read_usage(socket, domains) do
+    Phoenix.LiveView.start_async(socket, :shell_usage, fn ->
       Ontic.Logins.windows(shell_domains: domains) |> usage_profiles()
     end)
   end
