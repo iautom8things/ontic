@@ -8,8 +8,10 @@ defmodule OnticWeb.LinkedAgentsTest do
   alias Ontic.Fleet.Remote
   alias Ontic.Agents.Version
   alias Ontic.Mcp.Mounts
+  alias Ontic.Projects.Project
   alias Ontic.{Agents, Domains, FleetStub, HostCatalog, Instances, Projects, Repo, TestEnv}
   alias Ontic.{Threads, ToolsHelpers}
+  alias OnticWeb.AgentLive
 
   @moduletag :web_pages
   @moduletag spec: "ontic.agents.linked_pages"
@@ -366,6 +368,103 @@ defmodule OnticWeb.LinkedAgentsTest do
     assert "local.lantern_find" in one.tools
   end
 
+  @tag spec: "ontic.agents.new_agent_inline_project"
+  test "a new project is made with its agent the same here and on annex", c do
+    annex!()
+
+    for {domain, lead?, names} <- [
+          {"work", true, {"Tide desk", "Tide keeper", "Tide shelf", "Tide watcher"}},
+          {"personal", false, {"Home desk", "Home keeper", "Home shelf", "Home watcher"}}
+        ] do
+      {project, agent, there_project, there_agent} = names
+      {:ok, here, _html} = live(c.conn, "/agents/new")
+
+      for fields <- [
+            %{"project_id" => "__new__"},
+            %{
+              "name" => agent,
+              "new_project_name" => project,
+              "new_project_domain" => domain,
+              "make_lead" => to_string(lead?)
+            }
+          ],
+          do: here |> element("#new-agent-form") |> render_change(%{"agent" => fields})
+
+      here |> element("#new-agent-form") |> render_submit()
+
+      there = new_there(c.conn)
+      fill(there, %{"name" => there_agent, "project" => "__new__"})
+      assert has_element?(there, "#new-linked-agent-create[disabled]")
+
+      fill(there, %{
+        "new_name" => there_project,
+        "new_domain" => domain,
+        "new_lead" => to_string(lead?)
+      })
+
+      create(there)
+      slug = AgentLive.slugify(there_agent)
+      flash = assert_redirect(there, "/instances/annex/agents/" <> slug, 5_000)
+      assert flash["info"] =~ "Created #{there_project}"
+
+      [one, other] =
+        for {project, agent} <- [{project, agent}, {there_project, there_agent}] do
+          project = Projects.get_by_slug(Project.slugify(project), as: :owner)
+          agent = Agents.get(AgentLive.slugify(agent))
+          assert agent.project_id == project.id
+          version = Agents.current_version(agent)
+
+          {project.domain, project.lead_agent_id == agent.id, project.lead_agent_id != nil,
+           Version.definition(version)}
+        end
+
+      assert one == other
+      assert elem(one, 1) == lead?
+    end
+  end
+
+  test "a new project that annex refuses writes nothing and keeps what they typed", c do
+    annex!()
+    there = new_there(c.conn)
+    fill(there, %{"name" => "Tide watcher", "project" => "__new__"})
+    fill(there, %{"new_name" => "Oakfield"})
+    create(there)
+    render_async(there, 5_000)
+
+    assert has_element?(
+             there,
+             "#new-linked-agent-error",
+             "Oakfield already uses /projects/oakfield"
+           )
+
+    assert has_element?(there, "#new-linked-agent-project-new-name[value=Oakfield]")
+
+    # A taken name of the agent makes no project either.
+    fill(there, %{"name" => "Oakfield PM", "new_name" => "Tide desk"})
+    create(there)
+    render_async(there, 5_000)
+    assert has_element?(there, "#new-linked-agent-error", "Pick another name.")
+    assert Projects.get_by_slug("tide-desk", as: :owner) == nil
+    assert Agents.get("tide-watcher") == nil
+  end
+
+  test "a project that annex made without its agent opens, and says what is missing", c do
+    said = "Created Tide desk, but not Tide watcher. Create the agent again from New agent."
+
+    annex!([:work, :personal], fn conn ->
+      if conn.method == "POST" and String.ends_with?(conn.request_path, "/operator/agents"),
+        do: Req.Test.json(conn, %{"project" => "tide-desk", "partly" => said}),
+        else: there(conn)
+    end)
+
+    there = new_there(c.conn)
+    fill(there, %{"name" => "Tide watcher", "project" => "__new__"})
+    fill(there, %{"new_name" => "Tide desk"})
+    create(there)
+    flash = assert_redirect(there, "/instances/annex/projects/tide-desk", 5_000)
+    assert flash["error"] == said
+  end
+
   @tag spec: "ontic.agents.linked_holds"
   test "Edit agent saves tools, skills and MCP servers as one version, over the one it read", c do
     catalog!()
@@ -597,6 +696,15 @@ defmodule OnticWeb.LinkedAgentsTest do
       assert {:error, {:refused, words}} = make.(%{"name" => closed.name <> " PM"})
       assert {:error, {:refused, ^words}} = make.(%{"name" => "Chief of staff"})
       assert words == "An agent on #{Instances.name()} cannot take that name. Pick another one."
+
+      # A new project is of the link's domain, and a name the other domain has says nothing of it.
+      new = &make.(%{"project" => "", "new_project" => %{"name" => &1, "domain" => &2}})
+      other = unquote(other)
+      assert {:error, {:refused, _words}} = new.("Tide desk", other)
+      assert {:error, {:refused, words}} = new.(closed.name, only)
+      assert {:error, {:refused, ^words}} = new.(seen.name, only)
+      assert words == "A project on #{Instances.name()} cannot take that name. Pick another one."
+      assert Projects.get_by_slug("tide-desk", as: :owner) == nil
 
       assert {:ok, %{"slug" => "tide-watcher"}} = make.(%{})
       assert {:ok, %{"slug" => "loose"}} = make.(%{"name" => "Loose", "project" => ""})

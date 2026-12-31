@@ -10,7 +10,7 @@ defmodule OnticWeb.Components.LinkedNewAgent do
   """
   use OnticWeb, :live_component
 
-  import OnticWeb.AgentComponents, only: [blueprint_grid: 1]
+  import OnticWeb.AgentComponents, only: [blueprint_grid: 1, new_project_fields: 1]
 
   import OnticWeb.Components.LinkedAgentFields,
     only: [definition_fields: 1, holds_fields: 1, is_pick: 1]
@@ -21,7 +21,9 @@ defmodule OnticWeb.Components.LinkedNewAgent do
   alias OnticWeb.Components.LinkedAgentFields
   alias OnticWeb.ThreadLive.RemoteAgent
 
-  @fields ~w(name kind project instructions login model effort permission)
+  @fields ~w(name kind project instructions login model effort permission) ++
+            ~w(new_name new_domain new_lead)
+  @new "__new__"
 
   @impl Phoenix.LiveComponent
   def mount(socket) do
@@ -33,6 +35,7 @@ defmodule OnticWeb.Components.LinkedNewAgent do
        dirty?: false,
        busy: nil,
        leaving?: false,
+       login_picked?: false,
        error: nil
      )}
   end
@@ -84,7 +87,7 @@ defmodule OnticWeb.Components.LinkedNewAgent do
     {:noreply,
      socket
      |> assign(busy: :create, error: nil)
-     |> start_async(:create, fn -> RemoteAgent.create(instance, form) end)}
+     |> start_async(:create, fn -> RemoteAgent.create(instance, body(form)) end)}
   end
 
   def handle_event("reload", _params, %{assigns: %{busy: nil}} = socket),
@@ -105,7 +108,54 @@ defmodule OnticWeb.Components.LinkedNewAgent do
     socket
   end
 
-  defp change(socket, params), do: put_form(socket, Map.take(params, @fields))
+  # A new project goes along as itself, never as the id of one.
+  defp body(%{"project" => @new} = form) do
+    project = %{
+      "name" => form["new_name"],
+      "domain" => form["new_domain"],
+      "lead" => form["kind"] == "chat" and form["new_lead"] == "true"
+    }
+
+    form |> old() |> Map.merge(%{"project" => "", "new_project" => project})
+  end
+
+  defp body(form), do: old(form)
+  defp old(form), do: Map.drop(form, ~w(new_name new_domain new_lead))
+
+  defp change(%{assigns: %{form: was}} = socket, params) do
+    params = Map.take(params, @fields)
+
+    picked? =
+      socket.assigns.login_picked? or Map.get(params, "login", was["login"]) != was["login"]
+
+    socket = socket |> assign(login_picked?: picked?) |> put_form(params)
+    if picked?, do: socket, else: follow(socket, was)
+  end
+
+  # Until they pick a login it follows the project's domain, as on /agents/new: for a personal
+  # one it is none that is marked work, while that machine has another.
+  defp follow(%{assigns: %{choices: %{} = choices, form: form}} = socket, was) do
+    if domain(form, choices) == domain(was, choices),
+      do: socket,
+      else: put_form(socket, %{"login" => login(choices, domain(form, choices))})
+  end
+
+  defp follow(socket, _was), do: socket
+
+  defp login(choices, :personal) do
+    own = Enum.find(choices.logins, &(&1.value == choices.login))
+    others = Enum.reject(choices.logins, &(&1.domain == :work))
+    same = Enum.find(others, List.first(others), &(&1.harness == own.harness))
+    if own.domain == :work and same, do: same.value, else: own.value
+  end
+
+  defp login(choices, _domain), do: choices.login
+
+  defp domain(%{"project" => @new, "new_domain" => domain}, choices),
+    do: Enum.find(choices.new_project, &(Atom.to_string(&1) == domain))
+
+  defp domain(%{"project" => id}, choices),
+    do: Enum.find_value(choices.projects, &(&1.id == id && &1.domain))
 
   defp put_form(%{assigns: %{choices: nil}} = socket, _changed), do: socket
 
@@ -128,7 +178,10 @@ defmodule OnticWeb.Components.LinkedNewAgent do
       "login" => choices.login,
       "model" => choices.model,
       "effort" => "",
-      "permission" => to_string(choices.permission)
+      "permission" => to_string(choices.permission),
+      "new_name" => "",
+      "new_domain" => choices.new_project |> List.first() |> to_string(),
+      "new_lead" => "true"
     }
 
     first = Map.merge(first, LinkedAgentFields.holds(choices))
@@ -136,11 +189,19 @@ defmodule OnticWeb.Components.LinkedNewAgent do
     {:noreply, assign(socket, now)}
   end
 
-  def handle_async(:create, {:ok, {:ok, slug}}, %{assigns: now} = socket) do
+  def handle_async(:create, {:ok, {:ok, slug, said}}, %{assigns: now} = socket) do
     {:noreply,
      socket
-     |> put_flash(:info, "Created #{String.trim(now.form["name"])} on #{now.instance}.")
+     |> put_flash(:info, said || "Created #{String.trim(now.form["name"])} on #{now.instance}.")
      |> push_navigate(to: Remote.agent_path(now.instance, slug))}
+  end
+
+  # The project is there now, so its page is where they go on, and says what is missing.
+  def handle_async(:create, {:ok, {:partly, project, words}}, %{assigns: now} = socket) do
+    {:noreply,
+     socket
+     |> put_flash(:error, words)
+     |> push_navigate(to: Remote.project_path(now.instance, project))}
   end
 
   def handle_async(_name, {:ok, :gone}, socket), do: {:noreply, close(socket, :gone)}
@@ -151,8 +212,15 @@ defmodule OnticWeb.Components.LinkedNewAgent do
   def handle_async(_name, {:exit, _reason}, socket),
     do: {:noreply, assign(socket, busy: nil, error: "Ontic could not do that. Try again.")}
 
-  defp projects(projects),
-    do: [{"No project", ""} | for(p <- projects, do: {named(p), p.id})]
+  defp projects(%{projects: projects, new_project: domains}) do
+    new = if domains != [], do: [{"+ Create a new project…", @new}], else: []
+    [{"No project", ""} | for(p <- projects, do: {named(p), p.id})] ++ new
+  end
+
+  defp ready?(%{"project" => @new, "new_name" => name} = form),
+    do: String.trim(name) != "" and String.trim(form["name"]) != ""
+
+  defp ready?(form), do: String.trim(form["name"]) != ""
 
   defp named(%{name: name, domain: nil}), do: name
   defp named(%{name: name, domain: domain}), do: "#{name}, #{domain_word(domain)}"
@@ -290,11 +358,21 @@ defmodule OnticWeb.Components.LinkedNewAgent do
                   name="project"
                   label="Project"
                   value={@form["project"]}
-                  options={projects(@choices.projects)}
+                  options={projects(@choices)}
                   class=""
                   label_class="mb-1 block text-meta font-semibold text-ink"
                 />
               </div>
+              <.new_project_fields
+                :if={@form["project"] == "__new__"}
+                id="new-linked-agent-project-new"
+                stacked
+                fields={{"new_name", "new_domain", "new_lead"}}
+                name={@form["new_name"]}
+                domain={domain(@form, @choices)}
+                domains={@choices.new_project}
+                lead?={if @form["kind"] == "chat", do: @form["new_lead"] == "true"}
+              />
               <.definition_fields
                 id="new-linked-agent"
                 form={@form}
@@ -309,11 +387,12 @@ defmodule OnticWeb.Components.LinkedNewAgent do
               choices={@choices}
               target={@myself}
             />
-            <p id="new-linked-agent-note" class="text-caption text-graphite">
-              {if @choices.offers,
-                do: "A new project for it is made on #{@instance}.",
-                else:
-                  "It starts with the Ontology and Status tools. More tools, skills, MCP servers and a new project are on #{@instance}."}
+            <p
+              :if={!@choices.offers}
+              id="new-linked-agent-note"
+              class="text-caption text-graphite"
+            >
+              It starts with the Ontology and Status tools. More tools, skills, MCP servers and a new project are on {@instance}.
             </p>
           </div>
           <footer class="grid shrink-0 gap-3 border-t border-line px-4 pt-3 pb-safe-sheet desk:pb-3">
@@ -347,7 +426,7 @@ defmodule OnticWeb.Components.LinkedNewAgent do
                   type="submit"
                   form="new-linked-agent-form"
                   intent={:primary}
-                  disabled={String.trim(@form["name"]) == "" or @busy != nil}
+                  disabled={not ready?(@form) or @busy != nil}
                 >
                   {if @busy == :create, do: "Creating", else: "Create agent"}
                 </.button>
