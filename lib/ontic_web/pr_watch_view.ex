@@ -25,7 +25,7 @@ defmodule OnticWeb.PrWatchView do
   alias Ontic.Agents.{Agent, Icon, Version}
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Fleet.{Remote, Store}
-  alias Ontic.PrWatcher.{RateLimit, Watch}
+  alias Ontic.PrWatcher.{RateLimit, Shown, Watch}
   alias Ontic.Projects.Project
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
@@ -2232,22 +2232,10 @@ defmodule OnticWeb.PrWatchView do
   """
   @spec merge_ready?(map(), [map()]) :: boolean()
   def merge_ready?(snapshot, watchers \\ []) do
-    d = details(snapshot)
     any_errored? = errored?(snapshot) or Enum.any?(watchers, &errored?/1)
 
-    snapshot.status == :active and
-      not any_errored? and
-      not is_nil(last_succeeded_at(snapshot)) and
-      snapshot.mergeable == :mergeable and
-      d["merge_state"] == "clean" and
-      d["is_draft"] == false and
-      snapshot.checks_state not in [:failure, :pending] and
-      int_val(d["required_failed"]) == 0 and
-      int_val(d["required_pending"]) == 0 and
-      snapshot.review_state not in [:changes_requested, :review_required] and
-      int_val(d["unresolved_threads"]) == 0 and
-      d["checks_truncated"] != true and
-      d["review_threads_truncated"] != true
+    snapshot.status == :active and not any_errored? and
+      not is_nil(last_succeeded_at(snapshot)) and Shown.ready?(snapshot)
   end
 
   @doc "Human-readable error text for a paused/errored watch."
@@ -2633,8 +2621,8 @@ defmodule OnticWeb.PrWatchView do
     d = details(snapshot)
     succeeded_at = newest_datetime(Enum.map(watches, &last_succeeded_at/1))
     checks = build_checks(snapshot, succeeded_at)
-    band = compute_band(snapshot, watchers, checks, d)
-    lamp = primary_lamp(snapshot, watchers, checks, d, band)
+    band = compute_band(snapshot, watchers, d)
+    lamp = primary_lamp(snapshot, watchers, d, band)
     active = Enum.filter(watches, &(&1.status == :active))
 
     changed_at =
@@ -2666,7 +2654,7 @@ defmodule OnticWeb.PrWatchView do
         band: band,
         severity: group_severity(band, lamp.code),
         state_changed_at: changed_at,
-        since: PrAge.of(lamp, watches),
+        since: PrAge.of(lamp, snapshot, watches),
         lamp: lamp,
         checks: checks,
         review: build_review(snapshot, d),
@@ -2811,7 +2799,8 @@ defmodule OnticWeb.PrWatchView do
               "checks_shown" => w.checks_shown,
               "checks_truncated" => w.checks_truncated,
               "checks_capped" => w.checks_capped,
-              "review_threads_truncated" => w.review_threads_truncated
+              "review_threads_truncated" => w.review_threads_truncated,
+              "times" => w.times
             }),
           last_checked_at: w.last_checked_at,
           last_succeeded_at: w.last_succeeded_at,
@@ -3014,7 +3003,7 @@ defmodule OnticWeb.PrWatchView do
   defp target_label_for_key("worker:" <> ref, ctx), do: resolve_target({:worker, ref}, ctx).name
   defp target_label_for_key(_, _ctx), do: nil
 
-  defp compute_band(snapshot, watchers, checks, d) do
+  defp compute_band(snapshot, watchers, d) do
     cond do
       Enum.all?(watchers, &ended?(&1.watch)) ->
         :ended
@@ -3022,16 +3011,7 @@ defmodule OnticWeb.PrWatchView do
       Enum.any?(watchers, &(errored?(&1.watch) and not delivery_deferred?(&1.watch))) ->
         :attention
 
-      snapshot.mergeable == :conflicting or d["merge_state"] == "dirty" ->
-        :attention
-
-      snapshot.checks_state == :failure or checks.failed_count > 0 ->
-        :attention
-
-      snapshot.review_state == :changes_requested ->
-        :attention
-
-      int_val(d["unresolved_threads"]) > 0 ->
+      Shown.problem(snapshot) ->
         :attention
 
       d["is_draft"] == true ->
@@ -3045,7 +3025,7 @@ defmodule OnticWeb.PrWatchView do
     end
   end
 
-  defp primary_lamp(snapshot, watchers, checks, d, band) do
+  defp primary_lamp(snapshot, watchers, d, band) do
     watch_list = Enum.map(watchers, & &1.watch)
 
     cond do
@@ -3068,19 +3048,8 @@ defmodule OnticWeb.PrWatchView do
       Enum.any?(watch_list, &(errored?(&1) and not delivery_deferred?(&1))) ->
         %{kind: "stuck", words: "Check failed", code: :poll_error}
 
-      snapshot.mergeable == :conflicting or d["merge_state"] == "dirty" ->
-        %{kind: "stuck", words: "Merge conflict", code: :conflict}
-
-      snapshot.checks_state == :failure or checks.failed_count > 0 ->
-        %{kind: "stuck", words: "Checks failing", code: :checks_failed}
-
-      snapshot.review_state == :changes_requested ->
-        %{kind: "turn", words: "Changes requested", code: :changes_requested}
-
-      int_val(d["unresolved_threads"]) > 0 ->
-        n = int_val(d["unresolved_threads"])
-        suffix = if d["review_threads_truncated"] == true, do: "+", else: ""
-        %{kind: "turn", words: "#{n}#{suffix} unresolved", code: :unresolved}
+      problem = Shown.problem(snapshot) ->
+        lamp(problem, d)
 
       band == :draft ->
         %{kind: "quiet", words: "Draft", code: :draft}
@@ -3094,25 +3063,38 @@ defmodule OnticWeb.PrWatchView do
       is_nil(last_succeeded_at(snapshot)) and is_nil(snapshot.checks_state) ->
         %{kind: "quiet", words: "Waiting for first check", code: :waiting}
 
-      snapshot.checks_state == :pending or checks.running_count > 0 ->
-        %{kind: "quiet", words: "Checks running", code: :running}
-
-      d["merge_state"] == "behind" ->
-        %{kind: "quiet", words: "Behind base", code: :behind}
-
-      d["merge_state"] == "blocked" ->
-        %{kind: "quiet", words: "Blocked", code: :blocked}
-
-      snapshot.review_state == :review_required ->
-        %{kind: "quiet", words: "Review required", code: :review_required}
-
-      snapshot.checks_state == :success ->
-        %{kind: "live", words: "Checks passing", code: :passing}
-
       true ->
-        %{kind: "quiet", words: "Watching", code: :watching}
+        snapshot |> Shown.progress() |> lamp(d)
     end
   end
+
+  defp lamp(:conflict, _d), do: %{kind: "stuck", words: "Merge conflict", code: :conflict}
+
+  defp lamp(:checks_failed, _d),
+    do: %{kind: "stuck", words: "Checks failing", code: :checks_failed}
+
+  defp lamp(:changes_requested, _d),
+    do: %{kind: "turn", words: "Changes requested", code: :changes_requested}
+
+  defp lamp(:unresolved, d) do
+    suffix = if d["review_threads_truncated"] == true, do: "+", else: ""
+
+    %{
+      kind: "turn",
+      words: "#{d["unresolved_threads"]}#{suffix} unresolved",
+      code: :unresolved
+    }
+  end
+
+  defp lamp(:running, _d), do: %{kind: "quiet", words: "Checks running", code: :running}
+  defp lamp(:behind, _d), do: %{kind: "quiet", words: "Behind base", code: :behind}
+  defp lamp(:blocked, _d), do: %{kind: "quiet", words: "Blocked", code: :blocked}
+
+  defp lamp(:review_required, _d),
+    do: %{kind: "quiet", words: "Review required", code: :review_required}
+
+  defp lamp(:passing, _d), do: %{kind: "live", words: "Checks passing", code: :passing}
+  defp lamp(:watching, _d), do: %{kind: "quiet", words: "Watching", code: :watching}
 
   defp watcher_severity(watch) do
     cond do
@@ -3148,7 +3130,9 @@ defmodule OnticWeb.PrWatchView do
   defp group_severity(_, _), do: 50
 
   defp sort_key(group) do
-    at = if group.since, do: group.since.at, else: group.state_changed_at
+    # Only an ended one goes by the time in its row. Open ones stay in the order of their news.
+    ended = group.band == :ended && group.since
+    at = if ended, do: ended.at, else: group.state_changed_at
     unix = DateTime.to_unix(at || ~U[1970-01-01 00:00:00Z], :microsecond)
     {group.severity, -unix, String.downcase(group.repo_slug), group.pr_number}
   end

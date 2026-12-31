@@ -155,7 +155,12 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
     pull
     |> Map.take(~w(name title number state repo)a)
     |> Map.new(fn {field, value} -> {to_string(field), value} end)
-    |> Map.merge(%{"kind" => :pull, "key" => key, "since" => pull.since && pull.since.at})
+    |> Map.merge(%{
+      "kind" => :pull,
+      "key" => key,
+      "since" => pull.since && pull.since.at,
+      "lasts" => pull.since && pull.since.lasts?
+    })
   end
 
   defp ref_json({:card, ref}, card, threads) do
@@ -254,7 +259,7 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
          title: if(is_binary(json["title"]), do: json["title"]),
          number: n,
          state: state,
-         since: since(state, time(json["since"])),
+         since: since(state, time(json["since"]), json["lasts"] == true),
          href: watched(instance, repo, n) || github,
          scope: atom(json["domain"], @domains)
        }}
@@ -332,8 +337,8 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
   defp atom(word, known), do: Enum.find(known, &(Atom.to_string(&1) == word))
 
   # An older Ontic names no time.
-  defp since(state, at) when state == nil or at == nil, do: nil
-  defp since(state, at), do: %{word: String.capitalize(state), at: at}
+  defp since(state, at, _lasts?) when state == nil or at == nil, do: nil
+  defp since(state, at, lasts?), do: %{word: String.capitalize(state), at: at, lasts?: lasts?}
 
   defp time("" <> text) do
     case DateTime.from_iso8601(text) do

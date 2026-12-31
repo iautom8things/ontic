@@ -1395,6 +1395,7 @@ defmodule OnticWeb.Components.PrComponents do
       datetime={DateTime.to_iso8601(@since.at)}
       title={@full}
       data-word={@since.word}
+      data-lasts={@since.lasts?}
       data-exact={@exact}
       data-date={@date}
       class={["shrink-0 whitespace-nowrap text-caption text-graphite tabular-nums", @class]}
@@ -1406,20 +1407,23 @@ defmodule OnticWeb.Components.PrComponents do
       // The words of OnticWeb.PrAge, counted on while the page is open. One timer for all rows.
       const rows = new Set()
       let timer
-      const count = (n, unit) => n + " " + unit + (n === 1 ? "" : "s") + " ago"
-      const said = minutes =>
-        minutes < 1 ? ["now", "just now"]
-          : minutes < 60 ? [minutes + "m", count(minutes, "minute")]
-          : minutes < 1440 ? [Math.floor(minutes / 60) + "h", count(Math.floor(minutes / 60), "hour")]
-          : minutes < 10080 ? [Math.floor(minutes / 1440) + "d", count(Math.floor(minutes / 1440), "day")]
+      const count = (n, unit, lasts) => n + " " + unit + (n === 1 ? "" : "s") + (lasts === undefined ? " ago" : "")
+      const said = (minutes, lasts) =>
+        minutes < 1 ? ["now", lasts === undefined && "just now"]
+          : minutes < 60 ? [minutes + "m", count(minutes, "minute", lasts)]
+          : minutes < 1440 ? [Math.floor(minutes / 60) + "h", count(Math.floor(minutes / 60), "hour", lasts)]
+          : minutes < 10080 ? [Math.floor(minutes / 1440) + "d", count(Math.floor(minutes / 1440), "day", lasts)]
           : null
       const draw = el => {
-        const {word, exact, date} = el.dataset
-        const words = said(Math.floor((Date.now() - Date.parse(el.dateTime)) / 60000))
-        const full = words ? word + " " + words[1] + ", " + exact : word + " " + exact
-        const [short, long] = el.children
+        const {word, exact, date, lasts} = el.dataset
+        const words = said(Math.floor((Date.now() - Date.parse(el.dateTime)) / 60000), lasts)
+        const long = words && words[1]
+        const full = word + (lasts === undefined
+          ? (long ? " " + long + ", " : " ") + exact
+          : (long ? " for " + long + ", since " : " since ") + exact)
+        const [short, all] = el.children
         if (short.textContent !== (words ? words[0] : date)) short.textContent = words ? words[0] : date
-        if (el.title !== full) el.title = long.textContent = full
+        if (el.title !== full) el.title = all.textContent = full
       }
 
       export default {

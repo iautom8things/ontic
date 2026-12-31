@@ -27,6 +27,8 @@ defmodule Ontic.PrWatcher.GitHub do
   watch.
   """
 
+  alias Ontic.PrWatcher.Times
+
   @url "https://api.github.com/graphql"
   @max_checks 50
 
@@ -55,6 +57,15 @@ defmodule Ontic.PrWatcher.GitHub do
         headRefName
         headRefOid
         isDraft
+        createdAt
+        mergedAt
+        closedAt
+        timelineItems(last: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT]) {
+          nodes {
+            __typename
+            ... on ConvertToDraftEvent { createdAt }
+          }
+        }
         mergeable
         mergeStateStatus
         reviewDecision
@@ -87,10 +98,10 @@ defmodule Ontic.PrWatcher.GitHub do
                   pageInfo { hasNextPage }
                   nodes {
                     ... on CheckRun {
-                      name status conclusion detailsUrl isRequired(pullRequestNumber: $n)
+                      name status conclusion startedAt completedAt detailsUrl isRequired(pullRequestNumber: $n)
                       checkSuite { workflowRun { databaseId event workflow { databaseId } } }
                     }
-                    ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $n) }
+                    ... on StatusContext { context state createdAt targetUrl isRequired(pullRequestNumber: $n) }
                   }
                 }
               }
@@ -389,6 +400,7 @@ defmodule Ontic.PrWatcher.GitHub do
   defp parse_datetime(_other), do: nil
 
   defp build_details(pr, rollup) do
+    asked_at = newest_review(reviews_that_count(pr), "CHANGES_REQUESTED")
     {nodes, upstream_truncated?, total_contexts} = rollup_context_info(rollup)
     has_required_flags? = Enum.any?(nodes, &(&1["isRequired"] == true))
 
@@ -411,7 +423,11 @@ defmodule Ontic.PrWatcher.GitHub do
                 required: required?,
                 advisory: advisory?,
                 optional: not required? and not advisory?(node),
-                url: safe_url(node["detailsUrl"] || node["targetUrl"])
+                url: safe_url(node["detailsUrl"] || node["targetUrl"]),
+                main: not advisory?,
+                # A status says one thing once.
+                began: node["startedAt"] || node["createdAt"],
+                ended: node["completedAt"] || node["createdAt"]
               }
             ]
         end
@@ -486,7 +502,8 @@ defmodule Ontic.PrWatcher.GitHub do
       # Only of people who can write to the repo. `reviewDecision` is null where no rule
       # asks for a review, and stays the same when one of two needed approvals comes.
       "approved_at" => newest_review(reviews_that_count(pr), "APPROVED"),
-      "changes_requested_at" => newest_review(reviews_that_count(pr), "CHANGES_REQUESTED"),
+      "changes_requested_at" => asked_at,
+      "times" => Times.from_github(pr, if(not upstream_truncated?, do: classified), asked_at),
       "title" => non_empty_string(pr["title"]),
       "head_ref" => non_empty_string(pr["headRefName"]),
       "checks" => sorted_checks

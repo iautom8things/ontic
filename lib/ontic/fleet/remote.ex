@@ -1803,6 +1803,7 @@ defmodule Ontic.Fleet.Remote do
         checks_since: time(item["checks_since"]),
         last_succeeded_at: time(item["last_succeeded_at"]),
         state_changed_at: time(item["state_changed_at"]),
+        times: PrWatcher.Times.safe(item["times"]),
         next_check_at: time(item["next_check_at"]),
         expires_at: time(item["expires_at"]),
         inserted_at: time(item["inserted_at"]),

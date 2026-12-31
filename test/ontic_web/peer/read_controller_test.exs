@@ -782,12 +782,14 @@ defmodule OnticWeb.Peer.ReadControllerTest do
         domain: :work,
         status: :active,
         checks_state: :pending,
+        details: %{"times" => %{"running" => "2026-12-30T11:58:00Z", "Tide" => "2026"}},
         expires_at: ~U[2027-12-30 12:00:00.000000Z],
         last_checked_at: ~U[2026-12-30 12:00:00.000000Z]
       })
 
     first = read("/peer/v1/snapshot?polls=1")
-    assert [%{"id" => ^id}] = json_response(first, 200)["pr_watches"]
+    times = %{"running" => "2026-12-30T11:58:00Z"}
+    assert [%{"id" => ^id, "times" => ^times}] = json_response(first, 200)["pr_watches"]
     [etag] = get_resp_header(first, "etag")
     [older] = get_resp_header(read("/peer/v1/snapshot"), "etag")
 
