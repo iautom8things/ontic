@@ -274,7 +274,7 @@ defmodule Ontic.AttentionTest do
     @tag spec: "ontic.attention.refresh_cadence"
     @tag spec: "ontic.attention.scn.cron_and_mount"
     @tag spec: "ontic.attention.scn.viewer_gates_reads"
-    test "prod cron runs every 5 minutes, reads nothing without a viewer, and refreshes only stale sources with one" do
+    test "prod cron runs every 5 minutes, reads once a day without a viewer, and refreshes only stale sources with one" do
       home = Ontic.TestTmp.dir!("cron-home")
       config = Path.join(home, ".config/ontic")
       File.mkdir_p!(config)
@@ -293,14 +293,16 @@ defmodule Ontic.AttentionTest do
       :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
 
       refute Ontic.Presence.connected?()
-      for _ <- 1..12, do: assert(:ok = perform_refresh())
-      assert list_reads() == []
+      # The first check after a start reads, so a linked machine has the tickets.
+      for n <- 12..1//-1, do: assert(:ok = Attention.refresh_stale(DateTime.add(@nine, -300 * n)))
+      assert_receive {:attention, :changed}
+      assert list_reads() == [triage]
+      assert Store.get(:bw).checked_at == DateTime.add(@nine, -3600)
 
       connect_viewer!()
 
       assert :ok = Attention.refresh_stale(@nine)
-      assert_receive {:attention, :changed}
-      assert list_reads() == [triage]
+      assert Store.get(:bw).checked_at == @nine
 
       assert :ok = Attention.refresh_stale(DateTime.add(@nine, 60))
       assert list_reads() == [triage]
@@ -315,6 +317,8 @@ defmodule Ontic.AttentionTest do
       assert :ok = Attention.refresh_stale(DateTime.add(@nine, 122))
       assert list_reads() == [triage, triage]
       assert_receive {:attention, :changed}
+      assert :ok = perform_refresh()
+      assert DateTime.after?(Store.get(:bw).checked_at, DateTime.add(@nine, 122))
     end
 
     @tag spec: "ontic.attention.refresh_writes_no_facts"

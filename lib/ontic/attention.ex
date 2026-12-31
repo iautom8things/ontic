@@ -2217,21 +2217,21 @@ defmodule Ontic.Attention do
   end
 
   @doc """
-  Refreshes stale polled sources while a signed-in page is connected, and once on a new day
-  without one: a deferred ticket comes back on its day, also for the linked machines that
-  read this one.
+  Refreshes stale polled sources while a signed-in page is connected. Without one it reads them
+  once after a start and once on a new day, so the linked machines that read this one have its
+  tickets after an update, and a deferred one on its day.
   """
   @spec refresh_stale(DateTime.t()) :: :ok
   def refresh_stale(now) do
-    if Ontic.Presence.connected?() or new_day?(Store.get(:bw).checked_at, now) do
+    if Ontic.Presence.connected?() or first_today?(Store.get(:bw).checked_at, now) do
       refresh_sources([:bw], now, :stale)
     end
 
     :ok
   end
 
-  defp new_day?(nil, _now), do: false
-  defp new_day?(checked_at, now), do: Stamp.local_date(checked_at) != Stamp.local_date(now)
+  defp first_today?(nil, _now), do: true
+  defp first_today?(checked_at, now), do: Stamp.local_date(checked_at) != Stamp.local_date(now)
 
   @doc false
   def bw_read_in_progress?, do: Registry.lookup(@refresh_registry, {__MODULE__, :bw}) != []
