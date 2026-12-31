@@ -2270,6 +2270,16 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> read_tab_later()}
   end
 
+  # Stop on a row of Lineage, which offers only what this thread started.
+  def handle_info({:stop_one, {:flow, id}}, socket),
+    do: {:noreply, cancel_flow(socket, id)}
+
+  def handle_info({:stop_one, {:worker, nil, ref}}, socket),
+    do: {:noreply, OnticWeb.WorkerCards.act(socket, "stop", ref, nil)}
+
+  def handle_info({:stop_one, {:worker, machine, ref}}, socket),
+    do: {:noreply, OnticWeb.WorkerCards.operate(socket, machine, "stop", ref)}
+
   def handle_info(_message, socket), do: {:noreply, socket}
 
   # The checks of a pull request moved there.
@@ -3485,6 +3495,19 @@ defmodule OnticWeb.ThreadLive.Remote do
     Entries.find_work(Entries.new(), runs, id)
   end
 
+  # One question for each flow at a time.
+  defp cancel_flow(%{assigns: %{remote: remote}} = socket, id) do
+    %{instance: instance, key: key, cancelling: cancelling} = remote
+
+    if id in cancelling do
+      socket
+    else
+      socket
+      |> put(cancelling: MapSet.put(cancelling, id))
+      |> start_async({:remote, :flow, {key, id}}, fn -> Fleet.cancel_flow(instance, id) end)
+    end
+  end
+
   # Of what the thread started there, only the refs and ids came with its Activity. What each
   # does now is in that machine's last snapshot, which holds nothing the link may not see.
   defp put_started(%{assigns: %{remote: %{named: %{} = named} = remote}} = socket) do
@@ -4019,17 +4042,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("cancel_flow", %{"id" => id}, socket) do
-    %{instance: instance, key: key, started: started, cancelling: cancelling} =
-      socket.assigns.remote
+    started = socket.assigns.remote.started
 
-    if started && id not in cancelling && Enum.any?(started.flows, &(&1.id == id)) do
-      {:noreply,
-       socket
-       |> put(cancelling: MapSet.put(cancelling, id))
-       |> start_async({:remote, :flow, {key, id}}, fn -> Fleet.cancel_flow(instance, id) end)}
-    else
-      {:noreply, socket}
-    end
+    if started && Enum.any?(started.flows, &(&1.id == id)),
+      do: {:noreply, cancel_flow(socket, id)},
+      else: {:noreply, socket}
   end
 
   def handle_event("stop_linked_helper", %{"id" => id}, socket) do

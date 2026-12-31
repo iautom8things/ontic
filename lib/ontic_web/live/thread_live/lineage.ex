@@ -163,6 +163,25 @@ defmodule OnticWeb.ThreadLive.Lineage do
   def id(%{host: nil, key: key}), do: {nil, key}
   def id(%{host: host, key: key}), do: {host, String.replace_prefix(key, host <> ":", "")}
 
+  @doc """
+  What Stop on a row of `place` ends: a worker by its machine and its ref there, or a flow by its
+  id. A flow runs where its thread does, so one of another machine has none. Nil too for one that
+  is over, that is out of reach, or that Ontic there cannot cancel from here.
+  """
+  @spec stop(map(), place()) ::
+          {:worker, String.t() | nil, String.t()} | {:flow, String.t()} | nil
+  def stop(%{outcome: nil, presence: presence} = member, place) when presence != :off do
+    machine = with {machine, _slug} <- place, do: machine, else: (_key -> nil)
+
+    case id(member) do
+      {host, "worker:" <> ref} -> {:worker, host, ref}
+      {^machine, "flow:" <> id} -> if member[:stop?] != false, do: {:flow, id}
+      _another -> nil
+    end
+  end
+
+  def stop(_member, _place), do: nil
+
   @doc "What `doing/1` answers a link that serves `only` one domain, or all with nil."
   @spec doing_json([String.t()], atom() | nil) :: map()
   def doing_json(keys, only),
@@ -183,13 +202,25 @@ defmodule OnticWeb.ThreadLive.Lineage do
 
       %{
         parent: there.parent || here.parent,
-        waiting: here.waiting ++ there.waiting,
+        waiting: here.waiting ++ put_stops(there.waiting, machine),
         completed: here.completed ++ there.completed,
         total: here.total + there.total,
         native: there.native
       }
     else
       _local_or_silent -> Map.put(here, :native, [])
+    end
+  end
+
+  # An older Ontic there takes no Cancel from here.
+  defp put_stops(members, machine) do
+    flows = if peer = Store.get(machine), do: Remote.flows(peer), else: []
+    ids = for %{can_cancel?: true, id: id} <- flows, into: MapSet.new(), do: "flow:" <> id
+
+    for member <- members do
+      if member.kind == :flow,
+        do: Map.put(member, :stop?, elem(id(member), 1) in ids),
+        else: member
     end
   end
 
