@@ -26,29 +26,33 @@ defmodule OnticWeb.AboutSheet do
   alias Ontic.Holds.{About, Hold, Words}
   alias OnticWeb.Live.Shell
   alias OnticWeb.{PartComponents, WidgetController}
-  alias OnticWeb.ThreadLive.{Home, Thread}
+  alias OnticWeb.ThreadLive.{Home, RemoteHolds, Thread}
 
   @id "shell-about"
 
   @doc """
   The JS that opens item `n` of a question from the control `from`. `id` is the hold's, or the
-  row's of a linked machine's hold.
+  row's of a linked machine's hold. `place` is where a settled one of those is read again.
   """
-  @spec open(String.t(), non_neg_integer(), String.t()) :: JS.t()
-  def open(id, n, from),
-    do: JS.push("open", target: "#" <> @id, value: %{hold: id, n: n, from: from})
+  @spec open(String.t(), non_neg_integer(), String.t(), map() | nil) :: JS.t()
+  def open(id, n, from, place \\ nil),
+    do: JS.push("open", target: "#" <> @id, value: %{hold: id, n: n, from: from, place: place})
 
   @impl Phoenix.LiveComponent
   def mount(socket), do: {:ok, assign(socket, hold: nil, row: nil, sent: nil)}
 
   @impl Phoenix.LiveComponent
-  def handle_event("open", %{"hold" => id, "n" => n, "from" => from}, socket)
+  def handle_event("open", %{"hold" => id, "n" => n, "from" => from} = params, socket)
       when is_binary(id) and is_integer(n) and is_binary(from) do
-    case find(id) do
-      {%Hold{} = hold, row} ->
-        {:noreply, socket |> assign(hold: hold, row: row, sent: nil, from: from) |> show(n)}
+    case {find(id), params["place"]} do
+      {{%Hold{}, _row} = found, _place} ->
+        {:noreply, open_at(socket, found, n, from)}
 
-      nil ->
+      {nil, %{"instance" => "" <> _ = name, "thread" => "" <> _ = slug, "ref" => "" <> _ = ref}} ->
+        read = fn -> Remote.get_hold(name, slug, ref) end
+        {:noreply, start_async(socket, {:find, name, n, from}, read)}
+
+      _gone ->
         {:noreply, socket}
     end
   end
@@ -99,6 +103,21 @@ defmodule OnticWeb.AboutSheet do
     {:noreply, assign(socket, :shown, shown(socket.assigns, loaded))}
   end
 
+  def handle_async({:find, name, n, from}, result, socket) do
+    with {:ok, {:ok, %{"entry" => %{} = json}}} <- result,
+         %{row: %Row{data: %{hold: hold}} = row} <- RemoteHolds.decode(json, name) do
+      {:noreply, open_at(socket, {hold, row}, n, from)}
+    else
+      {:ok, {:error, why}} when why in [:gone, :not_found] ->
+        Shell.flash(:error, "This is no longer on #{name}.")
+        {:noreply, socket}
+
+      _unread ->
+        Shell.flash(:error, "This could not be loaded from #{name}.")
+        {:noreply, socket}
+    end
+  end
+
   def handle_async({:decide, ref, name, decision, answer}, result, socket) do
     gone = "Already settled on #{name}. Nothing changed."
 
@@ -115,6 +134,9 @@ defmodule OnticWeb.AboutSheet do
 
   # They moved on to another question meanwhile.
   def handle_async(_late, _result, socket), do: {:noreply, socket}
+
+  defp open_at(socket, {hold, row}, n, from),
+    do: socket |> assign(hold: hold, row: row, sent: nil, from: from) |> show(n)
 
   defp find(id) do
     case Enum.find(Remote.rows() ++ Remote.snoozed() ++ Remote.answered(), &(&1.id == id)) do

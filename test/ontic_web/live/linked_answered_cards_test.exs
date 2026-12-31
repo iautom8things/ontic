@@ -74,19 +74,20 @@ defmodule OnticWeb.LinkedAnsweredCardsTest do
     pass_on(owner, ref)
   end
 
-  defp decision!(row, topic) do
+  defp decision!(row, topic, about \\ nil) do
     {:ok, hold} =
       Holds.open_decision_ask(row, %{
         topic: topic,
         question: "Round each line or only the total?",
-        options: [%{"label" => "Only the total"}, %{"label" => "Each line"}]
+        options: [%{"label" => "Only the total"}, %{"label" => "Each line"}],
+        about: about
       })
 
     hold
   end
 
-  defp decide!(hold, choice) do
-    {:ok, _kept} = Holds.answer_decision(hold.id, choice)
+  defp decide!(hold, choice, note \\ nil) do
+    {:ok, _kept} = Holds.answer_decision(hold.id, choice, note)
     {:ok, _sent} = Holds.send_answer(hold.id, DateTime.add(DateTime.utc_now(), 60))
     Repo.reload!(hold)
   end
@@ -179,6 +180,42 @@ defmodule OnticWeb.LinkedAnsweredCardsTest do
     shows(there, "#workbench-linked", "Decided: Only the total at")
     refute has_element?(there, "#remote-holds " <> marker(hold))
     refute has_element?(there, "#item-missing")
+  end
+
+  @tag spec: "ontic.web.threads.req.settled_decision"
+  test "it shows what was asked and chosen, here and over the link, and opens its picture there",
+       %{conn: conn, id: id, row: row} do
+    picture = %{"kind" => "image", "id" => "personal-gone", "name" => "plan.png"}
+
+    hold =
+      row |> decision!("Rounding", [picture]) |> decide!("Only the total", "From January.")
+
+    history!([asked(hold)])
+    Runtime.end_session(id)
+
+    {:ok, here, _html} = live(conn, "/chat/triage-pm")
+    {:ok, there, _html} = live(conn, @path)
+    shows(there, "#entries " <> marker(hold), "Only the total")
+    render_hook(here, "open_workbench", %{"id" => hold.id})
+    render_hook(there, "open_workbench", %{"id" => "peer-annex--decision-" <> hold.ref})
+
+    for {view, card} <- [
+          {here, "#wb-decision-ask-" <> hold.ref},
+          {there, "#wb-object-peer-annex--decision-ask-" <> hold.ref}
+        ] do
+      shows(view, card <> "-question", "Round each line or only the total?")
+      assert has_element?(view, card <> "-options [data-chosen]", "Only the total")
+      assert has_element?(view, card <> "-options li:not([data-chosen])", "Each line")
+      assert has_element?(view, card <> "-receipt-said", "Your note: From January.")
+      refute has_element?(view, card <> "-dismiss")
+      refute has_element?(view, card <> "-opt-0")
+      refute has_element?(view, card <> " button", "Undo")
+
+      # No list names a settled one any more, so its machine is asked for it.
+      view |> element(card <> "-about-0") |> render_click()
+      shows(view, "#about-sheet #about-name", "plan.png")
+      refute has_element?(view, "#about-answer")
+    end
   end
 
   test "a decision keeps its place while the thread goes on, and says its answer there",
