@@ -32,7 +32,7 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   require Logger
 
-  alias Ontic.Fleet.{AgentRpc, Outbox, Protocol}
+  alias Ontic.Fleet.{AgentRpc, Outbox}
   alias Ontic.Holds.Notify
   alias Ontic.Repo
   alias Ontic.Sessions.Session
@@ -456,7 +456,8 @@ defmodule Ontic.Fleet.RemoteNotify do
   defp by_id?(%{status: :notified}, _snapshot), do: true
   defp by_id?(_watch, snapshot), do: knows_ids?(snapshot)
 
-  defp knows_ids?(snapshot), do: not Protocol.too_old?(%{snapshot: snapshot})
+  # A tool reaches this module, so it asks the snapshot itself and not the store of machines.
+  defp knows_ids?(snapshot), do: is_integer(snapshot["protocol_version"])
 
   # The machine turned out to run an older release, so nobody can ask it for the start.
   defp cannot_say(%{start_id: id, answered_at: nil} = watch) when id != nil,
