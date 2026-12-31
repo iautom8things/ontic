@@ -590,6 +590,96 @@ defmodule OnticWeb.LinkedActivityTest do
     refute has_element?(there, "#call-detail-cut")
   end
 
+  # A turn there that wrote to an agent, with the line of that message open or not yet.
+  defp sent!(conn, there, takes) do
+    sent = %{
+      "call_id" => "m1",
+      "name" => "Garden PM",
+      "verb" => "Sent to",
+      "session_id" => Ecto.UUID.generate(),
+      "tracked" => true
+    }
+
+    # One that the link may not name has nothing to open.
+    hidden = %{"call_id" => "m2", "name" => "Another agent", "verb" => "Sent to"}
+    run = %{"id" => "run-1", "type" => "run", "at" => "2026-12-09T09:00:06Z"}
+    page = put_in(page("idle"), ["thread", "takes"], takes)
+    annex!(there, %{page | "entries" => [Map.put(run, "sent", [sent, hidden])]})
+    {:ok, view, _html} = live(conn, @path)
+    assert_receive {:stream, _stub, _owner, _ref}
+    render_async(view)
+    assert has_element?(view, "#sent-m1", "Garden PM")
+    refute has_element?(view, "#sent-m2 button")
+    view
+  end
+
+  defp message(text),
+    do: %{"name" => "mcp__ontic__messages_send", "input" => %{"text" => text}, "output" => "{}"}
+
+  defp tap_line(view) do
+    view |> element("#sent-m1 button[aria-expanded]:first-child") |> render_click()
+    render_async(view)
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_turn_line"
+  test "a message an agent there sent is read from annex when its line opens, not before", %{
+    conn: conn,
+    there: there
+  } do
+    long = String.duplicate("The beds are ready. ", 20) <> "Bring the seeds."
+    says(there, "/calls/m1", message(long))
+    view = sent!(conn, there, ["activity"])
+    refute_received {:read, "/calls/m1"}
+
+    tap_line(view)
+    assert_received {:read, "/calls/m1"}
+    assert has_element?(view, "#sent-m1 [data-opened]", "The beds are ready.")
+    refute has_element?(view, "#sent-m1", "Bring the seeds.")
+
+    # The rest is here already.
+    view |> element("#sent-m1 button", "Show full message") |> render_click()
+    assert has_element?(view, "#sent-m1", "Bring the seeds.")
+    refute_received {:read, "/calls/m1"}
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_turn_line"
+  test "a message there without a text says why, and one that did not answer can be asked again",
+       %{conn: conn, there: there} do
+    says(there, "/calls/m1", {503, %{}})
+    view = sent!(conn, there, ["activity"])
+    tap_line(view)
+    assert has_element?(view, "#sent-m1", "annex did not answer.")
+    tap_line(view)
+    refute has_element?(view, "#sent-m1 [data-opened]")
+
+    for answer <- [
+          {410, %{"error" => "gone"}},
+          message(""),
+          Map.put(message("Only the st"), "input_truncated", true)
+        ] do
+      says(there, "/calls/m1", answer)
+      tap_line(view)
+      assert has_element?(view, "#sent-m1", "The text cannot be read from here.")
+      refute has_element?(view, "#sent-m1", "Only the st")
+      tap_line(view)
+    end
+
+    says(there, "/calls/m1", message("The beds are ready."))
+    tap_line(view)
+    assert has_element?(view, "#sent-m1", "The beds are ready.")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_turn_line"
+  test "a link that may not see the calls of a thread there asks for no text", %{
+    conn: conn,
+    there: there
+  } do
+    view = sent!(conn, there, [])
+    tap_line(view)
+    assert has_element?(view, "#sent-m1", "The text stays on annex.")
+    refute_received {:read, "/calls/m1"}
+  end
+
   @tag spec: "ontic.web.threads.req.linked_output"
   test "a part of an output says so when annex has no more, and when the rest fails", %{
     conn: conn,
