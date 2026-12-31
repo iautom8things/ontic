@@ -193,7 +193,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
     messages =
       ~w(thread thread_stream thread_send thread_file thread_cancel thread_stop thread_act)a ++
-        ~w(thread_hold thread_hold_about)a
+        ~w(thread_hold thread_holds thread_hold_about)a
 
     messages =
       for(action <- messages, do: {OperatorController, action}) ++
@@ -634,12 +634,30 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert %{"entry" => %{"item" => %{"id" => ^id}}} = json_response(one.(card), 200)
       assert one.(closed).status == 410
 
+      # What was answered comes as a list too, by the rule of the single card.
+      done = for topic <- ["First", "Second"], do: row |> decision!(%{topic: topic}) |> decided!()
+
+      hidden =
+        %{row | project_id: c.closed.id} |> decision!(%{topic: "Quillfeather"}) |> decided!()
+
+      listed = fn ->
+        json = call(:get, thread_path(c.thread.id, "/holds")) |> json_response(200)
+        refute inspect(json) =~ "Quillfeather"
+        assert json["next"] == nil
+        for %{"item" => %{"id" => id}} <- json["entries"], do: id
+      end
+
+      newest_first = for hold <- Enum.reverse(done), do: "decision-" <> hold.ref
+      assert listed.() == newest_first
+      assert one.(hidden).status == 410
+
       # Less than all of a thread has a decision card alone, by its ref.
       tool = tool!(row)
       assert one.(tool).status == 200
       allow!(["work"], %{shared_projects: "files"})
       assert held.(page.()) == []
       assert one.(card).status == 200
+      assert listed.() == newest_first
       assert one.(tool).status == 410
       assert one.(closed).status == 410
     end
@@ -1604,6 +1622,12 @@ defmodule OnticWeb.Peer.SharedProjectTest do
           )
         )
 
+      hold
+    end
+
+    defp decided!(hold) do
+      {:ok, _kept} = Holds.answer_decision(hold.id, "Yes")
+      {:ok, _sent} = Holds.send_answer(hold.id, DateTime.add(DateTime.utc_now(), 60))
       hold
     end
 

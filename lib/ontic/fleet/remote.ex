@@ -4298,6 +4298,19 @@ defmodule Ontic.Fleet.Remote do
     do: get(instance, below_thread(slug, ["holds", ref]), receive_timeout: @update_ms)
 
   @doc """
+  Reads a page of what a peer's thread asked and the owner answered, below the number `before`.
+  An Ontic without the step `:answered_cards` has no such page.
+  """
+  @spec get_answered(String.t(), String.t(), pos_integer() | nil) ::
+          {:ok, map()} | {:error, term()}
+  def get_answered(instance, slug, before),
+    do:
+      get(instance, thread_url(slug) <> "/holds",
+        params: if(before, do: [before: before], else: []),
+        receive_timeout: @update_ms
+      )
+
+  @doc """
   Has a peer copy the file that item `n` of its question `ref` names, and answers the item
   (`Ontic.Holds.About.open/3`). The path stays there. An older Ontic has no such page.
   """

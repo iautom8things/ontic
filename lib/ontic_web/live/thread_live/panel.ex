@@ -17,13 +17,15 @@ defmodule OnticWeb.ThreadLive.Panel do
 
   @typedoc """
   The open workbench: `at` is the item, nil for its list. `turn` is new each time something
-  opens it, and `itself?` is true when nobody asked for it.
+  opens it, and `itself?` is true when nobody asked for it. `view` is the tab that is open, the
+  workbench or the decisions of the thread.
   """
   @type t :: %{
           required(:at) => String.t() | nil,
           required(:turn) => integer(),
           optional(:full?) => boolean() | nil,
-          optional(:itself?) => boolean()
+          optional(:itself?) => boolean(),
+          optional(:view) => :work | :decisions
         }
 
   # The Inspector's tabs that are read when they open.
@@ -36,6 +38,18 @@ defmodule OnticWeb.ThreadLive.Panel do
   @doc "The workbench opened by itself, where it has room beside the text."
   @spec by_itself() :: t()
   def by_itself, do: %{at: nil, turn: System.unique_integer(), itself?: true}
+
+  @doc """
+  Whether the tab `view` brings back what was open in it: it waits under Logs, or another tab of
+  the same card is open. Else a tap on it leads to its list.
+  """
+  @spec back?(map(), :work | :decisions) :: boolean()
+  def back?(a, view) do
+    case workbench(a) do
+      nil -> false
+      bench -> covers?(a) or Map.get(bench, :view, :work) != view
+    end
+  end
 
   @doc """
   What the window has room for, as the browser says it: the workbench beside the text and the

@@ -804,6 +804,7 @@ defmodule OnticWeb.DiffDrawer do
         options={[%{value: "read", label: "Read"}, %{value: "select", label: "Select"}]}
       />
       <.icon_button
+        :if={@phone}
         id="diff-refresh"
         icon="hero-arrow-path"
         label="Refresh"
@@ -906,7 +907,20 @@ defmodule OnticWeb.DiffDrawer do
           </.button>
         </div>
       </div>
-      <.total :if={@listing && @listing.ok?} {assigns} />
+      <div class="flex min-w-0 items-center justify-between gap-2">
+        <.total :if={@listing && @listing.ok?} {assigns} />
+        <%!-- On the desk the tabs of the card need the room in the head. --%>
+        <.icon_button
+          :if={!@phone}
+          id="diff-refresh"
+          icon="hero-arrow-path"
+          label="Refresh"
+          size="sm"
+          phx-click="refresh"
+          phx-target={@myself}
+          class="-my-1 ml-auto"
+        />
+      </div>
       <p :if={@scope == :branch && @base} id="diff-base" class="text-caption text-graphite">
         Against {@base} as last fetched.
       </p>

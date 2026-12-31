@@ -115,7 +115,7 @@ defmodule Ontic.PhoneProbes do
       "seed-project-there" => &seed_wave48/0,
       "seed-ask-there" => &seed_wave50/0,
       "seed-linked-sessions" => &seed_wave47/0,
-      "seed-answered-there" => &seed_wave52/0,
+      "seed-answered-there" => fn -> Agents.get("invoice-desk") || seed_wave52() end,
       "seed-worktrees-there" => &seed_wave51/0,
       "seed-import-there" => &seed_wave53/0,
       "seed-backfill-there" => &seed_wave54/0,
@@ -3172,6 +3172,12 @@ defmodule Ontic.PhoneProbes do
     {turn, next} = ThreadLive.RemoteActivity.look(thread, run, nil, nil, :all)
     started = %{"workers" => [], "flows" => []}
     Req.Test.json(conn, %{"turn" => turn, "next" => next, "helpers" => [], "started" => started})
+  end
+
+  defp far_desk(conn, ["holds"]) do
+    thread = ThreadLive.Thread.load("invoice-desk")
+    cards = &ThreadLive.RemoteHolds.cards(&1, thread, nil)
+    Req.Test.json(conn, ThreadLive.Answered.to_json(thread, nil, cards))
   end
 
   defp far_desk(conn, ["holds", ref]) do

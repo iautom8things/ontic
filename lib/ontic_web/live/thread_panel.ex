@@ -12,7 +12,11 @@ defmodule OnticWeb.ThreadPanel do
   they come back to it. The frames of opened widgets stay too, a few at a time
   (`OnticWeb.PartComponents.workbench_frames/1`).
 
-  On the desk its place is one card with a tab row, Workbench and Logs
+  Decisions is a second list of the same items (ontic.web.threads.req.panel_decisions): what an
+  agent asked, waiting and answered. Its older ones are read as the tab opens. Each list keeps
+  what was open in it, and a card stands once in the page however it was reached.
+
+  On the desk its place is one card with a tab row, Workbench, Decisions and Logs
   (ontic.web.threads.req.panel_tabs). Logs is the page's Inspector, which takes the same place, and
   the workbench waits under it. The row belongs to the place and not to a card, so it stands still
   while they change.
@@ -33,6 +37,7 @@ defmodule OnticWeb.ThreadPanel do
   alias OnticWeb.Components.CardChat
 
   alias OnticWeb.{HostMeters, PartComponents, ThreadComponents, ThreadInfo, ThreadLineage}
+  alias OnticWeb.ThreadLive.Answered
 
   @lock "ontic:interaction"
 
@@ -132,6 +137,9 @@ defmodule OnticWeb.ThreadPanel do
        agent: nil,
        at: nil,
        turn: nil,
+       view: :work,
+       places: %{},
+       past: nil,
        known: %{},
        order: [],
        earlier: [],
@@ -163,7 +171,10 @@ defmodule OnticWeb.ThreadPanel do
 
   def update(%{briefs: briefs} = assigns, socket) do
     {asked, assigns} = Map.pop(assigns, :at)
+    view = assigns[:view] || :work
+    assigns = Map.delete(assigns, :view)
     before = socket.assigns
+    viewed? = view != before.view
     turned? = assigns.turn != before.turn
     # Beside the text it stays open from one thread to the next.
     anew? = !before.open or (turned? and asked == nil) or assigns.owner != before.owner
@@ -180,19 +191,63 @@ defmodule OnticWeb.ThreadPanel do
     socket =
       socket
       |> assign(Map.delete(assigns, :briefs))
-      |> assign(known: Map.merge(Map.new(gone), now))
+      |> assign(known: Map.merge(Map.new(gone), now), view: view)
       |> put_order(briefs)
+
+    socket =
+      if view == :decisions and (viewed? or turned? or (before.away && !socket.assigns.away)),
+        do: read_past(socket, before.owner),
+        else: socket
 
     wanted = socket.assigns.wanted
 
     {:ok,
      cond do
+       turned? ->
+         socket
+         |> assign(full?: assigns[:full] == true, places: %{})
+         |> show(first(asked, socket))
+
+       viewed? ->
+         socket
+         |> assign(places: Map.put(before.places, before.view, before.at))
+         |> show(before.places[view])
+
        # The file that is open came again from its machine.
-       not turned? and read_again?(socket) -> assign(socket, file: block(now[socket.assigns.at]))
-       turned? -> socket |> assign(full?: assigns[:full] == true) |> show(first(asked, socket))
-       wanted && is_map_key(socket.assigns.known, wanted) -> show(socket, wanted)
-       true -> socket
+       read_again?(socket) ->
+         assign(socket, file: block(now[socket.assigns.at]))
+
+       wanted && is_map_key(items(socket.assigns), wanted) ->
+         show(socket, wanted)
+
+       true ->
+         socket
      end}
+  end
+
+  # What was read before stays until the answer is here.
+  defp read_past(%{assigns: %{owner: owner} = now} = socket, before) do
+    past = if owner == before, do: now.past
+
+    if now.away do
+      assign(socket, past: past)
+    else
+      socket
+      |> assign(past: Map.merge(past || %{briefs: [], next: nil}, %{state: :reading}))
+      |> read_page(nil)
+    end
+  end
+
+  defp read_page(%{assigns: %{thread: thread, thread_key: key, owner: owner}} = socket, from),
+    do: start_async(socket, :past, fn -> {owner, from, Answered.read(thread || key, from)} end)
+
+  # Every item by its key. What the page says of one is newer than what was read for the tab.
+  defp items(%{known: known, past: nil}), do: known
+
+  defp items(%{known: known, past: past}) do
+    past.briefs
+    |> Map.new(&{&1.key, &1})
+    |> Map.merge(known, fn _key, read, now -> if now[:gone?], do: read, else: now end)
   end
 
   defp read_again?(%{assigns: %{known: known, at: at, file: file}}),
@@ -214,7 +269,9 @@ defmodule OnticWeb.ThreadPanel do
     |> update(:opened, fn opened -> Enum.filter(opened, &(&1 in asks)) end)
   end
 
-  # With one thing waiting there is nothing to pick from.
+  # With one thing waiting there is nothing to pick from. The decisions start on their list.
+  defp first(nil, %{assigns: %{view: :decisions}}), do: nil
+
   defp first(nil, socket) do
     case waiting_keys(socket.assigns) do
       [only] -> only
@@ -245,8 +302,10 @@ defmodule OnticWeb.ThreadPanel do
     )
   end
 
+  defp show(socket, nil), do: assign(socket, at: nil, wanted: nil)
+
   defp show(socket, key) do
-    case socket.assigns.known do
+    case items(socket.assigns) do
       %{^key => %{part: :file} = brief} ->
         socket |> assign(at: key, wanted: nil) |> read_file(brief)
 
@@ -295,9 +354,46 @@ defmodule OnticWeb.ThreadPanel do
 
   def handle_async(:file, _left, socket), do: {:noreply, socket}
 
+  def handle_async(:past, {:ok, {owner, from, read}}, %{assigns: %{owner: owner}} = socket) do
+    past = socket.assigns.past
+
+    past =
+      case read do
+        {:ok, page} when from == nil -> page |> with_older(past) |> Map.put(:state, :read)
+        {:ok, page} -> %{briefs: past.briefs ++ page.briefs, next: page.next, state: :read}
+        {:error, :older} -> %{past | state: :older}
+        {:error, _reason} -> %{past | state: :failed}
+      end
+
+    {:noreply, assign(socket, past: past)}
+  end
+
+  def handle_async(:past, {:exit, _reason}, %{assigns: %{past: %{}}} = socket),
+    do: {:noreply, update(socket, :past, &%{&1 | state: :failed})}
+
+  # An answer for the thread that was open before.
+  def handle_async(:past, _left, socket), do: {:noreply, socket}
+
+  # The newest page read anew, over the older ones that were read before. With a gap between them
+  # the older ones go.
+  defp with_older(page, past) do
+    keys = MapSet.new(page.briefs, & &1.key)
+    {again, older} = Enum.split_with(past.briefs, &(&1.key in keys))
+
+    if again != [] and older != [],
+      do: %{briefs: page.briefs ++ older, next: past.next},
+      else: page
+  end
+
   @impl Phoenix.LiveComponent
   def handle_event("show", %{"key" => key}, socket), do: {:noreply, show(socket, key)}
-  def handle_event("list", _params, socket), do: {:noreply, assign(socket, at: nil, wanted: nil)}
+  def handle_event("list", _params, socket), do: {:noreply, show(socket, nil)}
+
+  def handle_event("more_past", _params, %{assigns: %{past: %{state: state} = past}} = socket)
+      when state != :reading,
+      do: {:noreply, socket |> assign(past: %{past | state: :reading}) |> read_page(past.next)}
+
+  def handle_event("more_past", _params, socket), do: {:noreply, socket}
 
   # In a window nobody looks at nothing here reads on.
   def handle_event("seen", %{"on" => on?}, socket) when is_boolean(on?),
@@ -306,7 +402,13 @@ defmodule OnticWeb.ThreadPanel do
   # From the list full screen starts on an item, so it is no wide page with a few rows.
   def handle_event("full", _params, %{assigns: %{full?: false, at: nil} = now} = socket) do
     socket = assign(socket, full?: true)
-    key = List.first(waiting_keys(now) ++ now.order ++ now.shows ++ now.earlier)
+
+    key =
+      case now.view do
+        :work -> List.first(waiting_keys(now) ++ now.order ++ now.shows ++ now.earlier)
+        :decisions -> now |> decisions(items(now)) |> Enum.concat() |> List.first()
+      end
+
     {:noreply, if(key, do: show(socket, key), else: socket)}
   end
 
@@ -331,14 +433,26 @@ defmodule OnticWeb.ThreadPanel do
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    %{at: at, order: order, earlier: earlier, shows: shows, known: known} = assigns
-    rows = Enum.find([earlier, shows], order, &(at in &1))
+    %{at: at, order: order, earlier: earlier, shows: shows} = assigns
+    known = items(assigns)
+    [asks, done] = decisions(assigns, known)
+
+    rows =
+      if assigns.view == :work,
+        do: Enum.find([earlier, shows], order, &(at in &1)),
+        else: Enum.find([done], asks, &(at in &1))
+
     brief = known[at]
     place = Enum.find_index(rows, &(&1 == at))
     waits = waiting_keys(assigns)
 
     assigns =
       assign(assigns,
+        known: known,
+        asks_here: asks,
+        done: done,
+        work?: assigns.view == :work,
+        asked?: assigns.open and Enum.any?(asks, &known[&1].asks?),
         brief: brief,
         list?: brief == nil or assigns.full?,
         widget: if(brief[:part] == :widget, do: brief.entry),
@@ -433,7 +547,9 @@ defmodule OnticWeb.ThreadPanel do
               class="-ml-2"
             >
               <.icon name="hero-chevron-left-mini" class="size-4" />
-              <span class={@full? && "max-desk:sr-only"}>All items</span>
+              <span class={@full? && "max-desk:sr-only"}>
+                {if @work?, do: "All items", else: "All decisions"}
+              </span>
             </.button>
             <h2
               id="workbench-title"
@@ -443,7 +559,7 @@ defmodule OnticWeb.ThreadPanel do
                 !@brief && !@full? && "desk:sr-only"
               ]}
             >
-              {if @full? && @agent, do: "#{@agent} · Workbench", else: "Workbench"}
+              {if @full? && @agent, do: "#{@agent} · #{title(@view)}", else: title(@view)}
             </h2>
             <%!-- Beside the thread the tab row has it. --%>
             <span
@@ -533,7 +649,7 @@ defmodule OnticWeb.ThreadPanel do
               <OnticWeb.ShellComponents.last_heard at={@away.at} />
             </p>
             <div
-              :if={@order != [] and @list?}
+              :if={@work? and @order != [] and @list?}
               id="workbench-needs"
               class="flex min-h-(--o-hit) items-center justify-between gap-2 desk:min-h-(--o-row)"
             >
@@ -557,7 +673,7 @@ defmodule OnticWeb.ThreadPanel do
               </.button>
             </div>
             <.item_rows
-              :if={@order != [] and @list?}
+              :if={@work? and @order != [] and @list?}
               id="workbench-rows"
               keys={@order}
               known={@known}
@@ -565,7 +681,7 @@ defmodule OnticWeb.ThreadPanel do
               target={@myself}
             />
             <.button
-              :if={@earlier != [] and @list?}
+              :if={@work? and @earlier != [] and @list?}
               id="workbench-earlier"
               type="button"
               intent={:tertiary}
@@ -582,14 +698,23 @@ defmodule OnticWeb.ThreadPanel do
               /> Answered earlier ({length(@earlier)})
             </.button>
             <.item_rows
-              :if={@earlier? and @list?}
+              :if={@work? and @earlier? and @list?}
               id="workbench-earlier-rows"
               keys={@earlier}
               known={@known}
               at={@at}
               target={@myself}
             />
-            <div :if={@shows != [] and @list?} id="workbench-shows">
+            <.decision_list
+              :if={!@work? and @list?}
+              asks={@asks_here}
+              done={@done}
+              past={@past}
+              known={@known}
+              at={@at}
+              target={@myself}
+            />
+            <div :if={@work? and @shows != [] and @list?} id="workbench-shows">
               <h3 class="flex min-h-(--o-hit) items-center text-meta font-semibold text-ink-2 desk:min-h-(--o-row)">
                 Interactive
               </h3>
@@ -601,46 +726,48 @@ defmodule OnticWeb.ThreadPanel do
                 target={@myself}
               />
             </div>
-            <%!-- It stays while an item is open, so the way back finds it as it was. --%>
-            <.live_component
-              module={ThreadLineage}
-              id={@id <> "-lineage"}
-              open={@open and @seen? and !@under and @list?}
-              alone={@order == [] and @earlier == [] and @shows == []}
-              below?={HostMeters.any?(machine(@thread_key))}
-              place={@thread_key}
-              threads={@threads}
-              focus={@focus}
-              native={@native}
-            />
-            <.live_component
-              :if={@info}
-              module={ThreadInfo}
-              id={@id <> "-info"}
-              alone={@order == [] and @earlier == [] and @shows == []}
-              open={@open and @seen? and !@under and @list?}
-              place={@thread_key}
-              thread={@info.thread}
-              session={@info.session}
-              diff?={@info.diff?}
-              threads={@threads}
-              focus={@focus}
-            />
-            <.live_component
-              module={HostMeters}
-              id={HostMeters.id("thread", machine(@thread_key))}
-              dom_id="thread-meters"
-              machine={machine(@thread_key)}
-              line
-              away?={@away != nil}
-              class={[
-                "border-line pb-2",
-                if(@order == [] and @earlier == [] and @shows == [],
-                  do: "pt-3 peer-data-any:mt-2 peer-data-any:border-t peer-data-any:pt-1",
-                  else: "mt-2 border-t pt-1"
-                )
-              ]}
-            />
+            <%!-- They stay while an item or the decisions are open, so the way back finds them. --%>
+            <div class="contents" hidden={!@work?}>
+              <.live_component
+                module={ThreadLineage}
+                id={@id <> "-lineage"}
+                open={@open and @seen? and !@under and @list? and @work?}
+                alone={@order == [] and @earlier == [] and @shows == []}
+                below?={HostMeters.any?(machine(@thread_key))}
+                place={@thread_key}
+                threads={@threads}
+                focus={@focus}
+                native={@native}
+              />
+              <.live_component
+                :if={@info}
+                module={ThreadInfo}
+                id={@id <> "-info"}
+                alone={@order == [] and @earlier == [] and @shows == []}
+                open={@open and @seen? and !@under and @list? and @work?}
+                place={@thread_key}
+                thread={@info.thread}
+                session={@info.session}
+                diff?={@info.diff?}
+                threads={@threads}
+                focus={@focus}
+              />
+              <.live_component
+                module={HostMeters}
+                id={HostMeters.id("thread", machine(@thread_key))}
+                dom_id="thread-meters"
+                machine={machine(@thread_key)}
+                line
+                away?={@away != nil}
+                class={[
+                  "border-line pb-2",
+                  if(@order == [] and @earlier == [] and @shows == [],
+                    do: "pt-3 peer-data-any:mt-2 peer-data-any:border-t peer-data-any:pt-1",
+                    else: "mt-2 border-t pt-1"
+                  )
+                ]}
+              />
+            </div>
           </div>
 
           <div
@@ -758,14 +885,15 @@ defmodule OnticWeb.ThreadPanel do
           name="tab"
           value={
             cond do
-              !@covers -> "work"
+              !@covers -> to_string(@view)
               @logs == :open -> "logs"
               true -> nil
             end
           }
           on_pick={hold() |> JS.push("panel_tab")}
           options={[
-            %{value: "work", label: "Workbench", count: @asks}
+            %{value: "work", label: "Workbench", count: @asks},
+            %{value: "decisions", label: "Decisions", dot: @asked?}
             | if(@logs && (@covers or @logs == :offer),
                 do: [%{value: "logs", label: "Logs"}],
                 else: []
@@ -1048,6 +1176,95 @@ defmodule OnticWeb.ThreadPanel do
       </script>
     </div>
     """
+  end
+
+  attr :asks, :list, required: true
+  attr :done, :list, required: true
+  attr :past, :map, required: true
+  attr :known, :map, required: true
+  attr :at, :string, required: true
+  attr :target, :any, required: true
+
+  # What agents asked (ontic.web.threads.req.panel_decisions): what waits, then what is answered.
+  defp decision_list(assigns) do
+    assigns = assign(assigns, state: assigns.past[:state], more?: assigns.past[:next] != nil)
+
+    ~H"""
+    <div id="panel-decisions">
+      <div :if={@asks != []}>
+        <h3 class="flex min-h-(--o-hit) items-center text-meta font-semibold text-ink-2 desk:min-h-(--o-row)">
+          Needs you
+        </h3>
+        <.item_rows id="decision-asks" keys={@asks} known={@known} at={@at} target={@target} />
+      </div>
+      <div :if={@done != []} id="decisions-answered">
+        <h3 class="flex min-h-(--o-hit) items-center text-meta font-semibold text-ink-2 desk:min-h-(--o-row)">
+          Answered
+        </h3>
+        <.item_rows id="decision-rows" keys={@done} known={@known} at={@at} target={@target} />
+      </div>
+      <p
+        :if={@state == :reading and @done == []}
+        aria-busy="true"
+        class="flex items-center gap-2 py-3 text-meta text-graphite"
+      >
+        <.spinner size="sm" /> Reading what was answered
+      </p>
+      <p :if={@state == :older} id="decisions-older" class="py-3 text-meta text-graphite">
+        That machine runs an older Ontic. Here is what this page has loaded.
+      </p>
+      <p
+        :if={@state == :failed}
+        id="decisions-failed"
+        role="status"
+        class="flex items-center justify-between gap-2 py-3 text-meta text-graphite"
+      >
+        What was answered could not be read.
+        <.button
+          id="decisions-retry"
+          type="button"
+          size="sm"
+          phx-click="more_past"
+          phx-target={@target}
+        >
+          Retry
+        </.button>
+      </p>
+      <.button
+        :if={@more? and @state in [:read, :reading]}
+        id="decisions-more"
+        type="button"
+        intent={:tertiary}
+        size="sm"
+        disabled={@state == :reading}
+        phx-click="more_past"
+        phx-target={@target}
+        class="mt-2 -ml-2"
+      >
+        Show more
+      </.button>
+      <.empty_state
+        :if={@asks == [] and @done == [] and @state == :read}
+        id="decisions-empty"
+        icon="hero-check-circle"
+      >
+        Questions and decisions of this thread stand here.
+      </.empty_state>
+    </div>
+    """
+  end
+
+  defp title(:work), do: "Workbench"
+  defp title(:decisions), do: "Decisions"
+
+  # The keys of what waits, with what was answered since the list was opened, and of the rest. Until
+  # the rest is read it is what the page has.
+  defp decisions(%{order: order, earlier: earlier, past: past}, known) do
+    asks = Enum.filter(order, &Answered.decision?(known[&1]))
+    loaded = Enum.filter(earlier, &Answered.decision?(known[&1]))
+    read = if past, do: Enum.map(past.briefs, & &1.key), else: []
+    done = if past[:state] in [:older, :failed] or read == [], do: read ++ loaded, else: read
+    [asks, Enum.uniq(done) -- asks]
   end
 
   attr :id, :string, required: true

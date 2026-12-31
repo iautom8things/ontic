@@ -139,7 +139,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
   alias OnticWeb.Peer.{Body, Piece, ReadController, Scope, ScribeNote, ShownFiles}
-  alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, Info, Lineage, TurnEnd}
+  alias OnticWeb.ThreadLive.{Act, Answered, Delivery, Entries, Home, Info, Lineage, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteCouncil, RemoteHolds, RemoteLines, RemoteMove}
@@ -1955,6 +1955,24 @@ defmodule OnticWeb.Peer.OperatorController do
         %{} = card -> json(conn, %{"entry" => card})
         _none -> reply(conn, 410, %{error: "gone"})
       end
+    end
+  end
+
+  # What was answered in the thread, the newest first (ontic.web.threads.req.panel_decisions). It has
+  # the cards that `thread_hold/2` gives one by one, and says nothing of the others.
+  def thread_holds(conn, %{"slug" => slug} = params) do
+    with %Thread{} = thread <- allowed_thread(conn, slug) do
+      before = with 0 <- skip(params["before"]), do: nil
+
+      cards =
+        if opened?(conn) and not steps?(conn),
+          do: &RemoteHolds.opened_cards(&1, Scope.one(conn)),
+          else: &RemoteHolds.cards(&1, thread, Scope.reach(conn))
+
+      # A link that serves no domain sees no card, so none is read for it.
+      if key_focus(conn) == :none,
+        do: json(conn, %{"entries" => [], "next" => nil}),
+        else: json(conn, Answered.to_json(thread, before, cards))
     end
   end
 

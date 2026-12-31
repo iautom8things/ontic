@@ -1850,6 +1850,26 @@ defmodule OnticWeb.ThreadLive.Thread do
   def hold(%__MODULE__{} = thread, ref),
     do: thread |> own_holds(dynamic([h], h.ref == ^ref)) |> List.first()
 
+  @doc """
+  The newest `limit` holds of `kinds` in `thread` that wait no more, the newest first, below the
+  number `before` when it is given.
+  """
+  @spec settled(t(), [atom()], pos_integer() | nil, pos_integer()) :: [Hold.t()]
+  def settled(%__MODULE__{} = thread, kinds, before, limit) do
+    older = if before, do: dynamic([h], h.n < ^before), else: true
+    settled = dynamic([h], not (^Hold.waiting()))
+
+    Repo.all(
+      from h in Hold,
+        where: h.kind in ^kinds,
+        where: ^settled,
+        where: ^opened_in(thread),
+        where: ^older,
+        order_by: [desc: h.n],
+        limit: ^limit
+    )
+  end
+
   @doc "The holds of `thread` that own one of `calls`, by its call id or by the ref it answered."
   @spec call_holds(t(), [map()]) :: [Hold.t()]
   def call_holds(_thread, []), do: []

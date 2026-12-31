@@ -4422,8 +4422,16 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     inline-size: var(--o-wb-width);
     padding-inline: var(--o-sp-3);
     pointer-events: none;
+    container-type: inline-size;
 
     > * { pointer-events: auto; }
+  }
+
+  /* In a narrow card the tabs leave Full screen and Close their room. The count on Workbench says
+     already that something waits. */
+  @container (width < theme(--container-sm)) {
+    #panel-tabs > button { padding-inline: var(--o-sp-1); }
+    #panel-tabs [data-dot] { display: none; }
   }
 
   /* Over the Inspector, a sheet itself in a narrow window that comes later in the page. */

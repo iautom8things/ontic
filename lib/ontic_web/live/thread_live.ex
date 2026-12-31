@@ -6065,8 +6065,21 @@ defmodule OnticWeb.ThreadLive do
       else: handle_event("toggle_inspector", %{}, socket)
   end
 
-  def handle_event("panel_tab", _params, socket),
-    do: handle_event("open_workbench", %{"id" => nil}, socket)
+  def handle_event("panel_tab", _params, %{assigns: %{thread: nil}} = socket),
+    do: {:noreply, socket}
+
+  def handle_event("panel_tab", %{"tab" => tab}, socket) when tab in ~w(work decisions) do
+    view = String.to_existing_atom(tab)
+
+    {:ok, socket} =
+      cond do
+        not Panel.back?(socket.assigns, view) -> open_workbench(socket, nil)
+        socket.assigns.both? -> {:ok, socket}
+        true -> {:ok, clear_side(socket)}
+      end
+
+    {:noreply, update(socket, :workbench, &Map.put(&1, :view, view))}
+  end
 
   # Beside the text it stays.
   def handle_event("close_workbench", _params, socket),
@@ -10473,7 +10486,8 @@ defmodule OnticWeb.ThreadLive do
   defp placeholder_content(%{type: :files} = entry), do: Map.put_new(entry, :file_blocks, [])
   defp placeholder_content(entry), do: entry
 
-  defp prepare_hold_entries(holds, thread) do
+  @doc false
+  def prepare_hold_entries(holds, thread) do
     ids = for hold <- holds, hold.session_id != nil, uniq: true, do: hold.session_id
     who = if ids == [], do: %{}, else: Ontic.Attention.helper_who(ids)
     entries = Enum.map(holds, &hold_entry(&1, who))
@@ -12105,6 +12119,7 @@ defmodule OnticWeb.ThreadLive do
           turn={@workbench[:turn]}
           full={@workbench[:full?]}
           itself={@workbench[:itself?]}
+          view={@workbench[:view]}
           stands={@stands?}
           agent={@thread.name}
           briefs={

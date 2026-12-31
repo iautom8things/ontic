@@ -38,6 +38,12 @@ defmodule OnticWeb.ThreadPanelTest do
     hold
   end
 
+  defp decide!(hold) do
+    {:ok, _kept} = Holds.answer_decision(hold.id, "Ship now")
+    {:ok, _sent} = Holds.send_answer(hold.id, DateTime.add(DateTime.utc_now(), 60))
+    hold
+  end
+
   defp tool!(at, command) do
     call = %Call{tool: "Bash", command: command, cwd: "/tmp"}
     {:ok, hold} = Holds.open_tool(owner(at), call, :delete, "digest-" <> command)
@@ -184,6 +190,74 @@ defmodule OnticWeb.ThreadPanelTest do
     assert has_element?(view, "#thread-inspector")
     press(view, "#inspector-close")
     refute has_element?(view, "#thread-inspector")
+  end
+
+  @tag spec: ["ontic.web.threads.req.panel_decisions", "ontic.web.threads.req.panel_tabs"]
+  test "Decisions has what waits and all that was answered, and each tab keeps what is open",
+       %{conn: conn, at: at} do
+    old = for n <- 1..32, do: at |> decision!("Old #{n}") |> decide!()
+    allowed = tool!(at, "ls")
+    waits = decision!(at, "The bridge")
+    decision!(at, "The road")
+    view = thread!(conn)
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    assert has_element?(view, "#panel-tabs-decisions [data-dot]", "waiting")
+    refute has_element?(view, "#panel-decisions")
+
+    press(view, "#panel-tabs-work")
+    press(view, "#workbench-row-#{allowed.id}")
+    press(view, "#panel-tabs-decisions")
+    assert has_element?(view, "#panel-tabs-decisions[aria-checked=true]")
+    assert has_element?(view, "#decision-asks #workbench-row-#{waits.id}", "Your call")
+    refute has_element?(view, "#decision-asks", "ls")
+    refute has_element?(view, "#workbench-rows")
+    render_async(view)
+
+    # The newest 30 first, then the rest.
+    rows = "#decision-rows > li"
+    assert has_element?(view, "#{rows}:nth-child(1)", "Old 32")
+    assert has_element?(view, "#{rows}:nth-child(30)", "Old 3")
+    refute has_element?(view, "#{rows}:nth-child(31)")
+    press(view, "#decisions-more")
+    render_async(view)
+    assert has_element?(view, "#{rows}:nth-child(32)", "Old 1")
+    refute has_element?(view, "#decisions-more")
+
+    # One opens whole, with the question and the answer.
+    first = hd(old)
+    press(view, "#workbench-row-#{first.id}")
+    card = "#wb-decision-ask-#{first.ref}"
+    assert has_element?(view, "#{@open} #{@shown} #{card}", "Your choice")
+    assert has_element?(view, "#workbench-back", "All decisions")
+    assert has_element?(view, "#workbench-place", ~r"32 / 32")
+
+    # The other tabs lead away and back to it.
+    press(view, "#panel-tabs-work")
+    assert has_element?(view, "#{@shown} #wb-hold-#{allowed.ref}")
+    press(view, "#panel-tabs-decisions")
+    assert has_element?(view, "#{@shown} #{card}")
+    press(view, "#panel-tabs-logs")
+    press(view, "#panel-tabs-decisions")
+    refute has_element?(view, "#thread-inspector")
+    assert has_element?(view, "#{@open}:not([inert]) #{@shown} #{card}")
+
+    # A second tap leads to the list, and one answered there keeps its place.
+    press(view, "#panel-tabs-decisions")
+    refute has_element?(view, @shown)
+    press(view, "#workbench-row-#{waits.id}")
+    press(view, "#wb-decision-ask-#{waits.ref}-opt-0")
+    press(view, "#workbench-back")
+    assert has_element?(view, "#decision-asks > li:nth-child(1)", "Answered")
+  end
+
+  @tag spec: "ontic.web.threads.req.panel_decisions"
+  test "a thread with no decision says what will stand there", %{conn: conn} do
+    view = thread!(conn)
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    refute has_element?(view, "#panel-tabs-decisions [data-dot]")
+    press(view, "#panel-tabs-decisions")
+    render_async(view)
+    assert has_element?(view, "#decisions-empty")
   end
 
   @tag spec: "ontic.web.threads.req.workbench_place"

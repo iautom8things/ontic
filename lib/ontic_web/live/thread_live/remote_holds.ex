@@ -66,10 +66,15 @@ defmodule OnticWeb.ThreadLive.RemoteHolds do
   """
   @spec opened_card(Thread.t(), String.t(), atom()) :: map() | nil
   def opened_card(thread, ref, only) do
-    with %Hold{kind: :decision_ask, id: id} = hold <- Thread.hold(thread, ref),
-         %{^id => item} <- ReadController.holds_json([hold], {:opened, only}),
-         do: held_json(hold, item),
-         else: (_stays_here -> nil)
+    thread |> Thread.hold(ref) |> List.wrap() |> opened_cards(only) |> List.first()
+  end
+
+  @doc "`opened_card/3` for more of them. What is no decision, and what stays here, is left out."
+  @spec opened_cards([Hold.t()], atom()) :: [map()]
+  def opened_cards(holds, only) do
+    holds = Enum.filter(holds, &(&1.kind == :decision_ask))
+    items = ReadController.holds_json(holds, {:opened, only})
+    for hold <- holds, item = items[hold.id], do: held_json(hold, item)
   end
 
   @doc "What waits in `thread` now, by id, for `changed/3`."
@@ -131,7 +136,9 @@ defmodule OnticWeb.ThreadLive.RemoteHolds do
     |> ReadController.holds_json(only)
   end
 
-  defp cards(holds, thread, only) do
+  @doc "The cards of `holds` of `thread`, without those that a link for `only` may not see."
+  @spec cards([Hold.t()], Thread.t(), Scope.reach()) :: [map()]
+  def cards(holds, thread, only) do
     items = items(holds, thread, only)
 
     for hold <- holds, item = items[hold.id], do: held_json(hold, item)

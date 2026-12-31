@@ -139,6 +139,7 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :thread_call} => :thread,
     {OperatorController, :thread_work} => :thread,
     {OperatorController, :thread_hold} => :thread,
+    {OperatorController, :thread_holds} => :thread,
     {OperatorController, :thread_hold_about} => :thread,
     {OperatorController, :thread_turn} => :thread,
     {OperatorController, :thread_file} => :thread,
@@ -305,6 +306,7 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :thread_work} => :full,
     # Below `:full` a decision card alone, by the rule of the ones that wait (`opened_rows/2`).
     {OperatorController, :thread_hold} => :messages,
+    {OperatorController, :thread_holds} => :messages,
     {OperatorController, :thread_hold_about} => :messages,
     {OperatorController, :thread_turn} => :full,
     {OperatorController, :thread_source} => :closed,
