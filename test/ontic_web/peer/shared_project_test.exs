@@ -1656,5 +1656,91 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert of_project("larkspur", "sources/#{mine}").resp_body =~ "Trim the hedge"
       assert of_project("larkspur", "sources/#{closed}").status == 404
     end
+
+    defmodule Boards do
+      # A bw that tells the test what it was asked to change.
+      @behaviour Ontic.Bw
+
+      @ticket %{"id" => "bed-1", "title" => "Trim the hedge", "status" => "open"}
+
+      @impl Ontic.Bw
+      def run(["-C", path | args]) do
+        send(Ontic.Env.fetch!(Ontic.Bw)[:test_owner], {:bw, Path.basename(path), hd(args)})
+        {:ok, Jason.encode!(if(hd(args) == "history", do: [], else: @ticket))}
+      end
+
+      @impl Ontic.Bw
+      def url(_path, _id), do: :bare
+    end
+
+    # "beds" is of the opened project alone, "nibs" of the closed one, both have "shed", and
+    # "desk" is of nobody.
+    defp boards!(c) do
+      root = Ontic.TestTmp.dir!("shared-boards")
+
+      paths =
+        for {name, id} <- [beds: "bed-1", nibs: "nib-1", shed: "shd-1", desk: "dsk-1"] do
+          path = root |> Path.join(to_string(name)) |> Ontic.TestTmp.board!()
+          board = %{path: path, slug: "#{name}", name: "#{name}", domain: :personal}
+          ticket = %{"id" => id, "title" => "A ticket of #{name}", "status" => "open"}
+          :ok = Ontic.Bw.Store.put_for_test(board, [ticket])
+          {name, path}
+        end
+
+      boards = for {_name, path} <- paths, do: {path, :personal}
+      Ontic.ToolsHelpers.put_env(Ontic.Bw, impl: Boards, boards: boards, test_owner: self())
+
+      for {project, names} <- [{c.opened, [:beds, :shed]}, {c.closed, [:nibs, :shed]}],
+          name <- names,
+          do: {:ok, _link} = Projects.BoardLinks.link(project, paths[name])
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_tickets"
+    test "reads and changes the tickets of its boards, and none of a closed project's", c do
+      boards!(c)
+      tickets = "/peer/v1/operator/tickets"
+      page = fn -> call(:get, "/peer/v1/projects/larkspur") |> json_response(200) end
+      assert [%{"slug" => "beds", "domain" => "personal"}] = page.()["boards"]
+      work = of_project("larkspur", "work") |> json_response(200)
+      assert [%{"slug" => "beds", "linked" => false}] = work["boards"]
+      assert %{"linkable" => [], "unlisted" => []} = work
+
+      read = &call(:get, tickets <> &1, Map.put(&2, "domain", "personal"))
+      list = json_response(read.("", %{}), 200)
+      assert [%{"slug" => "beds", "configured" => true}] = list["boards"]
+      assert %{"rows" => [%{"id" => "bed-1"}], "total" => 1} = list
+      assert %{"rows" => []} = json_response(call(:get, tickets, %{"domain" => "work"}), 200)
+
+      one = &json_response(read.("/one", %{"board" => &1, "id" => &2}), 200)
+      assert %{"ticket" => %{"title" => "A ticket of beds"}} = one.("beds", "bed-1")
+      none = one.("no-board", "no-1")
+
+      for {board, id} <- [{"nibs", "nib-1"}, {"shed", "shd-1"}, {"desk", "dsk-1"}],
+          do: assert(one.(board, id) == none, board)
+
+      change = fn act, board, params ->
+        body = %{"act" => act, "board" => board, "domain" => "personal", "params" => params}
+        call(:post, tickets <> "/change", body)
+      end
+
+      new = %{"title" => "Trim the hedge", "type" => "task", "priority" => "2"}
+      assert %{"id" => "bed-1"} = json_response(change.("create", "beds", new), 200)
+      assert_received {:bw, "beds", "create"}
+      unknown = json_response(change.("create", "no-board", new), 422)
+
+      for board <- ~w(nibs shed desk),
+          do: assert(json_response(change.("create", board, new), 422) == unknown)
+
+      # Its domain, and which project has it, are set on this machine.
+      assert change.("board_domain", "beds", %{"to" => "work"}).status == 422
+      unlink = %{"act" => "unlink_board", "id" => "beds"}
+      assert of_project("larkspur", "work", unlink, :post).status == 422
+      refute_received {:bw, _board, "create"}
+
+      allow!(["work"], %{shared_projects: "files"})
+      assert page.()["boards"] == []
+      assert read.("", %{}).status == 422
+      assert change.("create", "beds", new).status == 422
+    end
   end
 end

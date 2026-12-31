@@ -11,7 +11,7 @@ defmodule OnticWeb.SharedProjectLiveTest do
   import Phoenix.LiveViewTest
 
   alias Ontic.{FleetStub, ToolsHelpers}
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Remote, Store, Tickets}
   alias OnticWeb.LinkedRows
   alias OnticWeb.ThreadLive.{ContextMenu, Kept}
 
@@ -183,6 +183,19 @@ defmodule OnticWeb.SharedProjectLiveTest do
     view |> element("#remote-new-thread") |> render_click()
     assert_receive {:posted, "/peer/v1/operator/threads", asked}
     assert %{"project" => "larkspur", "domains" => "personal"} = asked
+  end
+
+  test "its tickets are asked for under its own domain, only when that machine gives them" do
+    annex!()
+    Store.update("annex", &%{&1 | allowed_domains: [:work]})
+    machine = fn -> Enum.find(Tickets.machines(), &(&1.name == "annex")) end
+    assert %{domains: [:work], shared: []} = machine.()
+
+    give =
+      &put_in(&1, [:snapshot, "capabilities"], %{"tickets" => true, "shared_tickets" => true})
+
+    Store.update("annex", give)
+    assert %{domains: [:work, :personal], shared: [:personal]} = machine.()
   end
 
   test "its rows have no menu of acts, and Send to another agent lists its lead" do

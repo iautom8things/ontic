@@ -23,10 +23,14 @@ defmodule Ontic.Fleet.Tickets do
   # A change waits its turn behind a sync of the board there.
   @change_ms to_timeout(second: 30)
 
-  @typedoc "A linked machine, the domains its link serves and how it can be asked now."
+  @typedoc """
+  A linked machine, the domains it can be asked for and how it can be asked now. Those in `shared`
+  its link does not serve: there it answers for the projects that the owner opened to this one.
+  """
   @type machine :: %{
           name: String.t(),
           domains: [Bw.Linked.domain()],
+          shared: [Bw.Linked.domain()],
           way: way(),
           changes?: boolean()
         }
@@ -54,14 +58,26 @@ defmodule Ontic.Fleet.Tickets do
         peer.enabled or Instances.connects?(peer),
         peer.allowed_domains != [],
         way = way(peer),
+        shared = shared(peer, way),
         # The open line carries reads only, so a machine that only connects here takes no change.
         do: %{
           name: peer.name,
-          domains: peer.allowed_domains,
+          domains: peer.allowed_domains ++ shared,
+          shared: shared,
           way: way,
           changes?: way == :direct
         }
   end
+
+  # The other domain, when that machine opened projects of it to this one with their tickets. It is
+  # a capability, since the link says it and not how new that Ontic is.
+  defp shared(%{allowed_domains: [only]} = peer, :direct) do
+    if get_in(peer, [:snapshot, "capabilities", "shared_tickets"]) == true,
+      do: [if(only == :work, do: :personal, else: :work)],
+      else: []
+  end
+
+  defp shared(_both, _way), do: []
 
   defp way(%{line: true} = peer), do: if(Line.open?(peer.name), do: :line, else: :offline)
 
@@ -239,7 +255,7 @@ defmodule Ontic.Fleet.Tickets do
         # An older Ontic does not say how the board came there, and takes no change of a board.
         syncs?: machine.changes? and is_boolean(json["configured"]),
         configured?: json["configured"] != false,
-        domains: machine.domains,
+        domains: machine.domains -- machine.shared,
         way: machine.way,
         lead: json["lead"],
         state: json["state"]

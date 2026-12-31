@@ -202,14 +202,19 @@ defmodule Ontic.Projects.RepositoryTest do
           row.("odd", %{})
         ]
       }),
-      peer.("alder", %{"agents" => []})
+      peer.("alder", %{"agents" => []}),
+      # A project that its machine only opened to this one takes no thread.
+      peer.("elm", %{
+        "leads" => [row.("tree", %{"repo" => "owner/oak-#{u}", "shared" => true})]
+      })
     ]
 
     assert %{
              ^here => {:ok, _own},
              "cedar" => {:ok, %{slug: "tree", name: "tree"}},
              "birch" => :none,
-             "alder" => :older
+             "alder" => :older,
+             "elm" => :none
            } = Remote.same_project(here, oak.slug, peers)
 
     # From the other machine, to this one.

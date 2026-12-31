@@ -3,14 +3,16 @@ defmodule Ontic.Bw.Linked do
   What this machine tells a linked one about its boards (ontic.web.shell.req.linked_tickets):
   a page of the tickets of one domain, one ticket with its body, and its history. The caller
   has checked that the machine may read the domain. A board of the other domain is as
-  unknown here as one that does not exist.
+  unknown here as one that does not exist. `{:opened, domain}` instead of a domain is a link for
+  `domain` that asks for the boards of the projects the owner opened to it with all of them
+  (`Ontic.Projects.Shared.boards/1`), and for no other one.
 
   `OnticWeb.Peer.TicketsController` and `Ontic.Fleet.Line` answer with it, so it names
   nothing that holds a key.
   """
   alias Ontic.{Bw, Instances}
   alias Ontic.Bw.{Changes, Listing, Normalize, Store, Workbench}
-  alias Ontic.Projects.{Lead, Repository}
+  alias Ontic.Projects.{Lead, Repository, Shared}
   alias Ontic.Repos.GitMeta
   alias Ontic.Workers.Tickets
 
@@ -24,6 +26,7 @@ defmodule Ontic.Bw.Linked do
   @row ~w(id title status type priority labels created updated_at defer_until)
 
   @type domain :: :work | :personal
+  @type reach :: domain() | {:opened, domain()}
 
   @doc "The reads it answers, as both ways between machines name them."
   @spec kinds() :: [String.t()]
@@ -38,7 +41,7 @@ defmodule Ontic.Bw.Linked do
     * `ticket`: `id` on `board` with its body, or nil.
     * `ticket_history`: its last #{@history} changes.
   """
-  @spec answer(String.t(), domain(), map()) :: {:ok, map()} | {:error, String.t()}
+  @spec answer(String.t(), reach(), map()) :: {:ok, map()} | {:error, String.t()}
   def answer("tickets", domain, params) do
     boards = boards(domain)
 
@@ -58,8 +61,8 @@ defmodule Ontic.Bw.Linked do
      %{
        "boards" =>
          for board <- boards do
-           json = board_json(board)
-           if board.slug in drawn, do: Map.put(json, "lead", lead(board)), else: json
+           json = board_json(board, domain)
+           if board.slug in drawn, do: Map.put(json, "lead", lead(board, domain)), else: json
          end,
        "rows" => Enum.map(rows, &row_json/1),
        "total" => found.total,
@@ -77,7 +80,7 @@ defmodule Ontic.Bw.Linked do
       with {:ok, ticket} <- whole(board, id, ticket) do
         {:ok,
          %{
-           "board" => board_json(board),
+           "board" => board_json(board, domain),
            "ticket" => Map.drop(ticket, ["search_text"]),
            "blockers" => Workbench.unresolved_blockers(board.path, ticket),
            "titles" => titles(board, ticket),
@@ -105,7 +108,11 @@ defmodule Ontic.Bw.Linked do
 
   `sync_board` and `board_domain`, whose `params` say the domain `to` have, are of the board.
   """
-  @spec change(domain(), map()) :: {:ok, map()} | {:error, String.t()}
+  @spec change(reach(), map()) :: {:ok, map()} | {:error, String.t()}
+  # A board of an opened project keeps its domain, since another one would close or open it.
+  def change({:opened, _only}, %{"act" => "board_domain"}),
+    do: {:error, "The domain of that board can only be changed on #{Instances.name()}."}
+
   def change(domain, %{"act" => act, "board" => slug} = request)
       when act in ["sync_board", "board_domain"] do
     case Enum.find(boards(domain), &(&1.slug == slug)) do
@@ -182,6 +189,15 @@ defmodule Ontic.Bw.Linked do
          else: (_none -> nil)
   end
 
+  defp lead(%{path: path}, {:opened, only}) do
+    with %{} = project <- Tickets.board_project(path),
+         %{name: name, slug: slug} <- only |> Shared.with_link() |> Shared.lead(project),
+         do: %{"name" => name, "slug" => slug},
+         else: (_none -> nil)
+  end
+
+  defp lead(board, _domain), do: lead(board)
+
   @doc "The repositories of the boards here in `domain`, as `held` names them."
   @spec held(domain()) :: String.t()
   def held(domain),
@@ -190,6 +206,16 @@ defmodule Ontic.Bw.Linked do
   @doc "The boards here in `domains` but for those of the repositories that `held` names."
   @spec boards([domain()], String.t() | nil) :: [map()]
   def boards(domains, held), do: domains |> Enum.flat_map(&boards/1) |> not_held(held)
+
+  defp boards({:opened, only}) do
+    open =
+      for {_id, boards} <- Shared.boards(only),
+          %{domain: domain, path: path} <- boards,
+          domain != only,
+          do: path
+
+    Enum.filter(Store.boards(), &(&1.path in open))
+  end
 
   defp boards(domain), do: Enum.filter(Store.boards(), &(&1.domain == domain))
 
@@ -256,6 +282,12 @@ defmodule Ontic.Bw.Linked do
       _bare_or_late -> nil
     end
   end
+
+  # Where its domain cannot be changed from there it reads as one that is set here.
+  defp board_json(board, {:opened, _only}),
+    do: board |> Map.put(:configured?, true) |> board_json()
+
+  defp board_json(board, _domain), do: board_json(board)
 
   defp board_json(board) do
     %{

@@ -63,11 +63,14 @@ defmodule Ontic.Tools.ForLink do
   def read(tool, args, %DateTime{} = now, opts) when tool in @tools or tool in @own,
     do: answer(tool, Map.new(args, &flag/1), Map.put(seen(opts), :now, now))
 
-  @doc "What a caller sees here: `:work_only` for one with the key for work, and the `:link`."
+  @doc """
+  What a caller sees here: `:work_only` for one with the key for work, and the `:link`. With
+  `:whole?` the link gets all of the projects opened to it, and so the tickets of their boards.
+  """
   @spec seen(keyword()) :: map()
   def seen(opts) do
     scope = {:agent, if(opts[:work_only], do: :work, else: :personal)}
-    opts[:link] |> view() |> Map.put(:scope, scope)
+    opts[:link] |> view() |> Map.merge(%{scope: scope, whole?: opts[:whole?] == true})
   end
 
   defp flag({key, "true"}) when key in @flags, do: {key, true}
@@ -174,7 +177,8 @@ defmodule Ontic.Tools.ForLink do
         {:ok, %{boards: boards(seen)}}
 
       path ->
-        with {:ok, board} <- board(path, seen), do: Tools.Bw.page(:owner, board, args, seen.scope)
+        with {:ok, board} <- board(path, seen),
+             do: Tools.Bw.page(:owner, board, args, board_scope(board, seen))
     end
   end
 
@@ -367,10 +371,27 @@ defmodule Ontic.Tools.ForLink do
 
   defp boards(%{link: nil, scope: scope}), do: Bw.boards(scope)
 
-  defp boards(%{link: link, scope: scope}) do
+  defp boards(%{link: link, scope: scope} = seen) do
     its = for %{path: path, domain: ^link} <- Bw.Boards.entries(), into: MapSet.new(), do: path
-    Enum.filter(Bw.boards(scope), &(&1 in its))
+    own = Enum.filter(Bw.boards(scope), &(&1 in its))
+    Enum.uniq(own ++ opened_boards(seen))
   end
+
+  defp opened_boards(%{link: link, whole?: true}),
+    do: for({_project, boards} <- Shared.boards(link), board <- boards, do: board.path)
+
+  defp opened_boards(_seen), do: []
+
+  @doc """
+  With which scope a `board` that `board/2` gave is read and changed. The key of the caller is
+  for the link's own domain, and the owner opened the boards of a shared project to it.
+  """
+  @spec board_scope(Path.t(), map()) :: {:agent, :work | :personal}
+  def board_scope(board, %{link: :work, whole?: true} = seen) do
+    if Bw.Boards.domain(board) == :personal, do: {:agent, :personal}, else: seen.scope
+  end
+
+  def board_scope(_board, seen), do: seen.scope
 
   @doc "The board `path`, when `seen` has it."
   @spec board(String.t(), map()) :: {:ok, Path.t()} | {:error, String.t()}
@@ -393,7 +414,7 @@ defmodule Ontic.Tools.ForLink do
       none = {:error, "You can read no ticket #{id} there."}
 
       Enum.reduce_while(boards, none, fn board, answer ->
-        case Bw.show(:owner, board, id, scope: seen.scope) do
+        case Bw.show(:owner, board, id, scope: board_scope(board, seen)) do
           {:ok, ticket} ->
             {:halt, {:ok, board, ticket}}
 
