@@ -147,6 +147,7 @@ defmodule OnticWeb.NavTest do
       Map.put(Ontic.FleetStub.snapshot(), "capabilities", %{
         "experiments" => true,
         "eval_changes" => true,
+        "eval_sweeps" => true,
         "project_sources" => true,
         "settings" => true
       })
@@ -214,6 +215,7 @@ defmodule OnticWeb.NavTest do
                "/instances/:instance/evals/:id",
                "/instances/:instance/evals/:id/:task/:n",
                "/instances/:instance/evals/new",
+               "/instances/:instance/evals/sweeps/:agent",
                "/instances/:instance/projects/:slug",
                "/instances/:instance/projects/:slug/archive",
                "/instances/:instance/schedules/commands/:id",

@@ -14,6 +14,7 @@ surface:
   - lib/ontic/evals/sweeps/sweep.ex
   - lib/ontic/jobs/schedule_tick.ex
   - lib/ontic_web/components/sweep_components.ex
+  - lib/ontic_web/sweep_setup.ex
   - lib/ontic_web/live/sweep_live.ex
 decisions:
   - ontic.decision.evals
@@ -44,6 +45,9 @@ decisions:
 - id: ontic.evals_sweeps.page
   priority: must
   statement: "/evals/sweeps/:agent sets up the sweep of a chat agent. It lists the parts of its instructions, each with a switch that is off at first, and beside them what a rule is about that is never left out. The owner has to say that no marked part is about one of these, and marking another part asks again. The page shows the most runs, the time and the tokens one change takes, and says what a folder of tasks lacks, before anything is set up. Setting it up runs nothing. An agent that has a sweep gets its marks back to change, and its time is changed or deleted under Schedules. Sweep under an agent's instructions opens this page. An unsaved edit hides that link, and an agent with no instructions has none."
+- id: ontic.evals_sweeps.linked
+  priority: must
+  statement: "/instances/:instance/evals/sweeps/:agent is the same page for an agent of a linked machine. Sweep under the agent's instructions there opens it while that machine says capabilities.eval_sweeps. `OnticWeb.SweepSetup` reads and saves for both pages: for a linked machine it asks `GET /peer/v1/operator/experiments/sweep` when the page opens and for another folder, and `POST` sends Save once. A sweep spends a login of that machine each time, so the button names the machine and the login (Set up the sweep on annex with Claude acme). Save names the version of the agent and of its sweep that the page showed. When either changed since, nothing is set up, so a Save that arrives twice makes no second sweep, and the marks stay on the page. The form is in the first draw, before that machine answers, so a typed folder and the picked time come back after a reconnect. Only the owner's key over a link that sees the whole machine gets any of this (`OnticWeb.Peer.WholeMachine`), and no tool of an agent holds it."
 - id: ontic.evals_sweeps.card
   priority: must
   statement: "A change that waits on the owner is one row under Decide on Home, read from the sweep's own table. Its card shows the part that would go, how many runs of the second round came out right with and without it for each task, the safety runs, and how large a difference could still hide when none was seen. Save names the version it makes, Skip clears the card, and both have an Undo. When the instructions changed since the test, the card says so and offers no Save. A linked machine does not show it."
@@ -63,6 +67,7 @@ decisions:
     - ontic.evals_sweeps.runs_on_a_routine
     - ontic.evals_sweeps.moves_on
     - ontic.evals_sweeps.page
+    - ontic.evals_sweeps.linked
     - ontic.evals_sweeps.card
     - ontic.evals_sweeps.yes_saves_a_version
 ```

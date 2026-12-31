@@ -345,6 +345,8 @@ defmodule OnticWeb.AgentRouter do
 
     get "/", StudioController, :show, log: false
     post "/", StudioController, :act, log: false
+    get "/sweep", StudioController, :sweep, log: false
+    post "/sweep", StudioController, :set_sweep, log: false
   end
 
   # What sessions here spent, for the owner's Usage page on another machine

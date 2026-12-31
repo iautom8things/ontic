@@ -79,11 +79,11 @@ defmodule OnticWeb.Peer.StudioControllerTest do
     File.chmod!(path, 0o600)
   end
 
-  defp ask(params, key \\ "operator", method \\ :get) do
+  defp ask(params, key \\ "operator", method \\ :get, path \\ @path) do
     build_conn()
     |> put_req_header("x-ontic-peer", "annex")
     |> put_req_header("authorization", "Bearer #{key}")
-    |> dispatch(OnticWeb.AgentEndpoint, method, @path, params)
+    |> dispatch(OnticWeb.AgentEndpoint, method, path, params)
   end
 
   defp listed do
@@ -181,5 +181,29 @@ defmodule OnticWeb.Peer.StudioControllerTest do
     assert said.(plan) =~ "not on the list any more"
     assert said.(%{plan | agent: "none-such"}) == "That is not there any more."
     assert said.(%{agent: slug, ask: "drop"}) =~ "Name a change"
+  end
+
+  @tag spec: "ontic.evals_sweeps.linked"
+  test "a sweep is for the owner's key alone, over such a link", c do
+    slug = Repo.get!(Agents.Agent, c.ours.agent_id).slug
+    save = %{agent: slug, parts: ["x"], folder: "", cron: "0 3 * * *", seen: "v0"}
+
+    both =
+      &[ask(%{agent: slug}, &1, :get, @path <> "/sweep"), ask(save, &1, :post, @path <> "/sweep")]
+
+    link!(["work", "personal"])
+    for answer <- both.("agent_work"), do: assert(answer.status in [401, 403])
+
+    for domains <- [["work"], ["personal"], nil] do
+      link!(domains)
+      for answer <- both.("operator"), do: assert(answer.status in [403, 404])
+    end
+
+    link!(["work", "personal"])
+    [setup, saved] = both.("operator")
+    assert %{"slug" => ^slug, "seen" => "v1"} = json_response(setup, 200)
+    assert json_response(saved, 422)["error"] =~ "changed since"
+    gone = ask(%{agent: "none-such"}, "operator", :get, @path <> "/sweep")
+    assert json_response(gone, 422) == %{"error" => "That is not there any more."}
   end
 end

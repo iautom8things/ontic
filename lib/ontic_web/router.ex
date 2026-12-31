@@ -122,6 +122,7 @@ defmodule OnticWeb.Router do
       live "/instances/:instance/settings", LinkedSettingsLive, :show
       live "/instances/:instance/evals", StudioLive, :index
       live "/instances/:instance/evals/new", StudioLive, :new
+      live "/instances/:instance/evals/sweeps/:agent", SweepLive, :edit
       live "/instances/:instance/evals/:id", StudioLive, :show
       live "/instances/:instance/evals/:id/:task/:n", StudioLive, :pair
       live "/instances/:instance/schedules/commands/:id", CommandRoutineLive, :remote

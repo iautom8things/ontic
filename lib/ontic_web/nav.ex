@@ -452,6 +452,11 @@ defmodule OnticWeb.Nav do
       from: "/instances/:instance/agents/:slug",
       via: "linked-agent-try"
     },
+    "/instances/:instance/evals/sweeps/:agent" => %{
+      place: :evals,
+      from: "/instances/:instance/agents/:slug",
+      via: "linked-agent-sweep"
+    },
     "/instances/:instance/evals/:id" => %{
       place: :evals,
       from: "/instances/:instance/evals",
