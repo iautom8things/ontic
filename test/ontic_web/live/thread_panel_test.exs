@@ -140,21 +140,22 @@ defmodule OnticWeb.ThreadPanelTest do
   @under "#{@open}[data-under][inert]"
 
   @tag spec: "ontic.web.threads.req.workbench_place"
-  test "with no room for both the Inspector takes its place, and one tap brings it back",
+  test "with no room for both Logs takes its place, and its tab brings it back",
        %{conn: conn, at: at} do
     hold = decision!(at, "The bridge")
     decision!(at, "The road")
     view = thread!(conn)
     open_item(view, "#decision-ask-#{hold.ref}")
-    refute has_element?(view, "#workbench-return")
+    assert has_element?(view, "#panel-tabs-work[aria-checked=true]", ~r"Workbench\s+2\s+waiting")
 
-    press(view, "#inspector-toggle")
+    press(view, "#panel-tabs-logs")
     assert has_element?(view, "#thread-inspector")
+    assert has_element?(view, "#panel-tabs-logs[aria-checked=true]")
     assert has_element?(view, "#{@under} #{@shown} #wb-decision-ask-#{hold.ref}")
-    assert has_element?(view, "#workbench-return", ~r"Return to Workbench\s+\(2 waiting\)")
+    assert has_element?(view, "#panel-tabs-work", ~r"Workbench\s+2\s+waiting")
 
     # It is on the item they left, not on the list.
-    press(view, "#workbench-return")
+    press(view, "#panel-tabs-work")
     refute has_element?(view, "#thread-inspector")
     assert has_element?(view, "#{@open}:not([inert]) #{@shown} #wb-decision-ask-#{hold.ref}")
 
@@ -162,6 +163,27 @@ defmodule OnticWeb.ThreadPanelTest do
     press(view, "#inspector-toggle")
     press(view, "#inspector-close")
     assert has_element?(view, "#{@open}:not([inert])")
+  end
+
+  @tag spec: "ontic.web.threads.req.panel_tabs"
+  test "over the thread the tabs lead from one to the other, also from a closed workbench",
+       %{conn: conn} do
+    view = thread!(conn)
+    render_hook(view, "workbench_room", %{"room" => "over"})
+    refute has_element?(view, ".o-panel-bar")
+
+    press(view, "#inspector-toggle")
+    assert has_element?(view, ".o-panel-bar[data-covers] #panel-tabs-logs[aria-checked=true]")
+    refute has_element?(view, @open)
+
+    press(view, "#panel-tabs-work")
+    refute has_element?(view, "#thread-inspector")
+    assert has_element?(view, "#{@open}:not([inert])")
+
+    press(view, "#panel-tabs-logs")
+    assert has_element?(view, "#thread-inspector")
+    press(view, "#inspector-close")
+    refute has_element?(view, "#thread-inspector")
   end
 
   @tag spec: "ontic.web.threads.req.workbench_place"
@@ -174,7 +196,8 @@ defmodule OnticWeb.ThreadPanelTest do
     assert has_element?(view, "#thread-inspector")
     assert has_element?(view, "#{@open}:not([inert])")
     assert has_element?(view, "#thread[data-workbench-open][data-inspector-open]")
-    refute has_element?(view, "#workbench-return")
+    # Logs has its own card there, so the workbench's offers it no second time.
+    refute has_element?(view, "#panel-tabs-logs")
 
     # A narrower window leaves the Inspector there.
     render_hook(view, "workbench_room", %{"room" => "one"})
@@ -408,11 +431,11 @@ defmodule OnticWeb.ThreadPanelTest do
 
     press(view, "#workbench-full")
 
-    # The Inspector takes its place there too, and Return brings it back.
+    # The Inspector takes its place there too, and its tab brings it back.
     render_hook(view, "inspect_tab", %{"tab" => "usage", "profile" => "none"})
     assert has_element?(view, "#thread-inspector")
     assert has_element?(view, "#{@under} #{@shown} #{card}-opt-0")
-    press(view, "#workbench-return")
+    press(view, "#panel-tabs-work")
     refute has_element?(view, "#thread-inspector")
     assert has_element?(view, "#{@open}:not([inert]) #{@shown} #{card}-opt-0")
 

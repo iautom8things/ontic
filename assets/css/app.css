@@ -4304,10 +4304,6 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     --o-wb-grip: 0px;
   }
 
-  :root[data-bench="under"] {
-    --o-wb-bar: var(--o-sp-12);
-  }
-
   #thread {
     margin-inline-end: var(--o-wb-track);
   }
@@ -4352,46 +4348,126 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     box-shadow: var(--o-shadow-pop);
   }
 
-  /* Over the Inspector, a sheet itself in a narrow window that comes later in the page. */
-  .o-workbench-return {
-    z-index: 45;
-    display: flex;
-    position: fixed;
-    inset-block-start: 0;
-    inset-inline-end: var(--o-side-end, 0px);
-    block-size: var(--o-sp-12);
-    inline-size: max(var(--o-layout-drawer), var(--o-wb-track));
-  }
-
-  .o-inspector {
-    padding-block-start: var(--o-wb-bar, 0px);
-  }
-}
-
-@media (width < 47.5625rem) {
-  .o-workbench-return,
-  .o-sheet.o-workbench[data-itself],
-  .o-scrim:has(+ .o-workbench[data-itself]) {
-    display: none;
-  }
-}
-
-/* At 1120px the 56px toolbar, a rail of at most 448px and the 360px Inspector leave 256px for the thread.
-   The Diff drawer takes the same column until its wide view. On the track either has all of it, so
-   nothing moves, unless the workbench stands beside it. */
-@media (min-width: 70rem) {
-  #thread:is([data-inspector-open], [data-diff-beside]) {
-    margin-inline-end: calc(var(--o-wb-both) + max(var(--o-wb-track), var(--o-layout-drawer) + var(--o-side-end, 0px)));
-  }
-
+  /* What opens at the right is a card like the workbench: in its place, or beside it with the same
+     gap where both have room. Like it, it moves nothing. */
   .o-scrim:has(+ .o-inspector) {
     display: none;
   }
 
-  .o-inspector {
-    inset-inline-end: var(--o-side-end, 0px);
-    inline-size: max(var(--o-layout-drawer), var(--o-wb-track) - var(--o-wb-both) * 9999);
-    box-shadow: none;
+  .o-sheet.o-inspector {
+    inset-block: var(--o-sp-3);
+    inset-inline-end: calc(var(--o-sp-3) + var(--o-side-end, 0px));
+    inline-size: var(--o-wb-width);
+    border: 1px solid var(--o-line-strong);
+    border-radius: var(--o-radius-xl);
+    box-shadow: var(--o-shadow-raise);
+  }
+
+  :root[data-bench="beside"] .o-sheet.o-inspector {
+    inline-size: calc(var(--o-layout-drawer) - var(--o-sp-3));
+  }
+
+  :root[data-room="over"] .o-sheet.o-inspector {
+    inset-block: calc(var(--o-wb-top, 0px) + var(--o-sp-3)) calc(var(--o-wb-bottom, 0px) + var(--o-sp-3));
+    box-shadow: var(--o-shadow-pop);
+  }
+
+  #thread:is([data-inspector-open], [data-diff-beside]) {
+    margin-inline-end: calc(var(--o-wb-both) + var(--o-wb-track));
+  }
+
+  /* The tab row of that place (ontic.web.threads.req.panel_tabs). It stands still while the card
+     under it changes, and each card leaves it its first 48 px. */
+  .o-panel-bar {
+    @apply layer-header;
+    display: flex;
+    align-items: center;
+    position: fixed;
+    inset-block-start: calc(var(--o-sp-3) + 1px);
+    inset-inline-end: calc(var(--o-sp-3) + var(--o-wb-both) + var(--o-side-end, 0px));
+    block-size: var(--o-sp-12);
+    inline-size: var(--o-wb-width);
+    padding-inline: var(--o-sp-3);
+    pointer-events: none;
+
+    > * { pointer-events: auto; }
+  }
+
+  /* Over the Inspector, a sheet itself in a narrow window that comes later in the page. */
+  .o-panel-bar[data-covers] {
+    z-index: 45;
+  }
+
+  :root:not([data-room]) .o-panel-bar[data-itself] {
+    translate: clamp(0px, (var(--o-layout-drawer) - 1px - var(--o-wb-left)) * 9999, 200vw);
+  }
+
+  :root[data-room="over"] .o-panel-bar {
+    inset-block-start: calc(var(--o-wb-top, 0px) + var(--o-sp-3) + 1px);
+  }
+
+  .o-sheet.o-workbench:not([data-fullscreen]),
+  #page-overlays:has(.o-panel-bar[data-covers]) .o-inspector {
+    padding-block-start: calc(var(--o-sp-12) + 1px);
+    background-image: linear-gradient(var(--o-tray) var(--o-sp-12), var(--o-line) var(--o-sp-12) calc(var(--o-sp-12) + 1px), transparent 0);
+  }
+
+  /* Beside the workbench its name stands as high as the tabs there. */
+  .o-sheet.o-inspector [data-panel-head] {
+    block-size: var(--o-sp-12);
+    background-color: var(--o-tray);
+    border-block-end: 1px solid var(--o-line);
+  }
+
+  .o-panel-acts,
+  #page-overlays:has(.o-panel-bar[data-covers]) .o-inspector [data-panel-head] {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: var(--o-sp-2);
+    block-size: var(--o-sp-12);
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+
+  .o-panel-acts {
+    inset-block-start: calc(-1 * var(--o-sp-12) - 1px);
+  }
+
+  /* The lit tab names it. */
+  #page-overlays:has(.o-panel-bar[data-covers]) .o-inspector {
+    animation: none;
+
+    [data-panel-head] > h2 {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
+}
+
+/* In a low window an item's row has the way to its place in the thread too, so the card's buttons
+   stay in sight over the Update bar. */
+@media (width >= 47.5625rem) and (height < 40rem) {
+  .o-workbench:not([data-fullscreen]) #workbench-meta {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: calc(var(--spacing) * 30);
+    justify-content: center;
+    block-size: var(--o-sp-12);
+    padding: 0;
+
+    > span { display: none; }
+  }
+}
+
+@media (width < 47.5625rem) {
+  .o-panel-bar,
+  .o-sheet.o-workbench[data-itself],
+  .o-scrim:has(+ .o-workbench[data-itself]) {
+    display: none;
   }
 }
 
@@ -4916,7 +4992,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     display: block;
   }
 
-  :is(.o-inspector, .o-workbench, .o-workbench-return) {
+  :is(.o-inspector, .o-workbench, .o-panel-bar) {
     visibility: hidden;
   }
 }
@@ -4930,7 +5006,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 
   /* One thing at a time stands there: what was open waits under the list. */
-  :root[data-turn-index] :is(.o-inspector, .o-workbench, .o-workbench-return, .o-side[data-side=""] > figure) {
+  :root[data-turn-index] :is(.o-inspector, .o-workbench, .o-panel-bar, .o-side[data-side=""] > figure) {
     visibility: hidden;
   }
 

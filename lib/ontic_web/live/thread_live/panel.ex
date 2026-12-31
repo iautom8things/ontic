@@ -1,0 +1,146 @@
+defmodule OnticWeb.ThreadLive.Panel do
+  @moduledoc """
+  What stands at the right of a thread, for one of this machine and for a linked one
+  (ontic.web.threads.req.workbench): whether the workbench is open and on what, how much room
+  the window has for it, and whether the Inspector, Session info or the diff is over it.
+
+  The page keeps the state and `OnticWeb.ThreadPanel` draws it. A linked thread keeps its own
+  part in `remote`, with other names for what is open.
+  """
+  import Phoenix.Component, only: [assign: 2]
+  import Phoenix.LiveView, only: [connected?: 1, send_update: 2, start_async: 3]
+
+  alias Ontic.Repo
+  alias OnticWeb.{DiffDrawer, ThreadGuard, ThreadLive}
+  alias OnticWeb.ThreadLive.Swarm
+  alias Phoenix.LiveView.Socket
+
+  @typedoc """
+  The open workbench: `at` is the item, nil for its list. `turn` is new each time something
+  opens it, and `itself?` is true when nobody asked for it.
+  """
+  @type t :: %{
+          required(:at) => String.t() | nil,
+          required(:turn) => integer(),
+          optional(:full?) => boolean() | nil,
+          optional(:itself?) => boolean()
+        }
+
+  # The Inspector's tabs that are read when they open.
+  @read_tabs ~w(work ledger context)
+
+  @doc "The workbench opened on the item `at`, or with nil on its list."
+  @spec opened(String.t() | nil, boolean() | nil) :: t()
+  def opened(at, full? \\ nil), do: %{at: at, turn: System.unique_integer(), full?: full?}
+
+  @doc "The workbench opened by itself, where it has room beside the text."
+  @spec by_itself() :: t()
+  def by_itself, do: %{at: nil, turn: System.unique_integer(), itself?: true}
+
+  @doc """
+  What the window has room for, as the browser says it: the workbench beside the text and the
+  Inspector too ("both"), the workbench alone ("one"), or neither.
+  """
+  @spec room(String.t() | nil) :: %{both?: boolean(), stands?: boolean()}
+  def room(room), do: %{both?: room == "both", stands?: room in ["both", "one"]}
+
+  @doc "Whether the Inspector, Session info or a turn's evidence is open."
+  @spec inspecting?(map()) :: boolean()
+  def inspecting?(%{remote: %{} = remote}),
+    do: !!(remote.usage || remote.info || remote.activity || remote.tab)
+
+  def inspecting?(a), do: !!(a[:inspector] || a.info_open || evidence_run(a))
+
+  @doc """
+  Whether the Inspector or the diff has the one place at the right, with no room for a second
+  card. The tab row over it leads back to the workbench.
+  """
+  @spec covers?(map()) :: boolean()
+  def covers?(a), do: not a.both? and (inspecting?(a) or diff?(a))
+
+  @doc "Whether the workbench is open and waits under what has its place."
+  @spec under?(map()) :: boolean()
+  def under?(a), do: workbench(a) != nil and covers?(a)
+
+  @doc "All that a render asks of the panel."
+  @spec shown(map()) :: %{inspecting?: boolean(), covers?: boolean(), under?: boolean()}
+  def shown(a), do: %{inspecting?: inspecting?(a), covers?: covers?(a), under?: under?(a)}
+
+  defp workbench(%{remote: %{workbench: workbench}}), do: workbench
+  defp workbench(%{workbench: workbench}), do: workbench
+
+  # A page that loses its diff has no drawer any more to say that it closed.
+  defp diff?(%{remote: %{} = remote} = a),
+    do: a.diff_beside? and not remote.closed and "diff" in (remote.thread[:takes] || [])
+
+  defp diff?(a), do: a.diff_available and a.diff_beside?
+
+  @doc "The turn whose evidence is open. The one that runs now is not among the finished runs."
+  @spec evidence_run(map()) :: map() | nil
+  def evidence_run(a), do: evidence_run(a[:evidence], a[:runs] || %{}, a.progress)
+
+  @spec evidence_run(String.t() | nil, map(), map()) :: map() | nil
+  def evidence_run(id, _runs, %{run: %{id: id} = run}), do: run
+  def evidence_run(id, runs, _progress), do: id && runs[id]
+
+  @doc "Closes the diff that stands beside the thread."
+  @spec close_diff(Socket.t()) :: Socket.t()
+  def close_diff(socket) do
+    if socket.assigns.diff_beside?, do: send_update(DiffDrawer, id: "diff-drawer", toggle: true)
+    socket
+  end
+
+  @doc """
+  Reads what an Inspector tab shows, off the page's process. The answer comes to
+  `handle_async` as `{:inspector_tab, tab, token}`, and counts while `reading?/3` says so.
+  """
+  @spec read_tab(Socket.t(), String.t() | nil) :: Socket.t()
+  def read_tab(%{assigns: %{thread: %{} = thread}} = socket, tab) when tab in @read_tabs do
+    if connected?(socket) do
+      ref = make_ref()
+      now = Map.take(socket.assigns, [:session, :session_id, :domain_focus])
+
+      socket
+      |> assign(inspector_loading: {tab, ref})
+      |> start_async({:inspector_tab, tab, ref}, fn -> read(tab, thread, now) end)
+    else
+      stop_reading(socket)
+    end
+  end
+
+  def read_tab(socket, _tab), do: stop_reading(socket)
+
+  @doc "Whether the page still waits for this read of `tab`."
+  @spec reading?(Socket.t(), String.t(), reference()) :: boolean()
+  def reading?(socket, tab, token), do: socket.assigns[:inspector_loading] == {tab, token}
+
+  @doc "Waits for no tab any more, or for none of `tabs`, whose data came another way."
+  @spec stop_reading(Socket.t(), [String.t()]) :: Socket.t()
+  def stop_reading(socket, tabs \\ @read_tabs) do
+    case socket.assigns[:inspector_loading] do
+      {tab, _token} -> if tab in tabs, do: assign(socket, inspector_loading: nil), else: socket
+      _none -> socket
+    end
+  end
+
+  defp read("work", thread, now) do
+    Repo.read_many([
+      fn -> ThreadGuard.delegated_workers(thread) end,
+      fn -> ThreadGuard.thread_flows(thread, session_id: now[:session_id]) end,
+      fn -> Swarm.of_thread(thread) end
+    ])
+  end
+
+  defp read("ledger", thread, now) do
+    {{guard, workers, ledger}, flows} =
+      Repo.read_many([
+        fn -> ThreadGuard.load_all(thread, now[:domain_focus]) end,
+        fn -> ThreadGuard.thread_flows(thread, session_id: now[:session_id]) end
+      ])
+
+    {guard, workers, ledger, flows}
+  end
+
+  defp read("context", thread, now),
+    do: ThreadLive.load_context_snapshot_data(thread, now[:session])
+end

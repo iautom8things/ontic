@@ -125,6 +125,7 @@ defmodule OnticWeb.ThreadLive do
     LinkedWorkers,
     Marks,
     NewChild,
+    Panel,
     Quota,
     Remote,
     Thread
@@ -203,6 +204,7 @@ defmodule OnticWeb.ThreadLive do
        max_file_size: Attachments.upload_bytes(),
        progress: &image_progress/3
      )
+     |> assign(Panel.room(room))
      |> assign(
        showing: nil,
        slug: nil,
@@ -231,9 +233,6 @@ defmodule OnticWeb.ThreadLive do
        switching: false,
        composer_picker: nil,
        diff_beside?: false,
-       both?: room == "both",
-       # Whether the workbench has room beside the text, where it is always open.
-       stands?: room in ["both", "one"],
        composer_headroom: %{},
        call_query: %{},
        path: "/",
@@ -1646,7 +1645,7 @@ defmodule OnticWeb.ThreadLive do
 
   defp load_thread_trust(%{assigns: %{thread: nil}} = socket) do
     socket
-    |> clear_inspector_loading(["work", "ledger"])
+    |> Panel.stop_reading(["work", "ledger"])
     |> assign(
       trust_token: nil,
       guard: nil,
@@ -1663,7 +1662,7 @@ defmodule OnticWeb.ThreadLive do
 
     socket =
       socket
-      |> clear_inspector_loading(["work", "ledger"])
+      |> Panel.stop_reading(["work", "ledger"])
       |> assign(
         trust_token: nil,
         guard: guard,
@@ -1685,7 +1684,7 @@ defmodule OnticWeb.ThreadLive do
 
   defp reload_active_flows(%{assigns: %{thread: nil}} = socket) do
     socket
-    |> clear_inspector_loading(["work", "ledger"])
+    |> Panel.stop_reading(["work", "ledger"])
     |> assign(active_flows: [])
   end
 
@@ -1694,7 +1693,7 @@ defmodule OnticWeb.ThreadLive do
     active_flows = Enum.filter(flows, &(&1.status in [:queued, :running]))
 
     socket
-    |> clear_inspector_loading(["work", "ledger"])
+    |> Panel.stop_reading(["work", "ledger"])
     |> assign(active_flows: active_flows)
   end
 
@@ -1702,16 +1701,6 @@ defmodule OnticWeb.ThreadLive do
   defp started_count(workers, linked, flows) do
     Enum.count(workers, &ThreadGuard.active_worker?/1) +
       Enum.count(linked, &(&1.group == :active)) + length(flows)
-  end
-
-  defp clear_inspector_loading(socket, tabs) do
-    case socket.assigns[:inspector_loading] do
-      {tab, _token} ->
-        if tab in tabs, do: assign(socket, inspector_loading: nil), else: socket
-
-      _other ->
-        socket
-    end
   end
 
   defp unsubscribe_worker_peek(%{assigns: %{worker_peek: %{session_id: sid}}} = socket)
@@ -1837,46 +1826,6 @@ defmodule OnticWeb.ThreadLive do
     do: Repo.get(Ontic.Projects.Project, id) || project
 
   defp saved_project(_thread), do: nil
-
-  defp maybe_load_inspector_tab_async(socket, tab) when tab in ["work", "ledger", "context"] do
-    thread = socket.assigns[:thread]
-
-    if thread != nil and connected?(socket) do
-      token = make_ref()
-      session = socket.assigns[:session]
-      session_id = socket.assigns[:session_id]
-      focus = socket.assigns[:domain_focus]
-
-      socket
-      |> assign(inspector_loading: {tab, token})
-      |> start_async({:inspector_tab, tab, token}, fn ->
-        case tab do
-          "work" ->
-            Repo.read_many([
-              fn -> ThreadGuard.delegated_workers(thread) end,
-              fn -> ThreadGuard.thread_flows(thread, session_id: session_id) end,
-              fn -> ThreadSwarm.of_thread(thread) end
-            ])
-
-          "ledger" ->
-            {{guard, workers, ledger}, flows} =
-              Repo.read_many([
-                fn -> ThreadGuard.load_all(thread, focus) end,
-                fn -> ThreadGuard.thread_flows(thread, session_id: session_id) end
-              ])
-
-            {guard, workers, ledger, flows}
-
-          "context" ->
-            load_context_snapshot_data(thread, session)
-        end
-      end)
-    else
-      assign(socket, inspector_loading: nil)
-    end
-  end
-
-  defp maybe_load_inspector_tab_async(socket, _tab), do: assign(socket, inspector_loading: nil)
 
   defp editor_error_words(:not_found), do: "That path is not on this machine."
   defp editor_error_words(:invalid_path), do: "That path cannot be opened."
@@ -4940,7 +4889,7 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_async({:inspector_tab, "work", token}, {:ok, {workers, flows, swarm}}, socket) do
-    if socket.assigns[:inspector_loading] == {"work", token} do
+    if Panel.reading?(socket, "work", token) do
       active_flows = Enum.filter(flows, &(&1.status in [:queued, :running]))
 
       {:noreply,
@@ -4961,7 +4910,7 @@ defmodule OnticWeb.ThreadLive do
         {:ok, {guard, workers, ledger, flows}},
         socket
       ) do
-    if socket.assigns[:inspector_loading] == {"ledger", token} do
+    if Panel.reading?(socket, "ledger", token) do
       active_flows = Enum.filter(flows, &(&1.status in [:queued, :running]))
 
       {:noreply,
@@ -4981,7 +4930,7 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_async({:inspector_tab, "context", token}, {:ok, {snapshot, autonomy}}, socket) do
-    if socket.assigns[:inspector_loading] == {"context", token} do
+    if Panel.reading?(socket, "context", token) do
       {:noreply,
        assign(socket,
          inspector_loading: nil,
@@ -4994,7 +4943,7 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_async({:inspector_tab, tab, token}, _other, socket) do
-    if socket.assigns[:inspector_loading] == {tab, token} do
+    if Panel.reading?(socket, tab, token) do
       {:noreply, assign(socket, inspector_loading: nil)}
     else
       {:noreply, socket}
@@ -5517,7 +5466,7 @@ defmodule OnticWeb.ThreadLive do
   def handle_event("workbench_room", %{"room" => room} = params, socket)
       when room in ~w(both one over) do
     stood? = socket.assigns.stands?
-    socket = assign(socket, both?: room == "both", stands?: room != "over")
+    socket = assign(socket, Panel.room(room))
 
     {:noreply,
      if(stood? and room == "over" and params["item"] != true,
@@ -5781,7 +5730,7 @@ defmodule OnticWeb.ThreadLive do
       !a.diff_available ->
         {:noreply, socket}
 
-      inspecting?(a[:inspector], a.info_open, evidence_run(a.evidence, a.runs, a.progress)) ->
+      Panel.inspecting?(a) ->
         {:noreply, diff_in_place(socket, [])}
 
       true ->
@@ -6069,23 +6018,8 @@ defmodule OnticWeb.ThreadLive do
     do: {:noreply, socket}
 
   def handle_event("toggle_inspector", _, socket) do
-    a = socket.assigns
-
-    open? =
-      inspecting?(
-        a[:inspector],
-        a.info_open,
-        evidence_run(a.evidence, a.runs, a.progress)
-      )
-
-    target = if !open?, do: "work"
-
-    socket =
-      socket
-      |> inspect_tab(target)
-      |> maybe_load_inspector_tab_async(target)
-
-    {:noreply, socket}
+    target = if !Panel.inspecting?(socket.assigns), do: "work"
+    {:noreply, socket |> inspect_tab(target) |> Panel.read_tab(target)}
   end
 
   def handle_event("open_workbench", _params, %{assigns: %{thread: nil}} = socket),
@@ -6093,20 +6027,29 @@ defmodule OnticWeb.ThreadLive do
 
   # The pill above the composer asks for the answer: with no hold that waits, it shows the rest.
   # One that waits under the Inspector comes back as they left it.
-  def handle_event("open_workbench", params, %{assigns: a} = socket) do
-    if params["id"] == nil and ThreadPanel.under?(a.workbench, a.both?, beside?(a)) do
+  def handle_event("open_workbench", params, socket) do
+    if params["id"] == nil and Panel.under?(socket.assigns) do
       {:reply, %{open: true}, clear_side(socket)}
     else
-      case open_workbench(socket, params["id"]) do
+      case open_workbench(socket, params["id"], params["full"]) do
         {:ok, socket} ->
-          {:reply, %{open: true},
-           update(socket, :workbench, &Map.put(&1, :full?, params["full"]))}
+          {:reply, %{open: true}, socket}
 
         :none ->
           {:reply, %{open: false}, socket}
       end
     end
   end
+
+  # The tabs of the card beside the thread. Logs that stand beside the workbench are open already.
+  def handle_event("panel_tab", %{"tab" => "logs"}, socket) do
+    if Panel.inspecting?(socket.assigns),
+      do: {:noreply, socket},
+      else: handle_event("toggle_inspector", %{}, socket)
+  end
+
+  def handle_event("panel_tab", _params, socket),
+    do: handle_event("open_workbench", %{"id" => nil}, socket)
 
   # Beside the text it stays.
   def handle_event("close_workbench", _params, socket),
@@ -6119,7 +6062,7 @@ defmodule OnticWeb.ThreadLive do
     {:noreply,
      socket
      |> inspect_tab("work")
-     |> maybe_load_inspector_tab_async("work")}
+     |> Panel.read_tab("work")}
   end
 
   def handle_event("inspect_tab", %{"tab" => "ledger"}, socket) do
@@ -6127,7 +6070,7 @@ defmodule OnticWeb.ThreadLive do
      socket
      |> assign(inspector_pr_id: nil)
      |> inspect_tab("ledger")
-     |> maybe_load_inspector_tab_async("ledger")}
+     |> Panel.read_tab("ledger")}
   end
 
   def handle_event("open_ledger_prs", _params, socket) do
@@ -6135,7 +6078,7 @@ defmodule OnticWeb.ThreadLive do
      socket
      |> assign(inspector_pr_id: nil)
      |> inspect_tab("ledger")
-     |> maybe_load_inspector_tab_async("ledger")}
+     |> Panel.read_tab("ledger")}
   end
 
   # The browser trims the stream from either end. Release only anchors from
@@ -6165,7 +6108,7 @@ defmodule OnticWeb.ThreadLive do
      socket
      |> assign(inspector_pr_id: id)
      |> inspect_tab("ledger")
-     |> maybe_load_inspector_tab_async("ledger")}
+     |> Panel.read_tab("ledger")}
   end
 
   def handle_event("close_pr_details", _params, socket) do
@@ -6193,7 +6136,7 @@ defmodule OnticWeb.ThreadLive do
     {:noreply,
      socket
      |> inspect_tab("context")
-     |> maybe_load_inspector_tab_async("context")}
+     |> Panel.read_tab("context")}
   end
 
   def handle_event("inspect_tab", %{"tab" => "evidence"}, socket) do
@@ -6219,12 +6162,12 @@ defmodule OnticWeb.ThreadLive do
         {:noreply,
          socket
          |> inspect_tab("work")
-         |> maybe_load_inspector_tab_async("work")}
+         |> Panel.read_tab("work")}
 
-      evidence_run(a.evidence, a.runs, progress) ->
+      Panel.evidence_run(a.evidence, a.runs, progress) ->
         {:noreply, socket}
 
-      selected && evidence_run(selected["evidence"], a.runs, progress) ->
+      selected && Panel.evidence_run(selected["evidence"], a.runs, progress) ->
         {:noreply,
          push_patch(socket, to: call_path(a.path, Map.merge(a.call_query, selected), nil))}
 
@@ -10311,7 +10254,7 @@ defmodule OnticWeb.ThreadLive do
   ## The workbench
 
   # `key` is a hold's id, nil for what waits or "oldest" for what waits longest.
-  defp open_workbench(socket, key) do
+  defp open_workbench(socket, key, full? \\ nil) do
     socket = load_waits(socket)
     at = if key == "oldest", do: ThreadPanel.oldest(briefs(socket.assigns)), else: key
 
@@ -10320,7 +10263,7 @@ defmodule OnticWeb.ThreadLive do
       else:
         {:ok,
          if(socket.assigns.both?, do: socket, else: clear_side(socket))
-         |> assign(workbench: %{at: at, turn: System.unique_integer()})}
+         |> assign(workbench: Panel.opened(at, full?))}
   end
 
   # Where it has room beside the text it is open on every thread, by itself and without the keys.
@@ -10329,7 +10272,7 @@ defmodule OnticWeb.ThreadLive do
   defp stand(%{assigns: %{stands?: true, thread: %{}, workbench: nil}} = socket) do
     socket
     |> load_waits()
-    |> assign(workbench: %{at: nil, turn: System.unique_integer(), itself?: true})
+    |> assign(workbench: Panel.by_itself())
   end
 
   defp stand(socket), do: socket
@@ -10337,18 +10280,7 @@ defmodule OnticWeb.ThreadLive do
   defp shut_workbench(%{assigns: %{remote: %{}}} = socket), do: Remote.shut_workbench(socket)
   defp shut_workbench(socket), do: assign(socket, workbench: nil)
 
-  # Whether the Inspector or the diff stands beside the thread.
-  defp beside?(a) do
-    inspecting?(a[:inspector], a.info_open, evidence_run(a.evidence, a.runs, a.progress)) or
-      (a.diff_available and a.diff_beside?)
-  end
-
-  defp clear_side(socket) do
-    if socket.assigns.diff_beside?,
-      do: send_update(OnticWeb.DiffDrawer, id: "diff-drawer", toggle: true)
-
-    inspect_tab(socket, nil)
-  end
+  defp clear_side(socket), do: socket |> Panel.close_diff() |> inspect_tab(nil)
 
   # What waits here, also from an earlier session or with no row on the page.
   defp load_waits(%{assigns: %{thread: thread}} = socket) do
@@ -11861,13 +11793,10 @@ defmodule OnticWeb.ThreadLive do
   def placeholder(%{kind: :worker}), do: "Message this worker"
   def placeholder(thread), do: "Message #{Thread.the(thread)}"
 
-  defp evidence_run(id, _runs, %{run: %{id: id} = run}), do: run
-  defp evidence_run(id, runs, _progress), do: id && runs[id]
-
   # The run with what goes on in it now. The latest turn's also shows what
   # earlier turns left running.
   defp activity_run(id, runs, progress, state) do
-    if run = evidence_run(id, runs, progress) do
+    if run = Panel.evidence_run(id, runs, progress) do
       latest = latest_evidence(runs, progress)
       Entries.with_live(run, state, latest != nil and latest.id == run.id)
     end
@@ -11885,8 +11814,6 @@ defmodule OnticWeb.ThreadLive do
         end
     end
   end
-
-  defp inspecting?(tab, info_open, run), do: !!(tab || info_open || run)
 
   @doc "Why Last turn landed nowhere, in words."
   @spec last_sent_missing(String.t()) :: String.t()
@@ -11963,7 +11890,7 @@ defmodule OnticWeb.ThreadLive do
   defp room?(%{swarm_board: %{id: id}, swarms: swarms}) when is_map_key(swarms, id), do: true
 
   defp room?(%{council: %{room?: true}} = a),
-    do: !a[:detail] and !evidence_run(a[:evidence], a[:runs] || %{}, a.progress)
+    do: !a[:detail] and !Panel.evidence_run(a[:evidence], a[:runs] || %{}, a.progress)
 
   defp room?(_assigns), do: false
 
@@ -12051,6 +11978,10 @@ defmodule OnticWeb.ThreadLive do
       )
       |> derive([:attention, :slug, :delegated_workers], &%{asked_elsewhere: asked_elsewhere(&1)})
       |> derive([:attention, :live_action], &%{home_attention: home_attention(&1)})
+      |> derive(
+        ~w(inspector info_open evidence runs progress workbench both? diff_available diff_beside?)a,
+        &Panel.shown/1
+      )
       |> derive([:workbench, :state, :runs], &%{own_agents: own_agents(&1)})
       # The state changes with each piece of a reply, and what the page says of it seldom does.
       |> derive(
@@ -12081,15 +12012,7 @@ defmodule OnticWeb.ThreadLive do
       waiting={@waiting}
       thread={@thread}
       dock={if(@thread, do: :composer, else: :tabbar)}
-      bench={
-        @thread != nil and !@room? and @workbench != nil and
-          not ThreadPanel.under?(
-            @workbench,
-            @both?,
-            inspecting?(@inspector, @info_open, evidence_run(@evidence, @runs, @progress)) or
-              (@diff_available and @diff_beside?)
-          )
-      }
+      bench={@thread != nil and !@room? and @workbench != nil and not @under?}
     >
       <:toast>
         <%!-- The page's one toast slot carries Archive thread's toast too. --%>
@@ -12135,14 +12058,10 @@ defmodule OnticWeb.ThreadLive do
           id={"workbench-" <> @thread.slug}
           owner={@thread.slug}
           open={@workbench != nil}
-          under={
-            ThreadPanel.under?(
-              @workbench,
-              @both?,
-              inspecting?(@inspector, @info_open, evidence_run(@evidence, @runs, @progress)) or
-                (@diff_available and @diff_beside?)
-            )
-          }
+          under={@under?}
+          covers={@covers?}
+          logs={if @inspecting?, do: :open, else: :offer}
+          asks={@held_here}
           at={@workbench[:at]}
           turn={@workbench[:turn]}
           full={@workbench[:full?]}
@@ -12355,9 +12274,7 @@ defmodule OnticWeb.ThreadLive do
       </:overlays>
       <div
         id="thread"
-        data-inspector-open={
-          inspecting?(@inspector, @info_open, evidence_run(@evidence, @runs, @progress))
-        }
+        data-inspector-open={@inspecting?}
         data-workbench={@thread != nil and !@room?}
         data-workbench-open={@workbench != nil}
         data-diff-beside={@diff_available and @diff_beside?}
@@ -12385,9 +12302,7 @@ defmodule OnticWeb.ThreadLive do
                 (@guard[:errored_pr_watches] || 0)
             }
             profiles={@visible_profiles}
-            inspecting={
-              inspecting?(@inspector, @info_open, evidence_run(@evidence, @runs, @progress))
-            }
+            inspecting={@inspecting?}
             inspector_tab={@inspector}
             diff_available={@diff_available}
             preview={@branch_preview}
@@ -12879,7 +12794,7 @@ defmodule OnticWeb.ThreadLive do
               back={call_path(@path, Map.put(@call_query, "evidence", @evidence), nil)}
               close={call_path(@path, @call_query, nil)}
             />
-            <%= if evidence_run(@evidence, @runs, @progress) do %>
+            <%= if Panel.evidence_run(@evidence, @runs, @progress) do %>
               <% latest = latest_evidence(@runs, @progress) %>
               <.portal
                 :if={latest && latest.id != @evidence}
@@ -12943,25 +12858,29 @@ defmodule OnticWeb.ThreadLive do
             }
           </script>
           <.call_detail
-            :if={@detail && !evidence_run(@evidence, @runs, @progress)}
+            :if={@detail && !Panel.evidence_run(@evidence, @runs, @progress)}
             detail={@detail}
             close={call_path(@path, @call_query, nil)}
           />
           <.subagent_drawer
-            :if={@subagent_drawer && !@detail && !evidence_run(@evidence, @runs, @progress)}
+            :if={@subagent_drawer && !@detail && !Panel.evidence_run(@evidence, @runs, @progress)}
             drawer={@shown_subagent}
             close={subagent_path(@path, @call_query, nil)}
             href={&subagent_path(@path, @call_query, &1)}
           />
           <.compact_drawer
             :if={
-              @compact && !@detail && !@subagent_drawer && !evidence_run(@evidence, @runs, @progress)
+              @compact && !@detail && !@subagent_drawer &&
+                !Panel.evidence_run(@evidence, @runs, @progress)
             }
             drawer={@compact}
             close={compact_path(@path, @call_query, nil)}
           />
           <.council_room
-            :if={@council && @council.room? && !@detail && !evidence_run(@evidence, @runs, @progress)}
+            :if={
+              @council && @council.room? && !@detail &&
+                !Panel.evidence_run(@evidence, @runs, @progress)
+            }
             council={@council}
             facts={@facts}
             tickets={@tickets}
@@ -12970,7 +12889,8 @@ defmodule OnticWeb.ThreadLive do
           />
           <.council_drawer
             :if={
-              @council && !@council.room? && !@detail && !evidence_run(@evidence, @runs, @progress)
+              @council && !@council.room? && !@detail &&
+                !Panel.evidence_run(@evidence, @runs, @progress)
             }
             council={@council}
             answer={@council.answer}

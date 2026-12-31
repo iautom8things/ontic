@@ -36,11 +36,14 @@ defmodule OnticWeb.Inspector do
     <%!-- On the phone the sheet's head is its grab bar and tabs
          (docs/design/STYLE.md, Phone sheets); its Close shows when focus
          reaches it, and a drag down, a tap outside or Back closes it. --%>
-    <div class={[
-      "flex shrink-0 items-center justify-between px-3",
-      @phone_tabs_only && "max-desk:not-focus-within:sr-only"
-    ]}>
-      <h2 id="inspector-title" class="text-body font-semibold">Inspector</h2>
+    <div
+      data-panel-head
+      class={[
+        "flex shrink-0 items-center justify-between px-3",
+        @phone_tabs_only && "max-desk:not-focus-within:sr-only"
+      ]}
+    >
+      <h2 id="inspector-title" class="text-body font-semibold">Logs</h2>
       <span :if={@tab in ~w(evidence work)} id="evidence-jump" class="ml-auto" />
       <.icon_button id={@close_id} label="Close" icon="hero-x-mark" phx-click={@close} />
     </div>
