@@ -58,9 +58,11 @@ defmodule Ontic.Repo.Migrations.CreateDomainsAndProfileGrants do
         END
       $$
       """,
-      "DROP FUNCTION ontic_personal_watch(text, text, jsonb)"
+      "DROP FUNCTION IF EXISTS ontic_personal_watch(text, text, jsonb)"
     )
 
+    # let_any_login_hear_personal_wakes takes this trigger and its two functions away for good,
+    # so the way back drops them only when they are there.
     # Serialize watch inserts with remaps. If the remap wins, even an older
     # writer that already checked the profile cannot queue the private text.
     execute(
@@ -78,7 +80,7 @@ defmodule Ontic.Repo.Migrations.CreateDomainsAndProfileGrants do
       END
       $$
       """,
-      "DROP FUNCTION ontic_guard_watch_inbox()"
+      "DROP FUNCTION IF EXISTS ontic_guard_watch_inbox()"
     )
 
     execute(
@@ -88,7 +90,7 @@ defmodule Ontic.Repo.Migrations.CreateDomainsAndProfileGrants do
         AND (NEW.via IN ('watches', 'pr.watch') OR NEW.attachments ? 'watch_domain'))
       EXECUTE FUNCTION ontic_guard_watch_inbox()
       """,
-      "DROP TRIGGER ontic_guard_watch_inbox ON session_inbox"
+      "DROP TRIGGER IF EXISTS ontic_guard_watch_inbox ON session_inbox"
     )
 
     # Install the trigger before copying existing mappings. Its table lock

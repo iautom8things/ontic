@@ -38,7 +38,8 @@ defmodule Ontic.Repo.Migrations.CreateSpaces do
     create constraint(:spaces, :spaces_mark_length, check: "char_length(mark) BETWEEN 1 AND 2")
 
     create unique_index(:spaces, [:slug], where: "deleted_at IS NULL")
-    create unique_index(:spaces, [:tint], where: "deleted_at IS NULL")
+    # Gone since share_space_tints, so its way back drops it only when it is there.
+    create_if_not_exists unique_index(:spaces, [:tint], where: "deleted_at IS NULL")
     create unique_index(:spaces, [:id, :domain])
 
     LedgerMigration.audit_table(:spaces)
