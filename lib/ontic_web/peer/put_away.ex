@@ -11,6 +11,7 @@ defmodule OnticWeb.Peer.PutAway do
   their chats (`OnticWeb.Peer.Scope`).
   """
   alias Ontic.Agents.Presence
+  alias Ontic.Threads
   alias Ontic.Threads.Thread
   alias OnticWeb.DomainFocus
 
@@ -55,7 +56,7 @@ defmodule OnticWeb.Peer.PutAway do
   end
 
   defp domain(%Thread{project_id: nil} = thread, lookup),
-    do: Map.get(lookup.profiles, {thread.harness, thread.profile}, :work)
+    do: Threads.domain(thread, nil, lookup.profiles[{thread.harness, thread.profile}])
 
   defp domain(%Thread{project_id: id}, lookup), do: lookup.projects[id]
 

@@ -90,7 +90,8 @@ defmodule Ontic.Threads do
       permission: version.permission
     }
 
-    base = born(%Thread{project_id: project.id, agent_id: agent.id}, opts[:bind])
+    base = %Thread{project_id: project.id, domain: project.domain, agent_id: agent.id}
+    base = born(base, opts[:bind])
     save(base, project, picks(defaults, attrs, harness), opts)
   end
 
@@ -462,8 +463,10 @@ defmodule Ontic.Threads do
   @doc """
   The domain `thread` sits in now: its project's, or for a thread with no
   project its profile's, a profile with no `profile_domains` row counting
-  as work. Attaching a thread to a project moves it into that project's
-  domain, so its title and its old sessions follow it there.
+  as work. One that was personal stays so when its login turns to work, since
+  what was said in it does (ontic.domains.req.thread_domain_now). Attaching a
+  thread to a project moves it into that project's domain, so its title and its
+  old sessions follow it there.
   """
   @spec domain(Thread.t()) :: :work | :personal | nil
   def domain(%Thread{project_id: nil} = thread),
@@ -479,8 +482,28 @@ defmodule Ontic.Threads do
   """
   @spec domain(Thread.t(), Project.t() | nil, :work | :personal | nil) ::
           :work | :personal | nil
+  def domain(%Thread{project_id: nil, domain: :personal}, _project, _profile), do: :personal
   def domain(%Thread{project_id: nil}, _project, profile_domain), do: profile_domain || :work
   def domain(_thread, project, _profile_domain), do: project && project.domain
+
+  @doc """
+  What a page says when the chat of `before` stays personal although it just went to a work
+  login (ontic.domains.req.thread_domain_now), or nil. A link for work does not show it.
+  """
+  @spec stays_personal(Thread.t() | nil) :: String.t() | nil
+  def stays_personal(%Thread{project_id: nil, id: id} = before) do
+    work? = &(Domains.domain_of({&1.harness, &1.profile}) == :work)
+
+    with false <- work?.(before),
+         %Thread{project_id: nil} = now <- get(id),
+         true <- work?.(now) and domain(now) == :personal do
+      "This chat stays personal. Move it into a work project to open it for work."
+    else
+      _follows_its_login -> nil
+    end
+  end
+
+  def stays_personal(_in_a_project), do: nil
 
   @doc "Whether `agent_id` is the plain chat agent's."
   @spec plain_agent?(String.t() | nil) :: boolean()
@@ -505,6 +528,7 @@ defmodule Ontic.Threads do
            thread
            |> Ecto.Changeset.change(
              project_id: project && project.id,
+             domain: if(project, do: project.domain, else: domain(thread)),
              agent_id: agent_id,
              worktree_repo: worktree_repo(thread)
            )
@@ -1293,6 +1317,27 @@ defmodule Ontic.Threads do
     }
   end
 
+  # A thread in no project goes by its login. Once something was said in it, a personal one
+  # stays personal.
+  defp put_domain(%{data: %Thread{project_id: nil} = thread} = changeset) do
+    login = {
+      Ecto.Changeset.get_field(changeset, :harness),
+      Ecto.Changeset.get_field(changeset, :profile)
+    }
+
+    if login == {thread.harness, thread.profile} or (thread.domain == :personal and said?(thread)),
+      do: changeset,
+      else: Ecto.Changeset.put_change(changeset, :domain, Domains.domain_of(login))
+  end
+
+  defp put_domain(changeset), do: changeset
+
+  # One that came from another machine has its conversation before its first session.
+  defp said?(%Thread{id: id} = thread) do
+    Ecto.get_meta(thread, :state) == :built or
+      Repo.exists?(from s in Session, where: s.thread_id == ^id)
+  end
+
   # A tier the picked model does not offer drops to its default (nil).
   defp tier(picks, model) do
     tiers = Models.tiers(picks.harness, picks.profile, model)
@@ -1315,6 +1360,7 @@ defmodule Ontic.Threads do
 
       thread
       |> Thread.changeset(%{picks | service_tier: tier(picks, model)})
+      |> put_domain()
       |> sources(opts[:by])
       |> persist(opts[:by])
     else

@@ -61,6 +61,7 @@ defmodule Ontic.Agents.Presence do
           optional(:project) => String.t() | nil,
           optional(:of_project) => project() | nil,
           optional(:standalone_profile) => Ontic.Domains.profile(),
+          optional(:standalone_domain) => Ontic.Domains.domain() | nil,
           optional(:pr) => pos_integer(),
           optional(:checks) => :pending | :success | :failure,
           optional(:delegated_workers) => [map()],
@@ -501,9 +502,17 @@ defmodule Ontic.Agents.Presence do
       })
 
     cond do
-      Ontic.Threads.tucked?(thread, unseen(row.presence, thread, row.session), now) -> nil
-      thread.project_id -> row
-      true -> Map.put(row, :standalone_profile, {thread.harness, thread.profile})
+      Ontic.Threads.tucked?(thread, unseen(row.presence, thread, row.session), now) ->
+        nil
+
+      thread.project_id ->
+        row
+
+      true ->
+        Map.merge(row, %{
+          standalone_profile: {thread.harness, thread.profile},
+          standalone_domain: thread.domain
+        })
     end
   end
 

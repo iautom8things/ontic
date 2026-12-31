@@ -31,6 +31,7 @@ defmodule Ontic.Messages do
   """
 
   import Ecto.Query, only: [dynamic: 2, from: 2]
+  import Ontic.Threads.Thread, only: [own_domain: 2]
   require Logger
 
   alias Ontic.{
@@ -1631,7 +1632,7 @@ defmodule Ontic.Messages do
           where: is_nil(t.archived_at),
           where: ^which,
           order_by: [asc: t.inserted_at],
-          select: {t.id, t.title, a.name, p, d.domain}
+          select: {t.id, t.title, a.name, p, own_domain(t, d)}
       )
 
     for {id, title, agent, project, login} <- rows do

@@ -132,7 +132,8 @@ defmodule Ontic.Threads.Tidy do
 
       dynamic(
         [t],
-        (is_nil(t.project_id) and not exists(login)) or
+        (is_nil(t.project_id) and (is_nil(t.domain) or t.domain != :personal) and
+           not exists(login)) or
           (not is_nil(t.project_id) and t.project_id not in subquery(projects))
       )
     else

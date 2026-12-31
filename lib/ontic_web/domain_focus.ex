@@ -797,6 +797,8 @@ defmodule OnticWeb.DomainFocus do
   def domain_of({%{path: path}, %{} = _ticket}, lookup),
     do: Map.get(lookup.boards, Path.expand(path), :personal)
 
+  def domain_of(%{standalone_domain: :personal}, _lookup), do: :personal
+
   def domain_of(%{standalone_profile: pair} = row, lookup) do
     stored(row[:session]) || lookup.sessions[row[:session_id]] ||
       Map.get(lookup.profiles, pair, :work)
@@ -804,13 +806,12 @@ defmodule OnticWeb.DomainFocus do
 
   def domain_of(%{kind: :chat, agent: %{id: id}}, lookup), do: lookup.agents[id]
 
-  # A search's thread match: its project's domain, else the domain its own
-  # harness and profile run in, as a plain or standalone thread has no
-  # project.
+  # A search's thread match: its project's domain, else its own, as a plain or
+  # standalone thread has no project.
   def domain_of(%{thread: %Ontic.Threads.Thread{} = thread, project: project}, lookup),
     do:
       (project && project_of(project, lookup)) ||
-        Ontic.Domains.domain_of({thread.harness, thread.profile})
+        Ontic.Threads.domain(%{thread | project_id: nil})
 
   def domain_of(%{kind: :worker, session: session}, lookup), do: session_of(session, lookup)
 

@@ -235,7 +235,7 @@ defmodule OnticWeb.LinkedStatesTest do
     annex!(page(), fn "POST", @slug <> "/switch?" ->
       if :atomics.add_get(picks, 1, 1) == 1,
         do: {422, %{"error" => "Claude, spare has no quota left."}},
-        else: {200, %{"outcome" => "switched"}}
+        else: {200, %{"outcome" => "switched", "note" => "This chat stays personal."}}
     end)
 
     {view, _emit} = open!(conn)
@@ -247,5 +247,6 @@ defmodule OnticWeb.LinkedStatesTest do
     render_hook(view, "pick_effort", %{"effort" => "low"})
     render_async(view)
     refute has_element?(view, "#composer-refusal")
+    assert has_element?(view, "#toast-info", "This chat stays personal.")
   end
 end

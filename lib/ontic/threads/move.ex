@@ -260,7 +260,7 @@ defmodule Ontic.Threads.Move do
     agent_id = project.lead_agent_id || thread.agent_id
 
     thread
-    |> Ecto.Changeset.change(project_id: project.id, agent_id: agent_id)
+    |> Ecto.Changeset.change(project_id: project.id, domain: project.domain, agent_id: agent_id)
     |> Repo.update()
     |> words()
   end

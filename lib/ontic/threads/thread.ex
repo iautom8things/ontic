@@ -16,6 +16,9 @@ defmodule Ontic.Threads.Thread do
   first message tells the agent.
   These are set by `Ontic.Threads.create_in_worktree/3` and the job, never cast.
 
+  `domain` is the domain it had when it was made or last changed its project or its login
+  (`Ontic.Threads.domain/1`), and is not cast.
+
   `folder` is the plain folder a thread was moved to, never beside a
   `worktree`, and `carry_from_id` the session whose conversation the move
   takes along (`Ontic.Threads.Place`). `away` says where a thread moved to another
@@ -54,6 +57,7 @@ defmodule Ontic.Threads.Thread do
 
   schema "threads" do
     field :project_id, Ecto.UUID
+    field :domain, Ecto.Enum, values: [:work, :personal]
     field :pm_topic, :string
     field :agent_id, Ecto.UUID
     field :title, :string
@@ -90,6 +94,23 @@ defmodule Ontic.Threads.Thread do
     # What it was asked, until the conversation the owner opened it from has read it.
     field :parent_news, :string
     timestamps()
+  end
+
+  @doc """
+  In a query, the domain of a thread in no project from its row and the mark of its login, as
+  `Ontic.Threads.domain/3` has it. Nil counts as work.
+  """
+  defmacro own_domain(thread, login) do
+    quote do
+      type(
+        fragment(
+          "CASE WHEN ? = 'personal' THEN 'personal' ELSE ? END",
+          unquote(thread).domain,
+          unquote(login).domain
+        ),
+        unquote(login).domain
+      )
+    end
   end
 
   @doc "The longest thread title shown in lists."

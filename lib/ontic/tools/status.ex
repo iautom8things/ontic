@@ -1298,7 +1298,8 @@ defmodule Ontic.Tools.Status do
             (is_nil(t.id) or
                (not is_nil(t.project_id) and
                   (tp.domain == :work or tp.id in ^List.wrap(ctx.shared_project_id))) or
-               (is_nil(t.project_id) and (is_nil(td.domain) or td.domain == :work)))
+               (is_nil(t.project_id) and (is_nil(t.domain) or t.domain != :personal) and
+                  (is_nil(td.domain) or td.domain == :work)))
       )
     else
       query

@@ -431,11 +431,9 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         left_join: p in Ontic.Projects.Project,
         on: p.id == t.project_id,
         where: t.id in ^ids,
-        select: {t.id, p.domain, t.harness, t.profile}
+        select: {t, p.domain}
     )
-    |> Map.new(fn {id, project, harness, profile} ->
-      {id, project || Ontic.Domains.domain_of({harness, profile})}
-    end)
+    |> Map.new(fn {thread, project} -> {thread.id, project || Ontic.Threads.domain(thread)} end)
   end
 
   defp domain_of_thread(%{record: %Ontic.Threads.Thread{} = record}),

@@ -389,7 +389,15 @@ defmodule Ontic.Threads.Away do
           into: %{},
           do: {key, value}
 
-    opts = [by: :owner, account: pack["account"], bind: Map.put(starter(pack, from), :id, id)]
+    bind = pack |> starter(from) |> Map.put(:id, id)
+
+    # What was said in it on `from` stays personal here, whatever its login is marked.
+    bind =
+      if project == nil and pack["domain"] == "personal",
+        do: Map.put(bind, :domain, :personal),
+        else: bind
+
+    opts = [by: :owner, account: pack["account"], bind: bind]
 
     with {:error, _reason} <- create_in(project, Map.merge(base, picks), opts),
          do: create_in(project, Map.merge(base, Map.take(picks, [:permission])), opts)

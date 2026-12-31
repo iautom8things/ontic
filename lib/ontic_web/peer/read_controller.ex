@@ -1097,10 +1097,11 @@ defmodule OnticWeb.Peer.ReadController do
           left_join: p in Project,
           on: p.id == t.project_id,
           where: t.id in ^thread_ids,
-          select: {t.id, p.domain, t.harness, t.profile}
+          select: {t, p.domain}
       )
-      |> Map.new(fn {id, domain, harness, profile} ->
-        {id, domain || Map.get(lookup.profiles, {harness, profile}, :work)}
+      |> Map.new(fn {thread, domain} ->
+        login = lookup.profiles[{thread.harness, thread.profile}]
+        {thread.id, domain || Ontic.Threads.domain(thread, nil, login)}
       end)
 
     Map.new(agents, fn agent ->
