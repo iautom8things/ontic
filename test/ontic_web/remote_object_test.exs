@@ -582,6 +582,9 @@ defmodule OnticWeb.RemoteObjectTest do
   defp least(:errored_pr_watch),
     do: {%{pr_watch: %Watch{id: @id, repo_slug: "o/a", pr_number: 1, status: :errored}}, %{}}
 
+  defp least(:failed_login),
+    do: {%{login: %Ontic.Events.Source{id: @id, provider: "slack", login: "robin"}}, %{}}
+
   defp least(:update_approval) do
     here = %{
       name: "here",

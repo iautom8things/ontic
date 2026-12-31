@@ -850,6 +850,8 @@ defmodule OnticWeb.DomainFocus do
   def domain_of(%Row{data: %{routine: %{project_id: id, domain: domain}}}, lookup),
     do: lookup.projects[id] || domain
 
+  def domain_of(%Row{data: %{login: %{domain: domain}}}, _lookup), do: domain
+
   def domain_of(%Row{}, _lookup), do: nil
 
   def domain_of(%{slug: slug, session_id: _id}, _lookup) when slug in @own_agents, do: nil

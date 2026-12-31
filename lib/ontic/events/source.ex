@@ -10,6 +10,9 @@ defmodule Ontic.Events.Source do
   With `include_direct` a watch the owner made may follow all direct messages. Between `gap_since`
   and `gap_until` it may have missed something, until now without the second.
 
+  `failed_reads` counts the reads that failed in a row, and `failing_since` is when the first of
+  them did (ontic.events.failing_login).
+
   Three fields are for states alone (ontic.events.states). `obs` counts those it gave out.
   `principal_id` is whose login it was when the first watch of a project began. `places` names
   for each project the machine that watches it, with the number of its ownership.
@@ -34,6 +37,8 @@ defmodule Ontic.Events.Source do
     field :version, :integer, default: 0
     field :read_at, :utc_datetime_usec
     field :error, :string
+    field :failed_reads, :integer, default: 0
+    field :failing_since, :utc_datetime_usec
     field :wait_until, :utc_datetime_usec
     field :connected, :boolean, default: false
     field :outside_text, :boolean, default: false

@@ -13,7 +13,7 @@ defmodule Ontic.Attention.Row do
       `:field_change`, `:cross_domain`, `:question`, `:decision_ask`,
       `:routine_proposal`, `:pm_proposal`, `:failed_commitment`,
       `:paused_watch`, `:failed_routine`, `:failed_command`,
-      `:command_result`, `:errored_pr_watch`,
+      `:command_result`, `:errored_pr_watch`, `:failed_login`,
       `:stuck_session`, `:card`, `:report`, `:digest`, `:conflict`,
       `:proposal`, `:agent_changed`, `:eval_change`, `:note`, `:handover`, `:bw`,
       `:quota`, `:update_approval` or `:update_failed`.
@@ -25,7 +25,7 @@ defmodule Ontic.Attention.Row do
       `:retry`, `:skip`, `:dismiss` or `:got_it`. A row with one starts
       folded, except a note with `:got_it`.
     * `who` - the agent it comes from (`%{name:, pick:}`), or a neutral
-      tile (`%{tile: :ticket | :person | :mention | :quota | :mcpd | :command | :update}`).
+      tile (`%{tile: :ticket | :person | :mention | :quota | :mcpd | :command | :update | :login}`).
     * `at` - when it started waiting; rows sort by it within a group.
     * `shelf` - `:agents` on a row that holds up an agent, which stands before all
       groups (ontic.attention.held_up_first), else nil. Home sets `:new` on a row that

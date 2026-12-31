@@ -9,7 +9,7 @@ defmodule Ontic.Events do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Identity, Repo, Secrets, Sentry, ThreadGroups, Threads, Watches}
+  alias Ontic.{Attention, Identity, Repo, Secrets, Sentry, ThreadGroups, Threads, Watches}
   alias Ontic.Events.{Deliveries, Delivery, Filter, Home, Lead, Linked, Match, Record}
   alias Ontic.Events.{Source, Subscription}
   alias Ontic.Jobs.EventPoll
@@ -20,6 +20,7 @@ defmodule Ontic.Events do
   @open [:paused | @heard]
   @lock "ontic_events"
   @keep_days 7
+  @failing_after 10
   @text_bytes 1_500
   # What a linked machine looks for words in. Twenty of them fit into one answer.
   @linked_text_bytes 4_000
@@ -1585,15 +1586,50 @@ defmodule Ontic.Events do
   # The reason can hold what the service answered, so it is screened like an event.
   defp failed(source, reason, seconds) do
     reason = screened(reason, 500) || "The read failed, and its reason could not be screened."
-    wait_until = seconds && DateTime.add(DateTime.utc_now(), seconds)
+    now = DateTime.utc_now()
+    wait_until = seconds && DateTime.add(now, seconds)
+    {reads, since} = streak(source, reason, seconds, now)
 
     Repo.update_all(from(s in Source, where: s.id == ^source.id),
-      set: [error: reason, wait_until: wait_until]
+      set: [error: reason, wait_until: wait_until, failed_reads: reads, failing_since: since]
     )
 
     if reason != source.error, do: changed(source.id)
+    if reads == @failing_after and source.failed_reads < reads, do: Attention.broadcast()
 
     {:error, reason}
+  end
+
+  # An error that was taken away ends the row of failures. A pause that the service asked for and a
+  # machine that is away say nothing of the login, so they do not count.
+  defp streak(source, reason, seconds, now) do
+    {reads, since} =
+      if source.error, do: {source.failed_reads, source.failing_since}, else: {0, nil}
+
+    machine = if source.machine != "", do: source.machine, else: source.reader
+
+    if seconds != nil or Linked.away?(machine, reason),
+      do: {reads, since},
+      else: {reads + 1, since || now}
+  end
+
+  @doc """
+  The logins that somebody listens to and that failed #{@failing_after} reads in a row or more, the
+  oldest first (ontic.events.failing_login). Reads come once a minute while the machine is awake.
+  """
+  @spec failing() :: [Source.t()]
+  def failing do
+    for source <- Repo.all(from s in failing_query(), order_by: s.failing_since),
+        wanted?(source.id),
+        do: source
+  end
+
+  @doc "The query behind `failing/0`, which also finds logins that nobody listens to any more."
+  @spec failing_query() :: Ecto.Query.t()
+  def failing_query do
+    from s in Source,
+      where: s.connected and not s.given and not is_nil(s.error),
+      where: s.failed_reads >= @failing_after
   end
 
   # The subscriptions that still may hear this source. A thread can move to a project of the
@@ -1829,6 +1865,8 @@ defmodule Ontic.Events do
       version: version + 1,
       read_at: now,
       error: trouble,
+      failed_reads: 0,
+      failing_since: nil,
       wait_until: nil,
       updated_at: now
     ]
@@ -1836,8 +1874,14 @@ defmodule Ontic.Events do
     case Repo.update_all(from(s in Source, where: s.id == ^id and s.version == ^version),
            set: next
          ) do
-      {1, _} -> struct!(source, next)
-      {0, _} -> Repo.rollback(:moved)
+      {1, _} ->
+        if source.failed_reads >= @failing_after,
+          do: Repo.after_commit(&Attention.broadcast/0)
+
+        struct!(source, next)
+
+      {0, _} ->
+        Repo.rollback(:moved)
     end
   end
 

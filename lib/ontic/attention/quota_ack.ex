@@ -57,6 +57,15 @@ defmodule Ontic.Attention.QuotaAck do
   def routine_key(run_id), do: "routine/" <> run_id
 
   @doc """
+  The key of a login that fails and that the owner put away on Home:
+  "login/<source id>/<since>". It names the time of the first failure, so the row
+  comes back when the login worked again and then fails anew.
+  """
+  @spec login_key(Ontic.Events.Source.t()) :: String.t()
+  def login_key(%{id: id, failing_since: since}),
+    do: "login/#{id}/#{DateTime.to_iso8601(since)}"
+
+  @doc """
   The key of a flagged ticket whose question the owner asked its PM for:
   "question/<board>#<ticket id>". Its marker is the ticket's, so a ticket that is
   flagged again can be asked about again.
