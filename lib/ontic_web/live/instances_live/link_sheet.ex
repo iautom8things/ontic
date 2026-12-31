@@ -20,7 +20,9 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   @shares [
     {"messages", "Threads and messages", nil},
     {"files", "Also changed files and council rooms",
-     "Not what an agent did step by step, its tickets, or files it did not show you."}
+     "Not what an agent did step by step, its tickets, or files it did not show you."},
+    {"full", "All of the project, and work in it",
+     "For a project whose work is public. Threads and workers you or your agents start there run here, on a login of the domain ticked above. Activity shows what an agent read, also from a project you do not share."}
   ]
 
   @impl Phoenix.LiveComponent
