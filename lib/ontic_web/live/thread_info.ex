@@ -91,6 +91,8 @@ defmodule OnticWeb.ThreadInfo do
       assign(assigns,
         tickets: assigns.info[:tickets] || [],
         pulls: assigns.info[:pulls] || [],
+        # They can be read before the page knows the folder, and a tap on them did nothing then.
+        diff: if(assigns.diff?, do: assigns.changes),
         about: facts(assigns.info[:about])
       )
 
@@ -98,7 +100,7 @@ defmodule OnticWeb.ThreadInfo do
     <div
       id={@id}
       class={["peer", @alone && first()]}
-      data-any={@tickets != [] or @pulls != [] or @changes != nil}
+      data-any={@tickets != [] or @pulls != [] or @diff != nil}
     >
       <.part
         :if={@tickets != []}
@@ -159,10 +161,10 @@ defmodule OnticWeb.ThreadInfo do
       </.part>
 
       <.part
-        :if={@changes && @changes.count > 0}
+        :if={@diff && @diff.count > 0}
         id="workbench-changes"
         label="Changes"
-        count={@changes.count}
+        count={@diff.count}
         target={@myself}
       >
         <button
@@ -174,18 +176,18 @@ defmodule OnticWeb.ThreadInfo do
         >
           <span class="grid min-w-0 flex-1">
             <span
-              :for={file <- few(@changes.files, false)}
+              :for={file <- few(@diff.files, false)}
               class="truncate font-mono text-caption text-ink-2"
             >
               {Path.basename(file.path)}
             </span>
-            <span :if={@changes.count > 3} class="text-caption text-graphite">
-              and {@changes.count - 3} more
+            <span :if={@diff.count > 3} class="text-caption text-graphite">
+              and {@diff.count - 3} more
             </span>
           </span>
           <span class="shrink-0 text-meta tabular-nums">
-            <span class="text-diff-add-ink">+{@changes.added}</span>
-            <span class="text-diff-del-ink">−{@changes.deleted}</span>
+            <span class="text-diff-add-ink">+{@diff.added}</span>
+            <span class="text-diff-del-ink">−{@diff.deleted}</span>
           </span>
         </button>
       </.part>
