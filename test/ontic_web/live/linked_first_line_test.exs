@@ -97,6 +97,15 @@ defmodule OnticWeb.LinkedFirstLineTest do
     refute has_element?(there, "#thread-empty")
   end
 
+  @tag spec: "ontic.web.threads.req.linked_since"
+  test "what happened since they were here takes the place of the empty page", c do
+    waits = %{"id" => "since-pending", "text" => "2 holds wait on you", "ref" => nil}
+    since = %{"items" => [waits], "from" => at(), "last" => nil}
+    {view, _send} = annex!(c, %{}, %{"since" => since})
+    assert has_element?(view, "#since-card", "2 holds wait on you")
+    refute has_element?(view, "#thread-empty")
+  end
+
   test "a new thread lands in its message field and says that the first message names it", c do
     record = %{"id" => Ecto.UUID.generate(), "title" => nil}
     {view, send!} = annex!(c, %{"new" => true, "record" => record, "project" => nil})

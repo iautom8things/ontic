@@ -51,6 +51,8 @@ defmodule Ontic.Context.Since do
   to that project thread. A thread with no visit yet gets an empty list
   (except on session rotation, where it anchors on the previous session's
   last turn so viewing a thread right before rotating never zeroes out deltas).
+  `:only` is the one domain that a link to another machine serves. Its list holds nothing of
+  the other one, and is empty where that cannot be told.
   """
   @spec build(Agent.t(), DateTime.t(), :work | :personal, String.t() | nil, keyword()) :: t()
   def build(%Agent{} = agent, now, domain, thread_id \\ nil, opts \\ []) do
@@ -62,7 +64,19 @@ defmodule Ontic.Context.Since do
 
     case from do
       nil -> empty(nil, now)
-      from -> collect(agent, from, now, domain)
+      from -> served(agent, from, now, domain, opts[:only])
+    end
+  end
+
+  # A work list holds nothing personal. A personal one holds both, so a link that serves only
+  # that domain hears of the agent's own personal project alone.
+  defp served(agent, from, now, domain, nil), do: collect(agent, from, now, domain, false)
+  defp served(agent, from, now, _domain, :work), do: collect(agent, from, now, :work, false)
+
+  defp served(agent, from, now, _domain, :personal) do
+    case agent.project_id && Repo.get(Project, agent.project_id) do
+      %Project{domain: :personal} -> collect(agent, from, now, :personal, true)
+      _work_or_none -> empty(from, now)
     end
   end
 
@@ -136,13 +150,12 @@ defmodule Ontic.Context.Since do
       quota_turns: []
     }
 
-  defp collect(agent, from, to, domain) do
+  defp collect(agent, from, to, domain, own?) do
     project_id = agent.project_id
 
-    node_ids =
-      if project = project_id && Repo.get(Project, project_id),
-        do: Projects.node_ids(project),
-        else: []
+    # A fact about the project's node can be of another project.
+    project = if not own?, do: project_id && Repo.get(Project, project_id)
+    node_ids = if project, do: Projects.node_ids(project), else: []
 
     window = fn query, field ->
       where(query, [x], field(x, ^field) > ^from and field(x, ^field) <= ^to)

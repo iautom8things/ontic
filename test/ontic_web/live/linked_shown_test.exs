@@ -527,10 +527,10 @@ defmodule OnticWeb.LinkedShownTest do
     c.session |> Ecto.Changeset.change(project_id: home.id) |> Repo.update!()
     assert ask.(mine, "part-c-chart", nil, [:work]) == nil
 
-    sent = mine |> Remote.page() |> elem(0) |> Jason.encode!()
-    refute sent =~ Ontic.TestTmp.dir!("linked-shown")
-    # The page names what was shown and carries none of it.
-    assert byte_size(sent) < 8_000
+    {page, _state, _id} = Remote.page(mine)
+    refute Jason.encode!(page) =~ Ontic.TestTmp.dir!("linked-shown")
+    # Its entries name what was shown and carry none of it.
+    assert page["entries"] |> Jason.encode!() |> byte_size() < 4_000
   end
 
   test "what is kept here has a limit, and what was used last stays" do

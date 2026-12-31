@@ -258,6 +258,30 @@ defmodule Ontic.ContextTest do
   end
 
   @tag spec: "ontic.runtime.session.req.since_list"
+  @tag spec: "ontic.web.threads.req.linked_since"
+  test "the since list for a link holds nothing of the domain it does not serve", %{seeded: s} do
+    home = Ontic.ToolsHelpers.env_project!()
+    now = DateTime.utc_now()
+    visit = ago(now, 60)
+    session!(s.chief, %{status: :ended, last_visit_at: visit})
+    session!(s.pm, %{status: :ended, last_visit_at: visit})
+    ended = %{kind: :worker, status: :ended, end_reason: :finished, ended_at: ago(now, 5)}
+
+    for {project, ref} <- [{s.triage, "TRI-51"}, {home, "HOME-51"}],
+        do: session!(s.worker, Map.merge(ended, %{project_id: project.id, ticket_ref: ref}))
+
+    refs = fn agent, opts ->
+      Enum.sort(Enum.map(Since.build(agent, now, :personal, nil, opts).workers, & &1.ticket_ref))
+    end
+
+    assert refs.(s.chief, []) == ["HOME-51", "TRI-51"]
+    assert refs.(s.chief, only: :work) == ["TRI-51"]
+    # Without a project of its own nothing says which are personal.
+    assert refs.(s.chief, only: :personal) == []
+    assert refs.(s.pm, only: :personal) == []
+    assert refs.(%{s.pm | project_id: home.id}, only: :personal) == ["HOME-51"]
+  end
+
   @tag spec: "ontic.runtime.session.scenario.since_contents"
   test "the since list holds what happened after the last visit, and builds nothing", %{
     seeded: s,
