@@ -63,9 +63,10 @@ defmodule OnticWeb.ProjectLive.Linked do
   @ended ~w(merged stopped ended)
   @ended_shown 5
 
-  # The handover and the backfill belong to the project there, also when this machine has the project too.
+  # The handover, the backfill and the decisions that wait belong to the project there, also when
+  # this machine has the project too.
   def mount(%{"instance" => instance, "slug" => slug, "tab" => tab}, socket)
-      when tab in ~w(handover backfill),
+      when tab in ~w(handover backfill truth),
       do: open(instance, slug, socket)
 
   def mount(%{"instance" => instance, "slug" => slug}, socket) do

@@ -1002,6 +1002,11 @@ defmodule OnticWeb.FleetViewsTest do
     to = {:error, {:live_redirect, %{to: "/projects/port", flash: %{}}}}
     assert live(conn, "/instances/annex/projects/harbour") == to
 
+    # What a thread there says of its project's decisions is on that machine.
+    truth = "/instances/annex/projects/harbour?tab=truth&view=attention"
+    assert {:ok, view, _html} = live(conn, truth)
+    assert has_element?(view, "#remote-project-offline")
+
     # The same short name with no repository on either side, only in the same domain.
     {:ok, _} = Ontic.Projects.create(:owner, %{slug: "harbour", name: "H", domain: :personal})
     peer!.(%{"repo" => nil, "no_repo" => true})
