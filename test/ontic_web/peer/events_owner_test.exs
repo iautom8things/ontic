@@ -203,6 +203,26 @@ defmodule OnticWeb.Peer.EventsOwnerTest do
       ask(:post, "/event_logins", Map.put(@work, "on", true), 403, "agent_work")
     end
 
+    test "a tap turns its direct messages on and off, never for the other domain or an agent" do
+      direct? = fn workspace ->
+        Enum.find(Events.connected(), &(&1.workspace == workspace)).include_direct
+      end
+
+      for on? <- [true, false, true] do
+        ask(:post, "/event_logins", Map.put(@work, "direct", on?))
+        assert direct?.("northstar") == on?
+      end
+
+      gone =
+        ask(:post, "/event_logins", Map.put(%{@work | "workspace" => "x"}, "direct", true), 422)
+
+      assert ask(:post, "/event_logins", Map.put(@private, "direct", true), 422) == gone
+      refute direct?.("home")
+
+      ask(:post, "/event_logins", Map.put(@work, "direct", false), 403, "agent_work")
+      assert direct?.("northstar")
+    end
+
     test "one names its places, and one of the other domain reads as gone" do
       assert %{"resources" => ["release-ops", "deploy-log"], "kinds" => [_ | _]} =
                ask(:get, "/event_choices", @work)

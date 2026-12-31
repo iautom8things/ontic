@@ -10,7 +10,7 @@ defmodule OnticWeb.LinkedLogins do
   """
   alias Ontic.{Events, Instances}
   alias Ontic.Events.{Filter, Linked, Source}
-  alias Ontic.Fleet.Store
+  alias Ontic.Fleet.{Remote, Store}
   alias OnticWeb.LinkedAsk
 
   @path "/peer/v1/operator/event_logins"
@@ -64,8 +64,21 @@ defmodule OnticWeb.LinkedLogins do
     |> Map.merge(%{on: login.source_id != nil, direct: direct[login.source_id]})
   end
 
-  @doc "Turns the login that `params` name `on` or off, for a link that serves `domains`."
+  @doc """
+  Turns the login that `params` name `on` or off, or its `direct` messages, for a link that serves
+  `domains`.
+  """
   @spec turn(map(), [:work | :personal]) :: :ok | {:error, String.t()}
+  def turn(%{"direct" => include?} = params, domains) when is_boolean(include?) do
+    source = connected(params, domains)
+
+    cond do
+      source == nil -> gone()
+      Events.direct?(source) -> Events.include_direct(source.id, include?)
+      true -> {:error, "That login has no direct messages."}
+    end
+  end
+
   def turn(%{"on" => true} = params, domains) do
     found =
       for %{provider: provider, logins: logins} <- Events.services(domains),
@@ -120,6 +133,10 @@ defmodule OnticWeb.LinkedLogins do
   @spec machines(String.t()) :: [{String.t(), String.t() | nil}]
   def machines(what \\ @what), do: LinkedAsk.machines("event_logins", what, what)
 
+  @doc "Whether the machine `name` lets this one turn direct messages of a login on and off."
+  @spec turns_direct?(String.t()) :: boolean()
+  def turns_direct?(name), do: Remote.can?(Store.get(name), "event_direct")
+
   @doc "The services of the machine `name` with their logins, or why there are none."
   @spec read(String.t()) :: {:ok, [map()]} | {:error, String.t()}
   def read(name) do
@@ -164,10 +181,14 @@ defmodule OnticWeb.LinkedLogins do
 
   defp login(_not_whole, _domains), do: []
 
-  @doc "Sends the owner's tap on `login` of the machine `name` there. It is never sent twice."
-  @spec turn(String.t(), String.t(), login(), boolean()) :: :ok | {:error, String.t()}
-  def turn(name, provider, login, on?) do
-    body = provider |> named(login) |> Map.put(:on, on?)
+  @doc """
+  Sends the owner's tap on a switch of `login` of the machine `name` there: `what` is `:on` for the
+  login and `:direct` for its direct messages. It is never sent twice.
+  """
+  @spec turn(String.t(), String.t(), login(), :on | :direct, boolean()) ::
+          :ok | {:error, String.t()}
+  def turn(name, provider, login, what, on?) do
+    body = provider |> named(login) |> Map.put(what, on?)
 
     case LinkedAsk.post(name, @path, body, wait: :long) do
       {:ok, _done} -> :ok

@@ -118,28 +118,11 @@ defmodule OnticWeb.ServicesLive do
   end
 
   # That machine does it, once until it answers, and is asked again for what holds then.
-  def handle_event("toggle_there", %{"machine" => name, "provider" => provider} = tapped, socket) do
-    key = {name, provider, tapped["workspace"], tapped["login"], tapped["domain"]}
+  def handle_event("toggle_there", tapped, socket),
+    do: {:noreply, turn_there(socket, tapped, :on)}
 
-    login =
-      for %{provider: ^provider, logins: logins} <- socket.assigns.there[name][:services] || [],
-          login <- logins,
-          key(name, provider, login) == key and key not in socket.assigns.taps,
-          do: login
-
-    case login do
-      [login] ->
-        {:noreply,
-         socket
-         |> update(:taps, &MapSet.put(&1, key))
-         |> start_async({:turned, name, key}, fn ->
-           LinkedLogins.turn(name, provider, login, not login.on)
-         end)}
-
-      _gone_or_tapped ->
-        {:noreply, socket}
-    end
-  end
+  def handle_event("toggle_direct_there", tapped, socket),
+    do: {:noreply, turn_there(socket, tapped, :direct)}
 
   def handle_event("toggle_direct", %{"id" => id}, socket) do
     source = Enum.find(socket.assigns.told, &(&1.id == id))
@@ -155,6 +138,30 @@ defmodule OnticWeb.ServicesLive do
       do: :ok = Events.tell_outside_text(id, not source.outside_text)
 
     {:noreply, assign(socket, told: Events.told_here())}
+  end
+
+  # A login without direct messages has nothing to turn there.
+  defp turn_there(socket, %{"machine" => name, "provider" => provider} = tapped, what) do
+    key = {name, provider, tapped["workspace"], tapped["login"], tapped["domain"]}
+
+    login =
+      for %{provider: ^provider, logins: logins} <- socket.assigns.there[name][:services] || [],
+          login <- logins,
+          key(name, provider, login) == key and key not in socket.assigns.taps,
+          is_boolean(login[what]),
+          do: login
+
+    case login do
+      [login] ->
+        socket
+        |> update(:taps, &MapSet.put(&1, key))
+        |> start_async({:turned, name, key}, fn ->
+          LinkedLogins.turn(name, provider, login, what, not login[what])
+        end)
+
+      _gone_or_tapped ->
+        socket
+    end
   end
 
   defp toggle(provider, %{source_id: nil} = login) do
@@ -395,8 +402,34 @@ defmodule OnticWeb.ServicesLive do
             phx-value-domain={login.domain}
           />
         </span>
-        <span :if={login.direct != nil} class="text-meta text-graphite">
-          Include DMs is {if login.direct, do: "on", else: "off"}. {@name} has the switch for it.
+        <span
+          :if={login.direct != nil and LinkedLogins.turns_direct?(@name)}
+          class="flex min-w-0 items-center gap-3"
+        >
+          <span class="min-w-0 flex-1 text-meta text-graphite">
+            <span class="font-semibold text-ink-2">Include DMs.</span>
+            On, a watch that you make may follow all direct and group messages of this login, also for
+            an agent on a linked machine. Off, nothing new is read and what waits is dropped.
+          </span>
+          <.switch
+            id={dom_id(@name, service.provider, login) <> "-direct"}
+            on={login.direct}
+            disabled={key(@name, service.provider, login) in @taps}
+            label={"Include DMs of #{EventComponents.service(service)}, #{login.workspace}, as #{login.login}, on #{@name}"}
+            phx-click="toggle_direct_there"
+            phx-value-machine={@name}
+            phx-value-provider={service.provider}
+            phx-value-workspace={login.workspace}
+            phx-value-login={login.login}
+            phx-value-domain={login.domain}
+          />
+        </span>
+        <span
+          :if={login.direct != nil and not LinkedLogins.turns_direct?(@name)}
+          class="text-meta text-graphite"
+        >
+          Include DMs is {if login.direct, do: "on", else: "off"}. {@name} runs an older Ontic, so its
+          own Settings have the switch.
         </span>
         <.refusal
           :if={why = @refused[key(@name, service.provider, login)]}
