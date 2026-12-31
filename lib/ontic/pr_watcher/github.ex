@@ -64,10 +64,12 @@ defmodule Ontic.PrWatcher.GitHub do
             author { login }
           }
         }
-        latestOpinionatedReviews(last: 10, writersOnly: true) {
+        latestOpinionatedReviews(last: 20) {
           nodes {
             state
             submittedAt
+            authorAssociation
+            authorCanPushToRepository
           }
         }
         autoMergeRequest { enabledAt }
@@ -101,6 +103,8 @@ defmodule Ontic.PrWatcher.GitHub do
   # Advisory coverage checks that frequently report red even when all required
   # CI checks pass; ignored when evaluating non-required check contexts.
   @advisory_check ~r/\Acodecov(?:\/|\b)/i
+  # Members of its organization can review and still be allowed to read alone.
+  @belongs ~w(OWNER MEMBER COLLABORATOR)
   @github_login ~r/\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?\z/
 
   @doc "The state of each `{id, repo_slug, pr_number}` in `prs`, read with `token`."
@@ -356,7 +360,7 @@ defmodule Ontic.PrWatcher.GitHub do
       state: state(pr["state"]),
       head_sha: pr["headRefOid"],
       checks: rollup_checks(rollup),
-      review: review(pr["reviewDecision"]) || reviewed(pr["latestOpinionatedReviews"]),
+      review: review(pr["reviewDecision"]) || reviewed(reviews_that_count(pr)),
       decision: review(pr["reviewDecision"]),
       mergeable: mergeable(pr["mergeable"]),
       details: build_details(pr, rollup)
@@ -481,9 +485,8 @@ defmodule Ontic.PrWatcher.GitHub do
       "reviewers_approved" => reviewers_approved,
       # Only of people who can write to the repo. `reviewDecision` is null where no rule
       # asks for a review, and stays the same when one of two needed approvals comes.
-      "approved_at" => newest_review(pr["latestOpinionatedReviews"], "APPROVED"),
-      "changes_requested_at" =>
-        newest_review(pr["latestOpinionatedReviews"], "CHANGES_REQUESTED"),
+      "approved_at" => newest_review(reviews_that_count(pr), "APPROVED"),
+      "changes_requested_at" => newest_review(reviews_that_count(pr), "CHANGES_REQUESTED"),
       "title" => non_empty_string(pr["title"]),
       "head_ref" => non_empty_string(pr["headRefName"]),
       "checks" => sorted_checks
@@ -586,13 +589,22 @@ defmodule Ontic.PrWatcher.GitHub do
 
   defp reviewers_by_state(_other), do: {[], []}
 
-  defp newest_review(%{"nodes" => nodes}, state) when is_list(nodes) do
+  # Of a reviewer who may only read, GitHub says whether they belong to the repo. On a public one
+  # anybody can review, and a stranger wakes no agent.
+  defp reviews_that_count(%{"latestOpinionatedReviews" => %{"nodes" => nodes}})
+       when is_list(nodes) do
+    for %{} = review <- nodes,
+        review["authorCanPushToRepository"] == true or review["authorAssociation"] in @belongs,
+        do: review
+  end
+
+  defp reviews_that_count(_pr), do: []
+
+  defp newest_review(nodes, state) do
     times = for %{"state" => ^state, "submittedAt" => at} when is_binary(at) <- nodes, do: at
 
     Enum.max(times, fn -> nil end)
   end
-
-  defp newest_review(_other, _state), do: nil
 
   defp state_rank(:failure), do: 0
   defp state_rank(:pending), do: 1
@@ -739,7 +751,7 @@ defmodule Ontic.PrWatcher.GitHub do
 
   # Where no rule asks for a review GitHub decides nothing. Then the newest opinion of each
   # person who can write to the repo counts, and one that asks for changes wins.
-  defp reviewed(%{"nodes" => nodes}) when is_list(nodes) do
+  defp reviewed(nodes) do
     states = for %{"state" => state} <- nodes, do: state
 
     cond do
@@ -748,8 +760,6 @@ defmodule Ontic.PrWatcher.GitHub do
       true -> nil
     end
   end
-
-  defp reviewed(_none), do: nil
 
   defp review("APPROVED"), do: :approved
   defp review("CHANGES_REQUESTED"), do: :changes_requested

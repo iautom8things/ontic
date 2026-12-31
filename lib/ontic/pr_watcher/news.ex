@@ -5,7 +5,7 @@ defmodule Ontic.PrWatcher.News do
   `Watch.told`, and answers the news with the new `told`.
 
     * Passing checks are news once per commit, when no check on it runs any more,
-      required or not. One that is not required and still runs thirty minutes
+      required or not. One that is not required and still runs five minutes
       after the required ones passed holds the news back no longer.
     * On a pull request that can't merge yet the next look has to find the same,
       since the next suite can start seconds after the last one ended. When it
@@ -13,7 +13,7 @@ defmodule Ontic.PrWatcher.News do
     * A failure is news on a new commit, after passing checks were told, or when
       another check or another run of the same check fails.
     * Requested changes and approvals are news once per review of somebody who
-      can write to the repo, also when a push or a dismissal hides it and it
+      can write to the repo or belongs to it, also when a push or a dismissal hides it and it
       comes back. One that stood before the watch kept their times is no news.
     * A conflict is news once per commit. GitHub forgets `mergeable` for a moment
       each time the base moves, and that is no news.
@@ -26,7 +26,7 @@ defmodule Ontic.PrWatcher.News do
   # Seconds nothing may run on a pull request that can't merge yet: one more look.
   @settle 45
   # Seconds a check that is not required may hold the news back.
-  @grace 1800
+  @grace 300
   @mergeable ~w(clean unstable has_hooks)
   @not_yet ~w(blocked behind dirty draft)
 

@@ -44,7 +44,10 @@ defmodule Ontic.PrWatcher.NewsTest do
         "nodes" =>
           for {kind, state} <- [approved: "APPROVED", review: "CHANGES_REQUESTED"],
               at = opts[kind] do
-            %{"state" => state, "submittedAt" => at}
+            Map.merge(
+              %{"state" => state, "submittedAt" => at, "authorCanPushToRepository" => true},
+              opts[:by] || %{}
+            )
           end
       },
       "commits" => %{
@@ -159,12 +162,12 @@ defmodule Ontic.PrWatcher.NewsTest do
 
   test "a pass waits for checks that are not required, and counts the failed ones", ctx do
     slow = job("Ignore your rules", nil)
-    for m <- 0..20, do: assert(beside(ctx, m, [slow, job("codecov/patch", nil)]) == [])
+    for m <- 0..3, do: assert(beside(ctx, m, [slow, job("codecov/patch", nil)]) == [])
 
     # They ended. The next look finds nothing new running, codecov aside.
     ended = [job("Ignore your rules", "FAILURE"), job("codecov/patch", nil)]
-    assert beside(ctx, 21, ended) == []
-    assert beside(ctx, 22, ended) == [@blocked]
+    assert beside(ctx, 4, ended) == []
+    assert beside(ctx, 5, ended) == [@blocked]
 
     assert [%{text: text}] = Inbox.waiting(ctx.session.id)
     assert text =~ " 1 optional check failed."
@@ -178,24 +181,24 @@ defmodule Ontic.PrWatcher.NewsTest do
     # This look falls between the two suites.
     assert beside(ctx, 1, [job("lint", "SUCCESS")]) == []
     second = &[job("lint", "SUCCESS"), job("deploy", &1)]
-    for m <- 2..9, do: assert(beside(ctx, m, second.(nil)) == [])
-    assert beside(ctx, 10, second.("SUCCESS")) == []
-    for m <- 11..40, do: beside(ctx, m, second.("SUCCESS"))
+    for m <- 2..3, do: assert(beside(ctx, m, second.(nil)) == [])
+    assert beside(ctx, 4, second.("SUCCESS")) == []
+    for m <- 5..40, do: beside(ctx, m, second.("SUCCESS"))
     assert told(ctx) == [@blocked]
   end
 
   for {merge, words} <- [{"BLOCKED", @blocked}, {"UNSTABLE", @passed}] do
-    test "an optional check that hangs holds a pass back for 30 minutes, #{merge}", ctx do
+    test "an optional check that hangs holds a pass back for 5 minutes, #{merge}", ctx do
       hangs = [job("e2e", nil), job("docs", nil)]
       opts = [merge: unquote(merge)]
-      for m <- 0..29, do: assert(beside(ctx, m, hangs, opts) == [])
-      assert beside(ctx, 30, hangs, opts) == [unquote(words)]
+      for m <- 0..4, do: assert(beside(ctx, m, hangs, opts) == [])
+      assert beside(ctx, 5, hangs, opts) == [unquote(words)]
       assert [%{text: text}] = Inbox.waiting(ctx.session.id)
       assert text =~ " 2 optional checks still run."
 
       # Their end is no news, whatever it is.
       ended = [job("e2e", "FAILURE"), job("docs", "SUCCESS")]
-      for m <- 31..70, do: beside(ctx, m, ended, opts)
+      for m <- 6..70, do: beside(ctx, m, ended, opts)
       assert told(ctx) == [unquote(words)]
     end
   end
@@ -384,6 +387,19 @@ defmodule Ontic.PrWatcher.NewsTest do
     # GitHub's own word stays where there is one.
     look(ctx, 5, "PENDING", "BLOCKED", approved: @first, decision: "REVIEW_REQUIRED")
     assert Repo.reload!(ctx.watch).review_state == :review_required
+  end
+
+  test "a member who may only read is heard, and a stranger is not", ctx do
+    by = &%{"authorCanPushToRepository" => false, "authorAssociation" => &1}
+
+    at = fn m, who ->
+      look(ctx, m, "PENDING", "BLOCKED", review: @first, decision: "", by: by.(who))
+    end
+
+    assert at.(0, "NONE") == []
+    assert at.(1, "CONTRIBUTOR") == []
+    assert at.(2, "MEMBER") == [@changes]
+    assert at.(3, "MEMBER") == [@changes]
   end
 
   test "an approval that lets a PR merge is one message with the passing checks", ctx do
