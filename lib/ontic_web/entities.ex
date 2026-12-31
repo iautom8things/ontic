@@ -43,6 +43,7 @@ defmodule OnticWeb.Entities do
           required(:href) => String.t(),
           optional(:id) => String.t(),
           optional(:scope) => atom() | {atom(), String.t() | nil},
+          optional(:project_id) => String.t() | nil,
           optional(:mark) => term(),
           optional(:harness) => atom() | nil,
           optional(:presence) => Presence.t() | nil,
@@ -270,6 +271,13 @@ defmodule OnticWeb.Entities do
     end
   end
 
+  @doc "Whether the session of `ctx` may read `entity`, by the rule of its tools (`Ontic.Tools.Context.sees?/3`)."
+  @spec seen_by?(entity(), Ontic.Tools.Context.t()) :: boolean()
+  def seen_by?(entity, ctx) do
+    domain = with {domain, _space} <- entity[:scope], do: domain
+    Ontic.Tools.Context.sees?(ctx, domain, entity[:project_id])
+  end
+
   defp page({:ok, href}), do: %{kind: :page, name: href, href: href}
   defp page(:away), do: :away
   defp page(nil), do: :unknown
@@ -434,6 +442,7 @@ defmodule OnticWeb.Entities do
   defp project(p),
     do: %{
       scope: {p.domain, p.space_id},
+      project_id: p.id,
       kind: :project,
       name: p.name,
       href: ~p"/projects/#{p.slug}"
@@ -445,6 +454,7 @@ defmodule OnticWeb.Entities do
       name: a.name,
       href: ~p"/agents/#{a.slug}",
       mark: Icon.mark_for(a),
+      project_id: a.project_id,
       scope: scope(a.project_id, a.domain, a.space_id)
     }
 
@@ -457,6 +467,7 @@ defmodule OnticWeb.Entities do
       kind: :thread,
       name: cut(Threads.label(thread, agent && agent.name)),
       scope: scope(thread.project_id, domain, space),
+      project_id: thread.project_id,
       href: ~p"/chat/#{thread.id}",
       id: thread.id,
       mark: mark(agent),
@@ -492,6 +503,7 @@ defmodule OnticWeb.Entities do
           href: ~p"/chat/#{agent.slug}",
           id: agent.slug,
           mark: Icon.mark_for(agent),
+          project_id: agent.project_id,
           presence: Presence.of(session, Presence.waiting({:chat, agent.id}))
         }
         |> Map.put(:scope, scope(agent.project_id, agent.domain, agent.space_id))
@@ -520,6 +532,7 @@ defmodule OnticWeb.Entities do
               project_domain || worker.domain || (session && session.domain),
               space
             ),
+          project_id: worker.project_id,
           name: cut(worker.title || ref),
           href: ~p"/chat/#{ref}",
           id: ref,
@@ -551,6 +564,7 @@ defmodule OnticWeb.Entities do
       name: cut(title),
       href: if(s.kind == :helper, do: ~p"/chat/#{s.id}", else: ~p"/sessions/#{s.id}"),
       scope: scope(s.project_id, domain, space),
+      project_id: s.project_id,
       id: s.id,
       mark: if(worker, do: Icon.mark_for(worker), else: mark(agent)),
       harness: s.harness,

@@ -471,10 +471,12 @@ defmodule Ontic.Holds.About do
   defp page_name(session, href) do
     case Markdown.entity_keys("[page](#{href})") do
       [{kind, key} = named | _] when kind in [:project, :agent, :chat, :session] ->
-        focus = if Context.work?(Context.for_session(session)), do: :work
+        links = Entities.resolve(Entities.none(), [named])
 
-        case Entities.none() |> Entities.resolve([named]) |> Entities.lookup(kind, key, focus) do
-          %{name: name} -> {:ok, "Open #{name}"}
+        with %{name: name} = entity <- Entities.lookup(links, kind, key, :all),
+             true <- Entities.seen_by?(entity, Context.for_session(session)) do
+          {:ok, "Open #{name}"}
+        else
           _hidden_or_unknown -> :error
         end
 

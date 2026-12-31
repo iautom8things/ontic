@@ -747,9 +747,7 @@ defmodule Ontic.Tools.Status do
   defp hidden?(%{domain: domain}, _ctx, :personal) when domain != :personal, do: true
 
   defp hidden?(row, ctx, _link),
-    do:
-      Context.work?(ctx) and row.domain == :personal and
-        row.project_id not in List.wrap(ctx.shared_project_id)
+    do: not Context.sees?(ctx, row.domain, row.project_id)
 
   # A row without the name of an agent whose own project the link may not see.
   defp unnamed(rows, link) do
@@ -1228,9 +1226,8 @@ defmodule Ontic.Tools.Status do
   defp visible_agent(key, ctx) do
     with %Agent{} = agent <- Agents.get(key),
          true <- DateTime.compare(agent.inserted_at, ctx.now) != :gt,
-         false <-
-           Context.work?(ctx) and agent.project_id not in List.wrap(ctx.shared_project_id) and
-             ThreadGroups.domain({:agent, agent.id}) == :personal do
+         true <-
+           Context.sees?(ctx, ThreadGroups.domain({:agent, agent.id}), agent.project_id) do
       agent
     else
       _hidden -> nil
