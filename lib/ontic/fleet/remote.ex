@@ -36,7 +36,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
   alias Ontic.CommandRoutines.{Routine, Run}
-  alias Ontic.Fleet.{Answer, Contents, FactSync, Line, Peer, Starters, Store}
+  alias Ontic.Fleet.{Answer, Contents, FactSync, Line, Peer, SnapshotRest, Starters, Store}
   alias Ontic.Holds.{DraftRevision, Hold}
   alias Ontic.HostCatalog.Mcp
   alias Ontic.Mcpd.Cards
@@ -1887,14 +1887,23 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
-  @doc "How many workers each peer left out of its snapshot to fit it, by peer name."
-  @spec truncated([map()]) :: %{String.t() => non_neg_integer()}
-  def truncated(peers \\ Store.list()) do
-    for {peer, snapshot} <- with_snapshot(peers),
-        n = get_in(snapshot, ["truncated", "workers"]),
-        is_integer(n) and n > 0,
-        into: %{},
-        do: {peer.name, n}
+  @doc """
+  How many rows of each list a peer has that are not in its snapshot here, for the peers that lack
+  some: `%{instance, counts, outdated?}`. An outdated one cannot send the rest of its rows
+  (`Ontic.Fleet.SnapshotRest`).
+  """
+  @spec left_out([map()]) :: [
+          %{instance: String.t(), counts: %{String.t() => pos_integer()}, outdated?: boolean()}
+        ]
+  def left_out(peers \\ Store.list()) do
+    for {peer, %{"truncated" => %{} = truncated} = snapshot} <- with_snapshot(peers),
+        counts = Map.filter(truncated, fn {_list, n} -> is_integer(n) and n > 0 end),
+        counts != %{},
+        do: %{
+          instance: peer.name,
+          counts: counts,
+          outdated?: SnapshotRest.named(snapshot) == []
+        }
   end
 
   @doc """

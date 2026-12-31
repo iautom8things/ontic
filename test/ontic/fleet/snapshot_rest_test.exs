@@ -126,7 +126,7 @@ defmodule Ontic.Fleet.SnapshotRestTest do
              Enum.to_list(1..30)
 
     assert peer.snapshot["truncated"]["pr_watches"] == 0
-    assert Remote.truncated([peer]) == %{}
+    assert Remote.left_out([peer]) == []
   end
 
   test "a link for work alone gets the pages of its own snapshot", c do

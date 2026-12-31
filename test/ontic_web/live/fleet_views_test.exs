@@ -602,6 +602,40 @@ defmodule OnticWeb.FleetViewsTest do
     assert duplicate_ids(threads) == []
   end
 
+  @tag spec: "ontic.web.shell.req.left_out"
+  test "each list says what a linked machine has more, and whether it needs an update", %{
+    conn: conn
+  } do
+    counts = %{"workers" => 0, "agents" => 7, "pr_watches" => 1, "flows" => 2}
+    snapshot = Map.put(FleetStub.snapshot(), "truncated", counts)
+    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+
+    lines = %{
+      "/threads" => {"#threads-left-out-annex", "7 more threads on annex aren't shown here."},
+      "/prs" => {"#prs-left-out-annex", "1 more pull request on annex isn't shown here."},
+      "/workers" => {"#workers-more-annex", "2 more flows on annex aren't shown here."}
+    }
+
+    for {path, {line, words}} <- lines do
+      {:ok, view, _html} = live(conn, path)
+      render_async(view)
+      assert has_element?(view, line, words)
+      assert has_element?(view, line, "It needs a newer Ontic. Update it there.")
+      assert has_element?(view, line <> "-open", "Open annex")
+      assert has_element?(view, "#rail #rail-left-out-annex", "7 more threads on annex")
+    end
+
+    # A new enough one sends the rest with its next answer.
+    FleetStub.peer!("annex", %{status: :online, snapshot: Map.put(snapshot, "rest", ["a-page"])})
+
+    for {path, {line, words}} <- lines do
+      {:ok, view, _html} = live(conn, path)
+      render_async(view)
+      assert has_element?(view, line, words)
+      refute has_element?(view, line, "newer Ontic")
+    end
+  end
+
   @tag spec: "ontic.workers.federated_list"
   test "/workers shows a peer's worker beside a local one with the same ref, and the Machine filter narrows it",
        %{conn: conn} do
@@ -614,7 +648,13 @@ defmodule OnticWeb.FleetViewsTest do
     assert has_element?(view, "#worker-annex--bw-ev4 [data-instance=annex]")
     assert has_element?(view, "#worker-annex--bw-ev4-last", "ran mix test")
     refute has_element?(view, "#worker-annex--bw-ev4-track")
-    assert has_element?(view, "#workers-more-annex", "3 more workers on annex aren't shown here.")
+
+    assert has_element?(
+             view,
+             "#workers-more-annex",
+             "3 more workers on annex aren't shown here. It needs a newer Ontic."
+           )
+
     assert has_element?(view, "#workers-more-annex-open", "Open annex")
     assert has_element?(view, "#workers-stats-running", "1")
     assert duplicate_ids(view) == []
