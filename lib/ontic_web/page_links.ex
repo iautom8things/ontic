@@ -27,7 +27,8 @@ defmodule OnticWeb.PageLinks do
     "/instances" => [],
     "/settings" => [],
     "/settings/services" => [],
-    "/settings/shortcuts" => []
+    "/settings/shortcuts" => [],
+    "/updates" => ["build"]
   }
   # The pages that show linked machines' things beside this one's, and the filter for one machine.
   @shared %{
@@ -36,7 +37,8 @@ defmodule OnticWeb.PageLinks do
     "/workers" => "instance",
     "/tickets" => nil,
     "/schedules" => nil,
-    "/threads" => nil
+    "/threads" => nil,
+    "/updates" => nil
   }
   @image ~r"\A/files/a/[A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:\.[a-z0-9]{1,8})?\z"
   @linked ~r"\A/instances/[A-Za-z0-9][A-Za-z0-9_-]{0,62}/(?:chat|projects|agents|sessions)/[a-z0-9][a-z0-9-]{0,62}\z"

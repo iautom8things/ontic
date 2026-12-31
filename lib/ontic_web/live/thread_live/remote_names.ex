@@ -9,7 +9,8 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
   from opens each on that machine's page here.
 
   The pull requests and the decision cards that a message names go the same way
-  (ontic.web.threads.req.linked_refs), with the state they have as the message goes out.
+  (ontic.web.threads.req.linked_refs), with the state they have as the message goes out. So do the
+  commits and the builds, and the looking machine builds the address of each itself.
   """
   import Ecto.Query, only: [from: 2]
 
@@ -21,10 +22,10 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
   alias Ontic.Search.PullRequests
   alias Ontic.Sessions.Session
   alias OnticWeb.Peer.Scope
-  alias OnticWeb.{CardLinks, DomainFocus, Entities, Markdown, PullLinks}
+  alias OnticWeb.{BuildLinks, CardLinks, CommitLinks, DomainFocus, Entities, Markdown, PullLinks}
 
   @kinds ~w(project agent chat session uuid)a
-  @refs ~w(pull card)a
+  @refs ~w(pull card commit build)a
   @shown ~w(project agent thread session)a
   @harnesses ~w(claude codex antigravity grok)a
   @domains ~w(work personal)a
@@ -121,7 +122,11 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
     shared = Shared.with_link(only)
     repos = for {_id, %{repo_key: "" <> repo}} <- shared.projects, do: String.downcase(repo)
 
-    pulls = for {:pull, _} = key <- keys, String.downcase(found[key].repo) in repos, do: key
+    pulls =
+      for {kind, _} = key when kind in [:pull, :commit] <- keys,
+          String.downcase(found[key].repo) in repos,
+          do: key
+
     refs = for {:card, ref} <- keys, do: ref
 
     rows =
@@ -162,6 +167,18 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
       "lasts" => pull.since && pull.since.lasts?
     })
   end
+
+  defp ref_json({:commit, key}, commit, _threads) do
+    %{
+      "kind" => :commit,
+      "key" => key,
+      "name" => commit.name,
+      "sha" => commit.sha,
+      "repo" => commit.repo
+    }
+  end
+
+  defp ref_json({:build, version}, _build, _threads), do: %{"kind" => :build, "key" => version}
 
   defp ref_json({:card, ref}, card, threads) do
     if slug = threads[ref],
@@ -285,6 +302,30 @@ defmodule OnticWeb.ThreadLive.RemoteNames do
     else
       _unreadable -> nil
     end
+  end
+
+  defp entity(%{"kind" => "commit"} = json, _instance) do
+    with %{"key" => "" <> key, "name" => "" <> name} <- json,
+         %{"repo" => "" <> repo, "sha" => "" <> sha} <- json,
+         true <- String.starts_with?(sha, key),
+         "" <> href <- CommitLinks.github(repo, sha) do
+      {{:commit, key},
+       %{
+         kind: :commit,
+         name: name,
+         sha: sha,
+         repo: repo,
+         href: href,
+         scope: atom(json["domain"], @domains)
+       }}
+    else
+      _unreadable -> nil
+    end
+  end
+
+  # Builds are the same everywhere, and this machine's update page has to know this one.
+  defp entity(%{"kind" => "build", "key" => "" <> version}, _instance) do
+    if build = BuildLinks.find([version])[version], do: {{:build, version}, build}
   end
 
   defp entity(%{"key" => "" <> key, "name" => "" <> name, "path" => "" <> path} = json, instance) do
