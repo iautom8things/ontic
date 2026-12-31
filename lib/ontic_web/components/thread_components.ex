@@ -9370,18 +9370,33 @@ defmodule OnticWeb.ThreadComponents do
   attr :thread, :map, required: true
 
   def since_card(assigns) do
-    items = since_items(assigns.since.list)
+    if empty_since?(assigns.since) do
+      empty_here(assigns)
+    else
+      last = assigns.since.last
 
-    assigns =
-      assign(assigns,
-        items: items,
-        summary: Enum.map_join(Enum.take(items, 3), ", ", & &1.text),
-        from: assigns.since.list.from
-      )
+      assigns =
+        assign(assigns,
+          items: since_items(assigns.since.list),
+          from: assigns.since.list.from,
+          last:
+            last &&
+              %{
+                path: ~p"/sessions/#{last.id}",
+                harness: last.harness,
+                at: last.started_at || last.inserted_at
+              }
+        )
 
-    if empty_since?(assigns.since),
-      do: empty_here(assigns),
-      else: since_box(assigns)
+      ~H"""
+      <.since_box
+        items={@items}
+        from={@from}
+        last={@last}
+        first={first_line(@thread, @since.project)}
+      />
+      """
+    end
   end
 
   defp empty_here(%{thread: thread} = assigns) do
@@ -9433,7 +9448,19 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  defp since_box(assigns) do
+  @doc """
+  The box of `since_card/1` from its parts, so the page of a linked thread draws the same one
+  with what the thread's machine sent (ontic.web.threads.req.linked_since).
+  """
+  attr :items, :list, required: true, doc: "as from `since_items/1`"
+  attr :from, :any, default: nil
+  attr :last, :map, default: nil, doc: "the last session: `path`, `harness` and `at`"
+  attr :first, :string, default: nil, doc: "the line where there was no session yet"
+
+  def since_box(assigns) do
+    summary = Enum.map_join(Enum.take(assigns.items, 3), ", ", & &1.text)
+    assigns = assign(assigns, :summary, summary)
+
     ~H"""
     <section id="since-card" aria-label="Since you were here" class="py-2">
       <div class="overflow-hidden rounded-obj border border-line bg-raised shadow-xs">
@@ -9474,7 +9501,7 @@ defmodule OnticWeb.ThreadComponents do
           </ul>
         </details>
         <p
-          :if={@since.last}
+          :if={@last}
           class={[
             "flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-3 text-meta text-graphite",
             @items != [] && "border-t border-line"
@@ -9483,17 +9510,15 @@ defmodule OnticWeb.ThreadComponents do
           <.icon name="hero-clock-micro" class="size-4 text-icon" />
           <span>Last session:</span>
           <.link
-            navigate={"/sessions/#{@since.last.id}"}
+            navigate={@last.path}
             id="since-last-session"
             class="font-semibold text-ink underline underline-offset-2"
           >
-            <.harness_name harness={@since.last.harness} />, {Stamp.stamp(
-              @since.last.started_at || @since.last.inserted_at
-            )}
+            <.harness_name harness={@last.harness} />, {Stamp.stamp(@last.at)}
           </.link>
         </p>
         <p
-          :if={!@since.last}
+          :if={!@last && @first}
           id="since-first"
           class={[
             "flex items-center gap-2 px-4 py-3 text-body-sm text-ink-2",
@@ -9501,7 +9526,7 @@ defmodule OnticWeb.ThreadComponents do
           ]}
         >
           <.icon name="hero-chat-bubble-left-ellipsis-micro" class="size-4 text-icon" />
-          {first_line(@thread, @since.project)}
+          {@first}
         </p>
       </div>
     </section>

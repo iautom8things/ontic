@@ -3034,6 +3034,66 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert lines.() == [line.(10), line.(9), line.(8), "Today"]
   end
 
+  defp said_json(id, clock),
+    do: %{"id" => id, "type" => "you", "text" => id, "at" => "2026-12-09T#{clock}:00Z"}
+
+  @tag spec: "ontic.web.threads.req.linked_since"
+  test "New since stands over the first message after their last visit there", %{conn: conn} do
+    entries = [said_json("you-a", "09:00"), said_json("you-b", "09:10")]
+    annex!(page(%{"entries" => entries, "last_visit" => "2026-12-09T09:05:00Z"}))
+    {view, stream} = open!(conn)
+    assert has_element?(view, "#thread-body[data-last-visit='2026-12-09T09:05:00Z']")
+    assert has_element?(view, "#entry-you-a ~ #entry-new", "New since")
+    assert has_element?(view, "#entry-new ~ #entry-you-b")
+
+    # What comes while they read, and a stream that comes back, move nothing.
+    emit(stream, "entries", %{"entries" => [said_json("you-c", "09:20")]})
+    late = page(%{"entries" => entries, "last_visit" => "2026-12-09T09:30:00Z"})
+    emit(stream, "page", late)
+    assert has_element?(view, "#thread-body[data-last-visit='2026-12-09T09:05:00Z']")
+    assert has_element?(view, "#entry-you-a ~ #entry-new ~ #entry-you-b")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_since"
+  test "New since moves up with the older messages that are new too", %{conn: conn} do
+    older = [said_json("you-old", "08:00"), said_json("you-mid", "08:30")]
+    entries = [said_json("you-a", "09:00")]
+    annex!(page(%{"entries" => entries, "last_visit" => "2026-12-09T08:15:00Z"}), older)
+    {view, _stream} = open!(conn)
+    assert has_element?(view, "#entry-new ~ #entry-you-a")
+
+    view |> element("#show-earlier") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#entry-you-old ~ #entry-new ~ #entry-you-mid ~ #entry-you-a")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_since"
+  test "a thread there with no messages says what happened since they were here", %{conn: conn} do
+    last = Ecto.UUID.generate()
+
+    since = %{
+      "from" => "2026-12-09T09:00:00Z",
+      "items" => [%{"id" => "since-pending", "text" => "2 holds wait on you", "ref" => nil}],
+      "last" => %{"id" => last, "harness" => "claude", "at" => "2026-12-08T09:00:00Z"}
+    }
+
+    visit = since["from"]
+    fields = %{"entries" => [], "cursor" => nil, "since" => since, "last_visit" => visit}
+    annex!(page(fields))
+    {view, stream} = open!(conn)
+    assert has_element?(view, "#since-card", "Since you were here")
+    assert has_element?(view, "#since-card #since-pending", "2 holds wait on you")
+    assert has_element?(view, ~s(#since-last-session[href="/instances/annex/sessions/#{last}"]))
+    refute has_element?(view, "#since-first")
+    assert has_element?(view, "#thread-body[data-last-visit]")
+
+    # Nothing of it stays once annex no longer shows the thread here.
+    send(stream.owner, {:remote_thread, stream.ref, {:closed, {:status, 403}}})
+    assert has_element?(view, "#remote-closed")
+    refute has_element?(view, "#since-card")
+    refute has_element?(view, "#thread-body[data-last-visit]")
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread"
   test "a stream that ends reconnects on a fresh bounded page, and Show earlier reads 50 before the cursor",
        %{conn: conn} do

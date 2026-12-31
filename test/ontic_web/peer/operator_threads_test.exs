@@ -365,6 +365,42 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert {"status", %{"status" => _}} = List.last(told)
   end
 
+  @tag spec: "ontic.web.threads.req.linked_since"
+  test "the page says when they last saw the thread and what happened since", %{s: s} do
+    visit = ~U[2026-12-09 08:00:00.000000Z]
+    ended = %{status: :ended, end_reason: :idle, ended_at: visit}
+    session!(s.pm, Map.put(ended, :last_visit_at, visit))
+
+    session!(s.pm, %{
+      kind: :worker,
+      ticket_ref: "crane-3",
+      status: :ended,
+      end_reason: :finished,
+      ended_at: DateTime.add(visit, 1, :hour)
+    })
+
+    grant!([s.triage.domain])
+    path = "/peer/v1/operator/threads/triage-pm"
+    page = call("operator-key", :get, path) |> json_response(200)
+    assert page["last_visit"] == DateTime.to_iso8601(visit)
+    assert %{"items" => items, "from" => from, "last" => %{"harness" => _}} = page["since"]
+    assert from == page["last_visit"]
+    # A line in words would name the agent, which a link may not know.
+    assert Enum.sort(Map.keys(page["since"])) == ["from", "items", "last"]
+    assert "Worker crane-3 finished." in Enum.map(items, & &1["text"])
+
+    # The own page of the thread lists the same.
+    own = Thread.since(Thread.load("triage-pm"), DateTime.utc_now(), nil).list
+
+    assert Enum.map(items, & &1["text"]) ==
+             Enum.map(OnticWeb.ThreadComponents.since_items(own), & &1.text)
+
+    opened = Thread.load("triage-pm") |> RemoteThread.page(only: :personal, opened: true)
+    page = RemoteThread.opened_json("page", elem(opened, 0))
+    assert page["last_visit"] == visit
+    refute is_map_key(page, "since")
+  end
+
   @tag spec: "ontic.web.threads.req.linked_turn_line"
   test "the stream says whom a turn wrote to, and when that agent read it", %{s: s} do
     sender = start!(s.pm)
@@ -385,7 +421,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     context = Ontic.Sessions.Session |> Repo.get!(sender) |> Ontic.Tools.Context.for_session()
     args = %{"to" => receiver, "text" => "Check the queue."}
-    assert {:ok, %{message_id: mid}} = Ontic.Tools.call(context, "messages_send", args)
+    assert {:ok, %{message_id: _}} = Ontic.Tools.call(context, "messages_send", args)
     :ok = Runtime.answer_waiting(sender, request, :allow)
 
     sent = fn read? ->
