@@ -1088,6 +1088,21 @@ defmodule OnticWeb.Live.Shell do
   end
 
   # A project that only a linked machine has: its thread opens there at once.
+  # `name` is what the row or page calls the agent. That machine looks the agent up itself.
+  defp handle_event(@new_thread, %{"machine" => machine, "agent" => slug} = params, socket)
+       when is_binary(machine) and is_binary(slug) do
+    if machine in Remote.thread_machines(:all) do
+      send_update(OnticWeb.NewThread,
+        id: "shell-new-thread",
+        machines: [machine],
+        machine: machine,
+        agent: %{slug: slug, name: params["name"] || slug}
+      )
+    end
+
+    {:halt, socket}
+  end
+
   defp handle_event(@new_thread, %{"machine" => name, "there" => slug}, socket) do
     with %{} = project <- Enum.find(Remote.projects(), &(&1.instance == name and &1.slug == slug)) do
       send_update(OnticWeb.NewThread,

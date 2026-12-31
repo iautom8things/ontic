@@ -186,6 +186,9 @@ defmodule OnticWeb.AgentRouter do
     get "/operator/event_choices", EventsController, :choices, log: false
     # The agents here, on the owner's pages there (ontic.agents.linked_pages).
     get "/operator/agents", AgentsController, :index, log: false
+    post "/operator/agents", AgentsController, :create, log: false
+    get "/operator/new_agent", AgentsController, :new, log: false
+    post "/operator/agents/:slug/threads", AgentsController, :thread, log: false
     get "/operator/agents/:slug", AgentsController, :show, log: false
     post "/operator/agents/:slug", AgentsController, :save, log: false
     get "/operator/agents/:slug/edit", AgentsController, :edit, log: false

@@ -225,6 +225,24 @@ defmodule OnticWeb.LinkedRowsTest do
     refute has_element?(view, "#linked-agent")
   end
 
+  @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.agents.linked_pages"]
+  test "New thread with an agent opens one there", %{
+    conn: conn
+  } do
+    chat = %{"key" => "chat:0193a0a0-0000-7000-8000-00000000a002", "slug" => "tide-keeper"}
+    chat = Map.merge(chat, %{"name" => "Tide keeper", "lead" => false})
+    annex!({200, %{"slug" => @id}}, agent: chat)
+    view = open!(conn)
+
+    view
+    |> with_target("#rail")
+    |> render_hook("ctx_open", %{"row" => "peer-thread-annex--tide-keeper", "x" => 1, "y" => 1})
+
+    view |> element("#rail-ctx-new", "New thread with Tide keeper") |> render_click()
+    assert_receive {:asked, "/peer/v1/operator/agents/tide-keeper/threads", _body}, 5_000
+    assert_redirect(view, "/instances/annex/chat/" <> @id, 5_000)
+  end
+
   @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.shell.req.thread_pins"]
   test "a worker there is pinned from here, and an Undo keeps its place" do
     worker = %{"key" => "worker:bw-far", "slug" => "bw-far", "name" => "Nightly import"}

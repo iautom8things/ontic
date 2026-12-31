@@ -26,6 +26,17 @@ defmodule OnticWeb.AgentLive.Linked do
       else: socket
   end
 
+  @doc "Opens New agent on `machine`, which has answered."
+  def new(socket, machine) do
+    if match?({_machine, {:ok, _rows}}, List.keyfind(socket.assigns.linked, machine, 0)),
+      do: assign(socket, new_on: machine),
+      else: socket
+  end
+
+  @doc "Closes New agent. On `:gone` the machine lets this one in no more, so its list is asked for."
+  def new_closed(socket, :closed, _machine), do: assign(socket, new_on: nil)
+  def new_closed(socket, :gone, machine), do: socket |> assign(new_on: nil) |> retry(machine)
+
   defp ask(machine, socket),
     do: start_async(socket, {:linked_agents, machine}, fn -> LinkedAgents.read_list(machine) end)
 
@@ -66,12 +77,27 @@ defmodule OnticWeb.AgentLive.Linked do
       aria-labelledby={"linked-agents-" <> machine <> "-h"}
       class="mt-7"
     >
-      <h2
-        id={"linked-agents-" <> machine <> "-h"}
-        class="mb-2 flex items-center gap-1.5 px-1 text-meta font-semibold text-graphite"
-      >
-        Agents on <.instance_tag name={machine} />
-      </h2>
+      <div class="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
+        <h2
+          id={"linked-agents-" <> machine <> "-h"}
+          class="flex min-w-0 items-center gap-1.5 text-meta font-semibold text-graphite"
+        >
+          Agents on <.instance_tag name={machine} />
+        </h2>
+        <.button
+          :if={match?({:ok, _rows}, answer)}
+          id={"linked-agents-" <> machine <> "-new"}
+          type="button"
+          intent={:tertiary}
+          size="sm"
+          phx-click="new_linked_agent"
+          phx-value-machine={machine}
+          aria-haspopup="dialog"
+          aria-label={"New agent on " <> machine}
+        >
+          <.icon name="hero-plus-mini" class="size-4" /> New agent
+        </.button>
+      </div>
       <.machine_list
         machine={machine}
         answer={answer}

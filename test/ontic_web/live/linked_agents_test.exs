@@ -227,6 +227,153 @@ defmodule OnticWeb.LinkedAgentsTest do
     end
   end
 
+  defp new_there(conn) do
+    list = open(conn, "/agents")
+    list |> element("#linked-agents-annex-new") |> render_click()
+    render_async(list, 5_000)
+    list
+  end
+
+  defp fill(view, fields), do: view |> element("#new-linked-agent-form") |> render_change(fields)
+  defp create(view), do: view |> element("#new-linked-agent-form") |> render_submit()
+
+  test "New agent makes the same agent here and on annex", c do
+    annex!()
+    text = "Keep the tide table."
+    {:ok, here, _html} = live(c.conn, "/agents/new")
+
+    here
+    |> element("#new-agent-form")
+    |> render_change(%{
+      "agent" => %{
+        "name" => "Tide keeper",
+        "project_id" => c.work.project.id,
+        "instructions" => text
+      }
+    })
+
+    here
+    |> element("[phx-click=pick_profile][phx-value-harness=claude][phx-value-profile=work]")
+    |> render_click()
+
+    here |> element("#new-agent-form") |> render_submit()
+
+    there = new_there(c.conn)
+    assert has_element?(there, "#new-linked-agent-create[disabled]")
+
+    fill(there, %{
+      "name" => "Tide watcher",
+      "project" => c.work.project.id,
+      "instructions" => text,
+      "login" => "claude:work"
+    })
+
+    create(there)
+    flash = assert_redirect(there, "/instances/annex/agents/tide-watcher", 5_000)
+    assert flash["info"] == "Created Tide watcher on annex."
+
+    [one, other] =
+      for slug <- ["tide-keeper", "tide-watcher"] do
+        agent = Agents.get(slug)
+
+        {agent.kind, agent.project_id, agent.version,
+         agent
+         |> Agents.current_version()
+         |> Map.take(
+           ~w(instructions harness profile model effort permission tools tools_off skills mcpd_mounts builtin_tools autonomy)a
+         )}
+      end
+
+    assert one == other
+    page = open(c.conn, "/instances/annex/agents/tide-watcher")
+    assert has_element?(page, "#version-1", "You")
+  end
+
+  test "a name that is taken on annex keeps what they typed, and so does a close", c do
+    annex!()
+    view = new_there(c.conn)
+    fill(view, %{"name" => "Oakfield PM", "instructions" => "Mine."})
+    create(view)
+    render_async(view, 5_000)
+    assert has_element?(view, "#new-linked-agent-error", "Pick another name.")
+    assert has_element?(view, "#new-linked-agent-instructions", "Mine.")
+    assert has_element?(view, "#new-linked-agent-name[value='Oakfield PM']")
+
+    view |> element("#new-linked-agent-close") |> render_click()
+    assert has_element?(view, "#new-linked-agent-leaving")
+    view |> element("#new-linked-agent-stay") |> render_click()
+    assert has_element?(view, "#new-linked-agent-instructions", "Mine.")
+    view |> element("#new-linked-agent-close") |> render_click()
+    view |> element("#new-linked-agent-discard") |> render_click()
+    refute has_element?(view, "#new-linked-agent")
+  end
+
+  test "New agent closes with the list when annex lets this machine in no more", c do
+    shut = :counters.new(1, [])
+
+    annex!([:work, :personal], fn conn ->
+      if :counters.get(shut, 1) == 0,
+        do: there(conn),
+        else: conn |> Plug.Conn.put_status(403) |> Req.Test.json(%{"error" => "Not for you."})
+    end)
+
+    view = new_there(c.conn)
+    fill(view, %{"name" => "Tide watcher"})
+    :counters.add(shut, 1, 1)
+    create(view)
+    render_async(view, 5_000)
+    render_async(view, 5_000)
+    refute has_element?(view, "#new-linked-agent")
+    refute has_element?(view, row(c.work.agent.slug))
+    assert has_element?(view, "#linked-agents-annex-away", "Not for you.")
+    refute has_element?(view, "#linked-agents-annex-new")
+  end
+
+  test "an Ontic that makes no agents from here says to update it", c do
+    annex!([:work, :personal], fn conn ->
+      if String.ends_with?(conn.request_path, "/new_agent"),
+        do: Plug.Conn.send_resp(conn, 404, ""),
+        else: there(conn)
+    end)
+
+    view = new_there(c.conn)
+    assert has_element?(view, "#new-linked-agent-error", "annex runs an older Ontic")
+    refute has_element?(view, "#new-linked-agent-form")
+  end
+
+  test "New thread on the page of an agent opens one with it there, as here", c do
+    annex!()
+
+    {:ok, %{agent: loose}} =
+      Agents.create(:owner, %{
+        slug: "tide-keeper",
+        name: "Tide keeper",
+        kind: :chat,
+        instructions: "Keep the tide table.",
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask
+      })
+
+    {:ok, _} = Projects.update(:owner, c.work.project, %{lead_agent_id: c.work.agent.id})
+
+    for {agent, project_id} <- [{loose, nil}, {c.work.agent, c.work.project.id}] do
+      page = open(c.conn, "/instances/annex/agents/" <> agent.slug)
+      page |> element("#linked-agent-new-thread") |> render_click()
+      {path, _flash} = assert_redirect(page, 5_000)
+      "/instances/annex/chat/" <> id = path
+      assert %{agent_id: agent_id, project_id: ^project_id} = Threads.get(id)
+      assert agent_id == agent.id
+    end
+
+    {:ok, _} = Agents.archive(:owner, loose)
+    page = open(c.conn, "/instances/annex/agents/tide-keeper")
+    refute has_element?(page, "#linked-agent-new-thread")
+    assert Remote.start_agent_thread("annex", "tide-keeper") == {:error, :not_found}
+    assert Remote.start_agent_thread("annex", "worker") == {:error, :not_found}
+  end
+
   test "archived agents of annex show with those here", %{conn: conn, work: work} do
     annex!()
     {:ok, _} = Agents.archive(:owner, work.agent)
@@ -277,6 +424,46 @@ defmodule OnticWeb.LinkedAgentsTest do
       refute has_element?(page, "#linked-agent-edit")
       refute has_element?(page, "#restore-1")
       refute has_element?(page, "#linked-agent-rest", "update Ontic")
+    end
+
+    test "a link for #{only} alone makes an agent and a thread of its own domain only", c do
+      {only, seen, closed} = {unquote(only), c[unquote(only)], c[unquote(other)]}
+      annex!([only])
+      assert {:ok, %{"projects" => projects, "logins" => logins}} = Remote.get_new_agent("annex")
+      assert seen.project.id in Enum.map(projects, & &1["id"])
+      refute closed.project.id in Enum.map(projects, & &1["id"])
+      values = Enum.map(logins, & &1["value"])
+      mine = "claude:" <> Agents.current_version(seen.agent).profile
+      assert mine in values
+      refute ("claude:" <> unquote(login)) in values
+
+      body = %{
+        "name" => "Tide watcher",
+        "kind" => "chat",
+        "project" => seen.project.id,
+        "instructions" => "",
+        "login" => mine,
+        "model" => "opus",
+        "effort" => "",
+        "permission" => "ask"
+      }
+
+      make = &Remote.create_agent("annex", Map.merge(body, &1))
+      assert {:error, {:refused, _words}} = make.(%{"project" => closed.project.id})
+      assert {:error, {:refused, _words}} = make.(%{"login" => "claude:" <> unquote(login)})
+
+      # A name that the other domain has reads as one of Ontic's own.
+      assert {:error, {:refused, words}} = make.(%{"name" => closed.name <> " PM"})
+      assert {:error, {:refused, ^words}} = make.(%{"name" => "Chief of staff"})
+      assert words == "An agent on #{Instances.name()} cannot take that name. Pick another one."
+
+      assert {:ok, %{"slug" => "tide-watcher"}} = make.(%{})
+      assert {:ok, %{"slug" => "loose"}} = make.(%{"name" => "Loose", "project" => ""})
+      assert {:ok, _page} = Remote.get_agent("annex", "loose")
+
+      assert {:ok, _path} = Remote.start_agent_thread("annex", "loose")
+      assert Remote.start_agent_thread("annex", closed.agent.slug) == {:error, :not_found}
+      assert Remote.start_agent_thread("annex", "chief-of-staff") == {:error, :not_found}
     end
 
     test "a link for #{only} alone hears of no #{other} agent, login or earlier project", c do

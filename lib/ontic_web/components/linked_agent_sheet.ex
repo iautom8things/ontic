@@ -12,10 +12,11 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
   """
   use OnticWeb, :live_component
 
+  import OnticWeb.Components.LinkedAgentFields, only: [definition_fields: 1]
   import OnticWeb.Components.Marks, only: [instance_tag: 1]
   import OnticWeb.ShellComponents, only: [archived_agent: 2, lamp: 1]
 
-  alias Ontic.Harness.Models
+  alias OnticWeb.Components.LinkedAgentFields
   alias OnticWeb.ThreadLive.RemoteAgent
 
   @fields ~w(instructions login model effort permission)
@@ -97,27 +98,9 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
   defp change(%{assigns: %{agent: nil}} = socket, _params), do: socket
 
   defp change(%{assigns: %{agent: agent, form: was}} = socket, params) do
-    form = was |> Map.merge(Map.take(params, @fields)) |> Map.update!("instructions", &lines/1)
-    form = if form["login"] == was["login"], do: form, else: fit(form, agent)
+    form = LinkedAgentFields.change(was, Map.take(params, @fields), agent)
     assign(socket, form: form, dirty?: form != saved(agent), leaving?: false)
   end
-
-  # What the picked login does not offer goes to what it does.
-  defp fit(form, agent) do
-    login = login(agent, form["login"])
-    model = if Enum.any?(login.models, &(&1.id == form["model"])), do: form["model"]
-    effort = if form["effort"] in login.efforts, do: form["effort"], else: ""
-    first = with [first | _] <- login.models, do: first.id, else: ([] -> "")
-    Map.merge(form, %{"login" => login.value, "model" => model || first, "effort" => effort})
-  end
-
-  defp login(agent, value),
-    do:
-      Enum.find(agent.logins, &(&1.value == value)) ||
-        Enum.find(agent.logins, &(&1.value == agent.login))
-
-  # A browser sends a field's line breaks as CRLF.
-  defp lines(text), do: String.replace(text, "\r\n", "\n")
 
   defp saved(agent),
     do: %{
@@ -203,9 +186,6 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    assigns =
-      assign(assigns, :login, assigns.agent && login(assigns.agent, assigns.form["login"]))
-
     ~H"""
     <div id={@id} class="contents">
       <.sheet
@@ -261,85 +241,13 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
           class="flex min-h-0 flex-1 flex-col"
         >
           <div class="grid min-h-0 flex-1 grid-cols-1 content-start gap-4 overflow-y-auto overscroll-contain px-4 py-3">
-            <div>
-              <label for="edit-agent-instructions" class="mb-1 block text-meta font-semibold text-ink">
-                Instructions
-              </label>
-              <.input
-                bare
-                type="textarea"
-                id="edit-agent-instructions"
-                name="instructions"
-                value={@form["instructions"]}
-                data-saved={@agent.instructions}
-                rows="10"
-                phx-debounce="200"
-                dirty={@form["instructions"] != @agent.instructions}
-                class="px-3 py-2 text-body-sm"
-              />
-            </div>
-            <div class="grid grid-cols-2 gap-3">
-              <.picker
-                id="edit-agent-login"
-                name="login"
-                label="Login"
-                value={@login.value}
-                saved={@agent.login}
-                options={for l <- @agent.logins, do: {l.label, l.value}}
-                dirty={@login.value != @agent.login}
-                class="col-span-full"
-                label_class="mb-1 block text-meta font-semibold text-ink"
-              />
-              <.picker
-                id="edit-agent-model"
-                name="model"
-                label="Model"
-                value={@form["model"]}
-                saved={@agent.model}
-                options={for m <- @login.models, do: {m.label, m.id}}
-                dirty={@form["model"] != @agent.model}
-                class=""
-                label_class="mb-1 block text-meta font-semibold text-ink"
-              />
-              <.picker
-                id="edit-agent-effort"
-                name="effort"
-                label="Effort"
-                value={@form["effort"]}
-                saved={@agent.effort}
-                options={
-                  for level <- [nil | @login.efforts], do: {Models.effort_label(level), level || ""}
-                }
-                dirty={@form["effort"] != @agent.effort}
-                class=""
-                label_class="mb-1 block text-meta font-semibold text-ink"
-              />
-            </div>
-            <div class="flex items-center justify-between gap-4">
-              <div class="min-w-0">
-                <label
-                  for="edit-agent-permission"
-                  class="cursor-pointer text-meta font-semibold text-ink"
-                >
-                  Run free
-                </label>
-                <p class="text-caption text-graphite">
-                  {if @form["permission"] == "run_free",
-                    do: "Tools run without asking you.",
-                    else: "Tool calls wait for you to allow them."}
-                </p>
-              </div>
-              <.switch
-                id="edit-agent-permission"
-                on={@form["permission"] == "run_free"}
-                label="Run free"
-                phx-click="pick_permission"
-                phx-target={@myself}
-                phx-value-permission={
-                  if @form["permission"] == "run_free", do: "ask", else: "run_free"
-                }
-              />
-            </div>
+            <.definition_fields
+              id="edit-agent"
+              form={@form}
+              choices={@agent}
+              saved={@agent}
+              target={@myself}
+            />
             <p id="edit-agent-note" class="text-caption text-graphite">
               {if @own_picks,
                 do:
