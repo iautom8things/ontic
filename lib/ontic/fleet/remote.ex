@@ -329,53 +329,21 @@ defmodule Ontic.Fleet.Remote do
   end
 
   @doc """
-  Whether the peer keeps the id of a start, so the same one twice runs once. Nil
-  while this machine has not heard from it.
+  Whether the peer takes a start from here as this Ontic sends it: once by its id, with a place,
+  a branch or an effort, and as the Host. An older release drops what it does not know and starts
+  the work without it. Nil while this machine has not heard from it, as right after a restart.
   """
-  @spec start_ids?(map() | nil) :: boolean() | nil
-  def start_ids?(%{snapshot: %{"capabilities" => %{"start_ids" => true}}}), do: true
-  def start_ids?(%{snapshot: %{}}), do: false
-  def start_ids?(_peer), do: nil
-
-  @doc "Whether the peer can have members of a swarm of another machine. Nil as in `start_ids?/1`."
-  @spec swarms?(map() | nil) :: boolean() | nil
-  def swarms?(%{snapshot: %{"capabilities" => %{"swarms" => true}}}), do: true
-  def swarms?(%{snapshot: %{}}), do: false
-  def swarms?(_peer), do: nil
+  @spec takes_starts?(map() | nil) :: boolean() | nil
+  def takes_starts?(%{snapshot: %{}} = peer), do: acts?(peer)
+  def takes_starts?(_not_heard), do: nil
 
   @doc """
-  Whether the peer answers a start that carries a `place` with whether it takes it. An older
-  release ignores the place and starts or queues the work. Nil while this machine has not
-  heard from it.
+  Whether the peer finds a worker by the id of its session and can have members of a swarm of
+  another machine. An older release does neither. Nil as in `takes_starts?/1`.
   """
-  @spec start_places?(map() | nil) :: boolean() | nil
-  def start_places?(%{snapshot: %{"capabilities" => %{"start_places" => true}}}), do: true
-  def start_places?(%{snapshot: %{}}), do: false
-  def start_places?(_peer), do: nil
-
-  @doc "Whether the peer takes a worker as its Host (ontic.workers.host). Nil as in `start_ids?/1`."
-  @spec start_host?(map() | nil) :: boolean() | nil
-  def start_host?(%{snapshot: %{"capabilities" => %{"start_host" => true}}}), do: true
-  def start_host?(%{snapshot: %{}}), do: false
-  def start_host?(_peer), do: nil
-
-  @doc """
-  Whether the peer can begin a worker at a named branch (`from`). An older release drops the
-  name and starts on the default branch. Nil while this machine has not heard from it.
-  """
-  @spec start_branch?(map() | nil) :: boolean() | nil
-  def start_branch?(%{snapshot: %{"capabilities" => %{"start_branch" => true}}}), do: true
-  def start_branch?(%{snapshot: %{}}), do: false
-  def start_branch?(_peer), do: nil
-
-  @doc """
-  Whether the peer finds a worker by the id of its session. An older release knows only its ref.
-  Nil while this machine has not heard from it.
-  """
-  @spec worker_sessions?(map() | nil) :: boolean() | nil
-  def worker_sessions?(%{snapshot: %{"capabilities" => %{"worker_sessions" => true}}}), do: true
-  def worker_sessions?(%{snapshot: %{}}), do: false
-  def worker_sessions?(_peer), do: nil
+  @spec knows_workers?(map() | nil) :: boolean() | nil
+  def knows_workers?(%{snapshot: %{}} = peer), do: current?(peer)
+  def knows_workers?(_not_heard), do: nil
 
   @doc """
   The linked machine whose snapshot lists a worker with the session `id`, with that worker.
@@ -395,21 +363,12 @@ defmodule Ontic.Fleet.Remote do
     end)
   end
 
-  @doc """
-  Whether the peer starts a worker at a named effort (ontic.workers.effort). An older release
-  drops it and says nothing. Nil while this machine has not heard from it.
-  """
-  @spec start_effort?(map() | nil) :: boolean() | nil
-  def start_effort?(%{snapshot: %{"capabilities" => %{"start_effort" => true}}}), do: true
-  def start_effort?(%{snapshot: %{}}), do: false
-  def start_effort?(_peer), do: nil
-
   @doc "Why a start with the effort `effort` does not go to the machine `name`, or nil."
   @spec effort_refusal(String.t(), String.t() | nil) :: String.t() | nil
   def effort_refusal(_name, nil), do: nil
 
   def effort_refusal(name, _effort) do
-    case name |> Store.get() |> start_effort?() do
+    case name |> Store.get() |> takes_starts?() do
       true ->
         nil
 

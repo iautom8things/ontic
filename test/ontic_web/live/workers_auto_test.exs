@@ -27,20 +27,19 @@ defmodule OnticWeb.WorkersAutoTest do
   end
 
   # annex with room, whose start answers what the test put in the agent it gets back.
-  defp annex!(key, answer, capabilities \\ %{}) do
+  defp annex!(key, answer) do
     test = self()
     answers = start_supervised!({Agent, fn -> answer end})
 
     known = %{
       "harnesses" => ["claude", "codex"],
-      "profiles" => %{"claude" => ["work", "personal"], "codex" => ["work"]},
-      "page_places" => true
+      "profiles" => %{"claude" => ["work", "personal"], "codex" => ["work"]}
     }
 
     capacity = %{"cores" => 64, "cpu_free" => 0.9, "free_cores" => 60, "speed" => 100.0}
 
     snapshot = %{
-      "capabilities" => Map.merge(known, capabilities),
+      "capabilities" => known,
       "capacity" => Map.put(capacity, "speed_test", Speed.version()),
       "host_load" => %{"load1" => 32.0, "cores" => 64}
     }
@@ -122,8 +121,9 @@ defmodule OnticWeb.WorkersAutoTest do
     refute_received {:asked, _body}
   end
 
-  test "a release that would not check its switch is not asked", %{conn: conn, key: key} do
-    annex!(key, accepted(), %{"page_places" => false, "start_places" => true})
+  test "an older release that would not check its switch is not asked", %{conn: conn, key: key} do
+    annex!(key, accepted())
+    FleetStub.older!("annex")
     submit(auto!(conn))
     refute_received {:asked, _body}
     assert Workers.get("bw-ev4").status == :queued
@@ -198,7 +198,7 @@ defmodule OnticWeb.WorkersAutoTest do
     end
 
     test "is picked at first and takes the start", %{conn: conn, key: key} do
-      annex!(key, accepted(), %{"start_host" => true})
+      annex!(key, accepted())
       view = sheet!(conn)
       assert has_element?(view, "#worker-setup-machine-annex[aria-checked=true]")
       assert has_element?(view, "#worker-setup-machine-note", "annex is the Host saved for")
@@ -209,9 +209,7 @@ defmodule OnticWeb.WorkersAutoTest do
     end
 
     test "leaves what it does not take to this machine, and the toast says why", c do
-      annex!(c.key, %{"admission" => "ineligible", "message" => "It has no such repo."}, %{
-        "start_host" => true
-      })
+      annex!(c.key, %{"admission" => "ineligible", "message" => "It has no such repo."})
 
       view = c.conn |> sheet!() |> ticket!()
       submit(view)
@@ -221,7 +219,7 @@ defmodule OnticWeb.WorkersAutoTest do
     end
 
     test "gives way to this machine when the owner picks it", c do
-      annex!(c.key, accepted(), %{"start_host" => true})
+      annex!(c.key, accepted())
       view = sheet!(c.conn)
       here = Ontic.Instances.name()
       view |> element("#worker-setup-machine-#{here}") |> render_click()
@@ -231,7 +229,7 @@ defmodule OnticWeb.WorkersAutoTest do
     end
 
     test "out of reach is not picked, and the sheet says so", c do
-      annex!(c.key, accepted(), %{"start_host" => true})
+      annex!(c.key, accepted())
       Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
       view = sheet!(c.conn)
       refute has_element?(view, "#worker-setup-machine-annex[aria-checked=true]")

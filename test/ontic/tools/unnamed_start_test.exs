@@ -25,7 +25,7 @@ defmodule Ontic.Tools.UnnamedStartTest do
   end
 
   # `machines` are {name, free cores}, each online and able to answer a place.
-  defp link!(machines, capabilities \\ %{}) do
+  defp link!(machines) do
     machines = for {name, free} <- machines, do: {Atom.to_string(name), free}
 
     entries =
@@ -38,7 +38,6 @@ defmodule Ontic.Tools.UnnamedStartTest do
 
     for {name, free} <- machines do
       FleetStub.write_key!(name, "key-" <> name, :agent_work)
-      known = %{"start_ids" => true, "start_places" => true, "worker_cap" => 50}
 
       capacity = %{
         "cores" => 512,
@@ -50,7 +49,7 @@ defmodule Ontic.Tools.UnnamedStartTest do
 
       FleetStub.peer!(name, %{
         status: :online,
-        snapshot: %{"capabilities" => Map.merge(known, capabilities), "capacity" => capacity}
+        snapshot: %{"capabilities" => %{"worker_cap" => 50}, "capacity" => capacity}
       })
     end
   end
@@ -176,10 +175,11 @@ defmodule Ontic.Tools.UnnamedStartTest do
 
     # annex would drop the name.
     link!(annex: 400)
+    FleetStub.older!("annex")
     assert {:ok, %{status: "queued"}} = start.("bw-9k1")
 
     # Nobody else can have a branch that was not pushed.
-    link!([annex: 400], %{"start_branch" => true})
+    link!(annex: 400)
     assert {:ok, %{status: "queued"}} = start.("bw-7q2")
     refute_received {:asked, _name, _body}
 
@@ -197,11 +197,12 @@ defmodule Ontic.Tools.UnnamedStartTest do
     start = &Tool.call("workers.start", %{"ticket_ref" => &1, "effort" => "high"}, ctx)
 
     link!(annex: 400)
+    FleetStub.older!("annex")
     assert {:ok, %{status: "queued"}} = start.("bw-9k1")
     refute_received {:asked, _name, _body}
     assert worker!("bw-9k1").effort == "high"
 
-    link!([annex: 400], %{"start_effort" => true})
+    link!(annex: 400)
     assert {:ok, %{"handle" => "annex/work-7"}} = start.("bw-7q2")
     assert_received {:asked, "annex", %{"effort" => "high", "place" => "auto"}}
   end
@@ -215,11 +216,10 @@ defmodule Ontic.Tools.UnnamedStartTest do
       :ok
     end
 
-    @host %{"start_host" => true}
     @ticket %{"ticket_ref" => "bw-9k1"}
 
     test "is asked first while this machine has room, and a named machine wins", %{ctx: ctx} do
-      link!([annex: 1, barn: 400], @host)
+      link!(annex: 1, barn: 400)
       serve(%{"annex" => accepted(), "barn" => accepted()})
 
       assert {:ok, %{"handle" => "annex/work-7"} = answer} =
@@ -240,7 +240,7 @@ defmodule Ontic.Tools.UnnamedStartTest do
     end
 
     test "leaves what it does not take to this machine, which says why", %{ctx: ctx} do
-      link!([annex: 400], @host)
+      link!(annex: 400)
       serve(%{"annex" => %{"admission" => "ineligible", "message" => "It has no such repo."}})
       assert {:ok, %{ticket: "bw-9k1"} = here} = Tool.call("workers.start", @ticket, ctx)
       assert here.message =~ "annex was asked first and did not take it: It has no such repo."
@@ -259,7 +259,7 @@ defmodule Ontic.Tools.UnnamedStartTest do
     end
 
     test "is asked for a ticket and a repo that this machine does not have", %{ctx: ctx} do
-      link!([annex: 400], @host)
+      link!(annex: 400)
       serve(%{"annex" => accepted()})
       elsewhere = [%{"ticket_ref" => "far-3x9"}, %{@brief | "repo" => "octocat/elsewhere"}]
 
@@ -285,7 +285,7 @@ defmodule Ontic.Tools.UnnamedStartTest do
       ctx: ctx,
       board: board
     } do
-      link!([annex: 400], @host)
+      link!(annex: 400)
       serve(%{"annex" => accepted()})
 
       for {ref, status} <- [{"bw-9k1", :failed}, {"bw-7q2", :queued}, {"bw-5t1", :failed}],
@@ -320,15 +320,16 @@ defmodule Ontic.Tools.UnnamedStartTest do
 
       assert start.("bw-9k1") =~ said <> "annex is not linked to this machine."
       link!(annex: 400)
+      FleetStub.older!("annex")
       assert start.("bw-7q2") =~ said <> "annex runs an older Ontic. Update it there."
-      link!([annex: 400], @host)
+      link!(annex: 400)
       Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
       assert start.("bw-5t1") =~ said <> "annex is out of reach."
       refute_received {:asked, _name, _body}
     end
 
     test "that does not answer gets the same start again, and nobody else does", %{ctx: ctx} do
-      link!([annex: 400, barn: 400], @host)
+      link!(annex: 400, barn: 400)
       serve(%{"annex" => :none, "barn" => accepted()})
       assert {:error, why} = Tool.call("workers.start", @ticket, ctx)
       assert why =~ "annex did not answer, so the work may have started there."
@@ -360,7 +361,8 @@ defmodule Ontic.Tools.UnnamedStartTest do
     assert {:ok, %{status: "queued"}} =
              Tool.call("workers.start", %{"ticket_ref" => "bw-7q2", "instance" => "homebox"}, ctx)
 
-    link!([annex: 400], %{"start_places" => false})
+    link!(annex: 400)
+    FleetStub.older!("annex")
     args = %{"ticket_ref" => "bw-5t1"}
     assert {:ok, %{status: "queued"}} = Tool.call("workers.start", args, ctx)
     refute_received {:asked, _name, _body}

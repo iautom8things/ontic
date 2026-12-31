@@ -218,9 +218,8 @@ defmodule OnticWeb.AgentHostTest do
       page |> element("#agent-host-says-words") |> render()
     end
 
-    assert says.() =~ "New workers start on this machine for now. annex runs an older Ontic."
-    known = %{"start_host" => true, "page_places" => true}
-    Store.update("annex", &%{&1 | snapshot: Map.put(&1.snapshot, "capabilities", known)})
     assert says.() =~ "New workers start on annex when it has the repository and room."
+    Ontic.FleetStub.older!("annex")
+    assert says.() =~ "New workers start on this machine for now. annex runs an older Ontic."
   end
 end

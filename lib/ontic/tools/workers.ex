@@ -200,9 +200,7 @@ defmodule Ontic.Tools.Workers do
     if stays = stays(args, ctx) || work_stays(args, ctx) do
       args |> start_here(ctx) |> refused_by(refused) |> told(Host.stayed(host, stays))
     else
-      begins = optional(args, "from")
-
-      case Host.away(host, domain(ctx), :agent, begins, optional(args, "effort")) do
+      case Host.away(host, domain(ctx), :agent) do
         nil -> ask_host(host, args, ctx, refused)
         why -> args |> choose(ctx, refused) |> told(Host.stayed(host, why))
       end
@@ -252,10 +250,8 @@ defmodule Ontic.Tools.Workers do
   # None for a call that no linked machine can take. This one then says what is wrong with it.
   defp linked_for(args, ctx, host) do
     case remote_request("workers.start", args) do
-      {:ok, _post, _path, params, _carried} ->
-        domain(ctx)
-        |> Machines.linked(:agent, params["from"], params["effort"])
-        |> Enum.reject(&(&1.name == host))
+      {:ok, _post, _path, _params, _carried} ->
+        for machine <- Machines.linked(domain(ctx), :agent), machine.name != host, do: machine
 
       {:error, _why} ->
         []
@@ -543,7 +539,7 @@ defmodule Ontic.Tools.Workers do
 
   defp begins_there(branch, name) do
     with :ok <- Workers.valid_from(branch) do
-      case Workers.starts_from?(name) do
+      case Workers.takes_starts?(name) do
         true ->
           :ok
 
@@ -642,7 +638,7 @@ defmodule Ontic.Tools.Workers do
   defp remote_start(ctx, peer, from, request, notify?, place \\ nil)
 
   defp remote_start(ctx, peer, from, {method, path, params, carried}, notify?, place) do
-    once? = Workers.starts_once?(peer.name)
+    once? = Workers.takes_starts?(peer.name)
 
     opened =
       RemoteNotify.open(peer.name, params, ctx.session, new: once? != false, notify: notify?)
