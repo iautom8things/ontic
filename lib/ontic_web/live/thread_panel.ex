@@ -518,14 +518,14 @@ defmodule OnticWeb.ThreadPanel do
               /> Answered earlier ({length(@earlier)})
             </.button>
             <.item_rows
-              :if={@earlier? and !@brief}
+              :if={@earlier? and @list?}
               id="workbench-earlier-rows"
               keys={@earlier}
               known={@known}
               at={@at}
               target={@myself}
             />
-            <div :if={@shows != [] and !@brief} id="workbench-shows">
+            <div :if={@shows != [] and @list?} id="workbench-shows">
               <h3 class="flex min-h-(--o-hit) items-center text-meta font-semibold text-ink-2 desk:min-h-(--o-row)">
                 Interactive
               </h3>

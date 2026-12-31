@@ -250,6 +250,13 @@ defmodule OnticWeb.ThreadPanelTest do
     assert has_element?(view, "#{@shown} #wb-decision-ask-#{two.ref}")
     assert has_element?(view, "#workbench-row-#{two.id}[aria-current=true]")
 
+    # What was answered unfolds in the rail too, with an item open.
+    press(view, "#wb-decision-ask-#{two.ref}-opt-0")
+    wait_for(view, "#workbench-reset")
+    press(view, "#workbench-reset")
+    press(view, "#workbench-earlier")
+    assert has_element?(view, "#workbench-earlier-rows [aria-current=true]", "Two")
+
     press(view, "#workbench-full")
     assert has_element?(view, "#workbench-list[hidden]")
     refute has_element?(view, "#workbench-row-#{two.id}")
