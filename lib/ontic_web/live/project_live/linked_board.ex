@@ -1,14 +1,15 @@
 defmodule OnticWeb.ProjectLive.LinkedBoard do
   @moduledoc """
   The Board tab of a project on a linked machine (ontic.web.project.req.linked_board): the
-  open tickets of the boards that machine has for the project. Each leads to the ticket's page
-  here, and a board to its tickets on /tickets, which has the filters.
+  boards that machine has for the project, with their counts, and the ticket workbench over them
+  (`OnticWeb.BwWorkbench`), as on the tab of a project here.
 
-  `Ontic.Fleet.Tickets` reads them, when the tab opens and again when that machine sends
-  something new. What stands there stays until the next answer.
+  `Ontic.Fleet.Tickets` reads the counts, when the tab opens and again when that machine sends
+  something new. The workbench asks for the tickets then too, at most every half a minute. What
+  stands there stays until the next answer.
 
-  The Board tab of a project that this machine has too draws the same boards below its own
-  (`OnticWeb.ProjectLive.BoardsThere`).
+  The Board tab of a project that this machine has too lists the open tickets of each board
+  below its own (`OnticWeb.ProjectLive.BoardsThere`), with `boards/1`.
   """
   use OnticWeb, :html
 
@@ -20,9 +21,15 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
 
   @page 50
 
+  @again_ms to_timeout(second: 30)
+
   def new, do: %{limit: @page, pages: nil}
 
-  def more(socket), do: socket |> update(:board, &longer/1) |> read()
+  @doc "The board of the tab, which has the counts alone. `at` is when its tickets were asked for."
+  def counts, do: %{limit: 0, pages: nil, at: nil}
+
+  @doc "Has the next `read/1` ask for the tickets too, after a change that the owner made."
+  def changed(socket), do: update(socket, :board, &%{&1 | at: nil})
 
   @doc "`board` with room for one more page."
   @spec longer(map()) :: map()
@@ -31,7 +38,12 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
   @doc "Reads a page of each board the project has there. `project` must be read before."
   def read(%{assigns: %{instance: name, project: %{"boards" => boards}, board: board}} = socket)
       when is_list(boards) do
-    start_async(socket, :linked_board, fn -> pages(name, boards, board.limit) end)
+    now = System.monotonic_time(:millisecond)
+    at = if board.at && now - board.at < @again_ms, do: board.at, else: now
+
+    socket
+    |> assign(board: %{board | at: at})
+    |> start_async(:linked_board, fn -> pages(name, boards, board.limit) end)
   end
 
   def read(socket), do: socket
@@ -84,41 +96,106 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
 
   attr :board, :map, required: true
   attr :instance, :string, required: true
+  attr :slug, :string, required: true, doc: "the project's there"
   attr :work, :map, required: true, doc: "`OnticWeb.ProjectLive.LinkedWork`"
 
   def tab(assigns) do
     ~H"""
-    <section id="project-tickets" class="grid min-w-0 gap-6">
+    <section id="project-tickets" class="grid min-w-0 gap-4">
       <LinkedWork.board_actions work={@work} />
       <LinkedWork.silent work={@work} />
-      <.boards board={@board} instance={@instance} work={@work} />
+      <.asking :if={@board.pages == nil} instance={@instance} />
+      <.none :if={@board.pages == []} id="linked-board-empty" instance={@instance} />
+      <ul
+        :if={@board.pages not in [nil, []]}
+        id="linked-boards"
+        class="divide-y divide-line border-y border-line"
+      >
+        <li
+          :for={there <- @board.pages}
+          id={"linked-board-" <> there.slug}
+          class="flex flex-wrap items-center gap-x-3 gap-y-1 py-2"
+        >
+          <span class="inline-flex min-w-0 items-center gap-2 font-medium text-ink">
+            <OnticWeb.Glyphs.kind_glyph kind={:ticket} class="size-4" />
+            <span class="wrap-anywhere">{there.name}</span>
+            <.domain_tag :if={there.domain} domain={there.domain} />
+          </span>
+          <span :if={there.found} class="text-meta text-graphite tabular-nums">
+            {there.found.total} open, {there.found.closed} closed
+          </span>
+          <span class="ml-auto flex flex-wrap items-center gap-1">
+            <.new_ticket there={there} />
+            <LinkedWork.board_buttons work={@work} board={there.there} />
+          </span>
+        </li>
+      </ul>
+      <.live_component
+        :if={@board.pages not in [nil, []]}
+        module={OnticWeb.BwWorkbench}
+        id="project-bw-workbench"
+        mode={:project}
+        boards={[]}
+        there={%{machine: @instance, slug: @slug, at: @board.at}}
+        refs={[]}
+        tick={0}
+      />
     </section>
+    """
+  end
+
+  attr :instance, :string, required: true
+
+  defp asking(assigns) do
+    ~H"""
+    <p class="flex items-center gap-2 text-body-sm text-graphite">
+      <.spinner size="sm" /> Asking {@instance} for the tickets.
+    </p>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :instance, :string, required: true
+
+  defp none(assigns) do
+    ~H"""
+    <.empty_state id={@id} icon="hero-ticket">
+      This project has no ticket board on {@instance}.
+    </.empty_state>
+    """
+  end
+
+  attr :there, :map, required: true
+
+  defp new_ticket(assigns) do
+    ~H"""
+    <.button
+      :if={@there.changes?}
+      id={"linked-board-new-" <> @there.slug}
+      size="sm"
+      navigate={~p"/tickets/new?#{[board: @there.slug]}"}
+    >
+      New ticket
+    </.button>
     """
   end
 
   attr :board, :map, required: true
   attr :instance, :string, required: true
 
-  attr :work, :map, default: nil, doc: "with it each board has Sync and Unlink"
-
-  attr :tag, :boolean,
-    default: false,
-    doc: "each board names its machine, beside boards of another"
-
-  @doc "The boards of one machine, or that it is still asked, or that it has none."
+  @doc """
+  The boards of one machine, each with its open tickets, or that it is still asked, or that it
+  has none. They stand beside boards of another, so each names its machine.
+  """
   def boards(assigns) do
     ~H"""
     <div class="grid min-w-0 gap-6">
-      <p :if={@board.pages == nil} class="flex items-center gap-2 text-body-sm text-graphite">
-        <.spinner size="sm" /> Asking {@instance} for the tickets.
-      </p>
-      <.empty_state
+      <.asking :if={@board.pages == nil} instance={@instance} />
+      <.none
         :if={@board.pages == []}
-        id={if @tag, do: "linked-board-empty-" <> @instance, else: "linked-board-empty"}
-        icon="hero-ticket"
-      >
-        This project has no ticket board on {@instance}.
-      </.empty_state>
+        id={"linked-board-empty-" <> @instance}
+        instance={@instance}
+      />
       <section
         :for={there <- @board.pages || []}
         id={"linked-board-" <> there.slug}
@@ -129,19 +206,12 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
             <OnticWeb.Glyphs.kind_glyph kind={:ticket} class="size-4" />
             <span class="wrap-anywhere">{there.name}</span>
           </h2>
-          <.instance_tag :if={@tag} name={@instance} variant={:pill} />
+          <.instance_tag name={@instance} variant={:pill} />
           <span :if={there.found} class="text-meta text-graphite tabular-nums">
             {there.found.total} open, {there.found.closed} closed
           </span>
           <span class="ml-auto flex flex-wrap items-center gap-1">
-            <.button
-              :if={there.changes?}
-              id={"linked-board-new-" <> there.slug}
-              size="sm"
-              navigate={~p"/tickets/new?#{[board: there.slug]}"}
-            >
-              New ticket
-            </.button>
+            <.new_ticket there={there} />
             <.button
               id={"linked-board-all-" <> there.slug}
               size="sm"
@@ -150,7 +220,6 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
             >
               Search and filter
             </.button>
-            <LinkedWork.board_buttons :if={@work} work={@work} board={there.there} />
           </span>
         </div>
         <p :if={there.failed} id={"linked-board-failed-" <> there.slug} class="text-body-sm text-ink">

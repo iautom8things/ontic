@@ -83,7 +83,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        read: :loading,
        project: nil,
        tab: "overview",
-       board: LinkedBoard.new(),
+       board: LinkedBoard.counts(),
        handover: LinkedHandover.new(),
        backfill: LinkedBackfill.new(),
        work: LinkedWork.new(),
@@ -412,9 +412,6 @@ defmodule OnticWeb.ProjectLive.Linked do
     {:noreply, push_patch(socket, to: page_path(socket.assigns, "truth", truth))}
   end
 
-  def handle_event("more_linked_tickets", _params, socket),
-    do: {:noreply, LinkedBoard.more(socket)}
-
   def handle_event("show_archived_threads", _params, socket),
     do: {:noreply, update(socket, :show_archived, &(!&1))}
 
@@ -481,7 +478,7 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   # The project names its boards, so it is read again too.
   def handle_async(:linked_act, answer, socket),
-    do: {:noreply, socket |> LinkedWork.done(answer) |> read()}
+    do: {:noreply, socket |> LinkedWork.done(answer) |> LinkedBoard.changed() |> read()}
 
   # One that does not answer, or an older Ontic, is named by the facts below the threads.
   def handle_async(:linked_archived, answer, socket) do
@@ -542,7 +539,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        read: {:error, :not_found},
        reloading?: false,
        project: nil,
-       board: LinkedBoard.new(),
+       board: LinkedBoard.counts(),
        handover: LinkedHandover.new(),
        backfill: LinkedBackfill.new(),
        work: LinkedWork.new(),
@@ -925,7 +922,13 @@ defmodule OnticWeb.ProjectLive.Linked do
         slug={@slug}
         lead={@lead}
       />
-      <LinkedBoard.tab :if={@tab == "tickets"} board={@board} instance={@instance} work={@work} />
+      <LinkedBoard.tab
+        :if={@tab == "tickets"}
+        board={@board}
+        instance={@instance}
+        slug={@slug}
+        work={@work}
+      />
       <section
         :if={@tab == "work" and !@nothing?}
         id="remote-project-workers"

@@ -161,7 +161,6 @@ defmodule OnticWeb.ProjectLive.BoardsThere do
           :if={there.board.pages != nil or there.note == nil}
           board={there.board}
           instance={there.name}
-          tag
         />
       </div>
     </section>

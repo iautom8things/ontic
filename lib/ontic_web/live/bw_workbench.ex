@@ -78,7 +78,10 @@ defmodule OnticWeb.BwWorkbench do
   def update(assigns, socket) do
     prefix = prefix(assigns[:mode] || socket.assigns[:mode])
     refs = assigns[:refs] || socket.assigns.refs
-    ask? = Map.get(assigns, :there) != socket.assigns.there or refs != socket.assigns.refs
+    there = Map.get(assigns, :there)
+    ask? = there != socket.assigns.there or refs != socket.assigns.refs
+    # What stands there stays while the same is read again.
+    same? = refs == socket.assigns.refs and scope(there) == scope(socket.assigns.there)
     socket = assign(socket, Map.drop(assigns, [:refs]))
     socket = assign(socket, prefix: prefix, mode: assigns[:mode] || socket.assigns[:mode])
 
@@ -87,7 +90,8 @@ defmodule OnticWeb.BwWorkbench do
         do: assign(socket, refs: refs, view: nil, picked?: false),
         else: socket
 
-    socket = if ask?, do: socket |> assign(linked: nil) |> ask_there(), else: socket
+    socket = if same?, do: socket, else: assign(socket, linked: nil)
+    socket = if ask?, do: ask_there(socket), else: socket
     {:ok, recompute(socket)}
   end
 
@@ -199,13 +203,13 @@ defmodule OnticWeb.BwWorkbench do
   def handle_async(:there, answer, socket) do
     linked =
       case answer do
-        {:ok, found} -> found
+        {:ok, found} -> There.keep(found, socket.assigns.linked)
         {:exit, _why} -> %{There.none() | notes: ["Ontic could not read the linked boards."]}
       end
 
     # The first answer may hold what the page names, which goes before the other views.
     view = if socket.assigns.linked || socket.assigns.picked?, do: socket.assigns.view
-    {:noreply, socket |> assign(linked: linked, view: view) |> recompute()}
+    {:noreply, socket |> assign(linked: linked, view: view) |> read_changed() |> recompute()}
   end
 
   def handle_async(:ticket_there, {:ok, {key, answer}}, socket) do
@@ -218,7 +222,8 @@ defmodule OnticWeb.BwWorkbench do
         why = "#{detail.board.machine} has no such ticket any more."
         {:noreply, assign(socket, detail: %{detail | body: {:unread, why}})}
 
-      {%{key: ^key} = detail, {:error, why}} ->
+      # What stands there stays when a later read gets no answer.
+      {%{key: ^key, body: :loading} = detail, {:error, why}} ->
         {:noreply, assign(socket, detail: %{detail | body: {:unread, why}})}
 
       _stale ->
@@ -238,6 +243,9 @@ defmodule OnticWeb.BwWorkbench do
   end
 
   ## State
+
+  defp scope(nil), do: nil
+  defp scope(there), do: Map.take(there, [:machine, :slug])
 
   # A new question ends the one before.
   defp ask_there(%{assigns: %{there: nil}} = socket), do: socket
@@ -287,14 +295,7 @@ defmodule OnticWeb.BwWorkbench do
         body: :loading
       }
     )
-    |> start_async(:ticket_there, fn ->
-      {^name, there} = Tickets.split(slug)
-
-      case Enum.find(Tickets.machines(), &(&1.name == name)) do
-        nil -> {key, {:error, Tickets.words(name, :offline)}}
-        machine -> {key, Tickets.get(machine, there, id)}
-      end
-    end)
+    |> read_ticket(name, key)
   end
 
   defp select(socket, board, id) do
@@ -328,6 +329,28 @@ defmodule OnticWeb.BwWorkbench do
         end
     end
   end
+
+  defp read_ticket(socket, name, {slug, id} = key) do
+    start_async(socket, :ticket_there, fn ->
+      {^name, there} = Tickets.split(slug)
+
+      case Enum.find(Tickets.machines(), &(&1.name == name)) do
+        nil -> {key, {:error, Tickets.words(name, :offline)}}
+        machine -> {key, Tickets.get(machine, there, id)}
+      end
+    end)
+  end
+
+  # The open ticket is read again when a newer answer has another time of change for it.
+  defp read_changed(%{assigns: %{detail: %{board: %{machine: name}, key: key} = detail}} = socket) do
+    row = Enum.find(linked_rows(socket.assigns.linked), &(&1.key == key))
+
+    if row && row.ticket["updated_at"] != detail.ticket["updated_at"],
+      do: read_ticket(socket, name, key),
+      else: socket
+  end
+
+  defp read_changed(socket), do: socket
 
   defp close_detail(socket),
     do: socket |> tell_drawer(false) |> assign(selected: nil, detail: nil)

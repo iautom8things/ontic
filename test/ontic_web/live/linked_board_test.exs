@@ -46,6 +46,16 @@ defmodule OnticWeb.LinkedBoardTest do
           if Ontic.Fleet.Store.get("annex").status == :online,
             do: Req.Test.json(conn, tickets(String.to_integer(conn.query_params["limit"]))),
             else: Req.Test.transport_error(conn, :closed)
+
+        "/peer/v1/operator/tickets/one" ->
+          berth = %{
+            "id" => "qy-1",
+            "title" => "Berth 1",
+            "status" => "open",
+            "description" => "Room for two boats."
+          }
+
+          Req.Test.json(conn, %{"board" => @board, "ticket" => berth, "blockers" => []})
       end
     end)
   end
@@ -58,6 +68,7 @@ defmodule OnticWeb.LinkedBoardTest do
             "title" => "Berth #{n}",
             "status" => "open",
             "board" => "quay",
+            "updated_at" => if(n == 60, do: DateTime.to_iso8601(DateTime.utc_now())),
             "blockers" => if(n == 2, do: ["qy-1"], else: [])
           }
 
@@ -80,7 +91,8 @@ defmodule OnticWeb.LinkedBoardTest do
   end
 
   @tag spec: "ontic.web.project.req.linked_board"
-  test "lists the open tickets there, each leading to its page here", %{conn: conn} do
+  test "has the views, filters and tickets of the tab here, and one opens beside the list",
+       %{conn: conn} do
     annex!()
     view = open!(conn, "/instances/annex/projects/harbour")
     refute_received {:asked, _nothing_before_the_tab_opens}
@@ -89,23 +101,32 @@ defmodule OnticWeb.LinkedBoardTest do
 
     assert_received {:asked, %{"board" => "quay", "domain" => "work"}}
     assert has_element?(view, "#linked-board-annex--quay", "60 open, 212 closed")
-    assert has_element?(view, "[id^=ticket-row-][id$=qy-2]", "Berth 2")
-    assert has_element?(view, "a[href='/tickets/annex--quay/qy-2']")
-    assert has_element?(view, "a[href='/tickets?board=annex--quay']", "Search and filter")
-    refute has_element?(view, "[id^=ticket-row-][id$=qy-51]")
+    assert has_element?(view, "#ticket-view-recent[aria-current=true]", "1")
+    assert has_element?(view, "#ticket-window")
+    assert has_element?(view, "#ticket-row-annex--quay-qy-60", "Berth 60")
 
-    view |> element("#linked-board-more-annex--quay") |> render_click()
+    view |> element("#ticket-view-blocked") |> render_click()
+    assert has_element?(view, "#ticket-row-annex--quay-qy-2", "Berth 2")
+    refute has_element?(view, "#ticket-row-annex--quay-qy-60")
+
+    view |> element("#ticket-view-all") |> render_click()
+    assert has_element?(view, "#ticket-filters")
+    view |> element("#ticket-more", "Show more") |> render_click()
+    assert has_element?(view, "#ticket-row-annex--quay-qy-59")
+
+    view |> element("#ticket-row-annex--quay-qy-1") |> render_click()
     render_async(view)
-    assert has_element?(view, "[id^=ticket-row-][id$=qy-60]")
-    refute has_element?(view, "#linked-board-more-annex--quay")
+    assert has_element?(view, "#ticket-panel #ticket-detail", "Room for two boats.")
+    assert has_element?(view, "#ticket-full-ticket[href='/tickets/annex--quay/qy-1']")
 
     # annex goes away. What it said stays, with one sentence.
     Ontic.Fleet.Store.update("annex", &Map.put(&1, :status, :offline))
-    view |> element("#tab-overview") |> render_click()
-    view |> element("#tab-tickets") |> render_click()
+    send(view.pid, :fleet_refreshed)
+    view |> element("#ticket-close-panel") |> render_click()
+    view |> form("#ticket-filters", %{"bww" => %{"q" => "Berth"}}) |> render_change()
     render_async(view)
-    assert has_element?(view, "#linked-board-failed-annex--quay", "annex is offline")
-    assert has_element?(view, "[id^=ticket-row-][id$=qy-60]")
+    assert has_element?(view, "#project-tickets [data-there-note]", "annex is offline")
+    assert has_element?(view, "#ticket-row-annex--quay-qy-60")
   end
 
   @tag spec: "ontic.web.project.req.linked_board"
