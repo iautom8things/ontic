@@ -125,15 +125,18 @@ defmodule Ontic.Holds.About do
   def gone?(item), do: item["kind"] == "gone"
 
   @doc """
-  The items a link may read of a project it sees only in part: its files stay on this machine
-  (ontic.access.req.shared_project), so only their names go, and the web links.
+  The items as they go to a link that sees a project only in part
+  (ontic.access.req.shared_project). A path stays here, but for one that the question's own
+  `words` have, which the card there shortens to its name (`words/2`).
   """
-  @spec names([item()]) :: [item()]
-  def names(items) do
+  @spec opened([item()], String.t()) :: [item()]
+  def opened(items, words) do
     for item <- items do
-      if item["kind"] in ["link", "gone"],
+      path = item["path"]
+
+      if is_binary(path) and String.contains?(words, path),
         do: item,
-        else: away(item, "it stays on its own machine")
+        else: Map.delete(item, "path")
     end
   end
 

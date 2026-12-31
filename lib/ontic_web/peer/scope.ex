@@ -77,7 +77,7 @@ defmodule OnticWeb.Peer.Scope do
   }
 
   alias OnticWeb.Peer.{RowController, SchedulesController, SessionController, SettingsController}
-  alias OnticWeb.Peer.{SearchController, StudioController}
+  alias OnticWeb.Peer.{SearchController, ShownFiles, StudioController}
   alias OnticWeb.Peer.{ThreadFilesController, ThreadTabsController, TicketsController}
 
   alias OnticWeb.Peer.{
@@ -317,8 +317,8 @@ defmodule OnticWeb.Peer.Scope do
     {ThreadFilesController, :artifacts} => :closed,
     {ThreadFilesController, :artifact} => :closed,
     {ThreadFilesController, :artifact_image} => :closed,
-    {ThreadFilesController, :shown} => :closed,
-    {ThreadFilesController, :shown_content} => :closed,
+    {ThreadFilesController, :shown} => :messages,
+    {ThreadFilesController, :shown_content} => :messages,
     {MoveController, :conversation} => :closed,
     {EventsController, :subscribe} => :closed,
     {EditController, :agent} => :closed,
@@ -577,11 +577,13 @@ defmodule OnticWeb.Peer.Scope do
   defp check(:session, %{"id" => id}, domain, _conn),
     do: if(id |> session() |> session_domain() == domain, do: :ok, else: {404, @outside})
 
-  # In an opened thread that is what the owner attached to a message, and no other file.
+  # In an opened thread that is what the owner attached to a message, what a question shows and
+  # the pictures an agent showed, and no other file.
   defp check(:file, %{"id" => id}, domain, _conn) do
     cond do
       file_domain(id) == domain -> :ok
       owners_files([id], domain) != [] -> :opened
+      asked_file?(id, domain) or shown_file?(id, domain) -> :opened
       true -> false
     end
   end
@@ -1151,6 +1153,41 @@ defmodule OnticWeb.Peer.Scope do
          {:ok, scope} <- Ecto.UUID.cast(scope),
          do: {login, scope},
          else: (_no_file -> {nil, nil})
+  end
+
+  # Whether a question that a link for `only` may read shows the file (`Ontic.Holds.About`), also
+  # one that was answered. A helper keeps its files under its own id.
+  defp asked_file?(id, only) do
+    with {login, scope} when scope != nil <- file_scope(id) do
+      sessions = [scope | file_sessions(login, scope)]
+
+      holds =
+        Repo.all(from h in Hold, where: h.session_id in ^sessions and h.kind in ^@asked)
+
+      rows =
+        for %{payload: %{"about" => [_ | _] = about}} = hold <- holds,
+            Enum.any?(about, &(&1["id"] == id)),
+            do: decided_row(hold.ref, %{hold: hold})
+
+      opened_rows(rows, Shared.with_link(only)) != []
+    else
+      _no_file -> false
+    end
+  end
+
+  # Whether an agent showed the picture in a thread that is open to a link for `only`.
+  defp shown_file?(id, only) do
+    with {login, scope} when scope != nil <- file_scope(id),
+         %Thread{} = thread <- file_thread(login, scope),
+         true <- opened?(thread, only),
+         do: ShownFiles.shown?(thread, id, only),
+         else: (_closed_or_none -> false)
+  end
+
+  defp file_thread(login, scope) do
+    with nil <- Thread.load(scope),
+         %Worker{ticket_ref: ref} <- file_worker(login, scope),
+         do: Thread.load(ref)
   end
 
   # The sessions whose files are kept under `scope`, as `Ontic.Attachments.scope/1` names it.

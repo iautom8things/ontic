@@ -25,6 +25,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias OnticWeb.{PartComponents, ThreadComponents, WidgetController}
+  alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
   @type of :: %{instance: String.t(), slug: String.t()}
@@ -32,6 +33,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   @pass "a widget over the link"
   @texts [:provider, :content_type, :url, :path, :summary, :part_ref]
   @unreadable "Ontic could not read what it sent."
+  @gone "This can no longer be shown."
 
   ## The machine that runs the thread
 
@@ -72,15 +74,38 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   @doc """
   What the entry `id` of `thread`, a chart, a widget or files, shows: `{:ok, json}`, the words
   when it cannot, or nil when no session of the thread that `domains` may see made that call.
-  `session_id` is the one the entry named, and nil looks through them all.
+  `session_id` is the one the entry named, and nil looks through them all. In a thread the owner
+  `opened?` to a link for the other domain no path goes along and no name of who wrote a file.
   """
-  @spec shown_json(Thread.t(), String.t(), String.t() | nil, [atom()]) ::
+  @spec shown_json(Thread.t(), String.t(), String.t() | nil, [atom()], boolean()) ::
           {:ok, map()} | {:error, String.t()} | nil
-  def shown_json(thread, id, session_id, domains) do
+  def shown_json(thread, id, session_id, domains, opened? \\ false) do
+    if opened? do
+      case shown_in(thread, id, session_id, domains, [Scope.thread_domain(thread)]) do
+        {:ok, json} -> {:ok, opened(json)}
+        {:error, _words} -> {:error, @gone}
+        nil -> nil
+      end
+    else
+      shown_in(thread, id, session_id, domains, domains)
+    end
+  end
+
+  defp opened(%{"blocks" => blocks} = json), do: %{json | "blocks" => Enum.map(blocks, &opened/1)}
+
+  defp opened(%{"name" => name} = block) do
+    block = %{block | "name" => Path.basename(name)}
+    if block["error"], do: %{block | "error" => @gone}, else: Map.delete(block, "writer")
+  end
+
+  defp opened(json), do: json
+
+  # `domains` are the link's, and what was shown is of one of `own`.
+  defp shown_in(thread, id, session_id, domains, own) do
     with [kind, call_id] when kind in ["part", "files"] <- String.split(id, "-", parts: 2) do
       thread
       |> showing(session_id, domains)
-      |> seen(thread, domains)
+      |> seen(thread, own)
       |> Enum.find_value(fn row ->
         with {:ok, json} <- shown_by(kind, id, row.session, call_id) do
           slug_domain = WidgetController.domain(thread.slug, row.project_id, row.domain)

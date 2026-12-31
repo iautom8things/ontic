@@ -1396,8 +1396,10 @@ defmodule OnticWeb.ThreadLive.Entries do
   # stands for nothing. A caption the new entry gives fills the earlier
   # entry's empty one, so thread.show_image or media.generate_image after a
   # Read of the same file upgrades that Read's picture in place, under its
-  # own id, in the stored thread and the live one alike. Returns the entry
-  # to show or nil, the earlier entries to show again, and `seen`.
+  # own id, in the stored thread and the live one alike. `shown` names those
+  # that an agent showed on purpose, and the earlier entry takes them over.
+  # Returns the entry to show or nil, the earlier entries to show again, and
+  # `seen`.
   @spec once(map(), entry()) :: {entry() | nil, [entry()], map()}
   defp once(seen, %{type: :images} = entry) do
     {again, fresh} = Enum.split_with(entry.images, &Map.has_key?(seen, image_id(&1)))
@@ -1406,11 +1408,9 @@ defmodule OnticWeb.ThreadLive.Entries do
       again
       |> Enum.map(&seen[image_id(&1)])
       |> Enum.uniq_by(& &1.id)
-      |> Enum.reject(&(&1.caption != nil or entry.caption == nil))
-      |> Enum.map_reduce(seen, fn earlier, seen ->
-        earlier = %{earlier | caption: entry.caption}
-        {earlier, remember(seen, earlier)}
-      end)
+      |> Enum.map(&{&1, upgraded(&1, entry)})
+      |> Enum.reject(fn {earlier, now} -> earlier == now end)
+      |> Enum.map_reduce(seen, fn {_earlier, now}, seen -> {now, remember(seen, now)} end)
 
     case fresh do
       [] -> {nil, upgrades, seen}
@@ -1419,6 +1419,12 @@ defmodule OnticWeb.ThreadLive.Entries do
   end
 
   defp once(seen, entry), do: {entry, [], seen}
+
+  defp upgraded(earlier, entry) do
+    mine = Enum.map(earlier.images, &image_id/1)
+    shown = Enum.uniq(earlier.shown ++ Enum.filter(entry.shown, &(&1 in mine)))
+    %{earlier | caption: earlier.caption || entry.caption, shown: shown}
+  end
 
   defp remember(seen, %{type: :images, images: images} = entry),
     do: Enum.reduce(images, seen, &Map.put(&2, image_id(&1), entry))
@@ -2297,6 +2303,7 @@ defmodule OnticWeb.ThreadLive.Entries do
       id: "images-" <> call.call_id,
       type: :images,
       images: images,
+      shown: if(Attachments.shows?(call[:tool]), do: Enum.map(images, &image_id/1), else: []),
       caption: call[:caption],
       head?: head?,
       at: at

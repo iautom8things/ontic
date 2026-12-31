@@ -31,7 +31,8 @@ But one personal project can be about work on both machines. Its lead is on one 
 - **Its questions go along.** What its threads ask the owner can be seen and answered on the other machine, since the thread there would say that it waits and nobody could answer. The list, the count and the answer follow one rule.
 - **What was not asked for stays closed.** Starting and stopping, tickets, memory, settings and the files of agents do not open, and the other machine draws no button for them.
 - **A link says how much.** Since 2026-12-31 the owner can let one link also see the changed files and the council rooms of the projects they share. It is set on the machine that has the projects, for each link by itself, and a link starts with messages alone. The switch of a project stays one switch.
-- **The owner's own files go along.** The owner asked for it on the day of this decision. A picture or file they attach to a message in such a thread is part of what they wrote, so it can be opened on both machines. Any other file of the thread stays closed.
+- **The owner's own files go along.** The owner asked for it on the day of this decision. A picture or file they attach to a message in such a thread is part of what they wrote, so it can be opened on both machines.
+- **What an agent shows the owner goes along.** Since 2026-12-31. The owner could not decide on a card whose pictures said that they stay on the other machine. So the pictures, pages, charts and files of a question, and those an agent showed in the thread, open wherever that question or thread can be read, at `messages` too. Which card or thread carries a file decides, never its id alone. A file that an agent only read or wrote stays closed, and so do paths and folders.
 
 ## Decided against
 

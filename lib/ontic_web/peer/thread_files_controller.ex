@@ -67,7 +67,8 @@ defmodule OnticWeb.Peer.ThreadFilesController do
 
   def shown(conn, %{"id" => id} = params) do
     %{thread: thread, peer_domains: domains} = conn.assigns
-    answer(conn, RemoteArtifacts.shown_json(thread, id, params["session"], domains))
+    opened? = conn.assigns[:opened] == true
+    answer(conn, RemoteArtifacts.shown_json(thread, id, params["session"], domains, opened?))
   end
 
   # The token was given with the answer above, to who may see this entry of this thread.
