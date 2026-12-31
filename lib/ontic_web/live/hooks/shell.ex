@@ -2157,7 +2157,8 @@ defmodule OnticWeb.Live.Shell do
         session: %{status: status}
       } = thread
       when open == {:thread, slug} and status != :ended ->
-        if DateTime.compare(finished, at) == :gt do
+        # A new session has none before its first turn ends, and its thread can hold an earlier reply.
+        if finished && DateTime.compare(finished, at) == :gt do
           thread
         else
           Ontic.Sessions.visit(agent, at, thread.thread_id)

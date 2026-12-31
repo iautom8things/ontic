@@ -1516,6 +1516,22 @@ defmodule OnticWeb.ThreadLiveTest do
       assert DateTime.compare(visit, hidden_at) in [:eq, :lt]
     end
 
+    @tag spec: "ontic.web.threads.req.seen_while_visible"
+    test "an unread thread in view is read while the first turn of its session runs", %{
+      session_id: id,
+      view: view,
+      s: s
+    } do
+      visibility(view, false)
+      say(view, "Look into it\n!hang", "m-first-turn")
+      wait(fn -> Repo.get_by(Turn, session_id: id) != nil end)
+      assert 1 = Ontic.Sessions.mark_unread(s.pm)
+
+      send(view.pid, {:shell_threads, make_ref()})
+      wait(fn -> Repo.get!(Session, id).unread_mark_at == nil end)
+      assert has_element?(view, "#entries", "Look into it")
+    end
+
     defp visibility(view, hidden),
       do: view |> element("#thread-seen") |> render_hook("visibility", %{"hidden" => hidden})
 
