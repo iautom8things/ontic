@@ -14,14 +14,17 @@ defmodule Ontic.Messages.Files do
   """
   require Logger
 
-  alias Ontic.{Attachments, Bw, Paths}
+  alias Ontic.{Attachments, Bw, Paths, Secrets}
   alias Ontic.Fleet.{AgentRpc, Outbox, Peer}
   alias Ontic.Ops.Disk
+  alias Ontic.Sessions.Session
   alias Ontic.Tools.Context
 
   @max_bytes 32_000_000
   @piece 512 * 1024
   @keep_arriving_s 26 * 60 * 60
+  @beginning 1_000
+  @long_check_ms to_timeout(second: 30)
 
   @id ~r/\Amsg-[A-Za-z0-9-]{1,60}\z/
   @sha256 ~r/\A[a-f0-9]{64}\z/
@@ -130,6 +133,60 @@ defmodule Ontic.Messages.Files do
     after
       File.rm(temp)
     end
+  end
+
+  @doc """
+  Keeps `text` that is too long for a message as a file of the session, next to `files`, with
+  the short text that goes in its place. The whole text is checked for secrets before it is
+  written anywhere. Without a verdict nothing goes.
+  """
+  @spec long(Session.t(), String.t(), [kept()]) ::
+          {:ok, String.t(), kept()} | {:error, String.t()}
+  def long(session, text, files) do
+    with :ok <- fits(byte_size(text) + Enum.sum_by(files, & &1["bytes"])),
+         {:ok, text, found?} <- checked(text),
+         {:ok, file} <- write(session, text) do
+      file = if found?, do: Map.put(file, "changed", true), else: file
+      {:ok, beginning(text, file), file}
+    end
+  end
+
+  defp checked(text) do
+    case Secrets.screen(text, timeout: @long_check_ms) do
+      :clean ->
+        {:ok, text, false}
+
+      {:found, found} ->
+        {:ok, Secrets.redact(text, found), true}
+
+      {:error, _why} ->
+        {:error,
+         "Ontic could not check this long message for secrets, so it was not sent. Try again."}
+    end
+  end
+
+  defp write(session, text) do
+    temp = Path.join(arriving_dir(), "long-" <> Ecto.UUID.generate())
+
+    try do
+      sweep()
+
+      with :ok <- File.mkdir_p(arriving_dir()),
+           :ok <- File.write(temp, text),
+           {:ok, ref} <- Attachments.put_file(Attachments.scope(session), temp, "message.md") do
+        {:ok, kept(ref)}
+      else
+        {:error, why} -> {:error, "message.md: #{Attachments.file_message(why)}"}
+      end
+    after
+      File.rm(temp)
+    end
+  end
+
+  # copy: agent
+  defp beginning(text, file) do
+    "This message is long (#{size(file["bytes"])}). Its whole text is in message.md, which came with it. It begins:\n\n" <>
+      String.slice(text, 0, @beginning) <> " ..."
   end
 
   defp kept(ref) do
