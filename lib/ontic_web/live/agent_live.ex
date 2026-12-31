@@ -1618,7 +1618,7 @@ defmodule OnticWeb.AgentLive do
               id="new-agent-host-says"
               class="mt-2 max-w-(--o-measure) text-meta text-pretty text-graphite"
             >
-              New chats start on {@draft.default_instance} when it has this agent too. Else they start on this machine. Its routines and watches stay on this machine.
+              New chats start on {@draft.default_instance} when it has this agent too. Else they start on this machine. Its routines and timers stay on this machine.
             </p>
           </.card>
 

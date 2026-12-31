@@ -56,7 +56,7 @@ defmodule OnticWeb.HostSays do
     """
   end
 
-  @stays "Its routines and watches stay on this machine."
+  @stays "Its routines and timers stay on this machine."
 
   defp words({:workers, nil}, host),
     do:

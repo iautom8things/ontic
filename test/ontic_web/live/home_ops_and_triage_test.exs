@@ -210,7 +210,7 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
 
       assert has_element?(view, "#home-live-ops[data-quiet=true]")
       assert has_element?(view, "#live-ops-quiet", "No agent runs")
-      assert has_element?(view, "#live-ops-watches", "1 watch armed")
+      assert has_element?(view, "#live-ops-watches", "1 timer set")
       assert has_element?(view, "#live-ops-next-wake")
       assert has_element?(view, "#live-ops-wake-countdown[data-until]")
       # Preserves adjacent hero-over-index geometry (#home-lead + #waiting-on-you)

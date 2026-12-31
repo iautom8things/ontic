@@ -149,7 +149,7 @@ defmodule OnticWeb.ProjectLiveTest do
     assert has_element?(
              view,
              "#project-work-not-listed",
-             "Watches, routines and commitments on cedar are not listed here."
+             "Timers, routines and commitments on cedar are not listed here."
            )
 
     view

@@ -154,7 +154,7 @@ defmodule OnticWeb.SchedulesLiveTest do
     empty = open(conn)
     assert has_element?(empty, "#routines-empty", "No routines yet. Start from one of these")
     assert has_element?(empty, "#starter-morning", "Weekdays at 8:30\u00A0AM")
-    assert has_element?(empty, "#agent-watches-empty", "No agent is watching anything.")
+    assert has_element?(empty, "#agent-watches-empty", "No agent has set a timer.")
 
     schedule = routine!(pm)
     view = open(conn)
@@ -482,7 +482,7 @@ defmodule OnticWeb.SchedulesLiveTest do
     view |> element("#schedules-filters") |> render_change(%{"state" => "attention"})
     render_async(view)
     assert has_element?(view, "#routines-empty", "No routines match these filters")
-    assert has_element?(view, "#agent-watches-empty", "No agent watches match these filters")
+    assert has_element?(view, "#agent-watches-empty", "No timers match these filters")
     assert has_element?(view, "#pr-watch-#{pr.id}")
     refute has_element?(view, "#starter-morning")
     view |> element("#schedules-filters-clear") |> render_click()

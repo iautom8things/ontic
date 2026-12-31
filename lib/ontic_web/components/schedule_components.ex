@@ -594,7 +594,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   @doc """
   One agent watch: its target's mark, its label, when it runs, its stop
-  condition, Open thread and Stop watch. `watch` is `%{watch:, name:,
+  condition, Open thread and Stop timer. `watch` is `%{watch:, name:,
   mark:, path:}`, with the linked machine it runs on as `instance`.
   """
   attr :watch, :map, required: true
@@ -662,7 +662,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
               phx-click="keep_watch"
               phx-value-id={@w.id}
             >
-              Keep watch
+              Keep timer
             </.button>
             <.button
               id={"watch-stop-" <> @w.id}
@@ -671,7 +671,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
               phx-click="stop_watch"
               phx-value-id={@w.id}
             >
-              Stop watch
+              Stop timer
             </.button>
           </:actions>
         </.row_details>
@@ -933,7 +933,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
     timing = watch_timing(w)
 
     AskPage.line([
-      "Agent watch: " <> label,
+      "Timer: " <> label,
       row_project(row),
       "State: #{w.status}",
       timing.cadence,
@@ -1013,7 +1013,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   defp ask_watch(%{watch: w} = row, timing) do
     if to = AskSheet.receiver(row.name, row.path) do
       %{
-        about: "watch #{w.label}",
+        about: "timer #{w.label}",
         hint: "What are you waiting for?",
         facts:
           Enum.reject(

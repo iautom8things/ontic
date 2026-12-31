@@ -4771,7 +4771,7 @@ defmodule OnticWeb.ObjectComponents do
         phx-value-row={@row.id}
         disabled={@down}
       >
-        Keep watch
+        Keep timer
       </:actions>
       <:actions
         id={@id <> "-stop"}
@@ -4781,7 +4781,7 @@ defmodule OnticWeb.ObjectComponents do
         phx-value-row={@row.id}
         disabled={@down}
       >
-        Stop watch
+        Stop timer
       </:actions>
       <:actions :if={@data[:path]} id={@id <> "-open"} intent={:tertiary} navigate={@data.path}>
         Open thread
@@ -6131,8 +6131,8 @@ defmodule OnticWeb.ObjectComponents do
 
       :paused_watch ->
         [
-          {"keep_watch", "Keep watch", :secondary, nil},
-          {"stop_watch", "Stop watch", :tertiary, nil},
+          {"keep_watch", "Keep timer", :secondary, nil},
+          {"stop_watch", "Stop timer", :tertiary, nil},
           {"open", "Open thread", :tertiary, thread}
         ]
 

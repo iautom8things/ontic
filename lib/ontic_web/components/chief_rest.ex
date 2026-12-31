@@ -88,7 +88,7 @@ defmodule OnticWeb.ChiefRest do
         <.part
           :if={@ask.watches != []}
           id="chief-rest-watches"
-          title={counted(@ask.watches, "watch", "watches")}
+          title={counted(@ask.watches, "timer", "timers")}
           fate="Paused. A timer that falls due meanwhile runs when you bring this one back."
         >
           <li :for={watch <- @ask.watches} class="py-1.5 text-ink">{watch.label}</li>
@@ -120,7 +120,7 @@ defmodule OnticWeb.ChiefRest do
           </p>
         </section>
         <p :if={empty?(@ask)} id="chief-rest-nothing">
-          It has no active routines or watches, no open promises and no questions for you.
+          It has no active routines or timers, no open promises and no questions for you.
         </p>
       </div>
 
@@ -208,7 +208,7 @@ defmodule OnticWeb.ChiefRest do
         </li>
       </ul>
       <p :if={@others > 0} id="chief-paused-others" class="mt-2 text-meta text-graphite">
-        {if @others == 1, do: "1 watch is paused too.", else: "#{@others} watches are paused too."}
+        {if @others == 1, do: "1 timer is paused too.", else: "#{@others} timers are paused too."}
       </p>
     </.card>
     """

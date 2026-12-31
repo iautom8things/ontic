@@ -385,7 +385,7 @@ defmodule OnticWeb.Components.ThreadContextComponents do
           class="grid min-w-0 grid-cols-1 gap-2"
         >
           <h4 class="flex items-center gap-2 text-meta font-semibold text-graphite">
-            Watches and routines
+            Timers and routines
             <.badge tone={:quiet}>{length(@watches)}</.badge>
           </h4>
           <ul class="grid min-w-0 grid-cols-1 divide-y divide-line border-t border-line">

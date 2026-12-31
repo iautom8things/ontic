@@ -263,7 +263,7 @@ defmodule OnticWeb.LinkedRows do
     do: {:info, "Took “#{agent.label}” out of its project."}
 
   defp told("fresh", _agent, _body, %{"outcome" => "fresh"}),
-    do: {:info, "Fresh session ready. Memory and watches preserved."}
+    do: {:info, "Fresh session ready. Memory and timers preserved."}
 
   defp told("fresh", _agent, _body, _done),
     do: {:info, "That session already ended. The next message starts a new one."}

@@ -81,7 +81,7 @@ defmodule OnticWeb.UITrustTest do
     {:ok, view, _html} = live(conn, "/chat/" <> agent.slug)
 
     assert has_element?(view, "#thread-guard", "Guarded")
-    assert has_element?(view, "#thread-guard", "1 watch")
+    assert has_element?(view, "#thread-guard", "1 timer")
     assert has_element?(view, "#thread-guard-countdown[data-until]")
     refute has_element?(view, "#thread-ledger-bar")
 
@@ -91,7 +91,7 @@ defmodule OnticWeb.UITrustTest do
     assert has_element?(view, "#thread-inspector[data-state=open]")
     assert has_element?(view, "#inspector-tabs-ledger[aria-checked=true]")
     assert has_element?(view, "#ledger-watch-#{w.id}", "Watch CI flake")
-    assert has_element?(view, "#ledger-watch-stop-#{w.id}", "Stop watch")
+    assert has_element?(view, "#ledger-watch-stop-#{w.id}", "Stop timer")
   end
 
   test "schedules page filters, renders >4 watches on page 1, and shows errored PR watches with Diagnose",

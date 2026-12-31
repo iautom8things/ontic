@@ -154,7 +154,7 @@ defmodule OnticWeb.SettingsLiveTest do
 
     assert has_element?(view, ~s(#limits[class~="@container"] [class~="@sm:grid-cols-2"]))
     assert has_element?(view, "#limits-concurrency", "Council members count as helpers")
-    assert has_element?(view, "#limits-automation", "Ontic logs extra watches")
+    assert has_element?(view, "#limits-automation", "Ontic logs extra timers")
     assert has_element?(view, "#limits-automation", "They check again within five minutes")
   end
 

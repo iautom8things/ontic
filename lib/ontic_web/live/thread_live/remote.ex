@@ -6562,7 +6562,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, :act, {_key, "fresh", _}}, {:ok, {:ok, answer}}, socket) do
     {kind, text} =
       if answer["outcome"] == "fresh",
-        do: {:info, "Fresh session ready; memory and watches preserved."},
+        do: {:info, "Fresh session ready; memory and timers preserved."},
         else: {:error, "No live session running. Your next message starts fresh with memory."}
 
     {:noreply, put_flash(socket, kind, text)}
@@ -8420,7 +8420,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           <dd :if={@remote.groups} class="min-w-0">
             <.group_picker groups={@remote.groups} />
           </dd>
-          <dt :if={@remote.watches} class="text-graphite">Active watches</dt>
+          <dt :if={@remote.watches} class="text-graphite">Active timers</dt>
           <dd :if={@remote.watches} class="min-w-0">
             <p :if={@remote.watches == :unread} id="session-info-watches" class="text-graphite">
               Could not read them from {@remote.instance}.
@@ -8526,7 +8526,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           class="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3"
         >
           <span class="text-caption text-graphite">
-            Ends the session and stops its active watches.
+            Ends the session and stops its timers and PR watches.
           </span>
           <.button
             id="end-session"
@@ -8536,7 +8536,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             disabled={@remote.offline}
             phx-click="end_session"
           >
-            End and stop watches
+            End and stop timers
           </.button>
         </div>
       </div>
@@ -8550,7 +8550,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp elsewhere(%{health: health, instance: instance} = remote) do
     servers = if health == nil, do: ", MCP servers"
-    left = if "ledger" in tabs(remote), do: " and skills", else: ", skills and active watches"
+    left = if "ledger" in tabs(remote), do: " and skills", else: ", skills and active timers"
     words = "Its usage#{servers}#{left} show on #{instance}."
 
     if remote.fresh and not remote.offline and not remote.thread[:shared?],

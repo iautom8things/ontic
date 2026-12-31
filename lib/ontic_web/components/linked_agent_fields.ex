@@ -232,7 +232,7 @@ defmodule OnticWeb.Components.LinkedAgentFields do
 
     case starts do
       :chats ->
-        "New chats start on #{host} when it has this agent too. Else they start on #{here}. Its routines and watches stay on #{here}."
+        "New chats start on #{host} when it has this agent too. Else they start on #{here}. Its routines and timers stay on #{here}."
 
       :workers ->
         "New workers start on #{host} when it has the repository and room. The others start on #{here}."

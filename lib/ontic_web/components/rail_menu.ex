@@ -481,7 +481,7 @@ defmodule OnticWeb.RailMenu do
   defp ctx_pick("handoff", _params, %{live: live}, socket) when is_binary(live) do
     case Ontic.Runtime.rotate_session(live, trigger: :rotate) do
       {:ok, _result} ->
-        flash(socket, :info, "Fresh session ready. Memory and watches preserved.")
+        flash(socket, :info, "Fresh session ready. Memory and timers preserved.")
 
       _gone ->
         flash(socket, :error, "That session already ended. Your next message starts a new one.")
@@ -1149,7 +1149,7 @@ defmodule OnticWeb.RailMenu do
         >
           <p class="font-semibold wrap-anywhere">Archive “{@sheet.ctx.label}”?</p>
           <p class="text-caption text-graphite">
-            Its session and its watches end, and it leaves your lists.
+            Its session and its timers end, and it leaves your lists.
           </p>
           <.sheet_actions close={@close} verb="Archive thread" />
         </.form>

@@ -92,7 +92,7 @@ defmodule OnticWeb.LinkedHeaderTest do
     refute has_element?(view, "#thread-autonomy-pill")
 
     send!.({:data, sse("counts", RemoteTabs.counts(c.thread, :all))})
-    assert has_element?(view, "#thread-guard", "1 watch")
+    assert has_element?(view, "#thread-guard", "1 timer")
     assert has_element?(view, "#thread-autonomy-pill", "Run free · Drafts")
     # The switches in the message field name the model and the login.
     refute has_element?(view, "#thread-runs")

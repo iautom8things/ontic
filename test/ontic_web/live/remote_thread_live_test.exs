@@ -480,8 +480,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_receive {:act, "send_now", body} when body == %{}
 
     render_click(view, "info")
-    assert has_element?(view, "#session-info-danger", "stops its active watches")
-    assert has_element?(view, "#end-session", "End and stop watches")
+    assert has_element?(view, "#session-info-danger", "stops its timers and PR watches")
+    assert has_element?(view, "#end-session", "End and stop timers")
 
     emit(stream, "status", %{"status" => "ended"})
     assert has_element?(view, "#thread-state[data-presence=off]")
@@ -727,7 +727,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
     render_click(view, "info")
     render_async(view)
-    assert has_element?(view, "#session-info-elsewhere", "active watches show on annex")
+    assert has_element?(view, "#session-info-elsewhere", "active timers show on annex")
     assert has_element?(view, "#session-info-folder-copy")
     refute has_element?(view, "#session-info-folder-open")
 

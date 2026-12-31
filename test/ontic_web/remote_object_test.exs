@@ -394,11 +394,11 @@ defmodule OnticWeb.RemoteObjectTest do
 
     paused = render(row(:paused_watch, true))
     assert LazyHTML.text(paused) =~ "Until the build is green."
-    assert buttons.(paused) == ["Keep watch", "Stop watch", "Open thread"]
+    assert buttons.(paused) == ["Keep timer", "Stop timer", "Open thread"]
 
     held = put_in(detail(:paused_watch), ["watch", "status"], "active")
     held = render(row(:paused_watch, put_in(held, ["watch", "held"], "budget")))
-    assert buttons.(held) == ["Stop watch", "Open thread"]
+    assert buttons.(held) == ["Stop timer", "Open thread"]
 
     for {kind, words, names} <- [
           {:failed_command, "disk full", ["Run now", "Dismiss", "Open schedules"]},
