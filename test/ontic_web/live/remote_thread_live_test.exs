@@ -2697,8 +2697,35 @@ defmodule OnticWeb.RemoteThreadLiveTest do
                     %{"decision" => "allow_once"}}
 
     render_async(view)
-    assert has_element?(view, card <> "-allow-once[disabled]")
-    assert has_element?(view, card <> " [role=status]", "Settled on annex.")
+    refute has_element?(view, card <> "-allow-once")
+    assert has_element?(view, card, "Allowed once at")
+  end
+
+  @tag spec: ["ontic.web.threads.req.linked_states", "ontic.attention.remote_approvals"]
+  test "an ask they denied on annex's thread stays with its answer once annex sends it no more",
+       %{conn: conn} do
+    annex!()
+    {view, stream} = open!(conn)
+    marker = "#object-peer-annex--ask-h-7"
+    card = open_item(view, marker)
+    view |> element(card <> "-deny") |> render_click()
+    assert_receive {:posted, "/peer/v1/operator/approvals/ask/ask-h-7", %{"decision" => "deny"}}
+    render_async(view)
+    assert has_element?(view, card, "Denied at")
+
+    Store.update("annex", &put_in(&1.snapshot["waiting"], []))
+    :ok = Ontic.Attention.broadcast()
+    assert Ontic.RuntimeCase.eventually(fn -> not (render(view) =~ "peer-annex--card-c1") end)
+    assert has_element?(view, "#remote-holds " <> marker)
+    refute has_element?(view, "#remote-holds #{marker}[data-status=pending]")
+    assert has_element?(view, card, "Denied at")
+    refute has_element?(view, "#item-missing")
+
+    # Nothing of it stays once annex no longer shows the thread here.
+    send(stream.owner, {:remote_thread, stream.ref, {:closed, {:status, 403}}})
+    assert has_element?(view, "#remote-closed")
+    refute render(view) =~ "Denied at"
+    refute has_element?(view, marker)
   end
 
   @tag spec: "ontic.web.threads.req.deep_links"
