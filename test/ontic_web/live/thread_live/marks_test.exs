@@ -61,11 +61,13 @@ defmodule OnticWeb.ThreadLive.MarksTest do
         )
       )
 
-    for {{by, _text}, minute} <- Enum.with_index(turns) do
+    for {{by, text}, minute} <- Enum.with_index(turns) do
       Repo.insert!(%Turn{
         session_id: session.id,
         seq: minute + 1,
         by: by,
+        via:
+          if(by == :peer, do: text |> Ontic.Runtime.Inbox.stamped() |> elem(0) |> Map.get(:via)),
         started_at: DateTime.add(at, minute, :minute)
       })
     end
@@ -94,6 +96,45 @@ defmodule OnticWeb.ThreadLive.MarksTest do
     assert %{total: 3, marks: [%{n: 1}]} = Marks.page(ctx.thread, session, 1, 1)
     assert %{total: 3, marks: []} = Marks.page(ctx.thread, session, 9, 5)
     assert %{total: 0, marks: []} = Marks.page(ctx.thread, nil)
+  end
+
+  test "agents' messages count where the owner wrote fewer than two, and Ontic's notes never",
+       ctx do
+    header = fn via ->
+      "[Ontic: Harbor lead, session #{Ecto.UUID.generate()}, sent this with #{via}. Not from Owner.]\n\n"
+    end
+
+    turns = [
+      {:peer, header.("messages.send") <> "Check berth 4"},
+      {:system, "[Ontic: recovery]\n\nContinue."},
+      {:peer, header.("pr.watch") <> "PR watch: acme/shop#7 checks passed"},
+      {:owner, "How far are you?"},
+      {:peer, header.("messages.reply") <> "Berth 5 too"}
+    ]
+
+    {session, _records} = session(ctx, turns, @start)
+
+    assert %{agents: true, total: 3, marks: marks} = page = Marks.page(ctx.thread, session)
+
+    assert Enum.map(marks, &{&1.n, &1.seq, &1.from, &1.words}) == [
+             {0, 1, "Harbor lead", "Check berth 4"},
+             {1, 4, nil, "How far are you?"},
+             {2, 5, "Harbor lead", "Berth 5 too"}
+           ]
+
+    assert Thread.earlier_turns([session.id], 4, []) == {1, 1}
+    linked = page |> Jason.encode!() |> Jason.decode!()
+    assert Marks.told(linked, "/chat/a") == Marks.told(page, "/chat/a")
+    # An older Ontic says nothing of whose turns it counts.
+    assert Marks.told(Map.delete(linked, "agents"), "/chat/a").agents == nil
+
+    # For one that does not ask for them they stay out.
+    assert %{agents: false, total: 1} = Marks.page(ctx.thread, session, nil, 30, :all, false)
+
+    later = DateTime.add(@start, 1, :hour)
+    {next, _} = session(ctx, [{:owner, "Go on"}], later, %{handoff_from_id: session.id})
+    assert %{agents: false, total: 2, marks: marks} = Marks.page(ctx.thread, next)
+    assert Enum.map(marks, & &1.words) == ["How far are you?", "Go on"]
   end
 
   test "each prompt counts in a conversation with no turns on record", ctx do
@@ -142,7 +183,7 @@ defmodule OnticWeb.ThreadLive.MarksTest do
 
     earlier = newest |> Thread.resume_sessions() |> Thread.earlier_handoff_sessions(newest)
     assert earlier == [new.id, empty.id, old.id]
-    assert Thread.earlier_turns(Thread.store_chain(newest), 0, earlier) == 3
+    assert Thread.earlier_turns(Thread.store_chain(newest), 0, earlier) == {3, 0}
 
     assert %{total: 4, marks: marks} = Marks.page(ctx.thread, newest)
     assert Enum.map(marks, & &1.words) == ["One", "Two", "Three", "Four"]

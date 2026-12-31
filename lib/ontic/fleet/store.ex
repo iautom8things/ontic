@@ -27,7 +27,7 @@ defmodule Ontic.Fleet.Store do
   @fleet :ontic_fleet
   @idem :ontic_fleet_idem
   @pages :ontic_fleet_pages
-  @before ~w(cursor earlier_turns)
+  @before ~w(cursor earlier_turns earlier_agent_turns)
   @page_most 200
   @idem_ttl_ms to_timeout(minute: 10)
   @sweep_ms to_timeout(minute: 1)

@@ -7,7 +7,7 @@ defmodule OnticWeb.Peer.ThreadFilesController do
     * `/artifacts` lists its artifacts, or with `older` the widgets older sessions showed.
     * `/artifacts/:key` answers what one shows, and `/artifacts/:key/image` (`from`) an image's
       bytes, a piece at a time when asked.
-    * `/marks` (`from`) answers a page of the owner's turns for the history strip.
+    * `/marks` (`from`, `agents`) answers a page of the turns that the history strip marks.
     * `/shown/:id` (`session`) answers what a chart, a widget or files in its messages show,
       and `/shown/:id/content` (`token`, `from`) a piece of the widget, packed.
     * `/diff` (`scope`, `limit`) lists the changed files of its folder.
@@ -22,7 +22,8 @@ defmodule OnticWeb.Peer.ThreadFilesController do
 
   plug :put_thread
 
-  # The owner's turns for the history strip (ontic.web.threads.req.turn_marks).
+  # The turns that the history strip marks (ontic.web.threads.req.turn_marks). An older Ontic
+  # does not ask for those of agents.
   def marks(conn, params) do
     %{thread: thread, peer_domains: domains} = conn.assigns
     session = Remote.session(thread, Ontic.Runtime.lookup(thread.key))
@@ -33,7 +34,7 @@ defmodule OnticWeb.Peer.ThreadFilesController do
            do: from,
            else: (_ -> nil)
 
-    json(conn, Marks.page(thread, session, from, 30, domains))
+    json(conn, Marks.page(thread, session, from, 30, domains, params["agents"] == "1"))
   end
 
   def artifacts(conn, params) do

@@ -246,7 +246,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   `:before` cursor, newest last. Its first page leads on to the conversation before, as Show
   earlier on this machine does. `:only` is the one domain the asking link serves: nothing
   of the other domain is named to it. `:turn` asks for the page around that turn of the owner,
-  by its number in `OnticWeb.ThreadLive.Marks`, `:at` for the one around `{seq, session}`, a turn as
+  by its number in `OnticWeb.ThreadLive.Marks`, which an Ontic that asks with `:agents` counts with
+  the turns of agents where the owner wrote few, `:at` for the one around `{seq, session}`, a turn as
   its session counts, and `:after` for the one that a `newer`
   cursor names. Both answer `newer`, the cursor of the page after it or nil at the end of what
   is stored, and `:turn` and `:at` answer the entry that opens it as `turn`. One that the link does not
@@ -263,7 +264,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     opened? = opts[:opened] == true
     {window, upto} = decode_cursor(opts[:after] || opts[:before])
     asked = opts[:turn] || opts[:at]
-    window = around(thread, id, asked, only, opened?) || window
+    window = around(thread, id, asked, only, opened?, opts[:agents] == true) || window
     {window, read, entries} = drawn(thread, id, window, only, opened?)
     upto = min(upto || length(entries), length(entries))
     # What a page around a turn or after one holds is all of it, for no cursor names the rest.
@@ -276,11 +277,14 @@ defmodule OnticWeb.ThreadLive.Remote do
         true -> nil
       end
 
+    {own_before, agents_before} = earlier_turns(read, cursor, Enum.take(entries, from))
+
     json = %{
       "thread" => thread_json(thread, read.session, only),
       "entries" => Enum.slice(entries, from, upto - from),
       "cursor" => cursor,
-      "earlier_turns" => earlier_turns(read, cursor, Enum.take(entries, from)),
+      "earlier_turns" => own_before,
+      "earlier_agent_turns" => agents_before,
       "session_id" => id || (read.session && read.session.id),
       "status" => read.status && to_string(read.status),
       # What the live session holds is not in it, since that did not answer yet.
@@ -356,10 +360,10 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # The window around the owner's turn `n`, counted as the marks count for this link. An opened
   # thread sends no marks, so there no number names a turn.
-  defp around(thread, id, n, only, false) when is_integer(n) and n >= 0 do
+  defp around(thread, id, n, only, false, agents?) when is_integer(n) and n >= 0 do
     newest = session(thread, id)
 
-    case Marks.page(thread, newest, n, 1, if(only, do: [only], else: :all)) do
+    case Marks.page(thread, newest, n, 1, if(only, do: [only], else: :all), agents?) do
       %{marks: [%{current?: true, place: place}]} -> {:turn, place}
       %{marks: [%{conversation: id, place: place}]} -> {:session, id, {:turn, place}}
       _none -> nil
@@ -367,7 +371,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # A turn of a conversation that the pages for this link lead to, and of no other.
-  defp around(thread, id, {seq, session_id}, only, false) do
+  defp around(thread, id, {seq, session_id}, only, false, _agents?) do
     newest = session(thread, id)
     sessions = Thread.resume_sessions(newest)
     {told, _all?} = earlier(thread, sessions, newest, only)
@@ -381,7 +385,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  defp around(_thread, _id, _n, _only, _opened?), do: nil
+  defp around(_thread, _id, _n, _only, _opened?, _agents?), do: nil
 
   defp place({:session, _id, at}), do: place(at)
   defp place({way, _at} = place) when way in [:turn, :after], do: place
@@ -415,15 +419,22 @@ defmodule OnticWeb.ThreadLive.Remote do
       else: {window, read, entries}
   end
 
-  # The owner's turns before this page: those the window lacks, those of the conversations
+  # The turns before this page, the owner's and those of agents: those the window lacks, those of the conversations
   # before, and those of it that a page further back sends. None before the thread's first page.
   # Where a conversation before stays on this machine, the pages end and this says nothing.
-  defp earlier_turns(%{all?: all?}, nil, _cut), do: if(all?, do: 0)
+  defp earlier_turns(%{all?: all?}, nil, _cut), do: if(all?, do: {0, 0}, else: {nil, nil})
 
   defp earlier_turns(read, _cursor, cut) do
-    Thread.earlier_turns(read.store, read.before, List.flatten(read.earlier)) +
-      Enum.count(cut, &(&1["type"] == "you" and &1["from"] == nil))
+    {own, agents} = Thread.earlier_turns(read.store, read.before, List.flatten(read.earlier))
+
+    {own + Enum.count(cut, &(&1["type"] == "you" and &1["from"] == nil)),
+     agents + Enum.count(cut, &agent_turn?/1)}
   end
+
+  defp agent_turn?(%{"type" => "sent", "sender" => %{"by" => by, "via" => via}}),
+    do: by == "peer" and Turn.agent?(:peer, via)
+
+  defp agent_turn?(_entry), do: false
 
   @doc """
   The conversations before the one that `session` writes in, the newest first, each as the
@@ -1650,8 +1661,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       status: nil,
       mode: nil,
       cursor: nil,
-      # The owner's turns before the page, as that machine counts them.
+      # The owner's turns before the page and those of agents, as that machine counts them.
       earlier_turns: nil,
+      earlier_agent_turns: nil,
       # The day of the newest entry, and the oldest one's with its line's id.
       last_day: nil,
       first_day: nil,
@@ -2443,7 +2455,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     socket
     |> put(rows: [], last_run: nil, said: %{}, cards: %{}, held: %{}, runs: %{}, lines: %{})
     |> put(first_day: first, last_day: last)
-    |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"], earlier: false)
+    |> put(
+      cursor: page["cursor"],
+      earlier_turns: page["earlier_turns"],
+      earlier_agent_turns: page["earlier_agent_turns"],
+      earlier: false
+    )
     |> put(newer: page["newer"] || :end, newer_loading: false, find: nil)
     |> put(jumps: socket.assigns.remote.jumps + 1)
     |> drew(entries)
@@ -2486,6 +2503,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       thread: page["thread"] |> no_acts(instance(socket)) |> thread(socket.assigns.remote.thread),
       cursor: page["cursor"],
       earlier_turns: page["earlier_turns"],
+      earlier_agent_turns: page["earlier_agent_turns"],
       loaded: true
     )
     |> put_limits()
@@ -3581,7 +3599,11 @@ defmodule OnticWeb.ThreadLive.Remote do
           last_run: nil,
           newest: nil
         )
-        |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"])
+        |> put(
+          cursor: page["cursor"],
+          earlier_turns: page["earlier_turns"],
+          earlier_agent_turns: page["earlier_agent_turns"]
+        )
         |> drew(entries)
         |> LiveReply.forget()
         |> stream(:entries, lined, reset: true)
@@ -6548,7 +6570,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply,
      socket
      |> drew(entries, :above)
-     |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"], earlier: false)
+     |> put(
+       cursor: page["cursor"],
+       earlier_turns: page["earlier_turns"],
+       earlier_agent_turns: page["earlier_agent_turns"],
+       earlier: false
+     )
      |> put(earlier_revision: remote.earlier_revision + 1)
      |> look(entries)}
   end
@@ -7740,6 +7767,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               data-rejoining="false"
               data-last-visit={@remote.last_visit && DateTime.to_iso8601(@remote.last_visit)}
               data-earlier-turns={@remote.earlier_turns}
+              data-earlier-agent-turns={@remote.earlier_agent_turns}
               class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-8 desk:px-6"
             >
               <div id="thread-space" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>

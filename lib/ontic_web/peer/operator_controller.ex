@@ -632,6 +632,7 @@ defmodule OnticWeb.Peer.OperatorController do
           before: params["before"],
           after: params["after"],
           turn: turn(params["turn"]),
+          agents: params["agents"] == "1",
           at: turn_at(params),
           only: Scope.one(conn),
           opened: opened?(conn)
