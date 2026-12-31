@@ -1766,6 +1766,54 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     FleetStreamAdapter.stop(stream)
   end
 
+  @tag spec: "ontic.web.threads.req.turn_end_lines"
+  test "a linked page hears that the owner stopped the turn, and that a switch ended the session" do
+    grant!([:personal, :work])
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+    stream = open_stream(env_slug())
+    %{"thread" => %{"switch" => switch}} = await_sse("page", env_slug())
+    url = "/peer/v1/operator/threads/#{env_slug()}"
+
+    :ok = Runtime.send_message(id, "m-hang", "!hang")
+    await_status(id, :running)
+    assert call("operator-key", :post, url <> "/stop").status == 200
+    assert %{"entries" => entries} = await_sse("entries", "You stopped the turn")
+    assert %{"type" => "system"} = Enum.find(entries, &(&1["id"] == "sys-stop-1"))
+
+    %{"value" => value} = Enum.find(switch["models"], &(not &1["current"]))
+    assert call("operator-key", :post, url <> "/switch", %{"pick" => value}).status == 200
+    assert %{"entries" => entries} = await_sse("entries", "when you switched")
+    assert Enum.any?(entries, &(&1["id"] == "sys-end-" <> id))
+    FleetStreamAdapter.stop(stream)
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_messages"
+  test "a linked page hears which entry a sent message became" do
+    grant!([:personal, :work])
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.send_message(id, "m-1", "!reply Four tests.")
+    await_status(id, :idle)
+    act = "/peer/v1/operator/threads/#{env_slug()}/act/message"
+    at = DateTime.to_iso8601(DateTime.utc_now())
+
+    # The program names the prompt by an id of its own.
+    FakeHarness.put_env(FakeHarness,
+      history: [
+        %{role: :user, message_id: "u-1", text: "!reply Four tests.", at: at, tools: []},
+        %{role: :assistant, message_id: "a-1", text: "Four tests.", at: at, tools: []}
+      ]
+    )
+
+    assert %{"entry" => "you-s-u-1", "turn" => 1, "session" => ^id} =
+             call("operator-key", :post, act, %{"message_id" => "m-1"}) |> json_response(200)
+
+    assert call("operator-key", :post, act, %{"message_id" => "m-none"}).status == 422
+  end
+
   @tag spec: "ontic.web.threads.req.linked_info"
   test "a linked machine gets a fresh session, moves a thread and picks its speed", %{s: s} do
     grant!([:personal, :work])

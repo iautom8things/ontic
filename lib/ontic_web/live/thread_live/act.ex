@@ -196,6 +196,19 @@ defmodule OnticWeb.ThreadLive.Act do
     {:ok, %{"ids" => Enum.map(found.matches, & &1.entry_dom_id), "more" => found.more?}}
   end
 
+  # Which entry a message became, by the id it was sent with.
+  def run(thread, "message", %{"message_id" => mid}, _domains) when is_binary(mid) do
+    session = OnticWeb.ThreadLive.Remote.session(thread, live(thread))
+
+    with %{id: id} <- session,
+         %{session: ran, turn: seq} <- Thread.turn_ref(id, nil, {:sent, mid}),
+         {:entry, entry} <- OnticWeb.ThreadLive.Remote.turn_entry(thread, seq, ran) do
+      {:ok, %{"entry" => entry, "turn" => seq, "session" => ran}}
+    else
+      _none -> {:error, "That message is not in this thread's history."}
+    end
+  end
+
   # `/btw`: the page's own stream then follows the side chat (OperatorController).
   def run(thread, "side_ask", %{"question" => question}, _domains) when is_binary(question) do
     with {:ok, view} <- SideChatLive.start(thread, question, self()) do
