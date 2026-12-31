@@ -557,12 +557,13 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
     assert [
              %{"text" => "Fresh session. Carried 3 facts."},
              %{"text" => "The worker Read the slots did not start. The folder is gone."} = none,
-             %{"text" => "The worker Count the slots stopped early.", "open" => "crane-3"},
+             %{"text" => "The worker Count the slots stopped early.", "open" => "crane-3"} = early,
              %{"text" => "Started a swarm of 2 agents on prices in francs"},
              %{"text" => "Claude Opus answered.", "open" => ^helper}
            ] = lines.()
 
     refute is_map_key(none, "open")
+    assert {none["worker"], early["worker"]} == {"crane-1", "crane-3"}
 
     # The link for both domains hears of the worker and the swarm of the other.
     link!(["work", "personal"])

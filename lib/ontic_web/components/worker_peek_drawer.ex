@@ -15,12 +15,15 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
 
   alias Ontic.{Activity, Diagnose, Runtime}
   alias Ontic.Agents.{Icon, Presence}
+  alias Ontic.Fleet.Remote
   alias OnticWeb.{ThreadComponents, ThreadGuard, WorkerComponents}
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.ThreadLive.Entries
 
   @call_limit 10
   @prose_tail_chars 2_400
+  @detail_chars 4_000
+  @statuses [:running, :completed, :failed, :denied, :waiting, :held]
 
   ## State lifecycle (called from ThreadLive)
 
@@ -125,6 +128,105 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
     end
   end
 
+  ## A worker of a linked machine
+
+  @doc "What another machine needs to draw `peek` with `linked/2`."
+  @spec json(map()) :: map()
+  def json(%{view: view} = peek) do
+    %{
+      "calls" =>
+        for call <- peek.calls do
+          detail = call_detail_text(call)
+
+          %{
+            "id" => to_string(call[:call_id]),
+            "at" => call[:started_at],
+            "status" => call[:status] || :completed,
+            "label" => call_label(call),
+            "detail" => detail && String.slice(detail, 0, @detail_chars),
+            "took" => call_duration(call)
+          }
+        end,
+      "prose" => peek.prose,
+      "stderr" => peek.stderr,
+      "error" => view.worker.error,
+      "setup_problem" => WorkerComponents.setup_problem(view.worker),
+      "since" => view[:turn_start] || peek.turn_at,
+      "last" => fallback_last_line(view),
+      "live" => peek.live_process?
+    }
+  end
+
+  @doc """
+  The peek of `worker`, a row of `Ontic.Fleet.Remote.workers/1`, with what its machine answered
+  (`json/1`): nil until it did, or the words for why it did not, which then stand alone.
+  """
+  @spec linked(map(), map() | String.t() | nil) :: map()
+  def linked(%{instance: instance, ref: ref} = worker, read) do
+    told = if is_map(read), do: read, else: %{}
+    refused? = is_binary(read)
+    state = WorkerComponents.remote_state(worker)
+    broke? = state in [:failed, :ended_early]
+    acts? = not worker.down and worker[:shared?] != true
+
+    %{
+      ref: ref,
+      instance: instance,
+      linked: %{
+        thread: worker.session_id && Remote.thread_path(instance, ref),
+        stop?: acts?,
+        dismiss?: acts? and worker[:failure] != nil and worker.failure.dismiss?
+      },
+      failure: broke? && WorkerComponents.remote_failure(worker, state),
+      setup_problem: text(told["setup_problem"]),
+      note:
+        case read do
+          nil -> "Asking #{instance}."
+          "" <> words -> words
+          _told -> nil
+        end,
+      view: %{
+        state: state,
+        mark: worker.mark,
+        runs_on: worker[:runs_on] || %{harness: worker.harness},
+        last: if(!refused?, do: text(told["last"]) || worker.last_action),
+        worker: %{
+          title: worker.title,
+          pr_number: worker[:pr_number],
+          stage: worker[:stage],
+          started_at: nil,
+          error:
+            if(!refused?, do: text(told["error"]) || (worker[:failure] && worker.failure.error))
+        }
+      },
+      calls:
+        for(%{"label" => "" <> label} = call <- List.wrap(told["calls"]), do: call(call, label)),
+      prose: text(told["prose"]),
+      stderr: text(told["stderr"]),
+      turn_at: time(told["since"]),
+      live_process?: told["live"] == true
+    }
+  end
+
+  defp call(json, label),
+    do: %{
+      call_id: text(json["id"]),
+      started_at: text(json["at"]),
+      status: Enum.find(@statuses, :completed, &(to_string(&1) == json["status"])),
+      label: label,
+      detail: text(json["detail"]),
+      took: text(json["took"])
+    }
+
+  defp text(value), do: if(is_binary(value) and value != "", do: value)
+
+  defp time(value) do
+    with "" <> _ <- value,
+         {:ok, at, _offset} <- DateTime.from_iso8601(value),
+         do: at,
+         else: (_none -> nil)
+  end
+
   ## Drawer component
 
   @doc """
@@ -138,6 +240,7 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
 
   def drawer(assigns) do
     peek = assigns.peek
+    linked = peek[:linked]
     view = peek.view
     w = view.worker
     now = assigns.now || DateTime.utc_now()
@@ -158,6 +261,9 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
     assigns =
       assign(assigns,
         w: w,
+        linked: linked,
+        thread: if(linked, do: linked.thread, else: "/chat/" <> peek.ref),
+        dismiss?: if(linked, do: linked.dismiss?, else: WorkerComponents.dismissable?(view)),
         now: now,
         mark: mark,
         runs: runs,
@@ -266,14 +372,14 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
         <.failure
           :if={@failed? && @w.error}
           id={"worker-peek-failure-" <> @peek.ref}
-          failure={peek_failure(@w)}
+          failure={@peek[:failure] || peek_failure(@w)}
         >
           {@w.error}
         </.failure>
 
         <%!-- What the worktree's setup said went wrong --%>
         <p
-          :if={note = WorkerComponents.setup_problem(@w)}
+          :if={note = @peek[:setup_problem] || WorkerComponents.setup_problem(@w)}
           id={"worker-peek-setup-problem-" <> @peek.ref}
           class="rounded-md bg-well px-3 py-2 text-caption text-graphite"
         >
@@ -288,7 +394,7 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
           </h3>
           <%= if @peek.calls == [] do %>
             <p class="text-caption text-graphite">
-              {@last_line || "No live calls recorded yet."}
+              {@peek[:note] || @last_line || "No live calls recorded yet."}
             </p>
           <% else %>
             <ul class="grid min-w-0 grid-cols-1 divide-y divide-line rounded-lg border border-line bg-canvas px-2.5">
@@ -378,31 +484,34 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
 
       <footer class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line bg-raised px-4 py-2.5 pb-safe-sheet desk:pb-2.5">
         <.button
+          :if={@thread}
           id="worker-peek-open-thread"
           size="sm"
           intent={:secondary}
-          navigate={"/chat/" <> @peek.ref}
+          navigate={@thread}
         >
           Open full thread
         </.button>
         <.button
-          :if={@live?}
+          :if={@live? && (!@linked || @linked.stop?)}
           id="worker-peek-stop"
           type="button"
           size="sm"
           intent={:tertiary}
-          phx-click="stop_delegated_worker"
+          phx-click={if @linked, do: "remote_stop", else: "stop_delegated_worker"}
+          phx-value-instance={@peek.instance}
           phx-value-ticket={@peek.ref}
         >
           Stop
         </.button>
         <.button
-          :if={!@live? && WorkerComponents.dismissable?(@peek.view)}
+          :if={!@live? && @dismiss?}
           id="worker-peek-dismiss"
           type="button"
           size="sm"
           intent={:tertiary}
-          phx-click="dismiss_delegated_worker"
+          phx-click={if @linked, do: "remote_dismiss", else: "dismiss_delegated_worker"}
+          phx-value-instance={@peek.instance}
           phx-value-ticket={@peek.ref}
         >
           Dismiss
@@ -704,6 +813,9 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
     "…" <> String.slice(text, -@prose_tail_chars, @prose_tail_chars)
   end
 
+  # Another machine sent the words with its call.
+  defp call_label(%{label: label}), do: label
+
   defp call_label(call) do
     mode = if call[:status] == :running, do: :running, else: :done
 
@@ -740,6 +852,8 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
       parts -> Enum.join(parts, "\n\n")
     end
   end
+
+  defp call_duration(%{took: took}), do: took
 
   defp call_duration(%{started_at: %DateTime{} = a, ended_at: %DateTime{} = b}) do
     Activity.duration(max(DateTime.diff(b, a, :millisecond), 0))

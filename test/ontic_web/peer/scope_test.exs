@@ -1023,8 +1023,12 @@ defmodule OnticWeb.Peer.ScopeTest do
       session_id: session.id,
       worktree: "/srv/trees/" <> ref,
       started_by_agent_id: c.personal.agent.id,
-      started_at: DateTime.utc_now()
+      started_at: DateTime.utc_now(),
+      error: "The personal login is out.",
+      setup_log: "no lock in:/srv/trees/oak/app, see https://example.com/a/b and ~/notes/lock.md"
     })
+
+    peek = fn -> json_response(call(:get, "/peer/v1/operator/workers/#{ref}/peek"), 200) end
 
     read = fn ->
       card = call(:get, "/peer/v1/operator/workers/" <> ref)
@@ -1044,6 +1048,9 @@ defmodule OnticWeb.Peer.ScopeTest do
     assert row["started"]["by"] == "Quillfeather PM"
     assert %{"profile" => "personal", "domain" => "personal"} = row["runs_on"]
     assert "personal" in domains
+    assert peek.()["error"] == "The personal login is out."
+    assert peek.()["setup_problem"] =~ "in:/srv/trees/oak/app, see"
+    assert card["setup_problem"] == peek.()["setup_problem"]
 
     allow!(["work"])
     {card, row, domains} = read.()
@@ -1053,6 +1060,10 @@ defmodule OnticWeb.Peer.ScopeTest do
     assert row["runs_on"]["harness"] == "claude"
     for said <- ~w(profile account domain), do: refute(row["runs_on"][said])
     assert domains == ["work"]
+    refute is_map_key(peek.(), "error")
+    # A path keeps its last folder, and a web address stays.
+    assert peek.()["setup_problem"] =~ "in:app, see https://example.com/a/b and lock.md"
+    assert card["setup_problem"] == peek.()["setup_problem"]
 
     # It cannot name a login that it does not read.
     login = %{"harness" => "claude", "profile" => "personal"}

@@ -1397,6 +1397,7 @@ defmodule Ontic.Fleet.Remote do
         board: present(worker["board"]),
         diff?: worker["diff"] == true,
         card?: get_in(snapshot, ["capabilities", "worker_card"]) == true,
+        peek?: get_in(snapshot, ["capabilities", "worker_peek"]) == true,
         cap: get_in(snapshot, ["capabilities", "worker_cap"]),
         last_action: worker["last_action"],
         project: worker["project"],
@@ -4063,10 +4064,15 @@ defmodule Ontic.Fleet.Remote do
   """
   @spec get_worker(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get_worker(instance, ref),
-    do:
-      get(instance, "/peer/v1/operator/workers/" <> URI.encode(ref, &URI.char_unreserved?/1),
-        receive_timeout: @update_ms
-      )
+    do: get(instance, worker_url(ref), receive_timeout: @update_ms)
+
+  @doc "Reads what Peek shows of a peer's worker: `GET /peer/v1/operator/workers/:ref/peek`."
+  @spec get_worker_peek(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_worker_peek(instance, ref),
+    do: get(instance, worker_url(ref) <> "/peek", receive_timeout: @update_ms)
+
+  defp worker_url(ref),
+    do: "/peer/v1/operator/workers/" <> URI.encode(ref, &URI.char_unreserved?/1)
 
   @doc """
   Reads what the Watch PR sheet offers for a peer: its repositories, and who can wake there for

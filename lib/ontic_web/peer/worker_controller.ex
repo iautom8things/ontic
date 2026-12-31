@@ -5,15 +5,22 @@ defmodule OnticWeb.Peer.WorkerController do
   (ontic.workers.linked_card): the state of its ticket, what its worktree setup said, the facts
   of More details and, once a quota or a login ended it, the logins it can run on.
 
+  `GET .../peek` answers what Peek shows of it (`OnticWeb.Components.WorkerPeekDrawer.json/1`), read
+  only while Peek is open there.
+
   A link with one domain hears of nothing of the other: no login, no board, no hold that is not
   listed there, and the last folder of a path in place of the path.
   """
   use OnticWeb, :controller
 
   alias Ontic.Domains
+  alias OnticWeb.Components.WorkerPeekDrawer
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Act, Thread}
   alias OnticWeb.{WorkerCards, WorkerComponents}
+
+  # A full path in a text, but not the one of a web address.
+  @path ~r{(?<![\w./-])(?!//)~?/(?:[^\s"'`()/:,;]+/)+([^\s"'`()/:,;]+)/?}
 
   def show(conn, %{"ticket_ref" => ref}) do
     one = Scope.one(conn)
@@ -25,12 +32,42 @@ defmodule OnticWeb.Peer.WorkerController do
       view ->
         json(conn, %{
           "ticket" => view.ticket && view.ticket.fields,
-          "setup_problem" => WorkerComponents.setup_problem(view.worker),
+          "setup_problem" => view.worker |> WorkerComponents.setup_problem() |> cut(one),
           "facts" => view |> WorkerComponents.facts() |> narrow(ref, one),
           "retry" => retry(view, one)
         })
     end
   end
+
+  def peek(conn, %{"ticket_ref" => ref}) do
+    case WorkerPeekDrawer.open(ref) do
+      nil ->
+        conn |> put_status(404) |> json(%{error: "#{ref} has no worker any more."})
+
+      %{view: view} = peek ->
+        one = Scope.one(conn)
+        login = view[:session] || view.worker
+        told = WorkerPeekDrawer.json(peek)
+        told = %{told | "setup_problem" => cut(told["setup_problem"], one)}
+        told = %{told | "last" => cut(told["last"], one)}
+
+        # What a program wrote as it broke can name its login.
+        json(
+          conn,
+          if(Domains.shown?(one, {login.harness, login.profile}),
+            do: told,
+            else: Map.drop(told, ["error", "stderr"])
+          )
+        )
+    end
+  end
+
+  # Each full path in `text` as its last folder or file.
+  defp cut(nil, _one), do: nil
+  defp cut(text, nil), do: text
+
+  defp cut(text, _one),
+    do: Regex.replace(@path, text, "\\1")
 
   defp narrow(facts, _ref, nil), do: facts
 
