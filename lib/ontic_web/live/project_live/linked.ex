@@ -149,7 +149,7 @@ defmodule OnticWeb.ProjectLive.Linked do
     |> read_tab()
   end
 
-  defp read_tab(%{assigns: %{tab: "worktrees"}} = socket), do: LinkedWorktrees.read(socket)
+  defp read_tab(%{assigns: %{tab: "worktrees"}} = socket), do: LinkedWorktrees.news(socket)
   defp read_tab(%{assigns: %{tab: "accounts"}} = socket), do: LinkedAccounts.read(socket)
   defp read_tab(%{assigns: %{tab: "timeline"}} = socket), do: LinkedTimeline.read(socket)
 
@@ -526,8 +526,8 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_info(:read_linked_handover, socket),
     do: {:noreply, LinkedHandover.read_again(socket)}
 
-  def handle_info(:read_linked_worktrees, socket),
-    do: {:noreply, LinkedWorktrees.read_again(socket)}
+  def handle_info({:read_linked_worktrees, _name, kind}, socket),
+    do: {:noreply, LinkedWorktrees.read_again(socket, kind)}
 
   def handle_info(:read_linked_project, socket),
     do: {:noreply, socket |> assign(read_soon?: false) |> read()}

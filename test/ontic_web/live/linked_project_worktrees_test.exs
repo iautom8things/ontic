@@ -180,7 +180,7 @@ defmodule OnticWeb.LinkedProjectWorktreesTest do
         "no '/opt/far away/tools', PATH=/opt/far/bin:~/.far/lib, see https://example.com/a/b"
 
     {:ok, _} = Threads.worktree_made(thread, {:error, failed})
-    send(view.pid, :read_linked_worktrees)
+    send(view.pid, {:read_linked_worktrees, "annex", :soon})
     settle(view)
     assert has_element?(view, "#worktree-failed-#{thread.id}", "could not make app-feat-new.")
     words = view |> element("#worktree-failed-#{thread.id}") |> render()
@@ -275,7 +275,7 @@ defmodule OnticWeb.LinkedProjectWorktreesTest do
     # Out of reach, it keeps what it knew.
     online = Ontic.Fleet.Store.get("annex")
     Ontic.Fleet.Store.update("annex", &Map.put(&1, :status, :offline))
-    send(view.pid, :read_linked_worktrees)
+    send(view.pid, {:read_linked_worktrees, "annex", :soon})
     settle(view)
     assert has_element?(view, "#worktree-app-feat-x")
     assert has_element?(view, "#linked-worktrees-silent", "annex is out of reach")
@@ -283,10 +283,30 @@ defmodule OnticWeb.LinkedProjectWorktreesTest do
 
     # The project went to a domain that the link does not serve.
     {:ok, _project} = Ontic.Projects.update(:owner, c.project, %{domain: :work})
-    send(view.pid, :read_linked_worktrees)
+    send(view.pid, {:read_linked_worktrees, "annex", :soon})
     settle(view)
     refute has_element?(view, "#worktree-app-feat-x")
     assert has_element?(view, "#linked-worktrees-silent", "no such project")
+  end
+
+  test "news of a busy machine does not have it look through its worktrees each time", c do
+    its = annex!(c.project)
+    view = there!(c.conn, c.project)
+    assert_received {"GET", ^its}
+
+    for _news <- 1..3 do
+      send(view.pid, :read_linked_project)
+      settle(view)
+    end
+
+    assert_received {"GET", "/peer/v1/projects/" <> _slug}
+    refute_received {"GET", ^its}
+
+    # Its 15 seconds are over, and it is asked once for all three.
+    send(view.pid, {:read_linked_worktrees, "annex", :later})
+    settle(view)
+    assert_received {"GET", ^its}
+    refute_received {"GET", ^its}
   end
 
   test "an older Ontic is named", c do
