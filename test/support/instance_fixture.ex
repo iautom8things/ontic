@@ -22,11 +22,12 @@ defmodule Ontic.InstanceFixture do
     path
   end
 
-  @doc "Read a production boot fixture without inheriting host XDG directories."
+  @doc "Read a production boot fixture without the XDG directories of the host or what an Ontic session sets."
   def runtime(home, overrides \\ %{}) do
     env =
       ~w(XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME ONTIC_PROFILES_ROOT ONTIC_SHIM_DIR ONTIC_BW_BOARDS
-         ONTIC_CLAUDE_BIN ONTIC_CODEX_BIN ONTIC_ANTIGRAVITY_BIN ONTIC_AGY_BIN ONTIC_GROK_BIN)
+         ONTIC_CLAUDE_BIN ONTIC_CODEX_BIN ONTIC_ANTIGRAVITY_BIN ONTIC_AGY_BIN ONTIC_GROK_BIN
+         ONTIC_GITHUB_PERSONAL_ACCOUNT ONTIC_GITHUB_WORK_ACCOUNT)
       |> Map.new(&{&1, nil})
       |> Map.put("HOME", home)
       |> Map.merge(overrides)
