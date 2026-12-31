@@ -179,12 +179,15 @@ defmodule OnticWeb.Components.OpenDetailsStabilityTest do
   end
 
   @tag spec: "ontic.workers.worker_object"
-  test "More details of a worker stays as the reader left it" do
+  test "More details and the plan of a worker stay as the reader left them" do
     session = %Session{id: "s-1", status: :running, harness: :claude, started_at: @now}
 
-    render_component(&WorkerComponents.worker_object/1, view: view(%{session: session}), cap: 4)
+    plan = %{turn: 3, steps: [%{content: "Read the tides", status: :done}]}
+    view = view(%{state: :idle, session: session, plan: plan})
+
+    render_component(&WorkerComponents.worker_object/1, view: view, cap: 4)
     |> doc()
-    |> assert_folds_stay(["worker-harbor-1-more"])
+    |> assert_folds_stay(["worker-harbor-1-plan", "worker-harbor-1-more"])
   end
 
   @tag spec: "ontic.workers.turns_ended_early"

@@ -98,6 +98,36 @@ defmodule OnticWeb.WorkersLiveTest do
     refute has_element?(view, "#thread-worker")
   end
 
+  @tag spec: ["ontic.workers.worker_object", "ontic.web.threads.req.kept_plan"]
+  test "an idle worker's card has its last turn's list until the next turn starts", ctx do
+    workers_supervisor!()
+    id = started!(ctx.bearer, "bw-7q2")
+    card = "#worker-bw-7q2-plan"
+    keep = &from(t in Ontic.Sessions.Turn, where: t.session_id == ^id and t.seq == ^&1)
+    seq = Repo.one!(from t in Ontic.Sessions.Turn, where: t.session_id == ^id, select: max(t.seq))
+    steps = for s <- ~w(done pending), do: %{"content" => "It is #{s}", "status" => s}
+    Repo.update_all(keep.(seq), set: [plan: steps])
+
+    for path <- ["/workers", "/chat/bw-7q2"] do
+      {:ok, view, _html} = live(ctx.conn, path)
+      assert has_element?(view, card <> " summary", ~r/Turn #{seq} ·\s+Stopped at step 2 of 2/)
+      assert has_element?(view, card <> " li[data-status=pending]", "It is pending")
+    end
+
+    {:ok, view, _html} = live(ctx.conn, "/workers")
+    :ok = Runtime.send_system(id, "!hang", "test")
+    await_status(id, :running)
+    assert eventually(fn -> has_element?(view, "#worker-bw-7q2[data-state=running]") end)
+    refute has_element?(view, card)
+
+    # The newest turn kept none, so the one before it does not come back.
+    :ok = Runtime.stop_turn(id)
+    await_status(id, :idle)
+    {:ok, view, _html} = live(ctx.conn, "/workers")
+    assert has_element?(view, "#worker-bw-7q2[data-state=idle]")
+    refute has_element?(view, card)
+  end
+
   defp started!(bearer, ref, args \\ %{}) do
     id = start_worker!(bearer, ref, args)["session_id"]
     follow_idle!(id)
